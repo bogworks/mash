@@ -3,18 +3,19 @@ package main
 import (
 	"bytes"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/config"
 )
 
-// cli.go prints a failed prompt with fmt.Fprintln(stderr, err) once framedIn has let it through unchanged. The goldens
-// live beside the code that builds the line (internal/endpoint); this checks that the CLI adds nothing to it, so the
-// stderr is exactly the golden (the "mash: " prefix is part of the error text).
-func TestPromptRefusalReachesStderrUnchanged(t *testing.T) {
+// cli.go reports a failed prompt in style A (CHG-17, TO-10, TO-11) once framedIn has let it through unchanged: the
+// "mash: " prefix of the endpoint's text (the goldens in internal/endpoint) becomes "error: ", the words stay, and no
+// hint follows a refusal by the peer.
+func TestPromptRefusalReachesStderrInStyleA(t *testing.T) {
 	for _, code := range []string{"400", "401", "403"} {
 		b, err := os.ReadFile(filepath.Join("..", "..", "internal", "endpoint", "testdata", "prompt_refused_"+code+".golden"))
 		if err != nil {
@@ -25,10 +26,48 @@ func TestPromptRefusalReachesStderrUnchanged(t *testing.T) {
 		if got != in {
 			t.Fatalf("%s: framedIn changed the refusal: %v", code, got)
 		}
-		var stderr bytes.Buffer
-		fmt.Fprintln(&stderr, got)
-		if stderr.String() != string(b) {
-			t.Errorf("%s: %q != %q", code, stderr.String(), b)
+		var stdout, stderr bytes.Buffer
+		if c := cliframe.Report(&stdout, &stderr, promptFailure(got), false); c != 1 {
+			t.Errorf("%s: exit %d, want 1", code, c)
+		}
+		if want := "error: " + strings.TrimPrefix(string(b), "mash: "); stderr.String() != want || stdout.Len() != 0 {
+			t.Errorf("%s: stderr %q, stdout %q, want stderr %q", code, stderr.String(), stdout.String(), want)
+		}
+	}
+}
+
+// CHG-17: every error line of mash prompt, with its hint and exit code.
+func TestPromptErrorLinesAreStyleA(t *testing.T) {
+	for _, tc := range []struct{ name, in, want string }{
+		{"malformed", "mash: prompt refused: 400 malformed Agent-Sender header", "error: prompt refused: 400 malformed Agent-Sender header\n"},
+		{"cap", "mash: prompt refused: 401 too many recent prompts: try again shortly", "error: prompt refused: 401 too many recent prompts: try again shortly\n"},
+		{"too large", "mash: prompt refused: 413 prompt too large (this one is 9)", "error: prompt refused: 413 prompt too large (this one is 9)\n"},
+		{"not online", "mash: o.dev.zed is not online (no SAP registration answered)", "error: o.dev.zed is not online (no SAP registration answered)\nhint: mash who\n"},
+		{"connect", "mash: connect nats://h:4222: refused", "error: connect nats://h:4222: refused\nhint: mash doctor\n"},
+		{"credentials", "mash: credentials: no such file", "error: credentials: no such file\nhint: mash doctor\n"},
+		{"not sent", "not sent: could not sign: your name is too long", "error: not sent: could not sign: your name is too long\n"},
+	} {
+		var stdout, stderr bytes.Buffer
+		if c := cliframe.Report(&stdout, &stderr, promptFailure(errors.New(tc.in)), false); c != 1 {
+			t.Errorf("%s: exit %d, want 1", tc.name, c)
+		}
+		if stderr.String() != tc.want || stdout.Len() != 0 {
+			t.Errorf("%s: stderr %q stdout %q, want stderr %q", tc.name, stderr.String(), stdout.String(), tc.want)
+		}
+		if strings.HasPrefix(stderr.String(), "mash: ") || strings.HasPrefix(stderr.String(), "usage:") {
+			t.Errorf("%s: old style: %q", tc.name, stderr.String())
+		}
+	}
+}
+
+// The usage line is style A, exit 2, and comes before anything is opened (no endpoint is configured here).
+func TestPromptUsageIsStyleAExit2(t *testing.T) {
+	for _, args := range [][]string{{"prompt"}, {"prompt", "o.dev.zed"}} {
+		var stdout, stderr bytes.Buffer
+		code := cli(config.Config{}, args, strings.NewReader(""), &stdout, &stderr)
+		want := "error: mash prompt needs <to> and the message text\nhint: mash prompt --help\n"
+		if code != 2 || stderr.String() != want || stdout.Len() != 0 {
+			t.Errorf("%v: exit %d, stderr %q, stdout %q", args, code, stderr.String(), stdout.String())
 		}
 	}
 }
