@@ -900,6 +900,27 @@
      {
       "name": "x-notes",
       "value": "A prefix follows the address the way a domain name does: acme is everything under acme, acme.demo is everything under acme.demo, and acme.demo.bob is that one endpoint, never acme.demo.bobby. There is no other pattern matching: capitals are refused, acme.demo.bob.* is refused, and an empty prefix means none. The filters by role, capability and label stay, as --role, --capability and --label, in the command and the tool: an agent uses them to find a peer by what it does. Only the free-text match and the alternative output modes are gone. The JSON and the MCP tool's structured result carry role, host, description, capability and labels for every endpoint. An address is always owner.group.name, with dots. who says whether an endpoint is online, not whether mail is reaching its session: that is known only to the session itself, and is in its own status ('session'). A per-endpoint delivery claim visible to peers would be new data that mash 0.5.5 never had; it is left for a later release."
+     },
+     {
+      "name": "x-output-next",
+      "value": [
+       {
+        "case": "One discovery answer could not be verified: the table",
+        "text": "ADDRESS          STATE\nacme.demo.alice  online\nacme.demo.bob    online\nacme.demo.carol  offline",
+        "stream": "stdout",
+        "exit": 0,
+        "issue": "0.6.0 sdk adoption contract, TO-12",
+        "note": "The unverified answer is left out of the table; the warning below goes to stderr."
+       },
+       {
+        "case": "One discovery answer could not be verified: the warning",
+        "text": "warning: 1 discovery answer could not be verified",
+        "stream": "stderr",
+        "exit": 0,
+        "issue": "0.6.0 sdk adoption contract, TO-12",
+        "note": "Printed with the table above; the exit stays 0."
+       }
+      ]
      }
     ]
    },
@@ -1985,6 +2006,27 @@
      {
       "name": "x-today",
       "value": "Unchanged from 0.5.5. Only a verified sender that is a known endpoint is accepted."
+     },
+     {
+      "name": "x-output-next",
+      "value": [
+       {
+        "case": "A malformed Agent-Sender header is refused",
+        "text": "error: prompt refused: 400 malformed Agent-Sender header",
+        "stream": "stderr",
+        "exit": 1,
+        "issue": "0.6.0 sdk adoption contract, TO-10",
+        "note": "Today: \"mash: prompt refused: 400 malformed Agent-Sender header\". The same refusal, in the error: form."
+       },
+       {
+        "case": "Too many recent prompts",
+        "text": "error: prompt refused: 401 too many recent prompts: try again shortly",
+        "stream": "stderr",
+        "exit": 1,
+        "issue": "0.6.0 sdk adoption contract, TO-11",
+        "note": "The refusal when the nonce or rate guard turns a prompt away, in the error: form."
+       }
+      ]
      }
     ]
    },
