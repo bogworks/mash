@@ -254,27 +254,32 @@ func TestScanOnDiskReadsTheServesRecord(t *testing.T) {
 	}
 }
 
-// A shell reads the skipped scan from the serve's record, only while that serve exists, and a record without it says none.
-func TestScanSkipOnDiskReadsTheServesRecord(t *testing.T) {
+// A shell derives the skipped scan from the directory, with no record: the scan is not done and the directory is not
+// writable. The access check is replaced, as a chmod does not block a root test.
+func TestScanSkipOnDiskIsDerivedFromTheDirectory(t *testing.T) {
+	old := DirAccessible
+	t.Cleanup(func() { DirAccessible = old })
 	sp := spool.Spool{Dir: t.TempDir()}
+	list := filepath.Join(sp.Dir, malformedSeqsFile)
+	writable := true
+	DirAccessible = func(string) bool { return writable }
 	if got := ScanSkipOnDisk(sp); got != "" {
-		t.Fatalf("no record, yet skipped: %q", got)
+		t.Fatalf("writable, yet skipped: %q", got)
 	}
-	host, _ := os.Hostname()
-	rec := HookRecord{Since: time.Now(), Host: host, PID: strconv.Itoa(os.Getpid()), ScanSkipped: "/state/dir"}
-	rec.Start, _ = procStart(os.Getpid())
-	recordTo(t, sp, rec)
-	if got := ScanSkipOnDisk(sp); got != "/state/dir" {
-		t.Fatalf("the record says skipped: %q", got)
+	writable = false
+	if got := ScanSkipOnDisk(sp); got != sp.Dir {
+		t.Fatalf("not done and unwritable: %q", got)
 	}
-	rec.ScanSkipped = "" // a later start that could write scanned
-	recordTo(t, sp, rec)
+	if err := writeSeqList(list, seqList{ID: "s", Scanned: 3, Done: true}); err != nil {
+		t.Fatal(err)
+	}
 	if got := ScanSkipOnDisk(sp); got != "" {
-		t.Fatalf("the record says none: %q", got)
+		t.Fatalf("scan done, yet skipped: %q", got)
 	}
-	rec.ScanSkipped, rec.PID = "/state/dir", "999999999"
-	recordTo(t, sp, rec)
-	if got := ScanSkipOnDisk(sp); got != "" {
-		t.Fatalf("a serve that is gone skips nothing: %q", got)
+	// A directory not made yet is as writable as its nearest existing ancestor.
+	var asked string
+	DirAccessible = func(d string) bool { asked = d; return false }
+	if got := ScanSkipOnDisk(spool.Spool{Dir: filepath.Join(sp.Dir, "new", "deeper")}); got == "" || asked != sp.Dir {
+		t.Fatalf("missing dir: %q asked %q", got, asked)
 	}
 }

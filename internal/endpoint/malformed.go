@@ -248,11 +248,11 @@ func (e *Endpoint) StoredScanSkipped() string {
 	return ""
 }
 
-// skipScan notes that the scan was skipped because dir cannot be written, and records it for status and doctor.
+// skipScan notes that the scan was skipped because dir cannot be written, for the session's status and doctor. A shell
+// derives the same from the directory (ScanSkipOnDisk): the record would be written to dir itself.
 func (e *Endpoint) skipScan(dir string, err error) {
 	e.log.Printf("mash: stored mail not checked: the state directory is not writable: %v", err)
 	e.scanSkipDir.Store(&dir)
-	e.RecordHookState()
 }
 
 // scanStored is the one-time scan (REQ-006 item 3): once per stream identity it reads the stream's [first, last],

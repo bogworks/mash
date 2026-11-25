@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strconv"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/bogworks/mash/internal/spool"
 )
@@ -34,15 +37,12 @@ const (
 type HookRecord struct {
 	Hooks string `json:"hooks"` // "", HookSuspected or HookDegraded: what only serve knows
 	// Scanning is true while serve checks the stored mail before it delivers any (malformed.go): status at a shell says not ready.
-	Scanning bool `json:"scanning,omitempty"`
-	// ScanSkipped is the state directory that was not writable at the start, so the stored-mail scan was skipped: it is
-	// in the record only while that lasts, and a later serve that can write scans and records none.
-	ScanSkipped string    `json:"scan_skipped,omitempty"`
-	Since       time.Time `json:"since"`
-	Host        string    `json:"host"`
-	PID         string    `json:"pid"`
-	Start       string    `json:"start,omitempty"`
-	At          time.Time `json:"at"`
+	Scanning bool      `json:"scanning,omitempty"`
+	Since    time.Time `json:"since"`
+	Host     string    `json:"host"`
+	PID      string    `json:"pid"`
+	Start    string    `json:"start,omitempty"`
+	At       time.Time `json:"at"`
 }
 
 // hookStateOf is the hook state from the spool's own files and the detector's verdict. A hook run since the bind (the
@@ -124,7 +124,7 @@ func (e *Endpoint) RecordHookState() {
 	if !own {
 		e.hookRecorded.Store(nil)
 	}
-	rec := HookRecord{Since: since, PID: strconv.Itoa(os.Getpid()), Scanning: e.scanning.Load(), ScanSkipped: e.StoredScanSkipped()}
+	rec := HookRecord{Since: since, PID: strconv.Itoa(os.Getpid()), Scanning: e.scanning.Load()}
 	rec.Host, _ = os.Hostname()
 	rec.Start, _ = procStart(os.Getpid())
 	// The detector's state as it stands: no call is ending now, so none is supplied (a synthetic call time would make one
@@ -222,13 +222,34 @@ func ScanOnDisk(sp spool.Spool) bool {
 	return ok && rec.Scanning
 }
 
-// ScanSkipOnDisk is the state directory the live serve of this machine's session found not writable, so that it skipped
-// the stored-mail scan ("" when none did, or when the scan ran), from what it recorded in the spool.
-func ScanSkipOnDisk(sp spool.Spool) string {
-	if rec, ok := liveRecord(sp); ok {
-		return rec.ScanSkipped
+// DirAccessible is whether this process can write to dir, by asking the system without writing anything (the hook record
+// lives in the same directory, so an unwritable one cannot say so itself). Exported as a var so that a test sets it: a chmod does
+// not block a root test.
+var DirAccessible = func(dir string) bool { return unix.Access(dir, unix.W_OK) == nil }
+
+// writableDir is DirAccessible for the nearest existing directory at or above dir: the scan makes the directory, so one
+// that does not exist yet is as writable as the first ancestor that does.
+func writableDir(dir string) bool {
+	for {
+		if _, err := os.Stat(dir); err == nil {
+			return DirAccessible(dir)
+		}
+		up := filepath.Dir(dir)
+		if up == dir {
+			return false
+		}
+		dir = up
 	}
-	return ""
+}
+
+// ScanSkipOnDisk is, at a shell, the state directory the stored-mail scan skips ("" when it does not): the scan is not
+// done (the list has no "scanned" line) and this process cannot write the directory, which is what makes serve skip it.
+// It is derived, not read from a record, because the record is kept in the very directory that is not writable.
+func ScanSkipOnDisk(sp spool.Spool) string {
+	if sp.Dir == "" || readSeqList(filepath.Join(sp.Dir, malformedSeqsFile)).Done || writableDir(sp.Dir) {
+		return ""
+	}
+	return sp.Dir
 }
 
 // liveRecord is the record of a serve of this machine that still exists.
