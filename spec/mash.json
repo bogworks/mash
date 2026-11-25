@@ -1091,7 +1091,7 @@
        },
        {
         "case": "While stored mail is checked before delivery",
-        "text": "acme.demo.bob: not ready: checking stored mail before delivery\nhint: mash doctor",
+        "text": "acme.demo.bob: not ready: mail is waiting while stored mail is checked\nhint: mash doctor",
         "stream": "stdout",
         "exit": 1,
         "note": "TO-14, CHG-16, REQ-006. The first start of the switched-on build checks the stored mail once before it delivers any, and `status` is not ready for that one pass, in the form of every other not-ready case. `reason_code` is `checking_stored_mail`. It happens once, on the first start after the upgrade; nothing needs doing, and a later `status` is ready."
@@ -1311,7 +1311,7 @@
        },
        {
         "case": "While stored mail is checked before delivery",
-        "text": "delivery  FAIL  checking stored mail before delivery\n\n1 problem.",
+        "text": "delivery  FAIL  mail is waiting while stored mail is checked\n\n1 problem.",
         "stream": "stdout",
         "exit": 1,
         "note": "TO-14, CHG-16. The `delivery` row has the same words as `mash status`, and `fix` is null in the JSON (nothing to do: it happens once, on the first start after the upgrade), so there is no hint."

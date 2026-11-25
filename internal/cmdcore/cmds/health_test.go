@@ -447,7 +447,7 @@ func TestDoctorMatchesSpec(t *testing.T) {
 		case "While stored mail is checked before delivery":
 			_, out, _ := runDoctor(report("acme.demo.bob", false, ok("config", ""),
 				cmds.HealthCheck{Name: "delivery", State: cmds.CheckFail, Detail: cmds.ReasonStoredScan}), cliframe.Global{})
-			if !strings.Contains(out, "delivery  FAIL  checking stored mail before delivery\n\n1 problem.\n") || oc["text"] != "delivery  FAIL  "+cmds.ReasonStoredScan+"\n\n1 problem." {
+			if !strings.Contains(out, "delivery  FAIL  mail is waiting while stored mail is checked\n\n1 problem.\n") || oc["text"] != "delivery  FAIL  "+cmds.ReasonStoredScan+"\n\n1 problem." {
 				t.Errorf("%s: %q, spec %q", oc["case"], out, oc["text"])
 			}
 			continue

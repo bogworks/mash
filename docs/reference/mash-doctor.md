@@ -231,7 +231,7 @@ hint: claude plugin install mash@mash
 Stream: stdout. Exit code: 1.
 
 ```text
-delivery  FAIL  checking stored mail before delivery
+delivery  FAIL  mail is waiting while stored mail is checked
 
 1 problem.
 ```

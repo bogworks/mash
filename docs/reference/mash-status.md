@@ -170,7 +170,7 @@ hint: mash doctor
 Stream: stdout. Exit code: 1.
 
 ```text
-acme.demo.bob: not ready: checking stored mail before delivery
+acme.demo.bob: not ready: mail is waiting while stored mail is checked
 hint: mash doctor
 ```
 
