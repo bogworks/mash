@@ -78,14 +78,24 @@ func TestInboxUsageAndOldVerb(t *testing.T) {
 // TestEndpointInboxJSONGolden pins the bytes of the JSON with a fixed inspection.
 func TestEndpointInboxJSONGolden(t *testing.T) {
 	in := &admin.InboxInspection{
-		Stream:   admin.InspectedStream{Name: "inbox-acme_team1_alpha", FirstSeq: 1, LastSeq: 4, Messages: 4, Bytes: 812},
+		Refused:  3,
+		Stream:   admin.InspectedStream{Name: "inbox-acme_team1_alpha", FirstSeq: 1, LastSeq: 5, Messages: 5, Bytes: 812},
 		Consumer: &admin.InspectedConsumer{Name: "deliver", AckFloor: admin.Cursor{Stream: 1, Consumer: 1}, Delivered: admin.Cursor{Stream: 3, Consumer: 3}, NumPending: 1, NumRedelivered: 0, NumAckPending: 2},
 	}
 	ts := time.Date(2026, 11, 12, 10, 0, 0, 0, time.UTC)
-	for i, tr := range []string{"verified", "claimed", "forged", "unknown-signer"} {
+	// claimed and unknown-signer mail was not verified, so each has that class as its reason; a header fault is shown as
+	// refused with its class and no sender (REQ-006, CHG-9); forged and verified mail have no reason
+	for i, tr := range []string{"verified", "claimed", "forged", "unknown-signer", "malformed"} {
 		seq := uint64(i + 1)
-		in.Messages = append(in.Messages, admin.InspectedMessage{Seq: seq, MsgID: fmt.Sprintf("id%d", seq), Sender: "acme_team1_bob", Trust: tr,
-			StoredAt: ts.Add(time.Duration(i) * time.Minute), Size: 10 * (i + 1), Kind: "message", State: admin.DeliveryState(seq, in.Consumer)})
+		m := admin.InspectedMessage{Seq: seq, MsgID: fmt.Sprintf("id%d", seq), Sender: "acme_team1_bob", Trust: tr,
+			StoredAt: ts.Add(time.Duration(i) * time.Minute), Size: 10 * (i + 1), Kind: "message", State: admin.DeliveryState(seq, in.Consumer)}
+		switch tr {
+		case "claimed", "unknown-signer":
+			m.Reason = "not verified"
+		case "malformed":
+			m.Sender, m.Reason = "?", "control character in name"
+		}
+		in.Messages = append(in.Messages, m)
 	}
 	var buf strings.Builder
 	writeJSON(&buf, buildInboxJSON(sap.Address{Owner: "acme", Group: "team1", Instance: "alpha"}, in))
@@ -118,7 +128,8 @@ func TestEndpointInboxJSONGolden(t *testing.T) {
 	}
 }
 
-// TestEndpointInboxTable pins the text table: the TRUST column, malformed shown as forged, with DELIVERED yes or no only.
+// TestEndpointInboxTable pins the text table: the TRUST column, a header fault shown as refused (CHG-9) with its class as the
+// REASON, not-verified mail with its own label and the class not verified, DELIVERED yes or no only.
 func TestEndpointInboxTable(t *testing.T) {
 	addr := sap.Address{Owner: "acme", Group: "demo", Instance: "bob"}
 	now := time.Date(2026, 11, 19, 12, 0, 0, 0, time.UTC)
@@ -128,8 +139,10 @@ func TestEndpointInboxTable(t *testing.T) {
 		Messages: []admin.InspectedMessage{
 			{Seq: 1, Sender: "acme_demo_alice", Trust: "verified", StoredAt: now.Add(-2 * time.Minute), Size: 48, Kind: "task", State: admin.DeliveryState(1, nil)},
 			{Seq: 2, Sender: "acme_lab_mallet", Trust: "forged", StoredAt: now.Add(-time.Minute), Size: 61, Kind: "task", State: admin.DeliveryState(2, nil)},
-			{Seq: 3, Sender: "acme_lab_mallet", Trust: "malformed", StoredAt: now.Add(-time.Minute), Size: 5, Kind: "task", State: admin.DeliveryState(3, nil)},
+			{Seq: 3, Sender: "?", Trust: "malformed", Reason: "control character in name and a very long tail of words that goes on past column seventy-nine", StoredAt: now.Add(-time.Minute), Size: 5, State: admin.DeliveryState(3, nil)},
 			{Seq: 4, Sender: "acme_demo_alice", Trust: "", StoredAt: now.Add(-time.Minute), Size: 5, Kind: "task", State: admin.DeliveryState(4, in3())},
+			{Seq: 5, Sender: "?", Trust: "absent", Reason: "not verified", StoredAt: now.Add(-time.Minute), Size: 7, Kind: "task", State: admin.DeliveryState(5, nil)},
+			{Seq: 6, Sender: "?", Trust: "malformed", StoredAt: now.Add(-time.Minute), Size: 9, State: admin.DeliveryState(6, nil)},
 		},
 	}
 	rep := buildInboxJSON(addr, in)
@@ -138,15 +151,18 @@ func TestEndpointInboxTable(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := "\n" +
-		"NUMBER  FROM             WHEN    TRUST     DELIVERED  KIND  SIZE\n" +
+		"NUMBER  FROM             WHEN    TRUST     DELIVERED  KIND  SIZE  REASON\n" +
 		"1       alice            2m ago  verified  no         task  48 B\n" +
 		"2       acme.lab.mallet  1m ago  forged    no         task  61 B\n" +
-		"3       acme.lab.mallet  1m ago  forged    no         task  5 B\n" +
-		"4       alice            1m ago  -         yes        task  5 B\n"
+		"3       ?                1m ago  refused   no         -     5 B   control char\u2026\n" +
+		"4       alice            1m ago  -         yes        task  5 B\n" +
+		"5       ?                1m ago  absent    no         task  7 B   not verified\n" +
+		"6       ?                1m ago  refused   no         -     9 B   unreadable s…\n"
 	if buf.String() != want {
 		t.Errorf("table:\n%s\nwant:\n%s", buf.String(), want)
 	}
-	if rep.Messages[1].Trust != "forged" || rep.Messages[1].Delivered || rep.Messages[2].Trust != "forged" {
+	if rep.Messages[1].Trust != "forged" || rep.Messages[1].Delivered || rep.Messages[2].Trust != "refused" || rep.Messages[2].Reason == "" || rep.Messages[1].Reason != "" ||
+		rep.Messages[4].Trust != "absent" || rep.Messages[4].Reason != "not verified" || rep.Messages[5].Reason != "unreadable sender header" {
 		t.Errorf("json rows: %+v", rep.Messages)
 	}
 }
@@ -422,7 +438,7 @@ func TestEndpointInboxLive(t *testing.T) {
 	inboxNow = func() time.Time { return time.Now().Add(2 * time.Minute) }
 	t.Cleanup(func() { inboxNow = time.Now })
 	txt, errb, code := ctlRun(t, f.e, "endpoint", "inbox", "o.g.box")
-	if code != 0 || errb != "" || !strings.HasPrefix(txt, "6 messages for o.g.box, 2 not delivered.\n\nNUMBER  FROM") ||
+	if code != 0 || errb != "" || !strings.HasPrefix(txt, "6 messages for o.g.box, 2 not delivered, 4 refused.\n\nNUMBER  FROM") ||
 		strings.Join(inboxRows(txt), ",") != "1,2,3,4,5,6" || !strings.Contains(txt, "2m ago") {
 		t.Errorf("text: %d %q\n%s", code, errb, txt)
 	}
@@ -517,7 +533,7 @@ func TestEndpointInboxNoConsumerAndRefusals(t *testing.T) {
 	if code != 0 || json.Unmarshal([]byte(out), &r) != nil || r.Total != 2 || r.Undelivered != 2 || len(r.Messages) != 2 || r.Messages[0].Delivered || r.Messages[1].Delivered {
 		t.Fatalf("no consumer: %d %q %q", code, out, errb)
 	}
-	if txt, _, code := ctlRun(t, f.e, "endpoint", "inbox", "o.g.plain"); code != 0 || !strings.HasPrefix(txt, "2 messages for o.g.plain, 2 not delivered.\n") {
+	if txt, _, code := ctlRun(t, f.e, "endpoint", "inbox", "o.g.plain"); code != 0 || !strings.HasPrefix(txt, "2 messages for o.g.plain, 2 not delivered, 2 refused.\n") {
 		t.Errorf("text without consumer: %d %q", code, txt)
 	}
 	for _, addr := range []string{"o.g.nobody", "no.such.endpoint"} {

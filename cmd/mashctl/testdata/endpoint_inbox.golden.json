@@ -1,7 +1,8 @@
 {
   "address": "acme.team1.alpha",
-  "total": 4,
+  "total": 5,
   "undelivered": 1,
+  "refused": 3,
   "messages": [
     {
       "number": 1,
@@ -17,7 +18,8 @@
       "trust": "claimed",
       "delivered": true,
       "kind": "message",
-      "size": 20
+      "size": 20,
+      "reason": "not verified"
     },
     {
       "number": 3,
@@ -33,7 +35,17 @@
       "trust": "unknown-signer",
       "delivered": false,
       "kind": "message",
-      "size": 40
+      "size": 40,
+      "reason": "not verified"
+    },
+    {
+      "number": 5,
+      "from": "?",
+      "trust": "refused",
+      "delivered": false,
+      "kind": "message",
+      "size": 50,
+      "reason": "control character in name"
     }
   ]
 }

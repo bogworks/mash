@@ -52,6 +52,64 @@ NUMBER  FROM  WHEN     STATE  URGENT  KIND      MESSAGE
 2       bob   8s ago   new    yes     question  ready?
 ```
 
+### A refused message
+
+Stream: stdout. Exit code: 0.
+
+```text
+3 messages for acme.demo.alice, 1 new, 0 urgent, 1 refused.
+
+NUMBER  FROM  WHEN     STATE    URGENT  KIND  MESSAGE
+1       bob   2h ago   read     no      task  lunch at noon?
+2       bob   10s ago  new      no      task  ready?
+3       ?     1h ago   refused  -       -     control character in name
+```
+
+### Every kind side by side
+
+Stream: stdout. Exit code: 0.
+
+```text
+17 messages for o.dev.bob, 0 new, 0 urgent, 12 refused.
+
+NUMBER  FROM       WHEN    STATE    URGENT  KIND  MESSAGE
+1       alice      3m ago  read     no      task  verified: real mash send fro…
+2       UCNY…4UHK  3m ago  read     no      task  claimed: header without a si…
+3       UCVG…3VVW  3m ago  read     no      task  unknown-signer: signed by a …
+4       ?          3m ago  read     no      task  absent: no Agent-Sender head…
+5       frank      3m ago  read     no      task  stale: signed an hour before…
+6       ?          2m ago  refused  -       -     not verified
+7       ?          2m ago  refused  -       -     header too long
+8       ?          2m ago  refused  -       -     time not in UTC
+9       ?          2m ago  refused  -       -     control character in name
+10      ?          2m ago  refused  -       -     name too long
+11      ?          2m ago  refused  -       -     broken character in name
+12      ?          1m ago  refused  -       -     a field appears twice
+13      ?          1m ago  refused  -       -     space in subject
+14      ?          1m ago  refused  -       -     signature unreadable
+15      ?          1m ago  refused  -       -     empty sender header
+16      ?          1m ago  refused  -       -     two sender headers
+17      ?          1m ago  refused  -       -     unreadable sender header
+```
+
+### --json, a refused message
+
+Stream: stdout. Exit code: 0.
+
+```text
+{
+ "number": 3,
+ "from": "?",
+ "sent": "2026-11-19T08:44:12Z",
+ "state": "refused",
+ "urgent": false,
+ "kind": "",
+ "trust": "refused",
+ "preview": "",
+ "reason": "control character in name"
+}
+```
+
 ### A long message, or one of several lines
 
 Stream: stdout. Exit code: 0.
@@ -196,6 +254,33 @@ NUMBER  FROM  WHEN     STATE  URGENT  KIND      MESSAGE
 2       bob   8s ago   new    yes     question  ready?
 ```
 
+### The class strings
+
+Stream: stdout. Exit code: 0.
+
+```text
+not verified
+header too long
+time not in UTC
+control character in name
+name too long
+broken character in name
+a field appears twice
+space in subject
+signature unreadable
+empty sender header
+two sender headers
+unreadable sender header
+header is not a JSON object
+version missing
+version is not a number
+field is not text
+account or user not valid
+signed header incomplete
+message id not valid
+time not valid
+```
+
 ## JSON
 
 With `--json` the result is this shape. The values are an example.
@@ -206,6 +291,7 @@ With `--json` the result is this shape. The values are an example.
   "total": 2,
   "new": 2,
   "urgent": 1,
+  "refused": 0,
   "exact": true,
   "wake_count": 15,
   "over_wake_count": false,
@@ -237,7 +323,10 @@ FROM shows only the name when the sender is in your own owner and group.
 MESSAGE is the sender's words, as untrusted as the full text; it is not quoted
 because the column already marks it. It shows the first line of the text, cut
 to fit 80 columns and ending in … when there is more; mash read shows all of
-it. The JSON carries the same cut text as 'preview'.
+it. The JSON carries the same cut text as 'preview'. A message mash refused is
+listed too, with the state `refused`, FROM `?` and its class as MESSAGE and as
+`reason`: never its body, its preview or its sender. It stays in the list, and
+in the count, until it ages out of the stream.
 
 ## What it replaces
 

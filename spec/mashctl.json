@@ -1714,9 +1714,16 @@
         "value": [
          {
           "case": "Messages",
-          "text": "2 messages for acme.demo.bob, 1 not delivered.\n\nNUMBER  FROM   WHEN    TRUST     DELIVERED  KIND  SIZE\n7       alice  1m ago  verified  yes        task  48 B\n8       ?      1m ago  absent    no         task  61 B",
+          "text": "2 messages for acme.demo.bob, 1 not delivered, 1 refused.\n\nNUMBER  FROM   WHEN    TRUST     DELIVERED  KIND  SIZE  REASON\n7       alice  1m ago  verified  yes        task  48 B\n8       ?      1m ago  absent    no         task  61 B  not verified",
           "stream": "stdout",
           "exit": 0
+         },
+         {
+          "case": "A refused message",
+          "text": "2 messages for acme.demo.bob, 1 not delivered, 1 refused.\n\nNUMBER  FROM   WHEN    TRUST     DELIVERED  KIND  SIZE  REASON\n7       alice  1m ago  verified  yes        task  48 B\n8       ?      1m ago  refused   no         -     61 B  two sender headers",
+          "stream": "stdout",
+          "exit": 0,
+          "note": "TO-6, REQ-006, CHG-9. The header counts every message mash refused, for either reason, and the refused messages are among the not-delivered ones. TRUST is `refused` where 0.5.9 printed `forged` for a message with a header fault, and the class is the REASON. A message that was not verified keeps its trust label and gets `not verified` as its REASON. The REASON column is the last cell and the only one cut, with `…` at 79 columns, as a preview is, and is named in the header only when some message has one. `--json` carries the whole class."
          }
         ]
        },
@@ -1726,6 +1733,7 @@
          "address": "acme.demo.bob",
          "total": 2,
          "undelivered": 1,
+         "refused": 1,
          "messages": [
           {
            "number": 7,
@@ -1741,7 +1749,8 @@
            "trust": "absent",
            "delivered": false,
            "kind": "task",
-           "size": 61
+           "size": 61,
+           "reason": "not verified"
           }
          ]
         }
@@ -1759,7 +1768,7 @@
        },
        {
         "name": "x-notes",
-        "value": "An administrator sees everything stored. FROM is the address a message claims, and '?' when it names no sender at all (the same '?' in the JSON); messages are delivered in order, so a delivered message never follows an undelivered one; TRUST says whether that claim was proven, in mash's own labels: verified, unknown-signer, claimed, absent, stale or forged. DELIVERED is yes or no, and means only that the endpoint took the message off the server. Whether the endpoint then showed it or refused it is decided on the endpoint's own machine and is not something mashctl can see: by default an endpoint refuses everything that is not verified, so a 'yes' beside any other trust label most likely means it was refused."
+        "value": "An administrator sees everything stored. FROM is the address a message claims, and '?' when it names no sender at all (the same '?' in the JSON); messages are delivered in order, so a delivered message never follows an undelivered one; TRUST says whether that claim was proven, in mash's own labels: verified, unknown-signer, claimed, absent, stale, forged or refused. `refused` is a message with a header fault: its REASON is the class (the same words as mash inbox shows), and the JSON has the same class as 'reason', present on a refused message and on a message that was not verified, absent on the others. 'refused' in the JSON object counts every message mash refused, for either reason, that is still in the stream; a message that was not verified keeps its trust label and gets `not verified` as its reason. DELIVERED is yes or no, and means only that the endpoint took the message off the server. Whether the endpoint then showed it or refused it is decided on the endpoint's own machine and is not something mashctl can see: by default an endpoint refuses everything that is not verified, so a 'yes' beside any other trust label most likely means it was refused."
        }
       ]
      },

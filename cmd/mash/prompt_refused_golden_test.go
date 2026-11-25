@@ -94,3 +94,14 @@ func TestPromptFailureKeepsConfigExitCode(t *testing.T) {
 		}
 	}
 }
+
+// TO-8: a prompt that signing refuses is the spec's one line in style A, with no hint, exit 1 (CHG-8, CHG-17).
+func TestPromptSigningRefusalMatchesSpec(t *testing.T) {
+	c, ok := specCases(t, "prompt")["A prompt that signing refuses"]
+	if !ok {
+		t.Fatal("spec/mash.json has no 'A prompt that signing refuses' case for prompt")
+	}
+	var stdout, stderr bytes.Buffer
+	code := cliframe.Report(&stdout, &stderr, promptFailure(errors.New("not sent: could not sign: your name is too long")), false)
+	c.check(t, ran{code: code, out: stdout.String(), errs: stderr.String()})
+}

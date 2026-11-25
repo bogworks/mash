@@ -46,6 +46,14 @@ Stream: stdout. Exit code: 0.
 (what it prints today; unchanged in 0.5.6)
 ```
 
+### A prompt that signing refuses
+
+Stream: stderr. Exit code: 1.
+
+```text
+error: not sent: could not sign: your name is too long
+```
+
 ## MCP tool
 
 [`reply`](mcp-reply.md)

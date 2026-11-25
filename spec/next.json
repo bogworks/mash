@@ -163,16 +163,6 @@
    "issue": "#1287",
    "note": "From mash-sdk (lead #833). One wording for one situation. --remove still refuses whenever the port is held, and the error names the holder by pid: \"(pid 12)\" for one, \"(pids 12, 34)\" for several, listed once each and nothing else printed about them; the pid and the port vary. No paths. The hint is the retry: the script has already run --stop before it checks the port, so what holds it is something else (for example a wrapper that runs nats-server); once that is stopped, --remove finishes. With a folder other than the default (~/mash-nats), the hint adds --dir <folder>. v0.5.8 printed a sentence for the hint. The \"removing anyway\" line is dropped: there is no remove-anyway path. The case where no pid is visible is not changed here.",
    "replaces": "error: something still listens on 127.0.0.1:PORT; nothing was removed"
-  },
-  {
-   "id": "class-strings",
-   "where": "sender classes",
-   "case": "The frozen class strings",
-   "text": "not verified\nheader too long\ntime not in UTC\ncontrol character in name\nname too long\nbroken character in name\na field appears twice\nspace in subject\nsignature unreadable\nempty sender header\ntwo sender headers\nunreadable sender header\nheader is not a JSON object\nversion missing\nversion is not a number\nfield is not text\naccount or user not valid\nsigned header incomplete\nmessage id not valid\ntime not valid",
-   "stream": "stdout",
-   "exit": 0,
-   "issue": "0.6.0 sdk adoption contract, REQ-017",
-   "note": "The class strings are part of the JSON contract (REQ-017). The first twelve match the TO-1 rows of the Gate 1 render (#1560) byte for byte; the rest are the other malformed cases mash refuses today, which S4 adds to the spec. `not verified` is a refusal reason, not a trust kind: it is the class of a forged sender only. Stays in spec/next.json until W writes the tool entries."
   }
  ],
  "rules_next": []
