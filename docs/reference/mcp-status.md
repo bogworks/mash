@@ -44,7 +44,8 @@ which contains the usual one. The values are an example.
     "storage": "ok"
   },
   "refused": 0,
-  "refused_by_class": {}
+  "refused_by_class": {},
+  "stored_mail": null
 }
 ```
 

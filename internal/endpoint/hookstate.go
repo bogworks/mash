@@ -34,12 +34,15 @@ const (
 type HookRecord struct {
 	Hooks string `json:"hooks"` // "", HookSuspected or HookDegraded: what only serve knows
 	// Scanning is true while serve checks the stored mail before it delivers any (malformed.go): status at a shell says not ready.
-	Scanning bool      `json:"scanning,omitempty"`
-	Since    time.Time `json:"since"`
-	Host     string    `json:"host"`
-	PID      string    `json:"pid"`
-	Start    string    `json:"start,omitempty"`
-	At       time.Time `json:"at"`
+	Scanning bool `json:"scanning,omitempty"`
+	// ScanSkipped is the state directory that was not writable at the start, so the stored-mail scan was skipped: it is
+	// in the record only while that lasts, and a later serve that can write scans and records none.
+	ScanSkipped string    `json:"scan_skipped,omitempty"`
+	Since       time.Time `json:"since"`
+	Host        string    `json:"host"`
+	PID         string    `json:"pid"`
+	Start       string    `json:"start,omitempty"`
+	At          time.Time `json:"at"`
 }
 
 // hookStateOf is the hook state from the spool's own files and the detector's verdict. A hook run since the bind (the
@@ -121,7 +124,7 @@ func (e *Endpoint) RecordHookState() {
 	if !own {
 		e.hookRecorded.Store(nil)
 	}
-	rec := HookRecord{Since: since, PID: strconv.Itoa(os.Getpid()), Scanning: e.scanning.Load()}
+	rec := HookRecord{Since: since, PID: strconv.Itoa(os.Getpid()), Scanning: e.scanning.Load(), ScanSkipped: e.StoredScanSkipped()}
 	rec.Host, _ = os.Hostname()
 	rec.Start, _ = procStart(os.Getpid())
 	// The detector's state as it stands: no call is ending now, so none is supplied (a synthetic call time would make one
@@ -217,6 +220,15 @@ func SessionOnDisk(sp spool.Spool) (hooks, storage string, ok bool) {
 func ScanOnDisk(sp spool.Spool) bool {
 	rec, ok := liveRecord(sp)
 	return ok && rec.Scanning
+}
+
+// ScanSkipOnDisk is the state directory the live serve of this machine's session found not writable, so that it skipped
+// the stored-mail scan ("" when none did, or when the scan ran), from what it recorded in the spool.
+func ScanSkipOnDisk(sp spool.Spool) string {
+	if rec, ok := liveRecord(sp); ok {
+		return rec.ScanSkipped
+	}
+	return ""
 }
 
 // liveRecord is the record of a serve of this machine that still exists.

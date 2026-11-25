@@ -253,3 +253,28 @@ func TestScanOnDiskReadsTheServesRecord(t *testing.T) {
 		t.Fatal("a serve that is gone is not scanning")
 	}
 }
+
+// A shell reads the skipped scan from the serve's record, only while that serve exists, and a record without it says none.
+func TestScanSkipOnDiskReadsTheServesRecord(t *testing.T) {
+	sp := spool.Spool{Dir: t.TempDir()}
+	if got := ScanSkipOnDisk(sp); got != "" {
+		t.Fatalf("no record, yet skipped: %q", got)
+	}
+	host, _ := os.Hostname()
+	rec := HookRecord{Since: time.Now(), Host: host, PID: strconv.Itoa(os.Getpid()), ScanSkipped: "/state/dir"}
+	rec.Start, _ = procStart(os.Getpid())
+	recordTo(t, sp, rec)
+	if got := ScanSkipOnDisk(sp); got != "/state/dir" {
+		t.Fatalf("the record says skipped: %q", got)
+	}
+	rec.ScanSkipped = "" // a later start that could write scanned
+	recordTo(t, sp, rec)
+	if got := ScanSkipOnDisk(sp); got != "" {
+		t.Fatalf("the record says none: %q", got)
+	}
+	rec.ScanSkipped, rec.PID = "/state/dir", "999999999"
+	recordTo(t, sp, rec)
+	if got := ScanSkipOnDisk(sp); got != "" {
+		t.Fatalf("a serve that is gone skips nothing: %q", got)
+	}
+}

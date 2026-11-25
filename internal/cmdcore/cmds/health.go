@@ -37,6 +37,37 @@ const ReasonMailHeld = "mail is held: its folder cannot be written"
 // the stored mail before it delivers any (TO-14). It happens once; there is nothing to do.
 const ReasonStoredScan = "mail is waiting while stored mail is checked"
 
+// StoredMailReason is why the scan was skipped, as status --detail --json words it.
+const StoredMailReason = "state directory not writable"
+
+// StoredMailFix is the stored mail row's fix in doctor --json.
+const StoredMailFix = "make that folder writable, then restart the session"
+
+// StoredMail is the "stored_mail" object of status --detail --json: present only while the first start's scan of the stored
+// mail is skipped because the state directory is not writable.
+type StoredMail struct {
+	Checked bool   `json:"checked"`
+	Dir     string `json:"dir"`
+	Reason  string `json:"reason"`
+}
+
+// storedMailNotChecked is what status --detail and doctor say after "not checked: ".
+func storedMailNotChecked(dir string) string { return "not checked: " + dir + " is not writable" }
+
+// StoredMailCheck is doctor's stored mail row for a skipped scan in dir; it is a skip, so it changes neither the verdict nor
+// the exit status.
+func StoredMailCheck(dir string) HealthCheck {
+	return HealthCheck{Name: CheckStoredMail, State: CheckSkip, Detail: storedMailNotChecked(dir), Fix: StoredMailFix}
+}
+
+// storedMailLine is the stored mail row of status --detail ("" when the scan is not skipped).
+func storedMailLine(dir string) string {
+	if dir == "" {
+		return ""
+	}
+	return "\nstored mail:    " + storedMailNotChecked(dir)
+}
+
 // The ways a session can fail to hold its endpoint (HealthReport.Lease), and the words for them. Asked inside a session,
 // status and doctor report on that session itself: "ready, online" means this session holds the endpoint.
 const (
@@ -136,6 +167,8 @@ const (
 	// CheckDelivery is whether mail that arrives can be stored on this machine. It is checked only inside a session.
 	CheckDelivery = "delivery"
 	CheckRefused  = "refused"
+	// CheckStoredMail is the row doctor shows only while the stored-mail scan is skipped for want of a writable state dir.
+	CheckStoredMail = "stored mail"
 )
 
 // The reason codes of status --detail: a fixed word beside the free-text reason. Each names the failure that produces it.
@@ -249,6 +282,9 @@ type HealthReport struct {
 	// StoredScan is true while serve checks the stored mail before it delivers any, once, at the first start of the
 	// switched-on build: status says not ready with ReasonStoredScan.
 	StoredScan bool
+	// StoredSkipDir is the state directory that was not writable when the scan was due, so that it was skipped; "" when it
+	// ran or was not needed. Status --detail and doctor show it (a skip, not a failure).
+	StoredSkipDir string
 	// Refused is the refused messages the inbox still holds, from the endpoint's two lists (the refused row, status --detail).
 	Refused RefusedCounts
 	// Lease is "" at a shell and in a session that holds its endpoint; otherwise LeaseOther, LeaseLost or LeaseFailed
@@ -333,6 +369,7 @@ type StatusResult struct {
 	reasonCode string
 	session    *SessionState
 	refused    RefusedCounts
+	storedSkip string
 }
 
 // StatusDetail is status's fuller object: the usual four things, then reason_code and session. reason_code is a fixed
@@ -348,20 +385,26 @@ type StatusDetail struct {
 	// when none): always present with --detail (TO-4).
 	Refused        int            `json:"refused"`
 	RefusedByClass map[string]int `json:"refused_by_class"`
+	// StoredMail is null unless the scan of the stored mail is skipped for want of a writable state directory.
+	StoredMail *StoredMail `json:"stored_mail"`
 }
 
 // DetailValue is the fuller object, which contains the usual one.
 func (r StatusResult) DetailValue() any {
-	return StatusDetail{r.Endpoint, r.Ready, r.Online, r.Reason, strPtr(r.reasonCode), r.session, r.refused.Total, r.refused.byClass()}
+	var sm *StoredMail
+	if r.storedSkip != "" {
+		sm = &StoredMail{Dir: r.storedSkip, Reason: StoredMailReason}
+	}
+	return StatusDetail{r.Endpoint, r.Ready, r.Online, r.Reason, strPtr(r.reasonCode), r.session, r.refused.Total, r.refused.byClass(), sm}
 }
 
 // DetailText is the session's state as 'label: value' lines, or "session: none" at a shell.
 func (r StatusResult) DetailText(cmdcore.Opts) string {
 	if r.session == nil {
-		return "session:        none\n" + r.refused.statusLines()
+		return "session:        none\n" + r.refused.statusLines() + storedMailLine(r.storedSkip)
 	}
 	yn := map[bool]string{true: "yes", false: "no"}
-	return fmt.Sprintf("holds endpoint: %s\nhooks:          %s\nstorage:        %s\n%s", yn[r.session.HoldsEndpoint], r.session.Hooks, r.session.Storage, r.refused.statusLines())
+	return fmt.Sprintf("holds endpoint: %s\nhooks:          %s\nstorage:        %s\n%s", yn[r.session.HoldsEndpoint], r.session.Hooks, r.session.Storage, r.refused.statusLines()+storedMailLine(r.storedSkip))
 }
 
 // noSessionEndpoint is the answer of a session that names no endpoint.
@@ -436,7 +479,7 @@ var Status = cmdcore.Command[StatusParams, StatusResult]{
 		if err != nil {
 			return StatusResult{}, err
 		}
-		r := StatusResult{Endpoint: strPtr(rep.Endpoint), Ready: true, session: rep.Session, refused: rep.Refused}
+		r := StatusResult{Endpoint: strPtr(rep.Endpoint), Ready: true, session: rep.Session, refused: rep.Refused, storedSkip: rep.StoredSkipDir}
 		for _, c := range rep.Checks {
 			if c.State == CheckFail && statusChecks(c.Name) {
 				reason := c.Reason
@@ -507,12 +550,17 @@ func (r DoctorResult) Text(cmdcore.Opts) string {
 		return cmdcore.NoEndpoint(cmdcore.NoneForSession, "", nil).Msg
 	}
 	var b strings.Builder
+	nameW := 10 // the longest name and two; the usual rows are 8 and under
+	for _, c := range r.Checks {
+		nameW = max(nameW, len(c.Name)+2)
+	}
+	indent := strings.Repeat(" ", nameW+6) // the detail column
 	for _, c := range r.Checks {
 		state := c.State
 		if state == CheckFail {
 			state = "FAIL"
 		}
-		line := fmt.Sprintf("%-10s%-6s", c.Name, state)
+		line := fmt.Sprintf("%-*s%-6s", nameW, c.Name, state)
 		extra := ""
 		if c.Detail != nil {
 			detail := config.Clean(*c.Detail)
@@ -520,22 +568,22 @@ func (r DoctorResult) Text(cmdcore.Opts) string {
 			if c.Name == CheckDelivery && c.State == CheckFail {
 				for _, head := range []string{ReasonMailHeld, ReasonCouldNotTake} {
 					if path, ok := strings.CutPrefix(detail, head+": "); ok {
-						detail, extra = head+":", "\n"+strings.Repeat(" ", 16)+path
+						detail, extra = head+":", "\n"+indent+path
 					}
 				}
 			}
 			// a folder too long for the line goes under the detail column
 			if path, ok := strings.CutPrefix(detail, CannotWrite); ok && c.Name == CheckDelivery && len(line+detail) > 80 {
-				detail, extra = strings.TrimSpace(CannotWrite), "\n"+strings.Repeat(" ", 16)+path
+				detail, extra = strings.TrimSpace(CannotWrite), "\n"+indent+path
 			}
 			if w, ok := hookRowWraps[detail]; ok && c.Name == CheckDelivery {
-				detail, extra = w[0], "\n"+strings.Repeat(" ", 16)+w[1]
+				detail, extra = w[0], "\n"+indent+w[1]
 			}
 			line += detail
 		}
 		if c.Name == CheckRefused && c.State == CheckOK { // one line under the row for each class, under the detail column
 			for _, cc := range r.refused.sortedClasses() {
-				extra += "\n" + strings.Repeat(" ", 16) + fmt.Sprintf("%d %s", cc.n, cc.class)
+				extra += "\n" + indent + fmt.Sprintf("%d %s", cc.n, cc.class)
 			}
 		}
 		b.WriteString(strings.TrimRight(line, " ") + extra + "\n")
@@ -594,6 +642,15 @@ var Doctor = cmdcore.Command[DoctorParams, DoctorResult]{
 				at = 1
 			}
 			checks = append(append(append([]HealthCheck{}, checks[:at]...), row), checks[at:]...)
+		}
+		if rep.StoredSkipDir != "" { // the scan was skipped: a skip row after delivery, which changes no count
+			at := len(checks)
+			for i, c := range checks {
+				if c.Name == CheckDelivery {
+					at = i + 1
+				}
+			}
+			checks = append(append(append([]HealthCheck{}, checks[:at]...), StoredMailCheck(rep.StoredSkipDir)), checks[at:]...)
 		}
 		var fixes, warnFixes []string
 		for _, c := range checks {

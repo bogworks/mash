@@ -112,6 +112,23 @@ refused   ok    4 messages were refused
 No problems.
 ```
 
+### The stored-mail check was skipped
+
+The call returns this text.
+
+```text
+config       ok
+claude       ok    2.1.320
+creds        ok
+server       ok    tls://myserver:4222
+sign-in      ok
+delivery     ok
+stored mail  skip  not checked: ~/.local/state/mash/acme.demo.bob is not writable
+refused      ok    no mail was refused
+
+No problems.
+```
+
 ## Errors
 
 ### A problem, with one hint

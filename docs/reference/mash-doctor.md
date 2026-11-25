@@ -148,6 +148,23 @@ Stream: stdout. Exit code: 0.
 claude    warn  the version of claude could not be read
 ```
 
+### The stored-mail check was skipped
+
+Stream: stdout. Exit code: 0.
+
+```text
+config       ok
+claude       ok    2.1.320
+creds        ok
+server       ok    tls://myserver:4222
+sign-in      ok
+delivery     ok
+stored mail  skip  not checked: ~/.local/state/mash/acme.demo.bob is not writable
+refused      ok    no mail was refused
+
+No problems.
+```
+
 ### Arriving mail cannot be stored here
 
 Stream: stdout. Exit code: 1.
@@ -535,7 +552,10 @@ afterwards is not counted: mash read shows it as refused, and that is where it
 is seen. The JSON adds refused (an integer, 0 when none) and refused_by_class
 (an object with the count of each class, {} when none); the classes are in
 refused_by_class only, and the refused entry of checks has no more than the
-usual four keys.
+usual four keys. While the first start's check of the stored mail is skipped
+because the state directory cannot be written, and only then, a row named
+`stored mail` with state skip follows the delivery row; it changes neither the
+problem count nor the exit status.
 
 ## What it replaces
 

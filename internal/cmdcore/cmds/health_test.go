@@ -186,6 +186,10 @@ func TestStatusMatchesSpec(t *testing.T) {
 				f.rep.Refused = cmds.RefusedCounts{Total: 4, ByClass: map[string]int{"two sender headers": 1, "not verified": 2, "time not in UTC": 1}}
 			}
 			code, out, errs = runStatus(f, cliframe.Global{Detail: true})
+		case "With --detail, while the stored-mail check is skipped":
+			f := inSession()
+			f.rep.StoredSkipDir = "~/.local/state/mash/acme.demo.bob"
+			code, out, errs = runStatus(f, cliframe.Global{Detail: true})
 		case "In a session that cannot store arriving mail on this machine":
 			held := &fakeHealth{rep: cmds.HealthReport{Endpoint: "acme.demo.bob", MailHeld: true, Checks: []cmds.HealthCheck{ok("config", ""), ok("sign-in", "")}}}
 			code, out, errs = runStatus(held, cliframe.Global{})
@@ -391,6 +395,8 @@ func TestDoctorMatchesSpec(t *testing.T) {
 			f = withClaude(refusedSignIn(), noClaude)
 		case "Mail was refused":
 			f = withClaude(refusedFour(), claudeOK)
+		case "The stored-mail check was skipped":
+			f = withSkip(withClaude(allWell(), claudeOK), "~/.local/state/mash/acme.demo.bob")
 		case "Server not answering":
 			f = withClaude(skippedAfterServer(), noClaude)
 		case "Arriving mail cannot be stored here", "Another session holds the endpoint", "A newer session replaced this one",

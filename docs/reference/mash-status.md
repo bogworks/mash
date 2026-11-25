@@ -97,6 +97,19 @@ refused:        4 messages
                 1 two sender headers
 ```
 
+### With --detail, while the stored-mail check is skipped
+
+Stream: stdout. Exit code: 0.
+
+```text
+acme.demo.bob: ready, online
+holds endpoint: yes
+hooks:          ran
+storage:        ok
+refused:        none
+stored mail:    not checked: ~/.local/state/mash/acme.demo.bob is not writable
+```
+
 ### Not working
 
 Stream: stdout. Exit code: 1.
@@ -210,7 +223,8 @@ usual one. The values are an example.
     "storage": "ok"
   },
   "refused": 0,
-  "refused_by_class": {}
+  "refused_by_class": {},
+  "stored_mail": null
 }
 ```
 
@@ -265,7 +279,12 @@ integer: how many refused messages the inbox still holds, 0 when none, a
 message on both of the refused lists counted once) and refused_by_class (an
 object with the count of each class, {} when none; a message that was not
 verified is the class `not verified`). Both are always present with --detail
-and absent without it.
+and absent without it. With --detail the answer also has, only while the first
+start's check of the stored mail is skipped because the state directory cannot
+be written, a stored mail row, and with --json the field stored_mail: null
+otherwise (always present with --detail), and while the skip lasts the object
+{checked: false, dir, reason: "state directory not writable"}; there is no
+checked: true form.
 
 ## What it replaces
 

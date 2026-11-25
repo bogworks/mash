@@ -369,7 +369,8 @@
      "storage": "ok"
     },
     "refused": 0,
-    "refused_by_class": {}
+    "refused_by_class": {},
+    "stored_mail": null
    },
    "release": "0.5.8",
    "params": [
@@ -524,6 +525,12 @@
     {
      "case": "Mail was refused",
      "text": "config    ok\nclaude    ok    2.1.320\ncreds     ok\nserver    ok    tls://myserver:4222\nsign-in   ok\ndelivery  ok\nrefused   ok    4 messages were refused\n                2 not verified\n                1 time not in UTC\n                1 two sender headers\n\nNo problems.",
+     "stream": "stdout",
+     "exit": 0
+    },
+    {
+     "case": "The stored-mail check was skipped",
+     "text": "config       ok\nclaude       ok    2.1.320\ncreds        ok\nserver       ok    tls://myserver:4222\nsign-in      ok\ndelivery     ok\nstored mail  skip  not checked: ~/.local/state/mash/acme.demo.bob is not writable\nrefused      ok    no mail was refused\n\nNo problems.",
      "stream": "stdout",
      "exit": 0
     }

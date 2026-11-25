@@ -27,6 +27,8 @@ type healthSvc struct {
 	mailHeld func() bool
 	// scanning says, in a session, whether it is checking the stored mail before it delivers any (TO-14). nil at a shell.
 	scanning func() bool
+	// scanSkipped says, in a session, which state directory made it skip the stored-mail scan ("" when it did not). nil at a shell.
+	scanSkipped func() string
 	// lease says, in a session, whether it holds its endpoint now: "" when it does (or at a shell, where it is nil),
 	// else cmds.LeaseOther, LeaseLost or LeaseFailed with the cause of the last.
 	lease func() (state, cause string)
@@ -371,12 +373,18 @@ func (h *healthSvc) Health(ctx context.Context) (cmds.HealthReport, error) {
 	rep.Checks = append(rep.Checks, refusedCheck(rep.Refused))
 	rep.MailHeld = h.mailHeld != nil && h.mailHeld()
 	rep.StoredScan = h.scanning != nil && h.scanning()
+	if h.scanSkipped != nil {
+		rep.StoredSkipDir = config.Tilde(h.scanSkipped())
+	}
 	if !h.session { // a shell on the session's machine reads what its serve recorded, as the tool would say it, whatever the sign-in said
 		if rep.Session = h.sessionOnDisk(); rep.Session != nil && rep.Session.Storage == cmds.StorageFailing {
 			rep.MailHeld = true
 		}
 		if dir, err := endpoint.SpoolDir(h.cfg); err == nil && endpoint.ScanOnDisk(spool.Spool{Dir: dir}) {
 			rep.StoredScan = true
+		}
+		if dir, err := endpoint.SpoolDir(h.cfg); err == nil {
+			rep.StoredSkipDir = config.Tilde(endpoint.ScanSkipOnDisk(spool.Spool{Dir: dir}))
 		}
 	}
 	if rep.Lease, rep.LeaseCause = h.leaseNow(); rep.Lease != "" {
