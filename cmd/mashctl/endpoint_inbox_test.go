@@ -600,3 +600,30 @@ func TestEndpointInboxCannotComplete(t *testing.T) {
 		t.Fatalf("exit %d, want 1: %q %q", code, out.String(), errb.String())
 	}
 }
+
+// A window past the stream's last sequence lists nothing, but the header count is still the stream's: the refused mail
+// is counted over the whole stream, not over the window.
+func TestInspectCountsRefusedPastTheWindow(t *testing.T) {
+	f, _ := inspectFixture(t)
+	adm, err := admin.New(f.e.Conn(t, f.e.AdminCreds), f.e.Owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	whole, err := adm.InspectInbox(context.Background(), ad("box"), admin.InspectOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if whole.Refused == 0 {
+		t.Fatalf("fixture has no refused mail: %+v", whole.Messages)
+	}
+	past, err := adm.InspectInbox(context.Background(), ad("box"), admin.InspectOptions{From: whole.Stream.LastSeq + 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(past.Messages) != 0 {
+		t.Errorf("%d messages listed past the last sequence", len(past.Messages))
+	}
+	if past.Refused != whole.Refused {
+		t.Errorf("refused %d past the window, want the stream's %d", past.Refused, whole.Refused)
+	}
+}

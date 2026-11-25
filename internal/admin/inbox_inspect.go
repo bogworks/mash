@@ -229,15 +229,17 @@ func (a *Admin) InspectInbox(ctx context.Context, addr sap.Address, opts Inspect
 	}
 
 	lo, hi, ok := ClampRange(opts.From, opts.To, st.FirstSeq, st.LastSeq)
-	if !ok || st.Msgs == 0 {
+	if st.Msgs == 0 {
 		out.Messages = []InspectedMessage{}
 		return out, nil
 	}
 	senders := &senderCache{users: map[string]string{}}
 	out.Messages = []InspectedMessage{}
 	listed := map[uint64]bool{}
-	for _, seq := range inspectSeqs(lo, hi, opts.Limit, opts.From != 0) {
-		listed[seq] = true
+	if ok { // an empty window lists nothing, but the whole stream is still counted
+		for _, seq := range inspectSeqs(lo, hi, opts.Limit, opts.From != 0) {
+			listed[seq] = true
+		}
 	}
 	// One read-only pass over the stream (bounded by its size limit) judges every message once: the listed ones are kept,
 	// and every refused one is counted, so the header count is the stream's and not the window's.
