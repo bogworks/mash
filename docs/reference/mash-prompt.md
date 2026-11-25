@@ -54,6 +54,22 @@ Stream: stderr. Exit code: 1.
 error: not sent: could not sign: your name is too long
 ```
 
+### A prompt a peer refuses
+
+Stream: stderr. Exit code: 1.
+
+```text
+error: prompt refused: 400 malformed Agent-Sender header
+```
+
+### A live prompt past a nonce cap
+
+Stream: stderr. Exit code: 1.
+
+```text
+error: prompt refused: 401 too many recent prompts: try again shortly
+```
+
 ## MCP tool
 
 [`reply`](mcp-reply.md)

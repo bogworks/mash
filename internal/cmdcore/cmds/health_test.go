@@ -193,6 +193,10 @@ func TestStatusMatchesSpec(t *testing.T) {
 		case "In a session that cannot store arriving mail on this machine":
 			held := &fakeHealth{rep: cmds.HealthReport{Endpoint: "acme.demo.bob", MailHeld: true, Checks: []cmds.HealthCheck{ok("config", ""), ok("sign-in", "")}}}
 			code, out, errs = runStatus(held, cliframe.Global{})
+		case "While stored mail is checked before delivery":
+			f := inSession()
+			f.rep.StoredScan = true
+			code, out, errs = runStatus(f, cliframe.Global{})
 		case "No endpoint chosen and several installed":
 			// the specification's own text, then the hint when the addresses come in no particular order
 			code, out, errs = runStatus(&fakeHealth{err: &config.SeveralEndpointsError{Addresses: []string{"acme.demo.bob", "acme.demo.alice"}}}, cliframe.Global{})
@@ -438,6 +442,13 @@ func TestDoctorMatchesSpec(t *testing.T) {
 			}
 			if !strings.Contains(out, oc["text"].(string)+"\n") {
 				t.Errorf("%s: %q lacks %q", oc["case"], out, oc["text"])
+			}
+			continue
+		case "While stored mail is checked before delivery":
+			_, out, _ := runDoctor(report("acme.demo.bob", false, ok("config", ""),
+				cmds.HealthCheck{Name: "delivery", State: cmds.CheckFail, Detail: cmds.ReasonStoredScan}), cliframe.Global{})
+			if !strings.Contains(out, "delivery  FAIL  checking stored mail before delivery\n\n1 problem.\n") || oc["text"] != "delivery  FAIL  "+cmds.ReasonStoredScan+"\n\n1 problem." {
+				t.Errorf("%s: %q, spec %q", oc["case"], out, oc["text"])
 			}
 			continue
 		case "The endpoint was deleted, seen from another machine, with one hint", "The endpoint was deleted, on the machine that deleted it, with one hint":

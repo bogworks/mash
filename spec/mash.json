@@ -918,6 +918,27 @@
       ]
      },
      {
+      "name": "x-output-next",
+      "value": [
+       {
+        "case": "Endpoints, one discovery answer could not be verified",
+        "text": "ADDRESS          STATE\nacme.demo.alice  online\nacme.demo.bob    online\nacme.demo.carol  offline",
+        "stream": "stdout",
+        "exit": 0,
+        "issue": "REQ-016, CHG-12",
+        "note": "TO-12. Each endpoint is shown by its valid answers only; an answer that fails verification is never attributed to the endpoint it names. Carol is offline because she has no valid answer. Exit 0. `mash send` and `mash prompt` do not change."
+       },
+       {
+        "case": "A discovery answer could not be verified, the warning",
+        "text": "warning: 1 discovery answer could not be verified",
+        "stream": "stderr",
+        "exit": 0,
+        "issue": "REQ-016, CHG-12",
+        "note": "TO-12. Printed once on standard error when there are any, with the count: `2 discovery answers could not be verified` for two. The `warning:` prefix is main's own. No hint: nothing shows the answers themselves; the count is in `--json` as `answers_not_verified` (an integer, always present, 0 when none), beside the list, in `mash who --json` and the MCP `who` tool. Planned: stays an x-output-next case until S5's change makes `who` print it."
+       }
+      ]
+     },
+     {
       "name": "x-json",
       "value": {
        "endpoints": [
@@ -1067,6 +1088,13 @@
         "text": "acme.demo.bob: not ready: mail is held: its folder cannot be written\nhint: mash doctor",
         "stream": "stdout",
         "exit": 1
+       },
+       {
+        "case": "While stored mail is checked before delivery",
+        "text": "acme.demo.bob: not ready: checking stored mail before delivery\nhint: mash doctor",
+        "stream": "stdout",
+        "exit": 1,
+        "note": "TO-14, CHG-16, REQ-006. The first start of the switched-on build checks the stored mail once before it delivers any, and `status` is not ready for that one pass, in the form of every other not-ready case. `reason_code` is `checking_stored_mail`. It happens once, on the first start after the upgrade; nothing needs doing, and a later `status` is ready."
        },
        {
         "case": "After the endpoint was deleted, on the machine that deleted it",
@@ -1280,6 +1308,13 @@
         "text": "delivery  FAIL  hooks are not delivering mail to this session;\n                restart the session after reinstalling\n\n1 problem.\nhint: claude plugin install mash@mash",
         "stream": "stdout",
         "exit": 1
+       },
+       {
+        "case": "While stored mail is checked before delivery",
+        "text": "delivery  FAIL  checking stored mail before delivery\n\n1 problem.",
+        "stream": "stdout",
+        "exit": 1,
+        "note": "TO-14, CHG-16. The `delivery` row has the same words as `mash status`, and `fix` is null in the JSON (nothing to do: it happens once, on the first start after the upgrade), so there is no hint."
        },
        {
         "case": "A newer session replaced this one",
@@ -2073,6 +2108,20 @@
         "stream": "stderr",
         "exit": 1,
         "note": "TO-8, CHG-8, CHG-17. Style A, as every `mash prompt` error: `error: MSG` on standard error, and no hint. Nothing was sent."
+       },
+       {
+        "case": "A prompt a peer refuses",
+        "text": "error: prompt refused: 400 malformed Agent-Sender header",
+        "stream": "stderr",
+        "exit": 1,
+        "note": "TO-10, CHG-5, CHG-6, CHG-17. Style A, as every `mash prompt` error. The peer's reply on the wire stays `400` with `malformed Agent-Sender header`; main printed `mash: prompt refused: 400 malformed Agent-Sender header`. No hint: no command shows the peer's reason. The codes move for two shapes (`401` to `400`) and for a replay from an unlisted sender (`401` to `403`); the release notes name both, and the new `error:` prefix."
+       },
+       {
+        "case": "A live prompt past a nonce cap",
+        "text": "error: prompt refused: 401 too many recent prompts: try again shortly",
+        "stream": "stderr",
+        "exit": 1,
+        "note": "TO-11, CHG-7, CHG-17. The same frame and path as a refused prompt, with status `401` and its own text: main's `401` text for this case said a signed header is required, the wrong reason for a correctly signed sender. The missing-header `401` keeps today's text. No hint."
        }
       ]
      },

@@ -10,7 +10,7 @@ You see it in four places, and each says the class and never the message: `mash 
 
 The sender is not shown, because a refused header cannot be trusted. If someone says they sent a message that did not arrive, ask them to send it again.
 
-The first start after the switch-on release can wait one pass while stored mail is checked: `mash status` says `not ready: mail is waiting while stored mail is checked` until the pass ends. It happens once, and nothing needs doing.
+The first start after the switch-on release can wait one pass while stored mail is checked: `mash status` says `not ready: checking stored mail before delivery` until the pass ends. It happens once, and nothing needs doing.
 
 ## First check
 

@@ -165,6 +165,15 @@ acme.demo.bob: not ready: mail is held: its folder cannot be written
 hint: mash doctor
 ```
 
+### While stored mail is checked before delivery
+
+Stream: stdout. Exit code: 1.
+
+```text
+acme.demo.bob: not ready: checking stored mail before delivery
+hint: mash doctor
+```
+
 ### After the endpoint was deleted, on the machine that deleted it
 
 Stream: stdout. Exit code: 1.

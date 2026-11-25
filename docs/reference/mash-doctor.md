@@ -226,6 +226,16 @@ delivery  FAIL  hooks are not delivering mail to this session;
 hint: claude plugin install mash@mash
 ```
 
+### While stored mail is checked before delivery
+
+Stream: stdout. Exit code: 1.
+
+```text
+delivery  FAIL  checking stored mail before delivery
+
+1 problem.
+```
+
 ### A newer session replaced this one
 
 Stream: stdout. Exit code: 1.
