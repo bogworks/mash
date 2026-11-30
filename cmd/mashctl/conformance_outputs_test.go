@@ -273,7 +273,13 @@ func confInboxRun(t *testing.T, refused bool, args ...string) confOutRun {
 // confInboxManyRun is the world of the case "More than 1000 messages are stored": 1204 messages, number 1 and 1100 with
 // two sender headers (only 1100 is among the newest 1000), 1203 signed by acme.demo.alice (48 B) and 1204 with two
 // sender headers (61 B); the consumer has delivered the first 1201. The table is cut to the last two rows with --limit.
-func confInboxManyRun(t *testing.T) confOutRun {
+func confInboxManyRun(t *testing.T) confOutRun { return confInboxManyRunWith(t, false) }
+
+// confInboxManyNoneRun is the world of the case "More than 1000 messages are stored, none refused": as above, but only
+// message 1 (outside the newest 1000) has two sender headers, and 1204 is signed by acme.demo.alice (61 B).
+func confInboxManyNoneRun(t *testing.T) confOutRun { return confInboxManyRunWith(t, true) }
+
+func confInboxManyRunWith(t *testing.T, none bool) confOutRun {
 	t.Helper()
 	w := newConfWorld(t, true)
 	w.do("endpoint", "create", "acme.demo.alice")
@@ -293,7 +299,7 @@ func confInboxManyRun(t *testing.T) confOutRun {
 	}
 	bad(61, "msg-1")
 	for i := 2; i <= 1202; i++ {
-		if i == 1100 {
+		if i == 1100 && !none {
 			bad(61, "msg-1100")
 			continue
 		}
@@ -301,7 +307,12 @@ func confInboxManyRun(t *testing.T) confOutRun {
 	}
 	body := []byte(strings.Repeat("x", 48))
 	sendSigned(t, w.js, subject, body, signedHdr(t, alice, subject, body, "acme_demo_alice", time.Now(), "msg-1203", "task"))
-	bad(61, "msg-1204")
+	if none {
+		body := []byte(strings.Repeat("x", 61))
+		sendSigned(t, w.js, subject, body, signedHdr(t, alice, subject, body, "acme_demo_alice", time.Now(), "msg-1204", "task"))
+	} else {
+		bad(61, "msg-1204")
+	}
 	c, err := w.js.Consumer(w.ctx, bob.InboxStream(), store.Consumer)
 	if err != nil {
 		t.Fatal(err)
@@ -357,6 +368,7 @@ func init() {
 	reg("endpoint inbox Messages", func(t *testing.T) confOutRun { return confInboxMessagesRun(t) })
 	reg("endpoint inbox A refused message", func(t *testing.T) confOutRun { return confInboxRefusedRun(t) })
 	reg("endpoint inbox More than 1000 messages are stored", func(t *testing.T) confOutRun { return confInboxManyRun(t) })
+	reg("endpoint inbox More than 1000 messages are stored, none refused", func(t *testing.T) confOutRun { return confInboxManyNoneRun(t) })
 	reg("init Set up", func(t *testing.T) confOutRun {
 		w := newConfWorld(t, false)
 		return confOutRun{ran: w.run("init", "--config", w.a.setupPath()), subs: urlSub(w)}

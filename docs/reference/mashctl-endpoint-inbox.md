@@ -80,6 +80,18 @@ NUMBER  FROM   SENT    TRUST     DELIVERED  KIND  SIZE  REASON
 1204    ?      1m ago  refused   no         -     61 B  two sender headers
 ```
 
+### More than 1000 messages are stored, none refused
+
+Stream: stdout. Exit code: 0.
+
+```text
+1204 messages for acme.demo.bob, 3 not delivered.
+
+NUMBER  FROM   SENT    TRUST     DELIVERED  KIND  SIZE
+1203    alice  1m ago  verified  no         task  48 B
+1204    alice  1m ago  verified  no         task  61 B
+```
+
 ## JSON
 
 With `--json` the result is this shape. The values are an example.
