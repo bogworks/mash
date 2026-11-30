@@ -459,10 +459,11 @@ PostToolUse, UserPromptSubmit) and loads in the next Claude Code session.
 Add the marketplace (if `claude plugin marketplace list` does not already
 show it), then install. The marketplace is `bogworks/mash` when this checkout's
 `git remote get-url origin` is that repository; if the checkout came from
-somewhere else (a fork), ask the person which marketplace to use:
+somewhere else (a fork), ask the person which marketplace to use. Put that
+marketplace, as `owner/repository`, where the command says `<marketplace>`:
 
 ```sh
-claude plugin marketplace add bogworks/mash
+claude plugin marketplace add <marketplace>
 claude plugin install mash@mash
 ```
 
