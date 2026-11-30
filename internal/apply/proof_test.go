@@ -114,6 +114,21 @@ func TestProveJudgesEveryResponder(t *testing.T) {
 			t.Fatalf("%+v %v", p, err)
 		}
 	})
+	t.Run("the pushed jti with another token is not proved", func(t *testing.T) {
+		// The last signature character carries two unused bits: flipping the lowest one gives another token string that
+		// decodes to the same record and signature.
+		const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+		b := []byte(want)
+		b[len(b)-1] = alphabet[strings.IndexByte(alphabet, b[len(b)-1])^1]
+		if string(b) == want {
+			t.Fatal("token not changed")
+		}
+		v := viewFake{applied: map[string]Applied{"I1": {Name: "s1", JWT: string(b)}}}
+		p, err := Prove(ctx, v, acct, want, listed, trust)
+		if err != nil || p.All() || len(p.ByApplied) != 0 || !strings.HasPrefix(p.NotProved["s1"], "applies another record (jti ") {
+			t.Fatalf("%+v %v", p, err)
+		}
+	})
 	t.Run("unlisted responder with the pushed jti is proved", func(t *testing.T) {
 		v := viewFake{applied: map[string]Applied{"I1": {Name: "s1", JWT: want}, "I2": {Name: "s2", JWT: want}}}
 		p, err := Prove(ctx, v, acct, want, listed, trust)

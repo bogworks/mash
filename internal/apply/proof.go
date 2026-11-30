@@ -64,7 +64,8 @@ func CheckBeforePush(token, account string, trust Trust) error {
 
 // Prove proves that every server is applying the pushed record. The servers judged are the listed ones and every
 // server that answers the INFO request; replies are matched to listed servers by ID. A server that answers the INFO
-// request with a record is proved when that record's jti is the pushed record's jti ("applied record"). A server that
+// request with a record is proved when that record is exactly the pushed record, byte for byte ("applied record"; a
+// record with the same jti but another token is not). A server that
 // answers that it has not loaded the account is proved when the stored record is the pushed one byte for byte and
 // the pushed record passes the local check ("stored record"). Any other case is not proved (see decideProof).
 func Prove(ctx context.Context, v ServerView, account, pushed string, listed []ServerRef, trust Trust) (WriteProof, error) {
@@ -211,7 +212,7 @@ func decideProof(pushed, account string, listed []ServerRef, applied map[string]
 			switch {
 			case derr != nil:
 				p.NotProved[n] = "answered with a record that does not decode"
-			case got.ID == "" || got.ID != want.ID:
+			case a.JWT != pushed:
 				p.NotProved[n] = "applies another record (jti " + ShortJTI(got.ID) + ")"
 			default:
 				p.ByApplied = append(p.ByApplied, n)
