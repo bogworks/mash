@@ -36,7 +36,8 @@ Assumptions:
   (`nsc`) and, after `mashctl init`, mashctl's key store on the administrator's host (`operator.nk`, `account.nk`,
   and `signing.nk` when set; `internal/ctlkeys/ctlkeys.go:177`, `Operator` and `Account`, `docs/operations.md:63-65`).
   Hosted NATS (Synadia Cloud): the host holds them, and `mashctl` does not support it today (`docs/synadia.md:3`).
-  The `mash` binary, the one that runs in agent sessions, never holds an operator or account seed
+  The operator seed signs every account under that operator, so whoever holds it has authority over every account
+  and every tenant of each, not only mash's. The `mash` binary, the one that runs in agent sessions, never holds an operator or account seed
   (`docs/operations.md:3`).
 - A4. Agents are not trustworthy parsers. Any text placed in a model's context can steer it.
 - A5. `SECURITY.md:40-46` declares some threats out of scope. This model still lists them, because a public consumer
