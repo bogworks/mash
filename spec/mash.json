@@ -929,7 +929,7 @@
         "text": "{\n  \"endpoints\": [\n    {\n      \"address\": \"acme.demo.alice\",\n      \"online\": true,\n      \"role\": \"reviewer\",\n      \"host\": \"myserver\",\n      \"description\": \"reviews pull requests\",\n      \"capability\": [\n        \"review\"\n      ],\n      \"labels\": {\n        \"team\": \"blue\"\n      }\n    },\n    {\n      \"address\": \"acme.demo.bob\",\n      \"online\": false,\n      \"role\": null,\n      \"host\": null,\n      \"description\": null,\n      \"capability\": [],\n      \"labels\": {}\n    }\n  ],\n  \"answers_not_verified\": 0\n}",
         "stream": "stdout",
         "exit": 0,
-        "note": "--json is shown as it prints at a terminal (indented); piped it is one compact line (rule \"--json prints one object\"). The key stays capability, as today: ADR 0049 says who JSON fields are added, never renamed or removed (the one exception to plural list keys). Unset fields stay null. answers_not_verified is how many discovery answers could not be verified (TO-12): an integer, always present, 0 when none. The same in the MCP tool's structured result, which is the same object.",
+        "note": "--json is shown as it prints at a terminal (indented); piped it is one compact line (rule \"--json prints one object\"). The key stays capability, as today: ADR 0049 says who JSON fields are added, never renamed or removed (the one exception to plural list keys). Unset fields stay null. answers_not_verified is how many discovery answers could not be verified (TO-12): an integer, always present, 0 when none. An answer fails when its signature does not verify, its address has no record in the directory, it carries a different key or account than that record, or its registration names an owner other than the directory's. An endpoint whose host registers an owner other than the directory's answers but is listed offline and counted here. The same in the MCP tool's structured result, which is the same object.",
         "verbatim": true
        },
        {
@@ -944,7 +944,7 @@
         "text": "warning: 1 discovery answer could not be verified",
         "stream": "stderr",
         "exit": 0,
-        "note": "TO-12: said once on standard error when there are any (not with --json, whose object carries the count), `2 discovery answers could not be verified` for two. Nothing is printed when none. No pointer to a command: nothing shows the answers themselves, and the count is in --json."
+        "note": "TO-12: said once on standard error when there are any (not with --json, whose object carries the count), `2 discovery answers could not be verified` for two. Nothing is printed when none. No pointer to a command: nothing shows the answers themselves, and the count is in --json. The causes are listed in docs/troubleshooting.md."
        }
       ]
      },
