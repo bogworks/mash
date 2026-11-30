@@ -4,7 +4,9 @@
 // The contract is mash-messaging-policy draft-2 (REQ-001 to REQ-006, AT-002, AT-004; ADR 0102). A list set is, for one
 // NATS account (one owner), a shared or closed switch per group and verb, and per sending address an allow list
 // and a deny list of exact three-part addresses. This package has no file format yet: ListSet is the
-// shape a decoded list set would have, so that bad shapes can be refused.
+// shape a decoded list set would have, so that bad shapes can be refused. Group-to-group rules (shape C, GroupFile) are
+// a front end: Lower turns a group file into a ListSet whose Rules hold the group rules, and everything below works on
+// the ListSet.
 //
 // Validate is pure. Compile validates, builds, and then runs Check on its own output; Check expands every sender's
 // tags through its template the way nats-server does and compares what the server would allow with what the lists
@@ -70,6 +72,29 @@ type ListSet struct {
 	// Senders holds one entry per sending address. A sender with empty lists is still listed: it gets a credential
 	// that reaches only what its group's shared verbs give.
 	Senders []SenderLists
+	// Rules holds the group-to-group rules of shape C (see Lower). A rule lets every sender of its From group reach
+	// every address of its To group with its verbs, through literal lines in the From group's template. Empty for a
+	// list set written in shape A.
+	Rules []GroupRule
+}
+
+// RuleEffect is what a group rule does: allow it, or close it.
+type RuleEffect string
+
+// The two rule effects. The empty value means Allow. Close is legal only for the verbs status and heartbeat, which
+// are open to the whole owner unless a rule closes them; a close rule adds no line to any template.
+const (
+	Allow RuleEffect = "allow"
+	Close RuleEffect = "close"
+)
+
+// GroupRule lets the senders of group From reach the addresses of group To with Verbs. From is "owner.group". To is
+// "owner.group", or "*" for every group of the owner; "*" is legal nowhere else.
+type GroupRule struct {
+	From   string
+	To     string
+	Verbs  []Verb
+	Effect RuleEffect
 }
 
 // SwitchEntry sets one verb for one group. Group is "owner.group". A three-part address in Group is a switch
