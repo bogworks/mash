@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-11-30
-decision-makers: Randy Bias (mash maintainer)
+decision-makers: mash lead (correction of record; no new decision)
 ---
 
 # The reply grant is `_INBOX.<owner>.>`, and ADR 0183 is read that way
