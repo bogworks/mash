@@ -59,8 +59,12 @@ func (s ServerLimits) accountJWT() int {
 // signing key and compares it with MaxAccountJWT.
 //
 // The measure uses throwaway nkeys generated inside the call and discarded: it never touches a real key, and a key's
-// encoded length does not depend on its value. It is an estimate of the signed JWT, not a measure of it: the issue
-// path must measure the JWT it really signed, and refuse it before sending, with the same limits.
+// encoded length does not depend on its value. It is the dry-run estimate of the signed JWT, not a measure of it:
+// CheckSignedUser and CheckSignedAccount are the authority, run by the issue path on the token it really signed, with
+// the same limits. The estimate carries everything Compile derives that reaches a JWT: every tag of a user (allow
+// tags, deny tags, and the NoDenyTag every user of a deny key carries under a policy) and every template's
+// permissions (the rule lines and the deny lines of a policy). Compile has already put all of those in c, so a policy
+// adds nothing the encoding below does not see.
 func SizeCheck(c *Compiled, servers []ServerLimits) []Problem {
 	if len(servers) == 0 {
 		servers = []ServerLimits{{Server: "default"}}
@@ -86,6 +90,52 @@ func SizeCheck(c *Compiled, servers []ServerLimits) []Problem {
 				fmt.Sprintf("account %s, server %s", quote(c.Owner), quote(s.Server)),
 				fmt.Sprintf("the account JWT with %d scoped signing keys would be %d bytes, over the %d byte limit of server %s",
 					len(c.Templates), accountSize, limit, quote(s.Server)),
+			})
+		}
+	}
+	sort.SliceStable(ps, func(i, j int) bool { return ps[i].Entry < ps[j].Entry })
+	return ps
+}
+
+// CheckSignedUser checks the final signed user JWT of sender against each server's connect line: the token's length
+// plus ConnectLineOverhead must be at most the server's MaxConnectLine. It returns one Problem for each server that is
+// exceeded, naming the real size, the overhead, the limit and the server. With no servers it checks one server with
+// the defaults, named "default". It reads the token and nothing else: it never trims, merges or drops anything to
+// make it fit, and the result is sorted by Entry. This, not SizeCheck, is the authority; the issue path calls it on the
+// token it signed and refuses before sending.
+func CheckSignedUser(sender, token string, servers []ServerLimits) []Problem {
+	if len(servers) == 0 {
+		servers = []ServerLimits{{Server: "default"}}
+	}
+	var ps []Problem
+	for _, s := range servers {
+		line := len(token) + ConnectLineOverhead
+		if limit := s.connectLine(); line > limit {
+			ps = append(ps, Problem{
+				fmt.Sprintf("sender %s, server %s", sender, quote(s.Server)),
+				fmt.Sprintf("its signed user JWT is %d bytes, which with %d bytes of connect options makes a connect line of %d bytes, over the %d byte limit of server %s: fewer exceptions for that sender, or a group rule instead of a long list",
+					len(token), ConnectLineOverhead, line, limit, quote(s.Server)),
+			})
+		}
+	}
+	sort.SliceStable(ps, func(i, j int) bool { return ps[i].Entry < ps[j].Entry })
+	return ps
+}
+
+// CheckSignedAccount checks the final signed account JWT of owner against each server's account JWT limit, with the
+// same rules as CheckSignedUser: one Problem for each server exceeded, the default server when none is given, nothing
+// changed, sorted by Entry. templates is the number of scoped signing keys the account carries, for the message.
+func CheckSignedAccount(owner, token string, templates int, servers []ServerLimits) []Problem {
+	if len(servers) == 0 {
+		servers = []ServerLimits{{Server: "default"}}
+	}
+	var ps []Problem
+	for _, s := range servers {
+		if limit := s.accountJWT(); len(token) > limit {
+			ps = append(ps, Problem{
+				fmt.Sprintf("account %s, server %s", quote(owner), quote(s.Server)),
+				fmt.Sprintf("the signed account JWT with %d scoped signing keys is %d bytes, over the %d byte limit of server %s",
+					templates, len(token), limit, quote(s.Server)),
 			})
 		}
 	}
