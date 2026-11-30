@@ -35,6 +35,13 @@ type GroupFile struct {
 
 // FileRule is one group-to-group rule. From and To are bare group names (the owner is the file's) or "*", every group
 // of the owner. Effect is "allow" (the default when empty) or "close"; close is legal only for status and heartbeat.
+//
+// From is the sender's side and To the receiver's. A From of "*" is written out onto the template of every group that
+// has an endpoint; a To of "*" alone is one line, agents.<verb>.<owner>.*.*.
+//
+// Heartbeat reads the other way round, as a watch: From is the observer and To the endpoint seen. A heartbeat rule
+// puts a subscribe line on From's template, agents.hb.<owner>.<to>.* (agents.hb.<owner>.*.* for a To of "*"). The
+// endpoint's own heartbeat publish is a fixed line of its template and needs no rule.
 type FileRule struct {
 	Verbs  []Verb     `json:"verb"`
 	From   string     `json:"from"`
@@ -128,10 +135,16 @@ func bareGroup(owner, s string) (string, string) {
 //     endpoint; a close to "*" leaves none. The open default is not stated by the file, so an explicit allow of status or
 //     heartbeat changes nothing, and a close always wins over it. Close rules stay in the list set, only so Explain can
 //     name them; they add no template line.
-//   - An exception becomes an allow or deny of its sender. An allow and a deny of the same pair become the deny.
+//   - Status and heartbeat are open only for groups that have an endpoint. This is deliberate: the first endpoint created
+//     in a new group writes that group's template, so a group with no endpoint has no template to carry a line, and
+//     the lines the others hold already name every group ("*" or each group that had an endpoint then).
+//   - An exception becomes an allow or deny of its sender. An allow and a deny of the same pair are both kept, and the
+//     validator refuses the result ("also on the allow list; an address is allowed or denied, not both").
 //
 // The result is validated; every problem is returned in one *ValidationError and nothing else. Lower does not run
-// Compile.
+// Compile. Lower never panics. When only the final validation refuses (for instance the allow and deny of one pair),
+// the lowered list set is returned with the error so the caller can show what was lowered; for any problem found while
+// lowering it is empty.
 func Lower(g GroupFile, endpoints []string) (ListSet, error) {
 	var ps []Problem
 	bad := func(entry, format string, a ...any) { ps = append(ps, Problem{entry, fmt.Sprintf(format, a...)}) }
@@ -299,7 +312,7 @@ func Lower(g GroupFile, endpoints []string) (ListSet, error) {
 		ls.Rules = append(ls.Rules, GroupRule{From: k.from, To: k.to, Verbs: vs, Effect: k.effect})
 	}
 
-	// Exceptions. Allows wait until every deny is known: a deny beats an allow of the same pair.
+	// Exceptions. An allow and a deny of one pair are both kept; Validate refuses them.
 	type exc struct{ from, to address }
 	denied := map[exc]bool{}
 	var allowed []exc
@@ -350,9 +363,6 @@ func Lower(g GroupFile, endpoints []string) (ListSet, error) {
 		allowed = append(allowed, exc{from, to})
 	}
 	for _, a := range allowed {
-		if denied[a] {
-			continue // deny beats allow
-		}
 		s := senders[a.from.String()]
 		if !slices.Contains(s.Allow, a.to.String()) {
 			s.Allow = append(s.Allow, a.to.String())
@@ -375,7 +385,7 @@ func Lower(g GroupFile, endpoints []string) (ListSet, error) {
 		return ListSet{}, &ValidationError{Problems: ps}
 	}
 	if err := Validate(ls); err != nil {
-		return ListSet{}, err
+		return ls, err
 	}
 	return ls, nil
 }

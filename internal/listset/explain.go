@@ -109,6 +109,9 @@ type Explanation struct {
 	Verbs []VerbExplanation `json:"verbs"`
 	// OpenSubjects are the sender's subjects that hold whatever the lists say.
 	OpenSubjects OpenSubjects `json:"open_subjects"`
+	// Exception is the sender's exception naming the receiver, with the verbs it gains or loses for the pair, when the
+	// list set has rules and such an exception exists. Absent otherwise.
+	Exception *ExceptionImpact `json:"exception,omitempty"`
 	// RawClientLimit is RawClientLimit.
 	RawClientLimit string `json:"raw_client_limit"`
 }
@@ -237,6 +240,16 @@ func Explain(ls ListSet, c *Compiled, sender, receiver string) (Explanation, err
 		OpenSubjects:   open,
 		RawClientLimit: RawClientLimit,
 	}
+	if len(m.rules) > 0 {
+		switch {
+		case slices.Contains(s.deny, ra):
+			im := m.impactOf(s, ra, ExceptionDeny)
+			e.Exception = &im
+		case slices.Contains(s.allow, ra):
+			im := m.impactOf(s, ra, ExceptionAllow)
+			e.Exception = &im
+		}
+	}
 	group := sa.groupKey()
 	inGroup := ra.groupKey() == group
 	for _, verb := range Verbs {
@@ -267,6 +280,9 @@ func Explain(ls ListSet, c *Compiled, sender, receiver string) (Explanation, err
 			ve = VerbExplanation{verb, false, ReasonNoEntry, fmt.Sprintf("group %q keeps %s closed and %q is on no list", group, verb, to)}
 		default:
 			ve = VerbExplanation{verb, false, ReasonNoEntry, fmt.Sprintf("%q is outside group %q and on no list", to, group)}
+		}
+		if e.Exception != nil && (ve.Reason == ReasonDenyTag || ve.Reason == ReasonAllowTag) {
+			ve.Detail += "; " + e.Exception.Detail
 		}
 		if got := slices.Contains(reach[verb], to); got != ve.Allowed {
 			return Explanation{}, fmt.Errorf("compiled credential of %s does not match the lists: %s to %s is %s by the lists (%s) but %s by the credential",

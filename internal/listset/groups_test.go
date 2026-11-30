@@ -198,13 +198,11 @@ func TestGroupWithEndpointAndNoRule(t *testing.T) {
 	}
 }
 
-func TestExceptionAllowAndDenyBeatsAllow(t *testing.T) {
+func TestExceptionAllowAndDeny(t *testing.T) {
 	g := acmeFile()
 	g.Exceptions = []FileException{
 		{From: "acme.ops.alice", To: "acme.dev.erin", Effect: ExceptionAllow},
 		{From: "acme.ops.alice", To: "acme.dev.carol", Effect: ExceptionDeny},
-		// An allow and a deny of one pair: the deny wins.
-		{From: "acme.ops.bob", To: "acme.dev.dave", Effect: ExceptionAllow},
 		{From: "acme.ops.bob", To: "acme.dev.dave", Effect: ExceptionDeny},
 	}
 	ls, c := lowerCompile(t, g)
@@ -257,6 +255,39 @@ func TestExceptionAllowAndDenyBeatsAllow(t *testing.T) {
 	}
 	if !e.Verbs[0].Allowed || e.Verbs[0].Reason != ReasonRule || !strings.Contains(e.Verbs[0].Detail, `rule "acme.ops" to "acme.dev" allows mail`) {
 		t.Errorf("rule: %+v", e.Verbs[0])
+	}
+}
+
+// An allow and a deny of one pair: Lower keeps both on the sender, and Validate, Compile and Check refuse with a plain
+// reason. Lower does not panic and returns the lowered set with the error.
+func TestExceptionAllowAndDenySamePairRefused(t *testing.T) {
+	g := acmeFile()
+	g.Exceptions = []FileException{
+		{From: "acme.ops.bob", To: "acme.dev.dave", Effect: ExceptionAllow},
+		{From: "acme.ops.bob", To: "acme.dev.dave", Effect: ExceptionDeny},
+	}
+	ls, err := Lower(g, acmeEndpoints)
+	var ve *ValidationError
+	if !errors.As(err, &ve) || !strings.Contains(err.Error(), "also on the allow list; an address is allowed or denied, not both") {
+		t.Fatalf("want the both-allowed-and-denied refusal, got %v", err)
+	}
+	var bob SenderLists
+	for _, s := range ls.Senders {
+		if s.Sender == "acme.ops.bob" {
+			bob = s
+		}
+	}
+	if !slices.Equal(bob.Allow, []string{"acme.dev.dave"}) || !slices.Equal(bob.Deny, []string{"acme.dev.dave"}) {
+		t.Fatalf("Lower dropped one: %+v", bob)
+	}
+	if err := Validate(ls); err == nil {
+		t.Error("Validate accepted both")
+	}
+	if _, err := Compile(ls); err == nil {
+		t.Error("Compile accepted both")
+	}
+	if err := Check(ls, &Compiled{Owner: "acme"}); err == nil || !strings.Contains(err.Error(), "also on the allow list") {
+		t.Errorf("Check: %v", err)
 	}
 }
 

@@ -90,6 +90,11 @@ const (
 
 // GroupRule lets the senders of group From reach the addresses of group To with Verbs. From is "owner.group". To is
 // "owner.group", or "*" for every group of the owner; "*" is legal nowhere else.
+//
+// For heartbeat, From is the observer and To the endpoint seen: the rule puts a subscribe line on From's template,
+// agents.hb.<owner>.<to group>.* (agents.hb.<owner>.*.* for a To of "*"). The endpoint's own heartbeat publish is a
+// fixed line and needs no rule. A rule's From is always one exact group here; Lower writes a file rule from "*" out
+// once per group that has an endpoint.
 type GroupRule struct {
 	From   string
 	To     string
