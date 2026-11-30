@@ -37,8 +37,6 @@ resolver, the kind mashctl pushes to) and records the result so that a server ve
 Measured on nats-server 2.15.1 (nats.go 1.54.0), the sender under key K stays connected, an observer subscribes to the
 subjects, and the new account JWT is pushed as mashctl pushes it: a request on `$SYS.REQ.CLAIMS.UPDATE` from a system
 account user, to a full directory resolver, answered by the server.
-Measured again on nats-server 2.15.3 (nats.go 1.56.0) on 2026-11-30, when mash's dependencies moved to it: the outcome
-classes are the same in all four scenarios, and the record now names 2.15.3.
 
 **A template change does not apply to the connection that is open. The server closes that connection when it takes the
 update, and the client's reconnect with the same credentials is bound by the new template.**
