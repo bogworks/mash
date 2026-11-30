@@ -35,6 +35,9 @@ func TestS5AT016_ReplyLayout(t *testing.T) {
 	if chunks, err := cl.Prompt(s5Ctx(t), z.bob, "ping"); err != nil || s5Join(chunks) != "pong from bob" {
 		t.Fatalf("prompt: %q, %v", chunks, err)
 	}
+	// The tap is its own connection and trails the replies: wait until it has seen the requests (two presence probes
+	// and the prompt's discovery, then the prompt) before reading what it captured.
+	tp.waitRequestsFrom(t, z.alice, 3, 1)
 	seen := tp.replySubjectsFrom(z.alice)
 	if len(seen) < 4 { // two presence probes, the prompt's discovery, the prompt
 		t.Fatalf("captured %d reply subjects, want at least 4: %q", len(seen), seen)

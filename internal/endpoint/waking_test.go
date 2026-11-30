@@ -480,6 +480,12 @@ func TestWakingPendingNewArrivalDoesNotStandInForOldBacklog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// FetchNoWait returns what the consumer already holds; on a loaded host the message the send just stored has not
+	// reached it yet, so wait until the server counts it before fetching.
+	until(t, "the consumer counts the old message", func() bool {
+		i, err := cons.Info(ctx)
+		return err == nil && i.NumPending == 1
+	})
 	batch, err := cons.FetchNoWait(10) // delivered, unacked: the previous session's
 	if err != nil {
 		t.Fatal(err)
