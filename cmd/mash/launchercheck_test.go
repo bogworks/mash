@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -34,6 +36,7 @@ func TestLauncherCheck(t *testing.T) {
 		{"other", cmds.CheckWarn, "the launcher said an unknown value: other", true},
 	} {
 		injectLauncher(t, tc.env)
+		injectPathMash(t, "", errors.New("not found"), false, "", nil)
 		c, shown := launcherCheck()
 		if shown != tc.shown || (shown && (c.Name != "launcher" || c.State != tc.state || c.Detail != tc.detail || c.Fix != "")) {
 			t.Errorf("%q: %+v shown=%v", tc.env, c, shown)
@@ -63,5 +66,45 @@ func TestDoctorLauncherRow(t *testing.T) {
 	}
 	if j := runMash(env, "doctor", "--json"); !strings.Contains(j.out, `{"name":"launcher","state":"warn","detail":"mash from PATH, not the pinned one","fix":null}`) {
 		t.Fatalf("json: %s", j.out)
+	}
+}
+
+func injectPathMash(t *testing.T, path string, lookErr error, same bool, out string, runErr error) {
+	t.Helper()
+	oL, oS, oV, oR := launcherPathMash, launcherSameFile, launcherPathVersion, launcherRunningVersion
+	launcherPathMash = func() (string, error) { return path, lookErr }
+	launcherSameFile = func(string) bool { return same }
+	launcherPathVersion = func(context.Context, string) (string, error) { return out, runErr }
+	launcherRunningVersion = func() string { return "0.6.1" }
+	t.Cleanup(func() { launcherPathMash, launcherSameFile, launcherPathVersion, launcherRunningVersion = oL, oS, oV, oR })
+}
+
+// With the pinned mash running, a mash on PATH of another release is a warning; every other case stays ok.
+func TestLauncherCheckPathMash(t *testing.T) {
+	const ok, warn = cmds.CheckOK, cmds.CheckWarn
+	for _, tc := range []struct {
+		name, env string
+		lookErr   error
+		same      bool
+		out       string
+		runErr    error
+		state     string
+		detail    string
+	}{
+		{"differs", "managed", nil, false, "mash v0.6.0 (abc1234)\n", nil, warn, "pinned mash 0.6.1; mash on PATH is 0.6.0"},
+		{"same version", "managed", nil, false, "mash v0.6.1 (abc1234)\n", nil, ok, "pinned mash"},
+		{"none on PATH", "managed", errors.New("not found"), false, "", nil, ok, "pinned mash"},
+		{"same file", "managed", nil, true, "mash v0.6.0 (abc1234)\n", nil, ok, "pinned mash"},
+		{"unreadable output", "managed", nil, false, "garbage", nil, ok, "pinned mash"},
+		{"run fails", "managed", nil, false, "", errors.New("boom"), ok, "pinned mash"},
+		{"override unchanged", "override", nil, false, "mash v0.6.0 (abc1234)\n", nil, ok, "MASH_BIN"},
+		{"path unchanged", "path", nil, false, "mash v0.6.0 (abc1234)\n", nil, warn, "mash from PATH, not the pinned one"},
+	} {
+		injectLauncher(t, tc.env)
+		injectPathMash(t, "/x/mash", tc.lookErr, tc.same, tc.out, tc.runErr)
+		c, shown := launcherCheck()
+		if !shown || c.State != tc.state || c.Detail != tc.detail || c.Fix != "" {
+			t.Errorf("%s: %+v shown=%v", tc.name, c, shown)
+		}
 	}
 }

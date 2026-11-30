@@ -1320,6 +1320,14 @@
         "issue": "#1290",
         "note": "The launcher fell back to the mash on PATH (the pinned download failed, or the plugin is unpinned), so the pin in mash.pins did not decide which mash runs. A warning, exit 1 with --strict. No hint: no command of ours fixes it; docs/troubleshooting.md says what to do. --json: the same row as {\"name\": \"launcher\", \"state\": \"warn\", \"detail\": ..., \"fix\": null}."
         },
+       {
+        "case": "The pinned mash runs, and the mash on PATH differs",
+        "text": "launcher  warn  pinned mash 0.6.1; mash on PATH is 0.6.0",
+        "stream": "stdout",
+        "exit": 0,
+        "issue": "#1535",
+        "note": "When the launcher ran the pinned mash (managed), doctor also runs `mash --version` on the mash found on PATH and compares its version with the running one. A different release is a warning, exit 1 with --strict, and no hint: no command of ours fixes it. The row stays ok with pinned mash when there is no mash on PATH, when it is the running file, when its version cannot be read, or when the versions match. A `mash doctor` typed in a shell has no launcher row, so it shows none of this."
+       },
         {
         "case": "The stored-mail check was skipped",
         "stream": "stdout",
