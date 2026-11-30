@@ -26,7 +26,7 @@ Product code carries no personal convention: every path, name, host, org and lon
 - `scripts/`: release and build scripts, and the repository tooling (`adrlint`, `changelog`, `refgen`).
 - `changelog.d/`: change-log fragments waiting for the next release.
 - `docs/`: the guides and `docs/release.md`; start from the [documentation index](docs/README.md). `docs/reference/` is generated from `spec/` by `go run ./scripts/refgen`: change the spec and regenerate, never edit those pages by hand.
-- `contracts/`, `receipts/`, `docs/specs/` and `docs/evidence/`: dated working records of past releases, kept for the history.
+- `docs/specs/` and `docs/evidence/`: dated working records of past releases, kept for the history. The older contracts and receipts are kept in a private repository.
 
 Start with [docs/architecture.md](docs/architecture.md) and the decisions in [docs/decisions/](docs/decisions/INDEX.md). A change to a command, option or output starts in `spec/*.json` (then regenerate the reference with `go run ./scripts/refgen`); a change to a subject, permission, limit or trust rule adds an ADR in the same pull request.
 
