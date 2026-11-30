@@ -53,3 +53,30 @@ credentials.
 * Good: a narrowing needs no revocation and no new credential; a removed endpoint is refused because its key leaves
   the account JWT.
 * Bad: the account JWT grows with the endpoints (about 486 endpoints under the 1 MiB limit; REQ-019).
+
+### Confirmation
+
+* `internal/listset` tests prove that the compiled templates give each sender and verb exactly the reach of the list
+  set, and that `Check` refuses a template with a `{{`; `git grep` finds no tag name in `internal/listset`.
+* `internal/policyapply`, `internal/policyserve`, `internal/policydoc`, `internal/policyview` and `internal/ctlkeys`
+  tests pass with endpoint-keyed signers; `go build ./...` and `go vet ./...` are clean.
+
+## Pros and Cons of the Options
+
+### Per-endpoint keys and literal templates only
+
+* Good, because a narrowing is one template change with no revocation and no credential issued.
+* Good, because there is one compile path to check and to explain.
+* Bad, because the account JWT grows with every endpoint.
+
+### Keep both paths and choose per list set
+
+* Good, because small accounts would keep the smaller JWT.
+* Bad, because two mechanisms need two proofs, two sets of tests and two explanations of the same file.
+
+## More Information
+
+* supersedes: [0102](0102-list-set-permissions-are-one-template-per-owner-group-with-allow-and-deny-tags-and-a-deny-sentinel.md).
+* ADR 0097 (a template change closes the open connections of that key), ADR 0205 (forward-only finish), ADR 0129
+  (switched off).
+* Contract mash 0.6.0 security policy r8, REQ-001, REQ-004, REQ-019, and OP-17 (key derivation, open).

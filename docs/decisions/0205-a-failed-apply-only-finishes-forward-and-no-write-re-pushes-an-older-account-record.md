@@ -63,7 +63,24 @@ run; a server that refuses every push leaves the status partial and the generati
 the cluster's push log holds no older JWT; a second run of the same file finishes it. The engine stays switched off
 (ADR 0129), so there is no live test of the new path.
 
+## Pros and Cons of the Options
+
+### A failed apply only finishes forward
+
+* Good, because no write pushes an older record, so none can un-revoke a key.
+* Bad, because a server that keeps refusing stays partial until it accepts the target.
+
+### Keep the rollback but forbid it after a revocation
+
+* Good, because a clean failure would still return to one generation.
+* Bad, because the rule needs a second path that is hard to test and still pushes an older record.
+
+### Keep the rollback as it was
+
+* Good, because it exists and is tested.
+* Bad, because it breaks REQ-011: it is a write that re-pushes an older account record.
+
 ## More Information
 
 * ADR 0100, ADR 0114 (superseded in part), ADR 0119, ADR 0129.
-* Contract mash-messaging-policy r8, REQ-011, OP-30. Issue #1998.
+* Contract mash 0.6.0 security policy r8, REQ-011, OP-30. Issue #1998.
