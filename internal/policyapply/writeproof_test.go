@@ -144,3 +144,50 @@ func TestRunAppliedWhenEveryServerMatches(t *testing.T) {
 		t.Fatal("still pending")
 	}
 }
+
+type mixedSigner struct {
+	SignerFuncs
+	mixed bool
+}
+
+func (m mixedSigner) Mixed() bool { return m.mixed }
+
+// While the servers hold the in-force and the pending generation's records, only finishing the pending generation
+// writes: a new generation is refused before any push, the pending one proceeds.
+func TestRunMixedBaseOnlyFinishesPending(t *testing.T) {
+	w := newWorld(t)
+	l := NewMemLedgerWith(w.rec1(), InForceDetail{JWT: w.j1})
+	in := w.run(l, set2(), "bytes-2")
+	in.Signer = mixedSigner{SignerFuncs: in.Signer.(SignerFuncs), mixed: true}
+	_, err := Run(context.Background(), in)
+	if err == nil || !strings.Contains(err.Error(), "different generations") || !strings.Contains(err.Error(), "pending") || len(w.cluster.pushes) != 0 {
+		t.Fatalf("err = %v pushes = %d", err, len(w.cluster.pushes))
+	}
+	if _, has, _ := l.Pending(); has {
+		t.Fatal("pending set")
+	}
+
+	// Leave generation 2 pending by an interrupted run, then finish it under a mixed base.
+	w = newWorld(t)
+	l = NewMemLedgerWith(w.rec1(), InForceDetail{JWT: w.j1})
+	first := w.run(l, set2(), "bytes-2")
+	first.AfterPush = func(context.Context) (map[string][]string, []string, string, error) {
+		return nil, nil, "", errors.New("interrupted")
+	}
+	if _, err := Run(context.Background(), first); err == nil {
+		t.Fatal("first attempt succeeded")
+	}
+	if _, has, _ := l.Pending(); !has {
+		t.Fatal("not pending")
+	}
+	pushes := len(w.cluster.pushes)
+	second := w.run(l, set2(), "bytes-2")
+	second.Signer = mixedSigner{SignerFuncs: second.Signer.(SignerFuncs), mixed: true}
+	_, err = Run(context.Background(), second)
+	if err != nil && strings.Contains(err.Error(), "different generations") {
+		t.Fatalf("the pending generation was refused: %v", err)
+	}
+	if len(w.cluster.pushes) <= pushes {
+		t.Fatal("the pending generation was not pushed")
+	}
+}

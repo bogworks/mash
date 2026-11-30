@@ -47,18 +47,23 @@ type Issuer struct {
 	Trust apply.Trust
 	// Servers is the declared server count (0 none given).
 	Servers int
+	// Partial is what the ledger says about a pending generation (nil when none is pending): servers that hold the
+	// in-force or the pending record are then a partial apply, not a disagreement (see current).
+	Partial *PartialState
 	// Now gives the time; nil means time.Now.
 	Now func() time.Time
 
-	mu   sync.Mutex
-	last int64  // the issue time of the JWT this Issuer made last
-	from string // the jti of the applied record Sign built from last
+	mu    sync.Mutex
+	last  int64  // the issue time of the JWT this Issuer made last
+	from  string // the jti of the applied record Sign built from last
+	mixed bool   // the last base read took the partial-apply exception
 }
 
 var (
 	_ policyapply.Signer     = (*Issuer)(nil)
 	_ policyapply.Revoker    = (*Issuer)(nil)
 	_ policyapply.BaseReader = (*Issuer)(nil)
+	_ policyapply.MixedBase  = (*Issuer)(nil)
 )
 
 func (s *Issuer) now() time.Time {

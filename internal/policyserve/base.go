@@ -28,6 +28,69 @@ func shortJTI(id string) string {
 	return id
 }
 
+// PartialState is what the ledger says about a partial apply: the jti of the account record of the generation in force
+// and that of the pending generation. After a partial apply each server holds one of the two.
+type PartialState struct {
+	InForce, Pending string
+}
+
+// ServerRecord is one row of what plan and show report: the record one server applies.
+type ServerRecord struct {
+	ID, Name, JTI string
+	Loaded        bool
+}
+
+// Mixed reports whether the last base read took the partial-apply exception: the servers hold the in-force and the
+// pending generation's records, and the base is the pending one. Only finishing the pending generation may write.
+func (s *Issuer) Mixed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.mixed
+}
+
+func (s *Issuer) setMixed(v bool) {
+	s.mu.Lock()
+	s.mixed = v
+	s.mu.Unlock()
+}
+
+// PerServer is what plan and show report: one row per server that answered the applied-record request, sorted by
+// ID, with the short jti of the record it applies (empty when it has not loaded the account). A server that answers
+// with an error, or too few answers, refuses as in current.
+func (s *Issuer) PerServer(ctx context.Context) ([]ServerRecord, error) {
+	applied, err := s.Resolver.AppliedAll(ctx, s.Account)
+	if err != nil {
+		return nil, fmt.Errorf("read the applied account record: %w", err)
+	}
+	ids := make([]string, 0, len(applied))
+	for id := range applied {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		if a := applied[id]; a.Err != "" {
+			return nil, fmt.Errorf("%s answered the applied-record request with an error (%s): nothing is written", serverLabel(id, a.Name), config.Clean(a.Err))
+		}
+	}
+	if s.Servers > 0 && len(applied) < s.Servers {
+		return nil, fmt.Errorf("only %d of %d servers answered the applied-record request: nothing is written", len(applied), s.Servers)
+	}
+	out := make([]ServerRecord, 0, len(ids))
+	for _, id := range ids {
+		a := applied[id]
+		r := ServerRecord{ID: id, Name: a.Name, Loaded: a.Loaded()}
+		if r.Loaded {
+			c, err := jwt.DecodeAccountClaims(a.JWT)
+			if err != nil {
+				return nil, fmt.Errorf("the record %s applies does not decode: nothing is written", serverLabel(id, a.Name))
+			}
+			r.JTI = apply.ShortJTI(c.ID)
+		}
+		out = append(out, r)
+	}
+	return out, nil
+}
+
 // current is the base of a write under policy: the account record the servers agree on (contract r8 REQ-014). It
 // never picks the newest of several records; where the servers differ it stops and writes nothing.
 //
@@ -39,7 +102,12 @@ func shortJTI(id string) string {
 //     same non-empty token and it passes the local check.
 //
 // Anything else is an error; what the caller does with it (exit 1) is the caller's.
+//
+// The one exception (r8 REQ-014) is a partial apply: with Partial set, servers that hold the in-force record and the
+// pending record, and nothing else, are not a disagreement. The base is then the pending record, at least one server
+// must hold it, and Mixed reports true.
 func (s *Issuer) current(ctx context.Context) (*jwt.AccountClaims, error) {
+	s.setMixed(false)
 	applied, err := s.Resolver.AppliedAll(ctx, s.Account)
 	if err != nil {
 		return nil, fmt.Errorf("read the applied account record: %w", err)
@@ -75,6 +143,26 @@ func (s *Issuer) current(ctx context.Context) (*jwt.AccountClaims, error) {
 		for _, r := range loaded[1:] {
 			if r.jti == loaded[0].jti {
 				continue
+			}
+			if p := s.Partial; p != nil {
+				pendingToken := ""
+				for _, q := range loaded {
+					switch q.jti {
+					case p.Pending:
+						pendingToken = q.token
+					case p.InForce:
+					default:
+						return nil, fmt.Errorf("%s applies record %s, which the ledger names neither as in force nor as pending: nothing is written, and mash never picks one", serverLabel(q.id, applied[q.id].Name), shortJTI(q.jti))
+					}
+				}
+				if pendingToken != "" {
+					claims, err := apply.VerifyAccountJWT(pendingToken, s.Account, s.Trust)
+					if err != nil {
+						return nil, fmt.Errorf("the pending account record fails the local check: %w", err)
+					}
+					s.setMixed(true)
+					return claims, nil
+				}
 			}
 			var parts []string
 			for _, r := range loaded {

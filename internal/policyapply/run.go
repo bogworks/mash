@@ -53,6 +53,12 @@ type BaseReader interface {
 	AppliedNow(ctx context.Context) (string, error)
 }
 
+// MixedBase is a Signer that reports whether the base of its last Sign was a partial apply: the servers hold the
+// in-force and the pending generation's records. Only finishing the pending generation writes then (r8 REQ-014).
+type MixedBase interface {
+	Mixed() bool
+}
+
 // Signer signs account JWTs. Signing is the caller's: Run never holds a key.
 type Signer interface {
 	// Sign builds the target account JWT for rec from c (its own copy).
@@ -586,6 +592,9 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 	tok, err := in.Signer.Sign(rec, signCopy)
 	if err != nil {
 		return Status{}, fmt.Errorf("sign generation %d: %w", rec.Generation, err)
+	}
+	if mb, ok := in.Signer.(MixedBase); ok && mb.Mixed() && !(hasPend && rec.Generation == pend.Generation) {
+		return Status{}, fmt.Errorf("the servers hold different generations (the one in force and the pending one): only finishing the pending generation writes, so generation %d is not pushed: nothing was pushed", rec.Generation)
 	}
 	if len(tok) > policy.AccountJWTLimit {
 		return Status{}, fmt.Errorf("%w: %d bytes, limit %d", ErrAccountJWTTooLarge, len(tok), policy.AccountJWTLimit)
