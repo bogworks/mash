@@ -270,6 +270,68 @@ func confInboxRun(t *testing.T, refused bool, args ...string) confOutRun {
 	return confOutRun{ran: w.run(append([]string{"endpoint", "inbox", "acme.demo.bob"}, args...)...)}
 }
 
+// confInboxManyRun is the world of the case "More than 1000 messages are stored": 1204 messages, number 1 and 1100 with
+// two sender headers (only 1100 is among the newest 1000), 1203 signed by acme.demo.alice (48 B) and 1204 with two
+// sender headers (61 B); the consumer has delivered the first 1201. The table is cut to the last two rows with --limit.
+func confInboxManyRun(t *testing.T) confOutRun {
+	t.Helper()
+	w := newConfWorld(t, true)
+	w.do("endpoint", "create", "acme.demo.alice")
+	w.do("endpoint", "create", "acme.demo.bob")
+	bob, _ := sap.ParseAddress("acme.demo.bob")
+	subject := bob.MailSubject()
+	raw, err := os.ReadFile(filepath.Join(w.a.env["MASH_CONFIG_DIR"], "acme.demo.alice.creds"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	alice, err := sap.IdentityFromCredsAt("alice.creds", raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad := func(n int, id string) {
+		sendSigned(t, w.js, subject, []byte(strings.Repeat("x", n)), nats.Header{"Nats-Msg-Id": {id}, sap.HeaderName: {"one", "two"}})
+	}
+	bad(61, "msg-1")
+	for i := 2; i <= 1202; i++ {
+		if i == 1100 {
+			bad(61, "msg-1100")
+			continue
+		}
+		sendSigned(t, w.js, subject, []byte("x"), nats.Header{"Nats-Msg-Id": {fmt.Sprintf("msg-%d", i)}})
+	}
+	body := []byte(strings.Repeat("x", 48))
+	sendSigned(t, w.js, subject, body, signedHdr(t, alice, subject, body, "acme_demo_alice", time.Now(), "msg-1203", "task"))
+	bad(61, "msg-1204")
+	c, err := w.js.Consumer(w.ctx, bob.InboxStream(), store.Consumer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for got := 0; got < 1201; {
+		b, err := c.Fetch(min(100, 1201-got), jetstream.FetchMaxWait(5*time.Second))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for m := range b.Messages() {
+			if err := m.DoubleAck(w.ctx); err != nil {
+				t.Fatal(err)
+			}
+			got++
+		}
+	}
+	st, err := w.js.Stream(w.ctx, bob.InboxStream())
+	if err != nil {
+		t.Fatal(err)
+	}
+	last, err := st.GetMsg(w.ctx, 1204)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prev := inboxNow
+	inboxNow = func() time.Time { return last.Time.Add(time.Minute + time.Second) }
+	t.Cleanup(func() { inboxNow = prev })
+	return confOutRun{ran: w.run("endpoint", "inbox", "acme.demo.bob", "--limit", "2")}
+}
+
 // inTmp makes the working directory a fresh one for the test, for the cases whose output names a relative file.
 func inTmp(t *testing.T) { t.Helper(); t.Chdir(t.TempDir()) }
 
@@ -294,6 +356,7 @@ func init() {
 	reg("endpoint show mashctl endpoint show --help", func(t *testing.T) confOutRun { return confOutRun{ran: confRun(t, "endpoint", "show", "--help")} })
 	reg("endpoint inbox Messages", func(t *testing.T) confOutRun { return confInboxMessagesRun(t) })
 	reg("endpoint inbox A refused message", func(t *testing.T) confOutRun { return confInboxRefusedRun(t) })
+	reg("endpoint inbox More than 1000 messages are stored", func(t *testing.T) confOutRun { return confInboxManyRun(t) })
 	reg("init Set up", func(t *testing.T) confOutRun {
 		w := newConfWorld(t, false)
 		return confOutRun{ran: w.run("init", "--config", w.a.setupPath()), subs: urlSub(w)}

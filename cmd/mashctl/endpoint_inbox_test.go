@@ -659,7 +659,7 @@ func TestInboxRefusedCountIsMalformedOnly(t *testing.T) {
 	if rep := buildInboxJSON(sap.Address{Owner: "o", Group: "g", Instance: "a"}, in); rep.Refused != 1 {
 		t.Errorf("refused %d, want 1 (the malformed count)", rep.Refused)
 	}
-	if got := malformedPart(in.Malformed); got != ", 1 refused as malformed" {
+	if got := malformedPart(in.Malformed, false); got != ", 1 refused as malformed" {
 		t.Errorf("header part %q", got)
 	}
 }
@@ -696,5 +696,63 @@ func TestInspectInboxMalformedMessageHasNoKind(t *testing.T) {
 	}
 	if strings.Contains(buf.String(), "task") || !regexp.MustCompile(`refused\s+no\s+-\s`).MatchString(buf.String()) {
 		t.Errorf("table:\n%s\nwant kind -", buf.String())
+	}
+}
+
+// Past 1000 stored messages the header count is the newest 1000 and says so with a "+"; the JSON keeps refused as the
+// number and adds refused_capped. Under the cap neither changes.
+func TestEndpointInboxRefusedCap(t *testing.T) {
+	f := newAuditEnv(t)
+	f.endpoint(t, ad("box"))
+	subject := ad("box").MailSubject()
+	bad := func(id string) nats.Header {
+		h := nats.Header{}
+		h.Set(sap.HeaderName, "{not json")
+		h.Set(jetstream.MsgIDHeader, id)
+		return h
+	}
+	sendSigned(t, f.js, subject, []byte("old"), bad("old-1")) // sequence 1: outside the newest 1000 once 1001 are stored
+	f.publish(t, subject, 998)
+	sendSigned(t, f.js, subject, []byte("new"), bad("new-1")) // sequence 1000
+
+	out, _, code := ctlRun(t, f.e, "endpoint", "inbox", "o.g.box", "--limit", "1")
+	if code != 0 || !strings.Contains(out, "1000 messages for o.g.box, 1000 not delivered, 2 refused as malformed.") {
+		t.Fatalf("under the cap: exit %d\n%s", code, out)
+	}
+	js1, _, _ := ctlRun(t, f.e, "endpoint", "inbox", "o.g.box", "--limit", "1", "--json")
+	var r struct {
+		Refused       int   `json:"refused"`
+		RefusedCapped *bool `json:"refused_capped"`
+	}
+	if err := json.Unmarshal([]byte(js1), &r); err != nil || r.Refused != 2 || r.RefusedCapped == nil || *r.RefusedCapped {
+		t.Fatalf("under the cap json: %+v %v\n%s", r, err, js1)
+	}
+
+	f.publish(t, subject, 1) // 1001 stored: sequence 1 is no longer counted
+	out, _, code = ctlRun(t, f.e, "endpoint", "inbox", "o.g.box", "--limit", "1")
+	if code != 0 || !strings.Contains(out, "1001 messages for o.g.box, 1001 not delivered, 1+ refused as malformed.") {
+		t.Fatalf("over the cap: exit %d\n%s", code, out)
+	}
+	js2, _, _ := ctlRun(t, f.e, "endpoint", "inbox", "o.g.box", "--limit", "1", "--json")
+	r.RefusedCapped = nil
+	if err := json.Unmarshal([]byte(js2), &r); err != nil || r.Refused != 1 || r.RefusedCapped == nil || !*r.RefusedCapped {
+		t.Fatalf("over the cap json: %+v %v\n%s", r, err, js2)
+	}
+	// a window over the old message is judged on its own row and leaves the count alone
+	out, _, code = ctlRun(t, f.e, "endpoint", "inbox", "o.g.box", "--after", "0", "--limit", "1")
+	if code != 0 || !strings.Contains(out, "1+ refused as malformed") || !regexp.MustCompile(`(?m)^1\s+\?\s.*refused`).MatchString(out) {
+		t.Fatalf("old window: exit %d\n%s", code, out)
+	}
+}
+
+func TestMalformedPartCapped(t *testing.T) {
+	for _, c := range []struct {
+		n      int
+		capped bool
+		want   string
+	}{{0, false, ""}, {3, false, ", 3 refused as malformed"}, {0, true, ", 0+ refused as malformed"}, {2, true, ", 2+ refused as malformed"}} {
+		if got := malformedPart(c.n, c.capped); got != c.want {
+			t.Errorf("malformedPart(%d, %v) = %q, want %q", c.n, c.capped, got, c.want)
+		}
 	}
 }

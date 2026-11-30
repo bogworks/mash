@@ -68,6 +68,18 @@ NUMBER  FROM   SENT    TRUST     DELIVERED  KIND  SIZE  REASON
 8       ?      1m ago  refused   no         -     61 B  two sender headers
 ```
 
+### More than 1000 messages are stored
+
+Stream: stdout. Exit code: 0.
+
+```text
+1204 messages for acme.demo.bob, 3 not delivered, 2+ refused as malformed.
+
+NUMBER  FROM   SENT    TRUST     DELIVERED  KIND  SIZE  REASON
+1203    alice  1m ago  verified  no         task  48 B
+1204    ?      1m ago  refused   no         -     61 B  two sender headers
+```
+
 ## JSON
 
 With `--json` the result is this shape. The values are an example.
@@ -78,6 +90,7 @@ With `--json` the result is this shape. The values are an example.
   "total": 2,
   "undelivered": 1,
   "refused": 1,
+  "refused_capped": false,
   "messages": [
     {
       "number": 7,
@@ -117,16 +130,18 @@ message with a header fault: its REASON is the class (the same words as mash
 inbox shows), and the JSON has the same class as 'reason', present on a
 refused message and on a message that was not verified, absent on the others.
 'refused' in the JSON object counts the messages mashctl itself finds
-malformed that are still in the stream, as the header does; a message that was
-not verified is not in it, keeps its trust label and gets `not verified` as
-its reason. DELIVERED is yes or no, and means only that the endpoint took the
-message off the server. Whether the endpoint then showed it or refused it is
-decided on the endpoint's own machine and is not something mashctl can see: by
-default an endpoint refuses everything that is not verified, so a 'yes' beside
-any other trust label most likely means it was refused. In --json, `when` is
-the time the message was stored, in RFC 3339 and UTC, with a fraction of a
-second when the server stored one (for example 2026-11-26T15:04:05Z or
-2026-11-26T15:04:05.12Z).
+malformed among the newest 1000 stored, as the header does, and
+'refused_capped' is true when more than 1000 are stored and older ones were
+not counted (the header then prints the number followed by +); a message that
+was not verified is not in it, keeps its trust label and gets `not verified`
+as its reason. DELIVERED is yes or no, and means only that the endpoint took
+the message off the server. Whether the endpoint then showed it or refused it
+is decided on the endpoint's own machine and is not something mashctl can see:
+by default an endpoint refuses everything that is not verified, so a 'yes'
+beside any other trust label most likely means it was refused. In --json,
+`when` is the time the message was stored, in RFC 3339 and UTC, with a
+fraction of a second when the server stored one (for example
+2026-11-26T15:04:05Z or 2026-11-26T15:04:05.12Z).
 
 ## What it replaces
 
