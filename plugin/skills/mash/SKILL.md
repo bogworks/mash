@@ -200,8 +200,9 @@ the setup skill from step 1.
 ## Upgrade
 
 Needs a yes. The setup skill is the file skills/mash-setup/SKILL.md in the
-mash repository (https://github.com/bogworks/mash); if there is no clone of it
-on this machine, ask the person to clone it. Run its step 3 (resolve one tag,
+mash repository the plugin was installed from (ask the person which one if it
+is not clear); if there is no clone of it on this machine, ask the person to
+clone it. Run its step 3 (resolve one tag,
 download and check the scripts) and then only the installer of step 4, with
 `MASH_VERSION` set to that tag. It replaces `mash` and `mashctl`; the server and the mailboxes are
 kept. The server-creation command is not part of an upgrade: it refuses an
