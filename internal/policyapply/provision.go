@@ -14,7 +14,7 @@ import (
 // RunOrdered creates a new address's inbox only after the senders that must refuse it have passed the gate. If the
 // credential step then fails, the generation stays pending and the inbox stays. A later run of the same content only
 // finishes forward: the target is pushed again and the pending record is cleared only when the generation commits.
-// No write re-pushes the previous generation (ADR 0204), so the new inbox is never left behind a rolled-back target.
+// No write re-pushes the previous generation (ADR 0205), so the new inbox is never left behind a rolled-back target.
 //
 // A ledger that implements ProvisionMarkers persists, before every CreateInbox, a marker for (address, generation).
 // While a marker stands for the generation a run builds, the pending record is not cleared, so the generation stays
