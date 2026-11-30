@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"testing"
@@ -22,7 +23,8 @@ import (
 type storeKeys struct {
 	op      nkeys.KeyPair
 	groups  map[string]nkeys.KeyPair
-	signing nkeys.KeyPair // the account signing key (signing.nk); nil when none
+	eps     map[string]nkeys.KeyPair // endpoint keys
+	signing nkeys.KeyPair            // the account signing key (signing.nk); nil when none
 }
 
 func (s storeKeys) Signing() (nkeys.KeyPair, string, error) {
@@ -52,6 +54,22 @@ func (s storeKeys) GroupPublics() (map[string]string, error) {
 	out := map[string]string{}
 	for g, kp := range s.groups {
 		out[g], _ = kp.PublicKey()
+	}
+	return out, nil
+}
+
+func (s storeKeys) EndpointKey(e string, _ bool) (nkeys.KeyPair, error) {
+	kp, ok := s.eps[e]
+	if !ok {
+		return nil, fmt.Errorf("%w %q", ctlkeys.ErrNoEndpointKey, e)
+	}
+	return nkeys.FromSeed(mustSeed(kp))
+}
+
+func (s storeKeys) EndpointPublics() (map[string]string, error) {
+	out := map[string]string{}
+	for e, kp := range s.eps {
+		out[e], _ = kp.PublicKey()
 	}
 	return out, nil
 }

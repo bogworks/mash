@@ -29,6 +29,8 @@ type Keys interface {
 	Operator() (nkeys.KeyPair, string, error)
 	GroupKey(group string, create bool) (nkeys.KeyPair, error)
 	GroupPublics() (map[string]string, error)
+	EndpointKey(sender string, create bool) (nkeys.KeyPair, error)
+	EndpointPublics() (map[string]string, error)
 }
 
 var _ Keys = (*ctlkeys.Authority)(nil)
@@ -53,6 +55,8 @@ type Issuer struct {
 	Servers int
 	// Now gives the time; nil means time.Now.
 	Now func() time.Time
+	// Limits are the account JWT limits of the servers the signed JWT is checked against; nil means the defaults.
+	Limits []listset.ServerLimits
 
 	mu   sync.Mutex
 	last int64 // the issue time of the JWT this Issuer made last
@@ -285,6 +289,9 @@ func (s *Issuer) keptFrom(base *jwt.AccountClaims) (kept map[string]string, mine
 	return
 }
 
+// Whether a key is ours is decided by the key store alone: its group keys and its endpoint keys. The owner test applies
+// to both; another owner's endpoint key is kept, keyed by its sender name.
+//
 // splitKeys is keptFrom that also returns plain: every plain (unscoped) signing key of base. A plain key is never
 // non-mash: the account's other issuers (the admin and connected users', the configured signing_key) use them, and they
 // are carried unchanged. A scoped key that is not an owner group key of the key store is non-mash: it is carried too,
@@ -294,12 +301,19 @@ func (s *Issuer) splitKeys(base *jwt.AccountClaims) (kept map[string]string, min
 	if err != nil {
 		return nil, nil, nil, nil, fmt.Errorf("group keys: %w", err)
 	}
+	eps, err := s.Keys.EndpointPublics()
+	if err != nil {
+		return nil, nil, nil, nil, fmt.Errorf("endpoint keys: %w", err)
+	}
 	if s.Owner == "" {
 		return nil, nil, nil, nil, errors.New("the issuer has no address prefix: cannot tell which signing keys are its own")
 	}
-	groupOf := map[string]string{} // public key -> owner group
+	groupOf := map[string]string{} // public key -> owner group or endpoint
 	for g, pub := range ours {
 		groupOf[pub] = g
+	}
+	for e, pub := range eps {
+		groupOf[pub] = e
 	}
 	kept = map[string]string{}
 	for _, k := range base.SigningKeys.Keys() {
@@ -378,6 +392,56 @@ func (s *Issuer) Foreign(ctx context.Context) (map[string]string, error) {
 // included (ADR 0204). None is refused, whatever its template. This owner's group keys are rebuilt
 // from the list set. It implements policyapply.Signer.
 func (s *Issuer) Sign(rec listset.Record, c *listset.Compiled) (string, error) {
+	return s.sign(c.Owner, len(c.Templates), func() ([]scopeSpec, error) {
+		specs := make([]scopeSpec, len(c.Templates))
+		for i, tpl := range c.Templates {
+			kp, err := s.Keys.GroupKey(tpl.Group, false)
+			if err != nil {
+				return nil, fmt.Errorf("owner group %s: %w", tpl.Group, err)
+			}
+			pub, err := kp.PublicKey()
+			kp.Wipe()
+			if err != nil {
+				return nil, fmt.Errorf("owner group %s: %w", tpl.Group, err)
+			}
+			specs[i] = scopeSpec{pub: pub, role: tpl.Group, perms: tpl.Permissions}
+		}
+		return specs, nil
+	})
+}
+
+// SignEndpoints is Sign for a list set compiled per endpoint: one scoped signing key for each endpoint of c (the
+// endpoint's key from the key store, role = the sender's address, the full template compiled from the list set). Every
+// key of this owner in the account JWT, group keys and endpoint keys, is replaced; everything else is carried as Sign
+// carries it.
+func (s *Issuer) SignEndpoints(rec listset.Record, c *listset.CompiledEndpoints) (string, error) {
+	return s.sign(c.Owner, len(c.Endpoints), func() ([]scopeSpec, error) {
+		specs := make([]scopeSpec, len(c.Endpoints))
+		for i, ep := range c.Endpoints {
+			kp, err := s.Keys.EndpointKey(ep.Sender, false)
+			if err != nil {
+				return nil, fmt.Errorf("endpoint %s: %w", ep.Sender, err)
+			}
+			pub, err := kp.PublicKey()
+			kp.Wipe()
+			if err != nil {
+				return nil, fmt.Errorf("endpoint %s: %w", ep.Sender, err)
+			}
+			specs[i] = scopeSpec{pub: pub, role: ep.Sender, perms: ep.Permissions}
+		}
+		return specs, nil
+	})
+}
+
+// scopeSpec is one scoped signing key to add: its public key, its role and its template permissions.
+type scopeSpec struct {
+	pub, role string
+	perms     jwt.Permissions
+}
+
+// sign is the part Sign and SignEndpoints share. specs gives the scoped keys of this owner once the account JWT is read.
+// The signed JWT is measured against the server limits; one over a limit is refused and nothing is recorded.
+func (s *Issuer) sign(owner string, templates int, specs func() ([]scopeSpec, error)) (string, error) {
 	base, read, err := s.read(s.Ctx)
 	if err != nil {
 		return "", fmt.Errorf("read the account JWT: %w", err)
@@ -391,27 +455,18 @@ func (s *Issuer) Sign(rec listset.Record, c *listset.Compiled) (string, error) {
 		sc, _ := base.SigningKeys.GetScope(k)
 		other.Foreign[k] = policyapply.ScopeKey(sc)
 	}
-	pubs := make([]string, len(c.Templates))
-	for i, tpl := range c.Templates {
-		kp, err := s.Keys.GroupKey(tpl.Group, false)
-		if err != nil {
-			return "", fmt.Errorf("owner group %s: %w", tpl.Group, err)
-		}
-		pubs[i], err = kp.PublicKey()
-		kp.Wipe()
-		if err != nil {
-			return "", fmt.Errorf("owner group %s: %w", tpl.Group, err)
-		}
+	add, err := specs()
+	if err != nil {
+		return "", err
 	}
 	for _, k := range mine {
 		delete(base.SigningKeys, k) // this owner's: rebuilt below from the list set
 	}
-	for i, tpl := range c.Templates {
-		pub := pubs[i]
+	for _, sp := range add {
 		sc := jwt.NewUserScope()
-		sc.Key = pub
-		sc.Role = tpl.Group
-		sc.Template.Permissions = tpl.Permissions
+		sc.Key = sp.pub
+		sc.Role = sp.role
+		sc.Template.Permissions = sp.perms
 		base.SigningKeys.AddScopedSigner(sc)
 	}
 	if err := s.waitAfter(s.Ctx, base.IssuedAt); err != nil {
@@ -420,6 +475,9 @@ func (s *Issuer) Sign(rec listset.Record, c *listset.Compiled) (string, error) {
 	tok, err := s.encode(base)
 	if err != nil {
 		return "", err
+	}
+	if ps := listset.CheckSignedAccount(owner, tok, templates, s.Limits); len(ps) > 0 {
+		return "", fmt.Errorf("the signed account JWT is too large: %s", ps[0])
 	}
 	s.mu.Lock()
 	if s.built == nil {
