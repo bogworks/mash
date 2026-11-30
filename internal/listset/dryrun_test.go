@@ -126,8 +126,6 @@ func TestDryRunAddOneReceiver(t *testing.T) {
 	ec := endpointChange(p, "foo.c.sdk")
 	wantList(t, "added lines", ec.AddedLines, "pub allow agents.mail.foo.c.lead", "pub allow agents.prompt.foo.c.lead", "pub allow agents.status.foo.c.lead", "sub allow agents.hb.foo.c.lead")
 	wantList(t, "removed lines", ec.RemovedLines)
-	wantList(t, "revoke", p.Revoke)
-	wantList(t, "first_credential", p.FirstCredential)
 }
 
 // Narrowing is a template change (REQ-004): the sender's endpoint changes, nothing is revoked, no credential is issued.
@@ -145,8 +143,6 @@ func TestDryRunRemoveOneReceiverIsATemplateChange(t *testing.T) {
 	if !slices.Contains(ec.RemovedLines, "pub allow agents.mail.foo.c.sdk") {
 		t.Errorf("removed lines = %v", ec.RemovedLines)
 	}
-	wantList(t, "revoke", p.Revoke)
-	wantList(t, "first_credential", p.FirstCredential)
 }
 
 // A deny exception changes only its sender's template: no other endpoint is touched.
@@ -164,7 +160,6 @@ func TestDryRunNarrowByDenyChangesOnlyItsSender(t *testing.T) {
 	if !slices.Contains(ec.AddedLines, "pub deny agents.mail.foo.c.sdk") {
 		t.Errorf("added lines = %v, want a deny line", ec.AddedLines)
 	}
-	wantList(t, "revoke", p.Revoke)
 }
 
 func TestDryRunWidenIsATemplateChange(t *testing.T) {
@@ -173,8 +168,6 @@ func TestDryRunWidenIsATemplateChange(t *testing.T) {
 	next.Senders[0].Allow = []string{"foo.c.lead", "foo.c.sdk"}
 	p := dry(t, &base, next, nil)
 	wantEndpoints(t, p, EndpointChanged, "foo.c.core")
-	wantList(t, "revoke", p.Revoke)
-	wantList(t, "first_credential", p.FirstCredential)
 	wantReceivers(t, p, "foo.c.core", Mail, []string{"foo.c.sdk"}, nil)
 }
 
@@ -194,9 +187,6 @@ func TestDryRunCloseAVerbChangesEveryEndpointOfTheGroup(t *testing.T) {
 	wantReceivers(t, p, "foo.c.core", Status, nil, []string{"foo.c.core", "foo.c.sdk"})
 	wantReceivers(t, p, "foo.c.lead", Status, nil, all)
 	wantReceivers(t, p, "foo.c.sdk", Status, nil, all)
-	if len(p.Revoke) != 0 || len(p.FirstCredential) != 0 {
-		t.Errorf("a verb flip re-issues and revokes nobody: %+v", p)
-	}
 }
 
 func TestDryRunSenderLeaves(t *testing.T) {
@@ -204,7 +194,6 @@ func TestDryRunSenderLeaves(t *testing.T) {
 	next := at003Deny()
 	next.Senders = next.Senders[:3] // foo.d.solo leaves
 	p := dry(t, &base, next, nil)
-	wantList(t, "revoke", p.Revoke, "foo.d.solo")
 	wantEndpoints(t, p, EndpointRemoved, "foo.d.solo")
 	if len(p.Receivers) != 0 {
 		t.Errorf("solo reached nobody, so no receiver changes: %+v", p.Receivers)
@@ -216,8 +205,6 @@ func TestDryRunNewSender(t *testing.T) {
 	next := at001()
 	next.Senders = append(next.Senders, SenderLists{Sender: "foo.c.new", Allow: []string{"foo.c.core"}})
 	p := dry(t, &base, next, nil)
-	wantList(t, "first_credential", p.FirstCredential, "foo.c.new")
-	wantList(t, "revoke", p.Revoke)
 	wantReceivers(t, p, "foo.c.new", Mail, []string{"foo.c.core"}, nil)
 	wantReceivers(t, p, "foo.c.new", Status, []string{"foo.c.core", "foo.c.lead", "foo.c.new", "foo.c.sdk"}, nil)
 	for _, r := range p.Receivers {
@@ -246,15 +233,13 @@ func TestDryRunRefusedCarriesEveryRefusalAndNoChanges(t *testing.T) {
 			t.Errorf("stage = %q, want validate (compile cannot run)", r.Stage)
 		}
 	}
-	if len(p.Receivers)+len(p.Endpoints)+len(p.Revoke)+len(p.FirstCredential) != 0 {
+	if len(p.Receivers)+len(p.Endpoints) != 0 {
 		t.Errorf("a refused plan changes nothing: %+v", p)
 	}
 }
 
 func TestDryRunNothingInForce(t *testing.T) {
 	p := dry(t, nil, at001(), nil)
-	wantList(t, "first_credential", p.FirstCredential, "foo.c.core", "foo.c.lead", "foo.c.sdk")
-	wantList(t, "revoke", p.Revoke)
 	wantEndpoints(t, p, EndpointAdded, "foo.c.core", "foo.c.lead", "foo.c.sdk")
 	wantReceivers(t, p, "foo.c.core", Mail, []string{"foo.c.lead"}, nil)
 }
@@ -367,8 +352,6 @@ func TestAT008Content(t *testing.T) {
 	all := []string{"foo.c.core", "foo.c.lead", "foo.c.sdk"}
 	wantReceivers(t, p, "foo.c.sdk", Status, nil, all)
 	wantEndpoints(t, p, EndpointChanged, all...)
-	wantList(t, "revoke", p.Revoke)
-	wantList(t, "first_credential", p.FirstCredential)
 }
 
 // A configured account JWT limit above the decoder's 1 MiB cap is capped: the server cannot decode a larger token.

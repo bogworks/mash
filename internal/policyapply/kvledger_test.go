@@ -699,7 +699,7 @@ func TestAdminIssueRecordMapping(t *testing.T) {
 	if err := r.MarkRevoked(ctx, "UZ", at); !errors.Is(err, ErrUnknownKey) {
 		t.Errorf("unknown: %v", err)
 	}
-	if err := r.Add(ctx, IssueEntry{Address: "foo.c.sdk", PublicKey: "UB", Purpose: PurposeRotation, IssuedAt: at.Add(time.Hour)}); err != nil {
+	if err := r.Add(ctx, IssueEntry{Address: "foo.c.sdk", PublicKey: "UB", Purpose: PurposeIssue, IssuedAt: at.Add(time.Hour)}); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.Add(ctx, IssueEntry{Address: "foo.c.x", PublicKey: "UC", Generation: 1<<63 + 5}); err == nil {
@@ -714,7 +714,7 @@ func TestAdminIssueRecordMapping(t *testing.T) {
 		!e.RevokedAt.Equal(at) || !e.Expires.IsZero() {
 		t.Errorf("read back %+v", e)
 	}
-	if es, _ := r.ByAddress(ctx, "foo.c.sdk"); len(es) != 1 || es[0].Purpose != PurposeRotation || es[0].RevokedAt != nil {
+	if es, _ := r.ByAddress(ctx, "foo.c.sdk"); len(es) != 1 || es[0].Purpose != PurposeIssue || es[0].RevokedAt != nil {
 		t.Errorf("sdk entries %+v", es)
 	}
 	if es, _ := r.ByAddress(ctx, "foo.c.none"); len(es) != 0 {
@@ -900,11 +900,11 @@ func TestMemIssueRecordKeepsMaxIssuedAt(t *testing.T) {
 	}
 }
 
-// A same-address reissue cannot turn an issue or rotation key into a probe, or the reverse: that would hide an active
+// A same-address reissue cannot turn an issue key into a probe, or the reverse: that would hide an active
 // sender credential from the inventory.
 func TestMemIssueRecordRefusesPurposeClassChange(t *testing.T) {
 	ctx := context.Background()
-	for _, c := range [][2]Purpose{{PurposeIssue, PurposeProbe}, {PurposeRotation, PurposeProbe}, {PurposeProbe, PurposeIssue}, {PurposeProbe, PurposeRotation}} {
+	for _, c := range [][2]Purpose{{PurposeIssue, PurposeProbe}, {PurposeProbe, PurposeIssue}} {
 		m := &MemIssueRecord{}
 		if err := m.Add(ctx, IssueEntry{Address: "foo.c.core", PublicKey: "UK", Purpose: c[0]}); err != nil {
 			t.Fatal(err)
@@ -915,11 +915,6 @@ func TestMemIssueRecordRefusesPurposeClassChange(t *testing.T) {
 		if e := m.Entries(); len(e) != 1 || e[0].Purpose != c[0] {
 			t.Errorf("%s -> %s: entries = %+v", c[0], c[1], e)
 		}
-	}
-	m := &MemIssueRecord{}
-	_ = m.Add(ctx, IssueEntry{Address: "foo.c.core", PublicKey: "UK", Purpose: PurposeIssue})
-	if err := m.Add(ctx, IssueEntry{Address: "foo.c.core", PublicKey: "UK", Purpose: PurposeRotation}); err != nil {
-		t.Errorf("issue -> rotation: %v", err)
 	}
 }
 

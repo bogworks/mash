@@ -321,7 +321,6 @@ func pushed(ctx context.Context, in GateInput, tok string, acked map[string]bool
 // The labels RunInput.BeforeWrite is called with.
 const (
 	FencePush      = "push"
-	FenceRevoke    = "revoke"
 	FenceProvision = "provision"
 	FenceCommit    = "commit"
 )
@@ -365,8 +364,7 @@ type RunInput struct {
 	Now          func() time.Time
 	// BeforeWrite, if set, is the fencing hook of a caller that holds a lock which could expire during a long run
 	// (a lock on the account). It is called immediately before each protected write with its label:
-	// FencePush ("push": the target account JWT push, and any re-push of it in the forward finish), FenceRevoke ("revoke":
-	// a revocation push by a caller that checks it itself), FenceProvision ("provision": before Provisioner.CreateInbox and before
+	// FencePush ("push": the target account JWT push, and any re-push of it in the forward finish), FenceProvision ("provision": before Provisioner.CreateInbox and before
 	// IssueCredential), FenceCommit ("commit": before the ledger commit). If it returns an error the write is not made, nothing later is, and the run
 	// returns an error wrapping a *FenceError (errors.Is matches the hook's error). Before the first push nothing
 	// happened and the Status is empty. After the target was pushed the generation is pending, as for any other
@@ -880,7 +878,7 @@ func cloneCompiled(c *listset.Compiled) *listset.Compiled {
 }
 
 // FenceError is the error of a protected write that the BeforeWrite hook refused. What is the step label ("push",
-// "revoke", "provision", or "commit"); Err is the hook's error. It wraps Err, so errors.Is matches it.
+// "provision", or "commit"); Err is the hook's error. It wraps Err, so errors.Is matches it.
 type FenceError struct {
 	What string
 	Err  error
@@ -900,8 +898,7 @@ func withBeforeWrite(ctx context.Context, fn func(ctx context.Context, what stri
 }
 
 // CheckBeforeWrite calls the RunInput.BeforeWrite hook of the run ctx belongs to with what, and returns its refusal
-// as a *FenceError; it is nil when there is no hook or the hook allows the write. A caller calls it
-// immediately before each revocation push it makes itself, with "revoke".
+// as a *FenceError; it is nil when there is no hook or the hook allows the write.
 func CheckBeforeWrite(ctx context.Context, what string) error {
 	fn, _ := ctx.Value(beforeWriteKey{}).(func(context.Context, string) error)
 	if fn == nil {

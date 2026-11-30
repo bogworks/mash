@@ -48,10 +48,6 @@ type Plan struct {
 	// Endpoints is the per-endpoint templates added, removed or changed, sorted by sender. Narrowing a sender is a
 	// change of its template (REQ-004): no credential is revoked or issued for it.
 	Endpoints []EndpointChange `json:"endpoints"`
-	// Revoke is the senders in force that are not in the new set, sorted: the key issued for them is revoked.
-	Revoke []string `json:"revoke"`
-	// FirstCredential is the senders new to the set, sorted: they need a first credential.
-	FirstCredential []string `json:"first_credential"`
 	// Exceptions is, for a list set with rules, every exception of the new set with the verbs it gains (allow) or
 	// loses (deny) for its pair given the rules, sorted by from, to and effect. Absent for a list set without rules and
 	// for a refused plan.
@@ -77,7 +73,7 @@ type ReceiverChange struct {
 //
 // Applying a changed template on a scoped key disconnects every open connection of that sender (AT-011, ADR 0097);
 // the client reconnects and is bound by the new template, with no re-issue needed. Disconnects is true for a changed
-// template. An added template has no connections, and a removed one is revoked (Plan.Revoke). AddedLines and
+// template. An added template has no connections, and a removed one is gone. AddedLines and
 // RemovedLines are the permission lines that differ, each written "<pub|sub> <allow|deny> <subject>", sorted; both are
 // empty for an added or removed endpoint.
 type EndpointChange struct {
@@ -100,7 +96,6 @@ var stageRank = map[string]int{StageInForce: 0, StageValidate: 1, StageCheck: 2,
 func DryRun(inForce *ListSet, next ListSet, servers []ServerLimits) Plan {
 	p := Plan{
 		Refusals: []Refusal{}, Receivers: []ReceiverChange{}, Endpoints: []EndpointChange{},
-		Revoke: []string{}, FirstCredential: []string{},
 	}
 	refuse := func(stage string, ps []Problem) {
 		for _, q := range ps {
@@ -140,7 +135,6 @@ func DryRun(inForce *ListSet, next ListSet, servers []ServerLimits) Plan {
 	if len(p.Refusals) > 0 {
 		p.Refused = true
 		p.Receivers, p.Endpoints = []ReceiverChange{}, []EndpointChange{}
-		p.Revoke, p.FirstCredential = []string{}, []string{}
 		p.Exceptions = nil
 		sort.SliceStable(p.Refusals, func(i, j int) bool {
 			a, b := p.Refusals[i], p.Refusals[j]
@@ -221,10 +215,8 @@ func (p *Plan) diff(oldM *model, oldC *Compiled, newM *model, newC *Compiled) er
 		// Endpoint templates and credentials.
 		switch {
 		case !inNew:
-			p.Revoke = append(p.Revoke, s)
 			p.Endpoints = append(p.Endpoints, EndpointChange{Sender: s, Change: EndpointRemoved, AddedLines: []string{}, RemovedLines: []string{}})
 		case !inOld:
-			p.FirstCredential = append(p.FirstCredential, s)
 			p.Endpoints = append(p.Endpoints, EndpointChange{Sender: s, Change: EndpointAdded, AddedLines: []string{}, RemovedLines: []string{}})
 		default:
 			ol, nl := permLines(o.Permissions), permLines(n.Permissions)

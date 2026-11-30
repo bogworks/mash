@@ -16,9 +16,8 @@ type Purpose string
 
 // The purposes of an issue record entry.
 const (
-	PurposeIssue    Purpose = "issue"
-	PurposeRotation Purpose = "rotation"
-	PurposeProbe    Purpose = "probe"
+	PurposeIssue Purpose = "issue"
+	PurposeProbe Purpose = "probe"
 )
 
 // IssueEntry is one credential in the issue record. Its shape follows ADR 0101 (REQ-018) so that record can be

@@ -73,8 +73,8 @@ func TestPolicyDenyExceptionChangesOnlyItsEndpoint(t *testing.T) {
 	if p.Refused {
 		t.Fatalf("refused: %+v", p.Refusals)
 	}
-	if len(p.Endpoints) != 1 || p.Endpoints[0].Sender != "acme.ops.alice" || p.Endpoints[0].Change != EndpointChanged || len(p.Revoke) != 0 || len(p.FirstCredential) != 0 {
-		t.Errorf("endpoints %+v revoke %v first %v", p.Endpoints, p.Revoke, p.FirstCredential)
+	if len(p.Endpoints) != 1 || p.Endpoints[0].Sender != "acme.ops.alice" || p.Endpoints[0].Change != EndpointChanged {
+		t.Errorf("endpoints %+v", p.Endpoints)
 	}
 }
 

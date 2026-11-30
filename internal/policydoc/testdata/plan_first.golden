@@ -9,5 +9,4 @@ receivers foo.c.lead status: added foo.c.lead; removed (none)
 receivers foo.c.lead heartbeat: added foo.c.lead; removed (none)
 endpoint foo.c.core: added
 endpoint foo.c.lead: added
-first credential (not issued by the apply; a new endpoint needs one): foo.c.core, foo.c.lead
 inbox not checked: the apply's inbox check was not run, so it may still refuse

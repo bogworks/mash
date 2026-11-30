@@ -115,7 +115,5 @@
         "pub allow agents.status.foo.c.*"
       ]
     }
-  ],
-  "revoke": [],
-  "first_credential": []
+  ]
 }

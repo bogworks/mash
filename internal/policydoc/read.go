@@ -292,7 +292,6 @@ func Diff(ctx context.Context, r Reader, file []byte, owner string, servers []li
 		p.Refusals = append(pre, p.Refusals...)
 		p.Refused = true
 		p.Receivers, p.Endpoints = []listset.ReceiverChange{}, []listset.EndpointChange{}
-		p.Revoke, p.FirstCredential = []string{}, []string{}
 	}
 	dp.Plan = p
 	return dp, nil

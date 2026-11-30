@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-11-30
-decision-makers: Randy Bias (mash maintainer), option 4 of the per-endpoint mechanism; contract mash-messaging-policy r8, REQ-001, REQ-004
+decision-makers: Randy Bias (mash maintainer), option 4 of the per-endpoint mechanism; contract "mash 0.6.0 security policy" r8 (contracts/0.6.0-security-policy.md), REQ-001, REQ-004
 ---
 
 # Policy permissions are one scoped key and one literal template per endpoint, and the tag path is removed

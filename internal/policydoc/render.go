@@ -101,15 +101,10 @@ func RenderPlan(p DiffPlan) string {
 		}
 		return b.String()
 	}
-	if len(p.Receivers) == 0 && len(p.Endpoints) == 0 && len(p.Revoke) == 0 && len(p.FirstCredential) == 0 {
+	if len(p.Receivers) == 0 && len(p.Endpoints) == 0 {
 		return "accepted: nothing would change\n" + SizeLimitsLine + "\n" + p.signatureNote()
 	}
 	b.WriteString("accepted: this would change\n" + SizeLimitsLine + "\n")
-	section := func(name string, items []string) {
-		if len(items) > 0 {
-			fmt.Fprintf(&b, "%s: %s\n", name, list(items))
-		}
-	}
 	for _, c := range p.Receivers {
 		fmt.Fprintf(&b, "receivers %s %s: added %s; removed %s\n", c.Sender, c.Verb, list(c.Added), list(c.Removed))
 	}
@@ -126,8 +121,6 @@ func RenderPlan(p DiffPlan) string {
 			fmt.Fprintf(&b, "  - %s\n", l)
 		}
 	}
-	section("revoke", p.Revoke)
-	section("first credential (not issued by the apply; a new endpoint needs one)", p.FirstCredential)
 	b.WriteString(p.signatureNote())
 	return b.String()
 }

@@ -647,9 +647,6 @@ func TestDryRunTreatsRuleLikeOtherLines(t *testing.T) {
 		t.Fatalf("refused: %+v", p.Refusals)
 	}
 	wantEndpoints(t, p, EndpointChanged, "acme.ops.alice", "acme.ops.bob")
-	if len(p.Revoke) != 0 || len(p.FirstCredential) != 0 {
-		t.Errorf("revoke %v first %v", p.Revoke, p.FirstCredential)
-	}
 	var removed []string
 	for _, rc := range p.Receivers {
 		if rc.Sender == "acme.ops.alice" && rc.Verb == Mail {
@@ -669,9 +666,6 @@ func TestDryRunTreatsRuleLikeOtherLines(t *testing.T) {
 		t.Fatalf("refused: %+v", p.Refusals)
 	}
 	wantEndpoints(t, p, EndpointChanged, "acme.ops.alice")
-	if len(p.Revoke) != 0 || len(p.FirstCredential) != 0 {
-		t.Errorf("revoke %v first %v", p.Revoke, p.FirstCredential)
-	}
 
 	// An allow exception widens: the same, one changed template.
 	g = acmeFile()
