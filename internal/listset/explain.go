@@ -258,13 +258,13 @@ func Explain(ls ListSet, c *Compiled, sender, receiver string) (Explanation, err
 		denyLine := m.shared(group, verb) || len(m.ruleAllows(group, verb)) > 0
 		rl, closed := m.ruleFor(group, verb, ra)
 		switch {
-		case slices.Contains(s.deny, ra) && denyLine:
+		case m.exceptionVerb(verb) && slices.Contains(s.deny, ra) && denyLine:
 			detail := fmt.Sprintf("%q is on the deny list", to)
 			if withRules {
 				detail = fmt.Sprintf("exception: %q is on the deny list of %s, and a deny beats a rule and the owner line", to, who)
 			}
 			ve = VerbExplanation{verb, false, ReasonDenyTag, detail}
-		case slices.Contains(s.allow, ra):
+		case m.exceptionVerb(verb) && slices.Contains(s.allow, ra):
 			detail := fmt.Sprintf("%q is on the allow list", to)
 			if withRules {
 				detail = fmt.Sprintf("exception: %q is on the allow list of %s", to, who)

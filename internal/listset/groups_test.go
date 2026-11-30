@@ -226,9 +226,12 @@ func TestExceptionAllowAndDeny(t *testing.T) {
 	if !slices.Equal(r[Mail], []string{"acme.dev.dave", "acme.dev.erin"}) {
 		t.Errorf("alice mail: %v", r[Mail])
 	}
-	// A tag has no verb, so a deny also takes status and heartbeat away from the denied address.
-	if slices.Contains(r[Status], "acme.dev.carol") || slices.Contains(r[Heartbeat], "acme.dev.carol") {
-		t.Errorf("alice still reaches carol with status or heartbeat: %v %v", r[Status], r[Heartbeat])
+	// A deny covers mail and prompt only: status and heartbeat of the pair stay open.
+	if slices.Contains(r[Mail], "acme.dev.carol") || slices.Contains(r[Prompt], "acme.dev.carol") {
+		t.Errorf("alice still reaches carol with mail or prompt: %v %v", r[Mail], r[Prompt])
+	}
+	if !slices.Contains(r[Status], "acme.dev.carol") || !slices.Contains(r[Heartbeat], "acme.dev.carol") {
+		t.Errorf("deny closed status or heartbeat to carol: %v %v", r[Status], r[Heartbeat])
 	}
 	r = reachOfT(t, c, "acme.ops.bob", named)
 	if !slices.Equal(r[Mail], []string{"acme.dev.carol", "acme.dev.erin"}) {
@@ -361,7 +364,7 @@ func TestWildcardTagRefused(t *testing.T) {
 		{"acme.dev.carol", "allow:ops.*", true},     // dev has no rule to ops
 		{"acme.dev.carol", "allow:*.*", true},       // mail to every group
 		{"acme.ops.alice", "allow:*.*", true},       // the mail line agents.mail.acme.*.* is no rule's line
-		{"acme.ops.alice", "allow:dev.*", true},     // agents.status.acme.dev.* is no rule's line, though mail's is
+		{"acme.ops.alice", "allow:dev.*", false},    // mail and prompt lines are the rule's own; no status line exists to widen
 		{"acme.ops.alice", "allow:ops.*", true},     // ops has no rule to ops
 		{"acme.ops.alice", "allow:ops.bob", true},   // an exact allow no list gives
 		{"acme.ops.alice", "allow:dev.erin", false}, // an exact address a rule already gives: nothing is added
@@ -500,7 +503,7 @@ func TestExceptionVerbKeyRefused(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := DecodeGroups([]byte(`{"schema":"mash.groups/1","owner":"acme","exceptions":[{` + key + `,"from":"acme.ops.alice","to":"acme.dev.erin","effect":"allow"}]}`))
-			if err == nil || !strings.Contains(err.Error(), "an exception applies to all verbs in this release") {
+			if err == nil || !strings.Contains(err.Error(), "an exception covers mail and prompt together in this release") {
 				t.Errorf("want the all-verbs refusal, got %v", err)
 			}
 		})
@@ -513,17 +516,36 @@ func TestExceptionVerbKeyRefused(t *testing.T) {
 	}
 }
 
-// An allow exception applies to all verbs, so it would also open a closed heartbeat: refused, never silently widened.
-func TestExceptionDoesNotWidenClosedVerb(t *testing.T) {
+// An allow exception covers mail and prompt only. It neither opens a heartbeat that a close rule closes (and so is no
+// longer refused), nor changes status or heartbeat reach for its pair.
+func TestExceptionAllowMailPromptOnly(t *testing.T) {
+	// No rule gives ops mail or prompt to qa; the close rule takes heartbeat from ops to qa.
+	endpoints := append(slices.Clone(acmeEndpoints), "acme.qa.zed")
 	g := acmeFile()
-	g.Rules = append(g.Rules[:1], FileRule{Verbs: []Verb{Heartbeat}, From: "ops", To: "dev", Effect: Close})
-	g.Exceptions = []FileException{{From: "acme.ops.alice", To: "acme.dev.erin", Effect: ExceptionAllow}}
-	_, err := Lower(g, acmeEndpoints)
-	if err == nil || !strings.Contains(err.Error(), "heartbeat") {
-		t.Fatalf("want a refusal naming heartbeat, got %v", err)
+	g.Rules = append(g.Rules[:1], FileRule{Verbs: []Verb{Heartbeat}, From: "ops", To: "qa", Effect: Close})
+	g.Exceptions = []FileException{
+		{From: "acme.ops.alice", To: "acme.qa.zed", Effect: ExceptionAllow},
+		{From: "acme.ops.alice", To: "acme.dev.carol", Effect: ExceptionDeny},
 	}
-	if !strings.Contains(err.Error(), "drop the exception or the close rule") {
-		t.Errorf("reason: %v", err)
+	ls, err := Lower(g, endpoints)
+	if err != nil {
+		t.Fatalf("Lower: %v", err)
+	}
+	c, err := Compile(ls)
+	if err != nil {
+		t.Fatalf("Compile: %v", err)
+	}
+	named := []string{"acme.dev.carol", "acme.qa.zed"}
+	r := reachOfT(t, c, "acme.ops.alice", named)
+	if !slices.Equal(r[Mail], []string{"acme.qa.zed"}) || !slices.Equal(r[Prompt], []string{"acme.qa.zed"}) {
+		t.Errorf("alice mail %v prompt %v: want zed only (allow gives zed, deny removes carol)", r[Mail], r[Prompt])
+	}
+	// Status is open to every group; heartbeat is closed ops to qa and stays closed: the allow does not open it.
+	if !slices.Equal(r[Status], []string{"acme.dev.carol", "acme.qa.zed"}) {
+		t.Errorf("alice status %v: want carol and zed, the exceptions do not touch it", r[Status])
+	}
+	if !slices.Equal(r[Heartbeat], []string{"acme.dev.carol"}) {
+		t.Errorf("alice heartbeat %v: want carol only; the close rule holds and the deny does not remove carol", r[Heartbeat])
 	}
 }
 

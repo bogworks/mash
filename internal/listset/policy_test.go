@@ -42,8 +42,9 @@ func TestPolicyDenyKeyFromFirstIssue(t *testing.T) {
 	_, before := lowerCompile(t, acmeFile())
 
 	for group, want := range map[string][]string{
-		"acme.ops": {"agents.mail.acme.{{tag(deny)}}", "agents.prompt.acme.{{tag(deny)}}", "agents.status.acme.{{tag(deny)}}"},
-		"acme.dev": {"agents.status.acme.{{tag(deny)}}"}, // mail and prompt are closed for dev: no line to take an address from
+		// An exception covers mail and prompt only: no status or heartbeat deny line.
+		"acme.ops": {"agents.mail.acme.{{tag(deny)}}", "agents.prompt.acme.{{tag(deny)}}"},
+		"acme.dev": nil, // mail and prompt are closed for dev: no line to take an address from
 	} {
 		tp := templateOf(before, group)
 		got := slices.Clone(tp.Permissions.Pub.Deny)
@@ -52,8 +53,13 @@ func TestPolicyDenyKeyFromFirstIssue(t *testing.T) {
 		if !slices.Equal(got, want) {
 			t.Errorf("%s publish deny: %v, want %v", group, got, want)
 		}
-		if !slices.Equal(tp.Permissions.Sub.Deny, []string{"agents.hb.acme.{{tag(deny)}}"}) {
-			t.Errorf("%s subscribe deny: %v", group, tp.Permissions.Sub.Deny)
+		if len(tp.Permissions.Sub.Deny) != 0 {
+			t.Errorf("%s subscribe deny: %v, want none under a policy", group, tp.Permissions.Sub.Deny)
+		}
+		for _, l := range slices.Concat(tp.Permissions.Pub.Allow, tp.Permissions.Sub.Allow) {
+			if strings.Contains(l, "{{tag(") && !strings.HasPrefix(l, "agents.mail.") && !strings.HasPrefix(l, "agents.prompt.") {
+				t.Errorf("%s: tag line %q for a verb an exception does not cover", group, l)
+			}
 		}
 	}
 	for _, u := range before.Users {
@@ -242,9 +248,9 @@ func TestExceptionImpact(t *testing.T) {
 	g := acmeFile()
 	g.Exceptions = []FileException{
 		{From: "acme.ops.alice", To: "acme.qa.zed", Effect: ExceptionAllow},   // mail and prompt are closed to qa
-		{From: "acme.ops.alice", To: "acme.dev.erin", Effect: ExceptionAllow}, // the rules already give all four
+		{From: "acme.ops.alice", To: "acme.dev.erin", Effect: ExceptionAllow}, // the rules already give mail and prompt
 		{From: "acme.ops.alice", To: "acme.dev.carol", Effect: ExceptionDeny},
-		{From: "acme.ops.bob", To: "acme.ops.alice", Effect: ExceptionDeny}, // only status and heartbeat are open inside ops
+		{From: "acme.ops.bob", To: "acme.ops.alice", Effect: ExceptionDeny}, // mail and prompt are closed inside ops: nothing to lose
 	}
 	ls, err := Lower(g, endpoints)
 	if err != nil {
@@ -267,10 +273,10 @@ func TestExceptionImpact(t *testing.T) {
 		got = append(got, e.Detail)
 	}
 	want := []string{
-		"acme.ops.alice to acme.dev.carol: deny loses mail, prompt, status, heartbeat",
+		"acme.ops.alice to acme.dev.carol: deny loses mail, prompt",
 		"acme.ops.alice to acme.dev.erin: allow gains nothing",
 		"acme.ops.alice to acme.qa.zed: allow gains mail, prompt",
-		"acme.ops.bob to acme.ops.alice: deny loses status, heartbeat",
+		"acme.ops.bob to acme.ops.alice: deny loses nothing",
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("plan exceptions\n%q\nwant\n%q", got, want)
@@ -278,7 +284,7 @@ func TestExceptionImpact(t *testing.T) {
 	if !slices.Equal(p.Exceptions[2].Gains, []Verb{Mail, Prompt}) || len(p.Exceptions[2].Loses) != 0 || p.Exceptions[2].Effect != ExceptionAllow {
 		t.Errorf("zed row: %+v", p.Exceptions[2])
 	}
-	if !slices.Equal(p.Exceptions[0].Loses, Verbs) || p.Exceptions[0].Gains == nil || len(p.Exceptions[0].Gains) != 0 {
+	if !slices.Equal(p.Exceptions[0].Loses, []Verb{Mail, Prompt}) || p.Exceptions[0].Gains == nil || len(p.Exceptions[0].Gains) != 0 {
 		t.Errorf("carol row: %+v", p.Exceptions[0])
 	}
 
@@ -306,11 +312,22 @@ func TestExceptionImpact(t *testing.T) {
 			t.Errorf("%s detail: %q", v.Verb, v.Detail)
 		}
 	}
+	// Status and heartbeat never cite an exception under a policy.
+	for _, v := range e.Verbs {
+		if (v.Verb == Status || v.Verb == Heartbeat) && (v.Reason == ReasonAllowTag || v.Reason == ReasonDenyTag || strings.Contains(v.Detail, "exception")) {
+			t.Errorf("%s cites an exception: %+v", v.Verb, v)
+		}
+	}
 	e, err = Explain(ls, c, "acme.ops.alice", "acme.dev.carol")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if e.Exception == nil || e.Exception.Detail != want[0] || !strings.Contains(e.Verbs[0].Detail, "deny loses mail, prompt, status, heartbeat") {
+	for _, v := range e.Verbs {
+		if (v.Verb == Status || v.Verb == Heartbeat) && (!v.Allowed || v.Reason != ReasonRule) {
+			t.Errorf("deny exception changed %s: %+v", v.Verb, v)
+		}
+	}
+	if e.Exception == nil || e.Exception.Detail != want[0] || !strings.Contains(e.Verbs[0].Detail, "deny loses mail, prompt") {
 		t.Errorf("deny: %+v %q", e.Exception, e.Verbs[0].Detail)
 	}
 	e, err = Explain(ls, c, "acme.ops.alice", "acme.dev.dave")
