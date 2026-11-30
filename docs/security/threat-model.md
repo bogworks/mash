@@ -32,8 +32,12 @@ Assumptions:
 - A2. The **owner** is mash's trust domain. Every endpoint of one owner may mail every other
   (`internal/admin/permissions.go:22`), and verified mail is acted on as the owner's own instruction
   (`internal/endpoint/instructions.go:21`).
-- A3. The NATS operator and account keys are held by the consumer's tooling (`nsc`) or by Synadia Cloud. mash never
-  holds an operator or account seed (`docs/operations.md:3`).
+- A3. Who holds the NATS operator and account seeds depends on the mode. Self-managed: the consumer's own tooling
+  (`nsc`) and, after `mashctl init`, mashctl's key store on the administrator's host (`operator.nk`, `account.nk`,
+  and `signing.nk` when set; `internal/ctlkeys/ctlkeys.go:177`, `Operator` and `Account`, `docs/operations.md:63-65`).
+  Hosted NATS (Synadia Cloud): the host holds them, and `mashctl` does not support it today (`docs/synadia.md:3`).
+  The `mash` binary, the one that runs in agent sessions, never holds an operator or account seed
+  (`docs/operations.md:3`).
 - A4. Agents are not trustworthy parsers. Any text placed in a model's context can steer it.
 - A5. `SECURITY.md:40-46` declares some threats out of scope. This model still lists them, because a public consumer
   meets them anyway. Where mash cannot fix one, the mitigation names who can.
@@ -47,7 +51,7 @@ interface mash uses, and the internals of the NATS server.
 |---|---|---|---|
 | S1 | Endpoint user seed (in a `.creds` file) | `~/.config/mash/<name>.creds` (`docs/specs/2026-10-21-mash-design.md:244`) | Authenticates to NATS **and** signs every `Agent-Sender` header (`internal/sap/sender.go:64-94`). Holding it is being the endpoint. |
 | S2 | The directory (`mash-directory` KV) | NATS account | Maps user key to name. It is the root of `[verified]` (`internal/endpoint/mail.go:85-96`). |
-| S3 | Operator and account signing seeds | `nsc` store, or Synadia Cloud | Mint any user, so any identity (`SECURITY.md:42`). |
+| S3 | Operator and account signing seeds | Self-managed: the `nsc` store and mashctl's key store on the administrator's host (`docs/operations.md:63-65`). Hosted: the host (Synadia Cloud) | Mint any user, so any identity (`SECURITY.md:42`). |
 | S4 | Admin credentials | Manual path: a full-access user (`docs/operations.md:17-23`). Synadia path: a temporary user the script creates (`scripts/quickstart-synadia.sh:302`), whose creds sit in a temp file while the script runs (`:299-306`) | Write the directory and delete streams. |
 | S5 | Synadia API token | The script's shell variable during `scripts/quickstart-synadia.sh` only, not exported (`scripts/quickstart-synadia.sh:114-122`, `docs/synadia.md:12`). No longer in the mash binary (ADR 0038) | Creates users and fetches their creds. |
 | S6 | Mail bodies and history | Inbox streams on the server for 30 days (`internal/store/store.go:18`); spool files on the host (`internal/spool/spool.go:10-12`) | Confidential work content, and instructions agents act on. |
