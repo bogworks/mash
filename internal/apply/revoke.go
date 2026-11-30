@@ -69,12 +69,16 @@ type RevokeParams struct {
 	VerifyWait  time.Duration
 	// Now is the revocation time; nil means time.Now. NATS refuses a user JWT issued at or before it.
 	Now func() time.Time
+	// At is the revocation time per user public key: NATS refuses a user JWT of that key issued at or before the time.
+	// A key not in At is revoked at Now. Every key in At must be one of the users, and no time may be zero; a time in
+	// the past is allowed.
+	At map[string]time.Time
 }
 
 // RevokeResult says what a RevokeUsers call did.
 type RevokeResult struct {
 	// Revoked are the keys whose revocation this call set or raised (Raised is the subset that had an older one);
-	// Already are the keys whose existing revocation already covers now (left as it was).
+	// Already are the keys whose existing revocation already covers its revocation time (left as it was).
 	Revoked, Already, Raised []string
 	// Acked is how many servers acknowledged the update (0 when nothing was pushed).
 	Acked int
@@ -104,6 +108,23 @@ func RevokeUsers(ctx context.Context, p RevokeParams, users []string) (RevokeRes
 	}
 	if p.Servers < 0 {
 		return res, fmt.Errorf("revoke: MASH_SERVERS must be a positive number, got %d", p.Servers)
+	}
+	inUsers := map[string]bool{}
+	for _, u := range users {
+		inUsers[u] = true
+	}
+	atKeys := make([]string, 0, len(p.At))
+	for u := range p.At {
+		atKeys = append(atKeys, u)
+	}
+	sort.Strings(atKeys)
+	for _, u := range atKeys {
+		if !inUsers[u] {
+			return res, fmt.Errorf("revoke: a revocation time is given for %q, which is not one of the user keys to revoke", u)
+		}
+		if p.At[u].IsZero() {
+			return res, fmt.Errorf("revoke: the revocation time for %q is zero", u)
+		}
 	}
 	now := p.Now
 	if now == nil {
@@ -209,11 +230,15 @@ func RevokeUsers(ctx context.Context, p RevokeParams, users []string) (RevokeRes
 			return res, fmt.Errorf("revoke: refusing: the account JWT carries zone keys of a zone policy from an older release: %s. %s Remove it, then revoke again (nothing was changed)", strings.Join(unknown, "; "), unknownKeyNote)
 		}
 		res.Revoked, res.Already, res.Raised = nil, nil, nil
-		stamp := now()
+		nowT := now()
 		if claims.Revocations == nil {
 			claims.Revocations = jwt.RevocationList{}
 		}
 		for _, u := range dedupe(users) {
+			stamp := nowT
+			if t, ok := p.At[u]; ok {
+				stamp = t
+			}
 			old, has := claims.Revocations[u]
 			if has && old >= stamp.Unix() {
 				res.Already = append(res.Already, u)
