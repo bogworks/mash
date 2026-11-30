@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -34,14 +35,17 @@ func serverExpect(set ServerSet, inventory int) int {
 
 func isoTime(unix int64) string { return time.Unix(unix, 0).UTC().Format("2006-01-02T15:04:05Z") }
 
-// lookupBase returns the base record of a write: the record each server applies now (AppliedAll) where any server has
-// loaded the account, else the stored record (LookupAll) where none has (expect is the known server count, 0 when
-// unknown). Among several copies it takes the one with the highest iat, never "the first reply". Every copy must pass
-// VerifyAccountJWT: one that does not is refused, not skipped. Two different copies with the same highest iat are
-// refused as ambiguous. Older copies do not decide anything: they are reported in warn, and the push that follows
-// brings every server to the newest. Where servers apply the account, the stored records are not consulted: a stored
-// record is not what a server applies. A server that answers the applied-record request with an error is refused, not
-// skipped. A resolver that answers with no JWT at all yields an empty token. what names the step in a transport error.
+// lookupBase returns the base record of a write: the record with the newest iat among every record a server applies now
+// (AppliedAll, the servers that loaded the account) and every stored copy (LookupAll) that passes the local check
+// (VerifyAccountJWT). expect is the known server count, 0 when unknown. The stored copies are always read: a server
+// that has not loaded the account may hold a newer record than the ones applied, and a write built on the older one
+// would lower its revocations. A stored copy that fails the local check is never a base and is skipped, except that
+// when nothing else is left to build on the check's error is returned. An applied record that fails it is refused, as
+// is a server that answers the applied-record request with an error. Two different records with the same newest iat
+// are refused as ambiguous; the same record seen applied and stored is one. Older copies decide nothing: they are
+// reported in warn, and the push that follows brings every server to the newest; when the base is a stored copy newer
+// than every applied record, warn says so. A resolver that answers with no JWT at all yields an empty token. what
+// names the step in a transport error.
 func lookupBase(ctx context.Context, r Resolver, acct string, trust Trust, expect int, what string) (baseJWT, error) {
 	applied, err := r.AppliedAll(ctx, acct)
 	if err != nil {
@@ -66,28 +70,92 @@ func lookupBase(ctx context.Context, r Resolver, acct string, trust Trust, expec
 			loaded = append(loaded, a.JWT)
 		}
 	}
+	appliedShort := ""
+	if expect > 0 && len(applied) < expect {
+		appliedShort = fmt.Sprintf("only %d of %d servers answered the account record request", len(applied), expect)
+	}
+	var ab baseJWT
 	if len(loaded) > 0 {
-		b, err := chooseBase(loaded, acct, trust, 0)
-		if err != nil {
+		if ab, err = chooseBase(loaded, acct, trust, 0); err != nil {
 			return baseJWT{}, err
 		}
-		if expect > 0 && len(applied) < expect {
-			b.short = fmt.Sprintf("only %d of %d servers answered the account record request", len(applied), expect)
-		}
-		return b, nil
 	}
 	toks, err := r.LookupAll(ctx, acct, expect)
 	if err != nil && len(toks) == 0 {
 		return baseJWT{}, fmt.Errorf("%s: %w", what, err)
 	}
-	b, err := chooseBase(toks, acct, trust, expect)
+	storedShort := ""
+	if expect > 0 && len(toks) < expect {
+		storedShort = fmt.Sprintf("only %d of %d servers answered the account lookup", len(toks), expect)
+	}
+	// Only a stored copy that passes the local check can be a base. One that is not newer than the applied base cannot
+	// change it and is left out.
+	var cands []string
+	var skipped error
+	seen := map[string]bool{}
+	for _, t := range toks {
+		if t == "" {
+			if ab.claims == nil {
+				cands = append(cands, t) // a server with no JWT counts as older, in the warning
+			}
+			continue
+		}
+		if seen[t] {
+			continue
+		}
+		seen[t] = true
+		c, verr := VerifyAccountJWT(t, acct, trust)
+		if verr != nil {
+			if skipped == nil {
+				skipped = fmt.Errorf("refusing the resolver's account JWT: %w", verr)
+			}
+			continue
+		}
+		if ab.claims != nil {
+			if c.IssuedAt < ab.claims.IssuedAt {
+				continue
+			}
+			if c.ID != "" && c.ID == ab.claims.ID {
+				continue // the record that is applied, as stored
+			}
+		}
+		cands = append(cands, t)
+	}
+	if ab.claims != nil {
+		cands = append(cands, loaded...)
+	}
+	if len(cands) == 0 || (ab.claims == nil && !slices.ContainsFunc(cands, func(t string) bool { return t != "" }) && skipped != nil) {
+		if skipped != nil {
+			return baseJWT{}, skipped
+		}
+		return baseJWT{short: firstNonEmpty(appliedShort, storedShort)}, nil
+	}
+	if ab.claims == nil { // no server applies the account: the stored copies only
+		b, err := chooseBase(cands, acct, trust, 0)
+		if err != nil {
+			return b, err
+		}
+		b.short = firstNonEmpty(appliedShort, storedShort)
+		return b, nil
+	}
+	b, err := chooseBase(cands, acct, trust, 0)
 	if err != nil {
 		return b, err
 	}
-	if b.short == "" && expect > 0 && len(applied) < expect {
-		b.short = fmt.Sprintf("only %d of %d servers answered the account record request", len(applied), expect)
+	if b.token == ab.token {
+		b = ab
+	} else {
+		b.warn = fmt.Sprintf("the base is a stored copy newer than any record a server applies (iat %s)", isoTime(b.claims.IssuedAt))
 	}
+	b.short = firstNonEmpty(appliedShort, storedShort)
 	return b, nil
+}
+
+func firstNonEmpty(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
 }
 
 // chooseBase picks the newest verified copy among the replies toks of a lookup that waited for expect servers.
@@ -238,8 +306,8 @@ func NotProvedText(p WriteProof, total int) string {
 // expected server answered the lookup: a silent server may hold a newer JWT that removed or narrowed a key, so the
 // answers of the others do not decide. A lookup error on any answering server is an error, not a skipped reply. Only a
 // complete set is compared: the highest iat wins (see chooseBase, which refuses a copy that does not verify and two
-// different copies with the same iat). The copy is the record the servers apply where any has loaded the account, the
-// stored record where none has (lookupBase). An account no server has a JWT for is an error.
+// different copies with the same iat). The copy is the newest of the applied records and the valid stored copies
+// (lookupBase). An account no server has a JWT for is an error.
 func CurrentAccountClaims(ctx context.Context, r Resolver, acct string, trust Trust, servers int) (*jwt.AccountClaims, error) {
 	set, err := r.Servers(ctx)
 	if err != nil {

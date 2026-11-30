@@ -194,8 +194,8 @@ func TestCheckBeforePushRefusesAnotherSigner(t *testing.T) {
 	}
 }
 
-// The base of the next write is the record the servers apply where any has loaded the account, the stored record
-// where none has, and the stored record is never taken for it where one has.
+// The base of the next write is the record with the newest iat among the records the servers apply and the stored
+// copies that pass the local check.
 func TestLookupBaseFromAppliedRecords(t *testing.T) {
 	ks, op, acct := baseEnv(t)
 	trust, _ := LoadTrust(ks)
@@ -212,10 +212,34 @@ func TestLookupBaseFromAppliedRecords(t *testing.T) {
 		return f
 	}
 
-	t.Run("applied wins over a newer stored record", func(t *testing.T) {
+	t.Run("a newer stored record is the base, and the output says so", func(t *testing.T) {
 		f := mk(map[string]Applied{"s1": {JWT: mid}, "s2": {NotLoaded: true}}, []string{newest, newest})
 		b, err := lookupBase(ctx, f, acct, trust, 2, "x")
-		if err != nil || b.token != mid || b.short != "" {
+		if err != nil || b.token != newest || b.short != "" ||
+			b.warn != "the base is a stored copy newer than any record a server applies (iat 1970-01-01T00:50:00Z)" {
+			t.Fatalf("%v %+v", err, b)
+		}
+	})
+	t.Run("a newer stored record that fails the local check is skipped", func(t *testing.T) {
+		f := mk(map[string]Applied{"s1": {JWT: mid}, "s2": {NotLoaded: true}}, []string{bad, mid})
+		b, err := lookupBase(ctx, f, acct, trust, 2, "x")
+		if err != nil || b.token != mid || b.warn != "" {
+			t.Fatalf("%v %+v", err, b)
+		}
+	})
+	t.Run("the same iat with a different record, applied and stored, is refused", func(t *testing.T) {
+		cl2 := jwt.NewAccountClaims(acct)
+		cl2.Name = "other"
+		other := tokenAt(t, op, cl2, 2000)
+		f := mk(map[string]Applied{"s1": {JWT: mid}, "s2": {NotLoaded: true}}, []string{other, other})
+		if _, err := lookupBase(ctx, f, acct, trust, 2, "x"); err == nil || !strings.Contains(err.Error(), "distinct account JWTs issued at the same time") {
+			t.Fatalf("%v", err)
+		}
+	})
+	t.Run("the same record applied and stored is one record", func(t *testing.T) {
+		f := mk(map[string]Applied{"s1": {JWT: mid}, "s2": {JWT: mid}}, []string{mid, mid})
+		b, err := lookupBase(ctx, f, acct, trust, 2, "x")
+		if err != nil || b.token != mid || b.warn != "" || b.short != "" {
 			t.Fatalf("%v %+v", err, b)
 		}
 	})
@@ -276,14 +300,14 @@ func TestLookupBaseFromAppliedRecords(t *testing.T) {
 	})
 }
 
-func TestCurrentAccountClaimsUsesTheAppliedRecord(t *testing.T) {
+func TestCurrentAccountClaimsUsesTheNewestRecord(t *testing.T) {
 	ks, op, acct := baseEnv(t)
 	trust, _ := LoadTrust(ks)
 	cl := jwt.NewAccountClaims(acct)
 	applied, stored := tokenAt(t, op, cl, 1000), tokenAt(t, op, cl, 2000)
 	f := &fake{token: stored, applied: map[string]Applied{"s1": {JWT: applied}}}
 	got, err := CurrentAccountClaims(context.Background(), f, acct, trust, 0)
-	if err != nil || got.IssuedAt != 1000 {
+	if err != nil || got.IssuedAt != 2000 {
 		t.Fatalf("%v %+v", err, got)
 	}
 }
@@ -309,5 +333,47 @@ func TestRevokeUsersReportsHowEachServerWasProved(t *testing.T) {
 	}
 	if strings.Join(res.ByApplied, ",") != "s1" || strings.Join(res.ByStored, ",") != "s2" {
 		t.Fatalf("%+v", res)
+	}
+}
+
+// laterApplies is a fake whose s1 applies the older record until a push, then the pushed one, and whose s2 has not
+// loaded the account.
+type laterApplies struct {
+	*fake
+	older string
+}
+
+func (a *laterApplies) AppliedAll(context.Context, string) (map[string]Applied, error) {
+	a.fake.mu.Lock()
+	defer a.fake.mu.Unlock()
+	tok := a.older
+	if a.fake.pushes > 0 {
+		tok = a.fake.token
+	}
+	return map[string]Applied{"s1": {Name: "s1", JWT: tok}, "s2": {Name: "s2", NotLoaded: true}}, nil
+}
+
+// A revocation that reached only a server that has not loaded the account survives the next write.
+func TestRevokeUsersKeepsRevocationsOfANewerStoredCopy(t *testing.T) {
+	ks, fk := setup(t)
+	op, _, _ := ks.Operator()
+	_, acct, _ := ks.Account()
+	earlier, now := userKey(t), userKey(t)
+	cl := jwt.NewAccountClaims(acct)
+	older := tokenAt(t, op, cl, 1000)
+	cl.Revocations = jwt.RevocationList{earlier: 1500}
+	fk.token = tokenAt(t, op, cl, 2000) // the stored copy of s2
+	fk.servers = ServerSet{Names: []string{"s1", "s2"}, Expected: 2}
+	fk.acks = []ServerAck{{Server: "s1", Code: 200}, {Server: "s2", Code: 200}}
+	fk.applyPush = true
+	res, err := RevokeUsers(context.Background(), RevokeParams{Keys: ks, Resolver: &laterApplies{fake: fk, older: older}, Servers: 2, VerifyTries: 2, VerifyWait: 1}, []string{now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !revokedIn(t, fk.lastPush, earlier) || !revokedIn(t, fk.lastPush, now) {
+		t.Fatal("the pushed record lost a revocation")
+	}
+	if !strings.Contains(res.Warning, "the base is a stored copy newer than any record a server applies") {
+		t.Fatalf("warning %q", res.Warning)
 	}
 }

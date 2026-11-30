@@ -123,12 +123,12 @@ func TestLookupBaseRefusesSameIatDifferentContentAndForeignReplies(t *testing.T)
 	if err == nil || !strings.Contains(err.Error(), "2 distinct account JWTs issued at the same time") {
 		t.Fatalf("%v", err)
 	}
-	// an unverifiable reply is refused, even when another reply is newer and fine
+	// an unverifiable stored copy is skipped, and the valid one is the base
 	foreign, _ := nkeys.CreateOperator()
 	cl.Name = ""
 	bad := tokenAt(t, foreign, cl, 1)
-	_, err = lookupBase(context.Background(), &multi{fake: &fake{}, copies: []string{a, bad}}, acct, trust, 2, "x")
-	if err == nil || !strings.Contains(err.Error(), "not an accepted issuer") {
+	got, err := lookupBase(context.Background(), &multi{fake: &fake{}, copies: []string{a, bad}}, acct, trust, 2, "x")
+	if err != nil || got.token != a {
 		t.Fatalf("%v", err)
 	}
 }
