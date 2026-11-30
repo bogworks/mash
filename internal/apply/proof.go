@@ -66,8 +66,9 @@ func CheckBeforePush(token, account string, trust Trust) error {
 // server that answers the INFO request; replies are matched to listed servers by ID. A server that answers the INFO
 // request with a record is proved when that record is exactly the pushed record, byte for byte ("applied record"; a
 // record with the same jti but another token is not). A server that
-// answers that it has not loaded the account is proved when the stored record is the pushed one byte for byte and
-// the pushed record passes the local check ("stored record"). Any other case is not proved (see decideProof).
+// answers that it has not loaded the account is proved when the stored record is the pushed one byte for byte
+// ("stored record"). When the pushed record fails the local check, no server is proved by either path. Any other
+// case is not proved (see decideProof).
 func Prove(ctx context.Context, v ServerView, account, pushed string, listed []ServerRef, trust Trust) (WriteProof, error) {
 	want, err := jwt.DecodeAccountClaims(pushed)
 	if err != nil {
@@ -173,11 +174,18 @@ func decideProof(pushed, account string, listed []ServerRef, applied map[string]
 		order[i] = i
 	}
 	sort.Slice(order, func(x, y int) bool { return labels[order[x]] < labels[order[y]] })
-	// The stored record counts only when the pushed record passes the local check and every reply is the pushed one.
+	// A pushed record that fails the local check is proved on no server, applied or stored.
+	if localErr := CheckBeforePush(pushed, account, trust); localErr != nil {
+		why := "the pushed record fails the local check: " + strings.TrimPrefix(localErr.Error(), "the account record to push fails the local check: ")
+		p := WriteProof{NotProved: map[string]string{}}
+		for _, i := range order {
+			p.NotProved[labels[i]] = why
+		}
+		return p, nil
+	}
+	// The stored record counts only when every reply is the pushed one.
 	storedWhy := ""
-	switch localErr := CheckBeforePush(pushed, account, trust); {
-	case localErr != nil:
-		storedWhy = "has not loaded the account, and the pushed record fails the local check: " + strings.TrimPrefix(localErr.Error(), "the account record to push fails the local check: ")
+	switch {
 	case len(stored) < len(js):
 		storedWhy = fmt.Sprintf("has not loaded the account, and only %d of %d servers answered the lookup of the stored record", len(stored), len(js))
 	default:

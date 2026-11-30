@@ -67,7 +67,7 @@ func TestProveWrite(t *testing.T) {
 		{"not loaded, stored is the pushed record", map[string]string{"s1": want, "s2": ""}, map[string]string{"s1": want, "s2": want}, []string{"s1", "s2"}, want, true, 1, 1, nil, false},
 		{"not loaded, stored differs", map[string]string{"s1": want, "s2": ""}, map[string]string{"s1": want, "s2": old}, []string{"s1", "s2"}, want, false, 1, 0, map[string]string{"s2": "has not loaded the account, and a stored record is not the pushed one"}, false},
 		{"not loaded, stored record missing", map[string]string{"s1": ""}, map[string]string{}, []string{"s1"}, want, false, 0, 0, map[string]string{"s1": "has not loaded the account, and only 0 of 1"}, false},
-		{"not loaded, pushed fails the local check", map[string]string{"s1": ""}, map[string]string{"s1": badSigned}, []string{"s1"}, badSigned, false, 0, 0, map[string]string{"s1": "has not loaded the account, and the pushed record fails the local check"}, false},
+		{"not loaded, pushed fails the local check", map[string]string{"s1": ""}, map[string]string{"s1": badSigned}, []string{"s1"}, badSigned, false, 0, 0, map[string]string{"s1": "the pushed record fails the local check"}, false},
 		{"other account", map[string]string{"s1": want}, nil, []string{"s1"}, foreign, false, 0, 0, nil, true},
 		{"pushed does not decode", map[string]string{"s1": want}, nil, []string{"s1"}, "junk", false, 0, 0, nil, true},
 	}

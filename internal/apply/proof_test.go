@@ -44,7 +44,7 @@ func TestProveRules(t *testing.T) {
 	bad := record(t, foreign, acct, "bad")
 	s2 := []string{"s1", "s2"}
 	listed := []ServerRef{{ID: "s1", Name: "s1"}, {ID: "s2", Name: "s2"}}
-	localFail := "has not loaded the account, and the pushed record fails the local check"
+	localFail := "the pushed record fails the local check"
 
 	cases := []struct {
 		name      string
@@ -95,6 +95,27 @@ func TestProveRules(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A pushed record that fails the local check is not proved by a server that reports the same token.
+func TestProveRefusesAFailingPushedRecordEvenWhenAServerAppliesIt(t *testing.T) {
+	ks, _ := setup(t)
+	_, acct, _ := ks.Account()
+	trust, _ := LoadTrust(ks)
+	signer, _ := nkeys.CreateAccount()
+	bad := record(t, signer, acct, "bad")
+	listed := []ServerRef{{ID: "s1", Name: "s1"}}
+	v := viewFake{applied: map[string]Applied{"s1": {JWT: bad}}}
+	p, err := Prove(context.Background(), v, acct, bad, listed, trust)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.All() || len(p.ByApplied) != 0 || len(p.ByStored) != 0 {
+		t.Fatalf("proof %+v", p)
+	}
+	if !strings.HasPrefix(p.NotProved["s1"], "the pushed record fails the local check: ") {
+		t.Fatalf("%q", p.NotProved["s1"])
 	}
 }
 
