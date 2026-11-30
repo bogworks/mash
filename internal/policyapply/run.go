@@ -12,6 +12,7 @@ import (
 
 	"github.com/nats-io/jwt/v2"
 
+	"github.com/bogworks/mash/internal/apply"
 	"github.com/bogworks/mash/internal/listset"
 	"github.com/bogworks/mash/internal/policy"
 )
@@ -397,7 +398,12 @@ func pushed(ctx context.Context, in GateInput, tok string, acked map[string]bool
 	if err != nil {
 		return false
 	}
-	acks, err := in.Cluster.Push(ctx, tok, slices.Clone(set.Names))
+	return pushTo(ctx, in.Cluster, set, tok, acked)
+}
+
+// pushTo sends tok to exactly the servers of set, which the caller has already discovered, and reports as pushed does.
+func pushTo(ctx context.Context, cl Cluster, set apply.ServerSet, tok string, acked map[string]bool) bool {
+	acks, err := cl.Push(ctx, tok, slices.Clone(set.Names))
 	if err != nil {
 		return false
 	}
@@ -755,6 +761,19 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 			return Status{}, fmt.Errorf("record generation %d as pending before pushing it: %w", rec.Generation, err)
 		}
 	}
+	// The server set is discovered first, so nothing slow sits between the compare and the push: a writer that changes
+	// the account JWT while the servers are being found is seen by the compare, and the push goes to exactly this set.
+	set, err := gi.Cluster.Servers(ctx)
+	if err != nil {
+		err = fmt.Errorf("find the servers before pushing: %w", err)
+		if !hasPend {
+			// The generation was marked pending only for this push: nothing went out, so it is not pending.
+			if cerr := in.Ledger.ClearPending(); cerr != nil {
+				err = errors.Join(err, cerr)
+			}
+		}
+		return Status{}, err // nothing was pushed
+	}
 	// Compare before push: a Signer that can say so re-reads what the servers hold and refuses a JWT built from
 	// something else. Only here, the first push of the target; Converge's re-push and the rollback do not check.
 	if pc, ok := in.Signer.(PushChecker); ok {
@@ -769,7 +788,7 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 		}
 	}
 	acked := map[string]bool{}
-	pushed(ctx, gi, tok, acked)
+	pushTo(ctx, gi.Cluster, set, tok, acked)
 	var notConnected []string
 	if in.AfterPush != nil {
 		revoked, nc, finalJWT, aerr := in.AfterPush(ctx)
