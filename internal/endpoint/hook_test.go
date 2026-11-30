@@ -170,6 +170,9 @@ func TestHookIdleWake(t *testing.T) {
 	if got := ev.all(); len(got) != 1 {
 		t.Fatalf("woke again within the backoff: %q", got)
 	}
+	// On a loaded host "three" can still be on its way to the spool after the quarter-IdleWake pause; a drain that ran
+	// first would miss it, and the next wake would count it with "four".
+	until(t, "all three spooled", func() bool { return len(waiting(t, sp)) == 3 })
 	drain() // the woken session's hook shows the mail
 	until(t, "drained and acked", func() bool { return len(waiting(t, sp)) == 0 })
 	send("four") // the next idle spell
