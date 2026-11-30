@@ -10,6 +10,7 @@ import (
 
 	"github.com/bogworks/mash/internal/apply"
 	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/policyapply"
 )
 
 // serverLabel names a server by its ID and, when it reports one, its name.
@@ -58,9 +59,14 @@ func (s *Issuer) setMixed(v bool) {
 // ID, with the short jti of the record it applies (empty when it has not loaded the account). A server that answers
 // with an error, or too few answers, refuses as in current.
 func (s *Issuer) PerServer(ctx context.Context) ([]ServerRecord, error) {
+	rows, _, err := s.perServerRows(ctx)
+	return rows, err
+}
+
+func (s *Issuer) perServerRows(ctx context.Context) ([]ServerRecord, []string, error) {
 	applied, err := s.Resolver.AppliedAll(ctx, s.Account)
 	if err != nil {
-		return nil, fmt.Errorf("read the applied account record: %w", err)
+		return nil, nil, fmt.Errorf("read the applied account record: %w", err)
 	}
 	ids := make([]string, 0, len(applied))
 	for id := range applied {
@@ -69,26 +75,115 @@ func (s *Issuer) PerServer(ctx context.Context) ([]ServerRecord, error) {
 	sort.Strings(ids)
 	for _, id := range ids {
 		if a := applied[id]; a.Err != "" {
-			return nil, fmt.Errorf("%s answered the applied-record request with an error (%s): nothing is written", serverLabel(id, a.Name), config.Clean(a.Err))
+			return nil, nil, fmt.Errorf("%s answered the applied-record request with an error (%s): nothing is written", serverLabel(id, a.Name), config.Clean(a.Err))
 		}
 	}
 	if s.Servers > 0 && len(applied) < s.Servers {
-		return nil, fmt.Errorf("only %d of %d servers answered the applied-record request: nothing is written", len(applied), s.Servers)
+		return nil, nil, fmt.Errorf("only %d of %d servers answered the applied-record request: nothing is written", len(applied), s.Servers)
 	}
 	out := make([]ServerRecord, 0, len(ids))
+	fulls := make([]string, 0, len(ids))
 	for _, id := range ids {
 		a := applied[id]
 		r := ServerRecord{ID: id, Name: a.Name, Loaded: a.Loaded()}
+		full := ""
 		if r.Loaded {
 			c, err := jwt.DecodeAccountClaims(a.JWT)
 			if err != nil {
-				return nil, fmt.Errorf("the record %s applies does not decode: nothing is written", serverLabel(id, a.Name))
+				return nil, nil, fmt.Errorf("the record %s applies does not decode: nothing is written", serverLabel(id, a.Name))
 			}
-			r.JTI = apply.ShortJTI(c.ID)
+			r.JTI, full = apply.ShortJTI(c.ID), c.ID
 		}
 		out = append(out, r)
+		fulls = append(fulls, full)
+	}
+	return out, fulls, nil
+}
+
+// ServerReport is a ServerRecord with what the ledger's partial state says of it: Holds is "in force" or "pending"
+// when the record the server applies is the in-force or the pending generation's, "other" when it is neither, and
+// empty when there is no partial state or the server has not loaded the account.
+type ServerReport struct {
+	ServerRecord
+	Holds string
+}
+
+// Report is PerServer with Holds, for plan and show to print.
+func (s *Issuer) Report(ctx context.Context) ([]ServerReport, error) {
+	rows, fulls, err := s.perServerRows(ctx)
+	if err != nil {
+		return nil, err
+	}
+	p := s.Partial
+	out := make([]ServerReport, len(rows))
+	for i, r := range rows {
+		out[i].ServerRecord = r
+		if p == nil || !r.Loaded {
+			continue
+		}
+		switch fulls[i] {
+		case p.InForce:
+			out[i].Holds = "in force"
+		case p.Pending:
+			out[i].Holds = "pending"
+		default:
+			out[i].Holds = "other"
+		}
 	}
 	return out, nil
+}
+
+// PartialFromLedger reads the partial state from the ledger: nil when no generation is pending; otherwise the jti of
+// the in-force JWT ("" when the ledger keeps none) and of the pending JWT. A pending generation whose JWT is not
+// stored is an error: its record is unknown, so the base cannot be named and nothing is guessed.
+func PartialFromLedger(l policyapply.Ledger) (*PartialState, error) {
+	_, has, err := l.Pending()
+	if err != nil {
+		return nil, fmt.Errorf("read the pending generation: %w", err)
+	}
+	if !has {
+		return nil, nil
+	}
+	pl, ok := l.(policyapply.PendingJWTLedger)
+	if !ok {
+		return nil, fmt.Errorf("a generation is pending and the ledger does not keep its record: the pending generation's record is unknown, so the base cannot be named")
+	}
+	pt, err := pl.PendingJWT()
+	if err != nil {
+		return nil, fmt.Errorf("read the pending record: %w", err)
+	}
+	if pt == "" {
+		return nil, fmt.Errorf("the pending generation's record is unknown (the ledger stores no JWT for it), so the base cannot be named: nothing is written")
+	}
+	pc, err := jwt.DecodeAccountClaims(pt)
+	if err != nil {
+		return nil, fmt.Errorf("the pending generation's record does not decode: %w", err)
+	}
+	st := &PartialState{Pending: pc.ID}
+	if dl, ok := l.(policyapply.DetailLedger); ok {
+		it, err := dl.InForceJWT()
+		if err != nil {
+			return nil, fmt.Errorf("read the in-force record: %w", err)
+		}
+		if it != "" {
+			ic, err := jwt.DecodeAccountClaims(it)
+			if err != nil {
+				return nil, fmt.Errorf("the in-force record does not decode: %w", err)
+			}
+			st.InForce = ic.ID
+		}
+	}
+	return st, nil
+}
+
+// UsePartialFrom sets Partial from the ledger (PartialFromLedger).
+func (s *Issuer) UsePartialFrom(l policyapply.Ledger) error {
+	p, err := PartialFromLedger(l)
+	if err != nil {
+		return err
+	}
+	s.Partial = p
+	return nil
 }
 
 // current is the base of a write under policy: the account record the servers agree on (contract r8 REQ-014). It

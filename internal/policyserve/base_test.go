@@ -10,6 +10,8 @@ import (
 	"github.com/nats-io/nkeys"
 
 	"github.com/bogworks/mash/internal/apply"
+	"github.com/bogworks/mash/internal/listset"
+	"github.com/bogworks/mash/internal/policyapply"
 )
 
 // baseResolver answers the applied and stored views with fixed data.
@@ -242,6 +244,105 @@ func TestPerServerRows(t *testing.T) {
 	}
 	w.iss.Resolver = baseResolver{applied: map[string]apply.Applied{"A": {JWT: tIn}, "B": {Err: "boom"}, "C": {JWT: tIn}}}
 	if _, err := w.iss.PerServer(context.Background()); err == nil {
+		t.Fatal("want a refusal")
+	}
+}
+
+func recordOf(g uint64) listset.Record { return listset.Record{Generation: g} }
+
+func TestPartialFromLedger(t *testing.T) {
+	w, tIn, tPend, _, jIn, jPend, _ := partialWorld(t)
+
+	// No pending generation: nil.
+	l := policyapply.NewMemLedgerWith(recordOf(1), policyapply.InForceDetail{JWT: tIn})
+	if p, err := PartialFromLedger(l); p != nil || err != nil {
+		t.Fatalf("p %v err %v", p, err)
+	}
+
+	// Pending with both JWTs stored: both jtis.
+	if err := l.SetPendingJWT(recordOf(2), tPend); err != nil {
+		t.Fatal(err)
+	}
+	p, err := PartialFromLedger(l)
+	if err != nil || p == nil || p.InForce != jIn || p.Pending != jPend {
+		t.Fatalf("p %+v err %v", p, err)
+	}
+
+	// No stored in-force JWT: the in-force jti is empty.
+	l2 := policyapply.NewMemLedger(recordOf(1))
+	if err := l2.SetPendingJWT(recordOf(2), tPend); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := PartialFromLedger(l2); err != nil || p == nil || p.InForce != "" || p.Pending != jPend {
+		t.Fatalf("p %+v err %v", p, err)
+	}
+
+	// Pending with no stored JWT: an error, nothing guessed.
+	l3 := policyapply.NewMemLedgerWith(recordOf(1), policyapply.InForceDetail{JWT: tIn})
+	if err := l3.SetPending(recordOf(2)); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := PartialFromLedger(l3); p != nil || err == nil || !strings.Contains(err.Error(), "record is unknown") {
+		t.Fatalf("p %v err %v", p, err)
+	}
+	if err := w.iss.UsePartialFrom(l3); err == nil {
+		t.Fatal("want an error")
+	}
+}
+
+func TestUsePartialFromAcceptsMixedPair(t *testing.T) {
+	w, tIn, tPend, _, jIn, jPend, _ := partialWorld(t)
+	w.iss.Partial = nil
+	w.iss.Resolver = baseResolver{applied: map[string]apply.Applied{"A": {JWT: tIn}, "B": {JWT: tPend}, "C": {JWT: tIn}}}
+	if _, err := w.iss.current(context.Background()); err == nil {
+		t.Fatal("want a disagreement before the ledger is used")
+	}
+	l := policyapply.NewMemLedgerWith(recordOf(1), policyapply.InForceDetail{JWT: tIn})
+	if err := l.SetPendingJWT(recordOf(2), tPend); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.iss.UsePartialFrom(l); err != nil {
+		t.Fatal(err)
+	}
+	if w.iss.Partial == nil || w.iss.Partial.InForce != jIn || w.iss.Partial.Pending != jPend {
+		t.Fatalf("partial %+v", w.iss.Partial)
+	}
+	c, err := w.iss.current(context.Background())
+	if err != nil || c.ID != jPend || !w.iss.Mixed() {
+		t.Fatalf("err %v", err)
+	}
+	// No pending: the field is cleared.
+	if err := w.iss.UsePartialFrom(policyapply.NewMemLedger(recordOf(1))); err != nil || w.iss.Partial != nil {
+		t.Fatalf("err %v partial %v", err, w.iss.Partial)
+	}
+}
+
+func TestReportHolds(t *testing.T) {
+	w, tIn, tPend, tOther, jIn, jPend, _ := partialWorld(t)
+	w.iss.Resolver = baseResolver{applied: map[string]apply.Applied{"A": {JWT: tIn}, "B": {JWT: tPend}, "C": {JWT: tOther}, "D": {NotLoaded: true}}}
+	w.iss.Servers = 4
+	rows, err := w.iss.Report(context.Background())
+	if err != nil || len(rows) != 4 {
+		t.Fatalf("rows %+v err %v", rows, err)
+	}
+	if rows[0].Holds != "in force" || rows[1].Holds != "pending" || rows[2].Holds != "other" || rows[3].Holds != "" {
+		t.Fatalf("rows %+v", rows)
+	}
+	if rows[0].JTI != jIn[:8] || rows[1].JTI != jPend[:8] || rows[0].ID != "A" {
+		t.Fatalf("rows %+v", rows)
+	}
+	w.iss.Partial = nil
+	rows, err = w.iss.Report(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rows {
+		if r.Holds != "" {
+			t.Fatalf("rows %+v", rows)
+		}
+	}
+	w.iss.Resolver = baseResolver{applied: map[string]apply.Applied{"A": {Err: "boom"}}}
+	if _, err := w.iss.Report(context.Background()); err == nil {
 		t.Fatal("want a refusal")
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -92,6 +93,10 @@ type ShowReply struct {
 	Reach          []listset.VerbReach  `json:"reach"`
 	OpenSubjects   listset.OpenSubjects `json:"open_subjects"`
 	RawClientLimit string               `json:"raw_client_limit"`
+	// Servers is the generation each server holds and Proof says which servers the write was proved on, both of the
+	// latest status (the latest attempt, which is not the generation in force when Latest is set).
+	Servers []policyapply.ServerGeneration `json:"servers"`
+	Proof   *policyapply.Proof             `json:"proof,omitempty"`
 }
 
 // ExplainReply is the answer of explain: the explanation and the status header.
@@ -107,6 +112,9 @@ type ExplainReply struct {
 	Verbs          []listset.VerbExplanation `json:"verbs"`
 	OpenSubjects   listset.OpenSubjects      `json:"open_subjects"`
 	RawClientLimit string                    `json:"raw_client_limit"`
+	// Servers and Proof are those of the latest status, as in ShowReply.
+	Servers []policyapply.ServerGeneration `json:"servers"`
+	Proof   *policyapply.Proof             `json:"proof,omitempty"`
 }
 
 type responder struct {
@@ -217,6 +225,8 @@ type header struct {
 	inForce    bool
 	notice     string
 	latest     *Latest
+	servers    []policyapply.ServerGeneration
+	proof      *policyapply.Proof
 }
 
 // header labels the in-force record rec with the latest status. The reach is always that of rec's generation: a
@@ -226,18 +236,19 @@ func (r *responder) header(ctx context.Context, rec listset.Record) (header, err
 	if err != nil {
 		return header{}, fmt.Errorf("cannot read the policy status: %w", err)
 	}
+	servers, proof := statusServers(st), copyProof(st.Proof)
 	if !ok {
-		return header{generation: rec.Generation, state: "unknown", inForce: true, notice: "no status is recorded for the list set in force"}, nil
+		return header{generation: rec.Generation, state: "unknown", inForce: true, notice: "no status is recorded for the list set in force", servers: []policyapply.ServerGeneration{}}, nil
 	}
 	if st.Generation != rec.Generation {
 		// The status of the generation in force is not the latest; it was applied when it was committed.
 		return header{
 			generation: rec.Generation, state: string(policyapply.StateApplied), inForce: true,
-			latest: &Latest{Generation: st.Generation, State: string(st.State)},
+			latest: &Latest{Generation: st.Generation, State: string(st.State)}, servers: servers, proof: proof,
 			notice: fmt.Sprintf("the latest attempt, generation %d, is %s; the reach shown is generation %d's, which is in force", st.Generation, st.State, rec.Generation),
 		}, nil
 	}
-	h := header{generation: rec.Generation, state: string(st.State), inForce: true}
+	h := header{generation: rec.Generation, state: string(st.State), inForce: true, servers: servers, proof: proof}
 	switch st.State {
 	case policyapply.StateApplied:
 	case policyapply.StatePartial:
@@ -246,6 +257,21 @@ func (r *responder) header(ctx context.Context, rec listset.Record) (header, err
 		h.notice = fmt.Sprintf("generation %d is %s", st.Generation, st.State)
 	}
 	return h, nil
+}
+
+// statusServers is a sorted copy of the per-server generations of st, never nil.
+func statusServers(st policyapply.Status) []policyapply.ServerGeneration {
+	out := append([]policyapply.ServerGeneration{}, st.Servers...)
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Server < out[j].Server })
+	return out
+}
+
+// copyProof is a copy of p with its slices never nil; nil when p is nil.
+func copyProof(p *policyapply.Proof) *policyapply.Proof {
+	if p == nil {
+		return nil
+	}
+	return &policyapply.Proof{ByApplied: append([]string{}, p.ByApplied...), ByStored: append([]string{}, p.ByStored...)}
 }
 
 // snapshot compiles the list set in force (cached by its digest) and shows it.
@@ -286,6 +312,7 @@ func (r *responder) show(ctx context.Context, caller string) (ShowReply, error) 
 		Reach:          []listset.VerbReach{},
 		OpenSubjects:   emptyOpen(),
 		RawClientLimit: listset.RawClientLimit,
+		Servers:        []policyapply.ServerGeneration{},
 	}
 	if !inForce {
 		out.State = "none"
@@ -297,6 +324,7 @@ func (r *responder) show(ctx context.Context, caller string) (ShowReply, error) 
 		return ShowReply{}, err
 	}
 	out.Generation, out.State, out.InForce, out.Notice, out.Latest = h.generation, h.state, h.inForce, h.notice, h.latest
+	out.Servers, out.Proof = h.servers, h.proof
 	_, view, err := r.snapshot(ls, h.generation)
 	if err != nil {
 		return ShowReply{}, err
@@ -336,5 +364,6 @@ func (r *responder) explain(ctx context.Context, caller, receiver string) (Expla
 	return ExplainReply{
 		Describes: e.Describes, Generation: h.generation, State: h.state, InForce: h.inForce, Latest: h.latest, Notice: h.notice,
 		Sender: e.Sender, Receiver: e.Receiver, Verbs: e.Verbs, OpenSubjects: e.OpenSubjects, RawClientLimit: e.RawClientLimit,
+		Servers: h.servers, Proof: h.proof,
 	}, nil
 }
