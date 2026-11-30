@@ -2,6 +2,7 @@ package listset
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -115,5 +116,112 @@ func (m *model) exceptionImpacts() []ExceptionImpact {
 		}
 		return a.Effect < b.Effect
 	})
+	return out
+}
+
+// deniedException is a deny exception that Lower kept, for the detail note on a deny that changes nothing.
+type deniedException struct {
+	entry    string
+	from, to address
+}
+
+// lowerExceptions turns the exceptions of a group file into the Allow and Deny lists of senders. Problems go to bad. It
+// returns the notes (a duplicate is ignored; deny wins over an allow of the same pair; an allow whose pair a close rule
+// closes for status or heartbeat) and the deny exceptions kept. closes are the lowered close rules.
+func lowerExceptions(g GroupFile, senders map[string]*SenderLists, closes map[rulePair]map[Verb]bool, bad func(entry, format string, a ...any)) ([]Note, []deniedException) {
+	type exc struct {
+		entry    string
+		from, to address
+		effect   ExceptionEffect
+	}
+	type key struct {
+		from, to string
+		effect   ExceptionEffect
+	}
+	var notes []Note
+	var okExc []exc
+	seen := map[key]bool{}
+	for i, e := range g.Exceptions {
+		entry := fmt.Sprintf("exception %d (%s to %s)", i+1, quote(e.From), quote(e.To))
+		ok := true
+		from, reason := parseAddress(e.From)
+		switch {
+		case reason != "":
+			bad(entry, "from: %s", reason)
+			ok = false
+		case from.owner != g.Owner:
+			bad(entry, "from: owner %q is not the file's owner %q", from.owner, g.Owner)
+			ok = false
+		case senders[from.String()] == nil:
+			bad(entry, "from: %s is not an endpoint of the owner", from)
+			ok = false
+		}
+		to, reason := parseAddress(e.To)
+		switch {
+		case reason != "":
+			bad(entry, "to: %s", reason)
+			ok = false
+		case to.owner != g.Owner:
+			bad(entry, "to: owner %q is not the file's owner %q", to.owner, g.Owner)
+			ok = false
+		}
+		if e.Effect != ExceptionAllow && e.Effect != ExceptionDeny {
+			bad(entry, "effect %q: use allow or deny (it is required)", string(e.Effect))
+			ok = false
+		}
+		if !ok {
+			continue
+		}
+		k := key{from.String(), to.String(), e.Effect}
+		if seen[k] {
+			notes = append(notes, Note{LevelNote, entry, reasonStatedTwice, false})
+			continue
+		}
+		seen[k] = true
+		okExc = append(okExc, exc{entry, from, to, e.Effect})
+	}
+
+	var denies []deniedException
+	for _, e := range okExc {
+		if e.effect != ExceptionDeny {
+			continue
+		}
+		s := senders[e.from.String()]
+		s.Deny = append(s.Deny, e.to.String())
+		denies = append(denies, deniedException{e.entry, e.from, e.to})
+	}
+	for _, e := range okExc {
+		if e.effect != ExceptionAllow {
+			continue
+		}
+		if seen[key{e.from.String(), e.to.String(), ExceptionDeny}] {
+			notes = append(notes, Note{LevelNote, e.entry, reasonDenyWins, false})
+			continue
+		}
+		s := senders[e.from.String()]
+		s.Allow = append(s.Allow, e.to.String())
+		for _, v := range []Verb{Status, Heartbeat} {
+			f := e.from.groupKey()
+			if closes[rulePair{f, "*"}][v] || closes[rulePair{f, e.to.groupKey()}][v] {
+				notes = append(notes, Note{LevelNote, e.entry, fmt.Sprintf("close wins: the close rule on %s still applies", v), false})
+			}
+		}
+	}
+	return notes, denies
+}
+
+// denyDetailNotes returns a detail note for each kept deny exception that takes nothing away because neither mail nor
+// prompt is open between its pair. m is the validated model of the lowered set.
+func denyDetailNotes(m *model, denies []deniedException) []Note {
+	var out []Note
+	for _, d := range denies {
+		i := slices.IndexFunc(m.senders, func(s sender) bool { return s.addr == d.from })
+		if i < 0 {
+			continue
+		}
+		if len(m.impactOf(m.senders[i], d.to, ExceptionDeny).Loses) == 0 {
+			out = append(out, Note{LevelNote, d.entry, reasonDenyNothing, true})
+		}
+	}
 	return out
 }
