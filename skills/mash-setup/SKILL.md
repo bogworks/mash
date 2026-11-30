@@ -456,8 +456,10 @@ Needs a yes: installing the mash plugin. Its files are not otherwise verified
 by this guide. It adds one MCP server and three hooks (SessionStart,
 PostToolUse, UserPromptSubmit) and loads in the next Claude Code session.
 
-Add the `bogworks/mash` marketplace (if `claude plugin marketplace list` does
-not already show it from `bogworks/mash`), then install:
+Add the marketplace (if `claude plugin marketplace list` does not already
+show it), then install. The marketplace is `bogworks/mash` when this checkout's
+`git remote get-url origin` is that repository; if the checkout came from
+somewhere else (a fork), ask the person which marketplace to use:
 
 ```sh
 claude plugin marketplace add bogworks/mash
