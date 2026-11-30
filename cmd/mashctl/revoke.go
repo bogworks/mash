@@ -56,6 +56,11 @@ func revokeUserKeys(ctx context.Context, cfg config.Config, env func(string) str
 	for _, u := range res.Already {
 		fmt.Fprintf(stdout, "user key %s...: already revoked\n", ctl.ShortKey(u))
 	}
+	// Which servers were proved by the record they apply and which by their stored record (no user of the account has
+	// connected to them, so they have no applied record to show).
+	for _, l := range (apply.WriteProof{ByApplied: res.ByApplied, ByStored: res.ByStored}).ProvedLines() {
+		fmt.Fprintln(stdout, l)
+	}
 	return res.Acked, nil
 }
 

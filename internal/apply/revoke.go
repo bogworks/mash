@@ -80,6 +80,9 @@ type RevokeResult struct {
 	Acked int
 	// Complete says the acknowledging servers are the whole server set (always true when nothing was pushed).
 	Complete bool
+	// ByApplied are the servers proved by the account record they apply, ByStored those proved by their stored record
+	// (they have not loaded the account), after the write.
+	ByApplied, ByStored []string
 	// Warning is a neutral line when some servers held an older copy of the account JWT than the one the revocation
 	// was built from ("" when all agreed).
 	Warning string
@@ -154,7 +157,6 @@ func RevokeUsers(ctx context.Context, p RevokeParams, users []string) (RevokeRes
 
 	var claims *jwt.AccountClaims
 	var token string
-	var want map[string]int64 // the least revocation time each key must show on read-back
 	for attempt := 0; ; attempt++ {
 		base, err := lookupBase(ctx, p.Resolver, acctPub, trust, expect, "look up the account JWT")
 		if err != nil {
@@ -207,7 +209,6 @@ func RevokeUsers(ctx context.Context, p RevokeParams, users []string) (RevokeRes
 			return res, fmt.Errorf("revoke: refusing: the account JWT carries zone keys of a zone policy from an older release: %s. %s Remove it, then revoke again (nothing was changed)", strings.Join(unknown, "; "), unknownKeyNote)
 		}
 		res.Revoked, res.Already, res.Raised = nil, nil, nil
-		want = map[string]int64{}
 		stamp := now()
 		if claims.Revocations == nil {
 			claims.Revocations = jwt.RevocationList{}
@@ -216,12 +217,10 @@ func RevokeUsers(ctx context.Context, p RevokeParams, users []string) (RevokeRes
 			old, has := claims.Revocations[u]
 			if has && old >= stamp.Unix() {
 				res.Already = append(res.Already, u)
-				want[u] = old
 				continue
 			}
 			claims.Revocations.Revoke(u, stamp)
 			res.Revoked = append(res.Revoked, u)
-			want[u] = stamp.Unix()
 			if has {
 				res.Raised = append(res.Raised, u)
 			}
@@ -252,19 +251,18 @@ func RevokeUsers(ctx context.Context, p RevokeParams, users []string) (RevokeRes
 		}
 	}
 
+	// The record is checked here, before any push: only one the operator key or a permitted signing key signed goes out.
+	if err := CheckBeforePush(token, acctPub, trust); err != nil {
+		return res, fmt.Errorf("revoke: refusing: %w (nothing was pushed)", err)
+	}
 	acks, why := pushAndCheck(ctx, p.Resolver, token, set.Names)
 	res.Acked = len(acks)
 	if why != "" {
 		return res, notConfirmed(acks, set, p.Servers, "revoke: %s: the update was not acknowledged: %s; running the revoke again is safe", ErrNotConfirmed, why)
 	}
-	confirm := map[string]int64{}
-	for _, u := range res.Revoked {
-		confirm[u] = want[u]
-	}
-	if len(confirm) == 0 {
-		confirm = want
-	}
-	if msg := verifyRevoked(ctx, p, acctPub, trust, token, expect, confirm); msg != "" {
+	proof, msg := verifyRevoked(ctx, p, acctPub, trust, token, set.Servers)
+	res.ByApplied, res.ByStored = proof.ByApplied, proof.ByStored
+	if msg != "" {
 		return res, notConfirmed(acks, set, p.Servers, "revoke: %s: %d server(s) acknowledged the update but the read-back %s; running the revoke again is safe", ErrNotConfirmed, len(acks), msg)
 	}
 	res.Complete = set.Complete(p.Servers)
@@ -291,20 +289,8 @@ func dedupe(l []string) []string {
 	return out
 }
 
-// verifyRevoked reads the account JWT back from every server until each answering one holds token, the JWT that was
-// pushed, and shows every key in want with a revocation at least as new as its time; "" is a match.
-func verifyRevoked(ctx context.Context, p RevokeParams, acctPub string, trust Trust, token string, need int, want map[string]int64) string {
-	return readBack(ctx, p.Resolver, acctPub, trust, need, p.VerifyTries, p.VerifyWait, token, func(got *jwt.AccountClaims) string {
-		var miss []string
-		for u, ts := range want {
-			if cur, ok := got.Revocations[u]; !ok || cur < ts {
-				miss = append(miss, u)
-			}
-		}
-		sort.Strings(miss)
-		if len(miss) == 0 {
-			return ""
-		}
-		return "does not show the revocation of " + strings.Join(miss, ", ")
-	})
+// verifyRevoked proves token, the JWT that was pushed (it carries the revocations), on every server of servers
+// (readBack): the record each applies, or its stored record where it has not loaded the account. "" is a match.
+func verifyRevoked(ctx context.Context, p RevokeParams, acctPub string, trust Trust, token string, servers []ServerRef) (WriteProof, string) {
+	return readBack(ctx, p.Resolver, acctPub, trust, servers, p.VerifyTries, p.VerifyWait, token)
 }

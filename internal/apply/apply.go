@@ -27,6 +27,10 @@ type Resolver interface {
 	// server that has none). expect is how many servers are known (0: unknown, so only a quiet period ends the wait);
 	// a transport stops early once that many answered. Fewer entries than expect means a server did not answer.
 	LookupAll(ctx context.Context, account string, expect int) ([]string, error)
+	// AppliedAll returns, per server ID, the account record each server applies now (the INFO request), or that it has
+	// not loaded the account, or its error; a server that did not answer is absent. It collects every reply within a
+	// fixed wait; it does not stop at a count.
+	AppliedAll(ctx context.Context, account string) (map[string]Applied, error)
 	// Servers returns what a system-account ping learned: the servers that answered and how many the cluster says
 	// it has. The set that must acknowledge a push is ServerSet.Names; only a Complete set is authoritative.
 	Servers(ctx context.Context) (ServerSet, error)
@@ -35,8 +39,17 @@ type Resolver interface {
 	Push(ctx context.Context, token string, expect []string) ([]ServerAck, error)
 }
 
+// ServerRef names one server: its ID (what its replies are matched on) and the name it reports, which may be empty
+// or shared with another server.
+type ServerRef struct {
+	ID, Name string
+}
+
 // ServerSet is the answer to the system-account ping.
 type ServerSet struct {
+	// Servers are the distinct servers that replied, by ID, with the name each reported. A write is proved against
+	// them (Prove); acknowledgements still match on Names.
+	Servers []ServerRef
 	// Names are the distinct servers that replied, as the servers sent them (raw: they are the identity acknowledgements
 	// match on; print one through config.Clean).
 	Names []string

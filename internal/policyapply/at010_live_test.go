@@ -19,6 +19,7 @@ import (
 	"github.com/nats-io/nkeys"
 
 	"github.com/bogworks/mash/internal/admin"
+	"github.com/bogworks/mash/internal/apply"
 	"github.com/bogworks/mash/internal/listset"
 )
 
@@ -148,6 +149,16 @@ func (e *at010Env) names() []string {
 		out[i] = fmt.Sprintf("s%d", i+1)
 	}
 	return out
+}
+
+// refs are the servers the system account ping found, by ID with their names.
+func (e *at010Env) refs(ctx context.Context) []apply.ServerRef {
+	e.t.Helper()
+	set, err := e.cluster.Servers(ctx)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return set.Servers
 }
 
 func (e *at010Env) setCurrent(tok string) {
