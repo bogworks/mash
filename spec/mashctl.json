@@ -1964,6 +1964,20 @@
           "stream": "stdout",
           "exit": 0,
           "note": "TO-6, REQ-006, CHG-9. The header counts only the messages mashctl itself finds malformed (a header fault), and says what it counts (ADR 0174); a message that was not verified is not in it. The endpoint's own count (`mash inbox`, `mash status --detail`) can be higher, because it also refuses mail it could not verify, by its own setting. The refused messages are among the not-delivered ones. TRUST is `refused` where 0.5.9 printed `forged` for a message with a header fault, and the class is the REASON. A message that was not verified keeps its trust label and gets `not verified` as its REASON. The REASON column is the last cell and the only one cut, with `…` at 79 columns, as a preview is, and is named in the header only when some message has one. `--json` carries the whole class."
+         },
+         {
+          "case": "More than 1000 messages are stored",
+          "text": "1204 messages for acme.demo.bob, 3 not delivered, 2+ refused as malformed.\n\nNUMBER  FROM   SENT    TRUST     DELIVERED  KIND  SIZE  REASON\n1203    alice  1m ago  verified  no         task  48 B\n1204    ?      1m ago  refused   no         -     61 B  two sender headers",
+          "stream": "stdout",
+          "exit": 0,
+          "note": "#1573 and the lead's mail of 2026-11-30 (ruling A). The count covers the newest 1000 stored messages; when the mailbox holds more, the number is followed by + and older messages are not counted. --json keeps refused as the number and adds refused_capped (true when more than 1000 are stored). The rows listed are always judged individually. When the count is capped and none of the newest 1000 were refused, see the next case."
+         },
+         {
+          "case": "More than 1000 messages are stored, none refused",
+          "text": "1204 messages for acme.demo.bob, 3 not delivered.\n\nNUMBER  FROM   SENT    TRUST     DELIVERED  KIND  SIZE\n1203    alice  1m ago  verified  no         task  48 B\n1204    alice  1m ago  verified  no         task  61 B",
+          "stream": "stdout",
+          "exit": 0,
+          "note": "#1573; the lead's mail of 2026-11-30: when the count is capped and none were refused, the header says nothing about refusals. --json still carries refused 0 and refused_capped true."
          }
         ]
        },
@@ -1974,6 +1988,7 @@
          "total": 2,
          "undelivered": 1,
          "refused": 1,
+         "refused_capped": false,
          "messages": [
           {
            "number": 7,
@@ -2010,7 +2025,7 @@
        },
        {
         "name": "x-notes",
-        "value": "An administrator sees everything stored. FROM is the address a message claims, and '?' when it names no sender at all (the same '?' in the JSON); messages are delivered in order, so a delivered message never follows an undelivered one; TRUST says whether that claim was proven, in mash's own labels: verified, unknown-signer, claimed, absent, stale, forged or refused. `refused` is a message with a header fault: its REASON is the class (the same words as mash inbox shows), and the JSON has the same class as 'reason', present on a refused message and on a message that was not verified, absent on the others. 'refused' in the JSON object counts the messages mashctl itself finds malformed that are still in the stream, as the header does; a message that was not verified is not in it, keeps its trust label and gets `not verified` as its reason. DELIVERED is yes or no, and means only that the endpoint took the message off the server. Whether the endpoint then showed it or refused it is decided on the endpoint's own machine and is not something mashctl can see: by default an endpoint refuses everything that is not verified, so a 'yes' beside any other trust label most likely means it was refused. In --json, `when` is the time the message was stored, in RFC 3339 and UTC, with a fraction of a second when the server stored one (for example 2026-11-26T15:04:05Z or 2026-11-26T15:04:05.12Z)."
+        "value": "An administrator sees everything stored. FROM is the address a message claims, and '?' when it names no sender at all (the same '?' in the JSON); messages are delivered in order, so a delivered message never follows an undelivered one; TRUST says whether that claim was proven, in mash's own labels: verified, unknown-signer, claimed, absent, stale, forged or refused. `refused` is a message with a header fault: its REASON is the class (the same words as mash inbox shows), and the JSON has the same class as 'reason', present on a refused message and on a message that was not verified, absent on the others. 'refused' in the JSON object counts the messages mashctl itself finds malformed among the newest 1000 stored, as the header does, and 'refused_capped' is true when more than 1000 are stored and older ones were not counted (the header then prints the number followed by +); a message that was not verified is not in it, keeps its trust label and gets `not verified` as its reason. DELIVERED is yes or no, and means only that the endpoint took the message off the server. Whether the endpoint then showed it or refused it is decided on the endpoint's own machine and is not something mashctl can see: by default an endpoint refuses everything that is not verified, so a 'yes' beside any other trust label most likely means it was refused. In --json, `when` is the time the message was stored, in RFC 3339 and UTC, with a fraction of a second when the server stored one (for example 2026-11-26T15:04:05Z or 2026-11-26T15:04:05.12Z)."
        }
       ]
      },

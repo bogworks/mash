@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"time"
 
@@ -42,6 +43,7 @@ func checkClaimsReply(b []byte) error {
 // The subjects of a full resolver's system-account API, and the waits of the transport.
 const (
 	lookupSubject = "$SYS.REQ.ACCOUNT.%s.CLAIMS.LOOKUP"
+	infoSubject   = "$SYS.REQ.ACCOUNT.%s.INFO"
 	updateSubject = "$SYS.REQ.CLAIMS.UPDATE"
 	pingSubject   = "$SYS.REQ.SERVER.PING"
 
@@ -83,9 +85,16 @@ func (n NATS) Lookup(ctx context.Context, account string) (string, error) {
 	return string(msg.Data), nil
 }
 
+// LookupFullWindow, as the expect of LookupAll, collects every reply that arrives within appliedWindow of the request
+// and never stops earlier, whatever number have arrived (as AppliedAll does). The stored-record proof uses it: it
+// counts the replies against the servers judged, so it must not stop at a count and let a fast reply stand in for a
+// slow server.
+const LookupFullWindow = -1
+
 // LookupAll asks every server's resolver for the account's JWT and collects the replies on a fresh inbox. It waits up
 // to lookupTimeout for the first; then, with expect > 0, until expect replies arrived or ackWait has passed since the
-// first; with expect <= 0 until settleTimeout passes without a new reply.
+// first; with expect == 0 until settleTimeout passes without a new reply; with LookupFullWindow until appliedWindow
+// has passed since the request (no reply in that window is the no-answer error).
 func (n NATS) LookupAll(ctx context.Context, account string, expect int) ([]string, error) {
 	inbox := n.Conn.NewRespInbox()
 	sub, err := n.Conn.SubscribeSync(inbox)
@@ -100,6 +109,33 @@ func (n NATS) LookupAll(ctx context.Context, account string, expect int) ([]stri
 		return nil, err
 	}
 	var out []string
+	if expect < 0 {
+		end := time.Now().Add(appliedWindow)
+		for ctx.Err() == nil {
+			left := time.Until(end)
+			if left <= 0 {
+				break
+			}
+			msg, err := sub.NextMsg(left)
+			if err != nil {
+				if errors.Is(err, nats.ErrTimeout) && len(out) > 0 {
+					break
+				}
+				if errors.Is(err, nats.ErrTimeout) {
+					return nil, hintNoAnswer(err)
+				}
+				return out, err
+			}
+			if err := checkClaimsReply(msg.Data); err != nil {
+				return out, err
+			}
+			out = append(out, string(msg.Data))
+			if len(out) >= maxReplies {
+				return out, errTooManyReplies
+			}
+		}
+		return out, ctx.Err()
+	}
 	wait := lookupTimeout
 	var deadline time.Time
 	for ctx.Err() == nil && (expect <= 0 || len(out) < expect) {
@@ -130,6 +166,116 @@ func (n NATS) LookupAll(ctx context.Context, account string, expect int) ([]stri
 		}
 	}
 	return out, ctx.Err()
+}
+
+// maxInfoReply bounds a raw INFO reply. It carries the account record plus its decoded claims and server fields, so it
+// is larger than the record; the record itself is held to policy.AccountJWTLimit separately.
+const maxInfoReply = 4 * policy.AccountJWTLimit
+
+// appliedWindow is how long AppliedAll collects replies, counted from the request: a cluster member that is slow to
+// answer is still judged, and the wait does not depend on how many servers are listed.
+const appliedWindow = 2 * time.Second
+
+// AppliedAll asks every server for the account record it applies ($SYS.REQ.ACCOUNT.<account>.INFO, answered by every
+// server from its running state) and collects the replies on a fresh inbox, keyed by server ID. It collects until
+// appliedWindow has passed since the request, never earlier: a quiet period after the first replies does not end
+// it, so a slow server outside the list is still judged. No reply within the window is the no-answer error. A server that has not loaded the account (no
+// user of it has connected since the server started) answers with an error, "Account <account> does not exist": that
+// is Applied.NotLoaded, not a failure. Any other error is Applied.Err. A repeat from a server already seen, a reply
+// that is not readable and one that names no server ID are ignored. A reply over maxInfoReply, a record over the
+// account JWT limit, a server ID or name over maxNameBytes or more than maxReplies replies is refused with an error
+// and nothing is returned: no reply is ever cut.
+func (n NATS) AppliedAll(ctx context.Context, account string) (map[string]Applied, error) {
+	inbox := n.Conn.NewRespInbox()
+	sub, err := n.Conn.SubscribeSync(inbox)
+	if err != nil {
+		return nil, err
+	}
+	defer sub.Unsubscribe()
+	if err := n.Conn.PublishMsg(&nats.Msg{Subject: fmt.Sprintf(infoSubject, account), Reply: inbox}); err != nil {
+		return nil, err
+	}
+	if err := n.Conn.Flush(); err != nil {
+		return nil, err
+	}
+	deadline := time.Now().Add(appliedWindow)
+	out := map[string]Applied{}
+	replies := 0
+	for ctx.Err() == nil {
+		wait := time.Until(deadline)
+		if wait <= 0 {
+			break
+		}
+		msg, err := sub.NextMsg(wait)
+		if err != nil {
+			if errors.Is(err, nats.ErrTimeout) && len(out) > 0 {
+				break
+			}
+			if errors.Is(err, nats.ErrTimeout) {
+				return nil, hintNoAnswer(err)
+			}
+			return nil, err
+		}
+		if replies++; replies > maxReplies {
+			return nil, errTooManyReplies
+		}
+		if err := foldInfo(out, account, msg.Data); err != nil {
+			return nil, err
+		}
+	}
+	if len(out) == 0 && ctx.Err() == nil {
+		return nil, hintNoAnswer(nats.ErrTimeout)
+	}
+	return out, ctx.Err()
+}
+
+// foldInfo adds one INFO reply to out (see AppliedAll for what is ignored and what is refused).
+func foldInfo(out map[string]Applied, account string, data []byte) error {
+	if len(data) > maxInfoReply {
+		return fmt.Errorf("reply of %d bytes over the limit of %d bytes: refusing", len(data), maxInfoReply)
+	}
+	var r struct {
+		Server struct {
+			Name string `json:"name"`
+			ID   string `json:"id"`
+		} `json:"server"`
+		Data *struct {
+			JWT string `json:"jwt"`
+		} `json:"data"`
+		Error *struct {
+			Code        int    `json:"code"`
+			Description string `json:"description"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(data, &r) != nil {
+		return nil
+	}
+	id, name := r.Server.ID, r.Server.Name
+	if len(id) > maxNameBytes || len(name) > maxNameBytes {
+		return fmt.Errorf("a server ID or name over %d bytes: refusing", maxNameBytes)
+	}
+	if id == "" {
+		return nil
+	}
+	if _, seen := out[id]; seen {
+		return nil
+	}
+	if len(out) >= maxServers {
+		return fmt.Errorf("more than %d servers answered: refusing", maxServers)
+	}
+	switch {
+	case r.Error != nil && r.Error.Description == fmt.Sprintf("Account %s does not exist", account):
+		out[id] = Applied{Name: name, NotLoaded: true}
+	case r.Error != nil:
+		out[id] = Applied{Name: name, Err: fmt.Sprintf("code %d %s", r.Error.Code, config.Clean(r.Error.Description))}
+	case r.Data == nil || r.Data.JWT == "":
+		out[id] = Applied{Name: name, Err: "no record in the answer"}
+	case len(r.Data.JWT) > policy.AccountJWTLimit:
+		return fmt.Errorf("account record of %d bytes over the limit of %d bytes: refusing", len(r.Data.JWT), policy.AccountJWTLimit)
+	default:
+		out[id] = Applied{Name: name, JWT: r.Data.JWT}
+	}
+	return nil
 }
 
 // Servers pings the system account and collects the replies: it waits up to pingFirst for the first one and then
@@ -313,11 +459,22 @@ func addPingReply(set *ServerSet, seen map[string]bool, data []byte) (overflow b
 	if len(name) > maxNameBytes || len(r.Server.Cluster) > maxNameBytes {
 		return true
 	}
-	if name == "" || seen[name] {
+	if name == "" {
 		return false
 	}
-	if len(seen) >= maxServers {
+	newName := !seen[name]
+	newID := r.Server.ID != "" && !slices.ContainsFunc(set.Servers, func(s ServerRef) bool { return s.ID == r.Server.ID })
+	if !newName && !newID {
+		return false
+	}
+	if (newName && len(seen) >= maxServers) || (newID && len(set.Servers) >= maxServers) {
 		return true
+	}
+	if newID {
+		set.Servers = append(set.Servers, ServerRef{ID: r.Server.ID, Name: r.Server.Name})
+	}
+	if !newName {
+		return false
 	}
 	seen[name] = true
 	set.Names = append(set.Names, name)

@@ -26,7 +26,8 @@
 #
 # Portability: file owner and mode come from GNU stat (-c) or BSD stat (-f),
 # found by trying `stat -c %u /` once; process checks use /proc on Linux and
-# kill -0 plus ps on macOS; listeners are read with ss (Linux) or lsof (macOS).
+# kill -0 plus ps on macOS; listeners are read with ss (Linux, optional: with
+# no ss and no lsof they come from /proc/net/tcp) or lsof (macOS).
 # The openssl commands avoid -addext and -noenc so that LibreSSL (macOS) and
 # OpenSSL 3 both work.
 set -eu
@@ -45,7 +46,8 @@ usage: mash-local-nats-setup.sh [--dir DIR] [--owner NAME] [--stop | --start | -
   --help       this text
 
 Works on Linux and macOS. Needs nats-server (2.10.7 or newer), nats and
-openssl on PATH, and ss (Linux) or lsof (macOS) to look at ports.
+openssl on PATH. To look at ports it uses ss (Linux), else lsof, else
+/proc/net/tcp (Linux); on macOS, lsof.
 EOF
 }
 
@@ -327,7 +329,8 @@ recorded_pid() {
     printf '%s' "$_pid"
 }
 
-# need_port_tool: ss (Linux) or lsof (macOS), whichever this platform prefers
+# need_port_tool: ss (Linux) or lsof (macOS), whichever this platform prefers; on
+# Linux with neither, /proc/net/tcp and tcp6 (PORT_TOOL=proc, no pids shown)
 need_port_tool() {
     PORT_TOOL=''
     if [ "$BSD" = 1 ]; then
@@ -335,7 +338,8 @@ need_port_tool() {
         elif command -v ss >/dev/null 2>&1; then PORT_TOOL=ss; fi
     else
         if command -v ss >/dev/null 2>&1; then PORT_TOOL=ss
-        elif command -v lsof >/dev/null 2>&1; then PORT_TOOL=lsof; fi
+        elif command -v lsof >/dev/null 2>&1; then PORT_TOOL=lsof
+        elif [ -r /proc/net/tcp ]; then PORT_TOOL=proc; fi
     fi
     [ -n "$PORT_TOOL" ] ||
         die 1 "need ss (Linux) or lsof (macOS)" "install it (Linux: apt install iproute2); nothing was changed"
@@ -344,9 +348,49 @@ need_port_tool() {
 listen_addrs() {
     if [ "$PORT_TOOL" = lsof ]; then
         lsof -nP "-iTCP${1:+:$1}" -sTCP:LISTEN -Fn 2>/dev/null </dev/null | sed -n 's/^n//p'
+    elif [ "$PORT_TOOL" = proc ]; then
+        proc_listen_addrs
     else
         ss -ltn 2>/dev/null | awk 'NR>1 {print $4}'
     fi
+}
+# proc_listen_addrs: the listeners from /proc/net/tcp and tcp6 (state 0A), as
+# `ss -ltn` writes them: 127.0.0.1:PORT, 0.0.0.0:PORT, [::]:PORT, [::1]:PORT
+proc_listen_addrs() {
+    cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | awk '
+        function hex(s,   i, n, c) {
+            n = 0
+            for (i = 1; i <= length(s); i++) {
+                c = index("0123456789abcdef", tolower(substr(s, i, 1))) - 1
+                n = n * 16 + c
+            }
+            return n
+        }
+        # a 32-bit word stored little-endian: its bytes in address order
+        function word(w,   i, r) {
+            r = ""
+            for (i = 7; i >= 1; i -= 2) r = r substr(w, i, 2)
+            return r
+        }
+        function v4(w) {
+            w = word(w)
+            return hex(substr(w, 1, 2)) "." hex(substr(w, 3, 2)) "." hex(substr(w, 5, 2)) "." hex(substr(w, 7, 2))
+        }
+        $4 == "0A" {
+            n = split($2, a, ":")
+            if (n != 2) next
+            if (length(a[1]) == 8) { print v4(a[1]) ":" hex(a[2]); next }
+            if (length(a[1]) != 32) next
+            h = word(substr(a[1], 1, 8)) word(substr(a[1], 9, 8)) word(substr(a[1], 17, 8)) word(substr(a[1], 25, 8))
+            if (h == "00000000000000000000000000000000") ip = "::"
+            else if (h == "00000000000000000000000000000001") ip = "::1"
+            else if (substr(h, 1, 24) == "0000000000000000" "0000ffff") ip = "::ffff:" v4(substr(a[1], 25, 8))
+            else {
+                ip = ""
+                for (i = 1; i <= 29; i += 4) ip = ip (i > 1 ? ":" : "") substr(h, i, 4)
+            }
+            print "[" ip "]:" hex(a[2])
+        }'
 }
 
 listening() { # is 127.0.0.1:$PORT accepting
@@ -354,13 +398,15 @@ listening() { # is 127.0.0.1:$PORT accepting
 }
 
 # listener_pids: every pid listening on 127.0.0.1:$PORT, one per line (none when
-# the tool shows no pid, such as another user's process under ss)
+# the tool shows no pid, such as another user's process under ss, or /proc)
 listener_pids() {
     if [ "$PORT_TOOL" = lsof ]; then
         # the same -Fn form as listen_addrs: a p<pid> line, then n<addr> per socket
         lsof -nP "-iTCP:$PORT" -sTCP:LISTEN -Fn 2>/dev/null </dev/null | awk -v a="n127.0.0.1:$PORT" '
             /^p[0-9]+$/ { p = substr($0, 2) }
             $0 == a && p != "" { print p }' || true
+    elif [ "$PORT_TOOL" = proc ]; then
+        return 0
     else
         # a shared socket shows several pid= entries on one line: print every one
         ss -Hltnp 2>/dev/null | awk -v a="127.0.0.1:$PORT" '$4 == a {

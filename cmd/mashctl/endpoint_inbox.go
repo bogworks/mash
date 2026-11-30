@@ -70,11 +70,13 @@ type inboxMessageJSON struct {
 
 // inboxJSON is the JSON of `mashctl endpoint inbox`.
 type inboxJSON struct {
-	Address     string             `json:"address"`
-	Total       uint64             `json:"total"`
-	Undelivered uint64             `json:"undelivered"`
-	Refused     int                `json:"refused"`
-	Messages    []inboxMessageJSON `json:"messages"`
+	Address     string `json:"address"`
+	Total       uint64 `json:"total"`
+	Undelivered uint64 `json:"undelivered"`
+	Refused     int    `json:"refused"`
+	// RefusedCapped is true when the mailbox holds more than the newest 1000 messages that refused is counted over.
+	RefusedCapped bool               `json:"refused_capped"`
+	Messages      []inboxMessageJSON `json:"messages"`
 }
 
 // inboxTrust is a message's trust label as shown: a message with a header fault is "refused" (CHG-9; its class is the
@@ -137,7 +139,7 @@ func byteSize(n int) string {
 // buildInboxJSON is the list an inspection holds: the stream's message count, the messages the deliver consumer has not
 // delivered (all of them when there is no consumer), and the messages inspected. It carries no message text.
 func buildInboxJSON(addr sap.Address, in *admin.InboxInspection) inboxJSON {
-	rep := inboxJSON{Address: addr.String(), Total: in.Stream.Messages, Undelivered: in.Stream.Messages, Refused: in.Malformed, Messages: make([]inboxMessageJSON, 0, len(in.Messages))}
+	rep := inboxJSON{Address: addr.String(), Total: in.Stream.Messages, Undelivered: in.Stream.Messages, Refused: in.Malformed, RefusedCapped: in.RefusedCapped, Messages: make([]inboxMessageJSON, 0, len(in.Messages))}
 	if in.Consumer != nil {
 		rep.Undelivered = in.Consumer.NumPending
 	}
@@ -173,7 +175,7 @@ func runEndpointInbox(args []string, g cliframe.Global, env func(string) string,
 			fmt.Fprintf(stdout, "No messages for %s.\n", addr)
 			return nil
 		}
-		fmt.Fprintf(stdout, "%s for %s, %d not delivered%s.\n", messages(total), addr, undelivered, malformedPart(in.Malformed))
+		fmt.Fprintf(stdout, "%s for %s, %d not delivered%s.\n", messages(total), addr, undelivered, malformedPart(in.Malformed, in.RefusedCapped))
 		if len(msgs) == 0 {
 			return nil
 		}
@@ -181,11 +183,15 @@ func runEndpointInbox(args []string, g cliframe.Global, env func(string) string,
 	})
 }
 
-// malformedPart is ", N refused as malformed" for the header line, nothing when none is. The header counts only the mail
+// malformedPart is ", N refused as malformed" for the header line, nothing when none is (", N+ ..." when the count
+// covers only the newest messages and N is above 0; a capped count of 0 says nothing, as an uncapped 0 does). The header counts only the mail
 // mashctl itself finds malformed, and says so: it cannot know the endpoint's refusal setting (ADR 0174, TO-6).
-func malformedPart(n int) string {
+func malformedPart(n int, capped bool) string {
 	if n == 0 {
 		return ""
+	}
+	if capped {
+		return fmt.Sprintf(", %d+ refused as malformed", n)
 	}
 	return fmt.Sprintf(", %d refused as malformed", n)
 }
