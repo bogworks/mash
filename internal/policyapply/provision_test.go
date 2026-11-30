@@ -55,18 +55,6 @@ func (l markerLedger) count() int {
 	return len(l.marks)
 }
 
-// removerProv is a Provisioner that can remove an inbox.
-type removerProv struct {
-	*recProv
-	removed []string
-}
-
-func (p *removerProv) RemoveInbox(_ context.Context, a string) error {
-	p.ev.add("remove:" + a)
-	p.removed = append(p.removed, a)
-	return nil
-}
-
 // dropTargetPushes is how many pushes a server loses: the target and its forward re-push.
 const dropTargetPushes = 2
 
