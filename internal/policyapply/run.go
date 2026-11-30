@@ -787,6 +787,14 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 			return Status{}, err // nothing was pushed
 		}
 	}
+	// The discovery and the compare can take long enough for the caller's lock to expire, so the fence is checked
+	// again right before the write. The pending record is left as it is when this fails: the ledger's clear is not
+	// fenced (KVLedger.ClearPending is a read-modify-write on the status key, not tied to the lease), so a run that
+	// no longer holds the lock could erase the record of the run that does. A pending target is finished forward
+	// by the next run, which is safe.
+	if err := CheckBeforeWrite(ctx, FencePush); err != nil {
+		return Status{}, err // nothing was pushed
+	}
 	acked := map[string]bool{}
 	pushTo(ctx, gi.Cluster, set, tok, acked)
 	var notConnected []string
