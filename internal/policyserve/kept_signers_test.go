@@ -74,19 +74,19 @@ func TestKeptSignersAreOtherOwnersGroupsInTheJWT(t *testing.T) {
 }
 
 // The configured account signing key is a plain signing key of the account JWT that is mash's own: it is not refused
-// as foreign (a later generation does not drop non-mash keys), Kept does not list it, and Sign leaves it in place. A
-// foreign plain key beside it is still refused.
+// as foreign, Kept does not list it, and Sign leaves it in place. Another tool's scoped key beside it is carried too
+// (ADR 0204); a zone key is refused.
 func TestSignKeepsTheConfiguredAccountSigningKey(t *testing.T) {
 	op, _ := nkeys.CreateOperator()
 	acct, _ := nkeys.CreateAccount()
 	apub := pubOf(acct)
 	signing := newGroupKey()
 	keys := storeKeys{op: op, groups: map[string]nkeys.KeyPair{"foo.c": newGroupKey()}, signing: signing}
-	build := func(extraPlain string) *Issuer {
+	build := func(extra string, add func(*jwt.AccountClaims, string)) *Issuer {
 		ac := jwt.NewAccountClaims(apub)
 		ac.SigningKeys.Add(pubOf(signing))
-		if extraPlain != "" {
-			addForeignScoped(ac, extraPlain)
+		if extra != "" {
+			add(ac, extra)
 		}
 		tok, err := ac.Encode(op)
 		if err != nil {
@@ -109,7 +109,7 @@ func TestSignKeepsTheConfiguredAccountSigningKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	iss := build("")
+	iss := build("", nil)
 	if k, err := iss.Kept(context.Background(), 2); err != nil || len(k) != 0 {
 		t.Fatalf("Kept: %v %v", k, err)
 	}
@@ -128,8 +128,12 @@ func TestSignKeepsTheConfiguredAccountSigningKey(t *testing.T) {
 		t.Error("the account signing key became scoped")
 	}
 	scopeOf(t, signed, pubOf(keys.groups["foo.c"]))
-	// a foreign scoped key beside it is still refused
-	if _, err := build(pubOf(newGroupKey())).Sign(listset.Record{Generation: 2}, c); err == nil {
-		t.Error("a foreign scoped signing key was accepted")
+	// another tool's scoped key beside it is carried
+	if _, err := build(pubOf(newGroupKey()), addForeignScoped).Sign(listset.Record{Generation: 2}, c); err != nil {
+		t.Errorf("another tool's scoped signing key was refused: %v", err)
+	}
+	// a zone key beside it is refused
+	if _, err := build(pubOf(newGroupKey()), addZoneKey).Sign(listset.Record{Generation: 2}, c); err == nil {
+		t.Error("a zone key was accepted")
 	}
 }
