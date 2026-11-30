@@ -1,6 +1,7 @@
 package listset
 
 import (
+	"slices"
 	"sort"
 
 	"github.com/nats-io/jwt/v2"
@@ -117,9 +118,10 @@ func build(m *model) *Compiled {
 
 // template builds the permission template of group owner.group.
 //
-// Publish allow: the owner line of each shared publish verb; one tag line per publish verb; the fixed lines. Subscribe
+// Publish allow: the owner line of each shared publish verb; the literal line of each group rule (agents.<verb>.<owner>.<to
+// group>.*, or .*.* for a rule to every group); one tag line per publish verb; the fixed lines. Subscribe
 // allow: the owner line of heartbeat when shared; one tag line for heartbeat; the fixed lines. Deny lines exist only
-// when the key has a deny entry (withDeny), only for shared verbs: a deny beats an allow, and a closed verb has no
+// when the key has a deny entry (withDeny), only for shared verbs and verbs a group rule allows: a deny beats an allow, and a closed verb has no
 // owner line to take an address from.
 //
 // The fixed lines name the sender through {{name()}} and the key's own owner and group, never through a tag: the
@@ -133,16 +135,27 @@ func template(m *model, owner, group string, withDeny bool) jwt.Permissions {
 		if m.shared(g, v) {
 			pub = append(pub, "agents."+v.subject()+"."+g+".*")
 		}
+		// The group rules add literal lines, the same mechanism as the shared-group line above.
+		for _, l := range m.ruleLines(g, v) {
+			if !slices.Contains(pub, l) {
+				pub = append(pub, l)
+			}
+		}
 		pub = append(pub, "agents."+v.subject()+"."+owner+"."+allowT)
-		if withDeny && m.shared(g, v) {
+		if withDeny && (m.shared(g, v) || len(m.ruleAllows(g, v)) > 0) {
 			pubDeny = append(pubDeny, "agents."+v.subject()+"."+owner+"."+denyT)
 		}
 	}
 	if m.shared(g, Heartbeat) {
 		sub = append(sub, "agents.hb."+g+".*")
-		if withDeny {
-			subDeny = append(subDeny, "agents.hb."+owner+"."+denyT)
+	}
+	for _, l := range m.ruleLines(g, Heartbeat) {
+		if !slices.Contains(sub, l) {
+			sub = append(sub, l)
 		}
+	}
+	if withDeny && (m.shared(g, Heartbeat) || len(m.ruleAllows(g, Heartbeat)) > 0) {
+		subDeny = append(subDeny, "agents.hb."+owner+"."+denyT)
 	}
 	sub = append(sub, "agents.hb."+owner+"."+allowT)
 
