@@ -6,11 +6,14 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/nats-io/jwt/v2"
+
+	"github.com/bogworks/mash/internal/config"
 )
 
 // baseJWT is the account JWT a writer (apply, revoke) builds its update from: the newest copy any server holds.
@@ -32,17 +35,139 @@ func serverExpect(set ServerSet, inventory int) int {
 
 func isoTime(unix int64) string { return time.Unix(unix, 0).UTC().Format("2006-01-02T15:04:05Z") }
 
-// lookupBase asks every server for the account JWT (LookupAll; expect is the known server count, 0 when unknown) and
-// returns the copy with the highest iat, never "the first reply". Every reply must pass VerifyAccountJWT: one that does
-// not is refused, not skipped. Two different copies with the same highest iat are refused as ambiguous. Older copies
-// do not decide anything: they are reported in warn, and the push that follows brings every server to the newest. A
-// resolver that answers with no JWT at all yields an empty token. what names the step in a transport error.
-func lookupBase(ctx context.Context, r Resolver, acct string, trust Trust, expect int, what string) (baseJWT, error) {
+// lookupBase returns the base record of a write: the record with the newest iat among every record a server applies now
+// (AppliedAll, the servers that loaded the account) and every stored copy (LookupAll) that passes the local check
+// (VerifyAccountJWT). expect is the known server count, 0 when unknown. The stored copies are always read: a server
+// that has not loaded the account may hold a newer record than the ones applied, and a write built on the older one
+// would lower its revocations. A stored copy that fails the local check is never a base and is skipped, except that
+// when nothing else is left to build on the check's error is returned (ADR 0207). An applied record that fails it is refused, as
+// is a server that answers the applied-record request with an error. Every listed server (the ping's servers, by
+// ID) must answer the applied-record request: an unlisted server's answer cannot stand in for a silent listed one, and
+// a listed server that is silent is a refusal naming it; with no listed servers only the count expect is checked.
+// Two different records with the same newest iat are refused as ambiguous, even with the same jti: a stored copy is the
+// applied record only when the two tokens are equal byte for byte. Older copies decide nothing: they are
+// reported in warn, and the push that follows brings every server to the newest; when the base is a stored copy newer
+// than every applied record, warn says so. A resolver that answers with no JWT at all yields an empty token. what
+// names the step in a transport error.
+func lookupBase(ctx context.Context, r Resolver, acct string, trust Trust, expect int, listed []ServerRef, what string) (baseJWT, error) {
+	applied, err := r.AppliedAll(ctx, acct)
+	if err != nil {
+		return baseJWT{}, fmt.Errorf("%s: asking the servers for the account record they apply: %w", what, err)
+	}
+	for _, l := range listed {
+		if _, ok := applied[l.ID]; !ok {
+			n := l.Name
+			if n == "" {
+				n = l.ID
+			}
+			return baseJWT{}, fmt.Errorf("%s: server %s did not answer the account record request", what, config.Clean(n))
+		}
+	}
+	ids := make([]string, 0, len(applied))
+	for id := range applied {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	var loaded []string
+	for _, id := range ids {
+		a := applied[id]
+		if a.Err != "" {
+			n := a.Name
+			if n == "" {
+				n = id
+			}
+			return baseJWT{}, fmt.Errorf("%s: server %s could not report the account record it applies: %s", what, config.Clean(n), a.Err)
+		}
+		if a.Loaded() {
+			loaded = append(loaded, a.JWT)
+		}
+	}
+	appliedShort := ""
+	if expect > 0 && len(applied) < expect {
+		appliedShort = fmt.Sprintf("only %d of %d servers answered the account record request", len(applied), expect)
+	}
+	var ab baseJWT
+	if len(loaded) > 0 {
+		if ab, err = chooseBase(loaded, acct, trust, 0); err != nil {
+			return baseJWT{}, err
+		}
+	}
 	toks, err := r.LookupAll(ctx, acct, expect)
 	if err != nil && len(toks) == 0 {
 		return baseJWT{}, fmt.Errorf("%s: %w", what, err)
 	}
-	return chooseBase(toks, acct, trust, expect)
+	storedShort := ""
+	if expect > 0 && len(toks) < expect {
+		storedShort = fmt.Sprintf("only %d of %d servers answered the account lookup", len(toks), expect)
+	}
+	// Only a stored copy that passes the local check can be a base. One that is not newer than the applied base cannot
+	// change it and is left out.
+	var cands []string
+	var skipped error
+	seen := map[string]bool{}
+	for _, t := range toks {
+		if t == "" {
+			if ab.claims == nil {
+				cands = append(cands, t) // a server with no JWT counts as older, in the warning
+			}
+			continue
+		}
+		if seen[t] {
+			continue
+		}
+		seen[t] = true
+		c, verr := VerifyAccountJWT(t, acct, trust)
+		if verr != nil {
+			if skipped == nil {
+				skipped = fmt.Errorf("refusing the resolver's account JWT: %w", verr)
+			}
+			continue
+		}
+		if ab.claims != nil {
+			if c.IssuedAt < ab.claims.IssuedAt {
+				continue
+			}
+			if t == ab.token {
+				continue // the record that is applied, as stored: the same token, byte for byte
+			}
+		}
+		cands = append(cands, t)
+	}
+	if ab.claims != nil {
+		cands = append(cands, loaded...)
+	}
+	if len(cands) == 0 || (ab.claims == nil && !slices.ContainsFunc(cands, func(t string) bool { return t != "" }) && skipped != nil) {
+		if skipped != nil {
+			return baseJWT{}, skipped
+		}
+		return baseJWT{short: firstNonEmpty(appliedShort, storedShort)}, nil
+	}
+	if ab.claims == nil { // no server applies the account: the stored copies only
+		b, err := chooseBase(cands, acct, trust, 0)
+		if err != nil {
+			return b, err
+		}
+		b.short = firstNonEmpty(appliedShort, storedShort)
+		return b, nil
+	}
+	b, err := chooseBase(cands, acct, trust, 0)
+	if err != nil {
+		return b, err
+	}
+	if b.token == ab.token {
+		b = ab
+	} else {
+		b.warn = fmt.Sprintf("the base is a stored copy newer than any record a server applies (iat %s)", isoTime(b.claims.IssuedAt))
+	}
+	b.short = firstNonEmpty(appliedShort, storedShort)
+	return b, nil
+}
+
+func firstNonEmpty(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
 }
 
 // chooseBase picks the newest verified copy among the replies toks of a lookup that waited for expect servers.
@@ -92,7 +217,7 @@ func chooseBase(toks []string, acct string, trust Trust, expect int) (baseJWT, e
 			sum := sha256.Sum256([]byte(t))
 			parts = append(parts, fmt.Sprintf("sha %s on %d server(s)", hex.EncodeToString(sum[:4]), copies[t].n))
 		}
-		return baseJWT{}, fmt.Errorf("the servers hold %d distinct account JWTs issued at the same time (iat %s; %s): which one is current cannot be told, so none is used; make the servers agree (for example with nsc push or by restoring the lagging server), then run the command again", len(top), isoTime(newest), strings.Join(parts, ", "))
+		return baseJWT{}, fmt.Errorf("the servers hold %d distinct account JWTs issued at the same time (iat %s; %s): the records differ and which one is current cannot be told, so none is used; make the servers agree (for example with nsc push or by restoring the lagging server), then run the command again", len(top), isoTime(newest), strings.Join(parts, ", "))
 	}
 	b := baseJWT{token: top[0], claims: copies[top[0]].claims, short: short}
 	older := empty
@@ -136,10 +261,10 @@ func notCompleteRefusal(why string) string {
 	return fmt.Sprintf("the server set could not be verified (%s); a write needs a complete, confirmed server set. Fix the cause (or list every server under `servers` in the setup file and run mashctl init --config) and run it again", why)
 }
 
-// readBack asks every server for the account JWT until each one that answers holds want, at least need of them
-// answer, and check finds nothing wrong with any copy; "" is a match, else what was found. check is called with the
-// verified claims of a copy that is not want itself and returns what is missing ("" when that copy is fine).
-func readBack(ctx context.Context, r Resolver, acct string, trust Trust, need int, tries int, wait time.Duration, want string, differs func(*jwt.AccountClaims) string) string {
+// readBack proves the pushed record want on every server of servers and every server that answers (Prove): each server applies it (the record ID
+// it reports) or, where it has not loaded the account, stores it. It tries again, tries times with wait between,
+// until all are proved. "" with the proof is a match, else what was found.
+func readBack(ctx context.Context, r Resolver, acct string, trust Trust, servers []ServerRef, tries int, wait time.Duration, want string) (WriteProof, string) {
 	if tries <= 0 {
 		tries = defaultVerifyTries
 	}
@@ -147,53 +272,44 @@ func readBack(ctx context.Context, r Resolver, acct string, trust Trust, need in
 		wait = defaultVerifyWait
 	}
 	last := ""
+	var proof WriteProof
 	for i := 0; i < tries; i++ {
 		if i > 0 {
 			select {
 			case <-ctx.Done():
-				return "the check was interrupted: " + ctx.Err().Error()
+				return proof, "the check was interrupted: " + ctx.Err().Error()
 			case <-time.After(wait):
 			}
 		}
-		toks, err := r.LookupAll(ctx, acct, need)
-		if err != nil && len(toks) == 0 {
+		p, err := Prove(ctx, r, acct, want, servers, trust)
+		if err != nil {
 			last = "could not be read back: " + err.Error()
 			continue
 		}
-		last = ""
-		stale := 0
-		var detail string
-		for _, t := range toks {
-			if t == want {
-				continue
-			}
-			stale++
-			if detail != "" {
-				continue
-			}
-			got, verr := VerifyAccountJWT(t, acct, trust)
-			switch {
-			case t == "":
-				detail = "a server holds no JWT for the account"
-			case verr != nil:
-				detail = "is not acceptable: " + verr.Error()
-			default:
-				detail = differs(got)
-			}
+		proof = p
+		if p.All() {
+			return p, ""
 		}
-		switch {
-		case stale > 0:
-			if detail == "" {
-				detail = "holds a different JWT than the one pushed"
-			}
-			last = fmt.Sprintf("%d of %d answering servers do not hold the pushed JWT: %s", stale, len(toks), detail)
-		case len(toks) < need:
-			last = fmt.Sprintf("only %d of %d servers answered the account JWT lookup (a server may be down or partitioned)", len(toks), need)
-		default:
-			return ""
-		}
+		last = NotProvedText(p, p.Proved()+len(p.NotProved))
 	}
-	return last
+	return proof, last
+}
+
+// NotProvedText says which servers of a write are not proved, each with its reason.
+func NotProvedText(p WriteProof, total int) string {
+	if len(p.NotProved) == 0 {
+		return "has no server to prove the update on"
+	}
+	names := make([]string, 0, len(p.NotProved))
+	for n := range p.NotProved {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	parts := make([]string, len(names))
+	for i, n := range names {
+		parts[i] = config.Clean(n) + " (" + p.NotProved[n] + ")"
+	}
+	return fmt.Sprintf("could not prove the update on %d of %d servers: %s", len(names), total, strings.Join(parts, "; "))
 }
 
 // CurrentAccountClaims is the account's newest JWT, verified against trust, for a reader that acts on it (the issue
@@ -202,15 +318,22 @@ func readBack(ctx context.Context, r Resolver, acct string, trust Trust, need in
 // expected server answered the lookup: a silent server may hold a newer JWT that removed or narrowed a key, so the
 // answers of the others do not decide. A lookup error on any answering server is an error, not a skipped reply. Only a
 // complete set is compared: the highest iat wins (see chooseBase, which refuses a copy that does not verify and two
-// different copies with the same iat). An account no server has a JWT for is an error.
+// different copies with the same iat). The copy is the newest of the applied records and the valid stored copies
+// (lookupBase). An account no server has a JWT for is an error.
 func CurrentAccountClaims(ctx context.Context, r Resolver, acct string, trust Trust, servers int) (*jwt.AccountClaims, error) {
-	toks, need, err := completeLookup(ctx, r, acct, servers)
+	set, err := r.Servers(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("server set: %w", err)
+	}
+	if !set.Complete(servers) {
+		return nil, fmt.Errorf("the server set is not complete (%s): the account JWT must be read from every expected server, so list every server under `servers` in the setup file and run mashctl init --config (a named cluster needs it)", set.Why(servers))
+	}
+	b, err := lookupBase(ctx, r, acct, trust, serverExpect(set, servers), set.Servers, "account JWT lookup")
 	if err != nil {
 		return nil, err
 	}
-	b, err := chooseBase(toks, acct, trust, need)
-	if err != nil {
-		return nil, err
+	if b.short != "" {
+		return nil, fmt.Errorf("%s: a silent server may hold a newer JWT", b.short)
 	}
 	if b.claims == nil {
 		return nil, fmt.Errorf("no server holds a JWT for account %s", acct)

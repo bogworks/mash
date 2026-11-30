@@ -124,6 +124,9 @@ type fakeAcks struct{ acks []ServerAck }
 func (f *fakeAcks) Servers(context.Context) (ServerSet, error)               { return ServerSet{}, nil }
 func (f *fakeAcks) Lookup(context.Context, string) (string, error)           { return "", nil }
 func (f *fakeAcks) LookupAll(context.Context, string, int) ([]string, error) { return nil, nil }
+func (f *fakeAcks) AppliedAll(context.Context, string) (map[string]Applied, error) {
+	return nil, nil
+}
 func (f *fakeAcks) Push(context.Context, string, []string) ([]ServerAck, error) {
 	return f.acks, nil
 }
@@ -181,5 +184,42 @@ func TestCheckClaimsReply(t *testing.T) {
 	err := checkClaimsReply(make([]byte, policy.AccountJWTLimit+1))
 	if err == nil || !strings.Contains(err.Error(), "reply of 1048577 bytes over the limit") {
 		t.Fatalf("%v", err)
+	}
+}
+
+func infoReply(t *testing.T, name, id, jwtText string) []byte {
+	t.Helper()
+	b, err := json.Marshal(map[string]any{"server": map[string]string{"name": name, "id": id}, "data": map[string]string{"jwt": jwtText}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// Replies are keyed by server ID: two servers with one name are two entries, and a reply with no ID is ignored.
+func TestFoldInfoKeysByServerID(t *testing.T) {
+	out := map[string]Applied{}
+	for _, r := range [][]byte{infoReply(t, "n", "I1", "a"), infoReply(t, "n", "I2", "b"), infoReply(t, "n", "I1", "c"), infoReply(t, "n", "", "d")} {
+		if err := foldInfo(out, "A", r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(out) != 2 || out["I1"].JWT != "a" || out["I2"].JWT != "b" || out["I2"].Name != "n" {
+		t.Fatalf("%+v", out)
+	}
+	if err := foldInfo(out, "A", infoReply(t, strings.Repeat("n", maxNameBytes+1), "I3", "x")); err == nil {
+		t.Fatal("an over-long name must be refused")
+	}
+}
+
+// The ping records each server by ID even when two share a name.
+func TestAddPingReplyRecordsServerIDs(t *testing.T) {
+	var set ServerSet
+	seen := map[string]bool{}
+	addPingReply(&set, seen, pingReply(t, "", "same", "ID1"))
+	addPingReply(&set, seen, pingReply(t, "", "same", "ID2"))
+	addPingReply(&set, seen, pingReply(t, "", "same", "ID2"))
+	if len(set.Servers) != 2 || set.Servers[0] != (ServerRef{ID: "ID1", Name: "same"}) || set.Servers[1].ID != "ID2" || len(set.Names) != 1 {
+		t.Fatalf("%+v", set)
 	}
 }
