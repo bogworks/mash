@@ -893,9 +893,10 @@ case14() { # two dirs at once, different ports
 case15() { # macOS support: no refusal, the BSD branches (darwin mode), neither ss nor lsof
     local P=$W/p d=$H/dw n p
     ROUTE="file"
-    # (a) neither ss nor lsof: a clear error, nothing made
+    # (a) neither ss nor lsof, and no /proc/net/tcp fallback (MLNT_NOPROC, test copy only):
+    # a clear error, nothing made
     mkpath "$P" ss lsof
-    PRE=(env "PATH=$P"); run --owner acme --dir "$H/nop"
+    PRE=(env "PATH=$P" MLNT_NOPROC=1); run --owner acme --dir "$H/nop"
     chk "no ss and no lsof: exit 1" rc_is 1
     chk "no ss and no lsof: the error line" hasx "$W/err" 'error: need ss (Linux) or lsof (macOS)'
     chk "no ss and no lsof: nothing created" absent "$H/nop"
@@ -904,16 +905,45 @@ case15() { # macOS support: no refusal, the BSD branches (darwin mode), neither 
     chk "a made dir to try the other modes on: exit 0" rc_is 0
     p=$(port_of "$d")
     stopdir "$d"
-    PRE=(env "PATH=$P"); run --start --dir "$d"
+    PRE=(env "PATH=$P" MLNT_NOPROC=1); run --start --dir "$d"
     chk "--start without ss and lsof: exit 1" rc_is 1
     chk "--start without ss and lsof: the error line" hasx "$W/err" 'error: need ss (Linux) or lsof (macOS)'
     chk "--start without ss and lsof: no server.pid" absent "$d/server.pid"
-    ptyrun "$d" env "PATH=$P" bash "$SCRIPT" --remove --dir "$d"
+    ptyrun "$d" env "PATH=$P" MLNT_NOPROC=1 bash "$SCRIPT" --remove --dir "$d"
     chk "--remove without ss and lsof: exit 1" rc_is 1
     chk "--remove without ss and lsof: the error line" has "$W/out" 'error: need ss (Linux) or lsof (macOS)'
     chk "--remove without ss and lsof: the dir is kept" [ -d "$d" ]
     PRE=(); ptyrun "$d" bash "$SCRIPT" --remove --dir "$d"
     chk "cleanup: --remove with the tools: exit 0" rc_is 0
+    # (a2) Linux, neither ss nor lsof: the listeners come from /proc/net/tcp
+    if [ "$SIM" != darwin ]; then
+        local dp=$H/procfb dummy
+        PRE=(env "PATH=$P"); run --owner acme --dir "$dp"
+        chk "proc fallback, no ss and no lsof: exit 0" rc_is 0
+        chk "proc fallback: nothing on stderr" [ ! -s "$W/err" ]
+        n=$(port_of "$dp")
+        chk "proc fallback: the server came up on 4222" [ "$n" = 4222 ]
+        chk "proc fallback: it listens (seen by the real ss)" listening 4222
+        run --stop --dir "$dp"
+        chk "proc fallback: --stop: exit 0" rc_is 0
+        python3 -m http.server 4222 --bind 127.0.0.1 >"$W/dummy15.log" 2>&1 &
+        dummy=$!
+        chk "control: a dummy listener holds 4222" waitlisten 4222
+        run --start --dir "$dp"
+        chk "proc fallback: --start with 4222 taken: exit 1" rc_is 1
+        chk "proc fallback: --start with 4222 taken: says so" has "$W/err" 'port 4222 is now used by another program'
+        chk "proc fallback: --start with 4222 taken: no server.pid" absent "$dp/server.pid"
+        chk "proc fallback: the dummy is untouched" alive "$dummy"
+        run --owner beta --dir "$H/procfb2"
+        chk "proc fallback, 4222 taken: create exit 0" rc_is 0
+        chk "proc fallback, 4222 taken: the next port, 4223" [ "$(port_of "$H/procfb2")" = 4223 ]
+        chk "proc fallback, 4222 taken: it listens on 4223" listening 4223
+        run --stop --dir "$H/procfb2"
+        kill "$dummy"; wait "$dummy" 2>/dev/null
+        chk "proc fallback: the dummy is stopped by recorded pid" gone "$dummy"
+        PRE=(); ptyrun "$dp" bash "$SCRIPT" --remove --dir "$dp"
+        ptyrun "$H/procfb2" bash "$SCRIPT" --remove --dir "$H/procfb2"
+    fi
     # (b) MLNT_UNAME=Linux does not make the test copy refuse anything
     PRE=(env MLNT_UNAME=Linux)
     run --owner acme --dir "$H/lx"
