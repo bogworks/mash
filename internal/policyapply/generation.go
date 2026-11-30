@@ -12,18 +12,21 @@ import (
 
 // Candidate is a generation a server may hold: its number, compiled templates and the keys it revokes.
 type Candidate struct {
-	Generation  uint64
+	Generation uint64
+	// Compiled is the group-keyed form (one template per owner group, role = group). Endpoints is the endpoint-keyed
+	// form (one template per endpoint, role = sender). Exactly one of them is set.
 	Compiled    *listset.Compiled
+	Endpoints   *listset.CompiledEndpoints
 	RevokedKeys []string
-	// Signers maps each template's group to the public key of the scoped signing key expected for it. When
-	// non-nil the JWT must carry exactly those scoped keys, each with its group as role and the template's
+	// Signers maps each template's role (group or endpoint) to the public key of the scoped signing key expected for it. When
+	// non-nil the JWT must carry exactly those scoped keys, each with its role and the template's
 	// permissions, and no other signing key, scoped or plain. When nil, generations are told apart by role,
 	// permissions and revocations alone, so a JWT with a different or an extra signer can be read as the generation:
 	// that is for tests only. A caller in production MUST pass Signers; Run and Gate refuse a target without it.
 	Signers map[string]string
-	// Kept maps group -> public key of the scoped signing keys of other owners that the account JWT keeps beside this
+	// Kept maps role (group or endpoint) -> public key of the scoped signing keys of other owners that the account JWT keeps beside this
 	// owner's (the serve signer leaves them alone). When Kept is non-nil each must be present as a scoped signer
-	// with its group as role, its group must not be a template of this candidate, and no key beyond Signers and Kept
+	// with its role as role, its role must not be a template of this candidate, and no key beyond Signers and Kept
 	// may be present. A kept key missing, or with another role, fails the read.
 	Kept map[string]string
 	// Foreign maps public key -> ScopeKey of another tool's scoped signing keys that the account JWT carries unchanged
@@ -45,7 +48,7 @@ type Candidate struct {
 }
 
 // GenerationOf says which candidate the account JWT carries. The JWT carries no marker: a scoped signing key whose
-// role is a template's Group (the role is the group "owner.group", the name the template is filed under)
+// role is a template's role (the group "owner.group" of a Compiled template, the sender "owner.group.name" of an endpoint)
 // carries that generation's Template.Permissions, and the revocation list holds every key the generation revokes. A
 // scoped key for a group of another candidate that this one lacks must be absent. When several candidates match the
 // first wins, so list the target first. A target equal in content to the previous generation therefore matches the
@@ -60,7 +63,7 @@ func GenerationOf(accountJWT string, candidates []Candidate) (gen uint64, ok boo
 
 func generationOfClaims(claims *jwt.AccountClaims, candidates []Candidate) (uint64, bool) {
 	for _, c := range candidates {
-		if c.Compiled != nil && matches(claims, c, candidates) {
+		if (c.Compiled != nil || c.Endpoints != nil) && matches(claims, c, candidates) {
 			return c.Generation, true
 		}
 	}
@@ -69,6 +72,28 @@ func generationOfClaims(claims *jwt.AccountClaims, candidates []Candidate) (uint
 
 // scoped is a scoped signing key as found in the JWT.
 type scoped struct{ key, perms string }
+
+// roleTemplate is one template of a candidate: its role and its permissions.
+type roleTemplate struct {
+	role  string
+	perms jwt.Permissions
+}
+
+// templatesOf lists the templates of c by role: the group of each Compiled template, or the sender of each endpoint.
+func templatesOf(c Candidate) []roleTemplate {
+	var out []roleTemplate
+	if c.Compiled != nil {
+		for _, t := range c.Compiled.Templates {
+			out = append(out, roleTemplate{t.Group, t.Permissions})
+		}
+	}
+	if c.Endpoints != nil {
+		for _, e := range c.Endpoints.Endpoints {
+			out = append(out, roleTemplate{e.Sender, e.Permissions})
+		}
+	}
+	return out
+}
 
 // rolesOf lists the scoped signing keys of claims by role, leaving out the candidate's foreign keys.
 func rolesOf(claims *jwt.AccountClaims, c Candidate) map[string][]scoped {
@@ -104,10 +129,10 @@ func pick(list []scoped, signers map[string]string, group string) (scoped, bool)
 func matches(claims *jwt.AccountClaims, c Candidate, all []Candidate) bool {
 	roles := rolesOf(claims, c)
 	own := map[string]bool{}
-	for _, t := range c.Compiled.Templates {
-		own[t.Group] = true
-		got, has := pick(roles[t.Group], c.Signers, t.Group)
-		if !has || got.perms != canonPerms(t.Permissions) {
+	for _, t := range templatesOf(c) {
+		own[t.role] = true
+		got, has := pick(roles[t.role], c.Signers, t.role)
+		if !has || got.perms != canonPerms(t.perms) {
 			return false
 		}
 	}
@@ -156,11 +181,8 @@ func matches(claims *jwt.AccountClaims, c Candidate, all []Candidate) bool {
 		return false // a plain, a duplicate-role or any other signing key beyond the expected ones
 	}
 	for _, o := range all {
-		if o.Compiled == nil {
-			continue
-		}
-		for _, t := range o.Compiled.Templates {
-			if len(roles[t.Group]) > 0 && !own[t.Group] {
+		for _, t := range templatesOf(o) {
+			if len(roles[t.role]) > 0 && !own[t.role] {
 				return false
 			}
 		}
