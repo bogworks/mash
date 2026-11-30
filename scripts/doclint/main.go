@@ -13,7 +13,7 @@
 //	       span are not links
 //	nul    no NUL byte outside a code fence
 //
-// Files under testdata/, vendor/, receipts/ and docs/evidence/ are not read: fixtures and captured records hold what
+// Files under testdata/, vendor/ and docs/evidence/ are not read: fixtures and captured records hold what
 // they hold on purpose (their links point into other checkouts). It takes seconds and needs no network.
 package main
 
@@ -117,7 +117,7 @@ func markdownFiles(root string) ([]string, error) {
 }
 
 func skipped(f string) bool {
-	if strings.HasPrefix(f, "receipts/") || strings.HasPrefix(f, "docs/evidence/") {
+	if strings.HasPrefix(f, "docs/evidence/") {
 		return true
 	}
 	for _, seg := range strings.Split(f, "/") {

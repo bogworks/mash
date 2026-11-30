@@ -54,8 +54,7 @@ These are working records of the project's own process. They are kept for the hi
 
 - [Original v0.1 design](specs/2026-10-21-mash-design.md)
 - [Who may mail whom, and the planned security policy](policy-enforcement.md)
-- Work contracts: [docs/contracts/](contracts/) and [contracts/](../contracts/)
-- Evidence and live-run receipts: [evidence/](evidence/), [receipts/](../receipts/), [scripts/liveat/README.md](../scripts/liveat/README.md)
+- Evidence and live-run receipts: [evidence/](evidence/), [scripts/liveat/README.md](../scripts/liveat/README.md). The older work contracts and receipts are kept in a private repository.
 - Release-note drafts: [release-notes/](release-notes/)
 - [Demo recorded on 0.3.0](demo/README.md) (historical)
 - Repository settings: [branch protection](branch-protection.md)
