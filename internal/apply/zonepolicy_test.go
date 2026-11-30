@@ -121,7 +121,7 @@ func scopeWith(role string, sub ...string) *jwt.UserScope {
 func TestIsZoneScope(t *testing.T) {
 	var nilScope *jwt.UserScope
 	denyOnly := jwt.NewUserScope()
-	denyOnly.Template.Permissions.Pub.Deny.Add("agents.mail.{{tag(x)}}.b.c.{{name()}}")
+	denyOnly.Template.Permissions.Pub.Deny.Add("agents.mail.*.b.c.{{name()}}")
 	for _, tc := range []struct {
 		name string
 		sc   jwt.Scope
@@ -133,6 +133,7 @@ func TestIsZoneScope(t *testing.T) {
 		{"five tokens", scopeWith("other-tool", "agents.mail.x.y.z"), false},
 		{"seven tokens", scopeWith("other-tool", "agents.mail.a.b.c.d.e"), false},
 		{"six tokens, not mail", scopeWith("other-tool", "agents.inbox.a.b.c.d"), false},
+		{"six tokens, agent slot is not *", scopeWith("other-tool", "agents.mail.cc.acme.ops.bob"), false},
 		{"empty template", scopeWith("other-tool"), false},
 		{"nil scope", nil, false},
 		{"typed nil scope", nilScope, false},

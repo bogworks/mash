@@ -79,7 +79,7 @@ func AppliedZonePolicy(ctx context.Context, r Resolver, ks *ctlkeys.Authority, s
 // a line only the zone compiler of an older release issued. Two shapes count (a token may be a template expression
 // such as {{name()}}):
 //
-//   - a six-token agents.mail.* subject, the old zone form agents.mail.*.<owner>.<zone>.<name>;
+//   - a six-token agents.mail.* subject whose agent slot is *, the old zone form agents.mail.*.<owner>.<zone>.<name>;
 //   - the legacy tag line, exactly five tokens agents.<verb>.*.<owner>.{{tag(allow)}} or ...{{tag(deny)}} with verb
 //     mail, prompt or status. Every zone key carried these, even a zone with no wildcard grants (no six-token line).
 //
@@ -94,7 +94,7 @@ func IsZoneScope(sc jwt.Scope) bool {
 	for _, list := range [][]string{p.Pub.Allow, p.Pub.Deny, p.Sub.Allow, p.Sub.Deny} {
 		for _, subj := range list {
 			t := strings.Split(subj, ".")
-			if len(t) == 6 && t[0] == "agents" && t[1] == "mail" {
+			if len(t) == 6 && t[0] == "agents" && t[1] == "mail" && t[2] == "*" {
 				return true
 			}
 			if len(t) == 5 && t[0] == "agents" && (t[1] == "mail" || t[1] == "prompt" || t[1] == "status") &&
