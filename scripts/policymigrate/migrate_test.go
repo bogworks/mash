@@ -627,6 +627,33 @@ func TestRevokeAllProvedIsDone(t *testing.T) {
 	}
 }
 
+// A cutoff revoked by an earlier run, whose new credential is not yet seen, is not "left": its old credential no longer
+// works, and the run says so instead of saying that it still does (found by the live run).
+func TestRevokeAgainAfterNamedCutoffIsNotLeft(t *testing.T) {
+	f := newFixture(t)
+	if err := f.keyStep(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.credStep(); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	laptop, phone := addrs[0], addrs[1]
+	f.acct.conns = []apply.ConnzServer{{Name: "s1", Conns: []apply.ConnzConn{f.connect(laptop, f.newIat(laptop))}}}
+	if err := f.m.StepRevoke(ctx, []string{phone}); err != nil {
+		t.Fatal(err)
+	}
+	f.rev.calls = nil
+	f.out.Reset()
+	if err := f.m.StepRevoke(ctx, nil); err != nil {
+		t.Fatalf("second run: %v", err)
+	}
+	o := f.out.String()
+	if !strings.Contains(o, "already revoked") || strings.Contains(o, "still work") || strings.Contains(o, "every new one works") {
+		t.Errorf("output:\n%s", o)
+	}
+}
+
 // ---- status ----
 
 func TestStatusPerStep(t *testing.T) {

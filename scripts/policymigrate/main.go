@@ -203,13 +203,29 @@ func connectSys(cfg config.Config) (*nats.Conn, error) {
 	return nc, nil
 }
 
+// loadConfig is the configuration as mashctl reads it (cmd/mashctl loadConfig): the administrator's host usually holds the
+// creds files that `mashctl endpoint create` installed, several of them, and that must not stop the script, which acts
+// as no endpoint. The owner is the explicit one (MASH_ENDPOINT or config.json "owner"); -owner overrides it.
+func loadConfig(lookup config.Lookup, home string) (config.Config, error) {
+	cfg, err := config.Load(lookup, home)
+	if errors.Is(err, config.ErrNoURL) || errors.Is(err, config.ErrNoOwner) || errors.Is(err, config.ErrGroupMissing) ||
+		errors.Is(err, config.ErrSeveralEndpoints) {
+		err = nil
+	}
+	if cfg.Source["endpoint"] == "installed creds" && errors.Is(err, config.ErrNoConfigDir) {
+		err = nil
+	}
+	if errors.Is(err, config.ErrNoConfigDir) && cfg.URL != "" {
+		err = nil
+	}
+	cfg.Owner, cfg.Group, cfg.Name = cfg.ExplicitOwner, "", ""
+	return cfg, err
+}
+
 // openMigration wires the real key store, issue record, servers and signer.
 func openMigration(owner, state string) (*Migration, func(), error) {
 	env := os.Getenv // passed on, as mashctl does: the configuration code finds the home directory
-	cfg, err := config.Load(os.LookupEnv, env("HOME"))
-	if errors.Is(err, config.ErrNoOwner) && owner != "" {
-		err = nil
-	}
+	cfg, err := loadConfig(os.LookupEnv, env("HOME"))
 	if err != nil {
 		return nil, nil, err
 	}

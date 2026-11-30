@@ -652,8 +652,12 @@ func (m *Migration) StepRevoke(ctx context.Context, unproved []string) error {
 	if err != nil {
 		return fmt.Errorf("list the connections: %w", err)
 	}
+	held, err := m.Acct.Claims(ctx)
+	if err != nil {
+		return fmt.Errorf("read the account record: %w", err)
+	}
 	at := map[string]time.Time{}
-	var proved, cutoff, left []string
+	var proved, cutoff, left, gone []string
 	for _, e := range eps {
 		switch {
 		case iats[e.Sender] > 0 && seen[e.Key]:
@@ -662,6 +666,8 @@ func (m *Migration) StepRevoke(ctx context.Context, unproved []string) error {
 		case named[e.Sender]:
 			cutoff = append(cutoff, e.Sender)
 			at[e.Key] = time.Unix(iats[e.Sender]-1, 0).UTC()
+		case iats[e.Sender] > 0 && revokedOn(held, e.Key, iats[e.Sender]-1):
+			gone = append(gone, e.Sender) // revoked by an earlier run: nothing left to do for it
 		default:
 			left = append(left, e.Sender)
 		}
@@ -672,6 +678,9 @@ func (m *Migration) StepRevoke(ctx context.Context, unproved []string) error {
 	}
 	for _, a := range cutoff {
 		m.printf("  %-28s CUTOFF, revoked because you named it\n", a)
+	}
+	for _, a := range gone {
+		m.printf("  %-28s already revoked, not yet seen on its new credential\n", a)
 	}
 	for _, a := range left {
 		m.printf("  %-28s not proved: a cutoff, left as it is\n", a)
@@ -705,6 +714,10 @@ func (m *Migration) StepRevoke(ctx context.Context, unproved []string) error {
 		r := refuse(next, "%d endpoints are not proved; their old credentials still work", len(left))
 		r.changed = len(at) > 0
 		return r
+	}
+	if len(gone) > 0 {
+		m.printf("Done: every old credential is revoked. %s cannot connect until its new credential is delivered.\n", strings.Join(gone, ", "))
+		return nil
 	}
 	m.printf("Done: every old credential is revoked, every new one works.\n")
 	return nil
