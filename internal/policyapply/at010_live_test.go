@@ -449,18 +449,6 @@ func (e *at010Env) checkProbesRevoked(ctx context.Context, keys []string) {
 	}
 }
 
-// refusedConnect requires that a connection with the credentials is refused by every server in urls.
-func (e *at010Env) refusedConnect(ctx context.Context, creds []byte) {
-	e.t.Helper()
-	for n, u := range e.urls {
-		nc, err := connectTo(ctx, n, u, creds, 5*time.Second)
-		if err == nil {
-			nc.Close()
-			e.t.Errorf("server %s accepted the revoked key", n)
-		}
-	}
-}
-
 type at010Run struct {
 	e      *at010Env
 	c1, c2 *listset.Compiled
