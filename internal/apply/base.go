@@ -41,15 +41,26 @@ func isoTime(unix int64) string { return time.Unix(unix, 0).UTC().Format("2006-0
 // that has not loaded the account may hold a newer record than the ones applied, and a write built on the older one
 // would lower its revocations. A stored copy that fails the local check is never a base and is skipped, except that
 // when nothing else is left to build on the check's error is returned. An applied record that fails it is refused, as
-// is a server that answers the applied-record request with an error. Two different records with the same newest iat
-// are refused as ambiguous; the same record seen applied and stored is one. Older copies decide nothing: they are
+// is a server that answers the applied-record request with an error. Every listed server (the ping's servers, by
+// ID) must answer the applied-record request: an unlisted server's answer cannot stand in for a silent listed one, and
+// a listed server that is silent is a refusal naming it; with no listed servers only the count expect is checked.
+// Two different records with the same newest iat are refused as ambiguous; the same record seen applied and stored is one. Older copies decide nothing: they are
 // reported in warn, and the push that follows brings every server to the newest; when the base is a stored copy newer
 // than every applied record, warn says so. A resolver that answers with no JWT at all yields an empty token. what
 // names the step in a transport error.
-func lookupBase(ctx context.Context, r Resolver, acct string, trust Trust, expect int, what string) (baseJWT, error) {
+func lookupBase(ctx context.Context, r Resolver, acct string, trust Trust, expect int, listed []ServerRef, what string) (baseJWT, error) {
 	applied, err := r.AppliedAll(ctx, acct)
 	if err != nil {
 		return baseJWT{}, fmt.Errorf("%s: asking the servers for the account record they apply: %w", what, err)
+	}
+	for _, l := range listed {
+		if _, ok := applied[l.ID]; !ok {
+			n := l.Name
+			if n == "" {
+				n = l.ID
+			}
+			return baseJWT{}, fmt.Errorf("%s: server %s did not answer the account record request", what, config.Clean(n))
+		}
 	}
 	ids := make([]string, 0, len(applied))
 	for id := range applied {
@@ -316,7 +327,7 @@ func CurrentAccountClaims(ctx context.Context, r Resolver, acct string, trust Tr
 	if !set.Complete(servers) {
 		return nil, fmt.Errorf("the server set is not complete (%s): the account JWT must be read from every expected server, so list every server under `servers` in the setup file and run mashctl init --config (a named cluster needs it)", set.Why(servers))
 	}
-	b, err := lookupBase(ctx, r, acct, trust, serverExpect(set, servers), "account JWT lookup")
+	b, err := lookupBase(ctx, r, acct, trust, serverExpect(set, servers), set.Servers, "account JWT lookup")
 	if err != nil {
 		return nil, err
 	}
