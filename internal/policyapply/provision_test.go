@@ -3,7 +3,6 @@ package policyapply
 import (
 	"context"
 	"errors"
-	"slices"
 	"sort"
 	"strconv"
 	"sync"
@@ -68,11 +67,11 @@ func (p *removerProv) RemoveInbox(_ context.Context, a string) error {
 	return nil
 }
 
-// dropTargetPushes is how many pushes a server loses before the rollback push: the target and the re-push of Converge.
+// dropTargetPushes is how many pushes a server loses: the target and its forward re-push.
 const dropTargetPushes = 2
 
 // provisionedThenGateFails: the first run creates the inbox and fails to issue the credential, so the generation is
-// pending; the second run finds the cluster split, which would roll the target back.
+// pending; the second run finds the cluster split, which only finishes forward.
 func provisionedThenGateFails(t *testing.T, prov Provisioner, rp *recProv, w *world14) (markerLedger, OrderedStatus, error) {
 	t.Helper()
 	ml := newMarkerLedger(evLedger{w.ledger, w.ev})
@@ -85,9 +84,8 @@ func provisionedThenGateFails(t *testing.T, prov Provisioner, rp *recProv, w *wo
 		t.Fatalf("after the first run: pending %v, markers %d", ok, ml.count())
 	}
 	rp.fail("issue:foo.c.new", false)
-	// One server stays on the previous generation: it loses the target push and its re-push, so the cluster is split and
-	// the run rolls back. The rollback push reaches it, so the rollback is confirmed (every server holds the
-	// rollback JWT's revocations).
+	// One server stays on the previous generation: it loses the target push and its re-push, so the cluster is split
+	// and the run ends partial and pending.
 	w.cl.mu.Lock()
 	w.cl.jwts["s2"] = w.j1
 	w.cl.dropN["s2"] = dropTargetPushes
@@ -96,13 +94,13 @@ func provisionedThenGateFails(t *testing.T, prov Provisioner, rp *recProv, w *wo
 	return ml, os, err
 }
 
-// A rollback is refused while a provisioning marker stands: the generation stays pending, nothing is rolled back
-// and the run fails, so the new inbox is never exposed to the sender the target refuses.
-func TestRunOrderedRefusesRollbackWhileMarkerStands(t *testing.T) {
+// A split cluster with a provisioning marker standing: nothing is rolled back, the generation stays pending, the
+// marker stands and the target stays on the servers that took it.
+func TestRunOrderedSplitClusterStaysPendingWithMarker(t *testing.T) {
 	w := newWorld14(t)
 	ml, os, err := provisionedThenGateFails(t, w.prov, w.prov, w)
-	if !errors.Is(err, ErrProvisioningMarker) {
-		t.Fatalf("err = %v, want ErrProvisioningMarker (status %+v)", err, os.Status)
+	if err != nil {
+		t.Fatalf("err = %v (status %+v)", err, os.Status)
 	}
 	if pend, ok, _ := w.ledger.Pending(); !ok || pend.Generation != 2 {
 		t.Errorf("pending = %+v %v: the generation must stay pending", pend, ok)
@@ -113,27 +111,11 @@ func TestRunOrderedRefusesRollbackWhileMarkerStands(t *testing.T) {
 	if rec, _ := w.ledger.InForce(); rec.Generation != 1 {
 		t.Errorf("in force = %d", rec.Generation)
 	}
-	// The target stayed on the servers: the rollback JWT was not pushed.
+	// The target stayed on the servers: no older JWT was pushed.
 	w.cl.mu.Lock()
 	defer w.cl.mu.Unlock()
 	if w.cl.jwts["s1"] == w.j1 {
 		t.Error("s1 holds the previous generation: it was rolled back")
-	}
-}
-
-// When the Provisioner removes the inbox, the marker is cleared and the rollback goes ahead.
-func TestRunOrderedRollbackAfterInboxRemoved(t *testing.T) {
-	w := newWorld14(t)
-	rp := &removerProv{recProv: w.prov}
-	ml, _, err := provisionedThenGateFails(t, rp, w.prov, w)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(rp.removed, []string{"foo.c.new"}) || ml.count() != 0 {
-		t.Errorf("removed %v, markers %d", rp.removed, ml.count())
-	}
-	if _, ok, _ := w.ledger.Pending(); ok {
-		t.Error("pending stayed after a rollback")
 	}
 }
 
@@ -169,8 +151,8 @@ type verifyOnlyProv struct{ *recProv }
 
 func (verifyOnlyProv) VerifiesOnly() bool { return true }
 
-// A Provisioner that only verifies creates no inbox, so RunOrdered writes no marker for it, and a rollback after a
-// later failure is not blocked.
+// A Provisioner that only verifies creates no inbox, so RunOrdered writes no marker for it; a split cluster after a
+// later failure stays pending and finishes forward.
 func TestRunOrderedWritesNoMarkerForAVerifyOnlyProvisioner(t *testing.T) {
 	w := newWorld14(t)
 	prov := verifyOnlyProv{w.prov}
@@ -188,12 +170,10 @@ func TestRunOrderedWritesNoMarkerForAVerifyOnlyProvisioner(t *testing.T) {
 	w.cl.jwts["s2"] = w.j1
 	w.cl.dropN["s2"] = dropTargetPushes
 	w.cl.mu.Unlock()
-	if _, err := RunOrdered(context.Background(), w.in, prov); errors.Is(err, ErrProvisioningMarker) {
-		t.Fatalf("the rollback was blocked: %v", err)
-	} else if err != nil {
+	if _, err := RunOrdered(context.Background(), w.in, prov); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok, _ := w.ledger.Pending(); ok {
-		t.Error("pending stayed after a rollback")
+	if _, ok, _ := w.ledger.Pending(); !ok {
+		t.Error("pending was cleared although the cluster is split")
 	}
 }
