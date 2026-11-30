@@ -36,6 +36,7 @@ func TestRevokeRefusesAScopedConfiguredSigningKey(t *testing.T) {
 	resolverToken(t, fk, ks, op, func(cl *jwt.AccountClaims) {
 		sc := jwt.NewUserScope()
 		sc.Key, sc.Role = pub, "red"
+		sc.Template.Permissions.Sub.Allow.Add(zoneLine)
 		cl.SigningKeys.AddScopedSigner(sc)
 	})
 	before := fk.token
@@ -79,6 +80,7 @@ func TestAccountFindingsConfiguredSigningKey(t *testing.T) {
 	resolverToken(t, fk, ks, op, func(cl *jwt.AccountClaims) {
 		sc := jwt.NewUserScope()
 		sc.Key, sc.Role = pub, "red"
+		sc.Template.Permissions.Sub.Allow.Add(zoneLine)
 		cl.SigningKeys.AddScopedSigner(sc)
 	})
 	if fs, err = AccountFindings(context.Background(), fk, ks, 0); err != nil || len(fs) != 1 || fs[0].Kind != KindZonePolicyApplied {
@@ -86,7 +88,7 @@ func TestAccountFindingsConfiguredSigningKey(t *testing.T) {
 	}
 }
 
-// ADR 0124 / ADR 0158: a foreign scoped signing key (one mashctl did not create) beside the configured plain account
+// ADR 0124 / ADR 0158: a zone key (a scoped signing key with six-token agents.mail lines, from an older release) beside the configured plain account
 // signing key makes a revocation refuse before any push. The refusal names the scoped key by public key and role; the
 // configured plain key is not what is blamed.
 func TestSigningKeySet_RevokeRefusesAForeignScopedKeyBesideTheConfiguredPlainKey(t *testing.T) {
@@ -99,6 +101,7 @@ func TestSigningKeySet_RevokeRefusesAForeignScopedKeyBesideTheConfiguredPlainKey
 		cl.SigningKeys.Add(cfg)
 		sc := jwt.NewUserScope()
 		sc.Key, sc.Role = fpub, "other.role"
+		sc.Template.Permissions.Sub.Allow.Add(zoneLine)
 		cl.SigningKeys.AddScopedSigner(sc)
 	})
 	before := fk.token

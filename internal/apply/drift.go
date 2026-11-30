@@ -27,7 +27,8 @@ type Finding struct {
 
 // Finding kinds of AccountFindings.
 const (
-	// KindZonePolicyApplied: the account JWT carries a scoped signing key, which only a zone policy publishes (ADR 0091).
+	// KindZonePolicyApplied: the account JWT carries a zone key, a scoped signing key whose template has six-token
+	// agents.mail.* lines, which only a zone policy of an older release published (ADR 0091). Another tool's scoped key is not one.
 	KindZonePolicyApplied = "zone-policy-applied"
 	KindUnknownKey        = "signing-key-unknown"
 	// Findings of the servers' agreement on the account JWT.
@@ -96,7 +97,7 @@ func (a agreement) differText() string {
 }
 
 // AccountFindings reads the account JWT the servers hold and reports what is wrong with it now that zones are removed
-// (ADR 0091): a scoped signing key (the zone policy of an older release is still applied), a signing key mashctl did
+// (ADR 0091): a zone key (a scoped signing key with six-token agents.mail lines: the zone policy of an older release is still applied; another tool's scoped key is no finding), a plain signing key mashctl did
 // not create, and servers that answer with different JWTs, fewer answers than the known server count, or an
 // unverifiable server set. servers is the operator's server count (0: not given). It changes nothing.
 func AccountFindings(ctx context.Context, r Resolver, ks *ctlkeys.Authority, servers int) ([]Finding, error) {
@@ -166,7 +167,8 @@ func AccountFindings(ctx context.Context, r Resolver, ks *ctlkeys.Authority, ser
 				continue
 			}
 			u := unknownKey{key: k}
-			// A plain key has no scope (as RevokeUsers reads it); anything with a scope is a zone key.
+			// A plain key has no scope (as RevokeUsers reads it). A scoped key is a zone key only when its template is
+			// zone-shaped (IsZoneScope); any other scoped key is another tool's, and is no finding.
 			sc, _ := claims.SigningKeys.GetScope(k)
 			if sc != nil {
 				u.scoped = true
@@ -178,8 +180,11 @@ func AccountFindings(ctx context.Context, r Resolver, ks *ctlkeys.Authority, ser
 				continue // the configured signing key, plain: as configured
 			}
 			if u.scoped {
+				if !IsZoneScope(sc) {
+					continue // another tool's scoped key: neither a zone key nor drift
+				}
 				out = append(out, Finding{Kind: KindZonePolicyApplied, Subject: config.Clean(u.key),
-					Detail: fmt.Sprintf("the account JWT holds the %s: a zone policy from an older release is applied, and zones are removed (ADR 0091); stay on the last zoned release until the label policy model ships", u.describe())})
+					Detail: fmt.Sprintf("the account JWT holds the %s, a zone key: a zone policy from an older release is applied, and zones are removed (ADR 0091); stay on the last zoned release until the label policy model ships", u.describe())})
 				continue
 			}
 			out = append(out, Finding{Kind: KindUnknownKey, Subject: config.Clean(u.key),

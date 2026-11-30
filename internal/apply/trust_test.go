@@ -174,6 +174,7 @@ func TestRevokeRefusesUnknownSigningKeys(t *testing.T) {
 	resolverToken(t, fk, ks, op, func(cl *jwt.AccountClaims) {
 		sc := jwt.NewUserScope()
 		sc.Key, sc.Role = scoped, "legacy"
+		sc.Template.Permissions.Sub.Allow.Add(zoneLine)
 		cl.SigningKeys.AddScopedSigner(sc)
 		cl.SigningKeys.Add(plain)
 	})
@@ -182,7 +183,7 @@ func TestRevokeRefusesUnknownSigningKeys(t *testing.T) {
 	if err == nil {
 		t.Fatal("revoked over unknown signing keys")
 	}
-	for _, w := range []string{scoped, "role legacy", "will not carry a scoped signing key it did not create", "ADR 0091"} {
+	for _, w := range []string{scoped, "role legacy", "is a zone key of a zone policy from an older release", "ADR 0091"} {
 		if !strings.Contains(err.Error(), w) {
 			t.Fatalf("missing %q: %v", w, err)
 		}
@@ -215,6 +216,7 @@ func TestScopedKeyWithEmptyRoleIsNotPlain(t *testing.T) {
 	resolverToken(t, fk, ks, op, func(cl *jwt.AccountClaims) {
 		sc := jwt.NewUserScope()
 		sc.Key = scoped
+		sc.Template.Permissions.Sub.Allow.Add(zoneLine)
 		cl.SigningKeys.AddScopedSigner(sc)
 	})
 	fk.acks, fk.applyPush = []ServerAck{{Server: "s1", Code: 200}}, true
@@ -328,6 +330,7 @@ func TestGroupSignerRegistrationDoesNotExcuseOtherKeys(t *testing.T) {
 	resolverToken(t, fk, ks, op, func(cl *jwt.AccountClaims) {
 		sc := jwt.NewUserScope()
 		sc.Key, sc.Role = pubOf(t, other), "foo.c"
+		sc.Template.Permissions.Sub.Allow.Add(zoneLine)
 		cl.SigningKeys.AddScopedSigner(sc)
 	})
 	_, err := RevokeUsers(context.Background(), RevokeParams{Keys: ks, Resolver: fk}, []string{userKey(t)})

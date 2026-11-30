@@ -28,6 +28,7 @@ func TestHostileRoleIsEscaped(t *testing.T) {
 	resolverToken(t, fk, ks, op, func(cl *jwt.AccountClaims) {
 		sc := jwt.NewUserScope()
 		sc.Key, sc.Role = pubOf(t, sk), hostileRole
+		sc.Template.Permissions.Sub.Allow.Add(zoneLine)
 		cl.SigningKeys.AddScopedSigner(sc)
 	})
 	_, err := RevokeUsers(context.Background(), RevokeParams{Keys: ks, Resolver: fk}, []string{userKey(t)})

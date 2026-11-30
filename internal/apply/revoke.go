@@ -193,6 +193,10 @@ func RevokeUsers(ctx context.Context, p RevokeParams, users []string) (RevokeRes
 				// claims keeps SigningKeys as read, and only Revocations change.
 				continue
 			}
+			if !IsZoneScope(sc) {
+				// Another tool's scoped key is carried unchanged like a plain one: only Revocations change.
+				continue
+			}
 			u := unknownKey{key: k, scoped: true}
 			if us, ok := sc.(*jwt.UserScope); ok && us != nil {
 				u.role = us.Role
@@ -200,7 +204,7 @@ func RevokeUsers(ctx context.Context, p RevokeParams, users []string) (RevokeRes
 			unknown = append(unknown, u.describe())
 		}
 		if len(unknown) > 0 {
-			return res, fmt.Errorf("revoke: refusing: the account JWT carries scoped signing keys mashctl did not create: %s. %s Remove it, then revoke again (nothing was changed)", strings.Join(unknown, "; "), unknownKeyNote)
+			return res, fmt.Errorf("revoke: refusing: the account JWT carries zone keys of a zone policy from an older release: %s. %s Remove it, then revoke again (nothing was changed)", strings.Join(unknown, "; "), unknownKeyNote)
 		}
 		res.Revoked, res.Already, res.Raised = nil, nil, nil
 		want = map[string]int64{}

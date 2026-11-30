@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/nats-io/jwt/v2"
 
@@ -17,9 +18,10 @@ func (e *ShortAnswerError) Error() string {
 	return fmt.Sprintf("only %d of %d servers answered: a server may be down (bring it back and run the command again), or the server count is wrong (list every server under `servers` in the setup file and run mashctl init --config)", e.Answered, e.Expected)
 }
 
-// AppliedZonePolicy reports whether the account JWT the servers hold carries a zone policy (ADR 0091): any scoped
-// signing key (jwt.UserScope), which is what `policy apply` publishes for each compiled zone, with its permission
-// template (the zone label and six-token mail lines). It is read-only and needs the system account view of the
+// AppliedZonePolicy reports whether the account JWT the servers hold carries a zone policy (ADR 0091): a scoped
+// signing key (jwt.UserScope) whose template carries a six-token agents.mail.* line (see IsZoneScope), which is what
+// `policy apply` of an older release published for each compiled zone. Other tools' scoped keys are ignored: mash is
+// a tenant of the account and does not assume it is the only one. It is read-only and needs the system account view of the
 // resolver, so it can be asked only where that exists (mashctl); an endpoint user cannot ask it.
 //
 // It checks every distinct verified copy the servers hold, so an older copy with a zone scope counts. A lookup that fails, or a copy that does not verify, is an error:
@@ -73,8 +75,29 @@ func AppliedZonePolicy(ctx context.Context, r Resolver, ks *ctlkeys.Authority, s
 	return applied, nil
 }
 
-// HasZoneScope is true when claims lists a scoped signing key that is not an owner group signer (groupKeys: the issue
-// service's public keys, which are scoped but carry no zone policy). A nil claims (no JWT) has none.
+// IsZoneScope is true when sc is a user scope whose permission template carries a six-token agents.mail.* subject
+// (the old zone form agents.mail.*.<owner>.<zone>.<name>; a token may be a template expression such as {{name()}}).
+// Only the zone compiler of an older release issued such a line, so any other scoped key belongs to someone else.
+func IsZoneScope(sc jwt.Scope) bool {
+	us, ok := sc.(*jwt.UserScope)
+	if !ok || us == nil {
+		return false
+	}
+	p := us.Template.Permissions
+	for _, list := range [][]string{p.Pub.Allow, p.Pub.Deny, p.Sub.Allow, p.Sub.Deny} {
+		for _, subj := range list {
+			t := strings.Split(subj, ".")
+			if len(t) == 6 && t[0] == "agents" && t[1] == "mail" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// HasZoneScope is true when claims lists a zone key (IsZoneScope) that is not an owner group signer (groupKeys: the
+// issue service's public keys, which are scoped but carry no zone policy). Another tool's scoped key is not a zone
+// key and is ignored: mash is a tenant of the account. A nil claims (no JWT) has none.
 func HasZoneScope(claims *jwt.AccountClaims, groupKeys map[string]bool) bool {
 	if claims == nil {
 		return false
@@ -83,10 +106,8 @@ func HasZoneScope(claims *jwt.AccountClaims, groupKeys map[string]bool) bool {
 		if groupKeys[k] {
 			continue
 		}
-		if sc, ok := claims.SigningKeys.GetScope(k); ok {
-			if _, isUser := sc.(*jwt.UserScope); isUser {
-				return true
-			}
+		if sc, ok := claims.SigningKeys.GetScope(k); ok && IsZoneScope(sc) {
+			return true
 		}
 	}
 	return false
