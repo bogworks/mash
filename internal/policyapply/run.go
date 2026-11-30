@@ -107,6 +107,10 @@ type Ledger interface {
 	SetPending(rec listset.Record) error
 	// ClearPending removes the pending record.
 	ClearPending() error
+	// ClearPendingIf removes the pending record only when it is still rec with the JWT jwt stored for it (the pair a
+	// run wrote with SetPendingJWT), and does nothing, returning nil, when another record or JWT is pending or none.
+	// A ledger that holds a lease refuses it without the lease (ErrLeaseLost), like a status write.
+	ClearPendingIf(rec listset.Record, jwt string) error
 }
 
 // InForceDetail is what a DetailLedger keeps next to the record in force: the signed account JWT that was pushed for
@@ -288,6 +292,16 @@ func (l *MemLedger) ClearPending() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.pending, l.hasPend, l.pendJWT = listset.Record{}, false, ""
+	return nil
+}
+
+// ClearPendingIf implements Ledger.
+func (l *MemLedger) ClearPendingIf(rec listset.Record, jwt string) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.hasPend && l.pending == rec && l.pendJWT == jwt {
+		l.pending, l.hasPend, l.pendJWT = listset.Record{}, false, ""
+	}
 	return nil
 }
 
@@ -761,39 +775,42 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 			return Status{}, fmt.Errorf("record generation %d as pending before pushing it: %w", rec.Generation, err)
 		}
 	}
+	// One rule for every exit between the pending record and the push: nothing was pushed, so a record this run wrote
+	// for this push is dropped, but only after the fence is checked again and only if it is still the record this
+	// run wrote (ClearPendingIf, fenced by the lease). When the fence fails, or another run's record stands, it is
+	// left: a run that lost the lock must not erase what the run that holds it recorded.
+	dropPending := func(err error) error {
+		if hasPend {
+			return err // the pending record is an earlier run's: it stays
+		}
+		if ferr := CheckBeforeWrite(ctx, FencePush); ferr != nil {
+			if errors.Is(err, ferr) {
+				return err
+			}
+			return errors.Join(err, ferr)
+		}
+		if cerr := in.Ledger.ClearPendingIf(rec, tok); cerr != nil {
+			return errors.Join(err, cerr)
+		}
+		return err
+	}
 	// The server set is discovered first, so nothing slow sits between the compare and the push: a writer that changes
 	// the account JWT while the servers are being found is seen by the compare, and the push goes to exactly this set.
 	set, err := gi.Cluster.Servers(ctx)
 	if err != nil {
-		err = fmt.Errorf("find the servers before pushing: %w", err)
-		if !hasPend {
-			// The generation was marked pending only for this push: nothing went out, so it is not pending.
-			if cerr := in.Ledger.ClearPending(); cerr != nil {
-				err = errors.Join(err, cerr)
-			}
-		}
-		return Status{}, err // nothing was pushed
+		return Status{}, dropPending(fmt.Errorf("find the servers before pushing: %w", err)) // nothing was pushed
 	}
 	// Compare before push: a Signer that can say so re-reads what the servers hold and refuses a JWT built from
 	// something else. Only here, the first push of the target; Converge's re-push and the rollback do not check.
 	if pc, ok := in.Signer.(PushChecker); ok {
 		if err := pc.CheckBeforePush(ctx, tok); err != nil {
-			if !hasPend {
-				// The generation was marked pending only for this push: nothing went out, so it is not pending.
-				if cerr := in.Ledger.ClearPending(); cerr != nil {
-					err = errors.Join(err, cerr)
-				}
-			}
-			return Status{}, err // nothing was pushed
+			return Status{}, dropPending(err) // nothing was pushed
 		}
 	}
 	// The discovery and the compare can take long enough for the caller's lock to expire, so the fence is checked
-	// again right before the write. The pending record is left as it is when this fails: the ledger's clear is not
-	// fenced (KVLedger.ClearPending is a read-modify-write on the status key, not tied to the lease), so a run that
-	// no longer holds the lock could erase the record of the run that does. A pending target is finished forward
-	// by the next run, which is safe.
+	// again right before the write; a failure there takes the same exit.
 	if err := CheckBeforeWrite(ctx, FencePush); err != nil {
-		return Status{}, err // nothing was pushed
+		return Status{}, dropPending(err) // nothing was pushed
 	}
 	acked := map[string]bool{}
 	pushTo(ctx, gi.Cluster, set, tok, acked)

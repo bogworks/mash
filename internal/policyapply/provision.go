@@ -108,6 +108,13 @@ func (l guardLedger) ClearPending() error {
 	return l.Ledger.ClearPending()
 }
 
+func (l guardLedger) ClearPendingIf(rec listset.Record, jwt string) error {
+	if err := l.g.release(context.Background()); err != nil {
+		return err
+	}
+	return l.Ledger.ClearPendingIf(rec, jwt)
+}
+
 // optForward forwards, for a ledger wrapper, the optional interfaces Run looks for that need no other interface:
 // PendingJWTLedger and CommitSizeChecker. When the wrapped ledger lacks one, the method does what Run does for a ledger
 // without it (SetPending, no stored pending JWT, no size check), so claiming the interface changes nothing.

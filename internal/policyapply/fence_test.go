@@ -295,8 +295,8 @@ func TestPushCheckerRefusalPushesNothing(t *testing.T) {
 }
 
 // The lock can expire while the servers are found and the compare runs: the fence is asked again right before the
-// push, and when it fails nothing is pushed. The pending record stays, since the ledger's clear is not fenced and
-// could erase the record of the run that now holds the lock; the next run finishes it.
+// push, and when it fails nothing is pushed. The cleanup asks the fence too (the one rule of every exit before the
+// push), and when that fails as well the pending record stays for the next run, which finishes it.
 func TestFenceRecheckedAfterCompareBeforePush(t *testing.T) {
 	w := newWorld14(t)
 	cs := &checkSigner{Signer: w.in.Signer}
@@ -307,7 +307,7 @@ func TestFenceRecheckedAfterCompareBeforePush(t *testing.T) {
 			return nil
 		}
 		seen++
-		if seen == 2 {
+		if seen >= 2 {
 			return errFenced
 		}
 		return nil
@@ -315,8 +315,8 @@ func TestFenceRecheckedAfterCompareBeforePush(t *testing.T) {
 	if _, err := Run(context.Background(), w.in); !errors.Is(err, errFenced) {
 		t.Fatalf("err = %v, want the fence error", err)
 	}
-	if cs.calls != 1 || seen != 2 {
-		t.Errorf("compares %d, push fence checks %d, want 1 and 2", cs.calls, seen)
+	if cs.calls != 1 || seen != 3 {
+		t.Errorf("compares %d, push fence checks %d, want 1 and 3", cs.calls, seen)
 	}
 	if len(w.cl.pushes) != 0 {
 		t.Errorf("pushed %d JWTs, want none", len(w.cl.pushes))
@@ -331,5 +331,62 @@ func TestFenceRecheckedAfterCompareBeforePush(t *testing.T) {
 	}
 	if st.State != StateApplied || len(w.cl.pushes) != 1 {
 		t.Errorf("state %v, pushes %d", st.State, len(w.cl.pushes))
+	}
+}
+
+// A fence that fails at the cleanup leaves the pending record and returns the refusal and the fence error.
+func TestCompareRefusalCleanupFenceFailureLeavesRecord(t *testing.T) {
+	w := newWorld14(t)
+	w.in.Signer = &checkSigner{Signer: w.in.Signer, refuse: 1}
+	seen := 0
+	w.in.BeforeWrite = func(_ context.Context, what string) error {
+		if what != FencePush {
+			return nil
+		}
+		if seen++; seen == 2 { // the cleanup's check
+			return errFenced
+		}
+		return nil
+	}
+	_, err := Run(context.Background(), w.in)
+	if !errors.Is(err, errFenced) || !strings.Contains(err.Error(), "changed since it was read") {
+		t.Fatalf("err = %v, want the refusal and the fence error", err)
+	}
+	if _, ok := pendingGen(t, w.ledger); !ok {
+		t.Error("the pending record was cleared although the fence failed")
+	}
+	if len(w.cl.pushes) != 0 {
+		t.Errorf("pushed %d JWTs, want none", len(w.cl.pushes))
+	}
+}
+
+// A successor's pending record, written after this run's and before its cleanup, is not erased.
+func TestCompareRefusalDoesNotEraseSuccessorsPending(t *testing.T) {
+	w := newWorld14(t)
+	w.in.Signer = &checkSigner{Signer: w.in.Signer, refuse: 1}
+	seen := 0
+	w.in.BeforeWrite = func(_ context.Context, what string) error {
+		if what != FencePush {
+			return nil
+		}
+		if seen++; seen == 2 { // the cleanup's check: the successor records its own JWT for the same generation
+			rec, ok, err := w.ledger.Pending()
+			if err != nil || !ok {
+				t.Fatalf("pending %v %v", ok, err)
+			}
+			if err := w.ledger.SetPendingJWT(rec, "the successor's JWT"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return nil
+	}
+	if _, err := Run(context.Background(), w.in); err == nil || !strings.Contains(err.Error(), "changed since it was read") {
+		t.Fatalf("err = %v", err)
+	}
+	if jwt, _ := w.ledger.PendingJWT(); jwt != "the successor's JWT" {
+		t.Errorf("pending JWT = %q: the successor's record was erased", jwt)
+	}
+	if _, ok := pendingGen(t, w.ledger); !ok {
+		t.Error("the successor's pending record is gone")
 	}
 }

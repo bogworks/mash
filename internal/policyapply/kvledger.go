@@ -550,6 +550,47 @@ func (l *KVLedger) ClearPending() error {
 	return l.writePendingJWT(ctx, nil, "")
 }
 
+// ClearPendingIf implements Ledger. It is fenced like WriteStatus: the status value is read, then the lease must still
+// be this ledger's (a ledger with no lease gets ErrLeaseLost), and only then the pending record is cleared at the
+// revision read, and only when it is rec with the JWT jwt stored for it. A successor's record is left alone.
+func (l *KVLedger) ClearPendingIf(rec listset.Record, jwt string) error {
+	ctx, cancel := l.opCtx()
+	defer cancel()
+	rv := recordToValue(rec)
+	for range casTries {
+		v, rev, err := l.read(ctx)
+		if err != nil {
+			return err
+		}
+		if err := l.fenceLease(ctx); err != nil {
+			return err
+		}
+		if v.Pending == nil || *v.Pending != *rv {
+			return nil
+		}
+		pv, _, err := l.readPendingJWT(ctx)
+		if err != nil {
+			return err
+		}
+		stored := v.PendingJWT // a value written before the pending JWT had its own key
+		if pv.Record != nil && *pv.Record == *v.Pending {
+			stored = pv.JWT
+		}
+		if stored != jwt {
+			return nil
+		}
+		v.Pending, v.PendingJWT = nil, ""
+		err = l.write(ctx, v, rev)
+		if err == nil {
+			return l.writePendingJWT(ctx, nil, "")
+		}
+		if !casLost(err) {
+			return fmt.Errorf("policy ledger %s: %w", l.key, err)
+		}
+	}
+	return fmt.Errorf("policy ledger %s: changed by other writers too often; try again", l.key)
+}
+
 // CommitRollback implements RollbackLedger: jwt becomes the JWT in force and the pending record is cleared, in one
 // write of the status value (the record in force and its list set are unchanged); the pending JWT key is cleared
 // after it. The lease is checked first, as for a commit.
