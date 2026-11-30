@@ -58,12 +58,13 @@ type ApplyDeps struct {
 	// generation must call Run itself.
 	Signers map[string]string
 	// KeptSigners are the scoped signing keys of other owners (group -> public key) that the account JWT keeps
-	// beside Signers (RunInput.KeptSigners). Without them a multi-owner account is never read as the target.
+	// beside Signers (RunInput.KeptSigners). Without them a multi-owner account is never read as the target. Left nil,
+	// they come from the Signer's read when it implements SignerKeys.
 	KeptSigners map[string]string
 	// ForeignSigners are another tool's scoped signing keys (public key -> ScopeKey) that the account JWT carries
-	// unchanged (RunInput.ForeignSigners).
+	// unchanged (RunInput.ForeignSigners). Left nil, they come from the Signer's read when it implements SignerKeys.
 	ForeignSigners map[string]string
-	// PlainSigners are mash's own plain signing keys that stay in the account JWT (RunInput.PlainSigners).
+	// PlainSigners are mash's own plain signing keys that stay in the account JWT (RunInput.PlainSigners). Left nil, they come from the Signer's read when it implements SignerKeys.
 	PlainSigners []string
 	// RequiredPlainSigners must be present and unscoped in the account JWT (Candidate.RequiredPlain).
 	RequiredPlainSigners []string

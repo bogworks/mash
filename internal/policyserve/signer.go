@@ -59,11 +59,15 @@ type Issuer struct {
 	// built maps each JWT Sign returned to the account JWT it was built from, for CheckBeforePush. It is keyed by the
 	// token, not "the last Sign", so a check always compares against the read of the very JWT about to be pushed.
 	built map[string]*readOf
+	// others maps each JWT Sign returned to the other signing keys of the account JWT it was built from (KeysOf).
+	others map[string]policyapply.OtherKeys
 }
 
 var (
 	_ policyapply.Signer  = (*Issuer)(nil)
 	_ policyapply.Revoker = (*Issuer)(nil)
+	// An Issuer gives Run the other signing keys of the account JWT it built the target from.
+	_ policyapply.SignerKeys = (*Issuer)(nil)
 	// An Issuer is checked by Run right before the first push of the JWT Sign built (REQ-014).
 	_ policyapply.PushChecker = (*Issuer)(nil)
 )
@@ -378,9 +382,14 @@ func (s *Issuer) Sign(rec listset.Record, c *listset.Compiled) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("read the account JWT: %w", err)
 	}
-	_, mine, _, _, err := s.splitKeys(base)
+	kept, mine, nonMash, plain, err := s.splitKeys(base)
 	if err != nil {
 		return "", err
+	}
+	other := policyapply.OtherKeys{Kept: kept, Foreign: map[string]string{}, Plain: plain}
+	for _, k := range nonMash {
+		sc, _ := base.SigningKeys.GetScope(k)
+		other.Foreign[k] = policyapply.ScopeKey(sc)
 	}
 	pubs := make([]string, len(c.Templates))
 	for i, tpl := range c.Templates {
@@ -417,8 +426,32 @@ func (s *Issuer) Sign(rec listset.Record, c *listset.Compiled) (string, error) {
 		s.built = map[string]*readOf{}
 	}
 	s.built[tok] = read
+	if s.others == nil {
+		s.others = map[string]policyapply.OtherKeys{}
+	}
+	s.others[tok] = other
 	s.mu.Unlock()
 	return tok, nil
+}
+
+// KeysOf gives the signing keys, other than this owner's, of the account JWT tok was built from: what Kept, Foreign and
+// Plain compute, but from the very read Sign built tok from, not from the servers now. It implements
+// policyapply.SignerKeys. It fails for a token this Issuer did not build with Sign. The lists are copies.
+func (s *Issuer) KeysOf(tok string) (policyapply.OtherKeys, error) {
+	s.mu.Lock()
+	o, ok := s.others[tok]
+	s.mu.Unlock()
+	if !ok {
+		return policyapply.OtherKeys{}, errors.New("not an account JWT this issuer built: its signing keys are not known")
+	}
+	out := policyapply.OtherKeys{Kept: map[string]string{}, Foreign: map[string]string{}, Plain: append([]string(nil), o.Plain...)}
+	for k, v := range o.Kept {
+		out.Kept[k] = v
+	}
+	for k, v := range o.Foreign {
+		out.Foreign[k] = v
+	}
+	return out, nil
 }
 
 // SignPrevious re-signs the previous generation's account JWT with every key in revoked also revoked, and nothing

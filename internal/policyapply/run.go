@@ -68,6 +68,24 @@ type PushChecker interface {
 	CheckBeforePush(ctx context.Context, tok string) error
 }
 
+// OtherKeys are the signing keys, other than the signing owner's, of the account JWT a token was built from. They are
+// the fields of Candidate (Kept, Foreign, Plain) that the generation read needs to recognise that token.
+type OtherKeys struct {
+	// Kept is the scoped signing keys of other owners (group -> public key).
+	Kept map[string]string
+	// Foreign is another tool's scoped signing keys (public key -> ScopeKey).
+	Foreign map[string]string
+	// Plain is the plain (unscoped) signing keys.
+	Plain []string
+}
+
+// SignerKeys is an optional interface of a Signer: the signing keys, other than this owner's, of the account JWT tok
+// was built from. Run calls it with the token Sign returned and uses the lists for every one of RunInput.KeptSigners,
+// ForeignSigners and PlainSigners that the caller left nil, so the lists describe exactly the JWT that was signed.
+type SignerKeys interface {
+	KeysOf(tok string) (OtherKeys, error)
+}
+
 // SignerFuncs adapts two functions to a Signer. A nil function fails with an error when called.
 type SignerFuncs struct {
 	SignFn         func(rec listset.Record, c *listset.Compiled) (string, error)
@@ -480,12 +498,14 @@ type RunInput struct {
 	Signers         map[string]string
 	PreviousSigners map[string]string
 	// KeptSigners are the scoped signing keys of other owners (group -> public key) that stay in the account JWT of
-	// the target, of the previous generation and of the rollback (see Candidate.Kept).
+	// the target, of the previous generation and of the rollback (see Candidate.Kept). When nil and the Signer
+	// implements SignerKeys, they are filled from the account JWT the Signer built the target from; a value set here wins.
 	KeptSigners map[string]string
 	// ForeignSigners are another tool's scoped signing keys (public key -> ScopeKey) that the account JWT carries
-	// unchanged (see Candidate.Foreign).
+	// unchanged (see Candidate.Foreign). When nil and the Signer implements SignerKeys, filled from its read.
 	ForeignSigners map[string]string
-	// PlainSigners are mash's own plain signing keys that may stand in the account JWT (see Candidate.Plain).
+	// PlainSigners are mash's own plain signing keys that may stand in the account JWT (see Candidate.Plain). When nil
+	// and the Signer implements SignerKeys, filled from its read.
 	PlainSigners []string
 	// RequiredPlainSigners must be present and unscoped in the account JWT (see Candidate.RequiredPlain).
 	RequiredPlainSigners []string
@@ -684,6 +704,24 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 	expect, err := NewExpect(in.Previous, frozen, in.RevokedKeys)
 	if err != nil {
 		return Status{}, err
+	}
+	if sk, ok := in.Signer.(SignerKeys); ok && (in.KeptSigners == nil || in.ForeignSigners == nil || in.PlainSigners == nil) {
+		// The lists of the very JWT that was signed. Each field the caller set stays as it is. Every later use of
+		// them in this run (target, gate, previous, converge, final read, rollback) is after this point; Sign runs on
+		// every run, a resumed or retried one included, so there is no path that signs nothing.
+		other, err := sk.KeysOf(tok)
+		if err != nil {
+			return Status{}, fmt.Errorf("read the signing keys of generation %d: %w", rec.Generation, err)
+		}
+		if in.KeptSigners == nil {
+			in.KeptSigners = other.Kept
+		}
+		if in.ForeignSigners == nil {
+			in.ForeignSigners = other.Foreign
+		}
+		if in.PlainSigners == nil {
+			in.PlainSigners = other.Plain
+		}
 	}
 	if acc != nil {
 		*acc = Accepted{Record: rec, Compiled: frozen, Expect: expect}

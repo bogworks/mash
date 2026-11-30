@@ -27,8 +27,8 @@ type Candidate struct {
 	// may be present. A kept key missing, or with another role, fails the read.
 	Kept map[string]string
 	// Foreign maps public key -> ScopeKey of another tool's scoped signing keys that the account JWT carries unchanged
-	// beside Signers and Kept (ADR 0204): scoped keys that are not owner group keys of mash's key store and not zone
-	// keys. When non-nil each must be present, scoped, with exactly that scope (role, template and every other scope
+	// beside Signers and Kept (ADR 0204): scoped keys that are not owner group keys of mash's key store, whatever
+	// their template. When non-nil each must be present, scoped, with exactly that scope (role, template and every other scope
 	// field), and none is counted as a key beyond Signers and Kept. A foreign key never stands for a group of this
 	// candidate: a foreign role equal to a template group is left out of the role lookup, and mash's key for that group
 	// is found by Signers (when Signers is nil, two scoped keys under one role fail the read). A foreign key that is
