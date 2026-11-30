@@ -58,6 +58,15 @@ type Signer interface {
 	SignPrevious(prev PreviousClaims, revoked []string) (accountJWT string, err error)
 }
 
+// PushChecker is an optional interface of a Signer. Run calls CheckBeforePush(ctx, tok) once, immediately before the
+// first push of the target tok that Sign built, and pushes nothing if it fails: the compare before push (the Signer
+// reads the account JWT the servers hold again and refuses when it is not the one tok was built from). Converge's
+// re-push of an already pushed target and the rollback push do not call it. A Signer that does not implement it is
+// pushed as before.
+type PushChecker interface {
+	CheckBeforePush(ctx context.Context, tok string) error
+}
+
 // SignerFuncs adapts two functions to a Signer. A nil function fails with an error when called.
 type SignerFuncs struct {
 	SignFn         func(rec listset.Record, c *listset.Compiled) (string, error)
@@ -744,6 +753,19 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 	if !hasPend {
 		if err := setPending(tok); err != nil {
 			return Status{}, fmt.Errorf("record generation %d as pending before pushing it: %w", rec.Generation, err)
+		}
+	}
+	// Compare before push: a Signer that can say so re-reads what the servers hold and refuses a JWT built from
+	// something else. Only here, the first push of the target; Converge's re-push and the rollback do not check.
+	if pc, ok := in.Signer.(PushChecker); ok {
+		if err := pc.CheckBeforePush(ctx, tok); err != nil {
+			if !hasPend {
+				// The generation was marked pending only for this push: nothing went out, so it is not pending.
+				if cerr := in.Ledger.ClearPending(); cerr != nil {
+					err = errors.Join(err, cerr)
+				}
+			}
+			return Status{}, err // nothing was pushed
 		}
 	}
 	acked := map[string]bool{}

@@ -252,3 +252,44 @@ func TestApplyPassesBeforeWrite(t *testing.T) {
 		t.Errorf("in force = %d", rec.Generation)
 	}
 }
+
+// checkSigner is a Signer that is also a PushChecker: it refuses the first checks, as a signer does when the servers
+// hold something else than the JWT it built.
+type checkSigner struct {
+	Signer
+	refuse int // checks still to refuse
+	calls  int
+}
+
+func (c *checkSigner) CheckBeforePush(context.Context, string) error {
+	c.calls++
+	if c.refuse > 0 {
+		c.refuse--
+		return errors.New("the account JWT on the servers changed since it was read")
+	}
+	return nil
+}
+
+// A refused compare before push pushes nothing and leaves nothing pending; run again, it pushes. It is asked once
+// per run, before the first push, and not again by Converge.
+func TestPushCheckerRefusalPushesNothing(t *testing.T) {
+	w := newWorld14(t)
+	cs := &checkSigner{Signer: w.in.Signer, refuse: 1}
+	w.in.Signer = cs
+	if _, err := Run(context.Background(), w.in); err == nil || !strings.Contains(err.Error(), "changed since it was read") {
+		t.Fatalf("err = %v", err)
+	}
+	if len(w.cl.pushes) != 0 {
+		t.Errorf("pushed %d JWTs, want none", len(w.cl.pushes))
+	}
+	if g, ok := pendingGen(t, w.ledger); ok {
+		t.Errorf("generation %d is pending although nothing was pushed", g)
+	}
+	st, err := Run(context.Background(), w.in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.State != StateApplied || len(w.cl.pushes) != 1 || cs.calls != 2 {
+		t.Errorf("state %v, pushes %d, checks %d", st.State, len(w.cl.pushes), cs.calls)
+	}
+}

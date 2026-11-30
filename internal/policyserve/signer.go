@@ -2,8 +2,11 @@ package policyserve
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -52,12 +55,119 @@ type Issuer struct {
 
 	mu   sync.Mutex
 	last int64 // the issue time of the JWT this Issuer made last
+	// built maps each JWT Sign returned to the account JWT it was built from, for CheckBeforePush. It is keyed by the
+	// token, not "the last Sign", so a check always compares against the read of the very JWT about to be pushed.
+	built map[string]*readOf
 }
 
 var (
 	_ policyapply.Signer  = (*Issuer)(nil)
 	_ policyapply.Revoker = (*Issuer)(nil)
+	// An Issuer is checked by Run right before the first push of the JWT Sign built (REQ-014).
+	_ policyapply.PushChecker = (*Issuer)(nil)
 )
+
+// ErrAccountChanged is matched (errors.Is) by the refusal to push an account JWT built from an older read: someone else
+// changed the account JWT on the servers after it was read. Nothing was pushed; the command is to be run again.
+var ErrAccountChanged = errors.New("the account JWT on the servers changed since it was read")
+
+// AccountChangedError is the error of a compare before push that found a change. Changed names the parts that
+// differ, in plain words ("exports", "signing keys", ...).
+type AccountChangedError struct{ Changed []string }
+
+// Error says what changed, that nothing was pushed, and to run the command again.
+func (e *AccountChangedError) Error() string {
+	return fmt.Sprintf("%s (%s changed): nothing was pushed; run the command again", ErrAccountChanged.Error(), strings.Join(e.Changed, ", "))
+}
+
+// Is matches ErrAccountChanged.
+func (e *AccountChangedError) Is(target error) bool { return target == ErrAccountChanged }
+
+// readOf is what an account JWT looked like when it was read: enough to tell, right before a push, whether the servers
+// hold something else now and which part differs.
+type readOf struct {
+	id    string // the claims hash (jti)
+	iat   int64
+	parts map[string]string // plain-words part name -> its JSON
+}
+
+// partNames gives the plain words for the top-level fields of the account claims.
+var partNames = map[string]string{
+	"signing_keys": "signing keys", "exports": "exports", "imports": "imports", "revocations": "revocations",
+	"limits": "limits",
+}
+
+// snapshot records ac as it is now. Call it before the claims are changed.
+func snapshot(ac *jwt.AccountClaims) *readOf {
+	r := &readOf{id: ac.ID, iat: ac.IssuedAt, parts: map[string]string{}}
+	raw, err := json.Marshal(ac.Account)
+	var m map[string]json.RawMessage
+	if err == nil {
+		err = json.Unmarshal(raw, &m)
+	}
+	if err != nil {
+		r.parts["settings"] = "unreadable"
+		return r
+	}
+	for k, v := range m {
+		name, ok := partNames[k]
+		if !ok {
+			name = "other settings"
+		}
+		r.parts[name] += k + "=" + string(v) + ";"
+	}
+	r.parts["issuer"] = ac.Issuer
+	r.parts["account name"] = ac.Name
+	r.parts["expiry"] = fmt.Sprint(ac.Expires)
+	return r
+}
+
+// changedSince lists, in plain words, the parts in which now differs from r; "issued-at" when only the issue time or
+// claims hash moved.
+func (r *readOf) changedSince(now *readOf) []string {
+	var out []string
+	for k, v := range r.parts {
+		if now.parts[k] != v {
+			out = append(out, k)
+		}
+	}
+	for k := range now.parts {
+		if _, had := r.parts[k]; !had {
+			out = append(out, k)
+		}
+	}
+	if len(out) == 0 || now.iat != r.iat {
+		out = append(out, "issued-at")
+	}
+	sort.Strings(out)
+	return slices.Compact(out)
+}
+
+// compare re-reads the account JWT the servers hold and returns an *AccountChangedError (matching ErrAccountChanged)
+// when it is not the one r was read from. The claims hash and issue time decide; the parts only name the difference.
+func (s *Issuer) compare(ctx context.Context, r *readOf) error {
+	now, err := s.current(ctx)
+	if err != nil {
+		return fmt.Errorf("read the account JWT again before pushing: %w", err)
+	}
+	if now.ID == r.id && now.IssuedAt == r.iat {
+		return nil
+	}
+	return &AccountChangedError{Changed: r.changedSince(snapshot(now))}
+}
+
+// CheckBeforePush implements policyapply.PushChecker: it re-reads the account JWT the servers hold and refuses, with an
+// error matching ErrAccountChanged, if it differs from the one Sign built tok from. A token Sign did not build is
+// refused too. It is called once per JWT, right before its first push.
+func (s *Issuer) CheckBeforePush(ctx context.Context, tok string) error {
+	s.mu.Lock()
+	r, ok := s.built[tok]
+	s.mu.Unlock()
+	if !ok {
+		return errors.New("this account JWT was not built by this issuer: it is not pushed")
+	}
+	return s.compare(ctx, r)
+}
 
 func (s *Issuer) now() time.Time {
 	if s.Now != nil {
@@ -229,6 +339,7 @@ func (s *Issuer) Sign(rec listset.Record, c *listset.Compiled) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("read the account JWT: %w", err)
 	}
+	read := snapshot(base)
 	_, mine, _, _, err := s.splitKeys(base)
 	if err != nil {
 		return "", err
@@ -259,11 +370,23 @@ func (s *Issuer) Sign(rec listset.Record, c *listset.Compiled) (string, error) {
 	if err := s.waitAfter(s.Ctx, base.IssuedAt); err != nil {
 		return "", err
 	}
-	return s.encode(base)
+	tok, err := s.encode(base)
+	if err != nil {
+		return "", err
+	}
+	s.mu.Lock()
+	if s.built == nil {
+		s.built = map[string]*readOf{}
+	}
+	s.built[tok] = read
+	s.mu.Unlock()
+	return tok, nil
 }
 
 // SignPrevious re-signs the previous generation's account JWT with every key in revoked also revoked, and nothing
-// else changed. It reads no server. It implements policyapply.Signer.
+// else changed. It reads no server. It implements policyapply.Signer. It is not compared before push: a rollback
+// re-signs a stored generation to put the servers back on one generation, so a change another writer made since is not
+// what it is built from (out of scope of REQ-014).
 func (s *Issuer) SignPrevious(prev policyapply.PreviousClaims, revoked []string) (string, error) {
 	ac, err := jwt.DecodeAccountClaims(prev.JWT)
 	if err != nil {
@@ -307,6 +430,7 @@ func (s *Issuer) Revoke(ctx context.Context, pubs []string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("revoke: read the account JWT: %w", err)
 	}
+	read := snapshot(base)
 	for _, p := range pubs {
 		base.Revoke(p)
 	}
@@ -323,6 +447,11 @@ func (s *Issuer) Revoke(ctx context.Context, pubs []string) (string, error) {
 	}
 	if !set.Complete(s.Servers) {
 		return "", fmt.Errorf("revoke: %s", set.Why(s.Servers))
+	}
+	// Compare before push (REQ-014): right before the push, read the account JWT again; if someone changed it since
+	// base was read, push nothing.
+	if err := s.compare(ctx, read); err != nil {
+		return "", fmt.Errorf("revoke: %w", err)
 	}
 	acks, err := s.Cluster.Push(ctx, tok, set.Names)
 	if err != nil {
