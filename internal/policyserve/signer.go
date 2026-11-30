@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -112,7 +113,9 @@ func snapshot(ac *jwt.AccountClaims) *readOf {
 		r.parts["settings"] = "unreadable"
 		return r
 	}
-	for k, v := range m {
+	// In key order: several fields share one part, and map order would make two reads of one JWT differ.
+	for _, k := range slices.Sorted(maps.Keys(m)) {
+		v := m[k]
 		name, ok := partNames[k]
 		if !ok {
 			name = "other settings"
