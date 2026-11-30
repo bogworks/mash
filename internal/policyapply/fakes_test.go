@@ -161,11 +161,7 @@ func newCluster(tok string, names ...string) *fakeCluster {
 }
 
 func (f *fakeCluster) Servers(context.Context) (apply.ServerSet, error) {
-	set := apply.ServerSet{Names: slices.Clone(f.names), Expected: f.expected}
-	for _, n := range f.names {
-		set.Servers = append(set.Servers, apply.ServerRef{ID: n, Name: n})
-	}
-	return set, nil
+	return apply.ServerSet{Names: slices.Clone(f.names), Expected: f.expected}, nil
 }
 
 func (f *fakeCluster) AccountJWTs(context.Context, string) (map[string]string, error) {

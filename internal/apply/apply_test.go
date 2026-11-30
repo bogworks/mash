@@ -63,6 +63,9 @@ func (f *fake) LookupAll(_ context.Context, _ string, expect int) ([]string, err
 	if f.all != nil {
 		return f.all, nil
 	}
+	if expect < 0 { // LookupFullWindow: every server of the fake answers
+		expect = len(f.servers.Names)
+	}
 	var out []string
 	for i := 0; i < max(expect, 1); i++ {
 		out = append(out, f.token)

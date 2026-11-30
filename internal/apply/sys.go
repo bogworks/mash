@@ -85,9 +85,16 @@ func (n NATS) Lookup(ctx context.Context, account string) (string, error) {
 	return string(msg.Data), nil
 }
 
+// LookupFullWindow, as the expect of LookupAll, collects every reply that arrives within appliedWindow of the request
+// and never stops earlier, whatever number have arrived (as AppliedAll does). The stored-record proof uses it: it
+// counts the replies against the servers judged, so it must not stop at a count and let a fast reply stand in for a
+// slow server.
+const LookupFullWindow = -1
+
 // LookupAll asks every server's resolver for the account's JWT and collects the replies on a fresh inbox. It waits up
 // to lookupTimeout for the first; then, with expect > 0, until expect replies arrived or ackWait has passed since the
-// first; with expect <= 0 until settleTimeout passes without a new reply.
+// first; with expect == 0 until settleTimeout passes without a new reply; with LookupFullWindow until appliedWindow
+// has passed since the request (no reply in that window is the no-answer error).
 func (n NATS) LookupAll(ctx context.Context, account string, expect int) ([]string, error) {
 	inbox := n.Conn.NewRespInbox()
 	sub, err := n.Conn.SubscribeSync(inbox)
@@ -102,6 +109,33 @@ func (n NATS) LookupAll(ctx context.Context, account string, expect int) ([]stri
 		return nil, err
 	}
 	var out []string
+	if expect < 0 {
+		end := time.Now().Add(appliedWindow)
+		for ctx.Err() == nil {
+			left := time.Until(end)
+			if left <= 0 {
+				break
+			}
+			msg, err := sub.NextMsg(left)
+			if err != nil {
+				if errors.Is(err, nats.ErrTimeout) && len(out) > 0 {
+					break
+				}
+				if errors.Is(err, nats.ErrTimeout) {
+					return nil, hintNoAnswer(err)
+				}
+				return out, err
+			}
+			if err := checkClaimsReply(msg.Data); err != nil {
+				return out, err
+			}
+			out = append(out, string(msg.Data))
+			if len(out) >= maxReplies {
+				return out, errTooManyReplies
+			}
+		}
+		return out, ctx.Err()
+	}
 	wait := lookupTimeout
 	var deadline time.Time
 	for ctx.Err() == nil && (expect <= 0 || len(out) < expect) {
