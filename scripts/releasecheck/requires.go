@@ -61,11 +61,21 @@ func docsRequired(o Options, x string) error {
 	var errs []error
 	for _, r := range reqs {
 		body, has, err := fileAt(o.Repo, x, r.File)
+		blob := true
+		if err == nil && has {
+			// git show of a directory lists its names, so only a regular file may be read.
+			var entry string
+			if entry, err = git(o.Repo, "ls-tree", x, "--", r.File); err == nil {
+				blob = strings.HasPrefix(entry, "100") && !strings.Contains(entry, "\n")
+			}
+		}
 		switch {
 		case err != nil:
 			return err
 		case !has:
 			errs = append(errs, fmt.Errorf("%s is missing at the candidate (line %d, required for: %s)", r.File, r.Line, r.Why))
+		case !blob:
+			errs = append(errs, fmt.Errorf("%s is not a file at the candidate (line %d, required for: %s)", r.File, r.Line, r.Why))
 		case !strings.Contains(body, r.Phrase):
 			errs = append(errs, fmt.Errorf("%s does not contain %q (line %d, required for: %s)", r.File, r.Phrase, r.Line, r.Why))
 		}

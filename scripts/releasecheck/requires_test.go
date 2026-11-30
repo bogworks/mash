@@ -64,6 +64,18 @@ func TestDocsRequired(t *testing.T) {
 			}
 		}
 	})
+	t.Run("directory is not a file", func(t *testing.T) {
+		repo := walkRepo(t)
+		x := walkCommit(t, repo, map[string]string{requiresPath("1.2.3"): "docs/dir | child-name.md | why\n", "docs/dir/child-name.md": "x\n"}, "c")
+		err := docsRequired(o(repo), x)
+		if err == nil || !strings.Contains(err.Error(), "docs/dir is not a file") {
+			t.Fatalf("got %v", err)
+		}
+		x = walkCommit(t, repo, map[string]string{requiresPath("1.2.3"): "docs/dir/child-name.md | x | why\n", "docs/dir/child-name.md": "x\n"}, "c2")
+		if err := docsRequired(o(repo), x); err != nil {
+			t.Fatal(err)
+		}
+	})
 	t.Run("malformed line is refused", func(t *testing.T) {
 		repo := walkRepo(t)
 		x := walkCommit(t, repo, map[string]string{requiresPath("1.2.3"): "\nbroken\n"}, "c")
