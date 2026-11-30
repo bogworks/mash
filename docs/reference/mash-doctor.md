@@ -201,6 +201,14 @@ Stream: stdout. Exit code: 0.
 launcher  warn  mash from PATH, not the pinned one
 ```
 
+### The pinned mash runs, and the mash on PATH differs
+
+Stream: stdout. Exit code: 0.
+
+```text
+launcher  warn  pinned mash 0.6.1; mash on PATH is 0.6.0
+```
+
 ### The stored-mail check was skipped
 
 Stream: stdout. Exit code: 0.

@@ -112,3 +112,10 @@ func SetLockRefresh(d time.Duration) (restore func()) {
 	lockRefresh = d
 	return func() { lockRefresh = old }
 }
+
+// SetRefusedCountCap sets how many of the newest sequences the refused counts cover; it returns a func that restores it.
+func SetRefusedCountCap(n int) (restore func()) {
+	prev := refusedCountCap
+	refusedCountCap = n
+	return func() { refusedCountCap = prev }
+}
