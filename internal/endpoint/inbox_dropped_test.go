@@ -783,7 +783,11 @@ func TestInboxReadParsesTheRefusedSeqsOncePerRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(ep.Close)
-	reads := func() int64 {
+	// reads counts the reads of the sequences file one readInbox makes. The consumer's pending count trails a publish on
+	// a loaded host, so the read waits until it shows all the sent messages (want): the count then reflects the
+	// messages, not how far the server has got.
+	reads := func(want uint64) int64 {
+		until(t, "the inbox consumer counts the sent messages", func() bool { return unread(t, ep) == want })
 		before := refusedFileReads.Load()
 		r, err := ep.readInbox(ctx, InboxQuery{OnlyNew: true})
 		if err != nil || r.State.Waiting == 0 {
@@ -792,14 +796,14 @@ func TestInboxReadParsesTheRefusedSeqsOncePerRead(t *testing.T) {
 		return refusedFileReads.Load() - before
 	}
 	send(1)
-	one := reads()
+	one := reads(1)
 	send(19)
-	if twenty := reads(); twenty != one {
+	if twenty := reads(20); twenty != one {
 		t.Fatalf("sequences file read %d times for twenty messages, %d for one: want the same", twenty, one)
 	}
 	send(countBatch)
 	// More than one batch: the file is read again (a refusal recorded mid-read is seen), but per batch, not per message.
-	if many := reads(); many <= one || many >= 20 {
+	if many := reads(20 + countBatch); many <= one || many >= 20 {
 		t.Fatalf("sequences file read %d times for %d messages, %d for one batch: want more than one batch's, far fewer than one per message", many, 20+countBatch, one)
 	}
 }
