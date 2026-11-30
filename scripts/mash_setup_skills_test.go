@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// The static checker for the mash-setup plugin and its skills runs here, so CI's `go test ./...` runs it: it reads files
+// The static checker for the mash-setup skill, the plugin's mash skill and the marketplace runs here, so CI's `go test ./...` runs it: it reads files
 // only (no network, no containers) and needs bash and jq.
 func TestMashSetupSkillsStatic(t *testing.T) {
 	if _, err := exec.LookPath("bash"); err != nil {

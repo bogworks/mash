@@ -603,7 +603,7 @@ func TestMergify_docsRegexAgreesWithTheClassifier(t *testing.T) {
 		"docs/contracts/conformance-vectors.json", "docs/conformance.md", "docs/branch-protection.md", "docs/reference/mash-send.md",
 		"docs/review/policy.json", "docs/review/in-session-loop.md", "docs/allowed_signers", "docs/skipped-releases.txt", "docs/release-cutover",
 		"docs/images/a.PNG", "docs/images/a.png", "docs/images/b.JPEG", "docs/images/c.gif", "docs/images/d.pdf", "docs/fonts/e.WOFF2", "Makefile",
-		"LICENSE", "docs", "docs.md", "xdocs/a.md", "mash-setup/skills/setup/SKILL.md", "mash-setup/.claude-plugin/plugin.json", "AGENTS.md", "CLAUDE.md", "docs/guide/AGENTS.md", "docs/x/CLAUDE.md", "docs/agents.md", "docs/MYAGENTS.md", "docs/agents-notes.md",
+		"LICENSE", "docs", "docs.md", "xdocs/a.md", "skills/mash-setup/SKILL.md", "plugin/skills/mash/SKILL.md", "plugin/.claude-plugin/plugin.json", "AGENTS.md", "CLAUDE.md", "docs/guide/AGENTS.md", "docs/x/CLAUDE.md", "docs/agents.md", "docs/MYAGENTS.md", "docs/agents-notes.md",
 		"docs/x/GEMINI.md", "docs/x/claude.md", "docs/anywhere/SKILL.md", "docs/skills/notes.md", "docs/commands/x.md", "docs/agents/INSTALL.md", "docs/hooks/x.md",
 		"docs/prompts/a.md", "briefings/a.md", "plugins/x/README.md", "docs/.claude-plugin/a.md", "docs/x/briefing.tmpl", ".cursorrules", ".windsurfrules",
 		"Mash-Setup/x.md", "docs/Mash-Setup/y.md", "mash-setup/a.md", "docs/evidence/2026-11-02-heartbeat-fanout/run.sh", "docs/x/data.json", "docs/images/a.svg", "docs/demo/two-sessions.cast", "docs/a.txt", "docs/b.rst", "docs/evidence/x/timeline.log", "docs/x/Makefile", "README.md", "docs/install.md", "SECURITY.md", "CONTRIBUTING.md", "docs/Skills/Uppercase.md", "x/AGENTS.MD",
