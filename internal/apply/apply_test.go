@@ -186,6 +186,7 @@ func TestAccountFindingsAndTheZonePolicyDetector(t *testing.T) {
 		sk, _ := nkeys.CreateAccount()
 		sc := jwt.NewUserScope()
 		sc.Key, sc.Role = pubOf(t, sk), "red"
+		sc.Template.Permissions.Sub.Allow.Add(zoneLine)
 		cl.SigningKeys.AddScopedSigner(sc)
 	})
 	fs, err = AccountFindings(context.Background(), fk, ks, 0)

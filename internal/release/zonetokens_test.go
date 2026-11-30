@@ -42,6 +42,8 @@ var zoneAllow = []struct{ path, line, why string }{
 	{"docs/operations.md", "| placed the endpoint in a zone |", "the removal table: --zone as a removed flag"},
 	{"docs/operations.md", "| policy file naming a zone,", "the removal table: subject_label as a removed policy field"},
 	{"internal/release/zonetokens_test.go", "", "this guard names the tokens it searches for"},
+	{"internal/apply/zonepolicy.go", "the old zone form agents.mail.*.<owner>.<zone>.<name>", "IsZoneScope's comment names the zone form it detects (ADR 0203)"},
+	{"internal/apply/zonepolicy_test.go", "", "the zone-key detector's tests use historical zone templates and six-token near misses (ADR 0203)"},
 }
 
 // zoneScanned says whether a tracked path is shipped code or docs worth scanning.
