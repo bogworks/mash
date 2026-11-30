@@ -76,7 +76,9 @@ func injectPathMash(t *testing.T, path string, lookErr error, same bool, out str
 	launcherSameFile = func(string) bool { return same }
 	launcherPathVersion = func(context.Context, string) (string, error) { return out, runErr }
 	launcherRunningVersion = func() string { return "0.6.1" }
-	t.Cleanup(func() { launcherPathMash, launcherSameFile, launcherPathVersion, launcherRunningVersion = oL, oS, oV, oR })
+	t.Cleanup(func() {
+		launcherPathMash, launcherSameFile, launcherPathVersion, launcherRunningVersion = oL, oS, oV, oR
+	})
 }
 
 // With the pinned mash running, a mash on PATH of another release is a warning; every other case stays ok.
