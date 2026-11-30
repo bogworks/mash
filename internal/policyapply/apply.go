@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/bogworks/mash/internal/apply"
 	"github.com/bogworks/mash/internal/listset"
 )
 
@@ -44,6 +45,8 @@ type ApplyDeps struct {
 	Witnesses Witnesses
 	// Signer signs the target.
 	Signer Signer
+	// Trust is RunInput.Trust. Required.
+	Trust apply.Trust
 	// Account is the account's public key.
 	Account string
 	// Inventory is the number of senders' credentials expected (see RunInput.Inventory).
@@ -132,7 +135,7 @@ func Apply(ctx context.Context, req ApplyRequest, deps ApplyDeps) (Status, error
 		Cluster: deps.Cluster, Prober: deps.Prober, Witnesses: deps.Witnesses, Ledger: deps.Ledger,
 		Account: deps.Account, Inventory: deps.Inventory,
 		ListSet: req.ListSet, Received: req.Received,
-		Previous: prev, Signer: deps.Signer, OldKeys: oldKeys,
+		Previous: prev, Signer: deps.Signer, Trust: deps.Trust, OldKeys: oldKeys,
 		Signers: deps.Signers, PreviousSigners: deps.Signers,
 		KeptSigners: deps.KeptSigners, ForeignSigners: deps.ForeignSigners, PlainSigners: deps.PlainSigners, RequiredPlainSigners: deps.RequiredPlainSigners,
 		OldKeysFn: func(ctx context.Context) (map[string][]OldKey, error) {

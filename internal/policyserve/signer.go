@@ -51,12 +51,14 @@ type Issuer struct {
 	Now func() time.Time
 
 	mu   sync.Mutex
-	last int64 // the issue time of the JWT this Issuer made last
+	last int64  // the issue time of the JWT this Issuer made last
+	from string // the jti of the applied record Sign built from last
 }
 
 var (
-	_ policyapply.Signer  = (*Issuer)(nil)
-	_ policyapply.Revoker = (*Issuer)(nil)
+	_ policyapply.Signer     = (*Issuer)(nil)
+	_ policyapply.Revoker    = (*Issuer)(nil)
+	_ policyapply.BaseReader = (*Issuer)(nil)
 )
 
 func (s *Issuer) now() time.Time {
@@ -224,6 +226,9 @@ func (s *Issuer) Sign(rec listset.Record, c *listset.Compiled) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("read the account JWT: %w", err)
 	}
+	s.mu.Lock()
+	s.from = base.ID
+	s.mu.Unlock()
 	_, mine, _, _, err := s.splitKeys(base)
 	if err != nil {
 		return "", err
@@ -320,4 +325,21 @@ func (g GroupSigner) SignUser(group string, uc *jwt.UserClaims) (string, error) 
 	}
 	defer kp.Wipe()
 	return uc.Encode(kp)
+}
+
+// SignedFrom is the jti of the applied record the last Sign built from. It implements policyapply.BaseReader.
+func (s *Issuer) SignedFrom() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.from
+}
+
+// AppliedNow reads the applied record the servers report now, by the rule of the base of a write (current), and
+// returns its jti. It implements policyapply.BaseReader.
+func (s *Issuer) AppliedNow(ctx context.Context) (string, error) {
+	c, err := s.current(ctx)
+	if err != nil {
+		return "", err
+	}
+	return c.ID, nil
 }

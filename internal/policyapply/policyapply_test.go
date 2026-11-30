@@ -74,7 +74,7 @@ func (w *world) oldKeys() map[string][]OldKey {
 func (w *world) run(l Ledger, ls listset.ListSet, received string) RunInput {
 	return RunInput{
 		Cluster: w.cluster, Prober: w.prober, Witnesses: w.wit, Ledger: l, Account: w.k.acctPub,
-		ListSet: ls, Received: []byte(received), Previous: w.c1,
+		ListSet: ls, Received: []byte(received), Previous: w.c1, Trust: w.k.trust(w.t),
 		RevokedKeys: []string{w.k.revoked}, Now: fixedNow,
 		Signers: w.k.signers, PreviousSigners: w.k.signers, OldKeys: w.oldKeys(),
 		Signer: SignerFuncs{

@@ -542,3 +542,24 @@ func TestForeignListsAnotherToolsScopedKey(t *testing.T) {
 		t.Error("the foreign key was read as no key beyond mash's")
 	}
 }
+
+// Issuer.SignedFrom is the jti of the record Sign built from, and AppliedNow reads the same record again.
+func TestIssuerSignedFromIsTheBaseJTI(t *testing.T) {
+	w := newSignerWorld(t)
+	tok := tokOf(t, w, false)
+	w.iss.Resolver = oneJWT{tok}
+	base, err := jwt.DecodeAccountClaims(tok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.iss.Sign(listset.Record{Generation: 1}, w.compiled); err != nil {
+		t.Fatal(err)
+	}
+	if got := w.iss.SignedFrom(); got == "" || got != base.ID {
+		t.Fatalf("SignedFrom = %q, want %q", got, base.ID)
+	}
+	now, err := w.iss.AppliedNow(context.Background())
+	if err != nil || now != base.ID {
+		t.Fatalf("AppliedNow = %q, %v", now, err)
+	}
+}

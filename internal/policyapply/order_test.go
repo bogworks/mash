@@ -251,7 +251,7 @@ func newWorld14For(t *testing.T, target listset.ListSet) *world14 {
 	w.cl = cl
 	w.in = RunInput{
 		Cluster: evCluster{cl, w.ev}, Prober: evProber{prober, w.ev}, Witnesses: witnessesFor(servers, "foo.c.core", "foo.c.docs"),
-		Ledger: evLedger{w.ledger, w.ev}, Account: w.k.acctPub, ListSet: target, Received: []byte("x"),
+		Ledger: evLedger{w.ledger, w.ev}, Account: w.k.acctPub, Trust: w.k.trust(t), ListSet: target, Received: []byte("x"),
 		Previous: w.c1, Now: fixedNow, RevokedKeys: []string{w.k.revoked},
 		Signers: w.k.signers, PreviousSigners: w.k.signers,
 		OldKeys: map[string][]OldKey{"foo.c.core": {{PublicKey: w.k.revoked}}, "foo.c.docs": {}},

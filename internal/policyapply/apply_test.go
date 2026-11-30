@@ -24,7 +24,7 @@ func applyWorld(t *testing.T) (*world, *MemLedger, ApplyDeps) {
 	}
 	return w, l, ApplyDeps{
 		IssueRecord: rec, Ledger: l, Cluster: w.cluster, Prober: w.prober, Witnesses: w.wit, Signer: in.Signer,
-		Account: w.k.acctPub, Signers: w.k.signers, Now: fixedNow,
+		Account: w.k.acctPub, Trust: w.k.trust(t), Signers: w.k.signers, Now: fixedNow,
 		AfterPush: func(context.Context) (map[string][]string, []string, string, error) {
 			return map[string][]string{"foo.c.core": {w.k.revoked}}, nil, w.k.build(t, w.c2, w.k.revoked), nil
 		},

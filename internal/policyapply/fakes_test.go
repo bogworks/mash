@@ -73,6 +73,16 @@ func newKeys(t *testing.T) keys {
 	return k
 }
 
+// trust is the trust of the test worlds: the account key signs every record, so it is the accepted issuer.
+func (k keys) trust(t *testing.T) apply.Trust {
+	t.Helper()
+	tr, err := apply.NewTrust(k.acctPub, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tr
+}
+
 // build makes an account JWT carrying c's templates as scoped keys (role = group) and the revoked keys.
 func (k keys) build(t *testing.T, c *listset.Compiled, revoked ...string) string {
 	t.Helper()
@@ -113,15 +123,16 @@ func compile(t *testing.T, ls listset.ListSet) *listset.Compiled {
 }
 
 type fakeCluster struct {
-	mu       sync.Mutex
-	names    []string
-	expected int
-	jwts     map[string]string
-	dropN    map[string]int  // pushes to drop silently, per server
-	failPush map[string]bool // servers that answer 500
-	badAck   map[string]bool // servers that take the JWT but answer 500
-	pushes   []string
-	stored   map[string]string // the stored records the claims lookup returns; nil: the same as jwts
+	mu        sync.Mutex
+	names     []string
+	expected  int
+	jwts      map[string]string
+	dropN     map[string]int  // pushes to drop silently, per server
+	failPush  map[string]bool // servers that answer 500
+	badAck    map[string]bool // servers that take the JWT but answer 500
+	pushes    []string
+	appliedAs map[string]string // servers that report this record as the applied one, whatever they hold
+	stored    map[string]string // the stored records the claims lookup returns; nil: the same as jwts
 }
 
 func newCluster(tok string, names ...string) *fakeCluster {
@@ -156,7 +167,9 @@ func (f *fakeCluster) AppliedAll(context.Context, string) (map[string]apply.Appl
 	defer f.mu.Unlock()
 	out := map[string]apply.Applied{}
 	for k, v := range f.jwts {
-		if v == "" {
+		if o, ok := f.appliedAs[k]; ok {
+			out[k] = apply.Applied{Name: k, JWT: o}
+		} else if v == "" {
 			out[k] = apply.Applied{Name: k, NotLoaded: true}
 		} else {
 			out[k] = apply.Applied{Name: k, JWT: v}

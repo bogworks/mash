@@ -66,7 +66,7 @@ func TestRunReadsSignerListsFromTheIssuer(t *testing.T) {
 	}
 	in := policyapply.RunInput{
 		Cluster: cl, Prober: noProbe{}, Witnesses: noWitnesses{}, Ledger: policyapply.NewMemLedger(listset.Record{}),
-		Account: w.acct, ListSet: ls, Received: []byte("one"), Now: w.iss.Now,
+		Account: w.acct, Trust: w.iss.Trust, ListSet: ls, Received: []byte("one"), Now: w.iss.Now,
 		Signers: map[string]string{"foo.c": pubOf(w.keys.groups["foo.c"])},
 		Signer:  w.iss,
 	}

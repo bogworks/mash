@@ -336,7 +336,7 @@ func at013Run(t *testing.T, prev, target listset.ListSet, mode string, deadline 
 
 	in := RunInput{
 		Cluster: e.cluster, Prober: s.prober, Witnesses: wit, Ledger: s.ledger,
-		Account: e.acctPub, Inventory: 2, ListSet: target, Received: []byte("at013"),
+		Account: e.acctPub, Trust: liveTrust(t, e), Inventory: 2, ListSet: target, Received: []byte("at013"),
 		Previous: s.c1, Signers: e.signers(s.c2), PreviousSigners: e.signers(s.c1),
 		Signer: SignerFuncs{
 			SignFn: func(_ listset.Record, c *listset.Compiled) (string, error) {
