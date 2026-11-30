@@ -18,6 +18,6 @@ type WriteProof = apply.WriteProof
 // check against trust: its issuer and signature are the operator key or a signing key the operator permits. Anything
 // else (another jti, a stored record that differs, no answer, any other error, a pushed record that fails the local
 // check) is not proved. It never uses the push reply. Only a short jti is shown, never a token.
-func ProveWrite(ctx context.Context, cl Cluster, account, pushed string, servers []string, trust apply.Trust) (WriteProof, error) {
+func ProveWrite(ctx context.Context, cl Cluster, account, pushed string, servers []apply.ServerRef, trust apply.Trust) (WriteProof, error) {
 	return apply.Prove(ctx, cl, account, pushed, servers, trust)
 }

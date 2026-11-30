@@ -133,7 +133,11 @@ func newCluster(tok string, names ...string) *fakeCluster {
 }
 
 func (f *fakeCluster) Servers(context.Context) (apply.ServerSet, error) {
-	return apply.ServerSet{Names: slices.Clone(f.names), Expected: f.expected}, nil
+	set := apply.ServerSet{Names: slices.Clone(f.names), Expected: f.expected}
+	for _, n := range f.names {
+		set.Servers = append(set.Servers, apply.ServerRef{ID: n, Name: n})
+	}
+	return set, nil
 }
 
 func (f *fakeCluster) AccountJWTs(context.Context, string) (map[string]string, error) {
@@ -147,15 +151,15 @@ func (f *fakeCluster) AccountJWTs(context.Context, string) (map[string]string, e
 }
 
 // AppliedAll answers from jwts: a server with a record applies it, one with "" has not loaded the account.
-func (f *fakeCluster) AppliedAll(context.Context, string, int) (map[string]apply.Applied, error) {
+func (f *fakeCluster) AppliedAll(context.Context, string) (map[string]apply.Applied, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	out := map[string]apply.Applied{}
 	for k, v := range f.jwts {
 		if v == "" {
-			out[k] = apply.Applied{NotLoaded: true}
+			out[k] = apply.Applied{Name: k, NotLoaded: true}
 		} else {
-			out[k] = apply.Applied{JWT: v}
+			out[k] = apply.Applied{Name: k, JWT: v}
 		}
 	}
 	return out, nil

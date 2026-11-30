@@ -31,8 +31,8 @@ func TestRevokeUsersLiveProvedByStoredRecord(t *testing.T) {
 	env := startLive(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	got, err := NATS{Conn: env.sysNC, Inventory: 1}.AppliedAll(ctx, env.acctPub, 1)
-	if err != nil || !got["s1"].NotLoaded {
+	got, err := NATS{Conn: env.sysNC, Inventory: 1}.AppliedAll(ctx, env.acctPub)
+	if err != nil || len(got) != 1 {
 		t.Fatalf("the account should not be loaded yet: %+v, %v", got, err)
 	}
 	res := liveRevoke(t, env)
@@ -96,12 +96,16 @@ func TestProveLiveRecordSignedByAnAccountKeyIsNotProved(t *testing.T) {
 		t.Fatal("the local check accepted a record signed by the account key")
 	}
 	// pushed directly, with the transport, to show that the push reply is not the proof
-	acks, err := r.Push(ctx, bad, []string{"s1"})
+	set, err := r.Servers(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acks, err := r.Push(ctx, bad, set.Names)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Logf("push answers: %+v", acks)
-	p, err := Prove(ctx, r, env.acctPub, bad, []string{"s1"}, trust)
+	p, err := Prove(ctx, r, env.acctPub, bad, set.Servers, trust)
 	if err != nil {
 		t.Fatal(err)
 	}

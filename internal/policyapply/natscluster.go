@@ -53,8 +53,8 @@ func (c NATSCluster) Push(ctx context.Context, accountJWT string, expect []strin
 }
 
 // AppliedAll asks every server for the account record it applies (apply.NATS.AppliedAll).
-func (c NATSCluster) AppliedAll(ctx context.Context, account string, expect int) (map[string]apply.Applied, error) {
-	return c.transport().AppliedAll(ctx, account, expect)
+func (c NATSCluster) AppliedAll(ctx context.Context, account string) (map[string]apply.Applied, error) {
+	return c.transport().AppliedAll(ctx, account)
 }
 
 // LookupAll asks every server for its stored account record (apply.NATS.LookupAll).

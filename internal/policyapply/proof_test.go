@@ -61,8 +61,9 @@ func TestProveWrite(t *testing.T) {
 		{"one different jti", map[string]string{"s1": want, "s2": old}, nil, []string{"s1", "s2"}, want, false, 1, 0, map[string]string{"s2": "applies another record"}, false},
 		{"one missing", map[string]string{"s1": want}, nil, []string{"s1", "s2"}, want, false, 1, 0, map[string]string{"s2": "did not answer"}, false},
 		{"one undecodable", map[string]string{"s1": want, "s2": "junk"}, nil, []string{"s1", "s2"}, want, false, 1, 0, map[string]string{"s2": "answered with a record that does not decode"}, false},
-		{"extra server ignored", map[string]string{"s1": want, "s9": old}, nil, []string{"s1"}, want, true, 1, 0, nil, false},
-		{"no servers", map[string]string{"s1": want}, nil, nil, want, false, 0, 0, nil, false},
+		{"unlisted responder with an old jti is not proved", map[string]string{"s1": want, "s9": old}, nil, []string{"s1"}, want, false, 1, 0, map[string]string{"s9": "applies another record"}, false},
+		{"unlisted responder with the pushed jti is proved", map[string]string{"s1": want, "s9": want}, nil, []string{"s1"}, want, true, 2, 0, nil, false},
+		{"no listed servers: the responder is judged", map[string]string{"s1": want}, nil, nil, want, true, 1, 0, nil, false},
 		{"not loaded, stored is the pushed record", map[string]string{"s1": want, "s2": ""}, map[string]string{"s1": want, "s2": want}, []string{"s1", "s2"}, want, true, 1, 1, nil, false},
 		{"not loaded, stored differs", map[string]string{"s1": want, "s2": ""}, map[string]string{"s1": want, "s2": old}, []string{"s1", "s2"}, want, false, 1, 0, map[string]string{"s2": "has not loaded the account, and a stored record is not the pushed one"}, false},
 		{"not loaded, stored record missing", map[string]string{"s1": ""}, map[string]string{}, []string{"s1"}, want, false, 0, 0, map[string]string{"s1": "has not loaded the account, and only 0 of 1"}, false},
@@ -75,7 +76,11 @@ func TestProveWrite(t *testing.T) {
 			f := newCluster("", "s1")
 			f.jwts = c.held
 			f.stored = c.stored
-			p, err := ProveWrite(ctx, f, pub, c.pushed, c.servers, trust)
+			var listed []apply.ServerRef
+			for _, n := range c.servers {
+				listed = append(listed, apply.ServerRef{ID: n, Name: n})
+			}
+			p, err := ProveWrite(ctx, f, pub, c.pushed, listed, trust)
 			if (err != nil) != c.err {
 				t.Fatalf("err = %v", err)
 			}

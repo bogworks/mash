@@ -260,7 +260,7 @@ func RevokeUsers(ctx context.Context, p RevokeParams, users []string) (RevokeRes
 	if why != "" {
 		return res, notConfirmed(acks, set, p.Servers, "revoke: %s: the update was not acknowledged: %s; running the revoke again is safe", ErrNotConfirmed, why)
 	}
-	proof, msg := verifyRevoked(ctx, p, acctPub, trust, token, set.Names)
+	proof, msg := verifyRevoked(ctx, p, acctPub, trust, token, set.Servers)
 	res.ByApplied, res.ByStored = proof.ByApplied, proof.ByStored
 	if msg != "" {
 		return res, notConfirmed(acks, set, p.Servers, "revoke: %s: %d server(s) acknowledged the update but the read-back %s; running the revoke again is safe", ErrNotConfirmed, len(acks), msg)
@@ -291,6 +291,6 @@ func dedupe(l []string) []string {
 
 // verifyRevoked proves token, the JWT that was pushed (it carries the revocations), on every server of servers
 // (readBack): the record each applies, or its stored record where it has not loaded the account. "" is a match.
-func verifyRevoked(ctx context.Context, p RevokeParams, acctPub string, trust Trust, token string, servers []string) (WriteProof, string) {
+func verifyRevoked(ctx context.Context, p RevokeParams, acctPub string, trust Trust, token string, servers []ServerRef) (WriteProof, string) {
 	return readBack(ctx, p.Resolver, acctPub, trust, servers, p.VerifyTries, p.VerifyWait, token)
 }

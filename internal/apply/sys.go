@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"time"
 
@@ -137,16 +138,20 @@ func (n NATS) LookupAll(ctx context.Context, account string, expect int) ([]stri
 // is larger than the record; the record itself is held to policy.AccountJWTLimit separately.
 const maxInfoReply = 4 * policy.AccountJWTLimit
 
+// appliedWindow is how long AppliedAll collects replies, counted from the request: a cluster member that is slow to
+// answer is still judged, and the wait does not depend on how many servers are listed.
+const appliedWindow = 2 * time.Second
+
 // AppliedAll asks every server for the account record it applies ($SYS.REQ.ACCOUNT.<account>.INFO, answered by every
-// server from its running state) and collects the replies on a fresh inbox, keyed by server name. It waits as
-// LookupAll does: up to lookupTimeout for the first reply, then, with expect > 0, until expect distinct servers
-// answered or ackWait has passed since the first; with expect <= 0 until settleTimeout passes without a new one.
-// A server that has not loaded the account (no user of it has connected since the server started) answers with an
-// error, "Account <account> does not exist": that is Applied.NotLoaded, not a failure. Any other error is
-// Applied.Err. A repeat from a server already seen, a reply that is not readable and one that names no server are
-// ignored. A reply over maxInfoReply, a record over the account JWT limit, a server name over maxNameBytes or more
-// than maxReplies replies is refused with an error and nothing is returned: no reply is ever cut.
-func (n NATS) AppliedAll(ctx context.Context, account string, expect int) (map[string]Applied, error) {
+// server from its running state) and collects the replies on a fresh inbox, keyed by server ID. It collects until
+// appliedWindow has passed since the request, or earlier once a reply has arrived and no new one came for
+// settleTimeout. No reply within the window is the no-answer error. A server that has not loaded the account (no
+// user of it has connected since the server started) answers with an error, "Account <account> does not exist": that
+// is Applied.NotLoaded, not a failure. Any other error is Applied.Err. A repeat from a server already seen, a reply
+// that is not readable and one that names no server ID are ignored. A reply over maxInfoReply, a record over the
+// account JWT limit, a server ID or name over maxNameBytes or more than maxReplies replies is refused with an error
+// and nothing is returned: no reply is ever cut.
+func (n NATS) AppliedAll(ctx context.Context, account string) (map[string]Applied, error) {
 	inbox := n.Conn.NewRespInbox()
 	sub, err := n.Conn.SubscribeSync(inbox)
 	if err != nil {
@@ -159,11 +164,17 @@ func (n NATS) AppliedAll(ctx context.Context, account string, expect int) (map[s
 	if err := n.Conn.Flush(); err != nil {
 		return nil, err
 	}
+	deadline := time.Now().Add(appliedWindow)
 	out := map[string]Applied{}
 	replies := 0
-	wait := lookupTimeout
-	var deadline time.Time
-	for ctx.Err() == nil && (expect <= 0 || len(out) < expect) {
+	for ctx.Err() == nil {
+		wait := time.Until(deadline)
+		if len(out) > 0 {
+			wait = min(wait, settleTimeout)
+		}
+		if wait <= 0 {
+			break
+		}
 		msg, err := sub.NextMsg(wait)
 		if err != nil {
 			if errors.Is(err, nats.ErrTimeout) && len(out) > 0 {
@@ -180,14 +191,9 @@ func (n NATS) AppliedAll(ctx context.Context, account string, expect int) (map[s
 		if err := foldInfo(out, account, msg.Data); err != nil {
 			return nil, err
 		}
-		if expect > 0 {
-			if deadline.IsZero() {
-				deadline = time.Now().Add(ackWait)
-			}
-			wait = max(time.Until(deadline), time.Millisecond)
-		} else {
-			wait = settleTimeout
-		}
+	}
+	if len(out) == 0 && ctx.Err() == nil {
+		return nil, hintNoAnswer(nats.ErrTimeout)
 	}
 	return out, ctx.Err()
 }
@@ -213,17 +219,14 @@ func foldInfo(out map[string]Applied, account string, data []byte) error {
 	if json.Unmarshal(data, &r) != nil {
 		return nil
 	}
-	name := r.Server.Name
-	if name == "" {
-		name = r.Server.ID
+	id, name := r.Server.ID, r.Server.Name
+	if len(id) > maxNameBytes || len(name) > maxNameBytes {
+		return fmt.Errorf("a server ID or name over %d bytes: refusing", maxNameBytes)
 	}
-	if len(name) > maxNameBytes {
-		return fmt.Errorf("a server name over %d bytes: refusing", maxNameBytes)
-	}
-	if name == "" {
+	if id == "" {
 		return nil
 	}
-	if _, seen := out[name]; seen {
+	if _, seen := out[id]; seen {
 		return nil
 	}
 	if len(out) >= maxServers {
@@ -231,15 +234,15 @@ func foldInfo(out map[string]Applied, account string, data []byte) error {
 	}
 	switch {
 	case r.Error != nil && r.Error.Description == fmt.Sprintf("Account %s does not exist", account):
-		out[name] = Applied{NotLoaded: true}
+		out[id] = Applied{Name: name, NotLoaded: true}
 	case r.Error != nil:
-		out[name] = Applied{Err: fmt.Sprintf("code %d %s", r.Error.Code, config.Clean(r.Error.Description))}
+		out[id] = Applied{Name: name, Err: fmt.Sprintf("code %d %s", r.Error.Code, config.Clean(r.Error.Description))}
 	case r.Data == nil || r.Data.JWT == "":
-		out[name] = Applied{Err: "no record in the answer"}
+		out[id] = Applied{Name: name, Err: "no record in the answer"}
 	case len(r.Data.JWT) > policy.AccountJWTLimit:
 		return fmt.Errorf("account record of %d bytes over the limit of %d bytes: refusing", len(r.Data.JWT), policy.AccountJWTLimit)
 	default:
-		out[name] = Applied{JWT: r.Data.JWT}
+		out[id] = Applied{Name: name, JWT: r.Data.JWT}
 	}
 	return nil
 }
@@ -425,11 +428,22 @@ func addPingReply(set *ServerSet, seen map[string]bool, data []byte) (overflow b
 	if len(name) > maxNameBytes || len(r.Server.Cluster) > maxNameBytes {
 		return true
 	}
-	if name == "" || seen[name] {
+	if name == "" {
 		return false
 	}
-	if len(seen) >= maxServers {
+	newName := !seen[name]
+	newID := r.Server.ID != "" && !slices.ContainsFunc(set.Servers, func(s ServerRef) bool { return s.ID == r.Server.ID })
+	if !newName && !newID {
+		return false
+	}
+	if (newName && len(seen) >= maxServers) || (newID && len(set.Servers) >= maxServers) {
 		return true
+	}
+	if newID {
+		set.Servers = append(set.Servers, ServerRef{ID: r.Server.ID, Name: r.Server.Name})
+	}
+	if !newName {
+		return false
 	}
 	seen[name] = true
 	set.Names = append(set.Names, name)

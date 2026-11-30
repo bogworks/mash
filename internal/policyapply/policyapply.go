@@ -73,11 +73,11 @@ import (
 type Cluster interface {
 	// Servers pings the system account and returns the servers that replied.
 	Servers(ctx context.Context) (apply.ServerSet, error)
-	// AccountJWTs returns, per server name, the account JWT that server holds for account ("" if none).
+	// AccountJWTs returns, per server ID, the account JWT that server holds for account ("" if none).
 	AccountJWTs(ctx context.Context, account string) (map[string]string, error)
-	// AppliedAll returns, per server name, the account record each server applies now (the account INFO request), or
+	// AppliedAll returns, per server ID, the account record each server applies now (the account INFO request), or
 	// that it has not loaded the account, or its error; a server that did not answer is absent (apply.ServerView).
-	AppliedAll(ctx context.Context, account string, expect int) (map[string]apply.Applied, error)
+	AppliedAll(ctx context.Context, account string) (map[string]apply.Applied, error)
 	// LookupAll returns the stored record of every server that answered the claims lookup, one per reply ("" is a
 	// server with none); the replies carry no server name (apply.ServerView).
 	LookupAll(ctx context.Context, account string, expect int) ([]string, error)

@@ -43,19 +43,23 @@ func isoTime(unix int64) string { return time.Unix(unix, 0).UTC().Format("2006-0
 // record is not what a server applies. A server that answers the applied-record request with an error is refused, not
 // skipped. A resolver that answers with no JWT at all yields an empty token. what names the step in a transport error.
 func lookupBase(ctx context.Context, r Resolver, acct string, trust Trust, expect int, what string) (baseJWT, error) {
-	applied, err := r.AppliedAll(ctx, acct, expect)
+	applied, err := r.AppliedAll(ctx, acct)
 	if err != nil {
 		return baseJWT{}, fmt.Errorf("%s: asking the servers for the account record they apply: %w", what, err)
 	}
-	names := make([]string, 0, len(applied))
-	for n := range applied {
-		names = append(names, n)
+	ids := make([]string, 0, len(applied))
+	for id := range applied {
+		ids = append(ids, id)
 	}
-	sort.Strings(names)
+	sort.Strings(ids)
 	var loaded []string
-	for _, n := range names {
-		a := applied[n]
+	for _, id := range ids {
+		a := applied[id]
 		if a.Err != "" {
+			n := a.Name
+			if n == "" {
+				n = id
+			}
 			return baseJWT{}, fmt.Errorf("%s: server %s could not report the account record it applies: %s", what, config.Clean(n), a.Err)
 		}
 		if a.Loaded() {
@@ -177,10 +181,10 @@ func notCompleteRefusal(why string) string {
 	return fmt.Sprintf("the server set could not be verified (%s); a write needs a complete, confirmed server set. Fix the cause (or list every server under `servers` in the setup file and run mashctl init --config) and run it again", why)
 }
 
-// readBack proves the pushed record want on every server of servers (Prove): each server applies it (the record ID
+// readBack proves the pushed record want on every server of servers and every server that answers (Prove): each server applies it (the record ID
 // it reports) or, where it has not loaded the account, stores it. It tries again, tries times with wait between,
 // until all are proved. "" with the proof is a match, else what was found.
-func readBack(ctx context.Context, r Resolver, acct string, trust Trust, servers []string, tries int, wait time.Duration, want string) (WriteProof, string) {
+func readBack(ctx context.Context, r Resolver, acct string, trust Trust, servers []ServerRef, tries int, wait time.Duration, want string) (WriteProof, string) {
 	if tries <= 0 {
 		tries = defaultVerifyTries
 	}
@@ -206,7 +210,7 @@ func readBack(ctx context.Context, r Resolver, acct string, trust Trust, servers
 		if p.All() {
 			return p, ""
 		}
-		last = NotProvedText(p, len(servers))
+		last = NotProvedText(p, p.Proved()+len(p.NotProved))
 	}
 	return proof, last
 }

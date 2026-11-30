@@ -3,7 +3,6 @@ package apply
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -36,7 +35,7 @@ type fake struct {
 }
 
 // AppliedAll answers applied, or, when it is nil, that every server has not loaded the account.
-func (f *fake) AppliedAll(_ context.Context, _ string, expect int) (map[string]Applied, error) {
+func (f *fake) AppliedAll(_ context.Context, _ string) (map[string]Applied, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.applied != nil {
@@ -44,13 +43,11 @@ func (f *fake) AppliedAll(_ context.Context, _ string, expect int) (map[string]A
 	}
 	names := f.servers.Names
 	if len(names) == 0 {
-		for i := 1; i <= max(expect, 1); i++ {
-			names = append(names, fmt.Sprintf("s%d", i))
-		}
+		names = []string{"s1"}
 	}
 	out := map[string]Applied{}
 	for _, n := range names {
-		out[n] = Applied{NotLoaded: true}
+		out[n] = Applied{Name: n, NotLoaded: true}
 	}
 	return out, nil
 }
@@ -77,9 +74,19 @@ func (f *fake) Servers(context.Context) (ServerSet, error) {
 		return f.servers, f.serversErr
 	}
 	if f.servers.Names == nil && !f.servers.Gateways && f.servers.Expected == 0 && !f.noServers {
-		return ServerSet{Names: []string{"s1"}, Expected: 1}, nil // the default: one healthy server
+		return withRefs(ServerSet{Names: []string{"s1"}, Expected: 1}), nil // the default: one healthy server
 	}
-	return f.servers, nil
+	return withRefs(f.servers), nil
+}
+
+// withRefs gives a set built from names the matching server refs (the ID is the name).
+func withRefs(s ServerSet) ServerSet {
+	if s.Servers == nil {
+		for _, n := range s.Names {
+			s.Servers = append(s.Servers, ServerRef{ID: n, Name: n})
+		}
+	}
+	return s
 }
 func (f *fake) Push(_ context.Context, tok string, _ []string) ([]ServerAck, error) {
 	f.mu.Lock()

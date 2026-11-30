@@ -28,7 +28,7 @@ type viewFake struct {
 	stored  []string
 }
 
-func (v viewFake) AppliedAll(context.Context, string, int) (map[string]Applied, error) {
+func (v viewFake) AppliedAll(context.Context, string) (map[string]Applied, error) {
 	return v.applied, nil
 }
 func (v viewFake) LookupAll(context.Context, string, int) ([]string, error) { return v.stored, nil }
@@ -43,6 +43,7 @@ func TestProveRules(t *testing.T) {
 	foreign, _ := nkeys.CreateOperator()
 	bad := record(t, foreign, acct, "bad")
 	s2 := []string{"s1", "s2"}
+	listed := []ServerRef{{ID: "s1", Name: "s1"}, {ID: "s2", Name: "s2"}}
 	localFail := "has not loaded the account, and the pushed record fails the local check"
 
 	cases := []struct {
@@ -78,7 +79,7 @@ func TestProveRules(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			p, err := Prove(context.Background(), viewFake{c.applied, c.stored}, acct, c.pushed, s2, trust)
+			p, err := Prove(context.Background(), viewFake{c.applied, c.stored}, acct, c.pushed, listed, trust)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -95,6 +96,59 @@ func TestProveRules(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestProveJudgesEveryResponder(t *testing.T) {
+	ks, _ := setup(t)
+	op, _, _ := ks.Operator()
+	_, acct, _ := ks.Account()
+	trust, _ := LoadTrust(ks)
+	want, old := record(t, op, acct, "new"), record(t, op, acct, "old")
+	listed := []ServerRef{{ID: "I1", Name: "s1"}}
+	ctx := context.Background()
+
+	t.Run("unlisted responder with an old jti is not proved", func(t *testing.T) {
+		v := viewFake{applied: map[string]Applied{"I1": {Name: "s1", JWT: want}, "I2": {Name: "s2", JWT: old}}}
+		p, err := Prove(ctx, v, acct, want, listed, trust)
+		if err != nil || p.All() || len(p.ByApplied) != 1 || !strings.HasPrefix(p.NotProved["s2"], "applies another record") {
+			t.Fatalf("%+v %v", p, err)
+		}
+	})
+	t.Run("unlisted responder with the pushed jti is proved", func(t *testing.T) {
+		v := viewFake{applied: map[string]Applied{"I1": {Name: "s1", JWT: want}, "I2": {Name: "s2", JWT: want}}}
+		p, err := Prove(ctx, v, acct, want, listed, trust)
+		if err != nil || !p.All() || strings.Join(p.ByApplied, ",") != "s1,s2" {
+			t.Fatalf("%+v %v", p, err)
+		}
+	})
+	t.Run("unlisted responder with an error is not proved", func(t *testing.T) {
+		v := viewFake{applied: map[string]Applied{"I1": {Name: "s1", JWT: want}, "I2": {Name: "s2", Err: "code 500 boom"}}}
+		p, err := Prove(ctx, v, acct, want, listed, trust)
+		if err != nil || p.All() || !strings.HasPrefix(p.NotProved["s2"], "answered with an error") {
+			t.Fatalf("%+v %v", p, err)
+		}
+	})
+	t.Run("two responders with one name are both judged and shown with their ids", func(t *testing.T) {
+		v := viewFake{applied: map[string]Applied{"I1": {Name: "n", JWT: want}, "I2": {Name: "n", JWT: old}}}
+		p, err := Prove(ctx, v, acct, want, []ServerRef{{ID: "I1", Name: "n"}}, trust)
+		if err != nil || p.All() || strings.Join(p.ByApplied, ",") != "n (I1)" || !strings.HasPrefix(p.NotProved["n (I2)"], "applies another record") {
+			t.Fatalf("%+v %v", p, err)
+		}
+	})
+	t.Run("a responder with no name is shown by its id", func(t *testing.T) {
+		v := viewFake{applied: map[string]Applied{"I1": {JWT: want}}}
+		p, err := Prove(ctx, v, acct, want, nil, trust)
+		if err != nil || !p.All() || strings.Join(p.ByApplied, ",") != "I1" {
+			t.Fatalf("%+v %v", p, err)
+		}
+	})
+	t.Run("the stored rule counts every judged server", func(t *testing.T) {
+		v := viewFake{applied: map[string]Applied{"I1": {Name: "s1", NotLoaded: true}, "I2": {Name: "s2", NotLoaded: true}}, stored: []string{want}}
+		p, err := Prove(ctx, v, acct, want, listed, trust)
+		if err != nil || p.All() || !strings.Contains(p.NotProved["s1"], "only 1 of 2") {
+			t.Fatalf("%+v %v", p, err)
+		}
+	})
 }
 
 func TestProveLines(t *testing.T) {
@@ -237,10 +291,10 @@ func TestCurrentAccountClaimsUsesTheAppliedRecord(t *testing.T) {
 // appliesPush is a fake whose s1 applies the pushed record and whose s2 has not loaded the account.
 type appliesPush struct{ *fake }
 
-func (a *appliesPush) AppliedAll(context.Context, string, int) (map[string]Applied, error) {
+func (a *appliesPush) AppliedAll(context.Context, string) (map[string]Applied, error) {
 	a.fake.mu.Lock()
 	defer a.fake.mu.Unlock()
-	return map[string]Applied{"s1": {JWT: a.fake.token}, "s2": {NotLoaded: true}}, nil
+	return map[string]Applied{"s1": {Name: "s1", JWT: a.fake.token}, "s2": {Name: "s2", NotLoaded: true}}, nil
 }
 
 // RevokeUsers reports which servers were proved by which record.
