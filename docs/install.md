@@ -243,7 +243,7 @@ The CLI never takes the lease, so it works alongside the running session.
 Remove only what you made. Stop any Claude Code session that uses mash first.
 
 - The programs: delete `mash` and `mashctl` from the folder `install.sh` named (`~/.local/bin`, or `MASH_INSTALL_DIR`).
-- The plugins: `claude plugin uninstall mash@mash`, and `claude plugin uninstall mash-setup@mash` if you installed it.
+- The plugin: `claude plugin uninstall mash@mash`.
 - Your configuration and keys: the folder `~/.config/mash` (or the folder `MASH_CONFIG_DIR` named, or `$XDG_CONFIG_HOME/mash`; never `XDG_CONFIG_HOME` itself). It holds each endpoint's creds file, so deleting it cannot be undone. Mail already stored on the server stays there.
 - Mail kept on this machine: the state folder (`~/.local/state/mash`, or `MASH_STATE_DIR`).
 - A server made by the local setup script: `bash mash-local-nats-setup.sh --remove` stops it and deletes its folder, every mailbox and every message ([by hand](guide/by-hand.md#3-make-a-server)). Afterwards mashctl's config folder (`~/.config/mash`) stays and still points at the removed server: move it aside, or run `mashctl init --config <file> --config-dir <new folder>` to set up again (the script prints this note).

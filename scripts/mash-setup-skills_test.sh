@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Static checker for the skills-only plugin mash-setup/ and the marketplace.
+# Static checker for the mash-setup skill (skills/mash-setup/), the mash skill
+# inside the plugin (plugin/skills/mash/) and the marketplace.
 # No network, no containers, nothing installed; scratch files live in a mktemp
 # directory that this script removes itself. Prints ok:/FAIL: per check and a
 # total; exits 1 on any FAIL.
@@ -22,10 +23,12 @@ fail() { NFAIL=$((NFAIL + 1)); echo "FAIL: $*"; }
 note() { echo "note: $*"; }
 
 MKT=.claude-plugin/marketplace.json
-SETUP=mash-setup/skills/setup/SKILL.md
-DAY2=mash-setup/skills/day-2/SKILL.md
+SETUP=skills/mash-setup/SKILL.md
+DAY2=plugin/skills/mash/SKILL.md
+# Internal keys: setup is the mash-setup skill, day-2 is the mash skill.
 SKILLS="setup day-2"
 skillfile() { case "$1" in setup) echo "$SETUP" ;; *) echo "$DAY2" ;; esac; }
+skillname() { case "$1" in setup) echo mash-setup ;; *) echo mash ;; esac; }
 
 # ---------------------------------------------------------------- check 1
 echo "== 1 marketplace and plugin layout"
@@ -35,33 +38,28 @@ else
   fail "marketplace.json is not valid JSON"
 fi
 names="$(jq -r '[.plugins[].name] | sort | join(",")' "$MKT" 2>/dev/null)"
-if [ "$names" = "mash,mash-setup" ]; then
-  ok "marketplace plugins are exactly mash and mash-setup"
+if [ "$names" = "mash" ]; then
+  ok "marketplace plugins are exactly mash"
 else
-  fail "marketplace plugins are '$names', want mash,mash-setup"
+  fail "marketplace plugins are '$names', want mash"
 fi
-for pair in mash:./plugin mash-setup:./mash-setup; do
-  n="${pair%%:*}"; want="${pair#*:}"
-  got="$(jq -r --arg n "$n" '.plugins[]|select(.name==$n)|.source' "$MKT" 2>/dev/null)"
-  if [ "$got" = "$want" ]; then
-    ok "marketplace source of $n is $want"
-  else
-    fail "marketplace source of $n is '$got', want $want"
-  fi
-  pj="$want/.claude-plugin/plugin.json"
-  if [ ! -f "$pj" ]; then
-    fail "$pj is missing"
-    continue
-  fi
-  if ! jq -e . "$pj" >/dev/null 2>&1; then
-    fail "$pj is not valid JSON"
-    continue
-  fi
+got="$(jq -r '.plugins[]|select(.name=="mash")|.source' "$MKT" 2>/dev/null)"
+if [ "$got" = "./plugin" ]; then
+  ok "marketplace source of mash is ./plugin"
+else
+  fail "marketplace source of mash is '$got', want ./plugin"
+fi
+pj=plugin/.claude-plugin/plugin.json
+if [ ! -f "$pj" ]; then
+  fail "$pj is missing"
+elif ! jq -e . "$pj" >/dev/null 2>&1; then
+  fail "$pj is not valid JSON"
+else
   pn="$(jq -r '.name // empty' "$pj")"
-  if [ "$pn" = "$n" ]; then
-    ok "$pj name equals the marketplace entry name ($n)"
+  if [ "$pn" = mash ]; then
+    ok "$pj name equals the marketplace entry name (mash)"
   else
-    fail "$pj name is '$pn', want $n"
+    fail "$pj name is '$pn', want mash"
   fi
   for k in name version description; do
     if [ -n "$(jq -r --arg k "$k" '.[$k] // empty' "$pj")" ]; then
@@ -70,37 +68,29 @@ for pair in mash:./plugin mash-setup:./mash-setup; do
       fail "$pj lacks $k"
     fi
   done
-done
-pj=mash-setup/.claude-plugin/plugin.json
-extra="$(jq -r '[keys[] | select(test("^(hooks|mcpServers|monitors|agents|commands|settings|lspServers|outputStyles)$"))] | join(",")' "$pj" 2>/dev/null)"
-if [ -z "$extra" ]; then
-  ok "mash-setup plugin.json declares no components"
-else
-  fail "mash-setup plugin.json declares: $extra"
+  # Claude Code loads plugin/skills/ by default; a "skills" key would replace that default.
+  if jq -e 'has("skills")' "$pj" >/dev/null 2>&1; then
+    fail "$pj declares skills, which would hide the default plugin/skills/ directory"
+  else
+    ok "$pj declares no skills key (plugin/skills/ is loaded by default)"
+  fi
 fi
-top="$(find mash-setup -mindepth 1 -maxdepth 1 -exec basename {} \; | sort | tr '\n' ' ')"
-if [ "$top" = ".claude-plugin skills " ]; then
-  ok "mash-setup holds only .claude-plugin and skills"
+if [ -e mash-setup ]; then
+  fail "a mash-setup/ plugin directory remains (the plugin was removed)"
 else
-  fail "mash-setup top level is: $top"
+  ok "no mash-setup/ plugin directory"
 fi
-bad="$(find mash-setup \( -name hooks -o -name hooks.json -o -name '.mcp.json' -o -name bin -o -name monitors -o -name agents -o -name commands -o -name 'settings*' \) | tr '\n' ' ')"
-if [ -z "$bad" ]; then
-  ok "mash-setup has no hooks, .mcp.json, bin, monitors, agents, commands or settings"
+sk="$(find plugin/skills -mindepth 1 -maxdepth 1 -exec basename {} \; | sort | tr '\n' ' ')"
+if [ "$sk" = "mash " ]; then
+  ok "the plugin's skills are exactly mash"
 else
-  fail "mash-setup has non-skill parts: $bad"
+  fail "plugin/skills holds: $sk"
 fi
-sk="$(find mash-setup/skills -mindepth 1 -maxdepth 1 -exec basename {} \; | sort | tr '\n' ' ')"
-if [ "$sk" = "day-2 setup " ]; then
-  ok "skills are exactly day-2 and setup"
-else
-  fail "skills dir holds: $sk"
-fi
-others="$(find mash-setup/skills -type f ! -name SKILL.md | tr '\n' ' ')"
+others="$(find plugin/skills skills/mash-setup -type f ! -name SKILL.md | tr '\n' ' ')"
 if [ -z "$others" ]; then
-  ok "skills hold only SKILL.md files"
+  ok "skill directories hold only SKILL.md files"
 else
-  fail "skills hold other files: $others"
+  fail "skill directories hold other files: $others"
 fi
 
 # ----------------------------------------------------- parse the skill files
@@ -156,10 +146,10 @@ for s in $SKILLS; do
     fail "$s: front matter keys are: $keys"
   fi
   nm="$(printf '%s\n' "$fm" | sed -n 's/^name:[[:space:]]*//p')"
-  if [ "$nm" = "$s" ] && [ "$(basename "$(dirname "$f")")" = "$s" ]; then
-    ok "$s: name equals its directory name"
+  if [ "$nm" = "$(skillname "$s")" ] && [ "$(basename "$(dirname "$f")")" = "$nm" ]; then
+    ok "$s: name equals its directory name ($nm)"
   else
-    fail "$s: name '$nm' vs directory '$(basename "$(dirname "$f")")'"
+    fail "$s: name '$nm' vs directory '$(basename "$(dirname "$f")")', want $(skillname "$s")"
   fi
   desc="$(printf '%s\n' "$fm" | awk '/^description:/ {on=1; sub(/^description:[[:space:]]*(>-?|\|-?)?[[:space:]]*/, ""); print; next} on && /^[[:space:]]/ {print; next} on {on=0}' | tr '\n' ' ' | tr -s ' ' | tr -d '`')"
   printf '%s\n' "$desc" >"$T/$s/desc"
@@ -171,10 +161,10 @@ for s in $SKILLS; do
   fi
 done
 sd="$(cat "$T/setup/desc")"; dd="$(cat "$T/day-2/desc")"
-for p in 'not installed' 'no server' 'day-2'; do
+for p in 'not installed' 'no server'; do
   if printf '%s' "$sd" | grep -q "$p"; then ok "setup description says '$p'"; else fail "setup description lacks '$p'"; fi
 done
-for p in 'mash version works' 'setup skill'; do
+for p in 'mash version works'; do
   if printf '%s' "$dd" | grep -q "$p"; then ok "day-2 description says '$p'"; else fail "day-2 description lacks '$p'"; fi
 done
 # The trigger is the text before the pointer sentence ("If ...").
@@ -349,7 +339,7 @@ if grep -q 'MASH_VERSION="\$TAG"' "$SETUP"; then ok "the installer is pinned to 
 # ---------------------------------------------------------------- check 6
 echo "== 6 required sections and plugin facts"
 for s in $SKILLS; do
-  if grep -qE '^## Do not[[:space:]]*$' "$(skillfile "$s")"; then ok "$s: has a 'Do not' list"; else fail "$s: no '## Do not' heading"; fi
+  if grep -qE '^## (Do not|What this skill does not do)[[:space:]]*$' "$(skillfile "$s")"; then ok "$s: has a 'Do not' list"; else fail "$s: no 'Do not' or 'What this skill does not do' heading"; fi
 done
 if grep -qE '^## Stop and ask' "$SETUP"; then ok "setup has 'Stop and ask'"; else fail "setup lacks '## Stop and ask'"; fi
 hooks="$(jq -r '.hooks | keys[]' plugin/hooks/hooks.json | sort)"

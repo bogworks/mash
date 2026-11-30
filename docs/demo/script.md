@@ -29,29 +29,27 @@ and mail that waits."
 
 Result: `[recorded output]` (title card only).
 
-## Scene 2: two lines to install (about 0:15)
+## Scene 2: clone and start the agent (about 0:15)
 
 Type:
 
 ```
-claude plugin marketplace add bogworks/mash
+git clone https://github.com/bogworks/mash
+cd mash
+claude
 ```
 
-```
-claude plugin install mash-setup@mash
-```
-
-Say: "Two lines add the setup skill. Everything installs in your home folder,
-with no sudo."
+Say: "Clone the repository and start your coding agent. Everything installs in
+your home folder, with no sudo."
 
 Result: `[recorded output]`.
 
 ## Scene 3: one sentence to the agent (about 0:35)
 
-Type, in a Claude Code session:
+Type, in the Claude Code session:
 
 ```
-> Set mash up on this machine, with two agents: acme.demo.alice and acme.demo.bob.
+> read and execute skills/mash-setup/SKILL.md and walk me through setting up mash with two agents: acme.demo.alice and acme.demo.bob
 ```
 
 Say: "One sentence. The setup skill asks before each step: the programs it
@@ -137,7 +135,7 @@ endpoint away, waking an idle session, and a second machine. They are in the
 ## Before recording
 
 - A clean machine or container, made for the recording and destroyed after.
-- The published release, the setup skill from the marketplace, and Claude Code
+- The published release, the setup skill from the repository, and Claude Code
   signed in.
 - Names acme, demo, alice and bob, as in the quick start.
 - Check the script against the quick start the day of the recording; the

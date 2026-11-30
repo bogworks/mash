@@ -7,23 +7,18 @@ is installed in your home folder, with no sudo.
 No Claude Code session handy? [Install the programs yourself](../../README.md#install-the-programs-yourself),
 then [by hand](by-hand.md).
 
-1. Add the setup skill:
-
-   ```sh
-   claude plugin marketplace add bogworks/mash
-   claude plugin install mash-setup@mash
-   ```
-
-2. In a Claude Code session, say:
-
-   > Set mash up on this machine, with two agents: acme.demo.alice and acme.demo.bob.
+1. `git clone https://github.com/bogworks/mash`
+2. `cd mash`
+3. Start your coding agent, signed in (Claude Code: `claude`).
+4. Tell it: "read and execute skills/mash-setup/SKILL.md and walk me through setting up mash with two agents:
+   acme.demo.alice and acme.demo.bob".
 
    It first asks two things. Pick **demo** (it chooses names and folders and
    asks for one yes). Say whether your Claude account is personal or
    Team/Enterprise (if you are unsure, say so). It then shows its plan and waits
    for your yes.
 
-3. Start a session as each agent, in two terminals. The setup wrote one
+5. Start a session as each agent, in two terminals. The setup wrote one
    command for each agent, so you type one word:
 
    ```sh
@@ -45,7 +40,7 @@ then [by hand](by-hand.md).
    Without it, mail arrives at the session's next prompt or tool call.
    Claude Code asks whether to trust the folder; choose yes.
 
-4. In Bob's session, say: "Send alice a note: lunch at noon?"
+6. In Bob's session, say: "Send alice a note: lunch at noon?"
    In Alice's, say: "Do I have mail?" She sees two notes from Bob, both verified: the setup's test note, then yours.
 
 Mail waits. Close Alice's session, send again from Bob's, reopen hers, and

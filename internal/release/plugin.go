@@ -12,11 +12,8 @@ import (
 // PluginManifest is the path of the Claude Code plugin manifest, relative to the repository root.
 const PluginManifest = "plugin/.claude-plugin/plugin.json"
 
-// SetupPluginManifest is the path of the skills-only mash-setup plugin's manifest. It carries the release version too.
-const SetupPluginManifest = "mash-setup/.claude-plugin/plugin.json"
-
 // PluginManifests lists every plugin manifest that must name the release version.
-var PluginManifests = []string{PluginManifest, SetupPluginManifest}
+var PluginManifests = []string{PluginManifest}
 
 // CheckPluginVersion refuses a plugin manifest whose version is not the release version (N.N.N, no leading v).
 // Claude Code updates an installed plugin only when its manifest version changes.

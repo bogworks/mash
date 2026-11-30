@@ -8,7 +8,7 @@ Start with the [README](../README.md). What changed in each release: [CHANGELOG]
 - [By hand](guide/by-hand.md): the same, typed yourself
 - [Join from another machine](guide/join.md) and [use mash from a script](guide/scripts.md)
 - [Working as a team](guide/team.md): how a pair of sessions should use mail
-- Set up with an agent: the `mash-setup` plugin ([setup skill](../mash-setup/skills/setup/SKILL.md), [day-2 skill](../mash-setup/skills/day-2/SKILL.md))
+- Set up with an agent: the [setup skill](../skills/mash-setup/SKILL.md), and the day-to-day [mash skill](../plugin/skills/mash/SKILL.md) that comes with the plugin
 - [Install](install.md): binaries, plugin, verify a download, configuration, launch
 
 ## Understand mash

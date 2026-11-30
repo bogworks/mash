@@ -1,33 +1,35 @@
 ---
-name: day-2
+name: mash
 description: >-
   Run mash day to day: check that it works, start or stop the local NATS
   server, add or remove an agent mailbox (endpoint), see why mail is not
   arriving. Use when the person asks to add an agent, give a session a
   mailbox, see mash status, fix mail delivery, or bring the server back after
   a reboot ("start mash's server again"), and `mash version` works. If mash
-  is not installed, use the setup
-  skill instead.
+  is not installed, ask the person to clone the mash repository and have their
+  agent read and execute skills/mash-setup/SKILL.md.
 ---
 
 # Run mash day to day
 
 For a person, or for an agent following it. This covers a mash set up by the
-setup skill: a NATS server in `~/mash-nats` (or the folder the person chose),
-run as the person's own user. If `mash` is not installed, say so, make nothing,
-and point to the setup skill. If `mashctl status` prints nothing (no server is
-configured here), tell a
-stopped server from an unconfigured one: if the server folder exists and holds
-its `mash-setup.json`, the server was set up and is stopped (after a reboot,
-say), so use "The server does not answer" below; only when there is no such
-folder, make nothing and point to the setup skill.
+setup skill (skills/mash-setup/SKILL.md in the repository): a NATS server in
+`~/mash-nats` (or the folder the person chose), run as the person's own user.
+If `mash` is not installed, say so, make nothing, and ask the person to clone
+the repository and have their agent read and execute
+skills/mash-setup/SKILL.md. If `mashctl status` prints nothing (no server is
+configured here), tell a stopped server from an unconfigured one: if the
+server folder exists and holds its `mash-setup.json`, the server was set up
+and is stopped (after a reboot, say), so use "The server does not answer"
+below; only when there is no such folder, make nothing and point to
+skills/mash-setup/SKILL.md.
 
 You may run every read-only command below. A command that changes something
 needs the person's yes first. Blocks marked `sh person` are for the person to
 run in their own terminal outside your session: write the exact command, say
 what it does and what will be lost, ask them to run it, then check with the
 read-only commands. A typed confirmation cannot show a human is present, so
-you never run those yourself, and you never use `--yes` to skip one.
+you do not run those yourself or use `--yes` to skip one.
 
 Take every path from a command's output or from the person, never from memory.
 The server folder is the one the setup printed (`~/mash-nats` by default) and
@@ -69,7 +71,7 @@ The server is a program running as the person. It does not come back after a
 reboot. Check (`mashctl doctor` names what is wrong on the server side), then
 start it. BIN, SRV and DL below are the defaults: use the folders the
 person chose in setup. Get them from the person, or from where
-`command -v mashctl` and the server folder show them. Never guess.
+`command -v mashctl` and the server folder show them. Ask rather than guess.
 
 ```sh
 BIN="$HOME/.local/bin"; SRV="$HOME/mash-nats"; DL="$HOME/mash-setup-dl"
@@ -90,7 +92,7 @@ elsewhere; never assume `/usr/sbin`). Put that folder in front for the
 command: `PATH="<folder>:$BIN:$PATH" bash "$S"
 --dir "$SRV" --start`.
 
-`--start` never creates a server: if the folder is missing it says so and
+`--start` does not create a server: if the folder is missing it says so and
 stops. Needs a yes: starting the server. If the script is no longer there,
 download it again and check it as the setup skill's step 3 does.
 
@@ -99,7 +101,7 @@ download it again and check it as the setup skill's step 3 does.
 Needs a yes: stopping it ends mail delivery until it is started again.
 
 SRV and DL below are the defaults: fill in the folders the person chose in
-setup (ask them; never guess).
+setup (ask them).
 
 ```sh
 SRV="$HOME/mash-nats"; DL="$HOME/mash-setup-dl"
@@ -157,7 +159,7 @@ Then check `mashctl endpoint list` no longer shows it.
 This stops the server and deletes its folder, which holds every key and all
 stored mail. The mailboxes stop working. The script asks the person to type
 the folder path and refuses without a terminal. SRV and DL are the defaults:
-fill in the folders the person chose in setup (ask them; never guess):
+fill in the folders the person chose in setup (ask them):
 
 ```sh person
 SRV="$HOME/mash-nats"; DL="$HOME/mash-setup-dl"
@@ -197,19 +199,24 @@ the setup skill from step 1.
 
 ## Upgrade
 
-Needs a yes. Run the setup skill's step 3 (resolve one tag, download and check
-the scripts) and then only the installer of step 4, with `MASH_VERSION` set to
-that tag. It replaces `mash` and `mashctl`; the server and the mailboxes are
-kept. Never run the server-creation command: it refuses an existing folder.
+Needs a yes. The setup skill is the file skills/mash-setup/SKILL.md in the
+mash repository the plugin was installed from (ask the person which one if it
+is not clear); if there is no clone of it on this machine, ask the person to
+clone it. Find the clone and use the absolute path of its skill file, since
+this session may be in another folder. Run its step 3 (resolve one tag,
+download and check the scripts) and then only the installer of step 4, with
+`MASH_VERSION` set to that tag. It replaces `mash` and `mashctl`; the server
+and the mailboxes are kept. The server-creation command is not part of an
+upgrade: it refuses an existing folder.
 
 Then run `claude plugin marketplace update mash` and
 `claude plugin update mash@mash`, and restart the sessions.
 
-## Do not
+## What this skill does not do
 
-- Do not use `sudo` or any system package; everything is installed as you.
-- Do not run a `sh person` block or use `--yes` yourself.
-- Do not print, paste or mail a seed, a credentials file or a key.
-- Do not stop, change or remove a NATS server this guide did not make.
-- Do not use `pkill`, `killall` or `pgrep -f`.
-- Do not delete files by hand in the server folder or mash's config folder.
+- It does not use `sudo` or any system package; everything is installed as you.
+- It does not run a `sh person` block or use `--yes` itself.
+- It does not print, paste or mail a seed, a credentials file or a key.
+- It does not stop, change or remove a NATS server this guide did not make.
+- It does not use `pkill`, `killall` or `pgrep -f`.
+- It does not delete files by hand in the server folder or mash's config folder.

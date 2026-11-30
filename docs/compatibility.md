@@ -49,7 +49,7 @@ Notes:
 
    On macOS use `shasum -a 256 -c -` instead of `sha256sum -c -`. Without `gh` the install script prints `warning: gh not found: checked checksums only, not verified`; the install still works, and you can verify the build attestation later as [install.md](install.md#verify-what-you-download) describes.
 
-3. Update both plugins in Claude Code: `claude plugin update mash@mash` and `claude plugin update mash-setup@mash`. The plugin that runs the 0.6.1 program comes out shortly after the release. Ask a session "which mash version is this?": it says `mash v0.6.1` when you have it. Until then, update again.
+3. Update the plugin in Claude Code: `claude plugin update mash@mash`. The plugin that runs the 0.6.1 program comes out shortly after the release. Ask a session "which mash version is this?": it says `mash v0.6.1` when you have it. Until then, update again.
 4. Restart each Claude Code session. Installing the new release, or updating the plugin, does not change the program that an open session uses. An open session keeps running the old version, and keeps sending and receiving mail, until you restart it. Each endpoint has its own session, so restart every one of them. If you run `mash serve` yourself, outside Claude Code, stop it with Ctrl-C, or end the process you started it as, and start `mash serve` again after installing.
 5. Check again: `mash version` now says `mash v0.6.1`. Run `mash doctor` and, as administrator, `mashctl doctor`. Each should end with no problem; a bare `mash doctor` with more than one endpoint prints one row for each and ends `No problems.` when none has one.
 
@@ -71,7 +71,7 @@ This is how to move a machine that runs 0.5.10 to 0.6.0. Your endpoints, keys an
 
    Optional: a server set up before 0.6.0 still has a bucket named `mash-adoption`, which nothing reads any more. To delete it, run `nats kv del mash-adoption` with the NATS administrator's credentials; leaving it does no harm.
 
-3. Update both plugins in Claude Code: `claude plugin update mash@mash` and `claude plugin update mash-setup@mash`. The plugin that runs the 0.6.0 program comes out shortly after the release. Ask a session "which mash version is this?": it says `mash v0.6.0` when you have it. Until then, update again.
+3. Update the plugin in Claude Code: `claude plugin update mash@mash`. The plugin that runs the 0.6.0 program comes out shortly after the release. Ask a session "which mash version is this?": it says `mash v0.6.0` when you have it. Until then, update again.
 4. Restart each Claude Code session. Installing the new release, or updating the plugin, does not change the program that an open session uses. An open session keeps running the old version, and keeps sending and receiving mail, until you restart it. It moves to the new version only when it restarts. The first time a session starts on 0.6.0 it checks your stored mail once before it delivers any, and `mash status` says so while it does, in two lines and with exit status 1: `<endpoint>: not ready: mail is waiting while stored mail is checked` and `hint: mash doctor`. The check is quick, so you may not see those lines; that is fine. Each endpoint has its own session, so restart every one of them. If you run `mash serve` yourself, outside Claude Code, stop it with Ctrl-C, or end the process you started it as, and start `mash serve` again after installing.
 5. Check again: `mash version` now says `mash v0.6.0`. Run `mash doctor` and, as administrator, `mashctl doctor`. Each should end with no problem. On 0.6.0 a bare `mash doctor` works with more than one endpoint: it prints a table with one row for each and ends `No problems.` when none has one.
 
@@ -97,7 +97,7 @@ The release scripts, `install.sh` and `mash-local-nats-setup.sh`, are supported 
 | Ubuntu 22.04 | Untested on 0.6.0 or 0.6.1. |
 | Debian | **PENDING**: the 2026-11-25 runs used a Go 1.27 container image; its Debian release was not recorded. |
 | macOS, arm64 | Not run on 0.6.0 or 0.6.1. On 0.5.9: the setup script's `--start` and `--stop` worked on 0.5.8 setup files (macOS 15.7.7, tart VM, 2026-11-25); the installer and `--remove` were not run. |
-| Every other platform | Not supported by the scripts. Use the [setup skill](../mash-setup/skills/setup/SKILL.md): your agent works it out. May work; not tested or supported. |
+| Every other platform | Not supported by the scripts. Use the [setup skill](../skills/mash-setup/SKILL.md): your agent works it out. May work; not tested or supported. |
 
 ## How to report a combination that fails
 

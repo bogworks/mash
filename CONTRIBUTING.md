@@ -22,7 +22,7 @@ Product code carries no personal convention: every path, name, host, org and lon
 - `internal/`: the implementation.
 - `plugin/` and `.claude-plugin/`: the Claude Code plugin and marketplace entry.
 - `spec/`: the source of truth for both commands, the MCP tools and the rules (`mash.json`, `mashctl.json`, `mash-mcp.json`, `rules.json`).
-- `mash-setup/`: the `mash-setup` plugin, with the agent skills that set mash up and run it day to day.
+- `skills/mash-setup/` and `plugin/skills/mash/`: the agent skills that set mash up and run it day to day.
 - `scripts/`: release and build scripts, and the repository tooling (`adrlint`, `changelog`, `refgen`).
 - `changelog.d/`: change-log fragments waiting for the next release.
 - `docs/`: the guides and `docs/release.md`; start from the [documentation index](docs/README.md). `docs/reference/` is generated from `spec/` by `go run ./scripts/refgen`: change the spec and regenerate, never edit those pages by hand.

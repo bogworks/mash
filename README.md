@@ -90,7 +90,7 @@ their configuration, and firewalls and network address translation (NAT) are sim
 
 ## If you are an agent
 
-Install the `mash-setup` plugin and use its `setup` skill: it asks the person before each step. Never pipe a download into a shell. The person decides every answer.
+Read and execute `skills/mash-setup/SKILL.md` in this repository: it asks the person before each step and goes with their answers.
 
 **Why not Claude Code's built-in [cross-session messaging](https://code.claude.com/docs/en/cross-session-messaging)?** It is tied to one agent host and one user, needs a claude.ai sign-in to reach another machine, holds mail for an offline session only until it reconnects, and describes no sender proof. Use mash when mail must outlive the recipient's session, when you want signed sender proof with trust labels, when you run your own NATS server, or when more than one user or machine is involved. The comparison table is in [architecture.md](docs/architecture.md#14-alternatives-and-why-they-do-not-fit), and [comparison.md](docs/comparison.md#3-choose-mash-when-choose-something-else-when) says when the built-in feature is the better choice.
 
@@ -108,21 +108,16 @@ machine mail each other. You need Debian or macOS (tested) or Ubuntu (expected t
 [compatibility](docs/compatibility.md)), git and Claude Code 2.1.312 or newer. The Claude Code part was last run live on 0.5.9. Everything
 is installed in your home folder, with no sudo.
 
-1. Add the setup skill:
-
-   ```sh
-   claude plugin marketplace add bogworks/mash
-   claude plugin install mash-setup@mash
-   ```
-
-2. In a Claude Code session, say:
-
-   > Set mash up on this machine, with two agents: acme.demo.alice and acme.demo.bob.
+1. `git clone https://github.com/bogworks/mash`
+2. `cd mash`
+3. Start your coding agent, signed in (Claude Code: `claude`).
+4. Tell it: "read and execute skills/mash-setup/SKILL.md and walk me through setting up mash with two agents:
+   acme.demo.alice and acme.demo.bob".
 
    It asks before each step: the programs it needs, a local NATS server, the
    mash plugin, and the two agents.
 
-3. Start a session as each agent, in two terminals. The setup wrote one
+5. Start a session as each agent, in two terminals. The setup wrote one
    command for each agent, so you type one word:
 
    ```sh
@@ -142,7 +137,7 @@ is installed in your home folder, with no sudo.
    arrives at the session's next prompt or tool call.
    Claude Code asks whether to trust the folder; choose yes.
 
-4. In Bob's session, say: "Send alice a note: lunch at noon?"
+6. In Bob's session, say: "Send alice a note: lunch at noon?"
    In Alice's, say: "Do I have mail?" She sees two notes from Bob, both verified: the setup's test note, then yours.
 
 Mail waits. Close Alice's session, send again from Bob's, reopen hers, and
@@ -155,7 +150,7 @@ it is there.
 
 ## Install the programs yourself
 
-The setup skill above does this for you. To do it by hand, download the install script of the latest release, check it, and run it. It puts `mash` and `mashctl` in `~/.local/bin`, with no sudo:
+The setup skill (`skills/mash-setup/SKILL.md`) does this for you. To do it by hand, download the install script of the latest release, check it, and run it. It puts `mash` and `mashctl` in `~/.local/bin`, with no sudo:
 
 ```sh
 BASE=https://github.com/bogworks/mash/releases/latest/download

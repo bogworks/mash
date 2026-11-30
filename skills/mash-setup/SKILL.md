@@ -1,5 +1,5 @@
 ---
-name: setup
+name: mash-setup
 description: >-
   Set mash up on this machine: install the mash and mashctl programs, make a
   NATS server for this machine, install the mash Claude Code plugin and make
@@ -7,7 +7,8 @@ description: >-
   mash, to give their Claude Code sessions mail, or to let agents message each
   other, and `mash` is not installed or `mashctl status` prints nothing (no
   server is configured here). If
-  mash already works, use the day-2 skill instead.
+  mash already works, use the mash skill (it comes with the mash plugin)
+  instead.
 ---
 
 # Set mash up on this machine
@@ -209,8 +210,8 @@ Then do it. Install for this machine and this choice, and say what you are
 doing before each command, in one line. Guard rails:
 
 - Prefer a per-user install.
-- Never use `sudo` unless the person chose a route that needs it and said yes
-  to that exact command.
+- Use `sudo` only if the person chose a route that needs it and said yes to
+  that exact command.
 - Chain every checksum check to the step after it with `&&` or `set -e`, so a
   mismatch stops before unpack or install.
 - After a system package, find where it landed without relying on PATH
@@ -223,13 +224,13 @@ doing before each command, in one line. Guard rails:
   and put it on PATH for the commands of this session
   (`PATH="<folder>:$PATH"` in front of commands, as for `BIN`); do not edit
   their shell files. The setup script and Verify use that PATH too. Say
-  that a restart after a reboot needs the folder too (the day-2 skill finds
+  that a restart after a reboot needs the folder too (the mash skill finds
   it again from the package). Also check whether the package started a
   service (for example `systemctl is-active nats-server` where systemd
   exists), and tell the person.
 - The Debian and Ubuntu package starts an unauthenticated server on port 4222
   (a known example). Say so, and let the person decide whether to stop it.
-- Never disable or stop a service the person did not ask to stop.
+- This skill does not disable or stop a service the person did not ask to stop.
 - If the route fails, say what failed and ask. Do not switch routes silently.
 
 The default route (a), as a worked example. Adapt it for another machine type
@@ -324,10 +325,10 @@ package put them in, with that folder on this session's PATH. Only then go on.
 ## 3. Download and check the two scripts
 
 Needs a yes: downloading two scripts from the mash release and checking them.
-You never pipe a download into a shell. You download each file and check it
-against the release's checksums here; step 4 shows each script to the person
-and runs it after a yes. On a platform outside Ubuntu, Debian and macOS,
-follow the Platforms rule first.
+This skill does not pipe a download into a shell. It downloads each file and
+checks it against the release's checksums here; step 4 shows each script to
+the person and runs it after a yes. On a platform outside Ubuntu, Debian and
+macOS, follow the Platforms rule first.
 
 Ask, and wait for the yes, before running the downloads below.
 
@@ -428,10 +429,11 @@ PATH="$BIN:$PATH" bash "$DL/mash-local-nats-setup.sh" --dir "$SRV" --owner acme
 It prints a line for each step and ends with the next command, with the path
 it actually wrote. If it says a port other than 4222 was used, that is fine:
 another `nats-server` (one the machine already runs) holds 4222, so leave it
-alone and never stop it; mash uses the other port. Run the last line it
-printed as it printed it (`mashctl init --config <folder>/mash-setup.yaml`);
-take the path from the output, never from memory. Then check: `mashctl status`
-prints the server's address, `ok` and the endpoint count.
+alone (this skill does not stop it); mash uses the other port. Run the last
+line it printed as it printed it (`mashctl init --config
+<folder>/mash-setup.yaml`); take the path from the output, never from memory.
+Then check: `mashctl status` prints the server's address, `ok` and the
+endpoint count.
 
 Keep a copy of the script beside the server, so a restart needs nothing from
 the download folder:
@@ -442,7 +444,7 @@ install -m 755 "$DL/mash-local-nats-setup.sh" "$SRV/mash-local-nats-setup.sh"
 ```
 
 The server is a program running as you. It does not come back after a reboot:
-after one, run the script again with `--start` (day-2 skill; the person only
+after one, run the script again with `--start` (mash skill; the person only
 has to ask "start mash's server again"). Tell the person this now, before
 they reboot. If `nats-server` came from a system package
 and its folder is not on their PATH, name that folder too: the restart
@@ -454,10 +456,14 @@ Needs a yes: installing the mash plugin. Its files are not otherwise verified
 by this guide. It adds one MCP server and three hooks (SessionStart,
 PostToolUse, UserPromptSubmit) and loads in the next Claude Code session.
 
-The `bogworks/mash` marketplace is already added (it is where this skill came
-from). Install:
+Add the marketplace (if `claude plugin marketplace list` does not already
+show it), then install. The marketplace is `bogworks/mash` when this checkout's
+`git remote get-url origin` is that repository; if the checkout came from
+somewhere else (a fork), ask the person which marketplace to use. Put that
+marketplace, as `owner/repository`, where the command says `<marketplace>`:
 
 ```sh
+claude plugin marketplace add <marketplace>
 claude plugin install mash@mash
 ```
 
@@ -532,14 +538,14 @@ So the wake depends on the account (ask if step 1 did not):
   on Anthropic's list push a message into the session, Claude Code shows a
   warning screen and asks them to confirm at every start, and nothing else
   changes. Without it, mail still arrives at the next prompt or tool call and an
-  idle session is not woken. Never add it on your own word.
+  idle session is not woken. This skill adds it only on the person's yes.
 - Team or Enterprise organisation: an owner can turn channels off
   (`channelsEnabled`) or limit them to a managed `allowedChannelPlugins` list.
   Check, read-only: ask the person to type `/status` and tell you what
   "Setting sources" shows, and read the managed settings file if there is one
   (`/etc/claude-code/managed-settings.json` on Linux,
   `/Library/Application Support/ClaudeCode/managed-settings.json` on macOS, and
-  any `managed-settings.d` folder beside it). Never edit it.
+  any `managed-settings.d` folder beside it). This skill does not edit it.
   - If a managed file turns channels off, or lists other plugins and not mash:
     say so plainly. The person asks their administrator (Organization
     settings > Claude Code > Channels, and add
@@ -595,16 +601,16 @@ Waking an idle session needs mash's channel; without it, mail arrives at the
 next prompt. `--name` shows the agent's address as the session's name; for a
 session already open, `/rename acme.demo.alice` does the same.
 
-Close by pointing the person at the quick start's step 4: in Bob's session
-say "Send alice a note: lunch at noon?", and in Alice's "Do I have mail?"
-(Alice sees the setup's test note and then that one, both verified). Do not
-ask them to run `mash inbox` in a Claude session: it is a shell command. Say
-the server and the endpoints work (your own `MASH_ENDPOINT=<alice> mash
-inbox` check in step 7 shows the test note as verified), and that mail
-between the two sessions is proven when Alice sees Bob's note in step 4:
-do not say session mail works before that. Do not claim mail is broken
-because your own session started before the plugin was installed: the plugin
-loads in the next session.
+Close by pointing the person at the quick start's step 6: in Bob's session say
+"Send alice a note: lunch at noon?", and in Alice's "Do I have mail?" (Alice
+sees the setup's test note and then that one, both verified). Do not ask them
+to run `mash inbox` in a Claude session: it is a shell command. Say the server
+and the endpoints work (your own `MASH_ENDPOINT=<alice> mash inbox` check in
+step 7 shows the test note as verified), and that mail between the two
+sessions is proven when Alice sees Bob's note in the quick start's step 6: do
+not say session mail works before that. Do not claim mail is broken because
+your own session started before the plugin was installed: the plugin loads in
+the next session.
 
 ### Try it: a first job for the pair
 
@@ -639,7 +645,7 @@ last):
 
 2. The server folder, which holds every key and all stored mail. It comes
    before the download folder is deleted, because `--remove` needs the
-   downloaded script. It cannot be undone, so the person runs it (day-2
+   downloaded script. It cannot be undone, so the person runs it (mash
    skill, "Remove the whole local server"); it asks them to type the
    folder path. Fill in the script path and the server folder:
 
@@ -653,7 +659,7 @@ last):
 3. The plugin: `claude plugin uninstall mash@mash`.
 4. The programs this setup installed, only the named ones. Say which route
    step 2 took and ask before removing any package or stopping any service.
-   Never remove a program or service that was there before. `mash` and
+   This skill removes only programs and services it installed. `mash` and
    `mashctl` come from the install in step 1. Name only the installed files
    in `rm`. `nats-server` and `nats` depend on the route:
 
@@ -708,19 +714,19 @@ last):
    rm -r "$CFG" "$STATE"
    ```
 
-## Do not
+## What this skill does not do
 
-- Do not pipe a download into a shell. Do not run a script you have not shown.
-- Do not add `--dangerously-load-development-channels` on your own word: only
-  after the person has been told what it is (step 8) and said yes.
-- Do not use `sudo` or a system package, except for the route the person chose
-  in step 2 and the exact command they said yes to.
-  Do not run a typed confirmation or any `sh person` block yourself.
-- Do not print, paste or mail a seed, a credentials file or a key. Do not read
+- It does not pipe a download into a shell, or run a script it has not shown.
+- It adds `--dangerously-load-development-channels` only after the person has
+  been told what it is (step 8) and said yes.
+- It uses `sudo` or a system package only for the route the person chose in
+  step 2 and the exact command they said yes to. It does not run a typed
+  confirmation or any `sh person` block itself.
+- It does not print, paste or mail a seed, a credentials file or a key, or read
   files in `~/mash-nats` or `~/.config/mash` aloud.
-- Do not invent a name or a path. Take every path from a command's output.
-- Do not stop, change or remove a NATS server this guide did not make.
-- Do not use `pkill`, `killall` or `pgrep -f`.
+- It takes every name and path from a command's output or from the person.
+- It does not stop, change or remove a NATS server this guide did not make.
+- It does not use `pkill`, `killall` or `pgrep -f`.
 
 ## What this opens
 
@@ -740,7 +746,7 @@ its own copies in `~/.config/mash`.
 | `error: ... is writable by its group or other users: not installing there` | a folder made with umask 002 is group-writable | `chmod go-w "$BIN"` (you may run it on the folder you made, after a yes) |
 | `sha256sum: ... FAILED` | the download is not the release's file | stop; do not run it; ask |
 | the script used another port, such as 4223 | 4222 is taken by a server this guide did not make | fine: leave that server alone, mash uses the other port |
-| `not ready: the server did not answer: <url>` (from `mash status`) | the server is not running | `mash-local-nats-setup.sh --start` (day-2 skill) |
+| `not ready: the server did not answer: <url>` (from `mash status`) | the server is not running | `mash-local-nats-setup.sh --start` (mash skill) |
 | `error: the server did not come up` on a Mac | another user may hold the port: macOS shows you only your own listeners | ask the person to try another folder or free the port; do not stop it |
 | `mash: command not found` after install | the install folder is not on the PATH | use the full path from the install line; the person adds it |
 | mail does not arrive in a session | the session started before the plugin was installed | restart that session |

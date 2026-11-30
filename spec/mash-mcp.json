@@ -657,7 +657,7 @@
   ],
   [
    "Setup skills",
-   "The marketplace carries two plugins: 'mash' (this server and its hooks) and 'mash-setup' (two skills, one to set mash up and one to run it day to day). A person installs mash-setup first and asks their agent to set mash up; the skill installs mash, the NATS server if wanted, and the mash plugin, asking before each step. A skill cannot install the plugin it ships in, which is why there are two."
+   "The marketplace carries one plugin, 'mash' (this server, its hooks and the mash skill that runs it day to day). The setup skill is a file in the repository, skills/mash-setup/SKILL.md: a person clones the repository and asks their agent to read and execute it; it installs mash, the NATS server if wanted, and the mash plugin, asking before each step."
   ],
   [
    "A tool's description is written for the agent",
