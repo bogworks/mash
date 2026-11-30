@@ -40,7 +40,7 @@ func isoTime(unix int64) string { return time.Unix(unix, 0).UTC().Format("2006-0
 // (VerifyAccountJWT). expect is the known server count, 0 when unknown. The stored copies are always read: a server
 // that has not loaded the account may hold a newer record than the ones applied, and a write built on the older one
 // would lower its revocations. A stored copy that fails the local check is never a base and is skipped, except that
-// when nothing else is left to build on the check's error is returned. An applied record that fails it is refused, as
+// when nothing else is left to build on the check's error is returned (ADR 0207). An applied record that fails it is refused, as
 // is a server that answers the applied-record request with an error. Every listed server (the ping's servers, by
 // ID) must answer the applied-record request: an unlisted server's answer cannot stand in for a silent listed one, and
 // a listed server that is silent is a refusal naming it; with no listed servers only the count expect is checked.
