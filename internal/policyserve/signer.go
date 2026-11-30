@@ -98,11 +98,6 @@ func (s *Issuer) encode(ac *jwt.AccountClaims) (string, error) {
 	return tok, nil
 }
 
-// current reads the newest account JWT the servers hold, verified against the operator keys; it needs every server.
-func (s *Issuer) current(ctx context.Context) (*jwt.AccountClaims, error) {
-	return apply.CurrentAccountClaims(ctx, s.Resolver, s.Account, s.Trust, s.Servers)
-}
-
 // SigningPub is the public key of the account signing key of ks (signing.nk), "" when it has none.
 func SigningPub(ks any) (string, error) {
 	sk, ok := ks.(interface {
