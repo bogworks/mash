@@ -161,6 +161,8 @@ Check:
 
 Message, on stderr: `warning: 1 discovery answer could not be verified` (or `2 discovery answers` and so on). It is not an error: `who` still lists the directory. Something in the account answered the discovery request, but mash could not match the answer to an endpoint in its directory: its signature or key did not verify, or its address is not one mash's directory can hold.
 
+Another cause is an endpoint whose host registers an owner other than the directory's. It answers, and its signature is good, but the owner in its registration is not the owner of its directory record, so mash does not attribute the answer to it. It is listed as `offline` and counted here, although it is running. `who` cannot say which answers failed; the endpoint's own host decides the owner it registers.
+
 The usual cause is an agent hosted by another SAP SDK whose session id is outside mash's token rule, such as a UUID or a name with capitals. mash cannot find such an agent. Fix: give it a mash address and run it under that, as [mash and SAP](sap.md#the-departure) shows.
 
 ## Mail does not arrive and `mash doctor` counts refused messages
