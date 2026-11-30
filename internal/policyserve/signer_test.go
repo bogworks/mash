@@ -514,3 +514,45 @@ func TestKeptCarriesAnotherToolsScopedKey(t *testing.T) {
 		}
 	}
 }
+
+// Foreign lists another tool's scoped key in the form the generation read compares, a zone key is refused, and the
+// JWT Sign builds reads back as the generation with it listed.
+func TestForeignListsAnotherToolsScopedKey(t *testing.T) {
+	w, foreign := worldWith(t, addOrdersKey)
+	f, err := w.iss.Foreign(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, err := jwt.DecodeAccountClaims(mustLookup(t, w))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc, _ := base.SigningKeys.GetScope(foreign)
+	if len(f) != 1 || f[foreign] != policyapply.ScopeKey(sc) {
+		t.Fatalf("Foreign = %v", f)
+	}
+	out, err := w.iss.Sign(listset.Record{Generation: 1}, w.compiled)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signers := map[string]string{}
+	for _, tpl := range w.compiled.Templates {
+		signers[tpl.Group] = pubOf(w.keys.groups[tpl.Group])
+	}
+	kept, err := w.iss.Kept(context.Background(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cand := policyapply.Candidate{Generation: 1, Compiled: w.compiled, Signers: signers, Kept: kept, Foreign: f}
+	if g, ok := policyapply.GenerationOf(out, []policyapply.Candidate{cand}); !ok || g != 1 {
+		t.Error("the signed generation does not read back with the foreign key listed")
+	}
+	cand.Foreign = nil
+	if _, ok := policyapply.GenerationOf(out, []policyapply.Candidate{cand}); ok {
+		t.Error("the foreign key was read as no key beyond mash's")
+	}
+	zw, _ := worldWith(t, addZoneKey)
+	if _, err := zw.iss.Foreign(context.Background()); err == nil {
+		t.Error("Foreign accepted a zone key")
+	}
+}

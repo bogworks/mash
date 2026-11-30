@@ -216,6 +216,30 @@ func (s *Issuer) Kept(ctx context.Context, generation uint64) (map[string]string
 	return kept, nil
 }
 
+// Foreign is another tool's scoped signing keys of the account JWT the servers hold now, as Sign carries them
+// unchanged: every scoped key that is not an owner group key of the key store. It maps public key to
+// policyapply.ScopeKey of its scope (the form of policyapply.Candidate.Foreign) and is never nil. A zone key is an
+// error (ADR 0204).
+func (s *Issuer) Foreign(ctx context.Context) (map[string]string, error) {
+	base, err := s.current(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("read the account JWT: %w", err)
+	}
+	_, _, nonMash, err := s.keptFrom(base)
+	if err != nil {
+		return nil, err
+	}
+	if err := refuseZoneKey(base, nonMash); err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	for _, k := range nonMash {
+		sc, _ := base.SigningKeys.GetScope(k)
+		out[k] = policyapply.ScopeKey(sc)
+	}
+	return out, nil
+}
+
 // Sign builds the account JWT of a generation: the account JWT the servers hold now, with the scoped signing keys
 // replaced by one per group of c (the group's key from the key store, role = group, the template compiled from c).
 // The other owners' signing keys it carries are kept (see Kept). Everything else in it (limits, exports, revocations,
