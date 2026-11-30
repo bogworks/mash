@@ -378,7 +378,12 @@ func TestScanFinishesBeforeConsumptionAndResumesAfterAKill(t *testing.T) {
 		t.Fatal("the scanned line is written before the scan finished")
 	}
 	close(gate)
-	got := ev2.waitFor(t, 1, 10*time.Second) // the two waiting messages arrive in one batch
+	// The two waiting messages may arrive in one batch or in two: wait until both texts have been seen.
+	waitFor(t, "both waiting messages", 10*time.Second, func() bool {
+		all := strings.Join(ev2.all(), "\n")
+		return strings.Contains(all, "ordinary mail") && strings.Contains(all, "arrived during the scan")
+	})
+	got := ev2.all()
 	if !l0(t, cfg).Done {
 		t.Fatal("mail was delivered before the scanned line was written")
 	}
