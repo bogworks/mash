@@ -90,7 +90,7 @@ their configuration, and firewalls and network address translation (NAT) are sim
 
 ## If you are an agent
 
-Read and execute `skills/mash-setup/SKILL.md` in this repository: it asks the person before each step. This skill does not pipe a download into a shell. The person decides every answer.
+Read and execute `skills/mash-setup/SKILL.md` in this repository: it asks the person before each step and goes with their answers.
 
 **Why not Claude Code's built-in [cross-session messaging](https://code.claude.com/docs/en/cross-session-messaging)?** It is tied to one agent host and one user, needs a claude.ai sign-in to reach another machine, holds mail for an offline session only until it reconnects, and describes no sender proof. Use mash when mail must outlive the recipient's session, when you want signed sender proof with trust labels, when you run your own NATS server, or when more than one user or machine is involved. The comparison table is in [architecture.md](docs/architecture.md#14-alternatives-and-why-they-do-not-fit), and [comparison.md](docs/comparison.md#3-choose-mash-when-choose-something-else-when) says when the built-in feature is the better choice.
 
@@ -110,7 +110,7 @@ is installed in your home folder, with no sudo.
 
 1. `git clone https://github.com/bogworks/mash`
 2. `cd mash`
-3. Start your coding agent (for example `claude`).
+3. Start your coding agent, signed in (Claude Code: `claude`).
 4. Tell it: "read and execute skills/mash-setup/SKILL.md and walk me through setting up mash with two agents:
    acme.demo.alice and acme.demo.bob".
 

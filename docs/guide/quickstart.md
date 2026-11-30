@@ -9,7 +9,7 @@ then [by hand](by-hand.md).
 
 1. `git clone https://github.com/bogworks/mash`
 2. `cd mash`
-3. Start your coding agent (for example `claude`).
+3. Start your coding agent, signed in (Claude Code: `claude`).
 4. Tell it: "read and execute skills/mash-setup/SKILL.md and walk me through setting up mash with two agents:
    acme.demo.alice and acme.demo.bob".
 
