@@ -4,10 +4,6 @@ All notable user-facing changes to mash are recorded here. The format follows [K
 
 ## [Unreleased]
 
-### Changed
-
-- **`mashctl` checks an account record before it pushes it and proves each write by the record every server applies.** The record must be signed by the operator key or a signing key the operator permits, or it is not pushed. After a write, a server is proved by the record it applies now; a server that has not loaded the account yet is proved by its stored record. The output names the servers proved each way, and a server that cannot be proved is named and the command exits 1.
-
 ## [0.6.1] - 2026-11-27
 
 ### Summary

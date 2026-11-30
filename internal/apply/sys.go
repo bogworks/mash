@@ -144,8 +144,8 @@ const appliedWindow = 2 * time.Second
 
 // AppliedAll asks every server for the account record it applies ($SYS.REQ.ACCOUNT.<account>.INFO, answered by every
 // server from its running state) and collects the replies on a fresh inbox, keyed by server ID. It collects until
-// appliedWindow has passed since the request, or earlier once a reply has arrived and no new one came for
-// settleTimeout. No reply within the window is the no-answer error. A server that has not loaded the account (no
+// appliedWindow has passed since the request, never earlier: a quiet period after the first replies does not end
+// it, so a slow server outside the list is still judged. No reply within the window is the no-answer error. A server that has not loaded the account (no
 // user of it has connected since the server started) answers with an error, "Account <account> does not exist": that
 // is Applied.NotLoaded, not a failure. Any other error is Applied.Err. A repeat from a server already seen, a reply
 // that is not readable and one that names no server ID are ignored. A reply over maxInfoReply, a record over the
@@ -169,9 +169,6 @@ func (n NATS) AppliedAll(ctx context.Context, account string) (map[string]Applie
 	replies := 0
 	for ctx.Err() == nil {
 		wait := time.Until(deadline)
-		if len(out) > 0 {
-			wait = min(wait, settleTimeout)
-		}
 		if wait <= 0 {
 			break
 		}
