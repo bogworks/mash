@@ -143,6 +143,11 @@ The numbered steps are what the command does in each state, and the manual path 
      shortened list of the bullets below it.
    * **Upgrading:** at least one sentence of paragraph text before any list: what an operator must do after upgrading
      (steps may follow as a list), or, when there is nothing to do, the sentence "Nothing to do."
+   A release may also list the documentation it requires in `docs/release-notes/X.Y.Z.requires`, one requirement
+   per line as `<file> | <phrase> | <why>` (blank lines and lines starting with `#` are ignored). The gate reads the
+   file at X, never the working tree, and refuses unless each named file exists at X and contains the phrase as a
+   plain, case-sensitive substring; `<why>` names the requirement and may not be empty. A malformed line is refused
+   by number. With no such file there is nothing to check.
    Merge it and take its merge commit as X.
 3. **Gate, before tagging:** `scripts/release-check <X> <version>` (for example `… 3f2a… 0.5.6`). It fetches main from
    the release repository (never a configured origin), checks X is an ancestor, reads X's check runs through `gh`

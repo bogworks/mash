@@ -113,7 +113,7 @@ func TestProveLiveRecordSignedByAnAccountKeyIsNotProved(t *testing.T) {
 		t.Fatalf("%+v", p)
 	}
 	t.Logf("not proved: s1 %s", p.NotProved["s1"])
-	if !strings.Contains(p.NotProved["s1"], "applies another record") {
-		t.Fatalf("a loaded server should be refused by the record it applies: %q", p.NotProved["s1"])
+	if !strings.Contains(p.NotProved["s1"], "the pushed record fails the local check") {
+		t.Fatalf("a loaded server should be refused by the local check: %q", p.NotProved["s1"])
 	}
 }
