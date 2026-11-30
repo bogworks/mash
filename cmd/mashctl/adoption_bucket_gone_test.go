@@ -32,6 +32,19 @@ func adoptionNames(t *testing.T, js jetstream.JetStream) []string {
 	return got
 }
 
+// requireOldValue fails unless the old bucket still holds the value the test put in it.
+func requireOldValue(t *testing.T, js jetstream.JetStream) {
+	t.Helper()
+	kv, err := js.KeyValue(context.Background(), oldAdoptionBucket)
+	if err != nil {
+		t.Fatalf("the old bucket is gone: %v", err)
+	}
+	e, err := kv.Get(context.Background(), "old-key")
+	if err != nil || string(e.Value()) != "old-value" {
+		t.Fatalf("the old bucket's data changed: %v", err)
+	}
+}
+
 // After init, Alice's server has no adoption bucket, and a second init does not make one. An old bucket that is
 // already there stays.
 func TestInitMakesNoAdoptionBucket(t *testing.T) {
@@ -57,15 +70,17 @@ func TestInitMakesNoAdoptionBucket(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := js.CreateKeyValue(context.Background(), jetstream.KeyValueConfig{Bucket: oldAdoptionBucket}); err != nil {
+	kv, err := js.CreateKeyValue(context.Background(), jetstream.KeyValueConfig{Bucket: oldAdoptionBucket})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := kv.Put(context.Background(), "old-key", []byte("old-value")); err != nil {
 		t.Fatal(err)
 	}
 	if out, errb, code := a.init(); code != 0 {
 		t.Fatalf("init over an old bucket: %d\n%s\n%s", code, out, errb)
 	}
-	if _, err := js.KeyValue(context.Background(), oldAdoptionBucket); err != nil {
-		t.Fatalf("init removed the old bucket: %v", err)
-	}
+	requireOldValue(t, js)
 }
 
 // A server that already has an old mash-adoption bucket (Bob's, from an older mash): init succeeds and leaves it
@@ -95,7 +110,11 @@ func TestDoctorIgnoresAnOldAdoptionBucket(t *testing.T) {
 	}
 	without := run()
 
-	if _, err := f.js.CreateKeyValue(ctx, jetstream.KeyValueConfig{Bucket: oldAdoptionBucket}); err != nil {
+	kv, err := f.js.CreateKeyValue(ctx, jetstream.KeyValueConfig{Bucket: oldAdoptionBucket})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := kv.Put(ctx, "old-key", []byte("old-value")); err != nil {
 		t.Fatal(err)
 	}
 	if got := adoptionNames(t, f.js); len(got) != 1 || got[0] != "KV_"+oldAdoptionBucket {
@@ -103,9 +122,7 @@ func TestDoctorIgnoresAnOldAdoptionBucket(t *testing.T) {
 	}
 	// Init over it, as after an upgrade: it succeeds and does not delete the bucket.
 	makeStorageFor(t, f.e)
-	if _, err := f.js.KeyValue(ctx, oldAdoptionBucket); err != nil {
-		t.Fatalf("init removed the old bucket: %v", err)
-	}
+	requireOldValue(t, f.js)
 
 	with := run()
 	for i, args := range argSets {
@@ -121,6 +138,7 @@ func TestDoctorIgnoresAnOldAdoptionBucket(t *testing.T) {
 	if with[0].code != 0 || !strings.Contains(with[0].out, "No problems, 1 warning.") {
 		t.Errorf("doctor with an old bucket: exit %d\n%s", with[0].code, with[0].out)
 	}
+	requireOldValue(t, f.js) // doctor, run five ways above, did not touch the data either
 	rep, by, code := doctorJSON(t, f.run(t))
 	if code != 0 || rep.Problems != 0 || rep.Warnings != 1 || by["storage"].State != "ok" || by["keys"].State != "warn" {
 		t.Errorf("doctor --json with an old bucket: %d %+v", code, rep)
