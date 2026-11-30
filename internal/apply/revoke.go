@@ -69,6 +69,14 @@ type RevokeParams struct {
 	VerifyWait  time.Duration
 	// Now is the revocation time; nil means time.Now. NATS refuses a user JWT issued at or before it.
 	Now func() time.Time
+	// At is the revocation time per key: a key in At is stamped with its time, a key absent from At with the call's
+	// single Now stamp. Every key of At must be in the users of the call and every time must be non-zero.
+	//
+	// Why (REQ-018): a migrated key is revoked one second before its new credential's issue time, so the old
+	// credential is refused while the credential issued after it stays valid. NATS refuses a user JWT issued at or
+	// before the revocation time, so one stamp for every key would either leave the old credential valid or revoke
+	// the new one.
+	At map[string]time.Time
 }
 
 // RevokeResult says what a RevokeUsers call did.
@@ -89,8 +97,8 @@ type RevokeResult struct {
 }
 
 // RevokeUsers adds a revocation for each user public key to the account JWT, re-signs it with the operator key and
-// pushes it to every known server. A key whose revocation is older than now is raised to now (a JWT issued after the
-// old time would otherwise stay valid); one that already covers now is left as it is. A revocation is never lowered or
+// pushes it to every known server. A key whose revocation is older than its time (p.At[key], else now) is raised to
+// it (a JWT issued after the old time would otherwise stay valid); one that already covers now is left as it is. A revocation is never lowered or
 // removed. Every key is validated before any I/O.
 func RevokeUsers(ctx context.Context, p RevokeParams, users []string) (RevokeResult, error) {
 	var res RevokeResult
@@ -100,6 +108,21 @@ func RevokeUsers(ctx context.Context, p RevokeParams, users []string) (RevokeRes
 	for _, u := range users {
 		if !nkeys.IsValidPublicUserKey(u) {
 			return res, fmt.Errorf("revoke: %q is not a NATS user public key (U, then 55 upper-case base32 characters)", u)
+		}
+	}
+	for k, at := range p.At {
+		if at.IsZero() {
+			return res, fmt.Errorf("revoke: the revocation time for %q is zero", k)
+		}
+		found := false
+		for _, u := range users {
+			if u == k {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return res, fmt.Errorf("revoke: a revocation time was given for %q, which is not one of the keys to revoke", k)
 		}
 	}
 	if p.Servers < 0 {
@@ -214,6 +237,10 @@ func RevokeUsers(ctx context.Context, p RevokeParams, users []string) (RevokeRes
 			claims.Revocations = jwt.RevocationList{}
 		}
 		for _, u := range dedupe(users) {
+			stamp := stamp
+			if at, ok := p.At[u]; ok {
+				stamp = at
+			}
 			old, has := claims.Revocations[u]
 			if has && old >= stamp.Unix() {
 				res.Already = append(res.Already, u)
