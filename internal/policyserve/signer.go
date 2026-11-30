@@ -23,8 +23,8 @@ const clockTick = 20 * time.Millisecond
 // Keys is the part of the key store the service uses.
 type Keys interface {
 	Operator() (nkeys.KeyPair, string, error)
-	GroupKey(group string, create bool) (nkeys.KeyPair, error)
-	GroupPublics() (map[string]string, error)
+	EndpointKey(sender string, create bool) (nkeys.KeyPair, error)
+	EndpointPublics() (map[string]string, error)
 }
 
 var _ Keys = (*ctlkeys.Authority)(nil)
@@ -41,8 +41,8 @@ type Issuer struct {
 	// Resolver reads the account JWT from every server.
 	Resolver apply.Resolver
 	Account  string
-	// Owner is the owner this service applies list sets for. Only the signing keys of its groups ("owner.group") are
-	// replaced; the keys of other owners' groups are kept as they are.
+	// Owner is the owner this service applies list sets for. Only the signing keys of its endpoints ("owner.group.name")
+	// are replaced; the keys of other owners' endpoints are kept as they are.
 	Owner string
 	Trust apply.Trust
 	// Servers is the declared server count (0 none given).
@@ -124,10 +124,10 @@ func SigningPub(ks any) (string, error) {
 	return "", fmt.Errorf("account signing key: %w", err)
 }
 
-// keptFrom splits the signing keys of base. kept is the other owners' group keys of the key store (group -> public
+// keptFrom splits the signing keys of base. kept is the other owners' endpoint keys of the key store (sender -> public
 // key) that base also carries: the ones the next account JWT retains, and the ones the generation read must find. A
 // key store key of another owner that base does not carry is in neither. mine are this owner's keys in base, which are
-// rebuilt from the list set. nonMash are the scoped signing keys of base that are not an owner group key of the key
+// rebuilt from the list set. nonMash are the scoped signing keys of base that are not an endpoint key of the key
 // store: another tool's keys, which Sign carries unchanged on every generation, whatever their template (ADR 0204).
 func (s *Issuer) keptFrom(base *jwt.AccountClaims) (kept map[string]string, mine, nonMash []string, err error) {
 	kept, mine, nonMash, _, err = s.splitKeys(base)
@@ -136,19 +136,19 @@ func (s *Issuer) keptFrom(base *jwt.AccountClaims) (kept map[string]string, mine
 
 // splitKeys is keptFrom that also returns plain: every plain (unscoped) signing key of base. A plain key is never
 // non-mash: the account's other issuers (the admin and connected users', the configured signing_key) use them, and they
-// are carried unchanged. A scoped key that is not an owner group key of the key store is non-mash: it is carried too,
+// are carried unchanged. A scoped key that is not an endpoint key of the key store is non-mash: it is carried too,
 // whatever its template.
 func (s *Issuer) splitKeys(base *jwt.AccountClaims) (kept map[string]string, mine, nonMash, plain []string, err error) {
-	ours, err := s.Keys.GroupPublics()
+	ours, err := s.Keys.EndpointPublics()
 	if err != nil {
-		return nil, nil, nil, nil, fmt.Errorf("group keys: %w", err)
+		return nil, nil, nil, nil, fmt.Errorf("endpoint keys: %w", err)
 	}
 	if s.Owner == "" {
 		return nil, nil, nil, nil, errors.New("the issuer has no address prefix: cannot tell which signing keys are its own")
 	}
-	groupOf := map[string]string{} // public key -> owner group
-	for g, pub := range ours {
-		groupOf[pub] = g
+	senderOf := map[string]string{} // public key -> endpoint sender
+	for e, pub := range ours {
+		senderOf[pub] = e
 	}
 	kept = map[string]string{}
 	for _, k := range base.SigningKeys.Keys() {
@@ -157,7 +157,7 @@ func (s *Issuer) splitKeys(base *jwt.AccountClaims) (kept map[string]string, min
 			plain = append(plain, k)
 			continue
 		}
-		g, held := groupOf[k]
+		g, held := senderOf[k]
 		if _, scoped := sc.(*jwt.UserScope); !scoped || !held {
 			nonMash = append(nonMash, k)
 			continue
@@ -183,7 +183,7 @@ func (s *Issuer) Plain(ctx context.Context) ([]string, error) {
 }
 
 // Kept is the scoped signing keys the next account JWT keeps beside this owner's, as Sign retains them: the owner
-// group keys of other owners that the account JWT the servers hold now carries. It maps group to public key and is
+// endpoint keys of other owners that the account JWT the servers hold now carries. It maps sender to public key and is
 // never nil. Another tool's scoped key is carried and is not listed (ADR 0204). generation is
 // the one about to be signed; the rule is the same for every generation.
 func (s *Issuer) Kept(ctx context.Context, generation uint64) (map[string]string, error) {
@@ -199,7 +199,7 @@ func (s *Issuer) Kept(ctx context.Context, generation uint64) (map[string]string
 }
 
 // Foreign is another tool's scoped signing keys of the account JWT the servers hold now, as Sign carries them
-// unchanged: every scoped key that is not an owner group key of the key store. It maps public key to
+// unchanged: every scoped key that is not an endpoint key of the key store. It maps public key to
 // policyapply.ScopeKey of its scope (the form of policyapply.Candidate.Foreign) and is never nil. No key is refused, whatever its
 // template (ADR 0204).
 func (s *Issuer) Foreign(ctx context.Context) (map[string]string, error) {
@@ -220,11 +220,11 @@ func (s *Issuer) Foreign(ctx context.Context) (map[string]string, error) {
 }
 
 // Sign builds the account JWT of a generation: the account JWT the servers hold now, with the scoped signing keys
-// replaced by one per group of c (the group's key from the key store, role = group, the template compiled from c).
+// replaced by one per endpoint of c (the endpoint's key from the key store, role = sender, its whole template).
 // The other owners' signing keys it carries are kept (see Kept). Everything else in it (limits, exports, revocations,
 // the account's own settings) is kept. Plain signing keys and another tool's scoped signing keys (a scoped key that is
-// not an owner group key of the key store) are carried unchanged, key and scope, on every generation, the first
-// included (ADR 0204). None is refused, whatever its template. This owner's group keys are rebuilt
+// not an endpoint key of the key store) are carried unchanged, key and scope, on every generation, the first
+// included (ADR 0204). None is refused, whatever its template. This owner's endpoint keys are rebuilt
 // from the list set. It implements policyapply.Signer.
 func (s *Issuer) Sign(rec listset.Record, c *listset.Compiled) (string, error) {
 	base, err := s.current(s.Ctx)
@@ -238,27 +238,26 @@ func (s *Issuer) Sign(rec listset.Record, c *listset.Compiled) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	pubs := make([]string, len(c.Templates))
-	for i, tpl := range c.Templates {
-		kp, err := s.Keys.GroupKey(tpl.Group, false)
+	pubs := make([]string, len(c.Endpoints))
+	for i, ep := range c.Endpoints {
+		kp, err := s.Keys.EndpointKey(ep.Sender, false)
 		if err != nil {
-			return "", fmt.Errorf("owner group %s: %w", tpl.Group, err)
+			return "", fmt.Errorf("endpoint %s: %w", ep.Sender, err)
 		}
 		pubs[i], err = kp.PublicKey()
 		kp.Wipe()
 		if err != nil {
-			return "", fmt.Errorf("owner group %s: %w", tpl.Group, err)
+			return "", fmt.Errorf("endpoint %s: %w", ep.Sender, err)
 		}
 	}
 	for _, k := range mine {
 		delete(base.SigningKeys, k) // this owner's: rebuilt below from the list set
 	}
-	for i, tpl := range c.Templates {
-		pub := pubs[i]
+	for i, ep := range c.Endpoints {
 		sc := jwt.NewUserScope()
-		sc.Key = pub
-		sc.Role = tpl.Group
-		sc.Template.Permissions = tpl.Permissions
+		sc.Key = pubs[i]
+		sc.Role = ep.Sender
+		sc.Template.Permissions = ep.Permissions
 		base.SigningKeys.AddScopedSigner(sc)
 	}
 	if err := s.waitAfter(s.Ctx, base.IssuedAt); err != nil {
@@ -316,15 +315,15 @@ func (s *Issuer) Revoke(ctx context.Context, pubs []string) (string, error) {
 	return tok, nil
 }
 
-// GroupSigner signs user JWTs with the owner groups' scoped keys of the key store (policyapply.GroupSigner). It never
+// EndpointSigner signs user JWTs with the endpoints' scoped keys of the key store (policyapply.EndpointSigner). It never
 // creates a key.
-type GroupSigner struct{ Keys Keys }
+type EndpointSigner struct{ Keys Keys }
 
-var _ policyapply.GroupSigner = GroupSigner{}
+var _ policyapply.EndpointSigner = EndpointSigner{}
 
-// SignUser implements policyapply.GroupSigner.
-func (g GroupSigner) SignUser(group string, uc *jwt.UserClaims) (string, error) {
-	kp, err := g.Keys.GroupKey(group, false)
+// SignUser implements policyapply.EndpointSigner.
+func (g EndpointSigner) SignUser(sender string, uc *jwt.UserClaims) (string, error) {
+	kp, err := g.Keys.EndpointKey(sender, false)
 	if err != nil {
 		return "", err
 	}

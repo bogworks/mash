@@ -4,7 +4,8 @@ import (
 	"errors"
 	"slices"
 	"sort"
-	"strings"
+
+	"github.com/nats-io/jwt/v2"
 )
 
 // Stages name where a Refusal came from.
@@ -19,11 +20,11 @@ const (
 	StageSize = "size"
 )
 
-// Template changes.
+// Endpoint changes.
 const (
-	TemplateAdded   = "added"
-	TemplateRemoved = "removed"
-	TemplateChanged = "changed"
+	EndpointAdded   = "added"
+	EndpointRemoved = "removed"
+	EndpointChanged = "changed"
 )
 
 // Plan is what applying a new list set would do, computed without signing, pushing, revoking or writing anything
@@ -41,21 +42,13 @@ type Plan struct {
 	Refusals []Refusal `json:"refusals"`
 	// Receivers is, per sender and verb, the receivers added and removed, sorted by sender then verb (mail, prompt,
 	// status, heartbeat). A sender that is new has everything added; one that leaves has everything removed. The
-	// comparison is of effective reach, the addresses each credential would reach once its tags are expanded through
-	// its template (Check's simulation), over the addresses either set names. A pair with no difference is absent.
+	// comparison is of effective reach, the addresses each endpoint template would reach (Check's simulation), over
+	// the addresses either set names. A pair with no difference is absent.
 	Receivers []ReceiverChange `json:"receivers"`
-	// Templates is the group templates added, removed or changed, sorted by group.
-	Templates []TemplateChange `json:"templates"`
-	// Tags is the senders of the new set whose tags are new or differ, sorted by sender. A sender that leaves has no
-	// entry.
-	Tags []TagChange `json:"tags"`
-	// RotateAndRevoke is the senders whose tags narrowed (see Narrowed), sorted. Their old credential would keep the
-	// removed reach, so REQ-014 requires a new credential and the old one revoked.
-	RotateAndRevoke []string `json:"rotate_and_revoke"`
-	// NewCredential is the senders whose tags changed but did not narrow, sorted: they need a new credential and
-	// nothing is revoked.
-	NewCredential []string `json:"new_credential"`
-	// Revoke is the senders in force that are not in the new set, sorted: every key issued for them is revoked.
+	// Endpoints is the per-endpoint templates added, removed or changed, sorted by sender. Narrowing a sender is a
+	// change of its template (REQ-004): no credential is revoked or issued for it.
+	Endpoints []EndpointChange `json:"endpoints"`
+	// Revoke is the senders in force that are not in the new set, sorted: the key issued for them is revoked.
 	Revoke []string `json:"revoke"`
 	// FirstCredential is the senders new to the set, sorted: they need a first credential.
 	FirstCredential []string `json:"first_credential"`
@@ -80,47 +73,19 @@ type ReceiverChange struct {
 	Removed []string `json:"removed"`
 }
 
-// TemplateChange is one group's template that is added, removed or changed.
+// EndpointChange is one sender's endpoint template that is added, removed or changed.
 //
-// Applying a changed template on a scoped key disconnects every open connection under that key (AT-011, ADR 0097);
-// the clients reconnect and are bound by the new template, with no re-issue needed. Disconnects is true for a changed
-// template, and DisconnectedSenders lists the senders of the group that are in force and stay in the new set, sorted.
-// A removed template's senders are all revoked and an added template has no connections, so neither disconnects
-// anything beyond the revokes.
-type TemplateChange struct {
-	Group               string   `json:"group"`
-	Change              string   `json:"change"`
-	Disconnects         bool     `json:"disconnects"`
-	DisconnectedSenders []string `json:"disconnected_senders"`
-}
-
-// TagChange is one sender's tags before and after, each sorted. Old is empty for a new sender.
-type TagChange struct {
-	Sender string   `json:"sender"`
-	Old    []string `json:"old"`
-	New    []string `json:"new"`
-}
-
-// Narrowed reports whether a sender's tags narrowed from old to next: an allow tag is removed, or a deny tag is added.
-// The deny sentinel (NoDenyTag) is neither: it is not an exception, it only keeps a user of a deny key able to
-// connect, so adding or removing it never narrows.
-//
-// Anything else that changes the tags is widened only (an allow tag added, or a deny tag removed, or the sentinel
-// changed): the sender needs a new credential, and the old one keeps no reach the new set removes. A change that
-// both narrows and widens counts as narrowed. A template-only change, such as a verb flip, changes no tags and so is
-// neither: it is reported as the disconnect of its group.
-func Narrowed(old, next []string) bool {
-	for _, t := range old {
-		if strings.HasPrefix(t, AllowTag+":") && !slices.Contains(next, t) {
-			return true
-		}
-	}
-	for _, t := range next {
-		if strings.HasPrefix(t, DenyTag+":") && t != NoDenyTag && !slices.Contains(old, t) {
-			return true
-		}
-	}
-	return false
+// Applying a changed template on a scoped key disconnects every open connection of that sender (AT-011, ADR 0097);
+// the client reconnects and is bound by the new template, with no re-issue needed. Disconnects is true for a changed
+// template. An added template has no connections, and a removed one is revoked (Plan.Revoke). AddedLines and
+// RemovedLines are the permission lines that differ, each written "<pub|sub> <allow|deny> <subject>", sorted; both are
+// empty for an added or removed endpoint.
+type EndpointChange struct {
+	Sender       string   `json:"sender"`
+	Change       string   `json:"change"`
+	Disconnects  bool     `json:"disconnects"`
+	AddedLines   []string `json:"added_lines"`
+	RemovedLines []string `json:"removed_lines"`
 }
 
 var stageRank = map[string]int{StageInForce: 0, StageValidate: 1, StageCheck: 2, StageSize: 3}
@@ -134,8 +99,8 @@ var stageRank = map[string]int{StageInForce: 0, StageValidate: 1, StageCheck: 2,
 // is nothing sound to compare with.
 func DryRun(inForce *ListSet, next ListSet, servers []ServerLimits) Plan {
 	p := Plan{
-		Refusals: []Refusal{}, Receivers: []ReceiverChange{}, Templates: []TemplateChange{}, Tags: []TagChange{},
-		RotateAndRevoke: []string{}, NewCredential: []string{}, Revoke: []string{}, FirstCredential: []string{},
+		Refusals: []Refusal{}, Receivers: []ReceiverChange{}, Endpoints: []EndpointChange{},
+		Revoke: []string{}, FirstCredential: []string{},
 	}
 	refuse := func(stage string, ps []Problem) {
 		for _, q := range ps {
@@ -163,7 +128,7 @@ func DryRun(inForce *ListSet, next ListSet, servers []ServerLimits) Plan {
 		if err := Check(next, newC); err != nil {
 			refuse(StageCheck, problemsOf(err))
 		}
-		refuse(StageSize, SizeCheck(newC, servers))
+		refuse(StageSize, SizeCheck(newC, 0, servers))
 	}
 
 	if len(p.Refusals) == 0 {
@@ -174,8 +139,8 @@ func DryRun(inForce *ListSet, next ListSet, servers []ServerLimits) Plan {
 	}
 	if len(p.Refusals) > 0 {
 		p.Refused = true
-		p.Receivers, p.Templates, p.Tags = []ReceiverChange{}, []TemplateChange{}, []TagChange{}
-		p.RotateAndRevoke, p.NewCredential, p.Revoke, p.FirstCredential = []string{}, []string{}, []string{}, []string{}
+		p.Receivers, p.Endpoints = []ReceiverChange{}, []EndpointChange{}
+		p.Revoke, p.FirstCredential = []string{}, []string{}
 		p.Exceptions = nil
 		sort.SliceStable(p.Refusals, func(i, j int) bool {
 			a, b := p.Refusals[i], p.Refusals[j]
@@ -205,47 +170,42 @@ func problemsOf(err error) []Problem {
 
 // diff fills the change lists. oldM and oldC are nil when nothing is in force.
 func (p *Plan) diff(oldM *model, oldC *Compiled, newM *model, newC *Compiled) error {
-	oldUsers := map[string]User{}
-	oldTpl := map[string]string{}
+	oldEps := map[string]EndpointTemplate{}
 	var universe []string
 	if oldC != nil {
-		for _, u := range oldC.Users {
-			oldUsers[u.Sender] = u
-		}
-		for _, t := range oldC.Templates {
-			oldTpl[t.Group] = permKey(t)
+		for _, e := range oldC.Endpoints {
+			oldEps[e.Sender] = e
 		}
 		universe = universeNamed(oldM)
 	}
-	newUsers := map[string]User{}
-	newTpl := map[string]string{}
-	for _, u := range newC.Users {
-		newUsers[u.Sender] = u
-	}
-	for _, t := range newC.Templates {
-		newTpl[t.Group] = permKey(t)
+	newEps := map[string]EndpointTemplate{}
+	for _, e := range newC.Endpoints {
+		newEps[e.Sender] = e
 	}
 	universe = append(universe, universeNamed(newM)...)
 	slices.Sort(universe)
 	universe = slices.Compact(universe)
 
-	// Receivers, from the effective reach of each credential.
 	senders := map[string]bool{}
-	for s := range oldUsers {
+	for s := range oldEps {
 		senders[s] = true
 	}
-	for s := range newUsers {
+	for s := range newEps {
 		senders[s] = true
 	}
 	for _, s := range sortedKeys(senders) {
+		o, inOld := oldEps[s]
+		n, inNew := newEps[s]
+
+		// Receivers, from the effective reach of each endpoint template.
 		var before, after map[Verb][]string
 		var err error
-		if _, ok := oldUsers[s]; ok {
+		if inOld {
 			if before, err = reachOver(oldC, s, universe); err != nil {
 				return err
 			}
 		}
-		if _, ok := newUsers[s]; ok {
+		if inNew {
 			if after, err = reachOver(newC, s, universe); err != nil {
 				return err
 			}
@@ -257,73 +217,39 @@ func (p *Plan) diff(oldM *model, oldC *Compiled, newM *model, newC *Compiled) er
 				p.Receivers = append(p.Receivers, ReceiverChange{s, v, added, removed})
 			}
 		}
-	}
 
-	// Templates.
-	groups := map[string]bool{}
-	for g := range oldTpl {
-		groups[g] = true
-	}
-	for g := range newTpl {
-		groups[g] = true
-	}
-	for _, g := range sortedKeys(groups) {
-		o, inOld := oldTpl[g]
-		n, inNew := newTpl[g]
-		tc := TemplateChange{Group: g, DisconnectedSenders: []string{}}
-		switch {
-		case !inOld:
-			tc.Change = TemplateAdded
-		case !inNew:
-			tc.Change = TemplateRemoved
-		case o != n:
-			tc.Change = TemplateChanged
-			tc.Disconnects = true
-			for _, s := range sortedKeys(senders) {
-				_, wasIn := oldUsers[s]
-				_, stays := newUsers[s]
-				if a, _ := parseAddress(s); wasIn && stays && a.groupKey() == g {
-					tc.DisconnectedSenders = append(tc.DisconnectedSenders, s)
-				}
-			}
-		default:
-			continue
-		}
-		p.Templates = append(p.Templates, tc)
-	}
-
-	// Tags and credentials.
-	for _, s := range sortedKeys(senders) {
-		o, inOld := oldUsers[s]
-		n, inNew := newUsers[s]
+		// Endpoint templates and credentials.
 		switch {
 		case !inNew:
 			p.Revoke = append(p.Revoke, s)
+			p.Endpoints = append(p.Endpoints, EndpointChange{Sender: s, Change: EndpointRemoved, AddedLines: []string{}, RemovedLines: []string{}})
 		case !inOld:
 			p.FirstCredential = append(p.FirstCredential, s)
-			p.Tags = append(p.Tags, TagChange{s, []string{}, nonNil(n.Tags)})
-		case !slices.Equal(o.Tags, n.Tags):
-			p.Tags = append(p.Tags, TagChange{s, nonNil(o.Tags), nonNil(n.Tags)})
-			if Narrowed(o.Tags, n.Tags) {
-				p.RotateAndRevoke = append(p.RotateAndRevoke, s)
-			} else {
-				p.NewCredential = append(p.NewCredential, s)
+			p.Endpoints = append(p.Endpoints, EndpointChange{Sender: s, Change: EndpointAdded, AddedLines: []string{}, RemovedLines: []string{}})
+		default:
+			ol, nl := permLines(o.Permissions), permLines(n.Permissions)
+			if added, removed := without(nl, ol), without(ol, nl); len(added) > 0 || len(removed) > 0 {
+				p.Endpoints = append(p.Endpoints, EndpointChange{Sender: s, Change: EndpointChanged, Disconnects: true, AddedLines: added, RemovedLines: removed})
 			}
 		}
 	}
 	return nil
 }
 
-// permKey is a canonical form of a template's permissions, independent of line order.
-func permKey(t Template) string {
-	var b strings.Builder
-	for _, l := range [][]string{t.Permissions.Pub.Allow, t.Permissions.Pub.Deny, t.Permissions.Sub.Allow, t.Permissions.Sub.Deny} {
-		c := slices.Clone(l)
-		slices.Sort(c)
-		b.WriteString(strings.Join(c, "\x00"))
-		b.WriteString("\x01")
+// permLines is the permission lines of p, each "<pub|sub> <allow|deny> <subject>", sorted without repeats: a canonical
+// form independent of line order.
+func permLines(p jwt.Permissions) []string {
+	var out []string
+	for _, d := range []struct {
+		dir, kind string
+		lines     []string
+	}{{"pub", "allow", p.Pub.Allow}, {"pub", "deny", p.Pub.Deny}, {"sub", "allow", p.Sub.Allow}, {"sub", "deny", p.Sub.Deny}} {
+		for _, l := range d.lines {
+			out = append(out, d.dir+" "+d.kind+" "+l)
+		}
 	}
-	return b.String()
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 // without returns the elements of a that are not in b, in order, never nil.
@@ -337,13 +263,6 @@ func without(a, b []string) []string {
 	return out
 }
 
-func nonNil(s []string) []string {
-	if s == nil {
-		return []string{}
-	}
-	return slices.Clone(s)
-}
-
 func sortedKeys(m map[string]bool) []string {
 	out := make([]string, 0, len(m))
 	for k := range m {
@@ -351,4 +270,11 @@ func sortedKeys(m map[string]bool) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+func nonNil(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return slices.Clone(s)
 }

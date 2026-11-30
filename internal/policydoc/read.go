@@ -197,7 +197,7 @@ type DiffPlan struct {
 	listset.Plan
 	// SizeLimits says which limits the size check used: "default" (the apply checks each server's own).
 	SizeLimits string `json:"size_limits"`
-	// inboxUnchecked is true when the caller passed no FailClosedFunc, so the inbox and narrowing checks were not run.
+	// inboxUnchecked is true when the caller passed no FailClosedFunc, so the inbox check was not run.
 	inboxUnchecked bool
 }
 
@@ -209,17 +209,13 @@ var ErrOwnerNeeded = errors.New("--owner is needed to check a first list set's o
 // suspended; the apply refuses it before pushing anything.
 const StageInbox = "inbox"
 
-// StageNarrowing is the stage of the refusal Diff reports for a change that narrows an existing sender by tags, which
-// the apply refuses before pushing anything (it needs a new credential for that sender).
-const StageNarrowing = "narrowing"
-
 // FailClosedFunc is the apply's own pre-push checks (policyserve.FailClosed, bound to the inbox source): the refusals
 // the Applier would give for moving from prev (nil when nothing is in force) to target, with its stages and texts.
 // policydoc cannot import policyserve, so the caller passes it in.
 type FailClosedFunc func(ctx context.Context, prev, target *listset.Compiled) ([]listset.Refusal, error)
 
-// InboxNotCheckedLine says the apply's inbox and narrowing checks were not run, when Diff got no FailClosedFunc.
-const InboxNotCheckedLine = "inbox not checked: the apply's inbox and narrowing checks were not run, so it may still refuse"
+// InboxNotCheckedLine says the apply's inbox check was not run, when Diff got no FailClosedFunc.
+const InboxNotCheckedLine = "inbox not checked: the apply's inbox check was not run, so it may still refuse"
 
 // Diff decodes file (raw JSON) and returns what applying it would do. A document for another account is an error. A
 // document for an owner other than owner (when owner is empty, the owner of the list set in force; with none in force
@@ -295,8 +291,8 @@ func Diff(ctx context.Context, r Reader, file []byte, owner string, servers []li
 	if len(pre) > 0 {
 		p.Refusals = append(pre, p.Refusals...)
 		p.Refused = true
-		p.Receivers, p.Templates, p.Tags = []listset.ReceiverChange{}, []listset.TemplateChange{}, []listset.TagChange{}
-		p.RotateAndRevoke, p.NewCredential, p.Revoke, p.FirstCredential = []string{}, []string{}, []string{}, []string{}
+		p.Receivers, p.Endpoints = []listset.ReceiverChange{}, []listset.EndpointChange{}
+		p.Revoke, p.FirstCredential = []string{}, []string{}
 	}
 	dp.Plan = p
 	return dp, nil

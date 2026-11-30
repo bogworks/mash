@@ -13,20 +13,20 @@ import (
 	"github.com/bogworks/mash/internal/listset"
 )
 
-// The kept signers are the other owners' group keys that the account JWT carries; a group whose name merely starts
+// The kept signers are the other owners' endpoint keys that the account JWT carries; an endpoint whose owner merely starts
 // with the owner's name, without the dot, is another owner's. A key store key of another owner that the JWT does not
 // carry is neither kept (the gate would require it) nor retained by Sign (the target would lack it).
-func TestKeptSignersAreOtherOwnersGroupsInTheJWT(t *testing.T) {
+func TestKeptSignersAreOtherOwnersEndpointsInTheJWT(t *testing.T) {
 	op, _ := nkeys.CreateOperator()
 	acct, _ := nkeys.CreateAccount()
 	apub := pubOf(acct)
-	keys := storeKeys{op: op, groups: map[string]nkeys.KeyPair{
-		"foo.c": newGroupKey(), "bar.x": newGroupKey(), "foobar.y": newGroupKey(), "baz.absent": newGroupKey(),
+	keys := storeKeys{op: op, endpoints: map[string]nkeys.KeyPair{
+		"foo.c.x": newEndpointKey(), "bar.x.a": newEndpointKey(), "foobar.y.a": newEndpointKey(), "baz.absent.a": newEndpointKey(),
 	}}
 	ac := jwt.NewAccountClaims(apub)
-	for _, g := range []string{"foo.c", "bar.x", "foobar.y"} { // baz.absent is in the key store only
+	for _, g := range []string{"foo.c.x", "bar.x.a", "foobar.y.a"} { // baz.absent is in the key store only
 		sc := jwt.NewUserScope()
-		sc.Key, sc.Role = pubOf(keys.groups[g]), g
+		sc.Key, sc.Role = pubOf(keys.endpoints[g]), g
 		ac.SigningKeys.AddScopedSigner(sc)
 	}
 	tok, err := ac.Encode(op)
@@ -44,7 +44,7 @@ func TestKeptSignersAreOtherOwnersGroupsInTheJWT(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]string{"bar.x": pubOf(keys.groups["bar.x"]), "foobar.y": pubOf(keys.groups["foobar.y"])}
+	want := map[string]string{"bar.x.a": pubOf(keys.endpoints["bar.x.a"]), "foobar.y.a": pubOf(keys.endpoints["foobar.y.a"])}
 	if !maps.Equal(got, want) {
 		t.Errorf("got %v, want %v", got, want)
 	}
@@ -68,7 +68,7 @@ func TestKeptSignersAreOtherOwnersGroupsInTheJWT(t *testing.T) {
 	for _, pub := range got {
 		scopeOf(t, signed, pub) // every kept key is retained
 	}
-	if _, ok := signed.SigningKeys.GetScope(pubOf(keys.groups["baz.absent"])); ok {
+	if _, ok := signed.SigningKeys.GetScope(pubOf(keys.endpoints["baz.absent.a"])); ok {
 		t.Error("a key store key that the account JWT did not carry was added")
 	}
 }
@@ -80,8 +80,8 @@ func TestSignKeepsTheConfiguredAccountSigningKey(t *testing.T) {
 	op, _ := nkeys.CreateOperator()
 	acct, _ := nkeys.CreateAccount()
 	apub := pubOf(acct)
-	signing := newGroupKey()
-	keys := storeKeys{op: op, groups: map[string]nkeys.KeyPair{"foo.c": newGroupKey()}, signing: signing}
+	signing := newEndpointKey()
+	keys := storeKeys{op: op, endpoints: map[string]nkeys.KeyPair{"foo.c.x": newEndpointKey()}, signing: signing}
 	build := func(extra string, add func(*jwt.AccountClaims, string)) *Issuer {
 		ac := jwt.NewAccountClaims(apub)
 		ac.SigningKeys.Add(pubOf(signing))
@@ -127,13 +127,13 @@ func TestSignKeepsTheConfiguredAccountSigningKey(t *testing.T) {
 	if sc, _ := signed.SigningKeys.GetScope(pubOf(signing)); sc != nil {
 		t.Error("the account signing key became scoped")
 	}
-	scopeOf(t, signed, pubOf(keys.groups["foo.c"]))
+	scopeOf(t, signed, pubOf(keys.endpoints["foo.c.x"]))
 	// another tool's scoped key beside it is carried
-	if _, err := build(pubOf(newGroupKey()), addForeignScoped).Sign(listset.Record{Generation: 2}, c); err != nil {
+	if _, err := build(pubOf(newEndpointKey()), addForeignScoped).Sign(listset.Record{Generation: 2}, c); err != nil {
 		t.Errorf("another tool's scoped signing key was refused: %v", err)
 	}
 	// so is a zone-shaped scoped key: the key store, not the template, tells foreign keys
-	if _, err := build(pubOf(newGroupKey()), addZoneKey).Sign(listset.Record{Generation: 2}, c); err != nil {
+	if _, err := build(pubOf(newEndpointKey()), addZoneKey).Sign(listset.Record{Generation: 2}, c); err != nil {
 		t.Errorf("a zone-shaped scoped signing key was refused: %v", err)
 	}
 }

@@ -1,4 +1,4 @@
-// Package listset turns a list set into scoped-key permission templates and per-sender tags, and refuses to produce
+// Package listset turns a list set into one scoped-key permission template per sender, and refuses to produce
 // anything the NATS server would not enforce exactly as the lists say.
 //
 // The contract is mash-messaging-policy draft-2 (REQ-001 to REQ-006, AT-002, AT-004; ADR 0102). A list set is, for one
@@ -8,8 +8,8 @@
 // a front end: Lower turns a group file into a ListSet whose Rules hold the group rules, and everything below works on
 // the ListSet.
 //
-// Validate is pure. Compile validates, builds, and then runs Check on its own output; Check expands every sender's
-// tags through its template the way nats-server does and compares what the server would allow with what the lists
+// Validate is pure. Compile validates, builds, and then runs Check on its own output; Check simulates every sender's
+// template the way nats-server enforces it and compares what the server would allow with what the lists
 // give. Nothing is returned on any error.
 package listset
 

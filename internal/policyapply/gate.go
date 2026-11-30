@@ -26,12 +26,12 @@ type GateInput struct {
 	Compiled *listset.Compiled
 	// Previous is the generation before the target, nil for the first.
 	Previous *Candidate
-	// Expect is NewExpect for this change; its RevokedKeys are the target's.
+	// Expect is NewExpect for this change.
 	Expect Expect
-	// Signers are the expected scoped signing keys of the target (see Candidate.Signers). Required: Gate fails
-	// closed without them.
+	// Signers are the expected scoped signing keys of the target, one per endpoint (sender -> public key; see
+	// Candidate.Signers). Required: Gate fails closed without them.
 	Signers map[string]string
-	// KeptSigners are the scoped signing keys of other owners (group -> public key) that the account JWT keeps beside
+	// KeptSigners are the scoped signing keys of other owners (role -> public key) that the account JWT keeps beside
 	// Signers, for the target and the previous generation alike (see Candidate.Kept).
 	KeptSigners map[string]string
 	// ForeignSigners are another tool's scoped signing keys (public key -> ScopeKey) that the account JWT carries
@@ -46,29 +46,17 @@ type GateInput struct {
 	// as a previous generation with equal templates, signers and revocations does, is then read as the previous
 	// generation, not the target. When empty, the target is recognised by content alone.
 	TargetJWT string
-	// OldKeys maps each sender to its credentials issued before this change (the caller fills it from the issue
-	// record). Every sender with a credential-only reach, and every sender the change removes, needs an entry, and
-	// each of its keys must be in Expect.RevokedKeys: a tag-only narrowing leaves the old credential's reach in the
-	// template, and only revoking its key refuses it. Each key carries its issue time, because a server refuses a user
-	// JWT only when the revocation time is at or after the JWT's issue time: the gate requires that on every server.
-	OldKeys map[string][]OldKey
 	// Now gives the time stamped on the Status; nil means time.Now.
 	Now func() time.Time
 }
 
-// OldKey is one credential issued before the change: its user public key and the time its user JWT was issued (iat).
-type OldKey struct {
-	PublicKey string
-	IssuedAt  time.Time
-}
-
 func (in GateInput) target() Candidate {
-	return Candidate{Generation: in.Record.Generation, Compiled: in.Compiled, RevokedKeys: in.Expect.RevokedKeys, Signers: in.Signers, Kept: in.KeptSigners, Foreign: in.ForeignSigners, Plain: in.PlainSigners, RequiredPlain: in.RequiredPlainSigners}
+	return Candidate{Generation: in.Record.Generation, Compiled: in.Compiled, Signers: in.Signers, Kept: in.KeptSigners, Foreign: in.ForeignSigners, Plain: in.PlainSigners, RequiredPlain: in.RequiredPlainSigners}
 }
 
 // Gate judges the target generation and reports it. It collects every failure rather than stopping at the first.
-// Steps, in order: the server set is complete; each server's generation; each revoked key is on every server; every
-// witness is closed; every removed reach is refused on every server with the old credential, and every credential-only reach with the target credential. The state is applied only with no failure and
+// Steps, in order: the server set is complete; each server's generation; every witness is closed; every removed
+// reach is refused on every server for a name-only credential signed by the endpoint's own scoped key. The state is applied only with no failure and
 // every server on the target, else partial. An error is returned only when ctx is done; a check that cannot be made is
 // a failure, because it is not proven.
 func Gate(ctx context.Context, in GateInput) (Status, error) {
@@ -109,7 +97,6 @@ func Gate(ctx context.Context, in GateInput) (Status, error) {
 		add("", "", CheckGeneration, NoSignersDetail)
 		return finish()
 	}
-	in.checkOldKeys(add)
 
 	jwts, err := in.Cluster.AccountJWTs(ctx, in.Account)
 	jwtsRead := err == nil
@@ -128,12 +115,10 @@ func Gate(ctx context.Context, in GateInput) (Status, error) {
 			targetID = tc.ID
 		}
 	}
-	claims := map[string]*jwt.AccountClaims{}
 	for _, n := range names {
 		sg := ServerGeneration{Server: n}
 		if tok := jwts[n]; tok != "" {
 			if c, derr := jwt.DecodeAccountClaims(tok); derr == nil {
-				claims[n] = c
 				use := cands
 				if in.TargetJWT != "" && c.ID != targetID {
 					use = cands[1:] // not the exact signed target: only the previous generation can match
@@ -152,34 +137,6 @@ func Gate(ctx context.Context, in GateInput) (Status, error) {
 		}
 	}
 
-	// issued is the issue time of each old key in the inventory. A revoked key with no inventory time (an Expect
-	// entry the inventory does not list, or a zero IssuedAt) is checked for presence only, which does not prove that
-	// the revocation covers the credential.
-	issued := map[string]time.Time{}
-	for _, ks := range in.OldKeys {
-		for _, k := range ks {
-			if !k.IssuedAt.IsZero() {
-				issued[k.PublicKey] = k.IssuedAt
-			}
-		}
-	}
-	for _, n := range names {
-		for _, k := range in.Expect.RevokedKeys {
-			c := claims[n]
-			if c == nil {
-				add(n, "", CheckRevoked, "revocations unreadable: "+k)
-				continue
-			}
-			at, has := c.Revocations[k]
-			if !has {
-				add(n, "", CheckRevoked, "key not refused: "+k)
-			} else if iat, ok := issued[k]; ok && at < iat.Unix() {
-				add(n, "", CheckRevoked, fmt.Sprintf("key %s: revocation at %s is older than the credential issued at %s",
-					k, time.Unix(at, 0).UTC().Format(time.RFC3339), iat.UTC().Format(time.RFC3339)))
-			}
-		}
-	}
-
 	in.checkWitnesses(ctx, names, add)
 
 	for _, n := range names {
@@ -192,62 +149,14 @@ func Gate(ctx context.Context, in GateInput) (Status, error) {
 				add(n, r.Sender, CheckRefused, fmt.Sprintf("%s %s was not refused", r.Op, r.Subject))
 			}
 		}
-		// A Removed entry needs no Current probe: Removed holds only reaches the target generation does not grant, so
-		// the old-tag probe is the stronger check.
-		for _, r := range in.Expect.CredentialOnly {
-			refused, perr := in.Prober.Refused(ctx, n, r.Current, r.Op, r.Subject)
-			switch {
-			case perr != nil:
-				add(n, r.Sender, CheckRefusedCurrent, fmt.Sprintf("probe %s %s as the target credential failed: %v", r.Op, r.Subject, perr))
-			case !refused:
-				add(n, r.Sender, CheckRefusedCurrent, fmt.Sprintf("%s %s (%s from %s to %s) was not refused for the target credential", r.Op, r.Subject, r.Verb, r.Sender, r.Receiver))
-			}
-		}
 	}
 	return finish()
-}
-
-// checkOldKeys requires every old key of a sender with a credential-only reach, or removed by the change, to be
-// revoked. A sender with no entry in OldKeys fails: the inventory is required.
-func (in GateInput) checkOldKeys(add func(server, sender, check, detail string)) {
-	need := map[string]bool{}
-	for _, r := range in.Expect.CredentialOnly {
-		need[r.Sender] = true
-	}
-	if in.Previous != nil && in.Previous.Compiled != nil && in.Compiled != nil {
-		now := map[string]bool{}
-		for _, u := range in.Compiled.Users {
-			now[u.Sender] = true
-		}
-		for _, u := range in.Previous.Compiled.Users {
-			if !now[u.Sender] {
-				need[u.Sender] = true
-			}
-		}
-	}
-	senders := make([]string, 0, len(need))
-	for s := range need {
-		senders = append(senders, s)
-	}
-	sort.Strings(senders)
-	for _, s := range senders {
-		keys, has := in.OldKeys[s]
-		if !has {
-			add("", s, CheckOldKeyNotRevoked, "no inventory of the sender's old keys")
-			continue
-		}
-		for _, k := range keys {
-			if !slices.Contains(in.Expect.RevokedKeys, k.PublicKey) {
-				add("", s, CheckOldKeyNotRevoked, "old key not revoked: "+k.PublicKey)
-			}
-		}
-	}
 }
 
 // checkWitnesses requires a closed witness for every server and every sender with a removed reach or removed by the
 // change, and for every witness the transport reports.
 func (in GateInput) checkWitnesses(ctx context.Context, names []string, add func(server, sender, check, detail string)) {
-	if len(in.Expect.Removed) == 0 && len(in.Expect.CredentialOnly) == 0 && len(in.Expect.RemovedSenders) == 0 && in.Witnesses == nil {
+	if len(in.Expect.Removed) == 0 && len(in.Expect.RemovedSenders) == 0 && in.Witnesses == nil {
 		return
 	}
 	closed := map[WitnessKey]bool{}
@@ -262,7 +171,7 @@ func (in GateInput) checkWitnesses(ctx context.Context, names []string, add func
 	for k := range closed {
 		need[k] = true
 	}
-	for _, r := range slices.Concat(in.Expect.Removed, in.Expect.CredentialOnly) {
+	for _, r := range in.Expect.Removed {
 		for _, n := range names {
 			need[WitnessKey{n, r.Sender}] = true
 		}

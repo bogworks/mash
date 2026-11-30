@@ -22,11 +22,11 @@ type Reason string
 const (
 	// ReasonOwnerLine: the receiver is in the sender's group and the verb is shared there.
 	ReasonOwnerLine Reason = "owner_line"
-	// ReasonAllowTag: the receiver is on the sender's allow list.
-	ReasonAllowTag Reason = "allow_tag"
-	// ReasonDenyTag: the receiver is on the sender's deny list on a shared verb, which beats the owner line.
+	// ReasonAllow (JSON "allow_tag", kept for stable output): the receiver is on the sender's allow list.
+	ReasonAllow Reason = "allow_tag"
+	// ReasonDeny (JSON "deny_tag", kept for stable output): the receiver is on the sender's deny list on a shared verb, which beats the owner line.
 	// Deny lines exist only for shared verbs, so a closed verb reports ReasonNoEntry instead.
-	ReasonDenyTag Reason = "deny_tag"
+	ReasonDeny Reason = "deny_tag"
 	// ReasonNoEntry: nothing grants it. The verb is closed in the group, or the receiver is outside the group, and
 	// there is no allow entry.
 	ReasonNoEntry Reason = "no_entry"
@@ -128,7 +128,7 @@ type VerbExplanation struct {
 // reach and its open subjects. c is the compiled output of ls. generation is the generation of the list set in
 // force; the generation record lives elsewhere, so the caller passes it in. Show is pure.
 //
-// A ListSet that fails Validate returns that error. Reach is computed from c, the credential's expansion, not from
+// A ListSet that fails Validate returns that error. Reach is computed from c, the endpoint template, not from
 // the lists, so a c that does not match ls shows what c would grant.
 func Show(ls ListSet, c *Compiled, generation uint64) (View, error) {
 	m, err := validate(ls)
@@ -189,7 +189,7 @@ func Show(ls ListSet, c *Compiled, generation uint64) (View, error) {
 
 // Explain says, for sender and receiver, per verb, whether the list set ls allows it and why (REQ-010). The reason
 // is derived from the lists (deny beats allow, allow beats the owner line, then no entry) and the answer from the
-// compiled credential c, expanded the way the server does; if the two disagree, c does not match ls and Explain
+// compiled endpoint template c, as the server enforces it; if the two disagree, c does not match ls and Explain
 // returns an error. Explain is pure.
 //
 // It returns an error for a ListSet that fails Validate, a sender the set does not list, and a receiver that is not
@@ -263,13 +263,13 @@ func Explain(ls ListSet, c *Compiled, sender, receiver string) (Explanation, err
 			if withRules {
 				detail = fmt.Sprintf("exception: %q is on the deny list of %s, and a deny beats a rule and the owner line", to, who)
 			}
-			ve = VerbExplanation{verb, false, ReasonDenyTag, detail}
+			ve = VerbExplanation{verb, false, ReasonDeny, detail}
 		case m.exceptionVerb(verb) && slices.Contains(s.allow, ra):
 			detail := fmt.Sprintf("%q is on the allow list", to)
 			if withRules {
 				detail = fmt.Sprintf("exception: %q is on the allow list of %s", to, who)
 			}
-			ve = VerbExplanation{verb, true, ReasonAllowTag, detail}
+			ve = VerbExplanation{verb, true, ReasonAllow, detail}
 		case inGroup && m.shared(group, verb):
 			ve = VerbExplanation{verb, true, ReasonOwnerLine, fmt.Sprintf("group %q shares %s", group, verb)}
 		case rl != nil && !closed:
@@ -281,7 +281,7 @@ func Explain(ls ListSet, c *Compiled, sender, receiver string) (Explanation, err
 		default:
 			ve = VerbExplanation{verb, false, ReasonNoEntry, fmt.Sprintf("%q is outside group %q and on no list", to, group)}
 		}
-		if e.Exception != nil && (ve.Reason == ReasonDenyTag || ve.Reason == ReasonAllowTag) {
+		if e.Exception != nil && (ve.Reason == ReasonDeny || ve.Reason == ReasonAllow) {
 			ve.Detail += "; " + e.Exception.Detail
 		}
 		if got := slices.Contains(reach[verb], to); got != ve.Allowed {
@@ -323,7 +323,7 @@ func allowedWord(b bool) string {
 	return "refused"
 }
 
-// openSubjects are the non-agents. lines of sender's expanded template, sorted and without repeats.
+// openSubjects are the non-agents. lines of sender's endpoint template, sorted and without repeats.
 func openSubjects(c *Compiled, sender string) (OpenSubjects, error) {
 	p, err := expandSender(c, sender)
 	if err != nil {

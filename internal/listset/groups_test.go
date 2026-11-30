@@ -127,12 +127,7 @@ func TestLowerAcmeCompilesAndChecks(t *testing.T) {
 	if err := Check(ls, c); err != nil {
 		t.Fatal(err)
 	}
-	var ops Template
-	for _, tp := range c.Templates {
-		if tp.Group == "acme.ops" {
-			ops = tp
-		}
-	}
+	ops := templateOf(c, "acme.ops")
 	for _, l := range []string{"agents.mail.acme.dev.*", "agents.prompt.acme.dev.*", "agents.status.acme.*.*"} {
 		if !slices.Contains(ops.Permissions.Pub.Allow, l) {
 			t.Errorf("ops template has no publish line %q: %v", l, ops.Permissions.Pub.Allow)
@@ -242,14 +237,14 @@ func TestExceptionAllowAndDeny(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if e.Verbs[0].Allowed || e.Verbs[0].Reason != ReasonDenyTag || !strings.Contains(e.Verbs[0].Detail, "exception") {
+	if e.Verbs[0].Allowed || e.Verbs[0].Reason != ReasonDeny || !strings.Contains(e.Verbs[0].Detail, "exception") {
 		t.Errorf("deny: %+v", e.Verbs[0])
 	}
 	e, err = Explain(ls, c, "acme.ops.alice", "acme.dev.erin")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !e.Verbs[0].Allowed || e.Verbs[0].Reason != ReasonAllowTag {
+	if !e.Verbs[0].Allowed || e.Verbs[0].Reason != ReasonAllow {
 		t.Errorf("allow: %+v", e.Verbs[0])
 	}
 	e, err = Explain(ls, c, "acme.ops.alice", "acme.dev.dave")
@@ -363,33 +358,30 @@ func TestWildcardsRefused(t *testing.T) {
 	}
 }
 
-// A wildcard tag on a compiled user is refused unless the line it makes is one a rule generates.
-func TestWildcardTagRefused(t *testing.T) {
+// A wildcard line on a compiled endpoint is refused unless it is a line a rule generates.
+func TestWildcardLineOnEndpointRefused(t *testing.T) {
 	ls, c := lowerCompile(t, acmeFile())
 	for _, tc := range []struct {
-		sender, tag string
-		refused     bool
+		sender, line string
+		refused      bool
 	}{
-		{"acme.dev.carol", "allow:ops.*", true},     // dev has no rule to ops
-		{"acme.dev.carol", "allow:*.*", true},       // mail to every group
-		{"acme.ops.alice", "allow:*.*", true},       // the mail line agents.mail.acme.*.* is no rule's line
-		{"acme.ops.alice", "allow:dev.*", false},    // mail and prompt lines are the rule's own; no status line exists to widen
-		{"acme.ops.alice", "allow:ops.*", true},     // ops has no rule to ops
-		{"acme.ops.alice", "allow:ops.bob", true},   // an exact allow no list gives
-		{"acme.ops.alice", "allow:dev.erin", false}, // an exact address a rule already gives: nothing is added
+		{"acme.dev.carol", "agents.mail.acme.ops.*", true},     // dev has no rule to ops
+		{"acme.dev.carol", "agents.mail.acme.*.*", true},       // mail to every group
+		{"acme.ops.alice", "agents.mail.acme.*.*", true},       // the mail line agents.mail.acme.*.* is no rule's line
+		{"acme.ops.alice", "agents.mail.acme.dev.*", false},    // the rule's own line
+		{"acme.ops.alice", "agents.mail.acme.ops.*", true},     // ops has no rule to ops
+		{"acme.ops.alice", "agents.mail.acme.ops.bob", true},   // an exact allow no list gives
+		{"acme.ops.alice", "agents.mail.acme.dev.erin", false}, // an exact address a rule already gives: nothing is added
 	} {
 		x := cloneCompiled(c)
-		for i := range x.Users {
-			if x.Users[i].Sender == tc.sender {
-				x.Users[i].Tags = append(x.Users[i].Tags, tc.tag)
-			}
-		}
+		e := endpointOf(x, tc.sender)
+		e.Permissions.Pub.Allow = append(e.Permissions.Pub.Allow, tc.line)
 		err := Check(ls, x)
 		if tc.refused && err == nil {
-			t.Errorf("%s with tag %q: Check accepted it", tc.sender, tc.tag)
+			t.Errorf("%s with line %q: Check accepted it", tc.sender, tc.line)
 		}
 		if !tc.refused && err != nil {
-			t.Errorf("%s with tag %q: %v", tc.sender, tc.tag, err)
+			t.Errorf("%s with line %q: %v", tc.sender, tc.line, err)
 		}
 	}
 }
@@ -404,9 +396,9 @@ func TestWildcardLineRefused(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			x := cloneCompiled(c)
-			for i := range x.Templates {
-				if x.Templates[i].Group == "acme.ops" {
-					x.Templates[i].Permissions.Pub.Allow = append(slices.Clone(x.Templates[i].Permissions.Pub.Allow), line)
+			for i := range x.Endpoints {
+				if strings.HasPrefix(x.Endpoints[i].Sender, "acme.ops.") {
+					x.Endpoints[i].Permissions.Pub.Allow = append(slices.Clone(x.Endpoints[i].Permissions.Pub.Allow), line)
 				}
 			}
 			if err := Check(ls, x); err == nil {
@@ -416,9 +408,9 @@ func TestWildcardLineRefused(t *testing.T) {
 	}
 	// dev has no mail rule: the line ops gets is refused in dev's template.
 	x := cloneCompiled(c)
-	for i := range x.Templates {
-		if x.Templates[i].Group == "acme.dev" {
-			x.Templates[i].Permissions.Pub.Allow = append(slices.Clone(x.Templates[i].Permissions.Pub.Allow), "agents.mail.acme.dev.*")
+	for i := range x.Endpoints {
+		if strings.HasPrefix(x.Endpoints[i].Sender, "acme.dev.") {
+			x.Endpoints[i].Permissions.Pub.Allow = append(slices.Clone(x.Endpoints[i].Permissions.Pub.Allow), "agents.mail.acme.dev.*")
 		}
 	}
 	if err := Check(ls, x); err == nil {
@@ -433,12 +425,7 @@ func TestCloseHeartbeatRule(t *testing.T) {
 		{Verbs: []Verb{Heartbeat}, From: "ops", To: "dev", Effect: Close},
 	}
 	ls, c := lowerCompile(t, g)
-	var ops Template
-	for _, tp := range c.Templates {
-		if tp.Group == "acme.ops" {
-			ops = tp
-		}
-	}
+	ops := templateOf(c, "acme.ops")
 	if !slices.Contains(ops.Permissions.Sub.Allow, "agents.hb.acme.ops.*") {
 		t.Errorf("ops lost its own group's heartbeat: %v", ops.Permissions.Sub.Allow)
 	}
@@ -471,15 +458,15 @@ func TestCloseHeartbeatRule(t *testing.T) {
 		t.Errorf("heartbeat explanation: %+v", hb)
 	}
 
-	// Close to "*" removes every heartbeat line of the group: no subscribe line is left but the tag's.
+	// Close to "*" removes every heartbeat line of the group: no heartbeat subscribe line is left.
 	g.Rules[1].To = "*"
 	_, c = lowerCompile(t, g)
-	for _, tp := range c.Templates {
-		if tp.Group != "acme.ops" {
+	for _, tp := range c.Endpoints {
+		if !strings.HasPrefix(tp.Sender, "acme.ops.") {
 			continue
 		}
 		for _, l := range tp.Permissions.Sub.Allow {
-			if strings.HasPrefix(l, "agents.hb.acme.") && !strings.Contains(l, "{{") {
+			if strings.HasPrefix(l, "agents.hb.acme.") {
 				t.Errorf("heartbeat line %q after close to *", l)
 			}
 		}
@@ -651,7 +638,7 @@ func TestShowReportsRules(t *testing.T) {
 func TestDryRunTreatsRuleLikeOtherLines(t *testing.T) {
 	old, _ := lowerCompile(t, acmeFile())
 
-	// Dropping the mail and prompt rule changes the ops template only: the group disconnects, no tag changes.
+	// Dropping the mail and prompt rule changes the ops endpoints only: each is a changed template, nothing else.
 	g := acmeFile()
 	g.Rules = g.Rules[1:]
 	next, _ := lowerCompile(t, g)
@@ -659,11 +646,9 @@ func TestDryRunTreatsRuleLikeOtherLines(t *testing.T) {
 	if p.Refused {
 		t.Fatalf("refused: %+v", p.Refusals)
 	}
-	if len(p.Templates) != 1 || p.Templates[0].Group != "acme.ops" || p.Templates[0].Change != TemplateChanged || !p.Templates[0].Disconnects {
-		t.Errorf("templates: %+v", p.Templates)
-	}
-	if len(p.Tags) != 0 || len(p.RotateAndRevoke) != 0 {
-		t.Errorf("tags %+v rotate %v", p.Tags, p.RotateAndRevoke)
+	wantEndpoints(t, p, EndpointChanged, "acme.ops.alice", "acme.ops.bob")
+	if len(p.Revoke) != 0 || len(p.FirstCredential) != 0 {
+		t.Errorf("revoke %v first %v", p.Revoke, p.FirstCredential)
 	}
 	var removed []string
 	for _, rc := range p.Receivers {
@@ -675,26 +660,28 @@ func TestDryRunTreatsRuleLikeOtherLines(t *testing.T) {
 		t.Errorf("alice mail removed: %v (%+v)", removed, p.Receivers)
 	}
 
-	// A deny exception narrows: its sender rotates and the old credential is revoked.
+	// A deny exception narrows: its sender's template changes, nobody is revoked or issued (REQ-004).
 	g = acmeFile()
 	g.Exceptions = []FileException{{From: "acme.ops.alice", To: "acme.dev.carol", Effect: ExceptionDeny}}
 	next, _ = lowerCompile(t, g)
 	p = DryRun(&old, next, nil)
-	if p.Refused || !slices.Equal(p.RotateAndRevoke, []string{"acme.ops.alice"}) {
-		t.Errorf("refused %v rotate %v: %+v", p.Refused, p.RotateAndRevoke, p.Refusals)
+	if p.Refused {
+		t.Fatalf("refused: %+v", p.Refusals)
 	}
-	if !Narrowed(nil, []string{"deny:dev.carol"}) {
-		t.Error("Narrowed does not see the deny tag")
+	wantEndpoints(t, p, EndpointChanged, "acme.ops.alice")
+	if len(p.Revoke) != 0 || len(p.FirstCredential) != 0 {
+		t.Errorf("revoke %v first %v", p.Revoke, p.FirstCredential)
 	}
 
-	// An allow exception widens only.
+	// An allow exception widens: the same, one changed template.
 	g = acmeFile()
 	g.Exceptions = []FileException{{From: "acme.ops.alice", To: "acme.dev.erin", Effect: ExceptionAllow}}
 	next, _ = lowerCompile(t, g)
 	p = DryRun(&old, next, nil)
-	if p.Refused || len(p.RotateAndRevoke) != 0 || !slices.Equal(p.NewCredential, []string{"acme.ops.alice"}) {
-		t.Errorf("refused %v rotate %v new %v", p.Refused, p.RotateAndRevoke, p.NewCredential)
+	if p.Refused {
+		t.Fatalf("refused: %+v", p.Refusals)
 	}
+	wantEndpoints(t, p, EndpointChanged, "acme.ops.alice")
 
 	// A bad rule is a validate refusal in the plan.
 	bad := cloneListSet(old)
@@ -739,14 +726,4 @@ func cloneListSet(ls ListSet) ListSet {
 	return out
 }
 
-func cloneCompiled(c *Compiled) *Compiled {
-	out := &Compiled{Owner: c.Owner}
-	for _, t := range c.Templates {
-		out.Templates = append(out.Templates, Template{Group: t.Group, Permissions: t.Permissions})
-	}
-	for _, u := range c.Users {
-		u.Tags = slices.Clone(u.Tags)
-		out.Users = append(out.Users, u)
-	}
-	return out
-}
+func cloneCompiled(c *Compiled) *Compiled { return cloneEndpoints(c) }

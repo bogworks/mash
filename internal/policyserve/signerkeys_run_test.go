@@ -52,7 +52,7 @@ func (c *pushCluster) Push(_ context.Context, tok string, _ []string) ([]apply.S
 // An apply over an account carrying another owner's group key and another tool's scoped key succeeds with the real
 // Issuer as the Signer, without the caller setting KeptSigners, PlainSigners or ForeignSigners.
 func TestRunReadsSignerListsFromTheIssuer(t *testing.T) {
-	w := newSignerWorld(t) // account JWT: another tool's scoped key and another owner's (bar.d) group key
+	w := newSignerWorld(t) // account JWT: another tool's scoped key and another owner's (bar.d.x) endpoint key
 	tok, err := w.iss.Resolver.Lookup(context.Background(), w.acct)
 	if err != nil {
 		t.Fatal(err)
@@ -67,7 +67,7 @@ func TestRunReadsSignerListsFromTheIssuer(t *testing.T) {
 	in := policyapply.RunInput{
 		Cluster: cl, Prober: noProbe{}, Witnesses: noWitnesses{}, Ledger: policyapply.NewMemLedger(listset.Record{}),
 		Account: w.acct, Trust: w.iss.Trust, ListSet: ls, Received: []byte("one"), Now: w.iss.Now,
-		Signers: map[string]string{"foo.c": pubOf(w.keys.groups["foo.c"])},
+		Signers: map[string]string{"foo.c.x": pubOf(w.keys.endpoints["foo.c.x"])},
 		Signer:  w.iss,
 	}
 	st, err := policyapply.Run(context.Background(), in)

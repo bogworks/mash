@@ -36,7 +36,7 @@ func TestProveWriteLiveMisSignedPush(t *testing.T) {
 	trust := liveTrust(t, e)
 
 	// A server holds the account in memory once a user of it connects: connect one to every server.
-	creds, _ := e.realUser(ProbeCred{Sender: "foo.c.core", Name: "core", Tags: []string{"c"}})
+	creds, _ := e.realUser(ProbeCred{Sender: "foo.c.core", Name: "core"})
 	for n, u := range e.urls {
 		nc, err := connectTo(ctx, n, u, creds, 5*time.Second)
 		if err != nil {
@@ -138,7 +138,7 @@ func TestProveWriteLiveStoredThenApplied(t *testing.T) {
 	t.Logf("no user connected: by stored %v, by applied %v", p.ByStored, p.ByApplied)
 
 	// (2) a user connected to s1 only: s1 is proved by the applied record, s2 by its stored record.
-	creds, _ := e.realUser(ProbeCred{Sender: "foo.c.core", Name: "core", Tags: []string{"c"}})
+	creds, _ := e.realUser(ProbeCred{Sender: "foo.c.core", Name: "core"})
 	nc, err := connectTo(ctx, "s1", e.urls["s1"], creds, 5*time.Second)
 	if err != nil {
 		t.Fatal(err)
@@ -184,7 +184,7 @@ func TestProveWriteLiveUnlistedServerIsJudged(t *testing.T) {
 	if len(listed) != 1 || len(refs) != 2 {
 		t.Fatalf("refs %+v", refs)
 	}
-	creds, _ := e.realUser(ProbeCred{Sender: "foo.c.core", Name: "core", Tags: []string{"c"}})
+	creds, _ := e.realUser(ProbeCred{Sender: "foo.c.core", Name: "core"})
 	for n, u := range e.urls {
 		nc, err := connectTo(ctx, n, u, creds, 5*time.Second)
 		if err != nil {

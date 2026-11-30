@@ -23,12 +23,8 @@ const maxNamedAddresses = 3
 const (
 	// NewAddressDetail is what a refusal for an address with no inbox says after naming the addresses. It is the
 	// status text, so it is plain and, with the names, under the 500 byte limit for a refusal.
-	NewAddressDetail = "A new address needs its endpoint made first, with `mashctl endpoint create`, and then a credential with its tags, which the apply does not issue. " +
+	NewAddressDetail = "A new address needs its endpoint made first, with `mashctl endpoint create`, which the apply does not do. " +
 		"The change was refused and nothing was pushed; submit it again once the endpoint exists."
-	// NarrowingDetail is the reason a change that narrows an existing sender by tags is refused. Same limits as above.
-	NarrowingDetail = "this change narrows what an existing sender may reach by tags, which needs a new credential for that sender. " +
-		"Replacing a sender's credential is not part of this release, so there is nothing to do about it yet: " +
-		"the change was refused and nothing was pushed. Submit a list set that does not narrow an existing sender by tags."
 )
 
 // NoInboxDetail is the status text of a change that adds addresses that have no inbox yet.
@@ -66,17 +62,17 @@ type InboxChecker interface {
 
 var _ InboxChecker = (*admin.Admin)(nil)
 
-// Provisioner is the policyapply.Provisioner of the service. It creates no inbox and issues no credential: a list set
-// does not carry the endpoint's public key, and mash never holds an endpoint's private key (ADR 0104), so an
-// address's endpoint is made first, with `mashctl endpoint create`, and applying a list set only checks it.
+// Provisioner is the policyapply.Provisioner of the service. It creates no inbox and issues no credential: a credential
+// carries only a name (r8 REQ-001) and mash never holds an endpoint's private key (ADR 0104), so an address's endpoint
+// is made first, with `mashctl endpoint create`, and applying a list set only checks it.
 //
 // CreateInbox verifies, through Inboxes, that the address has its inbox stream and durable consumer, with the
 // configuration mail depends on. The Applier runs the same check for every added address before anything is pushed,
 // so a step reached here finds the inbox it found then.
 //
 // IssueCredential issues nothing: credentials come from `mashctl endpoint create` and `mashctl endpoint reissue` (ADR 0104). It only
-// checks that the address is issuable, so a step reached for an address that no list set in the run names, or whose
-// owner group has no scoped key, fails. It is idempotent.
+// checks that the address is issuable, so a step reached for an address that no list set in the run names, or that has
+// no endpoint key in the key store, fails. It is idempotent.
 type Provisioner struct {
 	Keys Keys
 	// Sets are the list sets in force and being applied; an address of any of them is issuable.
@@ -131,58 +127,38 @@ func (p Provisioner) CreateInbox(ctx context.Context, address string) error {
 
 // IssueCredential implements policyapply.Provisioner. It is idempotent and changes nothing.
 func (p Provisioner) IssueCredential(_ context.Context, address string) error {
-	group := ""
+	named := false
 	for _, c := range p.Sets {
 		if c == nil {
 			continue
 		}
-		for _, u := range c.Users {
-			if u.Sender == address {
-				group, _, _ = cutLast(address)
+		for _, e := range c.Endpoints {
+			if e.Sender == address {
+				named = true
 			}
 		}
 	}
-	if group == "" {
+	if !named {
 		return errors.New("the address is in no list set of this run, so no credential can be issued for it")
 	}
-	pubs, err := p.Keys.GroupPublics()
+	pubs, err := p.Keys.EndpointPublics()
 	if err != nil {
-		return fmt.Errorf("read the owner group keys: %w", err)
+		return fmt.Errorf("read the endpoint keys: %w", err)
 	}
-	if _, ok := pubs[group]; !ok {
-		return fmt.Errorf("owner group %s has no scoped key, so no credential can be issued for its addresses", group)
+	if _, ok := pubs[address]; !ok {
+		return fmt.Errorf("endpoint %s has no scoped key, so no credential can be issued for it", address)
 	}
 	return nil
 }
 
-// cutLast splits "owner.group.instance" into "owner.group" and "instance".
-func cutLast(address string) (group, name string, ok bool) {
-	i := strings.LastIndex(address, ".")
-	if i < 0 {
-		return "", address, false
-	}
-	return address[:i], address[i+1:], true
-}
-
-// FailClosedDeliverer is the Deliverer of the service: it places nothing. mash never holds a sender's seed, and how a
-// rotated sender gets its new credential is not decided. The Applier refuses a narrowing change before the push.
-type FailClosedDeliverer struct{}
-
-var _ policyapply.Deliverer = FailClosedDeliverer{}
-
-// Deliver implements policyapply.Deliverer.
-func (FailClosedDeliverer) Deliver(context.Context, string, string) error {
-	return errors.New("delivering a rotated credential is " + ErrNotDecided.Error())
-}
-
 // FailClosed is the checks the Applier makes before it signs or pushes anything, in its order: every address the change
 // adds must already have its inbox (a suspended one first, then a missing one; made only when checkInbox is true, as
-// the Applier makes it only when it provisions), then the change must not narrow an existing sender by tags. prev is
+// the Applier makes it only when it provisions). prev is
 // the list set in force, nil when none. It returns the refusals, each with the stage and the exact reason text the
 // Applier gives (the first is the one Apply reports), or none when the change passes. The error is a read of an inbox
 // that failed, worded as Apply words it. `mashctl policy diff` calls this too, so the two cannot say different things.
 func FailClosed(ctx context.Context, prev, target *listset.Compiled, inboxes InboxChecker, checkInbox bool) ([]listset.Refusal, error) {
-	ex, err := policyapply.NewExpect(prev, target, nil)
+	ex, err := policyapply.NewExpect(prev, target)
 	if err != nil {
 		return nil, err
 	}
@@ -208,9 +184,6 @@ func FailClosed(ctx context.Context, prev, target *listset.Compiled, inboxes Inb
 		if len(missing) > 0 {
 			out = append(out, listset.Refusal{Stage: policydoc.StageInbox, Entry: "inbox", Reason: NoInboxDetail(missing)})
 		}
-	}
-	if len(ex.CredentialOnly) > 0 {
-		out = append(out, listset.Refusal{Stage: policydoc.StageNarrowing, Entry: "narrowing", Reason: NarrowingDetail})
 	}
 	return out, nil
 }

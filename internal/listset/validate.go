@@ -17,9 +17,6 @@ func (a address) String() string { return a.owner + "." + a.group + "." + a.inst
 // groupKey is "owner.group".
 func (a address) groupKey() string { return a.owner + "." + a.group }
 
-// tail is "group.instance", the tag value form of an address inside the account's owner.
-func (a address) tail() string { return a.group + "." + a.instance }
-
 // parseAddress parses a three-part address with mash's naming grammar (sap.ParseAddress). The grammar
 // refuses every character a wildcard needs, but the reason names the wildcard so the caller sees REQ-003 at work.
 func parseAddress(s string) (address, string) {

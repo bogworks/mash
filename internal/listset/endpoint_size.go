@@ -11,12 +11,12 @@ import (
 	"github.com/nats-io/nkeys"
 )
 
-// Size budget of the per-endpoint mechanism (PR-B of the policy work).
+// Size budget of the compiled output.
 //
-// Under the per-endpoint mechanism the account JWT carries one scoped signing key for each endpoint, with that
+// The account JWT carries one scoped signing key for each endpoint, with that
 // endpoint's full permission template, so the account grows with the number of endpoints (about 2.1 KB each, which puts
 // the ceiling near 486 endpoints under the 1 MiB decoder cap jwt.MaxTokenSize; no server setting raises it). The user
-// JWT carries only its name, no tags.
+// JWT carries only its name and no permissions.
 //
 // What is computed here is the dry run: it encodes the account JWT the way the issue path will, with throwaway keys,
 // and never touches a real key. The final signed JWT is the authority: CheckSignedAccountWrite (and CheckSignedUser)
@@ -110,7 +110,7 @@ func jsonLen(v any) int {
 	return len(b)
 }
 
-func measureEndpoints(c *CompiledEndpoints, revocations int) (endpointMeasure, error) {
+func measureEndpoints(c *Compiled, revocations int) (endpointMeasure, error) {
 	var m endpointMeasure
 	if c == nil {
 		return m, fmt.Errorf("compiled endpoints is nil")
@@ -230,7 +230,7 @@ func fits(limit, base, revBytes, per int) int {
 // throwaway keys, and reports its size, the cost of one endpoint and how many endpoints fit limit. limit <= 0 means
 // DefaultMaxAccountJWT. The cost of an endpoint is measured by encoding one account with that endpoint alone, once for
 // each distinct template. It is the dry run: the final signed JWT is the authority (CheckSignedAccountWrite).
-func MeasureEndpoints(c *CompiledEndpoints, revocations int, limit int) (EndpointSize, error) {
+func MeasureEndpoints(c *Compiled, revocations int, limit int) (EndpointSize, error) {
 	m, err := measureEndpoints(c, revocations)
 	if err != nil {
 		return EndpointSize{}, err
@@ -251,14 +251,14 @@ func MeasureEndpoints(c *CompiledEndpoints, revocations int, limit int) (Endpoin
 	}, nil
 }
 
-// SizeCheckEndpoints measures what CompileEndpoints' output needs on the wire and returns one Problem for each server
+// SizeCheck measures what Compile's output needs on the wire and returns one Problem for each server
 // whose account JWT limit the encoded account (with the revocations entries the apply must also write) exceeds, and
 // one for each sender whose user JWT does not fit a server's connect line. With no servers it checks one server with
 // the defaults, named "default". It never drops or trims anything to make it fit and the result is sorted by Entry.
 //
 // It is the dry-run estimate with throwaway keys. The final signed JWT is the authority: CheckSignedAccountWrite and
 // CheckSignedUser run on the token that was really signed.
-func SizeCheckEndpoints(c *CompiledEndpoints, revocations int, servers []ServerLimits) []Problem {
+func SizeCheck(c *Compiled, revocations int, servers []ServerLimits) []Problem {
 	if len(servers) == 0 {
 		servers = []ServerLimits{{Server: "default"}}
 	}
@@ -292,10 +292,10 @@ func SizeCheckEndpoints(c *CompiledEndpoints, revocations int, servers []ServerL
 }
 
 // CheckSignedAccountWrite checks the final signed account JWT of owner, from any account write (create, delete,
-// reissue, revoke, migration step, apply), against each server's account JWT limit: the same rule as
-// CheckSignedAccount, but the message names the endpoints and revocation entries the token carries. One Problem for
+// reissue, revoke, migration step, apply), against each server's account JWT limit: the rule is one
+// limit per server, and the message names the endpoints and revocation entries the token carries. One Problem for
 // each server exceeded, the default server when none is given, nothing changed, sorted by Entry. This is the
-// authority; the estimate of SizeCheckEndpoints is only the dry run.
+// authority; the estimate of SizeCheck is only the dry run.
 func CheckSignedAccountWrite(owner, token string, endpoints, revocations int, servers []ServerLimits) []Problem {
 	if len(servers) == 0 {
 		servers = []ServerLimits{{Server: "default"}}

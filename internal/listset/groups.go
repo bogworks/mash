@@ -60,8 +60,8 @@ const (
 
 // FileException is one instance-to-instance exception. From and To are exact three-part addresses.
 //
-// An exception has no verb. A tag carries no verb, so an exception covers mail and prompt (both) for the pair it names;
-// status and heartbeat stay open unless a close rule closes them. Per-verb exceptions would need per-verb tags. A "verb" key is an unknown field and DecodeGroups refuses it as such.
+// An exception has no verb, so it covers mail and prompt (both) for the pair it names;
+// status and heartbeat stay open unless a close rule closes them. A "verb" key is an unknown field and DecodeGroups refuses it as such.
 type FileException struct {
 	From   string          `json:"from"`
 	To     string          `json:"to"`

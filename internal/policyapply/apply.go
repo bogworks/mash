@@ -31,7 +31,7 @@ type ApplyRequest struct {
 	BaseGeneration uint64
 }
 
-// ApplyDeps is what Apply needs besides the request. Every field but Provisioner, AfterPush and Now
+// ApplyDeps is what Apply needs besides the request. Every field but Provisioner and Now
 // is required.
 type ApplyDeps struct {
 	// Ledger holds the record in force. To apply on top of a generation it must be a DetailLedger, so the previous
@@ -51,11 +51,11 @@ type ApplyDeps struct {
 	Account string
 	// Inventory is the number of senders' credentials expected (see RunInput.Inventory).
 	Inventory int
-	// Signers are the expected scoped signing keys of the target and, because the groups do not change between
-	// generations unless the signer set does, also PreviousSigners. A caller whose signer set changed with this
-	// generation must call Run itself.
+	// Signers are the expected scoped signing keys of the target (sender -> public key, one per endpoint) and,
+	// because the endpoints do not change between generations unless the signer set does, also PreviousSigners. A
+	// caller whose signer set changed with this generation must call Run itself.
 	Signers map[string]string
-	// KeptSigners are the scoped signing keys of other owners (group -> public key) that the account JWT keeps
+	// KeptSigners are the scoped signing keys of other owners (role -> public key) that the account JWT keeps
 	// beside Signers (RunInput.KeptSigners). Without them a multi-owner account is never read as the target.
 	KeptSigners map[string]string
 	// ForeignSigners are another tool's scoped signing keys (public key -> ScopeKey) that the account JWT carries
@@ -70,12 +70,6 @@ type ApplyDeps struct {
 	ServerLimits []listset.ServerLimits
 	// Provisioner, if set, provisions new addresses inside the run (RunOrdered); if nil, Run is used.
 	Provisioner Provisioner
-	// IssueRecord, if set, is the issue record Apply reads the old-key inventory from (RunInput.OldKeys, see
-	// oldKeysFromRecord). If nil, Apply gives the run no inventory, and refuses (ErrIncompleteInventory) a change with
-	// a credential-only or removed sender, which needs one.
-	IssueRecord IssueInventory
-	// AfterPush is RunInput.AfterPush.
-	AfterPush func(ctx context.Context) (revoked map[string][]string, notConnected []string, finalJWT string, err error)
 	// BeforeWrite is RunInput.BeforeWrite.
 	BeforeWrite func(ctx context.Context, what string) error
 	// Now is the clock for the Status; nil means time.Now.
@@ -95,8 +89,7 @@ type ApplyDeps struct {
 // deps.Signers. The reads happen before Run takes the ledger's lock; if the generation in force changes in between,
 // Run's own check under the lock refuses the stale base before anything is pushed. The JWT in force is the one the
 // ledger stored (see Run). With deps.Provisioner set it calls RunOrdered, and the returned Status is the one of that
-// run. With deps.IssueRecord set, OldKeys is built from it (see oldKeysFromRecord); an incomplete inventory is refused before anything is pushed. Apply does not set RunInput.RevokedKeys or PreviousRevoked: keys a narrowing revokes are reported by
-// deps.AfterPush.
+// run.
 func Apply(ctx context.Context, req ApplyRequest, deps ApplyDeps) (Status, error) {
 	cur, err := deps.Ledger.InForce()
 	if err != nil {
@@ -125,23 +118,14 @@ func Apply(ctx context.Context, req ApplyRequest, deps ApplyDeps) (Status, error
 			return Status{}, fmt.Errorf("compile the list set in force (generation %d): %w", cur.Generation, err)
 		}
 	}
-	// This early read is only a cheap refusal before the lock; the authoritative inventory is RunInput.OldKeysFn,
-	// which Run calls under the lock, so a credential recorded in between reaches the gate.
-	oldKeys, err := oldKeysFromRecord(ctx, deps.IssueRecord, prev, req.ListSet)
-	if err != nil {
-		return Status{}, err
-	}
 	in := RunInput{
 		Cluster: deps.Cluster, Prober: deps.Prober, Witnesses: deps.Witnesses, Ledger: deps.Ledger,
 		Account: deps.Account, Inventory: deps.Inventory,
 		ListSet: req.ListSet, Received: req.Received,
-		Previous: prev, Signer: deps.Signer, Trust: deps.Trust, OldKeys: oldKeys,
+		Previous: prev, Signer: deps.Signer, Trust: deps.Trust,
 		Signers: deps.Signers, PreviousSigners: deps.Signers,
 		KeptSigners: deps.KeptSigners, ForeignSigners: deps.ForeignSigners, PlainSigners: deps.PlainSigners, RequiredPlainSigners: deps.RequiredPlainSigners,
-		OldKeysFn: func(ctx context.Context) (map[string][]OldKey, error) {
-			return oldKeysFromRecord(ctx, deps.IssueRecord, prev, req.ListSet)
-		},
-		AfterPush: deps.AfterPush, BeforeWrite: deps.BeforeWrite, Now: deps.Now,
+		BeforeWrite: deps.BeforeWrite, Now: deps.Now,
 	}
 	if deps.Provisioner != nil {
 		os, err := RunOrdered(ctx, in, deps.Provisioner)

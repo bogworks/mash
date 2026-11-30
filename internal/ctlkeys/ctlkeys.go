@@ -177,6 +177,7 @@ const (
 	operatorFile = "operator.nk"
 	systemFile   = "system.nk"
 	groupsDir    = "groups"
+	endpointsDir = "endpoints"
 	seedExt      = ".nk"
 )
 
@@ -759,6 +760,94 @@ func (a *Authority) GroupPublics() (map[string]string, error) {
 			return nil, err
 		}
 		out[g] = pub
+	}
+	return out, nil
+}
+
+// ErrNoEndpointKey is wrapped by EndpointKey when the endpoint has no key file and create is false.
+var ErrNoEndpointKey = errors.New("mashctl: no signing key for endpoint")
+
+// validSender reports whether s is "owner.group.name", each part of the shape of an owner group part. The shape keeps
+// path separators out of file names; the dots cannot make a name that climbs.
+func validSender(s string) bool {
+	parts := strings.Split(s, ".")
+	if len(parts) != 3 {
+		return false
+	}
+	for _, p := range parts {
+		if !groupRE.MatchString(p) {
+			return false
+		}
+	}
+	return true
+}
+
+func (a *Authority) endpointsPath() string { return filepath.Join(a.dir, endpointsDir) }
+
+// EndpointKey returns the scoped signing key of the endpoint sender ("owner.group.name"), kept in
+// endpoints/<sender>.nk under the same custody rules as the other keys (directory 0700, file 0600, created
+// atomically); with create it generates and writes one if absent. It never overwrites. The key is a random account-type
+// nkey: there is no derivation scheme, and how endpoint keys are derived or custodied is an open decision (OP-17).
+// A bad sender is an error before any file is touched.
+func (a *Authority) EndpointKey(sender string, create bool) (nkeys.KeyPair, error) {
+	if !validSender(sender) {
+		return nil, fmt.Errorf("mashctl: invalid endpoint %q: want owner.group.name, each part lower-case letters, digits and hyphens, up to 32 characters", sender)
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err := a.checkDirsIn(create, a.endpointsPath()); err != nil {
+		return nil, err
+	}
+	kp, _, err := getOrCreate(filepath.Join(a.endpointsPath(), sender+seedExt), accountKind, create)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("%w %q", ErrNoEndpointKey, sender)
+	}
+	return kp, err
+}
+
+// endpoints lists the endpoints that have a key file, sorted.
+func (a *Authority) endpoints() ([]string, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err := a.checkDirsIn(false, a.endpointsPath()); err != nil {
+		return nil, err
+	}
+	ents, err := os.ReadDir(a.endpointsPath())
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("mashctl: list endpoint keys: %w", err)
+	}
+	var out []string
+	for _, e := range ents {
+		if n, ok := strings.CutSuffix(e.Name(), seedExt); ok && validSender(n) && !e.IsDir() {
+			out = append(out, n)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+// EndpointPublics maps every endpoint with a key file to the public key of that key. Each key pair is wiped after its
+// public key is read; no seed leaves this function.
+func (a *Authority) EndpointPublics() (map[string]string, error) {
+	names, err := a.endpoints()
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]string, len(names))
+	for _, n := range names {
+		kp, err := a.EndpointKey(n, false)
+		if err != nil {
+			return nil, err
+		}
+		pub, err := kp.PublicKey()
+		kp.Wipe()
+		if err != nil {
+			return nil, err
+		}
+		out[n] = pub
 	}
 	return out, nil
 }

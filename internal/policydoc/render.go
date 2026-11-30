@@ -101,36 +101,38 @@ func RenderPlan(p DiffPlan) string {
 		}
 		return b.String()
 	}
-	if len(p.Receivers) == 0 && len(p.Templates) == 0 && len(p.Tags) == 0 && len(p.RotateAndRevoke) == 0 &&
-		len(p.NewCredential) == 0 && len(p.Revoke) == 0 && len(p.FirstCredential) == 0 {
+	if len(p.Receivers) == 0 && len(p.Endpoints) == 0 && len(p.Revoke) == 0 && len(p.FirstCredential) == 0 {
 		return "accepted: nothing would change\n" + SizeLimitsLine + "\n" + p.signatureNote()
 	}
 	b.WriteString("accepted: this would change\n" + SizeLimitsLine + "\n")
 	section := func(name string, items []string) {
-		fmt.Fprintf(&b, "%s: %s\n", name, list(items))
+		if len(items) > 0 {
+			fmt.Fprintf(&b, "%s: %s\n", name, list(items))
+		}
 	}
 	for _, c := range p.Receivers {
 		fmt.Fprintf(&b, "receivers %s %s: added %s; removed %s\n", c.Sender, c.Verb, list(c.Added), list(c.Removed))
 	}
-	for _, t := range p.Templates {
-		fmt.Fprintf(&b, "template %s: %s", t.Group, t.Change)
-		if t.Disconnects {
-			fmt.Fprintf(&b, "; disconnects %s", list(t.DisconnectedSenders))
+	for _, e := range p.Endpoints {
+		fmt.Fprintf(&b, "endpoint %s: %s", e.Sender, e.Change)
+		if e.Disconnects {
+			b.WriteString("; its open connections are closed")
 		}
 		b.WriteString("\n")
+		for _, l := range e.AddedLines {
+			fmt.Fprintf(&b, "  + %s\n", l)
+		}
+		for _, l := range e.RemovedLines {
+			fmt.Fprintf(&b, "  - %s\n", l)
+		}
 	}
-	for _, t := range p.Tags {
-		fmt.Fprintf(&b, "tags %s: %s -> %s\n", t.Sender, list(t.Old), list(t.New))
-	}
-	section("rotate and revoke", p.RotateAndRevoke)
-	section("new credential (not issued by the apply; the sender's endpoint needs a credential with its new tags)", p.NewCredential)
 	section("revoke", p.Revoke)
-	section("first credential (not issued by the apply; an existing endpoint needs a credential with its tags)", p.FirstCredential)
+	section("first credential (not issued by the apply; a new endpoint needs one)", p.FirstCredential)
 	b.WriteString(p.signatureNote())
 	return b.String()
 }
 
-// signatureNote is the line that says the inbox and narrowing checks were not run, when Diff got no FailClosedFunc.
+// signatureNote is the line that says the inbox check was not run, when Diff got no FailClosedFunc.
 func (p DiffPlan) signatureNote() string {
 	if p.inboxUnchecked {
 		return InboxNotCheckedLine + "\n"

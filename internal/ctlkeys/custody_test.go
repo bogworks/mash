@@ -212,3 +212,104 @@ func TestGroupKeyIsKeptBesideTheZoneKeysAndNeverOverwritten(t *testing.T) {
 		}
 	}
 }
+
+func TestEndpointKeyIsKeptInItsOwnDirAndNeverOverwritten(t *testing.T) {
+	a, err := Open(filepath.Join(t.TempDir(), "keys"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.EndpointKey("foo.c.core", false); !errors.Is(err, ErrNoEndpointKey) {
+		t.Fatalf("missing: %v", err)
+	}
+	k1, err := a.EndpointKey("foo.c.core", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p1, _ := k1.PublicKey()
+	k2, err := a.EndpointKey("foo.c.core", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p2, _ := k2.PublicKey(); p1 != p2 {
+		t.Error("a second create replaced the key")
+	}
+	fi, err := os.Stat(filepath.Join(a.dir, "endpoints", "foo.c.core.nk"))
+	if err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("%v %v", fi, err)
+	}
+	di, err := os.Stat(filepath.Join(a.dir, "endpoints"))
+	if err != nil || di.Mode().Perm() != 0o700 {
+		t.Fatalf("%v %v", di, err)
+	}
+}
+
+func TestEndpointKeyBadNamesAreRefusedBeforeAnyFileAccess(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "keys")
+	a, err := Open(dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"", "foo", "foo.c", "foo.c.core.x", "../x.c.d", "foo..core", ".c.core", "Foo.c.core", "foo/x.c.d", "foo.c.core/../../x", "foo.c.", strings.Repeat("a", 33) + ".c.d"} {
+		for _, create := range []bool{true, false} {
+			if _, err := a.EndpointKey(bad, create); err == nil || errors.Is(err, ErrNoEndpointKey) {
+				t.Errorf("%q create=%v: %v", bad, create, err)
+			}
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "endpoints")); err == nil {
+		t.Error("a refused name made the endpoints directory")
+	}
+}
+
+func TestEndpointKeyWrongModeIsRefused(t *testing.T) {
+	a, err := Open(filepath.Join(t.TempDir(), "keys"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.EndpointKey("foo.c.core", true); err != nil {
+		t.Fatal(err)
+	}
+	f := filepath.Join(a.dir, "endpoints", "foo.c.core.nk")
+	if err := os.Chmod(f, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.EndpointKey("foo.c.core", false); err == nil {
+		t.Error("a key file with mode 0644 was accepted")
+	}
+	if _, err := a.EndpointPublics(); err == nil {
+		t.Error("EndpointPublics accepted a key file with mode 0644")
+	}
+}
+
+func TestEndpointPublicsListsEveryEndpointAndNotGroups(t *testing.T) {
+	a, err := Open(filepath.Join(t.TempDir(), "keys"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := a.EndpointPublics(); err != nil || len(got) != 0 {
+		t.Fatalf("empty: %v %v", got, err)
+	}
+	want := map[string]string{}
+	for _, n := range []string{"foo.c.core", "foo.c.edge", "bar.d.core"} {
+		k, err := a.EndpointKey(n, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want[n], _ = k.PublicKey()
+	}
+	if _, err := a.GroupKey("foo.c", true); err != nil {
+		t.Fatal(err)
+	}
+	got, err := a.EndpointPublics()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %v want %v", got, want)
+	}
+	for n, p := range want {
+		if got[n] != p {
+			t.Errorf("%s: %q want %q", n, got[n], p)
+		}
+	}
+}

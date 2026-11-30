@@ -187,15 +187,7 @@ func TestAT014Live(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The old key of core, as its host minted it: revoked by the change.
-	var core ProbeCred
-	for _, c := range credsOf(c1) {
-		if c.Sender == "foo.c.core" {
-			core = c
-		}
-	}
-	oldCreds, oldPub := e.realUser(core)
-	ex, err := NewExpect(c1, c2, []string{oldPub})
+	ex, err := NewExpect(c1, c2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -216,7 +208,20 @@ func TestAT014Live(t *testing.T) {
 	})
 	t.Cleanup(func() { _ = revoke() })
 	// A server reports the account JWT only once the account is loaded, which the first connection does.
-	if err := wit.Open(ctx, e.urls, e.mint, credsOf(c1)); err != nil {
+	// Only an endpoint whose template changed has its connections closed by the push (ADR 0097), so only those are
+	// witnesses: a witness of an unchanged endpoint stays open, correctly.
+	var changed []ProbeCred
+	for _, pc := range credsOf(c1) {
+		was := slices.IndexFunc(c1.Endpoints, func(t listset.EndpointTemplate) bool { return t.Sender == pc.Sender })
+		now := slices.IndexFunc(c2.Endpoints, func(t listset.EndpointTemplate) bool { return t.Sender == pc.Sender })
+		if now < 0 || canonPerms(c1.Endpoints[was].Permissions) != canonPerms(c2.Endpoints[now].Permissions) {
+			changed = append(changed, pc)
+		}
+	}
+	if len(changed) == 0 {
+		t.Fatal("the fixture must change a template")
+	}
+	if err := wit.Open(ctx, e.urls, e.mint, changed); err != nil {
 		t.Fatalf("open witnesses: %v", err)
 	}
 
@@ -231,7 +236,7 @@ func TestAT014Live(t *testing.T) {
 	prov := &liveProv{
 		t: t, e: e, ctx: ctx, ev: ev, user: newUser, ledger: ledger, admin: e.adminCreds(),
 		cands: []Candidate{
-			{Generation: 2, Compiled: c2, RevokedKeys: ex.RevokedKeys, Signers: e.signers(c2)},
+			{Generation: 2, Compiled: c2, Signers: e.signers(c2)},
 			{Generation: 1, Compiled: c1, Signers: e.signers(c1)},
 		},
 	}
@@ -244,9 +249,9 @@ func TestAT014Live(t *testing.T) {
 	}
 	in := RunInput{
 		Cluster: liveEvCluster{e.cluster, ev}, Prober: prober, Witnesses: wit, Ledger: ledger,
-		Signers: e.signers(c2), PreviousSigners: e.signers(c1), OldKeys: map[string][]OldKey{"foo.c.core": {{PublicKey: oldPub}}},
+		Signers: e.signers(c2), PreviousSigners: e.signers(c1),
 		Account: e.acctPub, Trust: liveTrust(t, e), Inventory: 2, ListSet: at014Target(), Received: []byte("at014"),
-		Previous: c1, RevokedKeys: ex.RevokedKeys,
+		Previous: c1,
 		Signer: SignerFuncs{
 			SignFn: func(_ listset.Record, c *listset.Compiled) (string, error) {
 				// Nothing for foo.c.new exists when the JWT is signed, which is before the push.
@@ -254,7 +259,7 @@ func TestAT014Live(t *testing.T) {
 					t.Errorf("at signing: stream=%v consumer=%v err=%v", st, co, err)
 				}
 				e.waitNewSecond()
-				tok := e.account(c, oldPub)
+				tok := e.account(c)
 				e.setCurrent(tok)
 				return tok, nil
 			},
@@ -296,19 +301,15 @@ func TestAT014Live(t *testing.T) {
 		t.Error("the denial of foo.c.docs to foo.c.core is not reported applied")
 	}
 
-	// After the gate core cannot mail foo.c.new on any server: the old credential (where it can be probed) and the
-	// target credential are both refused.
+	// After the gate core cannot mail foo.c.new on any server: the credential of its own scoped key is
+	// refused.
 	probed := 0
 	for n := range e.urls {
-		for _, r := range slices.Concat(ex.Removed, ex.CredentialOnly) {
+		for _, r := range ex.Removed {
 			if r.Receiver != "foo.c.new" {
 				continue
 			}
-			cred := r.Probe
-			if slices.ContainsFunc(ex.CredentialOnly, func(x RemovedReach) bool { return x.Sender == r.Sender && x.Verb == r.Verb && x.Receiver == r.Receiver }) {
-				cred = r.Current
-			}
-			refused, perr := prober.Refused(ctx, n, cred, r.Op, r.Subject)
+			refused, perr := prober.Refused(ctx, n, r.Probe, r.Op, r.Subject)
 			if perr != nil || !refused {
 				t.Errorf("server %s: %s %s as %s: refused=%v err=%v", n, r.Op, r.Subject, r.Sender, refused, perr)
 			}
@@ -318,7 +319,7 @@ func TestAT014Live(t *testing.T) {
 	if probed < 2 {
 		t.Errorf("probed %d (server, reach) pairs", probed)
 	}
-	// foo.c.new's credential exists and works on every server, and core's old key is refused.
+	// foo.c.new's credential exists and works on every server.
 	prov.mu.Lock()
 	creds, issued := prov.creds, prov.issued
 	prov.mu.Unlock()
@@ -333,7 +334,6 @@ func TestAT014Live(t *testing.T) {
 		}
 		nc.Close()
 	}
-	e.refusedConnect(ctx, oldCreds)
 	if err := revoke(); err != nil {
 		t.Fatal(err)
 	}

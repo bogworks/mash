@@ -35,7 +35,7 @@ func TestGateThreeServersApply(t *testing.T) {
 	r.openWitnesses(ctx, e.urls)
 
 	e.waitNewSecond()
-	j2 := e.account(r.c2, r.realPub)
+	j2 := e.account(r.c2)
 	e.pushTo(ctx, j2, "s1", "s2", "s3")
 
 	gi := e.gateInput(r, r.prober, r.wit)
@@ -64,19 +64,14 @@ func TestGateThreeServersApply(t *testing.T) {
 		if c.ID != want.ID {
 			t.Errorf("server %s does not hold the target JWT", n)
 		}
-		for _, k := range r.ex.RevokedKeys {
-			if _, ok := c.Revocations[k]; !ok {
-				t.Errorf("server %s does not revoke %s", n, k)
-			}
-		}
 	}
 
 	// Every probe ran on every server, and every witness is closed.
-	if got, want := len(r.prober.Minted()), 3*(len(r.ex.Removed)+len(r.ex.CredentialOnly)); got != want {
+	if got, want := len(r.prober.Minted()), 3*len(r.ex.Removed); got != want {
 		t.Errorf("probes minted = %d, want %d", got, want)
 	}
 	closed, _ := r.wit.Closed(ctx)
-	if len(closed) != 3*len(r.c1.Users) {
+	if len(closed) != 3*len(r.c1.Endpoints) {
 		t.Errorf("witnesses = %d", len(closed))
 	}
 	for k, c := range closed {
@@ -93,7 +88,6 @@ func TestGateThreeServersApply(t *testing.T) {
 	if len(e.urls) != 3 {
 		t.Fatalf("urls = %v", e.urls)
 	}
-	e.refusedConnect(ctx, r.real)
 }
 
 // TestGateThreeServersOneHeldBack: s3 is down while generation 2 is pushed to s1 and s2, and restarts afterwards with
@@ -108,7 +102,7 @@ func TestGateThreeServersOneHeldBack(t *testing.T) {
 	r.openWitnesses(ctx, map[string]string{"s1": e.urls["s1"], "s2": e.urls["s2"]})
 
 	e.waitNewSecond()
-	j2 := e.account(r.c2, r.realPub)
+	j2 := e.account(r.c2)
 	e.pushTo(ctx, j2, "s1", "s2")
 
 	routes := fmt.Sprintf("nats-route://127.0.0.1:%d", e.srvs["s1"].ClusterAddr().Port)
@@ -136,7 +130,7 @@ func TestGateThreeServersOneHeldBack(t *testing.T) {
 			t.Errorf("failure names %q, want only s3: %+v", f.Server, f)
 		}
 	}
-	if !hasFailure(st, "s3", "", CheckGeneration) || !hasFailure(st, "s3", "", CheckRevoked) {
+	if !hasFailure(st, "s3", "", CheckGeneration) {
 		t.Errorf("failing = %+v", st.Failing)
 	}
 	if err := r.revoke(); err != nil {
@@ -154,7 +148,7 @@ func TestGateThreeServersDeclaredCount(t *testing.T) {
 	r.openWitnesses(ctx, e.urls)
 
 	e.waitNewSecond()
-	j2 := e.account(r.c2, r.realPub)
+	j2 := e.account(r.c2)
 	e.pushTo(ctx, j2, "s1", "s2")
 
 	set, err := e.cluster.Servers(ctx)
