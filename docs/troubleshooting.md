@@ -33,6 +33,7 @@ The hook's stderr goes to `hook.log` in the state directory (`$MASH_STATE_DIR`, 
   - `ok` with `pinned mash`: the copy of mash the launcher downloaded and checked against `mash.pins`. Nothing to do.
   - `ok` with `MASH_BIN`: you set `MASH_BIN` and the launcher ran that file as given, without checking it.
   - `warn` with `mash from PATH, not the pinned one`: the launcher could not use its pinned copy (the download failed, or the plugin is unpinned) and ran the mash on your PATH instead, which may be a different release. The launcher's stderr names why. Fix the cause (check the network, then restart the session so the launcher downloads the pinned copy), or install the release you want with the install line in [install.md](install.md#1-the-binary). To refuse the fallback altogether set `MASH_PLUGIN_REQUIRE_VERIFIED=1` ([install.md](install.md#1-the-binary)). No command of ours fixes it, so there is no hint. `mash doctor --strict` exits 1 on it.
+  - `warn` with `pinned mash 0.6.1; mash on PATH is 0.6.0` (your versions will differ): the plugin runs its pinned copy, but the `mash` you type in a shell is a different release. Nothing is broken; update the one on your PATH with the install line in [install.md](install.md#1-the-binary) if you want them to match. `mash doctor --strict` exits 1 on it.
   - No `launcher` row: mash was not started by the plugin (a shell, a script).
 - Plugin and binary from different releases (different major or minor): the plugin (hooks and MCP command) and the `mash` binary should be the same release. Update both: `claude plugin update mash@mash`, and reinstall the binary with the install line in [install.md](install.md#1-the-binary), pinning the release with `MASH_VERSION=<tag>` (to build from source instead, `go install github.com/bogworks/mash/cmd/mash@<tag>`, not `@latest`). The plugin launcher downloads a pinned binary, so this is mostly a hand-installed binary on PATH that is out of step. `mash version` prints the binary's version.
 
@@ -160,6 +161,8 @@ Check:
 ## `warning: N discovery answers could not be verified` from `mash who`
 
 Message, on stderr: `warning: 1 discovery answer could not be verified` (or `2 discovery answers` and so on). It is not an error: `who` still lists the directory. Something in the account answered the discovery request, but mash could not match the answer to an endpoint in its directory: its signature or key did not verify, or its address is not one mash's directory can hold.
+
+Another cause is an endpoint whose host registers an owner other than the directory's. It answers, and its signature is good, but the owner in its registration is not the owner of its directory record, so mash does not attribute the answer to it. It is listed as `offline` and counted here, although it is running. `who` cannot say which answers failed; the endpoint's own host decides the owner it registers.
 
 The usual cause is an agent hosted by another SAP SDK whose session id is outside mash's token rule, such as a UUID or a name with capitals. mash cannot find such an agent. Fix: give it a mash address and run it under that, as [mash and SAP](sap.md#the-departure) shows.
 

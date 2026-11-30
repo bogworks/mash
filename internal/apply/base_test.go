@@ -89,7 +89,7 @@ func TestLookupBasePicksTheNewestNotTheFirst(t *testing.T) {
 	old, mid, newest := tokenAt(t, op, cl, 1000), tokenAt(t, op, cl, 2000), tokenAt(t, op, cl, 3000)
 	trust, _ := LoadTrust(ks)
 	for _, order := range [][]string{{old, mid, newest}, {newest, old, mid}, {mid, newest, old}} {
-		b, err := lookupBase(context.Background(), &multi{fake: &fake{}, copies: order}, acct, trust, 3, "look up")
+		b, err := lookupBase(context.Background(), &multi{fake: &fake{}, copies: order}, acct, trust, 3, nil, "look up")
 		if err != nil || b.token != newest {
 			t.Fatalf("%v %v", err, b.token == newest)
 		}
@@ -98,15 +98,15 @@ func TestLookupBasePicksTheNewestNotTheFirst(t *testing.T) {
 		}
 	}
 	// agreement: no warning; no JWT anywhere: empty token, no error; a server with none counts as older
-	b, err := lookupBase(context.Background(), &multi{fake: &fake{}, copies: []string{newest, newest}}, acct, trust, 2, "x")
+	b, err := lookupBase(context.Background(), &multi{fake: &fake{}, copies: []string{newest, newest}}, acct, trust, 2, nil, "x")
 	if err != nil || b.token != newest || b.warn != "" {
 		t.Fatalf("%v %+v", err, b)
 	}
-	b, err = lookupBase(context.Background(), &multi{fake: &fake{}, copies: []string{"", ""}}, acct, trust, 2, "x")
+	b, err = lookupBase(context.Background(), &multi{fake: &fake{}, copies: []string{"", ""}}, acct, trust, 2, nil, "x")
 	if err != nil || b.token != "" {
 		t.Fatalf("%v %+v", err, b)
 	}
-	b, _ = lookupBase(context.Background(), &multi{fake: &fake{}, copies: []string{newest, ""}}, acct, trust, 2, "x")
+	b, _ = lookupBase(context.Background(), &multi{fake: &fake{}, copies: []string{newest, ""}}, acct, trust, 2, nil, "x")
 	if !strings.Contains(b.warn, "1 of 2 servers hold an older copy (iat no JWT)") {
 		t.Fatalf("%q", b.warn)
 	}
@@ -119,7 +119,7 @@ func TestLookupBaseRefusesSameIatDifferentContentAndForeignReplies(t *testing.T)
 	cl.Name = "other"
 	b := tokenAt(t, op, cl, 5000)
 	trust, _ := LoadTrust(ks)
-	_, err := lookupBase(context.Background(), &multi{fake: &fake{}, copies: []string{a, b, a}}, acct, trust, 3, "x")
+	_, err := lookupBase(context.Background(), &multi{fake: &fake{}, copies: []string{a, b, a}}, acct, trust, 3, nil, "x")
 	if err == nil || !strings.Contains(err.Error(), "2 distinct account JWTs issued at the same time") {
 		t.Fatalf("%v", err)
 	}
@@ -127,7 +127,7 @@ func TestLookupBaseRefusesSameIatDifferentContentAndForeignReplies(t *testing.T)
 	foreign, _ := nkeys.CreateOperator()
 	cl.Name = ""
 	bad := tokenAt(t, foreign, cl, 1)
-	got, err := lookupBase(context.Background(), &multi{fake: &fake{}, copies: []string{a, bad}}, acct, trust, 2, "x")
+	got, err := lookupBase(context.Background(), &multi{fake: &fake{}, copies: []string{a, bad}}, acct, trust, 2, nil, "x")
 	if err != nil || got.token != a {
 		t.Fatalf("%v", err)
 	}
@@ -173,5 +173,25 @@ func TestShortRefusalSaysHowToFixTheCount(t *testing.T) {
 		if !strings.Contains(s, w) {
 			t.Errorf("%q lacks %q", s, w)
 		}
+	}
+}
+
+// An unlisted server that answers the applied-record request cannot stand in for a listed server that is silent, even
+// when the number of answers equals the number expected.
+func TestRevokeUsersRefusesSilentListedServer(t *testing.T) {
+	ks, fk := setup(t)
+	fk.servers = ServerSet{
+		Names:    []string{"nA", "nB"},
+		Servers:  []ServerRef{{ID: "A", Name: "nA"}, {ID: "B", Name: "nB"}},
+		Expected: 2,
+	}
+	fk.applied = map[string]Applied{"A": {Name: "nA", NotLoaded: true}, "C": {Name: "nC", NotLoaded: true}}
+	fk.acks = []ServerAck{{Server: "nA", Code: 200}, {Server: "nB", Code: 200}}
+	_, err := RevokeUsers(context.Background(), RevokeParams{Keys: ks, Resolver: fk, Servers: 2, Now: func() time.Time { return revokeAt }}, []string{userKey(t)})
+	if err == nil || !strings.Contains(err.Error(), "server nB did not answer the account record request") {
+		t.Fatalf("%v", err)
+	}
+	if fk.pushes != 0 {
+		t.Fatalf("pushed %d times", fk.pushes)
 	}
 }

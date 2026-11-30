@@ -1,0 +1,4 @@
+# One requirement per line: <file> | <phrase> | <why>
+docs/nats-server.md | systemd | the NATS server page covers running it as a service
+docs/operations.md | backup | operators are told how to back up the data
+docs/release-notes/1.2.3.md | Upgrading | the notes tell operators what to do after upgrading
