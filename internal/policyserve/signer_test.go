@@ -6,7 +6,6 @@ import (
 	"errors"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -327,7 +326,7 @@ func TestSignCarriesEveryPlainSigningKey(t *testing.T) {
 	}
 }
 
-// addZoneKey adds a zone key of the zone policy of an older release (ADR 0091): a scoped signing key whose template
+// addZoneKey adds a foreign scoped signing key shaped like the zone policy of an older release (ADR 0091): its template
 // carries the legacy tag line.
 func addZoneKey(ac *jwt.AccountClaims, key string) {
 	sc := jwt.NewUserScope()
@@ -467,22 +466,46 @@ func TestSignSignsANarrowingListSetBesideAnotherToolsScopedKey(t *testing.T) {
 	}
 }
 
-// ADR 0204: a zone key is refused on every generation, by Sign and by Kept, and the refusal names it.
-func TestSignAndKeptRefuseAZoneKeyOnEveryGeneration(t *testing.T) {
+// ADR 0204: a zone-shaped foreign scoped key is carried unchanged on every generation by Sign, and Kept and Foreign
+// treat it like any other foreign key: the key store tells own keys from foreign ones, never a template.
+func TestZoneShapedForeignKeyIsCarriedOnEveryGeneration(t *testing.T) {
 	w, zone := worldWith(t, addZoneKey)
+	base, err := jwt.DecodeAccountClaims(mustLookup(t, w))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, _ := base.SigningKeys.GetScope(zone)
 	for _, g := range []uint64{1, 2, 7} {
 		out, err := w.iss.Sign(listset.Record{Generation: g}, w.compiled)
-		if err == nil || out != "" || !strings.Contains(err.Error(), zone[:8]) || !strings.Contains(err.Error(), "zone key") {
-			t.Errorf("generation %d: Sign err %v", g, err)
+		if err != nil {
+			t.Fatalf("generation %d: Sign: %v", g, err)
 		}
-		if _, err := w.iss.Kept(context.Background(), g); err == nil || !strings.Contains(err.Error(), zone[:8]) {
-			t.Errorf("generation %d: Kept err %v", g, err)
+		signed, err := jwt.DecodeAccountClaims(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, _ := signed.SigningKeys.GetScope(zone)
+		if got == nil || policyapply.ScopeKey(got) != policyapply.ScopeKey(want) {
+			t.Errorf("generation %d: the zone-shaped key was not carried unchanged", g)
+		}
+		k, err := w.iss.Kept(context.Background(), g)
+		if err != nil {
+			t.Fatalf("generation %d: Kept: %v", g, err)
+		}
+		for _, pub := range k {
+			if pub == zone {
+				t.Errorf("generation %d: Kept lists the zone-shaped key", g)
+			}
+		}
+		f, err := w.iss.Foreign(context.Background())
+		if err != nil || f[zone] != policyapply.ScopeKey(want) {
+			t.Errorf("generation %d: Foreign = %v, %v", g, f, err)
 		}
 	}
 }
 
-// A zone key beside another tool's scoped key is still refused, and the other tool's key is not the one named.
-func TestZoneKeyIsNamedNotTheForeignKeyBesideIt(t *testing.T) {
+// A zone-shaped foreign key beside another tool's scoped key: both are carried unchanged.
+func TestZoneShapedForeignKeyIsCarriedBesideAnotherForeignKey(t *testing.T) {
 	w, foreign := worldWith(t, addOrdersKey)
 	zone := pubOf(newGroupKey())
 	base, err := jwt.DecodeAccountClaims(mustLookup(t, w))
@@ -495,9 +518,22 @@ func TestZoneKeyIsNamedNotTheForeignKeyBesideIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.iss.Resolver = oneJWT{tok}
-	_, err = w.iss.Sign(listset.Record{Generation: 1}, w.compiled)
-	if err == nil || !strings.Contains(err.Error(), zone[:8]) || strings.Contains(err.Error(), foreign[:8]) {
-		t.Errorf("err %v", err)
+	out, err := w.iss.Sign(listset.Record{Generation: 1}, w.compiled)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed, err := jwt.DecodeAccountClaims(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{zone, foreign} {
+		if sc, _ := signed.SigningKeys.GetScope(k); sc == nil {
+			t.Errorf("foreign key %.8s was not carried", k)
+		}
+	}
+	f, err := w.iss.Foreign(context.Background())
+	if err != nil || len(f) != 2 {
+		t.Errorf("Foreign = %v, %v", f, err)
 	}
 }
 
@@ -515,7 +551,7 @@ func TestKeptCarriesAnotherToolsScopedKey(t *testing.T) {
 	}
 }
 
-// Foreign lists another tool's scoped key in the form the generation read compares, a zone key is refused, and the
+// Foreign lists another tool's scoped key in the form the generation read compares, and the
 // JWT Sign builds reads back as the generation with it listed.
 func TestForeignListsAnotherToolsScopedKey(t *testing.T) {
 	w, foreign := worldWith(t, addOrdersKey)
@@ -550,9 +586,5 @@ func TestForeignListsAnotherToolsScopedKey(t *testing.T) {
 	cand.Foreign = nil
 	if _, ok := policyapply.GenerationOf(out, []policyapply.Candidate{cand}); ok {
 		t.Error("the foreign key was read as no key beyond mash's")
-	}
-	zw, _ := worldWith(t, addZoneKey)
-	if _, err := zw.iss.Foreign(context.Background()); err == nil {
-		t.Error("Foreign accepted a zone key")
 	}
 }

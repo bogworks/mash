@@ -75,7 +75,7 @@ func TestKeptSignersAreOtherOwnersGroupsInTheJWT(t *testing.T) {
 
 // The configured account signing key is a plain signing key of the account JWT that is mash's own: it is not refused
 // as foreign, Kept does not list it, and Sign leaves it in place. Another tool's scoped key beside it is carried too
-// (ADR 0204); a zone key is refused.
+// (ADR 0204), whatever its template.
 func TestSignKeepsTheConfiguredAccountSigningKey(t *testing.T) {
 	op, _ := nkeys.CreateOperator()
 	acct, _ := nkeys.CreateAccount()
@@ -132,8 +132,8 @@ func TestSignKeepsTheConfiguredAccountSigningKey(t *testing.T) {
 	if _, err := build(pubOf(newGroupKey()), addForeignScoped).Sign(listset.Record{Generation: 2}, c); err != nil {
 		t.Errorf("another tool's scoped signing key was refused: %v", err)
 	}
-	// a zone key beside it is refused
-	if _, err := build(pubOf(newGroupKey()), addZoneKey).Sign(listset.Record{Generation: 2}, c); err == nil {
-		t.Error("a zone key was accepted")
+	// so is a zone-shaped scoped key: the key store, not the template, tells foreign keys
+	if _, err := build(pubOf(newGroupKey()), addZoneKey).Sign(listset.Record{Generation: 2}, c); err != nil {
+		t.Errorf("a zone-shaped scoped signing key was refused: %v", err)
 	}
 }

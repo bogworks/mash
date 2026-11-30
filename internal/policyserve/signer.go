@@ -103,22 +103,6 @@ func (s *Issuer) current(ctx context.Context) (*jwt.AccountClaims, error) {
 	return apply.CurrentAccountClaims(ctx, s.Resolver, s.Account, s.Trust, s.Servers)
 }
 
-// errZoneKey is the refusal of a zone key: a scoped signing key of the zone policy of an older release (ADR 0091).
-func errZoneKey(k string) error {
-	return fmt.Errorf("the account JWT carries a zone key of a zone policy from an older release (%.8s...): zones are removed (ADR 0091); stay on the last zoned release until the label policy model ships", k)
-}
-
-// refuseZoneKey is the error for the first zone key among nonMash, nil when there is none. Any other scoped key that is
-// not an owner group key of the key store belongs to another tool and is carried (ADR 0204).
-func refuseZoneKey(base *jwt.AccountClaims, nonMash []string) error {
-	for _, k := range nonMash {
-		if sc, _ := base.SigningKeys.GetScope(k); apply.IsZoneScope(sc) {
-			return errZoneKey(k)
-		}
-	}
-	return nil
-}
-
 // SigningPub is the public key of the account signing key of ks (signing.nk), "" when it has none.
 func SigningPub(ks any) (string, error) {
 	sk, ok := ks.(interface {
@@ -142,8 +126,7 @@ func SigningPub(ks any) (string, error) {
 // key) that base also carries: the ones the next account JWT retains, and the ones the generation read must find. A
 // key store key of another owner that base does not carry is in neither. mine are this owner's keys in base, which are
 // rebuilt from the list set. nonMash are the scoped signing keys of base that are not an owner group key of the key
-// store: another tool's keys, which Sign carries unchanged on every generation, unless one is a zone key, which it
-// refuses (ADR 0204).
+// store: another tool's keys, which Sign carries unchanged on every generation, whatever their template (ADR 0204).
 func (s *Issuer) keptFrom(base *jwt.AccountClaims) (kept map[string]string, mine, nonMash []string, err error) {
 	kept, mine, nonMash, _, err = s.splitKeys(base)
 	return
@@ -152,7 +135,7 @@ func (s *Issuer) keptFrom(base *jwt.AccountClaims) (kept map[string]string, mine
 // splitKeys is keptFrom that also returns plain: every plain (unscoped) signing key of base. A plain key is never
 // non-mash: the account's other issuers (the admin and connected users', the configured signing_key) use them, and they
 // are carried unchanged. A scoped key that is not an owner group key of the key store is non-mash: it is carried too,
-// unless it is a zone key.
+// whatever its template.
 func (s *Issuer) splitKeys(base *jwt.AccountClaims) (kept map[string]string, mine, nonMash, plain []string, err error) {
 	ours, err := s.Keys.GroupPublics()
 	if err != nil {
@@ -199,18 +182,15 @@ func (s *Issuer) Plain(ctx context.Context) ([]string, error) {
 
 // Kept is the scoped signing keys the next account JWT keeps beside this owner's, as Sign retains them: the owner
 // group keys of other owners that the account JWT the servers hold now carries. It maps group to public key and is
-// never nil. Another tool's scoped key is carried and is not listed; a zone key is an error (ADR 0204). generation is
+// never nil. Another tool's scoped key is carried and is not listed (ADR 0204). generation is
 // the one about to be signed; the rule is the same for every generation.
 func (s *Issuer) Kept(ctx context.Context, generation uint64) (map[string]string, error) {
 	base, err := s.current(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("read the account JWT: %w", err)
 	}
-	kept, _, nonMash, err := s.keptFrom(base)
+	kept, _, _, err := s.keptFrom(base)
 	if err != nil {
-		return nil, err
-	}
-	if err := refuseZoneKey(base, nonMash); err != nil {
 		return nil, err
 	}
 	return kept, nil
@@ -218,8 +198,8 @@ func (s *Issuer) Kept(ctx context.Context, generation uint64) (map[string]string
 
 // Foreign is another tool's scoped signing keys of the account JWT the servers hold now, as Sign carries them
 // unchanged: every scoped key that is not an owner group key of the key store. It maps public key to
-// policyapply.ScopeKey of its scope (the form of policyapply.Candidate.Foreign) and is never nil. A zone key is an
-// error (ADR 0204).
+// policyapply.ScopeKey of its scope (the form of policyapply.Candidate.Foreign) and is never nil. No key is refused, whatever its
+// template (ADR 0204).
 func (s *Issuer) Foreign(ctx context.Context) (map[string]string, error) {
 	base, err := s.current(ctx)
 	if err != nil {
@@ -227,9 +207,6 @@ func (s *Issuer) Foreign(ctx context.Context) (map[string]string, error) {
 	}
 	_, _, nonMash, err := s.keptFrom(base)
 	if err != nil {
-		return nil, err
-	}
-	if err := refuseZoneKey(base, nonMash); err != nil {
 		return nil, err
 	}
 	out := map[string]string{}
@@ -245,18 +222,15 @@ func (s *Issuer) Foreign(ctx context.Context) (map[string]string, error) {
 // The other owners' signing keys it carries are kept (see Kept). Everything else in it (limits, exports, revocations,
 // the account's own settings) is kept. Plain signing keys and another tool's scoped signing keys (a scoped key that is
 // not an owner group key of the key store) are carried unchanged, key and scope, on every generation, the first
-// included (ADR 0204); a zone key of an older release's zone policy is refused. This owner's group keys are rebuilt
+// included (ADR 0204). None is refused, whatever its template. This owner's group keys are rebuilt
 // from the list set. It implements policyapply.Signer.
 func (s *Issuer) Sign(rec listset.Record, c *listset.Compiled) (string, error) {
 	base, err := s.current(s.Ctx)
 	if err != nil {
 		return "", fmt.Errorf("read the account JWT: %w", err)
 	}
-	_, mine, nonMash, _, err := s.splitKeys(base)
+	_, mine, _, _, err := s.splitKeys(base)
 	if err != nil {
-		return "", err
-	}
-	if err := refuseZoneKey(base, nonMash); err != nil {
 		return "", err
 	}
 	pubs := make([]string, len(c.Templates))
