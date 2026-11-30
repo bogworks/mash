@@ -32,7 +32,8 @@ func adoptionNames(t *testing.T, js jetstream.JetStream) []string {
 	return got
 }
 
-// After init, Alice's server has no adoption bucket, and a second init does not make one.
+// After init, Alice's server has no adoption bucket, and a second init does not make one. An old bucket that is
+// already there stays.
 func TestInitMakesNoAdoptionBucket(t *testing.T) {
 	e := newApplyEnv(t)
 	a := newIniter(t, e)
@@ -50,6 +51,20 @@ func TestInitMakesNoAdoptionBucket(t *testing.T) {
 		if _, err := js.KeyValue(context.Background(), oldAdoptionBucket); err == nil {
 			t.Fatalf("after init %d, bucket %s exists", i, oldAdoptionBucket)
 		}
+	}
+	// A server that already has the old bucket, as after an upgrade: the real init succeeds and leaves it alone.
+	js, err := jetstream.New(e.connect(natsauth.UserCredentials(e.pl.Creds)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.CreateKeyValue(context.Background(), jetstream.KeyValueConfig{Bucket: oldAdoptionBucket}); err != nil {
+		t.Fatal(err)
+	}
+	if out, errb, code := a.init(); code != 0 {
+		t.Fatalf("init over an old bucket: %d\n%s\n%s", code, out, errb)
+	}
+	if _, err := js.KeyValue(context.Background(), oldAdoptionBucket); err != nil {
+		t.Fatalf("init removed the old bucket: %v", err)
 	}
 }
 
