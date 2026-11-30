@@ -3,6 +3,7 @@ package apply
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -29,6 +30,29 @@ type fake struct {
 	lookups    int
 	serversErr error    // Servers returns it with servers
 	all        []string // LookupAll's answer; nil: every expected server holds token
+	// applied is AppliedAll's answer; nil: no server has loaded the account (each answers "does not exist"), so the
+	// stored record is all there is.
+	applied map[string]Applied
+}
+
+// AppliedAll answers applied, or, when it is nil, that every server has not loaded the account.
+func (f *fake) AppliedAll(_ context.Context, _ string, expect int) (map[string]Applied, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.applied != nil {
+		return f.applied, nil
+	}
+	names := f.servers.Names
+	if len(names) == 0 {
+		for i := 1; i <= max(expect, 1); i++ {
+			names = append(names, fmt.Sprintf("s%d", i))
+		}
+	}
+	out := map[string]Applied{}
+	for _, n := range names {
+		out[n] = Applied{NotLoaded: true}
+	}
+	return out, nil
 }
 
 func (f *fake) Lookup(context.Context, string) (string, error) {

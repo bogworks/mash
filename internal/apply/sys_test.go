@@ -124,6 +124,9 @@ type fakeAcks struct{ acks []ServerAck }
 func (f *fakeAcks) Servers(context.Context) (ServerSet, error)               { return ServerSet{}, nil }
 func (f *fakeAcks) Lookup(context.Context, string) (string, error)           { return "", nil }
 func (f *fakeAcks) LookupAll(context.Context, string, int) ([]string, error) { return nil, nil }
+func (f *fakeAcks) AppliedAll(context.Context, string, int) (map[string]Applied, error) {
+	return nil, nil
+}
 func (f *fakeAcks) Push(context.Context, string, []string) ([]ServerAck, error) {
 	return f.acks, nil
 }

@@ -1,0 +1,259 @@
+package apply
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nats-io/jwt/v2"
+	"github.com/nats-io/nkeys"
+)
+
+// record encodes an account record signed by sign; tag and the nanosecond issue time make records differ in jti.
+func record(t *testing.T, sign nkeys.KeyPair, acct, tag string) string {
+	t.Helper()
+	c := jwt.NewAccountClaims(acct)
+	c.Name = tag
+	c.IssuedAt = time.Now().UnixNano()
+	tok, err := c.Encode(sign)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tok
+}
+
+type viewFake struct {
+	applied map[string]Applied
+	stored  []string
+}
+
+func (v viewFake) AppliedAll(context.Context, string, int) (map[string]Applied, error) {
+	return v.applied, nil
+}
+func (v viewFake) LookupAll(context.Context, string, int) ([]string, error) { return v.stored, nil }
+
+func TestProveRules(t *testing.T) {
+	ks, _ := setup(t)
+	op, _, _ := ks.Operator()
+	_, acct, _ := ks.Account()
+	trust, _ := LoadTrust(ks)
+	want := record(t, op, acct, "new")
+	old := record(t, op, acct, "old")
+	foreign, _ := nkeys.CreateOperator()
+	bad := record(t, foreign, acct, "bad")
+	s2 := []string{"s1", "s2"}
+	localFail := "has not loaded the account, and the pushed record fails the local check"
+
+	cases := []struct {
+		name      string
+		pushed    string
+		applied   map[string]Applied
+		stored    []string
+		byApplied []string
+		byStored  []string
+		notProved map[string]string // server -> reason prefix
+		wantAll   bool
+	}{
+		{name: "all loaded and match", pushed: want, applied: map[string]Applied{"s1": {JWT: want}, "s2": {JWT: want}},
+			byApplied: s2, wantAll: true},
+		{name: "one loaded with another jti", pushed: want, applied: map[string]Applied{"s1": {JWT: want}, "s2": {JWT: old}},
+			byApplied: []string{"s1"}, notProved: map[string]string{"s2": "applies another record"}},
+		{name: "one not loaded, stored is the pushed record", pushed: want, applied: map[string]Applied{"s1": {JWT: want}, "s2": {NotLoaded: true}},
+			stored: []string{want, want}, byApplied: []string{"s1"}, byStored: []string{"s2"}, wantAll: true},
+		{name: "none loaded, stored is the pushed record", pushed: want, applied: map[string]Applied{"s1": {NotLoaded: true}, "s2": {NotLoaded: true}},
+			stored: []string{want, want}, byStored: s2, wantAll: true},
+		{name: "not loaded, stored differs", pushed: want, applied: map[string]Applied{"s1": {JWT: want}, "s2": {NotLoaded: true}},
+			stored: []string{want, old}, byApplied: []string{"s1"}, notProved: map[string]string{"s2": "has not loaded the account, and a stored record is not the pushed one"}},
+		{name: "not loaded, too few stored answers", pushed: want, applied: map[string]Applied{"s1": {NotLoaded: true}, "s2": {NotLoaded: true}},
+			stored: []string{want}, notProved: map[string]string{"s1": "has not loaded the account, and only 1 of 2", "s2": "has not loaded the account, and only 1 of 2"}},
+		{name: "not loaded and the pushed record fails the local check", pushed: bad, applied: map[string]Applied{"s1": {NotLoaded: true}, "s2": {NotLoaded: true}},
+			stored: []string{bad, bad}, notProved: map[string]string{"s1": localFail, "s2": localFail}},
+		{name: "silent server", pushed: want, applied: map[string]Applied{"s1": {JWT: want}},
+			byApplied: []string{"s1"}, notProved: map[string]string{"s2": "did not answer"}},
+		{name: "other error", pushed: want, applied: map[string]Applied{"s1": {JWT: want}, "s2": {Err: "code 500 boom"}},
+			byApplied: []string{"s1"}, notProved: map[string]string{"s2": "answered with an error: code 500 boom"}},
+		{name: "answer without a record", pushed: want, applied: map[string]Applied{"s1": {JWT: want}, "s2": {}},
+			byApplied: []string{"s1"}, notProved: map[string]string{"s2": "answered with no record"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			p, err := Prove(context.Background(), viewFake{c.applied, c.stored}, acct, c.pushed, s2, trust)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if p.All() != c.wantAll || strings.Join(p.ByApplied, ",") != strings.Join(c.byApplied, ",") || strings.Join(p.ByStored, ",") != strings.Join(c.byStored, ",") {
+				t.Fatalf("proof %+v", p)
+			}
+			if len(p.NotProved) != len(c.notProved) {
+				t.Fatalf("not proved %v, want %v", p.NotProved, c.notProved)
+			}
+			for s, prefix := range c.notProved {
+				if !strings.HasPrefix(p.NotProved[s], prefix) {
+					t.Fatalf("%s: %q, want prefix %q", s, p.NotProved[s], prefix)
+				}
+			}
+		})
+	}
+}
+
+func TestProveLines(t *testing.T) {
+	p := WriteProof{ByApplied: []string{"s1", "s2"}, ByStored: []string{"s3"}}
+	got := strings.Join(p.ProvedLines(), "\n")
+	if got != "proved by applied record: s1, s2\nproved by stored record: s3" {
+		t.Fatalf("%q", got)
+	}
+	if len((WriteProof{ByStored: []string{"a"}}).ProvedLines()) != 1 {
+		t.Fatal("an empty list gets no line")
+	}
+}
+
+func TestCheckBeforePushRefusesAnotherSigner(t *testing.T) {
+	ks, _ := setup(t)
+	op, _, _ := ks.Operator()
+	_, acct, _ := ks.Account()
+	trust, _ := LoadTrust(ks)
+	if err := CheckBeforePush(record(t, op, acct, "ok"), acct, trust); err != nil {
+		t.Fatal(err)
+	}
+	other, _ := nkeys.CreateAccount()
+	err := CheckBeforePush(record(t, other, acct, "x"), acct, trust)
+	if err == nil || !strings.Contains(err.Error(), "not an accepted issuer") {
+		t.Fatalf("%v", err)
+	}
+	// a signing key the operator JWT permits is accepted
+	sk, _ := nkeys.CreateOperator()
+	skPub, _ := sk.PublicKey()
+	opPub, _ := op.PublicKey()
+	oc := jwt.NewOperatorClaims(opPub)
+	oc.SigningKeys.Add(skPub)
+	opJWT, err := oc.Encode(op)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr, err := NewTrust(opPub, opJWT)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckBeforePush(record(t, sk, acct, "sk"), acct, tr); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The base of the next write is the record the servers apply where any has loaded the account, the stored record
+// where none has, and the stored record is never taken for it where one has.
+func TestLookupBaseFromAppliedRecords(t *testing.T) {
+	ks, op, acct := baseEnv(t)
+	trust, _ := LoadTrust(ks)
+	cl := jwt.NewAccountClaims(acct)
+	old, mid, newest := tokenAt(t, op, cl, 1000), tokenAt(t, op, cl, 2000), tokenAt(t, op, cl, 3000)
+	foreign, _ := nkeys.CreateOperator()
+	bad := tokenAt(t, foreign, cl, 4000)
+	ctx := context.Background()
+	mk := func(applied map[string]Applied, stored []string) *fake {
+		f := &fake{token: old, applied: applied}
+		if stored != nil {
+			f.all = stored
+		}
+		return f
+	}
+
+	t.Run("applied wins over a newer stored record", func(t *testing.T) {
+		f := mk(map[string]Applied{"s1": {JWT: mid}, "s2": {NotLoaded: true}}, []string{newest, newest})
+		b, err := lookupBase(ctx, f, acct, trust, 2, "x")
+		if err != nil || b.token != mid || b.short != "" {
+			t.Fatalf("%v %+v", err, b)
+		}
+	})
+	t.Run("loaded servers disagree: the newest", func(t *testing.T) {
+		f := mk(map[string]Applied{"s1": {JWT: old}, "s2": {JWT: newest}, "s3": {JWT: mid}}, nil)
+		b, err := lookupBase(ctx, f, acct, trust, 3, "x")
+		if err != nil || b.token != newest || !strings.Contains(b.warn, "2 of 3 servers hold an older copy") {
+			t.Fatalf("%v %+v", err, b)
+		}
+	})
+	t.Run("loaded servers with the same iat and different records are refused", func(t *testing.T) {
+		cl2 := jwt.NewAccountClaims(acct)
+		cl2.Name = "other"
+		other := tokenAt(t, op, cl2, 2000)
+		f := mk(map[string]Applied{"s1": {JWT: mid}, "s2": {JWT: other}}, nil)
+		if _, err := lookupBase(ctx, f, acct, trust, 2, "x"); err == nil || !strings.Contains(err.Error(), "distinct account JWTs issued at the same time") {
+			t.Fatalf("%v", err)
+		}
+	})
+	t.Run("none loaded: the stored record", func(t *testing.T) {
+		f := mk(map[string]Applied{"s1": {NotLoaded: true}, "s2": {NotLoaded: true}}, []string{mid, mid})
+		b, err := lookupBase(ctx, f, acct, trust, 2, "x")
+		if err != nil || b.token != mid {
+			t.Fatalf("%v %+v", err, b)
+		}
+	})
+	t.Run("none loaded and the stored record fails the local check: error", func(t *testing.T) {
+		f := mk(map[string]Applied{"s1": {NotLoaded: true}}, []string{bad})
+		if _, err := lookupBase(ctx, f, acct, trust, 1, "x"); err == nil || !strings.Contains(err.Error(), "not an accepted issuer") {
+			t.Fatalf("%v", err)
+		}
+	})
+	t.Run("an applied record that fails the local check: error", func(t *testing.T) {
+		f := mk(map[string]Applied{"s1": {JWT: bad}}, nil)
+		if _, err := lookupBase(ctx, f, acct, trust, 1, "x"); err == nil || !strings.Contains(err.Error(), "not an accepted issuer") {
+			t.Fatalf("%v", err)
+		}
+	})
+	t.Run("a server that cannot report its record: error", func(t *testing.T) {
+		f := mk(map[string]Applied{"s1": {JWT: mid}, "s2": {Err: "code 500 boom"}}, nil)
+		if _, err := lookupBase(ctx, f, acct, trust, 2, "x"); err == nil || !strings.Contains(err.Error(), "s2 could not report") {
+			t.Fatalf("%v", err)
+		}
+	})
+	t.Run("a silent server is a short answer", func(t *testing.T) {
+		f := mk(map[string]Applied{"s1": {JWT: mid}}, nil)
+		b, err := lookupBase(ctx, f, acct, trust, 2, "x")
+		if err != nil || !strings.Contains(b.short, "only 1 of 2 servers answered the account record request") {
+			t.Fatalf("%v %+v", err, b)
+		}
+	})
+	t.Run("a short stored answer is still a short answer", func(t *testing.T) {
+		f := mk(map[string]Applied{"s1": {NotLoaded: true}, "s2": {NotLoaded: true}}, []string{mid})
+		b, err := lookupBase(ctx, f, acct, trust, 2, "x")
+		if err != nil || !strings.Contains(b.short, "only 1 of 2 servers answered the account lookup") {
+			t.Fatalf("%v %+v", err, b)
+		}
+	})
+}
+
+func TestCurrentAccountClaimsUsesTheAppliedRecord(t *testing.T) {
+	ks, op, acct := baseEnv(t)
+	trust, _ := LoadTrust(ks)
+	cl := jwt.NewAccountClaims(acct)
+	applied, stored := tokenAt(t, op, cl, 1000), tokenAt(t, op, cl, 2000)
+	f := &fake{token: stored, applied: map[string]Applied{"s1": {JWT: applied}}}
+	got, err := CurrentAccountClaims(context.Background(), f, acct, trust, 0)
+	if err != nil || got.IssuedAt != 1000 {
+		t.Fatalf("%v %+v", err, got)
+	}
+}
+
+// appliesPush is a fake whose s1 applies the pushed record and whose s2 has not loaded the account.
+type appliesPush struct{ *fake }
+
+func (a *appliesPush) AppliedAll(context.Context, string, int) (map[string]Applied, error) {
+	a.fake.mu.Lock()
+	defer a.fake.mu.Unlock()
+	return map[string]Applied{"s1": {JWT: a.fake.token}, "s2": {NotLoaded: true}}, nil
+}
+
+// RevokeUsers reports which servers were proved by which record.
+func TestRevokeUsersReportsHowEachServerWasProved(t *testing.T) {
+	ks, fk := setup(t)
+	fk.servers = ServerSet{Names: []string{"s1", "s2"}, Expected: 2}
+	fk.acks = []ServerAck{{Server: "s1", Code: 200}, {Server: "s2", Code: 200}}
+	fk.applyPush = true
+	res, err := RevokeUsers(context.Background(), RevokeParams{Keys: ks, Resolver: &appliesPush{fake: fk}, Servers: 2, VerifyTries: 2, VerifyWait: 1}, []string{userKey(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(res.ByApplied, ",") != "s1" || strings.Join(res.ByStored, ",") != "s2" {
+		t.Fatalf("%+v", res)
+	}
+}

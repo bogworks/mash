@@ -63,6 +63,9 @@ func (r oneJWT) Lookup(context.Context, string) (string, error) { return r.tok, 
 func (r oneJWT) LookupAll(context.Context, string, int) ([]string, error) {
 	return []string{r.tok}, nil
 }
+func (oneJWT) AppliedAll(context.Context, string, int) (map[string]apply.Applied, error) {
+	return map[string]apply.Applied{"s1": {NotLoaded: true}}, nil
+}
 func (oneJWT) Servers(context.Context) (apply.ServerSet, error) {
 	return apply.ServerSet{Names: []string{"s1"}, Expected: 1}, nil
 }
