@@ -8,6 +8,13 @@ decision-makers: Randy Bias (mash maintainer)
 
 Amends: ADR-0007
 
+> Amendment note, 2026-11-30 (issue #1796): this ADR writes the reply grant as
+> `_INBOX.>`. The code grants `_INBOX.<owner>.>`, replies to the inboxes of the
+> endpoint's own owner only (`internal/admin/permissions.go:67`), following
+> ADR-0145 and ADR-0155. Read `_INBOX.>` below as `_INBOX.<owner>.>`. The
+> decision itself, to keep the reply grant and state it as outside the mail
+> policy, is unchanged.
+
 ## Context and Problem Statement
 
 [ADR 0007](0007-one-nats-user-per-endpoint-least-privilege.md) gives every endpoint a publish grant on `_INBOX.>` and `$SRV.>`
