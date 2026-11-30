@@ -22,7 +22,7 @@ func TestLookupAllLive(t *testing.T) {
 	if err != nil || !strings.HasPrefix(want, "eyJ") {
 		t.Fatalf("Lookup: %q %v", want, err)
 	}
-	for _, expect := range []int{1, 0} {
+	for _, expect := range []int{1, 0, LookupFullWindow} {
 		got, err := n.LookupAll(ctx, env.acctPub, expect)
 		if err != nil {
 			t.Fatalf("expect=%d: %v", expect, err)
@@ -35,12 +35,12 @@ func TestLookupAllLive(t *testing.T) {
 	// An account the resolver does not know: no hang, and no valid JWT.
 	kp, _ := nkeys.CreateAccount()
 	unknown, _ := kp.PublicKey()
-	for _, expect := range []int{1, 0} {
+	for _, expect := range []int{1, 0, LookupFullWindow} {
 		start := time.Now()
 		got, err := n.LookupAll(ctx, unknown, expect)
 		took := time.Since(start)
 		t.Logf("unknown account, expect=%d: %d answers %q, err=%v, after %v", expect, len(got), got, err, took)
-		if took > 6*time.Second {
+		if took > 8*time.Second {
 			t.Fatalf("expect=%d: took %v", expect, took)
 		}
 		// The real server answers an empty body ("none"), once.

@@ -26,6 +26,7 @@ type Resolver interface {
 	// LookupAll returns the account JWT of every server that answered the claims lookup, one entry per reply ("" is a
 	// server that has none). expect is how many servers are known (0: unknown, so only a quiet period ends the wait);
 	// a transport stops early once that many answered. Fewer entries than expect means a server did not answer.
+	// LookupFullWindow as expect collects every reply within a fixed wait and never stops at a count.
 	LookupAll(ctx context.Context, account string, expect int) ([]string, error)
 	// AppliedAll returns, per server ID, the account record each server applies now (the INFO request), or that it has
 	// not loaded the account, or its error; a server that did not answer is absent. It collects every reply within a

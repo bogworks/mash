@@ -35,6 +35,17 @@ func (v viewFake) AppliedAll(context.Context, string) (map[string]Applied, error
 }
 func (v viewFake) LookupAll(context.Context, string, int) ([]string, error) { return v.stored, nil }
 
+// expectFake records the expect the proof asks the lookup with.
+type expectFake struct {
+	viewFake
+	expect *int
+}
+
+func (v expectFake) LookupAll(_ context.Context, _ string, expect int) ([]string, error) {
+	*v.expect = expect
+	return v.stored, nil
+}
+
 func TestProveRules(t *testing.T) {
 	ks, _ := setup(t)
 	op, _, _ := ks.Operator()
@@ -177,6 +188,36 @@ func TestProveJudgesEveryResponder(t *testing.T) {
 		v := viewFake{applied: map[string]Applied{"I1": {JWT: want}}}
 		p, err := Prove(ctx, v, acct, want, nil, trust)
 		if err != nil || !p.All() || strings.Join(p.ByApplied, ",") != "I1" {
+			t.Fatalf("%+v %v", p, err)
+		}
+	})
+	t.Run("an unlisted server's lookup reply does not stand in for a listed server that never answers the lookup", func(t *testing.T) {
+		// A is listed and has not loaded the account; its stored record is not known to be the pushed one: only C's
+		// reply (C is unlisted, loaded, applies the pushed record) arrived. 1 reply for 2 judged servers.
+		v := viewFake{applied: map[string]Applied{"A": {Name: "a", NotLoaded: true}, "C": {Name: "c", JWT: want}}, stored: []string{want}}
+		p, err := Prove(ctx, v, acct, want, []ServerRef{{ID: "A", Name: "a"}}, trust)
+		if err != nil || p.All() || len(p.ByStored) != 0 || !strings.Contains(p.NotProved["a"], "only 1 of 2 servers answered the lookup of the stored record") {
+			t.Fatalf("%+v %v", p, err)
+		}
+		if strings.Join(p.ByApplied, ",") != "c" {
+			t.Fatalf("%+v", p)
+		}
+	})
+	t.Run("every judged server answers the lookup with the pushed record: proved, and the lookup is the full window", func(t *testing.T) {
+		got := 0
+		v := expectFake{viewFake{applied: map[string]Applied{"A": {Name: "a", NotLoaded: true}, "C": {Name: "c", NotLoaded: true}}, stored: []string{want, want}}, &got}
+		p, err := Prove(ctx, v, acct, want, []ServerRef{{ID: "A", Name: "a"}}, trust)
+		if err != nil || !p.All() || strings.Join(p.ByStored, ",") != "a,c" {
+			t.Fatalf("%+v %v", p, err)
+		}
+		if got != LookupFullWindow {
+			t.Fatalf("the lookup was asked with expect %d, not LookupFullWindow", got)
+		}
+	})
+	t.Run("more lookup replies than judged servers prove none by stored record", func(t *testing.T) {
+		v := viewFake{applied: map[string]Applied{"I1": {Name: "s1", NotLoaded: true}}, stored: []string{want, want}}
+		p, err := Prove(ctx, v, acct, want, listed, trust)
+		if err != nil || p.All() || len(p.ByStored) != 0 || !strings.Contains(p.NotProved["s1"], "1 unidentified responder(s)") {
 			t.Fatalf("%+v %v", p, err)
 		}
 	})

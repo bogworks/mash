@@ -34,7 +34,8 @@ type ServerView interface {
 	// AppliedAll returns, per server ID, what the server answered to the account INFO request, collecting every
 	// reply within a fixed wait. A server that did not answer is absent.
 	AppliedAll(ctx context.Context, account string) (map[string]Applied, error)
-	// LookupAll returns the stored record of every server that answered the claims lookup, one entry per reply.
+	// LookupAll returns the stored record of every server that answered the claims lookup, one entry per reply. The
+	// proof asks with LookupFullWindow: every reply within a fixed wait, never an early stop at a count.
 	LookupAll(ctx context.Context, account string, expect int) ([]string, error)
 }
 
@@ -63,11 +64,14 @@ func CheckBeforePush(token, account string, trust Trust) error {
 }
 
 // Prove proves that every server is applying the pushed record. The servers judged are the listed ones and every
-// server that answers the INFO request; replies are matched to listed servers by ID. A server that answers the INFO
+// server that answers the INFO request (over its full window); replies are matched to listed servers by ID. A server that answers the INFO
 // request with a record is proved when that record is exactly the pushed record, byte for byte ("applied record"; a
 // record with the same jti but another token is not). A server that
 // answers that it has not loaded the account is proved when the stored record is the pushed one byte for byte
-// ("stored record"). When the pushed record fails the local check, no server is proved by either path. Any other
+// ("stored record"). The claims lookup replies carry no server ID, so they are tied to the judged set by count: the
+// lookup is collected over the full window (LookupFullWindow), and a not-loaded server is proved by stored record only
+// when the number of replies equals the number of judged servers exactly and every reply is the pushed record byte for
+// byte. Fewer replies, or more (an unidentified responder), prove none. When the pushed record fails the local check, no server is proved by either path. Any other
 // case is not proved (see decideProof).
 func Prove(ctx context.Context, v ServerView, account, pushed string, listed []ServerRef, trust Trust) (WriteProof, error) {
 	want, err := jwt.DecodeAccountClaims(pushed)
@@ -85,7 +89,7 @@ func Prove(ctx context.Context, v ServerView, account, pushed string, listed []S
 	for _, a := range applied {
 		if a.NotLoaded {
 			// A server that has not loaded the account has only its stored record to show.
-			stored, _ = v.LookupAll(ctx, account, len(judgedServers(listed, applied)))
+			stored, _ = v.LookupAll(ctx, account, LookupFullWindow)
 			break
 		}
 	}
@@ -157,8 +161,9 @@ func serverLabels(js []judgedServer) []string {
 // The claims lookup is a fan-out request and its replies are a bare record with no server name (nats-server
 // accounts.go, the directory resolver's lookup handler), so a stored record cannot be paired with the server that
 // holds it. A server that has not loaded the account is therefore proved by its stored record only when every lookup
-// reply is the pushed record byte for byte and at least as many servers replied as are judged: then whichever
-// reply is that server's equals the pushed record.
+// reply is the pushed record byte for byte and exactly as many servers replied as are judged: then the reply of that
+// server is among them and equals the pushed record. More replies than judged servers means a responder that is
+// neither listed nor answered the INFO request, so the count no longer ties replies to the judged set.
 func decideProof(pushed, account string, listed []ServerRef, applied map[string]Applied, stored []string, trust Trust) (WriteProof, error) {
 	want, err := jwt.DecodeAccountClaims(pushed)
 	if err != nil {
@@ -188,6 +193,8 @@ func decideProof(pushed, account string, listed []ServerRef, applied map[string]
 	switch {
 	case len(stored) < len(js):
 		storedWhy = fmt.Sprintf("has not loaded the account, and only %d of %d servers answered the lookup of the stored record", len(stored), len(js))
+	case len(stored) > len(js):
+		storedWhy = fmt.Sprintf("has not loaded the account, and %d servers answered the lookup of the stored record but only %d are judged: %d unidentified responder(s)", len(stored), len(js), len(stored)-len(js))
 	default:
 		for _, t := range stored {
 			if t != pushed {
