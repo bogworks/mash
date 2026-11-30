@@ -496,6 +496,7 @@ func check(ctx context.Context, o Options) error {
 	// Release preparation ran: the change log fragments are assembled and the ADR index is regenerated (ADR 0068).
 	r.step("the change log fragments are assembled", changelogAssembled(o, x))
 	r.step("the ADR index is current", adrIndexFresh(o, x))
+	r.step(docsRequiredName(o, x), docsRequired(o, x))
 	// Below 0.5.7 the release notes are the change log section, and it opens with a Summary and an Upgrading section
 	// (ADR 0105); from 0.5.7 the entry is judged against the rubric and the release notes file is its own document.
 	r.step(changelogStepName(o.Version), changelogSectionOpens(o, x))
