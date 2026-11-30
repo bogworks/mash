@@ -143,16 +143,6 @@ func (endpointKeys) Operator() (nkeys.KeyPair, string, error)        { return ni
 func (endpointKeys) EndpointKey(string, bool) (nkeys.KeyPair, error) { return nil, errors.New("none") }
 func (g endpointKeys) EndpointPublics() (map[string]string, error)   { return g, nil }
 
-type memKeys struct{ op nkeys.KeyPair }
-
-func (m memKeys) Operator() (nkeys.KeyPair, string, error) {
-	kp, err := nkeys.FromSeed(mustSeed(m.op))
-	pub, _ := kp.PublicKey()
-	return kp, pub, err
-}
-func (memKeys) EndpointKey(string, bool) (nkeys.KeyPair, error) { return nil, errors.New("none") }
-func (memKeys) EndpointPublics() (map[string]string, error)     { return nil, nil }
-
 func mustSeed(kp nkeys.KeyPair) []byte {
 	s, err := kp.Seed()
 	if err != nil {
