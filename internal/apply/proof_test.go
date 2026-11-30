@@ -2,6 +2,8 @@ package apply
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -232,6 +234,33 @@ func TestCheckBeforePushRefusesAnotherSigner(t *testing.T) {
 
 // The base of the next write is the record with the newest iat among the records the servers apply and the stored
 // copies that pass the local check.
+// tokenWithID is tokenAt with the record ID forced to jti, so two different records can share one.
+func tokenWithID(t *testing.T, op nkeys.KeyPair, cl *jwt.AccountClaims, iat int64, jti string) string {
+	t.Helper()
+	tok, err := cl.Encode(op)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts := strings.Split(tok, ".")
+	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	m["iat"] = iat
+	m["jti"] = jti
+	raw, _ = json.Marshal(m)
+	signing := parts[0] + "." + base64.RawURLEncoding.EncodeToString(raw)
+	sig, err := op.Sign([]byte(signing))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return signing + "." + base64.RawURLEncoding.EncodeToString(sig)
+}
+
 func TestLookupBaseFromAppliedRecords(t *testing.T) {
 	ks, op, acct := baseEnv(t)
 	trust, _ := LoadTrust(ks)
@@ -270,6 +299,22 @@ func TestLookupBaseFromAppliedRecords(t *testing.T) {
 		f := mk(map[string]Applied{"s1": {JWT: mid}, "s2": {NotLoaded: true}}, []string{other, other})
 		if _, err := lookupBase(ctx, f, acct, trust, 2, nil, "x"); err == nil || !strings.Contains(err.Error(), "distinct account JWTs issued at the same time") {
 			t.Fatalf("%v", err)
+		}
+	})
+	t.Run("the same jti with another token, applied and stored, is refused", func(t *testing.T) {
+		cl1 := jwt.NewAccountClaims(acct)
+		cl2 := jwt.NewAccountClaims(acct)
+		cl2.Name = "other"
+		appliedTok := tokenWithID(t, op, cl1, 2000, "same-jti")
+		storedTok := tokenWithID(t, op, cl2, 2000, "same-jti")
+		f := mk(map[string]Applied{"s1": {JWT: appliedTok}, "s2": {NotLoaded: true}}, []string{storedTok, storedTok})
+		if _, err := lookupBase(ctx, f, acct, trust, 2, nil, "x"); err == nil || !strings.Contains(err.Error(), "the records differ") {
+			t.Fatalf("%v", err)
+		}
+		// the same token applied and stored is accepted
+		f = mk(map[string]Applied{"s1": {JWT: appliedTok}, "s2": {NotLoaded: true}}, []string{appliedTok, appliedTok})
+		if b, err := lookupBase(ctx, f, acct, trust, 2, nil, "x"); err != nil || b.token != appliedTok {
+			t.Fatalf("%v %+v", err, b)
 		}
 	})
 	t.Run("the same record applied and stored is one record", func(t *testing.T) {
