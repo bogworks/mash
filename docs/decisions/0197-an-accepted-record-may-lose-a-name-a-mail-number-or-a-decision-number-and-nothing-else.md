@@ -1,7 +1,7 @@
 ---
-status: proposed
-date: 2026-11-26
-decision-makers: Randy Bias (mash maintainer)
+status: accepted
+date: 2026-11-30
+decision-makers: Randy Bias (decision D316, 2026-11-30)
 ---
 
 # An accepted record may lose a name, a mail number or a decision number, and nothing else
