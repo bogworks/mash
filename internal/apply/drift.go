@@ -97,7 +97,7 @@ func (a agreement) differText() string {
 }
 
 // AccountFindings reads the account JWT the servers hold and reports what is wrong with it now that zones are removed
-// (ADR 0091): a zone key (a scoped signing key with six-token agents.mail lines: the zone policy of an older release is still applied; another tool's scoped key is no finding), a plain signing key mashctl did
+// (ADR 0091): a zone key (a scoped signing key with zone lines, see IsZoneScope: the zone policy of an older release is still applied; another tool's scoped key is no finding), a plain signing key mashctl did
 // not create, and servers that answer with different JWTs, fewer answers than the known server count, or an
 // unverifiable server set. servers is the operator's server count (0: not given). It changes nothing.
 func AccountFindings(ctx context.Context, r Resolver, ks *ctlkeys.Authority, servers int) ([]Finding, error) {
@@ -180,6 +180,12 @@ func AccountFindings(ctx context.Context, r Resolver, ks *ctlkeys.Authority, ser
 				continue // the configured signing key, plain: as configured
 			}
 			if u.scoped {
+				if k == cfgSigner && !IsZoneScope(sc) {
+					// RevokeUsers refuses to write while the configured signing key is scoped, so say so here.
+					out = append(out, Finding{Kind: KindUnknownKey, Subject: config.Clean(u.key),
+						Detail: "the configured signing_key " + config.Clean(u.key) + " is a scoped signing key in the account JWT: mashctl refuses to write revocations (endpoint delete, endpoint reissue) until it is a plain key"})
+					continue
+				}
 				if !IsZoneScope(sc) {
 					continue // another tool's scoped key: neither a zone key nor drift
 				}

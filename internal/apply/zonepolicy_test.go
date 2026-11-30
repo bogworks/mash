@@ -3,6 +3,8 @@ package apply
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -134,11 +136,32 @@ func TestIsZoneScope(t *testing.T) {
 		{"empty template", scopeWith("other-tool"), false},
 		{"nil scope", nil, false},
 		{"typed nil scope", nilScope, false},
+		{"historical no-wildcard zone key", historicalZoneScope(false), true},
+		{"historical zone key with deny lines", historicalZoneScope(true), true},
+		{"0.6.0 four-token templates", scopeWith("g", "agents.mail.alice.{{tag(allow)}}", "agents.hb.alice.{{tag(allow)}}"), false},
+		{"foreign orders and inbox", scopeWith("orders", "orders.>", "_INBOX.>"), false},
+		{"five tokens, slot is not *", scopeWith("x", "agents.mail.bob.alice.{{tag(allow)}}"), false},
+		{"five tokens, other tag", scopeWith("x", "agents.mail.*.alice.{{tag(other)}}"), false},
+		{"hb is not a zone verb", scopeWith("x", "agents.hb.*.alice.{{tag(allow)}}"), false},
 	} {
 		if got := IsZoneScope(tc.sc); got != tc.want {
 			t.Errorf("%s: IsZoneScope = %v, want %v", tc.name, got, tc.want)
 		}
 	}
+}
+
+// historicalZoneScope is the scope of a zone key as the old zone compiler (ZonePermissions, ZonePermissionsWithDeny,
+// removed with ADR 0091) built it for a zone with no wildcard grants: no six-token line, only the tag lines.
+func historicalZoneScope(withDeny bool) *jwt.UserScope {
+	sc := jwt.NewUserScope()
+	sc.Role = "legacy"
+	p := &sc.Template.Permissions
+	p.Pub.Allow.Add("agents.mail.*.alice.{{tag(allow)}}", "agents.prompt.*.alice.{{tag(allow)}}", "agents.status.*.alice.{{tag(allow)}}")
+	if withDeny {
+		p.Pub.Deny.Add("agents.mail.*.alice.{{tag(deny)}}", "agents.prompt.*.alice.{{tag(deny)}}", "agents.status.*.alice.{{tag(deny)}}")
+	}
+	p.Sub.Allow.Add("_INBOX.{{name()}}.>", "agents.prompt.cc.alice.ops.{{name()}}", "agents.status.cc.alice.ops.{{name()}}", "$SRV.>", "agents.hb.*.alice.*")
+	return sc
 }
 
 func foreignScopedClaims(acct string, key string) *jwt.AccountClaims {
@@ -238,5 +261,71 @@ func TestRevokeCarriesForeignScopedSigningKeys(t *testing.T) {
 	us, isUser := sc.(*jwt.UserScope)
 	if !ok || !isUser || us.Role != "other-tool" || len(us.Template.Permissions.Sub.Allow) != 1 || us.Template.Permissions.Sub.Allow[0] != "other.tool.>" {
 		t.Fatalf("the foreign scoped key was dropped or changed: %+v", sc)
+	}
+}
+
+// The historical no-wildcard zone key (only tag lines) is a zone key to every reader, like the six-token fixture.
+func TestHistoricalNoWildcardZoneKeyIsAZoneKey(t *testing.T) {
+	for _, withDeny := range []bool{false, true} {
+		ks, fk := setup(t)
+		op, _, _ := ks.Operator()
+		zone := newPub(t)
+		resolverToken(t, fk, ks, op, func(cl *jwt.AccountClaims) {
+			sc := historicalZoneScope(withDeny)
+			sc.Key = zone
+			cl.SigningKeys.AddScopedSigner(sc)
+		})
+		ctx := context.Background()
+		fs, err := AccountFindings(ctx, fk, ks, 0)
+		if err != nil || len(fs) != 1 || fs[0].Kind != KindZonePolicyApplied || fs[0].Subject != zone {
+			t.Fatalf("deny=%v findings: %+v %v", withDeny, fs, err)
+		}
+		if applied, err := AppliedZonePolicy(ctx, fk, ks, 0); err != nil || !applied {
+			t.Fatalf("deny=%v AppliedZonePolicy: %v %v", withDeny, applied, err)
+		}
+		if err := RefuseZonePolicy(ctx, fk, ks, 0, errZoneApplied); err != errZoneApplied {
+			t.Fatalf("deny=%v RefuseZonePolicy: %v", withDeny, err)
+		}
+		_, err = RevokeUsers(ctx, RevokeParams{Keys: ks, Resolver: fk}, []string{userKey(t)})
+		if err == nil || !strings.Contains(err.Error(), zone) || !strings.Contains(err.Error(), "zone keys of a zone policy from an older release") {
+			t.Fatalf("deny=%v revoke: %v", withDeny, err)
+		}
+		if fk.pushes != 0 {
+			t.Fatal("pushed")
+		}
+	}
+}
+
+// A configured signing_key that is scoped with a non-zone template is reported by drift, and revoke refuses.
+func TestDriftReportsAScopedConfiguredSigningKey(t *testing.T) {
+	ks, fk := setup(t)
+	op, _, _ := ks.Operator()
+	sk, _ := nkeys.CreateAccount()
+	seed, _ := sk.Seed()
+	src := filepath.Join(t.TempDir(), "sk")
+	if err := os.WriteFile(src, append(seed, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ks.ImportSigning(src); err != nil {
+		t.Fatal(err)
+	}
+	signer := pubOf(t, sk)
+	resolverToken(t, fk, ks, op, func(cl *jwt.AccountClaims) {
+		sc := scopeWith("other-tool", "other.tool.>")
+		sc.Key = signer
+		cl.SigningKeys.AddScopedSigner(sc)
+	})
+	ctx := context.Background()
+	fs, err := AccountFindings(ctx, fk, ks, 0)
+	if err != nil || len(fs) != 1 || fs[0].Kind != KindUnknownKey || fs[0].Subject != signer ||
+		!strings.Contains(fs[0].Detail, "configured signing_key") || !strings.Contains(fs[0].Detail, "scoped signing key") {
+		t.Fatalf("findings: %+v %v", fs, err)
+	}
+	_, err = RevokeUsers(ctx, RevokeParams{Keys: ks, Resolver: fk}, []string{userKey(t)})
+	if err == nil || !strings.Contains(err.Error(), "is a scoped signing key") {
+		t.Fatalf("revoke: %v", err)
+	}
+	if fk.pushes != 0 {
+		t.Fatal("pushed")
 	}
 }

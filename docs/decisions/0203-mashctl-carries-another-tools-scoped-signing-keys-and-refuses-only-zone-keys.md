@@ -33,23 +33,26 @@ revocation until the operator removes a key that is not mash's to remove.
 
 * Keep ADR 0158 as written: refuse every scoped signing key mashctl did not create.
 * Recognise a zone key by the zone key files the old release kept, and count only those.
-* Recognise a zone key by its template: a scoped key is a zone key only when its template carries a six-token
-  `agents.mail.*` line; carry every other scoped key unchanged (chosen).
+* Recognise a zone key by its template: a scoped key is a zone key only when its template carries a line of the old
+  zone compiler's shape; carry every other scoped key unchanged (chosen).
 
 ## Decision Outcome
 
-Chosen option: recognise a zone key by its template, because it is exactly what ADR 0091 guards (only mash's zone
-compiler of an older release issued a six-token `agents.mail` line, `agents.mail.*.<owner>.<zone>.<name>`), it reads no
-file and records nothing, and it works from any host. The key files option fails open where mashctl runs on another host
+Chosen option: recognise a zone key by its template, because it is exactly what ADR 0091 guards, it reads no file and
+records nothing, and it works from any host. The zone compiler of an older release issued two shapes no other mash code
+issues: on every zone key, the five-token tag lines `agents.<verb>.*.<owner>.{{tag(allow)}}` (and `{{tag(deny)}}` where a
+zone had deny exceptions), for the verbs mail, prompt and status; and, where a zone had wildcard grants, six-token
+`agents.mail.*.<owner>.<zone>.*` lines. The 0.6.0 policy templates are four tokens, `agents.<verb>.<owner>.{{tag(allow)}}`,
+and do not match. The key files option fails open where mashctl runs on another host
 or key folder than the one that applied the zones, which would let a zone policy pass the guards.
 
-* **A zone key is still refused.** A scoped signing key whose user-scope template carries a six-token `agents.mail.*`
-  subject (`apply.IsZoneScope`) is a zone key. The zone-removal guards (`AppliedZonePolicy`) count it, `drift` reports it as
+* **A zone key is still refused.** A scoped signing key whose user-scope template carries either shape above
+  (`apply.IsZoneScope`) is a zone key. The zone-removal guards (`AppliedZonePolicy`) count it, `drift` reports it as
   `zone-policy-applied`, and a revocation refuses before any push, naming it by public key and role.
 * **Another tool's scoped key is carried.** Any other scoped signing key mashctl did not create belongs to someone else. A
   revocation keeps it unchanged in the account JWT it re-signs (only the revocation list changes), `drift` reports nothing
   for it, and no message calls it a zone key.
-* **Unchanged:** a scoped configured `signing_key` is still refused; plain keys are carried as ADR 0158 says; owner group
+* **Unchanged:** a scoped configured `signing_key` is still refused, and `drift` reports it whatever its template; plain keys are carried as ADR 0158 says; owner group
   signers are mash's own and are excluded as before. The switched-off 0.6.0 policy paths (the policy server and
   `policy apply`) are not changed by this record; the 0.6.0 policy contract decides how they treat other tools' keys.
 
@@ -62,8 +65,8 @@ mashctl signs, with the operator key, an account JWT that holds a scoped signing
 permission template mash cannot vouch for. Whoever added that key can mint users of the account with the permissions its
 template gives, and mashctl will neither remove nor report it. This is the same exposure ADR 0158 accepted for plain keys:
 the key is already in a JWT the operator signed, mashctl only preserves it, and removing it is the business of whoever
-owns the account. A scoped key whose template happens to carry a six-token `agents.mail` line is treated as a zone key and
-refused, so a foreign tool that writes mash-shaped mail lines is refused, not silently carried.
+owns the account. A scoped key whose template happens to carry a line of the zone compiler's shape is treated as a zone
+key and refused, so a foreign tool that writes mash-shaped mail lines is refused, not silently carried.
 
 ### Consequences
 
@@ -96,7 +99,7 @@ still carries the foreign scoped key unchanged).
 
 ### Recognise a zone key by its template (chosen)
 
-* Good, because it matches exactly what the old zone compiler issued, reads nothing and records nothing, and works from
+* Good, because it matches what the old zone compiler issued on every zone key, with or without wildcard grants, reads nothing and records nothing, and works from
   any host.
 * Bad, because a foreign scoped key is carried without mash checking its reach (the accepted risk above).
 

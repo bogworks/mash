@@ -156,7 +156,7 @@ func configuredSigningKey(ks *ctlkeys.Authority) (string, error) {
 }
 
 // unknownKeyNote is the one explanation printed with an unknown signing key (a zone key, or a plain key).
-const unknownKeyNote = "A scoped signing key whose template carries six-token agents.mail lines is a zone key of a zone policy from an older release, and ADR 0091 removed zones, so stay on the last zoned release until the label policy model ships. Any other signing key mashctl did not create, plain or scoped, belongs to someone else and is carried unchanged when mashctl rewrites the account JWT."
+const unknownKeyNote = "A scoped signing key whose template carries the old zone compiler's agents.<verb>.*.<owner>.{{tag(allow)}} or six-token agents.mail lines is a zone key of a zone policy from an older release, and ADR 0091 removed zones, so stay on the last zoned release until the label policy model ships. Any other signing key mashctl did not create, plain or scoped, belongs to someone else and is carried unchanged when mashctl rewrites the account JWT."
 
 // pushAndCheck pushes token to the resolver and checks the answers against known (the servers the ping found): every
 // known server must have acknowledged with code 200 and at least one must have answered. why is "" when all did.

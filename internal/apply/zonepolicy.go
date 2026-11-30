@@ -19,7 +19,7 @@ func (e *ShortAnswerError) Error() string {
 }
 
 // AppliedZonePolicy reports whether the account JWT the servers hold carries a zone policy (ADR 0091): a scoped
-// signing key (jwt.UserScope) whose template carries a six-token agents.mail.* line (see IsZoneScope), which is what
+// signing key (jwt.UserScope) whose template carries a zone line (see IsZoneScope), which is what
 // `policy apply` of an older release published for each compiled zone. Other tools' scoped keys are ignored: mash is
 // a tenant of the account and does not assume it is the only one. It is read-only and needs the system account view of the
 // resolver, so it can be asked only where that exists (mashctl); an endpoint user cannot ask it.
@@ -75,9 +75,16 @@ func AppliedZonePolicy(ctx context.Context, r Resolver, ks *ctlkeys.Authority, s
 	return applied, nil
 }
 
-// IsZoneScope is true when sc is a user scope whose permission template carries a six-token agents.mail.* subject
-// (the old zone form agents.mail.*.<owner>.<zone>.<name>; a token may be a template expression such as {{name()}}).
-// Only the zone compiler of an older release issued such a line, so any other scoped key belongs to someone else.
+// IsZoneScope is true when sc is a user scope whose permission template (publish or subscribe, allow or deny) carries
+// a line only the zone compiler of an older release issued. Two shapes count (a token may be a template expression
+// such as {{name()}}):
+//
+//   - a six-token agents.mail.* subject, the old zone form agents.mail.*.<owner>.<zone>.<name>;
+//   - the legacy tag line, exactly five tokens agents.<verb>.*.<owner>.{{tag(allow)}} or ...{{tag(deny)}} with verb
+//     mail, prompt or status. Every zone key carried these, even a zone with no wildcard grants (no six-token line).
+//
+// The current policy templates are four tokens (agents.<verb>.<owner>.{{tag(allow)}}, no agent slot) and are not zone
+// lines. Any other scoped key belongs to someone else.
 func IsZoneScope(sc jwt.Scope) bool {
 	us, ok := sc.(*jwt.UserScope)
 	if !ok || us == nil {
@@ -88,6 +95,10 @@ func IsZoneScope(sc jwt.Scope) bool {
 		for _, subj := range list {
 			t := strings.Split(subj, ".")
 			if len(t) == 6 && t[0] == "agents" && t[1] == "mail" {
+				return true
+			}
+			if len(t) == 5 && t[0] == "agents" && (t[1] == "mail" || t[1] == "prompt" || t[1] == "status") &&
+				t[2] == "*" && (t[4] == "{{tag(allow)}}" || t[4] == "{{tag(deny)}}") {
 				return true
 			}
 		}
