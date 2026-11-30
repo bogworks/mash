@@ -823,6 +823,9 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 		if serr == nil {
 			wp, serr = ProveWrite(ctx, in.Cluster, in.Account, tok, set.Servers, in.Trust)
 		}
+		if serr == nil {
+			st.Proof = &Proof{ByApplied: slices.Clone(wp.ByApplied), ByStored: slices.Clone(wp.ByStored)}
+		}
 		if serr != nil {
 			st.Failing = append(st.Failing, Failure{Check: CheckProof, Detail: "the write could not be proved: " + serr.Error()})
 		} else if !wp.All() {
@@ -831,9 +834,6 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 			}
 			if len(wp.NotProved) == 0 {
 				st.Failing = append(st.Failing, Failure{Check: CheckProof, Detail: "no server was proved to apply the record"})
-			}
-			for _, l := range wp.ProvedLines() {
-				st.Failing = append(st.Failing, Failure{Check: CheckProof, Detail: l})
 			}
 		}
 		if serr != nil || !wp.All() {

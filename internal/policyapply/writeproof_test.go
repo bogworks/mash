@@ -2,6 +2,7 @@ package policyapply
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -110,20 +111,20 @@ func TestRunProvesTheWrite(t *testing.T) {
 	if st.State != StatePartial || st.InForce {
 		t.Fatalf("%+v", st)
 	}
-	var named, lines bool
+	var named bool
 	for _, f := range st.Failing {
 		if f.Check == CheckProof && f.Server == w.servers[1] {
 			named = true
-		}
-		if f.Check == CheckProof && f.Server == "" && strings.Contains(f.Detail, "proved by applied record") {
-			lines = true
 		}
 		if strings.Contains(f.Detail, "eyJ") {
 			t.Fatalf("a token in %q", f.Detail)
 		}
 	}
-	if !named || !lines {
+	if !named {
 		t.Fatalf("failing = %+v", st.Failing)
+	}
+	if st.Proof == nil || len(st.Proof.ByApplied) != 1 || st.Proof.ByApplied[0] != w.servers[0] || len(st.Proof.ByStored) != 0 {
+		t.Fatalf("proof = %+v", st.Proof)
 	}
 	if _, has, _ := l.Pending(); !has {
 		t.Fatal("the generation is not pending")
@@ -142,6 +143,35 @@ func TestRunAppliedWhenEveryServerMatches(t *testing.T) {
 	}
 	if _, has, _ := l.Pending(); has {
 		t.Fatal("still pending")
+	}
+	if st.Proof == nil || len(st.Proof.ByApplied) != 2 || len(st.Proof.ByStored) != 0 {
+		t.Fatalf("proof = %+v", st.Proof)
+	}
+}
+
+// A server that has not loaded the account is proved by the stored record, and the status says so.
+func TestRunProofNamesTheRecordPerServer(t *testing.T) {
+	w := newWorld(t)
+	l := NewMemLedgerWith(w.rec1(), InForceDetail{JWT: w.j1})
+	w.cluster.notLoaded = map[string]bool{w.servers[1]: true}
+	st, err := Run(context.Background(), w.run(l, set2(), "bytes-2"))
+	if err != nil || st.State != StateApplied {
+		t.Fatalf("%+v %v", st, err)
+	}
+	if st.Proof == nil || len(st.Proof.ByApplied) != 1 || st.Proof.ByApplied[0] != w.servers[0] ||
+		len(st.Proof.ByStored) != 1 || st.Proof.ByStored[0] != w.servers[1] {
+		t.Fatalf("proof = %+v", st.Proof)
+	}
+}
+
+func TestStatusProofJSON(t *testing.T) {
+	b, err := json.Marshal(Status{Proof: &Proof{ByApplied: []string{"b", "a"}}})
+	if err != nil || !strings.Contains(string(b), `"proof":{"by_applied":["a","b"],"by_stored":[]}`) {
+		t.Fatalf("%s %v", b, err)
+	}
+	b, err = json.Marshal(Status{})
+	if err != nil || strings.Contains(string(b), "proof") {
+		t.Fatalf("%s %v", b, err)
 	}
 }
 
