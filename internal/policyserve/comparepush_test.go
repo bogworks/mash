@@ -282,3 +282,62 @@ func TestAT015RevokeCompareBeforePush(t *testing.T) {
 		t.Error("the second run did not revoke the key and keep the export")
 	}
 }
+
+// twoServers is a Resolver over two servers that each hold their own copy of the account JWT.
+type twoServers struct {
+	mu   sync.Mutex
+	toks [2]string
+}
+
+func (m *twoServers) set(i int, tok string) { m.mu.Lock(); m.toks[i] = tok; m.mu.Unlock() }
+func (m *twoServers) Lookup(context.Context, string) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.toks[0], nil
+}
+func (m *twoServers) LookupAll(context.Context, string, int) ([]string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return []string{m.toks[0], m.toks[1]}, nil
+}
+
+func (m *twoServers) Servers(context.Context) (apply.ServerSet, error) {
+	return apply.ServerSet{Names: []string{"s1", "s2"}, Expected: 2}, nil
+}
+func (m *twoServers) Push(context.Context, string, []string) ([]apply.ServerAck, error) {
+	return nil, nil
+}
+
+// TestCompareBeforePushChecksEveryServer: s1 holds the newest copy, s2 an older one. Before the push s2 takes another
+// tool's update that is newer than its copy, still older than s1's copy, so the newest JWT is unchanged. The compare still refuses.
+func TestCompareBeforePushChecksEveryServer(t *testing.T) {
+	ctx := context.Background()
+	w := newCompareWorld(t)
+	// Encode stamps the issue time, so the three copies are made a second apart: old < other tool's update < newest.
+	at := func(edit func(ac *jwt.AccountClaims)) string {
+		time.Sleep(1100 * time.Millisecond)
+		ac := jwt.NewAccountClaims(w.acct)
+		if edit != nil {
+			edit(ac)
+		}
+		return w.encode(t, ac)
+	}
+	s2Old, s2Update, s1Newest := at(nil), at(addExport), at(nil)
+	rs := &twoServers{}
+	rs.toks = [2]string{s1Newest, s2Old}
+	w.iss.Resolver = rs
+	w.iss.Servers = 2
+
+	tok, err := w.iss.Sign(listset.Record{Generation: 1}, w.compiled(t, listset.Shared))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.iss.CheckBeforePush(ctx, tok); err != nil {
+		t.Fatalf("copies unchanged, got %v", err)
+	}
+	rs.set(1, s2Update)
+	wantChanged(t, w.iss.CheckBeforePush(ctx, tok), "issued-at")
+	if n := len(w.store.pushed()); n != 0 {
+		t.Errorf("pushed %d JWTs, want none", n)
+	}
+}

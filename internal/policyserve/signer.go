@@ -89,6 +89,9 @@ type readOf struct {
 	id    string // the claims hash (jti)
 	iat   int64
 	parts map[string]string // plain-words part name -> its JSON
+	// copies is every server's reply to the claims lookup, sorted: the multiset of copies the servers held. The lookup
+	// names no server, so a server's copy is compared as one member of the set.
+	copies []string
 }
 
 // partNames gives the plain words for the top-level fields of the account claims.
@@ -146,14 +149,47 @@ func (r *readOf) changedSince(now *readOf) []string {
 // compare re-reads the account JWT the servers hold and returns an *AccountChangedError (matching ErrAccountChanged)
 // when it is not the one r was read from. The claims hash and issue time decide; the parts only name the difference.
 func (s *Issuer) compare(ctx context.Context, r *readOf) error {
+	copies, err := s.copies(ctx)
+	if err != nil {
+		return fmt.Errorf("read the account JWT again before pushing: %w", err)
+	}
 	now, err := s.current(ctx)
 	if err != nil {
 		return fmt.Errorf("read the account JWT again before pushing: %w", err)
 	}
-	if now.ID == r.id && now.IssuedAt == r.iat {
+	// Every server's copy must be the one it held when r was read, not only the newest: a lagging server may have taken
+	// another tool's update that is newer than its old copy and still older than the newest one.
+	if now.ID == r.id && now.IssuedAt == r.iat && slices.Equal(copies, r.copies) {
 		return nil
 	}
 	return &AccountChangedError{Changed: r.changedSince(snapshot(now))}
+}
+
+// copies reads what every server holds for the account, one entry per server, sorted.
+func (s *Issuer) copies(ctx context.Context) ([]string, error) {
+	toks, err := s.Resolver.LookupAll(ctx, s.Account, s.Servers)
+	if err != nil {
+		return nil, err
+	}
+	out := slices.Clone(toks)
+	slices.Sort(out)
+	return out, nil
+}
+
+// read records the account JWT the servers hold now: the copy of every server, then the newest verified one. The
+// copies are read first, so a change between the two reads shows at the compare instead of being missed.
+func (s *Issuer) read(ctx context.Context) (*jwt.AccountClaims, *readOf, error) {
+	copies, err := s.copies(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	base, err := s.current(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	r := snapshot(base)
+	r.copies = copies
+	return base, r, nil
 }
 
 // CheckBeforePush implements policyapply.PushChecker: it re-reads the account JWT the servers hold and refuses, with an
@@ -335,11 +371,10 @@ func (s *Issuer) Foreign(ctx context.Context) (map[string]string, error) {
 // included (ADR 0204). None is refused, whatever its template. This owner's group keys are rebuilt
 // from the list set. It implements policyapply.Signer.
 func (s *Issuer) Sign(rec listset.Record, c *listset.Compiled) (string, error) {
-	base, err := s.current(s.Ctx)
+	base, read, err := s.read(s.Ctx)
 	if err != nil {
 		return "", fmt.Errorf("read the account JWT: %w", err)
 	}
-	read := snapshot(base)
 	_, mine, _, _, err := s.splitKeys(base)
 	if err != nil {
 		return "", err
@@ -426,11 +461,10 @@ func (s *Issuer) Revoke(ctx context.Context, pubs []string) (string, error) {
 			return "", errors.New("revoke: not a user public key")
 		}
 	}
-	base, err := s.current(ctx)
+	base, read, err := s.read(ctx)
 	if err != nil {
 		return "", fmt.Errorf("revoke: read the account JWT: %w", err)
 	}
-	read := snapshot(base)
 	for _, p := range pubs {
 		base.Revoke(p)
 	}
