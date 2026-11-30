@@ -74,3 +74,15 @@ The call returns this text with `isError` set.
 error: acme.demo.bob: this endpoint was deleted; its address cannot be used again
 hint: mash doctor
 ```
+
+## Notes
+
+answers_not_verified is how many discovery answers this call could not verify.
+An answer fails when its signature does not verify, when the address it names
+has no record in the directory, when it carries a different key or account
+than that record, or when its registration names an owner other than the
+directory's. An endpoint whose host registers an owner other than the
+directory's is one case: it answers, but its answer is not attributed to it,
+so it is listed as offline and counted here. The count is for this call,
+whatever the prefix. It is not an error: the endpoints listed are those with a
+valid answer.

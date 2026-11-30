@@ -2,6 +2,8 @@ package apply
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -33,6 +35,17 @@ func (v viewFake) AppliedAll(context.Context, string) (map[string]Applied, error
 }
 func (v viewFake) LookupAll(context.Context, string, int) ([]string, error) { return v.stored, nil }
 
+// expectFake records the expect the proof asks the lookup with.
+type expectFake struct {
+	viewFake
+	expect *int
+}
+
+func (v expectFake) LookupAll(_ context.Context, _ string, expect int) ([]string, error) {
+	*v.expect = expect
+	return v.stored, nil
+}
+
 func TestProveRules(t *testing.T) {
 	ks, _ := setup(t)
 	op, _, _ := ks.Operator()
@@ -44,7 +57,7 @@ func TestProveRules(t *testing.T) {
 	bad := record(t, foreign, acct, "bad")
 	s2 := []string{"s1", "s2"}
 	listed := []ServerRef{{ID: "s1", Name: "s1"}, {ID: "s2", Name: "s2"}}
-	localFail := "has not loaded the account, and the pushed record fails the local check"
+	localFail := "the pushed record fails the local check"
 
 	cases := []struct {
 		name      string
@@ -98,6 +111,27 @@ func TestProveRules(t *testing.T) {
 	}
 }
 
+// A pushed record that fails the local check is not proved by a server that reports the same token.
+func TestProveRefusesAFailingPushedRecordEvenWhenAServerAppliesIt(t *testing.T) {
+	ks, _ := setup(t)
+	_, acct, _ := ks.Account()
+	trust, _ := LoadTrust(ks)
+	signer, _ := nkeys.CreateAccount()
+	bad := record(t, signer, acct, "bad")
+	listed := []ServerRef{{ID: "s1", Name: "s1"}}
+	v := viewFake{applied: map[string]Applied{"s1": {JWT: bad}}}
+	p, err := Prove(context.Background(), v, acct, bad, listed, trust)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.All() || len(p.ByApplied) != 0 || len(p.ByStored) != 0 {
+		t.Fatalf("proof %+v", p)
+	}
+	if !strings.HasPrefix(p.NotProved["s1"], "the pushed record fails the local check: ") {
+		t.Fatalf("%q", p.NotProved["s1"])
+	}
+}
+
 func TestProveJudgesEveryResponder(t *testing.T) {
 	ks, _ := setup(t)
 	op, _, _ := ks.Operator()
@@ -111,6 +145,21 @@ func TestProveJudgesEveryResponder(t *testing.T) {
 		v := viewFake{applied: map[string]Applied{"I1": {Name: "s1", JWT: want}, "I2": {Name: "s2", JWT: old}}}
 		p, err := Prove(ctx, v, acct, want, listed, trust)
 		if err != nil || p.All() || len(p.ByApplied) != 1 || !strings.HasPrefix(p.NotProved["s2"], "applies another record") {
+			t.Fatalf("%+v %v", p, err)
+		}
+	})
+	t.Run("the pushed jti with another token is not proved", func(t *testing.T) {
+		// The last signature character carries two unused bits: flipping the lowest one gives another token string that
+		// decodes to the same record and signature.
+		const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+		b := []byte(want)
+		b[len(b)-1] = alphabet[strings.IndexByte(alphabet, b[len(b)-1])^1]
+		if string(b) == want {
+			t.Fatal("token not changed")
+		}
+		v := viewFake{applied: map[string]Applied{"I1": {Name: "s1", JWT: string(b)}}}
+		p, err := Prove(ctx, v, acct, want, listed, trust)
+		if err != nil || p.All() || len(p.ByApplied) != 0 || !strings.HasPrefix(p.NotProved["s1"], "applies another record (jti ") {
 			t.Fatalf("%+v %v", p, err)
 		}
 	})
@@ -139,6 +188,36 @@ func TestProveJudgesEveryResponder(t *testing.T) {
 		v := viewFake{applied: map[string]Applied{"I1": {JWT: want}}}
 		p, err := Prove(ctx, v, acct, want, nil, trust)
 		if err != nil || !p.All() || strings.Join(p.ByApplied, ",") != "I1" {
+			t.Fatalf("%+v %v", p, err)
+		}
+	})
+	t.Run("an unlisted server's lookup reply does not stand in for a listed server that never answers the lookup", func(t *testing.T) {
+		// A is listed and has not loaded the account; its stored record is not known to be the pushed one: only C's
+		// reply (C is unlisted, loaded, applies the pushed record) arrived. 1 reply for 2 judged servers.
+		v := viewFake{applied: map[string]Applied{"A": {Name: "a", NotLoaded: true}, "C": {Name: "c", JWT: want}}, stored: []string{want}}
+		p, err := Prove(ctx, v, acct, want, []ServerRef{{ID: "A", Name: "a"}}, trust)
+		if err != nil || p.All() || len(p.ByStored) != 0 || !strings.Contains(p.NotProved["a"], "only 1 of 2 servers answered the lookup of the stored record") {
+			t.Fatalf("%+v %v", p, err)
+		}
+		if strings.Join(p.ByApplied, ",") != "c" {
+			t.Fatalf("%+v", p)
+		}
+	})
+	t.Run("every judged server answers the lookup with the pushed record: proved, and the lookup is the full window", func(t *testing.T) {
+		got := 0
+		v := expectFake{viewFake{applied: map[string]Applied{"A": {Name: "a", NotLoaded: true}, "C": {Name: "c", NotLoaded: true}}, stored: []string{want, want}}, &got}
+		p, err := Prove(ctx, v, acct, want, []ServerRef{{ID: "A", Name: "a"}}, trust)
+		if err != nil || !p.All() || strings.Join(p.ByStored, ",") != "a,c" {
+			t.Fatalf("%+v %v", p, err)
+		}
+		if got != LookupFullWindow {
+			t.Fatalf("the lookup was asked with expect %d, not LookupFullWindow", got)
+		}
+	})
+	t.Run("more lookup replies than judged servers prove none by stored record", func(t *testing.T) {
+		v := viewFake{applied: map[string]Applied{"I1": {Name: "s1", NotLoaded: true}}, stored: []string{want, want}}
+		p, err := Prove(ctx, v, acct, want, listed, trust)
+		if err != nil || p.All() || len(p.ByStored) != 0 || !strings.Contains(p.NotProved["s1"], "1 unidentified responder(s)") {
 			t.Fatalf("%+v %v", p, err)
 		}
 	})
@@ -196,6 +275,33 @@ func TestCheckBeforePushRefusesAnotherSigner(t *testing.T) {
 
 // The base of the next write is the record with the newest iat among the records the servers apply and the stored
 // copies that pass the local check.
+// tokenWithID is tokenAt with the record ID forced to jti, so two different records can share one.
+func tokenWithID(t *testing.T, op nkeys.KeyPair, cl *jwt.AccountClaims, iat int64, jti string) string {
+	t.Helper()
+	tok, err := cl.Encode(op)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts := strings.Split(tok, ".")
+	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	m["iat"] = iat
+	m["jti"] = jti
+	raw, _ = json.Marshal(m)
+	signing := parts[0] + "." + base64.RawURLEncoding.EncodeToString(raw)
+	sig, err := op.Sign([]byte(signing))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return signing + "." + base64.RawURLEncoding.EncodeToString(sig)
+}
+
 func TestLookupBaseFromAppliedRecords(t *testing.T) {
 	ks, op, acct := baseEnv(t)
 	trust, _ := LoadTrust(ks)
@@ -214,7 +320,7 @@ func TestLookupBaseFromAppliedRecords(t *testing.T) {
 
 	t.Run("a newer stored record is the base, and the output says so", func(t *testing.T) {
 		f := mk(map[string]Applied{"s1": {JWT: mid}, "s2": {NotLoaded: true}}, []string{newest, newest})
-		b, err := lookupBase(ctx, f, acct, trust, 2, "x")
+		b, err := lookupBase(ctx, f, acct, trust, 2, nil, "x")
 		if err != nil || b.token != newest || b.short != "" ||
 			b.warn != "the base is a stored copy newer than any record a server applies (iat 1970-01-01T00:50:00Z)" {
 			t.Fatalf("%v %+v", err, b)
@@ -222,7 +328,7 @@ func TestLookupBaseFromAppliedRecords(t *testing.T) {
 	})
 	t.Run("a newer stored record that fails the local check is skipped", func(t *testing.T) {
 		f := mk(map[string]Applied{"s1": {JWT: mid}, "s2": {NotLoaded: true}}, []string{bad, mid})
-		b, err := lookupBase(ctx, f, acct, trust, 2, "x")
+		b, err := lookupBase(ctx, f, acct, trust, 2, nil, "x")
 		if err != nil || b.token != mid || b.warn != "" {
 			t.Fatalf("%v %+v", err, b)
 		}
@@ -232,20 +338,36 @@ func TestLookupBaseFromAppliedRecords(t *testing.T) {
 		cl2.Name = "other"
 		other := tokenAt(t, op, cl2, 2000)
 		f := mk(map[string]Applied{"s1": {JWT: mid}, "s2": {NotLoaded: true}}, []string{other, other})
-		if _, err := lookupBase(ctx, f, acct, trust, 2, "x"); err == nil || !strings.Contains(err.Error(), "distinct account JWTs issued at the same time") {
+		if _, err := lookupBase(ctx, f, acct, trust, 2, nil, "x"); err == nil || !strings.Contains(err.Error(), "distinct account JWTs issued at the same time") {
 			t.Fatalf("%v", err)
+		}
+	})
+	t.Run("the same jti with another token, applied and stored, is refused", func(t *testing.T) {
+		cl1 := jwt.NewAccountClaims(acct)
+		cl2 := jwt.NewAccountClaims(acct)
+		cl2.Name = "other"
+		appliedTok := tokenWithID(t, op, cl1, 2000, "same-jti")
+		storedTok := tokenWithID(t, op, cl2, 2000, "same-jti")
+		f := mk(map[string]Applied{"s1": {JWT: appliedTok}, "s2": {NotLoaded: true}}, []string{storedTok, storedTok})
+		if _, err := lookupBase(ctx, f, acct, trust, 2, nil, "x"); err == nil || !strings.Contains(err.Error(), "the records differ") {
+			t.Fatalf("%v", err)
+		}
+		// the same token applied and stored is accepted
+		f = mk(map[string]Applied{"s1": {JWT: appliedTok}, "s2": {NotLoaded: true}}, []string{appliedTok, appliedTok})
+		if b, err := lookupBase(ctx, f, acct, trust, 2, nil, "x"); err != nil || b.token != appliedTok {
+			t.Fatalf("%v %+v", err, b)
 		}
 	})
 	t.Run("the same record applied and stored is one record", func(t *testing.T) {
 		f := mk(map[string]Applied{"s1": {JWT: mid}, "s2": {JWT: mid}}, []string{mid, mid})
-		b, err := lookupBase(ctx, f, acct, trust, 2, "x")
+		b, err := lookupBase(ctx, f, acct, trust, 2, nil, "x")
 		if err != nil || b.token != mid || b.warn != "" || b.short != "" {
 			t.Fatalf("%v %+v", err, b)
 		}
 	})
 	t.Run("loaded servers disagree: the newest", func(t *testing.T) {
 		f := mk(map[string]Applied{"s1": {JWT: old}, "s2": {JWT: newest}, "s3": {JWT: mid}}, nil)
-		b, err := lookupBase(ctx, f, acct, trust, 3, "x")
+		b, err := lookupBase(ctx, f, acct, trust, 3, nil, "x")
 		if err != nil || b.token != newest || !strings.Contains(b.warn, "2 of 3 servers hold an older copy") {
 			t.Fatalf("%v %+v", err, b)
 		}
@@ -255,45 +377,45 @@ func TestLookupBaseFromAppliedRecords(t *testing.T) {
 		cl2.Name = "other"
 		other := tokenAt(t, op, cl2, 2000)
 		f := mk(map[string]Applied{"s1": {JWT: mid}, "s2": {JWT: other}}, nil)
-		if _, err := lookupBase(ctx, f, acct, trust, 2, "x"); err == nil || !strings.Contains(err.Error(), "distinct account JWTs issued at the same time") {
+		if _, err := lookupBase(ctx, f, acct, trust, 2, nil, "x"); err == nil || !strings.Contains(err.Error(), "distinct account JWTs issued at the same time") {
 			t.Fatalf("%v", err)
 		}
 	})
 	t.Run("none loaded: the stored record", func(t *testing.T) {
 		f := mk(map[string]Applied{"s1": {NotLoaded: true}, "s2": {NotLoaded: true}}, []string{mid, mid})
-		b, err := lookupBase(ctx, f, acct, trust, 2, "x")
+		b, err := lookupBase(ctx, f, acct, trust, 2, nil, "x")
 		if err != nil || b.token != mid {
 			t.Fatalf("%v %+v", err, b)
 		}
 	})
 	t.Run("none loaded and the stored record fails the local check: error", func(t *testing.T) {
 		f := mk(map[string]Applied{"s1": {NotLoaded: true}}, []string{bad})
-		if _, err := lookupBase(ctx, f, acct, trust, 1, "x"); err == nil || !strings.Contains(err.Error(), "not an accepted issuer") {
+		if _, err := lookupBase(ctx, f, acct, trust, 1, nil, "x"); err == nil || !strings.Contains(err.Error(), "not an accepted issuer") {
 			t.Fatalf("%v", err)
 		}
 	})
 	t.Run("an applied record that fails the local check: error", func(t *testing.T) {
 		f := mk(map[string]Applied{"s1": {JWT: bad}}, nil)
-		if _, err := lookupBase(ctx, f, acct, trust, 1, "x"); err == nil || !strings.Contains(err.Error(), "not an accepted issuer") {
+		if _, err := lookupBase(ctx, f, acct, trust, 1, nil, "x"); err == nil || !strings.Contains(err.Error(), "not an accepted issuer") {
 			t.Fatalf("%v", err)
 		}
 	})
 	t.Run("a server that cannot report its record: error", func(t *testing.T) {
 		f := mk(map[string]Applied{"s1": {JWT: mid}, "s2": {Err: "code 500 boom"}}, nil)
-		if _, err := lookupBase(ctx, f, acct, trust, 2, "x"); err == nil || !strings.Contains(err.Error(), "s2 could not report") {
+		if _, err := lookupBase(ctx, f, acct, trust, 2, nil, "x"); err == nil || !strings.Contains(err.Error(), "s2 could not report") {
 			t.Fatalf("%v", err)
 		}
 	})
 	t.Run("a silent server is a short answer", func(t *testing.T) {
 		f := mk(map[string]Applied{"s1": {JWT: mid}}, nil)
-		b, err := lookupBase(ctx, f, acct, trust, 2, "x")
+		b, err := lookupBase(ctx, f, acct, trust, 2, nil, "x")
 		if err != nil || !strings.Contains(b.short, "only 1 of 2 servers answered the account record request") {
 			t.Fatalf("%v %+v", err, b)
 		}
 	})
 	t.Run("a short stored answer is still a short answer", func(t *testing.T) {
 		f := mk(map[string]Applied{"s1": {NotLoaded: true}, "s2": {NotLoaded: true}}, []string{mid})
-		b, err := lookupBase(ctx, f, acct, trust, 2, "x")
+		b, err := lookupBase(ctx, f, acct, trust, 2, nil, "x")
 		if err != nil || !strings.Contains(b.short, "only 1 of 2 servers answered the account lookup") {
 			t.Fatalf("%v %+v", err, b)
 		}

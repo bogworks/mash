@@ -181,7 +181,7 @@ func RevokeUsers(ctx context.Context, p RevokeParams, users []string) (RevokeRes
 	var claims *jwt.AccountClaims
 	var token string
 	for attempt := 0; ; attempt++ {
-		base, err := lookupBase(ctx, p.Resolver, acctPub, trust, expect, "look up the account JWT")
+		base, err := lookupBase(ctx, p.Resolver, acctPub, trust, expect, set.Servers, "look up the account JWT")
 		if err != nil {
 			return res, fmt.Errorf("revoke: %w (nothing was changed)", err)
 		}
@@ -263,7 +263,7 @@ func RevokeUsers(ctx context.Context, p RevokeParams, users []string) (RevokeRes
 			}
 		}
 		// Someone else may have pushed since the read: compute again from what is there now, once.
-		again, err := lookupBase(ctx, p.Resolver, acctPub, trust, expect, "look up the account JWT before the push")
+		again, err := lookupBase(ctx, p.Resolver, acctPub, trust, expect, set.Servers, "look up the account JWT before the push")
 		if err != nil {
 			return res, fmt.Errorf("revoke: %w (nothing was pushed)", err)
 		}
