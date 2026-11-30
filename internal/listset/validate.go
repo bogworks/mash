@@ -222,7 +222,7 @@ func validate(ls ListSet) (*model, error) {
 			entry := "deny of " + quote(sl.Sender) + ": " + quote(d.String())
 			switch {
 			case slices.Contains(s.allow, d):
-				bad(entry, "also on the allow list; an address is allowed or denied, not both")
+				bad(entry, "also on the allow list; an address is allowed or denied, not both: remove one")
 			case d.groupKey() != addr.groupKey() && !m.ruleReaches(addr.groupKey(), d.groupKey()):
 				bad(entry, "outside the sender's group %s; a deny takes an address away from a shared verb, and only the owner line is shared", addr.groupKey())
 			case len(m.switches[addr.groupKey()]) != len(Verbs):

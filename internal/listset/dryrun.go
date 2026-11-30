@@ -59,6 +59,10 @@ type Plan struct {
 	Revoke []string `json:"revoke"`
 	// FirstCredential is the senders new to the set, sorted: they need a first credential.
 	FirstCredential []string `json:"first_credential"`
+	// Exceptions is, for a list set with rules, every exception of the new set with the verbs it gains (allow) or
+	// loses (deny) for its pair given the rules, sorted by from, to and effect. Absent for a list set without rules and
+	// for a refused plan.
+	Exceptions []ExceptionImpact `json:"exceptions,omitempty"`
 }
 
 // Refusal is one refused entry, with the stage that refused it.
@@ -163,6 +167,7 @@ func DryRun(inForce *ListSet, next ListSet, servers []ServerLimits) Plan {
 	}
 
 	if len(p.Refusals) == 0 {
+		p.Exceptions = newM.exceptionImpacts()
 		if err := p.diff(oldM, oldC, newM, newC); err != nil {
 			p.Refusals = append(p.Refusals, Refusal{StageCheck, "dry run", err.Error()})
 		}
@@ -171,6 +176,7 @@ func DryRun(inForce *ListSet, next ListSet, servers []ServerLimits) Plan {
 		p.Refused = true
 		p.Receivers, p.Templates, p.Tags = []ReceiverChange{}, []TemplateChange{}, []TagChange{}
 		p.RotateAndRevoke, p.NewCredential, p.Revoke, p.FirstCredential = []string{}, []string{}, []string{}, []string{}
+		p.Exceptions = nil
 		sort.SliceStable(p.Refusals, func(i, j int) bool {
 			a, b := p.Refusals[i], p.Refusals[j]
 			if a.Stage != b.Stage {

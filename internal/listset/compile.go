@@ -79,9 +79,14 @@ func Compile(ls ListSet) (*Compiled, error) {
 func build(m *model) *Compiled {
 	c := &Compiled{Owner: m.owner}
 
+	// A deny key is a group whose template carries deny lines and whose users all carry a deny tag. Under a policy (a
+	// list set with rules, one lowered from a group file) every group with a sender is one, from the first issue: a
+	// first deny exception then changes only its sender's tags, never a template or another user's tags, so no
+	// other credential is re-issued. Without rules (shape A) a group is a deny key only when one of its senders has a deny.
+	policy := len(m.rules) > 0
 	denyKey := map[string]bool{}
 	for _, s := range m.senders {
-		if len(s.deny) > 0 {
+		if policy || len(s.deny) > 0 {
 			denyKey[s.addr.groupKey()] = true
 		}
 	}
@@ -121,7 +126,7 @@ func build(m *model) *Compiled {
 // Publish allow: the owner line of each shared publish verb; the literal line of each group rule (agents.<verb>.<owner>.<to
 // group>.*, or .*.* for a rule to every group); one tag line per publish verb; the fixed lines. Subscribe
 // allow: the owner line of heartbeat when shared; one tag line for heartbeat; the fixed lines. Deny lines exist only
-// when the key has a deny entry (withDeny), only for shared verbs and verbs a group rule allows: a deny beats an allow, and a closed verb has no
+// when the key is a deny key (withDeny: a sender of the group has a deny entry, or the list set has rules), only for shared verbs and verbs a group rule allows: a deny beats an allow, and a closed verb has no
 // owner line to take an address from.
 //
 // The fixed lines name the sender through {{name()}} and the key's own owner and group, never through a tag: the
