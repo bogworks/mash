@@ -217,7 +217,7 @@ func chooseBase(toks []string, acct string, trust Trust, expect int) (baseJWT, e
 			sum := sha256.Sum256([]byte(t))
 			parts = append(parts, fmt.Sprintf("sha %s on %d server(s)", hex.EncodeToString(sum[:4]), copies[t].n))
 		}
-		return baseJWT{}, fmt.Errorf("the servers hold %d distinct account JWTs issued at the same time (iat %s; %s): the records differ, so which one is current cannot be told, so none is used; make the servers agree (for example with nsc push or by restoring the lagging server), then run the command again", len(top), isoTime(newest), strings.Join(parts, ", "))
+		return baseJWT{}, fmt.Errorf("the servers hold %d distinct account JWTs issued at the same time (iat %s; %s): the records differ and which one is current cannot be told, so none is used; make the servers agree (for example with nsc push or by restoring the lagging server), then run the command again", len(top), isoTime(newest), strings.Join(parts, ", "))
 	}
 	b := baseJWT{token: top[0], claims: copies[top[0]].claims, short: short}
 	older := empty
