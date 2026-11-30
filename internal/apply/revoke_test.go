@@ -154,7 +154,7 @@ func TestRevokeUsersNotAckedIsNotConfirmed(t *testing.T) {
 	}{
 		{"no ack", func(f *fake) { f.pushErr = errors.New("no server answered the claims update in time") }, "not acknowledged"},
 		{"refused", func(f *fake) { f.acks = []ServerAck{{Server: "s1", Code: 500, Message: "boom"}} }, "refused by s1: code 500 boom"},
-		{"acked but the resolver shows the old claims", func(f *fake) { f.acks = []ServerAck{{Server: "s1", Code: 200}} }, "does not show the revocation"},
+		{"acked but the resolver shows the old claims", func(f *fake) { f.acks = []ServerAck{{Server: "s1", Code: 200}} }, "could not prove the update on 1 of 1 servers: s1 (has not loaded the account, and a stored record is not the pushed one)"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -356,7 +356,7 @@ func TestRevokeUsersReadBackVerifiesTheIssuer(t *testing.T) {
 	}
 	r := &launder{fake: fk, foreign: ftok}
 	_, err = RevokeUsers(context.Background(), RevokeParams{Keys: ks, Resolver: r, VerifyTries: 1, Now: func() time.Time { return revokeAt }}, []string{u})
-	if !errors.Is(err, ErrNotConfirmed) || !strings.Contains(err.Error(), "not an accepted issuer") {
+	if !errors.Is(err, ErrNotConfirmed) || !strings.Contains(err.Error(), "a stored record is not the pushed one") {
 		t.Fatalf("%v", err)
 	}
 }

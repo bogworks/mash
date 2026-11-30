@@ -24,8 +24,10 @@ func TestMashLocalNatsSetup_shippedHasNoUnameHook(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(b), "MLNT_UNAME") {
-		t.Error("the shipped mash-local-nats-setup.sh mentions MLNT_UNAME; the hook belongs in the test copy only")
+	for _, h := range []string{"MLNT_UNAME", "MLNT_NOPROC"} {
+		if strings.Contains(string(b), h) {
+			t.Errorf("the shipped mash-local-nats-setup.sh mentions %s; the hook belongs in the test copy only", h)
+		}
 	}
 }
 
@@ -52,8 +54,11 @@ func TestMashLocalNatsSetupTestcopy_addsTheHookOnly(t *testing.T) {
 			diff++
 		}
 	}
-	if diff != 1 {
-		t.Errorf("want exactly one changed line, got %d", diff)
+	if diff != 2 {
+		t.Errorf("want exactly two changed lines (MLNT_UNAME, MLNT_NOPROC), got %d", diff)
+	}
+	if !strings.Contains(string(cp), "MLNT_NOPROC") {
+		t.Error("the test copy does not honour MLNT_NOPROC")
 	}
 	if fi, err := os.Stat(dst); err != nil || fi.Mode().Perm()&0o111 == 0 {
 		t.Errorf("the copy is not executable: %v", err)
