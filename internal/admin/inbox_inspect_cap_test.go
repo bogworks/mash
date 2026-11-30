@@ -1,0 +1,87 @@
+package admin_test
+
+import (
+	"context"
+	"testing"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/bogworks/mash/internal/admin"
+	"github.com/bogworks/mash/internal/sap"
+)
+
+// seedCapInbox provisions o.dev.box and stores n messages; the sequences in bad carry an unparseable sender header
+// (malformed, so refused), the others have none (not verified, so also refused but not malformed).
+func seedCapInbox(t *testing.T, n int, bad map[int]bool) (*admin.Admin, context.Context) {
+	t.Helper()
+	e, a, js := setup(t)
+	ctx := context.Background()
+	_, user := e.Mint(t, ep(t, "box"))
+	if _, err := a.Provision(ctx, ep(t, "box"), user, e.Account, "", admin.Meta{}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= n; i++ {
+		m := &nats.Msg{Subject: ep(t, "box").MailSubject(), Data: []byte("x"), Header: nats.Header{}}
+		if bad[i] {
+			m.Header.Set(sap.HeaderName, "{not json")
+		}
+		if _, err := js.PublishMsg(ctx, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return a, ctx
+}
+
+func TestInspectRefusedCountCap(t *testing.T) {
+	defer admin.SetRefusedCountCap(10)()
+	bad := map[int]bool{2: true, 5: true, 12: true, 15: true, 24: true}
+	a, ctx := seedCapInbox(t, 25, bad) // newest 10 are 16..25: only 24 is malformed
+
+	in, err := a.InspectInbox(ctx, ep(t, "box"), admin.InspectOptions{Limit: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !in.RefusedCapped || in.Malformed != 1 || in.Refused != 10 {
+		t.Fatalf("capped %v malformed %d refused %d, want true 1 10", in.RefusedCapped, in.Malformed, in.Refused)
+	}
+
+	// a window over old messages: rows judged individually, counts unchanged
+	old, err := a.InspectInbox(ctx, ep(t, "box"), admin.InspectOptions{From: 1, To: 6})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(old.Messages) != 6 || old.Refused != 10 || old.Malformed != 1 || !old.RefusedCapped {
+		t.Fatalf("old window: %d rows, refused %d, malformed %d, capped %v", len(old.Messages), old.Refused, old.Malformed, old.RefusedCapped)
+	}
+	for _, m := range old.Messages {
+		if m.Reason == "" {
+			t.Errorf("message %d has no reason: unsigned mail is refused", m.Seq)
+		}
+		if (m.Trust == "malformed") != bad[int(m.Seq)] {
+			t.Errorf("message %d trust %q, malformed want %v", m.Seq, m.Trust, bad[int(m.Seq)])
+		}
+	}
+	for i, m := range old.Messages {
+		if m.Seq != uint64(i+1) {
+			t.Errorf("row %d is sequence %d: want oldest first", i, m.Seq)
+		}
+	}
+
+	// a window straddling the boundary lists old and counted rows once each
+	mid, err := a.InspectInbox(ctx, ep(t, "box"), admin.InspectOptions{From: 14, To: 18})
+	if err != nil || len(mid.Messages) != 5 || mid.Malformed != 1 || mid.Refused != 10 {
+		t.Fatalf("straddling window: %+v %v", mid, err)
+	}
+}
+
+func TestInspectRefusedNotCappedUnderTheCap(t *testing.T) {
+	defer admin.SetRefusedCountCap(10)()
+	a, ctx := seedCapInbox(t, 10, map[int]bool{1: true, 10: true})
+	in, err := a.InspectInbox(ctx, ep(t, "box"), admin.InspectOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if in.RefusedCapped || in.Malformed != 2 || in.Refused != 10 || len(in.Messages) != 10 {
+		t.Fatalf("capped %v malformed %d refused %d rows %d, want false 2 10 10", in.RefusedCapped, in.Malformed, in.Refused, len(in.Messages))
+	}
+}

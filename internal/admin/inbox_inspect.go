@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -104,9 +105,11 @@ type InboxInspection struct {
 	Stream   InspectedStream
 	Consumer *InspectedConsumer
 	Messages []InspectedMessage
-	// Refused is how many messages the stream holds that mash refuses (a Reason on them), counted over the whole stream, not
-	// only the messages listed.
+	// Refused is how many of the newest refusedCountCap stored sequences mash refuses (a Reason on them), not only the
+	// messages listed. Older messages are not counted: see RefusedCapped.
 	Refused int
+	// RefusedCapped is true when the stream holds messages older than the counted range, so the counts are a floor.
+	RefusedCapped bool
 	// Malformed is how many of those mashctl itself finds malformed (a header fault); it needs no endpoint setting. The
 	// header of `mashctl endpoint inbox` counts these only (ADR 0174, TO-6).
 	Malformed int
@@ -244,11 +247,28 @@ func (a *Admin) InspectInbox(ctx context.Context, addr sap.Address, opts Inspect
 			listed[seq] = true
 		}
 	}
-	// One read-only pass over the stream (bounded by its size limit) judges every message once: the listed ones are kept,
-	// and every refused one is counted, so the header count is the stream's and not the window's.
-	for from := st.FirstSeq; from <= st.LastSeq; {
-		to := min(from+inspectBatch-1, st.LastSeq)
-		raws := make([]*jetstream.RawStreamMsg, to-from+1)
+	// One read-only pass judges every message it reads once. It reads the newest refusedCountCap sequences, which are the
+	// ones counted, and the listed messages, which are judged individually wherever they lie. Messages outside the counted
+	// range are never added to the counts, and the rest of the stream is not read.
+	countLo := uint64(1)
+	if st.LastSeq >= uint64(refusedCountCap) {
+		countLo = st.LastSeq - uint64(refusedCountCap) + 1
+	}
+	countLo = max(countLo, st.FirstSeq)
+	out.RefusedCapped = st.FirstSeq < countLo || st.Msgs > uint64(refusedCountCap)
+	var seqs []uint64
+	for seq := range listed {
+		if seq < countLo {
+			seqs = append(seqs, seq)
+		}
+	}
+	slices.Sort(seqs)
+	for seq := countLo; seq <= st.LastSeq; seq++ {
+		seqs = append(seqs, seq)
+	}
+	for start := 0; start < len(seqs); start += inspectBatch {
+		batch := seqs[start:min(start+inspectBatch, len(seqs))]
+		raws := make([]*jetstream.RawStreamMsg, len(batch))
 		errs := make([]error, len(raws))
 		var wg sync.WaitGroup
 		sem := make(chan struct{}, inspectConcurrency)
@@ -257,12 +277,12 @@ func (a *Admin) InspectInbox(ctx context.Context, addr sap.Address, opts Inspect
 			sem <- struct{}{}
 			go func() {
 				defer func() { <-sem; wg.Done() }()
-				raws[i], errs[i] = s.GetMsg(ctx, from+uint64(i))
+				raws[i], errs[i] = s.GetMsg(ctx, batch[i])
 			}()
 		}
 		wg.Wait()
 		for i, raw := range raws {
-			seq := from + uint64(i)
+			seq := batch[i]
 			if errors.Is(errs[i], jetstream.ErrMsgNotFound) {
 				continue // gone: expired or dropped by a limit
 			}
@@ -270,7 +290,7 @@ func (a *Admin) InspectInbox(ctx context.Context, addr sap.Address, opts Inspect
 				return nil, fmt.Errorf("mash: stream %s message %d: %w", config.Clean(name), seq, errs[i])
 			}
 			sender, trust, reason := a.inspectSender(ctx, senders, raw)
-			if reason != "" {
+			if reason != "" && seq >= countLo {
 				out.Refused++
 				if trust == "malformed" {
 					out.Malformed++
@@ -291,9 +311,8 @@ func (a *Admin) InspectInbox(ctx context.Context, addr sap.Address, opts Inspect
 			m.State = DeliveryState(m.Seq, out.Consumer)
 			out.Messages = append(out.Messages, m)
 		}
-		from = to + 1
 	}
-	return out, nil // the pass runs oldest first, so the listed messages already are
+	return out, nil // the pass reads in sequence order, so the listed messages already are oldest first
 }
 
 // inspectBatch and inspectConcurrency bound the pass: this many messages are read at once, a batch at a time.
@@ -301,6 +320,9 @@ const (
 	inspectBatch       = 128
 	inspectConcurrency = 16
 )
+
+// refusedCountCap is how many of the newest sequences the refused counts cover. A test may lower it.
+var refusedCountCap = 1000
 
 // senderCache holds the directory handle and the user key on record for each sender name already looked up.
 type senderCache struct {
