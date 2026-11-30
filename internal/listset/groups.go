@@ -61,25 +61,16 @@ const (
 // FileException is one instance-to-instance exception. From and To are exact three-part addresses.
 //
 // An exception has no verb. A tag carries no verb, so an exception covers mail and prompt (both) for the pair it names;
-// status and heartbeat stay open unless a close rule closes them. Per-verb exceptions would need per-verb tags. A "verb" key is refused by DecodeGroups.
+// status and heartbeat stay open unless a close rule closes them. Per-verb exceptions would need per-verb tags. A "verb" key is an unknown field and DecodeGroups refuses it as such.
 type FileException struct {
 	From   string          `json:"from"`
 	To     string          `json:"to"`
 	Effect ExceptionEffect `json:"effect"`
 }
 
-// exceptionVerbRefusal is the reason a "verb" key on an exception is refused.
-const exceptionVerbRefusal = "an exception covers mail and prompt together in this release"
-
-// UnmarshalJSON decodes an exception strictly: a "verb" key is refused with exceptionVerbRefusal, and any other unknown
-// key is refused as the strict group decoder would.
+// UnmarshalJSON decodes an exception strictly: any unknown key, a "verb" key included, is refused as the strict group
+// decoder would ("unknown field").
 func (e *FileException) UnmarshalJSON(b []byte) error {
-	var keys map[string]json.RawMessage
-	if err := json.Unmarshal(b, &keys); err == nil {
-		if _, ok := keys["verb"]; ok {
-			return errors.New(exceptionVerbRefusal)
-		}
-	}
 	type plain FileException
 	var p plain
 	dec := json.NewDecoder(bytes.NewReader(b))
@@ -138,14 +129,26 @@ func bareGroup(owner, s string) (string, string) {
 //   - Status and heartbeat are open only for groups that have an endpoint. This is deliberate: the first endpoint created
 //     in a new group writes that group's template, so a group with no endpoint has no template to carry a line, and
 //     the lines the others hold already name every group ("*" or each group that had an endpoint then).
-//   - An exception becomes an allow or deny of its sender. An allow and a deny of the same pair are both kept, and the
-//     validator refuses the result ("also on the allow list; an address is allowed or denied, not both").
+//   - An exception becomes an allow or deny of its sender. An allow and a deny of the same pair: deny wins, the allow is
+//     dropped and a note says so (the validator still refuses both on one hand-written sender).
+//   - A statement made twice (a rule verb for the same effect, from and to, or an exception) is a note, and the second is
+//     ignored. Only a duplicate endpoint is refused.
 //
 // The result is validated; every problem is returned in one *ValidationError and nothing else. Lower does not run
-// Compile. Lower never panics. When only the final validation refuses (for instance the allow and deny of one pair),
-// the lowered list set is returned with the error so the caller can show what was lowered; for any problem found while
-// lowering it is empty.
+// Compile. Lower never panics. When only the final validation refuses, the lowered list set is returned with the error
+// so the caller can show what was lowered; for any problem found while lowering it is empty.
+//
+// Lower is LowerWithNotes without the notes.
 func Lower(g GroupFile, endpoints []string) (ListSet, error) {
+	ls, _, err := LowerWithNotes(g, endpoints)
+	return ls, err
+}
+
+// LowerWithNotes is Lower and also returns the notes: things the file says that change nothing or that another statement
+// overrides (see Note). Notes are never refusals. They are returned on success and when only the final validation
+// refuses; a problem found while lowering returns none.
+func LowerWithNotes(g GroupFile, endpoints []string) (ListSet, []Note, error) {
+	var notes []Note
 	var ps []Problem
 	bad := func(entry, format string, a ...any) { ps = append(ps, Problem{entry, fmt.Sprintf(format, a...)}) }
 	ls := ListSet{Owner: g.Owner, Base: g.Base}
@@ -178,10 +181,9 @@ func Lower(g GroupFile, endpoints []string) (ListSet, error) {
 	}
 
 	// Rules.
-	type pair struct{ from, to string } // group keys; to may be "*"
-	allows := map[pair]map[Verb]bool{}
-	closes := map[pair]map[Verb]bool{}
-	put := func(m map[pair]map[Verb]bool, p pair, v Verb) {
+	allows := map[rulePair]map[Verb]bool{}
+	closes := map[rulePair]map[Verb]bool{}
+	put := func(m map[rulePair]map[Verb]bool, p rulePair, v Verb) {
 		if m[p] == nil {
 			m[p] = map[Verb]bool{}
 		}
@@ -225,6 +227,11 @@ func Lower(g GroupFile, endpoints []string) (ListSet, error) {
 		if !ok {
 			continue
 		}
+		for _, name := range slices.Compact([]string{from, to}) {
+			if name != "*" && !groupSet[name] {
+				notes = append(notes, noGroupEndpointNote(entry, name))
+			}
+		}
 		froms := []string{key(from)}
 		if from == "*" {
 			froms = nil
@@ -239,16 +246,19 @@ func Lower(g GroupFile, endpoints []string) (ListSet, error) {
 		for _, v := range r.Verbs {
 			k := string(eff) + ">" + from + ">" + to + ">" + string(v)
 			if seen[k] {
-				bad(entry, "%s stated twice for this from and to", v)
+				notes = append(notes, Note{LevelNote, entry, string(v) + " " + reasonStatedTwice, false})
 				continue
 			}
 			seen[k] = true
+			if eff == Allow && (v == Status || v == Heartbeat) {
+				notes = append(notes, Note{LevelNote, entry, string(v) + " " + reasonDefaultAllow, true})
+			}
 			for _, f := range froms {
 				switch {
 				case eff == Close:
-					put(closes, pair{f, tokey}, v)
+					put(closes, rulePair{f, tokey}, v)
 				case v == Mail || v == Prompt:
-					put(allows, pair{f, tokey}, v)
+					put(allows, rulePair{f, tokey}, v)
 				}
 				// An allow of status or heartbeat states the default and adds nothing.
 			}
@@ -266,12 +276,12 @@ func Lower(g GroupFile, endpoints []string) (ListSet, error) {
 				}
 			}
 			if !anyClose {
-				put(allows, pair{f, "*"}, v)
+				put(allows, rulePair{f, "*"}, v)
 				continue
 			}
 			for _, t := range groups {
-				if !closes[pair{f, "*"}][v] && !closes[pair{f, key(t)}][v] {
-					put(allows, pair{f, key(t)}, v)
+				if !closes[rulePair{f, "*"}][v] && !closes[rulePair{f, key(t)}][v] {
+					put(allows, rulePair{f, key(t)}, v)
 				}
 			}
 		}
@@ -312,59 +322,9 @@ func Lower(g GroupFile, endpoints []string) (ListSet, error) {
 		ls.Rules = append(ls.Rules, GroupRule{From: k.from, To: k.to, Verbs: vs, Effect: k.effect})
 	}
 
-	// Exceptions. An allow and a deny of one pair are both kept; Validate refuses them.
-	type exc struct{ from, to address }
-	denied := map[exc]bool{}
-	var allowed []exc
-	for i, e := range g.Exceptions {
-		entry := fmt.Sprintf("exception %d (%s to %s)", i+1, quote(e.From), quote(e.To))
-		ok := true
-		from, reason := parseAddress(e.From)
-		switch {
-		case reason != "":
-			bad(entry, "from: %s", reason)
-			ok = false
-		case from.owner != g.Owner:
-			bad(entry, "from: owner %q is not the file's owner %q", from.owner, g.Owner)
-			ok = false
-		case senders[from.String()] == nil:
-			bad(entry, "from: %s is not an endpoint of the owner", from)
-			ok = false
-		}
-		to, reason := parseAddress(e.To)
-		switch {
-		case reason != "":
-			bad(entry, "to: %s", reason)
-			ok = false
-		case to.owner != g.Owner:
-			bad(entry, "to: owner %q is not the file's owner %q", to.owner, g.Owner)
-			ok = false
-		}
-		if e.Effect != ExceptionAllow && e.Effect != ExceptionDeny {
-			bad(entry, "effect %q: use allow or deny (it is required)", string(e.Effect))
-			ok = false
-		}
-		if !ok {
-			continue
-		}
-		if e.Effect == ExceptionDeny {
-			denied[exc{from, to}] = true
-			continue
-		}
-		allowed = append(allowed, exc{from, to})
-	}
-	for _, a := range allowed {
-		s := senders[a.from.String()]
-		if !slices.Contains(s.Allow, a.to.String()) {
-			s.Allow = append(s.Allow, a.to.String())
-		}
-	}
-	for d := range denied {
-		s := senders[d.from.String()]
-		if !slices.Contains(s.Deny, d.to.String()) {
-			s.Deny = append(s.Deny, d.to.String())
-		}
-	}
+	// Exceptions: the code is in exceptions.go.
+	excNotes, denies := lowerExceptions(g, senders, closes, bad)
+	notes = append(notes, excNotes...)
 	for _, name := range sortedStrings(senders) {
 		s := senders[name]
 		sort.Strings(s.Allow)
@@ -373,13 +333,17 @@ func Lower(g GroupFile, endpoints []string) (ListSet, error) {
 	}
 
 	if len(ps) > 0 {
-		return ListSet{}, &ValidationError{Problems: ps}
+		return ListSet{}, nil, &ValidationError{Problems: ps}
 	}
-	if err := Validate(ls); err != nil {
-		return ls, err
+	m, err := validate(ls)
+	if err != nil {
+		return ls, notes, err
 	}
-	return ls, nil
+	notes = append(notes, denyDetailNotes(m, denies)...)
+	return ls, notes, nil
 }
+
+type rulePair struct{ from, to string } // group keys; to may be "*"
 
 func sortedStrings[V any](m map[string]V) []string {
 	out := make([]string, 0, len(m))

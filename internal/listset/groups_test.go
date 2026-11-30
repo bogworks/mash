@@ -261,18 +261,17 @@ func TestExceptionAllowAndDeny(t *testing.T) {
 	}
 }
 
-// An allow and a deny of one pair: Lower keeps both on the sender, and Validate, Compile and Check refuse with a plain
-// reason. Lower does not panic and returns the lowered set with the error.
-func TestExceptionAllowAndDenySamePairRefused(t *testing.T) {
+// An allow and a deny of one pair under Lower: deny wins, the allow is dropped and a note says so. Shape A's validator
+// still refuses a hand-written sender with both.
+func TestExceptionAllowAndDenySamePairDenyWins(t *testing.T) {
 	g := acmeFile()
 	g.Exceptions = []FileException{
 		{From: "acme.ops.bob", To: "acme.dev.dave", Effect: ExceptionAllow},
 		{From: "acme.ops.bob", To: "acme.dev.dave", Effect: ExceptionDeny},
 	}
-	ls, err := Lower(g, acmeEndpoints)
-	var ve *ValidationError
-	if !errors.As(err, &ve) || !strings.Contains(err.Error(), "also on the allow list; an address is allowed or denied, not both") {
-		t.Fatalf("want the both-allowed-and-denied refusal, got %v", err)
+	ls, notes, err := LowerWithNotes(g, acmeEndpoints)
+	if err != nil {
+		t.Fatalf("Lower: %v", err)
 	}
 	var bob SenderLists
 	for _, s := range ls.Senders {
@@ -280,14 +279,24 @@ func TestExceptionAllowAndDenySamePairRefused(t *testing.T) {
 			bob = s
 		}
 	}
-	if !slices.Equal(bob.Allow, []string{"acme.dev.dave"}) || !slices.Equal(bob.Deny, []string{"acme.dev.dave"}) {
-		t.Fatalf("Lower dropped one: %+v", bob)
+	if len(bob.Allow) != 0 || !slices.Equal(bob.Deny, []string{"acme.dev.dave"}) {
+		t.Fatalf("want the deny only: %+v", bob)
 	}
-	if err := Validate(ls); err == nil {
-		t.Error("Validate accepted both")
+	if !hasNote(notes, "exception 1", "deny wins") {
+		t.Errorf("no deny-wins note: %+v", notes)
 	}
-	if _, err := Compile(ls); err == nil {
-		t.Error("Compile accepted both")
+	if _, err := Compile(ls); err != nil {
+		t.Errorf("Compile: %v", err)
+	}
+	// A hand-written set with both is still refused.
+	bob.Allow = []string{"acme.dev.dave"}
+	for i := range ls.Senders {
+		if ls.Senders[i].Sender == "acme.ops.bob" {
+			ls.Senders[i] = bob
+		}
+	}
+	if err := Validate(ls); err == nil || !strings.Contains(err.Error(), "also on the allow list; an address is allowed or denied, not both") {
+		t.Errorf("Validate: %v", err)
 	}
 	if err := Check(ls, &Compiled{Owner: "acme"}); err == nil || !strings.Contains(err.Error(), "also on the allow list") {
 		t.Errorf("Check: %v", err)
@@ -494,7 +503,7 @@ func TestCloseRuleRefusedForMailAndPrompt(t *testing.T) {
 	}
 }
 
-// An exception has no verb field: a "verb" key is refused with the plain reason, other unknown keys as before.
+// An exception has no verb field: a "verb" key is an unknown field, refused like any other.
 func TestExceptionVerbKeyRefused(t *testing.T) {
 	for name, key := range map[string]string{
 		"list":  `"verb":["mail","prompt"]`,
@@ -503,8 +512,8 @@ func TestExceptionVerbKeyRefused(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := DecodeGroups([]byte(`{"schema":"mash.groups/1","owner":"acme","exceptions":[{` + key + `,"from":"acme.ops.alice","to":"acme.dev.erin","effect":"allow"}]}`))
-			if err == nil || !strings.Contains(err.Error(), "an exception covers mail and prompt together in this release") {
-				t.Errorf("want the all-verbs refusal, got %v", err)
+			if err == nil || !strings.Contains(err.Error(), "unknown field") || !strings.Contains(err.Error(), "verb") {
+				t.Errorf("want the unknown-field refusal naming verb, got %v", err)
 			}
 		})
 	}
@@ -561,7 +570,6 @@ func TestLowerRefusals(t *testing.T) {
 		"owner in a group":     {func(g *GroupFile) { g.Rules[0].To = "acme.dev" }, acmeEndpoints, "bare name"},
 		"no verbs":             {func(g *GroupFile) { g.Rules[0].Verbs = nil }, acmeEndpoints, "no verbs"},
 		"unknown effect":       {func(g *GroupFile) { g.Rules[0].Effect = "deny" }, acmeEndpoints, "unknown effect"},
-		"duplicate rule":       {func(g *GroupFile) { g.Rules = append(g.Rules, g.Rules[0]) }, acmeEndpoints, "twice"},
 		"exception sender unknown": {func(g *GroupFile) {
 			g.Exceptions = []FileException{{From: "acme.ops.zoe", To: "acme.dev.erin", Effect: ExceptionAllow}}
 		}, acmeEndpoints, "not an endpoint"},
