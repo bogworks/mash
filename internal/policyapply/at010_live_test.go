@@ -18,6 +18,7 @@ import (
 	"github.com/nats-io/nkeys"
 
 	"github.com/bogworks/mash/internal/admin"
+	"github.com/bogworks/mash/internal/apply"
 	"github.com/bogworks/mash/internal/listset"
 )
 
@@ -662,4 +663,14 @@ func newLiveIssueRecord(t *testing.T) *AdminIssueRecord {
 		t.Fatal(err)
 	}
 	return NewAdminIssueRecord(a)
+}
+
+// liveTrust is the local check's trust: the env's operator key.
+func liveTrust(t *testing.T, e *at010Env) apply.Trust {
+	t.Helper()
+	tr, err := apply.NewTrust(at010Must(e.op.PublicKey()), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tr
 }
