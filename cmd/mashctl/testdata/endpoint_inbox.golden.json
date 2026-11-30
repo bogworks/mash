@@ -3,6 +3,7 @@
   "total": 5,
   "undelivered": 1,
   "refused": 1,
+  "refused_capped": false,
   "messages": [
     {
       "number": 1,
