@@ -212,3 +212,63 @@ func TestGroupKeyIsKeptBesideTheZoneKeysAndNeverOverwritten(t *testing.T) {
 		}
 	}
 }
+
+func TestEndpointKeyIsKeptBesideTheGroupKeysAndNeverOverwritten(t *testing.T) {
+	a, err := Open(filepath.Join(t.TempDir(), "keys"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.EndpointKey("foo.c.x", false); !errors.Is(err, ErrNoEndpointKey) {
+		t.Fatalf("missing: %v", err)
+	}
+	k1, err := a.EndpointKey("foo.c.x", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p1, _ := k1.PublicKey()
+	k2, err := a.EndpointKey("foo.c.x", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p2, _ := k2.PublicKey(); p1 != p2 {
+		t.Error("a second create replaced the key")
+	}
+	fi, err := os.Stat(filepath.Join(a.dir, "endpoints", "foo.c.x.nk"))
+	if err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("%v %v", fi, err)
+	}
+	for _, bad := range []string{"", "foo", "foo.c", "foo.c.x.y", "../x.c.d", "foo..x", ".c.x", "Foo.c.x", "foo/x.c.d", "foo.c.x/../y"} {
+		if _, err := a.EndpointKey(bad, true); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+}
+
+func TestEndpointsAndPublicsListOnlyEndpointKeys(t *testing.T) {
+	a, err := Open(filepath.Join(t.TempDir(), "keys"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := a.Endpoints(); err != nil || len(got) != 0 {
+		t.Fatalf("empty: %v %v", got, err)
+	}
+	if _, err := a.GroupKey("foo.c", true); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{}
+	for _, e := range []string{"foo.c.y", "foo.c.x"} {
+		kp, err := a.EndpointKey(e, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want[e], _ = kp.PublicKey()
+	}
+	got, err := a.Endpoints()
+	if err != nil || len(got) != 2 || got[0] != "foo.c.x" || got[1] != "foo.c.y" {
+		t.Fatalf("Endpoints: %v %v", got, err)
+	}
+	pubs, err := a.EndpointPublics()
+	if err != nil || len(pubs) != 2 || pubs["foo.c.x"] != want["foo.c.x"] || pubs["foo.c.y"] != want["foo.c.y"] {
+		t.Fatalf("EndpointPublics: %v %v", pubs, err)
+	}
+}
