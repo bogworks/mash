@@ -11,8 +11,9 @@ Amends: ADR-0059
 ## Context and Problem Statement
 
 [ADR 0059](0059-mashctl-checks-who-issued-the-account-jwt-carries-only-its-own-signing-keys-and-requires-tls-for-admin-connections.md)
-says an account JWT fetched from the resolver that fails verification is refused. A write in `internal/apply` (today
-`apply` and `revoke`) starts from a base record. Its candidates are the records the servers apply, each of which must
+says an account JWT fetched from the resolver that fails verification is refused. A write starts from a base record: in `internal/apply`
+(today `apply` and `revoke`), and in the policy signer, which reads the base of its next signed record with
+`apply.CurrentAccountClaims`. Both use one rule (`lookupBase`). Its candidates are the records the servers apply, each of which must
 pass the local check or the write is refused, and the stored copies from the claims lookup. A server that has not
 loaded the account may hold a stored copy that no server applies and that the resolver kept although it does not pass
 the local check. Refusing on that copy blocks every repair write, even when a verified newer record exists.
@@ -62,4 +63,4 @@ ADR 0059 is otherwise unchanged; this record changes it for the choice of base o
 
 ## More Information
 
-* `internal/apply/base.go`, `lookupBase`.
+* `internal/apply/base.go`, `lookupBase` and `CurrentAccountClaims`; `internal/policyserve/signer.go`, `Issuer.current`.
