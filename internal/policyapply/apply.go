@@ -60,6 +60,9 @@ type ApplyDeps struct {
 	// KeptSigners are the scoped signing keys of other owners (group -> public key) that the account JWT keeps
 	// beside Signers (RunInput.KeptSigners). Without them a multi-owner account is never read as the target.
 	KeptSigners map[string]string
+	// ForeignSigners are another tool's scoped signing keys (public key -> ScopeKey) that the account JWT carries
+	// unchanged (RunInput.ForeignSigners).
+	ForeignSigners map[string]string
 	// PlainSigners are mash's own plain signing keys that stay in the account JWT (RunInput.PlainSigners).
 	PlainSigners []string
 	// RequiredPlainSigners must be present and unscoped in the account JWT (Candidate.RequiredPlain).
@@ -153,7 +156,7 @@ func Apply(ctx context.Context, req ApplyRequest, deps ApplyDeps) (Status, error
 		ListSet: req.ListSet, Received: req.Received,
 		Previous: prev, Signer: deps.Signer, OldKeys: oldKeys,
 		Signers: deps.Signers, PreviousSigners: deps.Signers,
-		KeptSigners: deps.KeptSigners, PlainSigners: deps.PlainSigners, RequiredPlainSigners: deps.RequiredPlainSigners,
+		KeptSigners: deps.KeptSigners, ForeignSigners: deps.ForeignSigners, PlainSigners: deps.PlainSigners, RequiredPlainSigners: deps.RequiredPlainSigners,
 		OldKeysFn: func(ctx context.Context) (map[string][]OldKey, error) {
 			return oldKeysFromRecord(ctx, deps.IssueRecord, prev, req.ListSet)
 		},
