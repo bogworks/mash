@@ -239,7 +239,8 @@ func isPolicySubject(line string) bool {
 func subj(address string, v Verb) string { return "agents." + v.subject() + "." + address }
 
 // wantReach is the set the lists give a sender for verb v: the owner line on a shared verb, plus what the group rules of
-// its group allow, plus the allow list, minus the deny list (a deny beats a rule).
+// its group allow, plus the allow list, minus the deny list (a deny beats a rule). Under a policy the allow and deny lists
+// (exceptions) count for mail and prompt only.
 //
 // The owner line covers the whole group, including names no list mentions, so the universe's probe in the group is
 // part of it.
@@ -260,11 +261,13 @@ func wantReach(m *model, s sender, v Verb, universe []string) map[string]bool {
 			}
 		}
 	}
-	for _, a := range s.allow {
-		want[a.String()] = true
-	}
-	for _, d := range s.deny {
-		delete(want, d.String())
+	if m.exceptionVerb(v) {
+		for _, a := range s.allow {
+			want[a.String()] = true
+		}
+		for _, d := range s.deny {
+			delete(want, d.String())
+		}
 	}
 	return want
 }

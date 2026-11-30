@@ -19,7 +19,7 @@ const GroupsSchema = "mash.groups/1"
 //
 // Defaults, with a file in force: mail and prompt are closed unless a rule allows them. Status and heartbeat are open to
 // the whole owner unless a rule with effect "close" closes them. An exception is one instance's addition to (allow) or
-// removal from (deny) what the rules give; deny beats allow.
+// removal from (deny) what the rules give, for mail and prompt only; deny beats allow.
 type GroupFile struct {
 	// Schema is GroupsSchema in a decoded file. Lower accepts it empty so a file built in code need not say it.
 	Schema string `json:"schema"`
@@ -60,8 +60,8 @@ const (
 
 // FileException is one instance-to-instance exception. From and To are exact three-part addresses.
 //
-// An exception has no verb. A tag carries no verb, so an exception applies to all verbs in this release, for the pair it
-// names; per-verb exceptions would need per-verb tags. A "verb" key is refused by DecodeGroups.
+// An exception has no verb. A tag carries no verb, so an exception covers mail and prompt (both) for the pair it names;
+// status and heartbeat stay open unless a close rule closes them. Per-verb exceptions would need per-verb tags. A "verb" key is refused by DecodeGroups.
 type FileException struct {
 	From   string          `json:"from"`
 	To     string          `json:"to"`
@@ -69,7 +69,7 @@ type FileException struct {
 }
 
 // exceptionVerbRefusal is the reason a "verb" key on an exception is refused.
-const exceptionVerbRefusal = "an exception applies to all verbs in this release"
+const exceptionVerbRefusal = "an exception covers mail and prompt together in this release"
 
 // UnmarshalJSON decodes an exception strictly: a "verb" key is refused with exceptionVerbRefusal, and any other unknown
 // key is refused as the strict group decoder would.
@@ -316,9 +316,6 @@ func Lower(g GroupFile, endpoints []string) (ListSet, error) {
 	type exc struct{ from, to address }
 	denied := map[exc]bool{}
 	var allowed []exc
-	closedFor := func(from, to address, v Verb) bool {
-		return closes[pair{from.groupKey(), "*"}][v] || closes[pair{from.groupKey(), to.groupKey()}][v]
-	}
 	for i, e := range g.Exceptions {
 		entry := fmt.Sprintf("exception %d (%s to %s)", i+1, quote(e.From), quote(e.To))
 		ok := true
@@ -353,12 +350,6 @@ func Lower(g GroupFile, endpoints []string) (ListSet, error) {
 		if e.Effect == ExceptionDeny {
 			denied[exc{from, to}] = true
 			continue
-		}
-		for _, v := range []Verb{Status, Heartbeat} {
-			if closedFor(from, to, v) {
-				bad(entry, "an exception applies to all verbs and would open %s, which a close rule closes between %s and %s; drop the exception or the close rule", v, from.groupKey(), to.groupKey())
-				break
-			}
 		}
 		allowed = append(allowed, exc{from, to})
 	}
