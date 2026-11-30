@@ -52,6 +52,16 @@ func (c NATSCluster) Push(ctx context.Context, accountJWT string, expect []strin
 	return c.transport().Push(ctx, accountJWT, expect)
 }
 
+// AppliedAll asks every server for the account record it applies (apply.NATS.AppliedAll).
+func (c NATSCluster) AppliedAll(ctx context.Context, account string, expect int) (map[string]apply.Applied, error) {
+	return c.transport().AppliedAll(ctx, account, expect)
+}
+
+// LookupAll asks every server for its stored account record (apply.NATS.LookupAll).
+func (c NATSCluster) LookupAll(ctx context.Context, account string, expect int) ([]string, error) {
+	return c.transport().LookupAll(ctx, account, expect)
+}
+
 // AccountJWTs asks every server for the account JWT it holds, with a $SYS.REQ.SERVER.PING.ACCOUNTZ request, and
 // returns it per server name. It stops when as many servers answered as Servers reports, or after a quiet period. A
 // server that answered with an error (it has not loaded the account) maps to "". A server that did not answer is

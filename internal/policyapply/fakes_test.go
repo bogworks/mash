@@ -121,6 +121,7 @@ type fakeCluster struct {
 	failPush map[string]bool // servers that answer 500
 	badAck   map[string]bool // servers that take the JWT but answer 500
 	pushes   []string
+	stored   map[string]string // the stored records the claims lookup returns; nil: the same as jwts
 }
 
 func newCluster(tok string, names ...string) *fakeCluster {
@@ -141,6 +142,36 @@ func (f *fakeCluster) AccountJWTs(context.Context, string) (map[string]string, e
 	out := map[string]string{}
 	for k, v := range f.jwts {
 		out[k] = v
+	}
+	return out, nil
+}
+
+// AppliedAll answers from jwts: a server with a record applies it, one with "" has not loaded the account.
+func (f *fakeCluster) AppliedAll(context.Context, string, int) (map[string]apply.Applied, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := map[string]apply.Applied{}
+	for k, v := range f.jwts {
+		if v == "" {
+			out[k] = apply.Applied{NotLoaded: true}
+		} else {
+			out[k] = apply.Applied{JWT: v}
+		}
+	}
+	return out, nil
+}
+
+// LookupAll answers the stored record of each server: the stored map when set, else jwts.
+func (f *fakeCluster) LookupAll(context.Context, string, int) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	src := f.jwts
+	if f.stored != nil {
+		src = f.stored
+	}
+	var out []string
+	for _, v := range src {
+		out = append(out, v)
 	}
 	return out, nil
 }
