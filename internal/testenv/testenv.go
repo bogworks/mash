@@ -314,6 +314,20 @@ func (e *Env) ConnAs(t *testing.T, creds, name string) *nats.Conn {
 // Connections is the number of client connections the server holds now.
 func (e *Env) Connections() int { return e.srv.NumClients() }
 
+// ConnNames is the name each client connection announced to the server, as /connz shows it.
+func (e *Env) ConnNames(t *testing.T) []string {
+	t.Helper()
+	cz, err := e.srv.Connz(&server.ConnzOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, c := range cz.Conns {
+		names = append(names, c.Name)
+	}
+	return names
+}
+
 // MintUser issues a user whose publish and subscribe allow lists are exactly pub and sub, and returns its .creds
 // bytes and public key. Nothing is written to disk. It is what a fake Synadia hands out for a user it was asked to
 // create with those lists.
