@@ -478,7 +478,7 @@ func OpenClientWith(ctx context.Context, cfg config.Config, opts ClientOptions) 
 	}
 	nc, err := connect(ctx, cfg.URL, append(append(natsauth.TLSOptions(cfg.TLSCA, cfg.TLSCert, cfg.TLSKey), tlsReq...),
 		natsauth.UserCredentials(cfg.Creds),
-		nats.Name("mash "+cfg.Name),
+		nats.Name("mash "+ident.String()),
 		nats.CustomInboxPrefix(ident.InboxPrefix()),
 		nats.MaxReconnects(-1),
 		nats.ReconnectWait(2*time.Second),
