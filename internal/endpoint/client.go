@@ -355,7 +355,6 @@ func (e *Endpoint) init(ctx context.Context, opts ClientOptions) error {
 	var (
 		kvErr, keysErr error
 		keys           []string
-		keysSeq        uint64
 		keysCreated    time.Time
 		got            map[string]recordResult
 	)
@@ -364,7 +363,7 @@ func (e *Endpoint) init(ctx context.Context, opts ClientOptions) error {
 		func() { got = e.fetchRecords(ctx, want) },
 	}
 	if opts.FullDirectory {
-		tasks = append(tasks, func() { keys, keysSeq, keysCreated, keysErr = e.directoryKeys(ctx) })
+		tasks = append(tasks, func() { keys, _, keysCreated, keysErr = e.directoryKeys(ctx) })
 	}
 	if opts.Inbox {
 		tasks = append(tasks, func() {
@@ -425,7 +424,7 @@ func (e *Endpoint) init(ctx context.Context, opts ClientOptions) error {
 			}
 		}
 		// A record that could not be read is missing from Who() until the poll reads it again.
-		e.installDirectoryAt(got, keysSeq, keysCreated, false)
+		e.installDirectoryAt(got, nil, keysCreated)
 		return nil
 	}
 	e.learn(got)

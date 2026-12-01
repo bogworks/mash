@@ -90,7 +90,7 @@ func TestInstallDirectoryKeepsRecordReadAfterTheSnapshot(t *testing.T) {
 	})
 	e.installDirectoryAt(map[string]recordResult{
 		"x": {err: errGoneForTest, gone: true, rev: 12}, // a delete marker older than the cached record
-	}, 25, time.Time{}, false) // z is not listed
+	}, nil, time.Time{}) // z is not listed
 	if _, ok := e.dir["x"]; !ok {
 		t.Error("x, read after the delete marker, was dropped")
 	}

@@ -3,6 +3,7 @@ package endpoint
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -12,94 +13,138 @@ import (
 	"github.com/bogworks/mash/internal/store"
 )
 
-// installAt installs a snapshot of a directory stream created at created whose last sequence is lastSeq, with the guard
-// in force unless the stream was recreated.
-func installAt(e *Endpoint, got map[string]recordResult, lastSeq uint64, created time.Time) error {
-	e.installDirectoryAt(got, lastSeq, created, false)
-	return nil
+// installAt installs a snapshot of a directory stream created at created, with the guard in force unless the stream
+// was recreated.
+func installAt(e *Endpoint, got map[string]recordResult, created time.Time) {
+	e.installDirectoryAt(got, nil, created)
 }
 
 // loadAt is the end of loadDirectory: the records read, the creation time the listing saw, the confirm read st, and
-// the one more state read st2 that a sequence below dirHigh asks for.
-func loadAt(e *Endpoint, got map[string]recordResult, listed time.Time, st, st2 DirState) error {
-	_, err := e.installLoaded(got, listed, st, func() (DirState, error) { return st2, nil })
-	return err
+// what the stream holds for each key now (fresh: what a read again of that key returns; a key not in it fails).
+func loadAt(e *Endpoint, got map[string]recordResult, listed time.Time, st DirState, fresh map[string]recordResult) (int, error) {
+	e.freshRead = func(_ context.Context, key string) recordResult {
+		if r, ok := fresh[key]; ok {
+			return r
+		}
+		return recordResult{err: errors.New("read failed")}
+	}
+	return e.installLoaded(context.Background(), got, listed, st)
 }
 
-// A restore keeps Created and lowers the stream's last sequence, but not below every cached revision: the old record
-// of b is at revision 30, the cached (newer, lost) one at 40. The state read sees 60 below the 100 known to exist, the
-// second read agrees, and the snapshot is installed as read in this poll with the guard reset.
-func TestLoadRollbackAboveEveryCachedRevisionResetsInThePoll(t *testing.T) {
+// A restore keeps Created and lowers the stream's sequence. The cached record of b is the newer, lost one (revision 40);
+// the stream holds the restored one at 30. The confirm read's last sequence (120) is above every cached revision, and
+// the writes made after the restore may have lifted it past anything seen before: the sequence tells nothing. b was read
+// at 30 below the cached 40, is read again, and the fresh read (K_old at 30) is installed even though it is lower.
+func TestLoadRestoreInstallsTheFreshReadOfARefusedKey(t *testing.T) {
 	created := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	e := keyEndpoint(nil)
-	installAt(e, map[string]recordResult{
-		"b": {rec: store.Record{Instance: "b", User: "K_new"}, rev: 40},
-		"c": {rec: store.Record{Instance: "c", User: "KC"}, rev: 50},
-	}, 100, created)
-	if e.dirHigh != 100 {
-		t.Fatalf("dirHigh = %d, want 100", e.dirHigh)
-	}
-	snap := map[string]recordResult{
-		"b": {rec: store.Record{Instance: "b", User: "K_old"}, rev: 30},
-		"c": {rec: store.Record{Instance: "c", User: "KC"}, rev: 31},
-	}
-	restored := DirState{Created: created, LastSeq: 60}
-	if err := loadAt(e, snap, created, restored, restored); err != nil {
-		t.Fatalf("a rollback was not installed in the poll: %v", err)
-	}
-	if got := e.dir["b"].User; got != "K_old" {
-		t.Errorf("b holds key %q after the rollback, want K_old (the stream is the truth)", got)
-	}
-	if _, ok := e.byUser["K_new"]; ok {
-		t.Error("the lost key of b still names an endpoint")
-	}
-	if e.dirRev["b"] != 30 || e.dirRev["c"] != 31 {
-		t.Errorf("dirRev = %v, want the restored revisions", e.dirRev)
-	}
-	if e.dirHigh != 60 {
-		t.Errorf("dirHigh = %d, want 60", e.dirHigh)
+	for _, lastSeq := range []uint64{60, 120} {
+		e := keyEndpoint(nil)
+		installAt(e, map[string]recordResult{
+			"b": {rec: store.Record{Instance: "b", User: "K_new"}, rev: 40},
+			"c": {rec: store.Record{Instance: "c", User: "KC"}, rev: 50},
+		}, created)
+		old := store.Record{Instance: "b", User: "K_old"}
+		snap := map[string]recordResult{
+			"b": {rec: old, rev: 30},
+			"c": {rec: store.Record{Instance: "c", User: "KC"}, rev: 31},
+		}
+		st := DirState{Created: created, LastSeq: lastSeq}
+		failed, err := loadAt(e, snap, created, st, map[string]recordResult{"b": {rec: old, rev: 30}, "c": snap["c"]})
+		if err != nil || failed != 0 {
+			t.Fatalf("last seq %d: failed %d, err %v", lastSeq, failed, err)
+		}
+		if got := e.dir["b"].User; got != "K_old" || e.dirRev["b"] != 30 {
+			t.Errorf("last seq %d: b holds key %q at revision %d, want K_old at 30 (the stream is the truth)", lastSeq, got, e.dirRev["b"])
+		}
+		if _, ok := e.byUser["K_new"]; ok {
+			t.Errorf("last seq %d: the lost key of b still names an endpoint", lastSeq)
+		}
+		if e.byUser["K_old"] != "b" {
+			t.Errorf("last seq %d: byUser = %v", lastSeq, e.byUser)
+		}
 	}
 }
 
-// A write that landed after the confirm read: the first state read is below dirHigh, the second is not, so the guard
-// stays, the newer cached key is kept, and the load installs in the same poll.
-func TestLoadWriteAfterTheConfirmReadKeepsTheGuard(t *testing.T) {
+// A stale read in flight (#1759): the load read b at revision 10 while a newer record (11) was installed. The read
+// again returns 11, the newer record, which stays.
+func TestLoadStaleReadInFlightKeepsTheNewerRecord(t *testing.T) {
 	created := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	e := keyEndpoint(nil)
-	installAt(e, map[string]recordResult{"b": {rec: store.Record{Instance: "b", User: "K0"}, rev: 5}}, 10, created)
-	// reloadSender installed K2 at revision 12 while the snapshot (listed at 10) was fetching K1 at 10
-	e.mu.Lock()
-	e.dir["b"] = store.Record{Instance: "b", User: "K2"}
-	e.byUser["K2"] = "b"
-	e.setDirRev("b", 12)
-	e.mu.Unlock()
-	if e.dirHigh != 12 {
-		t.Fatalf("dirHigh = %d, want 12", e.dirHigh)
-	}
-	old := map[string]recordResult{"b": {rec: store.Record{Instance: "b", User: "K1"}, rev: 10}}
-	if err := loadAt(e, old, created, DirState{Created: created, LastSeq: 10}, DirState{Created: created, LastSeq: 12}); err != nil {
+	installAt(e, map[string]recordResult{"b": {rec: store.Record{Instance: "b", User: "K11"}, rev: 11}}, created)
+	snap := map[string]recordResult{"b": {rec: store.Record{Instance: "b", User: "K10"}, rev: 10}}
+	fresh := map[string]recordResult{"b": {rec: store.Record{Instance: "b", User: "K11"}, rev: 11}}
+	if _, err := loadAt(e, snap, created, DirState{Created: created, LastSeq: 12}, fresh); err != nil {
 		t.Fatal(err)
 	}
-	if got := e.dir["b"].User; got != "K2" || e.dirRev["b"] != 12 {
-		t.Errorf("b holds key %q at revision %d, want K2 at 12", got, e.dirRev["b"])
+	if got := e.dir["b"].User; got != "K11" || e.dirRev["b"] != 11 {
+		t.Errorf("b holds key %q at revision %d, want K11 at 11", got, e.dirRev["b"])
 	}
-	if e.dirHigh != 12 {
-		t.Errorf("dirHigh = %d, want 12", e.dirHigh)
+	if _, ok := e.byUser["K10"]; ok {
+		t.Error("the older key names an endpoint")
 	}
 }
 
-// The stream was recreated between the first and the second state read: nothing is installed.
-func TestLoadRecreatedBetweenTheStateReadsInstallsNothing(t *testing.T) {
-	c1 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+// H2: a concurrent read installs a newer record of b after the load read it again and before the load installs. The
+// fresh read is installed only while the revision held is the one the load found refused, so the concurrent record stays.
+func TestLoadConcurrentReadAfterTheRereadStays(t *testing.T) {
+	created := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	e := keyEndpoint(nil)
-	installAt(e, map[string]recordResult{"b": {rec: store.Record{Instance: "b", User: "K1"}, rev: 8}}, 9, c1)
-	got := map[string]recordResult{"b": {rec: store.Record{Instance: "b", User: "K2"}, rev: 2}}
-	err := loadAt(e, got, c1, DirState{Created: c1, LastSeq: 3}, DirState{Created: c1.Add(time.Hour), LastSeq: 3})
-	if err == nil {
-		t.Fatal("a load across a recreate was installed")
+	installAt(e, map[string]recordResult{"b": {rec: store.Record{Instance: "b", User: "K_new"}, rev: 40}}, created)
+	h := func() {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		e.dir["b"] = store.Record{Instance: "b", User: "K_conc"}
+		e.byUser["K_conc"] = "b"
+		e.setDirRev("b", 50)
 	}
-	if e.dir["b"].User != "K1" || e.dirRev["b"] != 8 {
-		t.Errorf("the cache changed: b %q at %d", e.dir["b"].User, e.dirRev["b"])
+	rereadHook.Store(&h)
+	t.Cleanup(func() { rereadHook.Store(nil) })
+	old := store.Record{Instance: "b", User: "K_old"}
+	if _, err := loadAt(e, map[string]recordResult{"b": {rec: old, rev: 30}}, created,
+		DirState{Created: created, LastSeq: 120}, map[string]recordResult{"b": {rec: old, rev: 30}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.dir["b"].User; got != "K_conc" || e.dirRev["b"] != 50 {
+		t.Errorf("b holds key %q at revision %d, want K_conc at 50 (the concurrent record)", got, e.dirRev["b"])
+	}
+	if e.byUser["K_conc"] != "b" {
+		t.Errorf("byUser = %v", e.byUser)
+	}
+}
+
+// A read again that fails is a failed read: the cached record is kept and the load counts it.
+func TestLoadFailedRereadKeepsTheCachedRecord(t *testing.T) {
+	created := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	e := keyEndpoint(nil)
+	installAt(e, map[string]recordResult{"b": {rec: store.Record{Instance: "b", User: "K_new"}, rev: 40}}, created)
+	snap := map[string]recordResult{"b": {rec: store.Record{Instance: "b", User: "K_old"}, rev: 30}}
+	failed, err := loadAt(e, snap, created, DirState{Created: created, LastSeq: 120}, nil) // no fresh read: it fails
+	if err != nil {
+		t.Fatal(err)
+	}
+	if failed != 1 {
+		t.Errorf("failed = %d, want 1", failed)
+	}
+	if got := e.dir["b"].User; got != "K_new" || e.dirRev["b"] != 40 {
+		t.Errorf("b holds key %q at revision %d, want K_new at 40", got, e.dirRev["b"])
+	}
+}
+
+// A key the stream no longer holds when it is read again is dropped, at the marker's revision if it has one.
+func TestLoadRereadFindsTheKeyGone(t *testing.T) {
+	created := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	e := keyEndpoint(nil)
+	installAt(e, map[string]recordResult{"b": {rec: store.Record{Instance: "b", User: "K_new"}, rev: 40}}, created)
+	snap := map[string]recordResult{"b": {rec: store.Record{Instance: "b", User: "K_old"}, rev: 30}}
+	fresh := map[string]recordResult{"b": {err: errors.New("deleted"), gone: true, rev: 31}}
+	if _, err := loadAt(e, snap, created, DirState{Created: created, LastSeq: 120}, fresh); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := e.dir["b"]; ok {
+		t.Error("b is still in the cache")
+	}
+	if e.dirRev["b"] != 31 {
+		t.Errorf("dirRev[b] = %d, want the marker's 31", e.dirRev["b"])
 	}
 }
 
@@ -108,9 +153,9 @@ func TestLoadRecreatedBetweenTheStateReadsInstallsNothing(t *testing.T) {
 func TestInstallLoadedRefusesAStreamRecreatedDuringTheLoad(t *testing.T) {
 	c1 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	e := keyEndpoint(nil)
-	installAt(e, map[string]recordResult{"b": {rec: store.Record{Instance: "b", User: "K1"}, rev: 8}}, 9, c1)
+	installAt(e, map[string]recordResult{"b": {rec: store.Record{Instance: "b", User: "K1"}, rev: 8}}, c1)
 	got := map[string]recordResult{"b": {rec: store.Record{Instance: "b", User: "K2"}, rev: 2}}
-	_, err := e.installLoaded(got, c1, DirState{Created: c1.Add(time.Hour), LastSeq: 3}, nil)
+	_, err := e.installLoaded(context.Background(), got, c1, DirState{Created: c1.Add(time.Hour), LastSeq: 3})
 	if err == nil {
 		t.Fatal("a load across a recreate was installed")
 	}
@@ -124,13 +169,13 @@ func TestInstallDirectoryResetsWhenTheStreamIsRecreated(t *testing.T) {
 	c1 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	c2 := c1.Add(time.Hour)
 	e := keyEndpoint(nil)
-	installAt(e, map[string]recordResult{"b": {rec: store.Record{Instance: "b", User: "K1"}, rev: 8}}, 9, c1)
-	installAt(e, map[string]recordResult{"b": {rec: store.Record{Instance: "b", User: "K2"}, rev: 3}}, 20, c2)
+	installAt(e, map[string]recordResult{"b": {rec: store.Record{Instance: "b", User: "K1"}, rev: 8}}, c1)
+	installAt(e, map[string]recordResult{"b": {rec: store.Record{Instance: "b", User: "K2"}, rev: 3}}, c2)
 	if got := e.dir["b"].User; got != "K2" {
 		t.Errorf("b holds key %q after the stream was recreated, want K2", got)
 	}
 	// the same stream again: the guard is back in force
-	installAt(e, map[string]recordResult{"b": {rec: store.Record{Instance: "b", User: "K1"}, rev: 2}}, 21, c2)
+	installAt(e, map[string]recordResult{"b": {rec: store.Record{Instance: "b", User: "K1"}, rev: 2}}, c2)
 	if got := e.dir["b"].User; got != "K2" {
 		t.Errorf("b holds key %q, want K2: an older read of the same stream is refused", got)
 	}

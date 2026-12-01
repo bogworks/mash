@@ -126,14 +126,14 @@ type Endpoint struct {
 	graceUntil time.Time
 
 	mu         sync.RWMutex
-	dir        map[string]store.Record // by name
-	dirRev     map[string]uint64       // by name: the KV revision each record in dir was read at (0: unknown); an older read never replaces a newer one. It also holds the revision of the delete marker (or unusable value) of a key that is not in dir, so a read made before the delete is refused. Revisions are sequences of the directory stream: installDirectoryAt empties it when the stream was recreated, or when installLoaded saw the sequence go back (a rollback)
-	dirHigh    uint64                  // the highest sequence the directory stream is known to have reached: the last sequence confirmed by each full load, or any revision installed into dirRev. A confirm read below it is a rollback (a restore keeps Created) or a write after the state read; one more state read in the same poll tells them apart, and a rollback resets dirRev and installs as read in that poll
-	dirCreated time.Time               // the creation time of the directory stream the revisions in dirRev were read from (zero: not known); a different one means the stream was recreated, and dirRev is reset at once
-	byUser     map[string]string       // user key -> name
-	lastSeen   map[string]time.Time    // by name: the last verified answer to a presence probe
-	probeAt    time.Time               // start of the latest completed presence probe (zero: none yet)
-	presence   PresenceCache           // when WhoFresh probes
+	dir        map[string]store.Record                            // by name
+	dirRev     map[string]uint64                                  // by name: the KV revision each record in dir was read at (0: unknown); an older read never replaces a newer one. It also holds the revision of the delete marker (or unusable value) of a key that is not in dir, so a read made before the delete is refused. The guard only stops a stale read that was in flight. Revisions are sequences of the directory stream, so they go back when it is restored or recreated: a full load reads a key again that it would refuse, and installs that fresh read even at a lower revision; installDirectoryAt empties dirRev when the stream was recreated
+	dirCreated time.Time                                          // the creation time of the directory stream the revisions in dirRev were read from (zero: not known); a different one means the stream was recreated, and dirRev is reset at once
+	byUser     map[string]string                                  // user key -> name
+	freshRead  func(ctx context.Context, key string) recordResult // set only by tests: replaces the read of a key a full load reads again
+	lastSeen   map[string]time.Time                               // by name: the last verified answer to a presence probe
+	probeAt    time.Time                                          // start of the latest completed presence probe (zero: none yet)
+	presence   PresenceCache                                      // when WhoFresh probes
 
 	// fullDir: dir holds every directory record (loadDirectory ran); else only the ones a one-shot command read.
 	fullDir bool
