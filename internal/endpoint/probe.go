@@ -17,9 +17,13 @@ import (
 	"github.com/bogworks/mash/internal/natsauth"
 )
 
-// CheckServer says whether a server of cfg.URL answers, without signing in: it connects with no credentials under the
-// same TLS rules as an endpoint (a plain URL needs MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION=1, the CA and client certificate apply). A server
-// that answers and refuses the missing credentials has answered, so that is no error; so is a connection that is made.
+// CheckServer says whether a server of cfg.URL answers, under the same TLS rules as an endpoint (a plain URL needs
+// MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION=1, the CA and client certificate apply). It signs in with the endpoint's
+// credentials when the creds file is usable, so the server sees an ordinary client and logs no authentication failure
+// for the probe. A server that answers and refuses the sign-in has answered, so that is no error (the sign-in row says
+// the credentials are refused); so is a connection that is made. Only when no usable creds file exists (none
+// configured, missing, unreadable, or not JWT credentials: the creds row says so) does it connect with no credentials,
+// as there is nothing else to use; the server then refuses it, which is also an answer.
 // What it returns is the failure to reach a server, redacted. It opens nothing it leaves open.
 func CheckServer(ctx context.Context, cfg config.Config) error {
 	tlsReq, err := EndpointTLS(cfg)
@@ -28,6 +32,11 @@ func CheckServer(ctx context.Context, cfg config.Config) error {
 	}
 	opts := append(append(natsauth.TLSOptions(cfg.TLSCA, cfg.TLSCert, cfg.TLSKey), tlsReq...),
 		nats.Name("mash doctor"), nats.NoReconnect())
+	if cfg.Creds != "" {
+		if raw, err := config.ReadCredsFile(cfg.Creds); err == nil && natsauth.CheckCreds(cfg.Creds, raw) == nil {
+			opts = append(opts, natsauth.UserCredentialBytes(raw))
+		}
+	}
 	nc, err := connect(ctx, cfg.URL, opts...)
 	if err == nil {
 		nc.Close()
