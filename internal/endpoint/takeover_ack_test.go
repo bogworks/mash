@@ -35,7 +35,7 @@ func bigRefresh(t *testing.T) {
 // The earlier serve learns of a takeover within about a second, not a refresh interval.
 func TestEarlierServeLearnsOfTakeoverAtOnce(t *testing.T) {
 	bigRefresh(t)
-	setVar(t, &leaseWatchEvery, time.Second) // the shipped 5 s would not fit the 3 s bound below
+	setVar(t, &LeaseWatchEvery, time.Second) // the shipped 5 s would not fit the 3 s bound below
 	setSession(t, ours(t))
 	stubHolderGone(t, func(string, string) bool { return false })
 	f := newFixture(t, "a")
@@ -72,7 +72,7 @@ func TestEarlierServeLearnsOfTakeoverAtOnce(t *testing.T) {
 // spool entries are removed, and the new serve receives each message exactly once.
 func TestEarlierServeAcksNothingAfterTakeover(t *testing.T) {
 	bigRefresh(t)
-	setVar(t, &leaseWatchEvery, 500*time.Millisecond) // the grace is 2 x this; the shipped 10 s would only slow the test
+	setVar(t, &LeaseWatchEvery, 500*time.Millisecond) // the grace is 2 x this; the shipped 10 s would only slow the test
 	setSession(t, ours(t))
 	stubHolderGone(t, func(string, string) bool { return false })
 	f := newFixture(t, "a", "snd")

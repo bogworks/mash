@@ -31,13 +31,13 @@ import (
 // cancelled and joined.
 func setTiming(t *testing.T, retry, open time.Duration) {
 	t.Helper()
-	oldR, oldO, oldRefresh := leaseRetry, openTimeout, endpoint.LeaseRefresh
+	oldR, oldO, oldRefresh, oldWatch := leaseRetry, openTimeout, endpoint.LeaseRefresh, endpoint.LeaseWatchEvery
 	oldB, oldA := beforeAttemptHook, afterOpenHook
 	oldOpen, oldTM, oldTB := openEndpoint, transientMax, transientBudget
 	oldPE, oldPW := mcpPingEvery, mcpPingWait
-	leaseRetry, openTimeout = retry, open
+	leaseRetry, openTimeout, endpoint.LeaseWatchEvery = retry, open, time.Second // the shipped 5 s would slow every takeover test
 	t.Cleanup(func() {
-		leaseRetry, openTimeout, endpoint.LeaseRefresh = oldR, oldO, oldRefresh
+		leaseRetry, openTimeout, endpoint.LeaseRefresh, endpoint.LeaseWatchEvery = oldR, oldO, oldRefresh, oldWatch
 		beforeAttemptHook, afterOpenHook = oldB, oldA
 		openEndpoint, transientMax, transientBudget = oldOpen, oldTM, oldTB
 		mcpPingEvery, mcpPingWait = oldPE, oldPW

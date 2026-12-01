@@ -12,7 +12,7 @@ import (
 
 // The ack-time fence and the takeover grace (ADR 0092).
 //
-// watchLease notices a takeover within leaseWatchEvery, and until it does the earlier serve would keep delivering to its
+// watchLease notices a takeover within LeaseWatchEvery, and until it does the earlier serve would keep delivering to its
 // client and acking mail the new holder never sees. So before delivering a batch and before any ack the endpoint reads
 // its lease key and compares the holder's instance with its own. Another
 // instance, or a tombstone, marks the lease lost at once, exactly as the watch would. A read that fails or times out
@@ -28,7 +28,7 @@ var (
 	// leaseConfirmTimeout bounds the read of the lease key made at delivery or ack time.
 	leaseConfirmTimeout = 500 * time.Millisecond
 	// takeoverGrace is how long a serve that took the lease from a live same-session holder waits before consuming.
-	takeoverGrace = func() time.Duration { return 2 * leaseWatchEvery }
+	takeoverGrace = func() time.Duration { return 2 * LeaseWatchEvery }
 )
 
 type leaseVerdict int

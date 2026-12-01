@@ -778,12 +778,12 @@ func (e *Endpoint) keepLease() {
 	}()
 }
 
-// leaseWatchEvery is how often the lease key is read to see whether another session now holds it (watchLease). It is
-// 5 s: a takeover is noticed within 5 s and takeoverGrace, 2x this, is 10 s, while delivery and ack stay fenced by a
+// LeaseWatchEvery is how often the lease key is read to see whether another session now holds it (watchLease). It is a
+// variable so tests can shorten it, like LeaseRefresh. It is 5 s: a takeover is noticed within 5 s and takeoverGrace, 2x this, is 10 s, while delivery and ack stay fenced by a
 // live lease read. A KV watch would be free but endpoint credentials lack the grants for one (issue #2046).
-var leaseWatchEvery = 5 * time.Second
+var LeaseWatchEvery = 5 * time.Second
 
-// watchLease reads the lease named key every leaseWatchEvery until ctx ends. An entry that is another instance's, or a
+// watchLease reads the lease named key every LeaseWatchEvery until ctx ends. An entry that is another instance's, or a
 // deprovision's tombstone, means the lease is lost: lost is called once with the error a failed refresh would give (a
 // LeaseLostError naming the new holder), and the watch ends. So a takeover is known within about a second, not at the
 // next refresh (up to LeaseRefresh later), during which this endpoint would keep pulling the shared consumer and could
@@ -794,7 +794,7 @@ var leaseWatchEvery = 5 * time.Second
 // absent or deleted is not a loss: the refresh re-takes a free lease, or finds who took it. A failed read is retried at
 // the next look.
 func (e *Endpoint) watchLease(ctx context.Context, key string, lost func(error)) {
-	t := time.NewTicker(leaseWatchEvery)
+	t := time.NewTicker(LeaseWatchEvery)
 	defer t.Stop()
 	for {
 		select {
@@ -802,7 +802,7 @@ func (e *Endpoint) watchLease(ctx context.Context, key string, lost func(error))
 			return
 		case <-t.C:
 		}
-		gctx, cancel := context.WithTimeout(ctx, leaseWatchEvery*3)
+		gctx, cancel := context.WithTimeout(ctx, LeaseWatchEvery*3)
 		cur, err := e.leaseKV.Get(gctx, key)
 		cancel()
 		if err != nil {
