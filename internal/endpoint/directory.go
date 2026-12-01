@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/sapsdk"
@@ -34,7 +35,8 @@ type Presence struct {
 var DirectoryPoll = 15 * time.Second
 
 // pollDirectory polls the directory until ctx ends: one small unfiltered stream-info request per poll, and a full
-// reload only when the stream moved or DirectoryFullReload is due (ADR 0065). Polls are jittered.
+// reload only when the stream moved or DirectoryFullReload is due (ADR 0065). When it moved by one message, only
+// that message is read (ADR 0210). Polls are jittered.
 func (e *Endpoint) pollDirectory(ctx context.Context, every time.Duration) {
 	p := NewDirPoller(nil, nil)
 	t := time.NewTimer(p.FirstWait(every))
@@ -44,7 +46,7 @@ func (e *Endpoint) pollDirectory(ctx context.Context, every time.Duration) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			if _, err := p.Tick(ctx, e.directoryState, e.loadDirectory); err != nil && ctx.Err() == nil {
+			if _, err := p.TickStep(ctx, e.directoryState, e.loadDirectory, e.loadDirectoryNewest); err != nil && ctx.Err() == nil {
 				e.log.Print(err)
 			}
 			t.Reset(p.Wait(every))
@@ -200,6 +202,58 @@ func (e *Endpoint) loadDirectory(ctx context.Context) error {
 	if failed := e.installDirectory(e.fetchRecords(ctx, keys)); failed > 0 {
 		return &partialLoadError{failed: failed, total: len(keys)}
 	}
+	return nil
+}
+
+// loadDirectoryNewest applies the one message the directory stream gained since the last load (ADR 0210): it reads the
+// newest message with one last-by-subject direct get and installs or drops that one key. It returns an error when the
+// reply is not the message seq of a directory key, and the caller then does the full reload.
+func (e *Endpoint) loadDirectoryNewest(ctx context.Context, seq uint64) error {
+	key, got, op, val, err := e.directGetNewest(ctx, store.DirectoryBucket)
+	if err != nil {
+		return err
+	}
+	if got != seq {
+		return fmt.Errorf("directory: newest message is %d, want %d", got, seq)
+	}
+	if !recordKey(key) {
+		return fmt.Errorf("directory: newest message has no usable key")
+	}
+	if hp := fetchRecordHook.Load(); hp != nil { // tests: a read that fails before it is made, as in fetchRecord
+		if err := (*hp)(key); err != nil {
+			return err
+		}
+	}
+	var r recordResult
+	switch op {
+	case "DEL", "PURGE":
+		r = recordResult{err: jetstream.ErrKeyDeleted, gone: true}
+	default:
+		rec, perr := store.ParseRecord(key, val)
+		r = recordResult{rec: rec, err: perr, gone: perr != nil, bad: perr != nil}
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.warnBad(key, r)
+	old, had := e.dir[key]
+	if had && e.byUser[old.User] == key {
+		delete(e.byUser, old.User)
+	}
+	if r.err != nil {
+		delete(e.dir, key)
+		return nil
+	}
+	if had && old.User != r.rec.User {
+		delete(e.lastSeen, key) // an answer the old key signed is not presence for the new key
+	}
+	if e.dir == nil {
+		e.dir = map[string]store.Record{}
+	}
+	if e.byUser == nil {
+		e.byUser = map[string]string{}
+	}
+	e.dir[key] = r.rec
+	e.byUser[r.rec.User] = key
 	return nil
 }
 
