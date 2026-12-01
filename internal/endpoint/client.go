@@ -278,41 +278,44 @@ func (e *Endpoint) fetchRecords(ctx context.Context, keys []string) map[string]r
 }
 
 // directoryKeys lists the directory's keys: the subjects of a filtered stream info (a consumer or a multi-subject
-// get would be denied to an endpoint). It also returns the stream's last sequence as that info saw it: a record cached
-// at a higher revision is newer than the list.
-func (e *Endpoint) directoryKeys(ctx context.Context) ([]string, uint64, error) {
+// get would be denied to an endpoint). It also returns the stream's last sequence and creation time as that info saw
+// them: the revisions of the records are sequences of that stream, and installDirectoryAt tells from these whether the
+// stream is the one they were read from.
+func (e *Endpoint) directoryKeys(ctx context.Context) ([]string, uint64, time.Time, error) {
 	prefix := "$KV." + store.DirectoryBucket + "."
 	subj := "$JS.API.STREAM.INFO.KV_" + store.DirectoryBucket
 	var keys []string
 	var lastSeq uint64
+	var created time.Time
 	for {
 		body, _ := json.Marshal(map[string]any{"offset": len(keys), "subjects_filter": prefix + ">"})
 		m, err := e.apiRequest(ctx, subj, body)
 		if err != nil {
-			return nil, 0, err
+			return nil, 0, time.Time{}, err
 		}
 		var resp struct {
 			Error *struct {
 				Description string `json:"description"`
 			} `json:"error"`
-			Total int `json:"total"`
-			State struct {
+			Created time.Time `json:"created"`
+			Total   int       `json:"total"`
+			State   struct {
 				LastSeq  uint64            `json:"last_seq"`
 				Subjects map[string]uint64 `json:"subjects"`
 			} `json:"state"`
 		}
 		if err := json.Unmarshal(m.Data, &resp); err != nil {
-			return nil, 0, err
+			return nil, 0, time.Time{}, err
 		}
 		if resp.Error != nil {
-			return nil, 0, errors.New(resp.Error.Description)
+			return nil, 0, time.Time{}, errors.New(resp.Error.Description)
 		}
-		lastSeq = resp.State.LastSeq
+		lastSeq, created = resp.State.LastSeq, resp.Created
 		for s := range resp.State.Subjects {
 			keys = append(keys, strings.TrimPrefix(s, prefix))
 		}
 		if len(resp.State.Subjects) == 0 || len(keys) >= resp.Total {
-			return keys, lastSeq, nil
+			return keys, lastSeq, created, nil
 		}
 	}
 }
@@ -353,6 +356,7 @@ func (e *Endpoint) init(ctx context.Context, opts ClientOptions) error {
 		kvErr, keysErr error
 		keys           []string
 		keysSeq        uint64
+		keysCreated    time.Time
 		got            map[string]recordResult
 	)
 	tasks := []func(){
@@ -360,7 +364,7 @@ func (e *Endpoint) init(ctx context.Context, opts ClientOptions) error {
 		func() { got = e.fetchRecords(ctx, want) },
 	}
 	if opts.FullDirectory {
-		tasks = append(tasks, func() { keys, keysSeq, keysErr = e.directoryKeys(ctx) })
+		tasks = append(tasks, func() { keys, keysSeq, keysCreated, keysErr = e.directoryKeys(ctx) })
 	}
 	if opts.Inbox {
 		tasks = append(tasks, func() {
@@ -421,7 +425,7 @@ func (e *Endpoint) init(ctx context.Context, opts ClientOptions) error {
 			}
 		}
 		// A record that could not be read is missing from Who() until the poll reads it again.
-		e.installDirectoryAt(got, keysSeq)
+		e.installDirectoryAt(got, keysSeq, keysCreated)
 		return nil
 	}
 	e.learn(got)
