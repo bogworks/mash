@@ -49,8 +49,8 @@ The takeover tests of `internal/endpoint` and `cmd/mash` cover the step-down and
 
 * Good, because an idle endpoint costs about 0.5 msgs/s each way instead of 1.3; a budget test holds it (0.8 each way).
 * Bad, because a new serve of the same session that takes the lease from a live earlier serve reads no mail for 10 s
-  instead of 2. The grace holds back mail only; the prompt service and discovery are not affected. A takeover of a free
-  or dead holder has no grace.
+  instead of 2, and it registers its prompt service (prompts and discovery) only after the same grace, so those wait
+  10 s too. A takeover of a free or dead holder has no grace.
 * Bad, because the earlier serve may take up to 5 s, not 1 s, to say it was superseded.
 * Neutral, because tests that relied on the 1 s value set `LeaseWatchEvery` themselves.
 
