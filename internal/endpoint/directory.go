@@ -258,8 +258,12 @@ func (e *Endpoint) loadDirectoryNewest(ctx context.Context, seq uint64, added bo
 	}
 	if r.err != nil {
 		delete(e.dir, key)
-		delete(e.dirRev, key)
 		delete(e.lastSeen, key) // a dropped key keeps no presence for whoever is added under it later
+		if r.gone && r.rev > 0 {
+			e.setDirRev(key, r.rev) // the marker's revision: a read of the old record made before it is refused
+		} else {
+			delete(e.dirRev, key)
+		}
 		return nil
 	}
 	if had && old.User != r.rec.User {
@@ -301,7 +305,9 @@ func (e *Endpoint) installDirectory(got map[string]recordResult) (failed int) {
 // usable record) is left out; a key whose read failed keeps its previous record, if any. It returns how many reads failed.
 //
 // A snapshot never takes back a newer record: a key cached at a higher revision than the one read (or than the delete
-// marker read for it) keeps its cached record. A cached key the snapshot does not list is kept only when it was read
+// marker read for it) keeps its cached record. A key that is gone with a known revision (a delete marker, or a value
+// that is not a usable record) keeps that revision with no record, and a put read at a lower revision than it is
+// treated as gone too; such revisions are rebuilt from each snapshot, for the keys it lists. A cached key the snapshot does not list is kept only when it was read
 // after the snapshot's listing, that is at a revision above lastSeq (0: not known, the key is dropped).
 func (e *Endpoint) installDirectoryAt(got map[string]recordResult, lastSeq uint64) (failed int) {
 	e.mu.Lock()
@@ -316,9 +322,15 @@ func (e *Endpoint) installDirectoryAt(got map[string]recordResult, lastSeq uint6
 		e.warnBad(key, r)
 		_, cached := e.dir[key]
 		newer := cached && r.rev > 0 && e.dirRev[key] > r.rev
+		marker := uint64(0) // the revision of the delete marker held for a key that is not cached
+		if !cached {
+			marker = e.dirRev[key]
+		}
 		switch {
 		case newer:
 			keep(key)
+		case r.err == nil && r.rev > 0 && r.rev < marker:
+			rev[key] = marker // a put older than the marker held: gone, as the marker says
 		case r.err == nil:
 			dir[key] = r.rec
 			rev[key] = r.rev
@@ -326,7 +338,11 @@ func (e *Endpoint) installDirectoryAt(got map[string]recordResult, lastSeq uint6
 			failed++
 			if cached {
 				keep(key)
+			} else if marker > 0 {
+				rev[key] = marker // the read failed: the marker held still stands
 			}
+		case r.rev > 0:
+			rev[key] = max(r.rev, marker) // gone at a known revision: no record, the marker's revision
 		}
 	}
 	for n := range e.dir {

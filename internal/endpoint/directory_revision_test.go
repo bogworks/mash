@@ -5,6 +5,8 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/nats-io/nats.go/jetstream"
+
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/store"
 )
@@ -100,5 +102,75 @@ func TestInstallDirectoryKeepsRecordReadAfterTheSnapshot(t *testing.T) {
 	}
 	if e.byUser["UX"] != "x" || e.byUser["UY"] != "y" {
 		t.Errorf("byUser = %v", e.byUser)
+	}
+}
+
+// A directory poll reads the delete of a key while reloadSender's read of the record it had is in flight: the older
+// result must not bring the deleted record back.
+// NEEDS A NATS SERVER (testenv.Start, in process).
+func TestReloadSenderDoesNotInstallDeletedRecord(t *testing.T) {
+	f := newFixture(t, "a", "b")
+	a := f.client(t, "a")
+	k1 := f.users["b"]
+	js, err := jetstream.New(f.e.Conn(t, f.e.AdminCreds))
+	if err != nil {
+		t.Fatal(err)
+	}
+	kv, err := js.KeyValue(context.Background(), store.DirectoryBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	setAfterFetchHook(t, func(key string) {
+		if key != tkey("b") {
+			return
+		}
+		afterFetchRecordHook.Store(nil) // the reload below reads records too
+		if err := kv.Delete(context.Background(), tkey("b")); err != nil {
+			t.Error(err)
+			return
+		}
+		if err := a.loadDirectory(context.Background()); err != nil {
+			t.Error(err)
+		}
+	})
+	a.reloadSender(sap.SenderHeader{V: 1, User: k1, Name: tkey("b")})
+	a.mu.RLock()
+	_, inDir := a.dir[tkey("b")]
+	named := a.byUser[k1]
+	a.mu.RUnlock()
+	if inDir {
+		t.Error("the deleted record of b is in the cache after the older read")
+	}
+	if named != "" {
+		t.Errorf("the deleted record's key still names %q", named)
+	}
+	for _, p := range a.Who() {
+		if flatOf(p.Record) == tkey("b") {
+			t.Error("b is listed by Who after it was deleted")
+		}
+	}
+}
+
+// A snapshot holds a delete marker for a key and a put read at a lower revision than the marker: the put is the older
+// state and is not installed. A put read at a higher revision replaces the marker.
+func TestInstallDirectoryDoesNotInstallPutOlderThanDeleteMarker(t *testing.T) {
+	e := keyEndpoint(nil)
+	e.installDirectory(map[string]recordResult{lrName: {err: errGoneForTest, gone: true, rev: 10}})
+	if _, ok := e.dir[lrName]; ok {
+		t.Fatal("a delete marker installed a record")
+	}
+	if got := e.dirRev[lrName]; got != 10 {
+		t.Fatalf("the delete marker's revision is %d, want 10", got)
+	}
+	e.installDirectory(map[string]recordResult{lrName: {rec: revRecord("K1"), rev: 5}})
+	if _, ok := e.dir[lrName]; ok {
+		t.Error("a put older than the delete marker was installed")
+	}
+	if n, ok := e.byUser["K1"]; ok {
+		t.Errorf("the older key names %q", n)
+	}
+	e.installDirectory(map[string]recordResult{lrName: {rec: revRecord("K2"), rev: 12}})
+	if got := e.dir[lrName].User; got != "K2" {
+		t.Errorf("a put newer than the delete marker: key %q, want K2", got)
 	}
 }

@@ -127,7 +127,7 @@ type Endpoint struct {
 
 	mu       sync.RWMutex
 	dir      map[string]store.Record // by name
-	dirRev   map[string]uint64       // by name: the KV revision each record in dir was read at (0: unknown); an older read never replaces a newer one
+	dirRev   map[string]uint64       // by name: the KV revision each record in dir was read at (0: unknown); an older read never replaces a newer one. It also holds the revision of the delete marker (or unusable value) of a key that is not in dir, so a read made before the delete is refused
 	byUser   map[string]string       // user key -> name
 	lastSeen map[string]time.Time    // by name: the last verified answer to a presence probe
 	probeAt  time.Time               // start of the latest completed presence probe (zero: none yet)
