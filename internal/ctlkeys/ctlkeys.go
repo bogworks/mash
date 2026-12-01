@@ -982,11 +982,10 @@ func SetSyncDirHook(h func(string) error) (restore func()) {
 // the operator accepts as issuers of an account JWT.
 const OperatorJWTFile = "operator.jwt"
 
-// ErrDifferentOperatorJWT is wrapped by InstallOperatorJWT when the key directory already holds another operator JWT.
-var ErrDifferentOperatorJWT = errors.New("mashctl: the key directory already holds a different operator.jwt")
-
-// InstallOperatorJWT stores token as <keydir>/operator.jwt (0600, never replacing a file). With a file already in
-// place, created is false and the error says so when its content differs. The token is not validated here.
+// InstallOperatorJWT stores token as <keydir>/operator.jwt (0600). A file already in place with the same token is left
+// alone (created is false); one with another token is backed up as operator.jwt.bak.<time> (a note on standard error
+// names it) and replaced, and created is true (decision 330: the operator JWT is a public document, not a private
+// key). The token is not validated here.
 func (a *Authority) InstallOperatorJWT(token string) (created bool, err error) {
 	token = strings.TrimSpace(token)
 	if token == "" {
@@ -1006,10 +1005,18 @@ func (a *Authority) InstallOperatorJWT(token string) (created bool, err error) {
 	if rerr != nil {
 		return false, rerr
 	}
-	if strings.TrimSpace(string(have)) != token {
-		return false, fmt.Errorf("%w (%s): refusing to replace it", ErrDifferentOperatorJWT, path)
+	if strings.TrimSpace(string(have)) == token {
+		return false, nil
 	}
-	return false, nil
+	bak, err := config.BackupAside(path)
+	if err != nil {
+		return false, fmt.Errorf("mashctl: %w", err)
+	}
+	if err := config.WriteReplacing(path, []byte(token+"\n")); err != nil {
+		return false, fmt.Errorf("mashctl: replace %s: %w", path, err)
+	}
+	config.Notef("backed up %s to %s", path, bak)
+	return true, nil
 }
 
 // OperatorJWT returns the operator JWT stored in the key directory, or "" when there is none.

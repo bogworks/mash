@@ -59,6 +59,12 @@ mash and `mashctl` print one of these on standard error, once per command, and c
 
 Fix: do what the warning says (for example `chmod go-w ~/.config/mash/config.json`, `chmod o-w FOLDER`, or `chown` the folder to yourself). If the link is yours, ignore the warning. A seed file or creds file that other users can read, and a key folder that is not 0700, are still refused.
 
+## `backed up PATH to PATH.bak.TIME` from `mashctl`
+
+A note, not a warning. `mashctl init`, `mashctl endpoint create` or `reissue` found a file where it was about to write: a `config.json` it could not read, a creds or join file at the output path, or an `operator.jwt` that differed. It saved the old file beside it as `PATH.bak.<UTC time>` (mode 0600; a number is added if the name is taken) and wrote the new one. Nothing was lost: to undo it, move the `.bak` file back. A backup is never overwritten, and mash never deletes one.
+
+Private keys are different: a seed file, `mash key create` output, and a key a store already holds are still never overwritten, and a different key is refused.
+
 ## `the release failed verification`
 
 `install.sh` stopped with `error: the release failed verification; nothing was installed`. Nothing was installed. Do not install from that download. Run the manual check in [Verify what you download](install.md#verify-what-you-download) for the tag you meant, and if it fails there too, report it through [SECURITY.md](../SECURITY.md).

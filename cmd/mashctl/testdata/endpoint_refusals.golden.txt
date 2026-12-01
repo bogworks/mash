@@ -65,22 +65,6 @@ stderr:
 error: <TMP>/bad.pub does not hold a NATS user public key (U, then 55 base32 characters)
 hint: mash key create --out NAME.seed
 stdout:
-== create_path_exists
-exit 1
-stderr:
-error: <TMP>/exists.join already exists
-stdout:
-== create_file_exists_late
-exit 1
-stderr:
-error: <TMP>/o.g.a.creds appeared while the command ran; endpoint o.g.a is recorded but <TMP>/o.g.a.creds was not written
-hint: mashctl endpoint create o.g.a
-stdout:
-== create_creds_exists
-exit 1
-stderr:
-error: <TMP>/o.g.a.creds already exists
-stdout:
 == create_staged_key_revoked
 exit 1
 stderr:
@@ -190,16 +174,6 @@ stdout:
 exit 1
 stderr:
 error: cannot read the public key file <TMP>/missing.pub: no such file or directory
-stdout:
-== reissue_path_exists
-exit 1
-stderr:
-error: <TMP>/exists.join already exists
-stdout:
-== reissue_out_path_exists
-exit 1
-stderr:
-error: <TMP>/exists.join already exists
 stdout:
 == reissue_no_account_key
 exit 1

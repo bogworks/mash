@@ -131,7 +131,7 @@ Creates an endpoint: it signs the endpoint's user key with the account signing k
 
 **The address** is `owner.group.name`: three tokens joined by dots. Other forms, such as `alice/dev/design` or a name alone, are a usage error. A group cannot be changed later: delete the endpoint and create a new one. The old address is never reused. Role, host, labels and the other directory fields are set after the endpoint exists, with `mashctl endpoint set`.
 
-**With no option** the key pair is made on this host and `<config dir>/<address>.creds` is written (mode 0600, never over an existing file). The endpoint can be used on this machine at once. The `mashctl` host holds the key while the command runs. The key is kept in `<creds file>.pending` until the creds file is written.
+**With no option** the key pair is made on this host and `<config dir>/<address>.creds` is written (mode 0600). A file already at that path is saved first as `<creds file>.bak.<UTC time>` (mode 0600, same folder) and replaced, and stderr says `backed up <path> to <path>.bak.<time>`. The endpoint can be used on this machine at once. The `mashctl` host holds the key while the command runs. The key is kept in `<creds file>.pending` until the creds file is written.
 
 **With `--out PATH`** the key pair is made, the user JWT is signed, and nothing is installed on this machine. The command writes a join file at `PATH` for another machine. Take that file to the endpoint's machine and run `mash join` there. The join file holds the seed: move it as you would a creds file.
 
@@ -269,6 +269,8 @@ mash join FILE [--key SEED] [--replace] [--dry-run]
 
 ## Errors of create and reissue
 
+A file already at the output path (`--out`, or the creds file in the config folder) is not an error: it is saved as `PATH.bak.<UTC time>` (`20060102T150405Z`, mode 0600, beside it; a number is added if that name is taken) and replaced, and stderr prints `backed up PATH to PATH.bak.TIME`. A creds file that is the endpoint's own current creds is replaced by `reissue` as before.
+
 Every failure is `error: WHAT` on standard error and at most one `hint: COMMAND`. A wrong command line exits 2 with the hint `mashctl endpoint create --help` (or `reissue`). Any other failure exits 1. A command that did part of its work exits 1, says what is left, and is safe to run again: the hint is the command to run.
 
 | Error | Exit | Meaning |
@@ -279,7 +281,6 @@ Every failure is `error: WHAT` on standard error and at most one `hint: COMMAND`
 | `ADDRESS already exists` | 1 | create: the endpoint exists. Use `endpoint reissue`. |
 | `ADDRESS was deleted and its address cannot be used again` | 1 | create or reissue: the address was deleted. |
 | `no endpoint ADDRESS` | 1 | reissue: no such endpoint. |
-| `PATH already exists` | 1 | The join file path is taken; nothing is written over it. |
 | `no server is configured` | 1 | Set a server with `--server` or `MASH_SERVER`. Nothing was written. |
 | `cannot read the CA file` | 1 | The configured CA file cannot be read. |
 | `FILE must hold only certificates` | 1 | The configured CA file holds a private key, another block or text that is not PEM. Nothing is written. |
