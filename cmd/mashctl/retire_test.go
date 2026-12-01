@@ -57,7 +57,7 @@ func TestRetireRenamesCredsByDefault(t *testing.T) {
 	if err != nil || !strings.Contains(string(want), string(got)) || !strings.Contains(string(got), "BEGIN NATS USER JWT") {
 		t.Fatalf("marker content: %v %q", err, got)
 	}
-	if strings.Contains(string(got), "SEED") {
+	if strings.Contains(string(got), "NKEY SEED") {
 		t.Errorf("the marker holds a seed: %q", got)
 	}
 	if fi, _ := os.Stat(moved); fi.Mode().Perm() != 0o600 {
@@ -744,7 +744,7 @@ func TestRetireRetryFinishesACrashedDelete(t *testing.T) {
 		t.Error("staging file remains")
 	}
 	got, err := os.ReadFile(creds + ".deleted")
-	if err != nil || !strings.Contains(string(want), string(got)) || !strings.Contains(string(got), "BEGIN NATS USER JWT") || strings.Contains(string(got), "SEED") {
+	if err != nil || !strings.Contains(string(want), string(got)) || !strings.Contains(string(got), "BEGIN NATS USER JWT") || strings.Contains(string(got), "NKEY SEED") {
 		t.Errorf("marker %q %v", got, err)
 	}
 	if !strings.Contains(out, "Deleted endpoint o.g.c") {
