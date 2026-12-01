@@ -154,9 +154,9 @@ func (s *statusSource) sessionNow(noLease bool) *cmds.SessionState {
 // trafficState is the endpoint's last-hour figures as status says them.
 func trafficState(t endpoint.Traffic) *cmds.TrafficState {
 	return &cmds.TrafficState{
-		LastHour:            cmds.TrafficCount{InMsgs: t.InMsgs, OutMsgs: t.OutMsgs, InBytes: t.InBytes, OutBytes: t.OutBytes},
-		WindowS:             t.WindowS,
-		BytesAreContentOnly: true,
+		LastHour:             cmds.TrafficCount{InMsgs: t.InMsgs, OutMsgs: t.OutMsgs, InBytes: t.InBytes, OutBytes: t.OutBytes},
+		WindowS:              t.WindowS,
+		BytesAreMessagesOnly: true,
 	}
 }
 

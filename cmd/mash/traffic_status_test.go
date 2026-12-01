@@ -41,7 +41,7 @@ func TestStatusDetailShowsTheSessionsTraffic(t *testing.T) {
 			Traffic struct {
 				LastHour map[string]uint64 `json:"last_hour"`
 				WindowS  *int64            `json:"window_s"`
-				Content  bool              `json:"bytes_are_content_only"`
+				Content  bool              `json:"bytes_are_messages_only"`
 			} `json:"traffic"`
 		} `json:"session"`
 	}

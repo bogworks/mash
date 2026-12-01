@@ -519,8 +519,8 @@ func statusChecks(name string) bool {
 }
 
 // StatusDetailHelp is the --detail row of status's --help: the global text, and the one place that says the byte figures of
-// the traffic row are message content only.
-const StatusDetailHelp = "Print the fuller answer: after the usual line, more as 'label: value' lines; with --json, the fuller object. Inside a session it adds the last hour's traffic; byte figures count message content only, and the wire carries more."
+// the traffic row count the messages themselves (headers and content), not the protocol around them.
+const StatusDetailHelp = "Print the fuller answer: after the usual line, more as 'label: value' lines; with --json, the fuller object. Inside a session it adds the last hour's traffic; byte figures count the messages themselves (headers and content), and the wire carries more."
 
 // Status is the status command.
 var Status = cmdcore.Command[StatusParams, StatusResult]{

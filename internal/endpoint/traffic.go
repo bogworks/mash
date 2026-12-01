@@ -7,16 +7,16 @@ import (
 )
 
 // What the session's own connection to the server has carried, for mash status --detail: the NATS client counts the
-// messages and the payload bytes in and out on its connection, and the session reads those counters. Nothing is sent to
+// messages and the message bytes in and out on its connection, and the session reads those counters. Nothing is sent to
 // read them. A ring of one-minute samples gives the last hour.
 
-// TrafficCounters are the connection's cumulative counters (nats.Statistics): messages and payload bytes, in and out.
+// TrafficCounters are the connection's cumulative counters (nats.Statistics): messages and message bytes (headers and content), in and out.
 type TrafficCounters struct {
 	InMsgs, OutMsgs, InBytes, OutBytes uint64
 }
 
 // Traffic is the traffic of the last hour, and the seconds it covers (less than an hour until the session has run one).
-// Bytes are message content (payload) only.
+// Bytes are message bytes, headers and content, without the protocol's own framing (the wire carries more).
 type Traffic struct {
 	InMsgs   uint64 `json:"in_msgs"`
 	OutMsgs  uint64 `json:"out_msgs"`
@@ -66,10 +66,12 @@ func (r *trafficRing) base(raw TrafficCounters) TrafficCounters {
 	return r.offset
 }
 
-// Add records a sample of the raw counters taken at at.
-func (r *trafficRing) Add(at time.Time, raw TrafficCounters) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
+// TrafficReader reads the connection's counters now; ok is false when there is no connection. The ring calls it while
+// it holds its lock, so a reading is never older than one the ring has already taken.
+type TrafficReader func() (TrafficCounters, bool)
+
+// add records a sample of raw at at. Callers hold mu.
+func (r *trafficRing) add(at time.Time, raw TrafficCounters) {
 	r.offset = r.base(raw)
 	r.last = raw
 	r.samples = append(r.samples, trafficSample{at, raw.add(r.offset)})
@@ -78,11 +80,9 @@ func (r *trafficRing) Add(at time.Time, raw TrafficCounters) {
 	}
 }
 
-// LastHour is what the counters read now (raw, at now) are above the oldest sample no more than an hour old, and how
-// long ago that sample was. ok is false when no sample is that recent: there is nothing to say.
-func (r *trafficRing) LastHour(now time.Time, raw TrafficCounters) (TrafficCounters, time.Duration, bool) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
+// lastHour is what raw (read at now) is above the oldest sample no more than an hour old, and how long ago that sample
+// was. Callers hold mu.
+func (r *trafficRing) lastHour(now time.Time, raw TrafficCounters) (TrafficCounters, time.Duration, bool) {
 	for _, s := range r.samples {
 		if age := now.Sub(s.at); age <= time.Hour {
 			if age < 0 {
@@ -94,12 +94,54 @@ func (r *trafficRing) LastHour(now time.Time, raw TrafficCounters) (TrafficCount
 	return TrafficCounters{}, 0, false
 }
 
-func (r *trafficRing) figures(now time.Time, raw TrafficCounters) (Traffic, bool) {
-	c, window, ok := r.LastHour(now, raw)
+func trafficFigures(c TrafficCounters, window time.Duration) Traffic {
+	return Traffic{c.InMsgs, c.OutMsgs, c.InBytes, c.OutBytes, int64(window / time.Second)}
+}
+
+// Add records a sample of the counters read (under the lock) at at. It records nothing when read has no counters.
+func (r *trafficRing) Add(at time.Time, read TrafficReader) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if raw, ok := read(); ok {
+		r.add(at, raw)
+	}
+}
+
+// LastHour is what the counters read now (read under the lock, at now) are above the oldest sample no more than an hour
+// old, and how long ago that sample was. ok is false when read has no counters or no sample is that recent: there is
+// nothing to say.
+func (r *trafficRing) LastHour(now time.Time, read TrafficReader) (TrafficCounters, time.Duration, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	raw, ok := read()
+	if !ok {
+		return TrafficCounters{}, 0, false
+	}
+	return r.lastHour(now, raw)
+}
+
+func (r *trafficRing) figures(now time.Time, read TrafficReader) (Traffic, bool) {
+	c, window, ok := r.LastHour(now, read)
 	if !ok {
 		return Traffic{}, false
 	}
-	return Traffic{c.InMsgs, c.OutMsgs, c.InBytes, c.OutBytes, int64(window / time.Second)}, true
+	return trafficFigures(c, window), true
+}
+
+// Sample records a sample at now and returns the figures, both from one reading taken under the lock.
+func (r *trafficRing) Sample(now time.Time, read TrafficReader) (Traffic, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	raw, ok := read()
+	if !ok {
+		return Traffic{}, false
+	}
+	r.add(now, raw)
+	c, window, ok := r.lastHour(now, raw)
+	if !ok {
+		return Traffic{}, false
+	}
+	return trafficFigures(c, window), true
 }
 
 func (e *Endpoint) trafficCounters() (TrafficCounters, bool) {
@@ -112,11 +154,7 @@ func (e *Endpoint) trafficCounters() (TrafficCounters, bool) {
 
 // Traffic is the traffic of this session's connection over the last hour, read now. ok is false before the first sample.
 func (e *Endpoint) Traffic() (Traffic, bool) {
-	raw, ok := e.trafficCounters()
-	if !ok {
-		return Traffic{}, false
-	}
-	return e.traffic.figures(time.Now(), raw)
+	return e.traffic.figures(time.Now(), e.trafficCounters)
 }
 
 // sampleTraffic takes a sample at start and then one every trafficEvery, until ctx ends. After each it records the
@@ -125,13 +163,9 @@ func (e *Endpoint) sampleTraffic(ctx context.Context) {
 	t := time.NewTicker(trafficEvery)
 	defer t.Stop()
 	for {
-		if raw, ok := e.trafficCounters(); ok {
-			now := time.Now()
-			e.traffic.Add(now, raw)
-			if tr, ok := e.traffic.figures(now, raw); ok {
-				e.trafficSnap.Store(&tr)
-				e.recordHookState(ctx)
-			}
+		if tr, ok := e.traffic.Sample(time.Now(), e.trafficCounters); ok {
+			e.trafficSnap.Store(&tr)
+			e.recordHookState(ctx)
 		}
 		select {
 		case <-ctx.Done():

@@ -10,9 +10,9 @@ import (
 
 func trafficOf(inMsgs, outMsgs, inBytes, outBytes uint64, windowS int64) *cmds.TrafficState {
 	return &cmds.TrafficState{
-		LastHour:            cmds.TrafficCount{InMsgs: inMsgs, OutMsgs: outMsgs, InBytes: inBytes, OutBytes: outBytes},
-		WindowS:             windowS,
-		BytesAreContentOnly: true,
+		LastHour:             cmds.TrafficCount{InMsgs: inMsgs, OutMsgs: outMsgs, InBytes: inBytes, OutBytes: outBytes},
+		WindowS:              windowS,
+		BytesAreMessagesOnly: true,
 	}
 }
 
@@ -112,7 +112,7 @@ func TestStatusDetailShowsTraffic(t *testing.T) {
 
 func TestStatusDetailJSONTraffic(t *testing.T) {
 	_, js, _ := runStatus(inSessionWith(trafficOf(1554, 1554, 795000, 145000, 3600)), cliframe.Global{JSON: true, Detail: true})
-	want := `"session":{"holds_endpoint":true,"hooks":"ran","storage":"ok","traffic":{"last_hour":{"in_msgs":1554,"out_msgs":1554,"in_bytes":795000,"out_bytes":145000},"window_s":3600,"bytes_are_content_only":true}}`
+	want := `"session":{"holds_endpoint":true,"hooks":"ran","storage":"ok","traffic":{"last_hour":{"in_msgs":1554,"out_msgs":1554,"in_bytes":795000,"out_bytes":145000},"window_s":3600,"bytes_are_messages_only":true}}`
 	if !strings.Contains(js, want) {
 		t.Errorf("json %s\nwant it to contain %s", js, want)
 	}

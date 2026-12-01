@@ -34,13 +34,13 @@ Chosen: A, as recommended. In a session, `mash status --detail` and the MCP `sta
 the others, `traffic:        3.1K messages, 940 KB in the last hour`; before the session's mash has run an hour the row
 says the real window (`412 messages, 120 KB in the last 7 min`). `mash status --detail --json` adds, under `session`, a
 `traffic` object: `last_hour` (`in_msgs`, `out_msgs`, `in_bytes`, `out_bytes`), `window_s` (the seconds covered) and
-`bytes_are_content_only: true`. At a shell with no session there is no row and no object; `mash status` and mashctl are
+`bytes_are_messages_only: true`. At a shell with no session there is no row and no object; `mash status` and mashctl are
 unchanged.
 
 Units: messages are the NATS messages in plus out on the endpoint's connection (3.1K and 1.2M, one decimal; a plain
-integer under 1000). KB, MB and GB are 10^3, 10^6 and 10^9 bytes of message content: under 1 MB shows KB, under 1 GB
-shows MB. The row does not say the bytes are content only; the help text of `status` says it once, because the wire
-carries more (subjects, framing, keep-alives, TLS).
+integer under 1000). KB, MB and GB are 10^3, 10^6 and 10^9 bytes of the messages themselves (headers and content, as
+the NATS client counts them): under 1 MB shows KB, under 1 GB shows MB. The row does not say what the bytes are; the
+help text of `status` says it once, because the wire carries more (subjects, framing, keep-alives, TLS).
 
 How: the session's mash samples the connection's `Stats()` at start and once a minute into a ring of 60 samples. The last
 hour is the counters now minus the oldest sample no more than an hour old. A counter that reads lower than before (the
@@ -61,7 +61,8 @@ window, the JSON shape, no row without a session).
 * Neutral, because samples are a minute apart, so a window reads "the last hour" from 59 minutes on; `window_s` is exact.
 * Neutral, because the shell's figures are up to a minute old, and the hook record is rewritten once a minute where it
   was rewritten only on a change.
-* Bad, because byte figures are content only and understate the wire by roughly 40% at idle; the help text says so.
+* Bad, because byte figures count the messages themselves, not the protocol around them, and understate the wire by
+  roughly 40% at idle; the help text says so.
 
 ## Pros and Cons of the Options
 

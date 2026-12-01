@@ -4,14 +4,14 @@ import "fmt"
 
 // TrafficState is the "traffic" object of status --detail --json under session: what this session's connection to the
 // server carried in the last hour. WindowS is the seconds actually covered (less than an hour until the session has run
-// one). Bytes are message content only; the wire carries more.
+// one). Bytes are message bytes, headers and content, without the protocol's own framing; the wire carries more.
 type TrafficState struct {
-	LastHour            TrafficCount `json:"last_hour"`
-	WindowS             int64        `json:"window_s"`
-	BytesAreContentOnly bool         `json:"bytes_are_content_only"`
+	LastHour             TrafficCount `json:"last_hour"`
+	WindowS              int64        `json:"window_s"`
+	BytesAreMessagesOnly bool         `json:"bytes_are_messages_only"`
 }
 
-// TrafficCount is messages and payload bytes, in and out.
+// TrafficCount is messages and message bytes (headers and content), in and out.
 type TrafficCount struct {
 	InMsgs   uint64 `json:"in_msgs"`
 	OutMsgs  uint64 `json:"out_msgs"`
@@ -56,7 +56,7 @@ func countText(n uint64) string {
 	return fmt.Sprintf("%.1fG", float64(n)/1e9)
 }
 
-// bytesText is a byte count of message content, in decimal units: KB under 1 MB, MB under 1 GB, then GB.
+// bytesText is a count of message bytes (headers and content), in decimal units: KB under 1 MB, MB under 1 GB, then GB.
 func bytesText(n uint64) string {
 	switch {
 	case n < 1000:
