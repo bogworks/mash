@@ -195,14 +195,37 @@ func (e *Endpoint) SelfRegistered(ctx context.Context) (bool, error) {
 // whose read failed keeps its previous record and makes the load return an error after installing what was read, so
 // the poll loop does not record the stream state and reloads at its next poll.
 func (e *Endpoint) loadDirectory(ctx context.Context) error {
-	keys, lastSeq, created, err := e.directoryKeys(ctx)
+	keys, _, created, err := e.directoryKeys(ctx)
 	if err != nil {
 		return fmt.Errorf("mash: reading the directory: %w", err)
 	}
-	if failed := e.installDirectoryAt(e.fetchRecords(ctx, keys), lastSeq, created); failed > 0 {
+	got := e.fetchRecords(ctx, keys)
+	st, err := e.directoryState(ctx) // the confirm read: the stream's state after the records were read
+	if err != nil {
+		return err
+	}
+	failed, err := e.installLoaded(got, created, st)
+	if err != nil {
+		return err
+	}
+	if failed > 0 {
 		return &partialLoadError{failed: failed, total: len(keys)}
 	}
 	return nil
+}
+
+// errDirectoryRetry: a full load was not installed, and the next load decides (the poller records no state, so it
+// reloads at its next tick).
+var errDirectoryRetry = errors.New("mash: directory: the stream's state changed during the load; reloading at the next poll")
+
+// installLoaded installs a full load whose listing saw a stream created at listed, and whose confirm read, made after
+// the records were fetched, returned st. A stream created at another time than the listing saw was recreated during
+// the load: the records read may belong to either stream, so nothing is installed.
+func (e *Endpoint) installLoaded(got map[string]recordResult, listed time.Time, st DirState) (failed int, err error) {
+	if !listed.IsZero() && !st.Created.IsZero() && !listed.Equal(st.Created) {
+		return 0, errDirectoryRetry
+	}
+	return e.installDirectoryAt(got, st.LastSeq, st.Created)
 }
 
 // loadDirectoryNewest applies the one message the directory stream gained since the last load (ADR 0210): it reads the
@@ -298,7 +321,8 @@ func (p *partialLoadError) Error() string {
 
 // installDirectory is installDirectoryAt for a snapshot whose last stream sequence and creation time are not known.
 func (e *Endpoint) installDirectory(got map[string]recordResult) (failed int) {
-	return e.installDirectoryAt(got, 0, time.Time{})
+	failed, _ = e.installDirectoryAt(got, 0, time.Time{})
+	return failed
 }
 
 // installDirectoryAt replaces the in-memory directory with the records read. A key that is gone (absent, deleted, not a
@@ -311,19 +335,38 @@ func (e *Endpoint) installDirectory(got map[string]recordResult) (failed int) {
 //
 // The revisions are sequences of the directory stream, and a stream that is deleted and made again, or restored from a
 // backup, numbers its records from a lower sequence: every new record would then look older than the cached one and
-// the stale record (or marker) would stand. So the guard is reset, and the snapshot installed as read, when created
-// (the stream's creation time, zero: not known) differs from the one the revisions were read from, or when a cached
-// revision is above lastSeq (0: not known), which no revision of the same stream can be unless it was read after the
-// listing. A reset that was not needed (a record read just after the listing) only costs the guard for that one load.
-func (e *Endpoint) installDirectoryAt(got map[string]recordResult, lastSeq uint64, created time.Time) (failed int) {
+// the stale record (or marker) would stand. lastSeq is the stream's last sequence and created its creation time, as a
+// state read made after the records were fetched saw them (zero: not known). The guard is reset, and the snapshot
+// installed as read, in two cases:
+//   - created differs from the creation time the revisions were read from: the stream was recreated, which is
+//     unambiguous, so the reset is at once.
+//   - the stream's sequence is below a revision held, and it still is at the next full load. A restore from a backup
+//     keeps the stream's creation time, so a sequence that went back is all it shows. The first load that sees it
+//     installs nothing and returns errDirectoryRetry (dirSeqBack records it); a write that landed after the state
+//     read raises a revision above lastSeq in the same way, but the next load's state read sees it, so only a
+//     rollback persists across two loads.
+//
+// A load that sees no such thing clears dirSeqBack and installs with the guard in force.
+func (e *Endpoint) installDirectoryAt(got map[string]recordResult, lastSeq uint64, created time.Time) (failed int, err error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	reset := !created.IsZero() && !e.dirCreated.IsZero() && !created.Equal(e.dirCreated)
-	for _, r := range e.dirRev {
-		if lastSeq > 0 && r > lastSeq {
-			reset = true
+	if !reset {
+		back := false
+		for _, r := range e.dirRev {
+			if lastSeq > 0 && r > lastSeq {
+				back = true
+			}
+		}
+		switch {
+		case back && !e.dirSeqBack:
+			e.dirSeqBack = true
+			return 0, errDirectoryRetry
+		case back:
+			reset = true // the second load that sees the sequence below a revision held: a rollback
 		}
 	}
+	e.dirSeqBack = false
 	if reset {
 		e.dirRev = nil
 	}
@@ -375,7 +418,7 @@ func (e *Endpoint) installDirectoryAt(got map[string]recordResult, lastSeq uint6
 		e.byUser[r.User] = n
 	}
 	e.fullDir = true
-	return failed
+	return failed, nil
 }
 
 // maxFailedLookups bounds the remembered failed sender lookups.
