@@ -9,7 +9,7 @@
  },
  "command": {
   "name": "mash-local-nats-setup.sh",
-  "description": "Makes a local NATS server for mash (operator mode, TLS, JetStream, 127.0.0.1 only) and starts it, using nats-server (2.10.7 or newer), the nats command and openssl. It does not need nsc and installs nothing. Works on Linux and macOS. Looks at ports with ss, else lsof, else /proc/net/tcp on Linux, and with lsof on macOS. Refuses root.",
+  "description": "Makes a local NATS server for mash (operator mode, TLS, JetStream, 127.0.0.1 only) and starts it, using nats-server (2.10.7 or newer), the nats command and openssl. It does not need nsc and installs nothing. Works on Linux and macOS. Looks at ports with ss, else lsof, else /proc/net/tcp on Linux, and with lsof on macOS. Runs as your own user or as root.",
   "options": [
    {
     "name": "--dir",
