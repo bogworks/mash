@@ -8,6 +8,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/config"
@@ -51,8 +52,191 @@ func loadCfg(t *testing.T, fileBody string, env map[string]string) (config.Confi
 
 func announced(cfg config.Config, env func(string) string) string {
 	var b bytes.Buffer
-	announceTarget(cfg, env, &b)
+	announceTarget(cfg, env, &b, false)
 	return b.String()
+}
+
+func announcedDetail(cfg config.Config, env func(string) string) string {
+	var b bytes.Buffer
+	announceTarget(cfg, env, &b, true)
+	return b.String()
+}
+
+// fakeSid makes the session id n for the rest of the test.
+func fakeSid(t *testing.T, n int) {
+	t.Helper()
+	old := getsid
+	getsid = func() (int, error) { return n, nil }
+	t.Cleanup(func() { getsid = old })
+}
+
+// markerNames lists the files of the marker folder under the config's state dir.
+func markerNames(t *testing.T, cfg config.Config) []string {
+	t.Helper()
+	es, err := os.ReadDir(filepath.Join(cfg.StateDir, "mashctl-target"))
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range es {
+		names = append(names, e.Name())
+	}
+	return names
+}
+
+var sessionEnv = map[string]string{"MASH_SERVER": "tls://env:4222", "MASH_LAUNCH_TOKEN": "t"}
+
+const sessionFile = `{"servers":"tls://file:4222"}`
+
+func TestAnnouncePrintsOncePerSession(t *testing.T) {
+	fakeSid(t, 4242)
+	cfg, env := loadCfg(t, sessionFile, sessionEnv)
+	first := announced(cfg, env)
+	if !strings.Contains(first, "overrides config.json's servers") || !strings.Contains(first, "inside a mash session") {
+		t.Fatalf("first call:\n%s", first)
+	}
+	if got := announced(cfg, env); got != "" {
+		t.Errorf("second call printed:\n%s", got)
+	}
+	names := markerNames(t, cfg)
+	if len(names) != 1 || !strings.HasPrefix(names[0], "4242-") || len(names[0]) != len("4242-")+16 {
+		t.Errorf("markers: %v", names)
+	}
+	dir := filepath.Join(cfg.StateDir, "mashctl-target")
+	if fi, err := os.Stat(dir); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Errorf("folder: %v %v", fi, err)
+	}
+	if fi, err := os.Stat(filepath.Join(dir, names[0])); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Errorf("marker: %v %v", fi, err)
+	}
+}
+
+func TestAnnouncePrintsAgainForAnotherSession(t *testing.T) {
+	cfg, env := loadCfg(t, sessionFile, sessionEnv)
+	fakeSid(t, 1)
+	announced(cfg, env)
+	fakeSid(t, 2)
+	if got := announced(cfg, env); got == "" {
+		t.Error("another session printed nothing")
+	}
+}
+
+func TestAnnouncePrintsAgainWhenAWarnedValueChanges(t *testing.T) {
+	fakeSid(t, 7)
+	cfg, env := loadCfg(t, sessionFile, sessionEnv)
+	announced(cfg, env)
+	changed := map[string]string{"MASH_SERVER": "tls://other:4222", "MASH_LAUNCH_TOKEN": "t", "MASH_STATE_DIR": cfg.StateDir}
+	cfg2, env2 := loadCfg(t, sessionFile, changed)
+	if got := announced(cfg2, env2); !strings.Contains(got, "tls://other:4222") {
+		t.Errorf("changed value did not warn:\n%s", got)
+	}
+	if got := announced(cfg2, env2); got != "" {
+		t.Errorf("repeat printed:\n%s", got)
+	}
+}
+
+func TestAnnounceDetailAlwaysPrintsAndLeavesNoMarker(t *testing.T) {
+	fakeSid(t, 9)
+	cfg, env := loadCfg(t, sessionFile, sessionEnv)
+	for i := 0; i < 2; i++ {
+		if got := announcedDetail(cfg, env); !strings.Contains(got, "overrides config.json's servers") {
+			t.Errorf("call %d printed %q", i, got)
+		}
+	}
+	if names := markerNames(t, cfg); len(names) != 0 {
+		t.Errorf("markers: %v", names)
+	}
+	// a marker already there is not read either
+	announced(cfg, env)
+	if got := announcedDetail(cfg, env); got == "" {
+		t.Error("detail honoured a marker")
+	}
+}
+
+func TestAnnounceUnwritableStateDirPrintsEveryTime(t *testing.T) {
+	fakeSid(t, 5)
+	cfg, env := loadCfg(t, sessionFile, sessionEnv)
+	blocker := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg.StateDir = filepath.Join(blocker, "state") // under a file: cannot be made
+	for i := 0; i < 2; i++ {
+		if got := announced(cfg, env); got == "" {
+			t.Errorf("call %d printed nothing", i)
+		}
+	}
+	cfg.StateDir = ""
+	if got := announced(cfg, env); got == "" {
+		t.Error("no state dir: printed nothing")
+	}
+}
+
+func TestAnnounceNoSessionIDPrintsEveryTime(t *testing.T) {
+	old := getsid
+	getsid = func() (int, error) { return 0, os.ErrInvalid }
+	t.Cleanup(func() { getsid = old })
+	cfg, env := loadCfg(t, sessionFile, sessionEnv)
+	for i := 0; i < 2; i++ {
+		if got := announced(cfg, env); got == "" {
+			t.Errorf("call %d printed nothing", i)
+		}
+	}
+}
+
+func TestAnnounceRemovesOldMarkersOnly(t *testing.T) {
+	fakeSid(t, 11)
+	cfg, env := loadCfg(t, sessionFile, sessionEnv)
+	dir := filepath.Join(cfg.StateDir, "mashctl-target")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-8 * 24 * time.Hour)
+	young := time.Now().Add(-6 * 24 * time.Hour)
+	for name, mt := range map[string]time.Time{"1-oldmarker": old, "2-youngmarker": young} {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, mt, mt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// a foreign name that is old stays only if it is not a plain file: a folder is never removed
+	if err := os.Mkdir(filepath.Join(dir, "foreign-dir"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(filepath.Join(dir, "foreign-dir"), old, old); err != nil {
+		t.Fatal(err)
+	}
+	announced(cfg, env)
+	got := map[string]bool{}
+	for _, n := range markerNames(t, cfg) {
+		got[n] = true
+	}
+	if got["1-oldmarker"] {
+		t.Error("old marker kept")
+	}
+	if !got["2-youngmarker"] || !got["foreign-dir"] || len(got) != 3 {
+		t.Errorf("markers: %v", got)
+	}
+}
+
+func TestAnnounceMarkerHoldsNoSecret(t *testing.T) {
+	fakeSid(t, 13)
+	cfg, env := loadCfg(t, `{"servers":"tls://u:filepass@file:4222"}`, map[string]string{"MASH_SERVER": "tls://bob:hunter2@h:4222", "MASH_LAUNCH_TOKEN": "tok-secret"})
+	announced(cfg, env)
+	for _, n := range markerNames(t, cfg) {
+		body, err := os.ReadFile(filepath.Join(cfg.StateDir, "mashctl-target", n))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, bad := range []string{"hunter2", "filepass", "tok-secret", "bob", "tls://"} {
+			if strings.Contains(n, bad) || strings.Contains(string(body), bad) {
+				t.Errorf("marker %q holds %q", n, bad)
+			}
+		}
+	}
 }
 
 // The specification's output holds no target line, with or without --detail: with nothing overridden, nothing prints.
@@ -181,6 +365,7 @@ func TestNoTargetLineEvenWithDetail(t *testing.T) {
 	}
 	// the specification's output of a verb holds no target line, with --detail or without; the session warning stays
 	for _, args := range [][]string{{"limits", "apply"}, {"--detail", "limits", "apply"}, {"endpoint", "delete", "o.g.zz", "--yes"}, {"endpoint", "delete", "o.g.zz", "--yes", "--detail"}} {
+		h.env["MASH_STATE_DIR"] = t.TempDir() // a fresh session each time: the warning is given once per session
 		_, errb, _ := h.run(args...)
 		if strings.Contains(errb, "target server") {
 			t.Errorf("%v: a target line: %q", args, errb)

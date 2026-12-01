@@ -39,6 +39,7 @@ type epInput struct {
 	flags  map[string]bool
 	values map[string]string
 	json   bool
+	detail bool // --detail: the target warnings always print
 
 	// set by a command's check
 	addr     sap.Address
@@ -148,6 +149,7 @@ func runEp(s epSpec, g cliframe.Global, args []string, env func(string) string, 
 	if err != nil {
 		return cliframe.Report(stdout, stderr, err, jsonRequested(args, s.values...))
 	}
+	in.detail = g.Detail
 	rt := &epRuntime{in: &in, stdout: stdout, stderr: stderr}
 	if s.offline {
 		return cliframe.Report(stdout, stderr, body(rt), in.json)
@@ -156,7 +158,7 @@ func runEp(s epSpec, g cliframe.Global, args []string, env func(string) string, 
 	if err != nil {
 		return cliframe.Report(stdout, stderr, failErr(err), in.json)
 	}
-	announceTarget(cfg, env, stderr)
+	announceTarget(cfg, env, stderr, g.Detail)
 	adm, ctx, closeAdmin, err := ctl.OpenAdmin("mashctl", cfg)
 	if err != nil {
 		return cliframe.Report(stdout, stderr, failErr(err), in.json)
