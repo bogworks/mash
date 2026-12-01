@@ -205,11 +205,15 @@ type recordResult struct {
 	rec  store.Record
 	err  error
 	gone bool
-	bad  bool // the value is there but fails store.ParseRecord: skipped, with a warning naming the key
+	bad  bool   // the value is there but fails store.ParseRecord: skipped, with a warning naming the key
+	rev  uint64 // the KV revision the record was read at (the stream sequence of its message); 0 when unknown
 }
 
 // fetchRecordHook, set only by tests, fails the read of a key before it is made.
 var fetchRecordHook atomic.Pointer[func(key string) error]
+
+// afterFetchRecordHook, set only by tests, runs after a record is read and before the caller installs it.
+var afterFetchRecordHook atomic.Pointer[func(key string)]
 
 func (e *Endpoint) fetchRecord(ctx context.Context, key string) recordResult {
 	if hp := fetchRecordHook.Load(); hp != nil {
@@ -224,7 +228,11 @@ func (e *Endpoint) fetchRecord(ctx context.Context, key string) recordResult {
 			gone: errors.Is(err, jetstream.ErrKeyNotFound) || errors.Is(err, jetstream.ErrKeyDeleted)}
 	}
 	rec, err := store.ParseRecord(key, v)
-	return recordResult{rec: rec, err: err, gone: err != nil, bad: err != nil}
+	r := recordResult{rec: rec, err: err, gone: err != nil, bad: err != nil}
+	if hp := afterFetchRecordHook.Load(); hp != nil {
+		(*hp)(key)
+	}
+	return r
 }
 
 // warnBad is the one rule for a directory record that fails store.ParseRecord: the record is skipped, never fatal and
