@@ -177,6 +177,10 @@ func TestStatusMatchesSpec(t *testing.T) {
 			code, out, errs = runStatus(report("acme.demo.bob", true, ok("config", ""), ok("sign-in", "")), cliframe.Global{})
 		case "With --detail, inside a session":
 			code, out, errs = runStatus(inSession(), cliframe.Global{Detail: true})
+		case "With --detail, inside a session, after the connection has run an hour":
+			f := inSession()
+			f.rep.Session.Traffic = &cmds.TrafficState{LastHour: cmds.TrafficCount{InMsgs: 1554, OutMsgs: 1554, InBytes: 795000, OutBytes: 145000}, WindowS: 3600, BytesAreContentOnly: true}
+			code, out, errs = runStatus(f, cliframe.Global{Detail: true})
 		case "With --detail, at a shell with no session":
 			code, out, errs = runStatus(report("acme.demo.bob", false, ok("config", ""), ok("sign-in", "")), cliframe.Global{Detail: true})
 		case "With --detail, one class refused", "With --detail, several classes refused":

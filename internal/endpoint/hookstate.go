@@ -43,6 +43,8 @@ type HookRecord struct {
 	PID      string    `json:"pid"`
 	Start    string    `json:"start,omitempty"`
 	At       time.Time `json:"at"`
+	// Traffic is the connection's last hour as of the serve's last sample (traffic.go); a shell shows it as the session's.
+	Traffic *Traffic `json:"traffic,omitempty"`
 }
 
 // hookStateOf is the hook state from the spool's own files and the detector's verdict. A hook run since the bind (the
@@ -147,6 +149,10 @@ func (e *Endpoint) recordHookState(ctx context.Context) {
 	rec := HookRecord{Since: since, PID: strconv.Itoa(os.Getpid()), Scanning: e.scanning.Load()}
 	rec.Host, _ = os.Hostname()
 	rec.Start, _ = procStart(os.Getpid())
+	if tr := e.trafficSnap.Load(); tr != nil {
+		cp := *tr
+		rec.Traffic = &cp
+	}
 	// The detector's state as it stands: no call is ending now, so none is supplied (a synthetic call time would make one
 	// real call followed by HookGrace look like a second call that never happened).
 	switch e.hl.state(time.Time{}) {
@@ -258,6 +264,16 @@ func SessionOnDisk(sp spool.Spool) (hooks, storage string, ok bool) {
 		st = StorageFailing
 	}
 	return hookStateOf(sp, rec.Since, det), st, true
+}
+
+// TrafficOnDisk is, at a shell, the traffic of the last hour that the live serve of this machine's session recorded at its
+// last sample (up to a minute old). ok is false when there is no such serve or it has no figures yet.
+func TrafficOnDisk(sp spool.Spool) (Traffic, bool) {
+	rec, ok := liveRecord(sp)
+	if !ok || rec.Traffic == nil {
+		return Traffic{}, false
+	}
+	return *rec.Traffic, true
 }
 
 // ScanOnDisk is true at a shell when the live serve of this machine's session says it is checking the stored mail

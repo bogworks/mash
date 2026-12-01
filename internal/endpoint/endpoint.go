@@ -48,6 +48,11 @@ type Endpoint struct {
 	skew    atomic.Int64
 	skewSet atomic.Bool
 
+	// traffic is the last hour of the connection's own counters (traffic.go); trafficSnap is the figures at the last sample,
+	// which the hook record carries to a shell on this machine.
+	traffic     trafficRing
+	trafficSnap atomic.Pointer[Traffic]
+
 	// relay traces relay-by-asking from signed headers and timing only (relay.go).
 	relay *relayTracker
 
@@ -905,6 +910,9 @@ func (e *Endpoint) Run(ctx context.Context, deliver Deliverer) error {
 	every := DirectoryPoll
 	go func() { e.pollDirectory(ctx, every); close(polled) }()
 	defer func() { cancel(); <-polled }()
+	sampled := make(chan struct{})
+	go func() { e.sampleTraffic(ctx); close(sampled) }()
+	defer func() { cancel(); <-sampled }()
 	recorded := make(chan struct{})
 	go func() { e.recordHookStates(ctx); close(recorded) }()
 	defer func() { cancel(); <-recorded }()

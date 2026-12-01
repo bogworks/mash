@@ -35,7 +35,7 @@ func detailOf(t *testing.T, env map[string]string) (code int, reasonCode, sessio
 	if m.ReasonCode != nil {
 		reasonCode = *m.ReasonCode
 	}
-	return r.code, reasonCode, string(m.Session), m.Ready
+	return r.code, reasonCode, withoutTraffic(m.Session), m.Ready
 }
 
 // sessionDetail is what the status tool says, from a healthSvc that stands for a session, as the reason_code.

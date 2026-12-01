@@ -47,7 +47,19 @@ func shellSession(t *testing.T, w *world) (string, string) {
 	if err := json.Unmarshal([]byte(out), &m); err != nil {
 		t.Fatalf("status --detail --json: %q: %v", out, err)
 	}
-	return string(m.Session), out
+	return withoutTraffic(m.Session), out
+}
+
+// withoutTraffic is the session object without its "traffic" key: these tests are about the hook and storage words, and
+// the traffic figures change with the connection (traffic_status_test.go reads them).
+func withoutTraffic(raw json.RawMessage) string {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(raw, &m) != nil || m == nil {
+		return string(raw)
+	}
+	delete(m, "traffic")
+	b, _ := json.Marshal(m)
+	return string(b)
 }
 
 // toolSession is the session the status tool says (detail: true) in the same JSON words as the shell's object.
