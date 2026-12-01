@@ -54,9 +54,10 @@ ADR 0065 is otherwise unchanged; this record changes its full reload on a moved 
 
 ### Confirmation
 
-`TestDirPollerOneStepLoadsOnlyTheNewest` and the other `TestDirPoller` step tests in `internal/endpoint/dirpoll_test.go`;
-`TestDirectoryWriteBudget`, `TestDirectoryDeleteBudget` and `TestDirectoryTwoWritesInOnePollConverge` in
-`internal/endpoint/directory_budget_test.go`.
+* `internal/endpoint/dirpoll_test.go`: `TestDirPollerOneStepLoadsOnlyTheNewest` and the other `TestDirPoller` step
+  tests.
+* `internal/endpoint/directory_budget_test.go`: `TestDirectoryWriteBudget`, `TestDirectoryDeleteBudget` and
+  `TestDirectoryTwoWritesInOnePollConverge`.
 
 ### Consequences
 
