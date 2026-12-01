@@ -778,8 +778,10 @@ func (e *Endpoint) keepLease() {
 	}()
 }
 
-// leaseWatchEvery is how often the lease key is read to see whether another session now holds it (watchLease).
-var leaseWatchEvery = time.Second
+// leaseWatchEvery is how often the lease key is read to see whether another session now holds it (watchLease). It is
+// 5 s: a takeover is noticed within 5 s and takeoverGrace, 2x this, is 10 s, while delivery and ack stay fenced by a
+// live lease read. A KV watch would be free but endpoint credentials lack the grants for one (issue #2046).
+var leaseWatchEvery = 5 * time.Second
 
 // watchLease reads the lease named key every leaseWatchEvery until ctx ends. An entry that is another instance's, or a
 // deprovision's tombstone, means the lease is lost: lost is called once with the error a failed refresh would give (a
