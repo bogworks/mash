@@ -12,62 +12,58 @@ import (
 	"github.com/bogworks/mash/internal/store"
 )
 
-// installAt installs a snapshot of a directory stream created at created whose last sequence is lastSeq.
+// installAt installs a snapshot of a directory stream created at created whose last sequence is lastSeq, with the guard
+// in force unless the stream was recreated.
 func installAt(e *Endpoint, got map[string]recordResult, lastSeq uint64, created time.Time) error {
-	_, err := e.installDirectoryAt(got, lastSeq, created)
+	e.installDirectoryAt(got, lastSeq, created, false)
+	return nil
+}
+
+// loadAt is the end of loadDirectory: the records read, the creation time the listing saw, the confirm read st, and
+// the one more state read st2 that a sequence below dirHigh asks for.
+func loadAt(e *Endpoint, got map[string]recordResult, listed time.Time, st, st2 DirState) error {
+	_, err := e.installLoaded(got, listed, st, func() (DirState, error) { return st2, nil })
 	return err
 }
 
-// The directory stream is recreated (or restored from a backup) and its sequences start again from a low number: a
-// cached record at a higher revision is the old stream's, and the guard must not keep it.
-func TestInstallDirectoryResetsWhenTheSequenceGoesBack(t *testing.T) {
+// A restore keeps Created and lowers the stream's last sequence, but not below every cached revision: the old record
+// of b is at revision 30, the cached (newer, lost) one at 40. The state read sees 60 below the 100 known to exist, the
+// second read agrees, and the snapshot is installed as read in this poll with the guard reset.
+func TestLoadRollbackAboveEveryCachedRevisionResetsInThePoll(t *testing.T) {
 	created := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	e := keyEndpoint(nil)
 	installAt(e, map[string]recordResult{
-		"b": {rec: store.Record{Instance: "b", User: "K1"}, rev: 50},
-		"c": {err: errGoneForTest, gone: true, rev: 60}, // a delete marker
-	}, 60, created)
-	if e.dirRev["b"] != 50 || e.dirRev["c"] != 60 {
-		t.Fatalf("dirRev = %v", e.dirRev)
+		"b": {rec: store.Record{Instance: "b", User: "K_new"}, rev: 40},
+		"c": {rec: store.Record{Instance: "c", User: "KC"}, rev: 50},
+	}, 100, created)
+	if e.dirHigh != 100 {
+		t.Fatalf("dirHigh = %d, want 100", e.dirHigh)
 	}
-	snap := func() map[string]recordResult {
-		return map[string]recordResult{
-			"b": {rec: store.Record{Instance: "b", User: "K2"}, rev: 5},
-			"c": {rec: store.Record{Instance: "c", User: "KC"}, rev: 6},
-		}
+	snap := map[string]recordResult{
+		"b": {rec: store.Record{Instance: "b", User: "K_old"}, rev: 30},
+		"c": {rec: store.Record{Instance: "c", User: "KC"}, rev: 31},
 	}
-	// the first load that sees the sequence below a held revision is not installed: a write after the confirm read
-	// looks the same
-	if err := installAt(e, snap(), 10, created); err == nil {
-		t.Fatal("the first load with the sequence below the cached revisions was installed")
+	restored := DirState{Created: created, LastSeq: 60}
+	if err := loadAt(e, snap, created, restored, restored); err != nil {
+		t.Fatalf("a rollback was not installed in the poll: %v", err)
 	}
-	if e.dir["b"].User != "K1" || e.dirRev["b"] != 50 || e.dirRev["c"] != 60 {
-		t.Fatalf("the first load changed the cache: dir b %q, dirRev %v", e.dir["b"].User, e.dirRev)
+	if got := e.dir["b"].User; got != "K_old" {
+		t.Errorf("b holds key %q after the rollback, want K_old (the stream is the truth)", got)
 	}
-	// the second still sees it: a rollback
-	if err := installAt(e, snap(), 10, created); err != nil {
-		t.Fatal(err)
+	if _, ok := e.byUser["K_new"]; ok {
+		t.Error("the lost key of b still names an endpoint")
 	}
-	if got := e.dir["b"].User; got != "K2" {
-		t.Errorf("b holds key %q after the sequence went back, want K2", got)
+	if e.dirRev["b"] != 30 || e.dirRev["c"] != 31 {
+		t.Errorf("dirRev = %v, want the restored revisions", e.dirRev)
 	}
-	if _, ok := e.byUser["K1"]; ok {
-		t.Error("the old key of b still names an endpoint")
-	}
-	if got := e.dir["c"].User; got != "KC" {
-		t.Errorf("c holds key %q, want KC (its marker was the old stream's)", got)
-	}
-	if e.dirRev["b"] != 5 || e.dirRev["c"] != 6 {
-		t.Errorf("dirRev = %v, want the new revisions", e.dirRev)
-	}
-	if e.dirSeqBack {
-		t.Error("dirSeqBack is still set after the reset")
+	if e.dirHigh != 60 {
+		t.Errorf("dirHigh = %d, want 60", e.dirHigh)
 	}
 }
 
-// A record read after the listing (a newer revision than the listing's last sequence) is not a reset: the confirm
-// read sees the sequence, and the snapshot's older record does not replace the newer one.
-func TestInstallDirectoryKeepsARecordReadAfterTheListing(t *testing.T) {
+// A write that landed after the confirm read: the first state read is below dirHigh, the second is not, so the guard
+// stays, the newer cached key is kept, and the load installs in the same poll.
+func TestLoadWriteAfterTheConfirmReadKeepsTheGuard(t *testing.T) {
 	created := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	e := keyEndpoint(nil)
 	installAt(e, map[string]recordResult{"b": {rec: store.Record{Instance: "b", User: "K0"}, rev: 5}}, 10, created)
@@ -75,33 +71,35 @@ func TestInstallDirectoryKeepsARecordReadAfterTheListing(t *testing.T) {
 	e.mu.Lock()
 	e.dir["b"] = store.Record{Instance: "b", User: "K2"}
 	e.byUser["K2"] = "b"
-	e.dirRev["b"] = 12
+	e.setDirRev("b", 12)
 	e.mu.Unlock()
+	if e.dirHigh != 12 {
+		t.Fatalf("dirHigh = %d, want 12", e.dirHigh)
+	}
 	old := map[string]recordResult{"b": {rec: store.Record{Instance: "b", User: "K1"}, rev: 10}}
-	if err := installAt(e, old, 12, created); err != nil { // the confirm read saw 12
+	if err := loadAt(e, old, created, DirState{Created: created, LastSeq: 10}, DirState{Created: created, LastSeq: 12}); err != nil {
 		t.Fatal(err)
 	}
 	if got := e.dir["b"].User; got != "K2" || e.dirRev["b"] != 12 {
 		t.Errorf("b holds key %q at revision %d, want K2 at 12", got, e.dirRev["b"])
 	}
-	// the confirm read was made before that write landed: not installed now, installed with the guard on the next load
-	e.mu.Lock()
-	e.dirRev["b"] = 13
-	e.mu.Unlock()
-	if err := installAt(e, old, 12, created); err == nil {
-		t.Fatal("a load whose confirm read is below a cached revision was installed")
+	if e.dirHigh != 12 {
+		t.Errorf("dirHigh = %d, want 12", e.dirHigh)
 	}
-	if got := e.dir["b"].User; got != "K2" {
-		t.Errorf("b holds key %q after the refused load, want K2", got)
+}
+
+// The stream was recreated between the first and the second state read: nothing is installed.
+func TestLoadRecreatedBetweenTheStateReadsInstallsNothing(t *testing.T) {
+	c1 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	e := keyEndpoint(nil)
+	installAt(e, map[string]recordResult{"b": {rec: store.Record{Instance: "b", User: "K1"}, rev: 8}}, 9, c1)
+	got := map[string]recordResult{"b": {rec: store.Record{Instance: "b", User: "K2"}, rev: 2}}
+	err := loadAt(e, got, c1, DirState{Created: c1, LastSeq: 3}, DirState{Created: c1.Add(time.Hour), LastSeq: 3})
+	if err == nil {
+		t.Fatal("a load across a recreate was installed")
 	}
-	if err := installAt(e, old, 13, created); err != nil {
-		t.Fatal(err)
-	}
-	if got := e.dir["b"].User; got != "K2" || e.dirRev["b"] != 13 {
-		t.Errorf("b holds key %q at revision %d after the second load, want K2 at 13", got, e.dirRev["b"])
-	}
-	if e.dirSeqBack {
-		t.Error("dirSeqBack is still set")
+	if e.dir["b"].User != "K1" || e.dirRev["b"] != 8 {
+		t.Errorf("the cache changed: b %q at %d", e.dir["b"].User, e.dirRev["b"])
 	}
 }
 
@@ -112,7 +110,7 @@ func TestInstallLoadedRefusesAStreamRecreatedDuringTheLoad(t *testing.T) {
 	e := keyEndpoint(nil)
 	installAt(e, map[string]recordResult{"b": {rec: store.Record{Instance: "b", User: "K1"}, rev: 8}}, 9, c1)
 	got := map[string]recordResult{"b": {rec: store.Record{Instance: "b", User: "K2"}, rev: 2}}
-	_, err := e.installLoaded(got, c1, DirState{Created: c1.Add(time.Hour), LastSeq: 3})
+	_, err := e.installLoaded(got, c1, DirState{Created: c1.Add(time.Hour), LastSeq: 3}, nil)
 	if err == nil {
 		t.Fatal("a load across a recreate was installed")
 	}
