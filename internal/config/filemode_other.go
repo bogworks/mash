@@ -2,4 +2,4 @@
 
 package config
 
-func checkConfigMode(string) error { return nil }
+func checkConfigMode(string) {}

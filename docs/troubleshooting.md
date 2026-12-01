@@ -53,6 +53,12 @@ Message, on stderr: `warning: gh not found: checked checksums only, not verified
 
 Fix, if you want the full check: install or update `gh` ([cli.github.com](https://cli.github.com/)) and run the install line again, or check by hand as [Verify what you download](install.md#verify-what-you-download) shows.
 
+## `warning: ... is writable by every user`, `is a symlink` or `is owned by uid` from `mash` or `mashctl`
+
+mash and `mashctl` print one of these on standard error, once per command, and carry on. Each is a setup that only puts you at risk: `config.json` that every user can write, a key folder, seed file, lock file or creds folder that is a link, a creds folder that other users can write or that another user owns, or a key folder owned by another user. Nothing was refused and nothing was changed.
+
+Fix: do what the warning says (for example `chmod go-w ~/.config/mash/config.json`, `chmod o-w FOLDER`, or `chown` the folder to yourself). If the link is yours, ignore the warning. A seed file or creds file that other users can read, and a key folder that is not 0700, are still refused.
+
 ## `the release failed verification`
 
 `install.sh` stopped with `error: the release failed verification; nothing was installed`. Nothing was installed. Do not install from that download. Run the manual check in [Verify what you download](install.md#verify-what-you-download) for the tag you meant, and if it fails there too, report it through [SECURITY.md](../SECURITY.md).

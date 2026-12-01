@@ -594,14 +594,7 @@ func TestInitRefusals(t *testing.T) {
 		a.refuses(1, []string{"system_creds", "mode 0644"}, map[string]any{"system_creds": open})
 		a.refuses(1, []string{"admin_creds", "mode 0644"}, map[string]any{"admin_creds": open})
 	})
-	t.Run("seed file is a symlink", func(t *testing.T) {
-		a.t = t
-		link := filepath.Join(in, "link.seed")
-		if err := os.Symlink(a.acSeed, link); err != nil {
-			t.Fatal(err)
-		}
-		a.refuses(1, []string{"account_key"}, map[string]any{"account_key": link})
-	})
+	// A seed file that is a symlink is followed with a warning (decision 330), tested in internal/ctlkeys.
 	t.Run("account not on the resolver", func(t *testing.T) {
 		a.t = t
 		kp, _ := nkeys.CreateAccount()
