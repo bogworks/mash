@@ -12,7 +12,8 @@ import (
 // Issue #2046: an idle `mash serve` endpoint costs its server about 0.5 msgs/s each way, nearly all of it watchLease's
 // read of the lease key every 5 s; the 30 s lease refresh and SAP heartbeat are small. This holds that figure: the test
 // fails if an idle endpoint costs the server more than idleBudgetMsgs msgs/s each way, or less than idleFloorMsgs
-// (idle serving is then broken or not measured).
+// (idle serving is then broken or not measured). The measured endpoints serve like `mash serve`: the SAP service is
+// started on each, so its heartbeat traffic is in the figure.
 const (
 	idleBudgetMsgs      = 0.8 // msgs/s each way, per idle endpoint
 	idleFloorMsgs       = 0.2
@@ -48,6 +49,9 @@ func TestIdleEndpointStaysWithinMessageBudget(t *testing.T) {
 			t.Fatal(err)
 		}
 		ep.duplicateWindow = f.dup
+		if err := ep.StartService(ctx, func(PromptEvent) {}); err != nil { // as `mash serve` does, before Run
+			t.Fatal(err)
+		}
 		ev := &events{}
 		done[i] = make(chan struct{})
 		go func() { errs[i] = ep.Run(ctx, ev.deliver); close(done[i]) }()
