@@ -39,6 +39,12 @@ ack are still confirmed by a live lease read (reused for 200 ms), so a late noti
 after a takeover; only the time the earlier serve takes to step down, and the time the new serve waits before it reads
 mail, grow.
 
+### Confirmation
+
+`TestIdleEndpointStaysWithinMessageBudget` (`internal/endpoint/idle_budget_test.go`) starts three idle endpoints and
+fails when an idle endpoint costs the server more than 0.8 msgs/s each way, or when one stops during the measurement.
+The takeover tests of `internal/endpoint` and `cmd/mash` cover the step-down and the grace with the interval shortened.
+
 ### Consequences
 
 * Good, because an idle endpoint costs about 0.5 msgs/s each way instead of 1.3; a budget test holds it (0.8 each way).
@@ -47,6 +53,30 @@ mail, grow.
   or dead holder has no grace.
 * Bad, because the earlier serve may take up to 5 s, not 1 s, to say it was superseded.
 * Neutral, because tests that relied on the 1 s value set `LeaseWatchEvery` themselves.
+
+## Pros and Cons of the Options
+
+### Keep 1 s
+
+* Good, because a takeover is noticed within a second and the grace is 2 s.
+* Bad, because every idle endpoint costs its server 1.3 msgs/s each way.
+
+### A KV watch
+
+* Good, because the change would arrive as it is written.
+* Bad, because the credentials lack the grants; adding them reissues every endpoint's credentials and does not reach
+  0.5.x endpoints.
+
+### Every 5 s, grace 10 s
+
+* Good, because an idle endpoint costs about 0.5 msgs/s each way and the 2x rule keeps the old holder's step-down
+  covered.
+* Bad, because a takeover is noticed up to 5 s late and the new serve reads no mail for 10 s.
+
+### Every 5 s, grace 2 s
+
+* Bad, because the old holder may not have noticed yet when the new serve starts reading mail, which the grace exists
+  to prevent.
 
 ## More Information
 
