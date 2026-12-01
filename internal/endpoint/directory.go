@@ -195,11 +195,11 @@ func (e *Endpoint) SelfRegistered(ctx context.Context) (bool, error) {
 // whose read failed keeps its previous record and makes the load return an error after installing what was read, so
 // the poll loop does not record the stream state and reloads at its next poll.
 func (e *Endpoint) loadDirectory(ctx context.Context) error {
-	keys, err := e.directoryKeys(ctx)
+	keys, lastSeq, err := e.directoryKeys(ctx)
 	if err != nil {
 		return fmt.Errorf("mash: reading the directory: %w", err)
 	}
-	if failed := e.installDirectory(e.fetchRecords(ctx, keys)); failed > 0 {
+	if failed := e.installDirectoryAt(e.fetchRecords(ctx, keys), lastSeq); failed > 0 {
 		return &partialLoadError{failed: failed, total: len(keys)}
 	}
 	return nil
@@ -234,10 +234,10 @@ func (e *Endpoint) loadDirectoryNewest(ctx context.Context, seq uint64, added bo
 	var r recordResult
 	switch op {
 	case "DEL", "PURGE":
-		r = recordResult{err: jetstream.ErrKeyDeleted, gone: true}
+		r = recordResult{err: jetstream.ErrKeyDeleted, gone: true, rev: got}
 	default:
 		rec, perr := store.ParseRecord(key, val)
-		r = recordResult{rec: rec, err: perr, gone: perr != nil, bad: perr != nil}
+		r = recordResult{rec: rec, err: perr, gone: perr != nil, bad: perr != nil, rev: got}
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -249,12 +249,16 @@ func (e *Endpoint) loadDirectoryNewest(ctx context.Context, seq uint64, added bo
 	} else if !had {
 		return fmt.Errorf("directory: a replaced message is not a key we hold")
 	}
+	if had && r.rev < e.dirRev[key] {
+		return nil // the record held was read at a newer revision than this message
+	}
 	e.warnBad(key, r)
 	if had && e.byUser[old.User] == key {
 		delete(e.byUser, old.User)
 	}
 	if r.err != nil {
 		delete(e.dir, key)
+		delete(e.dirRev, key)
 		delete(e.lastSeen, key) // a dropped key keeps no presence for whoever is added under it later
 		return nil
 	}
@@ -268,8 +272,17 @@ func (e *Endpoint) loadDirectoryNewest(ctx context.Context, seq uint64, added bo
 		e.byUser = map[string]string{}
 	}
 	e.dir[key] = r.rec
+	e.setDirRev(key, r.rev)
 	e.byUser[r.rec.User] = key
 	return nil
+}
+
+// setDirRev records the revision a cached record was read at. Call it with e.mu held.
+func (e *Endpoint) setDirRev(key string, rev uint64) {
+	if e.dirRev == nil {
+		e.dirRev = map[string]uint64{}
+	}
+	e.dirRev[key] = rev
 }
 
 // partialLoadError: some records could not be read (transiently) in a directory load that otherwise worked.
@@ -279,22 +292,46 @@ func (p *partialLoadError) Error() string {
 	return fmt.Sprintf("mash: directory: %d of %d records could not be read; retrying at the next poll", p.failed, p.total)
 }
 
-// installDirectory replaces the in-memory directory with the records read. A key that is gone (absent, deleted, not a
-// usable record) is left out; a key whose read failed keeps its previous record, if any. It returns how many reads failed.
+// installDirectory is installDirectoryAt for a snapshot whose last stream sequence is not known.
 func (e *Endpoint) installDirectory(got map[string]recordResult) (failed int) {
+	return e.installDirectoryAt(got, 0)
+}
+
+// installDirectoryAt replaces the in-memory directory with the records read. A key that is gone (absent, deleted, not a
+// usable record) is left out; a key whose read failed keeps its previous record, if any. It returns how many reads failed.
+//
+// A snapshot never takes back a newer record: a key cached at a higher revision than the one read (or than the delete
+// marker read for it) keeps its cached record. A cached key the snapshot does not list is kept only when it was read
+// after the snapshot's listing, that is at a revision above lastSeq (0: not known, the key is dropped).
+func (e *Endpoint) installDirectoryAt(got map[string]recordResult, lastSeq uint64) (failed int) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	dir := make(map[string]store.Record, len(got))
+	rev := make(map[string]uint64, len(got))
+	keep := func(key string) {
+		dir[key] = e.dir[key]
+		rev[key] = e.dirRev[key]
+	}
 	for key, r := range got {
 		e.warnBad(key, r)
+		_, cached := e.dir[key]
+		newer := cached && r.rev > 0 && e.dirRev[key] > r.rev
 		switch {
+		case newer:
+			keep(key)
 		case r.err == nil:
 			dir[key] = r.rec
+			rev[key] = r.rev
 		case !r.gone:
 			failed++
-			if old, ok := e.dir[key]; ok {
-				dir[key] = old
+			if cached {
+				keep(key)
 			}
+		}
+	}
+	for n := range e.dir {
+		if _, listed := got[n]; !listed && lastSeq > 0 && e.dirRev[n] > lastSeq {
+			keep(n)
 		}
 	}
 	for n, old := range e.dir {
@@ -303,6 +340,7 @@ func (e *Endpoint) installDirectory(got map[string]recordResult) (failed int) {
 		}
 	}
 	e.dir = dir
+	e.dirRev = rev
 	e.byUser = make(map[string]string, len(dir))
 	for n, r := range dir {
 		e.byUser[r.User] = n
@@ -362,7 +400,11 @@ func (e *Endpoint) reloadSender(h sap.SenderHeader) bool {
 	if e.dir == nil {
 		e.dir = map[string]store.Record{}
 	}
+	if r.rev != 0 && r.rev < e.dirRev[h.Name] { // rev 0: not known, never refused
+		return false // the cache holds a record read after this one: it was replaced while this read was in flight
+	}
 	if old, ok := e.dir[h.Name]; ok && old.User == r.rec.User {
+		e.setDirRev(h.Name, max(r.rev, e.dirRev[h.Name]))
 		return false
 	}
 	if old, ok := e.dir[h.Name]; ok && e.byUser[old.User] == h.Name {
@@ -372,6 +414,7 @@ func (e *Endpoint) reloadSender(h sap.SenderHeader) bool {
 		delete(e.lastSeen, h.Name) // an answer the old key signed is not presence for the new key
 	}
 	e.dir[h.Name] = r.rec
+	e.setDirRev(h.Name, r.rev)
 	if e.byUser == nil {
 		e.byUser = map[string]string{}
 	}

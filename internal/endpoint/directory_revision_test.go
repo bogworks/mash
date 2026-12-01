@@ -2,6 +2,7 @@ package endpoint
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/bogworks/mash/internal/sap"
@@ -71,5 +72,33 @@ func TestInstallDirectoryDoesNotInstallOlderRecord(t *testing.T) {
 	}
 	if n, ok := e.byUser["K1"]; ok {
 		t.Errorf("the older key names %q", n)
+	}
+}
+
+var errGoneForTest = errors.New("deleted")
+
+// A snapshot that lists a key as deleted, or does not list it, does not drop a record read after the snapshot saw the
+// stream.
+func TestInstallDirectoryKeepsRecordReadAfterTheSnapshot(t *testing.T) {
+	e := keyEndpoint(nil)
+	e.installDirectory(map[string]recordResult{
+		"x": {rec: store.Record{Instance: "x", User: "UX"}, rev: 20},
+		"y": {rec: store.Record{Instance: "y", User: "UY"}, rev: 20},
+		"z": {rec: store.Record{Instance: "z", User: "UZ"}, rev: 5},
+	})
+	e.installDirectoryAt(map[string]recordResult{
+		"x": {err: errGoneForTest, gone: true, rev: 12}, // a delete marker older than the cached record
+	}, 15) // y is not listed, and was read at 20, after the listing; z was read at 5, before it
+	if _, ok := e.dir["x"]; !ok {
+		t.Error("x, read after the delete marker, was dropped")
+	}
+	if _, ok := e.dir["y"]; !ok {
+		t.Error("y, read after the snapshot's listing, was dropped")
+	}
+	if _, ok := e.dir["z"]; ok {
+		t.Error("z, absent from a snapshot that saw it, was kept")
+	}
+	if e.byUser["UX"] != "x" || e.byUser["UY"] != "y" {
+		t.Errorf("byUser = %v", e.byUser)
 	}
 }
