@@ -5,7 +5,7 @@
 # It runs on Linux and on macOS (bash 3.2 and the BSD tools that ship with
 # macOS are enough; Homebrew's nats-server and nats are found on PATH).
 #
-# Safety, in short: refuses root; DIR (default ~/mash-nats, or any absolute
+# Safety, in short: DIR (default ~/mash-nats, or any absolute
 # --dir) must be a new folder in a parent you can write to, with every folder
 # above it owned by you or root and not writable by others, and no symlink
 # unless root owns it; DIR is made exclusively (mode 0700);
@@ -973,8 +973,6 @@ JSON
 main() {
     parse_args "$@"
     init_platform
-    [ "$(id -u)" -ne 0 ] ||
-        die 1 "do not run as root" "run as your own user; nothing was changed"
     if [ -n "$OWNER" ]; then check_owner "$OWNER"; fi
     set_paths
     check_dir_path

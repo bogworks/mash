@@ -7,7 +7,7 @@
 # from an official tag (debian:stable, ubuntu:24.04, ubuntu:26.04); one
 # container per case and mode, named after the run id, no ports published,
 # network none (the loopback inside the container is all the script needs), a
-# non-root user (tester) except for the root-refusal case; nothing is installed
+# non-root user (tester) except for the root case (case 1); nothing is installed
 # on the host.  On exit (also on failure) it removes only this run's containers,
 # by name, this run's images, by recorded id, and its build directory.
 #
@@ -339,22 +339,13 @@ SH
 }
 
 # ---------------------------------------------------------------- cases
-case1() { # root refused
-    local before after
-    before=$(find "$H" -mindepth 0 2>/dev/null | sort | cksum)
+case1() { # root allowed
     run --owner acme
-    chk "root: exit 1" rc_is 1
-    chk "root: error: line on stderr" hasre "$W/err" '^error: '
-    chk "root: says do not run as root" has "$W/err" 'do not run as root'
-    run --owner acme --dir "$H/mash-r"
-    chk "root with --dir: exit 1" rc_is 1
-    run --stop
-    chk "root --stop: exit 1" rc_is 1
-    ROUTE="file"; run --owner acme
-    chk "root, file route: exit 1" rc_is 1
-    after=$(find "$H" -mindepth 0 2>/dev/null | sort | cksum)
-    chk "root: nothing created ($H unchanged)" [ "$before" = "$after" ]
-    chk "root: no mash-nats dir" absent "$H/mash-nats"
+    chk "root: exit 0" rc_is 0
+    chk "root: no error line" lacks "$W/err" 'error: '
+    chk "root: made $H/mash-nats" [ -d "$H/mash-nats" ]
+    chk "root: the folder is mode 700" [ "$(stat -c %a "$H/mash-nats")" = 700 ]
+    stopdir "$H/mash-nats"
 }
 
 case2() { # missing tools, hidden by PATH

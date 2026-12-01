@@ -69,7 +69,7 @@ func sbinRun(t *testing.T, dir string, mode os.FileMode, uid int, prep func(tmp 
 	if err != nil {
 		t.Fatal(err)
 	}
-	// the script refuses to run as root, so run it as uid 1000; the stub in /usr/sbin keeps its owner and mode
+	// run it as uid 1000, like a normal user; the stub in /usr/sbin keeps its owner and mode
 	if err := os.Chown(tmp, 1000, 1000); err != nil {
 		t.Fatal(err)
 	}

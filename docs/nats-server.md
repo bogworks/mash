@@ -39,6 +39,8 @@ You need two programs, on the `PATH` of the user who runs mash and its setup scr
 - **`nats-server` 2.10.7 or newer.** Tested with 2.15.1.
 - **`nats`** (natscli). Tested with 0.5.2. The setup script needs it; mash itself does not.
 
+The setup script runs as your own user or as root, which is how a container runs it. It also needs `openssl` on the `PATH`. In a stock container none of the three is installed, so install them first (`apt-get install -y openssl`, then `go install` for `nats-server` and `nats`).
+
 Any way of getting them works. Here is one way, with no `sudo`: download each release from GitHub, check it against the release's `SHA256SUMS`, and put it in `~/.local/bin`. You need `curl`, `sha256sum` (on macOS, `shasum -a 256`) and `tar`. The commands below are for Linux amd64.
 
 First make the folder:
