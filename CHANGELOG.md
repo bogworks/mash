@@ -38,7 +38,7 @@ There is nothing you must do if you run 0.6.1: no endpoint, key or mail changes.
 - **`mashctl` no longer mistakes another tool's scoped signing key in a shared NATS account for a leftover mash zone key.** Before, such a key showed up as drift and made `mashctl revoke` refuse. Only a key whose permissions carry the old six-part `agents.mail.*` line counts as a zone key now. ([#1980](https://github.com/bogworks/mash/pull/1980))
 - **`mash status`, its status tool and `mash doctor` no longer make the NATS server log an authentication error on every call.** They probed the server without credentials; they now sign in with the endpoint's credentials when the credentials file is usable. What they show does not change. ([#2049](https://github.com/bogworks/mash/issues/2049))
 
-Known issues: 2 known issues, listed in the [release notes](https://github.com/bogworks/mash/blob/v0.6.2/docs/release-notes/0.6.2.md#known-issues)
+Known issues: 3 known issues, listed in the [release notes](https://github.com/bogworks/mash/blob/v0.6.2/docs/release-notes/0.6.2.md#known-issues)
 Links: [Release notes](https://github.com/bogworks/mash/blob/v0.6.2/docs/release-notes/0.6.2.md), [full changes](https://github.com/bogworks/mash/compare/v0.6.1...v0.6.2), [verify your download](https://github.com/bogworks/mash/blob/v0.6.2/docs/install.md#verify-what-you-download)
 
 ## [0.6.1] - 2026-11-27
