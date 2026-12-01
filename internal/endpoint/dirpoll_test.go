@@ -251,14 +251,19 @@ func TestParseDirState(t *testing.T) {
 	}
 }
 
+// lastAdded is the added argument the last stepTick's delta saw.
+var lastAdded bool
+
 // stepTick is one TickStep with fake state, full-load and delta-load funcs; it returns how often each was called and
 // the sequence the delta was asked for.
 func stepTick(t *testing.T, p *DirPoller, st DirState, loadErr, deltaErr error) (n counts, deltas int, seq uint64, reloaded bool, err error) {
 	t.Helper()
+	var added bool
+	defer func() { lastAdded = added }()
 	reloaded, err = p.TickStep(context.Background(),
 		func(context.Context) (DirState, error) { n.state++; return st, nil },
 		func(context.Context) error { n.load++; return loadErr },
-		func(_ context.Context, s uint64) error { deltas++; seq = s; return deltaErr })
+		func(_ context.Context, s uint64, a bool) error { deltas++; seq = s; added = a; return deltaErr })
 	return
 }
 
@@ -384,5 +389,21 @@ func TestDirPollerOneStepAfterAPurgeLoadsAll(t *testing.T) {
 	n, d, _, _, _ := stepTick(t, p, st, nil, nil)
 	if n != (counts{1, 1}) || d != 0 {
 		t.Fatalf("one step after a purge: %+v deltas=%d", n, d)
+	}
+}
+
+func TestDirPollerDeltaAddedFlag(t *testing.T) {
+	c := &dpClock{t: dpT0}
+	p := poller(c, 0.5)
+	stepTick(t, p, baseState(), nil, nil)
+	c.add(15 * time.Second)
+	same := oneAhead(baseState()) // Msgs the same: one message replaced
+	if _, d, _, _, _ := stepTick(t, p, same, nil, nil); d != 1 || lastAdded {
+		t.Fatalf("Msgs the same: deltas=%d added=%v, want added false", d, lastAdded)
+	}
+	plus := oneAhead(same)
+	plus.Msgs++ // Msgs+1: a new key
+	if _, d, _, _, _ := stepTick(t, p, plus, nil, nil); d != 1 || !lastAdded {
+		t.Fatalf("Msgs+1: deltas=%d added=%v, want added true", d, lastAdded)
 	}
 }

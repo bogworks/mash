@@ -118,6 +118,26 @@ func TestDirectoryDeleteBudget(t *testing.T) {
 	t.Logf("direct gets for one delete in a directory of %d: %d across %d endpoints", budgetRecords, gets, budgetEndpoints)
 }
 
+// A delete that the one-message path applies also drops the key's presence.
+func TestDirectoryDeleteClearsPresence(t *testing.T) {
+	eps, _, kv := budgetRun(t)
+	ep := eps[0]
+	key := tkey("filler00")
+	ep.mu.Lock()
+	ep.lastSeen[key] = time.Now()
+	ep.mu.Unlock()
+	if err := kv.Delete(context.Background(), key); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the endpoint to drop the deleted record", 30*time.Second, func() bool { return !hasName(ep.Who(), "filler00") })
+	ep.mu.RLock()
+	_, ok := ep.lastSeen[key]
+	ep.mu.RUnlock()
+	if ok {
+		t.Fatal("the deleted key kept its presence")
+	}
+}
+
 // Two writes that land within one poll move the stream by two messages: the endpoints fall back to the full reload and
 // still see both.
 func TestDirectoryTwoWritesInOnePollConverge(t *testing.T) {
@@ -135,6 +155,89 @@ func TestDirectoryTwoWritesInOnePollConverge(t *testing.T) {
 			return hasName(ep.Who(), "twoa") && hasName(ep.Who(), "twob") && len(ep.Who()) == budgetRecords+2
 		})
 	}
+}
+
+// putRecord puts a valid directory record for an endpoint that does not exist.
+func putRecord(t *testing.T, kv jetstream.KeyValue, name string) {
+	t.Helper()
+	val := fmt.Sprintf(`{"owner":%q,"group":%q,"instance":%q,"user":"U%s","mail_subject":%q}`,
+		taddr(name).Owner, taddr(name).Group, name, name, taddr(name).MailSubject())
+	if _, err := kv.Put(context.Background(), tkey(name), []byte(val)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// F1: the stream moves by one message and the count is as it was, but the newest message is a new key and a record
+// we hold is gone. The directory holds the endpoint's own record and X; X's message is purged (Msgs 2 -> 1) and a new
+// key B is put (Msgs 1 -> 2, LastSeq +1). The newest message does not explain the count, so the endpoint reloads in
+// full and drops X. Whether a poll sees the purge alone or both, X must be gone and B present at the end.
+func TestDirectoryRemovedRecordNotKeptByNewKey(t *testing.T) {
+	setPoll(t, 300*time.Millisecond, time.Hour)
+	f := newFixture(t, "n00")
+	putFillerRecords(t, f, 1) // X is filler00
+	ep, _ := f.run(t, "n00")
+	waitFor(t, "the endpoint to load the directory", 30*time.Second, func() bool { return len(ep.Who()) == 2 && hasName(ep.Who(), "filler00") })
+	js, err := jetstream.New(f.e.Conn(t, f.e.AdminCreds))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	kv, err := js.KeyValue(ctx, store.DirectoryBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := js.Stream(ctx, "KV_"+store.DirectoryBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// let the polling settle so the purge and the put are the next change
+	time.Sleep(2 * budgetPoll)
+	if err := st.Purge(ctx, jetstream.WithPurgeSubject("$KV."+store.DirectoryBucket+"."+tkey("filler00"))); err != nil {
+		t.Fatal(err)
+	}
+	putRecord(t, kv, "newb")
+	waitFor(t, "the endpoint to drop X and see B", 30*time.Second, func() bool {
+		w := ep.Who()
+		return !hasName(w, "filler00") && hasName(w, "newb") && hasName(w, "n00") && len(w) == 2
+	})
+	ep.mu.Lock()
+	_, byUser := ep.byUser["UFILLER00"]
+	ep.mu.Unlock()
+	if byUser {
+		t.Fatal("X is still in the user lookup")
+	}
+}
+
+// F1, the reviewer's case: the whole stream is purged and one record is put, so the count is one again and LastSeq is
+// one higher. The directory held the endpoint's own record and X; B is the only record left.
+func TestDirectoryPurgedStreamThenOnePutDropsAll(t *testing.T) {
+	setPoll(t, 300*time.Millisecond, time.Hour)
+	f := newFixture(t, "n00")
+	putFillerRecords(t, f, 1)
+	ep, _ := f.run(t, "n00")
+	waitFor(t, "the endpoint to load the directory", 30*time.Second, func() bool { return len(ep.Who()) == 2 })
+	js, err := jetstream.New(f.e.Conn(t, f.e.AdminCreds))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	kv, err := js.KeyValue(ctx, store.DirectoryBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := js.Stream(ctx, "KV_"+store.DirectoryBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * budgetPoll)
+	if err := st.Purge(ctx); err != nil {
+		t.Fatal(err)
+	}
+	putRecord(t, kv, "newb")
+	waitFor(t, "the endpoint to hold only B", 30*time.Second, func() bool {
+		w := ep.Who()
+		return len(w) == 1 && hasName(w, "newb")
+	})
 }
 
 // putFillerRecords puts n directory records for endpoints that do not exist, valid enough to be loaded and listed.

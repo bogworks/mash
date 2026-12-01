@@ -208,7 +208,14 @@ func (e *Endpoint) loadDirectory(ctx context.Context) error {
 // loadDirectoryNewest applies the one message the directory stream gained since the last load (ADR 0210): it reads the
 // newest message with one last-by-subject direct get and installs or drops that one key. It returns an error when the
 // reply is not the message seq of a directory key, and the caller then does the full reload.
-func (e *Endpoint) loadDirectoryNewest(ctx context.Context, seq uint64) error {
+//
+// The newest message must also explain the change in the message count, or something else was removed and a record
+// we trust may be gone. added is true when the count rose by one: the message must be a put of a key we do not hold.
+// When the count stayed the same, one message was replaced: the key must be one we hold (an update or a delete of it).
+// Anything else returns an error and the caller does the full reload. The check is made under e.mu, in the same
+// critical section that installs the record. A new key can already be in e.dir (reloadSender installs a sender's
+// record outside the poll); that also returns an error, and the full reload is correct.
+func (e *Endpoint) loadDirectoryNewest(ctx context.Context, seq uint64, added bool) error {
 	key, got, op, val, err := e.directGetNewest(ctx, store.DirectoryBucket)
 	if err != nil {
 		return err
@@ -234,13 +241,21 @@ func (e *Endpoint) loadDirectoryNewest(ctx context.Context, seq uint64) error {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.warnBad(key, r)
 	old, had := e.dir[key]
+	if added {
+		if had || op == "DEL" || op == "PURGE" {
+			return fmt.Errorf("directory: a new message does not add a new key")
+		}
+	} else if !had {
+		return fmt.Errorf("directory: a replaced message is not a key we hold")
+	}
+	e.warnBad(key, r)
 	if had && e.byUser[old.User] == key {
 		delete(e.byUser, old.User)
 	}
 	if r.err != nil {
 		delete(e.dir, key)
+		delete(e.lastSeen, key) // a dropped key keeps no presence for whoever is added under it later
 		return nil
 	}
 	if had && old.User != r.rec.User {
@@ -282,9 +297,9 @@ func (e *Endpoint) installDirectory(got map[string]recordResult) (failed int) {
 			}
 		}
 	}
-	for n, r := range dir {
-		if old, ok := e.dir[n]; ok && old.User != r.User {
-			delete(e.lastSeen, n) // an answer the old key signed is not presence for the new key
+	for n, old := range e.dir {
+		if r, ok := dir[n]; !ok || old.User != r.User {
+			delete(e.lastSeen, n) // an answer the old key signed is not presence for the new key, or for none
 		}
 	}
 	e.dir = dir

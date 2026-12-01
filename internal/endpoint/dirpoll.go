@@ -83,14 +83,15 @@ func (p *DirPoller) Tick(ctx context.Context, state func(context.Context) (DirSt
 // TickStep performs one poll. It calls state; if the state equals the one recorded at the last load and the forced-reload
 // age is not reached, it returns (false, nil) after that one request. If instead the stream moved by exactly one
 // message (same Created, LastSeq one higher than at the last load, the message count the same or one higher) and the
-// forced reload is not due, it calls delta with the new LastSeq, which reads only that message (ADR 0210); when delta
-// succeeds the new state is recorded as
+// forced reload is not due, it calls delta with the new LastSeq, which reads only that message (ADR 0210), and with
+// added true when the message count rose by one (a new key) and false when it stayed the same (one message replaced);
+// delta must refuse a message that does not explain that count change. When delta succeeds the new state is recorded as
 // loaded, the forced-reload clock is not reset, and TickStep returns (true, nil). In every other case, and when delta
 // is nil or fails, it calls load, records the state read before the load (a change during the load is seen by the
 // next poll) and the time, and returns (true, err). A failed state request, or a failed load, leaves the record
 // unchanged so the next poll retries; a poller that never loaded reloads on its first poll.
 func (p *DirPoller) TickStep(ctx context.Context, state func(context.Context) (DirState, error), load func(context.Context) error,
-	delta func(ctx context.Context, seq uint64) error) (bool, error) {
+	delta func(ctx context.Context, seq uint64, added bool) error) (bool, error) {
 	st, err := state(ctx)
 	if err != nil {
 		return false, err
@@ -100,11 +101,12 @@ func (p *DirPoller) TickStep(ctx context.Context, state func(context.Context) (D
 	skip := p.have && st.equal(p.last) && !due
 	oneStep := p.have && !due && st.Created.Equal(p.last.Created) && st.LastSeq == p.last.LastSeq+1 &&
 		(st.Msgs == p.last.Msgs || st.Msgs == p.last.Msgs+1)
+	added := st.Msgs == p.last.Msgs+1
 	p.mu.Unlock()
 	if skip {
 		return false, nil
 	}
-	if oneStep && delta != nil && delta(ctx, st.LastSeq) == nil {
+	if oneStep && delta != nil && delta(ctx, st.LastSeq, added) == nil {
 		p.mu.Lock()
 		p.last = st
 		p.mu.Unlock()

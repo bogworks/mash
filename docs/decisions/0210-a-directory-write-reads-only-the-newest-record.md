@@ -50,6 +50,11 @@ reload that is due, and any error. A delta that fails in any way (error status, 
 error) falls back to the full reload in the same poll. One message leaves the count the same (a change or a delete marker under a key with history 1) or one higher (a new
 key); any other count, such as after a purge of the stream, means more happened and takes the full reload.
 
+The newest message must also explain the count change: with the count the same, its key must be one the endpoint
+already holds (an update or a delete of it); with the count one higher, it must be a put of a key the endpoint does not
+hold. Otherwise the full reload runs. This closes the purge or removed-message case, where a removed record would
+otherwise stay trusted until the forced reload.
+
 ADR 0065 is otherwise unchanged; this record changes its full reload on a moved state, for the one-message case only.
 
 ### Confirmation
@@ -57,7 +62,8 @@ ADR 0065 is otherwise unchanged; this record changes its full reload on a moved 
 * `internal/endpoint/dirpoll_test.go`: `TestDirPollerOneStepLoadsOnlyTheNewest` and the other `TestDirPoller` step
   tests.
 * `internal/endpoint/directory_budget_test.go`: `TestDirectoryWriteBudget`, `TestDirectoryDeleteBudget` and
-  `TestDirectoryTwoWritesInOnePollConverge`.
+  `TestDirectoryTwoWritesInOnePollConverge`, `TestDirectoryRemovedRecordNotKeptByNewKey` and
+  `TestDirectoryPurgedStreamThenOnePutDropsAll`.
 
 ### Consequences
 
