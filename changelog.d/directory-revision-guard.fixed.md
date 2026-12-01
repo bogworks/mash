@@ -1,0 +1,1 @@
+**An endpoint could briefly accept mail signed by a replaced key as from that endpoint.** When a sender's key was replaced while the endpoint was reading its record, the endpoint could keep the old key until its next directory poll; it now never takes back a newer record for an older one ([#1759](https://github.com/bogworks/mash/issues/1759)).

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -194,15 +195,97 @@ func (e *Endpoint) SelfRegistered(ctx context.Context) (bool, error) {
 // filter), the values by direct gets, many at a time. A key that is gone is dropped (the new state reflects it); a key
 // whose read failed keeps its previous record and makes the load return an error after installing what was read, so
 // the poll loop does not record the stream state and reloads at its next poll.
+//
+// The revision guard only stops a stale read that was in flight (a read made before a newer record was installed). A
+// key the load read at a lower revision than the cached one is read again (installLoaded): the directory KV keeps one
+// message per key (History 1), so that fresh read is the stream's current value, and it is installed even when its
+// revision is lower than the cached one. That is what a restore from a backup or a recreate of the stream looks like.
 func (e *Endpoint) loadDirectory(ctx context.Context) error {
-	keys, err := e.directoryKeys(ctx)
+	keys, _, created, err := e.directoryKeys(ctx)
 	if err != nil {
 		return fmt.Errorf("mash: reading the directory: %w", err)
 	}
-	if failed := e.installDirectory(e.fetchRecords(ctx, keys)); failed > 0 {
+	got := e.fetchRecords(ctx, keys)
+	st, err := e.directoryState(ctx) // the confirm read: the stream's state after the records were read
+	if err != nil {
+		return err
+	}
+	failed, err := e.installLoaded(ctx, got, created, st)
+	if err != nil {
+		return err
+	}
+	if failed > 0 {
 		return &partialLoadError{failed: failed, total: len(keys)}
 	}
 	return nil
+}
+
+// errDirectoryRetry: a full load was not installed, and the next load decides (the poller records no state, so it
+// reloads at its next tick).
+var errDirectoryRetry = errors.New("mash: directory: the stream was recreated during the load; reloading at the next poll")
+
+// rereadKey is a key a full load read again: the fresh result, and the revision the cache held for the key when the
+// load found it refused. installDirectoryAt installs the fresh result only while the cache still holds that revision.
+type rereadKey struct {
+	r    recordResult
+	prev uint64
+}
+
+// rereadHook, set only by tests, runs after the refused keys were read again and before the load is installed.
+var rereadHook atomic.Pointer[func()]
+
+// installLoaded installs a full load whose listing saw a stream created at listed, and whose confirm read, made after
+// the records were fetched, returned st. A stream created at another time than the listing saw was recreated during
+// the load: the records read may belong to either stream, so nothing is installed.
+//
+// A refused key is one the load read at a revision (above zero) below the one cached for it (read under e.mu). Each is
+// read again, once, after the confirm read (after it, so the fresh value is no older than any state the load reports;
+// the stream's creation time was already checked and a recreate after it is a different stream the fresh read follows).
+// The fresh read is the stream's current value: it is installed even when its revision is lower than the cached one.
+// A fresh read that fails is a failed read, as a failed fetch is: the cached record is kept and it counts in failed.
+func (e *Endpoint) installLoaded(ctx context.Context, got map[string]recordResult, listed time.Time, st DirState) (failed int, err error) {
+	if !listed.IsZero() && !st.Created.IsZero() && !listed.Equal(st.Created) {
+		return 0, errDirectoryRetry
+	}
+	prevs := map[string]uint64{}
+	e.mu.RLock()
+	for key, r := range got {
+		if r.rev > 0 && r.rev < e.dirRev[key] {
+			prevs[key] = e.dirRev[key]
+		}
+	}
+	e.mu.RUnlock()
+	var reread map[string]rereadKey
+	if len(prevs) > 0 {
+		names := make([]string, 0, len(prevs))
+		for key := range prevs {
+			names = append(names, key)
+		}
+		fresh := make([]recordResult, len(names))
+		parallel(len(names), fetchConcurrency, func(i int) { fresh[i] = e.readFresh(ctx, names[i]) })
+		reread = make(map[string]rereadKey, len(names))
+		for i, key := range names {
+			reread[key] = rereadKey{r: fresh[i], prev: prevs[key]}
+		}
+	}
+	if hp := rereadHook.Load(); hp != nil {
+		(*hp)()
+	}
+	return e.installDirectoryAt(got, reread, st.Created), nil
+}
+
+// readFresh reads one key again, outside fetchRecord's test hooks. freshRead, set only by tests, replaces the read.
+func (e *Endpoint) readFresh(ctx context.Context, key string) recordResult {
+	if e.freshRead != nil {
+		return e.freshRead(ctx, key)
+	}
+	v, rev, err := e.directGetKVAt(ctx, store.DirectoryBucket, key)
+	if err != nil {
+		return recordResult{err: fmt.Errorf("directory %s: %w", key, err), rev: rev,
+			gone: errors.Is(err, jetstream.ErrKeyNotFound) || errors.Is(err, jetstream.ErrKeyDeleted)}
+	}
+	rec, err := store.ParseRecord(key, v)
+	return recordResult{rec: rec, err: err, gone: err != nil, bad: err != nil, rev: rev}
 }
 
 // loadDirectoryNewest applies the one message the directory stream gained since the last load (ADR 0210): it reads the
@@ -234,10 +317,10 @@ func (e *Endpoint) loadDirectoryNewest(ctx context.Context, seq uint64, added bo
 	var r recordResult
 	switch op {
 	case "DEL", "PURGE":
-		r = recordResult{err: jetstream.ErrKeyDeleted, gone: true}
+		r = recordResult{err: jetstream.ErrKeyDeleted, gone: true, rev: got}
 	default:
 		rec, perr := store.ParseRecord(key, val)
-		r = recordResult{rec: rec, err: perr, gone: perr != nil, bad: perr != nil}
+		r = recordResult{rec: rec, err: perr, gone: perr != nil, bad: perr != nil, rev: got}
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -249,6 +332,9 @@ func (e *Endpoint) loadDirectoryNewest(ctx context.Context, seq uint64, added bo
 	} else if !had {
 		return fmt.Errorf("directory: a replaced message is not a key we hold")
 	}
+	if had && r.rev < e.dirRev[key] {
+		return nil // the record held was read at a newer revision than this message
+	}
 	e.warnBad(key, r)
 	if had && e.byUser[old.User] == key {
 		delete(e.byUser, old.User)
@@ -256,6 +342,11 @@ func (e *Endpoint) loadDirectoryNewest(ctx context.Context, seq uint64, added bo
 	if r.err != nil {
 		delete(e.dir, key)
 		delete(e.lastSeen, key) // a dropped key keeps no presence for whoever is added under it later
+		if r.gone && r.rev > 0 {
+			e.setDirRev(key, r.rev) // the marker's revision: a read of the old record made before it is refused
+		} else {
+			delete(e.dirRev, key)
+		}
 		return nil
 	}
 	if had && old.User != r.rec.User {
@@ -268,8 +359,17 @@ func (e *Endpoint) loadDirectoryNewest(ctx context.Context, seq uint64, added bo
 		e.byUser = map[string]string{}
 	}
 	e.dir[key] = r.rec
+	e.setDirRev(key, r.rev)
 	e.byUser[r.rec.User] = key
 	return nil
+}
+
+// setDirRev records the revision a cached record was read at. Call it with e.mu held.
+func (e *Endpoint) setDirRev(key string, rev uint64) {
+	if e.dirRev == nil {
+		e.dirRev = map[string]uint64{}
+	}
+	e.dirRev[key] = rev
 }
 
 // partialLoadError: some records could not be read (transiently) in a directory load that otherwise worked.
@@ -279,22 +379,92 @@ func (p *partialLoadError) Error() string {
 	return fmt.Sprintf("mash: directory: %d of %d records could not be read; retrying at the next poll", p.failed, p.total)
 }
 
-// installDirectory replaces the in-memory directory with the records read. A key that is gone (absent, deleted, not a
-// usable record) is left out; a key whose read failed keeps its previous record, if any. It returns how many reads failed.
+// installDirectory is installDirectoryAt for a snapshot whose creation time is not known and that read nothing again.
 func (e *Endpoint) installDirectory(got map[string]recordResult) (failed int) {
+	return e.installDirectoryAt(got, nil, time.Time{})
+}
+
+// installDirectoryAt replaces the in-memory directory with the records read. A key that is gone (absent, deleted, not a
+// usable record) is left out; a key whose read failed keeps its previous record, if any. It returns how many reads failed.
+//
+// A snapshot never takes back a newer record that a stale read in flight would overwrite: a key cached at a higher
+// revision than the one read (or than the delete marker read for it) keeps its cached record. A key that is gone with a
+// known revision (a delete marker, or a value that is not a usable record) keeps that revision with no record, and a
+// put read at a lower revision than it is treated as gone too; such revisions are rebuilt from each snapshot, for the
+// keys it lists.
+//
+// The revisions are sequences of the directory stream, and a stream that is restored from a backup or deleted and made
+// again numbers its records from a lower sequence. A key the load would refuse for that reason was read again
+// (reread: the fresh result and the revision the cache held when the key was found refused, prev). The fresh result is
+// the stream's current value (History 1) and is installed even at a lower revision, but only while dirRev[key] still
+// equals prev, checked here under e.mu: when it changed, a concurrent read installed something since, and that stays.
+// A fresh read that failed keeps the cached record and counts in failed.
+//
+// created is the creation time of the stream as a state read made after the records were fetched saw it (zero: not
+// known). A creation time that differs from the one the revisions were read from means the stream was recreated: dirRev
+// is emptied and the snapshot is installed as read (a key read again installs its fresh result).
+func (e *Endpoint) installDirectoryAt(got map[string]recordResult, reread map[string]rereadKey, created time.Time) (failed int) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	reset := !created.IsZero() && !e.dirCreated.IsZero() && !created.Equal(e.dirCreated)
+	if reset {
+		e.dirRev = nil
+	}
+	if !created.IsZero() {
+		e.dirCreated = created
+	}
 	dir := make(map[string]store.Record, len(got))
+	rev := make(map[string]uint64, len(got))
+	keep := func(key string) {
+		dir[key] = e.dir[key]
+		rev[key] = e.dirRev[key]
+	}
 	for key, r := range got {
+		_, cached := e.dir[key]
+		marker := uint64(0) // the revision of the delete marker held for a key that is not cached
+		if !cached {
+			marker = e.dirRev[key]
+		}
+		if rr, ok := reread[key]; ok {
+			r = rr.r
+			e.warnBad(key, r)
+			switch {
+			case r.err != nil && !r.gone:
+				failed++
+				fallthrough
+			case !reset && e.dirRev[key] != rr.prev: // a concurrent read installed something since: it stays
+				if cached {
+					keep(key)
+				} else if marker > 0 {
+					rev[key] = marker
+				}
+			case r.err == nil:
+				dir[key] = r.rec
+				rev[key] = r.rev
+			case r.rev > 0:
+				rev[key] = r.rev // gone at a known revision: no record, the marker's revision
+			}
+			continue
+		}
 		e.warnBad(key, r)
+		newer := cached && r.rev > 0 && e.dirRev[key] > r.rev
 		switch {
+		case newer:
+			keep(key)
+		case r.err == nil && r.rev > 0 && r.rev < marker:
+			rev[key] = marker // a put older than the marker held: gone, as the marker says
 		case r.err == nil:
 			dir[key] = r.rec
+			rev[key] = r.rev
 		case !r.gone:
 			failed++
-			if old, ok := e.dir[key]; ok {
-				dir[key] = old
+			if cached {
+				keep(key)
+			} else if marker > 0 {
+				rev[key] = marker // the read failed: the marker held still stands
 			}
+		case r.rev > 0:
+			rev[key] = max(r.rev, marker) // gone at a known revision: no record, the marker's revision
 		}
 	}
 	for n, old := range e.dir {
@@ -303,6 +473,7 @@ func (e *Endpoint) installDirectory(got map[string]recordResult) (failed int) {
 		}
 	}
 	e.dir = dir
+	e.dirRev = rev
 	e.byUser = make(map[string]string, len(dir))
 	for n, r := range dir {
 		e.byUser[r.User] = n
@@ -362,7 +533,11 @@ func (e *Endpoint) reloadSender(h sap.SenderHeader) bool {
 	if e.dir == nil {
 		e.dir = map[string]store.Record{}
 	}
+	if r.rev != 0 && r.rev < e.dirRev[h.Name] { // rev 0: not known, never refused
+		return false // the cache holds a record read after this one: it was replaced while this read was in flight
+	}
 	if old, ok := e.dir[h.Name]; ok && old.User == r.rec.User {
+		e.setDirRev(h.Name, max(r.rev, e.dirRev[h.Name]))
 		return false
 	}
 	if old, ok := e.dir[h.Name]; ok && e.byUser[old.User] == h.Name {
@@ -372,6 +547,7 @@ func (e *Endpoint) reloadSender(h sap.SenderHeader) bool {
 		delete(e.lastSeen, h.Name) // an answer the old key signed is not presence for the new key
 	}
 	e.dir[h.Name] = r.rec
+	e.setDirRev(h.Name, r.rev)
 	if e.byUser == nil {
 		e.byUser = map[string]string{}
 	}

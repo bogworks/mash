@@ -205,11 +205,15 @@ type recordResult struct {
 	rec  store.Record
 	err  error
 	gone bool
-	bad  bool // the value is there but fails store.ParseRecord: skipped, with a warning naming the key
+	bad  bool   // the value is there but fails store.ParseRecord: skipped, with a warning naming the key
+	rev  uint64 // the KV revision the record was read at (the stream sequence of its message); 0 when unknown
 }
 
 // fetchRecordHook, set only by tests, fails the read of a key before it is made.
 var fetchRecordHook atomic.Pointer[func(key string) error]
+
+// afterFetchRecordHook, set only by tests, runs after a record is read and before the caller installs it.
+var afterFetchRecordHook atomic.Pointer[func(key string)]
 
 func (e *Endpoint) fetchRecord(ctx context.Context, key string) recordResult {
 	if hp := fetchRecordHook.Load(); hp != nil {
@@ -218,13 +222,17 @@ func (e *Endpoint) fetchRecord(ctx context.Context, key string) recordResult {
 				gone: errors.Is(err, jetstream.ErrKeyNotFound) || errors.Is(err, jetstream.ErrKeyDeleted)}
 		}
 	}
-	v, err := e.directGetKV(ctx, store.DirectoryBucket, key)
-	if err != nil {
-		return recordResult{err: fmt.Errorf("directory %s: %w", key, err),
+	v, rev, err := e.directGetKVAt(ctx, store.DirectoryBucket, key)
+	if err != nil { // rev is the delete marker's revision for a deleted key, 0 for one that is absent
+		return recordResult{err: fmt.Errorf("directory %s: %w", key, err), rev: rev,
 			gone: errors.Is(err, jetstream.ErrKeyNotFound) || errors.Is(err, jetstream.ErrKeyDeleted)}
 	}
 	rec, err := store.ParseRecord(key, v)
-	return recordResult{rec: rec, err: err, gone: err != nil, bad: err != nil}
+	r := recordResult{rec: rec, err: err, gone: err != nil, bad: err != nil, rev: rev}
+	if hp := afterFetchRecordHook.Load(); hp != nil {
+		(*hp)(key)
+	}
+	return r
 }
 
 // warnBad is the one rule for a directory record that fails store.ParseRecord: the record is skipped, never fatal and
@@ -270,37 +278,44 @@ func (e *Endpoint) fetchRecords(ctx context.Context, keys []string) map[string]r
 }
 
 // directoryKeys lists the directory's keys: the subjects of a filtered stream info (a consumer or a multi-subject
-// get would be denied to an endpoint).
-func (e *Endpoint) directoryKeys(ctx context.Context) ([]string, error) {
+// get would be denied to an endpoint). It also returns the stream's last sequence and creation time as that info saw
+// them: the revisions of the records are sequences of that stream, and installDirectoryAt tells from these whether the
+// stream is the one they were read from.
+func (e *Endpoint) directoryKeys(ctx context.Context) ([]string, uint64, time.Time, error) {
 	prefix := "$KV." + store.DirectoryBucket + "."
 	subj := "$JS.API.STREAM.INFO.KV_" + store.DirectoryBucket
 	var keys []string
+	var lastSeq uint64
+	var created time.Time
 	for {
 		body, _ := json.Marshal(map[string]any{"offset": len(keys), "subjects_filter": prefix + ">"})
 		m, err := e.apiRequest(ctx, subj, body)
 		if err != nil {
-			return nil, err
+			return nil, 0, time.Time{}, err
 		}
 		var resp struct {
 			Error *struct {
 				Description string `json:"description"`
 			} `json:"error"`
-			Total int `json:"total"`
-			State struct {
+			Created time.Time `json:"created"`
+			Total   int       `json:"total"`
+			State   struct {
+				LastSeq  uint64            `json:"last_seq"`
 				Subjects map[string]uint64 `json:"subjects"`
 			} `json:"state"`
 		}
 		if err := json.Unmarshal(m.Data, &resp); err != nil {
-			return nil, err
+			return nil, 0, time.Time{}, err
 		}
 		if resp.Error != nil {
-			return nil, errors.New(resp.Error.Description)
+			return nil, 0, time.Time{}, errors.New(resp.Error.Description)
 		}
+		lastSeq, created = resp.State.LastSeq, resp.Created
 		for s := range resp.State.Subjects {
 			keys = append(keys, strings.TrimPrefix(s, prefix))
 		}
 		if len(resp.State.Subjects) == 0 || len(keys) >= resp.Total {
-			return keys, nil
+			return keys, lastSeq, created, nil
 		}
 	}
 }
@@ -340,6 +355,7 @@ func (e *Endpoint) init(ctx context.Context, opts ClientOptions) error {
 	var (
 		kvErr, keysErr error
 		keys           []string
+		keysCreated    time.Time
 		got            map[string]recordResult
 	)
 	tasks := []func(){
@@ -347,7 +363,7 @@ func (e *Endpoint) init(ctx context.Context, opts ClientOptions) error {
 		func() { got = e.fetchRecords(ctx, want) },
 	}
 	if opts.FullDirectory {
-		tasks = append(tasks, func() { keys, keysErr = e.directoryKeys(ctx) })
+		tasks = append(tasks, func() { keys, _, keysCreated, keysErr = e.directoryKeys(ctx) })
 	}
 	if opts.Inbox {
 		tasks = append(tasks, func() {
@@ -408,7 +424,7 @@ func (e *Endpoint) init(ctx context.Context, opts ClientOptions) error {
 			}
 		}
 		// A record that could not be read is missing from Who() until the poll reads it again.
-		e.installDirectory(got)
+		e.installDirectoryAt(got, nil, keysCreated)
 		return nil
 	}
 	e.learn(got)
@@ -431,6 +447,9 @@ func (e *Endpoint) learn(got map[string]recordResult) {
 	for name, r := range got {
 		e.warnBad(name, r)
 		if r.err == nil {
+			if r.rev != 0 && r.rev < e.dirRev[name] {
+				continue // read at an older revision than the record held: it was replaced since
+			}
 			if old, ok := e.dir[name]; ok && old.User != r.rec.User && e.byUser[old.User] == name {
 				delete(e.byUser, old.User) // a replaced key no longer names this record
 			}
@@ -438,6 +457,7 @@ func (e *Endpoint) learn(got map[string]recordResult) {
 				delete(e.lastSeen, name) // an answer the old key signed is not presence for the new key
 			}
 			e.dir[name] = r.rec
+			e.setDirRev(name, r.rev)
 			e.byUser[r.rec.User] = name
 		}
 	}
