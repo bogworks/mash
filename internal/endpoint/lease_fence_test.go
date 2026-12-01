@@ -41,7 +41,7 @@ func setVar[T any](t *testing.T, p *T, v T) {
 // that arrives after the takeover, and the new serve receives each message exactly once.
 func TestFenceEarlierServeDeliversAndAcksNothingBeforeItsWatchNotices(t *testing.T) {
 	bigRefresh(t)
-	setVar(t, &leaseWatchEvery, time.Hour)
+	setVar(t, &LeaseWatchEvery, time.Hour)
 	setVar(t, &takeoverGrace, func() time.Duration { return 300 * time.Millisecond })
 	setSession(t, ours(t))
 	stubHolderGone(t, func(string, string) bool { return false })
@@ -90,7 +90,7 @@ func TestFenceEarlierServeDeliversAndAcksNothingBeforeItsWatchNotices(t *testing
 // ack that follows is refused by the live check, not by the watch.
 func TestFenceEarlierServeAckOfDrainedMailRefusedBeforeItsWatchNotices(t *testing.T) {
 	bigRefresh(t)
-	setVar(t, &leaseWatchEvery, time.Hour)
+	setVar(t, &LeaseWatchEvery, time.Hour)
 	setVar(t, &takeoverGrace, func() time.Duration { return 300 * time.Millisecond })
 	setSession(t, ours(t))
 	stubHolderGone(t, func(string, string) bool { return false })
@@ -203,7 +203,7 @@ func TestFenceConfirmationIsReusedWithinItsWindow(t *testing.T) {
 // (c) A serve that took the lease from a live holder of its session consumes nothing before the grace, and does after.
 func TestTakeoverGraceBeforeNewServeConsumes(t *testing.T) {
 	bigRefresh(t)
-	setVar(t, &leaseWatchEvery, 500*time.Millisecond) // grace 2 x = 1s
+	setVar(t, &LeaseWatchEvery, 500*time.Millisecond) // grace 2 x = 1s
 	setSession(t, ours(t))
 	stubHolderGone(t, func(string, string) bool { return false })
 	f := newFixture(t, "a", "snd")
@@ -234,14 +234,14 @@ func TestTakeoverGraceBeforeNewServeConsumes(t *testing.T) {
 		t.Fatalf("%d messages pulled inside the grace", ackp)
 	}
 	waitText(t, ev, "after takeover")
-	if d := time.Since(opened); d < 2*leaseWatchEvery-100*time.Millisecond {
-		t.Fatalf("first delivery %v after the takeover, want at least the grace %v", d, 2*leaseWatchEvery)
+	if d := time.Since(opened); d < 2*LeaseWatchEvery-100*time.Millisecond {
+		t.Fatalf("first delivery %v after the takeover, want at least the grace %v", d, 2*LeaseWatchEvery)
 	}
 }
 
 // (d) No grace when the lease was free or its holder dead.
 func TestNoTakeoverGraceOnFreeOrDeadHolder(t *testing.T) {
-	setVar(t, &leaseWatchEvery, time.Hour) // a grace would be two hours
+	setVar(t, &LeaseWatchEvery, time.Hour) // a grace would be two hours
 	f := newFixture(t, "a", "b", "snd")
 	free, err := Open(context.Background(), f.cfg("a"))
 	if err != nil {

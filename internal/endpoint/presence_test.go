@@ -205,7 +205,7 @@ func TestServeHoldsNoHeartbeatSubscription(t *testing.T) {
 	oh, op := HeartbeatInterval, DirectoryPoll
 	HeartbeatInterval, DirectoryPoll = 50*time.Millisecond, time.Hour
 	t.Cleanup(func() { HeartbeatInterval, DirectoryPoll = oh, op })
-	setVar(t, &leaseWatchEvery, time.Hour)
+	setVar(t, &LeaseWatchEvery, time.Hour)
 	f := newFixture(t, "a", "b", "w")
 	a := f.serve(t, "a", noPrompt)
 	f.serve(t, "b", noPrompt)

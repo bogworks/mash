@@ -328,6 +328,15 @@ func (e *Env) ConnNames(t *testing.T) []string {
 	return names
 }
 
+// Traffic is the server's running totals of messages and bytes received from and sent to its clients.
+func (e *Env) Traffic() (inMsgs, outMsgs, inBytes, outBytes int64) {
+	v, err := e.srv.Varz(nil)
+	if err != nil {
+		return 0, 0, 0, 0
+	}
+	return v.InMsgs, v.OutMsgs, v.InBytes, v.OutBytes
+}
+
 // MintUser issues a user whose publish and subscribe allow lists are exactly pub and sub, and returns its .creds
 // bytes and public key. Nothing is written to disk. It is what a fake Synadia hands out for a user it was asked to
 // create with those lists.
