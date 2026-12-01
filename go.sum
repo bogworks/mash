@@ -1,7 +1,7 @@
 github.com/antithesishq/antithesis-sdk-go v0.9.0-default-no-op h1:TfLnk/It42eZEgaWL/e+xBKBAhX9ru4mRn2+0Xeukmc=
 github.com/antithesishq/antithesis-sdk-go v0.9.0-default-no-op/go.mod h1:FQyySiasQQM8735Ddel3MRojmy4dA1IqCeyJ5jmPMbI=
-github.com/bogworks/synadia-agents.go v0.1.2-0.20261130191258-ffed32d3c7ef h1:n6uo9wun8fErrfMhuu6jm/C1U7/4n3sHgWGf5IWekxk=
-github.com/bogworks/synadia-agents.go v0.1.2-0.20261130191258-ffed32d3c7ef/go.mod h1:ESxZzWjh4zkaKI9jICxGRqK7iMrUvNXstZ2fAWVe+Gc=
+github.com/bogworks/synadia-agents.go v0.1.2 h1:+Z0c9pteRFCTbFCmUP4sb/8gj34xliB7prXsnmXnzGI=
+github.com/bogworks/synadia-agents.go v0.1.2/go.mod h1:ESxZzWjh4zkaKI9jICxGRqK7iMrUvNXstZ2fAWVe+Gc=
 github.com/google/go-tpm v0.9.8 h1:slArAR9Ft+1ybZu0lBwpSmpwhRXaa85hWtMinMyRAWo=
 github.com/google/go-tpm v0.9.8/go.mod h1:h9jEsEECg7gtLis0upRBQU+GhYVH6jMjrFxI8u6bVUY=
 github.com/klauspost/compress v1.20.4 h1:dD0v/bvxtjCBqQu6sx1TNWkalEY5lNTIe+HY9w8TeNI=
