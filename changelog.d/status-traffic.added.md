@@ -1,0 +1,1 @@
+**`mash status --detail` inside a session shows how much mail traffic the session carried in the last hour**, for example `traffic:        3.1K messages, 940 KB in the last hour` ([ADR 0212](https://github.com/bogworks/mash/blob/main/docs/decisions/0212-mash-status-detail-shows-the-session-traffic-for-the-last-hour.md)).
