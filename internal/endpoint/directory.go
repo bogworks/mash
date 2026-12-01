@@ -307,8 +307,9 @@ func (e *Endpoint) installDirectory(got map[string]recordResult) (failed int) {
 // A snapshot never takes back a newer record: a key cached at a higher revision than the one read (or than the delete
 // marker read for it) keeps its cached record. A key that is gone with a known revision (a delete marker, or a value
 // that is not a usable record) keeps that revision with no record, and a put read at a lower revision than it is
-// treated as gone too; such revisions are rebuilt from each snapshot, for the keys it lists. A cached key the snapshot does not list is kept only when it was read
-// after the snapshot's listing, that is at a revision above lastSeq (0: not known, the key is dropped).
+// treated as gone too; such revisions are rebuilt from each snapshot, for the keys it lists. A cached key the snapshot
+// does not list is kept only when it was read after the snapshot's listing, that is at a revision above lastSeq (0:
+// not known, the key is dropped).
 func (e *Endpoint) installDirectoryAt(got map[string]recordResult, lastSeq uint64) (failed int) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
