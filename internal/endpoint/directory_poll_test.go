@@ -308,6 +308,29 @@ func TestInstallDirectoryFailedKeepsGoneDrops(t *testing.T) {
 	}
 }
 
+// installDirectory: a key that is not in the new directory loses its presence, so a later record under the same key
+// does not appear online on the old record's answers.
+func TestInstallDirectoryRemovedKeyClearsPresence(t *testing.T) {
+	e := &Endpoint{
+		dir:      map[string]store.Record{"x": {Instance: "x", User: "ux"}, "y": {Instance: "y", User: "uy"}},
+		lastSeen: map[string]time.Time{"x": time.Now(), "y": time.Now()},
+	}
+	e.installDirectory(map[string]recordResult{
+		"x": {rec: store.Record{Instance: "x", User: "ux"}},
+		"y": {err: jetstream.ErrKeyNotFound, gone: true},
+	})
+	if _, ok := e.lastSeen["y"]; ok {
+		t.Fatal("the removed key y kept its presence")
+	}
+	if _, ok := e.lastSeen["x"]; !ok {
+		t.Fatal("the kept key x lost its presence")
+	}
+	e.installDirectory(map[string]recordResult{}) // x absent from the new directory
+	if _, ok := e.lastSeen["x"]; ok {
+		t.Fatal("x, left out of the new directory, kept its presence")
+	}
+}
+
 // A directory value that is not a record of this release (a record of the removed form keyed by a bare name, one under a
 // flat key whose mail subject is another's, junk) is absent from the listing, like a deleted key: no error, no special
 // text, and the usable records around it are still listed. Nothing here reads or converts it.

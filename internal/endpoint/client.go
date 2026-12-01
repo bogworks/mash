@@ -172,6 +172,33 @@ func (e *Endpoint) directGetKVAt(ctx context.Context, bucket, key string) ([]byt
 	return m.Data, rev, nil
 }
 
+// directGetNewest reads the newest message of a KV bucket with one last-by-subject direct get on the whole bucket (a
+// wildcard subject and an empty body). It returns the key, the message's sequence, its KV-Operation ("" for a put,
+// DEL or PURGE for a marker) and its value. It fails on an error status (a 404 is jetstream.ErrKeyNotFound), a request
+// error, or a reply whose subject is not a key of the bucket.
+func (e *Endpoint) directGetNewest(ctx context.Context, bucket string) (key string, seq uint64, op string, val []byte, err error) {
+	m, err := e.apiRequest(ctx, "$JS.API.DIRECT.GET.KV_"+bucket+".$KV."+bucket+".>", nil)
+	if err != nil {
+		return "", 0, "", nil, err
+	}
+	if st := m.Header.Get("Status"); st != "" {
+		if st == "404" {
+			return "", 0, "", nil, jetstream.ErrKeyNotFound
+		}
+		return "", 0, "", nil, fmt.Errorf("direct get %s: status %s %s", bucket, st, m.Header.Get("Description"))
+	}
+	prefix := "$KV." + bucket + "."
+	subj := m.Header.Get("Nats-Subject")
+	if !strings.HasPrefix(subj, prefix) {
+		return "", 0, "", nil, fmt.Errorf("direct get %s: reply subject %q is not a key", bucket, subj)
+	}
+	seq, err = strconv.ParseUint(m.Header.Get("Nats-Sequence"), 10, 64)
+	if err != nil {
+		return "", 0, "", nil, fmt.Errorf("direct get %s: no sequence in the reply", bucket)
+	}
+	return strings.TrimPrefix(subj, prefix), seq, m.Header.Get("KV-Operation"), m.Data, nil
+}
+
 // recordResult is one directory record as read: the record, or why there is none. gone is a key that is absent,
 // deleted or not a usable record (as opposed to a failed read).
 type recordResult struct {

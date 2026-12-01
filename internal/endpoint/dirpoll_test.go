@@ -250,3 +250,160 @@ func TestParseDirState(t *testing.T) {
 		t.Fatal("garbage must fail")
 	}
 }
+
+// lastAdded is the added argument the last stepTick's delta saw.
+var lastAdded bool
+
+// stepTick is one TickStep with fake state, full-load and delta-load funcs; it returns how often each was called and
+// the sequence the delta was asked for.
+func stepTick(t *testing.T, p *DirPoller, st DirState, loadErr, deltaErr error) (n counts, deltas int, seq uint64, reloaded bool, err error) {
+	t.Helper()
+	var added bool
+	defer func() { lastAdded = added }()
+	reloaded, err = p.TickStep(context.Background(),
+		func(context.Context) (DirState, error) { n.state++; return st, nil },
+		func(context.Context) error { n.load++; return loadErr },
+		func(_ context.Context, s uint64, a bool) error { deltas++; seq = s; added = a; return deltaErr })
+	return
+}
+
+func oneAhead(s DirState) DirState {
+	s.LastSeq++
+	s.LastTime = s.LastTime.Add(time.Second)
+	return s
+}
+
+func TestDirPollerOneStepLoadsOnlyTheNewest(t *testing.T) {
+	c := &dpClock{t: dpT0}
+	p := poller(c, 0.5)
+	stepTick(t, p, baseState(), nil, nil)
+	c.add(15 * time.Second)
+	next := oneAhead(baseState())
+	n, d, seq, re, err := stepTick(t, p, next, nil, nil)
+	if n != (counts{1, 0}) || d != 1 || seq != next.LastSeq || !re || err != nil {
+		t.Fatalf("one step: %+v deltas=%d seq=%d %v %v", n, d, seq, re, err)
+	}
+	// the new state is recorded as loaded: the same state again does nothing
+	c.add(15 * time.Second)
+	n, d, _, re, _ = stepTick(t, p, next, nil, nil)
+	if n != (counts{1, 0}) || d != 0 || re {
+		t.Fatalf("after the delta, same state: %+v deltas=%d %v", n, d, re)
+	}
+	// and another single step is a delta again
+	n, d, seq, _, _ = stepTick(t, p, oneAhead(next), nil, nil)
+	if n.load != 0 || d != 1 || seq != next.LastSeq+1 {
+		t.Fatalf("second step: %+v deltas=%d seq=%d", n, d, seq)
+	}
+}
+
+func TestDirPollerTwoStepsLoadsAll(t *testing.T) {
+	c := &dpClock{t: dpT0}
+	p := poller(c, 0.5)
+	stepTick(t, p, baseState(), nil, nil)
+	c.add(15 * time.Second)
+	two := oneAhead(oneAhead(baseState()))
+	n, d, _, re, err := stepTick(t, p, two, nil, nil)
+	if n != (counts{1, 1}) || d != 0 || !re || err != nil {
+		t.Fatalf("two steps: %+v deltas=%d %v %v", n, d, re, err)
+	}
+}
+
+func TestDirPollerCreatedChangedLoadsAll(t *testing.T) {
+	c := &dpClock{t: dpT0}
+	p := poller(c, 0.5)
+	stepTick(t, p, baseState(), nil, nil)
+	c.add(15 * time.Second)
+	st := oneAhead(baseState())
+	st.Created = st.Created.Add(time.Hour)
+	n, d, _, _, _ := stepTick(t, p, st, nil, nil)
+	if n != (counts{1, 1}) || d != 0 {
+		t.Fatalf("created changed: %+v deltas=%d", n, d)
+	}
+}
+
+func TestDirPollerForcedReloadDueBeatsOneStep(t *testing.T) {
+	c := &dpClock{t: dpT0}
+	p := poller(c, 0.5) // due at 20 min
+	stepTick(t, p, baseState(), nil, nil)
+	c.add(20 * time.Minute)
+	n, d, _, _, _ := stepTick(t, p, oneAhead(baseState()), nil, nil)
+	if n != (counts{1, 1}) || d != 0 {
+		t.Fatalf("forced reload due with one step: %+v deltas=%d", n, d)
+	}
+}
+
+func TestDirPollerDeltaFailureLoadsAllInTheSameTick(t *testing.T) {
+	c := &dpClock{t: dpT0}
+	p := poller(c, 0.5)
+	stepTick(t, p, baseState(), nil, nil)
+	c.add(15 * time.Second)
+	next := oneAhead(baseState())
+	n, d, _, re, err := stepTick(t, p, next, nil, errors.New("bad reply"))
+	if n != (counts{1, 1}) || d != 1 || !re || err != nil {
+		t.Fatalf("delta failure: %+v deltas=%d %v %v", n, d, re, err)
+	}
+	c.add(15 * time.Second)
+	n, d, _, re, _ = stepTick(t, p, next, nil, nil)
+	if n != (counts{1, 0}) || d != 0 || re {
+		t.Fatalf("after the fallback load the state is recorded: %+v deltas=%d %v", n, d, re)
+	}
+}
+
+func TestDirPollerDeltaDoesNotResetTheForcedReloadClock(t *testing.T) {
+	c := &dpClock{t: dpT0}
+	p := poller(c, 0.5) // due 20 min after the full load
+	stepTick(t, p, baseState(), nil, nil)
+	st := baseState()
+	for range 4 { // four deltas, 4 min apart: 16 min after the load
+		c.add(4 * time.Minute)
+		st = oneAhead(st)
+		if n, d, _, _, _ := stepTick(t, p, st, nil, nil); n.load != 0 || d != 1 {
+			t.Fatalf("delta expected: %+v deltas=%d", n, d)
+		}
+	}
+	c.add(4 * time.Minute) // 20 min after the full load, only 4 after the last delta
+	st = oneAhead(st)
+	if n, d, _, _, _ := stepTick(t, p, st, nil, nil); n.load != 1 || d != 0 {
+		t.Fatalf("forced reload must be due 20 min after the full load: %+v deltas=%d", n, d)
+	}
+}
+
+func TestDirPollerNilDeltaIsFullLoad(t *testing.T) {
+	c := &dpClock{t: dpT0}
+	p := poller(c, 0.5)
+	tick(t, p, baseState(), nil, nil)
+	n, _, _ := tick(t, p, oneAhead(baseState()), nil, nil)
+	if n != (counts{1, 1}) {
+		t.Fatalf("Tick has no delta: %+v", n)
+	}
+}
+
+// A purge of the stream between polls, then one write: LastSeq moved by one but the count fell, so the full reload runs.
+func TestDirPollerOneStepAfterAPurgeLoadsAll(t *testing.T) {
+	c := &dpClock{t: dpT0}
+	p := poller(c, 0.5)
+	stepTick(t, p, baseState(), nil, nil)
+	c.add(15 * time.Second)
+	st := oneAhead(baseState())
+	st.Msgs = 1
+	n, d, _, _, _ := stepTick(t, p, st, nil, nil)
+	if n != (counts{1, 1}) || d != 0 {
+		t.Fatalf("one step after a purge: %+v deltas=%d", n, d)
+	}
+}
+
+func TestDirPollerDeltaAddedFlag(t *testing.T) {
+	c := &dpClock{t: dpT0}
+	p := poller(c, 0.5)
+	stepTick(t, p, baseState(), nil, nil)
+	c.add(15 * time.Second)
+	same := oneAhead(baseState()) // Msgs the same: one message replaced
+	if _, d, _, _, _ := stepTick(t, p, same, nil, nil); d != 1 || lastAdded {
+		t.Fatalf("Msgs the same: deltas=%d added=%v, want added false", d, lastAdded)
+	}
+	plus := oneAhead(same)
+	plus.Msgs++ // Msgs+1: a new key
+	if _, d, _, _, _ := stepTick(t, p, plus, nil, nil); d != 1 || !lastAdded {
+		t.Fatalf("Msgs+1: deltas=%d added=%v, want added true", d, lastAdded)
+	}
+}
