@@ -1,6 +1,7 @@
 package endpoint
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -120,5 +122,76 @@ func TestCheckServer(t *testing.T) {
 	cfg.URL = "nats://" + addr
 	if err := CheckServer(ctx, cfg); err == nil || !strings.Contains(err.Error(), "MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION") {
 		t.Fatalf("a plain URL with no override: %v", err)
+	}
+}
+
+// A plain TCP stand-in for a NATS server: it sends an INFO that asks for a signed nonce, records the CONNECT line, and
+// refuses it, as a real server does.
+func connectRecorder(t *testing.T) (url string, connects func() []string) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	var mu sync.Mutex
+	var got []string
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				fmt.Fprintf(c, "INFO {\"server_id\":\"x\",\"version\":\"2.10.0\",\"host\":\"127.0.0.1\",\"port\":4222,\"auth_required\":true,\"nonce\":\"abcdefghijklmnop\",\"max_payload\":1048576,\"proto\":1}\r\n")
+				line, err := bufio.NewReader(c).ReadString('\n')
+				if err != nil {
+					return
+				}
+				mu.Lock()
+				got = append(got, line)
+				mu.Unlock()
+				fmt.Fprintf(c, "-ERR 'Authorization Violation'\r\n")
+			}()
+		}
+	}()
+	return "nats://" + ln.Addr().String(), func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), got...)
+	}
+}
+
+// With a usable creds file the probe signs in (a server never sees a connection without credentials from it), and a
+// refusal is still an answer; with no usable creds file it connects without, and that is an answer too.
+func TestCheckServerSignsInWhenItCan(t *testing.T) {
+	f := newFixture(t, "a")
+	url, connects := connectRecorder(t)
+	cfg := f.cfg("a")
+	cfg.URL = url
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := CheckServer(ctx, cfg); err != nil {
+		t.Fatalf("a server that refused the sign-in: %v", err)
+	}
+	got := connects()
+	if len(got) != 1 || !strings.Contains(got[0], `"jwt"`) || !strings.Contains(got[0], `"sig"`) || !strings.Contains(got[0], `"mash doctor"`) {
+		t.Fatalf("want one CONNECT with a JWT and a signature, got %q", got)
+	}
+	for name, creds := range map[string]string{"none": "", "missing": filepath.Join(t.TempDir(), "no.creds")} {
+		cfg.Creds = creds
+		before := len(connects())
+		if err := CheckServer(ctx, cfg); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		got = connects()
+		if len(got) != before+1 || strings.Contains(got[before], `"jwt"`) {
+			t.Fatalf("%s: want one CONNECT without a JWT, got %q", name, got[before:])
+		}
+	}
+	// the real server accepts the creds: a connection that is made is an answer
+	if err := CheckServer(ctx, f.cfg("a")); err != nil {
+		t.Fatalf("real server: %v", err)
 	}
 }
