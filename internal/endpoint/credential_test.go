@@ -447,9 +447,9 @@ func TestHandleCredentialLeaseLostAfterSwapNaksAndDoesNotReconnect(t *testing.T)
 
 func TestPermanentRefusal(t *testing.T) {
 	permanent := []error{
-		credswap.ErrSeedDelivered, credswap.ErrNotJWT, credswap.ErrBadSignature, credswap.ErrWrongSigner,
-		credswap.ErrNotValidNow, credswap.ErrIssuedInFuture, credswap.ErrWrongAccount, credswap.ErrWrongName,
-		credswap.ErrWrongKey, credswap.ErrNotNewer,
+		credswap.ErrSeedDelivered, credswap.ErrTooLarge, credswap.ErrNotJWT, credswap.ErrBadSignature,
+		credswap.ErrBearerToken, credswap.ErrWrongSigner, credswap.ErrNotValidNow, credswap.ErrIssuedInFuture,
+		credswap.ErrWrongAccount, credswap.ErrWrongName, credswap.ErrWrongKey, credswap.ErrNotNewer,
 		&unreadVersionError{shown: "9"},
 		fmt.Errorf("credswap: %w: wrapped", credswap.ErrWrongName),
 	}

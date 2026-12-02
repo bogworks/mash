@@ -74,21 +74,21 @@ func (e *unreadVersionError) Error() string {
 // shorten it.
 var credentialRetryDelay = 5 * time.Second
 
-// permanentRefusal reports whether err, from TakeCredential, is a fault of the delivery itself (a seed, a malformed or
-// badly signed JWT, one for another account, name or key, one expired, issued in the future or not newer, a version
-// this mash does not read, or one too large), which redelivery cannot cure: the handler acknowledges it. Every other
-// error is transient: the lock was held too long (credswap.ErrLockTimeout), the creds file changed under the swap
-// (credswap.ErrChanged) or is not a usable credential right now (credswap.ErrCurrentCreds), or a read, write or rename
-// failed. The handler releases those for redelivery, so a valid delivery is not lost to them.
+// permanentRefusal reports whether err, from TakeCredential, is a fault of the delivery itself (a seed; a JWT too
+// large, malformed, badly signed or a bearer token; one for another account, name or key; one expired, issued in the
+// future or not newer; or a version this mash does not read), which redelivery cannot cure: the handler acknowledges
+// it. Every other error is transient: the lock was held too long (credswap.ErrLockTimeout), the creds file changed
+// under the swap (credswap.ErrChanged) or is not a usable credential right now (credswap.ErrCurrentCreds), or a read,
+// write or rename failed. The handler releases those for redelivery, so a valid delivery is not lost to them.
 func permanentRefusal(err error) bool {
 	var uv *unreadVersionError
 	if errors.As(err, &uv) {
 		return true
 	}
 	for _, s := range []error{
-		credswap.ErrSeedDelivered, credswap.ErrNotJWT, credswap.ErrBadSignature, credswap.ErrWrongSigner,
-		credswap.ErrNotValidNow, credswap.ErrIssuedInFuture, credswap.ErrWrongAccount, credswap.ErrWrongName,
-		credswap.ErrWrongKey, credswap.ErrNotNewer,
+		credswap.ErrSeedDelivered, credswap.ErrTooLarge, credswap.ErrNotJWT, credswap.ErrBadSignature,
+		credswap.ErrBearerToken, credswap.ErrWrongSigner, credswap.ErrNotValidNow, credswap.ErrIssuedInFuture,
+		credswap.ErrWrongAccount, credswap.ErrWrongName, credswap.ErrWrongKey, credswap.ErrNotNewer,
 	} {
 		if errors.Is(err, s) {
 			return true
