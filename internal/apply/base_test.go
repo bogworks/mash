@@ -195,3 +195,45 @@ func TestRevokeUsersRefusesSilentListedServer(t *testing.T) {
 		t.Fatalf("pushed %d times", fk.pushes)
 	}
 }
+
+// windowed answers LookupAll like the real resolver: with a count it stops after that many replies (the first ones,
+// the fast servers), with LookupFullWindow it returns every reply. No server has loaded the account.
+type windowed struct {
+	*fake
+	copies []string
+	asked  []int
+}
+
+func (w *windowed) LookupAll(_ context.Context, _ string, expect int) ([]string, error) {
+	w.asked = append(w.asked, expect)
+	if expect < 0 || expect > len(w.copies) {
+		return append([]string(nil), w.copies...), nil
+	}
+	return append([]string(nil), w.copies[:expect]...), nil
+}
+
+// The base lookup collects every stored copy over the full window: with the expected count the fast replies, all the
+// older record, would end the lookup before the slow server that holds a newer record with one more revocation.
+func TestLookupBaseCollectsStoredCopiesOverTheFullWindow(t *testing.T) {
+	ks, op, acct := baseEnv(t)
+	trust, _ := LoadTrust(ks)
+	cl := jwt.NewAccountClaims(acct)
+	older := tokenAt(t, op, cl, 1000)
+	cl.Revocations = jwt.RevocationList{}
+	cl.Revocations.Revoke("UREVOKEDBYTHENEWERRECORD", time.Unix(2500, 0))
+	newer := tokenAt(t, op, cl, 3000)
+	w := &windowed{fake: &fake{}, copies: []string{older, older, newer}}
+	b, err := lookupBase(context.Background(), w, acct, trust, 2, nil, "look up")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.token != newer {
+		t.Fatalf("the base is not the newer record: the lookup stopped early (asked %v)", w.asked)
+	}
+	if _, ok := b.claims.Revocations["UREVOKEDBYTHENEWERRECORD"]; !ok {
+		t.Fatal("the newer record's revocation was dropped")
+	}
+	if len(w.asked) != 1 || w.asked[0] != LookupFullWindow {
+		t.Fatalf("the lookup was asked with %v, not LookupFullWindow", w.asked)
+	}
+}
