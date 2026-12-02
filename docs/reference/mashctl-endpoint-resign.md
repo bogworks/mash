@@ -61,7 +61,9 @@ Stream: stderr. Exit code: 1.
 ```text
 error: acme.demo.bob has not been seen using the new credential in time: nothing
        was cancelled and the old credential still works;
-       if the endpoint is offline it takes the new one when it next connects
+       if the endpoint is offline it takes the new one when it next connects;
+       if it cannot connect with the new one, mashctl endpoint reissue and a
+       join file recover it
 hint: mashctl endpoint resign acme.demo.bob
 ```
 
