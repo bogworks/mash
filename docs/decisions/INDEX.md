@@ -173,7 +173,14 @@
 | [0194](0194-the-policy-engine-says-owner-group-instance-and-the-range-word-is-gone.md) | The policy engine says owner, group and instance; the word `range` is gone from it | accepted | 2026-11-26 |
 | [0195](0195-submitter-only-list-sets-and-the-verified-intake-are-removed-from-the-policy-engine-for-now.md) | Submitter-only list sets and the verified intake are removed from the policy engine for now | accepted | 2026-11-26 |
 | [0196](0196-the-withdrawn-policy-adoption-and-intake-code-is-removed-from-main.md) | The withdrawn policy adoption and intake code is removed from main | accepted | 2026-11-26 |
+| [0197](0197-an-accepted-record-may-lose-a-name-a-mail-number-or-a-decision-number-and-nothing-else.md) | An accepted record may lose a name, a mail number or a decision number, and nothing else | accepted | 2026-11-30 |
 | [0198](0198-a-prompt-signed-before-the-service-started-is-refused-and-the-replay-limit-that-remains-is-named.md) | A prompt signed before the service started is refused, and the replay limit that remains is named | accepted | 2026-11-27 |
 | [0199](0199-from-signed-from-a-release-tag-is-signed-with-the-mash-release-key-and-the-attestations-stay.md) | From the signed-from version a release tag is signed with the mash-release key; the attestations stay | accepted | 2026-11-27 |
 | [0200](0200-a-contributor-changes-spec-only-in-a-pr-the-lead-reviews-and-the-planner-sees-changes-to-what-a-person-sees.md) | A contributor changes spec/ only in a PR the lead reviews, and the planner sees changes to what a person sees <!-- adrlint:allow vocabulary --> | accepted | 2026-11-27 |
 | [0201](0201-each-plugin-pin-gets-a-signed-plugin-v-version-pin-n-tag.md) | Each plugin pin gets a signed `plugin-v<version>-pin.<n>` tag | accepted | 2026-11-27 |
+| [0202](0202-the-release-sbom-uses-the-runners-pinned-cyclonedx-gomod-checked-before-use.md) | The release SBOM uses the runners' pinned cyclonedx-gomod, checked before use | accepted | 2026-11-27 |
+| [0203](0203-mashctl-carries-another-tools-scoped-signing-keys-and-refuses-only-zone-keys.md) | mashctl carries another tool's scoped signing keys and refuses only zone keys | accepted | 2026-11-30 |
+| [0206](0206-the-reply-grant-is-inbox-owner-and-adr-0183-is-read-that-way.md) | The reply grant is `_INBOX.<owner>.>`, and ADR 0183 is read that way | accepted | 2026-11-30 |
+| [0207](0207-the-base-of-a-write-skips-a-stored-account-record-that-fails-the-local-check.md) | The base of a write skips a stored account record that fails the local check | accepted | 2026-11-30 |
+| [0210](0210-a-directory-write-reads-only-the-newest-record.md) | A directory write reads only the newest record | accepted | 2026-12-01 |
+| [0211](0211-the-lease-read-runs-every-5-seconds-and-the-takeover-grace-is-10.md) | The lease read runs every 5 seconds and the takeover grace is 10 | accepted | 2026-12-01 |

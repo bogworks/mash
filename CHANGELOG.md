@@ -4,6 +4,40 @@ All notable user-facing changes to mash are recorded here. The format follows [K
 
 ## [Unreleased]
 
+## [0.6.2] - 2026-12-04
+
+### Summary
+
+**mash 0.6.2 is a quiet release: an idle endpoint costs its NATS server less, `mash status`, `mash doctor` and `mashctl` are tidier, and setting mash up no longer needs a separate plugin.** Nothing changes in your endpoints, keys or mail, and nothing in it needs a change from you. One behaviour is slower on purpose: a new `mash serve` that replaces a still-running one of the same session waits 10 seconds, not 2, before it reads mail. Every download has a build attestation and the release tag is signed; verify them before you run anything. Known limits are listed under Known issues in the release notes.
+
+### Upgrading
+
+There is nothing you must do if you run 0.6.1: no endpoint, key or mail changes. When you next install, install `mash` and `mashctl` 0.6.2 from the same release with the README's install steps, update the `mash` plugin with `claude plugin update mash@mash`, and restart each Claude Code session, because an open session keeps running the version it started with. The `mash-setup` plugin is no longer published; setup is now a skill file in the repository, and the plugin you have installed is not updated again, so you can remove it. The full steps are on the [compatibility page](https://github.com/bogworks/mash/blob/v0.6.2/docs/compatibility.md#upgrading-from-061-to-062).
+
+### Changed
+
+- **An endpoint's connection to the NATS server is named with its full address.** It was `mash e01` for both `acme.dev.e01` and `acme.ops.e01`; it is now `mash acme.dev.e01`, so the server's own tools (`nats-top`, the monitoring page) tell endpoints apart. ([#2050](https://github.com/bogworks/mash/issues/2050))
+- **mash is built on nats-server 2.15.3, nats.go 1.56.0 and the SAP Go SDK 0.1.3.** The SDK update takes two fixes: a heartbeat with an interval above 24 hours is no longer dropped, and a sender header whose version is not 1 is read as absent however large it is. Nothing changes on the wire. ([#2076](https://github.com/bogworks/mash/pull/2076))
+- **A change to the endpoint directory is read as one record, not the whole directory.** Each running endpoint used to reload every record when any one changed, which put a burst of requests on the server whenever the directory was written; it now asks for the one new record and falls back to the full read when that record does not explain the change  ([#2054](https://github.com/bogworks/mash/pull/2054), ADR 0210).
+- **`mash doctor` warns when the plugin runs a different mash from the one on your `PATH`.** The launcher row says, for example, `pinned mash 0.6.1; mash on PATH is 0.6.0`. It is only a warning, and it stays quiet when there is no `mash` on the `PATH` or it is the same file. ([#1535](https://github.com/bogworks/mash/issues/1535))
+- **A running endpoint costs its NATS server less when it is idle.** Each endpoint now checks every 5 seconds, not every second, whether a newer `mash serve` of the same session has taken over, which cuts an idle endpoint's traffic from about 1.3 to about 0.5 messages a second each way. The cost: a new `mash serve` that takes over from a still-running earlier one of the same session waits 10 seconds, not 2, before it reads mail, and registers its prompt service after the same wait; the earlier one may take up to 5 seconds to notice that it was replaced. Taking over from an endpoint nobody holds has no wait. (ADR 0211, [#2046](https://github.com/bogworks/mash/issues/2046))
+- **The NATS guides recommend a dedicated account for mash and say what the operator key can do.** mash may share an account and does not assume it is alone in it, but a dedicated account is the default it is tested against. The operator key that `mashctl` uses to re-sign the account is authority over every account under that operator, and the guides now say so. ([#1973](https://github.com/bogworks/mash/pull/1973))
+- **`mashctl` checks an account record before it pushes it and proves each write by the record every server applies.** The record must be signed by the operator key or a signing key the operator permits, or it is not pushed. After a write, a server is proved when the record it applies now is exactly the one pushed; a server that has not loaded the account yet is proved by its stored record. The output names the servers proved each way, and a server that cannot be proved is named and the command exits 1. ([#2014](https://github.com/bogworks/mash/pull/2014))
+- **`mashctl endpoint inbox` counts refused messages over the newest 1000 only, so a large mailbox is no longer slow.** When older messages are not counted, the header says `N+ refused as malformed`, and `--json` has a new `refused_capped` field (true when the count is cut off). Rows listed are still judged one by one. ([#1573](https://github.com/bogworks/mash/issues/1573))
+- **The local NATS setup script runs as root, as it does in a container, and works where `ss` is not installed.** It no longer refuses root, and where neither `ss` nor `lsof` is present it reads the listening ports from `/proc/net/tcp` on Linux. It still installs nothing; a stock container must provide `openssl`, `nats-server` and the `nats` command first. ([#1795](https://github.com/bogworks/mash/issues/1795))
+- **Setup is now a skill file in the repository, not a separate plugin.** To set mash up, clone the repository, start your agent in it and tell it to read and carry out `skills/mash-setup/SKILL.md`; the `mash-setup` plugin and its marketplace entry are gone. The setup skill still installs the `mash` plugin as one of its steps, and the by-hand route is unchanged. The day-to-day skill now comes with the `mash` plugin. ([#2001](https://github.com/bogworks/mash/pull/2001))
+- **The reference says what `answers_not_verified` counts in `mash who`, and why an endpoint can be listed offline while it answers.** Wording only; nothing changes in behaviour. ([#1982](https://github.com/bogworks/mash/issues/1982))
+
+### Fixed
+
+- **`mash status` says an endpoint is online only once its session has registered it, as `mash who` does.** Before, `mash serve` showed `ready, online` as soon as it held the endpoint, before the agent host's handshake finished and the endpoint answered `mash who`. Until then it says `ready, offline`. ([#1794](https://github.com/bogworks/mash/issues/1794)) From a shell, `mash status` can now take up to about 2 seconds while a session holds the endpoint but has not registered it yet.
+- **An endpoint could briefly accept mail signed by a replaced key as from that endpoint.** When a sender's key was replaced while the endpoint was reading its record, the endpoint could keep the old key until its next directory poll; it now never takes back a newer record for an older one ([#1759](https://github.com/bogworks/mash/issues/1759)).
+- **`mashctl` no longer mistakes another tool's scoped signing key in a shared NATS account for a leftover mash zone key.** Before, such a key showed up as drift and made `mashctl revoke` refuse. Only a key whose permissions carry the old six-part `agents.mail.*` line counts as a zone key now. ([#1980](https://github.com/bogworks/mash/pull/1980))
+- **`mash status`, its status tool and `mash doctor` no longer make the NATS server log an authentication error on every call.** They probed the server without credentials; they now sign in with the endpoint's credentials when the credentials file is usable. What they show does not change. ([#2049](https://github.com/bogworks/mash/issues/2049))
+
+Known issues: 3 known issues, listed in the [release notes](https://github.com/bogworks/mash/blob/v0.6.2/docs/release-notes/0.6.2.md#known-issues)
+Links: [Release notes](https://github.com/bogworks/mash/blob/v0.6.2/docs/release-notes/0.6.2.md), [full changes](https://github.com/bogworks/mash/compare/v0.6.1...v0.6.2), [verify your download](https://github.com/bogworks/mash/blob/v0.6.2/docs/install.md#verify-what-you-download)
+
 ## [0.6.1] - 2026-11-27
 
 ### Summary
