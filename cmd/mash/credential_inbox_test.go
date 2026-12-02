@@ -226,8 +226,15 @@ func TestMCPInboxAndReadNeverShowACredentialJWT(t *testing.T) {
 		_, iat := credFileOf(t, w, "a")
 		return iat == iat0+5
 	})
-	for i, call := range []struct{ tool, args string }{{"inbox", `{}`}, {"inbox", `{"wide":true}`}, {"read", `{"number":1}`}} {
-		r := s.call(t, 40+i, call.tool, call.args)
+	id := 100
+	for _, call := range []struct{ tool, args string }{{"inbox", `{}`}, {"inbox", `{"wide":true}`}, {"read", `{"number":1}`}} {
+		// serve reconnects after it swaps the creds file, so a call may land while it is disconnected
+		var r map[string]any
+		eventually(t, 20*time.Second, "serve reconnected", func() bool {
+			id++
+			r = s.call(t, id, call.tool, call.args)
+			return !strings.Contains(resultText(r), "disconnected")
+		})
 		b, _ := json.Marshal(r)
 		if strings.Contains(string(b), "eyJ") || strings.Contains(string(b), tok) {
 			t.Errorf("%s: the JWT is shown: %s", call.tool, b)
