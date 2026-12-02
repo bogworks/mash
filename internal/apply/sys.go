@@ -95,10 +95,21 @@ const LookupFullWindow = -1
 // to answer a lookup (#1522), so it is no shorter than lookupTimeout.
 const lookupFullWindow = max(appliedWindow, lookupTimeout)
 
-// RevokeWorstCase is the longest a revocation's reads and push can take when every reply arrives at the end of its
-// window: two attempts of two base lookups (AppliedAll then the full-window LookupAll), the push's ack wait, and two
-// read-back tries with the wait between them. A caller's deadline must be no shorter.
-const RevokeWorstCase = 4*(appliedWindow+lookupFullWindow) + ackWait + 2*(appliedWindow+lookupFullWindow) + defaultVerifyWait
+// RevokeWorstCase is the longest RevokeUsers can take, from the key-store lock to the end of the read-back, when every
+// reply arrives at the end of its window. A caller's deadline (it starts before RevokeUsers) must be no shorter. The
+// terms, in the order the code runs them:
+//
+//   - defaultLockWait: p.Keys.Lock in RevokeUsers.
+//   - pingTotal: NATS.Servers, the system account ping (the longest it waits for the rest of a cluster).
+//   - 2 attempts x 2 lookupBase (the read, then the read before the push), each AppliedAll (appliedWindow) then
+//     LookupAll with LookupFullWindow (lookupFullWindow).
+//   - ackWait: NATS.Push through pushAndCheck, with a known server set.
+//   - defaultVerifyTries x Prove in readBack (verifyRevoked), each AppliedAll then LookupAll with LookupFullWindow,
+//     and defaultVerifyWait between the tries (one fewer than the tries).
+const RevokeWorstCase = defaultLockWait + pingTotal +
+	2*2*(appliedWindow+lookupFullWindow) +
+	ackWait +
+	time.Duration(defaultVerifyTries)*(appliedWindow+lookupFullWindow) + time.Duration(defaultVerifyTries-1)*defaultVerifyWait
 
 // LookupAll asks every server's resolver for the account's JWT and collects the replies on a fresh inbox. It waits up
 // to lookupTimeout for the first; then, with expect > 0, until expect replies arrived or ackWait has passed since the
