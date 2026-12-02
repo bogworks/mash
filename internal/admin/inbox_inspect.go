@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -105,10 +106,10 @@ type InboxInspection struct {
 	Stream   InspectedStream
 	Consumer *InspectedConsumer
 	Messages []InspectedMessage
-	// Refused is how many of the newest refusedCountCap stored sequences mash refuses (a Reason on them), not only the
+	// Refused is how many of the newest refusedCountCap stored messages mash refuses (a Reason on them), not only the
 	// messages listed. Older messages are not counted: see RefusedCapped.
 	Refused int
-	// RefusedCapped is true when the stream holds messages older than the counted range, so the counts are a floor.
+	// RefusedCapped is true when the stream holds stored messages older than the counted ones, so the counts are a floor.
 	RefusedCapped bool
 	// Malformed is how many of those mashctl itself finds malformed (a header fault); it needs no endpoint setting. The
 	// header of `mashctl endpoint inbox` counts these only (ADR 0174, TO-6).
@@ -247,27 +248,13 @@ func (a *Admin) InspectInbox(ctx context.Context, addr sap.Address, opts Inspect
 			listed[seq] = true
 		}
 	}
-	// One read-only pass judges every message it reads once. It reads the newest refusedCountCap sequences, which are the
-	// ones counted, and the listed messages, which are judged individually wherever they lie. Messages outside the counted
-	// range are never added to the counts, and the rest of the stream is not read.
-	countLo := uint64(1)
-	if st.LastSeq >= uint64(refusedCountCap) {
-		countLo = st.LastSeq - uint64(refusedCountCap) + 1
-	}
-	countLo = max(countLo, st.FirstSeq)
-	out.RefusedCapped = st.FirstSeq < countLo || st.Msgs > uint64(refusedCountCap)
-	var seqs []uint64
-	for seq := range listed {
-		if seq < countLo {
-			seqs = append(seqs, seq)
-		}
-	}
-	slices.Sort(seqs)
-	for seq := countLo; seq <= st.LastSeq; seq++ {
-		seqs = append(seqs, seq)
-	}
-	for start := 0; start < len(seqs); start += inspectBatch {
-		batch := seqs[start:min(start+inspectBatch, len(seqs))]
+	// One read-only pass judges every message it reads once. It counts the newest refusedCountCap stored messages (a
+	// missing sequence is a gap, not a message, and does not count toward the cap) and judges the listed messages
+	// individually wherever they lie. Messages below the counted ones are never added to the counts, and the rest of the stream
+	// is not read.
+	limit := uint64(refusedCountCap)
+	out.RefusedCapped = st.Msgs > limit
+	read := func(batch []uint64) ([]*jetstream.RawStreamMsg, error) {
 		raws := make([]*jetstream.RawStreamMsg, len(batch))
 		errs := make([]error, len(raws))
 		var wg sync.WaitGroup
@@ -281,38 +268,108 @@ func (a *Admin) InspectInbox(ctx context.Context, addr sap.Address, opts Inspect
 			}()
 		}
 		wg.Wait()
-		for i, raw := range raws {
-			seq := batch[i]
-			if errors.Is(errs[i], jetstream.ErrMsgNotFound) {
-				continue // gone: expired or dropped by a limit
+		for i, err := range errs {
+			if errors.Is(err, jetstream.ErrMsgNotFound) {
+				raws[i] = nil // gone: expired or dropped by a limit
+			} else if err != nil {
+				return nil, fmt.Errorf("mash: stream %s message %d: %w", config.Clean(name), batch[i], err)
 			}
-			if errs[i] != nil {
-				return nil, fmt.Errorf("mash: stream %s message %d: %w", config.Clean(name), seq, errs[i])
+		}
+		return raws, nil
+	}
+	judge := func(seq uint64, raw *jetstream.RawStreamMsg, counted bool) {
+		sender, trust, reason := a.inspectSender(ctx, senders, raw)
+		if reason != "" && counted {
+			out.Refused++
+			if trust == "malformed" {
+				out.Malformed++
 			}
-			sender, trust, reason := a.inspectSender(ctx, senders, raw)
-			if reason != "" && seq >= countLo {
-				out.Refused++
-				if trust == "malformed" {
-					out.Malformed++
+		}
+		if !listed[seq] {
+			return
+		}
+		m := InspectedMessage{Seq: raw.Sequence, StoredAt: raw.Time.UTC(), Size: len(raw.Data),
+			MsgID: config.Clean(raw.Header.Get(jetstream.MsgIDHeader)), Kind: config.Clean(raw.Header.Get("Mash-Kind")),
+			Sender: sender, Trust: trust, Reason: reason}
+		if trust == "malformed" {
+			m.Kind = "" // a malformed message's headers are the sender's claims, not kept
+		}
+		if m.Seq == 0 {
+			m.Seq = seq
+		}
+		m.State = DeliveryState(m.Seq, out.Consumer)
+		out.Messages = append(out.Messages, m)
+	}
+	if !out.RefusedCapped {
+		// everything stored is counted, oldest first
+		for lo := st.FirstSeq; lo <= st.LastSeq; lo += inspectBatch {
+			var batch []uint64
+			for seq := lo; seq <= st.LastSeq && seq < lo+inspectBatch; seq++ {
+				batch = append(batch, seq)
+			}
+			raws, err := read(batch)
+			if err != nil {
+				return nil, err
+			}
+			for i, raw := range raws {
+				if raw != nil {
+					judge(batch[i], raw, true)
 				}
 			}
-			if !listed[seq] {
-				continue
+		}
+	} else {
+		// walk back from the newest message in descending batches until limit stored messages are counted
+		var counted uint64
+		batchLo := st.LastSeq + 1
+		for counted < limit && batchLo > st.FirstSeq {
+			hi := batchLo - 1
+			lo := st.FirstSeq
+			if hi-st.FirstSeq+1 > inspectBatch {
+				lo = hi - inspectBatch + 1
 			}
-			m := InspectedMessage{Seq: raw.Sequence, StoredAt: raw.Time.UTC(), Size: len(raw.Data),
-				MsgID: config.Clean(raw.Header.Get(jetstream.MsgIDHeader)), Kind: config.Clean(raw.Header.Get("Mash-Kind")),
-				Sender: sender, Trust: trust, Reason: reason}
-			if trust == "malformed" {
-				m.Kind = "" // a malformed message's headers are the sender's claims, not kept
+			batch := make([]uint64, 0, hi-lo+1)
+			for seq := hi; seq >= lo; seq-- {
+				batch = append(batch, seq)
 			}
-			if m.Seq == 0 {
-				m.Seq = seq
+			batchLo = lo
+			raws, err := read(batch)
+			if err != nil {
+				return nil, err
 			}
-			m.State = DeliveryState(m.Seq, out.Consumer)
-			out.Messages = append(out.Messages, m)
+			for i, raw := range raws {
+				if raw == nil {
+					continue
+				}
+				if counted < limit {
+					counted++
+					judge(batch[i], raw, true)
+				} else if listed[batch[i]] {
+					judge(batch[i], raw, false) // read already: judged individually, not counted
+				}
+			}
+		}
+		var seqs []uint64
+		for seq := range listed {
+			if seq < batchLo {
+				seqs = append(seqs, seq)
+			}
+		}
+		slices.Sort(seqs)
+		for start := 0; start < len(seqs); start += inspectBatch {
+			batch := seqs[start:min(start+inspectBatch, len(seqs))]
+			raws, err := read(batch)
+			if err != nil {
+				return nil, err
+			}
+			for i, raw := range raws {
+				if raw != nil {
+					judge(batch[i], raw, false)
+				}
+			}
 		}
 	}
-	return out, nil // the pass reads in sequence order, so the listed messages already are oldest first
+	slices.SortFunc(out.Messages, func(x, y InspectedMessage) int { return cmp.Compare(x.Seq, y.Seq) })
+	return out, nil
 }
 
 // inspectBatch and inspectConcurrency bound the pass: this many messages are read at once, a batch at a time.
@@ -321,7 +378,7 @@ const (
 	inspectConcurrency = 16
 )
 
-// refusedCountCap is how many of the newest sequences the refused counts cover. A test may lower it.
+// refusedCountCap is how many of the newest stored messages the refused counts cover. A test may lower it.
 var refusedCountCap = 1000
 
 // senderCache holds the directory handle and the user key on record for each sender name already looked up.
