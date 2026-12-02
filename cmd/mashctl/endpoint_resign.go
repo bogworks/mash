@@ -389,31 +389,39 @@ func epResign(in *epInput, env func(string) string, lookup config.Lookup, stderr
 	}
 	defer closeProbe()
 
-	// One re-sign of an endpoint at a time on this host; the same lock as reissue takes.
+	// One re-sign of an endpoint at a time on this host; the same lock as reissue takes. It is held while the credential
+	// is signed and sent, and released before the wait for proof: the endpoint takes the same lock to swap its creds
+	// file (internal/credswap) and gives up after 10 s, and when mashctl and the endpoint share a config directory a
+	// lock held through the wait would keep the endpoint from ever taking the new credential. A reissue during the wait
+	// is caught by revokeOld, which checks the key did not change.
+	unlock := func() {}
 	if lockPath, lerr := credsFileFor(cfg, addr); lerr == nil {
 		lockPath += ".lock"
 		if err := epPrepDir(parentDir(lockPath)); err != nil {
 			return resignResult{}, cliframe.Failf("the directory for the lock is not usable: %v; nothing was changed", err)
 		}
-		unlock, lerr := epLock(lockPath)
+		u, lerr := epLock(lockPath)
 		switch {
 		case errors.Is(lerr, errEpBusy) || errors.Is(lerr, errEpOldLock):
 			return resignResult{}, r.refuse("another reissue or re-sign of %s holds the lock; run this again later", addr)
 		case lerr != nil:
 			return resignResult{}, cliframe.Failf("cannot take the lock %s: %v; nothing was changed", lockPath, lerr)
 		}
-		defer unlock()
+		unlock = u
 	}
 
 	res := resignResult{pub: seen.pub}
 	var uc *jwt.UserClaims
 	if seen.pendingIat == 0 {
-		if uc, err = r.signAndSend(); err != nil {
+		uc, err = r.signAndSend()
+		unlock()
+		if err != nil {
 			return res, err
 		}
 		res.signed, res.delivered, res.iat = true, true, uc.IssuedAt
 		seen.pendingIat = uc.IssuedAt
 	} else {
+		unlock()
 		res.delivered, res.iat = true, seen.pendingIat
 	}
 	issuer, err := r.issuer(uc)

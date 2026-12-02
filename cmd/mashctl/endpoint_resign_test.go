@@ -7,6 +7,7 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -199,6 +200,90 @@ func TestEndpointResignHappyPath(t *testing.T) {
 	h2out, _, code := h.run("endpoint", "resign", a.String(), "--again")
 	if code != 0 || !strings.HasPrefix(h2out, "Re-signed "+a.String()) {
 		t.Errorf("text: %d %q", code, h2out)
+	}
+}
+
+// The local lock is held while the credential is signed and sent, not while the verb waits for proof: the endpoint
+// takes the same lock to swap its creds file, and a solo developer's endpoint shares the config directory.
+func TestEndpointResignLockNotHeldDuringProofWait(t *testing.T) {
+	h := newFleetEnv(t)
+	a := ad("bob")
+	h.seed(a) // the creds file is in the config dir, as in a solo setup
+	lockPath := h.creds(a) + ".lock"
+	probed := 0
+	fakeResign(t, func(int) []apply.ConnzConn {
+		probed++
+		fd, err := syscall.Open(lockPath, syscall.O_RDWR|syscall.O_CREAT, 0o600)
+		if err != nil {
+			t.Errorf("open lock: %v", err)
+			return nil
+		}
+		defer syscall.Close(fd)
+		if err := syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+			t.Errorf("the lock %s is held during the proof wait: %v", lockPath, err)
+			return nil
+		}
+		syscall.Flock(fd, syscall.LOCK_UN)
+		msgs := h.inboxMessages(a)
+		if len(msgs) == 0 {
+			return nil
+		}
+		uc, err := jwt.DecodeUserClaims(string(msgs[len(msgs)-1].Data))
+		if err != nil {
+			t.Error(err)
+			return nil
+		}
+		return []apply.ConnzConn{connOf(uc)}
+	})
+	if out, errb, code := h.run("endpoint", "resign", a.String()); code != 0 {
+		t.Fatalf("resign: %d %q %q", code, out, errb)
+	}
+	if probed == 0 {
+		t.Fatal("the probe never ran")
+	}
+}
+
+// resign is a standing operation: a second run after the first one's cancellation signs a fresh credential.
+func TestEndpointResignTwiceInARow(t *testing.T) {
+	h := newFleetEnv(t)
+	a := ad("bob")
+	h.seed(a)
+	pub := userOf(t, h, a)
+	f := fakeResign(t, func(int) []apply.ConnzConn {
+		msgs := h.inboxMessages(a)
+		if len(msgs) == 0 {
+			return nil
+		}
+		uc, err := jwt.DecodeUserClaims(string(msgs[len(msgs)-1].Data))
+		if err != nil {
+			t.Error(err)
+			return nil
+		}
+		return []apply.ConnzConn{connOf(uc)}
+	})
+	var iats []int64
+	for i := 1; i <= 2; i++ {
+		out, errb, code := h.run("endpoint", "resign", a.String(), "--json")
+		var j map[string]any
+		if code != 0 || json.Unmarshal([]byte(out), &j) != nil || j["signed"] != true || j["proved"] != true {
+			t.Fatalf("run %d: %d %q %q", i, code, out, errb)
+		}
+		msgs := h.inboxMessages(a)
+		if len(msgs) != i {
+			t.Fatalf("run %d: inbox holds %d messages, want %d", i, len(msgs), i)
+		}
+		uc, err := jwt.DecodeUserClaims(string(msgs[i-1].Data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		iats = append(iats, uc.IssuedAt)
+	}
+	if iats[1] <= iats[0] {
+		t.Errorf("second iat %d is not after the first %d", iats[1], iats[0])
+	}
+	calls := f.revokeCalls()
+	if len(calls) != 2 || !calls[0][pub].Equal(time.Unix(iats[0]-1, 0)) || !calls[1][pub].Equal(time.Unix(iats[1]-1, 0)) {
+		t.Errorf("revocations %v, want at %d and %d", calls, iats[0]-1, iats[1]-1)
 	}
 }
 
