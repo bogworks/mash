@@ -121,6 +121,7 @@ func endpointLines(line func(left, right string)) {
 	line("endpoint show <address> [--json]", "one endpoint: its state, labels and public key")
 	line("endpoint create <address> [--out PATH] [--public-key PATH] [--dry-run] [--json]", "make an endpoint and its credentials, for example acme.demo.bob")
 	line("endpoint reissue <address> [--out PATH] [--public-key PATH] [--dry-run] [--json]", "give an endpoint new credentials and cancel the old ones")
+	line("endpoint resign <address> [--wait TIME] [--again] [--dry-run] [--json]", "re-sign an endpoint's credential for the same key")
 	line("endpoint delete <address> [--yes] [--dry-run] [--json]", "revoke the endpoint's user key, remove its record and inbox, burn the address, rename its creds file")
 	line("endpoint set <address> key=value... [--dry-run] [--json]", "set role, description, host, capability or label.NAME")
 	line("endpoint unset <address> key... [--dry-run] [--json]", "remove those values")

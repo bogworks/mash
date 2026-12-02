@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/nats-io/jwt/v2"
 )
@@ -77,4 +78,23 @@ func KeyRevoked(ctx context.Context, p RevokeParams, pub string) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// KeyRevocationTime is the latest time at which any server's copy of the account JWT revokes the user public key pub: a
+// user JWT of that key issued at or before it is refused. revoked is false when no copy names the key. It reads as
+// KeyRevoked does and refuses to answer unless it has seen every server.
+func KeyRevocationTime(ctx context.Context, p RevokeParams, pub string) (at time.Time, revoked bool, err error) {
+	copies, err := accountClaims(ctx, p)
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	for _, c := range copies {
+		if t, ok := c.Revocations[pub]; ok {
+			if !revoked || time.Unix(t, 0).After(at) {
+				at = time.Unix(t, 0).UTC()
+			}
+			revoked = true
+		}
+	}
+	return at, revoked, nil
 }

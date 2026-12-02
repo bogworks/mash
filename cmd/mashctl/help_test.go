@@ -17,7 +17,7 @@ var helpVerbs = [][]string{
 	{"doctor"}, {"version"},
 	{"endpoint"}, {"init"}, {"status"}, {"limits"}, {"limits", "show"}, {"limits", "apply"},
 	{"endpoint", "list"}, {"endpoint", "show"}, {"endpoint", "set"}, {"endpoint", "unset"}, {"endpoint", "suspend"}, {"endpoint", "resume"},
-	{"endpoint", "inbox"}, {"endpoint", "permissions"}, {"endpoint", "create"}, {"endpoint", "reissue"}, {"endpoint", "delete"},
+	{"endpoint", "inbox"}, {"endpoint", "permissions"}, {"endpoint", "create"}, {"endpoint", "reissue"}, {"endpoint", "resign"}, {"endpoint", "delete"},
 }
 
 func TestVerbHelpPrintsUsageAndChangesNothing(t *testing.T) {

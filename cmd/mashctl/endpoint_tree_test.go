@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/bogworks/mash/internal/apply"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/store"
 )
@@ -34,6 +35,8 @@ var treeSamples = map[string]treeSample{
 	"create": {usage: endpointCreateUsage, positional: 1, arg: "<address>",
 		dryArgs: func(_ sap.Address, _ string) []string { return []string{ad("treenew").String()} }},
 	"reissue": {usage: endpointReissueUsage, positional: 1, arg: "<address>",
+		dryArgs: func(a sap.Address, _ string) []string { return []string{a.String()} }},
+	"resign": {usage: endpointResignUsage, positional: 1, arg: "<address>",
 		dryArgs: func(a sap.Address, _ string) []string { return []string{a.String()} }},
 	"delete": {usage: endpointDeleteUsage, positional: 1, arg: "<address>",
 		dryArgs: func(a sap.Address, _ string) []string { return []string{a.String()} }},
@@ -69,6 +72,7 @@ func TestEndpointCommandTree(t *testing.T) {
 	}
 	h := newFleetEnv(t)
 	fakeKeyRevoked(t, func(string) (bool, error) { return false, nil })
+	fakeResign(t, func(int) []apply.ConnzConn { return nil })
 	pubDir := t.TempDir()
 	_, pubFile, _ := epKey(t, pubDir, "tree")
 	addr := ad("tree")

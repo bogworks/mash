@@ -1,0 +1,457 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/nats-io/jwt/v2"
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/bogworks/mash/internal/apply"
+	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/sap"
+	"github.com/bogworks/mash/internal/store"
+)
+
+// resignFake holds what the fakes of resign saw. The seams are the system-account reads (connections, the account's
+// revocations) and the revocation write; the signing, the issue record and the mail go through the real server.
+type resignFake struct {
+	mu      sync.Mutex
+	revokes []map[string]time.Time
+	reads   int
+	conns   func(read int) []apply.ConnzConn
+	revoked map[string]time.Time // what keyRevokedAt reports, by key
+}
+
+func (f *resignFake) revokeCalls() []map[string]time.Time {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]map[string]time.Time(nil), f.revokes...)
+}
+
+// fakeResign replaces the probe, the revocation write and the account's revocation read. conns says what is connected
+// on the (one) server at read number n, counted from 1.
+func fakeResign(t *testing.T, conns func(read int) []apply.ConnzConn) *resignFake {
+	t.Helper()
+	f := &resignFake{conns: conns, revoked: map[string]time.Time{}}
+	prevProbe, prevAt, prevGet, prevPoll := resignOpenProbe, revokeUsersAt, keyRevokedAt, resignPoll
+	resignPoll = 5 * time.Millisecond
+	resignOpenProbe = func(config.Config, func(string) string) (connProbe, func(), error) {
+		return func(context.Context) (connScan, error) {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			f.reads++
+			return connScan{Conns: []apply.ConnzServer{{Name: "s1", Conns: f.conns(f.reads)}}}, nil
+		}, func() {}, nil
+	}
+	revokeUsersAt = func(_ context.Context, _ config.Config, _ func(string) string, _ int, at map[string]time.Time, _ io.Writer) (int, error) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.revokes = append(f.revokes, at)
+		for k, v := range at {
+			f.revoked[k] = v
+		}
+		return 1, nil
+	}
+	keyRevokedAt = func(_ context.Context, _ config.Config, _ func(string) string, _ int, pub string) (time.Time, bool, error) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		at, ok := f.revoked[pub]
+		return at, ok, nil
+	}
+	t.Cleanup(func() {
+		resignOpenProbe, revokeUsersAt, keyRevokedAt, resignPoll = prevProbe, prevAt, prevGet, prevPoll
+	})
+	return f
+}
+
+// inboxMessages is every message in the inbox stream of a, as the stream holds it.
+func (h *fleetEnv) inboxMessages(a sap.Address) []*jetstream.RawStreamMsg {
+	h.t.Helper()
+	js, err := jetstream.New(h.e.Conn(h.t, h.e.AdminCreds))
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	ctx := context.Background()
+	s, err := js.Stream(ctx, a.InboxStream())
+	if errors.Is(err, jetstream.ErrStreamNotFound) {
+		return nil
+	}
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	info, err := s.Info(ctx)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	var out []*jetstream.RawStreamMsg
+	for seq := info.State.FirstSeq; info.State.Msgs > 0 && seq <= info.State.LastSeq; seq++ {
+		if m, err := s.GetMsg(ctx, seq); err == nil {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// issuedFor is the issue record entries (every revision) of pub, oldest first.
+func (h *fleetEnv) issuedFor(pub string) []time.Time {
+	h.t.Helper()
+	times, _, err := h.adminOf().IssuedHistoryByKey(context.Background(), pub)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return []time.Time{times.Max}
+}
+
+func userOf(t *testing.T, h *fleetEnv, a sap.Address) string {
+	t.Helper()
+	rec, ok := h.record(a)
+	if !ok {
+		t.Fatalf("no record for %s", a)
+	}
+	return rec.User
+}
+
+// connOf is the connection a server shows for an endpoint using the credential uc.
+func connOf(uc *jwt.UserClaims) apply.ConnzConn {
+	return apply.ConnzConn{Key: uc.Subject, IssuerKey: uc.Issuer, IssuedAt: uc.IssuedAt}
+}
+
+// theMessage decodes the one credential mail in the inbox of a.
+func (h *fleetEnv) theMessage(a sap.Address) (*jetstream.RawStreamMsg, *jwt.UserClaims) {
+	h.t.Helper()
+	msgs := h.inboxMessages(a)
+	if len(msgs) != 1 {
+		h.t.Fatalf("inbox holds %d messages, want 1", len(msgs))
+	}
+	uc, err := jwt.DecodeUserClaims(string(msgs[0].Data))
+	if err != nil {
+		h.t.Fatalf("body is not a user JWT: %v", err)
+	}
+	return msgs[0], uc
+}
+
+func TestEndpointResignHappyPath(t *testing.T) {
+	h := newFleetEnv(t)
+	a := ad("bob")
+	h.seed(a)
+	pub := userOf(t, h, a)
+	// the endpoint connects with the new credential as soon as the verb has sent it: it is in the inbox by read 1
+	var f *resignFake
+	f = fakeResign(t, func(int) []apply.ConnzConn {
+		msgs := h.inboxMessages(a)
+		if len(msgs) == 0 {
+			return nil
+		}
+		uc, err := jwt.DecodeUserClaims(string(msgs[len(msgs)-1].Data))
+		if err != nil {
+			t.Error(err)
+			return nil
+		}
+		// the record was written before the mail was sent
+		return []apply.ConnzConn{connOf(uc)}
+	})
+	out, errb, code := h.run("endpoint", "resign", a.String(), "--json")
+	if code != 0 || errb != "" {
+		t.Fatalf("resign: %d %q %q", code, out, errb)
+	}
+	msg, uc := h.theMessage(a)
+	if uc.Subject != pub || uc.Name != a.String() || uc.Issuer != h.accountPub() {
+		t.Errorf("claims: subject %s name %s issuer %s", uc.Subject, uc.Name, uc.Issuer)
+	}
+	if got := msg.Header.Get("Mash-Credential"); got != "1" {
+		t.Errorf("Mash-Credential %q", got)
+	}
+	if got := msg.Header.Get("Mash-Kind"); got != "fyi" {
+		t.Errorf("Mash-Kind %q", got)
+	}
+	if msg.Header.Get("Agent-Sender") != "" {
+		t.Errorf("the mail names a sender: %v", msg.Header)
+	}
+	if strings.ContainsAny(string(msg.Data), " \n\"{") {
+		t.Errorf("the body is not the JWT alone: %q", msg.Data)
+	}
+	// the issue record holds the new credential, marked as a re-sign
+	rec, found, err := h.adminOf().IssuedByKey(context.Background(), pub)
+	if err != nil || !found || rec.IssuedAt != time.Unix(uc.IssuedAt, 0).UTC().Format(time.RFC3339) || len(rec.Tags) != 1 || rec.Tags[0] != resignTag {
+		t.Errorf("record %+v %v %v", rec, found, err)
+	}
+	// revoked once, one second before the new iat
+	calls := f.revokeCalls()
+	if len(calls) != 1 || len(calls[0]) != 1 || !calls[0][pub].Equal(time.Unix(uc.IssuedAt-1, 0)) {
+		t.Fatalf("revocations %v, want %s at %d", calls, pub, uc.IssuedAt-1)
+	}
+	var j map[string]any
+	if json.Unmarshal([]byte(out), &j) != nil || !sameKeys(j, []string{"address", "key", "iat", "signed", "delivered", "proved", "revoked_at", "dry_run"}) {
+		t.Fatalf("json %q", out)
+	}
+	if j["address"] != a.String() || j["key"] != pub || j["iat"] != float64(uc.IssuedAt) || j["signed"] != true || j["delivered"] != true || j["proved"] != true || j["revoked_at"] == nil {
+		t.Errorf("json %v", j)
+	}
+	noSecrets(t, out, errb)
+	// the text form
+	h2out, _, code := h.run("endpoint", "resign", a.String(), "--again")
+	if code != 0 || !strings.HasPrefix(h2out, "Re-signed "+a.String()) {
+		t.Errorf("text: %d %q", code, h2out)
+	}
+}
+
+func TestEndpointResignNotProved(t *testing.T) {
+	h := newFleetEnv(t)
+	a := ad("bob")
+	h.seed(a)
+	pub := userOf(t, h, a)
+	// connected, with the OLD credential: same key, same issuer, older iat
+	old, _ := h.credsClaims(a)
+	f := fakeResign(t, func(int) []apply.ConnzConn { return []apply.ConnzConn{connOf(old)} })
+	out, errb, code := h.run("endpoint", "resign", a.String(), "--wait", "1s")
+	if code == 0 || out != "" {
+		t.Fatalf("resign: %d %q %q", code, out, errb)
+	}
+	if flat := strings.Join(strings.Fields(errb), " "); !strings.Contains(flat, "nothing was cancelled and the old credential still works") || !strings.Contains(flat, "hint: mashctl endpoint resign "+a.String()) {
+		t.Errorf("message %q", errb)
+	}
+	if len(f.revokeCalls()) != 0 {
+		t.Errorf("revoked: %v", f.revokeCalls())
+	}
+	if f.reads < 2 {
+		t.Errorf("read the connections %d times, want a poll", f.reads)
+	}
+	_, uc := h.theMessage(a)
+	if uc.Subject != pub {
+		t.Errorf("key changed")
+	}
+	// --json: the facts, exit 1
+	out, _, code = h.run("endpoint", "resign", a.String(), "--wait", "0s", "--again", "--json")
+	var j map[string]any
+	if code != 1 || json.Unmarshal([]byte(out), &j) != nil || j["delivered"] != true || j["proved"] != false || j["revoked_at"] != nil {
+		t.Errorf("json: %d %q", code, out)
+	}
+}
+
+func TestEndpointResignRerunAfterConnect(t *testing.T) {
+	h := newFleetEnv(t)
+	a := ad("bob")
+	h.seed(a)
+	pub := userOf(t, h, a)
+	var connected struct {
+		sync.Mutex
+		on bool
+	}
+	f := fakeResign(t, func(int) []apply.ConnzConn {
+		connected.Lock()
+		defer connected.Unlock()
+		if !connected.on {
+			return nil
+		}
+		msgs := h.inboxMessages(a)
+		uc, _ := jwt.DecodeUserClaims(string(msgs[len(msgs)-1].Data))
+		return []apply.ConnzConn{connOf(uc)}
+	})
+	if _, _, code := h.run("endpoint", "resign", a.String(), "--wait", "0s"); code == 0 {
+		t.Fatal("first run proved")
+	}
+	_, first := h.theMessage(a)
+	// a dry run sees the pending credential
+	if out, _, code := h.run("endpoint", "resign", a.String(), "--dry-run"); code != 0 || !strings.Contains(out, "Would finish") {
+		t.Errorf("dry run: %d %q", code, out)
+	}
+	connected.Lock()
+	connected.on = true
+	connected.Unlock()
+	out, errb, code := h.run("endpoint", "resign", a.String(), "--json")
+	var j map[string]any
+	if code != 0 || json.Unmarshal([]byte(out), &j) != nil || j["signed"] != false || j["delivered"] != true || j["proved"] != true || j["iat"] != float64(first.IssuedAt) {
+		t.Fatalf("rerun: %d %q %q", code, out, errb)
+	}
+	if n := len(h.inboxMessages(a)); n != 1 {
+		t.Errorf("inbox holds %d messages: a second credential was sent", n)
+	}
+	calls := f.revokeCalls()
+	if len(calls) != 1 || !calls[0][pub].Equal(time.Unix(first.IssuedAt-1, 0)) {
+		t.Errorf("revocations %v", calls)
+	}
+	// finished: the next run signs a fresh credential
+	connected.Lock()
+	connected.on = false
+	connected.Unlock()
+	if _, _, code := h.run("endpoint", "resign", a.String(), "--wait", "0s"); code == 0 {
+		t.Fatal("run after the finish proved with nothing connected anew")
+	}
+	if n := len(h.inboxMessages(a)); n != 2 {
+		t.Errorf("inbox holds %d messages, want a fresh credential (2)", n)
+	}
+}
+
+func TestEndpointResignIatFloor(t *testing.T) {
+	h := newFleetEnv(t)
+	a := ad("bob")
+	h.seed(a)
+	pub := userOf(t, h, a)
+	fakeResign(t, func(int) []apply.ConnzConn { return nil })
+	// an issue record entry dated now, and an account revocation dated one second on: the new iat is strictly later
+	// than both
+	now := time.Now().Truncate(time.Second)
+	rec := store.Issued{PublicKey: pub, Address: a.Flat(), Owner: a.Owner, Kind: store.IssuedEndpoint, Tags: []string{}, Purpose: store.PurposeIssue,
+		IssuedAt: now.UTC().Format(time.RFC3339)}
+	if err := h.adminOf().RecordIssuedChecked(context.Background(), rec); err != nil {
+		t.Fatal(err)
+	}
+	revAt := now.Add(time.Second)
+	keyRevokedAt = func(context.Context, config.Config, func(string) string, int, string) (time.Time, bool, error) {
+		return revAt, true, nil
+	}
+	if _, _, code := h.run("endpoint", "resign", a.String(), "--wait", "0s"); code != 1 {
+		t.Fatalf("run: %d", code)
+	}
+	_, uc := h.theMessage(a)
+	if uc.IssuedAt <= revAt.Unix() {
+		t.Errorf("iat %d is not after the revocation %d", uc.IssuedAt, revAt.Unix())
+	}
+	if time.Now().Unix() < revAt.Unix()+1 {
+		t.Errorf("returned before the clock passed the floor")
+	}
+}
+
+func TestEndpointResignFloorInTheFuture(t *testing.T) {
+	h := newFleetEnv(t)
+	a := ad("bob")
+	h.seed(a)
+	fakeResign(t, func(int) []apply.ConnzConn { return nil })
+	rec := store.Issued{PublicKey: userOf(t, h, a), Address: a.Flat(), Owner: a.Owner, Kind: store.IssuedEndpoint, Tags: []string{}, Purpose: store.PurposeIssue,
+		IssuedAt: time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}
+	if err := h.adminOf().RecordIssuedChecked(context.Background(), rec); err != nil {
+		t.Fatal(err)
+	}
+	_, errb, code := h.run("endpoint", "resign", a.String())
+	if code == 0 || !strings.Contains(errb, "in the future") || !strings.Contains(errb, "nothing was changed") {
+		t.Errorf("%d %q", code, errb)
+	}
+	if n := len(h.inboxMessages(a)); n != 0 {
+		t.Errorf("mail sent")
+	}
+}
+
+func TestEndpointResignOldCredentialIsNotProof(t *testing.T) {
+	// the same key and issuer with an iat one second early, and the same iat under another issuer: neither is proof
+	uc := &jwt.UserClaims{}
+	uc.Subject, uc.Issuer, uc.IssuedAt = "UKEY", "AISSUER", 100
+	sc := connScan{Conns: []apply.ConnzServer{{Conns: []apply.ConnzConn{
+		{Key: "UKEY", IssuerKey: "AISSUER", IssuedAt: 99},
+		{Key: "UKEY", IssuerKey: "ASIGNING", IssuedAt: 100},
+		{Key: "UOTHER", IssuerKey: "AISSUER", IssuedAt: 100},
+	}}}}
+	if connectedWith(sc, "UKEY", "AISSUER", 100) {
+		t.Error("an old or foreign credential counted as proof")
+	}
+	sc.Conns[0].Conns = append(sc.Conns[0].Conns, connOf(uc))
+	if !connectedWith(sc, "UKEY", "AISSUER", 100) {
+		t.Error("the new credential was not proof")
+	}
+}
+
+func TestEndpointResignRefusals(t *testing.T) {
+	h := newFleetEnv(t)
+	f := fakeResign(t, func(int) []apply.ConnzConn { return nil })
+	refused := func(name string, a sap.Address, want string) {
+		t.Helper()
+		out, errb, code := h.run("endpoint", "resign", a.String(), "--wait", "0s")
+		if code == 0 || out != "" || !strings.Contains(errb, want) {
+			t.Errorf("%s: %d %q %q, want %q", name, code, out, errb, want)
+		}
+		if len(f.revokeCalls()) != 0 {
+			t.Errorf("%s: revoked", name)
+		}
+		if msgs := len(h.inboxMessages(a)); msgs != 0 {
+			t.Errorf("%s: mail sent", name)
+		}
+	}
+	// no such endpoint
+	refused("missing", ad("nobody"), "no endpoint")
+
+	// suspended
+	s := ad("sleepy")
+	h.seed(s)
+	if _, _, code := h.run("endpoint", "suspend", s.String()); code != 0 {
+		t.Fatal("suspend")
+	}
+	refused("suspended", s, "suspended")
+
+	// revoked key
+	r := ad("revoked")
+	h.seed(r)
+	pub := userOf(t, h, r)
+	if err := h.adminOf().MarkRevoked(context.Background(), pub, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	refused("revoked", r, "was revoked")
+
+	// issue record at its cap
+	c := ad("capped")
+	h.seed(c)
+	cpub := userOf(t, h, c)
+	base := time.Now().Add(-2 * time.Hour)
+	for i := 0; i < store.IssuedHistory; i++ {
+		rec := store.Issued{PublicKey: cpub, Address: c.Flat(), Owner: c.Owner, Kind: store.IssuedEndpoint, Tags: []string{}, Purpose: store.PurposeIssue,
+			IssuedAt: base.Add(time.Duration(i) * time.Second).UTC().Format(time.RFC3339)}
+		if err := h.adminOf().RecordIssuedChecked(context.Background(), rec); err != nil {
+			break
+		}
+	}
+	refused("capped", c, "is full")
+}
+
+func TestEndpointResignArgs(t *testing.T) {
+	h := newFleetEnv(t)
+	for _, args := range [][]string{{"endpoint", "resign"}, {"endpoint", "resign", "x"}, {"endpoint", "resign", ad("a").String(), "--wait", "soon"},
+		{"endpoint", "resign", ad("a").String(), "--wait", "2h"}, {"endpoint", "resign", ad("a").String(), "--out", "f"}} {
+		if so, se, code := h.run(args...); code != 2 || so != "" || !strings.HasPrefix(se, "error: ") {
+			t.Errorf("%v: %d %q %q", args, code, so, se)
+		}
+	}
+	in, err := parseEpInput(endpointResignSpec, []string{ad("a").String(), "--wait", "90"})
+	if err != nil || in.wait != 90*time.Second {
+		t.Errorf("bare number: %+v %v", in, err)
+	}
+	if in, err = parseEpInput(endpointResignSpec, []string{ad("a").String()}); err != nil || in.wait != defaultResignWait {
+		t.Errorf("default: %+v %v", in, err)
+	}
+}
+
+// confFakeResign fakes the system-account reads of resign in a conformance world. With connected, the endpoint is seen
+// using the newest credential in its inbox; without, nothing is connected.
+func confFakeResign(t *testing.T, w *confWorld, addr string, connected bool) {
+	t.Helper()
+	a, err := sap.ParseAddress(addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fakeResign(t, func(int) []apply.ConnzConn {
+		if !connected {
+			return nil
+		}
+		s, err := w.js.Stream(w.ctx, a.InboxStream())
+		if err != nil {
+			return nil
+		}
+		info, err := s.Info(w.ctx)
+		if err != nil || info.State.Msgs == 0 {
+			return nil
+		}
+		m, err := s.GetMsg(w.ctx, info.State.LastSeq)
+		if err != nil {
+			return nil
+		}
+		uc, err := jwt.DecodeUserClaims(string(m.Data))
+		if err != nil {
+			return nil
+		}
+		return []apply.ConnzConn{connOf(uc)}
+	})
+}

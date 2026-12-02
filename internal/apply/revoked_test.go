@@ -73,3 +73,40 @@ func TestKeyRevokedCoversEveryServer(t *testing.T) {
 		t.Fatal("KeyRevoked pushed")
 	}
 }
+
+func TestKeyRevocationTimeIsTheLatestCopy(t *testing.T) {
+	ks, fk := setup(t)
+	op, _, _ := ks.Operator()
+	_, apub, _ := ks.Account()
+	u := userKey(t)
+	clean := fk.token
+	at := func(unix int64) string {
+		ac := jwt.NewAccountClaims(apub)
+		ac.Revocations = jwt.RevocationList{}
+		ac.Revocations.Revoke(u, time.Unix(unix, 0))
+		tok, err := ac.Encode(op)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tok
+	}
+	fk.servers = ServerSet{Names: []string{"s1", "s2"}, Expected: 2}
+	p := RevokeParams{Keys: ks, Resolver: fk, Servers: 2}
+	fk.all = []string{at(1_700_000_000), at(1_700_000_500)}
+	got, revoked, err := KeyRevocationTime(context.Background(), p, u)
+	if err != nil || !revoked || got.Unix() != 1_700_000_500 {
+		t.Fatalf("two revoking copies: %v %v %v", got, revoked, err)
+	}
+	fk.all = []string{clean, at(1_700_000_000)}
+	if got, revoked, err = KeyRevocationTime(context.Background(), p, u); err != nil || !revoked || got.Unix() != 1_700_000_000 {
+		t.Fatalf("one revoking copy: %v %v %v", got, revoked, err)
+	}
+	fk.all = []string{clean, clean}
+	if _, revoked, err = KeyRevocationTime(context.Background(), p, u); err != nil || revoked {
+		t.Fatalf("clean copies: %v %v", revoked, err)
+	}
+	fk.all = []string{clean}
+	if _, _, err = KeyRevocationTime(context.Background(), p, u); err == nil {
+		t.Fatal("a silent server was read as clean")
+	}
+}
