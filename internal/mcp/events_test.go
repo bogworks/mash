@@ -19,12 +19,16 @@ type fakeSrc struct {
 	at          time.Time
 	trust       sap.Trust
 	body        string // when set, every message has this body
+	err         error  // when set, Bounds fails with it
 }
 
 func (f *fakeSrc) StreamName() string { return "INBOX_x" }
 func (f *fakeSrc) Bounds(context.Context) (int64, uint64, uint64, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.err != nil {
+		return 0, 0, 0, f.err
+	}
 	return f.created, f.first, f.last, nil
 }
 func (f *fakeSrc) add(n int) {
@@ -127,7 +131,7 @@ func TestPollNullThenCursor(t *testing.T) {
 	}
 	e := evs[0].(map[string]any)
 	d := e["data"].(map[string]any)
-	if e["eventId"] != "INBOX_x:5" || d["number"].(float64) != 5 || d["body_quoted"] != "> m5\n> line2" || d["preview"] != "m5" ||
+	if e["eventId"] != "INBOX_x:100:5" || d["number"].(float64) != 5 || d["body_quoted"] != "> m5\n> line2" || d["preview"] != "m5" ||
 		d["trust"] != "verified" || d["kind"] == nil {
 		t.Fatalf("%v", e)
 	}
@@ -252,5 +256,53 @@ func TestStreamStaleIdentityOpensTruncated(t *testing.T) {
 	p := h.next(t)["params"].(map[string]any)
 	if p["cursor"] != "s1:200:5" || p["truncated"] != true {
 		t.Fatalf("%v", p)
+	}
+}
+
+func TestStreamGapThenEventsSendsTruncatedActiveFirst(t *testing.T) {
+	old := StreamReadEvery
+	StreamReadEvery = 20 * time.Millisecond
+	t.Cleanup(func() { StreamReadEvery = old })
+	src := &fakeSrc{created: 100, first: 1, last: 2, at: time.Now()}
+	h := eventsServer(t, src)
+	h.send(t, `{"jsonrpc":"2.0","id":"s","method":"events/stream","params":{"name":"mail.received","cursor":"s1:100:2","heartbeatMs":60000}}`)
+	if a := h.next(t); a["method"] != "notifications/events/active" {
+		t.Fatalf("%v", a)
+	}
+	// Messages 3 and 4 expire; 5 and 6 remain.
+	src.mu.Lock()
+	src.first, src.last = 5, 6
+	src.mu.Unlock()
+	a := h.next(t)
+	p, _ := a["params"].(map[string]any)
+	if a["method"] != "notifications/events/active" || p["truncated"] != true || p["cursor"] != "s1:100:4" {
+		t.Fatalf("want active(truncated) first: %v", a)
+	}
+	for _, want := range []string{"s1:100:5", "s1:100:6"} {
+		e := h.next(t)
+		if e["method"] != "notifications/events/event" || e["params"].(map[string]any)["cursor"] != want {
+			t.Fatalf("%v", e)
+		}
+	}
+}
+
+func TestStreamEndsWhenSourceGoneOrReadsKeepFailing(t *testing.T) {
+	old := StreamReadEvery
+	StreamReadEvery = 10 * time.Millisecond
+	t.Cleanup(func() { StreamReadEvery = old })
+	for name, err := range map[string]error{"gone": fmt.Errorf("x: %w", ErrSourceGone), "errors": fmt.Errorf("boom")} {
+		src := &fakeSrc{created: 100, first: 1, last: 2, at: time.Now()}
+		h := eventsServer(t, src)
+		h.send(t, `{"jsonrpc":"2.0","id":"s","method":"events/stream","params":{"name":"mail.received","cursor":null}}`)
+		if a := h.next(t); a["method"] != "notifications/events/active" {
+			t.Fatalf("%s: %v", name, a)
+		}
+		src.mu.Lock()
+		src.err = err
+		src.mu.Unlock()
+		e := h.next(t)
+		if e["id"] != "s" || e["error"] == nil {
+			t.Fatalf("%s: want an error ending the stream: %v", name, e)
+		}
 	}
 }

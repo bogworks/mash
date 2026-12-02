@@ -42,12 +42,15 @@ methods. With it on:
 
 * `server/discover` advertises the extension `io.modelcontextprotocol/events`, and `events/list`, `events/poll` and
   `events/stream` serve one event type, `mail.received`, delivery `poll` and `push`. `events/stream` re-reads the inbox
-  every 500 ms.
+  every 500 ms; it ends with an error when the session no longer holds the endpoint or three reads in a row fail, and the
+  client subscribes again.
 * An event is one stored message: `number`, `from`, `trust` (the same labels as the hooks), `kind`, `urgent`,
   `reply_to`, `at`, `preview` and `body_quoted`, the body with every line prefixed `> ` as the hooks show it.
-* The cursor is `s1:<created>:<seq>`: the inbox stream's creation time and the last inbox number delivered. A null
+* The cursor is `s1:<created>:<seq>`: the inbox stream's creation time (unix nanoseconds, its identity) and the last inbox number delivered. An event's
+  `eventId` is `<stream>:<created>:<seq>`, so a recreated inbox never repeats one. A null
   cursor starts from now. A cursor below the stream's first message, or from a different stream (one recreated), is
-  answered `truncated: true` with a fresh cursor at the end; the client re-reads the inbox with the `inbox` tool.
+  answered `truncated: true` with a fresh cursor at the end (on a stream, `notifications/events/active` with
+  `truncated: true` comes before any surviving event whenever something was lost); the client re-reads the inbox with the `inbox` tool.
 * Polling and streaming only read. They never acknowledge a message or change what mash counts as new, so the hooks
   still show the mail.
 * Only `events/*` and discover are added. The modern handshake is not implemented for the rest of the server: a client

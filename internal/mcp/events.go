@@ -12,6 +12,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -34,12 +35,19 @@ const (
 // EventSource is what the events methods read: the endpoint's inbox stream.
 type EventSource interface {
 	StreamName() string
-	// Bounds is the stream's creation time (unix seconds) and its first and last sequence (first is 0 or last+1
+	// Bounds is the stream's creation time (unix nanoseconds) and its first and last sequence (first is 0 or last+1
 	// when it holds nothing).
 	Bounds(ctx context.Context) (created int64, first, last uint64, err error)
 	// After is up to limit messages above seq, oldest first (forged mail is left out).
 	After(ctx context.Context, seq uint64, limit int) ([]render.Mail, error)
 }
+
+// ErrSourceGone is what an EventSource returns (wrapped is fine) when its endpoint can no longer be read for good: the
+// session was superseded or closed. An open events/stream ends with an error on seeing it; the client resubscribes.
+var ErrSourceGone = errors.New("mail is no longer available to this session")
+
+// streamMaxReadErrors is how many reads in a row may fail before an open events/stream ends.
+const streamMaxReadErrors = 3
 
 // StreamReadEvery is how often an open events/stream re-reads the inbox, and nextPollMs the poll interval offered
 // to pollers. They are variables so tests can shorten them.
@@ -116,8 +124,8 @@ func eventsList() map[string]any {
 	}}}
 }
 
-// A cursor is "s1:<created>:<seq>": the inbox stream's creation time (unix seconds) and the last sequence handled.
-// The creation time is the stream's identity: a cursor from another stream (it was recreated) is not honoured.
+// A cursor is "s1:<created>:<seq>": the inbox stream's creation time (unix nanoseconds) and the last sequence
+// handled. The creation time is the stream's identity: a cursor from another stream (it was recreated) is not honoured.
 func cursorOf(created int64, seq uint64) string {
 	return "s1:" + strconv.FormatInt(created, 10) + ":" + strconv.FormatUint(seq, 10)
 }
@@ -144,14 +152,14 @@ func parseCursor(c *string) (created int64, seq uint64, isNull bool, err error) 
 	return created, seq, false, nil
 }
 
-func occurrence(src EventSource, m render.Mail) map[string]any {
+func occurrence(src EventSource, created int64, m render.Mail) map[string]any {
 	d := map[string]any{"number": m.Seq, "from": sap.Display(m.From), "trust": string(m.Trust), "kind": m.Kind.String(),
 		"urgent": m.Urgent, "at": m.At.UTC().Format(time.RFC3339), "preview": render.Preview(m.Body),
 		"body_quoted": render.Quote(m.Body)}
 	if m.ReplyTo != 0 {
 		d["reply_to"] = m.ReplyTo
 	}
-	return map[string]any{"eventId": src.StreamName() + ":" + strconv.FormatUint(m.Seq, 10), "name": eventsName,
+	return map[string]any{"eventId": src.StreamName() + ":" + strconv.FormatInt(created, 10) + ":" + strconv.FormatUint(m.Seq, 10), "name": eventsName,
 		"timestamp": m.At.UTC().Format(time.RFC3339Nano), "data": d}
 }
 
@@ -161,6 +169,7 @@ func occurrence(src EventSource, m render.Mail) map[string]any {
 type scanResult struct {
 	events    []map[string]any
 	created   int64
+	start     uint64 // the position before the events: the cursor once a gap or another stream was skipped
 	cur       uint64
 	hasMore   bool
 	truncated bool
@@ -176,6 +185,7 @@ func scan(ctx context.Context, src EventSource, a evArgs, createdWas int64, afte
 	r := scanResult{created: created}
 	if created != createdWas {
 		r.cur, r.truncated = last, true
+		r.start = last
 		return r, nil
 	}
 	if first > 0 && after+1 < first {
@@ -188,7 +198,7 @@ func scan(ctx context.Context, src EventSource, a evArgs, createdWas int64, afte
 	if err != nil {
 		return scanResult{}, err
 	}
-	r.cur = after
+	r.start, r.cur = after, after
 	if len(mails) > 0 {
 		r.cur = mails[len(mails)-1].Seq
 	}
@@ -203,7 +213,7 @@ func scan(ctx context.Context, src EventSource, a evArgs, createdWas int64, afte
 			continue
 		}
 		if a.match(m) {
-			r.events = append(r.events, occurrence(src, m))
+			r.events = append(r.events, occurrence(src, created, m))
 		}
 	}
 	return r, nil
@@ -355,6 +365,7 @@ func (s *Server) startStream(parent context.Context, id json.RawMessage, src Eve
 		}
 		s.notifyEv("notifications/events/active", id, map[string]any{"cursor": cursorOf(created, cur), "truncated": trunc, "heartbeatMs": hb})
 		lastMsg := time.Now()
+		readErrs := 0
 		tick := time.NewTicker(StreamReadEvery)
 		defer tick.Stop()
 		for {
@@ -366,11 +377,21 @@ func (s *Server) startStream(parent context.Context, id json.RawMessage, src Eve
 			for {
 				r, err := scan(ctx, src, a, created, cur, defaultMaxEvents, maxAge)
 				if err != nil {
+					if ctx.Err() != nil {
+						return
+					}
+					readErrs++
+					if errors.Is(err, ErrSourceGone) || readErrs >= streamMaxReadErrors {
+						_ = s.fail(id, -32603, "the stream ended: "+err.Error()+"; subscribe again")
+						return
+					}
 					break
 				}
+				readErrs = 0
 				maxAge = 0 // the age floor applies to the replay at open only
-				if r.truncated && len(r.events) == 0 && (r.cur != cur || r.created != created) {
-					s.notifyEv("notifications/events/active", id, map[string]any{"cursor": cursorOf(r.created, r.cur), "truncated": true, "heartbeatMs": hb})
+				if r.truncated && (len(r.events) > 0 || r.cur != cur || r.created != created) {
+					// before any surviving event: what came before it is gone
+					s.notifyEv("notifications/events/active", id, map[string]any{"cursor": cursorOf(r.created, r.start), "truncated": true, "heartbeatMs": hb})
 				}
 				for _, e := range r.events {
 					e["cursor"] = cursorOf(r.created, e["data"].(map[string]any)["number"].(uint64)) // position after this event

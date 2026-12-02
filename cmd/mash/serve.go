@@ -337,7 +337,7 @@ func serve(parent context.Context, cfg config.Config, cfgErr error, adapter host
 		if err != nil {
 			return nil, err
 		}
-		return mailEvents{ep}, nil
+		return mailEvents{ep: ep, gone: func() bool { st := state.Load(); return st == nil || st.ep != ep }}, nil
 	}
 	// Each ended tool call is evidence for the hookless detector (endpoint/hookless.go): a hook runs after every
 	// successful tool call, so two calls well apart with no hook between them mean the hooks do not run.
@@ -953,16 +953,25 @@ func retrySpool(ctx context.Context, ep *endpoint.Endpoint, mk func() (spool.Spo
 }
 
 // mailEvents is the MCP Events source (the `events` feature): the endpoint's inbox, read without acking.
-type mailEvents struct{ ep *endpoint.Endpoint }
+type mailEvents struct {
+	ep   *endpoint.Endpoint
+	gone func() bool // the session no longer holds ep (superseded, lost, closed): an open stream must end
+}
 
 func (m mailEvents) StreamName() string {
 	return m.ep.InboxStreamName()
 }
 
 func (m mailEvents) Bounds(ctx context.Context) (int64, uint64, uint64, error) {
+	if m.gone() {
+		return 0, 0, 0, mcp.ErrSourceGone
+	}
 	return m.ep.InboxBounds(ctx)
 }
 
 func (m mailEvents) After(ctx context.Context, seq uint64, limit int) ([]render.Mail, error) {
+	if m.gone() {
+		return nil, mcp.ErrSourceGone
+	}
 	return m.ep.InboxAfter(ctx, seq, limit)
 }
