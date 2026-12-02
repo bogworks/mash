@@ -55,9 +55,9 @@ Chosen option: "A standing mashctl operation with delivery to the endpoint's inb
   its sender. The receiver does not use the label: the JWT inside is signed by the account or the key that signed
   the current credential, a stronger proof than an endpoint's signature, and the receiver checks are the gate, so a
   forged, replayed or rolled-back delivery replaces nothing. The handler takes a delivery before the endpoint's
-  refusal of unverified mail. This is not a departure from the standing rule that all mash mail is signed: the
-  credential is the signed payload, a delivery is never shown to the session as mail (only mash's own one-line
-  report of it), and nothing else rides on the header.
+  refusal of unverified mail. This is not a departure from the standing rule that all mash mail is signed (ADR
+  0017, mash order 22): the credential is the signed payload, a delivery is never shown to the session as mail (only
+  mash's own one-line report of it), and nothing else rides on the header.
 * **Receiver checks.** The delivery is a JWT alone, with no seed. Its signature is valid. It is for the same account
   as the current credential. It is signed by the account's own key, or by the key that signed the current credential,
   with the same account. The endpoint cannot see the account's other signing keys, so it trusts only what it already
