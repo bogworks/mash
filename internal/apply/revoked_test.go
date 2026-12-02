@@ -74,7 +74,7 @@ func TestKeyRevokedCoversEveryServer(t *testing.T) {
 	}
 }
 
-func TestKeyRevocationTimeIsTheLatestCopy(t *testing.T) {
+func TestKeyRevocationIsTheLatestAndEarliestCopy(t *testing.T) {
 	ks, fk := setup(t)
 	op, _, _ := ks.Operator()
 	_, apub, _ := ks.Account()
@@ -93,20 +93,20 @@ func TestKeyRevocationTimeIsTheLatestCopy(t *testing.T) {
 	fk.servers = ServerSet{Names: []string{"s1", "s2"}, Expected: 2}
 	p := RevokeParams{Keys: ks, Resolver: fk, Servers: 2}
 	fk.all = []string{at(1_700_000_000), at(1_700_000_500)}
-	got, revoked, err := KeyRevocationTime(context.Background(), p, u)
-	if err != nil || !revoked || got.Unix() != 1_700_000_500 {
-		t.Fatalf("two revoking copies: %v %v %v", got, revoked, err)
+	got, err := KeyRevocation(context.Background(), p, u)
+	if err != nil || !got.Any || !got.All || got.Latest.Unix() != 1_700_000_500 || got.Earliest.Unix() != 1_700_000_000 {
+		t.Fatalf("two revoking copies: %+v %v", got, err)
 	}
 	fk.all = []string{clean, at(1_700_000_000)}
-	if got, revoked, err = KeyRevocationTime(context.Background(), p, u); err != nil || !revoked || got.Unix() != 1_700_000_000 {
-		t.Fatalf("one revoking copy: %v %v %v", got, revoked, err)
+	if got, err = KeyRevocation(context.Background(), p, u); err != nil || !got.Any || got.All || got.Latest.Unix() != 1_700_000_000 || !got.Earliest.IsZero() {
+		t.Fatalf("one revoking copy: %+v %v", got, err)
 	}
 	fk.all = []string{clean, clean}
-	if _, revoked, err = KeyRevocationTime(context.Background(), p, u); err != nil || revoked {
-		t.Fatalf("clean copies: %v %v", revoked, err)
+	if got, err = KeyRevocation(context.Background(), p, u); err != nil || got.Any || got.All {
+		t.Fatalf("clean copies: %+v %v", got, err)
 	}
 	fk.all = []string{clean}
-	if _, _, err = KeyRevocationTime(context.Background(), p, u); err == nil {
+	if _, err = KeyRevocation(context.Background(), p, u); err == nil {
 		t.Fatal("a silent server was read as clean")
 	}
 }
