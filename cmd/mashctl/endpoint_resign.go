@@ -318,7 +318,7 @@ func (r *resignRun) look(ctx context.Context) (resignSeen, error) {
 		return s, epErrOf(addr, "server", admin.RewordUnavailable(err.Error()))
 	}
 	if times.Truncated || (times.Limit > 0 && times.Revisions+1 >= times.Limit) {
-		return s, r.refuse("the issue record of %s is full: it keeps %d entries of one key and a new one would drop the oldest", addr, times.Limit)
+		return s, r.refuse("the issue record of %s is full: it keeps %d entries of one key and a new one would drop the oldest; a reissue gives the endpoint a new key", addr, times.Limit).WithHint("mashctl endpoint reissue " + addr.String())
 	}
 	s.revokedAt, s.revoked, err = keyRevokedAt(ctx, r.cfg, r.env, r.servers, pub)
 	if err != nil {
