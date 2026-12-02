@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/nats-io/nkeys"
 
 	"github.com/bogworks/mash/internal/natsauth"
@@ -129,7 +132,7 @@ func TestTakeCredentialRefusalsReportAndReplaceNothing(t *testing.T) {
 		mention string
 	}{
 		"another key":     {credIssue(t, w.signer, acctPub, otherUser, w.addr.String(), 2000), "different key"},
-		"older":           {w.jwt(t, w.addr.String(), 1000), "not issued later"},
+		"older":           {w.jwt(t, w.addr.String(), 999), "not issued later"},
 		"another account": {credIssue(t, otherAcct, otherAcctPub, w.userPub, w.addr.String(), 2000), "different account"},
 		"another name":    {w.jwt(t, "o.dev.zed", 2000), "not named for this endpoint"},
 		"not a JWT":       {"hello", "not a user JWT"},
@@ -372,5 +375,69 @@ func (e *Endpoint) noneUnacked(t *testing.T) {
 			t.Fatalf("consumer holds %d unacked and %d pending", ci.NumAckPending, ci.NumPending)
 		}
 		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func TestTakeCredentialAlreadyInstalledIsTaken(t *testing.T) {
+	w := newCredWorld(t)
+	tok := w.jwt(t, w.addr.String(), 2000)
+	if taken, _, err := TakeCredential(w.path, w.addr, credHdr(CredentialVersion), []byte(tok)); !taken || err != nil {
+		t.Fatalf("first delivery: taken=%v err=%v", taken, err)
+	}
+	installed := credMust[[]byte](t)(os.ReadFile(w.path))
+	// The same JWT again, with trailing whitespace: it is installed, so it is taken, and the file is not touched.
+	taken, report, err := TakeCredential(w.path, w.addr, credHdr(CredentialVersion), []byte(tok+"\n"))
+	if !taken || err != nil {
+		t.Fatalf("taken=%v err=%v report=%q", taken, err, report)
+	}
+	if !strings.Contains(report, "already in the creds file") || strings.Contains(report, tok) {
+		t.Fatalf("report %q", report)
+	}
+	if now := credMust[[]byte](t)(os.ReadFile(w.path)); !bytes.Equal(now, installed) {
+		t.Fatal("the creds file changed")
+	}
+	// A different JWT of the same iat is still refused as not newer.
+	other := w.jwt(t, w.addr.String(), 2000)
+	if other != tok {
+		if taken, _, err := TakeCredential(w.path, w.addr, credHdr(CredentialVersion), []byte(other)); taken || err == nil {
+			t.Fatalf("a different JWT of the same iat: taken=%v err=%v", taken, err)
+		}
+	}
+}
+
+// lostMsg is a jetstream.Msg that counts the acknowledgments it gets.
+type lostMsg struct {
+	jetstream.Msg
+	hdr             nats.Header
+	data            []byte
+	naks, acks, dak int
+}
+
+func (m *lostMsg) Headers() nats.Header            { return m.hdr }
+func (m *lostMsg) Data() []byte                    { return m.data }
+func (m *lostMsg) Nak() error                      { m.naks++; return nil }
+func (m *lostMsg) Ack() error                      { m.acks++; return nil }
+func (m *lostMsg) DoubleAck(context.Context) error { m.dak++; return nil }
+
+func TestHandleCredentialLeaseLostAfterSwapNaksAndDoesNotReconnect(t *testing.T) {
+	w := newCredWorld(t)
+	tok := w.jwt(t, w.addr.String(), 2000)
+	e := &Endpoint{ident: w.addr, log: log.New(io.Discard, "", 0)} // nc is nil: a reconnect would panic
+	e.cfg.Creds = w.path
+	notified := 0
+	e.ReportCredentials(func(string) { notified++ })
+	setVar(t, &afterTakeCredential, func() { e.leaseGone.Store(true) })
+	m := &lostMsg{hdr: credHdr(CredentialVersion), data: []byte(tok)}
+	e.handleCredential(m)
+	if m.naks != 1 || m.acks != 0 || m.dak != 0 {
+		t.Fatalf("naks=%d acks=%d double-acks=%d, want one nak and no ack", m.naks, m.acks, m.dak)
+	}
+	if notified != 0 {
+		t.Fatalf("the session was notified %d times by a delivery that is redelivered", notified)
+	}
+	// The file was swapped before the loss; the redelivery finds it installed.
+	taken, _, err := TakeCredential(w.path, w.addr, m.hdr, m.data)
+	if !taken || err != nil {
+		t.Fatalf("redelivery: taken=%v err=%v", taken, err)
 	}
 }

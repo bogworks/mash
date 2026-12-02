@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/nats-io/nkeys"
 
 	"github.com/bogworks/mash/internal/credswap"
 	"github.com/bogworks/mash/internal/sap"
@@ -26,6 +28,9 @@ const maxCredentialBody = 16 << 10
 // report is one plain line for the person or agent, and the JWT is never in it.
 //
 //   - A delivery that passes credswap.Check replaces the creds file (same seed, the delivered JWT): taken is true, err nil.
+//   - A delivery that credswap refuses as not newer, whose JWT is exactly the one the creds file already holds, is taken
+//     too (an earlier handling swapped the file but did not finish): taken is true, err nil, and the report says the
+//     credential is already in the creds file. The caller reconnects, as the connection may still use the old JWT.
 //   - A delivery that fails, or of a version this mash does not read, replaces nothing: taken is false and err names
 //     the failed check.
 //
@@ -45,6 +50,9 @@ func TakeCredential(credsPath string, addr sap.Address, hdr nats.Header, body []
 	}
 	delivered := string(body)
 	if err := credswap.Swap(credsPath, delivered, credswap.Want{Address: addr.String()}); err != nil {
+		if errors.Is(err, credswap.ErrNotNewer) && installedJWT(credsPath) == strings.TrimSpace(delivered) {
+			return true, "mash found this credential already in the creds file for this endpoint", nil
+		}
 		return false, refusedLine(err), err
 	}
 	issued := ""
@@ -53,6 +61,24 @@ func TakeCredential(credsPath string, addr sap.Address, hdr nats.Header, body []
 	}
 	return true, "mash took a new credential for this endpoint" + issued, nil
 }
+
+// installedJWT is the JWT of the creds file at path, or "" when it cannot be read. It is a read-only look and takes no
+// lock: a comparison with a delivery that has just been refused as not newer.
+func installedJWT(path string) string {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	tok, err := nkeys.ParseDecoratedJWT(b)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(tok)
+}
+
+// afterTakeCredential is called by handleCredential after TakeCredential and before the lease is checked again; tests
+// set it to lose the lease at that point.
+var afterTakeCredential = func() {}
 
 // refusedLine is the report of a failed check: credswap's text without its package prefix.
 func refusedLine(err error) string {
@@ -102,6 +128,14 @@ func (e *Endpoint) handleCredential(m jetstream.Msg) {
 		return
 	}
 	taken, report, _ := TakeCredential(e.cfg.Creds, e.ident, m.Headers(), m.Data())
+	afterTakeCredential()
+	// The lease may be lost during the swap: the new holder would redo it. Neither ack, notify nor reconnect; release the
+	// message so the holder is redelivered it, and a delivery whose JWT is already in the file is then taken as installed.
+	if !e.mayAck(pending{}) {
+		e.log.Printf("the lease was lost while a credential delivery was handled; it is released to the holder, not acknowledged")
+		_ = m.Nak()
+		return
+	}
 	e.log.Printf("%s", report)
 	e.credMu.Lock()
 	e.credLast = report
