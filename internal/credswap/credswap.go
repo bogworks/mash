@@ -214,18 +214,29 @@ func claimsOf(current []byte) (*jwt.UserClaims, error) {
 // "<path>.lock". Swap holds it from the read to the rename, so two deliveries cannot cross: the one that waits re-reads
 // the file and is judged against the newer credential. "mash join" takes no lock; the re-read before the rename is a
 // best-effort check that narrows, but cannot close, the window for it, so such a writer can still be overwritten. If
-// path is a symlink, Swap resolves it once after taking the lock and replaces the file it points to, not the link. A
-// failed check, a changed file or a lock held too long replaces nothing. The file is read as the rest of mash reads
-// creds (config.ReadCredsFile): a regular file, not readable by other users.
+// path is a symlink, Swap resolves it once after taking the lock and replaces the file it points to, not the link; it
+// then also takes "<resolved>.lock", so every alias of one file contends on that file's lock. A failed check, a changed
+// file or a lock held too long replaces nothing. The file is read as the rest of mash reads creds
+// (config.ReadCredsFile): a regular file, not readable by other users.
 func Swap(path, delivered string, want Want) error {
 	unlock, err := lockFile(path)
 	if err != nil {
 		return err
 	}
 	defer unlock()
+	supplied := path
 	path, err = filepath.EvalSymlinks(path)
 	if err != nil {
 		return fmt.Errorf("credswap: %w", err)
+	}
+	if path != supplied {
+		// The supplied path's lock first, then the resolved file's. A swap through the target alone takes only the
+		// resolved lock, so this order cannot deadlock.
+		unlockResolved, err := lockFile(path)
+		if err != nil {
+			return err
+		}
+		defer unlockResolved()
 	}
 	cur, err := config.ReadCredsFile(path)
 	if err != nil {

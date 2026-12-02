@@ -350,6 +350,49 @@ func TestConcurrentSwapsKeepTheNewest(t *testing.T) {
 	}
 }
 
+func TestConcurrentSwapsThroughASymlinkAndItsTargetKeepTheNewest(t *testing.T) {
+	defer func() { afterCheck = func() {} }()
+	for i := 0; i < 100; i++ {
+		w := newWorld(t)
+		target := w.file(t)
+		link := filepath.Join(t.TempDir(), "link.creds")
+		fatal(t, os.Symlink(target, link))
+		older, newer := w.newJWT(t, addr, 2000), w.newJWT(t, addr, 3000)
+		// Hold the first swap to reach the hook until the second does, or briefly, so both re-read together when
+		// nothing serializes them.
+		var mu sync.Mutex
+		var arrived int
+		both := make(chan struct{})
+		afterCheck = func() {
+			mu.Lock()
+			arrived++
+			if arrived == 2 {
+				close(both)
+			}
+			mu.Unlock()
+			select {
+			case <-both:
+			case <-time.After(20 * time.Millisecond):
+			}
+		}
+		var wg sync.WaitGroup
+		for _, c := range []struct{ via, jwt string }{{link, older}, {target, newer}} {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				err := Swap(c.via, c.jwt, Want{Address: addr})
+				if err != nil && !errors.Is(err, ErrNotNewer) && !errors.Is(err, ErrChanged) {
+					t.Error(err)
+				}
+			}()
+		}
+		wg.Wait()
+		if tok := str(t)(nkeys.ParseDecoratedJWT(raw(t)(os.ReadFile(target)))); tok != newer {
+			t.Fatalf("round %d: the file does not hold the newest credential", i)
+		}
+	}
+}
+
 func TestLockFileStaysAndABusyLockReplacesNothing(t *testing.T) {
 	w := newWorld(t)
 	p := w.file(t)
