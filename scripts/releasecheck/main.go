@@ -1109,10 +1109,14 @@ func signedFromAt(o Options, x string) (version string, ok bool, err error) {
 	return version, ok, nil
 }
 
-// cutoverMode is the cutover version recorded at x and whether tag is at or above it (keyless).
+// cutoverMode is the cutover version recorded at x and whether tag is at or above it (keyless). It also validates the
+// signed-from record at x with signedFromAt, so every pre-tag caller fails closed on a malformed one before a tag is pushed.
 func cutoverMode(o Options, x, tag string) (cutover string, keyless bool, err error) {
 	cutover, ok, err := cutoverAt(o, x)
 	if err != nil || !ok {
+		return "", false, err
+	}
+	if _, _, err := signedFromAt(o, x); err != nil {
 		return "", false, err
 	}
 	c, _ := parseSemver(cutover) // cutoverAt vouched for it
