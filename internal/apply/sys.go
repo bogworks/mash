@@ -95,6 +95,11 @@ const LookupFullWindow = -1
 // to answer a lookup (#1522), so it is no shorter than lookupTimeout.
 const lookupFullWindow = max(appliedWindow, lookupTimeout)
 
+// RevokeWorstCase is the longest a revocation's reads and push can take when every reply arrives at the end of its
+// window: two attempts of two base lookups (AppliedAll then the full-window LookupAll), the push's ack wait, and two
+// read-back tries with the wait between them. A caller's deadline must be no shorter.
+const RevokeWorstCase = 4*(appliedWindow+lookupFullWindow) + ackWait + 2*(appliedWindow+lookupFullWindow) + defaultVerifyWait
+
 // LookupAll asks every server's resolver for the account's JWT and collects the replies on a fresh inbox. It waits up
 // to lookupTimeout for the first; then, with expect > 0, until expect replies arrived or ackWait has passed since the
 // first; with expect == 0 until settleTimeout passes without a new reply; with LookupFullWindow until lookupFullWindow
