@@ -18,6 +18,8 @@ import (
 
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nkeys"
+
+	"github.com/bogworks/mash/internal/config"
 )
 
 // Each sentinel names one failed check. Check wraps one, so errors.Is tells which.
@@ -32,6 +34,8 @@ var (
 	ErrWrongSigner = errors.New("the JWT is not signed by this endpoint's account key or the key that signed its current credential")
 	// ErrNotValidNow marks a JWT that is expired or not yet valid.
 	ErrNotValidNow = errors.New("the JWT is expired or not yet valid")
+	// ErrIssuedInFuture marks a JWT whose issued-at is later than now plus clockSkew.
+	ErrIssuedInFuture = errors.New("the JWT is issued in the future")
 	// ErrLockTimeout marks a creds file whose lock another writer held for too long.
 	ErrLockTimeout = errors.New("the creds file is locked by another writer")
 	// ErrWrongAccount marks a JWT for another account than the current credential's.
@@ -56,6 +60,11 @@ type Want struct {
 
 // seedRE finds a bare user seed in a delivery.
 var seedRE = regexp.MustCompile(`\bSU[A-Z2-7]{50,}`)
+
+// clockSkew is how far ahead of this endpoint's clock a delivered JWT's issued-at may be. The JWT is signed on the
+// operator's host, whose clock may run slightly ahead of the endpoint's. A larger iat is refused: once swapped in, it
+// would make every ordinary later credential fail the strictly-newer check until that date.
+var clockSkew = 5 * time.Minute
 
 // lockWait is how long Swap waits for the lock beside the creds file.
 var lockWait = 10 * time.Second
@@ -85,7 +94,9 @@ func lockFile(path string) (func(), error) {
 	}
 }
 
-// afterCheck runs between the check and the final read before the rename; tests use it to change the file there.
+// afterCheck runs between the check and the final read before the rename; tests use it to change the file there. The
+// final read is a best-effort check: it narrows, but cannot close, the window for a writer that takes no lock, because
+// the read and the rename are two operations. Every writer of the creds file must take "<path>.lock".
 var afterCheck = func() {}
 
 func fail(sentinel error, format string, a ...any) error {
@@ -107,7 +118,8 @@ func account(uc *jwt.UserClaims) string {
 //   - it is for the same account as the current credential;
 //   - it is signed by the account's own key, or by the key that signed the current credential (the endpoint cannot see
 //     the account's other signing keys, so it trusts only what it already holds);
-//   - it is valid now: not expired and not before its start;
+//   - it is valid now: not expired and not before its start (ErrNotValidNow);
+//   - it is not issued in the future: its iat is at most clockSkew after now (ErrIssuedInFuture, a sentinel of its own);
 //   - its name is want.Address;
 //   - its subject is the public key of the seed in the creds file;
 //   - it was issued strictly later than the current credential.
@@ -151,8 +163,12 @@ func Check(current []byte, delivered string, want Want) (*jwt.UserClaims, error)
 		return nil, fail(ErrWrongSigner, "it is signed by %s", uc.Issuer)
 	}
 	// An exp or nbf of 0 means no limit.
-	if now := time.Now().Unix(); (uc.Expires != 0 && uc.Expires <= now) || uc.NotBefore > now {
+	now := time.Now().Unix()
+	if (uc.Expires != 0 && uc.Expires <= now) || uc.NotBefore > now {
 		return nil, fail(ErrNotValidNow, "it is expired or not yet valid")
+	}
+	if uc.IssuedAt > now+int64(clockSkew/time.Second) {
+		return nil, fail(ErrIssuedInFuture, "issued at %d, which is more than %s after now (%d)", uc.IssuedAt, clockSkew, now)
 	}
 	if want.Address == "" || uc.Name != want.Address {
 		return nil, fail(ErrWrongName, "it is named %q, not %q", uc.Name, want.Address)
@@ -180,16 +196,20 @@ func claimsOf(current []byte) (*jwt.UserClaims, error) {
 
 // Swap replaces the creds file at path with one that holds delivered and the seed already in the file. It reads the
 // file, runs Check on what it read, writes a 0600 temp file in the same directory, syncs it, and renames it over path
-// only if the file still holds the bytes Check judged. Every Swap of a path holds an exclusive lock on "<path>.lock"
-// from the read to the rename, so two deliveries cannot cross: the one that waits re-reads the file and is judged
-// against the newer credential. A failed check, a changed file or a lock held too long replaces nothing.
+// only if the file still holds the bytes Check judged. Every writer of the creds file takes an exclusive lock on
+// "<path>.lock" (mash's own do: Swap, and mashctl's reissue and resign). Swap holds it from the read to the rename, so
+// two deliveries cannot cross: the one that waits re-reads the file and is judged against the newer credential. The
+// re-read before the rename is a best-effort check that narrows, but cannot close, the window for a writer that takes
+// no lock; such a writer can still be overwritten. A failed check, a changed file or a lock held too long replaces
+// nothing. The file is read as the rest of mash reads creds (config.ReadCredsFile): a regular file, not readable by
+// other users.
 func Swap(path, delivered string, want Want) error {
 	unlock, err := lockFile(path)
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	cur, err := os.ReadFile(path)
+	cur, err := config.ReadCredsFile(path)
 	if err != nil {
 		return fmt.Errorf("credswap: %w", err)
 	}
@@ -241,8 +261,9 @@ func Swap(path, delivered string, want Want) error {
 		return fmt.Errorf("credswap: %w", werr)
 	}
 	afterCheck()
-	// Another writer may have changed the file since it was read: replace only the bytes that were judged.
-	if now, err := os.ReadFile(path); err != nil || string(now) != string(cur) {
+	// Best effort: a writer that holds the lock cannot have changed the file, and one that takes no lock can still
+	// change it between this read and the rename. Replace only the bytes that were judged.
+	if now, err := config.ReadCredsFile(path); err != nil || string(now) != string(cur) {
 		return fail(ErrChanged, "%s changed; nothing was written", path)
 	}
 	if err := os.Rename(name, path); err != nil {

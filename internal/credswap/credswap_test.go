@@ -179,6 +179,7 @@ func TestChecksRefuseAndReplaceNothing(t *testing.T) {
 		{"other signing key of the account", issue(t, otherSigner, acctPub, w.userPub, addr, 2000), ErrWrongSigner},
 		{"expired", issueWindow(t, w.signer, acctPub, w.userPub, addr, 2000, 3000, 0), ErrNotValidNow},
 		{"not yet valid", issueWindow(t, w.signer, acctPub, w.userPub, addr, 2000, 0, time.Now().Unix()+3600), ErrNotValidNow},
+		{"issued an hour ahead", w.newJWT(t, addr, time.Now().Unix()+3600), ErrIssuedInFuture},
 		{"wrong name", w.newJWT(t, "alice.dev.other", 2000), ErrWrongName},
 		{"empty name", w.newJWT(t, "", 2000), ErrWrongName},
 		{"other public key", issue(t, w.signer, acctPub, otherPub, addr, 2000), ErrWrongKey},
@@ -266,7 +267,7 @@ func TestSwapKeepsAStricterMode(t *testing.T) {
 	if err := os.Chmod(p, 0o400); err != nil {
 		t.Fatal(err)
 	}
-	if err := Swap(p, w.newJWT(t, addr, int64(time.Now().Unix())+10), Want{Address: addr}); err != nil {
+	if err := Swap(p, w.newJWT(t, addr, 2000), Want{Address: addr}); err != nil {
 		t.Fatal(err)
 	}
 	if fi := stat(t)(os.Stat(p)); fi.Mode().Perm() != 0o400 {
@@ -294,6 +295,14 @@ func TestExpiryZeroMeansNoExpiry(t *testing.T) {
 	acctPub := str(t)(w.acct.PublicKey())
 	now := time.Now().Unix()
 	nj := issueWindow(t, w.signer, acctPub, w.userPub, addr, 2000, now+3600, now-60)
+	if _, err := Check(w.creds, nj, Want{Address: addr}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestIssuedWithinClockSkewPasses(t *testing.T) {
+	w := newWorld(t)
+	nj := w.newJWT(t, addr, time.Now().Unix()+60)
 	if _, err := Check(w.creds, nj, Want{Address: addr}); err != nil {
 		t.Fatal(err)
 	}
