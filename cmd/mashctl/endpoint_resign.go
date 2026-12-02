@@ -336,6 +336,18 @@ func (r *resignRun) look(ctx context.Context) (resignSeen, error) {
 		if !covered && time.Since(iat) < age {
 			s.pendingIat = iat.Unix()
 		}
+		// The mail may be gone (evicted, deleted) or never sent (the record is written before the mail): then there is
+		// nothing to wait for, and the run signs again, as --again does.
+		if s.pendingIat != 0 {
+			id := "credential-" + pub + "-" + strconv.FormatInt(s.pendingIat, 10)
+			held, err := r.adm.HasMail(ctx, addr, resignCredentialHeader, id, iat)
+			if err != nil {
+				return s, epErrOf(addr, "server", admin.RewordUnavailable(err.Error()))
+			}
+			if !held {
+				s.pendingIat = 0
+			}
+		}
 	}
 	// Room for another issue entry is needed only by a run that signs. A pending run signs nothing: it waits for the
 	// credential already sent and cancels the old one, so a full history does not stop it. Truncated also means the
