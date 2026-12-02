@@ -1,0 +1,38 @@
+package admin
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/bogworks/mash/internal/sap"
+)
+
+// ErrInboxTakesNoMail is what PublishMail returns when no stream takes the mail subject of the endpoint: its inbox is
+// parked (suspended) or does not exist.
+var ErrInboxTakesNoMail = errors.New("the endpoint's inbox takes no mail")
+
+// PublishMail stores one mail message in the inbox of addr: it publishes body, with header, on the endpoint's mail
+// subject and returns the stream sequence the inbox acknowledged. It is a plain publish over the admin connection, so
+// the message carries no Agent-Sender header: a receiver labels it absent. The caller sets every header it wants.
+func (a *Admin) PublishMail(ctx context.Context, addr sap.Address, header nats.Header, body []byte) (uint64, error) {
+	if err := addr.Validate(); err != nil {
+		return 0, fmt.Errorf("mash: publish mail: %w", err)
+	}
+	msg := nats.NewMsg(addr.MailSubject())
+	msg.Data = body
+	for k, v := range header {
+		msg.Header[k] = append([]string(nil), v...)
+	}
+	ack, err := a.js.PublishMsg(ctx, msg)
+	if errors.Is(err, jetstream.ErrNoStreamResponse) || errors.Is(err, nats.ErrNoResponders) {
+		return 0, ErrInboxTakesNoMail
+	}
+	if err != nil {
+		return 0, fmt.Errorf("mash: publish mail to %s: %w", addr, err)
+	}
+	return ack.Sequence, nil
+}

@@ -27,6 +27,21 @@ var revokeUsers = revokeUserKeys
 // revokes each user key with apply.RevokeUsers, printing one line per key. It never prints a seed. A non-nil now is the
 // revocation time; nil means the current time.
 func revokeUserKeys(ctx context.Context, cfg config.Config, env func(string) string, servers int, users []string, stdout io.Writer, now func() time.Time) (int, error) {
+	return revokeKeysAt(ctx, cfg, env, servers, users, nil, stdout, now)
+}
+
+// revokeUsersAt revokes user keys, each at its own time (at, by public key); a test replaces it.
+var revokeUsersAt = func(ctx context.Context, cfg config.Config, env func(string) string, servers int, at map[string]time.Time, stdout io.Writer) (int, error) {
+	users := make([]string, 0, len(at))
+	for u := range at {
+		users = append(users, u)
+	}
+	return revokeKeysAt(ctx, cfg, env, servers, users, at, stdout, nil)
+}
+
+// revokeKeysAt is revokeUserKeys with a revocation time per key (apply.RevokeParams.At); a key not in at is revoked at
+// now.
+func revokeKeysAt(ctx context.Context, cfg config.Config, env func(string) string, servers int, users []string, at map[string]time.Time, stdout io.Writer, now func() time.Time) (int, error) {
 	keyDir, err := ctlkeys.DirFor(cfg, env)
 	if err != nil {
 		return 0, err
@@ -45,7 +60,7 @@ func revokeUserKeys(ctx context.Context, cfg config.Config, env func(string) str
 	defer nc.Close()
 	ctx, cancel := context.WithTimeout(ctx, applyDeadline)
 	defer cancel()
-	res, err := apply.RevokeUsers(ctx, apply.RevokeParams{Keys: ks, Resolver: apply.NATS{Conn: nc, Inventory: servers}, Servers: servers, Now: now}, users)
+	res, err := apply.RevokeUsers(ctx, apply.RevokeParams{Keys: ks, Resolver: apply.NATS{Conn: nc, Inventory: servers}, Servers: servers, Now: now, At: at}, users)
 	if err != nil {
 		return 0, err
 	}
@@ -121,22 +136,42 @@ func revokedInAccount(ctx context.Context, cfg config.Config, env func(string) s
 	})
 }
 
+// keyRevokedAt reports when the account JWT revokes the user key pub (the latest time of any server's copy) and whether
+// it does at all; a test replaces it.
+var keyRevokedAt = func(ctx context.Context, cfg config.Config, env func(string) string, servers int, pub string) (time.Time, bool, error) {
+	type answer struct {
+		at      time.Time
+		revoked bool
+	}
+	a, err := readAccountOf(ctx, cfg, env, servers, func(ctx context.Context, p apply.RevokeParams) (answer, error) {
+		at, revoked, err := apply.KeyRevocationTime(ctx, p, pub)
+		return answer{at, revoked}, err
+	})
+	return a.at, a.revoked, err
+}
+
 // readAccount opens the key store, connects with the system account credentials and runs read over every server.
 func readAccount(ctx context.Context, cfg config.Config, env func(string) string, servers int, read func(context.Context, apply.RevokeParams) (bool, error)) (bool, error) {
+	return readAccountOf(ctx, cfg, env, servers, read)
+}
+
+// readAccountOf is readAccount for a read of any result type.
+func readAccountOf[T any](ctx context.Context, cfg config.Config, env func(string) string, servers int, read func(context.Context, apply.RevokeParams) (T, error)) (T, error) {
+	var zero T
 	keyDir, err := ctlkeys.DirFor(cfg, env)
 	if err != nil {
-		return false, err
+		return zero, err
 	}
 	ks, err := ctlkeys.Open(keyDir, cfg.SigningKeyPub)
 	if err != nil {
-		return false, err
+		return zero, err
 	}
 	if _, err := sysCredsPath("", env, cfg); err != nil {
-		return false, err
+		return zero, err
 	}
 	nc, err := connectSys(cfg, "", env)
 	if err != nil {
-		return false, err
+		return zero, err
 	}
 	defer nc.Close()
 	ctx, cancel := context.WithTimeout(ctx, applyDeadline)
