@@ -34,8 +34,9 @@ There is nothing you must do if you run 0.6.1: no endpoint, key or mail changes.
 - **An endpoint could briefly accept mail signed by a replaced key as from that endpoint.** When a sender's key was replaced while the endpoint was reading its record, the endpoint could keep the old key until its next directory poll; it now never takes back a newer record for an older one ([#1759](https://github.com/bogworks/mash/issues/1759)).
 - **`mashctl` no longer mistakes another tool's scoped signing key in a shared NATS account for a leftover mash zone key.** Before, such a key showed up as drift and made `mashctl revoke` refuse. Only a key whose permissions carry the old six-part `agents.mail.*` line counts as a zone key now. ([#1980](https://github.com/bogworks/mash/pull/1980))
 - **`mash status`, its status tool and `mash doctor` no longer make the NATS server log an authentication error on every call.** They probed the server without credentials; they now sign in with the endpoint's credentials when the credentials file is usable. What they show does not change. ([#2049](https://github.com/bogworks/mash/issues/2049))
+- **`mashctl` no longer risks building a revoke or retire on an older account record when one server is slow.** The record a write builds on is now chosen after every stored copy that arrives in the lookup window has been read, so a fast reply can no longer stand in for a slow server's newer record and drop a revocation only that record carried. ([#2090](https://github.com/bogworks/mash/pull/2090))
 
-Known issues: 3 known issues, listed in the [release notes](https://github.com/bogworks/mash/blob/v0.6.2/docs/release-notes/0.6.2.md#known-issues)
+Known issues: 5 known issues, listed in the [release notes](https://github.com/bogworks/mash/blob/v0.6.2/docs/release-notes/0.6.2.md#known-issues)
 Links: [Release notes](https://github.com/bogworks/mash/blob/v0.6.2/docs/release-notes/0.6.2.md), [full changes](https://github.com/bogworks/mash/compare/v0.6.1...v0.6.2), [verify your download](https://github.com/bogworks/mash/blob/v0.6.2/docs/install.md#verify-what-you-download)
 
 ## [0.6.1] - 2026-11-27
