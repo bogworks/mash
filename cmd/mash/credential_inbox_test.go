@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -299,5 +300,63 @@ func TestTakeCredentialsFailsWhenTheScanFails(t *testing.T) {
 	var out bytes.Buffer
 	if code := cliframe.Report(&out, &errb, err, false); code != 1 || !strings.HasPrefix(errb.String(), "error: inbox: ") {
 		t.Fatalf("report: %d %q", code, errb.String())
+	}
+}
+
+// The scan reads the stream with next_by_subj on the endpoint's own mail subject, so the server skips any sequence
+// that holds no message on it. (The inbox stream may not delete messages, so the skip itself cannot be shown here; the
+// requests the scan sends can.)
+func TestTakeCredentialsAsksForTheMailSubjectOnly(t *testing.T) {
+	w := newWorld(t, "a")
+	_, iat0 := credFileOf(t, w, "a")
+	w.mailCredential(t, "a", w.e.Reissue(t, w.env["a"]["MASH_CREDS"], tAddr("a").String(), iat0+5), "1")
+	admin := w.e.Conn(t, w.e.AdminCreds)
+	for range 20 {
+		m := nats.NewMsg(tAddr("a").MailSubject())
+		m.Data = []byte("ordinary")
+		m.Header.Set("Mash-Kind", "fyi")
+		if _, err := admin.RequestMsg(m, 15*time.Second); err != nil {
+			t.Fatalf("publish: %v", err)
+		}
+	}
+	env := envFrom(w.env["a"])
+	cfg, err := config.Load(config.LookupFromFunc(env), env("HOME"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	ep, err := endpoint.OpenClientWith(ctx, cfg, endpoint.ClientOptions{Inbox: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ep.Close()
+	var gets, plain atomic.Int64
+	for _, subj := range []string{"$JS.API.DIRECT.GET.>", "$JS.API.STREAM.MSG.GET.>"} {
+		sub, err := admin.Subscribe(subj, func(m *nats.Msg) {
+			gets.Add(1)
+			var req struct {
+				Seq     uint64 `json:"seq"`
+				NextFor string `json:"next_by_subj"`
+			}
+			if json.Unmarshal(m.Data, &req) != nil || req.NextFor != tAddr("a").MailSubject() || req.Seq == 0 {
+				plain.Add(1)
+			}
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer sub.Unsubscribe()
+	}
+	if err := admin.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	reports, err := ep.TakeCredentials(ctx)
+	if err != nil || len(reports) != 1 || !strings.Contains(reports[0], "mash took a new credential") {
+		t.Fatalf("TakeCredentials: %v %q", err, reports)
+	}
+	time.Sleep(300 * time.Millisecond)
+	if gets.Load() == 0 || plain.Load() != 0 {
+		t.Fatalf("%d gets, %d of them without next_by_subj on the mail subject", gets.Load(), plain.Load())
 	}
 }

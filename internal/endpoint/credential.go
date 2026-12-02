@@ -30,9 +30,10 @@ const maxCredentialBody = 16 << 10
 // report is one plain line for the person or agent, and the JWT is never in it.
 //
 //   - A delivery that passes credswap.Check replaces the creds file (same seed, the delivered JWT): taken is true, err nil.
-//   - A delivery that credswap refuses as not newer, whose JWT is exactly the one the creds file already holds, is taken
-//     too (an earlier handling swapped the file but did not finish): taken is true, err nil, and the report says the
-//     credential is already in the creds file. The caller reconnects, as the connection may still use the old JWT.
+//   - A delivery whose JWT is exactly the one the creds file already holds is taken too, even once it has expired (an
+//     earlier handling swapped the file but did not finish): taken is true, err nil, and the report says the credential
+//     is already in the creds file; credswap is not called. The caller reconnects, as the connection may still use the
+//     old JWT.
 //   - A delivery that fails, or of a version this mash does not read, replaces nothing: taken is false and err names
 //     the failed check.
 //
@@ -51,10 +52,12 @@ func TakeCredential(credsPath string, addr sap.Address, hdr nats.Header, body []
 		return false, refusedLine(err), err
 	}
 	delivered := string(body)
+	// The JWT the creds file holds is taken, whatever the clock says: one that has since expired is still the one
+	// installed, not a refusal.
+	if cur := installedJWT(credsPath); cur != "" && cur == strings.TrimSpace(delivered) {
+		return true, "mash found this credential already in the creds file for this endpoint", nil
+	}
 	if err := credswap.Swap(credsPath, delivered, credswap.Want{Address: addr.String()}); err != nil {
-		if errors.Is(err, credswap.ErrNotNewer) && installedJWT(credsPath) == strings.TrimSpace(delivered) {
-			return true, "mash found this credential already in the creds file for this endpoint", nil
-		}
 		return false, refusedLine(err), err
 	}
 	issued := ""
@@ -274,11 +277,13 @@ func CredentialEntry(credsPath string, addr sap.Address, hdr nats.Header, body [
 			c.Refused = "current creds unreadable"
 			break
 		}
+		if holdsCredential(credsPath, string(body)) {
+			c.Taken = true // the installed JWT stays taken after it expires
+			break
+		}
 		_, err = credswap.Check(cur, string(body), credswap.Want{Address: addr.String()})
 		switch {
 		case err == nil:
-		case errors.Is(err, credswap.ErrNotNewer) && holdsCredential(credsPath, string(body)):
-			c.Taken = true
 		default:
 			c.Refused = checkName(err)
 		}
@@ -309,7 +314,9 @@ func (e *Endpoint) credentialMail(raw *jetstream.RawStreamMsg) render.Mail {
 // own mail subject, oldest first (so a newer delivery wins), up to the last sequence the stream had when the read began,
 // and runs TakeCredential, the same checks and swap as serve, on each delivery that carries CredentialHeader. There is
 // no bound on how many ordinary messages may follow a delivery. The endpoint may not create a consumer, so the messages
-// are read by sequence, as the inbox listing reads them.
+// are read by sequence, a batch at a time, from the first sequence, each read a get with next_by_subj on the mail
+// subject: the server skips sequences with no message on it, and no more messages on it ends the scan. The scan has a
+// deadline of its own (credentialScanContext).
 //
 // A delivery is handled, and stays silent, when it is the credential the creds file holds already or is not issued later
 // than it (taken before, or older: the listing still shows it as taken or "not newer"), and when the creds file changed
@@ -336,22 +343,37 @@ func (e *Endpoint) TakeCredentials(ctx context.Context) (reports []string, err e
 	if info.State.Msgs == 0 || last < first {
 		return nil, nil
 	}
-	seqs := seqsUp(first, last)
+	// The scan has its own deadline, a part of the caller's, so the listing or read that follows it still has time. A
+	// scan that runs out of it is a scan error.
+	ctx, cancel := credentialScanContext(ctx)
+	defer cancel()
 	mailSubject := e.ident.MailSubject()
-	for {
-		batch := seqs.take(countBatch)
-		if len(batch) == 0 {
-			return reports, nil
-		}
-		raws := make([]*jetstream.RawStreamMsg, len(batch))
-		errs := make([]error, len(batch))
-		parallel(len(batch), fetchConcurrency, func(i int) { raws[i], errs[i] = s.GetMsg(ctx, batch[i]) })
+	for seq := first; seq <= last; {
+		// A batch of requests goes out together (a round trip per batch, not per message). Each asks next_by_subj on the
+		// mail subject: the stream answers with the next message on it at or after the sequence, so a sequence with no
+		// message, or one on another subject, is answered by the one after it. A message is handled at its own
+		// sequence only, so none is handled twice. No more messages on the subject (404) is the end of the scan.
+		n := int(min(uint64(countBatch), last-seq+1))
+		raws := make([]*jetstream.RawStreamMsg, n)
+		errs := make([]error, n)
+		parallel(n, fetchConcurrency, func(i int) {
+			raws[i], errs[i] = s.GetMsg(ctx, seq+uint64(i), jetstream.WithGetMsgSubject(mailSubject))
+		})
+		next := seq + uint64(n)
+		jump := uint64(0)
 		for i, raw := range raws {
 			if errs[i] != nil {
 				if errors.Is(errs[i], jetstream.ErrMsgNotFound) {
-					continue
+					next = last + 1 // nothing more on the subject at or after this sequence
+					break
 				}
-				return reports, fmt.Errorf("mash: inbox: read #%d: %w", batch[i], errs[i])
+				return reports, fmt.Errorf("mash: inbox: read #%d: %w", seq+uint64(i), errs[i])
+			}
+			if raw.Sequence != seq+uint64(i) {
+				if raw.Sequence >= seq+uint64(n) && (jump == 0 || raw.Sequence < jump) {
+					jump = raw.Sequence
+				}
+				continue
 			}
 			if raw.Subject != mailSubject || len(raw.Header.Values(CredentialHeader)) == 0 {
 				continue
@@ -368,5 +390,27 @@ func (e *Endpoint) TakeCredentials(ctx context.Context) (reports []string, err e
 				reports = append(reports, report)
 			}
 		}
+		if next <= last && jump > next {
+			next = jump // the first message on the subject past the batch
+		}
+		seq = next
 	}
+	return reports, nil
+}
+
+// credentialScanCap is the longest the credential scan of TakeCredentials may run, and credentialScanNoDeadline its
+// budget when the caller set no deadline.
+const (
+	credentialScanCap        = 8 * time.Second
+	credentialScanNoDeadline = 6 * time.Second
+)
+
+// credentialScanContext is ctx bounded to half of what the caller has left, and to credentialScanCap, so the command's
+// own work after the scan keeps the other half.
+func credentialScanContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	budget := credentialScanNoDeadline
+	if dl, ok := ctx.Deadline(); ok {
+		budget = min(time.Until(dl)/2, credentialScanCap)
+	}
+	return context.WithTimeout(ctx, max(budget, 0))
 }
