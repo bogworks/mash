@@ -363,6 +363,63 @@ func TestEndpointResignRerunAfterConnect(t *testing.T) {
 	}
 }
 
+// recordUnsent writes a re-sign entry to the issue record of a, as a run does before it sends the mail, and sends
+// nothing: the process stopped between the two. The stream does not allow deleting a message, so this stands for a mail
+// that is gone from the inbox as well.
+func (h *fleetEnv) recordUnsent(a sap.Address, pub string) int64 {
+	h.t.Helper()
+	at := time.Now().Add(time.Second).Truncate(time.Second)
+	rec := store.Issued{PublicKey: pub, Address: a.Flat(), Owner: a.Owner, Kind: store.IssuedEndpoint,
+		Tags: []string{resignTag}, Purpose: store.PurposeIssue, IssuedAt: at.UTC().Format(time.RFC3339)}
+	if err := h.adminOf().RecordIssuedChecked(context.Background(), rec); err != nil {
+		h.t.Fatal(err)
+	}
+	return at.Unix()
+}
+
+// A pending credential whose mail is not in the inbox is signed and sent again: waiting for it would never end.
+func TestEndpointResignRerunMailAbsent(t *testing.T) {
+	h := newFleetEnv(t)
+	a := ad("bob")
+	h.seed(a)
+	pub := userOf(t, h, a)
+	var connected struct {
+		sync.Mutex
+		on bool
+	}
+	f := fakeResign(t, func(int) []apply.ConnzConn {
+		connected.Lock()
+		defer connected.Unlock()
+		msgs := h.inboxMessages(a)
+		if !connected.on || len(msgs) == 0 {
+			return nil
+		}
+		uc, _ := jwt.DecodeUserClaims(string(msgs[len(msgs)-1].Data))
+		return []apply.ConnzConn{connOf(uc)}
+	})
+	firstIat := h.recordUnsent(a, pub)
+	// a dry run says it would sign: the credential it waited for was never sent
+	if out, _, code := h.run("endpoint", "resign", a.String(), "--dry-run"); code != 0 || strings.Contains(out, "Would finish") {
+		t.Errorf("dry run: %d %q", code, out)
+	}
+	connected.Lock()
+	connected.on = true
+	connected.Unlock()
+	out, errb, code := h.run("endpoint", "resign", a.String(), "--json")
+	var j map[string]any
+	if code != 0 || json.Unmarshal([]byte(out), &j) != nil || j["signed"] != true || j["delivered"] != true || j["proved"] != true {
+		t.Fatalf("rerun: %d %q %q", code, out, errb)
+	}
+	_, second := h.theMessage(a)
+	if second.IssuedAt <= firstIat || j["iat"] != float64(second.IssuedAt) {
+		t.Errorf("iat %v, want the new credential's %d, after %d", j["iat"], second.IssuedAt, firstIat)
+	}
+	calls := f.revokeCalls()
+	if len(calls) != 1 || !calls[0][pub].Equal(time.Unix(second.IssuedAt-1, 0)) {
+		t.Errorf("revocations %v", calls)
+	}
+}
+
 // fillHistory adds older entries to the issue record of pub until it holds store.IssuedHistory-2 revisions: one issue
 // after it leaves the history one short of the cap. Call it before the run that signs, so the newest revision is that
 // run's.

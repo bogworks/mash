@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -35,4 +36,46 @@ func (a *Admin) PublishMail(ctx context.Context, addr sap.Address, header nats.H
 		return 0, fmt.Errorf("mash: publish mail to %s: %w", addr, err)
 	}
 	return ack.Sequence, nil
+}
+
+// mailScanSlack is how far before the time a caller names a stored message may be dated and still be read: the server
+// stamps the message, the caller's clock named the time.
+const mailScanSlack = time.Minute
+
+// HasMail reports whether the inbox of addr holds a message on its mail subject with header hdr set and Nats-Msg-Id
+// msgID, stored since since. It reads the stream from the newest message back and stops at the first one stored before
+// since (less a minute), so it reads only the mail of that window. It writes nothing. A missing inbox stream holds no
+// mail.
+func (a *Admin) HasMail(ctx context.Context, addr sap.Address, hdr, msgID string, since time.Time) (bool, error) {
+	if err := addr.Validate(); err != nil {
+		return false, fmt.Errorf("mash: has mail: %w", err)
+	}
+	s, err := a.js.Stream(ctx, addr.InboxStream())
+	if errors.Is(err, jetstream.ErrStreamNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("mash: inbox stream of %s: %w", addr, err)
+	}
+	info, err := s.Info(ctx)
+	if err != nil {
+		return false, fmt.Errorf("mash: inbox stream of %s: %w", addr, err)
+	}
+	st := info.State
+	for seq := st.LastSeq; st.Msgs > 0 && seq >= st.FirstSeq && seq > 0; seq-- {
+		m, err := s.GetMsg(ctx, seq)
+		if errors.Is(err, jetstream.ErrMsgNotFound) {
+			continue // gone: expired or deleted
+		}
+		if err != nil {
+			return false, fmt.Errorf("mash: inbox stream of %s message %d: %w", addr, seq, err)
+		}
+		if m.Time.Before(since.Add(-mailScanSlack)) {
+			return false, nil
+		}
+		if m.Subject == addr.MailSubject() && m.Header.Get(hdr) != "" && m.Header.Get(jetstream.MsgIDHeader) == msgID {
+			return true, nil
+		}
+	}
+	return false, nil
 }
