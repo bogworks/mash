@@ -72,7 +72,7 @@ func CheckBeforePush(token, account string, trust Trust) error {
 // lookup is collected over the full window (LookupFullWindow), and a not-loaded server is proved by stored record only
 // when the number of replies equals the number of judged servers exactly and every reply is the pushed record byte for
 // byte. Fewer replies, or more (an unidentified responder), prove none. When the pushed record fails the local check, no server is proved by either path. Any other
-// case is not proved (see decideProof).
+// case is not proved (see decideProof). A stored-record lookup that returns an error (a dropped reply) is an error, not a proof.
 func Prove(ctx context.Context, v ServerView, account, pushed string, listed []ServerRef, trust Trust) (WriteProof, error) {
 	want, err := jwt.DecodeAccountClaims(pushed)
 	if err != nil {
@@ -89,7 +89,10 @@ func Prove(ctx context.Context, v ServerView, account, pushed string, listed []S
 	for _, a := range applied {
 		if a.NotLoaded {
 			// A server that has not loaded the account has only its stored record to show.
-			stored, _ = v.LookupAll(ctx, account, LookupFullWindow)
+			stored, err = v.LookupAll(ctx, account, LookupFullWindow)
+			if err != nil {
+				return WriteProof{}, fmt.Errorf("reading the servers' stored account record: %w", err)
+			}
 			break
 		}
 	}

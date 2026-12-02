@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -44,6 +45,39 @@ type expectFake struct {
 func (v expectFake) LookupAll(_ context.Context, _ string, expect int) ([]string, error) {
 	*v.expect = expect
 	return v.stored, nil
+}
+
+// errLookup answers the lookup with the given copies and an error, like NATS.LookupAll when a reply was dropped.
+type errLookup struct {
+	viewFake
+	err error
+}
+
+func (v errLookup) LookupAll(context.Context, string, int) ([]string, error) { return v.stored, v.err }
+
+// A dropped reply may have been an extra responder: the stored replies that did arrive equal the judged set, but the
+// proof must not count them as the whole answer.
+func TestProveRefusesAStoredLookupThatReturnedAnError(t *testing.T) {
+	ks, _ := setup(t)
+	op, _, _ := ks.Operator()
+	_, acct, _ := ks.Account()
+	trust, _ := LoadTrust(ks)
+	want := record(t, op, acct, "new")
+	listed := []ServerRef{{ID: "I1", Name: "s1"}, {ID: "I2", Name: "s2"}}
+	v := errLookup{
+		viewFake: viewFake{
+			applied: map[string]Applied{"I1": {Name: "s1", NotLoaded: true}, "I2": {Name: "s2", NotLoaded: true}},
+			stored:  []string{want, want},
+		},
+		err: errors.New("reply refused"),
+	}
+	p, err := Prove(context.Background(), v, acct, want, listed, trust)
+	if err == nil || !strings.Contains(err.Error(), "reply refused") {
+		t.Fatalf("got %+v %v, want the lookup error", p, err)
+	}
+	if p.Proved() != 0 {
+		t.Fatalf("proved %d servers on a lookup that dropped a reply", p.Proved())
+	}
 }
 
 func TestProveRules(t *testing.T) {
