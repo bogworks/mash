@@ -40,8 +40,21 @@ type Mail struct {
 	// Refused is the class of a refusal (REQ-017) on an entry the views list as refused: such an entry has no sender, no
 	// body and no marks, only its number, time and this class. Empty on every other message.
 	Refused string
+	// Credential is set on a credential delivery (ADR 0218): mash's own entry for it. Body is then mash's one-line
+	// status (Credential.Line), never the delivered JWT. Nil on every other message.
+	Credential *Credential
 	// Redelivered: a hook began to show this message and was interrupted, so it may already have been seen.
 	Redelivered bool
+}
+
+// Credential is what the views show of a credential delivery instead of its body: when the JWT was issued, whether this
+// endpoint holds it (Taken), the short name of the failed check (Refused), and the one line that says so. All three
+// empty/false means the delivery is waiting to be taken.
+type Credential struct {
+	Issued  time.Time // zero when the delivery does not decode
+	Taken   bool
+	Refused string
+	Line    string
 }
 
 // Num is the text of a message number: "5" for the primary stream (Stream empty). A message of any other stream has no

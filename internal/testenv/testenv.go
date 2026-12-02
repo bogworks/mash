@@ -279,6 +279,12 @@ func (e *Env) Reissue(t *testing.T, credsPath, name string, iat int64) string {
 // SetIssuedAt re-signs tok with its issued-at set to iat and the account's signing key: Encode stamps the current time.
 func (e *Env) SetIssuedAt(t *testing.T, tok string, iat int64) string {
 	t.Helper()
+	return e.SetIssuedAtBy(t, e.acctSK, tok, iat)
+}
+
+// SetIssuedAtBy is SetIssuedAt signed by signer: a test forges a JWT of another account with it.
+func (e *Env) SetIssuedAtBy(t *testing.T, signer nkeys.KeyPair, tok string, iat int64) string {
+	t.Helper()
 	parts := strings.Split(tok, ".")
 	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
@@ -291,7 +297,7 @@ func (e *Env) SetIssuedAt(t *testing.T, tok string, iat int64) string {
 	claims["iat"] = iat
 	payload, _ = json.Marshal(claims)
 	input := parts[0] + "." + base64.RawURLEncoding.EncodeToString(payload)
-	sig, err := e.acctSK.Sign([]byte(input))
+	sig, err := signer.Sign([]byte(input))
 	if err != nil {
 		t.Fatal(err)
 	}

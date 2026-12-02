@@ -146,6 +146,54 @@ Stream: stdout. Exit code: 0.
 
 ```
 
+### A credential delivery
+
+Stream: stdout. Exit code: 0.
+
+```text
+1 message for acme.demo.alice, 1 new, 0 urgent.
+
+NUMBER  FROM  SENT     STATE  URGENT  KIND  MESSAGE
+1       mash  10s ago  new    no      fyi   credential taken
+```
+
+### --json, a credential delivery
+
+Stream: stdout. Exit code: 0.
+
+```text
+{
+ "endpoint": "acme.demo.alice",
+ "total": 1,
+ "new": 1,
+ "urgent": 0,
+ "refused": 0,
+ "exact": true,
+ "wake_count": 15,
+ "over_wake_count": false,
+ "wake_age": "1h",
+ "oldest_waiting": "10s",
+ "over_wake_age": false,
+ "messages": [
+  {
+   "number": 1,
+   "from": "mash",
+   "sent": "2026-11-19T09:44:02Z",
+   "state": "new",
+   "urgent": false,
+   "kind": "fyi",
+   "trust": "mash",
+   "preview": "credential taken",
+   "credential": {
+    "issued": "2026-11-19T09:44:00Z",
+    "taken": true
+   }
+  }
+ ]
+}
+
+```
+
 ### A long message, or one of several lines
 
 Stream: stdout. Exit code: 0.

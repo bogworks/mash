@@ -507,6 +507,16 @@ func TestInboxAndReadMatchesSpec(t *testing.T) {
 				t.Fatalf("%s: %v %s", oc["case"], err, js)
 			}
 			got = ind.String()
+		case "A credential delivery":
+			_, got, _ = runInbox(credentialBox(), cliframe.Global{})
+			got = strings.TrimRight(got, "\n")
+		case "--json, a credential delivery":
+			_, js, _ := runInbox(credentialBox(), cliframe.Global{JSON: true})
+			var ind bytes.Buffer
+			if err := json.Indent(&ind, []byte(js), "", " "); err != nil {
+				t.Fatalf("%s: %v %s", oc["case"], err, js)
+			}
+			got = ind.String()
 		case "The class strings":
 			got = strings.Join(frozenClasses(), "\n")
 		case "Empty":
@@ -704,6 +714,15 @@ func refusedBox() *fakeBox {
 			{Number: 2, From: "acme.demo.bob", Sent: ago(10 * time.Second), New: true, Kind: "task", Trust: "verified", Size: 6, Body: "ready?"},
 			{Number: 3, From: "?", Sent: ago(time.Hour), Refused: "control character in name"},
 		}}}
+}
+
+// credentialBox is a credential delivery taken at a shell (ADR 0218): mash's own entry, its body the status line and the
+// issue time, never the JWT.
+func credentialBox() *fakeBox {
+	return &fakeBox{view: cmds.InboxView{Endpoint: "acme.demo.alice", Total: 1, Waiting: 1, WakeCount: 15, WakeAge: time.Hour, WakeAgeText: "1h",
+		OldestWaiting: ago(10 * time.Second),
+		Messages: []cmds.MailItem{{Number: 1, From: "mash", Sent: ago(10 * time.Second), New: true, Kind: "fyi", Trust: "mash", Size: 41,
+			Body: "credential taken\nissued 2026-11-19T09:44:00Z", Credential: &cmds.CredentialNote{Issued: "2026-11-19T09:44:00Z", Taken: true}}}}}
 }
 
 // everyKindBox is TO-1's second drawing: the five trust kinds, then a refused message for each of the other classes.

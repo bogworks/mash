@@ -14,6 +14,8 @@ import (
 	"github.com/nats-io/nkeys"
 
 	"github.com/bogworks/mash/internal/credswap"
+	"github.com/bogworks/mash/internal/kind"
+	"github.com/bogworks/mash/internal/render"
 	"github.com/bogworks/mash/internal/sap"
 )
 
@@ -196,6 +198,160 @@ func (e *Endpoint) handleCredential(m jetstream.Msg) {
 		// The creds file is read at every connect (natsauth.UserCredentials), so the reconnect signs in with the new JWT.
 		if err := e.nc.ForceReconnect(); err != nil && !errors.Is(err, nats.ErrConnectionClosed) {
 			e.log.Printf("reconnect with the new credential: %v", err)
+		}
+	}
+}
+
+// holdsCredential reports whether the creds file at path holds the JWT delivered.
+func holdsCredential(path, delivered string) bool {
+	cur := installedJWT(path)
+	return cur != "" && cur == strings.TrimSpace(delivered)
+}
+
+// checkName is the short name of a failed check, for the one-line entry of a delivery in the views.
+func checkName(err error) string {
+	switch {
+	case errors.Is(err, credswap.ErrSeedDelivered):
+		return "holds a seed"
+	case errors.Is(err, credswap.ErrNotJWT):
+		return "not a JWT"
+	case errors.Is(err, credswap.ErrBadSignature):
+		return "bad signature"
+	case errors.Is(err, credswap.ErrWrongAccount):
+		return "wrong account"
+	case errors.Is(err, credswap.ErrWrongName):
+		return "wrong name"
+	case errors.Is(err, credswap.ErrWrongKey):
+		return "wrong key"
+	case errors.Is(err, credswap.ErrNotNewer):
+		return "not newer"
+	case errors.Is(err, credswap.ErrCurrentCreds):
+		return "current creds unreadable"
+	case errors.Is(err, credswap.ErrChanged):
+		return "creds file changed"
+	}
+	return "not readable"
+}
+
+// CredentialEntry is what the views show of a delivery: mash's own one-line status, never the JWT. It reads the creds
+// file and runs the checks without swapping anything. The status is one of:
+//
+//   - taken: the creds file holds this very JWT;
+//   - refused, with the short name of the failed check (a delivery that is valid but not issued later than the current
+//     credential is "not newer": an older one, or one a later credential replaced);
+//   - not taken yet: it would pass the checks and no command or serve has taken it.
+//
+// Line is the status alone (at most 33 characters, so a table cell cut to 34 shows it whole); the time it was issued
+// is Issued, and the read view prints it on a line of its own.
+func CredentialEntry(credsPath string, addr sap.Address, hdr nats.Header, body []byte) render.Credential {
+	c := render.Credential{}
+	if len(body) <= maxCredentialBody {
+		if uc, err := jwt.DecodeUserClaims(strings.TrimSpace(string(body))); err == nil {
+			c.Issued = time.Unix(uc.IssuedAt, 0).UTC()
+		}
+	}
+	vals := hdr.Values(CredentialHeader)
+	switch {
+	case len(vals) != 1 || vals[0] != CredentialVersion:
+		c.Refused = "wrong version"
+	case len(body) > maxCredentialBody:
+		c.Refused = "not a JWT"
+	default:
+		cur, err := os.ReadFile(credsPath)
+		if err != nil {
+			c.Refused = "current creds unreadable"
+			break
+		}
+		_, err = credswap.Check(cur, string(body), credswap.Want{Address: addr.String()})
+		switch {
+		case err == nil:
+		case errors.Is(err, credswap.ErrNotNewer) && holdsCredential(credsPath, string(body)):
+			c.Taken = true
+		default:
+			c.Refused = checkName(err)
+		}
+	}
+	switch {
+	case c.Taken:
+		c.Line = "credential taken"
+	case c.Refused != "":
+		c.Line = "credential refused: " + c.Refused
+	default:
+		c.Line = "credential not taken yet"
+	}
+	return c
+}
+
+// credentialMail is the entry of a delivery in the views: mash's own line as the body, with the structured status.
+func (e *Endpoint) credentialMail(raw *jetstream.RawStreamMsg) render.Mail {
+	c := CredentialEntry(e.cfg.Creds, e.ident, raw.Header, raw.Data)
+	body := c.Line
+	if !c.Issued.IsZero() {
+		body += "\nissued " + c.Issued.Format(time.RFC3339)
+	}
+	return render.Mail{Seq: raw.Sequence, From: "mash", Trust: "mash", At: raw.Time, Body: []byte(body), Kind: kind.Of("fyi"), Credential: &c}
+}
+
+// TakeCredentials is how an endpoint that never runs `mash serve` takes a credential delivery (ADR 0218): a command that
+// reads the inbox calls it before it lists or shows anything. It reads the newest messages of the inbox (at most
+// countMaxMsgs, newest first, so the newest delivery is tried first and older ones then fall away as not newer) and
+// runs TakeCredential, the same checks and swap as serve, on each delivery that carries CredentialHeader.
+//
+// A delivery is handled, and stays silent, when it is the credential the creds file holds already or is not issued later
+// than it (taken before, or older: the listing still shows it as taken or "not newer"), and when the creds file changed
+// under the swap (serve or another command took one first). A delivery that fails any other check is refused and
+// reported; it is reported again by the next command that reads the inbox, because the message stays in the inbox for
+// its age. The messages are not acknowledged: an acknowledgement belongs to serve, and a command at a shell does not
+// ack ordinary mail either. A serve that later consumes a delivery taken here finds it already held.
+//
+// reports are plain lines for stderr, never holding the JWT. After a take this connection is not reconnected: the command
+// ends, and the next one signs in with the new creds file.
+func (e *Endpoint) TakeCredentials(ctx context.Context) (reports []string, err error) {
+	s, perr, pre := e.pre.takeInbox()
+	if !pre {
+		s, perr = e.js.Stream(ctx, e.ident.InboxStream())
+	}
+	if perr != nil {
+		return nil, fmt.Errorf("mash: inbox: %w", perr)
+	}
+	if pre {
+		defer e.pre.putInbox(s) // the read that follows uses the first wave's stream, so the open stays one round
+	}
+	info := s.CachedInfo()
+	first, last := info.State.FirstSeq, info.State.LastSeq
+	if info.State.Msgs == 0 || last < first {
+		return nil, nil
+	}
+	seqs := seqsDown(last, max(first, last-min(last, uint64(countMaxMsgs))+1))
+	for {
+		batch := seqs.take(countBatch)
+		if len(batch) == 0 {
+			return reports, nil
+		}
+		raws := make([]*jetstream.RawStreamMsg, len(batch))
+		errs := make([]error, len(batch))
+		parallel(len(batch), fetchConcurrency, func(i int) { raws[i], errs[i] = s.GetMsg(ctx, batch[i]) })
+		for i, raw := range raws {
+			if errs[i] != nil {
+				if errors.Is(errs[i], jetstream.ErrMsgNotFound) {
+					continue
+				}
+				return reports, fmt.Errorf("mash: inbox: read #%d: %w", batch[i], errs[i])
+			}
+			if len(raw.Header.Values(CredentialHeader)) == 0 {
+				continue
+			}
+			if c := CredentialEntry(e.cfg.Creds, e.ident, raw.Header, raw.Data); c.Taken || c.Refused == "not newer" {
+				continue
+			}
+			taken, report, terr := TakeCredential(e.cfg.Creds, e.ident, raw.Header, raw.Data)
+			switch {
+			case taken:
+				reports = append(reports, report)
+			case terr == nil, errors.Is(terr, credswap.ErrNotNewer), errors.Is(terr, credswap.ErrChanged):
+			default:
+				reports = append(reports, report)
+			}
 		}
 	}
 }

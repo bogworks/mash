@@ -83,6 +83,13 @@ func (p *prefetched) takeInbox() (jetstream.Stream, error, bool) {
 	return s, err, true
 }
 
+// putInbox gives back an inbox stream takeInbox handed out, for a reader that only looked at it first.
+func (p *prefetched) putInbox(s jetstream.Stream) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.inbox, p.inboxErr, p.inboxSet = s, nil, true
+}
+
 func (p *prefetched) takeConsumer() (jetstream.Consumer, error, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
