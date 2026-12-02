@@ -161,6 +161,11 @@ type Endpoint struct {
 	faultOn  bool
 	spoolReq chan spoolBind
 
+	// credReport and credLast: the credential delivery handler's notice callback and its last report (credential.go), under credMu.
+	credMu     sync.Mutex
+	credReport func(msg string)
+	credLast   string
+
 	// hl is the hookless detector's state (hookless.go), guarded by its own mutex: tool calls and the read tool reach
 	// it from other goroutines than Run's.
 	hl hookless

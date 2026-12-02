@@ -353,6 +353,8 @@ func serve(parent context.Context, cfg config.Config, cfgErr error, adapter host
 		}
 		go pingClient(ctx, srv, ep)
 		go warnLeaseRollup(ctx, ep, stderr)
+		// A credential delivery is handled by the endpoint (ADR 0218); its report line is the session's notice.
+		ep.ReportCredentials(notify)
 		// Hook delivery: once the plugin's hook has run in this session, mail goes through the spool (endpoint/hook.go).
 		// Without a spool, mail stays on the channel.
 		// A host that takes no channel delivery is hooked from the start, and without a spool its mail is held

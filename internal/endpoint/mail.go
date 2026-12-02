@@ -46,6 +46,15 @@ const ViaHeader = "Mash-Via"
 // (sap.Identity.SignInstance). Only a value that verifies is ever shown.
 const InstanceHeader = "Mash-Sender-Instance"
 
+// CredentialHeader marks a message as a credential delivery (ADR 0218): the body is a user JWT alone, for the endpoint's
+// own key, and its value is the delivery's version (CredentialVersion). The receiver does not read the sender's trust
+// label: the JWT's own signature and the receiver checks (credswap.Check) decide. Senders also set KindHeader to fyi.
+const CredentialHeader = "Mash-Credential"
+
+// CredentialVersion is the one version of a credential delivery this mash reads. Any other value is reported and
+// nothing is replaced.
+const CredentialVersion = "1"
+
 // maxPending flushes a batch early so a flood can't grow it without bound.
 const maxPending = 200
 
@@ -392,6 +401,11 @@ func (e *Endpoint) consume(ctx context.Context, deliver Deliverer) (func(), erro
 			return
 		}
 		defer e.waking.received(ref)
+		if len(m.Headers().Values(CredentialHeader)) > 0 {
+			// A credential delivery is mash's own, never mail for the session (ADR 0218): see handleCredential.
+			e.handleCredential(m)
+			return
+		}
 		// The sender's signature binds the subject the message was stored under, so classify checks it against the
 		// stored subject.
 		from, trust, h, ok := e.classify(m.Subject(), m.Headers().Values(sap.HeaderName), m.Data(), meta.Timestamp)

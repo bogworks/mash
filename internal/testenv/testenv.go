@@ -5,11 +5,14 @@
 package testenv
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -212,6 +215,13 @@ func (e *Env) Restart(t *testing.T) {
 // revocation for the key dated now, and the server drops that user's connections and refuses it from then on.
 func (e *Env) Revoke(t *testing.T, userPub string) {
 	t.Helper()
+	e.RevokeAt(t, userPub, time.Now())
+}
+
+// RevokeAt is Revoke with the revocation dated at: the server refuses a credential for the key issued at or before it
+// and drops a connection signed in with one, and accepts one issued after it.
+func (e *Env) RevokeAt(t *testing.T, userPub string, at time.Time) {
+	t.Helper()
 	cur, err := e.resolver.Fetch(e.Account)
 	if err != nil {
 		t.Fatal(err)
@@ -220,7 +230,7 @@ func (e *Env) Revoke(t *testing.T, userPub string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ac.Revoke(userPub)
+	ac.RevokeAt(userPub, at)
 	tok, err := ac.Encode(e.opKP)
 	if err != nil {
 		t.Fatal(err)
@@ -233,6 +243,59 @@ func (e *Env) Revoke(t *testing.T, userPub string) {
 		t.Fatal(err)
 	}
 	e.srv.UpdateAccountClaims(acc, ac)
+}
+
+// SigningKey is the MASH account's signing key, which issues the endpoint users. A test uses it to forge a credential
+// that is validly signed but for another key, name or time.
+func (e *Env) SigningKey(t *testing.T) nkeys.KeyPair {
+	t.Helper()
+	return e.acctSK
+}
+
+// Reissue is a user JWT for userPub named name with the permissions of the creds file credsPath, signed by the
+// account's signing key as mint does and issued at iat (unix seconds): a same-key re-sign of that endpoint's credential.
+func (e *Env) Reissue(t *testing.T, credsPath, name string, iat int64) string {
+	t.Helper()
+	raw, err := os.ReadFile(credsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cur, err := jwt.ParseDecoratedJWT(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, err := jwt.DecodeUserClaims(cur)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uc := jwt.NewUserClaims(old.Subject)
+	uc.Name = name
+	uc.IssuerAccount = e.Account
+	uc.Permissions = old.Permissions
+	tok := must(uc.Encode(e.acctSK))
+	return e.SetIssuedAt(t, tok, iat)
+}
+
+// SetIssuedAt re-signs tok with its issued-at set to iat and the account's signing key: Encode stamps the current time.
+func (e *Env) SetIssuedAt(t *testing.T, tok string, iat int64) string {
+	t.Helper()
+	parts := strings.Split(tok, ".")
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var claims map[string]any
+	if err := json.Unmarshal(payload, &claims); err != nil {
+		t.Fatal(err)
+	}
+	claims["iat"] = iat
+	payload, _ = json.Marshal(claims)
+	input := parts[0] + "." + base64.RawURLEncoding.EncodeToString(payload)
+	sig, err := e.acctSK.Sign([]byte(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return input + "." + base64.RawURLEncoding.EncodeToString(sig)
 }
 
 // Shutdown stops the server without restarting it.

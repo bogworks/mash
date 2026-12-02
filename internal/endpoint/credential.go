@@ -1,0 +1,125 @@
+package endpoint
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/nats-io/jwt/v2"
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/bogworks/mash/internal/credswap"
+	"github.com/bogworks/mash/internal/sap"
+)
+
+// A credential delivery (ADR 0218) is a mail message on the endpoint's own subject with CredentialHeader set and a user
+// JWT as its body. It is taken by TakeCredential, here by the permanent handler of `mash serve`.
+
+// maxCredentialBody bounds what is read as a credential: a user JWT is a few hundred bytes.
+const maxCredentialBody = 16 << 10
+
+// TakeCredential takes a credential delivery for the endpoint addr whose creds file is credsPath. hdr and body are the
+// message's. A message without CredentialHeader is not a delivery: it returns report "" and does nothing. Otherwise
+// report is one plain line for the person or agent, and the JWT is never in it.
+//
+//   - A delivery that passes credswap.Check replaces the creds file (same seed, the delivered JWT): taken is true, err nil.
+//   - A delivery that fails, or of a version this mash does not read, replaces nothing: taken is false and err names
+//     the failed check.
+//
+// The sender's trust label is not an input: the JWT's own signature and the checks are the gate.
+func TakeCredential(credsPath string, addr sap.Address, hdr nats.Header, body []byte) (taken bool, report string, err error) {
+	vals := hdr.Values(CredentialHeader)
+	if len(vals) == 0 {
+		return false, "", nil
+	}
+	if len(vals) != 1 || vals[0] != CredentialVersion {
+		err = fmt.Errorf("a credential delivery of version %s, which this mash does not read", shownVersion(vals))
+		return false, "mash refused " + err.Error() + "; nothing was replaced", err
+	}
+	if len(body) > maxCredentialBody {
+		err = fmt.Errorf("%w: the delivery is too large to be a JWT", credswap.ErrNotJWT)
+		return false, refusedLine(err), err
+	}
+	delivered := string(body)
+	if err := credswap.Swap(credsPath, delivered, credswap.Want{Address: addr.String()}); err != nil {
+		return false, refusedLine(err), err
+	}
+	issued := ""
+	if uc, derr := jwt.DecodeUserClaims(strings.TrimSpace(delivered)); derr == nil {
+		issued = " (issued " + time.Unix(uc.IssuedAt, 0).UTC().Format(time.RFC3339) + ")"
+	}
+	return true, "mash took a new credential for this endpoint" + issued, nil
+}
+
+// refusedLine is the report of a failed check: credswap's text without its package prefix.
+func refusedLine(err error) string {
+	return "mash refused a credential delivery: " + strings.TrimPrefix(err.Error(), "credswap: ") + "; nothing was replaced"
+}
+
+// shownVersion is the version value of a delivery as a short printable string; it is the sender's text.
+func shownVersion(vals []string) string {
+	v := strings.Join(vals, ",")
+	var b strings.Builder
+	for _, r := range v {
+		if b.Len() >= 24 {
+			b.WriteString("...")
+			break
+		}
+		if r < 0x20 || r > 0x7e {
+			r = '?'
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// ReportCredentials registers report, called with the report line of each credential delivery the serve handles, taken
+// or refused (the session's channel notice, in `mash serve`). Call it before Run.
+func (e *Endpoint) ReportCredentials(report func(msg string)) {
+	e.credMu.Lock()
+	e.credReport = report
+	e.credMu.Unlock()
+}
+
+// LastCredentialLine is the report of the last credential delivery this serve handled, and false when it handled none.
+// It is held in memory and does not outlive the serve.
+func (e *Endpoint) LastCredentialLine() (line string, ok bool) {
+	e.credMu.Lock()
+	defer e.credMu.Unlock()
+	return e.credLast, e.credLast != ""
+}
+
+// handleCredential is the serve handler of a credential delivery. It runs the same TakeCredential the CLI does, shows
+// the report line (never the JWT), acknowledges the message whether taken or refused, so it is not handled twice, and
+// after a swap reconnects the live connection so it signs in with the new creds file. Without the lease it does
+// nothing but release the message to the holder.
+func (e *Endpoint) handleCredential(m jetstream.Msg) {
+	if !e.mayAck(pending{}) {
+		_ = m.Nak()
+		return
+	}
+	taken, report, _ := TakeCredential(e.cfg.Creds, e.ident, m.Headers(), m.Data())
+	e.log.Printf("%s", report)
+	e.credMu.Lock()
+	e.credLast = report
+	notify := e.credReport
+	e.credMu.Unlock()
+	// A confirmed ack, before the reconnect can drop it: a refused delivery must not come back either.
+	ctx, cancel := context.WithTimeout(context.Background(), ackTimeout)
+	if err := m.DoubleAck(ctx); err != nil {
+		e.log.Printf("ack of a credential delivery: %v", err)
+	}
+	cancel()
+	if notify != nil {
+		notify(report)
+	}
+	if taken {
+		// The creds file is read at every connect (natsauth.UserCredentials), so the reconnect signs in with the new JWT.
+		if err := e.nc.ForceReconnect(); err != nil && !errors.Is(err, nats.ErrConnectionClosed) {
+			e.log.Printf("reconnect with the new credential: %v", err)
+		}
+	}
+}
