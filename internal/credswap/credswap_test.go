@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -77,6 +78,17 @@ func atTime(t *testing.T, tok string, signer nkeys.KeyPair, iat int64) string {
 	return input + "." + base64.RawURLEncoding.EncodeToString(sig)
 }
 
+// issueWindow is issue with an exp and nbf set (0 leaves one out).
+func issueWindow(t *testing.T, signer nkeys.KeyPair, acctPub, userPub, name string, iat, exp, nbf int64) string {
+	t.Helper()
+	uc := jwt.NewUserClaims(userPub)
+	uc.Name = name
+	uc.IssuerAccount = acctPub
+	uc.Expires = exp
+	uc.NotBefore = nbf
+	return atTime(t, str(t)(uc.Encode(signer)), signer, iat)
+}
+
 func newWorld(t *testing.T) *world {
 	t.Helper()
 	w := &world{}
@@ -129,7 +141,7 @@ func TestGoodResignPassesAndSwapsTheFile(t *testing.T) {
 	if fi := stat(t)(os.Stat(p)); fi.Mode().Perm() != 0o600 {
 		t.Fatalf("mode %v", fi.Mode().Perm())
 	}
-	if ents := ents(t)(os.ReadDir(filepath.Dir(p))); len(ents) != 1 {
+	if ents := ents(t)(os.ReadDir(filepath.Dir(p))); len(ents) != 2 { // the creds file and its lock
 		t.Fatalf("%d files left in the directory", len(ents))
 	}
 }
@@ -138,6 +150,7 @@ func TestChecksRefuseAndReplaceNothing(t *testing.T) {
 	other := key(t)(nkeys.CreateUser())
 	otherPub := str(t)(other.PublicKey())
 	otherAcct := key(t)(nkeys.CreateAccount())
+	otherSigner := key(t)(nkeys.CreateAccount())
 	w := newWorld(t)
 	acctPub := str(t)(w.acct.PublicKey())
 	tamper := func(tok string) string { // flip a character inside the signature
@@ -162,6 +175,10 @@ func TestChecksRefuseAndReplaceNothing(t *testing.T) {
 		{"payload swapped under a signature", edited, ErrBadSignature},
 		{"wrong account", issue(t, otherAcct, "", w.userPub, addr, 2000), ErrWrongAccount},
 		{"wrong account by signing key", issue(t, w.signer, str(t)(otherAcct.PublicKey()), w.userPub, addr, 2000), ErrWrongAccount},
+		{"unrelated key claiming the account", issue(t, otherAcct, acctPub, w.userPub, addr, 2000), ErrWrongSigner},
+		{"other signing key of the account", issue(t, otherSigner, acctPub, w.userPub, addr, 2000), ErrWrongSigner},
+		{"expired", issueWindow(t, w.signer, acctPub, w.userPub, addr, 2000, 3000, 0), ErrNotValidNow},
+		{"not yet valid", issueWindow(t, w.signer, acctPub, w.userPub, addr, 2000, 0, time.Now().Unix()+3600), ErrNotValidNow},
 		{"wrong name", w.newJWT(t, "alice.dev.other", 2000), ErrWrongName},
 		{"empty name", w.newJWT(t, "", 2000), ErrWrongName},
 		{"other public key", issue(t, w.signer, acctPub, otherPub, addr, 2000), ErrWrongKey},
@@ -186,7 +203,7 @@ func TestChecksRefuseAndReplaceNothing(t *testing.T) {
 			if got := raw(t)(os.ReadFile(p)); string(got) != string(w.creds) {
 				t.Fatal("a failed check changed the file")
 			}
-			if ents := ents(t)(os.ReadDir(filepath.Dir(p))); len(ents) != 1 {
+			if ents := ents(t)(os.ReadDir(filepath.Dir(p))); len(ents) != 2 { // the creds file and its lock
 				t.Fatalf("%d files in the directory", len(ents))
 			}
 		})
@@ -254,5 +271,79 @@ func TestSwapKeepsAStricterMode(t *testing.T) {
 	}
 	if fi := stat(t)(os.Stat(p)); fi.Mode().Perm() != 0o400 {
 		t.Fatalf("mode %v", fi.Mode().Perm())
+	}
+}
+
+func TestSignerIsTheAccountKeyOrTheCurrentSigningKey(t *testing.T) {
+	w := newWorld(t)
+	acctPub := str(t)(w.acct.PublicKey())
+	// The current credential is signed by w.signer. The account key signing directly passes, so does w.signer again.
+	for name, nj := range map[string]string{
+		"account key directly":     issue(t, w.acct, "", w.userPub, addr, 2000),
+		"account key with its own": issue(t, w.acct, acctPub, w.userPub, addr, 2000),
+		"current signing key":      issue(t, w.signer, acctPub, w.userPub, addr, 2000),
+	} {
+		if _, err := Check(w.creds, nj, Want{Address: addr}); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestExpiryZeroMeansNoExpiry(t *testing.T) {
+	w := newWorld(t)
+	acctPub := str(t)(w.acct.PublicKey())
+	now := time.Now().Unix()
+	nj := issueWindow(t, w.signer, acctPub, w.userPub, addr, 2000, now+3600, now-60)
+	if _, err := Check(w.creds, nj, Want{Address: addr}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestConcurrentSwapsKeepTheNewest(t *testing.T) {
+	for i := 0; i < 50; i++ {
+		w := newWorld(t)
+		p := w.file(t)
+		older, newer := w.newJWT(t, addr, 2000), w.newJWT(t, addr, 3000)
+		var wg sync.WaitGroup
+		for _, nj := range []string{older, newer} {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if err := Swap(p, nj, Want{Address: addr}); err != nil && !errors.Is(err, ErrNotNewer) {
+					t.Error(err)
+				}
+			}()
+		}
+		wg.Wait()
+		if tok := str(t)(nkeys.ParseDecoratedJWT(raw(t)(os.ReadFile(p)))); tok != newer {
+			t.Fatalf("round %d: the file does not hold the newest credential", i)
+		}
+	}
+}
+
+func TestLockFileStaysAndABusyLockReplacesNothing(t *testing.T) {
+	w := newWorld(t)
+	p := w.file(t)
+	if err := Swap(p, w.newJWT(t, addr, 2000), Want{Address: addr}); err != nil {
+		t.Fatal(err)
+	}
+	if fi := stat(t)(os.Stat(p + ".lock")); fi.Mode().Perm() != 0o600 {
+		t.Fatalf("lock mode %v", fi.Mode().Perm())
+	}
+	unlock, err := lockFile(p)
+	fatal(t, err)
+	old := lockWait
+	lockWait = 50 * time.Millisecond
+	defer func() { lockWait = old }()
+	before := raw(t)(os.ReadFile(p))
+	if err := Swap(p, w.newJWT(t, addr, 3000), Want{Address: addr}); !errors.Is(err, ErrLockTimeout) {
+		t.Fatalf("Swap = %v", err)
+	}
+	unlock()
+	if string(raw(t)(os.ReadFile(p))) != string(before) {
+		t.Fatal("a refused swap changed the file")
+	}
+	if _, err := os.Stat(p + ".lock"); err != nil {
+		t.Fatal("the lock file was removed")
 	}
 }

@@ -50,14 +50,18 @@ Chosen option: "A standing mashctl operation with delivery to the endpoint's inb
 * **Who takes it.** `mash serve` holds a permanent handler. An endpoint that never runs `mash serve` takes the
   credential on its next `mash` command that reads its inbox. Both run the same receiver checks, in `internal/credswap`,
   before they swap.
-* **Receiver checks.** The delivery is a JWT alone, with no seed. Its signature is valid and its issuer is an account
-  key, or a signing key of that account. It is for the same account as the current credential. Its name is the
+* **Receiver checks.** The delivery is a JWT alone, with no seed. Its signature is valid. It is for the same account
+  as the current credential. It is signed by the account's own key, or by the key that signed the current credential,
+  with the same account. The endpoint cannot see the account's other signing keys, so it trusts only what it already
+  holds. It is valid now: not expired, and not before its start. Its name is the
   endpoint's address. Its key is the key of the seed in the endpoint's creds file, read from the seed and not from the
   current JWT. It was issued strictly later than the current credential. A failed check replaces nothing and is
   reported, with the check that failed.
 * **The swap.** The endpoint writes a new creds file with the delivered JWT and the same seed, to a temporary file in
-  the same directory with mode 0600, syncs it, and renames it over the old one. It reads the file again under the swap
-  and judges what is there, so a file that changed in between is not overwritten.
+  the same directory with mode 0600, syncs it, and renames it over the old one. Writers of the creds file take an exclusive lock
+  on a file beside it, held from the read to the rename, so two deliveries cannot cross: the one that waits reads the
+  newer credential and is refused as not newer. The swap also reads the file again before the rename and judges what is
+  there, so a change by a writer that takes no lock is not overwritten. A lock held too long replaces nothing.
 * **Order.** The old credential is revoked, at the new `iat` minus one second, on every server, only after the new one
   is proved. Proved means the endpoint is seen connected with it, by key, issuer and `iat`. Until then the old
   credential still works, so an endpoint that has not yet taken the mail is not locked out. The rule holds for every
@@ -82,8 +86,8 @@ Chosen option: "A standing mashctl operation with delivery to the endpoint's inb
 
 Tests in `internal/credswap` cover each receiver check refusing and replacing nothing: a bad signature, another
 account, another name, another key, an `iat` equal to or before the current one, a delivery that is not a JWT, and a
-delivery that holds a seed. They also cover a good swap that reads back with the new JWT and the same seed, and a file
-that changed between the read and the rename. The verb, the handler and the order of revocation are tested in the pull
+delivery that holds a seed. They also cover a good swap that reads back with the new JWT and the same seed, a file
+that changed between the read and the rename, and two deliveries swapped at once. The verb, the handler and the order of revocation are tested in the pull
 requests that add them.
 
 ## Pros and Cons of the Options

@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nkeys"
@@ -26,6 +28,12 @@ var (
 	ErrNotJWT = errors.New("the delivery is not a user JWT")
 	// ErrBadSignature marks a JWT whose signature or issuer is not valid.
 	ErrBadSignature = errors.New("the JWT's signature or issuer is not valid")
+	// ErrWrongSigner marks a JWT signed by a key the endpoint has no local reason to trust.
+	ErrWrongSigner = errors.New("the JWT is not signed by this endpoint's account key or the key that signed its current credential")
+	// ErrNotValidNow marks a JWT that is expired or not yet valid.
+	ErrNotValidNow = errors.New("the JWT is expired or not yet valid")
+	// ErrLockTimeout marks a creds file whose lock another writer held for too long.
+	ErrLockTimeout = errors.New("the creds file is locked by another writer")
 	// ErrWrongAccount marks a JWT for another account than the current credential's.
 	ErrWrongAccount = errors.New("the JWT is for a different account")
 	// ErrWrongName marks a JWT not named for the endpoint's address.
@@ -49,6 +57,34 @@ type Want struct {
 // seedRE finds a bare user seed in a delivery.
 var seedRE = regexp.MustCompile(`\bSU[A-Z2-7]{50,}`)
 
+// lockWait is how long Swap waits for the lock beside the creds file.
+var lockWait = 10 * time.Second
+
+// lockFile takes an exclusive advisory lock on "<path>.lock", which is created 0600 if missing and never removed. It
+// polls without blocking, so a stuck holder costs lockWait and no more. The returned func releases the lock.
+func lockFile(path string) (func(), error) {
+	f, err := os.OpenFile(path+".lock", os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("credswap: %w", err)
+	}
+	deadline := time.Now().Add(lockWait)
+	for {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN); f.Close() }, nil
+		}
+		if err != syscall.EWOULDBLOCK && err != syscall.EINTR {
+			f.Close()
+			return nil, fmt.Errorf("credswap: %w", err)
+		}
+		if time.Now().After(deadline) {
+			f.Close()
+			return nil, fail(ErrLockTimeout, "%s.lock is held by another writer; nothing was written", path)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 // afterCheck runs between the check and the final read before the rename; tests use it to change the file there.
 var afterCheck = func() {}
 
@@ -67,8 +103,11 @@ func account(uc *jwt.UserClaims) string {
 // delivered user JWT. All of these must hold:
 //
 //   - the delivery is a JWT alone, with no seed;
-//   - its signature is valid and its issuer is an account key, or a signing key of the account it names;
+//   - its signature is valid;
 //   - it is for the same account as the current credential;
+//   - it is signed by the account's own key, or by the key that signed the current credential (the endpoint cannot see
+//     the account's other signing keys, so it trusts only what it already holds);
+//   - it is valid now: not expired and not before its start;
 //   - its name is want.Address;
 //   - its subject is the public key of the seed in the creds file;
 //   - it was issued strictly later than the current credential.
@@ -108,6 +147,13 @@ func Check(current []byte, delivered string, want Want) (*jwt.UserClaims, error)
 	if account(uc) != account(nc) {
 		return nil, fail(ErrWrongAccount, "it is not for the account of the current credential")
 	}
+	if !(uc.Issuer == account(nc) && (uc.IssuerAccount == "" || uc.IssuerAccount == uc.Issuer)) && uc.Issuer != nc.Issuer {
+		return nil, fail(ErrWrongSigner, "it is signed by %s", uc.Issuer)
+	}
+	// An exp or nbf of 0 means no limit.
+	if now := time.Now().Unix(); (uc.Expires != 0 && uc.Expires <= now) || uc.NotBefore > now {
+		return nil, fail(ErrNotValidNow, "it is expired or not yet valid")
+	}
 	if want.Address == "" || uc.Name != want.Address {
 		return nil, fail(ErrWrongName, "it is named %q, not %q", uc.Name, want.Address)
 	}
@@ -134,8 +180,15 @@ func claimsOf(current []byte) (*jwt.UserClaims, error) {
 
 // Swap replaces the creds file at path with one that holds delivered and the seed already in the file. It reads the
 // file, runs Check on what it read, writes a 0600 temp file in the same directory, syncs it, and renames it over path
-// only if the file still holds the bytes Check judged. A failed check, or a changed file, replaces nothing.
+// only if the file still holds the bytes Check judged. Every Swap of a path holds an exclusive lock on "<path>.lock"
+// from the read to the rename, so two deliveries cannot cross: the one that waits re-reads the file and is judged
+// against the newer credential. A failed check, a changed file or a lock held too long replaces nothing.
 func Swap(path, delivered string, want Want) error {
+	unlock, err := lockFile(path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	cur, err := os.ReadFile(path)
 	if err != nil {
 		return fmt.Errorf("credswap: %w", err)
