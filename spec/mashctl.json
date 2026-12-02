@@ -1968,7 +1968,7 @@
          },
          {
           "case": "Not in use in time",
-          "text": "error: acme.demo.bob has not been seen using the new credential in time: nothing\n       was cancelled and the old credential still works;\n       if the endpoint is offline it takes the new one when it next connects\nhint: mashctl endpoint resign acme.demo.bob",
+          "text": "error: acme.demo.bob has not been seen using the new credential in time: nothing\n       was cancelled and the old credential still works;\n       if the endpoint is offline it takes the new one when it next connects;\n       if it cannot connect with the new one, mashctl endpoint reissue and a\n       join file recover it\nhint: mashctl endpoint resign acme.demo.bob",
           "stream": "stderr",
           "exit": 1,
           "note": "Running the same command again finishes it: the credential already sent is waited for, not signed again."

@@ -317,9 +317,6 @@ func (r *resignRun) look(ctx context.Context) (resignSeen, error) {
 	case err != nil:
 		return s, epErrOf(addr, "server", admin.RewordUnavailable(err.Error()))
 	}
-	if times.Truncated || (times.Limit > 0 && times.Revisions+1 >= times.Limit) {
-		return s, r.refuse("the issue record of %s is full: it keeps %d entries of one key and a new one would drop the oldest; a reissue gives the endpoint a new key", addr, times.Limit).WithHint("mashctl endpoint reissue " + addr.String())
-	}
 	s.revokedAt, s.revoked, err = keyRevokedAt(ctx, r.cfg, r.env, r.servers, pub)
 	if err != nil {
 		return s, epErrOf(addr, "server", admin.RewordUnavailable(err.Error())+"; nothing was changed")
@@ -339,6 +336,12 @@ func (r *resignRun) look(ctx context.Context) (resignSeen, error) {
 		if !covered && time.Since(iat) < age {
 			s.pendingIat = iat.Unix()
 		}
+	}
+	// Room for another issue entry is needed only by a run that signs. A pending run signs nothing: it waits for the
+	// credential already sent and cancels the old one, so a full history does not stop it. Truncated also means the
+	// newest time may not cover every credential; for a pending run the pending entry is the newest, so that holds.
+	if s.pendingIat == 0 && (times.Truncated || (times.Limit > 0 && times.Revisions+1 >= times.Limit)) {
+		return s, r.refuse("the issue record of %s is full: it keeps %d entries of one key and a new one would drop the oldest; a reissue gives the endpoint a new key", addr, times.Limit).WithHint("mashctl endpoint reissue " + addr.String())
 	}
 	return s, nil
 }
@@ -431,7 +434,7 @@ func epResign(in *epInput, env func(string) string, lookup config.Lookup, stderr
 
 	res.proved = r.waitProof(probe, seen.pub, issuer, res.iat, in.wait)
 	if !res.proved {
-		return res, &resignNotProved{cliframe.Failf("%s has not been seen using the new credential in time: nothing was cancelled and the old credential still works; if the endpoint is offline it takes the new one when it next connects", addr).
+		return res, &resignNotProved{cliframe.Failf("%s has not been seen using the new credential in time: nothing was cancelled and the old credential still works; if the endpoint is offline it takes the new one when it next connects; if it cannot connect with the new one, mashctl endpoint reissue and a join file recover it", addr).
 			WithHint("mashctl endpoint resign " + addr.String()).WithWrap()}
 	}
 	return r.revokeOld(res)
@@ -445,20 +448,15 @@ func parentDir(path string) string {
 	return "."
 }
 
-// issuer is the key that signed the credential: that of uc when this run signed it, else the key that signs today.
+// issuer is the key that signed the credential when this run signed it. On a pending rerun there is no JWT in hand and
+// today's signing key may not be the one that signed it, so it is "" and proof matches by key and iat only. That is
+// sound: every credential this verb records for a key is issued strictly after every earlier issue and revocation of
+// that key (the floor in sign), so key and iat name the recorded credential.
 func (r *resignRun) issuer(uc *jwt.UserClaims) (string, error) {
 	if uc != nil {
 		return uc.Issuer, nil
 	}
-	kp, pub, err := r.keys.Signing()
-	if errors.Is(err, ctlkeys.ErrNoSigningKey) {
-		return r.acct, nil
-	}
-	if err != nil {
-		return "", err
-	}
-	kp.Wipe()
-	return pub, nil
+	return "", nil
 }
 
 // signAndSend signs the new credential under the name's lock, records it, and mails it to the endpoint. The record is
@@ -555,8 +553,8 @@ func (r *resignRun) sign(seen resignSeen) (*jwt.UserClaims, string, error) {
 	return nil, "", r.refuse("the credential for %s was not issued after the newest issue or cancellation time of its key: check this machine's clock", r.addr)
 }
 
-// waitProof reads the connections until the endpoint is seen using the credential (key, issuer and iat all match) or
-// wait has passed. It reads at least once. A read that fails counts as not seen.
+// waitProof reads the connections until the endpoint is seen using the credential (key and iat match, and the issuer
+// when it is known) or wait has passed. It reads at least once. A read that fails counts as not seen.
 func (r *resignRun) waitProof(probe connProbe, pub, issuer string, iat int64, wait time.Duration) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), wait+applyDeadline)
 	defer cancel()
@@ -576,11 +574,12 @@ func (r *resignRun) waitProof(probe connProbe, pub, issuer string, iat int64, wa
 }
 
 // connectedWith reports whether some server shows a connection of the key pub whose JWT was signed by issuer and issued
-// at iat. The key alone is not proof: the old credential has the same key.
+// at iat. An empty issuer means any issuer (a pending rerun does not know it). The key alone is not proof: the old
+// credential has the same key.
 func connectedWith(sc connScan, pub, issuer string, iat int64) bool {
 	for _, s := range sc.Conns {
 		for _, c := range s.Conns {
-			if c.Key == pub && c.IssuerKey == issuer && c.IssuedAt == iat {
+			if c.Key == pub && (issuer == "" || c.IssuerKey == issuer) && c.IssuedAt == iat {
 				return true
 			}
 		}
