@@ -374,6 +374,113 @@ func TestEndpointResignRerunAfterConnect(t *testing.T) {
 	}
 }
 
+// fillHistory adds older entries to the issue record of pub until it holds store.IssuedHistory-2 revisions: one issue
+// after it leaves the history one short of the cap. Call it before the run that signs, so the newest revision is that
+// run's.
+func (h *fleetEnv) fillHistory(a sap.Address, pub string) {
+	h.t.Helper()
+	base := time.Now().Add(-48 * time.Hour)
+	for i := 0; ; i++ {
+		times, _, err := h.adminOf().IssuedHistoryByKey(context.Background(), pub)
+		if err != nil {
+			h.t.Fatal(err)
+		}
+		if times.Revisions >= times.Limit-2 {
+			return
+		}
+		if i > 2*store.IssuedHistory {
+			h.t.Fatalf("history stays at %d revisions", times.Revisions)
+		}
+		rec := store.Issued{PublicKey: pub, Address: a.Flat(), Owner: a.Owner, Kind: store.IssuedEndpoint, Tags: []string{}, Purpose: store.PurposeIssue,
+			IssuedAt: base.Add(time.Duration(i) * time.Second).UTC().Format(time.RFC3339)}
+		if err := h.adminOf().RecordIssuedChecked(context.Background(), rec); err != nil {
+			h.t.Fatal(err)
+		}
+	}
+}
+
+// A pending rerun signs nothing, so a history one revision short of its cap does not stop it; a run that signs again is
+// refused on the same state.
+func TestEndpointResignPendingRerunAtHistoryCap(t *testing.T) {
+	h := newFleetEnv(t)
+	a := ad("bob")
+	h.seed(a)
+	pub := userOf(t, h, a)
+	var connected struct {
+		sync.Mutex
+		on bool
+	}
+	f := fakeResign(t, func(int) []apply.ConnzConn {
+		connected.Lock()
+		defer connected.Unlock()
+		if !connected.on {
+			return nil
+		}
+		msgs := h.inboxMessages(a)
+		uc, _ := jwt.DecodeUserClaims(string(msgs[len(msgs)-1].Data))
+		return []apply.ConnzConn{connOf(uc)}
+	})
+	h.fillHistory(a, pub)
+	if _, _, code := h.run("endpoint", "resign", a.String(), "--wait", "0s"); code == 0 {
+		t.Fatal("first run proved")
+	}
+	_, first := h.theMessage(a)
+	if _, errb, code := h.run("endpoint", "resign", a.String(), "--wait", "0s", "--again"); code == 0 || !strings.Contains(errb, "is full") || !strings.Contains(errb, "mashctl endpoint reissue") {
+		t.Fatalf("--again at the cap: %d %q", code, errb)
+	}
+	if n := len(h.inboxMessages(a)); n != 1 {
+		t.Fatalf("inbox holds %d messages after the refusal", n)
+	}
+	connected.Lock()
+	connected.on = true
+	connected.Unlock()
+	out, errb, code := h.run("endpoint", "resign", a.String(), "--json")
+	var j map[string]any
+	if code != 0 || json.Unmarshal([]byte(out), &j) != nil || j["signed"] != false || j["proved"] != true || j["iat"] != float64(first.IssuedAt) {
+		t.Fatalf("pending rerun at the cap: %d %q %q", code, out, errb)
+	}
+	calls := f.revokeCalls()
+	if len(calls) != 1 || !calls[0][pub].Equal(time.Unix(first.IssuedAt-1, 0)) {
+		t.Errorf("revocations %v", calls)
+	}
+}
+
+// A pending rerun has no JWT in hand: a connection with the key and the pending iat is proof whoever signed it (the
+// signing key may have rotated since the mail).
+func TestEndpointResignPendingRerunIgnoresIssuer(t *testing.T) {
+	h := newFleetEnv(t)
+	a := ad("bob")
+	h.seed(a)
+	pub := userOf(t, h, a)
+	var connected struct {
+		sync.Mutex
+		on bool
+	}
+	f := fakeResign(t, func(int) []apply.ConnzConn {
+		connected.Lock()
+		defer connected.Unlock()
+		if !connected.on {
+			return nil
+		}
+		_, uc := h.theMessage(a)
+		return []apply.ConnzConn{{Key: uc.Subject, IssuerKey: "AROTATEDSIGNINGKEY", IssuedAt: uc.IssuedAt}}
+	})
+	if _, _, code := h.run("endpoint", "resign", a.String(), "--wait", "0s"); code == 0 {
+		t.Fatal("first run proved")
+	}
+	_, first := h.theMessage(a)
+	connected.Lock()
+	connected.on = true
+	connected.Unlock()
+	if out, errb, code := h.run("endpoint", "resign", a.String()); code != 0 {
+		t.Fatalf("rerun: %d %q %q", code, out, errb)
+	}
+	calls := f.revokeCalls()
+	if len(calls) != 1 || !calls[0][pub].Equal(time.Unix(first.IssuedAt-1, 0)) {
+		t.Errorf("revocations %v", calls)
+	}
+}
+
 func TestEndpointResignIatFloor(t *testing.T) {
 	h := newFleetEnv(t)
 	a := ad("bob")
@@ -438,6 +545,10 @@ func TestEndpointResignOldCredentialIsNotProof(t *testing.T) {
 	sc.Conns[0].Conns = append(sc.Conns[0].Conns, connOf(uc))
 	if !connectedWith(sc, "UKEY", "AISSUER", 100) {
 		t.Error("the new credential was not proof")
+	}
+	// no issuer known (a pending rerun): key and iat decide
+	if !connectedWith(sc, "UKEY", "", 100) || connectedWith(sc, "UKEY", "", 98) || connectedWith(sc, "UNONE", "", 100) {
+		t.Error("an empty issuer must match any issuer by key and iat")
 	}
 }
 
