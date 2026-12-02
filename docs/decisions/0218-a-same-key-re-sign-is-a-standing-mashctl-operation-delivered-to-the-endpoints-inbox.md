@@ -58,21 +58,25 @@ Chosen option: "A standing mashctl operation with delivery to the endpoint's inb
   refusal of unverified mail. This is not a departure from the standing rule that all mash mail is signed (ADR
   0017, mash order 22): the credential is the signed payload, a delivery is never shown to the session as mail (only
   mash's own one-line report of it), and nothing else rides on the header.
-* **Receiver checks.** The delivery is a JWT alone, with no seed. Its signature is valid. It is for the same account
-  as the current credential. It is signed by the account's own key, or by the key that signed the current credential,
-  with the same account. The endpoint cannot see the account's other signing keys, so it trusts only what it already
-  holds. It is valid now: not expired, not before its start, and not issued more than a few minutes in the future (the
-  JWT is signed on the operator's host, whose clock may run slightly ahead). Its name is the
-  endpoint's address. Its key is the key of the seed in the endpoint's creds file, read from the seed and not from the
-  current JWT. It was issued strictly later than the current credential. A failed check replaces nothing and is
-  reported, with the check that failed.
+* **Receiver checks.** The delivery is a JWT alone, with no seed. Its signature is valid. It is for the same account as
+  the current credential. It is signed by the account's own key, or by the key that signed the current credential, with
+  the same account. The endpoint cannot see the account's other signing keys, so it trusts only what it already holds.
+  It is not a bearer token, and it is no larger than mash allows a user JWT to be. It is valid now: not expired, not
+  before its start, and not issued more than a few minutes in the future (the JWT is signed on the operator's host,
+  whose clock may run slightly ahead). Its name is the endpoint's address. Its key is the key of the seed in the
+  endpoint's creds file, read from the seed and not from the current JWT. It was issued strictly later than the current
+  credential. A failed check replaces nothing and is reported, with the check that failed. A delivery is shown to the
+  session only as mash's own one-line entry, from `mash`, in the inbox and read views of the command line and the MCP
+  tools: taken, refused with the check's name, or not taken yet, and when the JWT was issued. Its text is mash's, never
+  the sender's, and the JWT is never shown.
 * **The swap.** The endpoint writes a new creds file with the delivered JWT and the same seed, to a temporary file in
-  the same directory with mode 0600, syncs it, and renames it over the old one. Every writer of the creds file takes an exclusive
-  lock on a file beside it (`<creds>.lock`; mash's own do: the swap, and mashctl's reissue and resign), held from the
-  read to the rename, so two deliveries cannot cross: the one that waits reads the newer credential and is refused as
-  not newer. The swap also reads the file again before the rename and judges what is there. That re-read is a
-  best-effort check that narrows, but cannot close, the window for a writer that takes no lock, and such a writer can
-  still be overwritten. A lock held too long replaces nothing.
+  the same directory with mode 0600, syncs it, and renames it over the old one. The swap and mashctl's reissue and
+  resign take an exclusive lock on a file beside it (`<creds>.lock`); `mash join` does not. A creds path that is a
+  symlink is resolved, the file it points to is replaced, and the lock beside that file is taken too, so every name of
+  one file shares a lock. The lock is held from the read to the rename, so two deliveries cannot cross: the one that
+  waits reads the newer credential and is refused as not newer. The swap also reads the file again before the rename and
+  judges what is there. That re-read is a best-effort check that narrows, but cannot close, the window for a writer that
+  takes no lock, such as `mash join`, and such a writer can still be overwritten. A lock held too long replaces nothing.
 * **Order.** The old credential is revoked, at the new `iat` minus one second, on every server, only after the new one
   is proved. Proved means the endpoint is seen connected with it, by key, issuer and `iat`. Until then the old
   credential still works, so an endpoint that has not yet taken the mail is not locked out. The rule holds for every
