@@ -1880,6 +1880,128 @@
       ]
      },
      {
+      "name": "resign",
+      "description": "Give an endpoint a new credential for the key it has, and cancel the old one once it is in use.",
+      "arguments": [
+       {
+        "name": "address",
+        "required": true,
+        "description": "The endpoint, as owner.group.name.",
+        "arity": {
+         "minimum": 1,
+         "maximum": 1
+        }
+       }
+      ],
+      "options": [
+       {
+        "name": "--wait",
+        "description": "How long to wait for the endpoint to use it. Default 60s.",
+        "arguments": [
+         {
+          "name": "time",
+          "required": true,
+          "arity": {
+           "minimum": 1,
+           "maximum": 1
+          }
+         }
+        ]
+       },
+       {
+        "name": "--again",
+        "description": "Sign a new credential even when one was sent and is not yet in use."
+       },
+       {
+        "name": "--dry-run",
+        "description": "Print what would change, and change nothing."
+       }
+      ],
+      "examples": [
+       "mashctl endpoint resign acme.demo.bob"
+      ],
+      "exitCodes": [
+       {
+        "code": 0,
+        "description": "It worked."
+       },
+       {
+        "code": 1,
+        "description": "It failed; one line on stderr says why."
+       },
+       {
+        "code": 2,
+        "description": "The command line was wrong; nothing was attempted."
+       }
+      ],
+      "metadata": [
+       {
+        "name": "x-group",
+        "value": "Endpoints"
+       },
+       {
+        "name": "x-release",
+        "value": "0.6.1"
+       },
+       {
+        "name": "x-output",
+        "value": [
+         {
+          "case": "Re-signed",
+          "text": "Re-signed acme.demo.bob; the old credential no longer works",
+          "stream": "stdout",
+          "exit": 0
+         },
+         {
+          "case": "Not in use in time",
+          "text": "error: acme.demo.bob has not been seen using the new credential in time: nothing\n       was cancelled and the old credential still works;\n       if the endpoint is offline it takes the new one when it next connects\nhint: mashctl endpoint resign acme.demo.bob",
+          "stream": "stderr",
+          "exit": 1,
+          "note": "Running the same command again finishes it: the credential already sent is waited for, not signed again."
+         },
+         {
+          "case": "No such endpoint",
+          "text": "error: no endpoint acme.demo.dave\nhint: mashctl endpoint list",
+          "stream": "stderr",
+          "exit": 1
+         },
+         {
+          "case": "--json",
+          "text": "{\n  \"address\": \"acme.demo.bob\",\n  \"key\": \"UDXU4RCSJNZOIQHZNWXHXORDPRTGNJAHAHFRGZNEEJCPQTT2M7NLCNF4\",\n  \"iat\": 1790000000,\n  \"signed\": true,\n  \"delivered\": true,\n  \"proved\": true,\n  \"revoked_at\": \"2026-12-02T10:00:00Z\",\n  \"dry_run\": false\n}",
+          "stream": "stdout",
+          "exit": 0,
+          "note": "--json is shown as it prints at a terminal (indented); piped it is one compact line. When the endpoint is not seen in time the same object prints with proved false and revoked_at null, and the exit code is 1.",
+          "verbatim": true
+         }
+        ]
+       },
+       {
+        "name": "x-json",
+        "value": {
+         "address": "acme.demo.bob",
+         "key": "UDXU4RCSJNZOIQHZNWXHXORDPRTGNJAHAHFRGZNEEJCPQTT2M7NLCNF4",
+         "iat": 1790000000,
+         "signed": true,
+         "delivered": true,
+         "proved": true,
+         "revoked_at": "2026-12-02T10:00:00Z",
+         "dry_run": false
+        }
+       },
+       {
+        "name": "x-mcp",
+        "value": {
+         "tool": null,
+         "why": "Administration. There are no MCP tools for mashctl."
+        }
+       },
+       {
+        "name": "x-today",
+        "value": "A new command; nothing like it existed before."
+       }
+      ]
+     },
+     {
       "name": "inbox",
       "description": "List what is in an endpoint's inbox, without showing any message's text.",
       "arguments": [
@@ -2172,7 +2294,7 @@
       "value": [
        {
         "case": "mashctl endpoint --help",
-        "text": "Usage: mashctl endpoint <command> [args]\ncommands:\n  list [prefix] [--wide]      list the endpoints\n  show <address>              show one endpoint\n  create <address> ...        make an endpoint and its credentials\n  reissue <address> ...       give an endpoint new credentials\n  delete <address> ...        remove an endpoint\n  set <address> key=value...  set role, description, host, capability, labels\n  unset <address> key...      remove those values\n  suspend <address>           refuse new mail to an endpoint\n  resume <address>            take new mail again, undoing suspend\n  inbox <address>             list what is in an inbox, without the text\n  permissions <address>       print the NATS permissions an endpoint needs\nRun mashctl endpoint <command> --help for a command's options.",
+        "text": "Usage: mashctl endpoint <command> [args]\ncommands:\n  list [prefix] [--wide]      list the endpoints\n  show <address>              show one endpoint\n  create <address> ...        make an endpoint and its credentials\n  reissue <address> ...       give an endpoint new credentials\n  resign <address> ...        re-sign an endpoint's credential, same key\n  delete <address> ...        remove an endpoint\n  set <address> key=value...  set role, description, host, capability, labels\n  unset <address> key...      remove those values\n  suspend <address>           refuse new mail to an endpoint\n  resume <address>            take new mail again, undoing suspend\n  inbox <address>             list what is in an inbox, without the text\n  permissions <address>       print the NATS permissions an endpoint needs\nRun mashctl endpoint <command> --help for a command's options.",
         "stream": "stdout",
         "exit": 0,
         "issue": "#1100",
@@ -2353,7 +2475,7 @@
     "value": [
      {
       "case": "mashctl --help",
-      "text": "Usage: mashctl <verb> [args]\n\nAn endpoint is one agent's mailbox, addressed owner.group.name; the owner, the\nfirst part, is the account that holds it. SAP is the Synadia Agent Protocol,\nNATS is the message server mash talks to, creds are the file that signs an\nendpoint in to it, and a trust label ([verified] and the others) says whether a\nmessage's sender is proven.\n\n  mashctl init --config path [--dry-run] [--json]\n      set mash up on a NATS server you already have, from a setup file; safe to\n      run again\n  mashctl status [--json]\n      one line per server: whether it works, how many endpoints it has, how many\n      are online\n  mashctl limits show [--json]\n      print the limits in force\n  mashctl doctor [--strict] [--json]\n      check the server, mash's storage on it and every endpoint's records, and\n      say how to fix what is wrong; changes nothing\n  mashctl limits apply [prefix] [--dry-run] [--json]\n      raise existing inboxes to the configured limits (never lowers); prefix is\n      an owner, owner.group or one address\n  mashctl endpoint list [prefix] [--wide] [--json]\n      the endpoints in the directory\n  mashctl endpoint show <address> [--json]\n      one endpoint: its state, labels and public key\n  mashctl endpoint create <address> [--out PATH] [--public-key PATH] [--dry-run]\n          [--json]\n      make an endpoint and its credentials, for example acme.demo.bob\n  mashctl endpoint reissue <address> [--out PATH] [--public-key PATH]\n          [--dry-run] [--json]\n      give an endpoint new credentials and cancel the old ones\n  mashctl endpoint delete <address> [--yes] [--dry-run] [--json]\n      revoke the endpoint's user key, remove its record and inbox, burn the\n      address, rename its creds file\n  mashctl endpoint set <address> key=value... [--dry-run] [--json]\n      set role, description, host, capability or label.NAME\n  mashctl endpoint unset <address> key... [--dry-run] [--json]\n      remove those values\n  mashctl endpoint suspend <address> [--json]\n      refuse new mail to an endpoint; its stored mail and credentials stay\n  mashctl endpoint resume <address> [--json]\n      take new mail again, undoing suspend\n  mashctl endpoint inbox <address> [--after number] [--limit n] [--json]\n      what is in an endpoint's inbox, without any message text\n  mashctl endpoint permissions <address> [--json]\n      the NATS permissions an endpoint's user needs\n  mashctl version [--json]\n      print the version and the commit\n\nGlobal options (before or after the verb):\n  --server <url>       The server address. May be given more than once.\n  --creds <path>       The administrator's creds file.\n  --ca <path>          The certificate authority's certificate, when the server\n                       uses its own.\n  --config-dir <path>  The configuration folder. Default: ~/.config/mash.\n  --detail             Print the fuller answer: after the usual line, more as\n                       'label: value' lines; with --json, the fuller object.\n  --json               Print the result as JSON.\n  --no-color           Never use color.\n  -h, --help           Show help for the command.\n\nRun mashctl <command> --help for a command's options.",
+      "text": "Usage: mashctl <verb> [args]\n\nAn endpoint is one agent's mailbox, addressed owner.group.name; the owner, the\nfirst part, is the account that holds it. SAP is the Synadia Agent Protocol,\nNATS is the message server mash talks to, creds are the file that signs an\nendpoint in to it, and a trust label ([verified] and the others) says whether a\nmessage's sender is proven.\n\n  mashctl init --config path [--dry-run] [--json]\n      set mash up on a NATS server you already have, from a setup file; safe to\n      run again\n  mashctl status [--json]\n      one line per server: whether it works, how many endpoints it has, how many\n      are online\n  mashctl limits show [--json]\n      print the limits in force\n  mashctl doctor [--strict] [--json]\n      check the server, mash's storage on it and every endpoint's records, and\n      say how to fix what is wrong; changes nothing\n  mashctl limits apply [prefix] [--dry-run] [--json]\n      raise existing inboxes to the configured limits (never lowers); prefix is\n      an owner, owner.group or one address\n  mashctl endpoint list [prefix] [--wide] [--json]\n      the endpoints in the directory\n  mashctl endpoint show <address> [--json]\n      one endpoint: its state, labels and public key\n  mashctl endpoint create <address> [--out PATH] [--public-key PATH] [--dry-run]\n          [--json]\n      make an endpoint and its credentials, for example acme.demo.bob\n  mashctl endpoint reissue <address> [--out PATH] [--public-key PATH]\n          [--dry-run] [--json]\n      give an endpoint new credentials and cancel the old ones\n  mashctl endpoint resign <address> [--wait TIME] [--again] [--dry-run] [--json]\n      re-sign an endpoint's credential for the same key\n  mashctl endpoint delete <address> [--yes] [--dry-run] [--json]\n      revoke the endpoint's user key, remove its record and inbox, burn the\n      address, rename its creds file\n  mashctl endpoint set <address> key=value... [--dry-run] [--json]\n      set role, description, host, capability or label.NAME\n  mashctl endpoint unset <address> key... [--dry-run] [--json]\n      remove those values\n  mashctl endpoint suspend <address> [--json]\n      refuse new mail to an endpoint; its stored mail and credentials stay\n  mashctl endpoint resume <address> [--json]\n      take new mail again, undoing suspend\n  mashctl endpoint inbox <address> [--after number] [--limit n] [--json]\n      what is in an endpoint's inbox, without any message text\n  mashctl endpoint permissions <address> [--json]\n      the NATS permissions an endpoint's user needs\n  mashctl version [--json]\n      print the version and the commit\n\nGlobal options (before or after the verb):\n  --server <url>       The server address. May be given more than once.\n  --creds <path>       The administrator's creds file.\n  --ca <path>          The certificate authority's certificate, when the server\n                       uses its own.\n  --config-dir <path>  The configuration folder. Default: ~/.config/mash.\n  --detail             Print the fuller answer: after the usual line, more as\n                       'label: value' lines; with --json, the fuller object.\n  --json               Print the result as JSON.\n  --no-color           Never use color.\n  -h, --help           Show help for the command.\n\nRun mashctl <command> --help for a command's options.",
       "stream": "stdout",
       "exit": 0,
       "issue": "#1048 / #1100",
