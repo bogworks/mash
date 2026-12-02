@@ -229,6 +229,18 @@ func checkName(err error) string {
 		return "current creds unreadable"
 	case errors.Is(err, credswap.ErrChanged):
 		return "creds file changed"
+	case errors.Is(err, credswap.ErrWrongSigner):
+		return "wrong signer"
+	case errors.Is(err, credswap.ErrNotValidNow):
+		return "expired or not yet valid"
+	case errors.Is(err, credswap.ErrIssuedInFuture):
+		return "issued in the future"
+	case errors.Is(err, credswap.ErrBearerToken):
+		return "bearer token"
+	case errors.Is(err, credswap.ErrTooLarge):
+		return "too large"
+	case errors.Is(err, credswap.ErrLockTimeout):
+		return "creds file locked"
 	}
 	return "not readable"
 }
@@ -293,9 +305,11 @@ func (e *Endpoint) credentialMail(raw *jetstream.RawStreamMsg) render.Mail {
 }
 
 // TakeCredentials is how an endpoint that never runs `mash serve` takes a credential delivery (ADR 0218): a command that
-// reads the inbox calls it before it lists or shows anything. It reads the newest messages of the inbox (at most
-// countMaxMsgs, newest first, so the newest delivery is tried first and older ones then fall away as not newer) and
-// runs TakeCredential, the same checks and swap as serve, on each delivery that carries CredentialHeader.
+// reads the inbox calls it before it lists or shows anything. It reads every message the inbox retains on the endpoint's
+// own mail subject, oldest first (so a newer delivery wins), up to the last sequence the stream had when the read began,
+// and runs TakeCredential, the same checks and swap as serve, on each delivery that carries CredentialHeader. There is
+// no bound on how many ordinary messages may follow a delivery. The endpoint may not create a consumer, so the messages
+// are read by sequence, as the inbox listing reads them.
 //
 // A delivery is handled, and stays silent, when it is the credential the creds file holds already or is not issued later
 // than it (taken before, or older: the listing still shows it as taken or "not newer"), and when the creds file changed
@@ -322,7 +336,8 @@ func (e *Endpoint) TakeCredentials(ctx context.Context) (reports []string, err e
 	if info.State.Msgs == 0 || last < first {
 		return nil, nil
 	}
-	seqs := seqsDown(last, max(first, last-min(last, uint64(countMaxMsgs))+1))
+	seqs := seqsUp(first, last)
+	mailSubject := e.ident.MailSubject()
 	for {
 		batch := seqs.take(countBatch)
 		if len(batch) == 0 {
@@ -338,7 +353,7 @@ func (e *Endpoint) TakeCredentials(ctx context.Context) (reports []string, err e
 				}
 				return reports, fmt.Errorf("mash: inbox: read #%d: %w", batch[i], errs[i])
 			}
-			if len(raw.Header.Values(CredentialHeader)) == 0 {
+			if raw.Subject != mailSubject || len(raw.Header.Values(CredentialHeader)) == 0 {
 				continue
 			}
 			if c := CredentialEntry(e.cfg.Creds, e.ident, raw.Header, raw.Data); c.Taken || c.Refused == "not newer" {

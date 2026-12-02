@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"strings"
@@ -11,6 +12,10 @@ import (
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
+
+	"github.com/bogworks/mash/internal/cliframe"
+	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/endpoint"
 )
 
 // A credential delivery at a shell (ADR 0218): mash inbox and mash read take it under the checks of serve, report it
@@ -242,5 +247,57 @@ func TestMCPInboxAndReadNeverShowACredentialJWT(t *testing.T) {
 		if !strings.Contains(resultText(r), "credential") {
 			t.Errorf("%s: no credential entry: %q", call.tool, resultText(r))
 		}
+	}
+}
+
+// A delivery followed by more ordinary messages than any scan window held is still taken: the scan reaches every message
+// the inbox retains.
+func TestInboxTakesACredentialBeneathManyOrdinaryMessages(t *testing.T) {
+	w := newWorld(t, "a")
+	_, iat0 := credFileOf(t, w, "a")
+	w.mailCredential(t, "a", w.e.Reissue(t, w.env["a"]["MASH_CREDS"], tAddr("a").String(), iat0+5), "1")
+	nc := w.e.Conn(t, w.e.AdminCreds)
+	for range 1100 {
+		m := nats.NewMsg(tAddr("a").MailSubject())
+		m.Data = []byte("ordinary")
+		m.Header.Set("Mash-Kind", "fyi")
+		if _, err := nc.RequestMsg(m, 15*time.Second); err != nil {
+			t.Fatalf("publish: %v", err)
+		}
+	}
+	out, errs, code := w.cliSplit(t, "a", "inbox", "--limit", "1")
+	if code != 0 || !strings.Contains(errs, "mash took a new credential") {
+		t.Fatalf("inbox: %d %q %q", code, out, errs)
+	}
+	if _, iat := credFileOf(t, w, "a"); iat != iat0+5 {
+		t.Fatalf("iat %d, want %d", iat, iat0+5)
+	}
+}
+
+// A failed scan fails the command: the reports collected before it are printed, then the error, and the listing is not
+// shown as though nothing waited.
+func TestTakeCredentialsFailsWhenTheScanFails(t *testing.T) {
+	w := newWorld(t, "a")
+	w.mailCredential(t, "a", "not a jwt", "1") // the scan has a message to read
+	env := envFrom(w.env["a"])
+	cfg, err := config.Load(config.LookupFromFunc(env), env("HOME"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	ep, err := endpoint.OpenClientWith(ctx, cfg, endpoint.ClientOptions{Inbox: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ep.Close() // the scan has no connection to read through
+	var errb bytes.Buffer
+	err = (&cliSvc{cfg: cfg, stderr: &errb}).takeCredentials(ctx, ep)
+	if err == nil || !strings.HasPrefix(err.Error(), "inbox: ") {
+		t.Fatalf("takeCredentials: %v, want an inbox error", err)
+	}
+	var out bytes.Buffer
+	if code := cliframe.Report(&out, &errb, err, false); code != 1 || !strings.HasPrefix(errb.String(), "error: inbox: ") {
+		t.Fatalf("report: %d %q", code, errb.String())
 	}
 }

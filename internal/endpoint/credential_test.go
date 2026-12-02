@@ -537,3 +537,35 @@ func TestHandleCredentialPermanentRefusalAcksAndNotifiesOnce(t *testing.T) {
 		t.Fatalf("notices = %q, want one refusal", got)
 	}
 }
+
+// Every credswap sentinel has a name of its own for the views, and a wrapped one is named as it is; only an error credswap
+// does not know is "not readable".
+func TestCheckNameNamesEveryCredswapSentinel(t *testing.T) {
+	for _, c := range []struct {
+		err  error
+		want string
+	}{
+		{credswap.ErrSeedDelivered, "holds a seed"},
+		{credswap.ErrTooLarge, "too large"},
+		{credswap.ErrNotJWT, "not a JWT"},
+		{credswap.ErrBadSignature, "bad signature"},
+		{credswap.ErrWrongSigner, "wrong signer"},
+		{credswap.ErrNotValidNow, "expired or not yet valid"},
+		{credswap.ErrIssuedInFuture, "issued in the future"},
+		{credswap.ErrLockTimeout, "creds file locked"},
+		{credswap.ErrWrongAccount, "wrong account"},
+		{credswap.ErrWrongName, "wrong name"},
+		{credswap.ErrWrongKey, "wrong key"},
+		{credswap.ErrBearerToken, "bearer token"},
+		{credswap.ErrNotNewer, "not newer"},
+		{credswap.ErrCurrentCreds, "current creds unreadable"},
+		{credswap.ErrChanged, "creds file changed"},
+	} {
+		if got := checkName(fmt.Errorf("wrapped: %w", c.err)); got != c.want || got == "not readable" {
+			t.Errorf("%v: named %q, want %q", c.err, got, c.want)
+		}
+	}
+	if got := checkName(errors.New("other")); got != "not readable" {
+		t.Errorf("an unknown error is named %q", got)
+	}
+}

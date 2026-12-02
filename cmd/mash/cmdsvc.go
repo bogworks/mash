@@ -467,18 +467,21 @@ func (s *cliSvc) openMailbox(ctx context.Context, lease bool) (context.Context, 
 // takeCredentials is how an endpoint that never runs mash serve takes a credential delivery (ADR 0218): the commands that
 // read the inbox, inbox and read, take any waiting delivery under the checks of serve (endpoint.TakeCredentials) before
 // they list or show. The report of a take, or of a delivery refused, goes to stderr once per run, so stdout (the table,
-// --json) holds only mash's own entry for it, never the JWT. A failed scan changes nothing here: the read that follows
-// reports the same inbox failure. This command's connection is not reconnected after a take: it ends, and the next
-// command signs in with the new creds file. A running serve of the endpoint is not told; it reconnects when it
-// handles a delivery itself.
-func (s *cliSvc) takeCredentials(ctx context.Context, ep *endpoint.Endpoint) {
-	reports, _ := ep.TakeCredentials(ctx)
-	if s.stderr == nil {
-		return
+// --json) holds only mash's own entry for it, never the JWT. A failed scan is reported after the reports collected before
+// it, on stderr as one line, and the command fails: it must not read the inbox as if no delivery waited. This command's
+// connection is not reconnected after a take: it ends, and the next command signs in with the new creds file. A running
+// serve of the endpoint is not told; it reconnects when it handles a delivery itself.
+func (s *cliSvc) takeCredentials(ctx context.Context, ep *endpoint.Endpoint) error {
+	reports, err := ep.TakeCredentials(ctx)
+	if s.stderr != nil {
+		for _, r := range reports {
+			fmt.Fprintln(s.stderr, r)
+		}
 	}
-	for _, r := range reports {
-		fmt.Fprintln(s.stderr, r)
+	if err != nil {
+		return plainFail(err)
 	}
+	return nil
 }
 
 // Inbox lists the inbox of the endpoint, in one open: the first wave of reads also fetches the inbox stream.
@@ -490,7 +493,9 @@ func (s *cliSvc) Inbox(ctx context.Context, q cmds.InboxQuery) (cmds.InboxView, 
 	defer done()
 	c, cc := context.WithTimeout(ctx, s.cfg.CallTimeout)
 	defer cc()
-	s.takeCredentials(c, ep)
+	if err := s.takeCredentials(c, ep); err != nil {
+		return cmds.InboxView{}, err
+	}
 	// Without a live lease mash serve is not running: it is the part that verifies and refuses mail, so what is counted
 	// here may include mail it has not yet refused (#958). A failed read of the lease counts as not running.
 	_, up := ep.OwnLease(c)
@@ -506,7 +511,9 @@ func (s *cliSvc) Message(ctx context.Context, number int) (cmds.ReadView, error)
 	defer done()
 	c, cc := context.WithTimeout(ctx, s.cfg.CallTimeout)
 	defer cc()
-	s.takeCredentials(c, ep)
+	if err := s.takeCredentials(c, ep); err != nil {
+		return cmds.ReadView{}, err
+	}
 	return messageOn(c, ep, number)
 }
 
