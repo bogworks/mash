@@ -255,8 +255,6 @@ func (r *resignRun) ctx() (context.Context, context.CancelFunc) {
 type resignSeen struct {
 	pub        string
 	floor      int64 // the credential is issued strictly after this Unix second
-	revokedAt  time.Time
-	revoked    bool
 	pendingIat int64 // the iat of a credential sent earlier and not yet cancelled-for, or 0
 }
 
@@ -317,13 +315,15 @@ func (r *resignRun) look(ctx context.Context) (resignSeen, error) {
 	case err != nil:
 		return s, epErrOf(addr, "server", admin.RewordUnavailable(err.Error()))
 	}
-	s.revokedAt, s.revoked, err = keyRevokedAt(ctx, r.cfg, r.env, r.servers, pub)
+	rev, err := keyRevokedAt(ctx, r.cfg, r.env, r.servers, pub)
 	if err != nil {
 		return s, epErrOf(addr, "server", admin.RewordUnavailable(err.Error())+"; nothing was changed")
 	}
 	s.floor = times.Max.Unix()
-	if s.revoked && s.revokedAt.Unix() > s.floor {
-		s.floor = s.revokedAt.Unix()
+	// The floor is the latest revocation of any copy: a new credential must be issued after every revocation any
+	// server holds.
+	if rev.Any && rev.Latest.Unix() > s.floor {
+		s.floor = rev.Latest.Unix()
 	}
 	// A credential sent by an earlier run and not yet used: the newest entry is a re-sign nothing newer follows, no
 	// cancellation covers it yet, and the inbox still holds its mail.
@@ -332,7 +332,9 @@ func (r *resignRun) look(ctx context.Context) (resignSeen, error) {
 		if age <= 0 {
 			age = store.InboxMaxAge
 		}
-		covered := s.revoked && s.revokedAt.Unix() >= iat.Unix()-1
+		// Covered only when every server's copy revokes the key at a time reaching the credential. After a partial
+		// push the lagging servers still accept it, so the rerun finishes that push rather than signing anew.
+		covered := rev.All && rev.Earliest.Unix() >= iat.Unix()-1
 		if !covered && time.Since(iat) < age {
 			s.pendingIat = iat.Unix()
 		}

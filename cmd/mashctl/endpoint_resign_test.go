@@ -28,6 +28,7 @@ type resignFake struct {
 	reads   int
 	conns   func(read int) []apply.ConnzConn
 	revoked map[string]time.Time // what keyRevokedAt reports, by key
+	lagging map[string]bool      // keys one server's copy does not revoke yet
 }
 
 func (f *resignFake) revokeCalls() []map[string]time.Time {
@@ -40,7 +41,7 @@ func (f *resignFake) revokeCalls() []map[string]time.Time {
 // on the (one) server at read number n, counted from 1.
 func fakeResign(t *testing.T, conns func(read int) []apply.ConnzConn) *resignFake {
 	t.Helper()
-	f := &resignFake{conns: conns, revoked: map[string]time.Time{}}
+	f := &resignFake{conns: conns, revoked: map[string]time.Time{}, lagging: map[string]bool{}}
 	prevProbe, prevAt, prevGet, prevPoll := resignOpenProbe, revokeUsersAt, keyRevokedAt, resignPoll
 	resignPoll = 5 * time.Millisecond
 	resignOpenProbe = func(config.Config, func(string) string) (connProbe, func(), error) {
@@ -57,14 +58,21 @@ func fakeResign(t *testing.T, conns func(read int) []apply.ConnzConn) *resignFak
 		f.revokes = append(f.revokes, at)
 		for k, v := range at {
 			f.revoked[k] = v
+			delete(f.lagging, k)
 		}
 		return 1, nil
 	}
-	keyRevokedAt = func(_ context.Context, _ config.Config, _ func(string) string, _ int, pub string) (time.Time, bool, error) {
+	keyRevokedAt = func(_ context.Context, _ config.Config, _ func(string) string, _ int, pub string) (apply.KeyRevocationTimes, error) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		at, ok := f.revoked[pub]
-		return at, ok, nil
+		if !ok {
+			return apply.KeyRevocationTimes{}, nil
+		}
+		if f.lagging[pub] {
+			return apply.KeyRevocationTimes{Latest: at, Any: true}, nil
+		}
+		return apply.KeyRevocationTimes{Latest: at, Earliest: at, Any: true, All: true}, nil
 	}
 	t.Cleanup(func() {
 		resignOpenProbe, revokeUsersAt, keyRevokedAt, resignPoll = prevProbe, prevAt, prevGet, prevPoll
@@ -527,6 +535,73 @@ func TestEndpointResignPendingRerunIgnoresIssuer(t *testing.T) {
 	}
 }
 
+// After a partial revocation push (one server holds the cancellation, one lags) the pending credential is not covered:
+// the rerun waits for it and pushes the revocation again instead of signing anew. When every server holds the
+// revocation the credential is covered and the rerun signs anew.
+func TestEndpointResignPartialRevocationKeepsPending(t *testing.T) {
+	h := newFleetEnv(t)
+	a := ad("bob")
+	h.seed(a)
+	pub := userOf(t, h, a)
+	var connected struct {
+		sync.Mutex
+		on bool
+	}
+	f := fakeResign(t, func(int) []apply.ConnzConn {
+		connected.Lock()
+		defer connected.Unlock()
+		if !connected.on {
+			return nil
+		}
+		_, uc := h.theMessage(a)
+		return []apply.ConnzConn{connOf(uc)}
+	})
+	if _, _, code := h.run("endpoint", "resign", a.String(), "--wait", "0s"); code == 0 {
+		t.Fatal("first run proved")
+	}
+	_, first := h.theMessage(a)
+	cutoff := time.Unix(first.IssuedAt-1, 0)
+	// one server revokes at the cutoff, the other has not got it
+	f.mu.Lock()
+	f.revoked[pub] = cutoff
+	f.lagging[pub] = true
+	f.mu.Unlock()
+	connected.Lock()
+	connected.on = true
+	connected.Unlock()
+	out, errb, code := h.run("endpoint", "resign", a.String(), "--json")
+	var j map[string]any
+	if code != 0 || json.Unmarshal([]byte(out), &j) != nil || j["signed"] != false || j["iat"] != float64(first.IssuedAt) {
+		t.Fatalf("rerun after a partial push: %d %q %q", code, out, errb)
+	}
+	if n := len(h.inboxMessages(a)); n != 1 {
+		t.Errorf("inbox holds %d messages, want the one pending credential", n)
+	}
+	calls := f.revokeCalls()
+	if len(calls) != 1 || !calls[0][pub].Equal(cutoff) {
+		t.Errorf("revocations %v", calls)
+	}
+}
+
+func TestEndpointResignEveryServerRevokedCoversPending(t *testing.T) {
+	h := newFleetEnv(t)
+	a := ad("bob")
+	h.seed(a)
+	pub := userOf(t, h, a)
+	f := fakeResign(t, func(int) []apply.ConnzConn { return nil })
+	if _, _, code := h.run("endpoint", "resign", a.String(), "--wait", "0s"); code == 0 {
+		t.Fatal("first run proved")
+	}
+	_, first := h.theMessage(a)
+	f.mu.Lock()
+	f.revoked[pub] = time.Unix(first.IssuedAt-1, 0)
+	f.mu.Unlock()
+	h.run("endpoint", "resign", a.String(), "--wait", "0s")
+	if n := len(h.inboxMessages(a)); n != 2 {
+		t.Errorf("inbox holds %d messages, want a new credential beside the covered one", n)
+	}
+}
+
 func TestEndpointResignIatFloor(t *testing.T) {
 	h := newFleetEnv(t)
 	a := ad("bob")
@@ -542,8 +617,8 @@ func TestEndpointResignIatFloor(t *testing.T) {
 		t.Fatal(err)
 	}
 	revAt := now.Add(time.Second)
-	keyRevokedAt = func(context.Context, config.Config, func(string) string, int, string) (time.Time, bool, error) {
-		return revAt, true, nil
+	keyRevokedAt = func(context.Context, config.Config, func(string) string, int, string) (apply.KeyRevocationTimes, error) {
+		return apply.KeyRevocationTimes{Latest: revAt, Earliest: revAt, Any: true, All: true}, nil
 	}
 	if _, _, code := h.run("endpoint", "resign", a.String(), "--wait", "0s"); code != 1 {
 		t.Fatalf("run: %d", code)
