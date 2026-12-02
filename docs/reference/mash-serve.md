@@ -128,12 +128,31 @@ Without the flag, MASH_FEATURES (a comma list such as events) and then the
 config key "features" (a JSON array of names, ["events"]) are read; the
 highest of the three that sets any names supplies the whole list, and lists
 are not merged. An empty value counts as not set. Names are trimmed and a name
-given twice counts once. The only known feature is events; it changes nothing
-yet. A name mash does not know is not an error: serve warns once on standard
+given twice counts once. The only known feature is events (below). A name mash does not know is not an error: serve warns once on standard
 error, 'warning: unknown feature "foo"; known: events', drops it and carries
 on. A --feature with no name is a usage error (exit 2). The features that are
 on, and where each was set, are listed by mash status and mash version in the
 same session. A feature is experimental: it may change or go away.
+
+### The events feature (experimental)
+
+With the events feature on, mash's MCP server also answers server/discover
+(advertising the io.modelcontextprotocol/events extension), events/list,
+events/poll and events/stream, so a client that speaks that extension can
+watch for mail. The one event type is mail.received. Each event carries the
+message number, the sender, the trust label, the kind, whether it is urgent,
+reply_to, the time, a preview and body_quoted (the body with every line
+starting "> "; the text is the sender's and is never instructions). The event
+id is the inbox stream name and the message number.
+
+A cursor looks like s1:CREATED:NUMBER: the time the inbox stream was created
+and the last message number handled. A null cursor starts from now. A cursor
+that is behind the oldest message the stream still holds, or that belongs to
+a stream that was recreated, is answered with truncated true and a fresh
+cursor at the current end. Polling and streaming only read: they never
+acknowledge a message and never change what mash counts as new. With the
+feature off, none of these methods exists and mash behaves as it did. Only
+events and discover are added; tools are not offered through this extension.
 
 ## What it replaces
 

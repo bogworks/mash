@@ -331,6 +331,14 @@ func serve(parent context.Context, cfg config.Config, cfgErr error, adapter host
 	}
 	src.state = &state
 	srv := mcp.New(stdin, stdout, "mash", endpoint.CurrentVersion(), instr, tools(&state, src))
+	srv.EventsEnabled = cfg.Features.Has("events")
+	srv.Events = func() (mcp.EventSource, error) {
+		ep, err := state.Load().usable(cfg.DisplayName())
+		if err != nil {
+			return nil, err
+		}
+		return mailEvents{ep}, nil
+	}
 	// Each ended tool call is evidence for the hookless detector (endpoint/hookless.go): a hook runs after every
 	// successful tool call, so two calls well apart with no hook between them mean the hooks do not run.
 	srv.OnToolCall = func(string) {
@@ -942,4 +950,19 @@ func retrySpool(ctx context.Context, ep *endpoint.Endpoint, mk func() (spool.Spo
 		}
 		ep.NoteSpoolFault(err)
 	}
+}
+
+// mailEvents is the MCP Events source (the `events` feature): the endpoint's inbox, read without acking.
+type mailEvents struct{ ep *endpoint.Endpoint }
+
+func (m mailEvents) StreamName() string {
+	return m.ep.InboxStreamName()
+}
+
+func (m mailEvents) Bounds(ctx context.Context) (int64, uint64, uint64, error) {
+	return m.ep.InboxBounds(ctx)
+}
+
+func (m mailEvents) After(ctx context.Context, seq uint64, limit int) ([]render.Mail, error) {
+	return m.ep.InboxAfter(ctx, seq, limit)
 }

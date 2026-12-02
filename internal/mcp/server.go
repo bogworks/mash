@@ -61,6 +61,13 @@ type Server struct {
 	clientName, clientVer string // clientInfo from the client's initialize request
 	negotiated            string // the revision answered to the client's initialize; empty before one is seen
 
+	// EventsEnabled turns on the Events extension (the `events` feature): server/discover and events/*, see events.go.
+	// Events yields the mail source for them. With EventsEnabled false those methods are unknown methods.
+	EventsEnabled bool
+	Events        func() (EventSource, error)
+	emu           sync.Mutex
+	streams       map[string]context.CancelFunc // open events/stream requests, by request id
+
 	notified   atomic.Int64 // channel notifications written
 	notifiedAt atomic.Int64 // unix nanoseconds of the last one
 }
@@ -294,6 +301,9 @@ func (s *Server) handle(ctx context.Context, line []byte) {
 		return
 	}
 	isCall := len(req.ID) > 0 && string(req.ID) != "null"
+	if s.EventsEnabled && s.handleEvents(ctx, req) {
+		return
+	}
 	switch req.Method {
 	case "initialize":
 		var p struct {
