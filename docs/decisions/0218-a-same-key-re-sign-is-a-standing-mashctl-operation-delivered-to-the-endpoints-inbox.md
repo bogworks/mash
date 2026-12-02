@@ -1,0 +1,112 @@
+---
+status: proposed
+date: 2026-12-02
+decision-makers: Randy Bias (mash maintainer); contract "mash 0.6.0 security policy" r9.4, REQ-020 (ruled 2 Dec: "Can go after 0.6.2 and in 0.6.3.")
+---
+
+# A same-key re-sign is a standing mashctl operation, delivered to the endpoint's inbox
+
+Supersedes: ADR-0067
+
+## Context and Problem Statement
+
+[ADR 0067](0067-a-reissue-that-narrows-an-endpoint-rotates-its-user-key-and-revokes-the-old-one.md) says that
+re-signing a user JWT under the same key cannot cancel the old token. That is wrong for a sound seed. NATS refuses a
+user JWT whose `iat` is at or before the key's revocation time. So revoking the key at one second before the new
+credential's `iat` refuses the old credential and accepts the new one.
+
+ADR 0209 (proposed in #2037) supersedes the statement for the one-time migration to scoped keys. REQ-020 asks for more:
+a way, at any time, to hand an endpoint a new credential for the same key. Reasons to want it are a change of signing
+key, a credential that must be replaced, or a template that changed. Today the only route is a join file, which also
+carries a seed.
+
+How does an operator hand an endpoint a new credential for its own key, with no policy file, and without leaving the
+endpoint locked out?
+
+## Decision Drivers
+
+* The endpoint keeps its key pair, so its mail signatures verify unchanged.
+* The credential carries no secret, so mail can carry it.
+* It must work with no policy file and on any endpoint that reads its inbox.
+* The old credential must be refused only after the new one is shown to work.
+* A bad delivery must replace nothing.
+
+## Considered Options
+
+* A standing mashctl operation with delivery to the endpoint's inbox.
+* Only the migration script of ADR 0209, with join files for later re-issues.
+* Credentials with a bounded expiry, renewed by an issuer.
+
+## Decision Outcome
+
+Chosen option: "A standing mashctl operation with delivery to the endpoint's inbox".
+
+* **The operation.** A same-key re-sign is a standing mashctl operation. Its working name is `mashctl endpoint resign`;
+  the name is the maintainer's to give, and the pull requests use the working name until then. It re-signs under
+  whatever key signs the endpoint today, needs no policy file, records the credential in the issue record, and mails it
+  to the endpoint's own inbox with its own message kind and version.
+* **No secret travels.** The mail holds a user JWT and nothing else. A new key pair is a seed, which is a secret, so it
+  stays a join file: no creds over mash.
+* **Who takes it.** `mash serve` holds a permanent handler. An endpoint that never runs `mash serve` takes the
+  credential on its next `mash` command that reads its inbox. Both run the same receiver checks, in `internal/credswap`,
+  before they swap.
+* **Receiver checks.** The delivery is a JWT alone, with no seed. Its signature is valid and its issuer is an account
+  key, or a signing key of that account. It is for the same account as the current credential. Its name is the
+  endpoint's address. Its key is the key of the seed in the endpoint's creds file, read from the seed and not from the
+  current JWT. It was issued strictly later than the current credential. A failed check replaces nothing and is
+  reported, with the check that failed.
+* **The swap.** The endpoint writes a new creds file with the delivered JWT and the same seed, to a temporary file in
+  the same directory with mode 0600, syncs it, and renames it over the old one. It reads the file again under the swap
+  and judges what is there, so a file that changed in between is not overwritten.
+* **Order.** The old credential is revoked, at the new `iat` minus one second, on every server, only after the new one
+  is proved. Proved means the endpoint is seen connected with it, by key, issuer and `iat`. Until then the old
+  credential still works, so an endpoint that has not yet taken the mail is not locked out. The rule holds for every
+  same-key re-sign delivered in band: this operation and the migration of ADR 0209. A reissue that rotates the key
+  (ADR 0067) keeps revoking the old key at once, since waiting there would keep a narrowed endpoint's wider credential
+  valid.
+* **Offline endpoints.** The inbox keeps the mail for the inbox's age (30 days by default). An endpoint that is offline
+  takes the credential at its next connect.
+
+### Consequences
+
+* Good, because any endpoint can be given a new credential at any time, with its key and mail signatures unchanged.
+* Good, because the old credential is refused only after the new one is seen working.
+* Good, because the mail carries no secret.
+* Bad, because the revocation entry for the key stays in the account for good.
+* Bad, because an endpoint that is offline for longer than the inbox keeps mail misses the delivery. Its old
+  credential still works, since nothing was revoked, and the operation is run again.
+* Neutral, because a reissue that narrows an endpoint still rotates its key and revokes the old one at once, as ADR
+  0067 says. This decision does not change that path.
+
+### Confirmation
+
+Tests in `internal/credswap` cover each receiver check refusing and replacing nothing: a bad signature, another
+account, another name, another key, an `iat` equal to or before the current one, a delivery that is not a JWT, and a
+delivery that holds a seed. They also cover a good swap that reads back with the new JWT and the same seed, and a file
+that changed between the read and the rename. The verb, the handler and the order of revocation are tested in the pull
+requests that add them.
+
+## Pros and Cons of the Options
+
+### A standing operation with delivery to the inbox
+
+* Good, because the credential reaches the endpoint with no seed and no new channel.
+* Good, because it needs no policy file.
+* Bad, because it adds a verb and a message kind to keep.
+
+### Only the migration script, with join files
+
+* Good, because it adds nothing to the binaries.
+* Bad, because every later re-issue moves a seed, or rotates the key and breaks its mail signatures.
+
+### Bounded expiry and renewal
+
+* Good, because nothing is revoked.
+* Bad, because every endpoint needs a renewal path, and an old credential stays valid until it expires.
+
+## More Information
+
+* supersedes: [0067](0067-a-reissue-that-narrows-an-endpoint-rotates-its-user-key-and-revokes-the-old-one.md) (its
+  statement that re-signing under the same key cannot cancel the old token).
+* ADR 0209 (the one-time migration, proposed in #2037), which makes the same statement of 0067 wrong for the migration.
+* Contract mash 0.6.0 security policy r9.4, REQ-020 and REQ-018 (the receiver checks).
