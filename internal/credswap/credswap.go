@@ -20,12 +20,15 @@ import (
 	"github.com/nats-io/nkeys"
 
 	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/policy"
 )
 
 // Each sentinel names one failed check. Check wraps one, so errors.Is tells which.
 var (
 	// ErrSeedDelivered marks a delivery that holds a seed. Only a JWT may be delivered.
 	ErrSeedDelivered = errors.New("the delivery holds a seed; only a user JWT may be delivered")
+	// ErrTooLarge marks a JWT longer than mash allows a user JWT to be.
+	ErrTooLarge = errors.New("the JWT is larger than mash allows a user JWT to be")
 	// ErrNotJWT marks a delivery that is not a user JWT.
 	ErrNotJWT = errors.New("the delivery is not a user JWT")
 	// ErrBadSignature marks a JWT whose signature or issuer is not valid.
@@ -44,6 +47,8 @@ var (
 	ErrWrongName = errors.New("the JWT is not named for this endpoint's address")
 	// ErrWrongKey marks a JWT for another public key than the seed in the creds file.
 	ErrWrongKey = errors.New("the JWT is for a different key than this endpoint's seed")
+	// ErrBearerToken marks a user JWT that is a bearer token.
+	ErrBearerToken = errors.New("the JWT is a bearer token, which signs in without the seed")
 	// ErrNotNewer marks a JWT not issued strictly later than the current credential.
 	ErrNotNewer = errors.New("the JWT was not issued later than the current credential")
 	// ErrCurrentCreds marks a current creds file that is not a user JWT with its seed.
@@ -96,7 +101,8 @@ func lockFile(path string) (func(), error) {
 
 // afterCheck runs between the check and the final read before the rename; tests use it to change the file there. The
 // final read is a best-effort check: it narrows, but cannot close, the window for a writer that takes no lock, because
-// the read and the rename are two operations. Every writer of the creds file must take "<path>.lock".
+// the read and the rename are two operations. Swap and mashctl's reissue and resign take "<path>.lock"; "mash join"
+// does not, so this re-read is what narrows the window for it.
 var afterCheck = func() {}
 
 func fail(sentinel error, format string, a ...any) error {
@@ -114,7 +120,9 @@ func account(uc *jwt.UserClaims) string {
 // delivered user JWT. All of these must hold:
 //
 //   - the delivery is a JWT alone, with no seed;
+//   - it is no longer than policy.UserJWTLimit (ErrTooLarge);
 //   - its signature is valid;
+//   - it is not a bearer token (ErrBearerToken);
 //   - it is for the same account as the current credential;
 //   - it is signed by the account's own key, or by the key that signed the current credential (the endpoint cannot see
 //     the account's other signing keys, so it trusts only what it already holds);
@@ -130,6 +138,9 @@ func Check(current []byte, delivered string, want Want) (*jwt.UserClaims, error)
 		return nil, fail(ErrSeedDelivered, "send a JWT alone")
 	}
 	delivered = strings.TrimSpace(delivered)
+	if len(delivered) > policy.UserJWTLimit {
+		return nil, fail(ErrTooLarge, "it is %d bytes; the limit is %d", len(delivered), policy.UserJWTLimit)
+	}
 	if !strings.HasPrefix(delivered, "eyJ") || strings.Count(delivered, ".") != 2 || strings.ContainsAny(delivered, " \t\r\n") {
 		return nil, fail(ErrNotJWT, "it does not have the shape of a JWT")
 	}
@@ -155,6 +166,9 @@ func Check(current []byte, delivered string, want Want) (*jwt.UserClaims, error)
 	}
 	if !nkeys.IsValidPublicAccountKey(uc.Issuer) || (uc.IssuerAccount != "" && !nkeys.IsValidPublicAccountKey(uc.IssuerAccount)) {
 		return nil, fail(ErrBadSignature, "its issuer is not an account key")
+	}
+	if uc.BearerToken {
+		return nil, fail(ErrBearerToken, "bearer_token is true; a user JWT here must need the seed")
 	}
 	if account(uc) != account(nc) {
 		return nil, fail(ErrWrongAccount, "it is not for the account of the current credential")
@@ -196,19 +210,23 @@ func claimsOf(current []byte) (*jwt.UserClaims, error) {
 
 // Swap replaces the creds file at path with one that holds delivered and the seed already in the file. It reads the
 // file, runs Check on what it read, writes a 0600 temp file in the same directory, syncs it, and renames it over path
-// only if the file still holds the bytes Check judged. Every writer of the creds file takes an exclusive lock on
-// "<path>.lock" (mash's own do: Swap, and mashctl's reissue and resign). Swap holds it from the read to the rename, so
-// two deliveries cannot cross: the one that waits re-reads the file and is judged against the newer credential. The
-// re-read before the rename is a best-effort check that narrows, but cannot close, the window for a writer that takes
-// no lock; such a writer can still be overwritten. A failed check, a changed file or a lock held too long replaces
-// nothing. The file is read as the rest of mash reads creds (config.ReadCredsFile): a regular file, not readable by
-// other users.
+// only if the file still holds the bytes Check judged. Swap and mashctl's reissue and resign take an exclusive lock on
+// "<path>.lock". Swap holds it from the read to the rename, so two deliveries cannot cross: the one that waits re-reads
+// the file and is judged against the newer credential. "mash join" takes no lock; the re-read before the rename is a
+// best-effort check that narrows, but cannot close, the window for it, so such a writer can still be overwritten. If
+// path is a symlink, Swap resolves it once after taking the lock and replaces the file it points to, not the link. A
+// failed check, a changed file or a lock held too long replaces nothing. The file is read as the rest of mash reads
+// creds (config.ReadCredsFile): a regular file, not readable by other users.
 func Swap(path, delivered string, want Want) error {
 	unlock, err := lockFile(path)
 	if err != nil {
 		return err
 	}
 	defer unlock()
+	path, err = filepath.EvalSymlinks(path)
+	if err != nil {
+		return fmt.Errorf("credswap: %w", err)
+	}
 	cur, err := config.ReadCredsFile(path)
 	if err != nil {
 		return fmt.Errorf("credswap: %w", err)

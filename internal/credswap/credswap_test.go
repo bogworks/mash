@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/nats-io/nkeys"
 
 	"github.com/bogworks/mash/internal/natsauth"
+	"github.com/bogworks/mash/internal/policy"
 )
 
 const addr = "alice.dev.laptop"
@@ -166,6 +168,22 @@ func TestChecksRefuseAndReplaceNothing(t *testing.T) {
 	parts := strings.Split(w.newJWT(t, addr, 2000), ".")
 	edited := parts[0] + "." + strings.Split(forged, ".")[1] + "." + parts[2]
 
+	bearerClaims := jwt.NewUserClaims(w.userPub)
+	bearerClaims.Name = addr
+	bearerClaims.IssuerAccount = acctPub
+	bearerClaims.BearerToken = true
+	bearer := atTime(t, str(t)(bearerClaims.Encode(w.signer)), w.signer, 2000)
+	bigClaims := jwt.NewUserClaims(w.userPub)
+	bigClaims.Name = addr
+	bigClaims.IssuerAccount = acctPub
+	for i := 0; i < 200; i++ {
+		bigClaims.Tags.Add(strings.Repeat("t", 30) + fmt.Sprint(i))
+	}
+	oversize := atTime(t, str(t)(bigClaims.Encode(w.signer)), w.signer, 2000)
+	if len(oversize) <= policy.UserJWTLimit {
+		t.Fatalf("the padded JWT is %d bytes, not over %d", len(oversize), policy.UserJWTLimit)
+	}
+
 	cases := []struct {
 		name string
 		jwt  string
@@ -185,6 +203,8 @@ func TestChecksRefuseAndReplaceNothing(t *testing.T) {
 		{"other public key", issue(t, w.signer, acctPub, otherPub, addr, 2000), ErrWrongKey},
 		{"iat equal", w.newJWT(t, addr, 1000), ErrNotNewer},
 		{"iat earlier", w.newJWT(t, addr, 999), ErrNotNewer},
+		{"bearer token", bearer, ErrBearerToken},
+		{"larger than the budget", oversize, ErrTooLarge},
 		{"not a JWT", "hello", ErrNotJWT},
 		{"empty", "", ErrNotJWT},
 		{"creds blob with a seed", string(w.creds), ErrSeedDelivered},
@@ -354,5 +374,22 @@ func TestLockFileStaysAndABusyLockReplacesNothing(t *testing.T) {
 	}
 	if _, err := os.Stat(p + ".lock"); err != nil {
 		t.Fatal("the lock file was removed")
+	}
+}
+
+func TestSwapThroughASymlinkReplacesTheTarget(t *testing.T) {
+	w := newWorld(t)
+	target := w.file(t)
+	link := filepath.Join(t.TempDir(), "link.creds")
+	fatal(t, os.Symlink(target, link))
+	nj := w.newJWT(t, addr, 2000)
+	if err := Swap(link, nj, Want{Address: addr}); err != nil {
+		t.Fatal(err)
+	}
+	if fi := stat(t)(os.Lstat(link)); fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatal("the link was replaced by a file")
+	}
+	if tok := str(t)(nkeys.ParseDecoratedJWT(raw(t)(os.ReadFile(target)))); tok != nj {
+		t.Fatal("the target does not hold the delivered JWT")
 	}
 }
