@@ -7,6 +7,7 @@ import (
 	"strings"
 	"text/tabwriter"
 	"time"
+	"unicode/utf8"
 
 	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/cliframe"
@@ -175,12 +176,31 @@ func runEndpointInbox(args []string, g cliframe.Global, env func(string) string,
 			fmt.Fprintf(stdout, "No messages for %s.\n", addr)
 			return nil
 		}
-		fmt.Fprintf(stdout, "%s for %s, %d not delivered%s.\n", messages(total), addr, undelivered, malformedPart(in.Malformed, in.RefusedCapped))
+		fmt.Fprintln(stdout, inboxSummary(total, undelivered, addr.String(), in.Malformed, in.RefusedCapped))
 		if len(msgs) == 0 {
 			return nil
 		}
 		return failErr(writeInboxTable(stdout, addr, msgs, in.Messages, inboxNow()))
 	})
+}
+
+// inboxSummaryWidth is the widest a summary line may be, in columns: human output stays under 80.
+const inboxSummaryWidth = 79
+
+// inboxSummary is the header line, "N messages for ADDR, M not delivered[, ...]." on one line when it fits in 79
+// columns, else wrapped: the address stays on the first line and the counts move to an indented second line, and an
+// address too long even for that goes on a line of its own.
+func inboxSummary(total, undelivered uint64, addr string, malformed int, capped bool) string {
+	rest := fmt.Sprintf("%d not delivered%s.", undelivered, malformedPart(malformed, capped))
+	one := fmt.Sprintf("%s for %s, %s", messages(total), addr, rest)
+	if utf8.RuneCountInString(one) <= inboxSummaryWidth {
+		return one
+	}
+	first := fmt.Sprintf("%s for %s,", messages(total), addr)
+	if utf8.RuneCountInString(first) <= inboxSummaryWidth {
+		return first + "\n  " + rest
+	}
+	return messages(total) + " for\n  " + addr + ",\n  " + rest
 }
 
 // malformedPart is ", N refused as malformed" for the header line, nothing when none is (", N+ ..." when the count
