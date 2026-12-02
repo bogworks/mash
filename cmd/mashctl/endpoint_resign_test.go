@@ -100,16 +100,6 @@ func (h *fleetEnv) inboxMessages(a sap.Address) []*jetstream.RawStreamMsg {
 	return out
 }
 
-// issuedFor is the issue record entries (every revision) of pub, oldest first.
-func (h *fleetEnv) issuedFor(pub string) []time.Time {
-	h.t.Helper()
-	times, _, err := h.adminOf().IssuedHistoryByKey(context.Background(), pub)
-	if err != nil {
-		h.t.Fatal(err)
-	}
-	return []time.Time{times.Max}
-}
-
 func userOf(t *testing.T, h *fleetEnv, a sap.Address) string {
 	t.Helper()
 	rec, ok := h.record(a)
@@ -144,8 +134,7 @@ func TestEndpointResignHappyPath(t *testing.T) {
 	h.seed(a)
 	pub := userOf(t, h, a)
 	// the endpoint connects with the new credential as soon as the verb has sent it: it is in the inbox by read 1
-	var f *resignFake
-	f = fakeResign(t, func(int) []apply.ConnzConn {
+	f := fakeResign(t, func(int) []apply.ConnzConn {
 		msgs := h.inboxMessages(a)
 		if len(msgs) == 0 {
 			return nil
