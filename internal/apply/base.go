@@ -49,7 +49,8 @@ func isoTime(unix int64) string { return time.Unix(unix, 0).UTC().Format("2006-0
 // applied record only when the two tokens are equal byte for byte. Older copies decide nothing: they are
 // reported in warn, and the push that follows brings every server to the newest; when the base is a stored copy newer
 // than every applied record, warn says so. A resolver that answers with no JWT at all yields an empty token. what
-// names the step in a transport error.
+// names the step in a transport error. A stored-copy reply that was dropped (refused, malformed or oversized, or cut by a
+// transport error) refuses the write, even when other replies came; a server that does not answer is only a shortfall.
 func lookupBase(ctx context.Context, r Resolver, acct string, trust Trust, expect int, listed []ServerRef, what string) (baseJWT, error) {
 	applied, err := r.AppliedAll(ctx, acct)
 	if err != nil {
@@ -94,7 +95,10 @@ func lookupBase(ctx context.Context, r Resolver, acct string, trust Trust, expec
 		}
 	}
 	toks, err := r.LookupAll(ctx, acct, LookupFullWindow)
-	if err != nil && len(toks) == 0 {
+	if err != nil {
+		if len(toks) > 0 {
+			err = fmt.Errorf("a server's reply to the account lookup was refused: %w", err)
+		}
 		return baseJWT{}, fmt.Errorf("%s: %w", what, err)
 	}
 	storedShort := ""

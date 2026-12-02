@@ -85,16 +85,21 @@ func (n NATS) Lookup(ctx context.Context, account string) (string, error) {
 	return string(msg.Data), nil
 }
 
-// LookupFullWindow, as the expect of LookupAll, collects every reply that arrives within appliedWindow of the request
-// and never stops earlier, whatever number have arrived (as AppliedAll does). The stored-record proof uses it: it
-// counts the replies against the servers judged, so it must not stop at a count and let a fast reply stand in for a
-// slow server.
+// LookupFullWindow, as the expect of LookupAll, collects every reply that arrives within lookupFullWindow (the longer
+// of appliedWindow and lookupTimeout) of the request and never stops earlier, whatever number have arrived (as
+// AppliedAll does). The stored-record proof uses it: it counts the replies against the servers judged, so it must not
+// stop at a count and let a fast reply stand in for a slow server.
 const LookupFullWindow = -1
+
+// lookupFullWindow is the collection window of LookupFullWindow: a loaded resolver can take longer than appliedWindow
+// to answer a lookup (#1522), so it is no shorter than lookupTimeout.
+const lookupFullWindow = max(appliedWindow, lookupTimeout)
 
 // LookupAll asks every server's resolver for the account's JWT and collects the replies on a fresh inbox. It waits up
 // to lookupTimeout for the first; then, with expect > 0, until expect replies arrived or ackWait has passed since the
-// first; with expect == 0 until settleTimeout passes without a new reply; with LookupFullWindow until appliedWindow
-// has passed since the request (no reply in that window is the no-answer error).
+// first; with expect == 0 until settleTimeout passes without a new reply; with LookupFullWindow until lookupFullWindow
+// (the longer of appliedWindow and lookupTimeout) has passed since the request (no reply in that window is the
+// no-answer error).
 func (n NATS) LookupAll(ctx context.Context, account string, expect int) ([]string, error) {
 	inbox := n.Conn.NewRespInbox()
 	sub, err := n.Conn.SubscribeSync(inbox)
@@ -110,7 +115,7 @@ func (n NATS) LookupAll(ctx context.Context, account string, expect int) ([]stri
 	}
 	var out []string
 	if expect < 0 {
-		end := time.Now().Add(appliedWindow)
+		end := time.Now().Add(lookupFullWindow)
 		for ctx.Err() == nil {
 			left := time.Until(end)
 			if left <= 0 {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -235,5 +236,45 @@ func TestLookupBaseCollectsStoredCopiesOverTheFullWindow(t *testing.T) {
 	}
 	if len(w.asked) != 1 || w.asked[0] != LookupFullWindow {
 		t.Fatalf("the lookup was asked with %v, not LookupFullWindow", w.asked)
+	}
+}
+
+// partial answers LookupAll with the replies it has and an error, like NATS.LookupAll when a reply was dropped.
+type partial struct {
+	*fake
+	copies []string
+	err    error
+}
+
+func (p *partial) LookupAll(context.Context, string, int) ([]string, error) {
+	return append([]string(nil), p.copies...), p.err
+}
+
+// A reply that was dropped (refused, malformed, oversized, a transport error) may have been the newest record: the
+// write is refused even though another server's reply came.
+func TestLookupBaseRefusesPartialRepliesWithError(t *testing.T) {
+	ks, op, acct := baseEnv(t)
+	trust, _ := LoadTrust(ks)
+	stored := tokenAt(t, op, jwt.NewAccountClaims(acct), 1000)
+	p := &partial{fake: &fake{}, copies: []string{stored}, err: errors.New("refused reply")}
+	_, err := lookupBase(context.Background(), p, acct, trust, 2, nil, "look up")
+	if err == nil || !strings.Contains(err.Error(), "refused reply") {
+		t.Fatalf("got %v, want the refusal", err)
+	}
+}
+
+// A server that does not answer gives fewer replies and no error: that is a shortfall, not a refusal.
+func TestLookupBaseSilentServerIsOnlyAShortfall(t *testing.T) {
+	ks, op, acct := baseEnv(t)
+	trust, _ := LoadTrust(ks)
+	stored := tokenAt(t, op, jwt.NewAccountClaims(acct), 1000)
+	f := &fake{applied: map[string]Applied{"s1": {Name: "s1", NotLoaded: true}, "s2": {Name: "s2", NotLoaded: true}}}
+	p := &partial{fake: f, copies: []string{stored}}
+	b, err := lookupBase(context.Background(), p, acct, trust, 2, nil, "look up")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(b.short, "only 1 of 2 servers answered the account lookup") {
+		t.Fatalf("short = %q", b.short)
 	}
 }
