@@ -218,7 +218,7 @@ func TestStatusDeletedEndpointMatchesSpec(t *testing.T) {
 	}
 	_, reason, _ := strings.Cut(stdout, "not ready: ")
 	r = runMash(strictEnv(w, "a", nil), "status", "--json")
-	want := `{"endpoint":"` + tTo("a") + `","ready":false,"online":false,"reason":"` + reason + `"}` + "\n"
+	want := `{"endpoint":"` + tTo("a") + `","ready":false,"online":false,"reason":"` + reason + `","features":[]}` + "\n"
 	if r.code != 1 || r.out != want {
 		t.Errorf("status --json: want exit 1, stdout %q; got exit %d, stdout %q, stderr %q", want, r.code, r.out, r.errs)
 	}

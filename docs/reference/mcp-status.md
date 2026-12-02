@@ -22,7 +22,8 @@ The structured content of a successful result. The values are an example.
   "endpoint": "acme.demo.bob",
   "ready": true,
   "online": true,
-  "reason": null
+  "reason": null,
+  "features": []
 }
 ```
 
@@ -38,6 +39,7 @@ which contains the usual one. The values are an example.
   "online": true,
   "starting": false,
   "reason": null,
+  "features": [],
   "reason_code": null,
   "session": {
     "holds_endpoint": true,

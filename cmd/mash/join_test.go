@@ -1069,8 +1069,10 @@ func TestVersionJSONCarriesTheWholeCommit(t *testing.T) {
 	if code := run([]string{"version", "--json"}, envFrom(nil), strings.NewReader(""), &out, &errb); code != 0 {
 		t.Fatal(code, errb.String())
 	}
-	var o map[string]string
-	if err := json.Unmarshal(out.Bytes(), &o); err != nil || o["commit"] != full || len(o["commit"]) != 40 {
+	var o struct {
+		Commit string `json:"commit"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &o); err != nil || o.Commit != full || len(o.Commit) != 40 {
 		t.Errorf("version --json: %q %v", out.String(), err)
 	}
 	out.Reset()

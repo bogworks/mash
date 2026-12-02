@@ -20,6 +20,7 @@ mash serve [options]
 
 | Option | Argument | Description | Environment |
 | --- | --- | --- | --- |
+| `--feature` | `<name>` | Turn on an experimental feature (repeatable). Known: events. Experimental: it may change or go away. Also MASH_FEATURES (comma list) and the config key "features". | MASH_FEATURES, or "features" |
 | `--wake-count` | `<n>` | Wake the session when more than this many messages are waiting. Default 15; 0 turns it off. | MASH_WAKE_COUNT, or "wake_count" |
 | `--wake-age` | `<duration>` | Wake the session when the oldest waiting message is older than this. Default 1h; 0 turns it off. | MASH_WAKE_AGE, or "wake_age" |
 | `--accept-unverified` |  | Deliver mail that is not verified, with its trust label. Default: off; such mail is refused. | MASH_ACCEPT_UNVERIFIED, or "accept_unverified" |
@@ -65,6 +66,10 @@ Usage:
   mash serve [options]
 
 Options:
+  --feature <name>       Turn on an experimental feature (repeatable). Known:
+                         events. Experimental: it may change or go away. Also
+                         MASH_FEATURES (comma list) and the config key
+                         "features".
   --wake-count <n>       Wake the session when more than this many messages are
                          waiting. Default 15; 0 turns it off.
   --wake-age <duration>  Wake the session when the oldest waiting message is
@@ -117,6 +122,18 @@ brackets is the trust label. What 'waiting' means for the wake: a message that
 has arrived and has not yet reached the session. In a session that takes
 delivery by channel alone, a message reaches it on arrival, so nothing waits
 and the wake never fires; the wake exists for sessions where mail can pile up.
+Experimental features. --feature &lt;name&gt; turns on an experimental feature
+and may be repeated (--feature events --feature other, or --feature=events).
+Without the flag, MASH_FEATURES (a comma list such as events) and then the
+config key "features" (a JSON array of names, ["events"]) are read; the
+highest of the three that sets any names supplies the whole list, and lists
+are not merged. An empty value counts as not set. Names are trimmed and a name
+given twice counts once. The only known feature is events; it changes nothing
+yet. A name mash does not know is not an error: serve warns once on standard
+error, 'warning: unknown feature "foo"; known: events', drops it and carries
+on. A --feature with no name is a usage error (exit 2). The features that are
+on, and where each was set, are listed by mash status and mash version in the
+same session. A feature is experimental: it may change or go away.
 
 ## What it replaces
 

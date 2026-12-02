@@ -13,6 +13,7 @@ import (
 	"github.com/bogworks/mash/internal/cmdcore"
 	"github.com/bogworks/mash/internal/cmdcore/cmds"
 	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/features"
 )
 
 type fakeHealth struct {
@@ -216,6 +217,14 @@ func TestStatusMatchesSpec(t *testing.T) {
 				t.Errorf("unsorted addresses: %q", errs)
 			}
 			continue
+		case "With an experimental feature on":
+			f := report("acme.demo.bob", false, ok("config", ""))
+			f.rep.Features = []features.On{{Name: "events", Source: "MASH_FEATURES"}}
+			code, out, errs = runStatus(f, cliframe.Global{})
+			if code != 0 || out != text+"\n" || errs != "" {
+				t.Errorf("%s: %d %q %q, spec %q", oc["case"], code, out, errs, text)
+			}
+			continue
 		case "No endpoint installed":
 			code, out, errs = runStatus(&fakeHealth{err: cmds.ErrNoEndpointInstalled}, cliframe.Global{})
 			if code != 1 || out != "" || errs != text+"\n" || code != int(oc["exit"].(float64)) {
@@ -275,7 +284,7 @@ func TestStatusStates(t *testing.T) {
 		t.Errorf("%d %q %q", code, out, errs)
 	}
 	code, out, _ = runStatus(f, cliframe.Global{JSON: true})
-	if code != 1 || out != `{"endpoint":"a.b.c","ready":false,"online":false,"reason":"the creds file is missing: /x"}`+"\n" {
+	if code != 1 || out != `{"endpoint":"a.b.c","ready":false,"online":false,"reason":"the creds file is missing: /x","features":[]}`+"\n" {
 		t.Errorf("json: %d %q", code, out)
 	}
 	// warnings and the refused row do not make it not ready
@@ -295,7 +304,7 @@ func TestStatusStates(t *testing.T) {
 		t.Errorf("no endpoint, bad config: %d %q %q", code, out, errs)
 	}
 	_, out, _ = runStatus(report("", false, cmds.HealthCheck{Name: "config", State: cmds.CheckFail, Detail: "d"}), cliframe.Global{JSON: true})
-	if out != `{"endpoint":null,"ready":false,"online":false,"reason":"d"}`+"\n" {
+	if out != `{"endpoint":null,"ready":false,"online":false,"reason":"d","features":[]}`+"\n" {
 		t.Errorf("no endpoint json: %q", out)
 	}
 	// a control character in a recorded name or reason does not reach the terminal
@@ -722,7 +731,7 @@ func TestDoctorDeliveryFailIsAProblem(t *testing.T) {
 func TestStatusAndDoctorCouldNotTake(t *testing.T) {
 	f := leaseReport(cmds.LeaseFailed, "the server did not answer: tls://myserver:4222")
 	_, out, _ := runStatus(f, cliframe.Global{JSON: true})
-	if out != `{"endpoint":"acme.demo.bob","ready":false,"online":false,"reason":"this session could not take this endpoint: the server did not answer: tls://myserver:4222"}`+"\n" {
+	if out != `{"endpoint":"acme.demo.bob","ready":false,"online":false,"reason":"this session could not take this endpoint: the server did not answer: tls://myserver:4222","features":[]}`+"\n" {
 		t.Errorf("status json: %s", out)
 	}
 	for _, c := range []struct{ lease, reason string }{{cmds.LeaseOther, "another session holds this endpoint"}, {cmds.LeaseLost, "this session lost this endpoint to a newer one"}} {

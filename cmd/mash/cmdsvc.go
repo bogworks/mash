@@ -19,6 +19,7 @@ import (
 	"github.com/bogworks/mash/internal/cmdcore/cmds"
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/endpoint"
+	"github.com/bogworks/mash/internal/features"
 	"github.com/bogworks/mash/internal/kind"
 	"github.com/bogworks/mash/internal/render"
 	"github.com/bogworks/mash/internal/sap"
@@ -79,7 +80,13 @@ func shortCommit(c string) string {
 }
 
 // buildVersion is cmds.VersionInfo for a process whose plugin root is pluginRoot ("" when not run by the plugin).
-type buildVersion struct{ pluginRoot string }
+type buildVersion struct {
+	pluginRoot string
+	features   []features.On // the experimental features that are on (version lists them)
+}
+
+// FeaturesOn is cmds.FeatureLister.
+func (b buildVersion) FeaturesOn() []features.On { return b.features }
 
 func (b buildVersion) Version() (version, commit, plugin string) {
 	// the whole revision: --json and the tool carry it; the text form shortens it (cmds.VersionResult.Text)

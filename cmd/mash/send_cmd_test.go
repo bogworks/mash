@@ -103,7 +103,7 @@ func TestVersionCommand(t *testing.T) {
 		t.Fatalf("version --json: %d %q", code, errb.String())
 	}
 	var o map[string]any
-	if err := json.Unmarshal(out.Bytes(), &o); err != nil || len(o) != 3 || o["plugin"] != "4.5.6" || o["version"] == "" || o["commit"] == "" {
+	if err := json.Unmarshal(out.Bytes(), &o); err != nil || len(o) != 4 || o["plugin"] != "4.5.6" || o["version"] == "" || o["commit"] == "" {
 		t.Fatalf("version --json: %q %v", out.String(), err)
 	}
 }

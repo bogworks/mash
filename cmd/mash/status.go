@@ -15,6 +15,7 @@ import (
 	"github.com/bogworks/mash/internal/cmdcore/cmds"
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/endpoint"
+	"github.com/bogworks/mash/internal/features"
 	"github.com/bogworks/mash/internal/mcp"
 )
 
@@ -164,7 +165,7 @@ func trafficState(t endpoint.Traffic) *cmds.TrafficState {
 // the commands of the table, as MCP tools.
 func infoTools(src *statusSource) []mcp.Tool {
 	table := newCommands(func(context.Context) (*cmdcore.Env, error) {
-		return &cmdcore.Env{Svc: sessionSvc{buildVersion: buildVersion{pluginRoot: src.pluginRoot}, src: src}}, nil
+		return &cmdcore.Env{Svc: sessionSvc{buildVersion: buildVersion{pluginRoot: src.pluginRoot, features: src.cfg.Features.On}, src: src}}, nil
 	})
 	var out []mcp.Tool
 	for _, n := range []string{"version", "status", "doctor"} {
@@ -201,6 +202,14 @@ func redactText(s string) string {
 func reportSettings(src *statusSource, stderr io.Writer) {
 	if w := urlSecretWarning(src.cfg); w != "" {
 		fmt.Fprintln(stderr, "mash: "+w)
+	}
+	warnUnknownFeatures(src.cfg, stderr)
+}
+
+// warnUnknownFeatures prints, once, a warning for each unknown feature name that was given, and carries on.
+func warnUnknownFeatures(cfg config.Config, stderr io.Writer) {
+	for _, n := range cfg.Features.Unknown {
+		fmt.Fprintln(stderr, features.Warning(n))
 	}
 }
 

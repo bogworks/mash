@@ -6,11 +6,17 @@ import (
 
 	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/cmdcore"
+	"github.com/bogworks/mash/internal/features"
 )
 
 // VersionInfo is the service Version needs from Env.Svc.
 type VersionInfo interface {
 	Version() (version, commit, plugin string)
+}
+
+// FeatureLister is the optional service that says which experimental features are on (version lists them).
+type FeatureLister interface {
+	FeaturesOn() []features.On
 }
 
 // VersionParams has no arguments.
@@ -21,6 +27,8 @@ type VersionResult struct {
 	Version string  `json:"version"`
 	Commit  string  `json:"commit"`
 	Plugin  *string `json:"plugin"` // null when not run by the plugin
+	// Features is the experimental features that are on, with where each was set; [] when none.
+	Features []features.On `json:"features"`
 }
 
 // Text is "mash v<version> (<commit>)", the commit shortened to its first seven characters ("+dirty" kept); --json and the
@@ -33,10 +41,14 @@ func (r VersionResult) Text(cmdcore.Opts) string {
 	if dirty {
 		rev += "+dirty"
 	}
-	if rev == "" || rev == "unknown" { // a build with no revision: no parentheses
-		return "mash v" + r.Version
+	t := "mash v" + r.Version
+	if rev != "" && rev != "unknown" { // a build with no revision: no parentheses
+		t += " (" + rev + ")"
 	}
-	return "mash v" + r.Version + " (" + rev + ")"
+	if l := features.Text(r.Features); l != "" {
+		t += "\n" + l
+	}
+	return t
 }
 
 // Version is the version command.
@@ -57,7 +69,12 @@ var Version = cmdcore.Command[VersionParams, VersionResult]{
 			return VersionResult{}, cliframe.Failf("internal: mash version has no build information")
 		}
 		v, c, p := svc.Version()
-		res := VersionResult{Version: v, Commit: c}
+		res := VersionResult{Version: v, Commit: c, Features: []features.On{}}
+		if fl, ok := env.Svc.(FeatureLister); ok {
+			if on := fl.FeaturesOn(); len(on) > 0 {
+				res.Features = on
+			}
+		}
 		if p != "" {
 			res.Plugin = &p
 		}

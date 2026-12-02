@@ -165,7 +165,11 @@ const (
 	wakeAgeFlag   = "--wake-age"
 )
 
-// serveFlags takes --accept-unverified, --wake-count and --wake-age out of the arguments of `mash serve` and, for each one given, makes the
+// featureFlag is serve's repeatable --feature NAME (or --feature=NAME); the names reach config.Load under
+// config.FeatureFlagKey.
+const featureFlag = "--feature"
+
+// serveFlags takes --accept-unverified, --feature, --wake-count and --wake-age out of the arguments of `mash serve` and, for each one given, makes the
 // environment and the lookup config.Load reads say its variable (MASH_ACCEPT_UNVERIFIED=1, MASH_WAKE_COUNT, MASH_WAKE_AGE). A
 // wake flag with a missing or invalid value is a usage error (exit 2). Other commands pass through unchanged.
 func serveFlags(args []string, env func(string) string, lookup config.Lookup) ([]string, func(string) string, config.Lookup, error) {
@@ -173,12 +177,22 @@ func serveFlags(args []string, env func(string) string, lookup config.Lookup) ([
 		return args, env, lookup, nil
 	}
 	set := map[string]string{} // environment variable -> the flag's value, for the flags that were given
+	var feats []string         // the values of --feature, in order
 	rest := []string{args[0]}
 	for i := 1; i < len(args); i++ {
 		a := args[i]
 		switch name, val, has := strings.Cut(a, "="); {
 		case a == acceptUnverifiedFlag:
 			set["MASH_ACCEPT_UNVERIFIED"] = "1"
+		case name == featureFlag:
+			if !has {
+				if i+1 >= len(args) {
+					return nil, env, lookup, serveFlagError(name)
+				}
+				i++
+				val = args[i]
+			}
+			feats = append(feats, val)
 		case name == wakeCountFlag || name == wakeAgeFlag:
 			if !has {
 				if i+1 >= len(args) {
@@ -199,6 +213,9 @@ func serveFlags(args []string, env func(string) string, lookup config.Lookup) ([
 			rest = append(rest, a)
 		}
 	}
+	if len(feats) > 0 {
+		set[config.FeatureFlagKey] = strings.Join(feats, "\n")
+	}
 	if len(set) == 0 {
 		return args, env, lookup, nil
 	}
@@ -217,6 +234,9 @@ func serveFlags(args []string, env func(string) string, lookup config.Lookup) ([
 
 // serveFlagError is the usage error of a serve flag whose value is missing or wrong.
 func serveFlagError(name string) error {
+	if name == featureFlag {
+		return cliframe.Usagef("--feature needs a feature name, such as --feature events").WithHint("mash serve --help")
+	}
 	if name == wakeCountFlag {
 		return cliframe.Usagef("--wake-count must be a whole number, 0 or more").WithHint("mash serve --help")
 	}
@@ -697,7 +717,7 @@ func tools(state *atomic.Pointer[sessionState], src *statusSource) []mcp.Tool {
 			return out, err
 		}
 	}
-	svc := &mcpSvc{buildVersion: buildVersion{pluginRoot: src.pluginRoot}, state: state, name: name, callTimeout: callTimeout, wake: wakeOf(src.cfg), cfg: src.cfg}
+	svc := &mcpSvc{buildVersion: buildVersion{pluginRoot: src.pluginRoot, features: src.cfg.Features.On}, state: state, name: name, callTimeout: callTimeout, wake: wakeOf(src.cfg), cfg: src.cfg}
 	table := newCommands(func(context.Context) (*cmdcore.Env, error) { return &cmdcore.Env{Svc: svc}, nil })
 	send, _ := table.Lookup("send")
 	who, _ := table.Lookup("who")

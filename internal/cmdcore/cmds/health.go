@@ -15,6 +15,7 @@ import (
 	"github.com/bogworks/mash/internal/cmdcore"
 	"github.com/bogworks/mash/internal/cmdcore/render"
 	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/features"
 )
 
 // The states of a check.
@@ -310,6 +311,8 @@ type HealthReport struct {
 	LeaseCause string
 	// Session is what a session says about itself for status's detail; nil at a shell.
 	Session *SessionState
+	// Features is the experimental features that are on, with where each was set.
+	Features []features.On
 }
 
 // SessionState is what the session says about itself: whether it holds its endpoint, whether the agent host's hooks
@@ -404,6 +407,13 @@ type HealthEacher interface {
 	HealthEach(ctx context.Context, addresses []string) ([]HealthReport, error)
 }
 
+func nonNil(on []features.On) []features.On {
+	if on == nil {
+		return []features.On{}
+	}
+	return on
+}
+
 func strPtr(s string) *string {
 	if s == "" {
 		return nil
@@ -421,6 +431,8 @@ type StatusResult struct {
 	Ready    bool    `json:"ready"`
 	Online   bool    `json:"online"`
 	Reason   *string `json:"reason"`
+	// Features is the experimental features that are on, with where each was set; [] when none.
+	Features []features.On `json:"features"`
 
 	// The fuller answer (DetailValue): not part of the usual object.
 	reasonCode string
@@ -439,6 +451,7 @@ type StatusDetail struct {
 	// Starting is true while the session is still coming up and will be online by itself; online is false then.
 	Starting   bool          `json:"starting"`
 	Reason     *string       `json:"reason"`
+	Features   []features.On `json:"features"`
 	ReasonCode *string       `json:"reason_code"`
 	Session    *SessionState `json:"session"`
 	// Refused is how many refused messages the inbox holds (0 when none) and RefusedByClass the count for each class ({}
@@ -455,7 +468,7 @@ func (r StatusResult) DetailValue() any {
 	if r.storedSkip != "" {
 		sm = &StoredMail{Dir: r.storedSkip, Reason: StoredMailReason}
 	}
-	return StatusDetail{r.Endpoint, r.Ready, r.Online, r.starting, r.Reason, strPtr(r.reasonCode), r.session, r.refused.Total, r.refused.byClass(), sm}
+	return StatusDetail{r.Endpoint, r.Ready, r.Online, r.starting, r.Reason, r.Features, strPtr(r.reasonCode), r.session, r.refused.Total, r.refused.byClass(), sm}
 }
 
 // DetailText is the session's state as 'label: value' lines, or "session: none" at a shell.
@@ -476,7 +489,16 @@ func (r StatusResult) noSessionEndpoint() bool {
 // registration answers, as who counts it), "<endpoint>: ready, starting; online by itself in a few seconds" (the session took the
 // endpoint moments ago and is still registering) or "<endpoint>: not ready: <reason>"; with no
 // endpoint chosen the name is "mash". A session that names no endpoint says "No endpoint is chosen for this session."
-func (r StatusResult) Text(cmdcore.Opts) string {
+func (r StatusResult) Text(o cmdcore.Opts) string {
+	t := r.line()
+	if l := features.Text(r.Features); l != "" {
+		t += "\n" + l
+	}
+	return t
+}
+
+// line is the one line of Text, before the features line.
+func (r StatusResult) line() string {
 	if r.noSessionEndpoint() {
 		return cmdcore.NoEndpoint(cmdcore.NoneForSession, "", nil).Msg
 	}
@@ -550,7 +572,7 @@ var Status = cmdcore.Command[StatusParams, StatusResult]{
 		if err != nil {
 			return StatusResult{}, err
 		}
-		r := StatusResult{Endpoint: strPtr(rep.Endpoint), Ready: true, session: rep.Session, refused: rep.Refused, storedSkip: rep.StoredSkipDir}
+		r := StatusResult{Endpoint: strPtr(rep.Endpoint), Ready: true, Features: nonNil(rep.Features), session: rep.Session, refused: rep.Refused, storedSkip: rep.StoredSkipDir}
 		for _, c := range rep.Checks {
 			if c.State == CheckFail && statusChecks(c.Name) {
 				reason := c.Reason
