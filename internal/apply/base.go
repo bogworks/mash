@@ -39,7 +39,8 @@ func isoTime(unix int64) string { return time.Unix(unix, 0).UTC().Format("2006-0
 // (AppliedAll, the servers that loaded the account) and every stored copy (LookupAll) that passes the local check
 // (VerifyAccountJWT). expect is the known server count, 0 when unknown. The stored copies are always read: a server
 // that has not loaded the account may hold a newer record than the ones applied, and a write built on the older one
-// would lower its revocations. A stored copy that fails the local check is never a base and is skipped, except that
+// would lower its revocations. The stored copies are collected over the full window (LookupFullWindow), so a fast reply
+// cannot stand in for a slow server. A stored copy that fails the local check is never a base and is skipped, except that
 // when nothing else is left to build on the check's error is returned (ADR 0207). An applied record that fails it is refused, as
 // is a server that answers the applied-record request with an error. Every listed server (the ping's servers, by
 // ID) must answer the applied-record request: an unlisted server's answer cannot stand in for a silent listed one, and
@@ -92,7 +93,7 @@ func lookupBase(ctx context.Context, r Resolver, acct string, trust Trust, expec
 			return baseJWT{}, err
 		}
 	}
-	toks, err := r.LookupAll(ctx, acct, expect)
+	toks, err := r.LookupAll(ctx, acct, LookupFullWindow)
 	if err != nil && len(toks) == 0 {
 		return baseJWT{}, fmt.Errorf("%s: %w", what, err)
 	}
