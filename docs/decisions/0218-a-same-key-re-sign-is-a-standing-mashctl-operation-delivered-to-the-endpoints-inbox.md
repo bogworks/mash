@@ -50,6 +50,10 @@ Chosen option: "A standing mashctl operation with delivery to the endpoint's inb
 * **Who takes it.** `mash serve` holds a permanent handler. An endpoint that never runs `mash serve` takes the
   credential on its next `mash` command that reads its inbox. Both run the same receiver checks, in `internal/credswap`,
   before they swap.
+* **The mail is not signed by an endpoint.** mashctl holds no endpoint key, so the delivery carries no sender
+  identity, and a reader of the inbox would label it absent. This is the one kind of mash mail that is not signed by
+  its sender. The receiver does not use the label: the JWT inside is signed by the account, and the receiver checks
+  are the gate. The handler takes a delivery before the endpoint's refusal of unverified mail.
 * **Receiver checks.** The delivery is a JWT alone, with no seed. Its signature is valid. It is for the same account
   as the current credential. It is signed by the account's own key, or by the key that signed the current credential,
   with the same account. The endpoint cannot see the account's other signing keys, so it trusts only what it already
@@ -79,6 +83,9 @@ Chosen option: "A standing mashctl operation with delivery to the endpoint's inb
 * Bad, because the revocation entry for the key stays in the account for good.
 * Bad, because an endpoint that is offline for longer than the inbox keeps mail misses the delivery. Its old
   credential still works, since nothing was revoked, and the operation is run again.
+* Bad, because an endpoint refuses a credential signed by a signing key other than the account's own key or the key
+  that signed its current credential. After the account changes its signing key, the operation is not proved for
+  such an endpoint, its old credential still works, and a reissue gives it a new credential.
 * Neutral, because a reissue that narrows an endpoint still rotates its key and revokes the old one at once, as ADR
   0067 says. This decision does not change that path.
 
