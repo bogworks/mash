@@ -41,7 +41,7 @@ func TakeCredential(credsPath string, addr sap.Address, hdr nats.Header, body []
 		return false, "", nil
 	}
 	if len(vals) != 1 || vals[0] != CredentialVersion {
-		err = fmt.Errorf("a credential delivery of version %s, which this mash does not read", shownVersion(vals))
+		err = &unreadVersionError{shown: shownVersion(vals)}
 		return false, "mash refused " + err.Error() + "; nothing was replaced", err
 	}
 	if len(body) > maxCredentialBody {
@@ -60,6 +60,40 @@ func TakeCredential(credsPath string, addr sap.Address, hdr nats.Header, body []
 		issued = " (issued " + time.Unix(uc.IssuedAt, 0).UTC().Format(time.RFC3339) + ")"
 	}
 	return true, "mash took a new credential for this endpoint" + issued, nil
+}
+
+// unreadVersionError is the refusal of a delivery whose version this mash does not read. It is a fault of the delivery,
+// so permanentRefusal counts it permanent.
+type unreadVersionError struct{ shown string }
+
+func (e *unreadVersionError) Error() string {
+	return "a credential delivery of version " + e.shown + ", which this mash does not read"
+}
+
+// credentialRetryDelay is how long a delivery that failed for a transient reason waits before it is redelivered; tests
+// shorten it.
+var credentialRetryDelay = 5 * time.Second
+
+// permanentRefusal reports whether err, from TakeCredential, is a fault of the delivery itself (a seed, a malformed or
+// badly signed JWT, one for another account, name or key, one expired or not newer, a version this mash does not read, or
+// one too large), which redelivery cannot cure: the handler acknowledges it. Every other error is transient: the lock was
+// held too long (credswap.ErrLockTimeout), the creds file changed under the swap (credswap.ErrChanged) or is not a
+// usable credential right now (credswap.ErrCurrentCreds), or a read, write or rename failed. The handler releases those
+// for redelivery, so a valid delivery is not lost to them.
+func permanentRefusal(err error) bool {
+	var uv *unreadVersionError
+	if errors.As(err, &uv) {
+		return true
+	}
+	for _, s := range []error{
+		credswap.ErrSeedDelivered, credswap.ErrNotJWT, credswap.ErrBadSignature, credswap.ErrWrongSigner,
+		credswap.ErrNotValidNow, credswap.ErrWrongAccount, credswap.ErrWrongName, credswap.ErrWrongKey, credswap.ErrNotNewer,
+	} {
+		if errors.Is(err, s) {
+			return true
+		}
+	}
+	return false
 }
 
 // installedJWT is the JWT of the creds file at path, or "" when it cannot be read. It is a read-only look and takes no
@@ -119,21 +153,28 @@ func (e *Endpoint) LastCredentialLine() (line string, ok bool) {
 }
 
 // handleCredential is the serve handler of a credential delivery. It runs the same TakeCredential the CLI does, shows
-// the report line (never the JWT), acknowledges the message whether taken or refused, so it is not handled twice, and
-// after a swap reconnects the live connection so it signs in with the new creds file. Without the lease it does
+// the report line (never the JWT), acknowledges the message whether taken or refused for a fault of the delivery, so it
+// is not handled twice, and after a swap reconnects the live connection so it signs in with the new creds file. Without the lease it does
 // nothing but release the message to the holder.
 func (e *Endpoint) handleCredential(m jetstream.Msg) {
 	if !e.mayAck(pending{}) {
 		_ = m.Nak()
 		return
 	}
-	taken, report, _ := TakeCredential(e.cfg.Creds, e.ident, m.Headers(), m.Data())
+	taken, report, terr := TakeCredential(e.cfg.Creds, e.ident, m.Headers(), m.Data())
 	afterTakeCredential()
 	// The lease may be lost during the swap: the new holder would redo it. Neither ack, notify nor reconnect; release the
 	// message so the holder is redelivered it, and a delivery whose JWT is already in the file is then taken as installed.
 	if !e.mayAck(pending{}) {
 		e.log.Printf("the lease was lost while a credential delivery was handled; it is released to the holder, not acknowledged")
 		_ = m.Nak()
+		return
+	}
+	// A transient failure (lock, read or write) is no verdict on the delivery: release it for retry, with no notice and no
+	// reconnect, so the delivery is not lost before a credential is installed.
+	if terr != nil && !permanentRefusal(terr) {
+		e.log.Printf("a credential delivery could not be handled and will be retried in %s: %v", credentialRetryDelay, terr)
+		_ = m.NakWithDelay(credentialRetryDelay)
 		return
 	}
 	e.log.Printf("%s", report)

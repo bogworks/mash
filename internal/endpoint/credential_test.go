@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"log"
 	"os"
@@ -19,6 +21,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/nats-io/nkeys"
 
+	"github.com/bogworks/mash/internal/credswap"
 	"github.com/bogworks/mash/internal/natsauth"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/store"
@@ -439,5 +442,97 @@ func TestHandleCredentialLeaseLostAfterSwapNaksAndDoesNotReconnect(t *testing.T)
 	taken, _, err := TakeCredential(w.path, w.addr, m.hdr, m.data)
 	if !taken || err != nil {
 		t.Fatalf("redelivery: taken=%v err=%v", taken, err)
+	}
+}
+
+func TestPermanentRefusal(t *testing.T) {
+	permanent := []error{
+		credswap.ErrSeedDelivered, credswap.ErrNotJWT, credswap.ErrBadSignature, credswap.ErrWrongSigner,
+		credswap.ErrNotValidNow, credswap.ErrWrongAccount, credswap.ErrWrongName, credswap.ErrWrongKey, credswap.ErrNotNewer,
+		&unreadVersionError{shown: "9"},
+		fmt.Errorf("credswap: %w: wrapped", credswap.ErrWrongName),
+	}
+	transient := []error{
+		credswap.ErrLockTimeout, credswap.ErrChanged, credswap.ErrCurrentCreds,
+		fmt.Errorf("credswap: %w", os.ErrPermission), errors.New("write failed"),
+		fmt.Errorf("credswap: %w: wrapped", credswap.ErrLockTimeout),
+	}
+	for _, err := range permanent {
+		if !permanentRefusal(err) {
+			t.Errorf("%v: classified transient, want permanent", err)
+		}
+	}
+	for _, err := range transient {
+		if permanentRefusal(err) {
+			t.Errorf("%v: classified permanent, want transient", err)
+		}
+	}
+	// What TakeCredential itself refuses.
+	w := newCredWorld(t)
+	if _, _, err := TakeCredential(w.path, w.addr, credHdr("99"), nil); !permanentRefusal(err) {
+		t.Errorf("unknown version: %v is not permanent", err)
+	}
+	big := make([]byte, maxCredentialBody+1)
+	if _, _, err := TakeCredential(w.path, w.addr, credHdr(CredentialVersion), big); !permanentRefusal(err) {
+		t.Errorf("too large: %v is not permanent", err)
+	}
+}
+
+// delayMsg is a fake message that records NakWithDelay as well.
+type delayMsg struct {
+	lostMsg
+	delayed []time.Duration
+}
+
+func (m *delayMsg) NakWithDelay(d time.Duration) error { m.delayed = append(m.delayed, d); return nil }
+
+func TestHandleCredentialTransientFailureNaksWithDelayAndStaysQuiet(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads an unreadable file")
+	}
+	w := newCredWorld(t)
+	tok := w.jwt(t, w.addr.String(), 2000)
+	e := &Endpoint{ident: w.addr, log: log.New(io.Discard, "", 0)} // nc is nil: a reconnect would panic
+	e.cfg.Creds = w.path
+	notified := 0
+	e.ReportCredentials(func(string) { notified++ })
+	setVar(t, &credentialRetryDelay, 7*time.Millisecond)
+	if err := os.Chmod(w.path, 0); err != nil {
+		t.Fatal(err)
+	}
+	m := &delayMsg{lostMsg: lostMsg{hdr: credHdr(CredentialVersion), data: []byte(tok)}}
+	e.handleCredential(m)
+	if len(m.delayed) != 1 || m.delayed[0] != 7*time.Millisecond || m.naks != 0 || m.acks != 0 || m.dak != 0 {
+		t.Fatalf("delayed=%v naks=%d acks=%d double-acks=%d, want one delayed nak and no ack", m.delayed, m.naks, m.acks, m.dak)
+	}
+	if notified != 0 {
+		t.Fatalf("the session was notified %d times of a transient failure", notified)
+	}
+	if _, ok := e.LastCredentialLine(); ok {
+		t.Fatal("a transient failure was recorded as a handled delivery")
+	}
+	// Once the file is readable again the redelivery installs the credential.
+	if err := os.Chmod(w.path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if taken, _, err := TakeCredential(w.path, w.addr, m.hdr, m.data); !taken || err != nil {
+		t.Fatalf("redelivery: taken=%v err=%v", taken, err)
+	}
+}
+
+func TestHandleCredentialPermanentRefusalAcksAndNotifiesOnce(t *testing.T) {
+	w := newCredWorld(t)
+	tok := w.jwt(t, "thebog.other.name", 2000) // named for another endpoint
+	e := &Endpoint{ident: w.addr, log: log.New(io.Discard, "", 0)}
+	e.cfg.Creds = w.path
+	var got []string
+	e.ReportCredentials(func(s string) { got = append(got, s) })
+	m := &delayMsg{lostMsg: lostMsg{hdr: credHdr(CredentialVersion), data: []byte(tok)}}
+	e.handleCredential(m)
+	if m.dak != 1 || m.naks != 0 || len(m.delayed) != 0 {
+		t.Fatalf("naks=%d delayed=%v double-acks=%d, want one ack", m.naks, m.delayed, m.dak)
+	}
+	if len(got) != 1 || !strings.Contains(got[0], "refused") {
+		t.Fatalf("notices = %q, want one refusal", got)
 	}
 }
