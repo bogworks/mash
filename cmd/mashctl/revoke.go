@@ -136,18 +136,12 @@ func revokedInAccount(ctx context.Context, cfg config.Config, env func(string) s
 	})
 }
 
-// keyRevokedAt reports when the account JWT revokes the user key pub (the latest time of any server's copy) and whether
-// it does at all; a test replaces it.
-var keyRevokedAt = func(ctx context.Context, cfg config.Config, env func(string) string, servers int, pub string) (time.Time, bool, error) {
-	type answer struct {
-		at      time.Time
-		revoked bool
-	}
-	a, err := readAccountOf(ctx, cfg, env, servers, func(ctx context.Context, p apply.RevokeParams) (answer, error) {
-		at, revoked, err := apply.KeyRevocationTime(ctx, p, pub)
-		return answer{at, revoked}, err
+// keyRevokedAt reports how the account JWTs of the servers revoke the user key pub: the latest and the earliest time of
+// any server's copy, and whether any or every copy does. A test replaces it.
+var keyRevokedAt = func(ctx context.Context, cfg config.Config, env func(string) string, servers int, pub string) (apply.KeyRevocationTimes, error) {
+	return readAccountOf(ctx, cfg, env, servers, func(ctx context.Context, p apply.RevokeParams) (apply.KeyRevocationTimes, error) {
+		return apply.KeyRevocation(ctx, p, pub)
 	})
-	return a.at, a.revoked, err
 }
 
 // readAccount opens the key store, connects with the system account credentials and runs read over every server.
