@@ -220,7 +220,7 @@ func inboxSummary(total, undelivered uint64, addr string, malformed int, capped 
 func malformedPart(n int, capped bool) string {
 	if capped {
 		if n == 0 {
-			return ", 0 refused in the newest 1000"
+			return ", 0 refused as malformed in the newest 1000"
 		}
 		return fmt.Sprintf(", %d+ refused as malformed", n)
 	}

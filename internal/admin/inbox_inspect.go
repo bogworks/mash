@@ -221,6 +221,8 @@ func (a *Admin) InspectInbox(ctx context.Context, addr sap.Address, opts Inspect
 		return nil, fmt.Errorf("mash: stream %s: %w", config.Clean(name), err)
 	}
 	// One STREAM.INFO with the deleted sequences, so the pass reads only stored messages and never requests a gap.
+	// The API has no range bound for the deleted list, so the server returns all of it: one STREAM.INFO whose list is
+	// bounded by the stream's NumDeleted. Inbox streams are consumed with acks and trimmed, so it stays small.
 	info, err := s.Info(ctx, jetstream.WithDeletedDetails(true))
 	if err != nil {
 		return nil, fmt.Errorf("mash: stream %s: %w", config.Clean(name), err)

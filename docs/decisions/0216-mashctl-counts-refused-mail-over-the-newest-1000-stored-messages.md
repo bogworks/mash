@@ -33,7 +33,7 @@ reader see when it applies?
 Chosen: the count covers the newest 1000 stored messages. A missing sequence is a gap and does not count toward the
 cap. A mailbox that stores 1000 messages or fewer is counted in full and is never reported as capped. With more, the
 count walks back from the newest message until 1000 are counted, and `refused_capped` is true. The text header says so
-even when the count is zero: `, 0 refused in the newest 1000`; with a count it stays `, N+ refused as malformed`.
+even when the count is zero: `, 0 refused as malformed in the newest 1000`; with a count it stays `, N+ refused as malformed`.
 Messages that are listed are still judged one by one wherever they lie, and are not added to the count outside the
 newest 1000. Each message is read once.
 
