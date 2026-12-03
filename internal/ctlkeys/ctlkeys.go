@@ -406,7 +406,8 @@ func readSeed(path string, k kind) (nkeys.KeyPair, error) {
 	if li, lerr := os.Lstat(path); lerr == nil && li.Mode()&fs.ModeSymlink != 0 {
 		warnLink(path, "seed file")
 	}
-	f, err := os.OpenFile(path, os.O_RDONLY, 0)
+	// O_NONBLOCK keeps a link to a FIFO with no writer from blocking the open; the type check below refuses it.
+	f, err := os.OpenFile(path, os.O_RDONLY|config.OpenNonblock, 0)
 	if err != nil {
 		return nil, err
 	}
