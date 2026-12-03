@@ -87,6 +87,18 @@ func launcherDocURL(page string) string {
 	return "https://github.com/bogworks/mash/blob/" + ref + "/docs/" + page
 }
 
+// shellSafeRE matches a word a shell takes literally, so a common path such as /home/ann/.local/bin stays unquoted.
+var shellSafeRE = regexp.MustCompile(`^[A-Za-z0-9_@%+=:,./-]+$`)
+
+// shellQuote returns s as one shell word: unchanged when it has only safe characters, else in single quotes with each
+// embedded single quote closed, escaped and reopened (quote, backslash, quote, quote).
+func shellQuote(s string) string {
+	if shellSafeRE.MatchString(s) {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
 // launcherCheck is the launcher row: which mash the plugin's launcher (its start script) ran. It is shown only when the
 // launcher set MASH_LAUNCHED_FROM. A mash from PATH is a warning: the plugin could not use its own copy. When the
 // plugin's own mash runs and the mash on PATH is a different release, that is a warning too: a shell's `mash` is not the
@@ -105,16 +117,25 @@ func launcherCheck() (cmds.HealthCheck, bool) {
 			if err != nil {
 				self = "(unknown)"
 			}
-			dir := filepath.Dir(path)
+			// install.sh takes an absolute folder only; PATH may hold a relative one
+			var intoLine, varLine string
+			if dir, err := filepath.Abs(filepath.Dir(path)); err == nil {
+				q := shellQuote(config.Clean(dir))
+				intoLine = "fix: install " + config.Clean(ver) + " into " + q + ", the folder of"
+				varLine = "MASH_INSTALL_DIR=" + q + " MASH_VERSION=v" + config.Clean(ver)
+			} else {
+				intoLine = "fix: install " + config.Clean(ver) + " into the folder of"
+				varLine = "MASH_VERSION=v" + config.Clean(ver) + " and MASH_INSTALL_DIR set to that folder"
+			}
 			// each value from the machine is cleaned on its own, so a newline in a path stays one escaped line
 			setLauncherLines(&c, cmds.CheckWarn,
 				"the plugin runs its own mash, "+config.Clean(ver)+", at",
 				config.Clean(self),
 				"the `mash` you type in a shell is another copy, "+config.Clean(other)+", at",
 				config.Clean(path),
-				"fix: install "+config.Clean(ver)+" into "+config.Clean(dir)+", the folder of",
+				intoLine,
 				"that copy, so it is replaced: run install.sh with",
-				"MASH_INSTALL_DIR="+config.Clean(dir)+" MASH_VERSION=v"+config.Clean(ver),
+				varLine,
 				"or remove that copy. Steps:",
 				launcherDocURL("install.md"))
 		}

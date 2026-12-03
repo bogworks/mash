@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -144,5 +145,27 @@ func TestLauncherCheckPathWithNewline(t *testing.T) {
 	}
 	if !strings.Contains(c.Detail, `/x\x0afix: run rm\x0a/mash`) || strings.Contains(c.Detail, "\nfix: run rm") {
 		t.Errorf("detail: %q", c.Detail)
+	}
+}
+
+// The install folder is shown absolute (install.sh rejects a relative one) and shell-quoted when it needs it.
+func TestLauncherCheckInstallDirAbsoluteQuoted(t *testing.T) {
+	t.Chdir(t.TempDir())
+	abs, err := filepath.Abs("rel/bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, path, want string }{
+		{"relative", "rel/bin/mash", "MASH_INSTALL_DIR=" + shellQuote(abs) + " MASH_VERSION=v0.6.1"},
+		{"space", "/home/ann/my bin/mash", "MASH_INSTALL_DIR='/home/ann/my bin' MASH_VERSION=v0.6.1"},
+		{"quote", "/home/o'ann/bin/mash", `MASH_INSTALL_DIR='/home/o'\''ann/bin' MASH_VERSION=v0.6.1`},
+		{"plain", "/home/ann/.local/bin/mash", "MASH_INSTALL_DIR=/home/ann/.local/bin MASH_VERSION=v0.6.1"},
+	} {
+		injectLauncher(t, "managed")
+		injectPathMash(t, tc.path, nil, false, "mash v0.6.0 (abc1234)\n", nil)
+		c, _ := launcherCheck()
+		if !strings.Contains(c.Detail, "\n"+tc.want+"\n") {
+			t.Errorf("%s: want line %q in %q", tc.name, tc.want, c.Detail)
+		}
 	}
 }
