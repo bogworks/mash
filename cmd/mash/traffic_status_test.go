@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -52,4 +53,54 @@ func TestStatusDetailShowsTheSessionsTraffic(t *testing.T) {
 	if one, _ := w.cli(t, "a", "status"); strings.Contains(one, "traffic") || strings.Count(one, "\n") != 1 {
 		t.Errorf("one line: %q", one)
 	}
+}
+
+var trafficCells = regexp.MustCompile(`(?m)^traffic:        ([0-9]+) messages?, (?:under 1 KB|([0-9]+) KB) `)
+
+// trafficNow is the message count and the message kilobytes (0 for "under 1 KB") of the traffic row the status tool shows,
+// and whether the row has figures in that shape. The tool reads the connection's counters as they are, so a message that
+// just arrived shows without waiting for the next one-minute sample; the counts are plain integers under 1000 messages.
+func trafficNow(t *testing.T, s *session, id int) (msgs, kb int, ok bool) {
+	t.Helper()
+	out := resultText(s.call(t, id, "status", `{"detail":true}`))
+	m := trafficCells.FindStringSubmatch(out)
+	if m == nil {
+		return 0, 0, false
+	}
+	msgs, _ = strconv.Atoi(m[1])
+	kb, _ = strconv.Atoi(m[2])
+	return msgs, kb, true
+}
+
+// A message sent to the session raises the figures it shows: at least one more message, and at least the message's size
+// more bytes. Counters stuck at zero, or a row that never moves, fail this.
+func TestStatusDetailTrafficRisesWithAMessage(t *testing.T) {
+	w := newWorld(t, "a", "b")
+	w.env["a"]["MASH_SPOOL_FROM_START"] = "1"
+	s := startServe(t, w.env["a"])
+	s.initialize(t)
+	waitStoredScan(t, w.env["a"])
+
+	id := 50
+	var msgs0, kb0 int
+	eventually(t, 10*time.Second, "the tool shows traffic", func() bool {
+		id++
+		var ok bool
+		msgs0, kb0, ok = trafficNow(t, s, id)
+		return ok
+	})
+
+	// a body of 30000 bytes: the row counts in whole KB, so at least 29 KB more must show
+	const size = 30000
+	if out, code := w.cli(t, "b", "send", tTo("a"), strings.Repeat("x", size)); code != 0 {
+		t.Fatalf("send: %d %s", code, out)
+	}
+	var msgs1, kb1 int
+	eventually(t, 10*time.Second, "the traffic row counts the message", func() bool {
+		id++
+		var ok bool
+		msgs1, kb1, ok = trafficNow(t, s, id)
+		return ok && msgs1 >= msgs0+1 && kb1 >= kb0+size/1000-1
+	})
+	t.Logf("traffic: %d messages, %d KB before; %d messages, %d KB after a %d-byte message", msgs0, kb0, msgs1, kb1, size)
 }
