@@ -250,7 +250,7 @@ func TestSandboxContainerIsRootlessNonRootNoNetworkNoPorts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "podman run -d --name mash-at005-" + testRunID + "-sbx --network none --user 1000:1000 --label mash-at005=" + testRunID + " --read-only=false mash-at005:" + testRunID + " /usr/local/bin/nodeinit serve"
+	want := "podman run -d --init --name mash-at005-" + testRunID + "-sbx --network none --user 1000:1000 --label mash-at005=" + testRunID + " --read-only=false mash-at005:" + testRunID + " /usr/local/bin/nodeinit serve"
 	if !f.has(want) || h.name != "mash-at005-"+testRunID+"-sbx" {
 		t.Errorf("missing %q in:\n%s", want, strings.Join(f.lines(), "\n"))
 	}

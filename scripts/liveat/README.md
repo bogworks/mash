@@ -6,7 +6,7 @@ contract against a build of this checkout, on one local NATS server, in scratch 
 Tests never run on the machine that runs the harness. On that machine `liveat at001` builds the node image
 (`Containerfile.at005`: a pinned Debian with bash, openssl, iproute2, the static `mash`, `mashctl`, `nats-server` and
 `nodeinit`, the pinned `nats` command and the setup script), starts ONE rootless container of it (label
-`mash-at005=<run id>`, name `mash-at005-<run id>-sbx`, `--network none`, no published port, the non-root user `mash`, uid
+`mash-at005=<run id>`, name `mash-at005-<run id>-sbx`, `--network none`, `--init` (so the children of `nodeinit serve` are reaped), no published port, the non-root user `mash`, uid
 1000), puts a static `liveat` in it and runs `liveat <the same arguments> --inside` there. Only `--inside` starts a
 server; it is refused when `/run/.containerenv` does not exist (not a container, exit 2). Afterwards the host copies
 `out/`, the records and `run.log` back with `podman cp` (the homes, keys and server directories stay in the container),
