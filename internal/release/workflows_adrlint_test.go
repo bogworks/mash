@@ -11,10 +11,10 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// adr-lint.yml checks out a pull request's code (a fork's too) in a pull_request_target run, which actions/checkout v7
-// refuses unless allow-unsafe-pr-checkout is set. This is the one deliberate exception. These guards pin its safe shape:
-// exactly one checkout sets it, in the step that fetches the PR head sha into pr/ with no persisted credentials; no
-// step in any other workflow sets it; and no run step of adr-lint.yml executes anything from pr/ (it is data only).
+// adr-lint.yml checks out a pull request's code (a fork's too) into pr/ as data for the checker built from the base
+// commit. It runs on pull_request (ADR 0223), so actions/checkout needs no allow-unsafe-pr-checkout, and no workflow may
+// set it. These guards pin the safe shape: exactly one pr/ checkout, of the head sha, with no persisted credentials; and
+// no run step of adr-lint.yml executes anything from pr/ (it is data only).
 
 const adrLintWorkflow = "adr-lint.yml"
 
@@ -89,9 +89,28 @@ func readWorkflow(t *testing.T, name string) string {
 	return string(b)
 }
 
-// unsafeCheckoutViolations lists what is wrong with the allow-unsafe-pr-checkout use in one workflow file's text.
-// wantOne is true for adr-lint.yml, where exactly one safe step must set it, and false for every other file, where none may.
-func unsafeCheckoutViolations(name, text string, wantOne bool) []string {
+// unsafeCheckoutViolations lists every step of one workflow file's text that sets allow-unsafe-pr-checkout. The input
+// exists only to let actions/checkout v7 check out a fork's code in a pull_request_target run; no workflow runs on that
+// trigger any more (ADR 0223), so no step may set it.
+func unsafeCheckoutViolations(name, text string) []string {
+	var w workflow
+	if err := yaml.Unmarshal([]byte(text), &w); err != nil {
+		return []string{fmt.Sprintf("%s: not valid YAML: %v", name, err)}
+	}
+	var out []string
+	for id, j := range w.Jobs {
+		for i, s := range j.Steps {
+			if _, set := s.With["allow-unsafe-pr-checkout"]; set {
+				out = append(out, fmt.Sprintf("%s job %s step %d: sets allow-unsafe-pr-checkout", name, id, i+1))
+			}
+		}
+	}
+	return out
+}
+
+// prCheckoutViolations lists what is wrong with the pull request checkout (path pr) in one workflow file's text: there
+// must be exactly one, of the head sha, with no persisted credentials. It is data only (see execFromPRViolations).
+func prCheckoutViolations(name, text string) []string {
 	var w workflow
 	if err := yaml.Unmarshal([]byte(text), &w); err != nil {
 		return []string{fmt.Sprintf("%s: not valid YAML: %v", name, err)}
@@ -100,34 +119,24 @@ func unsafeCheckoutViolations(name, text string, wantOne bool) []string {
 	n := 0
 	for id, j := range w.Jobs {
 		for i, s := range j.Steps {
-			if _, set := s.With["allow-unsafe-pr-checkout"]; !set {
+			if !strings.HasPrefix(s.Uses, "actions/checkout@") {
+				continue
+			}
+			if p, _ := s.With["path"].(string); p != "pr" {
 				continue
 			}
 			n++
 			where := fmt.Sprintf("%s job %s step %d", name, id, i+1)
-			if !wantOne {
-				out = append(out, where+": sets allow-unsafe-pr-checkout; only "+adrLintWorkflow+" may")
-				continue
-			}
-			if !strings.HasPrefix(s.Uses, "actions/checkout@") {
-				out = append(out, where+": allow-unsafe-pr-checkout on a step that is not actions/checkout")
-			}
-			if !isTrue(s.With["allow-unsafe-pr-checkout"]) {
-				out = append(out, where+": allow-unsafe-pr-checkout is not true")
-			}
-			if p, _ := s.With["path"].(string); p != "pr" {
-				out = append(out, fmt.Sprintf("%s: allow-unsafe-pr-checkout step has path %q, want pr", where, p))
-			}
 			if r, _ := s.With["ref"].(string); r != prHeadRef {
-				out = append(out, fmt.Sprintf("%s: allow-unsafe-pr-checkout step has ref %q, want the pull request head sha %s", where, r, prHeadRef))
+				out = append(out, fmt.Sprintf("%s: pr checkout has ref %q, want the pull request head sha %s", where, r, prHeadRef))
 			}
 			if pc, ok := s.With["persist-credentials"]; !ok || fmt.Sprint(pc) != "false" {
-				out = append(out, where+": allow-unsafe-pr-checkout step must set persist-credentials: false")
+				out = append(out, where+": pr checkout must set persist-credentials: false")
 			}
 		}
 	}
-	if wantOne && n != 1 {
-		out = append(out, fmt.Sprintf("%s: %d steps set allow-unsafe-pr-checkout, want exactly 1", name, n))
+	if n != 1 {
+		out = append(out, fmt.Sprintf("%s: %d pr checkouts, want exactly 1", name, n))
 	}
 	return out
 }
@@ -164,22 +173,21 @@ func execFromPRViolations(name, text string) []string {
 	return out
 }
 
-func TestADRLint_unsafeCheckoutIsTheOneDataOnlyPullRequestCheckout(t *testing.T) {
+func TestADRLint_noWorkflowSetsAllowUnsafePRCheckout(t *testing.T) {
 	var text string
 	for name := range all(t) {
 		b := readWorkflow(t, name)
 		if name == adrLintWorkflow {
 			text = b
-			continue
 		}
-		if v := unsafeCheckoutViolations(name, b, false); len(v) > 0 {
+		if v := unsafeCheckoutViolations(name, b); len(v) > 0 {
 			t.Errorf("%s", strings.Join(v, "\n"))
 		}
 	}
 	if text == "" {
 		t.Fatal("no " + adrLintWorkflow)
 	}
-	if v := unsafeCheckoutViolations(adrLintWorkflow, text, true); len(v) > 0 {
+	if v := prCheckoutViolations(adrLintWorkflow, text); len(v) > 0 {
 		t.Errorf("%s", strings.Join(v, "\n"))
 	}
 }
@@ -190,47 +198,31 @@ func TestADRLint_noRunStepExecutesFromThePullRequestCheckout(t *testing.T) {
 	}
 }
 
-func TestADRLint_unsafeCheckoutGuardsRefuseBadText(t *testing.T) {
-	const good = `
-jobs:
-  a:
-    steps:
-      - uses: actions/checkout@abc
-        with:
-          ref: ${{ github.event.pull_request.head.sha }}
-          path: pr
-          persist-credentials: false
-          allow-unsafe-pr-checkout: true
-`
+func TestADRLint_checkoutGuardsRefuseBadText(t *testing.T) {
 	step := func(with string) string {
 		return "jobs:\n  a:\n    steps:\n      - uses: actions/checkout@abc\n        with:\n" + with
 	}
 	const head = "          ref: ${{ github.event.pull_request.head.sha }}\n"
-	cases := []struct {
-		name    string
-		text    string
-		wantOne bool
-		want    string // substring of a violation; empty means none
-	}{
-		{"good", good, true, ""},
-		{"another file sets it", good, false, "only adr-lint.yml may"},
-		{"none in adr-lint", step(head + "          path: pr\n          persist-credentials: false\n"), true, "want exactly 1"},
-		{"two in adr-lint", good + "      - uses: actions/checkout@abc\n        with:\n          path: x\n          allow-unsafe-pr-checkout: true\n", true, "want exactly 1"},
-		{"wrong path", step(head + "          path: trusted\n          persist-credentials: false\n          allow-unsafe-pr-checkout: true\n"), true, "want pr"},
-		{"base ref", step("          ref: ${{ github.event.pull_request.base.sha }}\n          path: pr\n          persist-credentials: false\n          allow-unsafe-pr-checkout: true\n"), true, "head sha"},
-		{"credentials persisted", step(head + "          path: pr\n          allow-unsafe-pr-checkout: true\n"), true, "persist-credentials: false"},
-		{"set to false", step(head + "          path: pr\n          persist-credentials: false\n          allow-unsafe-pr-checkout: false\n"), true, "is not true"},
+	good := step(head + "          path: pr\n          persist-credentials: false\n")
+	if v := prCheckoutViolations("x.yml", good); len(v) > 0 {
+		t.Errorf("good text refused: %v", v)
 	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			v := strings.Join(unsafeCheckoutViolations("x.yml", c.text, c.wantOne), "\n")
-			if c.want == "" && v != "" {
-				t.Fatalf("unexpected violations: %s", v)
-			}
-			if c.want != "" && !strings.Contains(v, c.want) {
-				t.Fatalf("violations %q lack %q", v, c.want)
-			}
-		})
+	if v := unsafeCheckoutViolations("x.yml", good); len(v) > 0 {
+		t.Errorf("good text refused: %v", v)
+	}
+	if v := unsafeCheckoutViolations("x.yml", good+"          allow-unsafe-pr-checkout: true\n"); len(v) == 0 {
+		t.Error("allow-unsafe-pr-checkout was not refused")
+	}
+	for name, c := range map[string]struct{ text, want string }{
+		"none":                  {step("          path: x\n"), "0 pr checkouts"},
+		"two":                   {good + "      - uses: actions/checkout@abc\n        with:\n          path: pr\n", "2 pr checkouts"},
+		"base ref":              {step("          ref: ${{ github.event.pull_request.base.sha }}\n          path: pr\n          persist-credentials: false\n"), "head sha"},
+		"credentials persisted": {step(head + "          path: pr\n"), "persist-credentials: false"},
+	} {
+		v := strings.Join(prCheckoutViolations("x.yml", c.text), "\n")
+		if !strings.Contains(v, c.want) {
+			t.Errorf("%s: violations %q lack %q", name, v, c.want)
+		}
 	}
 }
 

@@ -13,12 +13,19 @@ name: adr-lint
 # its labeled event starts, with no toggle or rerun.
 # This check becomes a Mergify queue condition and a required check in a follow-up pull request, once this workflow is on main.
 #
-# Trust: this runs on pull_request_target, so GitHub runs THIS workflow file from the BASE branch; a pull request cannot
-# edit it to pass its own gate. The checker is built from the base branch (checked out in trusted/) and pointed at the
-# pull request's head (checked out in pr/) with --root. The pull request is data only: nothing from pr/ is ever built,
-# sourced or run, no secret is used, and the token is contents: read. A pull request that changes this workflow or
-# scripts/adrlint is judged by the base branch's versions; its change takes effect once it has merged. (The first pull
-# request that adds scripts/adrlint has no checker at its base and cannot pass this workflow until a maintainer merges it.)
+# Trigger (ADR 0223, amending ADRs 0078 and 0178): pull_request, not pull_request_target. GitHub blocked pull_request_target
+# on 2 Dec 2026, so the required adr-lint check failed at startup and nothing could queue. Job name, check name and
+# runner are unchanged. The token is read-only here (contents: read, checks: read), so a fork pull request runs the same
+# as a same-repo one: nothing it does needs a write.
+#
+# Trust: a pull request now runs ITS OWN copy of this workflow file, so a pull request that edits it gates itself. The
+# mitigations are outside this file: .github/ is an exception path in .mergify.yml that needs the lead-approved label,
+# which only the lead adds, and the checker is still built from the BASE commit (checked out in trusted/ by base.sha, an
+# explicit ref, because the default checkout under pull_request is the merge commit) and pointed at the pull request's
+# head (checked out in pr/) with --root. The pull request is data only: nothing from pr/ is ever built, sourced or run,
+# no secret is used, and the token is contents: read. A pull request that changes scripts/adrlint is judged by the base
+# commit's checker; its change takes effect once it has merged. (The first pull request that adds scripts/adrlint has no
+# checker at its base and cannot pass this workflow until a maintainer merges it.)
 # This job runs on the repository's self-hosted runners (labels self-hosted, rh-linux), like every job (ADR 0079); a pull
 # request from a fork is not skipped, it runs there once a person approves the run. Its fork safety does not depend on the
 # runner: the trust logic above (base-branch checker, pull request as data only) is the same wherever it runs, and nothing
@@ -31,9 +38,10 @@ name: adr-lint
 # the head ref starts with mergify/merge-queue/, the head is in this same repository, and the pull request's author is the
 # Mergify bot (mergify[bot]). A pull request author controls the branch name, so the prefix alone would let anyone who can
 # push a branch bypass the check; a fork pull request, or a human's pull request on such a branch name, is still judged.
-# The fields are base-repository-trusted event fields (this runs on pull_request_target).
+# The fields come from the event payload (this runs on pull_request); the mergify[bot] author and the same-repo head are
+# what the skip tests, and a fork cannot have mergify[bot] as its pull request author.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, edited, synchronize, reopened, labeled, unlabeled]
 permissions:
   contents: read
@@ -71,9 +79,8 @@ jobs:
           path: pr
           fetch-depth: 0
           persist-credentials: false
-          # checkout v7 refuses a fork's code in a pull_request_target run unless told. This is the deliberate case: the
-          # pull request is data for the checker run from trusted/, and nothing from pr/ is ever executed.
-          allow-unsafe-pr-checkout: true
+          # Data for the checker run from trusted/; nothing from pr/ is ever executed. (allow-unsafe-pr-checkout was only
+          # needed under pull_request_target and is gone, ADR 0223.)
       - name: Bring the base branch into pr/ (from trusted/, locally)
         env:
           BASE_REF: ${{ github.base_ref }}
@@ -102,8 +109,7 @@ jobs:
         if: steps.build.outputs.skip != 'true'
         env:
           BASE_REF: ${{ github.base_ref }}
-          # Data through env: extra forbidden words kept in a repository variable, not in the tree. This workflow runs
-          # from the base branch, so this line takes effect once it has merged.
+          # Data through env: extra forbidden words kept in a repository variable, not in the tree.
           MASH_FORBIDDEN_WORDS: ${{ vars.MASH_FORBIDDEN_WORDS }}
         run: |
           set -euo pipefail

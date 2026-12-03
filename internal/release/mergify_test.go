@@ -118,9 +118,9 @@ func TestMergify_waitsOnlyForChecksThatExist(t *testing.T) {
 			names[n] = f
 		}
 	}
-	// The queue reads a check only if its workflow runs for the pull request: label-reset is a pull_request_target one.
-	if on, _ := load(t, "label-reset.yml").On.(map[string]any); on["pull_request_target"] == nil {
-		t.Error("label-reset.yml must trigger on pull_request_target")
+	// The queue reads a check only if its workflow runs for the pull request: label-reset is a pull_request one (ADR 0223).
+	if on, _ := load(t, "label-reset.yml").On.(map[string]any); on["pull_request"] == nil {
+		t.Error("label-reset.yml must trigger on pull_request")
 	}
 	check := regexp.MustCompile(`^check-success = (.+)$`)
 	m := loadMergify(t)
@@ -201,8 +201,8 @@ func TestMergify_entryNeedsNoApproval(t *testing.T) {
 
 // The lead-approved and decision-confirmed labels must not outlive the code they covered: a workflow removes both on
 // every push, on open (labels preset at open do not count) and on reopen. It runs on
-// pull_request_target (a token that can edit labels on any pull request), so it must hold only pull-requests: write and contents: read and
-// never check out or run the pull request's code, and a failure must fail the job (no swallowed errors).
+// pull_request (ADR 0223; a same-repo pull request gets a write token, a fork's is read-only), so it must hold only
+// pull-requests: write, issues: write, contents: read and checks: read, and never check out or run the pull request's code, and a failure must fail the job (no swallowed errors).
 func TestWorkflows_labelResetRemovesApprovalLabels(t *testing.T) {
 	if _, err := os.Stat("../../.github/workflows/lead-approved-reset.yml"); err == nil {
 		t.Error("lead-approved-reset.yml still exists: it was renamed to label-reset.yml")
@@ -214,11 +214,11 @@ func TestWorkflows_labelResetRemovesApprovalLabels(t *testing.T) {
 	w := load(t, "label-reset.yml")
 	on, ok := w.On.(map[string]any)
 	if !ok || len(on) != 1 {
-		t.Fatalf("on = %v, want only pull_request_target", w.On)
+		t.Fatalf("on = %v, want only pull_request", w.On)
 	}
-	prt, ok := on["pull_request_target"].(map[string]any)
+	prt, ok := on["pull_request"].(map[string]any)
 	if !ok {
-		t.Fatalf("on = %v, want pull_request_target", w.On)
+		t.Fatalf("on = %v, want pull_request", w.On)
 	}
 	var types []string
 	for _, x := range prt["types"].([]any) {
@@ -226,11 +226,11 @@ func TestWorkflows_labelResetRemovesApprovalLabels(t *testing.T) {
 	}
 	sort.Strings(types)
 	if strings.Join(types, ",") != "opened,reopened,synchronize" {
-		t.Errorf("pull_request_target types = %v, want [opened reopened synchronize]", types)
+		t.Errorf("pull_request types = %v, want [opened reopened synchronize]", types)
 	}
 	// contents: read is for gh pr view and the fetch of rule A, checks: read for the old head's label-reset run (ADR 0178);
 	// all are read or label-edit scopes, no write to code.
-	wantPerms := map[string]string{"pull-requests": "write", "contents": "read", "checks": "read"}
+	wantPerms := map[string]string{"pull-requests": "write", "issues": "write", "contents": "read", "checks": "read"}
 	if !reflect.DeepEqual(map[string]string(w.Permissions), wantPerms) {
 		t.Errorf("workflow permissions = %v, want exactly %v", w.Permissions, wantPerms)
 	}
