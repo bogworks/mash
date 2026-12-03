@@ -202,7 +202,7 @@ func (h *healthSvc) serverCheck(ctx context.Context) cmds.HealthCheck {
 // verifies, as who counts it (#1794). That last test sends a presence probe, so it is made for status only (ctx marked by
 // cmds.WithPresenceProbe), at a shell: doctor does not use online and sends no probe, and a session's status keeps
 // the lease alone, as before.
-func (h *healthSvc) signInCheck(ctx context.Context) (c cmds.HealthCheck, online bool, refused *endpoint.RefusedCounts) {
+func (h *healthSvc) signInCheck(ctx context.Context) (c cmds.HealthCheck, online, starting bool, refused *endpoint.RefusedCounts) {
 	c = cmds.HealthCheck{Name: cmds.CheckSignIn, State: cmds.CheckFail}
 	octx, cancel := context.WithTimeout(ctx, openFor(h.cfg))
 	ep, err := endpoint.OpenClientWith(octx, h.cfg, endpoint.ClientOptions{Lease: true})
@@ -229,11 +229,11 @@ func (h *healthSvc) signInCheck(ctx context.Context) (c cmds.HealthCheck, online
 		if c.Reason == "" {
 			c.Reason = c.Detail
 		}
-		return c, false, nil
+		return c, false, false, nil
 	}
 	defer ep.Close()
 	lctx, lcancel := context.WithTimeout(ctx, callFor(h.cfg))
-	_, online = ep.OwnLease(lctx)
+	info, online := ep.OwnLease(lctx)
 	lcancel()
 	if online && !h.session && cmds.PresenceProbeAsked(ctx) {
 		// Online is a held lease and this endpoint's own registration answering and verifying, as who counts it (#1794): a
@@ -242,6 +242,9 @@ func (h *healthSvc) signInCheck(ctx context.Context) (c cmds.HealthCheck, online
 		registered, perr := ep.SelfRegistered(pctx)
 		pcancel()
 		online = perr == nil && registered
+		// the serve took the lease moments ago and has not registered yet: it is coming up, not offline for good (#2110)
+		// only when the probe itself answered: a probe error says nothing about registration
+		starting = perr == nil && !online && info.Starting()
 	}
 	// The refused count is of what the stream still holds: the one read of its range, while the endpoint is open.
 	rctx, rcancel := context.WithTimeout(ctx, callFor(h.cfg))
@@ -250,7 +253,7 @@ func (h *healthSvc) signInCheck(ctx context.Context) (c cmds.HealthCheck, online
 	}
 	rcancel()
 	c.State = cmds.CheckOK
-	return c, online, refused
+	return c, online, starting, refused
 }
 
 // refusedCounts is what the refused row and status --detail count: the refused messages the stream still holds when it
@@ -368,10 +371,10 @@ func (h *healthSvc) Health(ctx context.Context) (cmds.HealthReport, error) {
 	case server.State == cmds.CheckFail:
 		rep.Checks = append(rep.Checks, skipped(cmds.CheckSignIn, "server"))
 	default:
-		sign, online, rc := h.signInCheck(ctx)
+		sign, online, starting, rc := h.signInCheck(ctx)
 		stored = rc
 		rep.Checks = append(rep.Checks, sign)
-		rep.Online = online
+		rep.Online, rep.Starting = online, starting
 		signedIn = sign.State == cmds.CheckOK
 	}
 	shellDir, shellErr := endpoint.SpoolDir(h.cfg)
@@ -418,7 +421,7 @@ func (h *healthSvc) Health(ctx context.Context) (cmds.HealthReport, error) {
 		}
 	}
 	if rep.Lease, rep.LeaseCause = h.leaseNow(); rep.Lease != "" {
-		rep.Online = false // this session does not hold the endpoint: its mail does not reach it
+		rep.Online, rep.Starting = false, false // this session does not hold the endpoint: its mail does not reach it
 	}
 	if err := parent.Err(); err != nil { // the caller gave up (an MCP call was cancelled): there is no report to give
 		return cmds.HealthReport{}, err

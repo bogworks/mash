@@ -173,6 +173,10 @@ func TestStatusMatchesSpec(t *testing.T) {
 		switch oc["case"] {
 		case "Working, nothing holding it open":
 			code, out, errs = runStatus(report("acme.demo.bob", false, ok("config", ""), ok("sign-in", "")), cliframe.Global{})
+		case "Just after a session starts, before it has registered":
+			f := report("acme.demo.bob", false, ok("config", ""), ok("sign-in", ""))
+			f.rep.Starting = true
+			code, out, errs = runStatus(f, cliframe.Global{})
 		case "Working, an agent session is holding it open":
 			code, out, errs = runStatus(report("acme.demo.bob", true, ok("config", ""), ok("sign-in", "")), cliframe.Global{})
 		case "With --detail, inside a session":
@@ -782,6 +786,37 @@ func TestStatusDetailReasonCode(t *testing.T) {
 	lr := leaseReport(cmds.LeaseLost, "")
 	if _, js, _ = runStatus(lr, cliframe.Global{JSON: true, Detail: true}); !strings.Contains(js, `"reason_code":"endpoint_lost"`) {
 		t.Errorf("%s", js)
+	}
+}
+
+// #2110: a session that took its endpoint moments ago is "starting", not "offline"; the usual object is unchanged and
+// --detail --json adds starting. Online wins over starting, and a not-ready answer is never starting.
+func TestStatusStarting(t *testing.T) {
+	f := allWell()
+	f.rep.Starting = true
+	code, out, _ := runStatus(f, cliframe.Global{})
+	if code != 0 || out != "acme.demo.bob: ready, starting; online by itself in a few seconds\n" {
+		t.Errorf("text: %d %q", code, out)
+	}
+	for _, l := range strings.Split(out, "\n") {
+		if len(l) >= 80 {
+			t.Errorf("line of %d columns: %q", len(l), l)
+		}
+	}
+	if _, js, _ := runStatus(f, cliframe.Global{JSON: true}); js != `{"endpoint":"acme.demo.bob","ready":true,"online":false,"reason":null}`+"\n" {
+		t.Errorf("usual object: %s", js)
+	}
+	if _, js, _ := runStatus(f, cliframe.Global{JSON: true, Detail: true}); !strings.Contains(js, `"online":false,"starting":true,"reason":null`) {
+		t.Errorf("detail object: %s", js)
+	}
+	f.rep.Online = true
+	if _, out, _ := runStatus(f, cliframe.Global{}); out != "acme.demo.bob: ready, online\n" {
+		t.Errorf("online: %q", out)
+	}
+	bad := refusedSignIn()
+	bad.rep.Starting = true
+	if _, out, _ := runStatus(bad, cliframe.Global{}); strings.Contains(out, "starting") {
+		t.Errorf("not ready said starting: %q", out)
 	}
 }
 

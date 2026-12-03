@@ -289,6 +289,9 @@ type HealthCheck struct {
 type HealthReport struct {
 	Endpoint string
 	Online   bool
+	// Starting is true when the endpoint is not online yet but its session took the lease moments ago and is still
+	// registering (endpoint.StartWindow), so it will be online by itself. Never true with Online.
+	Starting bool
 	Checks   []HealthCheck
 	// MailHeld is true in a session that holds mail because the folder it requires (MASH_SPOOL_REQUIRED) cannot be
 	// written: the rows are fine and mail does not work. Status says so; doctor shows it as the delivery row.
@@ -421,6 +424,7 @@ type StatusResult struct {
 
 	// The fuller answer (DetailValue): not part of the usual object.
 	reasonCode string
+	starting   bool
 	session    *SessionState
 	refused    RefusedCounts
 	storedSkip string
@@ -429,9 +433,11 @@ type StatusResult struct {
 // StatusDetail is status's fuller object: the usual four things, then reason_code and session. reason_code is a fixed
 // word beside the free-text reason, null when ready. session is null at a shell.
 type StatusDetail struct {
-	Endpoint   *string       `json:"endpoint"`
-	Ready      bool          `json:"ready"`
-	Online     bool          `json:"online"`
+	Endpoint *string `json:"endpoint"`
+	Ready    bool    `json:"ready"`
+	Online   bool    `json:"online"`
+	// Starting is true while the session is still coming up and will be online by itself; online is false then.
+	Starting   bool          `json:"starting"`
 	Reason     *string       `json:"reason"`
 	ReasonCode *string       `json:"reason_code"`
 	Session    *SessionState `json:"session"`
@@ -449,7 +455,7 @@ func (r StatusResult) DetailValue() any {
 	if r.storedSkip != "" {
 		sm = &StoredMail{Dir: r.storedSkip, Reason: StoredMailReason}
 	}
-	return StatusDetail{r.Endpoint, r.Ready, r.Online, r.Reason, strPtr(r.reasonCode), r.session, r.refused.Total, r.refused.byClass(), sm}
+	return StatusDetail{r.Endpoint, r.Ready, r.Online, r.starting, r.Reason, strPtr(r.reasonCode), r.session, r.refused.Total, r.refused.byClass(), sm}
 }
 
 // DetailText is the session's state as 'label: value' lines, or "session: none" at a shell.
@@ -467,7 +473,8 @@ func (r StatusResult) noSessionEndpoint() bool {
 }
 
 // Text is "<endpoint>: ready, offline", "<endpoint>: ready, online" (online: the lease is held and the endpoint's own
-// registration answers, as who counts it) or "<endpoint>: not ready: <reason>"; with no
+// registration answers, as who counts it), "<endpoint>: ready, starting; online by itself in a few seconds" (the session took the
+// endpoint moments ago and is still registering) or "<endpoint>: not ready: <reason>"; with no
 // endpoint chosen the name is "mash". A session that names no endpoint says "No endpoint is chosen for this session."
 func (r StatusResult) Text(cmdcore.Opts) string {
 	if r.noSessionEndpoint() {
@@ -490,6 +497,9 @@ func (r StatusResult) Text(cmdcore.Opts) string {
 	}
 	if r.Online {
 		return name + ": ready, online"
+	}
+	if r.starting {
+		return name + ": ready, starting; online by itself in a few seconds"
 	}
 	return name + ": ready, offline"
 }
@@ -566,6 +576,7 @@ var Status = cmdcore.Command[StatusParams, StatusResult]{
 			r.Ready, r.Reason, r.reasonCode = false, &reason, CodeCheckingStoredMail
 		}
 		r.Online = r.Ready && rep.Online
+		r.starting = r.Ready && !r.Online && rep.Starting
 		return r, nil
 	},
 }

@@ -42,6 +42,8 @@ type Endpoint struct {
 
 	// The last answered ping of serve's MCP client (unix seconds, 0 for none), written into the lease.
 	mcpSeen atomic.Int64
+	// started is when this serve's lease write succeeded (unix ns), 0 until it has: every later refresh carries it.
+	started atomic.Int64
 
 	// skew is the server's clock minus ours in ns, from the last consumer info (noteServerTime); skewSet is false until
 	// there is one.
@@ -230,6 +232,9 @@ type leaseValue struct {
 	// sends does (Claude Code 2.1.312 sends the same messages with and without --channels; codex H1 on #14). Absent
 	// before mash v0.1.2, or before the first answered ping.
 	MCPSeen string `json:"mcp_seen,omitempty"`
+	// Started is when this serve first took the lease (RFC3339Nano UTC: the moment the winning write was made), kept across refreshes, unlike Since: status reads it
+	// to tell a session that is still starting from one that is offline for good. Absent before this field.
+	Started string `json:"started,omitempty"`
 	// WakingPending is the number of unread mail that should wake the endpoint (kind blocker, question or task, or sent
 	// urgent; see waking.go), as of WakingPendingAt. Omitted when zero: read it together with WakingPendingAt, which is
 	// always set once serve knows the count, so zero with a fresh stamp is "none" and no stamp is "unknown". Fresh means
@@ -245,6 +250,10 @@ var ErrDeprovisioned = errors.New("mash: this endpoint has been deprovisioned")
 // production.
 var afterLeaseHook func()
 
+// beforeLeaseWrite runs before each lease write attempt of takeLease, ahead of its start stamp; a test delay, nil in
+// production.
+var beforeLeaseWrite func()
+
 // fenced reports whether a lease entry is Deprovision's tombstone.
 func fenced(val []byte) bool {
 	var lv leaseValue
@@ -256,12 +265,22 @@ var ourMachine = sync.OnceValue(func() string { m, _ := machineID(); return m })
 
 // lease is the value this session writes to its lease, on taking it and on every refresh.
 func (e *Endpoint) lease() []byte {
+	started := time.Now()
+	if ns := e.started.Load(); ns != 0 {
+		started = time.Unix(0, ns)
+	}
+	return e.leaseAt(started)
+}
+
+// leaseAt is lease with started as the time the serve took the lease: takeLease stamps each attempt with the time
+// just before its write, and keeps the stamp of the attempt that wins.
+func (e *Endpoint) leaseAt(started time.Time) []byte {
 	host, _ := os.Hostname()
 	start, _ := procStart(os.Getpid())
 	id := OurSession()
 	lv := leaseValue{Instance: e.instance, Host: host, PID: fmt.Sprint(os.Getpid()), Start: start, Machine: ourMachine(),
 		PPID: id.PPID, PStart: id.PStart, Session: id.Session,
-		Since: time.Now().UTC().Format(time.RFC3339), LaunchToken: e.cfg.LaunchToken,
+		Since: time.Now().UTC().Format(time.RFC3339), Started: started.UTC().Format(time.RFC3339Nano), LaunchToken: e.cfg.LaunchToken,
 		Version: CurrentVersion(), Commit: CurrentCommit(), MCPSeen: unixRFC3339(e.mcpSeen.Load())}
 	if n, ok := e.waking.snapshot(); ok {
 		lv.WakingPending, lv.WakingPendingAt = n, wakingClock().UTC().Format(time.RFC3339)
@@ -616,12 +635,26 @@ func (e *Endpoint) takeLease(ctx context.Context) (err error) {
 		}
 	}
 	e.leaseKV = kv
-	val := e.lease()
+	// Each attempt is stamped with the time just before its write; the stamp of the write that wins is kept as the
+	// serve's start (started), so a slow or retried write does not use up the start window before the lease is held.
+	stamped := func(do func(wctx context.Context, val []byte) (uint64, error)) func(wctx context.Context) (uint64, error) {
+		return func(wctx context.Context) (uint64, error) {
+			if beforeLeaseWrite != nil {
+				beforeLeaseWrite()
+			}
+			t := time.Now()
+			rev, err := do(wctx, e.leaseAt(t))
+			if err == nil {
+				e.started.Store(t.UnixNano())
+			}
+			return rev, err
+		}
+	}
 	// A released lease leaves a delete marker, which a plain Create refuses, so the Create, the read that finds the
 	// marker and the update over it were three round trips. The update over the marker the open saw is one: it takes
 	// the key only if nothing has been written to it since.
 	if e.hold.err != nil && errors.Is(e.hold.err, jetstream.ErrKeyDeleted) && e.hold.rev > 0 {
-		rev, err := write(func(wctx context.Context) (uint64, error) { return kv.Update(wctx, e.key, val, e.hold.rev) })
+		rev, err := write(stamped(func(wctx context.Context, val []byte) (uint64, error) { return kv.Update(wctx, e.key, val, e.hold.rev) }))
 		if err == nil {
 			e.leaseRev.Store(rev)
 			e.keepLease()
@@ -631,7 +664,7 @@ func (e *Endpoint) takeLease(ctx context.Context) (err error) {
 			return ctx.Err()
 		}
 	}
-	rev, err := write(func(wctx context.Context) (uint64, error) { return kv.Create(wctx, e.key, val) })
+	rev, err := write(stamped(func(wctx context.Context, val []byte) (uint64, error) { return kv.Create(wctx, e.key, val) }))
 	if errors.Is(err, jetstream.ErrKeyExists) {
 		held := &LeaseHeldError{Name: e.key, Host: "?", PID: "?", Since: "?"}
 		// The compare-and-set loses to any write made since the lease was read, a refresh by the holder among them. It
@@ -666,7 +699,9 @@ func (e *Endpoint) takeLease(ctx context.Context) (err error) {
 			if reason == "" {
 				break
 			}
-			rev, uerr := write(func(wctx context.Context) (uint64, error) { return kv.Update(wctx, e.key, val, cur.Revision()) })
+			rev, uerr := write(stamped(func(wctx context.Context, val []byte) (uint64, error) {
+				return kv.Update(wctx, e.key, val, cur.Revision())
+			}))
 			if uerr == nil {
 				e.log.Print(e.tookOverLine(reason, lv))
 				if reason == "same" {
