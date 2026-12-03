@@ -4,3 +4,4 @@ self-hosted-runner:
     - rh-macos
     - rh-gate
     - rh-linux-eph
+    - mash-queue
