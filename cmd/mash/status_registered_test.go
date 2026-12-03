@@ -42,7 +42,7 @@ func TestStatusOnlineOnlyOnceRegistered(t *testing.T) {
 		t.Fatalf("status before the handshake: %+v, want %q", r, want)
 	}
 	// --json keeps online false; --detail --json adds starting
-	if r := runMash(env, "status", "--json"); r.out != `{"endpoint":"`+tTo("a")+`","ready":true,"online":false,"reason":null}`+"\n" {
+	if r := runMash(env, "status", "--json"); r.out != `{"endpoint":"`+tTo("a")+`","ready":true,"online":false,"reason":null,"features":[]}`+"\n" {
 		t.Fatalf("status --json before the handshake: %+v", r)
 	}
 	if r := runMash(env, "status", "--detail", "--json"); !strings.Contains(r.out, `"online":false,"starting":true,"reason":null`) {

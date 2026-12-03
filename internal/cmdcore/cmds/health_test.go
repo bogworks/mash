@@ -821,7 +821,7 @@ func TestStatusStarting(t *testing.T) {
 			t.Errorf("line of %d columns: %q", len(l), l)
 		}
 	}
-	if _, js, _ := runStatus(f, cliframe.Global{JSON: true}); js != `{"endpoint":"acme.demo.bob","ready":true,"online":false,"reason":null}`+"\n" {
+	if _, js, _ := runStatus(f, cliframe.Global{JSON: true}); js != `{"endpoint":"acme.demo.bob","ready":true,"online":false,"reason":null,"features":[]}`+"\n" {
 		t.Errorf("usual object: %s", js)
 	}
 	if _, js, _ := runStatus(f, cliframe.Global{JSON: true, Detail: true}); !strings.Contains(js, `"online":false,"starting":true,"reason":null`) {
