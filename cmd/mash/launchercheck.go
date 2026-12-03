@@ -119,7 +119,9 @@ func launcherCheck() (cmds.HealthCheck, bool) {
 			}
 			// install.sh takes an absolute folder only; PATH may hold a relative one
 			var intoLine, varLine string
-			if dir, err := filepath.Abs(filepath.Dir(path)); err == nil {
+			// and a command is shown only when cleaning leaves the folder as it is (it cuts long paths and escapes control
+			// characters), so a copied command never names another folder
+			if dir, err := filepath.Abs(filepath.Dir(path)); err == nil && config.Clean(dir) == dir {
 				q := shellQuote(config.Clean(dir))
 				intoLine = "fix: install " + config.Clean(ver) + " into " + q + ", the folder of"
 				varLine = "MASH_INSTALL_DIR=" + q + " MASH_VERSION=v" + config.Clean(ver)

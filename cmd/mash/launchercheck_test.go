@@ -148,6 +148,19 @@ func TestLauncherCheckPathWithNewline(t *testing.T) {
 	}
 }
 
+// A folder that cleaning would change (over 256 runes, or holding a control character) gets no copyable command: it
+// would install into another folder, so the row says to set the folder by hand.
+func TestLauncherCheckNoCommandForAFolderCleanChanges(t *testing.T) {
+	for _, dir := range []string{"/home/" + strings.Repeat("a", 300) + "/bin", "/home/a\x01b/bin"} {
+		injectLauncher(t, "managed")
+		injectPathMash(t, dir+"/mash", nil, false, "mash v0.6.0 (abc1234)\n", nil)
+		c, _ := launcherCheck()
+		if strings.Contains(c.Detail, "MASH_INSTALL_DIR=") || !strings.Contains(c.Detail, "MASH_INSTALL_DIR set to that folder") {
+			t.Errorf("%.40q: want the by-hand wording and no command, got %q", dir, c.Detail)
+		}
+	}
+}
+
 // The install folder is shown absolute (install.sh rejects a relative one) and shell-quoted when it needs it.
 func TestLauncherCheckInstallDirAbsoluteQuoted(t *testing.T) {
 	t.Chdir(t.TempDir())
