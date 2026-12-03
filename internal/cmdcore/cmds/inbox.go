@@ -34,6 +34,17 @@ type MailItem struct {
 	ReplyTo int
 	Relay   string
 	Body    string
+	// Credential is set on a credential delivery (ADR 0218), whose Body is then mash's one-line status and never the
+	// delivered JWT.
+	Credential *CredentialNote
+}
+
+// CredentialNote is the structured status of a credential delivery as the views show it. There is no field for the
+// JWT: a delivery is never shown with its body.
+type CredentialNote struct {
+	Issued  string `json:"issued,omitempty"` // RFC3339, UTC; absent when the delivery does not decode
+	Taken   bool   `json:"taken"`
+	Refused string `json:"refused,omitempty"` // the short name of the failed check; absent when none failed
 }
 
 // InboxQuery is what mash inbox asks the service for. Limit is 1 to InboxLimitMax. After is the number to start after
@@ -118,6 +129,9 @@ type InboxMessage struct {
 	Preview string `json:"preview"`
 	// Reason is the class of a refused entry (one of the frozen class strings); present on refused entries only.
 	Reason string `json:"reason,omitempty"`
+	// Credential is present on a credential delivery only (ADR 0218): the entry is then mash's own, From is "mash",
+	// Preview is its one-line status and no JWT is shown.
+	Credential *CredentialNote `json:"credential,omitempty"`
 }
 
 // InboxResult is the listing and the counts. The JSON form is always this object. wake_count and wake_age are the
@@ -294,7 +308,7 @@ var Inbox = cmdcore.Command[InboxParams, InboxResult]{
 				continue
 			}
 			r.Messages = append(r.Messages, InboxMessage{Number: m.Number, From: m.From, Sent: m.Sent.UTC().Format(time.RFC3339), State: x.state,
-				Urgent: m.Urgent, Kind: m.Kind, Trust: m.Trust, Preview: render.Cut(x.line, cut)})
+				Urgent: m.Urgent, Kind: m.Kind, Trust: m.Trust, Preview: render.Cut(x.line, cut), Credential: m.Credential})
 		}
 		return r, nil
 	},
@@ -357,6 +371,8 @@ type ReadResult struct {
 	ReplyTo *int    `json:"reply_to"`
 	Relay   *string `json:"relay"`
 	Body    string  `json:"body"`
+	// Credential is present on a credential delivery only (ADR 0218): Body is then mash's one-line status, not the JWT.
+	Credential *CredentialNote `json:"credential,omitempty"`
 
 	when string
 }
@@ -411,7 +427,7 @@ var Read = cmdcore.Command[ReadParams, ReadResult]{
 		}
 		m := v.Message
 		r := ReadResult{Number: m.Number, From: m.From, Sent: m.Sent.UTC().Format(time.RFC3339), Trust: m.Trust, Kind: m.Kind,
-			Urgent: m.Urgent, Body: m.Body, when: render.RelTime(now(env), m.Sent)}
+			Urgent: m.Urgent, Body: m.Body, Credential: m.Credential, when: render.RelTime(now(env), m.Sent)}
 		if m.ReplyTo > 0 {
 			n := m.ReplyTo
 			r.ReplyTo = &n

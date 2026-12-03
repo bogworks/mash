@@ -510,6 +510,20 @@
         "note": "TO-2. The whole document of the refused-message drawing, its third entry refused; the object gains `\"refused\": 1`. `reason` (a frozen class string) is present on refused entries only and absent on every other entry. `state` and `trust` gain the value `refused`, both existing string fields. Nothing becomes null: `from` is the string `?`, `kind` and `preview` are empty strings, `urgent` is false and `sent` is the time the message was stored, as RFC 3339."
        },
        {
+        "case": "A credential delivery",
+        "text": "1 message for acme.demo.alice, 1 new, 0 urgent.\n\nNUMBER  FROM  SENT     STATE  URGENT  KIND  MESSAGE\n1       mash  10s ago  new    no      fyi   credential taken",
+        "stream": "stdout",
+        "exit": 0,
+        "note": "REQ-020, ADR 0218. A credential delivery (a message with `Mash-Credential: 1` whose body is a user JWT) is mash's own entry: FROM is `mash`, KIND `fyi`, and MESSAGE is the status, `credential taken`, `credential not taken yet`, or `credential refused: ` and the failed check (`wrong key`, `wrong account`, `wrong name`, `wrong version`, `bad signature`, `not a JWT`, `holds a seed`, `not newer`). The JWT is never shown. mash inbox and mash read take a waiting delivery under the checks of mash serve before they list or show, and print one line for it on stderr (`mash took a new credential for this endpoint (issued <time>)`, or `mash refused a credential delivery: <check>; nothing was replaced`). A delivery already taken, or not newer than the credential held, is silent; a delivery refused for another reason is reported again by the next command, because it stays in the inbox. A check that runs out of its own time does not fail the command: it prints one line on stderr (`warning: not all mail was checked for a new credential in time`; mash serve, or a later command, takes it) and lists or shows as usual, exit 0; any other failure of the check fails the command."
+       },
+       {
+        "case": "--json, a credential delivery",
+        "text": "{\n \"endpoint\": \"acme.demo.alice\",\n \"total\": 1,\n \"new\": 1,\n \"urgent\": 0,\n \"refused\": 0,\n \"exact\": true,\n \"wake_count\": 15,\n \"over_wake_count\": false,\n \"wake_age\": \"1h\",\n \"oldest_waiting\": \"10s\",\n \"over_wake_age\": false,\n \"messages\": [\n  {\n   \"number\": 1,\n   \"from\": \"mash\",\n   \"sent\": \"2026-11-19T09:44:02Z\",\n   \"state\": \"new\",\n   \"urgent\": false,\n   \"kind\": \"fyi\",\n   \"trust\": \"mash\",\n   \"preview\": \"credential taken\",\n   \"credential\": {\n    \"issued\": \"2026-11-19T09:44:00Z\",\n    \"taken\": true\n   }\n  }\n ]\n}\n",
+        "stream": "stdout",
+        "exit": 0,
+        "note": "REQ-020. `credential` is present on a credential delivery only. `issued` is RFC 3339 (absent when the delivery does not decode), `taken` says whether the creds file holds this JWT, and `refused` is the short name of the failed check (absent when none failed). There is no field for the JWT. `from` is `mash` and `trust` is `mash` on this entry."
+       },
+       {
         "case": "A long message, or one of several lines",
         "text": "NUMBER  FROM           SENT    STATE  URGENT  KIND    MESSAGE\n3       acme.demo.bob  1m ago  new    no      result  The build passed on all …",
         "stream": "stdout",

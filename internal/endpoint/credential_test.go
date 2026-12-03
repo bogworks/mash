@@ -40,6 +40,12 @@ func credMust[T any](t *testing.T) func(T, error) T {
 // credIssue is a user JWT signed by signer, issued at iat: Encode stamps the current time, so the claim is set after.
 func credIssue(t *testing.T, signer nkeys.KeyPair, acctPub, userPub, name string, iat int64) string {
 	t.Helper()
+	return credIssueExp(t, signer, acctPub, userPub, name, iat, 0)
+}
+
+// credIssueExp is credIssue with an expiry (unix seconds; 0 is none).
+func credIssueExp(t *testing.T, signer nkeys.KeyPair, acctPub, userPub, name string, iat, exp int64) string {
+	t.Helper()
 	uc := jwt.NewUserClaims(userPub)
 	uc.Name = name
 	uc.IssuerAccount = acctPub
@@ -50,6 +56,9 @@ func credIssue(t *testing.T, signer nkeys.KeyPair, acctPub, userPub, name string
 		t.Fatal(err)
 	}
 	claims["iat"] = iat
+	if exp != 0 {
+		claims["exp"] = exp
+	}
 	payload := credMust[[]byte](t)(json.Marshal(claims))
 	input := parts[0] + "." + base64.RawURLEncoding.EncodeToString(payload)
 	return input + "." + base64.RawURLEncoding.EncodeToString(credMust[[]byte](t)(signer.Sign([]byte(input))))
@@ -408,6 +417,39 @@ func TestTakeCredentialAlreadyInstalledIsTaken(t *testing.T) {
 	}
 }
 
+// A credential the creds file holds is taken again after it has expired: it is the installed one, not a refusal. A
+// different expired credential is still refused.
+func TestTakeCredentialInstalledButExpiredIsTaken(t *testing.T) {
+	w := newCredWorld(t)
+	acct := credMust[string](t)(w.acct.PublicKey())
+	expired := credIssueExp(t, w.signer, acct, w.userPub, w.addr.String(), 2000, 3000) // expired long ago
+	kp := credMust[nkeys.KeyPair](t)(nkeys.ParseDecoratedUserNKey(w.before))
+	seed := credMust[[]byte](t)(kp.Seed())
+	installed := credMust[[]byte](t)(jwt.FormatUserConfig(expired, seed))
+	if err := os.WriteFile(w.path, installed, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	taken, report, err := TakeCredential(w.path, w.addr, credHdr(CredentialVersion), []byte(expired))
+	if !taken || err != nil || !strings.Contains(report, "already in the creds file") || strings.Contains(report, expired) {
+		t.Fatalf("taken=%v err=%v report=%q", taken, err, report)
+	}
+	if now := credMust[[]byte](t)(os.ReadFile(w.path)); !bytes.Equal(now, installed) {
+		t.Fatal("the creds file changed")
+	}
+	if c := CredentialEntry(w.path, w.addr, credHdr(CredentialVersion), []byte(expired)); !c.Taken || c.Refused != "" {
+		t.Fatalf("the view shows %+v, want taken", c)
+	}
+	// Another expired credential is not the installed one: refused.
+	other := credIssueExp(t, w.signer, acct, w.userPub, w.addr.String(), 2500, 3000)
+	if taken, _, err := TakeCredential(w.path, w.addr, credHdr(CredentialVersion), []byte(other)); taken || !errors.Is(err, credswap.ErrNotValidNow) {
+		t.Fatalf("another expired credential: taken=%v err=%v", taken, err)
+	}
+	// A wrong version is still refused first.
+	if taken, _, err := TakeCredential(w.path, w.addr, credHdr("9"), []byte(expired)); taken || err == nil {
+		t.Fatalf("wrong version: taken=%v err=%v", taken, err)
+	}
+}
+
 // lostMsg is a jetstream.Msg that counts the acknowledgments it gets.
 type lostMsg struct {
 	jetstream.Msg
@@ -535,5 +577,37 @@ func TestHandleCredentialPermanentRefusalAcksAndNotifiesOnce(t *testing.T) {
 	}
 	if len(got) != 1 || !strings.Contains(got[0], "refused") {
 		t.Fatalf("notices = %q, want one refusal", got)
+	}
+}
+
+// Every credswap sentinel has a name of its own for the views, and a wrapped one is named as it is; only an error credswap
+// does not know is "not readable".
+func TestCheckNameNamesEveryCredswapSentinel(t *testing.T) {
+	for _, c := range []struct {
+		err  error
+		want string
+	}{
+		{credswap.ErrSeedDelivered, "holds a seed"},
+		{credswap.ErrTooLarge, "too large"},
+		{credswap.ErrNotJWT, "not a JWT"},
+		{credswap.ErrBadSignature, "bad signature"},
+		{credswap.ErrWrongSigner, "wrong signer"},
+		{credswap.ErrNotValidNow, "expired or not yet valid"},
+		{credswap.ErrIssuedInFuture, "issued in the future"},
+		{credswap.ErrLockTimeout, "creds file locked"},
+		{credswap.ErrWrongAccount, "wrong account"},
+		{credswap.ErrWrongName, "wrong name"},
+		{credswap.ErrWrongKey, "wrong key"},
+		{credswap.ErrBearerToken, "bearer token"},
+		{credswap.ErrNotNewer, "not newer"},
+		{credswap.ErrCurrentCreds, "current creds unreadable"},
+		{credswap.ErrChanged, "creds file changed"},
+	} {
+		if got := checkName(fmt.Errorf("wrapped: %w", c.err)); got != c.want || got == "not readable" {
+			t.Errorf("%v: named %q, want %q", c.err, got, c.want)
+		}
+	}
+	if got := checkName(errors.New("other")); got != "not readable" {
+		t.Errorf("an unknown error is named %q", got)
 	}
 }

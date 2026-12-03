@@ -986,6 +986,11 @@ func (e *Endpoint) toMail(raw *jetstream.RawStreamMsg) (render.Mail, bool) {
 
 // toMailWith is toMail with the refused-sequences file already read (refusedSnapshot), for a reader of many messages.
 func (e *Endpoint) toMailWith(raw *jetstream.RawStreamMsg, refused refusedSnap) (render.Mail, bool) {
+	if len(raw.Header.Values(CredentialHeader)) > 0 {
+		// A credential delivery is mash's own entry, whatever its sender header says and never with its JWT body
+		// (ADR 0218): the sender's trust label is not an input, so it is not classified or refused on it.
+		return e.credentialMail(raw), true
+	}
 	from, trust, h, ok := e.classify(raw.Subject, raw.Header.Values(sap.HeaderName), raw.Data, raw.Time)
 	if !ok {
 		return render.Mail{Seq: raw.Sequence, From: "?", Trust: trust, At: raw.Time}, false
