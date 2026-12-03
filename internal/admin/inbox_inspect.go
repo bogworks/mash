@@ -319,11 +319,13 @@ func (a *Admin) InspectInbox(ctx context.Context, addr sap.Address, opts Inspect
 		out.Messages = append(out.Messages, m)
 	}
 	// Walk back from the newest stored message in descending batches of stored sequences until limit are counted, or
-	// (when everything stored fits under the cap) until none are left.
+	// (when everything stored fits under the cap) until none are left. A batch is never larger than the count still
+	// needed, so no message below the counted ones is read here; another batch is read only when a requested
+	// sequence turned out to be gone.
 	var counted uint64
 	batchLo := st.LastSeq + 1
 	for counted < limit {
-		batch := storedBelow(batchLo-1, st.FirstSeq, deleted, inspectBatch)
+		batch := storedBelow(batchLo-1, st.FirstSeq, deleted, int(min(uint64(inspectBatch), limit-counted)))
 		if len(batch) == 0 {
 			batchLo = st.FirstSeq
 			break

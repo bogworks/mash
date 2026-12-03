@@ -76,6 +76,21 @@ func TestInspectRefusedCountCap(t *testing.T) {
 	}
 }
 
+// The walk never reads past the cap: with a cap of 2 over 3 stored messages, exactly 2 are read.
+func TestInspectNeverReadsPastTheCap(t *testing.T) {
+	defer admin.SetRefusedCountCap(2)()
+	a, ctx := seedCapInbox(t, 3, nil)
+	var reads atomic.Int64
+	defer admin.SetInspectReadHook(func(uint64) { reads.Add(1) })()
+	in, err := a.InspectInbox(ctx, ep(t, "box"), admin.InspectOptions{Limit: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !in.RefusedCapped || in.Refused != 2 || len(in.Messages) != 2 || reads.Load() != 2 {
+		t.Fatalf("capped %v refused %d rows %d reads %d, want true 2 2 2", in.RefusedCapped, in.Refused, len(in.Messages), reads.Load())
+	}
+}
+
 func TestInspectRefusedNotCappedUnderTheCap(t *testing.T) {
 	defer admin.SetRefusedCountCap(10)()
 	a, ctx := seedCapInbox(t, 10, map[int]bool{1: true, 10: true})
@@ -193,8 +208,8 @@ func TestInspectLargeGapReadsOnlyStoredMessages(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if in.Stream.Messages != 3 || len(in.Messages) != 1 || in.Refused != min(limit, 3) || reads.Load() != 3 {
-			t.Fatalf("cap %d: %d stored, %d rows, refused %d, %d reads, want 3 1 %d 3", limit, in.Stream.Messages, len(in.Messages), in.Refused, reads.Load(), min(limit, 3))
+		if in.Stream.Messages != 3 || len(in.Messages) != 1 || in.Refused != min(limit, 3) || reads.Load() != int64(min(limit, 3)) {
+			t.Fatalf("cap %d: %d stored, %d rows, refused %d, %d reads, want 3 1 %d %d", limit, in.Stream.Messages, len(in.Messages), in.Refused, reads.Load(), min(limit, 3), min(limit, 3))
 		}
 	}
 }
