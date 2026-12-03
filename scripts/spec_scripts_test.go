@@ -138,6 +138,8 @@ func TestSetupSpecMatchesScript(t *testing.T) {
 	checkSpecAgainstScript(t, "mash-local-nats-setup.json", "mash-local-nats-setup.sh", map[string][]sub{
 		// the folder nats-server was found in
 		"nats-server found off PATH": {{"/usr/sbin/nats-server", "$_f"}},
+		// the folder the setup file was written in (--dir, else $HOME/mash-nats)
+		"Setup succeeded": {{"/home/alice/mash-nats", "$DIR"}},
 		// the holder is named by pid or pids, the port is the one in use, the script is named as it was run
 		"The port is held": {
 			{"(pid 12)", "($_who)"},

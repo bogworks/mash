@@ -1,0 +1,1 @@
+**The local NATS setup script says its last line is a next step, not something it has run.** It now ends with `Next step (not run yet): create the mash account and keys with:` and the `mashctl init` command indented under it.

@@ -72,7 +72,8 @@ port: 4222
 made: CA, certificate, operator, accounts, users
 started: nats-server pid 2983 on 127.0.0.1:4222
 checked: sign-in and system ping ok
-mashctl init --config /home/you/mash-nats/mash-setup.yaml
+Next step (not run yet): create the mash account and keys with:
+  mashctl init --config /home/you/mash-nats/mash-setup.yaml
 Initialized mash on tls://127.0.0.1:4222 for owner acme
 ```
 
