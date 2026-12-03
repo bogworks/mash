@@ -343,6 +343,49 @@ func confInboxManyRunWith(t *testing.T, none bool) confOutRun {
 	return confOutRun{ran: w.run("endpoint", "inbox", "acme.demo.bob", "--limit", "2")}
 }
 
+// The addresses of the wrapped-output cases of `endpoint inbox`: confWrapAddr is 49 characters, so a one-line header
+// with a refusal does not fit in 79 columns; confLongAddr is the longest valid address, 64 characters.
+const (
+	confWrapAddr = "acme.development.inbox-with-a-rather-long-name-01"
+	confLongAddr = "acme-international-holdings-corp.development-team.night-shift-ro"
+)
+
+// confInboxWrapRun is the world of the wrapped cases of `endpoint inbox`: addr has n messages, none delivered, each
+// with a kind and no sender header (the last with two sender headers when refused), and the table is cut to the last
+// one with --limit 1. With n 0 the inbox is empty.
+func confInboxWrapRun(t *testing.T, addr string, n int, refused bool) confOutRun {
+	t.Helper()
+	w := newConfWorld(t, true)
+	w.do("endpoint", "create", addr)
+	a, err := sap.ParseAddress(addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= n; i++ {
+		hdr := nats.Header{"Nats-Msg-Id": {fmt.Sprintf("msg-%d", i)}, "Mash-Kind": {"task"}}
+		if refused && i == n {
+			hdr = nats.Header{"Nats-Msg-Id": {fmt.Sprintf("msg-%d", i)}, sap.HeaderName: {"one", "two"}}
+		}
+		sendSigned(t, w.js, a.MailSubject(), []byte(strings.Repeat("x", 61)), hdr)
+	}
+	args := []string{"endpoint", "inbox", addr}
+	if n > 0 {
+		st, err := w.js.Stream(w.ctx, a.InboxStream())
+		if err != nil {
+			t.Fatal(err)
+		}
+		last, err := st.GetMsg(w.ctx, uint64(n))
+		if err != nil {
+			t.Fatal(err)
+		}
+		prev := inboxNow
+		inboxNow = func() time.Time { return last.Time.Add(time.Minute + time.Second) }
+		t.Cleanup(func() { inboxNow = prev })
+		args = append(args, "--limit", "1")
+	}
+	return confOutRun{ran: w.run(args...)}
+}
+
 // inTmp makes the working directory a fresh one for the test, for the cases whose output names a relative file.
 func inTmp(t *testing.T) { t.Helper(); t.Chdir(t.TempDir()) }
 
@@ -369,6 +412,9 @@ func init() {
 	reg("endpoint inbox A refused message", func(t *testing.T) confOutRun { return confInboxRefusedRun(t) })
 	reg("endpoint inbox More than 1000 messages are stored", func(t *testing.T) confOutRun { return confInboxManyRun(t) })
 	reg("endpoint inbox More than 1000 messages are stored, none refused", func(t *testing.T) confOutRun { return confInboxManyNoneRun(t) })
+	reg("endpoint inbox A long address", func(t *testing.T) confOutRun { return confInboxWrapRun(t, confWrapAddr, 1, true) })
+	reg("endpoint inbox A very long address", func(t *testing.T) confOutRun { return confInboxWrapRun(t, confLongAddr, 10, false) })
+	reg("endpoint inbox An empty inbox", func(t *testing.T) confOutRun { return confInboxWrapRun(t, confLongAddr, 0, false) })
 	reg("init Set up", func(t *testing.T) confOutRun {
 		w := newConfWorld(t, false)
 		return confOutRun{ran: w.run("init", "--config", w.a.setupPath()), subs: urlSub(w)}

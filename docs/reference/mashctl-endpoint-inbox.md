@@ -92,6 +92,40 @@ NUMBER  FROM   SENT    TRUST     DELIVERED  KIND  SIZE
 1204    alice  1m ago  verified  no         task  61 B
 ```
 
+### A long address
+
+Stream: stdout. Exit code: 0.
+
+```text
+1 message for acme.development.inbox-with-a-rather-long-name-01,
+  1 not delivered, 1 refused as malformed.
+
+NUMBER  FROM  SENT    TRUST    DELIVERED  KIND  SIZE  REASON
+1       ?     1m ago  refused  no         -     61 B  two sender headers
+```
+
+### A very long address
+
+Stream: stdout. Exit code: 0.
+
+```text
+10 messages for
+  acme-international-holdings-corp.development-team.night-shift-ro,
+  10 not delivered.
+
+NUMBER  FROM  SENT    TRUST   DELIVERED  KIND  SIZE  REASON
+10      ?     1m ago  absent  no         task  61 B  not verified
+```
+
+### An empty inbox
+
+Stream: stdout. Exit code: 0.
+
+```text
+No messages for
+  acme-international-holdings-corp.development-team.night-shift-ro.
+```
+
 ## JSON
 
 With `--json` the result is this shape. The values are an example.

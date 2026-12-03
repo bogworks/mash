@@ -1978,6 +1978,27 @@
           "stream": "stdout",
           "exit": 0,
           "note": "#1573; the lead's mail of 2026-11-30: when the count is capped and none were refused, the header says nothing about refusals. --json still carries refused 0 and refused_capped true."
+         },
+         {
+          "case": "A long address",
+          "text": "1 message for acme.development.inbox-with-a-rather-long-name-01,\n  1 not delivered, 1 refused as malformed.\n\nNUMBER  FROM  SENT    TRUST    DELIVERED  KIND  SIZE  REASON\n1       ?     1m ago  refused  no         -     61 B  two sender headers",
+          "stream": "stdout",
+          "exit": 0,
+          "note": "The human output stays under 80 columns. When the header does not fit on one line, the address stays on the first line and the counts move to an indented second line."
+         },
+         {
+          "case": "A very long address",
+          "text": "10 messages for\n  acme-international-holdings-corp.development-team.night-shift-ro,\n  10 not delivered.\n\nNUMBER  FROM  SENT    TRUST   DELIVERED  KIND  SIZE  REASON\n10      ?     1m ago  absent  no         task  61 B  not verified",
+          "stream": "stdout",
+          "exit": 0,
+          "note": "When even the first line is over 79 columns (the longest valid address is 64 characters), the address goes on a line of its own."
+         },
+         {
+          "case": "An empty inbox",
+          "text": "No messages for\n  acme-international-holdings-corp.development-team.night-shift-ro.",
+          "stream": "stdout",
+          "exit": 0,
+          "note": "The line for an empty inbox wraps by the same rule: the address on its own indented line when the line does not fit in 79 columns."
          }
         ]
        },

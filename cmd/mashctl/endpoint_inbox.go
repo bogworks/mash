@@ -173,7 +173,7 @@ func runEndpointInbox(args []string, g cliframe.Global, env func(string) string,
 			return nil
 		}
 		if total == 0 && len(msgs) == 0 {
-			fmt.Fprintf(stdout, "No messages for %s.\n", addr)
+			fmt.Fprintln(stdout, inboxEmpty(addr.String()))
 			return nil
 		}
 		fmt.Fprintln(stdout, inboxSummary(total, undelivered, addr.String(), in.Malformed, in.RefusedCapped))
@@ -186,6 +186,16 @@ func runEndpointInbox(args []string, g cliframe.Global, env func(string) string,
 
 // inboxSummaryWidth is the widest a summary line may be, in columns: human output stays under 80.
 const inboxSummaryWidth = 79
+
+// inboxEmpty is the line for an inbox with nothing in it, "No messages for ADDR." on one line when it fits in 79
+// columns, else the address on a line of its own, indented as inboxSummary's is.
+func inboxEmpty(addr string) string {
+	one := fmt.Sprintf("No messages for %s.", addr)
+	if utf8.RuneCountInString(one) <= inboxSummaryWidth {
+		return one
+	}
+	return "No messages for\n  " + addr + "."
+}
 
 // inboxSummary is the header line, "N messages for ADDR, M not delivered[, ...]." on one line when it fits in 79
 // columns, else wrapped: the address stays on the first line and the counts move to an indented second line, and an
