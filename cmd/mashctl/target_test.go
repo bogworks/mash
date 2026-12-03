@@ -67,7 +67,29 @@ func fakeSid(t *testing.T, n int) {
 	t.Helper()
 	old := getsid
 	getsid = func() (int, error) { return n, nil }
-	t.Cleanup(func() { getsid = old })
+	oldID := sessionIdentity
+	sessionIdentity = func(int) string { return "boot/1" }
+	t.Cleanup(func() { getsid = old; sessionIdentity = oldID })
+}
+
+// fakeIdentity makes the identity of every session id id for the rest of the test.
+func fakeIdentity(t *testing.T, id string) {
+	t.Helper()
+	old := sessionIdentity
+	sessionIdentity = func(int) string { return id }
+	t.Cleanup(func() { sessionIdentity = old })
+}
+
+// oldFile makes the plain file p, 8 days old.
+func oldFile(t *testing.T, p string) {
+	t.Helper()
+	if err := os.WriteFile(p, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-8 * 24 * time.Hour)
+	if err := os.Chtimes(p, old, old); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // markerNames lists the files of the marker folder under the config's state dir.
@@ -99,8 +121,12 @@ func TestAnnouncePrintsOncePerSession(t *testing.T) {
 		t.Errorf("second call printed:\n%s", got)
 	}
 	names := markerNames(t, cfg)
-	if len(names) != 1 || !strings.HasPrefix(names[0], "4242-") || len(names[0]) != len("4242-")+16 {
-		t.Errorf("markers: %v", names)
+	if len(names) != 1 || names[0] != "4242" {
+		t.Fatalf("markers: %v", names)
+	}
+	body, err := os.ReadFile(filepath.Join(cfg.StateDir, "mashctl-target", "4242"))
+	if lines := strings.Split(string(body), "\n"); err != nil || len(lines) != 3 || lines[0] != "boot/1" || len(lines[1]) != 64 || lines[2] != "" {
+		t.Errorf("marker body %q %v", body, err)
 	}
 	dir := filepath.Join(cfg.StateDir, "mashctl-target")
 	if fi, err := os.Stat(dir); err != nil || fi.Mode().Perm() != 0o700 {
@@ -132,6 +158,98 @@ func TestAnnouncePrintsAgainWhenAWarnedValueChanges(t *testing.T) {
 	}
 	if got := announced(cfg2, env2); got != "" {
 		t.Errorf("repeat printed:\n%s", got)
+	}
+}
+
+// The marker holds only the last text shown, so going back to an earlier value warns again.
+func TestAnnouncePrintsAgainOnReturnToAnEarlierValue(t *testing.T) {
+	fakeSid(t, 8)
+	cfgA, envA := loadCfg(t, sessionFile, sessionEnv)
+	if announced(cfgA, envA) == "" {
+		t.Fatal("A printed nothing")
+	}
+	other := map[string]string{"MASH_SERVER": "tls://other:4222", "MASH_LAUNCH_TOKEN": "t", "MASH_STATE_DIR": cfgA.StateDir}
+	cfgB, envB := loadCfg(t, sessionFile, other)
+	if announced(cfgB, envB) == "" {
+		t.Fatal("B printed nothing")
+	}
+	if got := announced(cfgA, envA); got == "" {
+		t.Error("return to A printed nothing")
+	}
+	if got := announced(cfgA, envA); got != "" {
+		t.Errorf("repeat of A printed:\n%s", got)
+	}
+}
+
+// A session id handed out again (after a reboot, say) has another identity, so a stale marker hides nothing.
+func TestAnnouncePrintsAgainForAReusedSessionID(t *testing.T) {
+	fakeSid(t, 21)
+	cfg, env := loadCfg(t, sessionFile, sessionEnv)
+	announced(cfg, env)
+	if got := announced(cfg, env); got != "" {
+		t.Fatalf("same identity printed:\n%s", got)
+	}
+	fakeIdentity(t, "boot/2")
+	if got := announced(cfg, env); got == "" {
+		t.Error("reused sid with another identity printed nothing")
+	}
+	if got := announced(cfg, env); got != "" {
+		t.Errorf("repeat printed:\n%s", got)
+	}
+	if names := markerNames(t, cfg); len(names) != 1 {
+		t.Errorf("markers: %v", names)
+	}
+}
+
+// A marker folder that is a link is left alone: the warnings print every time, nothing is written, nothing is removed.
+func TestAnnounceSymlinkedMarkerFolderIsLeftAlone(t *testing.T) {
+	fakeSid(t, 31)
+	cfg, env := loadCfg(t, sessionFile, sessionEnv)
+	target := t.TempDir()
+	victim := filepath.Join(target, "999")
+	oldFile(t, victim)
+	if err := os.MkdirAll(cfg.StateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(cfg.StateDir, "mashctl-target")); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if got := announced(cfg, env); got == "" {
+			t.Errorf("call %d printed nothing", i)
+		}
+	}
+	if _, err := os.Lstat(victim); err != nil {
+		t.Errorf("old file in the link's target removed: %v", err)
+	}
+	if es, _ := os.ReadDir(target); len(es) != 1 {
+		t.Errorf("link target holds %d entries, want 1", len(es))
+	}
+}
+
+func TestStatStartTimeCountsFromTheLastParen(t *testing.T) {
+	stat := "4242 (a b) (c) S 1 4242 4242 34816 4242 4194560 100 0 0 0 1 2 0 0 20 0 1 0 987654 12345678 900 18446744073709551615 1 1 0 0 0 0 0 0 0 0 0 0 17 3 0 0 0 0 0\n"
+	got, err := statStartTime(stat)
+	if err != nil || got != "987654" {
+		t.Errorf("got %q %v, want 987654", got, err)
+	}
+	for _, bad := range []string{"", "1 (x S 1", "1 (x) S 1 2"} {
+		if got, err := statStartTime(bad); err == nil {
+			t.Errorf("statStartTime(%q) = %q, want an error", bad, got)
+		}
+	}
+}
+
+func TestSysSessionIdentityOfThisSession(t *testing.T) {
+	if _, err := os.Stat("/proc/sys/kernel/random/boot_id"); err != nil {
+		t.Skip("no /proc")
+	}
+	sid, err := getsid()
+	if err != nil {
+		t.Skip(err)
+	}
+	if id := sysSessionIdentity(sid); !strings.Contains(id, "/") || strings.ContainsAny(id, " \n") {
+		t.Errorf("identity %q", id)
 	}
 }
 
@@ -193,20 +311,21 @@ func TestAnnounceRemovesOldMarkersOnly(t *testing.T) {
 	}
 	old := time.Now().Add(-8 * 24 * time.Hour)
 	young := time.Now().Add(-6 * 24 * time.Hour)
-	for name, mt := range map[string]time.Time{"1-oldmarker": old, "2-youngmarker": young} {
-		p := filepath.Join(dir, name)
-		if err := os.WriteFile(p, nil, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Chtimes(p, mt, mt); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// a foreign name that is old stays only if it is not a plain file: a folder is never removed
-	if err := os.Mkdir(filepath.Join(dir, "foreign-dir"), 0o700); err != nil {
+	oldFile(t, filepath.Join(dir, "1"))
+	oldFile(t, filepath.Join(dir, "old-notes")) // old, but not named by a session id
+	oldFile(t, filepath.Join(dir, "tmp-5"))
+	p := filepath.Join(dir, "2")
+	if err := os.WriteFile(p, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chtimes(filepath.Join(dir, "foreign-dir"), old, old); err != nil {
+	if err := os.Chtimes(p, young, young); err != nil {
+		t.Fatal(err)
+	}
+	// a folder is never removed, even one named by digits
+	if err := os.Mkdir(filepath.Join(dir, "3"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(filepath.Join(dir, "3"), old, old); err != nil {
 		t.Fatal(err)
 	}
 	announced(cfg, env)
@@ -214,11 +333,16 @@ func TestAnnounceRemovesOldMarkersOnly(t *testing.T) {
 	for _, n := range markerNames(t, cfg) {
 		got[n] = true
 	}
-	if got["1-oldmarker"] {
-		t.Error("old marker kept")
+	if got["1"] {
+		t.Error("old all-digit marker kept")
 	}
-	if !got["2-youngmarker"] || !got["foreign-dir"] || len(got) != 3 {
-		t.Errorf("markers: %v", got)
+	for _, keep := range []string{"2", "3", "11", "old-notes", "tmp-5"} {
+		if !got[keep] {
+			t.Errorf("%s removed: %v", keep, got)
+		}
+	}
+	if len(got) != 5 {
+		t.Errorf("entries: %v", got)
 	}
 }
 
