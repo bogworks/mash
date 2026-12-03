@@ -190,6 +190,10 @@ func TestInspectLargeGapReadsOnlyStoredMessages(t *testing.T) {
 		if _, err := js.PublishMsgAsync(&nats.Msg{Subject: filler, Data: []byte("x")}); err != nil {
 			t.Fatal(err)
 		}
+		// wait for each batch so a slow runner never reaches the client's outstanding-publish limit ("stalled")
+		if i%200 == 199 {
+			<-js.PublishAsyncComplete()
+		}
 	}
 	<-js.PublishAsyncComplete()
 	if err := s.Purge(ctx, jetstream.WithPurgeSubject(filler)); err != nil {
