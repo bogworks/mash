@@ -85,7 +85,8 @@ NUMBER  FROM   SENT    TRUST     DELIVERED  KIND  SIZE  REASON
 Stream: stdout. Exit code: 0.
 
 ```text
-1204 messages for acme.demo.bob, 3 not delivered, 0 refused as malformed in the newest 1000.
+1204 messages for acme.demo.bob,
+  3 not delivered, 0 refused as malformed in the newest 1000.
 
 NUMBER  FROM   SENT    TRUST     DELIVERED  KIND  SIZE
 1203    alice  1m ago  verified  no         task  48 B
