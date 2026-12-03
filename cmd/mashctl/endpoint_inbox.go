@@ -74,7 +74,8 @@ type inboxJSON struct {
 	Address     string `json:"address"`
 	Total       uint64 `json:"total"`
 	Undelivered uint64 `json:"undelivered"`
-	Refused     int    `json:"refused"`
+	// Refused counts over the newest 1000 stored messages; when RefusedCapped is true it is only a lower bound.
+	Refused int `json:"refused"`
 	// RefusedCapped is true when the mailbox holds more than the newest 1000 messages that refused is counted over.
 	RefusedCapped bool               `json:"refused_capped"`
 	Messages      []inboxMessageJSON `json:"messages"`
