@@ -179,6 +179,7 @@ func runEndpointResign(args []string, g cliframe.Global, env func(string) string
 	if err != nil {
 		return cliframe.Report(stdout, stderr, err, jsonRequested(args, "--wait"))
 	}
+	in.detail = g.Detail
 	res, err := epResign(&in, env, lookup, stderr)
 	if err != nil {
 		var np *resignNotProved
@@ -380,7 +381,7 @@ func epResign(in *epInput, env func(string) string, lookup config.Lookup, stderr
 	if err != nil {
 		return resignResult{}, epErrOf(addr, "no_account_key", err.Error())
 	}
-	announceTarget(cfg, env, stderr)
+	announceTarget(cfg, env, stderr, in.detail)
 	adm, _, closeAdmin, err := ctl.OpenAdmin("mashctl", cfg)
 	if err != nil {
 		return resignResult{}, epErrOf(addr, "server", admin.RewordUnavailable(err.Error())+"; nothing was changed")
