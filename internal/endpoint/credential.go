@@ -398,19 +398,15 @@ func (e *Endpoint) TakeCredentials(ctx context.Context) (reports []string, err e
 	return reports, nil
 }
 
-// credentialScanCap is the longest the credential scan of TakeCredentials may run, and credentialScanNoDeadline its
-// budget when the caller set no deadline.
-const (
-	credentialScanCap        = 8 * time.Second
-	credentialScanNoDeadline = 6 * time.Second
-)
+// credentialScanNoDeadline is the budget of the credential scan of TakeCredentials when the caller set no deadline.
+const credentialScanNoDeadline = 6 * time.Second
 
-// credentialScanContext is ctx bounded to half of what the caller has left, and to credentialScanCap, so the command's
-// own work after the scan keeps the other half.
+// credentialScanContext is ctx bounded to half of what the caller has left (the configured call timeout governs it), so
+// the command's own work after the scan keeps the other half.
 func credentialScanContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	budget := credentialScanNoDeadline
 	if dl, ok := ctx.Deadline(); ok {
-		budget = min(time.Until(dl)/2, credentialScanCap)
+		budget = time.Until(dl) / 2
 	}
 	return context.WithTimeout(ctx, max(budget, 0))
 }
