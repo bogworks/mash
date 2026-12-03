@@ -320,7 +320,11 @@ func (h *healthSvc) sessionOnDisk() *cmds.SessionState {
 	if !ok {
 		return nil
 	}
-	return &cmds.SessionState{HoldsEndpoint: true, Hooks: hooks, Storage: storage}
+	st := &cmds.SessionState{HoldsEndpoint: true, Hooks: hooks, Storage: storage}
+	if tr, ok := endpoint.TrafficOnDisk(spool.Spool{Dir: dir}); ok {
+		st.Traffic = trafficState(tr)
+	}
+	return st
 }
 
 // Health runs the checks in order: config, creds, server, sign-in, delivery, refused, and always returns all six rows. A

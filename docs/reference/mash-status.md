@@ -60,6 +60,19 @@ storage:        ok
 refused:        none
 ```
 
+### With --detail, inside a session, after the connection has run an hour
+
+Stream: stdout. Exit code: 0.
+
+```text
+acme.demo.bob: ready, online
+holds endpoint: yes
+hooks:          ran
+storage:        ok
+refused:        none
+traffic:        3.1K messages, 940 KB in the last hour
+```
+
 ### With --detail, at a shell with no session
 
 Stream: stdout. Exit code: 0.

@@ -311,6 +311,8 @@ type SessionState struct {
 	HoldsEndpoint bool   `json:"holds_endpoint"`
 	Hooks         string `json:"hooks"`
 	Storage       string `json:"storage"`
+	// Traffic is the last hour of the session's connection; absent until the session has a sample, and never at a shell with no session.
+	Traffic *TrafficState `json:"traffic,omitempty"`
 }
 
 // The words of SessionState.Hooks and SessionState.Storage, and of status's reason_code.
@@ -452,7 +454,7 @@ func (r StatusResult) DetailText(cmdcore.Opts) string {
 		return "session:        none\n" + r.refused.statusLines() + storedMailLine(r.storedSkip)
 	}
 	yn := map[bool]string{true: "yes", false: "no"}
-	return fmt.Sprintf("holds endpoint: %s\nhooks:          %s\nstorage:        %s\n%s", yn[r.session.HoldsEndpoint], r.session.Hooks, r.session.Storage, r.refused.statusLines()+storedMailLine(r.storedSkip))
+	return fmt.Sprintf("holds endpoint: %s\nhooks:          %s\nstorage:        %s\n%s", yn[r.session.HoldsEndpoint], r.session.Hooks, r.session.Storage, r.refused.statusLines()+storedMailLine(r.storedSkip)+trafficLine(r.session.Traffic))
 }
 
 // noSessionEndpoint is the answer of a session that names no endpoint.
@@ -516,6 +518,10 @@ func statusChecks(name string) bool {
 	return false
 }
 
+// StatusDetailHelp is the --detail row of status's --help: the global text, and the one place that says the byte figures of
+// the traffic row count the messages themselves (headers and content), not the protocol around them.
+const StatusDetailHelp = "Print the fuller answer: after the usual line, more as 'label: value' lines; with --json, the fuller object. Inside a session it adds the last hour's traffic; byte figures count the messages themselves (headers and content), and the wire carries more."
+
 // Status is the status command.
 var Status = cmdcore.Command[StatusParams, StatusResult]{
 	Name:        "status",
@@ -523,6 +529,7 @@ var Status = cmdcore.Command[StatusParams, StatusResult]{
 	Summary:     "Say in one line whether mail works for this endpoint, and whether it is online.",
 	Description: "Say in one line whether mail works for this endpoint, and whether it is online.",
 	Globals:     cmdcore.GlobalsAll,
+	GlobalDescs: map[string]string{"--detail": StatusDetailHelp},
 	Examples:    []string{"mash status", "mash status --endpoint acme.demo.alice"},
 	Run: func(ctx context.Context, env *cmdcore.Env, _ StatusParams) (StatusResult, error) {
 		rep, err := healthOf(WithPresenceProbe(ctx), env, "status")

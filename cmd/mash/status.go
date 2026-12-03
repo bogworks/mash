@@ -142,10 +142,22 @@ func (s *statusSource) sessionNow(noLease bool) *cmds.SessionState {
 	}
 	st.HoldsEndpoint = noLease
 	st.Hooks = cur.ep.HookState()
+	if tr, ok := cur.ep.Traffic(); ok {
+		st.Traffic = trafficState(tr)
+	}
 	if s.mailHeld() {
 		st.Storage = cmds.StorageFailing
 	}
 	return st
+}
+
+// trafficState is the endpoint's last-hour figures as status says them.
+func trafficState(t endpoint.Traffic) *cmds.TrafficState {
+	return &cmds.TrafficState{
+		LastHour:             cmds.TrafficCount{InMsgs: t.InMsgs, OutMsgs: t.OutMsgs, InBytes: t.InBytes, OutBytes: t.OutBytes},
+		WindowS:              t.WindowS,
+		BytesAreMessagesOnly: true,
+	}
 }
 
 // infoTools are the tools every serve mode has, because they need no endpoint: version, status and doctor. They are
