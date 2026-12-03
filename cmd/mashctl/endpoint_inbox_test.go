@@ -756,3 +756,63 @@ func TestMalformedPartCapped(t *testing.T) {
 		}
 	}
 }
+
+func TestInboxSummary(t *testing.T) {
+	long := "acme.development." + strings.Repeat("a", 45)
+	for _, tc := range []struct {
+		name      string
+		total     uint64
+		und       uint64
+		addr      string
+		malformed int
+		capped    bool
+		want      string
+		lines     int
+	}{
+		{"short unchanged", 3, 1, "acme.dev.alice", 0, false, "3 messages for acme.dev.alice, 1 not delivered.", 1},
+		{"singular", 1, 1, "acme.dev.alice", 0, false, "1 message for acme.dev.alice, 1 not delivered.", 1},
+		{"wraps", 1010, 1010, "acme.dev.alice", 1000, true, "1010 messages for acme.dev.alice,\n  1010 not delivered, 1000+ refused as malformed.", 2},
+		{"long address", 1010, 1010, long, 1000, true, "1010 messages for\n  " + long + ",\n  1010 not delivered, 1000+ refused as malformed.", 3},
+		{"singular long address", 1, 1, long, 5, false, "1 message for " + long + ",\n  1 not delivered, 5 refused as malformed.", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := inboxSummary(tc.total, tc.und, tc.addr, tc.malformed, tc.capped)
+			if got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+			lines := strings.Split(got, "\n")
+			if len(lines) != tc.lines {
+				t.Errorf("got %d lines, want %d", len(lines), tc.lines)
+			}
+			for _, l := range lines {
+				if n := len([]rune(l)); n > 79 {
+					t.Errorf("line is %d columns: %q", n, l)
+				}
+			}
+		})
+	}
+}
+
+func TestInboxEmptyWraps(t *testing.T) {
+	// the longest valid address: three tokens of 32, 16 and 14 characters, 64 with the dots
+	long := "acme-international-holdings-corp.development-team.night-shift-ro"
+	if _, err := sap.ParseAddress(long); err != nil || len(long) != sap.MaxIdentityLen {
+		t.Fatalf("not a maximum-length address: %v, %d", err, len(long))
+	}
+	for _, tc := range []struct{ name, addr, want string }{
+		{"short unchanged", "acme.demo.bob", "No messages for acme.demo.bob."},
+		{"longest valid", long, "No messages for\n  " + long + "."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := inboxEmpty(tc.addr)
+			if got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+			for _, l := range strings.Split(got, "\n") {
+				if n := len([]rune(l)); n > 79 {
+					t.Errorf("line is %d columns: %q", n, l)
+				}
+			}
+		})
+	}
+}
