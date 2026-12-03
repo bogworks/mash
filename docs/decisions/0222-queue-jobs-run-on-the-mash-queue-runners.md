@@ -68,6 +68,13 @@ guard test accepts only that exact string, whose first array is `["self-hosted",
 linux or the gate list, and which carries both extra conditions; a form missing the repository or the author check, or naming another author, a hosted label, a variable, another prefix, `ref_name` or any other fallback inside or beside it is
 still refused.
 
+**This departs from ADR 0086 inside the queue.** ADR 0086 kept the queue's gate jobs on their own small
+runners. In the queue the gate jobs (`changes`, `docs-lint`, `pr-check`) now pick `mash-queue`, the same label as the jobs
+that run code (`test`, `reproducible`, `adr-numbers`), so on a reused runner a test job can leave a process or files that a
+later gate job meets. Accepted for now, rated Medium: the code in a queue draft is the head that was already reviewed,
+merged by Mergify, and a third runner label is a new resource for operations to create. The way back is a label for the
+gate form alone, tracked in issue #2159; ADR 0086 holds outside the queue, where the gate jobs still use `rh-gate`.
+
 ### Confirmation
 
 `TestWorkflows_onlySelfHostedRunners` reads every workflow and refuses any `runs-on` that is not a literal list or this
@@ -81,6 +88,7 @@ form; `TestSelfHostedGuard_catchesEachViolation` includes cases with a hosted la
 * Good, because nothing outside self-hosted runners can be named, and the guard test stays an exact match.
 * Bad, because two runners are a small pool: a batch of two heavy jobs runs them side by side, no more.
 * Bad, because with no `mash-queue` runner online the queue stalls until one returns.
+* Bad, because inside the queue the gate jobs share runners with the code-running jobs, which ADR 0086 kept apart (#2159).
 
 ## Pros and Cons of the Options
 
