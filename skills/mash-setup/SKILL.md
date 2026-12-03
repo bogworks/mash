@@ -426,12 +426,13 @@ BIN="$HOME/.local/bin"; SRV="$HOME/mash-nats"; DL="$HOME/mash-setup-dl"
 PATH="$BIN:$PATH" bash "$DL/mash-local-nats-setup.sh" --dir "$SRV" --owner acme
 ```
 
-It prints a line for each step and ends with the next command, with the path
-it actually wrote. If it says a port other than 4222 was used, that is fine:
-another `nats-server` (one the machine already runs) holds 4222, so leave it
-alone (this skill does not stop it); mash uses the other port. Run the last
-line it printed as it printed it (`mashctl init --config
-<folder>/mash-setup.yaml`); take the path from the output, never from memory.
+It prints a line for each step and ends with `Next step (not run yet)` and the
+next command, with the path it actually wrote; it has not run `mashctl init`.
+If it says a port other than 4222 was used, that is fine: another `nats-server`
+(one the machine already runs) holds 4222, so leave it alone (this skill does
+not stop it); mash uses the other port. Run the command on the last line as it
+printed it (`mashctl init --config <folder>/mash-setup.yaml`); take the path
+from the output, never from memory.
 Then check: `mashctl status` prints the server's address, `ok` and the
 endpoint count.
 

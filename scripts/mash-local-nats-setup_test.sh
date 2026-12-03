@@ -33,7 +33,7 @@
 #   MLNT_NATSCLI  natscli version (default 0.5.2; any other version needs MLNT_NATSCLI_SHA256)
 #   MLNT_SCRIPT   test another copy of the script (default: scripts/mash-local-nats-setup.sh)
 #   MLNT_MASHCTL  path to a LINUX amd64 static mashctl binary that has `init --config`; case 27
-#                 copies it into the container and runs the script's printed `mashctl init` line
+#                 copies it into the container and runs the script's printed `mashctl init` command
 #                 twice (default unset: that part prints "skipped: MLNT_MASHCTL not set")
 #
 # Every assertion prints "ok: ..." or "FAIL: ..."; the totals come last and the
@@ -221,8 +221,10 @@ check_success() { # DIR OWNER: assertions for a successful create (last run)
     chk "exit 0" rc_is 0
     n=$(wc -l <"$W/out")
     chk "output is <= 10 lines (got $n)" [ "$n" -le 10 ]
-    chk "last line is exactly the mashctl init command" \
-        [ "$(tail -n 1 "$W/out")" = "mashctl init --config $d/mash-setup.yaml" ]
+    chk "last line is the mashctl init command, indented" \
+        [ "$(tail -n 1 "$W/out")" = "  mashctl init --config $d/mash-setup.yaml" ]
+    chk "the line before it says mashctl init has not run yet" \
+        [ "$(tail -n 2 "$W/out" | head -n 1)" = "Next step (not run yet): create the mash account and keys with:" ]
     chk "stderr is empty" [ ! -s "$W/err" ]
     y=$d/mash-setup.yaml
     for k in servers ca owner admin_creds system_creds operator_key account_key; do
@@ -672,7 +674,7 @@ case9() { # owner prompt, tty and no tty
     chk "pty, Enter: the prompt offers [tester]" has "$W/out" 'owner name [tester]: '
     chk "pty, Enter: owner is the login name tester" hasx "$a/mash-setup.yaml" 'owner: tester'
     chk "pty, Enter: last output line is the mashctl command" \
-        [ "$(grep . "$W/out" | tail -n 1)" = "mashctl init --config $a/mash-setup.yaml" ]
+        [ "$(grep . "$W/out" | tail -n 1)" = "  mashctl init --config $a/mash-setup.yaml" ]
     stopdir "$a"
     ptyrun acme bash "$SCRIPT" --dir "$b"
     chk "pty, typed acme: exit 0" rc_is 0
@@ -1536,7 +1538,7 @@ print(json.loads(base64.urlsafe_b64decode(p + "=" * (-len(p) % 4)))["sub"])' "$d
         ln -sf /t/mashctl "$W/mbin/mashctl"
         who=$(tail -n 1 "$W/out")
         chk "the script's last line is the mashctl init command" \
-            [ "$who" = "mashctl init --config $d/mash-setup.yaml" ]
+            [ "$who" = "  mashctl init --config $d/mash-setup.yaml" ]
         for a in first second; do
             mout=$W/mashctl.$a
             env "PATH=$W/mbin:$PATH" "HOME=$W/mh" "XDG_CONFIG_HOME=$W/mh/c" "XDG_DATA_HOME=$W/mh/d" \

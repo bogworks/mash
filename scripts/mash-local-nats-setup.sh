@@ -966,7 +966,8 @@ JSON
     echo "started: nats-server pid $SPID on 127.0.0.1:$PORT"
     echo "checked: sign-in and system ping ok"
     release_lock
-    echo "mashctl init --config $DIR/mash-setup.yaml"
+    echo "Next step (not run yet): create the mash account and keys with:"
+    echo "  mashctl init --config $DIR/mash-setup.yaml"
 }
 
 # ---------------------------------------------------------------- main
