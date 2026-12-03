@@ -133,7 +133,7 @@ Shown as `mash: endpoint X stopped: ... Mail is off for this session.` The lease
 - `doctor` warns on the `server` row (`is plain text: MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION is set`): use `tls://` with the server's certificate and unset the variable. It fails on a plain url when the variable is not set: mash refused it before connecting, loopback included.
 - Synadia Cloud is not supported: see [synadia.md](synadia.md).
 
-## An administrator's check: `mashctl doctor`
+## Checking the server: `mashctl doctor`
 
 On the machine that runs `mashctl`, `mashctl doctor` checks the server, mash's storage on it and every endpoint's records in one run, changes nothing, and prints the command that fixes the first thing that is wrong (`hint:`). It exits 1 on a problem. See [doctor.md](doctor.md) for the checks.
 

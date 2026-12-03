@@ -182,9 +182,13 @@ var pseudoVersion = regexp.MustCompile(`[-.]\d{14}-[0-9a-f]{12}$`)
 var releaseTag = regexp.MustCompile(`^v\d+\.\d+\.\d+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$`)
 
 // versionLine is "mash v<version> (<commit>)", as `mash version` prints it: the commit is its first 7 characters
-// ("unknown" when the build has none). It names the commit so a pinned build can be checked.
+// (none, and no parentheses, when the build has none). It names the commit so a pinned build can be checked.
 func versionLine(version, ldflags string, bi *debug.BuildInfo) string {
-	return fmt.Sprintf("mash v%s (%s)", version, shortCommit(buildRevision(ldflags, bi)))
+	rev := buildRevision(ldflags, bi)
+	if rev == "" {
+		return "mash v" + version
+	}
+	return fmt.Sprintf("mash v%s (%s)", version, shortCommit(rev))
 }
 
 // buildRevision is the commit this binary was built from: the ldflag, else the VCS revision go build stamped (with

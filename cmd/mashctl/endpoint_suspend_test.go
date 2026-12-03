@@ -232,7 +232,7 @@ func TestVersionOutput(t *testing.T) {
 	old := readBuildInfo
 	readBuildInfo = func() (*debug.BuildInfo, bool) { return nil, false }
 	t.Cleanup(func() { readBuildInfo = old })
-	if out, errb, code := h.run("version"); code != 0 || errb != "" || out != "mashctl v0.0.0-dev (unknown)\n" {
+	if out, errb, code := h.run("version"); code != 0 || errb != "" || out != "mashctl v0.0.0-dev\n" {
 		t.Errorf("unstamped: %d %q %q", code, out, errb)
 	}
 	if out, errb, code := h.run("version", "--json"); code != 0 || errb != "" || !strings.Contains(out, `"commit": "unknown"`) {

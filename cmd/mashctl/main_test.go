@@ -78,7 +78,7 @@ func TestMashctlUsageAndErrors(t *testing.T) {
 	if out, errb, code := ctlRun(t, e, "frob"); code != 2 || out != "" || errb != "error: unknown command \"frob\"\n" {
 		t.Fatalf("unknown: %d %q %q", code, out, errb)
 	}
-	if out, _, code := ctlRun(t, e, "version"); code != 0 || !regexp.MustCompile(`^mashctl v\S+ \(\S+\)\n$`).MatchString(out) {
+	if out, _, code := ctlRun(t, e, "version"); code != 0 || !regexp.MustCompile(`^mashctl v\S+( \(\S+\))?\n$`).MatchString(out) {
 		t.Fatalf("version: %d %q", code, out)
 	}
 	// config errors fail the verbs that need config

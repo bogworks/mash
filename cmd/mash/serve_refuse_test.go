@@ -34,7 +34,7 @@ func TestServeRefusesUnverifiedMailAndDoctorCountsIt(t *testing.T) {
 	})
 	// the refused row is ok whatever it counts (CHG-14): it is no problem and no warning; the only warning here is the
 	// plain-text test server
-	if out, code := w.cli(t, "a", "doctor"); code != 0 || !strings.HasSuffix(out, "\n\n1 warning.\n") || strings.Contains(out, "FAIL") {
+	if out, code := w.cli(t, "a", "doctor"); code != 0 || !strings.HasSuffix(out, "\n\n1 warning. 2 checks were skipped.\n") || strings.Contains(out, "FAIL") {
 		t.Fatalf("doctor: exit %d, %q", code, out)
 	}
 	if _, code := w.cli(t, "b", "send", tTo("a"), "signed body"); code != 0 {

@@ -723,6 +723,7 @@ func (r DoctorResult) Text(cmdcore.Opts) string {
 	} else {
 		b.WriteString(strings.Join(parts, ", ") + ".")
 	}
+	b.WriteString(skippedNote(r.Problems, r.skipped()))
 	return b.String()
 }
 
@@ -805,6 +806,28 @@ func (r DoctorResult) severalText() string {
 		b.WriteString(strings.Join(parts, ", ") + ". See it: " + r.hint)
 	}
 	return b.String()
+}
+
+// skipped is the number of rows in state skip.
+func (r DoctorResult) skipped() (n int) {
+	for _, c := range r.Checks {
+		if c.State == CheckSkip {
+			n++
+		}
+	}
+	return n
+}
+
+// skippedNote is the sentence the count ends with when a check was skipped and none failed (" 2 checks were skipped."),
+// else "". A skip is not a failure: the exit status does not change.
+func skippedNote(problems, skipped int) string {
+	switch {
+	case problems > 0 || skipped == 0:
+		return ""
+	case skipped == 1:
+		return " 1 check was skipped."
+	}
+	return fmt.Sprintf(" %d checks were skipped.", skipped)
 }
 
 func plural(n int, word string) string {

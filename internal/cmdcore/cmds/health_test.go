@@ -634,6 +634,14 @@ func TestDoctorSummaryAndHint(t *testing.T) {
 	if out != "sign-in   ok\nserver    FAIL  d\n\n1 problem.\n" {
 		t.Errorf("layout %q", out)
 	}
+	// a skipped row with no failure is said in the count; a failure leaves the count as it was
+	sk := cmds.HealthCheck{Name: "claude", State: cmds.CheckSkip, Detail: "no claude command found"}
+	if code, out, _ := runDoctor(report("a.b.c", false, ok("sign-in", ""), sk, sk), cliframe.Global{}); code != 0 || !strings.HasSuffix(out, "\n\nNo problems. 2 checks were skipped.\n") {
+		t.Errorf("skips: exit %d %q", code, out)
+	}
+	if _, out, _ := runDoctor(report("a.b.c", false, sk), cliframe.Global{}); !strings.HasSuffix(out, "\n\nNo problems. 1 check was skipped.\n") {
+		t.Errorf("one skip: %q", out)
+	}
 	// no rows at all still says No problems.
 	if _, out, _ := runDoctor(report("", false), cliframe.Global{}); out != "\nNo problems.\n" {
 		t.Errorf("empty %q", out)

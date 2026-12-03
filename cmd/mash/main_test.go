@@ -510,8 +510,8 @@ func TestVersionLine(t *testing.T) {
 		{"ldflags wins", "abc1234", bi("ffff", ""), "mash v0.1.0 (abc1234)"},
 		{"vcs revision", "", bi("0123456789abcdef", "false"), "mash v0.1.0 (0123456)"},
 		{"modified tree", "", bi("0123456789abcdef", "true"), "mash v0.1.0 (0123456+dirty)"},
-		{"no build info", "", nil, "mash v0.1.0 (unknown)"},
-		{"no vcs settings", "", &debug.BuildInfo{}, "mash v0.1.0 (unknown)"},
+		{"no build info", "", nil, "mash v0.1.0"},
+		{"no vcs settings", "", &debug.BuildInfo{}, "mash v0.1.0"},
 	}
 	for _, c := range cases {
 		if got := versionLine("0.1.0", c.ldflags, c.info); got != c.want {
@@ -564,7 +564,7 @@ func TestBuiltBinaryPrintsTheReleaseVersion(t *testing.T) {
 	if out, err := exec.Command("go", "build", "-buildvcs=false", "-o", plain, ".").CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	if out, _ := exec.Command(plain, "version").Output(); !strings.HasPrefix(string(out), "mash v0.0.0-dev (") {
+	if out, _ := exec.Command(plain, "version").Output(); !strings.HasPrefix(string(out), "mash v0.0.0-dev") {
 		t.Fatalf("%q", out)
 	}
 }
@@ -578,7 +578,7 @@ func TestVersionCommandSetsTheServiceVersion(t *testing.T) {
 		t.Fatal(out.String())
 	}
 	line := out.String()
-	if !strings.HasPrefix(line, "mash v"+endpoint.CurrentVersion()+" (") {
+	if !strings.HasPrefix(line, "mash v"+endpoint.CurrentVersion()) {
 		t.Fatalf("printed %q but the service version is %q", line, endpoint.CurrentVersion())
 	}
 }
@@ -596,7 +596,7 @@ func TestVersionIsResolvedBeforeDispatch(t *testing.T) {
 	if code := run([]string{"version"}, envFrom(nil), strings.NewReader(""), quiet(&out), quiet(&out)); code != 0 {
 		t.Fatal(out.String())
 	}
-	if !strings.HasPrefix(out.String(), "mash v1.2.3 (") || endpoint.CurrentVersion() != "1.2.3" {
+	if !strings.HasPrefix(out.String(), "mash v1.2.3") || endpoint.CurrentVersion() != "1.2.3" {
 		t.Fatalf("printed %q, service version %q", out.String(), endpoint.CurrentVersion())
 	}
 	// And the MCP server (an inert session answers initialize) announces the same version.

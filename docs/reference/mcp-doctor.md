@@ -126,7 +126,7 @@ delivery     ok
 stored mail  skip  not checked: ~/.local/state/mash/acme.demo.bob is not writable
 refused      ok    no mail was refused
 
-No problems.
+No problems. 1 check was skipped.
 ```
 
 ## Errors

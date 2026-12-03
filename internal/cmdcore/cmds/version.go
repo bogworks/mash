@@ -33,6 +33,9 @@ func (r VersionResult) Text(cmdcore.Opts) string {
 	if dirty {
 		rev += "+dirty"
 	}
+	if rev == "" || rev == "unknown" { // a build with no revision: no parentheses
+		return "mash v" + r.Version
+	}
 	return "mash v" + r.Version + " (" + rev + ")"
 }
 

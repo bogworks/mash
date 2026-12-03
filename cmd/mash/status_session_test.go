@@ -77,7 +77,7 @@ func TestSessionStatusAnotherSessionHolds(t *testing.T) {
 	}
 	hookRan(t, w, s, "a")
 	text, sc = toolObject(t, s, 13, "doctor")
-	if !strings.Contains(text, "\ndelivery  ok\n") || !strings.HasSuffix(text, "No problems.") || sc["problems"] != float64(0) {
+	if !strings.Contains(text, "\ndelivery  ok\n") || !strings.HasSuffix(text, "No problems. 1 check was skipped.") || sc["problems"] != float64(0) {
 		t.Fatalf("doctor after taking it: %q", text)
 	}
 }

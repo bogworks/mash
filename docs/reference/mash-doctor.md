@@ -234,7 +234,7 @@ delivery     ok
 stored mail  skip  not checked: ~/.local/state/mash/acme.demo.bob is not writable
 refused      ok    no mail was refused
 
-No problems.
+No problems. 1 check was skipped.
 ```
 
 ### Arriving mail cannot be stored here
@@ -294,7 +294,7 @@ delivery     warn  cannot write
 stored mail  skip  not checked: ~/.local/state/mash/spool/acme/acme.demo.bob is not writable
 refused      ok    no mail was refused
 
-1 warning.
+1 warning. 2 checks were skipped.
 ```
 
 ### Another session holds the endpoint

@@ -68,6 +68,10 @@ func runVersion(args []string, stdout, stderr io.Writer) int {
 		}{Version: version, Commit: full})
 		return 0
 	}
+	if full == "" {
+		fmt.Fprintf(stdout, "mashctl v%s\n", version)
+		return 0
+	}
 	fmt.Fprintf(stdout, "mashctl v%s (%s)\n", version, shortCommit(full))
 	return 0
 }

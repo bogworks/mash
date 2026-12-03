@@ -55,7 +55,8 @@ A line is the check's name, its state (`ok`, `warn`, `FAIL` or `skip`) and, afte
 `skip` line is a check that could not run because an earlier one failed; its detail says what it needs (`needs the
 config`, `needs the server`, `needs sign-in`, `needs the storage`), and it counts as neither a problem nor a warning.
 The count is `No problems.`, `1 problem.`, `2 problems.`, and a warning is added after a comma: `1 problem, 2 warnings.`,
-`No problems, 1 warning.`. Addresses are shown dotted (`owner.group.name`). `--json` lists all six checks in `checks`
+`No problems, 1 warning.`. When a check was skipped and none failed, the count says so and the exit
+status is still 0: `No problems. 1 check was skipped.`. Addresses are shown dotted (`owner.group.name`). `--json` lists all six checks in `checks`
 too, with `"state": "skip"` for a skipped one.
 
 ## The checks
