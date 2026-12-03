@@ -44,7 +44,7 @@ mash v0.5.6 (3f9a41c)
 Stream: stdout. Exit code: 0.
 
 ```text
-mash v0.0.0-dev (unknown)
+mash v0.0.0-dev
 ```
 
 ### --json, no plugin

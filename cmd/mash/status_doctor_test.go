@@ -260,7 +260,7 @@ func TestDoctorAllWell(t *testing.T) {
 		"delivery  skip  checked only inside a Claude Code session\n" +
 		"refused   ok    no mail was refused\n" +
 		"\n" +
-		"No problems.\n"
+		"No problems. 2 checks were skipped.\n"
 	if r.code != 0 || r.out != want || r.errs != "" {
 		t.Fatalf("doctor:\n%+v\nwant %q", r, want)
 	}
@@ -371,7 +371,7 @@ func TestDoctorPlainURL(t *testing.T) {
 	w := newWorld(t, "a") // a plain server, with the override set
 	r := runMash(w.env["a"], "doctor")
 	if r.code != 0 || !strings.Contains(r.out, "server    warn  "+w.e.URL+" is plain text: MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION is set\n") || !strings.Contains(r.out, "sign-in   ok\n") ||
-		!strings.HasSuffix(r.out, "\n\n1 warning.\n") {
+		!strings.HasSuffix(r.out, "\n\n1 warning. 2 checks were skipped.\n") {
 		t.Fatalf("doctor with the override: %+v", r)
 	}
 	env := strictEnv(w, "a", nil)
@@ -464,7 +464,10 @@ func TestStatusAndDoctorDoorsAgree(t *testing.T) {
 				wantText += "\n" + strings.TrimSuffix(cli.errs, "\n")
 			}
 			// the one difference between the doors: a session checks delivery, a shell skips it ("checked only inside a Claude Code session")
-			wantText = strings.Replace(wantText, "delivery  skip  checked only inside a Claude Code session", "delivery  ok", 1)
+			if strings.Contains(wantText, "delivery  skip  checked only inside a Claude Code session") {
+				wantText = strings.Replace(wantText, "delivery  skip  checked only inside a Claude Code session", "delivery  ok", 1)
+				wantText = strings.Replace(wantText, "2 checks were skipped.", "1 check was skipped.", 1)
+			}
 			if got := resultText(r); got != wantText {
 				t.Errorf("%s/%s: MCP text %q, CLI %q", name, tool, got, wantText)
 			}

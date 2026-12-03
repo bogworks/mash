@@ -162,10 +162,26 @@ func (r doctorReport) summary() string {
 	if r.Problems > 0 {
 		p = count(r.Problems, "problem")
 	}
+	end := p + "."
 	if r.Warnings > 0 {
-		return p + ", " + count(r.Warnings, "warning") + "."
+		end = p + ", " + count(r.Warnings, "warning") + "."
 	}
-	return p + "."
+	if r.Problems > 0 {
+		return end
+	}
+	skipped := 0
+	for _, c := range r.Checks {
+		if c.State == stateSkip {
+			skipped++
+		}
+	}
+	switch {
+	case skipped == 1:
+		end += " 1 check was skipped."
+	case skipped > 1:
+		end += fmt.Sprintf(" %d checks were skipped.", skipped)
+	}
+	return end
 }
 
 // hint is the fix of the first problem, or with no problem the first warning ("" when that one names none).

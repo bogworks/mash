@@ -113,6 +113,23 @@ func TestDoctorAProblemShowsTheFailureAndTheFix(t *testing.T) {
 	}
 }
 
+func TestDoctorSummarySkipped(t *testing.T) {
+	sk := doctorCheck{Name: "keys", State: stateSkip}
+	cases := []struct {
+		r    doctorReport
+		want string
+	}{
+		{doctorReport{Checks: []doctorCheck{sk}}, "No problems. 1 check was skipped."},
+		{doctorReport{Warnings: 1, Checks: []doctorCheck{sk, sk}}, "No problems, 1 warning. 2 checks were skipped."},
+		{doctorReport{Problems: 1, Checks: []doctorCheck{sk}}, "1 problem."},
+	}
+	for _, c := range cases {
+		if got := c.r.summary(); got != c.want {
+			t.Errorf("got %q want %q", got, c.want)
+		}
+	}
+}
+
 // Without system_creds the keys check warns: exit 0, and 1 with --strict.
 func TestDoctorWarningAndStrict(t *testing.T) {
 	f := newAuditEnv(t)

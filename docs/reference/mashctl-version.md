@@ -45,7 +45,7 @@ mashctl v0.5.6 (3f9a41c)
 Stream: stdout. Exit code: 0.
 
 ```text
-mashctl v0.0.0-dev (unknown)
+mashctl v0.0.0-dev
 ```
 
 ### --json

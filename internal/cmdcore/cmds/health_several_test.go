@@ -101,3 +101,31 @@ func TestDoctorTextKeepsDataNewlinesEscaped(t *testing.T) {
 		t.Fatalf("a row built with Lines is laid out:\n%s", out)
 	}
 }
+
+// The last line counts skipped checks across the endpoints when no problem was found; a problem leaves the count alone.
+func TestSeveralTextCountsSkippedChecks(t *testing.T) {
+	sk := DoctorCheck{Name: "claude", State: CheckSkip}
+	r := DoctorResult{
+		hint:  "mash doctor --endpoint acme.dev.bob",
+		addrs: []string{"acme.dev.alice", "acme.dev.bob"},
+		several: []DoctorResult{
+			{Checks: []DoctorCheck{sk}},
+			{Checks: []DoctorCheck{sk, {Name: "stored mail", State: CheckSkip}}},
+		},
+	}
+	if out := r.severalText(); !strings.HasSuffix(out, "\n\nNo problems. 3 checks were skipped.") {
+		t.Errorf("clean:\n%s", out)
+	}
+	r.several = r.several[:1]
+	if out := r.severalText(); !strings.HasSuffix(out, "\n\nNo problems. 1 check was skipped.") {
+		t.Errorf("one:\n%s", out)
+	}
+	r.Warnings = 1
+	if out := r.severalText(); !strings.HasSuffix(out, "\n\n1 warning. 1 check was skipped. See it: mash doctor --endpoint acme.dev.bob") {
+		t.Errorf("warning:\n%s", out)
+	}
+	r.Problems = 1
+	if out := r.severalText(); !strings.HasSuffix(out, "\n\n1 problem, 1 warning. See it: mash doctor --endpoint acme.dev.bob") {
+		t.Errorf("problem:\n%s", out)
+	}
+}

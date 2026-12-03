@@ -91,7 +91,10 @@ The rules every mash command and tool follows.
    row every time, each marked ok, warn, FAIL or skip; a row that cannot run
    because an earlier one failed is skip, with what it needs. 'checks' in
    --json always lists every row, whatever failed. After the rows come one
-   blank line and a count ('No problems.', '1 problem, 1 warning.'). A hint is
+   blank line and a count ('No problems.', '1 problem, 1 warning.'); when a
+   row was skipped and nothing failed, the count adds how many ('No problems.
+   2 checks were skipped.'); a bare doctor that checks several endpoints says
+   the same, with the skipped checks summed across them (ADR 0221). A hint is
    a command of ours that fixes the problem, or there is no hint and the row's
    own words say what is wrong. A doctor prints at most one hint. It is never
    a command that only checks, and never one that replaces credentials, moves

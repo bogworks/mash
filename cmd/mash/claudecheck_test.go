@@ -103,10 +103,10 @@ func TestDoctorClaudeRow(t *testing.T) {
 		strict    int
 		summary   string
 	}{
-		{"ok", "2.1.320 (Claude Code)", "claude    ok    2.1.320\n", 0, 0, "No problems."},
+		{"ok", "2.1.320 (Claude Code)", "claude    ok    2.1.320\n", 0, 0, "No problems. 1 check was skipped."},
 		{"fail", "2.1.300", "claude    FAIL  2.1.300 is below the tested 2.1.312\n", 1, 1, "1 problem."},
-		{"warn", "2.9.0", "claude    warn  2.9.0 is above the tested 2.1\n", 0, 1, "1 warning."},
-		{"unreadable", "nope", "claude    warn  the version of claude could not be read\n", 0, 1, "1 warning."},
+		{"warn", "2.9.0", "claude    warn  2.9.0 is above the tested 2.1\n", 0, 1, "1 warning. 1 check was skipped."},
+		{"unreadable", "nope", "claude    warn  the version of claude could not be read\n", 0, 1, "1 warning. 1 check was skipped."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			env := claudeDoctorEnv(t)

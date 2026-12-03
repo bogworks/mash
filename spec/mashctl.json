@@ -2274,7 +2274,7 @@
        },
        {
         "case": "A build with no version stamped",
-        "text": "mashctl v0.0.0-dev (unknown)",
+        "text": "mashctl v0.0.0-dev",
         "stream": "stdout",
         "exit": 0
        },

@@ -88,6 +88,20 @@ acme.demo.bob    0         0
 No problems.
 ```
 
+### Several endpoints installed here, none failed, some checks skipped
+
+Stream: stdout. Exit code: 0.
+
+```text
+Endpoints installed here: 2.
+
+ENDPOINT         PROBLEMS  WARNINGS  FIRST ISSUE
+acme.demo.alice  0         0
+acme.demo.bob    0         0
+
+No problems. 2 checks were skipped.
+```
+
 ### Several endpoints installed here, one with a problem
 
 Stream: stdout. Exit code: 1.
@@ -234,7 +248,7 @@ delivery     ok
 stored mail  skip  not checked: ~/.local/state/mash/acme.demo.bob is not writable
 refused      ok    no mail was refused
 
-No problems.
+No problems. 1 check was skipped.
 ```
 
 ### Arriving mail cannot be stored here
@@ -294,7 +308,7 @@ delivery     warn  cannot write
 stored mail  skip  not checked: ~/.local/state/mash/spool/acme/acme.demo.bob is not writable
 refused      ok    no mail was refused
 
-1 warning.
+1 warning. 2 checks were skipped.
 ```
 
 ### Another session holds the endpoint

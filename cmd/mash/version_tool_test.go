@@ -53,7 +53,11 @@ func checkVersion(t *testing.T, r map[string]any, plugin string) {
 		t.Fatalf("version tool errored: %v", r)
 	}
 	version, commit := endpoint.CurrentVersion(), shortCommit(endpoint.CurrentCommit())
-	if want := "mash v" + version + " (" + commit + ")"; resultText(r) != want {
+	want := "mash v" + version + " (" + commit + ")"
+	if commit == "unknown" {
+		want = "mash v" + version
+	}
+	if resultText(r) != want {
 		t.Errorf("text %q, want %q", resultText(r), want)
 	}
 	sc, _ := r["structuredContent"].(map[string]any)

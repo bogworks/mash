@@ -533,7 +533,7 @@
     },
     {
      "case": "The stored-mail check was skipped",
-     "text": "config       ok\nclaude       ok    2.1.320\ncreds        ok\nserver       ok    tls://myserver:4222\nsign-in      ok\ndelivery     ok\nstored mail  skip  not checked: ~/.local/state/mash/acme.demo.bob is not writable\nrefused      ok    no mail was refused\n\nNo problems.",
+     "text": "config       ok\nclaude       ok    2.1.320\ncreds        ok\nserver       ok    tls://myserver:4222\nsign-in      ok\ndelivery     ok\nstored mail  skip  not checked: ~/.local/state/mash/acme.demo.bob is not writable\nrefused      ok    no mail was refused\n\nNo problems. 1 check was skipped.",
      "stream": "stdout",
      "exit": 0
     }

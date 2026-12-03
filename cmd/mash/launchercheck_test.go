@@ -73,7 +73,7 @@ func TestDoctorLauncherRow(t *testing.T) {
 	if r.code != 0 || !strings.Contains(r.out, "launcher  warn  the plugin could not use its own mash, so it runs the\n"+
 		"                one on your PATH, which may be another release\n"+
 		"                fix: restart the session to retry; if it stays, see\n"+
-		"                https://github.com/bogworks/mash/blob/main/docs/troubleshooting.md (the launcher row)\ncreds     ok\n") || !strings.HasSuffix(r.out, "\n\n1 warning.\n") {
+		"                https://github.com/bogworks/mash/blob/main/docs/troubleshooting.md (the launcher row)\ncreds     ok\n") || !strings.HasSuffix(r.out, "\n\n1 warning. 1 check was skipped.\n") {
 		t.Fatalf("path: %+v", r)
 	}
 	if s := runMash(env, "doctor", "--strict"); s.code != 1 {

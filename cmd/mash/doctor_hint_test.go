@@ -188,7 +188,7 @@ func TestDoctorNoProblemNoHint(t *testing.T) {
 	w := tlsWorld(t, "a")
 	env := strictEnv(w, "a", nil)
 	r := runMash(env, "doctor")
-	if r.code != 0 || r.errs != "" || !strings.HasSuffix(r.out, "\n\nNo problems.\n") {
+	if r.code != 0 || r.errs != "" || !strings.HasSuffix(r.out, "\n\nNo problems. 2 checks were skipped.\n") {
 		t.Fatalf("%+v", r)
 	}
 	if j := runMash(env, "doctor", "--json"); j.code != 0 || !strings.HasSuffix(j.out, `"refused":0,"refused_by_class":{},"hint":null}`+"\n") {
@@ -204,7 +204,7 @@ func TestDoctorNoProblemNoHint(t *testing.T) {
 func TestDoctorIsNotAboutOtherUsers(t *testing.T) {
 	w := tlsWorld(t, "a", "b", "c")
 	r := runMash(strictEnv(w, "a", nil), "doctor")
-	if r.code != 0 || !strings.HasSuffix(r.out, "\n\nNo problems.\n") || r.errs != "" {
+	if r.code != 0 || !strings.HasSuffix(r.out, "\n\nNo problems. 2 checks were skipped.\n") || r.errs != "" {
 		t.Fatalf("%+v", r)
 	}
 }
