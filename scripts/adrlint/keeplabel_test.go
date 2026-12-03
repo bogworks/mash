@@ -370,7 +370,7 @@ func TestKeepLabelCommand(t *testing.T) {
 }
 
 // The shape of the real thing: `gh api repos/R/commits/<pr head>/check-runs` filtered to label-reset, captured on
-// 2026-11-16 (the pull_request_target run IS attached to the PR head); the sha is a placeholder.
+// 2026-11-16 (the label-reset run IS attached to the PR head); the sha is a placeholder.
 func TestChainOKOnARealPayload(t *testing.T) {
 	b, err := os.ReadFile("testdata/label-reset-check-runs.json")
 	if err != nil {

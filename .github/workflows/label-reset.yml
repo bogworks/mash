@@ -17,23 +17,37 @@ name: label-reset
 # set on one head SHA, so a new head has no `lead-review` status and the approval drops by itself. The `lead-approved`
 # strip below stays through the migration week (to 2026-11-21), while the label is still an accepted alternative.
 #
-# Trust: pull_request_target gives a token that can edit labels on a pull request from a fork, and runs THIS file from
-# the base branch. Nothing from the pull request is checked out, built, sourced or run: the only checkout is the BASE
-# commit (the trusted checker, built here), and the pull request's commits reach it as git objects fetched as data
-# (git diff runs with --no-ext-diff --no-textconv). The inputs are the pull request number and the commit ids from the
-# event, passed through env, never through the text of the script. The token is used in one step only (the fetch); the
-# build and the verdict run without it.
-# It runs on the self-hosted labels like every job (ADR 0079), and no GitHub-hosted runner is used. That is safe because
-# the job runs from the base branch (pull_request_target) and checks out and executes nothing from the pull request. If
-# no runner with those labels is online the job never starts, the label-reset check never appears and the queue condition
-# keeps the pull request out (fail closed).
-# The token holds pull-requests: write (edit labels), contents: read (gh pr view, the fetch) and checks: read (the old
-# head's label-reset check run, for the chain) and nothing else. Nothing here swallows an error: a failed API call fails the job.
+# Trigger (ADR 0223, amending ADRs 0078 and 0178): pull_request, not pull_request_target. GitHub blocked pull_request_target
+# on 2 Dec 2026, so the required label-reset check failed at startup and nothing could queue. Job name, check name and
+# runner are unchanged.
+#
+# Trust: a pull request now runs ITS OWN copy of this file, so a pull request that edits it gates itself. The mitigations
+# are outside this file: .github/ is an exception path in .mergify.yml that needs the lead-approved label, which only the
+# lead adds (and this workflow removes on every push), and the trusted checker is still built from the BASE commit. Nothing
+# from the pull request is built, sourced or run: the only checkout is the BASE commit (ref: base.sha, the trusted checker,
+# built here; the default checkout under pull_request would be the merge commit, so the ref is explicit and no other
+# checkout exists), and the pull request's commits reach it as git objects fetched as data (git diff runs with
+# --no-ext-diff --no-textconv). The inputs are the pull request number and the commit ids from the event, passed through
+# env, never through the text of the script. The token is used in one step only (the fetch); the build and the verdict
+# run without it.
+# Fork pull requests: under pull_request a same-repo pull request gets the write token declared below, but a pull request
+# from a fork gets a READ-ONLY token whatever permissions says, and the label edits need write. So for a fork pull request
+# label-reset cannot reset labels: the job reads the labels (a read works) and, if lead-approved or decision-confirmed is
+# set, gh pr edit is refused and the job FAILS (nothing swallows the error), so the head has no green label-reset and
+# cannot enter the queue; if neither label is set there is nothing to remove and the job succeeds. A maintainer handles a
+# fork pull request: they land its change through a same-repo branch, or remove the labels and re-run by hand.
+# It runs on the self-hosted labels like every job (ADR 0079), and no GitHub-hosted runner is used. If no runner with
+# those labels is online the job never starts, the label-reset check never appears and the queue condition keeps the
+# pull request out (fail closed).
+# The token holds pull-requests: write and issues: write (edit labels; the labels API of a pull request is the issues API),
+# contents: read (gh pr view, the fetch) and checks: read (the old head's label-reset check run, for the chain) and nothing
+# else. Nothing here swallows an error: a failed API call fails the job.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, reopened, synchronize]
 permissions:
   pull-requests: write
+  issues: write
   contents: read
   checks: read
 concurrency:
