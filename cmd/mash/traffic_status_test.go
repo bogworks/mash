@@ -62,7 +62,11 @@ var trafficCells = regexp.MustCompile(`(?m)^traffic:        ([0-9]+) messages?, 
 // just arrived shows without waiting for the next one-minute sample; the counts are plain integers under 1000 messages.
 func trafficNow(t *testing.T, s *session, id int) (msgs, kb int, ok bool) {
 	t.Helper()
-	out := resultText(s.call(t, id, "status", `{"detail":true}`))
+	return parseTrafficCells(resultText(s.call(t, id, "status", `{"detail":true}`)))
+}
+
+// parseTrafficCells reads the figures out of the traffic row of a status --detail text.
+func parseTrafficCells(out string) (msgs, kb int, ok bool) {
 	m := trafficCells.FindStringSubmatch(out)
 	if m == nil {
 		return 0, 0, false
@@ -70,6 +74,14 @@ func trafficNow(t *testing.T, s *session, id int) (msgs, kb int, ok bool) {
 	msgs, _ = strconv.Atoi(m[1])
 	kb, _ = strconv.Atoi(m[2])
 	return msgs, kb, true
+}
+
+// trafficShell is the same figures from mash status --detail at the shell, which reads the snapshot the serve records
+// after each sample (one a minute), so it lags the live tool by up to a sample.
+func trafficShell(t *testing.T, w *world) (msgs, kb int, ok bool) {
+	t.Helper()
+	out, _ := w.cli(t, "a", "status", "--detail")
+	return parseTrafficCells(out)
 }
 
 // A message sent to the session raises the figures it shows: at least one more message, and at least the message's size
@@ -90,6 +102,13 @@ func TestStatusDetailTrafficRisesWithAMessage(t *testing.T) {
 		return ok
 	})
 
+	var shellMsgs0, shellKB0 int
+	eventually(t, 10*time.Second, "the shell shows traffic", func() bool {
+		var ok bool
+		shellMsgs0, shellKB0, ok = trafficShell(t, w)
+		return ok
+	})
+
 	// a body of 30000 bytes: the row counts in whole KB, so at least 29 KB more must show
 	const size = 30000
 	if out, code := w.cli(t, "b", "send", tTo("a"), strings.Repeat("x", size)); code != 0 {
@@ -102,5 +121,18 @@ func TestStatusDetailTrafficRisesWithAMessage(t *testing.T) {
 		msgs1, kb1, ok = trafficNow(t, s, id)
 		return ok && msgs1 >= msgs0+1 && kb1 >= kb0+size/1000-1
 	})
+
+	// the shell shows the serve's recorded snapshot, which is taken once a minute: allow for one sample (and a little more)
+	var shellMsgs1, shellKB1 int
+	eventually(t, 90*time.Second, "the shell's traffic row counts the message", func() bool {
+		var ok bool
+		shellMsgs1, shellKB1, ok = trafficShell(t, w)
+		if ok && shellMsgs1 >= shellMsgs0+1 && shellKB1 >= shellKB0+size/1000-1 {
+			return true
+		}
+		time.Sleep(2 * time.Second)
+		return false
+	})
+	t.Logf("shell traffic: %d messages, %d KB before; %d messages, %d KB after", shellMsgs0, shellKB0, shellMsgs1, shellKB1)
 	t.Logf("traffic: %d messages, %d KB before; %d messages, %d KB after a %d-byte message", msgs0, kb0, msgs1, kb1, size)
 }
