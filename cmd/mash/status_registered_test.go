@@ -72,6 +72,33 @@ func TestStatusOfflineAfterStartWindow(t *testing.T) {
 	w := newWorld(t, "a")
 	env := w.env["a"]
 	startServe(t, env) // no initialize: it never registers
+	cfg, err := config.Load(config.LookupFromFunc(envFrom(env)), env["HOME"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Read the lease in-process, as often as it takes, so the window cannot pass unseen: the first read that finds the
+	// lease must find it starting, and a later one must find the window gone.
+	sawStarting, sawHeld := false, false
+	eventually(t, 15*time.Second, "lease starting, then past its window", func() bool {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		ep, err := endpoint.OpenClientWith(ctx, cfg, endpoint.ClientOptions{Lease: true})
+		if err != nil {
+			return false
+		}
+		defer ep.Close()
+		info, held := ep.OwnLease(ctx)
+		if !held {
+			return false
+		}
+		if !sawHeld {
+			sawHeld, sawStarting = true, info.Starting()
+		}
+		return !info.Starting()
+	})
+	if !sawStarting {
+		t.Fatal("the first read of the held lease was not starting: the test would pass without the window")
+	}
 	want := tTo("a") + ": ready, offline\n"
 	eventually(t, 15*time.Second, "status offline once the window has passed", func() bool {
 		r := runMash(env, "status")

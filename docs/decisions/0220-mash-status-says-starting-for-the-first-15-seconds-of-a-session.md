@@ -30,8 +30,10 @@ status tell a session that is starting from one that is offline for good?
 
 ## Decision Outcome
 
-Chosen: the lease record gains an optional `started` field, the time the holding serve first took the lease, kept
-across refreshes (the existing `since` is rewritten on each refresh). Status says `ready, starting; online by itself in
+Chosen: the lease record gains an optional `started` field, the time the holding serve took the lease (RFC3339 with
+nanoseconds), kept across refreshes (the existing `since` is rewritten on each refresh). It is stamped just before the
+write that wins the lease, fresh on each attempt, so a slow write or a takeover retry does not use up the window before
+the lease is held. Only shell `mash status` says `starting`; the in-session `status` tool does not. Status says `ready, starting; online by itself in
 a few seconds` when the lease is held, the serve has not registered and `started` is less than 15 seconds ago: the
 takeover grace of ADR 0211 (10 s) plus one lease read interval (5 s). A lease without `started`, such as an older one or
 another holder's key, reads as offline as before. After the window it says `ready, offline`. The usual `--json` is

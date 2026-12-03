@@ -174,7 +174,7 @@ func (e *Endpoint) OwnLease(ctx context.Context) (LeaseInfo, bool) {
 		return LeaseInfo{}, false
 	}
 	info := LeaseInfo{Host: lv.Host, Version: lv.Version}
-	if t, err := time.Parse(time.RFC3339, lv.Started); err == nil {
+	if t, err := time.Parse(time.RFC3339Nano, lv.Started); err == nil {
 		info.Started = t
 	}
 	return info, true

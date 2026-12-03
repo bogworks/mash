@@ -9,7 +9,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
 
@@ -80,6 +82,46 @@ func TestLeaseTakenOverFromDeadHolderOnSameMachine(t *testing.T) {
 	defer ep.Close()
 	if lv := readLease(t, kv, tkey("a")); lv.Instance == "dead" || lv.PID != fmt.Sprint(os.Getpid()) {
 		t.Fatalf("lease %+v", lv)
+	}
+}
+
+// codex M1 on #2130: the start stamp is the time of the write that won the lease, not of when the payload was built. A
+// takeover whose first write (the create) fails and whose second (the update) wins, each delayed, is stamped after
+// both delays, and the stored value has subsecond precision.
+func TestLeaseStartedStampsWinningWrite(t *testing.T) {
+	f := newFixture(t, "a")
+	host, _ := os.Hostname()
+	kv := putLease(t, f, tkey("a"), leaseValue{Instance: "dead", Host: host, Machine: needMachine(t), PID: deadPID(t), Since: "x"})
+	const delay = 150 * time.Millisecond
+	var attempts int
+	var lastEnd time.Time
+	beforeLeaseWrite = func() { attempts++; time.Sleep(delay); lastEnd = time.Now() }
+	t.Cleanup(func() { beforeLeaseWrite = nil })
+	t0 := time.Now()
+	ep, err := Open(context.Background(), f.cfg("a"))
+	if err != nil {
+		t.Fatalf("open over a dead holder: %v", err)
+	}
+	defer ep.Close()
+	beforeLeaseWrite = nil
+	if attempts < 2 {
+		t.Fatalf("%d lease write attempts, want a failed create then a winning update", attempts)
+	}
+	lv := readLease(t, kv, tkey("a"))
+	st, err := time.Parse(time.RFC3339Nano, lv.Started)
+	if err != nil {
+		t.Fatalf("started %q: %v", lv.Started, err)
+	}
+	if st.Before(lastEnd) || st.Sub(t0) < 2*delay {
+		t.Fatalf("started %v is not the winning attempt's stamp (first write began %v, last delay ended %v)", st, t0, lastEnd)
+	}
+	if !strings.Contains(lv.Started, ".") {
+		t.Fatalf("started %q has no subsecond part", lv.Started)
+	}
+	// a refresh carries the same stamp
+	var again leaseValue
+	if err := json.Unmarshal(ep.lease(), &again); err != nil || again.Started != lv.Started {
+		t.Fatalf("refreshed started %q, want %q (%v)", again.Started, lv.Started, err)
 	}
 }
 
