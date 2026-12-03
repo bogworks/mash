@@ -341,7 +341,7 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 		return refuse(&epRefusal{"no_account_key", err.Error()})
 	}
 
-	announceTarget(cfg, env, stderr)
+	announceTarget(cfg, env, stderr, in.detail)
 	adm, ctx, closeAdmin, err := ctl.OpenAdmin("mashctl", cfg)
 	if err != nil {
 		return t, epResult{}, epErrOf(addr, "server", admin.RewordUnavailable(err.Error())+"; nothing was changed")
