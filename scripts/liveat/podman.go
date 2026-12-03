@@ -231,7 +231,7 @@ func (c *podCtx) newHost(role, name, addr string, ports Ports) *podHost {
 
 // startContainer runs one container of the image as the non-root image user and makes the directories of its home.
 func (c *podCtx) startContainer(h *podHost, netArgs []string) error {
-	args := append([]string{"run", "-d", "--name", h.name}, netArgs...)
+	args := append([]string{"run", "-d", "--init", "--name", h.name}, netArgs...) // --init reaps the children of nodeinit serve
 	args = append(args, "--user", nodeUID, "--label", labelKey+"="+c.id, "--read-only=false", c.image, nodeBin+"/nodeinit", "serve")
 	if _, err := c.do(args...); err != nil {
 		return err

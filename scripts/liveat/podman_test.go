@@ -175,9 +175,9 @@ func TestPodmanOpenCommandLines(t *testing.T) {
 		"podman info --format {{.Host.Security.Rootless}}",
 		"podman build --label " + lbl + " -t mash-at005:" + id + " " + ctx,
 		"podman network create --subnet 10.89.10.0/24 --label " + lbl + " mash-at005-" + id,
-		"podman run -d --name mash-at005-" + id + "-m1 --network mash-at005-" + id + " --ip 10.89.10.11 --user 1000:1000 --label " + lbl + " --read-only=false mash-at005:" + id + " /usr/local/bin/nodeinit serve",
-		"podman run -d --name mash-at005-" + id + "-m2 --network mash-at005-" + id + " --ip 10.89.10.12 --user 1000:1000 --label " + lbl,
-		"podman run -d --name mash-at005-" + id + "-m3 --network mash-at005-" + id + " --ip 10.89.10.13 --user 1000:1000 --label " + lbl,
+		"podman run -d --init --name mash-at005-" + id + "-m1 --network mash-at005-" + id + " --ip 10.89.10.11 --user 1000:1000 --label " + lbl + " --read-only=false mash-at005:" + id + " /usr/local/bin/nodeinit serve",
+		"podman run -d --init --name mash-at005-" + id + "-m2 --network mash-at005-" + id + " --ip 10.89.10.12 --user 1000:1000 --label " + lbl,
+		"podman run -d --init --name mash-at005-" + id + "-m3 --network mash-at005-" + id + " --ip 10.89.10.13 --user 1000:1000 --label " + lbl,
 		"podman exec mash-at005-" + id + "-m3 /usr/local/bin/nodeinit mkdir /node/tls",
 		"podman exec mash-at005-" + id + "-m3 /usr/local/bin/nodeinit mkdir /node/run",
 	} {
