@@ -1,0 +1,1 @@
+**The lines `mash serve` logs when a new session takes over an endpoint now name who and say whole seconds.** `lease: took acme.dev.alice from this session's earlier serve; reading mail in 7 s, once that serve has stopped`, and `lease: a newer session took acme.dev.alice (host H, pid P)`, replace lines that mixed `acme_dev_alice` with `acme.dev.alice` and printed `6.191s`.

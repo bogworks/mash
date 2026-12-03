@@ -5,13 +5,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/spool"
 )
 
@@ -400,5 +404,23 @@ func TestPromptDuringTakeoverGraceNotDelivered(t *testing.T) {
 	}
 	if p := <-got; p.Text != "late" {
 		t.Fatalf("got %+v", p)
+	}
+}
+
+// The takeover line names the address in its dotted form, this session's earlier serve as the subject, and whole seconds.
+// The countdown is checked as a range, not an exact value, so scheduling delay cannot flake it.
+func TestGraceWaitLineWording(t *testing.T) {
+	var buf bytes.Buffer
+	e := &Endpoint{ident: sap.Address{Owner: "acme", Group: "dev", Instance: "alice"}, log: log.New(&buf, "", 0)}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	e.graceUntil = time.Now().Add(6191 * time.Millisecond)
+	e.graceWait(ctx)
+	m := regexp.MustCompile(`^lease: took acme\.dev\.alice from this session's earlier serve; reading mail in ([0-9]+) s, once that serve has stopped\n$`).FindStringSubmatch(buf.String())
+	if m == nil {
+		t.Fatalf("line %q does not match the takeover wording", buf.String())
+	}
+	if n, _ := strconv.Atoi(m[1]); n < 6 || n > 7 {
+		t.Fatalf("countdown %d s, want 6 or 7", n)
 	}
 }

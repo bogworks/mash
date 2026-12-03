@@ -865,7 +865,7 @@ func (e *Endpoint) watchLease(ctx context.Context, key string, lost func(error))
 			continue
 		}
 		l := &LeaseLostError{Key: key, Host: lv.Host, PID: lv.PID, Since: lv.Since, SameSession: e.sameSession(lv)}
-		e.log.Printf("lease: %s is now held by another session (host %s, pid %s)", key, lv.Host, lv.PID)
+		e.log.Printf("lease: a newer session took %s (host %s, pid %s)", sap.Display(key), lv.Host, lv.PID)
 		lost(l)
 		return
 	}
