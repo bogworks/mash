@@ -1,0 +1,1 @@
+**`mashctl endpoint inbox --json` says that `refused` is a lower bound when `refused_capped` is true.** The reference now states that a script must read `refused_capped` together with `refused`: when it is true, older messages were not counted, so at least that many are refused.
