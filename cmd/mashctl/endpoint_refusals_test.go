@@ -85,14 +85,6 @@ func badConfig(t *testing.T, r *refEnv) {
 	r.h.env["MASH_NAME_RULE_FILE"] = filepath.Join(r.aux, "no-such-rule.json")
 }
 
-// groupWritableDir makes the creds directory one that is refused as a place for creds.
-func groupWritableDir(t *testing.T, r *refEnv) {
-	if err := os.Chmod(r.h.dir, 0o707); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.Chmod(r.h.dir, 0o700) })
-}
-
 func shortServerSet(t *testing.T, r *refEnv) {
 	old := checkServerSet
 	checkServerSet = func(context.Context, config.Config, func(string) string, int) error {
@@ -214,7 +206,6 @@ var refusalCases = []refCase{
 	{"create_no_account_key", []string{"endpoint", "create", "o.g.a", "--public-key", "{PUB}", "--out", "{AUX}/out.join"}, noKeys, "no account identity key", 1},
 	{"create_server", []string{"endpoint", "create", "o.g.a", "--public-key", "{PUB}", "--out", "{AUX}/out.join"}, unreachable, "nothing was changed", 1},
 	{"create_enroll_server", []string{"endpoint", "create", "o.g.a", "--public-key", "{PUB}", "--out", "{AUX}/out.join"}, enrollFails, "the server stopped answering", 1},
-	{"create_write", []string{"endpoint", "create", "o.g.a"}, groupWritableDir, "nothing was changed", 1},
 	{"create_address_exists", []string{"endpoint", "create", "o.g.a", "--public-key", "{PUB}", "--out", "{AUX}/out.join"}, seeded("a"), "o.g.a already exists", 1},
 	{"create_deleted", []string{"endpoint", "create", "o.g.a", "--public-key", "{PUB2}", "--out", "{AUX}/out.join"}, burned("a"), "o.g.a was deleted and its address cannot be used again", 1},
 	{"create_public_key_issued", []string{"endpoint", "create", "o.g.c", "--public-key", "{PUB}", "--out", "{AUX}/out.join"}, func(t *testing.T, r *refEnv) {
@@ -251,7 +242,6 @@ var refusalCases = []refCase{
 	{"reissue_endpoint_missing", []string{"endpoint", "reissue", "o.g.a"}, nil, "no endpoint o.g.a", 1},
 	{"reissue_deleted", []string{"endpoint", "reissue", "o.g.a"}, burned("a"), "o.g.a was deleted and its address cannot be used again", 1},
 	{"reissue_busy", []string{"endpoint", "reissue", "o.g.a"}, seq(seeded("a"), lockHeld("a")), "another reissue of o.g.a holds the lock", 1},
-	{"reissue_write", []string{"endpoint", "reissue", "o.g.a"}, seq(seeded("a"), groupWritableDir), "nothing was changed", 1},
 	{"reissue_superseded", []string{"endpoint", "reissue", "o.g.a"}, seq(seeded("a"), func(t *testing.T, r *refEnv) {
 		// another run replaces the directory key between this run's write and its check
 		epBeforeVerify = func() {

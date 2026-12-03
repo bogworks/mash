@@ -104,11 +104,6 @@ stderr:
 error: endpoint o.g.a may be recorded but its credentials were not written: the server stopped answering
 hint: mashctl endpoint create o.g.a --out <TMP>/out.join --public-key <TMP>/one.pub
 stdout:
-== create_write
-exit 1
-stderr:
-error: the folder <TMP> is not usable: directory <TMP> has mode 0707: it is writable by every user. Run: chmod o-w <TMP>; nothing was changed
-stdout:
 == create_address_exists
 exit 1
 stderr:
@@ -238,11 +233,6 @@ stdout:
 exit 1
 stderr:
 error: another reissue of o.g.a holds the lock (pid <PID> on <HOST>); the lock is released when that run ends or is killed; run this again later
-stdout:
-== reissue_write
-exit 1
-stderr:
-error: the directory for the lock is not usable: directory <TMP> has mode 0707: it is writable by every user. Run: chmod o-w <TMP>; nothing was changed
 stdout:
 == reissue_superseded
 exit 1

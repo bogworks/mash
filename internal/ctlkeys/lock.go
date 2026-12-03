@@ -3,11 +3,10 @@ package ctlkeys
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"time"
-
-	"github.com/bogworks/mash/internal/config"
 )
 
 // lockName is the advisory lock file in the key directory that serializes the commands that write the account JWT (`mashctl endpoint delete`, a rotating `endpoint reissue`).
@@ -36,15 +35,15 @@ func (a *Authority) Lock(wait time.Duration) (unlock func(), err error) {
 
 // LockFile takes an exclusive advisory lock on the file at path, creating it 0600 if it is missing, waiting up to wait
 // for another holder, and returns the function that releases it (safe to call once, on every exit path). The file is
-// opened without following a symlink and must be a regular file owned by the effective uid. The caller checks the
+// a regular file owned by the effective uid; a symlink is warned about and followed. The caller checks the
 // directory. A holder that outlasts wait yields an error wrapping ErrLockBusy. On platforms without flock it is a
 // no-op. It is the one locking scheme of the key store and of the files that share its custody.
 func LockFile(path string, wait time.Duration) (unlock func(), err error) {
-	f, err := config.OpenNoFollow(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if li, lerr := os.Lstat(path); lerr == nil && li.Mode()&fs.ModeSymlink != 0 {
+		warnLink(path, "lock file")
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
-		if config.IsSymlinkRefusal(err) {
-			return nil, fmt.Errorf("mashctl: the lock file %s is a symlink: refusing it", path)
-		}
 		return nil, fmt.Errorf("mashctl: open the lock file %s: %w", path, err)
 	}
 	fi, err := f.Stat()

@@ -21,9 +21,9 @@ func otherUser(t *testing.T) {
 	t.Cleanup(func() { geteuid = old })
 }
 
-// A symlink to a perfectly good 0600 seed is refused by the open itself (O_NOFOLLOW), and the error names the
-// symlink, not the seed.
-func TestReadSeedRefusesSymlinkAtOpen(t *testing.T) {
+// A symlink to a perfectly good 0600 seed is warned about and followed.
+func TestReadSeedFollowsSymlinkWithWarning(t *testing.T) {
+	w := captureWarn(t)
 	a, dir := newStore(t)
 	a.InitAccount()
 	real := filepath.Join(dir, "account.nk")
@@ -31,9 +31,15 @@ func TestReadSeedRefusesSymlinkAtOpen(t *testing.T) {
 	if err := os.Symlink(real, link); err != nil {
 		t.Fatal(err)
 	}
-	kp, err := readSeed(link, accountKind)
-	if kp != nil || err == nil || !strings.Contains(err.Error(), "is a symlink") {
-		t.Fatalf("got %v, %v", kp, err)
+	for i := 0; i < 2; i++ {
+		kp, err := readSeed(link, accountKind)
+		if err != nil {
+			t.Fatalf("got %v, %v", kp, err)
+		}
+		kp.Wipe()
+	}
+	if got := w.String(); strings.Count(got, "warning: seed file "+link+" is a symlink") != 1 || strings.Count(got, "\n") != 1 {
+		t.Fatalf("want one warning, got %q", got)
 	}
 	if kp, err := readSeed(real, accountKind); err != nil {
 		t.Fatalf("the real file: %v", err)
@@ -43,6 +49,7 @@ func TestReadSeedRefusesSymlinkAtOpen(t *testing.T) {
 }
 
 func TestReadSeedRefusesAForeignOwner(t *testing.T) {
+	w := captureWarn(t)
 	a, dir := newStore(t)
 	a.InitAccount()
 	otherUser(t)
@@ -54,14 +61,21 @@ func TestReadSeedRefusesAForeignOwner(t *testing.T) {
 	if _, _, err := a.Account(); err == nil {
 		t.Fatal("Account read a foreign-owned seed")
 	}
-	if _, err := checkDir(dir); err == nil || !strings.Contains(err.Error(), "owned by uid") {
-		t.Fatalf("dir: got %v", err)
+	// A foreign-owned key folder is a warning, once, and the store opens.
+	for i := 0; i < 2; i++ {
+		if _, err := checkDir(dir); err != nil {
+			t.Fatalf("dir: got %v", err)
+		}
+		if _, err := Open(dir, ""); err != nil {
+			t.Fatalf("Open refused a foreign-owned directory: %v", err)
+		}
 	}
-	if _, err := Open(dir, ""); err == nil {
-		t.Fatal("Open accepted a foreign-owned directory")
+	if got := w.String(); strings.Count(got, "warning: key folder "+dir+" is owned by uid") != 1 || strings.Count(got, "\n") != 1 {
+		t.Fatalf("want one owner warning, got %q", got)
 	}
-	if _, err := a.Lock(time.Millisecond); err == nil {
-		t.Fatal("Lock ran in a foreign-owned directory")
+	// The lock file the real user made is not owned by the fake uid: that stays a refusal.
+	if _, err := a.Lock(time.Millisecond); err != nil && !strings.Contains(err.Error(), "owned by uid") {
+		t.Fatalf("Lock: %v", err)
 	}
 	// Create the lock file as the real user, then look at it as another one: the directory check passes only
 	// when the owner matches, so test the file check alone.
@@ -114,42 +128,60 @@ func TestReadSeedKeepsSeedOutOfErrors(t *testing.T) {
 	}
 }
 
-func TestLockRefusesASymlinkedLockFile(t *testing.T) {
+func TestLockFollowsASymlinkedLockFileWithWarning(t *testing.T) {
+	w := captureWarn(t)
 	a, dir := newStore(t)
 	a.InitAccount()
 	target := filepath.Join(t.TempDir(), "elsewhere")
 	if err := os.Symlink(target, filepath.Join(dir, lockName)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.Lock(time.Millisecond); err == nil || !strings.Contains(err.Error(), "symlink") {
+	unlock, err := a.Lock(time.Millisecond)
+	if err != nil {
 		t.Fatalf("got %v", err)
 	}
-	if _, err := os.Lstat(target); err == nil {
-		t.Fatal("the lock created a file through the symlink")
+	// the lock is really held: a second taker waits out and is refused
+	if _, err := a.Lock(time.Millisecond); !errors.Is(err, ErrLocked) {
+		t.Fatalf("the second lock: %v", err)
+	}
+	unlock()
+	if _, err := os.Lstat(target); err != nil {
+		t.Fatalf("the lock was not taken on the file the link points to: %v", err)
+	}
+	if !strings.Contains(w.String(), "warning: lock file "+filepath.Join(dir, lockName)+" is a symlink") {
+		t.Fatalf("no warning: %q", w.String())
 	}
 }
 
 func TestCheckParentDir(t *testing.T) {
+	w := captureWarn(t)
 	d := t.TempDir()
 	os.Chmod(d, 0o700)
-	if err := CheckParentDir(d); err != nil {
-		t.Fatal(err)
+	if err := CheckParentDir(d); err != nil || w.String() != "" {
+		t.Fatalf("%v %q", err, w.String())
 	}
 	if err := os.Chmod(d, 0o757); err != nil {
 		t.Fatal(err)
 	}
-	if err := CheckParentDir(d); err == nil || !strings.Contains(err.Error(), "writable by every user") {
-		t.Fatalf("other-writable: got %v", err)
+	for i := 0; i < 2; i++ {
+		if err := CheckParentDir(d); err != nil {
+			t.Fatalf("other-writable refused: %v", err)
+		}
+	}
+	if got := w.String(); strings.Count(got, "writable by every user") != 1 || strings.Count(got, "\n") != 1 {
+		t.Fatalf("other-writable: want one warning, got %q", got)
 	}
 	os.Chmod(d, 0o700)
+	w.Reset()
 	link := filepath.Join(t.TempDir(), "l")
 	os.Symlink(d, link)
-	if err := CheckParentDir(link); err == nil || !strings.Contains(err.Error(), "symlink") {
-		t.Fatalf("symlink: got %v", err)
+	if err := CheckParentDir(link); err != nil || !strings.Contains(w.String(), "folder "+link+" is a symlink") {
+		t.Fatalf("symlink: got %v %q", err, w.String())
 	}
+	w.Reset()
 	otherUser(t)
-	if err := CheckParentDir(d); err == nil || !strings.Contains(err.Error(), "owned by uid") {
-		t.Fatalf("foreign owner: got %v", err)
+	if err := CheckParentDir(d); err != nil || !strings.Contains(w.String(), "folder "+d+" is owned by uid") {
+		t.Fatalf("foreign owner: got %v %q", err, w.String())
 	}
 }
 

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/bogworks/mash/internal/apply"
 	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/ctlkeys"
 )
 
 // unsafeDir is a folder every user can write in and that has no sticky bit.
@@ -26,34 +28,33 @@ func unsafeDir(t *testing.T) string {
 	return d
 }
 
-// --out into a folder others can write in is refused on every path that writes a join file or its .pending file, and
-// nothing is written.
+// --out into a folder others can write in warns, once, and goes ahead on every path that writes a join file or its
+// .pending file (decision 330: it protects only the person from their own setup).
 func TestEndpointOutFolderCheckedOnEveryPath(t *testing.T) {
 	h := newFleetEnv(t)
 	fakeRevoke(t, nil)
+	var warned bytes.Buffer
+	oldWarn := ctlkeys.Warnf
+	ctlkeys.Warnf = config.NewOnceWarner(&warned)
+	t.Cleanup(func() { ctlkeys.Warnf = oldWarn })
 	_, pubFile, _ := epKey(t, t.TempDir(), "k")
+	_, pubFile2, _ := epKey(t, t.TempDir(), "k2")
 	bad := unsafeDir(t)
 	h.seed(ad("have"))
 	h.seed(ad("have2"))
-	before := strings.Join(h.records(), ",")
 	cases := map[string][]string{
 		"create":               {"endpoint", "create", ad("n1").String(), "--out", filepath.Join(bad, "n1.join")},
 		"create --public-key":  {"endpoint", "create", ad("n2").String(), "--out", filepath.Join(bad, "n2.join"), "--public-key", pubFile},
 		"reissue":              {"endpoint", "reissue", ad("have").String(), "--out", filepath.Join(bad, "r1.join")},
-		"reissue --public-key": {"endpoint", "reissue", ad("have2").String(), "--out", filepath.Join(bad, "r2.join"), "--public-key", pubFile},
-		"create --dry-run":     {"endpoint", "create", ad("n3").String(), "--out", filepath.Join(bad, "n3.join"), "--dry-run"},
+		"reissue --public-key": {"endpoint", "reissue", ad("have2").String(), "--out", filepath.Join(bad, "r2.join"), "--public-key", pubFile2},
 	}
 	for name, args := range cases {
-		so, se, code := h.run(args...)
-		if code != 1 || so != "" || !strings.HasPrefix(se, "error: the folder "+bad+" is not usable: ") || !strings.Contains(se, "writable by every user") {
-			t.Errorf("%s: %d %q %q", name, code, so, se)
+		if _, se, code := h.run(args...); code != 0 {
+			t.Errorf("%s: %d %q", name, code, se)
 		}
 	}
-	if ents, err := os.ReadDir(bad); err != nil || len(ents) != 0 {
-		t.Errorf("files were written in the folder: %v %v", ents, err)
-	}
-	if strings.Join(h.records(), ",") != before {
-		t.Error("a refused run changed the directory")
+	if got := warned.String(); strings.Count(got, "warning: folder "+bad+" has mode 0777: it is writable by every user") != 1 || strings.Count(got, "\n") != 2 {
+		t.Errorf("want one warning for the folder, got %q", got)
 	}
 }
 

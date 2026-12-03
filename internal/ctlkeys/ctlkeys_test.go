@@ -3,6 +3,7 @@
 package ctlkeys
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
@@ -14,6 +15,16 @@ import (
 
 	"github.com/bogworks/mash/internal/config"
 )
+
+// captureWarn replaces Warnf with a fresh once-per-message writer into the returned buffer, for one test.
+func captureWarn(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var b bytes.Buffer
+	old := Warnf
+	Warnf = config.NewOnceWarner(&b)
+	t.Cleanup(func() { Warnf = old })
+	return &b
+}
 
 func newStore(t *testing.T) (*Authority, string) {
 	t.Helper()
@@ -117,7 +128,8 @@ func TestRefusals(t *testing.T) {
 			t.Fatal("account read from a loose dir")
 		}
 	})
-	t.Run("symlink seed", func(t *testing.T) {
+	t.Run("symlink seed is followed with a warning", func(t *testing.T) {
+		w := captureWarn(t)
 		a, dir := newStore(t)
 		a.InitAccount()
 		target := filepath.Join(t.TempDir(), "real.nk")
@@ -125,18 +137,78 @@ func TestRefusals(t *testing.T) {
 		if err := os.Symlink(target, filepath.Join(dir, "account.nk")); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := a.Account(); err == nil || !strings.Contains(err.Error(), "symlink") {
-			t.Fatalf("got %v", err)
+		if _, _, err := a.Account(); err != nil {
+			t.Fatalf("a linked seed: %v", err)
+		}
+		if !strings.Contains(w.String(), "warning: seed file "+filepath.Join(dir, "account.nk")+" is a symlink") {
+			t.Fatalf("no warning: %q", w.String())
+		}
+		// the mode is that of the file the link points to
+		if err := os.Chmod(target, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := a.Account(); err == nil || !strings.Contains(err.Error(), "chmod 600") {
+			t.Fatalf("a loose seed behind a link: %v", err)
 		}
 	})
-	t.Run("symlink dir", func(t *testing.T) {
+	t.Run("symlink dir is followed with a warning", func(t *testing.T) {
+		w := captureWarn(t)
 		real := t.TempDir()
+		if err := os.Chmod(real, 0o700); err != nil {
+			t.Fatal(err)
+		}
 		link := filepath.Join(t.TempDir(), "keys")
 		if err := os.Symlink(real, link); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := Open(link, ""); err == nil {
-			t.Fatal("symlinked dir accepted")
+		a, err := Open(link, "")
+		if err != nil {
+			t.Fatalf("a linked key folder: %v", err)
+		}
+		if _, _, err := a.InitAccount(); err != nil {
+			t.Fatalf("init through the link: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(real, "account.nk")); err != nil {
+			t.Fatalf("the key is not in the folder the link points to: %v", err)
+		}
+		if got := w.String(); strings.Count(got, "warning: key folder "+link+" is a symlink") != 1 {
+			t.Fatalf("want one warning, got %q", got)
+		}
+	})
+	t.Run("symlink dir to a loose folder is still refused", func(t *testing.T) {
+		captureWarn(t)
+		real := t.TempDir()
+		if err := os.Chmod(real, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		link := filepath.Join(t.TempDir(), "keys")
+		if err := os.Symlink(real, link); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Open(link, ""); err == nil || !strings.Contains(err.Error(), "chmod 700") {
+			t.Fatalf("got %v", err)
+		}
+	})
+	t.Run("seed file 0644 is still refused", func(t *testing.T) {
+		captureWarn(t)
+		a, dir := newStore(t)
+		a.InitAccount()
+		if err := os.Chmod(filepath.Join(dir, "account.nk"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := a.Account(); err == nil || !strings.Contains(err.Error(), "readable by other users") {
+			t.Fatalf("got %v", err)
+		}
+	})
+	t.Run("key folder 0755 is still refused", func(t *testing.T) {
+		captureWarn(t)
+		a, dir := newStore(t)
+		a.InitAccount()
+		if err := os.Chmod(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Open(dir, ""); err == nil || !strings.Contains(err.Error(), "chmod 700") {
+			t.Fatalf("got %v", err)
 		}
 	})
 	t.Run("garbage seed", func(t *testing.T) {
@@ -275,7 +347,8 @@ func TestStoreHasNoZoneKeys(t *testing.T) {
 	}
 }
 
-func TestCheckParentDirRefusesGroupWritableUnlessSticky(t *testing.T) {
+func TestCheckParentDirWarnsGroupWritableUnlessSticky(t *testing.T) {
+	w := captureWarn(t)
 	base := t.TempDir()
 	mk := func(name string, mode os.FileMode) string {
 		d := filepath.Join(base, name)
@@ -287,17 +360,24 @@ func TestCheckParentDirRefusesGroupWritableUnlessSticky(t *testing.T) {
 		}
 		return d
 	}
-	if err := CheckParentDir(mk("ok", 0o755)); err != nil {
-		t.Fatalf("0755 refused: %v", err)
+	if err := CheckParentDir(mk("ok", 0o755)); err != nil || w.String() != "" {
+		t.Fatalf("0755: %v %q", err, w.String())
 	}
-	if err := CheckParentDir(mk("grp", 0o775)); err == nil || !strings.Contains(err.Error(), "chmod g-w") {
-		t.Fatalf("0775 not refused with the fix: %v", err)
+	if err := CheckParentDir(mk("grp", 0o775)); err != nil {
+		t.Fatalf("0775 refused: %v", err)
 	}
-	if err := CheckParentDir(mk("sticky", 0o775|os.ModeSticky)); err != nil {
-		t.Fatalf("sticky group-writable refused: %v", err)
+	if !strings.Contains(w.String(), "warning: folder "+filepath.Join(base, "grp")+" has mode 0775") || !strings.Contains(w.String(), "chmod g-w") {
+		t.Fatalf("0775 not warned with the fix: %q", w.String())
 	}
-	if err := CheckParentDir(mk("oth", 0o757)); err == nil {
-		t.Fatal("other-writable not refused")
+	w.Reset()
+	if err := CheckParentDir(mk("sticky", 0o775|os.ModeSticky)); err != nil || w.String() != "" {
+		t.Fatalf("sticky group-writable: %v %q", err, w.String())
+	}
+	if err := CheckParentDir(mk("oth", 0o757)); err != nil {
+		t.Fatalf("other-writable refused: %v", err)
+	}
+	if !strings.Contains(w.String(), "writable by every user") || !strings.Contains(w.String(), "chmod o-w") {
+		t.Fatalf("other-writable not warned: %q", w.String())
 	}
 }
 

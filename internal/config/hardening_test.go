@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
@@ -95,27 +96,37 @@ func TestAbsolutePathsKept(t *testing.T) {
 	}
 }
 
-func TestWorldWritableConfigRefused(t *testing.T) {
+// A config.json anyone can write is warned about, once, with the fix, and it loads (decision 330).
+func TestWorldWritableConfigWarns(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("no unix modes")
 	}
 	for _, c := range []struct {
-		mode    os.FileMode
-		refused bool
+		mode os.FileMode
+		warn bool
 	}{{0o600, false}, {0o644, false}, {0o664, false}, {0o666, true}, {0o602, true}} {
+		var out bytes.Buffer
+		old := Warnf
+		Warnf = NewOnceWarner(&out)
+		t.Cleanup(func() { Warnf = old })
 		home := t.TempDir()
 		writeFile(t, home, `{"servers":"tls://x:4222"}`)
 		p := filepath.Join(home, ".config", "mash", "config.json")
 		if err := os.Chmod(p, c.mode); err != nil {
 			t.Fatal(err)
 		}
-		_, err := load(envOf(nil), home)
-		if c.refused {
-			if err == nil || !strings.Contains(err.Error(), "chmod go-w "+p) {
-				t.Errorf("mode %04o: want a refusal with a chmod hint, got %v", c.mode, err)
+		for i := 0; i < 2; i++ { // loading twice warns once
+			if _, err := load(envOf(nil), home); err != nil {
+				t.Errorf("mode %04o: %v", c.mode, err)
 			}
-		} else if err != nil {
-			t.Errorf("mode %04o: %v", c.mode, err)
+		}
+		got := out.String()
+		if c.warn {
+			if !strings.HasPrefix(got, "warning: "+p+" has mode") || !strings.Contains(got, "chmod go-w "+p) || strings.Count(got, "\n") != 1 {
+				t.Errorf("mode %04o: want one warning with a chmod hint, got %q", c.mode, got)
+			}
+		} else if got != "" {
+			t.Errorf("mode %04o: unexpected warning %q", c.mode, got)
 		}
 	}
 }

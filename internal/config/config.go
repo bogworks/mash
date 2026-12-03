@@ -549,9 +549,7 @@ func loadPicking(lookup Lookup, home string, autoPick bool) (Config, error) {
 	}
 	switch {
 	case err == nil:
-		if err := checkConfigMode(filepath.Join(dir, "config.json")); err != nil {
-			return c, err
-		}
+		checkConfigMode(filepath.Join(dir, "config.json"))
 		if err := json.Unmarshal(raw, &f); err != nil {
 			return c, fmt.Errorf("mash: %s: %w", filepath.Join(dir, "config.json"), err)
 		}

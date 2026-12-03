@@ -237,8 +237,19 @@ func Open(dir, expectSigningPub string) (*Authority, error) {
 	return a, nil
 }
 
-// checkDir refuses a symlinked, non-directory, group/other-accessible or foreign-owned dir. exists is false for a
-// missing one. Only the final component is checked: a key directory path commonly runs through a legitimately
+// Warnf reports a protection that guards only the person from their own setup (decision 330): a link on the key
+// folder, the seed or the lock file, a folder owned by another user, a parent folder others can write. It prints
+// "warning: <text>" on standard error once per distinct text per process, and the command goes ahead. mashctl and
+// tests may replace it.
+var Warnf = config.NewOnceWarner(os.Stderr)
+
+// warnLink warns that path, which is a symlink, is followed. what names it ("key folder", "seed file").
+func warnLink(path, what string) {
+	Warnf("%s %s is a symlink: mashctl follows it. If you did not make that link, run: ls -l %s", what, path, path)
+}
+
+// checkDir refuses a non-directory or group/other-accessible dir, and warns about a symlinked or foreign-owned one
+// (it follows a symlink and checks what it points to). exists is false for a missing one. Only the final component is checked: a key directory path commonly runs through a legitimately
 // symlinked ancestor (a home directory on another volume, /home -> /var/home), so refusing every symlinked
 // ancestor would break real installs; the final directory is the one whose mode and owner decide who can reach the
 // keys, and an ancestor another user controls cannot get past that directory's 0700 mode and owner.
@@ -251,7 +262,10 @@ func checkDir(d string) (exists bool, err error) {
 		return false, fmt.Errorf("mashctl: key directory %s: %w", d, err)
 	}
 	if fi.Mode()&fs.ModeSymlink != 0 {
-		return true, fmt.Errorf("mashctl: key directory %s is a symlink: refusing it", d)
+		warnLink(d, "key folder")
+		if fi, err = os.Stat(d); err != nil {
+			return true, fmt.Errorf("mashctl: key directory %s: %w", d, err)
+		}
 	}
 	if !fi.IsDir() {
 		return true, fmt.Errorf("mashctl: key directory %s is not a directory", d)
@@ -259,9 +273,7 @@ func checkDir(d string) (exists bool, err error) {
 	if tooOpen(fi.Mode()) {
 		return true, fmt.Errorf("mashctl: key directory %s has mode %04o: it is accessible to other users. Run: chmod 700 %s", d, fi.Mode().Perm(), d)
 	}
-	if err := ownerErr(fi, d, "key directory"); err != nil {
-		return true, err
-	}
+	warnOwner(fi, d, "key folder")
 	return true, nil
 }
 
@@ -277,34 +289,44 @@ func ownerErr(fi fs.FileInfo, path, what string) error {
 	return nil
 }
 
+// warnOwner warns when the effective uid does not own the folder fi describes. It is a no-op where the platform
+// reports no owner.
+func warnOwner(fi fs.FileInfo, path, what string) {
+	if uid, ok := config.FileUID(fi); ok && int(uid) != geteuid() {
+		Warnf("%s %s is owned by uid %d, not the effective uid %d: mashctl uses it anyway. If that is not what you meant, run: chown %d %s", what, path, uid, geteuid(), geteuid(), path)
+	}
+}
+
 // CheckOwned refuses a file or directory (described by fi, named path, called what in the error) that the effective
 // uid does not own: the owner check the key store applies to its own files, for a caller that holds a file of the same
 // custody. It is a no-op where the platform reports no owner.
 func CheckOwned(fi fs.FileInfo, path, what string) error { return ownerErr(fi, path, what) }
 
-// CheckParentDir refuses a directory that is not a real directory (a symlink is refused), is not owned by the
-// effective uid, or is writable by other users or by its group (unless the group-writable directory is sticky): a place where a creds file may be created without another user
-// being able to swap or replace it. A missing directory is an error wrapping fs.ErrNotExist.
+// CheckParentDir checks the folder a creds file is created in. It refuses what is not a directory. It warns, and
+// goes ahead, when the folder is a symlink (it follows it), is not owned by the effective uid, or is writable by
+// other users or by its group (unless the group-writable folder is sticky): in those another user could swap or
+// replace the file. A missing directory is an error wrapping fs.ErrNotExist.
 func CheckParentDir(d string) error {
 	fi, err := os.Lstat(d)
 	if err != nil {
 		return err
 	}
 	if fi.Mode()&fs.ModeSymlink != 0 {
-		return fmt.Errorf("directory %s is a symlink: refusing it", d)
+		warnLink(d, "folder")
+		if fi, err = os.Stat(d); err != nil {
+			return err
+		}
 	}
 	if !fi.IsDir() {
 		return fmt.Errorf("%s is not a directory", d)
 	}
 	if fi.Mode().Perm()&0o002 != 0 {
-		return fmt.Errorf("directory %s has mode %04o: it is writable by every user. Run: chmod o-w %s", d, fi.Mode().Perm(), d)
+		Warnf("folder %s has mode %04o: it is writable by every user and could have its files replaced. Run: chmod o-w %s", d, fi.Mode().Perm(), d)
 	}
 	if fi.Mode().Perm()&0o020 != 0 && fi.Mode()&fs.ModeSticky == 0 {
-		return fmt.Errorf("directory %s has mode %04o: its group can write it and could replace the files in it. Run: chmod g-w %s", d, fi.Mode().Perm(), d)
+		Warnf("folder %s has mode %04o: its group can write it and could replace the files in it. Run: chmod g-w %s", d, fi.Mode().Perm(), d)
 	}
-	if err := ownerErr(fi, d, "directory"); err != nil {
-		return err
-	}
+	warnOwner(fi, d, "folder")
 	return nil
 }
 
@@ -376,15 +398,17 @@ var syncDirHook = syncDir
 // maxSeedFile bounds how much of a seed file is read: a seed is about 58 bytes.
 const maxSeedFile = 4096
 
-// readSeed reads and verifies the seed file at path. A missing file returns an error wrapping fs.ErrNotExist. The
-// file is opened once with O_NOFOLLOW and every check runs on that descriptor, which is then read: there is no
-// window between checking the path and reading it.
+// readSeed reads and verifies the seed file at path. A missing file returns an error wrapping fs.ErrNotExist. A
+// symlink is warned about and followed (anything running as the same user can already do what the user can). The
+// file is opened once and every check runs on that descriptor, which is then read: the mode is the mode of the file
+// the link points to, and there is no window between checking the path and reading it.
 func readSeed(path string, k kind) (nkeys.KeyPair, error) {
-	f, err := config.OpenNoFollow(path, os.O_RDONLY, 0)
+	if li, lerr := os.Lstat(path); lerr == nil && li.Mode()&fs.ModeSymlink != 0 {
+		warnLink(path, "seed file")
+	}
+	// O_NONBLOCK keeps a link to a FIFO with no writer from blocking the open; the type check below refuses it.
+	f, err := os.OpenFile(path, os.O_RDONLY|config.OpenNonblock, 0)
 	if err != nil {
-		if config.IsSymlinkRefusal(err) {
-			return nil, fmt.Errorf("mashctl: seed file %s is a symlink: refusing it", path)
-		}
 		return nil, err
 	}
 	defer f.Close()
