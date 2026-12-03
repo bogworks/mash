@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bogworks/mash/internal/sap"
 	"github.com/nats-io/nats.go/jetstream"
 )
 
@@ -96,7 +97,7 @@ func (e *Endpoint) readKey(key string, lose func(error)) leaseVerdict {
 	if lv.Instance == e.instance {
 		return verdictHeld
 	}
-	e.log.Printf("lease: %s is now held by another session (host %s, pid %s)", key, lv.Host, lv.PID)
+	e.log.Printf("lease: a newer session took %s (host %s, pid %s)", sap.Display(key), lv.Host, lv.PID)
 	if lose != nil {
 		lose(&LeaseLostError{Key: key, Host: lv.Host, PID: lv.PID, Since: lv.Since, SameSession: e.sameSession(lv)})
 	}
@@ -112,7 +113,7 @@ func (e *Endpoint) graceWait(ctx context.Context) bool {
 	if d <= 0 {
 		return true
 	}
-	e.log.Printf("lease: taken over from a live serve of this session; reading mail in %s, when it has stopped", d.Round(time.Millisecond))
+	e.log.Printf("lease: took %s from the earlier session; reading mail in %d s, once that session has stopped", e.ident.String(), int((d+time.Second-1)/time.Second))
 	t := time.NewTimer(d)
 	defer t.Stop()
 	select {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/spool"
 )
 
@@ -400,5 +402,19 @@ func TestPromptDuringTakeoverGraceNotDelivered(t *testing.T) {
 	}
 	if p := <-got; p.Text != "late" {
 		t.Fatalf("got %+v", p)
+	}
+}
+
+// The takeover line names the address in its dotted form, the earlier session as the subject, and whole seconds.
+func TestGraceWaitLineWording(t *testing.T) {
+	var buf bytes.Buffer
+	e := &Endpoint{ident: sap.Address{Owner: "acme", Group: "dev", Instance: "alice"}, log: log.New(&buf, "", 0)}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	e.graceUntil = time.Now().Add(6191 * time.Millisecond)
+	e.graceWait(ctx)
+	want := "lease: took acme.dev.alice from the earlier session; reading mail in 7 s, once that session has stopped\n"
+	if buf.String() != want {
+		t.Fatalf("line %q, want %q", buf.String(), want)
 	}
 }
