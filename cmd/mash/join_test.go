@@ -260,7 +260,7 @@ func TestJoinMatchesSpec(t *testing.T) {
 	})
 	do("The folder cannot be written", func(w *joinWorld, c specCase) {
 		if os.Geteuid() == 0 {
-			t.Skip("root can write into a read-only folder")
+			w.t.Skip("root can write into a read-only folder")
 		}
 		os.MkdirAll(w.cfg, 0o700)
 		if err := os.Chmod(w.cfg, 0o500); err != nil {
