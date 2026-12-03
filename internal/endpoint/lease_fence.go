@@ -113,7 +113,7 @@ func (e *Endpoint) graceWait(ctx context.Context) bool {
 	if d <= 0 {
 		return true
 	}
-	e.log.Printf("lease: took %s from the earlier session; reading mail in %d s, once that session has stopped", e.ident.String(), int((d+time.Second-1)/time.Second))
+	e.log.Printf("lease: took %s from this session's earlier serve; reading mail in %d s, once that serve has stopped", e.ident.String(), int((d+time.Second-1)/time.Second))
 	t := time.NewTimer(d)
 	defer t.Stop()
 	select {
