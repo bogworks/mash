@@ -42,6 +42,9 @@ type Endpoint struct {
 
 	// The last answered ping of serve's MCP client (unix seconds, 0 for none), written into the lease.
 	mcpSeen atomic.Int64
+	// started is when the lease was first written (startedAt).
+	startOnce sync.Once
+	started   time.Time
 
 	// skew is the server's clock minus ours in ns, from the last consumer info (noteServerTime); skewSet is false until
 	// there is one.
@@ -225,6 +228,9 @@ type leaseValue struct {
 	// sends does (Claude Code 2.1.312 sends the same messages with and without --channels; codex H1 on #14). Absent
 	// before mash v0.1.2, or before the first answered ping.
 	MCPSeen string `json:"mcp_seen,omitempty"`
+	// Started is when this serve first took the lease (RFC3339 UTC), kept across refreshes, unlike Since: status reads it
+	// to tell a session that is still starting from one that is offline for good. Absent before this field.
+	Started string `json:"started,omitempty"`
 	// WakingPending is the number of unread mail that should wake the endpoint (kind blocker, question or task, or sent
 	// urgent; see waking.go), as of WakingPendingAt. Omitted when zero: read it together with WakingPendingAt, which is
 	// always set once serve knows the count, so zero with a fresh stamp is "none" and no stamp is "unknown". Fresh means
@@ -256,13 +262,19 @@ func (e *Endpoint) lease() []byte {
 	id := OurSession()
 	lv := leaseValue{Instance: e.instance, Host: host, PID: fmt.Sprint(os.Getpid()), Start: start, Machine: ourMachine(),
 		PPID: id.PPID, PStart: id.PStart, Session: id.Session,
-		Since: time.Now().UTC().Format(time.RFC3339), LaunchToken: e.cfg.LaunchToken,
+		Since: time.Now().UTC().Format(time.RFC3339), Started: e.startedAt().UTC().Format(time.RFC3339), LaunchToken: e.cfg.LaunchToken,
 		Version: CurrentVersion(), Commit: CurrentCommit(), MCPSeen: unixRFC3339(e.mcpSeen.Load())}
 	if n, ok := e.waking.snapshot(); ok {
 		lv.WakingPending, lv.WakingPendingAt = n, wakingClock().UTC().Format(time.RFC3339)
 	}
 	val, _ := json.Marshal(lv)
 	return val
+}
+
+// startedAt is when this endpoint first wrote its lease: the first call fixes it.
+func (e *Endpoint) startedAt() time.Time {
+	e.startOnce.Do(func() { e.started = time.Now() })
+	return e.started
 }
 
 // SetMCPSeen records that the MCP client answered a ping at t; the next lease refresh carries it.

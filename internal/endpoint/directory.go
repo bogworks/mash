@@ -142,7 +142,20 @@ func (e *Endpoint) WhoFresh(ctx context.Context) ([]Presence, error) {
 var errNoAnswers = errors.New("mash: no registration answered the presence probe")
 
 // LeaseInfo is the live host and mash version a session wrote to its lease.
-type LeaseInfo struct{ Host, Version string }
+type LeaseInfo struct {
+	Host, Version string
+	// Started is when the holding serve first took the lease; zero when the lease does not say.
+	Started time.Time
+}
+
+// StartWindow is how long after it took its lease a serve may still be registering: the takeover grace it can wait
+// before it registers (ADR 0211), plus one lease read interval. Status says "starting", not "offline", inside it.
+func StartWindow() time.Duration { return takeoverGrace() + LeaseWatchEvery }
+
+// Starting reports whether the serve that holds the lease took it less than StartWindow ago.
+func (i LeaseInfo) Starting() bool {
+	return !i.Started.IsZero() && time.Since(i.Started) < StartWindow()
+}
 
 // OwnLease reads this endpoint's own lease. It is the only lease an endpoint's permissions let it read, so other
 // endpoints' live host and version are not available here. ok is false when there is no readable live lease.
@@ -160,7 +173,11 @@ func (e *Endpoint) OwnLease(ctx context.Context) (LeaseInfo, bool) {
 	if lv.Machine != "" && lv.Machine == ourMachine() && holderGone(lv.PID, lv.Start) {
 		return LeaseInfo{}, false
 	}
-	return LeaseInfo{Host: lv.Host, Version: lv.Version}, true
+	info := LeaseInfo{Host: lv.Host, Version: lv.Version}
+	if t, err := time.Parse(time.RFC3339, lv.Started); err == nil {
+		info.Started = t
+	}
+	return info, true
 }
 
 // Refresh waits for the answers to who is online, for one-shot callers (the CLI's who) that don't Run. The directory

@@ -36,6 +36,7 @@ which contains the usual one. The values are an example.
   "endpoint": "acme.demo.bob",
   "ready": true,
   "online": true,
+  "starting": false,
   "reason": null,
   "reason_code": null,
   "session": {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -14,8 +15,8 @@ import (
 )
 
 // #1794: serve takes the endpoint's lease at once but registers the SAP service only after the MCP handshake. Until
-// then status says "ready, offline" (who agrees: no registration answers); once the handshake is done it says
-// "ready, online".
+// then status says "ready, starting" (#2110: who shows it offline, as no registration answers); once the handshake is
+// done it says "ready, online".
 func TestStatusOnlineOnlyOnceRegistered(t *testing.T) {
 	w := newWorld(t, "a")
 	env := w.env["a"]
@@ -36,9 +37,16 @@ func TestStatusOnlineOnlyOnceRegistered(t *testing.T) {
 		_, held := ep.OwnLease(ctx)
 		return held
 	})
-	want := tTo("a") + ": ready, offline\n"
+	want := tTo("a") + ": ready, starting; online by itself in a few seconds\n"
 	if r := runMash(env, "status"); r.out != want || r.code != 0 {
 		t.Fatalf("status before the handshake: %+v, want %q", r, want)
+	}
+	// --json keeps online false; --detail --json adds starting
+	if r := runMash(env, "status", "--json"); r.out != `{"endpoint":"`+tTo("a")+`","ready":true,"online":false,"reason":null}`+"\n" {
+		t.Fatalf("status --json before the handshake: %+v", r)
+	}
+	if r := runMash(env, "status", "--detail", "--json"); !strings.Contains(r.out, `"online":false,"starting":true,"reason":null`) {
+		t.Fatalf("status --detail --json before the handshake: %+v", r)
 	}
 	// who agrees: no registration answers, so it shows the endpoint offline
 	if r := runMash(env, "who"); r.code != 0 || !whoShows(r.out, tTo("a"), "offline") {
@@ -53,6 +61,24 @@ func TestStatusOnlineOnlyOnceRegistered(t *testing.T) {
 	})
 	if r := runMash(env, "who"); r.code != 0 || !whoShows(r.out, tTo("a"), "online") {
 		t.Fatalf("who after the handshake: %+v, want %s online", r, tTo("a"))
+	}
+}
+
+// #2110: the start window is bounded: a session that holds the lease but never registers is offline once
+// endpoint.StartWindow has passed, and an offline answer carries no "starting" field.
+func TestStatusOfflineAfterStartWindow(t *testing.T) {
+	setTiming(t, 50*time.Millisecond, 20*time.Second)
+	endpoint.LeaseWatchEvery = 100 * time.Millisecond // window: 3 x 100 ms
+	w := newWorld(t, "a")
+	env := w.env["a"]
+	startServe(t, env) // no initialize: it never registers
+	want := tTo("a") + ": ready, offline\n"
+	eventually(t, 15*time.Second, "status offline once the window has passed", func() bool {
+		r := runMash(env, "status")
+		return r.out == want && r.code == 0
+	})
+	if r := runMash(env, "status", "--detail", "--json"); !strings.Contains(r.out, `"online":false,"starting":false,`) {
+		t.Fatalf("status --detail --json after the window: %+v", r)
 	}
 }
 
