@@ -2,6 +2,7 @@ package admin_test
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 
 	"github.com/nats-io/nats.go"
@@ -149,5 +150,51 @@ func TestInspectRefusedCapWithGaps(t *testing.T) {
 	}
 	if len(in.Messages) != 2 || in.Messages[0].Seq != 1 || in.Messages[1].Seq != 2 || in.Messages[0].Trust != "malformed" {
 		t.Fatalf("rows %+v: want 1 (judged, not counted) and 2 oldest first", in.Messages)
+	}
+}
+
+// A huge gap between stored messages costs reads only for the stored ones: the gap sequences are never requested.
+func TestInspectLargeGapReadsOnlyStoredMessages(t *testing.T) {
+	_, a, js := setup(t)
+	ctx := context.Background()
+	box := ep(t, "box")
+	filler := box.MailSubject() + ".filler"
+	s, err := js.CreateStream(ctx, jetstream.StreamConfig{Name: box.InboxStream(), Subjects: []string{box.MailSubject(), filler}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub := func(subj string) {
+		if _, err := js.PublishMsg(ctx, &nats.Msg{Subject: subj, Data: []byte("x")}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pub(box.MailSubject())
+	pub(box.MailSubject())
+	const gap = 20000
+	for i := 0; i < gap; i++ {
+		if _, err := js.PublishMsgAsync(&nats.Msg{Subject: filler, Data: []byte("x")}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	<-js.PublishAsyncComplete()
+	if err := s.Purge(ctx, jetstream.WithPurgeSubject(filler)); err != nil {
+		t.Fatal(err)
+	}
+	pub(box.MailSubject())
+
+	var reads atomic.Int64
+	defer admin.SetInspectReadHook(func(uint64) { reads.Add(1) })()
+	// the listed rows are the newest sequences, here only the newest message
+	for _, limit := range []int{10, 2} { // the stored messages fit under the refused-count cap, and exceed it
+		reads.Store(0)
+		restore := admin.SetRefusedCountCap(limit)
+		in, err := a.InspectInbox(ctx, box, admin.InspectOptions{Limit: 10})
+		restore()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if in.Stream.Messages != 3 || len(in.Messages) != 1 || in.Refused != min(limit, 3) || reads.Load() != 3 {
+			t.Fatalf("cap %d: %d stored, %d rows, refused %d, %d reads, want 3 1 %d 3", limit, in.Stream.Messages, len(in.Messages), in.Refused, reads.Load(), min(limit, 3))
+		}
 	}
 }

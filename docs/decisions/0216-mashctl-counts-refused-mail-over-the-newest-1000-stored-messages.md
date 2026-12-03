@@ -41,7 +41,8 @@ newest 1000. Each message is read once.
 
 * Good, because the count means what the documents say, with or without gaps.
 * Good, because a zero that left older mail out is no longer shown as a clean zero.
-* Bad, because a mailbox with a very long gap is walked sequence by sequence until the cap or the first message is reached.
+* Good, because only stored messages are read: one STREAM.INFO lists the deleted sequences, and a long gap costs no requests.
+* Bad, because if the server does not list every deleted sequence, the pass falls back to probing each sequence, which is correct but slow across a long gap.
 
 ### Confirmation
 

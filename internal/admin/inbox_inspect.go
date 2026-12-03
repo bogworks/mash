@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -219,7 +220,19 @@ func (a *Admin) InspectInbox(ctx context.Context, addr sap.Address, opts Inspect
 	if err != nil {
 		return nil, fmt.Errorf("mash: stream %s: %w", config.Clean(name), err)
 	}
-	st := s.CachedInfo().State
+	// One STREAM.INFO with the deleted sequences, so the pass reads only stored messages and never requests a gap.
+	info, err := s.Info(ctx, jetstream.WithDeletedDetails(true))
+	if err != nil {
+		return nil, fmt.Errorf("mash: stream %s: %w", config.Clean(name), err)
+	}
+	st := info.State
+	deleted := st.Deleted
+	if uint64(len(deleted)) != uint64(st.NumDeleted) {
+		deleted = nil // the server did not list them all: probe every sequence, which is correct but slow
+	} else {
+		deleted = slices.Clone(deleted)
+		slices.Sort(deleted)
+	}
 	out := &InboxInspection{Stream: InspectedStream{Name: name, FirstSeq: st.FirstSeq, LastSeq: st.LastSeq, Messages: st.Msgs, Bytes: st.Bytes}}
 
 	c, err := a.js.Consumer(ctx, name, store.Consumer)
@@ -264,6 +277,9 @@ func (a *Admin) InspectInbox(ctx context.Context, addr sap.Address, opts Inspect
 			sem <- struct{}{}
 			go func() {
 				defer func() { <-sem; wg.Done() }()
+				if inspectReadHook != nil {
+					inspectReadHook(batch[i])
+				}
 				raws[i], errs[i] = s.GetMsg(ctx, batch[i])
 			}()
 		}
@@ -300,71 +316,50 @@ func (a *Admin) InspectInbox(ctx context.Context, addr sap.Address, opts Inspect
 		m.State = DeliveryState(m.Seq, out.Consumer)
 		out.Messages = append(out.Messages, m)
 	}
-	if !out.RefusedCapped {
-		// everything stored is counted, oldest first
-		for lo := st.FirstSeq; lo <= st.LastSeq; lo += inspectBatch {
-			var batch []uint64
-			for seq := lo; seq <= st.LastSeq && seq < lo+inspectBatch; seq++ {
-				batch = append(batch, seq)
+	// Walk back from the newest stored message in descending batches of stored sequences until limit are counted, or
+	// (when everything stored fits under the cap) until none are left.
+	var counted uint64
+	batchLo := st.LastSeq + 1
+	for counted < limit {
+		batch := storedBelow(batchLo-1, st.FirstSeq, deleted, inspectBatch)
+		if len(batch) == 0 {
+			batchLo = st.FirstSeq
+			break
+		}
+		batchLo = batch[len(batch)-1]
+		raws, err := read(batch)
+		if err != nil {
+			return nil, err
+		}
+		for i, raw := range raws {
+			if raw == nil {
+				continue
 			}
-			raws, err := read(batch)
-			if err != nil {
-				return nil, err
-			}
-			for i, raw := range raws {
-				if raw != nil {
-					judge(batch[i], raw, true)
-				}
+			if counted < limit {
+				counted++
+				judge(batch[i], raw, true)
+			} else if listed[batch[i]] {
+				judge(batch[i], raw, false) // read already: judged individually, not counted
 			}
 		}
-	} else {
-		// walk back from the newest message in descending batches until limit stored messages are counted
-		var counted uint64
-		batchLo := st.LastSeq + 1
-		for counted < limit && batchLo > st.FirstSeq {
-			hi := batchLo - 1
-			lo := st.FirstSeq
-			if hi-st.FirstSeq+1 > inspectBatch {
-				lo = hi - inspectBatch + 1
-			}
-			batch := make([]uint64, 0, hi-lo+1)
-			for seq := hi; seq >= lo; seq-- {
-				batch = append(batch, seq)
-			}
-			batchLo = lo
-			raws, err := read(batch)
-			if err != nil {
-				return nil, err
-			}
-			for i, raw := range raws {
-				if raw == nil {
-					continue
-				}
-				if counted < limit {
-					counted++
-					judge(batch[i], raw, true)
-				} else if listed[batch[i]] {
-					judge(batch[i], raw, false) // read already: judged individually, not counted
-				}
-			}
+	}
+	// listed messages below the counted ones are read individually, not counted
+	var seqs []uint64
+	for seq := range listed {
+		if seq < batchLo {
+			seqs = append(seqs, seq)
 		}
-		var seqs []uint64
-		for seq := range listed {
-			if seq < batchLo {
-				seqs = append(seqs, seq)
-			}
+	}
+	slices.Sort(seqs)
+	for start := 0; start < len(seqs); start += inspectBatch {
+		batch := seqs[start:min(start+inspectBatch, len(seqs))]
+		raws, err := read(batch)
+		if err != nil {
+			return nil, err
 		}
-		slices.Sort(seqs)
-		for start := 0; start < len(seqs); start += inspectBatch {
-			batch := seqs[start:min(start+inspectBatch, len(seqs))]
-			raws, err := read(batch)
-			if err != nil {
-				return nil, err
-			}
-			for i, raw := range raws {
-				if raw != nil {
-					judge(batch[i], raw, false)
-				}
+		for i, raw := range raws {
+			if raw != nil {
+				judge(batch[i], raw, false)
 			}
 		}
 	}
@@ -450,4 +445,23 @@ func (a *Admin) inspectSender(ctx context.Context, cache *senderCache, raw *jets
 		}
 	}
 	return shown, string(sap.TrustVerified), ""
+}
+
+// inspectReadHook, when set by a test, is called before each message read.
+var inspectReadHook func(seq uint64)
+
+// storedBelow returns up to n sequences in [first, hi], newest first, skipping the sorted deleted ones.
+func storedBelow(hi, first uint64, deleted []uint64, n int) []uint64 {
+	var out []uint64
+	i := sort.Search(len(deleted), func(j int) bool { return deleted[j] > hi }) - 1
+	for seq := hi; len(out) < n && seq >= first && seq > 0; seq-- {
+		for i >= 0 && deleted[i] > seq {
+			i--
+		}
+		if i >= 0 && deleted[i] == seq {
+			continue
+		}
+		out = append(out, seq)
+	}
+	return out
 }
