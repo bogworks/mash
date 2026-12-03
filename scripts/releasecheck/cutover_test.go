@@ -99,6 +99,32 @@ func TestKeyless(t *testing.T) {
 	}
 }
 
+func TestCutoverModeAndKeyless_validateSignedFrom(t *testing.T) {
+	for _, c := range []struct{ name, body string }{
+		{"no version", "v0.4.0\nsigned-from\n"},
+		{"not a version", "v0.4.0\nsigned-from v1\n"},
+		{"extra word", "v0.4.0\nsigned-from vX.Y.Z extra\n"},
+		{"two lines", "v0.4.0\nsigned-from v0.6.1\nsigned-from v0.6.2\n"},
+		{"below the cutover", "v0.4.0\nsigned-from v0.3.0\n"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			repo, x := cutoverRepo(t, strp(c.body))
+			if _, _, err := cutoverMode(Options{Repo: repo}, x, "v0.6.2"); err == nil || !strings.Contains(err.Error(), "docs/release-cutover") {
+				t.Errorf("cutoverMode err = %v, want one naming docs/release-cutover", err)
+			}
+			if _, err := keyless(Options{Repo: repo}, x, "v0.6.2"); err == nil || !strings.Contains(err.Error(), "docs/release-cutover") {
+				t.Errorf("keyless err = %v, want one naming docs/release-cutover", err)
+			}
+		})
+	}
+	for _, body := range []string{"v0.4.0\n", "v0.4.0\nsigned-from v0.6.2\n"} {
+		repo, x := cutoverRepo(t, strp(body))
+		if c, kl, err := cutoverMode(Options{Repo: repo}, x, "v0.6.2"); err != nil || !kl || c != "v0.4.0" {
+			t.Errorf("%q: cutoverMode = %q, %v, %v", body, c, kl, err)
+		}
+	}
+}
+
 func TestAttestFlags_pinFourFacts(t *testing.T) {
 	got := strings.Join(attestFlags(Options{GHRepo: "o/r"}, "v0.4.0", "abc123"), " ")
 	want := "-R o/r --signer-workflow o/r/.github/workflows/release.yml --source-ref refs/tags/v0.4.0 --source-digest abc123"

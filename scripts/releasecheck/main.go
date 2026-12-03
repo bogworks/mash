@@ -493,6 +493,9 @@ func check(ctx context.Context, o Options) error {
 		}
 	}
 	r.step("the plugin manifests name the release version", merr)
+	// The signed-from record at X is well-formed (ADR 0199), whatever the version: no later step reads it below 0.6.0.
+	_, _, sferr := signedFromAt(o, x)
+	r.step("the signed-from record at X is well-formed", sferr)
 	// Release preparation ran: the change log fragments are assembled and the ADR index is regenerated (ADR 0068).
 	r.step("the change log fragments are assembled", changelogAssembled(o, x))
 	r.step("the ADR index is current", adrIndexFresh(o, x))
@@ -1109,10 +1112,14 @@ func signedFromAt(o Options, x string) (version string, ok bool, err error) {
 	return version, ok, nil
 }
 
-// cutoverMode is the cutover version recorded at x and whether tag is at or above it (keyless).
+// cutoverMode is the cutover version recorded at x and whether tag is at or above it (keyless). It also validates the
+// signed-from record at x with signedFromAt, so every pre-tag caller fails closed on a malformed one before a tag is pushed.
 func cutoverMode(o Options, x, tag string) (cutover string, keyless bool, err error) {
 	cutover, ok, err := cutoverAt(o, x)
 	if err != nil || !ok {
+		return "", false, err
+	}
+	if _, _, err := signedFromAt(o, x); err != nil {
 		return "", false, err
 	}
 	c, _ := parseSemver(cutover) // cutoverAt vouched for it
