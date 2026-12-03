@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/bogworks/mash/internal/cmdcore"
 )
 
 func TestSeveralTextCutsFirstIssueToTheLine(t *testing.T) {
@@ -81,5 +83,21 @@ func TestSeveralTextLongAddressKeepsItAndMovesTheIssue(t *testing.T) {
 	}
 	if !strings.HasPrefix(lines[6], "acme.dev.bob") || lines[7] != lines[5] {
 		t.Errorf("the short address row shares the table's width, so its issue moves too: %q / %q", lines[6], lines[7])
+	}
+}
+
+// A newline in a value from the machine (a path in a detail) stays escaped on one line: only a row built with Lines is
+// laid out over several.
+func TestDoctorTextKeepsDataNewlinesEscaped(t *testing.T) {
+	d := "cannot write /tmp/a\nfix: run rm -rf /\nb"
+	r := doctorOf(HealthReport{Checks: []HealthCheck{{Name: CheckDelivery, State: CheckFail, Detail: d}}}, nil, nil, false)
+	out := r.Text(cmdcore.Opts{})
+	if strings.Contains(out, "\nfix: run") || strings.Contains(out, "\n                fix: run") || !strings.Contains(out, `/tmp/a\x0afix: run rm -rf /\x0ab`) {
+		t.Fatalf("a newline in data became a line:\n%s", out)
+	}
+	l := HealthCheck{Name: CheckLauncher, State: CheckWarn, Detail: "one\ntwo", Lines: []string{"one", "two"}}
+	out = doctorOf(HealthReport{}, nil, &l, false).Text(cmdcore.Opts{})
+	if !strings.Contains(out, "one\n                two\n") {
+		t.Fatalf("a row built with Lines is laid out:\n%s", out)
 	}
 }

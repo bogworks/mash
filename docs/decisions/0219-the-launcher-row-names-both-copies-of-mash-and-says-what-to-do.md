@@ -31,10 +31,14 @@ PATH is 0.6.1`: no reason, no path, no next step, and the words "pinned" and "la
 Chosen: the row's detail has one line for each thing, and the text form puts the lines under the detail column. When
 the plugin's own mash runs and a `mash` on the `PATH` is another release, the row is a warning that names both copies
 and their paths, says that the `mash` typed in a shell is the other one, and ends with the step: install the plugin's
-release over it, as `docs/install.md` shows. When the plugin fell back to the `PATH`, the warning says it could not use
-its own copy and what to do. The ok rows say the plugin runs its own mash (or the file `MASH_BIN` names). The word
+release into the folder of that `PATH` copy (the row names the folder, and `MASH_INSTALL_DIR` and `MASH_VERSION` as
+`docs/install.md` describes them), so the installer replaces it, or remove that copy, with a link to `docs/install.md`
+of the running release (the main branch for an unstamped build). When the plugin fell back to the `PATH`, the warning
+says it could not use its own copy, what to do and links `docs/troubleshooting.md`. The ok rows say the plugin runs its own mash (or the file `MASH_BIN` names). The word
 "launcher" stays as the row's name; the detail calls it the plugin's start script. The fix is words in the detail, not
-the `fix` field, because it is not a command of ours. In JSON the detail holds the lines joined by newlines.
+the `fix` field, because it is not a command of ours. In JSON the detail holds the lines joined by newlines. Only the check that builds these lines may lay a detail out over
+several lines in the text form, and it cleans each value from the machine itself; any other detail is one line, its
+newlines escaped.
 
 ### Consequences
 

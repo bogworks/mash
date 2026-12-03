@@ -4,9 +4,12 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
+	"strings"
 
 	"github.com/bogworks/mash/internal/cmdcore/cmds"
+	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/endpoint"
 )
 
@@ -67,12 +70,28 @@ func pathMashDiffers() (path, version string, differs bool) {
 	return path, m[1], true
 }
 
+// setLauncherLines sets the row's lines. Lines is what the text form lays out, one under the detail column each, and
+// Detail is the same lines joined by newlines, for JSON. Only a caller that built every line, cleaning each value from
+// the machine itself, may set Lines: a Detail alone is always printed as one line.
+func setLauncherLines(c *cmds.HealthCheck, state string, lines ...string) {
+	c.State, c.Lines, c.Detail = state, lines, strings.Join(lines, "\n")
+}
+
+// launcherDocURL is the address of a page in docs/, as of the running release (the main branch for an unstamped build),
+// so it opens from anywhere.
+func launcherDocURL(page string) string {
+	ref := "main"
+	if v := launcherRunningVersion(); v != endpoint.DevVersion {
+		ref = "v" + v
+	}
+	return "https://github.com/bogworks/mash/blob/" + ref + "/docs/" + page
+}
+
 // launcherCheck is the launcher row: which mash the plugin's launcher (its start script) ran. It is shown only when the
 // launcher set MASH_LAUNCHED_FROM. A mash from PATH is a warning: the plugin could not use its own copy. When the
 // plugin's own mash runs and the mash on PATH is a different release, that is a warning too: a shell's `mash` is not the
 // one the plugin runs. No fix is given in Fix, as none is a command of ours (see docs/troubleshooting.md); the words say
-// what to do instead. Detail has one line for each "\n"; the text form puts them under the detail column, each under 64
-// columns apart from a path.
+// what to do instead. Lines has the text form's lines, each under 64 columns apart from a path or a link.
 func launcherCheck() (cmds.HealthCheck, bool) {
 	c := cmds.HealthCheck{Name: cmds.CheckLauncher}
 	switch v := launcherGetenv(launchedFromEnv); v {
@@ -86,16 +105,27 @@ func launcherCheck() (cmds.HealthCheck, bool) {
 			if err != nil {
 				self = "(unknown)"
 			}
-			c.State = cmds.CheckWarn
-			c.Detail = "the plugin runs its own mash, " + ver + ", at\n" + self +
-				"\nthe `mash` you type in a shell is another copy, " + other + ", at\n" + path +
-				"\nfix: install " + ver + " over it, as docs/install.md shows"
+			dir := filepath.Dir(path)
+			// each value from the machine is cleaned on its own, so a newline in a path stays one escaped line
+			setLauncherLines(&c, cmds.CheckWarn,
+				"the plugin runs its own mash, "+config.Clean(ver)+", at",
+				config.Clean(self),
+				"the `mash` you type in a shell is another copy, "+config.Clean(other)+", at",
+				config.Clean(path),
+				"fix: install "+config.Clean(ver)+" into "+config.Clean(dir)+", the folder of",
+				"that copy, so it is replaced: run install.sh with",
+				"MASH_INSTALL_DIR="+config.Clean(dir)+" MASH_VERSION=v"+config.Clean(ver),
+				"or remove that copy. Steps:",
+				launcherDocURL("install.md"))
 		}
 	case "override":
 		c.State, c.Detail = cmds.CheckOK, "MASH_BIN: the plugin runs the mash file you named"
 	case "path":
-		c.State = cmds.CheckWarn
-		c.Detail = "the plugin could not use its own mash, so it runs the\none on your PATH, which may be another release\nfix: restart the session to retry; if it stays, see\ndocs/troubleshooting.md (the launcher row)"
+		setLauncherLines(&c, cmds.CheckWarn,
+			"the plugin could not use its own mash, so it runs the",
+			"one on your PATH, which may be another release",
+			"fix: restart the session to retry; if it stays, see",
+			launcherDocURL("troubleshooting.md")+" (the launcher row)")
 	default:
 		c.State, c.Detail = cmds.CheckWarn, "the plugin's start script said an unknown value: "+v
 	}

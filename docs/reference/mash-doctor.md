@@ -201,7 +201,7 @@ Stream: stdout. Exit code: 0.
 launcher  warn  the plugin could not use its own mash, so it runs the
                 one on your PATH, which may be another release
                 fix: restart the session to retry; if it stays, see
-                docs/troubleshooting.md (the launcher row)
+                https://github.com/bogworks/mash/blob/v0.6.1/docs/troubleshooting.md (the launcher row)
 ```
 
 ### The plugin's own mash runs, and the mash on PATH differs
@@ -213,7 +213,11 @@ launcher  warn  the plugin runs its own mash, 0.6.1, at
                 /home/ann/.claude/plugins/data/mash/bin/mash-0.6.1
                 the `mash` you type in a shell is another copy, 0.6.0, at
                 /home/ann/.local/bin/mash
-                fix: install 0.6.1 over it, as docs/install.md shows
+                fix: install 0.6.1 into /home/ann/.local/bin, the folder of
+                that copy, so it is replaced: run install.sh with
+                MASH_INSTALL_DIR=/home/ann/.local/bin MASH_VERSION=v0.6.1
+                or remove that copy. Steps:
+                https://github.com/bogworks/mash/blob/v0.6.1/docs/install.md
 ```
 
 ### The stored-mail check was skipped
