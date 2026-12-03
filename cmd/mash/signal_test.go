@@ -40,6 +40,8 @@ func TestServeReleasesLeaseOnSignal(t *testing.T) {
 			if err := cmd.Start(); err != nil {
 				t.Fatal(err)
 			}
+			// a failed check below must not leave serve running: end it, once, on every path (#2163)
+			t.Cleanup(func() { stdin.Close(); _ = cmd.Process.Kill() }) // a no-op once serve has exited and been waited for
 			_, _ = io.WriteString(stdin, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`+"\n")
 
 			js, _ := jetstream.New(w.e.Conn(t, w.e.AdminCreds))

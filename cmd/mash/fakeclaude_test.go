@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -177,6 +178,8 @@ func startFakeClaude(t *testing.T, env map[string]string, withServe bool) *fakeC
 func startFakeClaudeMode(t *testing.T, env map[string]string, serveMode string) *fakeClaude {
 	t.Helper()
 	cmd := exec.Command(os.Args[0])
+	// Its own process group, so a fake claude that has to be killed takes its serve and hooks with it (#2163).
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "MASH_TEST_FAKE_CLAUDE=" + mashBinary(t)}
 	if serveMode != "" {
 		cmd.Env = append(cmd.Env, "MASH_TEST_FAKE_SERVE="+serveMode)
@@ -257,7 +260,8 @@ func (f *fakeClaude) stop() {
 	select {
 	case <-done:
 	case <-time.After(10 * time.Second):
-		f.cmd.Process.Kill()
+		// the group, not just the fake claude: a serve that did not end on EOF would be left running with parent 1
+		_ = syscall.Kill(-f.pid, syscall.SIGKILL)
 		<-done
 	}
 }
