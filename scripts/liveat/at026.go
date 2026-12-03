@@ -1,0 +1,600 @@
+package main
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/nats-io/jwt/v2"
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nkeys"
+
+	"github.com/bogworks/mash/internal/sap"
+)
+
+// AT-026, ongoing delivery (REQ-020): `mashctl endpoint resign` gives an endpoint a new user JWT for the key it already
+// has, by mail, and cancels the old one only once the endpoint is seen using the new one. The scenario runs on its own
+// (`liveat at026`), on the setup script's server as it is (the revocation needs no operator conversion, as AT-4's
+// delete check shows), and with no policy file. Its negative cases are crafted deliveries published with the account's
+// admin creds: they must replace nothing on every path (a running serve, a serve that connects later, `mash inbox`).
+
+const (
+	// credentialHeader and credentialVersion are the header of a credential delivery (ADR 0218), spelled here so the
+	// harness does not take them from the code it tests.
+	credentialHeader  = "Mash-Credential"
+	credentialVersion = "1"
+
+	// notProvedText is the part of resign's refusal that says the endpoint was not seen using the new credential.
+	notProvedText = "has not been seen using the new credential"
+	// tookText is the report line of an endpoint that took a delivery; the JWT is never in it.
+	tookText = "mash took a new credential for this endpoint"
+	// refusedMark ends every report line of a refused delivery.
+	refusedMark = "nothing was replaced"
+)
+
+// forgedCredential is one crafted delivery of AT-023's wrong and forged cases: a JWT that is otherwise as good as a real
+// re-sign, so the one protection it breaks is the only reason to refuse it.
+type forgedCredential struct {
+	Case string // the AT-023 case
+	JWT  string
+	Want string // the text of the refusal the receiver reports
+}
+
+// credTarget is the endpoint a forged delivery is sent to, and another endpoint's identity to borrow.
+type credTarget struct {
+	Address string // owner.group.name
+	Pub     string // the public key of the endpoint's seed
+}
+
+// forgedCredentials makes the four crafted deliveries for the endpoint self: a credential for another endpoint (other's
+// name and key), one for another account (signed by an account key of its own), one whose signature is bad, and one
+// whose public key does not match self's seed. Each is signed by acct, the account key that signs the endpoint's real
+// credentials, except the other-account one. The iat is the time of the call.
+func forgedCredentials(acct nkeys.KeyPair, self, other credTarget) ([]forgedCredential, error) {
+	mint := func(signer nkeys.KeyPair, name, pub string) (string, error) {
+		uc := jwt.NewUserClaims(pub)
+		uc.Name = name
+		return uc.Encode(signer)
+	}
+	foreign, err := nkeys.CreateAccount()
+	if err != nil {
+		return nil, err
+	}
+	var out []forgedCredential
+	add := func(c, want string, signer nkeys.KeyPair, name, pub string, edit func(string) string) error {
+		tok, err := mint(signer, name, pub)
+		if err != nil {
+			return fmt.Errorf("%s: %w", c, err)
+		}
+		if edit != nil {
+			tok = edit(tok)
+		}
+		out = append(out, forgedCredential{Case: c, JWT: tok, Want: want})
+		return nil
+	}
+	for _, f := range []struct {
+		c, want string
+		signer  nkeys.KeyPair
+		name    string
+		pub     string
+		edit    func(string) string
+	}{
+		{"another endpoint", "is not named for this endpoint's address", acct, other.Address, other.Pub, nil},
+		{"another account", "is for a different account", foreign, self.Address, self.Pub, nil},
+		{"bad signature", "signature or issuer is not valid", acct, self.Address, self.Pub, corruptSignature},
+		{"key not the local seed's", "is for a different key than this endpoint's seed", acct, self.Address, other.Pub, nil},
+	} {
+		if err := add(f.c, f.want, f.signer, f.name, f.pub, f.edit); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// corruptSignature changes one character in the middle of the signature of a JWT, to another character of the same
+// alphabet, so the token is still well formed and no longer verifies.
+func corruptSignature(tok string) string {
+	i := strings.LastIndexByte(tok, '.')
+	if i < 0 || len(tok)-i < 10 {
+		return tok
+	}
+	b := []byte(tok)
+	p := i + 1 + (len(tok)-i-1)/2
+	if b[p] == 'A' {
+		b[p] = 'B'
+	} else {
+		b[p] = 'A'
+	}
+	return string(b)
+}
+
+// credsState is what the harness reads of a creds file without printing any of it.
+type credsState struct {
+	Sum  string // sha256 of the file's bytes
+	Key  string // the user JWT's subject
+	Seed string // the public key of the seed in the file
+	Iat  int64
+	Name string
+}
+
+// readCredsState reads a creds file: the JWT's subject, issued-at and name, the key of its seed, and a digest of the file.
+func readCredsState(path string) (credsState, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return credsState{}, err
+	}
+	tok, err := jwt.ParseDecoratedJWT(b)
+	if err != nil {
+		return credsState{}, fmt.Errorf("no JWT in %s", filepath.Base(path))
+	}
+	uc, err := jwt.DecodeUserClaims(tok)
+	if err != nil {
+		return credsState{}, fmt.Errorf("the JWT in %s does not decode", filepath.Base(path))
+	}
+	kp, err := nkeys.ParseDecoratedNKey(b)
+	if err != nil {
+		return credsState{}, fmt.Errorf("no seed in %s", filepath.Base(path))
+	}
+	defer kp.Wipe()
+	pub, err := kp.PublicKey()
+	if err != nil {
+		return credsState{}, err
+	}
+	sum := sha256.Sum256(b)
+	return credsState{Sum: hex.EncodeToString(sum[:]), Key: uc.Subject, Seed: pub, Iat: uc.IssuedAt, Name: uc.Name}, nil
+}
+
+// sameKeyNewer says whether after is the same endpoint credential re-issued: the same key, the key of the same seed, the
+// same name, and issued later than before.
+func sameKeyNewer(before, after credsState) bool {
+	return after.Key == before.Key && after.Seed == before.Seed && after.Key == after.Seed && after.Name == before.Name && after.Iat > before.Iat
+}
+
+// policyFiles lists, relative to root, every regular file or directory whose name has "policy" in it.
+func policyFiles(root string) []string {
+	var out []string
+	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if strings.Contains(strings.ToLower(d.Name()), "policy") {
+			rel, _ := filepath.Rel(root, p)
+			out = append(out, rel)
+		}
+		return nil
+	})
+	return out
+}
+
+// isAuthViolation says whether err is the server refusing the credentials, not a failure to reach it.
+func isAuthViolation(err error) bool {
+	return err != nil && strings.Contains(strings.ToLower(err.Error()), "authorization violation")
+}
+
+// refusalReports is how many report lines of a refused delivery a session or command output holds.
+func refusalReports(text string) int { return strings.Count(text, refusedMark) }
+
+// ---- the live part ----------------------------------------------------------------------------------------------
+
+// at26 is the state of one AT-026 run.
+type at26 struct {
+	a          *AT
+	ha, he     Home
+	acct       nkeys.KeyPair
+	adminCreds string
+	rnd        string
+	seq        int
+}
+
+// connect opens one connection with the creds file and closes it again. The error is the server's answer.
+func (s *at26) connect(creds string) error {
+	nc, err := nats.Connect(s.a.tlsURL(), nats.RootCAs(s.a.caPath()), nats.UserCredentials(creds), nats.MaxReconnects(0), nats.Timeout(5*time.Second))
+	if err == nil {
+		err = nc.Flush()
+		nc.Close()
+	}
+	return err
+}
+
+// refusedWithin polls a connection with creds until the server refuses it with an authorization violation, for at most d.
+func (s *at26) refusedWithin(creds string, d time.Duration) (bool, string) {
+	var err error
+	for end := time.Now().Add(d); ; time.Sleep(time.Second) {
+		if err = s.connect(creds); isAuthViolation(err) {
+			return true, ""
+		}
+		if time.Now().After(end) {
+			return false, "last answer: " + errDetail(err) + "(nil means accepted)"
+		}
+	}
+}
+
+// keep copies a creds file to a private path of the run, registered for the scans, and returns the path.
+func (s *at26) keep(name, from string) (string, error) {
+	b, err := os.ReadFile(from)
+	if err != nil {
+		return "", err
+	}
+	to := filepath.Join(s.a.Dir, name)
+	if err := os.WriteFile(to, b, 0o600); err != nil {
+		return "", err
+	}
+	s.a.watchFile(name, to)
+	return to, nil
+}
+
+// publish sends one crafted credential delivery to addr's mail subject with the admin creds and waits for the stream's
+// acknowledgement.
+func (s *at26) publish(nc *nats.Conn, addr, tok string) error {
+	to, err := sap.ParseAddress(addr)
+	if err != nil {
+		return err
+	}
+	s.seq++
+	msg := nats.NewMsg(to.MailSubject())
+	msg.Data = []byte(tok)
+	msg.Header.Set(credentialHeader, credentialVersion)
+	msg.Header.Set("Mash-Kind", "fyi")
+	msg.Header.Set("Nats-Msg-Id", "at026-forged-"+s.rnd+"-"+strconv.Itoa(s.seq))
+	rep, err := nc.RequestMsg(msg, 5*time.Second)
+	if err != nil {
+		return err
+	}
+	var ack struct {
+		Seq   uint64 `json:"seq"`
+		Error *struct {
+			Description string `json:"description"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(rep.Data, &ack) != nil || ack.Error != nil || ack.Seq == 0 {
+		return fmt.Errorf("no stored acknowledgement: %s", redact(string(rep.Data)))
+	}
+	return nil
+}
+
+// forge publishes the four forged deliveries of AT-023 to the endpoint self and says which were stored. other is the
+// identity they borrow. It waits a little first, so that every forged iat is later than the endpoint's current one:
+// the only reason left to refuse each is the one it breaks.
+func (s *at26) forge(self, other credTarget) ([]forgedCredential, bool) {
+	a := s.a
+	time.Sleep(1200 * time.Millisecond)
+	fc, err := forgedCredentials(s.acct, self, other)
+	if !a.C.Check("forged: the four crafted deliveries for "+self.Address+" are made", err == nil && len(fc) == 4, errDetail(err)) {
+		return nil, false
+	}
+	nc, err := nats.Connect(a.tlsURL(), nats.RootCAs(a.caPath()), nats.UserCredentials(s.adminCreds), nats.MaxReconnects(0), nats.Timeout(5*time.Second))
+	if !a.C.Check("forged: the harness connects with the account's admin creds", err == nil, errDetail(err)) {
+		return nil, false
+	}
+	defer nc.Close()
+	ok := true
+	for _, f := range fc {
+		registerSecrets(a.secrets, "forged "+f.Case, []byte(f.JWT))
+		perr := s.publish(nc, self.Address, f.JWT)
+		ok = a.C.Check("forged: the "+f.Case+" delivery to "+self.Address+" is stored in its inbox with "+credentialHeader+": "+credentialVersion, perr == nil, errDetail(perr)) && ok
+	}
+	return fc, ok
+}
+
+// replacedNothing records the checks every forged-delivery path shares: the creds file is byte-identical, the old
+// credential is still accepted, and the endpoint's own sign-in still works.
+func (s *at26) replacedNothing(path, where string, before credsState, old string) {
+	a := s.a
+	after, err := readCredsState(path)
+	a.C.Check("forged ("+where+"): the creds file is byte-identical after all four deliveries", err == nil && after.Sum == before.Sum, errDetail(err))
+	a.C.Check("forged ("+where+"): the endpoint still connects with its current credential", s.connect(path) == nil, "")
+	a.C.Check("forged ("+where+"): the old credential is not revoked: a connection with it is accepted", s.connect(old) == nil, "")
+}
+
+// reportsAll checks that text holds a refusal report for every forged case, each with its own reason.
+func (s *at26) reportsAll(where, text string, fc []forgedCredential) {
+	for _, f := range fc {
+		s.a.C.Check("forged ("+where+"): the "+f.Case+" delivery is refused, reason \""+f.Want+"\"", strings.Contains(text, f.Want), "")
+	}
+	s.a.C.Check("forged ("+where+"): every refusal says nothing was replaced", refusalReports(text) >= len(fc), strconv.Itoa(refusalReports(text))+" report lines")
+}
+
+// sessionRefusals waits for a serve session to report every forged delivery, in its output or its channel.
+func (s *at26) sessionRefusals(p *Proc, n int) string {
+	p.WaitFor(40*time.Second, func(o, e string) bool { return refusalReports(o) >= n || refusalReports(e) >= n })
+	if refusalReports(p.Stdout()) >= refusalReports(p.Stderr()) {
+		return p.Stdout()
+	}
+	return p.Stderr()
+}
+
+// resign runs mashctl endpoint resign for who from the mashctl host.
+func (s *at26) resign(label, who string, wait string) Result {
+	return s.a.Ctl(label, s.ha, s.a.Conn(), "endpoint", "resign", who, "--wait", wait)
+}
+
+// resignDone records the checks of a resign that finished: exit 0, "Re-signed".
+func (s *at26) resignDone(name string, r Result) bool {
+	return s.a.C.Check(name+": mashctl endpoint resign exits 0 and says Re-signed", r.Code == 0 && strings.Contains(r.Stdout, "Re-signed"), exitDetail(r)+"; "+snip(grepLine(r.Text(), "Re-signed")))
+}
+
+// resignNotProved records the checks of a resign that waited and did not see the endpoint use the new credential.
+func (s *at26) resignNotProved(name string, r Result) bool {
+	return s.a.C.Check(name+": mashctl endpoint resign exits 1 saying the endpoint was not seen using the new credential, and cancels nothing",
+		r.Code == 1 && strings.Contains(r.Text(), notProvedText) && strings.Contains(r.Text(), "nothing was cancelled") && !strings.Contains(r.Stdout, "Re-signed"), exitDetail(r))
+}
+
+func (s *at26) env(name string, creds string, more ...string) []string {
+	return s.a.SessionEnv(s.he, "dev", name, append([]string{"MASH_CREDS=" + creds}, more...)...)
+}
+
+// AT026 is ongoing delivery.
+var AT026 = Scenario{
+	ID: "at026",
+	Scenario: "AT-026, ongoing delivery (REQ-020): one local server from the setup script as it is, no policy file; endpoints alice.dev.alice (the sender), alice.dev.bob (runs mash serve), " +
+		"alice.dev.carol (offline) and alice.dev.dave (runs only mash inbox), each made the contract's way on an endpoint machine apart from the mashctl host. " +
+		"AT-023's wrong and forged cases are published to each path with the admin creds (a credential for another endpoint, for another account, with a bad signature, and for a key that is not the local seed's): " +
+		"the creds file stays byte-identical, the endpoint still connects, the old credential is still accepted. " +
+		"Then mashctl endpoint resign: online, the serve swaps and reconnects, the old credential is refused after the proof and not before, and the endpoint's next message is still [verified] at alice; " +
+		"offline, a short wait is not proved and cancels nothing, the credential is taken at the endpoint's next connect, and a second run proves and cancels; " +
+		"inbox only, the same through mash inbox.",
+	Body: func(a *AT) { a.at026() },
+}
+
+func (a *AT) at026() {
+	he, e1 := a.Home("home-e") // the endpoint machine
+	ha, e2 := a.Home("home-a") // the mashctl host
+	if !a.C.Check("two scratch homes are made", e1 == nil && e2 == nil, "") || !a.StartServer(ha) {
+		return
+	}
+	s := &at26{a: a, ha: ha, he: he, adminCreds: filepath.Join(a.srvDir, fileAdminCreds), rnd: strconv.FormatInt(time.Now().UnixNano()%1_000_000_000, 36)}
+	acct, err := readSeedFile(filepath.Join(a.srvDir, fileAccountNK))
+	if !a.C.Check("the account key of the server directory is read, to sign the crafted deliveries", err == nil, errDetail(err)) {
+		return
+	}
+	s.acct = acct
+
+	eps := map[string]ep{}
+	for _, name := range []string{"alice", "bob", "carol", "dave"} {
+		e, ok := a.provision(ha, he, "alice", "dev", name, false)
+		if !ok {
+			return
+		}
+		a.C.Check("the scan is armed: "+name+"'s creds file is registered", a.watchFile(name+" creds", e.creds), "")
+		eps[name] = e
+	}
+	// no policy file anywhere in the run's configuration (the contract: AT-026 runs with no policy file)
+	var found []string
+	for _, h := range []Home{ha, he} {
+		found = append(found, policyFiles(h.Config)...)
+	}
+	a.C.Check("no policy file exists in the run's configuration (the mashctl host or the endpoint machine)", len(found) == 0, strings.Join(found, ", "))
+
+	self := func(name string) credTarget { return credTarget{Address: "alice.dev." + name, Pub: s.keyOf(eps[name])} }
+	s.online(eps, self("bob"), self("carol"))
+	s.offline(eps, self("carol"), self("dave"))
+	s.inboxOnly(eps, self("dave"), self("bob"))
+}
+
+// keyOf is the public key of an endpoint's seed (from its creds file).
+func (s *at26) keyOf(e ep) string {
+	st, err := readCredsState(e.creds)
+	if err != nil {
+		return ""
+	}
+	return st.Seed
+}
+
+// online is case 1: the endpoint runs mash serve.
+func (s *at26) online(eps map[string]ep, bob, other credTarget) {
+	a := s.a
+	bobEnv := s.env("bob", eps["bob"].creds)
+	aliceEnv := s.env("alice", eps["alice"].creds)
+	before, err := readCredsState(eps["bob"].creds)
+	if !a.C.Check("online: bob's creds file is read", err == nil, errDetail(err)) {
+		return
+	}
+	old, err := s.keep("bob-old.creds", eps["bob"].creds)
+	if !a.C.Check("online: bob's creds file is kept as the old credential", err == nil, errDetail(err)) {
+		return
+	}
+	p, _, err := a.StartSession(s.he, "dev", "bob", "MASH_CREDS="+eps["bob"].creds)
+	if !a.C.Check("online: bob's mash serve starts and completes the MCP handshake", err == nil, errDetail(err)) {
+		return
+	}
+	defer p.Stop()
+	m1 := "at026-before-" + s.rnd
+	r := a.Mash("alice-sends-before", s.he, aliceEnv, "send", "alice.dev.bob", m1)
+	a.C.Check("online: alice mails bob before the re-sign", r.Code == 0, exitDetail(r))
+	a.C.Check("online: bob's serve shows that mail", p.WaitFor(30*time.Second, func(o, _ string) bool { return strings.Contains(o, m1) }), "")
+	a.C.Check("order: before the re-sign, the old credential is accepted by the server", s.connect(old) == nil, "")
+
+	fc, ok := s.forge(bob, other)
+	if ok {
+		text := s.sessionRefusals(p, len(fc))
+		s.reportsAll("serve", text, fc)
+		s.replacedNothing(eps["bob"].creds, "serve", before, old)
+		a.C.Check("forged (serve): the serve is still running", !p.Exited(), "")
+	}
+
+	rr := s.resign("resign-bob", "alice.dev.bob", "60s")
+	s.resignDone("online", rr)
+	after, err := readCredsState(eps["bob"].creds)
+	a.C.Check("online: bob's creds file holds a JWT for the same key (and the same seed) with a newer iat", err == nil && sameKeyNewer(before, after), fmt.Sprintf("iat %d -> %d, err %s", before.Iat, after.Iat, errDetail(err)))
+	a.C.Check("online: bob's serve reported taking the credential", p.WaitFor(10*time.Second, func(o, e string) bool { return strings.Contains(o, tookText) || strings.Contains(e, tookText) }), "")
+	a.C.Check("online: the serve process is still running after the swap", !p.Exited(), "")
+	a.C.Check("order: after the proof, a connection with the new credential is accepted", s.connect(eps["bob"].creds) == nil, "")
+	refused, d := s.refusedWithin(old, 30*time.Second)
+	a.C.Check("order: after the proof, the old credential is refused by the server (authorization violation)", refused, d)
+
+	// bob's mail after the swap is signed by the same key: alice sees it as verified
+	on := false
+	for end := time.Now().Add(30 * time.Second); time.Now().Before(end); time.Sleep(time.Second) {
+		who, _ := a.who(s.he, aliceEnv)
+		for _, w := range who {
+			if w.Address == "alice.dev.bob" && w.Online {
+				on = true
+			}
+		}
+		if on {
+			break
+		}
+	}
+	a.C.Check("online: after the swap bob is online again (mash who as alice)", on, "")
+	m2 := "at026-after-" + s.rnd
+	r = a.Mash("bob-sends-after", s.he, bobEnv, "send", "alice.dev.alice", m2)
+	a.C.Check("online: bob sends alice a message after the swap", r.Code == 0, exitDetail(r))
+	var labels []string
+	for end := time.Now().Add(30 * time.Second); time.Now().Before(end); time.Sleep(time.Second) {
+		li := a.Mash("alice-inbox-after", s.he, aliceEnv, "inbox", "--limit", "100")
+		n, ok := inboxNumberOf(li.Stdout, m2)
+		if !ok {
+			continue
+		}
+		rd := a.Mash("alice-read-after", s.he, aliceEnv, "read", strconv.Itoa(n))
+		if strings.Contains(rd.Stdout, m2) {
+			if t := readTrust(rd.Stdout); t != "" {
+				labels = []string{t}
+				break
+			}
+		}
+	}
+	a.C.Check("online: the message bob sent after the swap is [verified] at alice (trust line of mash read; the signature is unchanged: same key)", len(labels) == 1 && labels[0] == "verified", strings.Join(labels, ","))
+}
+
+var readTrustRE = regexp.MustCompile(`(?m)^trust:[ \t]+(\S+)`)
+
+// readTrust is the trust label on the "trust:" line of `mash read`, or "".
+func readTrust(text string) string {
+	if m := readTrustRE.FindStringSubmatch(text); m != nil {
+		return m[1]
+	}
+	return ""
+}
+
+// inboxNumberOf is the message number of the row of a mash inbox listing whose text holds marker: the first field of
+// the line, when it is a number.
+func inboxNumberOf(listing, marker string) (int, bool) {
+	for _, l := range strings.Split(listing, "\n") {
+		if !strings.Contains(l, marker) {
+			continue
+		}
+		f := strings.Fields(strings.TrimPrefix(strings.TrimSpace(l), "#"))
+		if len(f) == 0 {
+			continue
+		}
+		if n, err := strconv.Atoi(f[0]); err == nil {
+			return n, true
+		}
+	}
+	return 0, false
+}
+
+// offline is case 2: the endpoint is not running.
+func (s *at26) offline(eps map[string]ep, carol, other credTarget) {
+	a := s.a
+	path := eps["carol"].creds
+	before, err := readCredsState(path)
+	if !a.C.Check("offline: carol's creds file is read", err == nil, errDetail(err)) {
+		return
+	}
+	old, err := s.keep("carol-old.creds", path)
+	if !a.C.Check("offline: carol's creds file is kept as the old credential", err == nil, errDetail(err)) {
+		return
+	}
+	// forged deliveries wait in her inbox; her next connect handles them
+	fc, ok := s.forge(carol, other)
+	if ok {
+		p, _, err := a.StartSession(s.he, "dev", "carol", "MASH_CREDS="+path)
+		if a.C.Check("forged (offline, next connect): carol's mash serve connects and completes the MCP handshake", err == nil, errDetail(err)) {
+			text := s.sessionRefusals(p, len(fc))
+			s.reportsAll("offline, next connect", text, fc)
+			s.replacedNothing(path, "offline, next connect", before, old)
+		}
+		if p != nil {
+			p.Stop()
+		}
+	}
+	rr := s.resign("resign-carol-short", "alice.dev.carol", "3s")
+	s.resignNotProved("offline", rr)
+	st, err := readCredsState(path)
+	a.C.Check("offline: carol's creds file is unchanged while she is offline", err == nil && st.Sum == before.Sum, errDetail(err))
+	a.C.Check("order: not proved, the old credential is still accepted", s.connect(old) == nil, "")
+
+	p, _, err := a.StartSession(s.he, "dev", "carol", "MASH_CREDS="+path)
+	if !a.C.Check("offline: carol's mash serve starts again", err == nil, errDetail(err)) {
+		return
+	}
+	defer p.Stop()
+	a.C.Check("offline: at its next connect carol's serve takes the credential", p.WaitFor(40*time.Second, func(o, e string) bool { return strings.Contains(o, tookText) || strings.Contains(e, tookText) }), "")
+	after, err := readCredsState(path)
+	a.C.Check("offline: carol's creds file holds a JWT for the same key with a newer iat", err == nil && sameKeyNewer(before, after), fmt.Sprintf("iat %d -> %d, err %s", before.Iat, after.Iat, errDetail(err)))
+	a.C.Check("order: the endpoint uses the new credential and nothing is proved yet: the old credential is still accepted", s.connect(old) == nil, "")
+	rr = s.resign("resign-carol-again", "alice.dev.carol", "60s")
+	s.resignDone("offline, second run", rr)
+	refused, d := s.refusedWithin(old, 30*time.Second)
+	a.C.Check("order: after the proof, the old credential is refused", refused, d)
+	a.C.Check("offline: after the proof a connection with the new credential is accepted", s.connect(path) == nil, "")
+}
+
+// inboxOnly is case 3: the endpoint only ever runs mash inbox.
+func (s *at26) inboxOnly(eps map[string]ep, dave, other credTarget) {
+	a := s.a
+	path := eps["dave"].creds
+	env := s.env("dave", path)
+	before, err := readCredsState(path)
+	if !a.C.Check("inbox: dave's creds file is read", err == nil, errDetail(err)) {
+		return
+	}
+	old, err := s.keep("dave-old.creds", path)
+	if !a.C.Check("inbox: dave's creds file is kept as the old credential", err == nil, errDetail(err)) {
+		return
+	}
+	fc, ok := s.forge(dave, other)
+	if ok {
+		r := a.Mash("dave-inbox-forged", s.he, env, "inbox")
+		a.C.Check("forged (inbox): mash inbox still exits 0", r.Code == 0, exitDetail(r))
+		s.reportsAll("inbox", r.Text(), fc)
+		s.replacedNothing(path, "inbox", before, old)
+	}
+	rr := s.resign("resign-dave-short", "alice.dev.dave", "3s")
+	s.resignNotProved("inbox only", rr)
+	st, err := readCredsState(path)
+	a.C.Check("inbox: dave's creds file is unchanged until he runs a command", err == nil && st.Sum == before.Sum, errDetail(err))
+	a.C.Check("order: not proved, the old credential is still accepted", s.connect(old) == nil, "")
+
+	r := a.Mash("dave-inbox-takes", s.he, env, "inbox")
+	a.C.Check("inbox: mash inbox exits 0", r.Code == 0, exitDetail(r))
+	a.C.Check("inbox: mash inbox takes the credential and says so", strings.Contains(r.Text(), tookText), snip(grepLine(r.Text(), "credential")))
+	after, err := readCredsState(path)
+	a.C.Check("inbox: dave's creds file holds a JWT for the same key with a newer iat", err == nil && sameKeyNewer(before, after), fmt.Sprintf("iat %d -> %d, err %s", before.Iat, after.Iat, errDetail(err)))
+	a.C.Check("order: taken, not proved yet: the old credential is still accepted", s.connect(old) == nil, "")
+
+	// An endpoint that runs only mash inbox is seen when a command of it is connected: the commands run back to back
+	// while resign waits.
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			a.Mash("dave-inbox-loop", s.he, env, "inbox")
+		}
+	}()
+	rr = s.resign("resign-dave-again", "alice.dev.dave", "90s")
+	close(stop)
+	wg.Wait()
+	s.resignDone("inbox only, second run", rr)
+	refused, d := s.refusedWithin(old, 30*time.Second)
+	a.C.Check("order: after the proof, the old credential is refused", refused, d)
+	a.C.Check("inbox: after the proof a connection with the new credential is accepted", s.connect(path) == nil, "")
+}
