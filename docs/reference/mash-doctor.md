@@ -88,6 +88,20 @@ acme.demo.bob    0         0
 No problems.
 ```
 
+### Several endpoints installed here, none failed, some checks skipped
+
+Stream: stdout. Exit code: 0.
+
+```text
+Endpoints installed here: 2.
+
+ENDPOINT         PROBLEMS  WARNINGS  FIRST ISSUE
+acme.demo.alice  0         0
+acme.demo.bob    0         0
+
+No problems. 2 checks were skipped.
+```
+
 ### Several endpoints installed here, one with a problem
 
 Stream: stdout. Exit code: 1.

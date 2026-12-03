@@ -793,6 +793,10 @@ func (r DoctorResult) severalText() string {
 		line(config.Clean(r.addrs[i]), fmt.Sprint(e.Problems), fmt.Sprint(e.Warnings), e.firstIssue())
 	}
 	b.WriteString("\n")
+	skipped := 0 // summed across the endpoints, as the problems and warnings are
+	for _, e := range r.several {
+		skipped += e.skipped()
+	}
 	var parts []string
 	if r.Problems > 0 {
 		parts = append(parts, plural(r.Problems, "problem"))
@@ -801,9 +805,9 @@ func (r DoctorResult) severalText() string {
 		parts = append(parts, plural(r.Warnings, "warning"))
 	}
 	if len(parts) == 0 {
-		b.WriteString("No problems.")
+		b.WriteString("No problems." + skippedNote(0, skipped))
 	} else {
-		b.WriteString(strings.Join(parts, ", ") + ". See it: " + r.hint)
+		b.WriteString(strings.Join(parts, ", ") + "." + skippedNote(r.Problems, skipped) + " See it: " + r.hint)
 	}
 	return b.String()
 }

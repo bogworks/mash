@@ -564,7 +564,7 @@ func TestBuiltBinaryPrintsTheReleaseVersion(t *testing.T) {
 	if out, err := exec.Command("go", "build", "-buildvcs=false", "-o", plain, ".").CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	if out, _ := exec.Command(plain, "version").Output(); !strings.HasPrefix(string(out), "mash v0.0.0-dev") {
+	if out, _ := exec.Command(plain, "version").Output(); string(out) != "mash v0.0.0-dev\n" {
 		t.Fatalf("%q", out)
 	}
 }

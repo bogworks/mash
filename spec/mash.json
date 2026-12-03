@@ -1245,7 +1245,14 @@
         "stream": "stdout",
         "exit": 0,
         "issue": "#1785",
-        "note": "At a shell with no --endpoint and no MASH_ENDPOINT, doctor checks every installed endpoint as 'mash doctor --endpoint <address>' would, and shows one row each, sorted by address. ADR 0192, amending ADR 0187: for doctor only this is no longer a usage error (exit 2). Every other command keeps exit 2."
+        "note": "At a shell with no --endpoint and no MASH_ENDPOINT, doctor checks every installed endpoint as 'mash doctor --endpoint <address>' would, and shows one row each, sorted by address. ADR 0192, amending ADR 0187: for doctor only this is no longer a usage error (exit 2). Every other command keeps exit 2. The last line counts skipped checks as a single endpoint's does (ADR 0221)."
+       },
+       {
+        "case": "Several endpoints installed here, none failed, some checks skipped",
+        "text": "Endpoints installed here: 2.\n\nENDPOINT         PROBLEMS  WARNINGS  FIRST ISSUE\nacme.demo.alice  0         0\nacme.demo.bob    0         0\n\nNo problems. 2 checks were skipped.",
+        "stream": "stdout",
+        "exit": 0,
+        "note": "ADR 0221, amending ADR 0192. The skipped checks of every endpoint are summed into the last line, as the problems and the warnings are; with a warning it reads `1 warning. 2 checks were skipped. See it: mash doctor --endpoint <address>`, and with a problem the count is not said. A skip changes neither the verdict nor the exit status. The claude row is machine-wide and counts once for each endpoint, as ADR 0192 says."
        },
        {
         "case": "Several endpoints installed here, one with a problem",

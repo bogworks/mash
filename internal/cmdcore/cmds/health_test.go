@@ -470,7 +470,8 @@ func TestDoctorMatchesSpec(t *testing.T) {
 			if mcp != oc["text"] {
 				t.Errorf("%s: mcp spec text %q, cli spec text %q", oc["case"], mcp, oc["text"])
 			}
-		case "Several endpoints installed here and none chosen, all well", "Several endpoints installed here, one with a problem", "Several endpoints installed here, --json":
+		case "Several endpoints installed here and none chosen, all well", "Several endpoints installed here, one with a problem", "Several endpoints installed here, --json",
+			"Several endpoints installed here, none failed, some checks skipped":
 			// made by the command from every installed endpoint (cmd/mash/doctor_several_test.go), not by one report
 			continue
 		case "Claude Code is recent enough", "Claude Code is too old", "Claude Code is newer than tested", "No claude command", "The version of claude is unreadable":

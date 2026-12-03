@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -32,6 +33,33 @@ func severalInstalled(t *testing.T, w *world, names ...string) (map[string]strin
 	return map[string]string{"HOME": home, "MASH_SERVER": w.env[names[0]]["MASH_SERVER"], "MASH_CA": w.e.CAFile}, dir
 }
 
+// skippedNote is the sentence the last line adds for the rows in state skip across every endpoint (at a shell the
+// delivery row is skipped, and the claude row when there is no claude), read from the --json answer.
+func skippedNote(t *testing.T, env map[string]string) string {
+	t.Helper()
+	var o struct {
+		Endpoints []struct{ Checks []struct{ State string } }
+	}
+	if err := json.Unmarshal([]byte(runMash(env, "doctor", "--json").out), &o); err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, e := range o.Endpoints {
+		for _, c := range e.Checks {
+			if c.State == "skip" {
+				n++
+			}
+		}
+	}
+	switch n {
+	case 0:
+		return ""
+	case 1:
+		return " 1 check was skipped."
+	}
+	return fmt.Sprintf(" %d checks were skipped.", n)
+}
+
 func TestDoctorSeveralAllClean(t *testing.T) {
 	w := tlsWorld(t, "a", "b")
 	env, _ := severalInstalled(t, w, "a", "b")
@@ -41,7 +69,7 @@ func TestDoctorSeveralAllClean(t *testing.T) {
 		return strings.TrimRight(a+strings.Repeat(" ", w1-len(a))+p+strings.Repeat(" ", 10-len(p))+wn+strings.Repeat(" ", 10-len(wn))+f, " ") + "\n"
 	}
 	want := "Endpoints installed here: 2.\n\n" + row("ENDPOINT", "PROBLEMS", "WARNINGS", "FIRST ISSUE") +
-		row(tTo("a"), "0", "0", "") + row(tTo("b"), "0", "0", "") + "\nNo problems.\n"
+		row(tTo("a"), "0", "0", "") + row(tTo("b"), "0", "0", "") + "\nNo problems." + skippedNote(t, env) + "\n"
 	if r.code != 0 || r.out != want || r.errs != "" {
 		t.Fatalf("doctor:\n%+v\nwant %q", r, want)
 	}
@@ -130,7 +158,7 @@ func TestDoctorSeveralOneWarning(t *testing.T) {
 			"0         1         launcher: the plugin could not use its own mash,…\n"
 	}
 	if r.code != 0 || !strings.Contains(r.out, row("a")+row("b")) ||
-		!strings.HasSuffix(r.out, "\n\n2 warnings. See it: mash doctor --endpoint "+tTo("a")+"\n") ||
+		!strings.HasSuffix(r.out, "\n\n2 warnings."+skippedNote(t, env)+" See it: mash doctor --endpoint "+tTo("a")+"\n") ||
 		r.errs != "" {
 		t.Fatalf("doctor: %+v", r)
 	}
