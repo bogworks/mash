@@ -493,6 +493,9 @@ func check(ctx context.Context, o Options) error {
 		}
 	}
 	r.step("the plugin manifests name the release version", merr)
+	// The signed-from record at X is well-formed (ADR 0199), whatever the version: no later step reads it below 0.6.0.
+	_, _, sferr := signedFromAt(o, x)
+	r.step("the signed-from record at X is well-formed", sferr)
 	// Release preparation ran: the change log fragments are assembled and the ADR index is regenerated (ADR 0068).
 	r.step("the change log fragments are assembled", changelogAssembled(o, x))
 	r.step("the ADR index is current", adrIndexFresh(o, x))
