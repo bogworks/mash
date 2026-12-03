@@ -64,12 +64,13 @@ func scorecardIfExpr(s string) string {
 }
 
 // ADR 0222 adds one conditional form beside the literal lists: a queue job's runs-on picks [self-hosted, mash-queue] when the pull
-// request head branch starts with mergify/merge-queue/ and otherwise one literal list (rh-linux or rh-gate), written exactly as
+// request head branch starts with mergify/merge-queue/, its head is in this repository and its author is mergify[bot] (a PR author
+// controls the branch name, so the name alone is not enough; the guard of adr-lint.yml), and otherwise one literal list (rh-linux or rh-gate), written exactly as
 // queueRunsOnForm. queueLabels reads it.
 
 // queueRunsOnForm is the one conditional runs-on ADR 0222 allows: two JSON arrays, the first the queue list, the second the
 // list the job has today.
-var queueRunsOnForm = regexp.MustCompile(`^\$\{\{ startsWith\(github\.head_ref, 'mergify/merge-queue/'\) && fromJSON\('(\[[^'\]]*\])'\) \|\| fromJSON\('(\[[^'\]]*\])'\) \}\}$`)
+var queueRunsOnForm = regexp.MustCompile(`^\$\{\{ startsWith\(github\.head_ref, 'mergify/merge-queue/'\) && github\.event\.pull_request\.head\.repo\.full_name == github\.repository && github\.event\.pull_request\.user\.login == 'mergify\[bot\]' && fromJSON\('(\[[^'\]]*\])'\) \|\| fromJSON\('(\[[^'\]]*\])'\) \}\}$`)
 
 // queueLabels reads a runs-on string in the ADR 0222 form. ok is true only when the first array is exactly [self-hosted, mash-queue]
 // and the second is exactly the linux or the gate list; normal is that second list in fmt.Sprint form.
@@ -407,9 +408,9 @@ func TestSelfHostedGuard_catchesEachViolation(t *testing.T) {
   f:
     runs-on: [self-hosted, rh-linux-eph]
   g:
-    runs-on: ${{ startsWith(github.head_ref, 'mergify/merge-queue/') && fromJSON('["self-hosted","mash-queue"]') || fromJSON('["self-hosted","rh-linux"]') }}
+    runs-on: ${{ startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'mergify[bot]' && fromJSON('["self-hosted","mash-queue"]') || fromJSON('["self-hosted","rh-linux"]') }}
   h:
-    runs-on: ${{ startsWith(github.head_ref, 'mergify/merge-queue/') && fromJSON('["self-hosted","mash-queue"]') || fromJSON('["self-hosted","rh-gate"]') }}
+    runs-on: ${{ startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'mergify[bot]' && fromJSON('["self-hosted","mash-queue"]') || fromJSON('["self-hosted","rh-gate"]') }}
 `
 	if v := selfHostedViolations("ok.yml", ok); len(v) != 0 {
 		t.Fatalf("a compliant workflow was refused: %v", v)
@@ -420,14 +421,17 @@ func TestSelfHostedGuard_catchesEachViolation(t *testing.T) {
 		"a macos runs-on":                         {"jobs:\n  a:\n    runs-on: macos-14\n", "macos-14"},
 		"a windows runs-on":                       {"jobs:\n  a:\n    runs-on: windows-2022\n", "windows-2022"},
 		"a fallback":                              {"jobs:\n  a:\n    runs-on: ${{ vars.X || 'y' }}\n", "fallback"},
-		"a queue form with a hosted fallback":     {"jobs:\n  a:\n    runs-on: ${{ startsWith(github.head_ref, 'mergify/merge-queue/') && fromJSON('[\"self-hosted\",\"mash-queue\"]') || fromJSON('[\"ubuntu-latest\"]') }}\n", "ubuntu-latest"},
-		"a queue form with a hosted queue list":   {"jobs:\n  a:\n    runs-on: ${{ startsWith(github.head_ref, 'mergify/merge-queue/') && fromJSON('[\"ubuntu-22.04\"]') || fromJSON('[\"self-hosted\",\"rh-linux\"]') }}\n", "ubuntu-22.04"},
-		"a queue form with a wrong fallback list": {"jobs:\n  a:\n    runs-on: ${{ startsWith(github.head_ref, 'mergify/merge-queue/') && fromJSON('[\"self-hosted\",\"mash-queue\"]') || fromJSON('[\"self-hosted\",\"other\"]') }}\n", "fallback"},
-		"a queue form with the eph fallback":      {"jobs:\n  a:\n    runs-on: ${{ startsWith(github.head_ref, 'mergify/merge-queue/') && fromJSON('[\"self-hosted\",\"mash-queue\"]') || fromJSON('[\"self-hosted\",\"rh-linux-eph\"]') }}\n", "fallback"},
-		"a queue form with a variable fallback":   {"jobs:\n  a:\n    runs-on: ${{ startsWith(github.head_ref, 'mergify/merge-queue/') && fromJSON('[\"self-hosted\",\"mash-queue\"]') || vars.RUNNER }}\n", "fallback"},
-		"a queue form on another branch prefix":   {"jobs:\n  a:\n    runs-on: ${{ startsWith(github.head_ref, 'main') && fromJSON('[\"self-hosted\",\"mash-queue\"]') || fromJSON('[\"self-hosted\",\"rh-linux\"]') }}\n", "fallback"},
-		"a queue form with an extra label":        {"jobs:\n  a:\n    runs-on: ${{ startsWith(github.head_ref, 'mergify/merge-queue/') && fromJSON('[\"self-hosted\",\"mash-queue\",\"gpu\"]') || fromJSON('[\"self-hosted\",\"rh-linux\"]') }}\n", "fallback"},
-		"a queue form on the ref name":            {"jobs:\n  a:\n    runs-on: ${{ startsWith(github.ref_name, 'mergify/merge-queue/') && fromJSON('[\"self-hosted\",\"mash-queue\"]') || fromJSON('[\"self-hosted\",\"rh-linux\"]') }}\n", "fallback"},
+		"a queue form with a hosted fallback":     {"jobs:\n  a:\n    runs-on: ${{ startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'mergify[bot]' && fromJSON('[\"self-hosted\",\"mash-queue\"]') || fromJSON('[\"ubuntu-latest\"]') }}\n", "ubuntu-latest"},
+		"a queue form with a hosted queue list":   {"jobs:\n  a:\n    runs-on: ${{ startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'mergify[bot]' && fromJSON('[\"ubuntu-22.04\"]') || fromJSON('[\"self-hosted\",\"rh-linux\"]') }}\n", "ubuntu-22.04"},
+		"a queue form with a wrong fallback list": {"jobs:\n  a:\n    runs-on: ${{ startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'mergify[bot]' && fromJSON('[\"self-hosted\",\"mash-queue\"]') || fromJSON('[\"self-hosted\",\"other\"]') }}\n", "fallback"},
+		"a queue form with the eph fallback":      {"jobs:\n  a:\n    runs-on: ${{ startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'mergify[bot]' && fromJSON('[\"self-hosted\",\"mash-queue\"]') || fromJSON('[\"self-hosted\",\"rh-linux-eph\"]') }}\n", "fallback"},
+		"a queue form with a variable fallback":   {"jobs:\n  a:\n    runs-on: ${{ startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'mergify[bot]' && fromJSON('[\"self-hosted\",\"mash-queue\"]') || vars.RUNNER }}\n", "fallback"},
+		"a queue form on another branch prefix":   {"jobs:\n  a:\n    runs-on: ${{ startsWith(github.head_ref, 'main') && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'mergify[bot]' && fromJSON('[\"self-hosted\",\"mash-queue\"]') || fromJSON('[\"self-hosted\",\"rh-linux\"]') }}\n", "fallback"},
+		"a queue form with an extra label":        {"jobs:\n  a:\n    runs-on: ${{ startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'mergify[bot]' && fromJSON('[\"self-hosted\",\"mash-queue\",\"gpu\"]') || fromJSON('[\"self-hosted\",\"rh-linux\"]') }}\n", "fallback"},
+		"a queue form missing the repo check":    {"jobs:\n  a:\n    runs-on: ${{ startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.user.login == 'mergify[bot]' && fromJSON('[\"self-hosted\",\"mash-queue\"]') || fromJSON('[\"self-hosted\",\"rh-linux\"]') }}\n", "fallback"},
+		"a queue form missing the author check":  {"jobs:\n  a:\n    runs-on: ${{ startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository && fromJSON('[\"self-hosted\",\"mash-queue\"]') || fromJSON('[\"self-hosted\",\"rh-linux\"]') }}\n", "fallback"},
+		"a queue form with another author":       {"jobs:\n  a:\n    runs-on: ${{ startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'randyb' && fromJSON('[\"self-hosted\",\"mash-queue\"]') || fromJSON('[\"self-hosted\",\"rh-linux\"]') }}\n", "fallback"},
+		"a queue form on the ref name":            {"jobs:\n  a:\n    runs-on: ${{ startsWith(github.ref_name, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'mergify[bot]' && fromJSON('[\"self-hosted\",\"mash-queue\"]') || fromJSON('[\"self-hosted\",\"rh-linux\"]') }}\n", "fallback"},
 		"a variable":                              {"jobs:\n  a:\n    runs-on: ${{ vars.RUNNER_LINUX }}\n", "not a list"},
 		"a bare self-hosted":                      {"jobs:\n  a:\n    runs-on: self-hosted\n", "not a list"},
 		"a wrong list":                            {"jobs:\n  a:\n    runs-on: [self-hosted, linux]\n", "is not"},

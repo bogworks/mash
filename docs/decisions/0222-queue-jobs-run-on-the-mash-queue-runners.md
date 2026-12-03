@@ -33,17 +33,23 @@ runners?
 Chosen option: "One conditional `runs-on`". Each job the queue requires (below) writes its `runs-on` as exactly:
 
 ```yaml
-runs-on: ${{ startsWith(github.head_ref, 'mergify/merge-queue/') && fromJSON('["self-hosted","mash-queue"]') || fromJSON('["self-hosted","rh-linux"]') }}
+runs-on: ${{ startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'mergify[bot]' && fromJSON('["self-hosted","mash-queue"]') || fromJSON('["self-hosted","rh-linux"]') }}
 ```
 
 with `rh-gate` in place of `rh-linux` for a gate job. When the pull request head branch starts with
-`mergify/merge-queue/` the job runs on a runner labelled `mash-queue`; otherwise it keeps today's list. Two runners carry
+`mergify/merge-queue/`, its head repository is this repository, and its author is `mergify[bot]`, the job runs on a
+runner labelled `mash-queue`; otherwise it keeps today's list. Two runners carry
 `mash-queue` and no `rh-linux` or `rh-gate` label, so a pull-request run cannot take them and a queue run cannot take the
 others.
 
 The jobs are `changes`, `test`, `reproducible`, `adr-numbers`, `docs-lint` and `pr-check` of ci.yml, and `changes` and
 `lint` of lint.yml. `label-reset`, `adr-lint`, `conformance`, the security jobs, release.yml, nightly.yml and
 scorecard.yml are unchanged.
+
+**Why three conditions.** A pull request's author controls its head branch name, so the name alone would let an ordinary
+pull request, or a fork's, name a branch `mergify/merge-queue/x` and occupy the dedicated queue runners. The same guard as
+`adr-lint.yml` applies: the head repository must be this repository and the pull request's author must be `mergify[bot]`.
+Both fields exist under `pull_request`; under `merge_group` they are empty, so that event keeps today's labels.
 
 **`head_ref`, not `ref_name`.** Mergify's queue runs on a draft pull request, so the event is `pull_request`. There
 `github.ref_name` is `<n>/merge`, which says nothing about the branch, and `github.head_ref` is the pull request's head
@@ -59,7 +65,7 @@ branch of that event.
 
 This amends ADR 0079: its rule of a literal list and no `||` now has this one exception, the form above and no other. The
 guard test accepts only that exact string, whose first array is `["self-hosted","mash-queue"]` and whose second is the
-linux or the gate list; a hosted label, a variable, another prefix, `ref_name` or any other fallback inside or beside it is
+linux or the gate list, and which carries both extra conditions; a form missing the repository or the author check, or naming another author, a hosted label, a variable, another prefix, `ref_name` or any other fallback inside or beside it is
 still refused.
 
 ### Confirmation
