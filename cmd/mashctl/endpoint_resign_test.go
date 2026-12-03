@@ -772,3 +772,80 @@ func confFakeResign(t *testing.T, w *confWorld, addr string, connected bool) {
 		return []apply.ConnzConn{connOf(uc)}
 	})
 }
+
+// resignConnectedFake is fakeResign for an endpoint that connects with the new credential as soon as it is in the
+// inbox.
+func resignConnectedFake(t *testing.T, h *fleetEnv, a sap.Address) *resignFake {
+	t.Helper()
+	return fakeResign(t, func(int) []apply.ConnzConn {
+		msgs := h.inboxMessages(a)
+		if len(msgs) == 0 {
+			return nil
+		}
+		uc, err := jwt.DecodeUserClaims(string(msgs[len(msgs)-1].Data))
+		if err != nil {
+			t.Error(err)
+			return nil
+		}
+		return []apply.ConnzConn{connOf(uc)}
+	})
+}
+
+func TestEndpointResignRevocationAtOrAfterNewCredentialFails(t *testing.T) {
+	h := newFleetEnv(t)
+	a := ad("bob")
+	h.seed(a)
+	pub := userOf(t, h, a)
+	f := resignConnectedFake(t, h, a)
+	prev := keyRevokedAt
+	// before the run's own revocation nothing is revoked; after it, one server still holds a revocation at the new
+	// credential's iat, which the revocation write did not lower
+	keyRevokedAt = func(ctx context.Context, cfg config.Config, env func(string) string, n int, k string) (apply.KeyRevocationTimes, error) {
+		calls := f.revokeCalls()
+		if len(calls) == 0 {
+			return prev(ctx, cfg, env, n, k)
+		}
+		at := calls[0][pub].Add(time.Second)
+		return apply.KeyRevocationTimes{Latest: at, Earliest: calls[0][pub], Any: true}, nil
+	}
+	out, errb, code := h.run("endpoint", "resign", a.String())
+	_, uc := h.theMessage(a)
+	want := time.Unix(uc.IssuedAt, 0).UTC().Format(time.RFC3339)
+	flat := strings.Join(strings.Fields(errb), " ")
+	if code != 1 || out != "" || !strings.Contains(flat, "dated "+want) || !strings.Contains(flat, "the new one is refused there") ||
+		!strings.Contains(errb, "mashctl endpoint resign "+a.String()+" --again") {
+		t.Errorf("%d %q %q", code, out, errb)
+	}
+	if strings.Contains(out+errb, "Re-signed") {
+		t.Errorf("success reported: %q %q", out, errb)
+	}
+}
+
+func TestEndpointResignRevocationReadBackFailureFails(t *testing.T) {
+	h := newFleetEnv(t)
+	a := ad("bob")
+	h.seed(a)
+	f := resignConnectedFake(t, h, a)
+	prev := keyRevokedAt
+	keyRevokedAt = func(ctx context.Context, cfg config.Config, env func(string) string, n int, k string) (apply.KeyRevocationTimes, error) {
+		if len(f.revokeCalls()) == 0 {
+			return prev(ctx, cfg, env, n, k)
+		}
+		return apply.KeyRevocationTimes{}, errors.New("a server did not answer")
+	}
+	out, errb, code := h.run("endpoint", "resign", a.String())
+	if code != 1 || out != "" || !strings.Contains(strings.Join(strings.Fields(errb), " "), "cannot be confirmed") || !strings.Contains(errb, "a server did not answer") {
+		t.Errorf("%d %q %q", code, out, errb)
+	}
+}
+
+func TestEndpointResignRevocationJustBeforeNewCredentialSucceeds(t *testing.T) {
+	h := newFleetEnv(t)
+	a := ad("bob")
+	h.seed(a)
+	resignConnectedFake(t, h, a)
+	out, errb, code := h.run("endpoint", "resign", a.String())
+	if code != 0 || !strings.Contains(out, "Re-signed") || errb != "" {
+		t.Errorf("%d %q %q", code, out, errb)
+	}
+}

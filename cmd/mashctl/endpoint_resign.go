@@ -632,6 +632,17 @@ func (r *resignRun) revokeOld(res resignResult) (resignResult, error) {
 		return res, cliframe.Failf("%s uses the new credential, but the old one was not cancelled on every server: %v; run the same command again", addr, config.Clean(err.Error())).
 			WithHint("mashctl endpoint resign " + addr.String()).WithWrap()
 	}
+	// apply.RevokeUsers never lowers a cutoff, so a server that already holds a revocation of the key dated at or after
+	// the new credential's iat keeps it, and refuses the new credential. Read the revocation back to find out.
+	rev, err := keyRevokedAt(ctx, r.cfg, r.env, r.servers, res.pub)
+	if err != nil {
+		return res, cliframe.Failf("%s uses the new credential, but whether the old one is cancelled cannot be confirmed: %v; run the same command again", addr, config.Clean(err.Error())).
+			WithHint("mashctl endpoint resign " + addr.String()).WithWrap()
+	}
+	if rev.Any && rev.Latest.Unix() >= res.iat {
+		return res, cliframe.Failf("%s uses the new credential, but a server holds a revocation of its key dated %s, at or after the new credential, so the new one is refused there", addr, rev.Latest.UTC().Format(time.RFC3339)).
+			WithHint("mashctl endpoint resign " + addr.String() + " --again").WithWrap()
+	}
 	res.revokedAt, res.acked = at, n
 	return res, nil
 }
