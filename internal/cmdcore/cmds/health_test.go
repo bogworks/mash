@@ -475,7 +475,7 @@ func TestDoctorMatchesSpec(t *testing.T) {
 		case "At a shell, when the state folder cannot be created", "At a shell, with no spool setting, when the state folder cannot be created":
 			// the row is made by the command from the folder on disk (cmd/mash/status_shell_folder_test.go), not by this package
 			continue
-		case "Started by the plugin's launcher, running the pinned mash", "Started by the plugin's launcher, running a mash from PATH", "The pinned mash runs, and the mash on PATH differs":
+		case "Started by the plugin, running its own mash", "Started by the plugin, running the mash from PATH", "The plugin's own mash runs, and the mash on PATH differs":
 			// the launcher row is made by the command (cmd/mash/launchercheck_test.go), not by the report this package renders
 			continue
 		default:

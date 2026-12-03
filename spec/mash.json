@@ -1312,28 +1312,28 @@
         "note": "REQ-017: New row after config. Doctors report, never refuse: status and serve are unchanged. --json: the same row as {\"name\": \"claude\", \"state\": ..., \"detail\": ..., \"fix\": null}."
        },
        {
-        "case": "Started by the plugin's launcher, running the pinned mash",
-        "text": "launcher  ok    pinned mash",
+        "case": "Started by the plugin, running its own mash",
+        "text": "launcher  ok    the plugin runs its own mash, the release it was made for",
         "stream": "stdout",
         "exit": 0,
         "issue": "#1290",
-        "note": "New row after claude, shown only when the plugin's launcher set MASH_LAUNCHED_FROM (managed); a mash started any other way shows no launcher row. The row reports how the mash it runs in was launched, so it shows in the session's own doctor (the MCP tool); a `mash doctor` typed in a shell has no launcher row, because the shell's mash was not started by the launcher. MASH_BIN shows ok with MASH_BIN."
+        "note": "New row after claude, shown only when the plugin's launcher set MASH_LAUNCHED_FROM (managed); a mash started any other way shows no launcher row. The row reports how the mash it runs in was launched, so it shows in the session's own doctor (the MCP tool); a `mash doctor` typed in a shell has no launcher row, because the shell's mash was not started by the launcher. MASH_BIN shows ok with MASH_BIN: the plugin runs the mash file you named. The launcher is the plugin's start script; the row says in plain words which mash it ran, and 'pinned' is not used."
        },
        {
-        "case": "Started by the plugin's launcher, running a mash from PATH",
-        "text": "launcher  warn  mash from PATH, not the pinned one",
+        "case": "Started by the plugin, running the mash from PATH",
+        "text": "launcher  warn  the plugin could not use its own mash, so it runs the\n                one on your PATH, which may be another release\n                fix: restart the session to retry; if it stays, see\n                https://github.com/bogworks/mash/blob/v0.6.1/docs/troubleshooting.md (the launcher row)",
         "stream": "stdout",
         "exit": 0,
         "issue": "#1290",
-        "note": "The launcher fell back to the mash on PATH (the pinned download failed, or the plugin is unpinned), so the pin in mash.pins did not decide which mash runs. A warning, exit 1 with --strict. No hint: no command of ours fixes it; docs/troubleshooting.md says what to do. --json: the same row as {\"name\": \"launcher\", \"state\": \"warn\", \"detail\": ..., \"fix\": null}."
+        "note": "The launcher fell back to the mash on PATH (the pinned download failed, or the plugin is unpinned), so the pin in mash.pins did not decide which mash runs. The row says so in three lines, ending with what to do (restart the session to retry the download) and a link to docs/troubleshooting.md. A warning, exit 1 with --strict. No hint: no command of ours fixes it; docs/troubleshooting.md says more. In --json the detail holds the same lines, separated by newlines. --json: the same row as {\"name\": \"launcher\", \"state\": \"warn\", \"detail\": ..., \"fix\": null}."
         },
        {
-        "case": "The pinned mash runs, and the mash on PATH differs",
-        "text": "launcher  warn  pinned mash 0.6.1; mash on PATH is 0.6.0",
+        "case": "The plugin's own mash runs, and the mash on PATH differs",
+        "text": "launcher  warn  the plugin runs its own mash, 0.6.1, at\n                /home/ann/.claude/plugins/data/mash/bin/mash-0.6.1\n                the `mash` you type in a shell is another copy, 0.6.0, at\n                /home/ann/.local/bin/mash\n                fix: install 0.6.1 into /home/ann/.local/bin, the folder of\n                that copy, so it is replaced: run install.sh with\n                MASH_INSTALL_DIR=/home/ann/.local/bin MASH_VERSION=v0.6.1\n                or remove that copy. Steps:\n                https://github.com/bogworks/mash/blob/v0.6.1/docs/install.md",
         "stream": "stdout",
         "exit": 0,
         "issue": "#1535",
-        "note": "When the launcher ran the pinned mash (managed), doctor also runs `mash --version` on the mash found on PATH and compares its version with the running one. A different release is a warning, exit 1 with --strict, and no hint: no command of ours fixes it. The row stays ok with pinned mash when there is no mash on PATH, when it is the running file, when its version cannot be read, or when the versions match. A `mash doctor` typed in a shell has no launcher row, so it shows none of this."
+        "note": "When the launcher ran the pinned mash (managed), doctor also runs `mash --version` on the mash found on PATH and compares its version with the running one. A different release is a warning, exit 1 with --strict, and no hint: no command of ours fixes it. The row names both copies with the file each is at (the plugin's own, then the one a shell's `mash` runs), says they differ in release, and ends with what to do: install the plugin's release into the folder of the PATH copy (the fix line names that folder as an absolute path, shell-quoted only when it needs it, with MASH_INSTALL_DIR and MASH_VERSION as docs/install.md describes them, so the PATH copy is replaced), or remove the PATH copy, with a link to docs/install.md of that release. In --json the detail holds the same lines, separated by newlines. The row stays ok when there is no mash on PATH, when it is the running file, when its version cannot be read, or when the versions match. A `mash doctor` typed in a shell has no launcher row, so it shows none of this."
        },
         {
         "case": "The stored-mail check was skipped",

@@ -277,6 +277,10 @@ type HealthCheck struct {
 	// Code is the reason_code status gives when this row fails (one of the Code constants), set where the failure is
 	// classified; "" on a row that did not fail.
 	Code string
+	// Lines is a row laid out over several lines (the launcher row): the text form puts each under the detail column.
+	// Detail is the same lines joined by newlines. Only the code that builds the row sets it, with every value from the
+	// machine cleaned already; a Detail without Lines is printed as one line, its newlines escaped.
+	Lines []string
 }
 
 // HealthReport is what status and doctor are both made from: the endpoint (empty when none is chosen), whether an
@@ -577,6 +581,7 @@ type DoctorCheck struct {
 	State  string  `json:"state"`
 	Detail *string `json:"detail"`
 	Fix    *string `json:"fix"`
+	lines  []string
 }
 
 // DoctorResult is every check, in order, with a state of ok, warn, fail or skip. Problems counts the rows in state fail,
@@ -655,7 +660,18 @@ func (r DoctorResult) Text(cmdcore.Opts) string {
 		line := fmt.Sprintf("%-*s%-6s", nameW, c.Name, state)
 		extra := ""
 		if c.Detail != nil {
-			detail := config.Clean(*c.Detail)
+			// a detail of several lines (the launcher row): each line under the detail column
+			lines := []string{config.Clean(*c.Detail)}
+			if len(c.lines) > 0 { // built by the check, each value cleaned
+				lines = make([]string, len(c.lines))
+				for i, l := range c.lines {
+					lines[i] = config.Clean(l)
+				}
+			}
+			detail := lines[0]
+			if len(lines) > 1 {
+				extra = "\n" + indent + strings.Join(lines[1:], "\n"+indent)
+			}
 			// a held folder's path goes on the next line, under the detail column
 			if c.Name == CheckDelivery && c.State == CheckFail {
 				for _, head := range []string{ReasonMailHeld, ReasonCouldNotTake} {
@@ -712,7 +728,11 @@ func (r DoctorResult) firstIssue() string {
 			if c.Detail == nil || *c.Detail == "" {
 				return c.Name
 			}
-			return c.Name + ": " + config.Clean(*c.Detail)
+			first := *c.Detail
+			if len(c.lines) > 0 {
+				first = c.lines[0]
+			}
+			return c.Name + ": " + config.Clean(first)
 		}
 	}
 	return ""
@@ -879,7 +899,7 @@ func doctorOf(rep HealthReport, claude, launcher *HealthCheck, strict bool) Doct
 			r.Warnings++
 			warnFixes = append(warnFixes, c.Fix)
 		}
-		r.Checks = append(r.Checks, DoctorCheck{Name: c.Name, State: c.State, Detail: strPtr(c.Detail), Fix: strPtr(c.Fix)})
+		r.Checks = append(r.Checks, DoctorCheck{Name: c.Name, State: c.State, Detail: strPtr(c.Detail), Fix: strPtr(c.Fix), lines: c.Lines})
 	}
 	r.hint = cmdcore.DoctorHint(fixes, warnFixes)
 	r.HintText = strPtr(r.hint)
