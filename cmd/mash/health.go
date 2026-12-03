@@ -243,7 +243,8 @@ func (h *healthSvc) signInCheck(ctx context.Context) (c cmds.HealthCheck, online
 		pcancel()
 		online = perr == nil && registered
 		// the serve took the lease moments ago and has not registered yet: it is coming up, not offline for good (#2110)
-		starting = !online && info.Starting()
+		// only when the probe itself answered: a probe error says nothing about registration
+		starting = perr == nil && !online && info.Starting()
 	}
 	// The refused count is of what the stream still holds: the one read of its range, while the endpoint is open.
 	rctx, rcancel := context.WithTimeout(ctx, callFor(h.cfg))
