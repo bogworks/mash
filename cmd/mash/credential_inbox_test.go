@@ -303,6 +303,19 @@ func TestTakeCredentialsFailsWhenTheScanFails(t *testing.T) {
 	}
 }
 
+// A scan that runs out of its own time does not fail the command: one warning goes to stderr, the inbox is listed as
+// usual, and the exit code is 0.
+func TestInboxWarnsWhenTheCredentialScanRunsOutOfTime(t *testing.T) {
+	w := newWorld(t, "a")
+	w.mailCredential(t, "a", "not a jwt", "1")
+	defer endpoint.SetCredentialScanBudgetForTest(time.Nanosecond)()
+	out, errs, code := w.cliSplit(t, "a", "inbox")
+	if code != 0 || !strings.Contains(errs, "warning: not all mail was checked for a new credential in time") ||
+		strings.Contains(errs, "error:") || !strings.Contains(out, "mash") {
+		t.Fatalf("inbox: %d %q %q", code, out, errs)
+	}
+}
+
 // The scan reads the stream with next_by_subj on the endpoint's own mail subject, so the server skips any sequence
 // that holds no message on it. (The inbox stream may not delete messages, so the skip itself cannot be shown here; the
 // requests the scan sends can.)

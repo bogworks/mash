@@ -467,8 +467,10 @@ func (s *cliSvc) openMailbox(ctx context.Context, lease bool) (context.Context, 
 // takeCredentials is how an endpoint that never runs mash serve takes a credential delivery (ADR 0218): the commands that
 // read the inbox, inbox and read, take any waiting delivery under the checks of serve (endpoint.TakeCredentials) before
 // they list or show. The report of a take, or of a delivery refused, goes to stderr once per run, so stdout (the table,
-// --json) holds only mash's own entry for it, never the JWT. A failed scan is reported after the reports collected before
-// it, on stderr as one line, and the command fails: it must not read the inbox as if no delivery waited. This command's
+// --json) holds only mash's own entry for it, never the JWT. A scan that fails is reported after the reports collected
+// before it, on stderr as one line, and the command fails: it must not read the inbox as if no delivery waited. A scan
+// that only ran out of its own time budget (endpoint.ErrCredentialScanIncomplete) is not a failure: one warning line
+// follows the reports, and the command lists or reads as usual. This command's
 // connection is not reconnected after a take: it ends, and the next command signs in with the new creds file. A running
 // serve of the endpoint is not told; it reconnects when it handles a delivery itself.
 func (s *cliSvc) takeCredentials(ctx context.Context, ep *endpoint.Endpoint) error {
@@ -478,11 +480,20 @@ func (s *cliSvc) takeCredentials(ctx context.Context, ep *endpoint.Endpoint) err
 			fmt.Fprintln(s.stderr, r)
 		}
 	}
+	if errors.Is(err, endpoint.ErrCredentialScanIncomplete) {
+		if s.stderr != nil {
+			fmt.Fprintln(s.stderr, credentialScanWarning)
+		}
+		return nil
+	}
 	if err != nil {
 		return plainFail(err)
 	}
 	return nil
 }
+
+// credentialScanWarning is the stderr line when the credential scan ran out of its time.
+const credentialScanWarning = "warning: not all mail was checked for a new credential in time"
 
 // Inbox lists the inbox of the endpoint, in one open: the first wave of reads also fetches the inbox stream.
 func (s *cliSvc) Inbox(ctx context.Context, q cmds.InboxQuery) (cmds.InboxView, error) {

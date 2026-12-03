@@ -316,7 +316,10 @@ func (e *Endpoint) credentialMail(raw *jetstream.RawStreamMsg) render.Mail {
 // no bound on how many ordinary messages may follow a delivery. The endpoint may not create a consumer, so the messages
 // are read by sequence, a batch at a time, from the first sequence, each read a get with next_by_subj on the mail
 // subject: the server skips sequences with no message on it, and no more messages on it ends the scan. The scan has a
-// deadline of its own (credentialScanContext).
+// deadline of its own (credentialScanContext). A scan that runs out of that budget while the caller's own context is
+// still live returns the reports collected so far and ErrCredentialScanIncomplete (wrapping context.DeadlineExceeded):
+// it is not a failure, the caller warns and goes on, and serve or a later command takes what was not reached. Every
+// other scan error, the caller's own deadline or cancellation included, is returned as an error that fails the command.
 //
 // A delivery is handled, and stays silent, when it is the credential the creds file holds already or is not issued later
 // than it (taken before, or older: the listing still shows it as taken or "not newer"), and when the creds file changed
@@ -344,11 +347,21 @@ func (e *Endpoint) TakeCredentials(ctx context.Context) (reports []string, err e
 		return nil, nil
 	}
 	// The scan has its own deadline, a part of the caller's, so the listing or read that follows it still has time. A
-	// scan that runs out of it is a scan error.
-	ctx, cancel := credentialScanContext(ctx)
+	// scan that runs out of it, with the caller's context still live, is ErrCredentialScanIncomplete.
+	parent := ctx
+	ctx, cancel := credentialScanContext(parent)
 	defer cancel()
+	incomplete := func() error {
+		if ctx.Err() != nil && parent.Err() == nil {
+			return fmt.Errorf("%w: %w", ErrCredentialScanIncomplete, context.DeadlineExceeded)
+		}
+		return nil
+	}
 	mailSubject := e.ident.MailSubject()
 	for seq := first; seq <= last; {
+		if err := incomplete(); err != nil {
+			return reports, err
+		}
 		// A batch of requests goes out together (a round trip per batch, not per message). Each asks next_by_subj on the
 		// mail subject: the stream answers with the next message on it at or after the sequence, so a sequence with no
 		// message, or one on another subject, is answered by the one after it. A message is handled at its own
@@ -366,6 +379,9 @@ func (e *Endpoint) TakeCredentials(ctx context.Context) (reports []string, err e
 				if errors.Is(errs[i], jetstream.ErrMsgNotFound) {
 					next = last + 1 // nothing more on the subject at or after this sequence
 					break
+				}
+				if err := incomplete(); err != nil {
+					return reports, err
 				}
 				return reports, fmt.Errorf("mash: inbox: read #%d: %w", seq+uint64(i), errs[i])
 			}
@@ -398,15 +414,33 @@ func (e *Endpoint) TakeCredentials(ctx context.Context) (reports []string, err e
 	return reports, nil
 }
 
+// ErrCredentialScanIncomplete is returned by TakeCredentials, with the reports collected so far, when the credential
+// scan ran out of its own time budget while the caller's context was still live. The scan did not reach every message.
+var ErrCredentialScanIncomplete = errors.New("mash: inbox: the credential scan ran out of time")
+
+// credentialScanBudget is the budget of the scan given the caller's remaining time, and whether the caller set a
+// deadline; tests shorten it through SetCredentialScanBudgetForTest.
+var credentialScanBudget = func(remaining time.Duration, hasDeadline bool) time.Duration {
+	if !hasDeadline {
+		return credentialScanNoDeadline
+	}
+	return remaining / 2
+}
+
+// SetCredentialScanBudgetForTest replaces the scan budget with a fixed d and returns the function that restores it.
+func SetCredentialScanBudgetForTest(d time.Duration) (restore func()) {
+	old := credentialScanBudget
+	credentialScanBudget = func(time.Duration, bool) time.Duration { return d }
+	return func() { credentialScanBudget = old }
+}
+
 // credentialScanNoDeadline is the budget of the credential scan of TakeCredentials when the caller set no deadline.
 const credentialScanNoDeadline = 6 * time.Second
 
 // credentialScanContext is ctx bounded to half of what the caller has left (the configured call timeout governs it), so
 // the command's own work after the scan keeps the other half.
 func credentialScanContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	budget := credentialScanNoDeadline
-	if dl, ok := ctx.Deadline(); ok {
-		budget = time.Until(dl) / 2
-	}
+	dl, ok := ctx.Deadline()
+	budget := credentialScanBudget(time.Until(dl), ok)
 	return context.WithTimeout(ctx, max(budget, 0))
 }
