@@ -127,7 +127,7 @@ func TestDoctorSeveralOneWarning(t *testing.T) {
 	r := runMash(env, "doctor")
 	row := func(n string) string {
 		return tTo(n) + strings.Repeat(" ", max(len("ENDPOINT"), len(tTo(n)))+2-len(tTo(n))) +
-			"0         1         launcher: mash from PATH, not the pinned one\n"
+			"0         1         launcher: the plugin could not use its own mash,…\n"
 	}
 	if r.code != 0 || !strings.Contains(r.out, row("a")+row("b")) ||
 		!strings.HasSuffix(r.out, "\n\n2 warnings. See it: mash doctor --endpoint "+tTo("a")+"\n") ||

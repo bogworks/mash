@@ -648,7 +648,15 @@ func (r DoctorResult) Text(cmdcore.Opts) string {
 		line := fmt.Sprintf("%-*s%-6s", nameW, c.Name, state)
 		extra := ""
 		if c.Detail != nil {
-			detail := config.Clean(*c.Detail)
+			// a detail of several lines (the launcher row): each line under the detail column
+			lines := strings.Split(*c.Detail, "\n")
+			for i := range lines {
+				lines[i] = config.Clean(lines[i])
+			}
+			detail := lines[0]
+			if len(lines) > 1 {
+				extra = "\n" + indent + strings.Join(lines[1:], "\n"+indent)
+			}
 			// a held folder's path goes on the next line, under the detail column
 			if c.Name == CheckDelivery && c.State == CheckFail {
 				for _, head := range []string{ReasonMailHeld, ReasonCouldNotTake} {
@@ -705,7 +713,8 @@ func (r DoctorResult) firstIssue() string {
 			if c.Detail == nil || *c.Detail == "" {
 				return c.Name
 			}
-			return c.Name + ": " + config.Clean(*c.Detail)
+			first, _, _ := strings.Cut(*c.Detail, "\n")
+			return c.Name + ": " + config.Clean(first)
 		}
 	}
 	return ""

@@ -185,28 +185,35 @@ Stream: stdout. Exit code: 0.
 claude    warn  the version of claude could not be read
 ```
 
-### Started by the plugin's launcher, running the pinned mash
+### Started by the plugin, running its own mash
 
 Stream: stdout. Exit code: 0.
 
 ```text
-launcher  ok    pinned mash
+launcher  ok    the plugin runs its own mash, the release it was made for
 ```
 
-### Started by the plugin's launcher, running a mash from PATH
+### Started by the plugin, running the mash from PATH
 
 Stream: stdout. Exit code: 0.
 
 ```text
-launcher  warn  mash from PATH, not the pinned one
+launcher  warn  the plugin could not use its own mash, so it runs the
+                one on your PATH, which may be another release
+                fix: restart the session to retry; if it stays, see
+                docs/troubleshooting.md (the launcher row)
 ```
 
-### The pinned mash runs, and the mash on PATH differs
+### The plugin's own mash runs, and the mash on PATH differs
 
 Stream: stdout. Exit code: 0.
 
 ```text
-launcher  warn  pinned mash 0.6.1; mash on PATH is 0.6.0
+launcher  warn  the plugin runs its own mash, 0.6.1, at
+                /home/ann/.claude/plugins/data/mash/bin/mash-0.6.1
+                the `mash` you type in a shell is another copy, 0.6.0, at
+                /home/ann/.local/bin/mash
+                fix: install 0.6.1 over it, as docs/install.md shows
 ```
 
 ### The stored-mail check was skipped

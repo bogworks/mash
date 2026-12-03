@@ -24,16 +24,19 @@ func injectLauncher(t *testing.T, v string) {
 	t.Cleanup(func() { launcherGetenv = old })
 }
 
+const launcherPathDetail = "the plugin could not use its own mash, so it runs the\none on your PATH, which may be another release\nfix: restart the session to retry; if it stays, see\ndocs/troubleshooting.md (the launcher row)"
+const launcherOKDetail = "the plugin runs its own mash, the release it was made for"
+
 func TestLauncherCheck(t *testing.T) {
 	for _, tc := range []struct {
 		env, state, detail string
 		shown              bool
 	}{
 		{"", "", "", false},
-		{"managed", cmds.CheckOK, "pinned mash", true},
-		{"override", cmds.CheckOK, "MASH_BIN", true},
-		{"path", cmds.CheckWarn, "mash from PATH, not the pinned one", true},
-		{"other", cmds.CheckWarn, "the launcher said an unknown value: other", true},
+		{"managed", cmds.CheckOK, launcherOKDetail, true},
+		{"override", cmds.CheckOK, "MASH_BIN: the plugin runs the mash file you named", true},
+		{"path", cmds.CheckWarn, launcherPathDetail, true},
+		{"other", cmds.CheckWarn, "the plugin's start script said an unknown value: other", true},
 	} {
 		injectLauncher(t, tc.env)
 		injectPathMash(t, "", errors.New("not found"), false, "", nil)
@@ -53,31 +56,35 @@ func TestDoctorLauncherRow(t *testing.T) {
 	}
 	injectLauncher(t, "managed")
 	r := runMash(env, "doctor")
-	if r.code != 0 || !strings.Contains(r.out, "claude    ok    2.1.320\nlauncher  ok    pinned mash\ncreds     ok\n") {
+	if r.code != 0 || !strings.Contains(r.out, "claude    ok    2.1.320\nlauncher  ok    "+launcherOKDetail+"\ncreds     ok\n") {
 		t.Fatalf("managed: %+v", r)
 	}
 	injectLauncher(t, "path")
 	r = runMash(env, "doctor")
-	if r.code != 0 || !strings.Contains(r.out, "launcher  warn  mash from PATH, not the pinned one\ncreds     ok\n") || !strings.HasSuffix(r.out, "\n\n1 warning.\n") {
+	if r.code != 0 || !strings.Contains(r.out, "launcher  warn  the plugin could not use its own mash, so it runs the\n"+
+		"                one on your PATH, which may be another release\n"+
+		"                fix: restart the session to retry; if it stays, see\n"+
+		"                docs/troubleshooting.md (the launcher row)\ncreds     ok\n") || !strings.HasSuffix(r.out, "\n\n1 warning.\n") {
 		t.Fatalf("path: %+v", r)
 	}
 	if s := runMash(env, "doctor", "--strict"); s.code != 1 {
 		t.Fatalf("path, strict: %+v", s)
 	}
-	if j := runMash(env, "doctor", "--json"); !strings.Contains(j.out, `{"name":"launcher","state":"warn","detail":"mash from PATH, not the pinned one","fix":null}`) {
+	if j := runMash(env, "doctor", "--json"); !strings.Contains(j.out, `{"name":"launcher","state":"warn","detail":"the plugin could not use its own mash, so it runs the\none on your PATH, which may be another release\nfix: restart the session to retry; if it stays, see\ndocs/troubleshooting.md (the launcher row)","fix":null}`) {
 		t.Fatalf("json: %s", j.out)
 	}
 }
 
 func injectPathMash(t *testing.T, path string, lookErr error, same bool, out string, runErr error) {
 	t.Helper()
-	oL, oS, oV, oR := launcherPathMash, launcherSameFile, launcherPathVersion, launcherRunningVersion
+	oL, oS, oV, oR, oP := launcherPathMash, launcherSameFile, launcherPathVersion, launcherRunningVersion, launcherRunningPath
 	launcherPathMash = func() (string, error) { return path, lookErr }
 	launcherSameFile = func(string) bool { return same }
 	launcherPathVersion = func(context.Context, string) (string, error) { return out, runErr }
 	launcherRunningVersion = func() string { return "0.6.1" }
+	launcherRunningPath = func() (string, error) { return "/plugin/bin/mash", nil }
 	t.Cleanup(func() {
-		launcherPathMash, launcherSameFile, launcherPathVersion, launcherRunningVersion = oL, oS, oV, oR
+		launcherPathMash, launcherSameFile, launcherPathVersion, launcherRunningVersion, launcherRunningPath = oL, oS, oV, oR, oP
 	})
 }
 
@@ -93,14 +100,14 @@ func TestLauncherCheckPathMash(t *testing.T) {
 		state     string
 		detail    string
 	}{
-		{"differs", "managed", nil, false, "mash v0.6.0 (abc1234)\n", nil, warn, "pinned mash 0.6.1; mash on PATH is 0.6.0"},
-		{"same version", "managed", nil, false, "mash v0.6.1 (abc1234)\n", nil, ok, "pinned mash"},
-		{"none on PATH", "managed", errors.New("not found"), false, "", nil, ok, "pinned mash"},
-		{"same file", "managed", nil, true, "mash v0.6.0 (abc1234)\n", nil, ok, "pinned mash"},
-		{"unreadable output", "managed", nil, false, "garbage", nil, ok, "pinned mash"},
-		{"run fails", "managed", nil, false, "", errors.New("boom"), ok, "pinned mash"},
-		{"override unchanged", "override", nil, false, "mash v0.6.0 (abc1234)\n", nil, ok, "MASH_BIN"},
-		{"path unchanged", "path", nil, false, "mash v0.6.0 (abc1234)\n", nil, warn, "mash from PATH, not the pinned one"},
+		{"differs", "managed", nil, false, "mash v0.6.0 (abc1234)\n", nil, warn, "the plugin runs its own mash, 0.6.1, at\n/plugin/bin/mash\nthe `mash` you type in a shell is another copy, 0.6.0, at\n/x/mash\nfix: install 0.6.1 over it, as docs/install.md shows"},
+		{"same version", "managed", nil, false, "mash v0.6.1 (abc1234)\n", nil, ok, launcherOKDetail},
+		{"none on PATH", "managed", errors.New("not found"), false, "", nil, ok, launcherOKDetail},
+		{"same file", "managed", nil, true, "mash v0.6.0 (abc1234)\n", nil, ok, launcherOKDetail},
+		{"unreadable output", "managed", nil, false, "garbage", nil, ok, launcherOKDetail},
+		{"run fails", "managed", nil, false, "", errors.New("boom"), ok, launcherOKDetail},
+		{"override unchanged", "override", nil, false, "mash v0.6.0 (abc1234)\n", nil, ok, "MASH_BIN: the plugin runs the mash file you named"},
+		{"path unchanged", "path", nil, false, "mash v0.6.0 (abc1234)\n", nil, warn, launcherPathDetail},
 	} {
 		injectLauncher(t, tc.env)
 		injectPathMash(t, "/x/mash", tc.lookErr, tc.same, tc.out, tc.runErr)
