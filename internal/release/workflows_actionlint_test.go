@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"testing"
 
 	"gopkg.in/yaml.v3"
@@ -16,6 +17,11 @@ import (
 func runsOnLabels(v any, set map[string]bool) {
 	switch r := v.(type) {
 	case string:
+		if normal, ok := queueLabels(r); ok { // the ADR 0222 form: the queue list, then the job's own list
+			set["mash-queue"] = true
+			set[strings.Fields(strings.Trim(normal, "[]"))[1]] = true
+			return
+		}
 		set[r] = true
 	case []any:
 		for _, e := range r {

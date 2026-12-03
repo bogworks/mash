@@ -1,6 +1,7 @@
 package release
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,7 +13,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// ADR 0079: CI and release jobs run on self-hosted runners only, picked by four literal label lists. This guard reads
+// ADR 0079: CI and release jobs run on self-hosted runners only, picked by four literal label lists (and, ADR 0222, one conditional form of two of them). This guard reads
 // every workflow file and fails on a job-level runs-on that is anything else than [self-hosted, rh-linux],
 // [self-hosted, rh-macos], [self-hosted, rh-gate] or [self-hosted, rh-linux-eph] (ADR 0086, ADR 0123) (a reusable-workflow caller job has none), on a runs-on with a fallback
 // (||), on a matrix-driven runs-on (${{ matrix.<key> }}) unless every value that matrix supplies is one of those lists, on a GitHub-hosted
@@ -62,6 +63,34 @@ func scorecardIfExpr(s string) string {
 	return s
 }
 
+// ADR 0222 adds one conditional form beside the literal lists: a queue job's runs-on picks [self-hosted, mash-queue] when the pull
+// request head branch starts with mergify/merge-queue/ and otherwise one literal list (rh-linux or rh-gate), written exactly as
+// queueRunsOnForm. queueLabels reads it.
+
+// queueRunsOnForm is the one conditional runs-on ADR 0222 allows: two JSON arrays, the first the queue list, the second the
+// list the job has today.
+var queueRunsOnForm = regexp.MustCompile(`^\$\{\{ startsWith\(github\.head_ref, 'mergify/merge-queue/'\) && fromJSON\('(\[[^'\]]*\])'\) \|\| fromJSON\('(\[[^'\]]*\])'\) \}\}$`)
+
+// queueLabels reads a runs-on string in the ADR 0222 form. ok is true only when the first array is exactly [self-hosted, mash-queue]
+// and the second is exactly the linux or the gate list; normal is that second list in fmt.Sprint form.
+func queueLabels(s string) (normal string, ok bool) {
+	m := queueRunsOnForm.FindStringSubmatch(strings.TrimSpace(s))
+	if m == nil {
+		return "", false
+	}
+	var q, n []string
+	if json.Unmarshal([]byte(m[1]), &q) != nil || json.Unmarshal([]byte(m[2]), &n) != nil {
+		return "", false
+	}
+	if fmt.Sprint(q) != queueLabelList {
+		return "", false
+	}
+	if l := fmt.Sprint(n); l == linuxLabels || l == gateLabels {
+		return l, true
+	}
+	return "", false
+}
+
 // linuxLabels, macosLabels, gateLabels and ephLabels are fmt.Sprint forms of the only allowed runs-on lists. rh-gate is carried only
 // by small dedicated runners with no rh-linux label, for the gate jobs (TestGateJobsUseGateRunners). rh-linux-eph (ADR 0123) is carried
 // only by the ephemeral one-job runners, for the advisory shadow test job (TestEphJobUsesEphemeralRunners).
@@ -70,6 +99,8 @@ const (
 	macosLabels = "[self-hosted rh-macos]"
 	gateLabels  = "[self-hosted rh-gate]"
 	ephLabels   = "[self-hosted rh-linux-eph]"
+	// queueLabelList is the list ADR 0222 gives a queue job when its pull request head branch is a merge-queue branch.
+	queueLabelList = "[self-hosted mash-queue]"
 )
 
 // hostedLabel finds a GitHub-hosted runner label (ubuntu-*, macos-*, windows-*) that does not continue a longer word,
@@ -270,6 +301,9 @@ func selfHostedViolations(name, text string) []string {
 			if hostedOK && id == scorecardJob && r == scorecardRunsOn {
 				continue
 			}
+			if _, ok := queueLabels(r); ok {
+				continue // the one conditional form ADR 0222 allows; both lists are self-hosted
+			}
 			if strings.Contains(r, "||") {
 				out = append(out, fmt.Sprintf("%s job %s: runs-on %q has a fallback (||)", name, id, r))
 			}
@@ -372,39 +406,51 @@ func TestSelfHostedGuard_catchesEachViolation(t *testing.T) {
     runs-on: [self-hosted, rh-gate]
   f:
     runs-on: [self-hosted, rh-linux-eph]
+  g:
+    runs-on: ${{ startsWith(github.head_ref, 'mergify/merge-queue/') && fromJSON('["self-hosted","mash-queue"]') || fromJSON('["self-hosted","rh-linux"]') }}
+  h:
+    runs-on: ${{ startsWith(github.head_ref, 'mergify/merge-queue/') && fromJSON('["self-hosted","mash-queue"]') || fromJSON('["self-hosted","rh-gate"]') }}
 `
 	if v := selfHostedViolations("ok.yml", ok); len(v) != 0 {
 		t.Fatalf("a compliant workflow was refused: %v", v)
 	}
 	const lin = "jobs:\n  a:\n    runs-on: [self-hosted, rh-linux]\n"
 	for name, c := range map[string]struct{ text, want string }{
-		"a hosted runs-on":                 {"jobs:\n  a:\n    runs-on: ubuntu-latest\n", "ubuntu-latest"},
-		"a macos runs-on":                  {"jobs:\n  a:\n    runs-on: macos-14\n", "macos-14"},
-		"a windows runs-on":                {"jobs:\n  a:\n    runs-on: windows-2022\n", "windows-2022"},
-		"a fallback":                       {"jobs:\n  a:\n    runs-on: ${{ vars.X || 'y' }}\n", "fallback"},
-		"a variable":                       {"jobs:\n  a:\n    runs-on: ${{ vars.RUNNER_LINUX }}\n", "not a list"},
-		"a bare self-hosted":               {"jobs:\n  a:\n    runs-on: self-hosted\n", "not a list"},
-		"a wrong list":                     {"jobs:\n  a:\n    runs-on: [self-hosted, linux]\n", "is not"},
-		"an extra label":                   {"jobs:\n  a:\n    runs-on: [self-hosted, rh-linux, gpu]\n", "is not"},
-		"the macOS OS label":               {"jobs:\n  a:\n    runs-on: [self-hosted, macOS, rh-macos]\n", "is not"},
-		"a reordered list":                 {"jobs:\n  a:\n    runs-on: [rh-linux, self-hosted]\n", "is not"},
-		"a gate list with rh-linux":        {"jobs:\n  a:\n    runs-on: [self-hosted, rh-gate, rh-linux]\n", "is not"},
-		"a reordered gate list":            {"jobs:\n  a:\n    runs-on: [rh-gate, self-hosted]\n", "is not"},
-		"an eph list with rh-linux":        {"jobs:\n  a:\n    runs-on: [self-hosted, rh-linux-eph, rh-linux]\n", "is not"},
-		"a reordered eph list":             {"jobs:\n  a:\n    runs-on: [rh-linux-eph, self-hosted]\n", "is not"},
-		"a group mapping":                  {"jobs:\n  a:\n    runs-on: {group: g}\n", "want"},
-		"no runs-on":                       {"jobs:\n  a:\n    steps: []\n", "want"},
-		"a matrix key never set":           {"jobs:\n  a:\n    runs-on: ${{ matrix.r }}\n    strategy:\n      matrix:\n        os: [linux]\n", "supplies no r"},
-		"a matrix hosted value":            {"jobs:\n  a:\n    runs-on: ${{ matrix.r }}\n    strategy:\n      matrix:\n        include:\n          - {r: [self-hosted, rh-linux]}\n          - {r: ubuntu-latest}\n", "is not"},
-		"a matrix axis wrong value":        {"jobs:\n  a:\n    runs-on: ${{ matrix.r }}\n    strategy:\n      matrix:\n        r: [[self-hosted, rh-linux], [self-hosted, other]]\n", "is not"},
-		"a matrix entry missing it":        {"jobs:\n  a:\n    runs-on: ${{ matrix.r }}\n    strategy:\n      matrix:\n        include:\n          - {r: [self-hosted, rh-linux]}\n          - {os: x}\n", "has no r"},
-		"a matrix expression":              {"jobs:\n  a:\n    runs-on: ${{ matrix.r || 'x' }}\n", "fallback"},
-		"a label outside a comment":        {lin + "    steps:\n      - run: echo ubuntu-22.04\n", "ubuntu-22.04"},
-		"a host name":                      {lin + "    steps:\n      - run: ssh bf1\n", "bf1"},
-		"an outside reusable":              {"jobs:\n  a:\n    uses: o/r/.github/workflows/w.yml@v1\n", "outside this repository"},
-		"an outside reusable by sha":       {"jobs:\n  a:\n    uses: slsa-framework/slsa-github-generator/.github/workflows/generator_generic_slsa3.yml@0123456789012345678901234567890123456789\n    with: {}\n", "outside this repository"},
-		"a lookalike repository":           {"jobs:\n  a:\n    uses: bogworks/mash-evil/.github/workflows/w.yml@v1\n", "outside this repository"},
-		"an outside reusable with runs-on": {"jobs:\n  a:\n    runs-on: [self-hosted, rh-linux]\n    uses: o/r/.github/workflows/w.yml@v1\n", "outside this repository"},
+		"a hosted runs-on":                        {"jobs:\n  a:\n    runs-on: ubuntu-latest\n", "ubuntu-latest"},
+		"a macos runs-on":                         {"jobs:\n  a:\n    runs-on: macos-14\n", "macos-14"},
+		"a windows runs-on":                       {"jobs:\n  a:\n    runs-on: windows-2022\n", "windows-2022"},
+		"a fallback":                              {"jobs:\n  a:\n    runs-on: ${{ vars.X || 'y' }}\n", "fallback"},
+		"a queue form with a hosted fallback":     {"jobs:\n  a:\n    runs-on: ${{ startsWith(github.head_ref, 'mergify/merge-queue/') && fromJSON('[\"self-hosted\",\"mash-queue\"]') || fromJSON('[\"ubuntu-latest\"]') }}\n", "ubuntu-latest"},
+		"a queue form with a hosted queue list":   {"jobs:\n  a:\n    runs-on: ${{ startsWith(github.head_ref, 'mergify/merge-queue/') && fromJSON('[\"ubuntu-22.04\"]') || fromJSON('[\"self-hosted\",\"rh-linux\"]') }}\n", "ubuntu-22.04"},
+		"a queue form with a wrong fallback list": {"jobs:\n  a:\n    runs-on: ${{ startsWith(github.head_ref, 'mergify/merge-queue/') && fromJSON('[\"self-hosted\",\"mash-queue\"]') || fromJSON('[\"self-hosted\",\"other\"]') }}\n", "fallback"},
+		"a queue form with the eph fallback":      {"jobs:\n  a:\n    runs-on: ${{ startsWith(github.head_ref, 'mergify/merge-queue/') && fromJSON('[\"self-hosted\",\"mash-queue\"]') || fromJSON('[\"self-hosted\",\"rh-linux-eph\"]') }}\n", "fallback"},
+		"a queue form with a variable fallback":   {"jobs:\n  a:\n    runs-on: ${{ startsWith(github.head_ref, 'mergify/merge-queue/') && fromJSON('[\"self-hosted\",\"mash-queue\"]') || vars.RUNNER }}\n", "fallback"},
+		"a queue form on another branch prefix":   {"jobs:\n  a:\n    runs-on: ${{ startsWith(github.head_ref, 'main') && fromJSON('[\"self-hosted\",\"mash-queue\"]') || fromJSON('[\"self-hosted\",\"rh-linux\"]') }}\n", "fallback"},
+		"a queue form with an extra label":        {"jobs:\n  a:\n    runs-on: ${{ startsWith(github.head_ref, 'mergify/merge-queue/') && fromJSON('[\"self-hosted\",\"mash-queue\",\"gpu\"]') || fromJSON('[\"self-hosted\",\"rh-linux\"]') }}\n", "fallback"},
+		"a queue form on the ref name":            {"jobs:\n  a:\n    runs-on: ${{ startsWith(github.ref_name, 'mergify/merge-queue/') && fromJSON('[\"self-hosted\",\"mash-queue\"]') || fromJSON('[\"self-hosted\",\"rh-linux\"]') }}\n", "fallback"},
+		"a variable":                              {"jobs:\n  a:\n    runs-on: ${{ vars.RUNNER_LINUX }}\n", "not a list"},
+		"a bare self-hosted":                      {"jobs:\n  a:\n    runs-on: self-hosted\n", "not a list"},
+		"a wrong list":                            {"jobs:\n  a:\n    runs-on: [self-hosted, linux]\n", "is not"},
+		"an extra label":                          {"jobs:\n  a:\n    runs-on: [self-hosted, rh-linux, gpu]\n", "is not"},
+		"the macOS OS label":                      {"jobs:\n  a:\n    runs-on: [self-hosted, macOS, rh-macos]\n", "is not"},
+		"a reordered list":                        {"jobs:\n  a:\n    runs-on: [rh-linux, self-hosted]\n", "is not"},
+		"a gate list with rh-linux":               {"jobs:\n  a:\n    runs-on: [self-hosted, rh-gate, rh-linux]\n", "is not"},
+		"a reordered gate list":                   {"jobs:\n  a:\n    runs-on: [rh-gate, self-hosted]\n", "is not"},
+		"an eph list with rh-linux":               {"jobs:\n  a:\n    runs-on: [self-hosted, rh-linux-eph, rh-linux]\n", "is not"},
+		"a reordered eph list":                    {"jobs:\n  a:\n    runs-on: [rh-linux-eph, self-hosted]\n", "is not"},
+		"a group mapping":                         {"jobs:\n  a:\n    runs-on: {group: g}\n", "want"},
+		"no runs-on":                              {"jobs:\n  a:\n    steps: []\n", "want"},
+		"a matrix key never set":                  {"jobs:\n  a:\n    runs-on: ${{ matrix.r }}\n    strategy:\n      matrix:\n        os: [linux]\n", "supplies no r"},
+		"a matrix hosted value":                   {"jobs:\n  a:\n    runs-on: ${{ matrix.r }}\n    strategy:\n      matrix:\n        include:\n          - {r: [self-hosted, rh-linux]}\n          - {r: ubuntu-latest}\n", "is not"},
+		"a matrix axis wrong value":               {"jobs:\n  a:\n    runs-on: ${{ matrix.r }}\n    strategy:\n      matrix:\n        r: [[self-hosted, rh-linux], [self-hosted, other]]\n", "is not"},
+		"a matrix entry missing it":               {"jobs:\n  a:\n    runs-on: ${{ matrix.r }}\n    strategy:\n      matrix:\n        include:\n          - {r: [self-hosted, rh-linux]}\n          - {os: x}\n", "has no r"},
+		"a matrix expression":                     {"jobs:\n  a:\n    runs-on: ${{ matrix.r || 'x' }}\n", "fallback"},
+		"a label outside a comment":               {lin + "    steps:\n      - run: echo ubuntu-22.04\n", "ubuntu-22.04"},
+		"a host name":                             {lin + "    steps:\n      - run: ssh bf1\n", "bf1"},
+		"an outside reusable":                     {"jobs:\n  a:\n    uses: o/r/.github/workflows/w.yml@v1\n", "outside this repository"},
+		"an outside reusable by sha":              {"jobs:\n  a:\n    uses: slsa-framework/slsa-github-generator/.github/workflows/generator_generic_slsa3.yml@0123456789012345678901234567890123456789\n    with: {}\n", "outside this repository"},
+		"a lookalike repository":                  {"jobs:\n  a:\n    uses: bogworks/mash-evil/.github/workflows/w.yml@v1\n", "outside this repository"},
+		"an outside reusable with runs-on":        {"jobs:\n  a:\n    runs-on: [self-hosted, rh-linux]\n    uses: o/r/.github/workflows/w.yml@v1\n", "outside this repository"},
 	} {
 		v := selfHostedViolations("bad.yml", c.text)
 		if len(v) == 0 || !strings.Contains(strings.Join(v, "\n"), c.want) {
@@ -548,6 +594,11 @@ func TestGateJobsUseGateRunners(t *testing.T) {
 		for id, j := range w.Jobs {
 			if l, ok := j.RunsOn.([]any); ok && fmt.Sprint(l) == gateLabels {
 				got[filepath.Base(f)+"/"+id] = true
+			}
+			if r, ok := j.RunsOn.(string); ok {
+				if n, ok := queueLabels(r); ok && n == gateLabels {
+					got[filepath.Base(f)+"/"+id] = true // rh-gate off the queue, mash-queue on it (ADR 0222)
+				}
 			}
 		}
 	}

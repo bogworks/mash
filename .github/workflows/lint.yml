@@ -18,7 +18,7 @@ jobs:
   # and a schedule always run. The check names stay: a skipped job reports as skipped.
   changes:
     timeout-minutes: 5
-    runs-on: [self-hosted, rh-gate]
+    runs-on: ${{ startsWith(github.head_ref, 'mergify/merge-queue/') && fromJSON('["self-hosted","mash-queue"]') || fromJSON('["self-hosted","rh-gate"]') }}
     outputs:
       code: ${{ steps.diff.outputs.code }}
     steps:
@@ -65,7 +65,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     timeout-minutes: 15
-    runs-on: [self-hosted, rh-linux]
+    runs-on: ${{ startsWith(github.head_ref, 'mergify/merge-queue/') && fromJSON('["self-hosted","mash-queue"]') || fromJSON('["self-hosted","rh-linux"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Go caches

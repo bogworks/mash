@@ -646,6 +646,7 @@ and tick it off in the repository's setup issue.
 **CI:**
 
 - [ ] Self-hosted runners only ([ADR 0079](decisions/0079-ci-and-release-jobs-run-on-self-hosted-runners-only.md)): every
-      job runs on `[self-hosted, rh-linux]`, `[self-hosted, rh-macos]` or, for the gate jobs, `[self-hosted, rh-gate]`, with no GitHub-hosted fallback. Register runners
+      job runs on `[self-hosted, rh-linux]`, `[self-hosted, rh-macos]` or, for the gate jobs, `[self-hosted, rh-gate]`, with no GitHub-hosted fallback. The jobs the merge queue requires run instead on
+      `[self-hosted, mash-queue]` when the pull request head branch starts with `mergify/merge-queue/` ([ADR 0222](decisions/0222-queue-jobs-run-on-the-mash-queue-runners.md)), so register the `mash-queue` runners too. Register runners
       with those labels only on machines the maintainers control. Pull requests from forks run on them too, so keep the
       Actions setting that holds an outside contributor's run for a person's approval (the item above).
