@@ -119,3 +119,9 @@ func SetRefusedCountCap(n int) (restore func()) {
 	refusedCountCap = n
 	return func() { refusedCountCap = prev }
 }
+
+// SetInspectReadHook sets a func called before each message read of an inspection; it returns a func that clears it.
+func SetInspectReadHook(f func(seq uint64)) (restore func()) {
+	inspectReadHook = f
+	return func() { inspectReadHook = nil }
+}

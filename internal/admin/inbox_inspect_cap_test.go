@@ -2,9 +2,11 @@ package admin_test
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/sap"
@@ -74,6 +76,21 @@ func TestInspectRefusedCountCap(t *testing.T) {
 	}
 }
 
+// The walk never reads past the cap: with a cap of 2 over 3 stored messages, exactly 2 are read.
+func TestInspectNeverReadsPastTheCap(t *testing.T) {
+	defer admin.SetRefusedCountCap(2)()
+	a, ctx := seedCapInbox(t, 3, nil)
+	var reads atomic.Int64
+	defer admin.SetInspectReadHook(func(uint64) { reads.Add(1) })()
+	in, err := a.InspectInbox(ctx, ep(t, "box"), admin.InspectOptions{Limit: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !in.RefusedCapped || in.Refused != 2 || len(in.Messages) != 2 || reads.Load() != 2 {
+		t.Fatalf("capped %v refused %d rows %d reads %d, want true 2 2 2", in.RefusedCapped, in.Refused, len(in.Messages), reads.Load())
+	}
+}
+
 func TestInspectRefusedNotCappedUnderTheCap(t *testing.T) {
 	defer admin.SetRefusedCountCap(10)()
 	a, ctx := seedCapInbox(t, 10, map[int]bool{1: true, 10: true})
@@ -83,5 +100,120 @@ func TestInspectRefusedNotCappedUnderTheCap(t *testing.T) {
 	}
 	if in.RefusedCapped || in.Malformed != 2 || in.Refused != 10 || len(in.Messages) != 10 {
 		t.Fatalf("capped %v malformed %d refused %d rows %d, want false 2 10 10", in.RefusedCapped, in.Malformed, in.Refused, len(in.Messages))
+	}
+}
+
+// gapInbox creates a plain inbox stream for o.dev.box that allows deleting messages (the provisioned one denies it),
+// so a test can leave gaps in the sequence numbers. It publishes n messages, those in bad with an unparseable sender
+// header, and deletes every sequence for which keep is false.
+func gapInbox(t *testing.T, n int, bad map[int]bool, keep func(int) bool) (*admin.Admin, context.Context) {
+	t.Helper()
+	_, a, js := setup(t)
+	ctx := context.Background()
+	box := ep(t, "box")
+	s, err := js.CreateStream(ctx, jetstream.StreamConfig{Name: box.InboxStream(), Subjects: []string{box.MailSubject()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= n; i++ {
+		m := &nats.Msg{Subject: box.MailSubject(), Data: []byte("x"), Header: nats.Header{}}
+		if bad[i] {
+			m.Header.Set(sap.HeaderName, "{not json")
+		}
+		if _, err := js.PublishMsg(ctx, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 1; i <= n; i++ {
+		if !keep(i) {
+			if err := s.DeleteMsg(ctx, uint64(i)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	return a, ctx
+}
+
+// The cap is on stored messages, not sequence numbers: fewer stored messages than the cap, with gaps that span more
+// sequences than the cap, are all counted and the count is not capped.
+func TestInspectRefusedCapCountsStoredMessagesNotSequences(t *testing.T) {
+	defer admin.SetRefusedCountCap(10)()
+
+	a, ctx := gapInbox(t, 41, map[int]bool{1: true, 39: true, 41: true}, func(i int) bool { return i == 1 || i >= 39 })
+	in, err := a.InspectInbox(ctx, ep(t, "box"), admin.InspectOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if in.RefusedCapped || in.Malformed != 3 || in.Refused != 4 || len(in.Messages) != 3 {
+		t.Fatalf("capped %v malformed %d refused %d rows %d, want false 3 4 3", in.RefusedCapped, in.Malformed, in.Refused, len(in.Messages))
+	}
+}
+
+// More stored messages than the cap, with gaps: the counts cover exactly the newest cap stored messages.
+func TestInspectRefusedCapWithGaps(t *testing.T) {
+	defer admin.SetRefusedCountCap(10)()
+	keep := map[int]bool{1: true, 2: true, 3: true, 4: true, 5: true, 58: true, 59: true, 60: true, 62: true, 63: true, 64: true, 70: true}
+	bad := map[int]bool{1: true, 3: true, 60: true, 62: true, 70: true}
+	a, ctx := gapInbox(t, 70, bad, func(i int) bool { return keep[i] })
+	// 12 stored; the newest 10 are 3, 4, 5, 58, 59, 60, 62, 63, 64, 70, of which 3, 60, 62 and 70 are malformed
+	in, err := a.InspectInbox(ctx, ep(t, "box"), admin.InspectOptions{From: 1, To: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !in.RefusedCapped || in.Malformed != 4 || in.Refused != 10 {
+		t.Fatalf("capped %v malformed %d refused %d, want true 4 10", in.RefusedCapped, in.Malformed, in.Refused)
+	}
+	if len(in.Messages) != 2 || in.Messages[0].Seq != 1 || in.Messages[1].Seq != 2 || in.Messages[0].Trust != "malformed" {
+		t.Fatalf("rows %+v: want 1 (judged, not counted) and 2 oldest first", in.Messages)
+	}
+}
+
+// A huge gap between stored messages costs reads only for the stored ones: the gap sequences are never requested.
+func TestInspectLargeGapReadsOnlyStoredMessages(t *testing.T) {
+	_, a, js := setup(t)
+	ctx := context.Background()
+	box := ep(t, "box")
+	filler := box.MailSubject() + ".filler"
+	s, err := js.CreateStream(ctx, jetstream.StreamConfig{Name: box.InboxStream(), Subjects: []string{box.MailSubject(), filler}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub := func(subj string) {
+		if _, err := js.PublishMsg(ctx, &nats.Msg{Subject: subj, Data: []byte("x")}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pub(box.MailSubject())
+	pub(box.MailSubject())
+	const gap = 20000
+	for i := 0; i < gap; i++ {
+		if _, err := js.PublishMsgAsync(&nats.Msg{Subject: filler, Data: []byte("x")}); err != nil {
+			t.Fatal(err)
+		}
+		// wait for each batch so a slow runner never reaches the client's outstanding-publish limit ("stalled")
+		if i%200 == 199 {
+			<-js.PublishAsyncComplete()
+		}
+	}
+	<-js.PublishAsyncComplete()
+	if err := s.Purge(ctx, jetstream.WithPurgeSubject(filler)); err != nil {
+		t.Fatal(err)
+	}
+	pub(box.MailSubject())
+
+	var reads atomic.Int64
+	defer admin.SetInspectReadHook(func(uint64) { reads.Add(1) })()
+	// the listed rows are the newest sequences, here only the newest message
+	for _, limit := range []int{10, 2} { // the stored messages fit under the refused-count cap, and exceed it
+		reads.Store(0)
+		restore := admin.SetRefusedCountCap(limit)
+		in, err := a.InspectInbox(ctx, box, admin.InspectOptions{Limit: 10})
+		restore()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if in.Stream.Messages != 3 || len(in.Messages) != 1 || in.Refused != min(limit, 3) || reads.Load() != int64(min(limit, 3)) {
+			t.Fatalf("cap %d: %d stored, %d rows, refused %d, %d reads, want 3 1 %d %d", limit, in.Stream.Messages, len(in.Messages), in.Refused, reads.Load(), min(limit, 3), min(limit, 3))
+		}
 	}
 }

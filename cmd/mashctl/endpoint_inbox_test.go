@@ -750,7 +750,7 @@ func TestMalformedPartCapped(t *testing.T) {
 		n      int
 		capped bool
 		want   string
-	}{{0, false, ""}, {3, false, ", 3 refused as malformed"}, {0, true, ""}, {2, true, ", 2+ refused as malformed"}} {
+	}{{0, false, ""}, {3, false, ", 3 refused as malformed"}, {0, true, ", 0 refused as malformed in the newest 1000"}, {2, true, ", 2+ refused as malformed"}} {
 		if got := malformedPart(c.n, c.capped); got != c.want {
 			t.Errorf("malformedPart(%d, %v) = %q, want %q", c.n, c.capped, got, c.want)
 		}

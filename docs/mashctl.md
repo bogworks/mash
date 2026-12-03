@@ -109,7 +109,7 @@ FROM is the sender's name when the sender is in the endpoint's owner and group, 
 | `total` | the messages in the inbox stream |
 | `undelivered` | the messages the `deliver` consumer has not delivered; all of them when the consumer does not exist |
 | `refused` | the messages with a header fault among the newest 1000 stored |
-| `refused_capped` | `true` when more than 1000 are stored, so older ones were not counted |
+| `refused_capped` | `true` when more than 1000 messages are stored, so older ones were not counted |
 | `messages[].number` | the stream sequence |
 | `messages[].from` | the sender's address |
 | `messages[].trust` | the trust label, as in the text form |
