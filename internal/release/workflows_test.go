@@ -1615,23 +1615,23 @@ func TestCI_changesClassifiesThePullRequest(t *testing.T) {
 	}
 }
 
-// adr-lint runs from the base branch (pull_request_target) and executes nothing from the pull request, so it runs on the
+// adr-lint executes nothing from the pull request (the checker is built from the base commit), so it runs on the
 // repository's self-hosted runners, labelled self-hosted and rh-gate. Fork pull requests are not skipped: they run there
-// once a person approves them. Its runs-on is exactly that list and the trigger is pull_request_target.
+// once a person approves them. Its runs-on is exactly that list and the trigger is pull_request (ADR 0223).
 func TestADRLint_selfHostedRunner(t *testing.T) {
 	wf := load(t, "adr-lint.yml")
 	if r := string(wf.Jobs["adr-lint"].RunsOn); r != "[self-hosted, rh-gate]" {
 		t.Errorf("adr-lint runs-on = %q, want [self-hosted, rh-gate]", r)
 	}
 	on, _ := wf.On.(map[string]any)
-	prt, ok := on["pull_request_target"].(map[string]any)
+	prt, ok := on["pull_request"].(map[string]any)
 	if !ok {
-		t.Fatalf("adr-lint must trigger on pull_request_target, got %v", wf.On)
+		t.Fatalf("adr-lint must trigger on pull_request, got %v", wf.On)
 	}
 	types := fmt.Sprint(prt["types"])
 	for _, want := range []string{"labeled", "unlabeled"} {
 		if !strings.Contains(types, want) {
-			t.Errorf("adr-lint pull_request_target types lack %s: %s", want, types)
+			t.Errorf("adr-lint pull_request types lack %s: %s", want, types)
 		}
 	}
 	for _, st := range wf.Jobs["adr-lint"].Steps {
@@ -1651,11 +1651,11 @@ func TestADRLint_selfHostedRunner(t *testing.T) {
 func TestADRLint_confirmationNeedsALabeledRun(t *testing.T) {
 	wf := load(t, "adr-lint.yml")
 	on, _ := wf.On.(map[string]any)
-	prt, _ := on["pull_request_target"].(map[string]any)
+	prt, _ := on["pull_request"].(map[string]any)
 	types := fmt.Sprint(prt["types"])
 	for _, want := range []string{"labeled", "unlabeled", "synchronize", "reopened", "opened"} {
 		if !strings.Contains(types, want) {
-			t.Errorf("adr-lint must trigger on pull_request_target %s, got %s", want, types)
+			t.Errorf("adr-lint must trigger on pull_request %s, got %s", want, types)
 		}
 	}
 	var st *step
@@ -1831,11 +1831,12 @@ func TestADRLint_runsTheBaseBranchsCheckerOnThePullRequestsTree(t *testing.T) {
 	if pr.With["ref"] != "${{ github.event.pull_request.head.sha }}" || pr.With["repository"] != "${{ github.event.pull_request.head.repo.full_name }}" {
 		t.Errorf("pr/ must be the head sha of the head repo, got %v of %v", pr.With["ref"], pr.With["repository"])
 	}
-	// pull_request_target: GitHub runs the base branch's copy of this workflow; the PR is data only.
+	// pull_request, never pull_request_target (blocked by GitHub since 2 Dec 2026, ADR 0223): the PR runs its own copy of
+	// this workflow; the checker is still built from the base commit and the PR is data only.
 	wf := load(t, "adr-lint.yml")
 	on, _ := wf.On.(map[string]any)
-	if _, ok := on["pull_request_target"]; !ok || len(on) != 1 {
-		t.Errorf("adr-lint must trigger on pull_request_target only, got %v", wf.On)
+	if _, ok := on["pull_request"]; !ok || len(on) != 1 {
+		t.Errorf("adr-lint must trigger on pull_request only, got %v", wf.On)
 	}
 	// checks: read is for rule A, the old head's label-reset check run (ADR 0178); no scope writes anything.
 	if len(wf.Permissions) != 2 || wf.Permissions["contents"] != "read" || wf.Permissions["checks"] != "read" || len(j.Permissions) != 0 {
