@@ -14,7 +14,7 @@ import (
 )
 
 // Live tests of REQ-020 (AT-003 second half, AT-005, AT-020's open subjects). Each runs an in-process nats-server in
-// operator mode and drives it with only a sender's own credentials (the signed user JWT of the compile: tags and no
+// operator mode and drives it with only a sender's own credentials (the signed user JWT of the compile: a name and no
 // permissions) and a plain nats.go client. Where a list set changes, the account JWT is pushed as mashctl does, a
 // claims update on the system account; the push closes every connection under the key (ADR 0097), so each phase
 // connects afresh.
@@ -39,15 +39,16 @@ func must[T any](v T, err error) T {
 func (e *pushEnv) accountJWT(c *Compiled) string {
 	ac := jwt.NewAccountClaims(e.accPub)
 	ac.Name = c.Owner
-	for _, tpl := range c.Templates {
-		sk, ok := e.scoped[tpl.Group]
+	for _, ep := range c.Endpoints {
+		sk, ok := e.scoped[ep.Sender]
 		if !ok {
 			sk = must(nkeys.CreateAccount())
-			e.scoped[tpl.Group] = sk
+			e.scoped[ep.Sender] = sk
 		}
 		us := jwt.NewUserScope()
 		us.Key = must(sk.PublicKey())
-		us.Template.Permissions = tpl.Permissions
+		us.Role = ep.Sender
+		us.Template.Permissions = ep.Permissions
 		ac.SigningKeys.AddScopedSigner(us)
 	}
 	return must(ac.Encode(e.op))
@@ -94,7 +95,7 @@ func newPushEnv(t *testing.T, c *Compiled) *pushEnv {
 	return e
 }
 
-// push replaces the account JWT with one carrying c's templates and waits for the server's answer.
+// push replaces the account JWT with one carrying c's endpoint templates and waits for the server's answer.
 func (e *pushEnv) push(c *Compiled) {
 	e.t.Helper()
 	msg, err := e.sys.Request("$SYS.REQ.CLAIMS.UPDATE", []byte(e.accountJWT(c)), pushWait)
@@ -109,7 +110,7 @@ func (e *pushEnv) push(c *Compiled) {
 // observer is an account-key connection that sees every subject, and publishes for the subscribe probes.
 func (e *liveEnv) observer() (*conn, *nats.Subscription) {
 	e.t.Helper()
-	admin, err := e.connect(e.acc, "admin", nil, false)
+	admin, err := e.connect(e.acc, "admin", false)
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -121,20 +122,19 @@ func (e *liveEnv) observer() (*conn, *nats.Subscription) {
 	return admin, obs
 }
 
-// user connects the sender u with the creds of the compile c: its tags, signed by its group's key.
-func (e *liveEnv) user(c *Compiled, sender string) (*conn, User, error) {
-	for _, u := range c.Users {
-		if u.Sender == sender {
-			a, _ := parseAddress(u.Sender)
-			sc, err := e.connect(e.scoped[a.groupKey()], u.Name, u.Tags, true)
+// user connects the sender with the creds of the compile c: its name, signed by its own key.
+func (e *liveEnv) user(c *Compiled, sender string) (*conn, EndpointTemplate, error) {
+	for _, ep := range c.Endpoints {
+		if ep.Sender == sender {
+			sc, err := e.connect(e.scoped[ep.Sender], ep.Name, true)
 			if err == nil {
 				e.t.Cleanup(sc.nc.Close)
 			}
-			return sc, u, err
+			return sc, ep, err
 		}
 	}
 	e.t.Fatalf("no sender %s in the compile", sender)
-	return nil, User{}, nil
+	return nil, EndpointTemplate{}, nil
 }
 
 // subscribeReaches subscribes c to filter, has the observer publish to subject, and reports delivery; otherwise the
@@ -235,7 +235,7 @@ func assertDenyAll(t *testing.T, e *liveEnv, c *Compiled, self string, named []s
 	assertOwnSubjectsReach(t, sc, admin, obs, self)
 }
 
-func denyAllSet(owner string, tagged bool) ListSet {
+func denyAllSet(owner string, withAllow bool) ListSet {
 	ls := ListSet{
 		Owner: owner,
 		Switches: concat(
@@ -243,14 +243,14 @@ func denyAllSet(owner string, tagged bool) ListSet {
 			switches("foo.d", Closed, Closed, Closed, Closed)),
 		Senders: []SenderLists{{Sender: "foo.c.core"}, {Sender: "foo.c.lead"}, {Sender: "foo.d.solo"}},
 	}
-	if tagged {
+	if withAllow {
 		ls.Senders[0].Allow = []string{"foo.c.lead"}
 	}
 	return ls
 }
 
-// TestAT005DenyAllSenderIsRefused is AT-005 (REQ-020): a sender with no allow tag under a group with mail, prompt and
-// status closed, and a sender whose tags were all removed by a new list set, are refused everywhere outside their own
+// TestAT005DenyAllSenderIsRefused is AT-005 (REQ-020): a sender with no allow entry under a group with mail, prompt and
+// status closed, and a sender whose allow entries were all removed by a new list set, are refused everywhere outside their own
 // fixed subjects, and still reach those.
 func TestAT005DenyAllSenderIsRefused(t *testing.T) {
 	if testing.Short() {
@@ -265,18 +265,13 @@ func TestAT005DenyAllSenderIsRefused(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, u := range c.Users {
-			if len(u.Tags) != 0 {
-				t.Fatalf("%s carries tags %v", u.Sender, u.Tags)
-			}
-		}
 		env := newLiveEnv(t, c)
 		for _, self := range named {
 			assertDenyAll(t, env, c, self, named)
 		}
 	})
 
-	t.Run("tags removed by a new list set", func(t *testing.T) {
+	t.Run("allow entries removed by a new list set", func(t *testing.T) {
 		t.Parallel()
 		first := denyAllSet("foo", true)
 		c1, err := Compile(first)
@@ -285,13 +280,10 @@ func TestAT005DenyAllSenderIsRefused(t *testing.T) {
 		}
 		env := newPushEnv(t, c1)
 
-		// Before: core holds an allow tag, and its mail to lead passes (so the later refusal is the tag's absence).
-		sc, u, err := env.user(c1, "foo.c.core")
+		// Before: core has an allow entry, and its mail to lead passes (so the later refusal is the entry's absence).
+		sc, _, err := env.user(c1, "foo.c.core")
 		if err != nil {
 			t.Fatal(err)
-		}
-		if !slices.Equal(u.Tags, []string{"allow:c.lead"}) {
-			t.Fatalf("first set: core tags %v", u.Tags)
 		}
 		_, obs := env.observer()
 		if !canPublish(t, sc, obs, subj("foo.c.lead", Mail)) {
@@ -301,7 +293,7 @@ func TestAT005DenyAllSenderIsRefused(t *testing.T) {
 			t.Fatal("first set: core mailed solo")
 		}
 
-		// After: no allow entry in the set; its tags are gone; the template is pushed and the sender connects afresh.
+		// After: no allow entry in the set; its template is pushed and the sender connects afresh.
 		c2, err := Compile(denyAllSet("foo", false))
 		if err != nil {
 			t.Fatal(err)
@@ -315,7 +307,7 @@ func TestAT005DenyAllSenderIsRefused(t *testing.T) {
 
 // TestAT003OwnerLineDroppedAndDenyHolds is the second half of AT-003 (REQ-020; the existing 'deny key (AT-003)' case
 // of TestLiveMatchesCheck is the first): the owner line is dropped when mail is closed, and sharing restores it; then
-// with mail shared, foo.c.core denying foo.c.sdk and every user under the key carrying a deny tag, core's mail to lead
+// with mail shared and foo.c.core denying foo.c.sdk, core's mail to lead
 // passes and to sdk is refused.
 func TestAT003OwnerLineDroppedAndDenyHolds(t *testing.T) {
 	if testing.Short() {
@@ -341,17 +333,6 @@ func TestAT003OwnerLineDroppedAndDenyHolds(t *testing.T) {
 		}
 		cs[name] = c
 	}
-	// The compile adds the sentinel deny tag to every user of the deny key that denies nobody.
-	for _, u := range cs["denied"].Users {
-		want := []string{"deny:c.sdk"}
-		if u.Sender != "foo.c.core" {
-			want = []string{NoDenyTag}
-		}
-		if !slices.Equal(u.Tags, want) {
-			t.Fatalf("denied set: %s carries %v, want %v", u.Sender, u.Tags, want)
-		}
-	}
-
 	env := newPushEnv(t, cs["shared"])
 	// reach reports, for each mail target, whether core's mail passes, with a connection opened after the last push.
 	reach := func(phase string, c *Compiled, want map[string]bool) {

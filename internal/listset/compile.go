@@ -1,65 +1,38 @@
 package listset
 
 import (
-	"sort"
+	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/nats-io/jwt/v2"
 
 	"github.com/bogworks/mash/internal/store"
 )
 
-// Tag names, the deny sentinel and the template layout (fixed by the contract, section 7; ADR 0102).
+// Compile output: one scoped signing key and one FULL permission template for every sender (REQ-001: there are no
+// tags and no group templates; REQ-004: narrowing is a change of the sender's template).
 //
-// A tag value is the address without its owner part, "group.instance", lower case: the owner is the account's and sits as
-// a literal in every template line, so no tag can name an address outside the owner (INV-005) and a tag is as short as
-// the naming grammar allows (REQ-008's size limit). One allow tag expands in every verb's line, so an exception costs
-// one tag across mail, prompt, status and heartbeat.
-const (
-	// AllowTag is the tag name of an allow entry: allow:<group>.<instance>.
-	AllowTag = "allow"
-	// DenyTag is the tag name of a deny entry: deny:<group>.<instance>.
-	DenyTag = "deny"
-	// NoDenyValue is the deny sentinel's value. It expands to agents.<verb>.<owner>._none, a four-token subject, never
-	// the five tokens of an address; "_none" is also no part the naming grammar allows (a part starts with a letter),
-	// so the sentinel addresses nothing and can never become an address.
-	NoDenyValue = "_none"
-	// NoDenyTag is the deny tag every user of a deny key carries when it has no real deny entry.
-	NoDenyTag = DenyTag + ":" + NoDenyValue
+// Every line of a template is a literal: the sender's name and flat key are written out, and the user JWT carries
+// no tag. A deny line exists only for a deny exception, and a deny beats an allow in NATS, so it can take an address
+// away from a wildcard rule line.
 
-	nameFn = "{{name()}}"
-	allowT = "{{tag(" + AllowTag + ")}}"
-	denyT  = "{{tag(" + DenyTag + ")}}"
-)
-
-// Compiled is the output of Compile: one scoped-key template per group that has a sender, and one user per
-// sender. A user is modelled as its tags and nothing else: Permissions is the claims a user JWT must NOT carry (NATS
-// refuses a permission list on a user signed by a scoped key), kept here so Check can refuse a user that has one.
-type Compiled struct {
-	Owner     string
-	Templates []Template // sorted by Group
-	Users     []User     // sorted by Sender
-}
-
-// Template is the permission template on the scoped signing key of one group.
-type Template struct {
-	// Group is "owner.group".
-	Group       string
+// EndpointTemplate is the full permission template on the scoped signing key of one endpoint.
+type EndpointTemplate struct {
+	// Sender is the three-part address.
+	Sender string
+	// Name is the JWT name claim, the sender's instance part.
+	Name        string
 	Permissions jwt.Permissions
 }
 
-// User is the claims of one sender's user JWT that mash sets.
-type User struct {
-	// Sender is the three-part address.
-	Sender string
-	// Name is the JWT name claim, the sender's instance part. The template's {{name()}} expands to it.
-	Name string
-	// Tags are the lower-case tags, sorted.
-	Tags []string
-	// Permissions must stay empty: a user signed by a scoped key carries only tags.
-	Permissions jwt.UserPermissionLimits
+// Compiled is the output of Compile: one template per sender.
+type Compiled struct {
+	Owner     string
+	Endpoints []EndpointTemplate // sorted by Sender
 }
 
-// Compile validates ls, derives the templates and tags, and checks its own output with Check. On any error it
+// Compile validates ls, derives one template per sender and checks its own output with Check. On any error it
 // returns nil and the error: a *ValidationError, or a *CheckError.
 func Compile(ls ListSet) (*Compiled, error) {
 	m, err := validate(ls)
@@ -73,87 +46,39 @@ func Compile(ls ListSet) (*Compiled, error) {
 	return c, nil
 }
 
-// build derives the templates and tags of a validated model. It does not check them; DryRun uses it to collect the
+// build derives the endpoint templates of a validated model. It does not check them; DryRun uses it to collect the
 // refusals of Check and SizeCheck together.
 func build(m *model) *Compiled {
 	c := &Compiled{Owner: m.owner}
-
-	denyKey := map[string]bool{}
-	for _, s := range m.senders {
-		if len(s.deny) > 0 {
-			denyKey[s.addr.groupKey()] = true
-		}
-	}
-	groups := map[string]address{}
-	for _, s := range m.senders {
-		groups[s.addr.groupKey()] = s.addr
-	}
-	names := make([]string, 0, len(groups))
-	for g := range groups {
-		names = append(names, g)
-	}
-	sort.Strings(names)
-	for _, g := range names {
-		a := groups[g]
-		c.Templates = append(c.Templates, Template{Group: g, Permissions: template(m, a.owner, a.group, denyKey[g])})
-	}
-
-	for _, s := range m.senders {
-		var tags []string
-		for _, a := range s.allow {
-			tags = append(tags, AllowTag+":"+a.tail())
-		}
-		for _, d := range s.deny {
-			tags = append(tags, DenyTag+":"+d.tail())
-		}
-		if denyKey[s.addr.groupKey()] && len(s.deny) == 0 {
-			tags = append(tags, NoDenyTag)
-		}
-		sort.Strings(tags)
-		c.Users = append(c.Users, User{Sender: s.addr.String(), Name: s.addr.instance, Tags: tags})
+	for _, s := range m.senders { // m.senders is sorted by address
+		c.Endpoints = append(c.Endpoints, EndpointTemplate{
+			Sender:      s.addr.String(),
+			Name:        s.addr.instance,
+			Permissions: endpointTemplate(m, s),
+		})
 	}
 	return c
 }
 
-// template builds the permission template of group owner.group.
-//
-// Publish allow: the owner line of each shared publish verb; one tag line per publish verb; the fixed lines. Subscribe
-// allow: the owner line of heartbeat when shared; one tag line for heartbeat; the fixed lines. Deny lines exist only
-// when the key has a deny entry (withDeny), only for shared verbs: a deny beats an allow, and a closed verb has no
-// owner line to take an address from.
-//
-// The fixed lines name the sender through {{name()}} and the key's own owner and group, never through a tag: the
-// sender's own heartbeat, its inbox stream and consumer, its reply prefix, its own prompt and status subjects, the
-// directory and its lease.
-func template(m *model, owner, group string, withDeny bool) jwt.Permissions {
-	g := owner + "." + group
-	selfSubj := func(v Verb) string { return "agents." + v.subject() + "." + g + "." + nameFn }
+// endpointTemplate builds the template of one sender. The lines keep a stable order: shared, rules, exceptions, fixed.
+func endpointTemplate(m *model, s sender) jwt.Permissions {
+	g := s.addr.groupKey()
 	var pub, sub, pubDeny, subDeny []string
+	pub = addUnique(pub, sharedLines(m, g, Mail, Prompt, Status)...)
+	sub = addUnique(sub, sharedLines(m, g, Heartbeat)...)
 	for _, v := range []Verb{Mail, Prompt, Status} {
-		if m.shared(g, v) {
-			pub = append(pub, "agents."+v.subject()+"."+g+".*")
-		}
-		pub = append(pub, "agents."+v.subject()+"."+owner+"."+allowT)
-		if withDeny && m.shared(g, v) {
-			pubDeny = append(pubDeny, "agents."+v.subject()+"."+owner+"."+denyT)
-		}
+		pub = addUnique(pub, m.ruleLines(g, v)...)
 	}
-	if m.shared(g, Heartbeat) {
-		sub = append(sub, "agents.hb."+g+".*")
-		if withDeny {
-			subDeny = append(subDeny, "agents.hb."+owner+"."+denyT)
-		}
-	}
-	sub = append(sub, "agents.hb."+owner+"."+allowT)
+	sub = addUnique(sub, m.ruleLines(g, Heartbeat)...)
+	a, d := exceptionLines(m, s)
+	pub = addUnique(pub, a.pub...)
+	sub = addUnique(sub, a.sub...)
+	pubDeny = addUnique(pubDeny, d.pub...)
+	subDeny = addUnique(subDeny, d.sub...)
 
-	flat := owner + "_" + group + "_" + nameFn
-	pub = append(pub, fixedPub(selfSubj(Heartbeat), PolicySubject(owner), owner, flat)...)
-	sub = append(sub,
-		"_INBOX."+owner+"."+flat+".>",
-		selfSubj(Prompt),
-		selfSubj(Status),
-		"$SRV.>",
-	)
+	fp, fs := endpointFixedLines(s)
+	pub = addUnique(pub, fp...)
+	sub = addUnique(sub, fs...)
 
 	var p jwt.Permissions
 	p.Pub.Allow.Add(pub...)
@@ -163,6 +88,80 @@ func template(m *model, owner, group string, withDeny bool) jwt.Permissions {
 	return p
 }
 
+// addUnique appends the lines not already in list, keeping order.
+func addUnique(list []string, lines ...string) []string {
+	for _, l := range lines {
+		if !slices.Contains(list, l) {
+			list = append(list, l)
+		}
+	}
+	return list
+}
+
+// sharedLines are the owner lines of group g for the shared verbs among vs: agents.<verb>.<owner>.<group>.*.
+func sharedLines(m *model, g string, vs ...Verb) []string {
+	var out []string
+	for _, v := range vs {
+		if m.shared(g, v) {
+			out = append(out, "agents."+v.subject()+"."+g+".*")
+		}
+	}
+	return out
+}
+
+// lineSet is publish and subscribe lines.
+type lineSet struct{ pub, sub []string }
+
+// exceptionLines are the exception lines of sender s (kept apart from the rule lines): for each allow entry a
+// literal allow line, for each deny entry a literal deny line, for the verbs an exception acts on (m.exceptionVerb:
+// mail and prompt under a policy, every verb without rules). The allow line of a verb is a publish line, or the
+// subscribe line for heartbeat. A deny line exists only for a verb the sender's group shares or a rule allows: a closed
+// verb has no line to take an address from.
+func exceptionLines(m *model, s sender) (allow, deny lineSet) {
+	g := s.addr.groupKey()
+	for _, v := range Verbs {
+		if !m.exceptionVerb(v) {
+			continue
+		}
+		for _, a := range s.allow {
+			l := subj(a.String(), v)
+			if v == Heartbeat {
+				allow.sub = append(allow.sub, l)
+			} else {
+				allow.pub = append(allow.pub, l)
+			}
+		}
+		if !m.shared(g, v) && len(m.ruleAllows(g, v)) == 0 {
+			continue
+		}
+		for _, d := range s.deny {
+			l := subj(d.String(), v)
+			if v == Heartbeat {
+				deny.sub = append(deny.sub, l)
+			} else {
+				deny.pub = append(deny.pub, l)
+			}
+		}
+	}
+	return allow, deny
+}
+
+// endpointFixedLines are the fixed lines of s with its literal name and flat key: the shared plumbing and the sender's
+// own heartbeat, inbox, prompt and status subjects.
+func endpointFixedLines(s sender) (pub, sub []string) {
+	owner := s.addr.owner
+	flat := owner + "_" + s.addr.group + "_" + s.addr.instance
+	own := s.addr.String()
+	pub = fixedPub(subj(own, Heartbeat), PolicySubject(owner), owner, flat)
+	sub = []string{
+		"_INBOX." + owner + "." + flat + ".>",
+		subj(own, Prompt),
+		subj(own, Status),
+		"$SRV.>",
+	}
+	return pub, sub
+}
+
 // PolicySubject is the subject of the policy responder of owner: "agents.policy.<owner>". Every sender may publish
 // to it, so `mash policy show` and `mash policy explain` can ask it; the answer returns on the sender's own _INBOX
 // prefix. It has three tokens, so it is no address subject and no reach.
@@ -170,10 +169,10 @@ func PolicySubject(owner string) string { return "agents.policy." + owner }
 
 // fixedPub is the part of a sender's publish allow list that names only the sender itself and the shared plumbing:
 // its heartbeat, replies, the service API, and the JetStream and KV subjects of its own inbox, the directory and its
-// lease, and the owner's policy responder. hb is the sender's own heartbeat subject, policy the responder's subject and flat its flat key (owner_group_instance).
-// owner is the sender's SAP owner: replies are bound to _INBOX.<owner>.>, as internal/admin binds them to it. The lines and their order
-// are those of internal/admin fixedPubKeyed (the unexported source); this copy lets the template name the sender
-// through {{name()}}. It never names another address's inbox, stream or consumer (REQ-001), and has no tag.
+// lease, and the owner's policy responder. hb is the sender's own heartbeat subject, policy the responder's subject and
+// flat its flat key (owner_group_instance). owner is the sender's SAP owner: replies are bound to _INBOX.<owner>.>, as
+// internal/admin binds them to it. The lines and their order are those of internal/admin fixedPubKeyed (the unexported
+// source). It never names another address's inbox, stream or consumer (REQ-001).
 func fixedPub(hb, policy, owner, flat string) []string {
 	inbox := "inbox-" + flat
 	dir := "KV_" + store.DirectoryBucket
@@ -196,4 +195,83 @@ func fixedPub(hb, policy, owner, flat string) []string {
 		"$KV." + store.LeaseBucket + "." + flat,
 		"$JS.API.DIRECT.GET." + lease + ".$KV." + store.LeaseBucket + "." + flat,
 	}
+}
+
+// Check refuses compiled endpoints that would not enforce ls exactly (REQ-006, AT-004). It applies the reach rules to
+// every sender (checkSender): what the sender's template reaches, per verb, must equal what the lists give (the owner
+// line on shared verbs, plus the group rules, plus the allow list, minus the deny list), over every address the list
+// set names plus probes (another instance in each group, another group of the owner, another owner). It refuses
+// besides a template line that carries a {{...}} mustache, an endpoint that has no entry, appears twice or is no
+// sender, a Name that is not the sender's instance part, and any line outside the fixed set and the agents. subjects
+// the lists give.
+//
+// A list set that fails Validate is returned as its *ValidationError. Otherwise the error is a *CheckError.
+func Check(ls ListSet, c *Compiled) error {
+	m, err := validate(ls)
+	if err != nil {
+		return err
+	}
+	if c == nil {
+		return &CheckError{Problems: []Problem{{"compiled policy", "is nil"}}}
+	}
+	var ps []Problem
+	bad := func(entry, format string, a ...any) { ps = append(ps, Problem{entry, fmt.Sprintf(format, a...)}) }
+
+	if c.Owner != m.owner {
+		bad("compiled owner "+quote(c.Owner), "is not the list set's owner %q", m.owner)
+	}
+	known := map[string]bool{}
+	for _, s := range m.senders {
+		known[s.addr.String()] = true
+	}
+	entries := map[string]EndpointTemplate{}
+	for _, e := range c.Endpoints {
+		if !known[e.Sender] {
+			bad("endpoint "+quote(e.Sender), "is not a sender of the list set")
+			continue
+		}
+		if _, dup := entries[e.Sender]; dup {
+			bad("endpoint "+quote(e.Sender), "appears twice")
+			continue
+		}
+		entries[e.Sender] = e
+	}
+
+	universe := universeOf(m)
+	for _, s := range m.senders {
+		who := "sender " + s.addr.String()
+		e, ok := entries[s.addr.String()]
+		if !ok {
+			bad(who, "has no endpoint template")
+			continue
+		}
+		if e.Name != s.addr.instance {
+			bad(who, "endpoint name %q is not the sender's instance part %q", e.Name, s.addr.instance)
+		}
+		templated := false
+		for _, l := range [][]string{e.Permissions.Pub.Allow, e.Permissions.Pub.Deny, e.Permissions.Sub.Allow, e.Permissions.Sub.Deny} {
+			for _, line := range l {
+				if strings.Contains(line, "{{") {
+					bad(who, "line %q: an endpoint template has no template functions", line)
+					templated = true
+				}
+			}
+		}
+		if templated {
+			continue
+		}
+		m.checkSender(s, expandPermissions(e.Permissions), universe, bad)
+	}
+
+	if len(ps) > 0 {
+		return &CheckError{Problems: ps}
+	}
+	return nil
+}
+
+// ReachOf returns, for sender in c, the addresses of universe it reaches per verb through its endpoint template, the
+// way nats-server does it: the simulation behind DryRun. Each slice is sorted. It is an error for c to have no
+// endpoint for sender.
+func ReachOf(c *Compiled, sender string, universe []string) (map[Verb][]string, error) {
+	return reachOver(c, sender, universe)
 }

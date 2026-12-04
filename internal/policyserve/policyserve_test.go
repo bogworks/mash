@@ -5,14 +5,11 @@ import (
 	"errors"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nkeys"
 
 	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/listset"
-	"github.com/bogworks/mash/internal/policyapply"
 	"github.com/bogworks/mash/internal/sap"
 )
 
@@ -104,7 +101,7 @@ func TestNoInboxDetailIsPlainAndShort(t *testing.T) {
 	one := NoInboxDetail([]string{"foo.c.core"})
 	many := NoInboxDetail([]string{"foo.c.a", "foo.c.b", "foo.c.c", "foo.c.d", "foo.c.e"})
 	for _, d := range []string{one, many} {
-		if len(d) > 500 || !strings.Contains(d, "no inbox yet") || !strings.Contains(d, "credential") || !strings.Contains(d, "nothing was pushed") {
+		if len(d) > 500 || !strings.Contains(d, "no inbox yet") || !strings.Contains(d, "nothing was pushed") {
 			t.Errorf("%d bytes: %s", len(d), d)
 		}
 	}
@@ -115,9 +112,6 @@ func TestNoInboxDetailIsPlainAndShort(t *testing.T) {
 
 func TestProductionStepsOnlyCheck(t *testing.T) {
 	ctx := context.Background()
-	if err := (FailClosedDeliverer{}).Deliver(ctx, "foo.c.x", "jwt"); err == nil {
-		t.Error("Deliver succeeded")
-	}
 	c, err := listset.Compile(listset.ListSet{
 		Owner: "foo",
 		Switches: []listset.SwitchEntry{{Group: "foo.c", Verb: listset.Mail, Switch: listset.Closed}, {Group: "foo.c", Verb: listset.Prompt, Switch: listset.Closed},
@@ -127,7 +121,7 @@ func TestProductionStepsOnlyCheck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	with := Provisioner{Keys: groupKeys{"foo.c": "AKEY"}, Sets: []*listset.Compiled{nil, c}}
+	with := Provisioner{Keys: endpointKeys{"foo.c.x": "AKEY"}, Sets: []*listset.Compiled{nil, c}}
 	if err := with.IssueCredential(ctx, "foo.c.x"); err != nil {
 		t.Errorf("an issuable address: %v", err)
 	}
@@ -137,27 +131,17 @@ func TestProductionStepsOnlyCheck(t *testing.T) {
 	if err := with.IssueCredential(ctx, "foo.c.y"); err == nil {
 		t.Error("an address in no list set was accepted")
 	}
-	if err := (Provisioner{Keys: groupKeys{}, Sets: []*listset.Compiled{c}}).IssueCredential(ctx, "foo.c.x"); err == nil {
-		t.Error("an address whose group has no key was accepted")
+	if err := (Provisioner{Keys: endpointKeys{}, Sets: []*listset.Compiled{c}}).IssueCredential(ctx, "foo.c.x"); err == nil {
+		t.Error("an address whose endpoint has no key was accepted")
 	}
 }
 
-// groupKeys is a Keys that holds only the public keys of the owner groups.
-type groupKeys map[string]string
+// endpointKeys is a Keys that holds only the public keys of endpoints.
+type endpointKeys map[string]string
 
-func (groupKeys) Operator() (nkeys.KeyPair, string, error)     { return nil, "", errors.New("none") }
-func (groupKeys) GroupKey(string, bool) (nkeys.KeyPair, error) { return nil, errors.New("none") }
-func (g groupKeys) GroupPublics() (map[string]string, error)   { return g, nil }
-
-type memKeys struct{ op nkeys.KeyPair }
-
-func (m memKeys) Operator() (nkeys.KeyPair, string, error) {
-	kp, err := nkeys.FromSeed(mustSeed(m.op))
-	pub, _ := kp.PublicKey()
-	return kp, pub, err
-}
-func (memKeys) GroupKey(string, bool) (nkeys.KeyPair, error) { return nil, errors.New("none") }
-func (memKeys) GroupPublics() (map[string]string, error)     { return nil, nil }
+func (endpointKeys) Operator() (nkeys.KeyPair, string, error)        { return nil, "", errors.New("none") }
+func (endpointKeys) EndpointKey(string, bool) (nkeys.KeyPair, error) { return nil, errors.New("none") }
+func (g endpointKeys) EndpointPublics() (map[string]string, error)   { return g, nil }
 
 func mustSeed(kp nkeys.KeyPair) []byte {
 	s, err := kp.Seed()
@@ -165,36 +149,6 @@ func mustSeed(kp nkeys.KeyPair) []byte {
 		panic(err)
 	}
 	return s
-}
-
-func TestSignPreviousKeepsTheJWTAndAddsRevocations(t *testing.T) {
-	op, _ := nkeys.CreateOperator()
-	acct, _ := nkeys.CreateAccount()
-	apub, _ := acct.PublicKey()
-	ac := jwt.NewAccountClaims(apub)
-	ac.Name = "MASH"
-	user, _ := nkeys.CreateUser()
-	upub, _ := user.PublicKey()
-	prevTok, err := ac.Encode(op)
-	if err != nil {
-		t.Fatal(err)
-	}
-	now := time.Now()
-	iss := &Issuer{Ctx: context.Background(), Keys: memKeys{op}, Account: apub, Now: func() time.Time { return now.Add(2 * time.Second) }}
-	tok, err := iss.SignPrevious(policyapply.PreviousClaims{JWT: prevTok}, []string{upub})
-	if err != nil {
-		t.Fatal(err)
-	}
-	c, err := jwt.DecodeAccountClaims(tok)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, has := c.Revocations[upub]; !has || c.Name != "MASH" || c.Subject != apub {
-		t.Errorf("claims %+v", c)
-	}
-	if _, err := iss.SignPrevious(policyapply.PreviousClaims{JWT: "garbage"}, nil); err == nil {
-		t.Error("a JWT that does not decode was re-signed")
-	}
 }
 
 // A suspended inbox receives no mail: the provisioner refuses it, naming the resume step, and the applier's text for

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -41,12 +42,12 @@ func newWorld(t *testing.T, onGen1 ...string) *world {
 	t.Helper()
 	w := &world{t: t, k: newKeys(t), servers: []string{"s1", "s2"}}
 	w.c1, w.c2 = compile(t, set1()), compile(t, set2())
-	w.j1, w.j2 = w.k.build(t, w.c1), w.k.build(t, w.c2, w.k.revoked)
+	w.j1, w.j2 = w.k.build(t, w.c1), w.k.build(t, w.c2)
 	w.cluster = newCluster(w.j1, w.servers...)
 	w.prober = fakeProber{cluster: w.cluster, byGen: map[uint64]*listset.Compiled{1: w.c1, 2: w.c2}, allow: map[string]bool{}}
 	w.wit = witnessesFor(w.servers, "foo.c.core", "foo.c.docs", "foo.c.sdk")
 	var err error
-	if w.expect, err = NewExpect(w.c1, w.c2, []string{w.k.revoked}); err != nil {
+	if w.expect, err = NewExpect(w.c1, w.c2); err != nil {
 		t.Fatal(err)
 	}
 	w.previous = &Candidate{Generation: 1, Compiled: w.c1, Signers: w.k.signers}
@@ -62,25 +63,19 @@ func (w *world) gate() GateInput {
 	rec, _, _ := listset.Accept(listset.Record{Generation: 1}, set2(), []byte("x"))
 	return GateInput{
 		Cluster: w.cluster, Prober: w.prober, Witnesses: w.wit, Account: w.k.acctPub,
-		Record: rec, Compiled: w.c2, Previous: w.previous, Expect: w.expect, Signers: w.k.signers, OldKeys: w.oldKeys(), Now: fixedNow,
+		Record: rec, Compiled: w.c2, Previous: w.previous, Expect: w.expect, Signers: w.k.signers, Now: fixedNow,
 	}
-}
-
-// oldKeys is the inventory of the old credentials: core's is the revoked key, the others have none.
-func (w *world) oldKeys() map[string][]OldKey {
-	return map[string][]OldKey{"foo.c.core": {{PublicKey: w.k.revoked, IssuedAt: time.Unix(1000, 0)}}, "foo.c.docs": {}, "foo.c.sdk": {}}
 }
 
 func (w *world) run(l Ledger, ls listset.ListSet, received string) RunInput {
 	return RunInput{
 		Cluster: w.cluster, Prober: w.prober, Witnesses: w.wit, Ledger: l, Account: w.k.acctPub,
-		ListSet: ls, Received: []byte(received), Previous: w.c1,
-		RevokedKeys: []string{w.k.revoked}, Now: fixedNow,
-		Signers: w.k.signers, PreviousSigners: w.k.signers, OldKeys: w.oldKeys(),
+		ListSet: ls, Received: []byte(received), Previous: w.c1, Trust: w.k.trust(w.t),
+		Now:     fixedNow,
+		Signers: w.k.signers, PreviousSigners: w.k.signers,
 		Signer: SignerFuncs{
-			SignPreviousFn: func(_ PreviousClaims, revoked []string) (string, error) { return w.k.build(w.t, w.c1, revoked...), nil },
 			SignFn: func(_ listset.Record, c *listset.Compiled) (string, error) {
-				return w.k.build(w.t, c, w.k.revoked), nil
+				return w.k.build(w.t, c), nil
 			},
 		},
 	}
@@ -109,40 +104,30 @@ func hasFailure(st Status, server, sender, check string) bool {
 
 func TestNewExpect(t *testing.T) {
 	w := newWorld(t)
-	if len(w.expect.Removed) != 8 {
+	// set2 takes every reach away: shared mail closes (itself included) and core's allow of docs goes. All of it is
+	// one list of removed reaches, each probed with a name-only credential of the endpoint's own key.
+	if len(w.expect.Removed) != 12 {
 		t.Fatalf("removed = %+v", w.expect.Removed)
 	}
-	// core's mail to itself is removed too (the shared verb closes), and sorts before its mail to sdk.
 	if r0 := w.expect.Removed[0]; r0.Sender != "foo.c.core" || r0.Receiver != "foo.c.core" || r0.Verb != listset.Mail {
 		t.Errorf("self-reach not listed first: %+v", r0)
 	}
-	r := w.expect.Removed[1]
-	if r.Sender != "foo.c.core" || r.Receiver != "foo.c.sdk" || r.Verb != listset.Mail || r.Probe.Name != "core" {
-		t.Errorf("first removed = %+v", r)
-	}
-	if len(r.Probe.Tags) == 0 {
-		t.Error("probe has no old tags")
-	}
-	// core's allow of docs goes with the tag: the old tags still reach it under the new template.
-	if len(w.expect.CredentialOnly) != 4 || w.expect.CredentialOnly[0].Receiver != "foo.c.docs" {
-		t.Errorf("credential only = %+v", w.expect.CredentialOnly)
-	}
-	for _, r := range append(slices.Clone(w.expect.Removed), w.expect.CredentialOnly...) {
-		if r.Current.Sender != r.Sender || r.Current.Name == "" {
-			t.Errorf("current credential = %+v", r.Current)
-		}
-	}
-	for _, r := range w.expect.CredentialOnly {
-		if slices.Equal(r.Current.Tags, r.Probe.Tags) {
-			t.Errorf("tag-only narrowing keeps the tags: %+v", r)
-		}
-	}
+	docs := 0
 	for _, r := range w.expect.Removed {
+		if r.Probe.Sender != r.Sender || r.Probe.Name != r.Sender[strings.LastIndex(r.Sender, ".")+1:] {
+			t.Errorf("probe = %+v", r.Probe)
+		}
+		if r.Sender == "foo.c.core" && r.Receiver == "foo.c.docs" {
+			docs++
+		}
 		if (r.Verb == listset.Heartbeat) != (r.Op == OpSub) {
 			t.Errorf("op %s for verb %s", r.Op, r.Verb)
 		}
 	}
-	first, err := NewExpect(nil, w.c1, nil)
+	if docs != 4 {
+		t.Errorf("core's reach to docs: %d removed, want 4", docs)
+	}
+	first, err := NewExpect(nil, w.c1)
 	if err != nil || len(first.Removed) != 0 {
 		t.Errorf("first generation: %+v %v", first, err)
 	}
@@ -150,7 +135,7 @@ func TestNewExpect(t *testing.T) {
 
 func TestGenerationOf(t *testing.T) {
 	w := newWorld(t)
-	cands := []Candidate{{Generation: 2, Compiled: w.c2, RevokedKeys: []string{w.k.revoked}}, {Generation: 1, Compiled: w.c1}}
+	cands := []Candidate{{Generation: 2, Compiled: w.c2}, {Generation: 1, Compiled: w.c1}}
 	if g, ok := GenerationOf(w.j2, cands); !ok || g != 2 {
 		t.Errorf("j2 = %d %v", g, ok)
 	}
@@ -164,10 +149,6 @@ func TestGenerationOf(t *testing.T) {
 		Senders: []listset.SenderLists{{Sender: "foo.c.core"}}})
 	if _, ok := GenerationOf(w.k.build(t, other), cands); ok {
 		t.Error("unknown templates matched")
-	}
-	// Target templates without the revocation do not count as the target.
-	if _, ok := GenerationOf(w.k.build(t, w.c2), cands); ok {
-		t.Error("missing revocation matched")
 	}
 }
 
@@ -200,28 +181,6 @@ func TestGateHeldBackServerIsPartial(t *testing.T) {
 	if !hasFailure(st, "s2", "foo.c.core", CheckRefused) {
 		t.Errorf("s2 should allow the removed reach: %+v", st.Failing)
 	}
-	if !hasFailure(st, "s2", "", CheckRevoked) {
-		t.Errorf("s2 lacks the revocation: %+v", st.Failing)
-	}
-}
-
-func TestGateRevokedMissing(t *testing.T) {
-	w := newWorld(t)
-	w.cluster.set("s1", w.j2)
-	w.cluster.set("s2", w.k.build(t, w.c2)) // target templates, no revocation
-	st, _ := Gate(context.Background(), w.gate())
-	var found bool
-	for _, f := range st.Failing {
-		if f.Server == "s2" && f.Check == CheckRevoked && strings.Contains(f.Detail, w.k.revoked) {
-			found = true
-		}
-	}
-	if !found || hasFailure(st, "s1", "", CheckRevoked) {
-		t.Errorf("failing = %+v", st.Failing)
-	}
-	if st.State != StatePartial {
-		t.Errorf("state = %s", st.State)
-	}
 }
 
 func TestGateWitnessOpen(t *testing.T) {
@@ -243,45 +202,6 @@ func TestGateRemovedReachAllowedOnOneServer(t *testing.T) {
 	st, _ := Gate(context.Background(), w.gate())
 	if st.State != StatePartial || !hasFailure(st, "s2", "foo.c.core", CheckRefused) || hasFailure(st, "s1", "foo.c.core", CheckRefused) {
 		t.Fatalf("%+v", st.Failing)
-	}
-}
-
-// A tag-only narrowing: the old tags still reach the receiver under the target template, the target tags do not. With
-// every server on the target generation the target credential is refused and the gate applies.
-func TestGateTagOnlyNarrowingTargetRefused(t *testing.T) {
-	w := newWorld(t)
-	if len(w.expect.CredentialOnly) == 0 {
-		t.Fatal("no tag-only narrowing in the fixture")
-	}
-	w.cluster.set("s1", w.j2)
-	w.cluster.set("s2", w.j2)
-	st, _ := Gate(context.Background(), w.gate())
-	if st.State != StateApplied || !st.InForce || len(st.Failing) != 0 {
-		t.Fatalf("%+v", st)
-	}
-}
-
-// A server that still holds the previous generation grants the target tags the receiver: refused_current names it.
-func TestGateTagOnlyNarrowingTargetStillGranted(t *testing.T) {
-	w := newWorld(t)
-	w.cluster.set("s1", w.j2)
-	st, _ := Gate(context.Background(), w.gate())
-	if st.State != StatePartial || st.InForce {
-		t.Fatalf("%+v", st)
-	}
-	co := w.expect.CredentialOnly[0]
-	found := false
-	for _, f := range st.Failing {
-		if f.Check == CheckRefusedCurrent && f.Server == "s2" && f.Sender == co.Sender &&
-			strings.Contains(f.Detail, co.Receiver) && strings.Contains(f.Detail, string(co.Verb)) {
-			found = true
-		}
-		if f.Check == CheckRefusedCurrent && f.Server == "s1" {
-			t.Errorf("s1 holds the target: %+v", f)
-		}
-	}
-	if !found {
-		t.Fatalf("no refused_current for s2/%s: %+v", co.Sender, st.Failing)
 	}
 }
 
@@ -330,7 +250,7 @@ func TestRunApplied(t *testing.T) {
 	}
 }
 
-func TestRunConvergeFinishesPush(t *testing.T) {
+func TestRunForwardFinishesDroppedPush(t *testing.T) {
 	w := newWorld(t)
 	w.cluster.dropN["s2"] = 1 // the first push never reaches s2
 	l := NewMemLedgerWith(w.rec1(), InForceDetail{JWT: w.j1})
@@ -346,7 +266,27 @@ func TestRunConvergeFinishesPush(t *testing.T) {
 	}
 }
 
-func TestRunConvergeRollsBack(t *testing.T) {
+// noOlderPush fails when any JWT pushed to the cluster is not one of the target generation's (every push is the target,
+// or carries generation 2): no write re-pushes an older account record.
+func noOlderPush(t *testing.T, w *world) {
+	t.Helper()
+	if len(w.cluster.pushes) == 0 {
+		t.Fatal("nothing was pushed")
+	}
+	for i, tok := range w.cluster.pushes {
+		claims, err := jwt.DecodeAccountClaims(tok)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if g, ok := generationOfClaims(claims, []Candidate{{Generation: 2, Compiled: w.c2, Signers: w.k.signers}}); !ok || g != 2 {
+			t.Errorf("push %d is not the target generation: an older account record was pushed", i)
+		}
+	}
+}
+
+// A server that refuses every push: the run is partial, the generation stays pending with the target JWT, and no
+// older JWT ever reaches any server. A second run of the same file, once the server takes the push, finishes it.
+func TestRunForwardOnlyRefusingServerStaysPending(t *testing.T) {
 	w := newWorld(t)
 	w.cluster.failPush["s2"] = true
 	l := NewMemLedgerWith(w.rec1(), InForceDetail{JWT: w.j1})
@@ -357,21 +297,53 @@ func TestRunConvergeRollsBack(t *testing.T) {
 	if st.State != StatePartial || st.InForce {
 		t.Fatalf("%+v", st)
 	}
-	if g := gens(st); g["s1"] != "1" || g["s2"] != "1" {
-		t.Errorf("servers = %v (want every server on the previous generation)", g)
+	if g := gens(st); g["s1"] != "2" || g["s2"] != "1" {
+		t.Errorf("servers = %v (s1 holds the target, s2 is left where it was)", g)
 	}
-	last, err := jwt.DecodeAccountClaims(w.cluster.pushes[len(w.cluster.pushes)-1])
-	if err != nil {
-		t.Fatal(err)
-	}
-	if g, ok := generationOfClaims(last, []Candidate{{Generation: 1, Compiled: w.c1, Signers: w.k.signers}}); !ok || g != 1 {
-		t.Error("last push was not the previous generation")
-	}
-	if _, has := last.Revocations[w.k.revoked]; !has {
-		t.Error("last push dropped the target's revocation")
-	}
+	noOlderPush(t, w)
 	if rec, _ := l.InForce(); rec.Generation != 1 {
 		t.Errorf("committed generation %d", rec.Generation)
+	}
+	rec, ok, _ := l.Pending()
+	if !ok || rec.Generation != 2 {
+		t.Fatalf("pending = %+v %v, want generation 2", rec, ok)
+	}
+	if pj, _ := l.PendingJWT(); pj != w.j2 {
+		t.Errorf("pending JWT = %q, want the target JWT", pj)
+	}
+	if jwts, _ := w.cluster.AccountJWTs(context.Background(), ""); jwts["s1"] != w.j2 || jwts["s2"] != w.j1 {
+		t.Error("the servers were not left holding the target on s1 and what they had on s2")
+	}
+
+	// The same file again, with the server taking pushes: it finishes forward.
+	w.cluster.failPush["s2"] = false
+	st, err = Run(context.Background(), w.run(l, set2(), "bytes-2"))
+	if err != nil || st.State != StateApplied {
+		t.Fatalf("second run: %+v %v", st, err)
+	}
+	noOlderPush(t, w)
+	if rec, _ := l.InForce(); rec.Generation != 2 {
+		t.Errorf("in force = %d", rec.Generation)
+	}
+	if _, ok, _ := l.Pending(); ok {
+		t.Error("pending not cleared after the second run")
+	}
+}
+
+// A second run of the same file, with the server still refusing, stays pending and still pushes nothing older.
+func TestRunForwardOnlyRetryStillRefusedStaysPending(t *testing.T) {
+	w := newWorld(t)
+	w.cluster.failPush["s2"] = true
+	l := NewMemLedgerWith(w.rec1(), InForceDetail{JWT: w.j1})
+	for i := range 2 {
+		st, err := Run(context.Background(), w.run(l, set2(), "bytes-2"))
+		if err != nil || st.State != StatePartial {
+			t.Fatalf("run %d: %+v %v", i, st, err)
+		}
+		noOlderPush(t, w)
+		if _, ok, _ := l.Pending(); !ok {
+			t.Fatalf("run %d: pending cleared", i)
+		}
 	}
 }
 
@@ -387,7 +359,7 @@ func TestRunNotCommittedWhenCheckFails(t *testing.T) {
 		t.Errorf("committed generation %d", rec.Generation)
 	}
 	if len(w.cluster.pushes) != 1 {
-		t.Errorf("rolled back although every server held the target: %d pushes", len(w.cluster.pushes))
+		t.Errorf("re-pushed although every server held the target: %d pushes", len(w.cluster.pushes))
 	}
 }
 
@@ -425,8 +397,8 @@ func TestRunMutatedCompiledRefusedBeforePush(t *testing.T) {
 	l := NewMemLedgerWith(w.rec1(), InForceDetail{JWT: w.j1})
 	in := w.run(l, set2(), "bytes-2")
 	in.Signer = withSign(in.Signer, func(_ listset.Record, c *listset.Compiled) (string, error) {
-		c.Users[0].Tags = append(c.Users[0].Tags, "allow:foo.c.sdk")
-		return w.k.build(t, c, w.k.revoked), nil
+		c.Endpoints[0].Permissions.Pub.Allow = append(c.Endpoints[0].Permissions.Pub.Allow, "agents.mail.foo.c.sdk")
+		return w.k.build(t, c), nil
 	})
 	_, err := Run(context.Background(), in)
 	if !errors.Is(err, ErrSignedMismatch) {
@@ -509,16 +481,18 @@ func TestStatusGolden(t *testing.T) {
 
 func TestGenerationOfSigners(t *testing.T) {
 	w := newWorld(t)
-	cands := []Candidate{{Generation: 2, Compiled: w.c2, RevokedKeys: []string{w.k.revoked}, Signers: w.k.signers}}
+	cands := []Candidate{{Generation: 2, Compiled: w.c2, Signers: w.k.signers}}
 	if g, ok := GenerationOf(w.j2, cands); !ok || g != 2 {
 		t.Fatalf("expected signers = %d %v", g, ok)
 	}
 	extraKP, _ := nkeys.CreateAccount()
 	extra, _ := extraKP.PublicKey()
-	if _, ok := GenerationOf(w.k.buildWith(t, w.c2, w.k.signers, []string{extra}, w.k.revoked), cands); ok {
+	if _, ok := GenerationOf(w.k.buildWith(t, w.c2, w.k.signers, []string{extra}), cands); ok {
 		t.Error("a JWT with an extra signing key was read as the target")
 	}
-	if _, ok := GenerationOf(w.k.buildWith(t, w.c2, map[string]string{"foo.c": extra}, nil, w.k.revoked), cands); ok {
+	other := maps.Clone(w.k.signers)
+	other["foo.c.core"] = extra
+	if _, ok := GenerationOf(w.k.buildWith(t, w.c2, other, nil), cands); ok {
 		t.Error("a JWT with another signer was read as the target")
 	}
 }
@@ -538,43 +512,6 @@ func TestGateRefusesTargetWithoutSigners(t *testing.T) {
 	st, err := Run(context.Background(), r)
 	if err != nil || st.State != StatePartial || !hasFailure(st, "", "", CheckGeneration) || len(w.cluster.pushes) != 0 {
 		t.Fatalf("%+v %v pushes %d", st, err, len(w.cluster.pushes))
-	}
-}
-
-func TestGateOldKeyNotRevoked(t *testing.T) {
-	w := newWorld(t)
-	w.cluster.set("s1", w.j2)
-	w.cluster.set("s2", w.j2)
-	// Tag-only narrowing, and the old key is not among the revoked keys.
-	in := w.gate()
-	in.Expect.RevokedKeys = nil
-	st, _ := Gate(context.Background(), in)
-	if st.State == StateApplied || !hasFailure(st, "", "foo.c.core", CheckOldKeyNotRevoked) {
-		t.Fatalf("empty RevokedKeys: %+v", st)
-	}
-	var named bool
-	for _, f := range st.Failing {
-		named = named || (f.Check == CheckOldKeyNotRevoked && strings.Contains(f.Detail, w.k.revoked))
-	}
-	if !named {
-		t.Errorf("the key is not named: %+v", st.Failing)
-	}
-	// Missing inventory fails closed.
-	in = w.gate()
-	in.OldKeys = nil
-	if st, _ = Gate(context.Background(), in); st.State == StateApplied || !hasFailure(st, "", "foo.c.core", CheckOldKeyNotRevoked) {
-		t.Fatalf("no inventory: %+v", st)
-	}
-	// With the old key revoked the gate applies.
-	if st, _ = Gate(context.Background(), w.gate()); st.State != StateApplied {
-		t.Fatalf("%+v", st)
-	}
-	// A removed sender's keys must be revoked too.
-	in = w.gate()
-	in.Compiled = &listset.Compiled{Owner: w.c2.Owner, Templates: w.c2.Templates, Users: w.c2.Users[1:]}
-	in.OldKeys = map[string][]OldKey{"foo.c.core": {{PublicKey: "UOLD"}}, "foo.c.docs": {}, "foo.c.sdk": {}}
-	if st, _ = Gate(context.Background(), in); !hasFailure(st, "", "foo.c.core", CheckOldKeyNotRevoked) {
-		t.Fatalf("removed sender: %+v", st.Failing)
 	}
 }
 
@@ -619,25 +556,6 @@ func TestRunPendingGeneration(t *testing.T) {
 	}
 }
 
-func TestRunRollbackClearsPending(t *testing.T) {
-	w := newWorld(t)
-	w.cluster.failPush["s2"] = true
-	l := NewMemLedgerWith(w.rec1(), InForceDetail{JWT: w.j1})
-	in := w.run(l, set2(), "bytes-2")
-	// s2 refuses the target but takes the rollback push, so every server holds the rollback's revocations.
-	orig := in.Signer
-	in.Signer = withSignPrevious(orig, func(pc PreviousClaims, r []string) (string, error) {
-		w.cluster.failPush["s2"] = false
-		return orig.(SignerFuncs).SignPrevious(pc, r)
-	})
-	if _, err := Run(context.Background(), in); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok, _ := l.Pending(); ok {
-		t.Error("pending after every server was rolled back")
-	}
-}
-
 func TestRunRefusesOversizedJWT(t *testing.T) {
 	w := newWorld(t)
 	l := NewMemLedgerWith(w.rec1(), InForceDetail{JWT: w.j1})
@@ -676,12 +594,12 @@ func TestNewExpectReceiverNotASender(t *testing.T) {
 	prev.Senders = []listset.SenderLists{{Sender: "foo.c.core", Allow: []string{"foo.d.ext"}}}
 	target := set1()
 	target.Senders = []listset.SenderLists{{Sender: "foo.c.core"}}
-	e, err := NewExpect(compile(t, prev), compile(t, target), nil)
+	e, err := NewExpect(compile(t, prev), compile(t, target))
 	if err != nil {
 		t.Fatal(err)
 	}
 	var found bool
-	for _, r := range slices.Concat(e.Removed, e.CredentialOnly) {
+	for _, r := range e.Removed {
 		found = found || (r.Sender == "foo.c.core" && r.Receiver == "foo.d.ext")
 	}
 	if !found {
@@ -694,7 +612,7 @@ func TestGateRemovedSenderWitness(t *testing.T) {
 	prev := set1()
 	target := set1()
 	target.Senders = prev.Senders[:2]
-	e, err := NewExpect(compile(t, prev), compile(t, target), nil)
+	e, err := NewExpect(compile(t, prev), compile(t, target))
 	if err != nil || !slices.Equal(e.RemovedSenders, []string{"foo.c.sdk"}) {
 		t.Fatalf("%+v %v", e, err)
 	}
@@ -758,8 +676,7 @@ func TestGateTargetEqualToPreviousNeedsTheSignedToken(t *testing.T) {
 	w.cluster.set("s2", w.j1) // the push to s2 was dropped
 	in := w.gate()
 	in.Compiled = w.c1
-	in.Expect, _ = NewExpect(w.c1, w.c1, nil)
-	in.OldKeys = map[string][]OldKey{}
+	in.Expect, _ = NewExpect(w.c1, w.c1)
 	if st, _ := Gate(context.Background(), in); st.State != StateApplied {
 		t.Fatalf("without the token content matching reads both as the target: %+v", st)
 	}
@@ -767,44 +684,6 @@ func TestGateTargetEqualToPreviousNeedsTheSignedToken(t *testing.T) {
 	st, _ := Gate(context.Background(), in)
 	if st.State == StateApplied || !hasFailure(st, "s2", "", CheckGeneration) || gens(st)["s2"] != "1" || gens(st)["s1"] != "2" {
 		t.Fatalf("%+v", st)
-	}
-}
-
-func TestGateRevocationOlderThanCredentialIssue(t *testing.T) {
-	w := newWorld(t)
-	revokeAt := func(at time.Time) string {
-		c, _ := jwt.DecodeAccountClaims(w.j2)
-		c.Revocations[w.k.revoked] = at.Unix()
-		tok, err := c.Encode(w.k.acct)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return tok
-	}
-	issued := time.Unix(5000, 0)
-	keys := map[string][]OldKey{"foo.c.core": {{PublicKey: w.k.revoked, IssuedAt: issued}}, "foo.c.docs": {}, "foo.c.sdk": {}}
-	for _, tc := range []struct {
-		at      time.Time
-		applied bool
-	}{{issued.Add(-time.Second), false}, {issued, true}, {issued.Add(time.Hour), true}} {
-		tok := revokeAt(tc.at)
-		w.cluster.set("s1", tok)
-		w.cluster.set("s2", tok)
-		in := w.gate()
-		in.OldKeys = keys
-		st, _ := Gate(context.Background(), in)
-		if (st.State == StateApplied) != tc.applied {
-			t.Fatalf("revoked at %v: %+v", tc.at.Unix(), st)
-		}
-		if !tc.applied {
-			var named bool
-			for _, f := range st.Failing {
-				named = named || (f.Check == CheckRevoked && strings.Contains(f.Detail, w.k.revoked) && strings.Contains(f.Detail, "older than the credential"))
-			}
-			if !named {
-				t.Errorf("not named: %+v", st.Failing)
-			}
-		}
 	}
 }
 
@@ -832,11 +711,11 @@ func TestGateSelfReachOnlyRemoval(t *testing.T) {
 		}
 	}
 	c1, c2 := compile(t, solo(listset.Shared)), compile(t, solo(listset.Closed))
-	e, err := NewExpect(c1, c2, nil)
+	e, err := NewExpect(c1, c2)
 	if err != nil {
 		t.Fatal(err)
 	}
-	all := slices.Concat(e.Removed, e.CredentialOnly)
+	all := e.Removed
 	if len(all) != 1 || all[0].Sender != "foo.c.solo" || all[0].Receiver != "foo.c.solo" || all[0].Verb != listset.Mail || all[0].Op != OpPub {
 		t.Fatalf("expect = %+v", e)
 	}
@@ -849,7 +728,7 @@ func TestGateSelfReachOnlyRemoval(t *testing.T) {
 	w.wit = witnessesFor(servers, "foo.c.solo")
 	in := w.gate()
 	in.Compiled, in.Previous, in.Expect = c2, &Candidate{Generation: 1, Compiled: c1, Signers: w.k.signers}, e
-	in.TargetJWT, in.OldKeys = j2, map[string][]OldKey{"foo.c.solo": {}}
+	in.TargetJWT = j2
 	in.Prober, in.Witnesses = w.prober, w.wit
 
 	if st, _ := Gate(context.Background(), in); st.State != StateApplied {
@@ -925,12 +804,5 @@ func TestRunBeforeCommitFailureIsPartial(t *testing.T) {
 func withSign(s Signer, f func(listset.Record, *listset.Compiled) (string, error)) Signer {
 	sf := s.(SignerFuncs)
 	sf.SignFn = f
-	return sf
-}
-
-// withSignPrevious returns s (a SignerFuncs) with SignPrevious replaced by f.
-func withSignPrevious(s Signer, f func(PreviousClaims, []string) (string, error)) Signer {
-	sf := s.(SignerFuncs)
-	sf.SignPreviousFn = f
 	return sf
 }

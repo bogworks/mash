@@ -384,3 +384,65 @@ func TestRevokeRefusesShortLookupAndIncompleteSet(t *testing.T) {
 		t.Fatalf("complete: %v pushes %d", err, fk.pushes)
 	}
 }
+
+func revocationsOf(t *testing.T, tok string) jwt.RevocationList {
+	t.Helper()
+	c, err := jwt.DecodeAccountClaims(tok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c.Revocations
+}
+
+func TestRevokeUsersAtStampsPerKey(t *testing.T) {
+	ks, fk := setup(t)
+	fk.acks, fk.applyPush = []ServerAck{{Server: "s1", Code: 200}}, true
+	u1, u2, u3 := userKey(t), userKey(t), userKey(t)
+	at1, at2 := revokeAt.Add(-time.Second), revokeAt.Add(90*time.Second)
+	p := RevokeParams{Keys: ks, Resolver: fk, Now: func() time.Time { return revokeAt }, At: map[string]time.Time{u1: at1, u2: at2}}
+	res, err := RevokeUsers(context.Background(), p, []string{u1, u2, u3})
+	if err != nil || len(res.Revoked) != 3 || len(res.Already) != 0 || len(res.Raised) != 0 || !res.Complete || fk.pushes != 1 {
+		t.Fatalf("%+v %v pushes %d", res, err, fk.pushes)
+	}
+	r := revocationsOf(t, fk.token)
+	if r[u1] != at1.Unix() || r[u2] != at2.Unix() || r[u3] != revokeAt.Unix() {
+		t.Fatalf("revocations %v", r)
+	}
+}
+
+func TestRevokeUsersAtRaisesAndNeverLowers(t *testing.T) {
+	ks, fk := setup(t)
+	fk.acks, fk.applyPush = []ServerAck{{Server: "s1", Code: 200}}, true
+	up, down := userKey(t), userKey(t)
+	p := RevokeParams{Keys: ks, Resolver: fk, Now: func() time.Time { return revokeAt }}
+	if _, err := RevokeUsers(context.Background(), p, []string{up, down}); err != nil {
+		t.Fatal(err)
+	}
+	hi := revokeAt.Add(time.Hour)
+	p.At = map[string]time.Time{up: hi, down: revokeAt.Add(-time.Minute)}
+	res, err := RevokeUsers(context.Background(), p, []string{up, down})
+	if err != nil || len(res.Revoked) != 1 || res.Revoked[0] != up || len(res.Raised) != 1 || res.Raised[0] != up || len(res.Already) != 1 || res.Already[0] != down {
+		t.Fatalf("%+v %v", res, err)
+	}
+	r := revocationsOf(t, fk.token)
+	if r[up] != hi.Unix() || r[down] != revokeAt.Unix() {
+		t.Fatalf("revocations %v", r)
+	}
+}
+
+func TestRevokeUsersBadAtRefusedBeforeAnyPush(t *testing.T) {
+	ks, fk := setup(t)
+	u, other := userKey(t), userKey(t)
+	for name, at := range map[string]map[string]time.Time{
+		"not in users": {other: revokeAt},
+		"zero time":    {u: {}},
+	} {
+		_, err := RevokeUsers(context.Background(), RevokeParams{Keys: ks, Resolver: &countFake{fake: fk}, At: at}, []string{u})
+		if err == nil {
+			t.Fatalf("%s: accepted", name)
+		}
+	}
+	if fk.lookups != 0 || fk.pushes != 0 {
+		t.Fatalf("I/O happened: lookups %d pushes %d", fk.lookups, fk.pushes)
+	}
+}

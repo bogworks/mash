@@ -20,20 +20,20 @@ import (
 	"github.com/bogworks/mash/internal/natsauth"
 )
 
-// GroupSigner signs a user JWT with the scoped signing key of a group (the group is "owner.group", the role
-// of the key). The user's permissions then come only from the key's template.
-type GroupSigner interface {
-	SignUser(group string, uc *jwt.UserClaims) (string, error)
+// EndpointSigner signs a user JWT with the scoped signing key of one endpoint (sender is the address
+// "owner.group.name", the role of the key). The user's permissions then come only from the key's template.
+type EndpointSigner interface {
+	SignUser(sender string, uc *jwt.UserClaims) (string, error)
 }
 
 // DefaultProbeTTL is how long a probe credential is valid when ProbeMinter.TTL is zero.
 const DefaultProbeTTL = 5 * time.Minute
 
-// ProbeMinter mints probe credentials: a fresh user key, the sender's name and exactly the tags of the ProbeCred,
-// no permissions of its own, signed by the sender's group's scoped key. It can give a probe nothing the
-// sender's credential does not have under the template.
+// ProbeMinter mints probe credentials: a fresh user key and the sender's name, no tags and no permissions of its
+// own, signed by the sender's own scoped key. It can give a probe nothing the sender's credential does not have
+// under the endpoint's template.
 type ProbeMinter struct {
-	Signer GroupSigner
+	Signer EndpointSigner
 	// Account is the account public key (the issuer account of every probe).
 	Account string
 	Record  IssueRecord
@@ -56,7 +56,6 @@ func (m *ProbeMinter) Mint(ctx context.Context, p ProbeCred) (creds []byte, pub 
 	if i <= 0 || strings.Count(p.Sender, ".") < 2 {
 		return nil, "", fmt.Errorf("probe for %q: not a three-part address", p.Sender)
 	}
-	group := p.Sender[:i]
 	if p.Name == "" {
 		return nil, "", fmt.Errorf("probe for %s: no name", p.Sender)
 	}
@@ -81,10 +80,6 @@ func (m *ProbeMinter) Mint(ctx context.Context, p ProbeCred) (creds []byte, pub 
 	uc := jwt.NewUserClaims(pub)
 	uc.SetScoped(true) // no permissions or limits of its own: the template supplies them
 	uc.Name = p.Name
-	uc.Tags.Add(p.Tags...)
-	if !slices.Equal([]string(uc.Tags), p.Tags) {
-		return nil, "", fmt.Errorf("probe for %s: tags are not in the canonical lower-case form", p.Sender)
-	}
 	uc.IssuerAccount = m.Account
 	uc.Expires = at.Add(ttl).Unix()
 
@@ -94,7 +89,7 @@ func (m *ProbeMinter) Mint(ctx context.Context, p ProbeCred) (creds []byte, pub 
 	}); err != nil {
 		return nil, "", fmt.Errorf("record probe for %s: %w", p.Sender, err)
 	}
-	tok, err := m.Signer.SignUser(group, uc)
+	tok, err := m.Signer.SignUser(p.Sender, uc)
 	if err != nil {
 		return nil, "", fmt.Errorf("sign probe for %s: %w", p.Sender, errNoSeed(err))
 	}

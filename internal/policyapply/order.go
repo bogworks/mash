@@ -19,11 +19,10 @@ import (
 // (Provisioner.IssueCredential). The second rule is for an existing address newly denied to a sender: the change is
 // reported applied only after that sender's gate passes (Applied).
 //
-// Cost. Each push that finishes a sender's gate closes every connection under that group's scoped key, so every
-// sender under the key is disconnected, not only the one whose reach changed (ADR 0097). RunOrdered pushes once for
-// the whole change, so the price is paid once per group, not once per sender.
+// Cost. A push closes the connections of each endpoint whose template changed, and no one else's (ADR 0097, REQ-003).
+// RunOrdered pushes once for the whole change.
 //
-// A rollback while an inbox may exist is refused: see ProvisionMarkers.
+// A failed run only finishes forward and never rolls back (ADR 0205).
 //
 // Provisioning happens inside the run, after the gate reports applied and before the generation is committed. If a
 // step fails nothing is committed and the generation is pending: resubmitting the same list set pushes and gates again
@@ -52,8 +51,7 @@ type Order struct {
 }
 
 // NewOrder derives the ordering of a change from the previous generation's Compiled (nil when none), the target's and
-// the change's Expect. A sender must refuse a new address when Expect has a removed reach (Removed or CredentialOnly)
-// to it; NewExpect computes reach over the addresses of both generations, so a previous owner line that would have
+// the change's Expect. A sender must refuse a new address when Expect has a removed reach (Removed) to it; NewExpect computes reach over the addresses of both generations, so a previous owner line that would have
 // reached the new address counts.
 func NewOrder(prev, target *listset.Compiled, e Expect) Order {
 	var o Order
@@ -62,13 +60,13 @@ func NewOrder(prev, target *listset.Compiled, e Expect) Order {
 	}
 	had := map[string]bool{}
 	if prev != nil {
-		for _, u := range prev.Users {
-			had[u.Sender] = true
+		for _, t := range prev.Endpoints {
+			had[t.Sender] = true
 		}
 	}
 	refuse := map[string]map[string]bool{}
 	denied := map[Denial]bool{}
-	for _, r := range slices.Concat(e.Removed, e.CredentialOnly) {
+	for _, r := range e.Removed {
 		if refuse[r.Receiver] == nil {
 			refuse[r.Receiver] = map[string]bool{}
 		}
@@ -77,12 +75,12 @@ func NewOrder(prev, target *listset.Compiled, e Expect) Order {
 			denied[Denial{Sender: r.Sender, Receiver: r.Receiver}] = true
 		}
 	}
-	for _, u := range target.Users {
-		if had[u.Sender] {
+	for _, t := range target.Endpoints {
+		if had[t.Sender] {
 			continue
 		}
-		na := NewAddress{Address: u.Sender, MustRefuse: []string{}}
-		for s := range refuse[u.Sender] {
+		na := NewAddress{Address: t.Sender, MustRefuse: []string{}}
+		for s := range refuse[t.Sender] {
 			na.MustRefuse = append(na.MustRefuse, s)
 		}
 		sort.Strings(na.MustRefuse)
@@ -104,7 +102,7 @@ func NewOrder(prev, target *listset.Compiled, e Expect) Order {
 
 // SenderPassed reports whether REQ-011's gate has passed for sender in st: st names at least one server, every server
 // holds the target generation, and st has no failure for that sender. A failure with an empty Sender is server-wide
-// (a server missing the push, an unreadable revocation list, an incomplete server set) and counts against every
+// (a server missing the push, an incomplete server set) and counts against every
 // sender. A failure of another sender does not.
 func SenderPassed(st Status, sender string) bool {
 	if len(st.Servers) == 0 {
@@ -114,9 +112,6 @@ func SenderPassed(st Status, sender string) bool {
 		if s.Generation == nil || *s.Generation != st.Generation {
 			return false
 		}
-	}
-	if slices.Contains(st.NotConnected, sender) {
-		return false
 	}
 	for _, f := range st.Failing {
 		if f.Sender == "" || f.Sender == sender {
@@ -220,18 +215,10 @@ var errProvisioning = errors.New("provisioning failed")
 // When the generation is not applied, or the list set was refused, nothing is provisioned and the new addresses are
 // held, each with its Reason. The Provisioner is never called before the gate has applied. An error from Run (a stale
 // base, a pending generation, a signing error, a commit failure) is returned as is. See the package comment for the
-// cost of the push. A hook the caller set in in.BeforeCommit runs first. With prov set, in.Ledger must implement
-// ProvisionMarkers (see WithProvisionMarkers), else ErrNoProvisionMarkers is returned before anything is pushed.
+// cost of the push. A hook the caller set in in.BeforeCommit runs first.
 func RunOrdered(ctx context.Context, in RunInput, prov Provisioner) (OrderedStatus, error) {
 	var out OrderedStatus
 	var acc Accepted
-	// Without markers a rollback could expose an inbox the target refuses (REQ-015): refuse before anything is pushed.
-	if prov != nil {
-		if _, ok := in.Ledger.(ProvisionMarkers); !ok {
-			return out, ErrNoProvisionMarkers
-		}
-	}
-	in, markers := withProvisionGuard(in, prov)
 	userHook := in.BeforeCommit
 	in.BeforeCommit = func(ctx context.Context, a Accepted, st Status) error {
 		if userHook != nil {
@@ -246,16 +233,6 @@ func RunOrdered(ctx context.Context, in RunInput, prov Provisioner) (OrderedStat
 			}
 			if err := CheckBeforeWrite(ctx, FenceProvision); err != nil {
 				return err
-			}
-			// The marker is written before the inbox can exist, so a crash or a failed step later cannot leave an
-			// inbox with no marker. If it cannot be written the address is not provisioned.
-			// A Provisioner that only verifies creates no inbox, so it needs no marker.
-			if markers != nil && !verifiesOnly(prov) {
-				if err := markers.MarkProvisioning(na.Address, a.Record.Generation); err != nil {
-					out.Errors = append(out.Errors, ProvisionError{Address: na.Address, Step: StepCreateInbox, Detail: "mark provisioning: " + err.Error()})
-					failed = true
-					continue
-				}
 			}
 			if err := prov.CreateInbox(ctx, na.Address); err != nil {
 				out.Errors = append(out.Errors, ProvisionError{Address: na.Address, Step: StepCreateInbox, Detail: err.Error()})
@@ -309,13 +286,6 @@ func RunOrdered(ctx context.Context, in RunInput, prov Provisioner) (OrderedStat
 	case err != nil:
 		return out, err
 	case st.State == StateApplied:
-		// The generation is committed: its markers are done with. A marker that cannot be cleared stays and is harmless,
-		// because markers are keyed by generation and the next run builds the next one.
-		if markers != nil {
-			for _, p := range out.Provisioned {
-				_ = markers.ClearProvisioning(p, st.Generation)
-			}
-		}
 		return out, nil
 	}
 	// Not applied: every new address is held.
@@ -355,8 +325,8 @@ func blockingOf(st Status, na NewAddress) []string {
 func newAddressesOf(in RunInput) []string {
 	had := map[string]bool{}
 	if in.Previous != nil {
-		for _, u := range in.Previous.Users {
-			had[u.Sender] = true
+		for _, t := range in.Previous.Endpoints {
+			had[t.Sender] = true
 		}
 	}
 	var out []string
