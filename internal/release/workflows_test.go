@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"syscall"
 	"testing"
 
 	"gopkg.in/yaml.v3"
@@ -343,8 +344,8 @@ func TestRelease_noJobOrStepCanBypassAFailure(t *testing.T) {
 			t.Errorf("job %s has if %q, want %q (listed in jobConditions: %v)", jn, j.If, want, ok)
 		}
 		for _, st := range j.Steps {
-			if jn == "test-macos" && st.Name == "Leave nothing behind" {
-				continue // the advisory macOS leg's cleanup on a reused runner: always() and `|| true` are its whole point
+			if jn == "test-macos" && (st.Name == "Leave nothing behind" || st.Name == "No test process left running") {
+				continue // the advisory macOS leg's cleanup and its stray-process check run after a failed go test: always() is the point (cleanup also needs `|| true`)
 			}
 			if st.If != "" || st.ContinueOnError != nil {
 				t.Errorf("job %s step %q has if/continue-on-error: %q %v", jn, st.Name, st.If, st.ContinueOnError)
@@ -2834,5 +2835,85 @@ func TestRelease_scriptsAreCarriedThroughEveryJob(t *testing.T) {
 	// No SBOM job or artifact handles the scripts: they have none.
 	if strings.Contains(text("sbom"), "install.sh") || strings.Contains(text("attest-sbom"), "install.sh") {
 		t.Error("the scripts have no SBOM")
+	}
+}
+
+// TestMacosStrayProcessCheck: the test-macos job ends with a check that a test left no process running from the job's
+// temporary folder (#2163). It only detects, and runs even when go test failed.
+func TestMacosStrayProcessCheck(t *testing.T) {
+	steps := load(t, "release.yml").Jobs["test-macos"].Steps
+	idx := func(name string) int {
+		for i, st := range steps {
+			if st.Name == name {
+				return i
+			}
+		}
+		t.Fatalf("test-macos has no step %q", name)
+		return -1
+	}
+	gt, chk, leave := idx("go test"), idx("No test process left running"), idx("Leave nothing behind")
+	if !(gt < chk && chk < leave) {
+		t.Fatalf("step order go test=%d, check=%d, Leave nothing behind=%d: want the check between them", gt, chk, leave)
+	}
+	if steps[chk].If != "always()" {
+		t.Errorf("check if = %q, want always()", steps[chk].If)
+	}
+	script := steps[chk].Run
+	if strings.Contains(script, "kill") {
+		t.Error("the check must only detect, never signal a process")
+	}
+	rt := filepath.Join(t.TempDir(), "run ner") // a space in RUNNER_TEMP must still match
+	if err := os.MkdirAll(rt, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := os.Getenv("PATH")
+	run := func() (string, error) {
+		cmd := exec.Command("bash", "-c", script)
+		cmd.Env = append(os.Environ(), "RUNNER_TEMP="+rt, "PATH="+path)
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	if out, err := run(); err != nil || out != "" {
+		t.Fatalf("nothing running from RUNNER_TEMP: err=%v output=%q, want exit 0 and no output", err, out)
+	}
+	badBin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(badBin, "ps"), []byte("#!/bin/sh\nexit 3\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	good := path
+	path = badBin + string(os.PathListSeparator) + good
+	if out, err := run(); err == nil {
+		t.Fatalf("ps failed but the check exited 0: %s", out)
+	}
+	path = good
+	sleepPath, err := exec.LookPath("sleep")
+	if err != nil {
+		t.Skip("no sleep on PATH")
+	}
+	data, err := os.ReadFile(sleepPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(rt, "x")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stray := filepath.Join(dir, "sleep")
+	if err := os.WriteFile(stray, data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	child := exec.Command(stray, "30")
+	// A new session has no controlling terminal, as a leftover mash serve does (H1).
+	child.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = child.Process.Kill(); _ = child.Wait() })
+	out, err := run()
+	if err == nil {
+		t.Fatalf("a process runs from RUNNER_TEMP but the check exited 0: %s", out)
+	}
+	if pid := fmt.Sprint(child.Process.Pid); !strings.Contains(out, pid) || !strings.Contains(out, "#2163") {
+		t.Errorf("output lacks pid %s or #2163: %s", pid, out)
 	}
 }
