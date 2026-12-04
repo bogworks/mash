@@ -370,7 +370,7 @@ one directory and run `plugin/scripts/pin-plugin <version> --attested <dir> [--r
 `--remote`, since the name alone does not say where the tag lives) and refuses (exit 1, nothing written) when the
 tag cannot be read or the output is not exactly one 40-hex sha. It then runs `gh attestation verify` on each binary
 with `-R`, `--signer-workflow <repo>/.github/workflows/release.yml`, `--source-ref refs/tags/v<version>` and
-`--source-digest <X>`, and pins the sums it computes itself. For a release below the cutover use `--sig` (refused at or above `docs/release-cutover`, and when that file is malformed):
+`--source-digest <X>`, and pins the sums it computes itself. For a release below the cutover use `--sig` (refused at or above `docs/release-cutover`, and when that file is malformed, its `signed-from` record included):
 
 1. Download the release's `SHA256SUMS` and `SHA256SUMS.sig` (the armored SSHSIG made with
    `ssh-keygen -Y sign -f <key> -n mash-release SHA256SUMS`).
