@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"syscall"
 	"testing"
 
 	"gopkg.in/yaml.v3"
@@ -2902,6 +2903,8 @@ func TestMacosStrayProcessCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	child := exec.Command(stray, "30")
+	// A new session has no controlling terminal, as a leftover mash serve does (H1).
+	child.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := child.Start(); err != nil {
 		t.Fatal(err)
 	}

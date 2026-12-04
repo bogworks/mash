@@ -162,8 +162,9 @@ jobs:
           # Match on the start of the command line, which is the executable. The step's own shell (/bin/bash ...
           # $RUNNER_TEMP/x.sh), ps and awk start with other executables, so they never match. ps runs on its own so
           # that a ps failure fails the step; the leading pid, ppid and elapsed fields are stripped so a RUNNER_TEMP
-          # containing a space still matches.
-          procs=$(ps -U "$(id -u)" -o pid=,ppid=,etime=,command=)
+          # containing a space still matches. -x includes processes with no controlling terminal, which macOS's ps
+          # leaves out otherwise.
+          procs=$(ps -x -U "$(id -u)" -o pid=,ppid=,etime=,command=)
           left=$(printf '%s\n' "$procs" | awk -v dir="$RUNNER_TEMP/" '{ cmd = $0; sub(/^[ \t]*[0-9]+[ \t]+[0-9]+[ \t]+[^ \t]+[ \t]+/, "", cmd); if (index(cmd, dir) == 1) print }')
           if [ -n "$left" ]; then
             echo "pid ppid elapsed command"
