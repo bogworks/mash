@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -355,7 +356,7 @@ func (e *Endpoint) consume(ctx context.Context, deliver Deliverer) (func(), erro
 	if err != nil {
 		return nil, fmt.Errorf("mash: refused-mail state not tied to the inbox stream: %w", err)
 	}
-	if err := e.markJudging(id); err != nil {
+	if err := e.markJudging(id, func() uint64 { return e.judgingFloor(ctx) }); err != nil {
 		// best effort: without the marker a shell keeps refusing mail of a signer that has left (the old behaviour)
 		e.log.Printf("refused-mail marker not written: %v", err)
 	}
@@ -987,6 +988,29 @@ func (e *Endpoint) inbox(ctx context.Context) (jetstream.Stream, error) {
 
 func (e *Endpoint) toMail(raw *jetstream.RawStreamMsg) (render.Mail, bool) {
 	return e.toMailWith(raw, e.refusedSnapshot())
+}
+
+// judgingFloor is the floor markJudging records, read only when a list is built fresh: 0 for an empty stream (no
+// round trip at the first start), else the inbox consumer's ack floor (0 when there is no consumer yet: nothing is
+// acked). When that cannot be read it is the stream's last sequence at bind (higher hides more), and with no stream
+// info the highest sequence, which vouches for nothing.
+func (e *Endpoint) judgingFloor(ctx context.Context) uint64 {
+	info := e.bindInfo.Load()
+	if info != nil && info.State.LastSeq == 0 {
+		return 0
+	}
+	cons, err := e.js.Consumer(ctx, e.ident.InboxStream(), store.Consumer)
+	if err == nil {
+		if ci := cons.CachedInfo(); ci != nil {
+			return ci.AckFloor.Stream
+		}
+	} else if errors.Is(err, jetstream.ErrConsumerNotFound) {
+		return 0
+	}
+	if info != nil {
+		return info.State.LastSeq
+	}
+	return math.MaxUint64
 }
 
 // inboxAckFloor reads the inbox consumer's ack floor now: 0 when there is no consumer or it cannot be read, which

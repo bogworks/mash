@@ -48,6 +48,12 @@ var refusedSeqsKeep = 4096
 // is not a decimal sequence (ParseUint fails and the line is skipped), so an older mash reads the same sequences.
 const refusedSeqsPruned = "pruned "
 
+// judgedSinceFile is the second state file beside the sequences file: one line "<stream id> <floor>". It says from
+// which ack floor the sequences file is a reliable record of every refusal: messages at or below floor were acked
+// before the list was (re)built, so an absence from the list proves nothing about them. Only a sequence above floor,
+// acked by a serve that kept the list, is vouched for as judged and kept (judgedAndKept).
+const judgedSinceFile = "judged-since"
+
 // refusedMu serialises the writers of the count and the sequence list, so concurrent arrivals lose no count.
 var refusedMu sync.Mutex
 
@@ -112,6 +118,10 @@ type refusedSnap struct {
 	// floorFn reads the floor when the reader did not have it and a message needs it (a single read, no cost to a
 	// read that never asks).
 	floorFn func() uint64
+	// since is the ack floor from which the list is reliable (judgedSinceFile); sinceKnown is false when the file is
+	// missing or for another stream than the list, and then nothing counts as judged.
+	since      uint64
+	sinceKnown bool
 }
 
 // judgedAndKept reports whether serve judged the message seq and did not refuse it: the sidecar is valid for this
@@ -119,7 +129,7 @@ type refusedSnap struct {
 // acknowledges only what it has judged). A shell shows an unknown-signer message of that kind whose signer has since
 // left the directory.
 func (s refusedSnap) judgedAndKept(seq uint64, id *string) bool {
-	if id == nil || s.id != *id || s.seqs == nil || s.seqs[seq] {
+	if id == nil || s.id != *id || s.seqs == nil || s.seqs[seq] || !s.sinceKnown || seq <= s.since {
 		return false
 	}
 	if s.floor == 0 && s.floorFn != nil {
@@ -139,7 +149,29 @@ func (e *Endpoint) refusedSnapshot() refusedSnap {
 	for _, n := range seqs {
 		set[n] = true
 	}
-	return refusedSnap{id: id, seqs: set}
+	snap := refusedSnap{id: id, seqs: set}
+	if sid, since, ok := readJudgedSince(filepath.Join(dir, judgedSinceFile)); ok && sid == id {
+		snap.since, snap.sinceKnown = since, true
+	}
+	return snap
+}
+
+// readJudgedSince reads the judged-since file: the stream id and the floor. ok is false when it is missing or damaged.
+func readJudgedSince(path string) (id string, floor uint64, ok bool) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "", 0, false
+	}
+	line, _, _ := strings.Cut(string(b), "\n")
+	i := strings.LastIndexByte(line, ' ')
+	if i <= 0 {
+		return "", 0, false
+	}
+	n, err := strconv.ParseUint(strings.TrimSpace(line[i+1:]), 10, 64)
+	if err != nil {
+		return "", 0, false
+	}
+	return line[:i], n, true
 }
 
 // has reports whether the snapshot lists seq as refused for the inbox stream with this identity.
@@ -205,9 +237,13 @@ func (e *Endpoint) bindRefusalsTo(id string) (string, error) {
 }
 
 // markJudging makes the refused-sequences file exist for the stream with identity id, with no refusals in it when there
-// are none. A shell then reads "serve judged this stream, and refused only what is listed" (judgedAndKept); a missing
-// file says nothing of who judged.
-func (e *Endpoint) markJudging(id string) error {
+// are none, and records in judgedSinceFile the ack floor from which that list is reliable. A shell then reads "serve
+// judged this stream above the floor, and refused only what is listed" (judgedAndKept); a missing file says nothing
+// of who judged. floor reads the inbox consumer's ack floor now, called only when a list is built fresh (or, when that cannot be read,
+// the stream's last sequence: higher hides more). A list that was just created or rebuilt gets that floor, as mail acked before may have
+// been refused with the lost list; a list that exists for this stream with no judged-since file (an older serve kept
+// it from the start) gets floor 0. Both files matching is a no-op.
+func (e *Endpoint) markJudging(id string, floor func() uint64) error {
 	if e.cfg.StateDir == "" {
 		return nil
 	}
@@ -218,16 +254,25 @@ func (e *Endpoint) markJudging(id string) error {
 	refusedMu.Lock()
 	defer refusedMu.Unlock()
 	p := filepath.Join(dir, refusedSeqsFile)
-	if have, _ := readRefusedSeqs(p); have == id {
-		return nil
-	}
-	if _, err := os.Stat(p); err == nil {
+	sp := filepath.Join(dir, judgedSinceFile)
+	have, _ := readRefusedSeqs(p)
+	_, statErr := os.Stat(p)
+	if statErr == nil && have != id {
 		return nil // another stream's file: bindRefusals has just replaced it, so this is not reached
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	return replaceFile(p, []byte(refusedSeqsHeader+id+"\n"))
+	if statErr != nil { // no list: a fresh one, which says nothing of the mail acked before it
+		if err := replaceFile(p, []byte(refusedSeqsHeader+id+"\n")); err != nil {
+			return err
+		}
+		return replaceFile(sp, []byte(id+" "+strconv.FormatUint(floor(), 10)+"\n"))
+	}
+	if sid, _, ok := readJudgedSince(sp); ok && sid == id {
+		return nil
+	}
+	return replaceFile(sp, []byte(id+" 0\n")) // a list from an older serve, reliable from the start
 }
 
 // RefusedMessageError is the error of a read of a message serve refused because it was not verified.

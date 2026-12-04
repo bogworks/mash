@@ -44,6 +44,9 @@ dropped or refused.
 * Good, because mail never judged, or refused, stays refused.
 * Bad, because the label reads `unknown-signer`, not `verified`: it was verified when it arrived, and the shell does not keep that.
 * Bad, because mail judged by a serve older than this change, whose file did not exist, shows only after a serve of this version has started once.
+* Good, because a refused-mail list that was lost and rebuilt vouches for nothing acked before the rebuild: serve records the ack floor then in a second file (`judged-since`), and only mail above it can show.
+* Bad, because mail acked before a rebuild stays hidden after its signer leaves, even if serve had kept it.
+* Accepted: if serve fails to write a refusal, the message is not acknowledged (ADR 0174), so it stays above the ack floor and is refused in the shell. A hand-damaged list is an edit by the user's own account, the standing accepted risk of mash order 19.
 
 ### Confirmation
 
