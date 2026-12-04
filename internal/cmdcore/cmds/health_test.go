@@ -181,7 +181,9 @@ func TestStatusMatchesSpec(t *testing.T) {
 		case "Working, an agent session is holding it open":
 			code, out, errs = runStatus(report("acme.demo.bob", true, ok("config", ""), ok("sign-in", "")), cliframe.Global{})
 		case "Inside a session whose hooks have delivered mail":
-			code, out, errs = runStatus(inSession(), cliframe.Global{})
+			f := inSession()
+			f.rep.Session.MainHook = true
+			code, out, errs = runStatus(f, cliframe.Global{})
 		case "Inside a session whose hooks are not delivering mail":
 			f := inSession()
 			f.rep.Session.Hooks = cmds.HooksSuspected
@@ -888,19 +890,26 @@ func TestStatusMailLine(t *testing.T) {
 	} {
 		f := report("acme.demo.bob", true, ok("config", ""), ok("sign-in", ""))
 		f.rep.Online = true
-		f.rep.Session = &cmds.SessionState{HoldsEndpoint: true, Hooks: hooks, Storage: cmds.StorageOK}
+		f.rep.Session = &cmds.SessionState{HoldsEndpoint: true, Hooks: hooks, Storage: cmds.StorageOK, MainHook: hooks == cmds.HooksRan}
 		_, out, _ := runStatus(f, cliframe.Global{})
 		if w := first + want; want != "" && out != w+"\n" || want == "" && out != first {
 			t.Errorf("hooks %s: %q", hooks, out)
 		}
 		_, detail, _ := runStatus(f, cliframe.Global{Detail: true})
-		if strings.Contains(detail, "mail:") {
-			t.Errorf("hooks %s: --detail has a mail line: %q", hooks, detail)
+		if has := strings.Contains(detail, "mail:"); has != (want != "") || want != "" && !strings.HasPrefix(detail, first+want+"\n") {
+			t.Errorf("hooks %s: --detail mail line: %q", hooks, detail)
 		}
 		_, js, _ := runStatus(f, cliframe.Global{JSON: true})
 		if strings.Contains(js, "mail:") {
 			t.Errorf("hooks %s: json has the mail line: %s", hooks, js)
 		}
+	}
+	// a subagent's hook alone (hooks ran, no main-session hook) says nothing
+	sub := report("acme.demo.bob", true, ok("config", ""), ok("sign-in", ""))
+	sub.rep.Online = true
+	sub.rep.Session = &cmds.SessionState{HoldsEndpoint: true, Hooks: cmds.HooksRan, Storage: cmds.StorageOK}
+	if _, out, _ := runStatus(sub, cliframe.Global{}); out != first {
+		t.Errorf("subagent hook only: %q", out)
 	}
 	for _, c := range []string{cmds.MailArrives, cmds.MailNotDelivered} {
 		if len(c) >= 80 || strings.Contains(c, "wake") {

@@ -38,53 +38,56 @@ func TestSessionOnDisk(t *testing.T) {
 	sp := spool.Spool{Dir: t.TempDir()}
 	host, _ := os.Hostname()
 	since := time.Now().Add(-time.Minute)
-	if _, _, ok := SessionOnDisk(sp); ok {
+	if _, _, _, ok := SessionOnDisk(sp); ok {
 		t.Fatal("a session with no record")
 	}
 	self := HookRecord{Hooks: HookSuspected, Since: since, Host: host, PID: strconv.Itoa(os.Getpid())}
 	self.Start, _ = procStart(os.Getpid())
 	recordTo(t, sp, self)
-	if h, st, ok := SessionOnDisk(sp); !ok || h != HookSuspected || st != StorageOK {
+	if h, st, _, ok := SessionOnDisk(sp); !ok || h != HookSuspected || st != StorageOK {
 		t.Errorf("suspected: %q %q %v", h, st, ok)
 	}
 	self.Hooks = ""
 	recordTo(t, sp, self)
-	if h, _, ok := SessionOnDisk(sp); !ok || h != HookNotRun {
+	if h, _, _, ok := SessionOnDisk(sp); !ok || h != HookNotRun {
 		t.Errorf("not run: %q %v", h, ok)
 	}
 	self.Hooks = HookDegraded
 	recordTo(t, sp, self)
-	if h, _, _ := SessionOnDisk(sp); h != HookDegraded {
+	if h, _, _, _ := SessionOnDisk(sp); h != HookDegraded {
 		t.Errorf("degraded: %q", h)
 	}
 	if err := sp.NoteRefused(spool.Refusal{Time: time.Now(), Why: "x"}); err != nil {
 		t.Fatal(err)
 	}
-	if h, _, _ := SessionOnDisk(sp); h != HookDegraded {
+	if h, _, _, _ := SessionOnDisk(sp); h != HookDegraded {
 		t.Errorf("degraded outranks a refusal: %q", h)
 	}
 	self.Hooks = ""
 	recordTo(t, sp, self)
-	if h, _, _ := SessionOnDisk(sp); h != HookRefused {
+	if h, _, _, _ := SessionOnDisk(sp); h != HookRefused {
 		t.Errorf("refused: %q", h)
+	}
+	if _, _, main, _ := SessionOnDisk(sp); main {
+		t.Error("main hook with no hook run")
 	}
 	if err := sp.Touch(); err != nil {
 		t.Fatal(err)
 	}
-	if h, _, _ := SessionOnDisk(sp); h != HookRan {
-		t.Errorf("ran: %q", h)
+	if h, _, main, _ := SessionOnDisk(sp); h != HookRan || !main {
+		t.Errorf("ran: %q, main hook %v", h, main)
 	}
 	other := self
 	other.Host = host + "-elsewhere"
 	recordTo(t, sp, other)
-	if _, _, ok := SessionOnDisk(sp); ok {
+	if _, _, _, ok := SessionOnDisk(sp); ok {
 		t.Error("a record of another machine")
 	}
 	gone := self
 	gone.PID = "2147483646" // no such process
 	gone.Start = ""
 	recordTo(t, sp, gone)
-	if _, _, ok := SessionOnDisk(sp); ok {
+	if _, _, _, ok := SessionOnDisk(sp); ok {
 		t.Error("a record of a serve that is gone")
 	}
 	// Own starts the next holder clean
@@ -110,7 +113,7 @@ func TestSessionOnDiskStorageIsTriedByTheReader(t *testing.T) {
 	if !readOnly(t, dir) {
 		t.Skip("a read-only folder is still writable here")
 	}
-	if _, st, ok := SessionOnDisk(sp); !ok || st != StorageFailing {
+	if _, st, _, ok := SessionOnDisk(sp); !ok || st != StorageFailing {
 		t.Errorf("read-only folder: %q %v", st, ok)
 	}
 	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
@@ -236,8 +239,31 @@ func TestHookStateAgreesWithTheRecord(t *testing.T) {
 		t.Errorf("one real call shown as %q", h)
 	}
 	e.RecordHookState()
-	if h, _, ok := SessionOnDisk(sp); !ok || h != e.HookState() {
+	if h, _, _, ok := SessionOnDisk(sp); !ok || h != e.HookState() {
 		t.Errorf("recorded %q, shown %q (%v)", h, e.HookState(), ok)
+	}
+}
+
+// MainHookRan is the main session's own hook: a subagent's alive marker makes HookState say ran, and not this.
+func TestMainHookRanIgnoresSubagents(t *testing.T) {
+	e, sp := boundEndpoint(t, time.Now().Add(-time.Minute))
+	if e.MainHookRan() {
+		t.Fatal("true before any hook")
+	}
+	if err := sp.Alive(); err != nil {
+		t.Fatal(err)
+	}
+	if h := e.HookState(); h != HookRan || e.MainHookRan() {
+		t.Errorf("subagent only: state %q, main hook %v", h, e.MainHookRan())
+	}
+	if err := sp.Touch(); err != nil {
+		t.Fatal(err)
+	}
+	if !e.MainHookRan() {
+		t.Error("false after a main hook")
+	}
+	if (&Endpoint{}).MainHookRan() {
+		t.Error("true before the spool is bound")
 	}
 }
 

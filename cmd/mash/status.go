@@ -143,6 +143,7 @@ func (s *statusSource) sessionNow(noLease bool) *cmds.SessionState {
 	}
 	st.HoldsEndpoint = noLease
 	st.Hooks = cur.ep.HookState()
+	st.MainHook = cur.ep.MainHookRan()
 	if tr, ok := cur.ep.Traffic(); ok {
 		st.Traffic = trafficState(tr)
 	}

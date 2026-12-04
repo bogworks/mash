@@ -319,11 +319,11 @@ func (h *healthSvc) sessionOnDisk() *cmds.SessionState {
 	if err != nil {
 		return nil
 	}
-	hooks, storage, ok := endpoint.SessionOnDisk(spool.Spool{Dir: dir})
+	hooks, storage, mainHook, ok := endpoint.SessionOnDisk(spool.Spool{Dir: dir})
 	if !ok {
 		return nil
 	}
-	st := &cmds.SessionState{HoldsEndpoint: true, Hooks: hooks, Storage: storage}
+	st := &cmds.SessionState{HoldsEndpoint: true, Hooks: hooks, Storage: storage, MainHook: mainHook}
 	if tr, ok := endpoint.TrafficOnDisk(spool.Spool{Dir: dir}); ok {
 		st.Traffic = trafficState(tr)
 	}

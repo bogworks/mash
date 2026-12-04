@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bogworks/mash/internal/cmdcore/cmds"
 	"github.com/bogworks/mash/internal/endpoint"
 )
 
@@ -168,4 +169,19 @@ func TestDoctorDeliveryRowHookTexts(t *testing.T) {
 	if row := deliveryRow(t, sc); row["detail"] != "hooks are not delivering mail to this session; restart the session after reinstalling" || row["fix"] != "claude plugin install mash@mash" {
 		t.Errorf("row: %v", row)
 	}
+}
+
+// A shell on the session's machine says how mail reaches the session once the main session's own hook has run, the same
+// line the tool says (ADR 0230); before that it says no mail line.
+func TestStatusShellMailLineFollowsTheMainHook(t *testing.T) {
+	w, s := hooklessWorld(t, time.Hour)
+	eventually(t, 10*time.Second, "shell sees the session", func() bool { got, _ := shellSession(t, w); return strings.Contains(got, "not_run") })
+	if out, _ := w.cli(t, "a", "status"); strings.Contains(out, "mail:") {
+		t.Errorf("no main hook yet, shell says %q", out)
+	}
+	hookRan(t, w, s, "a")
+	eventually(t, 10*time.Second, "shell shows the mail line", func() bool {
+		out, _ := w.cli(t, "a", "status")
+		return strings.Contains(out, cmds.MailArrives)
+	})
 }

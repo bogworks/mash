@@ -327,6 +327,9 @@ type SessionState struct {
 	HoldsEndpoint bool   `json:"holds_endpoint"`
 	Hooks         string `json:"hooks"`
 	Storage       string `json:"storage"`
+	// MainHook is true when a hook of the main session itself (not only a subagent's) has run since the session bound its
+	// mail folder. It is not in the JSON: the text line about how mail arrives reads it.
+	MainHook bool `json:"-"`
 	// Traffic is the last hour of the session's connection; absent until the session has a sample, and never at a shell with no session.
 	Traffic *TrafficState `json:"traffic,omitempty"`
 }
@@ -497,8 +500,7 @@ func (r StatusResult) noSessionEndpoint() bool {
 // endpoint chosen the name is "mash". A session that names no endpoint says "No endpoint is chosen for this session."
 func (r StatusResult) Text(o cmdcore.Opts) string {
 	t := r.line()
-	// --detail's lines are unchanged: its hooks row already says which state
-	if l := r.mailLine(); l != "" && !o.Detail {
+	if l := r.mailLine(); l != "" {
 		t += "\n" + l
 	}
 	if l := features.Text(r.Features); l != "" {
@@ -514,7 +516,11 @@ func (r StatusResult) mailLine() string {
 	}
 	switch r.session.Hooks {
 	case HooksRan:
-		return MailArrives
+		// a hook of a subagent also makes hooks "ran"; only the main session's own hook says mail arrives with its next prompt
+		if r.session.MainHook {
+			return MailArrives
+		}
+		return ""
 	case HooksSuspected, HooksDegraded, HooksRefused:
 		return MailNotDelivered
 	}

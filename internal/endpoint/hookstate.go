@@ -78,6 +78,15 @@ func (e *Endpoint) HookState() string {
 	return hookStateOf(sp, since, e.hl.state(time.Time{}))
 }
 
+// MainHookRan reports whether a hook of the main session itself has run since the spool was bound. A subagent's hook
+// (which also makes HookState say ran) does not count.
+func (e *Endpoint) MainHookRan() bool {
+	e.hl.mu.Lock()
+	sp, since, bound := e.hl.sp, e.hl.since, e.hl.bound
+	e.hl.mu.Unlock()
+	return bound && sp.HookedSince(since)
+}
+
 // NoteSpoolUnbound records that serve could not create or bind the spool folder, so StorageState says failing until a
 // later bind succeeds. It changes nothing about delivery.
 func (e *Endpoint) NoteSpoolUnbound(err error) {
@@ -246,11 +255,12 @@ func (e *Endpoint) clearHookState() {
 // SessionOnDisk is what mash status at a shell says about the session on this machine whose serve recorded its state in
 // the spool: the hook state and the storage word, which is decided here, by trying the folder. ok is false when no live
 // serve of this machine recorded one (no session, or one that no longer holds the endpoint). The serve's process must
-// still exist: a killed serve leaves its file behind.
-func SessionOnDisk(sp spool.Spool) (hooks, storage string, ok bool) {
+// still exist: a killed serve leaves its file behind. mainHook is true when a hook of the main session itself has run
+// since the record's Since (what Endpoint.MainHookRan says in the session).
+func SessionOnDisk(sp spool.Spool) (hooks, storage string, mainHook, ok bool) {
 	rec, ok := liveRecord(sp)
 	if !ok {
-		return "", "", false
+		return "", "", false, false
 	}
 	det := HooklessNone
 	switch rec.Hooks {
@@ -263,7 +273,7 @@ func SessionOnDisk(sp spool.Spool) (hooks, storage string, ok bool) {
 	if !sp.Writable() {
 		st = StorageFailing
 	}
-	return hookStateOf(sp, rec.Since, det), st, true
+	return hookStateOf(sp, rec.Since, det), st, sp.HookedSince(rec.Since), true
 }
 
 // TrafficOnDisk is, at a shell, the traffic of the last hour that the live serve of this machine's session recorded at its

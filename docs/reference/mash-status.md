@@ -335,15 +335,17 @@ session holds the endpoint and its mail will reach it. Inside a session a
 second line, 'mail: arrives with your next prompt or tool call' once its hooks
 have run, or 'mail: not delivered here; read it with the read tool' when they
 are suspected, degraded or refused, says how mail reaches it; before the hooks
-have run it says nothing. It is not shown at a shell, and it adds nothing to
---json or --detail. From a shell, 'ready, online' means a session holds the
-endpoint and its own registration answers, as who counts it; after a session
-takes the endpoint and before it registers, status says 'ready, starting;
-online by itself in a few seconds' for the first 15 seconds (the takeover
-grace of 10 seconds plus one 5 second lease read) and 'ready, offline' after
-that. So a shell's status is online once the endpoint's registration answers,
-and a session's status is online while the session holds the lease; the two
-can briefly disagree: while serve is still registering a session says 'ready,
+have run, or when only a subagent's hook has, it says nothing. It is shown the
+same at a shell on the session's machine, and not when there is no session on
+this machine; --detail shows it above its extra lines, and it adds nothing to
+--json. From a shell, 'ready, online' means a session holds the endpoint and
+its own registration answers, as who counts it; after a session takes the
+endpoint and before it registers, status says 'ready, starting; online by
+itself in a few seconds' for the first 15 seconds (the takeover grace of 10
+seconds plus one 5 second lease read) and 'ready, offline' after that. So a
+shell's status is online once the endpoint's registration answers, and a
+session's status is online while the session holds the lease; the two can
+briefly disagree: while serve is still registering a session says 'ready,
 online' and a shell says 'ready, starting', and when a presence probe is
 missed a session says 'ready, online' and a shell says 'ready, offline'. A
 hint names the first installed address in alphabetical order. At a shell every
