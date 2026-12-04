@@ -106,6 +106,26 @@ func (e *Endpoint) refusedSeq(seq uint64, stream string) bool {
 type refusedSnap struct {
 	id   string
 	seqs map[uint64]bool
+	// floor is the inbox consumer's ack floor as the reader knows it (0: not known, nothing counts as judged). Set by
+	// the reader; refusedSnapshot leaves it 0.
+	floor uint64
+	// floorFn reads the floor when the reader did not have it and a message needs it (a single read, no cost to a
+	// read that never asks).
+	floorFn func() uint64
+}
+
+// judgedAndKept reports whether serve judged the message seq and did not refuse it: the sidecar is valid for this
+// inbox stream (a missing or damaged one cannot say), seq is not in it, and seq is at or below the ack floor (serve
+// acknowledges only what it has judged). A shell shows an unknown-signer message of that kind whose signer has since
+// left the directory.
+func (s refusedSnap) judgedAndKept(seq uint64, id *string) bool {
+	if id == nil || s.id != *id || s.seqs == nil || s.seqs[seq] {
+		return false
+	}
+	if s.floor == 0 && s.floorFn != nil {
+		return seq <= s.floorFn()
+	}
+	return seq <= s.floor
 }
 
 // refusedSnapshot reads the sequences file once.
@@ -182,6 +202,32 @@ func (e *Endpoint) bindRefusalsTo(id string) (string, error) {
 	}
 	e.refusedStream.Store(&id)
 	return id, nil
+}
+
+// markJudging makes the refused-sequences file exist for the stream with identity id, with no refusals in it when there
+// are none. A shell then reads "serve judged this stream, and refused only what is listed" (judgedAndKept); a missing
+// file says nothing of who judged.
+func (e *Endpoint) markJudging(id string) error {
+	if e.cfg.StateDir == "" {
+		return nil
+	}
+	dir, err := SpoolDir(e.cfg)
+	if err != nil {
+		return err
+	}
+	refusedMu.Lock()
+	defer refusedMu.Unlock()
+	p := filepath.Join(dir, refusedSeqsFile)
+	if have, _ := readRefusedSeqs(p); have == id {
+		return nil
+	}
+	if _, err := os.Stat(p); err == nil {
+		return nil // another stream's file: bindRefusals has just replaced it, so this is not reached
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	return replaceFile(p, []byte(refusedSeqsHeader+id+"\n"))
 }
 
 // RefusedMessageError is the error of a read of a message serve refused because it was not verified.

@@ -1,0 +1,141 @@
+package endpoint
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/bogworks/mash/internal/sap"
+)
+
+// waitAckFloor waits until the inbox consumer of ep's endpoint has acknowledged every message up to seq.
+func waitAckFloor(t *testing.T, ep *Endpoint, seq uint64) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if ep.inboxAckFloor(context.Background()) >= seq {
+			return
+		}
+	}
+	t.Fatalf("ack floor %d after 10s: want at least %d", ep.inboxAckFloor(context.Background()), seq)
+}
+
+// serveStrict runs a strict serve of a (accept_unverified off) until it has delivered and acknowledged messages up to
+// wantAcked, then stops it. Messages sent after that are stored but never judged.
+func serveStrict(t *testing.T, f *fixture, state string, wantAcked uint64) {
+	t.Helper()
+	ep, ev, stop := serveCfg(t, f.cfgState("a", state, false))
+	ev.waitFor(t, 1, 5*time.Second)
+	waitAckFloor(t, ep, wantAcked)
+	stop()
+}
+
+// Mail delivered as verified stays readable and listed after its sender is deleted, labelled unknown-signer; mail
+// stored above the ack floor (serve never judged it) stays refused; the counts agree with the list.
+func TestMailFromADeletedSenderStaysReadable(t *testing.T) {
+	f := newFixture(t, "a", "b")
+	ctx := context.Background()
+	state := t.TempDir()
+	if _, err := f.client(t, "b").Send(ctx, tdot("a"), "judged before", 0); err != nil {
+		t.Fatal(err)
+	}
+	serveStrict(t, f, state, 1)
+	if _, err := f.client(t, "b").Send(ctx, tdot("a"), "never judged", 0); err != nil { // #2: serve is stopped
+		t.Fatal(err)
+	}
+	if err := f.adm.Deprovision(ctx, taddr("b")); err != nil {
+		t.Fatal(err)
+	}
+	shell, err := OpenClient(ctx, f.cfgState("a", state, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer shell.Close()
+
+	m, err := shell.Read(ctx, 1)
+	if err != nil || m.Trust != sap.TrustUnknownSigner || string(m.Body) != "judged before" {
+		t.Fatalf("read #1: %+v %v", m, err)
+	}
+	var re *RefusedMessageError
+	if _, err := shell.Read(ctx, 2); !errors.As(err, &re) {
+		t.Fatalf("read #2 (above the ack floor): %v: want a refusal", err)
+	}
+	r, err := shell.ReadInbox(ctx, InboxQuery{Limit: 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Mail) != 1 || r.Mail[0].Seq != 1 || r.Mail[0].Trust != sap.TrustUnknownSigner {
+		t.Fatalf("listed: %+v: want only #1, unknown-signer", r.Mail)
+	}
+	// #2 is dropped (not shown, not recorded as refused), so it is not counted; #1 is shown and not dropped.
+	if r.State.Total != 1 || r.State.Waiting != 0 || r.dropped[1] || !r.dropped[2] {
+		t.Fatalf("total %d, waiting %d, dropped %v: want 1, 0, only #2", r.State.Total, r.State.Waiting, r.dropped)
+	}
+}
+
+// Without a refused-sequences file for the stream nobody can say serve judged the message: it stays refused.
+func TestMailFromADeletedSenderStaysRefusedWithoutTheSidecar(t *testing.T) {
+	f := newFixture(t, "a", "b")
+	ctx := context.Background()
+	state := t.TempDir()
+	if _, err := f.client(t, "b").Send(ctx, tdot("a"), "judged before", 0); err != nil {
+		t.Fatal(err)
+	}
+	serveStrict(t, f, state, 1)
+	dir, err := SpoolDir(f.cfgState("a", state, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(dir, refusedSeqsFile), filepath.Join(t.TempDir(), "moved")); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.adm.Deprovision(ctx, taddr("b")); err != nil {
+		t.Fatal(err)
+	}
+	shell, err := OpenClient(ctx, f.cfgState("a", state, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer shell.Close()
+	var re *RefusedMessageError
+	if _, err := shell.Read(ctx, 1); !errors.As(err, &re) {
+		t.Fatalf("read #1 with no sidecar: %v: want a refusal", err)
+	}
+	r, err := shell.ReadInbox(ctx, InboxQuery{Limit: 20})
+	if err != nil || len(r.Mail) != 0 || r.State.Total != 0 {
+		t.Fatalf("listed %+v, total %d, %v: want none", r.Mail, r.State.Total, err)
+	}
+}
+
+// Mail from a signer that was never known, which serve refused, stays refused: it is in the sidecar.
+func TestMailFromANeverKnownSignerStaysRefused(t *testing.T) {
+	f := newFixture(t, "a", "b")
+	ctx := context.Background()
+	state := t.TempDir()
+	f.unknownSignerMsg(t, "a") // #1
+	cfg := f.cfgState("a", state, false)
+	ep, _, stop := serveCfg(t, cfg)
+	waitRefused(t, cfg, 1)
+	waitAckFloor(t, ep, 1)
+	stop()
+	shell, err := OpenClient(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer shell.Close()
+	var re *RefusedMessageError
+	if _, err := shell.Read(ctx, 1); !errors.As(err, &re) {
+		t.Fatalf("read #1: %v: want a refusal", err)
+	}
+	r, err := shell.ReadInbox(ctx, InboxQuery{Limit: 20})
+	if err != nil || r.Refused != 1 || r.State.Total != 1 {
+		t.Fatalf("refused %d, total %d, %v: want 1 refused, still counted", r.Refused, r.State.Total, err)
+	}
+	for _, m := range r.Mail {
+		if len(m.Body) > 0 {
+			t.Fatalf("refused body shown: %+v", m)
+		}
+	}
+}
