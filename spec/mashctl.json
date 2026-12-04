@@ -980,7 +980,7 @@
        },
        {
         "name": "x-notes",
-        "value": "With no option, the endpoint can be used on this machine at once: what a solo developer wants. --out is for another machine. --public-key is for when the seed must never leave that machine. When mashctl has no certificate authority file configured, the join file's \"ca\" is null, and mash then trusts the server only through the machine's own trusted certificate authorities, as a browser would."
+        "value": "With no option, the endpoint can be used on this machine at once: what a solo developer wants. --out is for another machine. --public-key is for when the seed must never leave that machine. The role, description, host, labels and capabilities are not set here: set them afterwards with mashctl endpoint set (see mashctl-endpoint-set.md). When mashctl has no certificate authority file configured, the join file's \"ca\" is null, and mash then trusts the server only through the machine's own trusted certificate authorities, as a browser would."
        }
       ]
      },

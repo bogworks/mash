@@ -33,7 +33,8 @@ const endpointCreateUsage = `Usage: mashctl endpoint create <address> [--out PAT
   --dry-run          print what would change, and change nothing
   --json             print the result as JSON
   With no option the key pair is made here and <address>.creds is written to
-  the config folder.
+  the config folder. Give the endpoint a role and a description afterwards
+  with mashctl endpoint set.
 Example:
   mashctl endpoint create acme.demo.bob
   mashctl endpoint create acme.demo.bob --out acme.demo.bob.join

@@ -1,0 +1,1 @@
+**`mashctl endpoint create --help` and its reference page now say that the role, description, host, labels and capabilities are set afterwards with `mashctl endpoint set`.** Nothing else changes (#2123).
