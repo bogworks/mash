@@ -1,0 +1,1 @@
+**`mashctl` no longer gives up on a slow revocation.** An apply that revokes credentials now has 90 seconds, not 25, so a revoke on a slow server finishes instead of timing out part way (the worst case is about 77 seconds).
