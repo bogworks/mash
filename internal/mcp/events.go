@@ -220,6 +220,9 @@ func scan(ctx context.Context, src EventSource, a evArgs, createdWas int64, afte
 	r.hasMore = r.cur < last
 	floor := time.Now().Add(-maxAge)
 	for _, m := range mails {
+		if first2 > 0 && m.Seq < first2 {
+			continue // evicted during the read; truncated is already set
+		}
 		if maxAge > 0 && m.At.Before(floor) {
 			r.truncated = true
 			continue
