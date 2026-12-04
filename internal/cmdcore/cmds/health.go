@@ -136,6 +136,12 @@ const (
 	HooksFailingFix = "claude plugin install mash@mash"
 )
 
+// The mail line of mash status in a session: how mail reaches it.
+const (
+	MailArrives      = "mail: arrives with your next prompt or tool call"
+	MailNotDelivered = "mail: not delivered here; read it with the read tool"
+)
+
 // hookRowWraps is where the text form breaks the delivery row's two hook details, as the specification's page shows them:
 // the line, and the rest under the detail column.
 var hookRowWraps = map[string][2]string{
@@ -491,10 +497,28 @@ func (r StatusResult) noSessionEndpoint() bool {
 // endpoint chosen the name is "mash". A session that names no endpoint says "No endpoint is chosen for this session."
 func (r StatusResult) Text(o cmdcore.Opts) string {
 	t := r.line()
+	// --detail's lines are unchanged: its hooks row already says which state
+	if l := r.mailLine(); l != "" && !o.Detail {
+		t += "\n" + l
+	}
 	if l := features.Text(r.Features); l != "" {
 		t += "\n" + l
 	}
 	return t
+}
+
+// mailLine is the second line of Text, in a ready session: how mail reaches it ("" when unknown yet or not a session).
+func (r StatusResult) mailLine() string {
+	if r.session == nil || !r.Ready {
+		return ""
+	}
+	switch r.session.Hooks {
+	case HooksRan:
+		return MailArrives
+	case HooksSuspected, HooksDegraded, HooksRefused:
+		return MailNotDelivered
+	}
+	return ""
 }
 
 // line is the one line of Text, before the features line.

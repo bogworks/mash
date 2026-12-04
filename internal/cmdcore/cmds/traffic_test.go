@@ -103,9 +103,9 @@ func TestStatusDetailShowsTraffic(t *testing.T) {
 	if !strings.HasSuffix(out, "is not writable\ntraffic:        3.1K messages, 940 KB in the last hour\n") {
 		t.Errorf("order: %q", out)
 	}
-	// the one line is unchanged
+	// the usual text is the line and the mail line, with no traffic
 	_, out, _ = runStatus(inSessionWith(tr), cliframe.Global{})
-	if out != "acme.demo.bob: ready, online\n" {
+	if out != "acme.demo.bob: ready, online\n"+cmds.MailArrives+"\n" {
 		t.Errorf("one line: %q", out)
 	}
 }

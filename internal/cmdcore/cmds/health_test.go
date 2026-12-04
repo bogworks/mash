@@ -180,6 +180,12 @@ func TestStatusMatchesSpec(t *testing.T) {
 			code, out, errs = runStatus(f, cliframe.Global{})
 		case "Working, an agent session is holding it open":
 			code, out, errs = runStatus(report("acme.demo.bob", true, ok("config", ""), ok("sign-in", "")), cliframe.Global{})
+		case "Inside a session whose hooks have delivered mail":
+			code, out, errs = runStatus(inSession(), cliframe.Global{})
+		case "Inside a session whose hooks are not delivering mail":
+			f := inSession()
+			f.rep.Session.Hooks = cmds.HooksSuspected
+			code, out, errs = runStatus(f, cliframe.Global{})
 		case "With --detail, inside a session":
 			code, out, errs = runStatus(inSession(), cliframe.Global{Detail: true})
 		case "With --detail, inside a session, after the connection has run an hour":
@@ -866,5 +872,49 @@ func TestOnlyDoctorAsksForTheClaudeRow(t *testing.T) {
 	}
 	if !strings.Contains(out, "config    ok\nclaude    warn  9.0.0 is above the tested 2.1\ncreds     ok\n") {
 		t.Fatalf("doctor:\n%s", out)
+	}
+}
+
+// TestStatusMailLine: inside a ready session a second line says how mail reaches it, by hook state; not_run says
+// nothing, a shell and a session that is not ready say nothing, and no line is 80 columns.
+func TestStatusMailLine(t *testing.T) {
+	first := "acme.demo.bob: ready, online\n"
+	for hooks, want := range map[string]string{
+		cmds.HooksRan:       cmds.MailArrives,
+		cmds.HooksSuspected: cmds.MailNotDelivered,
+		cmds.HooksDegraded:  cmds.MailNotDelivered,
+		cmds.HooksRefused:   cmds.MailNotDelivered,
+		cmds.HooksNotRun:    "",
+	} {
+		f := report("acme.demo.bob", true, ok("config", ""), ok("sign-in", ""))
+		f.rep.Online = true
+		f.rep.Session = &cmds.SessionState{HoldsEndpoint: true, Hooks: hooks, Storage: cmds.StorageOK}
+		_, out, _ := runStatus(f, cliframe.Global{})
+		if w := first + want; want != "" && out != w+"\n" || want == "" && out != first {
+			t.Errorf("hooks %s: %q", hooks, out)
+		}
+		_, detail, _ := runStatus(f, cliframe.Global{Detail: true})
+		if strings.Contains(detail, "mail:") {
+			t.Errorf("hooks %s: --detail has a mail line: %q", hooks, detail)
+		}
+		_, js, _ := runStatus(f, cliframe.Global{JSON: true})
+		if strings.Contains(js, "mail:") {
+			t.Errorf("hooks %s: json has the mail line: %s", hooks, js)
+		}
+	}
+	for _, c := range []string{cmds.MailArrives, cmds.MailNotDelivered} {
+		if len(c) >= 80 || strings.Contains(c, "wake") {
+			t.Errorf("mail line %q", c)
+		}
+	}
+	// a shell, and a session that is not ready
+	shell := report("acme.demo.bob", true, ok("config", ""), ok("sign-in", ""))
+	if _, out, _ := runStatus(shell, cliframe.Global{}); strings.Contains(out, "mail:") {
+		t.Errorf("shell: %q", out)
+	}
+	bad := refusedSignIn()
+	bad.rep.Session = &cmds.SessionState{HoldsEndpoint: true, Hooks: cmds.HooksRan, Storage: cmds.StorageOK}
+	if _, out, _ := runStatus(bad, cliframe.Global{}); strings.Contains(out, "mail:") {
+		t.Errorf("not ready: %q", out)
 	}
 }
