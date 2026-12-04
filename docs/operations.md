@@ -196,6 +196,8 @@ A revocation is not a transaction across NATS claims, JetStream resources and lo
 
 What a revocation does not do: credentials minted by other tools (for example `nsc`) under the account key keep their own permissions until they are revoked. `mashctl doctor` finds a connected key that mash did not issue.
 
+Another tool's signing keys in a shared account, plain or scoped, are carried unchanged: a revocation changes only the revocation list and never refuses because the account has them. It refuses only for a leftover mash zone key, a scoped key whose permissions carry the old six-part `agents.mail.*` line; the message names the key and says to remove it.
+
 ### One administrator at a time
 
 One administrator at a time is mash's stated limit. `mashctl` does not lock across operators or machines, so two administrators who change one account, or reissue one endpoint, at the same moment can interleave their writes. Known under this limit: [#199](https://github.com/bogworks/mash/issues/199) (account JWT writers are not serialised across operators), [#627](https://github.com/bogworks/mash/issues/627), [#767](https://github.com/bogworks/mash/issues/767) and [#872](https://github.com/bogworks/mash/issues/872) (reissue on two machines can interleave). There is no lock for this: agree who administers before you start.
