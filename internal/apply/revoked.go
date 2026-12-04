@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/nats-io/jwt/v2"
 )
@@ -77,4 +78,47 @@ func KeyRevoked(ctx context.Context, p RevokeParams, pub string) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// KeyRevocationTimes is what the servers' copies of the account JWT say about the revocation of one user key.
+type KeyRevocationTimes struct {
+	// Latest is the latest time any copy revokes the key at; a user JWT of the key issued at or before it is refused by
+	// the server holding that copy. Zero when no copy names the key.
+	Latest time.Time
+	// Earliest is the earliest time over every copy; a copy that does not name the key counts as never revoking, so
+	// Earliest is zero unless All. A user JWT issued at or before Earliest is refused by every server.
+	Earliest time.Time
+	// Any is true when some copy names the key, All when every copy does.
+	Any, All bool
+}
+
+// KeyRevocation reports how the servers' copies of the account JWT revoke the user public key pub. It reads as
+// KeyRevoked does and refuses to answer unless it has seen every server.
+func KeyRevocation(ctx context.Context, p RevokeParams, pub string) (KeyRevocationTimes, error) {
+	copies, err := accountClaims(ctx, p)
+	if err != nil {
+		return KeyRevocationTimes{}, err
+	}
+	var out KeyRevocationTimes
+	named := 0
+	for _, c := range copies {
+		t, ok := c.Revocations[pub]
+		if !ok {
+			continue
+		}
+		at := time.Unix(t, 0).UTC()
+		if named == 0 || at.After(out.Latest) {
+			out.Latest = at
+		}
+		if named == 0 || at.Before(out.Earliest) {
+			out.Earliest = at
+		}
+		named++
+	}
+	out.Any = named > 0
+	out.All = named > 0 && named == len(copies)
+	if !out.All {
+		out.Earliest = time.Time{}
+	}
+	return out, nil
 }

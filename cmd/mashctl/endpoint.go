@@ -10,7 +10,7 @@ import (
 )
 
 // endpointVerbs are the verbs of `mashctl endpoint`.
-const endpointVerbs = "create, reissue, delete, list, show, set, unset, suspend, resume, inbox, permissions"
+const endpointVerbs = "create, reissue, resign, delete, list, show, set, unset, suspend, resume, inbox, permissions"
 
 // endpointVerbTable is every verb of `mashctl endpoint`, in the order endpointVerbs lists them. runEndpoint dispatches
 // through it and the command-tree test walks it, so a verb added here is dispatched and tested from one entry.
@@ -24,6 +24,7 @@ var endpointVerbTable = []struct {
 }{
 	{name: "create", run: runEndpointCreate, changes: true},
 	{name: "reissue", run: runEndpointReissue, changes: true},
+	{name: "resign", run: runEndpointResign, changes: true},
 	{name: "delete", run: runEndpointDelete, changes: true},
 	{name: "list", run: runEndpointList, read: true},
 	{name: "show", run: runEndpointShow, read: true},
@@ -42,6 +43,7 @@ commands:
   show <address>              show one endpoint
   create <address> ...        make an endpoint and its credentials
   reissue <address> ...       give an endpoint new credentials
+  resign <address> ...        re-sign an endpoint's credential, same key
   delete <address> ...        remove an endpoint
   set <address> key=value...  set role, description, host, capability, labels
   unset <address> key...      remove those values

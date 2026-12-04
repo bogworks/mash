@@ -384,3 +384,79 @@ func TestRevokeRefusesShortLookupAndIncompleteSet(t *testing.T) {
 		t.Fatalf("complete: %v pushes %d", err, fk.pushes)
 	}
 }
+
+func TestRevokeUsersAtRevokesEachKeyAtItsOwnTime(t *testing.T) {
+	ks, fk := setup(t)
+	fk.acks, fk.applyPush = []ServerAck{{Server: "s1", Code: 200}}, true
+	u1, u2 := userKey(t), userKey(t)
+	t1 := revokeAt.Add(-48 * time.Hour)
+	p := RevokeParams{Keys: ks, Resolver: fk, Now: func() time.Time { return revokeAt }, At: map[string]time.Time{u1: t1}}
+	res, err := RevokeUsers(context.Background(), p, []string{u1, u2})
+	if err != nil || len(res.Revoked) != 2 || len(res.Already) != 0 || len(res.Raised) != 0 || fk.pushes != 1 {
+		t.Fatalf("%+v %v pushes %d", res, err, fk.pushes)
+	}
+	c, _ := jwt.DecodeAccountClaims(fk.token)
+	if c.Revocations[u1] != t1.Unix() || c.Revocations[u2] != revokeAt.Unix() {
+		t.Fatalf("revocations %v", c.Revocations)
+	}
+}
+
+func TestRevokeUsersAtNeverLowersANewerRevocation(t *testing.T) {
+	ks, fk := setup(t)
+	fk.acks, fk.applyPush = []ServerAck{{Server: "s1", Code: 200}}, true
+	u := userKey(t)
+	late := revokeAt.Add(time.Hour)
+	if _, err := RevokeUsers(context.Background(), RevokeParams{Keys: ks, Resolver: fk, Now: func() time.Time { return late }}, []string{u}); err != nil {
+		t.Fatal(err)
+	}
+	p := RevokeParams{Keys: ks, Resolver: fk, Now: func() time.Time { return late.Add(time.Hour) }, At: map[string]time.Time{u: revokeAt}}
+	res, err := RevokeUsers(context.Background(), p, []string{u})
+	if err != nil || len(res.Already) != 1 || len(res.Revoked) != 0 || len(res.Raised) != 0 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if fk.lastPush != fk.token {
+		t.Fatal("must re-send the unchanged token")
+	}
+	if c, _ := jwt.DecodeAccountClaims(fk.token); c.Revocations[u] != late.Unix() {
+		t.Fatal("revocation was lowered")
+	}
+}
+
+func TestRevokeUsersAtRaisesAnOlderRevocation(t *testing.T) {
+	ks, fk := setup(t)
+	fk.acks, fk.applyPush = []ServerAck{{Server: "s1", Code: 200}}, true
+	u := userKey(t)
+	if _, err := RevokeUsers(context.Background(), RevokeParams{Keys: ks, Resolver: fk, Now: func() time.Time { return revokeAt }}, []string{u}); err != nil {
+		t.Fatal(err)
+	}
+	at := revokeAt.Add(time.Hour)
+	// Now is earlier than the existing revocation: only At decides.
+	p := RevokeParams{Keys: ks, Resolver: fk, Now: func() time.Time { return revokeAt.Add(-time.Hour) }, At: map[string]time.Time{u: at}}
+	res, err := RevokeUsers(context.Background(), p, []string{u})
+	if err != nil || len(res.Revoked) != 1 || len(res.Raised) != 1 || len(res.Already) != 0 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if c, _ := jwt.DecodeAccountClaims(fk.token); c.Revocations[u] != at.Unix() {
+		t.Fatalf("revocation time %d, want %d", c.Revocations[u], at.Unix())
+	}
+}
+
+func TestRevokeUsersAtIsValidatedBeforeAnyIO(t *testing.T) {
+	ks, fk := setup(t)
+	u, other := userKey(t), userKey(t)
+	for name, at := range map[string]map[string]time.Time{
+		"not in users": {other: revokeAt},
+		"zero time":    {u: {}},
+	} {
+		_, err := RevokeUsers(context.Background(), RevokeParams{Keys: ks, Resolver: &countFake{fake: fk}, At: at}, []string{u})
+		if err == nil {
+			t.Fatalf("%s: accepted", name)
+		}
+		if name == "not in users" && !strings.Contains(err.Error(), other) {
+			t.Fatalf("%s: error does not name the key: %v", name, err)
+		}
+	}
+	if fk.lookups != 0 || fk.pushes != 0 {
+		t.Fatalf("I/O happened: lookups %d pushes %d", fk.lookups, fk.pushes)
+	}
+}
