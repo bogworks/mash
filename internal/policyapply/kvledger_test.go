@@ -1040,14 +1040,11 @@ func TestKVLedgerPendingJWTOwnKey(t *testing.T) {
 	if err := l.SetPendingJWT(testRecord(3), "small"); err != nil {
 		t.Fatal(err)
 	}
-	if err := l.CommitRollback("rolled"); err != nil {
+	if err := l.ClearPending(); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := l.PendingJWT(); got != "" {
-		t.Error("pending JWT after CommitRollback")
-	}
-	if got, _ := l.InForceJWT(); got != "rolled" {
-		t.Errorf("in force JWT = %q", got)
+		t.Error("pending JWT after ClearPending")
 	}
 	if v, _ := e.kv.Get(ctx, PendingJWTKey(kvAccount)); strings.Contains(string(v.Value()), "small") {
 		t.Error("pending key not cleared")

@@ -189,7 +189,7 @@ func RevokeProbes(ctx context.Context, revoker Revoker, record IssueRecord, pubs
 	return errors.Join(errs...)
 }
 
-// RevokeMinted is RevokeProbes for every key the sources minted. Use it in a defer around Run or Converge:
+// RevokeMinted is RevokeProbes for every key the sources minted. Use it in a defer around Run:
 //
 //	defer func() { err = errors.Join(err, RevokeMinted(ctx, rv, rec, time.Now(), prober, witnesses)) }()
 func RevokeMinted(ctx context.Context, revoker Revoker, record IssueRecord, now time.Time, sources ...MintedSource) error {
