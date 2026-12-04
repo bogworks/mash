@@ -18,6 +18,7 @@ type fakeSrc struct {
 	created     int64
 	first, last uint64
 	at          time.Time
+	atOf        func(seq uint64) time.Time // when set, the time of each message, in place of at
 	trust       sap.Trust
 	body        string           // when set, every message has this body
 	err         error            // when set, Bounds fails with it
@@ -32,6 +33,12 @@ func (f *fakeSrc) Bounds(context.Context) (int64, uint64, uint64, error) {
 		return 0, 0, 0, f.err
 	}
 	return f.created, f.first, f.last, nil
+}
+func (f *fakeSrc) atFor(seq uint64) time.Time {
+	if f.atOf != nil {
+		return f.atOf(seq)
+	}
+	return f.at
 }
 func (f *fakeSrc) add(n int) {
 	f.mu.Lock()
@@ -54,7 +61,7 @@ func (f *fakeSrc) After(_ context.Context, seq uint64, limit int) ([]render.Mail
 		if body == "" {
 			body = fmt.Sprintf("m%d\nline2", s)
 		}
-		out = append(out, render.Mail{Seq: s, From: "a_b_c", Trust: trust, At: f.at, Body: []byte(body)})
+		out = append(out, render.Mail{Seq: s, From: "a_b_c", Trust: trust, At: f.atFor(s), Body: []byte(body)})
 	}
 	return out, nil
 }
@@ -255,6 +262,162 @@ func TestStreamActiveEventHeartbeatCancel(t *testing.T) {
 	}
 }
 
+func TestStreamMaxAgeCoversTheWholeReplayNotOnlyItsFirstBatch(t *testing.T) {
+	old := StreamReadEvery
+	StreamReadEvery = 10 * time.Millisecond
+	t.Cleanup(func() { StreamReadEvery = old })
+	now := time.Now()
+	isOld := func(seq uint64) bool { return (seq >= 60 && seq <= 70) || seq == 110 }
+	// 120 messages: batches of defaultMaxEvents are 1-50, 51-100, 101-120. Old mail sits in the second and third batch.
+	src := &fakeSrc{created: 100, first: 1, last: 120, atOf: func(seq uint64) time.Time {
+		if isOld(seq) {
+			return now.Add(-time.Hour)
+		}
+		return now
+	}}
+	h := eventsServer(t, src)
+	h.send(t, `{"jsonrpc":"2.0","id":"s","method":"events/stream","params":{"name":"mail.received","cursor":"s1:100:0","maxAgeMs":60000,"heartbeatMs":60000}}`)
+	if a := h.next(t); a["method"] != "notifications/events/active" {
+		t.Fatalf("%v", a)
+	}
+	got := map[uint64]bool{}
+	for len(got) < 108 {
+		e := h.next(t)
+		if e["method"] == "notifications/events/active" {
+			continue // truncated: the age cut
+		}
+		if e["method"] != "notifications/events/event" {
+			t.Fatalf("%v", e)
+		}
+		var seq uint64
+		_, _ = fmt.Sscanf(e["params"].(map[string]any)["cursor"].(string), "s1:100:%d", &seq)
+		if isOld(seq) {
+			t.Fatalf("event %d is older than maxAgeMs but was delivered", seq)
+		}
+		got[seq] = true
+	}
+	if !got[1] || !got[51] || !got[120] {
+		t.Fatalf("fresh mail missing: %v", got)
+	}
+	// after the replay the floor is gone: new mail is delivered whatever its age says
+	src.mu.Lock()
+	src.atOf = func(uint64) time.Time { return now.Add(-time.Hour) }
+	src.mu.Unlock()
+	src.add(1)
+	e := h.next(t)
+	if e["method"] != "notifications/events/event" || e["params"].(map[string]any)["cursor"] != "s1:100:121" {
+		t.Fatalf("live mail after the replay: %v", e)
+	}
+}
+
+func TestStreamAgeFloorDoesNotSkipMailThatArrivesDuringTheReplay(t *testing.T) {
+	old := StreamReadEvery
+	StreamReadEvery = 10 * time.Millisecond
+	t.Cleanup(func() { StreamReadEvery = old })
+	now := time.Now()
+	isOld := func(seq uint64) bool { return seq >= 60 && seq <= 70 }
+	// 120 messages at open (batches 1-50, 51-100, 101-120); 30 more arrive during the first batch read. Their
+	// timestamps are an hour old, yet they came after open: they are live mail.
+	src := &fakeSrc{created: 100, first: 1, last: 120, atOf: func(seq uint64) time.Time {
+		if isOld(seq) || seq > 120 {
+			return now.Add(-time.Hour)
+		}
+		return now
+	}}
+	fired := false
+	src.inAfter = func(f *fakeSrc) {
+		if !fired {
+			fired = true
+			f.last += 30
+		}
+	}
+	h := eventsServer(t, src)
+	h.send(t, `{"jsonrpc":"2.0","id":"s","method":"events/stream","params":{"name":"mail.received","cursor":"s1:100:0","maxAgeMs":60000,"heartbeatMs":60000}}`)
+	if a := h.next(t); a["method"] != "notifications/events/active" {
+		t.Fatalf("%v", a)
+	}
+	got := map[uint64]bool{}
+	for len(got) < 109+30 {
+		e := h.next(t)
+		if e["method"] == "notifications/events/active" {
+			continue // truncated: the age cut
+		}
+		if e["method"] != "notifications/events/event" {
+			t.Fatalf("%v", e)
+		}
+		var seq uint64
+		_, _ = fmt.Sscanf(e["params"].(map[string]any)["cursor"].(string), "s1:100:%d", &seq)
+		if isOld(seq) {
+			t.Fatalf("replayed event %d is older than maxAgeMs but was delivered", seq)
+		}
+		got[seq] = true
+	}
+	for s := uint64(121); s <= 150; s++ {
+		if !got[s] {
+			t.Fatalf("mail %d arrived after open and was skipped: %v", s, got)
+		}
+	}
+}
+
+func TestStreamAgeFloorDoesNotApplyToARecreatedInbox(t *testing.T) {
+	old := StreamReadEvery
+	StreamReadEvery = 10 * time.Millisecond
+	t.Cleanup(func() { StreamReadEvery = old })
+	now := time.Now()
+	recreated := false
+	// 60 fresh messages at open (batches 1-50, 51-60). During the second batch read the inbox is recreated and
+	// empty; the stream moves to the new one (truncated). Then 10 messages arrive, an hour old by their stamps,
+	// with sequences below the old replay end: they are live mail of the new stream.
+	src := &fakeSrc{created: 100, first: 1, last: 60, atOf: func(uint64) time.Time {
+		if recreated {
+			return now.Add(-time.Hour)
+		}
+		return now
+	}}
+	calls := 0
+	src.inAfter = func(f *fakeSrc) {
+		if calls++; calls == 2 {
+			recreated = true
+			f.created, f.first, f.last = 101, 1, 0
+		}
+	}
+	h := eventsServer(t, src)
+	h.send(t, `{"jsonrpc":"2.0","id":"s","method":"events/stream","params":{"name":"mail.received","cursor":"s1:100:0","maxAgeMs":60000,"heartbeatMs":60000}}`)
+	if a := h.next(t); a["method"] != "notifications/events/active" {
+		t.Fatalf("%v", a)
+	}
+	got := map[uint64]bool{}
+	moved := false
+	for len(got) < 10 {
+		e := h.next(t)
+		if e["method"] == "notifications/events/active" {
+			if p := e["params"].(map[string]any); p["cursor"] == "s1:101:0" && p["truncated"] == true && !moved {
+				moved = true // the stream is on the recreated inbox: now its mail arrives
+				src.add(10)
+			}
+			continue
+		}
+		if e["method"] != "notifications/events/event" {
+			t.Fatalf("%v", e)
+		}
+		var seq uint64
+		if !moved {
+			if _, err := fmt.Sscanf(e["params"].(map[string]any)["cursor"].(string), "s1:100:%d", &seq); err != nil || seq > 60 {
+				t.Fatalf("%v", e)
+			}
+			continue // the old inbox's replay
+		}
+		if _, err := fmt.Sscanf(e["params"].(map[string]any)["cursor"].(string), "s1:101:%d", &seq); err == nil {
+			got[seq] = true
+		}
+	}
+	for s := uint64(1); s <= 10; s++ {
+		if !got[s] {
+			t.Fatalf("mail %d of the recreated inbox was dropped by the old age floor: %v", s, got)
+		}
+	}
+}
+
 func TestStreamStaleIdentityOpensTruncated(t *testing.T) {
 	old := StreamReadEvery
 	StreamReadEvery = 20 * time.Millisecond
@@ -330,7 +493,7 @@ func TestCredentialDeliveryTrustIsInTheAdvertisedEnum(t *testing.T) {
 func TestScanRecreatedBetweenBoundsAndAfterDiscardsMail(t *testing.T) {
 	src := &fakeSrc{created: 100, first: 1, last: 5, at: time.Now()}
 	src.inAfter = func(f *fakeSrc) { f.created, f.first, f.last = 200, 1, 2 }
-	r, err := scan(context.Background(), src, evArgs{}, 100, 3, 10, 0)
+	r, err := scan(context.Background(), src, evArgs{}, 100, 3, 10, time.Time{}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -342,7 +505,7 @@ func TestScanRecreatedBetweenBoundsAndAfterDiscardsMail(t *testing.T) {
 func TestScanEvictedBetweenBoundsAndAfterIsTruncated(t *testing.T) {
 	src := &fakeSrc{created: 100, first: 1, last: 8, at: time.Now()}
 	src.inAfter = func(f *fakeSrc) { f.first = 6 }
-	r, err := scan(context.Background(), src, evArgs{}, 100, 2, 10, 0)
+	r, err := scan(context.Background(), src, evArgs{}, 100, 2, 10, time.Time{}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
