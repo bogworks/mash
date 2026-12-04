@@ -310,6 +310,55 @@ func TestStreamMaxAgeCoversTheWholeReplayNotOnlyItsFirstBatch(t *testing.T) {
 	}
 }
 
+func TestStreamAgeFloorDoesNotSkipMailThatArrivesDuringTheReplay(t *testing.T) {
+	old := StreamReadEvery
+	StreamReadEvery = 10 * time.Millisecond
+	t.Cleanup(func() { StreamReadEvery = old })
+	now := time.Now()
+	isOld := func(seq uint64) bool { return seq >= 60 && seq <= 70 }
+	// 120 messages at open (batches 1-50, 51-100, 101-120); 30 more arrive during the first batch read. Their
+	// timestamps are an hour old, yet they came after open: they are live mail.
+	src := &fakeSrc{created: 100, first: 1, last: 120, atOf: func(seq uint64) time.Time {
+		if isOld(seq) || seq > 120 {
+			return now.Add(-time.Hour)
+		}
+		return now
+	}}
+	fired := false
+	src.inAfter = func(f *fakeSrc) {
+		if !fired {
+			fired = true
+			f.last += 30
+		}
+	}
+	h := eventsServer(t, src)
+	h.send(t, `{"jsonrpc":"2.0","id":"s","method":"events/stream","params":{"name":"mail.received","cursor":"s1:100:0","maxAgeMs":60000,"heartbeatMs":60000}}`)
+	if a := h.next(t); a["method"] != "notifications/events/active" {
+		t.Fatalf("%v", a)
+	}
+	got := map[uint64]bool{}
+	for len(got) < 109+30 {
+		e := h.next(t)
+		if e["method"] == "notifications/events/active" {
+			continue // truncated: the age cut
+		}
+		if e["method"] != "notifications/events/event" {
+			t.Fatalf("%v", e)
+		}
+		var seq uint64
+		_, _ = fmt.Sscanf(e["params"].(map[string]any)["cursor"].(string), "s1:100:%d", &seq)
+		if isOld(seq) {
+			t.Fatalf("replayed event %d is older than maxAgeMs but was delivered", seq)
+		}
+		got[seq] = true
+	}
+	for s := uint64(121); s <= 150; s++ {
+		if !got[s] {
+			t.Fatalf("mail %d arrived after open and was skipped: %v", s, got)
+		}
+	}
+}
+
 func TestStreamStaleIdentityOpensTruncated(t *testing.T) {
 	old := StreamReadEvery
 	StreamReadEvery = 20 * time.Millisecond
@@ -385,7 +434,7 @@ func TestCredentialDeliveryTrustIsInTheAdvertisedEnum(t *testing.T) {
 func TestScanRecreatedBetweenBoundsAndAfterDiscardsMail(t *testing.T) {
 	src := &fakeSrc{created: 100, first: 1, last: 5, at: time.Now()}
 	src.inAfter = func(f *fakeSrc) { f.created, f.first, f.last = 200, 1, 2 }
-	r, err := scan(context.Background(), src, evArgs{}, 100, 3, 10, 0)
+	r, err := scan(context.Background(), src, evArgs{}, 100, 3, 10, time.Time{}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -397,7 +446,7 @@ func TestScanRecreatedBetweenBoundsAndAfterDiscardsMail(t *testing.T) {
 func TestScanEvictedBetweenBoundsAndAfterIsTruncated(t *testing.T) {
 	src := &fakeSrc{created: 100, first: 1, last: 8, at: time.Now()}
 	src.inAfter = func(f *fakeSrc) { f.first = 6 }
-	r, err := scan(context.Background(), src, evArgs{}, 100, 2, 10, 0)
+	r, err := scan(context.Background(), src, evArgs{}, 100, 2, 10, time.Time{}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

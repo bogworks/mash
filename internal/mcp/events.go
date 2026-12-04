@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -176,8 +177,9 @@ type scanResult struct {
 }
 
 // scan reads one batch above seq of the stream the cursor named (createdWas). A stream with another creation time
-// is a recreated one: nothing is read and the result is truncated, positioned at the new stream's end.
-func scan(ctx context.Context, src EventSource, a evArgs, createdWas int64, after uint64, limit int, maxAge time.Duration) (scanResult, error) {
+// is a recreated one: nothing is read and the result is truncated, positioned at the new stream's end. A mail at or
+// below ageUpTo that is older than ageCutoff is dropped and sets truncated; a zero ageCutoff drops nothing.
+func scan(ctx context.Context, src EventSource, a evArgs, createdWas int64, after uint64, limit int, ageCutoff time.Time, ageUpTo uint64) (scanResult, error) {
 	created, first, last, err := src.Bounds(ctx)
 	if err != nil {
 		return scanResult{}, err
@@ -218,12 +220,11 @@ func scan(ctx context.Context, src EventSource, a evArgs, createdWas int64, afte
 		r.cur = last // everything up to the bounds was read; what was skipped (forged) is not coming back
 	}
 	r.hasMore = r.cur < last
-	floor := time.Now().Add(-maxAge)
 	for _, m := range mails {
 		if first2 > 0 && m.Seq < first2 {
 			continue // evicted during the read; truncated is already set
 		}
-		if maxAge > 0 && m.At.Before(floor) {
+		if !ageCutoff.IsZero() && m.Seq <= ageUpTo && m.At.Before(ageCutoff) {
 			r.truncated = true
 			continue
 		}
@@ -281,7 +282,11 @@ func (s *Server) handleEvents(ctx context.Context, req request) bool {
 				"truncated": false, "hasMore": false, "nextPollMs": nextPollMs})
 			return true
 		}
-		r, err := scan(ctx, src, a, cur.created, cur.seq, limit, time.Duration(p.MaxAgeMs)*time.Millisecond)
+		var cutoff time.Time
+		if p.MaxAgeMs > 0 {
+			cutoff = time.Now().Add(-time.Duration(p.MaxAgeMs) * time.Millisecond)
+		}
+		r, err := scan(ctx, src, a, cur.created, cur.seq, limit, cutoff, math.MaxUint64)
 		if err != nil {
 			_ = s.fail(req.ID, -32603, err.Error())
 			return true
@@ -367,12 +372,17 @@ func (s *Server) startStream(parent context.Context, id json.RawMessage, src Eve
 			delete(s.streams, key)
 			s.emu.Unlock()
 		}()
-		maxAge := time.Duration(p.MaxAgeMs) * time.Millisecond
 		created, first, last, err := src.Bounds(ctx)
 		if err != nil {
 			_ = s.fail(id, -32603, err.Error())
 			return
 		}
+		// The age floor covers the replay as it stood at open: mail up to replayEnd. Mail that arrives later is live.
+		var ageCutoff time.Time
+		if p.MaxAgeMs > 0 {
+			ageCutoff = time.Now().Add(-time.Duration(p.MaxAgeMs) * time.Millisecond)
+		}
+		replayEnd := last
 		cur, trunc := last, false
 		if !from.isNull {
 			switch {
@@ -396,7 +406,7 @@ func (s *Server) startStream(parent context.Context, id json.RawMessage, src Eve
 			case <-tick.C:
 			}
 			for {
-				r, err := scan(ctx, src, a, created, cur, defaultMaxEvents, maxAge)
+				r, err := scan(ctx, src, a, created, cur, defaultMaxEvents, ageCutoff, replayEnd)
 				if err != nil {
 					if ctx.Err() != nil {
 						return
@@ -409,9 +419,6 @@ func (s *Server) startStream(parent context.Context, id json.RawMessage, src Eve
 					break
 				}
 				readErrs = 0
-				if !r.hasMore {
-					maxAge = 0 // the age floor applies to the replay at open only: all of it, not just its first batch
-				}
 				if r.truncated && (len(r.events) > 0 || r.cur != cur || r.created != created) {
 					// before any surviving event: what came before it is gone
 					s.notifyEv("notifications/events/active", id, map[string]any{"cursor": cursorOf(r.created, r.start), "truncated": true, "heartbeatMs": hb})
