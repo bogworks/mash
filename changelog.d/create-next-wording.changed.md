@@ -1,0 +1,1 @@
+**`mashctl endpoint create` says its last line is for a session you start yourself.** The line that printed `Next: MASH_ENDPOINT=<address> claude` now reads `To use it from a session you start yourself:`, with the command on the next line. When something else starts the sessions on that endpoint, you need not run it. `--json` output is unchanged.
