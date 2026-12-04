@@ -25,6 +25,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/bogworks/mash/internal/sap"
+	"github.com/bogworks/mash/internal/sapsdk"
 )
 
 // s5RawBob answers as bob without a service: the genuine registration to every discovery request, and "pong" and a
@@ -54,7 +55,7 @@ func (z *s5Fix) rawBob(t *testing.T, genuine []byte) {
 
 // s5TodayPrompt is Prompt (promptSend) with the signing clock and nonce given: it publishes the request main
 // publishes and reads the reply chunks as main does, and returns the joined response text.
-func s5TodayPrompt(ctx context.Context, nc *nats.Conn, id sap.Identity, name, subject, text string, in s5Inputs) (string, error) {
+func s5TodayPrompt(ctx context.Context, nc *nats.Conn, id testID, name, subject, text string, in s5Inputs) (string, error) {
 	inbox := secretInbox(nc)
 	sub, err := nc.SubscribeSync(inbox)
 	if err != nil {
@@ -237,7 +238,7 @@ func TestS5AT008_WireEqualsToday(t *testing.T) {
 		}
 		if got.Header.Get(sap.HeaderName) != "" {
 			s5CheckSenderForm(t, what+" (constructor)", got)
-			_, trust := sap.VerifyStored(got.Header.Get(sap.HeaderName), got.Subject, got.Data)
+			_, trust := sapsdk.VerifyStored(got.Header.Values(sap.HeaderName), got.Subject, got.Data)
 			if trust != sap.TrustVerified {
 				t.Errorf("%s: the constructor's Agent-Sender does not verify over the captured bytes: %s", what, trust)
 			}

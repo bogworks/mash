@@ -12,10 +12,11 @@ import (
 
 	"github.com/bogworks/mash/internal/kind"
 	"github.com/bogworks/mash/internal/sap"
+	"github.com/bogworks/mash/internal/sapsdk"
 )
 
 // Compatibility gate on live data: real mails sent between fixture endpoints, read straight from the recipient's
-// JetStream inbox stream, are classified by mash's sap.VerifyStored and by the SAP Go SDK's sdkid.VerifyStored. The
+// JetStream inbox stream, are classified by mash's adapter, sapsdk.VerifyStored, and by the SAP Go SDK's sdkid.VerifyStored. The
 // two must give the same label for every stored message, and none may be forged or malformed. See
 // internal/sap/compat_corpus_test.go for the hand-made headers on which they differ.
 
@@ -39,7 +40,7 @@ func compatStoredLabels(t *testing.T, f *fixture, stream string, want uint64) (m
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, m := sap.VerifyStored(raw.Header.Get(sap.HeaderName), raw.Subject, raw.Data)
+		_, m := sapsdk.VerifyStored(raw.Header.Values(sap.HeaderName), raw.Subject, raw.Data)
 		snd, err := sdkid.VerifyStored(sdkid.Message{Subject: raw.Subject, Data: raw.Data, Header: nats.Header(raw.Header)},
 			sdkid.StoredOptions{})
 		d := string(sdkid.TrustOf(snd))
