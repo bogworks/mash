@@ -46,6 +46,9 @@ dropped or refused.
 * Bad, because mail judged by a serve older than this change, whose file did not exist, shows only after a serve of this version has started once.
 * Good, because a refused-mail list that was lost and rebuilt vouches for nothing acked before the rebuild: serve records the ack floor then in a second file (`judged-since`), and only mail above it can show.
 * Bad, because mail acked before a rebuild stays hidden after its signer leaves, even if serve had kept it.
+* Good, because a list deleted while serve runs and recreated by the next refusal gets its `judged-since` floor written first (the stream's last sequence at bind, or the highest sequence when unknown, with no network call), so mail refused and acked before stays refused.
+* Good, because a list with a damaged line vouches for nothing: its readable sequences still count as refused, but no mail is shown on the strength of it.
+* Good, because `InboxAfter` (MCP events) and `InboxAbove` read the consumer's ack floor lazily, once, only when an unknown-signer message needs it, so they show judged-and-kept mail the way `mash read` does with no extra round trip otherwise.
 * Accepted: if serve fails to write a refusal, the message is not acknowledged (ADR 0174), so it stays above the ack floor and is refused in the shell. A hand-damaged list is an edit by the user's own account, the standing accepted risk of mash order 19.
 
 ### Confirmation

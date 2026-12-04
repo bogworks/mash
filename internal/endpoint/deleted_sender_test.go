@@ -282,3 +282,111 @@ func TestMailRefusedAndAckedBeforeARebuiltListStaysRefused(t *testing.T) {
 		t.Fatalf("listed %+v dropped %v count %d %v: want only #2 shown, #1 dropped, count 0 (the rebuilt list is empty)", r.Mail, r.dropped, RefusedCount(cfg), err)
 	}
 }
+
+// A refused list deleted while serve runs is recreated by the next refusal; the mail refused and acked before it stays
+// refused (judged-since is written first, with a floor that covers it).
+func TestMailRefusedBeforeAListDeletedWhileServingStaysRefused(t *testing.T) {
+	f := newFixture(t, "a", "b")
+	ctx := context.Background()
+	cfg := f.cfgState("a", t.TempDir(), false)
+	f.unknownSignerMsg(t, "a") // #1
+	ep, _, stop := serveCfg(t, cfg)
+	defer stop()
+	waitRefused(t, cfg, 1)
+	waitAckFloor(t, ep, 1)
+	dir, err := SpoolDir(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(dir, refusedSeqsFile), filepath.Join(t.TempDir(), "moved")); err != nil {
+		t.Fatal(err)
+	}
+	f.unknownSignerMsg(t, "a") // #2: its refusal recreates the list
+	waitRefused(t, cfg, 2)
+	waitAckFloor(t, ep, 2)
+	stop()
+	if err := f.adm.Deprovision(ctx, taddr("b")); err != nil {
+		t.Fatal(err)
+	}
+	shell, err := OpenClient(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer shell.Close()
+	var re *RefusedMessageError
+	for _, seq := range []uint64{1, 2} {
+		if _, err := shell.Read(ctx, seq); !errors.As(err, &re) {
+			t.Fatalf("read #%d: %v: want a refusal", seq, err)
+		}
+	}
+}
+
+// A hand-damaged line in the refused list: the readable sequences are still listed, but the list vouches for nothing.
+func TestADamagedRefusedListVouchesForNothing(t *testing.T) {
+	f := newFixture(t, "a", "b")
+	ctx := context.Background()
+	state := t.TempDir()
+	cfg := f.cfgState("a", state, false)
+	if _, err := f.client(t, "b").Send(ctx, tdot("a"), "judged", 0); err != nil { // #1
+		t.Fatal(err)
+	}
+	serveStrict(t, f, state, 1)
+	if err := f.adm.Deprovision(ctx, taddr("b")); err != nil {
+		t.Fatal(err)
+	}
+	shell, err := OpenClient(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer shell.Close()
+	if m, err := shell.Read(ctx, 1); err != nil || m.Trust != sap.TrustUnknownSigner {
+		t.Fatalf("read #1 with an intact list: %+v %v: want it shown", m, err)
+	}
+	dir, err := SpoolDir(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lf, err := os.OpenFile(filepath.Join(dir, refusedSeqsFile), os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lf.WriteString("7\n12x4\n"); err != nil {
+		t.Fatal(err)
+	}
+	lf.Close()
+	snap := shell.refusedSnapshot()
+	id := shell.inboxID.Load()
+	if id == nil || !snap.has(7, *id) || !snap.damaged {
+		t.Fatalf("snapshot %+v: want #7 listed and the list damaged", snap)
+	}
+	var re *RefusedMessageError
+	if _, err := shell.Read(ctx, 1); !errors.As(err, &re) {
+		t.Fatalf("read #1 with a damaged list: %v: want a refusal", err)
+	}
+}
+
+// InboxAfter (MCP events) lists mail serve judged and kept after its signer is deleted, and not the mail above the floor.
+func TestInboxAfterShowsMailJudgedBeforeItsSignerWasDeleted(t *testing.T) {
+	f := newFixture(t, "a", "b")
+	ctx := context.Background()
+	state := t.TempDir()
+	if _, err := f.client(t, "b").Send(ctx, tdot("a"), "judged before", 0); err != nil {
+		t.Fatal(err)
+	}
+	serveStrict(t, f, state, 1)
+	if _, err := f.client(t, "b").Send(ctx, tdot("a"), "never judged", 0); err != nil { // #2
+		t.Fatal(err)
+	}
+	if err := f.adm.Deprovision(ctx, taddr("b")); err != nil {
+		t.Fatal(err)
+	}
+	shell, err := OpenClient(ctx, f.cfgState("a", state, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer shell.Close()
+	ms, err := shell.InboxAfter(ctx, 0, 10)
+	if err != nil || len(ms) != 1 || ms[0].Seq != 1 || ms[0].Trust != sap.TrustUnknownSigner {
+		t.Fatalf("InboxAfter: %+v %v: want only #1, unknown-signer", ms, err)
+	}
+}

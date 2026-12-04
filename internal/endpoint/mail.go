@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -1474,13 +1475,29 @@ type getMsg func(ctx context.Context, seq uint64, opts ...jetstream.GetMsgOpt) (
 // forged mail; any other read error ends the listing and is returned, so a
 // broken connection is not mistaken for an empty inbox.
 func (e *Endpoint) collect(ctx context.Context, get getMsg, seqs seqRange, limit int) ([]render.Mail, error) {
-	out, _, err := e.collectDropped(ctx, get, seqs, limit, nil, false, 0)
+	out, _, err := e.collectFloor(ctx, get, seqs, limit, nil, false, 0, true)
 	return out, err
 }
 
 // collectDropped is collect that also says which seqs it read and refused (toMail dropped them), for a caller that counts.
 // With skipRefused a message recorded as refused is passed over, not listed (--new).
 func (e *Endpoint) collectDropped(ctx context.Context, get getMsg, seqs seqRange, limit int, classes map[uint64]string, skipRefused bool, floor uint64) ([]render.Mail, []uint64, error) {
+	return e.collectFloor(ctx, get, seqs, limit, classes, skipRefused, floor, false)
+}
+
+// collectFloor is collectDropped; with lazyFloor the consumer's ack floor is read when a message needs it (an
+// unknown-signer message that is not on the refused list), once per call, as ReadRef reads it: a listing with none
+// costs no round trip.
+func (e *Endpoint) collectFloor(ctx context.Context, get getMsg, seqs seqRange, limit int, classes map[uint64]string, skipRefused bool, floor uint64, lazyFloor bool) ([]render.Mail, []uint64, error) {
+	var lazy func() uint64
+	if lazyFloor {
+		var once sync.Once
+		var val uint64
+		lazy = func() uint64 {
+			once.Do(func() { val = e.inboxAckFloor(ctx) })
+			return val
+		}
+	}
 	var out []render.Mail
 	var dropped []uint64 // the seqs read that toMail refused
 	// Seqs are read a batch at a time, many requests in flight at once. A batch is no larger than what is still
@@ -1490,6 +1507,10 @@ func (e *Endpoint) collectDropped(ctx context.Context, get getMsg, seqs seqRange
 		batch := seqs.take(limit - len(out))
 		refused := e.refusedSnapshot() // once per batch, not once per message or per read
 		refused.floor = floor
+		if lazy != nil {
+			refused.floorFn = lazy
+			refused.refreshFn = e.refusedSnapshot
+		}
 		n := len(batch)
 		raws := make([]*jetstream.RawStreamMsg, n)
 		errs := make([]error, n)

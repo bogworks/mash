@@ -123,6 +123,9 @@ type refusedSnap struct {
 	// missing or for another stream than the list, and then nothing counts as judged.
 	since      uint64
 	sinceKnown bool
+	// damaged is set when a line of the sequences file was unreadable: the readable sequences are still listed (has),
+	// but the file proves nothing about mail it does not list, so judgedAndKept is always false.
+	damaged bool
 	// refreshFn re-reads the sequences file. judgedAndKept calls it after reading the live floor, so a refusal
 	// recorded between the snapshot and the floor read is not missed (one extra file read, only on that path).
 	refreshFn func() refusedSnap
@@ -133,7 +136,7 @@ type refusedSnap struct {
 // acknowledges only what it has judged). A shell shows an unknown-signer message of that kind whose signer has since
 // left the directory.
 func (s refusedSnap) judgedAndKept(seq uint64, id *string) bool {
-	if id == nil || s.id != *id || s.seqs == nil || s.seqs[seq] || !s.sinceKnown || seq <= s.since {
+	if id == nil || s.damaged || s.id != *id || s.seqs == nil || s.seqs[seq] || !s.sinceKnown || seq <= s.since {
 		return false
 	}
 	if s.floor == 0 && s.floorFn != nil {
@@ -142,7 +145,7 @@ func (s refusedSnap) judgedAndKept(seq uint64, id *string) bool {
 		}
 		if s.refreshFn != nil {
 			fresh := s.refreshFn()
-			return fresh.id == s.id && fresh.seqs != nil && !fresh.seqs[seq] && fresh.sinceKnown && seq > fresh.since
+			return !fresh.damaged && fresh.id == s.id && fresh.seqs != nil && !fresh.seqs[seq] && fresh.sinceKnown && seq > fresh.since
 		}
 		return true
 	}
@@ -155,12 +158,12 @@ func (e *Endpoint) refusedSnapshot() refusedSnap {
 	if err != nil {
 		return refusedSnap{}
 	}
-	id, seqs := readRefusedSeqs(filepath.Join(dir, refusedSeqsFile))
+	id, seqs, _, damaged := readRefusedChecked(filepath.Join(dir, refusedSeqsFile))
 	set := make(map[uint64]bool, len(seqs))
 	for _, n := range seqs {
 		set[n] = true
 	}
-	snap := refusedSnap{id: id, seqs: set}
+	snap := refusedSnap{id: id, seqs: set, damaged: damaged}
 	if sid, since, ok := readJudgedSince(filepath.Join(dir, judgedSinceFile)); ok && sid == id {
 		snap.since, snap.sinceKnown = since, true
 	}
@@ -310,6 +313,17 @@ func (e *Endpoint) markJudging(id string, floor func() uint64) error {
 	return replaceFile(sp, []byte(id+" 0\n")) // a list from an older serve, reliable from the start
 }
 
+// conservativeFloor is a judged-since floor that needs no network call: the stream's last sequence at bind, or seq when
+// that is higher (a message being refused now is stored), and the highest sequence, which vouches for nothing, when the
+// stream info is not known.
+func (e *Endpoint) conservativeFloor(seq uint64) uint64 {
+	info := e.bindInfo.Load()
+	if info == nil {
+		return math.MaxUint64
+	}
+	return max(info.State.LastSeq, seq)
+}
+
 // RefusedMessageError is the error of a read of a message serve refused because it was not verified.
 // Class is the class of the refusal (REQ-017); empty or "not verified" for mail that was not verified.
 type RefusedMessageError struct {
@@ -410,6 +424,14 @@ func (e *Endpoint) recordRefusalNew(seq uint64) (n int, added bool, err error) {
 		return 0, false, err
 	}
 	p := filepath.Join(dir, refusedSeqsFile)
+	if _, err := os.Stat(p); err != nil {
+		// The list is gone while serve runs (deleted by hand): the file made below is a fresh one, which says nothing of
+		// the mail refused and acked before it. Judged-since goes first, with a floor no lower than anything stored so
+		// far (no network call), so that mail is not vouched for.
+		if err := replaceFile(filepath.Join(dir, judgedSinceFile), []byte(id+" "+strconv.FormatUint(e.conservativeFloor(seq), 10)+"\n")); err != nil {
+			return 0, false, err
+		}
+	}
 	fid, seqs, pruned := readRefusedFile(p)
 	if fid != id {
 		seqs, pruned = nil, 0 // another stream's sequences are not this stream's
@@ -477,6 +499,12 @@ func readRefusedSeqs(path string) (string, []uint64) {
 // readRefusedFile is readRefusedSeqs with the pruned total of the marker line too (0 when there is none or its number
 // is malformed; the last marker wins).
 func readRefusedFile(path string) (id string, seqs []uint64, pruned int) {
+	id, seqs, pruned, _ = readRefusedChecked(path)
+	return id, seqs, pruned
+}
+
+// readRefusedChecked is readRefusedFile that also says whether a line of the file was unreadable (damaged).
+func readRefusedChecked(path string) (id string, seqs []uint64, pruned int, damaged bool) {
 	refusedFileReads.Add(1)
 	l := readSeqList(path)
 	seen := map[uint64]bool{}
@@ -486,7 +514,7 @@ func readRefusedFile(path string) (id string, seqs []uint64, pruned int) {
 			seqs = append(seqs, en.Seq)
 		}
 	}
-	return l.ID, seqs, l.Pruned
+	return l.ID, seqs, l.Pruned, l.Damaged
 }
 
 // refusedStored is how many of the refused messages the inbox stream, whose sequences run from first to last, may still
