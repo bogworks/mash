@@ -200,6 +200,14 @@ func (s *seenSet) dup(p pending) bool {
 	return p.ts != "" && copied
 }
 
+// shownSeq reports whether the (stream, sequence) of p is a delivery already shown: a redelivery, not a copy.
+func (s *seenSet) shownSeq(p pending) bool {
+	if _, ok := s.seqs[refOf(p.mail)]; ok {
+		return true
+	}
+	return s.m[p.key].ref == refOf(p.mail)
+}
+
 // forget undoes mark for p, a message that was recorded but not shown (a held message dropped unacked): its
 // redelivery must be shown, not taken for a repeat.
 func (s *seenSet) forget(p pending) {
@@ -616,6 +624,15 @@ func (e *Endpoint) dedupe(batch []pending, seen *seenSet, h *held) []pending {
 		}
 		if seen.dup(p) || inBatch.dup(p) {
 			if e.mayAck(p) {
+				// A copy at another sequence is recorded before it is acked, so a shell does not take it for mail kept. A
+				// redelivery of a sequence shown is not: that sequence was delivered.
+				if !seen.shownSeq(p) && !inBatch.shownSeq(p) && e.cfg.StateDir != "" {
+					if err := e.recordDropped(p.mail.Seq); err != nil {
+						e.log.Printf("#%d: dropped duplicate not recorded, left unacknowledged: %v", p.mail.Seq, err)
+						e.waking.done(refOf(p.mail))
+						continue
+					}
+				}
 				_ = p.msg.Ack()
 			} else {
 				_ = p.msg.Nak() // the lease is gone: the holder's consumer is redelivered it, nothing is acked here
