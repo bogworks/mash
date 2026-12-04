@@ -87,14 +87,23 @@ type proofBuffer struct {
 // SetProof records the proof.
 func (b *proofBuffer) SetProof(p revokeProof) { b.proof = p }
 
+// cleanList is the server names, each cleaned of control characters, joined with ", ". The JSON keeps the names raw.
+func cleanList(names []string) string {
+	c := make([]string, len(names))
+	for i, n := range names {
+		c[i] = config.Clean(n)
+	}
+	return strings.Join(c, ", ")
+}
+
 // proofRows are the detail rows for a proof; a list that is empty gets no row.
 func (p revokeProof) rows() []cliframe.Row {
 	var rows []cliframe.Row
 	if len(p.Applied) > 0 {
-		rows = append(rows, cliframe.Row{Label: "proved by applied record", Value: strings.Join(p.Applied, ", ")})
+		rows = append(rows, cliframe.Row{Label: "proved by applied record", Value: cleanList(p.Applied)})
 	}
 	if len(p.Stored) > 0 {
-		rows = append(rows, cliframe.Row{Label: "proved by stored record", Value: strings.Join(p.Stored, ", ")})
+		rows = append(rows, cliframe.Row{Label: "proved by stored record", Value: cleanList(p.Stored)})
 	}
 	return rows
 }

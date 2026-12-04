@@ -121,8 +121,11 @@ func runEndpointDelete(args []string, g cliframe.Global, env func(string) string
 	}
 	fmt.Fprintf(stdout, "Deleted endpoint %s\n", name)
 	if g.Detail {
-		for _, r := range res.proof.rows() {
-			fmt.Fprint(stdout, proofLine(r.Label, r.Value))
+		if len(res.proof.Applied) > 0 {
+			fmt.Fprint(stdout, proofLine("proved by applied record", res.proof.Applied))
+		}
+		if len(res.proof.Stored) > 0 {
+			fmt.Fprint(stdout, proofLine("proved by stored record", res.proof.Stored))
 		}
 	}
 	if res.renamedTo != "" {
@@ -141,23 +144,31 @@ func keptMarkerLine(path string) string {
 	return "Kept this file (no key), so mash can say this endpoint was deleted:\n  " + path + "\n"
 }
 
-// proofLine is "label: servers\n", folded under the label in 2-space lines of at most 80 columns when it is longer.
-func proofLine(label, servers string) string {
-	one := label + ": " + servers
+// proofLine is "label: a, b\n" for the server names, with each name cleaned of control characters; when it is longer than 80
+// columns it is folded under the label in 2-space lines, wrapping only between names.
+func proofLine(label string, names []string) string {
+	clean := make([]string, len(names))
+	for i, n := range names {
+		clean[i] = config.Clean(n)
+	}
+	one := label + ": " + strings.Join(clean, ", ")
 	if utf8.RuneCountInString(one) <= 80 {
 		return one + "\n"
 	}
 	var b strings.Builder
 	b.WriteString(label + ":\n")
 	line := "  "
-	for i, n := range strings.Split(servers, ", ") {
-		if i > 0 {
-			n = ", " + n
+	for i, n := range clean {
+		if i < len(clean)-1 {
+			n += ","
 		}
-		if line != "  " && utf8.RuneCountInString(line+n) > 80 {
+		if line != "  " && utf8.RuneCountInString(line+" "+n) > 80 {
 			b.WriteString(line + "\n")
-			line = "  " + strings.TrimPrefix(n, ", ")
+			line = "  " + n
 			continue
+		}
+		if line != "  " {
+			line += " "
 		}
 		line += n
 	}

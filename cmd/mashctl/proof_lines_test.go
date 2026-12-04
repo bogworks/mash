@@ -102,7 +102,7 @@ func TestDeleteFoldsLongProofLine(t *testing.T) {
 	for i := range names {
 		names[i] = "nats-server-" + string(rune('a'+i))
 	}
-	got := proofLine("proved by applied record", strings.Join(names, ", "))
+	got := proofLine("proved by applied record", names)
 	lines := strings.Split(strings.TrimSuffix(got, "\n"), "\n")
 	if len(lines) < 3 || lines[0] != "proved by applied record:" {
 		t.Fatalf("%q", got)
@@ -209,4 +209,16 @@ func TestProofJSONKeepsNamesWhole(t *testing.T) {
 		t.Fatalf("reissue %d %q", code, out)
 	}
 	check(doc)
+}
+
+func TestProofTextCleansNamesAndKeepsAJoinedNameWhole(t *testing.T) {
+	got := proofLine("proved by applied record", []string{"a\nb", "x, y"})
+	if strings.Count(got, "\n") != 1 {
+		t.Fatalf("a control character reached the output: %q", got)
+	}
+	long := []string{strings.Repeat("n", 70) + ", m", "other-server"}
+	lines := strings.Split(strings.TrimSuffix(proofLine("l", long), "\n"), "\n")
+	if len(lines) != 3 || lines[1] != "  "+long[0]+"," {
+		t.Fatalf("a name was split: %q", lines)
+	}
 }
