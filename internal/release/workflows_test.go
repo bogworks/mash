@@ -802,6 +802,34 @@ func cutoverCases(t *testing.T, dir string, runGuard func(tag, sha string) error
 	if err := runGuard("v0.7.2", sf); err == nil {
 		t.Error("a tag with an SSH signature and a PGP block above signed-from passed the guard")
 	}
+	// The marker text alone is not a signature: the tag object must END in a complete BEGIN...END block.
+	const sshBegin = "-----BEGIN SSH SIGNATURE-----"
+	const sshEnd = "-----END SSH SIGNATURE-----"
+	git("-c", "tag.gpgSign=false", "tag", "-a", "v0.7.3", "-m", "see "+sshBegin+" in the message", sf)
+	git("push", "-q", "origin", "refs/tags/v0.7.3")
+	if err := runGuard("v0.7.3", sf); err == nil {
+		t.Error("an unsigned tag with the BEGIN marker in its message passed the guard")
+	}
+	unsigned("v0.7.4", sf)
+	forge("v0.7.4", "v0.7.4", sshBegin+"\nAAAA")
+	if err := runGuard("v0.7.4", sf); err == nil {
+		t.Error("a tag with a BEGIN line and no END passed the guard")
+	}
+	unsigned("v0.7.5", sf)
+	forge("v0.7.5", "v0.7.5", sshBegin+"\nAAAA\n"+sshEnd+"\ntrailing text")
+	if err := runGuard("v0.7.5", sf); err == nil {
+		t.Error("a tag whose signature block is followed by more text passed the guard")
+	}
+	unsigned("v0.7.6", sf)
+	forge("v0.7.6", "v0.7.6", sshEnd+"\n"+sshBegin)
+	if err := runGuard("v0.7.6", sf); err == nil {
+		t.Error("a tag with END before BEGIN passed the guard")
+	}
+	// A real signed tag object ends in a complete block, so a block-shaped tail that is a genuine signature passes.
+	signed("-s", "v0.7.7", "-m", "signed", sf)
+	if err := runGuard("v0.7.7", sf); err != nil {
+		t.Errorf("an SSH-signed tag object was refused: %v", err)
+	}
 	// Order in the record is not enforced: signed-from before the cutover line judges the same.
 	rv := commitCutover(str(header + "signed-from v0.6.1\nv0.4.0\n"))
 	unsigned("v0.6.5", rv)

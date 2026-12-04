@@ -51,8 +51,9 @@ jobs:
         # An absent cutover file keeps the signature check (the behaviour before the cutover existed); a present one that is
         # not exactly one vN.N.N line fails closed. An optional second record, `signed-from vN.N.N` (at most one, at or
         # above the cutover, else the guard fails closed), makes a tag at or above it carry an SSH signature (ADR 0199);
-        # This guard checks only that an SSH signature is present (and no PGP or X.509 one); it does not verify it. The
-        # runner holds no key: release-check --assets verifies the signature against the release key.
+        # This guard checks only that the tag object ends in a complete SSH signature block (and carries no PGP or X.509
+        # one); it does not verify it. The runner holds no key: release-check --assets verifies the signature against the
+        # release key.
         run: |
           # In an `if`, not bare: bash 3.2 (macOS, where the tests run this script) does not stop `set -e` on a lone [[ ]].
           if ! [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then echo "not a version tag: $GITHUB_REF_NAME" >&2; exit 1; fi
@@ -87,7 +88,9 @@ jobs:
           fi
           if [ "$need_signature" = ssh ]; then
             tag_body="$(git cat-file tag "$GITHUB_REF_NAME")"
-            if ! printf '%s\n' "$tag_body" | grep -q -e '-----BEGIN SSH SIGNATURE-----'; then echo "tag $GITHUB_REF_NAME has no SSH signature" >&2; exit 1; fi
+            # The tag object must END in one complete SSH signature block (BEGIN line, then END as the last line, no END between):
+            # marker text in the message, a BEGIN with no END, or a block followed by more text is not a signature.
+            if ! printf '%s\n' "$tag_body" | awk '{ l[NR] = $0 } END { if (l[NR] != "-----END SSH SIGNATURE-----") exit 1; for (i = NR - 1; i > 0; i--) { if (l[i] == "-----BEGIN SSH SIGNATURE-----") exit 0; if (l[i] == "-----END SSH SIGNATURE-----") exit 1 } exit 1 }'; then echo "tag $GITHUB_REF_NAME does not end in a complete SSH signature block" >&2; exit 1; fi
             if printf '%s\n' "$tag_body" | grep -q -e '-----BEGIN PGP SIGNATURE-----' -e '-----BEGIN SIGNED MESSAGE-----'; then echo "tag $GITHUB_REF_NAME carries a PGP or X.509 signature: only SSH signs releases" >&2; exit 1; fi
           elif [ "$need_signature" = yes ]; then
             git cat-file tag "$GITHUB_REF_NAME" | grep -q -e '-----BEGIN PGP SIGNATURE-----' -e '-----BEGIN SSH SIGNATURE-----'
