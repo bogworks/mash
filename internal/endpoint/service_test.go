@@ -16,6 +16,7 @@ import (
 	"github.com/nats-io/nats.go/micro"
 
 	"github.com/bogworks/mash/internal/sap"
+	"github.com/bogworks/mash/internal/sapsdk"
 )
 
 // serve runs name with its SAP service; prompts go to onPrompt.
@@ -79,7 +80,7 @@ func TestRegistrationMetadata(t *testing.T) {
 	if _, ok := eps["mail"]; ok {
 		t.Fatal("mail must be declared, not registered (it would answer the JetStream ack)")
 	}
-	if !sap.VerifyIDSig(md["user_nkey"], md["account"], "claude-code", f.e.Owner, p.Subject, md["id_sig"]) {
+	if !sapsdk.VerifyIDSig(md["user_nkey"], md["account"], "claude-code", f.e.Owner, p.Subject, md["id_sig"]) {
 		t.Fatal("id_sig does not verify")
 	}
 }

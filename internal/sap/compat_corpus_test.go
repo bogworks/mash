@@ -4,7 +4,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -83,17 +82,17 @@ func newCompatKit(t *testing.T) compatKit {
 
 var compatNow = time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC)
 
-// signed is a header from mash's own signer.
+// signed is a header from the SDK's signer.
 func (k compatKit) signed(subject, payload, name string) string {
 	k.t.Helper()
-	h, err := k.id.Sign(subject, []byte(payload), name, compatNow, "nonce-1")
+	h, err := sdkSign(k.id, subject, []byte(payload), name, compatNow, "nonce-1")
 	if err != nil {
 		k.t.Fatal(err)
 	}
 	return h.Encode()
 }
 
-// sig signs the given fields as the SAP does, for headers mash's Sign would not produce.
+// sig signs the given fields as the SAP does, for headers the SDK's signer would not produce.
 func (k compatKit) sig(account, sub, ts, nonce, payload string) string {
 	k.t.Helper()
 	b, err := k.id.kp.Sign(signedInput(account, k.id.User, sub, ts, nonce, []byte(payload)))
@@ -264,35 +263,6 @@ var compatTenShapes = []string{
 	"empty header value", "two Agent-Sender values",
 }
 
-// TestCompatCorpusMashVerdicts is the mash side alone: every case's stored label from mash's verifier equals expectMash,
-// which is plain data, so a later test of a strict adapter can use expectMash without calling this verifier.
-func TestCompatCorpusMashVerdicts(t *testing.T) {
-	k := newCompatKit(t)
-	cases := k.cases()
-	for _, want := range []string{"no header", "empty header value", "two Agent-Sender values"} {
-		found := false
-		for _, c := range cases {
-			found = found || c.name == want
-		}
-		if !found {
-			t.Fatalf("corpus lacks the case %q", want)
-		}
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			hdr, _ := compatMessage(c)
-			var h nats.Header = compatHeader(c)
-			// mash reads the first value of the header, as its callers do.
-			if v := h.Get(HeaderName); !c.noHdr && v != hdr {
-				t.Fatalf("first header value %q is not the case's", v)
-			}
-			if _, got := VerifyStored(h.Get(HeaderName), c.subject, []byte(c.payload)); got != c.expectMash {
-				t.Errorf("mash %s, expected %s", got, c.expectMash)
-			}
-		})
-	}
-}
-
 func compatHeader(c compatCase) nats.Header {
 	_, h := compatMessage(c)
 	return h
@@ -334,32 +304,6 @@ func TestCompatCorpusSDKVerdicts(t *testing.T) {
 	}
 	if len(seen) != len(compatTenShapes) {
 		t.Errorf("%d shapes differ, the contract names %d", len(seen), len(compatTenShapes))
-	}
-}
-
-// TestCompatCorpusStored is the two verifiers side by side, live from the same inputs: mash against expectMash, the
-// SDK against expectSDK, and a difference needs a why. It fails if either side moves.
-func TestCompatCorpusStored(t *testing.T) {
-	k := newCompatKit(t)
-	for _, c := range k.cases() {
-		t.Run(c.name, func(t *testing.T) {
-			nh := compatHeader(c)
-			_, mash := VerifyStored(nh.Get(HeaderName), c.subject, []byte(c.payload))
-			s, err := identity.VerifyStored(identity.Message{Subject: c.subject, Data: []byte(c.payload), Header: nh}, identity.StoredOptions{})
-			sdk := sdkLabel(t, s, err)
-			if mash != c.expectMash {
-				t.Errorf("mash %s, expected %s", mash, c.expectMash)
-			}
-			if sdk != c.expectSDK {
-				t.Errorf("SDK %s, expected %s (err %v)", sdk, c.expectSDK, err)
-			}
-			if mash != sdk && c.why == "" {
-				t.Errorf("mash %s and SDK %s differ with no why", mash, sdk)
-			}
-			if mash == sdk && c.why != "" {
-				t.Errorf("why is set but both say %s", mash)
-			}
-		})
 	}
 }
 
@@ -408,42 +352,6 @@ func TestCompatCorpusLive(t *testing.T) {
 			}
 		}
 	})
-}
-
-// TestNonceSetUnbounded: mash's NonceSet has no size cap and no per-sender quota, so every distinct nonce from one
-// sender is accepted and kept for the window. The SDK's set caps one sender at DefaultMaxNoncesPerSender (10 000) and
-// the whole set at DefaultMaxNonces, and refuses the next pair. The difference is policy, not a verdict on any one
-// message, and is not among the ten stored-header shapes.
-func TestNonceSetUnbounded(t *testing.T) {
-	const n = identity.DefaultMaxNoncesPerSender + 2_000
-	now := compatNow
-	ms := NewNonceSet(60 * time.Second)
-	for i := 0; i < n; i++ {
-		if ms.Seen("UONESENDER", "nonce-"+strconv.Itoa(i), now) {
-			t.Fatalf("mash set called distinct nonce %d a replay", i)
-		}
-	}
-	if got := len(ms.(*nonceSet).at); got != n {
-		t.Fatalf("mash set holds %d pairs after %d distinct nonces, want all", got, n)
-	}
-	if !ms.Seen("UONESENDER", "nonce-0", now) {
-		t.Fatal("mash set forgot a nonce inside its window")
-	}
-
-	ss := identity.NewNonceSet(identity.NonceSetOptions{Now: func() time.Time { return now }})
-	var last identity.RecordResult
-	for i := 0; i < n; i++ {
-		last = ss.Record("UONESENDER", "nonce-"+strconv.Itoa(i), now)
-		if i < identity.DefaultMaxNoncesPerSender && last != identity.Recorded {
-			t.Fatalf("SDK set refused nonce %d under its quota: %v", i, last)
-		}
-		if i == identity.DefaultMaxNoncesPerSender && last != identity.SenderQuotaExceeded {
-			t.Fatalf("SDK set did not stop one sender at its quota: %v", last)
-		}
-	}
-	if ss.Len() != identity.DefaultMaxNoncesPerSender {
-		t.Fatalf("SDK set holds %d, want the quota %d", ss.Len(), identity.DefaultMaxNoncesPerSender)
-	}
 }
 
 // badCRC changes one character in the body of an account key, always to a different one, so the checksum fails.

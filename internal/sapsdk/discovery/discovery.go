@@ -3,7 +3,10 @@
 // turns it on at startup (cmd/mash); scripts/releasecheck refuses it in any candidate below 0.6.0.
 package discovery
 
-import "github.com/bogworks/mash/internal/sap"
+import (
+	"github.com/bogworks/mash/internal/sap"
+	"github.com/bogworks/mash/internal/sapsdk"
+)
 
 // Registration is one prompt endpoint of a $SRV.INFO answer: its prompt subject and the metadata of the answer.
 type Registration struct {
@@ -36,7 +39,7 @@ func Verify(reg Registration, d Directory) (name string, ok bool) {
 		return name, false
 	}
 	md := reg.Metadata
-	if !sap.VerifyIDSig(md["user_nkey"], md["account"], md["agent"], md["owner"], reg.Subject, md["id_sig"]) {
+	if !sapsdk.VerifyIDSig(md["user_nkey"], md["account"], md["agent"], md["owner"], reg.Subject, md["id_sig"]) {
 		return name, false
 	}
 	if !d.HasRecord || d.User != md["user_nkey"] {
