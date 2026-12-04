@@ -19,7 +19,7 @@ mash send <address> [message] [options]
 | `--kind` | `<kind>`: blocker, question, task, result, fyi | What sort of message this is. blocker, question and task wake an idle recipient that has mash's wake channel on; otherwise, and for result and fyi, the message arrives with its next turn. Default: task. One exception: a reply (--reply-to) marked question whose text has no question mark and is at most 280 characters asks nothing, so it is sent as fyi and the output says so. |
 | `--urgent` |  | Deliver at once, into a running turn where the agent host allows it. |
 | `--reply-to` | `<number>` | The number of the message in your inbox that this answers. Signed, so the recipient can trust the link. |
-| `--relay` | `<number>` | The number of a message in your inbox that this passes on. Signed, so the recipient can trust the link. |
+| `--relay` | `<number>` | The number of a message in your inbox that this passes on. Signed, so the recipient can trust the link. Only the link travels, not that message's text: put what the recipient needs in your own message. |
 | `--id` | `<key>` | A key of your own. A second send with the same key to the same address within two minutes stores nothing new, so a retry cannot deliver twice. |
 | `--file` | `<path>` | Read the message text from a file. Use - for standard input; if nothing arrives there within 15 minutes the command gives up. |
 
@@ -206,7 +206,9 @@ Options:
   --reply-to <number>   The number of the message in your inbox that this
                         answers. Signed, so the recipient can trust the link.
   --relay <number>      The number of a message in your inbox that this passes
-                        on. Signed, so the recipient can trust the link.
+                        on. Signed, so the recipient can trust the link. Only
+                        the link travels, not that message's text: put what the
+                        recipient needs in your own message.
   --id <key>            A key of your own. A second send with the same key to
                         the same address within two minutes stores nothing new,
                         so a retry cannot deliver twice.
