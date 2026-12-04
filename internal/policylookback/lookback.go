@@ -20,7 +20,7 @@ import (
 const Window = 7 * 24 * time.Hour
 
 const (
-	// maxPages is the most pages read from one mailbox (10,000 messages at the default page size).
+	// maxPages is the most pages read from one mailbox (pageSize messages or sequences each).
 	maxPages = 50
 	// futureSlack is how far past now a stored time may be and still count; a later time is skipped.
 	futureSlack = time.Minute
@@ -57,7 +57,11 @@ type Result struct {
 	// Foreign is how many stored messages in the window came from a sender of another owner, or from a sender that is
 	// not a parseable address. They are counted here and not in Pairs.
 	Foreign int
-	// Capped is true when some mailbox held more stored messages than the read limit (50 pages of 200). What was read
+	// Unproven is how many stored messages in the window mash marks "not verified" (or refuses): the sender could not
+	// be proved, so they are not attributed to a pair. InspectInbox marks them whether or not the endpoint takes
+	// unverified mail, so they may have flowed; they are counted here and in neither Pairs nor Foreign.
+	Unproven int
+	// Capped is true when some mailbox held more stored messages than the read limit (maxPages pages of pageSize). What was read
 	// is kept, so every count is a floor.
 	Capped bool
 }
@@ -85,7 +89,7 @@ func Read(ctx context.Context, in Inspector, receivers []sap.Address, now time.T
 			res.Pairs = sortedPairs(pairs)
 			return res, err
 		}
-		got, foreign, capped, err := readMailbox(ctx, in, rcv, now)
+		mb, err := readMailbox(ctx, in, rcv, now)
 		if err != nil {
 			if cerr := ctx.Err(); cerr != nil {
 				res.Pairs = sortedPairs(pairs)
@@ -94,9 +98,10 @@ func Read(ctx context.Context, in Inspector, receivers []sap.Address, now time.T
 			res.Unreadable = append(res.Unreadable, Unreadable{Address: rcv, Err: err})
 			continue
 		}
-		res.Foreign += foreign
-		res.Capped = res.Capped || capped
-		for from, p := range got {
+		res.Foreign += mb.foreign
+		res.Unproven += mb.unproven
+		res.Capped = res.Capped || mb.capped
+		for from, p := range mb.from {
 			k := pairKey{from, rcv}
 			if q, ok := pairs[k]; ok {
 				q.Count += p.Count
@@ -131,40 +136,66 @@ func compareAddr(a, b sap.Address) int {
 	return cmp.Or(cmp.Compare(a.Owner, b.Owner), cmp.Compare(a.Group, b.Group), cmp.Compare(a.Instance, b.Instance))
 }
 
+// mailbox is what one receiver's inbox held in the window.
+type mailbox struct {
+	from     map[sap.Address]*Pair
+	foreign  int
+	unproven int
+	capped   bool
+}
+
 // readMailbox reads one receiver's inbox back to the start of the window. Its counts are returned only on success.
-func readMailbox(ctx context.Context, in Inspector, rcv sap.Address, now time.Time) (map[sap.Address]*Pair, int, bool, error) {
+// A page is a range of sequences, so a page may hold fewer messages than asked for, or none when every sequence of it
+// was deleted; an empty page does not end the read while older sequences remain.
+func readMailbox(ctx context.Context, in Inspector, rcv sap.Address, now time.Time) (*mailbox, error) {
 	oldest := now.Add(-Window)
 	newest := now.Add(futureSlack)
-	got := map[sap.Address]*Pair{}
-	foreign := 0
+	mb := &mailbox{from: map[sap.Address]*Pair{}}
 	var to uint64 // 0: from the last message
 	for page := 0; ; page++ {
 		if page == maxPages {
-			return got, foreign, true, nil
+			mb.capped = true
+			return mb, nil
 		}
 		if err := ctx.Err(); err != nil {
-			return nil, 0, false, err
+			return nil, err
 		}
 		insp, err := in.InspectInbox(ctx, rcv, admin.InspectOptions{To: to, Limit: pageSize})
 		if err != nil {
-			return nil, 0, false, err
+			return nil, err
 		}
-		if insp == nil || len(insp.Messages) == 0 {
-			return got, foreign, false, nil
+		if insp == nil || insp.Stream.Messages == 0 {
+			return mb, nil
+		}
+		if len(insp.Messages) == 0 {
+			// Every sequence of the requested range [hi-pageSize+1, hi] is gone: step below it, or stop at the start.
+			hi := to
+			if hi == 0 {
+				hi = insp.Stream.LastSeq
+			}
+			if hi < insp.Stream.FirstSeq+uint64(pageSize) {
+				return mb, nil
+			}
+			to = hi - uint64(pageSize)
+			continue
 		}
 		for _, m := range insp.Messages {
-			if m.StoredAt.Before(oldest) || m.StoredAt.After(newest) || m.Reason != "" {
+			if m.StoredAt.Before(oldest) || m.StoredAt.After(newest) {
+				continue
+			}
+			if m.Reason != "" {
+				mb.unproven++
 				continue
 			}
 			from, err := parseSender(m.Sender)
 			if err != nil || from.Owner != rcv.Owner {
-				foreign++
+				mb.foreign++
 				continue
 			}
-			p := got[from]
+			p := mb.from[from]
 			if p == nil {
 				p = &Pair{}
-				got[from] = p
+				mb.from[from] = p
 			}
 			p.Count++
 			if m.StoredAt.After(p.Newest) {
@@ -173,7 +204,7 @@ func readMailbox(ctx context.Context, in Inspector, rcv sap.Address, now time.Ti
 		}
 		first := insp.Messages[0]
 		if first.StoredAt.Before(oldest) || first.Seq <= 1 || first.Seq <= insp.Stream.FirstSeq {
-			return got, foreign, false, nil
+			return mb, nil
 		}
 		to = first.Seq - 1
 	}

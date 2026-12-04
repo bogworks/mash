@@ -28,6 +28,7 @@ type fakeStream struct {
 	first uint64
 	msgs  []admin.InspectedMessage // msgs[i].Seq is first+i
 	err   error
+	gone  map[uint64]bool // sequences deleted from the stream
 }
 
 func newStream(first uint64, msgs ...admin.InspectedMessage) *fakeStream {
@@ -74,8 +75,11 @@ func (f *fake) InspectInbox(ctx context.Context, a sap.Address, o admin.InspectO
 	}
 	out := &admin.InboxInspection{Stream: admin.InspectedStream{FirstSeq: s.first, LastSeq: last}, Messages: []admin.InspectedMessage{}}
 	for q := lo; q <= hi && hi >= s.first; q++ {
-		out.Messages = append(out.Messages, s.msgs[q-s.first])
+		if !s.gone[q] {
+			out.Messages = append(out.Messages, s.msgs[q-s.first])
+		}
 	}
+	out.Stream.Messages = uint64(len(s.msgs) - len(s.gone))
 	return out, nil
 }
 
@@ -375,11 +379,51 @@ func TestReadFlatSender(t *testing.T) {
 	rcv := addr(t, "alice.dev.review")
 	in := &fake{streams: map[string]*fakeStream{rcv.String(): newStream(1,
 		msg("alice_dev_design", time.Hour), msg("bob_dev_design", time.Hour), msg("junk_only", time.Hour))}}
-	res, err := Read(context.Background(), in, []sap.Address{rcv}, time.Now())
+	res, err := Read(context.Background(), in, []sap.Address{rcv}, now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(res.Pairs) != 1 || res.Pairs[0].From != addr(t, "alice.dev.design") || res.Pairs[0].Count != 1 || res.Foreign != 2 {
+		t.Fatalf("got %+v", res)
+	}
+}
+
+// TestReadSparse: a page whose sequences are all deleted does not end the read.
+func TestReadSparse(t *testing.T) {
+	old := pageSize
+	pageSize = 3
+	defer func() { pageSize = old }()
+	rcv := addr(t, "alice.dev.review")
+	var ms []admin.InspectedMessage
+	for i := 0; i < 12; i++ {
+		ms = append(ms, msg("alice_dev_design", time.Duration(12-i)*time.Hour))
+	}
+	st := newStream(1, ms...)
+	st.gone = map[uint64]bool{}
+	for q := uint64(4); q <= 12; q++ { // seqs 4..12 deleted: the newest three pages are empty
+		st.gone[q] = true
+	}
+	in := &fake{streams: map[string]*fakeStream{rcv.String(): st}}
+	res, err := Read(context.Background(), in, []sap.Address{rcv}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Pairs) != 1 || res.Pairs[0].Count != 3 {
+		t.Fatalf("got %+v", res)
+	}
+}
+
+// TestReadUnproven: mail marked not verified is counted apart, in neither Pairs nor Foreign.
+func TestReadUnproven(t *testing.T) {
+	rcv := addr(t, "alice.dev.review")
+	in := &fake{streams: map[string]*fakeStream{rcv.String(): newStream(1,
+		admin.InspectedMessage{Sender: "alice_dev_design", StoredAt: now.Add(-time.Hour), Reason: "not verified"},
+		msg("alice_dev_design", time.Hour))}}
+	res, err := Read(context.Background(), in, []sap.Address{rcv}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Unproven != 1 || res.Foreign != 0 || len(res.Pairs) != 1 || res.Pairs[0].Count != 1 {
 		t.Fatalf("got %+v", res)
 	}
 }
