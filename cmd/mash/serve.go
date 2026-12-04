@@ -226,7 +226,7 @@ func serveFlags(args []string, env func(string) string, lookup config.Lookup) ([
 		set[config.FeatureFlagKey] = strings.Join(feats, "\n")
 	}
 	if len(set) == 0 {
-		return args, env, lookup, nil
+		return rest, env, lookup, nil // rest, not args: a blank --feature was consumed and is gone
 	}
 	return rest, func(k string) string {
 			if v, ok := set[k]; ok {

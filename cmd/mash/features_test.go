@@ -223,3 +223,19 @@ func TestServeHelpListsTheFeatureFlag(t *testing.T) {
 		t.Fatalf("%q", r.out)
 	}
 }
+
+func TestServeBlankFeatureIsDroppedNotUnknown(t *testing.T) {
+	env, lookup := wakeEnv(nil)
+	for _, args := range [][]string{{"serve", "--feature="}, {"serve", "--feature", ""}, {"serve", "--feature= "}} {
+		rest, _, _, err := serveFlags(args, env, lookup)
+		if err != nil || !reflect.DeepEqual(rest, []string{"serve"}) {
+			t.Fatalf("%q: %v %v", args, rest, err)
+		}
+	}
+	for _, a := range []string{"--feature=", "--feature="} {
+		r := runMash(map[string]string{"HOME": t.TempDir()}, "serve", a)
+		if strings.Contains(r.errs, "unknown") || strings.Contains(r.errs, "flag") {
+			t.Fatalf("%s: %d %q", a, r.code, r.errs)
+		}
+	}
+}
