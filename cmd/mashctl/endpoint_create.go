@@ -194,6 +194,7 @@ type epResult struct {
 	planned bool
 	userPub string
 	acked   int
+	proof   revokeProof
 }
 
 // createJSON is the JSON of create.
@@ -210,6 +211,9 @@ type reissueJSON struct {
 	Address  string  `json:"address"`
 	JoinFile *string `json:"join_file"`
 	DryRun   bool    `json:"dry_run"`
+
+	ProvedByApplied []string `json:"proved_by_applied_record,omitempty"`
+	ProvedByStored  []string `json:"proved_by_stored_record,omitempty"`
 }
 
 // reissueDetailJSON is reissue's JSON with --detail.
@@ -233,7 +237,7 @@ func epPrint(w io.Writer, verb string, t epTarget, res epResult, detail, jsonOut
 		if verb == "create" {
 			writeJSON(w, createJSON{Address: name, InstalledHere: !t.join, Creds: creds, JoinFile: join, DryRun: res.planned})
 		} else {
-			r := reissueJSON{Address: name, JoinFile: join, DryRun: res.planned}
+			r := reissueJSON{Address: name, JoinFile: join, DryRun: res.planned, ProvedByApplied: res.proof.Applied, ProvedByStored: res.proof.Stored}
 			if detail && !res.planned {
 				writeJSON(w, reissueDetailJSON{reissueJSON: r, ServersAcknowledged: res.acked})
 			} else {
@@ -266,6 +270,9 @@ func epPrint(w io.Writer, verb string, t epTarget, res epResult, detail, jsonOut
 	}
 	if verb == "reissue" && detail {
 		rows = append(rows, cliframe.Row{Label: "servers acknowledged", Value: strconv.Itoa(res.acked)})
+	}
+	if verb == "reissue" {
+		rows = append(rows, res.proof.rows()...)
 	}
 	if len(rows) > 0 {
 		fmt.Fprintln(w, cliframe.Block(rows...))

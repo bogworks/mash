@@ -13,6 +13,7 @@ import (
 	"github.com/nats-io/jwt/v2"
 
 	"github.com/bogworks/mash/internal/apply"
+	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/ctl"
 	"github.com/bogworks/mash/internal/ctlkeys"
@@ -62,6 +63,47 @@ func revokeUserKeys(ctx context.Context, cfg config.Config, env func(string) str
 		fmt.Fprintln(stdout, l)
 	}
 	return res.Acked, nil
+}
+
+// revokeProof is the servers a revocation was proved on, by the record they apply and by their stored record.
+type revokeProof struct {
+	Applied, Stored []string
+}
+
+// proofOf reads the proof lines revokeUsers wrote into out (apply.WriteProof.ProvedLines); other lines are ignored.
+func proofOf(out string) revokeProof {
+	var p revokeProof
+	for _, l := range strings.Split(out, "\n") {
+		switch {
+		case strings.HasPrefix(l, "proved by applied record: "):
+			p.Applied = splitNames(strings.TrimPrefix(l, "proved by applied record: "))
+		case strings.HasPrefix(l, "proved by stored record: "):
+			p.Stored = splitNames(strings.TrimPrefix(l, "proved by stored record: "))
+		}
+	}
+	return p
+}
+
+func splitNames(s string) []string {
+	var out []string
+	for _, n := range strings.Split(s, ", ") {
+		if n = strings.TrimSpace(n); n != "" {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// proofRows are the detail rows for a proof; a list that is empty gets no row.
+func (p revokeProof) rows() []cliframe.Row {
+	var rows []cliframe.Row
+	if len(p.Applied) > 0 {
+		rows = append(rows, cliframe.Row{Label: "proved by applied record", Value: strings.Join(p.Applied, ", ")})
+	}
+	if len(p.Stored) > 0 {
+		rows = append(rows, cliframe.Row{Label: "proved by stored record", Value: strings.Join(p.Stored, ", ")})
+	}
+	return rows
 }
 
 // keyRevoked reports whether the account JWT revokes the user key pub (at any time); a test replaces it.

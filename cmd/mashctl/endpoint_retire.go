@@ -56,9 +56,10 @@ type retireOpts struct {
 
 // retireResult is what one removal did.
 type retireResult struct {
-	planned   bool   // --dry-run: nothing was changed
-	messages  uint64 // the messages the inbox held when the removal began
-	renamedTo string // where the creds file was put aside, when it was
+	planned   bool        // --dry-run: nothing was changed
+	messages  uint64      // the messages the inbox held when the removal began
+	renamedTo string      // where the creds file was put aside, when it was
+	proof     revokeProof // the servers the key revocation was proved on
 }
 
 // plainMsg drops the program prefix the libraries put on a message.
@@ -227,6 +228,7 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 			}
 			return retireResult{}, partial(admin.CauseUnknown)
 		}
+		res.proof = proofOf(revokeOut.String())
 		// A warning from the revocation is kept; the rest of its lines are the acknowledgement counts.
 		for _, l := range strings.Split(revokeOut.String(), "\n") {
 			if strings.HasPrefix(l, "warning: ") {

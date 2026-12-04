@@ -1050,6 +1050,13 @@
           "exit": 0
          },
          {
+          "case": "With proof lines",
+          "text": "Deleted endpoint acme.demo.bob\nproved by applied record: nats-1, nats-2\nproved by stored record: nats-3\nKept this file (no key), so mash can say this endpoint was deleted:\n  <config dir>/acme.demo.bob.creds.deleted",
+          "stream": "stdout",
+          "exit": 0,
+          "note": "The proved by lines come after the first line, and only when a server is in them; a list too long for 80 columns goes on indented lines under its label. --json adds proved_by_applied_record and proved_by_stored_record, arrays of server names, left out when empty."
+         },
+         {
           "case": "Wrong text typed",
           "text": "error: that was not the address; nothing was deleted",
           "stream": "stderr",
@@ -1841,6 +1848,13 @@
           "text": "Reissued credentials for acme.demo.bob\nJoin file:            acme.demo.bob.join\nservers acknowledged: 2",
           "stream": "stdout",
           "exit": 0
+         },
+         {
+          "case": "With proof lines",
+          "text": "Reissued credentials for acme.demo.bob\nJoin file:                acme.demo.bob.join\nproved by applied record: nats-1, nats-2\nproved by stored record:  nats-3",
+          "stream": "stdout",
+          "exit": 0,
+          "note": "The proved by lines say which servers were proved by the record they apply and which by their stored record; a line is left out when no server is in it, and so are the JSON fields proved_by_applied_record and proved_by_stored_record (arrays of server names)."
          },
          {
           "case": "No such endpoint",

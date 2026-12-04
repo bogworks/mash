@@ -68,6 +68,18 @@ Kept this file (no key), so mash can say this endpoint was deleted:
   <config dir>/acme.demo.bob.creds.deleted
 ```
 
+### With proof lines
+
+Stream: stdout. Exit code: 0.
+
+```text
+Deleted endpoint acme.demo.bob
+proved by applied record: nats-1, nats-2
+proved by stored record: nats-3
+Kept this file (no key), so mash can say this endpoint was deleted:
+  <config dir>/acme.demo.bob.creds.deleted
+```
+
 ### Wrong text typed
 
 Stream: stderr. Exit code: 1.

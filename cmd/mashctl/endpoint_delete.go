@@ -63,6 +63,9 @@ type deleteJSON struct {
 	Deleted         bool   `json:"deleted"`
 	MessagesDeleted uint64 `json:"messages_deleted"`
 	DryRun          bool   `json:"dry_run"` // false unless --dry-run
+
+	ProvedByApplied []string `json:"proved_by_applied_record,omitempty"`
+	ProvedByStored  []string `json:"proved_by_stored_record,omitempty"`
 }
 
 // confirmDelete asks the person to type the address. It runs after the endpoint is found and its messages counted, and
@@ -113,10 +116,13 @@ func runEndpointDelete(args []string, g cliframe.Global, env func(string) string
 		return 0
 	}
 	if in.json {
-		writeJSON(stdout, deleteJSON{Address: name, Deleted: true, MessagesDeleted: res.messages})
+		writeJSON(stdout, deleteJSON{Address: name, Deleted: true, MessagesDeleted: res.messages, ProvedByApplied: res.proof.Applied, ProvedByStored: res.proof.Stored})
 		return 0
 	}
 	fmt.Fprintf(stdout, "Deleted endpoint %s\n", name)
+	for _, r := range res.proof.rows() {
+		fmt.Fprint(stdout, proofLine(r.Label, r.Value))
+	}
 	if res.renamedTo != "" {
 		fmt.Fprint(stdout, keptMarkerLine(res.renamedTo))
 	}
@@ -131,4 +137,28 @@ func keptMarkerLine(path string) string {
 		return one + "\n"
 	}
 	return "Kept this file (no key), so mash can say this endpoint was deleted:\n  " + path + "\n"
+}
+
+// proofLine is "label: servers\n", folded under the label in 2-space lines of at most 80 columns when it is longer.
+func proofLine(label, servers string) string {
+	one := label + ": " + servers
+	if utf8.RuneCountInString(one) <= 80 {
+		return one + "\n"
+	}
+	var b strings.Builder
+	b.WriteString(label + ":\n")
+	line := "  "
+	for i, n := range strings.Split(servers, ", ") {
+		if i > 0 {
+			n = ", " + n
+		}
+		if line != "  " && utf8.RuneCountInString(line+n) > 80 {
+			b.WriteString(line + "\n")
+			line = "  " + strings.TrimPrefix(n, ", ")
+			continue
+		}
+		line += n
+	}
+	b.WriteString(line + "\n")
+	return b.String()
 }
