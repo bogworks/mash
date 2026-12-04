@@ -44,6 +44,7 @@ import (
 	"github.com/bogworks/mash/internal/ctlkeys"
 	"github.com/bogworks/mash/internal/endpoint"
 	"github.com/bogworks/mash/internal/sap"
+	"github.com/bogworks/mash/internal/sapsdk"
 	"github.com/bogworks/mash/internal/store"
 )
 
@@ -214,7 +215,7 @@ func confInboxRun(t *testing.T, refused bool, args ...string) confOutRun {
 	if err != nil {
 		t.Fatal(err)
 	}
-	alice, err := sap.IdentityFromCredsAt("alice.creds", raw)
+	alice, err := sapsdk.IdentityFromCredsAt("alice.creds", raw)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -290,7 +291,7 @@ func confInboxManyRunWith(t *testing.T, none bool) confOutRun {
 	if err != nil {
 		t.Fatal(err)
 	}
-	alice, err := sap.IdentityFromCredsAt("alice.creds", raw)
+	alice, err := sapsdk.IdentityFromCredsAt("alice.creds", raw)
 	if err != nil {
 		t.Fatal(err)
 	}

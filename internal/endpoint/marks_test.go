@@ -15,7 +15,7 @@ import (
 
 // rawMark publishes a message from "from" to "to" by hand, so a test can set any mark header. mutate may change the
 // signed header before it is encoded and the headers after.
-func rawMark(t *testing.T, f *fixture, from, to, body string, mutate func(id sap.Identity, h *sap.SenderHeader, m *nats.Msg)) {
+func rawMark(t *testing.T, f *fixture, from, to, body string, mutate func(id testID, h *sap.SenderHeader, m *nats.Msg)) {
 	t.Helper()
 	nc := f.e.ConnAs(t, f.creds[from], tkey(from))
 	id := identity(t, f.creds[from])
@@ -77,25 +77,25 @@ func TestReplyToUnsignedOrForgedIsIgnored(t *testing.T) {
 	f := newFixture(t, "a", "b")
 	a := f.client(t, "a")
 	ctx := context.Background()
-	other := func(t *testing.T) sap.Identity { return identity(t, f.creds["a"]) } // another endpoint's key
-	rawMark(t, f, "b", "a", "old", func(_ sap.Identity, _ *sap.SenderHeader, m *nats.Msg) {
+	other := func(t *testing.T) testID { return identity(t, f.creds["a"]) } // another endpoint's key
+	rawMark(t, f, "b", "a", "old", func(_ testID, _ *sap.SenderHeader, m *nats.Msg) {
 		m.Header.Set(InReplyToHeader, "3") // the old bare decimal
 	})
-	rawMark(t, f, "b", "a", "forged", func(_ sap.Identity, h *sap.SenderHeader, m *nats.Msg) {
+	rawMark(t, f, "b", "a", "forged", func(_ testID, h *sap.SenderHeader, m *nats.Msg) {
 		v, _ := other(t).SignInReplyTo(*h, 3) // signed by a different key
 		m.Header.Set(InReplyToHeader, v)
 	})
-	rawMark(t, f, "b", "a", "moved", func(id sap.Identity, h *sap.SenderHeader, m *nats.Msg) {
+	rawMark(t, f, "b", "a", "moved", func(id testID, h *sap.SenderHeader, m *nats.Msg) {
 		h2 := *h
 		h2.Nonce = "another-nonce"
 		v, _ := id.SignInReplyTo(h2, 3) // signed for another message
 		m.Header.Set(InReplyToHeader, v)
 	})
-	rawMark(t, f, "b", "a", "seq", func(id sap.Identity, h *sap.SenderHeader, m *nats.Msg) {
+	rawMark(t, f, "b", "a", "seq", func(id testID, h *sap.SenderHeader, m *nats.Msg) {
 		v, _ := id.SignInReplyTo(*h, 3)
 		m.Header.Set(InReplyToHeader, "4"+v[1:]) // another seq under the signature
 	})
-	rawMark(t, f, "b", "a", "junk", func(_ sap.Identity, _ *sap.SenderHeader, m *nats.Msg) {
+	rawMark(t, f, "b", "a", "junk", func(_ testID, _ *sap.SenderHeader, m *nats.Msg) {
 		m.Header.Set(InReplyToHeader, "x.y")
 		m.Header.Set(ViaHeader, "nonsense")
 	})
@@ -162,8 +162,8 @@ func TestViaOfUnverifiedMail(t *testing.T) {
 	f := newFixture(t, "a", "b", "c")
 	a, b := f.client(t, "a"), f.client(t, "b")
 	ctx := context.Background()
-	rawMark(t, f, "c", "b", "claimed", func(_ sap.Identity, h *sap.SenderHeader, _ *nats.Msg) { h.Sig = "" })
-	rawMark(t, f, "c", "b", "badname", func(id sap.Identity, h *sap.SenderHeader, _ *nats.Msg) {
+	rawMark(t, f, "c", "b", "claimed", func(_ testID, h *sap.SenderHeader, _ *nats.Msg) { h.Sig = "" })
+	rawMark(t, f, "c", "b", "badname", func(id testID, h *sap.SenderHeader, _ *nats.Msg) {
 		h.Name = "Not A Name"
 		h.Sig = ""
 	})
@@ -183,7 +183,7 @@ func TestViaOfUnverifiedMail(t *testing.T) {
 func TestMarksOfAClaimedSenderAreNotShown(t *testing.T) {
 	f := newFixture(t, "a", "b")
 	a := f.client(t, "a")
-	rawMark(t, f, "b", "a", "claimed", func(id sap.Identity, h *sap.SenderHeader, m *nats.Msg) {
+	rawMark(t, f, "b", "a", "claimed", func(id testID, h *sap.SenderHeader, m *nats.Msg) {
 		r, _ := id.SignInReplyTo(*h, 3)
 		v, _ := id.SignVia(*h, tkey("c"), 2)
 		m.Header.Set(InReplyToHeader, r)
