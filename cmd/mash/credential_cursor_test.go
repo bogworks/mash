@@ -185,7 +185,7 @@ func TestCredentialCursorBeyondTheStreamEndIsIgnored(t *testing.T) {
 	}
 }
 
-func TestCredentialCursorStopsBeforeARefusedDeliveryAndNotBeforeOrdinaryMail(t *testing.T) {
+func TestCredentialCursorPassesARefusedDeliveryAfterReportingItOnce(t *testing.T) {
 	w := newWorld(t, "a")
 	_, iat0 := credFileOf(t, w, "a")
 	w.floodOrdinary(t, "a", 200)
@@ -195,17 +195,17 @@ func TestCredentialCursorStopsBeforeARefusedDeliveryAndNotBeforeOrdinaryMail(t *
 	if err != nil || len(reports) != 1 || !strings.Contains(reports[0], "mash refused") {
 		t.Fatalf("run 1: %v %q", err, reports)
 	}
-	if n := cursorSeq(t, cur); n < 200 {
-		t.Fatalf("the cursor %d did not pass the ordinary mail before the refused delivery", n)
+	if n := cursorSeq(t, cur); n < 206 {
+		t.Fatalf("the cursor %d did not pass the refused delivery and the mail behind it", n)
 	}
-	// The next run starts at the refused delivery: it reports it again, and one batch is enough (no rescan from 1).
+	// The next run starts after the refused delivery: it reports nothing.
 	defer endpoint.SetCredentialScanMaxBatchesForTest(1)()
 	reports2, cur2, err := w.scanOnce(t, "a", false)
-	if err != nil || len(reports2) != 1 || !strings.Contains(reports2[0], "mash refused") {
+	if err != nil || len(reports2) != 0 {
 		t.Fatalf("run 2: %v %q", err, reports2)
 	}
 	if cur2 != cur {
-		t.Fatalf("the cursor moved from %q to %q past a refused delivery", cur, cur2)
+		t.Fatalf("the cursor moved from %q to %q with nothing new", cur, cur2)
 	}
 }
 
@@ -246,6 +246,40 @@ func TestCredentialCursorStopsBeforeADeliveryWhoseSwapFoundTheCredsFileChanged(t
 	if _, iat := credFileOf(t, w, "a"); iat != iat0+5 {
 		t.Fatalf("iat %d, want %d", iat, iat0+5)
 	}
+}
+
+func TestCredentialCursorLetsARunReachAValidDeliveryBehindARefusedOneAndAFlood(t *testing.T) {
+	w := newWorld(t, "a")
+	_, iat0 := credFileOf(t, w, "a")
+	w.mailCredential(t, "a", w.e.Reissue(t, w.env["a"]["MASH_CREDS"], tAddr("a").String(), iat0+4), "2") // wrong version
+	w.floodOrdinary(t, "a", 400)                                                                         // more than three batches
+	w.mailCredential(t, "a", w.e.Reissue(t, w.env["a"]["MASH_CREDS"], tAddr("a").String(), iat0+5), "1")
+	defer endpoint.SetCredentialScanMaxBatchesForTest(1)()
+	refused := 0
+	for run := 1; run <= 10; run++ {
+		reports, _, err := w.scanOnce(t, "a", false)
+		for _, r := range reports {
+			if strings.Contains(r, "mash refused") {
+				refused++
+			}
+		}
+		if err == nil {
+			if len(reports) == 0 || !strings.Contains(reports[len(reports)-1], "mash took a new credential") {
+				t.Fatalf("run %d: %q", run, reports)
+			}
+			if refused != 1 {
+				t.Fatalf("the refused delivery was reported %d times, want once", refused)
+			}
+			if _, iat := credFileOf(t, w, "a"); iat != iat0+5 {
+				t.Fatalf("iat %d, want %d", iat, iat0+5)
+			}
+			return
+		}
+		if !errors.Is(err, endpoint.ErrCredentialScanIncomplete) {
+			t.Fatalf("run %d: %v %q", run, err, reports)
+		}
+	}
+	t.Fatal("the valid delivery behind a refused one was never taken")
 }
 
 func TestCredentialScanWritesNoCursorWithoutAStateDir(t *testing.T) {
