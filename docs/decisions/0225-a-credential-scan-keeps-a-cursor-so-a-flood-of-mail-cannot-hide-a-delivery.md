@@ -16,7 +16,7 @@ every run and has a budget of half the command's deadline. When the inbox keeps 
 than the scan can read in that time, each run stops at the same place and never reaches it. `mashctl endpoint resign`
 then reports not proved and cancels nothing, so nothing is lost, but the delivery stays untaken (issue #2135).
 
-The lead ruled earlier (#2121 H1) that no cursor is built, and #2135 recorded the limit. The limit is still there: a
+The coordinating reviewer ruled earlier (#2121 H1) that no cursor is built, and #2135 recorded the limit. The limit is still there: a
 mailbox that holds a flood can keep an endpoint without `mash serve` from ever taking its credential. How does the
 scan reach a delivery beneath any amount of retained mail?
 
@@ -86,3 +86,7 @@ with the mail before it not read again, and no cursor file without a state direc
 
 * Good, because it is a one-line change.
 * Bad, because it only moves the limit, and it delays every `mash inbox` and `mash read` that finds a flood.
+
+## More Information
+
+* Issue #2135 records the limit; ADR 0218 describes the credential delivery this scan serves.
