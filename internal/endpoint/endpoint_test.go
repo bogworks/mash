@@ -230,9 +230,9 @@ func publishRaw(t *testing.T, nc *nats.Conn, subj string, hdr string, body strin
 	}
 }
 
-func identity(t *testing.T, creds string) sap.Identity {
+func identity(t *testing.T, creds string) testID {
 	t.Helper()
-	id, err := readIdentity(creds)
+	id, err := testIDFromCreds(creds)
 	if err != nil {
 		t.Fatal(err)
 	}

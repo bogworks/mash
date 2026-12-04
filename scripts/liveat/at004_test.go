@@ -11,6 +11,7 @@ import (
 	"github.com/nats-io/nkeys"
 
 	"github.com/bogworks/mash/internal/sap"
+	"github.com/bogworks/mash/internal/sapsdk"
 )
 
 // The self-tests of AT-4: each check is shown to fail on input that lacks the protection and to pass on input that has
@@ -190,10 +191,10 @@ func TestRefusalHoldsFailsWithoutTheProtection(t *testing.T) {
 func TestCraftMailMakesEachCase(t *testing.T) {
 	acct, _ := nkeys.CreateAccount()
 	apub, _ := acct.PublicKey()
-	mk := func() sap.Identity {
+	mk := func() sapsdk.Identity {
 		kp, _ := nkeys.CreateUser()
 		seed, _ := kp.Seed()
-		id, err := sap.NewIdentity(seed, apub)
+		id, err := sapsdk.NewIdentity(seed, apub)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -216,30 +217,30 @@ func TestCraftMailMakesEachCase(t *testing.T) {
 	if h := hdr("absent"); h != "" {
 		t.Errorf("absent has a header: %q", h)
 	}
-	if _, tr := sap.VerifyStored(hdr("absent"), subject, payload); tr != sap.TrustAbsent {
+	if _, tr := sapsdk.VerifyStored(hdrValues(hdr("absent")), subject, payload); tr != sap.TrustAbsent {
 		t.Errorf("absent is %s", tr)
 	}
-	if h, tr := sap.VerifyStored(hdr("claimed"), subject, payload); tr != sap.TrustClaimed || h.User != legit.User {
+	if h, tr := sapsdk.VerifyStored(hdrValues(hdr("claimed")), subject, payload); tr != sap.TrustClaimed || h.User != legit.User {
 		t.Errorf("claimed is %s", tr)
 	}
 	// unknown-signer: a valid signature by a key that is not the sender's (the directory, which knows only legit, decides)
-	if h, tr := sap.VerifyStored(hdr("unknown-signer"), subject, payload); tr != sap.TrustVerified || h.User != stranger.User || h.Name != "alice_dev_design" {
+	if h, tr := sapsdk.VerifyStored(hdrValues(hdr("unknown-signer")), subject, payload); tr != sap.TrustVerified || h.User != stranger.User || h.Name != "alice_dev_design" {
 		t.Errorf("unknown-signer: %s user %s name %s", tr, h.User, h.Name)
 	}
 	// stale: signed by the sender's own key an hour before now
-	h, tr := sap.VerifyStored(hdr("stale"), subject, payload)
+	h, tr := sapsdk.VerifyStored(hdrValues(hdr("stale")), subject, payload)
 	ts, _ := time.Parse(time.RFC3339Nano, h.TS)
 	if tr != sap.TrustVerified || h.User != legit.User || now.Sub(ts) < 59*time.Minute {
 		t.Errorf("stale: %s user %s age %s", tr, h.User, now.Sub(ts))
 	}
 	// the control is signed now by the sender
-	h, tr = sap.VerifyStored(hdr("control"), subject, payload)
+	h, tr = sapsdk.VerifyStored(hdrValues(hdr("control")), subject, payload)
 	ts, _ = time.Parse(time.RFC3339Nano, h.TS)
 	if tr != sap.TrustVerified || h.User != legit.User || now.Sub(ts) > time.Minute {
 		t.Errorf("control: %s", tr)
 	}
 	// a signature is for one payload and one subject
-	if _, tr := sap.VerifyStored(hdr("control"), subject, []byte("other")); tr != sap.TrustForged {
+	if _, tr := sapsdk.VerifyStored(hdrValues(hdr("control")), subject, []byte("other")); tr != sap.TrustForged {
 		t.Errorf("a changed payload is %s", tr)
 	}
 	if _, err := craftMail("nonsense", legit, stranger, "x", subject, payload, now); err == nil {
@@ -549,4 +550,12 @@ func TestInboxHasSeqIgnoresTheSummaryLine(t *testing.T) {
 	if !inboxHasSeq(l, 3) || inboxHasSeq(l, 7) || inboxHasSeq(l, 0) {
 		t.Error("row by number")
 	}
+}
+
+// hdrValues is the Agent-Sender values of a message: none when there is no header.
+func hdrValues(h string) []string {
+	if h == "" {
+		return nil
+	}
+	return []string{h}
 }

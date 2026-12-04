@@ -3,12 +3,13 @@
 //
 // It depends on internal/sap for the types (sap.SenderHeader, sap.Trust) and never the other way round. The binaries
 // link it (mash since W1); the release check's linked-package guard no longer refuses this package
-// or the SDK identity package (it still refuses the SDK caller and host, which S5 owns). The old code in internal/sap
-// stays as the test oracle.
+// or the SDK identity package (it still refuses the SDK caller and host, which S5 owns). Mash's own header signing, id_sig
+// signing and id_sig and stored verifying are removed from internal/sap; what is left there is the live verify the
+// policy view still calls, and the signed Mash-* marks.
 //
 // # What it does
 //
-// Sign, IDSig, VerifyIDSig, VerifyStored and VerifyLive give, for ordinary input, what internal/sap gives: the signed
+// Sign, IDSig, VerifyIDSig, VerifyStored and VerifyLive give, for ordinary input, what internal/sap gave: the signed
 // header and the id_sig are byte for byte the same. Classify is the pure form of the stored check: it returns the trust
 // class and the refusal class and does nothing else (no files, no logs, no counts, no nonce is recorded).
 //

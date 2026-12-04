@@ -25,8 +25,8 @@ import (
 // copy of its builder, because the corpus lives in a _test.go file of another package and nothing is exported from
 // non-test code) has two columns:
 //
-//   - old: expectMash, the verdict of mash's lenient parser, as data. It is asserted on the old code only
-//     (TestOldColumnOnTheOldCode), never on this package.
+//   - old: expectMash, the verdict of mash's lenient parser, as data. mash's own stored verifier is removed, so it is
+//     asserted nowhere now; it is kept to say which cases are the ten shapes.
 //   - strict: expectSDK, the verdict of the SDK's parser, plus the class this package gives. It is asserted on this
 //     package's adapter (TestStrictColumn). The ten shapes are the cases where the two columns differ.
 //
@@ -59,8 +59,7 @@ func (c compatCase) values() []string {
 type compatKit struct {
 	t       *testing.T
 	kp      nkeys.KeyPair
-	old     sap.Identity // the oracle
-	id      Identity     // the adapter's
+	id      Identity // the adapter's
 	account string
 }
 
@@ -76,15 +75,11 @@ func newCompatKit(t *testing.T) compatKit {
 		t.Fatal(err)
 	}
 	seed, _ := usr.Seed()
-	old, err := sap.NewIdentity(seed, apub)
-	if err != nil {
-		t.Fatal(err)
-	}
 	id, err := NewIdentity(seed, apub)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return compatKit{t: t, kp: usr, old: old, id: id, account: apub}
+	return compatKit{t: t, kp: usr, id: id, account: apub}
 }
 
 var compatNow = time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC)
@@ -96,10 +91,10 @@ func oldSignedInput(account, user, subject, ts, nonce string, payload []byte) []
 		ts + "\n" + nonce + "\n" + hex.EncodeToString(sum[:]) + "\n")
 }
 
-// signed is a header from the OLD signer, so the fixtures are what a released mash writes.
+// signed is a header from the adapter's signer, which writes the same bytes the released mash wrote.
 func (k compatKit) signed(subject, payload, name string) string {
 	k.t.Helper()
-	h, err := k.old.Sign(subject, []byte(payload), name, compatNow, "nonce-1")
+	h, err := k.id.Sign(subject, []byte(payload), name, compatNow, "nonce-1")
 	if err != nil {
 		k.t.Fatal(err)
 	}
@@ -109,7 +104,7 @@ func (k compatKit) signed(subject, payload, name string) string {
 // sig signs the given fields as the SAP does, for headers the signer would not produce.
 func (k compatKit) sig(account, sub, ts, nonce, payload string) string {
 	k.t.Helper()
-	b, err := k.kp.Sign(oldSignedInput(account, k.old.User, sub, ts, nonce, []byte(payload)))
+	b, err := k.kp.Sign(oldSignedInput(account, k.id.User, sub, ts, nonce, []byte(payload)))
 	if err != nil {
 		k.t.Fatal(err)
 	}
@@ -122,7 +117,7 @@ func q(s string) string { b, _ := json.Marshal(s); return string(b) }
 func members(ms ...string) string { return "{" + strings.Join(ms, ",") + "}" }
 
 func (k compatKit) base(account, sub, ts, nonce, payload string) []string {
-	return []string{`"v":1`, `"account":` + q(account), `"user":` + q(k.old.User), `"sub":` + q(sub),
+	return []string{`"v":1`, `"account":` + q(account), `"user":` + q(k.id.User), `"sub":` + q(sub),
 		`"ts":` + q(ts), `"nonce":` + q(nonce), `"sig":` + q(k.sig(account, sub, ts, nonce, payload))}
 }
 
@@ -302,21 +297,6 @@ func TestCorpusIsTheWholeCorpus(t *testing.T) {
 	}
 }
 
-// TestOldColumnOnTheOldCode asserts the old column on the old verifier only, so the data is known to be the old verdicts.
-func TestOldColumnOnTheOldCode(t *testing.T) {
-	for _, c := range newCompatKit(t).cases() {
-		t.Run(c.name, func(t *testing.T) {
-			first := ""
-			if v := c.values(); len(v) > 0 {
-				first = v[0] // mash read the first value of the header
-			}
-			if _, got := sap.VerifyStored(first, c.subject, []byte(c.payload)); got != c.expectMash {
-				t.Errorf("old verifier %s, old column %s", got, c.expectMash)
-			}
-		})
-	}
-}
-
 // TestStrictColumn drives every fixture through the adapter. The strict column equals the SDK's verdict; the ten
 // shapes are malformed with their class; the missing-header control is absent.
 func TestStrictColumn(t *testing.T) {
@@ -436,8 +416,9 @@ func TestClassifyHasNoSideEffect(t *testing.T) {
 	}
 }
 
-// TestSignAndIDSigAreByteIdentical: the same inputs through the old signer and the adapter give the same bytes.
-func TestSignAndIDSigAreByteIdentical(t *testing.T) {
+// TestSignAndIDSigThroughTheAdapter: the adapter's header and id_sig are deterministic for the same inputs, verify
+// through the adapter, and a changed id_sig does not.
+func TestSignAndIDSigThroughTheAdapter(t *testing.T) {
 	k := newCompatKit(t)
 	cases := []struct{ subject, payload, name string }{
 		{"agents.mail.cc.o.n", `{"text":"hello"}`, "claude-code"},
@@ -447,16 +428,16 @@ func TestSignAndIDSigAreByteIdentical(t *testing.T) {
 	}
 	for _, now := range []time.Time{compatNow, compatNow.Add(1234567 * time.Nanosecond), compatNow.Add(-time.Hour)} {
 		for _, c := range cases {
-			want, err := k.old.Sign(c.subject, []byte(c.payload), c.name, now, "nonce-xyz_9")
-			if err != nil {
-				t.Fatal(err)
-			}
 			got, err := k.id.Sign(c.subject, []byte(c.payload), c.name, now, "nonce-xyz_9")
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got != want || got.Encode() != want.Encode() {
-				t.Errorf("header differs:\n old %s\n new %s", want.Encode(), got.Encode())
+			again, err := k.id.Sign(c.subject, []byte(c.payload), c.name, now, "nonce-xyz_9")
+			if err != nil || again != got {
+				t.Errorf("signing is not repeatable:\n %s\n %s (%v)", got.Encode(), again.Encode(), err)
+			}
+			if _, tr := VerifyStored([]string{got.Encode()}, c.subject, []byte(c.payload)); tr != sap.TrustVerified {
+				t.Errorf("the adapter says %s of its own header %s", tr, got.Encode())
 			}
 		}
 	}
@@ -466,9 +447,6 @@ func TestSignAndIDSigAreByteIdentical(t *testing.T) {
 	if a.Nonce == "" || a.Nonce == b.Nonce || len(a.Nonce) > 64 {
 		t.Errorf("nonces %q %q", a.Nonce, b.Nonce)
 	}
-	if _, tr := sap.VerifyStored(a.Encode(), "agents.mail.cc.o.n", nil); tr != sap.TrustVerified {
-		t.Errorf("the old verifier says %s of a header the adapter signed", tr)
-	}
 	if _, tr := VerifyStored([]string{a.Encode()}, "agents.mail.cc.o.n", nil); tr != sap.TrustVerified {
 		t.Errorf("the adapter says %s of its own header", tr)
 	}
@@ -476,37 +454,29 @@ func TestSignAndIDSigAreByteIdentical(t *testing.T) {
 	for _, c := range []struct{ agent, owner, subject string }{
 		{"claude-code", "acme", "agents.prompt.acme.ops.alpha"}, {"", "", ""}, {"日本", "o", "s.t"},
 	} {
-		want, err := k.old.IDSig(c.agent, c.owner, c.subject)
+		got, err := k.id.IDSig(c.agent, c.owner, c.subject)
 		if err != nil {
 			t.Fatal(err)
 		}
-		got, err := k.id.IDSig(c.agent, c.owner, c.subject)
-		if err != nil || got != want {
-			t.Fatalf("id_sig %q, old %q (%v)", got, want, err)
+		if again, err := k.id.IDSig(c.agent, c.owner, c.subject); err != nil || again != got {
+			t.Fatalf("id_sig is not repeatable: %q %q (%v)", got, again, err)
 		}
-		if !VerifyIDSig(k.id.User, k.account, c.agent, c.owner, c.subject, got) ||
-			!sap.VerifyIDSig(k.id.User, k.account, c.agent, c.owner, c.subject, got) {
-			t.Error("id_sig does not verify on both sides")
+		if !VerifyIDSig(k.id.User, k.account, c.agent, c.owner, c.subject, got) {
+			t.Error("id_sig does not verify")
 		}
-		// the verdicts agree on a bad one, too
 		other := otherUser(t)
 		for _, bad := range []struct{ user, acct, agent, sig string }{
 			{other, k.account, c.agent, got}, {k.id.User, k.account, c.agent + "x", got},
 			{k.id.User, k.account + "x", c.agent, got}, {k.id.User, k.account, c.agent, got[:80]}, {k.id.User, k.account, c.agent, "!!"},
 		} {
-			o := sap.VerifyIDSig(bad.user, bad.acct, bad.agent, c.owner, c.subject, bad.sig)
-			n := VerifyIDSig(bad.user, bad.acct, bad.agent, c.owner, c.subject, bad.sig)
-			if o || n {
-				t.Errorf("a bad id_sig verifies: old %v new %v (%+v)", o, n, bad)
+			if VerifyIDSig(bad.user, bad.acct, bad.agent, c.owner, c.subject, bad.sig) {
+				t.Errorf("a bad id_sig verifies (%+v)", bad)
 			}
 		}
 	}
-	if k.id.ID() != k.old.ID() {
-		t.Error("ID differs")
-	}
 }
 
-func TestIdentityFromCredsMatchesTheOld(t *testing.T) {
+func TestIdentityFromCreds(t *testing.T) {
 	k := newCompatKit(t)
 	seed, _ := k.kp.Seed()
 	creds := credsFor(t, k.kp, k.account)
@@ -521,10 +491,12 @@ func TestIdentityFromCredsMatchesTheOld(t *testing.T) {
 	if got.Account != old.Account || got.User != old.User || got.ID() != old.ID() {
 		t.Fatalf("%v vs %v", got, old)
 	}
-	want, _ := old.Sign("agents.mail.cc.o.n", nil, "x", compatNow, "n1")
 	have, err := got.Sign("agents.mail.cc.o.n", nil, "x", compatNow, "n1")
-	if err != nil || have != want {
-		t.Fatalf("%v %v", have, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, tr := VerifyStored([]string{have.Encode()}, "agents.mail.cc.o.n", nil); tr != sap.TrustVerified {
+		t.Fatalf("a header signed from the creds: %s", tr)
 	}
 	if _, err := IdentityFromCredsAt("x.creds", []byte("junk")); err == nil {
 		t.Fatal("junk creds accepted")
@@ -616,7 +588,7 @@ func TestSigningRefusalsMatchTheSDK(t *testing.T) {
 // liveFixture is a verified live request: the header's ts is compatNow.
 func liveFixture(k compatKit, nonce string) (hdr, subject string, payload []byte) {
 	const subj = "agents.prompt.cc.o.n"
-	h, err := k.old.Sign(subj, []byte(`{"prompt":"hi"}`), "alice", compatNow, nonce)
+	h, err := k.id.Sign(subj, []byte(`{"prompt":"hi"}`), "alice", compatNow, nonce)
 	if err != nil {
 		k.t.Fatal(err)
 	}
@@ -859,8 +831,8 @@ func TestSDKNonceSetCaps(t *testing.T) {
 }
 
 // TestEleventhShapeCandidates pins what the adapter does with headers outside the ten shapes on which the SDK's parser
-// and mash's old one also differ. They are NOT in the corpus and NOT among the contract's ten. Each row says the old
-// verdict (asserted on the old code) and the strict one. If any of these is to be refused or accepted otherwise, that is
+// and mash's old one also differed. They are NOT in the corpus and NOT among the contract's ten. Each row says the old
+// verdict (as data; the old verifier is removed) and the strict one, which is asserted. If any of these is to be refused or accepted otherwise, that is
 // a contract amendment.
 func TestEleventhShapeCandidates(t *testing.T) {
 	k := newCompatKit(t)
@@ -895,9 +867,6 @@ func TestEleventhShapeCandidates(t *testing.T) {
 				subject = "agents..n"
 			} else if strings.Contains(c.hdr, `agents.a\u0001.n`) || strings.Contains(c.hdr, "agents.a\x01.n") {
 				subject = "agents.a\x01.n"
-			}
-			if _, got := sap.VerifyStored(c.hdr, subject, []byte(pay)); got != c.old {
-				t.Errorf("old verifier %s, expected %s", got, c.old)
 			}
 			trust, class := Classify(subject, []string{c.hdr}, []byte(pay))
 			if trust != c.strict || class != c.class {
