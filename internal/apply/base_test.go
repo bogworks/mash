@@ -278,3 +278,35 @@ func TestLookupBaseSilentServerIsOnlyAShortfall(t *testing.T) {
 		t.Fatalf("short = %q", b.short)
 	}
 }
+
+func TestLookupBaseAppliedTieSettledOnlyAtTheOverallNewest(t *testing.T) {
+	ks, op, acct := baseEnv(t)
+	trust, _ := LoadTrust(ks)
+	cl := jwt.NewAccountClaims(acct)
+	a := tokenAt(t, op, cl, 2000)
+	cl.Name = "other"
+	b := tokenAt(t, op, cl, 2000)
+	cl.Name = "third"
+	c := tokenAt(t, op, cl, 2000)
+	cl.Name = "newer"
+	newer := tokenAt(t, op, cl, 3000)
+	ctx := context.Background()
+	applied := map[string]Applied{"s1": {JWT: a}, "s2": {JWT: b}}
+	mk := func(stored []string) *fake { return &fake{token: a, applied: applied, all: stored} }
+
+	got, err := lookupBase(ctx, mk([]string{newer, newer}), acct, trust, 2, nil, "x")
+	if err != nil || got.token != newer ||
+		got.warn != "the base is a stored copy newer than any record a server applies (iat 1970-01-01T00:50:00Z)" {
+		t.Fatalf("%v %+v", err, got)
+	}
+	for name, stored := range map[string][]string{"equal tokens": {a, b}, "older": {tokenAt(t, op, jwt.NewAccountClaims(acct), 1000), a}} {
+		_, err := lookupBase(ctx, mk(stored), acct, trust, 2, nil, "x")
+		if err == nil || !strings.Contains(err.Error(), "2 distinct account JWTs issued at the same time") {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	_, err = lookupBase(ctx, mk([]string{c, c}), acct, trust, 2, nil, "x")
+	if err == nil || !strings.Contains(err.Error(), "3 distinct account JWTs issued at the same time") {
+		t.Fatalf("%v", err)
+	}
+}
