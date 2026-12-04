@@ -107,6 +107,10 @@ func TestDiscoverAndListWithFeature(t *testing.T) {
 	if res["resultType"] != "complete" || res["supportedVersions"].([]any)[0] != "2026-07-28" {
 		t.Fatalf("%v", res)
 	}
+	// the schema requires both, and a client that parses a DiscoverResult fails without them (#2166)
+	if ttl, ok := res["ttlMs"].(float64); !ok || ttl != 0 || res["cacheScope"] != "private" {
+		t.Fatalf("ttlMs and cacheScope: %v", res)
+	}
 	if _, ok := res["capabilities"].(map[string]any)["extensions"].(map[string]any)[eventsExt]; !ok {
 		t.Fatalf("%v", res)
 	}

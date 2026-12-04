@@ -40,7 +40,9 @@ Chosen: A, as the `events` feature of [ADR 0214](0214-experimental-features-are-
 With the feature off, nothing changes: `server/discover` is still "method not found" and `events/*` are unknown
 methods. With it on:
 
-* `server/discover` advertises the extension `io.modelcontextprotocol/events`, and `events/list`, `events/poll` and
+* `server/discover` advertises the extension `io.modelcontextprotocol/events`, with the `ttlMs` (0) and `cacheScope`
+  ("private", the reply carries this endpoint's own instructions) that the schema requires, without which a client
+  such as Codex cannot parse the reply and stays unconnected (#2166), and `events/list`, `events/poll` and
   `events/stream` serve one event type, `mail.received`, delivery `poll` and `push`. `events/stream` re-reads the inbox
   every 500 ms; it ends with an error when the session no longer holds the endpoint or three reads in a row fail, and the
   client subscribes again.

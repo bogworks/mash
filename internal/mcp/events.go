@@ -233,6 +233,9 @@ func (s *Server) handleEvents(ctx context.Context, req request) bool {
 	switch req.Method {
 	case "server/discover":
 		_ = s.result(req.ID, map[string]any{"resultType": "complete", "supportedVersions": []string{eventsDiscoverV},
+			// ttlMs and cacheScope are required by the schema: without them a client's DiscoverResult does not parse (#2166).
+			// 0 and "private": the reply carries this endpoint's own instructions, so a client asks again each time.
+			"ttlMs": 0, "cacheScope": "private",
 			"capabilities": map[string]any{"extensions": map[string]any{eventsExt: map[string]any{}}},
 			"_meta":        map[string]any{"io.modelcontextprotocol/serverInfo": map[string]string{"name": s.name, "version": s.version}},
 			"instructions": s.instructions})
