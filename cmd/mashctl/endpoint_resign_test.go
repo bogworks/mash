@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nats-io/jwt/v2"
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/bogworks/mash/internal/apply"
@@ -499,9 +501,45 @@ func TestEndpointResignPendingRerunAtHistoryCap(t *testing.T) {
 	}
 }
 
-// A pending rerun has no JWT in hand: a connection with the key and the pending iat is proof whoever signed it (the
-// signing key may have rotated since the mail).
-func TestEndpointResignPendingRerunIgnoresIssuer(t *testing.T) {
+// A pending rerun names the issuer of the mail the inbox holds: a connection with the key and the pending iat under
+// another issuer is not proof, and nothing is cancelled.
+func TestEndpointResignPendingRerunForeignIssuerIsNotProof(t *testing.T) {
+	h := newFleetEnv(t)
+	a := ad("bob")
+	h.seed(a)
+	var connected struct {
+		sync.Mutex
+		on bool
+	}
+	f := fakeResign(t, func(int) []apply.ConnzConn {
+		connected.Lock()
+		defer connected.Unlock()
+		if !connected.on {
+			return nil
+		}
+		_, uc := h.theMessage(a)
+		return []apply.ConnzConn{{Key: uc.Subject, IssuerKey: "AOTHERSIGNINGKEY", IssuedAt: uc.IssuedAt}}
+	})
+	if _, _, code := h.run("endpoint", "resign", a.String(), "--wait", "0s"); code == 0 {
+		t.Fatal("first run proved")
+	}
+	connected.Lock()
+	connected.on = true
+	connected.Unlock()
+	out, errb, code := h.run("endpoint", "resign", a.String(), "--wait", "0s")
+	if code == 0 || !strings.Contains(out+errb, "has not been seen using the new credential") {
+		t.Fatalf("rerun: %d %q %q", code, out, errb)
+	}
+	if calls := f.revokeCalls(); len(calls) != 0 {
+		t.Errorf("revocations %v, want none", calls)
+	}
+	if n := len(h.inboxMessages(a)); n != 1 {
+		t.Errorf("inbox holds %d messages: a second credential was sent", n)
+	}
+}
+
+// A pending rerun whose connection carries the issuer of the mailed credential is proved, and the old one is cancelled.
+func TestEndpointResignPendingRerunRightIssuerIsProof(t *testing.T) {
 	h := newFleetEnv(t)
 	a := ad("bob")
 	h.seed(a)
@@ -517,7 +555,7 @@ func TestEndpointResignPendingRerunIgnoresIssuer(t *testing.T) {
 			return nil
 		}
 		_, uc := h.theMessage(a)
-		return []apply.ConnzConn{{Key: uc.Subject, IssuerKey: "AROTATEDSIGNINGKEY", IssuedAt: uc.IssuedAt}}
+		return []apply.ConnzConn{connOf(uc)}
 	})
 	if _, _, code := h.run("endpoint", "resign", a.String(), "--wait", "0s"); code == 0 {
 		t.Fatal("first run proved")
@@ -532,6 +570,49 @@ func TestEndpointResignPendingRerunIgnoresIssuer(t *testing.T) {
 	calls := f.revokeCalls()
 	if len(calls) != 1 || !calls[0][pub].Equal(time.Unix(first.IssuedAt-1, 0)) {
 		t.Errorf("revocations %v", calls)
+	}
+}
+
+// A pending delivery that is not the credential of this key at the recorded time (a message with the same id and header
+// and another body) is not waited for: the run signs anew.
+func TestEndpointResignPendingDeliveryNotTheCredentialSignsAnew(t *testing.T) {
+	for name, body := range map[string]string{"not a JWT": "not a credential", "empty": ""} {
+		t.Run(name, func(t *testing.T) {
+			h := newFleetEnv(t)
+			a := ad("bob")
+			h.seed(a)
+			pub := userOf(t, h, a)
+			iat := h.recordUnsent(a, pub)
+			hdr := nats.Header{}
+			hdr.Set(resignCredentialHeader, resignCredentialVersion)
+			hdr.Set(resignKindHeader, resignKindFYI)
+			hdr.Set(jetstream.MsgIDHeader, "credential-"+pub+"-"+strconv.FormatInt(iat, 10))
+			if _, err := h.adminOf().PublishMail(context.Background(), a, hdr, []byte(body)); err != nil {
+				t.Fatal(err)
+			}
+			f := fakeResign(t, func(int) []apply.ConnzConn {
+				msgs := h.inboxMessages(a)
+				if len(msgs) < 2 {
+					return nil
+				}
+				uc, _ := jwt.DecodeUserClaims(string(msgs[len(msgs)-1].Data))
+				return []apply.ConnzConn{connOf(uc)}
+			})
+			if out, _, code := h.run("endpoint", "resign", a.String(), "--dry-run"); code != 0 || strings.Contains(out, "Would finish") {
+				t.Errorf("dry run: %d %q", code, out)
+			}
+			out, errb, code := h.run("endpoint", "resign", a.String(), "--json")
+			var j map[string]any
+			if code != 0 || json.Unmarshal([]byte(out), &j) != nil || j["signed"] != true || j["proved"] != true {
+				t.Fatalf("run: %d %q %q", code, out, errb)
+			}
+			if n := len(h.inboxMessages(a)); n != 2 {
+				t.Errorf("inbox holds %d messages, want the forged one and a new credential", n)
+			}
+			if calls := f.revokeCalls(); len(calls) != 1 || calls[0][pub].Unix() <= iat-1 {
+				t.Errorf("revocations %v, want one after the new credential", calls)
+			}
+		})
 	}
 }
 
@@ -667,7 +748,7 @@ func TestEndpointResignOldCredentialIsNotProof(t *testing.T) {
 	if !connectedWith(sc, "UKEY", "AISSUER", 100) {
 		t.Error("the new credential was not proof")
 	}
-	// no issuer known (a pending rerun): key and iat decide
+	// an empty issuer (resign always names one) matches any: key and iat decide
 	if !connectedWith(sc, "UKEY", "", 100) || connectedWith(sc, "UKEY", "", 98) || connectedWith(sc, "UNONE", "", 100) {
 		t.Error("an empty issuer must match any issuer by key and iat")
 	}
