@@ -56,6 +56,24 @@ Stream: stdout. Exit code: 0.
 acme.demo.bob: ready, online
 ```
 
+### Inside a session whose hooks have delivered mail
+
+Stream: stdout. Exit code: 0.
+
+```text
+acme.demo.bob: ready, online
+mail: arrives with your next prompt or tool call
+```
+
+### Inside a session whose hooks are not delivering mail
+
+Stream: stdout. Exit code: 0.
+
+```text
+acme.demo.bob: ready, online
+mail: not delivered here; read it with the read tool
+```
+
 ### With an experimental feature on
 
 Stream: stdout. Exit code: 0.
@@ -313,37 +331,43 @@ is what status reports, even if the session also does not hold its endpoint:
 the root cause comes first, and a session and a shell then name the same
 cause. Asked inside a session (the MCP tool), status and doctor report on that
 session itself, not on a fresh connection: 'ready, online' there means this
-session holds the endpoint and its mail will reach it. From a shell, 'ready,
-online' means a session holds the endpoint and its own registration answers,
-as who counts it; after a session takes the endpoint and before it registers,
-status says 'ready, starting; online by itself in a few seconds' for the first
-15 seconds (the takeover grace of 10 seconds plus one 5 second lease read) and
-'ready, offline' after that. So a shell's status is online once the endpoint's
-registration answers, and a session's status is online while the session holds
-the lease; the two can briefly disagree: while serve is still registering a
-session says 'ready, online' and a shell says 'ready, starting', and when a
-presence probe is missed a session says 'ready, online' and a shell says
-'ready, offline'. A hint names the first installed address in alphabetical
-order. At a shell every 'hint:' line goes to stderr; an MCP tool's text block
-puts the hint on the line after the result. With --detail the answer also has
-a refused row, and with --json it adds refused (an integer: how many refused
-messages the inbox still holds, 0 when none, a message on both of the refused
-lists counted once) and refused_by_class (an object with the count of each
-class, {} when none; a message that was not verified is the class `not
-verified`). Both are always present with --detail and absent without it. With
---detail the answer also has, only while the first start's check of the stored
-mail is skipped because the state directory cannot be written, a stored mail
-row, and with --json the field stored_mail: null otherwise (always present
-with --detail), and while the skip lasts the object {checked: false, dir,
-reason: "state directory not writable"}; there is no checked: true form.
-EXPERIMENTAL FEATURES: the experimental features that are on are listed in a
-last line, 'features: events (MASH_FEATURES)', with where each was set in
-parentheses (the source is MASH_FEATURES or config.json; mash serve --feature
-is seen only by that serve). With --json the field features is always present:
-an array of {name, source} objects, [] when none. An unknown feature name is
-not an error: status warns once on standard error, 'warning: unknown feature
-"foo"; known: events', and carries on; the warning is never part of the --json
-output.
+session holds the endpoint and its mail will reach it. Inside a session a
+second line, 'mail: arrives with your next prompt or tool call' once its hooks
+have run, or 'mail: not delivered here; read it with the read tool' when they
+are suspected, degraded or refused, says how mail reaches it; before the hooks
+have run, or when only a subagent's hook has, it says nothing. It is shown the
+same at a shell on the session's machine, and not when there is no session on
+this machine; --detail shows it above its extra lines, and it adds nothing to
+--json. From a shell, 'ready, online' means a session holds the endpoint and
+its own registration answers, as who counts it; after a session takes the
+endpoint and before it registers, status says 'ready, starting; online by
+itself in a few seconds' for the first 15 seconds (the takeover grace of 10
+seconds plus one 5 second lease read) and 'ready, offline' after that. So a
+shell's status is online once the endpoint's registration answers, and a
+session's status is online while the session holds the lease; the two can
+briefly disagree: while serve is still registering a session says 'ready,
+online' and a shell says 'ready, starting', and when a presence probe is
+missed a session says 'ready, online' and a shell says 'ready, offline'. A
+hint names the first installed address in alphabetical order. At a shell every
+'hint:' line goes to stderr; an MCP tool's text block puts the hint on the
+line after the result. With --detail the answer also has a refused row, and
+with --json it adds refused (an integer: how many refused messages the inbox
+still holds, 0 when none, a message on both of the refused lists counted once)
+and refused_by_class (an object with the count of each class, {} when none; a
+message that was not verified is the class `not verified`). Both are always
+present with --detail and absent without it. With --detail the answer also
+has, only while the first start's check of the stored mail is skipped because
+the state directory cannot be written, a stored mail row, and with --json the
+field stored_mail: null otherwise (always present with --detail), and while
+the skip lasts the object {checked: false, dir, reason: "state directory not
+writable"}; there is no checked: true form. EXPERIMENTAL FEATURES: the
+experimental features that are on are listed in a last line, 'features: events
+(MASH_FEATURES)', with where each was set in parentheses (the source is
+MASH_FEATURES or config.json; mash serve --feature is seen only by that
+serve). With --json the field features is always present: an array of {name,
+source} objects, [] when none. An unknown feature name is not an error: status
+warns once on standard error, 'warning: unknown feature "foo"; known: events',
+and carries on; the warning is never part of the --json output.
 
 ## What it replaces
 

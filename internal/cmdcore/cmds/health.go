@@ -136,6 +136,12 @@ const (
 	HooksFailingFix = "claude plugin install mash@mash"
 )
 
+// The mail line of mash status in a session: how mail reaches it.
+const (
+	MailArrives      = "mail: arrives with your next prompt or tool call"
+	MailNotDelivered = "mail: not delivered here; read it with the read tool"
+)
+
 // hookRowWraps is where the text form breaks the delivery row's two hook details, as the specification's page shows them:
 // the line, and the rest under the detail column.
 var hookRowWraps = map[string][2]string{
@@ -321,6 +327,9 @@ type SessionState struct {
 	HoldsEndpoint bool   `json:"holds_endpoint"`
 	Hooks         string `json:"hooks"`
 	Storage       string `json:"storage"`
+	// MainHook is true when a hook of the main session itself (not only a subagent's) has run since the session bound its
+	// mail folder. It is not in the JSON: the text line about how mail arrives reads it.
+	MainHook bool `json:"-"`
 	// Traffic is the last hour of the session's connection; absent until the session has a sample, and never at a shell with no session.
 	Traffic *TrafficState `json:"traffic,omitempty"`
 }
@@ -491,10 +500,31 @@ func (r StatusResult) noSessionEndpoint() bool {
 // endpoint chosen the name is "mash". A session that names no endpoint says "No endpoint is chosen for this session."
 func (r StatusResult) Text(o cmdcore.Opts) string {
 	t := r.line()
+	if l := r.mailLine(); l != "" {
+		t += "\n" + l
+	}
 	if l := features.Text(r.Features); l != "" {
 		t += "\n" + l
 	}
 	return t
+}
+
+// mailLine is the second line of Text, in a ready session: how mail reaches it ("" when unknown yet or not a session).
+func (r StatusResult) mailLine() string {
+	if r.session == nil || !r.Ready {
+		return ""
+	}
+	switch r.session.Hooks {
+	case HooksRan:
+		// a hook of a subagent also makes hooks "ran"; only the main session's own hook says mail arrives with its next prompt
+		if r.session.MainHook {
+			return MailArrives
+		}
+		return ""
+	case HooksSuspected, HooksDegraded, HooksRefused:
+		return MailNotDelivered
+	}
+	return ""
 }
 
 // line is the one line of Text, before the features line.

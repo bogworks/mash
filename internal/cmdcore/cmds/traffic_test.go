@@ -84,14 +84,14 @@ func TestTrafficUnits(t *testing.T) {
 
 func inSessionWith(tr *cmds.TrafficState) *fakeHealth {
 	f := report("acme.demo.bob", true, ok("config", ""), ok("creds", ""), ok("server", "tls://myserver:4222"), ok("sign-in", ""))
-	f.rep.Session = &cmds.SessionState{HoldsEndpoint: true, Hooks: cmds.HooksRan, Storage: cmds.StorageOK, Traffic: tr}
+	f.rep.Session = &cmds.SessionState{HoldsEndpoint: true, Hooks: cmds.HooksRan, Storage: cmds.StorageOK, MainHook: true, Traffic: tr}
 	return f
 }
 
 func TestStatusDetailShowsTraffic(t *testing.T) {
 	tr := trafficOf(1554, 1554, 795000, 145000, 3600)
 	code, out, _ := runStatus(inSessionWith(tr), cliframe.Global{Detail: true})
-	want := "acme.demo.bob: ready, online\nholds endpoint: yes\nhooks:          ran\nstorage:        ok\nrefused:        none\n" +
+	want := "acme.demo.bob: ready, online\n" + cmds.MailArrives + "\nholds endpoint: yes\nhooks:          ran\nstorage:        ok\nrefused:        none\n" +
 		"traffic:        3.1K messages, 940 KB in the last hour\n"
 	if code != 0 || out != want {
 		t.Errorf("%d %q\nwant %q", code, out, want)
@@ -103,9 +103,9 @@ func TestStatusDetailShowsTraffic(t *testing.T) {
 	if !strings.HasSuffix(out, "is not writable\ntraffic:        3.1K messages, 940 KB in the last hour\n") {
 		t.Errorf("order: %q", out)
 	}
-	// the one line is unchanged
+	// the usual text is the line and the mail line, with no traffic
 	_, out, _ = runStatus(inSessionWith(tr), cliframe.Global{})
-	if out != "acme.demo.bob: ready, online\n" {
+	if out != "acme.demo.bob: ready, online\n"+cmds.MailArrives+"\n" {
 		t.Errorf("one line: %q", out)
 	}
 }
