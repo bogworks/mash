@@ -7,8 +7,8 @@ import (
 	"strings"
 )
 
-// IsDocsPath reports whether a repository path is documentation: any *.md file, or any path under docs/ except the four data files
-// the release tooling reads. It is
+// IsDocsPath reports whether a repository path is documentation: any *.md file, or any path under docs/ except the data files
+// the release tooling reads (the four named below and docs/release-notes/*.requires). It is
 // scripts/ci-changes' is_docs, ported; docsonly_test.go runs both over the same table so they cannot drift. Everything
 // else is code: the default is code, so a new top-level path is code.
 func IsDocsPath(p string) bool {
@@ -16,6 +16,9 @@ func IsDocsPath(p string) bool {
 	switch p {
 	case "docs/allowed_signers", "docs/review/policy.json", "docs/skipped-releases.txt", "docs/release-cutover":
 		return false // data the release tooling, a build or a test reads (a docs-only change excludes them)
+	}
+	if strings.HasPrefix(p, "docs/release-notes/") && strings.HasSuffix(p, ".requires") {
+		return false // the release checker's docs-requirements step reads it (ADR 0159)
 	}
 	return strings.HasSuffix(p, ".md") || strings.HasPrefix(p, "docs/")
 }

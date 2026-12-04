@@ -602,6 +602,7 @@ func TestMergify_docsRegexAgreesWithTheClassifier(t *testing.T) {
 		"go.mod", "go.sum", "tools/go.mod", "main.go", "docs/x/main.go", "internal/policy/testdata/a.md", "docs/x/testdata/b.md", "testdata/z.md",
 		"docs/contracts/conformance-vectors.json", "docs/conformance.md", "docs/branch-protection.md", "docs/reference/mash-send.md",
 		"docs/review/policy.json", "docs/review/in-session-loop.md", "docs/allowed_signers", "docs/skipped-releases.txt", "docs/release-cutover",
+		"docs/release-notes/x.requires", "docs/release-notes/0.6.3.md", "docs/release-notes/sub/y.requires",
 		"docs/images/a.PNG", "docs/images/a.png", "docs/images/b.JPEG", "docs/images/c.gif", "docs/images/d.pdf", "docs/fonts/e.WOFF2", "Makefile",
 		"LICENSE", "docs", "docs.md", "xdocs/a.md", "skills/mash-setup/SKILL.md", "plugin/skills/mash/SKILL.md", "plugin/.claude-plugin/plugin.json", "AGENTS.md", "CLAUDE.md", "docs/guide/AGENTS.md", "docs/x/CLAUDE.md", "docs/agents.md", "docs/MYAGENTS.md", "docs/agents-notes.md",
 		"docs/x/GEMINI.md", "docs/x/claude.md", "docs/anywhere/SKILL.md", "docs/skills/notes.md", "docs/commands/x.md", "docs/agents/INSTALL.md", "docs/hooks/x.md",
