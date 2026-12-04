@@ -409,7 +409,9 @@ func (s *Server) startStream(parent context.Context, id json.RawMessage, src Eve
 					break
 				}
 				readErrs = 0
-				maxAge = 0 // the age floor applies to the replay at open only
+				if !r.hasMore {
+					maxAge = 0 // the age floor applies to the replay at open only: all of it, not just its first batch
+				}
 				if r.truncated && (len(r.events) > 0 || r.cur != cur || r.created != created) {
 					// before any surviving event: what came before it is gone
 					s.notifyEv("notifications/events/active", id, map[string]any{"cursor": cursorOf(r.created, r.start), "truncated": true, "heartbeatMs": hb})

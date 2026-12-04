@@ -18,6 +18,7 @@ type fakeSrc struct {
 	created     int64
 	first, last uint64
 	at          time.Time
+	atOf        func(seq uint64) time.Time // when set, the time of each message, in place of at
 	trust       sap.Trust
 	body        string           // when set, every message has this body
 	err         error            // when set, Bounds fails with it
@@ -32,6 +33,12 @@ func (f *fakeSrc) Bounds(context.Context) (int64, uint64, uint64, error) {
 		return 0, 0, 0, f.err
 	}
 	return f.created, f.first, f.last, nil
+}
+func (f *fakeSrc) atFor(seq uint64) time.Time {
+	if f.atOf != nil {
+		return f.atOf(seq)
+	}
+	return f.at
 }
 func (f *fakeSrc) add(n int) {
 	f.mu.Lock()
@@ -54,7 +61,7 @@ func (f *fakeSrc) After(_ context.Context, seq uint64, limit int) ([]render.Mail
 		if body == "" {
 			body = fmt.Sprintf("m%d\nline2", s)
 		}
-		out = append(out, render.Mail{Seq: s, From: "a_b_c", Trust: trust, At: f.at, Body: []byte(body)})
+		out = append(out, render.Mail{Seq: s, From: "a_b_c", Trust: trust, At: f.atFor(s), Body: []byte(body)})
 	}
 	return out, nil
 }
@@ -252,6 +259,54 @@ func TestStreamActiveEventHeartbeatCancel(t *testing.T) {
 	case m := <-h.lines:
 		t.Fatalf("output after cancel: %v", m)
 	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+func TestStreamMaxAgeCoversTheWholeReplayNotOnlyItsFirstBatch(t *testing.T) {
+	old := StreamReadEvery
+	StreamReadEvery = 10 * time.Millisecond
+	t.Cleanup(func() { StreamReadEvery = old })
+	now := time.Now()
+	isOld := func(seq uint64) bool { return (seq >= 60 && seq <= 70) || seq == 110 }
+	// 120 messages: batches of defaultMaxEvents are 1-50, 51-100, 101-120. Old mail sits in the second and third batch.
+	src := &fakeSrc{created: 100, first: 1, last: 120, atOf: func(seq uint64) time.Time {
+		if isOld(seq) {
+			return now.Add(-time.Hour)
+		}
+		return now
+	}}
+	h := eventsServer(t, src)
+	h.send(t, `{"jsonrpc":"2.0","id":"s","method":"events/stream","params":{"name":"mail.received","cursor":"s1:100:0","maxAgeMs":60000,"heartbeatMs":60000}}`)
+	if a := h.next(t); a["method"] != "notifications/events/active" {
+		t.Fatalf("%v", a)
+	}
+	got := map[uint64]bool{}
+	for len(got) < 108 {
+		e := h.next(t)
+		if e["method"] == "notifications/events/active" {
+			continue // truncated: the age cut
+		}
+		if e["method"] != "notifications/events/event" {
+			t.Fatalf("%v", e)
+		}
+		var seq uint64
+		_, _ = fmt.Sscanf(e["params"].(map[string]any)["cursor"].(string), "s1:100:%d", &seq)
+		if isOld(seq) {
+			t.Fatalf("event %d is older than maxAgeMs but was delivered", seq)
+		}
+		got[seq] = true
+	}
+	if !got[1] || !got[51] || !got[120] {
+		t.Fatalf("fresh mail missing: %v", got)
+	}
+	// after the replay the floor is gone: new mail is delivered whatever its age says
+	src.mu.Lock()
+	src.atOf = func(uint64) time.Time { return now.Add(-time.Hour) }
+	src.mu.Unlock()
+	src.add(1)
+	e := h.next(t)
+	if e["method"] != "notifications/events/event" || e["params"].(map[string]any)["cursor"] != "s1:100:121" {
+		t.Fatalf("live mail after the replay: %v", e)
 	}
 }
 
