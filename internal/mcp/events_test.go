@@ -22,6 +22,7 @@ type fakeSrc struct {
 	trust       sap.Trust
 	body        string           // when set, every message has this body
 	err         error            // when set, Bounds fails with it
+	maxLimit    int              // the largest limit After was asked for
 	inAfter     func(f *fakeSrc) // when set, runs inside After (the lock is held), to change the stream mid-read
 }
 
@@ -48,6 +49,7 @@ func (f *fakeSrc) add(n int) {
 func (f *fakeSrc) After(_ context.Context, seq uint64, limit int) ([]render.Mail, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.maxLimit = max(f.maxLimit, limit)
 	if f.inAfter != nil {
 		defer f.inAfter(f)
 	}
@@ -154,6 +156,20 @@ func TestPollNullThenCursor(t *testing.T) {
 	r = call(t, h, 3, "events/poll", `{"name":"mail.received","cursor":"s1:100:6"}`)["result"].(map[string]any)
 	if len(r["events"].([]any)) != 1 || r["cursor"] != "s1:100:7" || r["hasMore"] != false || r["truncated"] != false {
 		t.Fatalf("%v", r)
+	}
+}
+
+func TestPollCapsMaxEvents(t *testing.T) {
+	src := &fakeSrc{created: 100, first: 1, last: 500, at: time.Now()}
+	h := eventsServer(t, src)
+	r := call(t, h, 1, "events/poll", `{"name":"mail.received","cursor":"s1:100:0","maxEvents":100000}`)["result"].(map[string]any)
+	if len(r["events"].([]any)) != 200 || r["hasMore"] != true || r["cursor"] != "s1:100:200" {
+		t.Fatalf("%v", r)
+	}
+	src.mu.Lock()
+	defer src.mu.Unlock()
+	if src.maxLimit != 200 {
+		t.Fatalf("After was asked for %d, want 200", src.maxLimit)
 	}
 }
 
