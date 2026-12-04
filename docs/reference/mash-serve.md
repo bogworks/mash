@@ -131,7 +131,9 @@ are not merged. An empty value counts as not set. Names are trimmed and a name
 given twice counts once. The only known feature is events: it makes this serve
 offer new mail as an MCP Events event named mail.received, through the methods
 server/discover, events/list, events/poll and events/stream, which read the
-inbox without acking anything. The server/discover reply carries ttlMs 0 and
+inbox without acking anything. events/poll returns at most 200 events per call
+(50 when maxEvents is not given); a larger maxEvents counts as 200, and
+hasMore says more are waiting. The server/discover reply carries ttlMs 0 and
 cacheScope "private", which the schema requires. Without the feature those
 methods do not exist and serve answers them as it answers any unknown method.
 A name mash does not know is not an error: serve warns once on standard error,

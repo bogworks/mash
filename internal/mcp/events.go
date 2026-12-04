@@ -31,6 +31,9 @@ const (
 	codeNotFound     = -32023
 	codeInvalid      = -32602
 	defaultMaxEvents = 50
+	// maxEventsCap is the most events one events/poll returns; a larger maxEvents counts as this, and hasMore tells
+	// the client more is waiting.
+	maxEventsCap = 200
 )
 
 // EventSource is what the events methods read: the endpoint's inbox stream.
@@ -271,6 +274,9 @@ func (s *Server) handleEvents(ctx context.Context, req request) bool {
 		limit := p.MaxEvents
 		if limit <= 0 {
 			limit = defaultMaxEvents
+		}
+		if limit > maxEventsCap {
+			limit = maxEventsCap
 		}
 		if cur.isNull {
 			created, _, last, err := src.Bounds(ctx)
