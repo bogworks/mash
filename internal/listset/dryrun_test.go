@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"flag"
-	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -82,6 +81,32 @@ func wantReceivers(t *testing.T, p Plan, sender string, v Verb, added, removed [
 	wantList(t, sender+" "+string(v)+" removed", r.Removed, removed...)
 }
 
+// endpointChange is the plan's change of sender's endpoint template, or nil.
+func endpointChange(p Plan, sender string) *EndpointChange {
+	for i := range p.Endpoints {
+		if p.Endpoints[i].Sender == sender {
+			return &p.Endpoints[i]
+		}
+	}
+	return nil
+}
+
+// wantEndpoints checks that the plan changes exactly the endpoint templates of senders, each with change.
+func wantEndpoints(t *testing.T, p Plan, change string, senders ...string) {
+	t.Helper()
+	var got []string
+	for _, e := range p.Endpoints {
+		got = append(got, e.Sender)
+		if e.Change != change {
+			t.Errorf("endpoint %s change = %q, want %q", e.Sender, e.Change, change)
+		}
+		if want := change == EndpointChanged; e.Disconnects != want {
+			t.Errorf("endpoint %s disconnects = %v, want %v", e.Sender, e.Disconnects, want)
+		}
+	}
+	wantList(t, "endpoints", got, senders...)
+}
+
 func TestDryRunAddOneReceiver(t *testing.T) {
 	base := drySet()
 	next := drySet()
@@ -97,19 +122,14 @@ func TestDryRunAddOneReceiver(t *testing.T) {
 	if _, ok := receiver(p, "foo.c.sdk", Status); ok {
 		t.Error("status has no change: the owner line already reached lead")
 	}
-	if len(p.Templates) != 0 {
-		t.Errorf("templates = %+v, want none", p.Templates)
-	}
-	wantList(t, "new_credential", p.NewCredential, "foo.c.sdk")
-	wantList(t, "rotate_and_revoke", p.RotateAndRevoke)
-	wantList(t, "revoke", p.Revoke)
-	wantList(t, "first_credential", p.FirstCredential)
-	if len(p.Tags) != 1 || !slices.Equal(p.Tags[0].Old, []string{}) || !slices.Equal(p.Tags[0].New, []string{"allow:c.lead"}) {
-		t.Errorf("tags = %+v", p.Tags)
-	}
+	wantEndpoints(t, p, EndpointChanged, "foo.c.sdk")
+	ec := endpointChange(p, "foo.c.sdk")
+	wantList(t, "added lines", ec.AddedLines, "pub allow agents.mail.foo.c.lead", "pub allow agents.prompt.foo.c.lead", "pub allow agents.status.foo.c.lead", "sub allow agents.hb.foo.c.lead")
+	wantList(t, "removed lines", ec.RemovedLines)
 }
 
-func TestDryRunRemoveOneReceiverRotates(t *testing.T) {
+// Narrowing is a template change (REQ-004): the sender's endpoint changes, nothing is revoked, no credential is issued.
+func TestDryRunRemoveOneReceiverIsATemplateChange(t *testing.T) {
 	base := drySet()
 	next := drySet()
 	next.Senders[0].Allow = []string{"foo.c.lead"}
@@ -117,14 +137,16 @@ func TestDryRunRemoveOneReceiverRotates(t *testing.T) {
 	for _, v := range []Verb{Mail, Prompt, Heartbeat} {
 		wantReceivers(t, p, "foo.c.core", v, nil, []string{"foo.c.sdk"})
 	}
-	wantList(t, "rotate_and_revoke", p.RotateAndRevoke, "foo.c.core")
-	wantList(t, "new_credential", p.NewCredential)
-	if len(p.Templates) != 0 {
-		t.Errorf("templates = %+v, want none", p.Templates)
+	wantEndpoints(t, p, EndpointChanged, "foo.c.core")
+	ec := endpointChange(p, "foo.c.core")
+	wantList(t, "added lines", ec.AddedLines)
+	if !slices.Contains(ec.RemovedLines, "pub allow agents.mail.foo.c.sdk") {
+		t.Errorf("removed lines = %v", ec.RemovedLines)
 	}
 }
 
-func TestDryRunNarrowByDenyHasSentinelEffects(t *testing.T) {
+// A deny exception changes only its sender's template: no other endpoint is touched.
+func TestDryRunNarrowByDenyChangesOnlyItsSender(t *testing.T) {
 	base := at003Deny()
 	base.Senders[0].Deny = nil
 	next := at003Deny()
@@ -133,68 +155,46 @@ func TestDryRunNarrowByDenyHasSentinelEffects(t *testing.T) {
 	for _, v := range []Verb{Mail, Prompt, Heartbeat} {
 		wantReceivers(t, p, "foo.c.core", v, nil, []string{"foo.c.sdk"})
 	}
-	wantList(t, "rotate_and_revoke", p.RotateAndRevoke, "foo.c.core")
-	// Every other sender of the key gains the sentinel: a new credential, no revoke.
-	wantList(t, "new_credential", p.NewCredential, "foo.c.lead", "foo.c.sdk")
-	if len(p.Templates) != 1 || p.Templates[0].Group != "foo.c" || p.Templates[0].Change != TemplateChanged {
-		t.Fatalf("templates = %+v, want foo.c changed", p.Templates)
+	wantEndpoints(t, p, EndpointChanged, "foo.c.core")
+	ec := endpointChange(p, "foo.c.core")
+	if !slices.Contains(ec.AddedLines, "pub deny agents.mail.foo.c.sdk") {
+		t.Errorf("added lines = %v, want a deny line", ec.AddedLines)
 	}
-	wantList(t, "disconnected", p.Templates[0].DisconnectedSenders, "foo.c.core", "foo.c.lead", "foo.c.sdk")
-	if !p.Templates[0].Disconnects {
-		t.Error("a changed template disconnects its group")
-	}
-	var lead TagChange
-	for _, tc := range p.Tags {
-		if tc.Sender == "foo.c.lead" {
-			lead = tc
-		}
-	}
-	wantList(t, "lead new tags", lead.New, NoDenyTag)
-	wantList(t, "revoke", p.Revoke)
 }
 
-func TestDryRunWidenNeedsOnlyANewCredential(t *testing.T) {
+func TestDryRunWidenIsATemplateChange(t *testing.T) {
 	base := at001()
 	next := at001()
 	next.Senders[0].Allow = []string{"foo.c.lead", "foo.c.sdk"}
 	p := dry(t, &base, next, nil)
-	wantList(t, "new_credential", p.NewCredential, "foo.c.core")
-	wantList(t, "rotate_and_revoke", p.RotateAndRevoke)
-	wantList(t, "revoke", p.Revoke)
+	wantEndpoints(t, p, EndpointChanged, "foo.c.core")
 	wantReceivers(t, p, "foo.c.core", Mail, []string{"foo.c.sdk"}, nil)
-	if len(p.Templates) != 0 {
-		t.Errorf("templates = %+v", p.Templates)
-	}
 }
 
-func TestDryRunCloseAVerbIsADisconnectNotARotation(t *testing.T) {
+func TestDryRunCloseAVerbChangesEveryEndpointOfTheGroup(t *testing.T) {
 	base := at001() // status shared
 	next := at001()
 	next.Switches = switches("foo.c", Closed, Closed, Closed, Closed)
 	p := dry(t, &base, next, nil)
-	if len(p.Templates) != 1 || p.Templates[0].Change != TemplateChanged || !p.Templates[0].Disconnects {
-		t.Fatalf("templates = %+v", p.Templates)
-	}
-	wantList(t, "disconnected", p.Templates[0].DisconnectedSenders, "foo.c.core", "foo.c.lead", "foo.c.sdk")
 	all := []string{"foo.c.core", "foo.c.lead", "foo.c.sdk"}
-	// The allow tags still reach (core keeps lead); the owner line is what goes.
+	wantEndpoints(t, p, EndpointChanged, all...)
+	for _, e := range p.Endpoints {
+		if !slices.Contains(e.RemovedLines, "pub allow agents.status.foo.c.*") {
+			t.Errorf("%s removed lines = %v, want the status owner line", e.Sender, e.RemovedLines)
+		}
+	}
+	// The allow entries still reach (core keeps lead); the owner line is what goes.
 	wantReceivers(t, p, "foo.c.core", Status, nil, []string{"foo.c.core", "foo.c.sdk"})
 	wantReceivers(t, p, "foo.c.lead", Status, nil, all)
 	wantReceivers(t, p, "foo.c.sdk", Status, nil, all)
-	if len(p.Tags) != 0 || len(p.RotateAndRevoke) != 0 || len(p.NewCredential) != 0 || len(p.Revoke) != 0 || len(p.FirstCredential) != 0 {
-		t.Errorf("a verb flip changes no tags and re-issues nobody: %+v", p)
-	}
 }
 
 func TestDryRunSenderLeaves(t *testing.T) {
 	base := at003Deny()
 	next := at003Deny()
-	next.Senders = next.Senders[:3] // foo.d.solo leaves, and with it group foo.d
+	next.Senders = next.Senders[:3] // foo.d.solo leaves
 	p := dry(t, &base, next, nil)
-	wantList(t, "revoke", p.Revoke, "foo.d.solo")
-	if len(p.Templates) != 1 || p.Templates[0].Group != "foo.d" || p.Templates[0].Change != TemplateRemoved || p.Templates[0].Disconnects {
-		t.Errorf("templates = %+v", p.Templates)
-	}
+	wantEndpoints(t, p, EndpointRemoved, "foo.d.solo")
 	if len(p.Receivers) != 0 {
 		t.Errorf("solo reached nobody, so no receiver changes: %+v", p.Receivers)
 	}
@@ -205,8 +205,6 @@ func TestDryRunNewSender(t *testing.T) {
 	next := at001()
 	next.Senders = append(next.Senders, SenderLists{Sender: "foo.c.new", Allow: []string{"foo.c.core"}})
 	p := dry(t, &base, next, nil)
-	wantList(t, "first_credential", p.FirstCredential, "foo.c.new")
-	wantList(t, "revoke", p.Revoke)
 	wantReceivers(t, p, "foo.c.new", Mail, []string{"foo.c.core"}, nil)
 	wantReceivers(t, p, "foo.c.new", Status, []string{"foo.c.core", "foo.c.lead", "foo.c.new", "foo.c.sdk"}, nil)
 	for _, r := range p.Receivers {
@@ -214,9 +212,7 @@ func TestDryRunNewSender(t *testing.T) {
 			t.Errorf("only the new sender changes, got %+v", r)
 		}
 	}
-	if len(p.Templates) != 0 {
-		t.Errorf("templates = %+v", p.Templates)
-	}
+	wantEndpoints(t, p, EndpointAdded, "foo.c.new")
 }
 
 func TestDryRunRefusedCarriesEveryRefusalAndNoChanges(t *testing.T) {
@@ -237,24 +233,15 @@ func TestDryRunRefusedCarriesEveryRefusalAndNoChanges(t *testing.T) {
 			t.Errorf("stage = %q, want validate (compile cannot run)", r.Stage)
 		}
 	}
-	if len(p.Receivers)+len(p.Templates)+len(p.Tags)+len(p.RotateAndRevoke)+len(p.NewCredential)+len(p.Revoke)+len(p.FirstCredential) != 0 {
+	if len(p.Receivers)+len(p.Endpoints) != 0 {
 		t.Errorf("a refused plan changes nothing: %+v", p)
 	}
 }
 
 func TestDryRunNothingInForce(t *testing.T) {
 	p := dry(t, nil, at001(), nil)
-	wantList(t, "first_credential", p.FirstCredential, "foo.c.core", "foo.c.lead", "foo.c.sdk")
-	wantList(t, "revoke", p.Revoke)
-	wantList(t, "rotate_and_revoke", p.RotateAndRevoke)
-	if len(p.Templates) != 1 || p.Templates[0].Change != TemplateAdded || p.Templates[0].Disconnects {
-		t.Errorf("templates = %+v", p.Templates)
-	}
+	wantEndpoints(t, p, EndpointAdded, "foo.c.core", "foo.c.lead", "foo.c.sdk")
 	wantReceivers(t, p, "foo.c.core", Mail, []string{"foo.c.lead"}, nil)
-	// Every new sender has a tag entry, an empty one included.
-	if len(p.Tags) != 3 || p.Tags[0].Sender != "foo.c.core" || len(p.Tags[0].New) == 0 || len(p.Tags[1].New) != 0 || p.Tags[1].New == nil {
-		t.Errorf("tags = %+v", p.Tags)
-	}
 }
 
 func TestDryRunInForceThatDoesNotValidateIsRefused(t *testing.T) {
@@ -266,63 +253,12 @@ func TestDryRunInForceThatDoesNotValidateIsRefused(t *testing.T) {
 	}
 }
 
-// longSender is a sender with n allow entries at long names.
-func longSet(n int) ListSet {
-	ls := ListSet{Owner: "foo", Switches: switches("foo.ownerwithalongname", Closed, Closed, Closed, Closed)}
-	var allow []string
-	for i := 0; i < n; i++ {
-		allow = append(allow, fmt.Sprintf("foo.ownerwithalongname.receiver-with-a-long-name-%03d", i))
-	}
-	ls.Senders = []SenderLists{
-		{Sender: "foo.ownerwithalongname.big", Allow: allow},
-		{Sender: "foo.ownerwithalongname.small"},
-	}
-	return ls
-}
-
-func TestSizeCheckNamesTheServerThatDoesNotFit(t *testing.T) {
-	ls := longSet(40)
-	c, err := Compile(ls)
-	if err != nil {
-		t.Fatal(err)
-	}
-	servers := []ServerLimits{{Server: "alpha"}, {Server: "beta", MaxConnectLine: 2000}}
-	ps := SizeCheck(c, servers)
-	if len(ps) != 1 {
-		t.Fatalf("problems = %v, want one", ps)
-	}
-	p := ps[0]
-	if !strings.Contains(p.Entry, "foo.ownerwithalongname.big") || !strings.Contains(p.Entry, `"beta"`) || strings.Contains(p.Entry, "alpha") {
-		t.Errorf("entry = %q", p.Entry)
-	}
-	if !strings.Contains(p.Reason, "over the 2000 byte limit") || !strings.Contains(p.Reason, "40 tags") {
-		t.Errorf("reason = %q", p.Reason)
-	}
-	// The sender that fits is not named, and nothing was dropped.
-	if len(c.Users[0].Tags) != 40 {
-		t.Errorf("SizeCheck changed the compiled tags: %d", len(c.Users[0].Tags))
-	}
-
-	// DryRun carries the same refusal and no changes.
-	plan := DryRun(nil, ls, servers)
-	if !plan.Refused || len(plan.Refusals) != 1 || plan.Refusals[0].Stage != StageSize || len(plan.FirstCredential) != 0 {
-		t.Errorf("plan = %+v", plan)
-	}
-	// A server with room for everything and no servers at all accept it.
-	if ps := SizeCheck(c, []ServerLimits{{Server: "alpha"}}); len(ps) != 0 {
-		t.Errorf("default server refused: %v", ps)
-	}
-	if ps := SizeCheck(c, nil); len(ps) != 0 {
-		t.Errorf("no servers refused: %v", ps)
-	}
-}
-
 func TestSizeCheckAccountJWT(t *testing.T) {
 	c, err := Compile(at001())
 	if err != nil {
 		t.Fatal(err)
 	}
-	ps := SizeCheck(c, []ServerLimits{{Server: "tiny", MaxAccountJWT: 100}})
+	ps := SizeCheck(c, 0, []ServerLimits{{Server: "tiny", MaxAccountJWT: 100}})
 	if len(ps) != 1 || !strings.HasPrefix(ps[0].Entry, `account "foo"`) || !strings.Contains(ps[0].Reason, "over the 100 byte limit") {
 		t.Errorf("problems = %v", ps)
 	}
@@ -415,12 +351,7 @@ func TestAT008Content(t *testing.T) {
 	wantReceivers(t, p, "foo.c.core", Mail, nil, []string{"foo.c.sdk"})
 	all := []string{"foo.c.core", "foo.c.lead", "foo.c.sdk"}
 	wantReceivers(t, p, "foo.c.sdk", Status, nil, all)
-	wantList(t, "rotate_and_revoke", p.RotateAndRevoke, "foo.c.core")
-	wantList(t, "new_credential", p.NewCredential, "foo.c.lead")
-	if len(p.Templates) != 1 || !p.Templates[0].Disconnects {
-		t.Fatalf("templates = %+v", p.Templates)
-	}
-	wantList(t, "disconnected", p.Templates[0].DisconnectedSenders, all...)
+	wantEndpoints(t, p, EndpointChanged, all...)
 }
 
 // A configured account JWT limit above the decoder's 1 MiB cap is capped: the server cannot decode a larger token.

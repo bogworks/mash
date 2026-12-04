@@ -78,46 +78,42 @@
       ]
     }
   ],
-  "templates": [
-    {
-      "group": "foo.c",
-      "change": "changed",
-      "disconnects": true,
-      "disconnected_senders": [
-        "foo.c.core",
-        "foo.c.lead",
-        "foo.c.sdk"
-      ]
-    }
-  ],
-  "tags": [
+  "endpoints": [
     {
       "sender": "foo.c.core",
-      "old": [
-        "allow:c.lead",
-        "allow:c.sdk"
-      ],
-      "new": [
-        "allow:c.lead"
+      "change": "changed",
+      "disconnects": true,
+      "added_lines": [],
+      "removed_lines": [
+        "pub allow agents.mail.foo.c.sdk",
+        "pub allow agents.prompt.foo.c.sdk",
+        "pub allow agents.status.foo.c.*",
+        "pub allow agents.status.foo.c.sdk",
+        "sub allow agents.hb.foo.c.sdk"
       ]
     },
     {
       "sender": "foo.c.lead",
-      "old": [
-        "allow:c.core"
+      "change": "changed",
+      "disconnects": true,
+      "added_lines": [
+        "pub allow agents.mail.foo.c.sdk",
+        "pub allow agents.prompt.foo.c.sdk",
+        "pub allow agents.status.foo.c.sdk",
+        "sub allow agents.hb.foo.c.sdk"
       ],
-      "new": [
-        "allow:c.core",
-        "allow:c.sdk"
+      "removed_lines": [
+        "pub allow agents.status.foo.c.*"
+      ]
+    },
+    {
+      "sender": "foo.c.sdk",
+      "change": "changed",
+      "disconnects": true,
+      "added_lines": [],
+      "removed_lines": [
+        "pub allow agents.status.foo.c.*"
       ]
     }
-  ],
-  "rotate_and_revoke": [
-    "foo.c.core"
-  ],
-  "new_credential": [
-    "foo.c.lead"
-  ],
-  "revoke": [],
-  "first_credential": []
+  ]
 }

@@ -38,8 +38,7 @@ func set1() listset.ListSet {
 	}
 }
 
-// set2 closes mail (a template change, so a probe with the old tags is refused) and takes core's allow of docs away
-// (a tag change, so only the old credential's revocation refuses it).
+// set2 closes mail and takes core's allow of docs away: both are template changes of the endpoints concerned.
 func set2() listset.ListSet {
 	ls := set1()
 	ls.Base = 1
@@ -51,7 +50,7 @@ func set2() listset.ListSet {
 type keys struct {
 	acct    nkeys.KeyPair
 	acctPub string
-	signers map[string]string // group -> scoped key public
+	signers map[string]string // sender -> public key of the endpoint's own scoped key
 	revoked string            // a user public key
 }
 
@@ -68,28 +67,55 @@ func newKeys(t *testing.T) keys {
 	}
 	up, _ := u.PublicKey()
 	k := keys{acct: kp, acctPub: pub, signers: map[string]string{}, revoked: up}
-	sk, _ := nkeys.CreateAccount()
-	k.signers["foo.c"], _ = sk.PublicKey()
+	for _, sender := range []string{"foo.c.core", "foo.c.docs", "foo.c.sdk"} {
+		k.signerOf(sender)
+	}
 	return k
 }
 
-// build makes an account JWT carrying c's templates as scoped keys (role = group) and the revoked keys.
+// signerOf is the public key of the endpoint's own scoped key, made on first use.
+func (k keys) signerOf(sender string) string {
+	if pub, ok := k.signers[sender]; ok {
+		return pub
+	}
+	sk, _ := nkeys.CreateAccount()
+	pub, _ := sk.PublicKey()
+	k.signers[sender] = pub
+	return pub
+}
+
+// trust is the trust of the test worlds: the account key signs every record, so it is the accepted issuer.
+func (k keys) trust(t *testing.T) apply.Trust {
+	t.Helper()
+	tr, err := apply.NewTrust(k.acctPub, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tr
+}
+
+// build makes an account JWT carrying c's endpoint templates as scoped keys (role = sender) and the revoked keys.
 func (k keys) build(t *testing.T, c *listset.Compiled, revoked ...string) string {
 	t.Helper()
 	return k.buildWith(t, c, k.signers, nil, revoked...)
 }
 
-// buildWith is build with the given scoped signer keys per group, and extra plain signing keys.
+// buildWith is build with the given scoped signer keys per sender, and extra plain signing keys.
 func (k keys) buildWith(t *testing.T, c *listset.Compiled, signers map[string]string, extra []string, revoked ...string) string {
 	t.Helper()
 	claims := jwt.NewAccountClaims(k.acctPub)
 	for _, e := range extra {
 		claims.SigningKeys.Add(e)
 	}
-	for _, tpl := range c.Templates {
+	for _, tpl := range c.Endpoints {
 		sc := jwt.NewUserScope()
-		sc.Key = signers[tpl.Group]
-		sc.Role = tpl.Group
+		sc.Key = signers[tpl.Sender]
+		if sc.Key == "" {
+			sk, _ := nkeys.CreateAccount()
+			sc.Key, _ = sk.PublicKey()
+			signers[tpl.Sender] = sc.Key
+		}
+		sc.Role = tpl.Sender
 		sc.Template.Permissions = tpl.Permissions
 		claims.SigningKeys.AddScopedSigner(sc)
 	}
@@ -113,14 +139,17 @@ func compile(t *testing.T, ls listset.ListSet) *listset.Compiled {
 }
 
 type fakeCluster struct {
-	mu       sync.Mutex
-	names    []string
-	expected int
-	jwts     map[string]string
-	dropN    map[string]int  // pushes to drop silently, per server
-	failPush map[string]bool // servers that answer 500
-	badAck   map[string]bool // servers that take the JWT but answer 500
-	pushes   []string
+	mu        sync.Mutex
+	names     []string
+	expected  int
+	jwts      map[string]string
+	dropN     map[string]int  // pushes to drop silently, per server
+	failPush  map[string]bool // servers that answer 500
+	badAck    map[string]bool // servers that take the JWT but answer 500
+	pushes    []string
+	appliedAs map[string]string // servers that report this record as the applied one, whatever they hold
+	notLoaded map[string]bool   // servers that report the account as not loaded
+	stored    map[string]string // the stored records the claims lookup returns; nil: the same as jwts
 }
 
 func newCluster(tok string, names ...string) *fakeCluster {
@@ -141,6 +170,40 @@ func (f *fakeCluster) AccountJWTs(context.Context, string) (map[string]string, e
 	out := map[string]string{}
 	for k, v := range f.jwts {
 		out[k] = v
+	}
+	return out, nil
+}
+
+// AppliedAll answers from jwts: a server with a record applies it, one with "" has not loaded the account.
+func (f *fakeCluster) AppliedAll(context.Context, string) (map[string]apply.Applied, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := map[string]apply.Applied{}
+	for k, v := range f.jwts {
+		if f.notLoaded[k] {
+			out[k] = apply.Applied{Name: k, NotLoaded: true}
+		} else if o, ok := f.appliedAs[k]; ok {
+			out[k] = apply.Applied{Name: k, JWT: o}
+		} else if v == "" {
+			out[k] = apply.Applied{Name: k, NotLoaded: true}
+		} else {
+			out[k] = apply.Applied{Name: k, JWT: v}
+		}
+	}
+	return out, nil
+}
+
+// LookupAll answers the stored record of each server: the stored map when set, else jwts.
+func (f *fakeCluster) LookupAll(context.Context, string, int) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	src := f.jwts
+	if f.stored != nil {
+		src = f.stored
+	}
+	var out []string
+	for _, v := range src {
+		out = append(out, v)
 	}
 	return out, nil
 }
@@ -173,7 +236,7 @@ func (f *fakeCluster) set(server, tok string) {
 	f.mu.Unlock()
 }
 
-// fakeProber refuses a probe unless the server's held generation still reaches the receiver with the probe's tags.
+// fakeProber refuses a probe unless the server's held generation still reaches the receiver for the probe's sender.
 type fakeProber struct {
 	cluster *fakeCluster
 	byGen   map[uint64]*listset.Compiled
@@ -194,16 +257,10 @@ func (p fakeProber) Refused(_ context.Context, server string, probe ProbeCred, _
 	if !ok {
 		return false, errors.New("unknown generation")
 	}
-	c := &listset.Compiled{Owner: p.byGen[g].Owner, Templates: p.byGen[g].Templates}
-	for _, u := range p.byGen[g].Users {
-		if u.Sender == probe.Sender {
-			u.Name, u.Tags = probe.Name, probe.Tags
-		}
-		c.Users = append(c.Users, u)
-	}
+	c := p.byGen[g]
 	var universe []string
-	for _, u := range c.Users {
-		universe = append(universe, u.Sender)
+	for _, e := range c.Endpoints {
+		universe = append(universe, e.Sender)
 	}
 	reach, err := listset.ReachOf(c, probe.Sender, universe)
 	if err != nil {

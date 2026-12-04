@@ -4,36 +4,35 @@ import (
 	"context"
 	"errors"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/nats-io/jwt/v2"
 
+	"github.com/bogworks/mash/internal/apply"
 	"github.com/bogworks/mash/internal/listset"
 )
 
-// pendingRevokeWorld is a first run whose AfterPush pushed a revocation of K to s1 only and then failed. With lose the
-// attempted JWT is not returned either.
+// pendingRevokeWorld is the state an interrupted write leaves: generation 2 is pending, and a revocation of K (a delete
+// or a reissue that ran meanwhile) reached s1 only. With lose the pending JWT is the target as first signed, so only
+// the JWT s1 holds still names K; otherwise the pending JWT carries K too.
 func pendingRevokeWorld(t *testing.T, lose bool) (w *world, l *MemLedger, k string) {
 	t.Helper()
 	w = newWorld(t)
 	k = freshUserPub(t)
-	withK := w.k.build(t, w.c2, w.k.revoked, k)
+	withK := w.k.build(t, w.c2, k)
 	l = NewMemLedgerWith(w.rec1(), InForceDetail{JWT: w.j1})
-	in := w.run(l, set2(), "bytes-2")
-	in.AfterPush = func(context.Context) (map[string][]string, []string, string, error) {
-		w.cluster.set("s1", withK) // the interrupted revocation reached s1 only
-		if lose {
-			return nil, nil, "", errors.New("interrupted")
-		}
-		return nil, nil, withK, errors.New("interrupted")
+	rec2, _, err := listset.Accept(w.rec1(), set2(), []byte("bytes-2"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := Run(context.Background(), in); err == nil {
-		t.Fatal("first run: want an error")
+	pending := withK
+	if lose {
+		pending = w.j2
 	}
-	if _, has, _ := l.Pending(); !has {
-		t.Fatal("first run: not pending")
+	if err := l.SetPendingJWT(rec2, pending); err != nil {
+		t.Fatal(err)
 	}
+	w.cluster.set("s1", withK) // the revocation reached s1 only
 	return w, l, k
 }
 
@@ -51,18 +50,16 @@ func hasRevocation(t *testing.T, tok, key string) bool {
 func retryRun(w *world, l Ledger, k string, keep bool) RunInput {
 	in := w.run(l, set2(), "bytes-2")
 	if keep {
-		in.RevokedKeys = []string{w.k.revoked, k}
 		in.Signer = SignerFuncs{
-			SignPreviousFn: func(_ PreviousClaims, revoked []string) (string, error) { return w.k.build(w.t, w.c1, revoked...), nil },
 			SignFn: func(_ listset.Record, c *listset.Compiled) (string, error) {
-				return w.k.build(w.t, c, w.k.revoked, k), nil
+				return w.k.build(w.t, c, k), nil
 			},
 		}
 	}
 	return in
 }
 
-// The attempted final JWT is stored as the pending JWT, so a retry whose target lacks K is refused before any push.
+// The JWT stored as the pending JWT keeps K, so a retry whose target lacks K is refused before any push.
 func TestPendingKeepsAttemptedFinalJWT(t *testing.T) {
 	w, l, k := pendingRevokeWorld(t, false)
 	got, err := l.PendingJWT()
@@ -79,7 +76,7 @@ func TestPendingKeepsAttemptedFinalJWT(t *testing.T) {
 	}
 }
 
-// The attempted JWT is lost too: the JWT s1 holds still revokes K, so the retry is refused before any push.
+// The pending JWT does not name K: the JWT s1 holds still revokes K, so the retry is refused before any push.
 func TestPendingRetryKeepsRevocationsOnServers(t *testing.T) {
 	w, l, k := pendingRevokeWorld(t, true)
 	before := len(w.cluster.pushes)
@@ -146,32 +143,12 @@ func TestPendingRetryThatKeepsRevocationProceeds(t *testing.T) {
 	}
 }
 
-type failingRevoker struct{ tok string }
-
-func (f failingRevoker) Revoke(context.Context, []string) (string, error) {
-	return f.tok, errors.New("push failed")
-}
-
-// lockedRevoker records the JWT a failed revocation attempted.
-func TestLockedRevokerRecordsAttemptedJWT(t *testing.T) {
-	var mu sync.Mutex
-	var last string
-	var refused error
-	rv := lockedRevoker{mu: &mu, r: failingRevoker{"attempted"}, last: &last, refused: &refused}
-	if _, err := rv.Revoke(context.Background(), []string{"K"}); err == nil {
-		t.Fatal("want an error")
-	}
-	if last != "attempted" {
-		t.Errorf("last = %q", last)
-	}
-}
-
 // A crash between a revocation and the pending update leaves a ledger with no pending record while s1 holds K revoked:
 // a fresh run whose target lacks K is refused before any push, and leaves no pending record.
 func TestNoPendingRecordServerRevocationRefusesBeforePush(t *testing.T) {
 	w := newWorld(t)
 	k := freshUserPub(t)
-	w.cluster.set("s1", w.k.build(t, w.c2, w.k.revoked, k))
+	w.cluster.set("s1", w.k.build(t, w.c2, k))
 	l := NewMemLedgerWith(w.rec1(), InForceDetail{JWT: w.j1})
 	before := len(w.cluster.pushes)
 	_, err := Run(context.Background(), retryRun(w, l, k, false))
@@ -202,17 +179,26 @@ func TestFirstRunWithoutPriorStateProceeds(t *testing.T) {
 	}
 }
 
-// The pending record exists, with the target, once the target is pushed, even if AfterPush panics.
+// panicPush is a cluster whose push finds the pending record and then crashes.
+type panicPush struct {
+	*fakeCluster
+	l *MemLedger
+	t *testing.T
+}
+
+func (p panicPush) Push(context.Context, string, []string) ([]apply.ServerAck, error) {
+	if _, has, _ := p.l.Pending(); !has {
+		p.t.Error("no pending record when the push started")
+	}
+	panic("crash")
+}
+
+// The pending record exists, with the target, before the first push, even if the push crashes.
 func TestPendingRecordedBeforeFirstPush(t *testing.T) {
 	w := newWorld(t)
 	l := NewMemLedgerWith(w.rec1(), InForceDetail{JWT: w.j1})
 	in := w.run(l, set2(), "bytes-2")
-	in.AfterPush = func(context.Context) (map[string][]string, []string, string, error) {
-		if _, has, _ := l.Pending(); !has {
-			t.Error("no pending record when AfterPush started")
-		}
-		panic("crash")
-	}
+	in.Cluster = panicPush{w.cluster, l, t}
 	func() {
 		defer func() { _ = recover() }()
 		_, _ = Run(context.Background(), in)

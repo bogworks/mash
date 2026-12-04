@@ -95,15 +95,6 @@ func onlyRefusal(t *testing.T, p policydoc.DiffPlan, stage string) listset.Refus
 	return got[0]
 }
 
-func TestDiffRefusesANarrowingChangeAtStageNarrowing(t *testing.T) {
-	gen1 := fcDoc(t, 1, 0, map[string][]string{"foo.c.l1": {}, "foo.c.l2": {"foo.c.lead"}, "foo.c.lead": {}})
-	gen2 := fcDoc(t, 2, 1, map[string][]string{"foo.c.l1": {}, "foo.c.l2": {}, "foo.c.lead": {}})
-	p := diffWith(t, gen1, gen2, hasInbox("foo.c.l1", "foo.c.l2", "foo.c.lead"))
-	if r := onlyRefusal(t, p, policydoc.StageNarrowing); r.Reason != NarrowingDetail {
-		t.Fatalf("reason %q", r.Reason)
-	}
-}
-
 func TestDiffRefusesAnAddedAddressWithNoInboxAtStageInbox(t *testing.T) {
 	gen1 := fcDoc(t, 1, 0, map[string][]string{"foo.c.core": {}})
 	gen2 := fcDoc(t, 2, 1, map[string][]string{"foo.c.core": {}, "foo.c.new": {}})

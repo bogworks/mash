@@ -2,7 +2,6 @@ package listset
 
 import (
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -149,34 +148,6 @@ func TestAT004_Corpus(t *testing.T) {
 			if err := Check(tc.ls, c); err != nil {
 				t.Fatalf("Check: %v", err)
 			}
-			denyKey := map[string]bool{}
-			for _, g := range tc.denyKeys {
-				denyKey[g] = true
-			}
-			for _, tpl := range c.Templates {
-				if !slices.ContainsFunc(tpl.Permissions.Pub.Allow, tagFree) || !slices.ContainsFunc(tpl.Permissions.Sub.Allow, tagFree) {
-					t.Errorf("template %s has no tag-free allow line", tpl.Group)
-				}
-				hasDeny := len(tpl.Permissions.Pub.Deny)+len(tpl.Permissions.Sub.Deny) > 0
-				if hasDeny != denyKey[tpl.Group] {
-					t.Errorf("template %s: deny lines %v, want %v", tpl.Group, hasDeny, denyKey[tpl.Group])
-				}
-			}
-			for _, u := range c.Users {
-				if !claimsEmpty(u.Permissions) {
-					t.Errorf("user %s carries claims", u.Sender)
-				}
-				for _, tag := range u.Tags {
-					if !strings.HasPrefix(tag, "allow:") && !strings.HasPrefix(tag, "deny:") {
-						t.Errorf("user %s: tag %q", u.Sender, tag)
-					}
-				}
-				a, _ := parseAddress(u.Sender)
-				hasDenyTag := slices.ContainsFunc(u.Tags, func(s string) bool { return strings.HasPrefix(s, "deny:") })
-				if denyKey[a.groupKey()] != hasDenyTag {
-					t.Errorf("user %s: deny tag %v, want %v", u.Sender, hasDenyTag, denyKey[a.groupKey()])
-				}
-			}
 			for sender, want := range tc.want {
 				got, err := effective(tc.ls, c, sender)
 				if err != nil {
@@ -190,67 +161,10 @@ func TestAT004_Corpus(t *testing.T) {
 					}
 				}
 			}
-			if len(tc.want) != len(c.Users) {
-				t.Errorf("corpus lists %d senders, compiled %d users", len(tc.want), len(c.Users))
+			if len(tc.want) != len(c.Endpoints) {
+				t.Errorf("corpus lists %d senders, compiled %d endpoints", len(tc.want), len(c.Endpoints))
 			}
 		})
-	}
-}
-
-// A sender whose tags were all removed (JRN-006) reaches the owner line on shared verbs and nothing else; under a
-// deny key it cannot connect at all.
-func TestAT004_ZeroTags(t *testing.T) {
-	ls := at001()
-	c, err := Compile(ls)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for i := range c.Users {
-		c.Users[i].Tags = nil
-	}
-	got, err := effective(ls, c, "foo.c.core")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, v := range []Verb{Mail, Prompt, Heartbeat} {
-		if len(got[v]) != 0 {
-			t.Errorf("zero tags: %s reaches %v", v, got[v])
-		}
-	}
-	if want := []string{"foo.c.core", "foo.c.lead", "foo.c.sdk"}; !slices.Equal(got[Status], want) {
-		t.Errorf("zero tags: status reaches %v, want %v", got[Status], want)
-	}
-
-	ls = at003Deny()
-	c, err = Compile(ls)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for i := range c.Users {
-		c.Users[i].Tags = nil
-	}
-	if _, err := effective(ls, c, "foo.c.lead"); err == nil {
-		t.Error("a user of a deny key with no tags must not connect")
-	}
-}
-
-// An empty allow list on a closed verb is no tag and no sentinel.
-func TestEmptyAllowIsNoTag(t *testing.T) {
-	c, err := Compile(at001())
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, u := range c.Users {
-		switch u.Sender {
-		case "foo.c.core":
-			if !slices.Equal(u.Tags, []string{"allow:c.lead"}) {
-				t.Errorf("core tags %v", u.Tags)
-			}
-		default:
-			if len(u.Tags) != 0 {
-				t.Errorf("%s tags %v, want none", u.Sender, u.Tags)
-			}
-		}
 	}
 }
 
@@ -262,34 +176,24 @@ func TestMutationsAreRefused(t *testing.T) {
 		mutate func(*Compiled)
 		want   string // substring of the error
 	}
-	tpl := func(c *Compiled, g string) *Template {
-		for i := range c.Templates {
-			if c.Templates[i].Group == g {
-				return &c.Templates[i]
+	// tpl is the endpoint template of the first sender of group g (the sender names in the wanted errors are its).
+	tpl := func(c *Compiled, g string) *EndpointTemplate {
+		for i := range c.Endpoints {
+			if strings.HasPrefix(c.Endpoints[i].Sender, g+".") {
+				return &c.Endpoints[i]
 			}
 		}
-		t.Fatalf("no template %s", g)
+		t.Fatalf("no endpoint in group %s", g)
 		return nil
 	}
-	user := func(c *Compiled, s string) *User {
-		for i := range c.Users {
-			if c.Users[i].Sender == s {
-				return &c.Users[i]
-			}
+	endpoint := func(c *Compiled, s string) *EndpointTemplate {
+		if e := endpointOf(c, s); e != nil {
+			return e
 		}
-		t.Fatalf("no user %s", s)
+		t.Fatalf("no endpoint %s", s)
 		return nil
 	}
 	muts := []mut{
-		{"only tag-driven allow lines", at001, func(c *Compiled) {
-			p := &tpl(c, "foo.c").Permissions
-			p.Pub.Allow = slices.DeleteFunc(p.Pub.Allow, tagFree)
-			p.Sub.Allow = slices.DeleteFunc(p.Sub.Allow, tagFree)
-		}, "no publish allow line that needs no tag"},
-		{"deny-key user without a deny tag", at003Deny, func(c *Compiled) {
-			u := user(c, "foo.c.lead")
-			u.Tags = slices.DeleteFunc(u.Tags, func(s string) bool { return s == NoDenyTag })
-		}, "cannot connect"},
 		{"owner line kept on a closed verb", at001, func(c *Compiled) {
 			p := &tpl(c, "foo.c").Permissions
 			p.Pub.Allow.Add("agents.mail.foo.c.*")
@@ -321,49 +225,37 @@ func TestMutationsAreRefused(t *testing.T) {
 		{"subscribe to mail", at001, func(c *Compiled) {
 			tpl(c, "foo.c").Permissions.Sub.Allow.Add("agents.mail.foo.c.core")
 		}, "mail"},
-		{"a user with permission claims", at001, func(c *Compiled) {
-			user(c, "foo.c.core").Permissions.Pub.Allow = jwt.StringList{"agents.>"}
-		}, "permission claims"},
-		{"a user with a non-tag claim", at001, func(c *Compiled) {
-			user(c, "foo.c.core").Permissions.BearerToken = true
-		}, "permission claims"},
-		{"a wildcard tag", at001, func(c *Compiled) {
-			user(c, "foo.c.sdk").Tags = []string{"allow:c.*"}
+		{"an extra allow line", at001, func(c *Compiled) {
+			endpoint(c, "foo.c.sdk").Permissions.Pub.Allow.Add("agents.mail.foo.c.core")
 		}, "foo.c.sdk, verb mail"},
-		{"a wildcard tag at the tail", at001, func(c *Compiled) {
-			user(c, "foo.c.sdk").Tags = []string{"allow:>"}
+		{"an extra wildcard line", at001, func(c *Compiled) {
+			endpoint(c, "foo.c.sdk").Permissions.Pub.Allow.Add("agents.mail.foo.c.*")
 		}, "foo.c.sdk, verb mail"},
-		{"a tag that names another owner through the template's owner", at001, func(c *Compiled) {
-			user(c, "foo.c.sdk").Tags = []string{"allow:c.zz-unlisted"}
+		{"an extra line naming an address no list gives", at001, func(c *Compiled) {
+			endpoint(c, "foo.c.sdk").Permissions.Pub.Allow.Add("agents.mail.foo.c.zz-unlisted")
 		}, "zz-unlisted"},
-		{"an extra allow tag", at001, func(c *Compiled) {
-			user(c, "foo.c.sdk").Tags = []string{"allow:c.core"}
-		}, "foo.c.sdk, verb mail"},
-		{"a missing allow tag", at001, func(c *Compiled) {
-			user(c, "foo.c.core").Tags = nil
+		{"a missing allow line", at001, func(c *Compiled) {
+			e := endpoint(c, "foo.c.core")
+			e.Permissions.Pub.Allow = slices.DeleteFunc(e.Permissions.Pub.Allow, func(l string) bool { return l == "agents.mail.foo.c.lead" })
 		}, "cannot publish mail to foo.c.lead"},
-		{"a deny tag dropped from the user that has a real one", at003Deny, func(c *Compiled) {
-			user(c, "foo.c.core").Tags = []string{NoDenyTag}
+		{"a deny line dropped from the sender that has a real one", at003Deny, func(c *Compiled) {
+			endpoint(c, "foo.c.core").Permissions.Pub.Deny = nil
 		}, "foo.c.core, verb mail"},
-		{"an unknown tag", at001, func(c *Compiled) {
-			u := user(c, "foo.c.sdk")
-			u.Tags = append(u.Tags, "label:x")
-		}, "neither allow: nor deny:"},
-		{"a missing user", at001, func(c *Compiled) {
-			c.Users = c.Users[:2]
-		}, "has no user"},
-		{"a user that is not a sender", at001, func(c *Compiled) {
-			c.Users = append(c.Users, User{Sender: "foo.c.ghost", Name: "ghost"})
+		{"a missing endpoint", at001, func(c *Compiled) {
+			c.Endpoints = c.Endpoints[:2]
+		}, "has no endpoint template"},
+		{"an endpoint that is not a sender", at001, func(c *Compiled) {
+			c.Endpoints = append(c.Endpoints, EndpointTemplate{Sender: "foo.c.ghost", Name: "ghost"})
 		}, "not a sender"},
-		{"a wrong user name", at001, func(c *Compiled) {
-			user(c, "foo.c.sdk").Name = "lead"
-		}, "user name"},
-		{"a missing template", at001, func(c *Compiled) {
-			c.Templates = nil
-		}, "missing for a group"},
-		{"a template with no allow line at all (the server would open everything)", at001, func(c *Compiled) {
+		{"a wrong endpoint name", at001, func(c *Compiled) {
+			endpoint(c, "foo.c.sdk").Name = "lead"
+		}, "instance part"},
+		{"no endpoints at all", at001, func(c *Compiled) {
+			c.Endpoints = nil
+		}, "has no endpoint template"},
+		{"an endpoint with no allow line at all (the server would open everything)", at001, func(c *Compiled) {
 			tpl(c, "foo.c").Permissions = jwt.Permissions{}
-		}, "no publish allow line"},
+		}, "required publish grant"},
 	}
 	for _, tc := range muts {
 		t.Run(tc.name, func(t *testing.T) {
@@ -426,60 +318,54 @@ func TestSubjectMatches(t *testing.T) {
 	}
 }
 
-// The sentinel can never be an address: it expands to a four-token subject, and no grammar-valid part is "_none".
-func TestSentinelAddressesNothing(t *testing.T) {
-	for _, v := range Verbs {
-		s := "agents." + v.subject() + ".foo." + NoDenyValue
-		if n := len(strings.Split(s, ".")); n != 4 {
-			t.Errorf("%s has %d tokens", s, n)
-		}
-	}
-	if _, reason := parseAddress("foo.c." + NoDenyValue); reason == "" {
-		t.Error("the sentinel value is a valid name")
-	}
-	if _, reason := parseAddress("foo." + NoDenyValue + ".core"); reason == "" {
-		t.Error("the sentinel value is a valid owner")
-	}
-}
-
-// The template for the AT-001 shape holds no line naming foo.c.sdk (AT-001) and drops the owner line on closed verbs.
+// The endpoint templates for the AT-001 shape hold no line naming a peer the sender has no exception for (AT-001), and
+// drop the owner line on closed verbs.
 func TestAT001TemplateNamesNoPeer(t *testing.T) {
 	c, err := Compile(at001())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(c.Templates) != 1 {
-		t.Fatalf("want one template, got %d", len(c.Templates))
+	if len(c.Endpoints) != 3 {
+		t.Fatalf("want one endpoint per sender, got %d", len(c.Endpoints))
 	}
-	p := c.Templates[0].Permissions
-	for _, l := range append(slices.Clone(p.Pub.Allow), p.Sub.Allow...) {
-		if strings.Contains(l, "sdk") || strings.Contains(l, "lead") || strings.Contains(l, "core") {
-			t.Errorf("template line names a sender: %s", l)
+	for _, e := range c.Endpoints {
+		p := e.Permissions
+		for _, l := range append(slices.Clone(p.Pub.Allow), p.Sub.Allow...) {
+			for _, peer := range []string{"sdk", "lead", "core"} {
+				if peer == e.Name || !strings.HasSuffix(l, "."+peer) && !strings.Contains(l, "."+peer+".") && !strings.Contains(l, "_"+peer) {
+					continue
+				}
+				// Only core's allow exception for lead names a peer.
+				if e.Sender == "foo.c.core" && peer == "lead" && strings.HasPrefix(l, "agents.") && strings.HasSuffix(l, "foo.c.lead") {
+					continue
+				}
+				t.Errorf("%s: template line names a peer: %s", e.Sender, l)
+			}
 		}
-	}
-	if !slices.Contains(p.Pub.Allow, "agents.status.foo.c.*") {
-		t.Error("shared status has no owner line")
-	}
-	for _, l := range []string{"agents.mail.foo.c.*", "agents.prompt.foo.c.*"} {
-		if slices.Contains(p.Pub.Allow, l) {
-			t.Errorf("closed verb keeps %s", l)
+		if !slices.Contains(p.Pub.Allow, "agents.status.foo.c.*") {
+			t.Errorf("%s: shared status has no owner line", e.Sender)
 		}
-	}
-	if slices.Contains(p.Sub.Allow, "agents.hb.foo.c.*") {
-		t.Error("closed heartbeat keeps its owner line")
-	}
-	if len(p.Pub.Deny)+len(p.Sub.Deny) != 0 {
-		t.Error("a key with no deny entry has deny lines")
+		for _, l := range []string{"agents.mail.foo.c.*", "agents.prompt.foo.c.*"} {
+			if slices.Contains(p.Pub.Allow, l) {
+				t.Errorf("%s: closed verb keeps %s", e.Sender, l)
+			}
+		}
+		if slices.Contains(p.Sub.Allow, "agents.hb.foo.c.*") {
+			t.Errorf("%s: closed heartbeat keeps its owner line", e.Sender)
+		}
+		if len(p.Pub.Deny)+len(p.Sub.Deny) != 0 {
+			t.Errorf("%s: a sender with no deny entry has deny lines", e.Sender)
+		}
 	}
 }
 
 // Every required fixed grant, removed from the template or denied, is refused by Check.
 func TestCheckRequiresFixedGrants(t *testing.T) {
-	pubLines := fixedPub("agents.hb.foo.c.{{name()}}", PolicySubject("foo"), "foo", "foo_c_{{name()}}")
+	pubLines := fixedPub("agents.hb.foo.c.core", PolicySubject("foo"), "foo", "foo_c_core")
 	subLines := []string{
-		"_INBOX.foo.foo_c_{{name()}}.>",
-		"agents.prompt.foo.c.{{name()}}",
-		"agents.status.foo.c.{{name()}}",
+		"_INBOX.foo.foo_c_core.>",
+		"agents.prompt.foo.c.core",
+		"agents.status.foo.c.core",
 		"$SRV.>",
 	}
 	type cas struct {
@@ -501,20 +387,18 @@ func TestCheckRequiresFixedGrants(t *testing.T) {
 					t.Fatalf("Compile: %v", err)
 				}
 				var p *jwt.Permissions
-				for i := range c.Templates {
-					if c.Templates[i].Group == "foo.c" {
-						p = &c.Templates[i].Permissions
-					}
+				if e := endpointOf(c, "foo.c.core"); e != nil {
+					p = &e.Permissions
 				}
 				if p == nil {
-					t.Fatal("no template foo.c")
+					t.Fatal("no endpoint foo.c.core")
 				}
 				allow, deny := &p.Pub.Allow, &p.Pub.Deny
 				if tc.dir == "sub" {
 					allow, deny = &p.Sub.Allow, &p.Sub.Deny
 				}
 				if !slices.Contains(*allow, tc.line) {
-					t.Fatalf("template has no line %q", tc.line)
+					t.Fatalf("endpoint has no line %q", tc.line)
 				}
 				if mode == "removed" {
 					*allow = slices.DeleteFunc(*allow, func(s string) bool { return s == tc.line })
@@ -534,90 +418,7 @@ func TestCheckRequiresFixedGrants(t *testing.T) {
 	}
 }
 
-// allowTags returns n distinct allow tags and the no-deny tag a deny key requires of every user.
-func allowTags(n int) []string {
-	tags := make([]string, n, n+1)
-	for i := range tags {
-		tags[i] = fmt.Sprintf("%s:foo.c.p%d", AllowTag, i)
-	}
-	return append(tags, NoDenyTag)
-}
-
-// The server counts expansions per list and cumulatively over its lines (auth.go, maxPermTemplateSubjectExpansions):
-// the publish allow list holds the owner lines of the shared verbs and one allow-tag line per verb, so the third tag
-// line is refused when 3N + (shared publish verbs) exceeds 4096. The subscribe list holds N + one owner line.
-func TestExpansionLimitBoundary(t *testing.T) {
-	cases := []struct {
-		name   string
-		ls     ListSet
-		shared int // shared publish verbs of group foo.c
-		max    int // the largest allow-tag count the server accepts
-	}{
-		{"status shared", at001(), 1, 1365},              // 3*1365+1 = 4096
-		{"mail and prompt shared", at003Deny(), 2, 1364}, // 3*1364+2 = 4094; 1365 gives 4097
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := 3*tc.max + tc.shared; got > maxTemplateExpansions || got+3 <= maxTemplateExpansions {
-				t.Fatalf("boundary %d is not the largest that fits (%d)", tc.max, got)
-			}
-			c, err := Compile(tc.ls)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var tpl jwt.Permissions
-			for _, x := range c.Templates {
-				if x.Group == "foo.c" {
-					tpl = x.Permissions
-				}
-			}
-			if _, err := expandPermissions(tpl, "core", allowTags(tc.max)); err != nil {
-				t.Fatalf("%d tags: %v", tc.max, err)
-			}
-			_, err = expandPermissions(tpl, "core", allowTags(tc.max+1))
-			if !errors.Is(err, errTemplateExpansionLimit) {
-				t.Fatalf("%d tags: want the expansion limit, got %v", tc.max+1, err)
-			}
-			for i := range c.Users {
-				if c.Users[i].Sender == "foo.c.core" {
-					c.Users[i].Tags = allowTags(tc.max + 1)
-				}
-			}
-			err = Check(tc.ls, c)
-			if err == nil || !strings.Contains(err.Error(), "cannot connect") || !strings.Contains(err.Error(), "template expansion exceeds limit") {
-				t.Fatalf("Check with %d tags: want cannot connect, got %v", tc.max+1, err)
-			}
-		})
-	}
-}
-
-// The limit is per list and counts lines cumulatively; a line without a tag token is emitted unchecked.
-func TestExpandListLimitCounting(t *testing.T) {
-	tags := allowTags(2048)
-	two := []string{"a.{{tag(allow)}}", "b.{{tag(allow)}}"}
-	if out, err := expandList(two, "n", tags, false); err != nil || len(out) != 4096 {
-		t.Fatalf("2x2048: %d lines, %v", len(out), err)
-	}
-	if _, err := expandList(append(slices.Clone(two), "c.{{tag(allow)}}"), "n", allowTags(1366), false); err == nil {
-		t.Fatal("3x1366 is accepted")
-	}
-	// A fixed line first counts toward the budget; one after the tag lines does not.
-	if _, err := expandList(append([]string{"fixed"}, two...), "n", tags, false); !errors.Is(err, errTemplateExpansionLimit) {
-		t.Fatalf("fixed line first: %v", err)
-	}
-	if _, err := expandList(append(slices.Clone(two), "fixed.{{name()}}"), "n", tags, false); err != nil {
-		t.Fatalf("fixed line last: %v", err)
-	}
-	// Two tokens on one line multiply.
-	if _, err := expandList([]string{"{{tag(allow)}}.{{tag(allow)}}"}, "n", allowTags(65), false); !errors.Is(err, errTemplateExpansionLimit) {
-		t.Fatalf("65x65: %v", err)
-	}
-	if _, err := expandList([]string{"{{tag(allow)}}.{{tag(allow)}}"}, "n", allowTags(64), false); err != nil {
-		t.Fatalf("64x64: %v", err)
-	}
-}
-
-// Every template carries the policy responder's subject as a fixed publish line, and Check refuses a template
+// Every endpoint template carries the policy responder's subject as a fixed publish line, and Check refuses one
 // without it.
 func TestTemplateHasPolicyGrant(t *testing.T) {
 	c, err := Compile(at001())
@@ -628,22 +429,16 @@ func TestTemplateHasPolicyGrant(t *testing.T) {
 	if want != "agents.policy."+c.Owner {
 		t.Fatalf("PolicySubject = %q", want)
 	}
-	for _, tpl := range c.Templates {
-		if !slices.Contains(tpl.Permissions.Pub.Allow, want) {
-			t.Errorf("template %s lacks publish line %q", tpl.Group, want)
+	for _, e := range c.Endpoints {
+		if !slices.Contains(e.Permissions.Pub.Allow, want) {
+			t.Errorf("endpoint %s lacks publish line %q", e.Sender, want)
 		}
-		if slices.Contains(tpl.Permissions.Sub.Allow, want) {
-			t.Errorf("template %s subscribes to %q", tpl.Group, want)
+		if slices.Contains(e.Permissions.Sub.Allow, want) {
+			t.Errorf("endpoint %s subscribes to %q", e.Sender, want)
 		}
 	}
-	for i := range c.Templates {
-		var kept []string
-		for _, l := range c.Templates[i].Permissions.Pub.Allow {
-			if l != want {
-				kept = append(kept, l)
-			}
-		}
-		c.Templates[i].Permissions.Pub.Allow = kept
+	for i := range c.Endpoints {
+		c.Endpoints[i].Permissions.Pub.Allow = slices.DeleteFunc(c.Endpoints[i].Permissions.Pub.Allow, func(l string) bool { return l == want })
 	}
 	err = Check(at001(), c)
 	if err == nil || !strings.Contains(err.Error(), "policy responder") {
@@ -660,21 +455,16 @@ func TestPublishInboxBoundToOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	var p *jwt.Permissions
-	for i := range c.Templates {
-		if c.Templates[i].Group == "foo.c" {
-			p = &c.Templates[i].Permissions
-		}
+	if e := endpointOf(c, "foo.c.core"); e != nil {
+		p = &e.Permissions
 	}
 	if p == nil {
-		t.Fatal("no template foo.c")
+		t.Fatal("no endpoint foo.c.core")
 	}
 	if slices.Contains(p.Pub.Allow, "_INBOX.>") || !slices.Contains(p.Pub.Allow, "_INBOX.foo.>") {
 		t.Fatalf("publish allow does not bind replies to _INBOX.foo.>: %v", p.Pub.Allow)
 	}
-	e, err := expandPermissions(*p, "x", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	e := expandPermissions(*p)
 	if !e.canPub("_INBOX.foo.x") {
 		t.Error("cannot publish under its own owner's inbox")
 	}
@@ -695,4 +485,13 @@ func TestPublishInboxBoundToOwner(t *testing.T) {
 	if !strings.Contains(err.Error(), "_INBOX.") {
 		t.Errorf("error does not name the inbox line: %v", err)
 	}
+}
+
+// effective is the addresses the list set names that sender reaches per verb through its endpoint template.
+func effective(ls ListSet, c *Compiled, sender string) (map[Verb][]string, error) {
+	m, err := validate(ls)
+	if err != nil {
+		return nil, err
+	}
+	return ReachOf(c, sender, universeNamed(m))
 }

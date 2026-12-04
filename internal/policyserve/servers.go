@@ -1,10 +1,8 @@
 // Package policyserve holds the production pieces of a policy apply: the signer over the key store, the server limits
 // read through the system account, and the inbox and credential provisioning.
 //
-// Two steps of an apply depend on decisions that are not made yet, and they fail closed: a change that adds an address
-// (the inbox and credential of a new receiver) and a change that narrows a sender's tags (the new credential has to
-// reach the sender's host) are refused before anything is pushed, with the reason in the status. See Provisioner
-// and FailClosedDeliverer.
+// A step of an apply depends on a decision that is not made yet, and it fails closed: a change that adds an address
+// (the inbox of a new receiver) is refused before anything is pushed, with the reason in the status. See Provisioner.
 package policyserve
 
 import (

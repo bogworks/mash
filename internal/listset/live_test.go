@@ -13,7 +13,7 @@ import (
 )
 
 // The live cross-check (REQ-020's pattern, after core's verification tests): an in-process nats-server in operator
-// mode, one account whose scoped signing keys carry the compiled templates, users minted with only tags. For every
+// mode, one account whose scoped signing keys carry the compiled endpoint templates, users minted with only a name. For every
 // sender and every address of the list set the server's actual outcome must equal Check's simulation, and equal what
 // the lists give.
 
@@ -25,7 +25,7 @@ type liveEnv struct {
 	url    string
 	acc    nkeys.KeyPair
 	accPub string
-	scoped map[string]nkeys.KeyPair // group -> signing key
+	scoped map[string]nkeys.KeyPair // sender -> signing key
 }
 
 func newLiveEnv(t *testing.T, c *Compiled) *liveEnv {
@@ -37,21 +37,21 @@ func newLiveEnv(t *testing.T, c *Compiled) *liveEnv {
 	ac := jwt.NewAccountClaims(accPub)
 	ac.Name = c.Owner
 	e := &liveEnv{t: t, acc: acc, accPub: accPub, scoped: map[string]nkeys.KeyPair{}}
-	for _, tpl := range c.Templates {
+	for _, ep := range c.Endpoints {
 		sk, _ := nkeys.CreateAccount()
 		pub, _ := sk.PublicKey()
 		us := jwt.NewUserScope()
 		us.Key = pub
-		us.Template.Permissions = tpl.Permissions
+		us.Role = ep.Sender
+		us.Template.Permissions = ep.Permissions
 		ac.SigningKeys.AddScopedSigner(us)
-		e.scoped[tpl.Group] = sk
+		e.scoped[ep.Sender] = sk
 	}
 	ajwt, err := ac.Encode(op)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// MaxControlLine is raised so the CONNECT line can carry a user JWT with over a thousand tags.
-	o := &server.Options{Port: -1, NoLog: true, NoSigs: true, TrustedKeys: []string{opPub}, MaxControlLine: 1 << 20}
+	o := &server.Options{Port: -1, NoLog: true, NoSigs: true, TrustedKeys: []string{opPub}}
 	mr := &server.MemAccResolver{}
 	if err := mr.Store(accPub, ajwt); err != nil {
 		t.Fatal(err)
@@ -76,12 +76,11 @@ type conn struct {
 	errs chan string
 }
 
-func (e *liveEnv) connect(signer nkeys.KeyPair, name string, tags []string, scoped bool) (*conn, error) {
+func (e *liveEnv) connect(signer nkeys.KeyPair, name string, scoped bool) (*conn, error) {
 	u, _ := nkeys.CreateUser()
 	pub, _ := u.PublicKey()
 	uc := jwt.NewUserClaims(pub)
 	uc.Name = name
-	uc.Tags.Add(tags...)
 	if scoped {
 		uc.IssuerAccount = e.accPub
 		uc.UserPermissionLimits = jwt.UserPermissionLimits{}
@@ -194,7 +193,7 @@ func TestLiveMatchesCheck(t *testing.T) {
 			universe := universeNamed(m)
 			universe = append(universe, ls.Owner+".probe-group.probe-instance", ls.Owner+"."+m.senders[0].addr.group+".probe-instance")
 
-			admin, err := env.connect(env.acc, "admin", nil, false)
+			admin, err := env.connect(env.acc, "admin", false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -207,14 +206,14 @@ func TestLiveMatchesCheck(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			for _, u := range c.Users {
-				a, _ := parseAddress(u.Sender)
-				// The user JWT carries only tags: the connection below is signed with no permissions of its own.
-				sc, err := env.connect(env.scoped[a.groupKey()], u.Name, u.Tags, true)
+			for _, ep := range c.Endpoints {
+				a, _ := parseAddress(ep.Sender)
+				// The user JWT carries only its name: the connection below is signed with no permissions of its own.
+				sc, err := env.connect(env.scoped[ep.Sender], ep.Name, true)
 				if err != nil {
-					t.Fatalf("%s cannot connect with tags %v: %v", u.Sender, u.Tags, err)
+					t.Fatalf("%s cannot connect: %v", ep.Sender, err)
 				}
-				want, err := effective(ls, c, u.Sender)
+				want, err := ReachOf(c, ep.Sender, universeNamed(m))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -222,21 +221,21 @@ func TestLiveMatchesCheck(t *testing.T) {
 					for _, v := range []Verb{Mail, Prompt, Status} {
 						got := canPublish(t, sc, obs, "agents."+v.subject()+"."+addr)
 						if w := slices.Contains(want[v], addr); got != w && slices.Contains(universeNamed(m), addr) {
-							t.Errorf("%s publish %s to %s: server %v, Check simulates %v", u.Sender, v, addr, got, w)
+							t.Errorf("%s publish %s to %s: server %v, Check simulates %v", ep.Sender, v, addr, got, w)
 						} else if !slices.Contains(universeNamed(m), addr) && got {
 							// a probe is outside every list: only a shared owner line may reach it
 							if !m.shared(a.groupKey(), v) || !strings.HasPrefix(addr, a.groupKey()+".") {
-								t.Errorf("%s publish %s reaches probe %s", u.Sender, v, addr)
+								t.Errorf("%s publish %s reaches probe %s", ep.Sender, v, addr)
 							}
 						}
 					}
 					got := canSubscribe(t, sc, admin.nc, "agents.hb."+addr)
 					if w := slices.Contains(want[Heartbeat], addr); got != w && slices.Contains(universeNamed(m), addr) {
-						t.Errorf("%s watch heartbeat of %s: server %v, Check simulates %v", u.Sender, addr, got, w)
+						t.Errorf("%s watch heartbeat of %s: server %v, Check simulates %v", ep.Sender, addr, got, w)
 					}
 				}
-				// The fixed lines, which need {{name()}}: own heartbeat out, own prompt and status in; no other's.
-				self := u.Sender
+				// The fixed lines: own heartbeat out, own prompt and status in; no other's.
+				self := ep.Sender
 				if !canPublish(t, sc, obs, "agents.hb."+self) {
 					t.Errorf("%s cannot publish its own heartbeat", self)
 				}
@@ -271,41 +270,5 @@ func TestLiveMatchesCheck(t *testing.T) {
 				sc.nc.Close()
 			}
 		})
-	}
-}
-
-// The server's template expansion limit (maxPermTemplateSubjectExpansions) at its boundary: for AT-001's key the
-// publish allow list is 3N+1 subjects, so 1365 allow tags connect and 1366 are refused, as Check simulates.
-func TestLiveExpansionLimit(t *testing.T) {
-	if testing.Short() {
-		t.Skip("live nats-server cross-check")
-	}
-	ls := at001()
-	c, err := Compile(ls)
-	if err != nil {
-		t.Fatal(err)
-	}
-	env := newLiveEnv(t, c)
-	var tpl jwt.Permissions
-	for _, x := range c.Templates {
-		if x.Group == "foo.c" {
-			tpl = x.Permissions
-		}
-	}
-	for _, n := range []int{1365, 1366} {
-		_, simErr := expandPermissions(tpl, "core", allowTags(n))
-		sc, err := env.connect(env.scoped["foo.c"], "core", allowTags(n), true)
-		if sc != nil && sc.nc != nil {
-			defer sc.nc.Close()
-		}
-		if (simErr != nil) != (err != nil) {
-			t.Errorf("%d tags: server connect error %v, Check simulates %v", n, err, simErr)
-		}
-		if n == 1365 && err != nil {
-			t.Errorf("%d tags: server refused: %v", n, err)
-		}
-		if n == 1366 && err == nil {
-			t.Errorf("%d tags: server accepted", n)
-		}
 	}
 }

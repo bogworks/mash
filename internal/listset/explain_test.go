@@ -43,7 +43,7 @@ type want struct {
 func TestExplain(t *testing.T) {
 	ls := showSet()
 	c := compiled(t, ls)
-	own, no, al, dn := ReasonOwnerLine, ReasonNoEntry, ReasonAllowTag, ReasonDenyTag
+	own, no, al, dn := ReasonOwnerLine, ReasonNoEntry, ReasonAllow, ReasonDeny
 	tests := []struct {
 		name, sender, receiver string
 		// mail, prompt, status, heartbeat
