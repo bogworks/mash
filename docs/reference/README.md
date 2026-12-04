@@ -71,6 +71,9 @@ from the spec.
       again, undoing suspend.
     - [`mashctl endpoint reissue`](mashctl-endpoint-reissue.md): Give an
       endpoint new credentials and cancel the old ones.
+    - [`mashctl endpoint resign`](mashctl-endpoint-resign.md): Give an
+      endpoint a new credential for the key it has, and cancel the old one
+      once it is in use.
     - [`mashctl endpoint inbox`](mashctl-endpoint-inbox.md): List what is in
       an endpoint's inbox, without showing any message's text.
     - [`mashctl endpoint permissions`](mashctl-endpoint-permissions.md): Print
