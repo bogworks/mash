@@ -148,6 +148,10 @@ type groupKeys map[string]string
 func (groupKeys) Operator() (nkeys.KeyPair, string, error)     { return nil, "", errors.New("none") }
 func (groupKeys) GroupKey(string, bool) (nkeys.KeyPair, error) { return nil, errors.New("none") }
 func (g groupKeys) GroupPublics() (map[string]string, error)   { return g, nil }
+func (groupKeys) EndpointKey(string, bool) (nkeys.KeyPair, error) {
+	return nil, errors.New("none")
+}
+func (groupKeys) EndpointPublics() (map[string]string, error) { return nil, nil }
 
 type memKeys struct{ op nkeys.KeyPair }
 
@@ -158,6 +162,10 @@ func (m memKeys) Operator() (nkeys.KeyPair, string, error) {
 }
 func (memKeys) GroupKey(string, bool) (nkeys.KeyPair, error) { return nil, errors.New("none") }
 func (memKeys) GroupPublics() (map[string]string, error)     { return nil, nil }
+func (memKeys) EndpointKey(string, bool) (nkeys.KeyPair, error) {
+	return nil, errors.New("none")
+}
+func (memKeys) EndpointPublics() (map[string]string, error) { return nil, nil }
 
 func mustSeed(kp nkeys.KeyPair) []byte {
 	s, err := kp.Seed()
