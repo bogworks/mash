@@ -688,7 +688,7 @@ func init() {
 		typing(t, "acme.demo.bob\n")
 		r := w.run("endpoint", "delete", "acme.demo.bob")
 		r.out = strings.Replace(r.out, "confirm: ", "confirm: acme.demo.bob\n", 1)
-		return confOutRun{ran: r}
+		return confOutRun{ran: r, subs: []string{"<config dir>", w.a.env["MASH_CONFIG_DIR"]}}
 	})
 	reg("endpoint delete A server did not confirm the key was cancelled: nothing is deleted", func(t *testing.T) confOutRun {
 		w := newConfWorld(t, true)
@@ -700,7 +700,7 @@ func init() {
 	reg("endpoint delete With --yes", func(t *testing.T) confOutRun {
 		w := newConfWorld(t, true)
 		w.do("endpoint", "create", "acme.demo.bob")
-		return confOutRun{ran: w.run("endpoint", "delete", "acme.demo.bob", "--yes")}
+		return confOutRun{ran: w.run("endpoint", "delete", "acme.demo.bob", "--yes"), subs: []string{"<config dir>", w.a.env["MASH_CONFIG_DIR"]}}
 	})
 	for _, pc := range partialCauses {
 		pc := pc
