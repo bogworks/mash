@@ -74,11 +74,10 @@ func (w *world) oldKeys() map[string][]OldKey {
 func (w *world) run(l Ledger, ls listset.ListSet, received string) RunInput {
 	return RunInput{
 		Cluster: w.cluster, Prober: w.prober, Witnesses: w.wit, Ledger: l, Account: w.k.acctPub,
-		ListSet: ls, Received: []byte(received), Previous: w.c1,
+		ListSet: ls, Received: []byte(received), Previous: w.c1, Trust: w.k.trust(w.t),
 		RevokedKeys: []string{w.k.revoked}, Now: fixedNow,
 		Signers: w.k.signers, PreviousSigners: w.k.signers, OldKeys: w.oldKeys(),
 		Signer: SignerFuncs{
-			SignPreviousFn: func(_ PreviousClaims, revoked []string) (string, error) { return w.k.build(w.t, w.c1, revoked...), nil },
 			SignFn: func(_ listset.Record, c *listset.Compiled) (string, error) {
 				return w.k.build(w.t, c, w.k.revoked), nil
 			},
@@ -330,7 +329,7 @@ func TestRunApplied(t *testing.T) {
 	}
 }
 
-func TestRunConvergeFinishesPush(t *testing.T) {
+func TestRunForwardFinishesDroppedPush(t *testing.T) {
 	w := newWorld(t)
 	w.cluster.dropN["s2"] = 1 // the first push never reaches s2
 	l := NewMemLedgerWith(w.rec1(), InForceDetail{JWT: w.j1})
@@ -346,7 +345,27 @@ func TestRunConvergeFinishesPush(t *testing.T) {
 	}
 }
 
-func TestRunConvergeRollsBack(t *testing.T) {
+// noOlderPush fails when any JWT pushed to the cluster is not one of the target generation's (every push is the target,
+// or carries generation 2): no write re-pushes an older account record.
+func noOlderPush(t *testing.T, w *world) {
+	t.Helper()
+	if len(w.cluster.pushes) == 0 {
+		t.Fatal("nothing was pushed")
+	}
+	for i, tok := range w.cluster.pushes {
+		claims, err := jwt.DecodeAccountClaims(tok)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if g, ok := generationOfClaims(claims, []Candidate{{Generation: 2, Compiled: w.c2, Signers: w.k.signers}}); !ok || g != 2 {
+			t.Errorf("push %d is not the target generation: an older account record was pushed", i)
+		}
+	}
+}
+
+// A server that refuses every push: the run is partial, the generation stays pending with the target JWT, and no
+// older JWT ever reaches any server. A second run of the same file, once the server takes the push, finishes it.
+func TestRunForwardOnlyRefusingServerStaysPending(t *testing.T) {
 	w := newWorld(t)
 	w.cluster.failPush["s2"] = true
 	l := NewMemLedgerWith(w.rec1(), InForceDetail{JWT: w.j1})
@@ -357,21 +376,53 @@ func TestRunConvergeRollsBack(t *testing.T) {
 	if st.State != StatePartial || st.InForce {
 		t.Fatalf("%+v", st)
 	}
-	if g := gens(st); g["s1"] != "1" || g["s2"] != "1" {
-		t.Errorf("servers = %v (want every server on the previous generation)", g)
+	if g := gens(st); g["s1"] != "2" || g["s2"] != "1" {
+		t.Errorf("servers = %v (s1 holds the target, s2 is left where it was)", g)
 	}
-	last, err := jwt.DecodeAccountClaims(w.cluster.pushes[len(w.cluster.pushes)-1])
-	if err != nil {
-		t.Fatal(err)
-	}
-	if g, ok := generationOfClaims(last, []Candidate{{Generation: 1, Compiled: w.c1, Signers: w.k.signers}}); !ok || g != 1 {
-		t.Error("last push was not the previous generation")
-	}
-	if _, has := last.Revocations[w.k.revoked]; !has {
-		t.Error("last push dropped the target's revocation")
-	}
+	noOlderPush(t, w)
 	if rec, _ := l.InForce(); rec.Generation != 1 {
 		t.Errorf("committed generation %d", rec.Generation)
+	}
+	rec, ok, _ := l.Pending()
+	if !ok || rec.Generation != 2 {
+		t.Fatalf("pending = %+v %v, want generation 2", rec, ok)
+	}
+	if pj, _ := l.PendingJWT(); pj != w.j2 {
+		t.Errorf("pending JWT = %q, want the target JWT", pj)
+	}
+	if jwts, _ := w.cluster.AccountJWTs(context.Background(), ""); jwts["s1"] != w.j2 || jwts["s2"] != w.j1 {
+		t.Error("the servers were not left holding the target on s1 and what they had on s2")
+	}
+
+	// The same file again, with the server taking pushes: it finishes forward.
+	w.cluster.failPush["s2"] = false
+	st, err = Run(context.Background(), w.run(l, set2(), "bytes-2"))
+	if err != nil || st.State != StateApplied {
+		t.Fatalf("second run: %+v %v", st, err)
+	}
+	noOlderPush(t, w)
+	if rec, _ := l.InForce(); rec.Generation != 2 {
+		t.Errorf("in force = %d", rec.Generation)
+	}
+	if _, ok, _ := l.Pending(); ok {
+		t.Error("pending not cleared after the second run")
+	}
+}
+
+// A second run of the same file, with the server still refusing, stays pending and still pushes nothing older.
+func TestRunForwardOnlyRetryStillRefusedStaysPending(t *testing.T) {
+	w := newWorld(t)
+	w.cluster.failPush["s2"] = true
+	l := NewMemLedgerWith(w.rec1(), InForceDetail{JWT: w.j1})
+	for i := range 2 {
+		st, err := Run(context.Background(), w.run(l, set2(), "bytes-2"))
+		if err != nil || st.State != StatePartial {
+			t.Fatalf("run %d: %+v %v", i, st, err)
+		}
+		noOlderPush(t, w)
+		if _, ok, _ := l.Pending(); !ok {
+			t.Fatalf("run %d: pending cleared", i)
+		}
 	}
 }
 
@@ -387,7 +438,7 @@ func TestRunNotCommittedWhenCheckFails(t *testing.T) {
 		t.Errorf("committed generation %d", rec.Generation)
 	}
 	if len(w.cluster.pushes) != 1 {
-		t.Errorf("rolled back although every server held the target: %d pushes", len(w.cluster.pushes))
+		t.Errorf("re-pushed although every server held the target: %d pushes", len(w.cluster.pushes))
 	}
 }
 
@@ -616,25 +667,6 @@ func TestRunPendingGeneration(t *testing.T) {
 	}
 	if _, ok, _ := l.Pending(); ok {
 		t.Error("pending not cleared")
-	}
-}
-
-func TestRunRollbackClearsPending(t *testing.T) {
-	w := newWorld(t)
-	w.cluster.failPush["s2"] = true
-	l := NewMemLedgerWith(w.rec1(), InForceDetail{JWT: w.j1})
-	in := w.run(l, set2(), "bytes-2")
-	// s2 refuses the target but takes the rollback push, so every server holds the rollback's revocations.
-	orig := in.Signer
-	in.Signer = withSignPrevious(orig, func(pc PreviousClaims, r []string) (string, error) {
-		w.cluster.failPush["s2"] = false
-		return orig.(SignerFuncs).SignPrevious(pc, r)
-	})
-	if _, err := Run(context.Background(), in); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok, _ := l.Pending(); ok {
-		t.Error("pending after every server was rolled back")
 	}
 }
 
@@ -925,12 +957,5 @@ func TestRunBeforeCommitFailureIsPartial(t *testing.T) {
 func withSign(s Signer, f func(listset.Record, *listset.Compiled) (string, error)) Signer {
 	sf := s.(SignerFuncs)
 	sf.SignFn = f
-	return sf
-}
-
-// withSignPrevious returns s (a SignerFuncs) with SignPrevious replaced by f.
-func withSignPrevious(s Signer, f func(PreviousClaims, []string) (string, error)) Signer {
-	sf := s.(SignerFuncs)
-	sf.SignPreviousFn = f
 	return sf
 }
