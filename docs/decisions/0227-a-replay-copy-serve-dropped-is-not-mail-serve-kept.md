@@ -39,15 +39,16 @@ Chosen option: "A third state file listing the copies serve dropped".
   shown is not a copy and is not listed.
 * **The check.** A message listed there is not judged and kept. A missing, damaged or other-stream file vouches for
   nothing.
-* **Older state.** Serve creates the file when it starts. A state directory an older serve left has none; serve then
-  raises `judged-since` to the ack floor, so the mail acknowledged before the upgrade stays hidden, as ADR 0224 does
-  for a refused list with no `judged-since`.
+* **Older state.** Serve creates the file when it starts. A state directory an older serve left has a refused list
+  and no such file; serve then raises `judged-since` to the stream's last sequence, since an older serve may have
+  acknowledged copies out of order above the ack floor, so all mail stored before the upgrade stays hidden, as ADR 0224
+  does for a refused list with no `judged-since`.
 
 ### Consequences
 
 * Good, because a dropped copy stays hidden after its signer leaves.
 * Good, because it reuses the format and writer of the files beside it.
-* Bad, because mail an older serve acknowledged stays hidden after its signer leaves, even when serve kept it.
+* Bad, because all mail stored before the upgrade stays hidden after its signer leaves, even when serve kept it.
 * Bad, because a copy whose record cannot be written is redelivered until the state directory is fixed.
 
 ### Confirmation

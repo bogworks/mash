@@ -205,6 +205,33 @@ func TestADamagedDroppedFileVouchesForNothing(t *testing.T) {
 // A state directory written by an older serve (a refused list and judged-since, no dropped-duplicate file) has the
 // floor raised at serve start and the file created, so mail acked before the upgrade stays hidden; mail acked after it
 // is shown.
+// With no dropped-duplicate file, markJudging raises judged-since to the stream's last sequence, not the ack floor: an
+// older serve may have acked copies out of order above the ack floor.
+func TestUpgradeFloorIsTheLastStoredSequenceNotTheAckFloor(t *testing.T) {
+	cfg := config.Config{StateDir: t.TempDir(), Owner: "o", Group: "g", Name: "a"}
+	dir, err := SpoolDir(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &Endpoint{cfg: cfg, log: log.New(&strings.Builder{}, "", 0)}
+	id := "stream@test"
+	info := &jetstream.StreamInfo{}
+	info.State.LastSeq = 7
+	e.bindInfo.Store(info)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, refusedSeqsFile), []byte(refusedSeqsHeader+id+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.markJudging(id, func() uint64 { return 2 }); err != nil {
+		t.Fatal(err)
+	}
+	if sid, since, ok := readJudgedSince(filepath.Join(dir, judgedSinceFile)); !ok || sid != id || since != 7 {
+		t.Fatalf("judged-since %q %d ok=%v: want %q 7", sid, since, ok, id)
+	}
+}
+
 func TestMailAckedBeforeAnUpgradeStaysHiddenWithNoDroppedFile(t *testing.T) {
 	f := newFixture(t, "a", "b")
 	ctx := context.Background()

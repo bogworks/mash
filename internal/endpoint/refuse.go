@@ -288,7 +288,8 @@ func (e *Endpoint) bindRefusalsTo(id string) (string, error) {
 // been refused with the lost list; a list that exists for this stream with no judged-since file (an older serve, which
 // may have lost and rebuilt it) gets that floor too: hide, do not trust an old list. The dropped-duplicate file
 // (droppedSeqsFile) is treated the same way: an older serve wrote none, and the mail it acked may include copies it
-// dropped, so a missing one is created empty with the floor raised to the ack floor. All three files matching is a no-op.
+// dropped, so a missing one is created empty with the floor raised to the stream's last sequence.
+// All three files matching is a no-op.
 func (e *Endpoint) markJudging(id string, floor func() uint64) error {
 	if e.cfg.StateDir == "" {
 		return nil
@@ -333,6 +334,11 @@ func (e *Endpoint) markJudging(id string, floor func() uint64) error {
 	}
 	if sinceOK {
 		floorVal = max(floorVal, since) // never lower what an earlier start recorded
+	}
+	if !droppedOK && statErr == nil {
+		// An older serve's acks may be out of order: anything stored may be a copy it acked, so the floor is the last
+		// stored sequence, not the ack floor. (No list at all is a first start: nothing was acked by an older serve.)
+		floorVal = max(floorVal, e.conservativeFloor(0))
 	}
 	// Judged-since first, the files it vouches for after: a crash between leaves a missing file, which the next start
 	// rebuilds. The "list exists, no judged-since" case is therefore never produced by this path, nor by bindRefusalsTo:
