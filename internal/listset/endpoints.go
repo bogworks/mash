@@ -228,6 +228,15 @@ func CheckEndpoints(ls ListSet, c *CompiledEndpoints) error {
 				}
 			}
 		}
+		// A deny line is only ever an exception's, and an exception line carries no wildcard (REQ-015). The allow lines
+		// are judged by checkSender, which knows the wildcard lines a rule or the owner line gives.
+		for _, l := range [][]string{e.Permissions.Pub.Deny, e.Permissions.Sub.Deny} {
+			for _, line := range l {
+				if strings.ContainsAny(line, "*>") {
+					bad(who, "deny line %q: an exception line never carries a wildcard", line)
+				}
+			}
+		}
 		if templated {
 			continue
 		}
