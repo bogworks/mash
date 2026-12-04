@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -147,7 +146,7 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 			return retireResult{}, partial(admin.CauseEarlierRemovalStuck)
 		}
 	}
-	var revokeOut bytes.Buffer
+	var revokeOut proofBuffer
 	revokedOK := false // the revocation completed on every server
 	if user != "" {
 		// The user key is revoked inside the guarded removal, under the name's lock and only for the record it accepts:
@@ -228,7 +227,7 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 			}
 			return retireResult{}, partial(admin.CauseUnknown)
 		}
-		res.proof = proofOf(revokeOut.String())
+		res.proof = revokeOut.proof
 		// A warning from the revocation is kept; the rest of its lines are the acknowledgement counts.
 		for _, l := range strings.Split(revokeOut.String(), "\n") {
 			if strings.HasPrefix(l, "warning: ") {

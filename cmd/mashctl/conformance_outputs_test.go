@@ -706,7 +706,7 @@ func init() {
 		w := newConfWorld(t, true)
 		w.do("endpoint", "create", "acme.demo.bob")
 		proofStub(t, proofApplied, proofStored)
-		return confOutRun{ran: w.run("endpoint", "delete", "acme.demo.bob", "--yes"), subs: []string{"<config dir>", w.a.env["MASH_CONFIG_DIR"]}}
+		return confOutRun{ran: w.run("endpoint", "delete", "acme.demo.bob", "--yes", "--detail"), subs: []string{"<config dir>", w.a.env["MASH_CONFIG_DIR"]}}
 	})
 	for _, pc := range partialCauses {
 		pc := pc
@@ -819,7 +819,7 @@ func init() {
 		w.do("endpoint", "create", "acme.demo.bob")
 		inTmp(t)
 		proofStub(t, proofApplied, proofStored)
-		return confOutRun{ran: w.run("endpoint", "reissue", "acme.demo.bob", "--out", "acme.demo.bob.join")}
+		return confOutRun{ran: w.run("endpoint", "reissue", "acme.demo.bob", "--out", "acme.demo.bob.join", "--detail"), subs: []string{"servers acknowledged:     2", "servers acknowledged:     1"}}
 	})
 
 	// the --json forms of the changing commands: dry_run is always present, never left out

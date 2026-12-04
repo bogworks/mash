@@ -120,8 +120,10 @@ func runEndpointDelete(args []string, g cliframe.Global, env func(string) string
 		return 0
 	}
 	fmt.Fprintf(stdout, "Deleted endpoint %s\n", name)
-	for _, r := range res.proof.rows() {
-		fmt.Fprint(stdout, proofLine(r.Label, r.Value))
+	if g.Detail {
+		for _, r := range res.proof.rows() {
+			fmt.Fprint(stdout, proofLine(r.Label, r.Value))
+		}
 	}
 	if res.renamedTo != "" {
 		fmt.Fprint(stdout, keptMarkerLine(res.renamedTo))

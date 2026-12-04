@@ -446,7 +446,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 			if err := ctl.CheckNotFutureIssued(ctx, r.adm, []ctl.RevokeTarget{{Name: addr.String(), Key: u}}, revokeAt, r.stderr); err != nil {
 				return &epFutureIssuedError{err}
 			}
-			var out bytes.Buffer
+			var out proofBuffer
 			n, err := revokeUsers(ctx, r.cfg, r.env, r.servers, []string{u}, &out, func() time.Time { return revokeAt })
 			// A warning from the revocation is kept; the rest of its lines are the acknowledgement counts.
 			for _, l := range strings.Split(out.String(), "\n") {
@@ -455,7 +455,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 				}
 			}
 			acked = n
-			*r.proof = proofOf(out.String())
+			*r.proof = out.proof
 			return err
 		}}
 	res, err := enrollReissue(r.ctx, deps, addr, pub)

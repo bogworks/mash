@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -14,10 +15,28 @@ import (
 // proofStub replaces revokeUsers with one that writes the given lines, as revokeUserKeys does after its count.
 func proofStub(t *testing.T, lines ...string) {
 	t.Helper()
+	var applied, stored []string
+	for _, l := range lines {
+		if v, ok := strings.CutPrefix(l, "proved by applied record: "); ok {
+			applied = strings.Split(v, ", ")
+		}
+		if v, ok := strings.CutPrefix(l, "proved by stored record: "); ok {
+			stored = strings.Split(v, ", ")
+		}
+	}
+	proofStubNames(t, applied, stored, lines...)
+}
+
+// proofStubNames is proofStub with the server names given as they are, as revokeUserKeys hands them to the sink.
+func proofStubNames(t *testing.T, applied, stored []string, lines ...string) {
+	t.Helper()
 	prev := revokeUsers
 	revokeUsers = func(_ context.Context, _ config.Config, _ func(string) string, _ int, _ []string, out io.Writer, _ func() time.Time) (int, error) {
 		for _, l := range lines {
 			io.WriteString(out, l+"\n")
+		}
+		if ps, ok := out.(proofSink); ok {
+			ps.SetProof(revokeProof{Applied: applied, Stored: stored})
 		}
 		return fakeAcked, nil
 	}
@@ -35,13 +54,24 @@ func TestDeleteShowsProofLines(t *testing.T) {
 	h.seed(ad("p"))
 	noTerminal(t)
 	proofStub(t, "revoked user key UAAAAAAA...: 3 server(s) acknowledged", proofApplied, proofStored)
-	out, errb, code := h.run("endpoint", "delete", "o.g.p", "--yes")
+	out, errb, code := h.run("endpoint", "delete", "o.g.p", "--yes", "--detail")
 	if code != 0 || errb != "" || !strings.HasPrefix(out, "Deleted endpoint o.g.p\n"+proofApplied+"\n"+proofStored+"\n") {
 		t.Fatalf("%d %q %q", code, out, errb)
 	}
 
+	h.seed(ad("n"))
+	proofStub(t, proofApplied, proofStored)
+	out, _, code = h.run("endpoint", "delete", "o.g.n", "--yes")
+	if code != 0 || strings.Contains(out, "proved by") {
+		t.Fatalf("without --detail: %d %q", code, out)
+	}
+
 	h.seed(ad("q"))
 	proofStub(t, proofApplied, proofStored)
+	out, _, code = h.run("endpoint", "delete", "o.g.q", "--yes", "--dry-run")
+	if code != 0 || strings.Contains(out, "proved by") {
+		t.Fatalf("dry run: %d %q", code, out)
+	}
 	out, _, code = h.run("endpoint", "delete", "o.g.q", "--yes", "--json")
 	var doc map[string]any
 	if code != 0 || json.Unmarshal([]byte(out), &doc) != nil {
@@ -96,7 +126,13 @@ func TestReissueShowsProofLines(t *testing.T) {
 	}
 	proofStub(t, proofApplied, proofStored)
 	out, se, code := h.run("endpoint", "reissue", a.String())
+	if code != 0 || strings.Contains(out, "proved by") {
+		t.Fatalf("without --detail: %d %q %q", code, out, se)
+	}
+	proofStub(t, proofApplied, proofStored)
+	out, se, code = h.run("endpoint", "reissue", a.String(), "--detail")
 	want := "Reissued credentials for " + a.String() + "\n" +
+		"servers acknowledged:     " + strconv.Itoa(fakeAcked) + "\n" +
 		"proved by applied record: nats-1, nats-2\nproved by stored record:  nats-3\n"
 	if code != 0 || out != want {
 		t.Fatalf("%d %q %q", code, out, se)
@@ -131,4 +167,46 @@ func TestReissueWithoutProofLinesPrintsNothingExtra(t *testing.T) {
 	if code != 0 || json.Unmarshal([]byte(out), &doc) != nil || !sameKeys(doc, []string{"address", "join_file", "dry_run"}) {
 		t.Fatalf("%d %q", code, out)
 	}
+}
+
+func TestProofJSONKeepsNamesWhole(t *testing.T) {
+	applied := []string{"a,", "b (ID1)"}
+	stored := []string{"c, d", "b (ID1)"}
+	check := func(doc map[string]any) {
+		t.Helper()
+		for key, want := range map[string][]string{"proved_by_applied_record": applied, "proved_by_stored_record": stored} {
+			got, _ := doc[key].([]any)
+			if len(got) != len(want) {
+				t.Fatalf("%s: %v", key, doc)
+			}
+			for i := range want {
+				if got[i] != want[i] {
+					t.Errorf("%s[%d] = %v, want %q", key, i, got[i], want[i])
+				}
+			}
+		}
+	}
+	h := newFleetEnv(t)
+	h.seed(ad("w"))
+	noTerminal(t)
+	proofStubNames(t, applied, stored, "proved by applied record: a,, b (ID1)")
+	out, _, code := h.run("endpoint", "delete", "o.g.w", "--yes", "--json")
+	var doc map[string]any
+	if code != 0 || json.Unmarshal([]byte(out), &doc) != nil {
+		t.Fatalf("delete %d %q", code, out)
+	}
+	check(doc)
+
+	fakeRevoke(t, nil)
+	a := ad("rw")
+	if _, se, code := h.run("endpoint", "create", a.String()); code != 0 {
+		t.Fatalf("create: %q", se)
+	}
+	proofStubNames(t, applied, stored)
+	out, _, code = h.run("endpoint", "reissue", a.String(), "--json")
+	doc = nil
+	if code != 0 || json.Unmarshal([]byte(out), &doc) != nil {
+		t.Fatalf("reissue %d %q", code, out)
+	}
+	check(doc)
 }

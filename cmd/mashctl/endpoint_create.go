@@ -271,7 +271,7 @@ func epPrint(w io.Writer, verb string, t epTarget, res epResult, detail, jsonOut
 	if verb == "reissue" && detail {
 		rows = append(rows, cliframe.Row{Label: "servers acknowledged", Value: strconv.Itoa(res.acked)})
 	}
-	if verb == "reissue" {
+	if verb == "reissue" && detail {
 		rows = append(rows, res.proof.rows()...)
 	}
 	if len(rows) > 0 {

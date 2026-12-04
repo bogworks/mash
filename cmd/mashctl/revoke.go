@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -59,6 +60,9 @@ func revokeUserKeys(ctx context.Context, cfg config.Config, env func(string) str
 	}
 	// Which servers were proved by the record they apply and which by their stored record (no user of the account has
 	// connected to them, so they have no applied record to show).
+	if ps, ok := stdout.(proofSink); ok {
+		ps.SetProof(revokeProof{Applied: res.ByApplied, Stored: res.ByStored})
+	}
 	for _, l := range (apply.WriteProof{ByApplied: res.ByApplied, ByStored: res.ByStored}).ProvedLines() {
 		fmt.Fprintln(stdout, l)
 	}
@@ -70,29 +74,18 @@ type revokeProof struct {
 	Applied, Stored []string
 }
 
-// proofOf reads the proof lines revokeUsers wrote into out (apply.WriteProof.ProvedLines); other lines are ignored.
-func proofOf(out string) revokeProof {
-	var p revokeProof
-	for _, l := range strings.Split(out, "\n") {
-		switch {
-		case strings.HasPrefix(l, "proved by applied record: "):
-			p.Applied = splitNames(strings.TrimPrefix(l, "proved by applied record: "))
-		case strings.HasPrefix(l, "proved by stored record: "):
-			p.Stored = splitNames(strings.TrimPrefix(l, "proved by stored record: "))
-		}
-	}
-	return p
+// proofSink is a writer that also takes the structured proof; revokeUserKeys hands it the server names as they are, so
+// a name with a comma in it is never split.
+type proofSink interface{ SetProof(revokeProof) }
+
+// proofBuffer collects what revokeUsers writes and the proof it reports.
+type proofBuffer struct {
+	bytes.Buffer
+	proof revokeProof
 }
 
-func splitNames(s string) []string {
-	var out []string
-	for _, n := range strings.Split(s, ", ") {
-		if n = strings.TrimSpace(n); n != "" {
-			out = append(out, n)
-		}
-	}
-	return out
-}
+// SetProof records the proof.
+func (b *proofBuffer) SetProof(p revokeProof) { b.proof = p }
 
 // proofRows are the detail rows for a proof; a list that is empty gets no row.
 func (p revokeProof) rows() []cliframe.Row {
