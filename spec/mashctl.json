@@ -890,22 +890,22 @@
         "value": [
          {
           "case": "Created, credentials installed on this machine",
-          "text": "Created endpoint acme.demo.bob\nCredentials: <config dir>/acme.demo.bob.creds\nNext: MASH_ENDPOINT=acme.demo.bob claude",
+          "text": "Created endpoint acme.demo.bob\nCredentials: <config dir>/acme.demo.bob.creds\nTo use it from a session you start yourself:\n  MASH_ENDPOINT=acme.demo.bob claude",
           "stream": "stdout",
           "exit": 0,
           "issue": "#1100",
-          "note": "One line is added: the next step, a command to run as printed. Today: the first two lines. With no --out the creds are installed on this machine, so the endpoint can run here at once (docs/operations.md, Adding an endpoint). What a person does with a new endpoint is start a session as it: docs/guide/by-hand.md step 6 (MASH_ENDPOINT=acme.demo.bob claude), docs/install.md section 5 (Launch a session) and the setup skill's last steps (it writes a one-word launcher with the same MASH_ENDPOINT export). The setup skill also checks MASH_ENDPOINT=acme.demo.bob mash status first (it expects ready, offline); that is a check, not a use, so it is not the line. The line is not printed for --out (the join file is for another machine, where mash join <file> is the step; a case for it can follow) or for --dry-run. The one-line rule \"An action prints one line\" allows the file location; this is a second addition and is open.",
+          "note": "Two lines are added for a person who starts the session themselves: a heading and a command to run as printed. Today: the first two lines. With no --out the creds are installed on this machine, so the endpoint can run here at once (docs/operations.md, Adding an endpoint). What a person does with a new endpoint is start a session as it: docs/guide/by-hand.md step 6 (MASH_ENDPOINT=acme.demo.bob claude), docs/install.md section 5 (Launch a session) and the setup skill's last steps (it writes a one-word launcher with the same MASH_ENDPOINT export). The setup skill also checks MASH_ENDPOINT=acme.demo.bob mash status first (it expects ready, offline); that is a check, not a use, so it is not the line. The line is not printed for --out (the join file is for another machine, where mash join <file> is the step; a case for it can follow) or for --dry-run. The one-line rule \"An action prints one line\" allows the file location; this is a second addition and is open.",
           "verbatim": true
          },
          {
           "case": "Created with --config-dir: the next step names the folder",
-          "text": "Created endpoint acme.demo.bob\nCredentials: <config dir>/acme.demo.bob.creds\nNext: MASH_CONFIG_DIR=<config dir> MASH_ENDPOINT=acme.demo.bob claude",
+          "text": "Created endpoint acme.demo.bob\nCredentials: <config dir>/acme.demo.bob.creds\nTo use it from a session you start yourself:\n  MASH_CONFIG_DIR=<config dir> MASH_ENDPOINT=acme.demo.bob claude",
           "stream": "stdout",
           "exit": 0
          },
          {
           "case": "Created with --server: the next step names the server",
-          "text": "Created endpoint acme.demo.bob\nCredentials: <config dir>/acme.demo.bob.creds\nNext: MASH_SERVER=tls://localhost:4222 MASH_ENDPOINT=acme.demo.bob claude",
+          "text": "Created endpoint acme.demo.bob\nCredentials: <config dir>/acme.demo.bob.creds\nTo use it from a session you start yourself:\n  MASH_SERVER=tls://localhost:4222 MASH_ENDPOINT=acme.demo.bob claude",
           "stream": "stdout",
           "exit": 0
          },
