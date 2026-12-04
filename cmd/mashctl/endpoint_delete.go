@@ -63,7 +63,11 @@ type deleteJSON struct {
 	Deleted         bool   `json:"deleted"`
 	MessagesDeleted uint64 `json:"messages_deleted"`
 	DryRun          bool   `json:"dry_run"` // false unless --dry-run
+}
 
+// deleteDetailJSON is the JSON of a delete with --detail: the proof arrays are here and only here, as in the text.
+type deleteDetailJSON struct {
+	deleteJSON
 	ProvedByApplied []string `json:"proved_by_applied_record,omitempty"`
 	ProvedByStored  []string `json:"proved_by_stored_record,omitempty"`
 }
@@ -116,7 +120,12 @@ func runEndpointDelete(args []string, g cliframe.Global, env func(string) string
 		return 0
 	}
 	if in.json {
-		writeJSON(stdout, deleteJSON{Address: name, Deleted: true, MessagesDeleted: res.messages, ProvedByApplied: res.proof.Applied, ProvedByStored: res.proof.Stored})
+		d := deleteJSON{Address: name, Deleted: true, MessagesDeleted: res.messages}
+		if g.Detail {
+			writeJSON(stdout, deleteDetailJSON{deleteJSON: d, ProvedByApplied: res.proof.Applied, ProvedByStored: res.proof.Stored})
+		} else {
+			writeJSON(stdout, d)
+		}
 		return 0
 	}
 	fmt.Fprintf(stdout, "Deleted endpoint %s\n", name)

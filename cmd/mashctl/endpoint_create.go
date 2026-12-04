@@ -211,15 +211,14 @@ type reissueJSON struct {
 	Address  string  `json:"address"`
 	JoinFile *string `json:"join_file"`
 	DryRun   bool    `json:"dry_run"`
-
-	ProvedByApplied []string `json:"proved_by_applied_record,omitempty"`
-	ProvedByStored  []string `json:"proved_by_stored_record,omitempty"`
 }
 
-// reissueDetailJSON is reissue's JSON with --detail.
+// reissueDetailJSON is reissue's JSON with --detail. The proof arrays are here and only here, as in the text.
 type reissueDetailJSON struct {
 	reissueJSON
-	ServersAcknowledged int `json:"servers_acknowledged"`
+	ServersAcknowledged int      `json:"servers_acknowledged"`
+	ProvedByApplied     []string `json:"proved_by_applied_record,omitempty"`
+	ProvedByStored      []string `json:"proved_by_stored_record,omitempty"`
 }
 
 // epPrint prints the result of create or reissue: the action line and the join file line. Only reissue has a
@@ -237,9 +236,9 @@ func epPrint(w io.Writer, verb string, t epTarget, res epResult, detail, jsonOut
 		if verb == "create" {
 			writeJSON(w, createJSON{Address: name, InstalledHere: !t.join, Creds: creds, JoinFile: join, DryRun: res.planned})
 		} else {
-			r := reissueJSON{Address: name, JoinFile: join, DryRun: res.planned, ProvedByApplied: res.proof.Applied, ProvedByStored: res.proof.Stored}
+			r := reissueJSON{Address: name, JoinFile: join, DryRun: res.planned}
 			if detail && !res.planned {
-				writeJSON(w, reissueDetailJSON{reissueJSON: r, ServersAcknowledged: res.acked})
+				writeJSON(w, reissueDetailJSON{reissueJSON: r, ServersAcknowledged: res.acked, ProvedByApplied: res.proof.Applied, ProvedByStored: res.proof.Stored})
 			} else {
 				writeJSON(w, r)
 			}

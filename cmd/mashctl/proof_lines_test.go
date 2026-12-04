@@ -74,6 +74,13 @@ func TestDeleteShowsProofLines(t *testing.T) {
 	}
 	out, _, code = h.run("endpoint", "delete", "o.g.q", "--yes", "--json")
 	var doc map[string]any
+	if code != 0 || json.Unmarshal([]byte(out), &doc) != nil || !sameKeys(doc, []string{"address", "deleted", "messages_deleted", "dry_run"}) {
+		t.Fatalf("json without --detail: %d %q", code, out)
+	}
+	h.seed(ad("r"))
+	proofStub(t, proofApplied, proofStored)
+	out, _, code = h.run("endpoint", "delete", "o.g.r", "--yes", "--json", "--detail")
+	doc = nil
 	if code != 0 || json.Unmarshal([]byte(out), &doc) != nil {
 		t.Fatalf("%d %q", code, out)
 	}
@@ -137,8 +144,21 @@ func TestReissueShowsProofLines(t *testing.T) {
 	if code != 0 || out != want {
 		t.Fatalf("%d %q %q", code, out, se)
 	}
+	proofStub(t, proofApplied, proofStored)
 	out, _, code = h.run("endpoint", "reissue", a.String(), "--json")
 	var doc map[string]any
+	if code != 0 || json.Unmarshal([]byte(out), &doc) != nil || !sameKeys(doc, []string{"address", "join_file", "dry_run"}) {
+		t.Fatalf("json without --detail: %d %q", code, out)
+	}
+	proofStub(t, proofApplied, proofStored)
+	out, _, code = h.run("endpoint", "reissue", a.String(), "--json", "--detail", "--dry-run")
+	doc = nil
+	if code != 0 || json.Unmarshal([]byte(out), &doc) != nil || !sameKeys(doc, []string{"address", "join_file", "dry_run"}) {
+		t.Fatalf("dry run: %d %q", code, out)
+	}
+	proofStub(t, proofApplied, proofStored)
+	out, _, code = h.run("endpoint", "reissue", a.String(), "--json", "--detail")
+	doc = nil
 	if code != 0 || json.Unmarshal([]byte(out), &doc) != nil {
 		t.Fatalf("%d %q", code, out)
 	}
@@ -190,7 +210,7 @@ func TestProofJSONKeepsNamesWhole(t *testing.T) {
 	h.seed(ad("w"))
 	noTerminal(t)
 	proofStubNames(t, applied, stored, "proved by applied record: a,, b (ID1)")
-	out, _, code := h.run("endpoint", "delete", "o.g.w", "--yes", "--json")
+	out, _, code := h.run("endpoint", "delete", "o.g.w", "--yes", "--json", "--detail")
 	var doc map[string]any
 	if code != 0 || json.Unmarshal([]byte(out), &doc) != nil {
 		t.Fatalf("delete %d %q", code, out)
@@ -203,7 +223,7 @@ func TestProofJSONKeepsNamesWhole(t *testing.T) {
 		t.Fatalf("create: %q", se)
 	}
 	proofStubNames(t, applied, stored)
-	out, _, code = h.run("endpoint", "reissue", a.String(), "--json")
+	out, _, code = h.run("endpoint", "reissue", a.String(), "--json", "--detail")
 	doc = nil
 	if code != 0 || json.Unmarshal([]byte(out), &doc) != nil {
 		t.Fatalf("reissue %d %q", code, out)
