@@ -1157,3 +1157,47 @@ func TestKVLedgerInForceViewAndStatusNoListSet(t *testing.T) {
 		t.Fatalf("ok=%v err=%v", ok, err)
 	}
 }
+
+// ClearPendingIf clears only the pending record it is given, and only under the lease.
+func TestKVLedgerClearPendingIf(t *testing.T) {
+	e := newKVEnv(t)
+	ctx := context.Background()
+	if err := e.ledger(KVLedgerOptions{}).ClearPendingIf(testRecord(2), "a"); !errors.Is(err, ErrLeaseLost) {
+		t.Fatalf("no lease held: %v", err)
+	}
+	l := e.ledger(KVLedgerOptions{Holder: "a"})
+	unlock, err := l.Lock(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	if err := l.SetPendingJWT(testRecord(2), "mine"); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		rec listset.Record
+		jwt string
+	}{{testRecord(2), "theirs"}, {testRecord(3), "mine"}} {
+		if err := l.ClearPendingIf(c.rec, c.jwt); err != nil {
+			t.Fatal(err)
+		}
+		if rec, ok, _ := l.Pending(); !ok || rec != testRecord(2) {
+			t.Fatalf("ClearPendingIf(%v, %q) erased another record: %+v %v", c.rec.Generation, c.jwt, rec, ok)
+		}
+		if jwt, _ := l.PendingJWT(); jwt != "mine" {
+			t.Fatalf("pending JWT = %q", jwt)
+		}
+	}
+	if err := l.ClearPendingIf(testRecord(2), "mine"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := l.Pending(); ok {
+		t.Error("the run's own pending record stayed")
+	}
+	if jwt, _ := l.PendingJWT(); jwt != "" {
+		t.Errorf("pending JWT = %q after the clear", jwt)
+	}
+	if err := l.ClearPendingIf(testRecord(2), "mine"); err != nil {
+		t.Errorf("clearing nothing: %v", err)
+	}
+}

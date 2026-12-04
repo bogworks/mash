@@ -248,3 +248,53 @@ func TestGenerationOfRequiresConfiguredSigner(t *testing.T) {
 		}
 	}
 }
+
+// keysSigner is a SignerFuncs that also gives the other signing keys of what it signed (SignerKeys).
+type keysSigner struct {
+	SignerFuncs
+	keys  OtherKeys
+	asked int
+}
+
+func (s *keysSigner) KeysOf(string) (OtherKeys, error) { s.asked++; return s.keys, nil }
+
+// A Signer that implements SignerKeys fills the lists the caller left nil; a list the caller set is not replaced and
+// not merged with the Signer's.
+func TestRunTakesSignerKeysOnlyWhereCallerLeftNil(t *testing.T) {
+	w, kept := keptWorld(t)
+	in := keptRun(t, w, kept)
+	in.KeptSigners = nil
+	ks := &keysSigner{SignerFuncs: in.Signer.(SignerFuncs), keys: OtherKeys{Kept: kept}}
+	in.Signer = ks
+	st, err := Run(context.Background(), in)
+	if err != nil || st.State != StateApplied || !st.InForce {
+		t.Fatalf("signer's keys not used: %+v %v", st, err)
+	}
+	if ks.asked != 1 {
+		t.Errorf("KeysOf asked %d times, want 1", ks.asked)
+	}
+
+	// The caller's value wins: the signer offers a wrong key for the group, the caller's right one is used.
+	w, kept = keptWorld(t)
+	in = keptRun(t, w, kept)
+	wrong := map[string]string{foreignGroup: anyPub()}
+	in.Signer = &keysSigner{SignerFuncs: in.Signer.(SignerFuncs), keys: OtherKeys{Kept: wrong}}
+	if st, err := Run(context.Background(), in); err != nil || st.State != StateApplied {
+		t.Fatalf("caller's kept signers did not win: %+v %v", st, err)
+	}
+
+	// The reverse: the signer's wrong value is used when the caller leaves the field nil, and the read refuses.
+	w, kept = keptWorld(t)
+	in = keptRun(t, w, kept)
+	in.KeptSigners = nil
+	in.Signer = &keysSigner{SignerFuncs: in.Signer.(SignerFuncs), keys: OtherKeys{Kept: wrong}}
+	if st, _ := Run(context.Background(), in); st.State == StateApplied {
+		t.Fatalf("applied with the signer's wrong kept signers: %+v", st)
+	}
+}
+
+func anyPub() string {
+	kp, _ := nkeys.CreateAccount()
+	pub, _ := kp.PublicKey()
+	return pub
+}
