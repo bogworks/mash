@@ -2,7 +2,7 @@
  "tools": [
   {
    "name": "send",
-   "description": "Send mail to another endpoint. Two arguments are required: address (who to send to, owner.group.name) and message (the text). Choose the kind for what you need from the recipient: blocker (you cannot continue without them), question (you need an answer) and task (you are asking them to do something; the default) wake an idle recipient that has mash's wake channel on; otherwise, and for result (the outcome of something they asked for) and fyi (information, no answer needed), the message arrives with the recipient's next turn. Use urgent only for what cannot wait: it interrupts. When you answer a message, set reply_to to its number so the recipient sees which one. When you pass a message on, set relay to its number. Do not send a reply that only acknowledges. A reply marked question that asks nothing is sent as fyi. Use id when you retry after a timeout, so the message is not delivered twice.",
+   "description": "Send mail to another endpoint. Two arguments are required: address (who to send to, owner.group.name) and message (the text). Choose the kind for what you need from the recipient: blocker (you cannot continue without them), question (you need an answer) and task (you are asking them to do something; the default) wake an idle recipient that has mash's wake channel on; otherwise, and for result (the outcome of something they asked for) and fyi (information, no answer needed), the message arrives with the recipient's next turn. Use urgent only for what cannot wait: it interrupts. When you answer a message, set reply_to to its number so the recipient sees which one. When you pass a message on, set relay to its number and include in your message what the recipient needs: relay sends a signed link, not the message itself. Do not send a reply that only acknowledges. A reply marked question that asks nothing is sent as fyi. Use id when you retry after a timeout, so the message is not delivered twice.",
    "command": "mash send",
    "structured_detail": null,
    "release": "0.6.1",
@@ -48,7 +48,7 @@
      "name": "relay",
      "type": "integer",
      "required": false,
-     "description": "The number of a message in your inbox that this passes on. Signed, so the recipient can trust the link."
+     "description": "The number of a message in your inbox that this passes on. Signed, so the recipient can trust the link. Only the link travels, not that message's text: put what the recipient needs in your own message."
     },
     {
      "name": "id",
