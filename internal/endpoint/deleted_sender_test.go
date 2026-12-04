@@ -182,9 +182,9 @@ func TestMailAckedBeforeALostRefusedListStaysRefused(t *testing.T) {
 	}
 }
 
-// A refused list for this stream with no judged-since file (written by an older serve, reliable from the start) is
-// treated as floor 0 once a serve starts: mail it acked is shown.
-func TestMailWithAListButNoJudgedSinceIsShownAfterServeStarts(t *testing.T) {
+// A refused list for this stream with no judged-since file (written by an older serve, which may have lost and rebuilt
+// it) gets the current ack floor once a serve starts: mail acked before stays hidden, mail judged after is shown.
+func TestMailAckedBeforeAnUpgradeStaysHiddenWithAListButNoJudgedSince(t *testing.T) {
 	f := newFixture(t, "a", "b")
 	ctx := context.Background()
 	state := t.TempDir()
@@ -201,18 +201,6 @@ func TestMailWithAListButNoJudgedSinceIsShownAfterServeStarts(t *testing.T) {
 	if err := os.Rename(sp, filepath.Join(t.TempDir(), "moved")); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.adm.Deprovision(ctx, taddr("b")); err != nil {
-		t.Fatal(err)
-	}
-	shell, err := OpenClient(ctx, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var re *RefusedMessageError
-	if _, err := shell.Read(ctx, 1); !errors.As(err, &re) {
-		t.Fatalf("read #1 with no judged-since: %v: want a refusal", err)
-	}
-	shell.Close()
 	ep, _, stop := serveCfg(t, cfg)
 	waitAckFloor(t, ep, 1)
 	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
@@ -220,18 +208,29 @@ func TestMailWithAListButNoJudgedSinceIsShownAfterServeStarts(t *testing.T) {
 			break
 		}
 	}
-	stop()
 	if _, _, ok := readJudgedSince(sp); !ok {
 		t.Fatal("judged-since not written")
 	}
-	shell, err = OpenClient(ctx, cfg)
+	if _, err := f.client(t, "b").Send(ctx, tdot("a"), "after", 0); err != nil { // #2, after the new serve judged
+		t.Fatal(err)
+	}
+	waitAckFloor(t, ep, 2)
+	stop()
+	if err := f.adm.Deprovision(ctx, taddr("b")); err != nil {
+		t.Fatal(err)
+	}
+	shell, err := OpenClient(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer shell.Close()
-	m, err := shell.Read(ctx, 1)
-	if err != nil || m.Trust != sap.TrustUnknownSigner || string(m.Body) != "judged before" {
-		t.Fatalf("read #1 after serve restart: %+v %v", m, err)
+	var re *RefusedMessageError
+	if _, err := shell.Read(ctx, 1); !errors.As(err, &re) {
+		t.Fatalf("read #1 acked before the upgrade: %v: want a refusal", err)
+	}
+	m, err := shell.Read(ctx, 2)
+	if err != nil || m.Trust != sap.TrustUnknownSigner || string(m.Body) != "after" {
+		t.Fatalf("read #2 after the new serve: %+v %v: want it shown", m, err)
 	}
 }
 

@@ -266,8 +266,8 @@ func (e *Endpoint) bindRefusalsTo(id string) (string, error) {
 // judged this stream above the floor, and refused only what is listed" (judgedAndKept); a missing file says nothing
 // of who judged. floor reads the inbox consumer's ack floor now, called only when a list is built fresh (or, when that cannot be read,
 // the stream's last sequence: higher hides more). A list that was just created or rebuilt gets that floor, as mail acked before may have
-// been refused with the lost list; a list that exists for this stream with no judged-since file (an older serve kept
-// it from the start) gets floor 0. Both files matching is a no-op.
+// been refused with the lost list; a list that exists for this stream with no judged-since file (an older serve, which
+// may have lost and rebuilt it) gets that floor too: hide, do not trust an old list. Both files matching is a no-op.
 func (e *Endpoint) markJudging(id string, floor func() uint64) error {
 	if e.cfg.StateDir == "" {
 		return nil
@@ -279,10 +279,12 @@ func (e *Endpoint) markJudging(id string, floor func() uint64) error {
 	p := filepath.Join(dir, refusedSeqsFile)
 	sp := filepath.Join(dir, judgedSinceFile)
 	// The floor is a network round trip: read it before taking the package lock, and only when the list looks missing
-	// (rechecked under the lock).
+	// or has no judged-since file for this stream (both rechecked under the lock).
 	var floorVal uint64
 	haveFloor := false
 	if _, err := os.Stat(p); err != nil {
+		floorVal, haveFloor = floor(), true
+	} else if sid, _, ok := readJudgedSince(sp); !ok || sid != id {
 		floorVal, haveFloor = floor(), true
 	}
 	refusedMu.Lock()
@@ -300,8 +302,8 @@ func (e *Endpoint) markJudging(id string, floor func() uint64) error {
 			floorVal = floor()
 		}
 		// Judged-since first, list second: a crash between leaves a missing list, which the next start rebuilds. The
-		// "list exists, no judged-since: floor 0" case below is therefore never produced by this fresh-list path, nor
-		// by bindRefusalsTo: it is only a list an older serve wrote.
+		// "list exists, no judged-since" case below is therefore never produced by this fresh-list path, nor by
+		// bindRefusalsTo: it is only a list an older serve wrote.
 		if err := replaceFile(sp, []byte(id+" "+strconv.FormatUint(floorVal, 10)+"\n")); err != nil {
 			return err
 		}
@@ -310,7 +312,10 @@ func (e *Endpoint) markJudging(id string, floor func() uint64) error {
 	if sid, _, ok := readJudgedSince(sp); ok && sid == id {
 		return nil
 	}
-	return replaceFile(sp, []byte(id+" 0\n")) // a list from an older serve, reliable from the start
+	if !haveFloor { // judged-since vanished after the first look: rare, read it under the lock
+		floorVal = floor()
+	}
+	return replaceFile(sp, []byte(id+" "+strconv.FormatUint(floorVal, 10)+"\n")) // an older serve's list: hides what was acked before
 }
 
 // conservativeFloor is a judged-since floor that needs no network call: the stream's last sequence at bind, or seq when
