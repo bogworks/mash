@@ -455,8 +455,34 @@ func (h *fleetEnv) fillHistory(a sap.Address, pub string) {
 	}
 }
 
-// A pending rerun signs nothing, so a history one revision short of its cap does not stop it; a run that signs again is
-// refused on the same state.
+// A history whose entries carry max_issued_at has no cap for resign: from one short of the cap to past it, a run still
+// signs, and every entry written keeps carrying the key's newest issue time.
+func TestEndpointResignCoveredHistoryPastTheCap(t *testing.T) {
+	h := newFleetEnv(t)
+	a := ad("bob")
+	h.seed(a)
+	pub := userOf(t, h, a)
+	fakeResign(t, func(int) []apply.ConnzConn { return nil })
+	h.fillHistory(a, pub)
+	for i := 1; i <= 3; i++ {
+		_, errb, _ := h.run("endpoint", "resign", a.String(), "--wait", "0s", "--again")
+		if strings.Contains(errb, "is full") {
+			t.Fatalf("run %d refused: %q", i, errb)
+		}
+		if n := len(h.inboxMessages(a)); n != i {
+			t.Fatalf("run %d: inbox holds %d messages, want %d", i, n, i)
+		}
+	}
+	if n := h.issuedHistory(pub); n != store.IssuedHistory {
+		t.Fatalf("history holds %d, want the cap", n)
+	}
+	rec := h.issued()[pub]
+	if rec.MaxIssuedAt == "" || rec.MaxIssuedAt < rec.IssuedAt {
+		t.Errorf("newest entry: issued_at %q max_issued_at %q", rec.IssuedAt, rec.MaxIssuedAt)
+	}
+}
+
+// A pending rerun signs nothing, so a history at its cap does not stop it.
 func TestEndpointResignPendingRerunAtHistoryCap(t *testing.T) {
 	h := newFleetEnv(t)
 	a := ad("bob")
@@ -481,12 +507,6 @@ func TestEndpointResignPendingRerunAtHistoryCap(t *testing.T) {
 		t.Fatal("first run proved")
 	}
 	_, first := h.theMessage(a)
-	if _, errb, code := h.run("endpoint", "resign", a.String(), "--wait", "0s", "--again"); code == 0 || !strings.Contains(errb, "is full") || !strings.Contains(errb, "mashctl endpoint reissue") {
-		t.Fatalf("--again at the cap: %d %q", code, errb)
-	}
-	if n := len(h.inboxMessages(a)); n != 1 {
-		t.Fatalf("inbox holds %d messages after the refusal", n)
-	}
 	connected.Lock()
 	connected.on = true
 	connected.Unlock()
@@ -795,12 +815,9 @@ func TestEndpointResignRefusals(t *testing.T) {
 	h.seed(c)
 	cpub := userOf(t, h, c)
 	base := time.Now().Add(-2 * time.Hour)
-	for i := 0; i < store.IssuedHistory; i++ {
-		rec := store.Issued{PublicKey: cpub, Address: c.Flat(), Owner: c.Owner, Kind: store.IssuedEndpoint, Tags: []string{}, Purpose: store.PurposeIssue,
-			IssuedAt: base.Add(time.Duration(i) * time.Second).UTC().Format(time.RFC3339)}
-		if err := h.adminOf().RecordIssuedChecked(context.Background(), rec); err != nil {
-			break
-		}
+	for i := 0; i < store.IssuedHistory; i++ { // written as an older mashctl did: no max_issued_at
+		h.putOldIssued(store.Issued{PublicKey: cpub, Address: c.Flat(), Owner: c.Owner, Kind: store.IssuedEndpoint, Tags: []string{}, Purpose: store.PurposeIssue,
+			IssuedAt: base.Add(time.Duration(i) * time.Second).UTC().Format(time.RFC3339)})
 	}
 	refused("capped", c, "is full")
 }

@@ -361,8 +361,10 @@ func (r *resignRun) look(ctx context.Context) (resignSeen, error) {
 	}
 	// Room for another issue entry is needed only by a run that signs. A pending run signs nothing: it waits for the
 	// credential already sent and cancels the old one, so a full history does not stop it. Truncated also means the
-	// newest time may not cover every credential; for a pending run the pending entry is the newest, so that holds.
-	if s.pendingIat == 0 && (times.Truncated || (times.Limit > 0 && times.Revisions+1 >= times.Limit)) {
+	// newest time may not cover every credential; for a pending run the pending entry is the newest, so that holds. A
+	// covered history (a retained entry carries max_issued_at) has no such limit: the newest entry holds the key's
+	// newest issue time however many older ones were dropped.
+	if s.pendingIat == 0 && !times.Covered && (times.Truncated || (times.Limit > 0 && times.Revisions+1 >= times.Limit)) {
 		return s, r.refuse("the issue record of %s is full: it keeps %d entries of one key and a new one would drop the oldest; a reissue gives the endpoint a new key", addr, times.Limit).WithHint("mashctl endpoint reissue " + addr.String())
 	}
 	return s, nil

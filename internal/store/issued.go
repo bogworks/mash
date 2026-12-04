@@ -118,6 +118,12 @@ type Issued struct {
 	Purpose string `json:"purpose,omitempty"`
 	// RevokedAt is RFC 3339, UTC: when mash revoked the key. Omitted while unset; once set it is never cleared.
 	RevokedAt string `json:"revoked_at,omitempty"`
+	// MaxIssuedAt is RFC 3339, UTC: the greatest issued_at of this key over this entry and every entry written before
+	// it. Every write carries it (the admin package sets it under the revision check), so the newest retained entry
+	// holds the key's newest issue time even after the bucket dropped the older revisions. An entry written by an
+	// older mashctl has none; a key whose chain could not be started honestly (its record was written only by an
+	// older mashctl and already held IssuedHistory entries) has none either.
+	MaxIssuedAt string `json:"max_issued_at,omitempty"`
 }
 
 // EffectivePurpose is Purpose, or PurposeIssue for a record written before the field existed. An unknown value is
