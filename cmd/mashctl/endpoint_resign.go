@@ -13,6 +13,7 @@ import (
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/nats-io/nkeys"
 
 	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/cliframe"
@@ -257,6 +258,8 @@ type resignSeen struct {
 	pub        string
 	floor      int64 // the credential is issued strictly after this Unix second
 	pendingIat int64 // the iat of a credential sent earlier and not yet cancelled-for, or 0
+	// pendingIssuer is the key that signed that credential, read from the mail the inbox holds; set with pendingIat.
+	pendingIssuer string
 }
 
 // refuse is a refusal: nothing was changed.
@@ -339,15 +342,19 @@ func (r *resignRun) look(ctx context.Context) (resignSeen, error) {
 		if !covered && time.Since(iat) < age {
 			s.pendingIat = iat.Unix()
 		}
-		// The mail may be gone (evicted, deleted) or never sent (the record is written before the mail): then there is
-		// nothing to wait for, and the run signs again, as --again does.
+		// The mail may be gone (evicted, deleted), never sent (the record is written before the mail), or not the
+		// credential the record names: then there is nothing to wait for, and the run signs again, as --again does.
+		// The mail is read, not just found, because proof names the key that signed it.
 		if s.pendingIat != 0 {
 			id := "credential-" + pub + "-" + strconv.FormatInt(s.pendingIat, 10)
-			held, err := r.adm.HasMail(ctx, addr, resignCredentialHeader, id, iat)
+			body, held, err := r.adm.MailByID(ctx, addr, resignCredentialHeader, id, iat)
 			if err != nil {
 				return s, epErrOf(addr, "server", admin.RewordUnavailable(err.Error()))
 			}
-			if !held {
+			if held {
+				s.pendingIssuer = r.pendingIssuerOf(body, pub, s.pendingIat)
+			}
+			if s.pendingIssuer == "" {
 				s.pendingIat = 0
 			}
 		}
@@ -359,6 +366,25 @@ func (r *resignRun) look(ctx context.Context) (resignSeen, error) {
 		return s, r.refuse("the issue record of %s is full: it keeps %d entries of one key and a new one would drop the oldest; a reissue gives the endpoint a new key", addr, times.Limit).WithHint("mashctl endpoint reissue " + addr.String())
 	}
 	return s, nil
+}
+
+// pendingIssuerOf is the issuer of the credential in body when it is the credential of the key pub issued at iat for
+// the account of this run, and "" when it is anything else. DecodeUserClaims verifies the signature against the claimed
+// issuer. The account is judged as the receiver does (internal/credswap): the account is the issuer_account when the
+// JWT names one, else the issuer, and the issuer must be an account key.
+func (r *resignRun) pendingIssuerOf(body []byte, pub string, iat int64) string {
+	uc, err := jwt.DecodeUserClaims(strings.TrimSpace(string(body)))
+	if err != nil || uc.Subject != pub || uc.IssuedAt != iat || !nkeys.IsValidPublicAccountKey(uc.Issuer) {
+		return ""
+	}
+	acct := uc.IssuerAccount
+	if acct == "" {
+		acct = uc.Issuer
+	}
+	if acct != r.acct {
+		return ""
+	}
+	return uc.Issuer
 }
 
 func slicesHas(l []string, v string) bool {
@@ -442,10 +468,7 @@ func epResign(in *epInput, env func(string) string, lookup config.Lookup, stderr
 		unlock()
 		res.delivered, res.iat = true, seen.pendingIat
 	}
-	issuer, err := r.issuer(uc)
-	if err != nil {
-		return res, cliframe.Failf("%v", err)
-	}
+	issuer := r.issuer(uc, seen)
 
 	res.proved = r.waitProof(probe, seen.pub, issuer, res.iat, in.wait)
 	if !res.proved {
@@ -463,15 +486,14 @@ func parentDir(path string) string {
 	return "."
 }
 
-// issuer is the key that signed the credential when this run signed it. On a pending rerun there is no JWT in hand and
-// today's signing key may not be the one that signed it, so it is "" and proof matches by key and iat only. That is
-// sound: every credential this verb records for a key is issued strictly after every earlier issue and revocation of
-// that key (the floor in sign), so key and iat name the recorded credential.
-func (r *resignRun) issuer(uc *jwt.UserClaims) (string, error) {
+// issuer is the key that signed the credential this run waits for: the one it signed, or on a pending rerun the one
+// that signed the mail the inbox holds (look read it). Proof names it, so a JWT of the same key and iat from another
+// signer is not proof.
+func (r *resignRun) issuer(uc *jwt.UserClaims, seen resignSeen) string {
 	if uc != nil {
-		return uc.Issuer, nil
+		return uc.Issuer
 	}
-	return "", nil
+	return seen.pendingIssuer
 }
 
 // signAndSend signs the new credential under the name's lock, records it, and mails it to the endpoint. The record is
@@ -568,8 +590,8 @@ func (r *resignRun) sign(seen resignSeen) (*jwt.UserClaims, string, error) {
 	return nil, "", r.refuse("the credential for %s was not issued after the newest issue or cancellation time of its key: check this machine's clock", r.addr)
 }
 
-// waitProof reads the connections until the endpoint is seen using the credential (key and iat match, and the issuer
-// when it is known) or wait has passed. It reads at least once. A read that fails counts as not seen.
+// waitProof reads the connections until the endpoint is seen using the credential (key, issuer and iat match) or wait
+// has passed. It reads at least once. A read that fails counts as not seen.
 func (r *resignRun) waitProof(probe connProbe, pub, issuer string, iat int64, wait time.Duration) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), wait+applyDeadline)
 	defer cancel()
@@ -589,7 +611,7 @@ func (r *resignRun) waitProof(probe connProbe, pub, issuer string, iat int64, wa
 }
 
 // connectedWith reports whether some server shows a connection of the key pub whose JWT was signed by issuer and issued
-// at iat. An empty issuer means any issuer (a pending rerun does not know it). The key alone is not proof: the old
+// at iat. An empty issuer means any issuer; resign always names one. The key alone is not proof: the old
 // credential has the same key.
 func connectedWith(sc connScan, pub, issuer string, iat int64) bool {
 	for _, s := range sc.Conns {
