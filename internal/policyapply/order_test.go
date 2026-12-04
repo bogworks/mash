@@ -256,8 +256,7 @@ func newWorld14For(t *testing.T, target listset.ListSet) *world14 {
 		Signers: w.k.signers, PreviousSigners: w.k.signers,
 		OldKeys: map[string][]OldKey{"foo.c.core": {{PublicKey: w.k.revoked}}, "foo.c.docs": {}},
 		Signer: SignerFuncs{
-			SignPreviousFn: func(_ PreviousClaims, revoked []string) (string, error) { return w.k.build(t, w.c1, revoked...), nil },
-			SignFn:         func(_ listset.Record, c *listset.Compiled) (string, error) { return w.k.build(t, c, w.k.revoked), nil },
+			SignFn: func(_ listset.Record, c *listset.Compiled) (string, error) { return w.k.build(t, c, w.k.revoked), nil },
 		},
 	}
 	return w

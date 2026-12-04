@@ -21,10 +21,10 @@ import (
 var ErrSignedMismatch = errors.New("what was signed is not the compiled output that was accepted")
 
 // ErrPendingGeneration is returned by Run when a generation is pending and the submission is not that same content.
-// A pending generation is one whose JWT was pushed but did not pass the gate and was not rolled back, so it may still
+// A pending generation is one whose JWT was pushed but did not pass the gate, so it may still
 // be visible on servers. The operator resolves it by resubmitting the same list set: Run pushes and gates again and,
-// when applied, commits it and clears the pending record. Rolling back is Converge's work, which clears the record when
-// every server is back on the previous generation; this change offers no other way out.
+// when applied, commits it and clears the pending record. Recovery only finishes forward: no write re-pushes an
+// older account record, so the pending record is never cleared by pushing the previous generation back.
 var ErrPendingGeneration = errors.New("a generation is pending: resubmit the same list set")
 
 // ErrAccountJWTTooLarge is returned by Run when the signed account JWT exceeds policy.AccountJWTLimit. Nothing is
@@ -39,29 +39,15 @@ var ErrPreviousMismatch = errors.New("the previous compiled output is not the ge
 // ErrNoSigner is returned by Run when RunInput.Signer is nil. Nothing is pushed.
 var ErrNoSigner = errors.New("no signer")
 
-// PreviousClaims is what SignPrevious is given about the generation in force.
-type PreviousClaims struct {
-	// JWT is the previous signed account JWT in force: the one the ledger stored when that generation was committed.
-	JWT string
-	// RevokeAt, when a key has an entry, is the time its revocation is stamped at when that is later than now;
-	// otherwise (no entry, or an earlier time) the revocation is stamped now. A reconcile plan sets it, because a
-	// connected credential issued in the future must be revoked at or after its issue time.
-	RevokeAt map[string]time.Time
-}
-
 // Signer signs account JWTs. Signing is the caller's: Run never holds a key.
 type Signer interface {
 	// Sign builds the target account JWT for rec from c (its own copy).
 	Sign(rec listset.Record, c *listset.Compiled) (accountJWT string, err error)
-	// SignPrevious re-signs the previous generation's account JWT (prev, the one in force) with every key in revoked
-	// also revoked, with the same keys. It must not read the servers.
-	SignPrevious(prev PreviousClaims, revoked []string) (accountJWT string, err error)
 }
 
-// SignerFuncs adapts two functions to a Signer. A nil function fails with an error when called.
+// SignerFuncs adapts a function to a Signer. A nil function fails with an error when called.
 type SignerFuncs struct {
-	SignFn         func(rec listset.Record, c *listset.Compiled) (string, error)
-	SignPreviousFn func(prev PreviousClaims, revoked []string) (string, error)
+	SignFn func(rec listset.Record, c *listset.Compiled) (string, error)
 }
 
 // Sign implements Signer.
@@ -70,14 +56,6 @@ func (s SignerFuncs) Sign(rec listset.Record, c *listset.Compiled) (string, erro
 		return "", errors.New("SignerFuncs: no SignFn")
 	}
 	return s.SignFn(rec, c)
-}
-
-// SignPrevious implements Signer.
-func (s SignerFuncs) SignPrevious(prev PreviousClaims, revoked []string) (string, error) {
-	if s.SignPreviousFn == nil {
-		return "", errors.New("SignerFuncs: no SignPreviousFn")
-	}
-	return s.SignPreviousFn(prev, revoked)
 }
 
 // Ledger holds the record in force. It changes only after the gate passes.
@@ -91,7 +69,7 @@ type Ledger interface {
 	// CompareAndCommit replaces the record in force with rec if the generation in force is base, atomically, and
 	// otherwise fails with an error matching listset.ErrStaleBase.
 	CompareAndCommit(base uint64, rec listset.Record) error
-	// Pending returns the pending generation: pushed, not applied, not rolled back. ok is false when none.
+	// Pending returns the pending generation: pushed, not applied. ok is false when none.
 	Pending() (rec listset.Record, ok bool, err error)
 	// SetPending records rec as pending, replacing any other.
 	SetPending(rec listset.Record) error
@@ -109,9 +87,8 @@ type InForceDetail struct {
 }
 
 // DetailLedger is a Ledger that also keeps the signed JWT and the list set of the generation in force. Run uses it,
-// when the ledger is one, to commit them with the record and to read the JWT in force for a rollback (it is what
-// PreviousClaims carries); Apply reads the list set to compile the previous generation. A ledger that is not one
-// cannot roll back: Run reports a rollback failure, as for nothing in force. MemLedger and KVLedger are.
+// when the ledger is one, to commit them with the record and to keep the JWT in force, whose revocations every
+// later generation keeps; Apply reads the list set to compile the previous generation. MemLedger and KVLedger are.
 type DetailLedger interface {
 	Ledger
 	// CompareAndCommitDetail is CompareAndCommit that stores d with rec.
@@ -140,16 +117,6 @@ type CommitSizeChecker interface {
 	// CheckCommitSize returns an error when committing rec with jwt as the JWT in force and ls as its list set would
 	// write a value over the ledger's limit. It writes nothing.
 	CheckCommitSize(rec listset.Record, jwt string, ls listset.ListSet) error
-}
-
-// RollbackLedger is a DetailLedger that can record a confirmed rollback: every server is back on the previous
-// generation, holding the rollback JWT. Run uses it, when the ledger is one, instead of ClearPending after a
-// rollback. MemLedger and KVLedger are.
-type RollbackLedger interface {
-	DetailLedger
-	// CommitRollback stores jwt as the JWT in force, leaving the record in force and its list set unchanged, and
-	// clears the pending record, in one write where the store allows.
-	CommitRollback(jwt string) error
 }
 
 // MemLedger is an in-memory Ledger, safe for concurrent use. It is process-local: see the package comment.
@@ -264,15 +231,6 @@ func (l *MemLedger) PendingJWT() (string, error) {
 	return l.pendJWT, nil
 }
 
-// CommitRollback implements RollbackLedger.
-func (l *MemLedger) CommitRollback(jwt string) error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.detail.JWT = jwt
-	l.pending, l.hasPend, l.pendJWT = listset.Record{}, false, ""
-	return nil
-}
-
 // ClearPending implements Ledger.
 func (l *MemLedger) ClearPending() error {
 	l.mu.Lock()
@@ -281,91 +239,20 @@ func (l *MemLedger) ClearPending() error {
 	return nil
 }
 
-// Converge gates the target and, when servers do not all hold it, finishes the push: it pushes targetJWT again. If
-// the push fails or some server still lacks the target it pushes the previous generation so every server is back on
-// one generation, and gates again. It never rolls back when every server already holds the target but a check fails:
-// that is one generation, reported partial with the failures.
-//
-// signPrevious builds the rollback JWT. It is called only when a rollback is needed, with in.Expect.RevokedKeys (every
-// key the change revokes, sorted and unique), and must return the previous generation's account JWT with every one of
-// them revoked: a revocation is never lowered or removed. Before anything is pushed Converge decodes the result and
-// checks that it carries the previous generation and every key in the list. If it does not, or signPrevious fails, the
-// rollback is not pushed and a rollback failure is added (fail closed: the servers stay as they are, partial, nothing
-// in force). The returned Status is the final gate result; it is applied only if the target is.
-func Converge(ctx context.Context, in GateInput, targetJWT string, signPrevious func(revoked []string) (accountJWT string, err error)) (Status, error) {
-	st, _, err := converge(ctx, in, targetJWT, signPrevious, map[string]bool{})
-	return st, err
-}
-
-// converge is Converge that also returns the rollback JWT it pushed ("" when none was pushed), and records in acked
-// each server that acknowledged a push of the target with OK.
-func converge(ctx context.Context, in GateInput, targetJWT string, signPrevious func(revoked []string) (accountJWT string, err error), acked map[string]bool) (Status, string, error) {
+// converge gates the target and, when servers do not all hold it, finishes the push forward: it pushes targetJWT
+// again and gates again. It never pushes an older account record: no write re-pushes a previous generation, so a
+// server that still does not hold the target stays as it is and the status is partial. It records in acked each
+// server that acknowledged a push of the target with OK.
+func converge(ctx context.Context, in GateInput, targetJWT string, acked map[string]bool) (Status, error) {
 	st, err := Gate(ctx, in)
 	if err != nil || st.State == StateApplied || onTarget(st, in.Record.Generation) {
-		return st, "", err
+		return st, err
 	}
 	if ferr := CheckBeforeWrite(ctx, FencePush); ferr != nil {
-		return withFence(st, ferr), "", ferr
+		return withFence(st, ferr), ferr
 	}
-	if pushed(ctx, in, targetJWT, acked) {
-		if st, err = Gate(ctx, in); err != nil || st.State == StateApplied || onTarget(st, in.Record.Generation) {
-			return st, "", err
-		}
-	}
-	failRollback := func(detail string) (Status, string, error) {
-		st.Failing = append(st.Failing, Failure{Check: CheckRollback, Detail: detail})
-		sortFailures(st.Failing)
-		return st, "", nil
-	}
-	if signPrevious == nil || in.Previous == nil {
-		return failRollback("servers hold different generations and there is no previous generation to push back")
-	}
-	// The target JWT may carry revocations beyond the run's list (the keys AfterPush revoked): the rollback keeps those too.
-	keep := in.Expect.RevokedKeys
-	if tc, terr := jwt.DecodeAccountClaims(targetJWT); terr == nil {
-		keep = slices.Concat(keep, slices.Collect(maps.Keys(tc.Revocations)))
-	}
-	revoked := slices.Compact(slices.Sorted(slices.Values(keep)))
-	prevTok, err := signPrevious(slices.Clone(revoked))
-	if err != nil {
-		return failRollback(fmt.Sprintf("servers hold different generations and the previous generation could not be signed: %v", err))
-	}
-	if len(prevTok) > policy.AccountJWTLimit {
-		return failRollback(fmt.Sprintf("rollback JWT is %d bytes, over the limit of %d, not pushed", len(prevTok), policy.AccountJWTLimit))
-	}
-	claims, derr := jwt.DecodeAccountClaims(prevTok)
-	if derr != nil {
-		return failRollback(fmt.Sprintf("rollback JWT does not decode, not pushed: %v", derr))
-	}
-	if g, ok := generationOfClaims(claims, []Candidate{{Generation: in.Previous.Generation, Compiled: in.Previous.Compiled, Kept: in.Previous.Kept, Plain: in.Previous.Plain, RequiredPlain: in.Previous.RequiredPlain}}); !ok || g != in.Previous.Generation {
-		return failRollback(fmt.Sprintf("rollback JWT does not carry generation %d, not pushed", in.Previous.Generation))
-	}
-	var missing []string
-	for _, k := range revoked {
-		if _, has := claims.Revocations[k]; !has {
-			missing = append(missing, k)
-		}
-	}
-	if len(missing) > 0 {
-		return failRollback("rollback JWT would un-revoke keys, not pushed; missing revocations: " + strings.Join(missing, ", "))
-	}
-	// A revocation is never lowered: no key may be revoked at an earlier time than in the target JWT or in the JWT in force.
-	if err := keepsRevocations(targetJWT, true, prevTok); err != nil {
-		return failRollback("rollback JWT would lower a revocation of the target, not pushed: " + err.Error())
-	}
-	if in.PreviousJWT != "" {
-		if err := keepsRevocations(in.PreviousJWT, true, prevTok); err != nil {
-			return failRollback("rollback JWT would lower a revocation in force, not pushed: " + err.Error())
-		}
-	}
-	// A server holding the rollback carries the previous generation plus extra revocations; GenerationOf needs the
-	// candidate's own revocations to be a subset, so in.Previous still matches it. A failed push back shows in the gate below: servers keep the generations they hold.
-	if ferr := CheckBeforeWrite(ctx, FenceRollback); ferr != nil {
-		return withFence(st, ferr), "", ferr
-	}
-	pushed(ctx, in, prevTok, nil)
-	gst, gerr := Gate(ctx, in)
-	return gst, prevTok, gerr
+	pushed(ctx, in, targetJWT, acked)
+	return Gate(ctx, in)
 }
 
 // onTarget says every server holds the target, so there is nothing to converge.
@@ -377,9 +264,6 @@ func onTarget(st Status, gen uint64) bool {
 	}
 	return len(st.Servers) > 0
 }
-
-// backOn says every server holds generation gen (the previous one): the push is rolled back everywhere.
-func backOn(st Status, gen uint64) bool { return onTarget(st, gen) }
 
 // pushed sends tok to every server and reports whether the push was acknowledged by all of them without error. Each
 // server that answered OK is recorded in acked, when it is not nil.
@@ -421,7 +305,6 @@ const (
 	FenceRevoke    = "revoke"
 	FenceProvision = "provision"
 	FenceCommit    = "commit"
-	FenceRollback  = "rollback"
 )
 
 // RunInput is one submission.
@@ -439,10 +322,7 @@ type RunInput struct {
 	// Previous is the Compiled of the generation in force (nil when none); PreviousRevoked are the keys it revokes.
 	Previous        *listset.Compiled
 	PreviousRevoked []string
-	// Signer signs the target (Sign) and the rollback (SignPrevious). Required. Run calls SignPrevious only when a
-	// rollback is needed, with the previous JWT in force from the ledger (see DetailLedger) and the union of
-	// RevokedKeys and the keys AfterPush revoked (sorted, unique). Converge refuses to push a result that lacks the
-	// previous generation or any of those keys. With no previous JWT stored the rollback fails closed.
+	// Signer signs the target (Sign). Required. Nothing signs a previous generation: no write re-pushes an older record.
 	Signer Signer
 	// RevokedKeys are the user public keys this change revokes.
 	RevokedKeys []string
@@ -451,8 +331,11 @@ type RunInput struct {
 	Signers         map[string]string
 	PreviousSigners map[string]string
 	// KeptSigners are the scoped signing keys of other owners (group -> public key) that stay in the account JWT of
-	// the target, of the previous generation and of the rollback (see Candidate.Kept).
+	// the target, and of the previous generation (see Candidate.Kept).
 	KeptSigners map[string]string
+	// ForeignSigners are another tool's scoped signing keys (public key -> ScopeKey) that the account JWT carries
+	// unchanged (see Candidate.Foreign).
+	ForeignSigners map[string]string
 	// PlainSigners are mash's own plain signing keys that may stand in the account JWT (see Candidate.Plain).
 	PlainSigners []string
 	// RequiredPlainSigners must be present and unscoped in the account JWT (see Candidate.RequiredPlain).
@@ -475,11 +358,10 @@ type RunInput struct {
 	AfterPush func(ctx context.Context) (revoked map[string][]string, notConnected []string, finalJWT string, err error)
 	// BeforeWrite, if set, is the fencing hook of a caller that holds a lock which could expire during a long run
 	// (a lock on the account). It is called immediately before each protected write with its label:
-	// FencePush ("push": the target account JWT push, and any re-push of it in Converge), FenceRevoke ("revoke":
+	// FencePush ("push": the target account JWT push, and any re-push of it in the forward finish), FenceRevoke ("revoke":
 	// each revocation push, made through the Revoker of RotationsAfterPush; a custom AfterPush calls
 	// CheckBeforeWrite itself), FenceProvision ("provision": before Provisioner.CreateInbox and before
-	// IssueCredential), FenceCommit ("commit": before the ledger commit) and FenceRollback ("rollback": before the
-	// rollback push in Converge). If it returns an error the write is not made, nothing later is, and the run
+	// IssueCredential), FenceCommit ("commit": before the ledger commit). If it returns an error the write is not made, nothing later is, and the run
 	// returns an error wrapping a *FenceError (errors.Is matches the hook's error). Before the first push nothing
 	// happened and the Status is empty. After the target was pushed the generation is pending, as for any other
 	// post-push failure, and the Status is partial, not in force, with a CheckFence failure naming the step. The
@@ -568,6 +450,42 @@ func writeStatus(ctx context.Context, l Ledger, st Status, err error) error {
 	return err
 }
 
+// SignerKeys is optionally implemented by a Signer that can read the signing keys the account JWT keeps beside the
+// target's own: other owners' scoped keys (Kept, for the generation being applied), mash's plain keys (Plain) and
+// another tool's scoped keys (Foreign). Run fills the RunInput lists the caller left nil from it.
+type SignerKeys interface {
+	Kept(ctx context.Context, generation uint64) (map[string]string, error)
+	Plain(ctx context.Context) ([]string, error)
+	Foreign(ctx context.Context) (map[string]string, error)
+}
+
+// fillSigners returns in with KeptSigners, PlainSigners and ForeignSigners read from in.Signer (when it implements
+// SignerKeys) for each the caller left nil. A list the caller set, even empty and non-nil, is kept. in is a copy, so
+// the caller's RunInput is not modified. A read error is returned wrapped; nothing has been pushed yet.
+func fillSigners(ctx context.Context, in RunInput, generation uint64) (RunInput, error) {
+	sk, ok := in.Signer.(SignerKeys)
+	if !ok {
+		return in, nil
+	}
+	var err error
+	if in.KeptSigners == nil {
+		if in.KeptSigners, err = sk.Kept(ctx, generation); err != nil {
+			return in, fmt.Errorf("read the kept signing keys for generation %d: %w", generation, err)
+		}
+	}
+	if in.PlainSigners == nil {
+		if in.PlainSigners, err = sk.Plain(ctx); err != nil {
+			return in, fmt.Errorf("read the plain signing keys: %w", err)
+		}
+	}
+	if in.ForeignSigners == nil {
+		if in.ForeignSigners, err = sk.Foreign(ctx); err != nil {
+			return in, fmt.Errorf("read the foreign signing keys: %w", err)
+		}
+	}
+	return in, nil
+}
+
 // runLocked is the body of a run; the caller holds the ledger lease.
 func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) {
 	if in.Signer == nil {
@@ -610,6 +528,10 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 			return Status{}, err
 		}
 		return st, nil
+	}
+
+	if in, err = fillSigners(ctx, in, rec.Generation); err != nil {
+		return Status{}, err
 	}
 
 	if ps := listset.SizeCheck(compiled, in.ServerLimits); len(ps) > 0 {
@@ -656,7 +578,7 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 	if acc != nil {
 		*acc = Accepted{Record: rec, Compiled: frozen, Expect: expect}
 	}
-	if g, ok := GenerationOf(tok, []Candidate{{Generation: rec.Generation, Compiled: frozen, RevokedKeys: expect.RevokedKeys, Signers: in.Signers, Kept: in.KeptSigners, Plain: in.PlainSigners, RequiredPlain: in.RequiredPlainSigners}}); !ok || g != rec.Generation {
+	if g, ok := GenerationOf(tok, []Candidate{{Generation: rec.Generation, Compiled: frozen, RevokedKeys: expect.RevokedKeys, Signers: in.Signers, Kept: in.KeptSigners, Foreign: in.ForeignSigners, Plain: in.PlainSigners, RequiredPlain: in.RequiredPlainSigners}}); !ok || g != rec.Generation {
 		return Status{}, fmt.Errorf("%w: the account JWT does not carry generation %d", ErrSignedMismatch, rec.Generation)
 	}
 	// A retry of the pending content keeps every revocation the earlier attempt pushed, as well as those in force.
@@ -723,11 +645,10 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 	}
 	gi := GateInput{
 		Cluster: in.Cluster, Prober: in.Prober, Witnesses: in.Witnesses, Account: in.Account, Inventory: in.Inventory,
-		Record: rec, Compiled: frozen, Expect: expect, Signers: in.Signers, KeptSigners: in.KeptSigners, PlainSigners: in.PlainSigners, RequiredPlainSigners: in.RequiredPlainSigners, TargetJWT: tok, OldKeys: oldKeysNow, Now: in.Now,
-		PreviousJWT: prevJWT,
+		Record: rec, Compiled: frozen, Expect: expect, Signers: in.Signers, KeptSigners: in.KeptSigners, ForeignSigners: in.ForeignSigners, PlainSigners: in.PlainSigners, RequiredPlainSigners: in.RequiredPlainSigners, TargetJWT: tok, OldKeys: oldKeysNow, Now: in.Now,
 	}
 	if in.Previous != nil {
-		gi.Previous = &Candidate{Generation: base.Generation, Compiled: in.Previous, RevokedKeys: in.PreviousRevoked, Signers: in.PreviousSigners, Kept: in.KeptSigners, Plain: in.PlainSigners, RequiredPlain: in.RequiredPlainSigners}
+		gi.Previous = &Candidate{Generation: base.Generation, Compiled: in.Previous, RevokedKeys: in.PreviousRevoked, Signers: in.PreviousSigners, Kept: in.KeptSigners, Foreign: in.ForeignSigners, Plain: in.PlainSigners, RequiredPlain: in.RequiredPlainSigners}
 	}
 	if in.OnStatus != nil {
 		in.OnStatus(newStatus(rec, StateApplying, in.Now))
@@ -805,9 +726,9 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 			return Status{}, errors.Join(fmt.Errorf("%w: the account JWT after the revocations is %d bytes, limit %d", ErrAccountJWTTooLarge, len(finalJWT), policy.AccountJWTLimit), perr)
 		}
 		if finalJWT != "" {
-			// The servers hold finalJWT, not tok: it is what is stored at commit, what a later rollback builds on and
-			// what Converge pushes again. It must still be the target and carry every revocation.
-			if g, ok := GenerationOf(finalJWT, []Candidate{{Generation: rec.Generation, Compiled: frozen, RevokedKeys: gi.Expect.RevokedKeys, Signers: in.Signers, Kept: in.KeptSigners, Plain: in.PlainSigners, RequiredPlain: in.RequiredPlainSigners}}); !ok || g != rec.Generation {
+			// The servers hold finalJWT, not tok: it is what is stored at commit, and
+			// what the forward finish pushes again. It must still be the target and carry every revocation.
+			if g, ok := GenerationOf(finalJWT, []Candidate{{Generation: rec.Generation, Compiled: frozen, RevokedKeys: gi.Expect.RevokedKeys, Signers: in.Signers, Kept: in.KeptSigners, Foreign: in.ForeignSigners, Plain: in.PlainSigners, RequiredPlain: in.RequiredPlainSigners}}); !ok || g != rec.Generation {
 				perr := setPending(tok)
 				return Status{}, errors.Join(fmt.Errorf("%w: the account JWT after the revocations does not carry generation %d with every revoked key", ErrSignedMismatch, rec.Generation), perr)
 			}
@@ -823,13 +744,7 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 			gi.TargetJWT = finalJWT // the servers hold exactly this token
 		}
 	}
-	var signPrevious func(revoked []string) (string, error)
-	if prevJWT != "" {
-		signPrevious = func(revoked []string) (string, error) {
-			return in.Signer.SignPrevious(PreviousClaims{JWT: prevJWT}, revoked)
-		}
-	}
-	st, rollbackJWT, err := converge(ctx, gi, tok, signPrevious, acked)
+	st, err := converge(ctx, gi, tok, acked)
 	if err == nil && st.State == StateApplied {
 		// Holding the target is not enough: every server must have acknowledged it.
 		for _, sv := range st.Servers {
@@ -856,38 +771,7 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 		// pending: only a resubmission of the same content may follow. A not-connected run is pending too, even when
 		// the servers are back on the previous generation: the old keys are already revoked, so the previous
 		// generation is not a place to return to.
-		var perr error
-		if err == nil && len(notConnected) == 0 && backOn(st, base.Generation) {
-			// Generation alone does not confirm the rollback: a server that kept the previous generation because the
-			// rollback push failed lacks the rollback's revocations.
-			if rollbackJWT != "" {
-				if lacking, why := rollbackLacking(ctx, in, rollbackJWT); len(lacking) > 0 || why != "" {
-					if len(lacking) == 0 {
-						st.Failing = append(st.Failing, Failure{Check: CheckRollback, Detail: why})
-					}
-					for _, n := range lacking {
-						st.Failing = append(st.Failing, Failure{Server: n, Check: CheckRollback,
-							Detail: "holds the previous generation without every revocation of the rollback JWT"})
-					}
-					sortFailures(st.Failing)
-					st.State, st.InForce = StatePartial, false
-					perr = setPending(rollbackJWT)
-					if perr != nil {
-						err = perr
-					}
-					return withFence(st, err), err
-				}
-			}
-			// The servers may hold the rollback JWT, which can carry revocations the JWT in force lacks: it becomes the
-			// JWT in force (record and list set unchanged), so the next submission is signed from it.
-			if rl, ok := in.Ledger.(RollbackLedger); ok && rollbackJWT != "" {
-				perr = rl.CommitRollback(rollbackJWT)
-			} else {
-				perr = in.Ledger.ClearPending()
-			}
-		} else {
-			perr = setPending(tok)
-		}
+		perr := setPending(tok)
 		if err == nil {
 			err = perr
 		}
@@ -910,7 +794,7 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 		}
 	}
 	if ferr := CheckBeforeWrite(ctx, FenceCommit); ferr != nil {
-		// The target is on the servers and not committed: pending, so a later run can finish or roll back.
+		// The target is on the servers and not committed: pending, so a later run finishes it forward.
 		if perr := setPending(tok); perr != nil {
 			ferr = errors.Join(ferr, perr)
 		}
@@ -940,29 +824,6 @@ type beforeCommitError struct {
 
 func (e *beforeCommitError) Error() string { return e.err.Error() }
 func (e *beforeCommitError) Unwrap() error { return e.err }
-
-// rollbackLacking reads the servers' account JWTs after a rollback and returns the servers whose JWT does not revoke
-// every key rollbackJWT revokes, each at a time no earlier. why is set when the servers could not be read completely.
-func rollbackLacking(ctx context.Context, in RunInput, rollbackJWT string) (lacking []string, why string) {
-	set, err := in.Cluster.Servers(ctx)
-	if err != nil {
-		return nil, fmt.Sprintf("the server set could not be read to confirm the rollback: %v", err)
-	}
-	if !set.Complete(in.Inventory) {
-		return nil, "the server set is incomplete, so the rollback cannot be confirmed: " + set.Why(in.Inventory)
-	}
-	jwts, err := in.Cluster.AccountJWTs(ctx, in.Account)
-	if err != nil {
-		return nil, fmt.Sprintf("the servers' account JWTs could not be read to confirm the rollback: %v", err)
-	}
-	for _, n := range slices.Sorted(slices.Values(set.Names)) {
-		tok, ok := jwts[n]
-		if !ok || tok == "" || keepsRevocations(rollbackJWT, true, tok) != nil {
-			lacking = append(lacking, n)
-		}
-	}
-	return lacking, ""
-}
 
 // ServerRevocationJWTs is serverRevocationJWTs for a caller that is not Run (the first-list-set reconcile): the
 // non-empty account JWTs of every server, failing closed.
@@ -1073,7 +934,7 @@ func cloneCompiled(c *listset.Compiled) *listset.Compiled {
 }
 
 // FenceError is the error of a protected write that the BeforeWrite hook refused. What is the step label ("push",
-// "revoke", "provision", "commit" or "rollback"); Err is the hook's error. It wraps Err, so errors.Is matches it.
+// "revoke", "provision", or "commit"); Err is the hook's error. It wraps Err, so errors.Is matches it.
 type FenceError struct {
 	What string
 	Err  error
@@ -1084,7 +945,7 @@ func (e *FenceError) Unwrap() error { return e.Err }
 
 type beforeWriteKey struct{}
 
-// withBeforeWrite returns ctx carrying fn, so the code that writes deep inside a run (Converge, the Revoker that
+// withBeforeWrite returns ctx carrying fn, so the code that writes deep inside a run (the forward finish, the Revoker that
 // RotationsAfterPush hands to Rotate) asks it first. A nil fn returns ctx.
 func withBeforeWrite(ctx context.Context, fn func(ctx context.Context, what string) error) context.Context {
 	if fn == nil {

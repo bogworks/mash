@@ -31,7 +31,7 @@ type ApplyRequest struct {
 }
 
 // ErrNoProvisionMarkers is returned by Apply when neither deps.ProvisionMarkers nor the ledger keeps provisioning
-// markers (with or without a Provisioner): without them a rollback could expose an inbox the target refuses (REQ-015), so
+// markers (with or without a Provisioner): without them a pending generation's inbox is not tracked (REQ-015), so
 // Apply refuses before anything is pushed.
 var ErrNoProvisionMarkers = errors.New("no provisioning markers are kept")
 
@@ -39,7 +39,7 @@ var ErrNoProvisionMarkers = errors.New("no provisioning markers are kept")
 // is required, and so are ProvisionMarkers unless the Ledger implements them.
 type ApplyDeps struct {
 	// Ledger holds the record in force. To apply on top of a generation it must be a DetailLedger, so the previous
-	// Compiled and the JWT for a rollback can be read.
+	// Compiled and the JWT in force (whose revocations are kept) can be read.
 	Ledger Ledger
 	// Cluster pushes and reads the account JWT on the servers.
 	Cluster Cluster
@@ -47,7 +47,7 @@ type ApplyDeps struct {
 	Prober Prober
 	// Witnesses are the connections the gate observes through.
 	Witnesses Witnesses
-	// Signer signs the target and the rollback.
+	// Signer signs the target.
 	Signer Signer
 	// Account is the account's public key.
 	Account string
@@ -60,6 +60,9 @@ type ApplyDeps struct {
 	// KeptSigners are the scoped signing keys of other owners (group -> public key) that the account JWT keeps
 	// beside Signers (RunInput.KeptSigners). Without them a multi-owner account is never read as the target.
 	KeptSigners map[string]string
+	// ForeignSigners are another tool's scoped signing keys (public key -> ScopeKey) that the account JWT carries
+	// unchanged (RunInput.ForeignSigners).
+	ForeignSigners map[string]string
 	// PlainSigners are mash's own plain signing keys that stay in the account JWT (RunInput.PlainSigners).
 	PlainSigners []string
 	// RequiredPlainSigners must be present and unscoped in the account JWT (Candidate.RequiredPlain).
@@ -71,9 +74,9 @@ type ApplyDeps struct {
 	Provisioner Provisioner
 	// ProvisionMarkers keeps the provisioning markers of RunOrdered (see ProvisionMarkers). Always required, with or
 	// without a Provisioner, unless Ledger implements ProvisionMarkers itself; otherwise Apply refuses with
-	// ErrNoProvisionMarkers before anything is pushed. Apply always installs the rollback guard, also on the run without
-	// a Provisioner: a marker a crashed run left then refuses a rollback (ErrProvisioningMarker), though nothing can
-	// remove its inbox. Apply gives
+	// ErrNoProvisionMarkers before anything is pushed. Apply always installs the marker guard, also on the run without
+	// a Provisioner: a marker a crashed run left keeps the pending record from being cleared (ErrProvisioningMarker).
+	// A failed run only finishes forward and never rolls back. Apply gives
 	// the run the ledger wrapped with WithProvisionMarkers; DetailLedger and StatusWriter are kept, which are the only
 	// optional interfaces Run and RunOrdered use. The caller's own Ledger value is unchanged, so StatusReader and
 	// RefusalWriter stay available on it.
@@ -101,7 +104,7 @@ type ApplyDeps struct {
 // compiled list set of the generation in force, read from the ledger (DetailLedger.InForceListSet; none when nothing
 // is in force; ErrNoInForceListSet when something is and the ledger holds no list set), and PreviousSigners is
 // deps.Signers. The reads happen before Run takes the ledger's lock; if the generation in force changes in between,
-// Run's own check under the lock refuses the stale base before anything is pushed. The rollback JWT is the one the
+// Run's own check under the lock refuses the stale base before anything is pushed. The JWT in force is the one the
 // ledger stored (see Run). With deps.Provisioner set it calls RunOrdered, and the returned Status is the one of that
 // run. With deps.IssueRecord set, OldKeys is built from it (see oldKeysFromRecord); an incomplete inventory is refused before anything is pushed. Apply does not set RunInput.RevokedKeys or PreviousRevoked: keys a narrowing revokes are reported by
 // deps.AfterPush.
@@ -153,7 +156,7 @@ func Apply(ctx context.Context, req ApplyRequest, deps ApplyDeps) (Status, error
 		ListSet: req.ListSet, Received: req.Received,
 		Previous: prev, Signer: deps.Signer, OldKeys: oldKeys,
 		Signers: deps.Signers, PreviousSigners: deps.Signers,
-		KeptSigners: deps.KeptSigners, PlainSigners: deps.PlainSigners, RequiredPlainSigners: deps.RequiredPlainSigners,
+		KeptSigners: deps.KeptSigners, ForeignSigners: deps.ForeignSigners, PlainSigners: deps.PlainSigners, RequiredPlainSigners: deps.RequiredPlainSigners,
 		OldKeysFn: func(ctx context.Context) (map[string][]OldKey, error) {
 			return oldKeysFromRecord(ctx, deps.IssueRecord, prev, req.ListSet)
 		},
@@ -163,8 +166,8 @@ func Apply(ctx context.Context, req ApplyRequest, deps ApplyDeps) (Status, error
 		os, err := RunOrdered(ctx, in, deps.Provisioner)
 		return os.Status, err
 	}
-	// Without a Provisioner there is no remover, but a marker a crashed run left must still refuse a rollback: a retry
-	// that finds the gate failing would otherwise roll back and expose the inbox that run created.
+	// Without a Provisioner there is no remover, but a marker a crashed run left must still keep its generation
+	// pending: nothing is rolled back, a retry only finishes forward.
 	in, _ = withProvisionGuard(in, nil)
 	return Run(ctx, in)
 }

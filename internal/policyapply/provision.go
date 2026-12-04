@@ -12,13 +12,13 @@ import (
 // Provisioning markers (REQ-015).
 //
 // RunOrdered creates a new address's inbox only after the senders that must refuse it have passed the gate. If the
-// credential step then fails, the generation stays pending and the inbox stays. A later run of the same content may
-// find the gate failing and roll the target back: the previous generation is pushed again, the pending record is
-// cleared, and the new inbox remains, so a sender that the target refuses would reach the new address again.
+// credential step then fails, the generation stays pending and the inbox stays. A later run of the same content only
+// finishes forward: the target is pushed again and the pending record is cleared only when the generation commits.
+// No write re-pushes the previous generation (ADR 0205), so the new inbox is never left behind a rolled-back target.
 //
-// To make that impossible, a ledger that implements ProvisionMarkers persists, before every CreateInbox, a marker for
-// (address, generation). While a marker stands for the generation a run builds, RunOrdered refuses to roll back: the
-// FenceRollback write is refused and the pending record is not cleared, so the generation stays pending and the run
+// A ledger that implements ProvisionMarkers persists, before every CreateInbox, a marker for (address, generation).
+// While a marker stands for the generation a run builds, the pending record is not cleared, so the generation stays
+// pending and the run
 // fails (ErrProvisioningMarker). A marker stands until it is cleared: after the generation commits, or after the
 // Provisioner removed the inbox (InboxRemover.RemoveInbox), which is tried first when the Provisioner implements it.
 // A marker of another generation is not looked at: it belongs to a generation that was committed or replaced.
@@ -37,8 +37,8 @@ type ProvisionMarkers interface {
 	ClearProvisioning(address string, generation uint64) error
 }
 
-// InboxRemover is the optional interface of a Provisioner that can take a new address's inbox away again, which is what
-// lets a rollback proceed while a marker stands. RemoveInbox must be idempotent and must leave the address unable to
+// InboxRemover is the optional interface of a Provisioner that can take a new address's inbox away again, which clears
+// the marker. RemoveInbox must be idempotent and must leave the address unable to
 // receive (the inbox stream and consumer removed, or fenced).
 type InboxRemover interface {
 	RemoveInbox(ctx context.Context, address string) error
@@ -57,11 +57,11 @@ func verifiesOnly(prov Provisioner) bool {
 	return ok && v.VerifiesOnly()
 }
 
-// ErrProvisioningMarker is the error of a run that refused to roll back or clear its pending generation because an
-// inbox may exist that a rollback would expose to a sender the target refuses.
-var ErrProvisioningMarker = errors.New("an inbox was provisioned for the pending generation; it cannot be rolled back until the inbox is removed")
+// ErrProvisioningMarker is the error of a run that refused to clear its pending generation because an
+// inbox may exist for it.
+var ErrProvisioningMarker = errors.New("an inbox was provisioned for the pending generation; it stays pending until the inbox is removed")
 
-// provisionGuard decides whether the generation of a run may be rolled back.
+// provisionGuard decides whether the pending record of a run may be cleared.
 type provisionGuard struct {
 	ledger  Ledger
 	markers ProvisionMarkers
@@ -134,28 +134,11 @@ func (l optForward) CheckCommitSize(rec listset.Record, jwt string, ls listset.L
 	return nil
 }
 
-// commitRollback is RollbackLedger.CommitRollback of l, or ClearPending when l is not a RollbackLedger, which is what
-// Run does for such a ledger.
-func commitRollback(l Ledger, jwt string) error {
-	if rl, ok := l.(RollbackLedger); ok && jwt != "" {
-		return rl.CommitRollback(jwt)
-	}
-	return l.ClearPending()
-}
-
 // guardDetail, guardStatus and guardBoth keep the optional interfaces of the ledger a run was given, so wrapping does
-// not change what Run does with it. A guardDetail is a RollbackLedger: its CommitRollback is refused while a marker
-// stands, like ClearPending.
+// not change what Run does with it.
 type guardDetail struct {
 	guardLedger
 	dl DetailLedger
-}
-
-func (l guardDetail) CommitRollback(jwt string) error {
-	if err := l.g.release(context.Background()); err != nil {
-		return err
-	}
-	return commitRollback(l.guardLedger.Ledger, jwt)
 }
 
 func (l guardDetail) CompareAndCommitDetail(base uint64, rec listset.Record, d InForceDetail) error {
@@ -210,9 +193,6 @@ func withProvisionGuard(in RunInput, prov Provisioner) (RunInput, ProvisionMarke
 			if err := user(ctx, what); err != nil {
 				return err
 			}
-		}
-		if what == FenceRollback {
-			return g.release(ctx)
 		}
 		return nil
 	}

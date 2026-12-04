@@ -26,9 +26,6 @@ type GateInput struct {
 	Compiled *listset.Compiled
 	// Previous is the generation before the target, nil for the first.
 	Previous *Candidate
-	// PreviousJWT is the signed account JWT of the generation in force, when known; Converge refuses a rollback JWT that
-	// lowers a revocation time in it.
-	PreviousJWT string
 	// Expect is NewExpect for this change; its RevokedKeys are the target's.
 	Expect Expect
 	// Signers are the expected scoped signing keys of the target (see Candidate.Signers). Required: Gate fails
@@ -37,6 +34,9 @@ type GateInput struct {
 	// KeptSigners are the scoped signing keys of other owners (group -> public key) that the account JWT keeps beside
 	// Signers, for the target and the previous generation alike (see Candidate.Kept).
 	KeptSigners map[string]string
+	// ForeignSigners are another tool's scoped signing keys (public key -> ScopeKey) that the account JWT carries
+	// unchanged (see Candidate.Foreign).
+	ForeignSigners map[string]string
 	// PlainSigners are mash's own plain signing keys that may stand in the account JWT (see Candidate.Plain).
 	PlainSigners []string
 	// RequiredPlainSigners must be present and unscoped in the account JWT (see Candidate.RequiredPlain).
@@ -63,7 +63,7 @@ type OldKey struct {
 }
 
 func (in GateInput) target() Candidate {
-	return Candidate{Generation: in.Record.Generation, Compiled: in.Compiled, RevokedKeys: in.Expect.RevokedKeys, Signers: in.Signers, Kept: in.KeptSigners, Plain: in.PlainSigners, RequiredPlain: in.RequiredPlainSigners}
+	return Candidate{Generation: in.Record.Generation, Compiled: in.Compiled, RevokedKeys: in.Expect.RevokedKeys, Signers: in.Signers, Kept: in.KeptSigners, Foreign: in.ForeignSigners, Plain: in.PlainSigners, RequiredPlain: in.RequiredPlainSigners}
 }
 
 // Gate judges the target generation and reports it. It collects every failure rather than stopping at the first.

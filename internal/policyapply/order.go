@@ -23,7 +23,7 @@ import (
 // sender under the key is disconnected, not only the one whose reach changed (ADR 0097). RunOrdered pushes once for
 // the whole change, so the price is paid once per group, not once per sender.
 //
-// A rollback while an inbox may exist is refused: see ProvisionMarkers.
+// A failed run only finishes forward and never rolls back (ADR 0205): see ProvisionMarkers.
 //
 // Provisioning happens inside the run, after the gate reports applied and before the generation is committed. If a
 // step fails nothing is committed and the generation is pending: resubmitting the same list set pushes and gates again
@@ -225,7 +225,7 @@ var errProvisioning = errors.New("provisioning failed")
 func RunOrdered(ctx context.Context, in RunInput, prov Provisioner) (OrderedStatus, error) {
 	var out OrderedStatus
 	var acc Accepted
-	// Without markers a rollback could expose an inbox the target refuses (REQ-015): refuse before anything is pushed.
+	// Without markers the inboxes a pending generation made are not tracked (REQ-015): refuse before anything is pushed.
 	if prov != nil {
 		if _, ok := in.Ledger.(ProvisionMarkers); !ok {
 			return out, ErrNoProvisionMarkers

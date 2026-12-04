@@ -583,7 +583,7 @@ func at010Applied(t *testing.T) {
 
 // at010HeldBack: server s2 does not take the push. It is down while the push is made and restarts afterwards with its
 // resolver directory still holding the previous JWT; its resolver's sync interval is an hour, so it does not catch up
-// by itself. The gate says partial and names s2; Converge brings s2 to the target.
+// by itself. The gate says partial and names s2; the forward finish brings s2 to the target.
 func at010HeldBack(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
@@ -633,7 +633,7 @@ func at010HeldBack(t *testing.T) {
 		}
 	}
 
-	st, err = Converge(ctx, gi, j2, e.cur0(r))
+	st, err = converge(ctx, gi, j2, map[string]bool{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -649,11 +649,6 @@ func at010HeldBack(t *testing.T) {
 	}
 	e.checkProbesRevoked(ctx, r.minted())
 	e.refusedConnect(ctx, r.real)
-}
-
-// cur0 signs the previous generation, the one Converge would push back, with the revoked keys kept.
-func (e *at010Env) cur0(r *at010Run) func([]string) (string, error) {
-	return func(revoked []string) (string, error) { return e.account(r.c1, revoked...), nil }
 }
 
 // entries is every entry of the live issue record.

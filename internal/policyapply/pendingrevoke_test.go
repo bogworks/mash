@@ -53,7 +53,6 @@ func retryRun(w *world, l Ledger, k string, keep bool) RunInput {
 	if keep {
 		in.RevokedKeys = []string{w.k.revoked, k}
 		in.Signer = SignerFuncs{
-			SignPreviousFn: func(_ PreviousClaims, revoked []string) (string, error) { return w.k.build(w.t, w.c1, revoked...), nil },
 			SignFn: func(_ listset.Record, c *listset.Compiled) (string, error) {
 				return w.k.build(w.t, c, w.k.revoked, k), nil
 			},

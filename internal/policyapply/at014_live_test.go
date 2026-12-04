@@ -248,7 +248,6 @@ func TestAT014Live(t *testing.T) {
 		Account: e.acctPub, Inventory: 2, ListSet: at014Target(), Received: []byte("at014"),
 		Previous: c1, RevokedKeys: ex.RevokedKeys,
 		Signer: SignerFuncs{
-			SignPreviousFn: func(_ PreviousClaims, revoked []string) (string, error) { return e.account(c1, revoked...), nil },
 			SignFn: func(_ listset.Record, c *listset.Compiled) (string, error) {
 				// Nothing for foo.c.new exists when the JWT is signed, which is before the push.
 				if st, co, err := prov.inbox(ctx, "s1", "foo.c.new"); err != nil || st || co {
