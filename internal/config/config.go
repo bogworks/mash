@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/bogworks/mash/internal/features"
 	"github.com/bogworks/mash/internal/namerule"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/store"
@@ -67,7 +68,11 @@ type Config struct {
 	WakeAge   time.Duration
 	// WakeErr is why wake_count or wake_age is not valid (nil when both are); the setting is then at its default.
 	// Only mash serve refuses it, every other command ignores it.
-	WakeErr      error
+	WakeErr error
+	// Features is the experimental features that are on, each with where it was set (the --feature flag of serve,
+	// MASH_FEATURES, config.json "features"; the highest one that sets any gives the whole list), and the unknown
+	// names that were dropped.
+	Features     features.Set
 	WakeAgeText  string
 	AdminTimeout time.Duration // total deadline of one `mashctl` command (zero = 30s)
 	AdminCreds   string        // admin credentials for `mashctl`
@@ -142,6 +147,8 @@ type file struct {
 
 	WakeCount json.RawMessage `json:"wake_count"` // kept raw: a whole number only
 	WakeAge   json.RawMessage `json:"wake_age"`   // kept raw: a string such as "1h", or the number 0
+
+	Features json.RawMessage `json:"features"` // kept raw: a JSON array of strings
 
 	AdminCreds string `json:"admin_creds"`
 	SysCreds   string `json:"system_creds"`
@@ -559,6 +566,9 @@ func loadPicking(lookup Lookup, home string, autoPick bool) (Config, error) {
 		c.File = filepath.Join(dir, "config.json")
 	case !errors.Is(err, os.ErrNotExist):
 		return c, fmt.Errorf("mash: reading config: %w", err)
+	}
+	if err := c.loadFeatures(f, lookup); err != nil {
+		return c, err
 	}
 	// Relative paths in the file are relative to the config directory, not to wherever mash was started.
 	f.AdminCreds = inDir(dir, ExpandHome(f.AdminCreds, home))
@@ -1088,4 +1098,26 @@ func wakeAge(v string) (time.Duration, error) {
 		return d, nil
 	}
 	return 0, bad
+}
+
+// FeatureFlagKey is the lookup key mash serve answers with the values of its --feature flags, one per line. It is no
+// environment variable name, so the environment cannot set it.
+const FeatureFlagKey = "--feature"
+
+// loadFeatures reads the features: the --feature flags, else MASH_FEATURES, else config.json "features". A "features"
+// that is not a JSON array of strings is a configuration error. An unknown name is not: it is kept in Features.Unknown.
+func (c *Config) loadFeatures(f file, lookup Lookup) error {
+	var fromFile []string
+	if len(f.Features) > 0 && string(f.Features) != "null" {
+		if err := json.Unmarshal(f.Features, &fromFile); err != nil {
+			return fmt.Errorf("mash: config.json \"features\" %s is not a list of feature names, such as [\"events\"]", quoteSetting(strings.TrimSpace(string(f.Features))))
+		}
+	}
+	var fromFlag []string
+	if v, ok := lookup(FeatureFlagKey); ok && v != "" {
+		fromFlag = strings.Split(v, "\n")
+	}
+	envValue, _ := lookup("MASH_FEATURES")
+	c.Features = features.Resolve(fromFlag, envValue, fromFile)
+	return nil
 }

@@ -119,7 +119,7 @@ func TestStatusReadyOffline(t *testing.T) {
 		t.Fatalf("status: %+v", r)
 	}
 	j := runMash(w.env["a"], "status", "--json")
-	if j.code != 0 || j.out != `{"endpoint":"`+tTo("a")+`","ready":true,"online":false,"reason":null}`+"\n" || j.errs != "" {
+	if j.code != 0 || j.out != `{"endpoint":"`+tTo("a")+`","ready":true,"online":false,"reason":null,"features":[]}`+"\n" || j.errs != "" {
 		t.Fatalf("status --json: %+v", j)
 	}
 }
@@ -149,7 +149,7 @@ func TestStatusRefusedCredentials(t *testing.T) {
 		t.Fatalf("status: %+v", r)
 	}
 	j := runMash(env, "status", "--json")
-	if j.code != 1 || j.out != `{"endpoint":"`+tTo("a")+`","ready":false,"online":false,"reason":"the server refused its credentials"}`+"\n" || j.errs != "" {
+	if j.code != 1 || j.out != `{"endpoint":"`+tTo("a")+`","ready":false,"online":false,"reason":"the server refused its credentials","features":[]}`+"\n" || j.errs != "" {
 		t.Fatalf("status --json: %+v", j)
 	}
 }
@@ -518,7 +518,7 @@ func TestDegradedServeAnswersStatusAndDoctor(t *testing.T) {
 		}
 	}
 	r := s.call(t, 12, "status", `{}`)
-	if sc, _ := r["structuredContent"].(map[string]any); !reflect.DeepEqual(sc, map[string]any{"endpoint": nil, "ready": false, "online": false, "reason": "no endpoint is chosen for this session"}) {
+	if sc, _ := r["structuredContent"].(map[string]any); !reflect.DeepEqual(sc, map[string]any{"endpoint": nil, "ready": false, "online": false, "reason": "no endpoint is chosen for this session", "features": []any{}}) {
 		t.Fatalf("status structured %v", r)
 	}
 	r = s.call(t, 13, "doctor", `{}`)
@@ -567,7 +567,7 @@ func TestStatusAndDoctorUntrustedCertificate(t *testing.T) {
 		t.Fatalf("status: %+v", r)
 	}
 	j := runMash(env, "status", "--json")
-	if j.code != 1 || j.out != `{"endpoint":"`+tTo("a")+`","ready":false,"online":false,"reason":"`+text+`"}`+"\n" {
+	if j.code != 1 || j.out != `{"endpoint":"`+tTo("a")+`","ready":false,"online":false,"reason":"`+text+`","features":[]}`+"\n" {
 		t.Fatalf("status --json: %+v", j)
 	}
 	d := runMash(env, "doctor")
@@ -592,7 +592,7 @@ func TestStatusAndDoctorNotATLSServer(t *testing.T) {
 		t.Fatalf("status: %+v", r)
 	}
 	j := runMash(env, "status", "--json")
-	if j.code != 1 || j.out != `{"endpoint":"`+tTo("a")+`","ready":false,"online":false,"reason":"`+text+`"}`+"\n" {
+	if j.code != 1 || j.out != `{"endpoint":"`+tTo("a")+`","ready":false,"online":false,"reason":"`+text+`","features":[]}`+"\n" {
 		t.Fatalf("status --json: %+v", j)
 	}
 	d := runMash(env, "doctor")

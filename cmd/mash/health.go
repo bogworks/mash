@@ -342,7 +342,7 @@ func (h *healthSvc) Health(ctx context.Context) (cmds.HealthReport, error) {
 	if !h.session && h.cfgErr == nil && h.cfg.Name == "" {
 		return cmds.HealthReport{}, cmds.ErrNoEndpointInstalled
 	}
-	rep := cmds.HealthReport{}
+	rep := cmds.HealthReport{Features: h.cfg.Features.On}
 	if h.cfg.Name != "" {
 		rep.Endpoint = h.cfg.DisplayName()
 	}

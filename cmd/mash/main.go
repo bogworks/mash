@@ -78,6 +78,7 @@ var handHelp = map[string]cmdcore.StaticCommand{
 		Globals:     cmdcore.GlobalsConnect,
 		Override:    map[string]string{"--endpoint": endpointAlways},
 		Options: [][2]string{
+			{"--feature <name>", "Turn on an experimental feature (repeatable). Known: events. Experimental: it may change or go away. Also MASH_FEATURES (comma list) and the config key \"features\"."},
 			{"--wake-count <n>", "Wake the session when more than this many messages are waiting. Default 15; 0 turns it off."},
 			{"--wake-age <duration>", "Wake the session when the oldest waiting message is older than this. Default 1h; 0 turns it off."},
 			{"--accept-unverified", "Deliver mail that is not verified, with its trust label. Default: off; such mail is refused."},
@@ -315,8 +316,14 @@ func runLookup(ctx context.Context, args []string, env func(string) string, look
 		return cliframe.Report(stdout, stderr, cliframe.Usagef("%s", "serve takes no argument "+args[1]).WithHint("mash serve --help"), global.JSON)
 	}
 	if args[0] == "version" { // needs no endpoint, so before config
+		// The features are read best-effort: a configuration that does not load never changes what version prints.
+		bv := buildVersion{pluginRoot: env("MASH_PLUGIN_ROOT")}
+		if vcfg, verr := config.Load(lookup, home); verr == nil {
+			bv.features = vcfg.Features.On
+			warnUnknownFeatures(vcfg, stderr)
+		}
 		mk := func(context.Context) (*cmdcore.Env, error) {
-			return &cmdcore.Env{Svc: buildVersion{pluginRoot: env("MASH_PLUGIN_ROOT")}}, nil
+			return &cmdcore.Env{Svc: bv}, nil
 		}
 		return newCommands(mk).RunCLI("version", args[1:], stdin, stdout, stderr, global)
 	}
@@ -415,6 +422,9 @@ func runLookup(ctx context.Context, args []string, env func(string) string, look
 		}
 		return newCommands(mk).RunCLI("send", args[1:], stdin, stdout, stderr, global)
 	case "inbox", "read", "who", "status", "doctor":
+		if args[0] == "status" {
+			warnUnknownFeatures(cfg, stderr)
+		}
 		mk := func(context.Context) (*cmdcore.Env, error) {
 			svc := &cliSvc{cfg: cfg, cfgErr: err, stderr: stderr}
 			if args[0] == "doctor" && errors.As(err, &several) { // several installed and none chosen: doctor answers for each

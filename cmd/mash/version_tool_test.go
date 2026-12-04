@@ -72,7 +72,10 @@ func checkVersion(t *testing.T, r map[string]any, plugin string) {
 	if plugin == "" {
 		wantPlugin = nil // no plugin: null, never ""
 	}
-	if sc["version"] != version || sc["commit"] != full || sc["plugin"] != wantPlugin || len(sc) != 3 {
+	if f, ok := sc["features"].([]any); !ok || len(f) != 0 {
+		t.Errorf("features %v, want []", sc["features"])
+	}
+	if sc["version"] != version || sc["commit"] != full || sc["plugin"] != wantPlugin || len(sc) != 4 {
 		t.Errorf("structuredContent %v, want version %q commit %q plugin %q", sc, version, full, plugin)
 	}
 }

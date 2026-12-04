@@ -56,6 +56,15 @@ Stream: stdout. Exit code: 0.
 acme.demo.bob: ready, online
 ```
 
+### With an experimental feature on
+
+Stream: stdout. Exit code: 0.
+
+```text
+acme.demo.bob: ready, offline
+features: events (MASH_FEATURES)
+```
+
 ### With --detail, inside a session
 
 Stream: stdout. Exit code: 0.
@@ -230,7 +239,8 @@ With `--json` the result is this shape. The values are an example.
   "endpoint": "acme.demo.bob",
   "ready": true,
   "online": true,
-  "reason": null
+  "reason": null,
+  "features": []
 }
 ```
 
@@ -246,6 +256,7 @@ usual one. The values are an example.
   "online": true,
   "starting": false,
   "reason": null,
+  "features": [],
   "reason_code": null,
   "session": {
     "holds_endpoint": true,
@@ -325,6 +336,14 @@ mail is skipped because the state directory cannot be written, a stored mail
 row, and with --json the field stored_mail: null otherwise (always present
 with --detail), and while the skip lasts the object {checked: false, dir,
 reason: "state directory not writable"}; there is no checked: true form.
+EXPERIMENTAL FEATURES: the experimental features that are on are listed in a
+last line, 'features: events (MASH_FEATURES)', with where each was set in
+parentheses (the source is MASH_FEATURES or config.json; mash serve --feature
+is seen only by that serve). With --json the field features is always present:
+an array of {name, source} objects, [] when none. An unknown feature name is
+not an error: status warns once on standard error, 'warning: unknown feature
+"foo"; known: events', and carries on; the warning is never part of the --json
+output.
 
 ## What it replaces
 

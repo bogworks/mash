@@ -18,6 +18,7 @@ import (
 	"github.com/bogworks/mash/internal/cmdcore"
 	"github.com/bogworks/mash/internal/cmdcore/cmds"
 	"github.com/bogworks/mash/internal/cmdcore/render"
+	"github.com/bogworks/mash/internal/features"
 )
 
 type fakeSvc struct {
@@ -226,6 +227,27 @@ func (noPluginSvc) Version() (string, string, string) {
 	return "0.6.1", "3f9a41c2e0b7d5a1c4e08b2d77f3a95e1b6c4098", ""
 }
 
+type featureSvc struct{ noPluginSvc }
+
+func (featureSvc) FeaturesOn() []features.On {
+	return []features.On{{Name: "events", Source: "MASH_FEATURES"}, {Name: "other", Source: "config.json"}}
+}
+
+func TestVersionListsFeatures(t *testing.T) {
+	env := func(context.Context) (*cmdcore.Env, error) { return &cmdcore.Env{Svc: featureSvc{}}, nil }
+	var o, e bytes.Buffer
+	cmdcore.CLI(cmds.Version, env)(nil, nil, &o, &e, cliframe.Global{})
+	if o.String() != "mash v0.6.1 (3f9a41c)\nfeatures: events (MASH_FEATURES), other (config.json)\n" {
+		t.Errorf("text: %q", o.String())
+	}
+	o.Reset()
+	cmdcore.CLI(cmds.Version, env)(nil, nil, &o, &e, cliframe.Global{JSON: true})
+	want := `{"version":"0.6.1","commit":"3f9a41c2e0b7d5a1c4e08b2d77f3a95e1b6c4098","plugin":null,"features":[{"name":"events","source":"MASH_FEATURES"},{"name":"other","source":"config.json"}]}`
+	if o.String() != want+"\n" {
+		t.Errorf("json: %q", o.String())
+	}
+}
+
 func TestVersion(t *testing.T) {
 	f := &fakeSvc{}
 	var o, e bytes.Buffer
@@ -235,7 +257,7 @@ func TestVersion(t *testing.T) {
 	}
 	o.Reset()
 	cmdcore.CLI(cmds.Version, env)(nil, nil, &o, &e, cliframe.Global{JSON: true})
-	if o.String() != `{"version":"0.5.6","commit":"3f9a41c","plugin":"0.5.6"}`+"\n" {
+	if o.String() != `{"version":"0.5.6","commit":"3f9a41c","plugin":"0.5.6","features":[]}`+"\n" {
 		t.Errorf("json: %q", o.String())
 	}
 	// no plugin: "plugin" is null, never "" (the specification's case, word for word)
