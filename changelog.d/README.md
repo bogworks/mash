@@ -49,5 +49,6 @@ The assembled section is what readers see, so write each fragment as release not
   ([ADR 0105](../docs/decisions/0105-a-releases-notes-are-its-change-log-section-and-open-with-a-summary-and-an-upgrading-section-and-the-release-gate-refuses-one-that-does-not.md)).
   Fragments are the lists below that prose; they are not the Summary. The release gate refuses the placeholder.
 - `go run ./scripts/changelog section --version X.Y.Z` prints that section without its heading (the release workflow's
-  notes), and `go run ./scripts/changelog check-notes FILE` applies the opening test to a file.
+  notes), and `go run ./scripts/changelog check-notes FILE` applies the opening test to a file; with `--version` it also needs the
+  compare link and, from 0.5.7, compares the file's Summary and Upgrading with that version's entry, as the release gate does.
 - `release-check` refuses a release commit that still has fragments here.
