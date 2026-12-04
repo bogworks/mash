@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"unicode/utf8"
 
 	"golang.org/x/term"
 
@@ -116,5 +117,18 @@ func runEndpointDelete(args []string, g cliframe.Global, env func(string) string
 		return 0
 	}
 	fmt.Fprintf(stdout, "Deleted endpoint %s\n", name)
+	if res.renamedTo != "" {
+		fmt.Fprint(stdout, keptMarkerLine(res.renamedTo))
+	}
 	return 0
+}
+
+// keptMarkerLine says where the deleted-marker was kept. On one line when it
+// fits in 80 columns, else the path goes on its own indented line.
+func keptMarkerLine(path string) string {
+	one := fmt.Sprintf("Kept %s (no key), so mash can say this endpoint was deleted; you can remove it.", path)
+	if utf8.RuneCountInString(one) <= 80 {
+		return one + "\n"
+	}
+	return "Kept this file (no key), so mash can say this endpoint was deleted:\n  " + path + "\n"
 }

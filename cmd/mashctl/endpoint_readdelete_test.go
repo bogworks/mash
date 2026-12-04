@@ -54,7 +54,7 @@ func TestEndpointDeleteRemovesRecordRenamesCredsRevokesKey(t *testing.T) {
 	if code != 0 || !strings.HasPrefix(out, "Deleted endpoint o.g.c\n") {
 		t.Fatalf("%d %q %q", code, out, errb)
 	}
-	if out != "Deleted endpoint o.g.c\n" {
+	if out != "Deleted endpoint o.g.c\n"+keptMarkerLine(h.creds(ad("c"))+".deleted") {
 		t.Errorf("report: %q", out)
 	}
 	noSecrets(t, out, errb)

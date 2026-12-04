@@ -29,7 +29,7 @@ func TestRetireRemovesRecordAndInboxAndSetsTheCredsAside(t *testing.T) {
 	h := newFleetEnv(t)
 	h.seedMeta(ad("c"), admin.Meta{Labels: map[string]string{"net": "red"}}, nil)
 	out, errb, code := h.run("endpoint", "delete", "o.g.c", "--yes")
-	if code != 0 || out != "Deleted endpoint o.g.c\n" || errb != "" {
+	if code != 0 || out != "Deleted endpoint o.g.c\n"+keptMarkerLine(h.creds(ad("c"))+".deleted") || errb != "" {
 		t.Fatalf("%d %q %q", code, out, errb)
 	}
 	noSecrets(t, out, errb)
@@ -50,7 +50,7 @@ func TestRetireRenamesCredsByDefault(t *testing.T) {
 		t.Fatalf("%d %q %q", code, out, errb)
 	}
 	moved := h.creds(ad("c")) + ".deleted"
-	if out != "Deleted endpoint o.g.c\n" {
+	if out != "Deleted endpoint o.g.c\n"+keptMarkerLine(moved) {
 		t.Errorf("report: %q", out)
 	}
 	got, err := os.ReadFile(moved)
@@ -749,5 +749,39 @@ func TestRetireRetryFinishesACrashedDelete(t *testing.T) {
 	}
 	if !strings.Contains(out, "Deleted endpoint o.g.c") {
 		t.Errorf("not reported as deleted: %q", out)
+	}
+}
+
+// The human output names the kept marker when this machine held the creds, and says nothing of one when it did not; --json carries no path.
+func TestEndpointDeleteNamesTheKeptMarker(t *testing.T) {
+	h := newFleetEnv(t)
+	h.seed(ad("alice"))
+	marker := h.creds(ad("alice")) + ".deleted"
+	out, errb, code := h.run("endpoint", "delete", "o.g.alice", "--yes")
+	if code != 0 || errb != "" || !strings.HasPrefix(out, "Deleted endpoint o.g.alice\n") {
+		t.Fatalf("%d %q %q", code, out, errb)
+	}
+	rest := strings.TrimPrefix(out, "Deleted endpoint o.g.alice\n")
+	if !strings.Contains(rest, "Kept ") || !strings.Contains(rest, marker) || !strings.Contains(rest, "(no key)") {
+		t.Errorf("no Kept line with %s: %q", marker, rest)
+	}
+	for _, l := range strings.Split(strings.TrimSuffix(rest, "\n"), "\n") {
+		if !strings.Contains(l, marker) && len(l) > 80 {
+			t.Errorf("line over 80 columns: %q", l)
+		}
+	}
+
+	h2 := newFleetEnv(t)
+	h2.provisionDeclared("bob")
+	out, errb, code = h2.run("endpoint", "delete", "o.g.bob", "--yes")
+	if code != 0 || out != "Deleted endpoint o.g.bob\n" || strings.Contains(out, "Kept") {
+		t.Errorf("no creds: %d %q %q", code, out, errb)
+	}
+
+	h3 := newFleetEnv(t)
+	h3.seed(ad("carol"))
+	out, _, code = h3.run("endpoint", "delete", "o.g.carol", "--yes", "--json")
+	if code != 0 || strings.Contains(out, "Kept") || strings.Contains(out, ".creds") || !strings.Contains(out, `"deleted":true`) {
+		t.Errorf("json: %d %q", code, out)
 	}
 }
