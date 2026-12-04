@@ -48,8 +48,8 @@ func isoTime(unix int64) string { return time.Unix(unix, 0).UTC().Format("2006-0
 // Two different records with the same newest iat across the applied records and the stored copies together are refused
 // as ambiguous, even with the same jti: a stored copy is the applied record only when the two tokens are equal byte for
 // byte. Applied records tied with each other are not refused before the stored copies are read: a verified stored copy
-// newer than both is the base and settles the tie. Older copies decide nothing: they are
-// reported in warn, and the push that follows brings every server to the newest; when the base is a stored copy newer
+// newer than both is the base and settles the tie, if it keeps the revocations of every record a server applies.
+// Older copies decide nothing: they are reported in warn, and the push that follows brings every server to the newest; when the base is a stored copy newer
 // than every applied record, warn says so. A resolver that answers with no JWT at all yields an empty token. what
 // names the step in a transport error. A stored-copy reply that was dropped (refused, malformed or oversized, or cut by a
 // transport error) refuses the write, even when other replies came; a server that does not answer is only a shortfall.
@@ -91,7 +91,7 @@ func lookupBase(ctx context.Context, r Resolver, acct string, trust Trust, expec
 		appliedShort = fmt.Sprintf("only %d of %d servers answered the account record request", len(applied), expect)
 	}
 	var ab baseJWT
-	var tiedRecords []*jwt.AccountClaims // set when applied records tie at the newest iat
+	var allRecords []*jwt.AccountClaims // set when applied records tie at the newest iat: every verified applied record
 	if len(loaded) > 0 {
 		// Verify the applied records and find the newest iat. One record at it is the applied base (chooseBase keeps
 		// its warning). Different records tied at it are not refused yet: a verified stored copy newer than both
@@ -99,18 +99,18 @@ func lookupBase(ctx context.Context, r Resolver, acct string, trust Trust, expec
 		var newest int64
 		var tied []string
 		var tiedClaims *jwt.AccountClaims
-		var tiedAll []*jwt.AccountClaims // the claims of every record tied at newest
+		var every []*jwt.AccountClaims // the claims of every verified applied record, tied or older
 		for _, t := range loaded {
 			c, verr := VerifyAccountJWT(t, acct, trust)
 			if verr != nil {
 				return baseJWT{}, fmt.Errorf("refusing the resolver's account JWT: %w", verr)
 			}
+			every = append(every, c)
 			switch {
 			case len(tied) == 0 || c.IssuedAt > newest:
-				newest, tied, tiedClaims, tiedAll = c.IssuedAt, []string{t}, c, []*jwt.AccountClaims{c}
+				newest, tied, tiedClaims = c.IssuedAt, []string{t}, c
 			case c.IssuedAt == newest && !slices.Contains(tied, t):
 				tied = append(tied, t)
-				tiedAll = append(tiedAll, c)
 			}
 		}
 		if len(tied) == 1 {
@@ -119,7 +119,7 @@ func lookupBase(ctx context.Context, r Resolver, acct string, trust Trust, expec
 			}
 		} else {
 			ab = baseJWT{claims: tiedClaims} // token "" : no applied record is the base yet
-			tiedRecords = tiedAll
+			allRecords = every               // an older record's revocation counts too (ADR 0229)
 		}
 	}
 	loadedSet := map[string]bool{}
@@ -194,7 +194,7 @@ func lookupBase(ctx context.Context, r Resolver, acct string, trust Trust, expec
 	if ab.token != "" && b.token == ab.token {
 		b = ab
 	} else {
-		if key := missingRevocation(b.claims, tiedRecords); key != "" {
+		if key := missingRevocation(b.claims, allRecords); key != "" {
 			return baseJWT{}, fmt.Errorf("%s: the stored account record (iat %s) does not keep the revocation of key %s that a server applies; refusing to write from it", what, isoTime(b.claims.IssuedAt), config.Clean(key))
 		}
 		b.warn = fmt.Sprintf("the base is a stored copy newer than any record a server applies (iat %s)", isoTime(b.claims.IssuedAt))
@@ -203,11 +203,11 @@ func lookupBase(ctx context.Context, r Resolver, acct string, trust Trust, expec
 	return b, nil
 }
 
-// missingRevocation returns the first public key (in sorted order) that a record of tied revokes and base does not
+// missingRevocation returns the first public key (in sorted order) that a record of records revokes and base does not
 // revoke at the same or a later time, or "" when base keeps every revocation (ADR 0114, ADR 0229).
-func missingRevocation(base *jwt.AccountClaims, tied []*jwt.AccountClaims) string {
+func missingRevocation(base *jwt.AccountClaims, records []*jwt.AccountClaims) string {
 	var missing []string
-	for _, c := range tied {
+	for _, c := range records {
 		for k, at := range c.Revocations {
 			if got, ok := base.Revocations[k]; !ok || got < at {
 				missing = append(missing, k)

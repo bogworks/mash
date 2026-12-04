@@ -345,3 +345,37 @@ func TestLookupBaseNewerStoredCopyKeepsTiedRevocations(t *testing.T) {
 		}
 	}
 }
+
+func TestLookupBaseNewerStoredCopyKeepsOlderAppliedRevocations(t *testing.T) {
+	ks, op, acct := baseEnv(t)
+	trust, _ := LoadTrust(ks)
+	k, _ := nkeys.CreateUser()
+	kp, _ := k.PublicKey()
+	cl := jwt.NewAccountClaims(acct)
+	cl.Revocations = jwt.RevocationList{kp: 1500}
+	a := tokenAt(t, op, cl, 1000)
+	cl = jwt.NewAccountClaims(acct)
+	cl.Name = "b"
+	b := tokenAt(t, op, cl, 2000)
+	cl = jwt.NewAccountClaims(acct)
+	cl.Name = "c"
+	c := tokenAt(t, op, cl, 2000)
+	ctx := context.Background()
+	applied := map[string]Applied{"s1": {JWT: a}, "s2": {JWT: b}, "s3": {JWT: c}}
+	try := func(rev jwt.RevocationList) (baseJWT, error) {
+		n := jwt.NewAccountClaims(acct)
+		n.Name = "newer"
+		n.Revocations = rev
+		stored := tokenAt(t, op, n, 3000)
+		f := &fake{token: b, applied: applied, all: []string{stored, stored, stored}}
+		return lookupBase(ctx, f, acct, trust, 3, nil, "x")
+	}
+	want := "x: the stored account record (iat 1970-01-01T00:50:00Z) does not keep the revocation of key " + kp + " that a server applies; refusing to write from it"
+	if _, err := try(nil); err == nil || err.Error() != want {
+		t.Fatalf("%v", err)
+	}
+	got, err := try(jwt.RevocationList{kp: 1500})
+	if err != nil || got.claims == nil || got.claims.IssuedAt != 3000 {
+		t.Fatalf("%v %+v", err, got)
+	}
+}
