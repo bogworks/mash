@@ -349,4 +349,12 @@ func TestScanEvictedBetweenBoundsAndAfterIsTruncated(t *testing.T) {
 	if !r.truncated || r.created != 100 {
 		t.Fatalf("%+v", r)
 	}
+	// After returned 3..8 under the old bounds; 3, 4 and 5 are below the second bounds' first (6) and must be dropped.
+	var got []uint64
+	for _, e := range r.events {
+		got = append(got, e["data"].(map[string]any)["number"].(uint64))
+	}
+	if !slices.Equal(got, []uint64{6, 7, 8}) {
+		t.Fatalf("events %v, want [6 7 8]", got)
+	}
 }
