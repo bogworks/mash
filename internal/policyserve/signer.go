@@ -31,7 +31,7 @@ type Keys interface {
 var _ Keys = (*ctlkeys.Authority)(nil)
 
 // Issuer signs and pushes account JWTs for one account with the operator key. It is the Signer of an apply and the
-// Revoker the apply and the probe cleanup use. One Issuer is used for one document: Ctx bounds the reads and waits of Sign and SignPrevious (Revoke takes its own).
+// Revoker the apply and the probe cleanup use. One Issuer is used for one document: Ctx bounds the reads and waits of Sign (Revoke takes its own).
 //
 // A server keeps the newer of two JWTs and an issue time has a resolution of one second, so every JWT it makes is issued
 // in a second later than the previous JWT of the account (waitAfter).
@@ -292,38 +292,6 @@ func (s *Issuer) Sign(rec listset.Record, c *listset.Compiled) (string, error) {
 		return "", err
 	}
 	return s.encode(base)
-}
-
-// SignPrevious re-signs the previous generation's account JWT with every key in revoked also revoked, and nothing
-// else changed. It reads no server. It implements policyapply.Signer.
-func (s *Issuer) SignPrevious(prev policyapply.PreviousClaims, revoked []string) (string, error) {
-	ac, err := jwt.DecodeAccountClaims(prev.JWT)
-	if err != nil {
-		return "", fmt.Errorf("the previous account JWT does not decode: %w", err)
-	}
-	if ac.Subject != s.Account {
-		return "", errors.New("the previous account JWT is for another account: it is not re-signed")
-	}
-	okp, opub, err := s.Keys.Operator()
-	if err != nil {
-		return "", fmt.Errorf("the operator key: %w", err)
-	}
-	okp.Wipe()
-	if ac.Issuer != opub {
-		return "", errors.New("the previous account JWT was not issued by the operator key: it is not re-signed")
-	}
-	now := time.Now()
-	for _, k := range revoked {
-		if t, ok := prev.RevokeAt[k]; ok && t.After(now) {
-			ac.RevokeAt(k, t)
-		} else {
-			ac.Revoke(k)
-		}
-	}
-	if err := s.waitAfter(s.Ctx, ac.IssuedAt); err != nil {
-		return "", err
-	}
-	return s.encode(ac)
 }
 
 // Revoke adds the user keys to the revocation list of the account JWT the servers hold, signs it with the operator
