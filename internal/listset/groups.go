@@ -43,7 +43,7 @@ type GroupFile struct {
 // puts a subscribe line on From's template, agents.hb.<owner>.<to>.* (agents.hb.<owner>.*.* for a To of "*"). The
 // endpoint's own heartbeat publish is a fixed line of its template and needs no rule.
 type FileRule struct {
-	Verbs  []Verb     `json:"verb"`
+	Verbs  []Verb     `json:"verbs"`
 	From   string     `json:"from"`
 	To     string     `json:"to"`
 	Effect RuleEffect `json:"effect,omitempty"`

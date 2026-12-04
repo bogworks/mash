@@ -9,7 +9,7 @@ import (
 )
 
 const acmeJSON = `{"schema":"mash.groups/1","owner":"acme","generation":4,"base_generation":3,
- "rules":[{"verb":["mail","prompt"],"from":"ops","to":"dev"},{"verb":["status","heartbeat"],"from":"*","to":"*"}],
+ "rules":[{"verbs":["mail","prompt"],"from":"ops","to":"dev"},{"verbs":["status","heartbeat"],"from":"*","to":"*"}],
  "exceptions":[{"from":"acme.ops.alice","to":"acme.dev.erin","effect":"allow"}]}`
 
 var acmeEndpoints = []string{"acme.ops.alice", "acme.ops.bob", "acme.dev.carol", "acme.dev.dave"}
@@ -74,7 +74,7 @@ func TestDecodeGroups(t *testing.T) {
 func TestDecodeGroupsStrict(t *testing.T) {
 	for name, in := range map[string]string{
 		"unknown field":         `{"schema":"mash.groups/1","owner":"acme","rulez":[]}`,
-		"unknown rule field":    `{"schema":"mash.groups/1","owner":"acme","rules":[{"verb":["mail"],"from":"a","to":"b","why":"x"}]}`,
+		"unknown rule field":    `{"schema":"mash.groups/1","owner":"acme","rules":[{"verbs":["mail"],"from":"a","to":"b","why":"x"}]}`,
 		"unknown exception key": `{"schema":"mash.groups/1","owner":"acme","exceptions":[{"from":"a","to":"b","effect":"allow","x":1}]}`,
 		"wrong schema":          `{"schema":"mash.groups/2","owner":"acme"}`,
 		"no schema":             `{"owner":"acme"}`,
@@ -506,9 +506,9 @@ func TestCloseRuleRefusedForMailAndPrompt(t *testing.T) {
 // An exception has no verb field: a "verb" key is an unknown field, refused like any other.
 func TestExceptionVerbKeyRefused(t *testing.T) {
 	for name, key := range map[string]string{
-		"list":  `"verb":["mail","prompt"]`,
-		"empty": `"verb":[]`,
-		"all":   `"verb":["mail","prompt","status","heartbeat"]`,
+		"list":  `"verbs":["mail","prompt"]`,
+		"empty": `"verbs":[]`,
+		"all":   `"verbs":["mail","prompt","status","heartbeat"]`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := DecodeGroups([]byte(`{"schema":"mash.groups/1","owner":"acme","exceptions":[{` + key + `,"from":"acme.ops.alice","to":"acme.dev.erin","effect":"allow"}]}`))
@@ -749,4 +749,15 @@ func cloneCompiled(c *Compiled) *Compiled {
 		out.Users = append(out.Users, u)
 	}
 	return out
+}
+
+// A rule's verbs key is "verbs" (contract REQ-002); the singular "verb" is an unknown field, refused as such.
+func TestDecodeGroupsRuleVerbsKey(t *testing.T) {
+	if _, err := DecodeGroups([]byte(`{"schema":"mash.groups/1","owner":"acme","rules":[{"verbs":["mail"],"from":"ops","to":"dev"}]}`)); err != nil {
+		t.Fatalf(`"verbs" refused: %v`, err)
+	}
+	_, err := DecodeGroups([]byte(`{"schema":"mash.groups/1","owner":"acme","rules":[{"verb":["mail"],"from":"ops","to":"dev"}]}`))
+	if err == nil || !strings.Contains(err.Error(), "unknown field") || !strings.Contains(err.Error(), "verb") {
+		t.Fatalf(`"verb" not refused as an unknown field: %v`, err)
+	}
 }
