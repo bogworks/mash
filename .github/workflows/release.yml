@@ -151,6 +151,23 @@ jobs:
           # shellcheck disable=SC2046 # the package list is meant to split into one argument per import path
           # -count=1: never replay a cached pass; tests read files Go's test cache does not track (#1387).
           go test -count=1 -race -timeout 20m $(go list ./... | grep -v '/scripts/releasecheck$')
+      # #2163: a mash serve built by a test ran for 21 days under this job's temporary folder. t.Cleanup does not run
+      # when the test binary itself dies (go test -timeout panic, job cancel), and the tests start it with a scrubbed
+      # environment, so the runner's own orphan cleanup may not find it. This only detects: it never stops anything,
+      # because the runner host is not this workflow's to clean.
+      - name: No test process left running
+        if: always()
+        run: |
+          set -eu
+          # Match on the command's first word, the executable. The step's own shell (/bin/bash ... $RUNNER_TEMP/x.sh),
+          # ps and awk have other first words, so they never match.
+          left=$(ps -U "$(id -u)" -o pid=,ppid=,etime=,command= | awk -v dir="$RUNNER_TEMP/" 'index($4, dir) == 1')
+          if [ -n "$left" ]; then
+            echo "pid ppid elapsed command"
+            echo "$left"
+            echo "::error::A test left a process running from the job's temporary folder. It was not stopped. See #2163."
+            exit 1
+          fi
       - name: Leave nothing behind
         if: always()
         run: |
