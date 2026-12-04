@@ -187,7 +187,7 @@ func TestEndpointCreateDefaultInstalls(t *testing.T) {
 	h := newFleetEnv(t)
 	a := ad("same")
 	so, se, code := h.run("endpoint", "create", a.String())
-	if code != 0 || so != "Created endpoint "+a.String()+"\nCredentials: "+h.creds(a)+"\nNext: MASH_CONFIG_DIR="+shellQuote(h.dir)+" MASH_ENDPOINT="+a.String()+" claude\n" {
+	if code != 0 || so != "Created endpoint "+a.String()+"\nCredentials: "+h.creds(a)+"\nTo use it from a session you start yourself:\n  MASH_CONFIG_DIR="+shellQuote(h.dir)+" MASH_ENDPOINT="+a.String()+" claude\n" {
 		t.Fatalf("code %d %q %q", code, so, se)
 	}
 	p := h.creds(a)
@@ -239,7 +239,7 @@ func TestEndpointCreateDefaultInstalls(t *testing.T) {
 	}
 	// --verbose
 	so, _, code = h.run("endpoint", "create", ad("same3").String(), "--detail")
-	if code != 0 || so != "Created endpoint "+ad("same3").String()+"\nCredentials: "+h.creds(ad("same3"))+"\nNext: MASH_CONFIG_DIR="+shellQuote(h.dir)+" MASH_ENDPOINT="+ad("same3").String()+" claude\n" { // --detail adds nothing to create
+	if code != 0 || so != "Created endpoint "+ad("same3").String()+"\nCredentials: "+h.creds(ad("same3"))+"\nTo use it from a session you start yourself:\n  MASH_CONFIG_DIR="+shellQuote(h.dir)+" MASH_ENDPOINT="+ad("same3").String()+" claude\n" { // --detail adds nothing to create
 		t.Errorf("verbose %d %q", code, so)
 	}
 }
@@ -628,7 +628,7 @@ func TestEndpointCreateCredentialsLine(t *testing.T) {
 	a := ad("cl1")
 	so, se, code := h.run("endpoint", "create", a.String(), "--config-dir", other)
 	want := other + string(filepath.Separator) + a.String() + ".creds"
-	if code != 0 || so != "Created endpoint "+a.String()+"\nCredentials: "+want+"\nNext: MASH_CONFIG_DIR="+shellQuote(other)+" MASH_ENDPOINT="+a.String()+" claude\n" {
+	if code != 0 || so != "Created endpoint "+a.String()+"\nCredentials: "+want+"\nTo use it from a session you start yourself:\n  MASH_CONFIG_DIR="+shellQuote(other)+" MASH_ENDPOINT="+a.String()+" claude\n" {
 		t.Fatalf("config-dir: %d %q %q", code, so, se)
 	}
 	if _, err := os.Stat(want); err != nil {
@@ -645,7 +645,7 @@ func TestEndpointCreateCredentialsLine(t *testing.T) {
 // The Next line names the config folder when the creds went to one a plain shell would not use, quoted for a shell, and
 // is the bare line when they went to the default folder.
 func TestEndpointCreateNextLineConfigDir(t *testing.T) {
-	next := func(so string) string { return so[strings.Index(so, "Next: "):] }
+	next := func(so string) string { return so[strings.Index(so, "To use it"):] }
 	t.Run("config-dir plain path", func(t *testing.T) {
 		h := newFleetEnv(t)
 		other := filepath.Join(t.TempDir(), "elsewhere")
@@ -654,7 +654,7 @@ func TestEndpointCreateNextLineConfigDir(t *testing.T) {
 		}
 		a := ad("nx1")
 		so, se, code := h.run("endpoint", "create", a.String(), "--config-dir", other)
-		if code != 0 || next(so) != "Next: MASH_CONFIG_DIR="+other+" MASH_ENDPOINT="+a.String()+" claude\n" {
+		if code != 0 || next(so) != "To use it from a session you start yourself:\n  MASH_CONFIG_DIR="+other+" MASH_ENDPOINT="+a.String()+" claude\n" {
 			t.Fatalf("%d %q %q", code, so, se)
 		}
 	})
@@ -667,7 +667,7 @@ func TestEndpointCreateNextLineConfigDir(t *testing.T) {
 		h.env["MASH_CONFIG_DIR"] = odd
 		a := ad("nx2")
 		so, se, code := h.run("endpoint", "create", a.String())
-		want := "Next: MASH_CONFIG_DIR='" + strings.ReplaceAll(odd, "'", `'\''`) + "' MASH_ENDPOINT=" + a.String() + " claude\n"
+		want := "To use it from a session you start yourself:\n  MASH_CONFIG_DIR='" + strings.ReplaceAll(odd, "'", `'\''`) + "' MASH_ENDPOINT=" + a.String() + " claude\n"
 		if code != 0 || next(so) != want {
 			t.Fatalf("%d %q %q want %q", code, so, se, want)
 		}
@@ -682,7 +682,7 @@ func TestEndpointCreateNextLineConfigDir(t *testing.T) {
 		delete(h.env, "MASH_CONFIG_DIR")
 		a := ad("nx3")
 		so, se, code := h.run("endpoint", "create", a.String())
-		if code != 0 || so != "Created endpoint "+a.String()+"\nCredentials: "+filepath.Join(def, a.String()+".creds")+"\nNext: MASH_ENDPOINT="+a.String()+" claude\n" {
+		if code != 0 || so != "Created endpoint "+a.String()+"\nCredentials: "+filepath.Join(def, a.String()+".creds")+"\nTo use it from a session you start yourself:\n  MASH_ENDPOINT="+a.String()+" claude\n" {
 			t.Fatalf("%d %q %q", code, so, se)
 		}
 	})
@@ -699,13 +699,13 @@ func TestEndpointCreateNextLineConfigDir(t *testing.T) {
 // config.json is there for the next command too. A relative CA path is written absolute. A CA makes the client ask for
 // TLS, which the test server does not speak, so the CA cases call nextEnvPrefix on the configuration a flag gives.
 func TestEndpointCreateNextLineServerAndCA(t *testing.T) {
-	next := func(so string) string { return so[strings.Index(so, "Next: "):] }
+	next := func(so string) string { return so[strings.Index(so, "To use it"):] }
 	cfgDir := func(h *fleetEnv) string { return "MASH_CONFIG_DIR=" + shellQuote(h.dir) + " " }
 	t.Run("--server", func(t *testing.T) {
 		h := newFleetEnv(t)
 		a := ad("sv1")
 		so, se, code := h.run("endpoint", "create", a.String(), "--server", h.env["MASH_SERVER"])
-		want := "Next: " + cfgDir(h) + "MASH_SERVER=" + shellQuote(h.env["MASH_SERVER"]) + " MASH_ENDPOINT=" + a.String() + " claude\n"
+		want := "To use it from a session you start yourself:\n  " + cfgDir(h) + "MASH_SERVER=" + shellQuote(h.env["MASH_SERVER"]) + " MASH_ENDPOINT=" + a.String() + " claude\n"
 		if code != 0 || next(so) != want {
 			t.Fatalf("%d %q %q want %q", code, so, se, want)
 		}
@@ -720,7 +720,7 @@ func TestEndpointCreateNextLineServerAndCA(t *testing.T) {
 		delete(h.env, "MASH_SERVER")
 		a := ad("sv4")
 		so, se, code := h.run("endpoint", "create", a.String())
-		want := "Next: " + cfgDir(h) + "MASH_ENDPOINT=" + a.String() + " claude\n"
+		want := "To use it from a session you start yourself:\n  " + cfgDir(h) + "MASH_ENDPOINT=" + a.String() + " claude\n"
 		if code != 0 || next(so) != want {
 			t.Fatalf("%d %q %q want %q", code, so, se, want)
 		}
@@ -729,7 +729,7 @@ func TestEndpointCreateNextLineServerAndCA(t *testing.T) {
 		h := newFleetEnv(t)
 		a := ad("sv5")
 		so, se, code := h.run("endpoint", "create", a.String())
-		want := "Next: " + cfgDir(h) + "MASH_ENDPOINT=" + a.String() + " claude\n"
+		want := "To use it from a session you start yourself:\n  " + cfgDir(h) + "MASH_ENDPOINT=" + a.String() + " claude\n"
 		if code != 0 || next(so) != want {
 			t.Fatalf("%d %q %q want %q", code, so, se, want)
 		}

@@ -258,9 +258,10 @@ func epPrint(w io.Writer, verb string, t epTarget, res epResult, detail, jsonOut
 		rows = append(rows, cliframe.Row{Label: "Join file", Value: t.outPath})
 	} else if verb == "create" {
 		fmt.Fprintf(w, "Credentials: %s\n", t.outPath)
-		// the creds are installed here: the next step is a session as this endpoint, which finds them only in the folder they
-		// went to, so a folder other than the one mash uses by default is named
-		fmt.Fprintf(w, "Next: %sMASH_ENDPOINT=%s claude\n", t.nextEnvPrefix, name)
+		// the creds are installed here: the second line is for a person who starts the session themselves, and that session
+		// finds the creds only in the folder they went to, so a folder other than the one mash uses by default is named; when
+		// something else starts sessions on this endpoint, nothing more is needed
+		fmt.Fprintf(w, "To use it from a session you start yourself:\n  %sMASH_ENDPOINT=%s claude\n", t.nextEnvPrefix, name)
 	}
 	if verb == "reissue" && detail {
 		rows = append(rows, cliframe.Row{Label: "servers acknowledged", Value: strconv.Itoa(res.acked)})
