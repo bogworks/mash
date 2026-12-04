@@ -128,12 +128,17 @@ Without the flag, MASH_FEATURES (a comma list such as events) and then the
 config key "features" (a JSON array of names, ["events"]) are read; the
 highest of the three that sets any names supplies the whole list, and lists
 are not merged. An empty value counts as not set. Names are trimmed and a name
-given twice counts once. The only known feature is events; it changes nothing
-yet. A name mash does not know is not an error: serve warns once on standard
-error, 'warning: unknown feature "foo"; known: events', drops it and carries
-on. A --feature with no name is a usage error (exit 2). The features that are
-on, and where each was set, are listed by mash status and mash version in the
-same session. A feature is experimental: it may change or go away.
+given twice counts once. The only known feature is events: it makes this serve
+offer new mail as an MCP Events event named mail.received, through the methods
+server/discover, events/list, events/poll and events/stream, which read the
+inbox without acking anything. The server/discover reply carries ttlMs 0 and
+cacheScope "private", which the schema requires. Without the feature those
+methods do not exist and serve answers them as it answers any unknown method.
+A name mash does not know is not an error: serve warns once on standard error,
+'warning: unknown feature "foo"; known: events', drops it and carries on. A
+--feature with no name is a usage error (exit 2). The features that are on,
+and where each was set, are listed by mash status and mash version in the same
+session. A feature is experimental: it may change or go away.
 
 ## What it replaces
 
