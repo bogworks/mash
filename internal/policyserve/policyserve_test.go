@@ -5,14 +5,11 @@ import (
 	"errors"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nkeys"
 
 	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/listset"
-	"github.com/bogworks/mash/internal/policyapply"
 	"github.com/bogworks/mash/internal/sap"
 )
 
@@ -149,52 +146,12 @@ func (groupKeys) Operator() (nkeys.KeyPair, string, error)     { return nil, "",
 func (groupKeys) GroupKey(string, bool) (nkeys.KeyPair, error) { return nil, errors.New("none") }
 func (g groupKeys) GroupPublics() (map[string]string, error)   { return g, nil }
 
-type memKeys struct{ op nkeys.KeyPair }
-
-func (m memKeys) Operator() (nkeys.KeyPair, string, error) {
-	kp, err := nkeys.FromSeed(mustSeed(m.op))
-	pub, _ := kp.PublicKey()
-	return kp, pub, err
-}
-func (memKeys) GroupKey(string, bool) (nkeys.KeyPair, error) { return nil, errors.New("none") }
-func (memKeys) GroupPublics() (map[string]string, error)     { return nil, nil }
-
 func mustSeed(kp nkeys.KeyPair) []byte {
 	s, err := kp.Seed()
 	if err != nil {
 		panic(err)
 	}
 	return s
-}
-
-func TestSignPreviousKeepsTheJWTAndAddsRevocations(t *testing.T) {
-	op, _ := nkeys.CreateOperator()
-	acct, _ := nkeys.CreateAccount()
-	apub, _ := acct.PublicKey()
-	ac := jwt.NewAccountClaims(apub)
-	ac.Name = "MASH"
-	user, _ := nkeys.CreateUser()
-	upub, _ := user.PublicKey()
-	prevTok, err := ac.Encode(op)
-	if err != nil {
-		t.Fatal(err)
-	}
-	now := time.Now()
-	iss := &Issuer{Ctx: context.Background(), Keys: memKeys{op}, Account: apub, Now: func() time.Time { return now.Add(2 * time.Second) }}
-	tok, err := iss.SignPrevious(policyapply.PreviousClaims{JWT: prevTok}, []string{upub})
-	if err != nil {
-		t.Fatal(err)
-	}
-	c, err := jwt.DecodeAccountClaims(tok)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, has := c.Revocations[upub]; !has || c.Name != "MASH" || c.Subject != apub {
-		t.Errorf("claims %+v", c)
-	}
-	if _, err := iss.SignPrevious(policyapply.PreviousClaims{JWT: "garbage"}, nil); err == nil {
-		t.Error("a JWT that does not decode was re-signed")
-	}
 }
 
 // A suspended inbox receives no mail: the provisioner refuses it, naming the resume step, and the applier's text for

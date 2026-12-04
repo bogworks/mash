@@ -165,8 +165,6 @@ var (
 	_ DetailLedger     = (*MemLedger)(nil)
 	_ PendingJWTLedger = (*KVLedger)(nil)
 	_ PendingJWTLedger = (*MemLedger)(nil)
-	_ RollbackLedger   = (*KVLedger)(nil)
-	_ RollbackLedger   = (*MemLedger)(nil)
 )
 
 // recordValue is a listset.Record in the status value: digests are their strings.
@@ -547,24 +545,6 @@ func (l *KVLedger) ClearPending() error {
 	}
 	ctx, cancel := l.opCtx()
 	defer cancel()
-	return l.writePendingJWT(ctx, nil, "")
-}
-
-// CommitRollback implements RollbackLedger: jwt becomes the JWT in force and the pending record is cleared, in one
-// write of the status value (the record in force and its list set are unchanged); the pending JWT key is cleared
-// after it. The lease is checked first, as for a commit.
-func (l *KVLedger) CommitRollback(jwt string) error {
-	ctx, cancel := l.opCtx()
-	defer cancel()
-	if err := l.checkLease(ctx); err != nil {
-		return err
-	}
-	if err := l.mutate(func(v *statusValue) error {
-		v.InForceJWT, v.Pending, v.PendingJWT = jwt, nil, ""
-		return nil
-	}); err != nil {
-		return err
-	}
 	return l.writePendingJWT(ctx, nil, "")
 }
 

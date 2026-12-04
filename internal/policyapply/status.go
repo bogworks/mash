@@ -31,7 +31,6 @@ const (
 	CheckWitness          = "witness"
 	CheckRefused          = "refused"
 	CheckRefusedCurrent   = "refused_current"
-	CheckRollback         = "rollback"
 	CheckPush             = "push"
 	CheckOldKeyNotRevoked = "old_key_not_revoked"
 	// CheckProvision is a provisioning step that failed after the gate applied (RunOrdered): nothing was committed.

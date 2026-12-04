@@ -190,7 +190,7 @@ func TestBeforeWriteRevokeRefusalStopsFurtherRevokes(t *testing.T) {
 	}
 }
 
-// convergeFence makes s2 refuse every push, so the first gate fails and Converge re-pushes and then rolls back.
+// convergeFence makes s2 refuse every push, so the first gate fails and the run re-pushes the target.
 func convergeFence(t *testing.T, refuse string, nth int) (*world14, *events, Status, error) {
 	t.Helper()
 	w, ev := fenceWorld(t, refuse, nth)
@@ -199,28 +199,6 @@ func convergeFence(t *testing.T, refuse string, nth int) (*world14, *events, Sta
 	w.cl.failPush["s2"] = true
 	st, err := Run(context.Background(), w.in)
 	return w, ev, st, err
-}
-
-func TestBeforeWriteRollbackRefusal(t *testing.T) {
-	w, ev, st, err := convergeFence(t, FenceRollback, 1)
-	if !errors.Is(err, errFenced) {
-		t.Fatalf("err = %v", err)
-	}
-	if got := labels(ev.get()); !slices.Equal(got, []string{FencePush, FencePush, FenceRollback}) {
-		t.Errorf("labels = %v", got)
-	}
-	if got := len(w.cl.pushes); got != 2 { // the target and its re-push; no rollback push
-		t.Errorf("pushes = %d, want 2", got)
-	}
-	if _, p := pendingGen(t, w.ledger); !p {
-		t.Error("the generation is not pending")
-	}
-	if st.State != StatePartial || st.InForce || !hasFence(st) {
-		t.Errorf("status = %+v", st)
-	}
-	if rec, _ := w.ledger.InForce(); rec.Generation != 1 {
-		t.Errorf("in force = %d", rec.Generation)
-	}
 }
 
 func TestBeforeWriteRepushRefusal(t *testing.T) {
