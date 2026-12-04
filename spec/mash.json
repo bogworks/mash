@@ -2316,7 +2316,7 @@
       "name": "x-mcp",
       "value": {
        "tool": "reply",
-       "note": "The other half: an agent answers a live prompt with the reply tool. Both stay as they are in 0.5.6 and move under 'sap' later."
+       "note": "The other half: an agent answers a live prompt with the reply tool."
       }
      },
      {
@@ -2356,7 +2356,7 @@
       "value": [
        {
         "case": "Planned",
-        "text": "(mash sap prompt, mash sap reply and what else SAP offers,\n still subject to mash's policy)",
+        "text": "(what SAP offers beyond mash prompt and the reply tool,\n still subject to mash's policy)",
         "stream": "stdout",
         "exit": 0
        }
@@ -2371,7 +2371,7 @@
      },
      {
       "name": "x-today",
-      "value": "Planned: mash prompt and the reply tool move here. This is a breaking change."
+      "value": "Not decided: whether mash prompt and the reply tool move here."
      }
     ]
    }
