@@ -342,6 +342,9 @@ func (s *Server) startStream(parent context.Context, id json.RawMessage, src Eve
 	if p.HeartbeatMs > 0 {
 		hb = max(p.HeartbeatMs, 1000)
 	}
+	// read here, in the handler, not in the goroutine: a test that sets the variable and restores it never races a
+	// stream that outlives it
+	every := StreamReadEvery
 	go func() {
 		defer func() {
 			cancel()
@@ -369,7 +372,7 @@ func (s *Server) startStream(parent context.Context, id json.RawMessage, src Eve
 		s.notifyEv("notifications/events/active", id, map[string]any{"cursor": cursorOf(created, cur), "truncated": trunc, "heartbeatMs": hb})
 		lastMsg := time.Now()
 		readErrs := 0
-		tick := time.NewTicker(StreamReadEvery)
+		tick := time.NewTicker(every)
 		defer tick.Stop()
 		for {
 			select {
