@@ -344,6 +344,51 @@ func TestCheckNotes(t *testing.T) {
 	}
 }
 
+// TestCheckNotesAgainstChangelog covers check-notes --version reading the change log section: from
+// releasenotes.NotesFileFrom it applies ReleaseNotesFile and ChangelogEntry as the release gate does.
+func TestCheckNotesAgainstChangelog(t *testing.T) {
+	prose := strings.TrimSpace(strings.Repeat("word ", 45)) + "."
+	entry := func(summary string) string {
+		return "### Summary\n\n" + summary + "\n\n### Upgrading\n\nNothing to do.\n\n### Added\n\n- Adds a thing. [#101](https://github.com/bogworks/mash/pull/101)\n\n" +
+			"Known issues: 2, listed in [the known-issues list](https://github.com/bogworks/mash/issues?q=label%3Aknown-0.5.7)\n" +
+			"Links: [release notes](https://github.com/bogworks/mash/blob/v0.5.7/docs/release-notes/0.5.7.md), [compare](https://github.com/bogworks/mash/compare/v0.5.6...v0.5.7), [verify the download](https://github.com/bogworks/mash/blob/v0.5.7/docs/release-notes/0.5.7.md#verify-what-you-download)\n"
+	}
+	changelog := func(body string) string {
+		return header + "## [Unreleased]\n\n## [0.5.7] - 2026-11-22\n\n" + body + "\n" + prior
+	}
+	good := entry(prose)
+	differs := entry(prose + " One more sentence.")
+	oldNotes := "### Summary\n\n" + prose + "\n\n### Upgrading\n\nNothing to do.\n\nFull changes: [v0.3.3...v0.4.1](https://github.com/o/r/compare/v0.3.3...v0.4.1)\n"
+	tests := []struct {
+		name  string
+		notes string
+		files map[string]string
+		args  []string
+		code  int
+		want  string // "" passes
+	}{
+		{"matching notes pass", good, map[string]string{"CHANGELOG.md": changelog(good)}, []string{"--version", "0.5.7", "--prev", "0.5.6"}, 0, ""},
+		{"a Summary one sentence longer fails", differs, map[string]string{"CHANGELOG.md": changelog(good)}, []string{"--version", "0.5.7", "--prev", "0.5.6"}, 1, "Summary"},
+		{"an entry that fails the rubric fails", good, map[string]string{"CHANGELOG.md": changelog(strings.Replace(good, "Known issues:", "Known:", 1))}, []string{"--version", "0.5.7", "--prev", "0.5.6"}, 1, "Known issues"},
+		{"a missing section fails", good, map[string]string{"CHANGELOG.md": header + "## [Unreleased]\n\n" + prior}, []string{"--version", "0.5.7", "--prev", "0.5.6"}, 1, "no section"},
+		{"without --version nothing is compared", differs, map[string]string{"CHANGELOG.md": changelog(good)}, nil, 0, ""},
+		{"below NotesFileFrom the change log is not read", oldNotes, map[string]string{}, []string{"--version", "0.4.1", "--prev", "0.3.3"}, 0, ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			files := map[string]string{"notes.md": tc.notes}
+			for k, v := range tc.files {
+				files[k] = v
+			}
+			root := tree(t, files)
+			code, out, errs := cli(append([]string{"check-notes", filepath.Join(root, "notes.md"), "--root", root}, tc.args...)...)
+			if code != tc.code || (tc.want == "" && out != "") || !strings.Contains(out, tc.want) {
+				t.Fatalf("want exit %d with %q, got %d %q %q", tc.code, tc.want, code, out, errs)
+			}
+		})
+	}
+}
+
 func TestReleasePage(t *testing.T) {
 	cl := header + "## [Unreleased]\n\n## [0.5.7] - 2026-11-22\n\n### Summary\n\nEntry prose.\n\n" + "## [0.5.6] - 2026-11-21\n\n### Summary\n\nOld prose.\n\n" + prior
 	root := tree(t, map[string]string{"CHANGELOG.md": cl, "docs/release-notes/0.5.7.md": "### Summary\n\nNotes prose.\n"})
