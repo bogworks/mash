@@ -37,7 +37,7 @@ func (f *fixture) runSpooledClaudeFromStart(t *testing.T, name string) (*Endpoin
 // the ack waits for the drain.
 func TestSpoolFromStartClaudeHoldsMailSentBeforeAnyHook(t *testing.T) {
 	oi := IdleWake
-	IdleWake = 2 * time.Second
+	IdleWake = 30 * time.Second // well past the test's own run time (about 2 s, more on a slow runner) and past waitFor
 	t.Cleanup(func() { IdleWake = oi })
 	f := newFixture(t, "a", "b")
 	a, ev, sp := f.runSpooledClaudeFromStart(t, "a") // sp.Touch is never called
