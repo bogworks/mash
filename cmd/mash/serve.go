@@ -192,10 +192,14 @@ func serveFlags(args []string, env func(string) string, lookup config.Lookup) ([
 				i++
 				val = args[i]
 			}
-			// An empty or blank value is no name; in the separate form an option in the value position is not one either (the
-			// = form names its value outright, and an unknown name is warned about and dropped, ADR 0214).
-			if strings.TrimSpace(val) == "" || (!has && strings.HasPrefix(val, "-")) {
+			// In the separate form an option in the value position is not a name (the = form names its value outright, and
+			// an unknown name is warned about and dropped, ADR 0214). A source that is set but empty or blank counts as not
+			// set (ADR 0214), so the other sources are read.
+			if !has && strings.HasPrefix(val, "-") {
 				return nil, env, lookup, serveFlagError(name)
+			}
+			if strings.TrimSpace(val) == "" {
+				continue
 			}
 			feats = append(feats, val)
 		case name == wakeCountFlag || name == wakeAgeFlag:

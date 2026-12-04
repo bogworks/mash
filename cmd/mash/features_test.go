@@ -71,16 +71,22 @@ func TestServeFeatureFlagMissingValueIsAUsageError(t *testing.T) {
 func TestServeFeatureFlagBadValuesAreUsageErrors(t *testing.T) {
 	env, lookup := wakeEnv(nil)
 	for _, args := range [][]string{
-		{"serve", "--feature="},
-		{"serve", "--feature", ""},
 		{"serve", "--feature", "--accept-unverified"},
 		{"serve", "--feature", "-x"},
-		{"serve", "--feature", " "},
-		{"serve", "--feature= "},
 	} {
 		_, _, _, err := serveFlags(args, env, lookup)
 		if err == nil || !strings.Contains(err.Error(), "--feature needs a feature name") {
 			t.Fatalf("%v: %v", args, err)
+		}
+	}
+	// A blank value counts as not set (ADR 0214): no usage error, and no feature is taken from the flag.
+	for _, args := range [][]string{{"serve", "--feature="}, {"serve", "--feature", ""}, {"serve", "--feature", " "}, {"serve", "--feature= "}} {
+		_, _, l, err := serveFlags(args, env, lookup)
+		if err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+		if v, ok := l(config.FeatureFlagKey); ok && v != "" {
+			t.Fatalf("%v: the flag set %q", args, v)
 		}
 	}
 	// The = form names its value outright: it reaches the resolver, which warns about an unknown name and drops it.
@@ -97,7 +103,7 @@ func TestVersionAndStatusWarnAboutFeaturesOnlyAfterTheirArgumentsAreAccepted(t *
 	for _, cmd := range []string{"version", "status"} {
 		for _, args := range [][]string{{cmd, "--bogus"}, {cmd, "--bogus", "--json"}} {
 			r := runMash(featureEnv(t, map[string]string{"MASH_FEATURES": "foo,events"}), args...)
-			if r.code == 0 || strings.Contains(r.errs, "unknown feature") {
+			if r.code != 2 || strings.Contains(r.errs, "unknown feature") {
 				t.Fatalf("%v: %d %q", args, r.code, r.errs)
 			}
 		}
