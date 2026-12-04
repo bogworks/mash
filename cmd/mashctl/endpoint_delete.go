@@ -65,6 +65,13 @@ type deleteJSON struct {
 	DryRun          bool   `json:"dry_run"` // false unless --dry-run
 }
 
+// deleteDetailJSON is the JSON of a delete with --detail: the proof arrays are here and only here, as in the text.
+type deleteDetailJSON struct {
+	deleteJSON
+	ProvedByApplied []string `json:"proved_by_applied_record,omitempty"`
+	ProvedByStored  []string `json:"proved_by_stored_record,omitempty"`
+}
+
 // confirmDelete asks the person to type the address. It runs after the endpoint is found and its messages counted, and
 // before anything changes. The question goes to prompt (stderr with --json, so stdout stays one object).
 func confirmDelete(prompt io.Writer, addr sap.Address, messages uint64) error {
@@ -113,10 +120,23 @@ func runEndpointDelete(args []string, g cliframe.Global, env func(string) string
 		return 0
 	}
 	if in.json {
-		writeJSON(stdout, deleteJSON{Address: name, Deleted: true, MessagesDeleted: res.messages})
+		d := deleteJSON{Address: name, Deleted: true, MessagesDeleted: res.messages}
+		if g.Detail {
+			writeJSON(stdout, deleteDetailJSON{deleteJSON: d, ProvedByApplied: res.proof.Applied, ProvedByStored: res.proof.Stored})
+		} else {
+			writeJSON(stdout, d)
+		}
 		return 0
 	}
 	fmt.Fprintf(stdout, "Deleted endpoint %s\n", name)
+	if g.Detail {
+		if len(res.proof.Applied) > 0 {
+			fmt.Fprint(stdout, proofLine("proved by applied record", res.proof.Applied))
+		}
+		if len(res.proof.Stored) > 0 {
+			fmt.Fprint(stdout, proofLine("proved by stored record", res.proof.Stored))
+		}
+	}
 	if res.renamedTo != "" {
 		fmt.Fprint(stdout, keptMarkerLine(res.renamedTo))
 	}
@@ -131,4 +151,36 @@ func keptMarkerLine(path string) string {
 		return one + "\n"
 	}
 	return "Kept this file (no key), so mash can say this endpoint was deleted:\n  " + path + "\n"
+}
+
+// proofLine is "label: a, b\n" for the server names, with each name cleaned of control characters; when it is longer than 80
+// columns it is folded under the label in 2-space lines, wrapping only between names.
+func proofLine(label string, names []string) string {
+	clean := make([]string, len(names))
+	for i, n := range names {
+		clean[i] = config.Clean(n)
+	}
+	one := label + ": " + strings.Join(clean, ", ")
+	if utf8.RuneCountInString(one) <= 80 {
+		return one + "\n"
+	}
+	var b strings.Builder
+	b.WriteString(label + ":\n")
+	line := "  "
+	for i, n := range clean {
+		if i < len(clean)-1 {
+			n += ","
+		}
+		if line != "  " && utf8.RuneCountInString(line+" "+n) > 80 {
+			b.WriteString(line + "\n")
+			line = "  " + n
+			continue
+		}
+		if line != "  " {
+			line += " "
+		}
+		line += n
+	}
+	b.WriteString(line + "\n")
+	return b.String()
 }

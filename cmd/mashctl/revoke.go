@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"github.com/nats-io/jwt/v2"
 
 	"github.com/bogworks/mash/internal/apply"
+	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/ctl"
 	"github.com/bogworks/mash/internal/ctlkeys"
@@ -58,10 +60,52 @@ func revokeUserKeys(ctx context.Context, cfg config.Config, env func(string) str
 	}
 	// Which servers were proved by the record they apply and which by their stored record (no user of the account has
 	// connected to them, so they have no applied record to show).
+	if ps, ok := stdout.(proofSink); ok {
+		ps.SetProof(revokeProof{Applied: res.ByApplied, Stored: res.ByStored})
+	}
 	for _, l := range (apply.WriteProof{ByApplied: res.ByApplied, ByStored: res.ByStored}).ProvedLines() {
 		fmt.Fprintln(stdout, l)
 	}
 	return res.Acked, nil
+}
+
+// revokeProof is the servers a revocation was proved on, by the record they apply and by their stored record.
+type revokeProof struct {
+	Applied, Stored []string
+}
+
+// proofSink is a writer that also takes the structured proof; revokeUserKeys hands it the server names as they are, so
+// a name with a comma in it is never split.
+type proofSink interface{ SetProof(revokeProof) }
+
+// proofBuffer collects what revokeUsers writes and the proof it reports.
+type proofBuffer struct {
+	bytes.Buffer
+	proof revokeProof
+}
+
+// SetProof records the proof.
+func (b *proofBuffer) SetProof(p revokeProof) { b.proof = p }
+
+// cleanList is the server names, each cleaned of control characters, joined with ", ". The JSON keeps the names raw.
+func cleanList(names []string) string {
+	c := make([]string, len(names))
+	for i, n := range names {
+		c[i] = config.Clean(n)
+	}
+	return strings.Join(c, ", ")
+}
+
+// proofRows are the detail rows for a proof; a list that is empty gets no row.
+func (p revokeProof) rows() []cliframe.Row {
+	var rows []cliframe.Row
+	if len(p.Applied) > 0 {
+		rows = append(rows, cliframe.Row{Label: "proved by applied record", Value: cleanList(p.Applied)})
+	}
+	if len(p.Stored) > 0 {
+		rows = append(rows, cliframe.Row{Label: "proved by stored record", Value: cleanList(p.Stored)})
+	}
+	return rows
 }
 
 // keyRevoked reports whether the account JWT revokes the user key pub (at any time); a test replaces it.

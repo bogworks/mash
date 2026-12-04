@@ -64,6 +64,18 @@ Join file:            acme.demo.bob.join
 servers acknowledged: 2
 ```
 
+### With proof lines
+
+Stream: stdout. Exit code: 0.
+
+```text
+Reissued credentials for acme.demo.bob
+Join file:                acme.demo.bob.join
+servers acknowledged:     2
+proved by applied record: nats-1, nats-2
+proved by stored record:  nats-3
+```
+
 ### No such endpoint
 
 Stream: stderr. Exit code: 1.

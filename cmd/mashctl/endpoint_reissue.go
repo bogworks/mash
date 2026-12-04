@@ -123,7 +123,8 @@ func epReissue(in *epInput, env func(string) string, lookup config.Lookup, stder
 	}
 	defer closeAdmin()
 
-	run := epRun{ctx: ctx, adm: adm, cfg: cfg, env: env, servers: servers, keys: keys, acct: acct, stderr: stderr,
+	proof := &revokeProof{}
+	run := epRun{proof: proof, ctx: ctx, adm: adm, cfg: cfg, env: env, servers: servers, keys: keys, acct: acct, stderr: stderr,
 		base: t.base, join: t.join, again: t.again}
 	failed := func(f *epFail) (epTarget, epResult, error) {
 		e := f.err(addr)
@@ -169,7 +170,7 @@ func epReissue(in *epInput, env func(string) string, lookup config.Lookup, stder
 	if f != nil {
 		return failed(f)
 	}
-	return t, epResult{userPub: userPub, acked: acked}, nil
+	return t, epResult{userPub: userPub, acked: acked, proof: *proof}, nil
 }
 
 // epMarker is what the rotation marker <out>.pending holds: the public key being rotated to and the address.
@@ -297,9 +298,10 @@ type epRun struct {
 	keys    *ctlkeys.Authority
 	acct    string
 	stderr  io.Writer
-	base    joinBase // the servers and CA of a join file
-	join    bool     // --out: the output is a join file and nothing is installed here
-	again   string   // the command that finishes a run that did part of its work
+	base    joinBase     // the servers and CA of a join file
+	join    bool         // --out: the output is a join file and nothing is installed here
+	again   string       // the command that finishes a run that did part of its work
+	proof   *revokeProof // set by the revoke hook: the servers the revocation was proved on
 }
 
 // epBeforeRevokeCheck is a test seam called inside the revoke hook, under the name's lock, before its future-issued check.
@@ -444,7 +446,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 			if err := ctl.CheckNotFutureIssued(ctx, r.adm, []ctl.RevokeTarget{{Name: addr.String(), Key: u}}, revokeAt, r.stderr); err != nil {
 				return &epFutureIssuedError{err}
 			}
-			var out bytes.Buffer
+			var out proofBuffer
 			n, err := revokeUsers(ctx, r.cfg, r.env, r.servers, []string{u}, &out, func() time.Time { return revokeAt })
 			// A warning from the revocation is kept; the rest of its lines are the acknowledgement counts.
 			for _, l := range strings.Split(out.String(), "\n") {
@@ -453,6 +455,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 				}
 			}
 			acked = n
+			*r.proof = out.proof
 			return err
 		}}
 	res, err := enrollReissue(r.ctx, deps, addr, pub)
