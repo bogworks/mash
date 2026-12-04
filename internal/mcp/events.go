@@ -113,7 +113,7 @@ func eventsList() map[string]any {
 			"properties": map[string]any{
 				"number":      map[string]any{"type": "integer", "description": "the message number: the inbox stream sequence"},
 				"from":        str,
-				"trust":       map[string]any{"type": "string", "enum": []string{"verified", "claimed", "unknown-signer", "absent", "stale"}},
+				"trust":       map[string]any{"type": "string", "enum": []string{"verified", "claimed", "unknown-signer", "absent", "stale", "mash"}, "description": "mash is a credential delivery, mash's own line"},
 				"kind":        str,
 				"urgent":      map[string]any{"type": "boolean"},
 				"reply_to":    map[string]any{"type": "integer"},
@@ -197,6 +197,18 @@ func scan(ctx context.Context, src EventSource, a evArgs, createdWas int64, afte
 	mails, err := src.After(ctx, after, limit)
 	if err != nil {
 		return scanResult{}, err
+	}
+	// The inbox may have been recreated or evicted between Bounds and After: read the bounds again and judge the
+	// mails by them, so none is returned under the old stream's identity or without truncated.
+	created2, first2, last2, err := src.Bounds(ctx)
+	if err != nil {
+		return scanResult{}, err
+	}
+	if created2 != createdWas {
+		return scanResult{created: created2, cur: last2, start: last2, truncated: true}, nil
+	}
+	if first2 > 0 && after+1 < first2 {
+		r.truncated = true
 	}
 	r.start, r.cur = after, after
 	if len(mails) > 0 {

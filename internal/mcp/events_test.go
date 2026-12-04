@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -18,8 +19,9 @@ type fakeSrc struct {
 	first, last uint64
 	at          time.Time
 	trust       sap.Trust
-	body        string // when set, every message has this body
-	err         error  // when set, Bounds fails with it
+	body        string           // when set, every message has this body
+	err         error            // when set, Bounds fails with it
+	inAfter     func(f *fakeSrc) // when set, runs inside After (the lock is held), to change the stream mid-read
 }
 
 func (f *fakeSrc) StreamName() string { return "INBOX_x" }
@@ -39,6 +41,9 @@ func (f *fakeSrc) add(n int) {
 func (f *fakeSrc) After(_ context.Context, seq uint64, limit int) ([]render.Mail, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.inAfter != nil {
+		defer f.inAfter(f)
+	}
 	trust := f.trust
 	if trust == "" {
 		trust = sap.TrustVerified
@@ -308,5 +313,40 @@ func TestStreamEndsWhenSourceGoneOrReadsKeepFailing(t *testing.T) {
 		if e["id"] != "s" || e["error"] == nil {
 			t.Fatalf("%s: want an error ending the stream: %v", name, e)
 		}
+	}
+}
+
+func TestCredentialDeliveryTrustIsInTheAdvertisedEnum(t *testing.T) {
+	props := eventsList()["events"].([]any)[0].(map[string]any)["payloadSchema"].(map[string]any)["properties"].(map[string]any)
+	enum := props["trust"].(map[string]any)["enum"].([]string)
+	// a credential delivery is built with Trust "mash" (internal/endpoint credentialMail)
+	m := render.Mail{Seq: 3, From: "mash", Trust: "mash", At: time.Now(), Body: []byte("credential\nissued")}
+	got := occurrence(&fakeSrc{}, 100, m)["data"].(map[string]any)["trust"].(string)
+	if got != "mash" || !slices.Contains(enum, got) {
+		t.Fatalf("trust %q not in %v", got, enum)
+	}
+}
+
+func TestScanRecreatedBetweenBoundsAndAfterDiscardsMail(t *testing.T) {
+	src := &fakeSrc{created: 100, first: 1, last: 5, at: time.Now()}
+	src.inAfter = func(f *fakeSrc) { f.created, f.first, f.last = 200, 1, 2 }
+	r, err := scan(context.Background(), src, evArgs{}, 100, 3, 10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.events) != 0 || !r.truncated || r.created != 200 || r.cur != 2 || r.start != 2 || r.hasMore {
+		t.Fatalf("%+v", r)
+	}
+}
+
+func TestScanEvictedBetweenBoundsAndAfterIsTruncated(t *testing.T) {
+	src := &fakeSrc{created: 100, first: 1, last: 8, at: time.Now()}
+	src.inAfter = func(f *fakeSrc) { f.first = 6 }
+	r, err := scan(context.Background(), src, evArgs{}, 100, 2, 10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.truncated || r.created != 100 {
+		t.Fatalf("%+v", r)
 	}
 }
