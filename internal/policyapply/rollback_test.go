@@ -24,115 +24,6 @@ func freshUserPub(t *testing.T) string {
 	return pub
 }
 
-// A rollback after AfterPush revoked a key pushes a JWT that still revokes it, and the gate still reads it as the
-// previous generation.
-func TestRollbackKeepsAfterPushRevocations(t *testing.T) {
-	w := newWorld(t)
-	extra := freshUserPub(t)
-	w.cluster.failPush["s2"] = true
-	in := w.run(NewMemLedgerWith(w.rec1(), InForceDetail{JWT: w.j1}), set2(), "bytes-2")
-	in.AfterPush = func(context.Context) (map[string][]string, []string, string, error) {
-		return map[string][]string{"": {extra}}, nil, w.k.build(t, w.c2, w.k.revoked, extra), nil
-	}
-	var got []string
-	sign := in.Signer.SignPrevious
-	in.Signer = withSignPrevious(in.Signer, func(prev PreviousClaims, revoked []string) (string, error) {
-		got = revoked
-		if prev.JWT != w.j1 {
-			t.Errorf("SignPrevious got prev %q, want the JWT in force", prev.JWT)
-		}
-		return sign(prev, revoked)
-	})
-	st, err := Run(context.Background(), in)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := slices.Sorted(slices.Values([]string{w.k.revoked, extra}))
-	if !slices.Equal(got, want) {
-		t.Errorf("SignPrevious got %v, want %v", got, want)
-	}
-	if st.State != StatePartial || st.InForce {
-		t.Fatalf("%+v", st)
-	}
-	if g := gens(st); g["s1"] != "1" {
-		t.Errorf("servers = %v (s1 must be on the previous generation)", g)
-	}
-	jwts, _ := w.cluster.AccountJWTs(context.Background(), "")
-	// s2 refuses every push, so s1 is the server that took the rollback.
-	for _, s := range []string{"s1"} {
-		c, err := jwt.DecodeAccountClaims(jwts[s])
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, k := range want {
-			if _, has := c.Revocations[k]; !has {
-				t.Errorf("%s: rolled back JWT un-revoked %s", s, k)
-			}
-		}
-	}
-}
-
-// A SignPrevious that drops a revocation is not pushed: the servers stay split and the change is partial.
-func TestRollbackDroppedRevocationIsNotPushed(t *testing.T) {
-	w := newWorld(t)
-	extra := freshUserPub(t)
-	w.cluster.failPush["s2"] = true
-	in := w.run(NewMemLedgerWith(w.rec1(), InForceDetail{JWT: w.j1}), set2(), "bytes-2")
-	in.AfterPush = func(context.Context) (map[string][]string, []string, string, error) {
-		return map[string][]string{"": {extra}}, nil, w.k.build(t, w.c2, w.k.revoked, extra), nil
-	}
-	bad := w.k.build(t, w.c1, w.k.revoked) // lacks extra
-	in.Signer = withSignPrevious(in.Signer, func(PreviousClaims, []string) (string, error) { return bad, nil })
-	st, err := Run(context.Background(), in)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if st.State != StatePartial || st.InForce {
-		t.Fatalf("%+v", st)
-	}
-	if slices.Contains(w.cluster.pushes, bad) {
-		t.Error("the rollback that drops a revocation was pushed")
-	}
-	var found bool
-	for _, f := range st.Failing {
-		if f.Check == CheckRollback && strings.Contains(f.Detail, extra) {
-			found = true
-		}
-	}
-	if !found {
-		t.Errorf("no rollback failure naming %s: %+v", extra, st.Failing)
-	}
-	jwts, _ := w.cluster.AccountJWTs(context.Background(), "")
-	if jwts["s1"] == bad || jwts["s2"] != w.j1 {
-		t.Error("the servers were not left as they were")
-	}
-}
-
-func TestRollbackSignErrorAndWrongGeneration(t *testing.T) {
-	type fn = func(PreviousClaims, []string) (string, error)
-	cases := map[string]func(w *world) fn{
-		"error": func(*world) fn {
-			return func(PreviousClaims, []string) (string, error) { return "", context.Canceled }
-		},
-		"wrong": func(w *world) fn {
-			return func(PreviousClaims, []string) (string, error) { return w.j2, nil }
-		},
-		"not a jwt": func(*world) fn { return func(PreviousClaims, []string) (string, error) { return "x", nil } },
-	}
-	for name, sp := range cases {
-		t.Run(name, func(t *testing.T) {
-			w := newWorld(t)
-			w.cluster.failPush["s2"] = true
-			in := w.run(NewMemLedgerWith(w.rec1(), InForceDetail{JWT: w.j1}), set2(), "bytes-2")
-			in.Signer = withSignPrevious(in.Signer, sp(w))
-			st, err := Run(context.Background(), in)
-			if err != nil || st.State != StatePartial || !hasFailure(st, "", "", CheckRollback) {
-				t.Fatalf("%+v %v", st, err)
-			}
-		})
-	}
-}
-
 // afterPushRevoking is an AfterPush that revokes extra by pushing final (the account JWT with the revocation) to every
 // server and reporting it.
 func afterPushRevoking(w *world, extra, final string) func(context.Context) (map[string][]string, []string, string, error) {
@@ -167,8 +58,8 @@ func TestCommitStoresFinalJWTWithRevocations(t *testing.T) {
 	}
 }
 
-// A later rollback is built on the stored final JWT, so PreviousClaims.JWT carries the revocation.
-func TestLaterRollbackBaseCarriesRevocation(t *testing.T) {
+// A later generation is built on the stored final JWT, so the next generation keeps the revocation.
+func TestLaterBaseCarriesRevocation(t *testing.T) {
 	w := newWorld(t)
 	extra := freshUserPub(t)
 	final := w.k.build(t, w.c2, w.k.revoked, extra)
@@ -187,45 +78,7 @@ func TestLaterRollbackBaseCarriesRevocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, has := c.Revocations[extra]; !has {
-		t.Fatalf("PreviousClaims.JWT would lack the revocation of %s", extra)
-	}
-}
-
-// Converge's rollback keeps every revocation of the final JWT, even one the run's list does not name.
-func TestRollbackKeepsFinalJWTRevocations(t *testing.T) {
-	w := newWorld(t)
-	extra := freshUserPub(t)
-	final := w.k.build(t, w.c2, w.k.revoked, extra)
-	w.cluster.failPush["s2"] = true
-	in := w.run(NewMemLedgerWith(w.rec1(), InForceDetail{JWT: w.j1}), set2(), "bytes-2")
-	in.AfterPush = func(context.Context) (map[string][]string, []string, string, error) {
-		return nil, nil, final, nil
-	}
-	var got []string
-	sign := in.Signer.SignPrevious
-	in.Signer = withSignPrevious(in.Signer, func(prev PreviousClaims, revoked []string) (string, error) {
-		got = revoked
-		return sign(prev, revoked)
-	})
-	if _, err := Run(context.Background(), in); err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Contains(got, extra) {
-		t.Errorf("SignPrevious revoked %v, want it to include %s", got, extra)
-	}
-	// A rollback that drops that revocation is refused.
-	w2 := newWorld(t)
-	w2.cluster.failPush["s2"] = true
-	final2 := w2.k.build(t, w2.c2, w2.k.revoked, extra)
-	in = w2.run(NewMemLedgerWith(w.rec1(), InForceDetail{JWT: w2.j1}), set2(), "bytes-2")
-	in.AfterPush = func(context.Context) (map[string][]string, []string, string, error) {
-		return nil, nil, final2, nil
-	}
-	bad := w2.k.build(t, w2.c1, w2.k.revoked)
-	in.Signer = withSignPrevious(in.Signer, func(PreviousClaims, []string) (string, error) { return bad, nil })
-	st, err := Run(context.Background(), in)
-	if err != nil || !hasFailure(st, "", "", CheckRollback) || slices.Contains(w2.cluster.pushes, bad) {
-		t.Fatalf("%+v %v", st, err)
+		t.Fatalf("the stored JWT would lack the revocation of %s", extra)
 	}
 }
 
@@ -429,48 +282,8 @@ func TestRetryOfPendingKeepsEarlierRevocations(t *testing.T) {
 	}
 }
 
-// A rollback JWT that revokes a key at an earlier time than the target (or the JWT in force) is not pushed.
-func TestRollbackLoweredRevocationTimeIsNotPushed(t *testing.T) {
-	for _, tc := range []struct {
-		name               string
-		inForce, fin, prev map[string]int64
-	}{
-		{"target", nil, map[string]int64{"R": 2000, "X": 2000}, map[string]int64{"R": 2000, "X": 1000}},
-		{"in force", map[string]int64{"R": 2000}, map[string]int64{"R": 2000}, map[string]int64{"R": 1000}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			w := newWorld(t)
-			extra := freshUserPub(t)
-			rename := func(m map[string]int64) map[string]int64 {
-				out := map[string]int64{}
-				for k, v := range m {
-					if k == "R" {
-						k = w.k.revoked
-					} else {
-						k = extra
-					}
-					out[k] = v
-				}
-				return out
-			}
-			w.cluster.failPush["s2"] = true
-			l := NewMemLedgerWith(w.rec1(), InForceDetail{JWT: w.k.buildAt(t, w.c1, rename(tc.inForce))})
-			final := w.k.buildAt(t, w.c2, rename(tc.fin))
-			bad := w.k.buildAt(t, w.c1, rename(tc.prev))
-			in := w.run(l, set2(), "bytes-2")
-			in.Signer = withSign(withSignPrevious(in.Signer, func(PreviousClaims, []string) (string, error) { return bad, nil }),
-				func(listset.Record, *listset.Compiled) (string, error) { return final, nil })
-			in.AfterPush = func(context.Context) (map[string][]string, []string, string, error) { return nil, nil, final, nil }
-			st, err := Run(context.Background(), in)
-			if err != nil || !hasFailure(st, "", "", CheckRollback) || slices.Contains(w.cluster.pushes, bad) {
-				t.Fatalf("%+v %v", st, err)
-			}
-		})
-	}
-}
-
-// The final JWT from AfterPush and the rollback JWT are held to the size limit as the target is.
-func TestFinalAndRollbackJWTSizeLimit(t *testing.T) {
+// The final JWT from AfterPush is held to the size limit as the target is.
+func TestFinalJWTSizeLimit(t *testing.T) {
 	w := newWorld(t)
 	big := strings.Repeat("a", policy.AccountJWTLimit+1)
 	l := NewMemLedgerWith(w.rec1(), InForceDetail{JWT: w.j1})
@@ -484,122 +297,5 @@ func TestFinalAndRollbackJWTSizeLimit(t *testing.T) {
 	}
 	if _, ok, _ := l.Pending(); !ok {
 		t.Error("not pending")
-	}
-
-	w = newWorld(t)
-	w.cluster.failPush["s2"] = true
-	in = w.run(NewMemLedgerWith(w.rec1(), InForceDetail{JWT: w.j1}), set2(), "bytes-2")
-	in.Signer = withSignPrevious(in.Signer, func(PreviousClaims, []string) (string, error) { return big, nil })
-	st, err := Run(context.Background(), in)
-	if err != nil || !hasFailure(st, "", "", CheckRollback) || slices.Contains(w.cluster.pushes, big) {
-		t.Fatalf("rollback: %+v %v", st, err)
-	}
-}
-
-// A server that keeps the previous generation because the rollback push failed lacks the rollback's revocations: the
-// rollback is not confirmed, nothing is committed, the generation stays pending and the failure names the server.
-func TestRollbackNotConfirmedWhenServerLacksRevocations(t *testing.T) {
-	w := newWorld(t)
-	extra := freshUserPub(t)
-	w.cluster.failPush["s2"] = true
-	l := NewMemLedgerWith(w.rec1(), InForceDetail{JWT: w.j1})
-	in := w.run(l, set2(), "bytes-2")
-	in.AfterPush = func(context.Context) (map[string][]string, []string, string, error) {
-		return map[string][]string{"": {extra}}, nil, w.k.build(t, w.c2, w.k.revoked, extra), nil
-	}
-	st, err := Run(context.Background(), in)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if g := gens(st); g["s1"] != "1" || g["s2"] != "1" {
-		t.Fatalf("servers = %v", g)
-	}
-	if !hasFailure(st, "s2", "", CheckRollback) || hasFailure(st, "s1", "", CheckRollback) {
-		t.Fatalf("failures = %+v", st.Failing)
-	}
-	if st.State == StateApplied || st.InForce {
-		t.Fatalf("state = %+v", st)
-	}
-	if _, ok, _ := l.Pending(); !ok {
-		t.Fatal("pending cleared")
-	}
-	if stored, _ := l.InForceJWT(); stored != w.j1 {
-		t.Fatal("the rollback JWT was committed as in force")
-	}
-}
-
-// After a confirmed rollback the JWT in force is the rollback JWT, which may carry revocations the earlier JWT in
-// force lacked: the next submission, signed from it, passes the server-revocation check.
-func TestRollbackBecomesJWTInForce(t *testing.T) {
-	w := newWorld(t)
-	extra := freshUserPub(t)
-	w.cluster.failPush["s2"] = true
-	l := NewMemLedgerWith(w.rec1(), InForceDetail{JWT: w.j1})
-	in := w.run(l, set2(), "bytes-2")
-	in.AfterPush = func(context.Context) (map[string][]string, []string, string, error) {
-		return map[string][]string{"": {extra}}, nil, w.k.build(t, w.c2, w.k.revoked, extra), nil
-	}
-	// s2 refuses the target but takes the rollback push.
-	orig := in.Signer
-	in.Signer = withSignPrevious(orig, func(pc PreviousClaims, r []string) (string, error) {
-		w.cluster.failPush["s2"] = false
-		return orig.(SignerFuncs).SignPrevious(pc, r)
-	})
-	st, err := Run(context.Background(), in)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if g := gens(st); g["s1"] != "1" || g["s2"] != "1" {
-		t.Fatalf("servers = %v", g)
-	}
-	if _, ok, _ := l.Pending(); ok {
-		t.Fatal("pending left after the rollback")
-	}
-	stored, _ := l.InForceJWT()
-	if last := w.cluster.pushes[len(w.cluster.pushes)-1]; stored != last || stored == w.j1 {
-		t.Fatalf("stored JWT in force is not the rollback JWT")
-	}
-	if rec, _ := l.InForce(); rec.Generation != 1 {
-		t.Errorf("record in force changed: %+v", rec)
-	}
-	claims, err := jwt.DecodeAccountClaims(stored)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, has := claims.Revocations[extra]; !has {
-		t.Fatal("the stored JWT lacks the revocation the rollback carries")
-	}
-	for n, held := range w.cluster.jwts {
-		hc, err := jwt.DecodeAccountClaims(held)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for k := range claims.Revocations {
-			if _, has := hc.Revocations[k]; !has {
-				t.Fatalf("server %s lacks the revocation of %s", n, k)
-			}
-		}
-	}
-	// The next submission builds from the stored JWT in force.
-	w.cluster.failPush["s2"] = false
-	next := w.run(l, set2(), "bytes-2")
-	next.Signer = withSign(next.Signer, func(_ listset.Record, c *listset.Compiled) (string, error) {
-		cur, _ := l.InForceJWT()
-		pc, err := jwt.DecodeAccountClaims(cur)
-		if err != nil {
-			return "", err
-		}
-		var keys []string
-		for k := range pc.Revocations {
-			keys = append(keys, k)
-		}
-		return w.k.build(t, c, keys...), nil
-	})
-	st, err = Run(context.Background(), next)
-	if err != nil {
-		t.Fatalf("next submission: %v", err)
-	}
-	if st.State != StateApplied {
-		t.Fatalf("next submission: %+v", st)
 	}
 }
