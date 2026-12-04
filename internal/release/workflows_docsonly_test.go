@@ -230,6 +230,8 @@ func TestDocsOnly_classifier(t *testing.T) {
 		{"the review policy is data the gate reads: code", pr, "f/x", []string{"docs/review/policy.json"}, "true"},
 		{"the skipped-releases list is data: code", pr, "f/x", []string{"docs/skipped-releases.txt"}, "true"},
 		{"the release cutover version is data: code", pr, "f/x", []string{"docs/release-cutover"}, "true"},
+		{"a release-notes requirement file gates the release: code", pr, "f/x", []string{"docs/release-notes/0.6.3.requires"}, "true"},
+		{"a release-notes page stays documentation", pr, "f/x", []string{"docs/release-notes/0.6.3.md"}, "false"},
 		{"review pages beside the policy stay documentation", pr, "f/x", []string{"docs/review/in-session-loop.md", "docs/images/stack.svg"}, "false"},
 		{"a hook script in a skills directory stays code", pr, "f/x", []string{"docs/a.md", "skills/mash-setup/run.sh"}, "true"},
 		{"a manifest in a plugin directory stays code", pr, "f/x", []string{"plugin/.claude-plugin/plugin.json"}, "true"},

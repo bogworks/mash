@@ -58,4 +58,4 @@ These are working records of the project's own process. They are kept for the hi
 - Release-note drafts: [release-notes/](release-notes/)
 - [Demo recorded on 0.3.0](demo/README.md) (historical)
 - Repository settings: [branch protection](branch-protection.md)
-- Release-tool data: `release-cutover`, `allowed_signers`, `skipped-releases.txt`
+- Release-tool data: `release-cutover`, `allowed_signers`, `skipped-releases.txt`, `release-notes/*.requires`

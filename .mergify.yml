@@ -56,7 +56,7 @@ merge_protections:
       # Inactive for a docs-only pull request (no changed file matches the code regex, the same text as the docs queue's):
       # it needs no label, only the docs lint (pr-check) and adr-lint, enforced by the docs queue.
       - or:
-          - files ~= ^(?!(.*\.md$|docs/))|^docs/(allowed_signers|review/policy\.json|skipped-releases\.txt|release-cutover)$
+          - files ~= ^(?!(.*\.md$|docs/))|^docs/(allowed_signers|review/policy\.json|skipped-releases\.txt|release-cutover|release-notes/.*\.requires)$
           - "#files >= 300"
     success_conditions:
       - label != hold
@@ -79,7 +79,7 @@ queue_rules:
       - "#files >= 1"
       # GitHub returns at most 3000 files of a pull request and Mergify cannot see past that (codex H1): a large pull request is never docs-only here.
       - "#files < 300"
-      - -files ~= ^(?!(.*\.md$|docs/))|^docs/(allowed_signers|review/policy\.json|skipped-releases\.txt|release-cutover)$
+      - -files ~= ^(?!(.*\.md$|docs/))|^docs/(allowed_signers|review/policy\.json|skipped-releases\.txt|release-cutover|release-notes/.*\.requires)$
       # Exception paths (ADR 0182): a pull request touching one needs the `lead-approved` label (label-reset removes it on every
       # push). EXCEPTION-PATHS regex: one source, written in the docs queue and the default queue; mergify_test.go fails if they differ.
       - or:
@@ -160,7 +160,7 @@ priority_rules:
     conditions:
       - "#files >= 1"
       - "#files < 300"
-      - -files ~= ^(?!(.*\.md$|docs/))|^docs/(allowed_signers|review/policy\.json|skipped-releases\.txt|release-cutover)$
+      - -files ~= ^(?!(.*\.md$|docs/))|^docs/(allowed_signers|review/policy\.json|skipped-releases\.txt|release-cutover|release-notes/.*\.requires)$
     priority: 5000
   - name: pipeline
     conditions:
