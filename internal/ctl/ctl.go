@@ -245,7 +245,8 @@ type RevokeTarget struct {
 // time the record retains of the key, not only the latest: a reissue that keeps the key writes a new revision with a
 // new time, and after a clock rollback the newer revision can be the earlier time while an older, future-dated JWT is
 // still held. A key whose history is at the bucket's cap (store.IssuedHistory) may have lost its oldest revisions, so
-// it is refused unless a retained revision is already future-dated (the usual refusal). Every target is checked before
+// unless it is covered (a retained revision carries max_issued_at, madmin.IssuedTimes.Covered) it is
+// refused unless a retained revision is already future-dated (the usual refusal). Every target is checked before
 // the caller writes anything, and one refused key refuses them all; nothing has been changed when it returns an
 // error. A key whose retained history cannot be shown to be complete from the bucket's marker
 // (store.IssuedMarkerKey, madmin.IncompleteHistoryError) is refused too, with the way forward: revoke it by hand. A key with no record at all (the bucket or the key is absent: an older deployment, a key mash did not issue)
@@ -279,7 +280,7 @@ func CheckNotFutureIssued(ctx context.Context, a *madmin.Admin, targets []Revoke
 			}
 			return fmt.Errorf("%s: an earlier credential of this key was dated in the future (%s): the revocation would not cover it; wait until the revocation time is past that time, or fix this machine's clock (or the machine that minted it), and run again; nothing was changed", who, times.Max.Format(time.RFC3339))
 		}
-		if times.Truncated {
+		if times.Truncated && !times.Covered {
 			return fmt.Errorf("%s: the key has been re-recorded %d times or more; its oldest issue times are no longer kept; cannot show that no earlier credential is dated in the future; run again once this machine's clock is known to be right and the revocation time is well past the newest recorded issue time (%s), or fix the clock; nothing was changed", who, store.IssuedHistory, times.Max.Format(time.RFC3339))
 		}
 	}
