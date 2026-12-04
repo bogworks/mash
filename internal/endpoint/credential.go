@@ -323,7 +323,7 @@ func (e *Endpoint) credentialMail(raw *jetstream.RawStreamMsg) render.Mail {
 // last sequence scanned in full, so a flood of ordinary mail ahead of a delivery is read once, not again on every run.
 // A run starts after the cursor, or at the first retained sequence when there is no cursor, it is damaged, or it names
 // another stream (the stream was recreated). The cursor advances over messages that were handled or are not deliveries,
-// and stops before the first delivery that is refused and reported (so the next command reports it again) and at a read
+// (a delivery that is refused is reported once, by the run that meets it, and the cursor passes it) and stops at a read
 // error. It is written once, at the end of the run, also when the scan ran out of its budget, which is how the next run
 // resumes there; a write that fails is ignored. With no state directory there is no cursor. The scan has a
 // deadline of its own (credentialScanContext). A scan that runs out of that budget while the caller's own context is
@@ -334,8 +334,8 @@ func (e *Endpoint) credentialMail(raw *jetstream.RawStreamMsg) render.Mail {
 // A delivery is handled, and stays silent, when it is the credential the creds file holds already or is not issued later
 // than it (taken before, or older: the listing still shows it as taken or "not newer"), and when the creds file changed
 // under the swap (serve or another command took one first). A delivery that fails any other check is refused and
-// reported; it is reported again by the next command that reads the inbox, because the message stays in the inbox for
-// its age. The messages are not acknowledged: an acknowledgement belongs to serve, and a command at a shell does not
+// reported, once, by the run that meets it: the cursor passes it, so a later command does not report it again (the
+// message stays in the inbox for its age, and a flood behind it cannot pin the cursor). The messages are not acknowledged: an acknowledgement belongs to serve, and a command at a shell does not
 // ack ordinary mail either. A serve that later consumes a delivery taken here finds it already held.
 //
 // reports are plain lines for stderr, never holding the JWT. After a take this connection is not reconnected: the command
@@ -433,9 +433,12 @@ func (e *Endpoint) TakeCredentials(ctx context.Context) (reports []string, err e
 				}
 			default:
 				reports = append(reports, report)
-				if !stopped {
-					scanned, stopped = seq+uint64(i)-1, true // reported again by the next command
+				if !permanentRefusal(terr) && !stopped {
+					// a transient failure (a locked or unreadable creds file, a failed write): the delivery may be valid, so
+					// the cursor stays before it and the next run tries it again
+					scanned, stopped = seq+uint64(i)-1, true
 				}
+				// a permanent refusal is reported once: the cursor passes it
 			}
 		}
 		if next <= last && jump > next {

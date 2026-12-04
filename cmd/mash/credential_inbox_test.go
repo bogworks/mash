@@ -197,9 +197,9 @@ func TestInboxRefusesForgedCredentialDeliveries(t *testing.T) {
 	if n := strings.Count(errs, "mash refused"); n != 4 || strings.Contains(errs, "not issued later") {
 		t.Errorf("reports: %q", errs)
 	}
-	// a later command reports the refused ones again (they stay in the inbox) and replaces nothing
+	// a later command does not report them again (the cursor passed them) and replaces nothing
 	_, errs2, _ := w.cliSplit(t, "a", "inbox")
-	if strings.Count(errs2, "mash refused") != 4 {
+	if strings.Count(errs2, "mash refused") != 0 {
 		t.Errorf("later reports: %q", errs2)
 	}
 	if raw, _ := credFileOf(t, w, "a"); !bytes.Equal(raw, raw0) {
