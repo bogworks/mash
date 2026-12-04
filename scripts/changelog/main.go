@@ -519,7 +519,7 @@ func runCheckNotes(args []string, e env) int {
 				bad++
 			} else {
 				for _, err := range []error{
-					releasenotes.ReleaseNotesFile(text, body),
+					releasenotes.ReleaseNotesFile(withoutCompareLine(text), body),
 					releasenotes.ChangelogEntry(body, *version),
 				} {
 					if err != nil {
@@ -600,4 +600,14 @@ func runCheckEntry(args []string, e env) int {
 		return 1
 	}
 	return 0
+}
+
+// withoutCompareLine drops the closing "Full changes: [" paragraph. The release workflow appends it to the page after
+// the notes file, so when Upgrading is the last section it would otherwise read as part of that section.
+func withoutCompareLine(text string) string {
+	lines := strings.Split(strings.TrimRight(text, "\n \t"), "\n")
+	if last := lines[len(lines)-1]; !strings.HasPrefix(last, "Full changes: [") {
+		return text
+	}
+	return strings.TrimRight(strings.Join(lines[:len(lines)-1], "\n"), "\n \t") + "\n"
 }

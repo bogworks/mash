@@ -359,6 +359,7 @@ func TestCheckNotesAgainstChangelog(t *testing.T) {
 	good := entry(prose)
 	differs := entry(prose + " One more sentence.")
 	oldNotes := "### Summary\n\n" + prose + "\n\n### Upgrading\n\nNothing to do.\n\nFull changes: [v0.3.3...v0.4.1](https://github.com/o/r/compare/v0.3.3...v0.4.1)\n"
+	lastUpgrading := "### Summary\n\n" + prose + "\n\n### Upgrading\n\nNothing to do.\n\nFull changes: [v0.5.6...v0.5.7](https://github.com/bogworks/mash/compare/v0.5.6...v0.5.7)\n"
 	tests := []struct {
 		name  string
 		notes string
@@ -373,6 +374,7 @@ func TestCheckNotesAgainstChangelog(t *testing.T) {
 		{"a missing section fails", good, map[string]string{"CHANGELOG.md": header + "## [Unreleased]\n\n" + prior}, []string{"--version", "0.5.7", "--prev", "0.5.6"}, 1, "no section"},
 		{"without --version nothing is compared", differs, map[string]string{"CHANGELOG.md": changelog(good)}, nil, 0, ""},
 		{"below NotesFileFrom the change log is not read", oldNotes, map[string]string{}, []string{"--version", "0.4.1", "--prev", "0.3.3"}, 0, ""},
+		{"Upgrading last, then the appended compare line, passes", lastUpgrading, map[string]string{"CHANGELOG.md": changelog(good)}, []string{"--version", "0.5.7", "--prev", "0.5.6"}, 0, ""},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
