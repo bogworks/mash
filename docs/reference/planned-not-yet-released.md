@@ -6,7 +6,6 @@ What is planned and not yet released. None of it is in 0.6.1.
 
 ## Changes
 
-- mash prompt becomes mash sap prompt. And the MCP tool reply moves with it.
 - A mesh holds many owners. mashctl owner create, list and delete arrive. Mail
   between owners becomes a designed case, under policy.
 - Policy. Planned, with no release named. Who may send to whom. mash ships
@@ -47,7 +46,7 @@ The global options of `mash` also apply: see [mash](mash.md#global-options).
 Stream: stdout. Exit code: 0.
 
 ```text
-(mash sap prompt, mash sap reply and what else SAP offers,
+(what SAP offers beyond mash prompt and the reply tool,
  still subject to mash's policy)
 ```
 
@@ -57,7 +56,7 @@ None. To be decided with the design.
 
 #### What it replaces
 
-Planned: mash prompt and the reply tool move here. This is a breaking change.
+Not decided: whether mash prompt and the reply tool move here.
 
 ### `mashctl owner`
 

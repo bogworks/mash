@@ -640,7 +640,7 @@
     }
    ],
    "errors": [],
-   "note": "Unchanged from 0.5.5. It has no mash command of its own; it is the answering half of mash prompt. Planned: it moves under sap."
+   "note": "Unchanged from 0.5.5. It has no mash command of its own; it is the answering half of mash prompt."
   }
  ],
  "server": [
