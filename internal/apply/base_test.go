@@ -278,3 +278,104 @@ func TestLookupBaseSilentServerIsOnlyAShortfall(t *testing.T) {
 		t.Fatalf("short = %q", b.short)
 	}
 }
+
+func TestLookupBaseAppliedTieSettledOnlyAtTheOverallNewest(t *testing.T) {
+	ks, op, acct := baseEnv(t)
+	trust, _ := LoadTrust(ks)
+	cl := jwt.NewAccountClaims(acct)
+	a := tokenAt(t, op, cl, 2000)
+	cl.Name = "other"
+	b := tokenAt(t, op, cl, 2000)
+	cl.Name = "third"
+	c := tokenAt(t, op, cl, 2000)
+	cl.Name = "newer"
+	newer := tokenAt(t, op, cl, 3000)
+	ctx := context.Background()
+	applied := map[string]Applied{"s1": {JWT: a}, "s2": {JWT: b}}
+	mk := func(stored []string) *fake { return &fake{token: a, applied: applied, all: stored} }
+
+	got, err := lookupBase(ctx, mk([]string{newer, newer}), acct, trust, 2, nil, "x")
+	if err != nil || got.token != newer ||
+		got.warn != "the base is a stored copy newer than any record a server applies (iat 1970-01-01T00:50:00Z)" {
+		t.Fatalf("%v %+v", err, got)
+	}
+	for name, stored := range map[string][]string{"equal tokens": {a, b}, "older": {tokenAt(t, op, jwt.NewAccountClaims(acct), 1000), a}} {
+		_, err := lookupBase(ctx, mk(stored), acct, trust, 2, nil, "x")
+		if err == nil || !strings.Contains(err.Error(), "2 distinct account JWTs issued at the same time") {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	_, err = lookupBase(ctx, mk([]string{c, c}), acct, trust, 2, nil, "x")
+	if err == nil || !strings.Contains(err.Error(), "3 distinct account JWTs issued at the same time") {
+		t.Fatalf("%v", err)
+	}
+}
+
+func TestLookupBaseNewerStoredCopyKeepsTiedRevocations(t *testing.T) {
+	ks, op, acct := baseEnv(t)
+	trust, _ := LoadTrust(ks)
+	k, _ := nkeys.CreateUser()
+	kp, _ := k.PublicKey()
+	cl := jwt.NewAccountClaims(acct)
+	cl.Revocations = jwt.RevocationList{kp: 1500}
+	a := tokenAt(t, op, cl, 2000)
+	cl = jwt.NewAccountClaims(acct)
+	cl.Name = "other"
+	b := tokenAt(t, op, cl, 2000)
+	ctx := context.Background()
+	applied := map[string]Applied{"s1": {JWT: a}, "s2": {JWT: b}}
+	try := func(rev jwt.RevocationList) (baseJWT, error) {
+		n := jwt.NewAccountClaims(acct)
+		n.Name = "newer"
+		n.Revocations = rev
+		stored := tokenAt(t, op, n, 3000)
+		f := &fake{token: a, applied: applied, all: []string{stored, stored}}
+		return lookupBase(ctx, f, acct, trust, 2, nil, "x")
+	}
+	want := "x: the stored account record (iat 1970-01-01T00:50:00Z) does not keep the revocation of key " + kp + " that a server applies; refusing to write from it"
+	for name, rev := range map[string]jwt.RevocationList{"missing": nil, "older": {kp: 1400}} {
+		if _, err := try(rev); err == nil || err.Error() != want {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	for name, rev := range map[string]jwt.RevocationList{"equal": {kp: 1500}, "later": {kp: 1600}} {
+		got, err := try(rev)
+		if err != nil || got.claims == nil || got.claims.IssuedAt != 3000 {
+			t.Fatalf("%s: %v %+v", name, err, got)
+		}
+	}
+}
+
+func TestLookupBaseNewerStoredCopyKeepsOlderAppliedRevocations(t *testing.T) {
+	ks, op, acct := baseEnv(t)
+	trust, _ := LoadTrust(ks)
+	k, _ := nkeys.CreateUser()
+	kp, _ := k.PublicKey()
+	cl := jwt.NewAccountClaims(acct)
+	cl.Revocations = jwt.RevocationList{kp: 1500}
+	a := tokenAt(t, op, cl, 1000)
+	cl = jwt.NewAccountClaims(acct)
+	cl.Name = "b"
+	b := tokenAt(t, op, cl, 2000)
+	cl = jwt.NewAccountClaims(acct)
+	cl.Name = "c"
+	c := tokenAt(t, op, cl, 2000)
+	ctx := context.Background()
+	applied := map[string]Applied{"s1": {JWT: a}, "s2": {JWT: b}, "s3": {JWT: c}}
+	try := func(rev jwt.RevocationList) (baseJWT, error) {
+		n := jwt.NewAccountClaims(acct)
+		n.Name = "newer"
+		n.Revocations = rev
+		stored := tokenAt(t, op, n, 3000)
+		f := &fake{token: b, applied: applied, all: []string{stored, stored, stored}}
+		return lookupBase(ctx, f, acct, trust, 3, nil, "x")
+	}
+	want := "x: the stored account record (iat 1970-01-01T00:50:00Z) does not keep the revocation of key " + kp + " that a server applies; refusing to write from it"
+	if _, err := try(nil); err == nil || err.Error() != want {
+		t.Fatalf("%v", err)
+	}
+	got, err := try(jwt.RevocationList{kp: 1500})
+	if err != nil || got.claims == nil || got.claims.IssuedAt != 3000 {
+		t.Fatalf("%v %+v", err, got)
+	}
+}
