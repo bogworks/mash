@@ -17,7 +17,7 @@ whole inbox in one reply (issue #2178). How many events may one poll return?
 
 ## Decision Drivers
 
-* One request must not make serve read and send an unbounded amount at once.
+* One reply must not return an unbounded number of events.
 * A client that asks for more must still get everything, by polling again.
 * The default of 50 when `maxEvents` is not given stays.
 
@@ -39,9 +39,10 @@ Chosen option: "Count a larger `maxEvents` as 200, with no error".
 
 ### Consequences
 
-* Good, because one request's cost is bounded.
+* Good, because one reply's size is bounded.
 * Good, because no client breaks: it gets fewer events and `hasMore`.
 * Bad, because a client that wants a larger batch cannot have one; it polls more often.
+* Bad, because the read behind a poll is not bounded: it skips gone or forged mail to fill the batch (issue #2205).
 
 ### Confirmation
 
