@@ -359,6 +359,65 @@ func TestStreamAgeFloorDoesNotSkipMailThatArrivesDuringTheReplay(t *testing.T) {
 	}
 }
 
+func TestStreamAgeFloorDoesNotApplyToARecreatedInbox(t *testing.T) {
+	old := StreamReadEvery
+	StreamReadEvery = 10 * time.Millisecond
+	t.Cleanup(func() { StreamReadEvery = old })
+	now := time.Now()
+	recreated := false
+	// 60 fresh messages at open (batches 1-50, 51-60). During the second batch read the inbox is recreated and
+	// empty; the stream moves to the new one (truncated). Then 10 messages arrive, an hour old by their stamps,
+	// with sequences below the old replay end: they are live mail of the new stream.
+	src := &fakeSrc{created: 100, first: 1, last: 60, atOf: func(uint64) time.Time {
+		if recreated {
+			return now.Add(-time.Hour)
+		}
+		return now
+	}}
+	calls := 0
+	src.inAfter = func(f *fakeSrc) {
+		if calls++; calls == 2 {
+			recreated = true
+			f.created, f.first, f.last = 101, 1, 0
+		}
+	}
+	h := eventsServer(t, src)
+	h.send(t, `{"jsonrpc":"2.0","id":"s","method":"events/stream","params":{"name":"mail.received","cursor":"s1:100:0","maxAgeMs":60000,"heartbeatMs":60000}}`)
+	if a := h.next(t); a["method"] != "notifications/events/active" {
+		t.Fatalf("%v", a)
+	}
+	got := map[uint64]bool{}
+	moved := false
+	for len(got) < 10 {
+		e := h.next(t)
+		if e["method"] == "notifications/events/active" {
+			if p := e["params"].(map[string]any); p["cursor"] == "s1:101:0" && p["truncated"] == true && !moved {
+				moved = true // the stream is on the recreated inbox: now its mail arrives
+				src.add(10)
+			}
+			continue
+		}
+		if e["method"] != "notifications/events/event" {
+			t.Fatalf("%v", e)
+		}
+		var seq uint64
+		if !moved {
+			if _, err := fmt.Sscanf(e["params"].(map[string]any)["cursor"].(string), "s1:100:%d", &seq); err != nil || seq > 60 {
+				t.Fatalf("%v", e)
+			}
+			continue // the old inbox's replay
+		}
+		if _, err := fmt.Sscanf(e["params"].(map[string]any)["cursor"].(string), "s1:101:%d", &seq); err == nil {
+			got[seq] = true
+		}
+	}
+	for s := uint64(1); s <= 10; s++ {
+		if !got[s] {
+			t.Fatalf("mail %d of the recreated inbox was dropped by the old age floor: %v", s, got)
+		}
+	}
+}
+
 func TestStreamStaleIdentityOpensTruncated(t *testing.T) {
 	old := StreamReadEvery
 	StreamReadEvery = 20 * time.Millisecond

@@ -428,6 +428,9 @@ func (s *Server) startStream(parent context.Context, id json.RawMessage, src Eve
 					s.notifyEv("notifications/events/event", id, e)
 					lastMsg = time.Now()
 				}
+				if r.created != created {
+					ageCutoff = time.Time{} // a recreated inbox starts a new sequence: the old replay's age floor and end do not apply to it
+				}
 				cur, created = r.cur, r.created
 				if !r.hasMore {
 					break
