@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -310,12 +312,20 @@ func (e *Endpoint) credentialMail(raw *jetstream.RawStreamMsg) render.Mail {
 }
 
 // TakeCredentials is how an endpoint that never runs `mash serve` takes a credential delivery (ADR 0218): a command that
-// reads the inbox calls it before it lists or shows anything. It reads every message the inbox retains on the endpoint's
-// own mail subject, oldest first (so a newer delivery wins), up to the last sequence the stream had when the read began,
-// and runs TakeCredential, the same checks and swap as serve, on each delivery that carries CredentialHeader. There is
-// no bound on how many ordinary messages may follow a delivery. The endpoint may not create a consumer, so the messages
-// are read by sequence, a batch at a time, from the first sequence, each read a get with next_by_subj on the mail
-// subject: the server skips sequences with no message on it, and no more messages on it ends the scan. The scan has a
+// reads the inbox calls it before it lists or shows anything. It reads the messages the inbox retains on the endpoint's
+// own mail subject, oldest first (so a newer delivery wins), from the cursor (below) up to the last sequence the stream
+// had when the read began, and runs TakeCredential, the same checks and swap as serve, on each delivery that carries
+// CredentialHeader. The endpoint may not create a consumer, so the messages are read by sequence, a batch at a time,
+// each read a get with next_by_subj on the mail subject: the server skips sequences with no message on it, and no more
+// messages on it ends the scan.
+//
+// The scan keeps a cursor (ADR 0225), a state file in the spool directory holding the inbox stream's identity and the
+// last sequence scanned in full, so a flood of ordinary mail ahead of a delivery is read once, not again on every run.
+// A run starts after the cursor, or at the first retained sequence when there is no cursor, it is damaged, or it names
+// another stream (the stream was recreated). The cursor advances over messages that were handled or are not deliveries,
+// and stops before the first delivery that is refused and reported (so the next command reports it again) and at a read
+// error. It is written once, at the end of the run, also when the scan ran out of its budget, which is how the next run
+// resumes there; a write that fails is ignored. With no state directory there is no cursor. The scan has a
 // deadline of its own (credentialScanContext). A scan that runs out of that budget while the caller's own context is
 // still live returns the reports collected so far and ErrCredentialScanIncomplete (wrapping context.DeadlineExceeded):
 // it is not a failure, the caller warns and goes on, and serve or a later command takes what was not reached. Every
@@ -346,6 +356,14 @@ func (e *Endpoint) TakeCredentials(ctx context.Context) (reports []string, err e
 	if info.State.Msgs == 0 || last < first {
 		return nil, nil
 	}
+	id := streamIdentity(info)
+	start := first
+	if c, ok := e.readCredentialCursor(id); ok && c <= last && c+1 > start { // a cursor past the stream's end is damaged: scan from first
+		start = c + 1
+	}
+	scanned := start - 1 // the last sequence scanned in full, as far as the cursor may be advanced
+	stopped := false     // a refused delivery or an error was met: the cursor stays before it
+	defer func() { e.writeCredentialCursor(id, scanned, start-1) }()
 	// The scan has its own deadline, a part of the caller's, so the listing or read that follows it still has time. A
 	// scan that runs out of it, with the caller's context still live, is ErrCredentialScanIncomplete.
 	parent := ctx
@@ -358,9 +376,13 @@ func (e *Endpoint) TakeCredentials(ctx context.Context) (reports []string, err e
 		return nil
 	}
 	mailSubject := e.ident.MailSubject()
-	for seq := first; seq <= last; {
+	batches := 0
+	for seq := start; seq <= last; {
 		if err := incomplete(); err != nil {
 			return reports, err
+		}
+		if batches++; credentialScanMaxBatches > 0 && batches > credentialScanMaxBatches {
+			return reports, fmt.Errorf("%w: %w", ErrCredentialScanIncomplete, context.DeadlineExceeded)
 		}
 		// A batch of requests goes out together (a round trip per batch, not per message). Each asks next_by_subj on the
 		// mail subject: the stream answers with the next message on it at or after the sequence, so a sequence with no
@@ -379,6 +401,9 @@ func (e *Endpoint) TakeCredentials(ctx context.Context) (reports []string, err e
 				if errors.Is(errs[i], jetstream.ErrMsgNotFound) {
 					next = last + 1 // nothing more on the subject at or after this sequence
 					break
+				}
+				if !stopped {
+					scanned, stopped = seq+uint64(i)-1, true
 				}
 				if err := incomplete(); err != nil {
 					return reports, err
@@ -404,14 +429,71 @@ func (e *Endpoint) TakeCredentials(ctx context.Context) (reports []string, err e
 			case terr == nil, errors.Is(terr, credswap.ErrNotNewer), errors.Is(terr, credswap.ErrChanged):
 			default:
 				reports = append(reports, report)
+				if !stopped {
+					scanned, stopped = seq+uint64(i)-1, true // reported again by the next command
+				}
 			}
 		}
 		if next <= last && jump > next {
 			next = jump // the first message on the subject past the batch
 		}
+		if !stopped {
+			scanned = next - 1
+		}
 		seq = next
 	}
 	return reports, nil
+}
+
+// credentialCursorFile is the name, in the spool directory, of the cursor of TakeCredentials: one line, the inbox
+// stream's identity, a space and the last sequence scanned in full.
+const credentialCursorFile = "credscan"
+
+// credentialScanMaxBatches, when above zero, ends a scan as incomplete after that many batches (tests only).
+var credentialScanMaxBatches int
+
+// SetCredentialScanMaxBatchesForTest ends every credential scan as incomplete after n batches and returns the function
+// that restores it.
+func SetCredentialScanMaxBatchesForTest(n int) (restore func()) {
+	old := credentialScanMaxBatches
+	credentialScanMaxBatches = n
+	return func() { credentialScanMaxBatches = old }
+}
+
+// readCredentialCursor is the sequence the cursor holds for the inbox stream with identity id, and whether there is
+// one: a missing or damaged file, another stream's cursor, and no state directory all say no.
+func (e *Endpoint) readCredentialCursor(id string) (uint64, bool) {
+	if e.cfg.StateDir == "" {
+		return 0, false
+	}
+	dir, err := SpoolDir(e.cfg)
+	if err != nil {
+		return 0, false
+	}
+	b, err := os.ReadFile(filepath.Join(dir, credentialCursorFile))
+	if err != nil {
+		return 0, false
+	}
+	line := strings.TrimSuffix(string(b), "\n")
+	i := strings.LastIndex(line, " ")
+	if i < 0 || line[:i] != id {
+		return 0, false
+	}
+	n, err := strconv.ParseUint(line[i+1:], 10, 64)
+	return n, err == nil
+}
+
+// writeCredentialCursor records that the stream with identity id was scanned in full up to seq, unless that is no
+// further than from. It is best effort: a failure is ignored, and the next run scans again.
+func (e *Endpoint) writeCredentialCursor(id string, seq, from uint64) {
+	if e.cfg.StateDir == "" || seq <= from {
+		return
+	}
+	dir, err := SpoolDir(e.cfg)
+	if err != nil || os.MkdirAll(dir, 0o700) != nil {
+		return
+	}
+	_ = replaceFile(filepath.Join(dir, credentialCursorFile), []byte(id+" "+strconv.FormatUint(seq, 10)+"\n"))
 }
 
 // ErrCredentialScanIncomplete is returned by TakeCredentials, with the reports collected so far, when the credential
