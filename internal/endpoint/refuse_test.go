@@ -98,7 +98,7 @@ func TestUnverifiedMailIsRefusedByDefault(t *testing.T) {
 	if b, err := os.ReadFile(filepath.Join(dir, RefusedFile)); err != nil || string(b) != "4\n" {
 		t.Fatalf("count file %q %v", b, err)
 	}
-	if ents, _ := os.ReadDir(dir); len(ents) != 4 { // the count, its sequences, the judged-since floor and the malformed list (written by the stored scan): no temporary file left behind
+	if ents, _ := os.ReadDir(dir); len(ents) != 5 { // the count, its sequences, the judged-since floor, the dropped-duplicate list and the malformed list (written by the stored scan): no temporary file left behind
 		t.Fatalf("spool dir holds %v", ents)
 	}
 	// The sender is told nothing: b has no reply in its own inbox.

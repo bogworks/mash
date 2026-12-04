@@ -126,6 +126,12 @@ type refusedSnap struct {
 	// damaged is set when a line of the sequences file was unreadable: the readable sequences are still listed (has),
 	// but the file proves nothing about mail it does not list, so judgedAndKept is always false.
 	damaged bool
+	// dropped is the dropped-duplicate file (droppedSeqsFile) as read with the snapshot: its stream identity, its
+	// sequences and whether a line of it was unreadable. A message listed in it, or a file that is damaged or belongs to
+	// another stream, is not vouched for as kept.
+	droppedID      string
+	dropped        map[uint64]bool
+	droppedDamaged bool
 	// refreshFn re-reads the sequences file. judgedAndKept calls it after reading the live floor, so a refusal
 	// recorded between the snapshot and the floor read is not missed (one extra file read, only on that path).
 	refreshFn func() refusedSnap
@@ -133,10 +139,11 @@ type refusedSnap struct {
 
 // judgedAndKept reports whether serve judged the message seq and did not refuse it: the sidecar is valid for this
 // inbox stream (a missing or damaged one cannot say), seq is not in it, and seq is at or below the ack floor (serve
-// acknowledges only what it has judged). A shell shows an unknown-signer message of that kind whose signer has since
-// left the directory.
+// acknowledges only what it has judged), and serve did not drop it as a duplicate (droppedSeqsFile: a copy serve acked
+// without showing it is not a message that was kept). A shell shows an unknown-signer message of that kind whose
+// signer has since left the directory.
 func (s refusedSnap) judgedAndKept(seq uint64, id *string) bool {
-	if id == nil || s.damaged || s.id != *id || s.seqs == nil || s.seqs[seq] || !s.sinceKnown || seq <= s.since {
+	if id == nil || s.damaged || s.id != *id || s.seqs == nil || s.seqs[seq] || !s.sinceKnown || seq <= s.since || s.droppedHides(seq, *id) {
 		return false
 	}
 	if s.floor == 0 && s.floorFn != nil {
@@ -145,14 +152,21 @@ func (s refusedSnap) judgedAndKept(seq uint64, id *string) bool {
 		}
 		if s.refreshFn != nil {
 			fresh := s.refreshFn()
-			return !fresh.damaged && fresh.id == s.id && fresh.seqs != nil && !fresh.seqs[seq] && fresh.sinceKnown && seq > fresh.since
+			return !fresh.damaged && fresh.id == s.id && fresh.seqs != nil && !fresh.seqs[seq] && fresh.sinceKnown && seq > fresh.since &&
+				!fresh.droppedHides(seq, s.id)
 		}
 		return true
 	}
 	return seq <= s.floor
 }
 
-// refusedSnapshot reads the sequences file once.
+// droppedHides reports whether the dropped-duplicate file rules out seq for the inbox stream with identity id: it lists
+// seq, or it is damaged, missing or for another stream, so it cannot say that seq was not dropped.
+func (s refusedSnap) droppedHides(seq uint64, id string) bool {
+	return s.droppedDamaged || s.droppedID != id || s.dropped[seq]
+}
+
+// refusedSnapshot reads the sequences file once, and the dropped-duplicate file with it.
 func (e *Endpoint) refusedSnapshot() refusedSnap {
 	dir, err := SpoolDir(e.cfg)
 	if err != nil {
@@ -164,6 +178,11 @@ func (e *Endpoint) refusedSnapshot() refusedSnap {
 		set[n] = true
 	}
 	snap := refusedSnap{id: id, seqs: set, damaged: damaged}
+	did, dseqs, _, ddamaged := readRefusedChecked(filepath.Join(dir, droppedSeqsFile))
+	snap.droppedID, snap.droppedDamaged, snap.dropped = did, ddamaged, make(map[uint64]bool, len(dseqs))
+	for _, n := range dseqs {
+		snap.dropped[n] = true
+	}
 	if sid, since, ok := readJudgedSince(filepath.Join(dir, judgedSinceFile)); ok && sid == id {
 		snap.since, snap.sinceKnown = since, true
 	}
@@ -267,7 +286,10 @@ func (e *Endpoint) bindRefusalsTo(id string) (string, error) {
 // of who judged. floor reads the inbox consumer's ack floor now, called only when a list is built fresh (or, when that cannot be read,
 // the stream's last sequence: higher hides more). A list that was just created or rebuilt gets that floor, as mail acked before may have
 // been refused with the lost list; a list that exists for this stream with no judged-since file (an older serve, which
-// may have lost and rebuilt it) gets that floor too: hide, do not trust an old list. Both files matching is a no-op.
+// may have lost and rebuilt it) gets that floor too: hide, do not trust an old list. The dropped-duplicate file
+// (droppedSeqsFile) is treated the same way: an older serve wrote none, and the mail it acked may include copies it
+// dropped, so a missing one is created empty with the floor raised to the stream's last sequence.
+// All three files matching is a no-op.
 func (e *Endpoint) markJudging(id string, floor func() uint64) error {
 	if e.cfg.StateDir == "" {
 		return nil
@@ -278,13 +300,16 @@ func (e *Endpoint) markJudging(id string, floor func() uint64) error {
 	}
 	p := filepath.Join(dir, refusedSeqsFile)
 	sp := filepath.Join(dir, judgedSinceFile)
-	// The floor is a network round trip: read it before taking the package lock, and only when the list looks missing
-	// or has no judged-since file for this stream (both rechecked under the lock).
+	dp := filepath.Join(dir, droppedSeqsFile)
+	// The floor is a network round trip: read it before taking the package lock, and only when a file looks missing or
+	// has no judged-since file for this stream (all rechecked under the lock).
 	var floorVal uint64
 	haveFloor := false
 	if _, err := os.Stat(p); err != nil {
 		floorVal, haveFloor = floor(), true
 	} else if sid, _, ok := readJudgedSince(sp); !ok || sid != id {
+		floorVal, haveFloor = floor(), true
+	} else if did, _ := readRefusedSeqs(dp); did != id {
 		floorVal, haveFloor = floor(), true
 	}
 	refusedMu.Lock()
@@ -294,28 +319,42 @@ func (e *Endpoint) markJudging(id string, floor func() uint64) error {
 	if statErr == nil && have != id {
 		return nil // another stream's file: bindRefusals has just replaced it, so this is not reached
 	}
+	sid, since, sinceOK := readJudgedSince(sp)
+	sinceOK = sinceOK && sid == id
+	did, _ := readRefusedSeqs(dp)
+	droppedOK := did == id
+	if statErr == nil && sinceOK && droppedOK {
+		return nil
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	if statErr != nil { // no list: a fresh one, which says nothing of the mail acked before it
-		if !haveFloor { // the list vanished after the first look: rare, the one case that reads it under the lock
-			floorVal = floor()
-		}
-		// Judged-since first, list second: a crash between leaves a missing list, which the next start rebuilds. The
-		// "list exists, no judged-since" case below is therefore never produced by this fresh-list path, nor by
-		// bindRefusalsTo: it is only a list an older serve wrote.
-		if err := replaceFile(sp, []byte(id+" "+strconv.FormatUint(floorVal, 10)+"\n")); err != nil {
-			return err
-		}
-		return replaceFile(p, []byte(refusedSeqsHeader+id+"\n"))
-	}
-	if sid, _, ok := readJudgedSince(sp); ok && sid == id {
-		return nil
-	}
-	if !haveFloor { // judged-since vanished after the first look: rare, read it under the lock
+	if !haveFloor { // a file vanished after the first look: rare, the one case that reads the floor under the lock
 		floorVal = floor()
 	}
-	return replaceFile(sp, []byte(id+" "+strconv.FormatUint(floorVal, 10)+"\n")) // an older serve's list: hides what was acked before
+	if sinceOK {
+		floorVal = max(floorVal, since) // never lower what an earlier start recorded
+	}
+	if !droppedOK && statErr == nil {
+		// An older serve's acks may be out of order: anything stored may be a copy it acked, so the floor is the last
+		// stored sequence, not the ack floor. (No list at all is a first start: nothing was acked by an older serve.)
+		floorVal = max(floorVal, e.conservativeFloor(0))
+	}
+	// Judged-since first, the files it vouches for after: a crash between leaves a missing file, which the next start
+	// rebuilds. The "list exists, no judged-since" case is therefore never produced by this path, nor by bindRefusalsTo:
+	// it is only a list an older serve wrote, as is a list with no dropped-duplicate file.
+	if err := replaceFile(sp, []byte(id+" "+strconv.FormatUint(floorVal, 10)+"\n")); err != nil {
+		return err
+	}
+	if !droppedOK {
+		if err := replaceFile(dp, []byte(refusedSeqsHeader+id+"\n")); err != nil {
+			return err
+		}
+	}
+	if statErr != nil { // no list: a fresh one, which says nothing of the mail acked before it
+		return replaceFile(p, []byte(refusedSeqsHeader+id+"\n"))
+	}
+	return nil
 }
 
 // conservativeFloor is a judged-since floor that needs no network call: the stream's last sequence at bind, or seq when
@@ -568,7 +607,21 @@ func (e *Endpoint) shownAtShell(seq uint64) bool {
 
 // recordDelivered records that serve delivers the unverified message seq, before it is queued or acknowledged. An error
 // means nothing is recorded (the shell then falls back to its own setting).
-func (e *Endpoint) recordDelivered(seq uint64) error {
+func (e *Endpoint) recordDelivered(seq uint64) error { return e.recordSeq(deliveredSeqsFile, seq) }
+
+// droppedSeqsFile lists, in the format of refusedSeqsFile, the inbox messages serve acknowledged as duplicates without
+// showing them: a signed copy of mail already shown, stored at another sequence (a replay). The ack floor passes them,
+// and they are not in the refused list, so without this record a shell would take them for mail serve kept
+// (judgedAndKept) once their signer is gone. A missing, damaged or other-stream file vouches for nothing.
+const droppedSeqsFile = "dropped-duplicate.seqs"
+
+// recordDropped records that serve acknowledges the duplicate copy seq without showing it, before it acknowledges it.
+// An error means nothing is recorded and the copy must not be acknowledged.
+func (e *Endpoint) recordDropped(seq uint64) error { return e.recordSeq(droppedSeqsFile, seq) }
+
+// recordSeq appends seq to the sequence list file name of this inbox stream (delivered or dropped), pruning sequences
+// the stream no longer holds past twice refusedSeqsKeep.
+func (e *Endpoint) recordSeq(name string, seq uint64) error {
 	if e.cfg.StateDir == "" {
 		return errors.New("no state directory")
 	}
@@ -587,10 +640,21 @@ func (e *Endpoint) recordDelivered(seq uint64) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	p := filepath.Join(dir, deliveredSeqsFile)
+	p := filepath.Join(dir, name)
 	fid, seqs := readRefusedSeqs(p)
 	if fid != id {
 		seqs = nil // another stream's sequences are not this stream's
+		if name == droppedSeqsFile {
+			// The file is gone while serve runs (deleted by hand) or is another stream's: the fresh one says nothing of the
+			// copies acked before it. Judged-since goes first, no lower than it is, so those are not vouched for.
+			floor := e.conservativeFloor(seq)
+			if _, since, ok := readJudgedSince(filepath.Join(dir, judgedSinceFile)); ok {
+				floor = max(floor, since)
+			}
+			if err := replaceFile(filepath.Join(dir, judgedSinceFile), []byte(id+" "+strconv.FormatUint(floor, 10)+"\n")); err != nil {
+				return err
+			}
+		}
 		if err := writeRefusedSeqs(p, id, 0, nil); err != nil {
 			return err
 		}
