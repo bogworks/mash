@@ -147,6 +147,43 @@ func TestCredentialCursorOfAnotherStreamOrDamagedIsIgnored(t *testing.T) {
 	}
 }
 
+func TestCredentialCursorBeyondTheStreamEndIsIgnored(t *testing.T) {
+	w := newWorld(t, "a")
+	_, iat0 := credFileOf(t, w, "a")
+	w.floodOrdinary(t, "a", 20)
+	// A first scan of ordinary mail leaves a cursor that carries this stream's real identity.
+	if reports, _, err := w.scanOnce(t, "a", false); err != nil || len(reports) != 0 {
+		t.Fatalf("first scan: %v %q", err, reports)
+	}
+	env := envFrom(w.env["a"])
+	cfg, err := config.Load(config.LookupFromFunc(env), env("HOME"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := endpoint.SpoolDir(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "credscan"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := strings.TrimSpace(string(b))
+	id := line[:strings.LastIndex(line, " ")]
+	w.mailCredential(t, "a", w.e.Reissue(t, w.env["a"]["MASH_CREDS"], tAddr("a").String(), iat0+5), "1")
+	// The same stream, but a sequence far above its last: the cursor is damaged and must not skip the delivery.
+	if err := os.WriteFile(filepath.Join(dir, "credscan"), []byte(id+" 100000\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reports, cur, err := w.scanOnce(t, "a", false)
+	if err != nil || len(reports) != 1 || !strings.Contains(reports[0], "mash took a new credential") {
+		t.Fatalf("scan: %v %q", err, reports)
+	}
+	if cursorSeq(t, cur) >= 100000 {
+		t.Fatalf("the cursor is still beyond the stream: %q", cur)
+	}
+}
+
 func TestCredentialCursorStopsBeforeARefusedDeliveryAndNotBeforeOrdinaryMail(t *testing.T) {
 	w := newWorld(t, "a")
 	_, iat0 := credFileOf(t, w, "a")

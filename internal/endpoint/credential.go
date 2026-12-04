@@ -358,7 +358,7 @@ func (e *Endpoint) TakeCredentials(ctx context.Context) (reports []string, err e
 	}
 	id := streamIdentity(info)
 	start := first
-	if c, ok := e.readCredentialCursor(id); ok && c+1 > start {
+	if c, ok := e.readCredentialCursor(id); ok && c <= last && c+1 > start { // a cursor past the stream's end is damaged: scan from first
 		start = c + 1
 	}
 	scanned := start - 1 // the last sequence scanned in full, as far as the cursor may be advanced
