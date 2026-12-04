@@ -35,6 +35,7 @@ coordinating reviewer named on #2183 and that needs no new state.
 
 * A refused delivery is reported by the run that meets it. The cursor then moves past it like past ordinary mail, so
   the next run starts after it and does not report it again.
+* Only a permanent refusal is passed: a fault of the delivery itself, which redelivery cannot cure (a wrong version, signer, account or key, an expired or not newer credential). A transient failure (the creds file locked or unreadable, a failed write) is reported and the cursor stays before it, so the next run tries it again.
 * The cursor still stops at a read error, as in ADR 0225. The checks and the swap of ADR 0218 do not change, and a
   newer valid delivery after a refusal is still taken.
 

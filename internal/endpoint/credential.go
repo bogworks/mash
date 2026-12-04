@@ -432,7 +432,13 @@ func (e *Endpoint) TakeCredentials(ctx context.Context) (reports []string, err e
 					scanned, stopped = seq+uint64(i)-1, true
 				}
 			default:
-				reports = append(reports, report) // reported once: the cursor passes it
+				reports = append(reports, report)
+				if !permanentRefusal(terr) && !stopped {
+					// a transient failure (a locked or unreadable creds file, a failed write): the delivery may be valid, so
+					// the cursor stays before it and the next run tries it again
+					scanned, stopped = seq+uint64(i)-1, true
+				}
+				// a permanent refusal is reported once: the cursor passes it
 			}
 		}
 		if next <= last && jump > next {

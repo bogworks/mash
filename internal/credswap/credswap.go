@@ -113,6 +113,14 @@ func SetAfterCheckForTest(f func()) (restore func()) {
 	return func() { afterCheck = old }
 }
 
+// SetLockWaitForTest sets how long Swap waits for the lock and returns the function that restores the previous wait.
+// Tests in other packages use it to see a lock timeout without waiting out the full wait.
+func SetLockWaitForTest(d time.Duration) (restore func()) {
+	old := lockWait
+	lockWait = d
+	return func() { lockWait = old }
+}
+
 func fail(sentinel error, format string, a ...any) error {
 	return fmt.Errorf("credswap: %w: %s", sentinel, fmt.Sprintf(format, a...))
 }
