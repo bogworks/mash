@@ -1402,6 +1402,7 @@ func (e *Endpoint) ReadRef(ctx context.Context, r MsgRef) (render.Mail, error) {
 	}
 	refused := e.refusedSnapshot()
 	refused.floorFn = func() uint64 { return e.inboxAckFloor(ctx) }
+	refused.refreshFn = e.refusedSnapshot
 	m, ok := e.toMailWith(raw, refused)
 	if !ok && e.refuses(m.Trust) && m.Trust != sap.TrustForged && m.Trust != sap.TrustMalformed {
 		return render.Mail{}, &RefusedMessageError{Seq: r.Seq}

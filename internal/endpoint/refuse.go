@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -122,6 +123,9 @@ type refusedSnap struct {
 	// missing or for another stream than the list, and then nothing counts as judged.
 	since      uint64
 	sinceKnown bool
+	// refreshFn re-reads the sequences file. judgedAndKept calls it after reading the live floor, so a refusal
+	// recorded between the snapshot and the floor read is not missed (one extra file read, only on that path).
+	refreshFn func() refusedSnap
 }
 
 // judgedAndKept reports whether serve judged the message seq and did not refuse it: the sidecar is valid for this
@@ -133,7 +137,14 @@ func (s refusedSnap) judgedAndKept(seq uint64, id *string) bool {
 		return false
 	}
 	if s.floor == 0 && s.floorFn != nil {
-		return seq <= s.floorFn()
+		if seq > s.floorFn() {
+			return false
+		}
+		if s.refreshFn != nil {
+			fresh := s.refreshFn()
+			return fresh.id == s.id && fresh.seqs != nil && !fresh.seqs[seq] && fresh.sinceKnown && seq > fresh.since
+		}
+		return true
 	}
 	return seq <= s.floor
 }
@@ -223,6 +234,17 @@ func (e *Endpoint) bindRefusalsTo(id string) (string, error) {
 				if err := os.MkdirAll(dir, 0o700); err != nil {
 					return "", err
 				}
+				// The judged-since file for the new list is written FIRST: a crash between the two leaves a missing
+				// list (markJudging rebuilds it), never a list that an old judged-since file for the same stream
+				// vouches for. The floor is the stream's last sequence at bind (everything stored so far may have
+				// been refused with the lost list); with no info, the highest sequence, which vouches for nothing.
+				floor := uint64(math.MaxUint64)
+				if info := e.bindInfo.Load(); info != nil {
+					floor = info.State.LastSeq
+				}
+				if err := replaceFile(filepath.Join(dir, judgedSinceFile), []byte(id+" "+strconv.FormatUint(floor, 10)+"\n")); err != nil {
+					return "", err
+				}
 				if err := replaceFile(filepath.Join(dir, RefusedFile), []byte("0\n")); err != nil {
 					return "", err
 				}
@@ -251,10 +273,17 @@ func (e *Endpoint) markJudging(id string, floor func() uint64) error {
 	if err != nil {
 		return err
 	}
-	refusedMu.Lock()
-	defer refusedMu.Unlock()
 	p := filepath.Join(dir, refusedSeqsFile)
 	sp := filepath.Join(dir, judgedSinceFile)
+	// The floor is a network round trip: read it before taking the package lock, and only when the list looks missing
+	// (rechecked under the lock).
+	var floorVal uint64
+	haveFloor := false
+	if _, err := os.Stat(p); err != nil {
+		floorVal, haveFloor = floor(), true
+	}
+	refusedMu.Lock()
+	defer refusedMu.Unlock()
 	have, _ := readRefusedSeqs(p)
 	_, statErr := os.Stat(p)
 	if statErr == nil && have != id {
@@ -264,10 +293,16 @@ func (e *Endpoint) markJudging(id string, floor func() uint64) error {
 		return err
 	}
 	if statErr != nil { // no list: a fresh one, which says nothing of the mail acked before it
-		if err := replaceFile(p, []byte(refusedSeqsHeader+id+"\n")); err != nil {
+		if !haveFloor { // the list vanished after the first look: rare, the one case that reads it under the lock
+			floorVal = floor()
+		}
+		// Judged-since first, list second: a crash between leaves a missing list, which the next start rebuilds. The
+		// "list exists, no judged-since: floor 0" case below is therefore never produced by this fresh-list path, nor
+		// by bindRefusalsTo: it is only a list an older serve wrote.
+		if err := replaceFile(sp, []byte(id+" "+strconv.FormatUint(floorVal, 10)+"\n")); err != nil {
 			return err
 		}
-		return replaceFile(sp, []byte(id+" "+strconv.FormatUint(floor(), 10)+"\n"))
+		return replaceFile(p, []byte(refusedSeqsHeader+id+"\n"))
 	}
 	if sid, _, ok := readJudgedSince(sp); ok && sid == id {
 		return nil

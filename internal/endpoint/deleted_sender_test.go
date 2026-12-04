@@ -234,3 +234,51 @@ func TestMailWithAListButNoJudgedSinceIsShownAfterServeStarts(t *testing.T) {
 		t.Fatalf("read #1 after serve restart: %+v %v", m, err)
 	}
 }
+
+// A real refusal is recorded, then the refused list is deleted while the judged-since file still matches the stream:
+// the restart rebuilds the list and a new judged-since floor with it, so the refused mail acked before stays refused
+// and the count agrees; mail acked after the restart is shown.
+func TestMailRefusedAndAckedBeforeARebuiltListStaysRefused(t *testing.T) {
+	f := newFixture(t, "a", "b")
+	ctx := context.Background()
+	state := t.TempDir()
+	cfg := f.cfgState("a", state, false)
+	f.unknownSignerMsg(t, "a") // #1
+	ep, _, stop := serveCfg(t, cfg)
+	waitRefused(t, cfg, 1)
+	waitAckFloor(t, ep, 1)
+	stop()
+	dir, err := SpoolDir(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(dir, refusedSeqsFile), filepath.Join(t.TempDir(), "moved")); err != nil {
+		t.Fatal(err)
+	}
+	ep, _, stop = serveCfg(t, cfg)
+	if _, err := f.client(t, "b").Send(ctx, tdot("a"), "after", 0); err != nil { // #2
+		t.Fatal(err)
+	}
+	waitAckFloor(t, ep, 2)
+	stop()
+	if err := f.adm.Deprovision(ctx, taddr("b")); err != nil {
+		t.Fatal(err)
+	}
+	shell, err := OpenClient(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer shell.Close()
+	var re *RefusedMessageError
+	if _, err := shell.Read(ctx, 1); !errors.As(err, &re) {
+		t.Fatalf("read #1 (refused, acked, list lost): %v: want a refusal", err)
+	}
+	m, err := shell.Read(ctx, 2)
+	if err != nil || m.Trust != sap.TrustUnknownSigner || string(m.Body) != "after" {
+		t.Fatalf("read #2: %+v %v: want it shown, unknown-signer", m, err)
+	}
+	r, err := shell.ReadInbox(ctx, InboxQuery{Limit: 20})
+	if err != nil || len(r.Mail) != 1 || r.Mail[0].Seq != 2 || !r.dropped[1] || RefusedCount(cfg) != 0 {
+		t.Fatalf("listed %+v dropped %v count %d %v: want only #2 shown, #1 dropped, count 0 (the rebuilt list is empty)", r.Mail, r.dropped, RefusedCount(cfg), err)
+	}
+}
