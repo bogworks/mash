@@ -87,7 +87,11 @@ func TestEndpointDeleteFinishesAfterKilledPurge(t *testing.T) {
 				if withCreds && len(m) != 1 {
 					t.Errorf("creds not renamed: %v", m)
 				}
-				if so != "Deleted endpoint o.g.kd\n" {
+				want := "Deleted endpoint o.g.kd\n"
+				if withCreds {
+					want += keptMarkerLine(h.creds(a) + ".deleted")
+				}
+				if so != want {
 					t.Errorf("text: %q", so)
 				}
 			})

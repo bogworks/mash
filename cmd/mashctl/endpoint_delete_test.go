@@ -51,7 +51,7 @@ func TestEndpointDeleteAsksThenDeletes(t *testing.T) {
 	h.putMessages(a, 1)
 	terminal(t, "o.g.q\n")
 	out, errb, code := h.run("endpoint", "delete", "o.g.q")
-	want := "This deletes o.g.q and the 1 message in its inbox.\nMail that arrives before it is gone is lost too. It cannot be undone.\nType the address to confirm: Deleted endpoint o.g.q\n"
+	want := "This deletes o.g.q and the 1 message in its inbox.\nMail that arrives before it is gone is lost too. It cannot be undone.\nType the address to confirm: Deleted endpoint o.g.q\n" + keptMarkerLine(h.creds(a)+".deleted")
 	if code != 0 || out != want || errb != "" {
 		t.Fatalf("%d %q %q", code, out, errb)
 	}
@@ -119,7 +119,7 @@ func TestEndpointDeleteYesDoesNotAsk(t *testing.T) {
 	h.seed(ad("q"))
 	noTerminal(t)
 	out, errb, code := h.run("endpoint", "delete", "o.g.q", "--yes")
-	if code != 0 || out != "Deleted endpoint o.g.q\n" || errb != "" {
+	if code != 0 || out != "Deleted endpoint o.g.q\n"+keptMarkerLine(h.creds(ad("q"))+".deleted") || errb != "" {
 		t.Fatalf("%d %q %q", code, out, errb)
 	}
 }
