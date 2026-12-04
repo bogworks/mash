@@ -50,6 +50,30 @@ A check whose protection is not built is **pending**: the table line says `PEND`
 and the result reads `PASS WITH PENDING (not a clean pass)`. Without `--strict` such a run still exits 0; with `--strict` (accepted by `at001`..`at004` and `all`) it prints `pending checks fail under --strict: <names>` and exits 3 (1 fail, 2 usage, 3 pending under --strict, 4 setup). The final release gate runs `liveat all --strict`. No check is pending today: `at4Pending` in `at004.go` is empty, and lists a check with a reason only while its protection is not built; a listed check that starts to
 pass fails the run until its entry is removed, so the list only shrinks.
 
+## AT-026: ongoing delivery (`at026`)
+
+`liveat at026 --port P` runs in the same sandbox container as `at001` and is not part of `all` (it is run on its own, as `at006` is).
+It uses the setup script's server as it is: `mashctl endpoint resign` needs no operator conversion. There is no policy file in the run, and the
+scenario checks that none exists in either home. Four endpoints are made the contract's way: alice (the sender), bob (runs `mash serve`), carol
+(offline) and dave (only ever runs `mash inbox`).
+
+1. Online: bob's serve is live and alice has mailed him. `mashctl endpoint resign alice.dev.bob` exits 0 and says `Re-signed`; bob's creds file
+   holds a JWT for the same key (and the same seed) with a newer iat, his serve reports taking it and keeps running, a connection with the new creds is
+   accepted, the old creds are refused by the server, and a message bob sends after the swap is `[verified]` at alice.
+2. Offline: a re-sign with `--wait 3s` exits 1 saying the endpoint was not seen using the new credential and that nothing was cancelled; the
+   creds file and the old credential are untouched. When carol's serve next connects it takes the credential; the old credential is still accepted (used, not yet proved);
+   a second run proves it, cancels the old one, and the old creds are refused.
+3. Inbox only: the same for dave, who takes the credential on `mash inbox`; the second run is proved by commands of dave's that run back to back while resign waits.
+4. Wrong and forged deliveries (AT-023), on each of the three paths. Four crafted deliveries are published to the endpoint's mail subject with the
+   admin creds, each otherwise as good as a real re-sign: a credential for another endpoint, for another account, with a bad signature, and for a
+   public key that is not the local seed's. Each is reported refused for its own reason; the creds file is byte-identical, the endpoint still connects,
+   and the old credential is still accepted (nothing was cancelled).
+5. Order: the old credential is accepted before the proof (before any re-sign, after a run that was not proved, and after the endpoint took the new one)
+   and refused only after the proof.
+
+The crafting, the creds-file reading and the policy-file search are pure helpers with unit tests (`at026_test.go`); the test runs the receiver's own checks
+(`internal/credswap`) on each crafted JWT and on an unflawed one, so a forged delivery fails for the one reason it is meant to.
+
 ## AT-005: three machines, TLS, a cluster, two mashctl machines
 
 ```
