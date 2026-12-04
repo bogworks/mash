@@ -75,12 +75,17 @@ func TestServeFeatureFlagBadValuesAreUsageErrors(t *testing.T) {
 		{"serve", "--feature", ""},
 		{"serve", "--feature", "--accept-unverified"},
 		{"serve", "--feature", "-x"},
-		{"serve", "--feature=-x"},
+		{"serve", "--feature", " "},
+		{"serve", "--feature= "},
 	} {
 		_, _, _, err := serveFlags(args, env, lookup)
 		if err == nil || !strings.Contains(err.Error(), "--feature needs a feature name") {
 			t.Fatalf("%v: %v", args, err)
 		}
+	}
+	// The = form names its value outright: it reaches the resolver, which warns about an unknown name and drops it.
+	if _, _, _, err := serveFlags([]string{"serve", "--feature=-x"}, env, lookup); err != nil {
+		t.Fatalf("--feature=-x: %v", err)
 	}
 	r := runMash(map[string]string{"HOME": t.TempDir()}, "serve", "--feature", "--accept-unverified")
 	if r.code != 2 || !strings.Contains(r.errs, "--feature needs a feature name") {

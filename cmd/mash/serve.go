@@ -192,7 +192,9 @@ func serveFlags(args []string, env func(string) string, lookup config.Lookup) ([
 				i++
 				val = args[i]
 			}
-			if val == "" || strings.HasPrefix(val, "-") { // an option in the value position is not a name
+			// An empty or blank value is no name; in the separate form an option in the value position is not one either (the
+			// = form names its value outright, and an unknown name is warned about and dropped, ADR 0214).
+			if strings.TrimSpace(val) == "" || (!has && strings.HasPrefix(val, "-")) {
 				return nil, env, lookup, serveFlagError(name)
 			}
 			feats = append(feats, val)
