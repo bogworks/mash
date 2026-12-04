@@ -486,6 +486,26 @@ if command -v ssh-keygen >/dev/null 2>&1; then
   for _v in 0.3.3 0.4.0 0.10.0; do cutrefused "pin-plugin --sig 'latest' cutover file ($_v)" "$_v"; done
   printf '# only a comment\n\n' > "$CUT"
   cutrefused "pin-plugin --sig comment-only cutover file" 0.3.3
+  # the optional signed-from record (ADR 0199): read as release.yml reads it; it never decides --sig
+  printf '# cutover\nv0.4.0\n# signed\nsigned-from v0.6.2\n' > "$CUT"
+  cutallowed "pin-plugin --sig below the cutover, two-record file" 0.3.3
+  cutrefused "pin-plugin --sig at the cutover, two-record file" 0.4.0
+  cutrefused "pin-plugin --sig at signed-from, two-record file" 0.6.2
+  printf 'signed-from v0.6.2\nv0.4.0\n' > "$CUT"
+  cutallowed "pin-plugin --sig below the cutover, signed-from first" 0.3.3
+  printf 'v0.4.0\nsigned-from v0.4.0\n' > "$CUT"
+  cutallowed "pin-plugin --sig signed-from equal to the cutover" 0.3.3
+  printf 'v0.4.0\nsigned-from latest\n' > "$CUT"
+  cutrefused "pin-plugin --sig malformed signed-from" 0.3.3
+  printf 'v0.4.0\nsigned-from\n' > "$CUT"
+  cutrefused "pin-plugin --sig signed-from without a version" 0.3.3
+  printf 'v0.4.0\nsigned-from v0.6.2\nsigned-from v0.6.3\n' > "$CUT"
+  cutrefused "pin-plugin --sig two signed-from records" 0.3.3
+  printf 'v0.4.0\nsigned-from v0.3.9\n' > "$CUT"
+  cutrefused "pin-plugin --sig signed-from below the cutover" 0.3.3
+  check "pin-plugin --sig signed-from below the cutover is named" contains "$(cat "$T/err")" "signed-from v0.3.9 is below the cutover v0.4.0"
+  printf 'signed-from v0.6.2\n' > "$CUT"
+  cutrefused "pin-plugin --sig signed-from and no cutover" 0.3.3
   rm -f "$CUT"
 else
   echo "skip - ssh-keygen not installed: signature tests"

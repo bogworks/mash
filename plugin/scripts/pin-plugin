@@ -14,7 +14,8 @@
 # cannot be read as one 40-hex sha, nothing is written. The tag is read from the configured origin URL itself (or
 # --remote <url>). With --repo, --remote is required: the repo name alone does not say where the tag lives. --remote
 # is only valid with --attested. --sig is for releases below the cutover (docs/release-cutover) and is refused at or
-# above it; a present but malformed docs/release-cutover refuses --sig too (fail closed).
+# above it; a present but malformed docs/release-cutover refuses --sig too (fail closed), including a malformed or
+# below-cutover signed-from record (read as release.yml reads it; signed-from never decides --sig).
 set -eu
 usage() {
   cat >&2 <<'U'
@@ -83,14 +84,26 @@ check64() {
   [ ${#2} -eq 64 ] || die "bad sha256 length for $1"
 }
 
+# vge <vN.N.N> <vN.N.N>: succeeds when the first is at or above the second, compared field by field as numbers.
+vge() { awk -v a="${1#v}" -v b="${2#v}" 'BEGIN { split(a, x, "."); split(b, y, "."); for (i = 1; i <= 3; i++) { if (x[i] + 0 > y[i] + 0) exit 0; if (x[i] + 0 < y[i] + 0) exit 1 } exit 0 }'; }
+
 # cutover_gate: refuse --sig for a version at or above docs/release-cutover (absent file: allowed; malformed: refused).
 cutover_gate() {
   cf="$root/docs/release-cutover"
   [ -f "$cf" ] || return 0
-  cl=$(grep -v '^[[:space:]]*#' "$cf" | grep -v '^[[:space:]]*$' || true)
+  # Read as release.yml reads it: the cutover is the one record that is not a comment, blank or signed-from line.
+  cl=$(awk '!/^[[:space:]]*#/ && !/^[[:space:]]*$/ && $1 != "signed-from"' "$cf")
   [ -n "$cl" ] || die "$cf has no cutover version; refusing --sig"
   [ "$(printf '%s\n' "$cl" | wc -l | tr -d ' ')" -eq 1 ] || die "$cf must hold exactly one version line; refusing --sig"
   printf '%s\n' "$cl" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' || die "$cf: bad cutover version '$cl'; refusing --sig"
+  # The optional signed-from record does not decide --sig, but a malformed one refuses it, as release.yml does.
+  sf=$(awk '!/^[[:space:]]*#/ && $1 == "signed-from"' "$cf")
+  if [ -n "$sf" ]; then
+    [ "$(printf '%s\n' "$sf" | wc -l | tr -d ' ')" -eq 1 ] || die "$cf has more than one signed-from line; refusing --sig"
+    printf '%s\n' "$sf" | grep -Eq '^[[:space:]]*signed-from[[:space:]]+v[0-9]+\.[0-9]+\.[0-9]+[[:space:]]*$' || die "$cf has more than one signed-from line, or one that is not signed-from vN.N.N; refusing --sig"
+    sfv=$(printf '%s\n' "$sf" | awk '{print $2}')
+    vge "$sfv" "$cl" || die "$cf: signed-from $sfv is below the cutover $cl; refusing --sig"
+  fi
   core=${ver%%[-+]*}
   printf '%s\n' "$core" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || die "cannot compare version '$ver' with the cutover $cl; refusing --sig"
   if awk -v a="$core" -v b="${cl#v}" 'BEGIN { n = split(a, x, "."); split(b, y, "."); for (i = 1; i <= n; i++) { if (x[i] + 0 > y[i] + 0) exit 0; if (x[i] + 0 < y[i] + 0) exit 1 } exit 0 }'; then
