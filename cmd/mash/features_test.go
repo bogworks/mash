@@ -68,6 +68,37 @@ func TestServeFeatureFlagMissingValueIsAUsageError(t *testing.T) {
 	}
 }
 
+func TestServeFeatureFlagBadValuesAreUsageErrors(t *testing.T) {
+	env, lookup := wakeEnv(nil)
+	for _, args := range [][]string{
+		{"serve", "--feature="},
+		{"serve", "--feature", ""},
+		{"serve", "--feature", "--accept-unverified"},
+		{"serve", "--feature", "-x"},
+		{"serve", "--feature=-x"},
+	} {
+		_, _, _, err := serveFlags(args, env, lookup)
+		if err == nil || !strings.Contains(err.Error(), "--feature needs a feature name") {
+			t.Fatalf("%v: %v", args, err)
+		}
+	}
+	r := runMash(map[string]string{"HOME": t.TempDir()}, "serve", "--feature", "--accept-unverified")
+	if r.code != 2 || !strings.Contains(r.errs, "--feature needs a feature name") {
+		t.Fatalf("%d %q", r.code, r.errs)
+	}
+}
+
+func TestVersionAndStatusWarnAboutFeaturesOnlyAfterTheirArgumentsAreAccepted(t *testing.T) {
+	for _, cmd := range []string{"version", "status"} {
+		for _, args := range [][]string{{cmd, "--bogus"}, {cmd, "--bogus", "--json"}} {
+			r := runMash(featureEnv(t, map[string]string{"MASH_FEATURES": "foo,events"}), args...)
+			if r.code == 0 || strings.Contains(r.errs, "unknown feature") {
+				t.Fatalf("%v: %d %q", args, r.code, r.errs)
+			}
+		}
+	}
+}
+
 func featureEnv(t *testing.T, extra map[string]string) map[string]string {
 	t.Helper()
 	d := t.TempDir()

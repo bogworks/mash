@@ -1,0 +1,1 @@
+**`mash serve --feature` now refuses an empty name or an option in the value position as a usage error, and `mash version`/`mash status` warn about an unknown feature only after their own arguments were accepted.** Before, `--feature=` counted as set, `--feature --accept-unverified` took the flag as a name, and a bad option still printed the warning next to its error (#2169).

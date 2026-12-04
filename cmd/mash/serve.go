@@ -192,6 +192,9 @@ func serveFlags(args []string, env func(string) string, lookup config.Lookup) ([
 				i++
 				val = args[i]
 			}
+			if val == "" || strings.HasPrefix(val, "-") { // an option in the value position is not a name
+				return nil, env, lookup, serveFlagError(name)
+			}
 			feats = append(feats, val)
 		case name == wakeCountFlag || name == wakeAgeFlag:
 			if !has {
