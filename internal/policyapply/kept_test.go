@@ -91,9 +91,6 @@ func keptRun(t *testing.T, w *world, kept map[string]string) RunInput {
 		SignFn: func(_ listset.Record, c *listset.Compiled) (string, error) {
 			return addScoped(t, w.k, w.k.build(t, c, w.k.revoked), foreignGroup, kept[foreignGroup]), nil
 		},
-		SignPreviousFn: func(_ PreviousClaims, revoked []string) (string, error) {
-			return addScoped(t, w.k, w.k.build(t, w.c1, revoked...), foreignGroup, kept[foreignGroup]), nil
-		},
 	}
 	return in
 }
@@ -116,14 +113,16 @@ func TestRunMultiOwnerAccountKeepsOtherOwnersSigners(t *testing.T) {
 	}
 }
 
-func TestRunMultiOwnerRollbackKeepsOtherOwnersSigners(t *testing.T) {
+// A failed multi-owner push leaves the target, with the other owners' signers, on the servers that took it, and pushes
+// nothing older.
+func TestRunMultiOwnerFailedPushStaysForward(t *testing.T) {
 	w, kept := keptWorld(t)
 	w.cluster.failPush["s2"] = true
 	st, err := Run(context.Background(), keptRun(t, w, kept))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st.State != StatePartial || gens(st)["s1"] != "1" {
+	if st.State != StatePartial || gens(st)["s1"] != "2" || gens(st)["s2"] != "1" {
 		t.Fatalf("%+v", st)
 	}
 	jwts, _ := w.cluster.AccountJWTs(context.Background(), "")
@@ -132,31 +131,7 @@ func TestRunMultiOwnerRollbackKeepsOtherOwnersSigners(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, ok := claims.SigningKeys.GetScope(kept[foreignGroup]); !ok {
-		t.Error("the rollback JWT dropped the kept signer")
-	}
-}
-
-func TestRunMultiOwnerRollbackDroppingKeptSignerIsNotPushed(t *testing.T) {
-	w, kept := keptWorld(t)
-	w.cluster.failPush["s2"] = true
-	in := keptRun(t, w, kept)
-	bad := w.k.build(t, w.c1, w.k.revoked)
-	in.Signer = withSignPrevious(in.Signer, func(PreviousClaims, []string) (string, error) { return bad, nil })
-	st, err := Run(context.Background(), in)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var found bool
-	for _, f := range st.Failing {
-		found = found || f.Check == CheckRollback
-	}
-	if !found || st.State != StatePartial {
-		t.Fatalf("%+v", st)
-	}
-	for _, p := range w.cluster.pushes {
-		if p == bad {
-			t.Error("a rollback without the kept signer was pushed")
-		}
+		t.Error("the pushed JWT dropped the kept signer")
 	}
 }
 

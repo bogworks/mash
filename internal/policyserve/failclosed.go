@@ -116,11 +116,6 @@ func (p Provisioner) MissingInbox(ctx context.Context, address string) (string, 
 	return "", nil
 }
 
-// VerifiesOnly implements policyapply.VerifyOnly: CreateInbox creates nothing, so no provisioning marker is needed.
-func (Provisioner) VerifiesOnly() bool { return true }
-
-var _ policyapply.VerifyOnly = Provisioner{}
-
 // CreateInbox implements policyapply.Provisioner. It creates nothing: it fails, naming what is missing, unless the
 // address's inbox exists.
 func (p Provisioner) CreateInbox(ctx context.Context, address string) error {

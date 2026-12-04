@@ -3,7 +3,6 @@ package policyapply
 import (
 	"context"
 	"errors"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -24,9 +23,8 @@ func applyWorld(t *testing.T) (*world, *MemLedger, ApplyDeps) {
 		t.Fatal(err)
 	}
 	return w, l, ApplyDeps{
-		IssueRecord: rec, ProvisionMarkers: NewMemProvisionMarkers(),
-		Ledger: l, Cluster: w.cluster, Prober: w.prober, Witnesses: w.wit, Signer: in.Signer,
-		Account: w.k.acctPub, Signers: w.k.signers, Now: fixedNow,
+		IssueRecord: rec, Ledger: l, Cluster: w.cluster, Prober: w.prober, Witnesses: w.wit, Signer: in.Signer,
+		Account: w.k.acctPub, Trust: w.k.trust(t), Signers: w.k.signers, Now: fixedNow,
 		AfterPush: func(context.Context) (map[string][]string, []string, string, error) {
 			return map[string][]string{"foo.c.core": {w.k.revoked}}, nil, w.k.build(t, w.c2, w.k.revoked), nil
 		},
@@ -139,15 +137,10 @@ func TestApplyFirstGeneration(t *testing.T) {
 	}
 }
 
-// A rollback gets the JWT the ledger stored for the generation in force, and a ledger with none cannot roll back.
-func TestApplyRollbackUsesStoredPreviousJWT(t *testing.T) {
-	w, _, deps := applyWorld(t)
+// A failed apply leaves the generation pending with the target and pushes nothing older.
+func TestApplyFailedPushStaysPendingForward(t *testing.T) {
+	w, l, deps := applyWorld(t)
 	w.cluster.failPush["s2"] = true
-	var got []PreviousClaims
-	deps.Signer = withSignPrevious(deps.Signer, func(prev PreviousClaims, revoked []string) (string, error) {
-		got = append(got, prev)
-		return w.k.build(t, w.c1, revoked...), nil
-	})
 	st, err := Apply(context.Background(), applyReq(), deps)
 	if err != nil {
 		t.Fatal(err)
@@ -155,19 +148,19 @@ func TestApplyRollbackUsesStoredPreviousJWT(t *testing.T) {
 	if st.State != StatePartial || st.InForce {
 		t.Fatalf("%+v", st)
 	}
-	if len(got) != 1 || got[0].JWT != w.j1 {
-		t.Fatalf("SignPrevious got %+v, want the stored JWT %q", got, w.j1)
+	if _, ok, _ := l.Pending(); !ok {
+		t.Error("the generation is not pending")
 	}
+	if rec, _ := l.InForce(); rec.Generation != 1 {
+		t.Errorf("in force = %d", rec.Generation)
+	}
+	noOlderPush(t, w)
 }
 
-func TestRollbackWithoutStoredJWTFailsClosed(t *testing.T) {
+func TestRunWithoutStoredJWTFailsClosed(t *testing.T) {
 	w := newWorld(t)
 	w.cluster.failPush["s2"] = true
 	in := w.run(NewMemLedger(w.rec1()), set2(), "bytes-2")
-	in.Signer = withSignPrevious(in.Signer, func(PreviousClaims, []string) (string, error) {
-		t.Error("SignPrevious called with nothing stored")
-		return "", errors.New("called")
-	})
 	pushes := len(w.cluster.pushes)
 	// A generation in force with no stored JWT: its revocations cannot be kept, so the run is refused before any push.
 	if _, err := Run(context.Background(), in); !errors.Is(err, ErrSignedMismatch) {
@@ -190,22 +183,13 @@ func TestRunWithoutSigner(t *testing.T) {
 func TestSignerFuncs(t *testing.T) {
 	var s Signer = SignerFuncs{
 		SignFn: func(rec listset.Record, _ *listset.Compiled) (string, error) { return "t", nil },
-		SignPreviousFn: func(prev PreviousClaims, revoked []string) (string, error) {
-			return prev.JWT + ":" + revoked[0], nil
-		},
 	}
 	if tok, err := s.Sign(listset.Record{}, nil); err != nil || tok != "t" {
 		t.Errorf("Sign = %q %v", tok, err)
 	}
-	if tok, err := s.SignPrevious(PreviousClaims{JWT: "p"}, []string{"k"}); err != nil || tok != "p:k" {
-		t.Errorf("SignPrevious = %q %v", tok, err)
-	}
 	empty := SignerFuncs{}
 	if _, err := empty.Sign(listset.Record{}, nil); err == nil {
 		t.Error("nil SignFn did not fail")
-	}
-	if _, err := empty.SignPrevious(PreviousClaims{}, nil); err == nil {
-		t.Error("nil SignPreviousFn did not fail")
 	}
 }
 
@@ -342,58 +326,6 @@ func TestOldKeysFromRecord(t *testing.T) {
 	}
 }
 
-// A Provisioner without provisioning markers is refused before anything is signed or pushed: the guard of RunOrdered
-// only works on a ledger that keeps markers, and Apply's plain ledger does not.
-func TestApplyRefusesProvisionerWithoutMarkers(t *testing.T) {
-	_, l, deps := applyWorld(t)
-	deps.ProvisionMarkers = nil
-	ev := &events{}
-	deps.Provisioner = &recProv{ev: ev}
-	signed := false
-	deps.Signer = withSign(deps.Signer, func(listset.Record, *listset.Compiled) (string, error) {
-		signed = true
-		return "", errors.New("signed")
-	})
-	if _, err := Apply(context.Background(), applyReq(), deps); !errors.Is(err, ErrNoProvisionMarkers) {
-		t.Fatalf("err = %v, want ErrNoProvisionMarkers", err)
-	}
-	if signed || len(ev.get()) != 0 {
-		t.Errorf("something ran before the refusal: signed %v, events %v", signed, ev.get())
-	}
-	if rec, _ := l.InForce(); rec.Generation != 1 {
-		t.Errorf("in force = %d", rec.Generation)
-	}
-}
-
-// With deps.ProvisionMarkers set, Apply's run writes a marker before CreateInbox, and clears it on commit.
-func TestApplyWithProvisionMarkersMarksBeforeCreateInbox(t *testing.T) {
-	_, l, deps := applyWorld(t)
-	m := NewMemProvisionMarkers()
-	deps.ProvisionMarkers = m
-	req := applyReq()
-	req.ListSet.Senders = append(req.ListSet.Senders, listset.SenderLists{Sender: "foo.c.new"})
-	var atCreate []string
-	deps.Provisioner = &markSpyProv{create: func(string) { atCreate, _ = m.Provisioning(2) }}
-	st, err := Apply(context.Background(), req, deps)
-	if err != nil {
-		t.Fatalf("apply: %v (%+v)", err, st)
-	}
-	if rec, _ := l.InForce(); rec.Generation != 2 {
-		t.Fatalf("in force = %d, status %+v", rec.Generation, st)
-	}
-	if !slices.Equal(atCreate, []string{"foo.c.new"}) {
-		t.Errorf("markers when CreateInbox ran = %v", atCreate)
-	}
-	if left, _ := m.Provisioning(2); len(left) != 0 {
-		t.Errorf("markers after commit = %v", left)
-	}
-}
-
-type markSpyProv struct{ create func(string) }
-
-func (p *markSpyProv) CreateInbox(_ context.Context, a string) error { p.create(a); return nil }
-func (p *markSpyProv) IssueCredential(context.Context, string) error { return nil }
-
 // OldKeys carries the greatest issue time of a key's revisions, and an incomplete history refuses the inventory.
 func TestOldKeysFromAdminRecordUsesMaxIssued(t *testing.T) {
 	w, _, _ := applyWorld(t)
@@ -420,54 +352,20 @@ func TestOldKeysFromAdminRecordUsesMaxIssued(t *testing.T) {
 	}
 }
 
-// ownMarkersLedger is a MemLedger that keeps its provisioning markers itself.
-type ownMarkersLedger struct {
-	*MemLedger
-	*MemProvisionMarkers
-}
+// dropTargetPushes is how many pushes a server loses: the target and its forward re-push.
+const dropTargetPushes = 2
 
-// A retry with no Provisioner still honours a marker a crashed run left: the rollback is refused and the generation
-// stays pending, whether the markers come from deps or from the ledger itself.
-func TestApplyWithoutProvisionerRefusesRollbackWhileMarkerStands(t *testing.T) {
-	for name, setup := range map[string]func(deps *ApplyDeps, l *MemLedger, pm *MemProvisionMarkers){
-		"deps markers": func(d *ApplyDeps, _ *MemLedger, pm *MemProvisionMarkers) { d.ProvisionMarkers = pm },
-		"ledger markers": func(d *ApplyDeps, l *MemLedger, pm *MemProvisionMarkers) {
-			d.ProvisionMarkers, d.Ledger = nil, ownMarkersLedger{l, pm}
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			w, l, deps := applyWorld(t)
-			pm := NewMemProvisionMarkers()
-			if err := pm.MarkProvisioning("foo.c.new", 2); err != nil {
-				t.Fatal(err)
-			}
-			setup(&deps, l, pm)
-			w.cluster.dropN["s2"] = dropTargetPushes // the gate fails and the run would roll back
-			_, err := Apply(context.Background(), applyReq(), deps)
-			if !errors.Is(err, ErrProvisioningMarker) {
-				t.Fatalf("err = %v, want ErrProvisioningMarker", err)
-			}
-			if pend, ok, _ := l.Pending(); !ok || pend.Generation != 2 {
-				t.Errorf("pending = %+v %v: the generation must stay pending", pend, ok)
-			}
-			if got, _ := pm.Provisioning(2); !slices.Equal(got, []string{"foo.c.new"}) {
-				t.Errorf("markers = %v, want the marker to stand", got)
-			}
-		})
-	}
-}
-
-// With markers kept and none standing, a failed gate still rolls back and clears the pending record.
-func TestApplyWithoutProvisionerRollsBackWithNoMarker(t *testing.T) {
+// A failed gate with no Provisioner leaves the generation pending: nothing is rolled back.
+func TestApplyWithoutProvisionerStaysPending(t *testing.T) {
 	w, l, deps := applyWorld(t)
-	deps.ProvisionMarkers = NewMemProvisionMarkers()
-	w.cluster.dropN["s2"] = dropTargetPushes // the rollback push reaches s2, so the rollback is confirmed
+	w.cluster.dropN["s2"] = dropTargetPushes
 	if _, err := Apply(context.Background(), applyReq(), deps); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok, _ := l.Pending(); ok {
-		t.Error("pending stayed after a rollback")
+	if _, ok, _ := l.Pending(); !ok {
+		t.Error("pending was cleared")
 	}
+	noOlderPush(t, w)
 }
 
 // A retry after an earlier revocation that was too early: the old key is already marked revoked in the record, but a
@@ -502,27 +400,6 @@ func TestApplyRevokedFutureDatedOldKeyFailsTheGate(t *testing.T) {
 	}
 	if got, _ := l.InForce(); got.Generation != 1 {
 		t.Errorf("in force = %d", got.Generation)
-	}
-}
-
-// Without a Provisioner Apply still needs provisioning markers: a retry on the bare ledger could otherwise roll back
-// after a crashed run left an inbox.
-func TestApplyRefusesNoProvisionerWithoutMarkers(t *testing.T) {
-	_, l, deps := applyWorld(t)
-	deps.ProvisionMarkers = nil
-	signed := false
-	deps.Signer = withSign(deps.Signer, func(listset.Record, *listset.Compiled) (string, error) {
-		signed = true
-		return "", errors.New("signed")
-	})
-	if _, err := Apply(context.Background(), applyReq(), deps); !errors.Is(err, ErrNoProvisionMarkers) {
-		t.Fatalf("err = %v, want ErrNoProvisionMarkers", err)
-	}
-	if signed {
-		t.Error("signed before the refusal")
-	}
-	if rec, _ := l.InForce(); rec.Generation != 1 {
-		t.Errorf("in force = %d, want 1", rec.Generation)
 	}
 }
 

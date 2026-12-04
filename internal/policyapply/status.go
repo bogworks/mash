@@ -31,7 +31,6 @@ const (
 	CheckWitness          = "witness"
 	CheckRefused          = "refused"
 	CheckRefusedCurrent   = "refused_current"
-	CheckRollback         = "rollback"
 	CheckPush             = "push"
 	CheckOldKeyNotRevoked = "old_key_not_revoked"
 	// CheckProvision is a provisioning step that failed after the gate applied (RunOrdered): nothing was committed.
@@ -39,6 +38,9 @@ const (
 	// CheckFence: the BeforeWrite hook refused a protected write (the caller's lock may have expired); the
 	// detail names the step. Whatever was pushed before it stays as it is and the generation is pending.
 	CheckFence = "fence"
+	// CheckProof: the server was not proved to apply the record that was pushed (apply.Prove); the detail is the
+	// reason. A failure without a server says which servers were proved, and by which record.
+	CheckProof = "proof"
 	// CheckNotConnected: a narrowed sender's new credential was not seen connected by the deadline (REQ-014).
 	CheckNotConnected = "not_connected"
 )
@@ -60,6 +62,13 @@ type Failure struct {
 	Detail string `json:"detail"`
 }
 
+// Proof says which servers a write was proved on: ByApplied by the account record each applies, ByStored by the
+// stored record, for a server that has not loaded the account. Server names are those of the write proof.
+type Proof struct {
+	ByApplied []string `json:"by_applied"`
+	ByStored  []string `json:"by_stored"`
+}
+
 // Status is the applied-policy report. InForce is true only when State is applied: otherwise no account-wide policy
 // is in force. Its JSON is stable: snake_case, slices never null and sorted.
 type Status struct {
@@ -72,6 +81,7 @@ type Status struct {
 	NotConnected []string           `json:"not_connected"`
 	Failing      []Failure          `json:"failing"`
 	InForce      bool               `json:"in_force"`
+	Proof        *Proof             `json:"proof,omitempty"`
 	UpdatedAt    string             `json:"updated_at"`
 }
 
@@ -86,6 +96,11 @@ func (s Status) MarshalJSON() ([]byte, error) {
 	sort.Strings(p.NotConnected)
 	p.Failing = append([]Failure{}, s.Failing...)
 	sortFailures(p.Failing)
+	if s.Proof != nil {
+		p.Proof = &Proof{ByApplied: append([]string{}, s.Proof.ByApplied...), ByStored: append([]string{}, s.Proof.ByStored...)}
+		sort.Strings(p.Proof.ByApplied)
+		sort.Strings(p.Proof.ByStored)
+	}
 	return json.Marshal(p)
 }
 
