@@ -192,6 +192,15 @@ func serveFlags(args []string, env func(string) string, lookup config.Lookup) ([
 				i++
 				val = args[i]
 			}
+			// In the separate form an option in the value position is not a name (the = form names its value outright, and
+			// an unknown name is warned about and dropped, ADR 0214). A source that is set but empty or blank counts as not
+			// set (ADR 0214), so the other sources are read.
+			if !has && strings.HasPrefix(val, "-") {
+				return nil, env, lookup, serveFlagError(name)
+			}
+			if strings.TrimSpace(val) == "" {
+				continue
+			}
 			feats = append(feats, val)
 		case name == wakeCountFlag || name == wakeAgeFlag:
 			if !has {
@@ -217,7 +226,7 @@ func serveFlags(args []string, env func(string) string, lookup config.Lookup) ([
 		set[config.FeatureFlagKey] = strings.Join(feats, "\n")
 	}
 	if len(set) == 0 {
-		return args, env, lookup, nil
+		return rest, env, lookup, nil // rest, not args: a blank --feature was consumed and is gone
 	}
 	return rest, func(k string) string {
 			if v, ok := set[k]; ok {

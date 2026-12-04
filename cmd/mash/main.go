@@ -318,14 +318,20 @@ func runLookup(ctx context.Context, args []string, env func(string) string, look
 	if args[0] == "version" { // needs no endpoint, so before config
 		// The features are read best-effort: a configuration that does not load never changes what version prints.
 		bv := buildVersion{pluginRoot: env("MASH_PLUGIN_ROOT")}
-		if vcfg, verr := config.Load(lookup, home); verr == nil {
-			bv.features = vcfg.Features.On
-			warnUnknownFeatures(vcfg, stderr)
+		var vcfg config.Config
+		vloaded := false
+		if c, verr := config.Load(lookup, home); verr == nil {
+			vcfg, vloaded = c, true
+			bv.features = c.Features.On
 		}
 		mk := func(context.Context) (*cmdcore.Env, error) {
 			return &cmdcore.Env{Svc: bv}, nil
 		}
-		return newCommands(mk).RunCLI("version", args[1:], stdin, stdout, stderr, global)
+		code := newCommands(mk).RunCLI("version", args[1:], stdin, stdout, stderr, global)
+		if code != 2 && vloaded { // not after a usage error: only once its own arguments were accepted
+			warnUnknownFeatures(vcfg, stderr)
+		}
+		return code
 	}
 	if args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
 		fmt.Fprint(stdout, usage)
@@ -422,9 +428,6 @@ func runLookup(ctx context.Context, args []string, env func(string) string, look
 		}
 		return newCommands(mk).RunCLI("send", args[1:], stdin, stdout, stderr, global)
 	case "inbox", "read", "who", "status", "doctor":
-		if args[0] == "status" {
-			warnUnknownFeatures(cfg, stderr)
-		}
 		mk := func(context.Context) (*cmdcore.Env, error) {
 			svc := &cliSvc{cfg: cfg, cfgErr: err, stderr: stderr}
 			if args[0] == "doctor" && errors.As(err, &several) { // several installed and none chosen: doctor answers for each
@@ -439,7 +442,11 @@ func runLookup(ctx context.Context, args []string, env func(string) string, look
 			}
 			return &cmdcore.Env{Svc: svc}, nil
 		}
-		return newCommands(mk).RunCLI(args[0], args[1:], stdin, stdout, stderr, global)
+		code := newCommands(mk).RunCLI(args[0], args[1:], stdin, stdout, stderr, global)
+		if args[0] == "status" && code != 2 { // not after a usage error (exit 2); a status that finds the server down still warns
+			warnUnknownFeatures(cfg, stderr)
+		}
+		return code
 	case "prompt":
 		return cli(cfg, args, stdin, stdout, stderr)
 	}

@@ -68,6 +68,48 @@ func TestServeFeatureFlagMissingValueIsAUsageError(t *testing.T) {
 	}
 }
 
+func TestServeFeatureFlagBadValuesAreUsageErrors(t *testing.T) {
+	env, lookup := wakeEnv(nil)
+	for _, args := range [][]string{
+		{"serve", "--feature", "--accept-unverified"},
+		{"serve", "--feature", "-x"},
+	} {
+		_, _, _, err := serveFlags(args, env, lookup)
+		if err == nil || !strings.Contains(err.Error(), "--feature needs a feature name") {
+			t.Fatalf("%v: %v", args, err)
+		}
+	}
+	// A blank value counts as not set (ADR 0214): no usage error, and no feature is taken from the flag.
+	for _, args := range [][]string{{"serve", "--feature="}, {"serve", "--feature", ""}, {"serve", "--feature", " "}, {"serve", "--feature= "}} {
+		_, _, l, err := serveFlags(args, env, lookup)
+		if err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+		if v, ok := l(config.FeatureFlagKey); ok && v != "" {
+			t.Fatalf("%v: the flag set %q", args, v)
+		}
+	}
+	// The = form names its value outright: it reaches the resolver, which warns about an unknown name and drops it.
+	if _, _, _, err := serveFlags([]string{"serve", "--feature=-x"}, env, lookup); err != nil {
+		t.Fatalf("--feature=-x: %v", err)
+	}
+	r := runMash(map[string]string{"HOME": t.TempDir()}, "serve", "--feature", "--accept-unverified")
+	if r.code != 2 || !strings.Contains(r.errs, "--feature needs a feature name") {
+		t.Fatalf("%d %q", r.code, r.errs)
+	}
+}
+
+func TestVersionAndStatusWarnAboutFeaturesOnlyAfterTheirArgumentsAreAccepted(t *testing.T) {
+	for _, cmd := range []string{"version", "status"} {
+		for _, args := range [][]string{{cmd, "--bogus"}, {cmd, "--bogus", "--json"}} {
+			r := runMash(featureEnv(t, map[string]string{"MASH_FEATURES": "foo,events"}), args...)
+			if r.code != 2 || strings.Contains(r.errs, "unknown feature") {
+				t.Fatalf("%v: %d %q", args, r.code, r.errs)
+			}
+		}
+	}
+}
+
 func featureEnv(t *testing.T, extra map[string]string) map[string]string {
 	t.Helper()
 	d := t.TempDir()
@@ -179,5 +221,21 @@ func TestServeHelpListsTheFeatureFlag(t *testing.T) {
 	want := `--feature <name> Turn on an experimental feature (repeatable). Known: events. Experimental: it may change or go away. Also MASH_FEATURES (comma list) and the config key "features".`
 	if !strings.Contains(flat, want) {
 		t.Fatalf("%q", r.out)
+	}
+}
+
+func TestServeBlankFeatureIsDroppedNotUnknown(t *testing.T) {
+	env, lookup := wakeEnv(nil)
+	for _, args := range [][]string{{"serve", "--feature="}, {"serve", "--feature", ""}, {"serve", "--feature= "}} {
+		rest, _, _, err := serveFlags(args, env, lookup)
+		if err != nil || !reflect.DeepEqual(rest, []string{"serve"}) {
+			t.Fatalf("%q: %v %v", args, rest, err)
+		}
+	}
+	for _, a := range []string{"--feature=", "--feature="} {
+		r := runMash(map[string]string{"HOME": t.TempDir()}, "serve", a)
+		if strings.Contains(r.errs, "unknown") || strings.Contains(r.errs, "flag") {
+			t.Fatalf("%s: %d %q", a, r.code, r.errs)
+		}
 	}
 }
