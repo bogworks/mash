@@ -226,18 +226,26 @@ func TestEndpointCreateCredsExist(t *testing.T) {
 		t.Fatalf("same key: %d %q %q", code, so, se)
 	}
 	noPending(t, h)
-	// a pending file for another key: refused, nothing changed
+	if baks := bakFiles(t, h.creds(a)); len(baks) != 0 || strings.Contains(se, "backed up") {
+		t.Errorf("the creds file already held the staged key, yet a backup was made: %v %q", baks, se)
+	}
+	// a pending file for another key: the address is taken by the creds file's key, so the directory refuses it (the
+	// refusal is the directory's, not the creds file's): the creds file is untouched and no backup is made
 	_, _, other := epKey(t, t.TempDir(), "o")
 	if err := os.WriteFile(pending, other, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	before := epSnapshot(t, h, h.dir)
+	oldCreds, _ := os.ReadFile(h.creds(a))
 	so, se, code = h.run(args...)
-	if code != 1 || so != "" || se != "error: "+h.creds(a)+" already exists\n" {
+	if code != 1 || so != "" || se != "error: "+a.String()+" already exists\n" {
 		t.Fatalf("other key: %d %q %q", code, so, se)
 	}
-	if epSnapshot(t, h, h.dir) != before {
-		t.Error("a refusal changed state")
+	if b, _ := os.ReadFile(h.creds(a)); string(b) != string(oldCreds) || len(bakFiles(t, h.creds(a))) != 0 {
+		t.Error("a refusal changed the creds file")
+	}
+	// the staged key can never be used for a taken address: it is dropped, as it always was
+	if _, err := os.Stat(pending); !os.IsNotExist(err) {
+		t.Errorf("the staged key of another endpoint's address was kept: %v", err)
 	}
 }
 

@@ -211,13 +211,13 @@ func TestEndpointCreateAfterKill(t *testing.T) {
 		return
 	}
 	jf := filepath.Join(dir, "design.join")
-	// run 1 finishes the killed create; run 2 names the same --out, which exists and is never overwritten, so it
-	// is refused (exit 1) before anything is written; run 3 names a new file and signs again, as enroll.Create does for
+	// run 1 finishes the killed create; run 2 names the same --out, which exists: it is saved as a backup and replaced
+	// (exit 0); run 3 names a new file and signs again, as enroll.Create does for
 	// a finished endpoint with the same key (exit 0). The directory record and the issued key stay single.
 	for run, want := range []struct {
 		file string
 		code int
-	}{{jf, 0}, {jf, 1}, {filepath.Join(dir, "again.join"), 0}} {
+	}{{jf, 0}, {jf, 0}, {filepath.Join(dir, "again.join"), 0}} {
 		out, errb, code := h.run("endpoint", "create", a.String(), "--out", want.file, "--public-key", pubFile)
 		if code != want.code {
 			t.Fatalf("run %d: exit %d, want %d; stdout %q stderr %q", run+1, code, want.code, out, errb)

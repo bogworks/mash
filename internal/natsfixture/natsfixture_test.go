@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -194,13 +195,13 @@ func TestPartialDirectoryRefused(t *testing.T) {
 	if err := os.MkdirAll(s.serverDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(s.serverDir, SysCreds), []byte("mine"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(s.serverDir, CAKey), []byte("mine"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Build(s.params(), s.ks); err == nil || !strings.Contains(err.Error(), SysCreds) {
-		t.Fatalf("expected a refusal naming %s: %v", SysCreds, err)
+	if _, err := Build(s.params(), s.ks); err == nil || !strings.Contains(err.Error(), CAKey) {
+		t.Fatalf("expected a refusal naming %s: %v", CAKey, err)
 	}
-	if b, _ := os.ReadFile(filepath.Join(s.serverDir, SysCreds)); string(b) != "mine" {
+	if b, _ := os.ReadFile(filepath.Join(s.serverDir, CAKey)); string(b) != "mine" {
 		t.Fatal("existing file was touched")
 	}
 	if _, err := os.Stat(s.keyDir); !errors.Is(err, fs.ErrNotExist) {
@@ -428,8 +429,10 @@ func TestServerCertificateVerifiesAgainstTheCA(t *testing.T) {
 	}
 }
 
-func TestPreflightRefusesCertificateFiles(t *testing.T) {
-	for _, n := range []string{CACert, CAKey, ServerCert, ServerKey} {
+// The CA key and the server key are private keys: never overwritten, so a directory that holds one is refused. The
+// data directories and the pid file are refused too.
+func TestPreflightRefusesPrivateKeysAndDataDirs(t *testing.T) {
+	for _, n := range []string{CAKey, ServerKey, ServerPID} {
 		dir := filepath.Join(t.TempDir(), "server")
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)
@@ -440,6 +443,82 @@ func TestPreflightRefusesCertificateFiles(t *testing.T) {
 		if err := Preflight(dir); err == nil || !strings.Contains(err.Error(), n) {
 			t.Errorf("%s: %v", n, err)
 		}
+	}
+}
+
+func TestPreflightRefusesDataDirectories(t *testing.T) {
+	for _, n := range []string{resolverDir, jetstreamDir} {
+		dir := filepath.Join(t.TempDir(), "server")
+		if err := os.MkdirAll(filepath.Join(dir, n), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := Preflight(dir); err == nil || !strings.Contains(err.Error(), n) {
+			t.Errorf("%s: %v", n, err)
+		}
+	}
+}
+
+// Every other file Build would create is backed up as <name>.bak.<time> and rewritten (decision 330).
+func TestWriteBacksUpAnExistingFileAndReplacesIt(t *testing.T) {
+	s := newSetup(t)
+	if err := os.MkdirAll(s.serverDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old := map[string]string{ServerConf: "old conf", OperatorJWT: "old op", AdminCreds: "old admin", SysCreds: "old sys",
+		CACert: "old ca cert", ServerCert: "old server cert", ServerLog: "old log"}
+	for n, c := range old {
+		if err := os.WriteFile(filepath.Join(s.serverDir, n), []byte(c), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(s.cfgPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var notes []string
+	restore := config.Notef
+	config.Notef = func(f string, a ...any) { notes = append(notes, fmt.Sprintf(f, a...)) }
+	t.Cleanup(func() { config.Notef = restore })
+	if err := Preflight(s.serverDir); err != nil {
+		t.Fatalf("Preflight refused files that are backed up: %v", err)
+	}
+	s.generate(t)
+	for n, c := range old {
+		path := filepath.Join(s.serverDir, n)
+		baks, _ := filepath.Glob(path + ".bak.*")
+		if n == ServerLog {
+			// the log is not part of the plan: it is left alone
+			if b, _ := os.ReadFile(path); string(b) != c || len(baks) != 0 {
+				t.Errorf("%s: %q %v", n, b, baks)
+			}
+			continue
+		}
+		if len(baks) != 1 {
+			t.Errorf("%s: backups %v", n, baks)
+			continue
+		}
+		if b, _ := os.ReadFile(baks[0]); string(b) != c {
+			t.Errorf("%s: the backup holds %q", n, b)
+		}
+		if fi, err := os.Stat(baks[0]); err != nil || fi.Mode().Perm() != 0o600 {
+			t.Errorf("%s: backup mode %v %v", n, fi, err)
+		}
+		if b, _ := os.ReadFile(path); string(b) == c || len(b) == 0 {
+			t.Errorf("%s was not replaced", n)
+		}
+		found := false
+		for _, note := range notes {
+			found = found || (strings.HasPrefix(note, "backed up "+path+" to "+path+".bak.") && strings.HasSuffix(note, baks[0][len(path):]))
+		}
+		if !found {
+			t.Errorf("%s: no note in %v", n, notes)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(s.serverDir, CAKey)); err != nil {
+		t.Errorf("the CA key was not written: %v", err)
+	}
+	// a second run is refused by the keys this one wrote, and changes nothing
+	if _, err := Build(s.params(), s.ks); err == nil || !strings.Contains(err.Error(), CAKey) {
+		t.Errorf("second run: %v", err)
 	}
 }
 

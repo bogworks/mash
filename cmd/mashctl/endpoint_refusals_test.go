@@ -178,24 +178,6 @@ var refusalCases = []refCase{
 			t.Fatal(err)
 		}
 	}, "does not hold a NATS user public key", 1},
-	{"create_path_exists", []string{"endpoint", "create", "o.g.a", "--out", "{AUX}/exists.join"}, func(t *testing.T, r *refEnv) {
-		if err := os.WriteFile(filepath.Join(r.aux, "exists.join"), []byte("x\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}, "exists.join already exists", 1},
-	{"create_file_exists_late", []string{"endpoint", "create", "o.g.a"}, func(t *testing.T, r *refEnv) {
-		epAfterEnroll = func() { os.WriteFile(r.h.creds(ad("a")), []byte("x\n"), 0o600) }
-		t.Cleanup(func() { epAfterEnroll = nil })
-	}, "appeared while the command ran", 1},
-	{"create_creds_exists", []string{"endpoint", "create", "o.g.a"}, func(t *testing.T, r *refEnv) {
-		// a run killed after it staged its key, then another creds file put at the path
-		if code := killAt(r.h, &epAfterStage, "endpoint", "create", "o.g.a"); code != -1 {
-			t.Fatalf("not stopped: %d", code)
-		}
-		if err := os.WriteFile(r.h.creds(ad("a")), []byte("another key\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}, "o.g.a.creds already exists", 1},
 	{"create_staged_key_revoked", []string{"endpoint", "create", "o.g.a"}, func(t *testing.T, r *refEnv) {
 		// a run killed after it staged its key, then the account revokes that key
 		if code := killAt(r.h, &epAfterStage, "endpoint", "create", "o.g.a"); code != -1 {
@@ -226,16 +208,6 @@ var refusalCases = []refCase{
 	{"reissue_config", []string{"endpoint", "reissue", "o.g.a"}, badConfig, "no-such-rule.json", 1},
 	{"reissue_no_config_dir", []string{"endpoint", "reissue", "o.g.a"}, noConfigDir, "no config folder to write the credentials file in", 1},
 	{"reissue_public_key_unreadable", []string{"endpoint", "reissue", "o.g.a", "--public-key", "{AUX}/missing.pub", "--out", "{AUX}/out.join"}, nil, "cannot read the public key file", 1},
-	{"reissue_path_exists", []string{"endpoint", "reissue", "o.g.a", "--public-key", "{PUB}", "--out", "{AUX}/exists.join"}, func(t *testing.T, r *refEnv) {
-		if err := os.WriteFile(filepath.Join(r.aux, "exists.join"), []byte("x\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}, "exists.join already exists", 1},
-	{"reissue_out_path_exists", []string{"endpoint", "reissue", "o.g.a", "--out", "{AUX}/exists.join"}, func(t *testing.T, r *refEnv) {
-		if err := os.WriteFile(filepath.Join(r.aux, "exists.join"), []byte("x\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}, "exists.join already exists", 1},
 	{"reissue_no_account_key", []string{"endpoint", "reissue", "o.g.a"}, noKeys, "no account identity key", 1},
 	{"reissue_server", []string{"endpoint", "reissue", "o.g.a"}, unreachable, "nothing was changed", 1},
 	{"reissue_enroll_server", []string{"endpoint", "reissue", "o.g.a"}, seq(seeded("a"), enrollFails), "the server stopped answering", 1},
