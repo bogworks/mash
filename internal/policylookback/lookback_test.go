@@ -369,3 +369,17 @@ func TestReadCancelled(t *testing.T) {
 		t.Errorf("err = %v, calls = %d", err, len(f.calls))
 	}
 }
+
+// TestReadFlatSender: the real inbox read names the sender by its flat directory key.
+func TestReadFlatSender(t *testing.T) {
+	rcv := addr(t, "alice.dev.review")
+	in := &fake{streams: map[string]*fakeStream{rcv.String(): newStream(1,
+		msg("alice_dev_design", time.Hour), msg("bob_dev_design", time.Hour), msg("junk_only", time.Hour))}}
+	res, err := Read(context.Background(), in, []sap.Address{rcv}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Pairs) != 1 || res.Pairs[0].From != addr(t, "alice.dev.design") || res.Pairs[0].Count != 1 || res.Foreign != 2 {
+		t.Fatalf("got %+v", res)
+	}
+}

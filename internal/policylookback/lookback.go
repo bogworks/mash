@@ -9,6 +9,7 @@ import (
 	"cmp"
 	"context"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/bogworks/mash/internal/admin"
@@ -66,7 +67,7 @@ type Result struct {
 // For each receiver it pages backward through the inbox stream, newest messages first, and stops at the first page
 // whose oldest message is older than the window, at the start of the stream, or at an empty page. A message counts
 // when it was stored within the window (a time more than a minute past now is skipped), mash does not refuse it
-// (no Reason), and its sender parses as an address of the receiver's own owner. A stored message of any other sender
+// (no Reason), and its sender (the flat directory key InspectInbox gives, or a dotted address) parses as an address of the receiver's own owner. A stored message of any other sender
 // counts in Result.Foreign. Sender strings are untrusted and are only parsed, never shown.
 //
 // A mailbox that cannot be read is listed in Result.Unreadable and counts nothing. Read returns an error only when
@@ -155,7 +156,7 @@ func readMailbox(ctx context.Context, in Inspector, rcv sap.Address, now time.Ti
 			if m.StoredAt.Before(oldest) || m.StoredAt.After(newest) || m.Reason != "" {
 				continue
 			}
-			from, err := sap.ParseAddress(m.Sender)
+			from, err := parseSender(m.Sender)
 			if err != nil || from.Owner != rcv.Owner {
 				foreign++
 				continue
@@ -176,4 +177,13 @@ func readMailbox(ctx context.Context, in Inspector, rcv sap.Address, now time.Ti
 		}
 		to = first.Seq - 1
 	}
+}
+
+// parseSender reads the sender InspectInbox names. The inbox read gives the sender's flat directory key
+// (owner_group_instance); the dotted form is accepted too. Anything else is an error.
+func parseSender(s string) (sap.Address, error) {
+	if strings.Contains(s, "_") {
+		return sap.AddressFromFlat(s)
+	}
+	return sap.ParseAddress(s)
 }
