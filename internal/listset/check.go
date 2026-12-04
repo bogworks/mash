@@ -115,77 +115,86 @@ func Check(ls ListSet, c *Compiled) error {
 			bad(who, "cannot connect: %v", err)
 			continue
 		}
-		for _, line := range p.pubAllow {
-			if r := m.lineRefusal(s, "pub", line); r != "" {
-				bad(who, "publish line %q: %s", line, r)
-			}
-		}
-		for _, line := range p.subAllow {
-			if r := m.lineRefusal(s, "sub", line); r != "" {
-				bad(who, "subscribe line %q: %s", line, r)
-			}
-		}
-		// Every fixed grant the sender needs must be present and survive the deny lines.
-		flat := s.addr.owner + "_" + s.addr.group + "_" + s.addr.instance
-		for _, line := range fixedPub(subj(s.addr.String(), Heartbeat), PolicySubject(s.addr.owner), s.addr.owner, flat) {
-			if !slices.Contains(p.pubAllow, line) || !p.canPub(concrete(line)) {
-				bad(who, "required publish grant %q is missing or denied: %s", line, fixedBreaks(line))
-			}
-		}
-		for _, line := range []string{
-			"_INBOX." + s.addr.owner + "." + flat + ".>",
-			subj(s.addr.String(), Prompt),
-			subj(s.addr.String(), Status),
-			"$SRV.>",
-		} {
-			if !slices.Contains(p.subAllow, line) || !p.canSub(concrete(line)) {
-				bad(who, "required subscribe grant %q is missing or denied: %s", line, fixedBreaks(line))
-			}
-		}
-		// The addresses its own expanded lines name join the universe, so a tag that names an address no list gives is
-		// compared too.
-		uni := slices.Clone(universe)
-		for _, line := range slices.Concat(p.pubAllow, p.subAllow) {
-			if toks := strings.Split(line, "."); len(toks) == 5 && toks[0] == "agents" {
-				uni = append(uni, strings.Join(toks[2:], "."))
-			}
-		}
-		slices.Sort(uni)
-		uni = slices.Compact(uni)
-		for _, v := range Verbs {
-			want := wantReach(m, s, v, uni)
-			got := p.reach(v, uni)
-			for _, a := range uni {
-				switch {
-				case got[a] && !want[a]:
-					bad(who+", verb "+string(v), "%s %s, which its lists do not give", reachWord(v), a)
-				case !got[a] && want[a]:
-					bad(who+", verb "+string(v), "cannot %s %s, which its lists give", reachVerb(v), a)
-				}
-			}
-		}
-		// What no list gives: publishing another sender's heartbeat, and subscribing to prompts, status or mail of any
-		// address but its own.
-		self := s.addr.String()
-		for _, a := range uni {
-			if a != self && p.canPub(subj(a, Heartbeat)) {
-				bad(who+", verb heartbeat", "may publish the heartbeat of %s; a sender publishes only its own", a)
-			}
-			for _, v := range []Verb{Prompt, Status} {
-				if a != self && p.canSub(subj(a, v)) {
-					bad(who+", verb "+string(v), "may subscribe to the %s subject of %s; a sender serves only its own", v, a)
-				}
-			}
-			if p.canSub(subj(a, Mail)) {
-				bad(who+", verb mail", "may subscribe to the mail subject of %s; mail is read from the sender's own inbox stream only", a)
-			}
-		}
+		m.checkSender(s, p, universe, bad)
 	}
 
 	if len(ps) > 0 {
 		return &CheckError{Problems: ps}
 	}
 	return nil
+}
+
+// checkSender is the per-sender part of Check, shared with CheckEndpoints: it refuses every expanded allow line the lists
+// could not have asked for, a missing fixed grant, any reach that differs from what the lists give (over universe and
+// the addresses the sender's own lines name) and the grants no list gives (another sender's heartbeat, another
+// address's prompt, status or mail subject). p is the sender's permissions after expansion.
+func (m *model) checkSender(s sender, p *expanded, universe []string, bad func(entry, format string, a ...any)) {
+	who := "sender " + s.addr.String()
+	for _, line := range p.pubAllow {
+		if r := m.lineRefusal(s, "pub", line); r != "" {
+			bad(who, "publish line %q: %s", line, r)
+		}
+	}
+	for _, line := range p.subAllow {
+		if r := m.lineRefusal(s, "sub", line); r != "" {
+			bad(who, "subscribe line %q: %s", line, r)
+		}
+	}
+	// Every fixed grant the sender needs must be present and survive the deny lines.
+	flat := s.addr.owner + "_" + s.addr.group + "_" + s.addr.instance
+	for _, line := range fixedPub(subj(s.addr.String(), Heartbeat), PolicySubject(s.addr.owner), s.addr.owner, flat) {
+		if !slices.Contains(p.pubAllow, line) || !p.canPub(concrete(line)) {
+			bad(who, "required publish grant %q is missing or denied: %s", line, fixedBreaks(line))
+		}
+	}
+	for _, line := range []string{
+		"_INBOX." + s.addr.owner + "." + flat + ".>",
+		subj(s.addr.String(), Prompt),
+		subj(s.addr.String(), Status),
+		"$SRV.>",
+	} {
+		if !slices.Contains(p.subAllow, line) || !p.canSub(concrete(line)) {
+			bad(who, "required subscribe grant %q is missing or denied: %s", line, fixedBreaks(line))
+		}
+	}
+	// The addresses its own expanded lines name join the universe, so a tag that names an address no list gives is
+	// compared too.
+	uni := slices.Clone(universe)
+	for _, line := range slices.Concat(p.pubAllow, p.subAllow) {
+		if toks := strings.Split(line, "."); len(toks) == 5 && toks[0] == "agents" {
+			uni = append(uni, strings.Join(toks[2:], "."))
+		}
+	}
+	slices.Sort(uni)
+	uni = slices.Compact(uni)
+	for _, v := range Verbs {
+		want := wantReach(m, s, v, uni)
+		got := p.reach(v, uni)
+		for _, a := range uni {
+			switch {
+			case got[a] && !want[a]:
+				bad(who+", verb "+string(v), "%s %s, which its lists do not give", reachWord(v), a)
+			case !got[a] && want[a]:
+				bad(who+", verb "+string(v), "cannot %s %s, which its lists give", reachVerb(v), a)
+			}
+		}
+	}
+	// What no list gives: publishing another sender's heartbeat, and subscribing to prompts, status or mail of any
+	// address but its own.
+	self := s.addr.String()
+	for _, a := range uni {
+		if a != self && p.canPub(subj(a, Heartbeat)) {
+			bad(who+", verb heartbeat", "may publish the heartbeat of %s; a sender publishes only its own", a)
+		}
+		for _, v := range []Verb{Prompt, Status} {
+			if a != self && p.canSub(subj(a, v)) {
+				bad(who+", verb "+string(v), "may subscribe to the %s subject of %s; a sender serves only its own", v, a)
+			}
+		}
+		if p.canSub(subj(a, Mail)) {
+			bad(who+", verb mail", "may subscribe to the mail subject of %s; mail is read from the sender's own inbox stream only", a)
+		}
+	}
 }
 
 // concrete is a literal subject that line matches: a final '>' becomes one token.
@@ -238,8 +247,9 @@ func isPolicySubject(line string) bool {
 
 func subj(address string, v Verb) string { return "agents." + v.subject() + "." + address }
 
-// wantReach is the set the lists give a sender for verb v: the owner line on a shared verb, plus the allow list, minus
-// the deny list.
+// wantReach is the set the lists give a sender for verb v: the owner line on a shared verb, plus what the group rules of
+// its group allow, plus the allow list, minus the deny list (a deny beats a rule). Under a policy the allow and deny lists
+// (exceptions) count for mail and prompt only.
 //
 // The owner line covers the whole group, including names no list mentions, so the universe's probe in the group is
 // part of it.
@@ -252,11 +262,21 @@ func wantReach(m *model, s sender, v Verb, universe []string) map[string]bool {
 			}
 		}
 	}
-	for _, a := range s.allow {
-		want[a.String()] = true
+	// The group rules of the sender's group reach every address of the universe their To names, the owner's only.
+	for _, r := range m.ruleAllows(s.addr.groupKey(), v) {
+		for _, a := range universe {
+			if r.covers(m.owner, a) {
+				want[a] = true
+			}
+		}
 	}
-	for _, d := range s.deny {
-		delete(want, d.String())
+	if m.exceptionVerb(v) {
+		for _, a := range s.allow {
+			want[a.String()] = true
+		}
+		for _, d := range s.deny {
+			delete(want, d.String())
+		}
 	}
 	return want
 }
@@ -293,6 +313,15 @@ func universeOf(m *model) []string {
 		taken[a.String()] = true
 		usedGroups[a.group] = true
 	}
+	// A group a rule names is probed too, so a rule's line is compared even when no address of its group is named.
+	var ruleGroups []address
+	for _, r := range m.rules {
+		if r.to != "*" {
+			g := address{m.owner, r.toName(), ""}
+			ruleGroups = append(ruleGroups, g)
+			usedGroups[g.group] = true
+		}
+	}
 	free := func(owner, group, instance string) address {
 		a := address{owner, group, instance}
 		for i := 2; taken[a.String()]; i++ {
@@ -309,6 +338,11 @@ func universeOf(m *model) []string {
 	groups := map[string]address{}
 	for _, a := range named {
 		groups[a.groupKey()] = a
+	}
+	for _, a := range ruleGroups {
+		if _, ok := groups[a.groupKey()]; !ok {
+			groups[a.groupKey()] = a
+		}
 	}
 	keys := make([]string, 0, len(groups))
 	for g := range groups {
@@ -383,6 +417,10 @@ func (m *model) lineRefusal(s sender, dir, line string) string {
 		if lit != own {
 			return "lets the sender serve a " + string(v) + " subject that is not its own"
 		}
+		return ""
+	}
+	if toks[4] == "*" && slices.Contains(m.ruleLines(s.addr.groupKey(), v), line) {
+		// A literal line a group rule of the sender's group generates, the only wildcard lines beside the owner line.
 		return ""
 	}
 	if toks[4] == "*" {
@@ -617,6 +655,11 @@ func reachOver(c *Compiled, sender string, universe []string) (map[Verb][]string
 	if err != nil {
 		return nil, err
 	}
+	return reachExpanded(p, universe), nil
+}
+
+// reachExpanded is the addresses of universe the expanded permissions p reach per verb. Each slice is sorted.
+func reachExpanded(p *expanded, universe []string) map[Verb][]string {
 	out := map[Verb][]string{}
 	for _, v := range Verbs {
 		for _, addr := range universe {
@@ -626,7 +669,7 @@ func reachOver(c *Compiled, sender string, universe []string) (map[Verb][]string
 		}
 		slices.Sort(out[v])
 	}
-	return out, nil
+	return out
 }
 
 // expandSender finds sender's user and group template in c and expands the template with the user's name and tags.

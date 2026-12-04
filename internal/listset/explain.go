@@ -30,6 +30,9 @@ const (
 	// ReasonNoEntry: nothing grants it. The verb is closed in the group, or the receiver is outside the group, and
 	// there is no allow entry.
 	ReasonNoEntry Reason = "no_entry"
+	// ReasonRule: a group rule of the sender's group allows the verb to the receiver's group. The Detail names the
+	// rule.
+	ReasonRule Reason = "rule"
 )
 
 // View is the answer of Show: the list set in force. It is plain data; json.Marshal of equal inputs, given in any
@@ -45,6 +48,8 @@ type View struct {
 	Owner string `json:"owner"`
 	// Switches is every group and verb switch, sorted by group, then verb in Verbs order.
 	Switches []SwitchView `json:"switches"`
+	// Rules is every group rule, one row per verb, sorted by from, to and verb. Absent for a list set without rules.
+	Rules []RuleView `json:"rules,omitempty"`
 	// Senders is one entry per sender, sorted by sender.
 	Senders []SenderView `json:"senders"`
 	// RawClientLimit is RawClientLimit.
@@ -56,6 +61,14 @@ type SwitchView struct {
 	Group  string `json:"group"`
 	Verb   Verb   `json:"verb"`
 	Switch Switch `json:"switch"`
+}
+
+// RuleView is one verb of one group rule. To is "owner.group" or "*".
+type RuleView struct {
+	From   string     `json:"from"`
+	To     string     `json:"to"`
+	Verb   Verb       `json:"verb"`
+	Effect RuleEffect `json:"effect"`
 }
 
 // SenderView is one sender's lists, its effective reach, and the subjects open to it whatever the lists say.
@@ -96,6 +109,9 @@ type Explanation struct {
 	Verbs []VerbExplanation `json:"verbs"`
 	// OpenSubjects are the sender's subjects that hold whatever the lists say.
 	OpenSubjects OpenSubjects `json:"open_subjects"`
+	// Exception is the sender's exception naming the receiver, with the verbs it gains or loses for the pair, when the
+	// list set has rules and such an exception exists. Absent otherwise.
+	Exception *ExceptionImpact `json:"exception,omitempty"`
 	// RawClientLimit is RawClientLimit.
 	RawClientLimit string `json:"raw_client_limit"`
 }
@@ -141,6 +157,9 @@ func Show(ls ListSet, c *Compiled, generation uint64) (View, error) {
 				v.Switches = append(v.Switches, SwitchView{Group: g, Verb: verb, Switch: sw})
 			}
 		}
+	}
+	for _, r := range m.rules {
+		v.Rules = append(v.Rules, RuleView{From: r.from, To: r.to, Verb: r.verb, Effect: r.effect})
 	}
 	named := universeNamed(m)
 	for _, s := range m.senders {
@@ -221,21 +240,49 @@ func Explain(ls ListSet, c *Compiled, sender, receiver string) (Explanation, err
 		OpenSubjects:   open,
 		RawClientLimit: RawClientLimit,
 	}
+	if len(m.rules) > 0 {
+		switch {
+		case slices.Contains(s.deny, ra):
+			im := m.impactOf(s, ra, ExceptionDeny)
+			e.Exception = &im
+		case slices.Contains(s.allow, ra):
+			im := m.impactOf(s, ra, ExceptionAllow)
+			e.Exception = &im
+		}
+	}
 	group := sa.groupKey()
 	inGroup := ra.groupKey() == group
 	for _, verb := range Verbs {
 		var ve VerbExplanation
+		withRules := len(m.rules) > 0
+		denyLine := m.shared(group, verb) || len(m.ruleAllows(group, verb)) > 0
+		rl, closed := m.ruleFor(group, verb, ra)
 		switch {
-		case slices.Contains(s.deny, ra) && m.shared(group, verb):
-			ve = VerbExplanation{verb, false, ReasonDenyTag, fmt.Sprintf("%q is on the deny list", to)}
-		case slices.Contains(s.allow, ra):
-			ve = VerbExplanation{verb, true, ReasonAllowTag, fmt.Sprintf("%q is on the allow list", to)}
+		case m.exceptionVerb(verb) && slices.Contains(s.deny, ra) && denyLine:
+			detail := fmt.Sprintf("%q is on the deny list", to)
+			if withRules {
+				detail = fmt.Sprintf("exception: %q is on the deny list of %s, and a deny beats a rule and the owner line", to, who)
+			}
+			ve = VerbExplanation{verb, false, ReasonDenyTag, detail}
+		case m.exceptionVerb(verb) && slices.Contains(s.allow, ra):
+			detail := fmt.Sprintf("%q is on the allow list", to)
+			if withRules {
+				detail = fmt.Sprintf("exception: %q is on the allow list of %s", to, who)
+			}
+			ve = VerbExplanation{verb, true, ReasonAllowTag, detail}
 		case inGroup && m.shared(group, verb):
 			ve = VerbExplanation{verb, true, ReasonOwnerLine, fmt.Sprintf("group %q shares %s", group, verb)}
+		case rl != nil && !closed:
+			ve = VerbExplanation{verb, true, ReasonRule, fmt.Sprintf("rule %q to %q allows %s", rl.from, rl.to, verb)}
+		case rl != nil && closed:
+			ve = VerbExplanation{verb, false, ReasonNoEntry, fmt.Sprintf("rule %q to %q closes %s", rl.from, rl.to, verb)}
 		case inGroup:
 			ve = VerbExplanation{verb, false, ReasonNoEntry, fmt.Sprintf("group %q keeps %s closed and %q is on no list", group, verb, to)}
 		default:
 			ve = VerbExplanation{verb, false, ReasonNoEntry, fmt.Sprintf("%q is outside group %q and on no list", to, group)}
+		}
+		if e.Exception != nil && (ve.Reason == ReasonDenyTag || ve.Reason == ReasonAllowTag) {
+			ve.Detail += "; " + e.Exception.Detail
 		}
 		if got := slices.Contains(reach[verb], to); got != ve.Allowed {
 			return Explanation{}, fmt.Errorf("compiled credential of %s does not match the lists: %s to %s is %s by the lists (%s) but %s by the credential",
@@ -244,6 +291,29 @@ func Explain(ls ListSet, c *Compiled, sender, receiver string) (Explanation, err
 		e.Verbs = append(e.Verbs, ve)
 	}
 	return e, nil
+}
+
+// ruleFor finds the rule of group g for verb v that names address a's group: an allow rule, or failing that a close
+// rule. closed is true for the close rule. It is nil when no rule names the address. An address of another owner is
+// named by no rule.
+func (m *model) ruleFor(g string, v Verb, a address) (r *rule, closed bool) {
+	if a.owner != m.owner {
+		return nil, false
+	}
+	var closer *rule
+	for i := range m.rules {
+		x := m.rules[i]
+		if x.from != g || x.verb != v || !(x.to == "*" || x.to == a.groupKey()) {
+			continue
+		}
+		if x.effect == Allow {
+			return &m.rules[i], false
+		}
+		if closer == nil {
+			closer = &m.rules[i]
+		}
+	}
+	return closer, closer != nil
 }
 
 func allowedWord(b bool) string {

@@ -157,6 +157,8 @@ func accept(inForce Record, ls ListSet, received []byte) (Record, *Compiled, err
 //	| count of switches | switches sorted by their encoding, each Group Verb Switch
 //	| count of senders  | senders sorted by their encoding, each Sender
 //	                        | count of allow | allow sorted | count of deny | deny sorted
+//	| only when there are rules: count of rules | rules sorted by their encoding, each From To Effect (allow when
+//	                        empty) | count of verbs | verbs sorted
 //
 // It gives Record.Content. Record.Received is a separate digest of the received bytes.
 func DigestListSet(ls ListSet) Digest {
@@ -175,6 +177,23 @@ func DigestListSet(ls ListSet) Digest {
 		sd[i] = enc1(s.Sender) + encSorted(s.Allow) + encSorted(s.Deny)
 	}
 	e.sortedRaw(sd)
+
+	// Rules are encoded only when there are some, so the digest of a list set without them is what it always was.
+	if len(ls.Rules) > 0 {
+		rs := make([]string, len(ls.Rules))
+		for i, r := range ls.Rules {
+			vs := make([]string, len(r.Verbs))
+			for j, v := range r.Verbs {
+				vs[j] = string(v)
+			}
+			eff := r.Effect
+			if eff == "" {
+				eff = Allow
+			}
+			rs[i] = enc1(r.From, r.To, string(eff)) + encSorted(vs)
+		}
+		e.sortedRaw(rs)
+	}
 	return e.sum()
 }
 
