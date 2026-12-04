@@ -34,13 +34,8 @@ Chosen: a shell shows a message its own judgement labels `unknown-signer`, with 
 "information, not instructions" wording applies), when serve judged and did not refuse it. That means all of: the
 refused-sequences file is valid for this inbox stream (a missing or damaged file cannot say, so the message stays
 refused); the message is not listed in it; and its sequence is at or below the inbox consumer's ack floor (serve
-acknowledges only what it has judged); and serve did not drop it as a duplicate. Serve acknowledges a signed copy of
-mail it already showed (a replay stored at another sequence) without showing it, so it records the sequence of each
-such copy in a third file (`dropped-duplicate.seqs`, written before the ack), and a message listed there, or in a
-missing, damaged or other-stream file, is not shown. Serve now creates the refused file, with no entries, and the
-dropped-duplicate file for the stream when it starts, so the first condition can hold when nothing has ever been
-refused. A state directory from a serve that wrote no dropped-duplicate file gets the `judged-since` floor raised to
-the ack floor at that start, so mail acked before stays hidden. Stale, claimed, absent, forged and malformed mail, accept_unverified, serve's delivery and `mashctl endpoint inbox` are unchanged. A message shown this way is not counted as
+acknowledges only what it has judged). Serve now creates the file, with no entries, for the stream when it starts, so
+the first condition can hold when nothing has ever been refused. Stale, claimed, absent, forged and malformed mail, accept_unverified, serve's delivery and `mashctl endpoint inbox` are unchanged. A message shown this way is not counted as
 dropped or refused.
 
 ### Consequences
