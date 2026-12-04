@@ -238,8 +238,9 @@ func isPolicySubject(line string) bool {
 
 func subj(address string, v Verb) string { return "agents." + v.subject() + "." + address }
 
-// wantReach is the set the lists give a sender for verb v: the owner line on a shared verb, plus the allow list, minus
-// the deny list.
+// wantReach is the set the lists give a sender for verb v: the owner line on a shared verb, plus what the group rules of
+// its group allow, plus the allow list, minus the deny list (a deny beats a rule). Under a policy the allow and deny lists
+// (exceptions) count for mail and prompt only.
 //
 // The owner line covers the whole group, including names no list mentions, so the universe's probe in the group is
 // part of it.
@@ -252,11 +253,21 @@ func wantReach(m *model, s sender, v Verb, universe []string) map[string]bool {
 			}
 		}
 	}
-	for _, a := range s.allow {
-		want[a.String()] = true
+	// The group rules of the sender's group reach every address of the universe their To names, the owner's only.
+	for _, r := range m.ruleAllows(s.addr.groupKey(), v) {
+		for _, a := range universe {
+			if r.covers(m.owner, a) {
+				want[a] = true
+			}
+		}
 	}
-	for _, d := range s.deny {
-		delete(want, d.String())
+	if m.exceptionVerb(v) {
+		for _, a := range s.allow {
+			want[a.String()] = true
+		}
+		for _, d := range s.deny {
+			delete(want, d.String())
+		}
 	}
 	return want
 }
@@ -293,6 +304,15 @@ func universeOf(m *model) []string {
 		taken[a.String()] = true
 		usedGroups[a.group] = true
 	}
+	// A group a rule names is probed too, so a rule's line is compared even when no address of its group is named.
+	var ruleGroups []address
+	for _, r := range m.rules {
+		if r.to != "*" {
+			g := address{m.owner, r.toName(), ""}
+			ruleGroups = append(ruleGroups, g)
+			usedGroups[g.group] = true
+		}
+	}
 	free := func(owner, group, instance string) address {
 		a := address{owner, group, instance}
 		for i := 2; taken[a.String()]; i++ {
@@ -309,6 +329,11 @@ func universeOf(m *model) []string {
 	groups := map[string]address{}
 	for _, a := range named {
 		groups[a.groupKey()] = a
+	}
+	for _, a := range ruleGroups {
+		if _, ok := groups[a.groupKey()]; !ok {
+			groups[a.groupKey()] = a
+		}
 	}
 	keys := make([]string, 0, len(groups))
 	for g := range groups {
@@ -383,6 +408,10 @@ func (m *model) lineRefusal(s sender, dir, line string) string {
 		if lit != own {
 			return "lets the sender serve a " + string(v) + " subject that is not its own"
 		}
+		return ""
+	}
+	if toks[4] == "*" && slices.Contains(m.ruleLines(s.addr.groupKey(), v), line) {
+		// A literal line a group rule of the sender's group generates, the only wildcard lines beside the owner line.
 		return ""
 	}
 	if toks[4] == "*" {
