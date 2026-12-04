@@ -2861,16 +2861,30 @@ func TestMacosStrayProcessCheck(t *testing.T) {
 	if strings.Contains(script, "kill") {
 		t.Error("the check must only detect, never signal a process")
 	}
-	rt := t.TempDir()
+	rt := filepath.Join(t.TempDir(), "run ner") // a space in RUNNER_TEMP must still match
+	if err := os.MkdirAll(rt, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := os.Getenv("PATH")
 	run := func() (string, error) {
 		cmd := exec.Command("bash", "-c", script)
-		cmd.Env = append(os.Environ(), "RUNNER_TEMP="+rt)
+		cmd.Env = append(os.Environ(), "RUNNER_TEMP="+rt, "PATH="+path)
 		out, err := cmd.CombinedOutput()
 		return string(out), err
 	}
 	if out, err := run(); err != nil || out != "" {
 		t.Fatalf("nothing running from RUNNER_TEMP: err=%v output=%q, want exit 0 and no output", err, out)
 	}
+	badBin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(badBin, "ps"), []byte("#!/bin/sh\nexit 3\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	good := path
+	path = badBin + string(os.PathListSeparator) + good
+	if out, err := run(); err == nil {
+		t.Fatalf("ps failed but the check exited 0: %s", out)
+	}
+	path = good
 	sleepPath, err := exec.LookPath("sleep")
 	if err != nil {
 		t.Skip("no sleep on PATH")
