@@ -202,8 +202,8 @@ The numbered steps are what the command does in each state, and the manual path 
    (see "Two documents for a release"). Where the notes are the change-log section (`go run ./scripts/changelog section --version X.Y.Z`), one final
    paragraph, `Full changes: [v<previous>...v<tag>](https://github.com/<repository>/compare/v<previous>...v<tag>)`, where the
    previous release comes from `scripts/notes-base` (the first release has no such line). The job fails before the draft
-   exists when the version has no section or the notes fail `go run ./scripts/changelog check-notes`, the opening test the
-   gate applies (below). Raw commit subjects are never the notes.
+   exists when the version has no section or the notes fail `go run ./scripts/changelog check-notes`, which applies the opening test (and, given `--version`, the compare link and, from 0.5.7,
+   the Summary and Upgrading comparison with the change log entry) the gate applies (below). Raw commit subjects are never the notes.
    A failed attestation leaves no draft; fix the cause and rerun the workflow.
 6. **Gate, before publishing** (states: draft, then published, where it only verifies): `scripts/release-check --assets <version> <X>`: the remote tag exists, is annotated,
    verifies against `docs/allowed_signers` (the release key; never this machine's own git config), peels to X and is still that object after the assets were read; the release

@@ -4,7 +4,7 @@
 //	changelog check [--root r] [--dir changelog.d]
 //	changelog assemble --version X.Y.Z --date YYYY-MM-DD [--root r] [--dir changelog.d] [--changelog CHANGELOG.md] [--dry-run]
 //	changelog section --version X.Y.Z [--root r] [--changelog CHANGELOG.md]
-//	changelog check-notes FILE [--version X.Y.Z [--prev X.Y.Z]]
+//	changelog check-notes FILE [--version X.Y.Z [--prev X.Y.Z] [--root r] [--changelog CHANGELOG.md]]
 //	changelog release-page --version X.Y.Z [--root r] [--changelog CHANGELOG.md] [--notes-dir docs/release-notes]
 //	changelog check-entry --version X.Y.Z [--root r] [--changelog CHANGELOG.md]
 //
@@ -40,10 +40,15 @@
 // prints one line per failure; exit 1 when there is one. It is the rule for 0.5.7 and later; the workflow runs it only
 // for those versions.
 //
-// check-notes judges a notes file with internal/releasenotes, the same test the release gate applies: it opens with a
-// Summary and an Upgrading section, holds no REPLACE THIS marker and no line ending in a parenthesized commit hash; with
-// --version it also needs the compare link (to /compare/v<prev>...v<version>, or just a compare link when --prev is
-// not given). It prints one line per failure and exits 1.
+// check-notes judges a notes file with internal/releasenotes. Without --version it runs the opening test only: the file
+// opens with a Summary and an Upgrading section and holds no REPLACE THIS marker and no line ending in a parenthesized
+// commit hash. It cannot compare the file with the change log without a version, so it does not. With --version it also
+// needs the compare link (to /compare/v<prev>...v<version>, or just a compare link when --prev is not given) and, for a
+// version at or above releasenotes.NotesFileFrom (0.5.7), reads that version's change log section (--root and
+// --changelog, as section does) and applies what the release gate applies: releasenotes.ChangelogEntry to the section
+// and releasenotes.ReleaseNotesFile to the file, which refuses a Summary or Upgrading that differs from the entry's
+// (ADR 0156). A missing section is a failure, with the message section prints. Below that version the change log is not
+// read. It prints one line per failure and exits 1.
 //
 // Exit 0: ok. Exit 1: check found violations, or assemble refused. Exit 2: usage or an unreadable input.
 package main
@@ -111,7 +116,7 @@ func run(args []string, e env) int {
 }
 
 func usage(e env, msg string) int {
-	fmt.Fprintf(e.stderr, "changelog: %s\nusage: changelog check [--root r] [--dir changelog.d]\n       changelog assemble --version X.Y.Z --date YYYY-MM-DD [--root r] [--dir changelog.d] [--changelog CHANGELOG.md] [--dry-run]\n       changelog section --version X.Y.Z [--root r] [--changelog CHANGELOG.md]\n       changelog check-notes FILE [--version X.Y.Z [--prev X.Y.Z]]\n       changelog release-page --version X.Y.Z [--root r] [--changelog CHANGELOG.md] [--notes-dir docs/release-notes]\n       changelog check-entry --version X.Y.Z [--root r] [--changelog CHANGELOG.md]\n", msg)
+	fmt.Fprintf(e.stderr, "changelog: %s\nusage: changelog check [--root r] [--dir changelog.d]\n       changelog assemble --version X.Y.Z --date YYYY-MM-DD [--root r] [--dir changelog.d] [--changelog CHANGELOG.md] [--dry-run]\n       changelog section --version X.Y.Z [--root r] [--changelog CHANGELOG.md]\n       changelog check-notes FILE [--version X.Y.Z [--prev X.Y.Z] [--root r] [--changelog CHANGELOG.md]]\n       changelog release-page --version X.Y.Z [--root r] [--changelog CHANGELOG.md] [--notes-dir docs/release-notes]\n       changelog check-entry --version X.Y.Z [--root r] [--changelog CHANGELOG.md]\n", msg)
 	return 2
 }
 
@@ -468,15 +473,17 @@ func runSection(args []string, e env) int {
 func runCheckNotes(args []string, e env) int {
 	// The file comes first, so that flags can follow it.
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
-		return usage(e, "check-notes takes FILE [--version X.Y.Z [--prev X.Y.Z]]")
+		return usage(e, "check-notes takes FILE [--version X.Y.Z [--prev X.Y.Z] [--root r] [--changelog CHANGELOG.md]]")
 	}
 	file := args[0]
 	fs := flag.NewFlagSet("check-notes", flag.ContinueOnError)
 	fs.SetOutput(e.stderr)
-	version := fs.String("version", "", "also require the compare link for this version")
+	version := fs.String("version", "", "also require the compare link for this version, and from 0.5.7 compare the file with its change log entry")
 	prev := fs.String("prev", "", "the previous release, X.Y.Z (with --version)")
+	root := fs.String("root", ".", "the tree to read the change log from (with --version)")
+	cl := fs.String("changelog", defaultChangelog, "the change log (under --root unless absolute; with --version)")
 	if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 || (*prev != "" && *version == "") {
-		return usage(e, "check-notes takes FILE [--version X.Y.Z [--prev X.Y.Z]]")
+		return usage(e, "check-notes takes FILE [--version X.Y.Z [--prev X.Y.Z] [--root r] [--changelog CHANGELOG.md]]")
 	}
 	b, err := os.ReadFile(file)
 	if err != nil {
@@ -499,6 +506,28 @@ func runCheckNotes(args []string, e env) int {
 		if err := releasenotes.HasCompareLink(text, *prev, *version); err != nil {
 			fmt.Fprintf(e.stdout, "%s: %v\n", file, err)
 			bad++
+		}
+		if releasenotes.AtLeast(*version, releasenotes.NotesFileFrom) {
+			cb, err := os.ReadFile(resolve(*root, *cl))
+			if err != nil {
+				fmt.Fprintln(e.stderr, "changelog:", err)
+				return 2
+			}
+			body, ok := releasenotes.SectionBody(string(cb), *version)
+			if !ok {
+				fmt.Fprintf(e.stdout, "%s: %s has no section \"## [%s] - date\": release preparation was not done for this version\n", file, resolve(*root, *cl), *version)
+				bad++
+			} else {
+				for _, err := range []error{
+					releasenotes.ReleaseNotesFile(withoutCompareLine(text), body),
+					releasenotes.ChangelogEntry(body, *version),
+				} {
+					if err != nil {
+						fmt.Fprintf(e.stdout, "%s: %v\n", file, err)
+						bad++
+					}
+				}
+			}
 		}
 	}
 	if bad > 0 {
@@ -571,4 +600,14 @@ func runCheckEntry(args []string, e env) int {
 		return 1
 	}
 	return 0
+}
+
+// withoutCompareLine drops the closing "Full changes: [" paragraph. The release workflow appends it to the page after
+// the notes file, so when Upgrading is the last section it would otherwise read as part of that section.
+func withoutCompareLine(text string) string {
+	lines := strings.Split(strings.TrimRight(text, "\n \t"), "\n")
+	if last := lines[len(lines)-1]; !strings.HasPrefix(last, "Full changes: [") {
+		return text
+	}
+	return strings.TrimRight(strings.Join(lines[:len(lines)-1], "\n"), "\n \t") + "\n"
 }
