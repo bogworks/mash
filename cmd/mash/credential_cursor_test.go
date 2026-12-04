@@ -13,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/credswap"
 	"github.com/bogworks/mash/internal/endpoint"
 )
 
@@ -205,6 +206,45 @@ func TestCredentialCursorStopsBeforeARefusedDeliveryAndNotBeforeOrdinaryMail(t *
 	}
 	if cur2 != cur {
 		t.Fatalf("the cursor moved from %q to %q past a refused delivery", cur, cur2)
+	}
+}
+
+func TestCredentialCursorStopsBeforeADeliveryWhoseSwapFoundTheCredsFileChanged(t *testing.T) {
+	w := newWorld(t, "a")
+	raw0, iat0 := credFileOf(t, w, "a")
+	w.floodOrdinary(t, "a", 200)
+	w.mailCredential(t, "a", w.e.Reissue(t, w.env["a"]["MASH_CREDS"], tAddr("a").String(), iat0+5), "1")
+	w.floodOrdinary(t, "a", 5)
+	// The first swap sees the creds file change after it was judged: it writes nothing and reports nothing.
+	creds := w.env["a"]["MASH_CREDS"]
+	fired := false
+	defer credswap.SetAfterCheckForTest(func() {
+		if fired {
+			return
+		}
+		fired = true
+		if err := os.WriteFile(creds, append(append([]byte{}, raw0...), '\n'), 0o600); err != nil {
+			t.Error(err)
+		}
+	})()
+	reports, cur, err := w.scanOnce(t, "a", false)
+	if err != nil || len(reports) != 0 || !fired {
+		t.Fatalf("run 1: %v %q (swap reached: %v)", err, reports, fired)
+	}
+	if n := cursorSeq(t, cur); n < 200 || n > 201 {
+		t.Fatalf("the cursor %d should pass the ordinary mail and stop before the delivery (sequence ~201)", n)
+	}
+	if _, iat := credFileOf(t, w, "a"); iat != iat0 {
+		t.Fatalf("iat %d, the first swap must write nothing", iat)
+	}
+	// The cause is gone: the next run starts at the delivery and takes it.
+	defer endpoint.SetCredentialScanMaxBatchesForTest(1)()
+	reports2, _, err := w.scanOnce(t, "a", false)
+	if err != nil || len(reports2) != 1 || !strings.Contains(reports2[0], "mash took a new credential") {
+		t.Fatalf("run 2: %v %q", err, reports2)
+	}
+	if _, iat := credFileOf(t, w, "a"); iat != iat0+5 {
+		t.Fatalf("iat %d, want %d", iat, iat0+5)
 	}
 }
 

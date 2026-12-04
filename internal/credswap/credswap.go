@@ -105,6 +105,14 @@ func lockFile(path string) (func(), error) {
 // does not, so this re-read is what narrows the window for it.
 var afterCheck = func() {}
 
+// SetAfterCheckForTest installs f as the hook Swap runs between its check and its final read, and returns the function
+// that restores the previous hook. Tests in other packages use it to change the creds file under a swap.
+func SetAfterCheckForTest(f func()) (restore func()) {
+	old := afterCheck
+	afterCheck = f
+	return func() { afterCheck = old }
+}
+
 func fail(sentinel error, format string, a ...any) error {
 	return fmt.Errorf("credswap: %w: %s", sentinel, fmt.Sprintf(format, a...))
 }

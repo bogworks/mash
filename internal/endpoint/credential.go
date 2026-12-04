@@ -426,7 +426,11 @@ func (e *Endpoint) TakeCredentials(ctx context.Context) (reports []string, err e
 			switch {
 			case taken:
 				reports = append(reports, report)
-			case terr == nil, errors.Is(terr, credswap.ErrNotNewer), errors.Is(terr, credswap.ErrChanged):
+			case terr == nil, errors.Is(terr, credswap.ErrNotNewer):
+			case errors.Is(terr, credswap.ErrChanged): // the creds file changed under the swap: nothing is reported, but the next run tries this delivery again
+				if !stopped {
+					scanned, stopped = seq+uint64(i)-1, true
+				}
 			default:
 				reports = append(reports, report)
 				if !stopped {
