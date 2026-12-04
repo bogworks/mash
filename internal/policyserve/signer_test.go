@@ -2,16 +2,16 @@ package policyserve
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"reflect"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nkeys"
 
-	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/apply"
 	"github.com/bogworks/mash/internal/ctlkeys"
 	"github.com/bogworks/mash/internal/listset"
@@ -191,9 +191,9 @@ func TestSignPreviousStampsThePlannedRevocationTime(t *testing.T) {
 	}
 }
 
-// dropWorld is an account JWT with a plain (non-mash) signing key and another owner's held group key, and an Issuer
-// for owner foo over it.
-type dropWorld struct {
+// signerWorld is an account JWT with another tool's scoped signing key (w.plain, the name is historical: it is the
+// foreign key) and another owner's held group key, and an Issuer for owner foo over it.
+type signerWorld struct {
 	keys        storeKeys
 	acct        string
 	plain       string
@@ -203,11 +203,11 @@ type dropWorld struct {
 	targetGroup string
 }
 
-func newDropWorld(t *testing.T) *dropWorld {
+func newSignerWorld(t *testing.T) *signerWorld {
 	t.Helper()
 	op, _ := nkeys.CreateOperator()
 	acct, _ := nkeys.CreateAccount()
-	w := &dropWorld{acct: pubOf(acct), plain: pubOf(newGroupKey()), targetGroup: "foo.c"}
+	w := &signerWorld{acct: pubOf(acct), plain: pubOf(newGroupKey()), targetGroup: "foo.c"}
 	w.keys = storeKeys{op: op, groups: map[string]nkeys.KeyPair{"foo.c": newGroupKey(), "bar.d": newGroupKey()}}
 	w.otherOwner = pubOf(w.keys.groups["bar.d"])
 	ac := jwt.NewAccountClaims(w.acct)
@@ -239,92 +239,8 @@ func newDropWorld(t *testing.T) *dropWorld {
 	return w
 }
 
-// enable sets the drop fields: the admin user signed by adminIssuer, and the connected users' issuers.
-func (w *dropWorld) enable(adminIssuer string, connected map[string][]string) {
-	w.iss.AdminUser, w.iss.AdminIssuer = "UADMIN", adminIssuer
-	w.iss.ConnectedIssuers = func(context.Context) (map[string][]string, error) { return connected, nil }
-}
-
-func TestSignRefusesANonMashKeyWithoutTheDropFields(t *testing.T) {
-	w := newDropWorld(t)
-	for name, set := range map[string]func(){
-		"none":                func() {},
-		"no connected source": func() { w.iss.AdminUser, w.iss.AdminIssuer = "UADMIN", w.acct },
-		"no admin issuer": func() {
-			w.iss.AdminIssuer = ""
-			w.iss.ConnectedIssuers = func(context.Context) (map[string][]string, error) { return nil, nil }
-		},
-	} {
-		w.iss.AdminUser, w.iss.AdminIssuer, w.iss.ConnectedIssuers = "", "", nil
-		set()
-		_, err := w.iss.Sign(listset.Record{Generation: 1}, w.compiled)
-		if err == nil || !strings.Contains(err.Error(), "not an owner group key of the key store") || !strings.Contains(err.Error(), w.plain[:8]) {
-			t.Errorf("%s: err %v", name, err)
-		}
-		if _, err := w.iss.Kept(context.Background(), 1); err == nil {
-			t.Errorf("%s: Kept accepted a non-mash key", name)
-		}
-	}
-}
-
-func TestSignDropsANonMashKeyAfterTheIssuerCheckAndKeepsOtherOwners(t *testing.T) {
-	w := newDropWorld(t)
-	other := newGroupKey()
-	w.enable(w.acct, map[string][]string{"UCONN": {w.acct, w.otherOwner}, "USYS": {pubOf(other)}}) // USYS is under a key that is neither kept nor in the JWT
-	if _, err := w.iss.Sign(listset.Record{Generation: 1}, w.compiled); err == nil {
-		t.Fatal("a connected user under an unknown key passed the check")
-	}
-	w.enable(w.acct, map[string][]string{"UCONN": {w.acct, w.otherOwner}})
-	out, err := w.iss.Sign(listset.Record{Generation: 1}, w.compiled)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := jwt.DecodeAccountClaims(out)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := got.SigningKeys.GetScope(w.plain); ok {
-		t.Error("the non-mash key stays")
-	}
-	if us := scopeOf(t, got, w.otherOwner); us.Role != "bar.d" {
-		t.Errorf("the other owner's key changed: %+v", us)
-	}
-	scopeOf(t, got, pubOf(w.keys.groups["foo.c"]))
-	if len(got.SigningKeys) != 2 {
-		t.Errorf("signing keys: %d", len(got.SigningKeys))
-	}
-	if k, err := w.iss.Kept(context.Background(), 1); err != nil || k["bar.d"] != w.otherOwner || len(k) != 1 {
-		t.Errorf("Kept: %v %v", k, err)
-	}
-}
-
-func TestSignRefusesWhenTheAdminIssuerIsANonMashKey(t *testing.T) {
-	w := newDropWorld(t)
-	w.enable(w.plain, nil)
-	_, err := w.iss.Sign(listset.Record{Generation: 1}, w.compiled)
-	var nk *admin.IssuersNotKeptError
-	if !errors.As(err, &nk) || len(nk.Problems) != 1 || nk.Problems[0].Role != "admin" || nk.Problems[0].Issuer != w.plain {
-		t.Fatalf("err %v", err)
-	}
-}
-
-func TestSignRefusesWhenAConnectedUserIsUnderANonMashKey(t *testing.T) {
-	w := newDropWorld(t)
-	w.enable(w.acct, map[string][]string{"UCONN": {w.acct, w.plain}})
-	_, err := w.iss.Sign(listset.Record{Generation: 1}, w.compiled)
-	var nk *admin.IssuersNotKeptError
-	if !errors.As(err, &nk) || len(nk.Problems) != 1 || nk.Problems[0].Role != "connected" || nk.Problems[0].User != "UCONN" {
-		t.Fatalf("err %v", err)
-	}
-	// an unreadable scan refuses too
-	w.iss.ConnectedIssuers = func(context.Context) (map[string][]string, error) { return nil, errors.New("scan incomplete") }
-	if _, err := w.iss.Sign(listset.Record{Generation: 1}, w.compiled); err == nil || !strings.Contains(err.Error(), "scan incomplete") {
-		t.Errorf("err %v", err)
-	}
-}
-
-func TestSignWithOnlyMashKeysNeedsNoDropFields(t *testing.T) {
-	w := newDropWorld(t)
+func TestSignWithOnlyMashKeys(t *testing.T) {
+	w := newSignerWorld(t)
 	w.iss.Resolver = oneJWT{tokOf(t, w, false)}
 	if _, err := w.iss.Sign(listset.Record{Generation: 1}, w.compiled); err != nil {
 		t.Fatal(err)
@@ -332,7 +248,7 @@ func TestSignWithOnlyMashKeysNeedsNoDropFields(t *testing.T) {
 }
 
 // tokOf is the world's account JWT without the plain key.
-func tokOf(t *testing.T, w *dropWorld, plain bool) string {
+func tokOf(t *testing.T, w *signerWorld, plain bool) string {
 	t.Helper()
 	ac := jwt.NewAccountClaims(w.acct)
 	if plain {
@@ -348,26 +264,6 @@ func tokOf(t *testing.T, w *dropWorld, plain bool) string {
 	return tok
 }
 
-func TestSignDropsANonMashKeyOnlyOnTheFirstGeneration(t *testing.T) {
-	w := newDropWorld(t)
-	w.enable(w.acct, map[string][]string{"UCONN": {w.acct, w.otherOwner}})
-	if _, err := w.iss.Sign(listset.Record{Generation: 1}, w.compiled); err != nil {
-		t.Fatalf("generation 1: %v", err)
-	}
-	if _, err := w.iss.Kept(context.Background(), 1); err != nil {
-		t.Fatalf("Kept generation 1: %v", err)
-	}
-	for _, g := range []uint64{0, 2, 7} {
-		_, err := w.iss.Sign(listset.Record{Generation: g}, w.compiled)
-		if err == nil || !strings.Contains(err.Error(), "remove it before a list set can be applied") || !strings.Contains(err.Error(), w.plain[:8]) {
-			t.Errorf("generation %d: err %v", g, err)
-		}
-		if _, err := w.iss.Kept(context.Background(), g); err == nil {
-			t.Errorf("generation %d: Kept accepted a non-mash key", g)
-		}
-	}
-}
-
 // addForeignScoped adds a scoped signing key that is not an owner group key of any key store (another issuer's).
 func addForeignScoped(ac *jwt.AccountClaims, key string) {
 	sc := jwt.NewUserScope()
@@ -376,8 +272,7 @@ func addForeignScoped(ac *jwt.AccountClaims, key string) {
 	ac.SigningKeys.AddScopedSigner(sc)
 }
 
-// Foreign plain signing keys (the admin's and connected users' other issuers) are carried: never non-mash, never dropped,
-// and a first-generation Sign with no drop fields does not refuse them.
+// Foreign plain signing keys (the admin's and connected users' other issuers) are carried: never non-mash, never dropped.
 func TestSignCarriesEveryPlainSigningKey(t *testing.T) {
 	op, _ := nkeys.CreateOperator()
 	acct, _ := nkeys.CreateAccount()
@@ -434,74 +329,265 @@ func TestSignCarriesEveryPlainSigningKey(t *testing.T) {
 	}
 }
 
-// foreignScopedWorld is the drop world with the configured plain account signing key (signing.nk) and a foreign scoped
-// key (addForeignScoped) in the account JWT, plus another owner's held group key.
-func foreignScopedWorld(t *testing.T) (*dropWorld, string) {
+// addZoneKey adds a foreign scoped signing key shaped like the zone policy of an older release (ADR 0091): its template
+// carries the legacy tag line.
+func addZoneKey(ac *jwt.AccountClaims, key string) {
+	sc := jwt.NewUserScope()
+	sc.Key, sc.Role = key, "zone.role"
+	sc.Template.Pub.Allow.Add("agents.mail.*.acme.{{tag(allow)}}")
+	ac.SigningKeys.AddScopedSigner(sc)
+}
+
+// addOrdersKey adds another tool's scoped signing key with a template that is no zone line.
+func addOrdersKey(ac *jwt.AccountClaims, key string) {
+	sc := jwt.NewUserScope()
+	sc.Key, sc.Role = key, "orders"
+	sc.Template.Pub.Allow.Add("orders.>")
+	sc.Template.Sub.Allow.Add("_INBOX.orders.>")
+	ac.SigningKeys.AddScopedSigner(sc)
+}
+
+// worldWith is a signerWorld whose account JWT carries mash's group key foo.c, another owner's bar.d, and the key that
+// add makes.
+func worldWith(t *testing.T, add func(*jwt.AccountClaims, string)) (*signerWorld, string) {
 	t.Helper()
-	w := newDropWorld(t)
-	signing := newGroupKey()
-	w.keys.signing = signing
-	w.iss.Keys = w.keys
+	w := newSignerWorld(t)
+	foreign := pubOf(newGroupKey())
 	ac := jwt.NewAccountClaims(w.acct)
-	ac.SigningKeys.Add(pubOf(signing))
-	addForeignScoped(ac, w.plain)
+	add(ac, foreign)
+	for _, g := range []string{"foo.c", "bar.d"} {
+		sc := jwt.NewUserScope()
+		sc.Key, sc.Role = pubOf(w.keys.groups[g]), g
+		sc.Template.Pub.Allow.Add("old." + g)
+		ac.SigningKeys.AddScopedSigner(sc)
+	}
 	tok, err := ac.Encode(w.keys.op)
 	if err != nil {
 		t.Fatal(err)
 	}
 	w.iss.Resolver = oneJWT{tok}
-	w.enable(w.acct, map[string][]string{"UCONN": {w.acct}})
-	return w, pubOf(signing)
+	return w, foreign
 }
 
-// ADR 0124 / ADR 0158: the first generation, with the drop fields set, drops a foreign scoped signing key and keeps the
-// configured plain account signing key.
-func TestSigningKeySet_FirstGenerationDropsAForeignScopedKeyAndKeepsTheConfiguredKey(t *testing.T) {
-	w, cfg := foreignScopedWorld(t)
-	out, err := w.iss.Sign(listset.Record{Generation: 1}, w.compiled)
+func compileFoo(t *testing.T, mail listset.Switch) *listset.Compiled {
+	t.Helper()
+	c, err := listset.Compile(listset.ListSet{
+		Owner: "foo",
+		Switches: []listset.SwitchEntry{{Group: "foo.c", Verb: listset.Mail, Switch: mail}, {Group: "foo.c", Verb: listset.Prompt, Switch: listset.Closed},
+			{Group: "foo.c", Verb: listset.Status, Switch: listset.Closed}, {Group: "foo.c", Verb: listset.Heartbeat, Switch: listset.Closed}},
+		Senders: []listset.SenderLists{{Sender: "foo.c.x"}},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := jwt.DecodeAccountClaims(out)
+	return c
+}
+
+func scopeJSON(t *testing.T, ac *jwt.AccountClaims, pub string) string {
+	t.Helper()
+	b, err := json.Marshal(scopeOf(t, ac, pub))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.SigningKeys.Contains(w.plain) {
-		t.Error("the foreign scoped key stays")
-	}
-	if !got.SigningKeys.Contains(cfg) {
-		t.Fatal("the configured plain signing key was dropped")
-	}
-	if sc, _ := got.SigningKeys.GetScope(cfg); sc != nil {
-		t.Error("the configured signing key became scoped")
-	}
+	return string(b)
 }
 
-// ADR 0124 / ADR 0158: a later generation does not drop; it refuses the foreign scoped signing key, and the configured
-// plain account signing key is still in the account JWT.
-func TestSigningKeySet_LaterGenerationRefusesAForeignScopedKey(t *testing.T) {
-	w, cfg := foreignScopedWorld(t)
-	for _, g := range []uint64{2, 7} {
+// ADR 0204: another tool's scoped signing key is carried, key and template unchanged, on the first generation and on
+// every later one.
+func TestSignCarriesAnotherToolsScopedKeyUnchangedOnEveryGeneration(t *testing.T) {
+	w, foreign := worldWith(t, addOrdersKey)
+	base, err := jwt.DecodeAccountClaims(mustLookup(t, w))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := scopeJSON(t, base, foreign)
+	for _, g := range []uint64{1, 2, 7} {
 		out, err := w.iss.Sign(listset.Record{Generation: g}, w.compiled)
-		if err == nil || out != "" {
-			t.Fatalf("generation %d: the foreign scoped key was accepted (err %v)", g, err)
+		if err != nil {
+			t.Fatalf("generation %d: %v", g, err)
 		}
-		if !strings.Contains(err.Error(), "remove it before a list set can be applied") || !strings.Contains(err.Error(), w.plain[:8]) {
-			t.Errorf("generation %d: the refusal does not name the foreign key: %v", g, err)
+		got, err := jwt.DecodeAccountClaims(out)
+		if err != nil {
+			t.Fatal(err)
 		}
-		if strings.Contains(err.Error(), cfg[:8]) {
-			t.Errorf("generation %d: the configured key is blamed: %v", g, err)
+		if have := scopeJSON(t, got, foreign); have != want {
+			t.Errorf("generation %d: the foreign scope changed:\n got %s\nwant %s", g, have, want)
+		}
+		if us := scopeOf(t, got, foreign); us.Role != "orders" || !slices.Contains([]string(us.Template.Pub.Allow), "orders.>") ||
+			!slices.Contains([]string(us.Template.Sub.Allow), "_INBOX.orders.>") {
+			t.Errorf("generation %d: scope %+v", g, us)
+		}
+		scopeOf(t, got, w.otherOwner)
+		if k, err := w.iss.Kept(context.Background(), g); err != nil || k["bar.d"] != w.otherOwner || len(k) != 1 {
+			t.Errorf("generation %d: Kept %v %v", g, k, err)
 		}
 	}
+}
+
+func mustLookup(t *testing.T, w *signerWorld) string {
+	t.Helper()
 	tok, err := w.iss.Resolver.Lookup(context.Background(), w.acct)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cl, err := jwt.DecodeAccountClaims(tok)
+	return tok
+}
+
+// ADR 0204: a list set that narrows access is signed, not refused, while another tool's scoped key is present; the
+// narrowed template is mash's group key's and the foreign key is unchanged.
+func TestSignSignsANarrowingListSetBesideAnotherToolsScopedKey(t *testing.T) {
+	w, foreign := worldWith(t, addOrdersKey)
+	wide, narrow := compileFoo(t, listset.Shared), compileFoo(t, listset.Closed)
+	if reflect.DeepEqual(wide.Templates, narrow.Templates) {
+		t.Fatal("the two list sets compile to the same templates: the test narrows nothing")
+	}
+	base, err := jwt.DecodeAccountClaims(mustLookup(t, w))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !cl.SigningKeys.Contains(cfg) || !cl.SigningKeys.Contains(w.plain) {
-		t.Error("the account JWT changed")
+	want := scopeJSON(t, base, foreign)
+	// generation 1 signs the wide list set; it becomes the account JWT the servers hold
+	out1, err := w.iss.Sign(listset.Record{Generation: 1}, wide)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.iss.Resolver = oneJWT{out1}
+	out2, err := w.iss.Sign(listset.Record{Generation: 2}, narrow)
+	if err != nil {
+		t.Fatalf("the narrowing generation was refused: %v", err)
+	}
+	got, err := jwt.DecodeAccountClaims(out2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if have := scopeJSON(t, got, foreign); have != want {
+		t.Errorf("the foreign scope changed:\n got %s\nwant %s", have, want)
+	}
+	us := scopeOf(t, got, pubOf(w.keys.groups["foo.c"]))
+	if !reflect.DeepEqual(us.Template.Permissions, narrow.Templates[0].Permissions) {
+		t.Errorf("mash's group key does not carry the narrowed template: %+v", us.Template.Permissions)
+	}
+}
+
+// ADR 0204: a zone-shaped foreign scoped key is carried unchanged on every generation by Sign, and Kept and Foreign
+// treat it like any other foreign key: the key store tells own keys from foreign ones, never a template.
+func TestZoneShapedForeignKeyIsCarriedOnEveryGeneration(t *testing.T) {
+	w, zone := worldWith(t, addZoneKey)
+	base, err := jwt.DecodeAccountClaims(mustLookup(t, w))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, _ := base.SigningKeys.GetScope(zone)
+	for _, g := range []uint64{1, 2, 7} {
+		out, err := w.iss.Sign(listset.Record{Generation: g}, w.compiled)
+		if err != nil {
+			t.Fatalf("generation %d: Sign: %v", g, err)
+		}
+		signed, err := jwt.DecodeAccountClaims(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, _ := signed.SigningKeys.GetScope(zone)
+		if got == nil || policyapply.ScopeKey(got) != policyapply.ScopeKey(want) {
+			t.Errorf("generation %d: the zone-shaped key was not carried unchanged", g)
+		}
+		k, err := w.iss.Kept(context.Background(), g)
+		if err != nil {
+			t.Fatalf("generation %d: Kept: %v", g, err)
+		}
+		for _, pub := range k {
+			if pub == zone {
+				t.Errorf("generation %d: Kept lists the zone-shaped key", g)
+			}
+		}
+		f, err := w.iss.Foreign(context.Background())
+		if err != nil || f[zone] != policyapply.ScopeKey(want) {
+			t.Errorf("generation %d: Foreign = %v, %v", g, f, err)
+		}
+	}
+}
+
+// A zone-shaped foreign key beside another tool's scoped key: both are carried unchanged.
+func TestZoneShapedForeignKeyIsCarriedBesideAnotherForeignKey(t *testing.T) {
+	w, foreign := worldWith(t, addOrdersKey)
+	zone := pubOf(newGroupKey())
+	base, err := jwt.DecodeAccountClaims(mustLookup(t, w))
+	if err != nil {
+		t.Fatal(err)
+	}
+	addZoneKey(base, zone)
+	tok, err := base.Encode(w.keys.op)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.iss.Resolver = oneJWT{tok}
+	out, err := w.iss.Sign(listset.Record{Generation: 1}, w.compiled)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed, err := jwt.DecodeAccountClaims(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{zone, foreign} {
+		if sc, _ := signed.SigningKeys.GetScope(k); sc == nil {
+			t.Errorf("foreign key %.8s was not carried", k)
+		}
+	}
+	f, err := w.iss.Foreign(context.Background())
+	if err != nil || len(f) != 2 {
+		t.Errorf("Foreign = %v, %v", f, err)
+	}
+}
+
+// Kept does not error for another tool's scoped key and does not list it.
+func TestKeptCarriesAnotherToolsScopedKey(t *testing.T) {
+	w, foreign := worldWith(t, addOrdersKey)
+	k, err := w.iss.Kept(context.Background(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, pub := range k {
+		if pub == foreign {
+			t.Error("Kept lists the foreign key")
+		}
+	}
+}
+
+// Foreign lists another tool's scoped key in the form the generation read compares, and the
+// JWT Sign builds reads back as the generation with it listed.
+func TestForeignListsAnotherToolsScopedKey(t *testing.T) {
+	w, foreign := worldWith(t, addOrdersKey)
+	f, err := w.iss.Foreign(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, err := jwt.DecodeAccountClaims(mustLookup(t, w))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc, _ := base.SigningKeys.GetScope(foreign)
+	if len(f) != 1 || f[foreign] != policyapply.ScopeKey(sc) {
+		t.Fatalf("Foreign = %v", f)
+	}
+	out, err := w.iss.Sign(listset.Record{Generation: 1}, w.compiled)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signers := map[string]string{}
+	for _, tpl := range w.compiled.Templates {
+		signers[tpl.Group] = pubOf(w.keys.groups[tpl.Group])
+	}
+	kept, err := w.iss.Kept(context.Background(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cand := policyapply.Candidate{Generation: 1, Compiled: w.compiled, Signers: signers, Kept: kept, Foreign: f}
+	if g, ok := policyapply.GenerationOf(out, []policyapply.Candidate{cand}); !ok || g != 1 {
+		t.Error("the signed generation does not read back with the foreign key listed")
+	}
+	cand.Foreign = nil
+	if _, ok := policyapply.GenerationOf(out, []policyapply.Candidate{cand}); ok {
+		t.Error("the foreign key was read as no key beyond mash's")
 	}
 }

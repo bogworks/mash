@@ -12,6 +12,7 @@ import (
 
 	"github.com/nats-io/jwt/v2"
 
+	"github.com/bogworks/mash/internal/apply"
 	"github.com/bogworks/mash/internal/listset"
 	"github.com/bogworks/mash/internal/policy"
 )
@@ -58,6 +59,15 @@ type Signer interface {
 	SignPrevious(prev PreviousClaims, revoked []string) (accountJWT string, err error)
 }
 
+// PushChecker is an optional interface of a Signer. Run calls CheckBeforePush(ctx, tok) once, immediately before the
+// first push of the target tok that Sign built, and pushes nothing if it fails: the compare before push (the Signer
+// reads the account JWT the servers hold again and refuses when it is not the one tok was built from). Converge's
+// re-push of an already pushed target and the rollback push do not call it. A Signer that does not implement it is
+// pushed as before.
+type PushChecker interface {
+	CheckBeforePush(ctx context.Context, tok string) error
+}
+
 // SignerFuncs adapts two functions to a Signer. A nil function fails with an error when called.
 type SignerFuncs struct {
 	SignFn         func(rec listset.Record, c *listset.Compiled) (string, error)
@@ -97,6 +107,10 @@ type Ledger interface {
 	SetPending(rec listset.Record) error
 	// ClearPending removes the pending record.
 	ClearPending() error
+	// ClearPendingIf removes the pending record only when it is still rec with the JWT jwt stored for it (the pair a
+	// run wrote with SetPendingJWT), and does nothing, returning nil, when another record or JWT is pending or none.
+	// A ledger that holds a lease refuses it without the lease (ErrLeaseLost), like a status write.
+	ClearPendingIf(rec listset.Record, jwt string) error
 }
 
 // InForceDetail is what a DetailLedger keeps next to the record in force: the signed account JWT that was pushed for
@@ -281,6 +295,16 @@ func (l *MemLedger) ClearPending() error {
 	return nil
 }
 
+// ClearPendingIf implements Ledger.
+func (l *MemLedger) ClearPendingIf(rec listset.Record, jwt string) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.hasPend && l.pending == rec && l.pendJWT == jwt {
+		l.pending, l.hasPend, l.pendJWT = listset.Record{}, false, ""
+	}
+	return nil
+}
+
 // Converge gates the target and, when servers do not all hold it, finishes the push: it pushes targetJWT again. If
 // the push fails or some server still lacks the target it pushes the previous generation so every server is back on
 // one generation, and gates again. It never rolls back when every server already holds the target but a check fails:
@@ -337,7 +361,7 @@ func converge(ctx context.Context, in GateInput, targetJWT string, signPrevious 
 	if derr != nil {
 		return failRollback(fmt.Sprintf("rollback JWT does not decode, not pushed: %v", derr))
 	}
-	if g, ok := generationOfClaims(claims, []Candidate{{Generation: in.Previous.Generation, Compiled: in.Previous.Compiled, Kept: in.Previous.Kept, Plain: in.Previous.Plain, RequiredPlain: in.Previous.RequiredPlain}}); !ok || g != in.Previous.Generation {
+	if g, ok := generationOfClaims(claims, []Candidate{{Generation: in.Previous.Generation, Compiled: in.Previous.Compiled, Kept: in.Previous.Kept, Foreign: in.Previous.Foreign, Plain: in.Previous.Plain, RequiredPlain: in.Previous.RequiredPlain}}); !ok || g != in.Previous.Generation {
 		return failRollback(fmt.Sprintf("rollback JWT does not carry generation %d, not pushed", in.Previous.Generation))
 	}
 	var missing []string
@@ -388,7 +412,12 @@ func pushed(ctx context.Context, in GateInput, tok string, acked map[string]bool
 	if err != nil {
 		return false
 	}
-	acks, err := in.Cluster.Push(ctx, tok, slices.Clone(set.Names))
+	return pushTo(ctx, in.Cluster, set, tok, acked)
+}
+
+// pushTo sends tok to exactly the servers of set, which the caller has already discovered, and reports as pushed does.
+func pushTo(ctx context.Context, cl Cluster, set apply.ServerSet, tok string, acked map[string]bool) bool {
+	acks, err := cl.Push(ctx, tok, slices.Clone(set.Names))
 	if err != nil {
 		return false
 	}
@@ -453,6 +482,9 @@ type RunInput struct {
 	// KeptSigners are the scoped signing keys of other owners (group -> public key) that stay in the account JWT of
 	// the target, of the previous generation and of the rollback (see Candidate.Kept).
 	KeptSigners map[string]string
+	// ForeignSigners are another tool's scoped signing keys (public key -> ScopeKey) that the account JWT carries
+	// unchanged (see Candidate.Foreign).
+	ForeignSigners map[string]string
 	// PlainSigners are mash's own plain signing keys that may stand in the account JWT (see Candidate.Plain).
 	PlainSigners []string
 	// RequiredPlainSigners must be present and unscoped in the account JWT (see Candidate.RequiredPlain).
@@ -656,7 +688,7 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 	if acc != nil {
 		*acc = Accepted{Record: rec, Compiled: frozen, Expect: expect}
 	}
-	if g, ok := GenerationOf(tok, []Candidate{{Generation: rec.Generation, Compiled: frozen, RevokedKeys: expect.RevokedKeys, Signers: in.Signers, Kept: in.KeptSigners, Plain: in.PlainSigners, RequiredPlain: in.RequiredPlainSigners}}); !ok || g != rec.Generation {
+	if g, ok := GenerationOf(tok, []Candidate{{Generation: rec.Generation, Compiled: frozen, RevokedKeys: expect.RevokedKeys, Signers: in.Signers, Kept: in.KeptSigners, Foreign: in.ForeignSigners, Plain: in.PlainSigners, RequiredPlain: in.RequiredPlainSigners}}); !ok || g != rec.Generation {
 		return Status{}, fmt.Errorf("%w: the account JWT does not carry generation %d", ErrSignedMismatch, rec.Generation)
 	}
 	// A retry of the pending content keeps every revocation the earlier attempt pushed, as well as those in force.
@@ -723,11 +755,11 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 	}
 	gi := GateInput{
 		Cluster: in.Cluster, Prober: in.Prober, Witnesses: in.Witnesses, Account: in.Account, Inventory: in.Inventory,
-		Record: rec, Compiled: frozen, Expect: expect, Signers: in.Signers, KeptSigners: in.KeptSigners, PlainSigners: in.PlainSigners, RequiredPlainSigners: in.RequiredPlainSigners, TargetJWT: tok, OldKeys: oldKeysNow, Now: in.Now,
+		Record: rec, Compiled: frozen, Expect: expect, Signers: in.Signers, KeptSigners: in.KeptSigners, ForeignSigners: in.ForeignSigners, PlainSigners: in.PlainSigners, RequiredPlainSigners: in.RequiredPlainSigners, TargetJWT: tok, OldKeys: oldKeysNow, Now: in.Now,
 		PreviousJWT: prevJWT,
 	}
 	if in.Previous != nil {
-		gi.Previous = &Candidate{Generation: base.Generation, Compiled: in.Previous, RevokedKeys: in.PreviousRevoked, Signers: in.PreviousSigners, Kept: in.KeptSigners, Plain: in.PlainSigners, RequiredPlain: in.RequiredPlainSigners}
+		gi.Previous = &Candidate{Generation: base.Generation, Compiled: in.Previous, RevokedKeys: in.PreviousRevoked, Signers: in.PreviousSigners, Kept: in.KeptSigners, Foreign: in.ForeignSigners, Plain: in.PlainSigners, RequiredPlain: in.RequiredPlainSigners}
 	}
 	if in.OnStatus != nil {
 		in.OnStatus(newStatus(rec, StateApplying, in.Now))
@@ -743,8 +775,45 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 			return Status{}, fmt.Errorf("record generation %d as pending before pushing it: %w", rec.Generation, err)
 		}
 	}
+	// One rule for every exit between the pending record and the push: nothing was pushed, so a record this run wrote
+	// for this push is dropped, but only after the fence is checked again and only if it is still the record this
+	// run wrote (ClearPendingIf, fenced by the lease). When the fence fails, or another run's record stands, it is
+	// left: a run that lost the lock must not erase what the run that holds it recorded.
+	dropPending := func(err error) error {
+		if hasPend {
+			return err // the pending record is an earlier run's: it stays
+		}
+		if ferr := CheckBeforeWrite(ctx, FencePush); ferr != nil {
+			if errors.Is(err, ferr) {
+				return err
+			}
+			return errors.Join(err, ferr)
+		}
+		if cerr := in.Ledger.ClearPendingIf(rec, tok); cerr != nil {
+			return errors.Join(err, cerr)
+		}
+		return err
+	}
+	// The server set is discovered first, so nothing slow sits between the compare and the push: a writer that changes
+	// the account JWT while the servers are being found is seen by the compare, and the push goes to exactly this set.
+	set, err := gi.Cluster.Servers(ctx)
+	if err != nil {
+		return Status{}, dropPending(fmt.Errorf("find the servers before pushing: %w", err)) // nothing was pushed
+	}
+	// Compare before push: a Signer that can say so re-reads what the servers hold and refuses a JWT built from
+	// something else. Only here, the first push of the target; Converge's re-push and the rollback do not check.
+	if pc, ok := in.Signer.(PushChecker); ok {
+		if err := pc.CheckBeforePush(ctx, tok); err != nil {
+			return Status{}, dropPending(err) // nothing was pushed
+		}
+	}
+	// The discovery and the compare can take long enough for the caller's lock to expire, so the fence is checked
+	// again right before the write; a failure there takes the same exit.
+	if err := CheckBeforeWrite(ctx, FencePush); err != nil {
+		return Status{}, dropPending(err) // nothing was pushed
+	}
 	acked := map[string]bool{}
-	pushed(ctx, gi, tok, acked)
+	pushTo(ctx, gi.Cluster, set, tok, acked)
 	var notConnected []string
 	if in.AfterPush != nil {
 		revoked, nc, finalJWT, aerr := in.AfterPush(ctx)
@@ -807,7 +876,7 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 		if finalJWT != "" {
 			// The servers hold finalJWT, not tok: it is what is stored at commit, what a later rollback builds on and
 			// what Converge pushes again. It must still be the target and carry every revocation.
-			if g, ok := GenerationOf(finalJWT, []Candidate{{Generation: rec.Generation, Compiled: frozen, RevokedKeys: gi.Expect.RevokedKeys, Signers: in.Signers, Kept: in.KeptSigners, Plain: in.PlainSigners, RequiredPlain: in.RequiredPlainSigners}}); !ok || g != rec.Generation {
+			if g, ok := GenerationOf(finalJWT, []Candidate{{Generation: rec.Generation, Compiled: frozen, RevokedKeys: gi.Expect.RevokedKeys, Signers: in.Signers, Kept: in.KeptSigners, Foreign: in.ForeignSigners, Plain: in.PlainSigners, RequiredPlain: in.RequiredPlainSigners}}); !ok || g != rec.Generation {
 				perr := setPending(tok)
 				return Status{}, errors.Join(fmt.Errorf("%w: the account JWT after the revocations does not carry generation %d with every revoked key", ErrSignedMismatch, rec.Generation), perr)
 			}

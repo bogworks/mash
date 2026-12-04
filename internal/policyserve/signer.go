@@ -2,8 +2,12 @@ package policyserve
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -11,7 +15,6 @@ import (
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nkeys"
 
-	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/apply"
 	"github.com/bogworks/mash/internal/ctlkeys"
 	"github.com/bogworks/mash/internal/listset"
@@ -50,24 +53,160 @@ type Issuer struct {
 	Servers int
 	// Now gives the time; nil means time.Now.
 	Now func() time.Time
-	// AdminUser and AdminIssuer are the public key and the `iss` of the admin credentials' user JWT, and ConnectedIssuers
-	// reads the issuer of every connection of every connected user of the account (CONNZ's
-	// issuer keys): user public key -> issuers. All optional, and only together: when AdminIssuer is "" or ConnectedIssuers
-	// is nil, Sign refuses an account JWT that carries a signing key that is not an owner group key of the key store. When
-	// they are set, Sign drops such a key instead, provided admin.CheckIssuersKept shows that the admin user and every
-	// connected user stay signed by a key that is kept; ConnectedIssuers returns an error when it cannot say (an
-	// incomplete scan), and that refuses too.
-	AdminUser, AdminIssuer string
-	ConnectedIssuers       func(ctx context.Context) (map[string][]string, error)
 
 	mu   sync.Mutex
 	last int64 // the issue time of the JWT this Issuer made last
+	// built maps each JWT Sign returned to the account JWT it was built from, for CheckBeforePush. It is keyed by the
+	// token, not "the last Sign", so a check always compares against the read of the very JWT about to be pushed.
+	built map[string]*readOf
 }
 
 var (
 	_ policyapply.Signer  = (*Issuer)(nil)
 	_ policyapply.Revoker = (*Issuer)(nil)
+	// An Issuer is checked by Run right before the first push of the JWT Sign built (REQ-014).
+	_ policyapply.PushChecker = (*Issuer)(nil)
 )
+
+// ErrAccountChanged is matched (errors.Is) by the refusal to push an account JWT built from an older read: someone else
+// changed the account JWT on the servers after it was read. Nothing was pushed; the command is to be run again.
+var ErrAccountChanged = errors.New("the account JWT on the servers changed since it was read")
+
+// AccountChangedError is the error of a compare before push that found a change. Changed names the parts that
+// differ, in plain words ("exports", "signing keys", ...).
+type AccountChangedError struct{ Changed []string }
+
+// Error says what changed, that nothing was pushed, and to run the command again.
+func (e *AccountChangedError) Error() string {
+	return fmt.Sprintf("%s (%s changed): nothing was pushed; run the command again", ErrAccountChanged.Error(), strings.Join(e.Changed, ", "))
+}
+
+// Is matches ErrAccountChanged.
+func (e *AccountChangedError) Is(target error) bool { return target == ErrAccountChanged }
+
+// readOf is what an account JWT looked like when it was read: enough to tell, right before a push, whether the servers
+// hold something else now and which part differs.
+type readOf struct {
+	id    string // the claims hash (jti)
+	iat   int64
+	parts map[string]string // plain-words part name -> its JSON
+	// copies is every server's reply to the claims lookup, sorted: the multiset of copies the servers held. The lookup
+	// names no server, so a server's copy is compared as one member of the set.
+	copies []string
+}
+
+// partNames gives the plain words for the top-level fields of the account claims.
+var partNames = map[string]string{
+	"signing_keys": "signing keys", "exports": "exports", "imports": "imports", "revocations": "revocations",
+	"limits": "limits",
+}
+
+// snapshot records ac as it is now. Call it before the claims are changed.
+func snapshot(ac *jwt.AccountClaims) *readOf {
+	r := &readOf{id: ac.ID, iat: ac.IssuedAt, parts: map[string]string{}}
+	raw, err := json.Marshal(ac.Account)
+	var m map[string]json.RawMessage
+	if err == nil {
+		err = json.Unmarshal(raw, &m)
+	}
+	if err != nil {
+		r.parts["settings"] = "unreadable"
+		return r
+	}
+	// In key order: several fields share one part, and map order would make two reads of one JWT differ.
+	for _, k := range slices.Sorted(maps.Keys(m)) {
+		v := m[k]
+		name, ok := partNames[k]
+		if !ok {
+			name = "other settings"
+		}
+		r.parts[name] += k + "=" + string(v) + ";"
+	}
+	r.parts["issuer"] = ac.Issuer
+	r.parts["account name"] = ac.Name
+	r.parts["expiry"] = fmt.Sprint(ac.Expires)
+	return r
+}
+
+// changedSince lists, in plain words, the parts in which now differs from r; "issued-at" when only the issue time or
+// claims hash moved.
+func (r *readOf) changedSince(now *readOf) []string {
+	var out []string
+	for k, v := range r.parts {
+		if now.parts[k] != v {
+			out = append(out, k)
+		}
+	}
+	for k := range now.parts {
+		if _, had := r.parts[k]; !had {
+			out = append(out, k)
+		}
+	}
+	if len(out) == 0 || now.iat != r.iat {
+		out = append(out, "issued-at")
+	}
+	sort.Strings(out)
+	return slices.Compact(out)
+}
+
+// compare re-reads the account JWT the servers hold and returns an *AccountChangedError (matching ErrAccountChanged)
+// when it is not the one r was read from. The claims hash and issue time decide; the parts only name the difference.
+func (s *Issuer) compare(ctx context.Context, r *readOf) error {
+	copies, err := s.copies(ctx)
+	if err != nil {
+		return fmt.Errorf("read the account JWT again before pushing: %w", err)
+	}
+	now, err := s.current(ctx)
+	if err != nil {
+		return fmt.Errorf("read the account JWT again before pushing: %w", err)
+	}
+	// Every server's copy must be the one it held when r was read, not only the newest: a lagging server may have taken
+	// another tool's update that is newer than its old copy and still older than the newest one.
+	if now.ID == r.id && now.IssuedAt == r.iat && slices.Equal(copies, r.copies) {
+		return nil
+	}
+	return &AccountChangedError{Changed: r.changedSince(snapshot(now))}
+}
+
+// copies reads what every server holds for the account, one entry per server, sorted.
+func (s *Issuer) copies(ctx context.Context) ([]string, error) {
+	toks, err := s.Resolver.LookupAll(ctx, s.Account, s.Servers)
+	if err != nil {
+		return nil, err
+	}
+	out := slices.Clone(toks)
+	slices.Sort(out)
+	return out, nil
+}
+
+// read records the account JWT the servers hold now: the copy of every server, then the newest verified one. The
+// copies are read first, so a change between the two reads shows at the compare instead of being missed.
+func (s *Issuer) read(ctx context.Context) (*jwt.AccountClaims, *readOf, error) {
+	copies, err := s.copies(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	base, err := s.current(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	r := snapshot(base)
+	r.copies = copies
+	return base, r, nil
+}
+
+// CheckBeforePush implements policyapply.PushChecker: it re-reads the account JWT the servers hold and refuses, with an
+// error matching ErrAccountChanged, if it differs from the one Sign built tok from. A token Sign did not build is
+// refused too. It is called once per JWT, right before its first push.
+func (s *Issuer) CheckBeforePush(ctx context.Context, tok string) error {
+	s.mu.Lock()
+	r, ok := s.built[tok]
+	s.mu.Unlock()
+	if !ok {
+		return errors.New("this account JWT was not built by this issuer: it is not pushed")
+	}
+	return s.compare(ctx, r)
+}
 
 func (s *Issuer) now() time.Time {
 	if s.Now != nil {
@@ -113,18 +252,6 @@ func (s *Issuer) current(ctx context.Context) (*jwt.AccountClaims, error) {
 	return apply.CurrentAccountClaims(ctx, s.Resolver, s.Account, s.Trust, s.Servers)
 }
 
-// canDrop is true when the issuer may drop the non-mash signing keys of an account JWT (after the issuer check): the
-// admin issuer and the source of the connected users' issuers are set, and generation, the one being signed, is the
-// first (ADR 0124): a non-mash key that appears later is refused, not dropped by a routine update.
-func (s *Issuer) canDrop(generation uint64) bool {
-	return generation == 1 && s.AdminIssuer != "" && s.ConnectedIssuers != nil
-}
-
-// errNonMashKey is the refusal of a non-mash signing key by an Issuer that may not drop it.
-func errNonMashKey(k string) error {
-	return fmt.Errorf("the account JWT carries a signing key that is not an owner group key of the key store (%.8s...): remove it before a list set can be applied", k)
-}
-
 // SigningPub is the public key of the account signing key of ks (signing.nk), "" when it has none.
 func SigningPub(ks any) (string, error) {
 	sk, ok := ks.(interface {
@@ -147,8 +274,8 @@ func SigningPub(ks any) (string, error) {
 // keptFrom splits the signing keys of base. kept is the other owners' group keys of the key store (group -> public
 // key) that base also carries: the ones the next account JWT retains, and the ones the generation read must find. A
 // key store key of another owner that base does not carry is in neither. mine are this owner's keys in base, which are
-// rebuilt from the list set. nonMash are the signing keys of base that are not a scoped group key of the key
-// store: Sign drops them after the issuer check, or refuses when it may not.
+// rebuilt from the list set. nonMash are the scoped signing keys of base that are not an owner group key of the key
+// store: another tool's keys, which Sign carries unchanged on every generation, whatever their template (ADR 0204).
 func (s *Issuer) keptFrom(base *jwt.AccountClaims) (kept map[string]string, mine, nonMash []string, err error) {
 	kept, mine, nonMash, _, err = s.splitKeys(base)
 	return
@@ -156,7 +283,8 @@ func (s *Issuer) keptFrom(base *jwt.AccountClaims) (kept map[string]string, mine
 
 // splitKeys is keptFrom that also returns plain: every plain (unscoped) signing key of base. A plain key is never
 // non-mash: the account's other issuers (the admin and connected users', the configured signing_key) use them, and they
-// are carried unchanged. Only a scoped key that is not an owner group key of the key store is non-mash.
+// are carried unchanged. A scoped key that is not an owner group key of the key store is non-mash: it is carried too,
+// whatever its template.
 func (s *Issuer) splitKeys(base *jwt.AccountClaims) (kept map[string]string, mine, nonMash, plain []string, err error) {
 	ours, err := s.Keys.GroupPublics()
 	if err != nil {
@@ -203,43 +331,56 @@ func (s *Issuer) Plain(ctx context.Context) ([]string, error) {
 
 // Kept is the scoped signing keys the next account JWT keeps beside this owner's, as Sign retains them: the owner
 // group keys of other owners that the account JWT the servers hold now carries. It maps group to public key and is
-// never nil. A non-mash signing key is an error unless the issuer may drop it (see AdminIssuer): only when generation,
-// the one about to be signed, is the first.
+// never nil. Another tool's scoped key is carried and is not listed (ADR 0204). generation is
+// the one about to be signed; the rule is the same for every generation.
 func (s *Issuer) Kept(ctx context.Context, generation uint64) (map[string]string, error) {
 	base, err := s.current(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("read the account JWT: %w", err)
 	}
-	kept, _, nonMash, err := s.keptFrom(base)
+	kept, _, _, err := s.keptFrom(base)
 	if err != nil {
 		return nil, err
 	}
-	if len(nonMash) > 0 && !s.canDrop(generation) {
-		return nil, errNonMashKey(nonMash[0])
-	}
 	return kept, nil
+}
+
+// Foreign is another tool's scoped signing keys of the account JWT the servers hold now, as Sign carries them
+// unchanged: every scoped key that is not an owner group key of the key store. It maps public key to
+// policyapply.ScopeKey of its scope (the form of policyapply.Candidate.Foreign) and is never nil. No key is refused, whatever its
+// template (ADR 0204).
+func (s *Issuer) Foreign(ctx context.Context) (map[string]string, error) {
+	base, err := s.current(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("read the account JWT: %w", err)
+	}
+	_, _, nonMash, err := s.keptFrom(base)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	for _, k := range nonMash {
+		sc, _ := base.SigningKeys.GetScope(k)
+		out[k] = policyapply.ScopeKey(sc)
+	}
+	return out, nil
 }
 
 // Sign builds the account JWT of a generation: the account JWT the servers hold now, with the scoped signing keys
 // replaced by one per group of c (the group's key from the key store, role = group, the template compiled from c).
 // The other owners' signing keys it carries are kept (see Kept). Everything else in it (limits, exports, revocations,
-// the account's own settings) is kept. A signing key that is not an owner group key of the key store is not dropped
-// silently: without AdminIssuer and ConnectedIssuers the apply is refused; with them it is dropped once admin.CheckIssuersKept
-// shows that the admin user and the connected users stay signed by a kept key (the account key, an owner group
-// key of another owner that the JWT carries, or a key of the list set), and refused with that check's error otherwise.
-// Only the first generation's apply drops (ADR 0124): from the second on, a non-mash key is refused as without the
-// fields. It implements policyapply.Signer.
+// the account's own settings) is kept. Plain signing keys and another tool's scoped signing keys (a scoped key that is
+// not an owner group key of the key store) are carried unchanged, key and scope, on every generation, the first
+// included (ADR 0204). None is refused, whatever its template. This owner's group keys are rebuilt
+// from the list set. It implements policyapply.Signer.
 func (s *Issuer) Sign(rec listset.Record, c *listset.Compiled) (string, error) {
-	base, err := s.current(s.Ctx)
+	base, read, err := s.read(s.Ctx)
 	if err != nil {
 		return "", fmt.Errorf("read the account JWT: %w", err)
 	}
-	kept, mine, nonMash, plain, err := s.splitKeys(base)
+	_, mine, _, _, err := s.splitKeys(base)
 	if err != nil {
 		return "", err
-	}
-	if len(nonMash) > 0 && !s.canDrop(rec.Generation) {
-		return "", errNonMashKey(nonMash[0])
 	}
 	pubs := make([]string, len(c.Templates))
 	for i, tpl := range c.Templates {
@@ -251,30 +392,6 @@ func (s *Issuer) Sign(rec listset.Record, c *listset.Compiled) (string, error) {
 		kp.Wipe()
 		if err != nil {
 			return "", fmt.Errorf("owner group %s: %w", tpl.Group, err)
-		}
-	}
-	if len(nonMash) > 0 {
-		// The keys that stay: the account's own key (CheckIssuersKept counts it), the other owners' keys the JWT
-		// carries and the target's. This owner's keys that the list set no longer names go, so a user under one is not kept.
-		stay := map[string]bool{}
-		for _, k := range kept {
-			stay[k] = true
-		}
-		for _, p := range pubs {
-			stay[p] = true
-		}
-		for _, p := range plain {
-			stay[p] = true // a plain key is carried
-		}
-		connected, err := s.ConnectedIssuers(s.Ctx)
-		if err != nil {
-			return "", fmt.Errorf("the non-mash signing key is not dropped: the connected users' issuers: %w", err)
-		}
-		if err := admin.CheckIssuersKept(s.Account, s.AdminUser, s.AdminIssuer, connected, stay); err != nil {
-			return "", fmt.Errorf("the non-mash signing key is not dropped: %w", err)
-		}
-		for _, k := range nonMash {
-			delete(base.SigningKeys, k)
 		}
 	}
 	for _, k := range mine {
@@ -291,11 +408,23 @@ func (s *Issuer) Sign(rec listset.Record, c *listset.Compiled) (string, error) {
 	if err := s.waitAfter(s.Ctx, base.IssuedAt); err != nil {
 		return "", err
 	}
-	return s.encode(base)
+	tok, err := s.encode(base)
+	if err != nil {
+		return "", err
+	}
+	s.mu.Lock()
+	if s.built == nil {
+		s.built = map[string]*readOf{}
+	}
+	s.built[tok] = read
+	s.mu.Unlock()
+	return tok, nil
 }
 
 // SignPrevious re-signs the previous generation's account JWT with every key in revoked also revoked, and nothing
-// else changed. It reads no server. It implements policyapply.Signer.
+// else changed. It reads no server. It implements policyapply.Signer. It is not compared before push: a rollback
+// re-signs a stored generation to put the servers back on one generation, so a change another writer made since is not
+// what it is built from (out of scope of REQ-014).
 func (s *Issuer) SignPrevious(prev policyapply.PreviousClaims, revoked []string) (string, error) {
 	ac, err := jwt.DecodeAccountClaims(prev.JWT)
 	if err != nil {
@@ -335,7 +464,7 @@ func (s *Issuer) Revoke(ctx context.Context, pubs []string) (string, error) {
 			return "", errors.New("revoke: not a user public key")
 		}
 	}
-	base, err := s.current(ctx)
+	base, read, err := s.read(ctx)
 	if err != nil {
 		return "", fmt.Errorf("revoke: read the account JWT: %w", err)
 	}
@@ -355,6 +484,11 @@ func (s *Issuer) Revoke(ctx context.Context, pubs []string) (string, error) {
 	}
 	if !set.Complete(s.Servers) {
 		return "", fmt.Errorf("revoke: %s", set.Why(s.Servers))
+	}
+	// Compare before push (REQ-014): right before the push, read the account JWT again; if someone changed it since
+	// base was read, push nothing.
+	if err := s.compare(ctx, read); err != nil {
+		return "", fmt.Errorf("revoke: %w", err)
 	}
 	acks, err := s.Cluster.Push(ctx, tok, set.Names)
 	if err != nil {
