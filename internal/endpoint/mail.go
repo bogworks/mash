@@ -7,9 +7,11 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -351,8 +353,13 @@ func (e *Endpoint) consume(ctx context.Context, deliver Deliverer) (func(), erro
 	stream := e.ident.InboxStream()
 	// The refusal state is tied to the stream's identity before the first message is handled, whatever SetSpool did: a
 	// redelivery of mail already refused is found refused. A failure is a startup error, nothing is consumed.
-	if _, err := e.bindRefusals(ctx); err != nil {
+	id, err := e.bindRefusals(ctx)
+	if err != nil {
 		return nil, fmt.Errorf("mash: refused-mail state not tied to the inbox stream: %w", err)
+	}
+	if err := e.markJudging(id, func() uint64 { return e.judgingFloor(ctx) }); err != nil {
+		// best effort: without the marker a shell keeps refusing mail of a signer that has left (the old behaviour)
+		e.log.Printf("refused-mail marker not written: %v", err)
 	}
 	// The one-time scan of the stored mail finishes before the consumer exists: nothing is delivered until the scanned
 	// line is written, and mail that arrives meanwhile waits in the stream (REQ-006 item 3, CHG-16).
@@ -984,6 +991,43 @@ func (e *Endpoint) toMail(raw *jetstream.RawStreamMsg) (render.Mail, bool) {
 	return e.toMailWith(raw, e.refusedSnapshot())
 }
 
+// judgingFloor is the floor markJudging records, read only when a list is built fresh: 0 for an empty stream (no
+// round trip at the first start), else the inbox consumer's ack floor (0 when there is no consumer yet: nothing is
+// acked). When that cannot be read it is the stream's last sequence at bind (higher hides more), and with no stream
+// info the highest sequence, which vouches for nothing.
+func (e *Endpoint) judgingFloor(ctx context.Context) uint64 {
+	info := e.bindInfo.Load()
+	if info != nil && info.State.LastSeq == 0 {
+		return 0
+	}
+	cons, err := e.js.Consumer(ctx, e.ident.InboxStream(), store.Consumer)
+	if err == nil {
+		if ci := cons.CachedInfo(); ci != nil {
+			return ci.AckFloor.Stream
+		}
+	} else if errors.Is(err, jetstream.ErrConsumerNotFound) {
+		return 0
+	}
+	if info != nil {
+		return info.State.LastSeq
+	}
+	return math.MaxUint64
+}
+
+// inboxAckFloor reads the inbox consumer's ack floor now: 0 when there is no consumer or it cannot be read, which
+// leaves every message above the floor (not yet judged by serve).
+func (e *Endpoint) inboxAckFloor(ctx context.Context) uint64 {
+	cons, err := e.js.Consumer(ctx, e.ident.InboxStream(), store.Consumer)
+	if err != nil {
+		return 0
+	}
+	ci := cons.CachedInfo() // the lookup above just fetched it: one round trip
+	if ci == nil {
+		return 0
+	}
+	return ci.AckFloor.Stream
+}
+
 // toMailWith is toMail with the refused-sequences file already read (refusedSnapshot), for a reader of many messages.
 func (e *Endpoint) toMailWith(raw *jetstream.RawStreamMsg, refused refusedSnap) (render.Mail, bool) {
 	if len(raw.Header.Values(CredentialHeader)) > 0 {
@@ -998,7 +1042,10 @@ func (e *Endpoint) toMailWith(raw *jetstream.RawStreamMsg, refused refusedSnap) 
 	if id := e.inboxID.Load(); id != nil && refused.has(raw.Sequence, *id) { // refused earlier: stays refused
 		return render.Mail{Seq: raw.Sequence, From: from, Trust: trust, At: raw.Time}, false
 	}
-	if e.refuses(trust) && !e.shownAtShell(raw.Sequence) { // stored, but not shown: serve counted and dropped it (refuse.go)
+	if trust == sap.TrustUnknownSigner && e.refuses(trust) && refused.judgedAndKept(raw.Sequence, e.inboxID.Load()) {
+		// Serve already judged this message when it arrived (acknowledged, not in the refused sidecar), so it was shown
+		// as it came; its signer has since left the directory. Shown as unknown-signer: information, not instructions.
+	} else if e.refuses(trust) && !e.shownAtShell(raw.Sequence) { // stored, but not shown: serve counted and dropped it (refuse.go)
 		return render.Mail{Seq: raw.Sequence, From: from, Trust: trust, At: raw.Time}, false
 	}
 	replyTo, via := senderMarks(raw.Header, trust, h)
@@ -1191,6 +1238,7 @@ func (e *Endpoint) readInbox(ctx context.Context, q InboxQuery) (InboxRead, erro
 			batch := seqs[:min(len(seqs), countBatch)]
 			seqs = seqs[len(batch):]
 			refused = e.refusedSnapshot()
+			refused.floor = st.AckFloor
 			raws := make([]*jetstream.RawStreamMsg, len(batch))
 			errs := make([]error, len(batch))
 			parallel(len(batch), fetchConcurrency, func(i int) { raws[i], errs[i] = s.GetMsg(ctx, batch[i]) })
@@ -1296,7 +1344,7 @@ func (e *Endpoint) readInbox(ctx context.Context, q InboxQuery) (InboxRead, erro
 		}
 	}
 	if len(out.Mail) < q.Limit && listSeqs.remaining() > 0 { // gone or forged ones in the way: read on
-		more, gone, err := e.collectDropped(ctx, s.GetMsg, listSeqs, q.Limit-len(out.Mail), classes, q.OnlyNew)
+		more, gone, err := e.collectDropped(ctx, s.GetMsg, listSeqs, q.Limit-len(out.Mail), classes, q.OnlyNew, st.AckFloor)
 		if err != nil {
 			return InboxRead{}, err
 		}
@@ -1353,7 +1401,10 @@ func (e *Endpoint) ReadRef(ctx context.Context, r MsgRef) (render.Mail, error) {
 	if err := e.loadSenders(ctx, []*jetstream.RawStreamMsg{raw}); err != nil {
 		return render.Mail{}, err
 	}
-	m, ok := e.toMail(raw)
+	refused := e.refusedSnapshot()
+	refused.floorFn = func() uint64 { return e.inboxAckFloor(ctx) }
+	refused.refreshFn = e.refusedSnapshot
+	m, ok := e.toMailWith(raw, refused)
 	if !ok && e.refuses(m.Trust) && m.Trust != sap.TrustForged && m.Trust != sap.TrustMalformed {
 		return render.Mail{}, &RefusedMessageError{Seq: r.Seq}
 	}
@@ -1424,13 +1475,29 @@ type getMsg func(ctx context.Context, seq uint64, opts ...jetstream.GetMsgOpt) (
 // forged mail; any other read error ends the listing and is returned, so a
 // broken connection is not mistaken for an empty inbox.
 func (e *Endpoint) collect(ctx context.Context, get getMsg, seqs seqRange, limit int) ([]render.Mail, error) {
-	out, _, err := e.collectDropped(ctx, get, seqs, limit, nil, false)
+	out, _, err := e.collectFloor(ctx, get, seqs, limit, nil, false, 0, true)
 	return out, err
 }
 
 // collectDropped is collect that also says which seqs it read and refused (toMail dropped them), for a caller that counts.
 // With skipRefused a message recorded as refused is passed over, not listed (--new).
-func (e *Endpoint) collectDropped(ctx context.Context, get getMsg, seqs seqRange, limit int, classes map[uint64]string, skipRefused bool) ([]render.Mail, []uint64, error) {
+func (e *Endpoint) collectDropped(ctx context.Context, get getMsg, seqs seqRange, limit int, classes map[uint64]string, skipRefused bool, floor uint64) ([]render.Mail, []uint64, error) {
+	return e.collectFloor(ctx, get, seqs, limit, classes, skipRefused, floor, false)
+}
+
+// collectFloor is collectDropped; with lazyFloor the consumer's ack floor is read when a message needs it (an
+// unknown-signer message that is not on the refused list), once per call, as ReadRef reads it: a listing with none
+// costs no round trip.
+func (e *Endpoint) collectFloor(ctx context.Context, get getMsg, seqs seqRange, limit int, classes map[uint64]string, skipRefused bool, floor uint64, lazyFloor bool) ([]render.Mail, []uint64, error) {
+	var lazy func() uint64
+	if lazyFloor {
+		var once sync.Once
+		var val uint64
+		lazy = func() uint64 {
+			once.Do(func() { val = e.inboxAckFloor(ctx) })
+			return val
+		}
+	}
 	var out []render.Mail
 	var dropped []uint64 // the seqs read that toMail refused
 	// Seqs are read a batch at a time, many requests in flight at once. A batch is no larger than what is still
@@ -1439,6 +1506,11 @@ func (e *Endpoint) collectDropped(ctx context.Context, get getMsg, seqs seqRange
 	for seqs.remaining() > 0 && len(out) < limit {
 		batch := seqs.take(limit - len(out))
 		refused := e.refusedSnapshot() // once per batch, not once per message or per read
+		refused.floor = floor
+		if lazy != nil {
+			refused.floorFn = lazy
+			refused.refreshFn = e.refusedSnapshot
+		}
 		n := len(batch)
 		raws := make([]*jetstream.RawStreamMsg, n)
 		errs := make([]error, n)

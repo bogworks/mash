@@ -42,6 +42,10 @@ type seqList struct {
 	Pruned  int // the "pruned" marker line: how many entries earlier prunes dropped (0 when none)
 	Scanned uint64
 	Done    bool // a "scanned" line is present
+	// Damaged is set when a non-blank line is none of: the header, a pruned or scanned line with a number, or a decimal
+	// sequence (with an optional class). Readers still get the readable entries; refusedSnapshot treats a damaged list
+	// as vouching for nothing.
+	Damaged bool
 	Entries []seqEntry
 }
 
@@ -64,6 +68,9 @@ func readSeqList(path string) seqList {
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
 		line := sc.Text()
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
 		if rest, ok := strings.CutPrefix(line, refusedSeqsHeader); ok {
 			l.ID = strings.TrimSpace(rest)
 			continue
@@ -72,6 +79,7 @@ func readSeqList(path string) seqList {
 			n, err := strconv.Atoi(strings.TrimSpace(rest))
 			if err != nil || n < 0 {
 				n = 0
+				l.Damaged = true
 			}
 			l.Pruned = n // the last marker wins
 			continue
@@ -79,13 +87,20 @@ func readSeqList(path string) seqList {
 		if rest, ok := strings.CutPrefix(line, scannedPrefix); ok {
 			if n, err := strconv.ParseUint(strings.TrimSpace(rest), 10, 64); err == nil {
 				l.Scanned, l.Done = n, true
+			} else {
+				l.Damaged = true
 			}
 			continue
 		}
 		num, class, _ := strings.Cut(strings.TrimSpace(line), " ")
 		if n, err := strconv.ParseUint(num, 10, 64); err == nil {
 			l.Entries = append(l.Entries, seqEntry{Seq: n, Class: strings.TrimSpace(class)})
+		} else {
+			l.Damaged = true
 		}
+	}
+	if sc.Err() != nil {
+		l.Damaged = true
 	}
 	return l
 }

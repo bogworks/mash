@@ -683,9 +683,10 @@ the server is down. The 'refused' row counts the refused messages the inbox
 still holds, for any reason: a message whose sender header was refused, and
 mail that was not verified on arrival (see mash serve); a message on both
 counts once. Its state is always ok: nothing a person can do removes a refused
-message before it ages out. Mail that was verified on arrival and whose sender
-was deleted afterwards is not counted: mash read shows it as refused, and that
-is where it is seen. The JSON adds refused (an integer, 0 when none) and
+message before it ages out. Mail that serve judged and kept, and whose sender
+was deleted afterwards, is not counted: mash read and mash inbox show it,
+labelled unknown-signer, while mail above the ack floor, never judged, or
+refused stays refused. The JSON adds refused (an integer, 0 when none) and
 refused_by_class (an object with the count of each class, {} when none); the
 classes are in refused_by_class only, and the refused entry of checks has no
 more than the usual four keys. While the first start's check of the stored
