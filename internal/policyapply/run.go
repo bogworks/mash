@@ -12,6 +12,7 @@ import (
 
 	"github.com/nats-io/jwt/v2"
 
+	"github.com/bogworks/mash/internal/apply"
 	"github.com/bogworks/mash/internal/listset"
 	"github.com/bogworks/mash/internal/policy"
 )
@@ -38,6 +39,19 @@ var ErrPreviousMismatch = errors.New("the previous compiled output is not the ge
 
 // ErrNoSigner is returned by Run when RunInput.Signer is nil. Nothing is pushed.
 var ErrNoSigner = errors.New("no signer")
+
+// ErrNoTrust is returned by Run when RunInput.Trust names no accepted issuer. Nothing is pushed.
+var ErrNoTrust = errors.New("no trust: the keys the account record may be signed by are not known")
+
+// BaseReader is a Signer that builds the target from the account record the servers apply, and can read that record's
+// ID again. Run compares the two right before the first push and pushes nothing when they differ (contract r8 REQ-014).
+type BaseReader interface {
+	// SignedFrom is the jti of the applied record the last Sign built from ("" when none).
+	SignedFrom() string
+	// AppliedNow is the jti of the applied record the servers report now. An error (the servers disagree, one does
+	// not answer) stops the run before any push.
+	AppliedNow(ctx context.Context) (string, error)
+}
 
 // Signer signs account JWTs. Signing is the caller's: Run never holds a key.
 type Signer interface {
@@ -322,6 +336,11 @@ type RunInput struct {
 	// Previous is the Compiled of the generation in force (nil when none); PreviousRevoked are the keys it revokes.
 	Previous        *listset.Compiled
 	PreviousRevoked []string
+	// Trust is the set of issuers an account record may be signed by (the operator key and the signing keys it
+	// lists). Required: a run without one is refused (ErrNoTrust) before anything is pushed. The record to push, and
+	// the one AfterPush returns, are checked against it before they are used (apply.CheckBeforePush), and the write
+	// is proved against it (ProveWrite).
+	Trust apply.Trust
 	// Signer signs the target (Sign). Required. Nothing signs a previous generation: no write re-pushes an older record.
 	Signer Signer
 	// RevokedKeys are the user public keys this change revokes.
@@ -491,6 +510,9 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 	if in.Signer == nil {
 		return Status{}, ErrNoSigner
 	}
+	if len(in.Trust.Issuers()) == 0 {
+		return Status{}, ErrNoTrust
+	}
 	base, err := in.Ledger.InForce()
 	if err != nil {
 		return Status{}, err
@@ -624,6 +646,9 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 	if err := checkSize(tok); err != nil {
 		return Status{}, err // nothing was pushed
 	}
+	if err := apply.CheckBeforePush(tok, in.Account, in.Trust); err != nil {
+		return Status{}, err // nothing was pushed
+	}
 	setPending := func(jwt string) error {
 		if pl, ok := in.Ledger.(PendingJWTLedger); ok {
 			return pl.SetPendingJWT(rec, jwt)
@@ -656,6 +681,17 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 	ctx = withBeforeWrite(ctx, in.BeforeWrite)
 	if err := CheckBeforeWrite(ctx, FencePush); err != nil {
 		return Status{}, err // nothing was pushed
+	}
+	if br, ok := in.Signer.(BaseReader); ok {
+		from := br.SignedFrom()
+		now, err := br.AppliedNow(ctx)
+		if err != nil {
+			return Status{}, fmt.Errorf("read the account record again before the push: %w (nothing was pushed)", err)
+		}
+		if now != from {
+			return Status{}, fmt.Errorf("the account record changed after the plan was made (built from %s, the servers apply %s now): nothing was pushed; run again",
+				apply.ShortJTI(from), apply.ShortJTI(now))
+		}
 	}
 	// The generation is pending from before the first push, so a crash at any later point leaves it pending with at
 	// least the target. A retry keeps the JWT already stored with an existing pending record.
@@ -726,6 +762,10 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 			return Status{}, errors.Join(fmt.Errorf("%w: the account JWT after the revocations is %d bytes, limit %d", ErrAccountJWTTooLarge, len(finalJWT), policy.AccountJWTLimit), perr)
 		}
 		if finalJWT != "" {
+			if err := apply.CheckBeforePush(finalJWT, in.Account, in.Trust); err != nil {
+				perr := setPending(tok)
+				return Status{}, errors.Join(err, perr)
+			}
 			// The servers hold finalJWT, not tok: it is what is stored at commit, and
 			// what the forward finish pushes again. It must still be the target and carry every revocation.
 			if g, ok := GenerationOf(finalJWT, []Candidate{{Generation: rec.Generation, Compiled: frozen, RevokedKeys: gi.Expect.RevokedKeys, Signers: in.Signers, Kept: in.KeptSigners, Foreign: in.ForeignSigners, Plain: in.PlainSigners, RequiredPlain: in.RequiredPlainSigners}}); !ok || g != rec.Generation {
@@ -765,6 +805,32 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 		}
 		sortFailures(st.Failing)
 		st.State, st.InForce = StatePartial, false
+	}
+	if err == nil && st.State == StateApplied {
+		// Every server acknowledged and the gate passed. The push reply proves nothing: ask each server which
+		// account record it applies (REQ-011).
+		set, serr := in.Cluster.Servers(ctx)
+		var wp WriteProof
+		if serr == nil {
+			wp, serr = ProveWrite(ctx, in.Cluster, in.Account, tok, set.Servers, in.Trust)
+		}
+		if serr != nil {
+			st.Failing = append(st.Failing, Failure{Check: CheckProof, Detail: "the write could not be proved: " + serr.Error()})
+		} else if !wp.All() {
+			for srv, why := range wp.NotProved {
+				st.Failing = append(st.Failing, Failure{Server: srv, Check: CheckProof, Detail: why})
+			}
+			if len(wp.NotProved) == 0 {
+				st.Failing = append(st.Failing, Failure{Check: CheckProof, Detail: "no server was proved to apply the record"})
+			}
+			for _, l := range wp.ProvedLines() {
+				st.Failing = append(st.Failing, Failure{Check: CheckProof, Detail: l})
+			}
+		}
+		if serr != nil || !wp.All() {
+			sortFailures(st.Failing)
+			st.State, st.InForce = StatePartial, false
+		}
 	}
 	if err != nil || st.State != StateApplied {
 		// The target was pushed. Unless every server is back on the previous generation it may be visible, so it is
