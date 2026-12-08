@@ -13,7 +13,8 @@
 #   E2E_RECEIPT        the receipt file (default $E2E_WORK/receipt.md)
 #   E2E_ENDPOINT_SSH   user@host of the endpoint host (mash-b, e.g. randyb@10.77.0.2); empty runs the endpoints on this
 #                      host, which is the one-host mode used in containers
-#   E2E_ENDPOINT_DIR   a directory on the endpoint host the run may fill (default $E2E_WORK/endpoint-host)
+#   E2E_ENDPOINT_DIR   a directory on the endpoint host the run may fill (default: one host, $E2E_WORK/endpoint-host; with
+#                      E2E_ENDPOINT_SSH, $HOME of the endpoint host, asked over ssh, plus /policye2e-endpoint-STAMP)
 #   E2E_SETUP_SCRIPT   scripts/mash-local-nats-setup.sh (default: the one next to this tree)
 #   E2E_COMMIT         the commit under test (default: git rev-parse HEAD of this tree)
 #

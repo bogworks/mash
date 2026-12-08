@@ -85,7 +85,7 @@ func newDeployment(t *testing.T, name string, later func(func())) *deployment {
 	} else {
 		d.ep = host{name: "mash-b(local)"}
 	}
-	d.epDir = filepath.Join(cfg.EndpointDir, name)
+	d.epDir = filepath.Join(endpointSetup(t), name)
 	d.epCfg = filepath.Join(d.epDir, "cfg")
 	d.epCA = filepath.Join(d.epDir, "ca.pem")
 	d.epMash = filepath.Join(d.epDir, "bin", "mash")
@@ -177,7 +177,7 @@ func homeOn(h host) string {
 	if h.local() {
 		return os.Getenv("HOME")
 	}
-	return "/tmp"
+	return epHome // read from the endpoint host by endpointSetup, which runs before any deployment uses it
 }
 
 // mashArgs are the flags every mash command of an endpoint carries.

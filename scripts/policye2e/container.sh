@@ -22,6 +22,7 @@ INNER
 chmod 777 "$S"
 podman run --init -d --name "$NAME" --cidfile "$S/cid" -e SRC_RO="$SRC_RO" -e WORK="$WORK" \
 	-v "$S:$OUT" -v "$S/src:$SRC_RO:ro" "$IMAGE" bash "$OUT/inner.sh"
-podman wait "$NAME"
+rc=$(podman wait "$NAME")
 podman logs "$NAME" >"$S/container.log" 2>&1 || true
 podman rm "$(cat "$S/cid")" >/dev/null
+exit "$rc"

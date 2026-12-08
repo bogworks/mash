@@ -29,7 +29,8 @@ type settings struct {
 	Work        string // E2E_WORK: where each deployment keeps its files (new directories only)
 	SetupScript string // E2E_SETUP_SCRIPT: scripts/mash-local-nats-setup.sh
 	EndpointSSH string // E2E_ENDPOINT_SSH: user@host of the endpoint host (mash-b); empty runs the endpoints on this host
-	EndpointDir string // E2E_ENDPOINT_DIR: a directory on the endpoint host that the run may fill
+	EndpointDir string // E2E_ENDPOINT_DIR: a directory on the endpoint host that the run may fill (two-host default: under that host's own home, see endpointSetup)
+	Stamp       string // the run's timestamp, used in default directory names
 	Receipt     string // E2E_RECEIPT: the receipt file
 	Commit      string // E2E_COMMIT: the commit under test
 	Debug       bool   // E2E_DEBUG: also echo the receipt on stderr
@@ -51,17 +52,58 @@ func loadSettings() settings {
 	s := settings{
 		Bin:         env("E2E_BIN", filepath.Join(w, "bin")),
 		Work:        w,
+		Stamp:       stamp,
 		SetupScript: env("E2E_SETUP_SCRIPT", "../mash-local-nats-setup.sh"),
 		EndpointSSH: os.Getenv("E2E_ENDPOINT_SSH"),
-		EndpointDir: env("E2E_ENDPOINT_DIR", filepath.Join(w, "endpoint-host")),
+		EndpointDir: os.Getenv("E2E_ENDPOINT_DIR"),
 		Commit:      os.Getenv("E2E_COMMIT"),
 		Debug:       os.Getenv("E2E_DEBUG") != "",
+	}
+	if s.EndpointDir == "" && s.EndpointSSH == "" {
+		s.EndpointDir = filepath.Join(w, "endpoint-host")
 	}
 	s.Receipt = env("E2E_RECEIPT", filepath.Join(w, "receipt.md"))
 	if abs, err := filepath.Abs(s.SetupScript); err == nil {
 		s.SetupScript = abs
 	}
 	return s
+}
+
+var (
+	epSetupOnce sync.Once
+	epHome      string // the endpoint host's own home, read once over ssh (two-host runs only)
+	epDirOnce   string // the endpoint directory in use
+	epSetupErr  string
+)
+
+// endpointSetup resolves, once, the endpoint host's home and the endpoint directory. On one host it is a no-op. On two
+// hosts the home is the endpoint host's own ($HOME there, not the driver's), and an unset E2E_ENDPOINT_DIR defaults to
+// <that home>/policye2e-<stamp>. It fails the test if the remote home cannot be read.
+func endpointSetup(t *testing.T) string {
+	t.Helper()
+	epSetupOnce.Do(func() {
+		epDirOnce = cfg.EndpointDir
+		if cfg.EndpointSSH == "" {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		h := host{name: "mash-b", ssh: cfg.EndpointSSH}
+		r := h.run(ctx, nil, "sh", "-c", `printf %s "$HOME"`)
+		home := strings.TrimSpace(r.Out)
+		if r.RC != 0 || home == "" || !strings.HasPrefix(home, "/") || strings.ContainsAny(home, "\n ") {
+			epSetupErr = fmt.Sprintf("could not read the home directory of the endpoint host %s over ssh (exit %d, output %q)", cfg.EndpointSSH, r.RC, r.Out)
+			return
+		}
+		epHome = home
+		if epDirOnce == "" {
+			epDirOnce = filepath.Join(home, "policye2e-endpoint-"+cfg.Stamp)
+		}
+	})
+	if epSetupErr != "" {
+		t.Fatal(epSetupErr)
+	}
+	return epDirOnce
 }
 
 // ---- the receipt ----
