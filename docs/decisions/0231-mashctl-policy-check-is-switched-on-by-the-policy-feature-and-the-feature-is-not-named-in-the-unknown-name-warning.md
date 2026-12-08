@@ -43,6 +43,11 @@ but is not listed. When policy is released, `policy` leaves `Unlisted` and the s
 * Good, because it is ADR 0214's switch and shape.
 * Bad, because someone who types `policy` in a list gets no warning that it is experimental until it is released.
 
+### Confirmation
+
+`TestPolicyUnreachableWithoutSwitch` and `TestPolicySwitchSources` (`cmd/mashctl`), `TestPolicyIsKnownButUnlisted`
+(`internal/features`).
+
 ## Pros and Cons of the Options
 
 * A. Good, because it is the least code. Bad, because released help and the generated reference would name an unreleased
@@ -50,11 +55,6 @@ but is not listed. When policy is released, `policy` leaves `Unlisted` and the s
 * B. Good, because nothing released names the feature and it keeps ADR 0214's switch. Bad, because a typo-checker user
   gets no "experimental" warning for `policy` until release.
 * C. Good, because it is isolated. Bad, because it is a second mechanism beside ADR 0214's, with its own documentation.
-
-### Confirmation
-
-`TestPolicyUnreachableWithoutSwitch` and `TestPolicySwitchSources` (`cmd/mashctl`), `TestPolicyIsKnownButUnlisted`
-(`internal/features`).
 
 ## More Information
 

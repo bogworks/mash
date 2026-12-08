@@ -59,10 +59,9 @@ const policyNotes = `{
 `
 
 type policyEnv struct {
-	t    *testing.T
-	env  map[string]string
-	dir  string
-	args []string
+	t   *testing.T
+	env map[string]string
+	dir string
 }
 
 // newPolicyEnv is an environment with the policy switch on and no configuration, and a folder for the files.
