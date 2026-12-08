@@ -9,11 +9,17 @@ IMAGE=docker.io/library/golang:1.27
 NAME=policymigrate-live-$$
 mkdir -p "$S/src"
 cp -a "$REPO/." "$S/src"
+# Paths inside the container, passed in so the inner script holds no path of its own.
+OUT=/out
+SRC_RO=/src
+WORK=/home/t/src
+RECEIPT_IN=$OUT/receipt.md
 cat >"$S/inner.sh" <<'INNER'
 apt-get update >/dev/null 2>&1; apt-get install -y iproute2 >/dev/null 2>&1
 useradd -m t
-cp -a /src /home/t/src && chown -R t /home/t/src
-su t -c 'cd /home/t/src && RECEIPT=/out/receipt.md SRC=/home/t/src bash scripts/policymigrate/live/live.sh'
+cp -a "$SRC_RO" "$WORK" && chown -R t "$WORK"
+su t -c 'cd "$WORK" && RECEIPT="$RECEIPT_IN" SRC="$WORK" bash scripts/policymigrate/live/live.sh'
 INNER
 chmod 777 "$S"
-podman run --init --rm --name "$NAME" -e IMAGE="$IMAGE" -v "$S:/out" -v "$S/src:/src:ro" "$IMAGE" bash /out/inner.sh
+podman run --init --rm --name "$NAME" -e IMAGE="$IMAGE" -e SRC_RO="$SRC_RO" -e WORK="$WORK" -e RECEIPT_IN="$RECEIPT_IN" \
+	-v "$S:$OUT" -v "$S/src:$SRC_RO:ro" "$IMAGE" bash "$OUT/inner.sh"

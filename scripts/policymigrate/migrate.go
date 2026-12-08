@@ -362,9 +362,12 @@ func (m *Migration) StepKeys(ctx context.Context) error {
 		}
 		kp.Wipe()
 	}
-	token, err := m.Acct.Sign(ctx, c)
-	if err != nil {
-		return fmt.Errorf("sign the account record: %w", err)
+	token := m.resumeKeys(eps, pubs, c, claims)
+	if token == "" {
+		token, err = m.Acct.Sign(ctx, c)
+		if err != nil {
+			return fmt.Errorf("sign the account record: %w", err)
+		}
 	}
 	ukeys := make([]string, len(eps))
 	for i, e := range eps {
@@ -377,15 +380,57 @@ func (m *Migration) StepKeys(ctx context.Context) error {
 	if ps := listset.CheckSignedAccountWrite(m.Owner, final, len(eps), revs, limits); len(ps) > 0 {
 		return tooBig(ps)
 	}
+	// The signed record is kept before it is pushed, so a retry after a partial write pushes this same record.
+	if err := os.MkdirAll(m.State, 0o700); err != nil {
+		return err
+	}
+	if err := writePrivate(m.keysPath(), []byte(claims[0].ID+"\n"+token+"\n")); err != nil {
+		return fmt.Errorf("keep the signed account record: %w", err)
+	}
 	if err := m.Acct.Write(ctx, token); err != nil {
 		r := refuse("policymigrate keys", "the account write was not proved on every server: %v\nRun the same command again to finish it.", err)
 		r.changed = true
 		return r
 	}
+	os.Remove(m.keysPath())
 	m.printf("keys: %d endpoints, one key each, written and proved on every server\n", len(eps))
 	m.printf("keys: account record %d of %d bytes with the %d revocations of step 4 counted\n", len(final), limitOf(limits), revs)
 	m.printf("Next: policymigrate credentials\n")
 	return nil
+}
+
+func (m *Migration) keysPath() string { return filepath.Join(m.State, "keys-target.jwt") }
+
+// resumeKeys returns the signed record kept by an earlier partial run of step 1 when the servers hold only the base
+// record and that record (some server has each), or "" when there is nothing to resume. A split that is anything else
+// returns "", and Sign refuses it.
+func (m *Migration) resumeKeys(eps []endpoint, pubs map[string]string, c *listset.Compiled, claims []*jwt.AccountClaims) string {
+	b, err := os.ReadFile(m.keysPath())
+	if err != nil {
+		return ""
+	}
+	baseID, token, _ := strings.Cut(strings.TrimSpace(string(b)), "\n")
+	tc, err := jwt.DecodeAccountClaims(token)
+	if err != nil || tc.Subject != m.Account {
+		return ""
+	}
+	inPlace := func(ac *jwt.AccountClaims) bool {
+		for i, e := range eps {
+			if !keyInPlace([]*jwt.AccountClaims{ac}, pubs[e.Sender], e.Sender, c.Endpoints[i].Permissions) {
+				return false
+			}
+		}
+		return true
+	}
+	if !inPlace(tc) {
+		return ""
+	}
+	for _, ac := range claims {
+		if ac.ID != tc.ID && ac.ID != baseID {
+			return ""
+		}
+	}
+	return token
 }
 
 func (m *Migration) requireKeys(ctx context.Context, eps []endpoint) (map[string]string, []*jwt.AccountClaims, error) {

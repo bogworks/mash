@@ -109,14 +109,20 @@ type fakeAccount struct {
 	servers int
 	conns   []apply.ConnzServer
 	keys    *fakeKeys
+	held    []string // when set, the record each server holds (a split state)
+	failAt  int      // a Write reaches server 1 only, and fails, while set
 }
 
 func (f *fakeAccount) Limits(context.Context) ([]listset.ServerLimits, error) { return f.limits, nil }
 
 func (f *fakeAccount) Claims(context.Context) ([]*jwt.AccountClaims, error) {
 	var out []*jwt.AccountClaims
-	for range f.servers {
-		ac, err := jwt.DecodeAccountClaims(f.token)
+	toks := append([]string(nil), f.held...)
+	for len(toks) < f.servers {
+		toks = append(toks, f.token)
+	}
+	for _, t := range toks {
+		ac, err := jwt.DecodeAccountClaims(t)
 		if err != nil {
 			return nil, err
 		}
@@ -126,6 +132,9 @@ func (f *fakeAccount) Claims(context.Context) ([]*jwt.AccountClaims, error) {
 }
 
 func (f *fakeAccount) Sign(_ context.Context, c *listset.Compiled) (string, error) {
+	if len(f.held) > 1 && f.held[0] != f.held[1] {
+		return "", errors.New("the servers disagree on the applied account record")
+	}
 	ac, _ := jwt.DecodeAccountClaims(f.token)
 	for k := range ac.SigningKeys {
 		if sc, ok := ac.SigningKeys.GetScope(k); ok {
@@ -147,6 +156,11 @@ func (f *fakeAccount) Sign(_ context.Context, c *listset.Compiled) (string, erro
 
 func (f *fakeAccount) Write(_ context.Context, token string) error {
 	f.writes++
+	if f.failAt > 0 {
+		f.held = []string{token, f.token}
+		return errors.New("server 2 did not answer")
+	}
+	f.held = nil
 	f.token = token
 	return nil
 }
@@ -445,8 +459,8 @@ func TestCredentialsRefuseTruncatedHistoryAndMissingKeys(t *testing.T) {
 	if f.issues.records != 0 {
 		t.Error("a credential was recorded")
 	}
-	if _, err := os.Stat(f.state); err == nil {
-		t.Error("state directory made before the checks passed")
+	if es, _ := os.ReadDir(f.state); len(es) > 0 {
+		t.Error("a credential file was made before the checks passed")
 	}
 }
 
@@ -708,3 +722,41 @@ func TestStatusPerStep(t *testing.T) {
 func itoa(i int64) string { return strconv.FormatInt(i, 10) }
 
 func flat(s string) string { return strings.Join(strings.Fields(s), " ") }
+
+func TestKeysRetryAfterPartialWriteFinishes(t *testing.T) {
+	f := newFixture(t)
+	base := f.acct.token
+	f.acct.failAt = 1
+	if err := f.keyStep(); err == nil {
+		t.Fatal("a write that reached one server must fail")
+	}
+	first := f.acct.held[0]
+	// the retry pushes the same record, and every server ends on it
+	f.acct.failAt = 0
+	if err := f.keyStep(); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if f.acct.token != first || f.acct.token == base || f.acct.held != nil {
+		t.Fatal("the retry did not finish on the record the first run pushed")
+	}
+	if _, err := os.Stat(f.m.keysPath()); err == nil {
+		t.Error("the kept record is still there after success")
+	}
+}
+
+func TestKeysSplitNeitherBaseNorTargetIsRefused(t *testing.T) {
+	f := newFixture(t)
+	f.acct.failAt = 1
+	_ = f.keyStep()
+	other, _ := jwt.DecodeAccountClaims(f.acct.held[1])
+	other.Name = "someone else" // a record that is neither the base nor the target
+	tok, _ := other.Encode(f.acct.op)
+	f.acct.held[1] = tok
+	f.acct.failAt = 0
+	if err := f.keyStep(); err == nil {
+		t.Fatal("a split that is neither base nor target must be refused")
+	}
+	if f.acct.writes != 1 {
+		t.Errorf("writes = %d, want 1 (nothing pushed on the refused retry)", f.acct.writes)
+	}
+}
