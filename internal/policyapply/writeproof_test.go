@@ -2,6 +2,7 @@ package policyapply
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -110,20 +111,20 @@ func TestRunProvesTheWrite(t *testing.T) {
 	if st.State != StatePartial || st.InForce {
 		t.Fatalf("%+v", st)
 	}
-	var named, lines bool
+	var named bool
 	for _, f := range st.Failing {
 		if f.Check == CheckProof && f.Server == w.servers[1] {
 			named = true
-		}
-		if f.Check == CheckProof && f.Server == "" && strings.Contains(f.Detail, "proved by applied record") {
-			lines = true
 		}
 		if strings.Contains(f.Detail, "eyJ") {
 			t.Fatalf("a token in %q", f.Detail)
 		}
 	}
-	if !named || !lines {
+	if !named {
 		t.Fatalf("failing = %+v", st.Failing)
+	}
+	if st.Proof == nil || len(st.Proof.ByApplied) != 1 || st.Proof.ByApplied[0] != w.servers[0] || len(st.Proof.ByStored) != 0 {
+		t.Fatalf("proof = %+v", st.Proof)
 	}
 	if _, has, _ := l.Pending(); !has {
 		t.Fatal("the generation is not pending")
@@ -142,5 +143,81 @@ func TestRunAppliedWhenEveryServerMatches(t *testing.T) {
 	}
 	if _, has, _ := l.Pending(); has {
 		t.Fatal("still pending")
+	}
+	if st.Proof == nil || len(st.Proof.ByApplied) != 2 || len(st.Proof.ByStored) != 0 {
+		t.Fatalf("proof = %+v", st.Proof)
+	}
+}
+
+// A server that has not loaded the account is proved by the stored record, and the status says so.
+func TestRunProofNamesTheRecordPerServer(t *testing.T) {
+	w := newWorld(t)
+	l := NewMemLedgerWith(w.rec1(), InForceDetail{JWT: w.j1})
+	w.cluster.notLoaded = map[string]bool{w.servers[1]: true}
+	st, err := Run(context.Background(), w.run(l, set2(), "bytes-2"))
+	if err != nil || st.State != StateApplied {
+		t.Fatalf("%+v %v", st, err)
+	}
+	if st.Proof == nil || len(st.Proof.ByApplied) != 1 || st.Proof.ByApplied[0] != w.servers[0] ||
+		len(st.Proof.ByStored) != 1 || st.Proof.ByStored[0] != w.servers[1] {
+		t.Fatalf("proof = %+v", st.Proof)
+	}
+}
+
+func TestStatusProofJSON(t *testing.T) {
+	b, err := json.Marshal(Status{Proof: &Proof{ByApplied: []string{"b", "a"}}})
+	if err != nil || !strings.Contains(string(b), `"proof":{"by_applied":["a","b"],"by_stored":[]}`) {
+		t.Fatalf("%s %v", b, err)
+	}
+	b, err = json.Marshal(Status{})
+	if err != nil || strings.Contains(string(b), "proof") {
+		t.Fatalf("%s %v", b, err)
+	}
+}
+
+type mixedSigner struct {
+	SignerFuncs
+	mixed bool
+}
+
+func (m mixedSigner) Mixed() bool { return m.mixed }
+
+// While the servers hold the in-force and the pending generation's records, only finishing the pending generation
+// writes: a new generation is refused before any push, the pending one proceeds.
+func TestRunMixedBaseOnlyFinishesPending(t *testing.T) {
+	w := newWorld(t)
+	l := NewMemLedgerWith(w.rec1(), InForceDetail{JWT: w.j1})
+	in := w.run(l, set2(), "bytes-2")
+	in.Signer = mixedSigner{SignerFuncs: in.Signer.(SignerFuncs), mixed: true}
+	_, err := Run(context.Background(), in)
+	if err == nil || !strings.Contains(err.Error(), "different generations") || !strings.Contains(err.Error(), "pending") || len(w.cluster.pushes) != 0 {
+		t.Fatalf("err = %v pushes = %d", err, len(w.cluster.pushes))
+	}
+	if _, has, _ := l.Pending(); has {
+		t.Fatal("pending set")
+	}
+
+	// Leave generation 2 pending by an interrupted run, then finish it under a mixed base.
+	w = newWorld(t)
+	l = NewMemLedgerWith(w.rec1(), InForceDetail{JWT: w.j1})
+	first := w.run(l, set2(), "bytes-2")
+	first.AfterPush = func(context.Context) (map[string][]string, []string, string, error) {
+		return nil, nil, "", errors.New("interrupted")
+	}
+	if _, err := Run(context.Background(), first); err == nil {
+		t.Fatal("first attempt succeeded")
+	}
+	if _, has, _ := l.Pending(); !has {
+		t.Fatal("not pending")
+	}
+	pushes := len(w.cluster.pushes)
+	second := w.run(l, set2(), "bytes-2")
+	second.Signer = mixedSigner{SignerFuncs: second.Signer.(SignerFuncs), mixed: true}
+	_, err = Run(context.Background(), second)
+	if err != nil && strings.Contains(err.Error(), "different generations") {
+		t.Fatalf("the pending generation was refused: %v", err)
+	}
+	if len(w.cluster.pushes) <= pushes {
+		t.Fatal("the pending generation was not pushed")
 	}
 }

@@ -132,6 +132,7 @@ type fakeCluster struct {
 	badAck    map[string]bool // servers that take the JWT but answer 500
 	pushes    []string
 	appliedAs map[string]string // servers that report this record as the applied one, whatever they hold
+	notLoaded map[string]bool   // servers that report the account as not loaded
 	stored    map[string]string // the stored records the claims lookup returns; nil: the same as jwts
 }
 
@@ -163,7 +164,9 @@ func (f *fakeCluster) AppliedAll(context.Context, string) (map[string]apply.Appl
 	defer f.mu.Unlock()
 	out := map[string]apply.Applied{}
 	for k, v := range f.jwts {
-		if o, ok := f.appliedAs[k]; ok {
+		if f.notLoaded[k] {
+			out[k] = apply.Applied{Name: k, NotLoaded: true}
+		} else if o, ok := f.appliedAs[k]; ok {
 			out[k] = apply.Applied{Name: k, JWT: o}
 		} else if v == "" {
 			out[k] = apply.Applied{Name: k, NotLoaded: true}

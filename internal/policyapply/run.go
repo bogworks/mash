@@ -53,6 +53,12 @@ type BaseReader interface {
 	AppliedNow(ctx context.Context) (string, error)
 }
 
+// MixedBase is a Signer that reports whether the base of its last Sign was a partial apply: the servers hold the
+// in-force and the pending generation's records. Only finishing the pending generation writes then (r8 REQ-014).
+type MixedBase interface {
+	Mixed() bool
+}
+
 // Signer signs account JWTs. Signing is the caller's: Run never holds a key.
 type Signer interface {
 	// Sign builds the target account JWT for rec from c (its own copy).
@@ -587,6 +593,9 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 	if err != nil {
 		return Status{}, fmt.Errorf("sign generation %d: %w", rec.Generation, err)
 	}
+	if mb, ok := in.Signer.(MixedBase); ok && mb.Mixed() && !(hasPend && rec.Generation == pend.Generation) {
+		return Status{}, fmt.Errorf("the servers hold different generations (the one in force and the pending one): only finishing the pending generation writes, so generation %d is not pushed: nothing was pushed", rec.Generation)
+	}
 	if len(tok) > policy.AccountJWTLimit {
 		return Status{}, fmt.Errorf("%w: %d bytes, limit %d", ErrAccountJWTTooLarge, len(tok), policy.AccountJWTLimit)
 	}
@@ -814,6 +823,9 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 		if serr == nil {
 			wp, serr = ProveWrite(ctx, in.Cluster, in.Account, tok, set.Servers, in.Trust)
 		}
+		if serr == nil {
+			st.Proof = &Proof{ByApplied: slices.Clone(wp.ByApplied), ByStored: slices.Clone(wp.ByStored)}
+		}
 		if serr != nil {
 			st.Failing = append(st.Failing, Failure{Check: CheckProof, Detail: "the write could not be proved: " + serr.Error()})
 		} else if !wp.All() {
@@ -822,9 +834,6 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 			}
 			if len(wp.NotProved) == 0 {
 				st.Failing = append(st.Failing, Failure{Check: CheckProof, Detail: "no server was proved to apply the record"})
-			}
-			for _, l := range wp.ProvedLines() {
-				st.Failing = append(st.Failing, Failure{Check: CheckProof, Detail: l})
 			}
 		}
 		if serr != nil || !wp.All() {

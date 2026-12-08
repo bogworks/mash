@@ -171,3 +171,77 @@ func TestBaseAppliedAllError(t *testing.T) {
 		t.Fatal("want an error")
 	}
 }
+
+func partialWorld(t *testing.T) (w *baseWorld, tIn, tPend, tOther, jIn, jPend, jOther string) {
+	t.Helper()
+	w = newBaseWorld(t, 3)
+	tIn, jIn = w.record(t, "in-force", w.op)
+	tPend, jPend = w.record(t, "pending", w.op)
+	tOther, jOther = w.record(t, "other", w.op)
+	w.iss.Partial = &PartialState{InForce: jIn, Pending: jPend}
+	return
+}
+
+func TestBasePartialTakesPendingRecord(t *testing.T) {
+	w, tIn, tPend, _, _, jPend, _ := partialWorld(t)
+	w.iss.Resolver = baseResolver{applied: map[string]apply.Applied{"A": {JWT: tIn}, "B": {JWT: tPend}, "C": {JWT: tIn}}}
+	c, err := w.iss.current(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.ID != jPend || !w.iss.Mixed() {
+		t.Fatalf("jti %s mixed %v", c.ID, w.iss.Mixed())
+	}
+	// A later agreeing read clears Mixed.
+	w.iss.Resolver = baseResolver{applied: map[string]apply.Applied{"A": {JWT: tPend}, "B": {JWT: tPend}, "C": {JWT: tPend}}}
+	if _, err := w.iss.current(context.Background()); err != nil || w.iss.Mixed() {
+		t.Fatalf("err %v mixed %v", err, w.iss.Mixed())
+	}
+}
+
+func TestBasePartialThirdRecordStops(t *testing.T) {
+	w, tIn, tPend, tOther, _, _, jOther := partialWorld(t)
+	w.iss.Resolver = baseResolver{applied: map[string]apply.Applied{"A": {JWT: tIn}, "B": {JWT: tPend}, "SRVCCC": {JWT: tOther}}}
+	_, err := w.iss.current(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "SRVCCC") || !strings.Contains(err.Error(), jOther[:8]) || !strings.Contains(err.Error(), "neither as in force nor as pending") {
+		t.Fatalf("err = %v", err)
+	}
+	if w.iss.Mixed() {
+		t.Fatal("mixed")
+	}
+}
+
+func TestBaseDisagreeWithoutPartialStops(t *testing.T) {
+	w, tIn, tPend, _, _, _, _ := partialWorld(t)
+	w.iss.Partial = nil
+	w.iss.Resolver = baseResolver{applied: map[string]apply.Applied{"A": {JWT: tIn}, "B": {JWT: tPend}, "C": {JWT: tIn}}}
+	if _, err := w.iss.current(context.Background()); err == nil || !strings.Contains(err.Error(), "disagree") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// Partial is set but no server holds the pending record: the servers disagree on records outside the pair, so stop.
+func TestBasePartialNoServerHoldsPending(t *testing.T) {
+	w, tIn, _, tOther, _, _, _ := partialWorld(t)
+	w.iss.Resolver = baseResolver{applied: map[string]apply.Applied{"A": {JWT: tIn}, "B": {JWT: tOther}, "C": {JWT: tIn}}}
+	if _, err := w.iss.current(context.Background()); err == nil || w.iss.Mixed() {
+		t.Fatalf("want a stop, err = %v", err)
+	}
+}
+
+func TestPerServerRows(t *testing.T) {
+	w, tIn, tPend, _, jIn, jPend, _ := partialWorld(t)
+	w.iss.Resolver = baseResolver{applied: map[string]apply.Applied{"B": {Name: "bravo", JWT: tPend}, "A": {JWT: tIn}, "C": {NotLoaded: true}}}
+	rows, err := w.iss.PerServer(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []ServerRecord{{"A", "", jIn[:8], true}, {"B", "bravo", jPend[:8], true}, {"C", "", "", false}}
+	if len(rows) != 3 || rows[0] != want[0] || rows[1] != want[1] || rows[2] != want[2] {
+		t.Fatalf("rows = %+v", rows)
+	}
+	w.iss.Resolver = baseResolver{applied: map[string]apply.Applied{"A": {JWT: tIn}, "B": {Err: "boom"}, "C": {JWT: tIn}}}
+	if _, err := w.iss.PerServer(context.Background()); err == nil {
+		t.Fatal("want a refusal")
+	}
+}
