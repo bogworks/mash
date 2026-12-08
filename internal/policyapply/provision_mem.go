@@ -81,11 +81,6 @@ type markedDetail struct {
 	dl DetailLedger
 }
 
-// CommitRollback forwards RollbackLedger, so a ledger wrapped for markers still records a confirmed rollback.
-func (l markedDetail) CommitRollback(jwt string) error {
-	return commitRollback(l.markedLedger.Ledger, jwt)
-}
-
 func (l markedDetail) CompareAndCommitDetail(base uint64, rec listset.Record, d InForceDetail) error {
 	return l.dl.CompareAndCommitDetail(base, rec, d)
 }
@@ -111,7 +106,7 @@ func (l markedBoth) WriteStatus(ctx context.Context, st Status) error {
 }
 
 // WithProvisionMarkers returns l with the ProvisionMarkers methods backed by m, so the provisioning-marker guard of
-// RunOrdered is active. The DetailLedger, RollbackLedger, PendingJWTLedger, CommitSizeChecker and StatusWriter
+// RunOrdered is active. The DetailLedger, PendingJWTLedger, CommitSizeChecker and StatusWriter
 // interfaces of l are kept when l has them. Other optional interfaces of l (StatusReader, RefusalWriter) are not forwarded; callers that need them use the ledger directly.
 func WithProvisionMarkers(l Ledger, m ProvisionMarkers) Ledger {
 	ml := markedLedger{optForward{l}, markerMethods{m}}

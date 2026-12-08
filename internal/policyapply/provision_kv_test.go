@@ -2,14 +2,11 @@ package policyapply
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
-
-	"github.com/bogworks/mash/internal/listset"
 )
 
 func newKVMarkers(t *testing.T, e *kvEnv) *KVProvisionMarkers {
@@ -91,8 +88,8 @@ func TestMemProvisionMarkers(t *testing.T) {
 	}
 }
 
-// RunOrdered through WithProvisionMarkers refuses the rollback while a marker stands.
-func TestRunOrderedWithProvisionMarkersRefusesRollback(t *testing.T) {
+// RunOrdered through WithProvisionMarkers leaves the generation pending and the marker standing; nothing is rolled back.
+func TestRunOrderedWithProvisionMarkersStaysPending(t *testing.T) {
 	for name, mk := range map[string]func(t *testing.T) ProvisionMarkers{
 		"mem": func(*testing.T) ProvisionMarkers { return NewMemProvisionMarkers() },
 		"kv":  func(t *testing.T) ProvisionMarkers { return newKVMarkers(t, newKVEnv(t)) },
@@ -113,9 +110,8 @@ func TestRunOrderedWithProvisionMarkersRefusesRollback(t *testing.T) {
 			w.cl.jwts["s2"] = w.j1
 			w.cl.failPush["s2"] = true
 			w.cl.mu.Unlock()
-			_, err := RunOrdered(context.Background(), w.in, w.prov)
-			if !errors.Is(err, ErrProvisioningMarker) {
-				t.Fatalf("err = %v, want ErrProvisioningMarker", err)
+			if _, err := RunOrdered(context.Background(), w.in, w.prov); err != nil {
+				t.Fatal(err)
 			}
 			if _, ok, _ := w.ledger.Pending(); !ok {
 				t.Error("pending was cleared")
@@ -192,7 +188,7 @@ func TestKVProvisionMarkersExpiredListingIsAnError(t *testing.T) {
 	}
 }
 
-// The wrappers keep every optional ledger interface Run looks for, and a rollback through them is recorded as one.
+// The wrappers keep every optional ledger interface Run looks for.
 func TestProvisionWrappersForwardOptionalLedgerInterfaces(t *testing.T) {
 	w := newWorld14(t)
 	check := func(t *testing.T, l Ledger) {
@@ -203,22 +199,8 @@ func TestProvisionWrappersForwardOptionalLedgerInterfaces(t *testing.T) {
 		if _, ok := l.(CommitSizeChecker); !ok {
 			t.Error("not a CommitSizeChecker")
 		}
-		rl, ok := l.(RollbackLedger)
-		if !ok {
-			t.Fatal("not a RollbackLedger")
-		}
-		if err := w.ledger.SetPending(listset.Record{Generation: 2}); err != nil {
-			t.Fatal(err)
-		}
-		const rollback = "rollback-jwt"
-		if err := rl.CommitRollback(rollback); err != nil {
-			t.Fatal(err)
-		}
-		if got, _ := w.ledger.InForceJWT(); got != rollback {
-			t.Errorf("JWT in force = %q, want the rollback JWT", got)
-		}
-		if _, pending, _ := w.ledger.Pending(); pending {
-			t.Error("pending stayed")
+		if _, ok := l.(DetailLedger); !ok {
+			t.Error("not a DetailLedger")
 		}
 	}
 	t.Run("WithProvisionMarkers", func(t *testing.T) { check(t, WithProvisionMarkers(w.ledger, NewMemProvisionMarkers())) })

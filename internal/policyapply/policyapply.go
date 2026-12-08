@@ -10,8 +10,8 @@
 // A template push closes every connection under the changed scoped key (AT-011, ADR 0097), so a witness counts as
 // refused by being closed; a sender that reconnects is bound by the new template. Until all hold the gate reports
 // "not applied", naming the failing servers and senders. When servers hold different generations it reports partial
-// application, each server's generation, and no account-wide policy in force. Converge brings every server to one
-// generation, by finishing the push or pushing the previous generation again, before any policy is reported in force.
+// application, each server's generation, and no account-wide policy in force. Recovery only finishes forward: a
+// server that lacks the target is given the target again, and no write re-pushes an older account record.
 //
 // Probe credentials. mash never holds a sender's seed, so it cannot replay the sender's own credential. A probe is
 // minted by mash under the same group scoped key with the sender's OLD name and OLD tags; under the template
@@ -51,8 +51,7 @@
 // has every key revoked (RemoveSender). RotationsAfterPush builds RunInput.AfterPush for a whole change. The keys it
 // revokes join the gate's revoked keys, and they are the old keys of the senders they were revoked for: Run merges
 // them into the old-key inventory (RunInput.OldKeys), so the gate checks each is in every server's revocation list
-// (old_key_not_revoked) without the caller listing them twice. A rollback must keep them revoked: Converge calls
-// RunInput.SignPrevious with every revoked key and refuses to push a rollback JWT that lacks any. Cost: a narrowing
+// (old_key_not_revoked) without the caller listing them twice. Every later account JWT keeps them revoked. Cost: a narrowing
 // template push briefly disconnects every sender under that group's key (ADR 0097). AT-013 (at013_live_test.go)
 // runs this on the live cluster.
 //
