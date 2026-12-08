@@ -26,10 +26,9 @@ type GroupFile struct {
 	Schema string `json:"schema"`
 	// Owner is the account's owner part.
 	Owner string `json:"owner"`
-	// Generation is the generation this file would become.
-	Generation uint64 `json:"generation"`
-	// Base is the generation the writer based this file on (ListSet.Base).
-	Base       uint64          `json:"base_generation"`
+	// The file carries no generation: the next one is the generation in force plus one, and apply's
+	// --expect-generation states the one the writer meant (REQ-002). "generation" and "base_generation" are unknown
+	// fields like any other.
 	Rules      []FileRule      `json:"rules"`
 	Exceptions []FileException `json:"exceptions"`
 }
@@ -255,7 +254,7 @@ func LowerWithNotes(g GroupFile, endpoints []string) (ListSet, []Note, error) {
 	var notes []Note
 	var ps []Problem
 	bad := func(entry, format string, a ...any) { ps = append(ps, Problem{entry, fmt.Sprintf(format, a...)}) }
-	ls := ListSet{Owner: g.Owner, Base: g.Base}
+	ls := ListSet{Owner: g.Owner}
 
 	// Endpoints.
 	senders := map[string]*SenderLists{}

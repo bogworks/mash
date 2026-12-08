@@ -19,3 +19,11 @@ func TestInstalledEndpointsIgnoresDeletedCreds(t *testing.T) {
 		t.Errorf("installed endpoints: %v", got)
 	}
 }
+
+func TestServerCount(t *testing.T) {
+	for in, want := range map[string]int{"": 0, "tls://a:4222": 1, "tls://a:4222, tls://b:4222,": 2, " , ": 0} {
+		if got := ServerCount(in); got != want {
+			t.Errorf("ServerCount(%q) = %d, want %d", in, got, want)
+		}
+	}
+}
