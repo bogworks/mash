@@ -3,7 +3,6 @@ package policyapply
 import (
 	"context"
 	"errors"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -24,8 +23,7 @@ func applyWorld(t *testing.T) (*world, *MemLedger, ApplyDeps) {
 		t.Fatal(err)
 	}
 	return w, l, ApplyDeps{
-		IssueRecord: rec, ProvisionMarkers: NewMemProvisionMarkers(),
-		Ledger: l, Cluster: w.cluster, Prober: w.prober, Witnesses: w.wit, Signer: in.Signer,
+		IssueRecord: rec, Ledger: l, Cluster: w.cluster, Prober: w.prober, Witnesses: w.wit, Signer: in.Signer,
 		Account: w.k.acctPub, Signers: w.k.signers, Now: fixedNow,
 		AfterPush: func(context.Context) (map[string][]string, []string, string, error) {
 			return map[string][]string{"foo.c.core": {w.k.revoked}}, nil, w.k.build(t, w.c2, w.k.revoked), nil
@@ -328,58 +326,6 @@ func TestOldKeysFromRecord(t *testing.T) {
 	}
 }
 
-// A Provisioner without provisioning markers is refused before anything is signed or pushed: the guard of RunOrdered
-// only works on a ledger that keeps markers, and Apply's plain ledger does not.
-func TestApplyRefusesProvisionerWithoutMarkers(t *testing.T) {
-	_, l, deps := applyWorld(t)
-	deps.ProvisionMarkers = nil
-	ev := &events{}
-	deps.Provisioner = &recProv{ev: ev}
-	signed := false
-	deps.Signer = withSign(deps.Signer, func(listset.Record, *listset.Compiled) (string, error) {
-		signed = true
-		return "", errors.New("signed")
-	})
-	if _, err := Apply(context.Background(), applyReq(), deps); !errors.Is(err, ErrNoProvisionMarkers) {
-		t.Fatalf("err = %v, want ErrNoProvisionMarkers", err)
-	}
-	if signed || len(ev.get()) != 0 {
-		t.Errorf("something ran before the refusal: signed %v, events %v", signed, ev.get())
-	}
-	if rec, _ := l.InForce(); rec.Generation != 1 {
-		t.Errorf("in force = %d", rec.Generation)
-	}
-}
-
-// With deps.ProvisionMarkers set, Apply's run writes a marker before CreateInbox, and clears it on commit.
-func TestApplyWithProvisionMarkersMarksBeforeCreateInbox(t *testing.T) {
-	_, l, deps := applyWorld(t)
-	m := NewMemProvisionMarkers()
-	deps.ProvisionMarkers = m
-	req := applyReq()
-	req.ListSet.Senders = append(req.ListSet.Senders, listset.SenderLists{Sender: "foo.c.new"})
-	var atCreate []string
-	deps.Provisioner = &markSpyProv{create: func(string) { atCreate, _ = m.Provisioning(2) }}
-	st, err := Apply(context.Background(), req, deps)
-	if err != nil {
-		t.Fatalf("apply: %v (%+v)", err, st)
-	}
-	if rec, _ := l.InForce(); rec.Generation != 2 {
-		t.Fatalf("in force = %d, status %+v", rec.Generation, st)
-	}
-	if !slices.Equal(atCreate, []string{"foo.c.new"}) {
-		t.Errorf("markers when CreateInbox ran = %v", atCreate)
-	}
-	if left, _ := m.Provisioning(2); len(left) != 0 {
-		t.Errorf("markers after commit = %v", left)
-	}
-}
-
-type markSpyProv struct{ create func(string) }
-
-func (p *markSpyProv) CreateInbox(_ context.Context, a string) error { p.create(a); return nil }
-func (p *markSpyProv) IssueCredential(context.Context, string) error { return nil }
-
 // OldKeys carries the greatest issue time of a key's revisions, and an incomplete history refuses the inventory.
 func TestOldKeysFromAdminRecordUsesMaxIssued(t *testing.T) {
 	w, _, _ := applyWorld(t)
@@ -406,47 +352,12 @@ func TestOldKeysFromAdminRecordUsesMaxIssued(t *testing.T) {
 	}
 }
 
-// ownMarkersLedger is a MemLedger that keeps its provisioning markers itself.
-type ownMarkersLedger struct {
-	*MemLedger
-	*MemProvisionMarkers
-}
+// dropTargetPushes is how many pushes a server loses: the target and its forward re-push.
+const dropTargetPushes = 2
 
-// A retry with no Provisioner with a marker a crashed run left: nothing is rolled back, the generation stays pending
-// and the marker stands, whether the markers come from deps or from the ledger itself.
-func TestApplyWithoutProvisionerStaysPendingWhileMarkerStands(t *testing.T) {
-	for name, setup := range map[string]func(deps *ApplyDeps, l *MemLedger, pm *MemProvisionMarkers){
-		"deps markers": func(d *ApplyDeps, _ *MemLedger, pm *MemProvisionMarkers) { d.ProvisionMarkers = pm },
-		"ledger markers": func(d *ApplyDeps, l *MemLedger, pm *MemProvisionMarkers) {
-			d.ProvisionMarkers, d.Ledger = nil, ownMarkersLedger{l, pm}
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			w, l, deps := applyWorld(t)
-			pm := NewMemProvisionMarkers()
-			if err := pm.MarkProvisioning("foo.c.new", 2); err != nil {
-				t.Fatal(err)
-			}
-			setup(&deps, l, pm)
-			w.cluster.dropN["s2"] = dropTargetPushes // the gate fails
-			if _, err := Apply(context.Background(), applyReq(), deps); err != nil {
-				t.Fatal(err)
-			}
-			noOlderPush(t, w)
-			if pend, ok, _ := l.Pending(); !ok || pend.Generation != 2 {
-				t.Errorf("pending = %+v %v: the generation must stay pending", pend, ok)
-			}
-			if got, _ := pm.Provisioning(2); !slices.Equal(got, []string{"foo.c.new"}) {
-				t.Errorf("markers = %v, want the marker to stand", got)
-			}
-		})
-	}
-}
-
-// With markers kept and none standing, a failed gate leaves the generation pending: nothing is rolled back.
-func TestApplyWithoutProvisionerStaysPendingWithNoMarker(t *testing.T) {
+// A failed gate with no Provisioner leaves the generation pending: nothing is rolled back.
+func TestApplyWithoutProvisionerStaysPending(t *testing.T) {
 	w, l, deps := applyWorld(t)
-	deps.ProvisionMarkers = NewMemProvisionMarkers()
 	w.cluster.dropN["s2"] = dropTargetPushes
 	if _, err := Apply(context.Background(), applyReq(), deps); err != nil {
 		t.Fatal(err)
@@ -489,26 +400,6 @@ func TestApplyRevokedFutureDatedOldKeyFailsTheGate(t *testing.T) {
 	}
 	if got, _ := l.InForce(); got.Generation != 1 {
 		t.Errorf("in force = %d", got.Generation)
-	}
-}
-
-// Without a Provisioner Apply still needs provisioning markers: a crashed run's inbox is otherwise not tracked.
-func TestApplyRefusesNoProvisionerWithoutMarkers(t *testing.T) {
-	_, l, deps := applyWorld(t)
-	deps.ProvisionMarkers = nil
-	signed := false
-	deps.Signer = withSign(deps.Signer, func(listset.Record, *listset.Compiled) (string, error) {
-		signed = true
-		return "", errors.New("signed")
-	})
-	if _, err := Apply(context.Background(), applyReq(), deps); !errors.Is(err, ErrNoProvisionMarkers) {
-		t.Fatalf("err = %v, want ErrNoProvisionMarkers", err)
-	}
-	if signed {
-		t.Error("signed before the refusal")
-	}
-	if rec, _ := l.InForce(); rec.Generation != 1 {
-		t.Errorf("in force = %d, want 1", rec.Generation)
 	}
 }
 

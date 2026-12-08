@@ -30,13 +30,8 @@ type ApplyRequest struct {
 	BaseGeneration uint64
 }
 
-// ErrNoProvisionMarkers is returned by Apply when neither deps.ProvisionMarkers nor the ledger keeps provisioning
-// markers (with or without a Provisioner): without them a pending generation's inbox is not tracked (REQ-015), so
-// Apply refuses before anything is pushed.
-var ErrNoProvisionMarkers = errors.New("no provisioning markers are kept")
-
 // ApplyDeps is what Apply needs besides the request. Every field but Provisioner, AfterPush and Now
-// is required, and so are ProvisionMarkers unless the Ledger implements them.
+// is required.
 type ApplyDeps struct {
 	// Ledger holds the record in force. To apply on top of a generation it must be a DetailLedger, so the previous
 	// Compiled and the JWT in force (whose revocations are kept) can be read.
@@ -72,15 +67,6 @@ type ApplyDeps struct {
 	ServerLimits []listset.ServerLimits
 	// Provisioner, if set, provisions new addresses inside the run (RunOrdered); if nil, Run is used.
 	Provisioner Provisioner
-	// ProvisionMarkers keeps the provisioning markers of RunOrdered (see ProvisionMarkers). Always required, with or
-	// without a Provisioner, unless Ledger implements ProvisionMarkers itself; otherwise Apply refuses with
-	// ErrNoProvisionMarkers before anything is pushed. Apply always installs the marker guard, also on the run without
-	// a Provisioner: a marker a crashed run left keeps the pending record from being cleared (ErrProvisioningMarker).
-	// A failed run only finishes forward and never rolls back. Apply gives
-	// the run the ledger wrapped with WithProvisionMarkers; DetailLedger and StatusWriter are kept, which are the only
-	// optional interfaces Run and RunOrdered use. The caller's own Ledger value is unchanged, so StatusReader and
-	// RefusalWriter stay available on it.
-	ProvisionMarkers ProvisionMarkers
 	// IssueRecord, if set, is the issue record Apply reads the old-key inventory from (RunInput.OldKeys, see
 	// oldKeysFromRecord). If nil, Apply gives the run no inventory, and refuses (ErrIncompleteInventory) a change with
 	// a credential-only or removed sender, which needs one.
@@ -109,14 +95,6 @@ type ApplyDeps struct {
 // run. With deps.IssueRecord set, OldKeys is built from it (see oldKeysFromRecord); an incomplete inventory is refused before anything is pushed. Apply does not set RunInput.RevokedKeys or PreviousRevoked: keys a narrowing revokes are reported by
 // deps.AfterPush.
 func Apply(ctx context.Context, req ApplyRequest, deps ApplyDeps) (Status, error) {
-	runLedger := deps.Ledger
-	_, own := deps.Ledger.(ProvisionMarkers)
-	switch {
-	case deps.ProvisionMarkers != nil:
-		runLedger = WithProvisionMarkers(deps.Ledger, deps.ProvisionMarkers)
-	case !own:
-		return Status{}, ErrNoProvisionMarkers
-	}
 	cur, err := deps.Ledger.InForce()
 	if err != nil {
 		return Status{}, err
@@ -151,7 +129,7 @@ func Apply(ctx context.Context, req ApplyRequest, deps ApplyDeps) (Status, error
 		return Status{}, err
 	}
 	in := RunInput{
-		Cluster: deps.Cluster, Prober: deps.Prober, Witnesses: deps.Witnesses, Ledger: runLedger,
+		Cluster: deps.Cluster, Prober: deps.Prober, Witnesses: deps.Witnesses, Ledger: deps.Ledger,
 		Account: deps.Account, Inventory: deps.Inventory,
 		ListSet: req.ListSet, Received: req.Received,
 		Previous: prev, Signer: deps.Signer, OldKeys: oldKeys,
@@ -166,8 +144,5 @@ func Apply(ctx context.Context, req ApplyRequest, deps ApplyDeps) (Status, error
 		os, err := RunOrdered(ctx, in, deps.Provisioner)
 		return os.Status, err
 	}
-	// Without a Provisioner there is no remover, but a marker a crashed run left must still keep its generation
-	// pending: nothing is rolled back, a retry only finishes forward.
-	in, _ = withProvisionGuard(in, nil)
 	return Run(ctx, in)
 }
