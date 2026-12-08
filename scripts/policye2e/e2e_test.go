@@ -286,7 +286,7 @@ func TestE2ECrossOwnerRefused(t *testing.T) {
 	d.ensure(ctx, t, devToDev(), nil)
 
 	t.Run("check refuses a rule line naming globex", func(t *testing.T) {
-		doc := groupDoc(99, []listset.FileRule{rule("dev", "globex.dev", "", listset.Mail)}, nil)
+		doc := groupDoc([]listset.FileRule{rule("dev", "globex.dev", "", listset.Mail)}, nil)
 		note("```\n%s\n```", doc)
 		_, _, err := check(doc)
 		if err == nil {
@@ -298,7 +298,7 @@ func TestE2ECrossOwnerRefused(t *testing.T) {
 		}
 	})
 	t.Run("check refuses an exception naming a globex endpoint", func(t *testing.T) {
-		doc := groupDoc(99, devToDev(), []listset.FileException{{From: design, To: ann, Effect: listset.ExceptionAllow}})
+		doc := groupDoc(devToDev(), []listset.FileException{{From: design, To: ann, Effect: listset.ExceptionAllow}})
 		note("```\n%s\n```", doc)
 		_, _, err := check(doc)
 		if err == nil {

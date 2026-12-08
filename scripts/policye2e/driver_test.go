@@ -187,15 +187,15 @@ func rule(from, to, effect string, verbs ...listset.Verb) listset.FileRule {
 	return listset.FileRule{Verbs: verbs, From: from, To: to, Effect: listset.RuleEffect(effect)}
 }
 
-// groupDoc makes the group file (shape C) of generation gen, based on gen-1.
-func groupDoc(gen uint64, rules []listset.FileRule, exc []listset.FileException) []byte {
+// groupDoc makes the group file (shape C). It carries no generation: the next one is the generation in force plus one.
+func groupDoc(rules []listset.FileRule, exc []listset.FileException) []byte {
 	if rules == nil {
 		rules = []listset.FileRule{}
 	}
 	if exc == nil {
 		exc = []listset.FileException{}
 	}
-	b, err := json.MarshalIndent(listset.GroupFile{Schema: listset.GroupsSchema, Owner: "acme", Generation: gen, Base: gen - 1, Rules: rules, Exceptions: exc}, "", "  ")
+	b, err := json.MarshalIndent(listset.GroupFile{Schema: listset.GroupsSchema, Owner: "acme", Rules: rules, Exceptions: exc}, "", "  ")
 	if err != nil {
 		panic(err)
 	}
@@ -229,7 +229,7 @@ func (d *deployment) ensure(ctx context.Context, t *testing.T, rules []listset.F
 	if err != nil {
 		t.Fatal(err)
 	}
-	doc := groupDoc(cur.Generation+1, rules, exc)
+	doc := groupDoc(rules, exc)
 	ls, c, err := check(doc)
 	if err != nil {
 		t.Fatalf("check refused the policy: %v", err)
@@ -321,7 +321,7 @@ func (v *driver) apply(ctx context.Context, doc []byte) (policyapply.Status, err
 	if err := v.iss.UsePartialFrom(v.ledger); err != nil {
 		return policyapply.Status{}, err
 	}
-	st, aerr := policyapply.Apply(ctx, policyapply.ApplyRequest{ListSet: ls, Received: doc, Generation: g.Generation, BaseGeneration: g.Base}, policyapply.ApplyDeps{
+	st, aerr := policyapply.Apply(ctx, policyapply.ApplyRequest{ListSet: ls, Received: doc}, policyapply.ApplyDeps{
 		Ledger: v.ledger, Cluster: v.cl, Prober: prober, Witnesses: wit, Signer: v.iss, Trust: v.trust,
 		Account: v.account, Inventory: 1, Signers: want,
 	})

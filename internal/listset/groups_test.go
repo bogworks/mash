@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-const acmeJSON = `{"schema":"mash.groups/1","owner":"acme","generation":4,"base_generation":3,
+const acmeJSON = `{"schema":"mash.groups/1","owner":"acme",
  "rules":[{"verbs":["mail","prompt"],"from":"ops","to":"dev"},{"verbs":["status","heartbeat"],"from":"*","to":"*"}],
  "exceptions":[{"from":"acme.ops.alice","to":"acme.dev.erin","effect":"allow"}]}`
 
@@ -26,7 +26,7 @@ func decodeAcme(t *testing.T) GroupFile {
 // acmeFile is the acme story without its exception.
 func acmeFile() GroupFile {
 	return GroupFile{
-		Schema: GroupsSchema, Owner: "acme", Generation: 4, Base: 3,
+		Schema: GroupsSchema, Owner: "acme",
 		Rules: []FileRule{
 			{Verbs: []Verb{Mail, Prompt}, From: "ops", To: "dev"},
 			{Verbs: []Verb{Status, Heartbeat}, From: "*", To: "*"},
@@ -64,7 +64,7 @@ func reachOfT(t *testing.T, c *Compiled, sender string, universe []string) map[V
 func TestDecodeGroups(t *testing.T) {
 	g := decodeAcme(t)
 	want := GroupFile{
-		Schema: GroupsSchema, Owner: "acme", Generation: 4, Base: 3,
+		Schema: GroupsSchema, Owner: "acme",
 		Rules: []FileRule{
 			{Verbs: []Verb{Mail, Prompt}, From: "ops", To: "dev"},
 			{Verbs: []Verb{Status, Heartbeat}, From: "*", To: "*"},
@@ -78,6 +78,8 @@ func TestDecodeGroups(t *testing.T) {
 
 func TestDecodeGroupsStrict(t *testing.T) {
 	for name, in := range map[string]string{
+		"generation key":        `{"schema":"mash.groups/1","owner":"acme","generation":4}`,
+		"base_generation key":   `{"schema":"mash.groups/1","owner":"acme","base_generation":3}`,
 		"unknown field":         `{"schema":"mash.groups/1","owner":"acme","rulez":[]}`,
 		"unknown rule field":    `{"schema":"mash.groups/1","owner":"acme","rules":[{"verbs":["mail"],"from":"a","to":"b","why":"x"}]}`,
 		"unknown exception key": `{"schema":"mash.groups/1","owner":"acme","exceptions":[{"from":"a","to":"b","effect":"allow","x":1}]}`,
@@ -102,7 +104,7 @@ func TestLowerAcmeGolden(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := ListSet{
-		Owner: "acme", Base: 3,
+		Owner:    "acme",
 		Switches: append(switches("acme.dev", Closed, Closed, Closed, Closed), switches("acme.ops", Closed, Closed, Closed, Closed)...),
 		Senders: []SenderLists{
 			{Sender: "acme.dev.carol"}, {Sender: "acme.dev.dave"},
