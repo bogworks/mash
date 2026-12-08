@@ -300,10 +300,41 @@ func (s *Session) run(ctx context.Context, lset listset.ListSet, dryRun bool, do
 		// whose template changes. The first policy changes every template, so every sender has one.
 		OpenWitnesses: func(ctx context.Context, prev, target *listset.Compiled, exp policyapply.Expect) (policyapply.Witnesses, error) {
 			creds := WitnessCreds(prev, target, exp)
-			if err := wit.Open(ctx, s.urls, s.mint, creds); err != nil {
+			// A sender the earlier push already settled gets no witness (ADR 0126, #2300). Any read that fails
+			// settles nothing.
+			var settled map[string]bool
+			var servers []string
+			if len(creds) > 0 {
+				if jwts, err := s.cl.AccountJWTs(ctx, s.account); err == nil {
+					in := policyserve.SettleInput{Servers: s.servers, Account: s.account, JWTs: jwts, Prev: prev, Target: target,
+						Signers: want, Removed: exp.RemovedSenders}
+					for _, r := range exp.Removed {
+						if !slices.Contains(in.Reach, r.Sender) {
+							in.Reach = append(in.Reach, r.Sender)
+						}
+					}
+					// A read error of the issue record settles nothing (ADR 0126).
+					if all, err := s.rec.All(ctx); err == nil {
+						in.Issued = all
+						settled = policyserve.SettledSenders(in)
+						for n := range jwts {
+							servers = append(servers, n)
+						}
+						slices.Sort(servers)
+					}
+				}
+			}
+			open := creds
+			if len(settled) > 0 {
+				open = slices.DeleteFunc(slices.Clone(creds), func(c policyapply.ProbeCred) bool { return settled[c.Sender] })
+			}
+			if err := wit.Open(ctx, s.urls, s.mint, open); err != nil {
 				return nil, err
 			}
-			return wit, nil
+			if len(settled) == 0 {
+				return wit, nil
+			}
+			return policyserve.SettledWitnesses{Inner: wit, Servers: servers, Senders: settled}, nil
 		},
 	}
 	st, aerr := do(deps)
