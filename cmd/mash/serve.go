@@ -388,7 +388,7 @@ func serve(parent context.Context, cfg config.Config, cfgErr error, adapter host
 		if waited {
 			notify(fmt.Sprintf("mash: endpoint %s is online; mail is on for this session.", cfg.DisplayName()))
 		}
-		go pingClient(ctx, srv, ep)
+		go pingClient(ctx, srv, ep, mcpPingEvery, mcpPingWait) // read here, not in the goroutine: it is not joined (#2334)
 		go warnLeaseRollup(ctx, ep, stderr)
 		// A credential delivery is handled by the endpoint (ADR 0218); its report line is the session's notice.
 		ep.ReportCredentials(notify)
@@ -809,13 +809,13 @@ func transient(err error) bool {
 	return errors.As(err, &ne) && ne.Timeout()
 }
 
-// pingClient pings the MCP client at once and then every mcpPingEvery until ctx ends, recording each answered ping
-// on ep. An unanswered or still-pending ping records nothing, so mcp_seen ages.
-func pingClient(ctx context.Context, srv *mcp.Server, ep *endpoint.Endpoint) {
-	t := time.NewTicker(mcpPingEvery)
+// pingClient pings the MCP client at once and then every interval until ctx ends, waiting up to wait for each answer and
+// recording each answered ping on ep. An unanswered or still-pending ping records nothing, so mcp_seen ages.
+func pingClient(ctx context.Context, srv *mcp.Server, ep *endpoint.Endpoint, every, wait time.Duration) {
+	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
-		c, cancel := context.WithTimeout(ctx, mcpPingWait)
+		c, cancel := context.WithTimeout(ctx, wait)
 		if srv.Ping(c) == nil {
 			ep.SetMCPSeen(time.Now())
 		}
