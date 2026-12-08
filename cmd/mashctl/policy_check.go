@@ -34,16 +34,25 @@ func policySwitchOn(env func(string) string, lookup config.Lookup) bool {
 
 const policyUsage = `Usage: mashctl policy check FILE [--json] [--detail]
        mashctl policy plan FILE [--offline] [--json] [--detail]
+       mashctl policy apply FILE [--dry-run] [--block-recent-senders]
+                             [--expect-generation N] [--server URL] [--json]
        mashctl policy show [--server URL] [--json] [--detail]
   FILE       the policy file; check reads only this file, no server
   --offline  plan: show what the file compiles to; ask no server
-  --server   show asks these servers; without it, those of config.json
+  --server   plan, apply and show ask these servers; without it, those of
+             config.json
+  --dry-run  apply: print the plan and change nothing
+  --block-recent-senders
+             apply: go on although mail of the last 7 days would be cut off
+  --expect-generation N
+             apply: push nothing unless generation N is in force (0: none)
   --json     print the result as JSON
   --detail   check and plan also print what the file will do (info
              lines); show also prints the endpoints and the latest apply
 Example:
   mashctl policy check policy.json
   mashctl policy plan policy.json --offline
+  mashctl policy apply policy.json --dry-run
   mashctl policy show
 `
 
@@ -81,13 +90,16 @@ func runPolicy(args []string, g cliframe.Global, env func(string) string, lookup
 	if len(args) > 0 && args[0] == "plan" {
 		return runPolicyPlan(args[1:], g, env, lookup, stdout, stderr)
 	}
+	if len(args) > 0 && args[0] == "apply" {
+		return runPolicyApply(args[1:], g, env, lookup, stdout, stderr)
+	}
 	if len(args) > 0 && args[0] == "show" {
 		return runPolicyShow(args[1:], g, env, lookup, stdout, stderr)
 	}
 	if len(args) == 0 || args[0] != "check" {
-		msg := "policy takes a command: check, plan, show"
+		msg := "policy takes a command: check, plan, apply or show"
 		if len(args) > 0 {
-			msg = fmt.Sprintf("unknown policy command %q; the commands are check, plan, show", config.Clean(args[0]))
+			msg = fmt.Sprintf("unknown policy command %q; the commands are check, plan, apply, show", config.Clean(args[0]))
 		}
 		return cliframe.Report(stdout, stderr, cliframe.Usagef("%s", msg).WithHint("mashctl policy check FILE"), jsonOut)
 	}

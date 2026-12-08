@@ -96,6 +96,35 @@ type planReconnect struct {
 // against the policy in force, read from the ledger the admin credentials open. It writes nothing. Exit 0 when there
 // is a plan to show (with nothing different, with changes, and when apply would stop), 1 when no plan can be made.
 func planAgainstServers(file string, res policycheck.Result, low *policycheck.Lowering, g cliframe.Global, env func(string) string, lookup config.Lookup, stdout, stderr io.Writer) int {
+	return planServers(file, res, low, g, env, lookup, stdout, stderr, nil)
+}
+
+// policyLookBack reads the stored mail of the receivers; a test replaces it.
+var policyLookBack = policylookback.Read
+
+// planGoOn is what planServers returns to `apply` when the plan is printed and apply goes on: no exit code.
+const planGoOn = -1
+
+// applyRun carries what `apply` takes from the plan it prints (policy_apply.go): the lowered file, the account the
+// plan was made against, the pending generation and the mail the file would cut off. A nil *applyRun is `plan`.
+type applyRun struct {
+	dry         bool // --dry-run: the plan prints as plan does, its stop warnings and last line included
+	cfg         config.Config
+	next        listset.ListSet
+	inForceGen  uint64
+	pendingGen  uint64 // 0: none pending
+	pendingSame bool   // the pending generation holds this file's content
+	different   bool
+	cuts        []policycutoff.Cut
+	incomplete  bool                   // the look-back could not read all stored mail
+	warnings    []string               // the plan's warnings, for --json
+	planJSON    *policyPlanServersJSON // dry-run with --json: the plan, not written yet
+}
+
+// planServers is planAgainstServers for plan (ap nil) and for apply (ap set). For apply it prints the plan without its
+// last line and without the stop warnings (apply says them as `not applied:`), writes no JSON, and returns planGoOn.
+// A plan that is refused is printed as plan prints it, with its exit code: apply stops there.
+func planServers(file string, res policycheck.Result, low *policycheck.Lowering, g cliframe.Global, env func(string) string, lookup config.Lookup, stdout, stderr io.Writer, ap *applyRun) int {
 	jsonOut, detail := g.JSON, g.Detail
 	offlineHint := "to see what the file compiles to: mashctl policy plan " + config.Clean(file) + " --offline"
 	st, err := openPolicyState(env, lookup, func(cfg config.Config, err error) error {
@@ -154,6 +183,9 @@ func planAgainstServers(file string, res policycheck.Result, low *policycheck.Lo
 	}
 	acctLimit := accountLimit(limits)
 	plan := listset.DryRun(inForce, next, limits)
+	if ap != nil {
+		ap.cfg, ap.next, ap.inForceGen = cfg, next, inForceGen
+	}
 	if plan.Refused {
 		return planRefused(file, cfg.Owner, plan, nextC, acctLimit, jsonOut, stdout, stderr)
 	}
@@ -200,7 +232,7 @@ func planAgainstServers(file string, res policycheck.Result, low *policycheck.Lo
 	}
 
 	// Mail that would be cut off: the look-back reads the stored mail of the receivers.
-	look, lerr := policylookback.Read(st.ctx, st.adm, receivers, time.Now())
+	look, lerr := policyLookBack(st.ctx, st.adm, receivers, time.Now())
 	var cuts []policycutoff.Cut
 	var stop []string
 	if lerr != nil {
@@ -226,8 +258,14 @@ func planAgainstServers(file string, res policycheck.Result, low *policycheck.Lo
 	}
 
 	// Whether apply would be stopped by a pending generation made from another file.
-	if c := st.capt; c.hasPending && c.pending.Generation == inForceGen+1 && c.pending.Content != pendingDigest(next, inForceGen) {
-		warns = append(warns, fmt.Sprintf("apply will stop: generation %d is pending, made from another file; finish it by applying the same file again: mashctl policy apply %s", c.pending.Generation, cleanFile))
+	if c := st.capt; c.hasPending && c.pending.Generation == inForceGen+1 {
+		same := c.pending.Content == pendingDigest(next, inForceGen)
+		if ap != nil {
+			ap.pendingGen, ap.pendingSame = c.pending.Generation, same
+		}
+		if !same && ap == nil {
+			warns = append(warns, fmt.Sprintf("apply will stop: generation %d is pending, made from another file; finish it by applying the same file again: mashctl policy apply %s", c.pending.Generation, cleanFile))
+		}
 	}
 
 	for _, u := range listset.UncoveredGroups(low.File, addrs) {
@@ -262,6 +300,10 @@ func planAgainstServers(file string, res policycheck.Result, low *policycheck.Lo
 		sum.Reconnects += len(r.Endpoints)
 	}
 	different := len(changes) > 0 || len(gained) > 0 || len(lost) > 0 || len(reconnects) > 0
+	showStop := ap == nil || ap.dry
+	if ap != nil {
+		ap.different, ap.cuts, ap.incomplete = different, cuts, incomplete
+	}
 
 	if jsonOut {
 		out := policyPlanServersJSON{File: file, Valid: true, Compared: true, Owner: cfg.Owner,
@@ -278,8 +320,15 @@ func planAgainstServers(file string, res policycheck.Result, low *policycheck.Lo
 				out.Warnings = append(out.Warnings, d.Headline())
 			}
 		}
-		out.Warnings = append(out.Warnings, stop...)
+		if showStop {
+			out.Warnings = append(out.Warnings, stop...)
+		}
 		out.Warnings = append(out.Warnings, warns...)
+		if ap != nil {
+			ap.warnings = out.Warnings
+			ap.planJSON = &out
+			return planGoOn
+		}
 		writeJSON(stdout, out)
 		return 0
 	}
@@ -291,6 +340,9 @@ func planAgainstServers(file string, res policycheck.Result, low *policycheck.Lo
 		fmt.Fprintln(stderr, "info: nothing in force: every pair is open today; planned against that, so the plan shows the reach the file takes away")
 	}
 	for _, l := range stop {
+		if !showStop {
+			break
+		}
 		if strings.HasPrefix(l, " ") {
 			fmt.Fprintln(stderr, wrapLine(l))
 			continue
@@ -298,7 +350,9 @@ func planAgainstServers(file string, res policycheck.Result, low *policycheck.Lo
 		fmt.Fprintln(stderr, "warning: "+l)
 	}
 	for _, h := range cutHints {
-		fmt.Fprintln(stderr, h)
+		if showStop {
+			fmt.Fprintln(stderr, h)
+		}
 	}
 	for _, w := range warns {
 		if strings.HasPrefix(w, " ") || strings.HasPrefix(w, "in ") {
@@ -350,6 +404,9 @@ func planAgainstServers(file string, res policycheck.Result, low *policycheck.Lo
 		fmt.Fprintf(stdout, "plan: nothing to change; %s compiles to no rule and no exception\n", cleanFile)
 	} else {
 		fmt.Fprintf(stdout, "plan: nothing differs; generation %d in force matches %s\n", inForceGen, cleanFile)
+	}
+	if ap != nil {
+		return planGoOn
 	}
 	fmt.Fprintln(stdout, planLastLine)
 	return 0
