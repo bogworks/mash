@@ -223,6 +223,8 @@ type policyShowJSON struct {
 	Warnings          []policyShowWarning `json:"warnings"`
 	Endpoints         map[string][]string `json:"endpoints,omitempty"`
 	Latest            *policyShowLatest   `json:"latest_attempt,omitempty"`
+	// PendingFileSHA256 is "sha256:<hex>" of the file the pending generation was made from; absent with none pending.
+	PendingFileSHA256 string `json:"pending_file_sha256,omitempty"`
 }
 
 // ledgerCapture is the Reader of policydoc with a copy of what it read, so one read of the ledger feeds both
@@ -392,6 +394,9 @@ func buildPolicyShow(cfg config.Config, res policydoc.ShowResult, c *ledgerCaptu
 	if c.hasPending && c.pending.Generation > target {
 		p := c.pending.Generation
 		v.PendingGeneration, target = &p, p
+		if !c.pending.Received.IsZero() {
+			v.PendingFileSHA256 = c.pending.Received.String()
+		}
 	}
 	var comp *listset.Compiled
 	if res.ListSetInForce {
@@ -701,6 +706,12 @@ func renderPolicyShow(v policyShowJSON, detail bool) string {
 	}
 	for _, s := range v.Servers {
 		line("  " + serverText(s, v, dup[s.Server] > 1))
+	}
+	if hex, ok := strings.CutPrefix(v.PendingFileSHA256, "sha256:"); ok && hex != "" {
+		if !detail && len(hex) > 8 {
+			hex = hex[:8] + "..."
+		}
+		line("  made from a file with sha256 " + hex)
 	}
 	if v.Size == nil {
 		return b.String()
