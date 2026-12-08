@@ -67,12 +67,12 @@ func (d *deployment) wantShown(ctx context.Context, t *testing.T, gen, pending u
 func wantOut(t *testing.T, what string, r result, rc int, parts ...string) {
 	t.Helper()
 	if r.RC != rc {
-		t.Errorf("%s: exit %d, want %d", what, r.RC, rc)
+		t.Errorf("%s: exit %d, want %d; output:\n%s", what, r.RC, rc, r.Out)
 		return
 	}
 	for _, p := range parts {
 		if !strings.Contains(r.Out, p) {
-			t.Errorf("%s: the output does not say %q", what, p)
+			t.Errorf("%s: the output does not say %q; output:\n%s", what, p, r.Out)
 			return
 		}
 	}
