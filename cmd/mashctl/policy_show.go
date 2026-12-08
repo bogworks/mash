@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
@@ -416,7 +415,7 @@ func buildPolicyShow(cfg config.Config, res policydoc.ShowResult, c *ledgerCaptu
 			v.Servers = append(v.Servers, policyShowServer{Server: s.Server, Gen: s.Generation})
 		}
 	} else {
-		recGen := serverGenerations(recs, comp, h.InForceGeneration, applied.InForce, v.PendingGeneration, applied.Pending)
+		recGen := serverGenerations(recs, h.InForceGeneration, applied.InForce, v.PendingGeneration, applied.Pending)
 		up := true
 		answering := map[string]int{}
 		for _, sv := range recs.Servers {
@@ -496,96 +495,33 @@ func buildPolicyShow(cfg config.Config, res policydoc.ShowResult, c *ledgerCaptu
 	return v, warns, nil
 }
 
-// serverGenerations maps the account JWT each server applies to a generation, by server ID, the way the gate does
-// (internal/policyapply gate: GenerationOf): the JWT carries no marker, so it is matched by its content and signing
-// keys against the candidates the ledger holds, not byte for byte. A server whose JWT gained revocations after the
-// commit (the apply gate's probe revocations re-sign the account JWT) is still on the generation. The generation in
-// force is a candidate built from its stored list set and the signing keys of the JWT the ledger committed for it
-// (inForceCandidate), so a JWT with other or extra signing keys, or other permissions, is not read as it; with no
-// such JWT stored it is not proved. A server also keeps every revocation of the committed JWT, each at a time no
-// earlier than committed (policyapply.KeepsRevocations, the check the apply makes before a push), or it is not on the
-// generation: GenerationOf does not look at revocations. The pending one is matched exactly, the server's JWT being
-// the pushed one, whole: the ledger keeps no list set for it to build a candidate from, and its claims ID alone can
-// hide changed permissions. A server whose JWT is none of these, or that holds none, is absent: its generation is
-// not proved.
-func serverGenerations(recs *policyServerRecords, inForce *listset.Compiled, inForceGen uint64, inForceJWT string, pending *uint64, pendingJWT string) map[string]*uint64 {
-	var cand []policyapply.Candidate
-	if inForce != nil {
-		if c, ok := inForceCandidate(inForceGen, inForce, inForceJWT); ok {
-			cand = []policyapply.Candidate{c}
-		}
-	}
+// serverGenerations maps the account JWT each server applies to a generation, by server ID. A server is on the
+// generation in force when policyapply.HoldsCommitted(its JWT, the committed JWT) is true: it holds the committed
+// JWT, or the committed JWT with revocations added since (the apply gate's probe revocations re-sign the account JWT
+// after the commit). That is every claim equal but the claims ID, the issued-at time and the revocations, with every
+// committed revocation kept at no earlier time; extra revocations are allowed, any other changed claim (a limit, a
+// signing key, its scope or permissions) is not the generation (ADR 0234, amending ADR 0117). The pending generation
+// is matched exactly: the server's JWT is the pushed one, whole. A server whose JWT is neither, or that holds none or
+// one that does not decode, is absent: its generation is not proved.
+func serverGenerations(recs *policyServerRecords, inForceGen uint64, inForceJWT string, pending *uint64, pendingJWT string) map[string]*uint64 {
 	out := map[string]*uint64{}
 	for _, sv := range recs.Servers {
 		if sv.JWT == "" {
-			continue
-		}
-		if _, err := jwt.DecodeAccountClaims(sv.JWT); err != nil {
 			continue
 		}
 		var g uint64
 		switch {
 		case pending != nil && pendingJWT != "" && sv.JWT == pendingJWT:
 			g = *pending
-		case len(cand) > 0:
-			var ok bool
-			if g, ok = policyapply.GenerationOf(sv.JWT, cand); !ok {
-				continue
-			}
-			if policyapply.KeepsRevocations(inForceJWT, true, sv.JWT) != nil {
-				continue
-			}
 		default:
-			continue
+			if ok, _ := policyapply.HoldsCommitted(sv.JWT, inForceJWT); !ok {
+				continue
+			}
+			g = inForceGen
 		}
 		out[sv.ID] = &g
 	}
 	return out
-}
-
-// inForceCandidate is the generation in force as the gate reads it, with the expected signers taken from the account
-// JWT the ledger committed for it. The gate gets its Signers, Kept, Foreign and Plain from the key store through the
-// apply's signer; show has no key store to ask, so the committed JWT is the expectation: each endpoint's scoped key
-// (Signers), the scoped keys of other roles (Kept), another tool's scoped keys (Foreign) and the plain keys (Plain).
-// A server whose JWT carries other or extra signing keys does not match. ok is false when the ledger holds no such
-// JWT, or it does not decode, or an endpoint has no key or two in it.
-func inForceCandidate(gen uint64, comp *listset.Compiled, tok string) (policyapply.Candidate, bool) {
-	if tok == "" {
-		return policyapply.Candidate{}, false
-	}
-	claims, err := jwt.DecodeAccountClaims(tok)
-	if err != nil {
-		return policyapply.Candidate{}, false
-	}
-	own := map[string]bool{}
-	for _, t := range comp.Endpoints {
-		own[t.Sender] = true
-	}
-	c := policyapply.Candidate{Generation: gen, Compiled: comp, Signers: map[string]string{}, Kept: map[string]string{}, Foreign: map[string]string{}, Plain: policyapply.PlainKeys(claims)}
-	for _, k := range claims.SigningKeys.Keys() {
-		sc, _ := claims.SigningKeys.GetScope(k)
-		if sc == nil {
-			continue
-		}
-		us, isUser := sc.(*jwt.UserScope)
-		switch {
-		case !isUser || us == nil:
-			c.Foreign[k] = policyapply.ScopeKey(sc)
-		case own[us.Role]:
-			if _, dup := c.Signers[us.Role]; dup {
-				return policyapply.Candidate{}, false
-			}
-			c.Signers[us.Role] = k
-		default:
-			c.Kept[us.Role] = k
-		}
-	}
-	for r := range own {
-		if c.Signers[r] == "" {
-			return policyapply.Candidate{}, false
-		}
-	}
-	return c, true
 }
 
 // groupRuleOne is one verb of one group rule with bare group names ("*" for every group).

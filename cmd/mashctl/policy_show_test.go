@@ -786,8 +786,8 @@ func TestShowOtherSigningKeysAreNotTheGeneration(t *testing.T) {
 }
 
 // TestShowServerJWTWithLaterRevocationIsOnTheGeneration: the apply gate's probe revocations re-sign the account JWT
-// after the commit, so a server holds the committed JWT plus a revocation. The match is the gate's, by content and
-// signing keys: every server is on the generation and it is in force (#2327).
+// after the commit, so a server holds the committed JWT plus a revocation: every server is on the generation and it
+// is in force (#2327).
 func TestShowServerJWTWithLaterRevocationIsOnTheGeneration(t *testing.T) {
 	s := newShowEnv(t, true)
 	s.state(2, 0, policyapply.StateApplied, showServer{"nats1", gp(2)}, showServer{"nats2", gp(2)})
@@ -864,6 +864,41 @@ func TestShowServerJWTWithAnEarlierRevocationIsNotTheGeneration(t *testing.T) {
 	committed := s.jwtFor(2)
 	earlier := showResigned(t, committed, showRevokeKeyAt(key, 1600000000))
 	showNotOnGeneration(t, s, committed, earlier)
+}
+
+// TestShowOtherAccountLimitIsNotTheGeneration: the committed JWT re-signed with another account limit (and a
+// revocation) differs in more than revocations: not the generation.
+func TestShowOtherAccountLimitIsNotTheGeneration(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.state(2, 0, policyapply.StateApplied, showServer{"nats1", gp(2)}, showServer{"nats2", gp(2)})
+	committed := s.jwtFor(2)
+	limited := showResigned(t, committed, func(c *jwt.AccountClaims) {
+		showRevoke(c)
+		c.Limits.Conn = 7
+	})
+	showNotOnGeneration(t, s, showResigned(t, committed, showRevoke), limited)
+}
+
+// TestShowForeignScopedKeyOfAnEndpointRoleHeldExactlyIsOnTheGeneration: the committed JWT carries a scoped key of
+// another tool whose role equals an endpoint's; servers holding exactly that JWT are on the generation.
+func TestShowForeignScopedKeyOfAnEndpointRoleHeldExactlyIsOnTheGeneration(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.inForceEdit = func(c *jwt.AccountClaims) {
+		sk, _ := nkeys.CreateAccount()
+		sc := jwt.NewUserScope()
+		sc.Key, _ = sk.PublicKey()
+		sc.Role = "o.ops.alice"
+		sc.Template.Permissions.Pub.Allow = jwt.StringList{"other.tool.>"}
+		c.SigningKeys.AddScopedSigner(sc)
+	}
+	s.state(2, 0, policyapply.StateApplied, showServer{"nats1", gp(2)}, showServer{"nats2", gp(2)})
+	committed := s.jwtFor(2)
+	s.showSetServerJWTs(map[string]string{"nats1": committed, "nats2": committed})
+	jout, _, _ := s.run("policy", "show", "--json")
+	var v policyShowJSON
+	if err := json.Unmarshal([]byte(jout), &v); err != nil || !v.InForce || v.ServersOnTarget != 2 || v.ServersTotal != 2 {
+		t.Errorf("%v %+v\n%s", err, v, jout)
+	}
 }
 
 // TestShowPendingNeedsTheExactPushedJWT: a server holding exactly the pending JWT is on the pending generation; one
