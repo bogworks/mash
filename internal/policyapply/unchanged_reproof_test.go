@@ -187,3 +187,20 @@ func TestUnchangedReproofIdleServerStoredCountMismatch(t *testing.T) {
 		t.Fatalf("%+v %v", st, err)
 	}
 }
+
+// A responder outside the judged servers answers the lookup too: the lookup is not stopped at the judged count, so the
+// extra reply is seen and no stored record is tied to the idle server (a fast stray reply must not stand in for the
+// idle server's own, stale one).
+func TestUnchangedReproofIdleServerUnidentifiedResponder(t *testing.T) {
+	w, _, revoked, deps := reproofWorld(t)
+	newer := w.k.buildAt(t, w.c1, map[string]int64{revoked: 1000, freshUserPub(t): 2000})
+	w.cluster.jwts["s2"] = "" // has not loaded the account
+	w.cluster.stored = map[string]string{"s1": newer, "s2": newer, "s3": newer}
+	st, err := reproof(deps)
+	if err == nil || st.State != StatePartial {
+		t.Fatalf("%+v %v", st, err)
+	}
+	if st.Proof != nil && len(st.Proof.ByStored) != 0 {
+		t.Errorf("proved by stored record: %+v", st.Proof)
+	}
+}

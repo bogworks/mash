@@ -441,8 +441,9 @@ func proveHeld(ctx context.Context, deps ApplyDeps, tok string, set apply.Server
 	if len(idle) == 0 {
 		return p, nil
 	}
-	// A lookup error leaves them as they are.
-	stored, lerr := deps.Cluster.LookupAll(ctx, deps.Account, len(set.Names))
+	// A lookup error leaves them as they are. More replies than judged servers is an unidentified responder (as in the
+	// proof of the write): no stored record is then tied to the idle server.
+	stored, lerr := deps.Cluster.LookupAll(ctx, deps.Account, apply.LookupFullWindow) // the full window: a reply never stops it early
 	if lerr != nil || len(stored) != len(set.Names) {
 		return p, nil
 	}
