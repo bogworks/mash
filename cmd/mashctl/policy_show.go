@@ -24,6 +24,7 @@ import (
 	"github.com/bogworks/mash/internal/policy"
 	"github.com/bogworks/mash/internal/policyapply"
 	"github.com/bogworks/mash/internal/policydoc"
+	"github.com/bogworks/mash/internal/policyserve"
 )
 
 // showWidth is the longest line show prints (REQ-012: context lines are under 80 columns).
@@ -47,6 +48,10 @@ type policyServerRecords struct {
 	// member that answered neither the ping nor ACCOUNTZ is then not hiding: without this, a silent server that the
 	// status never recorded would leave every server shown "in force".
 	Complete bool
+	// Limits are the size limits the servers report, read as the engine reads them (policyserve.ReadServers);
+	// LimitsErr says why they are not known, when the servers did not all report.
+	Limits    []listset.ServerLimits
+	LimitsErr error
 }
 
 // policyServersAnswering asks each server, through the system account, which account record it applies
@@ -91,6 +96,12 @@ var policyServersAnswering = func(ctx context.Context, cfg config.Config, env fu
 		sv.JWT = r.JWT
 	}
 	out := policyServerRecords{Complete: complete}
+	infos, lerr := policyserve.ReadServers(ctx, nc, max(serverCount(cfg), len(order), 1))
+	if lerr != nil {
+		out.LimitsErr = lerr
+	} else {
+		out.Limits = policyserve.Limits(infos)
+	}
 	for _, id := range order {
 		out.Servers = append(out.Servers, *byID[id])
 	}

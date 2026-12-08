@@ -4,12 +4,14 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/listset"
 	"github.com/bogworks/mash/internal/policyapply"
 	"github.com/bogworks/mash/internal/policycutoff"
@@ -72,18 +74,17 @@ func TestPlanServersEmptyPolicy(t *testing.T) {
 		"servers: " + p.e.URL + " (from MASH_SERVER)\n",
 		"  add     rule ops -> dev: mail, prompt\n",
 		"  add     exception o.ops.alice -> o.dev.carol\n          denies mail, prompt\n",
-		"reach gained: ops -> dev, prompt (3 of 4 pairs)\n",
+		"reach lost:   o.ops.alice -> o.dev.carol, prompt\n",
 		"size: ",
-		"plan: 2 to add, 0 to change, 0 to remove; 6 pairs gain reach, 0 lose it\n",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in:\n%s", want, out)
 		}
 	}
-	if strings.Contains(out, "reach lost") || !strings.HasSuffix(out, "nothing was changed\n") {
+	if strings.Contains(out, "reach gained") || !strings.HasSuffix(out, "nothing was changed\n") {
 		t.Errorf("stdout:\n%s", out)
 	}
-	if !strings.Contains(errb, "info: no policy is in force; planned against the empty policy\n") {
+	if !strings.Contains(errb, "info: nothing in force: every pair is open today;") {
 		t.Errorf("stderr %q", errb)
 	}
 	if !strings.Contains(errb, "warning: group qa is in no rule: 1 endpoint denied mail and prompt both ways\n") {
@@ -263,12 +264,12 @@ func TestPlanServersSizeLine(t *testing.T) {
 func TestPlanRefusedExitsOne(t *testing.T) {
 	plan := listset.Plan{Refused: true, Refusals: []listset.Refusal{{Stage: listset.StageCheck, Entry: "rule 1", Reason: "it reaches nobody"}}}
 	var out, errb bytes.Buffer
-	code := planRefused("policy.json", "o", plan, nil, nil, false, &out, &errb)
+	code := planRefused("policy.json", "o", plan, nil, 0, false, &out, &errb)
 	if code != 1 || out.Len() != 0 || !strings.HasPrefix(errb.String(), "  [check] rule 1: it reaches nobody\nerror: policy.json is refused; nothing was changed\n") {
 		t.Errorf("exit %d\nstdout %q\nstderr %q", code, out.String(), errb.String())
 	}
 	out.Reset()
-	if code := planRefused("policy.json", "o", plan, nil, nil, true, &out, &errb); code != 1 || !strings.Contains(out.String(), `"refused":true`) {
+	if code := planRefused("policy.json", "o", plan, nil, 0, true, &out, &errb); code != 1 || !strings.Contains(out.String(), `"refused":true`) {
 		t.Errorf("--json exit %d: %s", code, out.String())
 	}
 }
@@ -295,5 +296,115 @@ hint: to cut it off anyway: mashctl policy apply policy.json --block-recent-send
 	got = strings.Join(cutoffHints("policy.json", []policycutoff.Cut{{From: bob, To: alice, Count: 1}, {From: carol, To: alice, Count: 2}}, denied), "\n")
 	if strings.Contains(got, `"effect": "allow"`) || !strings.Contains(got, "a deny in policy.json stops o.dev.bob -> o.ops.alice, o.dev.carol -> o.ops.alice") {
 		t.Errorf("got:\n%s", got)
+	}
+}
+
+// withLimits makes the servers report these size limits, on top of what answering set up.
+func (p *planFixture) withLimits(l ...listset.ServerLimits) {
+	p.t.Helper()
+	prev := policyServersAnswering
+	p.t.Cleanup(func() { policyServersAnswering = prev })
+	policyServersAnswering = func(ctx context.Context, cfg config.Config, env func(string) string, account string) (policyServerRecords, error) {
+		r, err := prev(ctx, cfg, env, account)
+		r.Limits = l
+		return r, err
+	}
+}
+
+// With nothing in force every pair is open, so a first policy only loses reach, and every endpoint reconnects.
+func TestPlanServersFirstPolicyLosesReach(t *testing.T) {
+	p := newPlanFixture(t)
+	p.state(0, 0, "")
+	p.answering("nats1", "nats2")
+	p.file("policy.json", planSameFile)
+	out, errb, code := p.run("policy", "plan", "policy.json")
+	if code != 0 {
+		t.Fatalf("exit %d\n%s\n%s", code, out, errb)
+	}
+	if strings.Contains(out, "reach gained") {
+		t.Errorf("a first policy gains no reach:\n%s", out)
+	}
+	for _, want := range []string{
+		"reach lost:   o.ops.alice -> o.dev.carol, mail\n",
+		"reach lost:   o.ops.alice -> o.dev.carol, prompt\n",
+		"reach lost:   dev -> ops, mail (4 pairs)\n",
+		"reach lost:   qa -> ops, mail (2 pairs)\n",
+		"reach lost:   ops -> qa, mail (2 pairs)\n",
+		"reconnects: 5 endpoints get new rules (dev: 2, ops: 2, qa: 1)\n",
+		"0 pairs gain reach, ",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+	jout, _, code := p.run("policy", "plan", "policy.json", "--json")
+	if code != 0 {
+		t.Fatalf("exit %d\n%s", code, jout)
+	}
+	var m struct {
+		Gained     []planReach     `json:"reach_gained"`
+		Lost       []planReach     `json:"reach_lost"`
+		Reconnects []planReconnect `json:"reconnects"`
+		Summary    planSummary     `json:"summary"`
+	}
+	if err := json.Unmarshal([]byte(jout), &m); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Gained) != 0 || len(m.Lost) == 0 || len(m.Reconnects) != 3 || m.Summary.Reconnects != 5 || m.Summary.PairsGain != 0 || m.Summary.PairsLose == 0 {
+		t.Errorf("json: %+v", m)
+	}
+}
+
+// The size check runs against the limits the servers report, not the nats-server defaults: a server whose connect
+// line is smaller than the defaults refuses a file the defaults accept, a larger one accepts it, and with the servers
+// not asked the defaults apply and the plan says so. (The test server cannot hold enough endpoints to push a file
+// past the 4096-byte default, so the refusing limit is the smaller one.)
+func TestPlanServersUsesServerLimits(t *testing.T) {
+	p := newPlanFixture(t)
+	p.state(0, 0, "")
+	p.answering("nats1")
+	p.file("policy.json", planSameFile)
+	p.withLimits(listset.ServerLimits{Server: "nats1", MaxConnectLine: 300, MaxAccountJWT: 1 << 20})
+	out, errb, code := p.run("policy", "plan", "policy.json")
+	if code != 1 || !strings.Contains(errb, "connect line") || !strings.Contains(errb, "limit of server") {
+		t.Fatalf("a 300-byte connect line should refuse: exit %d\n%s\n%s", code, out, errb)
+	}
+	p.withLimits(listset.ServerLimits{Server: "nats1", MaxConnectLine: 1 << 20, MaxAccountJWT: 1 << 20})
+	out, errb, code = p.run("policy", "plan", "policy.json")
+	if code != 0 || strings.Contains(errb, "connect line") || strings.Contains(errb, "nats-server defaults") {
+		t.Fatalf("larger limits should fit: exit %d\n%s\n%s", code, out, errb)
+	}
+	// a smaller account limit shows in the size line
+	p.withLimits(listset.ServerLimits{Server: "nats1", MaxConnectLine: 1 << 20, MaxAccountJWT: 512 << 10})
+	out, _, code = p.run("policy", "plan", "policy.json")
+	if code != 0 || !strings.Contains(out, " of 512 KiB") {
+		t.Errorf("exit %d\n%s", code, out)
+	}
+	// servers that answered without limits, and servers not asked: defaults, said so
+	p.withLimits()
+	_, errb, code = p.run("policy", "plan", "policy.json")
+	if code != 0 || !strings.Contains(errb, "the servers reported no limits, so the size check uses the nats-server defaults") {
+		t.Errorf("exit %d\n%s", code, errb)
+	}
+	notAsked(t)
+	_, errb, code = p.run("policy", "plan", "policy.json")
+	if code != 0 || !strings.Contains(errb, "the servers were not asked, so the size check uses the nats-server defaults") {
+		t.Errorf("exit %d\n%s", code, errb)
+	}
+}
+
+func TestAccountLimit(t *testing.T) {
+	for _, c := range []struct {
+		in   []listset.ServerLimits
+		want int
+	}{
+		{nil, 0},
+		{[]listset.ServerLimits{{MaxAccountJWT: 512 << 10}, {MaxAccountJWT: 64 << 10}}, 64 << 10},
+		{[]listset.ServerLimits{{MaxAccountJWT: 8 << 20}}, listset.DefaultMaxAccountJWT},
+		{[]listset.ServerLimits{{}}, listset.DefaultMaxAccountJWT},
+	} {
+		if got := accountLimit(c.in); got != c.want {
+			t.Errorf("accountLimit(%v) = %d, want %d", c.in, got, c.want)
+		}
 	}
 }

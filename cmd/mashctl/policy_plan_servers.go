@@ -146,9 +146,16 @@ func planAgainstServers(file string, res policycheck.Result, low *policycheck.Lo
 	if st.res.ListSetInForce {
 		inForce = &st.capt.ls
 	}
-	plan := listset.DryRun(inForce, next, nil)
+	// The size check runs against the limits the servers report, as the engine's does; only when the servers were
+	// not asked, or did not all report, are the nats-server defaults used, and the plan says so.
+	limits, limitsWarn := planLimits(st)
+	if limitsWarn != "" {
+		warns = append(warns, limitsWarn)
+	}
+	acctLimit := accountLimit(limits)
+	plan := listset.DryRun(inForce, next, limits)
 	if plan.Refused {
-		return planRefused(file, cfg.Owner, plan, nextC, st, jsonOut, stdout, stderr)
+		return planRefused(file, cfg.Owner, plan, nextC, acctLimit, jsonOut, stdout, stderr)
 	}
 
 	// What is different: the entries, the reach they give, and the templates that change.
@@ -163,7 +170,16 @@ func planAgainstServers(file string, res policycheck.Result, low *policycheck.Lo
 	newRules, newExc := policyShowEntries(&nv)
 	changes := diffEntries(append(oldRules, oldExc...), append(newRules, newExc...))
 	gained, lost := reachLines(plan.Receivers, inForce != nil, groupSizes(addrs, inForce))
-	reconnects := reconnectGroups(plan.Endpoints)
+	if inForce == nil {
+		// Nothing in force: every same-owner pair is open for every verb today (the 0.5.x baseline, REQ-006), so a
+		// first policy only takes reach away, and the first apply changes every endpoint's template.
+		var err error
+		if lost, err = firstPolicyLost(nextC, addrs); err != nil {
+			return cliframe.Report(stdout, stderr, cliframe.Failf("cannot read the plan: %s", config.Clean(err.Error())), jsonOut)
+		}
+		gained = []planReach{} // the file cannot grant more than open
+	}
+	reconnects := reconnectGroups(plan.Endpoints, inForce == nil)
 
 	v, _, err := buildPolicyShow(cfg, st.res, st.capt, st.probed, st.jwts, false)
 	if err != nil {
@@ -178,7 +194,7 @@ func planAgainstServers(file string, res policycheck.Result, low *policycheck.Lo
 			revs = len(c.Revocations)
 		}
 	}
-	es, err := listset.MeasureEndpoints(nextC, revs, 0)
+	es, err := listset.MeasureEndpoints(nextC, revs, acctLimit)
 	if err != nil {
 		return cliframe.Report(stdout, stderr, cliframe.Failf("cannot measure the account: %s", config.Clean(err.Error())), jsonOut)
 	}
@@ -209,7 +225,7 @@ func planAgainstServers(file string, res policycheck.Result, low *policycheck.Lo
 
 	// Whether apply would be stopped by a pending generation made from another file.
 	if c := st.capt; c.hasPending && c.pending.Generation == inForceGen+1 && c.pending.Content != listset.DigestListSet(next) {
-		warns = append(warns, fmt.Sprintf("apply will stop: generation %d is pending, made from another file; finish it first: mashctl policy apply --finish", c.pending.Generation))
+		warns = append(warns, fmt.Sprintf("apply will stop: generation %d is pending, made from another file; finish it by applying the same file again: mashctl policy apply %s", c.pending.Generation, cleanFile))
 	}
 
 	for _, u := range listset.UncoveredGroups(low.File, addrs) {
@@ -269,8 +285,8 @@ func planAgainstServers(file string, res policycheck.Result, low *policycheck.Lo
 	for _, l := range res.Lines(detail) {
 		fmt.Fprintln(stderr, l)
 	}
-	if inForceGen == 0 {
-		fmt.Fprintln(stderr, "info: no policy is in force; planned against the empty policy")
+	if inForce == nil {
+		fmt.Fprintln(stderr, "info: nothing in force: every pair is open today; planned against that, so the plan shows the reach the file takes away")
 	}
 	for _, l := range stop {
 		if strings.HasPrefix(l, " ") {
@@ -339,7 +355,7 @@ func planAgainstServers(file string, res policycheck.Result, low *policycheck.Lo
 
 // planRefused prints a plan the engine refuses: the account is over its limit (the stop of REQ-019), or an entry is
 // refused. Nothing was changed, and the exit is 1.
-func planRefused(file, owner string, plan listset.Plan, c *listset.Compiled, st *policyState, jsonOut bool, stdout, stderr io.Writer) int {
+func planRefused(file, owner string, plan listset.Plan, c *listset.Compiled, limit int, jsonOut bool, stdout, stderr io.Writer) int {
 	var lines []string
 	for _, r := range plan.Refusals {
 		lines = append(lines, fmt.Sprintf("  [%s] %s: %s", r.Stage, r.Entry, r.Reason))
@@ -347,7 +363,7 @@ func planRefused(file, owner string, plan listset.Plan, c *listset.Compiled, st 
 	var head string
 	var hint error
 	if i := slices.IndexFunc(plan.Refusals, func(r listset.Refusal) bool { return r.Stage == listset.StageSize }); i >= 0 {
-		if es, err := listset.MeasureEndpoints(c, 0, 0); err == nil && es.AccountBytes > es.Limit {
+		if es, err := listset.MeasureEndpoints(c, 0, limit); err == nil && es.AccountBytes > es.Limit {
 			head = strings.TrimPrefix(listset.StopMessage(owner, es.AccountBytes, es.Limit, config.Clean(file)), "not applied: ")
 		}
 	}
@@ -560,10 +576,11 @@ func reachText(r planReach) string {
 }
 
 // reconnectGroups lists, per group, the endpoints whose template changes: each is closed once and reconnects.
-func reconnectGroups(eps []listset.EndpointChange) []planReconnect {
+// With nothing in force (first) every endpoint is added, and each reconnects: the first policy changes every template.
+func reconnectGroups(eps []listset.EndpointChange, first bool) []planReconnect {
 	by := map[string][]string{}
 	for _, e := range eps {
-		if e.Change == listset.EndpointChanged && e.Disconnects {
+		if (e.Change == listset.EndpointChanged && e.Disconnects) || (first && e.Change == listset.EndpointAdded) {
 			by[groupOfAddress(e.Sender)] = append(by[groupOfAddress(e.Sender)], e.Sender)
 		}
 	}
@@ -637,4 +654,60 @@ func serverWarnings(v policyShowJSON, probeErr error, probed *policyServerRecord
 		}
 	}
 	return out
+}
+
+// firstPolicyLost is the reach a first policy takes away: against the open baseline (every same-owner pair, for
+// mail and prompt), each pair the compiled file does not let the sender reach is lost.
+func firstPolicyLost(c *listset.Compiled, addrs []string) ([]planReach, error) {
+	var changes []listset.ReceiverChange
+	for _, from := range addrs {
+		reach, err := listset.ReachOf(c, from, addrs)
+		if err != nil {
+			return nil, err
+		}
+		for _, v := range []listset.Verb{listset.Mail, listset.Prompt} {
+			var removed []string
+			for _, to := range addrs {
+				if !slices.Contains(reach[v], to) {
+					removed = append(removed, to)
+				}
+			}
+			if len(removed) > 0 {
+				changes = append(changes, listset.ReceiverChange{Sender: from, Verb: v, Removed: removed})
+			}
+		}
+	}
+	_, lost := reachLines(changes, false, groupSizes(addrs, nil))
+	return lost, nil
+}
+
+// planLimits are the servers' real limits when the servers were asked and all reported them, as the engine reads
+// them; nil (the nats-server defaults) and a warning otherwise.
+func planLimits(st *policyState) ([]listset.ServerLimits, string) {
+	const defaults = "the size check uses the nats-server defaults (4096-byte connect line, 1 MiB account JWT), not the limits of your servers"
+	switch {
+	case st.probed == nil:
+		return nil, "the servers were not asked, so " + defaults
+	case st.probed.LimitsErr != nil:
+		return nil, "the servers' limits were not read (" + config.Clean(st.probed.LimitsErr.Error()) + "), so " + defaults
+	case len(st.probed.Limits) == 0:
+		return nil, "the servers reported no limits, so " + defaults
+	}
+	return st.probed.Limits, ""
+}
+
+// accountLimit is the smallest account JWT limit of the servers, as MeasureEndpoints takes it (0: the default). A
+// limit above the default is the default: a server cannot decode a larger token.
+func accountLimit(servers []listset.ServerLimits) int {
+	lim := 0
+	for _, s := range servers {
+		l := s.MaxAccountJWT
+		if l <= 0 || l > listset.DefaultMaxAccountJWT {
+			l = listset.DefaultMaxAccountJWT
+		}
+		if lim == 0 || l < lim {
+			lim = l
+		}
+	}
+	return lim
 }
