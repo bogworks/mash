@@ -341,10 +341,7 @@ func (s *Session) run(ctx context.Context, lset listset.ListSet, dryRun bool, do
 	// The probes and witnesses are revoked when the gate ends, pass or fail, with a context that outlives the gate's.
 	rctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	if rerr := policyapply.RevokeMinted(rctx, s.iss, s.rec, time.Now(), prober, wit); rerr != nil {
-		aerr = errors.Join(aerr, fmt.Errorf("revoke the probes: %w", rerr))
-	}
-	return st, aerr
+	return st, revokeAfterGate(rctx, s.iss, s.rec, aerr, prober, wit)
 }
 
 // WitnessCreds is the witnesses the gate requires, as the credentials to open them with: every target endpoint when
