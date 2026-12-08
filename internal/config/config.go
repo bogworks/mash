@@ -273,6 +273,9 @@ func serverList(raw json.RawMessage) ([]string, error) {
 	return nil, errors.New("mash: config.json \"servers\" must be a JSON array of strings or one string (a comma list)")
 }
 
+// ServerCount is the number of servers a comma list of server addresses (Config.URL) declares.
+func ServerCount(urls string) int { return len(splitServers(urls)) }
+
 // splitServers splits a comma list of server addresses, trimming each and dropping empty items.
 func splitServers(s string) []string {
 	var out []string

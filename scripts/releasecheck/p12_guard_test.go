@@ -24,7 +24,7 @@ func TestP12_ReleaseGuardUnlinkedEveryTarget(t *testing.T) {
 	const module = "example.test/mash"
 	// 0.6.0: judge the engine and the SDK caller and host packages, not the switch-on packages (REQ-009).
 	const version = "0.6.0"
-	engine := []string{"internal/policydoc", "internal/listset", "internal/policyapply", "internal/policyview", "internal/policylookback", "internal/policycutoff"}
+	engine := []string{"internal/policydoc", "internal/listset", "internal/policyapply", "internal/policyview", "internal/policylookback", "internal/policycutoff", "internal/policy/engine"}
 
 	t.Run("real tree links no refused package", func(t *testing.T) {
 		if testing.Short() {

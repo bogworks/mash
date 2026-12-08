@@ -2,7 +2,10 @@ package policyapply
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/bogworks/mash/internal/listset"
@@ -22,7 +25,7 @@ func applyWorld(t *testing.T) (*world, *MemLedger, ApplyDeps) {
 }
 
 func applyReq() ApplyRequest {
-	return ApplyRequest{ListSet: set2(), Received: []byte("bytes-2"), Generation: 2, BaseGeneration: 1}
+	return ApplyRequest{ListSet: set2(), Received: []byte("bytes-2")}
 }
 
 func TestApplyApplied(t *testing.T) {
@@ -50,36 +53,169 @@ func TestApplyApplied(t *testing.T) {
 	}
 }
 
-func TestApplyStaleBaseRefusedBeforePush(t *testing.T) {
+func u64(n uint64) *uint64 { return &n }
+
+// An expectation that is not the generation in force is refused before the plan, the witnesses, the signer and any push.
+func TestApplyExpectGenerationRefusedBeforePush(t *testing.T) {
 	w, _, deps := applyWorld(t)
+	signed, opened, planned := false, false, false
+	deps.Signer = withSign(deps.Signer, func(listset.Record, *listset.Compiled) (string, error) {
+		signed = true
+		return "", errors.New("signed")
+	})
+	deps.OpenWitnesses = func(context.Context, *listset.Compiled, *listset.Compiled, Expect) (Witnesses, error) {
+		opened = true
+		return nil, errors.New("opened")
+	}
+	for _, exp := range []uint64{0, 2, 7} {
+		req := applyReq()
+		req.ExpectGeneration = u64(exp)
+		req.OnPlan = func(listset.Plan) { planned = true }
+		_, err := Apply(context.Background(), req, deps)
+		var eg *ExpectGenerationError
+		if !errors.Is(err, ErrExpectGeneration) || !errors.As(err, &eg) || eg.Expected != exp || eg.InForce != 1 {
+			t.Fatalf("expect %d: err = %v", exp, err)
+		}
+	}
+	if signed || opened || planned || len(w.cluster.pushes) != 0 {
+		t.Errorf("signed %v, opened %v, planned %v, pushes %d", signed, opened, planned, len(w.cluster.pushes))
+	}
+}
+
+// The expectation that matches is applied, and the list set's base is the generation in force, whatever it carried.
+func TestApplyExpectGenerationMatches(t *testing.T) {
+	w, l, deps := applyWorld(t)
+	deps.Signer = withSign(deps.Signer, func(_ listset.Record, c *listset.Compiled) (string, error) { return w.k.build(t, c), nil })
+	req := applyReq()
+	req.ListSet.Base = 9
+	req.ExpectGeneration = u64(1)
+	st, err := Apply(context.Background(), req, deps)
+	if err != nil || st.State != StateApplied || st.Generation != 2 {
+		t.Fatalf("%+v %v", st, err)
+	}
+	if ls, ok, _ := l.InForceListSet(); !ok || ls.Base != 1 {
+		t.Errorf("in-force list set = %+v %v", ls, ok)
+	}
+}
+
+// movingLedger commits another generation between Apply's read and Run's lock.
+type movingLedger struct {
+	*MemLedger
+	rec  listset.Record
+	once bool
+}
+
+func (l *movingLedger) Lock(ctx context.Context) (func(), error) {
+	if !l.once {
+		l.once = true
+		if err := l.MemLedger.CompareAndCommit(1, l.rec); err != nil {
+			return nil, err
+		}
+	}
+	return l.MemLedger.Lock(ctx)
+}
+
+// A generation that is applied by someone else between the read and the lock changes nothing here.
+func TestApplyGenerationMovedBeforePush(t *testing.T) {
+	w, l, deps := applyWorld(t)
 	signed := false
 	deps.Signer = withSign(deps.Signer, func(listset.Record, *listset.Compiled) (string, error) {
 		signed = true
 		return "", errors.New("signed")
 	})
+	deps.Ledger = &movingLedger{MemLedger: l, rec: listset.Record{Generation: 2, Content: listset.Digest{9}, Signed: listset.Digest{9}}}
 	req := applyReq()
-	req.BaseGeneration, req.Generation, req.ListSet.Base = 0, 1, 0
-	if _, err := Apply(context.Background(), req, deps); !errors.Is(err, listset.ErrStaleBase) {
+	req.ExpectGeneration = u64(1)
+	_, err := Apply(context.Background(), req, deps)
+	var gm *GenerationMovedError
+	if !errors.Is(err, ErrGenerationMoved) || !errors.As(err, &gm) || gm.InForce != 2 {
 		t.Fatalf("err = %v", err)
 	}
-	// A stale base is refused first, even with bad generation arithmetic.
-	req = applyReq()
-	req.BaseGeneration, req.Generation, req.ListSet.Base = 0, 5, 7
-	if _, err := Apply(context.Background(), req, deps); !errors.Is(err, listset.ErrStaleBase) || errors.Is(err, ErrBadGeneration) {
-		t.Fatalf("err = %v", err)
-	}
-	req = applyReq()
-	req.Generation = 3
-	if _, err := Apply(context.Background(), req, deps); !errors.Is(err, ErrBadGeneration) {
-		t.Fatalf("err = %v", err)
-	}
-	req = applyReq()
-	req.ListSet.Base = 0
-	if _, err := Apply(context.Background(), req, deps); !errors.Is(err, ErrBadGeneration) {
-		t.Fatalf("err = %v", err)
+	if want := "generation 2 was applied by someone else during this run"; !strings.Contains(err.Error(), want) {
+		t.Errorf("err = %q, want it to say %q", err, want)
 	}
 	if signed || len(w.cluster.pushes) != 0 {
 		t.Errorf("signed %v, pushes %d", signed, len(w.cluster.pushes))
+	}
+}
+
+// A dry run reports the plan and does nothing: no witnesses, no lock, no sign, no push, no write.
+func TestApplyDryRunDoesNothing(t *testing.T) {
+	w, l, deps := applyWorld(t)
+	signed, opened := false, false
+	deps.Signer = withSign(deps.Signer, func(listset.Record, *listset.Compiled) (string, error) {
+		signed = true
+		return "", errors.New("signed")
+	})
+	deps.OpenWitnesses = func(context.Context, *listset.Compiled, *listset.Compiled, Expect) (Witnesses, error) {
+		opened = true
+		return nil, errors.New("opened")
+	}
+	deps.Ledger = lockCounter{MemLedger: l, n: new(atomic.Int32)}
+	var plans []listset.Plan
+	req := applyReq()
+	req.DryRun = true
+	req.OnPlan = func(p listset.Plan) { plans = append(plans, p) }
+	st, err := Apply(context.Background(), req, deps)
+	if err != nil || st.State != StateDryRun || st.InForce || st.Generation != 2 {
+		t.Fatalf("%+v %v", st, err)
+	}
+	if len(plans) != 1 || plans[0].Refused || len(plans[0].Endpoints) == 0 {
+		t.Fatalf("plans = %+v", plans)
+	}
+	if signed || opened || len(w.cluster.pushes) != 0 || deps.Ledger.(lockCounter).locked() != 0 {
+		t.Errorf("signed %v, opened %v, pushes %d, locks %d", signed, opened, len(w.cluster.pushes), deps.Ledger.(lockCounter).locked())
+	}
+	if rec, _ := l.InForce(); rec.Generation != 1 {
+		t.Errorf("in force = %d", rec.Generation)
+	}
+	if _, ok, _ := l.Pending(); ok {
+		t.Error("pending")
+	}
+	if b, _ := json.Marshal(st); !strings.Contains(string(b), `"state":"dry-run"`) {
+		t.Errorf("json = %s", b)
+	}
+}
+
+type lockCounter struct {
+	*MemLedger
+	n *atomic.Int32
+}
+
+func (l lockCounter) Lock(ctx context.Context) (func(), error) {
+	l.n.Add(1)
+	return l.MemLedger.Lock(ctx)
+}
+func (l lockCounter) locked() int { return int(l.n.Load()) }
+
+// A refused list set comes back as its refused Status and a typed *Refusals, from the plan (nothing signed, no
+// witnesses) and, for the same content, from the dry run too.
+func TestApplyRefusalsAreTyped(t *testing.T) {
+	for _, dry := range []bool{false, true} {
+		w, _, deps := applyWorld(t)
+		opened := false
+		deps.OpenWitnesses = func(context.Context, *listset.Compiled, *listset.Compiled, Expect) (Witnesses, error) {
+			opened = true
+			return nil, errors.New("opened")
+		}
+		req := applyReq()
+		req.DryRun = dry
+		req.ListSet.Senders = append(req.ListSet.Senders, listset.SenderLists{Sender: "bar.c.x"}) // another owner's sender
+		st, err := Apply(context.Background(), req, deps)
+		var rf *Refusals
+		if !errors.As(err, &rf) || len(rf.List) == 0 || st.State != StateRefused || len(st.Refusals) != len(rf.List) {
+			t.Fatalf("dry %v: %+v %v", dry, st, err)
+		}
+		if opened || len(w.cluster.pushes) != 0 {
+			t.Errorf("dry %v: opened %v, pushes %d", dry, opened, len(w.cluster.pushes))
+		}
+	}
+	// The content in force again is not a refusal: nothing to apply, and the servers hold it.
+	_, _, deps := applyWorld(t)
+	req := ApplyRequest{ListSet: set1(), Received: []byte("bytes-1")}
+	st, err := Apply(context.Background(), req, deps)
+	if err != nil || st.State != StateUnchanged || st.Generation != 1 {
+		t.Fatalf("%+v %v", st, err)
 	}
 }
 
@@ -99,7 +235,7 @@ func TestApplyFirstGeneration(t *testing.T) {
 	l := NewMemLedger(listset.Record{})
 	deps.Ledger = l
 	deps.Signer = withSign(deps.Signer, func(_ listset.Record, c *listset.Compiled) (string, error) { return w.k.build(t, c), nil })
-	req := ApplyRequest{ListSet: set1(), Received: []byte("bytes-1"), Generation: 1}
+	req := ApplyRequest{ListSet: set1(), Received: []byte("bytes-1")}
 	st, err := Apply(context.Background(), req, deps)
 	if err != nil || st.Generation != 1 {
 		t.Fatalf("%+v %v", st, err)
@@ -117,8 +253,8 @@ func TestApplyFailedPushStaysPendingForward(t *testing.T) {
 	w, l, deps := applyWorld(t)
 	w.cluster.failPush["s2"] = true
 	st, err := Apply(context.Background(), applyReq(), deps)
-	if err != nil {
-		t.Fatal(err)
+	if !errors.Is(err, ErrPending) || errors.Is(err, ErrGenerationMoved) {
+		t.Fatalf("err = %v", err)
 	}
 	if st.State != StatePartial || st.InForce {
 		t.Fatalf("%+v", st)
@@ -181,8 +317,9 @@ func (l statusLedger) LatestStatus(context.Context) (Status, bool, error) {
 	return *l.st, true, nil
 }
 
-// A replay of the document in force is refused like any stale base and writes nothing.
-func TestApplyReplayIsStaleBase(t *testing.T) {
+// A replay of the document in force is "unchanged": no generation, no push, no signing, no ledger write; every
+// server is proved to hold the in-force JWT again (REQ-011).
+func TestApplyReplayIsUnchanged(t *testing.T) {
 	w, l, deps := applyWorld(t)
 	deps.Signer = withSign(deps.Signer, func(_ listset.Record, c *listset.Compiled) (string, error) {
 		return w.k.build(t, c), nil
@@ -199,17 +336,60 @@ func TestApplyReplayIsStaleBase(t *testing.T) {
 	stored := Status{Generation: 3, State: StateRefused, UpdatedAt: "stored"}
 	sl := statusLedger{MemLedger: l, st: &stored}
 	deps.Ledger = sl
-	// The same bytes again: the base is now stale.
+	// The same bytes again: the content is now in force.
 	st, err := Apply(context.Background(), applyReq(), deps)
-	var sb *listset.StaleBaseError
-	if !errors.Is(err, listset.ErrStaleBase) || !errors.As(err, &sb) {
-		t.Fatalf("err = %v", err)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if st.State != "" || signed || len(w.cluster.pushes) != pushes {
+	if st.State != StateUnchanged || st.Generation != 2 || st.InForce || signed || len(w.cluster.pushes) != pushes {
 		t.Errorf("status %+v, signed %v, pushes %d -> %d", st, signed, pushes, len(w.cluster.pushes))
+	}
+	if st.Proof == nil || len(st.Proof.ByApplied)+len(st.Proof.ByStored) == 0 {
+		t.Errorf("no proof: %+v", st.Proof)
+	}
+	if rec, _ := l.InForce(); rec.Generation != 2 {
+		t.Errorf("in force = %d", rec.Generation)
+	}
+	if _, has, _ := l.Pending(); has {
+		t.Error("pending")
 	}
 	if stored.UpdatedAt != "stored" || stored.Generation != 3 {
 		t.Errorf("status written: %+v", stored)
+	}
+}
+
+// Unchanged content, and a server that does not hold the in-force JWT: an error naming it, partial, no ledger change.
+func TestApplyUnchangedServerLacksInForce(t *testing.T) {
+	w, l, deps := applyWorld(t)
+	deps.Signer = withSign(deps.Signer, func(_ listset.Record, c *listset.Compiled) (string, error) {
+		return w.k.build(t, c), nil
+	})
+	if st, err := Apply(context.Background(), applyReq(), deps); err != nil || st.State != StateApplied {
+		t.Fatalf("%+v %v", st, err)
+	}
+	w.cluster.jwts["s2"] = w.j1 // s2 holds generation 1 again
+	pushes := len(w.cluster.pushes)
+	st, err := Apply(context.Background(), applyReq(), deps)
+	if err == nil || !strings.Contains(err.Error(), "s2") || errors.Is(err, ErrPending) {
+		t.Fatalf("err = %v", err)
+	}
+	if st.State != StatePartial || len(st.Failing) == 0 || st.Failing[0].Server != "s2" {
+		t.Errorf("status %+v", st)
+	}
+	if len(w.cluster.pushes) != pushes {
+		t.Error("pushed")
+	}
+	if rec, _ := l.InForce(); rec.Generation != 2 {
+		t.Errorf("in force = %d", rec.Generation)
+	}
+	if _, has, _ := l.Pending(); has {
+		t.Error("pending")
+	}
+	// DryRun contacts no server and still says unchanged.
+	req := applyReq()
+	req.DryRun = true
+	if st, err := Apply(context.Background(), req, deps); err != nil || st.State != StateUnchanged {
+		t.Errorf("dry run: %+v %v", st, err)
 	}
 }
 
@@ -220,7 +400,7 @@ const dropTargetPushes = 2
 func TestApplyWithoutProvisionerStaysPending(t *testing.T) {
 	w, l, deps := applyWorld(t)
 	w.cluster.dropN["s2"] = dropTargetPushes
-	if _, err := Apply(context.Background(), applyReq(), deps); err != nil {
+	if _, err := Apply(context.Background(), applyReq(), deps); !errors.Is(err, ErrPending) {
 		t.Fatal(err)
 	}
 	if _, ok, _ := l.Pending(); !ok {
