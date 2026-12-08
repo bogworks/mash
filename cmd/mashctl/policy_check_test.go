@@ -1,3 +1,5 @@
+//go:build policy
+
 package main
 
 import (

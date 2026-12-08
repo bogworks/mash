@@ -1,3 +1,5 @@
+//go:build policy
+
 package main
 
 import (
@@ -49,6 +51,15 @@ func policyMinimalFile(owner string) string {
     "rules": [ { "verbs": ["mail", "prompt"], "from": "ops", "to": "dev" } ],
     "exceptions": [ { "from": "%[1]s.ops.alice", "to": "%[1]s.dev.carol",
                       "effect": "deny", "note": "why it exists" } ] }`, owner)
+}
+
+// policyCommand runs `mashctl policy` when it is on the command line: built with the policy tag (the engine is not
+// linked into a release without it, the release guard) and with the switch on. ok is false otherwise.
+func policyCommand(args []string, g cliframe.Global, env func(string) string, lookup config.Lookup, stdout, stderr io.Writer) (code int, ok bool) {
+	if !policySwitchOn(env, lookup) {
+		return 0, false
+	}
+	return runPolicy(args, g, env, lookup, stdout, stderr), true
 }
 
 // runPolicy is `mashctl policy`, reached only with the switch on.

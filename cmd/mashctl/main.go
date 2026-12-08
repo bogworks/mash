@@ -81,8 +81,10 @@ func runVerbs(args []string, env func(string) string, lookup config.Lookup, stdo
 		fmt.Fprint(stdout, ctl.TopHelp("mashctl", cmdcore.Glossary, cmdcore.GlobalOptionsUnder(helpFrame, "Global options (before or after the verb):")+"\n\nRun mashctl <command> --help for a command's options."))
 		return 0
 	}
-	if args[0] == "policy" && policySwitchOn(env, lookup) { // experimental (ADR 0214): with the switch off this is an unknown command
-		return runPolicy(args[1:], global, env, lookup, stdout, stderr)
+	if args[0] == "policy" { // experimental (ADR 0214, 0231): built with the policy tag and switched on, else an unknown command
+		if code, ok := policyCommand(args[1:], global, env, lookup, stdout, stderr); ok {
+			return code
+		}
 	}
 	if args[0] == "doctor" && helpRequested(args[0], args[1:]) { // its usage is its own text
 		fmt.Fprint(stdout, doctorUsage)
