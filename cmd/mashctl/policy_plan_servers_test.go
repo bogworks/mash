@@ -611,6 +611,36 @@ func TestPlanServersPendingOtherFileStopsApply(t *testing.T) {
 	}
 }
 
+// A file that compiles to the policy in force is not stopped by a pending generation made from another file: apply
+// proves it in force first. The plan says nothing differs and apply will not stop.
+func TestPlanServersPendingOtherIdenticalFileDoesNotStop(t *testing.T) {
+	p := newPlanFixture(t)
+	p.state(1, 2, "")
+	p.answering("nats1", "nats2")
+	unlock, err := p.ledger.Lock(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = p.ledger.SetPendingJWT(listset.Record{Generation: 2, Received: listset.Digest{4}, Content: listset.Digest{9}, Signed: listset.Digest{6}}, p.jwtFor(2))
+	unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.file("same.json", planSameFile)
+	out, errb, code := p.run("policy", "plan", "same.json")
+	if code != 0 || strings.Contains(out+errb, "apply will stop") || strings.Contains(out+errb, "made from another file") {
+		t.Errorf("exit %d\n%s\n%s", code, out, errb)
+	}
+	jout, _, code := p.run("policy", "plan", "same.json", "--json")
+	var m struct {
+		Different bool `json:"different"`
+		Stop      bool `json:"apply_will_stop"`
+	}
+	if code != 0 || json.Unmarshal([]byte(jout), &m) != nil || m.Different || m.Stop {
+		t.Errorf("--json exit %d: %s", code, jout)
+	}
+}
+
 // A server that answered on the wrong generation is shown, whether or not every server answered; an incomplete set is
 // said as well, after it.
 func TestPlanServersIncompleteSetKeepsMismatch(t *testing.T) {

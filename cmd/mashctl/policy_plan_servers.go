@@ -225,9 +225,19 @@ func planAgainstServers(file string, res policycheck.Result, low *policycheck.Lo
 		cutHints = cutoffHints(cleanFile, cuts, next)
 	}
 
-	// Whether apply would be stopped by a pending generation made from another file.
+	// The comparison apply makes: a file that compiles to the policy in force is proven in force and applies nothing.
+	var inForceC *listset.Compiled
+	if inForce != nil {
+		if inForceC, err = listset.Compile(*inForce); err != nil {
+			return cliframe.Report(stdout, stderr, cliframe.Failf("cannot read the policy in force: %s", config.Clean(err.Error())), jsonOut)
+		}
+	}
+	sameAsInForce := listset.DigestCompiled(inForceC) == listset.DigestCompiled(nextC)
+
+	// Whether apply would be stopped by a pending generation made from another file. Apply proves an identical file in
+	// force before it looks at a pending generation, so only a file that differs is stopped.
 	pendingOther := false
-	if c := st.capt; c.hasPending && c.pending.Generation == inForceGen+1 && c.pending.Content != pendingDigest(next, inForceGen) {
+	if c := st.capt; !sameAsInForce && c.hasPending && c.pending.Generation == inForceGen+1 && c.pending.Content != pendingDigest(next, inForceGen) {
 		pendingOther = true
 		warns = append(warns, fmt.Sprintf("apply will stop: generation %d is pending, made from another file; finish that one first (to see it: mashctl policy show)", c.pending.Generation))
 	}
@@ -265,14 +275,7 @@ func planAgainstServers(file string, res policycheck.Result, low *policycheck.Lo
 	}
 	// A different compiled policy is a difference even when no entry, reach or reconnect shows it (an endpoint added
 	// after the first policy): it is the comparison apply makes.
-	var inForceC *listset.Compiled
-	if inForce != nil {
-		if inForceC, err = listset.Compile(*inForce); err != nil {
-			return cliframe.Report(stdout, stderr, cliframe.Failf("cannot read the policy in force: %s", config.Clean(err.Error())), jsonOut)
-		}
-	}
-	different := len(changes) > 0 || len(gained) > 0 || len(lost) > 0 || len(reconnects) > 0 ||
-		listset.DigestCompiled(inForceC) != listset.DigestCompiled(nextC)
+	different := len(changes) > 0 || len(gained) > 0 || len(lost) > 0 || len(reconnects) > 0 || !sameAsInForce
 
 	if jsonOut {
 		out := policyPlanServersJSON{File: file, Valid: true, Compared: true, Owner: cfg.Owner,
