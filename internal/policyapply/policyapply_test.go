@@ -290,7 +290,11 @@ func TestRunForwardOnlyRefusingServerStaysPending(t *testing.T) {
 	w := newWorld(t)
 	w.cluster.failPush["s2"] = true
 	l := NewMemLedgerWith(w.rec1(), InForceDetail{JWT: w.j1})
-	st, err := Run(context.Background(), w.run(l, set2(), "bytes-2"))
+	// The target JWT is the one built in newWorld: a JWT signed again carries a new issue time, so it would differ
+	// from w.j2 whenever the clock ticks a second between the two.
+	in := w.run(l, set2(), "bytes-2")
+	in.Signer = withSign(in.Signer, func(listset.Record, *listset.Compiled) (string, error) { return w.j2, nil })
+	st, err := Run(context.Background(), in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -317,7 +321,7 @@ func TestRunForwardOnlyRefusingServerStaysPending(t *testing.T) {
 
 	// The same file again, with the server taking pushes: it finishes forward.
 	w.cluster.failPush["s2"] = false
-	st, err = Run(context.Background(), w.run(l, set2(), "bytes-2"))
+	st, err = Run(context.Background(), in)
 	if err != nil || st.State != StateApplied {
 		t.Fatalf("second run: %+v %v", st, err)
 	}
