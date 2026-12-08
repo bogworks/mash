@@ -243,7 +243,7 @@ func planServers(file string, res policycheck.Result, low *policycheck.Lowering,
 		return cliframe.Report(stdout, stderr, cliframe.Failf("cannot read the policy in force: %s", config.Clean(err.Error())), jsonOut)
 	}
 	for _, w := range policycutoff.IncompleteWarnings(look) {
-		warns = append(warns, strings.TrimPrefix(w, "warning: "))
+		warns = append(warns, config.Clean(strings.TrimPrefix(w, "warning: ")))
 	}
 	incomplete := lerr != nil || len(look.Unreadable) > 0 || look.Capped
 	cleanFile := config.Clean(file)

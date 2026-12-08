@@ -177,10 +177,6 @@ func runPolicyApply(args []string, g cliframe.Global, env func(string) string, l
 		if len(ap.cuts) > 0 && !block {
 			return v.cutStop(ap.cuts)
 		}
-		// A look-back that could not read all stored mail may hide recent mail the file cuts off.
-		if ap.incomplete && !block {
-			return v.lookBackStop()
-		}
 	}
 
 	ctx := context.Background()
@@ -247,13 +243,6 @@ func (v *applyView) notApplied(j policyApplyJSON, head string, lines, hints []st
 		fmt.Fprintln(v.stderr, "hint: "+h)
 	}
 	return 1
-}
-
-// lookBackStop is a changing apply whose look-back could not read all stored mail: it may hide mail the file cuts off.
-func (v *applyView) lookBackStop() int {
-	j := v.base(outcomeRefused, v.was, "")
-	return v.notApplied(j, "the look-back could not read all stored mail; nothing was changed", nil,
-		[]string{"to go on although recent mail may be cut off: mashctl policy apply " + v.clean + " --block-recent-senders"})
 }
 
 // applyCmd is this command again, with --block-recent-senders when the person gave it.
