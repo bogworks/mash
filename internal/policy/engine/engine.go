@@ -75,6 +75,7 @@ type Session struct {
 	inboxes policyserve.InboxChecker
 	servers int // the declared server count: the entries of Config.URL
 	urls    map[string]string
+	limits  []listset.ServerLimits // every server's size limits, for the plan and the size check
 	tls     []nats.Option
 	mu      sync.Mutex
 }
@@ -146,6 +147,7 @@ func (s *Session) open(ctx context.Context) error {
 		return err
 	}
 	s.urls = policyserve.URLs(infos)
+	s.limits = policyserve.Limits(infos)
 
 	admRaw, err := config.ReadCredsFile(c.AdminCreds)
 	if err != nil {
@@ -245,7 +247,7 @@ func (s *Session) Apply(ctx context.Context, in ApplyInput) (policyapply.Status,
 	}
 	deps := policyapply.ApplyDeps{
 		Ledger: s.ledger, Cluster: s.cl, Prober: prober, Signer: s.iss, Trust: s.trust,
-		Account: s.account, Inventory: s.servers, Signers: want,
+		Account: s.account, Inventory: s.servers, Signers: want, ServerLimits: s.limits,
 		Provisioner: policyserve.Provisioner{Keys: s.ks, Sets: []*listset.Compiled{prev, target}, Inboxes: s.inboxes},
 		// Witnesses are connections the endpoints' own credentials open before the push; the servers must close those
 		// whose template changes. The first policy changes every template, so every sender has one.
