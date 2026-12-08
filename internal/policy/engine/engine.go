@@ -39,7 +39,7 @@ var (
 	ErrPending = policyapply.ErrPending
 )
 
-// Refusals is the typed error of a refused list set (validate, check, size, unchanged); List is every refusal.
+// Refusals is the typed error of a refused list set (validate, check, size); List is every refusal.
 type Refusals = policyapply.Refusals
 
 // ApplyInput is one submission.
@@ -72,6 +72,8 @@ type Session struct {
 	iss     *policyserve.Issuer
 	cl      policyapply.NATSCluster
 	mint    *policyapply.ProbeMinter
+	inboxes policyserve.InboxChecker
+	servers int // the declared server count: the entries of Config.URL
 	urls    map[string]string
 	tls     []nats.Option
 	mu      sync.Mutex
@@ -117,6 +119,10 @@ func (s *Session) open(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	s.inboxes = adm
+	if s.servers = config.ServerCount(c.URL); s.servers < 1 {
+		return errors.New("policy: no server URL is configured")
+	}
 	s.closers = append(s.closers, closeAdmin)
 	s.rec = policyapply.NewAdminIssueRecord(adm)
 
@@ -130,13 +136,13 @@ func (s *Session) open(ctx context.Context) error {
 	if s.sys, err = nats.Connect(c.URL, s.connOpts(natsauth.UserCredentialBytes(sysRaw), "mashctl-policy-sys")...); err != nil {
 		return fmt.Errorf("policy: connect the system account: %w", err)
 	}
-	res := apply.NATS{Conn: s.sys}
-	s.cl = policyapply.NATSCluster{Conn: s.sys}
-	infos, err := policyserve.ReadServers(ctx, s.sys, 1)
+	res := apply.NATS{Conn: s.sys, Inventory: s.servers}
+	s.cl = policyapply.NATSCluster{Conn: s.sys, Inventory: s.servers}
+	infos, err := policyserve.ReadServers(ctx, s.sys, s.servers)
 	if err != nil {
 		return err
 	}
-	if infos, err = policyserve.ResolveURLs(infos, c.URL, 0); err != nil {
+	if infos, err = policyserve.ResolveURLs(infos, c.URL, s.servers); err != nil {
 		return err
 	}
 	s.urls = policyserve.URLs(infos)
@@ -206,22 +212,45 @@ func (s *Session) Apply(ctx context.Context, in ApplyInput) (policyapply.Status,
 			want[e.Sender] = pub
 		}
 	}
+	// The inbox check reads only, so it runs in a dry run too: a new address needs its endpoint made first.
+	var prev *listset.Compiled
+	if cur, err := s.ledger.InForce(); err != nil {
+		return policyapply.Status{}, err
+	} else if cur.Generation > 0 {
+		pls, ok, err := s.ledger.InForceListSet()
+		if err != nil {
+			return policyapply.Status{}, err
+		}
+		if !ok {
+			return policyapply.Status{}, fmt.Errorf("%w: generation %d", policyapply.ErrNoInForceListSet, cur.Generation)
+		}
+		if prev, err = listset.Compile(pls); err != nil {
+			return policyapply.Status{}, fmt.Errorf("compile the list set in force (generation %d): %w", cur.Generation, err)
+		}
+	}
+	var target *listset.Compiled
+	if c, err := listset.Compile(in.ListSet); err == nil {
+		target = c
+		refs, err := policyserve.FailClosed(ctx, prev, target, s.inboxes, true)
+		if err != nil {
+			return policyapply.Status{}, err
+		}
+		if len(refs) > 0 {
+			return policyapply.Status{State: policyapply.StateRefused, Refusals: refs}, &policyapply.Refusals{List: refs}
+		}
+	}
 	s.iss.Ctx = ctx
 	if err := s.iss.UsePartialFrom(s.ledger); err != nil {
 		return policyapply.Status{}, err
 	}
 	deps := policyapply.ApplyDeps{
 		Ledger: s.ledger, Cluster: s.cl, Prober: prober, Signer: s.iss, Trust: s.trust,
-		Account: s.account, Inventory: 1, Signers: want,
+		Account: s.account, Inventory: s.servers, Signers: want,
+		Provisioner: policyserve.Provisioner{Keys: s.ks, Sets: []*listset.Compiled{prev, target}, Inboxes: s.inboxes},
 		// Witnesses are connections the endpoints' own credentials open before the push; the servers must close those
 		// whose template changes. The first policy changes every template, so every sender has one.
 		OpenWitnesses: func(ctx context.Context, prev, target *listset.Compiled, exp policyapply.Expect) (policyapply.Witnesses, error) {
-			var creds []policyapply.ProbeCred
-			for _, e := range target.Endpoints {
-				if prev == nil || slices.ContainsFunc(exp.Removed, func(r policyapply.RemovedReach) bool { return r.Sender == e.Sender }) {
-					creds = append(creds, policyapply.ProbeCred{Sender: e.Sender, Name: e.Name})
-				}
-			}
+			creds := WitnessCreds(prev, target, exp)
 			if err := wit.Open(ctx, s.urls, s.mint, creds); err != nil {
 				return nil, err
 			}
@@ -238,4 +267,29 @@ func (s *Session) Apply(ctx context.Context, in ApplyInput) (policyapply.Status,
 		aerr = errors.Join(aerr, fmt.Errorf("revoke the probes: %w", rerr))
 	}
 	return st, aerr
+}
+
+// WitnessCreds is the witnesses the gate requires, as the credentials to open them with: every target endpoint when
+// nothing is in force (the first policy changes every template), each target endpoint with a removed reach, and each
+// sender removed by the change, under the identity it had in the generation in force.
+func WitnessCreds(prev, target *listset.Compiled, exp policyapply.Expect) []policyapply.ProbeCred {
+	var creds []policyapply.ProbeCred
+	if target != nil {
+		for _, e := range target.Endpoints {
+			if prev == nil || slices.ContainsFunc(exp.Removed, func(r policyapply.RemovedReach) bool { return r.Sender == e.Sender }) {
+				creds = append(creds, policyapply.ProbeCred{Sender: e.Sender, Name: e.Name})
+			}
+		}
+	}
+	if prev != nil {
+		for _, sd := range exp.RemovedSenders {
+			for _, e := range prev.Endpoints {
+				if e.Sender == sd {
+					creds = append(creds, policyapply.ProbeCred{Sender: e.Sender, Name: e.Name})
+					break
+				}
+			}
+		}
+	}
+	return creds
 }

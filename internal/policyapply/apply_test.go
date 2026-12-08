@@ -210,13 +210,12 @@ func TestApplyRefusalsAreTyped(t *testing.T) {
 			t.Errorf("dry %v: opened %v, pushes %d", dry, opened, len(w.cluster.pushes))
 		}
 	}
-	// The content in force again is refused as unchanged.
+	// The content in force again is not a refusal: nothing to apply, and the servers hold it.
 	_, _, deps := applyWorld(t)
 	req := ApplyRequest{ListSet: set1(), Received: []byte("bytes-1")}
-	_, err := Apply(context.Background(), req, deps)
-	var rf *Refusals
-	if !errors.As(err, &rf) || rf.List[0].Stage != StageUnchanged {
-		t.Fatalf("err = %v", err)
+	st, err := Apply(context.Background(), req, deps)
+	if err != nil || st.State != StateUnchanged || st.Generation != 1 {
+		t.Fatalf("%+v %v", st, err)
 	}
 }
 
@@ -318,7 +317,8 @@ func (l statusLedger) LatestStatus(context.Context) (Status, bool, error) {
 	return *l.st, true, nil
 }
 
-// A replay of the document in force is refused as unchanged and writes nothing.
+// A replay of the document in force is "unchanged": no generation, no push, no signing, no ledger write; every
+// server is proved to hold the in-force JWT again (REQ-011).
 func TestApplyReplayIsUnchanged(t *testing.T) {
 	w, l, deps := applyWorld(t)
 	deps.Signer = withSign(deps.Signer, func(_ listset.Record, c *listset.Compiled) (string, error) {
@@ -338,15 +338,58 @@ func TestApplyReplayIsUnchanged(t *testing.T) {
 	deps.Ledger = sl
 	// The same bytes again: the content is now in force.
 	st, err := Apply(context.Background(), applyReq(), deps)
-	var rf *Refusals
-	if !errors.As(err, &rf) || rf.List[0].Stage != StageUnchanged {
-		t.Fatalf("err = %v", err)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if st.State != StateRefused || signed || len(w.cluster.pushes) != pushes {
+	if st.State != StateUnchanged || st.Generation != 2 || st.InForce || signed || len(w.cluster.pushes) != pushes {
 		t.Errorf("status %+v, signed %v, pushes %d -> %d", st, signed, pushes, len(w.cluster.pushes))
+	}
+	if st.Proof == nil || len(st.Proof.ByApplied)+len(st.Proof.ByStored) == 0 {
+		t.Errorf("no proof: %+v", st.Proof)
+	}
+	if rec, _ := l.InForce(); rec.Generation != 2 {
+		t.Errorf("in force = %d", rec.Generation)
+	}
+	if _, has, _ := l.Pending(); has {
+		t.Error("pending")
 	}
 	if stored.UpdatedAt != "stored" || stored.Generation != 3 {
 		t.Errorf("status written: %+v", stored)
+	}
+}
+
+// Unchanged content, and a server that does not hold the in-force JWT: an error naming it, partial, no ledger change.
+func TestApplyUnchangedServerLacksInForce(t *testing.T) {
+	w, l, deps := applyWorld(t)
+	deps.Signer = withSign(deps.Signer, func(_ listset.Record, c *listset.Compiled) (string, error) {
+		return w.k.build(t, c), nil
+	})
+	if st, err := Apply(context.Background(), applyReq(), deps); err != nil || st.State != StateApplied {
+		t.Fatalf("%+v %v", st, err)
+	}
+	w.cluster.jwts["s2"] = w.j1 // s2 holds generation 1 again
+	pushes := len(w.cluster.pushes)
+	st, err := Apply(context.Background(), applyReq(), deps)
+	if err == nil || !strings.Contains(err.Error(), "s2") || errors.Is(err, ErrPending) {
+		t.Fatalf("err = %v", err)
+	}
+	if st.State != StatePartial || len(st.Failing) == 0 || st.Failing[0].Server != "s2" {
+		t.Errorf("status %+v", st)
+	}
+	if len(w.cluster.pushes) != pushes {
+		t.Error("pushed")
+	}
+	if rec, _ := l.InForce(); rec.Generation != 2 {
+		t.Errorf("in force = %d", rec.Generation)
+	}
+	if _, has, _ := l.Pending(); has {
+		t.Error("pending")
+	}
+	// DryRun contacts no server and still says unchanged.
+	req := applyReq()
+	req.DryRun = true
+	if st, err := Apply(context.Background(), req, deps); err != nil || st.State != StateUnchanged {
+		t.Errorf("dry run: %+v %v", st, err)
 	}
 }
 

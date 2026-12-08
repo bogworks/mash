@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/bogworks/mash/internal/apply"
@@ -150,8 +153,10 @@ type ApplyDeps struct {
 //  4. Witnesses are opened (deps.OpenWitnesses) and Run, or RunOrdered with deps.Provisioner, is called.
 //
 // If the generation in force changes between the read and Run's lock, nothing is pushed and the error is a
-// *GenerationMovedError (ErrGenerationMoved). A list set Run refuses (unchanged, or sizes) comes back as the refused
-// Status and a *Refusals. A generation that was pushed and not applied comes back as its Status (partial) and an
+// *GenerationMovedError (ErrGenerationMoved). A list set Run refuses (validate, check or sizes) comes back as the refused
+// Status and a *Refusals. A list set with the content in force is not a refusal (REQ-011): it uses no generation,
+// pushes nothing and writes nothing; the Status is StateUnchanged and the in-force generation is proved again on every
+// server (see proveInForce). A generation that was pushed and not applied comes back as its Status (partial) and an
 // error matching ErrPending.
 func Apply(ctx context.Context, req ApplyRequest, deps ApplyDeps) (Status, error) {
 	cur, err := deps.Ledger.InForce()
@@ -196,9 +201,7 @@ func Apply(ctx context.Context, req ApplyRequest, deps ApplyDeps) (Status, error
 		return Status{}, fmt.Errorf("compile the list set: %w", err)
 	}
 	if prev != nil && listset.DigestCompiled(prev) == listset.DigestCompiled(target) {
-		st := newStatus(listset.Record{}, StateRefused, deps.Now)
-		st.Refusals = []listset.Refusal{{Stage: StageUnchanged, Reason: fmt.Sprintf("same content as generation %d in force; nothing to apply", cur.Generation)}}
-		return st, &Refusals{List: st.Refusals}
+		return proveInForce(ctx, req, deps, cur)
 	}
 	if req.DryRun {
 		st := newStatus(listset.Record{Generation: cur.Generation + 1}, StateDryRun, deps.Now)
@@ -248,6 +251,61 @@ func Apply(ctx context.Context, req ApplyRequest, deps ApplyDeps) (Status, error
 		if pend, ok, perr := deps.Ledger.Pending(); perr == nil && ok && pend.Generation == st.Generation {
 			return st, fmt.Errorf("%w: generation %d; apply the same list set again to finish it", ErrPending, st.Generation)
 		}
+	}
+	return st, nil
+}
+
+// proveInForce is Apply for a list set whose compiled content is the generation in force: nothing to apply. It uses no
+// generation, pushes nothing and writes nothing to the ledger. Under DryRun it says so without contacting a server.
+// Otherwise it proves again, as the gate does after a push (ProveWrite), that every server applies the in-force JWT;
+// when one does not, the Status is partial, with the servers that were not proved, and the error names them.
+func proveInForce(ctx context.Context, req ApplyRequest, deps ApplyDeps, cur listset.Record) (Status, error) {
+	st := newStatus(cur, StateUnchanged, deps.Now)
+	if req.DryRun {
+		return st, nil
+	}
+	dl, ok := deps.Ledger.(DetailLedger)
+	if !ok {
+		return Status{}, fmt.Errorf("%w: the ledger keeps none", ErrNoInForceListSet)
+	}
+	tok, err := dl.InForceJWT()
+	if err != nil {
+		return Status{}, err
+	}
+	if tok == "" {
+		return Status{}, fmt.Errorf("the ledger keeps no account JWT for generation %d in force", cur.Generation)
+	}
+	fail := func(f Failure) (Status, error) {
+		st.State = StatePartial
+		st.Failing = append(st.Failing, f)
+		sortFailures(st.Failing)
+		return st, fmt.Errorf("generation %d in force is not proved on every server: %s", cur.Generation, f.Detail)
+	}
+	set, err := deps.Cluster.Servers(ctx)
+	if err != nil {
+		return fail(Failure{Check: CheckServerSet, Detail: fmt.Sprintf("server set: %v", err)})
+	}
+	if !set.Complete(deps.Inventory) {
+		return fail(Failure{Check: CheckServerSet, Detail: set.Why(deps.Inventory)})
+	}
+	wp, err := ProveWrite(ctx, deps.Cluster, deps.Account, tok, set.Servers, deps.Trust)
+	if err != nil {
+		return fail(Failure{Check: CheckProof, Detail: "the in-force record could not be proved: " + err.Error()})
+	}
+	st.Proof = &Proof{ByApplied: slices.Clone(wp.ByApplied), ByStored: slices.Clone(wp.ByStored)}
+	if !wp.All() {
+		var names []string
+		for srv, why := range wp.NotProved {
+			st.Failing = append(st.Failing, Failure{Server: srv, Check: CheckProof, Detail: why})
+			names = append(names, srv)
+		}
+		sort.Strings(names)
+		st.State = StatePartial
+		sortFailures(st.Failing)
+		if len(names) == 0 {
+			return st, fmt.Errorf("generation %d in force is not proved on any server", cur.Generation)
+		}
+		return st, fmt.Errorf("generation %d in force is not on every server: not proved on %s", cur.Generation, strings.Join(names, ", "))
 	}
 	return st, nil
 }
