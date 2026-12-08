@@ -189,6 +189,13 @@ func runPolicyApply(args []string, g cliframe.Global, env func(string) string, l
 		return cliframe.Report(stdout, stderr, cliframe.Failf("cannot open the policy engine: %s; nothing was changed", config.Clean(err.Error())), jsonOut)
 	}
 	defer eng.Close()
+	// The stops above were judged against the generation this run planned from. Without --expect-generation, a
+	// changing apply holds the engine to that generation: a newer one is a conflict, not a file applied unchecked.
+	if expect == nil && !dry && ap.pendingGen == 0 && ap.different {
+		planned := ap.inForceGen
+		expect = &planned
+		v.autoExpect = true
+	}
 	st, aerr := eng.Apply(ctx, engine.ApplyInput{ListSet: ap.next, Received: src, ExpectGeneration: expect, DryRun: dry})
 
 	var cut []policycutoff.Cut
@@ -203,6 +210,7 @@ type applyView struct {
 	file, clean string
 	jsonOut     bool
 	block       bool     // --block-recent-senders was given
+	autoExpect  bool     // the run expects the planned generation; the person gave no --expect-generation
 	warnings    []string // the plan's warnings, for --json
 	was         uint64
 	next        listset.ListSet // the file as lowered, for the hints
@@ -375,8 +383,16 @@ func (v *applyView) outcome(st policyapply.Status, aerr error, ap *applyRun, exp
 		if ee.InForce == 0 {
 			head = fmt.Sprintf("no policy is in force, not generation %d as --expect-generation says; nothing was changed", ee.Expected)
 		}
+		hint := planHint
+		if v.autoExpect {
+			hint = "mashctl policy plan " + v.clean
+			head = fmt.Sprintf("generation %d is in force now, not generation %d that this run planned against; nothing was changed", ee.InForce, ee.Expected)
+			if ee.InForce == 0 {
+				head = fmt.Sprintf("no policy is in force now, not generation %d that this run planned against; nothing was changed", ee.Expected)
+			}
+		}
 		j := v.base(outcomeConflict, ee.InForce, "")
-		return v.notApplied(j, head, nil, []string{planHint})
+		return v.notApplied(j, head, nil, []string{hint})
 	case errors.As(aerr, &gm):
 		j := v.base(outcomeConflict, gm.InForce, "")
 		return v.notApplied(j, fmt.Sprintf("generation %d was applied by someone else during this run; nothing was changed", gm.InForce), nil, []string{planHint})

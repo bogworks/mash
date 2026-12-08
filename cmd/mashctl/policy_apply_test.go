@@ -189,8 +189,61 @@ func TestApplyPassesTheFile(t *testing.T) {
 	if code != 0 || f.cfg.URL != p.e.URL {
 		t.Errorf("--server: exit %d cfg %q: %s", code, f.cfg.URL, errb)
 	}
-	if f.in.ExpectGeneration != nil {
-		t.Errorf("expect = %v, want nil", *f.in.ExpectGeneration)
+	if f.in.ExpectGeneration == nil || *f.in.ExpectGeneration != 1 {
+		t.Errorf("expect = %v, want the generation in force", f.in.ExpectGeneration)
+	}
+}
+
+// A changing apply without --expect-generation holds the engine to the generation it planned from, so a newer
+// one is a conflict and the cutoff and look-back stops are not skipped.
+func TestApplyAutoExpectGeneration(t *testing.T) {
+	// (a) no flag, changing apply: the engine gets the generation in force
+	p := applyFixture(t)
+	f := &fakeEngine{st: appliedStatus()}
+	useEngine(t, f)
+	if _, errb, code := p.run("policy", "apply", "policy.json"); code != 0 {
+		t.Fatalf("exit %d: %s", code, errb)
+	}
+	if f.in.ExpectGeneration == nil || *f.in.ExpectGeneration != 1 {
+		t.Errorf("no flag: expect = %v, want 1", f.in.ExpectGeneration)
+	}
+
+	// (b) the engine answers the conflict: the text does not claim a flag
+	f = &fakeEngine{err: &policyapply.ExpectGenerationError{Expected: 1, InForce: 3}}
+	useEngine(t, f)
+	out, errb, code := p.run("policy", "apply", "policy.json")
+	want := "not applied: generation 3 is in force now, not generation 1 that this run planned against; nothing was changed\n" +
+		"hint: mashctl policy plan policy.json\n"
+	// the plan and the limits warning come first; the conflict is the end of stderr
+	if code != 1 || !strings.HasSuffix(errb, want) || strings.Contains(out, "applied:") {
+		t.Errorf("conflict: exit %d\nstdout %q\nstderr %q", code, out, errb)
+	}
+	out, errb, code = p.run("policy", "apply", "policy.json", "--json")
+	var m struct {
+		Outcome    string `json:"outcome"`
+		Generation uint64 `json:"generation"`
+		Message    string `json:"message"`
+	}
+	if code != 1 || json.Unmarshal([]byte(out), &m) != nil || m.Outcome != "conflict" || m.Generation != 3 ||
+		m.Message != "generation 3 is in force now, not generation 1 that this run planned against; nothing was changed" {
+		t.Errorf("conflict --json: exit %d: %s %s", code, out, errb)
+	}
+
+	// (c) the flag given: the person's value and the old wording
+	f = &fakeEngine{err: &policyapply.ExpectGenerationError{Expected: 5, InForce: 1}}
+	useEngine(t, f)
+	_, errb, code = p.run("policy", "apply", "policy.json", "--expect-generation", "5")
+	if code != 1 || f.in.ExpectGeneration == nil || *f.in.ExpectGeneration != 5 ||
+		!strings.Contains(errb, "not generation 5 as --expect-generation says") ||
+		!strings.Contains(errb, "hint: see what changed: mashctl policy plan policy.json") {
+		t.Errorf("flag: exit %d, expect %v\n%s", code, f.in.ExpectGeneration, errb)
+	}
+
+	// (d) a dry run does not set it
+	f = &fakeEngine{st: policyapply.Status{State: policyapply.StateDryRun}}
+	useEngine(t, f)
+	if _, errb, code = p.run("policy", "apply", "policy.json", "--dry-run"); code != 0 || f.in.ExpectGeneration != nil {
+		t.Errorf("dry run: exit %d, expect %v\n%s", code, f.in.ExpectGeneration, errb)
 	}
 }
 
