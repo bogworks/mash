@@ -2,6 +2,7 @@ package features
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -111,5 +112,16 @@ func TestTextAndWarning(t *testing.T) {
 	}
 	if got := Warning("foo"); got != `warning: unknown feature "foo"; known: events` {
 		t.Fatal(got)
+	}
+}
+
+// A release build does not know the policy name: it is dropped like any unknown one, so nothing reports it as on.
+func TestPolicyIsUnknownWithoutBuildTag(t *testing.T) {
+	if slices.Contains(Known, "policy") {
+		t.Skip("built with the policy tag")
+	}
+	s := Resolve(nil, "policy", nil)
+	if s.Has("policy") || len(s.Unknown) != 1 {
+		t.Errorf("%+v", s)
 	}
 }

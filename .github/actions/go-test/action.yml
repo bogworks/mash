@@ -33,3 +33,10 @@ runs:
         # The words internal to the maintainers (data through env): the standalone source scan in cmd/mash fails on any of them.
         MASH_FORBIDDEN_WORDS: ${{ inputs.forbidden-words }}
       run: go test -count=1 -race -timeout 20m ./...
+    # The policy command is built only with the policy tag (ADR 0231; releases never link the engine), so the tagged
+    # build is vetted and tested here too, or its path would never run.
+    - name: go vet and go test with the policy tag
+      shell: bash
+      run: |
+        go vet -tags policy ./cmd/mashctl/ ./internal/policycheck/ ./internal/features/
+        go test -count=1 -race -timeout 20m -tags policy ./cmd/mashctl/ ./internal/policycheck/ ./internal/features/

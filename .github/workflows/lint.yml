@@ -83,3 +83,5 @@ jobs:
         run: go run ./scripts/changelog check
       - name: staticcheck
         run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+      - name: staticcheck, policy tag
+        run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 -tags policy ./cmd/mashctl/ ./internal/policycheck/ ./internal/features/
