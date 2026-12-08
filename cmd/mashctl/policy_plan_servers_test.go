@@ -408,3 +408,89 @@ func TestAccountLimit(t *testing.T) {
 		}
 	}
 }
+
+// A pair an earlier apply already denied loses nothing more: only a pair with mail reach in force is a cut.
+func TestCutsFromInForce(t *testing.T) {
+	addr := func(s string) sap.Address {
+		a, err := sap.ParseAddress(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+	bob, alice := addr("o.dev.bob"), addr("o.ops.alice")
+	cuts := []policycutoff.Cut{{From: bob, To: alice, Count: 3}}
+	lower := func(rules ...listset.FileRule) listset.ListSet {
+		ls, err := listset.Lower(listset.GroupFile{Schema: listset.GroupsSchema, Owner: "o", Rules: rules}, strings.Fields(showEndpoints))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ls
+	}
+	// dev -> ops mail: allowed by a rule in one, by no rule (so denied) in the other
+	allow := lower(listset.FileRule{Verbs: []listset.Verb{listset.Mail}, From: "dev", To: "ops"})
+	deny := lower(listset.FileRule{Verbs: []listset.Verb{listset.Mail}, From: "ops", To: "dev"})
+
+	if got, err := cutsFromInForce(cuts, &deny); err != nil || len(got) != 0 {
+		t.Errorf("denied in force: %v, %v", got, err)
+	}
+	if got, err := cutsFromInForce(cuts, &allow); err != nil || len(got) != 1 {
+		t.Errorf("allowed in force: %v, %v", got, err)
+	}
+	if got, err := cutsFromInForce(cuts, nil); err != nil || len(got) != 1 {
+		t.Errorf("nothing in force: %v, %v", got, err)
+	}
+	other := listset.ListSet{Owner: "o"}
+	if got, err := cutsFromInForce(cuts, &other); err != nil || len(got) != 1 {
+		t.Errorf("sender not in the policy in force is open: %v, %v", got, err)
+	}
+}
+
+// The pending record is hashed with the generation in force as its base: the same file at generation 1 matches, and
+// the file given is not changed.
+func TestPendingDigestUsesInForceBase(t *testing.T) {
+	a := listset.ListSet{Owner: "o", Senders: []listset.SenderLists{{Sender: "o.dev.bob", Deny: []string{"o.ops.alice"}}}}
+	b := listset.ListSet{Owner: "o", Senders: []listset.SenderLists{{Sender: "o.dev.bob", Deny: []string{"o.ops.carol"}}}}
+	rec := a
+	rec.Base = 1
+	if got := pendingDigest(a, 1); got != listset.DigestListSet(rec) {
+		t.Errorf("same file at generation 1 differs from its record digest")
+	}
+	if a.Base != 0 {
+		t.Errorf("pendingDigest changed its argument: base %d", a.Base)
+	}
+	if pendingDigest(b, 1) == listset.DigestListSet(rec) {
+		t.Errorf("a different file matched")
+	}
+}
+
+// A generation pending from the same file at generation 1 is the same file (finish it); another file is not.
+func TestPlanServersPendingSameFile(t *testing.T) {
+	p := newPlanFixture(t)
+	p.state(1, 2, "")
+	p.answering("nats1", "nats2")
+	ls, err := listset.Lower(showGroupFile(), strings.Fields(showEndpoints))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls.Base = 1
+	unlock, err := p.ledger.Lock(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = p.ledger.SetPendingJWT(listset.Record{Generation: 2, Received: listset.Digest{4}, Content: listset.DigestListSet(ls), Signed: listset.Digest{6}}, p.jwtFor(2))
+	unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.file("same.json", planSameFile)
+	p.file("other.json", planNewFile)
+	out, errb, _ := p.run("policy", "plan", "same.json")
+	if strings.Contains(out+errb, "made from another file") {
+		t.Errorf("the same file is reported as another:\n%s\n%s", out, errb)
+	}
+	out, errb, _ = p.run("policy", "plan", "other.json")
+	if !strings.Contains(out+errb, "generation 2 is pending, made from another file") {
+		t.Errorf("another file not reported:\n%s\n%s", out, errb)
+	}
+}

@@ -207,6 +207,8 @@ func planAgainstServers(file string, res policycheck.Result, low *policycheck.Lo
 		warns = append(warns, "look-back incomplete: "+config.Clean(lerr.Error()))
 	} else if cuts, err = policycutoff.Compute(next, nextC, look); err != nil {
 		return cliframe.Report(stdout, stderr, cliframe.Failf("cannot read the plan: %s", config.Clean(err.Error())), jsonOut)
+	} else if cuts, err = cutsFromInForce(cuts, inForce); err != nil {
+		return cliframe.Report(stdout, stderr, cliframe.Failf("cannot read the policy in force: %s", config.Clean(err.Error())), jsonOut)
 	}
 	for _, w := range policycutoff.IncompleteWarnings(look) {
 		warns = append(warns, strings.TrimPrefix(w, "warning: "))
@@ -224,7 +226,7 @@ func planAgainstServers(file string, res policycheck.Result, low *policycheck.Lo
 	}
 
 	// Whether apply would be stopped by a pending generation made from another file.
-	if c := st.capt; c.hasPending && c.pending.Generation == inForceGen+1 && c.pending.Content != listset.DigestListSet(next) {
+	if c := st.capt; c.hasPending && c.pending.Generation == inForceGen+1 && c.pending.Content != pendingDigest(next, inForceGen) {
 		warns = append(warns, fmt.Sprintf("apply will stop: generation %d is pending, made from another file; finish it by applying the same file again: mashctl policy apply %s", c.pending.Generation, cleanFile))
 	}
 
@@ -710,4 +712,40 @@ func accountLimit(servers []listset.ServerLimits) int {
 		}
 	}
 	return lim
+}
+
+// cutsFromInForce keeps the cuts of pairs that have mail reach in the policy in force: a pair an earlier apply already
+// denied loses nothing more. With nothing in force every pair is open (REQ-008), so every cut stays; a sender the
+// policy in force has no template for is open as well.
+func cutsFromInForce(cuts []policycutoff.Cut, inForce *listset.ListSet) ([]policycutoff.Cut, error) {
+	if inForce == nil || len(cuts) == 0 {
+		return cuts, nil
+	}
+	c, err := listset.Compile(*inForce)
+	if err != nil {
+		return nil, err
+	}
+	var kept []policycutoff.Cut
+	for _, cut := range cuts {
+		from, to := cut.From.String(), cut.To.String()
+		if !slices.ContainsFunc(c.Endpoints, func(e listset.EndpointTemplate) bool { return e.Sender == from }) {
+			kept = append(kept, cut)
+			continue
+		}
+		reach, err := listset.ReachOf(c, from, []string{to})
+		if err != nil {
+			return nil, err
+		}
+		if slices.Contains(reach[listset.Mail], to) {
+			kept = append(kept, cut)
+		}
+	}
+	return kept, nil
+}
+
+// pendingDigest is the content digest the pending record of generation inForceGen+1 holds for ls: the apply hashes
+// the list set with the generation in force as its base. ls is not changed.
+func pendingDigest(ls listset.ListSet, inForceGen uint64) listset.Digest {
+	ls.Base = inForceGen
+	return listset.DigestListSet(ls)
 }
