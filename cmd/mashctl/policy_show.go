@@ -42,6 +42,11 @@ type policyServer struct {
 // with the account JWT it applies (REQ-014).
 type policyServerRecords struct {
 	Servers []policyServer
+	// Complete says the set of servers is authoritative (apply.ServerSet.Complete): the ping was answered by as many
+	// servers as the routes and the configuration say the cluster has, with no gateways and no second cluster. A
+	// member that answered neither the ping nor ACCOUNTZ is then not hiding: without this, a silent server that the
+	// status never recorded would leave every server shown "in force".
+	Complete bool
 }
 
 // policyServersAnswering asks each server, through the system account, which account record it applies
@@ -62,6 +67,7 @@ var policyServersAnswering = func(ctx context.Context, cfg config.Config, env fu
 	}
 	byID := map[string]*policyServer{}
 	var order []string
+	complete := set.Complete(cl.Inventory)
 	for _, r := range set.Servers {
 		if r.ID != "" && byID[r.ID] == nil {
 			byID[r.ID] = &policyServer{ID: r.ID, Name: r.Name}
@@ -84,7 +90,7 @@ var policyServersAnswering = func(ctx context.Context, cfg config.Config, env fu
 		}
 		sv.JWT = r.JWT
 	}
-	out := policyServerRecords{}
+	out := policyServerRecords{Complete: complete}
 	for _, id := range order {
 		out.Servers = append(out.Servers, *byID[id])
 	}
@@ -184,6 +190,9 @@ type policyShowSize struct {
 	LimitBytes int `json:"limit_bytes"`
 	Endpoints  int `json:"endpoints"`
 	Room       int `json:"room_endpoints"`
+	// Estimate is true when Bytes is measured from this owner's endpoints with no revocations, because no applied
+	// account JWT was read; false when Bytes is the length of the account JWT the ledger holds for the generation in force.
+	Estimate bool `json:"estimate"`
 }
 
 type policyShowWarning struct {
@@ -199,8 +208,9 @@ type policyShowLatest struct {
 // policyShowJSON is the --json answer of show. Sizes are bytes. The detail fields are present only with --detail.
 type policyShowJSON struct {
 	Owner             string              `json:"owner"`
-	InForce           bool                `json:"in_force"` // the servers were asked and every one is proved on the generation
+	InForce           bool                `json:"in_force"` // the servers were asked, the set is complete and every one is proved on the generation
 	ServersAsked      bool                `json:"servers_asked"`
+	ServersComplete   bool                `json:"servers_complete"` // the servers asked are all the cluster has (the ping set was authoritative)
 	Generation        uint64              `json:"generation"`
 	PendingGeneration *uint64             `json:"pending_generation"`
 	ServersOnTarget   int                 `json:"servers_on_generation"` // proved by the server's own record; 0 when not asked
@@ -221,9 +231,47 @@ type policyShowJSON struct {
 type ledgerCapture struct {
 	*policyapply.KVLedger
 	account    string
+	rec        listset.Record
 	ls         listset.ListSet
 	pending    listset.Record
 	hasPending bool
+}
+
+// appliedJWTs are the account JWTs the ledger holds for the generation in force and for the pending one, each "" when
+// none was stored or when the ledger moved while they were read (so they cannot be taken to belong to the record
+// that was captured).
+type appliedJWTs struct {
+	InForce, Pending string
+}
+
+// readAppliedJWTs reads the JWTs that belong to the captured records. The ledger keeps them beside the records but
+// they are read after the snapshot, so a concurrent apply could pair a new JWT with the old record. The records are
+// read again after the JWTs: if either changed, no JWT is taken and the generations are unproved.
+func readAppliedJWTs(l *policyapply.KVLedger, c *ledgerCapture) (appliedJWTs, error) {
+	var out appliedJWTs
+	var err error
+	if c.rec.Generation != 0 {
+		if out.InForce, err = l.InForceJWT(); err != nil {
+			return appliedJWTs{}, err
+		}
+	}
+	if c.hasPending {
+		if out.Pending, err = l.PendingJWT(); err != nil {
+			return appliedJWTs{}, err
+		}
+	}
+	rec, err := l.InForce()
+	if err != nil {
+		return appliedJWTs{}, err
+	}
+	pend, has, err := l.Pending()
+	if err != nil {
+		return appliedJWTs{}, err
+	}
+	if rec != c.rec || has != c.hasPending || (has && pend != c.pending) {
+		return appliedJWTs{}, nil
+	}
+	return out, nil
 }
 
 // Account is the account the ledger is for (policydoc.Reader).
@@ -231,7 +279,7 @@ func (c *ledgerCapture) Account() string { return c.account }
 
 func (c *ledgerCapture) InForceViewAndStatus(ctx context.Context) (listset.Record, listset.ListSet, bool, listset.Record, bool, policyapply.Status, bool, error) {
 	rec, ls, ok, pending, hasPending, st, statusOK, err := c.KVLedger.InForceViewAndStatus(ctx)
-	c.ls, c.pending, c.hasPending = ls, pending, hasPending
+	c.rec, c.ls, c.pending, c.hasPending = rec, ls, pending, hasPending
 	return rec, ls, ok, pending, hasPending, st, statusOK, err
 }
 
@@ -283,21 +331,22 @@ func runPolicyShow(args []string, g cliframe.Global, env func(string) string, lo
 		return cliframe.Report(stdout, stderr, cliframe.Failf("cannot read the policy state: %s", config.Clean(err.Error())), jsonOut)
 	}
 	recs, probeErr := policyServersAnswering(ctx, cfg, env, account)
-	var pendingJWT string
-	if probeErr == nil && capt.hasPending {
-		if pendingJWT, err = ledger.PendingJWT(); err != nil {
-			return cliframe.Report(stdout, stderr, cliframe.Failf("cannot read the policy state: %s", config.Clean(err.Error())), jsonOut)
-		}
+	jwts, err := readAppliedJWTs(ledger, capt)
+	if err != nil {
+		return cliframe.Report(stdout, stderr, cliframe.Failf("cannot read the policy state: %s", config.Clean(err.Error())), jsonOut)
 	}
 	var probed *policyServerRecords
 	if probeErr == nil {
 		probed = &recs
 	}
-	v, warns, err := buildPolicyShow(cfg, res, capt, probed, pendingJWT, detail)
+	v, warns, err := buildPolicyShow(cfg, res, capt, probed, jwts, detail)
 	if err != nil {
 		return cliframe.Report(stdout, stderr, cliframe.Failf("cannot read the policy state: %s", config.Clean(err.Error())), jsonOut)
 	}
 	v.ServersFrom = serversSource(cfg)
+	if probed != nil && !probed.Complete {
+		warns = append(warns, "warning: the servers that answered may not be all the cluster has, so in force is not claimed; a server that never answered is not shown")
+	}
 	if probeErr != nil && len(v.Servers) > 0 {
 		warns = append(warns, "warning: the servers were not asked, so a silent one is not shown as such; the generations are those the last apply recorded")
 	} else if probeErr != nil {
@@ -334,8 +383,9 @@ func serversSource(cfg config.Config) string {
 
 // buildPolicyShow turns what the ledger holds into the view. recs is what the servers said when they were asked (nil
 // when they were not: the generations are then those the last status recorded). pendingJWT is the account JWT pushed
-// for the pending generation, when there is one. warns are the stderr lines, in order.
-func buildPolicyShow(cfg config.Config, res policydoc.ShowResult, c *ledgerCapture, recs *policyServerRecords, pendingJWT string, detail bool) (policyShowJSON, []string, error) {
+// for the pending generation, when there is one, and the one the ledger holds for the generation in force (applied;
+// readAppliedJWTs). warns are the stderr lines, in order.
+func buildPolicyShow(cfg config.Config, res policydoc.ShowResult, c *ledgerCapture, recs *policyServerRecords, applied appliedJWTs, detail bool) (policyShowJSON, []string, error) {
 	h := res.Header
 	v := policyShowJSON{Owner: cfg.Owner, Generation: h.InForceGeneration, Servers: []policyShowServer{}, Defaults: map[string]string{},
 		Rules: []policyShowEntry{}, Exceptions: []policyShowEntry{}, Warnings: []policyShowWarning{}}
@@ -361,7 +411,7 @@ func buildPolicyShow(cfg config.Config, res policydoc.ShowResult, c *ledgerCaptu
 			v.Servers = append(v.Servers, policyShowServer{Server: s.Server, Gen: s.Generation})
 		}
 	} else {
-		recGen := serverGenerations(recs, comp, h.InForceGeneration, v.PendingGeneration, pendingJWT)
+		recGen := serverGenerations(recs, comp, h.InForceGeneration, applied.InForce, v.PendingGeneration, applied.Pending)
 		up := true
 		answering := map[string]int{}
 		for _, sv := range recs.Servers {
@@ -394,10 +444,11 @@ func buildPolicyShow(cfg config.Config, res policydoc.ShowResult, c *ledgerCaptu
 		return a.ID < b.ID
 	})
 	v.ServersAsked = recs != nil
+	v.ServersComplete = recs != nil && recs.Complete
 	v.ServersTotal = len(v.Servers)
-	// In force only when the servers were asked, none is unreachable, and every one is proved on the generation in
-	// force by its own applied record.
-	v.InForce = recs != nil && v.PendingGeneration == nil && h.InForceGeneration != 0 && v.ServersTotal > 0 && v.ServersOnTarget == v.ServersTotal
+	// In force only when the servers were asked, the set of servers is complete, none is unreachable, and every one is
+	// proved on the generation in force by its own applied record.
+	v.InForce = v.ServersComplete && v.PendingGeneration == nil && h.InForceGeneration != 0 && v.ServersTotal > 0 && v.ServersOnTarget == v.ServersTotal
 	if detail && h.Latest != nil {
 		v.Latest = &policyShowLatest{Generation: h.Latest.Generation, State: h.Latest.State}
 	}
@@ -411,7 +462,12 @@ func buildPolicyShow(cfg config.Config, res policydoc.ShowResult, c *ledgerCaptu
 	if err != nil {
 		return v, nil, err
 	}
-	v.Size = &policyShowSize{Bytes: sz.AccountBytes, LimitBytes: sz.Limit, Endpoints: sz.Endpoints, Room: max(sz.Ceiling-sz.Endpoints, 0)}
+	v.Size = &policyShowSize{Bytes: sz.AccountBytes, LimitBytes: sz.Limit, Endpoints: sz.Endpoints, Room: max(sz.Ceiling-sz.Endpoints, 0), Estimate: true}
+	if n := len(applied.InForce); n > 0 && sz.AvgPerEndpoint > 0 {
+		// The account JWT the ledger holds for the generation in force is the size, revocations included.
+		v.Size.Bytes, v.Size.Estimate = n, false
+		v.Size.Room = max((sz.Limit-n)/int(sz.AvgPerEndpoint), 0)
+	}
 	var warns []string
 	var addrs []string
 	groups := map[string][]string{}
@@ -437,14 +493,21 @@ func buildPolicyShow(cfg config.Config, res policydoc.ShowResult, c *ledgerCaptu
 
 // serverGenerations maps the account JWT each server applies to a generation, by server ID, the way the gate does: the
 // JWT carries no marker, so it is matched against the candidates the ledger holds. The generation in force is a
-// candidate built from its stored list set (policyapply.GenerationOf); the pending one is known by its pushed JWT,
-// since the ledger keeps no list set for it. A server whose JWT is none of these, or that holds none, is absent: its
-// generation is not proved.
-func serverGenerations(recs *policyServerRecords, inForce *listset.Compiled, inForceGen uint64, pending *uint64, pendingJWT string) map[string]*uint64 {
+// candidate built from its stored list set and the signing keys of the JWT the ledger committed for it
+// (inForceCandidate), so a JWT with other or extra signing keys is not read as it; with no such JWT stored it is not
+// proved. The pending one is known by its pushed JWT, since the ledger keeps no list set for it. A server whose JWT
+// is none of these, or that holds none, is absent: its generation is not proved.
+func serverGenerations(recs *policyServerRecords, inForce *listset.Compiled, inForceGen uint64, inForceJWT string, pending *uint64, pendingJWT string) map[string]*uint64 {
 	var pendingID string
 	if pending != nil && pendingJWT != "" {
 		if pc, err := jwt.DecodeAccountClaims(pendingJWT); err == nil {
 			pendingID = pc.ID
+		}
+	}
+	var cand []policyapply.Candidate
+	if inForce != nil {
+		if c, ok := inForceCandidate(inForceGen, inForce, inForceJWT); ok {
+			cand = []policyapply.Candidate{c}
 		}
 	}
 	out := map[string]*uint64{}
@@ -460,9 +523,9 @@ func serverGenerations(recs *policyServerRecords, inForce *listset.Compiled, inF
 		switch {
 		case pendingID != "" && claims.ID == pendingID:
 			g = *pending
-		case inForce != nil:
+		case len(cand) > 0:
 			var ok bool
-			if g, ok = policyapply.GenerationOf(sv.JWT, []policyapply.Candidate{{Generation: inForceGen, Compiled: inForce}}); !ok {
+			if g, ok = policyapply.GenerationOf(sv.JWT, cand); !ok {
 				continue
 			}
 		default:
@@ -471,6 +534,50 @@ func serverGenerations(recs *policyServerRecords, inForce *listset.Compiled, inF
 		out[sv.ID] = &g
 	}
 	return out
+}
+
+// inForceCandidate is the generation in force as the gate reads it, with the expected signers taken from the account
+// JWT the ledger committed for it: each endpoint's scoped key, the scoped keys of other roles (kept), another tool's
+// scoped keys (foreign) and the plain keys. show has no key store to ask, so the committed JWT is the expectation;
+// a server whose JWT carries other or extra signing keys does not match. ok is false when the ledger holds no such
+// JWT, or it does not decode, or an endpoint has no key or two in it.
+func inForceCandidate(gen uint64, comp *listset.Compiled, tok string) (policyapply.Candidate, bool) {
+	if tok == "" {
+		return policyapply.Candidate{}, false
+	}
+	claims, err := jwt.DecodeAccountClaims(tok)
+	if err != nil {
+		return policyapply.Candidate{}, false
+	}
+	own := map[string]bool{}
+	for _, t := range comp.Endpoints {
+		own[t.Sender] = true
+	}
+	c := policyapply.Candidate{Generation: gen, Compiled: comp, Signers: map[string]string{}, Kept: map[string]string{}, Foreign: map[string]string{}, Plain: policyapply.PlainKeys(claims)}
+	for _, k := range claims.SigningKeys.Keys() {
+		sc, _ := claims.SigningKeys.GetScope(k)
+		if sc == nil {
+			continue
+		}
+		us, isUser := sc.(*jwt.UserScope)
+		switch {
+		case !isUser || us == nil:
+			c.Foreign[k] = policyapply.ScopeKey(sc)
+		case own[us.Role]:
+			if _, dup := c.Signers[us.Role]; dup {
+				return policyapply.Candidate{}, false
+			}
+			c.Signers[us.Role] = k
+		default:
+			c.Kept[us.Role] = k
+		}
+	}
+	for r := range own {
+		if c.Signers[r] == "" {
+			return policyapply.Candidate{}, false
+		}
+	}
+	return c, true
 }
 
 // groupRuleOne is one verb of one group rule with bare group names ("*" for every group).
@@ -635,6 +742,8 @@ func (v policyShowJSON) headline() string {
 		return fmt.Sprintf("no policy in force for owner %s", v.Owner)
 	case v.ServersTotal == 0:
 		return fmt.Sprintf("policy for owner %s: generation %d; no server answered", v.Owner, v.Generation)
+	case !v.ServersComplete:
+		return fmt.Sprintf("policy for owner %s: generation %d, on %d of %s answering; the server list is unverified", v.Owner, v.Generation, v.ServersOnTarget, n)
 	case v.InForce:
 		return fmt.Sprintf("policy for owner %s: generation %d, in force on %d of %s", v.Owner, v.Generation, v.ServersTotal, n)
 	}
@@ -680,7 +789,13 @@ func renderPolicyShow(v policyShowJSON, detail bool) string {
 		line(fmt.Sprintf("  %-10s %s", e.Kind, pair))
 		line("             " + text)
 	}
-	line(fmt.Sprintf("size: %s KiB of %s KiB; room for about %s more endpoints", thousands((v.Size.Bytes+1023)/1024), thousands(v.Size.LimitBytes/1024), thousands(v.Size.Room)))
+	kib, limit, room := thousands((v.Size.Bytes+1023)/1024), thousands(v.Size.LimitBytes/1024), thousands(v.Size.Room)
+	if v.Size.Estimate {
+		line(fmt.Sprintf("size: about %s KiB of %s KiB, estimated from this owner's endpoints", kib, limit))
+		line(fmt.Sprintf("      room for about %s more endpoints", room))
+	} else {
+		line(fmt.Sprintf("size: %s KiB of %s KiB; room for about %s more endpoints", kib, limit, room))
+	}
 	if detail {
 		if v.Latest != nil {
 			line(fmt.Sprintf("latest attempt: generation %d, %s", v.Latest.Generation, v.Latest.State))

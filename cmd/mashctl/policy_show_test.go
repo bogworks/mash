@@ -34,6 +34,8 @@ type showEnv struct {
 	comp             *listset.Compiled
 	gens             map[string]*uint64
 	jwts             map[uint64]string
+	noInForceJWT     bool // state() commits the generation in force without its JWT
+	incomplete       bool // the next answering servers are not an authoritative set
 }
 
 type showServer struct {
@@ -148,7 +150,7 @@ type fakeServer struct {
 
 func (s *showEnv) answeringServers(list ...fakeServer) {
 	s.t.Helper()
-	recs := policyServerRecords{}
+	recs := policyServerRecords{Complete: !s.incomplete}
 	for _, f := range list {
 		sv := policyServer{ID: f.id, Name: f.name}
 		if f.gen != nil {
@@ -215,7 +217,11 @@ func (s *showEnv) stateOf(gf listset.GroupFile, endpoints []string, inForce, pen
 			s.t.Fatal(err)
 		}
 		rec := listset.Record{Generation: inForce, Received: listset.Digest{1}, Content: listset.Digest{2}, Signed: listset.Digest{3}}
-		if err := s.ledger.CompareAndCommitDetail(0, rec, policyapply.InForceDetail{ListSet: &ls}); err != nil {
+		d := policyapply.InForceDetail{ListSet: &ls}
+		if !s.noInForceJWT {
+			d.JWT = s.jwtFor(inForce)
+		}
+		if err := s.ledger.CompareAndCommitDetail(0, rec, d); err != nil {
 			s.t.Fatal(err)
 		}
 	}
@@ -670,5 +676,113 @@ func TestShowInfoLineOnlyWhenAsked(t *testing.T) {
 	_, errb, _ := s.run("policy", "show")
 	if strings.Contains(errb, "info:") || !strings.Contains(errb, "warning: the servers were not asked") {
 		t.Errorf("%q", errb)
+	}
+}
+
+func TestShowIncompleteServerSetIsNotInForce(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.state(2, 0, policyapply.StateApplied, showServer{"nats1", gp(2)}, showServer{"nats2", gp(2)})
+	s.incomplete = true // a third member answered neither the ping nor ACCOUNTZ and the status never saw it
+	s.answering("nats1", "nats2")
+	out, errb, code := s.run("policy", "show")
+	if code != 0 || !strings.HasPrefix(out, "policy for owner o: generation 2, on 2 of 2 servers answering; the server list is unverified\n") ||
+		strings.Contains(strings.SplitN(out, "\n", 2)[0], "in force on") || !strings.Contains(errb, "warning: the servers that answered may not be all the cluster has") {
+		t.Errorf("exit %d\n%s\n%s", code, out, errb)
+	}
+	jout, _, _ := s.run("policy", "show", "--json")
+	var v policyShowJSON
+	if err := json.Unmarshal([]byte(jout), &v); err != nil || v.InForce || !v.ServersAsked || v.ServersComplete || v.ServersOnTarget != 2 {
+		t.Errorf("%v %+v\n%s", err, v, jout)
+	}
+	// the same servers as a complete set: in force
+	s.incomplete = false
+	s.answering("nats1", "nats2")
+	jout, _, _ = s.run("policy", "show", "--json")
+	if err := json.Unmarshal([]byte(jout), &v); err != nil || !v.InForce || !v.ServersComplete {
+		t.Errorf("%v %+v", err, v)
+	}
+}
+
+func TestShowGenerationNeedsTheExpectedSigners(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.state(2, 0, policyapply.StateApplied, showServer{"nats1", gp(2)}, showServer{"nats2", gp(2)})
+	// nats2 applies the same templates under signing keys the ledger's JWT does not carry: not generation 2
+	other := showJWT(t, s.comp, "")
+	s.answeringServers(fakeServer{"id-nats1", "nats1", gp(2)}, fakeServer{"id-nats2", "nats2", nil})
+	recs, _ := policyServersAnswering(context.Background(), config.Config{}, nil, "")
+	recs.Servers[1].JWT = other
+	policyServersAnswering = func(context.Context, config.Config, func(string) string, string) (policyServerRecords, error) {
+		return recs, nil
+	}
+	out, errb, code := s.run("policy", "show")
+	if code != 0 || !strings.HasPrefix(out, "policy for owner o: generation 2, on 1 of 2 servers; not in force on every server\n") ||
+		!strings.Contains(out, "  nats2  generation unknown\n") {
+		t.Errorf("exit %d\n%s\n%s", code, out, errb)
+	}
+}
+
+func TestShowInForceGenerationNotProvedWithoutItsJWT(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.noInForceJWT = true
+	s.state(2, 0, policyapply.StateApplied, showServer{"nats1", gp(2)})
+	s.answering("nats1")
+	out, _, _ := s.run("policy", "show")
+	if !strings.Contains(out, "  nats1  generation unknown\n") || strings.Contains(out, ", in force on") {
+		t.Errorf("%s", out)
+	}
+}
+
+func TestShowSizeIsMeasuredFromTheAppliedJWTElseEstimated(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.state(2, 0, policyapply.StateApplied, showServer{"nats1", gp(2)})
+	s.answering("nats1")
+	jout, _, _ := s.run("policy", "show", "--json")
+	var v policyShowJSON
+	if err := json.Unmarshal([]byte(jout), &v); err != nil || v.Size == nil || v.Size.Estimate || v.Size.Bytes != len(s.jwtFor(2)) {
+		t.Fatalf("%v %+v\n%s", err, v.Size, jout)
+	}
+	out, _, _ := s.run("policy", "show")
+	if !regexp.MustCompile(`(?m)^size: \d+ KiB of 1,024 KiB; room for about [\d,]+ more endpoints$`).MatchString(out) || strings.Contains(out, "estimated") {
+		t.Errorf("%s", out)
+	}
+	// no JWT stored for the generation in force: the line says it is an estimate, and stays under 80 columns
+	e := newShowEnv(t, true)
+	e.noInForceJWT = true
+	e.state(2, 0, policyapply.StateApplied, showServer{"nats1", gp(2)})
+	e.answering("nats1")
+	eout, _, _ := e.run("policy", "show")
+	if !strings.Contains(eout, "size: about ") || !strings.Contains(eout, "estimated from this owner's endpoints\n") || longestLine(strings.SplitN(eout, "\n", 2)[1]) >= 80 {
+		t.Errorf("%s", eout)
+	}
+	ejson, _, _ := e.run("policy", "show", "--json")
+	var ev policyShowJSON
+	if err := json.Unmarshal([]byte(ejson), &ev); err != nil || ev.Size == nil || !ev.Size.Estimate {
+		t.Errorf("%v %s", err, ejson)
+	}
+}
+
+func TestShowPendingJWTOfAnotherRecordIsNotUsed(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.state(2, 3, policyapply.StateApplied, showServer{"nats1", gp(3)})
+	capt := &ledgerCapture{KVLedger: s.ledger, account: s.e.Account}
+	if _, _, _, _, _, _, _, err := capt.InForceViewAndStatus(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	got, err := readAppliedJWTs(s.ledger, capt)
+	if err != nil || got.Pending != s.jwtFor(3) || got.InForce != s.jwtFor(2) {
+		t.Fatalf("%v %+v", err, got)
+	}
+	// the ledger moves on after the snapshot (an apply set another pending record): nothing is taken
+	unlock, err := s.ledger.Lock(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	if err := s.ledger.SetPendingJWT(listset.Record{Generation: 4, Received: listset.Digest{7}, Content: listset.Digest{8}, Signed: listset.Digest{9}}, s.jwtFor(9)); err != nil {
+		t.Fatal(err)
+	}
+	got, err = readAppliedJWTs(s.ledger, capt)
+	if err != nil || got != (appliedJWTs{}) {
+		t.Errorf("%v %+v", err, got)
 	}
 }
