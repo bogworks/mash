@@ -191,7 +191,7 @@ func (c *checker) result() Result {
 }
 
 var (
-	topFields  = []string{"schema", "owner", "generation", "base_generation", "rules", "exceptions"}
+	topFields  = []string{"schema", "owner", "rules", "exceptions"}
 	ruleFields = []string{"verbs", "from", "to", "effect", "note"}
 	excFields  = []string{"from", "to", "effect", "note"}
 )
@@ -267,10 +267,6 @@ func (c *checker) top() {
 				c.g.Owner, c.owner = m.val.str, m.val
 				_, err := sap.NewAddress(m.val.str, "g", "n")
 				c.ownerOK = err == nil
-			}
-		case "generation", "base_generation":
-			if _, err := strconv.ParseUint(m.val.str, 10, 64); m.val.kind != 'n' || err != nil {
-				c.add(m.val.off, Error, "file", fmt.Sprintf("%q must be a whole number", m.key), "", "")
 			}
 		case "rules", "exceptions":
 			present[m.key] = true

@@ -96,6 +96,8 @@ func TestPolicyCheckStrictJSON(t *testing.T) {
 		{"key by case", `{"Schema":"mash.groups/1","owner":"acme","rules":[],"exceptions":[]}`, `key "Schema" is not a field: write "schema"`},
 		{"null in an entry", wrap(`    { "verbs": ["mail"], "from": "ops", "to": "dev", "note": null }`, ""), `"note" is null: null is refused; give a value or leave the key out`},
 		{"unknown rule key", wrap(`    { "verb": ["mail"], "from": "ops", "to": "dev" }`, ""), `unknown field "verb"; use "verbs"`},
+		{"generation is refused", `{"schema":"mash.groups/1","owner":"acme","generation":4,"rules":[],"exceptions":[]}`, `unknown field "generation"`},
+		{"base_generation is refused", `{"schema":"mash.groups/1","owner":"acme","base_generation":3,"rules":[],"exceptions":[]}`, `unknown field "base_generation"`},
 		{"repeated rule key", wrap(`    { "verbs": ["mail"], "from": "ops", "from": "ops", "to": "dev" }`, ""), `key "from" is repeated`},
 	}
 	for _, c := range cases {
@@ -389,4 +391,10 @@ func TestNotesWrapUnder80Columns(t *testing.T) {
 	if !strings.HasPrefix(lines[1], `  note: "a long`) || !strings.HasPrefix(lines[2], "        ") {
 		t.Errorf("%q", lines[1:])
 	}
+}
+
+// The generation is carried by apply's --expect-generation, never by the file (REQ-002): the key is refused where it is.
+func TestPolicyCheckRefusesGenerationAtTheKey(t *testing.T) {
+	r := run("{\n  \"schema\": \"mash.groups/1\",\n  \"owner\": \"acme\",\n  \"generation\": 4,\n  \"rules\": [],\n  \"exceptions\": []\n}\n")
+	wantHeads(t, r, Error, `p.json:4:3: error: file: unknown field "generation"`)
 }
