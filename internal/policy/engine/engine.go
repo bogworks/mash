@@ -313,8 +313,8 @@ func (s *Session) run(ctx context.Context, lset listset.ListSet, dryRun bool, do
 							in.Reach = append(in.Reach, r.Sender)
 						}
 					}
-					// A read error of the issue record settles nothing (ADR 0126).
-					if all, err := s.rec.All(ctx); err == nil {
+					// A read error of the issue record or of a key's issue history settles nothing (ADR 0126).
+					if all, err := s.rec.AllHistory(ctx); err == nil {
 						in.Issued = all
 						settled = policyserve.SettledSenders(in)
 						for n := range jwts {
