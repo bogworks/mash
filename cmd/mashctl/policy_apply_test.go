@@ -714,7 +714,7 @@ func TestApplyHintAndRevokeWarning(t *testing.T) {
 	useEngine(t, &fakeEngine{st: appliedStatus(), err: pe})
 	out, errb, code := p.run("policy", "apply", "policy.json")
 	if code != 0 || strings.Contains(errb, "apply failed") || !strings.Contains(out, "applied: generation 2") ||
-		!strings.Contains(errb, "warning: could not revoke the probe credentials: timed out; revoke them by\n    hand: UPUBONE, UPUBTWO\n") {
+		!strings.Contains(errb, "warning: could not revoke the probe credentials: timed out; the credentials\n    were: UPUBONE, UPUBTWO\n") {
 		t.Errorf("revoke error: exit %d\n%s\n%s", code, out, errb)
 	}
 	// joined onto a nil-free apply error list, the result is the same
@@ -731,7 +731,7 @@ func TestApplyHintAndRevokeWarning(t *testing.T) {
 		Warnings []string `json:"warnings"`
 	}
 	if err := json.Unmarshal([]byte(out), &m); err != nil || code != 0 || m.Outcome != "applied" || len(m.Warnings) == 0 ||
-		m.Warnings[len(m.Warnings)-1] != "could not revoke the probe credentials: timed out; revoke them by hand: UPUBONE, UPUBTWO" {
+		m.Warnings[len(m.Warnings)-1] != "could not revoke the probe credentials: timed out; the credentials were: UPUBONE, UPUBTWO" {
 		t.Errorf("json: exit %d %v %s", code, err, out)
 	}
 	// another error joined with it still wins

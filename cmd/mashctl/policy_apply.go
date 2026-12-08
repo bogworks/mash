@@ -667,7 +667,7 @@ func probesWarning(pe *engine.ProbesNotRevokedError) string {
 		for i, c := range pe.Credentials {
 			creds[i] = config.Clean(c)
 		}
-		w += "; revoke them by hand: " + strings.Join(creds, ", ")
+		w += "; the credentials were: " + strings.Join(creds, ", ")
 	}
 	return w
 }

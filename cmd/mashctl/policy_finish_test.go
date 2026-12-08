@@ -33,7 +33,7 @@ func TestFinishOutcomes(t *testing.T) {
 		{name: "applied, probes not revoked", st: appliedStatus(), code: 0, outcome: "applied",
 			err:    &engine.ProbesNotRevokedError{Credentials: []string{"UPUBONE"}, Err: fmt.Errorf("timed out")},
 			stdout: []string{"applied: generation 2 is in force on 2 of 2 servers (was generation 1)\n"},
-			stderr: []string{"warning: could not revoke the probe credentials: timed out; revoke them by\n    hand: UPUBONE\n"}},
+			stderr: []string{"warning: could not revoke the probe credentials: timed out; the credentials\n    were: UPUBONE\n"}},
 		{name: "dry run", args: []string{"--dry-run"}, st: policyapply.Status{State: policyapply.StateDryRun}, code: 0,
 			outcome: "dry-run", stdout: []string{"nothing was changed\n"}},
 		{name: "nothing pending", err: fmt.Errorf("%w", policyapply.ErrNothingPending), code: 1, outcome: "refused",
