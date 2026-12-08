@@ -6,12 +6,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"regexp"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/nats-io/nkeys"
 
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/listset"
@@ -26,6 +29,11 @@ const showBucketPattern = "show_{owner}_policy"
 type showEnv struct {
 	*fleetEnv
 	ledger *policyapply.KVLedger
+	// what the last state() wrote, for the account JWTs the fake servers hold
+	inForce, pending uint64
+	comp             *listset.Compiled
+	gens             map[string]*uint64
+	jwts             map[uint64]string
 }
 
 type showServer struct {
@@ -62,17 +70,79 @@ func newShowEnv(t *testing.T, makeBucket bool) *showEnv {
 	return s
 }
 
-// answering makes the system account ping answer with exactly these server names.
-func answering(t *testing.T, names ...string) {
+// showJWT is an account JWT whose scoped signing keys carry the endpoint templates of c, as a server applies it. A
+// tag other than "" adds one line to every template, so the JWT is another generation's.
+func showJWT(t *testing.T, c *listset.Compiled, tag string) string {
 	t.Helper()
-	old := policyServersAnswering
-	t.Cleanup(func() { policyServersAnswering = old })
-	policyServersAnswering = func(context.Context, config.Config, func(string) string) (map[string]bool, error) {
-		out := map[string]bool{}
-		for _, n := range names {
-			out[n] = true
+	acct, _ := nkeys.CreateAccount()
+	pub, _ := acct.PublicKey()
+	claims := jwt.NewAccountClaims(pub)
+	for _, tpl := range c.Endpoints {
+		sk, _ := nkeys.CreateAccount()
+		sc := jwt.NewUserScope()
+		sc.Key, _ = sk.PublicKey()
+		sc.Role = tpl.Sender
+		sc.Template.Permissions = tpl.Permissions
+		if tag != "" {
+			sc.Template.Permissions.Pub.Allow = append(append(jwt.StringList{}, tpl.Permissions.Pub.Allow...), "x."+tag)
 		}
-		return out, nil
+		claims.SigningKeys.AddScopedSigner(sc)
+	}
+	tok, err := claims.Encode(acct)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tok
+}
+
+// jwtFor is the account JWT a server at generation gen applies: the generation in force as the ledger holds it, the
+// pending one as pushed (and stored with the pending record), any other one a record the ledger knows nothing of.
+func (s *showEnv) jwtFor(gen uint64) string {
+	s.t.Helper()
+	if j, ok := s.jwts[gen]; ok {
+		return j
+	}
+	tag := fmt.Sprintf("old%d", gen)
+	switch gen {
+	case s.inForce:
+		tag = ""
+	case s.pending:
+		tag = "pending"
+	}
+	j := showJWT(s.t, s.comp, tag)
+	if s.jwts == nil {
+		s.jwts = map[uint64]string{}
+	}
+	s.jwts[gen] = j
+	return j
+}
+
+// answering makes the system account answer for exactly these servers, each holding the account record of the
+// generation the last status recorded for it (none: it answers without a record).
+func (s *showEnv) answering(names ...string) {
+	s.t.Helper()
+	s.answeringAt(nil, names...)
+}
+
+// answeringAt is answering with the generation of some servers set, whatever the status says.
+func (s *showEnv) answeringAt(at map[string]*uint64, names ...string) {
+	s.t.Helper()
+	recs := policyServerRecords{Answering: map[string]bool{}, JWTs: map[string]string{}}
+	for _, n := range names {
+		recs.Answering[n] = true
+		g, ok := at[n]
+		if !ok {
+			g = s.gens[n]
+		}
+		recs.JWTs[n] = ""
+		if g != nil {
+			recs.JWTs[n] = s.jwtFor(*g)
+		}
+	}
+	old := policyServersAnswering
+	s.t.Cleanup(func() { policyServersAnswering = old })
+	policyServersAnswering = func(context.Context, config.Config, func(string) string, string) (policyServerRecords, error) {
+		return recs, nil
 	}
 }
 
@@ -80,8 +150,8 @@ func notAsked(t *testing.T) {
 	t.Helper()
 	old := policyServersAnswering
 	t.Cleanup(func() { policyServersAnswering = old })
-	policyServersAnswering = func(context.Context, config.Config, func(string) string) (map[string]bool, error) {
-		return nil, errors.New("no system account credentials")
+	policyServersAnswering = func(context.Context, config.Config, func(string) string, string) (policyServerRecords, error) {
+		return policyServerRecords{}, errors.New("no system account credentials")
 	}
 }
 
@@ -106,6 +176,17 @@ func (s *showEnv) state(inForce, pending uint64, st policyapply.State, servers .
 func (s *showEnv) stateOf(gf listset.GroupFile, endpoints []string, inForce, pending uint64, st policyapply.State, servers ...showServer) {
 	s.t.Helper()
 	ctx := context.Background()
+	s.inForce, s.pending, s.gens, s.jwts = inForce, pending, map[string]*uint64{}, nil
+	base, err := listset.Lower(gf, endpoints)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	if s.comp, err = listset.Compile(base); err != nil {
+		s.t.Fatal(err)
+	}
+	for _, sv := range servers {
+		s.gens[sv.name] = sv.gen
+	}
 	unlock, err := s.ledger.Lock(ctx) // writes are fenced by the run lease
 	if err != nil {
 		s.t.Fatal(err)
@@ -122,7 +203,7 @@ func (s *showEnv) stateOf(gf listset.GroupFile, endpoints []string, inForce, pen
 		}
 	}
 	if pending > 0 {
-		if err := s.ledger.SetPending(listset.Record{Generation: pending, Received: listset.Digest{4}, Content: listset.Digest{5}, Signed: listset.Digest{6}}); err != nil {
+		if err := s.ledger.SetPendingJWT(listset.Record{Generation: pending, Received: listset.Digest{4}, Content: listset.Digest{5}, Signed: listset.Digest{6}}, s.jwtFor(pending)); err != nil {
 			s.t.Fatal(err)
 		}
 	}
@@ -150,7 +231,7 @@ var showTableRow = regexp.MustCompile(`(?m)^  (\S+)  (generation \d+|unreachable
 func TestShowHeadlineAgreesWithTable(t *testing.T) {
 	s := newShowEnv(t, true)
 	s.state(2, 0, policyapply.StateApplied, showServer{"nats1", gp(2)}, showServer{"nats2", gp(2)})
-	answering(t, "nats1", "nats2")
+	s.answering("nats1", "nats2")
 	out, errb, code := s.run("policy", "show")
 	if code != 0 {
 		t.Fatalf("exit %d\n%s\n%s", code, out, errb)
@@ -166,7 +247,7 @@ func TestShowHeadlineAgreesWithTable(t *testing.T) {
 func TestShowHeadlineCountsOnlyServersOnTheGeneration(t *testing.T) {
 	s := newShowEnv(t, true)
 	s.state(1, 2, policyapply.StatePartial, showServer{"nats1", gp(2)}, showServer{"nats2", gp(1)}, showServer{"nats3", gp(2)})
-	answering(t, "nats1", "nats2", "nats3")
+	s.answering("nats1", "nats2", "nats3")
 	out, _, code := s.run("policy", "show")
 	if code != 0 {
 		t.Fatalf("exit %d", code)
@@ -184,7 +265,7 @@ func TestShowHeadlineCountsOnlyServersOnTheGeneration(t *testing.T) {
 func TestShowUnreachableShowsLastSeenGeneration(t *testing.T) {
 	s := newShowEnv(t, true)
 	s.state(1, 2, policyapply.StatePartial, showServer{"nats1", gp(2)}, showServer{"nats2", gp(1)})
-	answering(t, "nats1") // nats2 does not answer
+	s.answering("nats1") // nats2 does not answer
 	out, _, code := s.run("policy", "show")
 	if code != 0 {
 		t.Fatalf("exit %d", code)
@@ -216,7 +297,7 @@ func TestShowUnreachableShowsLastSeenGeneration(t *testing.T) {
 func TestShowExitsZeroWhenStateReadable(t *testing.T) {
 	s := newShowEnv(t, true)
 	s.state(1, 2, policyapply.StatePartial, showServer{"nats1", gp(2)}, showServer{"nats2", nil})
-	answering(t, "nats1")
+	s.answering("nats1")
 	if out, errb, code := s.run("policy", "show"); code != 0 {
 		t.Errorf("partial: exit %d\n%s\n%s", code, out, errb)
 	}
@@ -225,12 +306,69 @@ func TestShowExitsZeroWhenStateReadable(t *testing.T) {
 	}
 }
 
+func TestShowGenerationsComeFromTheServersNotTheLedger(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.state(2, 0, policyapply.StateApplied, showServer{"nats1", gp(2)}, showServer{"nats2", gp(2)})
+	s.answering("nats1", "nats2")
+	// a later run was refused: the latest status carries no servers
+	if err := s.ledger.WriteRefusal(context.Background(), policyapply.Status{Generation: 3, State: policyapply.StateRefused,
+		Refusals: []listset.Refusal{{Stage: "base", Entry: "base_generation", Reason: "stale"}}}); err != nil {
+		t.Fatal(err)
+	}
+	out, errb, code := s.run("policy", "show")
+	if code != 0 || !strings.HasPrefix(out, "policy for owner o: generation 2, in force on 2 of 2 servers\n") ||
+		!strings.Contains(out, "  nats1  generation 2\n") || !strings.Contains(out, "  nats2  generation 2\n") {
+		t.Errorf("exit %d\n%s\n%s", code, out, errb)
+	}
+	// the servers cannot be asked: the ledger records no servers, and the policy is not said to be out of force
+	notAsked(t)
+	out, errb, _ = s.run("policy", "show")
+	if !strings.HasPrefix(out, "policy for owner o: generation 2; no server generations are recorded\n") || strings.Contains(out, "not in force") ||
+		!strings.Contains(errb, "does not say the policy is not in force") {
+		t.Errorf("%s\n%s", out, errb)
+	}
+}
+
+func TestShowStaleStatusLosesToTheServersRecord(t *testing.T) {
+	s := newShowEnv(t, true)
+	// the status says nats2 holds generation 1; the server applies generation 2
+	s.state(2, 0, policyapply.StateApplied, showServer{"nats1", gp(2)}, showServer{"nats2", gp(1)})
+	s.answeringAt(map[string]*uint64{"nats2": gp(2)}, "nats1", "nats2")
+	out, _, _ := s.run("policy", "show")
+	if !strings.HasPrefix(out, "policy for owner o: generation 2, in force on 2 of 2 servers\n") || !strings.Contains(out, "  nats2  generation 2\n") {
+		t.Errorf("%s", out)
+	}
+	// a silent server keeps the status's last seen generation
+	s.answering("nats1")
+	out, _, _ = s.run("policy", "show")
+	if !strings.Contains(out, "  nats2  unreachable (last seen at generation 1)\n") {
+		t.Errorf("%s", out)
+	}
+}
+
+func TestShowStarRuleListedOnce(t *testing.T) {
+	gf := listset.GroupFile{Schema: listset.GroupsSchema, Owner: testenv.Owner,
+		Rules: []listset.FileRule{{Verbs: []listset.Verb{listset.Mail, listset.Prompt}, From: "*", To: "dev"}}}
+	s := newShowEnv(t, true)
+	s.stateOf(gf, strings.Fields(showEndpoints), 1, 0, policyapply.StateApplied, showServer{"nats1", gp(1)})
+	s.answering("nats1")
+	out, _, _ := s.run("policy", "show")
+	if strings.Count(out, "  rule ") != 1 || !strings.Contains(out, "  rule       * -> dev   allows mail, prompt\n") {
+		t.Errorf("a * rule is one entry:\n%s", out)
+	}
+	jout, _, _ := s.run("policy", "show", "--json")
+	var v policyShowJSON
+	if err := json.Unmarshal([]byte(jout), &v); err != nil || len(v.Rules) != 1 || v.Rules[0].From != "*" {
+		t.Errorf("%v\n%s", err, jout)
+	}
+}
+
 func TestShowReportsEachServerGeneration(t *testing.T) {
 	s := newShowEnv(t, true)
 	s.state(3, 0, policyapply.StatePartial, showServer{"nats1", gp(3)}, showServer{"nats2", gp(2)}, showServer{"nats3", nil})
-	answering(t, "nats1", "nats2", "nats3")
+	s.answering("nats1", "nats2", "nats3")
 	out, _, _ := s.run("policy", "show")
-	for _, want := range []string{"  nats1  generation 3\n", "  nats2  generation 2\n", "  nats3  generation unknown\n"} {
+	for _, want := range []string{"  nats1  generation 3\n", "  nats2  generation unknown\n", "  nats3  generation unknown\n"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q:\n%s", want, out)
 		}
@@ -256,7 +394,7 @@ func TestShowNoPolicyInForce(t *testing.T) {
 func TestShowTextEntriesDefaultsSizeAndWarning(t *testing.T) {
 	s := newShowEnv(t, true)
 	s.state(2, 0, policyapply.StateApplied, showServer{"nats1", gp(2)}, showServer{"nats2", gp(2)})
-	answering(t, "nats1", "nats2")
+	s.answering("nats1", "nats2")
 	out, errb, code := s.run("policy", "show")
 	if code != 0 {
 		t.Fatalf("exit %d", code)
@@ -285,7 +423,7 @@ func TestShowTextEntriesDefaultsSizeAndWarning(t *testing.T) {
 func TestShowWarnsOncePerUncoveredGroup(t *testing.T) {
 	s := newShowEnv(t, true)
 	s.stateOf(showGroupFile(), strings.Fields(showEndpoints+" o.qa.gina o.hr.ivy"), 1, 0, policyapply.StateApplied, showServer{"nats1", gp(1)})
-	answering(t, "nats1")
+	s.answering("nats1")
 	_, errb, _ := s.run("policy", "show")
 	if strings.Count(errb, "warning: group qa is in no rule: 2 endpoints denied mail and prompt both ways\n") != 1 || strings.Count(errb, "warning: group hr is in no rule: 1 endpoint ") != 1 || strings.Count(errb, "warning:") != 2 {
 		t.Errorf("stderr:\n%s", errb)
@@ -299,7 +437,7 @@ func TestShowWarnsOncePerUncoveredGroup(t *testing.T) {
 func TestShowJSONCarriesBytesAndNoProse(t *testing.T) {
 	s := newShowEnv(t, true)
 	s.state(2, 0, policyapply.StateApplied, showServer{"nats1", gp(2)}, showServer{"nats2", gp(2)})
-	answering(t, "nats1", "nats2")
+	s.answering("nats1", "nats2")
 	out, errb, code := s.run("policy", "show", "--json")
 	if code != 0 {
 		t.Fatalf("exit %d\n%s", code, errb)
@@ -333,7 +471,7 @@ func TestShowJSONCarriesBytesAndNoProse(t *testing.T) {
 func TestShowDetailAddsEndpointsAndLatestAttempt(t *testing.T) {
 	s := newShowEnv(t, true)
 	s.state(1, 2, policyapply.StatePartial, showServer{"nats1", gp(2)}, showServer{"nats2", gp(1)})
-	answering(t, "nats1", "nats2")
+	s.answering("nats1", "nats2")
 	plain, _, _ := s.run("policy", "show")
 	out, _, code := s.run("policy", "show", "--detail")
 	if code != 0 || !strings.HasPrefix(out, plain) {
@@ -360,7 +498,7 @@ func TestShowServersNotAskedSaysSo(t *testing.T) {
 
 func TestShowSaysWhereTheServersCameFrom(t *testing.T) {
 	s := newShowEnv(t, true)
-	answering(t)
+	s.answering()
 	_, errb, _ := s.run("policy", "show")
 	if !strings.Contains(errb, "info: asked the servers of MASH_SERVER\n") {
 		t.Errorf("%q", errb)
@@ -379,7 +517,7 @@ func TestShowSaysWhereTheServersCameFrom(t *testing.T) {
 
 func TestShowExitCodes(t *testing.T) {
 	s := newShowEnv(t, true)
-	answering(t)
+	s.answering()
 	for _, args := range [][]string{{"policy", "show", "--nope"}, {"policy", "show", "extra"}, {"policy", "frob"}} {
 		if out, errb, code := s.run(args...); code != 2 || out != "" || !strings.HasPrefix(errb, "error: ") {
 			t.Errorf("%v: exit %d\n%s\n%s", args, code, out, errb)
@@ -418,7 +556,7 @@ func TestShowLinesUnder80Columns(t *testing.T) {
 	s := newShowEnv(t, true)
 	s.stateOf(gf, []string{"o." + long + ".averyveryverylonginstancename", "o.dev.anotherquitelonginstancename"}, 1, 2, policyapply.StatePartial,
 		showServer{"a-server-with-a-rather-long-name-in-its-cluster:4222", gp(2)}, showServer{"another-server-with-a-rather-long-name:4222", gp(1)})
-	answering(t, "a-server-with-a-rather-long-name-in-its-cluster:4222")
+	s.answering("a-server-with-a-rather-long-name-in-its-cluster:4222")
 	for _, args := range [][]string{{"policy", "show"}, {"policy", "show", "--detail"}} {
 		out, errb, code := s.run(args...)
 		if code != 0 {
@@ -437,7 +575,7 @@ func TestShowReadsOnlyTheLedger(t *testing.T) {
 	// A second run reads the same state: show writes nothing.
 	s := newShowEnv(t, true)
 	s.state(2, 0, policyapply.StateApplied, showServer{"nats1", gp(2)})
-	answering(t, "nats1")
+	s.answering("nats1")
 	a, _, _ := s.run("policy", "show", "--json")
 	b, _, _ := s.run("policy", "show", "--json")
 	if a != b {

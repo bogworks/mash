@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
@@ -24,22 +25,37 @@ import (
 // showWidth is the longest line show prints (REQ-012: context lines are under 80 columns).
 const showWidth = 79
 
-// policyServersAnswering asks the system account which servers answer now, by the name each reports (the names the
-// apply recorded). A test replaces it. It fails when the system account credentials are not configured: show then
-// says the servers were not asked.
-var policyServersAnswering = func(ctx context.Context, cfg config.Config, env func(string) string) (map[string]bool, error) {
+// policyServerRecords is what the servers say about the account: which answer now, by the name each reports (the
+// names the apply recorded), and the account JWT each applies (REQ-014).
+type policyServerRecords struct {
+	Answering map[string]bool
+	// JWTs is the applied account JWT per server name; "" for a server that answered without one (it has not loaded the
+	// account).
+	JWTs map[string]string
+}
+
+// policyServersAnswering asks each server, through the system account, for the account record it applies
+// ($SYS.REQ.SERVER.PING.ACCOUNTZ, policyapply.NATSCluster.AccountJWTs). A test replaces it. It fails when the system
+// account credentials are not configured or the servers cannot be asked: show then says so and falls back on the
+// ledger's last status.
+var policyServersAnswering = func(ctx context.Context, cfg config.Config, env func(string) string, account string) (policyServerRecords, error) {
 	nc, err := connectSys(cfg, "", env)
 	if err != nil {
-		return nil, err
+		return policyServerRecords{}, err
 	}
 	defer nc.Close()
-	set, err := policyapply.NATSCluster{Conn: nc, Inventory: len(strings.Split(cfg.URL, ","))}.Servers(ctx)
+	cl := policyapply.NATSCluster{Conn: nc, Inventory: len(strings.Split(cfg.URL, ","))}
+	set, err := cl.Servers(ctx)
 	if err != nil {
-		return nil, err
+		return policyServerRecords{}, err
 	}
-	out := map[string]bool{}
+	jwts, err := cl.AccountJWTs(ctx, account)
+	if err != nil {
+		return policyServerRecords{}, err
+	}
+	out := policyServerRecords{Answering: map[string]bool{}, JWTs: jwts}
 	for _, n := range set.Names {
-		out[n] = true
+		out.Answering[n] = true
 	}
 	return out, nil
 }
@@ -165,14 +181,26 @@ func runPolicyShow(args []string, g cliframe.Global, env func(string) string, lo
 	if err != nil {
 		return cliframe.Report(stdout, stderr, cliframe.Failf("cannot read the policy state: %s", config.Clean(err.Error())), jsonOut)
 	}
-	answering, probeErr := policyServersAnswering(ctx, cfg, env)
-	v, warns, err := buildPolicyShow(cfg, res, capt, answering, probeErr == nil, detail)
+	recs, probeErr := policyServersAnswering(ctx, cfg, env, account)
+	var pendingJWT string
+	if probeErr == nil && capt.hasPending {
+		if pendingJWT, err = ledger.PendingJWT(); err != nil {
+			return cliframe.Report(stdout, stderr, cliframe.Failf("cannot read the policy state: %s", config.Clean(err.Error())), jsonOut)
+		}
+	}
+	var probed *policyServerRecords
+	if probeErr == nil {
+		probed = &recs
+	}
+	v, warns, err := buildPolicyShow(cfg, res, capt, probed, pendingJWT, detail)
 	if err != nil {
 		return cliframe.Report(stdout, stderr, cliframe.Failf("cannot read the policy state: %s", config.Clean(err.Error())), jsonOut)
 	}
 	v.ServersFrom = serversSource(cfg)
 	if probeErr != nil && len(v.Servers) > 0 {
 		warns = append(warns, "warning: the servers were not asked, so a silent one is not shown as such; the generations are those the last apply recorded")
+	} else if probeErr != nil {
+		warns = append(warns, "warning: the servers were not asked and the ledger records no server generations, so none are shown; this does not say the policy is not in force")
 	}
 	if jsonOut {
 		writeJSON(stdout, v)
@@ -201,9 +229,10 @@ func serversSource(cfg config.Config) string {
 	return src
 }
 
-// buildPolicyShow turns what the ledger holds into the view. answering is the set of server names that answered
-// (valid when probed). warns are the stderr lines, in order.
-func buildPolicyShow(cfg config.Config, res policydoc.ShowResult, c *ledgerCapture, answering map[string]bool, probed, detail bool) (policyShowJSON, []string, error) {
+// buildPolicyShow turns what the ledger holds into the view. recs is what the servers said when they were asked (nil
+// when they were not: the generations are then those the last status recorded). pendingJWT is the account JWT pushed
+// for the pending generation, when there is one. warns are the stderr lines, in order.
+func buildPolicyShow(cfg config.Config, res policydoc.ShowResult, c *ledgerCapture, recs *policyServerRecords, pendingJWT string, detail bool) (policyShowJSON, []string, error) {
 	h := res.Header
 	v := policyShowJSON{Owner: cfg.Owner, Generation: h.InForceGeneration, Servers: []policyShowServer{}, Defaults: map[string]string{},
 		Rules: []policyShowEntry{}, Exceptions: []policyShowEntry{}, Warnings: []policyShowWarning{}}
@@ -212,22 +241,51 @@ func buildPolicyShow(cfg config.Config, res policydoc.ShowResult, c *ledgerCaptu
 		p := c.pending.Generation
 		v.PendingGeneration, target = &p, p
 	}
-	for _, s := range h.Servers {
-		row := policyShowServer{Server: s.Server}
-		if probed {
-			up := answering[s.Server]
-			row.Reachable = &up
+	var comp *listset.Compiled
+	if res.ListSetInForce {
+		var err error
+		if comp, err = listset.Compile(c.ls); err != nil {
+			return v, nil, err
 		}
-		if probed && !answering[s.Server] {
-			row.LastSeen = s.Generation
+	}
+	lastSeen := map[string]*uint64{} // what the last status recorded, by server
+	names := map[string]bool{}
+	for _, s := range h.Servers {
+		lastSeen[s.Server], names[s.Server] = s.Generation, true
+	}
+	var recGen map[string]*uint64
+	if recs != nil {
+		recGen = serverGenerations(recs, comp, h.InForceGeneration, v.PendingGeneration, pendingJWT)
+		for n := range recs.Answering {
+			names[n] = true
+		}
+		for n := range recs.JWTs {
+			names[n] = true
+		}
+	}
+	sorted := make([]string, 0, len(names))
+	for n := range names {
+		sorted = append(sorted, n)
+	}
+	sort.Strings(sorted)
+	for _, n := range sorted {
+		row := policyShowServer{Server: n}
+		gen := lastSeen[n]
+		if recs != nil {
+			_, hasJWT := recs.JWTs[n]
+			up := recs.Answering[n] || hasJWT
+			row.Reachable = &up
+			if up {
+				gen = recGen[n] // what the server applies, not what the last status said
+			}
+		}
+		if row.Reachable != nil && !*row.Reachable {
+			row.LastSeen = gen
 		} else {
-			row.Gen = s.Generation
+			row.Gen = gen
 		}
 		v.Servers = append(v.Servers, row)
-		if probed && !answering[s.Server] {
-			continue
-		}
-		if s.Generation != nil && *s.Generation == target && target != 0 {
+		if row.Gen != nil && *row.Gen == target && target != 0 {
 			v.ServersOnTarget++
 		}
 	}
@@ -242,10 +300,6 @@ func buildPolicyShow(cfg config.Config, res policydoc.ShowResult, c *ledgerCaptu
 	v.Owner = res.View.Owner
 	v.Defaults = map[string]string{"mail": "denied", "prompt": "denied", "status": "allowed", "heartbeat": "allowed"}
 	v.Rules, v.Exceptions = policyShowEntries(res.View)
-	comp, err := listset.Compile(c.ls)
-	if err != nil {
-		return v, nil, err
-	}
 	sz, err := listset.MeasureEndpoints(comp, 0, 0)
 	if err != nil {
 		return v, nil, err
@@ -274,6 +328,115 @@ func buildPolicyShow(cfg config.Config, res policydoc.ShowResult, c *ledgerCaptu
 	return v, warns, nil
 }
 
+// serverGenerations maps the account JWT each server applies to a generation, the way the gate does: the JWT carries
+// no marker, so it is matched against the candidates the ledger holds. The generation in force is a candidate built
+// from its stored list set (policyapply.GenerationOf); the pending one is known by its pushed JWT, since the ledger
+// keeps no list set for it. A server whose JWT is none of these, or that holds none, has no generation (nil).
+func serverGenerations(recs *policyServerRecords, inForce *listset.Compiled, inForceGen uint64, pending *uint64, pendingJWT string) map[string]*uint64 {
+	var pendingID string
+	if pending != nil && pendingJWT != "" {
+		if pc, err := jwt.DecodeAccountClaims(pendingJWT); err == nil {
+			pendingID = pc.ID
+		}
+	}
+	out := map[string]*uint64{}
+	for n, tok := range recs.JWTs {
+		if tok == "" {
+			continue
+		}
+		claims, err := jwt.DecodeAccountClaims(tok)
+		if err != nil {
+			continue
+		}
+		var g uint64
+		switch {
+		case pendingID != "" && claims.ID == pendingID:
+			g = *pending
+		case inForce != nil:
+			var ok bool
+			if g, ok = policyapply.GenerationOf(tok, []policyapply.Candidate{{Generation: inForceGen, Compiled: inForce}}); !ok {
+				continue
+			}
+		default:
+			continue
+		}
+		out[n] = &g
+	}
+	return out
+}
+
+// groupRuleOne is one verb of one group rule with bare group names ("*" for every group).
+type groupRuleOne struct {
+	From, To string
+	Verb     listset.Verb
+	Effect   listset.RuleEffect
+}
+
+// collapseStarRules writes a file rule from "*" back as one rule. Lower expands it onto every group that has an
+// endpoint and the list set keeps no marker of it, so a rule is taken as from "*" when a rule with the same To, verb
+// and effect exists for every one of groups (two at least: with one group the two readings are the same rule). The
+// expanded copies are dropped and one From "*" rule stands where the first was. A rule written out by hand for every
+// group reads the same. Order is kept.
+func collapseStarRules(rules []groupRuleOne, groups []string) []groupRuleOne {
+	if len(groups) < 2 {
+		return rules
+	}
+	type key struct {
+		to     string
+		verb   listset.Verb
+		effect listset.RuleEffect
+	}
+	norm := func(e listset.RuleEffect) listset.RuleEffect {
+		if e == "" {
+			return listset.Allow
+		}
+		return e
+	}
+	from := map[key]map[string]bool{}
+	for _, r := range rules {
+		k := key{r.To, r.Verb, norm(r.Effect)}
+		if from[k] == nil {
+			from[k] = map[string]bool{}
+		}
+		from[k][r.From] = true
+	}
+	star := func(k key) bool {
+		for _, g := range groups {
+			if !from[k][g] {
+				return false
+			}
+		}
+		return true
+	}
+	var out []groupRuleOne
+	done := map[key]bool{}
+	for _, r := range rules {
+		k := key{r.To, r.Verb, norm(r.Effect)}
+		switch {
+		case r.From == "*" || !star(k):
+			out = append(out, r)
+		case !done[k]:
+			done[k] = true
+			out = append(out, groupRuleOne{From: "*", To: r.To, Verb: r.Verb, Effect: r.Effect})
+		}
+	}
+	return out
+}
+
+// groupsOfSenders is the groups of the sender addresses (owner.group.name), sorted and without repeats.
+func groupsOfSenders(senders []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, s := range senders {
+		if parts := strings.Split(s, "."); len(parts) == 3 && !seen[parts[1]] {
+			seen[parts[1]] = true
+			out = append(out, parts[1])
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 // fileOfView is the group file the list set in force says, enough for the coverage check: its rules with bare group
 // names, and its exceptions.
 func fileOfView(view *listset.View) listset.GroupFile {
@@ -300,14 +463,23 @@ func policyShowEntries(view *listset.View) (rules, exceptions []policyShowEntry)
 	type key struct{ from, to, effect string }
 	verbs := map[key][]string{}
 	var order []key
+	var one []groupRuleOne
 	for _, r := range view.Rules {
+		if r.Effect != listset.Deny && r.Verb != listset.Mail && r.Verb != listset.Prompt {
+			continue // an allow of status or heartbeat is the default
+		}
+		one = append(one, groupRuleOne{strings.TrimPrefix(r.From, view.Owner+"."), strings.TrimPrefix(r.To, view.Owner+"."), r.Verb, r.Effect})
+	}
+	var addrs []string
+	for _, s := range view.Senders {
+		addrs = append(addrs, s.Sender)
+	}
+	for _, r := range collapseStarRules(one, groupsOfSenders(addrs)) {
 		eff := "allowed"
 		if r.Effect == listset.Deny {
 			eff = "denied"
-		} else if r.Verb != listset.Mail && r.Verb != listset.Prompt {
-			continue
 		}
-		k := key{strings.TrimPrefix(r.From, view.Owner+"."), strings.TrimPrefix(r.To, view.Owner+"."), eff}
+		k := key{r.From, r.To, eff}
 		if _, ok := verbs[k]; !ok {
 			order = append(order, k)
 		}
