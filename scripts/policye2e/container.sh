@@ -14,7 +14,10 @@ if [ -n "$(ls -A "$S")" ]; then
 fi
 chmod 700 "$S"
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
-IMAGE=docker.io/library/golang:1.27
+# E2E_GO_IMAGE: the golang image the container runs (default is the pinned one below).
+IMAGE=${E2E_GO_IMAGE:-docker.io/library/golang:1.27}
+# E2E_DEADLINE: overall limit for the container run (a timeout(1) duration); keep it above the tests' 40m go timeout.
+DEADLINE=${E2E_DEADLINE:-50m}
 NAME=policye2e-$$
 OUT=/out
 SRC_RO=/src
@@ -32,7 +35,11 @@ useradd -m t
 cp -a "$SRC_RO" "$WORK" && chown -R t "$WORK"
 su t -c 'cd "$WORK" && E2E_RECEIPT=/out/receipt.md E2E_WORK="$E2E_WORK_IN" bash scripts/policye2e/run.sh all'
 INNER
-chmod 755 "$S" "$S/ctl"
+# $S stays 700 (set above): the bind mounts are resolved by podman as this user, so the container's user needs no access
+# to $S itself. ctl and src are read-only mounts. out is 1777 because the container user "t" is created inside the
+# container with a uid not known here, and the rootless uid mapping (--userns=keep-id) was not verified; out holds
+# only the receipt.
+chmod 755 "$S/ctl"
 chmod 1777 "$S/out"
 cleanup() {
 	if [ -s "$S/cid" ]; then podman rm -f "$(cat "$S/cid")" >/dev/null 2>&1 || true; fi
@@ -41,6 +48,10 @@ trap cleanup EXIT
 podman run --init -d --name "$NAME" --cidfile "$S/cid" -e SRC_RO="$SRC_RO" -e WORK="$WORK" -e E2E_WORK_IN="$E2E_WORK_IN" \
 	-v "$S/out:$OUT" -v "$S/ctl:$CTL:ro" -v "$S/src:$SRC_RO:ro" "$IMAGE" bash "$CTL/inner.sh"
 rc=0
-rc=$(podman wait "$NAME") || rc=$?
+# the deadline covers the wait; on expiry the trap's cleanup still removes the container
+rc=$(timeout "$DEADLINE" podman wait "$NAME") || rc=$?
+if [ "$rc" = 124 ]; then
+	echo "container.sh: the run did not finish within E2E_DEADLINE ($DEADLINE); the container is removed" >&2
+fi
 podman logs "$NAME" >"$S/container.log" 2>&1 || true
 exit "$rc"

@@ -28,8 +28,19 @@
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 SRC=$(cd "$HERE/../.." && pwd)
-export PATH=$PATH:/usr/local/go/bin
+if ! command -v go >/dev/null 2>&1; then export PATH=$PATH:/usr/local/go/bin; fi
 MODE=${1:-}
+
+# fresh DIR: refuse (exit 2) a work directory that holds anything but the directory with the binaries: bin, or the first
+# directory of E2E_BIN below it when E2E_BIN is inside it.
+fresh() {
+	local keep=bin rel
+	case ${E2E_BIN:-} in "$1"/*) rel=${E2E_BIN#"$1"/}; keep=${rel%%/*} ;; esac
+	if [ -n "$(find "$1" -mindepth 1 -maxdepth 1 ! -name "$keep" 2>/dev/null)" ]; then
+		echo "run.sh: $1 already holds files; give a new E2E_WORK" >&2
+		exit 2
+	fi
+}
 
 build() {
 	local bin
@@ -45,6 +56,7 @@ build() {
 
 run() {
 	W=${E2E_WORK:-$HOME/policye2e-$(date +%s)}
+	fresh "$W" # a new work directory only (a prebuilt $W/bin is allowed)
 	local bin=${E2E_BIN:-$W/bin}
 	export E2E_WORK=$W E2E_BIN=$bin
 	export E2E_RECEIPT=${E2E_RECEIPT:-$W/receipt.md}
@@ -79,6 +91,7 @@ run) run ;;
 all)
 	W=${E2E_WORK:-$HOME/policye2e-$(date +%s)}
 	export E2E_WORK=$W E2E_BIN=${E2E_BIN:-$W/bin}
+	fresh "$W" # before the build, so an earlier run's binaries are not overwritten and then refused
 	build "$E2E_BIN" || { echo "build failed" >&2; exit 1; }
 	run
 	;;

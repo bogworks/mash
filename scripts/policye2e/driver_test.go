@@ -32,7 +32,16 @@ import (
 // policyapply.Apply over a KV ledger, the real signer (policyserve.Issuer) and the live prober and witnesses. It reads
 // the same configuration as mashctl (the administrator's config directory) and runs on the host of the NATS server.
 
-const policyBucketPattern = "mash_{owner}_policy"
+// defaultPolicyBucketPattern is the pattern mashctl uses when MASH_POLICY_BUCKET is not set; the driver reads the
+// configured one the same way.
+const defaultPolicyBucketPattern = "mash_{owner}_policy"
+
+func policyBucketPattern() string {
+	if v := os.Getenv(policyapply.PolicyBucketEnv); v != "" {
+		return v
+	}
+	return defaultPolicyBucketPattern
+}
 
 type driver struct {
 	cfg     config.Config
@@ -156,7 +165,7 @@ func (d *deployment) openDriver(ctx context.Context) (*driver, error) {
 	if err != nil {
 		return nil, err
 	}
-	bucket, err := policyapply.PolicyBucket(policyBucketPattern, c.Owner)
+	bucket, err := policyapply.PolicyBucket(policyBucketPattern(), c.Owner)
 	if err != nil {
 		return nil, err
 	}

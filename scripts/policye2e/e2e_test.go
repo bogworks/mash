@@ -197,7 +197,8 @@ func TestE2EChangeTakesEffectRunning(t *testing.T) {
 	d.waitOnline(ctx, t, design, build)
 	pidD, pidB := ds.pid(), bs.pid()
 	cidsBefore := cidsOf(d.connz(ctx, t), design)
-	step(t, "design (pid %d) and build (pid %d) are connected; design's connection ids: %v", pidD, pidB, cidsBefore)
+	buildBefore := cidsOf(d.connz(ctx, t), build)
+	step(t, "design (pid %d) and build (pid %d) are connected; connection ids: design %v, build %v", pidD, pidB, cidsBefore, buildBefore)
 
 	sendViaServe := func(tag string) (string, bool, bool) {
 		tok := token(tag)
@@ -221,6 +222,8 @@ func TestE2EChangeTakesEffectRunning(t *testing.T) {
 	}
 	cidsAfter := waitNewConnection(ctx, t, d, design, cidsBefore)
 	step(t, "the server closed design's connection and design's same process (pid %d) reconnected by itself: connection ids %v -> %v", pidD, cidsBefore, cidsAfter)
+	buildAfter := waitNewConnection(ctx, t, d, build, buildBefore)
+	step(t, "build's same process (pid %d) reconnected by itself too: connection ids %v -> %v", pidB, buildBefore, buildAfter)
 	text, isErr, got = sendViaServe("removed")
 	if got {
 		t.Errorf("after the rule was removed, design's mail reached build")
@@ -233,9 +236,12 @@ func TestE2EChangeTakesEffectRunning(t *testing.T) {
 
 	// re-adding the rule lets it through, again with no restart
 	cidsBefore = cidsOf(d.connz(ctx, t), design)
+	buildBefore = cidsOf(d.connz(ctx, t), build)
 	d.ensure(ctx, t, devToDev(), nil)
 	cidsAfter = waitNewConnection(ctx, t, d, design, cidsBefore)
-	step(t, "reconnected again: connection ids %v -> %v", cidsBefore, cidsAfter)
+	step(t, "reconnected again: design's connection ids %v -> %v", cidsBefore, cidsAfter)
+	buildAfter = waitNewConnection(ctx, t, d, build, buildBefore)
+	step(t, "reconnected again: build's connection ids %v -> %v", buildBefore, buildAfter)
 	text, isErr, got = sendViaServe("readded")
 	if isErr || !got {
 		t.Errorf("after the rule was added again, design's mail did not get through: %q (delivered %v)", text, got)
