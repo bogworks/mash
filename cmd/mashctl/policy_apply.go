@@ -20,6 +20,7 @@ import (
 	"github.com/bogworks/mash/internal/policyapply"
 	"github.com/bogworks/mash/internal/policycheck"
 	"github.com/bogworks/mash/internal/policycutoff"
+	"github.com/bogworks/mash/internal/policydoc"
 )
 
 // The outcomes of `apply --json` (REQ-012). The first four are the fixed ones; dry-run is the plan of --dry-run, in
@@ -35,6 +36,7 @@ const (
 // applyEngine is the part of engine.Session that apply uses; a test replaces policyConnect with a fake.
 type applyEngine interface {
 	Apply(ctx context.Context, in engine.ApplyInput) (policyapply.Status, error)
+	Finish(ctx context.Context, in engine.FinishInput) (policyapply.Status, error)
 	Close()
 }
 
@@ -89,7 +91,7 @@ func runPolicyApply(args []string, g cliframe.Global, env func(string) string, l
 		return 0
 	}
 	var files []string
-	var dry, block bool
+	var dry, block, finish bool
 	var expect *uint64
 	for i := 0; i < len(args); i++ {
 		a := args[i]
@@ -100,7 +102,7 @@ func runPolicyApply(args []string, g cliframe.Global, env func(string) string, l
 		case a == "--block-recent-senders":
 			block = true
 		case a == "--finish":
-			return cliframe.Report(stdout, stderr, cliframe.Usagef("apply --finish is not available yet").WithHint("mashctl policy apply FILE"), jsonOut)
+			finish = true
 		case name == "--expect-generation":
 			if !hasVal {
 				if i+1 >= len(args) {
@@ -119,6 +121,18 @@ func runPolicyApply(args []string, g cliframe.Global, env func(string) string, l
 		default:
 			files = append(files, a)
 		}
+	}
+	if finish {
+		hint := "mashctl policy apply --finish [--dry-run] [--server URL]"
+		for _, bad := range []struct {
+			given bool
+			what  string
+		}{{len(files) > 0, "file"}, {expect != nil, "--expect-generation"}, {block, "--block-recent-senders"}} {
+			if bad.given {
+				return cliframe.Report(stdout, stderr, cliframe.Usagef("apply --finish takes no %s: it finishes the pending generation without a file", bad.what).WithHint(hint), jsonOut)
+			}
+		}
+		return runPolicyFinish(dry, g, env, lookup, stdout, stderr)
 	}
 	switch {
 	case len(files) == 0:
@@ -203,6 +217,7 @@ type applyView struct {
 	file, clean string
 	jsonOut     bool
 	block       bool     // --block-recent-senders was given
+	finish      bool     // apply --finish: no file
 	warnings    []string // the plan's warnings, for --json
 	was         uint64
 	next        listset.ListSet // the file as lowered, for the hints
@@ -250,6 +265,9 @@ func (v *applyView) lookBackStop() int {
 
 // applyCmd is this command again, with --block-recent-senders when the person gave it.
 func (v *applyView) applyCmd() string {
+	if v.finish {
+		return "mashctl policy apply --finish"
+	}
 	cmd := "mashctl policy apply " + v.clean
 	if v.block {
 		cmd += " --block-recent-senders"
@@ -458,7 +476,9 @@ func (v *applyView) nothingToApply(st policyapply.Status) int {
 	if on, total := onServers(st, gen); total > 0 {
 		line += fmt.Sprintf(" on %d of %d servers", on, total)
 	}
-	line += " and matches " + v.clean
+	if !v.finish {
+		line += " and matches " + v.clean
+	}
 	if v.jsonOut {
 		j := v.base(outcomeApplied, gen, line)
 		j.NothingToApply, j.Servers = true, v.serversJSON(st)
@@ -485,6 +505,9 @@ func (v *applyView) partial(st policyapply.Status) int {
 	}
 	fmt.Fprintln(v.stderr, "hint: see each server: mashctl policy show")
 	fmt.Fprintln(v.stderr, "hint: when every server answers, finish it: "+v.applyCmd())
+	if !v.finish {
+		fmt.Fprintln(v.stderr, "      or without the file: mashctl policy apply --finish")
+	}
 	return 1
 }
 
@@ -501,4 +524,50 @@ func (v *applyView) refusals(list []listset.Refusal, st policyapply.Status) int 
 		lines = append(lines, wrapLine(fmt.Sprintf("  [%s] %s: %s", r.Stage, r.Entry, config.Clean(r.Reason))))
 	}
 	return v.notApplied(j, fmt.Sprintf("%s refused; nothing was changed", v.clean), lines, []string{"check the file: mashctl policy check " + v.clean})
+}
+
+// finishJSON is the --json answer of apply --finish --dry-run: the plan the engine gave, and nothing was pushed.
+type finishJSON struct {
+	Outcome string        `json:"outcome"`
+	DryRun  bool          `json:"dry_run"`
+	Changed bool          `json:"changed"`
+	Plan    *listset.Plan `json:"plan"`
+}
+
+// runPolicyFinish is `mashctl policy apply --finish [--dry-run]`: it has the engine finish the pending generation
+// without its file (REQ-011). The engine builds that generation's templates onto the newest account record, pushes
+// and proves them. Exit codes and outcomes are those of apply; nothing pending, or no stored list set, is exit 1 and
+// outcome "refused".
+func runPolicyFinish(dry bool, g cliframe.Global, env func(string) string, lookup config.Lookup, stdout, stderr io.Writer) int {
+	jsonOut := g.JSON
+	cfg, err := loadCtlConfig(env, lookup, true)
+	if err != nil {
+		return cliframe.Report(stdout, stderr, failErr(err), jsonOut)
+	}
+	ctx := context.Background()
+	eng, err := policyConnect(ctx, cfg)
+	if err != nil {
+		return cliframe.Report(stdout, stderr, cliframe.Failf("cannot open the policy engine: %s; nothing was changed", config.Clean(err.Error())), jsonOut)
+	}
+	defer eng.Close()
+	var plan *listset.Plan
+	st, ferr := eng.Finish(ctx, engine.FinishInput{DryRun: dry, OnPlan: func(p listset.Plan) {
+		plan = &p
+		if !jsonOut {
+			fmt.Fprint(stdout, policydoc.RenderPlan(policydoc.DiffPlan{Plan: p, SizeLimits: policydoc.SizeLimitsDefault}))
+		}
+	}})
+	v := &applyView{jsonOut: jsonOut, finish: true, warnings: []string{}, stdout: stdout, stderr: stderr}
+	switch {
+	case errors.Is(ferr, policyapply.ErrNothingPending):
+		return v.notApplied(v.base(outcomeRefused, 0, ""), "no generation is pending; nothing to finish", nil, nil)
+	case errors.Is(ferr, policyapply.ErrPendingNotStored):
+		return v.notApplied(v.base(outcomeRefused, 0, ""), "a generation is pending but the file that made it is not stored; nothing was changed", nil,
+			[]string{"apply the file that made it: mashctl policy apply FILE"})
+	}
+	if ferr == nil && st.State == policyapply.StateDryRun && jsonOut {
+		writeJSON(stdout, finishJSON{Outcome: outcomeDryRun, DryRun: true, Plan: plan})
+		return 0
+	}
+	return v.outcome(st, ferr, &applyRun{}, nil, nil)
 }

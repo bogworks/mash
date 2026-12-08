@@ -36,6 +36,7 @@ const policyUsage = `Usage: mashctl policy check FILE [--json] [--detail]
        mashctl policy plan FILE [--offline] [--json] [--detail]
        mashctl policy apply FILE [--dry-run] [--block-recent-senders]
                              [--expect-generation N] [--server URL] [--json]
+       mashctl policy apply --finish [--dry-run] [--server URL] [--json]
        mashctl policy show [--server URL] [--json] [--detail]
   FILE       the policy file; check reads only this file, no server
   --offline  plan: show what the file compiles to; ask no server
@@ -46,6 +47,7 @@ const policyUsage = `Usage: mashctl policy check FILE [--json] [--detail]
              apply: go on although mail of the last 7 days would be cut off
   --expect-generation N
              apply: push nothing unless generation N is in force (0: none)
+  --finish   apply: finish the pending generation; no file needed
   --json     print the result as JSON
   --detail   check and plan also print what the file will do (info
              lines); show also prints the endpoints and the latest apply
