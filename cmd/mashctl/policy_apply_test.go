@@ -497,6 +497,34 @@ func TestApplyLookBackIncomplete(t *testing.T) {
 	}
 }
 
+// ADR 0232: an --expect-generation that is not the generation in force reaches the engine, which answers with the
+// generation conflict; the cutoff stop only comes when the expectation holds.
+func TestApplyExpectMovedSkipsCutoffStop(t *testing.T) {
+	p := applyFixture(t)
+	p.file("cut.json", planCutFile)
+	withLookBack(t, cutMail(t))
+	f := &fakeEngine{err: &policyapply.ExpectGenerationError{Expected: 5, InForce: 1}}
+	useEngine(t, f)
+	_, errb, code := p.run("policy", "apply", "cut.json", "--expect-generation", "5")
+	if code != 1 || f.calls != 1 || !strings.Contains(errb, "generation 1 is in force, not generation 5") || strings.Contains(errb, "would lose mail") {
+		t.Fatalf("expectation moved: exit %d, calls %d\n%s", code, f.calls, errb)
+	}
+	f.calls = 0
+	out, _, code := p.run("policy", "apply", "cut.json", "--expect-generation", "5", "--json")
+	var m struct {
+		Outcome string `json:"outcome"`
+	}
+	if code != 1 || f.calls != 1 || json.Unmarshal([]byte(out), &m) != nil || m.Outcome != "conflict" {
+		t.Errorf("--json: exit %d, calls %d: %s", code, f.calls, out)
+	}
+	// the expectation holds: the cutoff stops it, and the engine is not called
+	f.calls = 0
+	_, errb, code = p.run("policy", "apply", "cut.json", "--expect-generation", "1")
+	if code != 1 || f.calls != 0 || !strings.Contains(errb, "would lose mail") {
+		t.Errorf("expectation holds: exit %d, calls %d\n%s", code, f.calls, errb)
+	}
+}
+
 // F4: the finish hint keeps --block-recent-senders; a failure to revoke the probes on an applied run is a warning.
 func TestApplyHintAndRevokeWarning(t *testing.T) {
 	p := applyFixture(t)

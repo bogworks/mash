@@ -170,7 +170,10 @@ func runPolicyApply(args []string, g cliframe.Global, env func(string) string, l
 
 	// A run that finishes a pending generation does not stop on the cutoff again (REQ-008): the stop was met when the
 	// generation was made. When the pending one is another file's, the engine refuses it below.
-	if !dry && ap.pendingGen == 0 && ap.different {
+	// A caller whose --expect-generation is not the one in force gets the generation conflict from the engine
+	// (ADR 0232), not a plan or cutoff refusal, so the stops below wait for a matching generation.
+	expectMoved := expect != nil && *expect != ap.inForceGen
+	if !dry && ap.pendingGen == 0 && ap.different && !expectMoved {
 		if len(ap.cuts) > 0 && !block {
 			return v.cutStop(ap.cuts)
 		}
