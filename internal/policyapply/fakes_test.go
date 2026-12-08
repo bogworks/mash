@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -194,7 +195,7 @@ func (f *fakeCluster) AppliedAll(context.Context, string) (map[string]apply.Appl
 }
 
 // LookupAll answers the stored record of each server: the stored map when set, else jwts.
-func (f *fakeCluster) LookupAll(context.Context, string, int) ([]string, error) {
+func (f *fakeCluster) LookupAll(_ context.Context, _ string, expect int) ([]string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	src := f.jwts
@@ -202,8 +203,17 @@ func (f *fakeCluster) LookupAll(context.Context, string, int) ([]string, error) 
 		src = f.stored
 	}
 	var out []string
-	for _, v := range src {
-		out = append(out, v)
+	keys := make([]string, 0, len(src))
+	for k := range src {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		out = append(out, src[k])
+	}
+	// Like apply.NATS.LookupAll: with an expected count above zero it stops reading at that many replies.
+	if expect > 0 && len(out) > expect {
+		out = out[:expect]
 	}
 	return out, nil
 }
