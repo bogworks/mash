@@ -12,7 +12,7 @@ cp -a "$REPO/." "$S/src"
 # Paths inside the container, passed in so the inner script holds no path of its own.
 OUT=/out
 SRC_RO=/src
-WORK=/home/t/src
+WORK=${WORK:-/home/t/src} # inside the container; the user t is made by inner.sh, so its home is /home/t unless set
 RECEIPT_IN=$OUT/receipt.md
 cat >"$S/inner.sh" <<'INNER'
 apt-get update >/dev/null 2>&1; apt-get install -y iproute2 >/dev/null 2>&1
