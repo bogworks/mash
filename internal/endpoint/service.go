@@ -528,14 +528,29 @@ func discoverSubject(ctx context.Context, nc *nats.Conn, want, name string) (str
 // Prompt sends a signed live prompt to subject and writes the streamed reply
 // to out (SAP §5-§6, §13). It fails on an error chunk or 60 s of silence.
 func Prompt(ctx context.Context, nc *nats.Conn, id sapsdk.Identity, name, subject, text string, out io.Writer) error {
+	return promptRefs(ctx, nc, nil, id, name, subject, text, out)
+}
+
+// Prompt is the package-level Prompt on this endpoint's connection. A prompt the server refuses by permissions fails
+// at once with a *RefusedError, as a refused mail does (refusal.go), instead of after the reply timeout.
+func (e *Endpoint) Prompt(ctx context.Context, subject, text string, out io.Writer) error {
+	return promptRefs(ctx, e.nc, e.refusals, e.Identity(), e.Key(), subject, text, out)
+}
+
+func promptRefs(ctx context.Context, nc *nats.Conn, refs *refusals, id sapsdk.Identity, name, subject, text string, out io.Writer) error {
 	if len(text) > MaxPromptBytes {
 		return fmt.Errorf("mash: prompt refused: %s %s (this one is %d)", PromptTooLargeCode, promptTooLarge, len(text))
 	}
-	return promptSend(ctx, nc, id, name, subject, text, out)
+	return promptSendRefs(ctx, nc, refs, id, name, subject, text, out)
 }
 
 // promptSend is Prompt without the size pre-check, so a test can send what the service must refuse.
 func promptSend(ctx context.Context, nc *nats.Conn, id sapsdk.Identity, name, subject, text string, out io.Writer) error {
+	return promptSendRefs(ctx, nc, nil, id, name, subject, text, out)
+}
+
+// promptSendRefs is promptSend with the connection's refusals tracker (nil: no refusal detection, timeout only).
+func promptSendRefs(ctx context.Context, nc *nats.Conn, refs *refusals, id sapsdk.Identity, name, subject, text string, out io.Writer) (err error) {
 	inbox := secretInbox(nc)
 	sub, err := nc.SubscribeSync(inbox)
 	if err != nil {
@@ -546,6 +561,39 @@ func promptSend(ctx context.Context, nc *nats.Conn, id sapsdk.Identity, name, su
 	if err != nil {
 		return notSent(err)
 	}
+	var denied chan struct{} // closed when the server refuses the publish; nil when untracked
+	if refs != nil {
+		// A denied publish gets no reply, only a violation on the connection's error handler (refusal.go): register
+		// for the subject before publishing, as mail does, and end the reply wait at once when it is refused.
+		refused, release, berr := refs.begin(ctx, subject)
+		if berr != nil {
+			return berr
+		}
+		denied = make(chan struct{})
+		settled := true
+		defer func() { release(settled) }()
+		stop := make(chan struct{})
+		defer close(stop)
+		go func() {
+			select {
+			case <-refused:
+				close(denied)
+				_ = sub.Unsubscribe() // wakes the NextMsg below
+			case <-stop:
+			}
+		}()
+		defer func() {
+			if err != nil && errors.Is(err, nats.ErrTimeout) {
+				settled = false
+				refs.markDirty(subject)
+			}
+		}()
+	}
+	return promptChunks(ctx, nc, denied, sub, m, out)
+}
+
+// promptChunks publishes m and writes the streamed reply chunks to out; refused (nil when untracked) ends the wait.
+func promptChunks(ctx context.Context, nc *nats.Conn, refused <-chan struct{}, sub *nats.Subscription, m *nats.Msg, out io.Writer) (err error) {
 	if err := nc.PublishMsg(m); err != nil {
 		return err
 	}
@@ -556,6 +604,11 @@ func promptSend(ctx context.Context, nc *nats.Conn, id sapsdk.Identity, name, su
 		}
 		r, err := sub.NextMsg(wait)
 		if err != nil {
+			select {
+			case <-refused: // nil when not tracked: never ready
+				return refusedPrompt(m.Subject)
+			default:
+			}
 			return fmt.Errorf("mash: prompt: no reply chunk within %s: %w", wait, err)
 		}
 		if code := r.Header.Get("Nats-Service-Error-Code"); code != "" {
@@ -643,4 +696,13 @@ func BuildRevision(ldflags string, bi *debug.BuildInfo) string {
 		}
 	}
 	return rev
+}
+
+// refusedPrompt is the refusal of a prompt to subject, naming the recipient the subject belongs to.
+func refusedPrompt(subject string) error {
+	to := subject
+	if a, _, ok := sap.AddressFromSubject(subject); ok {
+		to = a.Flat()
+	}
+	return &RefusedError{To: to, Subject: subject, Prompt: true}
 }
