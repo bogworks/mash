@@ -31,11 +31,11 @@ SRC=$(cd "$HERE/../.." && pwd)
 if ! command -v go >/dev/null 2>&1; then export PATH=$PATH:/usr/local/go/bin; fi
 MODE=${1:-}
 
-# fresh DIR: refuse (exit 2) a work directory that holds anything but the binaries' directory (bin, or E2E_BIN's
-# name when E2E_BIN is inside it).
+# fresh DIR: refuse (exit 2) a work directory that holds anything but the directory with the binaries: bin, or the first
+# directory of E2E_BIN below it when E2E_BIN is inside it.
 fresh() {
-	local keep=bin
-	case ${E2E_BIN:-} in "$1"/*/) keep=$(basename "${E2E_BIN%/}") ;; "$1"/*) keep=$(basename "$E2E_BIN") ;; esac
+	local keep=bin rel
+	case ${E2E_BIN:-} in "$1"/*) rel=${E2E_BIN#"$1"/}; keep=${rel%%/*} ;; esac
 	if [ -n "$(find "$1" -mindepth 1 -maxdepth 1 ! -name "$keep" 2>/dev/null)" ]; then
 		echo "run.sh: $1 already holds files; give a new E2E_WORK" >&2
 		exit 2
