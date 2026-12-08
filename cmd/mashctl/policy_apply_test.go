@@ -525,39 +525,41 @@ func TestApplyDryRunJSONAlways(t *testing.T) {
 	}
 }
 
-// F3: a look-back that could not read all stored mail stops a changing apply unless --block-recent-senders.
+// F3: a look-back that could not read all stored mail warns and the apply goes on; it never stops it.
 func TestApplyLookBackIncomplete(t *testing.T) {
 	p := applyFixture(t)
 	a, err := sap.ParseAddress("o.dev.bob")
 	if err != nil {
 		t.Fatal(err)
 	}
-	withLookBack(t, policylookback.Result{Unreadable: []policylookback.Unreadable{{Address: a, Err: errors.New("no stream")}}})
+	withLookBack(t, policylookback.Result{Capped: true,
+		Unreadable: []policylookback.Unreadable{{Address: a, Err: errors.New("no stream")}}})
 	f := &fakeEngine{st: appliedStatus()}
 	useEngine(t, f)
 	_, errb, code := p.run("policy", "apply", "policy.json")
-	if code != 1 || f.calls != 0 || !strings.Contains(errb, "not applied: the look-back could not read all stored mail; nothing was changed") ||
-		!strings.Contains(errb, "mashctl policy apply policy.json --block-recent-senders") {
+	if code != 0 || f.calls != 1 ||
+		!strings.Contains(errb, "warning: look-back incomplete: could not read mailbox o.dev.bob") ||
+		!strings.Contains(errb, "warning: look-back incomplete: a mailbox held more") ||
+		strings.Contains(errb, "not applied") {
 		t.Fatalf("exit %d, calls %d\n%s", code, f.calls, errb)
 	}
+	f.calls = 0
 	out, _, code := p.run("policy", "apply", "policy.json", "--json")
 	var m struct {
 		Outcome  string   `json:"outcome"`
 		Warnings []string `json:"warnings"`
 	}
-	if code != 1 || json.Unmarshal([]byte(out), &m) != nil || m.Outcome != "refused" || len(m.Warnings) == 0 {
-		t.Errorf("--json: exit %d: %s", code, out)
+	if code != 0 || f.calls != 1 || json.Unmarshal([]byte(out), &m) != nil || m.Outcome != "applied" {
+		t.Fatalf("--json: exit %d, calls %d: %s", code, f.calls, out)
+	}
+	all := strings.Join(m.Warnings, "\n")
+	if !strings.Contains(all, "look-back incomplete: could not read mailbox o.dev.bob") ||
+		!strings.Contains(all, "look-back incomplete: a mailbox held more") {
+		t.Errorf("--json warnings: %v", m.Warnings)
 	}
 	// the dry run only prints the plan
 	if _, _, code := p.run("policy", "apply", "policy.json", "--dry-run"); code != 0 {
 		t.Errorf("dry run exit %d", code)
-	}
-	// with the flag it goes on, and the warnings reach the JSON
-	f.calls = 0
-	out, _, code = p.run("policy", "apply", "policy.json", "--block-recent-senders", "--json")
-	m.Warnings = nil
-	if code != 0 || f.calls != 1 || json.Unmarshal([]byte(out), &m) != nil || m.Outcome != "applied" || len(m.Warnings) == 0 {
-		t.Errorf("--block-recent-senders: exit %d, calls %d: %s", code, f.calls, out)
 	}
 }
 
