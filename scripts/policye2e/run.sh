@@ -31,8 +31,8 @@ export PATH=$PATH:/usr/local/go/bin
 MODE=${1:-}
 
 build() {
-	local bin=$1
-	mkdir -p "$bin"
+	local bin
+	mkdir -p "$1" && bin=$(cd "$1" && pwd) || exit 1
 	cd "$SRC" || exit 1
 	GOBIN=$bin go install github.com/nats-io/natscli/nats@v0.5.2 &&
 		go build -o "$bin/nats-server" github.com/nats-io/nats-server/v2 &&
