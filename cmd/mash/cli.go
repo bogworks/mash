@@ -52,7 +52,7 @@ func cli(cfg config.Config, args []string, stdin io.Reader, stdout, stderr io.Wr
 		if err != nil {
 			return fail(err)
 		}
-		if err := endpoint.Prompt(ctx, ep.Conn(), ep.Identity(), ep.Key(), subj, strings.Join(args[2:], " "), stdout); err != nil {
+		if err := ep.Prompt(ctx, subj, strings.Join(args[2:], " "), stdout); err != nil {
 			return fail(err)
 		}
 		fmt.Fprintln(stdout)

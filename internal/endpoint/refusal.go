@@ -22,10 +22,15 @@ type RefusedError struct {
 	To      string // the recipient's name, as given to the send
 	Subject string // the mail subject the server refused
 	Key     string // the send's idempotency key; a retry with it stores the message at most once
+	Prompt  bool   // the refused publish was a live prompt, not mail; there is no key
 }
 
 func (e *RefusedError) Error() string {
-	return "refused by policy: you may not mail " + sap.Display(e.To) + "." +
+	verb := "mail "
+	if e.Prompt {
+		verb = "prompt "
+	}
+	return "refused by policy: you may not " + verb + sap.Display(e.To) + "." +
 		" If the recipient is an endpoint of this owner, your credentials may be older than the permissions mash issues now, or your permissions were narrowed:" +
 		" ask the admin to check them." + e.retryClause()
 }

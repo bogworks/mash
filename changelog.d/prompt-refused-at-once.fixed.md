@@ -1,0 +1,1 @@
+**A prompt the server refuses now fails at once.** `mash prompt` to an endpoint your credentials may not prompt reports "refused by policy: you may not prompt ..." immediately, instead of waiting a minute and ending with "no reply chunk ... timeout".
