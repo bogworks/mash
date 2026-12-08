@@ -249,6 +249,44 @@ func TestApplyAutoExpectGeneration(t *testing.T) {
 	}
 }
 
+// An unchanged file is pinned too: another apply may move the generation before the engine runs, and the
+// recent-mail cutoff was judged against the planned one.
+func TestApplyUnchangedFilePinsPlannedGeneration(t *testing.T) {
+	p := newPlanFixture(t)
+	p.state(1, 0, policyapply.StateApplied, showServer{"nats1", gp(1)}, showServer{"nats2", gp(1)})
+	p.answering("nats1", "nats2")
+	p.file("policy.json", planSameFile)
+	f := &fakeEngine{err: &policyapply.ExpectGenerationError{Expected: 1, InForce: 3}}
+	useEngine(t, f)
+	_, errb, code := p.run("policy", "apply", "policy.json")
+	want := "not applied: generation 3 is in force now, not generation 1 that this run planned against; nothing was changed\n" +
+		"hint: mashctl policy plan policy.json\n"
+	if code != 1 || f.calls != 1 || f.in.ExpectGeneration == nil || *f.in.ExpectGeneration != 1 || !strings.HasSuffix(errb, want) {
+		t.Errorf("exit %d, calls %d, expect %v\n%s", code, f.calls, f.in.ExpectGeneration, errb)
+	}
+	out, errb, code := p.run("policy", "apply", "policy.json", "--json")
+	var m struct {
+		Outcome    string `json:"outcome"`
+		Generation uint64 `json:"generation"`
+	}
+	if code != 1 || json.Unmarshal([]byte(out), &m) != nil || m.Outcome != "conflict" || m.Generation != 3 {
+		t.Errorf("--json: exit %d: %s %s", code, out, errb)
+	}
+
+	// nothing in force: the pin is generation 0, and a generation that appears is a conflict
+	p = newPlanFixture(t)
+	p.state(0, 0, "")
+	p.answering("nats1", "nats2")
+	p.file("policy.json", planSameFile)
+	f = &fakeEngine{err: &policyapply.ExpectGenerationError{Expected: 0, InForce: 1}}
+	useEngine(t, f)
+	_, errb, code = p.run("policy", "apply", "policy.json")
+	if code != 1 || f.in.ExpectGeneration == nil || *f.in.ExpectGeneration != 0 ||
+		!strings.Contains(errb, "generation 1 is in force now, not generation 0 that this run planned against") {
+		t.Errorf("nothing in force: exit %d, expect %v\n%s", code, f.in.ExpectGeneration, errb)
+	}
+}
+
 func TestApplyInvalidFile(t *testing.T) {
 	p := applyFixture(t)
 	p.file("bad.json", `{"schema":"mash.groups/1","owner":"o","rules":[{"verb":["mail"],"from":"ops","to":"dev"}]}`)
