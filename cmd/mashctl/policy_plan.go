@@ -34,9 +34,9 @@ type policyPlanJSON struct {
 	Changed   bool                        `json:"changed"`
 }
 
-// runPolicyPlan is `mashctl policy plan FILE [--offline]`. It runs the checks of `check` first. Without --offline it
-// would compare the file with the servers; this build cannot ask them yet, so it says so and exits 1. With --offline it
-// prints what the file compiles to and changes nothing. Exit 0 ok, 1 invalid or not possible, 2 wrong command line.
+// runPolicyPlan is `mashctl policy plan FILE [--offline] [--server URL]`. It runs the checks of `check` first. Without
+// --offline it compares the file with the policy in force (planAgainstServers); with --offline it prints what the file
+// compiles to. Either way it changes nothing. Exit 0 a plan was printed, 1 invalid or no plan possible, 2 wrong command line.
 func runPolicyPlan(args []string, g cliframe.Global, env func(string) string, lookup config.Lookup, stdout, stderr io.Writer) int {
 	jsonOut, detail := g.JSON, g.Detail
 	if len(args) > 0 && (args[0] == "-h" || args[0] == "--help") {
@@ -56,8 +56,8 @@ func runPolicyPlan(args []string, g cliframe.Global, env func(string) string, lo
 		}
 	}
 	switch {
-	case g.Set["--server"]:
-		return cliframe.Report(stdout, stderr, cliframe.Usagef("plan takes the servers from the configuration, not --server").WithHint("mashctl policy plan FILE"), jsonOut)
+	case offline && g.Set["--server"]:
+		return cliframe.Report(stdout, stderr, cliframe.Usagef("plan --offline asks no server, so it takes no --server").WithHint("mashctl policy plan FILE --server URL"), jsonOut)
 	case len(files) == 0:
 		c0, _ := loadConfig(env, lookup) // only the owner, for the example
 		return cliframe.Report(stdout, stderr, cliframe.Usagef("plan needs a policy file: mashctl policy plan FILE").WithHint(policyMinimalFile(c0.Owner)), jsonOut)
@@ -98,15 +98,7 @@ func runPolicyPlan(args []string, g cliframe.Global, env func(string) string, lo
 	}
 
 	if !offline {
-		// The seam for the comparison with the servers: it comes here, before the offline output, and prints the
-		// plan the contract shows. Until then there is nothing to ask.
-		if !jsonOut {
-			for _, l := range res.Lines(detail) {
-				fmt.Fprintln(stderr, l)
-			}
-		}
-		return cliframe.Report(stdout, stderr, cliframe.Failf("plan needs the servers, which this build cannot ask yet").
-			WithHint("to see what the file compiles to: mashctl policy plan "+config.Clean(file)+" --offline"), jsonOut)
+		return planAgainstServers(file, res, low, g, env, lookup, stdout, stderr)
 	}
 
 	if jsonOut {
