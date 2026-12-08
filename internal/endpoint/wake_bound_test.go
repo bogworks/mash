@@ -260,7 +260,11 @@ func crowdedAfterADrain(t *testing.T) (ev *events, at time.Time) {
 	for i := 0; i < 6; i++ {
 		sendFYI(t, b, "fyi")
 	}
-	until(t, "6 spooled", func() bool { return len(waiting(t, sp)) == 6 })
+	// No wait is lengthened on a guess: the cause of the one failure seen (6 not spooled in 5 s, #2256) is not in the code,
+	// so a timeout now says where the six stand (spooled, held by the endpoint, wakes seen, lease flag).
+	untilWithin(t, 5*time.Second, "6 spooled", func() bool { return len(waiting(t, sp)) == 6 }, func() string {
+		return fmt.Sprintf("%d spooled, %d held, %d wakes, lease gone %v", len(waiting(t, sp)), ep.heldN.Load(), len(ev.all()), ep.leaseGone.Load())
+	})
 	waitHeld(t, ep, 6)
 	ev.waitFor(t, 1, 10*time.Second)
 	at = drainAt(t, sp, 1)
