@@ -201,7 +201,24 @@ func Apply(ctx context.Context, req ApplyRequest, deps ApplyDeps) (Status, error
 		return Status{}, fmt.Errorf("compile the list set: %w", err)
 	}
 	if prev != nil && listset.DigestCompiled(prev) == listset.DigestCompiled(target) {
-		return proveInForce(ctx, req, deps, cur)
+		if req.DryRun {
+			return proveInForce(ctx, req, deps, cur)
+		}
+		// Under the ledger lease, so that no apply commits between the read and the proof: unchanged is only said
+		// of the generation that is in force while the lease is held.
+		unlock, err := deps.Ledger.Lock(ctx)
+		if err != nil {
+			return Status{}, err
+		}
+		defer unlock()
+		now, err := deps.Ledger.InForce()
+		if err != nil {
+			return Status{}, err
+		}
+		if now.Generation != cur.Generation {
+			return Status{}, &GenerationMovedError{InForce: now.Generation}
+		}
+		return proveInForce(ctx, req, deps, now)
 	}
 	if req.DryRun {
 		st := newStatus(listset.Record{Generation: cur.Generation + 1}, StateDryRun, deps.Now)

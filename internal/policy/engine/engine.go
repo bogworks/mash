@@ -204,6 +204,17 @@ func (s *Session) Close() {
 func (s *Session) Apply(ctx context.Context, in ApplyInput) (policyapply.Status, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// A stale submission gets the generation refusal, not a key or inbox error: check it before the preflight.
+	// policyapply.Apply checks it again under the lock, which is authoritative.
+	if in.ExpectGeneration != nil {
+		cur, err := s.ledger.InForce()
+		if err != nil {
+			return policyapply.Status{}, err
+		}
+		if *in.ExpectGeneration != cur.Generation {
+			return policyapply.Status{}, &policyapply.ExpectGenerationError{Expected: *in.ExpectGeneration, InForce: cur.Generation}
+		}
+	}
 	return s.run(ctx, in.ListSet, in.DryRun, func(deps policyapply.ApplyDeps) (policyapply.Status, error) {
 		return policyapply.Apply(ctx, policyapply.ApplyRequest{
 			ListSet: in.ListSet, Received: in.Received, ExpectGeneration: in.ExpectGeneration, DryRun: in.DryRun, OnPlan: in.OnPlan,
