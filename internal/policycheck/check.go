@@ -510,7 +510,9 @@ func (c *checker) exception(i int, n *node) {
 				}
 				crossed = true
 				bad = true
-				cov[side.key] = true // only the side that crosses; the other side's own error is independent
+				if parts[1] != "" && parts[2] != "" {
+					cov[side.key] = true // only a well-formed side that crosses; a malformed one is the engine's to report too
+				}
 			}
 		}
 	}

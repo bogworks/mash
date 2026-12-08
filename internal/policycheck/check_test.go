@@ -535,6 +535,8 @@ func TestPolicyCheckEntryErrorsReportedOnceEach(t *testing.T) {
 			[]string{`crosses owners`, `from: `}, 2},
 		{"cross-owner from, bad to", exc(`{ "from": "other.ops.alice", "to": "bob", "effect": "allow" }`),
 			[]string{`crosses owners`, `to: `}, 2},
+		{"cross-owner and malformed to", exc(`{ "from": "acme.ops.alice", "to": "other..bob", "effect": "allow" }`),
+			[]string{`crosses owners`, `to: `}, 2},
 		{"cross-owner rule side, bad effect", rule(`{ "verbs": ["mail"], "from": "other.ops", "to": "dev", "effect": "block" }`),
 			[]string{`crosses owners`, `unknown effect "block"`}, 2},
 		{"null verbs, bad to", rule(`{ "verbs": null, "from": "ops", "to": "dev", "effect": "block" }`),
