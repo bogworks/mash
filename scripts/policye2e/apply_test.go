@@ -5,12 +5,16 @@ package policye2e
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
+	"github.com/bogworks/mash/internal/apply"
 	"github.com/bogworks/mash/internal/listset"
+	"github.com/bogworks/mash/internal/policyapply"
 )
 
 // ctlPolicy is the mashctl built with -tags policy; it is on the policy command line only when MASH_FEATURES has policy.
@@ -98,7 +102,9 @@ func TestE2EApplyCommands(t *testing.T) {
 		return p
 	}
 	file1 := write("policy1.json", devToDev())
-	file2 := write("policy2.json", append(devToDev(), rule("dev", "ops", "", listset.Mail)))
+	rules2 := append(devToDev(), rule("dev", "ops", "", listset.Mail))
+	file2 := write("policy2.json", rules2)
+	doc2 := groupDoc(rules2, nil)
 
 	// 1. the dry run shows the plan and changes nothing.
 	d.wantShown(ctx, t, 0, 0)
@@ -134,14 +140,19 @@ func TestE2EApplyCommands(t *testing.T) {
 	wantOut(t, "apply --finish with nothing pending", r, 1, "no generation is pending; nothing to finish")
 	d.wantShown(ctx, t, 1, 0)
 
-	// 6. resume. A generation is made pending, deterministically and without touching any other tool, by telling mashctl
-	// the cluster has two servers when it has one: MASH_SERVER names the real server and a second address nothing
-	// listens on. The generation is recorded pending, pushed, and not proved on every server (the server set is
-	// incomplete), so apply answers partial, exit 1. --finish with the real configuration, one server, proves it.
-	dead := "tls://127.0.0.1:1" // nothing listens on port 1
-	two := []string{"MASH_SERVER=" + d.url + "," + dead}
-	r = d.policyCtl(ctx, two, "apply", file2)
-	wantOut(t, "apply "+filepath.Base(file2)+" against a cluster of two servers, one of them not there", r, 1, "generation 2", "pending")
+	// 6. resume. The pending generation is made by the Go driver, not by mashctl: policyapply.Apply over the same KV
+	// ledger mashctl uses, with a fault injected after the push. The cluster the gate reads fails to read the account
+	// JWTs once the target has been pushed, so the gate cannot prove the generation. The pending record, its list set
+	// and the received bytes are written before the push, so generation 2 stays pending. The --finish run below is real
+	// mashctl, with no fault.
+	v := d.driver(ctx, t)
+	v.wrapCluster = func(c policyapply.Cluster) policyapply.Cluster { return &failAfterPush{Cluster: c} }
+	st, err := v.apply(ctx, doc2)
+	v.wrapCluster = nil
+	note("apply with the injected gate fault: state %s, err %v", st.State, err)
+	if st.State == policyapply.StateApplied || st.InForce {
+		t.Fatalf("the injected fault did not stop the gate: state %s", st.State)
+	}
 	d.wantShown(ctx, t, 1, 2)
 	r = d.policyCtl(ctx, nil, "apply", "--finish")
 	wantOut(t, "apply --finish", r, 0, "applied: generation 2 is in force")
@@ -150,7 +161,27 @@ func TestE2EApplyCommands(t *testing.T) {
 	d.expectMail(ctx, t, design, build)
 
 	// not covered: a mashctl that is killed mid-run. Its output says nothing until the end, so no line of it marks "the
-	// push began", and a kill by timing is not deterministic. The pending record this step leaves is the same one such a
-	// kill leaves (it is written before the first push), and --finish reads only that record.
-	t.Log("resume/--finish: not covered: an interrupted mashctl process (no output marks the push; a kill by timing is not deterministic); a pending generation from an incomplete server set stands in for it")
+	// push began", and a kill by timing is not deterministic. The pending generation of step 6 is made by the Go driver
+	// with an injected gate fault, not by mashctl; --finish reads only the pending record, which is written before the
+	// first push, so it is the same record such a kill leaves.
+	t.Log("resume/--finish: the pending generation is made by the Go driver with an injected gate fault (not by mashctl); the --finish run is real mashctl; an interrupted mashctl process is not covered")
+}
+
+// failAfterPush is a cluster whose account JWTs cannot be read once the target has been pushed, so the gate fails
+// after the push and the generation stays pending.
+type failAfterPush struct {
+	policyapply.Cluster
+	pushed atomic.Bool
+}
+
+func (c *failAfterPush) Push(ctx context.Context, tok string, expect []string) ([]apply.ServerAck, error) {
+	c.pushed.Store(true)
+	return c.Cluster.Push(ctx, tok, expect)
+}
+
+func (c *failAfterPush) AccountJWTs(ctx context.Context, account string) (map[string]string, error) {
+	if c.pushed.Load() {
+		return nil, errors.New("injected fault: the account JWTs cannot be read after the push")
+	}
+	return c.Cluster.AccountJWTs(ctx, account)
 }
