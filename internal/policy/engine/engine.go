@@ -313,7 +313,8 @@ func (s *Session) run(ctx context.Context, lset listset.ListSet, dryRun bool, do
 							in.Reach = append(in.Reach, r.Sender)
 						}
 					}
-					// A read error of the issue record or of a key's issue history settles nothing (ADR 0126).
+					// A read error of the issue record or of a key's issue history settles nothing; a key whose history cannot be shown
+					// complete is not judged by revocation (ADR 0126), and the other senders still settle.
 					if all, err := s.rec.AllHistory(ctx); err == nil {
 						in.Issued = all
 						settled = policyserve.SettledSenders(in)

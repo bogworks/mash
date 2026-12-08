@@ -125,8 +125,10 @@ func (r *AdminIssueRecord) All(ctx context.Context) ([]IssueEntry, error) {
 
 // AllHistory is All for settling a removal by revocation (ADR 0126): each entry's IssuedAt is the greatest issue time
 // over the key's complete history, not the latest revision's, because a reissue that keeps the key can carry an
-// earlier time after a clock rollback. It fails when a key's history cannot be shown complete or is capped. All
-// stays as it is for other callers.
+// earlier time after a clock rollback. A key whose history cannot be shown complete, or is capped, gets a zero
+// IssuedAt, which settling reads as "cannot be judged": that key never settles its sender by revocation, and no other
+// key or sender is affected (a permanent condition of one key must not stop every other sender from settling). Any
+// other read error fails the whole read, and nothing settles. All stays as it is for other callers.
 func (r *AdminIssueRecord) AllHistory(ctx context.Context) ([]IssueEntry, error) {
 	out, err := r.All(ctx)
 	if err != nil {
@@ -135,16 +137,16 @@ func (r *AdminIssueRecord) AllHistory(ctx context.Context) ([]IssueEntry, error)
 	for i := range out {
 		e := &out[i]
 		t, found, err := r.admin.IssuedHistoryByKey(ctx, e.PublicKey)
-		if err != nil {
+		var incomplete *admin.IncompleteHistoryError
+		switch {
+		case errors.As(err, &incomplete):
+			e.IssuedAt = time.Time{}
+		case err != nil:
 			return nil, fmt.Errorf("issue history of key %s: %w", e.PublicKey, err)
-		}
-		if !found {
-			continue
-		}
-		if t.Truncated {
-			return nil, fmt.Errorf("issue history of key %s: the retained history is capped and may not cover every credential", e.PublicKey)
-		}
-		if t.Max.After(e.IssuedAt) {
+		case !found:
+		case t.Truncated:
+			e.IssuedAt = time.Time{}
+		case t.Max.After(e.IssuedAt):
 			e.IssuedAt = t.Max.UTC()
 		}
 	}

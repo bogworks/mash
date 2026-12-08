@@ -1115,20 +1115,43 @@ func TestAdminIssueRecordAllHistory(t *testing.T) {
 			t.Errorf("All changed: %v", all[0].IssuedAt)
 		}
 	})
-	t.Run("incomplete history", func(t *testing.T) {
+	t.Run("incomplete history cannot be judged, others still are", func(t *testing.T) {
 		f := mk()
+		r := NewAdminIssueRecord(f)
+		if err := r.Add(ctx, IssueEntry{Address: "foo.c.other", PublicKey: "UB", Purpose: PurposeProbe, IssuedAt: t2}); err != nil {
+			t.Fatal(err)
+		}
 		f.histErr = map[string]error{"UA": &admin.IncompleteHistoryError{Key: "UA", Retained: 2}}
-		_, err := NewAdminIssueRecord(f).AllHistory(ctx)
-		var ie *admin.IncompleteHistoryError
-		if !errors.As(err, &ie) {
-			t.Errorf("err %v, want an IncompleteHistoryError", err)
+		got, err := r.AllHistory(ctx)
+		if err != nil || len(got) != 2 {
+			t.Fatalf("%v, %+v", err, got)
+		}
+		for _, e := range got {
+			switch e.PublicKey {
+			case "UA":
+				if !e.IssuedAt.IsZero() {
+					t.Errorf("UA IssuedAt %v, want zero (cannot be judged)", e.IssuedAt)
+				}
+			case "UB":
+				if !e.IssuedAt.Equal(t2) {
+					t.Errorf("UB IssuedAt %v, want %v", e.IssuedAt, t2)
+				}
+			}
 		}
 	})
-	t.Run("truncated", func(t *testing.T) {
+	t.Run("truncated cannot be judged", func(t *testing.T) {
 		f := mk()
 		f.truncated = map[string]bool{"UA": true}
+		got, err := NewAdminIssueRecord(f).AllHistory(ctx)
+		if err != nil || len(got) != 1 || !got[0].IssuedAt.IsZero() {
+			t.Errorf("%v, %+v", err, got)
+		}
+	})
+	t.Run("another read error fails the read", func(t *testing.T) {
+		f := mk()
+		f.histErr = map[string]error{"UA": errors.New("boom")}
 		if _, err := NewAdminIssueRecord(f).AllHistory(ctx); err == nil {
-			t.Error("a capped history returned no error")
+			t.Error("a read error returned no error")
 		}
 	})
 	t.Run("not in history", func(t *testing.T) {
