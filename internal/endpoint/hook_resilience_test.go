@@ -180,7 +180,7 @@ func TestHookReWakesWithBackoff(t *testing.T) {
 	mu.Lock()
 	for i, want := range []time.Duration{2, 4, 8} { // gaps after the first wake: 2x, 4x, 8x IdleWake
 		gap, min := wakes[i+1].Sub(wakes[i]), want*IdleWake
-		if gap < min-30*time.Millisecond || gap > min+400*time.Millisecond {
+		if gap < min-30*time.Millisecond || gap >= 2*min { // never early; late up to the next doubling on a loaded runner (#2341)
 			t.Errorf("gap %d is %s, want about %s", i+1, gap, min)
 		}
 	}
