@@ -376,8 +376,8 @@ func TestBoundaryFyiBytesAtTheWakeThreshold(t *testing.T) {
 			}
 			until(t, "2 spooled", func() bool { return len(waiting(t, sp)) == 2 })
 			if c.wakes > 0 {
-				ev.waitFor(t, 1, 5*time.Second)
-				time.Sleep(time.Second) // the re-wake is 2x the idle wake (6 s) after the first
+				ev.waitFor(t, 1, 2*time.Second) // before the 3 s idle: the byte threshold wakes at once
+				time.Sleep(time.Second)         // the re-wake is 2x the idle wake (6 s) after the first
 			} else {
 				time.Sleep(5 * f.idle) // past the idle wake and the first re-wake
 			}
