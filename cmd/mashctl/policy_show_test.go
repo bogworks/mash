@@ -35,8 +35,9 @@ type showEnv struct {
 	comp             *listset.Compiled
 	gens             map[string]*uint64
 	jwts             map[uint64]string
-	noInForceJWT     bool // state() commits the generation in force without its JWT
-	incomplete       bool // the next answering servers are not an authoritative set
+	noInForceJWT     bool                     // state() commits the generation in force without its JWT
+	incomplete       bool                     // the next answering servers are not an authoritative set
+	inForceEdit      func(*jwt.AccountClaims) // applied to the JWT state() commits for the generation in force
 }
 
 type showServer struct {
@@ -161,6 +162,9 @@ func (s *showEnv) jwtFor(gen uint64) string {
 		tag = "pending"
 	}
 	j := showJWT(s.t, s.comp, tag)
+	if gen == s.inForce && s.inForceEdit != nil {
+		j = showResigned(s.t, j, s.inForceEdit)
+	}
 	if s.jwts == nil {
 		s.jwts = map[uint64]string{}
 	}
@@ -807,6 +811,84 @@ func TestShowServerJWTWithLaterRevocationIsOnTheGeneration(t *testing.T) {
 	out, _, _ := s.run("policy", "show")
 	if strings.Contains(out, "generation unknown") || !strings.HasPrefix(out, "policy for owner o: generation 2, in force on 2 of 2") {
 		t.Errorf("%s", out)
+	}
+}
+
+// showRevokeKeyAt revokes one fixed key at the given Unix time.
+func showRevokeKeyAt(key string, at int64) func(*jwt.AccountClaims) {
+	return func(c *jwt.AccountClaims) {
+		if c.Revocations == nil {
+			c.Revocations = jwt.RevocationList{}
+		}
+		c.Revocations[key] = at
+	}
+}
+
+func showFixedKey() string {
+	k, _ := nkeys.CreateUser()
+	pub, _ := k.PublicKey()
+	return pub
+}
+
+// showNotOnGeneration checks that nats1 holds good and nats2 holds bad: nats2 is unknown and nothing is in force.
+func showNotOnGeneration(t *testing.T, s *showEnv, good, bad string) {
+	t.Helper()
+	s.showSetServerJWTs(map[string]string{"nats1": good, "nats2": bad})
+	jout, _, _ := s.run("policy", "show", "--json")
+	var v policyShowJSON
+	if err := json.Unmarshal([]byte(jout), &v); err != nil || v.InForce || v.ServersOnTarget != 1 || v.ServersTotal != 2 {
+		t.Errorf("%v %+v", err, v)
+	}
+	if out, _, _ := s.run("policy", "show"); !strings.Contains(out, "  nats2  generation unknown\n") || strings.Contains(out, ", in force on") {
+		t.Errorf("%s", out)
+	}
+}
+
+// TestShowServerJWTMissingACommittedRevocationIsNotTheGeneration: the committed JWT carries a revocation and a server
+// holds the same JWT re-signed without it: it lost a revocation, so it is not on the generation.
+func TestShowServerJWTMissingACommittedRevocationIsNotTheGeneration(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.inForceEdit = showRevokeKeyAt(showFixedKey(), 1700000000)
+	s.state(2, 0, policyapply.StateApplied, showServer{"nats1", gp(2)}, showServer{"nats2", gp(2)})
+	committed := s.jwtFor(2)
+	lost := showResigned(t, committed, func(c *jwt.AccountClaims) { c.Revocations = nil })
+	showNotOnGeneration(t, s, committed, lost)
+}
+
+// TestShowServerJWTWithAnEarlierRevocationIsNotTheGeneration: the same key revoked earlier than committed.
+func TestShowServerJWTWithAnEarlierRevocationIsNotTheGeneration(t *testing.T) {
+	s := newShowEnv(t, true)
+	key := showFixedKey()
+	s.inForceEdit = showRevokeKeyAt(key, 1700000000)
+	s.state(2, 0, policyapply.StateApplied, showServer{"nats1", gp(2)}, showServer{"nats2", gp(2)})
+	committed := s.jwtFor(2)
+	earlier := showResigned(t, committed, showRevokeKeyAt(key, 1600000000))
+	showNotOnGeneration(t, s, committed, earlier)
+}
+
+// TestShowPendingNeedsTheExactPushedJWT: a server holding exactly the pending JWT is on the pending generation; one
+// holding it plus an extra revocation (re-signed) is not.
+func TestShowPendingNeedsTheExactPushedJWT(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.state(2, 3, policyapply.StateApplied, showServer{"nats1", gp(3)}, showServer{"nats2", gp(3)})
+	pend := s.jwtFor(3)
+	s.showSetServerJWTs(map[string]string{"nats1": pend, "nats2": showResigned(t, pend, showRevoke)})
+	jout, _, _ := s.run("policy", "show", "--json")
+	var v policyShowJSON
+	if err := json.Unmarshal([]byte(jout), &v); err != nil {
+		t.Fatal(err)
+	}
+	for _, sv := range v.Servers {
+		switch sv.Server {
+		case "nats1":
+			if sv.Gen == nil || *sv.Gen != 3 {
+				t.Errorf("%+v", sv)
+			}
+		case "nats2":
+			if sv.Gen != nil {
+				t.Errorf("%+v", sv)
+			}
+		}
 	}
 }
 

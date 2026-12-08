@@ -502,16 +502,13 @@ func buildPolicyShow(cfg config.Config, res policydoc.ShowResult, c *ledgerCaptu
 // commit (the apply gate's probe revocations re-sign the account JWT) is still on the generation. The generation in
 // force is a candidate built from its stored list set and the signing keys of the JWT the ledger committed for it
 // (inForceCandidate), so a JWT with other or extra signing keys, or other permissions, is not read as it; with no
-// such JWT stored it is not proved. The pending one is known by the claims ID of its pushed JWT, since the ledger
-// keeps no list set for it. A server whose JWT is none of these, or that holds none, is absent: its generation is
+// such JWT stored it is not proved. A server also keeps every revocation of the committed JWT, each at a time no
+// earlier than committed (policyapply.KeepsRevocations, the check the apply makes before a push), or it is not on the
+// generation: GenerationOf does not look at revocations. The pending one is matched exactly, the server's JWT being
+// the pushed one, whole: the ledger keeps no list set for it to build a candidate from, and its claims ID alone can
+// hide changed permissions. A server whose JWT is none of these, or that holds none, is absent: its generation is
 // not proved.
 func serverGenerations(recs *policyServerRecords, inForce *listset.Compiled, inForceGen uint64, inForceJWT string, pending *uint64, pendingJWT string) map[string]*uint64 {
-	var pendingID string
-	if pending != nil && pendingJWT != "" {
-		if pc, err := jwt.DecodeAccountClaims(pendingJWT); err == nil {
-			pendingID = pc.ID
-		}
-	}
 	var cand []policyapply.Candidate
 	if inForce != nil {
 		if c, ok := inForceCandidate(inForceGen, inForce, inForceJWT); ok {
@@ -523,17 +520,19 @@ func serverGenerations(recs *policyServerRecords, inForce *listset.Compiled, inF
 		if sv.JWT == "" {
 			continue
 		}
-		claims, err := jwt.DecodeAccountClaims(sv.JWT)
-		if err != nil {
+		if _, err := jwt.DecodeAccountClaims(sv.JWT); err != nil {
 			continue
 		}
 		var g uint64
 		switch {
-		case pendingID != "" && claims.ID == pendingID:
+		case pending != nil && pendingJWT != "" && sv.JWT == pendingJWT:
 			g = *pending
 		case len(cand) > 0:
 			var ok bool
 			if g, ok = policyapply.GenerationOf(sv.JWT, cand); !ok {
+				continue
+			}
+			if policyapply.KeepsRevocations(inForceJWT, true, sv.JWT) != nil {
 				continue
 			}
 		default:
