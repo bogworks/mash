@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# run.sh: the end-to-end tests of the 0.6.0 policy addendum (contracts/0.6.0-security-policy-e2e-addendum.md).
+# They are never run in CI: every Go file here carries the build tag e2e.
+#
+#   run.sh build BINDIR   build mash, mashctl, policymigrate, nats-server, nats and the test binary into BINDIR
+#                         (needs go and network access; do this on a build host, then copy BINDIR to mash-a)
+#   run.sh run            run the seven tests with the binaries in $E2E_BIN and write the receipt
+#   run.sh all            build into $E2E_BIN, then run (one host, for container runs)
+#
+# Settings (environment; every one has a default):
+#   E2E_BIN            directory with the binaries (default $E2E_WORK/bin)
+#   E2E_WORK           where each deployment keeps its files (default $HOME/policye2e-STAMP; new directories only)
+#   E2E_RECEIPT        the receipt file (default $E2E_WORK/receipt.md)
+#   E2E_ENDPOINT_SSH   user@host of the endpoint host (mash-b, e.g. randyb@10.77.0.2); empty runs the endpoints on this
+#                      host, which is the one-host mode used in containers
+#   E2E_ENDPOINT_PATH  PATH for commands on the endpoint host (default /usr/local/bin:/usr/bin:/bin)
+#   E2E_ENDPOINT_DIR   a directory on the endpoint host the run may fill (default: one host, $E2E_WORK/endpoint-host; with
+#                      E2E_ENDPOINT_SSH, $HOME of the endpoint host, asked over ssh, plus /policye2e-endpoint-STAMP)
+#   E2E_SETUP_SCRIPT   scripts/mash-local-nats-setup.sh (default: the one next to this tree)
+#   E2E_COMMIT         the commit under test (default: git rev-parse HEAD of this tree)
+#
+# On the VMs (the Debian nats-server.service on 4222 is left alone; the setup script picks a free port):
+#   mash-a (10.77.0.1) runs NATS and the test driver; mash-b (10.77.0.2) runs the endpoints, reaching NATS through an ssh
+#   reverse tunnel opened from mash-a. mash-a needs passwordless ssh to mash-b.
+#     on a host with go and network:  scripts/policye2e/run.sh build /tmp/e2e-bin   (then copy it, and this tree, to mash-a)
+#     on mash-a:  E2E_BIN=/tmp/e2e-bin E2E_ENDPOINT_SSH=randyb@10.77.0.2 scripts/policye2e/run.sh run
+# The receipt records every command and its output, seeds and JWTs scrubbed. The exit code is nonzero if any test fails.
+set -u
+HERE=$(cd "$(dirname "$0")" && pwd)
+SRC=$(cd "$HERE/../.." && pwd)
+export PATH=$PATH:/usr/local/go/bin
+MODE=${1:-}
+
+build() {
+	local bin
+	mkdir -p "$1" && bin=$(cd "$1" && pwd) || exit 1
+	cd "$SRC" || exit 1
+	GOBIN=$bin go install github.com/nats-io/natscli/nats@v0.5.2 &&
+		go build -o "$bin/nats-server" github.com/nats-io/nats-server/v2 &&
+		go build -o "$bin/mashctl" ./cmd/mashctl &&
+		go build -o "$bin/mash" ./cmd/mash &&
+		go build -o "$bin/policymigrate" ./scripts/policymigrate &&
+		go test -c -tags e2e -o "$bin/policye2e.test" ./scripts/policye2e
+}
+
+run() {
+	W=${E2E_WORK:-$HOME/policye2e-$(date +%s)}
+	local bin=${E2E_BIN:-$W/bin}
+	export E2E_WORK=$W E2E_BIN=$bin
+	export E2E_RECEIPT=${E2E_RECEIPT:-$W/receipt.md}
+	export E2E_SETUP_SCRIPT=${E2E_SETUP_SCRIPT:-$SRC/scripts/mash-local-nats-setup.sh}
+	export E2E_COMMIT=${E2E_COMMIT:-$(git -C "$SRC" rev-parse HEAD 2>/dev/null || echo unknown)}
+	mkdir -p "$W"
+	chmod 700 "$W"
+	unset MASH_ENDPOINT MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION
+	: >"$E2E_RECEIPT"
+	local rc
+	if [ -x "$bin/policye2e.test" ]; then
+		"$bin/policye2e.test" -test.v -test.timeout 40m 2>&1 | tee "$W/test.log"
+		rc=${PIPESTATUS[0]}
+	else
+		(set -o pipefail; cd "$SRC" && go test -tags e2e -count=1 -v -timeout 40m ./scripts/policye2e 2>&1 | tee "$W/test.log")
+		rc=$?
+	fi
+	# the receipt must hold no seed and no JWT
+	if grep -Eq 'S[OANUCX][A-Z2-7]{20,}|eyJ[A-Za-z0-9_.=-]{20,}' "$E2E_RECEIPT"; then
+		echo "FAIL: the receipt holds a seed or a JWT" >&2
+		rc=1
+	fi
+	echo "receipt: $E2E_RECEIPT"
+	grep -E '^(PASS|FAIL|SKIP):' "$E2E_RECEIPT" || true
+	if [ "$rc" != 0 ]; then echo "RESULT: FAIL (exit $rc)"; else echo "RESULT: PASS"; fi
+	return "$rc"
+}
+
+case $MODE in
+build) build "${2:?usage: run.sh build BINDIR}" ;;
+run) run ;;
+all)
+	W=${E2E_WORK:-$HOME/policye2e-$(date +%s)}
+	export E2E_WORK=$W E2E_BIN=${E2E_BIN:-$W/bin}
+	build "$E2E_BIN" || { echo "build failed" >&2; exit 1; }
+	run
+	;;
+*)
+	echo "usage: run.sh build BINDIR | run | all" >&2
+	exit 2
+	;;
+esac
