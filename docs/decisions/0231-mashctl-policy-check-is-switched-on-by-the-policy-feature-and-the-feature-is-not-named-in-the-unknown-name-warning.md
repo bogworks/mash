@@ -43,7 +43,21 @@ but is not listed. When policy is released, `policy` leaves `Unlisted` and the s
 * Good, because it is ADR 0214's switch and shape.
 * Bad, because someone who types `policy` in a list gets no warning that it is experimental until it is released.
 
+## Pros and Cons of the Options
+
+* A. Good, because it is the least code. Bad, because released help and the generated reference would name an unreleased
+  feature, against REQ-017.
+* B. Good, because nothing released names the feature and it keeps ADR 0214's switch. Bad, because a typo-checker user
+  gets no "experimental" warning for `policy` until release.
+* C. Good, because it is isolated. Bad, because it is a second mechanism beside ADR 0214's, with its own documentation.
+
 ### Confirmation
 
 `TestPolicyUnreachableWithoutSwitch` and `TestPolicySwitchSources` (`cmd/mashctl`), `TestPolicyIsKnownButUnlisted`
 (`internal/features`).
+
+## More Information
+
+Amends [ADR 0214](0214-experimental-features-are-switched-on-by-a-flag-a-variable-or-a-config-key.md). Policy contract
+REQ-012 (the command) and REQ-017 (switched off until 0.6.0). The code is `cmd/mashctl/policy_check.go` and
+`internal/features/features.go`.
