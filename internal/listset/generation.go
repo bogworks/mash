@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -157,6 +156,8 @@ func accept(inForce Record, ls ListSet, received []byte) (Record, *Compiled, err
 //	| count of switches | switches sorted by their encoding, each Group Verb Switch
 //	| count of senders  | senders sorted by their encoding, each Sender
 //	                        | count of allow | allow sorted | count of deny | deny sorted
+//	| only when there are rules: count of rules | rules sorted by their encoding, each From To Effect (allow when
+//	                        empty) | count of verbs | verbs sorted
 //
 // It gives Record.Content. Record.Received is a separate digest of the received bytes.
 func DigestListSet(ls ListSet) Digest {
@@ -175,6 +176,23 @@ func DigestListSet(ls ListSet) Digest {
 		sd[i] = enc1(s.Sender) + encSorted(s.Allow) + encSorted(s.Deny)
 	}
 	e.sortedRaw(sd)
+
+	// Rules are encoded only when there are some, so the digest of a list set without them is what it always was.
+	if len(ls.Rules) > 0 {
+		rs := make([]string, len(ls.Rules))
+		for i, r := range ls.Rules {
+			vs := make([]string, len(r.Verbs))
+			for j, v := range r.Verbs {
+				vs[j] = string(v)
+			}
+			eff := r.Effect
+			if eff == "" {
+				eff = Allow
+			}
+			rs[i] = enc1(r.From, r.To, string(eff)) + encSorted(vs)
+		}
+		e.sortedRaw(rs)
+	}
 	return e.sum()
 }
 
@@ -183,50 +201,33 @@ func DigestListSet(ls ListSet) Digest {
 //
 // Encoding (strings and counts as in DigestListSet):
 //
-//	"mash.compiled.v1\x00" | Owner
-//	| count of templates | templates sorted by their encoding, each Group
+//	"mash.compiled.v2\x00" | Owner
+//	| count of endpoints | endpoints sorted by their encoding, each Sender Name
 //	    | pub allow sorted | pub deny sorted | sub allow sorted | sub deny sorted
 //	    | response permission: 0, or 1 then MaxMsgs and Expires as 8 bytes big-endian
-//	| count of users | users sorted by their encoding, each Sender Name | tags sorted
-//	    | for a user with permission claims only: 0x01, then the JSON encoding of the claims as one string
 //
-// The order of lines within a permission list and of tags does not change what the server enforces, so it does not
-// change the digest. User permission claims are covered too; a user with none adds nothing, so the digest of a
-// Compiled without them is unchanged.
+// The order of lines within a permission list and of the endpoints does not change what the server enforces, so it
+// does not change the digest.
 func DigestCompiled(c *Compiled) Digest {
-	e := newEnc("mash.compiled.v1\x00")
+	e := newEnc("mash.compiled.v2\x00")
 	if c == nil {
 		c = &Compiled{}
 	}
 	e.str(c.Owner)
 
-	ts := make([]string, len(c.Templates))
-	for i, t := range c.Templates {
-		s := enc1(t.Group) +
-			encSorted(t.Permissions.Pub.Allow) + encSorted(t.Permissions.Pub.Deny) +
-			encSorted(t.Permissions.Sub.Allow) + encSorted(t.Permissions.Sub.Deny)
-		if r := t.Permissions.Resp; r != nil {
+	es := make([]string, len(c.Endpoints))
+	for i, ep := range c.Endpoints {
+		s := enc1(ep.Sender, ep.Name) +
+			encSorted(ep.Permissions.Pub.Allow) + encSorted(ep.Permissions.Pub.Deny) +
+			encSorted(ep.Permissions.Sub.Allow) + encSorted(ep.Permissions.Sub.Deny)
+		if r := ep.Permissions.Resp; r != nil {
 			s += "\x01" + be64(uint64(int64(r.MaxMsgs))) + be64(uint64(r.Expires))
 		} else {
 			s += "\x00"
 		}
-		ts[i] = s
+		es[i] = s
 	}
-	e.sortedRaw(ts)
-
-	us := make([]string, len(c.Users))
-	for i, u := range c.Users {
-		us[i] = enc1(u.Sender, u.Name) + encSorted(u.Tags)
-		if !claimsEmpty(u.Permissions) {
-			// Check refuses these today; covering them keeps a future Compile change from leaving them unsigned.
-			pj, err := json.Marshal(u.Permissions)
-			if err != nil {
-				panic(err) // a plain struct of strings and numbers always marshals
-			}
-			us[i] += "\x01" + enc1(string(pj))
-		}
-	}
-	e.sortedRaw(us)
+	e.sortedRaw(es)
 	return e.sum()
 }
 

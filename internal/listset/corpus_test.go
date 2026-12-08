@@ -9,8 +9,6 @@ type corpusCase struct {
 	name string
 	ls   ListSet
 	want reachWant
-	// denyKeys are the groups whose template must have tag-driven deny lines.
-	denyKeys []string
 }
 
 func switches(group string, mail, prompt, status, hb Switch) []SwitchEntry {
@@ -74,7 +72,7 @@ func corpus() []corpusCase {
 			},
 		},
 		{
-			name: "a sender allowed nobody, zero tags, every verb closed",
+			name: "a sender allowed nobody, every verb closed",
 			ls: ListSet{
 				Owner:    "foo",
 				Switches: switches("foo.c", Closed, Closed, Closed, Closed),
@@ -91,7 +89,6 @@ func corpus() []corpusCase {
 				"foo.c.sdk":  {Mail: {"foo.c.core", "foo.c.lead", "foo.c.sdk"}, Prompt: {"foo.c.core", "foo.c.lead", "foo.c.sdk"}, Heartbeat: {"foo.c.core", "foo.c.lead", "foo.c.sdk"}},
 				"foo.d.solo": {},
 			},
-			denyKeys: []string{"foo.c"},
 		},
 		{
 			name: "cross-group allows go one way; an allow of a shared verb's own group is harmless",
@@ -113,7 +110,7 @@ func corpus() []corpusCase {
 			},
 		},
 		{
-			name: "an exception covers all four verbs with one tag, whatever the group's mix",
+			name: "an exception covers all four verbs, whatever the group's mix",
 			ls: ListSet{
 				Owner:    "foo",
 				Switches: switches("foo.c", Shared, Closed, Shared, Closed),

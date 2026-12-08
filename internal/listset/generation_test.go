@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/nats-io/jwt/v2"
 )
 
 func based(ls ListSet, base uint64) ListSet { ls.Base = base; return ls }
@@ -168,7 +171,7 @@ func TestDigestCompiled(t *testing.T) {
 		t.Fatal("compiled digest not deterministic")
 	}
 
-	// Different tags differ.
+	// A different exception (a different endpoint template) differs.
 	ls := at001()
 	ls.Senders[1].Allow = []string{"foo.c.sdk"}
 	c3, err := Compile(ls)
@@ -176,41 +179,52 @@ func TestDigestCompiled(t *testing.T) {
 		t.Fatal(err)
 	}
 	if DigestCompiled(c3) == DigestCompiled(c1) {
-		t.Fatal("digest did not change when tags changed")
+		t.Fatal("digest did not change when an exception changed")
 	}
 
-	// User order does not matter; a changed template line does.
+	// Endpoint order and line order do not matter; a changed template line does.
 	c4, _ := Compile(at003Deny())
 	d := DigestCompiled(c4)
-	c4.Users[0], c4.Users[1] = c4.Users[1], c4.Users[0]
+	c4.Endpoints[0], c4.Endpoints[1] = c4.Endpoints[1], c4.Endpoints[0]
 	if DigestCompiled(c4) != d {
-		t.Fatal("user order changed the digest")
+		t.Fatal("endpoint order changed the digest")
 	}
-	c4.Templates[0].Permissions.Pub.Allow = append(c4.Templates[0].Permissions.Pub.Allow, "x.y")
+	slices.Reverse(c4.Endpoints[0].Permissions.Pub.Allow)
+	if DigestCompiled(c4) != d {
+		t.Fatal("line order changed the digest")
+	}
+	c4.Endpoints[0].Permissions.Pub.Allow = append(c4.Endpoints[0].Permissions.Pub.Allow, "x.y")
 	if DigestCompiled(c4) == d {
 		t.Fatal("template change did not change the digest")
 	}
 	_ = DigestCompiled(nil)
 }
 
-func TestDigestCompiled_UserPermissions(t *testing.T) {
+func TestDigestCompiled_Pinned(t *testing.T) {
 	c, err := Compile(at001())
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Pinned: a Compiled with no user permissions digests as this. The pin moved when the policy responder grant joined the template, and again when replies were bound to _INBOX.<owner>.>.
-	if got, want := DigestCompiled(c).String(), "sha256:2ffb5e9ddecc8dc5318c3752bb5bea7247956b85048980d840bcd91244a8ab93"; got != want {
+	// Pinned: the digest of a normal Compile output under the per-endpoint encoding (mash.compiled.v2).
+	if got, want := DigestCompiled(c).String(), "sha256:18a74d2c4bd35a6f0dc2a20bc7715ab5d3e3742e720202668dbb76f0159b82e1"; got != want {
 		t.Fatalf("digest of a normal Compile output changed: %s", got)
 	}
 	d := DigestCompiled(c)
-	c.Users[0].Permissions.Pub.Allow = []string{"x.y"}
+	c.Endpoints[0].Permissions.Resp = &jwt.ResponsePermission{MaxMsgs: 1}
 	d2 := DigestCompiled(c)
 	if d2 == d {
-		t.Fatal("a user permission claim did not change the digest")
+		t.Fatal("a response permission did not change the digest")
 	}
-	c.Users[0].Permissions.Pub.Allow = []string{"x.z"}
+	c.Endpoints[0].Permissions.Resp = &jwt.ResponsePermission{MaxMsgs: 2}
 	if DigestCompiled(c) == d2 {
-		t.Fatal("a different user permission claim did not change the digest")
+		t.Fatal("a different response permission did not change the digest")
+	}
+	// The endpoint name is covered too.
+	c2, _ := Compile(at001())
+	c3 := cloneEndpoints(c2)
+	c3.Endpoints[0].Name = "other"
+	if DigestCompiled(c3) == DigestCompiled(c2) {
+		t.Fatal("endpoint name not covered")
 	}
 }
 

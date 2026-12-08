@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"maps"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -390,7 +388,7 @@ func TestKVLedgerStatusWritten(t *testing.T) {
 		s["content"] != st.Content || s["signed"] != st.Signed || s["updated_at"] == "" {
 		t.Fatalf("applied value = %v", m)
 	}
-	for _, k := range []string{"refusals", "servers", "not_connected", "failing"} {
+	for _, k := range []string{"refusals", "servers", "failing"} {
 		if _, ok := s[k].([]any); !ok {
 			t.Errorf("status.%s = %v, want a list", k, s[k])
 		}
@@ -670,19 +668,19 @@ func TestAdminIssueRecordMapping(t *testing.T) {
 	r := NewAdminIssueRecord(f)
 	ctx := context.Background()
 	at := time.Date(2026, 3, 4, 5, 6, 7, 0, time.FixedZone("x", 3600))
-	if err := r.Add(ctx, IssueEntry{Address: "foo.c.core", PublicKey: "UA", Purpose: PurposeProbe, Tags: []string{"t1"},
+	if err := r.Add(ctx, IssueEntry{Address: "foo.c.core", PublicKey: "UA", Purpose: PurposeProbe,
 		Generation: 7, IssuedAt: at, Expires: at.Add(time.Minute)}); err != nil {
 		t.Fatal(err)
 	}
 	got := f.recs["UA"]
-	want := store.Issued{PublicKey: "UA", Address: "foo.c.core", Owner: "c", Kind: store.IssuedEndpoint, Tags: []string{"t1"},
+	want := store.Issued{PublicKey: "UA", Address: "foo.c.core", Owner: "c", Kind: store.IssuedEndpoint,
 		Generation: 7, IssuedAt: "2026-03-04T04:06:07Z", Purpose: store.PurposeProbe}
 	if got.PublicKey != want.PublicKey || got.Address != want.Address || got.Owner != want.Owner || got.Kind != want.Kind ||
-		got.Generation != want.Generation || got.IssuedAt != want.IssuedAt || got.Purpose != want.Purpose || len(got.Tags) != 1 {
+		got.Generation != want.Generation || got.IssuedAt != want.IssuedAt || got.Purpose != want.Purpose {
 		t.Fatalf("stored %+v, want %+v", got, want)
 	}
 	reads := f.reads
-	if err := r.Add(ctx, IssueEntry{Address: "foo.c.core", PublicKey: "UA", Purpose: PurposeProbe, Tags: []string{"t1"},
+	if err := r.Add(ctx, IssueEntry{Address: "foo.c.core", PublicKey: "UA", Purpose: PurposeProbe,
 		Generation: 7, IssuedAt: at, Expires: at.Add(time.Minute)}); err != nil {
 		t.Errorf("reissue of an active key for the same address: %v, %+v", err, f.recs["UA"])
 	}
@@ -701,7 +699,7 @@ func TestAdminIssueRecordMapping(t *testing.T) {
 	if err := r.MarkRevoked(ctx, "UZ", at); !errors.Is(err, ErrUnknownKey) {
 		t.Errorf("unknown: %v", err)
 	}
-	if err := r.Add(ctx, IssueEntry{Address: "foo.c.sdk", PublicKey: "UB", Purpose: PurposeRotation, IssuedAt: at.Add(time.Hour)}); err != nil {
+	if err := r.Add(ctx, IssueEntry{Address: "foo.c.sdk", PublicKey: "UB", Purpose: PurposeIssue, IssuedAt: at.Add(time.Hour)}); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.Add(ctx, IssueEntry{Address: "foo.c.x", PublicKey: "UC", Generation: 1<<63 + 5}); err == nil {
@@ -713,10 +711,10 @@ func TestAdminIssueRecordMapping(t *testing.T) {
 	}
 	e := es[0]
 	if e.PublicKey != "UA" || e.Purpose != PurposeProbe || e.Generation != 7 || !e.IssuedAt.Equal(at) || e.RevokedAt == nil ||
-		!e.RevokedAt.Equal(at) || !e.Expires.IsZero() || len(e.Tags) != 1 {
+		!e.RevokedAt.Equal(at) || !e.Expires.IsZero() {
 		t.Errorf("read back %+v", e)
 	}
-	if es, _ := r.ByAddress(ctx, "foo.c.sdk"); len(es) != 1 || es[0].Purpose != PurposeRotation || es[0].RevokedAt != nil {
+	if es, _ := r.ByAddress(ctx, "foo.c.sdk"); len(es) != 1 || es[0].Purpose != PurposeIssue || es[0].RevokedAt != nil {
 		t.Errorf("sdk entries %+v", es)
 	}
 	if es, _ := r.ByAddress(ctx, "foo.c.none"); len(es) != 0 {
@@ -887,67 +885,6 @@ func TestKVLedgerWriteRefusalRejectsOthers(t *testing.T) {
 	}
 }
 
-// The inventory's issue time of a key is the greatest over its revisions, a future-dated earlier one included, and an
-// incomplete, capped or missing history is refused.
-func TestAdminIssueRecordAllMaxIssued(t *testing.T) {
-	ctx := context.Background()
-	f := &fakeIssued{}
-	r := NewAdminIssueRecord(f)
-	future := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
-	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	add := func(pub string, at time.Time) {
-		t.Helper()
-		if err := r.Add(ctx, IssueEntry{Address: "foo.c.core", PublicKey: pub, Purpose: PurposeIssue, IssuedAt: at}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	add("UK", future) // a JWT dated in the future,
-	add("UK", now)    // then a reissue of the same key with the right time: the latest revision is not the greatest.
-
-	all, err := r.All(ctx)
-	if err != nil || len(all) != 1 || !all[0].IssuedAt.Equal(now) {
-		t.Fatalf("All = %+v, %v (the latest revision is expected)", all, err)
-	}
-	got, err := r.AllMaxIssued(ctx)
-	if err != nil || len(got) != 1 || !got[0].IssuedAt.Equal(future) {
-		t.Fatalf("AllMaxIssued = %+v, %v, want the future time", got, err)
-	}
-
-	bad := map[string]func(g *fakeIssued){
-		"incomplete": func(g *fakeIssued) {
-			g.histErr = map[string]error{"UK": &admin.IncompleteHistoryError{Key: "UK", Retained: 9}}
-		},
-		"capped":     func(g *fakeIssued) { g.truncated = map[string]bool{"UK": true} },
-		"no history": func(g *fakeIssued) { g.hist = nil },
-	}
-	for name, mod := range bad {
-		t.Run(name, func(t *testing.T) {
-			g := &fakeIssued{recs: maps.Clone(f.recs), order: slices.Clone(f.order), hist: maps.Clone(f.hist)}
-			mod(g)
-			if _, err := NewAdminIssueRecord(g).AllMaxIssued(ctx); !errors.Is(err, ErrIncompleteInventory) {
-				t.Errorf("err = %v, want ErrIncompleteInventory", err)
-			}
-		})
-	}
-}
-
-// A revoked key's issue time is the greatest over its revisions too, so its incomplete history refuses the inventory:
-// an early revocation of a later-dated credential must not pass unseen.
-func TestAdminIssueRecordAllMaxIssuedRevokedKeyNeedsHistory(t *testing.T) {
-	ctx := context.Background()
-	f := &fakeIssued{histErr: map[string]error{"UR": &admin.IncompleteHistoryError{Key: "UR"}}}
-	r := NewAdminIssueRecord(f)
-	if err := r.Add(ctx, IssueEntry{Address: "foo.c.core", PublicKey: "UR", Purpose: PurposeIssue, IssuedAt: time.Unix(1, 0)}); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.MarkRevoked(ctx, "UR", time.Unix(2, 0)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := r.AllMaxIssued(ctx); !errors.Is(err, ErrIncompleteInventory) {
-		t.Errorf("err = %v, want ErrIncompleteInventory", err)
-	}
-}
-
 // A reissue of an active key keeps the greatest issue time in the in-memory record too.
 func TestMemIssueRecordKeepsMaxIssuedAt(t *testing.T) {
 	ctx := context.Background()
@@ -963,11 +900,11 @@ func TestMemIssueRecordKeepsMaxIssuedAt(t *testing.T) {
 	}
 }
 
-// A same-address reissue cannot turn an issue or rotation key into a probe, or the reverse: that would hide an active
+// A same-address reissue cannot turn an issue key into a probe, or the reverse: that would hide an active
 // sender credential from the inventory.
 func TestMemIssueRecordRefusesPurposeClassChange(t *testing.T) {
 	ctx := context.Background()
-	for _, c := range [][2]Purpose{{PurposeIssue, PurposeProbe}, {PurposeRotation, PurposeProbe}, {PurposeProbe, PurposeIssue}, {PurposeProbe, PurposeRotation}} {
+	for _, c := range [][2]Purpose{{PurposeIssue, PurposeProbe}, {PurposeProbe, PurposeIssue}} {
 		m := &MemIssueRecord{}
 		if err := m.Add(ctx, IssueEntry{Address: "foo.c.core", PublicKey: "UK", Purpose: c[0]}); err != nil {
 			t.Fatal(err)
@@ -978,11 +915,6 @@ func TestMemIssueRecordRefusesPurposeClassChange(t *testing.T) {
 		if e := m.Entries(); len(e) != 1 || e[0].Purpose != c[0] {
 			t.Errorf("%s -> %s: entries = %+v", c[0], c[1], e)
 		}
-	}
-	m := &MemIssueRecord{}
-	_ = m.Add(ctx, IssueEntry{Address: "foo.c.core", PublicKey: "UK", Purpose: PurposeIssue})
-	if err := m.Add(ctx, IssueEntry{Address: "foo.c.core", PublicKey: "UK", Purpose: PurposeRotation}); err != nil {
-		t.Errorf("issue -> rotation: %v", err)
 	}
 }
 
@@ -1040,14 +972,11 @@ func TestKVLedgerPendingJWTOwnKey(t *testing.T) {
 	if err := l.SetPendingJWT(testRecord(3), "small"); err != nil {
 		t.Fatal(err)
 	}
-	if err := l.CommitRollback("rolled"); err != nil {
+	if err := l.ClearPending(); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := l.PendingJWT(); got != "" {
-		t.Error("pending JWT after CommitRollback")
-	}
-	if got, _ := l.InForceJWT(); got != "rolled" {
-		t.Errorf("in force JWT = %q", got)
+		t.Error("pending JWT after ClearPending")
 	}
 	if v, _ := e.kv.Get(ctx, PendingJWTKey(kvAccount)); strings.Contains(string(v.Value()), "small") {
 		t.Error("pending key not cleared")

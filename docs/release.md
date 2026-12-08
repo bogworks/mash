@@ -447,7 +447,7 @@ The list is `scripts/releasecheck/policytests.txt`, one row per test: an AT id (
 
 | Label | AT id | What | Status |
 | --- | --- | --- | --- |
-| compile | AT-004 | the compile test over the corpus, and the zero-tag case (`TestAT004_Corpus`, `TestAT004_ZeroTags`) | required |
+| compile | AT-004 | the compile test over the corpus, and the no-template-function case (`TestAT004_Corpus`, `TestEndpointTemplatesHaveNoTemplateFunctions`) | required |
 | shape | AT-001 | the template for the shape names no peer (`TestAT001TemplateNamesNoPeer`), and the live run against a real server (`TestLiveMatchesCheck/AT-001_shape`) | required |
 | deny key | AT-003 | the live deny-key case (`TestLiveMatchesCheck/deny_key_(AT-003)`); closing mail drops the owner line, sharing restores it, and a deny holds with every user of the key carrying a deny tag (`TestAT003OwnerLineDroppedAndDenyHolds`) | required |
 | deny all | AT-005 | a deny-all sender, with no allow entry or with its tags removed by a new list set, is refused everywhere and still reaches its own inbox (`TestAT005DenyAllSenderIsRefused`) | required |

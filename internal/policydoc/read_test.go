@@ -248,15 +248,10 @@ func TestDiff(t *testing.T) {
 		t.Fatalf("no owner with nothing in force: %v", err)
 	}
 	p, err = Diff(ctx, fakeReader{}, doc(1, 0, nil), "foo", nil, nil)
-	if err != nil || p.Refused || len(p.FirstCredential) != 2 {
+	if err != nil || p.Refused || len(p.Endpoints) != 2 {
 		t.Fatalf("%+v, %v", p, err)
 	}
 	golden(t, "plan_first", RenderPlan(p))
-	for _, sec := range []string{"first credential (not issued by the apply; an existing endpoint needs a credential with its tags): ", "new credential (not issued by the apply; the sender's endpoint needs a credential with its new tags): "} {
-		if !strings.Contains(RenderPlan(p), sec) {
-			t.Errorf("the plan does not say the apply issues no credential (%q):\n%s", sec, RenderPlan(p))
-		}
-	}
 	p, err = Diff(ctx, fakeReader{}, next, "foo", nil, nil)
 	if err != nil || !p.Refused || p.Refusals[0].Stage != StageBase {
 		t.Fatalf("%+v, %v", p, err)

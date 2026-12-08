@@ -17,9 +17,6 @@ func (a address) String() string { return a.owner + "." + a.group + "." + a.inst
 // groupKey is "owner.group".
 func (a address) groupKey() string { return a.owner + "." + a.group }
 
-// tail is "group.instance", the tag value form of an address inside the account's owner.
-func (a address) tail() string { return a.group + "." + a.instance }
-
 // parseAddress parses a three-part address with mash's naming grammar (sap.ParseAddress). The grammar
 // refuses every character a wildcard needs, but the reason names the wildcard so the caller sees REQ-003 at work.
 func parseAddress(s string) (address, string) {
@@ -57,6 +54,95 @@ type model struct {
 	owner    string
 	switches map[string]map[Verb]Switch // group -> verb -> switch
 	senders  []sender                   // sorted by address
+	rules    []rule                     // sorted by from, to, verb; one per verb
+}
+
+// rule is one verb of one validated group rule. from is "owner.group"; to is "owner.group" or "*".
+type rule struct {
+	from, to string
+	verb     Verb
+	effect   RuleEffect
+}
+
+// toName is the group part of the rule's To, or "*".
+func (r rule) toName() string {
+	if r.to == "*" {
+		return "*"
+	}
+	return r.to[strings.IndexByte(r.to, '.')+1:]
+}
+
+// covers reports whether the rule's To names the address a (any string of owner.group.x form, a wildcard token in x
+// included): every group of owner for "*", otherwise the one group.
+func (r rule) covers(owner, a string) bool {
+	toks := strings.Split(a, ".")
+	if len(toks) < 2 || toks[0] != owner {
+		return false
+	}
+	return r.to == "*" || r.to == toks[0]+"."+toks[1]
+}
+
+// ruleAllows returns the allow rules from group g for verb v, in model order.
+func (m *model) ruleAllows(g string, v Verb) []rule {
+	var out []rule
+	for _, r := range m.rules {
+		if r.from == g && r.verb == v && r.effect == Allow {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// ruleReaches reports whether a rule from group g, an allow or a deny, names group target with any verb. A deny rule
+// counts: the pair is one the file already speaks of, so a deny exception on it is no mistake (REQ-006).
+func (m *model) ruleReaches(g, target string) bool {
+	for _, r := range m.rules {
+		if r.from == g && (r.to == "*" || r.to == target) {
+			return true
+		}
+	}
+	return false
+}
+
+// ruleDenying returns the first deny rule from group g for verb v that covers address a (any string of owner.group.x
+// form), or nil. A deny line beats every allow line, so the address is out of reach whatever else says.
+func (m *model) ruleDenying(g string, v Verb, a string) *rule {
+	for i, r := range m.rules {
+		if r.from == g && r.verb == v && r.effect == Deny && r.covers(m.owner, a) {
+			return &m.rules[i]
+		}
+	}
+	return nil
+}
+
+// ruleDenyLines are the deny lines the deny rules of group g generate: publish lines for mail, prompt and status,
+// subscribe lines for heartbeat. A To of "*" gives the all-groups form, agents.<verb>.<owner>.*.*.
+func (m *model) ruleDenyLines(g string) (pub, sub []string) {
+	for _, r := range m.rules {
+		if r.from != g || r.effect != Deny {
+			continue
+		}
+		l := "agents." + r.verb.subject() + "." + m.owner + "." + r.toName() + ".*"
+		if r.verb == Heartbeat {
+			sub = addUnique(sub, l)
+		} else {
+			pub = addUnique(pub, l)
+		}
+	}
+	return pub, sub
+}
+
+// ruleLines are the literal template lines the allow rules of group g generate: publish lines for mail, prompt and
+// status, subscribe lines for heartbeat. Compile writes them and Check accepts a wildcard line only if it is one.
+func (m *model) ruleLines(g string, v Verb) []string {
+	var out []string
+	for _, r := range m.ruleAllows(g, v) {
+		l := "agents." + v.subject() + "." + m.owner + "." + r.toName() + ".*"
+		if !slices.Contains(out, l) {
+			out = append(out, l)
+		}
+	}
+	return out
 }
 
 type sender struct {
@@ -124,6 +210,8 @@ func validate(ls ListSet) (*model, error) {
 		m.switches[g][e.Verb] = e.Switch
 	}
 
+	m.rules = validateRules(ls, bad)
+
 	seen := map[string]bool{}
 	groupsWithSender := map[string]bool{}
 	for _, sl := range ls.Senders {
@@ -160,12 +248,12 @@ func validate(ls ListSet) (*model, error) {
 			entry := "deny of " + quote(sl.Sender) + ": " + quote(d.String())
 			switch {
 			case slices.Contains(s.allow, d):
-				bad(entry, "also on the allow list; an address is allowed or denied, not both")
-			case d.groupKey() != addr.groupKey():
+				bad(entry, "also on the allow list; an address is allowed or denied, not both: remove one")
+			case d.groupKey() != addr.groupKey() && !m.ruleReaches(addr.groupKey(), d.groupKey()):
 				bad(entry, "outside the sender's group %s; a deny takes an address away from a shared verb, and only the owner line is shared", addr.groupKey())
 			case len(m.switches[addr.groupKey()]) != len(Verbs):
 				// The missing verbs are reported below; no second problem for the same fault.
-			case !m.anyShared(addr.groupKey()):
+			case d.groupKey() == addr.groupKey() && !m.anyShared(addr.groupKey()) && !m.ruleReaches(addr.groupKey(), d.groupKey()):
 				bad(entry, "group %s has no shared verb, so the deny can only be a mistake (a closed verb reaches only the allow list)", addr.groupKey())
 			}
 		}
@@ -190,6 +278,89 @@ func validate(ls ListSet) (*model, error) {
 	}
 	sort.Slice(m.senders, func(i, j int) bool { return m.senders[i].addr.String() < m.senders[j].addr.String() })
 	return m, nil
+}
+
+// validateRules validates ls.Rules: exact groups of the owner ("*" only as To), known verbs, a legal effect (allow or deny), and one
+// statement per from, to and verb. It returns the rules one per verb, sorted.
+func validateRules(ls ListSet, bad func(string, string, ...any)) []rule {
+	var out []rule
+	seen := map[[4]string]bool{}
+	for _, gr := range ls.Rules {
+		entry := fmt.Sprintf("rule %s to %s", quote(gr.From), quote(gr.To))
+		ok := true
+		var from, to string
+		if strings.Contains(gr.From, "*") || strings.Contains(gr.From, ">") {
+			bad(entry, "wildcards are refused in a rule's from: it names one exact group")
+			ok = false
+		} else if o, g, reason := parseGroup(gr.From); reason != "" {
+			bad(entry, "from: %s", reason)
+			ok = false
+		} else if o != ls.Owner {
+			bad(entry, "from: owner %q is not the account's owner %q", o, ls.Owner)
+			ok = false
+		} else {
+			from = o + "." + g
+		}
+		switch {
+		case gr.To == "*":
+			to = "*"
+		case strings.ContainsAny(gr.To, "*>"):
+			bad(entry, "wildcards are refused in a rule's to: only a lone \"*\" (every group of the owner) is legal")
+			ok = false
+		default:
+			if o, g, reason := parseGroup(gr.To); reason != "" {
+				bad(entry, "to: %s", reason)
+				ok = false
+			} else if o != ls.Owner {
+				bad(entry, "to: owner %q is not the account's owner %q", o, ls.Owner)
+				ok = false
+			} else {
+				to = o + "." + g
+			}
+		}
+		eff := gr.Effect
+		if eff == "" {
+			eff = Allow
+		}
+		if eff != Allow && eff != Deny {
+			bad(entry, "unknown effect %q: use allow or deny", string(gr.Effect))
+			ok = false
+		}
+		if len(gr.Verbs) == 0 {
+			bad(entry, "no verbs")
+			ok = false
+		}
+		for _, v := range gr.Verbs {
+			if !v.valid() {
+				bad(entry, "unknown verb %q: use mail, prompt, status or heartbeat", string(v))
+				ok = false
+			}
+		}
+		if !ok {
+			continue
+		}
+		for _, v := range gr.Verbs {
+			k := [4]string{from, to, string(v), string(eff)}
+			if seen[k] {
+				bad(entry, "%s stated twice for this from and to; a rule, verb, pair and effect take one statement", v)
+				continue
+			}
+			seen[k] = true
+			out = append(out, rule{from: from, to: to, verb: v, effect: eff})
+		}
+	}
+	vi := func(v Verb) int { return slices.Index(Verbs, v) }
+	sort.Slice(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if a.from != b.from {
+			return a.from < b.from
+		}
+		if a.to != b.to {
+			return a.to < b.to
+		}
+		return vi(a.verb) < vi(b.verb)
+	})
+	return out
 }
 
 // parseList parses one allow or deny list, refusing a bad address, another owner and a repeat.

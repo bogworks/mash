@@ -290,7 +290,7 @@ func TestExplainReceiver(t *testing.T) {
 	if e.Sender != "r.o.a" || e.Receiver != "r.o.c" || e.Generation != 3 || e.State != "applied" || len(e.Verbs) != 4 {
 		t.Fatalf("%+v", e)
 	}
-	if e.Verbs[0].Verb != listset.Mail || e.Verbs[0].Allowed || e.Verbs[0].Reason != listset.ReasonDenyTag {
+	if e.Verbs[0].Verb != listset.Mail || e.Verbs[0].Allowed || e.Verbs[0].Reason != listset.ReasonDeny {
 		t.Fatalf("mail verb: %+v", e.Verbs[0])
 	}
 	// The explanation is of the caller's own entry: asking about another sender is not possible, only a receiver.
@@ -502,5 +502,71 @@ func TestDirectoryResolverWarnsOnBadRecord(t *testing.T) {
 	}
 	if strings.Count(buf.String(), "skipping directory record junk_key") != 1 {
 		t.Fatalf("warnings %q, want one naming junk_key", buf.String())
+	}
+}
+
+func u64(v uint64) *uint64 { return &v }
+
+func TestShowAndExplainCarryServersAndProof(t *testing.T) {
+	r := newRig(t)
+	r.store.status = &policyapply.Status{
+		Generation: 3, State: policyapply.StateApplied, InForce: true,
+		Servers: []policyapply.ServerGeneration{{Server: "B", Generation: u64(3)}, {Server: "A", Generation: nil}},
+		Proof:   &policyapply.Proof{ByApplied: []string{"A"}, ByStored: []string{"B"}},
+	}
+	check := func(name string, servers []policyapply.ServerGeneration, proof *policyapply.Proof) {
+		t.Helper()
+		if len(servers) != 2 || servers[0].Server != "A" || servers[0].Generation != nil || servers[1].Server != "B" || servers[1].Generation == nil || *servers[1].Generation != 3 {
+			t.Errorf("%s servers = %+v", name, servers)
+		}
+		if proof == nil || len(proof.ByApplied) != 1 || proof.ByApplied[0] != "A" || len(proof.ByStored) != 1 || proof.ByStored[0] != "B" {
+			t.Errorf("%s proof = %+v", name, proof)
+		}
+	}
+	var sv ShowReply
+	if err := json.Unmarshal(r.ask(t, "r.o.a", Request{Op: OpShow}), &sv); err != nil {
+		t.Fatal(err)
+	}
+	check("show", sv.Servers, sv.Proof)
+	var ev ExplainReply
+	if err := json.Unmarshal(r.ask(t, "r.o.a", Request{Op: OpExplain, Receiver: "r.o.b"}), &ev); err != nil {
+		t.Fatal(err)
+	}
+	check("explain", ev.Servers, ev.Proof)
+
+	// The latest attempt is another generation: servers and proof describe that attempt.
+	r.store.status.Generation = 4
+	r.store.status.State = policyapply.StatePartial
+	sv = ShowReply{}
+	if err := json.Unmarshal(r.ask(t, "r.o.a", Request{Op: OpShow}), &sv); err != nil {
+		t.Fatal(err)
+	}
+	if sv.Latest == nil || sv.Latest.Generation != 4 {
+		t.Fatalf("%+v", sv)
+	}
+	check("show latest", sv.Servers, sv.Proof)
+}
+
+func TestShowAndExplainEmptyServersWhenNone(t *testing.T) {
+	r := newRig(t)
+	for _, tc := range []struct {
+		name   string
+		status *policyapply.Status
+	}{
+		{"status without servers", &policyapply.Status{Generation: 3, State: policyapply.StateApplied, InForce: true}},
+		{"no status", nil},
+	} {
+		r.store.status = tc.status
+		for _, req := range []Request{{Op: OpShow}, {Op: OpExplain, Receiver: "r.o.b"}} {
+			raw := string(r.ask(t, "r.o.a", req))
+			if !strings.Contains(raw, `"servers":[]`) || strings.Contains(raw, `"proof"`) || strings.Contains(raw, "null") {
+				t.Errorf("%s %s: %s", tc.name, req.Op, raw)
+			}
+		}
+	}
+	// Nothing in force: show still has the empty array.
+	r.store.ls = nil
+	if raw := string(r.ask(t, "r.o.a", Request{Op: OpShow})); !strings.Contains(raw, `"servers":[]`) {
+		t.Errorf("%s", raw)
 	}
 }
