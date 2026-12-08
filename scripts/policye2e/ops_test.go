@@ -163,14 +163,25 @@ func (d *deployment) expectPrompt(ctx context.Context, t *testing.T, from, to st
 	}
 }
 
+// promptRefusedBound is how long a refused prompt may take to fail at the sender.
+const promptRefusedBound = 10 * time.Second
+
 // expectPromptRefused requires the sender to get the permission error and the receiver to see no prompt.
 func (d *deployment) expectPromptRefused(ctx context.Context, t *testing.T, from, to string) {
 	t.Helper()
 	rcv := d.startServe(ctx, t, to)
 	tok := token("prompt")
+	start := time.Now()
 	r := <-d.promptRun(ctx, from, to, tok)
 	if !refused(r) {
 		t.Errorf("prompt %s -> %s: sender result (exit %d) is not a permission error", from, to, r.RC)
+	}
+	// AT-002: a denied prompt is a permission error at the client at once, not a timeout after the reply wait.
+	if took := time.Since(start); took > promptRefusedBound {
+		t.Errorf("prompt %s -> %s: the refusal took %v, more than %v", from, to, took.Round(time.Second), promptRefusedBound)
+	}
+	if !strings.Contains(r.Out, "refused by policy") {
+		t.Errorf("prompt %s -> %s: the sender did not get the refusal error (exit %d)", from, to, r.RC)
 	}
 	if _, got := waitPrompt(rcv, tok, 3*time.Second); got {
 		t.Errorf("prompt %s -> %s: the prompt reached %s", from, to, to)
