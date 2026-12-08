@@ -143,3 +143,76 @@ func TestWildcardNamesRefused(t *testing.T) {
 		t.Errorf("rule to \"*\" refused: %v", err)
 	}
 }
+
+func TestCheckEndpointsDenyLineNotFromException(t *testing.T) {
+	ls := endpointVariants(t)["deny of a rule-reached address"]
+	good, err := CompileEndpoints(ls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckEndpoints(ls, good); err != nil {
+		t.Fatalf("untampered output refused: %v", err)
+	}
+	const line = "agents.mail.acme.dev.zed"
+	c := cloneEndpoints(good)
+	p := &endpointOf(c, "acme.ops.alice").Permissions
+	p.Pub.Deny = append(p.Pub.Deny, line)
+	err = CheckEndpoints(ls, c)
+	var ce *CheckError
+	if !errors.As(err, &ce) {
+		t.Fatalf("want *CheckError, got %T %v", err, err)
+	}
+	if !strings.Contains(err.Error(), quote(line)) || !strings.Contains(err.Error(), "not from a deny exception") {
+		t.Errorf("error %q does not name the line", err)
+	}
+	// bob has no deny exception: any deny line, on either list, is refused.
+	c = cloneEndpoints(good)
+	p = &endpointOf(c, "acme.ops.bob").Permissions
+	p.Sub.Deny = append(p.Sub.Deny, "agents.hb.acme.dev.carol")
+	if err := CheckEndpoints(ls, c); err == nil || !strings.Contains(err.Error(), "agents.hb.acme.dev.carol") {
+		t.Errorf("sub deny line of a sender without exceptions: %v", err)
+	}
+}
+
+func TestCloseOverlappingAllowRefused(t *testing.T) {
+	cases := []struct {
+		name  string
+		rules []GroupRule
+		want  string // "" accepted
+	}{
+		{"close group under allow *", []GroupRule{
+			{From: "acme.ops", To: "*", Verbs: []Verb{Status}, Effect: Allow},
+			{From: "acme.ops", To: "acme.dev", Verbs: []Verb{Status}, Effect: Close}}, "overlaps"},
+		{"allow group beside close *", []GroupRule{
+			{From: "acme.ops", To: "acme.dev", Verbs: []Verb{Status}, Effect: Allow},
+			{From: "acme.ops", To: "*", Verbs: []Verb{Status}, Effect: Close}}, "overlaps"},
+		{"equal pair", []GroupRule{
+			{From: "acme.ops", To: "acme.dev", Verbs: []Verb{Status}, Effect: Allow},
+			{From: "acme.ops", To: "acme.dev", Verbs: []Verb{Status}, Effect: Close}}, "stated twice"},
+		{"close of another group", []GroupRule{
+			{From: "acme.ops", To: "acme.dev", Verbs: []Verb{Status}, Effect: Allow},
+			{From: "acme.ops", To: "acme.qa", Verbs: []Verb{Status}, Effect: Close}}, ""},
+		{"close beside allow * of another verb", []GroupRule{
+			{From: "acme.ops", To: "*", Verbs: []Verb{Heartbeat}, Effect: Allow},
+			{From: "acme.ops", To: "acme.dev", Verbs: []Verb{Status}, Effect: Close}}, ""},
+		{"close beside allow * of another from", []GroupRule{
+			{From: "acme.dev", To: "*", Verbs: []Verb{Status}, Effect: Allow},
+			{From: "acme.ops", To: "acme.dev", Verbs: []Verb{Status}, Effect: Close}}, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ls := lowerAcme(t, nil)
+			ls.Rules = tc.rules
+			_, err := validate(ls)
+			if tc.want == "" {
+				if err != nil {
+					t.Fatalf("refused: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("want error containing %q, got %v", tc.want, err)
+			}
+		})
+	}
+}

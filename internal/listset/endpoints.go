@@ -237,6 +237,15 @@ func CheckEndpoints(ls ListSet, c *CompiledEndpoints) error {
 				}
 			}
 		}
+		// Every deny line must be one the sender's deny exceptions produce, by the same function the compile uses.
+		_, wantDeny := endpointExceptionLines(m, s)
+		for _, dl := range []struct{ got, want []string }{{e.Permissions.Pub.Deny, wantDeny.pub}, {e.Permissions.Sub.Deny, wantDeny.sub}} {
+			for _, line := range dl.got {
+				if !slices.Contains(dl.want, line) {
+					bad(who, "deny line %q: not from a deny exception of this sender", line)
+				}
+			}
+		}
 		if templated {
 			continue
 		}
