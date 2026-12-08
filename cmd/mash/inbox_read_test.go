@@ -15,9 +15,21 @@ import (
 
 var agoRE = regexp.MustCompile(`just now|\d+[smhd] ago`)
 
+// sentColRE is the SENT column of the inbox table: its header or an age, with the padding that fills the column to its
+// widest cell. "just now" is wider than "1s ago", so a tick between two renders changes that padding too.
+var sentColRE = regexp.MustCompile(`\bSENT +|(?:just now|\d+[smhd] ago) +`)
+
 // timeless is text with its relative times and the age of the oldest waiting message taken out, which tick between two
-// calls.
-func timeless(s string) string { return agoRE.ReplaceAllString(s, "T") }
+// calls, and the SENT column's padding, which follows the widest age. Every other column stays exact.
+func timeless(s string) string {
+	s = sentColRE.ReplaceAllStringFunc(s, func(m string) string {
+		if strings.HasPrefix(m, "SENT") {
+			return "SENT  "
+		}
+		return "T  "
+	})
+	return agoRE.ReplaceAllString(s, "T")
+}
 
 func structuredOf(t *testing.T, r map[string]any) map[string]any {
 	t.Helper()
