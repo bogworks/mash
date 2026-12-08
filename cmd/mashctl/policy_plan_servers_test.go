@@ -264,12 +264,12 @@ func TestPlanServersSizeLine(t *testing.T) {
 func TestPlanRefusedExitsOne(t *testing.T) {
 	plan := listset.Plan{Refused: true, Refusals: []listset.Refusal{{Stage: listset.StageCheck, Entry: "rule 1", Reason: "it reaches nobody"}}}
 	var out, errb bytes.Buffer
-	code := planRefused("policy.json", "o", plan, nil, 0, 0, false, &out, &errb)
+	code := planRefused("policy.json", "o", plan, nil, 0, 0, false, &out, &errb, nil, nil)
 	if code != 1 || out.Len() != 0 || !strings.HasPrefix(errb.String(), "  [check] rule 1: it reaches nobody\nerror: policy.json is refused; nothing was changed\n") {
 		t.Errorf("exit %d\nstdout %q\nstderr %q", code, out.String(), errb.String())
 	}
 	out.Reset()
-	if code := planRefused("policy.json", "o", plan, nil, 0, 0, true, &out, &errb); code != 1 || !strings.Contains(out.String(), `"refused":true`) {
+	if code := planRefused("policy.json", "o", plan, nil, 0, 0, true, &out, &errb, nil, nil); code != 1 || !strings.Contains(out.String(), `"refused":true`) {
 		t.Errorf("--json exit %d: %s", code, out.String())
 	}
 }

@@ -1,0 +1,536 @@
+//go:build policy
+
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/bogworks/mash/internal/cliframe"
+	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/listset"
+	"github.com/bogworks/mash/internal/policy/engine"
+	"github.com/bogworks/mash/internal/policyapply"
+	"github.com/bogworks/mash/internal/policycheck"
+	"github.com/bogworks/mash/internal/policycutoff"
+)
+
+// The outcomes of `apply --json` (REQ-012). The first four are the fixed ones; dry-run is the plan of --dry-run, in
+// which nothing was pushed.
+const (
+	outcomeApplied  = "applied"
+	outcomePartial  = "partial"
+	outcomeRefused  = "refused"
+	outcomeConflict = "conflict"
+	outcomeDryRun   = "dry-run"
+)
+
+// applyEngine is the part of engine.Session that apply uses; a test replaces policyConnect with a fake.
+type applyEngine interface {
+	Apply(ctx context.Context, in engine.ApplyInput) (policyapply.Status, error)
+	Close()
+}
+
+// policyConnect opens the engine for the configuration the plan was made against: the servers, the credentials and the
+// key store are the administrator's, so mashctl may run on another machine than the servers. A test replaces it.
+var policyConnect = func(ctx context.Context, cfg config.Config) (applyEngine, error) {
+	s, err := engine.Connect(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+type applyServerJSON struct {
+	Server     string  `json:"server"`
+	Generation *uint64 `json:"generation"`
+	Proved     bool    `json:"proved"`
+}
+
+// policyApplyJSON is the --json answer of apply. outcome is fixed; the other names are provisional until REQ-012 is
+// ratified. Changed is true only when this run pushed a new generation.
+type policyApplyJSON struct {
+	File           string                `json:"file"`
+	Outcome        string                `json:"outcome"`
+	NothingToApply bool                  `json:"nothing_to_apply"`
+	Changed        bool                  `json:"changed"`
+	Generation     uint64                `json:"generation"`
+	WasGeneration  uint64                `json:"was_generation"`
+	Servers        []applyServerJSON     `json:"servers"`
+	CutOff         []planCutoff          `json:"cut_off"`
+	Refusals       []listset.Refusal     `json:"refusals"`
+	Failing        []policyapply.Failure `json:"failing"`
+	Warnings       []string              `json:"warnings"`
+	Message        string                `json:"message"`
+}
+
+// applyInvalidJSON is the --json answer of apply for a file that does not pass check: check's own answer, and outcome.
+type applyInvalidJSON struct {
+	Outcome string `json:"outcome"`
+	policyCheckJSON
+}
+
+// runPolicyApply is `mashctl policy apply FILE [--dry-run] [--block-recent-senders] [--expect-generation N]`. It runs
+// the checks of `check`, prints the plan of `plan`, stops on mail the file would cut off unless --block-recent-senders,
+// and has the engine apply the file. Exit 0: applied, nothing to apply, or the dry run printed. Exit 1: refused, someone
+// else moved the generation, not every server was proved (partial: the generation is pending; --json says
+// outcome "partial"), or anything failed. Exit 2: wrong command line (REQ-012: no distinct code for partial).
+func runPolicyApply(args []string, g cliframe.Global, env func(string) string, lookup config.Lookup, stdout, stderr io.Writer) int {
+	jsonOut, detail := g.JSON, g.Detail
+	if len(args) > 0 && (args[0] == "-h" || args[0] == "--help") {
+		fmt.Fprint(stdout, policyUsage)
+		return 0
+	}
+	var files []string
+	var dry, block bool
+	var expect *uint64
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		name, val, hasVal := strings.Cut(a, "=")
+		switch {
+		case a == "--dry-run":
+			dry = true
+		case a == "--block-recent-senders":
+			block = true
+		case a == "--finish":
+			return cliframe.Report(stdout, stderr, cliframe.Usagef("apply --finish is not available yet").WithHint("mashctl policy apply FILE"), jsonOut)
+		case name == "--expect-generation":
+			if !hasVal {
+				if i+1 >= len(args) {
+					return cliframe.Report(stdout, stderr, cliframe.Usagef("--expect-generation needs a generation number").WithHint("mashctl policy apply FILE --expect-generation 1"), jsonOut)
+				}
+				i++
+				val = args[i]
+			}
+			n, err := strconv.ParseUint(val, 10, 64)
+			if err != nil {
+				return cliframe.Report(stdout, stderr, cliframe.Usagef("--expect-generation takes a generation number, not %q", config.Clean(val)).WithHint("mashctl policy apply FILE --expect-generation 1"), jsonOut)
+			}
+			expect = &n
+		case strings.HasPrefix(a, "-") && a != "-":
+			return cliframe.Report(stdout, stderr, unknownFlag(a), jsonOut)
+		default:
+			files = append(files, a)
+		}
+	}
+	switch {
+	case len(files) == 0:
+		c0, _ := loadConfig(env, lookup) // only the owner, for the example
+		return cliframe.Report(stdout, stderr, cliframe.Usagef("apply needs a policy file: mashctl policy apply FILE").WithHint(policyMinimalFile(c0.Owner)), jsonOut)
+	case len(files) > 1:
+		return cliframe.Report(stdout, stderr, cliframe.Usagef("apply takes one file").WithHint("mashctl policy apply FILE"), jsonOut)
+	}
+	file := files[0]
+	readFile := func() ([]byte, error) {
+		src, err := os.ReadFile(file)
+		if err != nil {
+			var pe *fs.PathError
+			if errors.As(err, &pe) {
+				err = pe.Err
+			}
+			return nil, cliframe.Failf("cannot read %s: %s", config.Clean(file), err)
+		}
+		return src, nil
+	}
+	var src []byte
+	var cfg config.Config
+	var err error
+	ap := &applyRun{dry: dry}
+	if expect == nil {
+		if src, err = readFile(); err != nil {
+			return cliframe.Report(stdout, stderr, err, jsonOut)
+		}
+	}
+	if cfg, err = loadConfig(env, lookup); err != nil {
+		return cliframe.Report(stdout, stderr, err, jsonOut)
+	}
+	if expect != nil {
+		// ADR 0232: a stale --expect-generation is answered before anything else is judged, the file included,
+		// even a file that cannot be read.
+		st, err := openPlanState(file, env, lookup)
+		if err != nil {
+			return cliframe.Report(stdout, stderr, err, jsonOut)
+		}
+		defer st.close()
+		ap.state = st
+		if inForce := st.res.Header.InForceGeneration; inForce != *expect {
+			v := &applyView{file: file, clean: config.Clean(file), jsonOut: jsonOut, was: inForce, stdout: stdout, stderr: stderr}
+			return v.outcome(policyapply.Status{}, &policyapply.ExpectGenerationError{Expected: *expect, InForce: inForce}, ap, expect, nil)
+		}
+		if src, err = readFile(); err != nil {
+			return cliframe.Report(stdout, stderr, err, jsonOut)
+		}
+	}
+	res, low := policycheck.Lowered(src, policycheck.Options{File: file, Owner: cfg.Owner})
+	if !res.Valid() || low == nil {
+		// Nothing was asked of any server: the diagnostics are check's, in its form.
+		if jsonOut {
+			out := applyInvalidJSON{Outcome: outcomeRefused, policyCheckJSON: policyCheckJSON{File: file, Errors: res.Errors,
+				Warnings: res.Warnings, Diagnostics: []policycheck.Diag{}}}
+			for _, d := range res.Diags {
+				if d.Severity != policycheck.Info || detail {
+					out.Diagnostics = append(out.Diagnostics, d)
+				}
+			}
+			writeJSON(stdout, out)
+			return 1
+		}
+		for _, l := range res.Lines(detail) {
+			fmt.Fprintln(stderr, l)
+		}
+		fmt.Fprintln(stdout, res.Summary())
+		return 1
+	}
+
+	if code := planServers(file, res, low, g, env, lookup, stdout, stderr, ap); code != planGoOn {
+		return code
+	}
+	v := &applyView{file: file, clean: config.Clean(file), jsonOut: jsonOut, was: ap.inForceGen, next: ap.next, block: block,
+		warnings: ap.warnings, stdout: stdout, stderr: stderr}
+
+	// A run that finishes a pending generation does not stop on the cutoff again (REQ-008): the stop was met when the
+	// generation was made. When the pending one is another file's, the engine refuses it below.
+	// A caller whose --expect-generation is not the one in force gets the generation conflict from the engine
+	// (ADR 0232), not a plan or cutoff refusal, so the stops below wait for a matching generation.
+	expectMoved := expect != nil && *expect != ap.inForceGen
+	if !dry && ap.pendingGen == 0 && ap.different && !expectMoved {
+		if len(ap.cuts) > 0 && !block {
+			return v.cutStop(ap.cuts)
+		}
+	}
+
+	ctx := context.Background()
+	eng, err := policyConnect(ctx, ap.cfg)
+	if err != nil {
+		return cliframe.Report(stdout, stderr, cliframe.Failf("cannot open the policy engine: %s; nothing was changed", config.Clean(err.Error())), jsonOut)
+	}
+	defer eng.Close()
+	// The stops above were judged against the generation this run planned from. Without --expect-generation, a
+	// changing apply holds the engine to that generation: a newer one is a conflict, not a file applied unchecked.
+	if expect == nil && !dry && ap.pendingGen == 0 {
+		planned := ap.inForceGen
+		expect = &planned
+		v.autoExpect = true
+	}
+	st, aerr := eng.Apply(ctx, engine.ApplyInput{ListSet: ap.next, Received: src, ExpectGeneration: expect, DryRun: dry})
+
+	var cut []policycutoff.Cut
+	if block && ap.different {
+		cut = ap.cuts
+	}
+	return v.outcome(st, aerr, ap, expect, cut)
+}
+
+// applyView prints the answer of apply, in text or JSON.
+type applyView struct {
+	file, clean string
+	jsonOut     bool
+	block       bool     // --block-recent-senders was given
+	autoExpect  bool     // the run expects the planned generation; the person gave no --expect-generation
+	warnings    []string // the plan's warnings, for --json
+	was         uint64
+	next        listset.ListSet // the file as lowered, for the hints
+	stdout      io.Writer
+	stderr      io.Writer
+}
+
+func cutoffsJSON(cuts []policycutoff.Cut) []planCutoff {
+	out := []planCutoff{}
+	for _, c := range cuts {
+		out = append(out, planCutoff{From: c.From.String(), To: c.To.String(), Messages: c.Count, Reason: c.Reason})
+	}
+	return out
+}
+
+func (v *applyView) base(outcome string, gen uint64, msg string) policyApplyJSON {
+	return policyApplyJSON{File: v.file, Outcome: outcome, Generation: gen, WasGeneration: v.was, Servers: []applyServerJSON{},
+		CutOff: []planCutoff{}, Refusals: []listset.Refusal{}, Failing: []policyapply.Failure{},
+		Warnings: append([]string{}, v.warnings...), Message: msg}
+}
+
+// notApplied prints a stop that pushed nothing: the headline, any detail lines, the hints. Exit 1.
+func (v *applyView) notApplied(j policyApplyJSON, head string, lines, hints []string) int {
+	j.Message = head
+	if v.jsonOut {
+		writeJSON(v.stdout, j)
+		return 1
+	}
+	fmt.Fprintln(v.stderr, "not applied: "+head)
+	for _, l := range lines {
+		fmt.Fprintln(v.stderr, l)
+	}
+	for _, h := range hints {
+		fmt.Fprintln(v.stderr, "hint: "+h)
+	}
+	return 1
+}
+
+// applyCmd is this command again, with --block-recent-senders when the person gave it.
+func (v *applyView) applyCmd() string {
+	cmd := "mashctl policy apply " + v.clean
+	if v.block {
+		cmd += " --block-recent-senders"
+	}
+	return cmd
+}
+
+// cutStop is REQ-008: the file would stop mail that flowed in the last 7 days; nothing was pushed.
+func (v *applyView) cutStop(cuts []policycutoff.Cut) int {
+	j := v.base(outcomeRefused, v.was, "")
+	j.CutOff = cutoffsJSON(cuts)
+	head := fmt.Sprintf("%s mailed in the last 7 days would lose mail; nothing was changed", count(len(cuts), "pair"))
+	var lines []string
+	for _, l := range policycutoff.Lines(cuts) {
+		lines = append(lines, wrapLine("  "+l))
+	}
+	return v.notApplied(j, head, lines, cutHintsText(cutoffHints(v.clean, cuts, v.next)))
+}
+
+// cutHintsText turns plan's hint lines ("hint: x" and indented lines that follow) into the hints apply prints: the
+// indented lines stay with their hint.
+func cutHintsText(lines []string) []string {
+	var out []string
+	for _, l := range lines {
+		if rest, ok := strings.CutPrefix(l, "hint: "); ok {
+			out = append(out, rest)
+		} else if len(out) > 0 {
+			out[len(out)-1] += "\n" + l
+		}
+	}
+	return out
+}
+
+func provedBy(p *policyapply.Proof, server string) string {
+	if p == nil {
+		return ""
+	}
+	if slices.Contains(p.ByApplied, server) {
+		return "proved by the record it applies"
+	}
+	if slices.Contains(p.ByStored, server) {
+		return "proved by the record it stores"
+	}
+	return ""
+}
+
+func (v *applyView) serversJSON(st policyapply.Status) []applyServerJSON {
+	out := []applyServerJSON{}
+	for _, s := range st.Servers {
+		out = append(out, applyServerJSON{Server: s.Server, Generation: s.Generation, Proved: provedBy(st.Proof, s.Server) != ""})
+	}
+	return out
+}
+
+// onServers is "S of S servers": those at generation gen, of those the status names.
+func onServers(st policyapply.Status, gen uint64) (on, total int) {
+	for _, s := range st.Servers {
+		if s.Generation != nil && *s.Generation == gen {
+			on++
+		}
+	}
+	return on, len(st.Servers)
+}
+
+func serverRows(st policyapply.Status, gen uint64, partial bool) []string {
+	width := 0
+	for _, s := range st.Servers {
+		width = max(width, len(s.Server))
+	}
+	var rows []string
+	used := map[int]bool{}
+	for _, s := range st.Servers {
+		var text string
+		switch {
+		case s.Generation == nil:
+			text = "no generation known (it did not answer)"
+		case *s.Generation == gen && partial:
+			text = fmt.Sprintf("generation %d  enforces the new rules", gen)
+		case *s.Generation == gen:
+			text = fmt.Sprintf("generation %d", gen)
+			if p := provedBy(st.Proof, s.Server); p != "" {
+				text += "  " + p
+			}
+		default:
+			text = fmt.Sprintf("generation %d  still on the old rules", *s.Generation)
+		}
+		rows = append(rows, wrapLine(fmt.Sprintf("  %-*s  %s", width, s.Server, text)))
+		for i, f := range st.Failing {
+			if f.Server == s.Server {
+				used[i] = true
+				rows = append(rows, wrapLine(fmt.Sprintf("  %*s  %s: %s", width, "", f.Check, config.Clean(f.Detail))))
+			}
+		}
+	}
+	for i, f := range st.Failing {
+		if !used[i] {
+			who := ""
+			if f.Sender != "" {
+				who = f.Sender + ": "
+			}
+			rows = append(rows, wrapLine(fmt.Sprintf("  %s%s: %s", who, f.Check, config.Clean(f.Detail))))
+		}
+	}
+	return rows
+}
+
+// outcome turns what the engine answered into the text or JSON, and the exit code.
+func (v *applyView) outcome(st policyapply.Status, aerr error, ap *applyRun, expect *uint64, cut []policycutoff.Cut) int {
+	var ee *policyapply.ExpectGenerationError
+	var gm *policyapply.GenerationMovedError
+	var rf *engine.Refusals
+	planHint := "see what changed: mashctl policy plan " + v.clean
+	if aerr != nil && st.State == policyapply.StateApplied && strings.HasPrefix(aerr.Error(), "revoke the probes: ") {
+		// The engine joins the failure to revoke its probes onto the result: the generation is in force.
+		w := config.Clean(aerr.Error())
+		v.warnings = append(v.warnings, w)
+		fmt.Fprintln(v.stderr, "warning: "+w)
+		aerr = nil
+	}
+	switch {
+	case errors.As(aerr, &ee):
+		head := fmt.Sprintf("generation %d is in force, not generation %d as --expect-generation says; nothing was changed", ee.InForce, ee.Expected)
+		if ee.InForce == 0 {
+			head = fmt.Sprintf("no policy is in force, not generation %d as --expect-generation says; nothing was changed", ee.Expected)
+		}
+		hint := planHint
+		if v.autoExpect {
+			hint = "mashctl policy plan " + v.clean
+			head = fmt.Sprintf("generation %d is in force now, not generation %d that this run planned against; nothing was changed", ee.InForce, ee.Expected)
+			if ee.InForce == 0 {
+				head = fmt.Sprintf("no policy is in force now, not generation %d that this run planned against; nothing was changed", ee.Expected)
+			}
+		}
+		j := v.base(outcomeConflict, ee.InForce, "")
+		return v.notApplied(j, head, nil, []string{hint})
+	case errors.As(aerr, &gm):
+		j := v.base(outcomeConflict, gm.InForce, "")
+		return v.notApplied(j, fmt.Sprintf("generation %d was applied by someone else during this run; nothing was changed", gm.InForce), nil, []string{planHint})
+	case errors.Is(aerr, policyapply.ErrPendingGeneration):
+		head := "a generation is pending, made from another file; nothing was changed"
+		if ap.pendingGen != 0 {
+			head = fmt.Sprintf("generation %d is pending, made from another file; nothing was changed", ap.pendingGen)
+		}
+		j := v.base(outcomeConflict, ap.pendingGen, "")
+		return v.notApplied(j, head, nil, []string{"finish it with the file that made it, then apply yours: mashctl policy apply FILE"})
+	case errors.Is(aerr, engine.ErrPending) || (aerr != nil && st.State == policyapply.StatePartial):
+		return v.partial(st)
+	case errors.As(aerr, &rf):
+		return v.refusals(rf.List, st)
+	case aerr != nil:
+		return cliframe.Report(v.stdout, v.stderr, cliframe.Failf("apply failed: %s", config.Clean(aerr.Error())), v.jsonOut)
+	}
+	switch st.State {
+	case policyapply.StateDryRun:
+		if v.jsonOut {
+			pj := ap.planJSON
+			if pj == nil {
+				pj = &policyPlanServersJSON{File: v.file}
+			}
+			writeJSON(v.stdout, struct {
+				Outcome string `json:"outcome"`
+				DryRun  bool   `json:"dry_run"`
+				policyPlanServersJSON
+			}{outcomeDryRun, true, *pj})
+			return 0
+		}
+		fmt.Fprintln(v.stdout, planLastLine)
+		return 0
+	case policyapply.StateUnchanged:
+		return v.nothingToApply(st)
+	case policyapply.StateApplied:
+		return v.applied(st, cut)
+	}
+	return cliframe.Report(v.stdout, v.stderr, cliframe.Failf("apply ended in state %q; run: mashctl policy show", string(st.State)), v.jsonOut)
+}
+
+func (v *applyView) applied(st policyapply.Status, cut []policycutoff.Cut) int {
+	if v.jsonOut {
+		j := v.base(outcomeApplied, st.Generation, "")
+		j.Changed, j.Servers, j.CutOff = true, v.serversJSON(st), cutoffsJSON(cut)
+		j.Message = v.appliedLine(st)
+		writeJSON(v.stdout, j)
+		return 0
+	}
+	for _, c := range cut {
+		n := fmt.Sprintf("%d messages", c.Count)
+		if c.Count == 1 {
+			n = "1 message"
+		}
+		fmt.Fprintln(v.stdout, wrapLine(fmt.Sprintf("cut off: %s -> %s, mail; its %s stay", c.From, c.To, n)))
+		fmt.Fprintf(v.stdout, "  in %s's mailbox\n", c.To)
+	}
+	for _, l := range serverRows(st, st.Generation, false) {
+		fmt.Fprintln(v.stdout, l)
+	}
+	fmt.Fprintln(v.stdout, v.appliedLine(st))
+	return 0
+}
+
+func (v *applyView) appliedLine(st policyapply.Status) string {
+	line := fmt.Sprintf("applied: generation %d is in force", st.Generation)
+	if on, total := onServers(st, st.Generation); total > 0 {
+		line += fmt.Sprintf(" on %d of %d servers", on, total)
+	}
+	if v.was > 0 {
+		line += fmt.Sprintf(" (was generation %d)", v.was)
+	}
+	return wrapLine(line)
+}
+
+func (v *applyView) nothingToApply(st policyapply.Status) int {
+	gen := v.was
+	line := fmt.Sprintf("nothing to apply: generation %d is in force", gen)
+	if on, total := onServers(st, gen); total > 0 {
+		line += fmt.Sprintf(" on %d of %d servers", on, total)
+	}
+	line += " and matches " + v.clean
+	if v.jsonOut {
+		j := v.base(outcomeApplied, gen, line)
+		j.NothingToApply, j.Servers = true, v.serversJSON(st)
+		writeJSON(v.stdout, j)
+		return 0
+	}
+	fmt.Fprintln(v.stdout, wrapLine(line))
+	return 0
+}
+
+// partial is a generation pushed and not proved on every server: pending, not failed, and said per server.
+func (v *applyView) partial(st policyapply.Status) int {
+	on, total := onServers(st, st.Generation)
+	head := fmt.Sprintf("generation %d reached %d of %d servers; it is pending", st.Generation, on, total)
+	if v.jsonOut {
+		j := v.base(outcomePartial, st.Generation, head)
+		j.Servers, j.Failing = v.serversJSON(st), append(j.Failing, st.Failing...)
+		writeJSON(v.stdout, j)
+		return 1
+	}
+	fmt.Fprintln(v.stderr, "error: "+head)
+	for _, l := range serverRows(st, st.Generation, true) {
+		fmt.Fprintln(v.stderr, l)
+	}
+	fmt.Fprintln(v.stderr, "hint: see each server: mashctl policy show")
+	fmt.Fprintln(v.stderr, "hint: when every server answers, finish it: "+v.applyCmd())
+	return 1
+}
+
+// refusals is a file the engine refused: "unchanged" is nothing to apply (exit 0), any other is a stop that pushed
+// nothing.
+func (v *applyView) refusals(list []listset.Refusal, st policyapply.Status) int {
+	if slices.ContainsFunc(list, func(r listset.Refusal) bool { return r.Stage == policyapply.StageUnchanged }) {
+		return v.nothingToApply(st)
+	}
+	j := v.base(outcomeRefused, v.was, "")
+	j.Refusals = list
+	var lines []string
+	for _, r := range list {
+		lines = append(lines, wrapLine(fmt.Sprintf("  [%s] %s: %s", r.Stage, r.Entry, config.Clean(r.Reason))))
+	}
+	return v.notApplied(j, fmt.Sprintf("%s refused; nothing was changed", v.clean), lines, []string{"check the file: mashctl policy check " + v.clean})
+}
