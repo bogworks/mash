@@ -129,6 +129,17 @@ type PendingJWTLedger interface {
 	PendingJWT() (string, error)
 }
 
+// PendingListSetLedger is a PendingJWTLedger that also keeps the pending generation's list set and the exact bytes it
+// was decoded from, so `apply --finish` can finish the generation without its file (REQ-011). MemLedger and KVLedger
+// are. A pending generation written before they were kept has none (ok is false).
+type PendingListSetLedger interface {
+	PendingJWTLedger
+	// SetPendingDetail is SetPendingJWT that also stores ls and received.
+	SetPendingDetail(rec listset.Record, jwt string, ls listset.ListSet, received []byte) error
+	// PendingListSet returns the list set and received bytes stored with the pending record; ok is false when none.
+	PendingListSet() (ls listset.ListSet, received []byte, ok bool, err error)
+}
+
 // CommitSizeChecker is a Ledger that can tell, before anything is pushed, whether the value its commit would write
 // fits its limit. Run uses it, when the ledger is one, so that a commit that could never be recorded is refused with
 // an error wrapping ErrValueTooLarge before the target is on the servers. KVLedger is one.
@@ -147,6 +158,8 @@ type MemLedger struct {
 	pending listset.Record
 	hasPend bool
 	pendJWT string
+	pendLS  *listset.ListSet
+	pendRcv []byte
 }
 
 // NewMemLedger returns a MemLedger with rec in force; the zero Record means nothing is in force.
@@ -229,7 +242,7 @@ func (l *MemLedger) SetPending(rec listset.Record) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.pending != rec {
-		l.pendJWT = ""
+		l.pendJWT, l.pendLS, l.pendRcv = "", nil, nil
 	}
 	l.pending, l.hasPend = rec, true
 	return nil
@@ -239,8 +252,27 @@ func (l *MemLedger) SetPending(rec listset.Record) error {
 func (l *MemLedger) SetPendingJWT(rec listset.Record, jwt string) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.pending, l.hasPend, l.pendJWT = rec, true, jwt
+	l.pending, l.hasPend, l.pendJWT, l.pendLS, l.pendRcv = rec, true, jwt, nil, nil
 	return nil
+}
+
+// SetPendingDetail implements PendingListSetLedger.
+func (l *MemLedger) SetPendingDetail(rec listset.Record, jwt string, ls listset.ListSet, received []byte) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.pending, l.hasPend, l.pendJWT = rec, true, jwt
+	l.pendLS, l.pendRcv = &ls, slices.Clone(received)
+	return nil
+}
+
+// PendingListSet implements PendingListSetLedger.
+func (l *MemLedger) PendingListSet() (listset.ListSet, []byte, bool, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !l.hasPend || l.pendLS == nil {
+		return listset.ListSet{}, nil, false, nil
+	}
+	return *l.pendLS, slices.Clone(l.pendRcv), true, nil
 }
 
 // PendingJWT implements PendingJWTLedger.
@@ -254,7 +286,7 @@ func (l *MemLedger) PendingJWT() (string, error) {
 func (l *MemLedger) ClearPending() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.pending, l.hasPend, l.pendJWT = listset.Record{}, false, ""
+	l.pending, l.hasPend, l.pendJWT, l.pendLS, l.pendRcv = listset.Record{}, false, "", nil, nil
 	return nil
 }
 
@@ -638,6 +670,9 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 		return Status{}, err // nothing was pushed
 	}
 	setPending := func(jwt string) error {
+		if pl, ok := in.Ledger.(PendingListSetLedger); ok {
+			return pl.SetPendingDetail(rec, jwt, in.ListSet, in.Received)
+		}
 		if pl, ok := in.Ledger.(PendingJWTLedger); ok {
 			return pl.SetPendingJWT(rec, jwt)
 		}
