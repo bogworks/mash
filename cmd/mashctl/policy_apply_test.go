@@ -27,6 +27,8 @@ type fakeEngine struct {
 	err     error
 	connErr error
 	calls   int
+	fin     engine.FinishInput
+	plan    *listset.Plan // what OnPlan is given by Finish
 	in      engine.ApplyInput
 	cfg     config.Config
 	closed  bool
@@ -35,6 +37,15 @@ type fakeEngine struct {
 func (f *fakeEngine) Apply(_ context.Context, in engine.ApplyInput) (policyapply.Status, error) {
 	f.calls++
 	f.in = in
+	return f.st, f.err
+}
+
+func (f *fakeEngine) Finish(_ context.Context, in engine.FinishInput) (policyapply.Status, error) {
+	f.calls++
+	f.fin = in
+	if f.plan != nil && in.OnPlan != nil {
+		in.OnPlan(*f.plan)
+	}
 	return f.st, f.err
 }
 
@@ -113,7 +124,8 @@ func TestApplyOutcomes(t *testing.T) {
 				"  tls://nats1:4222  generation 2  enforces the new rules\n",
 				"  tls://nats2:4222  generation 1  still on the old rules\n",
 				"                    push: timed out after 10s\n",
-				"hint: when every server answers, finish it: mashctl policy apply policy.json\n"}},
+				"hint: when every server answers, finish it: mashctl policy apply policy.json\n",
+				"      or without the file: mashctl policy apply --finish\n"}},
 		{name: "refusals", st: policyapply.Status{State: policyapply.StateRefused}, code: 1,
 			err: &engine.Refusals{List: []listset.Refusal{{Stage: listset.StageCheck, Entry: "rule 1", Reason: "it reaches nobody"},
 				{Stage: listset.StageSize, Entry: "account", Reason: "over the limit"}}},
@@ -327,7 +339,6 @@ func TestApplyUsage(t *testing.T) {
 	}{
 		{nil, "error: apply needs a policy file"},
 		{[]string{"a.json", "b.json"}, "error: apply takes one file"},
-		{[]string{"policy.json", "--finish"}, "error: apply --finish is not available yet"},
 		{[]string{"policy.json", "--bogus"}, "unknown flag --bogus"},
 		{[]string{"policy.json", "--expect-generation"}, "--expect-generation needs a generation number"},
 		{[]string{"policy.json", "--expect-generation", "two"}, `--expect-generation takes a generation number, not "two"`},

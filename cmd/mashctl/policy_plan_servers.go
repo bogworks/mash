@@ -277,7 +277,7 @@ func planServers(file string, res policycheck.Result, low *policycheck.Lowering,
 			ap.pendingGen, ap.pendingSame = c.pending.Generation, same
 		}
 		if !same && ap == nil {
-			warns = append(warns, fmt.Sprintf("apply will stop: generation %d is pending, made from another file; finish it by applying the same file again: mashctl policy apply %s", c.pending.Generation, cleanFile))
+			warns = append(warns, fmt.Sprintf("apply will stop: generation %d is pending, made from another file; finish it by applying the same file again: mashctl policy apply %s, or: mashctl policy apply --finish", c.pending.Generation, cleanFile))
 		}
 	}
 
