@@ -58,7 +58,7 @@ type deployment struct {
 }
 
 func (d *deployment) adminEnv() []string {
-	return []string{"PATH=" + cfg.Bin + ":" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME"), "MASH_CONFIG_DIR=" + d.mash}
+	return []string{"PATH=" + cfg.Bin + ":" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME"), "MASH_CONFIG_DIR=" + d.mash, "MASH_STATE_DIR=" + d.mash + "-state"}
 }
 
 // admin runs a command of the administrator on this host.
@@ -170,7 +170,7 @@ func (d *deployment) openTunnel(t *testing.T, port string) {
 
 // epEnv is the environment of a mash command on the endpoint host.
 func (d *deployment) epEnv() []string {
-	return []string{"MASH_CONFIG_DIR=" + d.epCfg, "PATH=/usr/local/bin:/usr/bin:/bin", "HOME=" + homeOn(d.ep)}
+	return []string{"MASH_CONFIG_DIR=" + d.epCfg, "MASH_STATE_DIR=" + d.epDir + "/state", "PATH=" + env("E2E_ENDPOINT_PATH", "/usr/local/bin:/usr/bin:/bin"), "HOME=" + homeOn(d.ep)}
 }
 
 func homeOn(h host) string {

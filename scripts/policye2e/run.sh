@@ -13,6 +13,7 @@
 #   E2E_RECEIPT        the receipt file (default $E2E_WORK/receipt.md)
 #   E2E_ENDPOINT_SSH   user@host of the endpoint host (mash-b, e.g. randyb@10.77.0.2); empty runs the endpoints on this
 #                      host, which is the one-host mode used in containers
+#   E2E_ENDPOINT_PATH  PATH for commands on the endpoint host (default /usr/local/bin:/usr/bin:/bin)
 #   E2E_ENDPOINT_DIR   a directory on the endpoint host the run may fill (default: one host, $E2E_WORK/endpoint-host; with
 #                      E2E_ENDPOINT_SSH, $HOME of the endpoint host, asked over ssh, plus /policye2e-endpoint-STAMP)
 #   E2E_SETUP_SCRIPT   scripts/mash-local-nats-setup.sh (default: the one next to this tree)
@@ -43,8 +44,8 @@ build() {
 }
 
 run() {
-	local bin=${E2E_BIN:?E2E_BIN is not set}
 	W=${E2E_WORK:-$HOME/policye2e-$(date +%s)}
+	local bin=${E2E_BIN:-$W/bin}
 	export E2E_WORK=$W E2E_BIN=$bin
 	export E2E_RECEIPT=${E2E_RECEIPT:-$W/receipt.md}
 	export E2E_SETUP_SCRIPT=${E2E_SETUP_SCRIPT:-$SRC/scripts/mash-local-nats-setup.sh}
