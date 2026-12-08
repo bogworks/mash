@@ -31,7 +31,10 @@ type SettleInput struct {
 	Issued []policyapply.IssueEntry
 }
 
-// SettledSenders returns the senders whose witness the earlier push already made unnecessary. Any answer that is
+// SettledSenders returns the senders whose witness the earlier push already made unnecessary. A removed sender is
+// settled when all its issued keys are revoked on every server, or (ADR 0208: removing an endpoint drops its scoped
+// signing key from the account JWT without revoking its keys) when no scoped signer for it remains on any server.
+// Any answer that is
 // short, empty, undecodable, for another account or missing settles nothing.
 func SettledSenders(in SettleInput) map[string]bool {
 	out := map[string]bool{}
@@ -73,9 +76,7 @@ func SettledSenders(in SettleInput) map[string]bool {
 		}
 	}
 	for _, s := range in.Removed {
-		if revokedEverywhere(s, claims, in.Issued) {
-			out[s] = true
-		}
+		out[s] = revokedEverywhere(s, claims, in.Issued) || signerGone(s, claims)
 	}
 	return out
 }
@@ -137,6 +138,24 @@ func revokedEverywhere(sender string, claims []*jwt.AccountClaims, issued []poli
 		}
 	}
 	return n > 0 && len(claims) > 0
+}
+
+// signerGone: at least one server answered and no server's account JWT still holds a scoped signing key (user scope)
+// whose role is the sender. ADR 0208: a removed endpoint loses its signer without its keys being revoked, and the
+// servers reject a credential issued under a signer they no longer hold.
+func signerGone(sender string, claims []*jwt.AccountClaims) bool {
+	if len(claims) == 0 {
+		return false
+	}
+	for _, c := range claims {
+		for k := range c.SigningKeys {
+			sc, _ := c.SigningKeys.GetScope(k)
+			if us, isUser := sc.(*jwt.UserScope); isUser && us != nil && us.Role == sender {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // samePerms compares two permission sets exactly, ignoring line order and nil versus empty.
