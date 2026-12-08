@@ -324,6 +324,21 @@ func validateRules(ls ListSet, bad func(string, string, ...any)) []rule {
 			out = append(out, rule{from: from, to: to, verb: v, effect: eff})
 		}
 	}
+	// A close beside an allow of the same verb from the same group that reaches the same group (an equal pair is already
+	// refused above) cannot be enforced: the wildcard line the allow gives would still carry the closed address. The
+	// only to-forms are an exact group and "*", so two rules overlap when either to is "*".
+	for _, c := range out {
+		if c.effect != Close {
+			continue
+		}
+		for _, a := range out {
+			if a.effect == Allow && a.from == c.from && a.verb == c.verb && (a.to == "*" || c.to == "*") {
+				bad(fmt.Sprintf("rule %s to %s", quote(c.from), quote(c.to)),
+					"close of %s overlaps the allow of %s from %s to %s: a close may not overlap an allow of the same verb from the same group",
+					c.verb, a.verb, quote(a.from), quote(a.to))
+			}
+		}
+	}
 	vi := func(v Verb) int { return slices.Index(Verbs, v) }
 	sort.Slice(out, func(i, j int) bool {
 		a, b := out[i], out[j]
