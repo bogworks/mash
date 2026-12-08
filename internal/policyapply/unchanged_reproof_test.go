@@ -7,8 +7,6 @@ import (
 
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nkeys"
-
-	"github.com/bogworks/mash/internal/listset"
 )
 
 // reproofWorld is a ledger with generation 1 in force whose stored JWT revokes one key, and the Apply dependencies.
@@ -97,73 +95,46 @@ func TestUnchangedReproofKeepsTheWriteProof(t *testing.T) {
 	}
 }
 
-// withExtraSigners re-signs tok with a plain signing key (when plain is set), the scoped key keptPub of another owner
-// (role foreignGroup) and the scoped key foreignPub of another tool.
-func withExtraSigners(t *testing.T, k keys, tok, plain, keptPub, foreignPub string) string {
-	t.Helper()
-	claims, err := jwt.DecodeAccountClaims(tok)
+// A held JWT that differs from the committed one in a claim other than jti, iat and revocations is another
+// generation, not a re-signing: it is not proved.
+func TestUnchangedReproofChangedLimits(t *testing.T) {
+	w, _, revoked, deps := reproofWorld(t)
+	claims, err := jwt.DecodeAccountClaims(w.k.buildAt(t, w.c1, map[string]int64{revoked: 1000, freshUserPub(t): 2000}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if plain != "" {
-		claims.SigningKeys.Add(plain)
-	}
-	ks := jwt.NewUserScope()
-	ks.Key, ks.Role = keptPub, foreignGroup
-	claims.SigningKeys.AddScopedSigner(ks)
-	fs := jwt.NewUserScope()
-	fs.Key, fs.Role = foreignPub, "tool.role"
-	fs.Template.Permissions.Pub.Allow.Add("tool.>")
-	claims.SigningKeys.AddScopedSigner(fs)
-	out, err := claims.Encode(k.acct)
+	claims.Limits.Conn = 7
+	changed, err := claims.Encode(w.k.acct)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return out
+	w.cluster.jwts["s1"] = changed
+	st, err := reproof(deps)
+	if err == nil || st.State != StatePartial || len(st.Failing) != 1 || st.Failing[0].Server != "s1" {
+		t.Fatalf("%+v %v", st, err)
+	}
+	if !strings.Contains(st.Failing[0].Detail, "not the committed generation") {
+		t.Errorf("detail %q", st.Failing[0].Detail)
+	}
 }
 
-// The in-force JWT of a real apply also keeps a plain signing key, another owner's scoped key and another tool's scoped
-// key. The re-proof reads them from the Signer (SignerKeys) as the gate does, so a server holding the newer JWT with
-// them is proved; one lacking the plain key is not.
-func TestUnchangedReproofKeepsPlainKeptForeignSigners(t *testing.T) {
-	for _, lacksPlain := range []bool{false, true} {
-		w, _, revoked, deps := reproofWorld(t)
-		pk, _ := nkeys.CreateAccount()
-		plain, _ := pk.PublicKey()
-		kp, _ := nkeys.CreateAccount()
-		keptPub, _ := kp.PublicKey()
-		fp, _ := nkeys.CreateAccount()
-		foreignPub, _ := fp.PublicKey()
-		stored := withExtraSigners(t, w.k, w.k.buildAt(t, w.c1, map[string]int64{revoked: 1000}), plain, keptPub, foreignPub)
-		deps.Signer = &keysSigner{
-			Signer:  SignerFuncs{SignFn: func(listset.Record, *listset.Compiled) (string, error) { return "", nil }},
-			kept:    map[string]string{foreignGroup: keptPub},
-			foreign: map[string]string{foreignPub: scopeOf(t, stored, foreignPub)},
-			plain:   []string{plain},
-		}
-		deps.RequiredPlainSigners = []string{plain}
-		set := set1()
-		deps.Ledger = NewMemLedgerWith(w.rec1(), InForceDetail{JWT: stored, ListSet: &set})
-		// The server holds a newer JWT: newer jti, one more revocation.
-		heldPlain := plain
-		if lacksPlain {
-			heldPlain = ""
-		}
-		newer := withExtraSigners(t, w.k, w.k.buildAt(t, w.c1, map[string]int64{revoked: 1000, freshUserPub(t): 2000}),
-			heldPlain, keptPub, foreignPub)
-		w.cluster.jwts["s1"], w.cluster.jwts["s2"] = newer, stored
-		st, err := reproof(deps)
-		if lacksPlain {
-			if err == nil || st.State != StatePartial || len(st.Failing) != 1 || st.Failing[0].Server != "s1" {
-				t.Fatalf("lacking plain: %+v %v", st, err)
-			}
-			continue
-		}
-		if err != nil || st.State != StateUnchanged || st.Proof == nil || len(st.Proof.ByApplied) != 2 {
-			t.Fatalf("%+v %v", st, err)
-		}
-		if len(w.cluster.pushes) != 0 {
-			t.Error("pushed")
-		}
+// A held JWT with an added signing key is not proved.
+func TestUnchangedReproofAddedSigningKey(t *testing.T) {
+	w, _, revoked, deps := reproofWorld(t)
+	claims, err := jwt.DecodeAccountClaims(w.k.buildAt(t, w.c1, map[string]int64{revoked: 1000, freshUserPub(t): 2000}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	kp, _ := nkeys.CreateAccount()
+	pub, _ := kp.PublicKey()
+	claims.SigningKeys.Add(pub)
+	changed, err := claims.Encode(w.k.acct)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.cluster.jwts["s1"] = changed
+	st, err := reproof(deps)
+	if err == nil || st.State != StatePartial || len(st.Failing) != 1 || st.Failing[0].Server != "s1" {
+		t.Fatalf("%+v %v", st, err)
 	}
 }

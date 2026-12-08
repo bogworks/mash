@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/nats-io/jwt/v2"
 	"slices"
 	"sort"
 	"strings"
@@ -222,7 +221,7 @@ func Apply(ctx context.Context, req ApplyRequest, deps ApplyDeps) (Status, error
 		if now.Generation != cur.Generation {
 			return Status{}, &GenerationMovedError{InForce: now.Generation}
 		}
-		return proveInForce(ctx, req, deps, now, prev)
+		return proveInForce(ctx, req, deps, now)
 	}
 	if req.DryRun {
 		st := newStatus(listset.Record{Generation: cur.Generation + 1}, StateDryRun, deps.Now)
@@ -280,7 +279,7 @@ func Apply(ctx context.Context, req ApplyRequest, deps ApplyDeps) (Status, error
 // generation, pushes nothing and writes nothing to the ledger. Under DryRun it says so without contacting a server.
 // Otherwise it proves again, as the gate does after a push (ProveWrite), that every server applies the in-force JWT;
 // when one does not, the Status is partial, with the servers that were not proved, and the error names them.
-func proveInForce(ctx context.Context, req ApplyRequest, deps ApplyDeps, cur listset.Record, prev *listset.Compiled) (Status, error) {
+func proveInForce(ctx context.Context, req ApplyRequest, deps ApplyDeps, cur listset.Record) (Status, error) {
 	st := newStatus(cur, StateUnchanged, deps.Now)
 	if req.DryRun {
 		return st, nil
@@ -296,15 +295,6 @@ func proveInForce(ctx context.Context, req ApplyRequest, deps ApplyDeps, cur lis
 	if tok == "" {
 		return Status{}, fmt.Errorf("the ledger keeps no account JWT for generation %d in force", cur.Generation)
 	}
-	// The candidate is the one the gate builds: the kept, plain and foreign signing keys the account JWT carries beside
-	// the endpoints' are read from the signer when the caller did not set them (as Run does).
-	ki, err := fillSigners(ctx, RunInput{Signer: deps.Signer, KeptSigners: deps.KeptSigners, PlainSigners: deps.PlainSigners,
-		ForeignSigners: deps.ForeignSigners}, cur.Generation)
-	if err != nil {
-		return Status{}, err
-	}
-	cand := Candidate{Generation: cur.Generation, Compiled: prev, Signers: deps.Signers, Kept: ki.KeptSigners, Foreign: ki.ForeignSigners,
-		Plain: ki.PlainSigners, RequiredPlain: deps.RequiredPlainSigners}
 	fail := func(f Failure) (Status, error) {
 		st.State = StatePartial
 		st.Failing = append(st.Failing, f)
@@ -318,7 +308,7 @@ func proveInForce(ctx context.Context, req ApplyRequest, deps ApplyDeps, cur lis
 	if !set.Complete(deps.Inventory) {
 		return fail(Failure{Check: CheckServerSet, Detail: set.Why(deps.Inventory)})
 	}
-	wp, err := proveHeld(ctx, deps, tok, set, cand)
+	wp, err := proveHeld(ctx, deps, tok, set)
 	if err != nil {
 		return fail(Failure{Check: CheckProof, Detail: "the in-force record could not be proved: " + err.Error()})
 	}
@@ -403,10 +393,10 @@ func Finish(ctx context.Context, req FinishRequest, deps ApplyDeps) (Status, err
 // proveHeld proves each server. The proof of the write (ProveWrite: the server applies the stored record, or has not
 // loaded the account and holds it in its store) stands. A server that applies another record is then judged by what it
 // holds now: after a real apply the gate revokes its probe and witness credentials, which pushes a newer account JWT
-// (new jti and iat, more revocations), so no server holds the in-force JWT byte for byte. Such a server is proved when
-// its JWT is from an accepted issuer, carries the generation in force (GenerationOf, the gate's own read), and keeps
-// every revocation tok has at a time no earlier than in tok. A server that is not proved says why.
-func proveHeld(ctx context.Context, deps ApplyDeps, tok string, set apply.ServerSet, cand Candidate) (apply.WriteProof, error) {
+// (new jti and iat, more revocations). Such a server is proved when its JWT verifies from an accepted issuer and
+// HoldsCommitted(held, tok): every other claim is equal and every revocation tok has is kept. A server that is not
+// proved says why.
+func proveHeld(ctx context.Context, deps ApplyDeps, tok string, set apply.ServerSet) (apply.WriteProof, error) {
 	p, err := ProveWrite(ctx, deps.Cluster, deps.Account, tok, set.Servers, deps.Trust)
 	if err != nil {
 		return p, err
@@ -427,22 +417,16 @@ func proveHeld(ctx context.Context, deps ApplyDeps, tok string, set apply.Server
 			continue // did not answer, or has not loaded the account and its stored record is not the in-force one
 		}
 		got, derr := apply.VerifyAccountJWT(held, deps.Account, deps.Trust)
-		switch {
-		case derr != nil:
+		if derr != nil {
 			p.NotProved[n] = "holds a record that does not verify: " + derr.Error()
-		case !carriesGeneration(got, cand):
-			p.NotProved[n] = "holds a record that is not the generation in force (jti " + apply.ShortJTI(got.ID) + ")"
-		case KeepsRevocations(tok, true, held) != nil:
-			p.NotProved[n] = "holds a record that does not keep the revocations in force (jti " + apply.ShortJTI(got.ID) + ")"
-		default:
-			delete(p.NotProved, n)
-			p.ByApplied = append(p.ByApplied, n)
+			continue
 		}
+		if ok, why := HoldsCommitted(held, tok); !ok {
+			p.NotProved[n] = "holds a record that is not the committed generation: " + why + " (jti " + apply.ShortJTI(got.ID) + ")"
+			continue
+		}
+		delete(p.NotProved, n)
+		p.ByApplied = append(p.ByApplied, n)
 	}
 	return p, nil
-}
-
-func carriesGeneration(c *jwt.AccountClaims, cand Candidate) bool {
-	_, ok := generationOfClaims(c, []Candidate{cand})
-	return ok
 }
