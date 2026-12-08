@@ -385,10 +385,10 @@ func TestApplyUnchangedServerLacksInForce(t *testing.T) {
 	if _, has, _ := l.Pending(); has {
 		t.Error("pending")
 	}
-	// DryRun contacts no server and still says unchanged.
+	// DryRun contacts no server and says it is a dry run (#2315), with the generation in force.
 	req := applyReq()
 	req.DryRun = true
-	if st, err := Apply(context.Background(), req, deps); err != nil || st.State != StateUnchanged {
+	if st, err := Apply(context.Background(), req, deps); err != nil || st.State != StateDryRun || st.Generation != 2 {
 		t.Errorf("dry run: %+v %v", st, err)
 	}
 }
@@ -496,7 +496,7 @@ func TestApplyUnchangedLeaseAndDryRun(t *testing.T) {
 	}
 	req := applyReq()
 	req.DryRun = true
-	if st, err := Apply(context.Background(), req, deps); err != nil || st.State != StateUnchanged || lc.locked() != 1 {
+	if st, err := Apply(context.Background(), req, deps); err != nil || st.State != StateDryRun || lc.locked() != 1 {
 		t.Fatalf("dry: %+v %v locks %d", st, err, lc.locked())
 	}
 }
