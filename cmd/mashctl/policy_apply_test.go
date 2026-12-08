@@ -710,9 +710,39 @@ func TestApplyHintAndRevokeWarning(t *testing.T) {
 	if code != 1 || !strings.Contains(errb, "finish it: mashctl policy apply policy.json --block-recent-senders") {
 		t.Errorf("partial hint: exit %d\n%s", code, errb)
 	}
-	useEngine(t, &fakeEngine{st: appliedStatus(), err: errors.Join(nil, errors.New("revoke the probes: timed out"))})
+	pe := &engine.ProbesNotRevokedError{Credentials: []string{"UPUBONE", "UPUBTWO"}, Err: errors.New("timed out")}
+	useEngine(t, &fakeEngine{st: appliedStatus(), err: pe})
 	out, errb, code := p.run("policy", "apply", "policy.json")
-	if code != 0 || strings.Contains(errb, "apply failed") || !strings.Contains(errb, "warning: revoke the probes: timed out") || !strings.Contains(out, "applied: generation 2") {
+	if code != 0 || strings.Contains(errb, "apply failed") || !strings.Contains(out, "applied: generation 2") ||
+		!strings.Contains(errb, "warning: could not revoke the probe credentials: timed out; revoke them by\n    hand: UPUBONE, UPUBTWO\n") {
 		t.Errorf("revoke error: exit %d\n%s\n%s", code, out, errb)
+	}
+	// joined onto a nil-free apply error list, the result is the same
+	useEngine(t, &fakeEngine{st: appliedStatus(), err: errors.Join(pe)})
+	_, errb, code = p.run("policy", "apply", "policy.json")
+	if code != 0 || !strings.Contains(errb, "UPUBTWO") {
+		t.Errorf("joined alone: exit %d\n%s", code, errb)
+	}
+	// the credentials are in the JSON warnings too
+	useEngine(t, &fakeEngine{st: appliedStatus(), err: pe})
+	out, _, code = p.run("--json", "policy", "apply", "policy.json")
+	var m struct {
+		Outcome  string   `json:"outcome"`
+		Warnings []string `json:"warnings"`
+	}
+	if err := json.Unmarshal([]byte(out), &m); err != nil || code != 0 || m.Outcome != "applied" || len(m.Warnings) == 0 ||
+		m.Warnings[len(m.Warnings)-1] != "could not revoke the probe credentials: timed out; revoke them by hand: UPUBONE, UPUBTWO" {
+		t.Errorf("json: exit %d %v %s", code, err, out)
+	}
+	// another error joined with it still wins
+	useEngine(t, &fakeEngine{st: appliedStatus(), err: errors.Join(&policyapply.GenerationMovedError{InForce: 3}, pe)})
+	_, errb, code = p.run("policy", "apply", "policy.json")
+	if code != 1 || !strings.Contains(errb, "generation 3 was applied by someone else") {
+		t.Errorf("moved + probes: exit %d\n%s", code, errb)
+	}
+	useEngine(t, &fakeEngine{st: appliedStatus(), err: errors.Join(&engine.Refusals{List: []listset.Refusal{{Stage: "check", Entry: "e", Reason: "r"}}}, pe)})
+	_, errb, code = p.run("policy", "apply", "policy.json")
+	if code != 1 || !strings.Contains(errb, "[check] e: r") {
+		t.Errorf("refusal + probes: exit %d\n%s", code, errb)
 	}
 }
