@@ -163,20 +163,24 @@ func planAgainstServers(file string, res policycheck.Result, low *policycheck.Lo
 	}
 	plan := listset.DryRun(inForce, next, limits)
 	if !plan.Refused {
-		// The two checks apply makes before it pushes anything, with the revocations and the inboxes as they are now.
-		plan.Refusals = append(plan.Refusals, refusalsFrom(listset.SizeCheck(nextC, revs, limits), listset.StageSize)...)
 		var prevC *listset.Compiled
 		if inForce != nil {
 			if prevC, err = listset.Compile(*inForce); err != nil {
 				return cliframe.Report(stdout, stderr, cliframe.Failf("cannot read the policy in force: %s", config.Clean(err.Error())), jsonOut)
 			}
 		}
-		refs, err := policyserve.FailClosed(st.ctx, prevC, nextC, st.adm, true)
-		if err != nil {
-			return cliframe.Report(stdout, stderr, cliframe.Failf("%s", config.Clean(err.Error())), jsonOut)
+		// The two checks apply makes before it pushes anything, with the revocations and the inboxes as they are
+		// now. A file with the content in force is not a change: apply proves the generation again and writes no
+		// JWT (REQ-011), so the checks do not apply to it; the test is apply's own.
+		if prevC == nil || listset.DigestCompiled(prevC) != listset.DigestCompiled(nextC) {
+			plan.Refusals = append(plan.Refusals, refusalsFrom(listset.SizeCheck(nextC, revs, limits), listset.StageSize)...)
+			refs, err := policyserve.FailClosed(st.ctx, prevC, nextC, st.adm, true)
+			if err != nil {
+				return cliframe.Report(stdout, stderr, cliframe.Failf("%s", config.Clean(err.Error())), jsonOut)
+			}
+			plan.Refusals = append(plan.Refusals, refs...)
+			plan.Refused = len(plan.Refusals) > 0
 		}
-		plan.Refusals = append(plan.Refusals, refs...)
-		plan.Refused = len(plan.Refusals) > 0
 	}
 	if plan.Refused {
 		return planRefused(file, cfg.Owner, plan, nextC, acctLimit, revs, jsonOut, stdout, stderr)

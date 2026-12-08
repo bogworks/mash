@@ -436,37 +436,56 @@ func TestPlanServersIncompleteSetWarnsOnLimits(t *testing.T) {
 	}
 }
 
-// Apply counts the revocations the account JWT carries now in its size check; the plan does too. A file that fits
-// the account limit with none can be refused with many, and then plan exits 1 as apply would refuse it.
+// planChangedFile is planSameFile with one verb fewer on the rule: a change, and no larger.
+const planChangedFile = `{"schema":"mash.groups/1","owner":"o",
+ "rules":[{"verbs":["mail"],"from":"ops","to":"dev"}],
+ "exceptions":[{"from":"o.ops.alice","to":"o.dev.carol","effect":"deny"}]}`
+
+// Apply counts the revocations the account JWT carries now in its size check; the plan does too. A changed file that
+// fits the account limit with none can be refused with many, and then plan exits 1 as apply would refuse it.
 func TestPlanServersCountsRevocations(t *testing.T) {
 	const revs = 300
-	run := func(n int, limit int) (string, string, int) {
-		p := newPlanFixture(t)
-		p.inForceRevs = n
-		p.state(1, 0, policyapply.StateApplied, showServer{"nats1", gp(1)})
-		p.answering("nats1")
-		p.file("policy.json", planSameFile)
-		p.withLimits(listset.ServerLimits{Server: "nats1", MaxConnectLine: 1 << 20, MaxAccountJWT: limit})
-		out, errb, code := p.run("policy", "plan", "policy.json")
-		return out, errb, code
+	var gf listset.GroupFile
+	if err := json.Unmarshal([]byte(planChangedFile), &gf); err != nil {
+		t.Fatal(err)
 	}
-	p := newPlanFixture(t)
-	p.state(1, 0, policyapply.StateApplied)
-	zero, err := listset.MeasureEndpoints(p.comp, 0, 0)
+	ls, err := listset.Lower(gf, strings.Fields(showEndpoints))
 	if err != nil {
 		t.Fatal(err)
 	}
-	many, err := listset.MeasureEndpoints(p.comp, revs, 0)
+	changed, err := listset.Compile(ls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zero, err := listset.MeasureEndpoints(changed, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	many, err := listset.MeasureEndpoints(changed, revs, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	limit := (zero.AccountBytes + many.AccountBytes) / 2
-	if out, errb, code := run(0, limit); code != 0 {
+	run := func(file string, n int) (string, string, int) {
+		p := newPlanFixture(t)
+		p.inForceRevs = n
+		p.state(1, 0, policyapply.StateApplied, showServer{"nats1", gp(1)})
+		p.answering("nats1")
+		p.file("policy.json", file)
+		p.withLimits(listset.ServerLimits{Server: "nats1", MaxConnectLine: 1 << 20, MaxAccountJWT: limit})
+		return p.run("policy", "plan", "policy.json")
+	}
+	if out, errb, code := run(planChangedFile, 0); code != 0 {
 		t.Fatalf("no revocations should fit: exit %d\n%s\n%s", code, out, errb)
 	}
-	out, errb, code := run(revs, limit)
+	out, errb, code := run(planChangedFile, revs)
 	if code != 1 || !strings.Contains(errb, "[size]") && !strings.Contains(errb, "limit") {
 		t.Fatalf("%d revocations should refuse: exit %d\n%s\n%s", revs, code, out, errb)
+	}
+	// The same file as in force is not a change: apply writes no JWT, so plan does not refuse it either.
+	out, errb, code = run(planSameFile, revs)
+	if code != 0 || strings.Contains(errb, "[size]") {
+		t.Fatalf("an identical file should not be refused: exit %d\n%s\n%s", code, out, errb)
 	}
 }
 
