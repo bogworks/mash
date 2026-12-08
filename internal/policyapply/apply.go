@@ -360,9 +360,12 @@ func LoadPending(l Ledger) (listset.ListSet, []byte, listset.Record, error) {
 // account record (REQ-014), pushes and proves them; the pending generation's stored JWT is only read, for its
 // revocations, and is never pushed itself. The errors are Apply's, and ErrNothingPending and ErrPendingNotStored.
 func Finish(ctx context.Context, req FinishRequest, deps ApplyDeps) (Status, error) {
-	ls, rcv, _, err := LoadPending(deps.Ledger)
+	ls, rcv, pend, err := LoadPending(deps.Ledger)
 	if err != nil {
 		return Status{}, err
 	}
-	return Apply(ctx, ApplyRequest{ListSet: ls, Received: rcv, DryRun: req.DryRun, OnPlan: req.OnPlan}, deps)
+	// Bound to the generation the pending one was made on: if another process commits it, or a later one, in between,
+	// Apply refuses (ErrExpectGeneration) instead of applying the old list set over a newer policy.
+	prior := pend.Generation - 1
+	return Apply(ctx, ApplyRequest{ListSet: ls, Received: rcv, ExpectGeneration: &prior, DryRun: req.DryRun, OnPlan: req.OnPlan}, deps)
 }
