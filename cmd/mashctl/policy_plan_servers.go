@@ -511,8 +511,7 @@ func groupOfAddress(a string) string {
 
 // reachLines turns the receivers that gain and lose into lines: one per group pair and verb, or per pair of
 // endpoints when only one pair changes. Status and heartbeat are the defaults, so they show only against a policy.
-func reachLines(changes []listset.ReceiverChange, haveInForce bool, sizes map[string]int) (gained, lost []planReach) {
-	gained, lost = []planReach{}, []planReach{}
+func reachLines(changes []listset.ReceiverChange, haveInForce bool, sizes map[string]int) ([]planReach, []planReach) {
 	type key struct{ from, to, verb string }
 	type acc struct {
 		n      int
