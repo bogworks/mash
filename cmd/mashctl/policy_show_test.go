@@ -4,12 +4,12 @@ package main
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -35,9 +35,10 @@ type showEnv struct {
 	comp             *listset.Compiled
 	gens             map[string]*uint64
 	jwts             map[uint64]string
-	inForceRevs      int  // revocations in the in-force account JWT
-	noInForceJWT     bool // state() commits the generation in force without its JWT
-	incomplete       bool // the next answering servers are not an authoritative set
+	inForceRevs      int                      // revocations in the in-force account JWT
+	noInForceJWT     bool                     // state() commits the generation in force without its JWT
+	incomplete       bool                     // the next answering servers are not an authoritative set
+	inForceEdit      func(*jwt.AccountClaims) // applied to the JWT state() commits for the generation in force
 }
 
 type showServer struct {
@@ -108,7 +109,55 @@ func showJWTRevs(t *testing.T, c *listset.Compiled, tag string, revs int) string
 	if err != nil {
 		t.Fatal(err)
 	}
+	showAcctKeys.Store(tok, acct)
 	return tok
+}
+
+// showAcctKeys remembers the account key that signed each showJWT token, so a test can re-sign it after a change.
+var showAcctKeys sync.Map
+
+// showResigned is tok with edit applied to its claims, re-signed by the account key that signed it, as the apply gate
+// re-signs the account JWT when it adds a probe revocation. Encode recomputes the claims ID.
+func showResigned(t *testing.T, tok string, edit func(*jwt.AccountClaims)) string {
+	t.Helper()
+	kp, ok := showAcctKeys.Load(tok)
+	if !ok {
+		t.Fatal("fixture: no account key for the token")
+	}
+	claims, err := jwt.DecodeAccountClaims(tok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edit(claims)
+	out, err := claims.Encode(kp.(nkeys.KeyPair))
+	if err != nil {
+		t.Fatal(err)
+	}
+	showAcctKeys.Store(out, kp)
+	return out
+}
+
+// showRevoke adds one revocation of a fresh user key.
+func showRevoke(claims *jwt.AccountClaims) {
+	gone, _ := nkeys.CreateUser()
+	pub, _ := gone.PublicKey()
+	if claims.Revocations == nil {
+		claims.Revocations = jwt.RevocationList{}
+	}
+	claims.Revocations.Revoke(pub, time.Unix(1700000000, 0))
+}
+
+// showSetServerJWTs makes the system account answer for nats1 and nats2, each holding the given token.
+func (s *showEnv) showSetServerJWTs(toks map[string]string) {
+	s.t.Helper()
+	s.answeringServers(fakeServer{"id-nats1", "nats1", nil}, fakeServer{"id-nats2", "nats2", nil})
+	recs, _ := policyServersAnswering(context.Background(), config.Config{}, nil, "")
+	for i := range recs.Servers {
+		recs.Servers[i].JWT = toks[recs.Servers[i].Name]
+	}
+	policyServersAnswering = func(context.Context, config.Config, func(string) string, string) (policyServerRecords, error) {
+		return recs, nil
+	}
 }
 
 // jwtFor is the account JWT a server at generation gen applies: the generation in force as the ledger holds it, the
@@ -130,6 +179,9 @@ func (s *showEnv) jwtFor(gen uint64) string {
 		revs = s.inForceRevs
 	}
 	j := showJWTRevs(s.t, s.comp, tag, revs)
+	if gen == s.inForce && s.inForceEdit != nil {
+		j = showResigned(s.t, j, s.inForceEdit)
+	}
 	if s.jwts == nil {
 		s.jwts = map[uint64]string{}
 	}
@@ -516,6 +568,22 @@ func TestShowDetailAddsEndpointsAndLatestAttempt(t *testing.T) {
 	s.answering("nats1", "nats2")
 	plain, _, _ := s.run("policy", "show")
 	out, _, code := s.run("policy", "show", "--detail")
+	// the pending file's digest is printed in full with --detail (wrapped onto a second line), so those lines differ
+	dropSHA := func(s string) string {
+		var keep []string
+		lines := strings.Split(s, "\n")
+		for i := 0; i < len(lines); i++ {
+			if strings.HasPrefix(strings.TrimSpace(lines[i]), "made from a file with sha256") {
+				if strings.HasSuffix(lines[i], "sha256") {
+					i++
+				}
+				continue
+			}
+			keep = append(keep, lines[i])
+		}
+		return strings.Join(keep, "\n")
+	}
+	out, plain = dropSHA(out), dropSHA(plain)
 	if code != 0 || !strings.HasPrefix(out, plain) {
 		t.Fatalf("exit %d: --detail is not the plain text plus more:\n%s", code, out)
 	}
@@ -721,17 +789,12 @@ func TestShowIncompleteServerSetIsNotInForce(t *testing.T) {
 	}
 }
 
-func TestShowGenerationNeedsTheExactCommittedJWT(t *testing.T) {
+// TestShowOtherSigningKeysAreNotTheGeneration: nats2 applies the same templates under other signing keys than those
+// of the committed JWT: not generation 2.
+func TestShowOtherSigningKeysAreNotTheGeneration(t *testing.T) {
 	s := newShowEnv(t, true)
 	s.state(2, 0, policyapply.StateApplied, showServer{"nats1", gp(2)}, showServer{"nats2", gp(2)})
-	// nats2 applies the same templates under other signing keys, another token than the committed one: not generation 2
-	other := showJWT(t, s.comp, "")
-	s.answeringServers(fakeServer{"id-nats1", "nats1", gp(2)}, fakeServer{"id-nats2", "nats2", nil})
-	recs, _ := policyServersAnswering(context.Background(), config.Config{}, nil, "")
-	recs.Servers[1].JWT = other
-	policyServersAnswering = func(context.Context, config.Config, func(string) string, string) (policyServerRecords, error) {
-		return recs, nil
-	}
+	s.showSetServerJWTs(map[string]string{"nats1": s.jwtFor(2), "nats2": showJWT(t, s.comp, "")})
 	out, errb, code := s.run("policy", "show")
 	if code != 0 || !strings.HasPrefix(out, "policy for owner o: generation 2, on 1 of 2 servers; not in force on every server\n") ||
 		!strings.Contains(out, "  nats2  generation unknown\n") {
@@ -739,100 +802,196 @@ func TestShowGenerationNeedsTheExactCommittedJWT(t *testing.T) {
 	}
 }
 
-// TestShowOlderJWTWithOtherRevocationsIsNotInForce: a server holding the same signing keys and permissions as the
-// committed JWT but other revocations is not on the generation (ADR 0117).
-func TestShowOlderJWTWithOtherRevocationsIsNotInForce(t *testing.T) {
+// TestShowServerJWTWithLaterRevocationIsOnTheGeneration: the apply gate's probe revocations re-sign the account JWT
+// after the commit, so a server holds the committed JWT plus a revocation: every server is on the generation and it
+// is in force (#2327).
+func TestShowServerJWTWithLaterRevocationIsOnTheGeneration(t *testing.T) {
 	s := newShowEnv(t, true)
 	s.state(2, 0, policyapply.StateApplied, showServer{"nats1", gp(2)}, showServer{"nats2", gp(2)})
 	committed := s.jwtFor(2)
-	claims, err := jwt.DecodeAccountClaims(committed)
-	if err != nil {
-		t.Fatal(err)
+	one := showResigned(t, committed, showRevoke)
+	two := showResigned(t, one, showRevoke)
+	if one == committed || two == one {
+		t.Fatal("fixture: the tokens must differ")
 	}
-	older := jwt.NewAccountClaims(claims.Subject)
-	older.SigningKeys = claims.SigningKeys
-	older.Limits = claims.Limits
-	gone, _ := nkeys.CreateUser()
-	gonePub, _ := gone.PublicKey()
-	older.Revocations = jwt.RevocationList{}
-	older.Revocations.Revoke(gonePub, time.Unix(1700000000, 0))
-	signer, _ := nkeys.CreateAccount()
-	older.Subject, _ = signer.PublicKey()
-	tok, err := older.Encode(signer)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if oc, _ := jwt.DecodeAccountClaims(tok); oc.ID == claims.ID {
-		t.Fatal("fixture: the claims ID is the same")
-	}
-	s.answeringServers(fakeServer{"id-nats1", "nats1", gp(2)}, fakeServer{"id-nats2", "nats2", nil})
-	recs, _ := policyServersAnswering(context.Background(), config.Config{}, nil, "")
-	recs.Servers[1].JWT = tok
-	policyServersAnswering = func(context.Context, config.Config, func(string) string, string) (policyServerRecords, error) {
-		return recs, nil
-	}
+	s.showSetServerJWTs(map[string]string{"nats1": one, "nats2": two})
 	jout, _, _ := s.run("policy", "show", "--json")
 	var v policyShowJSON
-	if err := json.Unmarshal([]byte(jout), &v); err != nil || v.InForce || v.ServersOnTarget != 1 || v.ServersTotal != 2 {
-		t.Errorf("%v %+v", err, v)
+	if err := json.Unmarshal([]byte(jout), &v); err != nil || !v.InForce || v.ServersOnTarget != 2 || v.ServersTotal != 2 {
+		t.Fatalf("%v %+v\n%s", err, v, jout)
+	}
+	for _, sv := range v.Servers {
+		if sv.Gen == nil || *sv.Gen != 2 {
+			t.Errorf("%+v", sv)
+		}
 	}
 	out, _, _ := s.run("policy", "show")
-	if !strings.Contains(out, "  nats2  generation unknown\n") || strings.Contains(out, ", in force on") {
+	if strings.Contains(out, "generation unknown") || !strings.HasPrefix(out, "policy for owner o: generation 2, in force on 2 of 2") {
 		t.Errorf("%s", out)
 	}
 }
 
-// TestShowSameClaimsIDOtherJWTIsNotInForce: a server holding a JWT with the committed JWT's claims ID but another
-// token string (signed by another key) is not on the generation: the match is on the exact token (ADR 0117).
-func TestShowSameClaimsIDOtherJWTIsNotInForce(t *testing.T) {
-	s := newShowEnv(t, true)
-	s.state(2, 0, policyapply.StateApplied, showServer{"nats1", gp(2)}, showServer{"nats2", gp(2)})
-	committed := s.jwtFor(2)
-	claims, err := jwt.DecodeAccountClaims(committed)
-	if err != nil {
-		t.Fatal(err)
+// showRevokeKeyAt revokes one fixed key at the given Unix time.
+func showRevokeKeyAt(key string, at int64) func(*jwt.AccountClaims) {
+	return func(c *jwt.AccountClaims) {
+		if c.Revocations == nil {
+			c.Revocations = jwt.RevocationList{}
+		}
+		c.Revocations[key] = at
 	}
-	// Encode recomputes the claims ID, so build the token by hand: the committed claims with a revocation added and
-	// the ID kept, signed by another key
-	signer, _ := nkeys.CreateAccount()
-	gone, _ := nkeys.CreateUser()
-	gonePub, _ := gone.PublicKey()
-	claims.Revocations = jwt.RevocationList{}
-	claims.Revocations.Revoke(gonePub, time.Unix(1700000000, 0))
-	claims.Issuer, _ = signer.PublicKey()
-	payload, err := json.Marshal(claims)
-	if err != nil {
-		t.Fatal(err)
-	}
-	b64 := base64.RawURLEncoding
-	head := strings.SplitN(committed, ".", 2)[0]
-	signing := head + "." + b64.EncodeToString(payload)
-	sig, err := signer.Sign([]byte(signing))
-	if err != nil {
-		t.Fatal(err)
-	}
-	tok := signing + "." + b64.EncodeToString(sig)
-	orig, _ := jwt.DecodeAccountClaims(committed)
-	fc, err := jwt.DecodeAccountClaims(tok)
-	if err != nil {
-		t.Fatalf("fixture: %v", err)
-	}
-	if fc.ID == "" || fc.ID != orig.ID || tok == committed {
-		t.Fatal("fixture: the claims ID must be equal and the tokens different")
-	}
-	s.answeringServers(fakeServer{"id-nats1", "nats1", gp(2)}, fakeServer{"id-nats2", "nats2", nil})
-	recs, _ := policyServersAnswering(context.Background(), config.Config{}, nil, "")
-	recs.Servers[1].JWT = tok
-	policyServersAnswering = func(context.Context, config.Config, func(string) string, string) (policyServerRecords, error) {
-		return recs, nil
-	}
+}
+
+func showFixedKey() string {
+	k, _ := nkeys.CreateUser()
+	pub, _ := k.PublicKey()
+	return pub
+}
+
+// showNotOnGeneration checks that nats1 holds good and nats2 holds bad: nats2 is unknown and nothing is in force.
+func showNotOnGeneration(t *testing.T, s *showEnv, good, bad string) {
+	t.Helper()
+	s.showSetServerJWTs(map[string]string{"nats1": good, "nats2": bad})
 	jout, _, _ := s.run("policy", "show", "--json")
 	var v policyShowJSON
 	if err := json.Unmarshal([]byte(jout), &v); err != nil || v.InForce || v.ServersOnTarget != 1 || v.ServersTotal != 2 {
 		t.Errorf("%v %+v", err, v)
 	}
-	out, _, _ := s.run("policy", "show")
-	if !strings.Contains(out, "  nats2  generation unknown\n") || strings.Contains(out, ", in force on") {
+	if out, _, _ := s.run("policy", "show"); !strings.Contains(out, "  nats2  generation unknown\n") || strings.Contains(out, ", in force on") {
+		t.Errorf("%s", out)
+	}
+}
+
+// TestShowServerJWTMissingACommittedRevocationIsNotTheGeneration: the committed JWT carries a revocation and a server
+// holds the same JWT re-signed without it: it lost a revocation, so it is not on the generation.
+func TestShowServerJWTMissingACommittedRevocationIsNotTheGeneration(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.inForceEdit = showRevokeKeyAt(showFixedKey(), 1700000000)
+	s.state(2, 0, policyapply.StateApplied, showServer{"nats1", gp(2)}, showServer{"nats2", gp(2)})
+	committed := s.jwtFor(2)
+	lost := showResigned(t, committed, func(c *jwt.AccountClaims) { c.Revocations = nil })
+	showNotOnGeneration(t, s, committed, lost)
+}
+
+// TestShowServerJWTWithAnEarlierRevocationIsNotTheGeneration: the same key revoked earlier than committed.
+func TestShowServerJWTWithAnEarlierRevocationIsNotTheGeneration(t *testing.T) {
+	s := newShowEnv(t, true)
+	key := showFixedKey()
+	s.inForceEdit = showRevokeKeyAt(key, 1700000000)
+	s.state(2, 0, policyapply.StateApplied, showServer{"nats1", gp(2)}, showServer{"nats2", gp(2)})
+	committed := s.jwtFor(2)
+	earlier := showResigned(t, committed, showRevokeKeyAt(key, 1600000000))
+	showNotOnGeneration(t, s, committed, earlier)
+}
+
+// TestShowOtherAccountLimitIsNotTheGeneration: the committed JWT re-signed with another account limit (and a
+// revocation) differs in more than revocations: not the generation.
+func TestShowOtherAccountLimitIsNotTheGeneration(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.state(2, 0, policyapply.StateApplied, showServer{"nats1", gp(2)}, showServer{"nats2", gp(2)})
+	committed := s.jwtFor(2)
+	limited := showResigned(t, committed, func(c *jwt.AccountClaims) {
+		showRevoke(c)
+		c.Limits.Conn = 7
+	})
+	showNotOnGeneration(t, s, showResigned(t, committed, showRevoke), limited)
+}
+
+// TestShowForeignScopedKeyOfAnEndpointRoleHeldExactlyIsOnTheGeneration: the committed JWT carries a scoped key of
+// another tool whose role equals an endpoint's; servers holding exactly that JWT are on the generation.
+func TestShowForeignScopedKeyOfAnEndpointRoleHeldExactlyIsOnTheGeneration(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.inForceEdit = func(c *jwt.AccountClaims) {
+		sk, _ := nkeys.CreateAccount()
+		sc := jwt.NewUserScope()
+		sc.Key, _ = sk.PublicKey()
+		sc.Role = "o.ops.alice"
+		sc.Template.Permissions.Pub.Allow = jwt.StringList{"other.tool.>"}
+		c.SigningKeys.AddScopedSigner(sc)
+	}
+	s.state(2, 0, policyapply.StateApplied, showServer{"nats1", gp(2)}, showServer{"nats2", gp(2)})
+	committed := s.jwtFor(2)
+	s.showSetServerJWTs(map[string]string{"nats1": committed, "nats2": committed})
+	jout, _, _ := s.run("policy", "show", "--json")
+	var v policyShowJSON
+	if err := json.Unmarshal([]byte(jout), &v); err != nil || !v.InForce || v.ServersOnTarget != 2 || v.ServersTotal != 2 {
+		t.Errorf("%v %+v\n%s", err, v, jout)
+	}
+}
+
+// TestShowPendingNeedsTheExactPushedJWT: a server holding exactly the pending JWT is on the pending generation; one
+// holding it plus an extra revocation (re-signed) is not.
+func TestShowPendingNeedsTheExactPushedJWT(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.state(2, 3, policyapply.StateApplied, showServer{"nats1", gp(3)}, showServer{"nats2", gp(3)})
+	pend := s.jwtFor(3)
+	s.showSetServerJWTs(map[string]string{"nats1": pend, "nats2": showResigned(t, pend, showRevoke)})
+	jout, _, _ := s.run("policy", "show", "--json")
+	var v policyShowJSON
+	if err := json.Unmarshal([]byte(jout), &v); err != nil {
+		t.Fatal(err)
+	}
+	for _, sv := range v.Servers {
+		switch sv.Server {
+		case "nats1":
+			if sv.Gen == nil || *sv.Gen != 3 {
+				t.Errorf("%+v", sv)
+			}
+		case "nats2":
+			if sv.Gen != nil {
+				t.Errorf("%+v", sv)
+			}
+		}
+	}
+}
+
+// TestShowExtraSigningKeyIsNotTheGeneration: a revoked-after-commit JWT that also carries one more scoped signing key
+// is not the generation (the gate counts keys beyond the expected ones).
+func TestShowExtraSigningKeyIsNotTheGeneration(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.state(2, 0, policyapply.StateApplied, showServer{"nats1", gp(2)}, showServer{"nats2", gp(2)})
+	committed := s.jwtFor(2)
+	extra := showResigned(t, committed, func(c *jwt.AccountClaims) {
+		showRevoke(c)
+		sk, _ := nkeys.CreateAccount()
+		sc := jwt.NewUserScope()
+		sc.Key, _ = sk.PublicKey()
+		sc.Role = "o.ops.alice"
+		c.SigningKeys.AddScopedSigner(sc)
+	})
+	s.showSetServerJWTs(map[string]string{"nats1": showResigned(t, committed, showRevoke), "nats2": extra})
+	jout, _, _ := s.run("policy", "show", "--json")
+	var v policyShowJSON
+	if err := json.Unmarshal([]byte(jout), &v); err != nil || v.InForce || v.ServersOnTarget != 1 || v.ServersTotal != 2 {
+		t.Errorf("%v %+v", err, v)
+	}
+	if out, _, _ := s.run("policy", "show"); !strings.Contains(out, "  nats2  generation unknown\n") || strings.Contains(out, ", in force on") {
+		t.Errorf("%s", out)
+	}
+}
+
+// TestShowOtherPermissionsAreNotTheGeneration: the committed signing keys with one template changed, and a
+// revocation, is not the generation.
+func TestShowOtherPermissionsAreNotTheGeneration(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.state(2, 0, policyapply.StateApplied, showServer{"nats1", gp(2)}, showServer{"nats2", gp(2)})
+	committed := s.jwtFor(2)
+	changed := showResigned(t, committed, func(c *jwt.AccountClaims) {
+		showRevoke(c)
+		for _, k := range c.SigningKeys.Keys() {
+			sc, _ := c.SigningKeys.GetScope(k)
+			if us, ok := sc.(*jwt.UserScope); ok && us != nil {
+				us.Template.Permissions.Pub.Allow = append(us.Template.Permissions.Pub.Allow, "x.more")
+				break
+			}
+		}
+	})
+	s.showSetServerJWTs(map[string]string{"nats1": showResigned(t, committed, showRevoke), "nats2": changed})
+	jout, _, _ := s.run("policy", "show", "--json")
+	var v policyShowJSON
+	if err := json.Unmarshal([]byte(jout), &v); err != nil || v.InForce || v.ServersOnTarget != 1 || v.ServersTotal != 2 {
+		t.Errorf("%v %+v", err, v)
+	}
+	if out, _, _ := s.run("policy", "show"); !strings.Contains(out, "  nats2  generation unknown\n") || strings.Contains(out, ", in force on") {
 		t.Errorf("%s", out)
 	}
 }
@@ -922,5 +1081,38 @@ func TestShowPendingJWTOfAnotherRecordIsNotUsed(t *testing.T) {
 	got, err = readAppliedJWTs(s.ledger, capt)
 	if err != nil || got != (appliedJWTs{}) {
 		t.Errorf("%v %+v", err, got)
+	}
+}
+
+func TestShowPendingFileSHA256(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.state(1, 2, policyapply.StatePartial, showServer{"nats1", gp(2)})
+	s.answering("nats1")
+	full := listset.Digest{4}.String()
+	hex := strings.TrimPrefix(full, "sha256:")
+	out, _, _ := s.run("policy", "show")
+	if want := "  made from a file with sha256 " + hex[:8] + "...\n"; !strings.Contains(out, want) || strings.Contains(out, hex) || longestLine(out) >= 80 {
+		t.Errorf("want %q in:\n%s", want, out)
+	}
+	if strings.Contains(out, "--finish") {
+		t.Errorf("no apply hint:\n%s", out)
+	}
+	dout, _, _ := s.run("policy", "show", "--detail")
+	if !strings.Contains(dout, hex) || !strings.Contains(dout, "made from a file with sha256") {
+		t.Errorf("--detail prints the full digest:\n%s", dout)
+	}
+	jout, _, _ := s.run("policy", "show", "--json")
+	var v policyShowJSON
+	if err := json.Unmarshal([]byte(jout), &v); err != nil || v.PendingFileSHA256 != full {
+		t.Errorf("%v %q\n%s", err, v.PendingFileSHA256, jout)
+	}
+	// nothing pending: no line, no field
+	n := newShowEnv(t, true)
+	n.state(1, 0, policyapply.StateApplied, showServer{"nats1", gp(1)})
+	n.answering("nats1")
+	nout, _, _ := n.run("policy", "show")
+	njson, _, _ := n.run("policy", "show", "--json")
+	if strings.Contains(nout, "made from a file") || strings.Contains(njson, "pending_file_sha256") {
+		t.Errorf("%s\n%s", nout, njson)
 	}
 }
