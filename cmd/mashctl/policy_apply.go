@@ -154,6 +154,20 @@ func runPolicyApply(args []string, g cliframe.Global, env func(string) string, l
 	if err != nil {
 		return cliframe.Report(stdout, stderr, err, jsonOut)
 	}
+	ap := &applyRun{dry: dry}
+	if expect != nil {
+		// ADR 0232: a stale --expect-generation is answered before anything else is judged, the file included.
+		st, err := openPlanState(file, env, lookup)
+		if err != nil {
+			return cliframe.Report(stdout, stderr, err, jsonOut)
+		}
+		defer st.close()
+		ap.state = st
+		if inForce := st.res.Header.InForceGeneration; inForce != *expect {
+			v := &applyView{file: file, clean: config.Clean(file), jsonOut: jsonOut, was: inForce, stdout: stdout, stderr: stderr}
+			return v.outcome(policyapply.Status{}, &policyapply.ExpectGenerationError{Expected: *expect, InForce: inForce}, ap, expect, nil)
+		}
+	}
 	res, low := policycheck.Lowered(src, policycheck.Options{File: file, Owner: cfg.Owner})
 	if !res.Valid() || low == nil {
 		// Nothing was asked of any server: the diagnostics are check's, in its form.
@@ -175,7 +189,6 @@ func runPolicyApply(args []string, g cliframe.Global, env func(string) string, l
 		return 1
 	}
 
-	ap := &applyRun{dry: dry}
 	if code := planServers(file, res, low, g, env, lookup, stdout, stderr, ap); code != planGoOn {
 		return code
 	}

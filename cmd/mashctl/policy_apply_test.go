@@ -111,8 +111,9 @@ func TestApplyOutcomes(t *testing.T) {
 			Refusals: []listset.Refusal{{Stage: policyapply.StageUnchanged, Reason: "same content as generation 1 in force; nothing to apply"}}},
 			err: &engine.Refusals{List: []listset.Refusal{{Stage: policyapply.StageUnchanged, Reason: "x"}}}, code: 0,
 			lastLine: "nothing to apply: generation 1 is in force and matches policy.json"},
-		{name: "expect generation", args: []string{"--expect-generation", "5"}, err: &policyapply.ExpectGenerationError{Expected: 5, InForce: 1}, code: 1,
-			stderr: []string{"not applied: generation 1 is in force, not generation 5 as --expect-generation says; nothing was changed\n",
+		{name: "expect generation (moved after the pre-check)", args: []string{"--expect-generation", "1"},
+			err: &policyapply.ExpectGenerationError{Expected: 1, InForce: 3}, code: 1,
+			stderr: []string{"not applied: generation 3 is in force, not generation 1 as --expect-generation says; nothing was changed\n",
 				"hint: see what changed: mashctl policy plan policy.json\n"}},
 		{name: "generation moved", err: &policyapply.GenerationMovedError{InForce: 3}, code: 1,
 			stderr: []string{"not applied: generation 3 was applied by someone else during this run; nothing was changed\n"}},
@@ -242,11 +243,12 @@ func TestApplyAutoExpectGeneration(t *testing.T) {
 	}
 
 	// (c) the flag given: the person's value and the old wording
-	f = &fakeEngine{err: &policyapply.ExpectGenerationError{Expected: 5, InForce: 1}}
+	// (the stale one is answered before the engine; see TestApplyStaleExpectComesFirst)
+	f = &fakeEngine{err: &policyapply.ExpectGenerationError{Expected: 1, InForce: 3}}
 	useEngine(t, f)
-	_, errb, code = p.run("policy", "apply", "policy.json", "--expect-generation", "5")
-	if code != 1 || f.in.ExpectGeneration == nil || *f.in.ExpectGeneration != 5 ||
-		!strings.Contains(errb, "not generation 5 as --expect-generation says") ||
+	_, errb, code = p.run("policy", "apply", "policy.json", "--expect-generation", "1")
+	if code != 1 || f.in.ExpectGeneration == nil || *f.in.ExpectGeneration != 1 ||
+		!strings.Contains(errb, "generation 3 is in force, not generation 1 as --expect-generation says") ||
 		!strings.Contains(errb, "hint: see what changed: mashctl policy plan policy.json") {
 		t.Errorf("flag: exit %d, expect %v\n%s", code, f.in.ExpectGeneration, errb)
 	}
@@ -507,8 +509,12 @@ func TestApplyRefusedPlanNeverCallsEngine(t *testing.T) {
 	}
 	out, _, code := p.run("policy", "apply", "policy.json", "--json")
 	var m map[string]any
-	if code != 1 || f.calls != 0 || json.Unmarshal([]byte(out), &m) != nil || m["refused"] != true {
-		t.Errorf("--json: exit %d, calls %d: %s", code, f.calls, out)
+	if code != 1 || f.calls != 0 || json.Unmarshal([]byte(out), &m) != nil || m["outcome"] != "refused" || m["refused"] != nil {
+		t.Fatalf("--json: exit %d, calls %d: %s", code, f.calls, out)
+	}
+	if rs, _ := m["refusals"].([]any); len(rs) == 0 || rs[0].(map[string]any)["stage"] != "size" ||
+		rs[0].(map[string]any)["entry"] == "" || rs[0].(map[string]any)["reason"] == "" {
+		t.Errorf("refusals: %v", m["refusals"])
 	}
 }
 
@@ -563,31 +569,74 @@ func TestApplyLookBackIncomplete(t *testing.T) {
 	}
 }
 
-// ADR 0232: an --expect-generation that is not the generation in force reaches the engine, which answers with the
-// generation conflict; the cutoff stop only comes when the expectation holds.
-func TestApplyExpectMovedSkipsCutoffStop(t *testing.T) {
+// ADR 0232: a stale --expect-generation is answered before the plan, the file's refusals and the cutoff stop: the
+// engine and the plan are not run. A matching one goes on; --expect-generation 0 matches nothing in force.
+func TestApplyStaleExpectComesFirst(t *testing.T) {
+	p := applyFixture(t)
+	p.file("cut.json", planCutFile)
+	p.file("bad.json", `{"rules": 7}`)
+	withLookBack(t, cutMail(t))
+	f := &fakeEngine{st: appliedStatus()}
+	useEngine(t, f)
+	for _, file := range []string{"cut.json", "bad.json"} {
+		out, errb, code := p.run("policy", "apply", file, "--expect-generation", "5")
+		want := "not applied: generation 1 is in force, not generation 5 as --expect-generation says; nothing was changed\n" +
+			"hint: see what changed: mashctl policy plan " + file + "\n"
+		if code != 1 || f.calls != 0 || errb != want || out != "" {
+			t.Errorf("%s: exit %d, calls %d\nstdout %q\nstderr %q", file, code, f.calls, out, errb)
+		}
+		out, _, code = p.run("policy", "apply", file, "--expect-generation", "5", "--json")
+		var m struct {
+			Outcome    string `json:"outcome"`
+			Generation uint64 `json:"generation"`
+		}
+		if code != 1 || f.calls != 0 || json.Unmarshal([]byte(out), &m) != nil || m.Outcome != "conflict" || m.Generation != 1 {
+			t.Errorf("%s --json: exit %d, calls %d: %s", file, code, f.calls, out)
+		}
+	}
+	// a file the plan refuses, with a stale expectation: the conflict, not the refusal
+	p.withLimits(listset.ServerLimits{Server: "nats1", MaxConnectLine: 300, MaxAccountJWT: 1 << 20})
+	_, errb, code := p.run("policy", "apply", "policy.json", "--expect-generation", "5")
+	if code != 1 || f.calls != 0 || !strings.Contains(errb, "not generation 5 as --expect-generation says") ||
+		strings.Contains(errb, "connect line") {
+		t.Errorf("plan refusal: exit %d, calls %d\n%s", code, f.calls, errb)
+	}
+}
+
+func TestApplyMatchingExpectProceeds(t *testing.T) {
 	p := applyFixture(t)
 	p.file("cut.json", planCutFile)
 	withLookBack(t, cutMail(t))
-	f := &fakeEngine{err: &policyapply.ExpectGenerationError{Expected: 5, InForce: 1}}
+	f := &fakeEngine{st: appliedStatus()}
 	useEngine(t, f)
-	_, errb, code := p.run("policy", "apply", "cut.json", "--expect-generation", "5")
-	if code != 1 || f.calls != 1 || !strings.Contains(errb, "generation 1 is in force, not generation 5") || strings.Contains(errb, "would lose mail") {
-		t.Fatalf("expectation moved: exit %d, calls %d\n%s", code, f.calls, errb)
-	}
-	f.calls = 0
-	out, _, code := p.run("policy", "apply", "cut.json", "--expect-generation", "5", "--json")
-	var m struct {
-		Outcome string `json:"outcome"`
-	}
-	if code != 1 || f.calls != 1 || json.Unmarshal([]byte(out), &m) != nil || m.Outcome != "conflict" {
-		t.Errorf("--json: exit %d, calls %d: %s", code, f.calls, out)
-	}
-	// the expectation holds: the cutoff stops it, and the engine is not called
-	f.calls = 0
-	_, errb, code = p.run("policy", "apply", "cut.json", "--expect-generation", "1")
+	// the expectation holds: the cutoff stop still comes, and the engine is not called
+	_, errb, code := p.run("policy", "apply", "cut.json", "--expect-generation", "1")
 	if code != 1 || f.calls != 0 || !strings.Contains(errb, "would lose mail") {
-		t.Errorf("expectation holds: exit %d, calls %d\n%s", code, f.calls, errb)
+		t.Errorf("cutoff: exit %d, calls %d\n%s", code, f.calls, errb)
+	}
+	// the expectation holds: the plan prints and the engine gets it
+	out, errb, code := p.run("policy", "apply", "policy.json", "--expect-generation", "1")
+	if code != 0 || f.calls != 1 || *f.in.ExpectGeneration != 1 || !strings.Contains(out, "plan for owner o") {
+		t.Errorf("proceeds: exit %d, calls %d\n%s\n%s", code, f.calls, out, errb)
+	}
+}
+
+func TestApplyExpectZeroWithNothingInForce(t *testing.T) {
+	p := newPlanFixture(t)
+	p.state(0, 0, policyapply.StateApplied)
+	p.answering("nats1", "nats2")
+	p.file("policy.json", planNewFile)
+	f := &fakeEngine{st: appliedStatus()}
+	useEngine(t, f)
+	out, errb, code := p.run("policy", "apply", "policy.json", "--expect-generation", "0")
+	if code != 0 || f.calls != 1 || f.in.ExpectGeneration == nil || *f.in.ExpectGeneration != 0 {
+		t.Fatalf("exit %d, calls %d\n%s\n%s", code, f.calls, out, errb)
+	}
+	// and a stale one says no policy is in force
+	f.calls = 0
+	_, errb, code = p.run("policy", "apply", "policy.json", "--expect-generation", "2")
+	if code != 1 || f.calls != 0 || !strings.Contains(errb, "no policy is in force, not generation 2 as --expect-generation says") {
+		t.Errorf("stale: exit %d, calls %d\n%s", code, f.calls, errb)
 	}
 }
 

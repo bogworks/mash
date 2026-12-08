@@ -119,6 +119,20 @@ type applyRun struct {
 	incomplete  bool                   // the look-back could not read all stored mail
 	warnings    []string               // the plan's warnings, for --json
 	planJSON    *policyPlanServersJSON // dry-run with --json: the plan, not written yet
+	state       *policyState           // the ledger apply already read for --expect-generation; apply closes it
+}
+
+// openPlanState reads the state of the policy the way plan does: the generation in force, the pending one and the
+// servers' answers. `apply` reads it first when --expect-generation is given (ADR 0232), and plans from the same state.
+func openPlanState(file string, env func(string) string, lookup config.Lookup) (*policyState, error) {
+	offlineHint := "to see what the file compiles to: mashctl policy plan " + config.Clean(file) + " --offline"
+	return openPolicyState(env, lookup, func(cfg config.Config, err error) error {
+		if !strings.HasPrefix(err.Error(), "mashctl: connect ") {
+			return cliframe.Failf("cannot read the policy state: %s", config.Clean(strings.TrimPrefix(err.Error(), "mashctl policy: ")))
+		}
+		return cliframe.Failf("no server reachable for owner %s: tried %s (from %s)", cfg.Owner, triedServers(cfg), serversSource(cfg)).
+			WithHint(offlineHint)
+	})
 }
 
 // planServers is planAgainstServers for plan (ap nil) and for apply (ap set). For apply it prints the plan without its
@@ -127,17 +141,16 @@ type applyRun struct {
 func planServers(file string, res policycheck.Result, low *policycheck.Lowering, g cliframe.Global, env func(string) string, lookup config.Lookup, stdout, stderr io.Writer, ap *applyRun) int {
 	jsonOut, detail := g.JSON, g.Detail
 	offlineHint := "to see what the file compiles to: mashctl policy plan " + config.Clean(file) + " --offline"
-	st, err := openPolicyState(env, lookup, func(cfg config.Config, err error) error {
-		if !strings.HasPrefix(err.Error(), "mashctl: connect ") {
-			return cliframe.Failf("cannot read the policy state: %s", config.Clean(strings.TrimPrefix(err.Error(), "mashctl policy: ")))
+	var st *policyState
+	if ap != nil && ap.state != nil {
+		st = ap.state // apply read the ledger first, for --expect-generation; it closes it
+	} else {
+		var err error
+		if st, err = openPlanState(file, env, lookup); err != nil {
+			return cliframe.Report(stdout, stderr, err, jsonOut)
 		}
-		return cliframe.Failf("no server reachable for owner %s: tried %s (from %s)", cfg.Owner, triedServers(cfg), serversSource(cfg)).
-			WithHint(offlineHint)
-	})
-	if err != nil {
-		return cliframe.Report(stdout, stderr, err, jsonOut)
+		defer st.close()
 	}
-	defer st.close()
 	cfg := st.cfg
 
 	// The endpoints the account has, from its directory: the file is lowered against these, as apply will.
@@ -187,7 +200,7 @@ func planServers(file string, res policycheck.Result, low *policycheck.Lowering,
 		ap.cfg, ap.next, ap.inForceGen = cfg, next, inForceGen
 	}
 	if plan.Refused {
-		return planRefused(file, cfg.Owner, plan, nextC, acctLimit, jsonOut, stdout, stderr)
+		return planRefused(file, cfg.Owner, plan, nextC, acctLimit, jsonOut, stdout, stderr, ap, warns)
 	}
 
 	// What is different: the entries, the reach they give, and the templates that change.
@@ -414,7 +427,7 @@ func planServers(file string, res policycheck.Result, low *policycheck.Lowering,
 
 // planRefused prints a plan the engine refuses: the account is over its limit (the stop of REQ-019), or an entry is
 // refused. Nothing was changed, and the exit is 1.
-func planRefused(file, owner string, plan listset.Plan, c *listset.Compiled, limit int, jsonOut bool, stdout, stderr io.Writer) int {
+func planRefused(file, owner string, plan listset.Plan, c *listset.Compiled, limit int, jsonOut bool, stdout, stderr io.Writer, ap *applyRun, warns []string) int {
 	var lines []string
 	for _, r := range plan.Refusals {
 		lines = append(lines, fmt.Sprintf("  [%s] %s: %s", r.Stage, r.Entry, r.Reason))
@@ -434,6 +447,14 @@ func planRefused(file, owner string, plan listset.Plan, c *listset.Compiled, lim
 		hint = err.WithHint(strings.TrimPrefix(h, "hint: "))
 	} else {
 		hint = err
+	}
+	if jsonOut && ap != nil {
+		// apply answers in its own form: outcome "refused", and the refusals as the engine's refusals are told.
+		v := &applyView{file: file, was: ap.inForceGen, warnings: warns}
+		j := v.base(outcomeRefused, ap.inForceGen, head)
+		j.Refusals = plan.Refusals
+		writeJSON(stdout, j)
+		return 1
 	}
 	if jsonOut {
 		writeJSON(stdout, struct {
