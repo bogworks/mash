@@ -603,6 +603,29 @@ func TestApplyStaleExpectComesFirst(t *testing.T) {
 	}
 }
 
+// ADR 0232: the stale expectation wins over a file that cannot be read; a matching one gets the plain file error.
+func TestApplyStaleExpectBeatsMissingFile(t *testing.T) {
+	p := applyFixture(t)
+	f := &fakeEngine{st: appliedStatus()}
+	useEngine(t, f)
+	out, errb, code := p.run("policy", "apply", "missing.json", "--expect-generation", "5")
+	if code != 1 || f.calls != 0 || out != "" || !strings.Contains(errb, "generation 1 is in force, not generation 5 as --expect-generation says") ||
+		strings.Contains(errb, "cannot read") {
+		t.Errorf("stale: exit %d, calls %d\nstdout %q\nstderr %q", code, f.calls, out, errb)
+	}
+	out, _, code = p.run("policy", "apply", "missing.json", "--expect-generation", "5", "--json")
+	var m struct {
+		Outcome string `json:"outcome"`
+	}
+	if code != 1 || f.calls != 0 || json.Unmarshal([]byte(out), &m) != nil || m.Outcome != "conflict" {
+		t.Errorf("stale --json: exit %d, calls %d: %s", code, f.calls, out)
+	}
+	_, errb, code = p.run("policy", "apply", "missing.json", "--expect-generation", "1")
+	if code != 1 || f.calls != 0 || !strings.Contains(errb, "cannot read missing.json") {
+		t.Errorf("matching: exit %d, calls %d\n%s", code, f.calls, errb)
+	}
+}
+
 func TestApplyMatchingExpectProceeds(t *testing.T) {
 	p := applyFixture(t)
 	p.file("cut.json", planCutFile)
