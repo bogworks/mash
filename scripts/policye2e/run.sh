@@ -91,6 +91,7 @@ run) run ;;
 all)
 	W=${E2E_WORK:-$HOME/policye2e-$(date +%s)}
 	export E2E_WORK=$W E2E_BIN=${E2E_BIN:-$W/bin}
+	fresh "$W" # before the build, so an earlier run's binaries are not overwritten and then refused
 	build "$E2E_BIN" || { echo "build failed" >&2; exit 1; }
 	run
 	;;
