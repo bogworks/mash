@@ -18,21 +18,29 @@ import (
 )
 
 // wakingFixture is a hooked endpoint "a" (mail is held in its spool until drained) with a sender "b" and a reader of a's
-// lease. Lease refreshes are an hour apart, so every lease write a test sees is the count's own.
-func wakingFixture(t *testing.T) (*fixture, spool.Spool, *Endpoint, jetstream.KeyValue) {
+// lease. Lease refreshes are an hour apart, so every lease write a test sees is the count's own. It also returns the
+// serving endpoint, for a test that waits on what it holds.
+func wakingFixture(t *testing.T) (*fixture, *Endpoint, spool.Spool, *Endpoint, jetstream.KeyValue) {
 	t.Helper()
-	return wakingFixtureWith(t, 50*time.Millisecond)
+	return wakingFixtureEP(t, 50*time.Millisecond)
 }
 
 // wakingFixtureWith is wakingFixture with the coalesce window set before the endpoint starts (the package variable is
 // read by its goroutines, so it must not change afterwards).
 func wakingFixtureWith(t *testing.T, coalesce time.Duration) (*fixture, spool.Spool, *Endpoint, jetstream.KeyValue) {
 	t.Helper()
+	f, _, sp, b, kv := wakingFixtureEP(t, coalesce)
+	return f, sp, b, kv
+}
+
+// wakingFixtureEP is wakingFixtureWith that also returns the serving endpoint, for tests that wait on what it holds.
+func wakingFixtureEP(t *testing.T, coalesce time.Duration) (*fixture, *Endpoint, spool.Spool, *Endpoint, jetstream.KeyValue) {
+	t.Helper()
 	oldR, oldW, oldC := LeaseRefresh, WakingWriteMin, wakingCoalesce
 	LeaseRefresh, WakingWriteMin, wakingCoalesce = time.Hour, 400*time.Millisecond, coalesce
 	t.Cleanup(func() { LeaseRefresh, WakingWriteMin, wakingCoalesce = oldR, oldW, oldC })
 	f := newFixture(t, "a", "b")
-	_, _, sp := f.runSpooled(t, "a")
+	ep, _, sp := f.runSpooled(t, "a")
 	if err := sp.Touch(); err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +49,7 @@ func wakingFixtureWith(t *testing.T, coalesce time.Duration) (*fixture, spool.Sp
 	if err != nil {
 		t.Fatal(err)
 	}
-	return f, sp, f.client(t, "b"), kv
+	return f, ep, sp, f.client(t, "b"), kv
 }
 
 // leaseUntil waits for a's lease to satisfy cond and returns it.
@@ -64,7 +72,7 @@ func drainAll(t *testing.T, sp spool.Spool) {
 // Held mail counts when its kind wakes (blocker, question, task; none or an unknown kind is task) or it was sent urgent;
 // fyi and result do not. The count is stamped, and it goes to zero, still stamped, once the mail is shown.
 func TestWakingPendingCountsByKind(t *testing.T) {
-	f, sp, b, kv := wakingFixture(t)
+	f, ep, sp, b, kv := wakingFixture(t)
 	ctx := context.Background()
 	lv := leaseUntil(t, kv, "a fresh zero", func(lv leaseValue) bool { return lv.WakingPendingAt != "" })
 	if lv.WakingPending != 0 {
@@ -103,7 +111,9 @@ func TestWakingPendingCountsByKind(t *testing.T) {
 		t.Fatal(err)
 	}
 	leaseUntil(t, kv, "6 with an urgent fyi", func(lv leaseValue) bool { return lv.WakingPending == 6 })
-	// A fyi alone changes nothing; the count after reading goes to zero, with the stamp kept.
+	// A fyi alone changes nothing; the count after reading goes to zero, with the stamp kept. The endpoint registers a mail
+	// as held only after the spool Put, and a drain of a mail it does not yet hold leaves it counted, so wait for all 8.
+	waitHeld(t, ep, 8)
 	drainAll(t, sp)
 	lv = leaseUntil(t, kv, "0 after the mail is shown", func(lv leaseValue) bool { return lv.WakingPending == 0 && lv.WakingPendingAt != "" })
 	raw, _ := kv.Get(ctx, tkey("a"))
@@ -117,7 +127,7 @@ func TestWakingPendingCountsByKind(t *testing.T) {
 
 // The count follows the mail as it is shown, one message at a time.
 func TestWakingPendingFallsAsMailIsRead(t *testing.T) {
-	_, sp, b, kv := wakingFixture(t)
+	_, ep, sp, b, kv := wakingFixture(t)
 	ctx := context.Background()
 	for i := 0; i < 3; i++ {
 		if _, err := b.SendWith(ctx, tdot("a"), "task", SendOptions{}); err != nil {
@@ -126,6 +136,7 @@ func TestWakingPendingFallsAsMailIsRead(t *testing.T) {
 	}
 	leaseUntil(t, kv, "3", func(lv leaseValue) bool { return lv.WakingPending == 3 })
 	until(t, "spooled", func() bool { return len(waiting(t, sp)) == 3 })
+	waitHeld(t, ep, 3) // a drain of mail the endpoint does not hold yet leaves it counted (#2255)
 	w := waiting(t, sp)
 	if err := sp.Drained(spool.Ref{Seq: w[0].Seq}); err != nil {
 		t.Fatal(err)
