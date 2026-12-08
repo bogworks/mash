@@ -346,7 +346,7 @@ func TestPolicyUnreachableWithoutSwitch(t *testing.T) {
 		if code != 2 || out != "" || errb != "error: unknown command \"policy\"\n" || unknown != "" || ucode != code || strings.ReplaceAll(uerr, "frobnicate", "policy") != errb {
 			t.Errorf("MASH_FEATURES=%q: exit %d stdout %q stderr %q (an unknown command gives %d %q)", features, code, out, errb, ucode, uerr)
 		}
-		for _, args := range [][]string{{"policy"}, {"policy", "check"}, {"policy", "--help"}} {
+		for _, args := range [][]string{{"policy"}, {"policy", "check"}, {"policy", "show"}, {"policy", "--help"}} {
 			if _, errb, code := p.run(args...); code != 2 || !strings.HasPrefix(errb, "error: unknown command \"policy\"") {
 				t.Errorf("%v: exit %d %q", args, code, errb)
 			}

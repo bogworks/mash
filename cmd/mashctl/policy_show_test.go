@@ -1,0 +1,446 @@
+//go:build policy
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/listset"
+	"github.com/bogworks/mash/internal/policyapply"
+	"github.com/bogworks/mash/internal/testenv"
+)
+
+const showBucketPattern = "show_{owner}_policy"
+
+// showEnv is a server with the policy bucket made, as operations makes it, the switch on, and a ledger to write the
+// state a policy apply would leave. Nothing here applies a policy: show only reads.
+type showEnv struct {
+	*fleetEnv
+	ledger *policyapply.KVLedger
+}
+
+type showServer struct {
+	name string
+	gen  *uint64
+}
+
+func gp(n uint64) *uint64 { return &n }
+
+func newShowEnv(t *testing.T, makeBucket bool) *showEnv {
+	t.Helper()
+	h := newFleetEnv(t)
+	h.env["MASH_FEATURES"] = "policy"
+	h.env[policyapply.PolicyBucketEnv] = showBucketPattern
+	s := &showEnv{fleetEnv: h}
+	if !makeBucket {
+		return s
+	}
+	js, err := jetstream.New(h.e.Conn(t, h.e.AdminCreds))
+	if err != nil {
+		t.Fatal(err)
+	}
+	name, err := policyapply.PolicyBucket(showBucketPattern, testenv.Owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.CreateKeyValue(context.Background(), jetstream.KeyValueConfig{Bucket: name, History: 8}); err != nil {
+		t.Fatal(err)
+	}
+	s.ledger, err = policyapply.NewKVLedger(context.Background(), js, h.e.Account, policyapply.KVLedgerOptions{Bucket: name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// answering makes the system account ping answer with exactly these server names.
+func answering(t *testing.T, names ...string) {
+	t.Helper()
+	old := policyServersAnswering
+	t.Cleanup(func() { policyServersAnswering = old })
+	policyServersAnswering = func(context.Context, config.Config, func(string) string) (map[string]bool, error) {
+		out := map[string]bool{}
+		for _, n := range names {
+			out[n] = true
+		}
+		return out, nil
+	}
+}
+
+func notAsked(t *testing.T) {
+	t.Helper()
+	old := policyServersAnswering
+	t.Cleanup(func() { policyServersAnswering = old })
+	policyServersAnswering = func(context.Context, config.Config, func(string) string) (map[string]bool, error) {
+		return nil, errors.New("no system account credentials")
+	}
+}
+
+const showEndpoints = "o.ops.alice o.ops.dave o.dev.bob o.dev.carol o.qa.frank"
+
+// groupFile is the file of section 3b, for owner o: ops mails and prompts dev, alice may not mail or prompt carol.
+func showGroupFile() listset.GroupFile {
+	return listset.GroupFile{
+		Schema: listset.GroupsSchema, Owner: testenv.Owner,
+		Rules:      []listset.FileRule{{Verbs: []listset.Verb{listset.Mail, listset.Prompt}, From: "ops", To: "dev"}},
+		Exceptions: []listset.FileException{{From: "o.ops.alice", To: "o.dev.carol", Effect: listset.ExceptionDeny}},
+	}
+}
+
+// state writes generation inForce as the committed one (0: none), the pending generation (0: none) and the status a
+// run left, with these servers.
+func (s *showEnv) state(inForce, pending uint64, st policyapply.State, servers ...showServer) {
+	s.t.Helper()
+	s.stateOf(showGroupFile(), strings.Fields(showEndpoints), inForce, pending, st, servers...)
+}
+
+func (s *showEnv) stateOf(gf listset.GroupFile, endpoints []string, inForce, pending uint64, st policyapply.State, servers ...showServer) {
+	s.t.Helper()
+	ctx := context.Background()
+	unlock, err := s.ledger.Lock(ctx) // writes are fenced by the run lease
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	defer unlock()
+	if inForce > 0 {
+		ls, err := listset.Lower(gf, endpoints)
+		if err != nil {
+			s.t.Fatal(err)
+		}
+		rec := listset.Record{Generation: inForce, Received: listset.Digest{1}, Content: listset.Digest{2}, Signed: listset.Digest{3}}
+		if err := s.ledger.CompareAndCommitDetail(0, rec, policyapply.InForceDetail{ListSet: &ls}); err != nil {
+			s.t.Fatal(err)
+		}
+	}
+	if pending > 0 {
+		if err := s.ledger.SetPending(listset.Record{Generation: pending, Received: listset.Digest{4}, Content: listset.Digest{5}, Signed: listset.Digest{6}}); err != nil {
+			s.t.Fatal(err)
+		}
+	}
+	status := policyapply.Status{Generation: max(inForce, pending), State: st, InForce: st == policyapply.StateApplied, UpdatedAt: time.Now().UTC().Format(time.RFC3339)}
+	for _, sv := range servers {
+		status.Servers = append(status.Servers, policyapply.ServerGeneration{Server: sv.name, Generation: sv.gen})
+	}
+	if len(servers) > 0 || st != "" {
+		if err := s.ledger.WriteStatus(ctx, status); err != nil {
+			s.t.Fatal(err)
+		}
+	}
+}
+
+func longestLine(s string) int {
+	n := 0
+	for _, l := range strings.Split(s, "\n") {
+		n = max(n, len(l))
+	}
+	return n
+}
+
+var showTableRow = regexp.MustCompile(`(?m)^  (\S+)  (generation \d+|unreachable.*)`)
+
+func TestShowHeadlineAgreesWithTable(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.state(2, 0, policyapply.StateApplied, showServer{"nats1", gp(2)}, showServer{"nats2", gp(2)})
+	answering(t, "nats1", "nats2")
+	out, errb, code := s.run("policy", "show")
+	if code != 0 {
+		t.Fatalf("exit %d\n%s\n%s", code, out, errb)
+	}
+	if !strings.HasPrefix(out, "policy for owner o: generation 2, in force on 2 of 2 servers\n") {
+		t.Errorf("headline:\n%s", out)
+	}
+	if rows := showTableRow.FindAllStringSubmatch(out, -1); len(rows) != 2 || rows[0][2] != "generation 2" || rows[1][2] != "generation 2" {
+		t.Errorf("table rows %q\n%s", rows, out)
+	}
+}
+
+func TestShowHeadlineCountsOnlyServersOnTheGeneration(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.state(1, 2, policyapply.StatePartial, showServer{"nats1", gp(2)}, showServer{"nats2", gp(1)}, showServer{"nats3", gp(2)})
+	answering(t, "nats1", "nats2", "nats3")
+	out, _, code := s.run("policy", "show")
+	if code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	if !strings.HasPrefix(out, "policy for owner o: generation 2 pending, on 2 of 3 servers (was generation 1)\n") {
+		t.Errorf("headline:\n%s", out)
+	}
+	for _, want := range []string{"  nats1  generation 2  enforces the new rules\n", "  nats2  generation 1  still enforces the older rules\n", "  nats3  generation 2  enforces the new rules\n"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestShowUnreachableShowsLastSeenGeneration(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.state(1, 2, policyapply.StatePartial, showServer{"nats1", gp(2)}, showServer{"nats2", gp(1)})
+	answering(t, "nats1") // nats2 does not answer
+	out, _, code := s.run("policy", "show")
+	if code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	if !strings.Contains(out, "  nats2  unreachable (last seen at generation 1)\n") || strings.Contains(out, "nats2  generation") {
+		t.Errorf("nats2 is not shown as unreachable with its last generation:\n%s", out)
+	}
+	if !strings.HasPrefix(out, "policy for owner o: generation 2 pending, on 1 of 2 servers (was generation 1)\n") {
+		t.Errorf("headline:\n%s", out)
+	}
+	jout, _, _ := s.run("policy", "show", "--json")
+	var v struct {
+		Servers []struct {
+			Server    string  `json:"server"`
+			Reachable *bool   `json:"reachable"`
+			Gen       *uint64 `json:"generation"`
+			LastSeen  *uint64 `json:"last_seen_generation"`
+		} `json:"servers"`
+	}
+	if err := json.Unmarshal([]byte(jout), &v); err != nil || len(v.Servers) != 2 {
+		t.Fatalf("%v\n%s", err, jout)
+	}
+	n2 := v.Servers[1]
+	if n2.Server != "nats2" || n2.Reachable == nil || *n2.Reachable || n2.Gen != nil || n2.LastSeen == nil || *n2.LastSeen != 1 {
+		t.Errorf("nats2 in JSON: %+v\n%s", n2, jout)
+	}
+}
+
+func TestShowExitsZeroWhenStateReadable(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.state(1, 2, policyapply.StatePartial, showServer{"nats1", gp(2)}, showServer{"nats2", nil})
+	answering(t, "nats1")
+	if out, errb, code := s.run("policy", "show"); code != 0 {
+		t.Errorf("partial: exit %d\n%s\n%s", code, out, errb)
+	}
+	if out, errb, code := s.run("policy", "show", "--json"); code != 0 {
+		t.Errorf("partial --json: exit %d\n%s\n%s", code, out, errb)
+	}
+}
+
+func TestShowReportsEachServerGeneration(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.state(3, 0, policyapply.StatePartial, showServer{"nats1", gp(3)}, showServer{"nats2", gp(2)}, showServer{"nats3", nil})
+	answering(t, "nats1", "nats2", "nats3")
+	out, _, _ := s.run("policy", "show")
+	for _, want := range []string{"  nats1  generation 3\n", "  nats2  generation 2\n", "  nats3  generation unknown\n"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q:\n%s", want, out)
+		}
+	}
+	if !strings.HasPrefix(out, "policy for owner o: generation 3, on 1 of 3 servers; not in force on every server\n") {
+		t.Errorf("headline:\n%s", out)
+	}
+}
+
+func TestShowNoPolicyInForce(t *testing.T) {
+	s := newShowEnv(t, true)
+	out, errb, code := s.run("policy", "show")
+	if code != 0 || out != "no policy in force for owner o\n" || !strings.HasPrefix(errb, "info: asked the servers of MASH_SERVER") {
+		t.Errorf("exit %d\nstdout %q\nstderr %q", code, out, errb)
+	}
+	jout, _, code := s.run("policy", "show", "--json")
+	var v policyShowJSON
+	if err := json.Unmarshal([]byte(jout), &v); err != nil || code != 0 || v.InForce || v.Generation != 0 || v.Owner != "o" || len(v.Rules) != 0 || v.Size != nil {
+		t.Errorf("--json: exit %d %v\n%s", code, err, jout)
+	}
+}
+
+func TestShowTextEntriesDefaultsSizeAndWarning(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.state(2, 0, policyapply.StateApplied, showServer{"nats1", gp(2)}, showServer{"nats2", gp(2)})
+	answering(t, "nats1", "nats2")
+	out, errb, code := s.run("policy", "show")
+	if code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	for _, want := range []string{
+		"defaults: mail and prompt denied unless allowed\n          status and heartbeat allowed unless a rule denies them\n",
+		"  rule       ops -> dev                   allows mail, prompt\n",
+		"  exception  o.ops.alice -> o.dev.carol   denies mail, prompt\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q:\n%s", want, out)
+		}
+	}
+	if m := regexp.MustCompile(`(?m)^size: \d+ KiB of 1,024 KiB; room for about [\d,]+ more endpoints$`); !m.MatchString(out) {
+		t.Errorf("size line:\n%s", out)
+	}
+	// warnings are stderr lines, once per group
+	if strings.Count(errb, "warning: group qa is in no rule: 1 endpoint denied mail and prompt both ways\n") != 1 || strings.Contains(out, "warning") {
+		t.Errorf("stdout:\n%s\nstderr:\n%s", out, errb)
+	}
+	if strings.Contains(out, "deny ") && !strings.Contains(out, "denied") {
+		t.Errorf("a word the contract does not use:\n%s", out)
+	}
+}
+
+func TestShowWarnsOncePerUncoveredGroup(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.stateOf(showGroupFile(), strings.Fields(showEndpoints+" o.qa.gina o.hr.ivy"), 1, 0, policyapply.StateApplied, showServer{"nats1", gp(1)})
+	answering(t, "nats1")
+	_, errb, _ := s.run("policy", "show")
+	if strings.Count(errb, "warning: group qa is in no rule: 2 endpoints denied mail and prompt both ways\n") != 1 || strings.Count(errb, "warning: group hr is in no rule: 1 endpoint ") != 1 || strings.Count(errb, "warning:") != 2 {
+		t.Errorf("stderr:\n%s", errb)
+	}
+	_, derr, _ := s.run("policy", "show", "--detail")
+	if !strings.Contains(derr, "  o.qa.frank\n") || !strings.Contains(derr, "  o.qa.gina\n") {
+		t.Errorf("--detail names the endpoints:\n%s", derr)
+	}
+}
+
+func TestShowJSONCarriesBytesAndNoProse(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.state(2, 0, policyapply.StateApplied, showServer{"nats1", gp(2)}, showServer{"nats2", gp(2)})
+	answering(t, "nats1", "nats2")
+	out, errb, code := s.run("policy", "show", "--json")
+	if code != 0 {
+		t.Fatalf("exit %d\n%s", code, errb)
+	}
+	var v policyShowJSON
+	if err := json.Unmarshal([]byte(out), &v); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if !v.InForce || v.Generation != 2 || v.ServersOnTarget != 2 || v.ServersTotal != 2 || v.Size == nil || v.Size.LimitBytes != 1<<20 || v.Size.Bytes <= 0 || v.Size.Room <= 0 {
+		t.Errorf("%+v", v)
+	}
+	if len(v.Rules) != 1 || v.Rules[0].From != "ops" || v.Rules[0].To != "dev" || v.Rules[0].Reach != "allowed" || strings.Join(v.Rules[0].Verbs, ",") != "mail,prompt" {
+		t.Errorf("rules %+v", v.Rules)
+	}
+	if len(v.Exceptions) != 1 || v.Exceptions[0].Reach != "denied" || v.Exceptions[0].From != "o.ops.alice" {
+		t.Errorf("exceptions %+v", v.Exceptions)
+	}
+	if len(v.Warnings) != 1 || v.Warnings[0].Group != "qa" || v.Endpoints != nil || v.Latest != nil {
+		t.Errorf("warnings %+v endpoints %v latest %v", v.Warnings, v.Endpoints, v.Latest)
+	}
+	if strings.Contains(out, " KiB") || strings.Contains(out, "no policy") {
+		t.Errorf("prose in JSON:\n%s", out)
+	}
+	dout, _, _ := s.run("policy", "show", "--json", "--detail")
+	var d policyShowJSON
+	if err := json.Unmarshal([]byte(dout), &d); err != nil || len(d.Endpoints["ops"]) != 2 || d.Latest == nil || d.Latest.State != "applied" {
+		t.Errorf("--detail: %v %+v\n%s", err, d, dout)
+	}
+}
+
+func TestShowDetailAddsEndpointsAndLatestAttempt(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.state(1, 2, policyapply.StatePartial, showServer{"nats1", gp(2)}, showServer{"nats2", gp(1)})
+	answering(t, "nats1", "nats2")
+	plain, _, _ := s.run("policy", "show")
+	out, _, code := s.run("policy", "show", "--detail")
+	if code != 0 || !strings.HasPrefix(out, plain) {
+		t.Fatalf("exit %d: --detail is not the plain text plus more:\n%s", code, out)
+	}
+	extra := strings.TrimPrefix(out, plain)
+	for _, want := range []string{"latest attempt: generation 2, partial\n", "endpoints: 5 in 3 groups\n", "  ops: alice, dave\n", "  dev: bob, carol\n", "  qa: frank\n"} {
+		if !strings.Contains(extra, want) {
+			t.Errorf("missing %q in:\n%s", want, extra)
+		}
+	}
+}
+
+func TestShowServersNotAskedSaysSo(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.state(1, 0, policyapply.StateApplied, showServer{"nats1", gp(1)})
+	notAsked(t)
+	out, errb, code := s.run("policy", "show")
+	if code != 0 || !strings.Contains(out, "  nats1  generation 1\n") || strings.Contains(out, "unreachable") ||
+		!strings.Contains(errb, "warning: the servers were not asked") {
+		t.Errorf("exit %d\n%s\n%s", code, out, errb)
+	}
+}
+
+func TestShowSaysWhereTheServersCameFrom(t *testing.T) {
+	s := newShowEnv(t, true)
+	answering(t)
+	_, errb, _ := s.run("policy", "show")
+	if !strings.Contains(errb, "info: asked the servers of MASH_SERVER\n") {
+		t.Errorf("%q", errb)
+	}
+	s.writeConfig(`{"servers": "` + s.e.URL + `", "owner": "o", "admin_creds": "` + s.e.AdminCreds + `", "dangerously_skip_encryption": true}`)
+	delete(s.env, "MASH_SERVER")
+	out, errb, code := s.run("policy", "show")
+	if code != 0 || out != "no policy in force for owner o\n" || !strings.Contains(errb, "info: asked the servers of config.json\n") {
+		t.Errorf("exit %d\n%s\n%s", code, out, errb)
+	}
+	_, errb, code = s.run("--server", s.e.URL, "policy", "show")
+	if code != 0 || !strings.Contains(errb, "info: asked the servers of --server\n") {
+		t.Errorf("exit %d\n%s", code, errb)
+	}
+}
+
+func TestShowExitCodes(t *testing.T) {
+	s := newShowEnv(t, true)
+	answering(t)
+	for _, args := range [][]string{{"policy", "show", "--nope"}, {"policy", "show", "extra"}, {"policy", "frob"}} {
+		if out, errb, code := s.run(args...); code != 2 || out != "" || !strings.HasPrefix(errb, "error: ") {
+			t.Errorf("%v: exit %d\n%s\n%s", args, code, out, errb)
+		}
+	}
+	if out, _, code := s.run("policy", "show", "--help"); code != 0 || !strings.Contains(out, "mashctl policy show") {
+		t.Errorf("--help: exit %d\n%s", code, out)
+	}
+	// the state cannot be read: no policy bucket name, no bucket, no server
+	delete(s.env, policyapply.PolicyBucketEnv)
+	out, errb, code := s.run("policy", "show")
+	if code != 1 || out != "" || !strings.HasPrefix(errb, "error: cannot read the policy state: ") || !strings.Contains(errb, "hint: export MASH_POLICY_BUCKET=") {
+		t.Errorf("no bucket name: exit %d\n%s\n%s", code, out, errb)
+	}
+	s.env[policyapply.PolicyBucketEnv] = "gone_{owner}_policy"
+	if out, errb, code := s.run("policy", "show"); code != 1 || out != "" || !strings.HasPrefix(errb, "error: cannot read the policy state: ") {
+		t.Errorf("no bucket: exit %d\n%s\n%s", code, out, errb)
+	}
+	s.env[policyapply.PolicyBucketEnv] = showBucketPattern
+	s.env["MASH_SERVER"] = "nats://127.0.0.1:1"
+	out, errb, code = s.run("policy", "show")
+	if code != 1 || out != "" || !strings.HasPrefix(errb, "error: cannot read the policy state: ") {
+		t.Errorf("no server: exit %d\n%s\n%s", code, out, errb)
+	}
+	jout, _, code := s.run("policy", "show", "--json")
+	if code != 1 || !strings.Contains(jout, "cannot read the policy state") {
+		t.Errorf("--json no server: exit %d\n%s", code, jout)
+	}
+}
+
+func TestShowLinesUnder80Columns(t *testing.T) {
+	long := "averyveryverylonggroupname"
+	gf := listset.GroupFile{Schema: listset.GroupsSchema, Owner: testenv.Owner,
+		Rules:      []listset.FileRule{{Verbs: []listset.Verb{listset.Mail, listset.Prompt, listset.Status}, From: long, To: "dev", Effect: listset.Deny}},
+		Exceptions: []listset.FileException{{From: "o." + long + ".averyveryverylonginstancename", To: "o.dev.anotherquitelonginstancename", Effect: listset.ExceptionAllow}}}
+	s := newShowEnv(t, true)
+	s.stateOf(gf, []string{"o." + long + ".averyveryverylonginstancename", "o.dev.anotherquitelonginstancename"}, 1, 2, policyapply.StatePartial,
+		showServer{"a-server-with-a-rather-long-name-in-its-cluster:4222", gp(2)}, showServer{"another-server-with-a-rather-long-name:4222", gp(1)})
+	answering(t, "a-server-with-a-rather-long-name-in-its-cluster:4222")
+	for _, args := range [][]string{{"policy", "show"}, {"policy", "show", "--detail"}} {
+		out, errb, code := s.run(args...)
+		if code != 0 {
+			t.Fatalf("exit %d\n%s", code, errb)
+		}
+		if n := longestLine(out); n >= 80 {
+			t.Errorf("%v: a stdout line is %d columns:\n%s", args, n, out)
+		}
+		if !strings.Contains(out, "denies mail, prompt, status") {
+			t.Errorf("the verbs are lost when a line wraps:\n%s", out)
+		}
+	}
+}
+
+func TestShowReadsOnlyTheLedger(t *testing.T) {
+	// A second run reads the same state: show writes nothing.
+	s := newShowEnv(t, true)
+	s.state(2, 0, policyapply.StateApplied, showServer{"nats1", gp(2)})
+	answering(t, "nats1")
+	a, _, _ := s.run("policy", "show", "--json")
+	b, _, _ := s.run("policy", "show", "--json")
+	if a != b {
+		t.Errorf("two reads differ:\n%s\n%s", a, b)
+	}
+}
