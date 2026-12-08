@@ -10,7 +10,11 @@ import (
 )
 
 // Known is every feature name mash knows. A name outside it is reported and dropped.
-var Known = []string{"events"}
+var Known = []string{"events", "policy"}
+
+// Unlisted is the part of Known that the unknown-name warning does not list: a feature that is on only for someone who was
+// told its name, and that no help, specification or warning names until it is released.
+var Unlisted = []string{"policy"}
 
 // The sources a feature can come from, highest precedence first.
 const (
@@ -100,5 +104,16 @@ func Text(on []On) string {
 
 // Warning is the standard-error line for an unknown name.
 func Warning(name string) string {
-	return "warning: unknown feature " + strconv.Quote(name) + "; known: " + strings.Join(Known, ", ")
+	return "warning: unknown feature " + strconv.Quote(name) + "; known: " + strings.Join(listed(), ", ")
+}
+
+// listed is Known without Unlisted.
+func listed() []string {
+	var out []string
+	for _, n := range Known {
+		if !slices.Contains(Unlisted, n) {
+			out = append(out, n)
+		}
+	}
+	return out
 }

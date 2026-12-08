@@ -1,0 +1,137 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"strings"
+
+	"github.com/bogworks/mash/internal/cliframe"
+	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/features"
+	"github.com/bogworks/mash/internal/policycheck"
+)
+
+// policyFeature is the experimental switch that puts `mashctl policy` on the command line (ADR 0214). With it off the
+// verb does not exist: it is not dispatched, listed in help or described in the specification, and it answers as any
+// name mashctl does not know.
+const policyFeature = "policy"
+
+// policySwitchOn reads the switch the way ADR 0214 says: MASH_FEATURES, else config.json "features". mashctl has no
+// --feature flag. A configuration that does not load leaves the environment's answer, and then off.
+func policySwitchOn(env func(string) string, lookup config.Lookup) bool {
+	cfg, _ := loadConfig(env, lookup)
+	if cfg.Features.Has(policyFeature) {
+		return true
+	}
+	v, _ := lookup("MASH_FEATURES")
+	return features.Resolve(nil, v, nil).Has(policyFeature)
+}
+
+const policyUsage = `Usage: mashctl policy check FILE [--json] [--detail]
+  FILE      the policy file; check reads only this file, no server
+  --json    print the result as JSON
+  --detail  also print what the file will do (info lines)
+Example:
+  mashctl policy check policy.json
+`
+
+// policyMinimalFile is the hint of check with no file: a file to start from.
+const policyMinimalFile = `a minimal file to start from (verbs: mail, prompt, status, heartbeat):
+  { "schema": "mash.groups/1", "owner": "acme",
+    "rules": [ { "verbs": ["mail", "prompt"], "from": "ops", "to": "dev" } ],
+    "exceptions": [ { "from": "acme.ops.alice", "to": "acme.dev.carol",
+                      "effect": "deny", "note": "why it exists" } ] }`
+
+// runPolicy is `mashctl policy`, reached only with the switch on.
+func runPolicy(args []string, g cliframe.Global, env func(string) string, lookup config.Lookup, stdout, stderr io.Writer) int {
+	jsonOut := g.JSON
+	if len(args) > 0 && (args[0] == "-h" || args[0] == "--help") {
+		fmt.Fprint(stdout, policyUsage)
+		return 0
+	}
+	if len(args) == 0 || args[0] != "check" {
+		msg := "policy takes a command: check"
+		if len(args) > 0 {
+			msg = fmt.Sprintf("unknown policy command %q; only check exists", config.Clean(args[0]))
+		}
+		return cliframe.Report(stdout, stderr, cliframe.Usagef("%s", msg).WithHint("mashctl policy check FILE"), jsonOut)
+	}
+	return runPolicyCheck(args[1:], g, env, lookup, stdout, stderr)
+}
+
+// policyCheckJSON is the --json answer of check. The detail fields are present only with --detail.
+type policyCheckJSON struct {
+	File        string             `json:"file"`
+	Valid       bool               `json:"valid"`
+	Errors      int                `json:"errors"`
+	Warnings    int                `json:"warnings"`
+	Compared    bool               `json:"compared_with_servers"`
+	Diagnostics []policycheck.Diag `json:"diagnostics"`
+	Owner       *string            `json:"owner,omitempty"`
+	Rules       *int               `json:"rules,omitempty"`
+	Exceptions  *int               `json:"exceptions,omitempty"`
+}
+
+// runPolicyCheck is `mashctl policy check FILE`: it reads the file and nothing else. Exit 0 valid, 1 invalid, 2 wrong
+// command line. Results go to stdout; error, warning, info and hint lines go to stderr.
+func runPolicyCheck(args []string, g cliframe.Global, env func(string) string, lookup config.Lookup, stdout, stderr io.Writer) int {
+	jsonOut, detail := g.JSON, g.Detail
+	if len(args) > 0 && (args[0] == "-h" || args[0] == "--help") {
+		fmt.Fprint(stdout, policyUsage)
+		return 0
+	}
+	var files []string
+	for _, a := range args {
+		if strings.HasPrefix(a, "-") && a != "-" {
+			return cliframe.Report(stdout, stderr, unknownFlag(a), jsonOut)
+		}
+		files = append(files, a)
+	}
+	switch {
+	case g.Set["--server"]:
+		return cliframe.Report(stdout, stderr, cliframe.Usagef("check reads only the file and takes no --server").WithHint("mashctl policy check FILE"), jsonOut)
+	case len(files) == 0:
+		return cliframe.Report(stdout, stderr, cliframe.Usagef("check needs a policy file: mashctl policy check FILE").WithHint(policyMinimalFile), jsonOut)
+	case len(files) > 1:
+		return cliframe.Report(stdout, stderr, cliframe.Usagef("check takes one file").WithHint("mashctl policy check FILE"), jsonOut)
+	}
+	file := files[0]
+	src, err := os.ReadFile(file)
+	if err != nil {
+		var pe *fs.PathError
+		if errors.As(err, &pe) {
+			err = pe.Err
+		}
+		return cliframe.Report(stdout, stderr, cliframe.Failf("cannot read %s: %s", config.Clean(file), err), jsonOut)
+	}
+	cfg, _ := loadConfig(env, lookup) // only the owner is wanted; a configuration that does not load has none
+	res := policycheck.Check(src, policycheck.Options{File: file, Owner: cfg.Owner})
+	code := 0
+	if !res.Valid() {
+		code = 1
+	}
+	if jsonOut {
+		out := policyCheckJSON{File: file, Valid: res.Valid(), Errors: res.Errors, Warnings: res.Warnings, Diagnostics: []policycheck.Diag{}}
+		for _, d := range res.Diags {
+			if d.Severity != policycheck.Info || detail {
+				out.Diagnostics = append(out.Diagnostics, d)
+			}
+		}
+		if detail && res.Decoded {
+			out.Owner, out.Rules, out.Exceptions = &res.Owner, &res.Rules, &res.Exceptions
+		}
+		writeJSON(stdout, out)
+		return code
+	}
+	for _, l := range res.Lines(detail) {
+		fmt.Fprintln(stderr, l)
+	}
+	fmt.Fprintln(stdout, res.Summary())
+	if detail && res.Decoded {
+		fmt.Fprintf(stdout, "owner: %s\nrules: %d\nexceptions: %d\n", config.Clean(res.Owner), res.Rules, res.Exceptions)
+	}
+	return code
+}
