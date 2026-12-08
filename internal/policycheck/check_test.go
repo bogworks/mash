@@ -1,6 +1,7 @@
 package policycheck
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -397,4 +398,29 @@ func TestNotesWrapUnder80Columns(t *testing.T) {
 func TestPolicyCheckRefusesGenerationAtTheKey(t *testing.T) {
 	r := run("{\n  \"schema\": \"mash.groups/1\",\n  \"owner\": \"acme\",\n  \"generation\": 4,\n  \"rules\": [],\n  \"exceptions\": []\n}\n")
 	wantHeads(t, r, Error, `p.json:4:3: error: file: unknown field "generation"`)
+}
+
+// The size budget (ADR 0062): a file with more distinct exception senders than an account JWT can hold (about 700 fit under 1 MiB) is not valid.
+func TestPolicyCheckRunsSizeBudget(t *testing.T) {
+	var sb strings.Builder
+	for i := 0; i < 800; i++ {
+		if i > 0 {
+			sb.WriteString(",\n")
+		}
+		fmt.Fprintf(&sb, `    { "from": "acme.ops.user%d", "to": "acme.dev.bob", "effect": "allow" }`, i)
+	}
+	r := run(wrap("", sb.String()))
+	if r.Valid() {
+		t.Fatalf("a file of 800 senders reported valid")
+	}
+	found := false
+	for _, h := range heads(r, Error) {
+		found = found || strings.Contains(h, "over the") && strings.Contains(h, "byte limit")
+	}
+	if !found {
+		t.Errorf("no size error: %v", heads(r, Error))
+	}
+	if r := run(goodFile); !r.Valid() {
+		t.Errorf("the small file: %v", heads(r, Error))
+	}
 }
