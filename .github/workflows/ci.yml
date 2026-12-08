@@ -177,7 +177,7 @@ jobs:
         run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
       - name: staticcheck, policy tag
         continue-on-error: true
-        run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 -tags policy ./cmd/mashctl/ ./internal/policycheck/
+        run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 -tags policy ./cmd/mashctl/ ./internal/policycheck/ ./internal/features/
   # ADR numbers: no two records share a number on the checked-out tree, which for Mergify's queue run is the combined
   # commit (a pull_request run on the queue's merge of the pull requests ahead); there is no counter file (ADR 0089). It
   # runs on every event. Two pull requests that take the same number each pass alone, git merges them cleanly, and

@@ -38,5 +38,5 @@ runs:
     - name: go vet and go test with the policy tag
       shell: bash
       run: |
-        go vet -tags policy ./cmd/mashctl/ ./internal/policycheck/
-        go test -count=1 -race -timeout 20m -tags policy ./cmd/mashctl/ ./internal/policycheck/
+        go vet -tags policy ./cmd/mashctl/ ./internal/policycheck/ ./internal/features/
+        go test -count=1 -race -timeout 20m -tags policy ./cmd/mashctl/ ./internal/policycheck/ ./internal/features/
