@@ -113,7 +113,7 @@ func runPolicyPlan(args []string, g cliframe.Global, env func(string) string, lo
 		out := policyPlanJSON{File: file, Valid: true, Offline: true, Warnings: []string{},
 			Groups: low.Groups, Endpoints: low.Endpoints}
 		for _, d := range res.Diags {
-			if d.Severity == policycheck.Warning {
+			if d.Severity == policycheck.Warning || (detail && d.Severity == policycheck.Info) {
 				out.Warnings = append(out.Warnings, d.Headline())
 			}
 		}
