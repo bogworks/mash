@@ -407,7 +407,7 @@ func (c *checker) rule(i int, n *node) {
 				bad = true
 			} else {
 				late = append(late, pend{v.off, fmt.Sprintf("%q takes a group such as \"ops\"; for one endpoint, use an exception", side.key),
-					`an exception, in "exceptions": { "from": "acme.ops.alice", "to": "acme.dev.bob", "effect": "allow" }`})
+					fmt.Sprintf(`an exception, in "exceptions": { "from": "%[1]s.ops.alice", "to": "%[1]s.dev.bob", "effect": "allow" }`, c.g.Owner)})
 				bad = true
 			}
 		}

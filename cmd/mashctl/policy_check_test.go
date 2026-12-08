@@ -422,3 +422,19 @@ func TestCheckRefusesConfigurationThatDoesNotLoad(t *testing.T) {
 		t.Errorf("exit %d, want non-zero naming idle_wake: %q %q", code, out, errb)
 	}
 }
+
+// The minimal file is for the configured owner, so copying it gives a file that check accepts.
+func TestCheckMinimalFileUsesConfiguredOwner(t *testing.T) {
+	p := newPolicyEnv(t)
+	cfg := filepath.Join(p.env["HOME"], ".config", "mash")
+	if err := os.MkdirAll(cfg, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfg, "config.json"), []byte(`{"owner":"globex"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, errb, code := p.run("policy", "check")
+	if code != 2 || !strings.Contains(errb, `"owner": "globex"`) || !strings.Contains(errb, "globex.ops.alice") || strings.Contains(errb, "acme") {
+		t.Errorf("exit %d: %q", code, errb)
+	}
+}

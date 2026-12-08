@@ -38,12 +38,18 @@ Example:
   mashctl policy check policy.json
 `
 
-// policyMinimalFile is the hint of check with no file: a file to start from.
-const policyMinimalFile = `a minimal file to start from (verbs: mail, prompt, status, heartbeat):
-  { "schema": "mash.groups/1", "owner": "acme",
+// policyMinimalFile is the hint of check with no file: a file to start from, for the configured owner or, when there
+// is none, for "acme".
+func policyMinimalFile(owner string) string {
+	if owner == "" {
+		owner = "acme"
+	}
+	return fmt.Sprintf(`a minimal file to start from (verbs: mail, prompt, status, heartbeat):
+  { "schema": "mash.groups/1", "owner": %[1]q,
     "rules": [ { "verbs": ["mail", "prompt"], "from": "ops", "to": "dev" } ],
-    "exceptions": [ { "from": "acme.ops.alice", "to": "acme.dev.carol",
-                      "effect": "deny", "note": "why it exists" } ] }`
+    "exceptions": [ { "from": "%[1]s.ops.alice", "to": "%[1]s.dev.carol",
+                      "effect": "deny", "note": "why it exists" } ] }`, owner)
+}
 
 // runPolicy is `mashctl policy`, reached only with the switch on.
 func runPolicy(args []string, g cliframe.Global, env func(string) string, lookup config.Lookup, stdout, stderr io.Writer) int {
@@ -94,7 +100,9 @@ func runPolicyCheck(args []string, g cliframe.Global, env func(string) string, l
 	case g.Set["--server"]:
 		return cliframe.Report(stdout, stderr, cliframe.Usagef("check reads only the file and takes no --server").WithHint("mashctl policy check FILE"), jsonOut)
 	case len(files) == 0:
-		return cliframe.Report(stdout, stderr, cliframe.Usagef("check needs a policy file: mashctl policy check FILE").WithHint(policyMinimalFile), jsonOut)
+		c0, _ := loadConfig(env, lookup) // only the owner, for the example
+		owner := c0.Owner
+		return cliframe.Report(stdout, stderr, cliframe.Usagef("check needs a policy file: mashctl policy check FILE").WithHint(policyMinimalFile(owner)), jsonOut)
 	case len(files) > 1:
 		return cliframe.Report(stdout, stderr, cliframe.Usagef("check takes one file").WithHint("mashctl policy check FILE"), jsonOut)
 	}
