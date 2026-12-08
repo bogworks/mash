@@ -202,8 +202,9 @@ func (s *Server) Ping(ctx context.Context) error {
 	}()
 	wrote := make(chan error, 1)
 	go func() {
-		wrote <- s.write(map[string]any{"jsonrpc": "2.0", "id": id, "method": "ping"})
-		s.writing.Store(false)
+		err := s.write(map[string]any{"jsonrpc": "2.0", "id": id, "method": "ping"})
+		s.writing.Store(false) // before Ping can return: a ping right after an answered one is not busy (#2286)
+		wrote <- err
 	}()
 	select {
 	case err := <-wrote:
