@@ -59,7 +59,7 @@ var policyServersAnswering = func(ctx context.Context, cfg config.Config, env fu
 		return policyServerRecords{}, err
 	}
 	defer nc.Close()
-	cl := policyapply.NATSCluster{Conn: nc, Inventory: len(strings.Split(cfg.URL, ","))}
+	cl := policyapply.NATSCluster{Conn: nc, Inventory: serverCount(cfg)}
 	set, err := cl.Servers(ctx)
 	if err != nil {
 		return policyServerRecords{}, err
