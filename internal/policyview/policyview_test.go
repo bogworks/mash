@@ -290,7 +290,7 @@ func TestExplainReceiver(t *testing.T) {
 	if e.Sender != "r.o.a" || e.Receiver != "r.o.c" || e.Generation != 3 || e.State != "applied" || len(e.Verbs) != 4 {
 		t.Fatalf("%+v", e)
 	}
-	if e.Verbs[0].Verb != listset.Mail || e.Verbs[0].Allowed || e.Verbs[0].Reason != listset.ReasonDenyTag {
+	if e.Verbs[0].Verb != listset.Mail || e.Verbs[0].Allowed || e.Verbs[0].Reason != listset.ReasonDeny {
 		t.Fatalf("mail verb: %+v", e.Verbs[0])
 	}
 	// The explanation is of the caller's own entry: asking about another sender is not possible, only a receiver.

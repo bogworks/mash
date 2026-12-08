@@ -19,9 +19,8 @@ import (
 // (Provisioner.IssueCredential). The second rule is for an existing address newly denied to a sender: the change is
 // reported applied only after that sender's gate passes (Applied).
 //
-// Cost. Each push that finishes a sender's gate closes every connection under that group's scoped key, so every
-// sender under the key is disconnected, not only the one whose reach changed (ADR 0097). RunOrdered pushes once for
-// the whole change, so the price is paid once per group, not once per sender.
+// Cost. A push closes the connections of each endpoint whose template changed, and no one else's (ADR 0097, REQ-003).
+// RunOrdered pushes once for the whole change.
 //
 // A failed run only finishes forward and never rolls back (ADR 0205).
 //
@@ -52,8 +51,7 @@ type Order struct {
 }
 
 // NewOrder derives the ordering of a change from the previous generation's Compiled (nil when none), the target's and
-// the change's Expect. A sender must refuse a new address when Expect has a removed reach (Removed or CredentialOnly)
-// to it; NewExpect computes reach over the addresses of both generations, so a previous owner line that would have
+// the change's Expect. A sender must refuse a new address when Expect has a removed reach (Removed) to it; NewExpect computes reach over the addresses of both generations, so a previous owner line that would have
 // reached the new address counts.
 func NewOrder(prev, target *listset.Compiled, e Expect) Order {
 	var o Order
@@ -62,13 +60,13 @@ func NewOrder(prev, target *listset.Compiled, e Expect) Order {
 	}
 	had := map[string]bool{}
 	if prev != nil {
-		for _, u := range prev.Users {
-			had[u.Sender] = true
+		for _, t := range prev.Endpoints {
+			had[t.Sender] = true
 		}
 	}
 	refuse := map[string]map[string]bool{}
 	denied := map[Denial]bool{}
-	for _, r := range slices.Concat(e.Removed, e.CredentialOnly) {
+	for _, r := range e.Removed {
 		if refuse[r.Receiver] == nil {
 			refuse[r.Receiver] = map[string]bool{}
 		}
@@ -77,12 +75,12 @@ func NewOrder(prev, target *listset.Compiled, e Expect) Order {
 			denied[Denial{Sender: r.Sender, Receiver: r.Receiver}] = true
 		}
 	}
-	for _, u := range target.Users {
-		if had[u.Sender] {
+	for _, t := range target.Endpoints {
+		if had[t.Sender] {
 			continue
 		}
-		na := NewAddress{Address: u.Sender, MustRefuse: []string{}}
-		for s := range refuse[u.Sender] {
+		na := NewAddress{Address: t.Sender, MustRefuse: []string{}}
+		for s := range refuse[t.Sender] {
 			na.MustRefuse = append(na.MustRefuse, s)
 		}
 		sort.Strings(na.MustRefuse)
@@ -104,7 +102,7 @@ func NewOrder(prev, target *listset.Compiled, e Expect) Order {
 
 // SenderPassed reports whether REQ-011's gate has passed for sender in st: st names at least one server, every server
 // holds the target generation, and st has no failure for that sender. A failure with an empty Sender is server-wide
-// (a server missing the push, an unreadable revocation list, an incomplete server set) and counts against every
+// (a server missing the push, an incomplete server set) and counts against every
 // sender. A failure of another sender does not.
 func SenderPassed(st Status, sender string) bool {
 	if len(st.Servers) == 0 {
@@ -114,9 +112,6 @@ func SenderPassed(st Status, sender string) bool {
 		if s.Generation == nil || *s.Generation != st.Generation {
 			return false
 		}
-	}
-	if slices.Contains(st.NotConnected, sender) {
-		return false
 	}
 	for _, f := range st.Failing {
 		if f.Sender == "" || f.Sender == sender {
@@ -330,8 +325,8 @@ func blockingOf(st Status, na NewAddress) []string {
 func newAddressesOf(in RunInput) []string {
 	had := map[string]bool{}
 	if in.Previous != nil {
-		for _, u := range in.Previous.Users {
-			had[u.Sender] = true
+		for _, t := range in.Previous.Endpoints {
+			had[t.Sender] = true
 		}
 	}
 	var out []string

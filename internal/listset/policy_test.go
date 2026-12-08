@@ -7,64 +7,36 @@ import (
 	"testing"
 )
 
-func tagsOf(c *Compiled, sender string) []string {
-	for _, u := range c.Users {
-		if u.Sender == sender {
-			return u.Tags
+// templateOf is the endpoint template of the first sender of group (the endpoints of a group differ only by the lines
+// that carry the sender's name and by their exceptions).
+func templateOf(c *Compiled, group string) EndpointTemplate {
+	for _, e := range c.Endpoints {
+		if strings.HasPrefix(e.Sender, group+".") {
+			return e
 		}
 	}
-	return nil
+	return EndpointTemplate{}
 }
 
-func templateOf(c *Compiled, group string) Template {
-	for _, tp := range c.Templates {
-		if tp.Group == group {
-			return tp
-		}
-	}
-	return Template{}
-}
-
-// without alice: everything of c but the user alice, for a digest that must not move when only alice changes.
-func withoutUser(c *Compiled, sender string) *Compiled {
-	out := &Compiled{Owner: c.Owner, Templates: c.Templates}
-	for _, u := range c.Users {
-		if u.Sender != sender {
-			out.Users = append(out.Users, u)
+// withoutEndpoint is everything of c but the endpoint of sender, for a digest that must not move when only that
+// sender changes.
+func withoutEndpoint(c *Compiled, sender string) *Compiled {
+	out := &Compiled{Owner: c.Owner}
+	for _, e := range c.Endpoints {
+		if e.Sender != sender {
+			out.Endpoints = append(out.Endpoints, e)
 		}
 	}
 	return out
 }
 
-// Under a policy every group's template carries the deny line for each open verb and every user carries a deny tag, from
-// the first issue. A first deny exception then changes only its sender's tags.
-func TestPolicyDenyKeyFromFirstIssue(t *testing.T) {
+// Under a policy a deny exception adds its deny lines to its own sender's template and changes no other template
+// (REQ-004: narrowing is a template change; nothing is revoked and no credential is issued).
+func TestPolicyDenyExceptionChangesOnlyItsEndpoint(t *testing.T) {
 	_, before := lowerCompile(t, acmeFile())
-
-	for group, want := range map[string][]string{
-		// An exception covers mail and prompt only: no status or heartbeat deny line.
-		"acme.ops": {"agents.mail.acme.{{tag(deny)}}", "agents.prompt.acme.{{tag(deny)}}"},
-		"acme.dev": nil, // mail and prompt are closed for dev: no line to take an address from
-	} {
-		tp := templateOf(before, group)
-		got := slices.Clone(tp.Permissions.Pub.Deny)
-		slices.Sort(got)
-		slices.Sort(want)
-		if !slices.Equal(got, want) {
-			t.Errorf("%s publish deny: %v, want %v", group, got, want)
-		}
-		if len(tp.Permissions.Sub.Deny) != 0 {
-			t.Errorf("%s subscribe deny: %v, want none under a policy", group, tp.Permissions.Sub.Deny)
-		}
-		for _, l := range slices.Concat(tp.Permissions.Pub.Allow, tp.Permissions.Sub.Allow) {
-			if strings.Contains(l, "{{tag(") && !strings.HasPrefix(l, "agents.mail.") && !strings.HasPrefix(l, "agents.prompt.") {
-				t.Errorf("%s: tag line %q for a verb an exception does not cover", group, l)
-			}
-		}
-	}
-	for _, u := range before.Users {
-		if !slices.Equal(u.Tags, []string{NoDenyTag}) {
-			t.Errorf("%s tags before any exception: %v, want the deny sentinel", u.Sender, u.Tags)
+	for _, e := range before.Endpoints {
+		if len(e.Permissions.Pub.Deny)+len(e.Permissions.Sub.Deny) != 0 {
+			t.Errorf("%s has deny lines before any exception: %+v", e.Sender, e.Permissions)
 		}
 	}
 
@@ -72,41 +44,42 @@ func TestPolicyDenyKeyFromFirstIssue(t *testing.T) {
 	g.Exceptions = []FileException{{From: "acme.ops.alice", To: "acme.dev.carol", Effect: ExceptionDeny}}
 	_, after := lowerCompile(t, g)
 
-	if !slices.Equal(tagsOf(after, "acme.ops.alice"), []string{"deny:dev.carol"}) {
-		t.Errorf("alice tags: %v", tagsOf(after, "acme.ops.alice"))
+	// An exception covers mail and prompt only: no status or heartbeat deny line.
+	got := slices.Clone(endpointOf(after, "acme.ops.alice").Permissions.Pub.Deny)
+	slices.Sort(got)
+	if want := []string{"agents.mail.acme.dev.carol", "agents.prompt.acme.dev.carol"}; !slices.Equal(got, want) {
+		t.Errorf("alice publish deny: %v, want %v", got, want)
 	}
-	// dave (dev) and bob (ops, alice's own group): tags and templates byte-identical.
+	if d := endpointOf(after, "acme.ops.alice").Permissions.Sub.Deny; len(d) != 0 {
+		t.Errorf("alice subscribe deny: %v, want none under a policy", d)
+	}
+	// Every other endpoint: byte-identical.
 	for _, who := range []string{"acme.dev.dave", "acme.ops.bob", "acme.dev.carol"} {
-		if !slices.Equal(tagsOf(before, who), tagsOf(after, who)) {
-			t.Errorf("%s tags changed: %v to %v", who, tagsOf(before, who), tagsOf(after, who))
-		}
-	}
-	for _, group := range []string{"acme.ops", "acme.dev"} {
-		if !reflect.DeepEqual(templateOf(before, group), templateOf(after, group)) {
-			t.Errorf("template %s changed", group)
+		if !reflect.DeepEqual(endpointOf(before, who), endpointOf(after, who)) {
+			t.Errorf("endpoint %s changed", who)
 		}
 	}
 	// The digest of everything but alice does not move; the whole does.
-	if DigestCompiled(withoutUser(before, "acme.ops.alice")) != DigestCompiled(withoutUser(after, "acme.ops.alice")) {
-		t.Error("the compiled digest of the other users and the templates moved")
+	if DigestCompiled(withoutEndpoint(before, "acme.ops.alice")) != DigestCompiled(withoutEndpoint(after, "acme.ops.alice")) {
+		t.Error("the compiled digest of the other endpoints moved")
 	}
 	if DigestCompiled(before) == DigestCompiled(after) {
 		t.Error("alice's change is not in the compiled digest")
 	}
-	// And the plan says the same: no template change, one tag change.
+	// And the plan says the same: one changed endpoint, nobody revoked or issued.
 	old, _ := lowerCompile(t, acmeFile())
 	next, _ := lowerCompile(t, g)
 	p := DryRun(&old, next, nil)
 	if p.Refused {
 		t.Fatalf("refused: %+v", p.Refusals)
 	}
-	if len(p.Templates) != 0 || len(p.Tags) != 1 || p.Tags[0].Sender != "acme.ops.alice" {
-		t.Errorf("templates %+v tags %+v", p.Templates, p.Tags)
+	if len(p.Endpoints) != 1 || p.Endpoints[0].Sender != "acme.ops.alice" || p.Endpoints[0].Change != EndpointChanged {
+		t.Errorf("endpoints %+v", p.Endpoints)
 	}
 }
 
-// Without rules (shape A) the deny key stays tied to a sender with a deny entry.
-func TestNoPolicyDenyKeyUnchanged(t *testing.T) {
+// Without rules (shape A) a sender with no deny entry has no deny line.
+func TestNoPolicyNoDenyLines(t *testing.T) {
 	ls := ListSet{
 		Owner:    "acme",
 		Switches: switches("acme.ops", Shared, Shared, Shared, Shared),
@@ -116,8 +89,10 @@ func TestNoPolicyDenyKeyUnchanged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(templateOf(c, "acme.ops").Permissions.Pub.Deny) != 0 || len(tagsOf(c, "acme.ops.bob")) != 0 {
-		t.Errorf("deny key without a deny: %+v", c)
+	for _, e := range c.Endpoints {
+		if len(e.Permissions.Pub.Deny)+len(e.Permissions.Sub.Deny) != 0 {
+			t.Errorf("deny lines without a deny: %+v", e)
+		}
 	}
 }
 
@@ -149,7 +124,7 @@ func TestHeartbeatRuleObserverSide(t *testing.T) {
 		}
 	}
 	// Each endpoint still publishes its own heartbeat, a fixed line.
-	for _, tp := range []string{"agents.hb.acme.ops.{{name()}}"} {
+	for _, tp := range []string{"agents.hb.acme.ops.alice"} {
 		if !slices.Contains(ops.Pub.Allow, tp) {
 			t.Errorf("ops template lost its own heartbeat publish: %v", ops.Pub.Allow)
 		}
@@ -308,13 +283,13 @@ func TestExceptionImpact(t *testing.T) {
 		t.Fatalf("exception: %+v", e.Exception)
 	}
 	for _, v := range e.Verbs {
-		if v.Reason == ReasonAllowTag && !strings.Contains(v.Detail, "allow gains mail, prompt") {
+		if v.Reason == ReasonAllow && !strings.Contains(v.Detail, "allow gains mail, prompt") {
 			t.Errorf("%s detail: %q", v.Verb, v.Detail)
 		}
 	}
 	// Status and heartbeat never cite an exception under a policy.
 	for _, v := range e.Verbs {
-		if (v.Verb == Status || v.Verb == Heartbeat) && (v.Reason == ReasonAllowTag || v.Reason == ReasonDenyTag || strings.Contains(v.Detail, "exception")) {
+		if (v.Verb == Status || v.Verb == Heartbeat) && (v.Reason == ReasonAllow || v.Reason == ReasonDeny || strings.Contains(v.Detail, "exception")) {
 			t.Errorf("%s cites an exception: %+v", v.Verb, v)
 		}
 	}

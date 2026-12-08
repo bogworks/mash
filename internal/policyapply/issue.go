@@ -16,9 +16,8 @@ type Purpose string
 
 // The purposes of an issue record entry.
 const (
-	PurposeIssue    Purpose = "issue"
-	PurposeRotation Purpose = "rotation"
-	PurposeProbe    Purpose = "probe"
+	PurposeIssue Purpose = "issue"
+	PurposeProbe Purpose = "probe"
 )
 
 // IssueEntry is one credential in the issue record. Its shape follows ADR 0101 (REQ-018) so that record can be
@@ -27,8 +26,7 @@ type IssueEntry struct {
 	Address   string
 	PublicKey string
 	Purpose   Purpose
-	// Tags and Generation are the tags the credential carries and the generation of the list set it was issued for.
-	Tags       []string
+	// Generation is the generation of the list set the credential was issued for.
 	Generation uint64
 	IssuedAt   time.Time
 	Expires    time.Time
@@ -132,9 +130,6 @@ func (m *MemIssueRecord) MarkRevoked(_ context.Context, pub string, at time.Time
 // All returns every entry, in the order they were added.
 func (m *MemIssueRecord) All(context.Context) ([]IssueEntry, error) { return m.Entries(), nil }
 
-// AllMaxIssued implements IssueInventory. The record keeps the greatest issue time of each key (see Add), so it is All.
-func (m *MemIssueRecord) AllMaxIssued(context.Context) ([]IssueEntry, error) { return m.Entries(), nil }
-
 // Entries returns a copy of the entries in the order they were added.
 func (m *MemIssueRecord) Entries() []IssueEntry {
 	m.mu.Lock()
@@ -151,7 +146,6 @@ func copyEntry(e IssueEntry) IssueEntry {
 		t := *e.RevokedAt
 		e.RevokedAt = &t
 	}
-	e.Tags = slices.Clone(e.Tags)
 	return e
 }
 

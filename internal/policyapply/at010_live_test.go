@@ -3,7 +3,6 @@ package policyapply
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net"
 	"slices"
@@ -25,9 +24,9 @@ import (
 
 // AT-010 (contract mash-messaging-policy, REQ-011): the applied-policy gate against a live two-server cluster in
 // operator mode, each server with a full account resolver. The list sets are set1 and set2 of the unit tests: set2
-// closes mail for the group (a template change, so a probe with the old tags is refused) and takes core's allow of
-// docs away (a tag change, so only revoking the old key refuses the old credential and the gate probes the target
-// credential).
+// closes mail for the group and takes core's allow of docs away: both are template changes of the endpoints concerned
+// (one scoped key per endpoint), so a probe of a removed reach, signed by the endpoint's own key, is refused under the
+// target generation. No key is revoked by the change.
 
 const (
 	// at010Sync is the resolver's sync interval: so long that a server that missed a push does not catch up by itself.
@@ -44,7 +43,7 @@ type at010Env struct {
 	sysPub  string
 	opts    []*jwt.OperatorClaims
 	sysJWT  string
-	scoped  map[string]nkeys.KeyPair // group -> scoped signing key
+	scoped  map[string]nkeys.KeyPair // sender -> the endpoint's scoped signing key
 	dirs    map[string]string
 	srvs    map[string]*server.Server
 	urls    map[string]string
@@ -96,7 +95,6 @@ func newLiveEnvN(t *testing.T, prev listset.ListSet, js bool, n int) *at010Env {
 	sc := jwt.NewAccountClaims(e.sysPub)
 	sc.Name = "SYS"
 	e.sysJWT = at010Must(sc.Encode(e.op))
-	e.scoped["foo.c"] = at010Must(nkeys.CreateAccount())
 	e.mint = &ProbeMinter{Signer: e, Account: e.acctPub, Record: e.rec}
 
 	gen1 := e.account(compile(t, prev))
@@ -161,24 +159,32 @@ func (e *at010Env) setCurrent(tok string) {
 	e.mu.Unlock()
 }
 
-// SignUser makes the env the probe minter's GroupSigner.
-func (e *at010Env) SignUser(group string, uc *jwt.UserClaims) (string, error) {
-	kp, ok := e.scoped[group]
+// scopedKey is the scoped signing key of one endpoint, made on first use.
+func (e *at010Env) scopedKey(sender string) nkeys.KeyPair {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	kp, ok := e.scoped[sender]
 	if !ok {
-		return "", errors.New("no scoped key for " + group)
+		kp = at010Must(nkeys.CreateAccount())
+		e.scoped[sender] = kp
 	}
-	return uc.Encode(kp)
+	return kp
 }
 
-// account builds the account JWT of a compiled generation: a scoped signing key per group, role = group, and the
+// SignUser makes the env the probe minter's EndpointSigner.
+func (e *at010Env) SignUser(sender string, uc *jwt.UserClaims) (string, error) {
+	return uc.Encode(e.scopedKey(sender))
+}
+
+// account builds the account JWT of a compiled generation: a scoped signing key per endpoint, role = sender, and the
 // revocations.
 func (e *at010Env) account(c *listset.Compiled, revoked ...string) string {
 	ac := jwt.NewAccountClaims(e.acctPub)
 	ac.Name = "MASH"
-	for _, tpl := range c.Templates {
+	for _, tpl := range c.Endpoints {
 		sc := jwt.NewUserScope()
-		sc.Key = at010Must(e.scoped[tpl.Group].PublicKey())
-		sc.Role = tpl.Group
+		sc.Key = at010Must(e.scopedKey(tpl.Sender).PublicKey())
+		sc.Role = tpl.Sender
 		sc.Template.Permissions = tpl.Permissions
 		ac.SigningKeys.AddScopedSigner(sc)
 	}
@@ -357,26 +363,25 @@ func (e *at010Env) realUser(p ProbeCred) (creds []byte, pub string) {
 	uc := jwt.NewUserClaims(pub)
 	uc.SetScoped(true)
 	uc.Name = p.Name
-	uc.Tags.Add(p.Tags...)
 	uc.IssuerAccount = e.acctPub
-	tok := at010Must(e.SignUser(p.Sender[:strings.LastIndex(p.Sender, ".")], uc))
+	tok := at010Must(e.SignUser(p.Sender, uc))
 	seed := at010Must(kp.Seed())
 	return at010Must(jwt.FormatUserConfig(tok, seed)), pub
 }
 
 func credsOf(c *listset.Compiled) []ProbeCred {
 	var out []ProbeCred
-	for _, u := range c.Users {
-		out = append(out, ProbeCred{Sender: u.Sender, Name: u.Name, Tags: slices.Clone(u.Tags)})
+	for _, u := range c.Endpoints {
+		out = append(out, ProbeCred{Sender: u.Sender, Name: u.Name})
 	}
 	return out
 }
 
-// signers returns the expected scoped signing key of each template's group.
+// signers returns the expected scoped signing key of each endpoint (sender -> public key).
 func (e *at010Env) signers(c *listset.Compiled) map[string]string {
 	out := map[string]string{}
-	for _, tpl := range c.Templates {
-		out[tpl.Group] = at010Must(e.scoped[tpl.Group].PublicKey())
+	for _, tpl := range c.Endpoints {
+		out[tpl.Sender] = at010Must(e.scopedKey(tpl.Sender).PublicKey())
 	}
 	return out
 }
@@ -387,8 +392,6 @@ func (e *at010Env) gateInput(r *at010Run, p *LiveProber, w *LiveWitnesses) GateI
 		Record: r.rec, Compiled: r.c2, Expect: r.ex,
 		Previous: &Candidate{Generation: 1, Compiled: r.c1, Signers: e.signers(r.c1)},
 		Signers:  e.signers(r.c2),
-		// core's credential-only reach is refused only by revoking the key of its old credential.
-		OldKeys: map[string][]OldKey{"foo.c.core": {{PublicKey: r.realPub}}},
 	}
 }
 
@@ -446,28 +449,14 @@ func (e *at010Env) checkProbesRevoked(ctx context.Context, keys []string) {
 	}
 }
 
-// refusedConnect requires that a connection with the credentials is refused by every server in urls.
-func (e *at010Env) refusedConnect(ctx context.Context, creds []byte) {
-	e.t.Helper()
-	for n, u := range e.urls {
-		nc, err := connectTo(ctx, n, u, creds, 5*time.Second)
-		if err == nil {
-			nc.Close()
-			e.t.Errorf("server %s accepted the revoked key", n)
-		}
-	}
-}
-
 type at010Run struct {
-	e       *at010Env
-	c1, c2  *listset.Compiled
-	rec     listset.Record
-	ex      Expect
-	real    []byte
-	realPub string
-	prober  *LiveProber
-	wit     *LiveWitnesses
-	revoke  func() error
+	e      *at010Env
+	c1, c2 *listset.Compiled
+	rec    listset.Record
+	ex     Expect
+	prober *LiveProber
+	wit    *LiveWitnesses
+	revoke func() error
 }
 
 func newAT010Run(t *testing.T, e *at010Env) *at010Run {
@@ -478,19 +467,11 @@ func newAT010Run(t *testing.T, e *at010Env) *at010Run {
 		t.Fatal(err)
 	}
 	r.rec, r.c2 = rec, c2
-	// The old key of core, the sender whose tags narrow: a real user, minted as its host would.
-	var core ProbeCred
-	for _, c := range credsOf(r.c1) {
-		if c.Sender == "foo.c.core" {
-			core = c
-		}
-	}
-	r.real, r.realPub = e.realUser(core)
-	if r.ex, err = NewExpect(r.c1, r.c2, []string{r.realPub}); err != nil {
+	if r.ex, err = NewExpect(r.c1, r.c2); err != nil {
 		t.Fatal(err)
 	}
-	if len(r.ex.Removed) == 0 || len(r.ex.CredentialOnly) == 0 {
-		t.Fatalf("the fixture must have both kinds of narrowing: %d and %d", len(r.ex.Removed), len(r.ex.CredentialOnly))
+	if len(r.ex.Removed) == 0 {
+		t.Fatal("the fixture must narrow a reach")
 	}
 	r.prober = &LiveProber{URLs: e.urls, Mint: e.mint}
 	r.wit = &LiveWitnesses{}
@@ -538,7 +519,7 @@ func at010Applied(t *testing.T) {
 	// Before the push both servers hold the previous generation.
 	for n, c := range e.heldJWTs(ctx) {
 		if g, ok := generationOfClaims(c, []Candidate{
-			{Generation: 2, Compiled: r.c2, RevokedKeys: r.ex.RevokedKeys, Signers: e.signers(r.c2)},
+			{Generation: 2, Compiled: r.c2, Signers: e.signers(r.c2)},
 			{Generation: 1, Compiled: r.c1, Signers: e.signers(r.c1)},
 		}); !ok || g != 1 {
 			t.Fatalf("server %s holds generation %d (%v) before the push", n, g, ok)
@@ -546,7 +527,7 @@ func at010Applied(t *testing.T) {
 	}
 
 	e.waitNewSecond()
-	j2 := e.account(r.c2, r.realPub)
+	j2 := e.account(r.c2)
 	e.pushTo(ctx, j2, "s1", "s2")
 
 	st, err := Gate(ctx, e.gateInput(r, r.prober, r.wit))
@@ -561,11 +542,11 @@ func at010Applied(t *testing.T) {
 	}
 
 	// The gate ran every probe on every server, and every witness is closed.
-	if got, want := len(r.prober.Minted()), 2*(len(r.ex.Removed)+len(r.ex.CredentialOnly)); got != want {
+	if got, want := len(r.prober.Minted()), 2*len(r.ex.Removed); got != want {
 		t.Errorf("probes minted = %d, want %d", got, want)
 	}
 	closed, _ := r.wit.Closed(ctx)
-	if len(closed) != 2*len(r.c1.Users) {
+	if len(closed) != 2*len(r.c1.Endpoints) {
 		t.Errorf("witnesses = %d", len(closed))
 	}
 	for k, c := range closed {
@@ -574,12 +555,11 @@ func at010Applied(t *testing.T) {
 		}
 	}
 
-	// The probes are revoked at the end and the record says so; the real old key is refused on both servers.
+	// The probes are revoked at the end and the record says so.
 	if err := r.revoke(); err != nil {
 		t.Fatal(err)
 	}
 	e.checkProbesRevoked(ctx, r.minted())
-	e.refusedConnect(ctx, r.real)
 }
 
 // at010HeldBack: server s2 does not take the push. It is down while the push is made and restarts afterwards with its
@@ -595,7 +575,7 @@ func at010HeldBack(t *testing.T) {
 	r.openWitnesses(ctx, map[string]string{"s1": e.urls["s1"]})
 
 	e.waitNewSecond()
-	j2 := e.account(r.c2, r.realPub)
+	j2 := e.account(r.c2)
 	e.pushTo(ctx, j2, "s1")
 
 	routes := fmt.Sprintf("nats-route://127.0.0.1:%d", e.srvs["s1"].ClusterAddr().Port)
@@ -624,7 +604,7 @@ func at010HeldBack(t *testing.T) {
 			t.Errorf("failure names %q, want only s2: %+v", f.Server, f)
 		}
 	}
-	if !hasFailure(st, "s2", "", CheckGeneration) || !hasFailure(st, "s2", "", CheckRevoked) {
+	if !hasFailure(st, "s2", "", CheckGeneration) {
 		t.Errorf("failing = %+v", st.Failing)
 	}
 	b, _ := json.Marshal(st)
@@ -649,7 +629,6 @@ func at010HeldBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.checkProbesRevoked(ctx, r.minted())
-	e.refusedConnect(ctx, r.real)
 }
 
 // entries is every entry of the live issue record.

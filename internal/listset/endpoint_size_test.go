@@ -13,7 +13,7 @@ import (
 
 // signedEndpointAccount signs the real account JWT of c the way the issue path would: one scoped key per endpoint, plus
 // revocations revoked user keys. It returns the token and the signing key of each sender.
-func signedEndpointAccount(t *testing.T, c *CompiledEndpoints, revocations int) (string, string, map[string]nkeys.KeyPair) {
+func signedEndpointAccount(t *testing.T, c *Compiled, revocations int) (string, string, map[string]nkeys.KeyPair) {
 	t.Helper()
 	op, claims, apub, err := newAccountClaims()
 	if err != nil {
@@ -47,8 +47,8 @@ func signedEndpointAccount(t *testing.T, c *CompiledEndpoints, revocations int) 
 }
 
 // synthEndpoints is n endpoints of one group, names ep0001..., templates identical but for the name.
-func synthEndpoints(n int) *CompiledEndpoints {
-	c := &CompiledEndpoints{Owner: "acme"}
+func synthEndpoints(n int) *Compiled {
+	c := &Compiled{Owner: "acme"}
 	for i := 1; i <= n; i++ {
 		name := fmt.Sprintf("ep%04d", i)
 		own := "acme.ops." + name
@@ -60,10 +60,10 @@ func synthEndpoints(n int) *CompiledEndpoints {
 	return c
 }
 
-func endpointFixtures(t *testing.T) map[string]*CompiledEndpoints {
-	out := map[string]*CompiledEndpoints{}
+func endpointFixtures(t *testing.T) map[string]*Compiled {
+	out := map[string]*Compiled{}
 	for _, name := range []string{"acme", "allow and deny"} {
-		c, err := CompileEndpoints(endpointVariants(t)[name])
+		c, err := Compile(endpointVariants(t)[name])
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -102,20 +102,20 @@ func TestMeasureEndpointsMatchesSignedAccount(t *testing.T) {
 	}
 }
 
-func TestSizeCheckEndpointsAtTheLimit(t *testing.T) {
+func TestSizeCheckAtTheLimit(t *testing.T) {
 	c := endpointFixtures(t)["acme"]
 	es, err := MeasureEndpoints(c, 0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	exact := es.AccountBytes
-	if ps := SizeCheckEndpoints(c, 0, []ServerLimits{{Server: "edge", MaxAccountJWT: exact}}); len(ps) != 0 {
+	if ps := SizeCheck(c, 0, []ServerLimits{{Server: "edge", MaxAccountJWT: exact}}); len(ps) != 0 {
 		t.Errorf("exactly at the limit refused: %v", ps)
 	}
-	if ps := SizeCheckEndpoints(c, 0, nil); len(ps) != 0 {
+	if ps := SizeCheck(c, 0, nil); len(ps) != 0 {
 		t.Errorf("default server refused: %v", ps)
 	}
-	ps := SizeCheckEndpoints(c, 0, []ServerLimits{{Server: "edge", MaxAccountJWT: exact - 1}, {Server: "ok", MaxAccountJWT: exact}})
+	ps := SizeCheck(c, 0, []ServerLimits{{Server: "edge", MaxAccountJWT: exact - 1}, {Server: "ok", MaxAccountJWT: exact}})
 	if len(ps) != 1 || ps[0].Entry != `account "acme", server "edge"` {
 		t.Fatalf("one byte over: %v", ps)
 	}
@@ -128,7 +128,7 @@ func TestSizeCheckEndpointsAtTheLimit(t *testing.T) {
 
 	// The default server: a list that cannot fit the 1 MiB cap is refused under the name "default".
 	big := synthEndpoints(3000)
-	ps = SizeCheckEndpoints(big, 0, nil)
+	ps = SizeCheck(big, 0, nil)
 	if len(ps) != 1 || ps[0].Entry != `account "acme", server "default"` {
 		t.Fatalf("default over: %v", ps)
 	}
@@ -189,19 +189,19 @@ func TestMeasureEndpointsRevocations(t *testing.T) {
 		t.Errorf("plain %+v, revoked %+v", plain, rev)
 	}
 	tok, _, _ := signedEndpointAccount(t, c, 100)
-	ps := SizeCheckEndpoints(c, 100, []ServerLimits{{Server: "edge", MaxAccountJWT: len(tok) - 50}})
+	ps := SizeCheck(c, 100, []ServerLimits{{Server: "edge", MaxAccountJWT: len(tok) - 50}})
 	if len(ps) != 1 || !strings.Contains(ps[0].Reason, "10 endpoints and 100 revocation entries") {
 		t.Errorf("revocations not counted: %v", ps)
 	}
 }
 
-func TestSizeCheckEndpointsChangesNothingAndSorts(t *testing.T) {
+func TestSizeCheckChangesNothingAndSorts(t *testing.T) {
 	c := endpointFixtures(t)["allow and deny"]
 	before := cloneEndpoints(c)
 	servers := []ServerLimits{{Server: "zeta", MaxAccountJWT: 100, MaxConnectLine: 100}, {Server: "alpha", MaxAccountJWT: 100, MaxConnectLine: 100}}
-	ps := SizeCheckEndpoints(c, 2, servers)
+	ps := SizeCheck(c, 2, servers)
 	if !reflect.DeepEqual(c, before) {
-		t.Error("SizeCheckEndpoints modified its input")
+		t.Error("SizeCheck modified its input")
 	}
 	if len(ps) != 2*(len(c.Endpoints)+1) {
 		t.Fatalf("problems = %d: %v", len(ps), ps)
@@ -216,7 +216,7 @@ func TestSizeCheckEndpointsChangesNothingAndSorts(t *testing.T) {
 	}
 }
 
-func TestSizeCheckEndpointsUserConnectLine(t *testing.T) {
+func TestSizeCheckUserConnectLine(t *testing.T) {
 	c := endpointFixtures(t)["acme"]
 	_, apub, signers := signedEndpointAccount(t, c, 0)
 	e := c.Endpoints[0]
@@ -231,17 +231,17 @@ func TestSizeCheckEndpointsUserConnectLine(t *testing.T) {
 		t.Fatal(err)
 	}
 	exact := len(tok) + ConnectLineOverhead
-	if ps := SizeCheckEndpoints(c, 0, []ServerLimits{{Server: "edge", MaxConnectLine: exact}}); len(ps) != 0 {
+	if ps := SizeCheck(c, 0, []ServerLimits{{Server: "edge", MaxConnectLine: exact}}); len(ps) != 0 {
 		t.Errorf("exactly at the connect line refused: %v", ps)
 	}
-	ps := SizeCheckEndpoints(c, 0, []ServerLimits{{Server: "edge", MaxConnectLine: exact - 1}})
+	ps := SizeCheck(c, 0, []ServerLimits{{Server: "edge", MaxConnectLine: exact - 1}})
 	if len(ps) == 0 {
 		t.Fatal("one byte over not refused")
 	}
 	if want := fmt.Sprintf("sender %s, server \"edge\"", e.Sender); !containsEntry(ps, want) {
 		t.Errorf("no problem %q in %v", want, ps)
 	}
-	if ps := SizeCheckEndpoints(c, 0, []ServerLimits{{Server: "tiny", MaxConnectLine: 10}}); len(ps) != len(c.Endpoints) {
+	if ps := SizeCheck(c, 0, []ServerLimits{{Server: "tiny", MaxConnectLine: 10}}); len(ps) != len(c.Endpoints) {
 		t.Errorf("tiny connect line: %d problems for %d senders", len(ps), len(c.Endpoints))
 	}
 }

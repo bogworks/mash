@@ -18,11 +18,11 @@ import (
 	"github.com/bogworks/mash/internal/policyapply"
 )
 
-// storeKeys is a Keys with an operator key and any number of owner group keys.
+// storeKeys is a Keys with an operator key and any number of endpoint keys (by sender).
 type storeKeys struct {
-	op      nkeys.KeyPair
-	groups  map[string]nkeys.KeyPair
-	signing nkeys.KeyPair // the account signing key (signing.nk); nil when none
+	op        nkeys.KeyPair
+	endpoints map[string]nkeys.KeyPair
+	signing   nkeys.KeyPair // the account signing key (signing.nk); nil when none
 }
 
 func (s storeKeys) Signing() (nkeys.KeyPair, string, error) {
@@ -40,17 +40,17 @@ func (s storeKeys) Operator() (nkeys.KeyPair, string, error) {
 	return kp, pub, err
 }
 
-func (s storeKeys) GroupKey(g string, _ bool) (nkeys.KeyPair, error) {
-	kp, ok := s.groups[g]
+func (s storeKeys) EndpointKey(g string, _ bool) (nkeys.KeyPair, error) {
+	kp, ok := s.endpoints[g]
 	if !ok {
 		return nil, errors.New("no key")
 	}
 	return nkeys.FromSeed(mustSeed(kp))
 }
 
-func (s storeKeys) GroupPublics() (map[string]string, error) {
+func (s storeKeys) EndpointPublics() (map[string]string, error) {
 	out := map[string]string{}
-	for g, kp := range s.groups {
+	for g, kp := range s.endpoints {
 		out[g], _ = kp.PublicKey()
 	}
 	return out, nil
@@ -71,7 +71,7 @@ func (oneJWT) Servers(context.Context) (apply.ServerSet, error) {
 }
 func (oneJWT) Push(context.Context, string, []string) ([]apply.ServerAck, error) { return nil, nil }
 
-func newGroupKey() nkeys.KeyPair { kp, _ := nkeys.CreateAccount(); return kp }
+func newEndpointKey() nkeys.KeyPair { kp, _ := nkeys.CreateAccount(); return kp }
 
 func scopeOf(t *testing.T, ac *jwt.AccountClaims, pub string) *jwt.UserScope {
 	t.Helper()
@@ -88,17 +88,17 @@ func scopeOf(t *testing.T, ac *jwt.AccountClaims, pub string) *jwt.UserScope {
 
 func pubOf(kp nkeys.KeyPair) string { p, _ := kp.PublicKey(); return p }
 
-func TestSignKeepsOtherOwnersGroupKeys(t *testing.T) {
+func TestSignKeepsOtherOwnersEndpointKeys(t *testing.T) {
 	op, _ := nkeys.CreateOperator()
 	acct, _ := nkeys.CreateAccount()
 	apub := pubOf(acct)
-	keys := storeKeys{op: op, groups: map[string]nkeys.KeyPair{
-		"foo.c": newGroupKey(), "foo.gone": newGroupKey(), "bar.d": newGroupKey(),
+	keys := storeKeys{op: op, endpoints: map[string]nkeys.KeyPair{
+		"foo.c.x": newEndpointKey(), "foo.gone.x": newEndpointKey(), "bar.d.x": newEndpointKey(),
 	}}
 	ac := jwt.NewAccountClaims(apub)
-	for _, g := range []string{"foo.c", "foo.gone", "bar.d"} {
+	for _, g := range []string{"foo.c.x", "foo.gone.x", "bar.d.x"} {
 		sc := jwt.NewUserScope()
-		sc.Key, sc.Role = pubOf(keys.groups[g]), g
+		sc.Key, sc.Role = pubOf(keys.endpoints[g]), g
 		sc.Template.Pub.Allow.Add("keep." + g)
 		ac.SigningKeys.AddScopedSigner(sc)
 	}
@@ -131,41 +131,41 @@ func TestSignKeepsOtherOwnersGroupKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The other owner's signer stays, with its own scope.
-	us := scopeOf(t, got, pubOf(keys.groups["bar.d"]))
-	if us.Role != "bar.d" || !slices.Contains([]string(us.Template.Pub.Allow), "keep.bar.d") {
+	us := scopeOf(t, got, pubOf(keys.endpoints["bar.d.x"]))
+	if us.Role != "bar.d.x" || !slices.Contains([]string(us.Template.Pub.Allow), "keep.bar.d.x") {
 		t.Errorf("the other owner's scope changed: %+v", us)
 	}
-	// This owner's group of the list set is there; a group of this owner no longer in the list set is gone.
-	scopeOf(t, got, pubOf(keys.groups["foo.c"]))
-	if _, ok := got.SigningKeys.GetScope(pubOf(keys.groups["foo.gone"])); ok {
-		t.Error("a group of this owner that left the list set still has a valid signer")
+	// This owner's endpoint of the list set is there; an endpoint of this owner no longer in the list set is gone.
+	scopeOf(t, got, pubOf(keys.endpoints["foo.c.x"]))
+	if _, ok := got.SigningKeys.GetScope(pubOf(keys.endpoints["foo.gone.x"])); ok {
+		t.Error("an endpoint of this owner that left the list set still has a valid signer")
 	}
 }
 
 // signerWorld is an account JWT with another tool's scoped signing key (w.plain, the name is historical: it is the
-// foreign key) and another owner's held group key, and an Issuer for owner foo over it.
+// foreign key) and another owner's held endpoint key, and an Issuer for owner foo over it.
 type signerWorld struct {
-	keys        storeKeys
-	acct        string
-	plain       string
-	otherOwner  string
-	iss         *Issuer
-	compiled    *listset.Compiled
-	targetGroup string
+	keys         storeKeys
+	acct         string
+	plain        string
+	otherOwner   string
+	iss          *Issuer
+	compiled     *listset.Compiled
+	targetSender string
 }
 
 func newSignerWorld(t *testing.T) *signerWorld {
 	t.Helper()
 	op, _ := nkeys.CreateOperator()
 	acct, _ := nkeys.CreateAccount()
-	w := &signerWorld{acct: pubOf(acct), plain: pubOf(newGroupKey()), targetGroup: "foo.c"}
-	w.keys = storeKeys{op: op, groups: map[string]nkeys.KeyPair{"foo.c": newGroupKey(), "bar.d": newGroupKey()}}
-	w.otherOwner = pubOf(w.keys.groups["bar.d"])
+	w := &signerWorld{acct: pubOf(acct), plain: pubOf(newEndpointKey()), targetSender: "foo.c.x"}
+	w.keys = storeKeys{op: op, endpoints: map[string]nkeys.KeyPair{"foo.c.x": newEndpointKey(), "bar.d.x": newEndpointKey()}}
+	w.otherOwner = pubOf(w.keys.endpoints["bar.d.x"])
 	ac := jwt.NewAccountClaims(w.acct)
 	addForeignScoped(ac, w.plain)
 	sc := jwt.NewUserScope()
-	sc.Key, sc.Role = w.otherOwner, "bar.d"
-	sc.Template.Pub.Allow.Add("keep.bar.d")
+	sc.Key, sc.Role = w.otherOwner, "bar.d.x"
+	sc.Template.Pub.Allow.Add("keep.bar.d.x")
 	ac.SigningKeys.AddScopedSigner(sc)
 	tok, err := ac.Encode(op)
 	if err != nil {
@@ -206,7 +206,7 @@ func tokOf(t *testing.T, w *signerWorld, plain bool) string {
 		addForeignScoped(ac, w.plain)
 	}
 	sc := jwt.NewUserScope()
-	sc.Key, sc.Role = w.otherOwner, "bar.d"
+	sc.Key, sc.Role = w.otherOwner, "bar.d.x"
 	ac.SigningKeys.AddScopedSigner(sc)
 	tok, err := ac.Encode(w.keys.op)
 	if err != nil {
@@ -215,7 +215,7 @@ func tokOf(t *testing.T, w *signerWorld, plain bool) string {
 	return tok
 }
 
-// addForeignScoped adds a scoped signing key that is not an owner group key of any key store (another issuer's).
+// addForeignScoped adds a scoped signing key that is not an endpoint key of any key store (another issuer's).
 func addForeignScoped(ac *jwt.AccountClaims, key string) {
 	sc := jwt.NewUserScope()
 	sc.Key, sc.Role = key, "other.role"
@@ -228,8 +228,8 @@ func TestSignCarriesEveryPlainSigningKey(t *testing.T) {
 	op, _ := nkeys.CreateOperator()
 	acct, _ := nkeys.CreateAccount()
 	apub := pubOf(acct)
-	plain1, plain2 := pubOf(newGroupKey()), pubOf(newGroupKey())
-	keys := storeKeys{op: op, groups: map[string]nkeys.KeyPair{"foo.c": newGroupKey()}}
+	plain1, plain2 := pubOf(newEndpointKey()), pubOf(newEndpointKey())
+	keys := storeKeys{op: op, endpoints: map[string]nkeys.KeyPair{"foo.c.x": newEndpointKey()}}
 	ac := jwt.NewAccountClaims(apub)
 	ac.SigningKeys.Add(plain1)
 	ac.SigningKeys.Add(plain2)
@@ -274,7 +274,7 @@ func TestSignCarriesEveryPlainSigningKey(t *testing.T) {
 		if _, err := iss.Kept(context.Background(), g); err != nil {
 			t.Errorf("Kept %d: %v", g, err)
 		}
-		if gen, ok := policyapply.GenerationOf(out, []policyapply.Candidate{{Generation: g, Compiled: c, Signers: map[string]string{"foo.c": pubOf(keys.groups["foo.c"])}, Plain: plain}}); !ok || gen != g {
+		if gen, ok := policyapply.GenerationOf(out, []policyapply.Candidate{{Generation: g, Compiled: c, Signers: map[string]string{"foo.c.x": pubOf(keys.endpoints["foo.c.x"])}, Plain: plain}}); !ok || gen != g {
 			t.Errorf("generation %d: the generation read fails with the plain keys carried", g)
 		}
 	}
@@ -298,17 +298,17 @@ func addOrdersKey(ac *jwt.AccountClaims, key string) {
 	ac.SigningKeys.AddScopedSigner(sc)
 }
 
-// worldWith is a signerWorld whose account JWT carries mash's group key foo.c, another owner's bar.d, and the key that
+// worldWith is a signerWorld whose account JWT carries mash's endpoint key foo.c, another owner's bar.d, and the key that
 // add makes.
 func worldWith(t *testing.T, add func(*jwt.AccountClaims, string)) (*signerWorld, string) {
 	t.Helper()
 	w := newSignerWorld(t)
-	foreign := pubOf(newGroupKey())
+	foreign := pubOf(newEndpointKey())
 	ac := jwt.NewAccountClaims(w.acct)
 	add(ac, foreign)
-	for _, g := range []string{"foo.c", "bar.d"} {
+	for _, g := range []string{"foo.c.x", "bar.d.x"} {
 		sc := jwt.NewUserScope()
-		sc.Key, sc.Role = pubOf(w.keys.groups[g]), g
+		sc.Key, sc.Role = pubOf(w.keys.endpoints[g]), g
 		sc.Template.Pub.Allow.Add("old." + g)
 		ac.SigningKeys.AddScopedSigner(sc)
 	}
@@ -369,7 +369,7 @@ func TestSignCarriesAnotherToolsScopedKeyUnchangedOnEveryGeneration(t *testing.T
 			t.Errorf("generation %d: scope %+v", g, us)
 		}
 		scopeOf(t, got, w.otherOwner)
-		if k, err := w.iss.Kept(context.Background(), g); err != nil || k["bar.d"] != w.otherOwner || len(k) != 1 {
+		if k, err := w.iss.Kept(context.Background(), g); err != nil || k["bar.d.x"] != w.otherOwner || len(k) != 1 {
 			t.Errorf("generation %d: Kept %v %v", g, k, err)
 		}
 	}
@@ -385,11 +385,11 @@ func mustLookup(t *testing.T, w *signerWorld) string {
 }
 
 // ADR 0204: a list set that narrows access is signed, not refused, while another tool's scoped key is present; the
-// narrowed template is mash's group key's and the foreign key is unchanged.
+// narrowed template is mash's endpoint key's and the foreign key is unchanged.
 func TestSignSignsANarrowingListSetBesideAnotherToolsScopedKey(t *testing.T) {
 	w, foreign := worldWith(t, addOrdersKey)
 	wide, narrow := compileFoo(t, listset.Shared), compileFoo(t, listset.Closed)
-	if reflect.DeepEqual(wide.Templates, narrow.Templates) {
+	if reflect.DeepEqual(wide.Endpoints, narrow.Endpoints) {
 		t.Fatal("the two list sets compile to the same templates: the test narrows nothing")
 	}
 	base, err := jwt.DecodeAccountClaims(mustLookup(t, w))
@@ -414,9 +414,9 @@ func TestSignSignsANarrowingListSetBesideAnotherToolsScopedKey(t *testing.T) {
 	if have := scopeJSON(t, got, foreign); have != want {
 		t.Errorf("the foreign scope changed:\n got %s\nwant %s", have, want)
 	}
-	us := scopeOf(t, got, pubOf(w.keys.groups["foo.c"]))
-	if !reflect.DeepEqual(us.Template.Permissions, narrow.Templates[0].Permissions) {
-		t.Errorf("mash's group key does not carry the narrowed template: %+v", us.Template.Permissions)
+	us := scopeOf(t, got, pubOf(w.keys.endpoints["foo.c.x"]))
+	if !reflect.DeepEqual(us.Template.Permissions, narrow.Endpoints[0].Permissions) {
+		t.Errorf("mash's endpoint key does not carry the narrowed template: %+v", us.Template.Permissions)
 	}
 }
 
@@ -461,7 +461,7 @@ func TestZoneShapedForeignKeyIsCarriedOnEveryGeneration(t *testing.T) {
 // A zone-shaped foreign key beside another tool's scoped key: both are carried unchanged.
 func TestZoneShapedForeignKeyIsCarriedBesideAnotherForeignKey(t *testing.T) {
 	w, foreign := worldWith(t, addOrdersKey)
-	zone := pubOf(newGroupKey())
+	zone := pubOf(newEndpointKey())
 	base, err := jwt.DecodeAccountClaims(mustLookup(t, w))
 	if err != nil {
 		t.Fatal(err)
@@ -526,8 +526,8 @@ func TestForeignListsAnotherToolsScopedKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	signers := map[string]string{}
-	for _, tpl := range w.compiled.Templates {
-		signers[tpl.Group] = pubOf(w.keys.groups[tpl.Group])
+	for _, ep := range w.compiled.Endpoints {
+		signers[ep.Sender] = pubOf(w.keys.endpoints[ep.Sender])
 	}
 	kept, err := w.iss.Kept(context.Background(), 1)
 	if err != nil {

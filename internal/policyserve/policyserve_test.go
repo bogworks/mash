@@ -101,7 +101,7 @@ func TestNoInboxDetailIsPlainAndShort(t *testing.T) {
 	one := NoInboxDetail([]string{"foo.c.core"})
 	many := NoInboxDetail([]string{"foo.c.a", "foo.c.b", "foo.c.c", "foo.c.d", "foo.c.e"})
 	for _, d := range []string{one, many} {
-		if len(d) > 500 || !strings.Contains(d, "no inbox yet") || !strings.Contains(d, "credential") || !strings.Contains(d, "nothing was pushed") {
+		if len(d) > 500 || !strings.Contains(d, "no inbox yet") || !strings.Contains(d, "nothing was pushed") {
 			t.Errorf("%d bytes: %s", len(d), d)
 		}
 	}
@@ -112,9 +112,6 @@ func TestNoInboxDetailIsPlainAndShort(t *testing.T) {
 
 func TestProductionStepsOnlyCheck(t *testing.T) {
 	ctx := context.Background()
-	if err := (FailClosedDeliverer{}).Deliver(ctx, "foo.c.x", "jwt"); err == nil {
-		t.Error("Deliver succeeded")
-	}
 	c, err := listset.Compile(listset.ListSet{
 		Owner: "foo",
 		Switches: []listset.SwitchEntry{{Group: "foo.c", Verb: listset.Mail, Switch: listset.Closed}, {Group: "foo.c", Verb: listset.Prompt, Switch: listset.Closed},
@@ -124,7 +121,7 @@ func TestProductionStepsOnlyCheck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	with := Provisioner{Keys: groupKeys{"foo.c": "AKEY"}, Sets: []*listset.Compiled{nil, c}}
+	with := Provisioner{Keys: endpointKeys{"foo.c.x": "AKEY"}, Sets: []*listset.Compiled{nil, c}}
 	if err := with.IssueCredential(ctx, "foo.c.x"); err != nil {
 		t.Errorf("an issuable address: %v", err)
 	}
@@ -134,17 +131,17 @@ func TestProductionStepsOnlyCheck(t *testing.T) {
 	if err := with.IssueCredential(ctx, "foo.c.y"); err == nil {
 		t.Error("an address in no list set was accepted")
 	}
-	if err := (Provisioner{Keys: groupKeys{}, Sets: []*listset.Compiled{c}}).IssueCredential(ctx, "foo.c.x"); err == nil {
-		t.Error("an address whose group has no key was accepted")
+	if err := (Provisioner{Keys: endpointKeys{}, Sets: []*listset.Compiled{c}}).IssueCredential(ctx, "foo.c.x"); err == nil {
+		t.Error("an address whose endpoint has no key was accepted")
 	}
 }
 
-// groupKeys is a Keys that holds only the public keys of the owner groups.
-type groupKeys map[string]string
+// endpointKeys is a Keys that holds only the public keys of endpoints.
+type endpointKeys map[string]string
 
-func (groupKeys) Operator() (nkeys.KeyPair, string, error)     { return nil, "", errors.New("none") }
-func (groupKeys) GroupKey(string, bool) (nkeys.KeyPair, error) { return nil, errors.New("none") }
-func (g groupKeys) GroupPublics() (map[string]string, error)   { return g, nil }
+func (endpointKeys) Operator() (nkeys.KeyPair, string, error)        { return nil, "", errors.New("none") }
+func (endpointKeys) EndpointKey(string, bool) (nkeys.KeyPair, error) { return nil, errors.New("none") }
+func (g endpointKeys) EndpointPublics() (map[string]string, error)   { return g, nil }
 
 func mustSeed(kp nkeys.KeyPair) []byte {
 	s, err := kp.Seed()

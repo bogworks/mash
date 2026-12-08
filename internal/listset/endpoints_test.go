@@ -10,8 +10,8 @@ import (
 	"github.com/nats-io/jwt/v2"
 )
 
-func cloneEndpoints(c *CompiledEndpoints) *CompiledEndpoints {
-	out := &CompiledEndpoints{Owner: c.Owner}
+func cloneEndpoints(c *Compiled) *Compiled {
+	out := &Compiled{Owner: c.Owner}
 	for _, e := range c.Endpoints {
 		var p jwt.Permissions
 		p.Pub.Allow = slices.Clone(e.Permissions.Pub.Allow)
@@ -23,7 +23,7 @@ func cloneEndpoints(c *CompiledEndpoints) *CompiledEndpoints {
 	return out
 }
 
-func endpointOf(c *CompiledEndpoints, sender string) *EndpointTemplate {
+func endpointOf(c *Compiled, sender string) *EndpointTemplate {
 	for i := range c.Endpoints {
 		if c.Endpoints[i].Sender == sender {
 			return &c.Endpoints[i]
@@ -83,48 +83,10 @@ func endpointVariants(t *testing.T) map[string]ListSet {
 	}
 }
 
-func TestEndpointsEquivalentToTagPath(t *testing.T) {
+func TestEndpointTemplatesHaveNoTemplateFunctions(t *testing.T) {
 	for name, ls := range endpointVariants(t) {
 		t.Run(name, func(t *testing.T) {
-			c, err := Compile(ls)
-			if err != nil {
-				t.Fatalf("Compile: %v", err)
-			}
-			ce, err := CompileEndpoints(ls)
-			if err != nil {
-				t.Fatalf("CompileEndpoints: %v", err)
-			}
-			m, err := validate(ls)
-			if err != nil {
-				t.Fatal(err)
-			}
-			universe := universeOf(m) // the named addresses plus probes
-			if len(ce.Endpoints) != len(m.senders) {
-				t.Fatalf("%d endpoints for %d senders", len(ce.Endpoints), len(m.senders))
-			}
-			for _, s := range m.senders {
-				want, err := ReachOf(c, s.addr.String(), universe)
-				if err != nil {
-					t.Fatal(err)
-				}
-				got, err := ReachOfEndpoint(ce, s.addr.String(), universe)
-				if err != nil {
-					t.Fatal(err)
-				}
-				for _, v := range Verbs {
-					if !slices.Equal(got[v], want[v]) {
-						t.Errorf("%s %s: endpoint %v, tag path %v", s.addr, v, got[v], want[v])
-					}
-				}
-			}
-		})
-	}
-}
-
-func TestEndpointTemplatesHaveNoTemplateFunctionsOrTags(t *testing.T) {
-	for name, ls := range endpointVariants(t) {
-		t.Run(name, func(t *testing.T) {
-			ce, err := CompileEndpoints(ls)
+			ce, err := Compile(ls)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -140,49 +102,49 @@ func TestEndpointTemplatesHaveNoTemplateFunctionsOrTags(t *testing.T) {
 	}
 }
 
-func TestCheckEndpointsRefusals(t *testing.T) {
+func TestCheckRefusals(t *testing.T) {
 	ls := endpointVariants(t)["allow exception"]
-	good, err := CompileEndpoints(ls)
+	good, err := Compile(ls)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := CheckEndpoints(ls, good); err != nil {
+	if err := Check(ls, good); err != nil {
 		t.Fatalf("good output refused: %v", err)
 	}
 	const alice = "acme.ops.alice"
 	cases := []struct {
 		name   string
-		mutate func(*CompiledEndpoints)
+		mutate func(*Compiled)
 		want   string
 	}{
-		{"extra line outside the lists", func(c *CompiledEndpoints) {
+		{"extra line outside the lists", func(c *Compiled) {
 			e := endpointOf(c, alice)
 			e.Permissions.Pub.Allow = append(e.Permissions.Pub.Allow, "agents.mail.acme.*.*")
 		}, "agents.mail.acme.*.*"},
-		{"missing fixed grant", func(c *CompiledEndpoints) {
+		{"missing fixed grant", func(c *Compiled) {
 			e := endpointOf(c, alice)
 			e.Permissions.Pub.Allow = slices.DeleteFunc(e.Permissions.Pub.Allow, func(l string) bool { return l == "$SRV.>" })
 		}, "required publish grant"},
-		{"duplicate endpoint", func(c *CompiledEndpoints) {
+		{"duplicate endpoint", func(c *Compiled) {
 			c.Endpoints = append(c.Endpoints, *endpointOf(c, alice))
 		}, "appears twice"},
-		{"name function line", func(c *CompiledEndpoints) {
+		{"mustache in a subscribe line", func(c *Compiled) {
 			e := endpointOf(c, alice)
-			e.Permissions.Sub.Allow = append(e.Permissions.Sub.Allow, "agents.prompt.acme.ops.{{name()}}")
+			e.Permissions.Sub.Allow = append(e.Permissions.Sub.Allow, "agents.prompt.acme.ops.{{x()}}")
 		}, "no template functions"},
-		{"tag function line", func(c *CompiledEndpoints) {
+		{"mustache in a publish line", func(c *Compiled) {
 			e := endpointOf(c, alice)
-			e.Permissions.Pub.Allow = append(e.Permissions.Pub.Allow, "agents.mail.acme.{{tag(allow)}}")
+			e.Permissions.Pub.Allow = append(e.Permissions.Pub.Allow, "agents.mail.acme.{{y(z)}}")
 		}, "no template functions"},
-		{"missing endpoint", func(c *CompiledEndpoints) { c.Endpoints = c.Endpoints[1:] }, "has no endpoint template"},
-		{"not a sender", func(c *CompiledEndpoints) {
+		{"missing endpoint", func(c *Compiled) { c.Endpoints = c.Endpoints[1:] }, "has no endpoint template"},
+		{"not a sender", func(c *Compiled) {
 			e := *endpointOf(c, alice)
 			e.Sender = "acme.ops.mallory"
 			c.Endpoints = append(c.Endpoints, e)
 		}, "is not a sender"},
-		{"wrong name", func(c *CompiledEndpoints) { endpointOf(c, alice).Name = "bob" }, "instance part"},
-		{"wrong owner", func(c *CompiledEndpoints) { c.Owner = "other" }, "owner"},
-		{"reach not given by the lists", func(c *CompiledEndpoints) {
+		{"wrong name", func(c *Compiled) { endpointOf(c, alice).Name = "bob" }, "instance part"},
+		{"wrong owner", func(c *Compiled) { c.Owner = "other" }, "owner"},
+		{"reach not given by the lists", func(c *Compiled) {
 			e := endpointOf(c, alice)
 			e.Permissions.Pub.Allow = slices.DeleteFunc(e.Permissions.Pub.Allow, func(l string) bool { return l == "agents.mail.acme.dev.*" })
 		}, "which its lists"},
@@ -191,7 +153,7 @@ func TestCheckEndpointsRefusals(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			c := cloneEndpoints(good)
 			tc.mutate(c)
-			err := CheckEndpoints(ls, c)
+			err := Check(ls, c)
 			var ce *CheckError
 			if !errors.As(err, &ce) {
 				t.Fatalf("want *CheckError, got %T %v", err, err)
@@ -201,26 +163,26 @@ func TestCheckEndpointsRefusals(t *testing.T) {
 			}
 		})
 	}
-	if err := CheckEndpoints(ls, nil); err == nil {
+	if err := Check(ls, nil); err == nil {
 		t.Error("nil accepted")
 	}
 	bad := cloneListSet(ls)
 	bad.Owner = ""
 	var ve *ValidationError
-	if _, err := CompileEndpoints(bad); !errors.As(err, &ve) {
+	if _, err := Compile(bad); !errors.As(err, &ve) {
 		t.Errorf("want *ValidationError, got %T %v", err, err)
 	}
 }
 
-func TestCompileEndpointsDeterministicAndPure(t *testing.T) {
+func TestCompileDeterministicAndPure(t *testing.T) {
 	for name, ls := range endpointVariants(t) {
 		t.Run(name, func(t *testing.T) {
 			before := cloneListSet(ls)
-			a, err := CompileEndpoints(ls)
+			a, err := Compile(ls)
 			if err != nil {
 				t.Fatal(err)
 			}
-			b, err := CompileEndpoints(ls)
+			b, err := Compile(ls)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -228,7 +190,7 @@ func TestCompileEndpointsDeterministicAndPure(t *testing.T) {
 				t.Error("two compiles differ")
 			}
 			if !reflect.DeepEqual(before, cloneListSet(ls)) {
-				t.Error("CompileEndpoints modified the list set")
+				t.Error("Compile modified the list set")
 			}
 			if !slices.IsSortedFunc(a.Endpoints, func(x, y EndpointTemplate) int { return strings.Compare(x.Sender, y.Sender) }) {
 				t.Error("endpoints not sorted by sender")
@@ -240,7 +202,7 @@ func TestCompileEndpointsDeterministicAndPure(t *testing.T) {
 // Two endpoints of one group differ only by the lines that carry the sender's name and by their exceptions.
 func TestEndpointsOfOneGroupDifferOnlyByNameAndExceptions(t *testing.T) {
 	ls := endpointVariants(t)["allow exception"] // alice has an allow exception, bob none
-	ce, err := CompileEndpoints(ls)
+	ce, err := Compile(ls)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -273,7 +235,7 @@ func TestEndpointsOfOneGroupDifferOnlyByNameAndExceptions(t *testing.T) {
 
 func TestEndpointDenyExceptionLines(t *testing.T) {
 	ls := endpointVariants(t)["deny of a rule-reached address"]
-	ce, err := CompileEndpoints(ls)
+	ce, err := Compile(ls)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -38,8 +38,7 @@ func set1() listset.ListSet {
 	}
 }
 
-// set2 closes mail (a template change, so a probe with the old tags is refused) and takes core's allow of docs away
-// (a tag change, so only the old credential's revocation refuses it).
+// set2 closes mail and takes core's allow of docs away: both are template changes of the endpoints concerned.
 func set2() listset.ListSet {
 	ls := set1()
 	ls.Base = 1
@@ -51,7 +50,7 @@ func set2() listset.ListSet {
 type keys struct {
 	acct    nkeys.KeyPair
 	acctPub string
-	signers map[string]string // group -> scoped key public
+	signers map[string]string // sender -> public key of the endpoint's own scoped key
 	revoked string            // a user public key
 }
 
@@ -68,9 +67,21 @@ func newKeys(t *testing.T) keys {
 	}
 	up, _ := u.PublicKey()
 	k := keys{acct: kp, acctPub: pub, signers: map[string]string{}, revoked: up}
-	sk, _ := nkeys.CreateAccount()
-	k.signers["foo.c"], _ = sk.PublicKey()
+	for _, sender := range []string{"foo.c.core", "foo.c.docs", "foo.c.sdk"} {
+		k.signerOf(sender)
+	}
 	return k
+}
+
+// signerOf is the public key of the endpoint's own scoped key, made on first use.
+func (k keys) signerOf(sender string) string {
+	if pub, ok := k.signers[sender]; ok {
+		return pub
+	}
+	sk, _ := nkeys.CreateAccount()
+	pub, _ := sk.PublicKey()
+	k.signers[sender] = pub
+	return pub
 }
 
 // trust is the trust of the test worlds: the account key signs every record, so it is the accepted issuer.
@@ -83,23 +94,28 @@ func (k keys) trust(t *testing.T) apply.Trust {
 	return tr
 }
 
-// build makes an account JWT carrying c's templates as scoped keys (role = group) and the revoked keys.
+// build makes an account JWT carrying c's endpoint templates as scoped keys (role = sender) and the revoked keys.
 func (k keys) build(t *testing.T, c *listset.Compiled, revoked ...string) string {
 	t.Helper()
 	return k.buildWith(t, c, k.signers, nil, revoked...)
 }
 
-// buildWith is build with the given scoped signer keys per group, and extra plain signing keys.
+// buildWith is build with the given scoped signer keys per sender, and extra plain signing keys.
 func (k keys) buildWith(t *testing.T, c *listset.Compiled, signers map[string]string, extra []string, revoked ...string) string {
 	t.Helper()
 	claims := jwt.NewAccountClaims(k.acctPub)
 	for _, e := range extra {
 		claims.SigningKeys.Add(e)
 	}
-	for _, tpl := range c.Templates {
+	for _, tpl := range c.Endpoints {
 		sc := jwt.NewUserScope()
-		sc.Key = signers[tpl.Group]
-		sc.Role = tpl.Group
+		sc.Key = signers[tpl.Sender]
+		if sc.Key == "" {
+			sk, _ := nkeys.CreateAccount()
+			sc.Key, _ = sk.PublicKey()
+			signers[tpl.Sender] = sc.Key
+		}
+		sc.Role = tpl.Sender
 		sc.Template.Permissions = tpl.Permissions
 		claims.SigningKeys.AddScopedSigner(sc)
 	}
@@ -220,7 +236,7 @@ func (f *fakeCluster) set(server, tok string) {
 	f.mu.Unlock()
 }
 
-// fakeProber refuses a probe unless the server's held generation still reaches the receiver with the probe's tags.
+// fakeProber refuses a probe unless the server's held generation still reaches the receiver for the probe's sender.
 type fakeProber struct {
 	cluster *fakeCluster
 	byGen   map[uint64]*listset.Compiled
@@ -241,16 +257,10 @@ func (p fakeProber) Refused(_ context.Context, server string, probe ProbeCred, _
 	if !ok {
 		return false, errors.New("unknown generation")
 	}
-	c := &listset.Compiled{Owner: p.byGen[g].Owner, Templates: p.byGen[g].Templates}
-	for _, u := range p.byGen[g].Users {
-		if u.Sender == probe.Sender {
-			u.Name, u.Tags = probe.Name, probe.Tags
-		}
-		c.Users = append(c.Users, u)
-	}
+	c := p.byGen[g]
 	var universe []string
-	for _, u := range c.Users {
-		universe = append(universe, u.Sender)
+	for _, e := range c.Endpoints {
+		universe = append(universe, e.Sender)
 	}
 	reach, err := listset.ReachOf(c, probe.Sender, universe)
 	if err != nil {

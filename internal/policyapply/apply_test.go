@@ -3,11 +3,8 @@ package policyapply
 import (
 	"context"
 	"errors"
-	"strings"
 	"testing"
-	"time"
 
-	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/listset"
 )
 
@@ -18,16 +15,9 @@ func applyWorld(t *testing.T) (*world, *MemLedger, ApplyDeps) {
 	set := set1()
 	l := NewMemLedgerWith(w.rec1(), InForceDetail{JWT: w.j1, ListSet: &set})
 	in := w.run(l, set2(), "bytes-2")
-	rec := &MemIssueRecord{}
-	if err := rec.Add(context.Background(), IssueEntry{Address: "foo.c.core", PublicKey: w.k.revoked, Purpose: PurposeIssue, IssuedAt: time.Unix(1000, 0)}); err != nil {
-		t.Fatal(err)
-	}
 	return w, l, ApplyDeps{
-		IssueRecord: rec, Ledger: l, Cluster: w.cluster, Prober: w.prober, Witnesses: w.wit, Signer: in.Signer,
+		Ledger: l, Cluster: w.cluster, Prober: w.prober, Witnesses: w.wit, Signer: in.Signer,
 		Account: w.k.acctPub, Trust: w.k.trust(t), Signers: w.k.signers, Now: fixedNow,
-		AfterPush: func(context.Context) (map[string][]string, []string, string, error) {
-			return map[string][]string{"foo.c.core": {w.k.revoked}}, nil, w.k.build(t, w.c2, w.k.revoked), nil
-		},
 	}
 }
 
@@ -37,24 +27,10 @@ func applyReq() ApplyRequest {
 
 func TestApplyApplied(t *testing.T) {
 	w, l, deps := applyWorld(t)
-	deps.Inventory = 0
 	var signed string
-	// The JWT in force is the final one AfterPush returns (it may be built a second after the target).
-	if inner := deps.AfterPush; inner != nil {
-		deps.AfterPush = func(ctx context.Context) (map[string][]string, []string, string, error) {
-			rev, nc, final, err := inner(ctx)
-			if final != "" {
-				signed = final
-			}
-			return rev, nc, final, err
-		}
-	}
 	deps.Signer = withSign(deps.Signer, func(rec listset.Record, c *listset.Compiled) (string, error) {
-		tok := w.k.build(t, c, w.k.revoked)
-		if signed == "" {
-			signed = tok
-		}
-		return tok, nil
+		signed = w.k.build(t, c)
+		return signed, nil
 	})
 	st, err := Apply(context.Background(), applyReq(), deps)
 	if err != nil {
@@ -122,7 +98,6 @@ func TestApplyFirstGeneration(t *testing.T) {
 	w, _, deps := applyWorld(t)
 	l := NewMemLedger(listset.Record{})
 	deps.Ledger = l
-	deps.AfterPush = nil
 	deps.Signer = withSign(deps.Signer, func(_ listset.Record, c *listset.Compiled) (string, error) { return w.k.build(t, c), nil })
 	req := ApplyRequest{ListSet: set1(), Received: []byte("bytes-1"), Generation: 1}
 	st, err := Apply(context.Background(), req, deps)
@@ -210,7 +185,7 @@ func (l statusLedger) LatestStatus(context.Context) (Status, bool, error) {
 func TestApplyReplayIsStaleBase(t *testing.T) {
 	w, l, deps := applyWorld(t)
 	deps.Signer = withSign(deps.Signer, func(_ listset.Record, c *listset.Compiled) (string, error) {
-		return w.k.build(t, c, w.k.revoked), nil
+		return w.k.build(t, c), nil
 	})
 	if st, err := Apply(context.Background(), applyReq(), deps); err != nil || st.State != StateApplied {
 		t.Fatalf("%+v %v", st, err)
@@ -238,120 +213,6 @@ func TestApplyReplayIsStaleBase(t *testing.T) {
 	}
 }
 
-// Apply refuses, before pushing anything, an old-key inventory that is missing or incomplete (ADR 0113, ADR 0114).
-func TestApplyRefusesIncompleteInventory(t *testing.T) {
-	cases := map[string]func(t *testing.T, w *world, deps *ApplyDeps){
-		"no record for a credential-only sender": func(_ *testing.T, _ *world, d *ApplyDeps) { d.IssueRecord = nil },
-		"record holds none for the sender":       func(_ *testing.T, _ *world, d *ApplyDeps) { d.IssueRecord = &MemIssueRecord{} },
-		"a credential without an issue time": func(t *testing.T, w *world, d *ApplyDeps) {
-			rec := &MemIssueRecord{}
-			if err := rec.Add(context.Background(), IssueEntry{Address: "foo.c.core", PublicKey: w.k.revoked, Purpose: PurposeIssue}); err != nil {
-				t.Fatal(err)
-			}
-			d.IssueRecord = rec
-		},
-		"a revoked credential without an issue time": func(t *testing.T, w *world, d *ApplyDeps) {
-			rec := &MemIssueRecord{}
-			at := time.Unix(1500, 0)
-			if err := rec.Add(context.Background(), IssueEntry{Address: "foo.c.core", PublicKey: w.k.revoked, Purpose: PurposeIssue, RevokedAt: &at}); err != nil {
-				t.Fatal(err)
-			}
-			d.IssueRecord = rec
-		},
-	}
-	for name, mod := range cases {
-		t.Run(name, func(t *testing.T) {
-			w, l, deps := applyWorld(t)
-			mod(t, w, &deps)
-			pushed := false
-			deps.Signer = withSign(deps.Signer, func(listset.Record, *listset.Compiled) (string, error) {
-				pushed = true
-				return "", errors.New("signed")
-			})
-			if _, err := Apply(context.Background(), applyReq(), deps); !errors.Is(err, ErrIncompleteInventory) {
-				t.Fatalf("err = %v", err)
-			}
-			if pushed {
-				t.Error("something was signed before the refusal")
-			}
-			if rec, _ := l.InForce(); rec.Generation != 1 {
-				t.Errorf("in force = %d", rec.Generation)
-			}
-		})
-	}
-}
-
-// With the record, OldKeys carries each credential key with its issue time, an already revoked key included: the gate
-// must see that a server's revocation of it is not older than the credential.
-func TestOldKeysFromRecord(t *testing.T) {
-	w, _, deps := applyWorld(t)
-	rec := deps.IssueRecord.(*MemIssueRecord)
-	ctx := context.Background()
-	at := time.Unix(2000, 0)
-	for _, e := range []IssueEntry{
-		{Address: "foo.c.core", PublicKey: "UREV", Purpose: PurposeRotation, IssuedAt: at},
-		{Address: "foo.c.core", PublicKey: "UPROBE", Purpose: PurposeProbe},
-		{Address: "foo.c.docs", PublicKey: "UDOCS", Purpose: PurposeIssue, IssuedAt: at},
-		{Address: "admin", PublicKey: "UADM", Purpose: PurposeIssue},
-	} {
-		if err := rec.Add(ctx, e); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := rec.MarkRevoked(ctx, "UREV", at); err != nil {
-		t.Fatal(err)
-	}
-	prev, _ := listset.Compile(set1())
-	got, err := oldKeysFromRecord(ctx, rec, prev, set2())
-	if err != nil {
-		t.Fatal(err)
-	}
-	core := got["foo.c.core"]
-	if len(core) != 2 {
-		t.Fatalf("core = %+v", core)
-	}
-	for _, k := range core {
-		switch {
-		case k.PublicKey == w.k.revoked && k.IssuedAt.Equal(time.Unix(1000, 0)):
-		case k.PublicKey == "UREV" && k.IssuedAt.Equal(at):
-		default:
-			t.Errorf("unexpected core key %+v", k)
-		}
-	}
-	if k := got["foo.c.docs"]; len(k) != 1 || k[0].PublicKey != "UDOCS" {
-		t.Errorf("docs = %+v", k)
-	}
-	if _, has := got["admin"]; has {
-		t.Error("a record entry of no sender is inventory")
-	}
-}
-
-// OldKeys carries the greatest issue time of a key's revisions, and an incomplete history refuses the inventory.
-func TestOldKeysFromAdminRecordUsesMaxIssued(t *testing.T) {
-	w, _, _ := applyWorld(t)
-	ctx := context.Background()
-	f := &fakeIssued{}
-	r := NewAdminIssueRecord(f)
-	future := time.Unix(4_000_000_000, 0)
-	for _, at := range []time.Time{future, time.Unix(1000, 0)} {
-		if err := r.Add(ctx, IssueEntry{Address: "foo.c.core", PublicKey: w.k.revoked, Purpose: PurposeIssue, IssuedAt: at}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	prev, _ := listset.Compile(set1())
-	got, err := oldKeysFromRecord(ctx, r, prev, set2())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if k := got["foo.c.core"]; len(k) != 1 || !k[0].IssuedAt.Equal(future) {
-		t.Errorf("core = %+v, want the future issue time", k)
-	}
-	f.histErr = map[string]error{w.k.revoked: &admin.IncompleteHistoryError{Key: w.k.revoked}}
-	if _, err := oldKeysFromRecord(ctx, r, prev, set2()); !errors.Is(err, ErrIncompleteInventory) {
-		t.Errorf("incomplete history: err = %v", err)
-	}
-}
-
 // dropTargetPushes is how many pushes a server loses: the target and its forward re-push.
 const dropTargetPushes = 2
 
@@ -366,41 +227,6 @@ func TestApplyWithoutProvisionerStaysPending(t *testing.T) {
 		t.Error("pending was cleared")
 	}
 	noOlderPush(t, w)
-}
-
-// A retry after an earlier revocation that was too early: the old key is already marked revoked in the record, but a
-// credential for it was issued with a time after that revocation. The key stays in the inventory with its issue time,
-// so the gate sees the revocation on the servers is older than the credential and the change is not applied.
-func TestApplyRevokedFutureDatedOldKeyFailsTheGate(t *testing.T) {
-	w, l, deps := applyWorld(t)
-	ctx := context.Background()
-	const future = time.Hour
-	issued := time.Now().Add(future)
-	rec := &MemIssueRecord{}
-	if err := rec.Add(ctx, IssueEntry{Address: "foo.c.core", PublicKey: w.k.revoked, Purpose: PurposeIssue, IssuedAt: issued}); err != nil {
-		t.Fatal(err)
-	}
-	if err := rec.MarkRevoked(ctx, w.k.revoked, time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	deps.IssueRecord = rec
-	st, err := Apply(ctx, applyReq(), deps)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if st.State == StateApplied || st.InForce {
-		t.Fatalf("applied although the revocation is older than the credential: %+v", st)
-	}
-	var named bool
-	for _, f := range st.Failing {
-		named = named || (f.Check == CheckRevoked && strings.Contains(f.Detail, "older than the credential"))
-	}
-	if !named {
-		t.Errorf("the early revocation is not named: %+v", st.Failing)
-	}
-	if got, _ := l.InForce(); got.Generation != 1 {
-		t.Errorf("in force = %d", got.Generation)
-	}
 }
 
 // A list set with the content in force is refused as unchanged before anything is signed or pushed; the record in

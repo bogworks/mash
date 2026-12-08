@@ -32,7 +32,7 @@ var _ IssuedAdmin = (*admin.Admin)(nil)
 // AdminIssueRecord is the IssueRecord of the live path: it keeps the entries in mash's issue record (the mash-issued
 // bucket) through the admin connection that issues users.
 //
-// Mapping. An entry's Address, PublicKey, Tags, Generation and Purpose are stored as they are, its Kind is
+// Mapping. An entry's Address, PublicKey, Generation and Purpose are stored as they are, its Kind is
 // store.IssuedEndpoint and its Owner is the owner part of the address (the middle part of a three-part address, else
 // empty, which the admin fills with its own owner). IssuedAt is stored as RFC 3339 in UTC. Expires is NOT stored:
 // the record has no expiry, so a probe's expiry lives in its JWT only and entries read back with a zero Expires.
@@ -60,7 +60,6 @@ func (r *AdminIssueRecord) Add(ctx context.Context, e IssueEntry) error {
 		Address:    e.Address,
 		Owner:      ownerOf(e.Address),
 		Kind:       store.IssuedEndpoint,
-		Tags:       append([]string{}, e.Tags...),
 		Generation: int(e.Generation),
 		Purpose:    string(e.Purpose),
 	}
@@ -124,39 +123,6 @@ func (r *AdminIssueRecord) All(ctx context.Context) ([]IssueEntry, error) {
 	return out, nil
 }
 
-// AllMaxIssued is All for the old-key inventory: for each issue or rotation key, revoked or not, IssuedAt is the
-// greatest issue time over every retained revision of the key, not the latest revision's (ADR 0115). A revocation
-// refuses a user JWT only when it is at or after the JWT's issue time, so it must be at or after the latest-dated one,
-// a future-dated one included. A key whose retained history cannot be shown complete (*admin.IncompleteHistoryError),
-// that is at the history cap (admin.IssuedTimes.Truncated, so an older, later-dated revision may have been dropped),
-// has none, or has a revision without a readable time, is refused with ErrIncompleteInventory. A revoked key is
-// included because an earlier revocation may be older than a later-dated credential, which the gate must see; probes
-// are returned as All returns them: they are not inventory.
-func (r *AdminIssueRecord) AllMaxIssued(ctx context.Context) ([]IssueEntry, error) {
-	all, err := r.All(ctx)
-	if err != nil {
-		return nil, err
-	}
-	for i, e := range all {
-		if !revocable(e) {
-			continue
-		}
-		t, found, err := r.admin.IssuedHistoryByKey(ctx, e.PublicKey)
-		switch {
-		case err != nil:
-			return nil, fmt.Errorf("%w: the issue history of %s of %s: %w", ErrIncompleteInventory, e.PublicKey, e.Address, err)
-		case !found:
-			return nil, fmt.Errorf("%w: the issue record has no history of %s of %s", ErrIncompleteInventory, e.PublicKey, e.Address)
-		case t.Truncated:
-			return nil, fmt.Errorf("%w: the issue history of %s of %s is at the bucket's cap, so an older issue time may be dropped", ErrIncompleteInventory, e.PublicKey, e.Address)
-		}
-		if t.Max.After(e.IssuedAt) {
-			all[i].IssuedAt = t.Max
-		}
-	}
-	return all, nil
-}
-
 func entryOf(s store.Issued) (IssueEntry, error) {
 	if s.Generation < 0 {
 		return IssueEntry{}, fmt.Errorf("issue record %s: negative generation", s.PublicKey)
@@ -164,9 +130,6 @@ func entryOf(s store.Issued) (IssueEntry, error) {
 	e := IssueEntry{
 		Address: s.Address, PublicKey: s.PublicKey, Purpose: Purpose(s.EffectivePurpose()),
 		Generation: uint64(s.Generation),
-	}
-	if len(s.Tags) > 0 {
-		e.Tags = append([]string{}, s.Tags...)
 	}
 	if s.IssuedAt != "" {
 		t, err := time.Parse(time.RFC3339, s.IssuedAt)

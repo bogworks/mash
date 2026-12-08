@@ -38,24 +38,22 @@ func at014Target() listset.ListSet {
 
 func TestNewOrderAT014(t *testing.T) {
 	c1, c2 := compile(t, at014Prev()), compile(t, at014Target())
-	e, err := NewExpect(c1, c2, nil)
+	e, err := NewExpect(c1, c2)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// The previous owner line is shared, so it would have reached foo.c.new: Expect must hold core's removed reach.
 	found := false
-	for _, r := range append(append([]RemovedReach{}, e.Removed...), e.CredentialOnly...) {
+	for _, r := range e.Removed {
 		if r.Sender == "foo.c.core" && r.Receiver == "foo.c.new" && r.Verb == listset.Mail {
 			found = true
 		}
 	}
 	if !found {
-		t.Fatalf("Expect misses core's reach to the new address: %+v %+v", e.Removed, e.CredentialOnly)
+		t.Fatalf("Expect misses core's reach to the new address: %+v", e.Removed)
 	}
-	// The target adds a tag-driven deny line that core's old tags cannot expand, so its old credential cannot be
-	// probed: the reach is credential-only and the gate probes the target credential.
-	if len(e.Removed) != 0 || len(e.CredentialOnly) == 0 {
-		t.Errorf("removed = %+v credential only = %+v", e.Removed, e.CredentialOnly)
+	if len(e.Removed) == 0 {
+		t.Errorf("removed = %+v", e.Removed)
 	}
 	o := NewOrder(c1, c2, e)
 	wantNew := []NewAddress{{Address: "foo.c.new", MustRefuse: []string{"foo.c.core"}}}
@@ -73,7 +71,7 @@ func TestNewOrderNoRefuser(t *testing.T) {
 	ls := at014Target()
 	ls.Senders = []listset.SenderLists{{Sender: "foo.c.core"}, {Sender: "foo.c.docs"}, {Sender: "foo.c.new"}}
 	c2 := compile(t, ls)
-	e, err := NewExpect(c1, c2, nil)
+	e, err := NewExpect(c1, c2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +110,7 @@ func TestSenderPassed(t *testing.T) {
 		t.Error("a sender-specific failure counts against that sender only")
 	}
 	wide := ok
-	wide.Failing = []Failure{{Server: "s2", Check: CheckRevoked}}
+	wide.Failing = []Failure{{Server: "s2", Check: CheckGeneration}}
 	if SenderPassed(wide, "foo.c.core") || SenderPassed(wide, "foo.c.docs") {
 		t.Error("a server-wide failure counts against every sender")
 	}
@@ -237,7 +235,7 @@ type world14 struct {
 
 func newWorld14(t *testing.T) *world14 { return newWorld14For(t, at014Target()) }
 
-// newWorld14For is the world of AT-014 with target as the submitted list set. Core's old key is revoked by the change.
+// newWorld14For is the world of AT-014 with target as the submitted list set.
 func newWorld14For(t *testing.T, target listset.ListSet) *world14 {
 	t.Helper()
 	w := &world14{k: newKeys(t), ev: &events{}}
@@ -252,11 +250,10 @@ func newWorld14For(t *testing.T, target listset.ListSet) *world14 {
 	w.in = RunInput{
 		Cluster: evCluster{cl, w.ev}, Prober: evProber{prober, w.ev}, Witnesses: witnessesFor(servers, "foo.c.core", "foo.c.docs"),
 		Ledger: evLedger{w.ledger, w.ev}, Account: w.k.acctPub, Trust: w.k.trust(t), ListSet: target, Received: []byte("x"),
-		Previous: w.c1, Now: fixedNow, RevokedKeys: []string{w.k.revoked},
+		Previous: w.c1, Now: fixedNow,
 		Signers: w.k.signers, PreviousSigners: w.k.signers,
-		OldKeys: map[string][]OldKey{"foo.c.core": {{PublicKey: w.k.revoked}}, "foo.c.docs": {}},
 		Signer: SignerFuncs{
-			SignFn: func(_ listset.Record, c *listset.Compiled) (string, error) { return w.k.build(t, c, w.k.revoked), nil },
+			SignFn: func(_ listset.Record, c *listset.Compiled) (string, error) { return w.k.build(t, c), nil },
 		},
 	}
 	return w

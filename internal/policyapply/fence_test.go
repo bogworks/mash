@@ -10,34 +10,10 @@ import (
 
 var errFenced = errors.New("lock expired")
 
-// fenceRevoker records each revocation and makes the servers hold the target with the keys revoked.
-type fenceRevoker struct {
-	w  *world14
-	t  *testing.T
-	ev *events
-}
-
-func (r fenceRevoker) Revoke(_ context.Context, pubs []string) (string, error) {
-	r.ev.add("revoke")
-	tok := r.w.k.build(r.t, r.w.c2, append([]string{r.w.k.revoked}, pubs...)...)
-	for _, s := range r.w.cl.names {
-		r.w.cl.set(s, tok)
-	}
-	return tok, nil
-}
-
-// fenceWorld is the world of AT-014 with a Provisioner and an AfterPush that revokes the keys of foo.c.core through
-// the RotationsAfterPush Revoker, and a hook that records what it is asked and refuses the nth call of label refuse.
+// fenceWorld is the world of AT-014 with a hook that records what it is asked and refuses the nth call of label refuse.
 func fenceWorld(t *testing.T, refuse string, nth int) (*world14, *events) {
 	t.Helper()
 	w := newWorld14(t)
-	rec := &MemIssueRecord{}
-	if err := rec.Add(context.Background(), IssueEntry{Address: "foo.c.core", PublicKey: userPub(t), Purpose: PurposeIssue, IssuedAt: fixedNow()}); err != nil {
-		t.Fatal(err)
-	}
-	plan := &RotationPlan{Leaving: []string{"foo.c.core"}, Record: rec, Revoker: fenceRevoker{w, t, w.ev}, Generation: 2, Now: fixedNow}
-	w.in.AfterPush = RotationsAfterPush(plan)
-	w.in.OldKeys = map[string][]OldKey{"foo.c.docs": {}}
 	seen := map[string]int{}
 	w.in.BeforeWrite = func(_ context.Context, what string) error {
 		w.ev.add("fence:" + what)
@@ -82,11 +58,11 @@ func TestBeforeWriteCalledInOrderOnSuccess(t *testing.T) {
 	if os.Status.State != StateApplied {
 		t.Fatalf("status = %+v", os.Status)
 	}
-	if got, want := labels(ev.get()), []string{FencePush, FenceRevoke, FenceProvision, FenceProvision, FenceCommit}; !slices.Equal(got, want) {
+	if got, want := labels(ev.get()), []string{FencePush, FenceProvision, FenceProvision, FenceCommit}; !slices.Equal(got, want) {
 		t.Errorf("labels = %v, want %v", got, want)
 	}
 	log := ev.get()
-	if want := []string{"fence:push", "push", "fence:revoke", "revoke"}; !slices.Equal(log[:4], want) {
+	if want := []string{"fence:push", "push"}; !slices.Equal(log[:2], want) {
 		t.Errorf("events = %v", log)
 	}
 	// Each label comes immediately before its write.
@@ -120,10 +96,9 @@ func TestBeforeWriteRefusals(t *testing.T) {
 		pending                                   bool
 	}{
 		{FencePush, 1, 0, 0, 0, 0, 0, false},
-		{FenceRevoke, 1, 1, 0, 0, 0, 0, true},
-		{FenceProvision, 1, 1, 1, 0, 0, 0, true},
-		{FenceProvision, 2, 1, 1, 1, 0, 0, true},
-		{FenceCommit, 1, 1, 1, 1, 1, 0, true},
+		{FenceProvision, 1, 1, 0, 0, 0, 0, true},
+		{FenceProvision, 2, 1, 0, 1, 0, 0, true},
+		{FenceCommit, 1, 1, 0, 1, 1, 0, true},
 	}
 	for _, c := range cases {
 		t.Run(c.label+"-"+string(rune('0'+c.nth)), func(t *testing.T) {
@@ -171,31 +146,10 @@ func TestBeforeWriteRefusals(t *testing.T) {
 	}
 }
 
-// A refusal of the revoke label stops every later revocation, however many senders are left.
-func TestBeforeWriteRevokeRefusalStopsFurtherRevokes(t *testing.T) {
-	w, ev := fenceWorld(t, FenceRevoke, 1)
-	rec := &MemIssueRecord{}
-	for _, a := range []string{"foo.c.core", "foo.c.docs"} {
-		if err := rec.Add(context.Background(), IssueEntry{Address: a, PublicKey: userPub(t), Purpose: PurposeIssue, IssuedAt: fixedNow()}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	plan := &RotationPlan{Leaving: []string{"foo.c.core", "foo.c.docs"}, Record: rec, Revoker: fenceRevoker{w, t, ev}, Generation: 2, Now: fixedNow}
-	w.in.AfterPush = RotationsAfterPush(plan)
-	if _, err := RunOrdered(context.Background(), w.in, w.prov); !errors.Is(err, errFenced) {
-		t.Fatalf("err = %v", err)
-	}
-	if slices.Contains(ev.get(), "revoke") {
-		t.Errorf("a revocation was pushed after the refusal: %v", ev.get())
-	}
-}
-
 // convergeFence makes s2 refuse every push, so the first gate fails and the run re-pushes the target.
 func convergeFence(t *testing.T, refuse string, nth int) (*world14, *events, Status, error) {
 	t.Helper()
 	w, ev := fenceWorld(t, refuse, nth)
-	w.in.AfterPush = nil
-	w.in.OldKeys = map[string][]OldKey{"foo.c.core": {{PublicKey: w.k.revoked}}, "foo.c.docs": {}}
 	w.cl.failPush["s2"] = true
 	st, err := Run(context.Background(), w.in)
 	return w, ev, st, err

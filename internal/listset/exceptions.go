@@ -7,27 +7,11 @@ import (
 	"strings"
 )
 
-// exceptionVerb reports whether an allow or deny tag acts on verb v. Without rules (shape A) a tag acts on every verb.
+// exceptionVerb reports whether an allow or deny entry acts on verb v. Without rules (shape A) an entry acts on every verb.
 // Under a policy an exception covers mail and prompt only: status and heartbeat stay open unless a close rule closes
 // them, whatever the exceptions say.
 func (m *model) exceptionVerb(v Verb) bool {
 	return len(m.rules) == 0 || v == Mail || v == Prompt
-}
-
-// exceptionLines are the template lines of the allow and deny tags for verb v on group g's key: the allow line (a publish
-// line, or the subscribe line for heartbeat) and the deny line, which exists only on a deny key (withDeny) and only for a
-// verb the group shares or a rule allows (a deny beats an allow, and a closed verb has no line to take an address from).
-// Under a policy neither exists for status or heartbeat. All exception lines of the template come from here, so exceptions
-// can be removed without touching the rule lines.
-func exceptionLines(m *model, owner, g string, v Verb, withDeny bool) (allow, deny []string) {
-	if !m.exceptionVerb(v) {
-		return nil, nil
-	}
-	allow = []string{"agents." + v.subject() + "." + owner + "." + allowT}
-	if withDeny && (m.shared(g, v) || len(m.ruleAllows(g, v)) > 0) {
-		deny = []string{"agents." + v.subject() + "." + owner + "." + denyT}
-	}
-	return allow, deny
 }
 
 // ExceptionImpact is what one exception does to its pair, verb by verb, given the rules. An allow exception gains the

@@ -10,9 +10,9 @@ import (
 // REQ-015: a wildcard may appear in a line written from a rule, in the owner line of a shared verb and in the fixed
 // lines; an exception line never carries one; no name holds * or >.
 
-func TestCheckEndpointsWildcardLines(t *testing.T) {
+func TestCheckWildcardLines(t *testing.T) {
 	ls := endpointVariants(t)["deny of a rule-reached address"]
-	good, err := CompileEndpoints(ls)
+	good, err := Compile(ls)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -28,7 +28,7 @@ func TestCheckEndpointsWildcardLines(t *testing.T) {
 	if !slices.Contains(a.Sub.Allow, "agents.hb.acme.*.*") {
 		t.Errorf("good template of %s lacks the heartbeat rule line", alice)
 	}
-	if err := CheckEndpoints(ls, good); err != nil {
+	if err := Check(ls, good); err != nil {
 		t.Fatalf("good output refused: %v", err)
 	}
 
@@ -52,7 +52,7 @@ func TestCheckEndpointsWildcardLines(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			c := cloneEndpoints(good)
+			c := cloneCompiled(good)
 			p := &endpointOf(c, tc.sender).Permissions
 			switch tc.list {
 			case "pub allow":
@@ -64,7 +64,7 @@ func TestCheckEndpointsWildcardLines(t *testing.T) {
 			case "sub deny":
 				p.Sub.Deny = append(p.Sub.Deny, tc.line)
 			}
-			err := CheckEndpoints(ls, c)
+			err := Check(ls, c)
 			var ce *CheckError
 			if !errors.As(err, &ce) {
 				t.Fatalf("want *CheckError, got %T %v", err, err)
@@ -123,7 +123,7 @@ func TestWildcardNamesRefused(t *testing.T) {
 		{"rule to >", mut(func(ls *ListSet) { ls.Rules[0].To = ">" })},
 		{"rule to acme.>", mut(func(ls *ListSet) { ls.Rules[0].To = "acme.>" })},
 	}
-	if _, err := CompileEndpoints(base()); err != nil {
+	if _, err := Compile(base()); err != nil {
 		t.Fatalf("base list set refused: %v", err)
 	}
 	for _, tc := range cases {
@@ -132,14 +132,14 @@ func TestWildcardNamesRefused(t *testing.T) {
 			if _, err := validate(tc.ls); !errors.As(err, &ve) {
 				t.Fatalf("validate: want *ValidationError, got %T %v", err, err)
 			}
-			if c, err := CompileEndpoints(tc.ls); c != nil || !errors.As(err, &ve) {
-				t.Errorf("CompileEndpoints: want nil and *ValidationError, got %v, %T %v", c, err, err)
+			if c, err := Compile(tc.ls); c != nil || !errors.As(err, &ve) {
+				t.Errorf("Compile: want nil and *ValidationError, got %v, %T %v", c, err, err)
 			}
 		})
 	}
 	// "*" stays legal as a rule's To.
 	ok := mut(func(ls *ListSet) { ls.Rules[0].To = "*" })
-	if _, err := CompileEndpoints(ok); err != nil {
+	if _, err := Compile(ok); err != nil {
 		t.Errorf("rule to \"*\" refused: %v", err)
 	}
 }

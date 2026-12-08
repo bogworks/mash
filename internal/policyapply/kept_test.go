@@ -2,9 +2,7 @@ package policyapply
 
 import (
 	"context"
-	"strings"
 	"testing"
-	"time"
 
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nkeys"
@@ -132,42 +130,6 @@ func TestRunMultiOwnerFailedPushStaysForward(t *testing.T) {
 	}
 	if _, ok := claims.SigningKeys.GetScope(kept[foreignGroup]); !ok {
 		t.Error("the pushed JWT dropped the kept signer")
-	}
-}
-
-// hookLedger runs onLock when the run takes the lock, before it reads anything under it.
-type hookLedger struct {
-	*MemLedger
-	onLock func()
-}
-
-func (h hookLedger) Lock(ctx context.Context) (func(), error) {
-	if h.onLock != nil {
-		h.onLock()
-	}
-	return h.MemLedger.Lock(ctx)
-}
-
-func TestApplyReadsInventoryUnderTheLock(t *testing.T) {
-	_, l, deps := applyWorld(t)
-	rec := deps.IssueRecord.(*MemIssueRecord)
-	late := freshUserPub(t)
-	deps.Ledger = hookLedger{MemLedger: l, onLock: func() {
-		// Apply's early read is done; a credential of the narrowed sender is recorded before the gate.
-		if err := rec.Add(context.Background(), IssueEntry{Address: "foo.c.core", PublicKey: late, Purpose: PurposeIssue, IssuedAt: time.Unix(2000, 0)}); err != nil {
-			t.Error(err)
-		}
-	}}
-	st, err := Apply(context.Background(), applyReq(), deps)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var found bool
-	for _, f := range st.Failing {
-		found = found || (f.Check == CheckOldKeyNotRevoked && strings.Contains(f.Detail, late))
-	}
-	if !found || st.State == StateApplied {
-		t.Fatalf("the gate did not see the credential recorded after the early read: %+v", st)
 	}
 }
 

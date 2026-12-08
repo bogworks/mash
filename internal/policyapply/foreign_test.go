@@ -63,7 +63,7 @@ func TestGenerationOfForeignSigners(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A foreign key under the role of a template group, beside mash's key for it.
-	clash, clashPub := addForeignScoped(t, k, base, "foo.c", "clash.>")
+	clash, clashPub := addForeignScoped(t, k, base, "foo.c.core", "clash.>")
 	clashScope := map[string]string{clashPub: scopeOf(t, clash, clashPub)}
 	for name, tc := range map[string]struct {
 		tok     string
@@ -76,7 +76,7 @@ func TestGenerationOfForeignSigners(t *testing.T) {
 		"scope differs from the list":    {widened, k.signers, map[string]string{pub: want}, false},
 		"listed key missing":             {base, k.signers, map[string]string{pub: want}, false},
 		"listed as a plain key":          {k.buildWith(t, c, k.signers, []string{pub}), k.signers, map[string]string{pub: want}, false},
-		"also listed as mash's own":      {tok, map[string]string{"foo.c": pub}, map[string]string{pub: want}, false},
+		"also listed as mash's own":      {tok, map[string]string{"foo.c.core": pub}, map[string]string{pub: want}, false},
 		"role of a group, mash's by key": {clash, k.signers, clashScope, true},
 		"role of a group, not listed":    {clash, k.signers, nil, false},
 		"role of a group, no Signers":    {clash, nil, nil, false},
@@ -88,7 +88,7 @@ func TestGenerationOfForeignSigners(t *testing.T) {
 	}
 	// A foreign key alone under a template group's role never stands in for mash's key.
 	gone := k.build(t, compile(t, listset.ListSet{Owner: "foo"}))
-	standIn, standPub := addForeignScoped(t, k, gone, "foo.c", "clash.>")
+	standIn, standPub := addForeignScoped(t, k, gone, "foo.c.core", "clash.>")
 	cands := []Candidate{{Generation: 1, Compiled: c, Signers: k.signers, Foreign: map[string]string{standPub: scopeOf(t, standIn, standPub)}}}
 	if _, ok := GenerationOf(standIn, cands); ok {
 		t.Error("a foreign key under mash's role stood in for mash's key")
@@ -107,13 +107,13 @@ func TestApplyNarrowsBesideAnotherToolsScopedKey(t *testing.T) {
 	deps.Cluster, deps.Prober = w.cluster, w.prober
 	deps.ForeignSigners = map[string]string{pub: want}
 	// carry is mash's JWT for c with the foreign key copied unchanged from the account JWT the servers hold.
-	carry := func(c *listset.Compiled, revoked ...string) string {
+	carry := func(c *listset.Compiled) string {
 		base, err := jwt.DecodeAccountClaims(w.j1)
 		if err != nil {
 			t.Fatal(err)
 		}
 		sc, _ := base.SigningKeys.GetScope(pub)
-		out, err := jwt.DecodeAccountClaims(w.k.build(t, c, revoked...))
+		out, err := jwt.DecodeAccountClaims(w.k.build(t, c))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -125,13 +125,11 @@ func TestApplyNarrowsBesideAnotherToolsScopedKey(t *testing.T) {
 		return tok
 	}
 	deps.Signer = SignerFuncs{
-		SignFn: func(_ listset.Record, c *listset.Compiled) (string, error) { return carry(c, w.k.revoked), nil },
+		SignFn: func(_ listset.Record, c *listset.Compiled) (string, error) { return carry(c), nil },
 	}
 	// The first generation.
 	first := NewMemLedger(listset.Record{})
 	deps.Ledger = first
-	afterPush := deps.AfterPush
-	deps.AfterPush = nil
 	st, err := Apply(context.Background(), ApplyRequest{ListSet: set1(), Received: []byte("bytes-1"), Generation: 1}, deps)
 	if err != nil || st.Generation != 1 || st.State != StateApplied {
 		t.Fatalf("first generation: %+v %v", st, err)
@@ -141,10 +139,6 @@ func TestApplyNarrowsBesideAnotherToolsScopedKey(t *testing.T) {
 	}
 	// The narrowing second generation, from generation 1 in force.
 	deps.Ledger = l
-	deps.AfterPush = func(ctx context.Context) (map[string][]string, []string, string, error) {
-		rev, nc, _, err := afterPush(ctx)
-		return rev, nc, carry(w.c2, w.k.revoked), err
-	}
 	st, err = Apply(context.Background(), applyReq(), deps)
 	if err != nil {
 		t.Fatal(err)

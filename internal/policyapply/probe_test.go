@@ -62,10 +62,10 @@ func TestFoldAccountzRefusesNeverTruncates(t *testing.T) {
 
 type scopedSigner map[string]nkeys.KeyPair
 
-func (s scopedSigner) SignUser(group string, uc *jwt.UserClaims) (string, error) {
-	kp, ok := s[group]
+func (s scopedSigner) SignUser(sender string, uc *jwt.UserClaims) (string, error) {
+	kp, ok := s[sender]
 	if !ok {
-		return "", errors.New("no key for group " + group)
+		return "", errors.New("no key for sender " + sender)
 	}
 	return uc.Encode(kp)
 }
@@ -76,8 +76,8 @@ func TestProbeMinterMint(t *testing.T) {
 	sk, _ := nkeys.CreateAccount()
 	rec := &MemIssueRecord{}
 	now := time.Date(2026, 11, 12, 10, 0, 0, 0, time.UTC)
-	m := &ProbeMinter{Signer: scopedSigner{"foo.c": sk}, Account: acctPub, Record: rec, Now: func() time.Time { return now }}
-	p := ProbeCred{Sender: "foo.c.core", Name: "core", Tags: []string{"allow:c.docs"}}
+	m := &ProbeMinter{Signer: scopedSigner{"foo.c.core": sk}, Account: acctPub, Record: rec, Now: func() time.Time { return now }}
+	p := ProbeCred{Sender: "foo.c.core", Name: "core"}
 	creds, pub, err := m.Mint(context.Background(), p)
 	if err != nil {
 		t.Fatal(err)
@@ -94,8 +94,8 @@ func TestProbeMinterMint(t *testing.T) {
 	if uc.Subject != pub || uc.Name != "core" || uc.IssuerAccount != acctPub || uc.Issuer != skPub {
 		t.Errorf("claims = %+v", uc)
 	}
-	if len(uc.Tags) != 1 || uc.Tags[0] != "allow:c.docs" {
-		t.Errorf("tags = %v", uc.Tags)
+	if len(uc.Tags) != 0 {
+		t.Errorf("a probe carries tags: %v", uc.Tags)
 	}
 	if uc.Pub.Allow != nil || uc.Sub.Allow != nil || uc.Pub.Deny != nil || uc.Sub.Deny != nil || uc.Resp != nil {
 		t.Errorf("a probe carries permissions: %+v", uc.UserPermissionLimits)
@@ -118,20 +118,18 @@ func TestProbeMinterRefusals(t *testing.T) {
 	acctPub, _ := acct.PublicKey()
 	sk, _ := nkeys.CreateAccount()
 	rec := &MemIssueRecord{}
-	m := &ProbeMinter{Signer: scopedSigner{"foo.c": sk}, Account: acctPub, Record: rec}
+	m := &ProbeMinter{Signer: scopedSigner{"foo.c.core": sk}, Account: acctPub, Record: rec}
 	ctx := context.Background()
 	for name, p := range map[string]ProbeCred{
-		"no name":       {Sender: "foo.c.core"},
-		"bad address":   {Sender: "core", Name: "core"},
-		"upper-case":    {Sender: "foo.c.core", Name: "core", Tags: []string{"Allow:c.docs"}},
-		"duplicate tag": {Sender: "foo.c.core", Name: "core", Tags: []string{"a:b", "a:b"}},
-		"unknown group": {Sender: "foo.z.core", Name: "core"},
+		"no name":        {Sender: "foo.c.core"},
+		"bad address":    {Sender: "core", Name: "core"},
+		"unknown sender": {Sender: "foo.c.sdk", Name: "core"},
 	} {
 		if _, _, err := m.Mint(ctx, p); err == nil {
 			t.Errorf("%s: minted", name)
 		}
 	}
-	// The unknown group is refused by the signer after it was recorded; every other refusal happens before.
+	// The unknown sender is refused by the signer after it was recorded; every other refusal happens before.
 	if n := len(rec.Entries()); n != 1 {
 		t.Errorf("entries = %d", n)
 	}
@@ -145,7 +143,7 @@ func TestProbeMinterRecordsBeforeReturning(t *testing.T) {
 	acct, _ := nkeys.CreateAccount()
 	acctPub, _ := acct.PublicKey()
 	sk, _ := nkeys.CreateAccount()
-	m := &ProbeMinter{Signer: scopedSigner{"foo.c": sk}, Account: acctPub, Record: &failingRecord{}}
+	m := &ProbeMinter{Signer: scopedSigner{"foo.c.core": sk}, Account: acctPub, Record: &failingRecord{}}
 	creds, pub, err := m.Mint(context.Background(), ProbeCred{Sender: "foo.c.core", Name: "core"})
 	if err == nil || creds != nil || pub != "" {
 		t.Errorf("minted although the record failed: %v", err)
@@ -239,8 +237,8 @@ func TestLiveTransportsPassTheirOptions(t *testing.T) {
 	acct, _ := nkeys.CreateAccount()
 	acctPub, _ := acct.PublicKey()
 	sk, _ := nkeys.CreateAccount()
-	m := &ProbeMinter{Signer: scopedSigner{"foo.c": sk}, Account: acctPub, Record: &MemIssueRecord{}}
-	p := ProbeCred{Sender: "foo.c.core", Name: "core", Tags: []string{"allow:c.docs"}}
+	m := &ProbeMinter{Signer: scopedSigner{"foo.c.core": sk}, Account: acctPub, Record: &MemIssueRecord{}}
+	p := ProbeCred{Sender: "foo.c.core", Name: "core"}
 	opt := func(*nats.Options) error { return errOptionSeen }
 	urls := map[string]string{"s1": "nats://127.0.0.1:1"}
 

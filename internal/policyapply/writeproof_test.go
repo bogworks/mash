@@ -201,8 +201,11 @@ func TestRunMixedBaseOnlyFinishesPending(t *testing.T) {
 	w = newWorld(t)
 	l = NewMemLedgerWith(w.rec1(), InForceDetail{JWT: w.j1})
 	first := w.run(l, set2(), "bytes-2")
-	first.AfterPush = func(context.Context) (map[string][]string, []string, string, error) {
-		return nil, nil, "", errors.New("interrupted")
+	first.BeforeWrite = func(_ context.Context, what string) error {
+		if what == FenceCommit {
+			return errors.New("interrupted")
+		}
+		return nil
 	}
 	if _, err := Run(context.Background(), first); err == nil {
 		t.Fatal("first attempt succeeded")
