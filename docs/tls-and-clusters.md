@@ -2,7 +2,7 @@
 
 This page sets up mash over TLS, on a cluster of three NATS servers, and with a second machine that runs `mashctl`. It adds to [operations.md](operations.md) and does not replace it. Read [Setting mash up with `mashctl init --config`](operations.md#setting-mash-up-with-mashctl-init---config) and [Several servers](operations.md#several-servers) first.
 
-Everything here uses settings that exist in mash 0.5.6 (`servers`, `ca`, `tls_cert`, `tls_key`). Nothing is a new feature. The steps were last run by hand on 0.5.5, before the settings were renamed, and have not been run again on 0.5.6. What was run and what was not is in [Not tested in 0.5.6](#not-tested-in-056) at the end.
+Everything here uses settings that exist in mash 0.6.2 (`servers`, `ca`, `tls_cert`, `tls_key`). Nothing is a new feature. Section 1 was last run by hand on 0.6.2, on 8 December 2026, on two virtual machines on a private network. Sections 2 and 3 were last run on 0.5.5, before the settings were renamed, and have not been run again. What was run and what was not is in [What was run, and what was not](#what-was-run-and-what-was-not) at the end.
 
 Names used below: `nats.example.com` is a server, `n1.example.com`, `n2.example.com` and `n3.example.com` are the three servers of a cluster, `acme` is the owner.
 
@@ -91,19 +91,19 @@ The same settings serve `mashctl`, `mash serve`, `mash hook` and the other `mash
 
 | You did | mash says |
 |---|---|
-| Left out `ca` for a private CA | `x509: certificate signed by unknown authority (the server's certificate is not trusted: set ca or MASH_CA ...)` |
-| Connected without a client certificate to a server with `verify: true` | `the server refused the client certificate or requires one: set tls_cert and tls_key ...` |
+| Left out `ca` for a private CA | `x509: certificate signed by unknown authority (the server's certificate is not trusted: set "ca" or MASH_CA to the PEM file of the CA that signed it)`. `mash status` says `the server's certificate is not trusted`. |
+| Connected without a client certificate to a server with `verify: true` | `remote error: tls: certificate required (the server refused the client certificate or requires one: set tls_cert and tls_key, or MASH_TLS_CERT and MASH_TLS_KEY, to a certificate the server's CA signed)`. `mash status` says `the server refused the client certificate`. |
 | Set `tls_cert` without `tls_key` | `tls_cert and tls_key (MASH_TLS_CERT and MASH_TLS_KEY) must be set together` |
-| Named a host the certificate does not list | an `x509` host name error. Add the name to the SAN and sign again. |
+| Named a host the certificate does not list | `x509: certificate is valid for nats.example.com, not other.example.com`. The message then ends with the same advice as the first row (`set "ca"`), which does not fix a host name; add the name to the SAN and sign again. ([Known issue 2266](https://github.com/bogworks/mash/issues/2266).) |
 
 ### Plain text and `MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION`
 
 Every mash connection requires TLS, and the one override is the environment variable `MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION=1`; the rules are on [TLS](nats-server.md#tls). The release's local setup script, `mash-local-nats-setup.sh` (see the [setup script reference](reference/setup.md)), makes a private certificate authority and a server certificate for 127.0.0.1, so the local quick start runs over TLS with no extra setting.
 
-A plain URL without it fails with exit code 1 and this text:
+A plain URL without it fails with exit code 1 and this text (`mashctl doctor` shows it on its `server` row, shortened):
 
 ```
-mash: refusing a plain nats:// connection to "HOST": every mash connection requires TLS, to any host (loopback included); set MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION=1 to allow plain text; the fix is to use a tls:// URL with the server's certificate (MASH_CA or "ca" for a private CA)
+error: refusing a plain nats:// connection to "HOST": every mash connection requires TLS, to any host (loopback included); set MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION=1 to allow plain text; the fix is to use a tls:// URL with the server's certificate (MASH_CA or "ca" for a private CA)
 ```
 
 With it set, every command of both tools prints this line on stderr, once, before it does anything else, and nothing extra on stdout:
@@ -273,22 +273,37 @@ mash join acme.dev.design.join --key design.seed
 
 Only `design.seed.pub` and the join file travel. The join file carries the servers and the CA certificate, so `mash join` writes `servers` and `ca` into M3's configuration folder. M3 also needs a client certificate when the servers require one (section 1). M3 can name any one of the three servers in `servers`, or all three.
 
-## Not tested in 0.5.6
+## What was run, and what was not
+
+Section 1 was run on 8 December 2026 with mash and mashctl 0.6.2 (the release binaries, checked against `SHA256SUMS`), `nats-server` 2.10.27 and OpenSSL 3.5.10, on two Debian 13 virtual machines on a private network (10.77.0.1 and 10.77.0.2), with no other route between them. The first machine ran an operator-mode server made by `mash-local-nats-setup.sh`, then changed to listen on all addresses with the `tls` block above and a certificate made with the commands of [The certificates](#the-certificates). The second machine had only `ca.pem`. Run:
+
+- The CA and server certificate commands, with `openssl verify` and the SAN listing.
+- `mashctl init --config` from the second machine: refused without `ca` and with a server it could not reach; with `ca` it initialized, and `config.json` held `servers`, `ca`, `owner`, `admin_creds` and `system_creds`.
+- `mashctl doctor`, with the `ca` set and with a host name the certificate does not list.
+- Two endpoints (`acme.dev.design` on the first machine, `acme.dev.build` on the second), a message sent over TLS from one to the other, and `mash status` with and without `ca`.
+- Mutual TLS (`verify: true`) with a client certificate: `mashctl doctor`, `mashctl init` and `mash status` each failed without the client certificate, `tls_cert` without `tls_key` was refused, and with both set they worked.
+- A seed file with mode 0644 was refused with the command that fixes it.
+- A plain `nats://` URL: refused by `mash send`, `mash status` and `mashctl doctor` with the text above; with `MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION=1` each printed the warning line first.
+
+Not run in this pass:
+
+- The `server warn` row of `mashctl doctor` for a plain URL: the only server reachable in plain text was not in operator mode, so the connection failed at sign-in (`server FAIL`), not at the row `warn`.
+- A relative path in `config.json`, and `tls_cert` and `tls_key` through the file rather than the variables.
+- Certificates with public DNS names issued by a real CA, certificate expiry and renewal, and a server restart to take a new certificate.
+- Other versions of OpenSSL or of `nats-server`.
+- Sections 2 and 3, last run on 0.5.5, as the next paragraph says.
 
 > The 0.5.5 acceptance run tested TLS, a three-server cluster and two `mashctl` machines by hand, in rootless containers on one host: three NATS servers of one cluster with TLS on the client and route connections, endpoints on separate nodes (a session on one node connecting to another node's server, mail each way), and two `mashctl` machines on one account (the same address created from both at the same moment: one succeeded, the other was refused `address_taken`). It did not test real separate hosts or a physical network, clock drift between hosts, or certificate expiry and renewal.
 
-While this page was written, these steps were also run on one host, on loopback, with `nats-server` 2.15.1 and OpenSSL 4.1.0, using mash 0.5.5, which named the server list `url` and the CA setting `tls_ca`:
+On 0.5.5, which named the server list `url` and the CA setting `tls_ca`, these steps were also run on one host, on loopback, with `nats-server` 2.15.1 and OpenSSL 4.1.0:
 
-- One operator-mode server, with the `tls` block above added: `mashctl` over `tls://localhost` failed without `ca` and worked with it.
-- The same server with `verify: true`: a connection without a client certificate failed with the message above, and one with `tls_cert` and `tls_key` worked.
-- `mashctl` set up with a `tls://` URL and its own admin user in a second, empty config directory, then `endpoint create --public-key` from it, `mash key create` and `mash join` in a third, and `endpoint delete` with `system_creds` in `config.json`.
 - Three servers in one cluster with the `cluster` TLS block and `verify: true`, one shared certificate for all three, listing `localhost` and `127.0.0.1`: the setup step reported `3 server(s) replied`, then bucket creation, `mashctl doctor` (the `keys` check, with all three servers answering), `endpoint create` and `endpoint delete` (`3 server(s) acknowledged`) worked with a three-entry server list.
+- `mashctl` with its own admin user in a second, empty config directory, then `endpoint create --public-key` from it, `mash key create` and `mash join` in a third, and `endpoint delete` with `system_creds` in `config.json`.
 
-What was not run, by the acceptance run or by these steps:
+What was not run, by the acceptance run or by these steps, for sections 2 and 3:
 
-- Real separate hosts, and any physical network between hosts: the acceptance run's containers share one host, and the steps above ran on loopback.
+- Real separate hosts, and any physical network between hosts, for the cluster and for a second `mashctl` machine.
 - Clock drift between hosts.
-- Certificates with public DNS names in the SAN (the acceptance run used IP addresses), and a certificate per server issued by a real CA.
+- Certificates with public DNS names in the SAN, and a certificate per server issued by a real CA.
 - A client list where one server is down, and a revocation with one server down.
 - Certificate expiry and renewal, and a server that needs a restart to take a new certificate.
-- The OpenSSL commands with versions other than 4.1.0.
