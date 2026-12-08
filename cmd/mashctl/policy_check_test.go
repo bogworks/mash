@@ -405,3 +405,20 @@ func TestPolicySwitchSources(t *testing.T) {
 		t.Errorf("help with the switch on: %d %q", code, out)
 	}
 }
+
+// A configuration that does not load is refused: with no owner known, a file owned by anyone would pass.
+func TestCheckRefusesConfigurationThatDoesNotLoad(t *testing.T) {
+	p := newPolicyEnv(t)
+	cfg := filepath.Join(p.env["HOME"], ".config", "mash")
+	if err := os.MkdirAll(cfg, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfg, "config.json"), []byte(`{"owner":"globex","idle_wake":"soon"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f := p.file("p.json", `{"schema":"mash.groups/1","owner":"acme","rules":[],"exceptions":[]}`)
+	out, errb, code := p.run("policy", "check", f)
+	if code == 0 || !strings.Contains(errb, "idle_wake") {
+		t.Errorf("exit %d, want non-zero naming idle_wake: %q %q", code, out, errb)
+	}
+}

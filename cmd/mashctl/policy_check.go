@@ -107,7 +107,10 @@ func runPolicyCheck(args []string, g cliframe.Global, env func(string) string, l
 		}
 		return cliframe.Report(stdout, stderr, cliframe.Failf("cannot read %s: %s", config.Clean(file), err), jsonOut)
 	}
-	cfg, _ := loadConfig(env, lookup) // only the owner is wanted; a configuration that does not load has none
+	cfg, err := loadConfig(env, lookup) // only the owner is wanted, but a configuration that does not load is refused: no owner would pass any file
+	if err != nil {
+		return cliframe.Report(stdout, stderr, err, jsonOut)
+	}
 	res := policycheck.Check(src, policycheck.Options{File: file, Owner: cfg.Owner})
 	code := 0
 	if !res.Valid() {
