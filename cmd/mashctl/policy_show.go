@@ -233,6 +233,8 @@ type policyShowJSON struct {
 	Warnings          []policyShowWarning `json:"warnings"`
 	Endpoints         map[string][]string `json:"endpoints,omitempty"`
 	Latest            *policyShowLatest   `json:"latest_attempt,omitempty"`
+	// PendingFileSHA256 is "sha256:<hex>" of the file the pending generation was made from; absent with none pending.
+	PendingFileSHA256 string `json:"pending_file_sha256,omitempty"`
 }
 
 // ledgerCapture is the Reader of policydoc with a copy of what it read, so one read of the ledger feeds both
@@ -441,6 +443,9 @@ func buildPolicyShow(cfg config.Config, res policydoc.ShowResult, c *ledgerCaptu
 	if c.hasPending && c.pending.Generation > target {
 		p := c.pending.Generation
 		v.PendingGeneration, target = &p, p
+		if !c.pending.Received.IsZero() {
+			v.PendingFileSHA256 = c.pending.Received.String()
+		}
 	}
 	var comp *listset.Compiled
 	if res.ListSetInForce {
@@ -539,13 +544,14 @@ func buildPolicyShow(cfg config.Config, res policydoc.ShowResult, c *ledgerCaptu
 	return v, warns, nil
 }
 
-// serverGenerations maps the account JWT each server applies to a generation, by server ID, the way the gate does
-// (ADR 0117): a server is on a generation only when it holds exactly the final account JWT of it, so the match is on
-// the whole token string. The claims ID is not enough: a differently signed JWT can carry the same ID with other
-// permissions or revocations. The generation in force is the one whose committed JWT the ledger holds (inForceJWT);
-// with none stored it is not proved, and no server is placed on it. The pending one is known by its pushed JWT, since
-// the ledger keeps no list set for it. A server whose JWT is neither of these, or that holds none, is absent: its
-// generation is not proved.
+// serverGenerations maps the account JWT each server applies to a generation, by server ID. A server is on the
+// generation in force when policyapply.HoldsCommitted(its JWT, the committed JWT) is true: it holds the committed
+// JWT, or the committed JWT with revocations added since (the apply gate's probe revocations re-sign the account JWT
+// after the commit). That is every claim equal but the claims ID, the issued-at time and the revocations, with every
+// committed revocation kept at no earlier time; extra revocations are allowed, any other changed claim (a limit, a
+// signing key, its scope or permissions) is not the generation (ADR 0234, amending ADR 0117). The pending generation
+// is matched exactly: the server's JWT is the pushed one, whole. A server whose JWT is neither, or that holds none or
+// one that does not decode, is absent: its generation is not proved.
 func serverGenerations(recs *policyServerRecords, inForceGen uint64, inForceJWT string, pending *uint64, pendingJWT string) map[string]*uint64 {
 	out := map[string]*uint64{}
 	for _, sv := range recs.Servers {
@@ -556,10 +562,11 @@ func serverGenerations(recs *policyServerRecords, inForceGen uint64, inForceJWT 
 		switch {
 		case pending != nil && pendingJWT != "" && sv.JWT == pendingJWT:
 			g = *pending
-		case inForceJWT != "" && sv.JWT == inForceJWT:
-			g = inForceGen
 		default:
-			continue
+			if ok, _ := policyapply.HoldsCommitted(sv.JWT, inForceJWT); !ok {
+				continue
+			}
+			g = inForceGen
 		}
 		out[sv.ID] = &g
 	}
@@ -750,6 +757,12 @@ func renderPolicyShow(v policyShowJSON, detail bool) string {
 	}
 	for _, s := range v.Servers {
 		line("  " + serverText(s, v, dup[s.Server] > 1))
+	}
+	if hex, ok := strings.CutPrefix(v.PendingFileSHA256, "sha256:"); ok && hex != "" {
+		if !detail && len(hex) > 8 {
+			hex = hex[:8] + "..."
+		}
+		line("  made from a file with sha256 " + hex)
 	}
 	if v.Size == nil {
 		return b.String()

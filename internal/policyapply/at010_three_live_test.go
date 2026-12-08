@@ -173,8 +173,14 @@ func TestGateThreeServersDeclaredCount(t *testing.T) {
 	if st.State != StatePartial || !hasFailure(st, "", "", CheckServerSet) {
 		t.Fatalf("gate: %+v", st)
 	}
-	if len(st.Failing) != 1 || st.Failing[0].Detail != set.Why(3) {
+	// The test's ping and the gate's ping are separate: the first can still see s3's route on s1 and s2 (the cluster
+	// reports 3) and the second after the route has dropped (the configuration lists 3). Both are the server set
+	// failure for 2 replies against 3 declared.
+	if len(st.Failing) != 1 || st.Failing[0].Check != CheckServerSet {
 		t.Errorf("failing = %+v, want the server set failure alone", st.Failing)
+	} else if d := st.Failing[0].Detail; d != "2 server(s) replied but the cluster reports 3" &&
+		d != "2 server(s) replied but the configuration lists 3 servers" {
+		t.Errorf("server set detail = %q, want 2 replies against 3 declared", d)
 	}
 	// Nothing was proven: no server is reported on any generation and no probe ran.
 	if len(st.Servers) != 0 {

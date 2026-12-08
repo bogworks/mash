@@ -19,6 +19,7 @@ import (
 	"github.com/bogworks/mash/internal/policycheck"
 	"github.com/bogworks/mash/internal/policycutoff"
 	"github.com/bogworks/mash/internal/policylookback"
+	"github.com/bogworks/mash/internal/policyserve"
 	"github.com/bogworks/mash/internal/sap"
 )
 
@@ -153,9 +154,36 @@ func planAgainstServers(file string, res policycheck.Result, low *policycheck.Lo
 		warns = append(warns, limitsWarn)
 	}
 	acctLimit := accountLimit(limits)
+	// The revocations the account JWT carries now: apply counts them in its size check, so the plan does too.
+	revs := 0
+	if st.jwts.InForce != "" {
+		if c, err := jwt.DecodeAccountClaims(st.jwts.InForce); err == nil {
+			revs = len(c.Revocations)
+		}
+	}
 	plan := listset.DryRun(inForce, next, limits)
+	if !plan.Refused {
+		var prevC *listset.Compiled
+		if inForce != nil {
+			if prevC, err = listset.Compile(*inForce); err != nil {
+				return cliframe.Report(stdout, stderr, cliframe.Failf("cannot read the policy in force: %s", config.Clean(err.Error())), jsonOut)
+			}
+		}
+		// The two checks apply makes before it pushes anything, with the revocations and the inboxes as they are
+		// now. A file with the content in force is not a change: apply proves the generation again and writes no
+		// JWT (REQ-011), so the checks do not apply to it; the test is apply's own.
+		if prevC == nil || listset.DigestCompiled(prevC) != listset.DigestCompiled(nextC) {
+			plan.Refusals = append(plan.Refusals, refusalsFrom(listset.SizeCheck(nextC, revs, limits), listset.StageSize)...)
+			refs, err := policyserve.FailClosed(st.ctx, prevC, nextC, st.adm, true)
+			if err != nil {
+				return cliframe.Report(stdout, stderr, cliframe.Failf("%s", config.Clean(err.Error())), jsonOut)
+			}
+			plan.Refusals = append(plan.Refusals, refs...)
+			plan.Refused = len(plan.Refusals) > 0
+		}
+	}
 	if plan.Refused {
-		return planRefused(file, cfg.Owner, plan, nextC, acctLimit, jsonOut, stdout, stderr)
+		return planRefused(file, cfg.Owner, plan, nextC, acctLimit, revs, jsonOut, stdout, stderr)
 	}
 
 	// What is different: the entries, the reach they give, and the templates that change.
@@ -187,13 +215,7 @@ func planAgainstServers(file string, res policycheck.Result, low *policycheck.Lo
 	}
 	v.ServersFrom = serversSource(cfg)
 
-	// The size of the account JWT the plan would write, with the revocations the account carries now.
-	revs := 0
-	if st.jwts.InForce != "" {
-		if c, err := jwt.DecodeAccountClaims(st.jwts.InForce); err == nil {
-			revs = len(c.Revocations)
-		}
-	}
+	// The size of the account JWT the plan would write, with the revocations counted above.
 	es, err := listset.MeasureEndpoints(nextC, revs, acctLimit)
 	if err != nil {
 		return cliframe.Report(stdout, stderr, cliframe.Failf("cannot measure the account: %s", config.Clean(err.Error())), jsonOut)
@@ -371,7 +393,7 @@ func planAgainstServers(file string, res policycheck.Result, low *policycheck.Lo
 
 // planRefused prints a plan the engine refuses: the account is over its limit (the stop of REQ-019), or an entry is
 // refused. Nothing was changed, and the exit is 1.
-func planRefused(file, owner string, plan listset.Plan, c *listset.Compiled, limit int, jsonOut bool, stdout, stderr io.Writer) int {
+func planRefused(file, owner string, plan listset.Plan, c *listset.Compiled, limit, revs int, jsonOut bool, stdout, stderr io.Writer) int {
 	var lines []string
 	for _, r := range plan.Refusals {
 		lines = append(lines, fmt.Sprintf("  [%s] %s: %s", r.Stage, r.Entry, r.Reason))
@@ -379,7 +401,7 @@ func planRefused(file, owner string, plan listset.Plan, c *listset.Compiled, lim
 	var head string
 	var hint error
 	if i := slices.IndexFunc(plan.Refusals, func(r listset.Refusal) bool { return r.Stage == listset.StageSize }); i >= 0 {
-		if es, err := listset.MeasureEndpoints(c, 0, limit); err == nil && es.AccountBytes > es.Limit {
+		if es, err := listset.MeasureEndpoints(c, revs, limit); err == nil && es.AccountBytes > es.Limit {
 			head = strings.TrimPrefix(listset.StopMessage(owner, es.AccountBytes, es.Limit, config.Clean(file)), "not applied: ")
 		}
 	}
@@ -780,4 +802,13 @@ func cutsFromInForce(cuts []policycutoff.Cut, inForce *listset.ListSet) ([]polic
 func pendingDigest(ls listset.ListSet, inForceGen uint64) listset.Digest {
 	ls.Base = inForceGen
 	return listset.DigestListSet(ls)
+}
+
+// refusalsFrom is the problems of one stage as refusals.
+func refusalsFrom(ps []listset.Problem, stage string) []listset.Refusal {
+	var out []listset.Refusal
+	for _, q := range ps {
+		out = append(out, listset.Refusal{Stage: stage, Entry: q.Entry, Reason: q.Reason})
+	}
+	return out
 }
