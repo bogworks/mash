@@ -750,6 +750,8 @@ func planLimits(st *policyState) ([]listset.ServerLimits, string) {
 		return nil, "the servers' limits were not read (" + config.Clean(st.probed.LimitsErr.Error()) + "), so " + defaults
 	case len(st.probed.Limits) == 0:
 		return nil, "the servers reported no limits, so " + defaults
+	case !st.probed.Complete:
+		return st.probed.Limits, "not every server answered, so the size check uses only the limits of those that did; a silent server may have smaller ones"
 	}
 	return st.probed.Limits, ""
 }
