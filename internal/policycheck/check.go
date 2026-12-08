@@ -237,7 +237,7 @@ func nearField(key string, fields []string) string {
 	return ""
 }
 
-// oneEdit reports whether a and b differ by one inserted, dropped or changed letter.
+// oneEdit reports whether a and b differ by one inserted, dropped or changed letter, or by two adjacent letters swapped.
 func oneEdit(a, b string) bool {
 	x, y := []rune(a), []rune(b)
 	if len(x) > len(y) {
@@ -251,6 +251,9 @@ func oneEdit(a, b string) bool {
 		i++
 	}
 	if len(x) == len(y) {
+		if i+1 < len(x) && x[i] == y[i+1] && x[i+1] == y[i] && string(x[i+2:]) == string(y[i+2:]) {
+			return true
+		}
 		return string(x[i+1:]) == string(y[i+1:])
 	}
 	return string(x[i:]) == string(y[i+1:])
@@ -347,14 +350,18 @@ type keyProblem struct {
 func fields(n *node, names []string, isExc bool) (vals map[string]*node, probs []keyProblem, bad bool, cov map[string]bool) {
 	vals = map[string]*node{}
 	cov = map[string]bool{}
+	exact := map[string]bool{}
+	for _, m := range n.members {
+		exact[m.key] = true
+	}
 	for _, m := range n.members {
 		switch {
 		case vals[m.key] != nil:
 			probs = append(probs, keyProblem{m.keyOff, fmt.Sprintf("key %q is repeated", m.key)})
 		case !contains(names, m.key):
 			probs = append(probs, keyProblem{m.keyOff, unknown(m.key, names, isExc)})
-			if f := nearField(m.key, names); f != "" {
-				cov[f] = true // the typo stands for this field, so the engine finding it missing is the same mistake
+			if f := nearField(m.key, names); f != "" && !exact[f] {
+				cov[f] = true // the typo stands for this field (written only as the typo), so the engine finding it missing is the same mistake
 			}
 		case m.val.kind == 'z':
 			probs = append(probs, keyProblem{m.val.off, nullText(m.key)})
@@ -495,12 +502,15 @@ func (c *checker) exception(i int, n *node) {
 		label = fmt.Sprintf("exception %s -> %s", clean(e.From), clean(e.To))
 	}
 	if c.ownerOK {
-		for _, a := range []string{e.From, e.To} {
-			if parts := strings.Split(a, "."); len(parts) == 3 && parts[0] != c.g.Owner {
-				late = append(late, pend{n.off, "crosses owners, not in this release; remove it", ""})
+		crossed := false
+		for _, side := range []struct{ key, addr string }{{"from", e.From}, {"to", e.To}} {
+			if parts := strings.Split(side.addr, "."); len(parts) == 3 && parts[0] != c.g.Owner {
+				if !crossed {
+					late = append(late, pend{n.off, "crosses owners, not in this release; remove it", ""})
+				}
+				crossed = true
 				bad = true
-				cov["from"], cov["to"] = true, true
-				break
+				cov[side.key] = true // only the side that crosses; the other side's own error is independent
 			}
 		}
 	}

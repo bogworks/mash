@@ -513,3 +513,49 @@ func TestPolicyCheckEntryErrorHidesOnlyItsOwnField(t *testing.T) {
 		t.Errorf("non-object rule: %v", heads(r, Error))
 	}
 }
+
+// Each independent error of an entry is reported exactly once, whichever other error the entry also has (#2353 review).
+func TestPolicyCheckEntryErrorsReportedOnceEach(t *testing.T) {
+	rule := func(s string) string { return wrap("    "+s, "") }
+	exc := func(s string) string { return wrap("", "    "+s) }
+	for _, tc := range []struct {
+		name, src string
+		want      []string // each must appear in exactly one error line
+		total     int
+	}{
+		{"exact verbs bad, vebs typo", rule(`{ "verbs": ["bogus"], "vebs": ["mail"], "from": "ops", "to": "dev" }`),
+			[]string{`unknown verb "bogus"`, `unknown field "vebs"`}, 2},
+		{"exact effect bad, efect typo", exc(`{ "from": "acme.ops.alice", "to": "acme.dev.bob", "effect": "block", "efect": "allow" }`),
+			[]string{`effect "block"`, `unknown field "efect"`}, 2},
+		{"exception frm typo, bad from", exc(`{ "frm": "acme.ops.alice", "from": "ops", "to": "acme.dev.bob", "effect": "allow" }`),
+			[]string{`from: `, `unknown field "frm"`}, 2},
+		{"swapped letters", exc(`{ "form": "acme.ops.alice", "to": "acme.dev.bob", "effect": "allow" }`),
+			[]string{`unknown field "form"; use "from"`}, 1},
+		{"cross-owner to, bad from", exc(`{ "from": "acme.ops", "to": "other.dev.bob", "effect": "allow" }`),
+			[]string{`crosses owners`, `from: `}, 2},
+		{"cross-owner from, bad to", exc(`{ "from": "other.ops.alice", "to": "bob", "effect": "allow" }`),
+			[]string{`crosses owners`, `to: `}, 2},
+		{"cross-owner rule side, bad effect", rule(`{ "verbs": ["mail"], "from": "other.ops", "to": "dev", "effect": "block" }`),
+			[]string{`crosses owners`, `unknown effect "block"`}, 2},
+		{"null verbs, bad to", rule(`{ "verbs": null, "from": "ops", "to": "dev", "effect": "block" }`),
+			[]string{`"verbs"`, `unknown effect "block"`}, 2},
+	} {
+		got := heads(run(tc.src), Error)
+		t.Run(tc.name, func(t *testing.T) {
+			for _, w := range tc.want {
+				n := 0
+				for _, g := range got {
+					if strings.Contains(g, w) {
+						n++
+					}
+				}
+				if n != 1 {
+					t.Errorf("%q appears %d times in:\n%s", w, n, strings.Join(got, "\n"))
+				}
+			}
+			if tc.total != 0 && len(got) != tc.total {
+				t.Errorf("want %d errors, got:\n%s", tc.total, strings.Join(got, "\n"))
+			}
+		})
+	}
+}
