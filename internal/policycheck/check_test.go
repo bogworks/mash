@@ -424,3 +424,49 @@ func TestPolicyCheckRunsSizeBudget(t *testing.T) {
 		t.Errorf("the small file: %v", heads(r, Error))
 	}
 }
+
+func TestLoweredGroupsAndOwnLines(t *testing.T) {
+	src := []byte(`{"schema":"mash.groups/1","owner":"acme",
+ "rules":[{"verbs":["mail"],"from":"ops","to":"dev"}],
+ "exceptions":[{"from":"acme.ops.alice","to":"acme.dev.carol","effect":"deny"}]}`)
+	r, low := Lowered(src, Options{File: "p.json"})
+	if r2 := Check(src, Options{File: "p.json"}); r2.Errors != r.Errors || len(r2.Diags) != len(r.Diags) {
+		t.Fatalf("Check and Lowered disagree: %v %v", r2, r)
+	}
+	if !r.Valid() || low == nil {
+		t.Fatalf("valid file: %+v low=%v", r, low)
+	}
+	if len(low.Groups) != 1 || low.Groups[0].Group != "ops" || len(low.Groups[0].Lines) != 1 ||
+		low.Groups[0].Lines[0] != (Line{"pub", "allow", "agents.mail.acme.dev.*"}) {
+		t.Errorf("groups: %+v", low.Groups)
+	}
+	var alice, dev *EndpointLines
+	for i := range low.Endpoints {
+		switch low.Endpoints[i].Address {
+		case "acme.ops.alice":
+			alice = &low.Endpoints[i]
+		case "acme.dev.check":
+			dev = &low.Endpoints[i]
+		}
+	}
+	if alice == nil || alice.StandIn || len(alice.Own) != 1 || alice.Own[0] != (Line{"pub", "deny", "agents.mail.acme.dev.carol"}) {
+		t.Errorf("alice: %+v", alice)
+	}
+	if dev == nil || !dev.StandIn {
+		t.Errorf("dev stand-in: %+v", dev)
+	}
+	for _, e := range low.Endpoints {
+		for _, l := range e.Lines {
+			if !strings.HasPrefix(l.Subject, "agents.") || strings.HasPrefix(l.Subject, "agents.policy.") || strings.Contains(l.Subject, "agents.hb."+e.Address) {
+				t.Errorf("fixed line leaked: %+v", l)
+			}
+		}
+	}
+}
+
+func TestLoweredInvalidFileHasNoLowering(t *testing.T) {
+	r, low := Lowered([]byte(`{"schema":"mash.groups/1","owner":"acme","rules":[{"verb":["mail"]}],"exceptions":[]}`), Options{File: "p.json"})
+	if r.Valid() || low != nil {
+		t.Errorf("valid=%v low=%v", r.Valid(), low)
+	}
+}

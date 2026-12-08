@@ -19,6 +19,7 @@ func (c *checker) endpoints() []string {
 	have := map[string]bool{}
 	groups := map[string]bool{}
 	var out []string
+	c.standIn = map[string]bool{}
 	add := func(a sap.Address) {
 		if !have[a.String()] {
 			have[a.String()] = true
@@ -56,6 +57,7 @@ func (c *checker) endpoints() []string {
 		}
 		if a, err := sap.NewAddress(c.g.Owner, g, "check"); err == nil {
 			add(a)
+			c.standIn[a.String()] = true
 		}
 	}
 	return out
@@ -97,7 +99,8 @@ func (c *checker) at(entry string) (off int, label, note string, bad bool) {
 // lower hands the file to the engine and turns its problems and notes into diagnostics at their entries. An entry
 // already reported as bad by the file-level checks is not reported a second time.
 func (c *checker) lower() {
-	ls, notes, err := listset.LowerWithNotes(c.g, c.endpoints())
+	c.endpointList = c.endpoints()
+	ls, notes, err := listset.LowerWithNotes(c.g, c.endpointList)
 	var ve *listset.ValidationError
 	if errors.As(err, &ve) {
 		for _, p := range ve.Problems {
@@ -109,6 +112,7 @@ func (c *checker) lower() {
 	} else if err != nil {
 		c.add(c.root.off, Error, "file", err.Error(), "", "")
 	} else if comp, cerr := listset.Compile(ls); cerr == nil {
+		c.comp = comp
 		// The size budget (ADR 0062): the account and the user JWTs of the endpoints the file names, with the default
 		// limits. It is an estimate from the file alone; plan and apply measure against the servers.
 		for _, p := range listset.SizeCheck(comp, 0, nil) {

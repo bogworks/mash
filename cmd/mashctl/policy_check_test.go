@@ -295,7 +295,7 @@ func TestExitCodes012(t *testing.T) {
 		{[]string{"policy", "check", "--bogus", "good.json"}, 2},
 		{[]string{"policy", "check", "good.json", "--server", "nats://127.0.0.1:1"}, 2},
 		{[]string{"policy"}, 2},
-		{[]string{"policy", "plan", "good.json"}, 2},
+		{[]string{"policy", "bogus", "good.json"}, 2},
 	}
 	for _, c := range cases {
 		out, errb, code := p.run(c.args...)
