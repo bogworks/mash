@@ -96,16 +96,24 @@ func TestCheckNoFileExitsTwoPrintsMinimalFile(t *testing.T) {
 	out, errb, code := p.run("policy", "check")
 	want := `error: check needs a policy file: mashctl policy check FILE
 hint: a minimal file to start from (verbs: mail, prompt, status, heartbeat):
-  { "schema": "mash.groups/1", "owner": "acme",
+  (replace <owner> with your owner, the first part of an address such as alice.dev.design)
+  { "schema": "mash.groups/1", "owner": "<owner>",
     "rules": [ { "verbs": ["mail", "prompt"], "from": "ops", "to": "dev" } ],
-    "exceptions": [ { "from": "acme.ops.alice", "to": "acme.dev.carol",
+    "exceptions": [ { "from": "<owner>.ops.alice", "to": "<owner>.dev.carol",
                       "effect": "deny", "note": "why it exists" } ] }
 `
 	if code != 2 || out != "" || errb != want {
 		t.Errorf("exit %d\nstdout %q\nstderr %q", code, out, errb)
 	}
 	// The minimal file is itself a file that checks clean.
-	_, hint, _ := strings.Cut(want, "(verbs: mail, prompt, status, heartbeat):\n")
+	_, hint, _ := strings.Cut(want, "alice.dev.design)\n")
+	hint = strings.TrimSuffix(hint, "\n")
+	// ... once the placeholder is replaced; a copy that was not edited does not pass.
+	p.file("unedited.json", hint)
+	if _, _, code := p.run("policy", "check", "unedited.json"); code != 1 {
+		t.Errorf("the unedited hint file: exit %d, want 1", code)
+	}
+	hint = strings.ReplaceAll(hint, "<owner>", "acme")
 	p.file("minimal.json", hint)
 	if out, errb, code := p.run("policy", "check", "minimal.json"); code != 0 || errb != "" || !strings.Contains(out, "valid, 0 errors, 0 warnings") {
 		t.Errorf("the hint's file: exit %d %q %q", code, out, errb)

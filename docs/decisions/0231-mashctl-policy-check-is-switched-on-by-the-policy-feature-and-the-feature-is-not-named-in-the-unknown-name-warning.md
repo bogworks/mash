@@ -38,7 +38,7 @@ command line. `mashctl` has no `--feature` flag. The release guard (`scripts/rel
 `mashctl`, so the command and the engine are compiled only with `-tags policy`; a release is built without it and
 `mashctl policy` is an unknown command whatever the switch says. CI vets, lints and tests the tagged build. 0.6.0 drops
 the tag when it turns policy on. With the switch off the verb is not dispatched and answers as any
-unknown word does. The unknown-name warning keeps listing `events` only; a name in `features.Unlisted` is known and works
+unknown word does. The unknown-name warning keeps listing `events` only; a name in `features.Unlisted` (added, with the name itself, only in a build with the tag) is known and works
 but is not listed. When policy is released, `policy` leaves `Unlisted` and the specification texts are updated with it.
 
 ### Consequences
@@ -52,7 +52,7 @@ but is not listed. When policy is released, `policy` leaves `Unlisted` and the s
 
 `TestPolicyUnreachableWithoutSwitch` and `TestPolicySwitchSources` (`cmd/mashctl`, tagged), `TestPolicyAbsentWithoutBuildTag`
 (`cmd/mashctl`, untagged), `TestP12_ReleaseGuardUnlinkedEveryTarget` (`scripts/releasecheck`), `TestPolicyIsKnownButUnlisted`
-(`internal/features`).
+(`internal/features`, tagged), `TestPolicyIsUnknownWithoutBuildTag` (`internal/features`, untagged: a release does not know the name).
 
 ## Pros and Cons of the Options
 

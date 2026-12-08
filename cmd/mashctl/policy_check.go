@@ -41,16 +41,18 @@ Example:
 `
 
 // policyMinimalFile is the hint of check with no file: a file to start from, for the configured owner or, when there
-// is none, for "acme".
+// is none, with <owner> to replace: that is not a valid name, so a copy that was not edited does not pass.
 func policyMinimalFile(owner string) string {
+	note := ""
 	if owner == "" {
-		owner = "acme"
+		owner = "<owner>"
+		note = "\n  (replace <owner> with your owner, the first part of an address such as alice.dev.design)"
 	}
-	return fmt.Sprintf(`a minimal file to start from (verbs: mail, prompt, status, heartbeat):
+	return fmt.Sprintf(`a minimal file to start from (verbs: mail, prompt, status, heartbeat):%[2]s
   { "schema": "mash.groups/1", "owner": %[1]q,
     "rules": [ { "verbs": ["mail", "prompt"], "from": "ops", "to": "dev" } ],
     "exceptions": [ { "from": "%[1]s.ops.alice", "to": "%[1]s.dev.carol",
-                      "effect": "deny", "note": "why it exists" } ] }`, owner)
+                      "effect": "deny", "note": "why it exists" } ] }`, owner, note)
 }
 
 // policyCommand runs `mashctl policy` when it is on the command line: built with the policy tag (the engine is not

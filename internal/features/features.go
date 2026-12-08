@@ -10,11 +10,12 @@ import (
 )
 
 // Known is every feature name mash knows. A name outside it is reported and dropped.
-var Known = []string{"events", "policy"}
+var Known = []string{"events"}
 
 // Unlisted is the part of Known that the unknown-name warning does not list: a feature that is on only for someone who was
-// told its name, and that no help, specification or warning names until it is released.
-var Unlisted = []string{"policy"}
+// told its name, and that no help, specification or warning names until it is released. "policy" is added to Known and
+// to Unlisted only in a build with the policy tag (ADR 0231); a release does not know the name.
+var Unlisted []string
 
 // The sources a feature can come from, highest precedence first.
 const (

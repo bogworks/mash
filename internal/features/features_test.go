@@ -2,7 +2,7 @@ package features
 
 import (
 	"reflect"
-	"strings"
+	"slices"
 	"testing"
 )
 
@@ -115,14 +115,13 @@ func TestTextAndWarning(t *testing.T) {
 	}
 }
 
-// policy is a known name that no warning lists: it is on for whoever is told its name, and nothing else says it exists
-// until it is released (ADR 0214).
-func TestPolicyIsKnownButUnlisted(t *testing.T) {
-	s := Resolve(nil, "policy,nope", nil)
-	if !s.Has("policy") || len(s.Unknown) != 1 || s.Unknown[0] != "nope" {
-		t.Errorf("%+v", s)
+// A release build does not know the policy name: it is dropped like any unknown one, so nothing reports it as on.
+func TestPolicyIsUnknownWithoutBuildTag(t *testing.T) {
+	if slices.Contains(Known, "policy") {
+		t.Skip("built with the policy tag")
 	}
-	if got := Warning("nope"); strings.Contains(got, "policy") {
-		t.Errorf("the warning lists policy: %q", got)
+	s := Resolve(nil, "policy", nil)
+	if s.Has("policy") || len(s.Unknown) != 1 {
+		t.Errorf("%+v", s)
 	}
 }
