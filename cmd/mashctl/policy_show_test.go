@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -722,7 +723,7 @@ func TestShowGenerationNeedsTheExactCommittedJWT(t *testing.T) {
 }
 
 // TestShowOlderJWTWithOtherRevocationsIsNotInForce: a server holding the same signing keys and permissions as the
-// committed JWT but other revocations (so another claims ID) is not on the generation (ADR 0117).
+// committed JWT but other revocations is not on the generation (ADR 0117).
 func TestShowOlderJWTWithOtherRevocationsIsNotInForce(t *testing.T) {
 	s := newShowEnv(t, true)
 	s.state(2, 0, policyapply.StateApplied, showServer{"nats1", gp(2)}, showServer{"nats2", gp(2)})
@@ -746,6 +747,61 @@ func TestShowOlderJWTWithOtherRevocationsIsNotInForce(t *testing.T) {
 	}
 	if oc, _ := jwt.DecodeAccountClaims(tok); oc.ID == claims.ID {
 		t.Fatal("fixture: the claims ID is the same")
+	}
+	s.answeringServers(fakeServer{"id-nats1", "nats1", gp(2)}, fakeServer{"id-nats2", "nats2", nil})
+	recs, _ := policyServersAnswering(context.Background(), config.Config{}, nil, "")
+	recs.Servers[1].JWT = tok
+	policyServersAnswering = func(context.Context, config.Config, func(string) string, string) (policyServerRecords, error) {
+		return recs, nil
+	}
+	jout, _, _ := s.run("policy", "show", "--json")
+	var v policyShowJSON
+	if err := json.Unmarshal([]byte(jout), &v); err != nil || v.InForce || v.ServersOnTarget != 1 || v.ServersTotal != 2 {
+		t.Errorf("%v %+v", err, v)
+	}
+	out, _, _ := s.run("policy", "show")
+	if !strings.Contains(out, "  nats2  generation unknown\n") || strings.Contains(out, ", in force on") {
+		t.Errorf("%s", out)
+	}
+}
+
+// TestShowSameClaimsIDOtherJWTIsNotInForce: a server holding a JWT with the committed JWT's claims ID but another
+// token string (signed by another key) is not on the generation: the match is on the exact token (ADR 0117).
+func TestShowSameClaimsIDOtherJWTIsNotInForce(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.state(2, 0, policyapply.StateApplied, showServer{"nats1", gp(2)}, showServer{"nats2", gp(2)})
+	committed := s.jwtFor(2)
+	claims, err := jwt.DecodeAccountClaims(committed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Encode recomputes the claims ID, so build the token by hand: the committed claims with a revocation added and
+	// the ID kept, signed by another key
+	signer, _ := nkeys.CreateAccount()
+	gone, _ := nkeys.CreateUser()
+	gonePub, _ := gone.PublicKey()
+	claims.Revocations = jwt.RevocationList{}
+	claims.Revocations.Revoke(gonePub, time.Unix(1700000000, 0))
+	claims.Issuer, _ = signer.PublicKey()
+	payload, err := json.Marshal(claims)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b64 := base64.RawURLEncoding
+	head := strings.SplitN(committed, ".", 2)[0]
+	signing := head + "." + b64.EncodeToString(payload)
+	sig, err := signer.Sign([]byte(signing))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok := signing + "." + b64.EncodeToString(sig)
+	orig, _ := jwt.DecodeAccountClaims(committed)
+	fc, err := jwt.DecodeAccountClaims(tok)
+	if err != nil {
+		t.Fatalf("fixture: %v", err)
+	}
+	if fc.ID == "" || fc.ID != orig.ID || tok == committed {
+		t.Fatal("fixture: the claims ID must be equal and the tokens different")
 	}
 	s.answeringServers(fakeServer{"id-nats1", "nats1", gp(2)}, fakeServer{"id-nats2", "nats2", nil})
 	recs, _ := policyServersAnswering(context.Background(), config.Config{}, nil, "")

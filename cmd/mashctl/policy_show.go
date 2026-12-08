@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
@@ -492,39 +491,23 @@ func buildPolicyShow(cfg config.Config, res policydoc.ShowResult, c *ledgerCaptu
 }
 
 // serverGenerations maps the account JWT each server applies to a generation, by server ID, the way the gate does
-// (ADR 0117): a server is on a generation only when it holds exactly the final account JWT of it, so the match is by
-// the JWT's claims ID, which differs between two JWTs that differ in anything, revocations included. The generation
-// in force is the one whose committed JWT the ledger holds (inForceJWT); with none stored (or one that does not
-// decode) it is not proved, and no server is placed on it. The pending one is known by its pushed JWT, since the
-// ledger keeps no list set for it. A server whose JWT is none of these, or that holds none, is absent: its
+// (ADR 0117): a server is on a generation only when it holds exactly the final account JWT of it, so the match is on
+// the whole token string. The claims ID is not enough: a differently signed JWT can carry the same ID with other
+// permissions or revocations. The generation in force is the one whose committed JWT the ledger holds (inForceJWT);
+// with none stored it is not proved, and no server is placed on it. The pending one is known by its pushed JWT, since
+// the ledger keeps no list set for it. A server whose JWT is neither of these, or that holds none, is absent: its
 // generation is not proved.
 func serverGenerations(recs *policyServerRecords, inForceGen uint64, inForceJWT string, pending *uint64, pendingJWT string) map[string]*uint64 {
-	claimsID := func(tok string) string {
-		if tok == "" {
-			return ""
-		}
-		c, err := jwt.DecodeAccountClaims(tok)
-		if err != nil {
-			return ""
-		}
-		return c.ID
-	}
-	var pendingID string
-	if pending != nil {
-		pendingID = claimsID(pendingJWT)
-	}
-	inForceID := claimsID(inForceJWT)
 	out := map[string]*uint64{}
 	for _, sv := range recs.Servers {
-		id := claimsID(sv.JWT)
-		if id == "" {
+		if sv.JWT == "" {
 			continue
 		}
 		var g uint64
 		switch {
-		case pendingID != "" && id == pendingID:
+		case pending != nil && pendingJWT != "" && sv.JWT == pendingJWT:
 			g = *pending
-		case inForceID != "" && id == inForceID:
+		case inForceJWT != "" && sv.JWT == inForceJWT:
 			g = inForceGen
 		default:
 			continue
