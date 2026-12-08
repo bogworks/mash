@@ -18,10 +18,11 @@ import (
 )
 
 // wakingFixture is a hooked endpoint "a" (mail is held in its spool until drained) with a sender "b" and a reader of a's
-// lease. Lease refreshes are an hour apart, so every lease write a test sees is the count's own.
-func wakingFixture(t *testing.T) (*fixture, spool.Spool, *Endpoint, jetstream.KeyValue) {
+// lease. Lease refreshes are an hour apart, so every lease write a test sees is the count's own. It also returns the
+// serving endpoint, for a test that waits on what it holds.
+func wakingFixture(t *testing.T) (*fixture, *Endpoint, spool.Spool, *Endpoint, jetstream.KeyValue) {
 	t.Helper()
-	return wakingFixtureWith(t, 50*time.Millisecond)
+	return wakingFixtureEP(t, 50*time.Millisecond)
 }
 
 // wakingFixtureWith is wakingFixture with the coalesce window set before the endpoint starts (the package variable is
@@ -71,7 +72,7 @@ func drainAll(t *testing.T, sp spool.Spool) {
 // Held mail counts when its kind wakes (blocker, question, task; none or an unknown kind is task) or it was sent urgent;
 // fyi and result do not. The count is stamped, and it goes to zero, still stamped, once the mail is shown.
 func TestWakingPendingCountsByKind(t *testing.T) {
-	f, ep, sp, b, kv := wakingFixtureEP(t, 50*time.Millisecond)
+	f, ep, sp, b, kv := wakingFixture(t)
 	ctx := context.Background()
 	lv := leaseUntil(t, kv, "a fresh zero", func(lv leaseValue) bool { return lv.WakingPendingAt != "" })
 	if lv.WakingPending != 0 {
@@ -126,7 +127,7 @@ func TestWakingPendingCountsByKind(t *testing.T) {
 
 // The count follows the mail as it is shown, one message at a time.
 func TestWakingPendingFallsAsMailIsRead(t *testing.T) {
-	_, ep, sp, b, kv := wakingFixtureEP(t, 50*time.Millisecond)
+	_, ep, sp, b, kv := wakingFixture(t)
 	ctx := context.Background()
 	for i := 0; i < 3; i++ {
 		if _, err := b.SendWith(ctx, tdot("a"), "task", SendOptions{}); err != nil {
