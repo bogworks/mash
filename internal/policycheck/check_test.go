@@ -489,3 +489,27 @@ func TestPolicyCheckCompileErrorAfterCleanLoweringIsReported(t *testing.T) {
 		t.Errorf("diagnostics: %v", r.Diags)
 	}
 }
+
+// A file-level error hides only the engine's problems about the same field (#2278): REQ-012 asks for every independent
+// error in one run.
+func TestPolicyCheckEntryErrorHidesOnlyItsOwnField(t *testing.T) {
+	for _, key := range []string{"verb", "vebs"} {
+		r := run(wrap(`    { "`+key+`": ["mail"], "from": "ops", "to": "dev", "effect": "block" }`, ""))
+		wantHeads(t, r, Error,
+			`p.json:5:5: error: rule ops -> dev: unknown effect "block": use allow or deny`,
+			`p.json:5:7: error: rule ops -> dev: unknown field "`+key+`"; use "verbs"`)
+		// The typo alone is one error: the engine's "no verbs" is the same mistake.
+		r = run(wrap(`    { "`+key+`": ["mail"], "from": "ops", "to": "dev" }`, ""))
+		wantHeads(t, r, Error, `p.json:5:7: error: rule ops -> dev: unknown field "`+key+`"; use "verbs"`)
+	}
+	// A misspelt effect key hides the engine's effect problem only; a bad to is still its own error.
+	r := run(wrap("", `    { "from": "acme.ops.alice", "to": "nobody", "efect": "allow" }`))
+	wantHeads(t, r, Error,
+		`p.json:8:5: error: exception acme.ops.alice -> nobody: to: address "nobody" has 1 dot-separated parts: want exactly three (owner.group.name)`,
+		`p.json:8:49: error: exception acme.ops.alice -> nobody: unknown field "efect"; use "effect"`)
+	// A non-object entry is one error.
+	r = run(wrap(`    "ops"`, ""))
+	if n := len(heads(r, Error)); n != 1 {
+		t.Errorf("non-object rule: %v", heads(r, Error))
+	}
+}
