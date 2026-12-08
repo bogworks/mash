@@ -499,6 +499,22 @@ func TestShowDetailAddsEndpointsAndLatestAttempt(t *testing.T) {
 	s.answering("nats1", "nats2")
 	plain, _, _ := s.run("policy", "show")
 	out, _, code := s.run("policy", "show", "--detail")
+	// the pending file's digest is printed in full with --detail (wrapped onto a second line), so those lines differ
+	dropSHA := func(s string) string {
+		var keep []string
+		lines := strings.Split(s, "\n")
+		for i := 0; i < len(lines); i++ {
+			if strings.HasPrefix(strings.TrimSpace(lines[i]), "made from a file with sha256") {
+				if strings.HasSuffix(lines[i], "sha256") {
+					i++
+				}
+				continue
+			}
+			keep = append(keep, lines[i])
+		}
+		return strings.Join(keep, "\n")
+	}
+	out, plain = dropSHA(out), dropSHA(plain)
 	if code != 0 || !strings.HasPrefix(out, plain) {
 		t.Fatalf("exit %d: --detail is not the plain text plus more:\n%s", code, out)
 	}
@@ -905,5 +921,38 @@ func TestShowPendingJWTOfAnotherRecordIsNotUsed(t *testing.T) {
 	got, err = readAppliedJWTs(s.ledger, capt)
 	if err != nil || got != (appliedJWTs{}) {
 		t.Errorf("%v %+v", err, got)
+	}
+}
+
+func TestShowPendingFileSHA256(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.state(1, 2, policyapply.StatePartial, showServer{"nats1", gp(2)})
+	s.answering("nats1")
+	full := listset.Digest{4}.String()
+	hex := strings.TrimPrefix(full, "sha256:")
+	out, _, _ := s.run("policy", "show")
+	if want := "  made from a file with sha256 " + hex[:8] + "...\n"; !strings.Contains(out, want) || strings.Contains(out, hex) || longestLine(out) >= 80 {
+		t.Errorf("want %q in:\n%s", want, out)
+	}
+	if strings.Contains(out, "--finish") {
+		t.Errorf("no apply hint:\n%s", out)
+	}
+	dout, _, _ := s.run("policy", "show", "--detail")
+	if !strings.Contains(dout, hex) || !strings.Contains(dout, "made from a file with sha256") {
+		t.Errorf("--detail prints the full digest:\n%s", dout)
+	}
+	jout, _, _ := s.run("policy", "show", "--json")
+	var v policyShowJSON
+	if err := json.Unmarshal([]byte(jout), &v); err != nil || v.PendingFileSHA256 != full {
+		t.Errorf("%v %q\n%s", err, v.PendingFileSHA256, jout)
+	}
+	// nothing pending: no line, no field
+	n := newShowEnv(t, true)
+	n.state(1, 0, policyapply.StateApplied, showServer{"nats1", gp(1)})
+	n.answering("nats1")
+	nout, _, _ := n.run("policy", "show")
+	njson, _, _ := n.run("policy", "show", "--json")
+	if strings.Contains(nout, "made from a file") || strings.Contains(njson, "pending_file_sha256") {
+		t.Errorf("%s\n%s", nout, njson)
 	}
 }
