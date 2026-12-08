@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -151,9 +152,9 @@ func TestRuleMatchesPairFromToStar(t *testing.T) {
 		rule     string
 	}{
 		{"ops", "dev", true, "rule ops -> dev (allows mail)"},
-		{"*", "dev", true, "rule ops -> dev (allows mail)"},
+		{"*", "dev", true, "rule * -> dev (allows mail)"},
 		{"ops", "*", true, "rule ops -> * (allows mail)"},
-		{"*", "*", true, "rule ops -> * (allows mail)"},
+		{"*", "*", true, "rule * -> * (allows mail)"},
 		{"dev", "dev", false, ""},
 		{"ops", "qa", false, ""},
 	}
@@ -382,5 +383,96 @@ func TestExplainReadsWhatIsInForceOnTheServers(t *testing.T) {
 	out, errb, code = h.run("policy", "explain", o+".ops.zed", c)
 	if code != 1 || out != "" || !strings.Contains(errb, "error: cannot answer: ") {
 		t.Errorf("unknown sender: exit %d %q %q", code, out, errb)
+	}
+}
+
+func TestExplainRefusesAnotherOwnersLedger(t *testing.T) {
+	h := newFleetEnv(t)
+	h.env["MASH_FEATURES"] = "policy"
+	h.env["MASH_POLICY_BUCKET"] = explainBucketPattern
+	policyLedgerFor(t, h)
+	other := "zz" + h.e.Owner
+	for _, args := range [][]string{
+		{"policy", "explain", other + ".ops.alice", other + ".dev.carol"},
+		{"policy", "explain", other + ".ops.alice", other + ".dev.carol", "--json"},
+	} {
+		out, errb, code := h.run(args...)
+		all := out + errb
+		if code != 1 || !strings.Contains(all, "error") || !strings.Contains(all, other) || !strings.Contains(all, "configured owner is "+h.e.Owner) ||
+			strings.Contains(all, "verdict") || !strings.Contains(all, "config.json") {
+			t.Errorf("%v: exit %d stdout %q stderr %q", args, code, out, errb)
+		}
+	}
+}
+
+func TestExplainPendingGenerationShowsInEveryMode(t *testing.T) {
+	h := newFleetEnv(t)
+	h.env["MASH_FEATURES"] = "policy"
+	h.env["MASH_POLICY_BUCKET"] = explainBucketPattern
+	o := h.e.Owner
+	a, c := o+".ops.alice", o+".dev.carol"
+	l := policyLedgerFor(t, h)
+	ctx := context.Background()
+	// a first apply that reached one server of two: generation 1 is pending, nothing is committed
+	unlock, err := l.Lock(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.SetPending(listset.Record{Generation: 1, Received: listset.Digest{4}, Content: listset.Digest{5}, Signed: listset.Digest{6}}); err != nil {
+		t.Fatal(err)
+	}
+	g1 := uint64(1)
+	st := policyapply.Status{Generation: 1, State: policyapply.StatePartial, UpdatedAt: time.Now().UTC().Format(time.RFC3339),
+		Servers: []policyapply.ServerGeneration{{Server: "nats1", Generation: &g1}, {Server: "nats2"}}}
+	if err := l.WriteStatus(ctx, st); err != nil {
+		t.Fatal(err)
+	}
+	unlock()
+	for _, args := range [][]string{{"policy", "explain", a, c}, {"policy", "explain", a, c, "--json"}, {"policy", "explain", a, c, "--verb", "mail", "--json"}} {
+		out, errb, code := h.run(args...)
+		if code != 0 || !strings.Contains(errb, "warning: partial application") || !strings.Contains(errb, "generation 1 is pending") {
+			t.Errorf("%v: exit %d stdout %q stderr %q", args, code, out, errb)
+		}
+		if slices.Contains(args, "--json") {
+			var m struct {
+				Pending *uint64 `json:"pending_generation"`
+				Partial bool    `json:"partial"`
+				Notice  string  `json:"notice"`
+			}
+			if err := json.Unmarshal([]byte(out), &m); err != nil || m.Pending == nil || *m.Pending != 1 || !m.Partial || m.Notice == "" {
+				t.Errorf("%v: marker %+v %v\n%s", args, m, err, out)
+			}
+		}
+	}
+}
+
+func TestExplainNamesStarRuleAsWritten(t *testing.T) {
+	h := newFleetEnv(t)
+	h.env["MASH_FEATURES"] = "policy"
+	h.env["MASH_POLICY_BUCKET"] = explainBucketPattern
+	o := h.e.Owner
+	a, c := o+".ops.alice", o+".dev.carol"
+	l := policyLedgerFor(t, h)
+	body := `{"schema":"mash.groups/1","owner":"` + o + `","rules":[{"verbs":["mail"],"from":"*","to":"dev"}],"exceptions":[]}`
+	gf, err := listset.DecodeGroups([]byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls, err := listset.Lower(gf, []string{a, c, o + ".dev.bob"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	commitFirst(t, l, ls)
+	out, errb, code := h.run("policy", "explain", a, c, "--verb", "mail")
+	if code != 0 || !strings.Contains(out, "decided by rule * -> dev (allows mail)\n") || strings.Contains(errb, "warning") {
+		t.Errorf("servers: exit %d %q %q", code, out, errb)
+	}
+	f := filepath.Join(h.dir, "star.json")
+	if err := os.WriteFile(f, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fo, _, fcode := h.run("policy", "explain", a, c, "--verb", "mail", "--file", f)
+	if fcode != 0 || !strings.Contains(fo, "decided by rule * -> dev (allows mail)\n") {
+		t.Errorf("file: exit %d %q", fcode, fo)
 	}
 }
