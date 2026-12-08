@@ -1,0 +1,640 @@
+//go:build policy
+
+package main
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/nats-io/jwt/v2"
+
+	"github.com/bogworks/mash/internal/cliframe"
+	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/listset"
+	"github.com/bogworks/mash/internal/policycheck"
+	"github.com/bogworks/mash/internal/policycutoff"
+	"github.com/bogworks/mash/internal/policylookback"
+	"github.com/bogworks/mash/internal/sap"
+)
+
+// planChange is one entry of the file that is added, changed or removed against the policy in force.
+type planChange struct {
+	Action string   `json:"action"` // add, change or remove
+	Kind   string   `json:"kind"`   // rule or exception
+	From   string   `json:"from"`
+	To     string   `json:"to"`
+	Reach  string   `json:"reach"` // allowed or denied
+	Verbs  []string `json:"verbs"`
+	Was    []string `json:"was_verbs,omitempty"` // for a change: the verbs of the entry in force
+}
+
+// planReach is the pairs that gain or lose one verb, for one group pair (or for one pair of endpoints).
+type planReach struct {
+	From  string `json:"from"`
+	To    string `json:"to"`
+	Verb  string `json:"verb"`
+	Pairs int    `json:"pairs"`
+	Of    int    `json:"of_pairs,omitempty"` // every pair the two groups hold, when the pairs are some of them
+}
+
+type planCutoff struct {
+	From     string `json:"from"`
+	To       string `json:"to"`
+	Messages int    `json:"messages"`
+	Reason   string `json:"reason"`
+}
+
+type planSummary struct {
+	Add        int `json:"add"`
+	Change     int `json:"change"`
+	Remove     int `json:"remove"`
+	PairsGain  int `json:"pairs_gain"`
+	PairsLose  int `json:"pairs_lose"`
+	Reconnects int `json:"reconnects"`
+}
+
+// policyPlanServersJSON is the --json answer of plan against the servers. Sizes are bytes. The field names are
+// provisional until REQ-012 is ratified. Changed is always false: plan changes nothing.
+type policyPlanServersJSON struct {
+	File               string             `json:"file"`
+	Valid              bool               `json:"valid"`
+	Offline            bool               `json:"offline"`
+	Compared           bool               `json:"compared_with_servers"`
+	Owner              string             `json:"owner"`
+	GenerationInForce  uint64             `json:"generation_in_force"` // 0: no policy is in force
+	GenerationNext     uint64             `json:"generation_next"`
+	ServersFrom        string             `json:"servers_from"`
+	ServersAsked       bool               `json:"servers_asked"`
+	ServersInForce     bool               `json:"in_force_on_every_server"`
+	Servers            []policyShowServer `json:"servers"`
+	Different          bool               `json:"different"` // the file differs from what is in force
+	Changes            []planChange       `json:"changes"`
+	ReachGained        []planReach        `json:"reach_gained"`
+	ReachLost          []planReach        `json:"reach_lost"`
+	Cutoffs            []planCutoff       `json:"cutoffs"`
+	ApplyWillStop      bool               `json:"apply_will_stop"`
+	Reconnects         []planReconnect    `json:"reconnects"`
+	Size               *policyShowSize    `json:"size"`
+	Warnings           []string           `json:"warnings"`
+	Summary            planSummary        `json:"summary"`
+	Changed            bool               `json:"changed"`
+	LookBackIncomplete bool               `json:"look_back_incomplete"`
+}
+
+// planReconnect is one group's endpoints whose template changes, and so reconnect once.
+type planReconnect struct {
+	Group     string   `json:"group"`
+	Endpoints []string `json:"endpoints"`
+}
+
+// planAgainstServers is plan FILE without --offline, for a file that checked clean: what applying it would change
+// against the policy in force, read from the ledger the admin credentials open. It writes nothing. Exit 0 when there
+// is a plan to show (with nothing different, with changes, and when apply would stop), 1 when no plan can be made.
+func planAgainstServers(file string, res policycheck.Result, low *policycheck.Lowering, g cliframe.Global, env func(string) string, lookup config.Lookup, stdout, stderr io.Writer) int {
+	jsonOut, detail := g.JSON, g.Detail
+	offlineHint := "to see what the file compiles to: mashctl policy plan " + config.Clean(file) + " --offline"
+	st, err := openPolicyState(env, lookup, func(cfg config.Config, err error) error {
+		if !strings.HasPrefix(err.Error(), "mashctl: connect ") {
+			return cliframe.Failf("cannot read the policy state: %s", config.Clean(strings.TrimPrefix(err.Error(), "mashctl policy: ")))
+		}
+		return cliframe.Failf("no server reachable for owner %s: tried %s (from %s)", cfg.Owner, triedServers(cfg), serversSource(cfg)).
+			WithHint(offlineHint)
+	})
+	if err != nil {
+		return cliframe.Report(stdout, stderr, err, jsonOut)
+	}
+	defer st.close()
+	cfg := st.cfg
+
+	// The endpoints the account has, from its directory: the file is lowered against these, as apply will.
+	recs, bad, err := st.adm.List(st.ctx)
+	if err != nil {
+		return cliframe.Report(stdout, stderr, cliframe.Failf("cannot read the endpoints: %s", config.Clean(err.Error())), jsonOut)
+	}
+	var warns []string // the text after "warning: ", in order
+	var addrs []string
+	var receivers []sap.Address
+	for _, r := range recs {
+		if r.Owner != cfg.Owner {
+			continue
+		}
+		if a, err := r.Address(); err == nil {
+			addrs = append(addrs, a.String())
+			receivers = append(receivers, a)
+		}
+	}
+	for _, b := range bad {
+		warns = append(warns, fmt.Sprintf("skipping directory record %s: %s", config.Clean(b.Key), config.Clean(b.Error)))
+	}
+	next, _, err := listset.LowerWithNotes(low.File, addrs)
+	if err != nil {
+		return cliframe.Report(stdout, stderr, cliframe.Failf("%s does not fit the endpoints of owner %s: %s", config.Clean(file), cfg.Owner, config.Clean(problemText(err))).
+			WithHint(offlineHint), jsonOut)
+	}
+	nextC, err := listset.Compile(next)
+	if err != nil {
+		return cliframe.Report(stdout, stderr, cliframe.Failf("cannot compile %s: %s", config.Clean(file), config.Clean(err.Error())), jsonOut)
+	}
+
+	inForceGen := st.res.Header.InForceGeneration
+	var inForce *listset.ListSet
+	if st.res.ListSetInForce {
+		inForce = &st.capt.ls
+	}
+	plan := listset.DryRun(inForce, next, nil)
+	if plan.Refused {
+		return planRefused(file, cfg.Owner, plan, nextC, st, jsonOut, stdout, stderr)
+	}
+
+	// What is different: the entries, the reach they give, and the templates that change.
+	var oldRules, oldExc []policyShowEntry
+	if st.res.View != nil {
+		oldRules, oldExc = policyShowEntries(st.res.View)
+	}
+	nv, err := listset.Show(next, nextC, inForceGen+1)
+	if err != nil {
+		return cliframe.Report(stdout, stderr, cliframe.Failf("cannot read the plan: %s", config.Clean(err.Error())), jsonOut)
+	}
+	newRules, newExc := policyShowEntries(&nv)
+	changes := diffEntries(append(oldRules, oldExc...), append(newRules, newExc...))
+	gained, lost := reachLines(plan.Receivers, inForce != nil, groupSizes(addrs, inForce))
+	reconnects := reconnectGroups(plan.Endpoints)
+
+	v, _, err := buildPolicyShow(cfg, st.res, st.capt, st.probed, st.jwts, false)
+	if err != nil {
+		return cliframe.Report(stdout, stderr, cliframe.Failf("cannot read the policy state: %s", config.Clean(err.Error())), jsonOut)
+	}
+	v.ServersFrom = serversSource(cfg)
+
+	// The size of the account JWT the plan would write, with the revocations the account carries now.
+	revs := 0
+	if st.jwts.InForce != "" {
+		if c, err := jwt.DecodeAccountClaims(st.jwts.InForce); err == nil {
+			revs = len(c.Revocations)
+		}
+	}
+	es, err := listset.MeasureEndpoints(nextC, revs, 0)
+	if err != nil {
+		return cliframe.Report(stdout, stderr, cliframe.Failf("cannot measure the account: %s", config.Clean(err.Error())), jsonOut)
+	}
+
+	// Mail that would be cut off: the look-back reads the stored mail of the receivers.
+	look, lerr := policylookback.Read(st.ctx, st.adm, receivers, time.Now())
+	var cuts []policycutoff.Cut
+	var stop []string
+	if lerr != nil {
+		warns = append(warns, "look-back incomplete: "+config.Clean(lerr.Error()))
+	} else if cuts, err = policycutoff.Compute(next, nextC, look); err != nil {
+		return cliframe.Report(stdout, stderr, cliframe.Failf("cannot read the plan: %s", config.Clean(err.Error())), jsonOut)
+	}
+	for _, w := range policycutoff.IncompleteWarnings(look) {
+		warns = append(warns, strings.TrimPrefix(w, "warning: "))
+	}
+	incomplete := lerr != nil || len(look.Unreadable) > 0 || look.Capped
+	cleanFile := config.Clean(file)
+	var cutHints []string
+	if len(cuts) > 0 {
+		n := count(len(cuts), "pair")
+		stop = append(stop, fmt.Sprintf("apply will stop: %s mailed in the last 7 days and would lose mail", n))
+		for _, l := range policycutoff.Lines(cuts) {
+			stop = append(stop, "  "+l)
+		}
+		cutHints = cutoffHints(cleanFile, cuts, next)
+	}
+
+	// Whether apply would be stopped by a pending generation made from another file.
+	if c := st.capt; c.hasPending && c.pending.Generation == inForceGen+1 && c.pending.Content != listset.DigestListSet(next) {
+		warns = append(warns, fmt.Sprintf("apply will stop: generation %d is pending, made from another file; finish it first: mashctl policy apply --finish", c.pending.Generation))
+	}
+
+	for _, u := range listset.UncoveredGroups(low.File, addrs) {
+		warns = append(warns, strings.TrimPrefix(u.Warning(), "warning: "))
+		if detail {
+			warns = append(warns, u.Detail()...)
+		}
+	}
+	if w, ok := es.FullWarning(cfg.Owner); ok {
+		warns = append(warns, strings.TrimPrefix(w, "warning: "))
+	}
+	warns = append(warns, serverWarnings(v, st.probeErr, st.probed, inForceGen)...)
+
+	sum := planSummary{}
+	for _, c := range changes {
+		switch c.Action {
+		case "add":
+			sum.Add++
+		case "change":
+			sum.Change++
+		case "remove":
+			sum.Remove++
+		}
+	}
+	for _, r := range gained {
+		sum.PairsGain += r.Pairs
+	}
+	for _, r := range lost {
+		sum.PairsLose += r.Pairs
+	}
+	for _, r := range reconnects {
+		sum.Reconnects += len(r.Endpoints)
+	}
+	different := len(changes) > 0 || len(gained) > 0 || len(lost) > 0 || len(reconnects) > 0
+
+	if jsonOut {
+		out := policyPlanServersJSON{File: file, Valid: true, Compared: true, Owner: cfg.Owner,
+			GenerationInForce: inForceGen, GenerationNext: inForceGen + 1, ServersFrom: v.ServersFrom, ServersAsked: v.ServersAsked,
+			ServersInForce: v.InForce, Servers: v.Servers, Different: different, Changes: changes, ReachGained: gained,
+			ReachLost: lost, Cutoffs: []planCutoff{}, ApplyWillStop: len(cuts) > 0, Reconnects: reconnects,
+			Size:     &policyShowSize{Bytes: es.AccountBytes, LimitBytes: es.Limit, Endpoints: es.Endpoints, Room: es.Room(), Estimate: true},
+			Warnings: []string{}, Summary: sum, LookBackIncomplete: incomplete}
+		for _, c := range cuts {
+			out.Cutoffs = append(out.Cutoffs, planCutoff{From: c.From.String(), To: c.To.String(), Messages: c.Count, Reason: c.Reason})
+		}
+		for _, d := range res.Diags {
+			if d.Severity == policycheck.Warning || (detail && d.Severity == policycheck.Info) {
+				out.Warnings = append(out.Warnings, d.Headline())
+			}
+		}
+		out.Warnings = append(out.Warnings, stop...)
+		out.Warnings = append(out.Warnings, warns...)
+		writeJSON(stdout, out)
+		return 0
+	}
+
+	for _, l := range res.Lines(detail) {
+		fmt.Fprintln(stderr, l)
+	}
+	if inForceGen == 0 {
+		fmt.Fprintln(stderr, "info: no policy is in force; planned against the empty policy")
+	}
+	for _, l := range stop {
+		if strings.HasPrefix(l, " ") {
+			fmt.Fprintln(stderr, wrapLine(l))
+			continue
+		}
+		fmt.Fprintln(stderr, "warning: "+l)
+	}
+	for _, h := range cutHints {
+		fmt.Fprintln(stderr, h)
+	}
+	for _, w := range warns {
+		if strings.HasPrefix(w, " ") || strings.HasPrefix(w, "in ") {
+			fmt.Fprintln(stderr, w)
+			continue
+		}
+		fmt.Fprintln(stderr, "warning: "+w)
+	}
+
+	if inForceGen == 0 {
+		fmt.Fprintf(stdout, "plan for owner %s: nothing in force; this would be generation 1\n", cfg.Owner)
+	} else {
+		fmt.Fprintf(stdout, "plan for owner %s: generation %d in force; this would be generation %d\n", cfg.Owner, inForceGen, inForceGen+1)
+	}
+	if urls := serverURLs(cfg); len(urls) > 0 {
+		fmt.Fprintln(stdout, wrapLine("servers: "+strings.Join(urls, ", ")+" (from "+v.ServersFrom+")"))
+	}
+	for _, c := range changes {
+		for _, l := range changeLines(c) {
+			fmt.Fprintln(stdout, l)
+		}
+	}
+	for _, r := range gained {
+		fmt.Fprintln(stdout, wrapLine("reach gained: "+reachText(r)))
+	}
+	for _, r := range lost {
+		fmt.Fprintln(stdout, wrapLine("reach lost:   "+reachText(r)))
+	}
+	if n := sum.Reconnects; n > 0 {
+		var per []string
+		for _, r := range reconnects {
+			per = append(per, fmt.Sprintf("%s: %d", r.Group, len(r.Endpoints)))
+		}
+		fmt.Fprintln(stdout, wrapLine(fmt.Sprintf("reconnects: %s get new rules (%s)", count(n, "endpoint"), strings.Join(per, ", "))))
+		fmt.Fprintln(stdout, "  each reconnects once by itself; stored mail is kept")
+		if detail {
+			for _, r := range reconnects {
+				fmt.Fprintln(stdout, wrapLine("  "+r.Group+": "+strings.Join(r.Endpoints, ", ")))
+			}
+			fmt.Fprintln(stdout, "  a send at the moment of a reconnect may end as delivery unknown;")
+			fmt.Fprintln(stdout, "  sending it again with the same id does not deliver it twice")
+		}
+	}
+	fmt.Fprintln(stdout, wrapLine(es.SizeLine()))
+	if different {
+		fmt.Fprintf(stdout, "plan: %d to add, %d to change, %d to remove; %s gain reach, %d lose it\n",
+			sum.Add, sum.Change, sum.Remove, count(sum.PairsGain, "pair"), sum.PairsLose)
+	} else if inForceGen == 0 {
+		fmt.Fprintf(stdout, "plan: nothing to change; %s compiles to no rule and no exception\n", cleanFile)
+	} else {
+		fmt.Fprintf(stdout, "plan: nothing differs; generation %d in force matches %s\n", inForceGen, cleanFile)
+	}
+	fmt.Fprintln(stdout, planLastLine)
+	return 0
+}
+
+// planRefused prints a plan the engine refuses: the account is over its limit (the stop of REQ-019), or an entry is
+// refused. Nothing was changed, and the exit is 1.
+func planRefused(file, owner string, plan listset.Plan, c *listset.Compiled, st *policyState, jsonOut bool, stdout, stderr io.Writer) int {
+	var lines []string
+	for _, r := range plan.Refusals {
+		lines = append(lines, fmt.Sprintf("  [%s] %s: %s", r.Stage, r.Entry, r.Reason))
+	}
+	var head string
+	var hint error
+	if i := slices.IndexFunc(plan.Refusals, func(r listset.Refusal) bool { return r.Stage == listset.StageSize }); i >= 0 {
+		if es, err := listset.MeasureEndpoints(c, 0, 0); err == nil && es.AccountBytes > es.Limit {
+			head = strings.TrimPrefix(listset.StopMessage(owner, es.AccountBytes, es.Limit, config.Clean(file)), "not applied: ")
+		}
+	}
+	if head == "" {
+		head = fmt.Sprintf("%s is refused; nothing was changed", config.Clean(file))
+	}
+	err := cliframe.Failf("%s", head)
+	if h := listset.StopHint("plan"); h != "" {
+		hint = err.WithHint(strings.TrimPrefix(h, "hint: "))
+	} else {
+		hint = err
+	}
+	if jsonOut {
+		writeJSON(stdout, struct {
+			File     string            `json:"file"`
+			Valid    bool              `json:"valid"`
+			Compared bool              `json:"compared_with_servers"`
+			Refused  bool              `json:"refused"`
+			Refusals []listset.Refusal `json:"refusals"`
+			Changed  bool              `json:"changed"`
+		}{file, true, true, true, plan.Refusals, false})
+		return 1
+	}
+	for _, l := range lines {
+		fmt.Fprintln(stderr, l)
+	}
+	return cliframe.Report(stdout, stderr, hint, false)
+}
+
+// triedServers is "A and B" or "A, B and C": the servers asked, with any password hidden.
+func triedServers(cfg config.Config) string {
+	urls := serverURLs(cfg)
+	switch len(urls) {
+	case 0:
+		return "none"
+	case 1:
+		return urls[0]
+	}
+	return strings.Join(urls[:len(urls)-1], ", ") + " and " + urls[len(urls)-1]
+}
+
+func serverURLs(cfg config.Config) []string {
+	var out []string
+	for _, u := range strings.Split(cfg.URL, ",") {
+		if u = strings.TrimSpace(u); u != "" {
+			out = append(out, maskURL(u))
+		}
+	}
+	return out
+}
+
+// problemText is a validation error's problems on one line, or the error's own text.
+func problemText(err error) string {
+	var ve *listset.ValidationError
+	if errors.As(err, &ve) {
+		var parts []string
+		for _, p := range ve.Problems {
+			parts = append(parts, p.Entry+": "+p.Reason)
+		}
+		return strings.Join(parts, "; ")
+	}
+	return err.Error()
+}
+
+// diffEntries compares the entries in force with those of the plan. An entry is the same when its kind, ends and
+// effect are: a rule that gains or loses verbs is a change.
+func diffEntries(old, next []policyShowEntry) []planChange {
+	key := func(e policyShowEntry) string { return e.Kind + "|" + e.From + "|" + e.To + "|" + e.Reach }
+	oldBy := map[string]policyShowEntry{}
+	for _, e := range old {
+		oldBy[key(e)] = e
+	}
+	newBy := map[string]bool{}
+	out := []planChange{}
+	for _, e := range next {
+		newBy[key(e)] = true
+		o, had := oldBy[key(e)]
+		switch {
+		case !had:
+			out = append(out, planChange{Action: "add", Kind: e.Kind, From: e.From, To: e.To, Reach: e.Reach, Verbs: e.Verbs})
+		case !slices.Equal(o.Verbs, e.Verbs):
+			out = append(out, planChange{Action: "change", Kind: e.Kind, From: e.From, To: e.To, Reach: e.Reach, Verbs: e.Verbs, Was: o.Verbs})
+		}
+	}
+	for _, e := range old {
+		if !newBy[key(e)] {
+			out = append(out, planChange{Action: "remove", Kind: e.Kind, From: e.From, To: e.To, Reach: e.Reach, Verbs: e.Verbs})
+		}
+	}
+	return out
+}
+
+func reachWord(reach string) string {
+	if reach == "denied" {
+		return "denies "
+	}
+	return ""
+}
+
+// changeLines is the text of one change: a rule on one line, an exception on two (its ends, then its verbs).
+func changeLines(c planChange) []string {
+	head := fmt.Sprintf("  %-7s %s %s -> %s", c.Action, c.Kind, c.From, c.To)
+	verbs := reachWord(c.Reach) + strings.Join(c.Verbs, ", ")
+	switch {
+	case c.Kind == "exception":
+		return []string{wrapLine(head), "          " + verbs}
+	case c.Action == "change":
+		return []string{wrapLine(fmt.Sprintf("%s: now %s (was %s)", head, verbs, reachWord(c.Reach)+strings.Join(c.Was, ", ")))}
+	}
+	return []string{wrapLine(head + ": " + verbs)}
+}
+
+// groupSizes is how many endpoints each group holds, counting those the policy in force names as well.
+func groupSizes(addrs []string, inForce *listset.ListSet) map[string]int {
+	seen := map[string]bool{}
+	out := map[string]int{}
+	add := func(a string) {
+		if seen[a] {
+			return
+		}
+		seen[a] = true
+		if g := groupOfAddress(a); g != "" {
+			out[g]++
+		}
+	}
+	for _, a := range addrs {
+		add(a)
+	}
+	if inForce != nil {
+		for _, s := range inForce.Senders {
+			add(s.Sender)
+		}
+	}
+	return out
+}
+
+func groupOfAddress(a string) string {
+	if p := strings.Split(a, "."); len(p) == 3 {
+		return p[1]
+	}
+	return ""
+}
+
+// reachLines turns the receivers that gain and lose into lines: one per group pair and verb, or per pair of
+// endpoints when only one pair changes. Status and heartbeat are the defaults, so they show only against a policy.
+func reachLines(changes []listset.ReceiverChange, haveInForce bool, sizes map[string]int) (gained, lost []planReach) {
+	gained, lost = []planReach{}, []planReach{}
+	type key struct{ from, to, verb string }
+	type acc struct {
+		n      int
+		fa, ta string // the addresses of the first pair
+	}
+	gain, lose := map[key]*acc{}, map[key]*acc{}
+	bump := func(m map[key]*acc, from, to string, verb listset.Verb) {
+		k := key{groupOfAddress(from), groupOfAddress(to), string(verb)}
+		if m[k] == nil {
+			m[k] = &acc{fa: from, ta: to}
+		}
+		m[k].n++
+	}
+	for _, c := range changes {
+		if !haveInForce && c.Verb != listset.Mail && c.Verb != listset.Prompt {
+			continue
+		}
+		for _, to := range c.Added {
+			bump(gain, c.Sender, to, c.Verb)
+		}
+		for _, to := range c.Removed {
+			bump(lose, c.Sender, to, c.Verb)
+		}
+	}
+	build := func(m map[key]*acc) []planReach {
+		out := []planReach{}
+		for k, a := range m {
+			r := planReach{From: k.from, To: k.to, Verb: k.verb, Pairs: a.n}
+			switch {
+			case a.n == 1:
+				r.From, r.To = a.fa, a.ta
+			case k.from != k.to:
+				if of := sizes[k.from] * sizes[k.to]; of > a.n {
+					r.Of = of
+				}
+			}
+			out = append(out, r)
+		}
+		sort.Slice(out, func(i, j int) bool {
+			a, b := out[i], out[j]
+			if a.From != b.From {
+				return a.From < b.From
+			}
+			if a.To != b.To {
+				return a.To < b.To
+			}
+			return a.Verb < b.Verb
+		})
+		return out
+	}
+	return build(gain), build(lose)
+}
+
+func reachText(r planReach) string {
+	s := fmt.Sprintf("%s -> %s, %s", r.From, r.To, r.Verb)
+	switch {
+	case r.Of > 0:
+		s += fmt.Sprintf(" (%d of %d pairs)", r.Pairs, r.Of)
+	case r.Pairs > 1:
+		s += fmt.Sprintf(" (%d pairs)", r.Pairs)
+	}
+	return s
+}
+
+// reconnectGroups lists, per group, the endpoints whose template changes: each is closed once and reconnects.
+func reconnectGroups(eps []listset.EndpointChange) []planReconnect {
+	by := map[string][]string{}
+	for _, e := range eps {
+		if e.Change == listset.EndpointChanged && e.Disconnects {
+			by[groupOfAddress(e.Sender)] = append(by[groupOfAddress(e.Sender)], e.Sender)
+		}
+	}
+	out := []planReconnect{}
+	for g, list := range by {
+		sort.Strings(list)
+		out = append(out, planReconnect{Group: g, Endpoints: list})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Group < out[j].Group })
+	return out
+}
+
+// cutoffHints are the two hints after the pairs apply would stop on: how to keep the mail, and how to go on. An allow
+// exception is offered only where it works; a pair a deny entry denies is told so instead (REQ-008).
+func cutoffHints(file string, cuts []policycutoff.Cut, next listset.ListSet) []string {
+	var keep []string
+	var denied []string
+	for _, c := range cuts {
+		if deniedByEntry(next, c.From, c.To) {
+			denied = append(denied, fmt.Sprintf("%s -> %s", c.From, c.To))
+			continue
+		}
+		keep = append(keep, fmt.Sprintf(`  { "from": %q, "to": %q, "effect": "allow" }`, c.From.String(), c.To.String()))
+	}
+	var out []string
+	if len(keep) > 0 {
+		out = append(out, `hint: to keep that mail, add this to "exceptions" in `+file+":")
+		out = append(out, keep...)
+	}
+	if len(denied) > 0 {
+		out = append(out, "hint: a deny in "+file+" stops "+strings.Join(denied, ", ")+"; an allow exception would not help, remove that deny to keep the mail")
+	}
+	return append(out, "hint: to cut it off anyway: mashctl policy apply "+file+" --block-recent-senders")
+}
+
+// deniedByEntry is true when a deny exception, or a deny rule on mail, covers the pair.
+func deniedByEntry(ls listset.ListSet, from, to sap.Address) bool {
+	for _, s := range ls.Senders {
+		if s.Sender == from.String() && slices.Contains(s.Deny, to.String()) {
+			return true
+		}
+	}
+	for _, r := range ls.Rules {
+		if r.Effect == listset.Deny && slices.Contains(r.Verbs, listset.Mail) &&
+			r.From == from.Owner+"."+from.Group && r.To == to.Owner+"."+to.Group {
+			return true
+		}
+	}
+	return false
+}
+
+// serverWarnings say when the servers could not all be asked, or do not all apply the generation in force. Each is
+// the text after "warning: "; rows of the table follow indented.
+func serverWarnings(v policyShowJSON, probeErr error, probed *policyServerRecords, inForceGen uint64) []string {
+	var out []string
+	switch {
+	case probeErr != nil:
+		out = append(out, "the servers were not asked, so which of them apply generation "+fmt.Sprint(inForceGen)+" is not known")
+	case probed != nil && !probed.Complete && inForceGen != 0:
+		out = append(out, "the servers that answered may not be all the cluster has; a server that never answered is not shown")
+	case inForceGen != 0 && !v.InForce:
+		out = append(out, fmt.Sprintf("generation %d is not in force on every server (on %d of %s)", inForceGen, v.ServersOnTarget, count(v.ServersTotal, "server")))
+		dup := map[string]int{}
+		for _, s := range v.Servers {
+			dup[s.Server]++
+		}
+		for _, s := range v.Servers {
+			if s.Gen == nil || *s.Gen != inForceGen {
+				out = append(out, "  "+serverText(s, v, dup[s.Server] > 1))
+			}
+		}
+	}
+	return out
+}

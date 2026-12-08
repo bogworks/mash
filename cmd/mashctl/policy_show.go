@@ -16,6 +16,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	madmin "github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/ctl"
@@ -282,6 +283,76 @@ func (c *ledgerCapture) InForceViewAndStatus(ctx context.Context) (listset.Recor
 	return rec, ls, ok, pending, hasPending, st, statusOK, err
 }
 
+// policyState is what the policy commands read before they say anything: the configuration, the admin connection, the
+// ledger of the account's policy and what it holds, which servers answer and the JWTs the ledger keeps.
+type policyState struct {
+	cfg     config.Config
+	adm     *madmin.Admin
+	ctx     context.Context
+	close   func()
+	account string
+	ledger  *policyapply.KVLedger
+	capt    *ledgerCapture
+	res     policydoc.ShowResult
+	jwts    appliedJWTs
+	// probed is what the servers said; nil when they were not asked, and probeErr says why.
+	probed   *policyServerRecords
+	probeErr error
+}
+
+// openPolicyState reads the state of the policy for the configured owner, over the connection the admin credentials
+// open, so mashctl may run on another machine than the servers. A failure comes back as the error to report. openFail
+// makes that error when the admin connection cannot be opened; the caller must call close when it is done.
+func openPolicyState(env func(string) string, lookup config.Lookup, openFail func(config.Config, error) error) (*policyState, error) {
+	cfg, err := loadCtlConfig(env, lookup, true)
+	if err != nil {
+		return nil, failErr(err)
+	}
+	cant := func(err error) error {
+		return cliframe.Failf("cannot read the policy state: %s", config.Clean(err.Error()))
+	}
+	bucket, err := policyapply.PolicyBucket(env(policyapply.PolicyBucketEnv), cfg.Owner)
+	if err != nil {
+		return nil, cliframe.Failf("cannot read the policy state: %s", config.Clean(err.Error())).
+			WithHint("export " + policyapply.PolicyBucketEnv + "=<prefix>_{owner}_policy")
+	}
+	adm, ctx, closeAdmin, err := ctl.OpenAdminWith("mashctl policy", cfg, nats.NoReconnect(), nats.IgnoreDiscoveredServers(), nats.Timeout(statusDeadline))
+	if err != nil {
+		return nil, openFail(cfg, err)
+	}
+	fail := func(err error) (*policyState, error) {
+		closeAdmin()
+		return nil, err
+	}
+	account, err := credsAccountKey(cfg.AdminCreds)
+	if err != nil {
+		return fail(cliframe.Failf("cannot read the policy state: the admin credentials: %s", config.Clean(err.Error())))
+	}
+	js, err := jetstream.New(adm.Conn())
+	if err != nil {
+		return fail(cant(err))
+	}
+	ledger, err := policyapply.NewKVLedger(ctx, js, account, policyapply.KVLedgerOptions{Bucket: bucket})
+	if err != nil {
+		return fail(cant(err))
+	}
+	capt := &ledgerCapture{KVLedger: ledger, account: account}
+	res, err := policydoc.Show(ctx, capt)
+	if err != nil {
+		return fail(cant(err))
+	}
+	recs, probeErr := policyServersAnswering(ctx, cfg, env, account)
+	jwts, err := readAppliedJWTs(ledger, capt)
+	if err != nil {
+		return fail(cant(err))
+	}
+	st := &policyState{cfg: cfg, adm: adm, ctx: ctx, close: closeAdmin, account: account, ledger: ledger, capt: capt, res: res, jwts: jwts, probeErr: probeErr}
+	if probeErr == nil {
+		st.probed = &recs
+	}
+	return st, nil
+}
+
 // runPolicyShow is `mashctl policy show`: the policy in force, read from the account's ledger over the connection
 // the admin credentials open, so mashctl may run on another machine than the servers. Exit 0 whenever the state could be
 // read, partial or not; 1 when it could not; 2 for a wrong command line.
@@ -298,46 +369,15 @@ func runPolicyShow(args []string, g cliframe.Global, env func(string) string, lo
 			return cliframe.Report(stdout, stderr, cliframe.Usagef("show takes no arguments").WithHint("mashctl policy show"), jsonOut)
 		}
 	}
-	cfg, err := loadCtlConfig(env, lookup, true)
+	st, err := openPolicyState(env, lookup, func(_ config.Config, err error) error {
+		return cliframe.Failf("cannot read the policy state: %s", config.Clean(strings.TrimPrefix(err.Error(), "mashctl policy: ")))
+	})
 	if err != nil {
-		return cliframe.Report(stdout, stderr, failErr(err), jsonOut)
+		return cliframe.Report(stdout, stderr, err, jsonOut)
 	}
-	bucket, err := policyapply.PolicyBucket(env(policyapply.PolicyBucketEnv), cfg.Owner)
-	if err != nil {
-		return cliframe.Report(stdout, stderr, cliframe.Failf("cannot read the policy state: %s", config.Clean(err.Error())).
-			WithHint("export "+policyapply.PolicyBucketEnv+"=<prefix>_{owner}_policy"), jsonOut)
-	}
-	adm, ctx, closeAdmin, err := ctl.OpenAdminWith("mashctl policy", cfg, nats.NoReconnect(), nats.IgnoreDiscoveredServers(), nats.Timeout(statusDeadline))
-	if err != nil {
-		return cliframe.Report(stdout, stderr, cliframe.Failf("cannot read the policy state: %s", config.Clean(strings.TrimPrefix(err.Error(), "mashctl policy: "))), jsonOut)
-	}
-	defer closeAdmin()
-	account, err := credsAccountKey(cfg.AdminCreds)
-	if err != nil {
-		return cliframe.Report(stdout, stderr, cliframe.Failf("cannot read the policy state: the admin credentials: %s", config.Clean(err.Error())), jsonOut)
-	}
-	js, err := jetstream.New(adm.Conn())
-	if err != nil {
-		return cliframe.Report(stdout, stderr, cliframe.Failf("cannot read the policy state: %s", config.Clean(err.Error())), jsonOut)
-	}
-	ledger, err := policyapply.NewKVLedger(ctx, js, account, policyapply.KVLedgerOptions{Bucket: bucket})
-	if err != nil {
-		return cliframe.Report(stdout, stderr, cliframe.Failf("cannot read the policy state: %s", config.Clean(err.Error())), jsonOut)
-	}
-	capt := &ledgerCapture{KVLedger: ledger, account: account}
-	res, err := policydoc.Show(ctx, capt)
-	if err != nil {
-		return cliframe.Report(stdout, stderr, cliframe.Failf("cannot read the policy state: %s", config.Clean(err.Error())), jsonOut)
-	}
-	recs, probeErr := policyServersAnswering(ctx, cfg, env, account)
-	jwts, err := readAppliedJWTs(ledger, capt)
-	if err != nil {
-		return cliframe.Report(stdout, stderr, cliframe.Failf("cannot read the policy state: %s", config.Clean(err.Error())), jsonOut)
-	}
-	var probed *policyServerRecords
-	if probeErr == nil {
-		probed = &recs
-	}
+	defer st.close()
+	cfg, res, capt, jwts, probeErr := st.cfg, st.res, st.capt, st.jwts, st.probeErr
+	probed := st.probed
 	v, warns, err := buildPolicyShow(cfg, res, capt, probed, jwts, detail)
 	if err != nil {
 		return cliframe.Report(stdout, stderr, cliframe.Failf("cannot read the policy state: %s", config.Clean(err.Error())), jsonOut)

@@ -1,0 +1,299 @@
+//go:build policy
+
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/bogworks/mash/internal/listset"
+	"github.com/bogworks/mash/internal/policyapply"
+	"github.com/bogworks/mash/internal/policycutoff"
+	"github.com/bogworks/mash/internal/sap"
+)
+
+// planFixture is a server with the five endpoints of the show tests in its directory, the system account answering
+// for two servers, and the working directory the policy files are written in.
+type planFixture struct {
+	*showEnv
+	dir string
+}
+
+func newPlanFixture(t *testing.T) *planFixture {
+	t.Helper()
+	s := newShowEnv(t, true)
+	for _, a := range strings.Fields(showEndpoints) {
+		addr, err := sap.ParseAddress(a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.seed(addr)
+	}
+	dir := t.TempDir()
+	t.Chdir(dir)
+	return &planFixture{showEnv: s, dir: dir}
+}
+
+func (p *planFixture) file(name, body string) {
+	p.t.Helper()
+	if err := os.WriteFile(filepath.Join(p.dir, name), []byte(body), 0o600); err != nil {
+		p.t.Fatal(err)
+	}
+}
+
+// planFile is a policy file for owner o: ops mails and prompts dev, alice may not mail or prompt carol (the state
+// the show tests write as generation 1).
+const planSameFile = `{"schema":"mash.groups/1","owner":"o",
+ "rules":[{"verbs":["mail","prompt"],"from":"ops","to":"dev"}],
+ "exceptions":[{"from":"o.ops.alice","to":"o.dev.carol","effect":"deny"}]}`
+
+// planNewFile: ops may only mail dev (a change), dev may mail ops (an add), and the exception is gone (a remove).
+const planNewFile = `{"schema":"mash.groups/1","owner":"o",
+ "rules":[{"verbs":["mail"],"from":"ops","to":"dev"},
+          {"verbs":["mail"],"from":"dev","to":"ops"},
+          {"verbs":["mail","prompt"],"from":"qa","to":"qa"}],
+ "exceptions":[]}`
+
+func TestPlanServersEmptyPolicy(t *testing.T) {
+	p := newPlanFixture(t)
+	p.state(0, 0, "")
+	p.answering("nats1", "nats2")
+	p.file("policy.json", planSameFile)
+	out, errb, code := p.run("policy", "plan", "policy.json")
+	if code != 0 {
+		t.Fatalf("exit %d\n%s\n%s", code, out, errb)
+	}
+	for _, want := range []string{
+		"plan for owner o: nothing in force; this would be generation 1\n",
+		"servers: " + p.e.URL + " (from MASH_SERVER)\n",
+		"  add     rule ops -> dev: mail, prompt\n",
+		"  add     exception o.ops.alice -> o.dev.carol\n          denies mail, prompt\n",
+		"reach gained: ops -> dev, prompt (3 of 4 pairs)\n",
+		"size: ",
+		"plan: 2 to add, 0 to change, 0 to remove; 6 pairs gain reach, 0 lose it\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "reach lost") || !strings.HasSuffix(out, "nothing was changed\n") {
+		t.Errorf("stdout:\n%s", out)
+	}
+	if !strings.Contains(errb, "info: no policy is in force; planned against the empty policy\n") {
+		t.Errorf("stderr %q", errb)
+	}
+	if !strings.Contains(errb, "warning: group qa is in no rule: 1 endpoint denied mail and prompt both ways\n") {
+		t.Errorf("stderr %q", errb)
+	}
+	for _, l := range strings.Split(out, "\n")[1:] {
+		if len(l) > 80 {
+			t.Errorf("line over 80 columns: %q", l)
+		}
+	}
+}
+
+func TestPlanServersChanges(t *testing.T) {
+	p := newPlanFixture(t)
+	p.state(1, 0, policyapply.StateApplied, showServer{"nats1", gp(1)}, showServer{"nats2", gp(1)})
+	p.answering("nats1", "nats2")
+	p.file("policy.json", planNewFile)
+	out, errb, code := p.run("policy", "plan", "policy.json")
+	if code != 0 {
+		t.Fatalf("exit %d\n%s\n%s", code, out, errb)
+	}
+	for _, want := range []string{
+		"plan for owner o: generation 1 in force; this would be generation 2\n",
+		"  change  rule ops -> dev: now mail (was mail, prompt)\n",
+		"  add     rule dev -> ops: mail\n",
+		"  add     rule qa -> qa: mail, prompt\n",
+		"  remove  exception o.ops.alice -> o.dev.carol\n          denies mail, prompt\n",
+		"reach gained: dev -> ops, mail (4 pairs)\n",
+		"reach gained: o.ops.alice -> o.dev.carol, mail\n",
+		"reach lost:   ops -> dev, prompt (3 of 4 pairs)\n",
+		"reconnects: ",
+		"plan: 2 to add, 1 to change, 1 to remove; ",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+	if !strings.HasSuffix(out, "nothing was changed\n") {
+		t.Errorf("last line:\n%s", out)
+	}
+	// plain plan has no in-flight line; --detail adds it and names the endpoints
+	if strings.Contains(out, "delivery unknown") {
+		t.Errorf("plain plan has the in-flight line:\n%s", out)
+	}
+	dout, _, code := p.run("policy", "plan", "policy.json", "--detail")
+	if code != 0 || !strings.Contains(dout, "delivery unknown") || !strings.Contains(dout, "  ops: o.ops.alice, o.ops.dave\n") {
+		t.Errorf("--detail exit %d:\n%s", code, dout)
+	}
+}
+
+func TestPlanServersNothingDifferent(t *testing.T) {
+	p := newPlanFixture(t)
+	p.state(1, 0, policyapply.StateApplied, showServer{"nats1", gp(1)}, showServer{"nats2", gp(1)})
+	p.answering("nats1", "nats2")
+	p.file("policy.json", planSameFile)
+	out, errb, code := p.run("policy", "plan", "policy.json")
+	if code != 0 {
+		t.Fatalf("exit %d\n%s\n%s", code, out, errb)
+	}
+	if !strings.Contains(out, "plan: nothing differs; generation 1 in force matches policy.json\n") || !strings.HasSuffix(out, "nothing was changed\n") ||
+		strings.Contains(out, "reach ") || strings.Contains(out, "  add ") {
+		t.Errorf("stdout:\n%s", out)
+	}
+	jout, _, code := p.run("policy", "plan", "policy.json", "--json")
+	var m struct {
+		Different bool `json:"different"`
+	}
+	if code != 0 || json.Unmarshal([]byte(jout), &m) != nil || m.Different {
+		t.Errorf("--json exit %d: %s", code, jout)
+	}
+}
+
+func TestPlanServersFlagServer(t *testing.T) {
+	p := newPlanFixture(t)
+	p.state(0, 0, "")
+	p.answering("nats1")
+	p.file("policy.json", planSameFile)
+	delete(p.env, "MASH_SERVER")
+	out, errb, code := p.run("--server", p.e.URL, "policy", "plan", "policy.json")
+	if code != 0 || !strings.Contains(out, "servers: "+p.e.URL+" (from --server)\n") {
+		t.Errorf("exit %d\n%s\n%s", code, out, errb)
+	}
+	// --offline asks no server
+	_, errb, code = p.run("--server", p.e.URL, "policy", "plan", "policy.json", "--offline")
+	if code != 2 || !strings.Contains(errb, "plan --offline asks no server") {
+		t.Errorf("offline with --server: exit %d %q", code, errb)
+	}
+}
+
+func TestPlanServersUnreachable(t *testing.T) {
+	p := newPlanFixture(t)
+	p.file("policy.json", planSameFile)
+	p.env["MASH_SERVER"] = "nats://127.0.0.1:1"
+	out, errb, code := p.run("policy", "plan", "policy.json")
+	want := "error: no server reachable for owner o: tried nats://127.0.0.1:1 (from MASH_SERVER)\n" +
+		"hint: to see what the file compiles to: mashctl policy plan policy.json --offline\n"
+	if code != 1 || out != "" || errb != want {
+		t.Errorf("exit %d\nstdout %q\nstderr %q", code, out, errb)
+	}
+	// the system account cannot be asked: the plan is made from the ledger, and says so
+	p = newPlanFixture(t)
+	p.state(1, 0, policyapply.StateApplied, showServer{"nats1", gp(1)})
+	notAsked(t)
+	p.file("policy.json", planSameFile)
+	out, errb, code = p.run("policy", "plan", "policy.json")
+	if code != 0 || !strings.Contains(out, "nothing differs") || !strings.Contains(errb, "warning: the servers were not asked") {
+		t.Errorf("exit %d\n%s\n%s", code, out, errb)
+	}
+	// a server that does not apply the generation in force is named
+	p = newPlanFixture(t)
+	p.state(1, 0, policyapply.StateApplied, showServer{"nats1", gp(1)}, showServer{"nats2", gp(1)})
+	p.answeringAt(map[string]*uint64{"nats2": gp(0)}, "nats1")
+	p.file("policy.json", planSameFile)
+	_, errb, code = p.run("policy", "plan", "policy.json")
+	if code != 0 || !strings.Contains(errb, "warning: generation 1 is not in force on every server") || !strings.Contains(errb, "nats2  unreachable (last seen at generation 1)") {
+		t.Errorf("exit %d\n%s", code, errb)
+	}
+}
+
+func TestPlanServersJSONShape(t *testing.T) {
+	p := newPlanFixture(t)
+	p.state(1, 0, policyapply.StateApplied, showServer{"nats1", gp(1)}, showServer{"nats2", gp(1)})
+	p.answering("nats1", "nats2")
+	p.file("policy.json", planNewFile)
+	out, errb, code := p.run("policy", "plan", "policy.json", "--json")
+	if code != 0 || errb != "" {
+		t.Fatalf("exit %d\n%s\n%s", code, out, errb)
+	}
+	var m map[string]any
+	if err := json.Unmarshal([]byte(out), &m); err != nil {
+		t.Fatalf("not JSON: %v: %q", err, out)
+	}
+	if m["valid"] != true || m["offline"] != false || m["compared_with_servers"] != false && m["compared_with_servers"] != true ||
+		m["compared_with_servers"] != true || m["changed"] != false || m["different"] != true ||
+		m["generation_in_force"] != float64(1) || m["generation_next"] != float64(2) || m["owner"] != "o" {
+		t.Errorf("flags: %v", m)
+	}
+	for _, k := range []string{"servers", "changes", "reach_gained", "reach_lost", "cutoffs", "reconnects", "warnings"} {
+		if _, ok := m[k].([]any); !ok {
+			t.Errorf("%s is %v, want an array", k, m[k])
+		}
+	}
+	size, _ := m["size"].(map[string]any)
+	if size["limit_bytes"] != float64(1<<20) || size["bytes"].(float64) <= 0 || size["room_endpoints"].(float64) <= 0 {
+		t.Errorf("size: %v", m["size"])
+	}
+	sum, _ := m["summary"].(map[string]any)
+	if sum["add"] != float64(2) || sum["change"] != float64(1) || sum["remove"] != float64(1) {
+		t.Errorf("summary: %v", m["summary"])
+	}
+	// nothing in force, nothing different: still arrays, never null
+	p.state(0, 0, "")
+	p.file("empty.json", `{"schema":"mash.groups/1","owner":"o","rules":[],"exceptions":[]}`)
+	out, _, code = p.run("policy", "plan", "empty.json", "--json")
+	if code != 0 || strings.Contains(out, "null") {
+		t.Errorf("exit %d: %q", code, out)
+	}
+}
+
+func TestPlanServersSizeLine(t *testing.T) {
+	p := newPlanFixture(t)
+	p.state(0, 0, "")
+	p.answering("nats1")
+	p.file("policy.json", planSameFile)
+	out, _, code := p.run("policy", "plan", "policy.json")
+	var size string
+	for _, l := range strings.Split(out, "\n") {
+		if strings.HasPrefix(l, "size: ") {
+			size = l
+		}
+	}
+	if code != 0 || !strings.Contains(size, " KiB of 1,024 KiB; room for about ") || !strings.HasSuffix(size, " more endpoints") {
+		t.Errorf("exit %d, size line %q", code, size)
+	}
+}
+
+func TestPlanRefusedExitsOne(t *testing.T) {
+	plan := listset.Plan{Refused: true, Refusals: []listset.Refusal{{Stage: listset.StageCheck, Entry: "rule 1", Reason: "it reaches nobody"}}}
+	var out, errb bytes.Buffer
+	code := planRefused("policy.json", "o", plan, nil, nil, false, &out, &errb)
+	if code != 1 || out.Len() != 0 || !strings.HasPrefix(errb.String(), "  [check] rule 1: it reaches nobody\nerror: policy.json is refused; nothing was changed\n") {
+		t.Errorf("exit %d\nstdout %q\nstderr %q", code, out.String(), errb.String())
+	}
+	out.Reset()
+	if code := planRefused("policy.json", "o", plan, nil, nil, true, &out, &errb); code != 1 || !strings.Contains(out.String(), `"refused":true`) {
+		t.Errorf("--json exit %d: %s", code, out.String())
+	}
+}
+
+func TestPlanCutoffHints(t *testing.T) {
+	addr := func(s string) sap.Address {
+		a, err := sap.ParseAddress(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+	bob, alice, carol := addr("o.dev.bob"), addr("o.ops.alice"), addr("o.dev.carol")
+	cuts := []policycutoff.Cut{{From: bob, To: alice, Count: 9, Reason: "no rule lets dev mail ops"}}
+	got := strings.Join(cutoffHints("policy.json", cuts, listset.ListSet{Owner: "o"}), "\n")
+	want := `hint: to keep that mail, add this to "exceptions" in policy.json:
+  { "from": "o.dev.bob", "to": "o.ops.alice", "effect": "allow" }
+hint: to cut it off anyway: mashctl policy apply policy.json --block-recent-senders`
+	if got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+	// a deny rule defeats an allow exception, so none is offered
+	denied := listset.ListSet{Owner: "o", Rules: []listset.GroupRule{{From: "o.dev", To: "o.ops", Verbs: []listset.Verb{listset.Mail}, Effect: listset.Deny}}}
+	got = strings.Join(cutoffHints("policy.json", []policycutoff.Cut{{From: bob, To: alice, Count: 1}, {From: carol, To: alice, Count: 2}}, denied), "\n")
+	if strings.Contains(got, `"effect": "allow"`) || !strings.Contains(got, "a deny in policy.json stops o.dev.bob -> o.ops.alice, o.dev.carol -> o.ops.alice") {
+		t.Errorf("got:\n%s", got)
+	}
+}

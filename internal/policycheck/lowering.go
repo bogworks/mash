@@ -36,6 +36,8 @@ type EndpointLines struct {
 // on publish, its own prompt and status on subscribe, the owner's policy responder, and the two defaults (status and
 // heartbeat allowed owner-wide, unless a rule denies them). Every other line comes from a rule or an exception.
 type Lowering struct {
+	// File is the policy file as the engine reads it, for a caller that lowers it again against real endpoints.
+	File     listset.GroupFile
 	Compiled *listset.Compiled
 	// Groups are the lines the rules give, in group order; a group with none is left out.
 	Groups []GroupLines
@@ -47,7 +49,7 @@ type Lowering struct {
 }
 
 func (c *checker) lowering() *Lowering {
-	l := &Lowering{Compiled: c.comp, Groups: []GroupLines{}, Endpoints: []EndpointLines{}, Uncovered: []listset.Uncovered{}}
+	l := &Lowering{File: c.g, Compiled: c.comp, Groups: []GroupLines{}, Endpoints: []EndpointLines{}, Uncovered: []listset.Uncovered{}}
 	var named []string
 	for _, a := range c.endpointList {
 		if !c.standIn[a] {

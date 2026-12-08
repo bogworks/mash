@@ -37,13 +37,12 @@ nothing was changed
 	}
 }
 
-func TestPlanWithoutOfflineSaysItNeedsServers(t *testing.T) {
+func TestPlanWithoutServerSaysSo(t *testing.T) {
 	p := newPolicyEnv(t)
 	p.file("policy.json", policyGood)
+	p.env["MASH_POLICY_BUCKET"], p.env["MASH_ENDPOINT"] = "t_{owner}_policy", "acme.dev.x"
 	out, errb, code := p.run("policy", "plan", "policy.json")
-	want := "error: plan needs the servers, which this build cannot ask yet\n" +
-		"hint: to see what the file compiles to: mashctl policy plan policy.json --offline\n"
-	if code != 1 || out != "" || errb != want {
+	if code != 1 || out != "" || !strings.HasPrefix(errb, "error: ") || !strings.Contains(errb, "no server") {
 		t.Errorf("exit %d\nstdout %q\nstderr %q", code, out, errb)
 	}
 }
