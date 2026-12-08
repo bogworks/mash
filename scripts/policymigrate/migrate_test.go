@@ -760,3 +760,30 @@ func TestKeysSplitNeitherBaseNorTargetIsRefused(t *testing.T) {
 		t.Errorf("writes = %d, want 1 (nothing pushed on the refused retry)", f.acct.writes)
 	}
 }
+
+// A resumed run that fails again keeps the base record's ID in the kept file, so a third run still finishes.
+func TestKeysSecondPartialWriteStillResumes(t *testing.T) {
+	f := newFixture(t)
+	f.acct.failAt = 1
+	if err := f.keyStep(); err == nil {
+		t.Fatal("a write that reached one server must fail")
+	}
+	before, err := os.ReadFile(f.m.keysPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.keyStep(); err == nil {
+		t.Fatal("a second write that reaches one server must fail again")
+	}
+	after, err := os.ReadFile(f.m.keysPath())
+	if err != nil || string(after) != string(before) {
+		t.Fatalf("a resumed run rewrote the kept record: %v", err)
+	}
+	f.acct.failAt = 0
+	if err := f.keyStep(); err != nil {
+		t.Fatalf("third run: %v", err)
+	}
+	if f.acct.held != nil {
+		t.Fatal("the servers still disagree")
+	}
+}

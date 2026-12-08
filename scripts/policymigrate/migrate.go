@@ -363,7 +363,8 @@ func (m *Migration) StepKeys(ctx context.Context) error {
 		kp.Wipe()
 	}
 	token := m.resumeKeys(eps, pubs, c, claims)
-	if token == "" {
+	resumed := token != ""
+	if !resumed {
 		token, err = m.Acct.Sign(ctx, c)
 		if err != nil {
 			return fmt.Errorf("sign the account record: %w", err)
@@ -381,11 +382,14 @@ func (m *Migration) StepKeys(ctx context.Context) error {
 		return tooBig(ps)
 	}
 	// The signed record is kept before it is pushed, so a retry after a partial write pushes this same record.
-	if err := os.MkdirAll(m.State, 0o700); err != nil {
-		return err
-	}
-	if err := writePrivate(m.keysPath(), []byte(claims[0].ID+"\n"+token+"\n")); err != nil {
-		return fmt.Errorf("keep the signed account record: %w", err)
+	// A resumed run keeps the file as it is: it already holds the base record's ID, which claims[0] may no longer be.
+	if !resumed {
+		if err := os.MkdirAll(m.State, 0o700); err != nil {
+			return err
+		}
+		if err := writePrivate(m.keysPath(), []byte(claims[0].ID+"\n"+token+"\n")); err != nil {
+			return fmt.Errorf("keep the signed account record: %w", err)
+		}
 	}
 	if err := m.Acct.Write(ctx, token); err != nil {
 		r := refuse("policymigrate keys", "the account write was not proved on every server: %v\nRun the same command again to finish it.", err)
