@@ -156,7 +156,7 @@ type ApplyDeps struct {
 // If the generation in force changes between the read and Run's lock, nothing is pushed and the error is a
 // *GenerationMovedError (ErrGenerationMoved). A list set Run refuses (validate, check or sizes) comes back as the refused
 // Status and a *Refusals. A list set with the content in force is not a refusal (REQ-011): it uses no generation,
-// pushes nothing and writes nothing; the Status is StateUnchanged and the in-force generation is proved again on every
+// pushes nothing and writes nothing; the Status is StateUnchanged (StateDryRun with DryRun) and the in-force generation is proved again on every
 // server (see proveInForce). A generation that was pushed and not applied comes back as its Status (partial) and an
 // error matching ErrPending.
 func Apply(ctx context.Context, req ApplyRequest, deps ApplyDeps) (Status, error) {
@@ -203,7 +203,10 @@ func Apply(ctx context.Context, req ApplyRequest, deps ApplyDeps) (Status, error
 	}
 	if prev != nil && listset.DigestCompiled(prev) == listset.DigestCompiled(target) {
 		if req.DryRun {
-			return proveInForce(ctx, req, deps, cur, prev)
+			// A dry run reports itself as one (#2315): the plan was given to OnPlan, nothing is proved, no generation is used.
+			st := newStatus(cur, StateDryRun, deps.Now)
+			st.Content, st.Signed = "", ""
+			return st, nil
 		}
 		// Under the ledger lease, so that no apply commits between the read and the proof: unchanged is only said
 		// of the generation that is in force while the lease is held.
