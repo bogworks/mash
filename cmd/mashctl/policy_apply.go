@@ -128,21 +128,32 @@ func runPolicyApply(args []string, g cliframe.Global, env func(string) string, l
 		return cliframe.Report(stdout, stderr, cliframe.Usagef("apply takes one file").WithHint("mashctl policy apply FILE"), jsonOut)
 	}
 	file := files[0]
-	src, err := os.ReadFile(file)
-	if err != nil {
-		var pe *fs.PathError
-		if errors.As(err, &pe) {
-			err = pe.Err
+	readFile := func() ([]byte, error) {
+		src, err := os.ReadFile(file)
+		if err != nil {
+			var pe *fs.PathError
+			if errors.As(err, &pe) {
+				err = pe.Err
+			}
+			return nil, cliframe.Failf("cannot read %s: %s", config.Clean(file), err)
 		}
-		return cliframe.Report(stdout, stderr, cliframe.Failf("cannot read %s: %s", config.Clean(file), err), jsonOut)
+		return src, nil
 	}
-	cfg, err := loadConfig(env, lookup)
-	if err != nil {
+	var src []byte
+	var cfg config.Config
+	var err error
+	ap := &applyRun{dry: dry}
+	if expect == nil {
+		if src, err = readFile(); err != nil {
+			return cliframe.Report(stdout, stderr, err, jsonOut)
+		}
+	}
+	if cfg, err = loadConfig(env, lookup); err != nil {
 		return cliframe.Report(stdout, stderr, err, jsonOut)
 	}
-	ap := &applyRun{dry: dry}
 	if expect != nil {
-		// ADR 0232: a stale --expect-generation is answered before anything else is judged, the file included.
+		// ADR 0232: a stale --expect-generation is answered before anything else is judged, the file included,
+		// even a file that cannot be read.
 		st, err := openPlanState(file, env, lookup)
 		if err != nil {
 			return cliframe.Report(stdout, stderr, err, jsonOut)
@@ -152,6 +163,9 @@ func runPolicyApply(args []string, g cliframe.Global, env func(string) string, l
 		if inForce := st.res.Header.InForceGeneration; inForce != *expect {
 			v := &applyView{file: file, clean: config.Clean(file), jsonOut: jsonOut, was: inForce, stdout: stdout, stderr: stderr}
 			return v.outcome(policyapply.Status{}, &policyapply.ExpectGenerationError{Expected: *expect, InForce: inForce}, ap, expect, nil)
+		}
+		if src, err = readFile(); err != nil {
+			return cliframe.Report(stdout, stderr, err, jsonOut)
 		}
 	}
 	res, low := policycheck.Lowered(src, policycheck.Options{File: file, Owner: cfg.Owner})
