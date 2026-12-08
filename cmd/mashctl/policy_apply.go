@@ -388,6 +388,11 @@ func (v *applyView) outcome(st policyapply.Status, aerr error, ap *applyRun, exp
 		aerr = nil
 	}
 	switch {
+	case errors.As(aerr, &ee) && v.finish:
+		v.was = ee.Expected // the engine expected the generation before the pending one
+		return v.finishedElsewhere(ee.InForce)
+	case errors.As(aerr, &gm) && v.finish:
+		return v.finishedElsewhere(gm.InForce)
 	case errors.As(aerr, &ee):
 		head := fmt.Sprintf("generation %d is in force, not generation %d as --expect-generation says; nothing was changed", ee.InForce, ee.Expected)
 		if ee.InForce == 0 {
@@ -523,7 +528,20 @@ func (v *applyView) refusals(list []listset.Refusal, st policyapply.Status) int 
 	for _, r := range list {
 		lines = append(lines, wrapLine(fmt.Sprintf("  [%s] %s: %s", r.Stage, r.Entry, config.Clean(r.Reason))))
 	}
+	if v.finish {
+		// There is no file to check, so no hint.
+		return v.notApplied(j, "the pending generation is refused; nothing was changed", lines, nil)
+	}
 	return v.notApplied(j, fmt.Sprintf("%s refused; nothing was changed", v.clean), lines, []string{"check the file: mashctl policy check " + v.clean})
+}
+
+// finishedElsewhere is apply --finish losing the race: another run moved the generation while this one finished it.
+func (v *applyView) finishedElsewhere(inForce uint64) int {
+	head := "the pending generation was changed by someone else during this run; nothing was changed"
+	if inForce != 0 {
+		head = fmt.Sprintf("generation %d was finished by someone else during this run; nothing was changed", inForce)
+	}
+	return v.notApplied(v.base(outcomeConflict, inForce, ""), head, nil, []string{"see what is in force: mashctl policy show"})
 }
 
 // finishJSON is the --json answer of apply --finish --dry-run: the plan the engine gave, and nothing was pushed.
@@ -558,6 +576,10 @@ func runPolicyFinish(dry bool, g cliframe.Global, env func(string) string, looku
 		}
 	}})
 	v := &applyView{jsonOut: jsonOut, finish: true, warnings: []string{}, stdout: stdout, stderr: stderr}
+	if st.Generation > 0 {
+		// The engine finishes the pending generation as the successor of the one in force (it expects Generation-1).
+		v.was = st.Generation - 1
+	}
 	switch {
 	case errors.Is(ferr, policyapply.ErrNothingPending):
 		return v.notApplied(v.base(outcomeRefused, 0, ""), "no generation is pending; nothing to finish", nil, nil)
