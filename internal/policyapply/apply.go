@@ -309,3 +309,60 @@ func proveInForce(ctx context.Context, req ApplyRequest, deps ApplyDeps, cur lis
 	}
 	return st, nil
 }
+
+// ErrNothingPending is matched by the error Finish returns when no generation is pending: there is nothing to finish.
+var ErrNothingPending = errors.New("no generation is pending: nothing to finish")
+
+// ErrPendingNotStored is matched by the error Finish returns when a generation is pending but the ledger holds no list
+// set for it (it was written before they were kept): the person resubmits the file with apply.
+var ErrPendingNotStored = errors.New("the pending generation's list set is not stored")
+
+// FinishRequest is `apply --finish`.
+type FinishRequest struct {
+	// DryRun plans and stops, as ApplyRequest.DryRun.
+	DryRun bool
+	// OnPlan, if set, gets the plan before the lock and the push.
+	OnPlan func(listset.Plan)
+}
+
+// LoadPending returns the list set and the received bytes the ledger holds for the pending generation, and that
+// generation's record. It returns ErrNothingPending when none is pending (a pending record that is not the generation
+// after the one in force is a leftover and counts as none), and ErrPendingNotStored when the ledger keeps no list set
+// for it.
+func LoadPending(l Ledger) (listset.ListSet, []byte, listset.Record, error) {
+	cur, err := l.InForce()
+	if err != nil {
+		return listset.ListSet{}, nil, listset.Record{}, err
+	}
+	pend, ok, err := l.Pending()
+	if err != nil {
+		return listset.ListSet{}, nil, listset.Record{}, err
+	}
+	if !ok || pend.Generation != cur.Generation+1 {
+		return listset.ListSet{}, nil, listset.Record{}, ErrNothingPending
+	}
+	pl, ok := l.(PendingListSetLedger)
+	if !ok {
+		return listset.ListSet{}, nil, listset.Record{}, fmt.Errorf("%w: the ledger keeps none; resubmit the file with apply", ErrPendingNotStored)
+	}
+	ls, rcv, ok, err := pl.PendingListSet()
+	if err != nil {
+		return listset.ListSet{}, nil, listset.Record{}, err
+	}
+	if !ok {
+		return listset.ListSet{}, nil, listset.Record{}, fmt.Errorf("%w: generation %d was made before it was kept; resubmit the file with apply", ErrPendingNotStored, pend.Generation)
+	}
+	return ls, rcv, pend, nil
+}
+
+// Finish finishes the pending generation without its file (REQ-011): it loads the list set and the received bytes
+// stored with the pending generation and runs Apply with them. Apply builds the generation's templates onto the newest
+// account record (REQ-014), pushes and proves them; the pending generation's stored JWT is only read, for its
+// revocations, and is never pushed itself. The errors are Apply's, and ErrNothingPending and ErrPendingNotStored.
+func Finish(ctx context.Context, req FinishRequest, deps ApplyDeps) (Status, error) {
+	ls, rcv, _, err := LoadPending(deps.Ledger)
+	if err != nil {
+		return Status{}, err
+	}
+	return Apply(ctx, ApplyRequest{ListSet: ls, Received: rcv, DryRun: req.DryRun, OnPlan: req.OnPlan}, deps)
+}

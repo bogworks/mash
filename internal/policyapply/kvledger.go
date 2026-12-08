@@ -157,14 +157,16 @@ func NewKVLedger(ctx context.Context, js jetstream.JetStream, account string, op
 }
 
 var (
-	_ Ledger           = (*KVLedger)(nil)
-	_ StatusWriter     = (*KVLedger)(nil)
-	_ StatusReader     = (*KVLedger)(nil)
-	_ RefusalWriter    = (*KVLedger)(nil)
-	_ DetailLedger     = (*KVLedger)(nil)
-	_ DetailLedger     = (*MemLedger)(nil)
-	_ PendingJWTLedger = (*KVLedger)(nil)
-	_ PendingJWTLedger = (*MemLedger)(nil)
+	_ Ledger               = (*KVLedger)(nil)
+	_ StatusWriter         = (*KVLedger)(nil)
+	_ StatusReader         = (*KVLedger)(nil)
+	_ RefusalWriter        = (*KVLedger)(nil)
+	_ DetailLedger         = (*KVLedger)(nil)
+	_ DetailLedger         = (*MemLedger)(nil)
+	_ PendingJWTLedger     = (*KVLedger)(nil)
+	_ PendingJWTLedger     = (*MemLedger)(nil)
+	_ PendingListSetLedger = (*KVLedger)(nil)
+	_ PendingListSetLedger = (*MemLedger)(nil)
 )
 
 // recordValue is a listset.Record in the status value: digests are their strings.
@@ -195,6 +197,10 @@ type pendingJWTValue struct {
 	Schema string       `json:"schema"`
 	Record *recordValue `json:"record,omitempty"`
 	JWT    string       `json:"jwt,omitempty"`
+	// ListSet is the pending generation's list set as JSON and ReceivedBytes the exact bytes it was decoded from (base64
+	// in JSON): what `apply --finish` rebuilds the generation from. Absent in a value written before they were kept.
+	ListSet       json.RawMessage `json:"listset,omitempty"`
+	ReceivedBytes []byte          `json:"received_bytes,omitempty"`
 }
 
 // DefaultMaxValue is the largest value the ledger writes when the connection's MaxPayload is not known: the server's
@@ -327,23 +333,28 @@ func (l *KVLedger) readPendingJWT(ctx context.Context) (pendingJWTValue, uint64,
 // empty jwt is the cleared value, which is not written when the key is absent or already clear. The key is never
 // deleted: the bucket may refuse it.
 func (l *KVLedger) writePendingJWT(ctx context.Context, rec *recordValue, jwt string) error {
+	return l.writePending(ctx, pendingJWTValue{Schema: StatusSchema, Record: rec, JWT: jwt})
+}
+
+// writePending is writePendingJWT for a whole value. The cleared value is the one with no JWT.
+func (l *KVLedger) writePending(ctx context.Context, nv pendingJWTValue) error {
 	for range casTries {
 		cur, rev, err := l.readPendingJWT(ctx)
 		if err != nil {
 			return err
 		}
-		if jwt == "" && cur.JWT == "" {
+		if nv.JWT == "" && cur.JWT == "" && len(cur.ListSet) == 0 && len(cur.ReceivedBytes) == 0 {
 			return nil
 		}
 		if err := l.checkLease(ctx); err != nil {
 			return err
 		}
-		b, err := json.Marshal(pendingJWTValue{Schema: StatusSchema, Record: rec, JWT: jwt})
+		b, err := json.Marshal(nv)
 		if err != nil {
 			return err
 		}
 		if len(b) > l.maxValue {
-			return fmt.Errorf("policy ledger %s: %w: the pending JWT value is %d bytes, limit %d", l.pendKey, ErrValueTooLarge, len(b), l.maxValue)
+			return fmt.Errorf("policy ledger %s: %w: the pending value (JWT, list set and received bytes) is %d bytes, limit %d", l.pendKey, ErrValueTooLarge, len(b), l.maxValue)
 		}
 		if rev == 0 {
 			_, err = l.kv.Create(ctx, l.pendKey, b)
@@ -515,6 +526,49 @@ func (l *KVLedger) SetPendingJWT(rec listset.Record, jwt string) error {
 		return err
 	}
 	return l.mutate(func(v *statusValue) error { v.Pending, v.PendingJWT = rv, ""; return nil })
+}
+
+// SetPendingDetail implements PendingListSetLedger: SetPendingJWT that also stores the list set and the received bytes
+// in the same value (PendingJWTKey), so the three are written together or not at all. A value over the limit is
+// refused with ErrValueTooLarge before the pending record is set; nothing is silently dropped.
+func (l *KVLedger) SetPendingDetail(rec listset.Record, jwt string, ls listset.ListSet, received []byte) error {
+	lsb, err := json.Marshal(ls)
+	if err != nil {
+		return fmt.Errorf("policy ledger %s: %w", l.pendKey, err)
+	}
+	ctx, cancel := l.opCtx()
+	defer cancel()
+	rv := recordToValue(rec)
+	if err := l.writePending(ctx, pendingJWTValue{Schema: StatusSchema, Record: rv, JWT: jwt, ListSet: lsb, ReceivedBytes: received}); err != nil {
+		return err
+	}
+	return l.mutate(func(v *statusValue) error { v.Pending, v.PendingJWT = rv, ""; return nil })
+}
+
+// PendingListSet implements PendingListSetLedger. ok is false when the pending value holds none (nothing pending, or
+// written before they were kept).
+func (l *KVLedger) PendingListSet() (listset.ListSet, []byte, bool, error) {
+	ctx, cancel := l.opCtx()
+	defer cancel()
+	v, _, err := l.read(ctx)
+	if err != nil {
+		return listset.ListSet{}, nil, false, err
+	}
+	if v.Pending == nil {
+		return listset.ListSet{}, nil, false, nil
+	}
+	pv, _, err := l.readPendingJWT(ctx)
+	if err != nil {
+		return listset.ListSet{}, nil, false, err
+	}
+	if pv.Record == nil || *pv.Record != *v.Pending || len(pv.ListSet) == 0 || len(pv.ReceivedBytes) == 0 {
+		return listset.ListSet{}, nil, false, nil
+	}
+	var ls listset.ListSet
+	if err := json.Unmarshal(pv.ListSet, &ls); err != nil {
+		return listset.ListSet{}, nil, false, fmt.Errorf("policy ledger %s: the pending list set is unreadable: %w", l.pendKey, err)
+	}
+	return ls, pv.ReceivedBytes, true, nil
 }
 
 // PendingJWT implements PendingJWTLedger.
