@@ -14,8 +14,8 @@ import (
 // tags and no group templates; REQ-004: narrowing is a change of the sender's template).
 //
 // Every line of a template is a literal: the sender's name and flat key are written out, and the user JWT carries
-// no tag. A deny line exists only for a deny exception, and a deny beats an allow in NATS, so it can take an address
-// away from a wildcard rule line.
+// no tag. A deny line comes from a deny rule (a wildcard line, agents.<verb>.<owner>.<to>.*) or from a deny exception
+// (a literal address). A deny beats an allow in NATS, so it takes an address away from a wildcard allow line.
 
 // EndpointTemplate is the full permission template on the scoped signing key of one endpoint.
 type EndpointTemplate struct {
@@ -60,7 +60,7 @@ func build(m *model) *Compiled {
 	return c
 }
 
-// endpointTemplate builds the template of one sender. The lines keep a stable order: shared, rules, exceptions, fixed.
+// endpointTemplate builds the template of one sender. The lines keep a stable order: shared, rules, exceptions, fixed; the deny lines of the rules come before those of the exceptions.
 func endpointTemplate(m *model, s sender) jwt.Permissions {
 	g := s.addr.groupKey()
 	var pub, sub, pubDeny, subDeny []string
@@ -70,6 +70,9 @@ func endpointTemplate(m *model, s sender) jwt.Permissions {
 		pub = addUnique(pub, m.ruleLines(g, v)...)
 	}
 	sub = addUnique(sub, m.ruleLines(g, Heartbeat)...)
+	rdPub, rdSub := m.ruleDenyLines(g)
+	pubDeny = addUnique(pubDeny, rdPub...)
+	subDeny = addUnique(subDeny, rdSub...)
 	a, d := exceptionLines(m, s)
 	pub = addUnique(pub, a.pub...)
 	sub = addUnique(sub, a.sub...)
@@ -257,21 +260,22 @@ func Check(ls ListSet, c *Compiled) error {
 				}
 			}
 		}
-		// A deny line is only ever an exception's, and an exception line carries no wildcard (REQ-015). The allow lines
-		// are judged by checkSender, which knows the wildcard lines a rule or the owner line gives.
-		for _, l := range [][]string{e.Permissions.Pub.Deny, e.Permissions.Sub.Deny} {
-			for _, line := range l {
-				if strings.ContainsAny(line, "*>") {
-					bad(who, "deny line %q: an exception line never carries a wildcard", line)
-				}
-			}
-		}
-		// Every deny line must be one the sender's deny exceptions produce, by the same function the compile uses.
+		// A deny line is a deny rule's or a deny exception's. A rule's line may carry a wildcard (REQ-003); an exception's
+		// never does (REQ-015). The allow lines are judged by checkSender, which knows the wildcard lines a rule or the
+		// owner line gives.
+		rulePub, ruleSub := m.ruleDenyLines(s.addr.groupKey())
 		_, wantDeny := exceptionLines(m, s)
-		for _, dl := range []struct{ got, want []string }{{e.Permissions.Pub.Deny, wantDeny.pub}, {e.Permissions.Sub.Deny, wantDeny.sub}} {
+		for _, dl := range []struct{ got, rule, exc []string }{
+			{e.Permissions.Pub.Deny, rulePub, wantDeny.pub},
+			{e.Permissions.Sub.Deny, ruleSub, wantDeny.sub},
+		} {
 			for _, line := range dl.got {
-				if !slices.Contains(dl.want, line) {
-					bad(who, "deny line %q: not from a deny exception of this sender", line)
+				switch {
+				case slices.Contains(dl.rule, line):
+				case strings.ContainsAny(line, "*>"):
+					bad(who, "deny line %q: an exception line never carries a wildcard", line)
+				case !slices.Contains(dl.exc, line):
+					bad(who, "deny line %q: not from a deny exception or a deny rule of this sender", line)
 				}
 			}
 		}

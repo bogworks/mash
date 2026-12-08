@@ -8,7 +8,7 @@ type NoteLevel string
 // The note levels. A note is never a refusal.
 const (
 	LevelWarning NoteLevel = "warning"
-	LevelNote    NoteLevel = "note"
+	LevelInfo    NoteLevel = "info"
 )
 
 // Note is something a group file says that changes nothing, or that another statement overrides. LowerWithNotes returns
@@ -34,8 +34,9 @@ const (
 	reasonDefaultAllow = "is open by default; this allow states the default and changes nothing"
 	reasonDenyWins     = "deny wins: the same pair is also denied, so this allow is dropped"
 	reasonDenyNothing  = "nothing is open between this pair, so this deny changes nothing"
+	reasonRuleDenied   = "a deny rule already denies this pair, so this deny changes nothing"
 )
 
 func noGroupEndpointNote(entry, group string) Note {
-	return Note{LevelNote, entry, fmt.Sprintf("group %s has no endpoint yet; the rule takes effect when one is created", group), false}
+	return Note{LevelInfo, entry, fmt.Sprintf("group %s has no endpoint yet; the rule takes effect when one is created", group), false}
 }

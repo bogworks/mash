@@ -93,14 +93,43 @@ func (m *model) ruleAllows(g string, v Verb) []rule {
 	return out
 }
 
-// ruleReaches reports whether an allow rule from group g reaches group target with any verb.
+// ruleReaches reports whether a rule from group g, an allow or a deny, names group target with any verb. A deny rule
+// counts: the pair is one the file already speaks of, so a deny exception on it is no mistake (REQ-006).
 func (m *model) ruleReaches(g, target string) bool {
 	for _, r := range m.rules {
-		if r.from == g && r.effect == Allow && (r.to == "*" || r.to == target) {
+		if r.from == g && (r.to == "*" || r.to == target) {
 			return true
 		}
 	}
 	return false
+}
+
+// ruleDenying returns the first deny rule from group g for verb v that covers address a (any string of owner.group.x
+// form), or nil. A deny line beats every allow line, so the address is out of reach whatever else says.
+func (m *model) ruleDenying(g string, v Verb, a string) *rule {
+	for i, r := range m.rules {
+		if r.from == g && r.verb == v && r.effect == Deny && r.covers(m.owner, a) {
+			return &m.rules[i]
+		}
+	}
+	return nil
+}
+
+// ruleDenyLines are the deny lines the deny rules of group g generate: publish lines for mail, prompt and status,
+// subscribe lines for heartbeat. A To of "*" gives the all-groups form, agents.<verb>.<owner>.*.*.
+func (m *model) ruleDenyLines(g string) (pub, sub []string) {
+	for _, r := range m.rules {
+		if r.from != g || r.effect != Deny {
+			continue
+		}
+		l := "agents." + r.verb.subject() + "." + m.owner + "." + r.toName() + ".*"
+		if r.verb == Heartbeat {
+			sub = addUnique(sub, l)
+		} else {
+			pub = addUnique(pub, l)
+		}
+	}
+	return pub, sub
 }
 
 // ruleLines are the literal template lines the allow rules of group g generate: publish lines for mail, prompt and
@@ -251,11 +280,11 @@ func validate(ls ListSet) (*model, error) {
 	return m, nil
 }
 
-// validateRules validates ls.Rules: exact groups of the owner ("*" only as To), known verbs, a legal effect, and one
+// validateRules validates ls.Rules: exact groups of the owner ("*" only as To), known verbs, a legal effect (allow or deny), and one
 // statement per from, to and verb. It returns the rules one per verb, sorted.
 func validateRules(ls ListSet, bad func(string, string, ...any)) []rule {
 	var out []rule
-	seen := map[[3]string]bool{}
+	seen := map[[4]string]bool{}
 	for _, gr := range ls.Rules {
 		entry := fmt.Sprintf("rule %s to %s", quote(gr.From), quote(gr.To))
 		ok := true
@@ -293,8 +322,8 @@ func validateRules(ls ListSet, bad func(string, string, ...any)) []rule {
 		if eff == "" {
 			eff = Allow
 		}
-		if eff != Allow && eff != Close {
-			bad(entry, "unknown effect %q: use allow or close", string(gr.Effect))
+		if eff != Allow && eff != Deny {
+			bad(entry, "unknown effect %q: use allow or deny", string(gr.Effect))
 			ok = false
 		}
 		if len(gr.Verbs) == 0 {
@@ -302,12 +331,8 @@ func validateRules(ls ListSet, bad func(string, string, ...any)) []rule {
 			ok = false
 		}
 		for _, v := range gr.Verbs {
-			switch {
-			case !v.valid():
+			if !v.valid() {
 				bad(entry, "unknown verb %q: use mail, prompt, status or heartbeat", string(v))
-				ok = false
-			case eff == Close && v != Status && v != Heartbeat:
-				bad(entry, "close is legal only for status and heartbeat, which are open unless closed; %s is closed unless a rule allows it", v)
 				ok = false
 			}
 		}
@@ -315,28 +340,13 @@ func validateRules(ls ListSet, bad func(string, string, ...any)) []rule {
 			continue
 		}
 		for _, v := range gr.Verbs {
-			k := [3]string{from, to, string(v)}
+			k := [4]string{from, to, string(v), string(eff)}
 			if seen[k] {
-				bad(entry, "%s stated twice for this from and to; a rule, verb and pair take one statement", v)
+				bad(entry, "%s stated twice for this from and to; a rule, verb, pair and effect take one statement", v)
 				continue
 			}
 			seen[k] = true
 			out = append(out, rule{from: from, to: to, verb: v, effect: eff})
-		}
-	}
-	// A close beside an allow of the same verb from the same group that reaches the same group (an equal pair is already
-	// refused above) cannot be enforced: the wildcard line the allow gives would still carry the closed address. The
-	// only to-forms are an exact group and "*", so two rules overlap when either to is "*".
-	for _, c := range out {
-		if c.effect != Close {
-			continue
-		}
-		for _, a := range out {
-			if a.effect == Allow && a.from == c.from && a.verb == c.verb && (a.to == "*" || c.to == "*") {
-				bad(fmt.Sprintf("rule %s to %s", quote(c.from), quote(c.to)),
-					"close of %s overlaps the allow of %s from %s to %s: a close may not overlap an allow of the same verb from the same group",
-					c.verb, a.verb, quote(a.from), quote(a.to))
-			}
 		}
 	}
 	vi := func(v Verb) int { return slices.Index(Verbs, v) }

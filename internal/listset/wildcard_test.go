@@ -174,45 +174,70 @@ func TestCheckDenyLineNotFromException(t *testing.T) {
 	}
 }
 
-func TestCloseOverlappingAllowRefused(t *testing.T) {
+// A deny beats any allow line in NATS, so a deny rule beside an allow of the same verb is enforceable, overlapping or
+// not: the allow's wildcard line stays and the deny line takes the address back. The check models that precedence.
+func TestDenyOverlappingAllowAccepted(t *testing.T) {
 	cases := []struct {
 		name  string
 		rules []GroupRule
 		want  string // "" accepted
 	}{
-		{"close group under allow *", []GroupRule{
+		{"deny group under allow *", []GroupRule{
 			{From: "acme.ops", To: "*", Verbs: []Verb{Status}, Effect: Allow},
-			{From: "acme.ops", To: "acme.dev", Verbs: []Verb{Status}, Effect: Close}}, "overlaps"},
-		{"allow group beside close *", []GroupRule{
-			{From: "acme.ops", To: "acme.dev", Verbs: []Verb{Status}, Effect: Allow},
-			{From: "acme.ops", To: "*", Verbs: []Verb{Status}, Effect: Close}}, "overlaps"},
+			{From: "acme.ops", To: "acme.dev", Verbs: []Verb{Status}, Effect: Deny}}, ""},
+		{"allow group beside deny *", []GroupRule{
+			{From: "acme.ops", To: "acme.dev", Verbs: []Verb{Mail}, Effect: Allow},
+			{From: "acme.ops", To: "*", Verbs: []Verb{Mail}, Effect: Deny}}, ""},
 		{"equal pair", []GroupRule{
 			{From: "acme.ops", To: "acme.dev", Verbs: []Verb{Status}, Effect: Allow},
-			{From: "acme.ops", To: "acme.dev", Verbs: []Verb{Status}, Effect: Close}}, "stated twice"},
-		{"close of another group", []GroupRule{
+			{From: "acme.ops", To: "acme.dev", Verbs: []Verb{Status}, Effect: Deny}}, ""},
+		{"equal pair and effect", []GroupRule{
+			{From: "acme.ops", To: "acme.dev", Verbs: []Verb{Status}, Effect: Deny},
+			{From: "acme.ops", To: "acme.dev", Verbs: []Verb{Status}, Effect: Deny}}, "stated twice"},
+		{"deny of another group", []GroupRule{
 			{From: "acme.ops", To: "acme.dev", Verbs: []Verb{Status}, Effect: Allow},
-			{From: "acme.ops", To: "acme.qa", Verbs: []Verb{Status}, Effect: Close}}, ""},
-		{"close beside allow * of another verb", []GroupRule{
-			{From: "acme.ops", To: "*", Verbs: []Verb{Heartbeat}, Effect: Allow},
-			{From: "acme.ops", To: "acme.dev", Verbs: []Verb{Status}, Effect: Close}}, ""},
-		{"close beside allow * of another from", []GroupRule{
-			{From: "acme.dev", To: "*", Verbs: []Verb{Status}, Effect: Allow},
-			{From: "acme.ops", To: "acme.dev", Verbs: []Verb{Status}, Effect: Close}}, ""},
+			{From: "acme.ops", To: "acme.qa", Verbs: []Verb{Status}, Effect: Deny}}, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			ls := lowerAcme(t, nil)
 			ls.Rules = tc.rules
 			_, err := validate(ls)
-			if tc.want == "" {
-				if err != nil {
-					t.Fatalf("refused: %v", err)
+			if tc.want != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.want) {
+					t.Fatalf("want error containing %q, got %v", tc.want, err)
 				}
 				return
 			}
-			if err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("want error containing %q, got %v", tc.want, err)
+			if err != nil {
+				t.Fatalf("refused: %v", err)
 			}
 		})
+	}
+}
+
+// The expected reach honours deny lines: mail allowed to every group and denied to dev reaches ops and not dev, and Check
+// accepts the compile and refuses a template that lacks the deny line.
+func TestDenyRuleBeatsAllowInReach(t *testing.T) {
+	g := acmeFile()
+	g.Rules = []FileRule{
+		{Verbs: []Verb{Mail, Prompt}, From: "ops", To: "*"},
+		{Verbs: []Verb{Mail}, From: "ops", To: "dev", Effect: Deny},
+	}
+	ls, c := lowerCompile(t, g)
+	ops := templateOf(c, "acme.ops")
+	if !slices.Contains(ops.Permissions.Pub.Allow, "agents.mail.acme.*.*") || !slices.Contains(ops.Permissions.Pub.Deny, "agents.mail.acme.dev.*") {
+		t.Fatalf("ops pub allow %v deny %v", ops.Permissions.Pub.Allow, ops.Permissions.Pub.Deny)
+	}
+	named := []string{"acme.ops.alice", "acme.ops.bob", "acme.dev.carol"}
+	r := reachOfT(t, c, "acme.ops.alice", named)
+	if !slices.Equal(r[Mail], []string{"acme.ops.alice", "acme.ops.bob"}) || len(r[Prompt]) != 3 {
+		t.Errorf("alice mail %v prompt %v", r[Mail], r[Prompt])
+	}
+	x := cloneCompiled(c)
+	p := &endpointOf(x, "acme.ops.alice").Permissions
+	p.Pub.Deny = nil
+	if err := Check(ls, x); err == nil {
+		t.Error("template without the deny line accepted")
 	}
 }

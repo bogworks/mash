@@ -46,31 +46,31 @@ func TestLowerIsLowerWithNotes(t *testing.T) {
 	}
 }
 
-// (a) The close rule wins over an allow exception for status and heartbeat, and only when it really closes a verb.
-func TestNoteCloseWins(t *testing.T) {
+// (a) The deny rule wins over an allow exception for status and heartbeat, and only when it really closes a verb.
+func TestNoteDenyRuleWins(t *testing.T) {
 	g := acmeFile()
-	g.Rules = append(g.Rules, FileRule{Verbs: []Verb{Heartbeat}, From: "ops", To: "dev", Effect: Close})
+	g.Rules = append(g.Rules, FileRule{Verbs: []Verb{Heartbeat}, From: "ops", To: "dev", Effect: Deny})
 	g.Exceptions = []FileException{
 		{From: "acme.ops.alice", To: "acme.dev.carol", Effect: ExceptionAllow},
-		{From: "acme.dev.carol", To: "acme.ops.alice", Effect: ExceptionAllow}, // no close for dev to ops
+		{From: "acme.dev.carol", To: "acme.ops.alice", Effect: ExceptionAllow}, // no deny for dev to ops
 	}
 	notes := lowerNotes(t, g)
-	if !hasNote(notes, "exception 1", "close wins: the close rule on heartbeat still applies") {
-		t.Errorf("no close-wins note: %+v", notes)
+	if !hasNote(notes, "exception 1", "deny wins: the deny rule on heartbeat still applies") {
+		t.Errorf("no deny-wins note: %+v", notes)
 	}
-	if hasNote(notes, "exception 2", "close wins") {
-		t.Errorf("close-wins note without a close: %+v", notes)
+	if hasNote(notes, "exception 2", "deny wins") {
+		t.Errorf("deny-wins note without a deny: %+v", notes)
 	}
-	// A close to "*" counts too.
-	g.Rules = append(g.Rules, FileRule{Verbs: []Verb{Status}, From: "dev", To: "*", Effect: Close})
-	if !hasNote(lowerNotes(t, g), "exception 2", "close rule on status") {
-		t.Error("no note for a close to *")
+	// A deny to "*" counts too.
+	g.Rules = append(g.Rules, FileRule{Verbs: []Verb{Status}, From: "dev", To: "*", Effect: Deny})
+	if !hasNote(lowerNotes(t, g), "exception 2", "deny rule on status") {
+		t.Error("no note for a deny to *")
 	}
-	// No close rule, no note.
+	// No deny rule, no note.
 	g = acmeFile()
 	g.Exceptions = []FileException{{From: "acme.ops.alice", To: "acme.dev.carol", Effect: ExceptionAllow}}
 	for _, n := range lowerNotes(t, g) {
-		if strings.Contains(n.Reason, "close wins") {
+		if strings.Contains(n.Reason, "deny wins") {
 			t.Errorf("unexpected %+v", n)
 		}
 	}
@@ -165,7 +165,64 @@ func TestNoteDetailOnly(t *testing.T) {
 			got = &notes[i]
 		}
 	}
-	if got == nil || !got.Detail || !strings.HasPrefix(got.Entry, "exception 1") || got.Level != LevelNote {
+	if got == nil || !got.Detail || !strings.HasPrefix(got.Entry, "exception 1") || got.Level != LevelInfo {
 		t.Errorf("deny-nothing note: %+v", notes)
+	}
+}
+
+// REQ-006: an exception naming an endpoint that no longer exists is not refused; it lowers nothing for the missing
+// sender, leaves the others' templates as they were, and carries an info note.
+func TestExceptionAbsentEndpointIsNote(t *testing.T) {
+	eps := []string{"acme.ops.alice", "acme.dev.bob"}
+	base, _, err := LowerWithNotes(acmeFile(), eps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, from, to, want string
+	}{
+		{"from", "acme.ops.gone", "acme.dev.bob", ""},
+		{"to", "acme.ops.alice", "acme.dev.gone", ""},
+		{"from-group", "acme.qa.gone", "acme.dev.bob", "group acme.qa has no endpoint yet"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := acmeFile()
+			g.Exceptions = []FileException{{From: tc.from, To: tc.to, Effect: ExceptionDeny}}
+			ls, notes, err := LowerWithNotes(g, eps)
+			if err != nil {
+				t.Fatalf("refused: %v", err)
+			}
+			if _, err := Compile(ls); err != nil {
+				t.Fatalf("Compile: %v", err)
+			}
+			if tc.want != "" && !hasNote(notes, "exception 1", tc.want) {
+				t.Errorf("no info note %q: %+v", tc.want, notes)
+			}
+			for _, n := range notes {
+				if strings.HasPrefix(n.Entry, "exception 1") && n.Level != LevelInfo {
+					t.Errorf("note not info: %+v", n)
+				}
+			}
+			for i, s := range ls.Senders {
+				if tc.name != "to" && s.Sender == tc.from {
+					t.Errorf("template line for the absent sender %s", s.Sender)
+				}
+				if tc.name == "to" && s.Sender == "acme.ops.alice" {
+					continue // keeps its line to the receiver that will exist
+				}
+				if !slices.Equal(s.Allow, base.Senders[i].Allow) || !slices.Equal(s.Deny, base.Senders[i].Deny) {
+					t.Errorf("%s changed: %+v vs %+v", s.Sender, s, base.Senders[i])
+				}
+			}
+		})
+	}
+	g := acmeFile()
+	g.Exceptions = []FileException{{From: "acme.ops", To: "acme.dev.bob", Effect: ExceptionDeny}}
+	if _, err := Lower(g, eps); err == nil {
+		t.Error("malformed address accepted")
+	}
+	g.Exceptions = []FileException{{From: "other.ops.alice", To: "acme.dev.bob", Effect: ExceptionDeny}}
+	if _, err := Lower(g, eps); err == nil {
+		t.Error("other owner accepted")
 	}
 }

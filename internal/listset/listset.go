@@ -78,14 +78,14 @@ type ListSet struct {
 	Rules []GroupRule
 }
 
-// RuleEffect is what a group rule does: allow it, or close it.
+// RuleEffect is what a group rule does: allow it, or deny it.
 type RuleEffect string
 
-// The two rule effects. The empty value means Allow. Close is legal only for the verbs status and heartbeat, which
-// are open to the whole owner unless a rule closes them; a close rule adds no line to any template.
+// The two rule effects. The empty value means Allow. Deny is legal for all four verbs. A deny rule becomes deny lines on
+// the template of every endpoint of its From group (see ruleDenyLines), and a deny line beats any allow line.
 const (
 	Allow RuleEffect = "allow"
-	Close RuleEffect = "close"
+	Deny  RuleEffect = "deny"
 )
 
 // GroupRule lets the senders of group From reach the addresses of group To with Verbs. From is "owner.group". To is

@@ -99,7 +99,7 @@ func StopHint(verb string) string {
 	case "create":
 		return "hint: delete one you no longer use: mashctl endpoint delete NAME"
 	case "apply", "plan":
-		return "hint: remove exceptions or endpoints from the policy file, or delete endpoints you no longer use: mashctl endpoint delete NAME"
+		return "hint: remove exceptions from the policy file, or delete endpoints you no longer use: mashctl endpoint delete NAME"
 	}
 	return ""
 }

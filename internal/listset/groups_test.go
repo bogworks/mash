@@ -36,7 +36,12 @@ func acmeFile() GroupFile {
 
 func lowerCompile(t *testing.T, g GroupFile) (ListSet, *Compiled) {
 	t.Helper()
-	ls, err := Lower(g, acmeEndpoints)
+	return lowerCompile2(t, g, acmeEndpoints)
+}
+
+func lowerCompile2(t *testing.T, g GroupFile, endpoints []string) (ListSet, *Compiled) {
+	t.Helper()
+	ls, err := Lower(g, endpoints)
 	if err != nil {
 		t.Fatalf("Lower: %v", err)
 	}
@@ -298,14 +303,24 @@ func TestExceptionAllowAndDenySamePairDenyWins(t *testing.T) {
 	}
 }
 
-// A deny of an address no rule reaches takes nothing away: refused with the validator's reason.
-func TestExceptionDenyOutsideEveryRule(t *testing.T) {
+// A deny exception on a pair that a deny rule already denies, or that nothing opens, is no mistake (REQ-006): it lowers,
+// and the notes say it changes nothing.
+func TestExceptionDenyOfADeniedPairIsANote(t *testing.T) {
 	g := acmeFile()
-	g.Rules = g.Rules[:1] // no status or heartbeat statement, but they are open by default; close them
-	g.Rules = append(g.Rules, FileRule{Verbs: []Verb{Status, Heartbeat}, From: "*", To: "*", Effect: Close})
+	g.Rules = g.Rules[:1]
+	g.Rules = append(g.Rules, FileRule{Verbs: []Verb{Mail, Prompt, Status, Heartbeat}, From: "dev", To: "ops", Effect: Deny})
 	g.Exceptions = []FileException{{From: "acme.dev.carol", To: "acme.ops.alice", Effect: ExceptionDeny}}
-	if _, err := Lower(g, acmeEndpoints); err == nil {
-		t.Fatal("want refusal")
+	_, notes, err := LowerWithNotes(g, acmeEndpoints)
+	if err != nil {
+		t.Fatalf("refused: %v", err)
+	}
+	if !hasNote(notes, "exception 1", "a deny rule already denies this pair") {
+		t.Errorf("no already-denied note: %+v", notes)
+	}
+	for _, n := range notes {
+		if strings.HasPrefix(n.Entry, "exception 1") && n.Level != LevelInfo {
+			t.Errorf("note %+v is not info", n)
+		}
 	}
 }
 
@@ -418,24 +433,22 @@ func TestWildcardLineRefused(t *testing.T) {
 	}
 }
 
-func TestCloseHeartbeatRule(t *testing.T) {
+func TestDenyHeartbeatRule(t *testing.T) {
 	g := acmeFile()
 	g.Rules = []FileRule{
 		{Verbs: []Verb{Mail, Prompt}, From: "ops", To: "dev"},
-		{Verbs: []Verb{Heartbeat}, From: "ops", To: "dev", Effect: Close},
+		{Verbs: []Verb{Heartbeat}, From: "ops", To: "dev", Effect: Deny},
 	}
 	ls, c := lowerCompile(t, g)
 	ops := templateOf(c, "acme.ops")
-	if !slices.Contains(ops.Permissions.Sub.Allow, "agents.hb.acme.ops.*") {
-		t.Errorf("ops lost its own group's heartbeat: %v", ops.Permissions.Sub.Allow)
+	if !slices.Contains(ops.Permissions.Sub.Allow, "agents.hb.acme.*.*") {
+		t.Errorf("ops lost the owner-wide heartbeat line: %v", ops.Permissions.Sub.Allow)
 	}
-	for _, l := range ops.Permissions.Sub.Allow {
-		if l == "agents.hb.acme.*.*" || l == "agents.hb.acme.dev.*" {
-			t.Errorf("ops template keeps heartbeat line %q after the close", l)
-		}
+	if !slices.Equal(ops.Permissions.Sub.Deny, []string{"agents.hb.acme.dev.*"}) {
+		t.Errorf("ops sub deny %v: want the heartbeat deny of dev", ops.Permissions.Sub.Deny)
 	}
-	if !slices.Contains(ops.Permissions.Pub.Allow, "agents.status.acme.*.*") {
-		t.Errorf("close of heartbeat took status away: %v", ops.Permissions.Pub.Allow)
+	if !slices.Contains(ops.Permissions.Pub.Allow, "agents.status.acme.*.*") || len(ops.Permissions.Pub.Deny) != 0 {
+		t.Errorf("deny of heartbeat touched status: allow %v deny %v", ops.Permissions.Pub.Allow, ops.Permissions.Pub.Deny)
 	}
 	named := []string{"acme.ops.alice", "acme.ops.bob", "acme.dev.carol"}
 	r := reachOfT(t, c, "acme.ops.alice", named)
@@ -445,7 +458,7 @@ func TestCloseHeartbeatRule(t *testing.T) {
 	if len(r[Status]) != 3 {
 		t.Errorf("alice status: %v", r[Status])
 	}
-	// dev has no close: it still watches ops.
+	// dev has no deny: it still watches ops.
 	if r := reachOfT(t, c, "acme.dev.carol", named); len(r[Heartbeat]) != 3 {
 		t.Errorf("carol heartbeat: %v", r[Heartbeat])
 	}
@@ -454,39 +467,119 @@ func TestCloseHeartbeatRule(t *testing.T) {
 		t.Fatal(err)
 	}
 	hb := e.Verbs[3]
-	if hb.Allowed || !strings.Contains(hb.Detail, `rule "acme.ops" to "acme.dev" closes heartbeat`) {
+	if hb.Allowed || hb.Reason != ReasonDeny || !strings.Contains(hb.Detail, `rule "acme.ops" to "acme.dev" denies heartbeat`) {
 		t.Errorf("heartbeat explanation: %+v", hb)
 	}
 
-	// Close to "*" removes every heartbeat line of the group: no heartbeat subscribe line is left.
+	// Deny to "*" is the all-groups form: agents.hb.acme.*.*.
 	g.Rules[1].To = "*"
 	_, c = lowerCompile(t, g)
 	for _, tp := range c.Endpoints {
-		if !strings.HasPrefix(tp.Sender, "acme.ops.") {
-			continue
+		want := []string(nil)
+		if strings.HasPrefix(tp.Sender, "acme.ops.") {
+			want = []string{"agents.hb.acme.*.*"}
 		}
-		for _, l := range tp.Permissions.Sub.Allow {
-			if strings.HasPrefix(l, "agents.hb.acme.") {
-				t.Errorf("heartbeat line %q after close to *", l)
-			}
+		if !slices.Equal(tp.Permissions.Sub.Deny, want) {
+			t.Errorf("%s sub deny %v, want %v", tp.Sender, tp.Permissions.Sub.Deny, want)
 		}
+	}
+	if r := reachOfT(t, c, "acme.ops.alice", named); len(r[Heartbeat]) != 0 {
+		t.Errorf("alice heartbeat after deny to *: %v", r[Heartbeat])
 	}
 }
 
-func TestCloseRuleRefusedForMailAndPrompt(t *testing.T) {
-	for _, v := range []Verb{Mail, Prompt} {
-		g := acmeFile()
-		g.Rules = append(g.Rules, FileRule{Verbs: []Verb{v}, From: "ops", To: "dev", Effect: Close})
-		_, err := Lower(g, acmeEndpoints)
-		if err == nil || !strings.Contains(err.Error(), "close is legal only for status and heartbeat") {
-			t.Errorf("%s: %v", v, err)
+// A deny rule is legal on all four verbs and becomes pub deny lines for mail, prompt and status, a sub deny line for
+// heartbeat. "close" is no keyword.
+func TestDenyRuleAllVerbs(t *testing.T) {
+	g := acmeFile()
+	g.Rules = []FileRule{
+		{Verbs: []Verb{Mail, Prompt}, From: "ops", To: "*"},
+		{Verbs: []Verb{Mail, Prompt, Status, Heartbeat}, From: "ops", To: "dev", Effect: Deny},
+	}
+	ls, c := lowerCompile(t, g)
+	a := templateOf(c, "acme.ops").Permissions
+	wantPub := []string{"agents.mail.acme.dev.*", "agents.prompt.acme.dev.*", "agents.status.acme.dev.*"}
+	for _, l := range wantPub {
+		if !slices.Contains(a.Pub.Deny, l) {
+			t.Errorf("pub deny %v lacks %q", a.Pub.Deny, l)
 		}
 	}
-	// And in the list set itself.
-	ls, _ := lowerCompile(t, acmeFile())
-	ls.Rules = append(ls.Rules, GroupRule{From: "acme.dev", To: "acme.ops", Verbs: []Verb{Mail}, Effect: Close})
-	if err := Validate(ls); err == nil {
-		t.Error("close of mail accepted by Validate")
+	if len(a.Pub.Deny) != 3 || !slices.Equal(a.Sub.Deny, []string{"agents.hb.acme.dev.*"}) {
+		t.Errorf("pub deny %v sub deny %v", a.Pub.Deny, a.Sub.Deny)
+	}
+	if d := templateOf(c, "acme.dev").Permissions; len(d.Pub.Deny) != 0 || len(d.Sub.Deny) != 0 {
+		t.Errorf("dev template carries ops's deny lines: %v %v", d.Pub.Deny, d.Sub.Deny)
+	}
+	r := reachOfT(t, c, "acme.ops.alice", []string{"acme.ops.bob", "acme.dev.carol"})
+	for _, v := range Verbs {
+		if !slices.Equal(r[v], []string{"acme.ops.bob"}) {
+			t.Errorf("alice %s reach %v: want bob only", v, r[v])
+		}
+	}
+	// Validate agrees, and "close" is an unknown effect.
+	g.Rules[1].Effect = RuleEffect("close")
+	_, err := Lower(g, acmeEndpoints)
+	if err == nil || !strings.Contains(err.Error(), `unknown effect "close": use allow or deny`) {
+		t.Errorf("Lower: %v", err)
+	}
+	ls.Rules[len(ls.Rules)-1].Effect = RuleEffect("close")
+	if err := Validate(ls); err == nil || !strings.Contains(err.Error(), `unknown effect "close": use allow or deny`) {
+		t.Errorf("Validate: %v", err)
+	}
+}
+
+// Status stays open unless denied, so a group created after lowering is reached: ops denies status to dev, and the
+// ops template's owner-wide status line still reaches a group that did not exist when the file was lowered.
+func TestDenyStatusReachesLaterGroup(t *testing.T) {
+	g := GroupFile{Owner: "acme",
+		Rules: []FileRule{
+			{Verbs: []Verb{Mail}, From: "ops", To: "dev"},
+			{Verbs: []Verb{Status}, From: "ops", To: "dev", Effect: Deny},
+		}}
+	eps := []string{"acme.ops.alice", "acme.dev.bob", "acme.qa.q"}
+	_, c := lowerCompile2(t, g, eps)
+	// The template was built before newgrp existed. Its lines are the same after the group is created.
+	universe := []string{"acme.ops.alice", "acme.dev.bob", "acme.qa.q", "acme.newgrp.x"}
+	r := reachOfT(t, c, "acme.ops.alice", universe)
+	if !slices.Equal(r[Status], []string{"acme.newgrp.x", "acme.ops.alice", "acme.qa.q"}) {
+		t.Errorf("alice status %v: want qa.q and newgrp.x, not dev.bob", r[Status])
+	}
+	// The same file lowered again with newgrp present gives ops the same template.
+	_, c2 := lowerCompile2(t, g, append(slices.Clone(eps), "acme.newgrp.x"))
+	if !reflect.DeepEqual(endpointOf(c, "acme.ops.alice").Permissions, endpointOf(c2, "acme.ops.alice").Permissions) {
+		t.Errorf("ops template changed when a group was created:\n%v\n%v", endpointOf(c, "acme.ops.alice").Permissions, endpointOf(c2, "acme.ops.alice").Permissions)
+	}
+}
+
+// An allow that a deny defeats is a warning that names the deny rule (OP-24).
+func TestDefeatedAllowWarning(t *testing.T) {
+	g := acmeFile()
+	g.Rules = []FileRule{
+		{Verbs: []Verb{Mail, Prompt}, From: "ops", To: "*"},
+		{Verbs: []Verb{Mail}, From: "ops", To: "dev", Effect: Deny, Note: "dev is frozen"},
+		{Verbs: []Verb{Status}, From: "dev", To: "ops"},
+	}
+	g.Exceptions = []FileException{{From: "acme.ops.alice", To: "acme.dev.carol", Effect: ExceptionAllow}}
+	_, notes, err := LowerWithNotes(g, acmeEndpoints)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []Note
+	for _, n := range notes {
+		if strings.Contains(n.Reason, "an allow that a deny defeats") {
+			got = append(got, n)
+		}
+	}
+	if len(got) != 2 {
+		t.Fatalf("want two warnings (rule 1, exception 1), got %+v", got)
+	}
+	for _, n := range got {
+		if n.Level != LevelWarning || !strings.Contains(n.Reason, `rule 2 ("ops" to "dev", note "dev is frozen")`) {
+			t.Errorf("warning %+v does not name the deny rule", n)
+		}
+	}
+	if !strings.HasPrefix(got[0].Entry, "rule 1") || !strings.HasPrefix(got[1].Entry, "exception 1") || !strings.Contains(got[0].Reason, "mail is denied") {
+		t.Errorf("warnings: %+v", got)
 	}
 }
 
@@ -512,13 +605,13 @@ func TestExceptionVerbKeyRefused(t *testing.T) {
 	}
 }
 
-// An allow exception covers mail and prompt only. It neither opens a heartbeat that a close rule closes (and so is no
+// An allow exception covers mail and prompt only. It neither opens a heartbeat that a deny rule denies (and so is no
 // longer refused), nor changes status or heartbeat reach for its pair.
 func TestExceptionAllowMailPromptOnly(t *testing.T) {
-	// No rule gives ops mail or prompt to qa; the close rule takes heartbeat from ops to qa.
+	// No rule gives ops mail or prompt to qa; the deny rule takes heartbeat from ops to qa.
 	endpoints := append(slices.Clone(acmeEndpoints), "acme.qa.zed")
 	g := acmeFile()
-	g.Rules = append(g.Rules[:1], FileRule{Verbs: []Verb{Heartbeat}, From: "ops", To: "qa", Effect: Close})
+	g.Rules = append(g.Rules[:1], FileRule{Verbs: []Verb{Heartbeat}, From: "ops", To: "qa", Effect: Deny})
 	g.Exceptions = []FileException{
 		{From: "acme.ops.alice", To: "acme.qa.zed", Effect: ExceptionAllow},
 		{From: "acme.ops.alice", To: "acme.dev.carol", Effect: ExceptionDeny},
@@ -536,12 +629,12 @@ func TestExceptionAllowMailPromptOnly(t *testing.T) {
 	if !slices.Equal(r[Mail], []string{"acme.qa.zed"}) || !slices.Equal(r[Prompt], []string{"acme.qa.zed"}) {
 		t.Errorf("alice mail %v prompt %v: want zed only (allow gives zed, deny removes carol)", r[Mail], r[Prompt])
 	}
-	// Status is open to every group; heartbeat is closed ops to qa and stays closed: the allow does not open it.
+	// Status is open to every group; heartbeat is denied ops to qa and stays denied: the allow does not open it.
 	if !slices.Equal(r[Status], []string{"acme.dev.carol", "acme.qa.zed"}) {
 		t.Errorf("alice status %v: want carol and zed, the exceptions do not touch it", r[Status])
 	}
 	if !slices.Equal(r[Heartbeat], []string{"acme.dev.carol"}) {
-		t.Errorf("alice heartbeat %v: want carol only; the close rule holds and the deny does not remove carol", r[Heartbeat])
+		t.Errorf("alice heartbeat %v: want carol only; the deny rule holds and the deny does not remove carol", r[Heartbeat])
 	}
 }
 
@@ -556,10 +649,7 @@ func TestLowerRefusals(t *testing.T) {
 		"endpoint twice":       {func(*GroupFile) {}, []string{"acme.ops.alice", "acme.ops.alice"}, "twice"},
 		"owner in a group":     {func(g *GroupFile) { g.Rules[0].To = "acme.dev" }, acmeEndpoints, "bare name"},
 		"no verbs":             {func(g *GroupFile) { g.Rules[0].Verbs = nil }, acmeEndpoints, "no verbs"},
-		"unknown effect":       {func(g *GroupFile) { g.Rules[0].Effect = "deny" }, acmeEndpoints, "unknown effect"},
-		"exception sender unknown": {func(g *GroupFile) {
-			g.Exceptions = []FileException{{From: "acme.ops.zoe", To: "acme.dev.erin", Effect: ExceptionAllow}}
-		}, acmeEndpoints, "not an endpoint"},
+		"unknown effect":       {func(g *GroupFile) { g.Rules[0].Effect = "close" }, acmeEndpoints, "unknown effect"},
 		"exception other owner": {func(g *GroupFile) {
 			g.Exceptions = []FileException{{From: "acme.ops.alice", To: "zed.dev.erin", Effect: ExceptionAllow}}
 		}, acmeEndpoints, "owner"},
@@ -593,7 +683,7 @@ func TestValidateRules(t *testing.T) {
 		"other owner to":      {func(l *ListSet) { l.Rules[2].To = "zed.dev" }, "owner"},
 		"three-part to":       {func(l *ListSet) { l.Rules[2].To = "acme.dev.carol" }, "single sender"},
 		"unknown verb":        {func(l *ListSet) { l.Rules[2].Verbs = []Verb{"post"} }, "unknown verb"},
-		"unknown effect":      {func(l *ListSet) { l.Rules[2].Effect = "deny" }, "unknown effect"},
+		"unknown effect":      {func(l *ListSet) { l.Rules[2].Effect = "close" }, "unknown effect"},
 		"no verbs":            {func(l *ListSet) { l.Rules[2].Verbs = nil }, "no verbs"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -730,5 +820,85 @@ func TestDecodeGroupsRuleVerbsKey(t *testing.T) {
 	_, err := DecodeGroups([]byte(`{"schema":"mash.groups/1","owner":"acme","rules":[{"verb":["mail"],"from":"ops","to":"dev"}]}`))
 	if err == nil || !strings.Contains(err.Error(), "unknown field") || !strings.Contains(err.Error(), "verb") {
 		t.Fatalf(`"verb" not refused as an unknown field: %v`, err)
+	}
+}
+
+// The contract's REQ-002 example file decodes, lowers and compiles; the notes are carried and never compiled.
+func TestContractExampleFileWithNotes(t *testing.T) {
+	const file = `{
+  "schema": "mash.groups/1",
+  "owner": "acme",
+  "rules": [
+    { "verbs": ["mail", "prompt"], "from": "ops", "to": "dev",
+      "note": "ops hands work to dev" }
+  ],
+  "exceptions": [
+    { "from": "acme.ops.alice", "to": "acme.dev.carol", "effect": "deny",
+      "note": "carol holds payroll data" }
+  ]
+}`
+	g, err := DecodeGroups([]byte(file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g.Rules[0].Note != "ops hands work to dev" || g.Exceptions[0].Note != "carol holds payroll data" {
+		t.Fatalf("notes not decoded: %+v", g)
+	}
+	ls, c := lowerCompile(t, g)
+	// The same file without notes compiles to the same templates.
+	g.Rules[0].Note, g.Exceptions[0].Note = "", ""
+	_, c2 := lowerCompile(t, g)
+	if !reflect.DeepEqual(c, c2) {
+		t.Error("a note changed the compile output")
+	}
+	_ = ls
+	// A message that names the entry prints the note.
+	g = decodeAcmeWith(t, file)
+	g.Exceptions = append(g.Exceptions, FileException{From: "acme.ops.alice", To: "acme.dev.zed", Effect: "wat", Note: "why"})
+	_, err = Lower(g, acmeEndpoints)
+	if err == nil || !strings.Contains(err.Error(), `note "why"`) {
+		t.Errorf("message does not carry the note: %v", err)
+	}
+}
+
+func decodeAcmeWith(t *testing.T, file string) GroupFile {
+	t.Helper()
+	g, err := DecodeGroups([]byte(file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return g
+}
+
+// Strict JSON (REQ-002, D1): a repeated key at any depth, a key that differs from a field only by case, and JSON null are
+// refused, each with a message that names the key.
+func TestDecodeGroupsStrictJSON(t *testing.T) {
+	const head = `{"schema":"mash.groups/1","owner":"acme",`
+	rule := `{"verbs":["mail"],"from":"ops","to":"dev"}`
+	for name, tc := range map[string]struct{ in, want string }{
+		"duplicate to":         {head + `"rules":[{"verbs":["mail"],"from":"ops","to":"dev","to":"qa"}],"exceptions":[]}`, `key "to" is repeated`},
+		"duplicate top key":    {head + `"rules":[],"rules":[],"exceptions":[]}`, `key "rules" is repeated`},
+		"duplicate owner":      {head + `"owner":"acme2","rules":[],"exceptions":[]}`, `key "owner" is repeated`},
+		"TO beside to":         {head + `"rules":[{"verbs":["mail"],"from":"ops","to":"dev","TO":"qa"}],"exceptions":[]}`, `key "TO"`},
+		"case alone":           {head + `"rules":[{"Verbs":["mail"],"from":"ops","to":"dev"}],"exceptions":[]}`, `key "Verbs"`},
+		"top-level case":       {`{"schema":"mash.groups/1","Owner":"acme","rules":[],"exceptions":[]}`, `key "Owner"`},
+		"exceptions null":      {head + `"rules":[],"exceptions":null}`, `exceptions`},
+		"rules null":           {head + `"rules":null,"exceptions":[]}`, `rules`},
+		"owner null":           {`{"schema":"mash.groups/1","owner":null,"rules":[],"exceptions":[]}`, `owner`},
+		"rule null":            {head + `"rules":[null],"exceptions":[]}`, `rules[0]`},
+		"exception null":       {head + `"rules":[` + rule + `],"exceptions":[null]}`, `exceptions[0]`},
+		"unknown field":        {head + `"rules":[],"exceptions":[],"extra":1}`, `unknown field`},
+		"unknown field nested": {head + `"rules":[{"verbs":["mail"],"from":"ops","to":"dev","effects":"deny"}],"exceptions":[]}`, `unknown field`},
+		"trailing data":        {head + `"rules":[],"exceptions":[]} {}`, `trailing data`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := DecodeGroups([]byte(tc.in))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("want error containing %q, got %v", tc.want, err)
+			}
+		})
+	}
+	if _, err := DecodeGroups([]byte(head + `"rules":[` + rule + `],"exceptions":[]}`)); err != nil {
+		t.Errorf("good file refused: %v", err)
 	}
 }

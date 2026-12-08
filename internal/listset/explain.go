@@ -18,13 +18,15 @@ const DescribesListSet = "list_set"
 // Reason is why a verb is allowed or refused for a sender and a receiver.
 type Reason string
 
-// The reasons, in order of precedence when more than one holds: deny (on a shared verb), allow, owner line, no entry.
+// The reasons, in order of precedence when more than one holds: deny (a deny rule, or a deny exception on a verb with a
+// line to take it from), allow, owner line, no entry.
 const (
 	// ReasonOwnerLine: the receiver is in the sender's group and the verb is shared there.
 	ReasonOwnerLine Reason = "owner_line"
 	// ReasonAllow (JSON "allow_tag", kept for stable output): the receiver is on the sender's allow list.
 	ReasonAllow Reason = "allow_tag"
-	// ReasonDeny (JSON "deny_tag", kept for stable output): the receiver is on the sender's deny list on a shared verb, which beats the owner line.
+	// ReasonDeny (JSON "deny_tag", kept for stable output): a deny rule denies the verb to the receiver's group, or the
+	// receiver is on the sender's deny list on a shared verb; either beats the owner line and every allow.
 	// Deny lines exist only for shared verbs, so a closed verb reports ReasonNoEntry instead.
 	ReasonDeny Reason = "deny_tag"
 	// ReasonNoEntry: nothing grants it. The verb is closed in the group, or the receiver is outside the group, and
@@ -256,8 +258,11 @@ func Explain(ls ListSet, c *Compiled, sender, receiver string) (Explanation, err
 		var ve VerbExplanation
 		withRules := len(m.rules) > 0
 		denyLine := m.shared(group, verb) || len(m.ruleAllows(group, verb)) > 0
-		rl, closed := m.ruleFor(group, verb, ra)
+		rl := m.ruleFor(group, verb, ra)
+		dr := m.ruleDenying(group, verb, to)
 		switch {
+		case dr != nil:
+			ve = VerbExplanation{verb, false, ReasonDeny, fmt.Sprintf("rule %q to %q denies %s, and a deny beats every allow", dr.from, dr.to, verb)}
 		case m.exceptionVerb(verb) && slices.Contains(s.deny, ra) && denyLine:
 			detail := fmt.Sprintf("%q is on the deny list", to)
 			if withRules {
@@ -272,10 +277,8 @@ func Explain(ls ListSet, c *Compiled, sender, receiver string) (Explanation, err
 			ve = VerbExplanation{verb, true, ReasonAllow, detail}
 		case inGroup && m.shared(group, verb):
 			ve = VerbExplanation{verb, true, ReasonOwnerLine, fmt.Sprintf("group %q shares %s", group, verb)}
-		case rl != nil && !closed:
+		case rl != nil:
 			ve = VerbExplanation{verb, true, ReasonRule, fmt.Sprintf("rule %q to %q allows %s", rl.from, rl.to, verb)}
-		case rl != nil && closed:
-			ve = VerbExplanation{verb, false, ReasonNoEntry, fmt.Sprintf("rule %q to %q closes %s", rl.from, rl.to, verb)}
 		case inGroup:
 			ve = VerbExplanation{verb, false, ReasonNoEntry, fmt.Sprintf("group %q keeps %s closed and %q is on no list", group, verb, to)}
 		default:
@@ -293,27 +296,19 @@ func Explain(ls ListSet, c *Compiled, sender, receiver string) (Explanation, err
 	return e, nil
 }
 
-// ruleFor finds the rule of group g for verb v that names address a's group: an allow rule, or failing that a close
-// rule. closed is true for the close rule. It is nil when no rule names the address. An address of another owner is
-// named by no rule.
-func (m *model) ruleFor(g string, v Verb, a address) (r *rule, closed bool) {
+// ruleFor finds the allow rule of group g for verb v that names address a's group, or nil. An address of another owner
+// is named by no rule. Deny rules are found by ruleDenying.
+func (m *model) ruleFor(g string, v Verb, a address) *rule {
 	if a.owner != m.owner {
-		return nil, false
+		return nil
 	}
-	var closer *rule
 	for i := range m.rules {
 		x := m.rules[i]
-		if x.from != g || x.verb != v || !(x.to == "*" || x.to == a.groupKey()) {
-			continue
-		}
-		if x.effect == Allow {
-			return &m.rules[i], false
-		}
-		if closer == nil {
-			closer = &m.rules[i]
+		if x.from == g && x.verb == v && x.effect == Allow && (x.to == "*" || x.to == a.groupKey()) {
+			return &m.rules[i]
 		}
 	}
-	return closer, closer != nil
+	return nil
 }
 
 func allowedWord(b bool) string {

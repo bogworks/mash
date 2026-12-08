@@ -21,7 +21,7 @@ type Uncovered struct {
 //
 // A group is uncovered when no rule of effect allow (an empty effect is allow) that lists mail or prompt has the group
 // as From or To, with "*" on either side matching every group, and no exception, allow or deny, has an endpoint of the
-// group as From or To. A rule with only status or heartbeat verbs, or of effect close, does not cover. A rule or
+// group as From or To. A rule with only status or heartbeat verbs, or of effect deny, does not cover. A rule or
 // exception that does not parse is skipped. UncoveredGroups never fails.
 func UncoveredGroups(g GroupFile, endpoints []string) []Uncovered {
 	byGroup := map[string][]string{}

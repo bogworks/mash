@@ -8,7 +8,7 @@ import (
 )
 
 // exceptionVerb reports whether an allow or deny entry acts on verb v. Without rules (shape A) an entry acts on every verb.
-// Under a policy an exception covers mail and prompt only: status and heartbeat stay open unless a close rule closes
+// Under a policy an exception covers mail and prompt only: status and heartbeat stay open unless a deny rule denies
 // them, whatever the exceptions say.
 func (m *model) exceptionVerb(v Verb) bool {
 	return len(m.rules) == 0 || v == Mail || v == Prompt
@@ -33,9 +33,13 @@ type ExceptionImpact struct {
 }
 
 // openBeforeExceptions reports whether verb v is open from sender s to address to by the group's switches and rules
-// alone, with no exception of s taken into account.
+// alone, with no exception of s taken into account. A deny rule of the group for the pair makes it not open: a deny
+// beats an allow.
 func (m *model) openBeforeExceptions(s sender, to address, v Verb) bool {
 	g := s.addr.groupKey()
+	if m.ruleDenying(g, v, to.String()) != nil {
+		return false
+	}
 	if to.groupKey() == g && m.shared(g, v) {
 		return true
 	}
@@ -52,8 +56,9 @@ func (m *model) impactOf(s sender, to address, effect ExceptionEffect) Exception
 	im := ExceptionImpact{From: s.addr.String(), To: to.String(), Effect: effect, Gains: []Verb{}, Loses: []Verb{}}
 	for _, v := range []Verb{Mail, Prompt} {
 		open := m.openBeforeExceptions(s, to, v)
+		denied := m.ruleDenying(s.addr.groupKey(), v, to.String()) != nil
 		switch {
-		case effect == ExceptionAllow && !open:
+		case effect == ExceptionAllow && !open && !denied: // a deny rule beats the allow: nothing is gained
 			im.Gains = append(im.Gains, v)
 		case effect == ExceptionDeny && open:
 			im.Loses = append(im.Loses, v)
@@ -110,9 +115,9 @@ type deniedException struct {
 }
 
 // lowerExceptions turns the exceptions of a group file into the Allow and Deny lists of senders. Problems go to bad. It
-// returns the notes (a duplicate is ignored; deny wins over an allow of the same pair; an allow whose pair a close rule
-// closes for status or heartbeat) and the deny exceptions kept. closes are the lowered close rules.
-func lowerExceptions(g GroupFile, senders map[string]*SenderLists, closes map[rulePair]map[Verb]bool, bad func(entry, format string, a ...any)) ([]Note, []deniedException) {
+// returns the notes (a duplicate is ignored; deny wins over an allow of the same pair; an allow whose pair a deny rule
+// denies for status or heartbeat) and the deny exceptions kept. denies are the lowered deny rules.
+func lowerExceptions(g GroupFile, senders map[string]*SenderLists, denies map[rulePair]map[Verb]bool, bad func(entry, format string, a ...any)) ([]Note, []deniedException) {
 	type exc struct {
 		entry    string
 		from, to address
@@ -126,7 +131,7 @@ func lowerExceptions(g GroupFile, senders map[string]*SenderLists, closes map[ru
 	var okExc []exc
 	seen := map[key]bool{}
 	for i, e := range g.Exceptions {
-		entry := fmt.Sprintf("exception %d (%s to %s)", i+1, quote(e.From), quote(e.To))
+		entry := exceptionEntry(i, e)
 		ok := true
 		from, reason := parseAddress(e.From)
 		switch {
@@ -135,9 +140,6 @@ func lowerExceptions(g GroupFile, senders map[string]*SenderLists, closes map[ru
 			ok = false
 		case from.owner != g.Owner:
 			bad(entry, "from: owner %q is not the file's owner %q", from.owner, g.Owner)
-			ok = false
-		case senders[from.String()] == nil:
-			bad(entry, "from: %s is not an endpoint of the owner", from)
 			ok = false
 		}
 		to, reason := parseAddress(e.To)
@@ -156,46 +158,60 @@ func lowerExceptions(g GroupFile, senders map[string]*SenderLists, closes map[ru
 		if !ok {
 			continue
 		}
+		// REQ-006: a name with no endpoint yet is enforced once it exists; the file is not refused. Nothing is
+		// lowered for a sender that does not exist; a receiver that does not exist yet keeps its line.
+		for _, a := range []address{from, to} {
+			if senders[a.String()] != nil {
+				continue
+			}
+			if !hasGroup(senders, a) {
+				notes = append(notes, noGroupEndpointNote(entry, a.groupKey()))
+			}
+		}
+		if senders[from.String()] == nil {
+			continue
+		}
 		k := key{from.String(), to.String(), e.Effect}
 		if seen[k] {
-			notes = append(notes, Note{LevelNote, entry, reasonStatedTwice, false})
+			notes = append(notes, Note{LevelInfo, entry, reasonStatedTwice, false})
 			continue
 		}
 		seen[k] = true
 		okExc = append(okExc, exc{entry, from, to, e.Effect})
 	}
 
-	var denies []deniedException
+	var kept []deniedException
 	for _, e := range okExc {
 		if e.effect != ExceptionDeny {
 			continue
 		}
 		s := senders[e.from.String()]
 		s.Deny = append(s.Deny, e.to.String())
-		denies = append(denies, deniedException{e.entry, e.from, e.to})
+		kept = append(kept, deniedException{e.entry, e.from, e.to})
 	}
 	for _, e := range okExc {
 		if e.effect != ExceptionAllow {
 			continue
 		}
 		if seen[key{e.from.String(), e.to.String(), ExceptionDeny}] {
-			notes = append(notes, Note{LevelNote, e.entry, reasonDenyWins, false})
+			notes = append(notes, Note{LevelInfo, e.entry, reasonDenyWins, false})
 			continue
 		}
 		s := senders[e.from.String()]
 		s.Allow = append(s.Allow, e.to.String())
 		for _, v := range []Verb{Status, Heartbeat} {
 			f := e.from.groupKey()
-			if closes[rulePair{f, "*"}][v] || closes[rulePair{f, e.to.groupKey()}][v] {
-				notes = append(notes, Note{LevelNote, e.entry, fmt.Sprintf("close wins: the close rule on %s still applies", v), false})
+			if denies[rulePair{f, "*"}][v] || denies[rulePair{f, e.to.groupKey()}][v] {
+				notes = append(notes, Note{LevelInfo, e.entry, fmt.Sprintf("deny wins: the deny rule on %s still applies", v), false})
 			}
 		}
 	}
-	return notes, denies
+	return notes, kept
 }
 
 // denyDetailNotes returns a detail note for each kept deny exception that takes nothing away because neither mail nor
-// prompt is open between its pair. m is the validated model of the lowered set.
+// prompt is open between its pair; a pair a deny rule already denies gets an info note that is not detail-only. m is
+// the validated model of the lowered set.
 func denyDetailNotes(m *model, denies []deniedException) []Note {
 	var out []Note
 	for _, d := range denies {
@@ -204,8 +220,22 @@ func denyDetailNotes(m *model, denies []deniedException) []Note {
 			continue
 		}
 		if len(m.impactOf(m.senders[i], d.to, ExceptionDeny).Loses) == 0 {
-			out = append(out, Note{LevelNote, d.entry, reasonDenyNothing, true})
+			if g := d.from.groupKey(); m.ruleDenying(g, Mail, d.to.String()) != nil && m.ruleDenying(g, Prompt, d.to.String()) != nil {
+				out = append(out, Note{LevelInfo, d.entry, reasonRuleDenied, false})
+				continue
+			}
+			out = append(out, Note{LevelInfo, d.entry, reasonDenyNothing, true})
 		}
 	}
 	return out
+}
+
+// hasGroup reports whether any endpoint of a's owner and group exists.
+func hasGroup(senders map[string]*SenderLists, a address) bool {
+	for _, s := range senders {
+		if b, _ := parseAddress(s.Sender); b.groupKey() == a.groupKey() {
+			return true
+		}
+	}
+	return false
 }

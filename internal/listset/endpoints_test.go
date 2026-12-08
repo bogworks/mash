@@ -45,7 +45,7 @@ func lowerAcme(t *testing.T, mutate func(*GroupFile)) ListSet {
 	return ls
 }
 
-// endpointVariants are list sets that exercise every line kind: rules, allow and deny exceptions, a close rule, and the
+// endpointVariants are list sets that exercise every line kind: rules, allow and deny exceptions, a deny rule, and the
 // rules-free shape A.
 func endpointVariants(t *testing.T) map[string]ListSet {
 	ownDeny := lowerAcme(t, nil)
@@ -75,8 +75,13 @@ func endpointVariants(t *testing.T) map[string]ListSet {
 			}
 		}),
 		"deny inside the own group": ownDeny,
-		"close status ops to dev": lowerAcme(t, func(g *GroupFile) {
-			g.Rules = append(g.Rules, FileRule{Verbs: []Verb{Status}, From: "ops", To: "dev", Effect: Close})
+		"deny status ops to dev": lowerAcme(t, func(g *GroupFile) {
+			g.Rules = append(g.Rules, FileRule{Verbs: []Verb{Status}, From: "ops", To: "dev", Effect: Deny})
+		}),
+		"deny mail and heartbeat ops to *, prompt dev to dev": lowerAcme(t, func(g *GroupFile) {
+			g.Rules = append(g.Rules,
+				FileRule{Verbs: []Verb{Mail, Heartbeat}, From: "ops", To: "*", Effect: Deny},
+				FileRule{Verbs: []Verb{Prompt}, From: "dev", To: "dev", Effect: Deny})
 		}),
 		"shape A":      at001(),
 		"shape A deny": at003Deny(),
