@@ -293,7 +293,7 @@ func renderState(h policydoc.StateHeader) string {
 		if s.Generation != nil {
 			gen = fmt.Sprint(*s.Generation)
 		}
-		fmt.Fprintf(&b, "server %s: generation %s\n", config.Clean(s.Server), gen)
+		fmt.Fprintf(&b, "server %s: generation %s at the last apply\n", config.Clean(s.Server), gen)
 	}
 	return b.String()
 }
