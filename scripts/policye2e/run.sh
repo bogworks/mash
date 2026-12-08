@@ -28,8 +28,16 @@
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 SRC=$(cd "$HERE/../.." && pwd)
-export PATH=$PATH:/usr/local/go/bin
+if ! command -v go >/dev/null 2>&1; then export PATH=$PATH:/usr/local/go/bin; fi
 MODE=${1:-}
+
+# fresh DIR: refuse (exit 2) a work directory that exists and is not empty.
+fresh() {
+	if [ -n "$(ls -A "$1" 2>/dev/null)" ]; then
+		echo "run.sh: $1 exists and is not empty; give a new E2E_WORK" >&2
+		exit 2
+	fi
+}
 
 build() {
 	local bin
@@ -45,6 +53,8 @@ build() {
 
 run() {
 	W=${E2E_WORK:-$HOME/policye2e-$(date +%s)}
+	# a new work directory only; "all" checks before its build fills $W/bin, then sets E2E_WORK_CHECKED
+	if [ -z "${E2E_WORK_CHECKED:-}" ]; then fresh "$W"; fi
 	local bin=${E2E_BIN:-$W/bin}
 	export E2E_WORK=$W E2E_BIN=$bin
 	export E2E_RECEIPT=${E2E_RECEIPT:-$W/receipt.md}
@@ -78,7 +88,8 @@ build) build "${2:?usage: run.sh build BINDIR}" ;;
 run) run ;;
 all)
 	W=${E2E_WORK:-$HOME/policye2e-$(date +%s)}
-	export E2E_WORK=$W E2E_BIN=${E2E_BIN:-$W/bin}
+	fresh "$W"
+	export E2E_WORK=$W E2E_BIN=${E2E_BIN:-$W/bin} E2E_WORK_CHECKED=1
 	build "$E2E_BIN" || { echo "build failed" >&2; exit 1; }
 	run
 	;;
