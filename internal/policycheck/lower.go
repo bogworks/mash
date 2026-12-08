@@ -96,6 +96,9 @@ func (c *checker) at(entry string) (off int, label, note string, bad bool) {
 	return off, entry, "", false
 }
 
+// compile is listset.Compile; a test replaces it to reach the case where a clean lowering does not compile.
+var compile = listset.Compile
+
 // lower hands the file to the engine and turns its problems and notes into diagnostics at their entries. An entry
 // already reported as bad by the file-level checks is not reported a second time.
 func (c *checker) lower() {
@@ -111,7 +114,10 @@ func (c *checker) lower() {
 		}
 	} else if err != nil {
 		c.add(c.root.off, Error, "file", err.Error(), "", "")
-	} else if comp, cerr := listset.Compile(ls); cerr == nil {
+	} else if comp, cerr := compile(ls); cerr != nil {
+		// Not seen to happen with any file the engine accepts today, but a file that cannot be compiled is not valid.
+		c.add(c.root.off, Error, "file", cerr.Error(), "", "")
+	} else {
 		c.comp = comp
 		// The size budget (ADR 0062): the account and the user JWTs of the endpoints the file names, with the default
 		// limits. It is an estimate from the file alone; plan and apply measure against the servers.

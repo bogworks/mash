@@ -1,9 +1,12 @@
 package policycheck
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/bogworks/mash/internal/listset"
 )
 
 // The whole file that section 3b of the contract uses: the rule starts at 5:5, the exception at 9:5.
@@ -468,5 +471,21 @@ func TestLoweredInvalidFileHasNoLowering(t *testing.T) {
 	r, low := Lowered([]byte(`{"schema":"mash.groups/1","owner":"acme","rules":[{"verb":["mail"]}],"exceptions":[]}`), Options{File: "p.json"})
 	if r.Valid() || low != nil {
 		t.Errorf("valid=%v low=%v", r.Valid(), low)
+	}
+}
+
+func TestPolicyCheckCompileErrorAfterCleanLoweringIsReported(t *testing.T) {
+	if r := run(goodFile); !r.Valid() {
+		t.Fatalf("the file should be valid before compile fails: %v", heads(r, Error))
+	}
+	orig := compile
+	t.Cleanup(func() { compile = orig })
+	compile = func(listset.ListSet) (*listset.Compiled, error) { return nil, errors.New("cannot compile") }
+	r := run(goodFile)
+	if r.Valid() {
+		t.Fatalf("a Compile error was dropped and the file reported valid")
+	}
+	if len(r.Diags) != 1 || r.Diags[0].Severity != Error || r.Diags[0].Entry != "file" || r.Diags[0].Text != "cannot compile" {
+		t.Errorf("diagnostics: %v", r.Diags)
 	}
 }
