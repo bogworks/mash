@@ -145,20 +145,31 @@ type checker struct {
 	ruleNote, excNote   []string
 	ruleLabel, excLabel []string
 	ruleBad, excBad     []bool
+
+	endpointList []string        // the stand-in endpoints, set by lower
+	standIn      map[string]bool // the ones that are placeholders for a group with no sender
+	comp         *listset.Compiled
 }
 
 // Check reads src, the text of a policy file, and reports every problem that stands alone, each with the position of
 // the entry. A file that is not JSON gets one parse error.
 func Check(src []byte, opt Options) Result {
+	r, _ := Lowered(src, opt)
+	return r
+}
+
+// Lowered is Check and, for a file without errors, what the engine compiled it to (see Lowering). The Result is the
+// one Check gives; the Lowering is nil when the file has an error.
+func Lowered(src []byte, opt Options) (Result, *Lowering) {
 	c := &checker{src: src, file: opt.File}
 	if sp := validate(src); sp != nil {
 		c.add(sp.off, Error, "file", sp.msg, "", "")
-		return c.result()
+		return c.result(), nil
 	}
 	c.root = parseTree(src)
 	if c.root.kind != 'o' {
 		c.add(c.root.off, Error, "file", `the file is not a JSON object: it holds "schema", "owner", "rules" and "exceptions"`, "", "")
-		return c.result()
+		return c.result(), nil
 	}
 	c.top()
 	c.lower()
@@ -168,7 +179,10 @@ func Check(src []byte, opt Options) Result {
 	r := c.result()
 	r.Decoded = true
 	r.Owner, r.Rules, r.Exceptions = c.g.Owner, len(c.g.Rules), len(c.g.Exceptions)
-	return r
+	if !r.Valid() || c.comp == nil {
+		return r, nil
+	}
+	return r, c.lowering()
 }
 
 func (c *checker) add(off int, sev, entry, text, note, hint string) {
