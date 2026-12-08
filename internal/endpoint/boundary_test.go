@@ -353,6 +353,12 @@ func TestBoundaryFyiBytesAtTheWakeThreshold(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			f := newFixture(t, "a", "b")
 			f.idle = 300 * time.Millisecond
+			if c.wakes > 0 {
+				// The re-wake comes 2x idle after the first, so counting one idle after the first wake leaves one idle of slack:
+				// a loaded runner that stalls the test that long sees the legitimate second wake (#2294). Fyi mail never
+				// idle-wakes, so only the byte threshold wakes here, and a long idle leaves seconds of slack.
+				f.idle = 3 * time.Second
+			}
 			b := f.client(t, "b")
 			ctx := context.Background()
 			for i := 0; i < 2; i++ {
@@ -371,7 +377,7 @@ func TestBoundaryFyiBytesAtTheWakeThreshold(t *testing.T) {
 			until(t, "2 spooled", func() bool { return len(waiting(t, sp)) == 2 })
 			if c.wakes > 0 {
 				ev.waitFor(t, 1, 5*time.Second)
-				time.Sleep(f.idle) // the re-wake is 2x the idle wake after the first
+				time.Sleep(time.Second) // the re-wake is 2x the idle wake (6 s) after the first
 			} else {
 				time.Sleep(5 * f.idle) // past the idle wake and the first re-wake
 			}
