@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/nats-io/jwt/v2"
 	"slices"
 	"sort"
 	"strings"
@@ -297,7 +298,7 @@ func proveInForce(ctx context.Context, req ApplyRequest, deps ApplyDeps, cur lis
 	if !set.Complete(deps.Inventory) {
 		return fail(Failure{Check: CheckServerSet, Detail: set.Why(deps.Inventory)})
 	}
-	wp, err := proveHeld(ctx, deps, tok, set.Names, cand)
+	wp, err := proveHeld(ctx, deps, tok, set, cand)
 	if err != nil {
 		return fail(Failure{Check: CheckProof, Detail: "the in-force record could not be proved: " + err.Error()})
 	}
@@ -319,39 +320,49 @@ func proveInForce(ctx context.Context, req ApplyRequest, deps ApplyDeps, cur lis
 	return st, nil
 }
 
-// proveHeld proves each server by the account JWT it holds now. After a real apply the gate revokes its probe and
-// witness credentials, which pushes a newer account JWT (new jti and iat, more revocations), so no server holds the
-// in-force JWT byte for byte. A server is proved when it holds exactly tok (ByApplied), or a JWT from an accepted
-// issuer that has the same signing keys with the same scopes (the gate's own read), and keeps every revocation tok
-// has at a time no earlier than in tok. Any other server is not proved, with the reason.
-func proveHeld(ctx context.Context, deps ApplyDeps, tok string, names []string, cand Candidate) (apply.WriteProof, error) {
+// proveHeld proves each server. The proof of the write (ProveWrite: the server applies the stored record, or has not
+// loaded the account and holds it in its store) stands. A server that applies another record is then judged by what it
+// holds now: after a real apply the gate revokes its probe and witness credentials, which pushes a newer account JWT
+// (new jti and iat, more revocations), so no server holds the in-force JWT byte for byte. Such a server is proved when
+// its JWT is from an accepted issuer, carries the generation in force (GenerationOf, the gate's own read), and keeps
+// every revocation tok has at a time no earlier than in tok. A server that is not proved says why.
+func proveHeld(ctx context.Context, deps ApplyDeps, tok string, set apply.ServerSet, cand Candidate) (apply.WriteProof, error) {
+	p, err := ProveWrite(ctx, deps.Cluster, deps.Account, tok, set.Servers, deps.Trust)
+	if err != nil {
+		return p, err
+	}
+	if len(p.NotProved) == 0 {
+		return p, nil
+	}
 	jwts, err := deps.Cluster.AccountJWTs(ctx, deps.Account)
 	if err != nil {
 		return apply.WriteProof{}, fmt.Errorf("read account JWTs: %w", err)
 	}
-	p := apply.WriteProof{NotProved: map[string]string{}}
-	for _, n := range names {
+	for _, n := range set.Names {
+		if _, bad := p.NotProved[n]; !bad {
+			continue
+		}
 		held := jwts[n]
+		if held == "" {
+			continue // did not answer, or has not loaded the account and its stored record is not the in-force one
+		}
+		got, derr := apply.VerifyAccountJWT(held, deps.Account, deps.Trust)
 		switch {
-		case held == "":
-			p.NotProved[n] = "did not answer with an account record"
-		case held == tok:
-			p.ByApplied = append(p.ByApplied, n)
+		case derr != nil:
+			p.NotProved[n] = "holds a record that does not verify: " + derr.Error()
+		case !carriesGeneration(got, cand):
+			p.NotProved[n] = "holds a record that is not the generation in force (jti " + apply.ShortJTI(got.ID) + ")"
+		case KeepsRevocations(tok, true, held) != nil:
+			p.NotProved[n] = "holds a record that does not keep the revocations in force (jti " + apply.ShortJTI(got.ID) + ")"
 		default:
-			got, derr := apply.VerifyAccountJWT(held, deps.Account, deps.Trust)
-			switch {
-			case derr != nil:
-				p.NotProved[n] = "holds a record that does not verify: " + derr.Error()
-			case func() bool { _, ok := generationOfClaims(got, []Candidate{cand}); return !ok }():
-				p.NotProved[n] = "holds a record whose is not the generation in force (jti " + apply.ShortJTI(got.ID) + ")"
-			default:
-				if kerr := KeepsRevocations(tok, true, held); kerr != nil {
-					p.NotProved[n] = "holds a record that does not keep the revocations in force (jti " + apply.ShortJTI(got.ID) + ")"
-				} else {
-					p.ByApplied = append(p.ByApplied, n)
-				}
-			}
+			delete(p.NotProved, n)
+			p.ByApplied = append(p.ByApplied, n)
 		}
 	}
 	return p, nil
+}
+
+func carriesGeneration(c *jwt.AccountClaims, cand Candidate) bool {
+	_, ok := generationOfClaims(c, []Candidate{cand})
+	return ok
 }

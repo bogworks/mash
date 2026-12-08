@@ -83,12 +83,13 @@ func TestUnchangedReproofMissingRevocation(t *testing.T) {
 	}
 }
 
-// One of two servers that does not answer leaves the in-force generation partial.
-func TestUnchangedReproofSilentServer(t *testing.T) {
+// The proof of the write (ProveWrite) stands: a server it proves is not judged again, and the unchanged path keeps the
+// stored-record fallback for a server that has not loaded the account.
+func TestUnchangedReproofKeepsTheWriteProof(t *testing.T) {
 	w, _, _, deps := reproofWorld(t)
 	delete(w.cluster.jwts, "s2")
 	st, err := reproof(deps)
-	if err == nil || !strings.Contains(err.Error(), "s2") || st.State != StatePartial {
+	if err != nil || st.State != StateUnchanged {
 		t.Fatalf("%+v %v", st, err)
 	}
 	if st.Proof == nil || len(st.Proof.ByApplied) != 1 || st.Proof.ByApplied[0] != "s1" {
