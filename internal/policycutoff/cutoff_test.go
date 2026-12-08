@@ -23,7 +23,7 @@ var (
 	alice = addr("acme", "ops", "alice")
 )
 
-func compile(t *testing.T, g listset.GroupFile) (listset.ListSet, *listset.CompiledEndpoints) {
+func compile(t *testing.T, g listset.GroupFile) (listset.ListSet, *listset.Compiled) {
 	t.Helper()
 	g.Schema = listset.GroupsSchema
 	g.Owner = "acme"
@@ -31,7 +31,7 @@ func compile(t *testing.T, g listset.GroupFile) (listset.ListSet, *listset.Compi
 	if err != nil {
 		t.Fatalf("Lower: %v", err)
 	}
-	c, err := listset.CompileEndpoints(ls)
+	c, err := listset.Compile(ls)
 	if err != nil {
 		t.Fatalf("CompileEndpoints: %v", err)
 	}

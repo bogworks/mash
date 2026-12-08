@@ -30,14 +30,14 @@ type Cut struct {
 // A pair is cut when From has a template in c and that template does not reach To for mail. A sender with no template
 // in c is skipped: the file does not decide for an endpoint it does not compile. Look.Foreign and look.Unreadable are
 // not used here; IncompleteWarnings reports the latter.
-func Compute(ls listset.ListSet, c *listset.CompiledEndpoints, look policylookback.Result) ([]Cut, error) {
+func Compute(ls listset.ListSet, c *listset.Compiled, look policylookback.Result) ([]Cut, error) {
 	var cuts []Cut
 	for _, p := range look.Pairs {
 		from, to := p.From.String(), p.To.String()
 		if !slices.ContainsFunc(c.Endpoints, func(e listset.EndpointTemplate) bool { return e.Sender == from }) {
 			continue
 		}
-		reach, err := listset.ReachOfEndpoint(c, from, []string{to})
+		reach, err := listset.ReachOf(c, from, []string{to})
 		if err != nil {
 			return nil, fmt.Errorf("policycutoff: reach of %s: %w", from, err)
 		}
