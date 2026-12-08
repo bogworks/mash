@@ -333,6 +333,9 @@ type RunInput struct {
 	// KeptSigners are the scoped signing keys of other owners (group -> public key) that stay in the account JWT of
 	// the target, and of the previous generation (see Candidate.Kept).
 	KeptSigners map[string]string
+	// ForeignSigners are another tool's scoped signing keys (public key -> ScopeKey) that the account JWT carries
+	// unchanged (see Candidate.Foreign).
+	ForeignSigners map[string]string
 	// PlainSigners are mash's own plain signing keys that may stand in the account JWT (see Candidate.Plain).
 	PlainSigners []string
 	// RequiredPlainSigners must be present and unscoped in the account JWT (see Candidate.RequiredPlain).
@@ -447,6 +450,42 @@ func writeStatus(ctx context.Context, l Ledger, st Status, err error) error {
 	return err
 }
 
+// SignerKeys is optionally implemented by a Signer that can read the signing keys the account JWT keeps beside the
+// target's own: other owners' scoped keys (Kept, for the generation being applied), mash's plain keys (Plain) and
+// another tool's scoped keys (Foreign). Run fills the RunInput lists the caller left nil from it.
+type SignerKeys interface {
+	Kept(ctx context.Context, generation uint64) (map[string]string, error)
+	Plain(ctx context.Context) ([]string, error)
+	Foreign(ctx context.Context) (map[string]string, error)
+}
+
+// fillSigners returns in with KeptSigners, PlainSigners and ForeignSigners read from in.Signer (when it implements
+// SignerKeys) for each the caller left nil. A list the caller set, even empty and non-nil, is kept. in is a copy, so
+// the caller's RunInput is not modified. A read error is returned wrapped; nothing has been pushed yet.
+func fillSigners(ctx context.Context, in RunInput, generation uint64) (RunInput, error) {
+	sk, ok := in.Signer.(SignerKeys)
+	if !ok {
+		return in, nil
+	}
+	var err error
+	if in.KeptSigners == nil {
+		if in.KeptSigners, err = sk.Kept(ctx, generation); err != nil {
+			return in, fmt.Errorf("read the kept signing keys for generation %d: %w", generation, err)
+		}
+	}
+	if in.PlainSigners == nil {
+		if in.PlainSigners, err = sk.Plain(ctx); err != nil {
+			return in, fmt.Errorf("read the plain signing keys: %w", err)
+		}
+	}
+	if in.ForeignSigners == nil {
+		if in.ForeignSigners, err = sk.Foreign(ctx); err != nil {
+			return in, fmt.Errorf("read the foreign signing keys: %w", err)
+		}
+	}
+	return in, nil
+}
+
 // runLocked is the body of a run; the caller holds the ledger lease.
 func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) {
 	if in.Signer == nil {
@@ -489,6 +528,10 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 			return Status{}, err
 		}
 		return st, nil
+	}
+
+	if in, err = fillSigners(ctx, in, rec.Generation); err != nil {
+		return Status{}, err
 	}
 
 	if ps := listset.SizeCheck(compiled, in.ServerLimits); len(ps) > 0 {
@@ -535,7 +578,7 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 	if acc != nil {
 		*acc = Accepted{Record: rec, Compiled: frozen, Expect: expect}
 	}
-	if g, ok := GenerationOf(tok, []Candidate{{Generation: rec.Generation, Compiled: frozen, RevokedKeys: expect.RevokedKeys, Signers: in.Signers, Kept: in.KeptSigners, Plain: in.PlainSigners, RequiredPlain: in.RequiredPlainSigners}}); !ok || g != rec.Generation {
+	if g, ok := GenerationOf(tok, []Candidate{{Generation: rec.Generation, Compiled: frozen, RevokedKeys: expect.RevokedKeys, Signers: in.Signers, Kept: in.KeptSigners, Foreign: in.ForeignSigners, Plain: in.PlainSigners, RequiredPlain: in.RequiredPlainSigners}}); !ok || g != rec.Generation {
 		return Status{}, fmt.Errorf("%w: the account JWT does not carry generation %d", ErrSignedMismatch, rec.Generation)
 	}
 	// A retry of the pending content keeps every revocation the earlier attempt pushed, as well as those in force.
@@ -602,10 +645,10 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 	}
 	gi := GateInput{
 		Cluster: in.Cluster, Prober: in.Prober, Witnesses: in.Witnesses, Account: in.Account, Inventory: in.Inventory,
-		Record: rec, Compiled: frozen, Expect: expect, Signers: in.Signers, KeptSigners: in.KeptSigners, PlainSigners: in.PlainSigners, RequiredPlainSigners: in.RequiredPlainSigners, TargetJWT: tok, OldKeys: oldKeysNow, Now: in.Now,
+		Record: rec, Compiled: frozen, Expect: expect, Signers: in.Signers, KeptSigners: in.KeptSigners, ForeignSigners: in.ForeignSigners, PlainSigners: in.PlainSigners, RequiredPlainSigners: in.RequiredPlainSigners, TargetJWT: tok, OldKeys: oldKeysNow, Now: in.Now,
 	}
 	if in.Previous != nil {
-		gi.Previous = &Candidate{Generation: base.Generation, Compiled: in.Previous, RevokedKeys: in.PreviousRevoked, Signers: in.PreviousSigners, Kept: in.KeptSigners, Plain: in.PlainSigners, RequiredPlain: in.RequiredPlainSigners}
+		gi.Previous = &Candidate{Generation: base.Generation, Compiled: in.Previous, RevokedKeys: in.PreviousRevoked, Signers: in.PreviousSigners, Kept: in.KeptSigners, Foreign: in.ForeignSigners, Plain: in.PlainSigners, RequiredPlain: in.RequiredPlainSigners}
 	}
 	if in.OnStatus != nil {
 		in.OnStatus(newStatus(rec, StateApplying, in.Now))
@@ -685,7 +728,7 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 		if finalJWT != "" {
 			// The servers hold finalJWT, not tok: it is what is stored at commit, and
 			// what the forward finish pushes again. It must still be the target and carry every revocation.
-			if g, ok := GenerationOf(finalJWT, []Candidate{{Generation: rec.Generation, Compiled: frozen, RevokedKeys: gi.Expect.RevokedKeys, Signers: in.Signers, Kept: in.KeptSigners, Plain: in.PlainSigners, RequiredPlain: in.RequiredPlainSigners}}); !ok || g != rec.Generation {
+			if g, ok := GenerationOf(finalJWT, []Candidate{{Generation: rec.Generation, Compiled: frozen, RevokedKeys: gi.Expect.RevokedKeys, Signers: in.Signers, Kept: in.KeptSigners, Foreign: in.ForeignSigners, Plain: in.PlainSigners, RequiredPlain: in.RequiredPlainSigners}}); !ok || g != rec.Generation {
 				perr := setPending(tok)
 				return Status{}, errors.Join(fmt.Errorf("%w: the account JWT after the revocations does not carry generation %d with every revoked key", ErrSignedMismatch, rec.Generation), perr)
 			}
