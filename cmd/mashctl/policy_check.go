@@ -35,6 +35,7 @@ func policySwitchOn(env func(string) string, lookup config.Lookup) bool {
 const policyUsage = `Usage: mashctl policy check FILE [--json] [--detail]
        mashctl policy plan FILE [--offline] [--json] [--detail]
        mashctl policy show [--server URL] [--json] [--detail]
+       mashctl policy explain FROM TO [--verb V] [--file FILE] [--json]
   FILE       the policy file; check reads only this file, no server
   --offline  plan: show what the file compiles to; ask no server
   --server   show asks these servers; without it, those of config.json
@@ -45,6 +46,7 @@ Example:
   mashctl policy check policy.json
   mashctl policy plan policy.json --offline
   mashctl policy show
+  mashctl policy explain acme.ops.alice acme.dev.carol --verb mail
 `
 
 // policyMinimalFile is the hint of check with no file: a file to start from, for the configured owner or, when there
@@ -84,10 +86,13 @@ func runPolicy(args []string, g cliframe.Global, env func(string) string, lookup
 	if len(args) > 0 && args[0] == "show" {
 		return runPolicyShow(args[1:], g, env, lookup, stdout, stderr)
 	}
+	if len(args) > 0 && args[0] == "explain" {
+		return runPolicyExplain(args[1:], g, env, lookup, stdout, stderr)
+	}
 	if len(args) == 0 || args[0] != "check" {
-		msg := "policy takes a command: check, plan, show"
+		msg := "policy takes a command: check, plan, show, explain"
 		if len(args) > 0 {
-			msg = fmt.Sprintf("unknown policy command %q; the commands are check, plan, show", config.Clean(args[0]))
+			msg = fmt.Sprintf("unknown policy command %q; the commands are check, plan, show, explain", config.Clean(args[0]))
 		}
 		return cliframe.Report(stdout, stderr, cliframe.Usagef("%s", msg).WithHint("mashctl policy check FILE"), jsonOut)
 	}
