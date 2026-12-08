@@ -29,6 +29,18 @@ func (c *pushCluster) AccountJWTs(context.Context, string) (map[string]string, e
 	return map[string]string{"s1": c.jwt}, nil
 }
 
+func (c *pushCluster) AppliedAll(context.Context, string) (map[string]apply.Applied, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return map[string]apply.Applied{"s1": {Name: "s1", JWT: c.jwt}}, nil
+}
+
+func (c *pushCluster) LookupAll(context.Context, string, int) ([]string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return []string{c.jwt}, nil
+}
+
 func (c *pushCluster) Push(_ context.Context, tok string, _ []string) ([]apply.ServerAck, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
