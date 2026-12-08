@@ -404,13 +404,14 @@ func (v *applyView) outcome(st policyapply.Status, aerr error, ap *applyRun, exp
 	var gm *policyapply.GenerationMovedError
 	var rf *engine.Refusals
 	planHint := "see what changed: mashctl policy plan " + v.clean
-	if st.State == policyapply.StateApplied {
-		// The engine joins the failure to revoke its probes onto the result: the generation is in force. Take that
-		// error out first, so the other errors are judged as they always were.
-		if pe, rest, ok := splitProbesNotRevoked(aerr); ok {
-			w := probesWarning(pe)
-			v.warnings = append(v.warnings, w)
-			fmt.Fprintln(v.stderr, wrapLine("warning: "+w))
+	// The engine joins the failure to revoke its probes onto the result of any apply, so the credentials that stay
+	// live are named whatever the state. Take that error out first, so the other errors are judged as they always were.
+	if pe, rest, ok := splitProbesNotRevoked(aerr); ok {
+		w := probesWarning(pe)
+		v.warnings = append(v.warnings, w)
+		fmt.Fprintln(v.stderr, wrapLine("warning: "+w))
+		// Alone on an applied run it is only the warning; alone on any other run it is still the failure.
+		if st.State == policyapply.StateApplied || rest != nil {
 			aerr = rest
 		}
 	}
@@ -638,6 +639,13 @@ func splitProbesNotRevoked(err error) (pe *engine.ProbesNotRevokedError, rest er
 	if p, ok := err.(*engine.ProbesNotRevokedError); ok {
 		return p, nil, true
 	}
+	if w, ok := err.(interface{ Unwrap() error }); ok {
+		// A single wrapper: the probes error under it takes the whole chain with it.
+		if p, _, ok := splitProbesNotRevoked(w.Unwrap()); ok {
+			return p, nil, true
+		}
+		return nil, err, false
+	}
 	j, ok := err.(interface{ Unwrap() []error })
 	if !ok {
 		return nil, err, false
@@ -667,7 +675,7 @@ func probesWarning(pe *engine.ProbesNotRevokedError) string {
 		for i, c := range pe.Credentials {
 			creds[i] = config.Clean(c)
 		}
-		w += "; the credentials were: " + strings.Join(creds, ", ")
+		w += "; still live: " + strings.Join(creds, ", ")
 	}
 	return w
 }

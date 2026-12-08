@@ -714,7 +714,7 @@ func TestApplyHintAndRevokeWarning(t *testing.T) {
 	useEngine(t, &fakeEngine{st: appliedStatus(), err: pe})
 	out, errb, code := p.run("policy", "apply", "policy.json")
 	if code != 0 || strings.Contains(errb, "apply failed") || !strings.Contains(out, "applied: generation 2") ||
-		!strings.Contains(errb, "warning: could not revoke the probe credentials: timed out; the credentials\n    were: UPUBONE, UPUBTWO\n") {
+		!strings.Contains(errb, "warning: could not revoke the probe credentials: timed out; still live:\n    UPUBONE, UPUBTWO\n") {
 		t.Errorf("revoke error: exit %d\n%s\n%s", code, out, errb)
 	}
 	// joined onto a nil-free apply error list, the result is the same
@@ -731,18 +731,90 @@ func TestApplyHintAndRevokeWarning(t *testing.T) {
 		Warnings []string `json:"warnings"`
 	}
 	if err := json.Unmarshal([]byte(out), &m); err != nil || code != 0 || m.Outcome != "applied" || len(m.Warnings) == 0 ||
-		m.Warnings[len(m.Warnings)-1] != "could not revoke the probe credentials: timed out; the credentials were: UPUBONE, UPUBTWO" {
+		m.Warnings[len(m.Warnings)-1] != "could not revoke the probe credentials: timed out; still live: UPUBONE, UPUBTWO" {
 		t.Errorf("json: exit %d %v %s", code, err, out)
 	}
 	// another error joined with it still wins
 	useEngine(t, &fakeEngine{st: appliedStatus(), err: errors.Join(&policyapply.GenerationMovedError{InForce: 3}, pe)})
 	_, errb, code = p.run("policy", "apply", "policy.json")
-	if code != 1 || !strings.Contains(errb, "generation 3 was applied by someone else") {
+	if code != 1 || !strings.Contains(errb, "generation 3 was applied by someone else") || !strings.Contains(errb, "UPUBTWO") {
 		t.Errorf("moved + probes: exit %d\n%s", code, errb)
 	}
 	useEngine(t, &fakeEngine{st: appliedStatus(), err: errors.Join(&engine.Refusals{List: []listset.Refusal{{Stage: "check", Entry: "e", Reason: "r"}}}, pe)})
 	_, errb, code = p.run("policy", "apply", "policy.json")
-	if code != 1 || !strings.Contains(errb, "[check] e: r") {
+	if code != 1 || !strings.Contains(errb, "[check] e: r") || !strings.Contains(errb, "UPUBTWO") {
 		t.Errorf("refusal + probes: exit %d\n%s", code, errb)
+	}
+	// a wrapped probes error alone on an applied run is the warning
+	useEngine(t, &fakeEngine{st: appliedStatus(), err: fmt.Errorf("revoking: %w", pe)})
+	_, errb, code = p.run("policy", "apply", "policy.json")
+	if code != 0 || strings.Contains(errb, "apply failed") || !strings.Contains(errb, "UPUBTWO") {
+		t.Errorf("wrapped: exit %d\n%s", code, errb)
+	}
+}
+
+// The engine joins the probes error onto any apply error: the live credentials are named whatever the state.
+func TestApplyProbesNotRevokedAnyState(t *testing.T) {
+	pe := &engine.ProbesNotRevokedError{Credentials: []string{"UPUBONE", "UPUBTWO"}, Err: errors.New("timed out")}
+	want := "could not revoke the probe credentials: timed out; still live: UPUBONE, UPUBTWO"
+	refused := &engine.Refusals{List: []listset.Refusal{{Stage: "check", Entry: "e", Reason: "r"}}}
+	cases := []struct {
+		name    string
+		st      policyapply.Status
+		err     error
+		outcome string
+		stderr  string
+	}{
+		{"partial", partialStatus(), errors.Join(engine.ErrPending, pe), "partial", "reached 1 of 2 servers"},
+		{"refusal", policyapply.Status{}, errors.Join(refused, pe), "refused", "[check] e: r"},
+		{"moved", policyapply.Status{}, errors.Join(&policyapply.GenerationMovedError{InForce: 3}, pe), "conflict", "generation 3 was applied by someone else"},
+		{"failure", policyapply.Status{}, errors.Join(errors.New("boom"), pe), "", "apply failed: boom"},
+		{"probes alone", policyapply.Status{}, pe, "", "apply failed: revoke the probes: timed out"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			p := applyFixture(t)
+			useEngine(t, &fakeEngine{st: c.st, err: c.err})
+			_, errb, code := p.run("policy", "apply", "policy.json")
+			if code != 1 || !strings.Contains(errb, c.stderr) {
+				t.Errorf("exit %d\n%s", code, errb)
+			}
+			if c.name != "probes alone" && !strings.Contains(strings.Join(strings.Fields(errb), " "), "warning: "+want) {
+				t.Errorf("stderr lacks the warning:\n%s", errb)
+			}
+			if c.outcome == "" {
+				return // the failure report is not the outcome JSON
+			}
+			useEngine(t, &fakeEngine{st: c.st, err: c.err})
+			out, errb, code := p.run("--json", "policy", "apply", "policy.json")
+			var m struct {
+				Outcome  string   `json:"outcome"`
+				Warnings []string `json:"warnings"`
+			}
+			if err := json.Unmarshal([]byte(out), &m); err != nil || code != 1 || m.Outcome != c.outcome {
+				t.Fatalf("json: exit %d %v\n%s\n%s", code, err, out, errb)
+			}
+			found := false
+			for _, w := range m.Warnings {
+				found = found || w == want
+			}
+			if !found {
+				t.Errorf("JSON warnings lack the credentials: %v", m.Warnings)
+			}
+		})
+	}
+}
+
+func TestSplitProbesNotRevokedWrapped(t *testing.T) {
+	pe := &engine.ProbesNotRevokedError{Credentials: []string{"K"}, Err: errors.New("x")}
+	if p, rest, ok := splitProbesNotRevoked(fmt.Errorf("a: %w", fmt.Errorf("b: %w", pe))); !ok || p != pe || rest != nil {
+		t.Errorf("single wrapped: %v %v %v", p, rest, ok)
+	}
+	other := errors.New("other")
+	if p, rest, ok := splitProbesNotRevoked(errors.Join(other, fmt.Errorf("a: %w", pe))); !ok || p != pe || rest.Error() != "other" {
+		t.Errorf("joined with wrapped: %v %v %v", p, rest, ok)
+	}
+	if _, rest, ok := splitProbesNotRevoked(fmt.Errorf("a: %w", other)); ok || rest == nil {
+		t.Errorf("no probes error: %v %v", rest, ok)
 	}
 }
