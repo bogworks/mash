@@ -228,7 +228,7 @@ func runPolicyApply(args []string, g cliframe.Global, env func(string) string, l
 	defer eng.Close()
 	// The stops above were judged against the generation this run planned from. Without --expect-generation, a
 	// changing apply holds the engine to that generation: a newer one is a conflict, not a file applied unchecked.
-	if expect == nil && !dry && ap.pendingGen == 0 && ap.different {
+	if expect == nil && !dry && ap.pendingGen == 0 {
 		planned := ap.inForceGen
 		expect = &planned
 		v.autoExpect = true
