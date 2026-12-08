@@ -94,7 +94,7 @@ The same settings serve `mashctl`, `mash serve`, `mash hook` and the other `mash
 | Left out `ca` for a private CA | `x509: certificate signed by unknown authority (the server's certificate is not trusted: set "ca" or MASH_CA to the PEM file of the CA that signed it)`. `mash status` says `the server's certificate is not trusted`. |
 | Connected without a client certificate to a server with `verify: true` | `remote error: tls: certificate required (the server refused the client certificate or requires one: set tls_cert and tls_key, or MASH_TLS_CERT and MASH_TLS_KEY, to a certificate the server's CA signed)`. `mash status` says `the server refused the client certificate`. |
 | Set `tls_cert` without `tls_key` | `tls_cert and tls_key (MASH_TLS_CERT and MASH_TLS_KEY) must be set together` |
-| Named a host the certificate does not list | `x509: certificate is valid for nats.example.com, not other.example.com`. The message then ends with the same advice as the first row (`set "ca"`), which does not fix a host name; add the name to the SAN and sign again. |
+| Named a host the certificate does not list | `x509: certificate is valid for nats.example.com, not other.example.com`. The message then ends with the same advice as the first row (`set "ca"`), which does not fix a host name; add the name to the SAN and sign again. ([Known issue 2266](https://github.com/bogworks/mash/issues/2266).) |
 
 ### Plain text and `MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION`
 
