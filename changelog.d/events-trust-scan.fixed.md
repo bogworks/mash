@@ -1,1 +1,0 @@
-**The experimental `events` feature (off by default) now lists every trust value it can send, and no longer returns mail from a stream that was recreated or evicted while it was read.** `events/list` includes `mash`, the trust of a credential delivery, and a poll that finds the inbox recreated mid-read reports `truncated` and the new stream instead of old mail.

@@ -1,1 +1,0 @@
-The warnings `mashctl` gives about which server it is acting on (an environment variable overriding `config.json`, or a shell that looks like it is inside a mash session) now appear once per terminal session, and again when a value they name changes, instead of before every command. `--detail` always shows them.

@@ -184,3 +184,22 @@
 | [0207](0207-the-base-of-a-write-skips-a-stored-account-record-that-fails-the-local-check.md) | The base of a write skips a stored account record that fails the local check | accepted | 2026-11-30 |
 | [0210](0210-a-directory-write-reads-only-the-newest-record.md) | A directory write reads only the newest record | accepted | 2026-12-01 |
 | [0211](0211-the-lease-read-runs-every-5-seconds-and-the-takeover-grace-is-10.md) | The lease read runs every 5 seconds and the takeover grace is 10 | accepted | 2026-12-01 |
+| [0212](0212-mash-status-detail-shows-the-session-traffic-for-the-last-hour.md) | mash status --detail shows the session's traffic for the last hour | accepted | 2026-12-01 |
+| [0213](0213-protections-that-guard-only-the-person-are-warnings-and-private-keys-stay-protected.md) | Protections that guard only the person are warnings, and private keys stay protected | accepted | 2026-12-01 |
+| [0214](0214-experimental-features-are-switched-on-by-a-flag-a-variable-or-a-config-key.md) | Experimental features are switched on by a flag, a variable or a config key | accepted | 2026-12-02 |
+| [0215](0215-mash-offers-mail-received-as-an-mcp-events-event-behind-the-events-feature.md) | mash offers mail.received as an MCP Events event behind the events feature | accepted | 2026-12-02 |
+| [0216](0216-mashctl-counts-refused-mail-over-the-newest-1000-stored-messages.md) | mashctl counts refused mail over the newest 1000 stored messages | accepted | 2026-12-02 |
+| [0217](0217-a-managed-launch-warns-when-the-mash-on-path-is-another-release.md) | A managed launch warns when the mash on PATH is another release | accepted | 2026-12-02 |
+| [0218](0218-a-same-key-re-sign-is-a-standing-mashctl-operation-delivered-to-the-endpoints-inbox.md) | A same-key re-sign is a standing mashctl operation, delivered to the endpoint's inbox | proposed | 2026-12-02 |
+| [0219](0219-the-launcher-row-names-both-copies-of-mash-and-says-what-to-do.md) | The launcher row names both copies of mash and says what to do | accepted | 2026-12-03 |
+| [0220](0220-mash-status-says-starting-for-the-first-15-seconds-of-a-session.md) | `mash status` says "starting" for the first 15 seconds of a session | accepted | 2026-12-03 |
+| [0221](0221-the-last-line-of-a-doctor-over-several-endpoints-counts-skipped-checks.md) | The last line of a doctor over several endpoints counts skipped checks | accepted | 2026-12-03 |
+| [0222](0222-queue-jobs-run-on-the-mash-queue-runners.md) | Queue jobs run on the mash-queue runners | accepted | 2026-12-03 |
+| [0223](0223-label-reset-and-adr-lint-run-on-pull-request-not-pull-request-target.md) | label-reset and adr-lint run on pull_request, not pull_request_target | accepted | 2026-12-03 |
+| [0224](0224-a-shell-shows-mail-serve-judged-and-kept-after-its-signer-leaves-the-directory.md) | A shell shows mail serve judged and kept after its signer leaves the directory | accepted | 2026-12-04 |
+| [0225](0225-a-credential-scan-keeps-a-cursor-so-a-flood-of-mail-cannot-hide-a-delivery.md) | A credential scan keeps a cursor so a flood of mail cannot hide a delivery | proposed | 2026-12-04 |
+| [0226](0226-a-credential-scan-reports-a-refused-delivery-once-and-the-cursor-passes-it.md) | A credential scan reports a refused delivery once and the cursor passes it | proposed | 2026-12-04 |
+| [0227](0227-a-replay-copy-serve-dropped-is-not-mail-serve-kept.md) | A replay copy serve dropped is not mail serve kept | proposed | 2026-12-04 |
+| [0228](0228-events-poll-returns-at-most-200-events-per-call.md) | events/poll returns at most 200 events per call | proposed | 2026-12-04 |
+| [0229](0229-a-newer-stored-copy-settles-a-tie-of-applied-account-records-only-if-it-keeps-their-revocations.md) | A newer stored copy settles a tie of applied account records only if it keeps their revocations | accepted | 2026-12-04 |
+| [0230](0230-mash-status-in-a-session-adds-a-second-default-line-saying-how-mail-reaches-it.md) | mash status in a session adds a second default line saying how mail reaches it | accepted | 2026-12-04 |
