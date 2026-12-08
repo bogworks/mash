@@ -226,8 +226,10 @@ func planAgainstServers(file string, res policycheck.Result, low *policycheck.Lo
 	}
 
 	// Whether apply would be stopped by a pending generation made from another file.
+	pendingOther := false
 	if c := st.capt; c.hasPending && c.pending.Generation == inForceGen+1 && c.pending.Content != pendingDigest(next, inForceGen) {
-		warns = append(warns, fmt.Sprintf("apply will stop: generation %d is pending, made from another file; finish it by applying the same file again: mashctl policy apply %s", c.pending.Generation, cleanFile))
+		pendingOther = true
+		warns = append(warns, fmt.Sprintf("apply will stop: generation %d is pending, made from another file; finish that one first (to see it: mashctl policy show)", c.pending.Generation))
 	}
 
 	for _, u := range listset.UncoveredGroups(low.File, addrs) {
@@ -261,13 +263,22 @@ func planAgainstServers(file string, res policycheck.Result, low *policycheck.Lo
 	for _, r := range reconnects {
 		sum.Reconnects += len(r.Endpoints)
 	}
-	different := len(changes) > 0 || len(gained) > 0 || len(lost) > 0 || len(reconnects) > 0
+	// A different compiled policy is a difference even when no entry, reach or reconnect shows it (an endpoint added
+	// after the first policy): it is the comparison apply makes.
+	var inForceC *listset.Compiled
+	if inForce != nil {
+		if inForceC, err = listset.Compile(*inForce); err != nil {
+			return cliframe.Report(stdout, stderr, cliframe.Failf("cannot read the policy in force: %s", config.Clean(err.Error())), jsonOut)
+		}
+	}
+	different := len(changes) > 0 || len(gained) > 0 || len(lost) > 0 || len(reconnects) > 0 ||
+		listset.DigestCompiled(inForceC) != listset.DigestCompiled(nextC)
 
 	if jsonOut {
 		out := policyPlanServersJSON{File: file, Valid: true, Compared: true, Owner: cfg.Owner,
 			GenerationInForce: inForceGen, GenerationNext: inForceGen + 1, ServersFrom: v.ServersFrom, ServersAsked: v.ServersAsked,
 			ServersInForce: v.InForce, Servers: v.Servers, Different: different, Changes: changes, ReachGained: gained,
-			ReachLost: lost, Cutoffs: []planCutoff{}, ApplyWillStop: len(cuts) > 0, Reconnects: reconnects,
+			ReachLost: lost, Cutoffs: []planCutoff{}, ApplyWillStop: len(cuts) > 0 || pendingOther, Reconnects: reconnects,
 			Size:     &policyShowSize{Bytes: es.AccountBytes, LimitBytes: es.Limit, Endpoints: es.Endpoints, Room: es.Room(), Estimate: true},
 			Warnings: []string{}, Summary: sum, LookBackIncomplete: incomplete}
 		for _, c := range cuts {
@@ -637,22 +648,30 @@ func deniedByEntry(ls listset.ListSet, from, to sap.Address) bool {
 // the text after "warning: "; rows of the table follow indented.
 func serverWarnings(v policyShowJSON, probeErr error, probed *policyServerRecords, inForceGen uint64) []string {
 	var out []string
-	switch {
-	case probeErr != nil:
-		out = append(out, "the servers were not asked, so which of them apply generation "+fmt.Sprint(inForceGen)+" is not known")
-	case probed != nil && !probed.Complete && inForceGen != 0:
-		out = append(out, "the servers that answered may not be all the cluster has; a server that never answered is not shown")
-	case inForceGen != 0 && !v.InForce:
+	if probeErr != nil {
+		return append(out, "the servers were not asked, so which of them apply generation "+fmt.Sprint(inForceGen)+" is not known")
+	}
+	// A known mismatch and an incomplete set are two facts, said independently: a server that answered on another
+	// generation is shown whether or not every server answered.
+	var behind []policyShowServer
+	for _, s := range v.Servers {
+		if s.Gen == nil || *s.Gen != inForceGen {
+			behind = append(behind, s)
+		}
+	}
+	incomplete := probed != nil && !probed.Complete
+	if inForceGen != 0 && !v.InForce && (!incomplete || len(behind) > 0) {
 		out = append(out, fmt.Sprintf("generation %d is not in force on every server (on %d of %s)", inForceGen, v.ServersOnTarget, count(v.ServersTotal, "server")))
 		dup := map[string]int{}
 		for _, s := range v.Servers {
 			dup[s.Server]++
 		}
-		for _, s := range v.Servers {
-			if s.Gen == nil || *s.Gen != inForceGen {
-				out = append(out, "  "+serverText(s, v, dup[s.Server] > 1))
-			}
+		for _, s := range behind {
+			out = append(out, "  "+serverText(s, v, dup[s.Server] > 1))
 		}
+	}
+	if incomplete && inForceGen != 0 {
+		out = append(out, "the servers that answered may not be all the cluster has; a server that never answered is not shown")
 	}
 	return out
 }
@@ -689,6 +708,8 @@ func planLimits(st *policyState) ([]listset.ServerLimits, string) {
 	switch {
 	case st.probed == nil:
 		return nil, "the servers were not asked, so " + defaults
+	case st.probed.LimitsErr != nil && len(st.probed.Limits) > 0:
+		return st.probed.Limits, "not every server's limits were read (" + config.Clean(st.probed.LimitsErr.Error()) + "), so the size check uses only the limits of those that were; a silent server may have smaller ones"
 	case st.probed.LimitsErr != nil:
 		return nil, "the servers' limits were not read (" + config.Clean(st.probed.LimitsErr.Error()) + "), so " + defaults
 	case len(st.probed.Limits) == 0:
