@@ -656,14 +656,21 @@ func serverWarnings(v policyShowJSON, probeErr error, probed *policyServerRecord
 	}
 	// A known mismatch and an incomplete set are two facts, said independently: a server that answered on another
 	// generation is shown whether or not every server answered.
+	// With an incomplete set, a server kept from the ledger that never answered has no generation: that is unknown,
+	// not a mismatch, so only a server that answered (on another generation, or with a record the ledger does not
+	// know) proves one.
+	incomplete := probed != nil && !probed.Complete
 	var behind []policyShowServer
+	proven := false
 	for _, s := range v.Servers {
 		if s.Gen == nil || *s.Gen != inForceGen {
 			behind = append(behind, s)
+			if s.Reachable == nil || *s.Reachable { // it answered, and not on this generation
+				proven = true
+			}
 		}
 	}
-	incomplete := probed != nil && !probed.Complete
-	if inForceGen != 0 && !v.InForce && (!incomplete || len(behind) > 0) {
+	if inForceGen != 0 && !v.InForce && (!incomplete || proven) {
 		out = append(out, fmt.Sprintf("generation %d is not in force on every server (on %d of %s)", inForceGen, v.ServersOnTarget, count(v.ServersTotal, "server")))
 		dup := map[string]int{}
 		for _, s := range v.Servers {

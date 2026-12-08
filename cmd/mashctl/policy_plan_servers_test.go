@@ -669,6 +669,17 @@ func TestPlanServersIncompleteSetKeepsMismatch(t *testing.T) {
 	if strings.Contains(errb, "is not in force on every server") || !strings.Contains(errb, set) {
 		t.Errorf("stderr:\n%s", errb)
 	}
+	// every answering server on the generation, one recorded server silent (no generation): the silent one is unknown,
+	// not a mismatch
+	p3 := newPlanFixture(t)
+	p3.incomplete = true
+	p3.state(1, 0, policyapply.StateApplied, showServer{"nats1", gp(1)}, showServer{"nats2", gp(1)}, showServer{"nats3", gp(1)})
+	p3.answering("nats1", "nats2")
+	p3.file("policy.json", planSameFile)
+	_, errb, code = p3.run("policy", "plan", "policy.json")
+	if code != 0 || strings.Contains(errb, "is not in force on every server") || !strings.Contains(errb, set) {
+		t.Errorf("exit %d, stderr:\n%s", code, errb)
+	}
 }
 
 // The limits the servers did report are kept when another is silent: the size check uses them, and the plan still says
