@@ -703,10 +703,10 @@ func TestShowIncompleteServerSetIsNotInForce(t *testing.T) {
 	}
 }
 
-func TestShowGenerationNeedsTheExpectedSigners(t *testing.T) {
+func TestShowGenerationNeedsTheExactCommittedJWT(t *testing.T) {
 	s := newShowEnv(t, true)
 	s.state(2, 0, policyapply.StateApplied, showServer{"nats1", gp(2)}, showServer{"nats2", gp(2)})
-	// nats2 applies the same templates under signing keys the ledger's JWT does not carry: not generation 2
+	// nats2 applies the same templates under other signing keys, another token than the committed one: not generation 2
 	other := showJWT(t, s.comp, "")
 	s.answeringServers(fakeServer{"id-nats1", "nats1", gp(2)}, fakeServer{"id-nats2", "nats2", nil})
 	recs, _ := policyServersAnswering(context.Background(), config.Config{}, nil, "")
@@ -718,6 +718,71 @@ func TestShowGenerationNeedsTheExpectedSigners(t *testing.T) {
 	if code != 0 || !strings.HasPrefix(out, "policy for owner o: generation 2, on 1 of 2 servers; not in force on every server\n") ||
 		!strings.Contains(out, "  nats2  generation unknown\n") {
 		t.Errorf("exit %d\n%s\n%s", code, out, errb)
+	}
+}
+
+// TestShowOlderJWTWithOtherRevocationsIsNotInForce: a server holding the same signing keys and permissions as the
+// committed JWT but other revocations (so another claims ID) is not on the generation (ADR 0117).
+func TestShowOlderJWTWithOtherRevocationsIsNotInForce(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.state(2, 0, policyapply.StateApplied, showServer{"nats1", gp(2)}, showServer{"nats2", gp(2)})
+	committed := s.jwtFor(2)
+	claims, err := jwt.DecodeAccountClaims(committed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	older := jwt.NewAccountClaims(claims.Subject)
+	older.SigningKeys = claims.SigningKeys
+	older.Limits = claims.Limits
+	gone, _ := nkeys.CreateUser()
+	gonePub, _ := gone.PublicKey()
+	older.Revocations = jwt.RevocationList{}
+	older.Revocations.Revoke(gonePub, time.Unix(1700000000, 0))
+	signer, _ := nkeys.CreateAccount()
+	older.Subject, _ = signer.PublicKey()
+	tok, err := older.Encode(signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if oc, _ := jwt.DecodeAccountClaims(tok); oc.ID == claims.ID {
+		t.Fatal("fixture: the claims ID is the same")
+	}
+	s.answeringServers(fakeServer{"id-nats1", "nats1", gp(2)}, fakeServer{"id-nats2", "nats2", nil})
+	recs, _ := policyServersAnswering(context.Background(), config.Config{}, nil, "")
+	recs.Servers[1].JWT = tok
+	policyServersAnswering = func(context.Context, config.Config, func(string) string, string) (policyServerRecords, error) {
+		return recs, nil
+	}
+	jout, _, _ := s.run("policy", "show", "--json")
+	var v policyShowJSON
+	if err := json.Unmarshal([]byte(jout), &v); err != nil || v.InForce || v.ServersOnTarget != 1 || v.ServersTotal != 2 {
+		t.Errorf("%v %+v", err, v)
+	}
+	out, _, _ := s.run("policy", "show")
+	if !strings.Contains(out, "  nats2  generation unknown\n") || strings.Contains(out, ", in force on") {
+		t.Errorf("%s", out)
+	}
+}
+
+func TestShowPendingLabelsTheCommittedRules(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.state(2, 3, policyapply.StateApplied, showServer{"nats1", gp(3)})
+	s.answering("nats1")
+	out, _, _ := s.run("policy", "show")
+	const label = "rules of generation 2 (in force; generation 3 is pending):\n"
+	if !strings.Contains(out, label) || longestLine(out) >= 80 {
+		t.Errorf("%s", out)
+	}
+	jout, _, _ := s.run("policy", "show", "--json")
+	if strings.Contains(jout, "rules of generation") {
+		t.Errorf("%s", jout)
+	}
+	// nothing pending: no label
+	n := newShowEnv(t, true)
+	n.state(2, 0, policyapply.StateApplied, showServer{"nats1", gp(2)})
+	n.answering("nats1")
+	if nout, _, _ := n.run("policy", "show"); strings.Contains(nout, "rules of generation") {
+		t.Errorf("%s", nout)
 	}
 }
 

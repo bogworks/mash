@@ -411,7 +411,7 @@ func buildPolicyShow(cfg config.Config, res policydoc.ShowResult, c *ledgerCaptu
 			v.Servers = append(v.Servers, policyShowServer{Server: s.Server, Gen: s.Generation})
 		}
 	} else {
-		recGen := serverGenerations(recs, comp, h.InForceGeneration, applied.InForce, v.PendingGeneration, applied.Pending)
+		recGen := serverGenerations(recs, h.InForceGeneration, applied.InForce, v.PendingGeneration, applied.Pending)
 		up := true
 		answering := map[string]int{}
 		for _, sv := range recs.Servers {
@@ -491,93 +491,47 @@ func buildPolicyShow(cfg config.Config, res policydoc.ShowResult, c *ledgerCaptu
 	return v, warns, nil
 }
 
-// serverGenerations maps the account JWT each server applies to a generation, by server ID, the way the gate does: the
-// JWT carries no marker, so it is matched against the candidates the ledger holds. The generation in force is a
-// candidate built from its stored list set and the signing keys of the JWT the ledger committed for it
-// (inForceCandidate), so a JWT with other or extra signing keys is not read as it; with no such JWT stored it is not
-// proved. The pending one is known by its pushed JWT, since the ledger keeps no list set for it. A server whose JWT
-// is none of these, or that holds none, is absent: its generation is not proved.
-func serverGenerations(recs *policyServerRecords, inForce *listset.Compiled, inForceGen uint64, inForceJWT string, pending *uint64, pendingJWT string) map[string]*uint64 {
+// serverGenerations maps the account JWT each server applies to a generation, by server ID, the way the gate does
+// (ADR 0117): a server is on a generation only when it holds exactly the final account JWT of it, so the match is by
+// the JWT's claims ID, which differs between two JWTs that differ in anything, revocations included. The generation
+// in force is the one whose committed JWT the ledger holds (inForceJWT); with none stored (or one that does not
+// decode) it is not proved, and no server is placed on it. The pending one is known by its pushed JWT, since the
+// ledger keeps no list set for it. A server whose JWT is none of these, or that holds none, is absent: its
+// generation is not proved.
+func serverGenerations(recs *policyServerRecords, inForceGen uint64, inForceJWT string, pending *uint64, pendingJWT string) map[string]*uint64 {
+	claimsID := func(tok string) string {
+		if tok == "" {
+			return ""
+		}
+		c, err := jwt.DecodeAccountClaims(tok)
+		if err != nil {
+			return ""
+		}
+		return c.ID
+	}
 	var pendingID string
-	if pending != nil && pendingJWT != "" {
-		if pc, err := jwt.DecodeAccountClaims(pendingJWT); err == nil {
-			pendingID = pc.ID
-		}
+	if pending != nil {
+		pendingID = claimsID(pendingJWT)
 	}
-	var cand []policyapply.Candidate
-	if inForce != nil {
-		if c, ok := inForceCandidate(inForceGen, inForce, inForceJWT); ok {
-			cand = []policyapply.Candidate{c}
-		}
-	}
+	inForceID := claimsID(inForceJWT)
 	out := map[string]*uint64{}
 	for _, sv := range recs.Servers {
-		if sv.JWT == "" {
-			continue
-		}
-		claims, err := jwt.DecodeAccountClaims(sv.JWT)
-		if err != nil {
+		id := claimsID(sv.JWT)
+		if id == "" {
 			continue
 		}
 		var g uint64
 		switch {
-		case pendingID != "" && claims.ID == pendingID:
+		case pendingID != "" && id == pendingID:
 			g = *pending
-		case len(cand) > 0:
-			var ok bool
-			if g, ok = policyapply.GenerationOf(sv.JWT, cand); !ok {
-				continue
-			}
+		case inForceID != "" && id == inForceID:
+			g = inForceGen
 		default:
 			continue
 		}
 		out[sv.ID] = &g
 	}
 	return out
-}
-
-// inForceCandidate is the generation in force as the gate reads it, with the expected signers taken from the account
-// JWT the ledger committed for it: each endpoint's scoped key, the scoped keys of other roles (kept), another tool's
-// scoped keys (foreign) and the plain keys. show has no key store to ask, so the committed JWT is the expectation;
-// a server whose JWT carries other or extra signing keys does not match. ok is false when the ledger holds no such
-// JWT, or it does not decode, or an endpoint has no key or two in it.
-func inForceCandidate(gen uint64, comp *listset.Compiled, tok string) (policyapply.Candidate, bool) {
-	if tok == "" {
-		return policyapply.Candidate{}, false
-	}
-	claims, err := jwt.DecodeAccountClaims(tok)
-	if err != nil {
-		return policyapply.Candidate{}, false
-	}
-	own := map[string]bool{}
-	for _, t := range comp.Endpoints {
-		own[t.Sender] = true
-	}
-	c := policyapply.Candidate{Generation: gen, Compiled: comp, Signers: map[string]string{}, Kept: map[string]string{}, Foreign: map[string]string{}, Plain: policyapply.PlainKeys(claims)}
-	for _, k := range claims.SigningKeys.Keys() {
-		sc, _ := claims.SigningKeys.GetScope(k)
-		if sc == nil {
-			continue
-		}
-		us, isUser := sc.(*jwt.UserScope)
-		switch {
-		case !isUser || us == nil:
-			c.Foreign[k] = policyapply.ScopeKey(sc)
-		case own[us.Role]:
-			if _, dup := c.Signers[us.Role]; dup {
-				return policyapply.Candidate{}, false
-			}
-			c.Signers[us.Role] = k
-		default:
-			c.Kept[us.Role] = k
-		}
-	}
-	for r := range own {
-		if c.Signers[r] == "" {
-			return policyapply.Candidate{}, false
-		}
-	}
-	return c, true
 }
 
 // groupRuleOne is one verb of one group rule with bare group names ("*" for every group).
@@ -767,6 +721,9 @@ func renderPolicyShow(v policyShowJSON, detail bool) string {
 	}
 	if v.Size == nil {
 		return b.String()
+	}
+	if v.PendingGeneration != nil {
+		line(fmt.Sprintf("rules of generation %d (in force; generation %d is pending):", v.Generation, *v.PendingGeneration))
 	}
 	line("defaults: mail and prompt denied unless allowed")
 	line("          status and heartbeat allowed unless a rule denies them")
