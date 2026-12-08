@@ -201,7 +201,7 @@ func Apply(ctx context.Context, req ApplyRequest, deps ApplyDeps) (Status, error
 		return Status{}, fmt.Errorf("compile the list set: %w", err)
 	}
 	if prev != nil && listset.DigestCompiled(prev) == listset.DigestCompiled(target) {
-		return proveInForce(ctx, req, deps, cur)
+		return proveInForce(ctx, req, deps, cur, prev)
 	}
 	if req.DryRun {
 		st := newStatus(listset.Record{Generation: cur.Generation + 1}, StateDryRun, deps.Now)
@@ -259,7 +259,7 @@ func Apply(ctx context.Context, req ApplyRequest, deps ApplyDeps) (Status, error
 // generation, pushes nothing and writes nothing to the ledger. Under DryRun it says so without contacting a server.
 // Otherwise it proves again, as the gate does after a push (ProveWrite), that every server applies the in-force JWT;
 // when one does not, the Status is partial, with the servers that were not proved, and the error names them.
-func proveInForce(ctx context.Context, req ApplyRequest, deps ApplyDeps, cur listset.Record) (Status, error) {
+func proveInForce(ctx context.Context, req ApplyRequest, deps ApplyDeps, cur listset.Record, prev *listset.Compiled) (Status, error) {
 	st := newStatus(cur, StateUnchanged, deps.Now)
 	if req.DryRun {
 		return st, nil
@@ -275,6 +275,8 @@ func proveInForce(ctx context.Context, req ApplyRequest, deps ApplyDeps, cur lis
 	if tok == "" {
 		return Status{}, fmt.Errorf("the ledger keeps no account JWT for generation %d in force", cur.Generation)
 	}
+	cand := Candidate{Generation: cur.Generation, Compiled: prev, Signers: deps.Signers, Kept: deps.KeptSigners, Foreign: deps.ForeignSigners,
+		Plain: deps.PlainSigners, RequiredPlain: deps.RequiredPlainSigners}
 	fail := func(f Failure) (Status, error) {
 		st.State = StatePartial
 		st.Failing = append(st.Failing, f)
@@ -288,7 +290,7 @@ func proveInForce(ctx context.Context, req ApplyRequest, deps ApplyDeps, cur lis
 	if !set.Complete(deps.Inventory) {
 		return fail(Failure{Check: CheckServerSet, Detail: set.Why(deps.Inventory)})
 	}
-	wp, err := ProveWrite(ctx, deps.Cluster, deps.Account, tok, set.Servers, deps.Trust)
+	wp, err := proveHeld(ctx, deps, tok, set.Names, cand)
 	if err != nil {
 		return fail(Failure{Check: CheckProof, Detail: "the in-force record could not be proved: " + err.Error()})
 	}
@@ -308,4 +310,41 @@ func proveInForce(ctx context.Context, req ApplyRequest, deps ApplyDeps, cur lis
 		return st, fmt.Errorf("generation %d in force is not on every server: not proved on %s", cur.Generation, strings.Join(names, ", "))
 	}
 	return st, nil
+}
+
+// proveHeld proves each server by the account JWT it holds now. After a real apply the gate revokes its probe and
+// witness credentials, which pushes a newer account JWT (new jti and iat, more revocations), so no server holds the
+// in-force JWT byte for byte. A server is proved when it holds exactly tok (ByApplied), or a JWT from an accepted
+// issuer that has the same signing keys with the same scopes, the same other claims, and keeps every revocation tok
+// has at a time no earlier than in tok. Any other server is not proved, with the reason.
+func proveHeld(ctx context.Context, deps ApplyDeps, tok string, names []string, cand Candidate) (apply.WriteProof, error) {
+	jwts, err := deps.Cluster.AccountJWTs(ctx, deps.Account)
+	if err != nil {
+		return apply.WriteProof{}, fmt.Errorf("read account JWTs: %w", err)
+	}
+	p := apply.WriteProof{NotProved: map[string]string{}}
+	for _, n := range names {
+		held := jwts[n]
+		switch {
+		case held == "":
+			p.NotProved[n] = "did not answer with an account record"
+		case held == tok:
+			p.ByApplied = append(p.ByApplied, n)
+		default:
+			got, derr := apply.VerifyAccountJWT(held, deps.Account, deps.Trust)
+			switch {
+			case derr != nil:
+				p.NotProved[n] = "holds a record that does not verify: " + derr.Error()
+			case func() bool { _, ok := generationOfClaims(got, []Candidate{cand}); return !ok }():
+				p.NotProved[n] = "holds a record whose is not the generation in force (jti " + apply.ShortJTI(got.ID) + ")"
+			default:
+				if kerr := KeepsRevocations(tok, true, held); kerr != nil {
+					p.NotProved[n] = "holds a record that does not keep the revocations in force (jti " + apply.ShortJTI(got.ID) + ")"
+				} else {
+					p.ByApplied = append(p.ByApplied, n)
+				}
+			}
+		}
+	}
+	return p, nil
 }
