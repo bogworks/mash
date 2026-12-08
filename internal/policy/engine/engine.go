@@ -37,6 +37,10 @@ var (
 	ErrGenerationMoved = policyapply.ErrGenerationMoved
 	// ErrPending: the generation was pushed and not proved on every server; the Status comes with it.
 	ErrPending = policyapply.ErrPending
+	// ErrNothingPending: Finish found no pending generation.
+	ErrNothingPending = policyapply.ErrNothingPending
+	// ErrPendingNotStored: the pending generation's list set is not stored; resubmit the file with Apply.
+	ErrPendingNotStored = policyapply.ErrPendingNotStored
 )
 
 // Refusals is the typed error of a refused list set (validate, check, size); List is every refusal.
@@ -174,6 +178,14 @@ func (s *Session) connOpts(cred nats.Option, name string) []nats.Option {
 	return append(append([]nats.Option{}, s.tls...), cred, nats.Name(name), nats.Timeout(5*time.Second))
 }
 
+// FinishInput is `apply --finish`.
+type FinishInput struct {
+	// DryRun plans and stops, as ApplyInput.DryRun.
+	DryRun bool
+	// OnPlan, if set, gets the plan before the lock and the push.
+	OnPlan func(listset.Plan)
+}
+
 // Close releases the connections. It is safe to call twice.
 func (s *Session) Close() {
 	if s.sys != nil {
@@ -192,6 +204,41 @@ func (s *Session) Close() {
 func (s *Session) Apply(ctx context.Context, in ApplyInput) (policyapply.Status, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// A stale submission gets the generation refusal, not a key or inbox error: check it before the preflight.
+	// policyapply.Apply checks it again under the lock, which is authoritative.
+	if in.ExpectGeneration != nil {
+		cur, err := s.ledger.InForce()
+		if err != nil {
+			return policyapply.Status{}, err
+		}
+		if *in.ExpectGeneration != cur.Generation {
+			return policyapply.Status{}, &policyapply.ExpectGenerationError{Expected: *in.ExpectGeneration, InForce: cur.Generation}
+		}
+	}
+	return s.run(ctx, in.ListSet, in.DryRun, func(deps policyapply.ApplyDeps) (policyapply.Status, error) {
+		return policyapply.Apply(ctx, policyapply.ApplyRequest{
+			ListSet: in.ListSet, Received: in.Received, ExpectGeneration: in.ExpectGeneration, DryRun: in.DryRun, OnPlan: in.OnPlan,
+		}, deps)
+	})
+}
+
+// Finish finishes the pending generation without its file (policyapply.Finish): it reads the list set stored with the
+// pending generation and builds the same deps as Apply (witnesses, FailClosed, revoke). Errors: ErrNothingPending,
+// ErrPendingNotStored, and Apply's.
+func (s *Session) Finish(ctx context.Context, in FinishInput) (policyapply.Status, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ls, _, _, err := policyapply.LoadPending(s.ledger)
+	if err != nil {
+		return policyapply.Status{}, err
+	}
+	return s.run(ctx, ls, in.DryRun, func(deps policyapply.ApplyDeps) (policyapply.Status, error) {
+		return policyapply.Finish(ctx, policyapply.FinishRequest{DryRun: in.DryRun, OnPlan: in.OnPlan}, deps)
+	})
+}
+
+// run builds the deps for lset, calls do with them, and revokes the probes and witnesses afterwards. The caller holds mu.
+func (s *Session) run(ctx context.Context, lset listset.ListSet, dryRun bool, do func(policyapply.ApplyDeps) (policyapply.Status, error)) (policyapply.Status, error) {
 
 	prober := &policyapply.LiveProber{URLs: s.urls, Mint: s.mint, Options: s.tls}
 	wit := &policyapply.LiveWitnesses{Options: s.tls}
@@ -200,7 +247,7 @@ func (s *Session) Apply(ctx context.Context, in ApplyInput) (policyapply.Status,
 	// The expected signing key of every endpoint of the target. A list set that does not compile is refused by Apply
 	// before the signers are used.
 	var want map[string]string
-	if c, err := listset.Compile(in.ListSet); err == nil && !in.DryRun {
+	if c, err := listset.Compile(lset); err == nil && !dryRun {
 		signers, err := s.ks.EndpointPublics()
 		if err != nil {
 			return policyapply.Status{}, err
@@ -231,7 +278,7 @@ func (s *Session) Apply(ctx context.Context, in ApplyInput) (policyapply.Status,
 		}
 	}
 	var target *listset.Compiled
-	if c, err := listset.Compile(in.ListSet); err == nil {
+	if c, err := listset.Compile(lset); err == nil {
 		target = c
 		refs, err := policyserve.FailClosed(ctx, prev, target, s.inboxes, true)
 		if err != nil {
@@ -259,9 +306,7 @@ func (s *Session) Apply(ctx context.Context, in ApplyInput) (policyapply.Status,
 			return wit, nil
 		},
 	}
-	st, aerr := policyapply.Apply(ctx, policyapply.ApplyRequest{
-		ListSet: in.ListSet, Received: in.Received, ExpectGeneration: in.ExpectGeneration, DryRun: in.DryRun, OnPlan: in.OnPlan,
-	}, deps)
+	st, aerr := do(deps)
 	// The probes and witnesses are revoked when the gate ends, pass or fail, with a context that outlives the gate's.
 	rctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()

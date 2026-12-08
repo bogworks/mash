@@ -447,3 +447,56 @@ func TestRunSameContentRefusedAsUnchanged(t *testing.T) {
 		t.Error("the stored JWT changed")
 	}
 }
+
+// bumpOnLockLedger commits another generation when the lease is taken, as an apply that wins the race would.
+type bumpOnLockLedger struct {
+	*MemLedger
+	rec  listset.Record
+	from uint64
+}
+
+func (l *bumpOnLockLedger) Lock(ctx context.Context) (func(), error) {
+	if err := l.MemLedger.CompareAndCommit(l.from, l.rec); err != nil {
+		return nil, err
+	}
+	return l.MemLedger.Lock(ctx)
+}
+
+// Unchanged is proved under the lease: a generation that moved after the first read is a GenerationMovedError, and
+// nothing is proved or pushed.
+func TestApplyUnchangedGenerationMovedUnderLease(t *testing.T) {
+	w, l, deps := applyWorld(t)
+	deps.Signer = withSign(deps.Signer, func(_ listset.Record, c *listset.Compiled) (string, error) { return w.k.build(t, c), nil })
+	if st, err := Apply(context.Background(), applyReq(), deps); err != nil || st.State != StateApplied {
+		t.Fatalf("%+v %v", st, err)
+	}
+	pushes := len(w.cluster.pushes)
+	deps.Ledger = &bumpOnLockLedger{MemLedger: l, from: 2, rec: listset.Record{Generation: 3, Content: listset.Digest{9}, Signed: listset.Digest{9}}}
+	st, err := Apply(context.Background(), applyReq(), deps)
+	var gm *GenerationMovedError
+	if !errors.Is(err, ErrGenerationMoved) || !errors.As(err, &gm) || gm.InForce != 3 {
+		t.Fatalf("err = %v, status %+v", err, st)
+	}
+	if st.State == StateUnchanged || st.Proof != nil || len(w.cluster.pushes) != pushes {
+		t.Errorf("status %+v, pushes %d -> %d", st, pushes, len(w.cluster.pushes))
+	}
+}
+
+// Unchanged takes the lease and releases it; a dry run takes none.
+func TestApplyUnchangedLeaseAndDryRun(t *testing.T) {
+	w, l, deps := applyWorld(t)
+	deps.Signer = withSign(deps.Signer, func(_ listset.Record, c *listset.Compiled) (string, error) { return w.k.build(t, c), nil })
+	if _, err := Apply(context.Background(), applyReq(), deps); err != nil {
+		t.Fatal(err)
+	}
+	lc := lockCounter{MemLedger: l, n: new(atomic.Int32)}
+	deps.Ledger = lc
+	if st, err := Apply(context.Background(), applyReq(), deps); err != nil || st.State != StateUnchanged || lc.locked() != 1 {
+		t.Fatalf("%+v %v locks %d", st, err, lc.locked())
+	}
+	req := applyReq()
+	req.DryRun = true
+	if st, err := Apply(context.Background(), req, deps); err != nil || st.State != StateUnchanged || lc.locked() != 1 {
+		t.Fatalf("dry: %+v %v locks %d", st, err, lc.locked())
+	}
+}
