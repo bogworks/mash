@@ -393,6 +393,49 @@ func TestPlanServersUsesServerLimits(t *testing.T) {
 	}
 }
 
+// Limits from a server set that is not complete still size-check the plan, with a warning that a silent server may differ.
+func TestPlanServersIncompleteSetWarnsOnLimits(t *testing.T) {
+	const warn = "not every server answered, so the size check uses only the limits of those that did; a silent server may have smaller ones"
+	limits := listset.ServerLimits{Server: "nats1", MaxConnectLine: 1 << 20, MaxAccountJWT: 512 << 10}
+	run := func(complete bool) (string, string, string) {
+		p := newPlanFixture(t)
+		p.state(0, 0, "")
+		p.answering("nats1")
+		p.file("policy.json", planSameFile)
+		p.withLimits(limits)
+		prev := policyServersAnswering
+		p.t.Cleanup(func() { policyServersAnswering = prev })
+		policyServersAnswering = func(ctx context.Context, cfg config.Config, env func(string) string, account string) (policyServerRecords, error) {
+			r, err := prev(ctx, cfg, env, account)
+			r.Complete = complete
+			return r, err
+		}
+		out, errb, code := p.run("policy", "plan", "policy.json")
+		if code != 0 {
+			t.Fatalf("complete=%v: exit %d\n%s\n%s", complete, code, out, errb)
+		}
+		jout, _, code := p.run("policy", "plan", "policy.json", "--json")
+		if code != 0 {
+			t.Fatalf("complete=%v --json: exit %d\n%s", complete, code, jout)
+		}
+		return out, errb, jout
+	}
+	out, errb, jout := run(false)
+	if !strings.Contains(out, " of 512 KiB") || !strings.Contains(errb, warn) {
+		t.Errorf("incomplete: the plan should print with the warning\n%s\n%s", out, errb)
+	}
+	var m struct {
+		Warnings []string `json:"warnings"`
+	}
+	if err := json.Unmarshal([]byte(jout), &m); err != nil || !strings.Contains(strings.Join(m.Warnings, "\n"), warn) {
+		t.Errorf("incomplete: JSON warnings %v (%v)", m.Warnings, err)
+	}
+	out, errb, jout = run(true)
+	if !strings.Contains(out, " of 512 KiB") || strings.Contains(errb, warn) || strings.Contains(jout, warn) {
+		t.Errorf("complete: no warning expected\n%s\n%s\n%s", out, errb, jout)
+	}
+}
+
 func TestAccountLimit(t *testing.T) {
 	for _, c := range []struct {
 		in   []listset.ServerLimits
