@@ -275,8 +275,15 @@ func proveInForce(ctx context.Context, req ApplyRequest, deps ApplyDeps, cur lis
 	if tok == "" {
 		return Status{}, fmt.Errorf("the ledger keeps no account JWT for generation %d in force", cur.Generation)
 	}
-	cand := Candidate{Generation: cur.Generation, Compiled: prev, Signers: deps.Signers, Kept: deps.KeptSigners, Foreign: deps.ForeignSigners,
-		Plain: deps.PlainSigners, RequiredPlain: deps.RequiredPlainSigners}
+	// The candidate is the one the gate builds: the kept, plain and foreign signing keys the account JWT carries beside
+	// the endpoints' are read from the signer when the caller did not set them (as Run does).
+	ki, err := fillSigners(ctx, RunInput{Signer: deps.Signer, KeptSigners: deps.KeptSigners, PlainSigners: deps.PlainSigners,
+		ForeignSigners: deps.ForeignSigners}, cur.Generation)
+	if err != nil {
+		return Status{}, err
+	}
+	cand := Candidate{Generation: cur.Generation, Compiled: prev, Signers: deps.Signers, Kept: ki.KeptSigners, Foreign: ki.ForeignSigners,
+		Plain: ki.PlainSigners, RequiredPlain: deps.RequiredPlainSigners}
 	fail := func(f Failure) (Status, error) {
 		st.State = StatePartial
 		st.Failing = append(st.Failing, f)
@@ -315,7 +322,7 @@ func proveInForce(ctx context.Context, req ApplyRequest, deps ApplyDeps, cur lis
 // proveHeld proves each server by the account JWT it holds now. After a real apply the gate revokes its probe and
 // witness credentials, which pushes a newer account JWT (new jti and iat, more revocations), so no server holds the
 // in-force JWT byte for byte. A server is proved when it holds exactly tok (ByApplied), or a JWT from an accepted
-// issuer that has the same signing keys with the same scopes, the same other claims, and keeps every revocation tok
+// issuer that has the same signing keys with the same scopes (the gate's own read), and keeps every revocation tok
 // has at a time no earlier than in tok. Any other server is not proved, with the reason.
 func proveHeld(ctx context.Context, deps ApplyDeps, tok string, names []string, cand Candidate) (apply.WriteProof, error) {
 	jwts, err := deps.Cluster.AccountJWTs(ctx, deps.Account)
