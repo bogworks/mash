@@ -68,7 +68,7 @@ func TestStatusOnlineOnlyOnceRegistered(t *testing.T) {
 // endpoint.StartWindow has passed, and an offline answer carries no "starting" field.
 func TestStatusOfflineAfterStartWindow(t *testing.T) {
 	setTiming(t, 50*time.Millisecond, 20*time.Second)
-	endpoint.LeaseWatchEvery = 100 * time.Millisecond // window: 3 x 100 ms
+	endpoint.LeaseWatchEvery = time.Second // window: 3 x 1 s, wide enough that a slow runner cannot miss it (#2240)
 	w := newWorld(t, "a")
 	env := w.env["a"]
 	startServe(t, env) // no initialize: it never registers
@@ -76,17 +76,22 @@ func TestStatusOfflineAfterStartWindow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Open the client once, so each read is cheap and the window cannot pass during an open (#2240).
+	var ep *endpoint.Endpoint
+	eventually(t, 15*time.Second, "client opens", func() bool {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		var err error
+		ep, err = endpoint.OpenClientWith(ctx, cfg, endpoint.ClientOptions{Lease: true})
+		return err == nil
+	})
+	defer ep.Close()
 	// Read the lease in-process, as often as it takes, so the window cannot pass unseen: the first read that finds the
 	// lease must find it starting, and a later one must find the window gone.
 	sawStarting, sawHeld := false, false
 	eventually(t, 15*time.Second, "lease starting, then past its window", func() bool {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		ep, err := endpoint.OpenClientWith(ctx, cfg, endpoint.ClientOptions{Lease: true})
-		if err != nil {
-			return false
-		}
-		defer ep.Close()
 		info, held := ep.OwnLease(ctx)
 		if !held {
 			return false
