@@ -4,11 +4,14 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nats.go"
@@ -18,6 +21,7 @@ import (
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/ctl"
 	"github.com/bogworks/mash/internal/listset"
+	"github.com/bogworks/mash/internal/policy"
 	"github.com/bogworks/mash/internal/policyapply"
 	"github.com/bogworks/mash/internal/policydoc"
 )
@@ -25,19 +29,26 @@ import (
 // showWidth is the longest line show prints (REQ-012: context lines are under 80 columns).
 const showWidth = 79
 
-// policyServerRecords is what the servers say about the account: which answer now, by the name each reports (the
-// names the apply recorded), and the account JWT each applies (REQ-014).
-type policyServerRecords struct {
-	Answering map[string]bool
-	// JWTs is the applied account JWT per server name; "" for a server that answered without one (it has not loaded the
-	// account).
-	JWTs map[string]string
+// policyServer is one server that answered, by the ID it reports. Two servers may share a name, so the ID is the
+// identity; the name is only what is printed.
+type policyServer struct {
+	ID, Name string
+	// JWT is the account JWT the server applies; "" when it answered without one (it has not loaded the account, or
+	// its record could not be taken), so its generation is not proved.
+	JWT string
 }
 
-// policyServersAnswering asks each server, through the system account, for the account record it applies
-// ($SYS.REQ.SERVER.PING.ACCOUNTZ, policyapply.NATSCluster.AccountJWTs). A test replaces it. It fails when the system
-// account credentials are not configured or the servers cannot be asked: show then says so and falls back on the
-// ledger's last status.
+// policyServerRecords is what the servers say about the account when they were asked: those that answer now, each
+// with the account JWT it applies (REQ-014).
+type policyServerRecords struct {
+	Servers []policyServer
+}
+
+// policyServersAnswering asks each server, through the system account, which account record it applies
+// ($SYS.REQ.SERVER.PING.ACCOUNTZ) and joins the replies on the server ID. A test replaces it. It fails when the
+// system account credentials are not configured or the servers cannot be asked: show then says so and falls back on
+// the ledger's last status. The request is made here, not through policyapply.NATSCluster.AccountJWTs, because that
+// one keys its answer by server name and drops a second server of the same name.
 var policyServersAnswering = func(ctx context.Context, cfg config.Config, env func(string) string, account string) (policyServerRecords, error) {
 	nc, err := connectSys(cfg, "", env)
 	if err != nil {
@@ -49,25 +60,114 @@ var policyServersAnswering = func(ctx context.Context, cfg config.Config, env fu
 	if err != nil {
 		return policyServerRecords{}, err
 	}
-	jwts, err := cl.AccountJWTs(ctx, account)
+	byID := map[string]*policyServer{}
+	var order []string
+	for _, r := range set.Servers {
+		if r.ID != "" && byID[r.ID] == nil {
+			byID[r.ID] = &policyServer{ID: r.ID, Name: r.Name}
+			order = append(order, r.ID)
+		}
+	}
+	replies, err := accountzReplies(ctx, nc, account, len(order))
 	if err != nil {
 		return policyServerRecords{}, err
 	}
-	out := policyServerRecords{Answering: map[string]bool{}, JWTs: jwts}
-	for _, n := range set.Names {
-		out.Answering[n] = true
+	for _, r := range replies {
+		sv := byID[r.ID]
+		if sv == nil {
+			sv = &policyServer{ID: r.ID}
+			byID[r.ID] = sv
+			order = append(order, r.ID)
+		}
+		if r.Name != "" {
+			sv.Name = r.Name
+		}
+		sv.JWT = r.JWT
+	}
+	out := policyServerRecords{}
+	for _, id := range order {
+		out.Servers = append(out.Servers, *byID[id])
 	}
 	return out, nil
+}
+
+// accountzReplies sends the ACCOUNTZ request and collects one reply per server ID until want have answered, or the
+// servers go quiet. A reply with no server ID is ignored, a repeat of an ID is ignored, and a JWT over the account
+// limit is taken as no record (so the server's generation is not proved).
+func accountzReplies(ctx context.Context, nc *nats.Conn, account string, want int) ([]policyServer, error) {
+	body, err := json.Marshal(struct {
+		Account string `json:"account"`
+	}{account})
+	if err != nil {
+		return nil, err
+	}
+	inbox := nc.NewRespInbox()
+	sub, err := nc.SubscribeSync(inbox)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = sub.Unsubscribe() }()
+	if err := nc.PublishMsg(&nats.Msg{Subject: "$SYS.REQ.SERVER.PING.ACCOUNTZ", Reply: inbox, Data: body}); err != nil {
+		return nil, err
+	}
+	if err := nc.Flush(); err != nil {
+		return nil, err
+	}
+	const first, settle, total = 2 * time.Second, 500 * time.Millisecond, 4 * time.Second
+	var out []policyServer
+	seen := map[string]bool{}
+	start, wait := time.Now(), first
+	for ctx.Err() == nil && len(seen) < max(want, 1) && len(seen) < 4096 {
+		left := total - time.Since(start)
+		if left <= 0 {
+			break
+		}
+		msg, err := sub.NextMsg(min(wait, left))
+		if err != nil {
+			if errors.Is(err, nats.ErrTimeout) {
+				break
+			}
+			return nil, err
+		}
+		wait = settle
+		var r struct {
+			Server struct {
+				Name string `json:"name"`
+				ID   string `json:"id"`
+			} `json:"server"`
+			Data *struct {
+				Account *struct {
+					JWT string `json:"jwt"`
+				} `json:"account_detail"`
+			} `json:"data"`
+			Error *struct{} `json:"error"`
+		}
+		if len(msg.Data) > 4*policy.AccountJWTLimit || json.Unmarshal(msg.Data, &r) != nil || r.Server.ID == "" || seen[r.Server.ID] {
+			continue
+		}
+		seen[r.Server.ID] = true
+		sv := policyServer{ID: r.Server.ID, Name: r.Server.Name}
+		if r.Error == nil && r.Data != nil && r.Data.Account != nil && len(r.Data.Account.JWT) <= policy.AccountJWTLimit {
+			sv.JWT = r.Data.Account.JWT
+		}
+		out = append(out, sv)
+	}
+	return out, ctx.Err()
 }
 
 // policyShowServer is one server's row: the generation it holds, or, for a server that did not answer, the last one seen.
 type policyShowServer struct {
 	Server string `json:"server"`
+	// ID is the server's own ID, for a server that answered. The ledger's status records servers by name only, so a
+	// row made from the status alone has none.
+	ID string `json:"id,omitempty"`
 	// Reachable is nil when the servers were not asked (no system account credentials): the generation is then the
 	// one the last apply recorded.
-	Reachable *bool   `json:"reachable"`
-	Gen       *uint64 `json:"generation"`
-	LastSeen  *uint64 `json:"last_seen_generation,omitempty"`
+	Reachable *bool `json:"reachable"`
+	// Gen is proved: set only for a server that answered with an account record the ledger knows. When the servers
+	// were not asked it is the generation the last apply recorded, and counts for nothing.
+	Gen      *uint64 `json:"generation"`
+	LastSeen *uint64 `json:"last_seen_generation,omitempty"`
 }
 
 // policyShowEntry is a rule between groups or an exception between two endpoints, with the verbs it allows or denies.
@@ -99,10 +199,11 @@ type policyShowLatest struct {
 // policyShowJSON is the --json answer of show. Sizes are bytes. The detail fields are present only with --detail.
 type policyShowJSON struct {
 	Owner             string              `json:"owner"`
-	InForce           bool                `json:"in_force"` // a generation is in force on every server
+	InForce           bool                `json:"in_force"` // the servers were asked and every one is proved on the generation
+	ServersAsked      bool                `json:"servers_asked"`
 	Generation        uint64              `json:"generation"`
 	PendingGeneration *uint64             `json:"pending_generation"`
-	ServersOnTarget   int                 `json:"servers_on_generation"`
+	ServersOnTarget   int                 `json:"servers_on_generation"` // proved by the server's own record; 0 when not asked
 	ServersTotal      int                 `json:"servers_total"`
 	ServersFrom       string              `json:"servers_from"`
 	Servers           []policyShowServer  `json:"servers"`
@@ -210,7 +311,9 @@ func runPolicyShow(args []string, g cliframe.Global, env func(string) string, lo
 		return 0
 	}
 	fmt.Fprint(stdout, renderPolicyShow(v, detail))
-	fmt.Fprintln(stderr, "info: asked the servers of "+v.ServersFrom)
+	if probeErr == nil {
+		fmt.Fprintln(stderr, "info: asked the servers of "+v.ServersFrom)
+	}
 	for _, w := range warns {
 		fmt.Fprintln(stderr, w)
 	}
@@ -248,49 +351,53 @@ func buildPolicyShow(cfg config.Config, res policydoc.ShowResult, c *ledgerCaptu
 			return v, nil, err
 		}
 	}
-	lastSeen := map[string]*uint64{} // what the last status recorded, by server
-	names := map[string]bool{}
-	for _, s := range h.Servers {
-		lastSeen[s.Server], names[s.Server] = s.Generation, true
-	}
-	var recGen map[string]*uint64
-	if recs != nil {
-		recGen = serverGenerations(recs, comp, h.InForceGeneration, v.PendingGeneration, pendingJWT)
-		for n := range recs.Answering {
-			names[n] = true
+	// Rows. A server that answered is a row by its ID, whatever the status recorded; its generation is what its own
+	// applied record proves, and nil (unknown, never counted) when the record is not one the ledger knows. The status
+	// records servers by name only, so it is joined on name where no ID exists: a recorded server is taken to be one
+	// that answered when its name matches an answering one (one for one, in the status's order), and what is left over
+	// is a server that did not answer, shown with the generation last seen.
+	if recs == nil {
+		for _, s := range h.Servers {
+			v.Servers = append(v.Servers, policyShowServer{Server: s.Server, Gen: s.Generation})
 		}
-		for n := range recs.JWTs {
-			names[n] = true
+	} else {
+		recGen := serverGenerations(recs, comp, h.InForceGeneration, v.PendingGeneration, pendingJWT)
+		up := true
+		answering := map[string]int{}
+		for _, sv := range recs.Servers {
+			name := sv.Name
+			if name == "" {
+				name = sv.ID
+			}
+			answering[name]++
+			v.Servers = append(v.Servers, policyShowServer{Server: name, ID: sv.ID, Reachable: &up, Gen: recGen[sv.ID]})
 		}
-	}
-	sorted := make([]string, 0, len(names))
-	for n := range names {
-		sorted = append(sorted, n)
-	}
-	sort.Strings(sorted)
-	for _, n := range sorted {
-		row := policyShowServer{Server: n}
-		gen := lastSeen[n]
-		if recs != nil {
-			_, hasJWT := recs.JWTs[n]
-			up := recs.Answering[n] || hasJWT
-			row.Reachable = &up
-			if up {
-				gen = recGen[n] // what the server applies, not what the last status said
+		down := false
+		for _, s := range h.Servers {
+			if answering[s.Server] > 0 {
+				answering[s.Server]--
+				continue
+			}
+			v.Servers = append(v.Servers, policyShowServer{Server: s.Server, Reachable: &down, LastSeen: s.Generation})
+		}
+		for _, s := range v.Servers {
+			if s.Gen != nil && *s.Gen == target && target != 0 {
+				v.ServersOnTarget++
 			}
 		}
-		if row.Reachable != nil && !*row.Reachable {
-			row.LastSeen = gen
-		} else {
-			row.Gen = gen
-		}
-		v.Servers = append(v.Servers, row)
-		if row.Gen != nil && *row.Gen == target && target != 0 {
-			v.ServersOnTarget++
-		}
 	}
+	sort.SliceStable(v.Servers, func(i, j int) bool {
+		a, b := v.Servers[i], v.Servers[j]
+		if a.Server != b.Server {
+			return a.Server < b.Server
+		}
+		return a.ID < b.ID
+	})
+	v.ServersAsked = recs != nil
 	v.ServersTotal = len(v.Servers)
-	v.InForce = v.PendingGeneration == nil && h.InForceGeneration != 0 && v.ServersTotal > 0 && v.ServersOnTarget == v.ServersTotal
+	// In force only when the servers were asked, none is unreachable, and every one is proved on the generation in
+	// force by its own applied record.
+	v.InForce = recs != nil && v.PendingGeneration == nil && h.InForceGeneration != 0 && v.ServersTotal > 0 && v.ServersOnTarget == v.ServersTotal
 	if detail && h.Latest != nil {
 		v.Latest = &policyShowLatest{Generation: h.Latest.Generation, State: h.Latest.State}
 	}
@@ -328,10 +435,11 @@ func buildPolicyShow(cfg config.Config, res policydoc.ShowResult, c *ledgerCaptu
 	return v, warns, nil
 }
 
-// serverGenerations maps the account JWT each server applies to a generation, the way the gate does: the JWT carries
-// no marker, so it is matched against the candidates the ledger holds. The generation in force is a candidate built
-// from its stored list set (policyapply.GenerationOf); the pending one is known by its pushed JWT, since the ledger
-// keeps no list set for it. A server whose JWT is none of these, or that holds none, has no generation (nil).
+// serverGenerations maps the account JWT each server applies to a generation, by server ID, the way the gate does: the
+// JWT carries no marker, so it is matched against the candidates the ledger holds. The generation in force is a
+// candidate built from its stored list set (policyapply.GenerationOf); the pending one is known by its pushed JWT,
+// since the ledger keeps no list set for it. A server whose JWT is none of these, or that holds none, is absent: its
+// generation is not proved.
 func serverGenerations(recs *policyServerRecords, inForce *listset.Compiled, inForceGen uint64, pending *uint64, pendingJWT string) map[string]*uint64 {
 	var pendingID string
 	if pending != nil && pendingJWT != "" {
@@ -340,11 +448,11 @@ func serverGenerations(recs *policyServerRecords, inForce *listset.Compiled, inF
 		}
 	}
 	out := map[string]*uint64{}
-	for n, tok := range recs.JWTs {
-		if tok == "" {
+	for _, sv := range recs.Servers {
+		if sv.JWT == "" {
 			continue
 		}
-		claims, err := jwt.DecodeAccountClaims(tok)
+		claims, err := jwt.DecodeAccountClaims(sv.JWT)
 		if err != nil {
 			continue
 		}
@@ -354,13 +462,13 @@ func serverGenerations(recs *policyServerRecords, inForce *listset.Compiled, inF
 			g = *pending
 		case inForce != nil:
 			var ok bool
-			if g, ok = policyapply.GenerationOf(tok, []policyapply.Candidate{{Generation: inForceGen, Compiled: inForce}}); !ok {
+			if g, ok = policyapply.GenerationOf(sv.JWT, []policyapply.Candidate{{Generation: inForceGen, Compiled: inForce}}); !ok {
 				continue
 			}
 		default:
 			continue
 		}
-		out[n] = &g
+		out[sv.ID] = &g
 	}
 	return out
 }
@@ -513,6 +621,10 @@ func policyShowEntries(view *listset.View) (rules, exceptions []policyShowEntry)
 func (v policyShowJSON) headline() string {
 	n := count(v.ServersTotal, "server")
 	switch {
+	case !v.ServersAsked && v.PendingGeneration != nil:
+		return fmt.Sprintf("policy for owner %s: generation %d recorded pending; the servers were not asked", v.Owner, *v.PendingGeneration)
+	case !v.ServersAsked && v.Generation != 0:
+		return fmt.Sprintf("policy for owner %s: generation %d recorded in force; the servers were not asked", v.Owner, v.Generation)
 	case v.PendingGeneration != nil:
 		was := "nothing was in force"
 		if v.Generation != 0 {
@@ -522,7 +634,7 @@ func (v policyShowJSON) headline() string {
 	case v.Generation == 0:
 		return fmt.Sprintf("no policy in force for owner %s", v.Owner)
 	case v.ServersTotal == 0:
-		return fmt.Sprintf("policy for owner %s: generation %d; no server generations are recorded", v.Owner, v.Generation)
+		return fmt.Sprintf("policy for owner %s: generation %d; no server answered", v.Owner, v.Generation)
 	case v.InForce:
 		return fmt.Sprintf("policy for owner %s: generation %d, in force on %d of %s", v.Owner, v.Generation, v.ServersTotal, n)
 	}
@@ -537,8 +649,12 @@ func renderPolicyShow(v policyShowJSON, detail bool) string {
 	if v.Generation == 0 && v.PendingGeneration == nil && len(v.Servers) == 0 {
 		return b.String()
 	}
+	dup := map[string]int{}
 	for _, s := range v.Servers {
-		line("  " + serverText(s, v))
+		dup[s.Server]++
+	}
+	for _, s := range v.Servers {
+		line("  " + serverText(s, v, dup[s.Server] > 1))
 	}
 	if v.Size == nil {
 		return b.String()
@@ -585,7 +701,7 @@ func renderPolicyShow(v policyShowJSON, detail bool) string {
 }
 
 // serverText is one row of the table: the generation the server holds, or the last seen of one that did not answer.
-func serverText(s policyShowServer, v policyShowJSON) string {
+func serverText(s policyShowServer, v policyShowJSON, shared bool) string {
 	gen := func(g *uint64) string {
 		if g == nil {
 			return "unknown"
@@ -593,7 +709,12 @@ func serverText(s policyShowServer, v policyShowJSON) string {
 		return strconv.FormatUint(*g, 10)
 	}
 	name := maskURL(s.Server)
+	if shared && s.ID != "" {
+		name += " (" + s.ID + ")" // two servers of one name: the ID tells them apart
+	}
 	switch {
+	case s.Reachable == nil && v.PendingGeneration != nil && s.Gen != nil:
+		return fmt.Sprintf("%s  generation %d  as recorded", name, *s.Gen)
 	case s.Reachable != nil && !*s.Reachable && s.LastSeen == nil:
 		return name + "  unreachable (no generation seen)"
 	case s.Reachable != nil && !*s.Reachable:

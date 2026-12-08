@@ -124,20 +124,37 @@ func (s *showEnv) answering(names ...string) {
 	s.answeringAt(nil, names...)
 }
 
-// answeringAt is answering with the generation of some servers set, whatever the status says.
+// answeringAt is answering with the generation of some servers set, whatever the status says. A server's ID is "id-"
+// and its name.
 func (s *showEnv) answeringAt(at map[string]*uint64, names ...string) {
 	s.t.Helper()
-	recs := policyServerRecords{Answering: map[string]bool{}, JWTs: map[string]string{}}
+	var list []fakeServer
 	for _, n := range names {
-		recs.Answering[n] = true
 		g, ok := at[n]
 		if !ok {
 			g = s.gens[n]
 		}
-		recs.JWTs[n] = ""
-		if g != nil {
-			recs.JWTs[n] = s.jwtFor(*g)
+		list = append(list, fakeServer{id: "id-" + n, name: n, gen: g})
+	}
+	s.answeringServers(list...)
+}
+
+// fakeServer is a server that answers the probe: its ID, its name, and the generation of the record it applies (nil:
+// it answers without a record).
+type fakeServer struct {
+	id, name string
+	gen      *uint64
+}
+
+func (s *showEnv) answeringServers(list ...fakeServer) {
+	s.t.Helper()
+	recs := policyServerRecords{}
+	for _, f := range list {
+		sv := policyServer{ID: f.id, Name: f.name}
+		if f.gen != nil {
+			sv.JWT = s.jwtFor(*f.gen)
 		}
+		recs.Servers = append(recs.Servers, sv)
 	}
 	old := policyServersAnswering
 	s.t.Cleanup(func() { policyServersAnswering = old })
@@ -323,7 +340,7 @@ func TestShowGenerationsComeFromTheServersNotTheLedger(t *testing.T) {
 	// the servers cannot be asked: the ledger records no servers, and the policy is not said to be out of force
 	notAsked(t)
 	out, errb, _ = s.run("policy", "show")
-	if !strings.HasPrefix(out, "policy for owner o: generation 2; no server generations are recorded\n") || strings.Contains(out, "not in force") ||
+	if !strings.HasPrefix(out, "policy for owner o: generation 2 recorded in force; the servers were not asked\n") || strings.Contains(out, "not in force") ||
 		!strings.Contains(errb, "does not say the policy is not in force") {
 		t.Errorf("%s\n%s", out, errb)
 	}
@@ -380,6 +397,7 @@ func TestShowReportsEachServerGeneration(t *testing.T) {
 
 func TestShowNoPolicyInForce(t *testing.T) {
 	s := newShowEnv(t, true)
+	s.answering()
 	out, errb, code := s.run("policy", "show")
 	if code != 0 || out != "no policy in force for owner o\n" || !strings.HasPrefix(errb, "info: asked the servers of MASH_SERVER") {
 		t.Errorf("exit %d\nstdout %q\nstderr %q", code, out, errb)
@@ -580,5 +598,77 @@ func TestShowReadsOnlyTheLedger(t *testing.T) {
 	b, _, _ := s.run("policy", "show", "--json")
 	if a != b {
 		t.Errorf("two reads differ:\n%s\n%s", a, b)
+	}
+}
+
+func TestShowNewlyAnsweringServerCountsInTheTotal(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.state(2, 0, policyapply.StateApplied, showServer{"nats1", gp(2)}, showServer{"nats2", gp(2)})
+	// nats3 answers but the status never recorded it, and it applies no record of ours
+	s.answeringServers(fakeServer{"id-nats1", "nats1", gp(2)}, fakeServer{"id-nats2", "nats2", gp(2)}, fakeServer{"id-nats3", "nats3", nil})
+	out, errb, code := s.run("policy", "show")
+	if code != 0 || !strings.HasPrefix(out, "policy for owner o: generation 2, on 2 of 3 servers; not in force on every server\n") ||
+		!strings.Contains(out, "  nats3  generation unknown\n") {
+		t.Errorf("exit %d\n%s\n%s", code, out, errb)
+	}
+	jout, _, _ := s.run("policy", "show", "--json")
+	var v struct {
+		InForce bool `json:"in_force"`
+		On      int  `json:"servers_on_generation"`
+		Total   int  `json:"servers_total"`
+	}
+	if err := json.Unmarshal([]byte(jout), &v); err != nil || v.InForce || v.On != 2 || v.Total != 3 {
+		t.Errorf("%v %+v\n%s", err, v, jout)
+	}
+}
+
+func TestShowTwoServersOfOneNameStayTwoRows(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.state(2, 0, policyapply.StateApplied, showServer{"nats", gp(2)}, showServer{"nats", gp(2)})
+	s.answeringServers(fakeServer{"IDA", "nats", gp(2)}, fakeServer{"IDB", "nats", gp(2)})
+	out, errb, code := s.run("policy", "show")
+	if code != 0 || !strings.HasPrefix(out, "policy for owner o: generation 2, in force on 2 of 2 servers\n") ||
+		!strings.Contains(out, "  nats (IDA)  generation 2\n") || !strings.Contains(out, "  nats (IDB)  generation 2\n") {
+		t.Errorf("exit %d\n%s\n%s", code, out, errb)
+	}
+	// one of the two stops answering: the other stays, the silent one is a row of its own
+	s.answeringServers(fakeServer{"IDA", "nats", gp(2)})
+	out, _, _ = s.run("policy", "show")
+	if !strings.HasPrefix(out, "policy for owner o: generation 2, on 1 of 2 servers; not in force on every server\n") ||
+		!strings.Contains(out, "unreachable (last seen at generation 2)") {
+		t.Errorf("%s", out)
+	}
+}
+
+func TestShowNotAskedIsNotInForce(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.state(2, 0, policyapply.StateApplied, showServer{"nats1", gp(2)}, showServer{"nats2", gp(2)})
+	notAsked(t)
+	out, errb, code := s.run("policy", "show")
+	if code != 0 || !strings.HasPrefix(out, "policy for owner o: generation 2 recorded in force; the servers were not asked\n") ||
+		strings.Contains(strings.SplitN(out, "\n", 2)[0], "in force on") {
+		t.Errorf("exit %d\n%s\n%s", code, out, errb)
+	}
+	if longestLine(out) >= 80 {
+		t.Errorf("line over 79 columns:\n%s", out)
+	}
+	jout, _, _ := s.run("policy", "show", "--json")
+	var v struct {
+		InForce bool `json:"in_force"`
+		Asked   bool `json:"servers_asked"`
+		On      int  `json:"servers_on_generation"`
+	}
+	if err := json.Unmarshal([]byte(jout), &v); err != nil || v.InForce || v.Asked || v.On != 0 {
+		t.Errorf("%v %+v\n%s", err, v, jout)
+	}
+}
+
+func TestShowInfoLineOnlyWhenAsked(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.state(1, 0, policyapply.StateApplied, showServer{"nats1", gp(1)})
+	notAsked(t)
+	_, errb, _ := s.run("policy", "show")
+	if strings.Contains(errb, "info:") || !strings.Contains(errb, "warning: the servers were not asked") {
+		t.Errorf("%q", errb)
 	}
 }
