@@ -1158,8 +1158,8 @@ func TestAdminIssueRecordAllHistory(t *testing.T) {
 		f := mk()
 		f.hist = nil
 		got, err := NewAdminIssueRecord(f).AllHistory(ctx)
-		if err != nil || len(got) != 1 || !got[0].IssuedAt.Equal(t1) {
-			t.Errorf("%v, %+v", err, got)
+		if err != nil || len(got) != 1 || !got[0].IssuedAt.IsZero() {
+			t.Errorf("%v, %+v (a key with no history cannot be shown complete: no issue time)", err, got)
 		}
 	})
 }

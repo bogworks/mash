@@ -212,6 +212,17 @@ func TestSettledSendersSignerGone(t *testing.T) {
 	if got := SettledSenders(in(map[string]string{"s1": absent, "s2": absent})); !got[gone] {
 		t.Fatalf("signer absent everywhere, keys not revoked: %v", got)
 	}
+	// A key whose history cannot be shown complete has no issue time: it does not settle by revocation (the revocations
+	// below are everywhere), but the dropped signer still settles the sender (ADR 0235).
+	rec[0].IssuedAt = time.Time{}
+	revoked := fx.token(t, both, map[string]int64{kp: 5000})
+	if got := SettledSenders(in(map[string]string{"s1": revoked, "s2": revoked})); got[gone] {
+		t.Fatalf("a key with no issue time settled by revocation: %v", got)
+	}
+	if got := SettledSenders(in(map[string]string{"s1": absent, "s2": absent})); !got[gone] {
+		t.Fatalf("a key with no issue time stopped the dropped signer settling: %v", got)
+	}
+	rec[0].IssuedAt = time.Unix(1000, 0)
 	if got := SettledSenders(in(map[string]string{"s1": absent, "s2": holds})); got[gone] {
 		t.Fatalf("a lagging server still holds the signer: %v", got)
 	}
