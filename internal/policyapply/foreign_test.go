@@ -130,7 +130,7 @@ func TestApplyNarrowsBesideAnotherToolsScopedKey(t *testing.T) {
 	// The first generation.
 	first := NewMemLedger(listset.Record{})
 	deps.Ledger = first
-	st, err := Apply(context.Background(), ApplyRequest{ListSet: set1(), Received: []byte("bytes-1"), Generation: 1}, deps)
+	st, err := Apply(context.Background(), ApplyRequest{ListSet: set1(), Received: []byte("bytes-1")}, deps)
 	if err != nil || st.Generation != 1 || st.State != StateApplied {
 		t.Fatalf("first generation: %+v %v", st, err)
 	}

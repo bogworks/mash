@@ -11,7 +11,7 @@ import (
 // State is where a generation stands.
 type State string
 
-// The four states. Gate gives applied or partial; Run gives refused and applying.
+// The states. Gate gives applied or partial; Run gives refused and applying; Apply with DryRun gives dry-run.
 const (
 	// StateRefused: the list set was refused before any push.
 	StateRefused State = "refused"
@@ -21,6 +21,8 @@ const (
 	StateApplied State = "applied"
 	// StatePartial: not applied. Servers may differ, or a check failed.
 	StatePartial State = "partial"
+	// StateDryRun: the list set was planned and nothing was pushed (Apply with DryRun).
+	StateDryRun State = "dry-run"
 )
 
 // The checks a Failure names.
