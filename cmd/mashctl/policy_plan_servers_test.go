@@ -264,12 +264,12 @@ func TestPlanServersSizeLine(t *testing.T) {
 func TestPlanRefusedExitsOne(t *testing.T) {
 	plan := listset.Plan{Refused: true, Refusals: []listset.Refusal{{Stage: listset.StageCheck, Entry: "rule 1", Reason: "it reaches nobody"}}}
 	var out, errb bytes.Buffer
-	code := planRefused("policy.json", "o", plan, nil, 0, false, &out, &errb)
+	code := planRefused("policy.json", "o", plan, nil, 0, 0, false, &out, &errb)
 	if code != 1 || out.Len() != 0 || !strings.HasPrefix(errb.String(), "  [check] rule 1: it reaches nobody\nerror: policy.json is refused; nothing was changed\n") {
 		t.Errorf("exit %d\nstdout %q\nstderr %q", code, out.String(), errb.String())
 	}
 	out.Reset()
-	if code := planRefused("policy.json", "o", plan, nil, 0, true, &out, &errb); code != 1 || !strings.Contains(out.String(), `"refused":true`) {
+	if code := planRefused("policy.json", "o", plan, nil, 0, 0, true, &out, &errb); code != 1 || !strings.Contains(out.String(), `"refused":true`) {
 		t.Errorf("--json exit %d: %s", code, out.String())
 	}
 }
@@ -433,6 +433,40 @@ func TestPlanServersIncompleteSetWarnsOnLimits(t *testing.T) {
 	out, errb, jout = run(true)
 	if !strings.Contains(out, " of 512 KiB") || strings.Contains(errb, warn) || strings.Contains(jout, warn) {
 		t.Errorf("complete: no warning expected\n%s\n%s\n%s", out, errb, jout)
+	}
+}
+
+// Apply counts the revocations the account JWT carries now in its size check; the plan does too. A file that fits
+// the account limit with none can be refused with many, and then plan exits 1 as apply would refuse it.
+func TestPlanServersCountsRevocations(t *testing.T) {
+	const revs = 300
+	run := func(n int, limit int) (string, string, int) {
+		p := newPlanFixture(t)
+		p.inForceRevs = n
+		p.state(1, 0, policyapply.StateApplied, showServer{"nats1", gp(1)})
+		p.answering("nats1")
+		p.file("policy.json", planSameFile)
+		p.withLimits(listset.ServerLimits{Server: "nats1", MaxConnectLine: 1 << 20, MaxAccountJWT: limit})
+		out, errb, code := p.run("policy", "plan", "policy.json")
+		return out, errb, code
+	}
+	p := newPlanFixture(t)
+	p.state(1, 0, policyapply.StateApplied)
+	zero, err := listset.MeasureEndpoints(p.comp, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	many, err := listset.MeasureEndpoints(p.comp, revs, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	limit := (zero.AccountBytes + many.AccountBytes) / 2
+	if out, errb, code := run(0, limit); code != 0 {
+		t.Fatalf("no revocations should fit: exit %d\n%s\n%s", code, out, errb)
+	}
+	out, errb, code := run(revs, limit)
+	if code != 1 || !strings.Contains(errb, "[size]") && !strings.Contains(errb, "limit") {
+		t.Fatalf("%d revocations should refuse: exit %d\n%s\n%s", revs, code, out, errb)
 	}
 }
 
