@@ -1,6 +1,10 @@
 package testenv
 
-import "testing"
+import (
+	"strings"
+	"testing"
+	"time"
+)
 
 // The framer splits a protocol stream however it is cut into reads, and skips payloads (which may hold newlines).
 func TestFramerSplitsAnyChunking(t *testing.T) {
@@ -67,5 +71,65 @@ func TestRepliesAreNotWaves(t *testing.T) {
 	req("c")
 	if got := p.Waves(); got != 3 {
 		t.Fatalf("%d waves, want 3 (connect, a-b, c)\n%s", got, p.Describe())
+	}
+}
+
+// A server frame that lands 1 ms after a wave began cannot answer it, whatever its type: it does not split the
+// burst (#2413).
+func TestFramesInsideTheRoundTripDoNotSplitABurst(t *testing.T) {
+	now := time.Unix(1000, 0)
+	p := &RTTProxy{sinceWave: true, oneWay: 20 * time.Millisecond, now: func() time.Time { return now }}
+	req := func(subj string) { p.note(frame{verb: "PUB", subject: subj}, true) }
+	p.note(frame{verb: "INFO"}, false)
+	p.note(frame{verb: "CONNECT"}, true)
+	now = now.Add(40 * time.Millisecond)
+	p.note(frame{verb: "PONG"}, false) // the handshake's: a full round trip later
+	req("a")
+	now = now.Add(time.Millisecond)
+	p.note(frame{verb: "PONG"}, false)
+	p.note(frame{verb: "INFO"}, false)
+	p.note(frame{verb: "MSG", subject: "_INBOX.x"}, false)
+	req("b")
+	if got := p.Waves(); got != 2 {
+		t.Fatalf("%d waves, want 2 (connect, a-b)\n%s", got, p.Describe())
+	}
+	now = now.Add(40 * time.Millisecond)
+	p.note(frame{verb: "MSG", subject: "_INBOX.x"}, false)
+	req("c")
+	if got := p.Waves(); got != 3 || !strings.Contains(p.Describe(), "after MSG _INBOX.x") {
+		t.Fatalf("%d waves, want 3 after a MSG\n%s", got, p.Describe())
+	}
+}
+
+// A command that flushes, waits for the PONG and then sends has made a real round trip: the request is a new wave.
+func TestFlushThenRequestIsANewWave(t *testing.T) {
+	now := time.Unix(1000, 0)
+	p := &RTTProxy{sinceWave: true, oneWay: 20 * time.Millisecond, now: func() time.Time { return now }}
+	req := func(subj string) { p.note(frame{verb: "PUB", subject: subj}, true) }
+	p.note(frame{verb: "CONNECT"}, true)
+	p.note(frame{verb: "PING"}, true)
+	now = now.Add(40 * time.Millisecond)
+	p.note(frame{verb: "PONG"}, false)
+	req("a")
+	p.note(frame{verb: "PING"}, true) // the flush
+	now = now.Add(40 * time.Millisecond)
+	p.note(frame{verb: "PONG"}, false) // one round trip after a
+	req("b")
+	if got := p.Waves(); got != 3 || !strings.Contains(p.Describe(), "after PONG): b\n") {
+		t.Fatalf("%d waves, want 3 (connect, a, b)\n%s", got, p.Describe())
+	}
+}
+
+// An INFO after the CONNECT announces something and answers nothing, even a round trip later.
+func TestAsyncInfoIsNotAResponse(t *testing.T) {
+	now := time.Unix(1000, 0)
+	p := &RTTProxy{sinceWave: true, oneWay: 20 * time.Millisecond, now: func() time.Time { return now }}
+	p.note(frame{verb: "INFO"}, false)
+	p.note(frame{verb: "CONNECT"}, true)
+	now = now.Add(100 * time.Millisecond)
+	p.note(frame{verb: "INFO"}, false)
+	p.note(frame{verb: "PUB", subject: "a"}, true)
+	if got := p.Waves(); got != 1 {
+		t.Fatalf("%d waves, want 1\n%s", got, p.Describe())
 	}
 }
