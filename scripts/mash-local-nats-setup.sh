@@ -681,6 +681,12 @@ mode_start() {
         if listening && verify; then
             echo "already running: pid $_p on 127.0.0.1:$PORT"; return 0
         fi
+        if listening; then
+            # the same rule as start_server: a server that listens is kept when only the sign-in check (which uses the
+            # folder's ca.pem) fails, as after server.conf was edited for another certificate
+            echo "warning: the server is running, but the sign-in check with $DIR/ca.pem failed" >&2
+            echo "already running: pid $_p on 127.0.0.1:$PORT"; return 0
+        fi
         die 1 "pid $_p is running but the server does not answer on 127.0.0.1:$PORT" \
             "run $SELF --stop, then $SELF --start"
     fi

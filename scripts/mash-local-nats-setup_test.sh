@@ -1581,6 +1581,10 @@ case28() { # --start keeps a running server whose sign-in check fails (server.co
     chk "--start, other CA: no seed regex match in stderr" bash -c '! grep -Eq "$1" "$2"' _ "$SEEDRE" "$W/err"
     chk "--start, other CA: no JWT in stderr" bash -c '! grep -Eq "eyJ[A-Za-z0-9_-]{20,}" "$1"' _ "$W/err"
     chk "--start, other CA: stdout says started" has "$W/out" 'started: nats-server pid'
+    run --start
+    chk "second --start, other CA: exit 0" rc_is 0
+    chk "second --start, other CA: says already running" has "$W/out" 'already running: pid'
+    chk "second --start, other CA: the same server is still alive" alive "$pid"
     run --stop
     chk "--stop: exit 0" rc_is 0
     chk "--stop: server gone" gone "$pid"
