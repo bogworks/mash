@@ -1020,7 +1020,7 @@ func TestPlanServersPartialLimitsSizeCheck(t *testing.T) {
 	}
 }
 
-// A lowered deny rule whose ends are "*" (from "* -> *" or "ops -> *") denies the pair too, so an allow exception is
+// A lowered deny rule whose ends are "*" (from "ops -> *"; lowering expands a "*" from into one rule per group) denies the pair too, so an allow exception is
 // not offered for it (#2383).
 func TestDeniedByEntryWildcardRule(t *testing.T) {
 	addr := func(s string) sap.Address {
@@ -1032,8 +1032,6 @@ func TestDeniedByEntryWildcardRule(t *testing.T) {
 	}
 	for _, r := range []listset.GroupRule{
 		{From: "o.ops", To: "*", Verbs: []listset.Verb{listset.Mail}, Effect: listset.Deny},
-		{From: "*", To: "o.dev", Verbs: []listset.Verb{listset.Mail}, Effect: listset.Deny},
-		{From: "*", To: "*", Verbs: []listset.Verb{listset.Mail}, Effect: listset.Deny},
 	} {
 		if !deniedByEntry(listset.ListSet{Rules: []listset.GroupRule{r}}, addr("o.ops.alice"), addr("o.dev.bob")) {
 			t.Errorf("%s -> %s deny not found", r.From, r.To)
@@ -1042,5 +1040,18 @@ func TestDeniedByEntryWildcardRule(t *testing.T) {
 	other := listset.GroupRule{From: "o.qa", To: "*", Verbs: []listset.Verb{listset.Mail}, Effect: listset.Deny}
 	if deniedByEntry(listset.ListSet{Rules: []listset.GroupRule{other}}, addr("o.ops.alice"), addr("o.dev.bob")) {
 		t.Error("an unrelated deny matched")
+	}
+}
+
+// A note is quoted once, as check prints it: a newline is `\n`, not a doubly escaped `\x0a`, and a long note is not cut.
+func TestChangeLinesNoteQuotedOnce(t *testing.T) {
+	long := strings.Repeat("word ", 80) + "end"
+	ls := changeLines(planChange{Action: "add", Kind: "rule", From: "a", To: "b", Verbs: []string{"mail"}, Note: "a\nb " + long}, "policy.json")
+	text := strings.Join(ls, "\n")
+	if !strings.Contains(text, `note: "a\nb word`) || strings.Contains(text, `\x0a`) || strings.Contains(text, `\\`) {
+		t.Errorf("note not quoted once:\n%s", text)
+	}
+	if !strings.Contains(strings.Join(strings.Fields(text), " "), "word end\"") {
+		t.Errorf("a long note was cut:\n%s", text)
 	}
 }

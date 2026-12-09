@@ -609,7 +609,7 @@ func changeLines(c planChange, file string) []string {
 		out = []string{wrapLine(head + at + ": " + verbs)}
 	}
 	if c.Note != "" {
-		out = append(out, wrapLine("          note: "+strconv.Quote(config.Clean(c.Note))))
+		out = append(out, wrapLine("          note: "+strconv.Quote(c.Note)))
 	}
 	return out
 }
@@ -915,7 +915,7 @@ func deniedByEntry(ls listset.ListSet, from, to sap.Address) bool {
 	}
 	for _, r := range ls.Rules {
 		if r.Effect == listset.Deny && slices.Contains(r.Verbs, listset.Mail) &&
-			(r.From == from.Owner+"."+from.Group || r.From == "*") && (r.To == to.Owner+"."+to.Group || r.To == "*") {
+			r.From == from.Owner+"."+from.Group && (r.To == to.Owner+"."+to.Group || r.To == "*") {
 			return true
 		}
 	}
