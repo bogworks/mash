@@ -9,7 +9,8 @@ import (
 // maxServeStartWaves is what `mash serve` may spend, after it has connected, before it is running and ready: the
 // lease held, the service registered, the inbox consumer pulling. Research's budget for a slow link.
 // It counts the service's flush (SUBs, then a PING and its PONG) as the wave it is; the proxy did not count it before
-// #2417, and the real figure is 8, not 7.
+// #2417, and the real figure is 8, not 7. That is a start with no takeover pending, where the service starts before
+// the consumer runs; under a takeover the two run concurrently.
 const maxServeStartWaves = 8
 
 // consumerPull is the subject of the inbox consumer's first pull request: the last thing startup does.

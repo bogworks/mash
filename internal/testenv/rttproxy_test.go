@@ -156,7 +156,7 @@ func TestFlushAfterSubsIsAWave(t *testing.T) {
 	now = now.Add(40 * time.Millisecond)
 	p.note(frame{verb: "PONG"}, false) // a round trip later
 	p.note(frame{verb: "PUB", subject: "a"}, true)
-	if got := p.Waves(); got != 3 || !strings.Contains(p.Describe(), "PING\n") {
+	if got := p.Waves(); got != 3 || !strings.Contains(p.Describe(), "after PONG): PING\n") {
 		t.Fatalf("%d waves, want 3 (connect, flush, a)\n%s", got, p.Describe())
 	}
 }

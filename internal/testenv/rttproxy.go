@@ -23,8 +23,9 @@ import (
 // Every PONG counts as a response, so a command that publishes, flushes, waits for the PONG and then sends is a real
 // round trip. A flush counts the same way: a PING after a response starts a wave, recorded as subject "PING", so SUBs
 // followed by a flush (what a service start does) are one wave. SUB alone is not a request, it waits on nothing. The
-// PING nats.go pipelines with CONNECT joins CONNECT's wave and adds none. An unprompted PING (the ping timer, minutes
-// apart) would add a wave only if it came after a response, which a command lasting seconds does not reach.
+// PING nats.go pipelines with CONNECT joins CONNECT's wave and adds none. An unprompted PING would add a wave: the
+// ping timer's first comes PingInterval after connect (2 minutes by default, which mash does not change), beyond any
+// measured command, and a reconnect's flush comes after a reconnect, which spoils a measurement anyway.
 // A later INFO, after the client's CONNECT, does not: it is the server announcing something, and no client waits on it.
 //
 // A server frame can still land in the middle of a pipelined burst (a flush's PONG, a loopback MSG) and split it. So
