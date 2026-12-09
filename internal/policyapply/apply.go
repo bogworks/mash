@@ -337,8 +337,15 @@ var ErrNothingPending = errors.New("no generation is pending: nothing to finish"
 // set for it (it was written before they were kept): the person resubmits the file with apply.
 var ErrPendingNotStored = errors.New("the pending generation's list set is not stored")
 
+// ErrPendingChanged is matched by the error Finish returns when the pending generation is not the one the caller built
+// its deps for: another process committed or replaced it between the caller's read and Finish's.
+var ErrPendingChanged = errors.New("the pending generation changed while finishing; run apply --finish again")
+
 // FinishRequest is `apply --finish`.
 type FinishRequest struct {
+	// Pending, when set, is the pending record the caller built its deps for; Finish refuses with ErrPendingChanged
+	// if the ledger now holds another.
+	Pending *listset.Record
 	// DryRun plans and stops, as ApplyRequest.DryRun.
 	DryRun bool
 	// OnPlan, if set, gets the plan before the lock and the push.
@@ -383,6 +390,9 @@ func Finish(ctx context.Context, req FinishRequest, deps ApplyDeps) (Status, err
 	ls, rcv, pend, err := LoadPending(deps.Ledger)
 	if err != nil {
 		return Status{}, err
+	}
+	if req.Pending != nil && *req.Pending != pend {
+		return Status{}, fmt.Errorf("%w: generation %d was pending, now generation %d", ErrPendingChanged, req.Pending.Generation, pend.Generation)
 	}
 	// Bound to the generation the pending one was made on: if another process commits it, or a later one, in between,
 	// Apply refuses (ErrExpectGeneration) instead of applying the old list set over a newer policy.
