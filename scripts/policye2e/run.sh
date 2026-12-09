@@ -20,6 +20,7 @@
 #   E2E_SETUP_SCRIPT   scripts/mash-local-nats-setup.sh (default: the one next to this tree)
 #   E2E_GO_BIN         a directory holding go, put on PATH when go is not already there (default /usr/local/go/bin);
 #                      build, all, and run without a prebuilt $E2E_BIN/policye2e.test need go, else run.sh exits 2
+#   E2E_RUN            a go test -run pattern, to run some tests only (default: all)
 #   E2E_COMMIT         the commit under test (default: git rev-parse HEAD of this tree)
 #
 # On the VMs (the Debian nats-server.service on 4222 is left alone; the setup script picks a free port):
@@ -79,22 +80,37 @@ run() {
 	chmod 700 "$W"
 	unset MASH_ENDPOINT MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION
 	: >"$E2E_RECEIPT"
+	# E2E_RUN goes into the receipt and a result line: one line, or a value could forge a PASS: line
+	case ${E2E_RUN:-} in *$'\n'*|*$'\r'*) echo "run.sh: E2E_RUN must be one line" >&2; return 2 ;; esac
 	local rc
 	if [ -x "$bin/policye2e.test" ]; then
-		"$bin/policye2e.test" -test.v -test.timeout 40m 2>&1 | tee "$W/test.log"
+		"$bin/policye2e.test" -test.v -test.timeout 40m ${E2E_RUN:+-test.run "$E2E_RUN"} 2>&1 | tee "$W/test.log"
 		rc=${PIPESTATUS[0]}
 	else
-		(set -o pipefail; cd "$SRC" && go test -tags e2e -count=1 -v -timeout 40m ./scripts/policye2e 2>&1 | tee "$W/test.log")
+		(set -o pipefail; cd "$SRC" && go test -tags e2e -count=1 -v -timeout 40m ${E2E_RUN:+-run "$E2E_RUN"} ./scripts/policye2e 2>&1 | tee "$W/test.log")
 		rc=$?
 	fi
+	# a filtered run says so in the receipt; written before the scrub gate, so E2E_RUN is scrubbed like every other byte
+	if [ -n "${E2E_RUN:-}" ]; then echo "PARTIAL RUN: E2E_RUN=$E2E_RUN, not the full suite" >>"$E2E_RECEIPT"; fi
 	# the receipt must hold no seed and no JWT
 	if grep -Eq 'S[OANUCX][A-Z2-7]{20,}|eyJ[A-Za-z0-9_.=-]{20,}' "$E2E_RECEIPT"; then
 		echo "FAIL: the receipt holds a seed or a JWT" >&2
 		rc=1
 	fi
 	echo "receipt: $E2E_RECEIPT"
-	grep -E '^(PASS|FAIL|SKIP):' "$E2E_RECEIPT" || true
-	if [ "$rc" != 0 ]; then echo "RESULT: FAIL (exit $rc)"; else echo "RESULT: PASS"; fi
+	grep -E '^(PASS|FAIL|SKIP)( \(extra\))?:' "$E2E_RECEIPT" || true
+	# a filtered run that selected no test is a failure, not a pass; a filtered run that passed says it is partial
+	if [ -n "${E2E_RUN:-}" ] && [ "$rc" = 0 ] && ! grep -Eq '^(PASS|FAIL|SKIP)( \(extra\))?:' "$E2E_RECEIPT"; then
+		echo "run.sh: E2E_RUN=$E2E_RUN selected no test" >&2
+		rc=1
+	fi
+	if [ "$rc" != 0 ]; then
+		echo "RESULT: FAIL (exit $rc)"
+	elif [ -n "${E2E_RUN:-}" ]; then
+		echo "RESULT: PASS (partial run: E2E_RUN=$E2E_RUN, not the full suite)"
+	else
+		echo "RESULT: PASS"
+	fi
 	return "$rc"
 }
 
