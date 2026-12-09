@@ -116,7 +116,7 @@ type Receipt struct {
 type Expected struct {
 	Commit      string
 	Platforms   []Platform
-	Executables []Exec // mash and mashctl on every platform (the upgrade-proof executables; release.UpgradePrograms)
+	Executables []Exec // every program on every platform; the upgrade-proof checks use release.UpgradePrograms
 	InstallSHA  string
 	SumsSHA     string
 	PrevVersion string

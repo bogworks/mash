@@ -407,7 +407,7 @@ The plugin launcher's own install hint uses `REPO_URL` in `plugin/scripts/mash`,
 
 ## Build provenance
 
-The `attest` job attests each `dist/mash-*` binary with `actions/attest-build-provenance` (pinned to a commit; the job,
+The `attest` job attests each of the twelve `dist/` binaries with `actions/attest-build-provenance` (pinned to a commit; the job,
 and only that job, holds `id-token: write` and `attestations: write`). Consumers verify a downloaded binary with:
 
     gh attestation verify mash-linux-amd64 -R bogworks/mash --signer-workflow bogworks/mash/.github/workflows/release.yml \

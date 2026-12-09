@@ -256,24 +256,85 @@ func TestInstallSh_refusesATamperedBinary(t *testing.T) {
 	}
 }
 
-func TestInstallSh_refusesAMissingSumsEntry(t *testing.T) {
-	for _, which := range []int{1, 2} {
-		rel, mashName, ctlName := fakeRelease(t)
-		victim := []string{mashName, ctlName, "mash-mail" + strings.TrimPrefix(mashName, "mash")}[which]
-		sums, _ := os.ReadFile(filepath.Join(rel, "SHA256SUMS"))
-		var keep []string
-		for _, l := range strings.Split(strings.TrimSpace(string(sums)), "\n") {
-			if !strings.HasSuffix(l, "  "+victim) {
-				keep = append(keep, l)
-			}
+func dropSumsEntry(t *testing.T, rel, victim string) {
+	t.Helper()
+	sums, _ := os.ReadFile(filepath.Join(rel, "SHA256SUMS"))
+	var keep []string
+	for _, l := range strings.Split(strings.TrimSpace(string(sums)), "\n") {
+		if !strings.HasSuffix(l, "  "+victim) {
+			keep = append(keep, l)
 		}
-		writeFile(t, filepath.Join(rel, "SHA256SUMS"), strings.Join(keep, "\n")+"\n")
+	}
+	writeFile(t, filepath.Join(rel, "SHA256SUMS"), strings.Join(keep, "\n")+"\n")
+}
+
+func TestInstallSh_refusesAMissingSumsEntry(t *testing.T) {
+	for _, which := range []int{0, 1} {
+		rel, mashName, ctlName := fakeRelease(t)
+		victim := []string{mashName, ctlName}[which]
+		dropSumsEntry(t, rel, victim)
 		r := runInstall(t, rel, installTools(t, nil))
 		if r.err == nil || !strings.Contains(r.out, "SHA256SUMS has no entry for "+victim) {
 			t.Errorf("want a refusal naming %s, got err=%v\n%s", victim, r.err, r.out)
 		}
 		assertNothingInstalled(t, r.dest)
 	}
+}
+
+// A release with no mash-mail entry at all installs mash and mashctl, says so last, and leaves an existing mash-mail alone.
+func TestInstallSh_installsTwoWhenTheReleaseHasNoMashMail(t *testing.T) {
+	rel, mashName, _ := fakeRelease(t)
+	dropSumsEntry(t, rel, "mash-mail"+strings.TrimPrefix(mashName, "mash"))
+	tools := installTools(t, nil)
+	home := tempHome(t)
+	dest := filepath.Join(home, "bin")
+	if err := os.MkdirAll(dest, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dest, "mash-mail"), "OLD-MAIL")
+	r := runInstallIn(t, rel, tools, home, dest, "install.sh")
+	if r.err != nil {
+		t.Fatalf("install failed: %v\n%s", r.err, r.out)
+	}
+	const line = "This release has no mash-mail; installed mash and mashctl only."
+	if !strings.HasSuffix(r.stdout, line+"\n") || len(line) > 80 {
+		t.Errorf("want the no-mash-mail line last (<= 80 columns):\n%s", r.out)
+	}
+	if strings.Contains(r.out, "Installed mash-mail") || strings.Contains(r.out, "only some of the three") {
+		t.Errorf("unexpected mash-mail or partial-set note:\n%s", r.out)
+	}
+	for _, n := range []string{"mash", "mashctl"} {
+		if _, err := os.Stat(filepath.Join(dest, n)); err != nil {
+			t.Errorf("%s not installed: %v", n, err)
+		}
+	}
+	if b, _ := os.ReadFile(filepath.Join(dest, "mash-mail")); string(b) != "OLD-MAIL" {
+		t.Errorf("mash-mail = %q: want untouched", b)
+	}
+	entries, _ := os.ReadDir(dest)
+	if len(entries) != 3 {
+		t.Errorf("the folder holds %d entries, want mash, mashctl and mash-mail only", len(entries))
+	}
+}
+
+// A mash-mail entry that is present but wrong still aborts with nothing installed.
+func TestInstallSh_refusesAMashMailEntryThatDoesNotMatch(t *testing.T) {
+	rel, mashName, _ := fakeRelease(t)
+	mailName := "mash-mail" + strings.TrimPrefix(mashName, "mash")
+	sums, _ := os.ReadFile(filepath.Join(rel, "SHA256SUMS"))
+	var out []string
+	for _, l := range strings.Split(strings.TrimSpace(string(sums)), "\n") {
+		if strings.HasSuffix(l, "  "+mailName) {
+			l = strings.Repeat("0", 64) + "  " + mailName
+		}
+		out = append(out, l)
+	}
+	writeFile(t, filepath.Join(rel, "SHA256SUMS"), strings.Join(out, "\n")+"\n")
+	r := runInstall(t, rel, installTools(t, nil))
+	if r.err == nil || !strings.Contains(r.out, mailName+" does not match SHA256SUMS") {
+		t.Errorf("want a refusal naming %s, got err=%v\n%s", mailName, r.err, r.out)
+	}
+	assertNothingInstalled(t, r.dest)
 }
 
 func TestInstallSh_refusesAnUnsupportedPlatform(t *testing.T) {
@@ -837,7 +898,7 @@ func TestInstallSh_secondRenameFailureUndoesTheFirst(t *testing.T) {
 	}
 }
 
-// A signal that arrives while mashctl is being put in place must not leave the two binaries from different
+// A signal that arrives while mashctl or mash-mail is being put in place must not leave the binaries from different
 // releases. bash runs in its own process group and the stub mv signals the whole group, as a terminal does for
 // Ctrl-C (a signal to bash's PID alone is deferred by a non-interactive bash, which would hide a missing guard).
 // The stub mv is a direct child of bash, so $PPID is bash, and bash is its group's leader, so -$PPID is the group.
@@ -845,8 +906,9 @@ func TestInstallSh_secondRenameFailureUndoesTheFirst(t *testing.T) {
 // install fails. With the guard the ignore disposition is inherited by the stub and the real mv, so the install
 // completes with both new.
 func TestInstallSh_aSignalDuringTheRenamesLeavesOneRelease(t *testing.T) {
-	for _, sig := range []string{"TERM", "INT", "HUP"} {
-		t.Run(sig, func(t *testing.T) {
+	for _, tc := range []string{"mashctl/TERM", "mashctl/INT", "mashctl/HUP", "mash-mail/TERM", "mash-mail/INT", "mash-mail/HUP"} {
+		at, sig, _ := strings.Cut(tc, "/")
+		t.Run(tc, func(t *testing.T) {
 			rel, _, _ := fakeRelease(t)
 			home := tempHome(t)
 			dest := filepath.Join(home, "bin")
@@ -865,7 +927,7 @@ func TestInstallSh_aSignalDuringTheRenamesLeavesOneRelease(t *testing.T) {
 				t.Skip("no sleep")
 			}
 			stub := "for a; do last=$a; done\n" +
-				"case \"$last\" in */mashctl)\n" +
+				"case \"$last\" in */" + at + ")\n" +
 				"  kill -s " + sig + " -- \"-$PPID\"\n" +
 				"  \"$REAL_SLEEP\" 0.2;;\n" +
 				"esac\n" +
@@ -1149,15 +1211,7 @@ func TestInstallSh_aSplitPairIsRepairedOnRerun(t *testing.T) {
 			t.Errorf("output lacks %q:\n%s", want, r.out)
 		}
 	}
-	// One program missing is a split too.
-	// mash-mail missing alone is a split too.
-	if err := os.Remove(filepath.Join(dest, "mash-mail")); err != nil {
-		t.Fatal(err)
-	}
-	r = runInstallIn(t, rel, installTools(t, nil), home, dest, "install.sh")
-	if r.err != nil || !strings.Contains(r.out, "only some of the three are in ") {
-		t.Fatalf("missing mash-mail rerun: err=%v\n%s", r.err, r.out)
-	}
+	// mash or mashctl missing while another program is there is a split too.
 	if err := os.Remove(filepath.Join(dest, "mashctl")); err != nil {
 		t.Fatal(err)
 	}
@@ -1396,5 +1450,36 @@ func TestInstallSh_a055ConfigurationDoesNotStopTheInstallOrItsReport(t *testing.
 				t.Error("the fake mash did not refuse under the 0.5.5 configuration; the test proves nothing")
 			}
 		})
+	}
+}
+
+// An upgrade from a release that shipped only mash and mashctl is not a half-finished install: it prints no
+// "only some" note and ends with all three installed.
+func TestInstallSh_anUpgradeFromTwoProgramsSaysNothingOfASplit(t *testing.T) {
+	rel, _, _ := fakeRelease(t)
+	home := tempHome(t)
+	dest := filepath.Join(home, "bin")
+	if err := os.Mkdir(dest, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for n, v := range map[string]string{"mash": "mash v0.5.5 (aaaaaaa)", "mashctl": "mashctl 0.5.5"} {
+		if err := os.WriteFile(filepath.Join(dest, n), []byte("#!/bin/sh\necho '"+v+"'\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := runInstallIn(t, rel, installTools(t, nil), home, dest, "install.sh")
+	if r.err != nil {
+		t.Fatalf("upgrade failed: %v\n%s", r.err, r.out)
+	}
+	if strings.Contains(r.out, "only some") {
+		t.Errorf("a note for an old two-program install:\n%s", r.out)
+	}
+	for _, want := range []string{"Installed " + fakeMashVersion + " in ~/bin", "Installed " + fakeCtlVersion + " in ~/bin", "Installed mash-mail from v0.5.6 in ~/bin"} {
+		if !strings.Contains(r.out, want+"\n") {
+			t.Errorf("output lacks %q:\n%s", want, r.out)
+		}
+	}
+	if b, err := os.ReadFile(filepath.Join(dest, "mash-mail")); err != nil || string(b) != fakeMailBody {
+		t.Errorf("mash-mail = %q, err=%v: want installed", b, err)
 	}
 }

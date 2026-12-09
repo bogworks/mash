@@ -1,12 +1,12 @@
 ---
 name: mash-setup
 description: >-
-  Set mash up on this machine: install the mash and mashctl programs, make a
-  NATS server for this machine, install the mash Claude Code plugin and make
-  the first agent mailboxes. Use when the person asks to install or set up
-  mash, to give their Claude Code sessions mail, or to let agents message each
-  other, and `mash` is not installed or `mashctl status` prints nothing (no
-  server is configured here). If
+  Set mash up on this machine: install the mash, mashctl and mash-mail
+  programs, make a NATS server for this machine, install the mash Claude Code
+  plugin and make the first agent mailboxes. Use when the person asks to
+  install or set up mash, to give their Claude Code sessions mail, or to let
+  agents message each other, and `mash` is not installed or `mashctl status`
+  prints nothing (no server is configured here). If
   mash already works, use the mash skill (it comes with the mash plugin)
   instead.
 ---
@@ -151,7 +151,7 @@ I will:
   platform                          Ubuntu (tested)
                                     [else: "<name>: not tested; I will ask
                                      first"]
-  download mash and mashctl         from the latest release (one tag, checked
+  download mash, mashctl, mash-mail from the latest release (one tag, checked
                                     against its checksums), into ~/.local/bin
   nats-server and nats              you choose how: the default is a download
                                     from their GitHub releases, checked against
@@ -372,7 +372,7 @@ Expected: `install.sh: OK` and `mash-local-nats-setup.sh: OK`. On macOS
 `404`: stop and ask. A mismatch means the file is not the release's file:
 do not run it.
 
-## 4. Install mash and mashctl, then make the server
+## 4. Install mash, mashctl and mash-mail, then make the server
 
 Each script has one section below: show it, ask, run it. If a later release
 changes how a script is run, change only its section. On a platform outside
@@ -660,16 +660,17 @@ last):
 3. The plugin: `claude plugin uninstall mash@mash`.
 4. The programs this setup installed, only the named ones. Say which route
    step 2 took and ask before removing any package or stopping any service.
-   This skill removes only programs and services it installed. `mash` and
-   `mashctl` come from the install in step 1. Name only the installed files
-   in `rm`. `nats-server` and `nats` depend on the route:
+   This skill removes only programs and services it installed. `mash`,
+   `mashctl` and `mash-mail` come from the install in step 1. Name only the
+   installed files in `rm`. `nats-server` and `nats` depend on the route:
 
    - (a) default: the installed files, for example when this setup installed
      all four:
 
      ```sh
      BIN="$HOME/.local/bin"
-     rm "$BIN/mash" "$BIN/mashctl" "$BIN/nats-server" "$BIN/nats"
+     rm "$BIN/mash" "$BIN/mashctl" "$BIN/mash-mail" "$BIN/nats-server" \
+        "$BIN/nats"
      ```
 
      If the person chose another install folder in step 1, fill in that path.
@@ -686,7 +687,8 @@ last):
    - (e) other: ask.
 
    For (b) and (c), each command is shown exactly and run only after the
-   person says yes to it. For (a), `mash` and `mashctl` use the same `rm`.
+   person says yes to it. For (a), `mash`, `mashctl` and `mash-mail` use the
+   same `rm`.
 5. The download folder, `~/mash-setup-dl`: only the files setup downloaded
    into it, by name, then the folder if it is empty. If the person chose
    another folder in step 1, fill in that path:
