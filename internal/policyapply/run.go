@@ -369,6 +369,11 @@ type RunInput struct {
 	// ListSet and Received are the submission and the exact bytes it was decoded from.
 	ListSet  listset.ListSet
 	Received []byte
+	// ExpectPending, when set, is the pending record the caller built this run for: runLocked refuses with
+	// ErrPendingChanged unless the pending record it reads under the ledger lease equals it (a left-over pending
+	// record counts as none, and none refuses too). It is checked before the pending content check and before anything
+	// is signed or pushed. Nil leaves the pending record unchecked.
+	ExpectPending *listset.Record
 	// Previous is the Compiled of the generation in force (nil when none).
 	Previous *listset.Compiled
 	// Trust is the set of issuers an account record may be signed by (the operator key and the signing keys it
@@ -588,6 +593,17 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 			return Status{}, err
 		}
 		hasPend = false
+	}
+	if in.ExpectPending != nil {
+		want := *in.ExpectPending
+		switch {
+		case !hasPend:
+			return Status{}, fmt.Errorf("%w: generation %d was pending, now none is", ErrPendingChanged, want.Generation)
+		case pend != want && pend.Generation == want.Generation:
+			return Status{}, fmt.Errorf("%w: generation %d was pending, now another submission of it", ErrPendingChanged, want.Generation)
+		case pend != want:
+			return Status{}, fmt.Errorf("%w: generation %d was pending, now generation %d", ErrPendingChanged, want.Generation, pend.Generation)
+		}
 	}
 	if hasPend && pend.Content != rec.Content {
 		return Status{}, fmt.Errorf("%w: generation %d is pending, not this content", ErrPendingGeneration, pend.Generation)

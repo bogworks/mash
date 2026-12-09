@@ -86,6 +86,10 @@ type ApplyRequest struct {
 	// with ErrExpectGeneration before anything is pushed. The list set carries no generation: the next one is the
 	// generation in force plus one, and ListSet.Base is set from the ledger.
 	ExpectGeneration *uint64
+	// ExpectPending, when set, is the pending record the caller built for: Run refuses with ErrPendingChanged, under
+	// the ledger lease and before anything is signed or pushed, unless the ledger then holds exactly that pending
+	// record (none refuses too). See RunInput.ExpectPending.
+	ExpectPending *listset.Record
 	// DryRun computes and reports the plan (OnPlan) and stops: no lock, no push, no witnesses. The Status is
 	// StateDryRun.
 	DryRun bool
@@ -240,7 +244,7 @@ func Apply(ctx context.Context, req ApplyRequest, deps ApplyDeps) (Status, error
 	in := RunInput{
 		Cluster: deps.Cluster, Prober: deps.Prober, Witnesses: deps.Witnesses, Ledger: deps.Ledger,
 		Account: deps.Account, Inventory: deps.Inventory,
-		ListSet: ls, Received: req.Received,
+		ListSet: ls, Received: req.Received, ExpectPending: req.ExpectPending,
 		Previous: prev, Signer: deps.Signer, Trust: deps.Trust,
 		Signers: deps.Signers, PreviousSigners: deps.Signers,
 		KeptSigners: deps.KeptSigners, ForeignSigners: deps.ForeignSigners, PlainSigners: deps.PlainSigners, RequiredPlainSigners: deps.RequiredPlainSigners,
@@ -337,14 +341,16 @@ var ErrNothingPending = errors.New("no generation is pending: nothing to finish"
 // set for it (it was written before they were kept): the person resubmits the file with apply.
 var ErrPendingNotStored = errors.New("the pending generation's list set is not stored")
 
-// ErrPendingChanged is matched by the error Finish returns when the pending generation is not the one the caller built
-// its deps for: another process committed or replaced it between the caller's read and Finish's.
+// ErrPendingChanged is matched by the error Finish (and Run, with RunInput.ExpectPending) returns when the pending
+// record is not the one the caller built its deps for: another process committed, cleared or replaced it (even with the
+// same content, as another submission of it) between the caller's read and the run. Finish checks it again under the
+// ledger lease, where nothing can change it.
 var ErrPendingChanged = errors.New("the pending generation changed while finishing; run apply --finish again")
 
 // FinishRequest is `apply --finish`.
 type FinishRequest struct {
 	// Pending, when set, is the pending record the caller built its deps for; Finish refuses with ErrPendingChanged
-	// if the ledger now holds another.
+	// if the ledger now holds another, first as a quick check and again under the ledger lease.
 	Pending *listset.Record
 	// DryRun plans and stops, as ApplyRequest.DryRun.
 	DryRun bool
@@ -396,8 +402,14 @@ func Finish(ctx context.Context, req FinishRequest, deps ApplyDeps) (Status, err
 	}
 	// Bound to the generation the pending one was made on: if another process commits it, or a later one, in between,
 	// Apply refuses (ErrExpectGeneration) instead of applying the old list set over a newer policy.
+	// And to the full pending record, compared again under the lease: a concurrent apply may replace it (same
+	// content, another submission) after the check above, and committing the earlier one would lose the newer's identity.
+	expect := pend
+	if req.Pending != nil {
+		expect = *req.Pending
+	}
 	prior := pend.Generation - 1
-	return Apply(ctx, ApplyRequest{ListSet: ls, Received: rcv, ExpectGeneration: &prior, DryRun: req.DryRun, OnPlan: req.OnPlan}, deps)
+	return Apply(ctx, ApplyRequest{ListSet: ls, Received: rcv, ExpectGeneration: &prior, ExpectPending: &expect, DryRun: req.DryRun, OnPlan: req.OnPlan}, deps)
 }
 
 // proveHeld proves each server. The proof of the write (ProveWrite: the server applies the stored record, or has not

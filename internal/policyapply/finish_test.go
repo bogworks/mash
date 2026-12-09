@@ -176,3 +176,122 @@ func TestMemLedgerClearPendingDropsListSet(t *testing.T) {
 		t.Error("list set kept after ClearPending")
 	}
 }
+
+// lockHookLedger runs hook when the lease is taken, before the lock is returned: it stands for a concurrent apply
+// that changes the pending record after the caller's read and before the run's lease.
+type lockHookLedger struct {
+	*MemLedger
+	hook func()
+}
+
+func (l *lockHookLedger) Lock(ctx context.Context) (func(), error) {
+	unlock, err := l.MemLedger.Lock(ctx)
+	if err == nil && l.hook != nil {
+		l.hook()
+	}
+	return unlock, err
+}
+
+// A concurrent apply replaces the pending record (same generation and content, another submission) after Finish's
+// early check: the check under the lease refuses, nothing is pushed and the newer record stays pending.
+func TestFinishPendingReplacedUnderLeaseRefused(t *testing.T) {
+	w, l, deps := pendingAfterFailedApply(t)
+	before := len(w.cluster.pushes)
+	old, _, _ := l.Pending()
+	newer := old
+	newer.Received[0] ^= 0xff
+	ll := &lockHookLedger{MemLedger: l}
+	ll.hook = func() {
+		ls, rcv, _, _ := l.PendingListSet()
+		if err := l.SetPendingDetail(newer, "jwt", ls, rcv); err != nil {
+			t.Error(err)
+		}
+	}
+	deps.Ledger = ll
+	_, err := Finish(context.Background(), FinishRequest{Pending: &old}, deps)
+	if !errors.Is(err, ErrPendingChanged) {
+		t.Fatalf("err = %v", err)
+	}
+	if len(w.cluster.pushes) != before {
+		t.Errorf("pushes grew by %d", len(w.cluster.pushes)-before)
+	}
+	if got, ok, _ := l.Pending(); !ok || got != newer {
+		t.Errorf("pending = %+v %v, want the newer record", got, ok)
+	}
+	if rec, _ := l.InForce(); rec.Generation != 1 {
+		t.Errorf("in force generation %d", rec.Generation)
+	}
+}
+
+// The same with no Pending in the request: Finish binds to the record it loaded.
+func TestFinishPendingReplacedUnderLeaseRefusedUnbound(t *testing.T) {
+	w, l, deps := pendingAfterFailedApply(t)
+	before := len(w.cluster.pushes)
+	old, _, _ := l.Pending()
+	newer := old
+	newer.Received[0] ^= 0xff
+	ll := &lockHookLedger{MemLedger: l}
+	ll.hook = func() {
+		ls, rcv, _, _ := l.PendingListSet()
+		_ = l.SetPendingDetail(newer, "jwt", ls, rcv)
+	}
+	deps.Ledger = ll
+	if _, err := Finish(context.Background(), FinishRequest{}, deps); !errors.Is(err, ErrPendingChanged) {
+		t.Fatalf("err = %v", err)
+	}
+	if len(w.cluster.pushes) != before {
+		t.Errorf("pushes grew by %d", len(w.cluster.pushes)-before)
+	}
+}
+
+// The pending record is cleared under the lease: refused, nothing pushed.
+func TestFinishPendingClearedUnderLeaseRefused(t *testing.T) {
+	w, l, deps := pendingAfterFailedApply(t)
+	before := len(w.cluster.pushes)
+	old, _, _ := l.Pending()
+	ll := &lockHookLedger{MemLedger: l, hook: func() { _ = l.ClearPending() }}
+	deps.Ledger = ll
+	_, err := Finish(context.Background(), FinishRequest{Pending: &old}, deps)
+	if !errors.Is(err, ErrPendingChanged) {
+		t.Fatalf("err = %v", err)
+	}
+	if len(w.cluster.pushes) != before {
+		t.Errorf("pushes grew by %d", len(w.cluster.pushes)-before)
+	}
+}
+
+// No concurrent change: a lock wrapper that changes nothing leaves Finish as it was.
+func TestFinishUnderLeaseNoChangeSucceeds(t *testing.T) {
+	_, l, deps := pendingAfterFailedApply(t)
+	old, _, _ := l.Pending()
+	deps.Ledger = &lockHookLedger{MemLedger: l}
+	st, err := Finish(context.Background(), FinishRequest{Pending: &old}, deps)
+	if err != nil || st.State != StateApplied {
+		t.Fatalf("%+v %v", st, err)
+	}
+}
+
+// Run with ExpectPending set to another record refuses before any push; nil leaves the behaviour unchanged.
+func TestRunExpectPending(t *testing.T) {
+	w, l, deps := pendingAfterFailedApply(t)
+	before := len(w.cluster.pushes)
+	pend, _, _ := l.Pending()
+	ls, rcv, _, err := LoadPending(l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prior := pend.Generation - 1
+	other := pend
+	other.Received[0] ^= 0xff
+	req := ApplyRequest{ListSet: ls, Received: rcv, ExpectGeneration: &prior, ExpectPending: &other}
+	if _, err := Apply(context.Background(), req, deps); !errors.Is(err, ErrPendingChanged) {
+		t.Fatalf("err = %v", err)
+	}
+	if len(w.cluster.pushes) != before {
+		t.Errorf("pushes grew by %d", len(w.cluster.pushes)-before)
+	}
+	req.ExpectPending = nil
+	if st, err := Apply(context.Background(), req, deps); err != nil || st.State != StateApplied {
+		t.Fatalf("nil: %+v %v", st, err)
+	}
+}
