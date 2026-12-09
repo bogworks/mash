@@ -231,7 +231,7 @@ func MarkRevoked(ctx context.Context, a *madmin.Admin, user string, at time.Time
 	if err == nil || errors.Is(err, madmin.ErrNotRecorded) {
 		return
 	}
-	fmt.Fprintln(stderr, cliframe.Fold(fmt.Sprintf("warning: user key %s... is revoked, but the issue record was not updated with it: %v", ShortKey(user), err)))
+	fmt.Fprintln(stderr, cliframe.Fold(fmt.Sprintf("warning: user key %s is revoked, but the issue record was not updated with it: %v", config.Clean(user), err)))
 }
 
 // RevokeTarget is a user key about to be revoked and the name to show for it in messages ("" shows the short key).
@@ -255,22 +255,22 @@ func CheckNotFutureIssued(ctx context.Context, a *madmin.Admin, targets []Revoke
 		times, found, err := a.IssuedHistoryByKey(ctx, t.Key)
 		var bad *madmin.MalformedIssuedAtError
 		if errors.As(err, &bad) {
-			return fmt.Errorf("user key %s...: its issue record has a missing or malformed issued_at (%q) in revision %d, so a future-dated credential cannot be ruled out; restore the record with `mashctl endpoint reissue <address> --out FILE --public-key FILE`, giving the endpoint's current public key file (the same key is recorded again) and run again; nothing was changed", ShortKey(t.Key), bad.Value, bad.Revision)
+			return fmt.Errorf("user key %s: its issue record has a missing or malformed issued_at (%q) in revision %d, so a future-dated credential cannot be ruled out; restore the record with `mashctl endpoint reissue <address> --out FILE --public-key FILE`, giving the endpoint's current public key file (the same key is recorded again) and run again; nothing was changed", config.Clean(t.Key), bad.Value, bad.Revision)
 		}
 		var incomplete *madmin.IncompleteHistoryError
 		if errors.As(err, &incomplete) {
-			return fmt.Errorf("user key %s...: a future-dated credential cannot be ruled out: its issued history cannot be shown to be complete (%d revisions are kept and the record may have dropped older ones before its history limit was raised); revoke the key by hand in the account JWT, only after checking where it was issued; nothing was changed", ShortKey(t.Key), incomplete.Retained)
+			return fmt.Errorf("user key %s: a future-dated credential cannot be ruled out: its issued history cannot be shown to be complete (%d revisions are kept and the record may have dropped older ones before its history limit was raised); revoke the key by hand in the account JWT, only after checking where it was issued; nothing was changed", config.Clean(t.Key), incomplete.Retained)
 		}
 		if err != nil {
-			return fmt.Errorf("user key %s...: its issue record could not be read (%v), so a future-dated credential cannot be ruled out; retry, and if the record is damaged restore it with `mashctl endpoint reissue <address>` (the same key is recorded again); nothing was changed", ShortKey(t.Key), err)
+			return fmt.Errorf("user key %s: its issue record could not be read (%v), so a future-dated credential cannot be ruled out; retry, and if the record is damaged restore it with `mashctl endpoint reissue <address>` (the same key is recorded again); nothing was changed", config.Clean(t.Key), err)
 		}
 		if !found {
-			fmt.Fprintln(stderr, cliframe.Fold(fmt.Sprintf("warning: user key %s... has no issue record, so a future-dated credential cannot be ruled out; revoking anyway", ShortKey(t.Key))))
+			fmt.Fprintln(stderr, cliframe.Fold(fmt.Sprintf("warning: user key %s has no issue record, so a future-dated credential cannot be ruled out; revoking anyway", config.Clean(t.Key))))
 			continue
 		}
 		who := t.Name
 		if who == "" {
-			who = ShortKey(t.Key) + "..."
+			who = config.Clean(t.Key)
 		}
 		if times.Max.After(at) {
 			if times.Max.Equal(times.Latest) {

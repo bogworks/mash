@@ -77,14 +77,18 @@ func headName(head, name string) string {
 	return head + " " + name
 }
 
-// headNameBody is headName followed by body: on the same line when that fits 80 columns, else on a line of its own
-// under the name, indented two spaces, with ": " dropped.
+// headNameBody is headName followed by body: on the same line when that fits 80 columns. Otherwise the body goes
+// into the headline (after the head, in brackets unless it starts "and ", folded if it is long) and the name stands
+// on a line of its own below it, indented two spaces, so that the body is never read as part of the name.
 func headNameBody(head, name, body string) string {
 	one := head + " " + name + sepFor(body) + body
 	if utf8.RuneCountInString(one) <= cliframe.FoldWidth {
 		return one
 	}
-	return cliframe.FoldAt(head+"\n  "+name+"\n  "+body, cliframe.FoldWidth, "  ")
+	if len(body) >= 4 && body[:4] == "and " {
+		return cliframe.Fold(head+" "+body) + "\n  " + name
+	}
+	return cliframe.Fold(head+" ("+body+")") + "\n  " + name
 }
 
 // sepFor is the glue between a name and the text after it: a space, or ": " for a list of changes.

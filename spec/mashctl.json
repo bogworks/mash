@@ -393,6 +393,21 @@
       ]
      },
      {
+      "name": "x-output-next",
+      "value": [
+       {
+        "case": "No admin credentials, the line passes 80 columns",
+        "text": "tls://localhost:4222: admin credentials are not set: set MASH_ADMIN_CREDS, or\n  \"admin_creds\" in config.json",
+        "stream": "stdout",
+        "exit": 1,
+        "issue": "#2421",
+        "note": "Standing order 18: nothing a person reads passes 80 columns. The line was 106 columns; it breaks at a space, at most 80 columns, and the next line is indented two spaces; no word is cut and none is left out. The wording is the one the line had. The JSON is unchanged.",
+        "replaces": "No admin credentials",
+        "verbatim": true
+       }
+      ]
+     },
+     {
       "name": "x-json",
       "value": {
        "server": "tls://localhost:4222",

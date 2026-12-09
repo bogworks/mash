@@ -186,7 +186,6 @@ func collectTargetWarnings(cfg config.Config, env func(string) string, stderr io
 			src, cur, key, fileVal, cur)))
 	}
 	if cfg.Source["servers"] == "MASH_SERVER" && env("MASH_LAUNCH_TOKEN") != "" {
-		fmt.Fprintln(stderr, cliframe.Fold(fmt.Sprintf("warning: MASH_LAUNCH_TOKEN is set, so this shell looks like it is inside a mash session, and %s (MASH_SERVER) is that session's own server.", maskURL(cfg.URL))))
-		fmt.Fprintln(stderr, cliframe.Fold("  To act on another server, run outside the session, or unset MASH_SERVER and the other MASH_* variables to use config.json."))
+		fmt.Fprintln(stderr, cliframe.Fold(fmt.Sprintf("warning: MASH_LAUNCH_TOKEN is set, so this shell looks like it is inside a mash session, and %s (MASH_SERVER) is that session's own server. To act on another server, run outside the session or with `env -u MASH_SERVER ...` (and the other MASH_* variables) and config.json.", maskURL(cfg.URL))))
 	}
 }

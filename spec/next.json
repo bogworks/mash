@@ -253,11 +253,11 @@
    "id": "wide-would-update",
    "where": "mashctl endpoint set / unset",
    "case": "--dry-run, the address is 64 characters",
-   "text": "Would update endpoint\n  <address>\n  role=builder\nNothing was changed.",
+   "text": "Would update endpoint (role=builder)\n  <address>\nNothing was changed.",
    "stream": "stdout",
    "exit": 0,
    "issue": "#2425",
-   "note": "Standing order 18: nothing a person reads passes 80 columns. The headline keeps a short form without the path or the name, and the full path or name goes on its own line below it, indented two spaces, whole and never cut. A path or name that fits on the one line keeps the one-line form (as in the specification's cases for a short path). <address> is a 64-character address, <dir> a long folder. The JSON is unchanged.",
+   "note": "Standing order 18: nothing a person reads passes 80 columns. The headline keeps a short form without the path or the name, and the full path or name goes on its own line below it, indented two spaces, whole and never cut. A path or name that fits on the one line keeps the one-line form (as in the specification's cases for a short path). <address> is a 64-character address, <dir> a long folder. The JSON is unchanged. What the command would do (the changes, or the empty inbox) stands in the headline, so that it is never read as part of the address; the address is the only thing on the line below.",
    "verbatim": true
   },
   {
@@ -275,11 +275,11 @@
    "id": "wide-would-delete",
    "where": "mashctl endpoint delete",
    "case": "--dry-run, the address is 64 characters",
-   "text": "Would delete endpoint\n  <address>\n  and its empty inbox",
+   "text": "Would delete endpoint and its empty inbox\n  <address>",
    "stream": "stdout",
    "exit": 0,
    "issue": "#2425",
-   "note": "Standing order 18: nothing a person reads passes 80 columns. The headline keeps a short form without the path or the name, and the full path or name goes on its own line below it, indented two spaces, whole and never cut. A path or name that fits on the one line keeps the one-line form (as in the specification's cases for a short path). <address> is a 64-character address, <dir> a long folder. The JSON is unchanged.",
+   "note": "Standing order 18: nothing a person reads passes 80 columns. The headline keeps a short form without the path or the name, and the full path or name goes on its own line below it, indented two spaces, whole and never cut. A path or name that fits on the one line keeps the one-line form (as in the specification's cases for a short path). <address> is a 64-character address, <dir> a long folder. The JSON is unchanged. What the command would do (the changes, or the empty inbox) stands in the headline, so that it is never read as part of the address; the address is the only thing on the line below.",
    "verbatim": true
   },
   {
@@ -297,22 +297,11 @@
    "id": "wide-bad-prefix",
    "where": "mashctl endpoint list",
    "case": "Not an owner or owner.group prefix",
-   "text": "error: not an owner or owner.group prefix (the value is not shown): write acme\n  or acme.demo\nhint: mashctl endpoint list --help",
+   "text": "error: not an owner or owner.group prefix (the value is not shown):\n  write acme or acme.demo\nhint: mashctl endpoint list --help",
    "stream": "stderr",
    "exit": 2,
    "issue": "#2421",
-   "note": "Standing order 18: nothing a person reads passes 80 columns. The text breaks at a space, at most 80 columns, and the lines after the first are indented two spaces; no word is cut and none is left out. The wording is the one the line had. The JSON is unchanged.",
-   "verbatim": true
-  },
-  {
-   "id": "wide-status-no-creds",
-   "where": "mashctl status",
-   "case": "No admin credentials",
-   "text": "tls://localhost:4222: admin credentials are not set: set MASH_ADMIN_CREDS, or\n  \"admin_creds\" in config.json",
-   "stream": "stdout",
-   "exit": 1,
-   "issue": "#2421",
-   "note": "Standing order 18: nothing a person reads passes 80 columns. The text breaks at a space, at most 80 columns, and the lines after the first are indented two spaces; no word is cut and none is left out. The wording is the one the line had. The JSON is unchanged.",
+   "note": "Standing order 18: nothing a person reads passes 80 columns. The text breaks at a space, at most 80 columns, and the lines after the first are indented two spaces; no word is cut and none is left out. The wording is the one the line had. The JSON is unchanged. The fold falls before the example, so that \"write acme or acme.demo\" stays whole.",
    "verbatim": true
   },
   {
@@ -374,11 +363,11 @@
    "id": "wide-session-warning",
    "where": "mashctl (any verb)",
    "case": "MASH_LAUNCH_TOKEN is set",
-   "text": "warning: MASH_LAUNCH_TOKEN is set, so this shell looks like it is inside a mash\n  session, and tls://env.example:4222 (MASH_SERVER) is that session's own\n  server.\n  To act on another server, run outside the session, or unset MASH_SERVER and\n  the other MASH_* variables to use config.json.",
+   "text": "warning: MASH_LAUNCH_TOKEN is set, so this shell looks like it is inside a mash\n  session, and tls://env.example:4222 (MASH_SERVER) is that session's own\n  server. To act on another server, run outside the session or with\n  `env -u MASH_SERVER ...` (and the other MASH_* variables) and config.json.",
    "stream": "stderr",
    "exit": 0,
    "issue": "#2421",
-   "note": "Standing order 18: nothing a person reads passes 80 columns. The text breaks at a space, at most 80 columns, and the lines after the first are indented two spaces; no word is cut and none is left out. The wording is the one the line had. The JSON is unchanged. The second sentence starts its own folded text.",
+   "note": "Standing order 18: nothing a person reads passes 80 columns. The text breaks at a space, at most 80 columns, and the lines after the first are indented two spaces; no word is cut and none is left out. The wording is the one the line had. The JSON is unchanged. The advice is the one the warning always gave: run outside the session or with `env -u MASH_SERVER ...` (and the other MASH_* variables) and config.json. The whole warning is one text and folds as one; a command in backquotes is not split.",
    "verbatim": true
   },
   {
@@ -390,6 +379,28 @@
    "exit": 1,
    "issue": "#2421",
    "note": "Standing order 18: nothing a person reads passes 80 columns. The text breaks at a space, at most 80 columns, and the lines after the first are indented two spaces; no word is cut and none is left out. The wording is the one the line had. The JSON is unchanged. The hint is the one command that works (ADR 0168): the variable the person sets is what they unset; the new name is in the error.",
+   "verbatim": true
+  },
+  {
+   "id": "wide-config-insecure-plaintext",
+   "where": "mashctl (any verb)",
+   "case": "The removed key insecure_plaintext is in config.json",
+   "text": "error: insecure_plaintext in config.json is no longer read;\n  set MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION=1 instead\nhint: remove insecure_plaintext from config.json;\n  use MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION=1",
+   "stream": "stderr",
+   "exit": 1,
+   "issue": "#2421",
+   "note": "Standing order 18: nothing a person reads passes 80 columns. The text breaks at a space, at most 80 columns, and the lines after the first are indented two spaces; no word is cut and none is left out. The wording is the one the line had. The JSON is unchanged. The hint is the shared text of the configuration loader, which does not change here: mashctl folds it at the semicolon, so that both halves stay whole; the variable to set is named in the error and in the hint.",
+   "verbatim": true
+  },
+  {
+   "id": "wide-name-rule-file-unreadable",
+   "where": "mashctl (any verb)",
+   "case": "The name rule file cannot be read, and its path is long",
+   "text": "error: name rule file\n  /srv/mash/rules/the-organization-wide-name-rules/current/name-rule.yaml\n  cannot be read: open\n  /srv/mash/rules/the-organization-wide-name-rules/current/name-rule.yaml\n  no such file or directory",
+   "stream": "stderr",
+   "exit": 1,
+   "issue": "#2421",
+   "note": "Standing order 18, a message with a path that does not fit where it stands. Each path goes whole on a line of its own, indented two spaces (the example path is 70 columns); the colon that followed a path is dropped, since the path stands alone, and the words after it start a new line. Nothing is cut. When the path is short the message stays one line, folded at a space: \"error: name rule file /short/n.yaml: cannot be read: open /short/n.yaml: no such\\n  file or directory\". The JSON is unchanged.",
    "verbatim": true
   },
   {
@@ -423,7 +434,7 @@
  },
  {
   "rule": "An action prints one line",
-  "detail": "Past tense, naming the thing, with a capital first letter and no full stop, in both tools: 'Created endpoint acme.demo.bob', 'Deleted endpoint acme.demo.bob', \"Mail sent (number 42 in acme.demo.alice's inbox)\". It does not print what another command already shows; it does print an identifier the person can get nowhere else, and the location of a file it wrote ('Credentials: <path>').",
+  "detail": "One line when it fits 80 columns, and folded when it would pass 80 (see \"A line is at most 80 columns\"). Past tense, naming the thing, with a capital first letter and no full stop, in both tools: 'Created endpoint acme.demo.bob', 'Deleted endpoint acme.demo.bob', \"Mail sent (number 42 in acme.demo.alice's inbox)\". It does not print what another command already shows; it does print an identifier the person can get nowhere else, and the location of a file it wrote ('Credentials: <path>').",
   "replaces": "An action prints one line"
  },
  {
@@ -433,7 +444,7 @@
  },
  {
   "rule": "A wrong command line gets one error line in a fixed form, and one hint",
-  "detail": "A missing argument: 'error: mash send needs <address>'. A bad value: 'error: --kind must be one of blocker, question, task, result, fyi' or 'error: --reply-to must be a whole number'. Two things that cannot go together: 'error: mash send takes the message text or --file, not both'. A command that does not exist: 'error: unknown command \"nope\"', in both tools. A flag that does not exist: 'error: unknown flag --x', in both tools, wherever it stands, with no hint (ADR 0168: a hint is a command that fixes the problem, or there is none). Where there is a hint it is a command that fixes the problem, not a pointer to --help. Exit 2, and nothing is attempted.",
+  "detail": "A missing argument: 'error: mash send needs <address>'. A bad value: 'error: --kind must be one of blocker, question, task, result, fyi' or 'error: --reply-to must be a whole number'. Two things that cannot go together: 'error: mash send takes the message text or --file, not both'. A command that does not exist: 'error: unknown command \"nope\"', in both tools. A flag that does not exist: 'error: unknown flag --x', in both tools, wherever it stands, with no hint (ADR 0168: a hint is a command that fixes the problem, or there is none). Where there is a hint it is a command that fixes the problem, not a pointer to --help. Exit 2, and nothing is attempted. The error line is one line when it fits 80 columns, and folds when it would pass 80 (see \"A line is at most 80 columns\").",
   "replaces": "A wrong command line gets one error line in a fixed form, and one hint"
  },
  {
@@ -447,7 +458,7 @@
  },
   {
    "rule": "A line is at most 80 columns",
-   "detail": "Nothing a person reads passes 80 columns, in text, on stdout and on stderr: an error, a warning, a hint line, an ordinary line. A message is reworded, or it is folded at a space with the next lines indented two spaces; a word is never cut and the sign … is never used to shorten. A message that names a file, a folder or an endpoint keeps a short headline without it, and the full path or name goes on its own line below, indented two spaces, whole, even when it alone passes the width. A command to paste (a hint, or the line that starts a session) stays on one line. A list is a plain table and is not folded: its lines keep one record each, as the rule \"A list is a plain table\" says. The JSON does not change: an error keeps its one-line message."
+   "detail": "Nothing a person reads passes 80 columns, in text, on stdout and on stderr: an error, a warning, a hint line, an ordinary line. A message is reworded, or it is folded at a space with the next lines indented two spaces; a word is never cut and the sign … is never used to shorten. When the one line would pass 80 columns, the sentence is folded at a space and a path goes on a line of its own, indented two spaces, whole, even when it alone passes the width; a line that fits stays one line. A command to paste (a hint, or the line that starts a session) stays on one line. A list is a plain table and is not folded: its lines keep one record each, as the rule \"A list is a plain table\" says. The JSON does not change: an error keeps its one-line message."
   }
  ]
 }

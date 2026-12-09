@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
@@ -144,5 +145,36 @@ func TestWidthInitSetupFile(t *testing.T) {
 	} {
 		so, se, _ := run()
 		wideLines(t, so, se)
+	}
+}
+
+// The session warning keeps the advice it always gave, with its `env -u` command whole, and folds as one text.
+func TestSessionWarningFoldsAsOneText(t *testing.T) {
+	cfg, env := loadCfg(t, "", map[string]string{"MASH_SERVER": "tls://env.example:4222", "MASH_ENDPOINT": "o.dev.x", "MASH_LAUNCH_TOKEN": "x"})
+	var b bytes.Buffer
+	announceTarget(cfg, env, &b, false)
+	want := "warning: MASH_LAUNCH_TOKEN is set, so this shell looks like it is inside a mash\n" +
+		"  session, and tls://env.example:4222 (MASH_SERVER) is that session's own\n" +
+		"  server. To act on another server, run outside the session or with\n" +
+		"  `env -u MASH_SERVER ...` (and the other MASH_* variables) and config.json.\n"
+	if b.String() != want {
+		t.Errorf("got:\n%s\nwant:\n%s", b.String(), want)
+	}
+}
+
+// The qualifier of a dry run stands in the headline; the address stands alone on the line below it.
+func TestHeadNameBodyQualifierInHeadline(t *testing.T) {
+	name := wideAddr()
+	for _, c := range []struct{ head, body, want string }{
+		{"Would delete endpoint", "and its empty inbox", "Would delete endpoint and its empty inbox\n  " + name},
+		{"Would update endpoint", "role=builder", "Would update endpoint (role=builder)\n  " + name},
+		{"Would update endpoint", "role", "Would update endpoint (role)\n  " + name},
+	} {
+		if got := headNameBody(c.head, name, c.body); got != c.want {
+			t.Errorf("got %q, want %q", got, c.want)
+		}
+	}
+	if got := headNameBody("Would delete endpoint", "o.g.b", "and its empty inbox"); got != "Would delete endpoint o.g.b and its empty inbox" {
+		t.Errorf("a short address keeps one line: %q", got)
 	}
 }

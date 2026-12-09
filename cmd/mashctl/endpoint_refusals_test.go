@@ -405,7 +405,11 @@ func wideLines(t *testing.T, outs ...string) {
 
 // unfold joins the lines that continue a folded `error:` or `warning:` message (two spaces, then text) into one line,
 // so that a test reads the words and not where they fell.
-func unfold(s string) string {
+func unfold(s string) string { return unfoldFrom(s, true) }
+
+// unfoldFrom is unfold; withURL says whether a line that starts with a server address also starts a message that
+// continues (the status line of a server does).
+func unfoldFrom(s string, withURL bool) string {
 	var out []string
 	in := false // the previous line is a message or a continuation of one
 	for _, l := range strings.Split(s, "\n") {
@@ -414,7 +418,7 @@ func unfold(s string) string {
 			out[len(out)-1] += " " + strings.TrimSpace(l)
 			continue
 		}
-		in = strings.HasPrefix(l, "error: ") || strings.HasPrefix(l, "warning: ") || strings.Contains(l, "://") && !strings.HasPrefix(l, " ")
+		in = strings.HasPrefix(l, "error: ") || strings.HasPrefix(l, "warning: ") || withURL && strings.Contains(l, "://") && !strings.HasPrefix(l, " ")
 		out = append(out, l)
 	}
 	return strings.Join(out, "\n")
