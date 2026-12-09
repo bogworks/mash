@@ -130,7 +130,16 @@ func (d *deployment) killedApply(ctx context.Context, t *testing.T, file string,
 		// now), the kill is not a kill before the push and this attempt does not test what the cases claim. Give a push
 		// in flight a moment, then require that no server holds the pending generation (else the run says so and fails).
 		time.Sleep(time.Second)
-		if v := d.shown(ctx, t); v.PendingGeneration != nil && v.ServersOnTarget > 0 {
+		// a view whose probe failed reports 0 servers on the generation, which would pass the check below: ask until it asked them all
+		v := d.shown(ctx, t)
+		for i := 1; i < 5 && !(v.ServersAsked && v.ServersComplete); i++ {
+			time.Sleep(2 * time.Second)
+			v = d.shown(ctx, t)
+		}
+		if !(v.ServersAsked && v.ServersComplete) {
+			t.Fatalf("the servers could not be asked after 5 tries, so this run cannot say whether the push was taken before the kill")
+		}
+		if v.PendingGeneration != nil && v.ServersOnTarget > 0 {
 			// a retry cannot follow: the pending record is now another file's, and the next apply would refuse it
 			t.Fatalf("a server already holds generation %d: the push was taken before the kill, so this run did not test a kill before the push; run it again", gen)
 		}
