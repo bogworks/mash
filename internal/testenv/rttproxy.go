@@ -15,14 +15,16 @@ import (
 // RTTProxy is a TCP proxy between a NATS client and the test server that counts the client's dependent round trips.
 //
 // A wave is a group of client requests that could all have been sent without waiting for each other: a client
-// request (CONNECT, PUB, HPUB) that follows a server response (INFO, PONG, MSG, HMSG) delivered since the previous
-// wave began starts a new one. Requests pipelined in one go are one wave however many there are, and one that waits
-// for an answer is the next. The count is the number of times the client waited on the network, so it does not depend
-// on how fast the machine is, only on the order of the protocol.
+// request (CONNECT, PUB, HPUB, or a PING, which is a flush) that follows a server response (INFO, PONG, MSG, HMSG)
+// delivered since the previous wave began starts a new one. Requests pipelined in one go are one wave however many
+// there are, and one that waits for an answer is the next. The count is the number of times the client waited on
+// the network, so it does not depend on how fast the machine is, only on the order of the protocol.
 //
 // Every PONG counts as a response, so a command that publishes, flushes, waits for the PONG and then sends is a real
-// round trip. A flush with no PUB since the last boundary (SUBs, then a PING) is not counted: PING and SUB are not
-// requests here, so its wait has no wave of its own.
+// round trip. A flush counts the same way: a PING after a response starts a wave, recorded as subject "PING", so SUBs
+// followed by a flush (what a service start does) are one wave. SUB alone is not a request, it waits on nothing. The
+// PING nats.go pipelines with CONNECT joins CONNECT's wave and adds none. An unprompted PING (the ping timer, minutes
+// apart) would add a wave only if it came after a response, which a command lasting seconds does not reach.
 // A later INFO, after the client's CONNECT, does not: it is the server announcing something, and no client waits on it.
 //
 // A server frame can still land in the middle of a pipelined burst (a flush's PONG, a loopback MSG) and split it. So
@@ -252,7 +254,7 @@ func (p *RTTProxy) noteOn(c *rttConn, f frame, fromClient bool) {
 		switch f.verb {
 		case "CONNECT":
 			c.connected = true
-		case "PUB", "HPUB":
+		case "PUB", "HPUB", "PING":
 		default:
 			return
 		}

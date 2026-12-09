@@ -133,3 +133,30 @@ func TestAsyncInfoIsNotAResponse(t *testing.T) {
 		t.Fatalf("%d waves, want 1\n%s", got, p.Describe())
 	}
 }
+
+// SUBs then a flush (what a service start does) are a request: the PING after a response starts a wave of its own,
+// and the handshake's PING, pipelined with CONNECT, adds none.
+func TestFlushAfterSubsIsAWave(t *testing.T) {
+	now := time.Unix(1000, 0)
+	p := &RTTProxy{sinceWave: true, oneWay: 20 * time.Millisecond, now: func() time.Time { return now }}
+	p.note(frame{verb: "INFO"}, false)
+	p.note(frame{verb: "CONNECT"}, true)
+	p.note(frame{verb: "PING"}, true) // pipelined with CONNECT
+	if got := p.Waves(); got != 1 {
+		t.Fatalf("%d waves after the handshake, want 1\n%s", got, p.Describe())
+	}
+	now = now.Add(40 * time.Millisecond)
+	p.note(frame{verb: "PONG"}, false)
+	p.note(frame{verb: "SUB"}, true)
+	p.note(frame{verb: "SUB"}, true)
+	if got := p.Waves(); got != 1 {
+		t.Fatalf("%d waves after SUBs, want 1 (a SUB is not a request)\n%s", got, p.Describe())
+	}
+	p.note(frame{verb: "PING"}, true) // the flush
+	now = now.Add(40 * time.Millisecond)
+	p.note(frame{verb: "PONG"}, false) // a round trip later
+	p.note(frame{verb: "PUB", subject: "a"}, true)
+	if got := p.Waves(); got != 3 || !strings.Contains(p.Describe(), "PING\n") {
+		t.Fatalf("%d waves, want 3 (connect, flush, a)\n%s", got, p.Describe())
+	}
+}
