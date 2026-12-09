@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"slices"
 	"sort"
 	"strings"
@@ -214,7 +215,8 @@ func planServers(file string, res policycheck.Result, low *policycheck.Lowering,
 	unchanged := prevC != nil && listset.DigestCompiled(prevC) == listset.DigestCompiled(nextC)
 	dryLimits := limits
 	if unchanged {
-		dryLimits = nil
+		// DryRun with no servers checks the nats-server defaults, so say plainly that nothing limits this file.
+		dryLimits = []listset.ServerLimits{{Server: "unchanged", MaxConnectLine: math.MaxInt32, MaxAccountJWT: math.MaxInt32}}
 	}
 	plan := listset.DryRun(inForce, next, dryLimits)
 	if ap != nil {
