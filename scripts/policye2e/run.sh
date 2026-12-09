@@ -104,6 +104,14 @@ run() {
 		echo "run.sh: E2E_RUN=$E2E_RUN selected no test" >&2
 		rc=1
 	fi
+	# E2E_RUN with a '/' names subtests: the parent running is not enough, a "=== RUN" line must reach that depth
+	if [ -n "${E2E_RUN:-}" ] && [ "$rc" = 0 ] && [[ "$E2E_RUN" == */* ]]; then
+		slashes=${E2E_RUN//[^\/]/}
+		if ! awk -v n="${#slashes}" '/^=== RUN   / { s = $0; sub(/^=== RUN   /, "", s); if (gsub(/\//, "/", s) >= n) f = 1 } END { exit !f }' "$W/test.log"; then
+			echo "run.sh: E2E_RUN=$E2E_RUN selected no test" >&2
+			rc=1
+		fi
+	fi
 	if [ "$rc" != 0 ]; then
 		echo "RESULT: FAIL (exit $rc)"
 	elif [ -n "${E2E_RUN:-}" ]; then

@@ -449,3 +449,79 @@ func TestCheckMinimalFileUsesConfiguredOwner(t *testing.T) {
 		t.Errorf("exit %d: %q", code, errb)
 	}
 }
+
+// The contract's check examples are the program's output: these two files print, line for line, what the contract shows
+// for bad.json and notes.json (stderr, then the summary on stdout).
+const contractBadFile = `{
+  "schema": "mash.groups/1",
+  "owner": "acme",
+  "rules": [
+    { "verb": ["mail", "prompt"], "from": "ops", "to": "dev" },
+    { "verbs": ["mail"], "from": "acme.ops", "to": "dev" }
+  ],
+  "exceptions": [
+    { "from": "acme.ops.alice", "to": "globex.ops.zoe", "effect": "allow",
+      "note": "shared on-call bridge" }
+  ]
+}
+`
+
+const contractNotesFile = `{
+  "schema": "mash.groups/1",
+  "owner": "acme",
+  "rules": [
+    { "verbs": ["mail"], "from": "ops", "to": "dev" },
+    { "verbs": ["mail"], "from": "ops", "to": "dev" },
+    { "verbs": ["mail"], "from": "dev", "to": "ops", "effect": "deny" }
+  ],
+  "exceptions": [
+    { "from": "acme.dev.bob", "to": "acme.ops.eve", "effect": "allow" },
+    { "from": "acme.dev.carol", "to": "acme.ops.dave", "effect": "allow" },
+    { "from": "acme.dev.carol", "to": "acme.ops.dave", "effect": "deny" }
+  ]
+}
+`
+
+// contractExample returns the lines the contract prints under "$ mashctl policy check <file>", up to the next blank line.
+func contractExample(t *testing.T, contractPath, file string) []string {
+	t.Helper()
+	raw, err := os.ReadFile(contractPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	in := false
+	for _, l := range strings.Split(string(raw), "\n") {
+		switch {
+		case strings.HasPrefix(l, "$ mashctl policy check "+file+" "):
+			in = true
+		case in && (l == "" || strings.HasPrefix(l, "```")):
+			return got
+		case in:
+			got = append(got, l)
+		}
+	}
+	t.Fatalf("the contract has no example for policy check %s", file)
+	return nil
+}
+
+func TestPolicyCheckPrintsTheContractExamples(t *testing.T) {
+	contractPath, err := filepath.Abs(filepath.Join("..", "..", "contracts", "0.6.0-security-policy.md")) // before the env changes folder
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		file, body string
+		code       int
+	}{{"bad.json", contractBadFile, 1}, {"notes.json", contractNotesFile, 0}} {
+		p := newPolicyEnv(t)
+		p.file(c.file, c.body)
+		out, errb, code := p.run("policy", "check", c.file)
+		got := strings.Split(strings.TrimRight(errb+out, "\n"), "\n")
+		want := contractExample(t, contractPath, c.file)
+		// the diagnostics go to stderr and the one summary line to stdout; the exit codes are the headings'
+		if code != c.code || strings.Count(out, "\n") != 1 || strings.Join(got, "\n") != strings.Join(want, "\n") {
+			t.Errorf("%s: the program prints\n%s\nthe contract shows\n%s", c.file, strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
+	}
+}
