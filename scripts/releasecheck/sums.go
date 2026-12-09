@@ -52,7 +52,7 @@ const signerPrincipal = "release"
 var sumsLine = regexp.MustCompile(`^([0-9a-f]{64}) [ *]([^ ]+)$`)
 
 // checkSumEntries holds every line of SHA256SUMS to the hash of our own fresh build of X for that target (hashes, made
-// by buildFresh from the tagged commit). A malformed line, a duplicate name, a name that is not mash-<os>-<arch> or mashctl-<os>-<arch> of a
+// by buildFresh from the tagged commit). A malformed line, a duplicate name, a name that is not mash-<os>-<arch>, mashctl-<os>-<arch> or mash-mail-<os>-<arch> of a
 // release target, a digest that differs from our build, a listed name that is not attached (or is attached with
 // another digest) and an attached mash-* asset that is not listed are each refused; so is a target the sums omit.
 // The two scripts, the SBOMs and the SLSA provenance (release.CIAssetNames(version)) must be listed too; their digests are the attached ones.
@@ -87,7 +87,7 @@ func checkSumEntries(version string, sums []byte, have map[string]string, hashes
 		}
 		t, ok := byName[name]
 		if !ok {
-			return fmt.Errorf("SHA256SUMS lists %s, which is neither mash-<os>-<arch> nor mashctl-<os>-<arch> of a release target, nor one of the release's scripts, an SBOM or the provenance", name)
+			return fmt.Errorf("SHA256SUMS lists %s, which is none of mash-<os>-<arch>, mashctl-<os>-<arch> and mash-mail-<os>-<arch> of a release target, nor one of the release's scripts, an SBOM or the provenance", name)
 		}
 		if want := hashes[t]; hash != want {
 			return fmt.Errorf("SHA256SUMS lists %s as sha256:%s, a fresh reproducible build of X gives sha256:%s", name, hash, want)
@@ -475,7 +475,7 @@ func keylessSums(o Options, tag, x string, have map[string]string, hashes map[re
 	return nil
 }
 
-// verifyAttestations downloads each of the eight binaries (mash and mashctl) and the two scripts from the release into a temporary directory and runs
+// verifyAttestations downloads each of the twelve binaries (mash, mashctl and mash-mail) and the two scripts from the release into a temporary directory and runs
 // `gh attestation verify <file>` on it, pinned to the release repository o.GHRepo, its release.yml and the tag (attestFlags: the repository, the workflow, the tag and the commit x). A binary
 // with no attestation, or one that does not verify, is refused naming it (exit 3); a download that fails is the
 // gate's (could not decide). It keeps a draft that release.yml's attest job never saw (an older one, or one made by

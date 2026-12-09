@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -16,7 +17,7 @@ import (
 
 // The unlinked step (see unlinkedLabel): no policy-engine package is linked into the released programs, in any version.
 // internal/policy, the size constants, is allowed; every other package of the engine is refused wherever it appears in
-// the dependencies of cmd/mash or cmd/mashctl. The same step refuses the synadia-agents.go caller and host packages in
+// the dependencies of cmd/mash, cmd/mashctl or cmd/mash-mail. The same step refuses the synadia-agents.go caller and host packages in
 // every version: mash does not link them. internal/sapsdk and the SDK identity package are refused too, in
 // every candidate below 0.6.0 (REQ-009): they are allowed only from the switch-on release, 0.6.0 or later. The SDK root
 // package is always allowed.
@@ -105,7 +106,7 @@ func matchesAny(path string, list []string) bool {
 
 // unlinkedLabel names the unlinked step; the reasons from refusalReason carry the detail. The step's label and its error
 // both use it.
-const unlinkedLabel = "no refused package is linked into mash or mashctl"
+const unlinkedLabel = "no refused package is linked into mash, mashctl or mash-mail"
 
 // refusalReason says why a refused package may not be linked.
 func refusalReason(pkg string) string {
@@ -187,10 +188,18 @@ func modulePath(ctx context.Context, dir string) (string, error) {
 	return m, nil
 }
 
-// goListDeps runs `go list -deps` of the two released programs under dir, in the release build environment for
+// goListDeps runs `go list -deps` of the released programs under dir, in the release build environment for
 // goos/goarch. The release build passes no -tags, so neither does this.
 func goListDeps(ctx context.Context, dir, goos, goarch string) (string, error) {
-	cmd := exec.CommandContext(ctx, "go", "list", "-deps", "./cmd/mash", "./cmd/mashctl")
+	args := []string{"list", "-deps"}
+	for _, p := range release.Programs {
+		// A program whose source is not in this tree (a tree that has none yet) has nothing to list; building it is
+		// refused where the release builds it.
+		if _, err := os.Stat(filepath.Join(dir, "cmd", p)); err == nil || p == "mash" || p == "mashctl" {
+			args = append(args, "./cmd/"+p)
+		}
+	}
+	cmd := exec.CommandContext(ctx, "go", args...)
 	cmd.Dir = dir
 	cmd.Env = release.BuildEnv(os.Environ(), goos, goarch)
 	var stdout, stderr bytes.Buffer

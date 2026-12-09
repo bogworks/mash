@@ -11,7 +11,7 @@
 // It verifies the candidate is on main of the release repository; CI's check runs on X succeeded; X builds, from
 // fresh clones in different directories, to identical bytes whose `version` line is exactly "mash v<version> (<first 7 characters of X>)".
 // With --assets it verifies the remote tag v<version> is annotated, signed by a key this machine trusts and points at
-// X, and that the draft release carries exactly the eight binaries (mash and mashctl), the two scripts and SHA256SUMS, each equal to our own build of X.
+// X, and that the draft release carries exactly the twelve binaries (mash, mashctl and mash-mail), the two scripts and SHA256SUMS, each equal to our own build of X.
 // It then signs SHA256SUMS (ssh-keygen -Y sign, namespace mash-release) after checking every line against those builds, verifies
 // the signature against ci/release.allowed_signers at X and uploads SHA256SUMS.sig; RELEASE_SIGNING_KEY names the key (the one that signs the tag).
 // With --consumer (maintainers only: needs a downstream consumer's checkout) it also runs that checkout's own check of mash against X, as its .mash-consumer-check manifest directs (docs/release.md): opt-in, as it can take 30+ minutes.
@@ -866,7 +866,7 @@ func releaseSignersFile(signers, fp string) (string, error) {
 }
 
 // checkAssets verifies the draft release for v<version> belongs to X: the tag is annotated, signed by a trusted key and
-// points at X (and still does after the assets were read), and the release carries exactly the eight binaries and
+// points at X (and still does after the assets were read), and the release carries exactly the twelve binaries and
 // SHA256SUMS, each equal to our own fresh build of X for that target.
 func checkAssets(ctx context.Context, o Options) error { return checkAssetsRecord(ctx, o, nil) }
 

@@ -4,7 +4,7 @@
 # Builds the candidate <commit> twice, each time from a fresh clone in a different directory, with the release recipe
 # (scripts/buildrelease), and publishes <outfile> only if both builds print a valid SHA-256 and the two are equal.
 # Used by release.yml and ci.yml, so the CI signal and the release build are the same check. "-" for goos and goarch
-# builds for the host. program is mash (default) or mashctl; the caller names <outfile>. WORKSPACE (default: this repository) is where the commit lives; BUILDRELEASE (default: built
+# builds for the host. program is mash (default), mashctl or mash-mail; the caller names <outfile>. WORKSPACE (default: this repository) is where the commit lives; BUILDRELEASE (default: built
 # from WORKSPACE) overrides the build tool, for tests.
 set -euo pipefail
 goos=${1:?goos}; goarch=${2:?goarch}; version=${3:?version}; commit=${4:?commit}; out=${5:?outfile}; program=${6:-mash}

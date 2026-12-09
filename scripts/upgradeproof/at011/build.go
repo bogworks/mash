@@ -12,7 +12,7 @@ import (
 	"github.com/bogworks/mash/internal/release"
 )
 
-// candidateSet is the candidate release as the proof builds it: the eight binaries, the scripts the release carries,
+// candidateSet is the candidate release as the proof builds it: the twelve binaries, the scripts the release carries,
 // and the SHA256SUMS a release would publish for them, all in dir, the directory the mirror serves.
 type candidateSet struct {
 	dir      string
@@ -63,7 +63,7 @@ func (r *runner) checkoutSource(src string) error {
 	return nil
 }
 
-// buildCandidate builds the eight binaries with buildrelease (the release's own build), writes the scripts and the
+// buildCandidate builds the twelve binaries with buildrelease (the release's own build), writes the scripts and the
 // SHA256SUMS the release would publish, and returns the set.
 func (r *runner) buildCandidate(src, dir string) (*candidateSet, error) {
 	env := r.baseEnv()

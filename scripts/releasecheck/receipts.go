@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/bogworks/mash/internal/release"
 )
 
 // The REQ-019 gate check: the upgrade proofs (AT-011, AT-012) are bound to the candidate. The gate computes what a
@@ -114,7 +116,7 @@ type Receipt struct {
 type Expected struct {
 	Commit      string
 	Platforms   []Platform
-	Executables []Exec // mash and mashctl on every platform (the eight binaries)
+	Executables []Exec // mash and mashctl on every platform (the upgrade-proof executables; release.UpgradePrograms)
 	InstallSHA  string
 	SumsSHA     string
 	PrevVersion string
@@ -129,7 +131,9 @@ type Expected struct {
 
 var hex64 = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
-var executableNames = []string{"mash", "mashctl"}
+// executableNames are the executables an upgrade-proof receipt covers: those with a previous release to upgrade from
+// (release.UpgradePrograms). mash-mail is built and checked in every other way, but has nothing to upgrade from yet.
+var executableNames = release.UpgradePrograms
 
 // validate reports what is missing or malformed in the Expected itself; with any problem here the gate cannot pass.
 func (exp Expected) validate(line proofLine) []string {

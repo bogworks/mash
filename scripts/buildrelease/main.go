@@ -1,6 +1,6 @@
-// Command buildrelease builds mash (or mashctl, with -cmd) exactly as a release does and prints "<sha256>  <path>".
+// Command buildrelease builds mash (or mashctl or mash-mail, with -cmd) exactly as a release does and prints "<sha256>  <path>".
 //
-//	buildrelease -src <clone> -out <file> -goos linux -goarch arm64 -version 0.1.0 -commit <X> [-cmd mashctl]
+//	buildrelease -src <clone> -out <file> -goos linux -goarch arm64 -version 0.1.0 -commit <X> [-cmd mashctl|mash-mail]
 package main
 
 import (
@@ -26,7 +26,7 @@ func run(args []string, stdout io.Writer) error {
 	out := fs.String("out", "", "output file (required)")
 	goos := fs.String("goos", "", "target GOOS (default: the host's)")
 	goarch := fs.String("goarch", "", "target GOARCH (default: the host's)")
-	program := fs.String("cmd", "mash", "program to build: mash or mashctl")
+	program := fs.String("cmd", "mash", "program to build: mash, mashctl or mash-mail")
 	version := fs.String("version", "", "release version, without the leading v (required)")
 	commit := fs.String("commit", "", "candidate commit (required)")
 	if err := fs.Parse(args); err != nil {
