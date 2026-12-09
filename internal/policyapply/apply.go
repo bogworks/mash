@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"sort"
 	"strings"
@@ -217,13 +218,17 @@ func Apply(ctx context.Context, req ApplyRequest, deps ApplyDeps) (Status, error
 	}
 	ls := req.ListSet
 	ls.Base = cur.Generation
+	// Unchanged content is never size-checked (the run and mashctl policy plan skip it): count no revocations and
+	// check it against no limit. DryRun with no servers would substitute the nats-server defaults, so the limits
+	// are one server that cannot be exceeded.
+	limits := deps.ServerLimits
 	if prev != nil {
-		// Unchanged content is never size-checked (the run and mashctl policy plan skip it): count no revocations.
 		if t, err := listset.Compile(ls); err == nil && listset.DigestCompiled(prev) == listset.DigestCompiled(t) {
 			revocations = 0
+			limits = []listset.ServerLimits{{Server: "unchanged", MaxConnectLine: math.MaxInt32, MaxAccountJWT: math.MaxInt32}}
 		}
 	}
-	plan := listset.DryRunRevoking(prevLS, ls, deps.ServerLimits, revocations)
+	plan := listset.DryRunRevoking(prevLS, ls, limits, revocations)
 	if req.OnPlan != nil {
 		req.OnPlan(plan)
 	}

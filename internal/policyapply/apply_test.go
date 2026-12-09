@@ -597,3 +597,47 @@ func TestApplyUnchangedSizeIgnoresInForceRevocations(t *testing.T) {
 		}
 	}
 }
+
+// A server limit that has fallen below the estimate refuses a changed list set at the size stage, but never the
+// content in force (#2404): that is proved unchanged, and nothing is pushed.
+func TestApplyUnchangedIgnoresServerLimits(t *testing.T) {
+	w := newWorld(t)
+	set := set1()
+	limits := []listset.ServerLimits{{Server: "tiny", MaxConnectLine: 300}}
+	for _, dry := range []bool{true, false} {
+		cluster := newCluster(w.j1, w.servers...)
+		prober := fakeProber{cluster: cluster, byGen: map[uint64]*listset.Compiled{1: w.c1, 2: w.c2}, allow: map[string]bool{}}
+		l := NewMemLedgerWith(w.rec1(), InForceDetail{JWT: w.j1, ListSet: &set})
+		in := w.run(l, set1(), "bytes-1")
+		deps := ApplyDeps{
+			Ledger: l, Cluster: cluster, Prober: prober, Witnesses: w.wit, Signer: in.Signer,
+			Account: w.k.acctPub, Trust: w.k.trust(t), Signers: w.k.signers, Now: fixedNow, ServerLimits: limits,
+		}
+		req := ApplyRequest{ListSet: set1(), Received: []byte("bytes-1"), DryRun: dry}
+		st, err := Apply(context.Background(), req, deps)
+		want := StateUnchanged
+		if dry {
+			want = StateDryRun
+		}
+		if err != nil || st.State != want || len(st.Refusals) != 0 || len(cluster.pushes) != 0 {
+			t.Errorf("dry %v: want state %v, no error, no pushes, got %+v (err %v, pushes %d)", dry, want, st, err, len(cluster.pushes))
+		}
+	}
+}
+
+func TestApplyChangedStillRefusedByServerLimits(t *testing.T) {
+	w := newWorld(t)
+	set := set1()
+	l := NewMemLedgerWith(w.rec1(), InForceDetail{JWT: w.j1, ListSet: &set})
+	in := w.run(l, set2(), "bytes-2")
+	deps := ApplyDeps{
+		Ledger: l, Cluster: w.cluster, Prober: w.prober, Witnesses: w.wit, Signer: in.Signer,
+		Account: w.k.acctPub, Trust: w.k.trust(t), Signers: w.k.signers, Now: fixedNow,
+		ServerLimits: []listset.ServerLimits{{Server: "tiny", MaxConnectLine: 300}},
+	}
+	st, err := Apply(context.Background(), applyReq(), deps)
+	var r *Refusals
+	if !errors.As(err, &r) || st.State != StateRefused || len(st.Refusals) == 0 || st.Refusals[0].Stage != listset.StageSize || len(w.cluster.pushes) != 0 {
+		t.Fatalf("want a size refusal, got %+v (err %v)", st, err)
+	}
+}
