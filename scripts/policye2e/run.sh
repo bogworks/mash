@@ -20,6 +20,7 @@
 #   E2E_SETUP_SCRIPT   scripts/mash-local-nats-setup.sh (default: the one next to this tree)
 #   E2E_GO_BIN         a directory holding go, put on PATH when go is not already there (default /usr/local/go/bin);
 #                      build, all, and run without a prebuilt $E2E_BIN/policye2e.test need go, else run.sh exits 2
+#   E2E_RUN            a go test -run pattern, to run some tests only (default: all)
 #   E2E_COMMIT         the commit under test (default: git rev-parse HEAD of this tree)
 #
 # On the VMs (the Debian nats-server.service on 4222 is left alone; the setup script picks a free port):
@@ -81,10 +82,10 @@ run() {
 	: >"$E2E_RECEIPT"
 	local rc
 	if [ -x "$bin/policye2e.test" ]; then
-		"$bin/policye2e.test" -test.v -test.timeout 40m 2>&1 | tee "$W/test.log"
+		"$bin/policye2e.test" -test.v -test.timeout 40m ${E2E_RUN:+-test.run "$E2E_RUN"} 2>&1 | tee "$W/test.log"
 		rc=${PIPESTATUS[0]}
 	else
-		(set -o pipefail; cd "$SRC" && go test -tags e2e -count=1 -v -timeout 40m ./scripts/policye2e 2>&1 | tee "$W/test.log")
+		(set -o pipefail; cd "$SRC" && go test -tags e2e -count=1 -v -timeout 40m ${E2E_RUN:+-run "$E2E_RUN"} ./scripts/policye2e 2>&1 | tee "$W/test.log")
 		rc=$?
 	fi
 	# the receipt must hold no seed and no JWT
@@ -93,7 +94,7 @@ run() {
 		rc=1
 	fi
 	echo "receipt: $E2E_RECEIPT"
-	grep -E '^(PASS|FAIL|SKIP):' "$E2E_RECEIPT" || true
+	grep -E '^(PASS|FAIL|SKIP)( \(extra\))?:' "$E2E_RECEIPT" || true
 	if [ "$rc" != 0 ]; then echo "RESULT: FAIL (exit $rc)"; else echo "RESULT: PASS"; fi
 	return "$rc"
 }
