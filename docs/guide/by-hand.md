@@ -29,11 +29,11 @@ An example of the output (your versions may differ):
 
 ```
 install.sh: OK
-Fetching mash, mashctl and mash-mail from the v0.5.10 release: https://github.com/bogworks/mash/releases/download/v0.5.10
+Fetching mash, mashctl and mash-mail from the v0.6.4 release: https://github.com/bogworks/mash/releases/download/v0.6.4
 warning: gh not found: checked checksums only, not verified
-Installed mash v0.5.10 (<commit>) in ~/.local/bin
-Installed mashctl v0.5.10 (<commit>) in ~/.local/bin
-Installed mash-mail from v0.5.10 in ~/.local/bin
+Installed mash v0.6.4 (<commit>) in ~/.local/bin
+Installed mashctl v0.6.4 (<commit>) in ~/.local/bin
+Installed mash-mail from v0.6.4 in ~/.local/bin
 ~/.local/bin is not on your PATH; add it to use mash
 ```
 
