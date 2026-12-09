@@ -84,7 +84,7 @@
    "exit": 0,
    "issue": "#2314",
    "verbatim": true,
-   "note": "REQ-011 and #2363: a server limit has fallen below the estimate (here a 300 byte connect line on nats1), yet the plan of the file in force is not refused, since apply proves the generation again and signs no JWT (listset.DryRunUnchanged, #2405). Exit 0 and the same text as nothing differs. A changed file under the same limit is still refused on size (see the report: its [size] lines are over 80 columns and have no item here). Server list line shows an example address; the program prints the server it asked."
+   "note": "REQ-011 and #2363: a server limit has fallen below the estimate (here a 300 byte connect line on nats1), yet the plan of the file in force is not refused, since apply proves the generation again and signs no JWT (listset.DryRunUnchanged, #2405). Exit 0 and the same text as nothing differs. A changed file under the same limit is still refused on size (see policy-plan-refused-size). Server list line shows an example address; the program prints the server it asked."
   },
   {
    "id": "policy-plan-cutoff-warning",
@@ -128,7 +128,7 @@
    "exit": 1,
    "issue": "#2314",
    "verbatim": true,
-   "note": "REQ-012 and ADR 0062: a sender whose user JWT, with the 346 bytes of connect options, would not fit a server's connect line (4096 bytes by default) is refused before anything is pushed; exit 1, nothing on stdout, nothing changed. The `[size]` line is context: it wraps at 79 columns with a 4-space continuation. No line passes 80 columns (standing order 18). When the account JWT itself is over the limit the headline is the contract's `the account that holds OWNER is full (needs N KiB of LIMIT KiB)` line instead. `apply` prints the same `[size]` line under `not applied: policy.json refused; nothing was changed`."
+   "note": "REQ-012 and ADR 0062: a sender whose user JWT, with the 346 bytes of connect options, would not fit a server's connect line (4096 bytes by default) is refused before anything is pushed; exit 1, nothing on stdout, nothing changed. The `[size]` line is context: it wraps at 79 columns with a 4-space continuation. No line passes 80 columns (standing order 18). When the account JWT itself is over the limit the headline is the contract's `the account that holds OWNER is full (needs N KiB of LIMIT KiB)` line instead. `apply` plans first, so it prints the same text; the engine's own `not applied:` form appears only when the engine itself refuses."
   },
   {
    "id": "policy-plan-refused-inbox",
@@ -139,7 +139,7 @@
    "exit": 1,
    "issue": "#2314",
    "verbatim": true,
-   "note": "REQ-012: a change that adds an address with no inbox yet, or a suspended one, is refused before anything is pushed (ADR 0122); exit 1, nothing on stdout, nothing changed. A suspended inbox is named first, then a missing one; up to three addresses are named, the rest counted (`and 2 more`). `apply` prints the same two lines under `not applied: policy.json refused; nothing was changed`. No line passes 80 columns (standing order 18)."
+   "note": "REQ-012: a change that adds an address with no inbox yet, or a suspended one, is refused before anything is pushed (ADR 0122); exit 1, nothing on stdout, nothing changed. A suspended inbox is named first, then a missing one; up to three addresses are named, the rest counted (`and 2 more`). `apply` plans first, so it prints the same text; the engine's own `not applied:` form appears only when the engine itself refuses. No line passes 80 columns (standing order 18)."
   },
   {
    "id": "policy-apply-applied",
@@ -194,7 +194,7 @@
    "exit": 1,
    "issue": "#2314",
    "verbatim": true,
-   "note": "REQ-012 and ADR 0232: answered before the plan, the file checks and the cutoff stop; stdout is empty. `--json` outcome is `conflict`. With nothing in force the headline says `no policy is in force, not generation N`. No line passes 80 columns (standing order 18)."
+   "note": "REQ-012 and ADR 0232: answered before the plan, the file checks and the cutoff stop; stdout is empty. `--json` outcome is `conflict`. With nothing in force the headline says `no policy is in force, expected N`. No line passes 80 columns (standing order 18)."
   },
   {
    "id": "policy-apply-pending-other-file",
@@ -227,7 +227,7 @@
    "exit": 0,
    "issue": "#2314",
    "verbatim": true,
-   "note": "REQ-012: `apply --finish` takes no file and finishes the pending generation from the stored file; no cutoff stop is made again. The program also prints the pending plan before these lines (the plan of what finishing changes); only the result lines are shown. Server list line shows an example address; the program prints the server it asked."
+   "note": "REQ-012: `apply --finish` takes no file and finishes the pending generation from the stored file; no cutoff stop is made again. The program also prints the pending plan before these lines (the plan of what finishing changes); only the result lines are shown."
   },
   {
    "id": "policy-apply-finish-nothing-pending",

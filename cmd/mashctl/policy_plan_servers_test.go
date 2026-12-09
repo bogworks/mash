@@ -554,7 +554,7 @@ func TestPlanServersInboxRefusal(t *testing.T) {
 			out, errb, code := p.run("policy", "plan", "policy.json")
 			t.Logf("exit %d\nstdout:\n%s\nstderr:\n%s", code, out, errb)
 			flat := strings.Join(strings.Fields(errb), " ")
-			if strings.Contains(errb, "remove exceptions from the policy file") {
+			if strings.Contains(errb, "delete endpoints you no longer use") {
 				t.Errorf("an inbox refusal carries the size stop's hint:\n%s", errb)
 			}
 			for _, l := range strings.Split(errb, "\n") {
