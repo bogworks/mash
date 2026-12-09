@@ -207,7 +207,7 @@ func runPolicyApply(args []string, g cliframe.Global, env func(string) string, l
 		return code
 	}
 	v := &applyView{file: file, clean: config.Clean(file), jsonOut: jsonOut, was: ap.inForceGen, next: ap.next, block: block,
-		warnings: ap.warnings, stdout: stdout, stderr: stderr}
+		warnings: ap.warnings, unchanged: !ap.different, stdout: stdout, stderr: stderr}
 
 	// A run that finishes a pending generation does not stop on the cutoff again (REQ-008): the stop was met when the
 	// generation was made. When the pending one is another file's, the engine refuses it below.
@@ -251,6 +251,7 @@ type applyView struct {
 	autoExpect  bool     // the run expects the planned generation; the person gave no --expect-generation
 	warnings    []string // the plan's warnings, for --json
 	was         uint64
+	unchanged   bool            // the file is what is in force
 	next        listset.ListSet // the file as lowered, for the hints
 	stdout      io.Writer
 	stderr      io.Writer
@@ -389,8 +390,11 @@ func serverRows(st policyapply.Status, gen uint64, partial bool) []string {
 	for i, f := range st.Failing {
 		if !used[i] {
 			who := ""
+			if f.Server != "" {
+				who = f.Server + "  "
+			}
 			if f.Sender != "" {
-				who = f.Sender + ": "
+				who += f.Sender + ": "
 			}
 			rows = append(rows, wrapLine(fmt.Sprintf("  %s%s: %s", who, f.Check, config.Clean(f.Detail))))
 		}
@@ -534,6 +538,21 @@ func (v *applyView) nothingToApply(st policyapply.Status) int {
 func (v *applyView) partial(st policyapply.Status) int {
 	on, total := onServers(st, st.Generation)
 	head := fmt.Sprintf("generation %d reached %d of %d servers; it is pending", st.Generation, on, total)
+	reproof := !v.finish && v.unchanged && v.was != 0 && st.Generation == v.was
+	if reproof {
+		// The file is what is in force: no generation was made. The proof of the one in force failed on some servers.
+		// The engine's re-proof carries the failures and the proof, not a server list: count from the failures.
+		bad := map[string]bool{}
+		for _, f := range st.Failing {
+			if f.Server != "" {
+				bad[f.Server] = true
+			}
+		}
+		head = fmt.Sprintf("generation %d is in force, but its proof failed", st.Generation)
+		if n := len(bad); n > 0 {
+			head = fmt.Sprintf("generation %d is in force, but %d %s did not prove it", st.Generation, n, plural(n, "server", "servers"))
+		}
+	}
 	if v.jsonOut {
 		j := v.base(outcomePartial, st.Generation, head)
 		j.Servers, j.Failing = v.serversJSON(st), append(j.Failing, st.Failing...)
@@ -545,6 +564,10 @@ func (v *applyView) partial(st policyapply.Status) int {
 		fmt.Fprintln(v.stderr, l)
 	}
 	fmt.Fprintln(v.stderr, "hint: see each server: mashctl policy show")
+	if reproof {
+		fmt.Fprintln(v.stderr, "hint: prove it again: "+v.applyCmd())
+		return 1
+	}
 	fmt.Fprintln(v.stderr, "hint: when every server answers, finish it: "+v.applyCmd())
 	if !v.finish {
 		fmt.Fprintln(v.stderr, "      or without the file: mashctl policy apply --finish")
