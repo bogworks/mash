@@ -103,6 +103,7 @@ run() {
 	if [ "$rc" != 0 ]; then
 		echo "RESULT: FAIL (exit $rc)"
 	elif [ -n "${E2E_RUN:-}" ]; then
+		echo "PARTIAL RUN: E2E_RUN=$E2E_RUN, not the full suite" >>"$E2E_RECEIPT"
 		echo "RESULT: PASS (partial run: E2E_RUN=$E2E_RUN, not the full suite)"
 	else
 		echo "RESULT: PASS"
