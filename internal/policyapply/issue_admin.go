@@ -139,8 +139,11 @@ func (r *AdminIssueRecord) AllHistory(ctx context.Context) ([]IssueEntry, error)
 		e := &out[i]
 		t, found, err := r.admin.IssuedHistoryByKey(ctx, e.PublicKey)
 		var incomplete *admin.IncompleteHistoryError
+		var malformed *admin.MalformedIssuedAtError
 		switch {
-		case errors.As(err, &incomplete):
+		case errors.As(err, &incomplete), errors.As(err, &malformed):
+			// A history that cannot be read in full (or has a revision with no usable issue time) cannot be shown
+			// complete: this key gets no issue time and is not judged by revocation; the others still settle.
 			e.IssuedAt = time.Time{}
 		case err != nil:
 			return nil, fmt.Errorf("issue history of key %s: %w", e.PublicKey, err)

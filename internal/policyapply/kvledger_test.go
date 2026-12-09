@@ -1273,6 +1273,30 @@ func TestAdminIssueRecordAllHistory(t *testing.T) {
 			}
 		}
 	})
+	t.Run("a malformed issued_at cannot be judged, others still are", func(t *testing.T) {
+		f := mk()
+		r := NewAdminIssueRecord(f)
+		if err := r.Add(ctx, IssueEntry{Address: "foo.c.other", PublicKey: "UB", Purpose: PurposeProbe, IssuedAt: t2}); err != nil {
+			t.Fatal(err)
+		}
+		f.histErr = map[string]error{"UA": &admin.MalformedIssuedAtError{Key: "UA", Value: "not a time", Revision: 2}}
+		got, err := r.AllHistory(ctx)
+		if err != nil || len(got) != 2 {
+			t.Fatalf("%v, %+v (a malformed old issued_at must not fail the whole read)", err, got)
+		}
+		for _, e := range got {
+			switch e.PublicKey {
+			case "UA":
+				if !e.IssuedAt.IsZero() {
+					t.Errorf("UA IssuedAt %v, want zero (cannot be judged)", e.IssuedAt)
+				}
+			case "UB":
+				if !e.IssuedAt.Equal(t2) {
+					t.Errorf("UB IssuedAt %v, want %v", e.IssuedAt, t2)
+				}
+			}
+		}
+	})
 	t.Run("truncated cannot be judged", func(t *testing.T) {
 		f := mk()
 		f.truncated = map[string]bool{"UA": true}

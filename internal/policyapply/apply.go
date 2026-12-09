@@ -151,7 +151,10 @@ type ApplyDeps struct {
 //  1. req.ExpectGeneration, when set, must be the generation in force (*ExpectGenerationError, ErrExpectGeneration).
 //  2. ListSet.Base is set to the generation in force. Previous is the compiled list set of the generation in force,
 //     read from the ledger (DetailLedger.InForceListSet; none when nothing is in force; ErrNoInForceListSet when
-//     something is and the ledger holds no list set).
+//     something is and the ledger holds no list set). The record and the list set are read as a pair: the list set
+//     must compile to the record's Signed digest. If it does not, the record is read once more: the error is a
+//     *GenerationMovedError when the generation in force moved since the first read (the pair is never read again
+//     and rebased onto the new generation, ADR 0232), and otherwise wraps ErrPreviousMismatch (#2296).
 //  3. The plan (listset.DryRun) is made and given to req.OnPlan. A refused plan returns a refused Status and a
 //     *Refusals. With req.DryRun, Apply stops here with StateDryRun.
 //  4. Witnesses are opened (deps.OpenWitnesses) and Run, or RunOrdered with deps.Provisioner, is called.
@@ -163,6 +166,15 @@ type ApplyDeps struct {
 // server (see proveInForce). A generation that was pushed and not applied comes back as its Status (partial) and an
 // error matching ErrPending.
 func Apply(ctx context.Context, req ApplyRequest, deps ApplyDeps) (Status, error) {
+	var (
+		prev        *listset.Compiled
+		prevLS      *listset.ListSet
+		revocations int
+	)
+	// The record and the list set are two reads, and they must be one generation: the list set must be the one the
+	// record describes (its Signed digest). They are not read again on a mismatch: a read that lands on a later
+	// generation would rebase the submission onto it, and a generation that moves after the first read is refused
+	// (ADR 0232). On a mismatch the record is read once more, only to say which it was.
 	cur, err := deps.Ledger.InForce()
 	if err != nil {
 		return Status{}, err
@@ -170,11 +182,6 @@ func Apply(ctx context.Context, req ApplyRequest, deps ApplyDeps) (Status, error
 	if req.ExpectGeneration != nil && *req.ExpectGeneration != cur.Generation {
 		return Status{}, &ExpectGenerationError{Expected: *req.ExpectGeneration, InForce: cur.Generation}
 	}
-	ls := req.ListSet
-	ls.Base = cur.Generation
-	var prev *listset.Compiled
-	var prevLS *listset.ListSet
-	revocations := 0
 	if cur.Generation > 0 {
 		dl, ok := deps.Ledger.(DetailLedger)
 		if !ok {
@@ -187,16 +194,29 @@ func Apply(ctx context.Context, req ApplyRequest, deps ApplyDeps) (Status, error
 		if !ok {
 			return Status{}, fmt.Errorf("%w: generation %d", ErrNoInForceListSet, cur.Generation)
 		}
-		if prev, err = listset.Compile(pls); err != nil {
+		c, err := listset.Compile(pls)
+		if err != nil {
 			return Status{}, fmt.Errorf("compile the list set in force (generation %d): %w", cur.Generation, err)
 		}
-		prevLS = &pls
+		if listset.DigestCompiled(c) != cur.Signed {
+			// Moved only if the generation did: a list set that stays unlike what the record signed is not a race.
+			now, err := deps.Ledger.InForce()
+			if err != nil {
+				return Status{}, err
+			}
+			if now.Generation != cur.Generation {
+				return Status{}, &GenerationMovedError{InForce: now.Generation}
+			}
+			return Status{}, fmt.Errorf("%w: the stored list set does not digest to what generation %d signed", ErrPreviousMismatch, cur.Generation)
+		}
 		jwtInForce, err := dl.InForceJWT()
 		if err != nil {
 			return Status{}, err
 		}
-		revocations = revocationCount(jwtInForce)
+		prev, prevLS, revocations = c, &pls, revocationCount(jwtInForce)
 	}
+	ls := req.ListSet
+	ls.Base = cur.Generation
 	if prev != nil {
 		// Unchanged content is never size-checked (the run and mashctl policy plan skip it): count no revocations.
 		if t, err := listset.Compile(ls); err == nil && listset.DigestCompiled(prev) == listset.DigestCompiled(t) {
