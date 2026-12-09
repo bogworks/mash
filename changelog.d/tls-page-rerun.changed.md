@@ -1,1 +1,0 @@
-**The TLS page (`docs/tls-and-clusters.md`) was run again on 0.6.2.** Section 1 (TLS on one server, a private CA, mutual TLS, and endpoints on a second machine) was repeated by hand on two machines, and the page now quotes what mash 0.6.2 prints. Sections 2 and 3 were not repeated, and the page says so.

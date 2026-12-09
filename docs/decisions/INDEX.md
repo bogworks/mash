@@ -180,8 +180,12 @@
 | [0201](0201-each-plugin-pin-gets-a-signed-plugin-v-version-pin-n-tag.md) | Each plugin pin gets a signed `plugin-v<version>-pin.<n>` tag | accepted | 2026-11-27 |
 | [0202](0202-the-release-sbom-uses-the-runners-pinned-cyclonedx-gomod-checked-before-use.md) | The release SBOM uses the runners' pinned cyclonedx-gomod, checked before use | accepted | 2026-11-27 |
 | [0203](0203-mashctl-carries-another-tools-scoped-signing-keys-and-refuses-only-zone-keys.md) | mashctl carries another tool's scoped signing keys and refuses only zone keys | accepted | 2026-11-30 |
+| [0204](0204-the-policy-signer-carries-another-tools-scoped-signing-keys-and-refuses-only-zone-keys.md) | The policy signer carries another tool's scoped signing keys unchanged and refuses none | proposed | 2026-11-30 |
+| [0205](0205-a-failed-apply-only-finishes-forward-and-no-write-re-pushes-an-older-account-record.md) | A failed apply only finishes forward; no write re-pushes an older account record | accepted | 2026-11-30 |
 | [0206](0206-the-reply-grant-is-inbox-owner-and-adr-0183-is-read-that-way.md) | The reply grant is `_INBOX.<owner>.>`, and ADR 0183 is read that way | accepted | 2026-11-30 |
 | [0207](0207-the-base-of-a-write-skips-a-stored-account-record-that-fails-the-local-check.md) | The base of a write skips a stored account record that fails the local check | accepted | 2026-11-30 |
+| [0208](0208-policy-permissions-are-one-scoped-key-and-one-literal-template-per-endpoint-and-the-tag-path-is-removed.md) | Policy permissions are one scoped key and one literal template per endpoint, and the tag path is removed | accepted | 2026-11-30 |
+| [0209](0209-a-same-key-resign-cancels-the-old-credential-and-the-migration-is-a-script.md) | A same-key re-sign cancels the old credential, and the migration is a script | accepted | 2026-11-30 |
 | [0210](0210-a-directory-write-reads-only-the-newest-record.md) | A directory write reads only the newest record | accepted | 2026-12-01 |
 | [0211](0211-the-lease-read-runs-every-5-seconds-and-the-takeover-grace-is-10.md) | The lease read runs every 5 seconds and the takeover grace is 10 | accepted | 2026-12-01 |
 | [0212](0212-mash-status-detail-shows-the-session-traffic-for-the-last-hour.md) | mash status --detail shows the session's traffic for the last hour | accepted | 2026-12-01 |
@@ -203,3 +207,9 @@
 | [0228](0228-events-poll-returns-at-most-200-events-per-call.md) | events/poll returns at most 200 events per call | proposed | 2026-12-04 |
 | [0229](0229-a-newer-stored-copy-settles-a-tie-of-applied-account-records-only-if-it-keeps-their-revocations.md) | A newer stored copy settles a tie of applied account records only if it keeps their revocations | accepted | 2026-12-04 |
 | [0230](0230-mash-status-in-a-session-adds-a-second-default-line-saying-how-mail-reaches-it.md) | mash status in a session adds a second default line saying how mail reaches it | accepted | 2026-12-04 |
+| [0231](0231-mashctl-policy-check-is-switched-on-by-the-policy-feature-and-the-feature-is-not-named-in-the-unknown-name-warning.md) | mashctl policy check is switched on by the policy feature, and the feature is not named in the unknown-name warning | accepted | 2026-12-08 |
+| [0232](0232-the-policy-file-carries-no-generation-and-its-base-is-the-generation-in-force-or-the-one-expect-generation-names.md) | The policy file carries no generation, and its base is the generation in force or the one --expect-generation names | accepted | 2026-12-08 |
+| [0233](0233-a-removed-scoped-signer-settles-the-connections-made-under-it-so-a-resumed-apply-gives-its-senders-no-witness.md) | A removed scoped signer settles the connections made under it, so a resumed apply gives its senders no witness | accepted | 2026-12-08 |
+| [0234](0234-a-server-holds-the-committed-generation-when-it-holds-the-committed-account-jwt-or-it-with-revocations-added-since.md) | A server holds the committed generation when it holds the committed account JWT or it with revocations added since | accepted | 2026-12-08 |
+| [0235](0235-a-key-whose-issue-history-cannot-be-shown-complete-is-not-judged-by-revocation-and-does-not-stop-other-senders-settling.md) | A key whose issue history cannot be shown complete is not judged by revocation, and does not stop other senders settling | accepted | 2026-12-08 |
+| [0236](0236-a-key-with-a-malformed-issue-time-in-its-history-is-treated-as-incomplete-history.md) | A key with a malformed issue time in its history is treated as an incomplete history | accepted | 2026-12-09 |
