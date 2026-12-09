@@ -193,6 +193,12 @@ func Apply(ctx context.Context, req ApplyRequest, deps ApplyDeps) (Status, error
 		}
 		revocations = revocationCount(jwtInForce)
 	}
+	if prev != nil {
+		// Unchanged content is never size-checked (the run and mashctl policy plan skip it): count no revocations.
+		if t, err := listset.Compile(ls); err == nil && listset.DigestCompiled(prev) == listset.DigestCompiled(t) {
+			revocations = 0
+		}
+	}
 	plan := listset.DryRunRevoking(prevLS, ls, deps.ServerLimits, revocations)
 	if req.OnPlan != nil {
 		req.OnPlan(plan)

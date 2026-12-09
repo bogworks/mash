@@ -538,3 +538,43 @@ func TestApplyDryRunSizeCountsInForceRevocations(t *testing.T) {
 		}
 	}
 }
+
+// The revocations are counted only when the content changes: the same list set as in force is proved unchanged
+// (or reported as a dry run), never refused for size, as the run and mashctl policy plan do (#2297).
+func TestApplyUnchangedSizeIgnoresInForceRevocations(t *testing.T) {
+	w := newWorld(t)
+	set := set1()
+	j1 := w.j1
+	for i := 0; i < 200; i++ {
+		j1 = revokedAt(t, w.k, j1, freshUserPub(t), 2_000_000_000)
+	}
+	c1 := compile(t, set1())
+	bare, err := listset.MeasureEndpoints(c1, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	full, err := listset.MeasureEndpoints(c1, 200, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if full.AccountBytes <= bare.AccountBytes {
+		t.Fatalf("revocations do not grow the account: %d vs %d", full.AccountBytes, bare.AccountBytes)
+	}
+	limits := []listset.ServerLimits{{Server: "tight", MaxAccountJWT: bare.AccountBytes}}
+	for _, dry := range []bool{true, false} {
+		l := NewMemLedgerWith(w.rec1(), InForceDetail{JWT: j1, ListSet: &set})
+		in := w.run(l, set1(), "bytes-1")
+		deps := ApplyDeps{
+			Ledger: l, Cluster: w.cluster, Prober: w.prober, Witnesses: w.wit, Signer: in.Signer,
+			Account: w.k.acctPub, Trust: w.k.trust(t), Signers: w.k.signers, Now: fixedNow, ServerLimits: limits,
+		}
+		req := ApplyRequest{ListSet: set1(), Received: []byte("bytes-1"), DryRun: dry}
+		st, err := Apply(context.Background(), req, deps)
+		if st.State == StateRefused || len(st.Refusals) != 0 {
+			t.Errorf("dry %v: unchanged content was refused: %+v (err %v)", dry, st, err)
+		}
+		if dry && (st.State != StateDryRun || err != nil) {
+			t.Errorf("dry run: %+v %v", st, err)
+		}
+	}
+}
