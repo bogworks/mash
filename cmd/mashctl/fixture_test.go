@@ -28,16 +28,6 @@ func ad(instance string) sap.Address {
 	return sap.Address{Owner: testenv.Owner, Group: "g", Instance: instance}
 }
 
-// privateDir is a fresh temporary directory that only its owner can use.
-func privateDir(t *testing.T) string {
-	t.Helper()
-	d := t.TempDir()
-	if err := os.Chmod(d, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	return d
-}
-
 // fleetEnv is a server, a config directory with a key store (account key imported) and no endpoints: a test makes the
 // endpoints it needs with seed, which provisions the directory record and writes the creds file.
 type fleetEnv struct {

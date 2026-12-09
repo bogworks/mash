@@ -45,6 +45,9 @@ func foldLine(line string, width int, indent string) []string {
 		return []string{line}
 	}
 	lead := line[:len(line)-len(strings.TrimLeft(line, " "))]
+	if lead != "" && isPathWord(strings.TrimLeft(line, " ")) {
+		return []string{line} // an indented line that is a path, spaces and all, is one value: never broken
+	}
 	cont := lead
 	if len(cont) < len(indent) {
 		cont = indent

@@ -99,3 +99,10 @@ func TestFoldLoneBacktickJoinsNothing(t *testing.T) {
 		}
 	}
 }
+
+func TestFoldIndentedPathWithSpacesStaysWhole(t *testing.T) {
+	p := "  /home/alice/My Documents/" + strings.Repeat("a-long-folder/", 6) + "setup file.json"
+	if got := Fold(p); got != p {
+		t.Errorf("Fold = %q, want the path whole", got)
+	}
+}
