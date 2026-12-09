@@ -1061,12 +1061,3 @@ func pendingDigest(ls listset.ListSet, inForceGen uint64) listset.Digest {
 	ls.Base = inForceGen
 	return listset.DigestListSet(ls)
 }
-
-// refusalsFrom is the problems of one stage as refusals.
-func refusalsFrom(ps []listset.Problem, stage string) []listset.Refusal {
-	var out []listset.Refusal
-	for _, q := range ps {
-		out = append(out, listset.Refusal{Stage: stage, Entry: q.Entry, Reason: q.Reason})
-	}
-	return out
-}
