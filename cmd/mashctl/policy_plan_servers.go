@@ -642,7 +642,13 @@ func (l *entryLocator) place(changes []planChange) {
 		if c.Kind == "exception" {
 			p, ok = l.findException(c.From, c.To, c.Reach == "denied")
 		} else {
-			p, ok = l.findRule(c.From, c.To, c.Reach == "denied")
+			var added []string
+			for _, v := range c.Verbs {
+				if !slices.Contains(c.Was, v) {
+					added = append(added, v)
+				}
+			}
+			p, ok = l.findRule(c.From, c.To, c.Reach == "denied", added)
 		}
 		if ok {
 			c.Line, c.Col, c.Note = p.Line, p.Col, p.Note
@@ -650,24 +656,41 @@ func (l *entryLocator) place(changes []planChange) {
 	}
 }
 
-// findRule is the first rule that names the group pair with the effect; a rule with "*" for a group is found when
-// none names the pair itself.
-func (l *entryLocator) findRule(from, to string, deny bool) (policycheck.EntryPos, bool) {
-	wild := -1
+// findRule is the file rule a view entry stands for: the rule that names the group pair with the effect. Rules that
+// share their ends and effect merge into one view entry, so one that holds an added verb is preferred to the first.
+// When none names the pair, a rule with "*" for from is found (the view collapses it to "*" on that side only).
+func (l *entryLocator) findRule(from, to string, deny bool, added []string) (policycheck.EntryPos, bool) {
+	holds := func(r listset.FileRule) bool {
+		for _, v := range r.Verbs {
+			if slices.Contains(added, string(v)) {
+				return true
+			}
+		}
+		return false
+	}
+	best, bestScore := -1, 0
 	for i, r := range l.file.Rules {
-		if (r.Effect == listset.Deny) != deny {
+		if (r.Effect == listset.Deny) != deny || r.To != to {
 			continue
 		}
-		fm, tm := r.From == from || r.From == "*", r.To == to || r.To == "*"
-		switch {
-		case r.From == from && r.To == to:
-			return l.rules[i], true
-		case fm && tm && wild < 0:
-			wild = i
+		score := 0
+		switch r.From {
+		case from:
+			score = 3
+		case "*":
+			score = 1
+		default:
+			continue
+		}
+		if holds(r) {
+			score++
+		}
+		if score > bestScore {
+			best, bestScore = i, score
 		}
 	}
-	if wild >= 0 {
-		return l.rules[wild], true
+	if best >= 0 {
+		return l.rules[best], true
 	}
 	return policycheck.EntryPos{}, false
 }
@@ -681,21 +704,36 @@ func (l *entryLocator) findException(from, to string, deny bool) (policycheck.En
 	return policycheck.EntryPos{}, false
 }
 
-// denier is the entry of the file that denies mail for the pair, as "deny exception" or "deny rule", with its position.
-func (l *entryLocator) denier(from, to sap.Address) (what string, p policycheck.EntryPos, ok bool) {
+// denyEntry is an entry of the file that denies mail: what it is ("deny exception" or "deny rule") and where.
+type denyEntry struct {
+	what string
+	p    policycheck.EntryPos
+}
+
+// denier is every entry of the file that denies mail for the pair, in file order: all of them must go to keep the mail.
+func (l *entryLocator) denier(from, to sap.Address) []denyEntry {
 	if l == nil {
-		return "", p, false
+		return nil
 	}
-	if p, ok := l.findException(from.String(), to.String(), true); ok {
-		return "deny exception", p, true
+	var out []denyEntry
+	for i, e := range l.file.Exceptions {
+		if e.From == from.String() && e.To == to.String() && e.Effect == listset.ExceptionDeny {
+			out = append(out, denyEntry{"deny exception", l.exc[i]})
+		}
 	}
 	for i, r := range l.file.Rules {
 		if r.Effect == listset.Deny && slices.Contains(r.Verbs, listset.Mail) &&
 			(r.From == "*" || r.From == from.Group) && (r.To == "*" || r.To == to.Group) {
-			return "deny rule", l.rules[i], true
+			out = append(out, denyEntry{"deny rule", l.rules[i]})
 		}
 	}
-	return "", p, false
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].p.Line != out[j].p.Line {
+			return out[i].p.Line < out[j].p.Line
+		}
+		return out[i].p.Col < out[j].p.Col
+	})
+	return out
 }
 
 // groupSizes is how many endpoints each group holds, counting those the policy in force names as well.
@@ -820,23 +858,22 @@ func cutoffHints(file string, cuts []policycutoff.Cut, next listset.ListSet, loc
 	var keep []string
 	var denied []string // pairs whose deciding entry is not found in the file
 	type decider struct {
-		what  string
-		p     policycheck.EntryPos
+		by    []denyEntry
 		pairs []string
 	}
-	var deciding []*decider // one hint for each entry that denies
+	var deciding []*decider // one hint for each set of entries that deny
 	for _, c := range cuts {
 		if deniedByEntry(next, c.From, c.To) {
 			pair := fmt.Sprintf("%s -> %s", c.From, c.To)
-			what, p, ok := loc.denier(c.From, c.To)
-			if !ok {
+			by := loc.denier(c.From, c.To)
+			if len(by) == 0 {
 				denied = append(denied, pair)
 				continue
 			}
-			if i := slices.IndexFunc(deciding, func(d *decider) bool { return d.p.Line == p.Line && d.p.Col == p.Col && d.what == what }); i >= 0 {
+			if i := slices.IndexFunc(deciding, func(d *decider) bool { return slices.Equal(d.by, by) }); i >= 0 {
 				deciding[i].pairs = append(deciding[i].pairs, pair)
 			} else {
-				deciding = append(deciding, &decider{what, p, []string{pair}})
+				deciding = append(deciding, &decider{by, []string{pair}})
 			}
 			continue
 		}
@@ -844,20 +881,28 @@ func cutoffHints(file string, cuts []policycutoff.Cut, next listset.ListSet, loc
 	}
 	var out []string
 	if len(keep) > 0 {
-		out = append(out, `hint: to keep that mail, add this to "exceptions" in `+file+":")
+		out = append(out, wrapLine(`hint: to keep that mail, add this to "exceptions" in `+file+":"))
 		out = append(out, keep...)
 	}
 	for _, d := range deciding {
-		at := fmt.Sprintf("%s:%d:%d", file, d.p.Line, d.p.Col)
-		if d.p.Note != "" {
-			at += " (" + config.Clean(d.p.Note) + ")"
+		var names []string
+		for _, e := range d.by {
+			at := fmt.Sprintf("%s:%d:%d", file, e.p.Line, e.p.Col)
+			if e.p.Note != "" {
+				at += " (" + config.Clean(e.p.Note) + ")"
+			}
+			names = append(names, "the "+e.what+" at "+at)
 		}
-		out = append(out, "hint: the "+d.what+" at "+at+" stops "+strings.Join(d.pairs, ", ")+"; an allow exception would not help, remove that deny to keep the mail")
+		who, stops, these := names[0], "stops", "that deny"
+		if n := len(names); n > 1 {
+			who, stops, these = strings.Join(names[:n-1], ", ")+" and "+names[n-1], "stop", "those denies"
+		}
+		out = append(out, wrapLine("hint: "+who+" "+stops+" "+strings.Join(d.pairs, ", ")+"; an allow exception would not help, remove "+these+" to keep the mail"))
 	}
 	if len(denied) > 0 {
-		out = append(out, "hint: a deny in "+file+" stops "+strings.Join(denied, ", ")+"; an allow exception would not help, remove that deny to keep the mail")
+		out = append(out, wrapLine("hint: a deny in "+file+" stops "+strings.Join(denied, ", ")+"; an allow exception would not help, remove that deny to keep the mail"))
 	}
-	return append(out, "hint: to cut it off anyway: mashctl policy apply "+file+" --block-recent-senders")
+	return append(out, wrapLine("hint: to cut it off anyway: mashctl policy apply "+file+" --block-recent-senders"))
 }
 
 // deniedByEntry is true when a deny exception, or a deny rule on mail, covers the pair.

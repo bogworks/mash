@@ -289,13 +289,14 @@ func TestPlanCutoffHints(t *testing.T) {
 	got := strings.Join(cutoffHints("policy.json", cuts, listset.ListSet{Owner: "o"}, nil), "\n")
 	want := `hint: to keep that mail, add this to "exceptions" in policy.json:
   { "from": "o.dev.bob", "to": "o.ops.alice", "effect": "allow" }
-hint: to cut it off anyway: mashctl policy apply policy.json --block-recent-senders`
+hint: to cut it off anyway: mashctl policy apply policy.json
+    --block-recent-senders`
 	if got != want {
 		t.Errorf("got:\n%s\nwant:\n%s", got, want)
 	}
 	// a deny rule defeats an allow exception, so none is offered
 	denied := listset.ListSet{Owner: "o", Rules: []listset.GroupRule{{From: "o.dev", To: "o.ops", Verbs: []listset.Verb{listset.Mail}, Effect: listset.Deny}}}
-	got = strings.Join(cutoffHints("policy.json", []policycutoff.Cut{{From: bob, To: alice, Count: 1}, {From: carol, To: alice, Count: 2}}, denied, nil), "\n")
+	got = unwrapHints(cutoffHints("policy.json", []policycutoff.Cut{{From: bob, To: alice, Count: 1}, {From: carol, To: alice, Count: 2}}, denied, nil))
 	if strings.Contains(got, `"effect": "allow"`) || !strings.Contains(got, "a deny in policy.json stops o.dev.bob -> o.ops.alice, o.dev.carol -> o.ops.alice") {
 		t.Errorf("got:\n%s", got)
 	}
@@ -695,17 +696,136 @@ func TestPlanCutoffHintsNamePosition(t *testing.T) {
 		Exceptions: []policycheck.EntryPos{{Line: 9, Col: 5}},
 	}
 	denied := listset.ListSet{Owner: "o", Rules: []listset.GroupRule{{From: "o.dev", To: "o.ops", Verbs: []listset.Verb{listset.Mail}, Effect: listset.Deny}}}
-	got := strings.Join(cutoffHints("policy.json", []policycutoff.Cut{{From: bob, To: alice, Count: 1}}, denied, newEntryLocator(low)), "\n")
+	got := unwrapHints(cutoffHints("policy.json", []policycutoff.Cut{{From: bob, To: alice, Count: 1}}, denied, newEntryLocator(low)))
 	want := "hint: the deny rule at policy.json:5:5 (dev must not reach ops) stops o.dev.bob -> o.ops.alice; " +
 		"an allow exception would not help, remove that deny to keep the mail"
 	if !strings.Contains(got, want) || strings.Contains(got, `"effect": "allow"`) {
 		t.Errorf("got:\n%s", got)
 	}
-	// a deny exception is named as one, with no note
+	// a deny exception is named as one, with its rule: both go to keep the mail
 	ls := listset.ListSet{Owner: "o", Senders: []listset.SenderLists{{Sender: "o.dev.carol", Deny: []string{"o.ops.alice"}}}}
-	got = strings.Join(cutoffHints("policy.json", []policycutoff.Cut{{From: carol, To: alice, Count: 1}}, ls, newEntryLocator(low)), "\n")
-	if !strings.Contains(got, "hint: the deny exception at policy.json:9:5 stops o.dev.carol -> o.ops.alice; an allow") {
+	got = unwrapHints(cutoffHints("policy.json", []policycutoff.Cut{{From: carol, To: alice, Count: 1}}, ls, newEntryLocator(low)))
+	if !strings.Contains(got, "hint: the deny rule at policy.json:5:5 (dev must not reach ops) and the deny exception at policy.json:9:5 stop o.dev.carol -> o.ops.alice; an allow") {
 		t.Errorf("got:\n%s", got)
+	}
+}
+
+// unwrapHints joins hint lines, putting each wrapped line back together.
+func unwrapHints(lines []string) string {
+	return strings.ReplaceAll(strings.Join(lines, "\n"), "\n    ", " ")
+}
+
+func mustAddr(t *testing.T, s string) sap.Address {
+	t.Helper()
+	a, err := sap.ParseAddress(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
+// Every deny entry that covers a pair is named, so that removing them keeps the mail; pairs with the same entries
+// share a hint; the hint wraps to the terminal width.
+func TestPlanCutoffHintsNameEveryDeny(t *testing.T) {
+	bob, alice := mustAddr(t, "o.dev.bob"), mustAddr(t, "o.ops.alice")
+	mail := []listset.Verb{listset.Mail}
+	low := &policycheck.Lowering{
+		File: listset.GroupFile{Owner: "o",
+			Rules: []listset.FileRule{
+				{Verbs: mail, From: "*", To: "*", Effect: listset.Deny},
+				{Verbs: mail, From: "dev", To: "ops", Effect: listset.Deny},
+			},
+			Exceptions: []listset.FileException{{From: "o.dev.bob", To: "o.ops.alice", Effect: listset.ExceptionDeny}}},
+		Rules:      []policycheck.EntryPos{{Line: 5, Col: 5, Note: "lock everything"}, {Line: 6, Col: 5}},
+		Exceptions: []policycheck.EntryPos{{Line: 12, Col: 5}},
+	}
+	denied := listset.ListSet{Owner: "o",
+		Rules:   []listset.GroupRule{{From: "o.dev", To: "o.ops", Verbs: mail, Effect: listset.Deny}},
+		Senders: []listset.SenderLists{{Sender: "o.dev.bob", Deny: []string{"o.ops.alice"}}}}
+	got := unwrapHints(cutoffHints("policy.json", []policycutoff.Cut{{From: bob, To: alice, Count: 1}}, denied, newEntryLocator(low)))
+	want := "hint: the deny rule at policy.json:5:5 (lock everything), the deny rule at policy.json:6:5 and the deny exception at policy.json:12:5 " +
+		"stop o.dev.bob -> o.ops.alice; an allow exception would not help, remove those denies to keep the mail"
+	if !strings.Contains(got, want) {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+	// a rule and an exception
+	low.File.Rules = low.File.Rules[:1]
+	low.Rules = low.Rules[:1]
+	got = unwrapHints(cutoffHints("policy.json", []policycutoff.Cut{{From: bob, To: alice, Count: 1}}, denied, newEntryLocator(low)))
+	want = "hint: the deny rule at policy.json:5:5 (lock everything) and the deny exception at policy.json:12:5 stop o.dev.bob -> o.ops.alice; " +
+		"an allow exception would not help, remove those denies to keep the mail"
+	if !strings.Contains(got, want) {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+	// two rules, no exception; one pair is covered by the rule alone and gets its own hint
+	low.File.Exceptions, low.Exceptions = nil, nil
+	low.File.Rules = append(low.File.Rules, listset.FileRule{Verbs: mail, From: "dev", To: "ops", Effect: listset.Deny})
+	low.Rules = append(low.Rules, policycheck.EntryPos{Line: 6, Col: 5})
+	got = unwrapHints(cutoffHints("policy.json", []policycutoff.Cut{{From: bob, To: alice, Count: 1}}, denied, newEntryLocator(low)))
+	if !strings.Contains(got, "the deny rule at policy.json:5:5 (lock everything) and the deny rule at policy.json:6:5 stop o.dev.bob -> o.ops.alice;") {
+		t.Errorf("two rules: %s", got)
+	}
+}
+
+func TestPlanCutoffHintsWrap(t *testing.T) {
+	bob, alice, carol := mustAddr(t, "o.dev.bob"), mustAddr(t, "o.ops.alice"), mustAddr(t, "o.dev.carol")
+	mail := []listset.Verb{listset.Mail}
+	low := &policycheck.Lowering{
+		File:       listset.GroupFile{Owner: "o", Rules: []listset.FileRule{{Verbs: mail, From: "dev", To: "ops", Effect: listset.Deny}}},
+		Rules:      []policycheck.EntryPos{{Line: 5, Col: 5, Note: strings.Repeat("why ", 25)[:99] + "."}},
+		Exceptions: nil,
+	}
+	denied := listset.ListSet{Owner: "o", Rules: []listset.GroupRule{{From: "o.dev", To: "o.ops", Verbs: mail, Effect: listset.Deny}}}
+	file := "/home/someone/work/projects/mash/policies/production/owner-policy.json"
+	cuts := []policycutoff.Cut{{From: bob, To: alice, Count: 1}, {From: carol, To: alice, Count: 1}}
+	lines := cutoffHints(file, cuts, denied, newEntryLocator(low))
+	lines = append(lines, cutoffHints(file, cuts, listset.ListSet{Owner: "o"}, nil)...)
+	text := strings.Join(lines, "\n")
+	if !strings.Contains(text, "hint: the deny rule") || !strings.Contains(text, "hint: to cut it off anyway") {
+		t.Fatalf("hints missing:\n%s", text)
+	}
+	for _, l := range strings.Split(text, "\n") {
+		if strings.HasPrefix(l, "  {") {
+			continue // the JSON to paste stays on one line
+		}
+		if len(l) > 80 {
+			t.Errorf("%d columns: %q", len(l), l)
+		}
+	}
+}
+
+func TestFindRuleVerbsAndWildcard(t *testing.T) {
+	m, p := listset.Mail, listset.Prompt
+	low := &policycheck.Lowering{
+		File: listset.GroupFile{Owner: "o", Rules: []listset.FileRule{
+			{Verbs: []listset.Verb{m}, From: "ops", To: "*"},
+			{Verbs: []listset.Verb{m}, From: "ops", To: "dev"},
+			{Verbs: []listset.Verb{p}, From: "ops", To: "dev"},
+		}},
+		Rules: []policycheck.EntryPos{{Line: 3, Col: 3}, {Line: 4, Col: 3}, {Line: 5, Col: 3}},
+	}
+	l := newEntryLocator(low)
+	// two rules merge into one view entry; the change added prompt, which only the second one holds
+	pos, ok := l.findRule("ops", "dev", false, []string{"prompt"})
+	if !ok || pos.Line != 5 {
+		t.Errorf("added verb: %v %v", pos, ok)
+	}
+	pos, ok = l.findRule("ops", "dev", false, nil)
+	if !ok || pos.Line != 4 {
+		t.Errorf("no added verb: %v %v", pos, ok)
+	}
+	// the view collapses "*" on the from side only: an "ops -> *" rule is not the "ops -> dev" entry
+	only := newEntryLocator(&policycheck.Lowering{
+		File:  listset.GroupFile{Owner: "o", Rules: []listset.FileRule{{Verbs: []listset.Verb{m}, From: "ops", To: "*"}}},
+		Rules: []policycheck.EntryPos{{Line: 3, Col: 3}}})
+	if pos, ok := only.findRule("ops", "dev", false, []string{"mail"}); ok {
+		t.Errorf("ops -> * found for ops -> dev: %v", pos)
+	}
+	from := newEntryLocator(&policycheck.Lowering{
+		File:  listset.GroupFile{Owner: "o", Rules: []listset.FileRule{{Verbs: []listset.Verb{m}, From: "*", To: "dev"}}},
+		Rules: []policycheck.EntryPos{{Line: 8, Col: 3}}})
+	if pos, ok := from.findRule("ops", "dev", false, []string{"mail"}); !ok || pos.Line != 8 {
+		t.Errorf("* -> dev not found: %v %v", pos, ok)
 	}
 }
 

@@ -16,6 +16,7 @@ import (
 	"github.com/bogworks/mash/internal/listset"
 	"github.com/bogworks/mash/internal/policy/engine"
 	"github.com/bogworks/mash/internal/policyapply"
+	"github.com/bogworks/mash/internal/policycheck"
 	"github.com/bogworks/mash/internal/policycutoff"
 	"github.com/bogworks/mash/internal/policylookback"
 	"github.com/bogworks/mash/internal/sap"
@@ -421,6 +422,39 @@ func TestApplyJSONShape(t *testing.T) {
 	}
 }
 
+func TestApplyCutoffStopWraps(t *testing.T) {
+	a := func(s string) sap.Address {
+		x, err := sap.ParseAddress(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return x
+	}
+	mail := []listset.Verb{listset.Mail}
+	low := &policycheck.Lowering{
+		File:  listset.GroupFile{Owner: "o", Rules: []listset.FileRule{{Verbs: mail, From: "dev", To: "ops", Effect: listset.Deny}}},
+		Rules: []policycheck.EntryPos{{Line: 5, Col: 5, Note: strings.Repeat("why ", 25)[:99] + "."}},
+	}
+	next := listset.ListSet{Owner: "o", Rules: []listset.GroupRule{{From: "o.dev", To: "o.ops", Verbs: mail, Effect: listset.Deny}}}
+	file := "/home/someone/work/projects/mash/policies/production/owner-policy.json"
+	var out, errb bytes.Buffer
+	v := &applyView{file: file, clean: file, was: 1, next: next, loc: newEntryLocator(low), stdout: &out, stderr: &errb}
+	cuts := []policycutoff.Cut{{From: a("o.dev.bob"), To: a("o.ops.alice"), Count: 9, Reason: "no rule lets dev mail ops"}}
+	if code := v.cutStop(cuts); code != 1 {
+		t.Fatalf("exit %d", code)
+	}
+	if !strings.Contains(errb.String(), "hint: the deny rule at") {
+		t.Fatalf("no deny hint:\n%s", errb.String())
+	}
+	// from the first hint on; the headline is not this change's
+	_, hints, _ := strings.Cut(errb.String(), "\nhint: ")
+	for _, l := range strings.Split("hint: "+hints, "\n") {
+		if len(l) > 80 {
+			t.Errorf("%d columns: %q", len(l), l)
+		}
+	}
+}
+
 func TestApplyCutoffStop(t *testing.T) {
 	addr := func(s string) sap.Address {
 		a, err := sap.ParseAddress(s)
@@ -439,7 +473,8 @@ func TestApplyCutoffStop(t *testing.T) {
   o.dev.bob -> o.ops.alice    9 messages; no rule lets dev mail ops
 hint: to keep that mail, add this to "exceptions" in policy.json:
   { "from": "o.dev.bob", "to": "o.ops.alice", "effect": "allow" }
-hint: to cut it off anyway: mashctl policy apply policy.json --block-recent-senders
+hint: to cut it off anyway: mashctl policy apply policy.json
+    --block-recent-senders
 `
 	if errb.String() != want {
 		t.Errorf("got:\n%s\nwant:\n%s", errb.String(), want)
