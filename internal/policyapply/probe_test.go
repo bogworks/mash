@@ -251,3 +251,35 @@ func TestLiveTransportsPassTheirOptions(t *testing.T) {
 		t.Errorf("the witnesses did not pass their options: %v", err)
 	}
 }
+
+type markFailRecord struct {
+	MemIssueRecord
+	bad string
+}
+
+func (m *markFailRecord) MarkRevoked(ctx context.Context, pub string, at time.Time) error {
+	if pub == m.bad {
+		return errors.New("disk full")
+	}
+	return m.MemIssueRecord.MarkRevoked(ctx, pub, at)
+}
+
+func TestRevokeProbesRecordFailure(t *testing.T) {
+	ctx := context.Background()
+	rec := &markFailRecord{bad: "UB"}
+	for _, k := range []string{"UA", "UB"} {
+		_ = rec.Add(ctx, IssueEntry{PublicKey: k, Purpose: PurposeProbe})
+	}
+	rv := &fakeRevoker{}
+	err := RevokeProbes(ctx, rv, rec, []string{"UB", "UA"}, time.Unix(1000, 0))
+	var ru *RecordUpdateError
+	if !errors.As(err, &ru) {
+		t.Fatalf("err = %v, want RecordUpdateError", err)
+	}
+	if len(ru.Keys) != 1 || ru.Keys[0] != "UB" || !strings.Contains(err.Error(), "disk full") {
+		t.Errorf("keys %v, err %v", ru.Keys, err)
+	}
+	if len(rv.got) != 2 {
+		t.Errorf("revoker saw %v, want one call with both keys", rv.got)
+	}
+}

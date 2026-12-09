@@ -818,3 +818,11 @@ func TestSplitProbesNotRevokedWrapped(t *testing.T) {
 		t.Errorf("no probes error: %v %v", rest, ok)
 	}
 }
+
+func TestProbesWarningNotRecordedOnly(t *testing.T) {
+	w := probesWarning(&engine.ProbesNotRevokedError{NotRecorded: []string{"UPUBONE"}, Err: errors.New("disk full")})
+	if strings.Contains(w, "still live") || !strings.Contains(w, "revoked, but the issue record could not be updated: disk full") ||
+		!strings.Contains(w, "not recorded: UPUBONE") {
+		t.Errorf("warning = %q", w)
+	}
+}
