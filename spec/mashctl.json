@@ -412,6 +412,35 @@
      {
       "name": "x-today",
       "value": "New in 0.5.6."
+     },
+     {
+      "name": "x-output-next",
+      "value": [
+       {
+        "case": "The server setting is not a server address",
+        "text": "error: notaurl is not a server address\nhint: use tls://host:4222",
+        "stream": "stderr",
+        "exit": 1,
+        "issue": "#1099",
+        "note": "Every mashctl verb that uses the server says it the same way, in text and with --json (the error object carries the same two things): status, doctor, init, endpoint list, show, create, reissue and the rest. With several servers listed, it names the one that is wrong. A password in the address is masked. Before: 'error: refusing a plain nats:// connection to \"notaurl\": every mash connection requires TLS, ...' and the name of the override, over four lines. An address that is not a server address has no scheme (notaurl, 127.0.0.1:4222), no host, or a port that is not a number."
+       },
+       {
+        "case": "The server setting is a plain nats:// address",
+        "text": "error: nats://127.0.0.1:4222 is not encrypted\nhint: use tls://127.0.0.1:4222",
+        "stream": "stderr",
+        "exit": 1,
+        "issue": "#1099",
+        "note": "The hint has the host and port of the address given (4222 when it has none). The password of a nats:// address is masked: 'error: nats://***@127.0.0.1:4222 is not encrypted'. The name of MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION is not in this message; with the variable set, a nats:// address is allowed as before. A tls:// or wss:// address is unchanged. Every mashctl verb that uses the server says it the same way, in text and with --json (the error object carries the same two things): status, doctor, init, endpoint list, show, create, reissue and the rest. With several servers listed, it names the one that is wrong. A password in the address is masked. Before: 'error: refusing a plain nats:// connection to \"notaurl\": every mash connection requires TLS, ...' and the name of the override, over four lines."
+       },
+       {
+        "case": "A server setting is wrong in a list",
+        "text": "error: nats://b.example:4222 is not encrypted\nhint: use tls://b.example:4222",
+        "stream": "stderr",
+        "exit": 1,
+        "issue": "#1099",
+        "note": "With tls://a.example:4222,nats://b.example:4222 the error names the second, the one that is wrong."
+       }
+      ]
      }
     ]
    },
@@ -611,6 +640,14 @@
         "issue": "#1393",
         "note": "ADR 0168 (REQ-006, Gate 1 ruling): a hint is a command that fixes the problem, or there is no hint. mashctl has no command that revokes a user it did not issue, so there is no hint; the keys FAIL row says what is wrong. v0.5.8 printed 'hint: revoke it with the tool that issued it (mashctl revokes only its own)' on stderr.",
         "replaces": "--audit-users finds a user mashctl did not issue"
+       },
+       {
+        "case": "A server setting is not a server address, or is not encrypted",
+        "text": "config     ok\nserver     FAIL  notaurl is not a server address\nsign-in    skip  needs the server\nstorage    skip  needs sign-in\nendpoints  skip  needs the storage\nkeys       skip  needs sign-in\n\n1 problem.\nhint: use tls://host:4222",
+        "stream": "stdout",
+        "exit": 1,
+        "issue": "#1099",
+        "note": "The server row says the same sentence as the error of every other verb ('nats://127.0.0.1:4222 is not encrypted' for a plain address, with 'hint: use tls://127.0.0.1:4222'), and the hint is on stderr. With --json the row carries the sentence and the hint is its fix. Before: the row held the whole refusal and the name of the override."
        }
       ]
      }

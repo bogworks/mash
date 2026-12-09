@@ -107,8 +107,8 @@ func TestAdminAndSystemConnectionsRequireTLS(t *testing.T) {
 	refused := func(t *testing.T, label string, code int, out, errb string) {
 		t.Helper()
 		all := out + errb
-		if code != 1 || !strings.Contains(all, "refusing a plain nats://") || !strings.Contains(all, "MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION=1") || !strings.Contains(all, "tls://") {
-			t.Fatalf("%s: exit %d, want 1 naming the override and tls://\n%s\n%s", label, code, out, errb)
+		if code != 1 || !strings.Contains(all, " is not encrypted") || !strings.Contains(all, "hint: use tls://") || strings.Contains(all, "MASH_DANGEROUSLY") {
+			t.Fatalf("%s: exit %d, want 1 saying it is not encrypted, with the tls:// hint\n%s\n%s", label, code, out, errb)
 		}
 	}
 	// a plain loopback server without the override: every admin verb and the system connection are refused
@@ -133,15 +133,15 @@ func TestAdminAndSystemConnectionsRequireTLS(t *testing.T) {
 		refused(t, fmt.Sprint(args)+" non-loopback", code, out, errb)
 		e.env["MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION"] = "1"
 		out, errb, code = runWithProcessStderr(e.t, e.run, args...)
-		if code == 0 || strings.Contains(out+errb, "refusing a plain") || !strings.Contains(errb, skipWarning) {
+		if code == 0 || strings.Contains(out+errb, "not encrypted") || !strings.Contains(errb, skipWarning) {
 			t.Fatalf("%v non-loopback with the override: %d\n%s\n%s", args, code, out, errb)
 		}
 	}
 	// the same for init, which names its servers in the setup file
 	a := newIniter(t, newApplyEnv(t))
 	a.env["MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION"] = ""
-	a.refuses(1, []string{"refusing a plain nats://", "MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION=1", "tls://"}, nil)
-	a.refuses(1, []string{"refusing a plain nats://", "MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION=1"}, map[string]any{"servers": []string{"nats://192.0.2.1:4222"}})
+	a.refuses(1, []string{" is not encrypted", "tls://"}, nil)
+	a.refuses(1, []string{"nats://192.0.2.1:4222 is not encrypted", "tls://192.0.2.1:4222"}, map[string]any{"servers": []string{"nats://192.0.2.1:4222"}})
 	a.env["MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION"] = "1"
 	a.vals["servers"] = []string{"nats://192.0.2.1:4222"}
 	if out, errb, code := runWithProcessStderr(a.t, a.init, "--dry-run"); code == 0 || !strings.Contains(errb, skipWarning) {
@@ -185,7 +185,7 @@ func TestAdminVerbsAcceptATLSServer(t *testing.T) {
 	}
 }
 
-// TestPlainURLRefusalExitsOneEverywhere: every verb that connects exits 1, naming the override and tls://, when it
+// TestPlainURLRefusalExitsOneEverywhere: every verb that connects exits 1, saying it is not encrypted and giving tls://, when it
 // is given a plain nats:// URL without the override, whatever exit code its own error path would have used. An
 // ordinary connection failure with the override keeps its own exit code.
 func TestPlainURLRefusalExitsOneEverywhere(t *testing.T) {
@@ -205,15 +205,15 @@ func TestPlainURLRefusalExitsOneEverywhere(t *testing.T) {
 	} {
 		out, errb, code := e.run(args...)
 		all := out + errb
-		if code != 1 || !strings.Contains(all, "MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION=1") || !strings.Contains(all, "tls://") {
-			t.Errorf("%v: exit %d, want 1 naming the override and tls://\n%s\n%s", args, code, out, errb)
+		if code != 1 || !strings.Contains(all, "is not encrypted") || !strings.Contains(all, "tls://") || strings.Contains(all, "MASH_DANGEROUSLY") {
+			t.Errorf("%v: exit %d, want 1 saying it is not encrypted, with the tls:// hint\n%s\n%s", args, code, out, errb)
 		}
 	}
 	// with the override and an address nothing listens on, the failure is an ordinary one, not a refusal
 	e.env["MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION"] = "1"
 	e.env["MASH_SERVER"] = "nats://127.0.0.1:1"
 	out, errb, code := e.run("endpoint", "list")
-	if code != 1 || strings.Contains(out+errb, "refusing a plain") {
+	if code != 1 || strings.Contains(out+errb, "not encrypted") {
 		t.Fatalf("unreachable server with the override: exit %d, want its ordinary 6\n%s\n%s", code, out, errb)
 	}
 	t.Logf("endpoint list against a down server with the override exits %d", code)

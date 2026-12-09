@@ -277,6 +277,10 @@ func doctorChecks(rep *doctorReport, env func(string) string, lookup config.Look
 			servers = append(servers, s)
 		}
 	}
+	if why, hint := serverAddrWords(serverAddrCheck(cfg, servers)); why != "" {
+		rep.add("server", stateFail, why, hint)
+		return
+	}
 	if why := probeServer(cfg, servers[0]); why != "" {
 		rep.add("server", stateFail, why, "mashctl status")
 		return
@@ -303,6 +307,16 @@ func doctorChecks(rep *doctorReport, env func(string) string, lookup config.Look
 
 	// 6. keys
 	doctorKeys(rep, ctx, adm, cfg, env, auditUsers)
+}
+
+// serverAddrCheck is the refusal of the first server of the list that is not an address mashctl uses, or nil.
+func serverAddrCheck(cfg config.Config, servers []string) error {
+	for _, s := range servers {
+		if _, _, err := natsauth.RequireTLS(s, cfg.SkipEncryption); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // probeServer connects to one server, with the TLS settings of the configuration and no credentials. A server that

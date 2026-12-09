@@ -459,6 +459,10 @@
   {
    "rule": "A line is at most 80 columns",
    "detail": "Nothing a person reads passes 80 columns, in text, on stdout and on stderr: an error, a warning, a hint line, an ordinary line. A message is reworded, or it is folded at a space with the next lines indented two spaces; a word is never cut and the sign … is never used to shorten. When the one line would pass 80 columns, the sentence is folded at a space and a path goes on a line of its own, indented two spaces, whole, even when it alone passes the width; a line that fits stays one line. A command to paste (a hint, or the line that starts a session) stays on one line. A list is a plain table and is not folded: its lines keep one record each, as the rule \"A list is a plain table\" says. The JSON does not change: an error keeps its one-line message."
+  },
+  {
+   "rule": "A server address that cannot be used is said the same way everywhere",
+   "detail": "In mashctl, every verb that uses the server, in text and with --json, says 'error: <address> is not a server address' and 'hint: use tls://host:4222' for an address with no scheme (notaurl, 127.0.0.1:4222), no host, or a port that is not a number, and 'error: <address> is not encrypted' and 'hint: use tls://<host:port of the address>' for a plain nats:// or ws:// address; exit 1, with the password of the address masked. With several servers listed, the error names the one that is wrong, and a verb that changes something adds '; nothing was changed'. doctor says the same sentence on its server row. Neither message names MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION; with it set, a plain address is allowed as before. A tls:// or wss:// address is unchanged. In mash, the words stay as they are."
   }
  ]
 }

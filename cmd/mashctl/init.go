@@ -382,6 +382,9 @@ func doInit(setupPath string, dry, jsonOut, detail bool, env func(string) string
 	// that is refused for that is refused before any connection is made.
 	tlsReq, _, err := natsauth.RequireTLS(cfg.URL, cfg.SkipEncryption)
 	if err != nil {
+		if f := serverAddrNote(err, "; nothing was changed"); f != nil {
+			return f
+		}
 		return cliframe.Failf("%v (nothing was changed)", err)
 	}
 	unreachable := func() error {
