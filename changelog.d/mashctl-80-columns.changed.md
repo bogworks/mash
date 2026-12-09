@@ -1,0 +1,1 @@
+**`mashctl` messages now fit 80 columns.** A long message folds at a space and carries on, indented, on the next line. A long path or server address keeps a short sentence and goes whole, never cut, on a line of its own below it. A command to paste stays on one line. `--json` output is unchanged. The `mashctl policy` messages are not part of this change.
