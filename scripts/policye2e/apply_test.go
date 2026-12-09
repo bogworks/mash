@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	"github.com/bogworks/mash/internal/apply"
@@ -120,7 +119,7 @@ func TestE2EApplyCommands(t *testing.T) {
 	// 1. the dry run shows the plan and changes nothing.
 	d.wantShown(ctx, t, 0, 0)
 	r := d.policyCtl(ctx, nil, "apply", file1, "--dry-run")
-	wantOut(t, "apply --dry-run", r, 0, "nothing was changed")
+	wantOut(t, "apply --dry-run", r, 0, "nothing in force; this would be generation 1", "nothing was changed")
 	d.wantShown(ctx, t, 0, 0)
 	if r := d.policyCtl(ctx, nil, "show"); !strings.Contains(r.Out, "no policy in force") {
 		t.Errorf("show after the dry run does not say no policy is in force")
@@ -152,19 +151,20 @@ func TestE2EApplyCommands(t *testing.T) {
 	d.wantShown(ctx, t, 1, 0)
 
 	// 6. resume. The pending generation is made by the Go driver, not by mashctl: policyapply.Apply over the same KV
-	// ledger mashctl uses, with a fault injected after the push. The cluster the gate reads fails to read the account
-	// JWTs once the target has been pushed, so the gate cannot prove the generation. The pending record, its list set
-	// and the received bytes are written before the push, so generation 2 stays pending. The --finish run below is real
-	// mashctl, with no fault.
+	// ledger mashctl uses, with a fault injected at the push. The cluster's Push fails without reaching any server, so
+	// the push is interrupted before any server receives it. The pending record, its list set and the received bytes
+	// are written before the push, so generation 2 stays pending while the servers still hold generation 1. The
+	// --finish run below is real mashctl, with no fault.
 	v := d.driver(ctx, t)
-	v.wrapCluster = func(c policyapply.Cluster) policyapply.Cluster { return &failAfterPush{Cluster: c} }
+	v.wrapCluster = func(c policyapply.Cluster) policyapply.Cluster { return &failPush{Cluster: c} }
 	st, err := v.apply(ctx, doc2)
 	v.wrapCluster = nil
-	note("apply with the injected gate fault: state %s, err %v", st.State, err)
+	note("apply with the injected push fault: state %s, err %v", st.State, err)
 	if st.State == policyapply.StateApplied || st.InForce {
-		t.Fatalf("the injected fault did not stop the gate: state %s", st.State)
+		t.Fatalf("the injected fault did not stop the push: state %s", st.State)
 	}
 	d.wantShown(ctx, t, 1, 2)
+	d.expectMailRefused(ctx, t, design, deploy) // the servers still hold generation 1, which denies dev -> ops
 	r = d.policyCtl(ctx, nil, "apply", "--finish")
 	wantOut(t, "apply --finish", r, 0, "applied: generation 2 is in force")
 	d.wantShown(ctx, t, 2, 0)
@@ -173,26 +173,17 @@ func TestE2EApplyCommands(t *testing.T) {
 
 	// not covered: a mashctl that is killed mid-run. Its output says nothing until the end, so no line of it marks "the
 	// push began", and a kill by timing is not deterministic. The pending generation of step 6 is made by the Go driver
-	// with an injected gate fault, not by mashctl; --finish reads only the pending record, which is written before the
+	// with an injected push fault, not by mashctl; --finish reads only the pending record, which is written before the
 	// first push, so it is the same record such a kill leaves.
-	t.Log("resume/--finish: the pending generation is made by the Go driver with an injected gate fault (not by mashctl); the --finish run is real mashctl; an interrupted mashctl process is not covered")
+	t.Log("resume/--finish: the pending generation is made by the Go driver with an injected push fault, the push interrupted before any server receives it (not by mashctl); the --finish run is real mashctl; an interrupted mashctl process is not covered")
 }
 
-// failAfterPush is a cluster whose account JWTs cannot be read once the target has been pushed, so the gate fails
-// after the push and the generation stays pending.
-type failAfterPush struct {
+// failPush is a cluster whose Push returns an error without calling the inner Push, so the push is interrupted before
+// any server receives it: the servers stay on the old generation and the new one stays pending.
+type failPush struct {
 	policyapply.Cluster
-	pushed atomic.Bool
 }
 
-func (c *failAfterPush) Push(ctx context.Context, tok string, expect []string) ([]apply.ServerAck, error) {
-	c.pushed.Store(true)
-	return c.Cluster.Push(ctx, tok, expect)
-}
-
-func (c *failAfterPush) AccountJWTs(ctx context.Context, account string) (map[string]string, error) {
-	if c.pushed.Load() {
-		return nil, errors.New("injected fault: the account JWTs cannot be read after the push")
-	}
-	return c.Cluster.AccountJWTs(ctx, account)
+func (c *failPush) Push(ctx context.Context, tok string, expect []string) ([]apply.ServerAck, error) {
+	return nil, errors.New("injected fault: the push is interrupted")
 }
