@@ -38,7 +38,9 @@ Notes:
 0.6.3 keeps endpoints, keys and mail as they are; it changes how `mash inbox` and `mash read` take a waiting credential delivery and read mail from a deleted sender, adds an experimental-features switch (off by default, nothing in it you need), and changes a few `mash status`, `mash doctor` and `mashctl` outputs. Do the steps in this order, on each machine that has endpoints, and then on the machine where you run `mashctl`. There is nothing to do if you run 0.6.2 and do not want the new version. This upgrade has not been run between 0.6.2 and 0.6.3 endpoints on one server; the steps are those of the 0.6.2 upgrade.
 
 1. Check what you run now. `mash version` shows the version and should say `mash v0.6.2`. `mash doctor` should end with no problem and exit 0. Where you run `mashctl`, run `mashctl doctor` too. If one of them reports a problem, fix that first; see [troubleshooting](troubleshooting.md).
-2. Install both programs of 0.6.3 together, `mash` and `mashctl`, with the install script of the release. It checks each file before it installs anything. It installs into `~/.local/bin`. If your current `mash` is in another folder (`command -v mash` shows where), add `MASH_INSTALL_DIR=<that folder>` before `bash install.sh`, so the new programs replace the old ones.
+2. Install both programs of 0.6.3 together, `mash` and `mashctl`, with the install script of the release. It checks each file against the release's checksums before it installs anything. It installs into `~/.local/bin`. If your current `mash` is in another folder (`command -v mash` shows where), add `MASH_INSTALL_DIR=<that folder>` before `bash install.sh`, so the new programs replace the old ones.
+
+   The script verifies the release only when `gh` 2.102.0 or newer is installed (`gh --version` shows yours). Without it, the script prints a warning such as `warning: gh not found: checked checksums only, not verified`, runs the downloaded programs to read their version, and installs them on the checksums alone. The checksums show the download is complete, not that the release's own build made the files. So install or update `gh` ([cli.github.com](https://cli.github.com/)) before you run the lines below. If the script prints `error: the release failed verification; nothing was installed`, stop: keep the programs you have and report it as [SECURITY.md](../SECURITY.md) says.
 
    ```sh
    BASE=https://github.com/bogworks/mash/releases/download/v0.6.3
@@ -47,7 +49,7 @@ Notes:
    MASH_VERSION=v0.6.3 bash install.sh
    ```
 
-   On macOS use `shasum -a 256 -c -` instead of `sha256sum -c -`. The install script verifies the build attestation itself when `gh` 2.102.0 or newer is installed. Without it, the script prints `warning: gh not found: checked checksums only, not verified` and installs anyway: the checksums show the files are intact, not that they came from the mash release. Verify the attestation before you run `mash` or `mashctl`: install a current `gh` and run the install again, or check by hand as [install.md](install.md#verify-what-you-download) shows.
+   On macOS use `shasum -a 256 -c -` instead of `sha256sum -c -`.
 
 3. Update the plugin in Claude Code: `claude plugin update mash@mash`. The plugin that runs the 0.6.3 program comes out shortly after the release. Ask a session "which mash version is this?": it says `mash v0.6.3` when you have it. Until then, update again.
 4. Restart each Claude Code session. Installing the new release, or updating the plugin, does not change the program that an open session uses. An open session keeps running the old version, and keeps sending and receiving mail, until you restart it. Each endpoint has its own session, so restart every one of them. If you run `mash serve` yourself, outside Claude Code, stop it with Ctrl-C, or end the process you started it as, and start `mash serve` again after installing. A new `mash serve` that replaces a still-running one of the same session waits 10 seconds before it reads mail, and the earlier one may take up to 5 seconds to notice.
@@ -58,7 +60,9 @@ Notes:
 0.6.2 keeps endpoints, keys and mail as they are; it changes how often a running endpoint reads its lease (every 5 seconds, not every second), how it reads the endpoint directory, a few `mash status`, `mash doctor` and `mashctl` outputs, and how mash is set up. Do the steps in this order, on each machine that has endpoints, and then on the machine where you run `mashctl`. There is nothing to do if you run 0.6.1 and do not want the new version. This upgrade has not been run between 0.6.1 and 0.6.2 endpoints on one server; the steps are those of the 0.6.1 upgrade.
 
 1. Check what you run now. `mash version` shows the version and should say `mash v0.6.1`. `mash doctor` should end with no problem and exit 0. Where you run `mashctl`, run `mashctl doctor` too. If one of them reports a problem, fix that first; see [troubleshooting](troubleshooting.md).
-2. Install both programs of 0.6.2 together, `mash` and `mashctl`, with the install script of the release. It checks each file before it installs anything. It installs into `~/.local/bin`. If your current `mash` is in another folder (`command -v mash` shows where), add `MASH_INSTALL_DIR=<that folder>` before `bash install.sh`, so the new programs replace the old ones.
+2. Install both programs of 0.6.2 together, `mash` and `mashctl`, with the install script of the release. It checks each file against the release's checksums before it installs anything. It installs into `~/.local/bin`. If your current `mash` is in another folder (`command -v mash` shows where), add `MASH_INSTALL_DIR=<that folder>` before `bash install.sh`, so the new programs replace the old ones.
+
+   The script verifies the release only when `gh` 2.102.0 or newer is installed (`gh --version` shows yours). Without it, the script prints a warning such as `warning: gh not found: checked checksums only, not verified`, runs the downloaded programs to read their version, and installs them on the checksums alone. The checksums show the download is complete, not that the release's own build made the files. So install or update `gh` ([cli.github.com](https://cli.github.com/)) before you run the lines below. If the script prints `error: the release failed verification; nothing was installed`, stop: keep the programs you have and report it as [SECURITY.md](../SECURITY.md) says.
 
    ```sh
    BASE=https://github.com/bogworks/mash/releases/download/v0.6.2
@@ -67,7 +71,7 @@ Notes:
    MASH_VERSION=v0.6.2 bash install.sh
    ```
 
-   On macOS use `shasum -a 256 -c -` instead of `sha256sum -c -`. The install script verifies the build attestation itself when `gh` 2.102.0 or newer is installed. Without it, the script prints `warning: gh not found: checked checksums only, not verified` and installs anyway: the checksums show the files are intact, not that they came from the mash release. Verify the attestation before you run `mash` or `mashctl`: install a current `gh` and run the install again, or check by hand as [install.md](install.md#verify-what-you-download) shows.
+   On macOS use `shasum -a 256 -c -` instead of `sha256sum -c -`.
 
 3. Update the plugin in Claude Code: `claude plugin update mash@mash`. The plugin that runs the 0.6.2 program comes out shortly after the release. Ask a session "which mash version is this?": it says `mash v0.6.2` when you have it. Until then, update again. The `mash-setup` plugin is no longer published and is not updated; if you installed it you can remove it. Setup is now a skill file in the repository.
 4. Restart each Claude Code session. Installing the new release, or updating the plugin, does not change the program that an open session uses. An open session keeps running the old version, and keeps sending and receiving mail, until you restart it. Each endpoint has its own session, so restart every one of them. If you run `mash serve` yourself, outside Claude Code, stop it with Ctrl-C, or end the process you started it as, and start `mash serve` again after installing. A new `mash serve` that replaces a still-running one of the same session waits 10 seconds before it reads mail, and the earlier one may take up to 5 seconds to notice.
@@ -78,7 +82,9 @@ Notes:
 0.6.1 is the same as 0.6.0 except one doctor warning, with a signed release tag; nothing changes in endpoints, keys or mail. Do the steps in this order, on each machine that has endpoints, and then on the machine where you run `mashctl`. There is nothing to do if you run 0.6.0 and do not want the new version.
 
 1. Check what you run now. `mash version` shows the version and should say `mash v0.6.0`. `mash doctor` should end with no problem and exit 0. Where you run `mashctl`, run `mashctl doctor` too. If one of them reports a problem, fix that first; see [troubleshooting](troubleshooting.md).
-2. Install both programs of 0.6.1 together, `mash` and `mashctl`, with the install script of the release. It checks each file before it installs anything. It installs into `~/.local/bin`. If your current `mash` is in another folder (`command -v mash` shows where), add `MASH_INSTALL_DIR=<that folder>` before `bash install.sh`, so the new programs replace the old ones.
+2. Install both programs of 0.6.1 together, `mash` and `mashctl`, with the install script of the release. It checks each file against the release's checksums before it installs anything. It installs into `~/.local/bin`. If your current `mash` is in another folder (`command -v mash` shows where), add `MASH_INSTALL_DIR=<that folder>` before `bash install.sh`, so the new programs replace the old ones.
+
+   The script verifies the release only when `gh` 2.102.0 or newer is installed (`gh --version` shows yours). Without it, the script prints a warning such as `warning: gh not found: checked checksums only, not verified`, runs the downloaded programs to read their version, and installs them on the checksums alone. The checksums show the download is complete, not that the release's own build made the files. So install or update `gh` ([cli.github.com](https://cli.github.com/)) before you run the lines below. If the script prints `error: the release failed verification; nothing was installed`, stop: keep the programs you have and report it as [SECURITY.md](../SECURITY.md) says.
 
    ```sh
    BASE=https://github.com/bogworks/mash/releases/download/v0.6.1
@@ -87,7 +93,7 @@ Notes:
    MASH_VERSION=v0.6.1 bash install.sh
    ```
 
-   On macOS use `shasum -a 256 -c -` instead of `sha256sum -c -`. The install script verifies the build attestation itself when `gh` 2.102.0 or newer is installed. Without it, the script prints `warning: gh not found: checked checksums only, not verified` and installs anyway: the checksums show the files are intact, not that they came from the mash release. Verify the attestation before you run `mash` or `mashctl`: install a current `gh` and run the install again, or check by hand as [install.md](install.md#verify-what-you-download) shows.
+   On macOS use `shasum -a 256 -c -` instead of `sha256sum -c -`.
 
 3. Update the plugin in Claude Code: `claude plugin update mash@mash`. The plugin that runs the 0.6.1 program comes out shortly after the release. Ask a session "which mash version is this?": it says `mash v0.6.1` when you have it. Until then, update again.
 4. Restart each Claude Code session. Installing the new release, or updating the plugin, does not change the program that an open session uses. An open session keeps running the old version, and keeps sending and receiving mail, until you restart it. Each endpoint has its own session, so restart every one of them. If you run `mash serve` yourself, outside Claude Code, stop it with Ctrl-C, or end the process you started it as, and start `mash serve` again after installing.
@@ -98,7 +104,9 @@ Notes:
 This is how to move a machine that runs 0.5.10 to 0.6.0. Your endpoints, keys and mail stay where they are. The upgrade is one-way: there is no supported way back to 0.5.10. Do the steps in this order, on each machine that has endpoints, and then on the machine where you run `mashctl`.
 
 1. Check what you run now. `mash version` shows the version. `mash doctor` should end with no problem and exit 0. On 0.5.10, if the machine has more than one endpoint, a bare `mash doctor` stops with exit status 2 and says there is more than one endpoint: run `mash doctor --endpoint <address>` for each endpoint instead, one run per endpoint. Where you run `mashctl`, run `mashctl doctor` too. If one of them reports a problem, fix that first; see [troubleshooting](troubleshooting.md).
-2. Install both programs of 0.6.0 together, `mash` and `mashctl`, with the install script of the release. It checks each file before it installs anything. It installs into `~/.local/bin`. If your current `mash` is in another folder (`command -v mash` shows where), add `MASH_INSTALL_DIR=<that folder>` before `bash install.sh`, so the new programs replace the old ones.
+2. Install both programs of 0.6.0 together, `mash` and `mashctl`, with the install script of the release. It checks each file against the release's checksums before it installs anything. It installs into `~/.local/bin`. If your current `mash` is in another folder (`command -v mash` shows where), add `MASH_INSTALL_DIR=<that folder>` before `bash install.sh`, so the new programs replace the old ones.
+
+   The script verifies the release only when `gh` 2.102.0 or newer is installed (`gh --version` shows yours). Without it, the script prints a warning such as `warning: gh not found: checked checksums only, not verified`, runs the downloaded programs to read their version, and installs them on the checksums alone. The checksums show the download is complete, not that the release's own build made the files. So install or update `gh` ([cli.github.com](https://cli.github.com/)) before you run the lines below. If the script prints `error: the release failed verification; nothing was installed`, stop: keep the programs you have and report it as [SECURITY.md](../SECURITY.md) says.
 
    ```sh
    BASE=https://github.com/bogworks/mash/releases/download/v0.6.0
@@ -107,7 +115,7 @@ This is how to move a machine that runs 0.5.10 to 0.6.0. Your endpoints, keys an
    MASH_VERSION=v0.6.0 bash install.sh
    ```
 
-   On macOS use `shasum -a 256 -c -` instead of `sha256sum -c -`. The install script verifies the build attestation itself when `gh` 2.102.0 or newer is installed. Without it, the script prints `warning: gh not found: checked checksums only, not verified` and installs anyway: the checksums show the files are intact, not that they came from the mash release. Verify the attestation before you run `mash` or `mashctl`: install a current `gh` and run the install again, or check by hand as [install.md](install.md#verify-what-you-download) shows.
+   On macOS use `shasum -a 256 -c -` instead of `sha256sum -c -`.
 
    Optional: a server set up before 0.6.0 still has a bucket named `mash-adoption`, which nothing reads any more. To delete it, run `nats kv del mash-adoption` with the NATS administrator's credentials; leaving it does no harm.
 

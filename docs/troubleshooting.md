@@ -51,7 +51,7 @@ If several endpoints are installed and none is named, every command except `mash
 
 Message, on stderr: `warning: gh not found: checked checksums only, not verified`, or the same with `gh did not run`, `gh version unreadable` or `gh is below 2.102.0` in place of `gh not found`. It is not an error: the install went on. It means the installer checked each binary against `SHA256SUMS` but could not check that `SHA256SUMS` itself came from the release's own workflow, so the download was not verified.
 
-Fix, if you want the full check: install or update `gh` ([cli.github.com](https://cli.github.com/)) and run the install line again, or check by hand as [Verify what you download](install.md#verify-what-you-download) shows.
+Fix: install or update `gh` ([cli.github.com](https://cli.github.com/)) and run the install line again, or check by hand as [Verify what you download](install.md#verify-what-you-download) shows.
 
 ## `warning: ... is writable by every user`, `is a symlink` or `is owned by uid` from `mash` or `mashctl`
 
