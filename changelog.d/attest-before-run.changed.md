@@ -1,0 +1,1 @@
+**The upgrade steps say to verify the build attestation before you run anything.** Each upgrade section of the compatibility page said that without `gh` you could verify it later; it now says what the checksums alone do not show, and to verify first. ([#2451](https://github.com/bogworks/mash/issues/2451))
