@@ -4,12 +4,12 @@
 |---|---|
 | Standard | contract@0.4.0 |
 | Contract id and revision | mash-mail-mode, revision 3 (r2 plus Randy's rulings of 9 Dec, lead mail #841) |
-| Status | Draft |
+| Status | Go given by Randy on 9 Dec 2026 without his review: "I don't need to review the contract. This is a quick hack and I'm sure it will be fine. Just roll with it." |
 | Herd | mash, lead `thebog.mash.lead` |
 | Board card | planner mail #2304, relayed as #833, #834, #835, #841 |
 | Writer | ctl lane; model family Claude |
 | Critic | one Codex read (latest gpt-6 sol) after this revision; findings go on the pull request |
-| Ratified by | not yet (Randy, on the Review desk) |
+| Ratified by | not ratified; see Status |
 | Charters and seam pages cited | `standing-orders/mash.md` (the lead's copy of 9 Dec), `docs/reference/mash-{inbox,read,send}.md` |
 | Date | 2026-12-09 |
 
@@ -218,7 +218,7 @@ One local NATS and `mash-mail` alone, endpoint `acme.dev.alice`, nothing above m
 
 ## Readiness
 
-- Result: BLOCKED until the Codex read and Randy's ratification. Ratified by: not yet.
+- Result: go given by Randy without review (see Status); Codex read done (r3). Ratified by: nobody.
 
 ## What the standard got wrong
 
