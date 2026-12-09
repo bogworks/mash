@@ -171,7 +171,7 @@ var refusalCases = []refCase{
 		r.h.env["MASH_NAME_RULE_FILE"] = p
 	}, "the name blocked is not allowed", 1},
 	{"create_config", []string{"endpoint", "create", "o.g.a"}, badConfig, "no-such-rule.json", 1},
-	{"create_no_server", []string{"endpoint", "create", "o.g.a"}, noEnv("MASH_SERVER"), "no server is configured", 1},
+	{"create_no_server", []string{"endpoint", "create", "o.g.a"}, noEnv("MASH_SERVER"), "mash is not set up here", 1},
 	{"create_no_config_dir", []string{"endpoint", "create", "o.g.a"}, noConfigDir, "no config folder to write the credentials file in", 1},
 	{"create_public_key_unreadable", []string{"endpoint", "create", "o.g.a", "--public-key", "{AUX}/missing.pub", "--out", "{AUX}/out.join"}, nil, "cannot read the public key file", 1},
 	{"create_public_key_invalid", []string{"endpoint", "create", "o.g.a", "--public-key", "{AUX}/bad.pub", "--out", "{AUX}/out.join"}, func(t *testing.T, r *refEnv) {

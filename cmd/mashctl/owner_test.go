@@ -51,7 +51,7 @@ func TestForeignInstalledEndpointDoesNotChangeMashctlsOwner(t *testing.T) {
 	delete(h.env, "MASH_ENDPOINT")
 	installEndpointCreds(t, h.dir, "zed.dev.x.creds")
 	// no owner configured: mashctl says so, it does not become zed
-	if _, errb, code := h.run("limits", "apply"); code != 1 || !strings.Contains(errb, "no owner") {
+	if _, errb, code := h.run("limits", "apply"); code != 1 || !strings.Contains(errb, "mash is not set up here") {
 		t.Fatalf("no owner configured: %d %q", code, errb)
 	}
 	// owner configured: it acts as that owner

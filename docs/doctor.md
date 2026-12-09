@@ -66,7 +66,7 @@ server that does not answer shows one `FAIL` line and four `skip` lines, not fiv
 
 | Check | `FAIL` when | `warn` when | Fix |
 | --- | --- | --- | --- |
-| `config` | the configuration does not load, or has no servers, no `admin_creds` or no owner (the detail is the reason) | | `mashctl init --config <file>` |
+| `config` | the configuration does not load, or has no servers, no `admin_creds` or no owner (the detail is the reason; with no config at all it is `mash is not set up here`) | | `mashctl init --config mash-setup.yaml` |
 | `server` | the first server listed does not answer over TLS (the detail is the server's URL when it does) | | `mashctl status` |
 | `sign-in` | the server refuses the admin credentials, or they cannot be used | | `mashctl init --config <file>` |
 | `storage` | the directory or lease bucket is missing, the lease bucket allows rollup writes (it has not been hardened) or cannot be read | another bucket is missing, a bucket's size cap is below the configured one, or a bucket is 90% full or more | `mashctl init --config <file>` |

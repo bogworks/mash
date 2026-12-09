@@ -36,7 +36,7 @@ mashctl limits show
 mashctl limits apply [prefix] [--dry-run]
 ```
 
-`status` prints one line per configured server: `tls://host:4222: ok, 3 endpoints, 1 online`, or `tls://host:4222: not ok: the server did not answer`. It exits 1 when any server is not ok, and then prints `hint: mashctl doctor` on stderr. `--json` prints `{"server", "ready", "endpoint_count", "online_count", "reason"}` for one server, and `{"servers": [...]}` for several.
+`status` prints one line per configured server: `tls://host:4222: ok, 3 endpoints, 1 online`, or `tls://host:4222: not ok: the server did not answer`. It exits 1 when any server is not ok, and then prints `hint: mashctl doctor` on stderr. `--json` prints `{"server", "ready", "endpoint_count", "online_count", "reason"}` for one server, and `{"servers": [...]}` for several. With no configuration it, like every verb that needs one except `init`, prints `error: mash is not set up here` and `hint: mashctl init --config mash-setup.yaml` (a verb that changes something adds `; nothing was changed`).
 
 `limits show` prints the inbox size and age limits in force (`inbox size:  16 MiB`, `inbox age:   30 days`; `--json`: `{"inbox_bytes", "inbox_age"}`). `limits apply` raises existing inboxes to the limits in `config.json` and never lowers one: it prints `Raised 2 inboxes` or `Nothing to raise`. Its prefix is an owner (`acme`), an owner and group (`acme.demo`), or one address; the default is every inbox. See [Changing limits later](operations.md#changing-limits-later).
 

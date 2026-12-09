@@ -202,7 +202,7 @@ func TestDoctorStopsAtTheFirstFailedCheck(t *testing.T) {
 		t.Fatalf("%v\n%s\n%s", err, out.String(), errb.String())
 	}
 	if code != 1 || rep.Problems != 1 || rep.Warnings != 0 || len(rep.Checks) != 6 || rep.Checks[0].Name != "config" || rep.Checks[0].State != "fail" ||
-		rep.Checks[0].Detail == "" || rep.Checks[0].Fix != nil {
+		rep.Checks[0].Detail != "mash is not set up here" || rep.Checks[0].Fix == nil || *rep.Checks[0].Fix != setupFix {
 		t.Fatalf("%d %+v", code, rep)
 	}
 	for i, needs := range []string{"needs the config", "needs the server", "needs sign-in", "needs the storage", "needs sign-in"} {
@@ -213,7 +213,7 @@ func TestDoctorStopsAtTheFirstFailedCheck(t *testing.T) {
 	out.Reset()
 	code = runEnv([]string{"doctor"}, func(k string) string { return env[k] }, &out, &errb)
 	if code != 1 || !strings.HasPrefix(out.String(), "config     FAIL  ") || !strings.HasSuffix(out.String(), "\n\n1 problem.\n") ||
-		strings.Count(out.String(), "\n") != 8 || strings.Contains(out.String(), "hint:") || strings.Contains(errb.String(), "hint:") {
+		strings.Count(out.String(), "\n") != 8 || strings.Contains(out.String(), "hint:") || errb.String() != "hint: mashctl init --config mash-setup.yaml\n" {
 		t.Fatalf("%d %q stderr %q", code, out.String(), errb.String())
 	}
 }
