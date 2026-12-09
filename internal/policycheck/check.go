@@ -195,23 +195,6 @@ type EntryPos struct {
 	Note string `json:"note,omitempty"`
 }
 
-// EntryPositions reads src, the text of a policy file, and gives the position and note of each rule and each exception,
-// in file order: the entry of index i is rule i+1 or exception i+1 in a message. The positions are those Check
-// reports. ok is false when the file does not parse, and no entry has a position then.
-func EntryPositions(src []byte) (rules, exceptions []EntryPos, ok bool) {
-	c := &checker{src: src}
-	if validate(src) != nil {
-		return nil, nil, false
-	}
-	c.root = parseTree(src)
-	if c.root.kind != 'o' {
-		return nil, nil, false
-	}
-	c.top()
-	rules, exceptions = c.positions()
-	return rules, exceptions, true
-}
-
 // positions are the position and note of each entry the checker has read.
 func (c *checker) positions() (rules, exceptions []EntryPos) {
 	at := func(offs []int, notes []string) []EntryPos {

@@ -46,7 +46,7 @@ type Lowering struct {
 	// Uncovered are the groups with an endpoint that are in no rule. The endpoints are the real ones the file names, so
 	// a file read alone seldom has one: an exception names an endpoint of its group.
 	Uncovered []listset.Uncovered
-	// Rules and Exceptions are the position and note of each entry of the file, in file order (see EntryPositions).
+	// Rules and Exceptions are the position and note of each entry of the file, in file order.
 	Rules, Exceptions []EntryPos
 }
 

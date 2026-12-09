@@ -614,9 +614,9 @@ func TestPlanServersPositionsInText(t *testing.T) {
 		t.Fatalf("exit %d\n%s\n%s", code, out, errb)
 	}
 	for _, want := range []string{
-		"  change  rule ops -> dev (policy.json:3:3): now mail (was mail, prompt)\n          note: ops mails, never prompts, dev\n",
+		"  change  rule ops -> dev (policy.json:3:3): now mail (was mail, prompt)\n          note: \"ops mails, never prompts, dev\"\n",
 		"  add     rule dev -> ops (policy.json:4:3): mail\n",
-		"  add     exception o.ops.alice -> o.dev.carol (policy.json:7:3)\n          mail, prompt\n          note: carol takes alice's mail\n",
+		"  add     exception o.ops.alice -> o.dev.carol (policy.json:7:3)\n          mail, prompt\n          note: \"carol takes alice's mail\"\n",
 		// the exception in force is gone from the file: no position
 		"  remove  exception o.ops.alice -> o.dev.carol\n          denies mail, prompt\n",
 	} {
@@ -827,6 +827,14 @@ func TestFindRuleVerbsAndWildcard(t *testing.T) {
 	if pos, ok := from.findRule("ops", "dev", false, []string{"mail"}); !ok || pos.Line != 8 {
 		t.Errorf("* -> dev not found: %v %v", pos, ok)
 	}
+	// an exact rule and a "*" rule merge; the wildcard one supplies the added verb and wins over the exact match
+	both := newEntryLocator(&policycheck.Lowering{
+		File: listset.GroupFile{Owner: "o", Rules: []listset.FileRule{
+			{Verbs: []listset.Verb{m}, From: "ops", To: "dev"}, {Verbs: []listset.Verb{p}, From: "*", To: "dev"}}},
+		Rules: []policycheck.EntryPos{{Line: 3, Col: 3}, {Line: 4, Col: 3}}})
+	if pos, ok := both.findRule("ops", "dev", false, []string{"prompt"}); !ok || pos.Line != 4 {
+		t.Errorf("the wildcard rule holding the added verb: %v %v", pos, ok)
+	}
 }
 
 // An endpoint added after the first policy changes the compiled policy even when no rule, reach or reconnect shows
@@ -1009,6 +1017,42 @@ func TestPlanServersPartialLimitsSizeCheck(t *testing.T) {
 	_, errb, code = p.run("policy", "plan", "policy.json")
 	if code != 0 || !strings.Contains(errb, "the servers' limits were not read (no server answered), so the size check uses the nats-server defaults") {
 		t.Errorf("exit %d\n%s", code, errb)
+	}
+}
+
+// A lowered deny rule whose ends are "*" (from "ops -> *"; lowering expands a "*" from into one rule per group) denies the pair too, so an allow exception is
+// not offered for it (#2383).
+func TestDeniedByEntryWildcardRule(t *testing.T) {
+	addr := func(s string) sap.Address {
+		a, err := sap.ParseAddress(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+	for _, r := range []listset.GroupRule{
+		{From: "o.ops", To: "*", Verbs: []listset.Verb{listset.Mail}, Effect: listset.Deny},
+	} {
+		if !deniedByEntry(listset.ListSet{Rules: []listset.GroupRule{r}}, addr("o.ops.alice"), addr("o.dev.bob")) {
+			t.Errorf("%s -> %s deny not found", r.From, r.To)
+		}
+	}
+	other := listset.GroupRule{From: "o.qa", To: "*", Verbs: []listset.Verb{listset.Mail}, Effect: listset.Deny}
+	if deniedByEntry(listset.ListSet{Rules: []listset.GroupRule{other}}, addr("o.ops.alice"), addr("o.dev.bob")) {
+		t.Error("an unrelated deny matched")
+	}
+}
+
+// A note is quoted once, as check prints it: a newline is `\n`, not a doubly escaped `\x0a`, and a long note is not cut.
+func TestChangeLinesNoteQuotedOnce(t *testing.T) {
+	long := strings.Repeat("word ", 80) + "end"
+	ls := changeLines(planChange{Action: "add", Kind: "rule", From: "a", To: "b", Verbs: []string{"mail"}, Note: "a\nb " + long}, "policy.json")
+	text := strings.Join(ls, "\n")
+	if !strings.Contains(text, `note: "a\nb word`) || strings.Contains(text, `\x0a`) || strings.Contains(text, `\\`) {
+		t.Errorf("note not quoted once:\n%s", text)
+	}
+	if !strings.Contains(strings.Join(strings.Fields(text), " "), "word end\"") {
+		t.Errorf("a long note was cut:\n%s", text)
 	}
 }
 

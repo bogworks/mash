@@ -8,6 +8,7 @@ import (
 	"io"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -616,7 +617,7 @@ func changeLines(c planChange, file string) []string {
 		out = []string{wrapLine(head + at + ": " + verbs)}
 	}
 	if c.Note != "" {
-		out = append(out, wrapLine("          note: "+config.Clean(c.Note)))
+		out = append(out, wrapLine("          note: "+strconv.Quote(c.Note)))
 	}
 	return out
 }
@@ -691,7 +692,7 @@ func (l *entryLocator) findRule(from, to string, deny bool, added []string) (pol
 			continue
 		}
 		if holds(r) {
-			score++
+			score += 4 // the rule that supplies the added verb beats an exact match that does not
 		}
 		if score > bestScore {
 			best, bestScore = i, score
@@ -922,7 +923,7 @@ func deniedByEntry(ls listset.ListSet, from, to sap.Address) bool {
 	}
 	for _, r := range ls.Rules {
 		if r.Effect == listset.Deny && slices.Contains(r.Verbs, listset.Mail) &&
-			r.From == from.Owner+"."+from.Group && r.To == to.Owner+"."+to.Group {
+			r.From == from.Owner+"."+from.Group && (r.To == to.Owner+"."+to.Group || r.To == "*") {
 			return true
 		}
 	}
