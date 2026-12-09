@@ -23,7 +23,7 @@ There is nothing you must do if you run 0.6.2: no endpoint, key or mail changes,
 - **The upgrade steps say to install a current `gh` before you run the install script, so the release is verified before any of it runs.** They used to say you could verify the build attestation later, after the script had already run the downloaded programs. ([#2451](https://github.com/bogworks/mash/issues/2451))
 
 Known issues: 7 known issues, listed in the [release notes](https://github.com/bogworks/mash/blob/v0.6.4/docs/release-notes/0.6.4.md#known-issues)
-Links: [Release notes](https://github.com/bogworks/mash/blob/v0.6.4/docs/release-notes/0.6.4.md), [full changes](https://github.com/bogworks/mash/compare/v0.6.3...v0.6.4), [verify your download](https://github.com/bogworks/mash/blob/v0.6.4/docs/install.md#verify-what-you-download)
+Links: [Release notes](https://github.com/bogworks/mash/blob/v0.6.4/docs/release-notes/0.6.4.md), [full changes](https://github.com/bogworks/mash/compare/v0.6.2...v0.6.4), [verify your download](https://github.com/bogworks/mash/blob/v0.6.4/docs/install.md#verify-what-you-download)
 
 ## [0.6.3] - 2026-12-11
 
