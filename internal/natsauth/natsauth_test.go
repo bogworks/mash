@@ -60,12 +60,17 @@ func TestTLSOptions(t *testing.T) {
 func TestTLSHint(t *testing.T) {
 	for _, c := range []struct{ err, want string }{
 		{"tls: failed to verify certificate: x509: certificate signed by unknown authority", `"ca"`},
+		{"tls: failed to verify certificate: x509: certificate is valid for nats.example.com, not other.example.com", "name or address in the server setting"},
+		{"x509: certificate is not valid for any names, but wanted to match 127.0.0.1", "name or address in the server setting"},
 		{"remote error: tls: bad certificate", "tls_cert and tls_key"},
 		{"remote error: tls: certificate required", "tls_cert and tls_key"},
 	} {
 		if got := natsauth.TLSHint(errors.New(c.err)); !strings.Contains(got.Error(), c.want) || !strings.Contains(got.Error(), c.err) {
 			t.Errorf("natsauth.TLSHint(%q) = %q, want it to name %q", c.err, got, c.want)
 		}
+	}
+	if got := natsauth.TLSHint(errors.New("x509: certificate is valid for a.example.com, not b.example.com")).Error(); strings.Contains(got, `"ca"`) {
+		t.Errorf("a name mismatch must not advise setting ca: %q", got)
 	}
 	plain := errors.New("connection refused")
 	if natsauth.TLSHint(plain) != plain {

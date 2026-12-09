@@ -122,18 +122,20 @@ func TLSOptions(ca, cert, key string) []nats.Option {
 }
 
 // TLSHint appends the setting to change to a connect error that is a TLS failure: a server certificate the client
-// does not trust points at "ca" (MASH_CA), a server that refuses the client's certificate (or wants one) at tls_cert and tls_key.
+// does not trust points at "ca" (MASH_CA), a certificate that does not list the server's name at the server setting, a server that refuses the client's certificate (or wants one) at tls_cert and tls_key.
 // Any other error is returned unchanged.
 func TLSHint(err error) error {
 	if err == nil {
 		return nil
 	}
 	var unknown x509.UnknownAuthorityError
-	var invalid x509.CertificateInvalidError
 	var host x509.HostnameError
 	msg := err.Error()
 	switch {
-	case errors.As(err, &unknown), errors.As(err, &invalid), errors.As(err, &host), strings.Contains(msg, "x509:"):
+	case errors.As(err, &host), strings.Contains(msg, "x509: certificate is valid for"), strings.Contains(msg, "x509: certificate is not valid for any names"):
+		// the CA is trusted; the name in the server setting is not one the certificate lists, so "ca" would not help
+		return fmt.Errorf("%w (the name or address in the server setting must be one the server's certificate lists: use that name, or give the server a certificate that lists this one)", err)
+	case errors.As(err, &unknown), strings.Contains(msg, "unknown authority"):
 		return fmt.Errorf("%w (the server's certificate is not trusted: set \"ca\" or MASH_CA to the PEM file of the CA that signed it)", err)
 	case strings.Contains(msg, "remote error: tls:"), strings.Contains(msg, "closed by remote after TLS handshake"):
 		return fmt.Errorf("%w (the server refused the client certificate or requires one: set tls_cert and tls_key, or MASH_TLS_CERT and MASH_TLS_KEY, to a certificate the server's CA signed)", err)
