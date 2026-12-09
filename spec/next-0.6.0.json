@@ -308,7 +308,7 @@
    "id": "policy-check-warn-defeated",
    "where": "mashctl policy check",
    "case": "An allow that a deny rule defeats",
-   "text": "notes.json:13:5: warning: allow acme.dev.bob -> acme.ops.alice: rule 3 bars mail",
+   "text": "notes.json:13:5: warning: allow acme.dev.bob -> acme.ops.eve: rule 3 denies mail",
    "stream": "stderr",
    "exit": 0,
    "issue": "#2421",

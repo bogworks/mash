@@ -95,10 +95,10 @@ func defeatedAllowNotes(g GroupFile) []Note {
 			}
 			if len(hit) > 0 {
 				// an exception covers mail and prompt: name the verb when the deny takes only one of them
-				// (short: "rule 3 bars mail" keeps the headline under 80 columns)
+				// (short: "rule 3 denies mail" keeps the headline short)
 				by := "denied by " + d.num
 				if len(hit) == 1 {
-					by = d.num + " bars " + hit[0]
+					by = d.num + " denies " + hit[0]
 				}
 				notes = append(notes, Note{LevelWarning, exceptionEntry(i, e), by, false})
 			}

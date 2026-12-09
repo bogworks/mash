@@ -358,7 +358,7 @@ func TestAllowDefeatedByDenyRuleWarns(t *testing.T) {
 	r := run(wrap(`    { "verbs": ["mail", "prompt"], "from": "ops", "to": "dev" },
     { "verbs": ["mail"], "from": "dev", "to": "ops", "effect": "deny" }`, `    { "from": "acme.dev.bob", "to": "acme.ops.alice", "effect": "allow" }`))
 	got := heads(r, Warning)
-	if len(got) != 1 || !strings.HasPrefix(got[0], `p.json:9:5: warning: allow acme.dev.bob -> acme.ops.alice: rule 2 bars mail`) {
+	if len(got) != 1 || !strings.HasPrefix(got[0], `p.json:9:5: warning: allow acme.dev.bob -> acme.ops.alice: rule 2 denies mail`) {
 		t.Errorf("%v", got)
 	}
 	if !r.Valid() || r.Warnings != 1 {

@@ -152,7 +152,7 @@ func TestPolicyCheck3bExamples(t *testing.T) {
 	_, errb, code = p.run("policy", "check", "notes.json")
 	wantLines = []string{
 		`notes.json:6:5: warning: rule ops -> dev: mail repeated; ignored`,
-		`notes.json:10:5: warning: allow acme.dev.bob -> acme.ops.alice: rule 3 bars mail`,
+		`notes.json:10:5: warning: allow acme.dev.bob -> acme.ops.alice: rule 3 denies mail`,
 		`notes.json:11:5: warning: allow acme.dev.carol -> acme.ops.dave: deny wins`,
 	}
 	// The wording of the second line is the engine's; the lines and their positions are the contract's.

@@ -580,7 +580,7 @@ func TestDefeatedAllowWarning(t *testing.T) {
 			t.Errorf("warning %+v does not name the deny rule", n)
 		}
 	}
-	if got[1].Reason != "rule 2 bars mail" {
+	if got[1].Reason != "rule 2 denies mail" {
 		t.Errorf("a deny of mail only must say so for an exception that covers mail and prompt: %q", got[1].Reason)
 	}
 	if !strings.HasPrefix(got[0].Entry, "rule 1") || !strings.HasPrefix(got[1].Entry, "exception 1") || !strings.Contains(got[0].Reason, "mail denied by") {
