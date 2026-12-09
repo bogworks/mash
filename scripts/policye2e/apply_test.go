@@ -144,7 +144,7 @@ func TestE2EApplyCommands(t *testing.T) {
 
 	// 4. a stale caller: refused, nothing changed.
 	r = d.policyCtl(ctx, nil, "apply", file2, "--expect-generation", "99")
-	wantOut(t, "apply --expect-generation 99", r, 1, "generation 1 is in force, not generation 99", "nothing was changed")
+	wantOut(t, "apply --expect-generation 99", r, 1, "generation 1 is in force, expected 99", "nothing was changed")
 	d.wantShown(ctx, t, 1, 0)
 	d.expectMailRefused(ctx, t, design, deploy) // file2 was not applied
 
