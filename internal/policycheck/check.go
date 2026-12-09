@@ -432,6 +432,7 @@ func (c *checker) rule(i int, n *node) {
 			if slices.Contains(r.Verbs, listset.Verb(e.str)) {
 				late = append(late, pend{e.off, fmt.Sprintf("verb %q is listed twice; name each verb once", e.str), ""})
 				bad = true
+				continue // not appended again, so the engine reports an unknown verb once
 			}
 			r.Verbs = append(r.Verbs, listset.Verb(e.str))
 		}
@@ -510,9 +511,9 @@ func (c *checker) exception(i int, n *node) {
 				}
 				crossed = true
 				bad = true
-				if parts[1] != "" && parts[2] != "" {
-					cov[side.key] = true // only a well-formed side that crosses; a malformed one is the engine's to report too
-				}
+				// Covers only the engine's owner-mismatch problem ("<side>: owner ..."); a parse error for a malformed
+				// address on this side is a different mistake and is still the engine's to report.
+				cov[side.key+" owner"] = true
 			}
 		}
 	}

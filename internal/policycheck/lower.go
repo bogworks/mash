@@ -132,6 +132,9 @@ func (c *checker) reported(p listset.Problem) bool {
 		cov = c.excCov[i]
 	}
 	f := problemField(p.Reason)
+	if f != "" && cov[f+" owner"] && strings.HasPrefix(p.Reason, f+": owner ") {
+		return true // the cross-owner check covers the owner-mismatch problem only, not a parse error for the address
+	}
 	return cov["*"] || f == "" || cov[f]
 }
 
