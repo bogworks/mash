@@ -8,6 +8,7 @@ import (
 // denyRuleOf is a deny rule of a file, for the warning of an allow it defeats.
 type denyRuleOf struct {
 	entry    string
+	num      string // "rule 3": the rule without its groups
 	from, to string // bare group names, or "*"
 	verbs    []Verb
 }
@@ -29,7 +30,7 @@ func defeatedAllowNotes(g GroupFile) []Note {
 		if r1 != "" || r2 != "" {
 			continue
 		}
-		denies = append(denies, denyRuleOf{ruleEntry(i, r), from, to, r.Verbs})
+		denies = append(denies, denyRuleOf{ruleEntry(i, r), fmt.Sprintf("rule %d", i+1), from, to, r.Verbs})
 	}
 	if len(denies) == 0 {
 		return nil
@@ -63,7 +64,7 @@ func defeatedAllowNotes(g GroupFile) []Note {
 				}
 			}
 			if len(hit) > 0 {
-				notes = append(notes, Note{LevelWarning, ruleEntry(i, r), fmt.Sprintf("an allow that a deny defeats: %s is denied by %s", strings.Join(hit, ", "), d.entry), false})
+				notes = append(notes, Note{LevelWarning, ruleEntry(i, r), fmt.Sprintf("%s denied by %s", strings.Join(hit, ", "), d.num), false})
 			}
 		}
 	}
@@ -93,7 +94,13 @@ func defeatedAllowNotes(g GroupFile) []Note {
 				}
 			}
 			if len(hit) > 0 {
-				notes = append(notes, Note{LevelWarning, exceptionEntry(i, e), fmt.Sprintf("an allow that a deny defeats: %s is denied by %s", strings.Join(hit, ", "), d.entry), false})
+				// an exception covers mail and prompt: name the verb when the deny takes only one of them
+				// (short: "rule 3 denies mail" keeps the headline short)
+				by := "denied by " + d.num
+				if len(hit) == 1 {
+					by = d.num + " denies " + hit[0]
+				}
+				notes = append(notes, Note{LevelWarning, exceptionEntry(i, e), by, false})
 			}
 		}
 	}

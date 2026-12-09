@@ -568,7 +568,7 @@ func TestDefeatedAllowWarning(t *testing.T) {
 	}
 	var got []Note
 	for _, n := range notes {
-		if strings.Contains(n.Reason, "an allow that a deny defeats") {
+		if strings.Contains(n.Reason, "rule 2") {
 			got = append(got, n)
 		}
 	}
@@ -576,11 +576,14 @@ func TestDefeatedAllowWarning(t *testing.T) {
 		t.Fatalf("want two warnings (rule 1, exception 1), got %+v", got)
 	}
 	for _, n := range got {
-		if n.Level != LevelWarning || !strings.Contains(n.Reason, `rule 2 ("ops" to "dev", note "dev is frozen")`) {
+		if n.Level != LevelWarning || !strings.Contains(n.Reason, "rule 2") {
 			t.Errorf("warning %+v does not name the deny rule", n)
 		}
 	}
-	if !strings.HasPrefix(got[0].Entry, "rule 1") || !strings.HasPrefix(got[1].Entry, "exception 1") || !strings.Contains(got[0].Reason, "mail is denied") {
+	if got[1].Reason != "rule 2 denies mail" {
+		t.Errorf("a deny of mail only must say so for an exception that covers mail and prompt: %q", got[1].Reason)
+	}
+	if !strings.HasPrefix(got[0].Entry, "rule 1") || !strings.HasPrefix(got[1].Entry, "exception 1") || !strings.Contains(got[0].Reason, "mail denied by") {
 		t.Errorf("warnings: %+v", got)
 	}
 }

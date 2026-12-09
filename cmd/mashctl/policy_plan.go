@@ -123,7 +123,7 @@ func runPolicyPlan(args []string, g cliframe.Global, env func(string) string, lo
 	for _, l := range uncoveredLines(low.Uncovered, detail) {
 		fmt.Fprintln(stderr, l)
 	}
-	fmt.Fprintf(stdout, "%s compiles to these lines (NATS form), besides each endpoint's fixed lines:\n", config.Clean(file))
+	fmt.Fprintf(stdout, "%s compiles to these NATS lines, besides each endpoint's fixed ones:\n", config.Clean(file))
 	for _, l := range planTextLines(low) {
 		fmt.Fprintln(stdout, l)
 	}

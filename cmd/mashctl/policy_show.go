@@ -726,11 +726,11 @@ func (v policyShowJSON) headline() string {
 	case !v.ServersAsked && v.Generation != 0:
 		return fmt.Sprintf("policy for owner %s: generation %d recorded in force; the servers were not asked", v.Owner, v.Generation)
 	case v.PendingGeneration != nil:
-		was := "nothing was in force"
+		was := "was none"
 		if v.Generation != 0 {
 			was = fmt.Sprintf("was generation %d", v.Generation)
 		}
-		return fmt.Sprintf("policy for owner %s: generation %d pending, on %d of %s (%s)", v.Owner, *v.PendingGeneration, v.ServersOnTarget, n, was)
+		return fmt.Sprintf("policy for owner %s: generation %d pending on %d of %s (%s)", v.Owner, *v.PendingGeneration, v.ServersOnTarget, n, was)
 	case v.Generation == 0:
 		return fmt.Sprintf("no policy in force for owner %s", v.Owner)
 	case v.ServersTotal == 0:

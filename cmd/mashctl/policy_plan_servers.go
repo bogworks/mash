@@ -133,12 +133,12 @@ type applyRun struct {
 // openPlanState reads the state of the policy the way plan does: the generation in force, the pending one and the
 // servers' answers. `apply` reads it first when --expect-generation is given (ADR 0232), and plans from the same state.
 func openPlanState(file string, env func(string) string, lookup config.Lookup) (*policyState, error) {
-	offlineHint := "to see what the file compiles to: mashctl policy plan " + config.Clean(file) + " --offline"
+	offlineHint := "to see what it compiles to: mashctl policy plan " + config.Clean(file) + " --offline"
 	return openPolicyState(env, lookup, func(cfg config.Config, err error) error {
 		if !strings.HasPrefix(err.Error(), "mashctl: connect ") {
 			return cliframe.Failf("cannot read the policy state: %s", config.Clean(strings.TrimPrefix(err.Error(), "mashctl policy: ")))
 		}
-		return cliframe.Failf("no server reachable for owner %s: tried %s (from %s)", cfg.Owner, triedServers(cfg), serversSource(cfg)).
+		return cliframe.Failf("no server reachable for %s: tried %s\n  servers from %s", cfg.Owner, triedServers(cfg), serversSource(cfg)).
 			WithHint(offlineHint)
 	})
 }
@@ -148,7 +148,7 @@ func openPlanState(file string, env func(string) string, lookup config.Lookup) (
 // A plan that is refused is printed as plan prints it, with its exit code: apply stops there.
 func planServers(file string, res policycheck.Result, low *policycheck.Lowering, g cliframe.Global, env func(string) string, lookup config.Lookup, stdout, stderr io.Writer, ap *applyRun) int {
 	jsonOut, detail := g.JSON, g.Detail
-	offlineHint := "to see what the file compiles to: mashctl policy plan " + config.Clean(file) + " --offline"
+	offlineHint := "to see what it compiles to: mashctl policy plan " + config.Clean(file) + " --offline"
 	var st *policyState
 	if ap != nil && ap.state != nil {
 		st = ap.state // apply read the ledger first, for --expect-generation; it closes it

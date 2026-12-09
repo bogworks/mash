@@ -100,10 +100,10 @@ func TestNoteDuplicates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !hasNote(notes, "rule 3", "mail stated twice; the second is ignored") {
+	if !hasNote(notes, "rule 3", "mail repeated; ignored") {
 		t.Errorf("no rule duplicate note: %+v", notes)
 	}
-	if !hasNote(notes, "exception 2", "stated twice; the second is ignored") {
+	if !hasNote(notes, "exception 2", "repeated; ignored") {
 		t.Errorf("no exception duplicate note: %+v", notes)
 	}
 	for _, s := range ls.Senders {
