@@ -501,8 +501,9 @@ func TestApplyUnchangedLeaseAndDryRun(t *testing.T) {
 	}
 }
 
-// A dry run counts the revocations of the JWT in force against the size, as the run does (#2297): a list set that
-// fits with none but not with them is refused by both, at the same stage.
+// Apply counts the revocations of the JWT in force against the size, as the run does (#2297): a list set that fits
+// with none but not with them is refused at the size stage by a dry run, by Apply's plan, and by Run itself (called
+// directly, since Apply's plan refuses first and never reaches the run's own check).
 func TestApplyDryRunSizeCountsInForceRevocations(t *testing.T) {
 	w := newWorld(t)
 	set := set1()
@@ -537,6 +538,20 @@ func TestApplyDryRunSizeCountsInForceRevocations(t *testing.T) {
 			t.Errorf("dry %v: want a size refusal, got %+v (err %v)", dry, st, err)
 		}
 	}
+
+	l := NewMemLedgerWith(w.rec1(), InForceDetail{JWT: j1, ListSet: &set})
+	in := w.run(l, set2(), "bytes-2")
+	in.ServerLimits = limits
+	st, err := Run(context.Background(), in)
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if st.State != StateRefused || len(st.Refusals) == 0 || st.Refusals[0].Stage != listset.StageSize {
+		t.Errorf("run: want a size refusal, got %+v", st)
+	}
+	if rec, _ := l.InForce(); rec != w.rec1() {
+		t.Errorf("run refused but in force = %+v", rec)
+	}
 }
 
 // The revocations are counted only when the content changes: the same list set as in force is proved unchanged
@@ -562,19 +577,23 @@ func TestApplyUnchangedSizeIgnoresInForceRevocations(t *testing.T) {
 	}
 	limits := []listset.ServerLimits{{Server: "tight", MaxAccountJWT: bare.AccountBytes}}
 	for _, dry := range []bool{true, false} {
+		// The cluster serves the JWT in force, revocations included, so the same content is proved on every server.
+		cluster := newCluster(j1, w.servers...)
+		prober := fakeProber{cluster: cluster, byGen: map[uint64]*listset.Compiled{1: w.c1, 2: w.c2}, allow: map[string]bool{}}
 		l := NewMemLedgerWith(w.rec1(), InForceDetail{JWT: j1, ListSet: &set})
 		in := w.run(l, set1(), "bytes-1")
 		deps := ApplyDeps{
-			Ledger: l, Cluster: w.cluster, Prober: w.prober, Witnesses: w.wit, Signer: in.Signer,
+			Ledger: l, Cluster: cluster, Prober: prober, Witnesses: w.wit, Signer: in.Signer,
 			Account: w.k.acctPub, Trust: w.k.trust(t), Signers: w.k.signers, Now: fixedNow, ServerLimits: limits,
 		}
 		req := ApplyRequest{ListSet: set1(), Received: []byte("bytes-1"), DryRun: dry}
 		st, err := Apply(context.Background(), req, deps)
-		if st.State == StateRefused || len(st.Refusals) != 0 {
-			t.Errorf("dry %v: unchanged content was refused: %+v (err %v)", dry, st, err)
+		want := StateUnchanged
+		if dry {
+			want = StateDryRun
 		}
-		if dry && (st.State != StateDryRun || err != nil) {
-			t.Errorf("dry run: %+v %v", st, err)
+		if err != nil || st.State != want || len(st.Refusals) != 0 || len(st.Failing) != 0 {
+			t.Errorf("dry %v: want state %v, no error, no refusal, got %+v (err %v)", dry, want, st, err)
 		}
 	}
 }
