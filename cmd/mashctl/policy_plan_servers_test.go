@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nats-io/nats.go/jetstream"
+
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/listset"
 	"github.com/bogworks/mash/internal/policyapply"
@@ -439,6 +441,110 @@ func TestPlanServersIncompleteSetWarnsOnLimits(t *testing.T) {
 	}
 }
 
+// A changed file over a server limit with no revocation in force is refused by the size check alone: each [size]
+// line prints once, not once by the dry run and again by the plan.
+func TestPlanServersSizeRefusalPrintsOnce(t *testing.T) {
+	p := newPlanFixture(t)
+	p.state(1, 0, policyapply.StateApplied, showServer{"nats1", gp(1)}, showServer{"nats2", gp(1)})
+	p.answering("nats1", "nats2")
+	p.file("policy.json", planChangedFile)
+	// a connect line far under what an endpoint needs, and an account JWT far under the estimate
+	p.withLimits(
+		listset.ServerLimits{Server: "nats1", MaxConnectLine: 300, MaxAccountJWT: 1 << 20},
+		listset.ServerLimits{Server: "nats2", MaxConnectLine: 1 << 20, MaxAccountJWT: 100})
+	out, errb, code := p.run("policy", "plan", "policy.json")
+	if code != 1 {
+		t.Fatalf("exit %d\n%s\n%s", code, out, errb)
+	}
+	seen := map[string]int{}
+	size := 0
+	// a wrapped line goes on with four more spaces: join it to its first line, then count whole refusals
+	var logical []string
+	for _, l := range strings.Split(errb, "\n") {
+		switch {
+		case l == "":
+		case strings.HasPrefix(l, "    ") && !strings.HasPrefix(l, "  [") && len(logical) > 0:
+			logical[len(logical)-1] += " " + strings.TrimSpace(l)
+		default:
+			logical = append(logical, l)
+		}
+	}
+	for _, l := range logical {
+		seen[l]++
+		if strings.Contains(l, "[size]") {
+			size++
+		}
+	}
+	if size < 1 {
+		t.Errorf("want a [size] refusal, got none:\n%s", errb)
+	}
+	for l, n := range seen {
+		if n != 1 {
+			t.Errorf("line printed %d times: %q\n%s", n, l, errb)
+		}
+	}
+	t.Logf("stderr:\n%s", errb)
+}
+
+// The inbox check of apply runs in plan: a changed file that adds an address (one the policy in force has not seen)
+// whose inbox is missing or suspended is refused, exit 1.
+func TestPlanServersInboxRefusal(t *testing.T) {
+	const newcomer = "o.qa.frank"
+	for _, c := range []struct {
+		name  string
+		setup func(p *planFixture, a sap.Address)
+		want  string
+	}{
+		{"missing", func(p *planFixture, a sap.Address) {
+			js, err := jetstream.New(p.e.Conn(p.t, p.e.AdminCreds))
+			if err != nil {
+				p.t.Fatal(err)
+			}
+			if err := js.DeleteStream(context.Background(), a.InboxStream()); err != nil {
+				p.t.Fatal(err)
+			}
+		}, "no inbox yet"},
+		{"suspended", func(p *planFixture, a sap.Address) {
+			if _, err := p.adminOf().Suspend(context.Background(), a); err != nil {
+				p.t.Fatal(err)
+			}
+		}, "its inbox is suspended"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := newPlanFixture(t)
+			// the policy in force was lowered before the newcomer existed
+			var before []string
+			for _, a := range strings.Fields(showEndpoints) {
+				if a != newcomer {
+					before = append(before, a)
+				}
+			}
+			p.stateOf(showGroupFile(), before, 1, 0, policyapply.StateApplied, showServer{"nats1", gp(1)})
+			p.answering("nats1")
+			a, err := sap.ParseAddress(newcomer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.setup(p, a)
+			p.file("policy.json", planChangedFile)
+			out, errb, code := p.run("policy", "plan", "policy.json")
+			t.Logf("exit %d\nstdout:\n%s\nstderr:\n%s", code, out, errb)
+			flat := strings.Join(strings.Fields(errb), " ")
+			if strings.Contains(errb, "remove exceptions from the policy file") {
+				t.Errorf("an inbox refusal carries the size stop's hint:\n%s", errb)
+			}
+			for _, l := range strings.Split(errb, "\n") {
+				if len(l) > 80 {
+					t.Errorf("%d columns: %q", len(l), l)
+				}
+			}
+			if code != 1 || !strings.Contains(errb, "[inbox]") || !strings.Contains(errb, newcomer) || !strings.Contains(flat, c.want) {
+				t.Errorf("want exit 1 and an [inbox] refusal naming %s (%q): exit %d\n%s\n%s", newcomer, c.want, code, out, errb)
+			}
+		})
+	}
+}
+
 // planChangedFile is planSameFile with one verb fewer on the rule: a change, and no larger.
 const planChangedFile = `{"schema":"mash.groups/1","owner":"o",
  "rules":[{"verbs":["mail"],"from":"ops","to":"dev"}],
@@ -482,7 +588,7 @@ func TestPlanServersCountsRevocations(t *testing.T) {
 		t.Fatalf("no revocations should fit: exit %d\n%s\n%s", code, out, errb)
 	}
 	out, errb, code := run(planChangedFile, revs)
-	if code != 1 || !strings.Contains(errb, "[size]") && !strings.Contains(errb, "limit") {
+	if code != 1 || strings.Count(errb, "[size]") != 1 {
 		t.Fatalf("%d revocations should refuse: exit %d\n%s\n%s", revs, code, out, errb)
 	}
 	// The same file as in force is not a change: apply writes no JWT, so plan does not refuse it either.

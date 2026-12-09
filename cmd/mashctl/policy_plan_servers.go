@@ -223,7 +223,8 @@ func planServers(file string, res policycheck.Result, low *policycheck.Lowering,
 	if unchanged {
 		plan = listset.DryRunUnchanged(inForce, next)
 	} else {
-		plan = listset.DryRun(inForce, next, limits)
+		// the size check counts the revocations in force, once
+		plan = listset.DryRunRevoking(inForce, next, limits, revs)
 	}
 	loc := newEntryLocator(low)
 	if ap != nil {
@@ -234,7 +235,6 @@ func planServers(file string, res policycheck.Result, low *policycheck.Lowering,
 		// now. A file with the content in force is not a change: apply proves the generation again and writes no
 		// JWT (REQ-011), so the checks do not apply to it; the test is apply's own.
 		if !unchanged {
-			plan.Refusals = append(plan.Refusals, refusalsFrom(listset.SizeCheck(nextC, revs, limits), listset.StageSize)...)
 			refs, err := policyserve.FailClosed(st.ctx, prevC, nextC, st.adm, true)
 			if err != nil {
 				return cliframe.Report(stdout, stderr, cliframe.Failf("%s", config.Clean(err.Error())), jsonOut)
@@ -485,11 +485,12 @@ func planServers(file string, res policycheck.Result, low *policycheck.Lowering,
 func planRefused(file, owner string, plan listset.Plan, c *listset.Compiled, limit, revs int, jsonOut bool, stdout, stderr io.Writer, ap *applyRun, warns []string) int {
 	var lines []string
 	for _, r := range plan.Refusals {
-		lines = append(lines, fmt.Sprintf("  [%s] %s: %s", r.Stage, r.Entry, r.Reason))
+		lines = append(lines, wrapLine(fmt.Sprintf("  [%s] %s: %s", r.Stage, r.Entry, r.Reason)))
 	}
 	var head string
 	var hint error
-	if i := slices.IndexFunc(plan.Refusals, func(r listset.Refusal) bool { return r.Stage == listset.StageSize }); i >= 0 {
+	sized := slices.IndexFunc(plan.Refusals, func(r listset.Refusal) bool { return r.Stage == listset.StageSize }) >= 0
+	if sized {
 		if es, err := listset.MeasureEndpoints(c, revs, limit); err == nil && es.AccountBytes > es.Limit {
 			head = strings.TrimPrefix(listset.StopMessage(owner, es.AccountBytes, es.Limit, config.Clean(file)), "not applied: ")
 		}
@@ -498,7 +499,8 @@ func planRefused(file, owner string, plan listset.Plan, c *listset.Compiled, lim
 		head = fmt.Sprintf("%s is refused; nothing was changed", config.Clean(file))
 	}
 	err := cliframe.Failf("%s", head)
-	if h := listset.StopHint("plan"); h != "" {
+	// The hint is the size stop's advice (fewer exceptions or endpoints); another refusal, such as an inbox, says its own fix.
+	if h := listset.StopHint("plan"); h != "" && sized {
 		hint = err.WithHint(strings.TrimPrefix(h, "hint: "))
 	} else {
 		hint = err
@@ -1063,13 +1065,4 @@ func cutsFromInForce(cuts []policycutoff.Cut, inForce *listset.ListSet) ([]polic
 func pendingDigest(ls listset.ListSet, inForceGen uint64) listset.Digest {
 	ls.Base = inForceGen
 	return listset.DigestListSet(ls)
-}
-
-// refusalsFrom is the problems of one stage as refusals.
-func refusalsFrom(ps []listset.Problem, stage string) []listset.Refusal {
-	var out []listset.Refusal
-	for _, q := range ps {
-		out = append(out, listset.Refusal{Stage: stage, Entry: q.Entry, Reason: q.Reason})
-	}
-	return out
 }
