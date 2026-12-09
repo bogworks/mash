@@ -2,7 +2,7 @@
 
 This page shows how to check that a mash release is the one this repository built. It uses release v0.5.6. Change `MASH_VERSION` for another release.
 
-Release tags are annotated but not signed, so there is no tag signature to check. You check the files instead. Each step proves something different.
+From v0.6.1, each release tag is signed with the mash release key (principal `mash-release` in [allowed_signers](../allowed_signers)). Tags from v0.4.0 to v0.6.0, including the v0.5.6 used here, are annotated but not signed. To check a signed tag, in a clone of this repository run `git -c gpg.ssh.allowedSignersFile=docs/allowed_signers verify-tag v0.6.2`: it prints `Good "git" signature for mash-release` and exits 0. The tag says which commit the release came from; the steps below check the files themselves. Each step proves something different.
 
 ## What you need
 
