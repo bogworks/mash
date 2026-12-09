@@ -1124,6 +1124,57 @@ func TestApplyRetryOfPendingSkipsPlanningSizeCheck(t *testing.T) {
 	}
 }
 
+// A retry of a pending generation that stays partial after the push rewrites only the JWT: the stored list set and
+// received bytes stay, so the retry's larger received bytes cannot fail with ErrValueTooLarge after the push.
+func TestApplyRetryPartialKeepsStoredPendingBytes(t *testing.T) {
+	e := newKVEnv(t)
+	w, _, deps := applyWorld(t)
+	set := set1()
+	if err := e.ledger(KVLedgerOptions{}).CompareAndCommitDetail(0, w.rec1(), InForceDetail{JWT: w.j1, ListSet: &set}); err != nil {
+		t.Fatal(err)
+	}
+	ent, err := e.kv.Get(context.Background(), StatusKey(kvAccount))
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := e.ledger(KVLedgerOptions{MaxValue: len(ent.Value()) + 4000})
+	deps.Ledger = l
+	base, err := l.InForce()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls := set2()
+	ls.Base = base.Generation
+	rec, _, err := listset.Accept(base, ls, []byte("bytes-2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.SetPendingDetail(rec, w.j1, ls, []byte("bytes-2")); err != nil {
+		t.Fatal(err)
+	}
+	w.prober.allow["s1"] = true // a check fails after the push: the run stays partial
+	req := applyReq()
+	req.Received = append([]byte("bytes-2"), make([]byte, 20000)...)
+	st, err := Apply(context.Background(), req, deps)
+	if errors.Is(err, ErrValueTooLarge) {
+		t.Fatalf("a partial retry failed for size after the push: %v", err)
+	}
+	if err == nil || st.State != StatePartial {
+		t.Fatalf("retry: %+v %v, want partial", st, err)
+	}
+	if len(w.cluster.pushes) == 0 {
+		t.Fatal("nothing was pushed")
+	}
+	pend, has, err := l.Pending()
+	if err != nil || !has || pend.Generation != rec.Generation || pend.Content != rec.Content {
+		t.Fatalf("pending = %+v %v %v, want the original %+v", pend, has, err, rec)
+	}
+	_, got, ok, err := l.PendingListSet()
+	if err != nil || !ok || string(got) != "bytes-2" {
+		t.Fatalf("stored received bytes = %d bytes %v %v, want the original bytes-2", len(got), ok, err)
+	}
+}
+
 func TestKVLedgerInForceViewAndStatus(t *testing.T) {
 	e := newKVEnv(t)
 	ctx := context.Background()

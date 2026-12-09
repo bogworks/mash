@@ -682,6 +682,15 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 	}
 	setPending := func(jwt string) error {
 		if pl, ok := in.Ledger.(PendingListSetLedger); ok {
+			if hasPend {
+				// A retry keeps the stored list set and received bytes: only the JWT is updated, so the retry's
+				// (possibly larger) received bytes cannot fail the size check after the servers were pushed.
+				if sls, srcv, sok, err := pl.PendingListSet(); err != nil {
+					return err
+				} else if sok {
+					return pl.SetPendingDetail(pend, jwt, sls, srcv)
+				}
+			}
 			return pl.SetPendingDetail(rec, jwt, in.ListSet, in.Received)
 		}
 		if pl, ok := in.Ledger.(PendingJWTLedger); ok {
