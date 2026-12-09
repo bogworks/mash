@@ -500,3 +500,41 @@ func TestApplyUnchangedLeaseAndDryRun(t *testing.T) {
 		t.Fatalf("dry: %+v %v locks %d", st, err, lc.locked())
 	}
 }
+
+// A dry run counts the revocations of the JWT in force against the size, as the run does (#2297): a list set that
+// fits with none but not with them is refused by both, at the same stage.
+func TestApplyDryRunSizeCountsInForceRevocations(t *testing.T) {
+	w := newWorld(t)
+	set := set1()
+	j1 := w.j1
+	for i := 0; i < 200; i++ {
+		j1 = revokedAt(t, w.k, j1, freshUserPub(t), 2_000_000_000)
+	}
+	c2 := compile(t, set2())
+	bare, err := listset.MeasureEndpoints(c2, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	full, err := listset.MeasureEndpoints(c2, 200, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if full.AccountBytes <= bare.AccountBytes {
+		t.Fatalf("revocations do not grow the account: %d vs %d", full.AccountBytes, bare.AccountBytes)
+	}
+	limits := []listset.ServerLimits{{Server: "tight", MaxAccountJWT: bare.AccountBytes}}
+	for _, dry := range []bool{true, false} {
+		l := NewMemLedgerWith(w.rec1(), InForceDetail{JWT: j1, ListSet: &set})
+		in := w.run(l, set2(), "bytes-2")
+		deps := ApplyDeps{
+			Ledger: l, Cluster: w.cluster, Prober: w.prober, Witnesses: w.wit, Signer: in.Signer,
+			Account: w.k.acctPub, Trust: w.k.trust(t), Signers: w.k.signers, Now: fixedNow, ServerLimits: limits,
+		}
+		req := applyReq()
+		req.DryRun = dry
+		st, err := Apply(context.Background(), req, deps)
+		if st.State != StateRefused || len(st.Refusals) == 0 || st.Refusals[0].Stage != listset.StageSize {
+			t.Errorf("dry %v: want a size refusal, got %+v (err %v)", dry, st, err)
+		}
+	}
+}

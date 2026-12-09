@@ -170,6 +170,7 @@ func Apply(ctx context.Context, req ApplyRequest, deps ApplyDeps) (Status, error
 	ls.Base = cur.Generation
 	var prev *listset.Compiled
 	var prevLS *listset.ListSet
+	revocations := 0
 	if cur.Generation > 0 {
 		dl, ok := deps.Ledger.(DetailLedger)
 		if !ok {
@@ -186,8 +187,13 @@ func Apply(ctx context.Context, req ApplyRequest, deps ApplyDeps) (Status, error
 			return Status{}, fmt.Errorf("compile the list set in force (generation %d): %w", cur.Generation, err)
 		}
 		prevLS = &pls
+		jwtInForce, err := dl.InForceJWT()
+		if err != nil {
+			return Status{}, err
+		}
+		revocations = revocationCount(jwtInForce)
 	}
-	plan := listset.DryRun(prevLS, ls, deps.ServerLimits)
+	plan := listset.DryRunRevoking(prevLS, ls, deps.ServerLimits, revocations)
 	if req.OnPlan != nil {
 		req.OnPlan(plan)
 	}
