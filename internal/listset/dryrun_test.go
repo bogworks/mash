@@ -385,3 +385,19 @@ func TestReachOfAndSubject(t *testing.T) {
 		t.Errorf("mail subject = %q", got)
 	}
 }
+
+func TestDryRunUnchangedSkipsSizeButNotValidate(t *testing.T) {
+	tight := []ServerLimits{{Server: "tiny", MaxAccountJWT: 100}}
+	ls := at001()
+	if p := DryRun(&ls, ls, tight); !p.Refused || p.Refusals[0].Stage != StageSize {
+		t.Fatalf("DryRun should refuse at size: %+v", p)
+	}
+	if p := DryRunUnchanged(&ls, ls); p.Refused {
+		t.Errorf("DryRunUnchanged refused: %+v", p.Refusals)
+	}
+	bad := ls
+	bad.Owner = ""
+	if p := DryRunUnchanged(&ls, bad); !p.Refused || p.Refusals[0].Stage != StageValidate {
+		t.Errorf("a Validate error must still refuse: %+v", p)
+	}
+}
