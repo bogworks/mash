@@ -47,6 +47,26 @@ func TestRevokeAfterGate(t *testing.T) {
 			t.Errorf("apply error lost: %v", err)
 		}
 	})
+	t.Run("record update fails after the servers revoked", func(t *testing.T) {
+		err := revokeAfterGate(ctx, fakeRevoker{}, failMarkRecord{}, nil, srcs...)
+		var pe *ProbesNotRevokedError
+		if !errors.As(err, &pe) {
+			t.Fatalf("no ProbesNotRevokedError: %v", err)
+		}
+		if len(pe.Credentials) != 0 {
+			t.Errorf("Credentials = %v, want none", pe.Credentials)
+		}
+		if got := pe.NotRecorded; len(got) != 3 || got[0] != "A" || got[1] != "B" || got[2] != "C" {
+			t.Errorf("NotRecorded = %v, want [A B C]", got)
+		}
+	})
+	t.Run("server failure leaves NotRecorded empty", func(t *testing.T) {
+		var pe *ProbesNotRevokedError
+		if err := revokeAfterGate(ctx, fakeRevoker{boom}, failMarkRecord{}, nil, srcs...); !errors.As(err, &pe) ||
+			len(pe.Credentials) != 3 || len(pe.NotRecorded) != 0 {
+			t.Errorf("err = %v, pe = %+v", err, pe)
+		}
+	})
 	t.Run("revoke succeeds", func(t *testing.T) {
 		applyErr := errors.New("gate refused")
 		if err := revokeAfterGate(ctx, fakeRevoker{}, rec, nil, srcs...); err != nil {
@@ -66,4 +86,10 @@ func (nopRecord) Add(context.Context, policyapply.IssueEntry) error    { return 
 func (nopRecord) MarkRevoked(context.Context, string, time.Time) error { return nil }
 func (nopRecord) ByAddress(context.Context, string) ([]policyapply.IssueEntry, error) {
 	return nil, nil
+}
+
+type failMarkRecord struct{ nopRecord }
+
+func (failMarkRecord) MarkRevoked(context.Context, string, time.Time) error {
+	return errors.New("disk full")
 }

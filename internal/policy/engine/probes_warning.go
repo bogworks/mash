@@ -15,10 +15,15 @@ import (
 //
 // A caller that gets this error with an applied Status (st.State applied) has a committed generation in force: the
 // apply itself succeeded. The error means credentials the gate minted are still live, and the operator must clean them
-// up; Credentials names their public keys. Detect it with errors.As.
+// up; Credentials names their public keys. When the servers revoked them but the issue record could not be updated,
+// Credentials is empty and NotRecorded names the keys: nothing is live. Detect it with errors.As.
 type ProbesNotRevokedError struct {
-	// Credentials is the public keys of the minted probe and witness credentials that could not be revoked, sorted.
+	// Credentials is the public keys of the minted probe and witness credentials whose revocation is unconfirmed (the
+	// servers could not be reached or refused), sorted. They may still be live.
 	Credentials []string
+	// NotRecorded is the public keys revoked on the servers whose revocation could not be recorded in the issue
+	// record, sorted; they are not live.
+	NotRecorded []string
 	// Err is the revocation failure.
 	Err error
 }
@@ -34,6 +39,22 @@ func revokeAfterGate(ctx context.Context, rv policyapply.Revoker, rec policyappl
 	if rerr == nil {
 		return aerr
 	}
+	var ru *policyapply.RecordUpdateError
+	var pe *ProbesNotRevokedError
+	if errors.As(rerr, &ru) {
+		keys := slices.Clone(ru.Keys)
+		sort.Strings(keys)
+		pe = &ProbesNotRevokedError{NotRecorded: slices.Compact(keys), Err: rerr}
+	} else {
+		pe = &ProbesNotRevokedError{Credentials: mintedKeys(sources), Err: rerr}
+	}
+	if aerr == nil {
+		return pe
+	}
+	return errors.Join(aerr, pe)
+}
+
+func mintedKeys(sources []policyapply.MintedSource) []string {
 	var pubs []string
 	for _, s := range sources {
 		if s != nil {
@@ -41,9 +62,5 @@ func revokeAfterGate(ctx context.Context, rv policyapply.Revoker, rec policyappl
 		}
 	}
 	sort.Strings(pubs)
-	pe := &ProbesNotRevokedError{Credentials: slices.Compact(pubs), Err: rerr}
-	if aerr == nil {
-		return pe
-	}
-	return errors.Join(aerr, pe)
+	return slices.Compact(pubs)
 }

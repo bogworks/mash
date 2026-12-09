@@ -669,6 +669,14 @@ func splitProbesNotRevoked(err error) (pe *engine.ProbesNotRevokedError, rest er
 
 // probesWarning is the warning for credentials the gate minted and could not revoke: it names them.
 func probesWarning(pe *engine.ProbesNotRevokedError) string {
+	if len(pe.Credentials) == 0 && len(pe.NotRecorded) > 0 {
+		keys := make([]string, len(pe.NotRecorded))
+		for i, k := range pe.NotRecorded {
+			keys[i] = config.Clean(k)
+		}
+		return "the probe credentials are revoked, but the issue record could not be updated: " + config.Clean(pe.Err.Error()) +
+			"; not recorded: " + strings.Join(keys, ", ")
+	}
 	w := "could not revoke the probe credentials: " + config.Clean(pe.Err.Error())
 	if len(pe.Credentials) > 0 {
 		creds := make([]string, len(pe.Credentials))
