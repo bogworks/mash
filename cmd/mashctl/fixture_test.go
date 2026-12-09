@@ -28,16 +28,6 @@ func ad(instance string) sap.Address {
 	return sap.Address{Owner: testenv.Owner, Group: "g", Instance: instance}
 }
 
-// privateDir is a fresh temporary directory that only its owner can use.
-func privateDir(t *testing.T) string {
-	t.Helper()
-	d := t.TempDir()
-	if err := os.Chmod(d, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	return d
-}
-
 // fleetEnv is a server, a config directory with a key store (account key imported) and no endpoints: a test makes the
 // endpoints it needs with seed, which provisions the directory record and writes the creds file.
 type fleetEnv struct {
@@ -47,10 +37,15 @@ type fleetEnv struct {
 	env map[string]string
 }
 
-func newFleetEnv(t *testing.T) *fleetEnv {
+func newFleetEnv(t *testing.T) *fleetEnv { return newFleetEnvAt(t, t.TempDir()) }
+
+// newFleetEnvAt is newFleetEnv with the configuration folder at dir, which the test may make as long as it likes.
+func newFleetEnvAt(t *testing.T, dir string) *fleetEnv {
 	t.Helper()
 	e := testenv.Start(t)
-	dir := t.TempDir()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	// the creds directory must not be group-writable, and t.TempDir is 0777 minus the umask (0775 under umask 002).
 	if err := os.Chmod(dir, 0o700); err != nil {
 		t.Fatal(err)

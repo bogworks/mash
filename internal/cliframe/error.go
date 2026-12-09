@@ -16,6 +16,16 @@ type Error struct {
 	Wrap bool   // the text rendering wraps a long message at WrapWidth columns (WrapAt when set); the JSON message stays one line
 	// WrapAt is the width of a wrapped line for this error; 0 means WrapWidth.
 	WrapAt int
+	// Text, when set, is what the text rendering prints after "error: " in place of Msg: the short headline, and a path
+	// or name that would not fit on its own line below it, indented. The JSON message stays Msg.
+	Text string
+}
+
+// WithText returns a copy of e whose text rendering is text (lines after the first start with spaces).
+func (e *Error) WithText(text string) *Error {
+	c := *e
+	c.Text = text
+	return &c
 }
 
 // Error returns the message.
@@ -107,14 +117,25 @@ func wrapError(msg string, width int) string {
 // gets the object {"error":"MSG","hint":"HINT"} with the hint left out when empty, indented when stdout is a terminal and one
 // compact line otherwise (WriteJSON); stderr gets nothing.
 func Report(stdout, stderr io.Writer, err error, jsonOut bool) int {
+	return report(stdout, stderr, err, jsonOut, false)
+}
+
+// ReportFold is Report for a tool whose every line passes no more than 80 columns (standing order 18): the text of an
+// error that is not already wrapped is folded by Fold, and the JSON is the same.
+func ReportFold(stdout, stderr io.Writer, err error, jsonOut bool) int {
+	return report(stdout, stderr, err, jsonOut, true)
+}
+
+func report(stdout, stderr io.Writer, err error, jsonOut, fold bool) int {
 	if err == nil {
 		return 0
 	}
 	msg, hint, code, wrap, width := err.Error(), "", 1, false, 0
+	text := ""
 	var e *Error
 	if errors.As(err, &e) && e != nil {
 		wrap, width = e.Wrap, e.WrapAt
-		msg, hint = e.Msg, e.Hint
+		msg, hint, text = e.Msg, e.Hint, e.Text
 		if e.Code == 2 {
 			code = 2
 		}
@@ -128,13 +149,22 @@ func Report(stdout, stderr io.Writer, err error, jsonOut bool) int {
 		_ = WriteJSON(stdout, out) // indented at a terminal, one compact line otherwise
 		return code
 	}
-	if wrap {
+	switch {
+	case wrap:
 		fmt.Fprintf(stderr, "%s\n", wrapError(msg, width))
-	} else {
+	case fold && text != "":
+		fmt.Fprintf(stderr, "%s\n", Fold("error: "+strings.TrimPrefix(text, "error: ")))
+	case fold:
+		fmt.Fprintf(stderr, "%s\n", Fold("error: "+msg))
+	default:
 		fmt.Fprintf(stderr, "error: %s\n", msg)
 	}
 	if hint != "" {
-		fmt.Fprintf(stderr, "hint: %s\n", hint)
+		line := "hint: " + hint
+		if fold && strings.Contains(hint, "; ") { // prose folds; a command to paste stays on one line
+			line = Fold(line)
+		}
+		fmt.Fprintf(stderr, "%s\n", line)
 	}
 	return code
 }

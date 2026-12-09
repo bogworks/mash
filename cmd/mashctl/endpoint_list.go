@@ -30,7 +30,7 @@ var endpointListSpec = epSpec{
 		}
 		parts := strings.Split(in.pos[0], ".")
 		if len(parts) > 2 {
-			return cliframe.Usagef("not an owner or owner.group prefix (the value is not shown): write acme or acme.demo").WithHint("mashctl endpoint list --help")
+			return badPrefix().WithHint("mashctl endpoint list --help")
 		}
 		for i, p := range parts {
 			var err error
@@ -40,7 +40,7 @@ var endpointListSpec = epSpec{
 				_, err = sap.NewAddress(parts[0], p, "n")
 			}
 			if err != nil {
-				return cliframe.Usagef("not an owner or owner.group prefix (the value is not shown): write acme or acme.demo").WithHint("mashctl endpoint list --help")
+				return badPrefix().WithHint("mashctl endpoint list --help")
 			}
 		}
 		in.prefix = parts
@@ -138,4 +138,11 @@ func runEndpointList(args []string, g cliframe.Global, env func(string) string, 
 		}
 		return failErr(tw.Flush())
 	})
+}
+
+// badPrefix is the error of a value that is not an owner or owner.group prefix. Its text breaks before the examples,
+// so that a fold never splits "write acme or acme.demo"; the JSON message is the one line.
+func badPrefix() *cliframe.Error {
+	return cliframe.Usagef("not an owner or owner.group prefix (the value is not shown): write acme or acme.demo").
+		WithText("not an owner or owner.group prefix (the value is not shown):\n  write acme or acme.demo")
 }

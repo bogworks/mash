@@ -87,7 +87,7 @@ func TestStatusSeveralServers(t *testing.T) {
 func TestStatusWithoutStorage(t *testing.T) {
 	e := testenv.Start(t)
 	out, errb, code := ctlRun(t, e, "status")
-	if code != 1 || !strings.HasPrefix(out, e.URL+": not ok: ") || errb != "hint: mashctl doctor\n" {
+	if code != 1 || !strings.HasPrefix(unfold(out), e.URL+": not ok: ") || errb != "hint: mashctl doctor\n" {
 		t.Fatalf("%d %q %q", code, out, errb)
 	}
 }

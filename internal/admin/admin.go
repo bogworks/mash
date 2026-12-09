@@ -18,6 +18,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/nats-io/nkeys"
 
+	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/namerule"
 	"github.com/bogworks/mash/internal/sap"
@@ -1590,7 +1591,7 @@ type BadRecord struct {
 
 // Warn writes the warning a reader owes for a skipped record: its key and why, on one line.
 func (b BadRecord) Warn(w io.Writer, prog string) {
-	fmt.Fprintf(w, "%s: warning: skipping directory record %s: %s\n", prog, config.Clean(b.Key), config.Clean(b.Error))
+	fmt.Fprintln(w, cliframe.Fold(fmt.Sprintf("%s: warning: skipping directory record %s: %s", prog, config.Clean(b.Key), config.Clean(b.Error))))
 }
 
 // List returns every directory record that parses, sorted by name, and the records that do not. A record that fails

@@ -135,7 +135,7 @@ func TestDoctorWarningAndStrict(t *testing.T) {
 	f := newAuditEnv(t)
 	f.endpoint(t, ad("a"))
 	out, errb, code := ctlRun(t, f.e, "doctor")
-	want := "config     ok\nserver     ok    " + f.e.URL + "\nsign-in    ok\nstorage    ok\nendpoints  ok    1 record, 1 inbox\nkeys       warn  no system_creds in the configuration; connected keys were not checked\n\nNo problems, 1 warning.\n"
+	want := "config     ok\nserver     ok    " + f.e.URL + "\nsign-in    ok\nstorage    ok\nendpoints  ok    1 record, 1 inbox\nkeys       warn  no system_creds in the configuration;\n                 connected keys were not checked\n\nNo problems, 1 warning.\n"
 	const wantHint = "hint: mashctl init --config <file>\n"
 	if code != 0 || out != want || errb != wantHint {
 		t.Fatalf("exit %d stderr %q\n%q\nwant\n%q", code, errb, out, want)
@@ -158,7 +158,7 @@ func TestDoctorAuditUsersNoSysCreds(t *testing.T) {
 	if code != 1 || !strings.Contains(out, line) || !strings.Contains(errb, "hint: mashctl init --config <file>\n") {
 		t.Fatalf("exit %d stderr %q\n%q", code, errb, out)
 	}
-	if out, _, code := ctlRun(t, f.e, "doctor"); code != 0 || !strings.Contains(out, "keys       warn  no system_creds in the configuration; connected keys were not checked\n") {
+	if out, _, code := ctlRun(t, f.e, "doctor"); code != 0 || !strings.Contains(out, "keys       warn  no system_creds in the configuration;\n                 connected keys were not checked\n") {
 		t.Fatalf("plain doctor: exit %d\n%q", code, out)
 	}
 }

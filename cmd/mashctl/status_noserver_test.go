@@ -31,7 +31,7 @@ func TestStatusNoAdminCreds(t *testing.T) {
 	w.a.env["MASH_SERVER"] = "tls://x:4222"
 	w.a.env["MASH_ENDPOINT"] = "acme.demo.alice"
 	r := w.run("status")
-	want := "tls://x:4222: admin credentials are not set: set MASH_ADMIN_CREDS, or \"admin_creds\" in config.json\n"
+	want := "tls://x:4222: admin credentials are not set: set MASH_ADMIN_CREDS, or\n  \"admin_creds\" in config.json\n"
 	if r.out != want || r.errs != "" || r.code != 1 {
 		t.Errorf("status: %d %q %q", r.code, r.out, r.errs)
 	}
@@ -42,7 +42,7 @@ func TestStatusNoAdminCredsServerOnly(t *testing.T) {
 	w := newConfWorld(t, false)
 	w.a.env["MASH_SERVER"] = "tls://x:4222"
 	r := w.run("status")
-	want := "tls://x:4222: admin credentials are not set: set MASH_ADMIN_CREDS, or \"admin_creds\" in config.json\n"
+	want := "tls://x:4222: admin credentials are not set: set MASH_ADMIN_CREDS, or\n  \"admin_creds\" in config.json\n"
 	if r.out != want || r.errs != "" || r.code != 1 {
 		t.Errorf("status: %d %q %q", r.code, r.out, r.errs)
 	}

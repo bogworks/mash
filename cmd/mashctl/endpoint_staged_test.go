@@ -50,7 +50,7 @@ func TestEndpointCreateMakeKeyShortcutNeedsMatchingRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	so, se, code := h.run(args(a)...)
-	if code != 0 || so != "Created endpoint "+a.String()+"\nCredentials: "+h.creds(a)+"\nTo use it from a session you start yourself:\n  MASH_CONFIG_DIR="+shellQuote(h.dir)+" MASH_ENDPOINT="+a.String()+" claude\n" || !gone(t, h.creds(a)+".pending") {
+	if code != 0 || so != "Created endpoint "+a.String()+"\n"+credLine(h.creds(a))+"\nTo use it from a session you start yourself:\n  MASH_CONFIG_DIR="+shellQuote(h.dir)+" MASH_ENDPOINT="+a.String()+" claude\n" || !gone(t, h.creds(a)+".pending") {
 		t.Fatalf("matching record: %d %q %q", code, so, se)
 	}
 
@@ -266,7 +266,7 @@ func TestEndpointShortcutNeedsASeedInTheCreds(t *testing.T) {
 		t.Fatal(err)
 	}
 	so, se, code := h.run("endpoint", "create", a.String())
-	if code != 1 || so != "" || se != "error: "+h.creds(a)+" already exists\n" {
+	if code != 1 || so != "" || se != existsErr(h.creds(a)) {
 		t.Fatalf("%d %q %q", code, so, se)
 	}
 	if _, err := os.Stat(pending); err != nil {

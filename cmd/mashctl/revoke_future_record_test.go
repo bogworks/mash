@@ -61,7 +61,7 @@ func TestEndpointDeleteWarnsAndRevokesWithoutARecord(t *testing.T) {
 	if code != 0 || len(*calls) != 1 || (*calls)[0].users[0] != u {
 		t.Fatalf("%d %q %q calls %+v", code, out, errb, *calls)
 	}
-	if want := "warning: user key " + ctl.ShortKey(u) + "... has no issue record, so a future-dated credential cannot be ruled out; revoking anyway\n"; !strings.Contains(errb, want) {
+	if want := "warning: user key " + u + " has no issue record, so a future-dated credential cannot be ruled out; revoking anyway\n"; !strings.Contains(unfold(errb), want) {
 		t.Fatalf("stderr %q lacks %q", errb, want)
 	}
 	if strings.Count(errb, "no issue record") != 1 {
@@ -98,12 +98,12 @@ func TestCheckNotFutureIssued(t *testing.T) {
 	if err == nil || !strings.HasPrefix(err.Error(), "q's current creds JWT claims it was issued in the future (") || !strings.Contains(err.Error(), "nothing was changed") {
 		t.Fatalf("one future key: %v", err)
 	}
-	if !strings.Contains(errb.String(), "user key "+ctl.ShortKey(unrecorded)+"... has no issue record") {
+	if !strings.Contains(unfold(errb.String()), "user key "+unrecorded+" has no issue record") {
 		t.Fatalf("no warning for the unrecorded key: %q", errb.String())
 	}
 	// Without a name the short key is shown.
 	err = ctl.CheckNotFutureIssued(ctx, adm, []ctl.RevokeTarget{{Key: pubs[1]}}, now, &errb)
-	if err == nil || !strings.HasPrefix(err.Error(), ctl.ShortKey(pubs[1])+"...'s current creds JWT") {
+	if err == nil || !strings.HasPrefix(err.Error(), pubs[1]+"'s current creds JWT") {
 		t.Fatalf("unnamed: %v", err)
 	}
 }
@@ -116,7 +116,7 @@ func TestCheckNotFutureIssuedMissingBucketWarns(t *testing.T) {
 		t.Fatal(err)
 	}
 	var errb strings.Builder
-	if err := ctl.CheckNotFutureIssued(context.Background(), adm, []ctl.RevokeTarget{{Key: testenvKey(t, e)}}, time.Now(), &errb); err != nil || !strings.Contains(errb.String(), "has no issue record") {
+	if err := ctl.CheckNotFutureIssued(context.Background(), adm, []ctl.RevokeTarget{{Key: testenvKey(t, e)}}, time.Now(), &errb); err != nil || !strings.Contains(unfold(errb.String()), "has no issue record") {
 		t.Fatalf("missing bucket: %v %q", err, errb.String())
 	}
 }
@@ -133,7 +133,7 @@ func TestCheckNotFutureIssuedLookupErrorRefuses(t *testing.T) {
 	cancel()
 	var errb strings.Builder
 	err = ctl.CheckNotFutureIssued(ctx, adm, []ctl.RevokeTarget{{Key: key}}, time.Now(), &errb)
-	if err == nil || !strings.Contains(err.Error(), "user key "+ctl.ShortKey(key)+"...: its issue record could not be read") || !strings.Contains(err.Error(), "mashctl endpoint reissue <address>") || !strings.Contains(err.Error(), "nothing was changed") || errb.String() != "" {
+	if err == nil || !strings.Contains(err.Error(), "user key "+key+": its issue record could not be read") || !strings.Contains(err.Error(), "mashctl endpoint reissue <address>") || !strings.Contains(err.Error(), "nothing was changed") || errb.String() != "" {
 		t.Fatalf("failed lookup: %v %q", err, errb.String())
 	}
 }
@@ -164,7 +164,7 @@ func TestEndpointDeleteRefusesAMalformedIssueTime(t *testing.T) {
 		calls := fakeRevoke(t, nil)
 		recs := h.records()
 		out, errb, code := h.run("endpoint", "delete", "o.g.n", "--yes")
-		if code != 1 || out != "" || !strings.Contains(errb, "user key "+ctl.ShortKey(pub)+"...") || !strings.Contains(errb, "missing or malformed issued_at") || !strings.Contains(errb, "mashctl endpoint reissue <address>") || !strings.Contains(errb, "nothing was changed") {
+		if code != 1 || out != "" || !strings.Contains(errb, "user key "+pub) || !strings.Contains(errb, "missing or malformed issued_at") || !strings.Contains(errb, "mashctl endpoint reissue <address>") || !strings.Contains(errb, "nothing was changed") {
 			t.Fatalf("%q: %d %q %q", bad, code, out, errb)
 		}
 		if len(*calls) != 0 || len(h.records()) != len(recs) || h.issued()[pub].RevokedAt != "" {

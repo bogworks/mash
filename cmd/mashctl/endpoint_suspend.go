@@ -94,7 +94,7 @@ func changeSuspension(rt *epRuntime, suspend bool) error {
 		writeJSON(rt.stdout, stateResultJSON{Address: addr.String(), Online: st.Online, Suspended: st.Suspended})
 		return nil
 	}
-	fmt.Fprintf(rt.stdout, "%s endpoint %s\n", done, addr)
+	fmt.Fprintln(rt.stdout, headName(done+" endpoint", addr.String()))
 	return nil
 }
 

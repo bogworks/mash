@@ -98,7 +98,7 @@ func runEndpointDelete(args []string, g cliframe.Global, env func(string) string
 	}
 	in, err := parseEpInput(endpointDeleteSpec, args)
 	if err != nil {
-		return cliframe.Report(stdout, stderr, err, jsonRequested(args))
+		return cliframe.ReportFold(stdout, stderr, err, jsonRequested(args))
 	}
 	opts := retireOpts{detail: g.Detail, dryRun: in.flags["--dry-run"], yes: in.flags["--yes"], again: "mashctl endpoint delete " + in.addr.String()}
 	prompt := stdout
@@ -108,7 +108,7 @@ func runEndpointDelete(args []string, g cliframe.Global, env func(string) string
 	opts.confirm = func(messages uint64) error { return confirmDelete(prompt, in.addr, messages) }
 	res, err := retireAddress(in.addr, opts, env, lookup, stderr)
 	if err != nil {
-		return cliframe.Report(stdout, stderr, err, in.json)
+		return cliframe.ReportFold(stdout, stderr, err, in.json)
 	}
 	name := in.addr.String()
 	if res.planned {
@@ -116,7 +116,7 @@ func runEndpointDelete(args []string, g cliframe.Global, env func(string) string
 			writeJSON(stdout, deleteJSON{Address: name, Deleted: true, MessagesDeleted: res.messages, DryRun: true})
 			return 0
 		}
-		fmt.Fprintf(stdout, "Would delete endpoint %s and %s\n", name, inboxWords(res.messages))
+		fmt.Fprintln(stdout, headNameBody("Would delete endpoint", name, "and "+inboxWords(res.messages)))
 		return 0
 	}
 	if in.json {
@@ -128,7 +128,7 @@ func runEndpointDelete(args []string, g cliframe.Global, env func(string) string
 		}
 		return 0
 	}
-	fmt.Fprintf(stdout, "Deleted endpoint %s\n", name)
+	fmt.Fprintln(stdout, headName("Deleted endpoint", name))
 	if g.Detail {
 		if len(res.proof.Applied) > 0 {
 			fmt.Fprint(stdout, proofLine("proved by applied record", res.proof.Applied))

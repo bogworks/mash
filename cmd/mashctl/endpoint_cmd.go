@@ -147,25 +147,25 @@ func runEp(s epSpec, g cliframe.Global, args []string, env func(string) string, 
 	}
 	in, err := parseEpInput(s, args)
 	if err != nil {
-		return cliframe.Report(stdout, stderr, err, jsonRequested(args, s.values...))
+		return cliframe.ReportFold(stdout, stderr, err, jsonRequested(args, s.values...))
 	}
 	in.detail = g.Detail
 	rt := &epRuntime{in: &in, stdout: stdout, stderr: stderr}
 	if s.offline {
-		return cliframe.Report(stdout, stderr, body(rt), in.json)
+		return cliframe.ReportFold(stdout, stderr, body(rt), in.json)
 	}
 	cfg, err := loadCtlConfig(env, lookup, true)
 	if err != nil {
-		return cliframe.Report(stdout, stderr, failErr(err), in.json)
+		return cliframe.ReportFold(stdout, stderr, failErr(err), in.json)
 	}
 	announceTarget(cfg, env, stderr, g.Detail)
 	adm, ctx, closeAdmin, err := ctl.OpenAdmin("mashctl", cfg)
 	if err != nil {
-		return cliframe.Report(stdout, stderr, failErr(err), in.json)
+		return cliframe.ReportFold(stdout, stderr, failErr(err), in.json)
 	}
 	defer closeAdmin()
 	rt.adm, rt.ctx = adm, ctx
-	return cliframe.Report(stdout, stderr, body(rt), in.json)
+	return cliframe.ReportFold(stdout, stderr, body(rt), in.json)
 }
 
 // failErr is a failure (exit 1) with the text of err, without the program prefix the older commands put on it.
@@ -211,7 +211,7 @@ func checkAddress(in *epInput) error {
 
 // notFound is the failure of an address with no directory record.
 func notFound(a sap.Address) error {
-	return cliframe.Failf("no endpoint %s", a).WithHint("mashctl endpoint list")
+	return pathFail("no endpoint %s", "no endpoint", a.String()).WithHint("mashctl endpoint list")
 }
 
 // loadRecord is the directory record of a, with the warnings of the records that could not be read.

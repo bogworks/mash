@@ -45,7 +45,7 @@ func runVerbs(args []string, env func(string) string, lookup config.Lookup, stdo
 	// invocation prints the warning on stderr, once.
 	config.WarnSkipEncryption(lookup, stderr)
 	if skipErr := config.CheckSkipEncryption(lookup, config.HomeDir(env)); skipErr != nil {
-		return cliframe.Report(stdout, stderr, cliframe.Failf("%s", skipErr.Msg()).WithHint(skipErr.Hint()), slices.Contains(args, "--json"))
+		return cliframe.ReportFold(stdout, stderr, cliframe.Failf("%s", skipErr.Msg()).WithHint(skipErr.Hint()), slices.Contains(args, "--json"))
 	}
 	if len(args) == 0 {
 		fmt.Fprint(stderr, ctl.Usage("mashctl"))
@@ -62,7 +62,7 @@ func runVerbs(args []string, env func(string) string, lookup config.Lookup, stdo
 	spec := cliframe.Spec{Tool: "mashctl", CredsEnv: "MASH_ADMIN_CREDS", CredsKey: "admin_creds"}
 	global, rest0, gerr := cliframe.ExtractOwning(spec, args, map[string][]string{"endpoint": {"--json"}, "doctor": {"--json"}, "version": {"--json"}, "init": {"--json"}, "status": {"--json"}, "limits": {"--json"}}) // these parse their own
 	if gerr != nil {
-		fmt.Fprintf(stderr, "mashctl: %s\n", gerr)
+		fmt.Fprintln(stderr, cliframe.Fold("mashctl: "+gerr.Error()))
 		return 2
 	}
 	if len(rest0) == 0 {
@@ -72,7 +72,7 @@ func runVerbs(args []string, env func(string) string, lookup config.Lookup, stdo
 	args = rest0
 	env, lookup = global.Shadow(spec, env, lookup)
 	if skipErr := config.CheckSkipEncryption(lookup, config.HomeDir(env)); skipErr != nil { // a --config-dir flag may point at a file with the removed key: refusal only, the warning is out
-		return cliframe.Report(stdout, stderr, cliframe.Failf("%s", skipErr.Msg()).WithHint(skipErr.Hint()), jsonRequested(args[1:]) || global.JSON)
+		return cliframe.ReportFold(stdout, stderr, cliframe.Failf("%s", skipErr.Msg()).WithHint(skipErr.Hint()), jsonRequested(args[1:]) || global.JSON)
 	}
 	switch args[0] {
 	case "version":
@@ -108,9 +108,9 @@ func runVerbs(args []string, env func(string) string, lookup config.Lookup, stdo
 	default:
 		// Neither error carries a hint (ADR 0168): a hint is a command that fixes the problem, or there is none.
 		if strings.HasPrefix(args[0], "-") && args[0] != "-" { // a flag that does not exist: its name only, never a value after `=`
-			return cliframe.Report(stdout, stderr, unknownFlag(args[0]), jsonRequested(args[1:]) || global.JSON)
+			return cliframe.ReportFold(stdout, stderr, unknownFlag(args[0]), jsonRequested(args[1:]) || global.JSON)
 		}
-		return cliframe.Report(stdout, stderr, cliframe.Usagef("unknown command %q", config.Clean(args[0])), jsonRequested(args[1:]) || global.JSON)
+		return cliframe.ReportFold(stdout, stderr, cliframe.Usagef("unknown command %q", config.Clean(args[0])), jsonRequested(args[1:]) || global.JSON)
 	}
 }
 
@@ -176,7 +176,7 @@ func isVerb(name string) bool {
 
 // removedCommands are the verbs `endpoint` replaced. They run nothing and name the replacement; they are not aliases.
 var removedCommands = map[string]string{
-	"add":     "mashctl: add was removed. Use: mashctl endpoint create acme.demo.bob   (see: mashctl endpoint create --help)",
-	"reissue": "mashctl: reissue was removed. Use: mashctl endpoint reissue acme.demo.bob   (see: mashctl endpoint reissue --help)",
-	"retire":  "mashctl: retire was removed. Use: mashctl endpoint delete acme.demo.bob   (see: mashctl endpoint delete --help)",
+	"add":     "mashctl: add was removed. Use: mashctl endpoint create acme.demo.bob",
+	"reissue": "mashctl: reissue was removed. Use: mashctl endpoint reissue acme.demo.bob",
+	"retire":  "mashctl: retire was removed. Use: mashctl endpoint delete acme.demo.bob",
 }

@@ -50,7 +50,7 @@ func revokeUserKeys(ctx context.Context, cfg config.Config, env func(string) str
 		return 0, err
 	}
 	if res.Warning != "" {
-		fmt.Fprintf(stdout, "warning: %s\n", res.Warning)
+		fmt.Fprintln(stdout, cliframe.Fold("warning: "+res.Warning))
 	}
 	for _, u := range res.Revoked {
 		fmt.Fprintf(stdout, "revoked user key %s...: %d server(s) acknowledged\n", ctl.ShortKey(u), res.Acked)

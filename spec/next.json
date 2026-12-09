@@ -83,7 +83,348 @@
   "issue": "#1047",
   "note": "mashctl accepts global options before the verb, as mash does (today: error: unknown command \"--json\"). The result is exactly that of mashctl status --json. The rule \"Options go anywhere after the tool's name\" already says so; the code does not yet.",
   "verbatim": true
- }
+ },
+  {
+   "id": "wide-create-done",
+   "where": "mashctl endpoint create",
+   "case": "Created, the address is 64 characters",
+   "text": "Created endpoint\n  <address>\nCredentials:\n  <config dir>/<address>.creds\nTo use it from a session you start yourself:\n  MASH_ENDPOINT=<address> claude",
+   "stream": "stdout",
+   "exit": 0,
+   "issue": "#2425",
+   "note": "Standing order 18: nothing a person reads passes 80 columns. The headline keeps a short form without the path or the name, and the full path or name goes on its own line below it, indented two spaces, whole and never cut. A path or name that fits on the one line keeps the one-line form (as in the specification's cases for a short path). <address> is a 64-character address, <dir> a long folder. The JSON is unchanged. The Credentials line moves its path below the label when the two do not fit in 80 columns. The line that starts the session is a command to paste and stays on one line.",
+   "verbatim": true
+  },
+  {
+   "id": "wide-create-creds-path",
+   "where": "mashctl endpoint create",
+   "case": "Created, the config folder is long",
+   "text": "Created endpoint acme.demo.bob\nCredentials:\n  <config dir>/acme.demo.bob.creds\nTo use it from a session you start yourself:\n  MASH_CONFIG_DIR=<config dir> MASH_ENDPOINT=acme.demo.bob claude",
+   "stream": "stdout",
+   "exit": 0,
+   "issue": "#2425",
+   "note": "Standing order 18: nothing a person reads passes 80 columns. The headline keeps a short form without the path or the name, and the full path or name goes on its own line below it, indented two spaces, whole and never cut. A path or name that fits on the one line keeps the one-line form (as in the specification's cases for a short path). <address> is a 64-character address, <dir> a long folder. The JSON is unchanged.",
+   "verbatim": true
+  },
+  {
+   "id": "wide-create-dry-run",
+   "where": "mashctl endpoint create",
+   "case": "--dry-run, the address is 64 characters",
+   "text": "Would create endpoint\n  <address>",
+   "stream": "stdout",
+   "exit": 0,
+   "issue": "#2425",
+   "note": "Standing order 18: nothing a person reads passes 80 columns. The headline keeps a short form without the path or the name, and the full path or name goes on its own line below it, indented two spaces, whole and never cut. A path or name that fits on the one line keeps the one-line form (as in the specification's cases for a short path). <address> is a 64-character address, <dir> a long folder. The JSON is unchanged.",
+   "verbatim": true
+  },
+  {
+   "id": "wide-address-exists",
+   "where": "mashctl endpoint create",
+   "case": "The address exists, the address is 64 characters",
+   "text": "error: the endpoint already exists\n  <address>",
+   "stream": "stderr",
+   "exit": 1,
+   "issue": "#2425",
+   "note": "Standing order 18: nothing a person reads passes 80 columns. The headline keeps a short form without the path or the name, and the full path or name goes on its own line below it, indented two spaces, whole and never cut. A path or name that fits on the one line keeps the one-line form (as in the specification's cases for a short path). <address> is a 64-character address, <dir> a long folder. The JSON is unchanged.",
+   "verbatim": true
+  },
+  {
+   "id": "wide-address-deleted",
+   "where": "mashctl endpoint create",
+   "case": "The address was deleted before, the address is 64 characters",
+   "text": "error: the endpoint was deleted and its address cannot be used again\n  <address>",
+   "stream": "stderr",
+   "exit": 1,
+   "issue": "#2425",
+   "note": "Standing order 18: nothing a person reads passes 80 columns. The headline keeps a short form without the path or the name, and the full path or name goes on its own line below it, indented two spaces, whole and never cut. A path or name that fits on the one line keeps the one-line form (as in the specification's cases for a short path). <address> is a 64-character address, <dir> a long folder. The JSON is unchanged.",
+   "verbatim": true
+  },
+  {
+   "id": "wide-file-exists",
+   "where": "mashctl endpoint create / reissue",
+   "case": "The file to write exists, its path is long",
+   "text": "error: the file already exists\n  <path>",
+   "stream": "stderr",
+   "exit": 1,
+   "issue": "#2425",
+   "note": "Standing order 18: nothing a person reads passes 80 columns. The headline keeps a short form without the path or the name, and the full path or name goes on its own line below it, indented two spaces, whole and never cut. A path or name that fits on the one line keeps the one-line form (as in the specification's cases for a short path). <address> is a 64-character address, <dir> a long folder. The JSON is unchanged. The same for --out and for the creds file.",
+   "verbatim": true
+  },
+  {
+   "id": "wide-file-appeared",
+   "where": "mashctl endpoint create",
+   "case": "A file appeared while the command ran, its path is long",
+   "text": "error: a file appeared while the command ran\n  <path>\n  endpoint acme.demo.bob is recorded but the file was not written\nhint: mashctl endpoint create acme.demo.bob",
+   "stream": "stderr",
+   "exit": 1,
+   "issue": "#2425",
+   "note": "Standing order 18: nothing a person reads passes 80 columns. The headline keeps a short form without the path or the name, and the full path or name goes on its own line below it, indented two spaces, whole and never cut. A path or name that fits on the one line keeps the one-line form (as in the specification's cases for a short path). <address> is a 64-character address, <dir> a long folder. The JSON is unchanged.",
+   "verbatim": true
+  },
+  {
+   "id": "wide-file-appeared-reissue",
+   "where": "mashctl endpoint reissue",
+   "case": "A file appeared while the command ran, its path is long",
+   "text": "error: a file appeared while the command ran\n  <path>\n  endpoint acme.demo.bob was reissued but the file was not written\nhint: mashctl endpoint reissue acme.demo.bob",
+   "stream": "stderr",
+   "exit": 1,
+   "issue": "#2425",
+   "note": "Standing order 18: nothing a person reads passes 80 columns. The headline keeps a short form without the path or the name, and the full path or name goes on its own line below it, indented two spaces, whole and never cut. A path or name that fits on the one line keeps the one-line form (as in the specification's cases for a short path). <address> is a 64-character address, <dir> a long folder. The JSON is unchanged.",
+   "verbatim": true
+  },
+  {
+   "id": "wide-public-key-invalid",
+   "where": "mashctl endpoint create",
+   "case": "--public-key holds no public key, its path is long",
+   "text": "error: the public key file does not hold a NATS user public key\n  <path>\n  (a public key is U, then 55 base32 characters)\nhint: mash key create --out NAME.seed",
+   "stream": "stderr",
+   "exit": 1,
+   "issue": "#2425",
+   "note": "Standing order 18: nothing a person reads passes 80 columns. The headline keeps a short form without the path or the name, and the full path or name goes on its own line below it, indented two spaces, whole and never cut. A path or name that fits on the one line keeps the one-line form (as in the specification's cases for a short path). <address> is a 64-character address, <dir> a long folder. The JSON is unchanged.",
+   "verbatim": true
+  },
+  {
+   "id": "wide-public-key-unreadable",
+   "where": "mashctl endpoint create",
+   "case": "--public-key cannot be read, its path is long",
+   "text": "error: cannot read the public key file\n  <path>\n  no such file or directory",
+   "stream": "stderr",
+   "exit": 1,
+   "issue": "#2425",
+   "note": "Standing order 18: nothing a person reads passes 80 columns. The headline keeps a short form without the path or the name, and the full path or name goes on its own line below it, indented two spaces, whole and never cut. A path or name that fits on the one line keeps the one-line form (as in the specification's cases for a short path). <address> is a 64-character address, <dir> a long folder. The JSON is unchanged.",
+   "verbatim": true
+  },
+  {
+   "id": "wide-no-endpoint",
+   "where": "mashctl endpoint show / delete / reissue",
+   "case": "No such endpoint, the address is 64 characters",
+   "text": "error: no endpoint\n  <address>\nhint: mashctl endpoint list",
+   "stream": "stderr",
+   "exit": 1,
+   "issue": "#2425",
+   "note": "Standing order 18: nothing a person reads passes 80 columns. The headline keeps a short form without the path or the name, and the full path or name goes on its own line below it, indented two spaces, whole and never cut. A path or name that fits on the one line keeps the one-line form (as in the specification's cases for a short path). <address> is a 64-character address, <dir> a long folder. The JSON is unchanged. The rule \"Not found reads one way\" keeps its words: the value is on the next line.",
+   "verbatim": true
+  },
+  {
+   "id": "wide-reissue-done",
+   "where": "mashctl endpoint reissue",
+   "case": "Reissued, the address is 64 characters",
+   "text": "Reissued credentials for\n  <address>",
+   "stream": "stdout",
+   "exit": 0,
+   "issue": "#2425",
+   "note": "Standing order 18: nothing a person reads passes 80 columns. The headline keeps a short form without the path or the name, and the full path or name goes on its own line below it, indented two spaces, whole and never cut. A path or name that fits on the one line keeps the one-line form (as in the specification's cases for a short path). <address> is a 64-character address, <dir> a long folder. The JSON is unchanged.",
+   "verbatim": true
+  },
+  {
+   "id": "wide-reissue-dry-run",
+   "where": "mashctl endpoint reissue",
+   "case": "--dry-run, the address is 64 characters",
+   "text": "Would reissue credentials for\n  <address>",
+   "stream": "stdout",
+   "exit": 0,
+   "issue": "#2425",
+   "note": "Standing order 18: nothing a person reads passes 80 columns. The headline keeps a short form without the path or the name, and the full path or name goes on its own line below it, indented two spaces, whole and never cut. A path or name that fits on the one line keeps the one-line form (as in the specification's cases for a short path). <address> is a 64-character address, <dir> a long folder. The JSON is unchanged.",
+   "verbatim": true
+  },
+  {
+   "id": "wide-suspended",
+   "where": "mashctl endpoint suspend / resume",
+   "case": "Suspended, the address is 64 characters",
+   "text": "Suspended endpoint\n  <address>",
+   "stream": "stdout",
+   "exit": 0,
+   "issue": "#2425",
+   "note": "Standing order 18: nothing a person reads passes 80 columns. The headline keeps a short form without the path or the name, and the full path or name goes on its own line below it, indented two spaces, whole and never cut. A path or name that fits on the one line keeps the one-line form (as in the specification's cases for a short path). <address> is a 64-character address, <dir> a long folder. The JSON is unchanged. Resume prints Resumed endpoint in the same way.",
+   "verbatim": true
+  },
+  {
+   "id": "wide-updated",
+   "where": "mashctl endpoint set / unset",
+   "case": "Updated, the address is 64 characters",
+   "text": "Updated endpoint\n  <address>",
+   "stream": "stdout",
+   "exit": 0,
+   "issue": "#2425",
+   "note": "Standing order 18: nothing a person reads passes 80 columns. The headline keeps a short form without the path or the name, and the full path or name goes on its own line below it, indented two spaces, whole and never cut. A path or name that fits on the one line keeps the one-line form (as in the specification's cases for a short path). <address> is a 64-character address, <dir> a long folder. The JSON is unchanged. The same for Nothing to change on endpoint.",
+   "verbatim": true
+  },
+  {
+   "id": "wide-would-update",
+   "where": "mashctl endpoint set / unset",
+   "case": "--dry-run, the address is 64 characters",
+   "text": "Would update endpoint (role=builder)\n  <address>\nNothing was changed.",
+   "stream": "stdout",
+   "exit": 0,
+   "issue": "#2425",
+   "note": "Standing order 18: nothing a person reads passes 80 columns. The headline keeps a short form without the path or the name, and the full path or name goes on its own line below it, indented two spaces, whole and never cut. A path or name that fits on the one line keeps the one-line form (as in the specification's cases for a short path). <address> is a 64-character address, <dir> a long folder. The JSON is unchanged. What the command would do (the changes, or the empty inbox) stands in the headline, so that it is never read as part of the address; the address is the only thing on the line below.",
+   "verbatim": true
+  },
+  {
+   "id": "wide-deleted",
+   "where": "mashctl endpoint delete",
+   "case": "Deleted, the address is 64 characters",
+   "text": "Deleted endpoint\n  <address>",
+   "stream": "stdout",
+   "exit": 0,
+   "issue": "#2425",
+   "note": "Standing order 18: nothing a person reads passes 80 columns. The headline keeps a short form without the path or the name, and the full path or name goes on its own line below it, indented two spaces, whole and never cut. A path or name that fits on the one line keeps the one-line form (as in the specification's cases for a short path). <address> is a 64-character address, <dir> a long folder. The JSON is unchanged.",
+   "verbatim": true
+  },
+  {
+   "id": "wide-would-delete",
+   "where": "mashctl endpoint delete",
+   "case": "--dry-run, the address is 64 characters",
+   "text": "Would delete endpoint and its empty inbox\n  <address>",
+   "stream": "stdout",
+   "exit": 0,
+   "issue": "#2425",
+   "note": "Standing order 18: nothing a person reads passes 80 columns. The headline keeps a short form without the path or the name, and the full path or name goes on its own line below it, indented two spaces, whole and never cut. A path or name that fits on the one line keeps the one-line form (as in the specification's cases for a short path). <address> is a 64-character address, <dir> a long folder. The JSON is unchanged. What the command would do (the changes, or the empty inbox) stands in the headline, so that it is never read as part of the address; the address is the only thing on the line below.",
+   "verbatim": true
+  },
+  {
+   "id": "wide-bad-address",
+   "where": "mashctl endpoint create / delete / reissue / show / suspend / resume / set / unset",
+   "case": "Not an endpoint address",
+   "text": "error: not an endpoint address (the value is not shown): write owner.group.name,\n  for example acme.demo.bob\nhint: mashctl endpoint create --help",
+   "stream": "stderr",
+   "exit": 2,
+   "issue": "#2421",
+   "note": "Standing order 18: nothing a person reads passes 80 columns. The text breaks at a space, at most 80 columns, and the lines after the first are indented two spaces; no word is cut and none is left out. The wording is the one the line had. The JSON is unchanged.",
+   "verbatim": true
+  },
+  {
+   "id": "wide-bad-prefix",
+   "where": "mashctl endpoint list",
+   "case": "Not an owner or owner.group prefix",
+   "text": "error: not an owner or owner.group prefix (the value is not shown):\n  write acme or acme.demo\nhint: mashctl endpoint list --help",
+   "stream": "stderr",
+   "exit": 2,
+   "issue": "#2421",
+   "note": "Standing order 18: nothing a person reads passes 80 columns. The text breaks at a space, at most 80 columns, and the lines after the first are indented two spaces; no word is cut and none is left out. The wording is the one the line had. The JSON is unchanged. The fold falls before the example, so that \"write acme or acme.demo\" stays whole.",
+   "verbatim": true
+  },
+  {
+   "id": "wide-status-long-server",
+   "where": "mashctl status",
+   "case": "The server address is long",
+   "text": "<server>:\n  ok, 3 endpoints, 1 online",
+   "stream": "stdout",
+   "exit": 0,
+   "issue": "#2425",
+   "note": "Standing order 18: nothing a person reads passes 80 columns. The headline keeps a short form without the path or the name, and the full path or name goes on its own line below it, indented two spaces, whole and never cut. A path or name that fits on the one line keeps the one-line form (as in the specification's cases for a short path). <address> is a 64-character address, <dir> a long folder. The JSON is unchanged. A server address of 40 characters or more stands alone on the first line, the rest of the line below it.",
+   "verbatim": true
+  },
+  {
+   "id": "wide-doctor-detail",
+   "where": "mashctl doctor",
+   "case": "A detail passes the column",
+   "text": "keys       warn  no system_creds in the configuration;\n                 connected keys were not checked",
+   "stream": "stdout",
+   "exit": 0,
+   "issue": "#2421",
+   "note": "Standing order 18: nothing a person reads passes 80 columns. The text breaks at a space, at most 80 columns, and the lines after the first are indented two spaces; no word is cut and none is left out. The wording is the one the line had. The JSON is unchanged. The detail column is 63 columns wide; a longer detail goes on the next line, under the first.",
+   "verbatim": true
+  },
+  {
+   "id": "wide-init-setup-key",
+   "where": "mashctl init",
+   "case": "The setup file is missing a key, its path is long",
+   "text": "error: setup file: missing key owner\n  <path>",
+   "stream": "stderr",
+   "exit": 1,
+   "issue": "#2425",
+   "note": "Standing order 18: nothing a person reads passes 80 columns. The headline keeps a short form without the path or the name, and the full path or name goes on its own line below it, indented two spaces, whole and never cut. A path or name that fits on the one line keeps the one-line form (as in the specification's cases for a short path). <address> is a 64-character address, <dir> a long folder. The JSON is unchanged. Where \"<path>: missing key owner\" fits in 80 columns, it is printed on one line as before.",
+   "verbatim": true
+  },
+  {
+   "id": "wide-init-setup-read",
+   "where": "mashctl init",
+   "case": "The setup file cannot be read, its path is long",
+   "text": "error: cannot read the setup file\n  <path>",
+   "stream": "stderr",
+   "exit": 1,
+   "issue": "#2425",
+   "note": "Standing order 18: nothing a person reads passes 80 columns. The headline keeps a short form without the path or the name, and the full path or name goes on its own line below it, indented two spaces, whole and never cut. A path or name that fits on the one line keeps the one-line form (as in the specification's cases for a short path). <address> is a 64-character address, <dir> a long folder. The JSON is unchanged.",
+   "verbatim": true
+  },
+  {
+   "id": "wide-env-override",
+   "where": "mashctl (any verb)",
+   "case": "MASH_SERVER overrides config.json",
+   "text": "warning: MASH_SERVER (tls://env.example:4222) overrides config.json's servers\n  (tls://file.example:4222); mashctl is acting on tls://env.example:4222. These\n  MASH_* variables belong to the endpoint session you may be inside;\n  unset them to use config.json.",
+   "stream": "stderr",
+   "exit": 0,
+   "issue": "#2421",
+   "note": "Standing order 18: nothing a person reads passes 80 columns. The text breaks at a space, at most 80 columns, and the lines after the first are indented two spaces; no word is cut and none is left out. The wording is the one the line had. The JSON is unchanged.",
+   "verbatim": true
+  },
+  {
+   "id": "wide-session-warning",
+   "where": "mashctl (any verb)",
+   "case": "MASH_LAUNCH_TOKEN is set",
+   "text": "warning: MASH_LAUNCH_TOKEN is set, so this shell looks like it is inside a mash\n  session, and tls://env.example:4222 (MASH_SERVER) is that session's own\n  server. To act on another server, run outside the session or with\n  `env -u MASH_SERVER ...` (and the other MASH_* variables) and config.json.",
+   "stream": "stderr",
+   "exit": 0,
+   "issue": "#2421",
+   "note": "Standing order 18: nothing a person reads passes 80 columns. The text breaks at a space, at most 80 columns, and the lines after the first are indented two spaces; no word is cut and none is left out. The wording is the one the line had. The JSON is unchanged. The advice is the one the warning always gave: run outside the session or with `env -u MASH_SERVER ...` (and the other MASH_* variables) and config.json. The whole warning is one text and folds as one; a command in backquotes is not split.",
+   "verbatim": true
+  },
+  {
+   "id": "wide-skip-env",
+   "where": "mashctl (any verb)",
+   "case": "The removed name MASH_INSECURE_PLAINTEXT is set",
+   "text": "error: MASH_INSECURE_PLAINTEXT is no longer read;\n  set MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION=1 instead\nhint: unset MASH_INSECURE_PLAINTEXT; use MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION=1",
+   "stream": "stderr",
+   "exit": 1,
+   "issue": "#2421",
+   "note": "Standing order 18: nothing a person reads passes 80 columns. The text breaks at a space, at most 80 columns, and the lines after the first are indented two spaces; no word is cut and none is left out. The wording is the one the line had. The JSON is unchanged. The hint is the one command that works (ADR 0168): the variable the person sets is what they unset; the new name is in the error.",
+   "verbatim": true
+  },
+  {
+   "id": "wide-config-insecure-plaintext",
+   "where": "mashctl (any verb)",
+   "case": "The removed key insecure_plaintext is in config.json",
+   "text": "error: insecure_plaintext in config.json is no longer read;\n  set MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION=1 instead\nhint: remove insecure_plaintext from config.json;\n  use MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION=1",
+   "stream": "stderr",
+   "exit": 1,
+   "issue": "#2421",
+   "note": "Standing order 18: nothing a person reads passes 80 columns. The text breaks at a space, at most 80 columns, and the lines after the first are indented two spaces; no word is cut and none is left out. The wording is the one the line had. The JSON is unchanged. The hint is the shared text of the configuration loader, which does not change here: mashctl folds it at the semicolon, so that both halves stay whole; the variable to set is named in the error and in the hint.",
+   "verbatim": true
+  },
+  {
+   "id": "wide-name-rule-file-unreadable",
+   "where": "mashctl (any verb)",
+   "case": "The name rule file cannot be read, and its path is long",
+   "text": "error: name rule file\n  /srv/mash/rules/the-organization-wide-name-rules/current/name-rule.yaml\n  cannot be read: open\n  /srv/mash/rules/the-organization-wide-name-rules/current/name-rule.yaml\n  no such file or directory",
+   "stream": "stderr",
+   "exit": 1,
+   "issue": "#2421",
+   "note": "Standing order 18, a message with a path that does not fit where it stands. Each path goes whole on a line of its own, indented two spaces (the example path is 70 columns); the colon that followed a path is dropped, since the path stands alone, and the words after it start a new line. Nothing is cut. When the path is short the message stays one line, folded at a space: \"error: name rule file /short/n.yaml: cannot be read: open /short/n.yaml: no such\\n  file or directory\". The JSON is unchanged.",
+   "verbatim": true
+  },
+  {
+   "id": "wide-removed-command",
+   "where": "mashctl add / reissue / retire",
+   "case": "A removed command",
+   "text": "mashctl: add was removed. Use: mashctl endpoint create acme.demo.bob",
+   "stream": "stderr",
+   "exit": 2,
+   "issue": "#2421",
+   "note": "The line was \"... acme.demo.bob   (see: mashctl endpoint create --help)\", 100 columns. The tail is gone: the command named is the one to run, and its --help is one command away. Reissue and retire print the same line with their new commands.",
+   "verbatim": true
+  },
+  {
+   "id": "wide-flag-value",
+   "where": "mashctl (any verb)",
+   "case": "A global option takes a flag as its value",
+   "text": "mashctl: --endpoint needs a value; \"--json\" looks like a flag (write\n  --endpoint=--json to use it as the value)",
+   "stream": "stderr",
+   "exit": 2,
+   "issue": "#2421",
+   "note": "Standing order 18: nothing a person reads passes 80 columns. The text breaks at a space, at most 80 columns, and the lines after the first are indented two spaces; no word is cut and none is left out. The wording is the one the line had. The JSON is unchanged.",
+   "verbatim": true
+  }
  ],
  "rules_next": [
  {
@@ -93,7 +434,7 @@
  },
  {
   "rule": "An action prints one line",
-  "detail": "Past tense, naming the thing, with a capital first letter and no full stop, in both tools: 'Created endpoint acme.demo.bob', 'Deleted endpoint acme.demo.bob', \"Mail sent (number 42 in acme.demo.alice's inbox)\". It does not print what another command already shows; it does print an identifier the person can get nowhere else, and the location of a file it wrote ('Credentials: <path>').",
+  "detail": "One line when it fits 80 columns, and folded when it would pass 80 (see \"A line is at most 80 columns\"). Past tense, naming the thing, with a capital first letter and no full stop, in both tools: 'Created endpoint acme.demo.bob', 'Deleted endpoint acme.demo.bob', \"Mail sent (number 42 in acme.demo.alice's inbox)\". It does not print what another command already shows; it does print an identifier the person can get nowhere else, and the location of a file it wrote ('Credentials: <path>').",
   "replaces": "An action prints one line"
  },
  {
@@ -103,7 +444,7 @@
  },
  {
   "rule": "A wrong command line gets one error line in a fixed form, and one hint",
-  "detail": "A missing argument: 'error: mash send needs <address>'. A bad value: 'error: --kind must be one of blocker, question, task, result, fyi' or 'error: --reply-to must be a whole number'. Two things that cannot go together: 'error: mash send takes the message text or --file, not both'. A command that does not exist: 'error: unknown command \"nope\"', in both tools. A flag that does not exist: 'error: unknown flag --x', in both tools, wherever it stands, with no hint (ADR 0168: a hint is a command that fixes the problem, or there is none). Where there is a hint it is a command that fixes the problem, not a pointer to --help. Exit 2, and nothing is attempted.",
+  "detail": "A missing argument: 'error: mash send needs <address>'. A bad value: 'error: --kind must be one of blocker, question, task, result, fyi' or 'error: --reply-to must be a whole number'. Two things that cannot go together: 'error: mash send takes the message text or --file, not both'. A command that does not exist: 'error: unknown command \"nope\"', in both tools. A flag that does not exist: 'error: unknown flag --x', in both tools, wherever it stands, with no hint (ADR 0168: a hint is a command that fixes the problem, or there is none). Where there is a hint it is a command that fixes the problem, not a pointer to --help. Exit 2, and nothing is attempted. The error line is one line when it fits 80 columns, and folds when it would pass 80 (see \"A line is at most 80 columns\").",
   "replaces": "A wrong command line gets one error line in a fixed form, and one hint"
  },
  {
@@ -114,6 +455,10 @@
   "rule": "--help has one layout, generated from this specification",
   "detail": "For a command, in this order: the one-line description; 'Usage:' and the synopsis; 'Examples:'; 'Arguments:'; 'Options:'; 'Global options:'. Nothing else, 80 columns. For the tool itself: its one-line description, then one sentence that says what SAP, NATS and creds are (here and in no other help), then, for mash, one heading per group in the specification's order ('Everyday:', 'Setup:', 'Integration:', 'Raw SAP:') with each command and its one-line description indented beneath; mashctl's top-level help stays one flat list of its verbs in 0.5.10 (grouping it is not part of this item); then 'Global options:' in both tools, followed only by the configuration text that help already carries. A command is described once, in the specification, and that one description is used wherever the command is listed. Help is never written by hand beside the specification.",
   "replaces": "--help has one layout, generated from this specification"
- }
+ },
+  {
+   "rule": "A line is at most 80 columns",
+   "detail": "Nothing a person reads passes 80 columns, in text, on stdout and on stderr: an error, a warning, a hint line, an ordinary line. A message is reworded, or it is folded at a space with the next lines indented two spaces; a word is never cut and the sign … is never used to shorten. When the one line would pass 80 columns, the sentence is folded at a space and a path goes on a line of its own, indented two spaces, whole, even when it alone passes the width; a line that fits stays one line. A command to paste (a hint, or the line that starts a session) stays on one line. A list is a plain table and is not folded: its lines keep one record each, as the rule \"A list is a plain table\" says. The JSON does not change: an error keeps its one-line message."
+  }
  ]
 }

@@ -118,12 +118,12 @@ func loadSetup(path, home string) (setupFile, error) {
 	var sf setupFile
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return sf, cliframe.Failf("cannot read %s", config.Clean(path))
+		return sf, pathFail("cannot read %s", "cannot read the setup file", config.Clean(path))
 	}
 	shown := config.Clean(path)
 	var doc map[string]any
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
-		return sf, cliframe.Failf("%s: not a YAML file of keys: %s", shown, config.Clean(strings.TrimPrefix(err.Error(), "yaml: ")))
+		return sf, setupFailf(shown, "not a YAML file of keys: %s", config.Clean(strings.TrimPrefix(err.Error(), "yaml: ")))
 	}
 	var unknown []string
 	for k := range doc {
@@ -133,17 +133,17 @@ func loadSetup(path, home string) (setupFile, error) {
 	}
 	if len(unknown) > 0 {
 		// The name is not echoed: a value put where a key belongs could be a secret (#1065).
-		return sf, cliframe.Failf("%s: %s not one of the setup keys (the name is not shown): the setup keys are %s",
-			shown, count(len(unknown), "key")+" "+plural(len(unknown), "is", "are"), strings.Join(setupKeys, ", "))
+		return sf, setupFailf(shown, "%s not one of the setup keys (the name is not shown): the setup keys are %s",
+			count(len(unknown), "key")+" "+plural(len(unknown), "is", "are"), strings.Join(setupKeys, ", "))
 	}
 	for _, k := range setupKeys {
 		if _, ok := doc[k]; !ok && !setupOptional[k] {
-			return sf, cliframe.Failf("%s: missing key %s", shown, k)
+			return sf, setupFailf(shown, "missing key %s", k)
 		}
 	}
 	base, err := filepath.Abs(filepath.Dir(path))
 	if err != nil {
-		return sf, cliframe.Failf("%s: %v", shown, err)
+		return sf, setupFailf(shown, "%v", err)
 	}
 	text := func(k string) (string, error) {
 		v, ok := doc[k]
@@ -152,7 +152,7 @@ func loadSetup(path, home string) (setupFile, error) {
 		}
 		s, isStr := v.(string)
 		if !isStr || strings.TrimSpace(s) == "" {
-			return "", cliframe.Failf("%s: %s must be a path", shown, k)
+			return "", setupFailf(shown, "%s must be a path", k)
 		}
 		return strings.TrimSpace(s), nil
 	}
@@ -162,7 +162,7 @@ func loadSetup(path, home string) (setupFile, error) {
 			return "", err
 		}
 		if looksLikeSecret(s) {
-			return "", cliframe.Failf("%s: %s holds a key, not a path", shown, k)
+			return "", setupFailf(shown, "%s holds a key, not a path", k)
 		}
 		s = config.ExpandHome(s, home)
 		if !filepath.IsAbs(s) {
@@ -189,26 +189,26 @@ func loadSetup(path, home string) (setupFile, error) {
 		return sf, err
 	}
 	if sf.owner, err = text("owner"); err != nil {
-		return sf, cliframe.Failf("%s: owner must be a name", shown)
+		return sf, setupFailf(shown, "owner must be a name")
 	}
 	if !config.ValidName(sf.owner) || len(sf.owner) > sap.MaxTokenLen {
-		return sf, cliframe.Failf("%s: owner is not a valid name: use lower-case letters, digits and single hyphens, starting with a letter, up to 32 characters", shown)
+		return sf, setupFailf(shown, "owner is not a valid name: use lower-case letters, digits and single hyphens, starting with a letter, up to 32 characters")
 	}
 	list, ok := doc["servers"].([]any)
 	if !ok || len(list) == 0 {
-		return sf, cliframe.Failf("%s: servers must be a list of server addresses", shown)
+		return sf, setupFailf(shown, "servers must be a list of server addresses")
 	}
 	for _, v := range list {
 		s, isStr := v.(string)
 		if !isStr || strings.TrimSpace(s) == "" {
-			return sf, cliframe.Failf("%s: servers must be a list of server addresses", shown)
+			return sf, setupFailf(shown, "servers must be a list of server addresses")
 		}
 		s = strings.TrimSpace(s)
 		if looksLikeSecret(s) {
-			return sf, cliframe.Failf("%s: servers holds a key, not a server address", shown)
+			return sf, setupFailf(shown, "servers holds a key, not a server address")
 		}
 		if config.HasUserinfo(s) {
-			return sf, cliframe.Failf("%s: servers must not hold credentials (write the address only, and give the credentials as files)", shown)
+			return sf, setupFailf(shown, "servers must not hold credentials (write the address only, and give the credentials as files)")
 		}
 		sf.servers = append(sf.servers, s)
 	}
@@ -278,10 +278,10 @@ func connectionLost(nc *nats.Conn, err error) bool {
 func runInit(args []string, g cliframe.Global, env func(string) string, lookup config.Lookup, stdout, stderr io.Writer) int {
 	in, err := parseEpInput(initSpec, args)
 	if err != nil {
-		return cliframe.Report(stdout, stderr, err, jsonRequested(args, "--config"))
+		return cliframe.ReportFold(stdout, stderr, err, jsonRequested(args, "--config"))
 	}
 	jsonOut := in.json || g.JSON
-	return cliframe.Report(stdout, stderr, doInit(in.values["--config"], in.flags["--dry-run"], jsonOut, g.Detail, env, lookup, stdout, stderr), jsonOut)
+	return cliframe.ReportFold(stdout, stderr, doInit(in.values["--config"], in.flags["--dry-run"], jsonOut, g.Detail, env, lookup, stdout, stderr), jsonOut)
 }
 
 // step is one thing init would set up; any step means the run changes something.
@@ -480,7 +480,7 @@ func doInit(setupPath string, dry, jsonOut, detail bool, env func(string) string
 	nc.Close()
 	printWarns := func() {
 		for _, w := range warns {
-			fmt.Fprintf(stderr, "warning: %s\n", w)
+			fmt.Fprintln(stderr, cliframe.Fold("warning: "+w))
 		}
 	}
 

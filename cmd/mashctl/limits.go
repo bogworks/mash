@@ -93,9 +93,9 @@ func runLimits(args []string, g cliframe.Global, env func(string) string, lookup
 		return runLimitsApply(rest, g, env, lookup, stdout, stderr)
 	}
 	if strings.HasPrefix(args[0], "-") {
-		return cliframe.Report(stdout, stderr, unknownFlag(args[0]), jsonRequested(args))
+		return cliframe.ReportFold(stdout, stderr, unknownFlag(args[0]), jsonRequested(args))
 	}
-	return cliframe.Report(stdout, stderr, cliframe.Usagef("mashctl limits takes show or apply").WithHint("mashctl limits --help"), jsonRequested(rest))
+	return cliframe.ReportFold(stdout, stderr, cliframe.Usagef("mashctl limits takes show or apply").WithHint("mashctl limits --help"), jsonRequested(rest))
 }
 
 // sizeText is a byte count the way a person says it: 16 MiB.
@@ -141,11 +141,11 @@ func runLimitsShow(args []string, g cliframe.Global, env func(string) string, lo
 	in, err := parseEpInput(limitsShowSpec, args)
 	jsonOut := in.json || g.JSON
 	if err != nil {
-		return cliframe.Report(stdout, stderr, err, jsonRequested(args))
+		return cliframe.ReportFold(stdout, stderr, err, jsonRequested(args))
 	}
 	cfg, err := loadCtlConfig(env, lookup, false)
 	if err != nil {
-		return cliframe.Report(stdout, stderr, failErr(err), jsonOut)
+		return cliframe.ReportFold(stdout, stderr, failErr(err), jsonOut)
 	}
 	l := cfg.Limits
 	if l == (store.Limits{}) {

@@ -978,6 +978,9 @@ func confPattern(text string) string {
 // confOutputProblems compares a case's run with the specification: exact text on its stream, and on the other stream
 // only what the rules above allow, and the exit code.
 func confOutputProblems(path string, oc confOutCase, r confOutRun) []string {
+	if folded, ok := confFolded[path+"|"+oc.Case]; ok {
+		oc.Text = folded
+	}
 	text := strings.NewReplacer(r.subs...).Replace(oc.Text)
 	if len(r.subs) == 0 {
 		text = oc.Text
@@ -1008,7 +1011,15 @@ func confOutputProblems(path string, oc confOutCase, r confOutRun) []string {
 			return
 		}
 		pat := confPattern(want)
-		if !regexp.MustCompile("^" + pat + "\n$").MatchString(got) {
+		re := regexp.MustCompile("^" + pat + "\n$")
+		if !re.MatchString(got) {
+			// A long temporary folder folds a line the specification shows whole. Only a fold the joined line needed
+			// (it passes 80 columns once joined) is undone: a short message folded when it need not be stays a failure.
+			if j := confJoinFolds(got); confNeededFold(got, j) {
+				got = j
+			}
+		}
+		if !re.MatchString(got) {
 			p = append(p, fmt.Sprintf("%s: want %q, got %q", stream, want+"\n", got))
 		}
 	}
@@ -1074,4 +1085,41 @@ func TestTopLevelHelpMatchesSpec(t *testing.T) {
 			confFail(t, "output "+oc.Case, confOutputProblems("", oc, confOutRun{ran: confRun(t, args...)}))
 		})
 	}
+}
+
+var (
+	confDoctorCont = regexp.MustCompile(`\n {17}(\S)`)
+	confBlockValue = regexp.MustCompile(`(?m)^(Credentials):\n  `)
+)
+
+// confJoinFolds undoes the folds of standing order 18 (a line passes no more than 80 columns), which a long
+// temporary folder brings: the specification's text is the one-line form, which a short path keeps.
+func confJoinFolds(s string) string {
+	s = confDoctorCont.ReplaceAllString(s, " $1")
+	s = confBlockValue.ReplaceAllString(s, "$1: ")
+	// A status line that starts with a server address is not joined: its fold is the one the specification shows
+	// (see confFolded), and a fold of a long temporary folder is in an error or a warning.
+	return unfoldFrom(s, false)
+}
+
+// confFolded holds the cases of the released specification whose text changed under standing order 18: the code
+// prints the folded form, and spec/mashctl.json carries it in an x-output-next entry with `replaces` naming the case
+// (ADR 0164). The released case stays in x-output until the release marker moves it; this is the one place the test
+// compares the folded text in its stead. Keyed by the command path, then the case.
+var confFolded = map[string]string{
+	"status|No admin credentials": "tls://localhost:4222: admin credentials are not set: set MASH_ADMIN_CREDS, or\n  \"admin_creds\" in config.json",
+}
+
+// confNeededFold reports whether undoing the folds of got (giving joined) leaves a line wider than 80 columns, which
+// is the only reason the code folds.
+func confNeededFold(got, joined string) bool {
+	if got == joined {
+		return false
+	}
+	for _, l := range strings.Split(joined, "\n") {
+		if len([]rune(l)) > 80 {
+			return true
+		}
+	}
+	return false
 }

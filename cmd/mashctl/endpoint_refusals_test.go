@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/enroll"
@@ -182,7 +183,7 @@ var refusalCases = []refCase{
 		if err := os.WriteFile(filepath.Join(r.aux, "exists.join"), []byte("x\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-	}, "exists.join already exists", 1},
+	}, "the file already exists", 1},
 	{"create_file_exists_late", []string{"endpoint", "create", "o.g.a"}, func(t *testing.T, r *refEnv) {
 		epAfterEnroll = func() { os.WriteFile(r.h.creds(ad("a")), []byte("x\n"), 0o600) }
 		t.Cleanup(func() { epAfterEnroll = nil })
@@ -195,7 +196,7 @@ var refusalCases = []refCase{
 		if err := os.WriteFile(r.h.creds(ad("a")), []byte("another key\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-	}, "o.g.a.creds already exists", 1},
+	}, "the file already exists", 1},
 	{"create_staged_key_revoked", []string{"endpoint", "create", "o.g.a"}, func(t *testing.T, r *refEnv) {
 		// a run killed after it staged its key, then the account revokes that key
 		if code := killAt(r.h, &epAfterStage, "endpoint", "create", "o.g.a"); code != -1 {
@@ -230,12 +231,12 @@ var refusalCases = []refCase{
 		if err := os.WriteFile(filepath.Join(r.aux, "exists.join"), []byte("x\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-	}, "exists.join already exists", 1},
+	}, "the file already exists", 1},
 	{"reissue_out_path_exists", []string{"endpoint", "reissue", "o.g.a", "--out", "{AUX}/exists.join"}, func(t *testing.T, r *refEnv) {
 		if err := os.WriteFile(filepath.Join(r.aux, "exists.join"), []byte("x\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-	}, "exists.join already exists", 1},
+	}, "the file already exists", 1},
 	{"reissue_no_account_key", []string{"endpoint", "reissue", "o.g.a"}, noKeys, "no account identity key", 1},
 	{"reissue_server", []string{"endpoint", "reissue", "o.g.a"}, unreachable, "nothing was changed", 1},
 	{"reissue_enroll_server", []string{"endpoint", "reissue", "o.g.a"}, seq(seeded("a"), enrollFails), "the server stopped answering", 1},
@@ -302,9 +303,13 @@ func TestEndpointRefusals(t *testing.T) {
 		}
 		seen[c.name] = true
 		t.Run(c.name, func(t *testing.T) {
-			h := newFleetEnv(t)
+			// both folders are 96 columns wide, as every path in a refusal is long: each line must still pass 80 columns
+			// (standing order 18), and the folds do not depend on the temporary folder of the run
+			rawStderr = true
+			t.Cleanup(func() { rawStderr = false })
+			h := newFleetEnvAt(t, longDir(t, 96))
 			fakeKeyRevoked(t, func(string) (bool, error) { return false, nil })
-			r := &refEnv{h: h, aux: privateDir(t)}
+			r := &refEnv{h: h, aux: longDir(t, 96)}
 			r.k1, r.pub, _ = epKey(t, r.aux, "one")
 			_, r.pub2, _ = epKey(t, r.aux, "two")
 			if c.setup != nil {
@@ -321,9 +326,11 @@ func TestEndpointRefusals(t *testing.T) {
 			if code != c.wantExit {
 				t.Errorf("exit %d, want %d: %q %q", code, c.wantExit, so, se)
 			}
-			// one `error:` line, at most one `hint:` line after it, nothing on stdout
+			wideLines(t, so, se)
+			// one `error:` message (folded onto lines that continue indented), at most one `hint:` line after it,
+			// nothing on stdout
 			var lines []string
-			for _, l := range strings.Split(strings.TrimRight(se, "\n"), "\n") {
+			for _, l := range strings.Split(strings.TrimRight(unfold(se), "\n"), "\n") {
 				if !strings.HasPrefix(l, "mashctl: target") { // the line that names the server is not part of the error
 					lines = append(lines, l)
 				}
@@ -336,7 +343,7 @@ func TestEndpointRefusals(t *testing.T) {
 				t.Errorf("a wrong command line needs the help hint: %q", se)
 			}
 			noSecrets(t, so, se)
-			fmt.Fprintf(&golden, "== %s\nexit %d\nstderr:\n%sstdout:\n%s", c.name, code, withNewline(r.normalise(se)), withNewline(r.normalise(so)))
+			fmt.Fprintf(&golden, "== %s\nexit %d\nstderr:\n%sstdout:\n%s", c.name, code, withNewline(r.normalise(unfold(se))), withNewline(r.normalise(so)))
 		})
 	}
 	if now, _ := filepath.Glob("*.join"); len(now) != len(cwdFiles) {
@@ -362,4 +369,74 @@ func TestEndpointRefusals(t *testing.T) {
 		}
 		t.Fatalf("%s differs in length: got %d lines, want %d (run with -update-endpoint-refusals after checking the diff)", path, len(gs), len(ws))
 	}
+}
+
+// longDir is a private folder whose path is exactly n columns wide.
+func longDir(t *testing.T, n int) string {
+	t.Helper()
+	base := t.TempDir()
+	if len(base) > n-2 {
+		n = len(base) + 10
+	}
+	d := filepath.Join(base, strings.Repeat("d", n-len(base)-1))
+	if err := os.MkdirAll(d, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+// wideLines fails the test for each line of the output that passes 80 columns, except a path alone on its line (a
+// path wider than a line is printed whole, indented) and a line that is a command to paste: a hint, or the line that
+// starts a session.
+func wideLines(t *testing.T, outs ...string) {
+	t.Helper()
+	for _, o := range outs {
+		for _, l := range strings.Split(o, "\n") {
+			if utf8.RuneCountInString(l) <= 80 || strings.HasPrefix(l, "hint: ") || strings.HasPrefix(l, "  MASH_") {
+				continue
+			}
+			if f := strings.Fields(l); len(f) == 1 && strings.HasPrefix(l, " ") {
+				continue
+			}
+			t.Errorf("line passes 80 columns (%d): %q", utf8.RuneCountInString(l), l)
+		}
+	}
+}
+
+// unfold joins the lines that continue a folded `error:` or `warning:` message (two spaces, then text) into one line,
+// so that a test reads the words and not where they fell.
+func unfold(s string) string { return unfoldFrom(s, true) }
+
+// unfoldFrom is unfold; withURL says whether a line that starts with a server address also starts a message that
+// continues (the status line of a server does).
+func unfoldFrom(s string, withURL bool) string {
+	var out []string
+	in := false // the previous line is a message or a continuation of one
+	for _, l := range strings.Split(s, "\n") {
+		cont := strings.HasPrefix(l, "  ") && !strings.HasPrefix(l, "   ")
+		if cont && in {
+			out[len(out)-1] += " " + strings.TrimSpace(l)
+			continue
+		}
+		in = strings.HasPrefix(l, "error: ") || strings.HasPrefix(l, "warning: ") || withURL && strings.Contains(l, "://") && !strings.HasPrefix(l, " ")
+		out = append(out, l)
+	}
+	return strings.Join(out, "\n")
+}
+
+// credLine is the Credentials line of a create: one line, or the path on its own line when that passes 80 columns.
+func credLine(path string) string {
+	if utf8.RuneCountInString("Credentials: "+path) > 80 {
+		return "Credentials:\n  " + path
+	}
+	return "Credentials: " + path
+}
+
+// existsErr is the error of a file that is there already, as a test reads it (the folds joined): the short headline
+// and then the path when the one line passes 80 columns.
+func existsErr(path string) string {
+	if wide(path + " already exists") {
+		return "error: the file already exists " + path + "\n"
+	}
+	return "error: " + path + " already exists\n"
 }
