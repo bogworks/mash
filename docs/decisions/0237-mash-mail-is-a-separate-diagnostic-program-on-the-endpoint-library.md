@@ -46,3 +46,24 @@ not copies. No NATS package is imported directly; an import test (`cmd/mash-mail
 
 `TestE2E001` in `scripts/mailmodee2e` (build tag `e2e`, run in a container), the import test, and the parser, width and
 loop tests in `internal/mailmode`.
+
+## Pros and Cons of the Options
+
+### A separate program on the endpoint library
+
+* Good, because it is the same lease, wake and ack as `mash serve`, with no new client or dependency.
+* Bad, because it follows the library's internals.
+
+### A separate program that spawns `mash serve` over MCP
+
+* Good, because it uses only the public tool surface.
+* Bad, because mash has no MCP client or SDK, and a session with no hooks is proven hookless only after two tool calls
+  12 s apart, before a read counts as delivered.
+
+### A `mash mail` subcommand
+
+* Bad, because a throwaway would sit in the public verb list.
+
+## More Information
+
+Contract `contracts/interactive-mail-mode.md` (PR #2448). Release packaging of the third binary is a separate change.
