@@ -23,7 +23,7 @@ const ctlPolicy = "mashctl-policy"
 // policyCtl runs `mashctl-policy policy args...` as the administrator, on this host (where the admin credentials are),
 // with the same configuration as the other mashctl commands plus the feature switch and the policy bucket pattern.
 func (d *deployment) policyCtl(ctx context.Context, extraEnv []string, args ...string) result {
-	e := append(d.adminEnv(), "MASH_FEATURES=policy", "MASH_POLICY_BUCKET="+policyBucketPattern)
+	e := append(d.adminEnv(), "MASH_FEATURES=policy", "MASH_POLICY_BUCKET="+policyBucketPattern())
 	e = append(e, extraEnv...)
 	return host{name: "mash-a"}.run(ctx, e, append([]string{ctlPolicy, "policy"}, args...)...)
 }
