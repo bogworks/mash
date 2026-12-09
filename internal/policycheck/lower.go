@@ -99,8 +99,47 @@ func (c *checker) at(entry string) (off int, label, note string, bad bool) {
 // compile is listset.Compile; a test replaces it to reach the case where a clean lowering does not compile.
 var compile = listset.Compile
 
+// problemField is the field of a rule or exception an engine problem is about, read from how the engine words it: its
+// lowering says "from: ...", "to: ...", "unknown effect ..." or `effect "...": ...`, "no verbs" and "unknown verb ...".
+// A reason it does not know gives "".
+func problemField(reason string) string {
+	switch {
+	case strings.HasPrefix(reason, "from:"):
+		return "from"
+	case strings.HasPrefix(reason, "to:"):
+		return "to"
+	case strings.HasPrefix(reason, "unknown effect"), strings.HasPrefix(reason, "effect "):
+		return "effect"
+	case strings.HasPrefix(reason, "no verbs"), strings.HasPrefix(reason, "unknown verb"):
+		return "verbs"
+	}
+	return ""
+}
+
+// reported says whether the file-level checks already reported what the engine problem is about: the whole entry, or
+// the field the problem names. A bad entry's problem about a field they did not report, or any other, is a different
+// mistake and is still reported, except that a reason this does not know is taken to repeat the file-level error.
+func (c *checker) reported(p listset.Problem) bool {
+	kind, i, ok := entryIndex(p.Entry)
+	if !ok {
+		return false
+	}
+	var cov map[string]bool
+	switch {
+	case kind == "rule" && i < len(c.ruleCov):
+		cov = c.ruleCov[i]
+	case kind == "exception" && i < len(c.excCov):
+		cov = c.excCov[i]
+	}
+	f := problemField(p.Reason)
+	if f != "" && cov[f+" owner"] && strings.HasPrefix(p.Reason, f+": owner ") {
+		return true // the cross-owner check covers the owner-mismatch problem only, not a parse error for the address
+	}
+	return cov["*"] || f == "" || cov[f]
+}
+
 // lower hands the file to the engine and turns its problems and notes into diagnostics at their entries. An entry
-// already reported as bad by the file-level checks is not reported a second time.
+// already reported as bad by the file-level checks is not reported a second time for the same field.
 func (c *checker) lower() {
 	c.endpointList = c.endpoints()
 	ls, notes, err := listset.LowerWithNotes(c.g, c.endpointList)
@@ -108,7 +147,7 @@ func (c *checker) lower() {
 	if errors.As(err, &ve) {
 		for _, p := range ve.Problems {
 			off, label, note, bad := c.at(p.Entry)
-			if !bad {
+			if !bad || !c.reported(p) {
 				c.add(off, Error, label, p.Reason, note, "")
 			}
 		}

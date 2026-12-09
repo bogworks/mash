@@ -145,6 +145,9 @@ type checker struct {
 	ruleNote, excNote   []string
 	ruleLabel, excLabel []string
 	ruleBad, excBad     []bool
+	// ruleCov and excCov say, per entry, which fields the file-level checks already reported ("*" is all of them), so
+	// the engine's problem about the same field is not reported twice; its problems about other fields still are.
+	ruleCov, excCov []map[string]bool
 
 	endpointList []string        // the stand-in endpoints, set by lower
 	standIn      map[string]bool // the ones that are placeholders for a group with no sender
@@ -212,13 +215,11 @@ var (
 
 // unknown is the text for a key that is not a field. A key that differs from a field by case or one letter names it.
 func unknown(key string, fields []string, noVerbs bool) string {
-	for _, f := range fields {
-		switch {
-		case key != f && strings.EqualFold(key, f):
+	if f := nearField(key, fields); f != "" {
+		if key != f && strings.EqualFold(key, f) {
 			return fmt.Sprintf("key %q is not a field: write %q", key, f)
-		case oneEdit(strings.ToLower(key), f):
-			return fmt.Sprintf("unknown field %q; use %q", key, f)
 		}
+		return fmt.Sprintf("unknown field %q; use %q", key, f)
 	}
 	if noVerbs && key == "verbs" {
 		return `unknown field "verbs"; an exception covers mail and prompt only`
@@ -226,7 +227,17 @@ func unknown(key string, fields []string, noVerbs bool) string {
 	return fmt.Sprintf("unknown field %q", key)
 }
 
-// oneEdit reports whether a and b differ by one inserted, dropped or changed letter.
+// nearField is the field a mistyped key was probably meant as: the same name in another case, or one letter off.
+func nearField(key string, fields []string) string {
+	for _, f := range fields {
+		if (key != f && strings.EqualFold(key, f)) || oneEdit(strings.ToLower(key), f) {
+			return f
+		}
+	}
+	return ""
+}
+
+// oneEdit reports whether a and b differ by one inserted, dropped or changed letter, or by two adjacent letters swapped.
 func oneEdit(a, b string) bool {
 	x, y := []rune(a), []rune(b)
 	if len(x) > len(y) {
@@ -240,6 +251,9 @@ func oneEdit(a, b string) bool {
 		i++
 	}
 	if len(x) == len(y) {
+		if i+1 < len(x) && x[i] == y[i+1] && x[i+1] == y[i] && string(x[i+2:]) == string(y[i+2:]) {
+			return true
+		}
 		return string(x[i+1:]) == string(y[i+1:])
 	}
 	return string(x[i:]) == string(y[i+1:])
@@ -333,16 +347,25 @@ type keyProblem struct {
 
 // fields reads the keys of one entry object against the names it may hold. A key that is not a field, repeated or null is
 // a keyProblem (at the key, or at the null) and the entry is bad; the rest are returned for the caller to type.
-func fields(n *node, names []string, isExc bool) (vals map[string]*node, probs []keyProblem, bad bool) {
+func fields(n *node, names []string, isExc bool) (vals map[string]*node, probs []keyProblem, bad bool, cov map[string]bool) {
 	vals = map[string]*node{}
+	cov = map[string]bool{}
+	exact := map[string]bool{}
+	for _, m := range n.members {
+		exact[m.key] = true
+	}
 	for _, m := range n.members {
 		switch {
 		case vals[m.key] != nil:
 			probs = append(probs, keyProblem{m.keyOff, fmt.Sprintf("key %q is repeated", m.key)})
 		case !contains(names, m.key):
 			probs = append(probs, keyProblem{m.keyOff, unknown(m.key, names, isExc)})
+			if f := nearField(m.key, names); f != "" && !exact[f] {
+				cov[f] = true // the typo stands for this field (written only as the typo), so the engine finding it missing is the same mistake
+			}
 		case m.val.kind == 'z':
 			probs = append(probs, keyProblem{m.val.off, nullText(m.key)})
+			cov[m.key] = true
 			vals[m.key] = &node{kind: 'x'}
 		default:
 			vals[m.key] = m.val
@@ -350,7 +373,7 @@ func fields(n *node, names []string, isExc bool) (vals map[string]*node, probs [
 		}
 		bad = true
 	}
-	return vals, probs, bad
+	return vals, probs, bad, cov
 }
 
 // clean makes a string from the file safe to show on one line.
@@ -370,10 +393,11 @@ func (c *checker) rule(i int, n *node) {
 		c.add(n.off, Error, label, "a rule is an object: { \"verbs\": [...], \"from\": ..., \"to\": ... }", "", "")
 		c.g.Rules = append(c.g.Rules, listset.FileRule{})
 		c.ruleNote, c.ruleLabel, c.ruleBad = append(c.ruleNote, ""), append(c.ruleLabel, label), append(c.ruleBad, true)
+		c.ruleCov = append(c.ruleCov, map[string]bool{"*": true})
 		return
 	}
 	// Read the strings first so every message of the entry can name it.
-	vals, probs, bad := fields(n, ruleFields, false)
+	vals, probs, bad, cov := fields(n, ruleFields, false)
 	var r listset.FileRule
 	var late []pend
 	get := func(key string) string {
@@ -384,6 +408,7 @@ func (c *checker) rule(i int, n *node) {
 		case v.kind != 's':
 			late = append(late, pend{v.off, fmt.Sprintf("%q must be a string", key), ""})
 			bad = true
+			cov[key] = true
 			return ""
 		}
 		return v.str
@@ -394,18 +419,25 @@ func (c *checker) rule(i int, n *node) {
 		if v.kind != 'a' {
 			late = append(late, pend{v.off, `"verbs" must be an array of verbs, such as ["mail", "prompt"]`, ""})
 			bad = true
+			cov["verbs"] = true
 		}
+		skipped := false
 		for _, e := range v.elems {
 			if e.kind != 's' {
 				late = append(late, pend{e.off, `"verbs" holds only verb names, such as "mail"`, ""})
 				bad = true
+				skipped = true
 				continue
 			}
 			if slices.Contains(r.Verbs, listset.Verb(e.str)) {
 				late = append(late, pend{e.off, fmt.Sprintf("verb %q is listed twice; name each verb once", e.str), ""})
 				bad = true
+				continue // not appended again, so the engine reports an unknown verb once
 			}
 			r.Verbs = append(r.Verbs, listset.Verb(e.str))
+		}
+		if skipped && len(r.Verbs) == 0 {
+			cov["verbs"] = true // the engine's "no verbs" is the same mistake
 		}
 	}
 	if r.From != "" && r.To != "" {
@@ -419,10 +451,12 @@ func (c *checker) rule(i int, n *node) {
 			if first != c.g.Owner {
 				late = append(late, pend{n.off, "crosses owners, not in this release; remove it", ""})
 				bad = true
+				cov[side.key] = true
 			} else {
 				late = append(late, pend{v.off, fmt.Sprintf("%q takes a group such as \"ops\"; for one endpoint, use an exception", side.key),
 					fmt.Sprintf(`an exception, in "exceptions": { "from": "%[1]s.ops.alice", "to": "%[1]s.dev.bob", "effect": "allow" }`, c.g.Owner)})
 				bad = true
+				cov[side.key] = true
 			}
 		}
 	}
@@ -434,6 +468,7 @@ func (c *checker) rule(i int, n *node) {
 	}
 	c.g.Rules = append(c.g.Rules, r)
 	c.ruleNote, c.ruleLabel, c.ruleBad = append(c.ruleNote, r.Note), append(c.ruleLabel, label), append(c.ruleBad, bad)
+	c.ruleCov = append(c.ruleCov, cov)
 }
 
 func (c *checker) exception(i int, n *node) {
@@ -443,9 +478,10 @@ func (c *checker) exception(i int, n *node) {
 		c.add(n.off, Error, label, "an exception is an object: { \"from\": ..., \"to\": ..., \"effect\": ... }", "", "")
 		c.g.Exceptions = append(c.g.Exceptions, listset.FileException{})
 		c.excNote, c.excLabel, c.excBad = append(c.excNote, ""), append(c.excLabel, label), append(c.excBad, true)
+		c.excCov = append(c.excCov, map[string]bool{"*": true})
 		return
 	}
-	vals, probs, bad := fields(n, excFields, true)
+	vals, probs, bad, cov := fields(n, excFields, true)
 	var e listset.FileException
 	var late []pend
 	get := func(key string) string {
@@ -456,6 +492,7 @@ func (c *checker) exception(i int, n *node) {
 		case v.kind != 's':
 			late = append(late, pend{v.off, fmt.Sprintf("%q must be a string", key), ""})
 			bad = true
+			cov[key] = true
 			return ""
 		}
 		return v.str
@@ -466,11 +503,17 @@ func (c *checker) exception(i int, n *node) {
 		label = fmt.Sprintf("exception %s -> %s", clean(e.From), clean(e.To))
 	}
 	if c.ownerOK {
-		for _, a := range []string{e.From, e.To} {
-			if parts := strings.Split(a, "."); len(parts) == 3 && parts[0] != c.g.Owner {
-				late = append(late, pend{n.off, "crosses owners, not in this release; remove it", ""})
+		crossed := false
+		for _, side := range []struct{ key, addr string }{{"from", e.From}, {"to", e.To}} {
+			if parts := strings.Split(side.addr, "."); len(parts) == 3 && parts[0] != c.g.Owner {
+				if !crossed {
+					late = append(late, pend{n.off, "crosses owners, not in this release; remove it", ""})
+				}
+				crossed = true
 				bad = true
-				break
+				// Covers only the engine's owner-mismatch problem ("<side>: owner ..."); a parse error for a malformed
+				// address on this side is a different mistake and is still the engine's to report.
+				cov[side.key+" owner"] = true
 			}
 		}
 	}
@@ -482,4 +525,5 @@ func (c *checker) exception(i int, n *node) {
 	}
 	c.g.Exceptions = append(c.g.Exceptions, e)
 	c.excNote, c.excLabel, c.excBad = append(c.excNote, e.Note), append(c.excLabel, label), append(c.excBad, bad)
+	c.excCov = append(c.excCov, cov)
 }
