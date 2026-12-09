@@ -1041,6 +1041,140 @@ func TestRunRefusesStatusValueOverLimitBeforePush(t *testing.T) {
 	}
 }
 
+// A file whose received bytes alone make the pending value too large is refused at planning, a dry run included,
+// before the lock and any push; a small file plans as usual.
+func TestApplyRefusesPendingValueOverLimitAtPlanning(t *testing.T) {
+	e := newKVEnv(t)
+	w, _, deps := applyWorld(t)
+	set := set1()
+	if err := e.ledger(KVLedgerOptions{}).CompareAndCommitDetail(0, w.rec1(), InForceDetail{JWT: w.j1, ListSet: &set}); err != nil {
+		t.Fatal(err)
+	}
+	ent, err := e.kv.Get(context.Background(), StatusKey(kvAccount))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The status value fits; only a large received file makes the pending value too big.
+	deps.Ledger = e.ledger(KVLedgerOptions{MaxValue: len(ent.Value()) + 4000})
+	for _, dry := range []bool{true, false} {
+		req := applyReq()
+		req.DryRun = dry
+		req.Received = make([]byte, 20000)
+		st, err := Apply(context.Background(), req, deps)
+		if !errors.Is(err, ErrValueTooLarge) || st.State == StateDryRun {
+			t.Fatalf("dry=%v: %+v %v, want ErrValueTooLarge", dry, st, err)
+		}
+		if n := len(w.cluster.pushes); n != 0 {
+			t.Errorf("dry=%v: pushes = %d, want 0", dry, n)
+		}
+	}
+	req := applyReq()
+	req.DryRun = true
+	if st, err := Apply(context.Background(), req, deps); err != nil || st.State != StateDryRun {
+		t.Fatalf("small: %+v %v", st, err)
+	}
+}
+
+// A retry of a pending generation keeps the value already stored (Run writes none), so a resubmission of the same list
+// set whose received bytes are larger is not refused at planning; a list set with other content is refused by Run
+// (ErrPendingGeneration), not as a size error.
+func TestApplyRetryOfPendingSkipsPlanningSizeCheck(t *testing.T) {
+	e := newKVEnv(t)
+	w, _, deps := applyWorld(t)
+	set := set1()
+	if err := e.ledger(KVLedgerOptions{}).CompareAndCommitDetail(0, w.rec1(), InForceDetail{JWT: w.j1, ListSet: &set}); err != nil {
+		t.Fatal(err)
+	}
+	ent, err := e.kv.Get(context.Background(), StatusKey(kvAccount))
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := e.ledger(KVLedgerOptions{MaxValue: len(ent.Value()) + 4000})
+	deps.Ledger = l
+	// Generation 2 is pending with small stored bytes (a first apply that pushed and did not finish).
+	base, err := l.InForce()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls := set2()
+	ls.Base = base.Generation
+	rec, _, err := listset.Accept(base, ls, []byte("bytes-2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.SetPendingDetail(rec, "", ls, []byte("bytes-2")); err != nil {
+		t.Fatal(err)
+	}
+	// Other content over the pending generation is refused as pending, not as a size error.
+	other := ApplyRequest{ListSet: set1(), Received: []byte("bytes-other")}
+	other.ListSet.Owner = "foo"
+	other.ListSet.Senders = []listset.SenderLists{{Sender: "foo.c.core", Allow: []string{"foo.c.sdk"}}, {Sender: "foo.c.docs"}, {Sender: "foo.c.sdk"}}
+	if _, err := Apply(context.Background(), other, deps); !errors.Is(err, ErrPendingGeneration) || errors.Is(err, ErrValueTooLarge) {
+		t.Fatalf("different content over a pending generation: %v, want ErrPendingGeneration", err)
+	}
+	// The same list set with extra trailing whitespace: the received bytes alone are over the limit.
+	req := applyReq()
+	req.Received = append([]byte("bytes-2"), make([]byte, 20000)...)
+	st, err := Apply(context.Background(), req, deps)
+	if errors.Is(err, ErrValueTooLarge) {
+		t.Fatalf("a retry of the pending generation was refused for size: %v", err)
+	}
+	if err != nil || st.State != StateApplied {
+		t.Fatalf("retry: %+v %v, want applied", st, err)
+	}
+}
+
+// A retry of a pending generation that stays partial after the push rewrites only the JWT: the stored list set and
+// received bytes stay, so the retry's larger received bytes cannot fail with ErrValueTooLarge after the push.
+func TestApplyRetryPartialKeepsStoredPendingBytes(t *testing.T) {
+	e := newKVEnv(t)
+	w, _, deps := applyWorld(t)
+	set := set1()
+	if err := e.ledger(KVLedgerOptions{}).CompareAndCommitDetail(0, w.rec1(), InForceDetail{JWT: w.j1, ListSet: &set}); err != nil {
+		t.Fatal(err)
+	}
+	ent, err := e.kv.Get(context.Background(), StatusKey(kvAccount))
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := e.ledger(KVLedgerOptions{MaxValue: len(ent.Value()) + 4000})
+	deps.Ledger = l
+	base, err := l.InForce()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls := set2()
+	ls.Base = base.Generation
+	rec, _, err := listset.Accept(base, ls, []byte("bytes-2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.SetPendingDetail(rec, w.j1, ls, []byte("bytes-2")); err != nil {
+		t.Fatal(err)
+	}
+	w.prober.allow["s1"] = true // a check fails after the push: the run stays partial
+	req := applyReq()
+	req.Received = append([]byte("bytes-2"), make([]byte, 20000)...)
+	st, err := Apply(context.Background(), req, deps)
+	if errors.Is(err, ErrValueTooLarge) {
+		t.Fatalf("a partial retry failed for size after the push: %v", err)
+	}
+	if err == nil || st.State != StatePartial {
+		t.Fatalf("retry: %+v %v, want partial", st, err)
+	}
+	if len(w.cluster.pushes) == 0 {
+		t.Fatal("nothing was pushed")
+	}
+	pend, has, err := l.Pending()
+	if err != nil || !has || pend.Generation != rec.Generation || pend.Content != rec.Content {
+		t.Fatalf("pending = %+v %v %v, want the original %+v", pend, has, err, rec)
+	}
+	_, got, ok, err := l.PendingListSet()
+	if err != nil || !ok || string(got) != "bytes-2" {
+		t.Fatalf("stored received bytes = %d bytes %v %v, want the original bytes-2", len(got), ok, err)
+	}
+}
+
 func TestKVLedgerInForceViewAndStatus(t *testing.T) {
 	e := newKVEnv(t)
 	ctx := context.Background()

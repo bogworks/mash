@@ -149,6 +149,17 @@ type CommitSizeChecker interface {
 	CheckCommitSize(rec listset.Record, jwt string, ls listset.ListSet) error
 }
 
+// PendingSizeChecker is a Ledger that can tell whether the pending value that SetPendingDetail would write (the
+// record, the list set and the received bytes, plus the JWT) fits its limit. Apply calls it at the plan stage, with an
+// empty JWT, so that a file whose received bytes alone make the pending value too large is refused, by a dry run too,
+// before the lock and any push. KVLedger is one.
+type PendingSizeChecker interface {
+	// CheckPendingSize returns an error wrapping ErrValueTooLarge when SetPendingDetail(rec, jwt, ls, received)
+	// would. With an empty JWT it is a lower bound: it counts the record, the list set and the received bytes, and
+	// SetPendingDetail still checks the full value. It writes nothing.
+	CheckPendingSize(rec listset.Record, jwt string, ls listset.ListSet, received []byte) error
+}
+
 // MemLedger is an in-memory Ledger, safe for concurrent use. It is process-local: see the package comment.
 type MemLedger struct {
 	mu      sync.Mutex // guards rec, pending, hasPend
@@ -687,6 +698,15 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 	}
 	setPending := func(jwt string) error {
 		if pl, ok := in.Ledger.(PendingListSetLedger); ok {
+			if hasPend {
+				// A retry keeps the stored list set and received bytes: only the JWT is updated, so the retry's
+				// (possibly larger) received bytes cannot fail the size check after the servers were pushed.
+				if sls, srcv, sok, err := pl.PendingListSet(); err != nil {
+					return err
+				} else if sok {
+					return pl.SetPendingDetail(pend, jwt, sls, srcv)
+				}
+			}
 			return pl.SetPendingDetail(rec, jwt, in.ListSet, in.Received)
 		}
 		if pl, ok := in.Ledger.(PendingJWTLedger); ok {
