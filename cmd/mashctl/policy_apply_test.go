@@ -118,7 +118,7 @@ func TestApplyOutcomes(t *testing.T) {
 		{name: "generation moved", err: &policyapply.GenerationMovedError{InForce: 3}, code: 1,
 			stderr: []string{"not applied: generation 3 was applied by someone else during this run; nothing was changed\n"}},
 		{name: "pending from another file", err: fmt.Errorf("%w: generation 2 is pending, not this content", policyapply.ErrPendingGeneration), code: 1,
-			stderr: []string{"not applied: a generation is pending, made from another file; nothing was changed\n"}},
+			stderr: []string{"not applied: a generation is pending, made from another file; nothing was changed\n", "hint: finish it first: mashctl policy apply --finish\n"}},
 		{name: "partial", st: partialStatus(), err: fmt.Errorf("%w: x", engine.ErrPending), code: 1,
 			stderr: []string{"error: generation 2 reached 1 of 2 servers; it is pending\n",
 				"  tls://nats1:4222  generation 2  enforces the new rules\n",

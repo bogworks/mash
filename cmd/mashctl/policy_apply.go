@@ -449,7 +449,7 @@ func (v *applyView) outcome(st policyapply.Status, aerr error, ap *applyRun, exp
 			head = fmt.Sprintf("generation %d is pending, made from another file; nothing was changed", ap.pendingGen)
 		}
 		j := v.base(outcomeConflict, ap.pendingGen, "")
-		return v.notApplied(j, head, nil, []string{"finish it with the file that made it, then apply yours: mashctl policy apply FILE"})
+		return v.notApplied(j, head, nil, []string{"finish it first: mashctl policy apply --finish"})
 	case errors.Is(aerr, engine.ErrPending) || (aerr != nil && st.State == policyapply.StatePartial):
 		return v.partial(st)
 	case errors.As(aerr, &rf):
