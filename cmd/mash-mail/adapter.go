@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"os"
 	"strconv"
@@ -240,7 +241,7 @@ func offer(ctx context.Context, to chan<- mailmode.Batch, hs []mailmode.Header, 
 }
 
 func (b *box) header(m render.Mail, isNew bool) mailmode.Header {
-	h := mailmode.Header{Number: int(m.Seq), At: m.At}
+	h := mailmode.Header{Number: toInt(m.Seq), At: m.At}
 	if m.Refused != "" { // no sender and no body: the class is the whole row, as mash inbox shows it
 		h.From, h.Trust, h.Kind, h.Preview = "?", "refused", "-", m.Refused
 		h.New = isNew
@@ -268,7 +269,7 @@ func (b *box) List(after int) ([]mailmode.Header, error) {
 	out := make([]mailmode.Header, 0, len(r.Mail))
 	for _, m := range r.Mail {
 		undelivered := r.State.Waiting > 0 && m.Seq > r.State.AckFloor
-		out = append(out, b.header(m, undelivered || b.arrived[int(m.Seq)]))
+		out = append(out, b.header(m, undelivered || b.arrived[toInt(m.Seq)]))
 	}
 	if after == mailmode.FromStart {
 		// ReadInbox lists above a number, so number 1 is read on its own.
@@ -291,16 +292,24 @@ func (b *box) Read(n int) (mailmode.Message, error) {
 	case errors.As(err, &nm):
 		return mailmode.Message{}, fmt.Errorf("no message %d", n)
 	case errors.As(err, &rf):
-		return mailmode.Message{}, errors.New(cmdcore.RefusedFor(int(rf.Seq), rf.Class).Msg)
+		return mailmode.Message{}, errors.New(cmdcore.RefusedFor(toInt(rf.Seq), rf.Class).Msg)
 	case err != nil:
 		return mailmode.Message{}, plain(err)
 	}
 	b.mu.Lock()
 	isNew := b.arrived[n]
 	b.mu.Unlock()
-	msg := mailmode.Message{Header: b.header(m, isNew), ReplyTo: int(m.ReplyTo), Body: render.Plain(m.Body)}
+	msg := mailmode.Message{Header: b.header(m, isNew), ReplyTo: toInt(m.ReplyTo), Body: render.Plain(m.Body)}
 	msg.Relay = relayDisplay(m.Via)
 	return msg, nil
+}
+
+// toInt is a sequence number as an int, held at the largest int when it does not fit.
+func toInt(u uint64) int {
+	if u > math.MaxInt {
+		return math.MaxInt
+	}
+	return int(u)
 }
 
 // relayDisplay is a relayed message's "origin #number" with the origin in its
@@ -335,7 +344,7 @@ func (b *box) Send(to, text, kindName string, replyTo int) (mailmode.Receipt, er
 		}
 		return mailmode.Receipt{}, plain(err)
 	}
-	r := cmds.SendResult{To: to, Number: int(res.Seq), Kind: k.String(), Duplicate: res.Duplicate, Retagged: retagged}
+	r := cmds.SendResult{To: to, Number: toInt(res.Seq), Kind: k.String(), Duplicate: res.Duplicate, Retagged: retagged}
 	return mailmode.Receipt{Text: r.Text(cmdcore.Opts{})}, nil
 }
 

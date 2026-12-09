@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -104,5 +105,14 @@ func TestOfferShownIsAckedOnceDoneIsCalled(t *testing.T) {
 	go func() { b := <-ch; time.Sleep(10 * time.Millisecond); b.Take(); b.Done(nil) }()
 	if err := offer(context.Background(), ch, nil, time.Second); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestToIntHoldsAtTheLargestInt(t *testing.T) {
+	if got := toInt(7); got != 7 {
+		t.Fatalf("toInt(7) = %d", got)
+	}
+	if got := toInt(math.MaxUint64); got != math.MaxInt {
+		t.Fatalf("toInt(MaxUint64) = %d, want MaxInt", got)
 	}
 }
