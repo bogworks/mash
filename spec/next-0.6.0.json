@@ -57,7 +57,7 @@
    "id": "policy-plan-changes",
    "where": "mashctl policy plan",
    "case": "A file that adds, changes and removes entries",
-   "text": "plan for owner o: generation 1 in force; this would be generation 2\nservers: nats://127.0.0.1:4222 (from MASH_SERVER)\n  add     rule dev -> ops (policy.json:4:3): mail\n  change  rule ops -> dev (policy.json:3:3): now mail (was mail, prompt)\n          note: ops mails, never prompts, dev\n  add     exception o.ops.alice -> o.dev.carol (policy.json:7:3)\n          mail, prompt\n          note: carol takes alice's mail\n  remove  exception o.ops.alice -> o.dev.carol\n          denies mail, prompt\nreach gained: dev -> ops, mail (4 pairs)\nreach gained: o.ops.alice -> o.dev.carol, mail\nreach gained: o.ops.alice -> o.dev.carol, prompt\nreach lost:   ops -> dev, prompt (3 of 4 pairs)\nreconnects: 4 endpoints get new rules (dev: 2, ops: 2)\n  each reconnects once by itself; stored mail is kept\nsize: 6.9 KiB of 1,024 KiB; room for about 825 more endpoints\nplan: 2 to add, 1 to change, 1 to remove; 6 pairs gain reach, 3 lose it\nnothing was changed",
+   "text": "plan for owner o: generation 1 in force; this would be generation 2\nservers: nats://127.0.0.1:4222 (from MASH_SERVER)\n  add     rule dev -> ops (policy.json:4:3): mail\n  change  rule ops -> dev (policy.json:3:3): now mail (was mail, prompt)\n          note: \"ops mails, never prompts, dev\"\n  add     exception o.ops.alice -> o.dev.carol (policy.json:7:3)\n          mail, prompt\n          note: \"carol takes alice's mail\"\n  remove  exception o.ops.alice -> o.dev.carol\n          denies mail, prompt\nreach gained: dev -> ops, mail (4 pairs)\nreach gained: o.ops.alice -> o.dev.carol, mail\nreach gained: o.ops.alice -> o.dev.carol, prompt\nreach lost:   ops -> dev, prompt (3 of 4 pairs)\nreconnects: 4 endpoints get new rules (dev: 2, ops: 2)\n  each reconnects once by itself; stored mail is kept\nsize: 6.9 KiB of 1,024 KiB; room for about 825 more endpoints\nplan: 2 to add, 1 to change, 1 to remove; 6 pairs gain reach, 3 lose it\nnothing was changed",
    "stream": "stdout",
    "exit": 0,
    "issue": "#2314",
@@ -112,12 +112,12 @@
    "id": "policy-plan-refused",
    "where": "mashctl policy plan",
    "case": "The file is refused by a check",
-   "text": "  [check] rule 1: it reaches nobody\nerror: policy.json is refused; nothing was changed\nhint: remove exceptions, or delete endpoints you no longer use:\n  mashctl endpoint delete NAME",
+   "text": "  [check] rule 1: it reaches nobody\nerror: policy.json is refused; nothing was changed",
    "stream": "stderr",
    "exit": 1,
    "issue": "#2314",
    "verbatim": true,
-   "note": "REQ-012: a refusal is exit 1, nothing on stdout, nothing changed. The `[stage] entry: reason` lines come first, then the `error:` headline. The hint is the one the code prints for every plan refusal, check refusals included; its command is on its own line, as the cutoff hint's is. The size and inbox refusals are the two items below. No line passes 80 columns (standing order 18)."
+   "note": "REQ-012: a refusal is exit 1, nothing on stdout, nothing changed. The `[stage] entry: reason` lines come first, then the `error:` headline. There is no hint: the delete-endpoints hint belongs to a size refusal only (ADR 0168). The size and inbox refusals are the two items below. No line passes 80 columns (standing order 18)."
   },
   {
    "id": "policy-plan-refused-size",
@@ -134,7 +134,7 @@
    "id": "policy-plan-refused-inbox",
    "where": "mashctl policy plan",
    "case": "The file adds an address that has no inbox, or whose inbox is suspended",
-   "text": "  [inbox] inbox: o.ops.alice: its inbox is suspended; resume it first (mashctl\n    endpoint resume ADDRESS). The change was refused and nothing was pushed.\n  [inbox] inbox: o.dev.bob: no inbox yet. Make its endpoint first with\n    `mashctl endpoint create`; the apply does not. The change was refused and\n    nothing was pushed.\nerror: policy.json is refused; nothing was changed\nhint: remove exceptions, or delete endpoints you no longer use:\n  mashctl endpoint delete NAME",
+   "text": "  [inbox] inbox: o.ops.alice: its inbox is suspended; resume it first (mashctl\n    endpoint resume ADDRESS). The change was refused and nothing was pushed.\n  [inbox] inbox: o.dev.bob: no inbox yet. Make its endpoint first with\n    `mashctl endpoint create`; the apply does not. The change was refused and\n    nothing was pushed.\nerror: policy.json is refused; nothing was changed",
    "stream": "stderr",
    "exit": 1,
    "issue": "#2314",
