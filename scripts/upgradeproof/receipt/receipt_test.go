@@ -30,7 +30,7 @@ func goldenReceipt() Receipt {
 		r.Executables = append(r.Executables, Exec{Name: p, GOOS: "linux", GOARCH: "amd64", SHA256: dig("new " + p),
 			Build: BuildConfig{Toolchain: release.Toolchain, Tags: []string{}, Flags: release.BuildFlags("0.6.0", commit)}})
 	}
-	for _, b := range release.Binaries() {
+	for _, b := range release.UpgradeBinaries() {
 		r.Prior = append(r.Prior, Prior{Name: b.Program, GOOS: b.GOOS, GOARCH: b.GOARCH, SHA256: dig("old " + b.AssetName())})
 	}
 	return r

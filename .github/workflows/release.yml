@@ -7,7 +7,7 @@ name: release
 # for manual resolution, if a lower draft or a higher published release stands beside it; the maintainer runs `scripts/release-check --assets <version> <X>` (tag at X, the tag
 # signature below the cutover, exactly our builds attached) before publishing. Every job runs on a self-hosted runner,
 # [self-hosted, rh-linux] (ADR 0079); a tag push is never a fork pull request.
-# Besides the eight binaries (mash and mashctl for each target) a release carries the two scripts install.sh and mash-local-nats-setup.sh
+# Besides the twelve binaries (mash, mashctl and mash-mail for each target) a release carries the two scripts install.sh and mash-local-nats-setup.sh
 # (the repository's scripts/ files at the tagged commit, copied unchanged; ADR 0150), a CycloneDX SBOM per binary (<program>-<os>-<arch>.cdx.json, attested with
 # actions/attest-sbom; the scripts have none), SHA256SUMS (made by the sums job before the attestation and attested with the binaries) and build
 # provenance for the binaries, the scripts and SHA256SUMS (mash.intoto.jsonl, the Sigstore bundle of the
@@ -239,6 +239,22 @@ jobs:
           path: dist/mashctl-${{ matrix.goos }}-${{ matrix.goarch }}
           if-no-files-found: error
           retention-days: 1
+      - name: Build mash-mail twice in fresh clones and compare
+        env:
+          GOOS_T: ${{ matrix.goos }}
+          GOARCH_T: ${{ matrix.goarch }}
+        run: |
+          set -euo pipefail
+          version="${RELEASE_TAG#v}"
+          commit="$(git rev-parse "$RELEASE_REF^{commit}")"
+          name="mash-mail-${GOOS_T}-${GOARCH_T}"
+          scripts/build-twice "$GOOS_T" "$GOARCH_T" "$version" "$commit" "dist/$name" mash-mail
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mash-mail-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: dist/mash-mail-${{ matrix.goos }}-${{ matrix.goarch }}
+          if-no-files-found: error
+          retention-days: 1
   draft:
     # A draft exists only once the provenance, the SBOMs and their attestations do, so publishing can never precede or outlive a
     # failed attestation.
@@ -312,9 +328,11 @@ jobs:
             --notes-file dist/RELEASE-NOTES.md \
             dist/mash-darwin-amd64 dist/mash-darwin-arm64 dist/mash-linux-amd64 dist/mash-linux-arm64 \
             dist/mashctl-darwin-amd64 dist/mashctl-darwin-arm64 dist/mashctl-linux-amd64 dist/mashctl-linux-arm64 \
+            dist/mash-mail-darwin-amd64 dist/mash-mail-darwin-arm64 dist/mash-mail-linux-amd64 dist/mash-mail-linux-arm64 \
             dist/install.sh dist/mash-local-nats-setup.sh \
             dist/mash-darwin-amd64.cdx.json dist/mash-darwin-arm64.cdx.json dist/mash-linux-amd64.cdx.json dist/mash-linux-arm64.cdx.json \
             dist/mashctl-darwin-amd64.cdx.json dist/mashctl-darwin-arm64.cdx.json dist/mashctl-linux-amd64.cdx.json dist/mashctl-linux-arm64.cdx.json \
+            dist/mash-mail-darwin-amd64.cdx.json dist/mash-mail-darwin-arm64.cdx.json dist/mash-mail-linux-amd64.cdx.json dist/mash-mail-linux-arm64.cdx.json \
             dist/mash.intoto.jsonl dist/SHA256SUMS
           # The guard job's check and this creation are not atomic, and the concurrency group is per tag, so two tags'
           # runs can both pass the guard. Re-check now that the draft exists: a lower draft or a higher published
@@ -322,8 +340,8 @@ jobs:
           # (`gh release delete <tag>` after checking its state, or publish the lower one first, then rerun; ADR 0001, rule 5).
           scripts/draft-guard --after-create "$GITHUB_REF_NAME"
   sums:
-    # SHA256SUMS lists every asset except the provenance bundle (which cannot list itself): the eight binaries (mash and mashctl),
-    # the two scripts (install.sh and mash-local-nats-setup.sh, copied here from the checkout of the tagged commit) and the eight SBOMs.
+    # SHA256SUMS lists every asset except the provenance bundle (which cannot list itself): the twelve binaries (mash, mashctl and mash-mail),
+    # the two scripts (install.sh and mash-local-nats-setup.sh, copied here from the checkout of the tagged commit) and the twelve SBOMs.
     # The scripts travel on as the release-scripts artifact, so the attestation and the draft use these very bytes. It is made here, before the attestation, so the attest job can attest it. Named, not globbed, so a missing
     # file fails here and a stray one is never listed.
     needs: [build, sbom]
@@ -341,7 +359,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: mash-* # the four mash binaries (mashctl-* does not match this)
+          pattern: mash-[dl]* # the four mash binaries (mash-darwin-* and mash-linux-*; neither mashctl-* nor mash-mail-* matches)
           path: dist
           merge-multiple: true
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -351,7 +369,12 @@ jobs:
           merge-multiple: true
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: sbom-* # the eight SBOMs (sbom-<os>-<arch> and sbom-mashctl-<os>-<arch>)
+          pattern: mash-mail-* # the four mash-mail binaries
+          path: dist
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: sbom-* # the twelve SBOMs (sbom-<os>-<arch>, sbom-mashctl-<os>-<arch> and sbom-mash-mail-<os>-<arch>)
           path: dist
           merge-multiple: true
       - name: Copy the two scripts into dist
@@ -365,9 +388,11 @@ jobs:
           (cd dist && sha256sum \
             mash-darwin-amd64 mash-darwin-arm64 mash-linux-amd64 mash-linux-arm64 \
             mashctl-darwin-amd64 mashctl-darwin-arm64 mashctl-linux-amd64 mashctl-linux-arm64 \
+            mash-mail-darwin-amd64 mash-mail-darwin-arm64 mash-mail-linux-amd64 mash-mail-linux-arm64 \
             install.sh mash-local-nats-setup.sh \
             mash-darwin-amd64.cdx.json mash-darwin-arm64.cdx.json mash-linux-amd64.cdx.json mash-linux-arm64.cdx.json \
             mashctl-darwin-amd64.cdx.json mashctl-darwin-arm64.cdx.json mashctl-linux-amd64.cdx.json mashctl-linux-arm64.cdx.json \
+            mash-mail-darwin-amd64.cdx.json mash-mail-darwin-arm64.cdx.json mash-mail-linux-amd64.cdx.json mash-mail-linux-arm64.cdx.json \
             > SHA256SUMS)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -384,7 +409,7 @@ jobs:
           if-no-files-found: error
           retention-days: 1
   attest:
-    # Build provenance for the eight binaries (mash and mashctl) and the two scripts, made in-job on the self-hosted runner that holds them: actions/attest-build-provenance
+    # Build provenance for the twelve binaries (mash, mashctl and mash-mail) and the two scripts, made in-job on the self-hosted runner that holds them: actions/attest-build-provenance
     # signs with this workflow's own identity, so no reusable workflow of another repository runs (ADR 0079). The Sigstore
     # bundle it writes is kept as mash.intoto.jsonl, which the draft job attaches. SHA256SUMS (made by the sums job, which lists
     # the binaries, the script and the SBOMs, not this bundle) is attested here too. The three permissions belong to this job only.
@@ -404,12 +429,17 @@ jobs:
           rm -rf dist provenance && mkdir -p dist
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: mash-* # the mash binaries only: never an SBOM artifact (sbom-*) another job may already have uploaded
+          pattern: mash-[dl]* # the mash binaries only (neither mashctl-* nor mash-mail-*): never an SBOM artifact (sbom-*) another job may already have uploaded
           path: dist
           merge-multiple: true
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: mashctl-* # the mashctl binaries only
+          path: dist
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: mash-mail-* # the mash-mail binaries only
           path: dist
           merge-multiple: true
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -421,7 +451,7 @@ jobs:
           name: sums
           path: dist
       - name: Attest build provenance
-        # Provenance for the eight binaries and the two scripts (what consumers download) and for SHA256SUMS, which covers every other asset.
+        # Provenance for the twelve binaries and the two scripts (what consumers download) and for SHA256SUMS, which covers every other asset.
         id: attest
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -434,6 +464,10 @@ jobs:
             dist/mashctl-linux-arm64
             dist/mashctl-darwin-amd64
             dist/mashctl-darwin-arm64
+            dist/mash-mail-linux-amd64
+            dist/mash-mail-linux-arm64
+            dist/mash-mail-darwin-amd64
+            dist/mash-mail-darwin-arm64
             dist/install.sh
             dist/mash-local-nats-setup.sh
             dist/SHA256SUMS
@@ -442,7 +476,7 @@ jobs:
           BUNDLE: ${{ steps.attest.outputs.bundle-path }}
         run: |
           set -euo pipefail
-          [ "$(find dist -mindepth 1 -maxdepth 1 ! -name '.*' | wc -l | tr -d ' ')" = 11 ] || { echo "dist does not hold exactly the eight binaries, the two scripts and SHA256SUMS" >&2; ls dist >&2; exit 1; }
+          [ "$(find dist -mindepth 1 -maxdepth 1 ! -name '.*' | wc -l | tr -d ' ')" = 15 ] || { echo "dist does not hold exactly the twelve binaries, the two scripts and SHA256SUMS" >&2; ls dist >&2; exit 1; }
           [ -s "$BUNDLE" ] || { echo "the attestation wrote no bundle" >&2; exit 1; }
           mkdir -p provenance
           cp "$BUNDLE" provenance/mash.intoto.jsonl
@@ -485,6 +519,10 @@ jobs:
         with:
           name: mashctl-${{ matrix.goos }}-${{ matrix.goarch }}
           path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mash-mail-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: dist
       - name: SBOM of each binary
         env:
           GOOS_T: ${{ matrix.goos }}
@@ -516,7 +554,7 @@ jobs:
             exit 1
           fi
           echo "cyclonedx-gomod $found at $CDX"
-          for program in mash mashctl; do
+          for program in mash mashctl mash-mail; do
             name="${program}-${GOOS_T}-${GOARCH_T}"
             chmod +x "dist/$name" # artifact downloads drop the mode; the tool reads the build info of an executable
             "$CDX" bin -json -output-version 1.5 -version "$RELEASE_TAG" -output "dist/$name.cdx.json" "dist/$name"
@@ -531,6 +569,12 @@ jobs:
         with:
           name: sbom-mashctl-${{ matrix.goos }}-${{ matrix.goarch }}
           path: dist/mashctl-${{ matrix.goos }}-${{ matrix.goarch }}.cdx.json
+          if-no-files-found: error
+          retention-days: 1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom-mash-mail-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: dist/mash-mail-${{ matrix.goos }}-${{ matrix.goarch }}.cdx.json
           if-no-files-found: error
           retention-days: 1
   attest-sbom:
@@ -581,6 +625,19 @@ jobs:
         with:
           subject-path: dist/mashctl-${{ matrix.goos }}-${{ matrix.goarch }}
           sbom-path: dist/mashctl-${{ matrix.goos }}-${{ matrix.goarch }}.cdx.json
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mash-mail-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sbom-mash-mail-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: dist
+      - name: Attest the mash-mail SBOM, with the binary as its subject
+        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        with:
+          subject-path: dist/mash-mail-${{ matrix.goos }}-${{ matrix.goarch }}
+          sbom-path: dist/mash-mail-${{ matrix.goos }}-${{ matrix.goarch }}.cdx.json
   dry-run-verify:
     # The dry run's verdict: everything the release gate checks about the attestations and provenance, here, with nothing
     # published. Only a dispatch on main runs it; on a tag push the draft job takes its place. It reads and verifies, and
@@ -599,7 +656,7 @@ jobs:
           rm -rf dist provenance && mkdir -p dist
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          path: dist # the eight binaries, the two scripts, the eight SBOMs, SHA256SUMS and mash.intoto.jsonl
+          path: dist # the twelve binaries, the two scripts, the twelve SBOMs, SHA256SUMS and mash.intoto.jsonl
           merge-multiple: true
       - name: Verify the build provenance, the build attestations and the SBOM attestations
         env:
@@ -624,7 +681,7 @@ jobs:
             gh attestation verify "$n" -R "${{ github.repository }}" --bundle mash.intoto.jsonl --signer-workflow "${{ github.repository }}/.github/workflows/release.yml" --source-ref refs/heads/main --source-digest "$GITHUB_SHA"
             gh attestation verify "$n" -R "${{ github.repository }}" --signer-workflow "${{ github.repository }}/.github/workflows/release.yml" --source-ref refs/heads/main --source-digest "$GITHUB_SHA"
           done
-          for n in mash-linux-amd64 mash-linux-arm64 mash-darwin-amd64 mash-darwin-arm64 mashctl-linux-amd64 mashctl-linux-arm64 mashctl-darwin-amd64 mashctl-darwin-arm64; do
+          for n in mash-linux-amd64 mash-linux-arm64 mash-darwin-amd64 mash-darwin-arm64 mashctl-linux-amd64 mashctl-linux-arm64 mashctl-darwin-amd64 mashctl-darwin-arm64 mash-mail-linux-amd64 mash-mail-linux-arm64 mash-mail-darwin-amd64 mash-mail-darwin-arm64; do
             echo "== $n"
             # The provenance was made from a branch ref (main), not a tag, so no source tag applies: the signer workflow and
             # source ref pin it. The attached bundle must verify offline for this binary, as must the attestation GitHub holds.

@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# install.sh: install mash and mashctl from one release.
+# install.sh: install mash, mashctl and mash-mail from one release.
 #
 #     curl -fsSL https://github.com/bogworks/mash/releases/latest/download/install.sh | bash
 #
 # It finds this machine's type (linux or darwin, amd64 or arm64), downloads
-# mash and mashctl and the release's SHA256SUMS, checks each binary against
-# them, and puts the two binaries in ~/.local/bin (MASH_INSTALL_DIR names
-# another folder). It asks nothing and needs no sudo. If gh is installed it
+# mash, mashctl and mash-mail and the release's SHA256SUMS, checks each binary
+# against them, and puts the three binaries in ~/.local/bin (MASH_INSTALL_DIR
+# names another folder). It asks nothing and needs no sudo. If gh is installed it
 # first verifies SHA256SUMS against the release's attestation, checked against
 # the commit the release tag points to.
 #
@@ -63,6 +63,22 @@ version_of() {
     local out
     out=$(version_line "$1") || return 0
     printf '%s\n' "$out" | awk -v want="$2" 'NR == 1 && $1 == want { sub(/^v/, "", $2); print $2 }'
+}
+
+# check_staged_mail PROGRAM: die unless the staged mash-mail runs `--help`,
+# exits 0 and prints "basic diagnostic". mash-mail has no version verb and
+# rejects every other argument, so its release is held by SHA256SUMS alone. Run
+# isolated, as version_line runs a program.
+check_staged_mail() {
+    local out
+    mkdir -p -- "$VHOME" || die "could not make a temporary folder: nothing was installed"
+    out=$(env -i HOME="$VHOME" PATH="$PATH" XDG_CONFIG_HOME="$VHOME/config" \
+        XDG_STATE_HOME="$VHOME/state" XDG_DATA_HOME="$VHOME/data" "$1" --help 2>&1) ||
+        die "the downloaded mash-mail did not run: nothing was installed"
+    case "$out" in
+    *"basic diagnostic"*) ;;
+    *) die "the downloaded mash-mail is not mash-mail: nothing was installed" ;;
+    esac
 }
 
 # check_staged PROGRAM NAME: die unless the staged PROGRAM reports itself as NAME and the requested version.
@@ -170,7 +186,8 @@ unsafe_path() {
 
 main() {
     local os arch uname_s uname_m dir real tag sumsname name want got tmp line shown resolved ghout ghline ghver ghmajor ghminor ghpatch ghpre commit
-    local -a names staged_new
+    local -a names staged_new progs
+    local nomail=0
 
     [[ $REPO =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || die "MASH_REPO $REPO is not owner/name"
 
@@ -218,7 +235,7 @@ main() {
     https://*) ;;
     *) die "the release location must be an https:// address: $BASE" ;;
     esac
-    echo "Fetching mash and mashctl from the $tag release: $BASE"
+    echo "Fetching mash, mashctl and mash-mail from the $tag release: $BASE"
 
     # The folder, and whether it is safe to write into. A symbolic link to it
     # is followed; the real folder and every folder above it are checked.
@@ -234,7 +251,7 @@ main() {
     real=$(cd -P -- "$dir" && pwd -P) || die "could not enter $dir"
     tmp=$(unsafe_path "$real")
     [ -z "$tmp" ] || die "$tmp"
-    for name in mash mashctl; do
+    for name in mash mashctl mash-mail; do
         [ ! -d "$real/$name" ] || die "$real/$name is a folder: not installing there"
     done
 
@@ -294,7 +311,17 @@ main() {
     fi
 
     # Download each binary and hold it to the release's checksums.
+    # A release with no mash-mail entry at all (an older one, pinned with
+    # MASH_VERSION) installs mash and mashctl only; a present entry is held to
+    # the same checks as the others.
     names=("mash-$os-$arch" "mashctl-$os-$arch")
+    progs=(mash mashctl)
+    if awk -v n="mash-mail-$os-$arch" '$2 == n || $2 == "*" n { f = 1 } END { exit !f }' "$WORKDIR/$sumsname"; then
+        names+=("mash-mail-$os-$arch")
+        progs+=(mash-mail)
+    else
+        nomail=1
+    fi
     for name in "${names[@]}"; do
         want=$(awk -v n="$name" '$2 == n || $2 == "*" n { print $1; exit }' "$WORKDIR/$sumsname")
         [ -n "$want" ] || die "SHA256SUMS has no entry for $name: nothing was installed"
@@ -303,53 +330,82 @@ main() {
         [ "$got" = "$want" ] || die "$name does not match SHA256SUMS: nothing was installed"
     done
 
-    # A split pair left by a hard kill between the two renames (one program
-    # missing) is not "installed": the install below replaces both, which
-    # repairs it. The old programs are never run.
-    if [ -f "$real/mash" ] || [ -f "$real/mashctl" ]; then
-        if [ ! -f "$real/mash" ] || [ ! -f "$real/mashctl" ]; then
-            echo "only one of mash and mashctl is in $real: installing $tag of both"
-        fi
+    # A partial set left by a hard kill between the renames (mash or mashctl
+    # missing while another program is there) is not "installed": the install
+    # below replaces all three, which repairs it. An upgrade from a release
+    # without mash-mail is not partial and says nothing. The old programs are
+    # never run.
+    local present=0 prog
+    for prog in "${progs[@]}"; do
+        if [ -f "$real/$prog" ]; then present=$((present + 1)); fi
+    done
+    if [ "$present" -gt 0 ] && { ! [ -f "$real/mash" ] || ! [ -f "$real/mashctl" ]; }; then
+        echo "only some of the three are in $real: installing $tag of all"
     fi
 
-    # Stage both binaries (and a copy of what they replace) in the folder, then
-    # rename them back to back; if the second rename fails the first is undone.
+    # Stage all the binaries in the folder, then rename them back to back; if a
+    # later rename fails the earlier ones are undone.
     staged_new=()
     for name in "${names[@]}"; do
-        tmp=$(mktemp "$real/.${name%%-*}.XXXXXX") || die "could not write in $real"
+        tmp=$(mktemp "$real/.${name%"-$os-$arch"}.XXXXXX") || die "could not write in $real"
         STAGED+=("$tmp")
         cp -- "$WORKDIR/$name" "$tmp"
         chmod 0755 "$tmp"
         staged_new+=("$tmp")
     done
 
-    # The two new programs, still staged and already checked against SHA256SUMS,
-    # must each report the requested release's version; if not, refuse before
-    # either rename.
+    # The new programs, still staged and already checked against SHA256SUMS: mash
+    # and mashctl must each report the requested release's version, and mash-mail
+    # (which has no version) must run --help; if not, refuse before any rename.
     check_staged "${staged_new[0]}" mash
     check_staged "${staged_new[1]}" mashctl
-
-    local backup=""
-    if [ -f "$real/mash" ]; then
-        backup=$(mktemp "$real/.mash-old.XXXXXX") || die "could not write in $real"
-        STAGED+=("$backup")
-        cp -p -- "$real/mash" "$backup"
+    if [ "${#progs[@]}" -gt 2 ]; then
+        check_staged_mail "${staged_new[2]}"
     fi
-    # Ignore SIGINT, SIGTERM and SIGHUP across the two renames and the undo, so
-    # an interruption leaves both old or both new. SIGKILL cannot be caught; that
+
+    # A copy of each program the install replaces, to put back if a rename fails.
+    local -a backups=()
+    local i n=${#progs[@]}
+    for ((i = 0; i < n; i++)); do
+        backups[i]=""
+        if [ -f "$real/${progs[i]}" ]; then
+            backups[i]=$(mktemp "$real/.${progs[i]}-old.XXXXXX") || die "could not write in $real"
+            STAGED+=("${backups[i]}")
+            cp -p -- "$real/${progs[i]}" "${backups[i]}"
+        fi
+    done
+    # Ignore SIGINT, SIGTERM and SIGHUP across the renames and the undo, so an
+    # interruption leaves all old or all new. SIGKILL cannot be caught; that
     # leaves a tiny window.
-    local old_traps
+    local old_traps j k kept
     old_traps=$(trap -p INT TERM HUP)
     trap '' INT TERM HUP
-    mv -f -- "${staged_new[0]}" "$real/mash" || die "could not install mash: nothing was installed"
-    if ! mv -f -- "${staged_new[1]}" "$real/mashctl"; then
-        if [ -n "$backup" ]; then mv -f -- "$backup" "$real/mash"; else rm -f -- "$real/mash"; fi
-        die "could not install mashctl: nothing was installed"
-    fi
+    for ((i = 0; i < n; i++)); do
+        if ! mv -f -- "${staged_new[i]}" "$real/${progs[i]}"; then
+            kept=""
+            for ((j = i - 1; j >= 0; j--)); do
+                if [ -n "${backups[j]}" ]; then
+                    if ! mv -f -- "${backups[j]}" "$real/${progs[j]}"; then
+                        # Not put back: keep this backup out of the exit cleanup.
+                        for k in "${!STAGED[@]}"; do
+                            [ "${STAGED[k]}" != "${backups[j]}" ] || STAGED[k]=""
+                        done
+                        kept="$kept ${backups[j]}"
+                    fi
+                else
+                    rm -f -- "$real/${progs[j]}" || true
+                fi
+            done
+            [ -z "$kept" ] || die "could not install ${progs[i]} and could not restore every old program; old copies kept:$kept"
+            die "could not install ${progs[i]}: nothing was installed"
+        fi
+    done
     trap - INT TERM HUP
     eval "$old_traps"
     STAGED=()
-    [ -z "$backup" ] || rm -f -- "$backup"
+    for ((i = 0; i < n; i++)); do
+        [ -z "${backups[i]}" ] || rm -f -- "${backups[i]}"
+    done
 
     shown=$(tilde "$dir")
     for name in mash mashctl; do
@@ -357,11 +413,17 @@ main() {
         [ -n "$line" ] || die "the installed $name did not report its version"
         echo "Installed $line in $shown"
     done
+    if [ "$nomail" = 0 ]; then
+        echo "Installed mash-mail from $tag in $shown"
+    fi
 
     case ":$PATH:" in
     *":$dir:"*) ;;
     *) echo "$shown is not on your PATH; add it to use mash" ;;
     esac
+    if [ "$nomail" = 1 ]; then
+        echo "This release has no mash-mail; installed mash and mashctl only."
+    fi
 }
 
 main "$@"

@@ -133,7 +133,7 @@ func BuildFlags(version, commit string) []string {
 }
 
 // Programs are the commands a release builds, one binary each per target: cmd/<name> becomes <name>-<os>-<arch>.
-var Programs = []string{"mash", "mashctl"}
+var Programs = []string{"mash", "mashctl", "mash-mail"}
 
 // Build compiles cmd/mash from srcDir into out for goos/goarch ("" means the host's) with the release flags,
 // CGO off and the pinned toolchain, and returns the binary's SHA-256. The same source built in any directory

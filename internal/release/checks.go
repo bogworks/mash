@@ -85,7 +85,7 @@ func CheckCI(runs []CheckRun, x string) error {
 }
 
 // Targets are the four platforms a release builds for, in the order SHA256SUMS lists them (sha256sum's glob order).
-// Each platform carries two binaries, mash and mashctl (see Binaries).
+// Each platform carries three binaries, mash, mashctl and mash-mail (see Binaries).
 var Targets = []Target{
 	{"darwin", "amd64"}, {"darwin", "arm64"}, {"linux", "amd64"}, {"linux", "arm64"},
 }
@@ -98,6 +98,9 @@ func (t Target) AssetName() string { return "mash-" + t.GOOS + "-" + t.GOARCH }
 
 // CtlAssetName is the release asset's name of mashctl for the target.
 func (t Target) CtlAssetName() string { return "mashctl-" + t.GOOS + "-" + t.GOARCH }
+
+// MailAssetName is the release asset's name of mash-mail for the target.
+func (t Target) MailAssetName() string { return "mash-mail-" + t.GOOS + "-" + t.GOARCH }
 
 // SBOMName is the CycloneDX SBOM asset of the target's mash binary.
 func (t Target) SBOMName() string { return t.AssetName() + ".cdx.json" }
@@ -114,7 +117,7 @@ func (b Binary) AssetName() string { return b.Program + "-" + b.GOOS + "-" + b.G
 // SBOMName is the CycloneDX SBOM asset of the binary.
 func (b Binary) SBOMName() string { return b.AssetName() + ".cdx.json" }
 
-// Binaries are the eight binaries a release carries: mash for every target, then mashctl for every target, in the
+// Binaries are the twelve binaries a release carries: mash for every target, then mashctl, then mash-mail, in the
 // order SHA256SUMS lists them.
 func Binaries() []Binary {
 	var out []Binary
@@ -126,7 +129,22 @@ func Binaries() []Binary {
 	return out
 }
 
-// ProvenanceName is the provenance asset (the Sigstore bundle) covering the eight binaries, the two scripts and SHA256SUMS.
+// UpgradePrograms are the programs the upgrade proof drives and compares with the previous release: those that earlier
+// releases already carried. A program new in a release has no previous binary to upgrade from.
+var UpgradePrograms = []string{"mash", "mashctl"}
+
+// UpgradeBinaries are the Binaries of UpgradePrograms, in Binaries order.
+func UpgradeBinaries() []Binary {
+	var out []Binary
+	for _, b := range Binaries() {
+		if slices.Contains(UpgradePrograms, b.Program) {
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
+// ProvenanceName is the provenance asset (the Sigstore bundle) covering the twelve binaries, the two scripts and SHA256SUMS.
 const ProvenanceName = "mash.intoto.jsonl"
 
 // MigrationScriptName is the one-time 0.5.5 configuration migration script that releases up to and including
@@ -236,7 +254,7 @@ func sha(b []byte) string {
 }
 
 // CheckAssets judges a draft release's assets (name -> GitHub's "sha256:<hex>" digest) against our own fresh builds
-// of the candidate: exactly the eight binaries (mash and mashctl for each target), the two scripts, their eight SBOMs, the SLSA provenance and
+// of the candidate: exactly the twelve binaries (mash, mashctl and mash-mail for each target), the two scripts, their twelve SBOMs, the SLSA provenance and
 // SHA256SUMS, nothing else; each binary's digest is the hash of our build for that target; the SBOMs and the provenance must be attached (their contents are verified separately, as
 // they cannot be rebuilt); and SHA256SUMS is exactly the file those hashes and the attached digests produce. It names
 // every problem. For a keyless release (at or above the cutover) SHA256SUMS omits the provenance bundle (which stays

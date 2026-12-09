@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -12,7 +13,7 @@ import (
 )
 
 // TestP12_ReleaseGuardUnlinkedEveryTarget is acceptance test P-12 (the policy engine is not part of a release; the
-// release guard of #1542): no policy package is linked into mash or mashctl in any version, and
+// release guard of #1542): no policy package is linked into mash, mashctl or mash-mail in any version, and
 // the guard refuses a linked policy package for both programs on every release target.
 //
 // Already covered elsewhere (unlinked_test.go): the matching rules on fixed listings, and the step against a scratch
@@ -44,12 +45,15 @@ func TestP12_ReleaseGuardUnlinkedEveryTarget(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, tg := range release.Targets {
-			// goListDeps lists cmd/mash and cmd/mashctl together, so one listing covers both programs.
+			// goListDeps lists every program that has a cmd directory together, so one listing covers them all.
 			out, err := goListDeps(context.Background(), root, tg.GOOS, tg.GOARCH)
 			if err != nil {
 				t.Fatalf("%s/%s: %v", tg.GOOS, tg.GOARCH, err)
 			}
 			for _, prog := range release.Programs {
+				if _, err := os.Stat(filepath.Join(root, "cmd", prog)); err != nil {
+					continue // a program whose source is not in this tree yet is not listed
+				}
 				if !strings.Contains(out, realModule+"/cmd/"+prog+"\n") {
 					t.Errorf("%s/%s: the listing does not contain cmd/%s", tg.GOOS, tg.GOARCH, prog)
 				}

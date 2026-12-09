@@ -113,7 +113,7 @@ func goodReceipt() receipt.Receipt {
 		r.Executables = append(r.Executables, receipt.Exec{Name: p, GOOS: "linux", GOARCH: "amd64", SHA256: sumBytes([]byte("new " + p)),
 			Build: receipt.BuildConfig{Toolchain: release.Toolchain, Tags: []string{}, Flags: release.BuildFlags("0.6.0", commit)}})
 	}
-	for _, b := range release.Binaries() {
+	for _, b := range release.UpgradeBinaries() {
 		r.Prior = append(r.Prior, receipt.Prior{Name: b.Program, GOOS: b.GOOS, GOARCH: b.GOARCH, SHA256: sumBytes([]byte("old " + b.AssetName()))})
 	}
 	return r

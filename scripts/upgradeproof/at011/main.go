@@ -249,7 +249,7 @@ func (r *runner) receipt() (receipt.Receipt, error) {
 		rec.Executables = append(rec.Executables, receipt.Exec{Name: n, GOOS: r.goos, GOARCH: r.goarch, SHA256: h,
 			Build: receipt.BuildConfig{Toolchain: release.Toolchain, Tags: []string{}, Flags: release.BuildFlags(r.cfg.version, r.cfg.commit)}})
 	}
-	for _, b := range release.Binaries() {
+	for _, b := range release.UpgradeBinaries() {
 		d, ok := sumsLine(r.prevSums, b.AssetName())
 		if !ok {
 			return rec, fmt.Errorf("the previous release's SHA256SUMS has no %s", b.AssetName())

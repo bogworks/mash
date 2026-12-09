@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -294,7 +295,7 @@ func TestReceiptsGate_realExpected(t *testing.T) {
 	withEarlierTags(t, f, "v0.0.10", "v0.0.11")
 	f.setReleases(map[string]bool{"v0.0.9": false, "v0.0.10": true})
 	var assets []map[string]string
-	for _, b := range release.Binaries() {
+	for _, b := range release.UpgradeBinaries() { // the previous release has no mash-mail
 		assets = append(assets, map[string]string{"name": b.AssetName(), "digest": "sha256:" + rsha("old "+b.AssetName())})
 	}
 	ab, _ := json.Marshal(map[string]any{"assets": assets})
@@ -318,7 +319,7 @@ func TestReceiptsGate_realExpected(t *testing.T) {
 	if ps := exp.validate(lineSwitchOn); len(ps) > 0 {
 		t.Fatalf("the computed Expected is not complete: %v", ps)
 	}
-	if exp.Commit != x || len(exp.Platforms) != 4 || len(exp.Executables) != 8 || len(exp.Prior) != 8 {
+	if exp.Commit != x || len(exp.Platforms) != 4 || len(exp.Executables) != 12 || len(exp.Prior) != 8 {
 		t.Fatalf("commit %s platforms %d executables %d prior %d", exp.Commit, len(exp.Platforms), len(exp.Executables), len(exp.Prior))
 	}
 	if exp.PrevVersion != "0.0.9" || exp.OlderVersion != "0.0.9" || exp.NewerVersion != f.o.Version {
@@ -337,6 +338,9 @@ func TestReceiptsGate_realExpected(t *testing.T) {
 		got, ok := findExec(exp.Executables, b.Program, Platform{b.GOOS, b.GOARCH})
 		if !ok || got.SHA256 != ours[b] || got.Build.Toolchain != release.Toolchain {
 			t.Fatalf("%s: %+v", b.AssetName(), got)
+		}
+		if !slices.Contains(release.UpgradePrograms, b.Program) {
+			continue // no previous binary to upgrade from
 		}
 		if p, _ := findPrior(exp.Prior, b.Program, Platform{b.GOOS, b.GOARCH}); p.SHA256 != rsha("old "+b.AssetName()) {
 			t.Fatalf("prior %s: %+v", b.AssetName(), p)

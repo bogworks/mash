@@ -205,9 +205,9 @@ is not clear); if there is no clone of it on this machine, ask the person to
 clone it. Find the clone and use the absolute path of its skill file, since
 this session may be in another folder. Run its step 3 (resolve one tag,
 download and check the scripts) and then only the installer of step 4, with
-`MASH_VERSION` set to that tag. It replaces `mash` and `mashctl`; the server
-and the mailboxes are kept. The server-creation command is not part of an
-upgrade: it refuses an existing folder.
+`MASH_VERSION` set to that tag. It replaces `mash`, `mashctl` and
+`mash-mail`; the server and the mailboxes are kept. The server-creation
+command is not part of an upgrade: it refuses an existing folder.
 
 Then run `claude plugin marketplace update mash` and
 `claude plugin update mash@mash`, and restart the sessions.

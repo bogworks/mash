@@ -106,7 +106,7 @@ func TestSums_checkEntries(t *testing.T) {
 	have := map[string]string{}
 	var lines []string
 	for i, tg := range release.Binaries() {
-		h := strings.Repeat(string("abcdef97"[i]), 64)
+		h := strings.Repeat(string("abcdef976543"[i]), 64)
 		hashes[tg] = h
 		have[tg.AssetName()] = "sha256:" + h
 		lines = append(lines, h+"  "+tg.AssetName())
@@ -137,7 +137,10 @@ func TestSums_checkEntries(t *testing.T) {
 		"short hash":               func(s *string, h map[string]string) { *s += "abc  mash-extra\n" },
 		"duplicate name":           func(s *string, h map[string]string) { *s += lines[0] + "\n" },
 		"a name that is no target": func(s *string, h map[string]string) { *s += strings.Repeat("e", 64) + "  mash-plan9-386\n" },
-		"a foreign file":           func(s *string, h map[string]string) { *s += strings.Repeat("e", 64) + "  uninstall.sh\n" },
+		"a mash-mail name that is no target": func(s *string, h map[string]string) {
+			*s += strings.Repeat("e", 64) + "  mash-mail-plan9-amd64\n"
+		},
+		"a foreign file": func(s *string, h map[string]string) { *s += strings.Repeat("e", 64) + "  uninstall.sh\n" },
 		"install.sh missing from sums": func(s *string, h map[string]string) {
 			*s = strings.Replace(*s, ciH["install.sh"]+"  install.sh\n", "", 1)
 		},
@@ -162,7 +165,7 @@ func TestSums_checkEntries(t *testing.T) {
 		"sbom attached with another digest": func(s *string, h map[string]string) {
 			h[release.Binaries()[0].SBOMName()] = "sha256:" + strings.Repeat("f", 64)
 		},
-		"provenance attached with other digest": func(s *string, h map[string]string) { h[release.ProvenanceName] = "sha256:" + strings.Repeat("f", 64) },
+		"provenance attached with other digest": func(s *string, h map[string]string) { h[release.ProvenanceName] = "sha256:" + strings.Repeat("0", 64) },
 		"attached provenance twin not listed":   func(s *string, h map[string]string) { h["mash.other.jsonl"] = "sha256:" + strings.Repeat("f", 64) },
 		"mashctl missing from sums": func(s *string, h map[string]string) {
 			*s = strings.Replace(*s, hashes[release.Binaries()[4]]+"  "+release.Binaries()[4].AssetName()+"\n", "", 1)
@@ -183,6 +186,15 @@ func TestSums_checkEntries(t *testing.T) {
 		if err := checkSumEntries(fixtureVersion, []byte(s), h, hashes, false); err == nil {
 			t.Errorf("%s: passed", name)
 		}
+	}
+	// The name rule: mash-mail-<os>-<arch> of a release target is accepted, one of another platform is refused by name.
+	if !strings.Contains(good, "  mash-mail-linux-amd64\n") {
+		t.Fatalf("the good sums do not list mash-mail-linux-amd64:\n%s", good)
+	}
+	s, h := mod(cases["a mash-mail name that is no target"])
+	err := checkSumEntries(fixtureVersion, []byte(s), h, hashes, false)
+	if err == nil || !strings.Contains(err.Error(), "mash-mail-plan9-amd64") || !strings.Contains(err.Error(), "mash-mail-<os>-<arch>") {
+		t.Errorf("mash-mail-plan9-amd64: %v", err)
 	}
 }
 
@@ -580,7 +592,7 @@ func TestPublish_wholeAssetSetReplacedAfterTheGateIsRefused(t *testing.T) {
 	other := map[release.Binary]string{}
 	var assets []map[string]string
 	for i, tg := range release.Binaries() {
-		other[tg] = strings.Repeat(string("abcdef97"[i]), 64) // binaries that were never built from X
+		other[tg] = strings.Repeat(string("abcdef976543"[i]), 64) // binaries that were never built from X
 		assets = append(assets, map[string]string{"name": tg.AssetName(), "digest": "sha256:" + other[tg]})
 	}
 	sums := release.ExpectedSums(f.o.Version, other, nil, false)
@@ -624,13 +636,13 @@ func (f *fixture) noAttestation(t *testing.T, name string) {
 
 // The gate verifies build provenance of every binary with gh attestation verify, against the release repository.
 func TestAssets_verifiesAttestationOfEveryBinary(t *testing.T) {
-	t.Run("all eight binaries and the three scripts verify", func(t *testing.T) {
+	t.Run("all twelve binaries and the three scripts verify", func(t *testing.T) {
 		f := signedFixture(t, nil)
 		if err := checkAssets(context.Background(), f.o); err != nil {
 			t.Fatalf("a correct draft was refused: %v", err)
 		}
 		log := f.ghLog()
-		for _, n := range []string{"mash-linux-amd64", "mash-linux-arm64", "mash-darwin-amd64", "mash-darwin-arm64", "mashctl-linux-amd64", "mashctl-linux-arm64", "mashctl-darwin-amd64", "mashctl-darwin-arm64", "install.sh", "mash-local-nats-setup.sh", "mash-migrate-0.5.5.sh"} {
+		for _, n := range []string{"mash-linux-amd64", "mash-linux-arm64", "mash-darwin-amd64", "mash-darwin-arm64", "mashctl-linux-amd64", "mashctl-linux-arm64", "mashctl-darwin-amd64", "mashctl-darwin-arm64", "mash-mail-linux-amd64", "mash-mail-linux-arm64", "mash-mail-darwin-amd64", "mash-mail-darwin-arm64", "install.sh", "mash-local-nats-setup.sh", "mash-migrate-0.5.5.sh"} {
 			if !strings.Contains(log, n+" -R "+f.o.GHRepo) || !strings.Contains(log, "attestation verify") {
 				t.Errorf("%s was not verified against %s:\n%s", n, f.o.GHRepo, log)
 			}
@@ -651,8 +663,8 @@ func TestAssets_verifiesAttestationOfEveryBinary(t *testing.T) {
 				}
 			}
 		}
-		if calls != 30 {
-			t.Errorf("%d gh attestation verify calls, want 30 (8 build provenance, 8 attached provenance bundles, 8 SBOM; and 3 build provenance and 3 attached bundles for the scripts, a release up to 0.5.9 having three)", calls)
+		if calls != 42 {
+			t.Errorf("%d gh attestation verify calls, want 42 (12 build provenance, 12 attached provenance bundles, 12 SBOM; and 3 build provenance and 3 attached bundles for the scripts, a release up to 0.5.9 having three)", calls)
 		}
 	})
 	t.Run("a mashctl binary without an attestation is refused naming it", func(t *testing.T) {
@@ -964,11 +976,11 @@ func TestAssets_verifiesSBOMAndBuildProvenanceOfEveryBinary(t *testing.T) {
 	t.Run("the scripts are listed after the binaries and before the SBOMs", func(t *testing.T) {
 		f := signedFixture(t, nil)
 		lines := strings.Split(strings.TrimSpace(string(sumsOfFixture(t, f))), "\n")
-		if !strings.HasSuffix(lines[8], "  install.sh") || !strings.HasSuffix(lines[9], "  mash-local-nats-setup.sh") || !strings.HasSuffix(lines[10], "  mash-migrate-0.5.5.sh") || !strings.HasSuffix(lines[11], ".cdx.json") {
+		if !strings.HasSuffix(lines[12], "  install.sh") || !strings.HasSuffix(lines[13], "  mash-local-nats-setup.sh") || !strings.HasSuffix(lines[14], "  mash-migrate-0.5.5.sh") || !strings.HasSuffix(lines[15], ".cdx.json") {
 			t.Fatalf("SHA256SUMS order:\n%s", strings.Join(lines, "\n"))
 		}
 		// The same lines in another order are not what the workflow writes: refused.
-		lines[8], lines[9] = lines[9], lines[8]
+		lines[12], lines[13] = lines[13], lines[12]
 		f.setSums(t, strings.Join(lines, "\n")+"\n")
 		refused(t, f, "SHA256SUMS")
 	})
@@ -1061,13 +1073,13 @@ func TestSums_checkEntriesByVersion(t *testing.T) {
 		have := map[string]string{}
 		var lines []string
 		for i, tg := range release.Binaries() {
-			h := strings.Repeat(string("abcdef97"[i]), 64)
+			h := strings.Repeat(string("abcdef976543"[i]), 64)
 			hashes[tg] = h
 			have[tg.AssetName()] = "sha256:" + h
 			lines = append(lines, h+"  "+tg.AssetName())
 		}
 		ci := release.SumsCINames(c.version, true)
-		if n := len(ci) - 8; n != c.scripts {
+		if n := len(ci) - 12; n != c.scripts {
 			t.Fatalf("%q: %d scripts in %v", c.version, n, ci)
 		}
 		for _, n := range ci {

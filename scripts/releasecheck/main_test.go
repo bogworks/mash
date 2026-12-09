@@ -75,6 +75,7 @@ func newFixture(t *testing.T) *fixture {
 	write(t, repo, "internal/endpoint/v.go", "package endpoint\n\nvar Version = \"0.0.0-dev\"\n")
 	write(t, repo, "cmd/mash/main.go", "package main\n\nimport (\n\t\"fmt\"\n\n\t\"github.com/bogworks/mash/internal/endpoint\"\n)\n\nvar commit string\n\nfunc main() { fmt.Printf(\"mash v%s (%s)\\n\", endpoint.Version, commit[:7]) }\n")
 	write(t, repo, "cmd/mashctl/main.go", "package main\n\nimport (\n\t\"fmt\"\n\n\t\"github.com/bogworks/mash/internal/endpoint\"\n)\n\nfunc main() { fmt.Printf(\"mashctl %s\\n\", endpoint.Version) }\n")
+	write(t, repo, "cmd/mash-mail/main.go", "package main\n\nimport (\n\t\"fmt\"\n\n\t\"github.com/bogworks/mash/internal/endpoint\"\n)\n\nfunc main() { fmt.Printf(\"mash-mail %s\\n\", endpoint.Version) }\n")
 	write(t, repo, "plugin/.claude-plugin/plugin.json", "{\"name\": \"mash\", \"version\": \"0.1.0\"}\n")
 	write(t, repo, release.PluginHooks, hardenedHooks)
 	write(t, repo, renderContractPath, "contract v1\n")
