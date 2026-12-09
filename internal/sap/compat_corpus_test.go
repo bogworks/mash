@@ -44,15 +44,14 @@ import (
 // for adopting the SDK's parser: after a swap those stored headers would read malformed instead of verified.
 
 type compatCase struct {
-	name       string
-	hdr        string // the Agent-Sender value; empty with noHdr false is an empty value
-	noHdr      bool   // no Agent-Sender header at all
-	extraHdr   string // a second Agent-Sender value
-	subject    string // arrival subject
-	payload    string
-	expectMash Trust
-	expectSDK  Trust
-	why        string
+	name      string
+	hdr       string // the Agent-Sender value; empty with noHdr false is an empty value
+	noHdr     bool   // no Agent-Sender header at all
+	extraHdr  string // a second Agent-Sender value
+	subject   string // arrival subject
+	payload   string
+	expectSDK Trust
+	why       string
 }
 
 type compatKit struct {
@@ -133,67 +132,67 @@ func (k compatKit) cases() []compatCase {
 	}
 	vv := Trust("verified")
 	c := []compatCase{
-		{name: "signed name claude-code", hdr: k.signed(subCC, pay, "claude-code"), subject: subCC, payload: pay, expectMash: vv, expectSDK: vv},
-		{name: "signed name with spaces and unicode", hdr: k.signed(subCC, pay, "Zoë the agent 日本"), subject: subCC, payload: pay, expectMash: vv, expectSDK: vv},
-		{name: "signed no name", hdr: k.signed(subCC, pay, ""), subject: subCC, payload: pay, expectMash: vv, expectSDK: vv},
-		{name: "signed three-token agent subject", hdr: k.signed(sub3, pay, "a-o-n"), subject: sub3, payload: pay, expectMash: vv, expectSDK: vv},
-		{name: "signed empty payload", hdr: k.signed(subCC, "", "x"), subject: subCC, payload: "", expectMash: vv, expectSDK: vv},
-		{name: "account $G", hdr: members(k.base("$G", subCC, ts, nonce, pay)...), subject: subCC, payload: pay, expectMash: vv, expectSDK: vv},
-		{name: "account name form", hdr: members(k.base("acme-corp_1", subCC, ts, nonce, pay)...), subject: subCC, payload: pay, expectMash: vv, expectSDK: vv},
-		{name: "extra unknown members", hdr: std(`"future":{"a":[1,2]}`, `"x":"y"`), subject: subCC, payload: pay, expectMash: vv, expectSDK: vv},
+		{name: "signed name claude-code", hdr: k.signed(subCC, pay, "claude-code"), subject: subCC, payload: pay, expectSDK: vv},
+		{name: "signed name with spaces and unicode", hdr: k.signed(subCC, pay, "Zoë the agent 日本"), subject: subCC, payload: pay, expectSDK: vv},
+		{name: "signed no name", hdr: k.signed(subCC, pay, ""), subject: subCC, payload: pay, expectSDK: vv},
+		{name: "signed three-token agent subject", hdr: k.signed(sub3, pay, "a-o-n"), subject: sub3, payload: pay, expectSDK: vv},
+		{name: "signed empty payload", hdr: k.signed(subCC, "", "x"), subject: subCC, payload: "", expectSDK: vv},
+		{name: "account $G", hdr: members(k.base("$G", subCC, ts, nonce, pay)...), subject: subCC, payload: pay, expectSDK: vv},
+		{name: "account name form", hdr: members(k.base("acme-corp_1", subCC, ts, nonce, pay)...), subject: subCC, payload: pay, expectSDK: vv},
+		{name: "extra unknown members", hdr: std(`"future":{"a":[1,2]}`, `"x":"y"`), subject: subCC, payload: pay, expectSDK: vv},
 
-		{name: "no header", noHdr: true, subject: subCC, payload: pay, expectMash: TrustAbsent, expectSDK: TrustAbsent},
-		{name: "empty header value", hdr: "", subject: subCC, payload: pay, expectMash: TrustAbsent, expectSDK: TrustMalformed,
+		{name: "no header", noHdr: true, subject: subCC, payload: pay, expectSDK: TrustAbsent},
+		{name: "empty header value", hdr: "", subject: subCC, payload: pay, expectSDK: TrustMalformed,
 			why: "an Agent-Sender header present with an empty value: mash reads it as no header, the SDK as not a JSON object"},
-		{name: "claimed, no sig", hdr: unsigned(`"name":"x"`), subject: subCC, payload: pay, expectMash: TrustClaimed, expectSDK: TrustClaimed},
-		{name: "unknown v 2", hdr: strings.Replace(std(), `"v":1`, `"v":2`, 1), subject: subCC, payload: pay, expectMash: TrustAbsent, expectSDK: TrustAbsent},
-		{name: "v as a string", hdr: strings.Replace(std(), `"v":1`, `"v":"1"`, 1), subject: subCC, payload: pay, expectMash: TrustMalformed, expectSDK: TrustMalformed},
-		{name: "v missing", hdr: strings.Replace(std(), `"v":1,`, ``, 1), subject: subCC, payload: pay, expectMash: TrustMalformed, expectSDK: TrustMalformed},
-		{name: "not JSON", hdr: "not json", subject: subCC, payload: pay, expectMash: TrustMalformed, expectSDK: TrustMalformed},
-		{name: "JSON array", hdr: "[1]", subject: subCC, payload: pay, expectMash: TrustMalformed, expectSDK: TrustMalformed},
-		{name: "account missing", hdr: members(`"v":1`, `"user":`+q(k.id.User)), subject: subCC, payload: pay, expectMash: TrustMalformed, expectSDK: TrustMalformed},
-		{name: "user missing", hdr: members(`"v":1`, `"account":`+q(acct)), subject: subCC, payload: pay, expectMash: TrustMalformed, expectSDK: TrustMalformed},
-		{name: "bad user key", hdr: strings.Replace(std(), k.id.User, "UNOTAKEY", 1), subject: subCC, payload: pay, expectMash: TrustMalformed, expectSDK: TrustMalformed},
-		{name: "bad account", hdr: members(k.base("A!bad", subCC, ts, nonce, pay)...), subject: subCC, payload: pay, expectMash: TrustMalformed, expectSDK: TrustMalformed},
-		{name: "NKEY-shaped account with bad CRC", hdr: members(k.base(badCRC(acct), subCC, ts, nonce, pay)...), subject: subCC, payload: pay, expectMash: TrustMalformed, expectSDK: TrustMalformed},
+		{name: "claimed, no sig", hdr: unsigned(`"name":"x"`), subject: subCC, payload: pay, expectSDK: TrustClaimed},
+		{name: "unknown v 2", hdr: strings.Replace(std(), `"v":1`, `"v":2`, 1), subject: subCC, payload: pay, expectSDK: TrustAbsent},
+		{name: "v as a string", hdr: strings.Replace(std(), `"v":1`, `"v":"1"`, 1), subject: subCC, payload: pay, expectSDK: TrustMalformed},
+		{name: "v missing", hdr: strings.Replace(std(), `"v":1,`, ``, 1), subject: subCC, payload: pay, expectSDK: TrustMalformed},
+		{name: "not JSON", hdr: "not json", subject: subCC, payload: pay, expectSDK: TrustMalformed},
+		{name: "JSON array", hdr: "[1]", subject: subCC, payload: pay, expectSDK: TrustMalformed},
+		{name: "account missing", hdr: members(`"v":1`, `"user":`+q(k.id.User)), subject: subCC, payload: pay, expectSDK: TrustMalformed},
+		{name: "user missing", hdr: members(`"v":1`, `"account":`+q(acct)), subject: subCC, payload: pay, expectSDK: TrustMalformed},
+		{name: "bad user key", hdr: strings.Replace(std(), k.id.User, "UNOTAKEY", 1), subject: subCC, payload: pay, expectSDK: TrustMalformed},
+		{name: "bad account", hdr: members(k.base("A!bad", subCC, ts, nonce, pay)...), subject: subCC, payload: pay, expectSDK: TrustMalformed},
+		{name: "NKEY-shaped account with bad CRC", hdr: members(k.base(badCRC(acct), subCC, ts, nonce, pay)...), subject: subCC, payload: pay, expectSDK: TrustMalformed},
 
-		{name: "tampered payload", hdr: std(), subject: subCC, payload: `{"text":"HELLO"}`, expectMash: TrustForged, expectSDK: TrustForged},
-		{name: "wrong sub (signed for another subject)", hdr: members(k.base(acct, "agents.mail.zz.o.n", ts, nonce, pay)...), subject: subCC, payload: pay, expectMash: TrustForged, expectSDK: TrustForged},
-		{name: "arrival subject differs from sub", hdr: std(), subject: "agents.mail.other.o.n", payload: pay, expectMash: TrustForged, expectSDK: TrustForged},
-		{name: "signature valid base64url, wrong length", hdr: strings.Replace(std(), `"sig":"`, `"sig":"AAAA`, 1), subject: subCC, payload: pay, expectMash: TrustForged, expectSDK: TrustMalformed,
+		{name: "tampered payload", hdr: std(), subject: subCC, payload: `{"text":"HELLO"}`, expectSDK: TrustForged},
+		{name: "wrong sub (signed for another subject)", hdr: members(k.base(acct, "agents.mail.zz.o.n", ts, nonce, pay)...), subject: subCC, payload: pay, expectSDK: TrustForged},
+		{name: "arrival subject differs from sub", hdr: std(), subject: "agents.mail.other.o.n", payload: pay, expectSDK: TrustForged},
+		{name: "signature valid base64url, wrong length", hdr: strings.Replace(std(), `"sig":"`, `"sig":"AAAA`, 1), subject: subCC, payload: pay, expectSDK: TrustMalformed,
 			why: "a sig that is base64url but 4 characters over the 86 of 64 bytes: mash only fails the signature check (forged), the SDK rejects the length first (malformed)"},
-		{name: "signature of right form, does not verify", hdr: strings.Replace(std(), k.sig(acct, subCC, ts, nonce, pay), base64.RawURLEncoding.EncodeToString(make([]byte, 64)), 1), subject: subCC, payload: pay, expectMash: TrustForged, expectSDK: TrustForged},
-		{name: "signature not base64", hdr: strings.Replace(std(), `"sig":"`, `"sig":"!!`, 1), subject: subCC, payload: pay, expectMash: TrustForged, expectSDK: TrustMalformed,
+		{name: "signature of right form, does not verify", hdr: strings.Replace(std(), k.sig(acct, subCC, ts, nonce, pay), base64.RawURLEncoding.EncodeToString(make([]byte, 64)), 1), subject: subCC, payload: pay, expectSDK: TrustForged},
+		{name: "signature not base64", hdr: strings.Replace(std(), `"sig":"`, `"sig":"!!`, 1), subject: subCC, payload: pay, expectSDK: TrustMalformed,
 			why: "sig is not base64url: mash forged (verifySig false), SDK malformed"},
-		{name: "wrong signer key", hdr: strings.Replace(std(), k.id.User, otherUser(k.t), 1), subject: subCC, payload: pay, expectMash: TrustForged, expectSDK: TrustForged},
-		{name: "sig present, sub missing", hdr: members(`"v":1`, `"account":`+q(acct), `"user":`+q(k.id.User), `"ts":`+q(ts), `"nonce":`+q(nonce), `"sig":`+q(k.sig(acct, "", ts, nonce, pay))), subject: subCC, payload: pay, expectMash: TrustMalformed, expectSDK: TrustMalformed},
-		{name: "empty sub with sig", hdr: members(k.base(acct, "", ts, nonce, pay)...), subject: subCC, payload: pay, expectMash: TrustMalformed, expectSDK: TrustMalformed},
-		{name: "sig present, nonce missing", hdr: members(`"v":1`, `"account":`+q(acct), `"user":`+q(k.id.User), `"sub":`+q(subCC), `"ts":`+q(ts), `"sig":`+q(k.sig(acct, subCC, ts, "", pay))), subject: subCC, payload: pay, expectMash: TrustMalformed, expectSDK: TrustMalformed},
-		{name: "nonce with a bad character", hdr: members(k.base(acct, subCC, ts, "bad nonce!", pay)...), subject: subCC, payload: pay, expectMash: TrustMalformed, expectSDK: TrustMalformed},
-		{name: "nonce 64 chars", hdr: members(k.base(acct, subCC, ts, strings.Repeat("n", 64), pay)...), subject: subCC, payload: pay, expectMash: vv, expectSDK: vv},
-		{name: "nonce 65 chars", hdr: members(k.base(acct, subCC, ts, strings.Repeat("n", 65), pay)...), subject: subCC, payload: pay, expectMash: TrustMalformed, expectSDK: TrustMalformed},
+		{name: "wrong signer key", hdr: strings.Replace(std(), k.id.User, otherUser(k.t), 1), subject: subCC, payload: pay, expectSDK: TrustForged},
+		{name: "sig present, sub missing", hdr: members(`"v":1`, `"account":`+q(acct), `"user":`+q(k.id.User), `"ts":`+q(ts), `"nonce":`+q(nonce), `"sig":`+q(k.sig(acct, "", ts, nonce, pay))), subject: subCC, payload: pay, expectSDK: TrustMalformed},
+		{name: "empty sub with sig", hdr: members(k.base(acct, "", ts, nonce, pay)...), subject: subCC, payload: pay, expectSDK: TrustMalformed},
+		{name: "sig present, nonce missing", hdr: members(`"v":1`, `"account":`+q(acct), `"user":`+q(k.id.User), `"sub":`+q(subCC), `"ts":`+q(ts), `"sig":`+q(k.sig(acct, subCC, ts, "", pay))), subject: subCC, payload: pay, expectSDK: TrustMalformed},
+		{name: "nonce with a bad character", hdr: members(k.base(acct, subCC, ts, "bad nonce!", pay)...), subject: subCC, payload: pay, expectSDK: TrustMalformed},
+		{name: "nonce 64 chars", hdr: members(k.base(acct, subCC, ts, strings.Repeat("n", 64), pay)...), subject: subCC, payload: pay, expectSDK: vv},
+		{name: "nonce 65 chars", hdr: members(k.base(acct, subCC, ts, strings.Repeat("n", 65), pay)...), subject: subCC, payload: pay, expectSDK: TrustMalformed},
 
-		{name: "ts with fractional seconds and Z", hdr: members(k.base(acct, subCC, "2026-11-15T12:00:00.123Z", nonce, pay)...), subject: subCC, payload: pay, expectMash: vv, expectSDK: vv},
-		{name: "ts with +01:00 offset", hdr: members(k.base(acct, subCC, "2026-11-15T13:00:00+01:00", nonce, pay)...), subject: subCC, payload: pay, expectMash: vv, expectSDK: TrustMalformed,
+		{name: "ts with fractional seconds and Z", hdr: members(k.base(acct, subCC, "2026-11-15T12:00:00.123Z", nonce, pay)...), subject: subCC, payload: pay, expectSDK: vv},
+		{name: "ts with +01:00 offset", hdr: members(k.base(acct, subCC, "2026-11-15T13:00:00+01:00", nonce, pay)...), subject: subCC, payload: pay, expectSDK: TrustMalformed,
 			why: strict + "ts must be UTC with Z; mash accepts any offset"},
-		{name: "ts not RFC3339", hdr: members(k.base(acct, subCC, "yesterday", nonce, pay)...), subject: subCC, payload: pay, expectMash: TrustMalformed, expectSDK: TrustMalformed},
+		{name: "ts not RFC3339", hdr: members(k.base(acct, subCC, "yesterday", nonce, pay)...), subject: subCC, payload: pay, expectSDK: TrustMalformed},
 
-		{name: "duplicate user member", hdr: strings.Replace(std(), `"user":`, `"user":"UXXX","user":`, 1), subject: subCC, payload: pay, expectMash: vv, expectSDK: TrustMalformed,
+		{name: "duplicate user member", hdr: strings.Replace(std(), `"user":`, `"user":"UXXX","user":`, 1), subject: subCC, payload: pay, expectSDK: TrustMalformed,
 			why: strict + "a repeated member name is malformed; mash's map decode keeps the last"},
-		{name: "duplicate name member", hdr: withName(`"name":"a","name":"b"`), subject: subCC, payload: pay, expectMash: vv, expectSDK: TrustMalformed,
+		{name: "duplicate name member", hdr: withName(`"name":"a","name":"b"`), subject: subCC, payload: pay, expectSDK: TrustMalformed,
 			why: strict + "a repeated member name is malformed; mash's map decode keeps the last"},
-		{name: "header over 2048 bytes", hdr: std(`"pad":` + q(strings.Repeat("p", 2100))), subject: subCC, payload: pay, expectMash: vv, expectSDK: TrustMalformed,
+		{name: "header over 2048 bytes", hdr: std(`"pad":` + q(strings.Repeat("p", 2100))), subject: subCC, payload: pay, expectSDK: TrustMalformed,
 			why: strict + "value over 2048 bytes is malformed; mash has no size cap"},
-		{name: "name with a control character", hdr: withName(`"name":"a\u0001b"`), subject: subCC, payload: pay, expectMash: vv, expectSDK: TrustMalformed,
+		{name: "name with a control character", hdr: withName(`"name":"a\u0001b"`), subject: subCC, payload: pay, expectSDK: TrustMalformed,
 			why: strict + "control characters are not allowed in name"},
-		{name: "name of 64 chars", hdr: withName(`"name":` + q(strings.Repeat("n", 64))), subject: subCC, payload: pay, expectMash: vv, expectSDK: vv},
-		{name: "name of 65 chars", hdr: withName(`"name":` + q(strings.Repeat("n", 65))), subject: subCC, payload: pay, expectMash: vv, expectSDK: TrustMalformed,
+		{name: "name of 64 chars", hdr: withName(`"name":` + q(strings.Repeat("n", 64))), subject: subCC, payload: pay, expectSDK: vv},
+		{name: "name of 65 chars", hdr: withName(`"name":` + q(strings.Repeat("n", 65))), subject: subCC, payload: pay, expectSDK: TrustMalformed,
 			why: strict + "name over 64 UTF-16 units"},
-		{name: "name with an unpaired surrogate escape", hdr: withName(`"name":"a\ud800b"`), subject: subCC, payload: pay, expectMash: vv, expectSDK: TrustMalformed,
+		{name: "name with an unpaired surrogate escape", hdr: withName(`"name":"a\ud800b"`), subject: subCC, payload: pay, expectSDK: TrustMalformed,
 			why: strict + "a lone surrogate escape in name"},
-		{name: "sub with a space", hdr: members(k.base(acct, "agents.mail.a b.o.n", ts, nonce, pay)...), subject: "agents.mail.a b.o.n", payload: pay, expectMash: vv, expectSDK: TrustMalformed,
+		{name: "sub with a space", hdr: members(k.base(acct, "agents.mail.a b.o.n", ts, nonce, pay)...), subject: "agents.mail.a b.o.n", payload: pay, expectSDK: TrustMalformed,
 			why: strict + "sub must have the shape of a NATS subject (no whitespace)"},
-		{name: "two Agent-Sender values", hdr: k.signed(subCC, pay, "x"), extraHdr: k.signed(subCC, pay, "y"), subject: subCC, payload: pay, expectMash: vv, expectSDK: TrustMalformed,
+		{name: "two Agent-Sender values", hdr: k.signed(subCC, pay, "x"), extraHdr: k.signed(subCC, pay, "y"), subject: subCC, payload: pay, expectSDK: TrustMalformed,
 			why: "mash reads the first value of the header; the SDK refuses more than one value"},
 	}
 	return c
@@ -268,8 +267,9 @@ func compatHeader(c compatCase) nats.Header {
 	return h
 }
 
-// TestCompatCorpusSDKVerdicts runs the SDK's stored verifier over the corpus: it must equal expectSDK, and where the
-// two sides differ the case carries a why and one of the ten contract shapes.
+// TestCompatCorpusSDKVerdicts runs the SDK's stored verifier over the corpus: it must equal expectSDK. A case the removed
+// lenient parser read differently carries a why and one of the ten contract shapes (ADR 0240); those verdicts are
+// the explicit, asserted SDK expectations of ADR 0173's differences.
 func TestCompatCorpusSDKVerdicts(t *testing.T) {
 	k := newCompatKit(t)
 	seen := map[string]bool{}
@@ -280,17 +280,14 @@ func TestCompatCorpusSDKVerdicts(t *testing.T) {
 			if sdk != c.expectSDK {
 				t.Errorf("SDK %s, expected %s (err %v)", sdk, c.expectSDK, err)
 			}
-			if c.expectMash != c.expectSDK {
-				if c.why == "" {
-					t.Errorf("mash %s and SDK %s differ with no why", c.expectMash, c.expectSDK)
-				}
+			if c.why != "" {
 				shape, ok := compatShapes[c.name]
 				if !ok {
 					t.Errorf("a differing case outside the contract's ten shapes (an eleventh: a contract amendment)")
 				}
 				seen[shape] = true
-			} else if c.why != "" || compatShapes[c.name] != "" {
-				t.Errorf("why or shape is set but both say %s", c.expectMash)
+			} else if compatShapes[c.name] != "" {
+				t.Errorf("a shape is set with no why")
 			}
 		})
 	}
