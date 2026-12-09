@@ -3,7 +3,7 @@
 # on a copy of the repository, in the one-host mode. Usage: container.sh SCRATCH_DIR (a new or empty folder). The copy,
 # the receipt (SCRATCH_DIR/out/receipt.md), the log and the container id (SCRATCH_DIR/cid) are left in SCRATCH_DIR;
 # nothing in the container touches a real host, port or mash configuration. Settings: WORK (the copy's place in the
-# container, default /home/t/src) and E2E_WORK_IN (the run's work folder in the container, default /home/t/e2e).
+# container, default /home/t/src) E2E_WORK_IN (the run's work folder in the container, default /home/t/e2e) and E2E_RUN (a test filter, passed on to run.sh).
 set -eu
 S=${1:?usage: container.sh SCRATCH_DIR}
 mkdir -p "$S"
