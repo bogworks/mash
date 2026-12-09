@@ -769,6 +769,8 @@ func TestApplyProbesNotRevokedAnyState(t *testing.T) {
 		{"refusal", policyapply.Status{}, errors.Join(refused, pe), "refused", "[check] e: r"},
 		{"moved", policyapply.Status{}, errors.Join(&policyapply.GenerationMovedError{InForce: 3}, pe), "conflict", "generation 3 was applied by someone else"},
 		{"failure", policyapply.Status{}, errors.Join(errors.New("boom"), pe), "", "apply failed: boom"},
+		{"nested joins", policyapply.Status{}, errors.Join(errors.New("boom"), errors.Join(errors.New("bang"), pe)), "", "apply failed"},
+		{"applied, wrapped probes, rest", appliedStatus(), errors.Join(errors.New("boom"), fmt.Errorf("x: %w", pe)), "", "apply failed: boom"},
 		{"probes alone", policyapply.Status{}, pe, "", "apply failed: revoke the probes: timed out"},
 	}
 	for _, c := range cases {
@@ -816,6 +818,16 @@ func TestSplitProbesNotRevokedWrapped(t *testing.T) {
 	}
 	if _, rest, ok := splitProbesNotRevoked(fmt.Errorf("a: %w", other)); ok || rest == nil {
 		t.Errorf("no probes error: %v %v", rest, ok)
+	}
+	// two joins deep, with other errors at both levels: both survive in rest
+	other2 := errors.New("other2")
+	p, rest, ok := splitProbesNotRevoked(errors.Join(other, errors.Join(other2, fmt.Errorf("a: %w", pe))))
+	if !ok || p != pe || rest == nil || !errors.Is(rest, other) || !errors.Is(rest, other2) || errors.Is(rest, pe) {
+		t.Errorf("nested joins: %v %v %v", p, rest, ok)
+	}
+	// two joins deep with nothing else
+	if p, rest, ok := splitProbesNotRevoked(errors.Join(errors.Join(fmt.Errorf("a: %w", pe)))); !ok || p != pe || rest != nil {
+		t.Errorf("nested joins alone: %v %v %v", p, rest, ok)
 	}
 }
 
