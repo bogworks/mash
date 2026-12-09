@@ -7,86 +7,61 @@ import (
 	"github.com/bogworks/mash/internal/listset"
 )
 
-// skewLedger returns, for its first skew reads, a list set that is not the one the record in force describes, as if
-// a commit landed between Apply's two reads (#2296).
-type skewLedger struct {
+// midReadCommitLedger commits generation 2 (set2) to the underlying ledger the first time the list set is read, as if
+// another writer landed between Apply's record read and list set read (#2296, ADR 0232).
+type midReadCommitLedger struct {
 	*MemLedger
-	stale listset.ListSet
-	skew  int
+	t     *testing.T
+	moved bool
 }
 
-func (l *skewLedger) InForceListSet() (listset.ListSet, bool, error) {
-	if l.skew > 0 {
-		l.skew--
-		return l.stale, true, nil
+func (l *midReadCommitLedger) InForceListSet() (listset.ListSet, bool, error) {
+	if !l.moved {
+		l.moved = true
+		tok, _ := l.MemLedger.InForceJWT()
+		set := set2()
+		rec := listset.Record{Generation: 2, Signed: listset.DigestCompiled(compile(l.t, set2()))}
+		if err := l.MemLedger.CompareAndCommitDetail(1, rec, InForceDetail{JWT: tok, ListSet: &set}); err != nil {
+			l.t.Fatal(err)
+		}
 	}
 	return l.MemLedger.InForceListSet()
 }
 
-// skewDeps is reproofWorld (generation 1 holds set1, the request is set1) whose list set read returns stale first.
-func skewDeps(t *testing.T, stale listset.ListSet, skew int) (*skewLedger, ApplyDeps) {
-	t.Helper()
+// A generation that moves between the record read and the list set read is refused, never rebased onto: nothing is
+// committed as generation 3.
+func TestApplyGenerationMovesBetweenPairReads(t *testing.T) {
 	_, _, _, deps := reproofWorld(t)
-	sl := &skewLedger{MemLedger: deps.Ledger.(*MemLedger), stale: stale, skew: skew}
-	deps.Ledger = sl
-	return sl, deps
-}
-
-// A list set that is not the record's is read again: the pair that matches is what the unchanged path proves.
-func TestApplyRereadsMismatchedPair(t *testing.T) {
-	_, deps := skewDeps(t, set2(), 2)
+	ml := &midReadCommitLedger{MemLedger: deps.Ledger.(*MemLedger), t: t}
+	deps.Ledger = ml
 	st, err := reproof(deps)
-	if err != nil || st.State != StateUnchanged {
+	var gm *GenerationMovedError
+	if !errors.Is(err, ErrGenerationMoved) || !errors.As(err, &gm) || gm.InForce != 2 || st.State == StateUnchanged {
 		t.Fatalf("%+v %v", st, err)
 	}
-}
-
-// gen2Ledger reports the generation as one further on after the first moveAfter in-force reads.
-type gen2Ledger struct {
-	*skewLedger
-	reads, moveAfter int
-}
-
-func (l *gen2Ledger) InForce() (listset.Record, error) {
-	r, err := l.skewLedger.InForce()
-	l.reads++
-	if l.reads > l.moveAfter {
-		r.Generation++
+	if rec, _ := ml.MemLedger.InForce(); rec.Generation != 2 {
+		t.Errorf("generation in force %d, want 2", rec.Generation)
 	}
-	return r, err
 }
 
-// mismatchedPair is a ledger whose record is set2's while the list set read is always set1.
-func mismatchedPair(t *testing.T) (*skewLedger, ApplyDeps) {
-	t.Helper()
-	sl, deps := skewDeps(t, set1(), 100)
-	tok, _ := sl.InForceJWT()
-	c2 := compile(t, set2())
+// A list set that does not match the record while the generation stays is not a race: it is ErrPreviousMismatch,
+// never unchanged and never "applied by someone else".
+func TestApplyMismatchedPairNoMove(t *testing.T) {
+	_, _, _, deps := reproofWorld(t)
+	tok, _ := deps.Ledger.(*MemLedger).InForceJWT()
 	set := set2()
-	sl.MemLedger = NewMemLedgerWith(listset.Record{Generation: 1, Signed: listset.DigestCompiled(c2)}, InForceDetail{JWT: tok, ListSet: &set})
-	return sl, deps
-}
-
-// A pair that never matches while the generation stays is not a race: it is ErrPreviousMismatch, never unchanged and
-// never "applied by someone else".
-func TestApplyMismatchedPairNeverMatches(t *testing.T) {
-	sl, deps := mismatchedPair(t)
+	deps.Ledger = NewMemLedgerWith(listset.Record{Generation: 1, Signed: listset.DigestCompiled(compile(t, set1()))}, InForceDetail{JWT: tok, ListSet: &set})
 	st, err := reproof(deps)
 	if !errors.Is(err, ErrPreviousMismatch) || errors.Is(err, ErrGenerationMoved) || st.State == StateUnchanged {
 		t.Fatalf("%+v %v", st, err)
 	}
-	if sl.skew != 97 {
-		t.Errorf("read the list set %d times, want 3", 100-sl.skew)
-	}
 }
 
-// A pair that never matches while the generation really moves is a GenerationMovedError.
-func TestApplyMismatchedPairGenerationMoved(t *testing.T) {
-	sl, deps := mismatchedPair(t)
-	deps.Ledger = &gen2Ledger{skewLedger: sl, moveAfter: 3}
+// A matching pair is what the unchanged path proves.
+func TestApplyMatchedPair(t *testing.T) {
+	_, _, _, deps := reproofWorld(t)
 	st, err := reproof(deps)
-	var gm *GenerationMovedError
-	if !errors.Is(err, ErrGenerationMoved) || !errors.As(err, &gm) || gm.InForce != 2 || st.State == StateUnchanged {
+	if err != nil || st.State != StateUnchanged {
 		t.Fatalf("%+v %v", st, err)
 	}
 }

@@ -152,9 +152,9 @@ type ApplyDeps struct {
 //  2. ListSet.Base is set to the generation in force. Previous is the compiled list set of the generation in force,
 //     read from the ledger (DetailLedger.InForceListSet; none when nothing is in force; ErrNoInForceListSet when
 //     something is and the ledger holds no list set). The record and the list set are read as a pair: the list set
-//     must compile to the record's Signed digest, else the pair is read again, up to 3 reads in all (#2296). If it
-//     never matches, the error is a *GenerationMovedError when the generation in force moved, and otherwise wraps
-//     ErrPreviousMismatch.
+//     must compile to the record's Signed digest. If it does not, the record is read once more: the error is a
+//     *GenerationMovedError when the generation in force moved since the first read (the pair is never read again
+//     and rebased onto the new generation, ADR 0232), and otherwise wraps ErrPreviousMismatch (#2296).
 //  3. The plan (listset.DryRun) is made and given to req.OnPlan. A refused plan returns a refused Status and a
 //     *Refusals. With req.DryRun, Apply stops here with StateDryRun.
 //  4. Witnesses are opened (deps.OpenWitnesses) and Run, or RunOrdered with deps.Provisioner, is called.
@@ -167,25 +167,22 @@ type ApplyDeps struct {
 // error matching ErrPending.
 func Apply(ctx context.Context, req ApplyRequest, deps ApplyDeps) (Status, error) {
 	var (
-		cur         listset.Record
 		prev        *listset.Compiled
 		prevLS      *listset.ListSet
 		revocations int
 	)
-	// The record and the list set are two reads. They are taken as a pair: the list set must be the one the record
-	// describes (its Signed digest), else a commit landed between the reads and the pair is read again (#2296).
-	for attempt := 1; ; attempt++ {
-		var err error
-		if cur, err = deps.Ledger.InForce(); err != nil {
-			return Status{}, err
-		}
-		if req.ExpectGeneration != nil && *req.ExpectGeneration != cur.Generation {
-			return Status{}, &ExpectGenerationError{Expected: *req.ExpectGeneration, InForce: cur.Generation}
-		}
-		if cur.Generation == 0 {
-			prev, prevLS, revocations = nil, nil, 0
-			break
-		}
+	// The record and the list set are two reads, and they must be one generation: the list set must be the one the
+	// record describes (its Signed digest). They are not read again on a mismatch: a read that lands on a later
+	// generation would rebase the submission onto it, and a generation that moves after the first read is refused
+	// (ADR 0232). On a mismatch the record is read once more, only to say which it was.
+	cur, err := deps.Ledger.InForce()
+	if err != nil {
+		return Status{}, err
+	}
+	if req.ExpectGeneration != nil && *req.ExpectGeneration != cur.Generation {
+		return Status{}, &ExpectGenerationError{Expected: *req.ExpectGeneration, InForce: cur.Generation}
+	}
+	if cur.Generation > 0 {
 		dl, ok := deps.Ledger.(DetailLedger)
 		if !ok {
 			return Status{}, fmt.Errorf("%w: the ledger keeps none", ErrNoInForceListSet)
@@ -201,15 +198,7 @@ func Apply(ctx context.Context, req ApplyRequest, deps ApplyDeps) (Status, error
 		if err != nil {
 			return Status{}, fmt.Errorf("compile the list set in force (generation %d): %w", cur.Generation, err)
 		}
-		if listset.DigestCompiled(c) == cur.Signed {
-			jwtInForce, err := dl.InForceJWT()
-			if err != nil {
-				return Status{}, err
-			}
-			prev, prevLS, revocations = c, &pls, revocationCount(jwtInForce)
-			break
-		}
-		if attempt == 3 {
+		if listset.DigestCompiled(c) != cur.Signed {
 			// Moved only if the generation did: a list set that stays unlike what the record signed is not a race.
 			now, err := deps.Ledger.InForce()
 			if err != nil {
@@ -220,6 +209,11 @@ func Apply(ctx context.Context, req ApplyRequest, deps ApplyDeps) (Status, error
 			}
 			return Status{}, fmt.Errorf("%w: the stored list set does not digest to what generation %d signed", ErrPreviousMismatch, cur.Generation)
 		}
+		jwtInForce, err := dl.InForceJWT()
+		if err != nil {
+			return Status{}, err
+		}
+		prev, prevLS, revocations = c, &pls, revocationCount(jwtInForce)
 	}
 	ls := req.ListSet
 	ls.Base = cur.Generation
