@@ -6,8 +6,8 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/bogworks/mash/internal/config"
@@ -91,21 +91,23 @@ func (b joinBase) withJWT(addr, userJWT string) joinFile {
 	return joinFile{MashJoin: joinFormat, Address: addr, Servers: b.servers, CA: b.ca, UserJWT: userJWT}
 }
 
-// errJoinExists is returned by writeJoinFile for a path that is taken.
-var errJoinExists = errors.New("the join file path is taken")
-
-// writeJoinFile writes j to path, mode 0600, never over anything that exists there: a temp file made exclusively in the
-// same folder, then a link to path that fails when path exists. A run killed part-way leaves no truncated file at path.
+// writeJoinFile writes j to path, mode 0600, replacing what is there (the caller backs it up first): a temp file in the
+// same folder, synced, then a rename over path. A run killed part-way leaves no truncated file at path.
 func writeJoinFile(path string, j joinFile) error {
 	data, err := j.Encode()
 	if err != nil {
 		return err
 	}
 	defer clear(data)
-	if _, err := os.Lstat(path); err == nil {
-		return fmt.Errorf("%w: %w", errJoinExists, fs.ErrExist)
+	tmp, err := epTemp(filepath.Dir(path), filepath.Base(path), data)
+	if err != nil {
+		return err
 	}
-	return epWriteNew(path, data)
+	if err := os.Rename(tmp, path); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return syncDir(filepath.Dir(path))
 }
 
 // readJoinCreds is the creds text a join file at path holds.

@@ -104,7 +104,14 @@ func (p Params) LogPath() string { return p.path(ServerLog) }
 // PIDPath is the pid file path used by Start.
 func (p Params) PIDPath() string { return p.path(ServerPID) }
 
-// Preflight refuses when dir holds any file that Build would create (or Start would write). A missing dir is fine.
+// refusedNames are the entries of the server directory that are never replaced: the two private keys of the test PKI
+// (a private key is never overwritten, decision 330), the data directories and the pid file (a running server's, which
+// a copy cannot save). Every other file Build creates is backed up as <name>.bak.<time> and rewritten by Plan.Write.
+var refusedNames = []string{CAKey, ServerKey, ServerPID, resolverDir, jetstreamDir}
+
+// Preflight refuses when dir holds a private key (CAKey, ServerKey), a data directory or the pid file that Build
+// would create or Start would write. Any other file it would create is backed up and replaced by Plan.Write. A missing
+// dir is fine.
 func Preflight(dir string) error {
 	fi, err := os.Lstat(dir)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -120,7 +127,7 @@ func Preflight(dir string) error {
 		return fmt.Errorf("mashctl: %s has mode %04o: it holds credentials. Run: chmod 700 %s", dir, fi.Mode().Perm(), dir)
 	}
 	var have []string
-	for _, n := range []string{ServerConf, OperatorJWT, AdminCreds, SysCreds, CACert, CAKey, ServerCert, ServerKey, ServerLog, ServerPID, resolverDir, jetstreamDir} {
+	for _, n := range refusedNames {
 		if _, err := os.Lstat(filepath.Join(dir, n)); !errors.Is(err, fs.ErrNotExist) {
 			have = append(have, n)
 		}
@@ -280,13 +287,23 @@ func serverConfFor(p Params, sysPub, sysJWT, acctPub, acctJWT string) string {
 	return b.String()
 }
 
-// Write creates the directories (0700) and files (0600) of the plan, never replacing one. If a step fails, what
-// this call created is removed again (the keys stay).
+// Write creates the directories (0700) and files (0600) of the plan. A file that is already there is backed up as
+// <name>.bak.<time> first (a note on standard error names the backup) and replaced; Preflight has refused the private
+// keys, so none is among them. If a step fails, what this call created is removed again, a replaced file is restored
+// from its backup, and the keys stay.
 func (pl *Plan) Write() (err error) {
 	var madeFiles, madeDirs []string
+	type replaced struct{ path, bak string }
+	var swapped []replaced
 	defer func() {
 		if err == nil {
+			for _, r := range swapped {
+				config.Notef("backed up %s to %s", r.path, r.bak)
+			}
 			return
+		}
+		for _, r := range swapped {
+			_ = os.Rename(r.bak, r.path)
 		}
 		for _, f := range madeFiles {
 			_ = os.Remove(f)
@@ -317,6 +334,18 @@ func (pl *Plan) Write() (err error) {
 	for _, f := range files {
 		if err := mkdir(filepath.Dir(f.Path)); err != nil {
 			return err
+		}
+		if _, lerr := os.Lstat(f.Path); lerr == nil {
+			bak, berr := config.BackupAside(f.Path)
+			if berr != nil {
+				return fmt.Errorf("mashctl: %w", berr)
+			}
+			if werr := config.WriteReplacing(f.Path, f.Data); werr != nil {
+				_ = os.Remove(bak)
+				return fmt.Errorf("mashctl: write %s: %w", f.Path, werr)
+			}
+			swapped = append(swapped, replaced{f.Path, bak})
+			continue
 		}
 		if err := createFile(f.Path, f.Data); err != nil {
 			return err

@@ -237,6 +237,7 @@ type initState struct {
 	haveCfg          bool   // config.json already holds these settings
 	cfgNeedSignPub   bool   // config.json exists and lacks signing_key_pub: init completes it
 	cfgSignPub       string // signing_key_pub of the existing config.json ("" when none)
+	cfgReplace       bool   // config.json exists but cannot be used (not JSON, a setting of the wrong type, or a bad signing_key_pub): init backs it up and writes a new one
 }
 
 // recordPub is the signing key's public key config.json records: the setup file's signing_key, else the key the key
@@ -293,7 +294,29 @@ func doInit(setupPath string, dry, jsonOut, detail bool, env func(string) string
 		return err
 	}
 	cfg, err := loadConfig(env, lookup)
-	if err != nil && !errors.Is(err, config.ErrNoConfigDir) {
+	// A config.json that is not JSON, or has a setting of the wrong type, is not refused: init backs it up and writes a
+	// new one (decision 330). The other settings then are the defaults and the environment's, and the setup file's.
+	var jsonSyntax *json.SyntaxError
+	var jsonType *json.UnmarshalTypeError
+	brokenCfg := cfg.Dir != "" && (errors.As(err, &jsonSyntax) || errors.As(err, &jsonType))
+	if brokenCfg {
+		// The load stopped at the file, before it applied the environment: load again as if the folder had no
+		// config.json, and keep the folder.
+		dir := cfg.Dir
+		none := filepath.Join(dir, "config.json.absent")
+		cfg, err = loadConfig(env, func(k string) (string, bool) {
+			if k == "MASH_CONFIG_DIR" {
+				return none, true
+			}
+			return lookup(k)
+		})
+		cfg.Dir, cfg.File = dir, ""
+		if err != nil && !errors.Is(err, config.ErrNoConfigDir) {
+			return failErr(err)
+		}
+		err = nil
+	}
+	if err != nil && !brokenCfg && !errors.Is(err, config.ErrNoConfigDir) {
 		return failErr(err)
 	}
 	if cfg.Dir == "" {
@@ -321,6 +344,7 @@ func doInit(setupPath string, dry, jsonOut, detail bool, env func(string) string
 	st.folder = shownFolder(cfg.Dir, env("HOME"))
 	st.keyFolder = shownFolder(keyDir, env("HOME"))
 	st.keyDir = keyDir
+	st.cfgReplace = brokenCfg
 	st.sysDst = filepath.Join(st.serverDir, sysCredsFile)
 	cfg.SysCreds = st.sysDst
 	defer func() {
@@ -364,18 +388,21 @@ func doInit(setupPath string, dry, jsonOut, detail bool, env func(string) string
 
 	// The key store, the destination files and config.json must not conflict: checked now so nothing is written on a
 	// refusal.
-	if cfg.SigningKeyPub != "" && !nkeys.IsValidPublicAccountKey(cfg.SigningKeyPub) {
-		return cliframe.Failf("signing_key_pub in %s is not an account public key (%q): fix or restore it, or move config.json aside (nothing was changed)", st.cfgPath, cfg.SigningKeyPub)
-	}
 	st.cfgSignPub = cfg.SigningKeyPub
+	if cfg.SigningKeyPub != "" && !nkeys.IsValidPublicAccountKey(cfg.SigningKeyPub) {
+		// A bad value in config.json is no key at all: checkConfigFile backs the file up and init writes a new one.
+		st.cfgSignPub = ""
+	}
 	if err := checkStore(ks, st); err != nil {
 		return failErr(err)
 	}
 	if err := checkDestinations(st); err != nil {
 		return failErr(err)
 	}
-	if err := checkConfigFile(st, cfg, sf); err != nil {
-		return err
+	if !st.cfgReplace {
+		if err := checkConfigFile(st, cfg, sf); err != nil {
+			return err
+		}
 	}
 
 	// (2) the server: operator mode, system creds, the resolver. Admin and system connections require TLS, so a URL
@@ -554,7 +581,19 @@ func doInit(setupPath string, dry, jsonOut, detail bool, env func(string) string
 			if err := ensureDir(filepath.Dir(st.cfgPath)); err != nil {
 				return err
 			}
-			_, err := ctlkeys.InstallFile(st.cfgPath, configJSON(initSettings(cfg, sf, st)))
+			data := configJSON(initSettings(cfg, sf, st))
+			if st.cfgReplace {
+				bak, err := config.BackupAside(st.cfgPath)
+				if err != nil {
+					return err
+				}
+				if err := config.WriteReplacing(st.cfgPath, data); err != nil {
+					return err
+				}
+				fmt.Fprintf(stderr, "backed up %s to %s\n", st.cfgPath, bak)
+				return nil
+			}
+			_, err := ctlkeys.InstallFile(st.cfgPath, data)
 			return err
 		}
 		if st.cfgNeedSignPub {
@@ -760,7 +799,9 @@ func configJSON(m map[string]any) []byte {
 }
 
 // checkConfigFile sets st.haveCfg when config.json already holds the settings of the setup file, and refuses when it
-// holds different ones: init never replaces a config.json.
+// holds different ones. A config.json that cannot be read as settings at all (not JSON, or a signing_key_pub that is
+// not an account public key) is not refused: init backs it up as config.json.bak.<time> and writes a new one
+// (decision 330).
 func checkConfigFile(st *initState, cfg config.Config, sf setupFile) error {
 	raw, err := os.ReadFile(st.cfgPath)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -771,7 +812,8 @@ func checkConfigFile(st *initState, cfg config.Config, sf setupFile) error {
 	}
 	var have map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &have); err != nil {
-		return cliframe.Failf("%s is not valid JSON: refusing to replace it. Move it aside (nothing was changed)", st.cfgPath)
+		st.cfgReplace = true
+		return nil
 	}
 	want := initSettings(cfg, sf, st)
 	var differ []string
@@ -800,7 +842,8 @@ func checkConfigFile(st *initState, cfg config.Config, sf setupFile) error {
 	var got string
 	if rawv, present := have["signing_key_pub"]; present {
 		if err := json.Unmarshal(rawv, &got); err != nil || (got != "" && !nkeys.IsValidPublicAccountKey(got)) {
-			return cliframe.Failf("signing_key_pub in %s is not an account public key: fix or restore it, or move config.json aside (nothing was changed)", st.cfgPath)
+			st.cfgReplace = true
+			return nil
 		}
 	}
 	if p := st.recordPub(); p != "" {

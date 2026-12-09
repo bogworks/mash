@@ -329,17 +329,14 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 		}
 	}
 	// credsArePending is true when the output file already holds the staged key: the earlier run may have finished.
+	// Any other file at the output path is backed up and replaced when the credentials are written (decision 330).
 	credsArePending := false
 	if pendingKey != "" {
 		if _, lerr := os.Lstat(outPath); lerr == nil {
-			have, cerr := epOutUser(outPath, addr, t.join)
-			if cerr != nil || have != pendingKey {
-				return refuse(&epRefusal{"creds_exists", fmt.Sprintf("%s already exists", outPath)})
+			if have, cerr := epOutUser(outPath, addr, t.join); cerr == nil && have == pendingKey {
+				credsArePending = true
 			}
-			credsArePending = true
 		}
-	} else if ref := epPathFree(outPath); ref != nil && t.join {
-		return refuse(ref)
 	}
 	if t.makeKey {
 		pub = pendingKey
@@ -357,8 +354,9 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 	defer closeAdmin()
 	servers := serverCount(cfg)
 
-	// A creds file in the config folder for an address that is taken or deleted is that address's own: say so, rather
-	// than that the file exists. This needs the server, so it is checked here and not before.
+	// A creds file in the config folder for an address that is taken or deleted is that address's own: say so. A file
+	// there for an address with no record is nobody's and is backed up when the new creds are written. This needs the
+	// server, so it is checked here and not before.
 	if !t.join && pendingKey == "" {
 		if _, lerr := os.Lstat(outPath); lerr == nil {
 			burned, err := adm.IsBurned(ctx, addr)
@@ -370,11 +368,12 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 			}
 			switch _, _, err := adm.UserOf(ctx, addr); {
 			case errors.Is(err, admin.ErrNoRecord):
-				return refuse(epPathFree(outPath))
+				// nobody's file: backed up below, when the new creds are written
 			case err != nil:
 				return fail("server", admin.RewordUnavailable(err.Error()))
+			default:
+				return refuse(&epRefusal{enroll.CodeAddressTaken, ""})
 			}
-			return refuse(&epRefusal{enroll.CodeAddressTaken, ""})
 		}
 	}
 
@@ -494,19 +493,20 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 	}
 
 	var werr error
+	if !credsArePending {
+		werr = epBackupExisting(outPath, stderr)
+	}
 	switch {
+	case werr != nil:
 	case credsArePending:
 		// The output already holds this key (a run killed before the directory was written): nothing to write.
 		os.Remove(pending)
 	case t.makeKey && t.join:
 		werr = epPublishStagedJoin(t.base, addr, res.JWT, seed, outPath, pending, true)
 	case t.makeKey:
-		werr = epPublishStaged(res.JWT, seed, outPath, pending, false, true)
+		werr = epPublishStaged(res.JWT, seed, outPath, pending, true)
 	default:
 		werr = writeJoinFile(outPath, t.base.withJWT(addr.String(), res.JWT))
-	}
-	if errors.Is(werr, fs.ErrExist) {
-		return partial(fmt.Sprintf("%s appeared while the command ran; endpoint %s is recorded but %s was not written", outPath, addr, outPath))
 	}
 	if werr != nil {
 		return partial(fmt.Sprintf("endpoint %s is recorded but %s was not written: %v", addr, outPath, werr))
@@ -529,7 +529,7 @@ func epOutUser(path string, addr sap.Address, join bool) (string, error) {
 }
 
 // epPublishStagedJoin writes the join file for jwtText and seed and then, with removePending, removes the pending file.
-// The join file is never written over an existing file.
+// A file at path is replaced (the caller backs it up first).
 func epPublishStagedJoin(base joinBase, addr sap.Address, jwtText string, seed []byte, path, pending string, removePending bool) error {
 	if epAfterEnroll != nil {
 		epAfterEnroll()
@@ -548,11 +548,18 @@ func epPublishStagedJoin(base joinBase, addr sap.Address, jwtText string, seed [
 	return nil
 }
 
-// epPathFree refuses an existing path (anything at all, a dangling link included).
-func epPathFree(path string) *epRefusal {
-	if _, err := os.Lstat(path); err == nil {
-		return &epRefusal{"file_exists", fmt.Sprintf("%s already exists", path)}
+// epBackupExisting saves a file that is about to be replaced as <path>.bak.<time> and says so on stderr (decision 330):
+// the creds and join files an endpoint command writes are replaced, never refused. A path with nothing at it is not an
+// error and makes no backup.
+func epBackupExisting(path string, stderr io.Writer) error {
+	if _, err := os.Lstat(path); err != nil {
+		return nil
 	}
+	bak, err := config.BackupAside(path)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stderr, "backed up %s to %s\n", path, bak)
 	return nil
 }
 
@@ -605,24 +612,6 @@ func epPrepDir(dir string) error {
 		}
 	}
 	return ctlkeys.CheckParentDir(dir)
-}
-
-// epWriteCredsNew writes the creds file of a same-host endpoint, never over an existing file.
-func epWriteCredsNew(path string, creds []byte) error {
-	if err := epPrepDir(filepath.Dir(path)); err != nil {
-		return err
-	}
-	created, err := ctlkeys.InstallFile(path, creds)
-	if err != nil {
-		if created {
-			os.Remove(path)
-		}
-		return err
-	}
-	if !created {
-		return fmt.Errorf("creds file %s exists: %w", path, fs.ErrExist)
-	}
-	return nil
 }
 
 // epReplaceCreds replaces the creds file at path: a 0600 temp file in the same directory, then a rename.

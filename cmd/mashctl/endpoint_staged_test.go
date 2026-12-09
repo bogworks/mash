@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"strings"
@@ -266,10 +267,14 @@ func TestEndpointShortcutNeedsASeedInTheCreds(t *testing.T) {
 		t.Fatal(err)
 	}
 	so, se, code := h.run("endpoint", "create", a.String())
-	if code != 1 || so != "" || se != "error: "+h.creds(a)+" already exists\n" {
-		t.Fatalf("%d %q %q", code, so, se)
+	baks := bakFiles(t, h.creds(a))
+	if code != 0 || len(baks) != 1 || se != "backed up "+h.creds(a)+" to "+baks[0]+"\n" {
+		t.Fatalf("%d %q %q %v", code, so, se, baks)
 	}
-	if _, err := os.Stat(pending); err != nil {
-		t.Errorf("the staged seed was removed: %v", err)
+	if b, _ := os.ReadFile(baks[0]); string(b) != tok+"\n" {
+		t.Errorf("the backup holds %q", b)
+	}
+	if got := credsSeed(t, h.creds(a)); !bytes.Equal(got, seed) {
+		t.Error("the new creds do not hold the staged seed")
 	}
 }
