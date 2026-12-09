@@ -52,10 +52,15 @@ storage format. It will likely be thrown away.
 
 ### REQ-002: the seam
 
-- MUST: the interactive part uses only `type Mailbox interface { List(after int) ([]Header, error); Read(n int)
-  (Message, error); Send(to, text, kind string, replyTo int) (Receipt, error); Arrivals() <-chan Batch; Close() }`,
-  where a `Batch` is the headers plus a `Done(error)` the terminal write reports to. `Arrivals` is the new-mail event; the
-  `Deliverer` returns only after `Done`, so mash acks after display and a failed write is nak'd (`mail.go:1668-1681`). A later interface replaces the interactive half alone.
+- MUST: the interactive part uses only `type Mailbox interface`, with `List(after int) ([]Header, error)`, `Read(n int)
+  (Message, error)`, `Send(to, text, kind string, replyTo int) (Receipt, error)`, `ValidKind(kind string) error` (mash's
+  own error for a kind it does not accept), `Waiting() bool` (mail is waiting to come through `Arrivals` now),
+  `Arrivals() <-chan Batch` (the new-mail event), `Failed() <-chan error` (the reason, once, when mail can no longer be
+  received) and `Close()`. A `Batch` is the headers, a `Done(error)` the terminal write reports to, and a `Take() bool`
+  the loop calls right before it prints: false means the mailbox withdrew the batch (it stopped waiting and will offer
+  the mail again), and the loop prints nothing. The `Deliverer` returns only after `Done`, so mash acks after display and
+  a failed write is nak'd (`mail.go:1668-1681`); the wait is bounded (20 s, under the 30 s ack wait) so a person
+  composing a reply does not see the same mail redelivered. A later interface replaces the interactive half alone.
 
 ### REQ-003: commands
 
@@ -179,13 +184,14 @@ One local NATS and `mash-mail` alone, endpoint `acme.dev.alice`, nothing above m
 
 - REQ-003: unit tests of the command and list parsers (number, range, several, omitted, unknown, EOF).
 - REQ-007, REQ-009: a width test with the longest sender and every trust label. BND-001: the import test.
-- REQ-006: a second open of a held name fails with `LeaseHeldError` and takes nothing. Not covered: other mailx commands.
+- REQ-006: a second `mash-mail` on a held name is refused and takes nothing (E2E-001). Not covered: the two orders
+  against a live Claude session (read from the code, not run). Not covered: other mailx commands.
 
 ### E2E-001: read, answer, send, a mail arrives, quit, reopen
 
 - Starting state: a throwaway container (`run --rm --init`), a real `nats-server`, `mash` and `mash-mail` built from the
   commit; alice (the person) and bob; bob has sent alice one message.
-- Steps: a driver on a pseudo-terminal opens `mash-mail` as alice; it announces 1 new; `1` types it; `r 1`; `m acme.dev.bob`; bob
+- Steps: a driver on pipes (a pseudo-terminal is not used) opens `mash-mail` as alice; it announces 1 new; `1` types it; `r 1`; `m acme.dev.bob`; bob
   sends a second message and it appears with no command typed; a second `mash-mail` as alice is refused; `q`; reopen.
 - Expected: bob holds both of alice's messages, one with `reply_to` 1; the reopen shows no new mail and `h` lists both
   without `N`; no message was deleted or purged and no stream configuration changed. Where: a container the test makes and destroys.
