@@ -65,6 +65,17 @@ func (d *deployment) wantShown(ctx context.Context, t *testing.T, gen, pending u
 		t.Errorf("policy show: generation %d, pending %d; want generation %d, pending %d", v.Generation, p, gen, pending)
 		return
 	}
+	// in_force (sdk's #2331): true when the servers were asked and every one is proved on the generation. With a
+	// generation recorded and none pending that is the whole deployment; with none recorded it is never true. With a
+	// generation pending the answer is not asserted here: it is logged.
+	switch {
+	case gen == 0 && v.InForce:
+		t.Errorf("policy show: in_force true with no policy recorded")
+		return
+	case gen > 0 && pending == 0 && !v.InForce:
+		t.Errorf("policy show: in_force false with generation %d recorded and none pending", gen)
+		return
+	}
 	step(t, "policy show agrees: generation %d, pending %d, in force %v", v.Generation, p, v.InForce)
 }
 
