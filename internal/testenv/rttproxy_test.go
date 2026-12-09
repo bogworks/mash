@@ -1,6 +1,9 @@
 package testenv
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // The framer splits a protocol stream however it is cut into reads, and skips payloads (which may hold newlines).
 func TestFramerSplitsAnyChunking(t *testing.T) {
@@ -67,5 +70,29 @@ func TestRepliesAreNotWaves(t *testing.T) {
 	req("c")
 	if got := p.Waves(); got != 3 {
 		t.Fatalf("%d waves, want 3 (connect, a-b, c)\n%s", got, p.Describe())
+	}
+}
+
+// A frame that answers no request the client waits on does not start a wave: an async INFO, or the PONG to a PING
+// the client sent on its own, landing in the middle of a pipelined burst.
+func TestUnsolicitedFramesAreNotResponses(t *testing.T) {
+	p := &RTTProxy{sinceWave: true}
+	req := func(subj string) { p.note(frame{verb: "PUB", subject: subj}, true) }
+	p.note(frame{verb: "INFO"}, false)
+	p.note(frame{verb: "CONNECT"}, true)
+	p.note(frame{verb: "PING"}, true)
+	p.note(frame{verb: "PONG"}, false) // the handshake's: a response
+	req("a")
+	p.note(frame{verb: "PING"}, true)
+	p.note(frame{verb: "PONG"}, false) // answers a flush
+	p.note(frame{verb: "INFO"}, false) // async
+	req("b")
+	if got := p.Waves(); got != 2 {
+		t.Fatalf("%d waves, want 2 (connect, a-b)\n%s", got, p.Describe())
+	}
+	p.note(frame{verb: "MSG", subject: "_INBOX.x"}, false)
+	req("c")
+	if got := p.Waves(); got != 3 || !strings.Contains(p.Describe(), "wave 3 (+") || !strings.Contains(p.Describe(), "after MSG _INBOX.x") {
+		t.Fatalf("%d waves, want 3 after a MSG\n%s", got, p.Describe())
 	}
 }

@@ -16,7 +16,10 @@ import (
 //
 // A wave is a group of client requests that could all have been sent without waiting for each other: a client
 // request (CONNECT, PUB, HPUB) that follows a server response (INFO, PONG, MSG, HMSG) delivered since the previous
-// wave began starts a new one. Requests pipelined in one go are one wave however many there are, and one that waits
+// wave began starts a new one. A server frame that answers no request the client is waiting on is not a response:
+// only a connection's first INFO and the PONG that answers its CONNECT's PING count, not a later async INFO or the
+// PONG for a PING the client sent on its own (a flush, a ping timer), which can land in the middle of a pipelined burst
+// and split it. Requests pipelined in one go are one wave however many there are, and one that waits
 // for an answer is the next. The count is the number of times the client waited on the network, so it does not depend
 // on how fast the machine is, only on the order of the protocol.
 //
@@ -36,11 +39,20 @@ type RTTProxy struct {
 	mu        sync.Mutex
 	waves     []rttWave
 	sinceWave bool      // a response was delivered since the current wave began
+	flipper   string    // the first such response: the frame that will start the next wave
+	tc        rttConn   // the connection note speaks for when called without one (tests)
 	start     time.Time // Reset, or the proxy's creation: the origin of a wave's logged time
+}
+
+// rttConn is what the proxy tracks per client connection to tell a response from a frame that answers nothing.
+type rttConn struct {
+	connected bool // the client's CONNECT has been seen: a later INFO is async
+	pongDue   bool // the PONG answering the CONNECT's PING has not been seen
 }
 
 type rttWave struct {
 	at       time.Time // when the wave's first request was sent
+	after    string    // the server frame that let it start, for a failure message
 	subjects []string
 }
 
@@ -69,7 +81,7 @@ func (p *RTTProxy) URL() string { return "nats://" + p.ln.Addr().String() }
 func (p *RTTProxy) Reset() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.waves, p.sinceWave = nil, true
+	p.waves, p.sinceWave, p.flipper = nil, true, ""
 	p.start = time.Now()
 }
 
@@ -116,7 +128,11 @@ func (p *RTTProxy) Describe() string {
 			keys = append(keys, s)
 		}
 		sort.Strings(keys)
-		fmt.Fprintf(&b, "wave %d (+%dms):", i+1, w.at.Sub(p.start).Milliseconds())
+		after := ""
+		if w.after != "" {
+			after = ", after " + w.after
+		}
+		fmt.Fprintf(&b, "wave %d (+%dms%s):", i+1, w.at.Sub(p.start).Milliseconds(), after)
 		for _, s := range keys {
 			fmt.Fprintf(&b, " %s", s)
 			if count[s] > 1 {
@@ -147,8 +163,9 @@ func (p *RTTProxy) handle(cl net.Conn) {
 	}
 	var wg sync.WaitGroup
 	wg.Add(2)
-	go p.pump(cl, sv, true, &wg)
-	go p.pump(sv, cl, false, &wg)
+	c := &rttConn{}
+	go p.pump(cl, sv, true, c, &wg)
+	go p.pump(sv, cl, false, c, &wg)
 	wg.Wait()
 	_ = cl.Close()
 	_ = sv.Close()
@@ -161,7 +178,7 @@ type delayed struct {
 
 // pump copies src to dst, each chunk delayed by oneWay. A client chunk is logged as it is read; a server chunk as it
 // is written, when the client would receive it.
-func (p *RTTProxy) pump(src, dst net.Conn, fromClient bool, wg *sync.WaitGroup) {
+func (p *RTTProxy) pump(src, dst net.Conn, fromClient bool, c *rttConn, wg *sync.WaitGroup) {
 	defer wg.Done()
 	q := make(chan delayed, 4096)
 	done := make(chan struct{})
@@ -173,7 +190,7 @@ func (p *RTTProxy) pump(src, dst net.Conn, fromClient bool, wg *sync.WaitGroup) 
 				time.Sleep(d)
 			}
 			if !fromClient {
-				p.feed(f, ch.b, false)
+				p.feed(c, f, ch.b, false)
 			}
 			_, _ = dst.Write(ch.b)
 		}
@@ -188,7 +205,7 @@ func (p *RTTProxy) pump(src, dst net.Conn, fromClient bool, wg *sync.WaitGroup) 
 		if n > 0 {
 			b := append([]byte(nil), buf[:n]...)
 			if fromClient {
-				p.feed(cf, b, true)
+				p.feed(c, cf, b, true)
 			}
 			q <- delayed{time.Now(), b}
 		}
@@ -200,18 +217,22 @@ func (p *RTTProxy) pump(src, dst net.Conn, fromClient bool, wg *sync.WaitGroup) 
 	<-done
 }
 
-func (p *RTTProxy) feed(f *framer, b []byte, fromClient bool) {
+func (p *RTTProxy) feed(c *rttConn, f *framer, b []byte, fromClient bool) {
 	for _, fr := range f.feed(b) {
-		p.note(fr, fromClient)
+		p.noteOn(c, fr, fromClient)
 	}
 }
 
-func (p *RTTProxy) note(f frame, fromClient bool) {
+func (p *RTTProxy) note(f frame, fromClient bool) { p.noteOn(&p.tc, f, fromClient) }
+
+func (p *RTTProxy) noteOn(c *rttConn, f frame, fromClient bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if fromClient {
 		switch f.verb {
-		case "CONNECT", "PUB", "HPUB":
+		case "CONNECT":
+			c.connected, c.pongDue = true, true
+		case "PUB", "HPUB":
 		default:
 			return
 		}
@@ -219,8 +240,8 @@ func (p *RTTProxy) note(f frame, fromClient bool) {
 			return // not a request the client waits on: see RTTProxy
 		}
 		if p.sinceWave || len(p.waves) == 0 {
-			p.waves = append(p.waves, rttWave{at: time.Now()})
-			p.sinceWave = false
+			p.waves = append(p.waves, rttWave{at: time.Now(), after: p.flipper})
+			p.sinceWave, p.flipper = false, ""
 		}
 		s := f.verb
 		if f.subject != "" {
@@ -230,13 +251,24 @@ func (p *RTTProxy) note(f frame, fromClient bool) {
 		w.subjects = append(w.subjects, s)
 		return
 	}
+	response := false
 	switch f.verb {
-	case "INFO", "PONG":
-		p.sinceWave = true
+	case "INFO": // the first one is the greeting; a later one is async and answers nothing
+		response = !c.connected
+	case "PONG": // the handshake's answers the CONNECT; any other answers a PING the client sent on its own
+		response = c.pongDue
+		c.pongDue = false
 	case "MSG", "HMSG":
-		if !strings.HasPrefix(f.subject, "agents.hb.") {
-			p.sinceWave = true
+		response = !strings.HasPrefix(f.subject, "agents.hb.")
+	}
+	if response {
+		if !p.sinceWave {
+			p.flipper = f.verb
+			if f.subject != "" {
+				p.flipper += " " + f.subject
+			}
 		}
+		p.sinceWave = true
 	}
 }
 
