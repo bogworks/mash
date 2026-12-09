@@ -494,8 +494,9 @@ verify() {
 
 # kept_failed PID: a running server of ours answers on its port but the sign-in check failed: left running, reported
 kept_failed() {
-    die 1 "the server is running (pid $1) but the sign-in check with $DIR/ca.pem failed; it was left running" \
-        "if server.conf was edited for another CA this is expected; check it with that CA, run $SELF --stop, or $SELF --remove to start over"
+    _nl=$(printf '\n_'); _nl=${_nl%_}
+    _d=''; [ "$DIR" = "$HOME_DIR/mash-nats" ] || _d=" --dir $DIR"
+    die 1 "the server (pid $1) is running; it was left running${_nl}  its sign-in check with $DIR/ca.pem failed${_nl}  (expected if server.conf names another CA)" "$SELF --stop$_d"
 }
 
 start_server() { # needs PORT

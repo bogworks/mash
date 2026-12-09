@@ -1574,7 +1574,8 @@ case28() { # --start leaves a running server whose sign-in check fails running, 
     run --start
     chk "--start, other CA: exit 1" rc_is 1
     chk "--start, other CA: says the server is running and was left" has "$W/err" 'it was left running'
-    chk "--start, other CA: the hint names --stop and --remove" hasre "$W/err" '^hint: .*--stop.*--remove'
+    chk "--start, other CA: the hint is the --stop command" hasre "$W/err" '^hint: .*--stop$'
+    chk "--start, other CA: no error line over 80 columns" bash -c '! grep -E "^.{81,}" "$1"' _ "$W/err"
     chk "--start, other CA: server.pid exists" [ -s "$d/server.pid" ]
     pid=$(pid_of "$d")
     chk "--start, other CA: the server is alive" alive "$pid"

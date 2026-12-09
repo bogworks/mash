@@ -146,7 +146,6 @@ func TestSetupSpecMatchesScript(t *testing.T) {
 			{"(pid 12)", "(pid $1)"},
 			{"/home/alice/mash-nats", "$DIR"},
 			{"mash-local-nats-setup.sh --stop", "$SELF --stop"},
-			{"mash-local-nats-setup.sh --remove", "$SELF --remove"},
 		},
 		"The port is held": {
 			{"(pid 12)", "($_who)"},

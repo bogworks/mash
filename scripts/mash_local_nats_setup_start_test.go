@@ -131,8 +131,9 @@ func TestStartLiveServerThatDoesNotAnswerFails(t *testing.T) {
 			want := fmt.Sprintf("error: pid %d is running but the server does not answer on 127.0.0.1:4290\n"+
 				"hint: run mash-local-nats-setup.sh --stop, then mash-local-nats-setup.sh --start\n", pid)
 			if c.listens {
-				want = fmt.Sprintf("error: the server is running (pid %d) but the sign-in check with %s/ca.pem failed; it was left running\n"+
-					"hint: if server.conf was edited for another CA this is expected; check it with that CA, run mash-local-nats-setup.sh --stop, or mash-local-nats-setup.sh --remove to start over\n", pid, dir)
+				want = fmt.Sprintf("error: the server (pid %d) is running; it was left running\n"+
+					"  its sign-in check with %s/ca.pem failed\n  (expected if server.conf names another CA)\n"+
+					"hint: mash-local-nats-setup.sh --stop\n", pid, dir)
 			}
 			if rc != 1 || errOut != want || strings.Contains(out, "already running") {
 				t.Fatalf("rc=%d stdout=%q stderr=%q; want rc 1, stderr %q, no \"already running\"", rc, out, errOut, want)
