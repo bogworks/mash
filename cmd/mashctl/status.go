@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nats-io/nats.go"
 
@@ -33,14 +34,33 @@ type statusRow struct {
 // statusDeadline bounds the connection and the questions to one server.
 const statusDeadline = 3 * time.Second
 
-// serverSilentErr is the failure for a server that did not answer, the same for every verb: `error: the server at
-// <url> did not answer` and `hint: mashctl doctor`. It returns nil for any other error.
-func serverSilentErr(err error) *cliframe.Error {
-	var se *natsauth.ServerSilentError
-	if errors.As(err, &se) {
-		return cliframe.Failf("%s", se.Error()).WithHint("mashctl doctor")
+// serverFailErr is the failure for a server that did not answer, that refused the admin credentials, or whose creds
+// file cannot be read, the same for every verb: `error: <the sentence>` and `hint: mashctl doctor`. It returns nil
+// for any other error.
+func serverFailErr(err error) *cliframe.Error { return serverFailNote(err, "") }
+
+// serverFailNote is serverFailErr with note added to the message ("; nothing was changed"). A line that would pass
+// 80 columns is folded at a space, with the address whole on a line of its own.
+func serverFailNote(err error, note string) *cliframe.Error {
+	var silent *natsauth.ServerSilentError
+	var refused *natsauth.ServerRefusedError
+	var unreadable *ctl.UnreadableCredsError
+	var e *cliframe.Error
+	switch {
+	case errors.As(err, &silent):
+		e = cliframe.Failf("%s", silent.Error()+note)
+		if utf8.RuneCountInString("error: "+e.Msg) > 80 {
+			i := strings.Index(e.Msg, silent.URL)
+			e = e.WithText(strings.TrimSpace(e.Msg[:i]) + "\n  " + silent.URL + "\n  " + strings.TrimSpace(e.Msg[i+len(silent.URL):]))
+		}
+	case errors.As(err, &refused):
+		e = cliframe.Failf("%s", refused.Error()+note)
+	case errors.As(err, &unreadable):
+		e = cliframe.Failf("%s", unreadable.Error()+note)
+	default:
+		return nil
 	}
-	return nil
+	return e.WithHint("mashctl doctor")
 }
 
 // serverSilent is the reason of a status row: the row starts with the address, so the reason leaves it out.
@@ -69,11 +89,12 @@ func serverStatus(cfg config.Config, server string) statusRow {
 			row.unset = true
 			return notOK("admin credentials are not set: set MASH_ADMIN_CREDS, or \"admin_creds\" in config.json")
 		}
+		var refused *natsauth.ServerRefusedError
 		switch msg := err.Error(); {
 		case isUnreachable(err), strings.Contains(msg, "no servers available"):
 			return notOK(serverSilent)
-		case strings.Contains(msg, "Authorization Violation"), strings.Contains(msg, "authorization violation"):
-			return notOK("the server refused the admin credentials")
+		case errors.As(err, &refused):
+			return notOK(refused.Error())
 		default:
 			return notOK(msg)
 		}

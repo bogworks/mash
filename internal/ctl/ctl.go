@@ -178,6 +178,9 @@ func OpenAdminWith(prog string, cfg config.Config, extra ...nats.Option) (*madmi
 		if se := natsauth.SilentServer(err, config.RedactURL(cfg.URL)); se != nil {
 			return nil, nil, nil, se
 		}
+		if re := natsauth.RefusedServer(err); re != nil {
+			return nil, nil, nil, re
+		}
 		return nil, nil, nil, fmt.Errorf(pfx+": connect %s: %w", config.RedactURL(cfg.URL), config.RedactErr(natsauth.NoServersHint(natsauth.TLSHint(err)), cfg.URL))
 	}
 	a, err := madmin.New(nc, cfg.Owner)

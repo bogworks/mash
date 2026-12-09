@@ -300,6 +300,15 @@
         "note": "The key is a clearly fake placeholder of 56 characters (a public account key starts with A). Not shown in dry-run."
        },
        {
+        "case": "Cannot reach the server",
+        "text": "error: the server at tls://localhost:4222 did not answer\nhint: mashctl doctor",
+        "stream": "stderr",
+        "exit": 1,
+        "issue": "#1099",
+        "note": "The words every mashctl verb uses when nothing answers, with the same hint. With --json the error object carries the same text and the hint. Before: 'error: cannot reach tls://localhost:4222'.",
+        "replaces": "Cannot reach the server"
+       },
+       {
         "case": "The owner is too long",
         "text": "error: mash-setup.yaml: owner is longer than 32 characters",
         "stream": "stderr",
@@ -421,6 +430,7 @@
         "text": "tls://localhost:4222: not ok: cannot read /nonexistent\nhint: mashctl doctor",
         "stream": "stdout",
         "exit": 1,
+        "issue": "#1099",
         "note": "The line is on stdout and the hint on stderr, as for a server that does not answer. The words are those of mashctl init for a file it cannot open; before, the line carried the operating system's text and wrapped at 80 columns. A server that answered and refused the credentials keeps 'not ok: the server refused the admin credentials'."
        }
       ]
@@ -1316,7 +1326,8 @@
           "text": "error: the server at tls://localhost:4222 did not answer\nhint: mashctl doctor",
           "stream": "stderr",
           "exit": 1,
-          "note": "Every mashctl verb that needs the server says this when nothing answers: endpoint list, show, create, set and the rest. With --json the error object carries the same text and the hint. Before: 'error: connect tls://localhost:4222: nats: no servers available for connection' and a second line, with no hint."
+          "issue": "#1099",
+          "note": "Every mashctl verb that needs the server says this when nothing answers: endpoint list, show, create, set and the rest. With several servers listed, it says 'no server in <list> answered'. A server that answered and refused the credentials is 'error: the server refused the admin credentials', and a creds file that cannot be opened is 'error: cannot read <path>'; both carry the same hint. With --json the error object carries the same text and the hint. Before: 'error: connect tls://localhost:4222: nats: no servers available for connection' and a second line, with no hint."
          }
         ]
        }

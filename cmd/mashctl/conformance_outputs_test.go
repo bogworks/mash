@@ -1107,7 +1107,8 @@ func confJoinFolds(s string) string {
 // (ADR 0164). The released case stays in x-output until the release marker moves it; this is the one place the test
 // compares the folded text in its stead. Keyed by the command path, then the case.
 var confFolded = map[string]string{
-	"status|No admin credentials": "tls://localhost:4222: admin credentials are not set: set MASH_ADMIN_CREDS, or\n  \"admin_creds\" in config.json",
+	"status|No admin credentials":  "tls://localhost:4222: admin credentials are not set: set MASH_ADMIN_CREDS, or\n  \"admin_creds\" in config.json",
+	"init|Cannot reach the server": "error: the server at tls://localhost:4222 did not answer\nhint: mashctl doctor",
 }
 
 // confNeededFold reports whether undoing the folds of got (giving joined) leaves a line wider than 80 columns, which

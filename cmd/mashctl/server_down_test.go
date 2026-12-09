@@ -2,12 +2,40 @@ package main
 
 import (
 	"encoding/json"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/nats-io/jwt/v2"
+	"github.com/nats-io/nkeys"
 )
+
+// writeForeignCreds writes a creds file for a user of an account the test server does not know: the server answers
+// and refuses it.
+func writeForeignCreds(t *testing.T, path string) {
+	t.Helper()
+	if err := os.Chmod(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	akp, _ := nkeys.CreateAccount()
+	ukp, _ := nkeys.CreateUser()
+	upub, _ := ukp.PublicKey()
+	tok, err := jwt.NewUserClaims(upub).Encode(akp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed, _ := ukp.Seed()
+	creds, err := jwt.FormatUserConfig(tok, seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, creds, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
 
 // A server that does not answer reads the same in every mashctl verb: `error: the server at <url> did not answer`
 // and `hint: mashctl doctor` on stderr, exit 1. status keeps its verdict line on stdout and, as the rule "Where a hint
@@ -22,7 +50,7 @@ func downEnv(t *testing.T) *fleetEnv {
 	return h
 }
 
-// specNextText is the text of the x-output-next case of the command at path ("status", "doctor", "endpoint list") in
+// specNextText is the text of the x-output or x-output-next case of the command at path ("status", "doctor", "endpoint list") in
 // spec/mashctl.json, with the specification's address replaced by the one the test uses.
 func specNextText(t *testing.T, path, name string) string {
 	t.Helper()
@@ -40,7 +68,8 @@ func specNextText(t *testing.T, path, name string) string {
 			return
 		}
 		for _, md := range c.Metadata {
-			if md.Name != "x-output-next" {
+			// a case is in x-output-next until the release marker moves it to x-output
+			if md.Name != "x-output-next" && md.Name != "x-output" {
 				continue
 			}
 			var cases []struct{ Case, Text string }
@@ -55,7 +84,7 @@ func specNextText(t *testing.T, path, name string) string {
 		}
 	})
 	if found == "" {
-		t.Fatalf("no x-output-next case %q on %q", name, path)
+		t.Fatalf("no x-output or x-output-next case %q on %q", name, path)
 	}
 	return strings.ReplaceAll(found, "tls://localhost:4222", downURL)
 }
@@ -84,6 +113,10 @@ func TestServerDownPasswordIsMasked(t *testing.T) {
 	if code != 1 || strings.Contains(out+errb, "hunter2") || !strings.HasPrefix(errb, "error: the server at tls://") {
 		t.Fatalf("%d %q %q", code, out, errb)
 	}
+	out, errb, code = h.run("endpoint", "list", "--json")
+	if code != 1 || strings.Contains(out+errb, "hunter2") || !strings.Contains(out, `"error":"the server at tls://`) {
+		t.Fatalf("--json: %d %q %q", code, out, errb)
+	}
 }
 
 func TestServerDownDoctor(t *testing.T) {
@@ -93,6 +126,9 @@ func TestServerDownDoctor(t *testing.T) {
 	// the row's fix is printed on stderr; the rows and the count are the case
 	if code != 1 || strings.TrimRight(out, "\n") != want {
 		t.Fatalf("%d %q %q, want %q", code, out, errb, want)
+	}
+	if errb != "hint: mashctl status\n" {
+		t.Errorf("doctor wrote %q on stderr: want the row's fix only", errb)
 	}
 }
 
@@ -107,21 +143,25 @@ func TestServerDownStatus(t *testing.T) {
 // A creds file that cannot be read is said by its path, on one line, not by the operating system's words.
 func TestServerDownUnreadableCreds(t *testing.T) {
 	h := downEnv(t)
-	h.env["MASH_ADMIN_CREDS"] = "/nonexistent"
+	missing := filepath.Join(t.TempDir(), "gone")
+	h.env["MASH_ADMIN_CREDS"] = missing
 	want := specNextText(t, "status", "The creds file cannot be read")
 	want = strings.ReplaceAll(want, "tls://localhost:4222", downURL)
+	want = strings.ReplaceAll(want, "/nonexistent", missing)
 	out, errb, code := h.run("status")
-	if got := strings.TrimRight(out, "\n") + "\n" + strings.TrimRight(errb, "\n"); code != 1 || got != want {
+	if got := unfold(strings.TrimRight(out, "\n") + "\n" + strings.TrimRight(errb, "\n")); code != 1 || got != want {
 		t.Fatalf("status: %d %q %q, want %q", code, out, errb, want)
 	}
 	_, errb, code = h.run("endpoint", "list")
-	if code != 1 || errb != "error: cannot read /nonexistent\n" {
+	if code != 1 || unfold(errb) != "error: cannot read "+missing+"\nhint: mashctl doctor\n" {
 		t.Fatalf("endpoint list: %d %q", code, errb)
 	}
 }
 
 // Every new line fits 80 columns: the texts of the spec cases and the lines printed for the cases above.
 func TestServerDownLinesFit80Columns(t *testing.T) {
+	rawStderr = true
+	t.Cleanup(func() { rawStderr = false })
 	h := downEnv(t)
 	var all []string
 	for _, c := range [][2]string{{"status", "The creds file cannot be read"}, {"doctor", "Server not answering"}, {"endpoint list", "Cannot reach the server"}} {
@@ -131,7 +171,8 @@ func TestServerDownLinesFit80Columns(t *testing.T) {
 		out, errb, _ := h.run(args...)
 		all = append(all, out, errb)
 	}
-	h.env["MASH_ADMIN_CREDS"] = "/nonexistent"
+	missing := filepath.Join(t.TempDir(), "gone")
+	h.env["MASH_ADMIN_CREDS"] = missing
 	for _, args := range [][]string{{"status"}, {"endpoint", "list"}} {
 		out, errb, _ := h.run(args...)
 		all = append(all, out, errb)
@@ -140,6 +181,120 @@ func TestServerDownLinesFit80Columns(t *testing.T) {
 		for _, l := range strings.Split(s, "\n") {
 			if n := utf8.RuneCountInString(l); n > 80 {
 				t.Errorf("%d columns: %q", n, l)
+			}
+		}
+	}
+}
+
+// A server that accepts the connection and closes it at once is silent too: the end of file is not a refusal.
+func TestServerDownListenerThatCloses(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			c.Close()
+		}
+	}()
+	h := downEnv(t)
+	url := "tls://" + ln.Addr().String()
+	h.env["MASH_SERVER"] = url
+	want := "error: the server at " + url + " did not answer\nhint: mashctl doctor\n"
+	if out, errb, code := h.run("endpoint", "list"); code != 1 || out != "" || errb != want {
+		t.Errorf("endpoint list: %d %q %q, want %q", code, out, errb, want)
+	}
+	if out, _, code := h.run("status"); code != 1 || out != url+": not ok: the server did not answer\n" {
+		t.Errorf("status: %d %q", code, out)
+	}
+	if out, _, code := h.run("doctor"); code != 1 || !strings.Contains(out, "FAIL  the server at "+url+" did not answer") {
+		t.Errorf("doctor: %d %q", code, out)
+	}
+}
+
+// A server that answered and refused the credentials says so in the same words in every verb.
+func TestServerRefusedCredentials(t *testing.T) {
+	h := newFleetEnv(t)
+	foreign := filepath.Join(t.TempDir(), "foreign.creds")
+	writeForeignCreds(t, foreign)
+	h.env["MASH_ADMIN_CREDS"] = foreign
+	want := "error: the server refused the admin credentials\nhint: mashctl doctor\n"
+	for _, args := range [][]string{{"endpoint", "list"}, {"endpoint", "show", "acme.demo.bob"}, {"endpoint", "create", "acme.demo.bob"}} {
+		out, errb, code := h.run(args...)
+		if code != 1 || out != "" || !strings.HasPrefix(errb, want[:strings.Index(want, "\n")]) || !strings.HasSuffix(errb, "hint: mashctl doctor\n") || strings.Contains(strings.ToLower(errb), "violation") {
+			t.Errorf("%v: %d %q %q", args, code, out, errb)
+		}
+	}
+	if out, errb, code := h.run("endpoint", "list"); code != 1 || out != "" || errb != want {
+		t.Errorf("endpoint list: %d %q %q", code, out, errb)
+	}
+	out, errb, code := h.run("endpoint", "list", "--json")
+	var j struct{ Error, Hint string }
+	if err := json.Unmarshal([]byte(out), &j); err != nil || code != 1 || errb != "" || j.Error != "the server refused the admin credentials" || j.Hint != "mashctl doctor" {
+		t.Errorf("--json: %d %v %q %q", code, err, out, errb)
+	}
+	if out, _, code := h.run("status"); code != 1 || !strings.HasSuffix(out, ": not ok: the server refused the admin credentials\n") {
+		t.Errorf("status: %d %q", code, out)
+	}
+	if out, _, code := h.run("doctor"); code != 1 || !strings.Contains(out, "sign-in    FAIL  the server refused the admin credentials\n") {
+		t.Errorf("doctor: %d %q", code, out)
+	}
+}
+
+// A creds file that cannot be read carries the hint of status in the endpoint verbs, in text and in JSON.
+func TestServerDownUnreadableCredsHint(t *testing.T) {
+	h := downEnv(t)
+	missing := filepath.Join(t.TempDir(), "gone")
+	h.env["MASH_ADMIN_CREDS"] = missing
+	for _, args := range [][]string{{"endpoint", "list"}, {"endpoint", "show", "acme.demo.bob"}, {"endpoint", "create", "acme.demo.bob"}, {"endpoint", "reissue", "acme.demo.bob"}} {
+		out, errb, code := h.run(args...)
+		if code != 1 || out != "" || !strings.HasPrefix(errb, "error: cannot read "+missing) || !strings.HasSuffix(errb, "\nhint: mashctl doctor\n") {
+			t.Errorf("%v: %d %q %q", args, code, out, errb)
+		}
+	}
+	out, errb, code := h.run("endpoint", "list", "--json")
+	var j struct{ Error, Hint string }
+	if err := json.Unmarshal([]byte(out), &j); err != nil || code != 1 || errb != "" || j.Error != "cannot read "+missing || j.Hint != "mashctl doctor" {
+		t.Errorf("--json: %d %v %q %q", code, err, out, errb)
+	}
+}
+
+// With several servers listed and none answering, the sentence says so; one server reads as before.
+func TestServerDownSeveralServers(t *testing.T) {
+	h := downEnv(t)
+	list := "tls://127.0.0.1:1,tls://127.0.0.1:2"
+	h.env["MASH_SERVER"] = list
+	out, errb, code := h.run("endpoint", "list")
+	if want := "error: no server in " + list + " answered\nhint: mashctl doctor\n"; code != 1 || out != "" || errb != want {
+		t.Errorf("%d %q %q, want %q", code, out, errb, want)
+	}
+	h.env["MASH_SERVER"] = "tls://127.0.0.1:1"
+	if _, errb, _ := h.run("endpoint", "list"); errb != "error: the server at tls://127.0.0.1:1 did not answer\nhint: mashctl doctor\n" {
+		t.Errorf("one server: %q", errb)
+	}
+}
+
+// A long address or a long list never passes 80 columns in doctor, status or an endpoint verb.
+func TestServerDownLongListFits80Columns(t *testing.T) {
+	rawStderr = true // the helper unfolds stderr unless told not to
+	t.Cleanup(func() { rawStderr = false })
+	h := downEnv(t)
+	host := strings.Repeat("a-long-host-name.", 3) + "example.org"
+	one := "tls://" + host + ":1"
+	for _, url := range []string{one, one + ",tls://" + host + ":2," + "tls://" + host + ":3"} {
+		h.env["MASH_SERVER"] = url
+		for _, args := range [][]string{{"doctor"}, {"status"}, {"endpoint", "list"}} {
+			out, errb, _ := h.run(args...)
+			for _, l := range strings.Split(out+errb, "\n") {
+				// a command to paste or a bare address stays whole; a sentence is folded
+				if n := utf8.RuneCountInString(l); n > 80 && !strings.HasPrefix(strings.TrimSpace(l), "tls://") && !strings.HasPrefix(l, "hint: ") {
+					t.Errorf("%v: %d columns: %q", args, n, l)
+				}
 			}
 		}
 	}

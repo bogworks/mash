@@ -287,9 +287,6 @@ func doctorChecks(rep *doctorReport, env func(string) string, lookup config.Look
 	adm, ctx, closeAdmin, err := ctl.OpenAdmin("mashctl", cfg)
 	if err != nil {
 		msg := oneLine(err.Error())
-		if strings.Contains(msg, "uthorization violation") {
-			msg = "the server refused the admin credentials"
-		}
 		rep.add("sign-in", stateFail, msg, initFix)
 		return
 	}
@@ -326,8 +323,7 @@ func probe(cfg config.Config, server string, tlsReq []nats.Option) string {
 		nc.Close()
 		return ""
 	}
-	if errors.Is(err, nats.ErrAuthorization) || errors.Is(err, nats.ErrAuthExpired) ||
-		strings.Contains(strings.ToLower(err.Error()), "authorization violation") {
+	if natsauth.Refused(err) {
 		return ""
 	}
 	if isUnreachable(err) || strings.Contains(err.Error(), "no servers available") {

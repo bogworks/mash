@@ -649,11 +649,11 @@ func TestShowExitCodes(t *testing.T) {
 	s.env[policyapply.PolicyBucketEnv] = showBucketPattern
 	s.env["MASH_SERVER"] = "nats://127.0.0.1:1"
 	out, errb, code = s.run("policy", "show")
-	if code != 1 || out != "" || !strings.HasPrefix(errb, "error: cannot read the policy state: ") {
+	if code != 1 || out != "" || errb != "error: the server at nats://127.0.0.1:1 did not answer\nhint: mashctl doctor\n" {
 		t.Errorf("no server: exit %d\n%s\n%s", code, out, errb)
 	}
 	jout, _, code := s.run("policy", "show", "--json")
-	if code != 1 || !strings.Contains(jout, "cannot read the policy state") {
+	if code != 1 || !strings.Contains(jout, "the server at nats://127.0.0.1:1 did not answer") || !strings.Contains(jout, "mashctl doctor") {
 		t.Errorf("--json no server: exit %d\n%s", code, jout)
 	}
 }

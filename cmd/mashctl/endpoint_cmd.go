@@ -183,7 +183,7 @@ func failErr(err error) error {
 			return ce
 		}
 	}
-	if silent := serverSilentErr(err); silent != nil {
+	if silent := serverFailErr(err); silent != nil {
 		return silent
 	}
 	msg := err.Error()
