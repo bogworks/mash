@@ -138,7 +138,7 @@ func openPlanState(file string, env func(string) string, lookup config.Lookup) (
 		if !strings.HasPrefix(err.Error(), "mashctl: connect ") {
 			return cliframe.Failf("cannot read the policy state: %s", config.Clean(strings.TrimPrefix(err.Error(), "mashctl policy: ")))
 		}
-		return cliframe.Failf("no server reachable for %s: tried %s", cfg.Owner, triedServers(cfg)).
+		return cliframe.Failf("no server reachable for %s: tried %s\n  servers from %s", cfg.Owner, triedServers(cfg), serversSource(cfg)).
 			WithHint(offlineHint)
 	})
 }

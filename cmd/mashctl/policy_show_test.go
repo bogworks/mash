@@ -345,7 +345,7 @@ func TestShowHeadlineCountsOnlyServersOnTheGeneration(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d", code)
 	}
-	if !strings.HasPrefix(out, "policy for owner o: generation 2 pending on 2 of 3 servers (was 1)\n") {
+	if !strings.HasPrefix(out, "policy for owner o: generation 2 pending on 2 of 3 servers (was generation 1)\n") {
 		t.Errorf("headline:\n%s", out)
 	}
 	for _, want := range []string{"  nats1  generation 2  enforces the new rules\n", "  nats2  generation 1  still enforces the older rules\n", "  nats3  generation 2  enforces the new rules\n"} {
@@ -366,7 +366,7 @@ func TestShowUnreachableShowsLastSeenGeneration(t *testing.T) {
 	if !strings.Contains(out, "  nats2  unreachable (last seen at generation 1)\n") || strings.Contains(out, "nats2  generation") {
 		t.Errorf("nats2 is not shown as unreachable with its last generation:\n%s", out)
 	}
-	if !strings.HasPrefix(out, "policy for owner o: generation 2 pending on 1 of 2 servers (was 1)\n") {
+	if !strings.HasPrefix(out, "policy for owner o: generation 2 pending on 1 of 2 servers (was generation 1)\n") {
 		t.Errorf("headline:\n%s", out)
 	}
 	jout, _, _ := s.run("policy", "show", "--json")

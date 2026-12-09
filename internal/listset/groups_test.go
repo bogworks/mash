@@ -576,11 +576,11 @@ func TestDefeatedAllowWarning(t *testing.T) {
 		t.Fatalf("want two warnings (rule 1, exception 1), got %+v", got)
 	}
 	for _, n := range got {
-		if n.Level != LevelWarning || !strings.HasSuffix(n.Reason, "rule 2") {
+		if n.Level != LevelWarning || !strings.Contains(n.Reason, "rule 2") {
 			t.Errorf("warning %+v does not name the deny rule", n)
 		}
 	}
-	if got[1].Reason != "no mail: rule 2" {
+	if got[1].Reason != "rule 2 bars mail" {
 		t.Errorf("a deny of mail only must say so for an exception that covers mail and prompt: %q", got[1].Reason)
 	}
 	if !strings.HasPrefix(got[0].Entry, "rule 1") || !strings.HasPrefix(got[1].Entry, "exception 1") || !strings.Contains(got[0].Reason, "mail denied by") {

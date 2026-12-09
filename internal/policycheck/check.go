@@ -39,6 +39,8 @@ type Diag struct {
 	// Entry names what the diagnostic is about: "rule ops -> dev", "exception A -> B", "owner" or "file".
 	Entry string `json:"entry"`
 	Text  string `json:"text"`
+	// Context says more about this diagnostic, on an indented line under the headline.
+	Context string `json:"context,omitempty"`
 	// Note is the entry's own note from the file, shown on a context line.
 	Note string `json:"note,omitempty"`
 	// Hint is a line that can be typed as shown.
@@ -111,6 +113,9 @@ func (r Result) Lines(detail bool) []string {
 			continue
 		}
 		out = append(out, d.Headline())
+		if d.Context != "" {
+			out = append(out, "  "+d.Context)
+		}
 		if d.Note != "" {
 			out = append(out, noteLines(d.Note)...)
 		}
@@ -141,8 +146,8 @@ func noteLines(note string) []string {
 }
 
 type pend struct {
-	off        int
-	text, hint string
+	off             int
+	text, hint, ctx string // ctx is a context line under the headline
 }
 
 type checker struct {
@@ -442,7 +447,7 @@ func (c *checker) rule(i int, n *node) {
 		case v == nil || v.kind == 'x':
 			return ""
 		case v.kind != 's':
-			late = append(late, pend{v.off, fmt.Sprintf("%q must be a string", key), ""})
+			late = append(late, pend{v.off, fmt.Sprintf("%q must be a string", key), "", ""})
 			bad = true
 			cov[key] = true
 			return ""
@@ -453,20 +458,20 @@ func (c *checker) rule(i int, n *node) {
 	r.Effect = listset.RuleEffect(get("effect"))
 	if v := vals["verbs"]; v != nil && v.kind != 'x' {
 		if v.kind != 'a' {
-			late = append(late, pend{v.off, `"verbs" must be an array of verbs, such as ["mail", "prompt"]`, ""})
+			late = append(late, pend{v.off, `"verbs" must be an array of verbs, such as ["mail", "prompt"]`, "", ""})
 			bad = true
 			cov["verbs"] = true
 		}
 		skipped := false
 		for _, e := range v.elems {
 			if e.kind != 's' {
-				late = append(late, pend{e.off, `"verbs" holds only verb names, such as "mail"`, ""})
+				late = append(late, pend{e.off, `"verbs" holds only verb names, such as "mail"`, "", ""})
 				bad = true
 				skipped = true
 				continue
 			}
 			if slices.Contains(r.Verbs, listset.Verb(e.str)) {
-				late = append(late, pend{e.off, fmt.Sprintf("verb %q is listed twice; name each verb once", e.str), ""})
+				late = append(late, pend{e.off, fmt.Sprintf("verb %q is listed twice; name each verb once", e.str), "", ""})
 				bad = true
 				continue // not appended again, so the engine reports an unknown verb once
 			}
@@ -485,12 +490,12 @@ func (c *checker) rule(i int, n *node) {
 		if first, _, dotted := strings.Cut(side.val, "."); dotted && c.ownerOK {
 			v := vals[side.key]
 			if first != c.g.Owner {
-				late = append(late, pend{n.off, "crosses owners: not yet", ""})
+				late = append(late, pend{n.off, "cross-owner: unsupported", "", "remove this rule; rules across owners are not in this release"})
 				bad = true
 				cov[side.key] = true
 			} else {
-				late = append(late, pend{v.off, fmt.Sprintf("%q is a group, not an address", side.key),
-					fmt.Sprintf(`exception: {"from":"%[1]s.ops.alice","to":"%[1]s.dev.bob","effect":"allow"}`, c.g.Owner)})
+				late = append(late, pend{v.off, fmt.Sprintf("%q must name a group", side.key), "",
+					`for one endpoint, add an exception to "exceptions"`})
 				bad = true
 				cov[side.key] = true
 			}
@@ -501,6 +506,7 @@ func (c *checker) rule(i int, n *node) {
 	}
 	for _, p := range late {
 		c.add(p.off, Error, label, p.text, r.Note, p.hint)
+		c.diags[len(c.diags)-1].Context = p.ctx
 	}
 	c.g.Rules = append(c.g.Rules, r)
 	c.ruleNote, c.ruleLabel, c.ruleBad = append(c.ruleNote, r.Note), append(c.ruleLabel, label), append(c.ruleBad, bad)
@@ -526,7 +532,7 @@ func (c *checker) exception(i int, n *node) {
 		case v == nil || v.kind == 'x':
 			return ""
 		case v.kind != 's':
-			late = append(late, pend{v.off, fmt.Sprintf("%q must be a string", key), ""})
+			late = append(late, pend{v.off, fmt.Sprintf("%q must be a string", key), "", ""})
 			bad = true
 			cov[key] = true
 			return ""
@@ -543,7 +549,7 @@ func (c *checker) exception(i int, n *node) {
 		for _, side := range []struct{ key, addr string }{{"from", e.From}, {"to", e.To}} {
 			if parts := strings.Split(side.addr, "."); len(parts) == 3 && parts[0] != c.g.Owner {
 				if !crossed {
-					late = append(late, pend{n.off, "crosses owners: not yet", ""})
+					late = append(late, pend{n.off, "cross-owner: unsupported", "", "remove this exception; rules across owners are not in this release"})
 				}
 				crossed = true
 				bad = true
@@ -558,6 +564,7 @@ func (c *checker) exception(i int, n *node) {
 	}
 	for _, p := range late {
 		c.add(p.off, Error, label, p.text, e.Note, p.hint)
+		c.diags[len(c.diags)-1].Context = p.ctx
 	}
 	c.g.Exceptions = append(c.g.Exceptions, e)
 	c.excNote, c.excLabel, c.excBad = append(c.excNote, e.Note), append(c.excLabel, label), append(c.excBad, bad)

@@ -140,7 +140,8 @@ func TestPolicyCheck3bExamples(t *testing.T) {
 	out, errb, code := p.run("policy", "check", "bad.json")
 	wantLines := []string{
 		`bad.json:5:7: error: rule ops -> dev: unknown field "verb"; use "verbs"`,
-		`bad.json:9:5: error: acme.ops.alice -> globex.ops.zoe: crosses owners: not yet`,
+		`bad.json:9:5: error: acme.ops.alice -> globex.ops.zoe: cross-owner: unsupported`,
+		`  remove this exception; rules across owners are not in this release`,
 		`  note: "shared on-call bridge"`,
 		`bad.json:13:3: error: file: unknown field "x"`,
 	}
@@ -151,7 +152,7 @@ func TestPolicyCheck3bExamples(t *testing.T) {
 	_, errb, code = p.run("policy", "check", "notes.json")
 	wantLines = []string{
 		`notes.json:6:5: warning: rule ops -> dev: mail repeated; ignored`,
-		`notes.json:10:5: warning: allow acme.dev.bob -> acme.ops.alice: no mail: rule 3`,
+		`notes.json:10:5: warning: allow acme.dev.bob -> acme.ops.alice: rule 3 bars mail`,
 		`notes.json:11:5: warning: allow acme.dev.carol -> acme.ops.dave: deny wins`,
 	}
 	// The wording of the second line is the engine's; the lines and their positions are the contract's.
@@ -214,7 +215,7 @@ func TestStdoutStderrSplitAndLinesUnder80Cols(t *testing.T) {
 	// a hint goes to stderr as a hint: line
 	p.file("rule.json", strings.Replace(policyGood, `"from": "ops"`, `"from": "acme.ops"`, 1))
 	out, errb, code := p.run("policy", "check", "rule.json")
-	if code != 1 || !strings.Contains(errb, "\nhint: exception: {") || strings.Contains(out, "hint") {
+	if code != 1 || !strings.Contains(errb, "\n  for one endpoint, add an exception") || strings.Contains(errb, "hint") || strings.Contains(out, "hint") {
 		t.Errorf("exit %d\nstdout %q\nstderr %q", code, out, errb)
 	}
 }
