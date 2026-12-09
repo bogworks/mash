@@ -38,6 +38,8 @@ func TestFinishOutcomes(t *testing.T) {
 			outcome: "dry-run", stdout: []string{"nothing was changed\n"}},
 		{name: "nothing pending", err: fmt.Errorf("%w", policyapply.ErrNothingPending), code: 1, outcome: "refused",
 			stderr: []string{"not applied: no generation is pending; nothing to finish\n"}},
+		{name: "pending changed", err: fmt.Errorf("%w: generation 2 was pending, now generation 3", policyapply.ErrPendingChanged), code: 1, outcome: "conflict",
+			stderr: []string{"not applied: the pending generation changed while finishing; run apply --finish again; nothing was changed\n"}},
 		{name: "not stored", err: policyapply.ErrPendingNotStored, code: 1, outcome: "refused",
 			stderr: []string{"not applied: a generation is pending but the file that made it is not stored; nothing was changed\n",
 				"hint: apply the file that made it: mashctl policy apply FILE\n"}},

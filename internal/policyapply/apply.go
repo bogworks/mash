@@ -337,8 +337,15 @@ var ErrNothingPending = errors.New("no generation is pending: nothing to finish"
 // set for it (it was written before they were kept): the person resubmits the file with apply.
 var ErrPendingNotStored = errors.New("the pending generation's list set is not stored")
 
+// ErrPendingChanged is matched by the error Finish returns when the pending generation is not the one the caller built
+// its deps for: another process committed or replaced it between the caller's read and Finish's.
+var ErrPendingChanged = errors.New("the pending generation changed while finishing; run apply --finish again")
+
 // FinishRequest is `apply --finish`.
 type FinishRequest struct {
+	// Pending, when set, is the pending record the caller built its deps for; Finish refuses with ErrPendingChanged
+	// if the ledger now holds another.
+	Pending *listset.Record
 	// DryRun plans and stops, as ApplyRequest.DryRun.
 	DryRun bool
 	// OnPlan, if set, gets the plan before the lock and the push.
@@ -384,6 +391,9 @@ func Finish(ctx context.Context, req FinishRequest, deps ApplyDeps) (Status, err
 	if err != nil {
 		return Status{}, err
 	}
+	if req.Pending != nil && *req.Pending != pend {
+		return Status{}, fmt.Errorf("%w: generation %d was pending, now generation %d", ErrPendingChanged, req.Pending.Generation, pend.Generation)
+	}
 	// Bound to the generation the pending one was made on: if another process commits it, or a later one, in between,
 	// Apply refuses (ErrExpectGeneration) instead of applying the old list set over a newer policy.
 	prior := pend.Generation - 1
@@ -394,8 +404,11 @@ func Finish(ctx context.Context, req FinishRequest, deps ApplyDeps) (Status, err
 // loaded the account and holds it in its store) stands. A server that applies another record is then judged by what it
 // holds now: after a real apply the gate revokes its probe and witness credentials, which pushes a newer account JWT
 // (new jti and iat, more revocations). Such a server is proved when its JWT verifies from an accepted issuer and
-// HoldsCommitted(held, tok): every other claim is equal and every revocation tok has is kept. A server that is not
-// proved says why.
+// HoldsCommitted(held, tok): every other claim is equal and every revocation tok has is kept. A server that has not
+// loaded the account (it holds nothing on the JWT read) holds its record in its store, and a lookup reply cannot be
+// paired with a server, so such servers are proved by the stored records only under the count rule of the proof of the
+// write: exactly as many replies as judged servers and every reply passes the same judgement; they are then proved
+// ByStored. A server that is not proved says why.
 func proveHeld(ctx context.Context, deps ApplyDeps, tok string, set apply.ServerSet) (apply.WriteProof, error) {
 	p, err := ProveWrite(ctx, deps.Cluster, deps.Account, tok, set.Servers, deps.Trust)
 	if err != nil {
@@ -408,13 +421,20 @@ func proveHeld(ctx context.Context, deps ApplyDeps, tok string, set apply.Server
 	if err != nil {
 		return apply.WriteProof{}, fmt.Errorf("read account JWTs: %w", err)
 	}
+	var idle []string // not proved and no record on the JWT read: did not answer, or has not loaded the account
 	for _, n := range set.Names {
-		if _, bad := p.NotProved[n]; !bad {
+		why, bad := p.NotProved[n]
+		if !bad {
 			continue
 		}
 		held := jwts[n]
 		if held == "" {
-			continue // did not answer, or has not loaded the account and its stored record is not the in-force one
+			// Only a server the write proof found has not loaded the account has a stored record to judge; one that
+			// did not answer, or answered with an error, stays not proved.
+			if strings.HasPrefix(why, "has not loaded the account") {
+				idle = append(idle, n)
+			}
+			continue
 		}
 		got, derr := apply.VerifyAccountJWT(held, deps.Account, deps.Trust)
 		if derr != nil {
@@ -427,6 +447,27 @@ func proveHeld(ctx context.Context, deps ApplyDeps, tok string, set apply.Server
 		}
 		delete(p.NotProved, n)
 		p.ByApplied = append(p.ByApplied, n)
+	}
+	if len(idle) == 0 {
+		return p, nil
+	}
+	// A lookup error leaves them as they are. More replies than judged servers is an unidentified responder (as in the
+	// proof of the write): no stored record is then tied to the idle server.
+	stored, lerr := deps.Cluster.LookupAll(ctx, deps.Account, apply.LookupFullWindow) // the full window: a reply never stops it early
+	if lerr != nil || len(stored) != len(set.Names) {
+		return p, nil
+	}
+	for _, r := range stored {
+		if _, derr := apply.VerifyAccountJWT(r, deps.Account, deps.Trust); derr != nil {
+			return p, nil
+		}
+		if ok, _ := HoldsCommitted(r, tok); !ok {
+			return p, nil
+		}
+	}
+	for _, n := range idle {
+		delete(p.NotProved, n)
+		p.ByStored = append(p.ByStored, n)
 	}
 	return p, nil
 }
