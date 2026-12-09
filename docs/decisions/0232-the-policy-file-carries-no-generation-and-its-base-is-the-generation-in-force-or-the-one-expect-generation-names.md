@@ -34,7 +34,7 @@ Chosen option: the second.
   that plus one.
 * With `--expect-generation N`, apply refuses before any other work if N is not the generation in force.
 * A generation that moves between the read and the commit is refused (compare-and-commit): "generation N was applied
-  by someone else during this run".
+  by another run" (r9.5 shortened the wording to fit 80 columns; the rule is unchanged).
 * The three digests and their rules from ADR 0098 are unchanged.
 
 ### Consequences
