@@ -95,29 +95,51 @@
    "exit": 0,
    "issue": "#2314",
    "verbatim": true,
-   "note": "REQ-008 cutoff: plan exits 0; only what will stop apply begins `warning: apply will stop:` (REQ-012 words). The pair lines and both hints are context under 80 columns; each hint is a command or JSON that can be typed as shown. stdout is the ordinary plan text. The headline sentence is one line however long (REQ-012: a headline is one line so `grep` finds it whole); context and hint lines are under 80 columns."
+   "note": "REQ-008 cutoff: plan exits 0; only what will stop apply begins `warning: apply will stop:` (REQ-012 words). The pair lines and both hints are context under 80 columns; each hint is a command or JSON that can be typed as shown. stdout is the ordinary plan text. No line passes 80 columns (standing order 18)."
   },
   {
    "id": "policy-plan-pending-other-file",
    "where": "mashctl policy plan",
    "case": "A generation is pending, made from another file",
-   "text": "warning: apply will stop: generation 2 is pending, made from another file; finish it first: mashctl policy apply --finish",
+   "text": "warning: apply will stop: generation 2 is pending from another file\nhint: finish it first: mashctl policy apply --finish",
    "stream": "stderr",
    "exit": 0,
    "issue": "#2314",
    "verbatim": true,
-   "note": "REQ-012: plan exits 0 and warns that apply will stop. The hint points to finishing the pending generation, never to applying the proposed file. A file that compiles to the policy in force is not stopped by it. The headline sentence is one line however long (REQ-012: a headline is one line so `grep` finds it whole); context and hint lines are under 80 columns."
+   "note": "REQ-012: plan exits 0 and warns that apply will stop. The hint points to finishing the pending generation, never to applying the proposed file. A file that compiles to the policy in force is not stopped by it. No line passes 80 columns (standing order 18)."
   },
   {
    "id": "policy-plan-refused",
    "where": "mashctl policy plan",
    "case": "The file is refused by a check",
-   "text": "  [check] rule 1: it reaches nobody\nerror: policy.json is refused; nothing was changed\nhint: remove exceptions from the policy file, or delete endpoints you no longer use: mashctl endpoint delete NAME",
+   "text": "  [check] rule 1: it reaches nobody\nerror: policy.json is refused; nothing was changed\nhint: remove exceptions, or delete endpoints you no longer use:\n  mashctl endpoint delete NAME",
    "stream": "stderr",
    "exit": 1,
    "issue": "#2314",
    "verbatim": true,
-   "note": "REQ-012: a refusal is exit 1, nothing on stdout, nothing changed. The `[stage] entry: reason` lines come first, then the `error:` headline. The hint is the one the code prints for every plan refusal, check refusals included; it fits a size refusal better (the lead may want it by stage). The `[size]` stage lines run over 80 columns and are not shown (see the report). The headline sentence is one line however long (REQ-012: a headline is one line so `grep` finds it whole); context and hint lines are under 80 columns."
+   "note": "REQ-012: a refusal is exit 1, nothing on stdout, nothing changed. The `[stage] entry: reason` lines come first, then the `error:` headline. The hint is the one the code prints for every plan refusal, check refusals included; its command is on its own line, as the cutoff hint's is. The size and inbox refusals are the two items below. No line passes 80 columns (standing order 18)."
+  },
+  {
+   "id": "policy-plan-refused-size",
+   "where": "mashctl policy plan",
+   "case": "The file is refused on size: a sender's connect line is too long",
+   "text": "  [size] sender o.ops.alice, server \"nats1\": its connect line would be 4300\n    bytes, over the 4096 byte limit (user JWT 3954 plus 346 of options)\nerror: policy.json is refused; nothing was changed\nhint: remove exceptions, or delete endpoints you no longer use:\n  mashctl endpoint delete NAME",
+   "stream": "stderr",
+   "exit": 1,
+   "issue": "#2314",
+   "verbatim": true,
+   "note": "REQ-012 and ADR 0062: a sender whose user JWT, with the 346 bytes of connect options, would not fit a server's connect line (4096 bytes by default) is refused before anything is pushed; exit 1, nothing on stdout, nothing changed. The `[size]` line is context: it wraps at 79 columns with a 4-space continuation. No line passes 80 columns (standing order 18). When the account JWT itself is over the limit the headline is the contract's `the account that holds OWNER is full (needs N KiB of LIMIT KiB)` line instead. `apply` prints the same `[size]` line under `not applied: policy.json refused; nothing was changed`."
+  },
+  {
+   "id": "policy-plan-refused-inbox",
+   "where": "mashctl policy plan",
+   "case": "The file adds an address that has no inbox, or whose inbox is suspended",
+   "text": "  [inbox] inbox: o.ops.alice: its inbox is suspended; resume it first (mashctl\n    endpoint resume ADDRESS). The change was refused and nothing was pushed.\n  [inbox] inbox: o.dev.bob: no inbox yet. Make its endpoint first with\n    `mashctl endpoint create`; the apply does not. The change was refused and\n    nothing was pushed.\nerror: policy.json is refused; nothing was changed\nhint: remove exceptions, or delete endpoints you no longer use:\n  mashctl endpoint delete NAME",
+   "stream": "stderr",
+   "exit": 1,
+   "issue": "#2314",
+   "verbatim": true,
+   "note": "REQ-012: a change that adds an address with no inbox yet, or a suspended one, is refused before anything is pushed (ADR 0122); exit 1, nothing on stdout, nothing changed. A suspended inbox is named first, then a missing one; up to three addresses are named, the rest counted (`and 2 more`). `apply` prints the same two lines under `not applied: policy.json refused; nothing was changed`. No line passes 80 columns (standing order 18)."
   },
   {
    "id": "policy-apply-applied",
@@ -145,12 +167,12 @@
    "id": "policy-apply-cutoff-stop",
    "where": "mashctl policy apply",
    "case": "Recent mail would be cut off",
-   "text": "not applied: 1 pair mailed in the last 7 days would lose mail; nothing was changed\n  o.ops.dave -> o.dev.bob    3 messages; no rule lets ops mail dev\nhint: to keep that mail, add this to \"exceptions\" in cut.json:\n  { \"from\": \"o.ops.dave\", \"to\": \"o.dev.bob\", \"effect\": \"allow\" }\nhint: to cut it off anyway, run:\n  mashctl policy apply cut.json --block-recent-senders",
+   "text": "not applied: 1 pair mailed recently would lose mail; nothing was changed\n  o.ops.dave -> o.dev.bob    3 messages; no rule lets ops mail dev\nhint: to keep that mail, add this to \"exceptions\" in cut.json:\n  { \"from\": \"o.ops.dave\", \"to\": \"o.dev.bob\", \"effect\": \"allow\" }\nhint: to cut it off anyway, run:\n  mashctl policy apply cut.json --block-recent-senders",
    "stream": "stderr",
    "exit": 1,
    "issue": "#2314",
    "verbatim": true,
-   "note": "REQ-008 and REQ-012: `not applied:` begins a stop that pushed nothing; exit 1; the plan was printed on stdout before it. With --block-recent-senders apply goes on and prints `cut off: FROM -> TO, mail; its N messages stay` lines. The headline sentence is one line however long (REQ-012: a headline is one line so `grep` finds it whole); context and hint lines are under 80 columns."
+   "note": "REQ-008 and REQ-012: `not applied:` begins a stop that pushed nothing; exit 1; the plan was printed on stdout before it. With --block-recent-senders apply goes on and prints `cut off: FROM -> TO, mail; its N messages stay` lines. No line passes 80 columns (standing order 18)."
   },
   {
    "id": "policy-apply-refused",
@@ -161,29 +183,29 @@
    "exit": 1,
    "issue": "#2314",
    "verbatim": true,
-   "note": "REQ-012: the refusal outcome (`--json`: outcome `refused`): nothing pushed, exit 1. The plan text is on stdout first. The headline sentence is one line however long (REQ-012: a headline is one line so `grep` finds it whole); context and hint lines are under 80 columns."
+   "note": "REQ-012: the refusal outcome (`--json`: outcome `refused`): nothing pushed, exit 1. The plan text is on stdout first. No line passes 80 columns (standing order 18)."
   },
   {
    "id": "policy-apply-expect-generation-stale",
    "where": "mashctl policy apply",
    "case": "--expect-generation is stale",
-   "text": "not applied: generation 1 is in force, not generation 5 as --expect-generation says; nothing was changed\nhint: see what changed: mashctl policy plan policy.json",
+   "text": "not applied: generation 1 is in force, expected 5; nothing was changed\nhint: see what changed: mashctl policy plan policy.json",
    "stream": "stderr",
    "exit": 1,
    "issue": "#2314",
    "verbatim": true,
-   "note": "REQ-012 and ADR 0232: answered before the plan, the file checks and the cutoff stop; stdout is empty. `--json` outcome is `conflict`. With nothing in force the headline says `no policy is in force, not generation N`. The headline sentence is one line however long (REQ-012: a headline is one line so `grep` finds it whole); context and hint lines are under 80 columns."
+   "note": "REQ-012 and ADR 0232: answered before the plan, the file checks and the cutoff stop; stdout is empty. `--json` outcome is `conflict`. With nothing in force the headline says `no policy is in force, not generation N`. No line passes 80 columns (standing order 18)."
   },
   {
    "id": "policy-apply-pending-other-file",
    "where": "mashctl policy apply",
    "case": "A generation is pending, made from another file",
-   "text": "not applied: a generation is pending, made from another file; nothing was changed\nhint: finish it first: mashctl policy apply --finish",
+   "text": "not applied: a generation is pending from another file; nothing was changed\nhint: finish it first: mashctl policy apply --finish",
    "stream": "stderr",
    "exit": 1,
    "issue": "#2314",
    "verbatim": true,
-   "note": "REQ-012: the hint names the command that finishes the pending generation. Plan warns of the same stop ahead of time (policy-plan-pending-other-file). The headline sentence is one line however long (REQ-012: a headline is one line so `grep` finds it whole); context and hint lines are under 80 columns."
+   "note": "REQ-012: the hint names the command that finishes the pending generation. Plan warns of the same stop ahead of time (policy-plan-pending-other-file). No line passes 80 columns (standing order 18)."
   },
   {
    "id": "policy-apply-partial",
@@ -194,7 +216,7 @@
    "exit": 1,
    "issue": "#2314",
    "verbatim": true,
-   "note": "REQ-012: `error:` because something changed; the generation is pending; `--json` outcome `partial`. The plan is on stdout first. The headline sentence is one line however long (REQ-012: a headline is one line so `grep` finds it whole); context and hint lines are under 80 columns."
+   "note": "REQ-012: `error:` because something changed; the generation is pending; `--json` outcome `partial`. The plan is on stdout first. No line passes 80 columns (standing order 18)."
   },
   {
    "id": "policy-apply-finish-ok",
@@ -216,18 +238,18 @@
    "exit": 1,
    "issue": "#2314",
    "verbatim": true,
-   "note": "REQ-012: exit 1, `--json` outcome `refused`. The headline sentence is one line however long (REQ-012: a headline is one line so `grep` finds it whole); context and hint lines are under 80 columns."
+   "note": "REQ-012: exit 1, `--json` outcome `refused`. No line passes 80 columns (standing order 18)."
   },
   {
    "id": "policy-apply-finish-not-stored",
    "where": "mashctl policy apply --finish",
    "case": "The file that made the pending generation is not stored",
-   "text": "not applied: a generation is pending but the file that made it is not stored; nothing was changed\nhint: apply the file that made it: mashctl policy apply FILE",
+   "text": "not applied: the pending generation's file is not stored; nothing was changed\nhint: apply the file that made it: mashctl policy apply FILE",
    "stream": "stderr",
    "exit": 1,
    "issue": "#2314",
    "verbatim": true,
-   "note": "REQ-012: exit 1, `--json` outcome `refused`. FILE is the program's own placeholder: the hint tells the operator to give the file. The headline sentence is one line however long (REQ-012: a headline is one line so `grep` finds it whole); context and hint lines are under 80 columns."
+   "note": "REQ-012: exit 1, `--json` outcome `refused`. FILE is the program's own placeholder: the hint tells the operator to give the file. No line passes 80 columns (standing order 18)."
   }
  ],
  "rules_next": []
