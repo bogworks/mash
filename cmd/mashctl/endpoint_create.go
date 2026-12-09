@@ -81,23 +81,23 @@ func epErrOf(addr sap.Address, code, detail string) *cliframe.Error {
 	}
 	switch code {
 	case enroll.CodeAddressTaken:
-		return cliframe.Failf("%s already exists", addr)
+		return pathFail("%s already exists", "the endpoint already exists", addr.String())
 	case enroll.CodeKeyRetired:
-		return cliframe.Failf("%s was deleted and its address cannot be used again", addr)
+		return pathFail("%s was deleted and its address cannot be used again", "the endpoint was deleted and its address cannot be used again", addr.String())
 	case "endpoint_missing":
-		return cliframe.Failf("no endpoint %s", addr).WithHint("mashctl endpoint list")
+		return pathFail("no endpoint %s", "no endpoint", addr.String()).WithHint("mashctl endpoint list")
 	}
 	// A remedy that is a command goes to the hint line.
 	for _, sep := range []string{"; make a new key with: ", "; make one with: "} {
 		if i := strings.Index(detail, sep); i > 0 {
-			return cliframe.Failf("%s", detail[:i]).WithHint(detail[i+len(sep):])
+			return pathHeadline(cliframe.Failf("%s", detail[:i])).WithHint(detail[i+len(sep):])
 		}
 	}
 	switch code {
 	case enroll.CodeKeyRevoked, enroll.CodePublicKeyIssued:
 		return cliframe.Failf("%s", detail).WithHint("mash key create --out NAME.seed")
 	}
-	return cliframe.Failf("%s", detail)
+	return pathHeadline(cliframe.Failf("%s", detail))
 }
 
 func (r *epRefusal) err(addr sap.Address) error { return epErrOf(addr, r.Code, r.Detail) }
@@ -247,21 +247,21 @@ func epPrint(w io.Writer, verb string, t epTarget, res epResult, detail, jsonOut
 	}
 	switch {
 	case res.planned && verb == "create":
-		fmt.Fprintf(w, "Would create endpoint %s\n", name)
+		fmt.Fprintln(w, headName("Would create endpoint", name))
 		return
 	case res.planned:
-		fmt.Fprintf(w, "Would reissue credentials for %s\n", name)
+		fmt.Fprintln(w, headName("Would reissue credentials for", name))
 		return
 	case verb == "create":
-		fmt.Fprintf(w, "Created endpoint %s\n", name)
+		fmt.Fprintln(w, headName("Created endpoint", name))
 	default:
-		fmt.Fprintf(w, "Reissued credentials for %s\n", name)
+		fmt.Fprintln(w, headName("Reissued credentials for", name))
 	}
 	var rows []cliframe.Row
 	if t.join {
 		rows = append(rows, cliframe.Row{Label: "Join file", Value: t.outPath})
 	} else if verb == "create" {
-		fmt.Fprintf(w, "Credentials: %s\n", t.outPath)
+		fmt.Fprintln(w, cliframe.Block(cliframe.Row{Label: "Credentials", Value: t.outPath}))
 		// the creds are installed here: the second line is for a person who starts the session themselves, and that session
 		// finds the creds only in the folder they went to, so a folder other than the one mash uses by default is named; when
 		// something else starts sessions on this endpoint, nothing more is needed
@@ -286,11 +286,11 @@ func runEndpointCreate(args []string, g cliframe.Global, env func(string) string
 	}
 	in, err := parseEpInput(endpointCreateSpec, args)
 	if err != nil {
-		return cliframe.Report(stdout, stderr, err, jsonRequested(args, "--out", "--public-key"))
+		return cliframe.ReportFold(stdout, stderr, err, jsonRequested(args, "--out", "--public-key"))
 	}
 	t, res, err := epCreate(&in, env, lookup, stderr)
 	if err != nil {
-		return cliframe.Report(stdout, stderr, err, in.json)
+		return cliframe.ReportFold(stdout, stderr, err, in.json)
 	}
 	epPrint(stdout, "create", t, res, false, in.json)
 	return 0
@@ -313,7 +313,7 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 	}
 	// partial is an error after the endpoint was recorded: what is left is done by running the same command again.
 	partial := func(msg string) (epTarget, epResult, error) {
-		return t, epResult{}, cliframe.Failf("%s", msg).WithHint(t.again)
+		return t, epResult{}, pathHeadline(cliframe.Failf("%s", msg)).WithHint(t.again)
 	}
 
 	// A same-host run killed after it staged its key finds the pending file: it is the key to finish with.

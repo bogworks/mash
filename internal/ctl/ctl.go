@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	madmin "github.com/bogworks/mash/internal/admin"
+	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/store"
 )
@@ -230,7 +231,7 @@ func MarkRevoked(ctx context.Context, a *madmin.Admin, user string, at time.Time
 	if err == nil || errors.Is(err, madmin.ErrNotRecorded) {
 		return
 	}
-	fmt.Fprintf(stderr, "warning: user key %s... is revoked, but the issue record was not updated with it: %v\n", ShortKey(user), err)
+	fmt.Fprintln(stderr, cliframe.Fold(fmt.Sprintf("warning: user key %s... is revoked, but the issue record was not updated with it: %v", ShortKey(user), err)))
 }
 
 // RevokeTarget is a user key about to be revoked and the name to show for it in messages ("" shows the short key).
@@ -264,7 +265,7 @@ func CheckNotFutureIssued(ctx context.Context, a *madmin.Admin, targets []Revoke
 			return fmt.Errorf("user key %s...: its issue record could not be read (%v), so a future-dated credential cannot be ruled out; retry, and if the record is damaged restore it with `mashctl endpoint reissue <address>` (the same key is recorded again); nothing was changed", ShortKey(t.Key), err)
 		}
 		if !found {
-			fmt.Fprintf(stderr, "warning: user key %s... has no issue record, so a future-dated credential cannot be ruled out; revoking anyway\n", ShortKey(t.Key))
+			fmt.Fprintln(stderr, cliframe.Fold(fmt.Sprintf("warning: user key %s... has no issue record, so a future-dated credential cannot be ruled out; revoking anyway", ShortKey(t.Key))))
 			continue
 		}
 		who := t.Name

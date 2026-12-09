@@ -290,7 +290,7 @@ func applyMetaEdit(rt *epRuntime, result any) error {
 		return err
 	}
 	for _, w := range c.warnings {
-		fmt.Fprintf(rt.stderr, "warning: %s\n", w)
+		fmt.Fprintln(rt.stderr, cliframe.Fold("warning: "+w))
 	}
 	dry := rt.in.flags["--dry-run"]
 	if !dry && !c.empty() {
@@ -311,11 +311,11 @@ func applyMetaEdit(rt *epRuntime, result any) error {
 	}
 	switch {
 	case c.empty():
-		fmt.Fprintf(rt.stdout, "Nothing to change on endpoint %s\n", addr)
+		fmt.Fprintln(rt.stdout, headName("Nothing to change on endpoint", addr.String()))
 	case dry:
-		fmt.Fprintf(rt.stdout, "Would update endpoint %s: %s\nNothing was changed.\n", addr, config.Clean(strings.Join(c.what, ", ")))
+		fmt.Fprintf(rt.stdout, "%s\nNothing was changed.\n", headNameBody("Would update endpoint", addr.String(), config.Clean(strings.Join(c.what, ", "))))
 	default:
-		fmt.Fprintf(rt.stdout, "Updated endpoint %s\n", addr)
+		fmt.Fprintln(rt.stdout, headName("Updated endpoint", addr.String()))
 	}
 	return nil
 }

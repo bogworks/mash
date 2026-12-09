@@ -53,7 +53,7 @@ func TestSkipEncryptionMashctlRefusesOldNamesAndBadValues(t *testing.T) {
 		e.env[tc.key] = tc.val
 		for _, args := range [][]string{{"endpoint", "list"}, {"doctor"}, {"status"}} {
 			out, errb, code := e.run(args...)
-			if code != 1 || !strings.Contains(strings.ReplaceAll(out+errb, `\"`, `"`), tc.want) {
+			if code != 1 || !strings.Contains(strings.ReplaceAll(unfold(out+errb), `\"`, `"`), tc.want) {
 				t.Errorf("%s=%s %v: exit %d, want 1 with %q: %q %q", tc.key, tc.val, args, code, tc.want, out, errb)
 			}
 		}
@@ -67,7 +67,7 @@ func TestSkipEncryptionMashctlRefusesOldNamesAndBadValues(t *testing.T) {
 	}
 	e.env["MASH_CONFIG_DIR"] = dir
 	_, errb, code := e.run("endpoint", "list")
-	if want := "error: insecure_plaintext in config.json is no longer read; set " + skipVar + "=1 instead"; code != 1 || !strings.Contains(errb, want) {
+	if want := "error: insecure_plaintext in config.json is no longer read; set " + skipVar + "=1 instead"; code != 1 || !strings.Contains(unfold(errb), want) {
 		t.Errorf("old config key: exit %d, want 1 with %q: %q", code, want, errb)
 	}
 }
@@ -97,7 +97,7 @@ func TestSkipEncryptionMashctlEntryPoint(t *testing.T) {
 		e.env[tc.key] = tc.val
 		for _, args := range [][]string{{"version"}, {"version", "--json"}, {"help"}, {"--help"}, {"-h"}, {"limits", "--help"}} {
 			out, errb, code := e.run(args...)
-			if code != 1 || !strings.Contains(strings.ReplaceAll(out+errb, `\"`, `"`), tc.want) {
+			if code != 1 || !strings.Contains(strings.ReplaceAll(unfold(out+errb), `\"`, `"`), tc.want) {
 				t.Errorf("%s=%s %v: exit %d, want 1 with %q: %q %q", tc.key, tc.val, args, code, tc.want, out, errb)
 			}
 		}
@@ -145,7 +145,7 @@ func TestSkipEncryptionMashctlWarnsBeforeArgumentHandling(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct{ key, val, hint string }{
-		{"MASH_INSECURE_PLAINTEXT", "1", "hint: unset MASH_INSECURE_PLAINTEXT; use " + skipVar + "=1\n"},
+		{"MASH_INSECURE_PLAINTEXT", "1", "hint: unset MASH_INSECURE_PLAINTEXT\n"},
 		{skipVar, "yes", "hint: set " + skipVar + "=1 or unset it\n"},
 	} {
 		e.env[skipVar] = ""

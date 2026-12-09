@@ -206,7 +206,8 @@ func (r doctorReport) hint() string {
 func (r doctorReport) writeText(w, hintW io.Writer) {
 	for _, c := range r.Checks {
 		// a detail of several lines continues under the detail column (11 + 6)
-		detail := strings.ReplaceAll(c.Detail, "\n", "\n"+strings.Repeat(" ", 17))
+		// and folds at the 63 columns that are left of the name and state columns
+		detail := strings.ReplaceAll(cliframe.FoldAt(c.Detail, detailWidth, ""), "\n", "\n"+strings.Repeat(" ", 17))
 		fmt.Fprintln(w, strings.TrimRight(fmt.Sprintf("%-11s%-6s%s", c.Name, doctorWord(c.State), detail), " "))
 	}
 	fmt.Fprintf(w, "\n%s\n", r.summary())
@@ -221,7 +222,7 @@ func runDoctor(args []string, g cliframe.Global, env func(string) string, lookup
 	in, err := parseEpInput(doctorSpec, args)
 	jsonOut := in.json || g.JSON
 	if err != nil {
-		return cliframe.Report(stdout, stderr, err, jsonRequested(args))
+		return cliframe.ReportFold(stdout, stderr, err, jsonRequested(args))
 	}
 	rep := doctorReport{Checks: []doctorCheck{}}
 	doctorChecks(&rep, env, lookup, in.flags["--audit-users"])

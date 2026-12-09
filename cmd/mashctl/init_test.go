@@ -474,7 +474,7 @@ func TestInitSetupFileErrors(t *testing.T) {
 		before := tree(t, a.root)
 		path := a.setupPath()
 		out, errb, code := a.run("init", "--config", path)
-		if want := "error: " + path + ": missing key " + k + "\n"; code != 1 || out != "" || errb != want {
+		if want := setupErr(path, "missing key "+k) + "\n"; code != 1 || out != "" || errb != want {
 			t.Errorf("missing %s: %d %q %q", k, code, out, errb)
 		}
 		sameTree(t, before, tree(t, a.root))
@@ -482,7 +482,7 @@ func TestInitSetupFileErrors(t *testing.T) {
 	}
 	a.vals["frobnicate"] = "x"
 	path := a.setupPath()
-	if out, errb, code := a.run("init", "--config", path); code != 1 || out != "" || errb != "error: "+path+": 1 key is not one of the setup keys (the name is not shown): the setup keys are servers, ca, owner, admin_creds, system_creds, operator_key, account_key, signing_key\n" || strings.Contains(errb, "frobnicate") {
+	if out, errb, code := a.run("init", "--config", path); code != 1 || out != "" || errb != setupErr(path, "1 key is not one of the setup keys (the name is not shown): the setup keys are servers, ca, owner, admin_creds, system_creds, operator_key, account_key, signing_key")+"\n" || strings.Contains(errb, "frobnicate") {
 		t.Errorf("unknown key: %d %q %q", code, out, errb)
 	}
 	delete(a.vals, "frobnicate")
@@ -501,7 +501,7 @@ func TestInitSetupFileErrors(t *testing.T) {
 	}
 	notYAML := filepath.Join(a.root, "in", "junk.yaml")
 	os.WriteFile(notYAML, []byte("servers: [\n"), 0o600)
-	if _, errb, code := a.run("init", "--config", notYAML); code != 1 || !strings.HasPrefix(errb, "error: "+notYAML+": not a YAML file") {
+	if _, errb, code := a.run("init", "--config", notYAML); code != 1 || !(strings.HasPrefix(errb, "error: setup file: not a YAML file") || strings.HasPrefix(errb, "error: "+notYAML+": not a YAML file")) {
 		t.Errorf("not yaml: %d %q", code, errb)
 	}
 }
@@ -553,7 +553,7 @@ func (a *initer) refuses(want int, msg []string, vals map[string]any) {
 		a.t.Errorf("stderr does not start with error: %q", errb)
 	}
 	for _, m := range msg {
-		if !strings.Contains(errb, m) {
+		if !strings.Contains(unfold(errb), m) { // a message folds at 80 columns: the words count, not where they fell
 			a.t.Errorf("stderr lacks %q:\n%s", m, errb)
 		}
 	}
@@ -1042,4 +1042,13 @@ func TestInitConnectionLostDuringLookup(t *testing.T) {
 		t.Fatalf("%d %q %q", code, out, errb)
 	}
 	sameTree(t, before, tree(t, a.root))
+}
+
+// setupErr is the error of the setup file at path as a test reads it (the folds joined): "<path>: <msg>" when that
+// fits 80 columns, and else "setup file: <msg>" with the path after it.
+func setupErr(path, msg string) string {
+	if wide(path + ": " + msg) {
+		return "error: setup file: " + msg + " " + path
+	}
+	return "error: " + path + ": " + msg
 }

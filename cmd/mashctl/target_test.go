@@ -53,13 +53,13 @@ func loadCfg(t *testing.T, fileBody string, env map[string]string) (config.Confi
 func announced(cfg config.Config, env func(string) string) string {
 	var b bytes.Buffer
 	announceTarget(cfg, env, &b, false)
-	return b.String()
+	return unfold(b.String()) // a warning folds at 80 columns: the tests read its words, not where they fell
 }
 
 func announcedDetail(cfg config.Config, env func(string) string) string {
 	var b bytes.Buffer
 	announceTarget(cfg, env, &b, true)
-	return b.String()
+	return unfold(b.String())
 }
 
 // fakeSid makes the session id n for the rest of the test.
@@ -491,6 +491,7 @@ func TestNoTargetLineEvenWithDetail(t *testing.T) {
 	for _, args := range [][]string{{"limits", "apply"}, {"--detail", "limits", "apply"}, {"endpoint", "delete", "o.g.zz", "--yes"}, {"endpoint", "delete", "o.g.zz", "--yes", "--detail"}} {
 		h.env["MASH_STATE_DIR"] = t.TempDir() // a fresh session each time: the warning is given once per session
 		_, errb, _ := h.run(args...)
+		errb = unfold(errb)
 		if strings.Contains(errb, "target server") {
 			t.Errorf("%v: a target line: %q", args, errb)
 		}
@@ -510,6 +511,7 @@ func TestTargetWarnsWhenEnvOverridesConfigJSON(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("limits: %d %q", code, errb)
 	}
+	errb = unfold(errb)
 	want := "warning: MASH_SERVER (" + h.e.URL + ") overrides config.json's servers (tls://scratch.example:4222); mashctl is acting on " + h.e.URL + "."
 	if !strings.Contains(errb, want) || strings.Contains(errb, "overrides config.json's endpoint") {
 		t.Errorf("stderr:\n%s\nwant %q", errb, want)

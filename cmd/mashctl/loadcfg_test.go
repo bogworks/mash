@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 
@@ -13,6 +15,11 @@ func lk(env func(string) string) config.Lookup { return config.LookupFromFunc(en
 
 // runEnv is run with the lookup derived from env.
 func runEnv(args []string, env func(string) string, stdout, stderr io.Writer) int {
+	if !rawStderr && !slices.Contains(args, "policy") { // a message folds at 80 columns: most tests read its words, not where the lines fell (the policy tests read the lines)
+		u := &unfoldWriter{w: stderr}
+		defer u.flush()
+		stderr = u
+	}
 	if !keepSkipWarning {
 		stderr = skipWarningFilter{stderr}
 	}
@@ -23,6 +30,18 @@ func runEnv(args []string, env func(string) string, stdout, stderr io.Writer) in
 // The test servers here are plain, so every other test runs with the variable set and has the line filtered out of
 // its stderr; the tests of the line itself set this.
 var keepSkipWarning bool
+
+// rawStderr keeps the folds in what a test reads from stderr: the width tests set it.
+var rawStderr bool
+
+// unfoldWriter holds what is written until the run ends, then writes it unfolded.
+type unfoldWriter struct {
+	w io.Writer
+	b bytes.Buffer
+}
+
+func (u *unfoldWriter) Write(p []byte) (int, error) { return u.b.Write(p) }
+func (u *unfoldWriter) flush()                      { io.WriteString(u.w, unfold(u.b.String())) }
 
 type skipWarningFilter struct{ w io.Writer }
 

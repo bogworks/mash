@@ -40,7 +40,7 @@ stdout:
 == create_config
 exit 1
 stderr:
-error: name rule file <TMP>/no-such-rule.json: cannot be read: open <TMP>/no-such-rule.json: no such file or directory
+error: name rule file <TMP>/no-such-rule.json cannot be read: open <TMP>/no-such-rule.json no such file or directory
 stdout:
 == create_no_server
 exit 1
@@ -57,29 +57,29 @@ stdout:
 == create_public_key_unreadable
 exit 1
 stderr:
-error: cannot read the public key file <TMP>/missing.pub: no such file or directory
+error: cannot read the public key file <TMP>/missing.pub no such file or directory
 stdout:
 == create_public_key_invalid
 exit 1
 stderr:
-error: <TMP>/bad.pub does not hold a NATS user public key (U, then 55 base32 characters)
+error: the public key file does not hold a NATS user public key <TMP>/bad.pub (a public key is U, then 55 base32 characters)
 hint: mash key create --out NAME.seed
 stdout:
 == create_path_exists
 exit 1
 stderr:
-error: <TMP>/exists.join already exists
+error: the file already exists <TMP>/exists.join
 stdout:
 == create_file_exists_late
 exit 1
 stderr:
-error: <TMP>/o.g.a.creds appeared while the command ran; endpoint o.g.a is recorded but <TMP>/o.g.a.creds was not written
+error: a file appeared while the command ran <TMP>/o.g.a.creds endpoint o.g.a is recorded but the file was not written
 hint: mashctl endpoint create o.g.a
 stdout:
 == create_creds_exists
 exit 1
 stderr:
-error: <TMP>/o.g.a.creds already exists
+error: the file already exists <TMP>/o.g.a.creds
 stdout:
 == create_staged_key_revoked
 exit 1
@@ -178,7 +178,7 @@ stdout:
 == reissue_config
 exit 1
 stderr:
-error: name rule file <TMP>/no-such-rule.json: cannot be read: open <TMP>/no-such-rule.json: no such file or directory
+error: name rule file <TMP>/no-such-rule.json cannot be read: open <TMP>/no-such-rule.json no such file or directory
 stdout:
 == reissue_no_config_dir
 exit 1
@@ -189,17 +189,17 @@ stdout:
 == reissue_public_key_unreadable
 exit 1
 stderr:
-error: cannot read the public key file <TMP>/missing.pub: no such file or directory
+error: cannot read the public key file <TMP>/missing.pub no such file or directory
 stdout:
 == reissue_path_exists
 exit 1
 stderr:
-error: <TMP>/exists.join already exists
+error: the file already exists <TMP>/exists.join
 stdout:
 == reissue_out_path_exists
 exit 1
 stderr:
-error: <TMP>/exists.join already exists
+error: the file already exists <TMP>/exists.join
 stdout:
 == reissue_no_account_key
 exit 1

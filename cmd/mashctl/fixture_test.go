@@ -47,10 +47,15 @@ type fleetEnv struct {
 	env map[string]string
 }
 
-func newFleetEnv(t *testing.T) *fleetEnv {
+func newFleetEnv(t *testing.T) *fleetEnv { return newFleetEnvAt(t, t.TempDir()) }
+
+// newFleetEnvAt is newFleetEnv with the configuration folder at dir, which the test may make as long as it likes.
+func newFleetEnvAt(t *testing.T, dir string) *fleetEnv {
 	t.Helper()
 	e := testenv.Start(t)
-	dir := t.TempDir()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	// the creds directory must not be group-writable, and t.TempDir is 0777 minus the umask (0775 under umask 002).
 	if err := os.Chmod(dir, 0o700); err != nil {
 		t.Fatal(err)

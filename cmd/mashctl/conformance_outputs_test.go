@@ -1008,7 +1008,11 @@ func confOutputProblems(path string, oc confOutCase, r confOutRun) []string {
 			return
 		}
 		pat := confPattern(want)
-		if !regexp.MustCompile("^" + pat + "\n$").MatchString(got) {
+		re := regexp.MustCompile("^" + pat + "\n$")
+		if !re.MatchString(got) {
+			got = confJoinFolds(got) // a long temporary folder folds a line the specification shows whole
+		}
+		if !re.MatchString(got) {
 			p = append(p, fmt.Sprintf("%s: want %q, got %q", stream, want+"\n", got))
 		}
 	}
@@ -1074,4 +1078,17 @@ func TestTopLevelHelpMatchesSpec(t *testing.T) {
 			confFail(t, "output "+oc.Case, confOutputProblems("", oc, confOutRun{ran: confRun(t, args...)}))
 		})
 	}
+}
+
+var (
+	confDoctorCont = regexp.MustCompile(`\n {17}(\S)`)
+	confBlockValue = regexp.MustCompile(`(?m)^(Credentials):\n  `)
+)
+
+// confJoinFolds undoes the folds of standing order 18 (a line passes no more than 80 columns), which a long
+// temporary folder brings: the specification's text is the one-line form, which a short path keeps.
+func confJoinFolds(s string) string {
+	s = confDoctorCont.ReplaceAllString(s, " $1")
+	s = confBlockValue.ReplaceAllString(s, "$1: ")
+	return unfold(s)
 }

@@ -119,11 +119,11 @@ func runStatus(args []string, g cliframe.Global, env func(string) string, lookup
 	in, err := parseEpInput(statusSpec, args)
 	jsonOut := in.json || g.JSON
 	if err != nil {
-		return cliframe.Report(stdout, stderr, err, jsonRequested(args))
+		return cliframe.ReportFold(stdout, stderr, err, jsonRequested(args))
 	}
 	cfg, err := loadCtlConfig(env, lookup, true)
 	if err != nil {
-		return cliframe.Report(stdout, stderr, failErr(err), jsonOut)
+		return cliframe.ReportFold(stdout, stderr, failErr(err), jsonOut)
 	}
 	var servers []string
 	for _, s := range strings.Split(cfg.URL, ",") {
@@ -132,11 +132,11 @@ func runStatus(args []string, g cliframe.Global, env func(string) string, lookup
 		}
 	}
 	if len(servers) == 0 {
-		return cliframe.Report(stdout, stderr, cliframe.Failf("no server is configured").WithHint(initFix), jsonOut)
+		return cliframe.ReportFold(stdout, stderr, cliframe.Failf("no server is configured").WithHint(initFix), jsonOut)
 	}
 	for _, s := range servers { // a plain URL without the override is a refusal, not a state of the server
 		if _, _, err := natsauth.RequireTLS(s, cfg.SkipEncryption); err != nil {
-			return cliframe.Report(stdout, stderr, cliframe.Failf("%s", strings.TrimPrefix(err.Error(), "mash: ")), jsonOut)
+			return cliframe.ReportFold(stdout, stderr, cliframe.Failf("%s", strings.TrimPrefix(err.Error(), "mash: ")), jsonOut)
 		}
 	}
 	rows := statusRows(cfg, servers, serverStatus)
@@ -155,11 +155,11 @@ func runStatus(args []string, g cliframe.Global, env func(string) string, lookup
 	default:
 		for _, r := range rows {
 			if r.OK {
-				fmt.Fprintf(stdout, "%s: ok, %s, %d online\n", r.Server, count(*r.Endpoints, "endpoint"), *r.Online)
+				fmt.Fprintln(stdout, foldHead(r.Server, fmt.Sprintf("ok, %s, %d online", count(*r.Endpoints, "endpoint"), *r.Online)))
 			} else if r.unset {
-				fmt.Fprintf(stdout, "%s: %s\n", r.Server, *r.Reason)
+				fmt.Fprintln(stdout, foldHead(r.Server, *r.Reason))
 			} else {
-				fmt.Fprintf(stdout, "%s: not ok: %s\n", r.Server, *r.Reason)
+				fmt.Fprintln(stdout, foldHead(r.Server, "not ok: "+*r.Reason))
 			}
 		}
 	}

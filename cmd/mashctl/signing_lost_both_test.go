@@ -269,7 +269,7 @@ func TestInitRefusesAStoredKeyThatIsNotTheRecordedOne(t *testing.T) {
 	// the files hold skPub, the field says otherPub
 	a.refuses(1, []string{"config.json", otherPub, skPub, "nothing was changed"}, map[string]any{"signing_key": nil})
 	// and a signing.pub that differs from the field is refused by mashctl too
-	if out, errb, code := a.run("endpoint", "create", "alice.g.x"); code != 1 || !strings.Contains(errb, "error: signing.pub in "+a.env["MASH_KEYS_DIR"]+" does not match config.json\nhint: mashctl doctor\n") {
+	if out, errb, code := a.run("endpoint", "create", "alice.g.x"); code != 1 || !strings.Contains(unfold(errb), "error: signing.pub in "+a.env["MASH_KEYS_DIR"]+" does not match config.json\nhint: mashctl doctor\n") {
 		t.Fatalf("create: %d\n%s\n%s", code, out, errb)
 	}
 }

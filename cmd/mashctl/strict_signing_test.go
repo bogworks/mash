@@ -464,7 +464,7 @@ func TestEndpointCreateSigningKeyLostRecordsNothing(t *testing.T) {
 		t.Fatalf("create: exit %d\n%s\n%s", code, out, errb)
 	}
 	for _, m := range []string{"error: signing.nk is missing from " + keysDir, "hint: mashctl init --config <file>"} {
-		if !strings.Contains(errb, m) {
+		if !strings.Contains(unfold(errb), m) {
 			t.Errorf("stderr lacks %q:\n%s", m, errb)
 		}
 	}
