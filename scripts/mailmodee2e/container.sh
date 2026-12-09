@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# container.sh: run the end-to-end tests once in a throwaway podman container (golang:1.27, --init), as a non-root user,
+# on a copy of the repository, in the one-host mode. Usage: container.sh SCRATCH_DIR (a new or empty folder). The copy,
+# the receipt (SCRATCH_DIR/out/receipt.md), the log and the container id (SCRATCH_DIR/cid) are left in SCRATCH_DIR;
+# nothing in the container touches a real host, port or mash configuration. Settings: WORK (the copy's place in the
+# container, default /home/t/src) E2E_WORK_IN (the run's work folder in the container, default /home/t/e2e).
+set -eu
+S=${1:?usage: container.sh SCRATCH_DIR}
+mkdir -p "$S"
+S=$(cd "$S" && pwd)
+if [ -n "$(ls -A "$S")" ]; then
+	echo "container.sh: $S is not empty; give a new or empty folder" >&2
+	exit 2
+fi
+chmod 700 "$S"
+REPO=$(cd "$(dirname "$0")/../.." && pwd)
+# E2E_GO_IMAGE: the golang image the container runs (default is the pinned one below).
+IMAGE=${E2E_GO_IMAGE:-docker.io/library/golang:1.27}
+# E2E_DEADLINE: overall limit for the container run, pull and start included (a timeout(1) duration); keep it above the tests' 40m go timeout.
+DEADLINE=${E2E_DEADLINE:-20m}
+NAME=mailmodee2e-$$
+OUT=/out
+SRC_RO=/src
+CTL=/ctl
+WORK=${WORK:-/home/t/src}
+E2E_WORK_IN=${E2E_WORK_IN:-/home/t/e2e}
+mkdir "$S/src" "$S/ctl" "$S/out"
+cp -a "$REPO/." "$S/src"
+# The script the container runs as root is in ctl, which only this user can write; the container's user writes only out.
+cat >"$S/ctl/inner.sh" <<'INNER'
+set -eu
+apt-get update >/dev/null
+apt-get install -y iproute2 openssl >/dev/null
+useradd -m t
+cp -a "$SRC_RO" "$WORK" && chown -R t "$WORK"
+su t -c 'cd "$WORK" && E2E_RECEIPT=/out/receipt.md E2E_WORK="$E2E_WORK_IN" bash scripts/mailmodee2e/run.sh'
+INNER
+# $S stays 700 (set above): the bind mounts are resolved by podman as this user, so the container's user needs no access
+# to $S itself. ctl and src are read-only mounts. out is 1777 because the container user "t" is created inside the
+# container with a uid not known here, and the rootless uid mapping (--userns=keep-id) was not verified; out holds
+# only the receipt.
+chmod 755 "$S/ctl"
+chmod 1777 "$S/out"
+# NAME is unique to this run: remove by the recorded cid, or by NAME when the cid file is empty (the container may exist
+# although podman did not get to write it, e.g. an interrupted start).
+cleanup() {
+	if [ -s "$S/cid" ]; then podman rm -f "$(cat "$S/cid")" >/dev/null 2>&1 || true
+	else podman rm -f "$NAME" >/dev/null 2>&1 || true; fi
+}
+trap cleanup EXIT
+# One attached command under the deadline, so a hung image pull or container start is covered too; on expiry timeout
+# gives 124 and the trap's cleanup still removes the container.
+rc=0
+timeout "$DEADLINE" podman run --init --name "$NAME" --cidfile "$S/cid" -e SRC_RO="$SRC_RO" -e WORK="$WORK" -e E2E_WORK_IN="$E2E_WORK_IN" \
+	-v "$S/out:$OUT" -v "$S/ctl:$CTL:ro" -v "$S/src:$SRC_RO:ro" "$IMAGE" bash "$CTL/inner.sh" >"$S/container.log" 2>&1 || rc=$?
+if [ "$rc" = 124 ]; then
+	echo "container.sh: the run did not finish within E2E_DEADLINE ($DEADLINE); the container is removed" >&2
+fi
+exit "$rc"

@@ -1,0 +1,294 @@
+package mailmode
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// syncBuf is an output the test can read while the loop writes.
+type syncBuf struct {
+	mu   sync.Mutex
+	b    strings.Builder
+	fail string // a write containing this text fails
+}
+
+func (s *syncBuf) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.fail != "" && strings.Contains(string(p), s.fail) {
+		return 0, errors.New("write failed")
+	}
+	return s.b.Write(p)
+}
+
+func (s *syncBuf) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+type sent struct {
+	to, text, kind string
+	replyTo        int
+}
+
+type fakeBox struct {
+	arrivals chan Batch
+	mu       sync.Mutex
+	sends    []sent
+	read     []int
+	msgs     map[int]Message
+}
+
+func newFake() *fakeBox {
+	f := &fakeBox{arrivals: make(chan Batch), msgs: map[int]Message{}}
+	for _, n := range []int{2, 3, 4, 38} {
+		f.msgs[n] = Message{Header: Header{Number: n, From: "acme.dev.bob", Trust: "verified", Kind: "task"}, Body: fmt.Sprintf("body %d", n)}
+	}
+	return f
+}
+
+func (f *fakeBox) List(after int) ([]Header, error) {
+	var out []Header
+	for _, n := range []int{2, 3, 4, 38} {
+		if n > after {
+			out = append(out, f.msgs[n].Header)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeBox) Read(n int) (Message, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.read = append(f.read, n)
+	m, ok := f.msgs[n]
+	if !ok {
+		return Message{}, fmt.Errorf("no message %d", n)
+	}
+	return m, nil
+}
+
+func (f *fakeBox) Send(to, text, kind string, replyTo int) (Receipt, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sends = append(f.sends, sent{to, text, kind, replyTo})
+	return Receipt{Text: "Mail sent (number 44 in " + to + "'s inbox)"}, nil
+}
+
+func (f *fakeBox) Arrivals() <-chan Batch { return f.arrivals }
+func (f *fakeBox) Close()                 {}
+
+// drive runs the loop on a pipe and gives the test its ends.
+type drive struct {
+	t    *testing.T
+	box  *fakeBox
+	out  *syncBuf
+	in   *io.PipeWriter
+	intr chan struct{}
+	code chan int
+}
+
+func start(t *testing.T) *drive {
+	t.Helper()
+	pr, pw := io.Pipe()
+	d := &drive{t: t, box: newFake(), out: &syncBuf{}, in: pw, intr: make(chan struct{}, 4), code: make(chan int, 1)}
+	go func() { d.code <- Run(d.box, pr, d.out, d.intr) }()
+	t.Cleanup(func() { pw.Close() })
+	return d
+}
+
+func (d *drive) type_(s string) {
+	d.t.Helper()
+	if _, err := io.WriteString(d.in, s); err != nil {
+		d.t.Fatal(err)
+	}
+}
+
+func (d *drive) waitFor(s string) {
+	d.t.Helper()
+	for i := 0; i < 400; i++ {
+		if strings.Contains(d.out.String(), s) {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	d.t.Fatalf("never saw %q in:\n%s", s, d.out.String())
+}
+
+func (d *drive) quit() {
+	d.t.Helper()
+	d.type_("q\n")
+	select {
+	case c := <-d.code:
+		if c != 0 {
+			d.t.Errorf("exit %d", c)
+		}
+	case <-time.After(2 * time.Second):
+		d.t.Fatal("Run did not return")
+	}
+}
+
+func arrival(n int) (Batch, chan error) {
+	done := make(chan error, 1)
+	return Batch{Headers: []Header{{Number: n, From: "acme.ops.ivan", Trust: "verified", Kind: "fyi", New: true, Preview: "deploy done"}},
+		Done: func(err error) { done <- err }}, done
+}
+
+func TestArrivalWhileIdlePrintsNewMail(t *testing.T) {
+	d := start(t)
+	d.waitFor(Prompt)
+	b, done := arrival(41)
+	d.box.arrivals <- b
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Done(%v)", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Done was not called")
+	}
+	out := d.out.String()
+	i := strings.Index(out, "\nNew mail:\n")
+	if i < 0 || !strings.Contains(out[i:], "N  41 acme.ops.ivan") {
+		t.Fatalf("no New mail block:\n%s", out)
+	}
+	if !strings.HasSuffix(out, Prompt) { // the prompt is drawn again
+		t.Errorf("no prompt after the mail:\n%s", out)
+	}
+	d.quit()
+}
+
+func TestComposeHoldsArrivalsUntilTheBodyEnds(t *testing.T) {
+	d := start(t)
+	d.waitFor(Prompt)
+	d.type_("m acme.dev.bob\n")
+	d.waitFor("Kind (task): ")
+	b, done := arrival(45)
+	go func() { d.box.arrivals <- b }()
+	time.Sleep(60 * time.Millisecond)
+	if strings.Contains(d.out.String(), "New mail:") {
+		t.Fatalf("printed while composing:\n%s", d.out.String())
+	}
+	d.type_("\n")
+	d.waitFor("end with . on a line of its own")
+	d.type_("hello\n")
+	time.Sleep(30 * time.Millisecond)
+	if strings.Contains(d.out.String(), "New mail:") {
+		t.Fatal("printed before the body ended")
+	}
+	select {
+	case <-done:
+		t.Fatal("Done was called before the mail was shown")
+	default:
+	}
+	d.type_(".\n")
+	d.waitFor("New mail:")
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Done was not called")
+	}
+	out := d.out.String()
+	if strings.Index(out, "Mail sent") > strings.Index(out, "New mail:") {
+		t.Errorf("the receipt should come before the held mail:\n%s", out)
+	}
+	if got := d.box.sends; len(got) != 1 || got[0] != (sent{"acme.dev.bob", "hello", "", 0}) {
+		t.Errorf("sends = %+v", got)
+	}
+	d.quit()
+}
+
+func TestFailedWriteIsReportedToDone(t *testing.T) {
+	d := start(t)
+	d.waitFor(Prompt)
+	d.out.mu.Lock()
+	d.out.fail = "New mail:"
+	d.out.mu.Unlock()
+	b, done := arrival(41)
+	d.box.arrivals <- b
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("a failed write was reported as written")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Done was not called")
+	}
+	d.quit()
+}
+
+func TestTwoInterruptsAbandonTheMessage(t *testing.T) {
+	d := start(t)
+	d.waitFor(Prompt)
+	d.type_("m acme.dev.bob\n")
+	d.waitFor("Kind (task): ")
+	d.type_("task\n")
+	d.waitFor("end with . on a line of its own")
+	d.type_("half\n")
+	d.intr <- struct{}{}
+	d.waitFor("one more Ctrl-C abandons")
+	d.intr <- struct{}{}
+	d.waitFor("Message abandoned.")
+	if len(d.box.sends) != 0 {
+		t.Errorf("sent after an abandon: %+v", d.box.sends)
+	}
+	d.quit()
+}
+
+func TestListTypesEachAndReplyKeepsTheNumber(t *testing.T) {
+	d := start(t)
+	d.waitFor(Prompt)
+	d.type_("2-4\n")
+	d.waitFor("> body 4")
+	d.type_("r 38\n")
+	d.waitFor("Kind (task): ")
+	d.type_("question\nthanks?\n.\n")
+	d.waitFor("Mail sent (number 44 in acme.dev.bob's inbox)")
+	d.type_("z\n")
+	d.waitFor(`? unknown command "z" (type ? for help)`)
+	d.type_("9\n")
+	d.waitFor("? no message 9")
+	d.quit()
+	if got := d.box.read; len(got) < 4 || got[0] != 2 || got[1] != 3 || got[2] != 4 {
+		t.Errorf("read %v", got)
+	}
+	if got := d.box.sends; len(got) != 1 || got[0] != (sent{"acme.dev.bob", "thanks?", "question", 38}) {
+		t.Errorf("sends = %+v", got)
+	}
+}
+
+func TestEndOfInputQuits(t *testing.T) {
+	d := start(t)
+	d.waitFor(Prompt)
+	d.in.Close()
+	select {
+	case c := <-d.code:
+		if c != 0 {
+			t.Errorf("exit %d", c)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Run did not return at end of input")
+	}
+}
+
+func TestEveryOutputLineFitsWidth(t *testing.T) {
+	d := start(t)
+	d.waitFor(Prompt)
+	d.type_("?\nh\nn\n" + strings.Repeat("z", 200) + "\n")
+	d.waitFor("unknown command")
+	d.quit()
+	for _, l := range strings.Split(d.out.String(), "\n") {
+		if width(l) > Width {
+			t.Errorf("%d columns: %q", width(l), l)
+		}
+	}
+}
