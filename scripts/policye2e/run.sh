@@ -80,6 +80,8 @@ run() {
 	chmod 700 "$W"
 	unset MASH_ENDPOINT MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION
 	: >"$E2E_RECEIPT"
+	# E2E_RUN goes into the receipt and a result line: one line, or a value could forge a PASS: line
+	case ${E2E_RUN:-} in *$'\n'*|*$'\r'*) echo "run.sh: E2E_RUN must be one line" >&2; return 2 ;; esac
 	local rc
 	if [ -x "$bin/policye2e.test" ]; then
 		"$bin/policye2e.test" -test.v -test.timeout 40m ${E2E_RUN:+-test.run "$E2E_RUN"} 2>&1 | tee "$W/test.log"
