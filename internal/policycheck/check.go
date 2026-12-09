@@ -47,7 +47,7 @@ type Diag struct {
 	off int
 }
 
-// Headline is the one line `FILE:LINE:COL: SEVERITY: entry: text`, however long.
+// Headline is the one line `FILE:LINE:COL: SEVERITY: entry: text`, kept to one line (REQ-012).
 func (d Diag) Headline() string {
 	return fmt.Sprintf("%s:%d:%d: %s: %s: %s", d.File, d.Line, d.Col, d.Severity, d.Entry, d.Text)
 }

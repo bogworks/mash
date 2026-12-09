@@ -169,7 +169,7 @@ func TestApplyOutcomes(t *testing.T) {
 				t.Errorf("DryRun = %v", f.in.DryRun)
 			}
 			for _, l := range strings.Split(out+errb, "\n") {
-				// headlines and hints are one line however long (REQ-012); context lines are under 80 columns
+				// headlines and hints are one line (REQ-012); context lines are under 80 columns
 				head := strings.HasPrefix(l, "warning:") || strings.HasPrefix(l, "servers:") || strings.HasPrefix(l, "not applied:") ||
 					strings.HasPrefix(l, "hint:") || strings.HasPrefix(l, "error:")
 				if len([]rune(l)) >= 80 && !head {
