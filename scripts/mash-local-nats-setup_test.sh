@@ -24,7 +24,7 @@
 #
 # Environment:
 #   MLNT_IMAGES   space-separated image tags (default: debian:stable, ubuntu:24.04 and ubuntu:26.04, each pinned by digest)
-#   MLNT_CASES    space-separated case numbers (default: 1 2 ... 27)
+#   MLNT_CASES    space-separated case numbers (default: 1 2 ... 28)
 #   MLNT_MODES    space-separated modes (default: linux darwin)
 #   MLNT_REPORT   receipt file (markdown; default: receipt-<run id>.md in the scratch
 #                 directory, or in ${TMPDIR:-/tmp} when the scratch directory is made here)
@@ -1552,11 +1552,51 @@ print(json.loads(base64.urlsafe_b64decode(p + "=" * (-len(p) % 4)))["sub"])' "$d
     stopdir "$d"
 }
 
+case28() { # --start leaves a running server whose sign-in check fails running, and exits 1 (server.conf edited for another CA's certificate, #2267)
+    local d=$H/mash-nats pid pt
+    ROUTE="file"
+    run --owner acme
+    chk "create: exit 0" rc_is 0
+    pid=$(pid_of "$d"); pt=$(port_of "$d")
+    run --stop
+    chk "--stop: exit 0" rc_is 0
+    chk "--stop: server gone" gone "$pid"
+    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj "/CN=other CA" -days 30 \
+        -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign" \
+        -keyout "$W/oca.key" -out "$W/oca.pem" 2>/dev/null </dev/null
+    openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj "/CN=nats.example.com" \
+        -keyout "$W/osrv.key" -out "$W/osrv.csr" 2>/dev/null </dev/null
+    printf 'subjectAltName=DNS:nats.example.com,IP:127.0.0.1\nextendedKeyUsage=serverAuth,clientAuth\n' >"$W/osrv.ext"
+    openssl x509 -req -in "$W/osrv.csr" -CA "$W/oca.pem" -CAkey "$W/oca.key" -CAserial "$W/osrv.srl" \
+        -CAcreateserial -days 30 -extfile "$W/osrv.ext" -out "$W/osrv.pem" 2>/dev/null </dev/null
+    sed -i -e "s|^\( *cert_file:\).*|\1 \"$W/osrv.pem\"|" -e "s|^\( *key_file:\).*|\1 \"$W/osrv.key\"|" "$d/server.conf"
+    chk "control: server.conf names the other certificate" has "$d/server.conf" "$W/osrv.pem"
+    run --start
+    chk "--start, other CA: exit 1" rc_is 1
+    chk "--start, other CA: says the server is running and was left" has "$W/err" 'it was left running'
+    chk "--start, other CA: the hint is the --stop command" hasre "$W/err" '^hint: .*--stop$'
+    chk "--start, other CA: no error line over 80 columns" bash -c '! grep -E "^.{81,}" "$1"' _ "$W/err"
+    chk "--start, other CA: server.pid exists" [ -s "$d/server.pid" ]
+    pid=$(pid_of "$d")
+    chk "--start, other CA: the server is alive" alive "$pid"
+    chk "--start, other CA: the port still listens" listening "$pt"
+    chk "--start, other CA: no seed regex match in stderr" bash -c '! grep -Eq "$1" "$2"' _ "$SEEDRE" "$W/err"
+    chk "--start, other CA: no JWT in stderr" bash -c '! grep -Eq "eyJ[A-Za-z0-9_-]{20,}" "$1"' _ "$W/err"
+    run --start
+    chk "second --start, other CA: exit 1" rc_is 1
+    chk "second --start, other CA: says it was left running" has "$W/err" 'it was left running'
+    chk "second --start, other CA: the same server is still alive" alive "$pid"
+    run --stop
+    chk "--stop: exit 0" rc_is 0
+    chk "--stop: server gone" gone "$pid"
+    chk "--stop: the port no longer listens" bash -c '! "$REALSS" -ltn | grep -q 127.0.0.1:'"$pt"
+}
+
 run_case() {
     case $CASE in
     15) case15 ;; 16) case16 ;; 17) case17 ;; 18) case18 ;; 19) case19 ;; 20) case20 ;; 21) case21 ;;
     1) case1 ;; 2) case2 ;; 3) case3 ;; 4) case4 ;; 5) case5 ;; 6) case6 ;; 7) case7 ;;
-    8) case8 ;; 9) case9 ;; 10) case10 ;; 11) case11 ;; 12) case12 ;; 13) case13 ;; 14) case14 ;; 22) case22 ;; 23) case23 ;; 24) case24 ;; 25) case25 ;; 26) case26 ;; 27) case27 ;;
+    8) case8 ;; 9) case9 ;; 10) case10 ;; 11) case11 ;; 12) case12 ;; 13) case13 ;; 14) case14 ;; 22) case22 ;; 23) case23 ;; 24) case24 ;; 25) case25 ;; 26) case26 ;; 27) case27 ;; 28) case28 ;;
     *) echo "FAIL: c$CASE: no such case" ;;
     esac
 }
@@ -1591,7 +1631,7 @@ else
     MADE_SCRATCH=1
 fi
 IMAGES=${MLNT_IMAGES:-"debian:stable@sha256:a32b8984739287d78c4783b0825bdaaad187d157b16a98e0c0c5e5f2675d81fa ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db"}
-CASES=${MLNT_CASES:-"1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27"}
+CASES=${MLNT_CASES:-"1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28"}
 MODES=${MLNT_MODES:-"linux darwin"}
 NCV=${MLNT_NATSCLI:-0.5.2}
 # sha256 of https://github.com/nats-io/natscli/releases/download/v0.5.2/nats-0.5.2-linux-amd64.zip,

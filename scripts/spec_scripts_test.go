@@ -141,6 +141,12 @@ func TestSetupSpecMatchesScript(t *testing.T) {
 		// the folder the setup file was written in (--dir, else $HOME/mash-nats)
 		"Setup succeeded": {{"/home/alice/mash-nats", "$DIR"}},
 		// the holder is named by pid or pids, the port is the one in use, the script is named as it was run
+		// the pid of the running server, the folder, the script as it was run
+		"The server runs but the sign-in check fails": {
+			{"(pid 12)", "(pid $1)"},
+			{"/home/alice/mash-nats", "$DIR"},
+			{"mash-local-nats-setup.sh --stop", "$SELF --stop"},
+		},
 		"The port is held": {
 			{"(pid 12)", "($_who)"},
 			{"port 4222", "port $PORT"},

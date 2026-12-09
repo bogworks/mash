@@ -96,6 +96,14 @@
       "replaces": "error: something still listens on 127.0.0.1:PORT; nothing was removed"
      },
      {
+      "case": "The server runs but the sign-in check fails",
+      "text": "error: the server (pid 12) is running; it was left running\n  its sign-in check with /home/alice/mash-nats/ca.pem failed\n  (expected if server.conf names another CA)\nhint: mash-local-nats-setup.sh --stop",
+      "stream": "stderr",
+      "exit": 1,
+      "issue": "#2267",
+      "note": "--start never stops a server because the script's own sign-in check failed: that check uses the folder's ca.pem, and server.conf may have been edited for another certificate or CA (as the TLS page describes). The server stays running and the run reports the failure. A second --start says the same. The hint is the one command that stops it; with a folder other than the default (~/mash-nats) it adds --dir <folder>. A server that did not come up at all is still stopped, with the \"did not come up\" error."
+     },
+     {
       "case": "Setup succeeded",
       "text": "Next step (not run yet): create the mash account and keys with:\n  mashctl init --config /home/alice/mash-nats/mash-setup.yaml",
       "stream": "stdout",
