@@ -492,6 +492,12 @@ verify() {
     [ "$_ok" = 1 ]
 }
 
+# kept_failed PID: a running server of ours answers on its port but the sign-in check failed: left running, reported
+kept_failed() {
+    die 1 "the server is running (pid $1) but the sign-in check with $DIR/ca.pem failed; it was left running" \
+        "if server.conf was edited for another CA this is expected; check it with that CA, run $SELF --stop, or $SELF --remove to start over"
+}
+
 start_server() { # needs PORT
     # look at the port once more right before starting: it may have been taken meanwhile
     if port_taken "$PORT"; then
@@ -514,16 +520,10 @@ start_server() { # needs PORT
         sleep 0.5; _i=$((_i + 1))
     done
     if proc_alive "$SPID" && listening && verify; then return 0; fi
-    # --start of a folder this script made: a server that is up and listening is kept even when the sign-in check fails
-    # (server.conf may have been edited, for another certificate or CA; the check uses the folder's own ca.pem). Only a
-    # server that did not come up is stopped.
-    if [ "$MODE" != create ] && proc_alive "$SPID" && listening; then
-        echo "warning: the server is running, but the sign-in check with $DIR/ca.pem failed" >&2
-        echo "  (was server.conf edited, for another certificate? last log lines below)" >&2
-        tail -n 3 "$DIR/server.log" 2>/dev/null | tr -d '\000' |
-            grep -Eva 'S[OANUCX][A-Z2-7]{50,}|eyJ[A-Za-z0-9_-]{20,}|-----' | cut -c1-200 | sed 's/^/  /' >&2 || true
-        return 0
-    fi
+    # --start of a folder this script made: a server that is up and listening is never stopped because its sign-in check
+    # failed (server.conf may have been edited, for another certificate or CA; the check uses the folder's own ca.pem).
+    # It is reported as a failure and left running. Only a server that did not come up is stopped.
+    if [ "$MODE" != create ] && proc_alive "$SPID" && listening; then kept_failed "$SPID"; fi
     echo "error: the server did not come up; last log lines:" >&2
     _tl=$(tail -n 5 "$DIR/server.log" 2>/dev/null | tr -d '\000' || true)
     printf '%s\n' "$_tl" |
@@ -681,12 +681,7 @@ mode_start() {
         if listening && verify; then
             echo "already running: pid $_p on 127.0.0.1:$PORT"; return 0
         fi
-        if listening; then
-            # the same rule as start_server: a server that listens is kept when only the sign-in check (which uses the
-            # folder's ca.pem) fails, as after server.conf was edited for another certificate
-            echo "warning: the server is running, but the sign-in check with $DIR/ca.pem failed" >&2
-            echo "already running: pid $_p on 127.0.0.1:$PORT"; return 0
-        fi
+        if listening; then kept_failed "$_p"; fi
         die 1 "pid $_p is running but the server does not answer on 127.0.0.1:$PORT" \
             "run $SELF --stop, then $SELF --start"
     fi

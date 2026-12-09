@@ -1552,7 +1552,7 @@ print(json.loads(base64.urlsafe_b64decode(p + "=" * (-len(p) % 4)))["sub"])' "$d
     stopdir "$d"
 }
 
-case28() { # --start keeps a running server whose sign-in check fails (server.conf edited for another CA's certificate, #2267)
+case28() { # --start leaves a running server whose sign-in check fails running, and exits 1 (server.conf edited for another CA's certificate, #2267)
     local d=$H/mash-nats pid pt
     ROUTE="file"
     run --owner acme
@@ -1572,18 +1572,18 @@ case28() { # --start keeps a running server whose sign-in check fails (server.co
     sed -i -e "s|^\( *cert_file:\).*|\1 \"$W/osrv.pem\"|" -e "s|^\( *key_file:\).*|\1 \"$W/osrv.key\"|" "$d/server.conf"
     chk "control: server.conf names the other certificate" has "$d/server.conf" "$W/osrv.pem"
     run --start
-    chk "--start, other CA: exit 0" rc_is 0
-    chk "--start, other CA: warns the server is running" has "$W/err" 'warning: the server is running'
+    chk "--start, other CA: exit 1" rc_is 1
+    chk "--start, other CA: says the server is running and was left" has "$W/err" 'it was left running'
+    chk "--start, other CA: the hint names --stop and --remove" hasre "$W/err" '^hint: .*--stop.*--remove'
     chk "--start, other CA: server.pid exists" [ -s "$d/server.pid" ]
     pid=$(pid_of "$d")
     chk "--start, other CA: the server is alive" alive "$pid"
     chk "--start, other CA: the port still listens" listening "$pt"
     chk "--start, other CA: no seed regex match in stderr" bash -c '! grep -Eq "$1" "$2"' _ "$SEEDRE" "$W/err"
     chk "--start, other CA: no JWT in stderr" bash -c '! grep -Eq "eyJ[A-Za-z0-9_-]{20,}" "$1"' _ "$W/err"
-    chk "--start, other CA: stdout says started" has "$W/out" 'started: nats-server pid'
     run --start
-    chk "second --start, other CA: exit 0" rc_is 0
-    chk "second --start, other CA: says already running" has "$W/out" 'already running: pid'
+    chk "second --start, other CA: exit 1" rc_is 1
+    chk "second --start, other CA: says it was left running" has "$W/err" 'it was left running'
     chk "second --start, other CA: the same server is still alive" alive "$pid"
     run --stop
     chk "--stop: exit 0" rc_is 0
