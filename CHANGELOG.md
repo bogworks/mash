@@ -4,6 +4,27 @@ All notable user-facing changes to mash are recorded here. The format follows [K
 
 ## [Unreleased]
 
+## [0.6.4] - 2026-12-11
+
+### Summary
+
+**mash 0.6.4 adds `mash-mail`, a basic interactive mail program for people, and carries everything in 0.6.3, which was tagged but never published.** `mash-mail` lists your mail, types a message, answers and sends at a prompt, in the feel of `mailx`; it is a diagnostic tool and it may change. Because 0.6.3 was not published, this release also has its changes: `mash inbox` and `mash read` reach a credential delivery buried under ordinary mail, mail from a deleted sender stays readable, `mash status`, `mash doctor` and `mashctl` say more clearly what they mean, and one setting is new, an experimental-features switch that is off by default. Nothing changes in your endpoints, keys or mail, and nothing in it needs a change from you. Every download has a build attestation and the release tag is signed; verify them before you run anything. Known limits are listed under Known issues in the release notes.
+
+### Upgrading
+
+There is nothing you must do if you run 0.6.2: no endpoint, key or mail changes, and nobody runs 0.6.3, so you go straight from 0.6.2 to 0.6.4. When you next install, install `mash`, `mashctl` and `mash-mail` 0.6.4 from the same release with the README's install steps (you need not use `mash-mail`), update the `mash` plugin with `claude plugin update mash@mash`, and restart each Claude Code session, because an open session keeps running the version it started with. The full steps are on the [compatibility page](https://github.com/bogworks/mash/blob/v0.6.4/docs/compatibility.md#upgrading-from-062-to-064).
+
+### Added
+
+- **`mash-mail`, a basic interactive mail program for people, is new.** Run it as your own endpoint to list mail, type a message by number, reply, send, and see new mail appear by itself while it is open, in the feel of `mailx`. It is a diagnostic tool, not a mash interface: it has no delete (mash keeps mail until it ages out), and it refuses to start when another session holds the endpoint. It is a basic tool and it may change. ([#2450](https://github.com/bogworks/mash/pull/2450))
+
+### Changed
+
+- **The upgrade steps say to install a current `gh` before you run the install script, so the release is verified before any of it runs.** They used to say you could verify the build attestation later, after the script had already run the downloaded programs. ([#2451](https://github.com/bogworks/mash/issues/2451))
+
+Known issues: 5 known issues, listed in the [release notes](https://github.com/bogworks/mash/blob/v0.6.4/docs/release-notes/0.6.4.md#known-issues)
+Links: [Release notes](https://github.com/bogworks/mash/blob/v0.6.4/docs/release-notes/0.6.4.md), [full changes](https://github.com/bogworks/mash/compare/v0.6.3...v0.6.4), [verify your download](https://github.com/bogworks/mash/blob/v0.6.4/docs/install.md#verify-what-you-download)
+
 ## [0.6.3] - 2026-12-11
 
 ### Summary

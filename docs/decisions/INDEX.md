@@ -213,3 +213,5 @@
 | [0234](0234-a-server-holds-the-committed-generation-when-it-holds-the-committed-account-jwt-or-it-with-revocations-added-since.md) | A server holds the committed generation when it holds the committed account JWT or it with revocations added since | accepted | 2026-12-08 |
 | [0235](0235-a-key-whose-issue-history-cannot-be-shown-complete-is-not-judged-by-revocation-and-does-not-stop-other-senders-settling.md) | A key whose issue history cannot be shown complete is not judged by revocation, and does not stop other senders settling | accepted | 2026-12-08 |
 | [0236](0236-a-key-with-a-malformed-issue-time-in-its-history-is-treated-as-incomplete-history.md) | A key with a malformed issue time in its history is treated as an incomplete history | accepted | 2026-12-09 |
+| [0237](0237-mash-mail-is-a-separate-diagnostic-program-on-the-endpoint-library.md) | mash-mail is a separate diagnostic program on the endpoint library | accepted | 2026-12-09 |
+| [0238](0238-mash-mail-is-a-third-release-program-and-is-not-held-to-upgrade-receipts.md) | mash-mail is a third release program and is not held to upgrade receipts | accepted | 2026-12-09 |

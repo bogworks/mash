@@ -2,3 +2,4 @@
 # release-check refuses to tag a later version while an earlier tag is a draft or has no release, unless it is listed here.
 v0.2.8 tagged, never published (superseded by v0.2.10)
 v0.2.9 tagged, never published (superseded by v0.2.10)
+v0.6.3 tagged, never published (its changes ship in v0.6.4)
