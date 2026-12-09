@@ -234,7 +234,7 @@ func TestApplyAutoExpectGeneration(t *testing.T) {
 	f = &fakeEngine{err: &policyapply.ExpectGenerationError{Expected: 1, InForce: 3}}
 	useEngine(t, f)
 	out, errb, code := p.run("policy", "apply", "policy.json")
-	want := "not applied: generation 3 is in force now, not the planned 1; nothing was changed\n" +
+	want := "not applied: generation 3 is in force, not the planned 1; nothing was changed\n" +
 		"hint: mashctl policy plan policy.json\n"
 	// the plan and the limits warning come first; the conflict is the end of stderr
 	if code != 1 || !strings.HasSuffix(errb, want) || strings.Contains(out, "applied:") {
@@ -247,7 +247,7 @@ func TestApplyAutoExpectGeneration(t *testing.T) {
 		Message    string `json:"message"`
 	}
 	if code != 1 || json.Unmarshal([]byte(out), &m) != nil || m.Outcome != "conflict" || m.Generation != 3 ||
-		m.Message != "generation 3 is in force now, not the planned 1; nothing was changed" {
+		m.Message != "generation 3 is in force, not the planned 1; nothing was changed" {
 		t.Errorf("conflict --json: exit %d: %s %s", code, out, errb)
 	}
 
@@ -280,7 +280,7 @@ func TestApplyUnchangedFilePinsPlannedGeneration(t *testing.T) {
 	f := &fakeEngine{err: &policyapply.ExpectGenerationError{Expected: 1, InForce: 3}}
 	useEngine(t, f)
 	_, errb, code := p.run("policy", "apply", "policy.json")
-	want := "not applied: generation 3 is in force now, not the planned 1; nothing was changed\n" +
+	want := "not applied: generation 3 is in force, not the planned 1; nothing was changed\n" +
 		"hint: mashctl policy plan policy.json\n"
 	if code != 1 || f.calls != 1 || f.in.ExpectGeneration == nil || *f.in.ExpectGeneration != 1 || !strings.HasSuffix(errb, want) {
 		t.Errorf("exit %d, calls %d, expect %v\n%s", code, f.calls, f.in.ExpectGeneration, errb)
@@ -303,7 +303,7 @@ func TestApplyUnchangedFilePinsPlannedGeneration(t *testing.T) {
 	useEngine(t, f)
 	_, errb, code = p.run("policy", "apply", "policy.json")
 	if code != 1 || f.in.ExpectGeneration == nil || *f.in.ExpectGeneration != 0 ||
-		!strings.Contains(errb, "generation 1 is in force now, not the planned 0") {
+		!strings.Contains(errb, "generation 1 is in force, not the planned 0") {
 		t.Errorf("nothing in force: exit %d, expect %v\n%s", code, f.in.ExpectGeneration, errb)
 	}
 }

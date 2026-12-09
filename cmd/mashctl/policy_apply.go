@@ -434,9 +434,9 @@ func (v *applyView) outcome(st policyapply.Status, aerr error, ap *applyRun, exp
 		hint := planHint
 		if v.autoExpect {
 			hint = "mashctl policy plan " + v.clean
-			head = fmt.Sprintf("generation %d is in force now, not the planned %d; nothing was changed", ee.InForce, ee.Expected)
+			head = fmt.Sprintf("generation %d is in force, not the planned %d; nothing was changed", ee.InForce, ee.Expected)
 			if ee.InForce == 0 {
-				head = fmt.Sprintf("no policy is in force now, not the planned %d; nothing was changed", ee.Expected)
+				head = fmt.Sprintf("no policy is in force, not the planned %d; nothing was changed", ee.Expected)
 			}
 		}
 		j := v.base(outcomeConflict, ee.InForce, "")
