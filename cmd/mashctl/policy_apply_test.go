@@ -480,7 +480,7 @@ func TestApplyCutoffStop(t *testing.T) {
 	if code := v.cutStop(cuts); code != 1 || out.Len() != 0 {
 		t.Fatalf("exit %d, stdout %q", code, out.String())
 	}
-	want := `not applied: 1 pair mailed recently would lose mail; nothing was changed
+	want := `not applied: 1 pair mailed within 7 days would lose mail; nothing was changed
   o.dev.bob -> o.ops.alice    9 messages; no rule lets dev mail ops
 hint: to keep that mail, add this to "exceptions" in policy.json:
   { "from": "o.dev.bob", "to": "o.ops.alice", "effect": "allow" }

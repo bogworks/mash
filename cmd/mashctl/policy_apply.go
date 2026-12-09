@@ -305,7 +305,7 @@ func (v *applyView) applyCmd() string {
 func (v *applyView) cutStop(cuts []policycutoff.Cut) int {
 	j := v.base(outcomeRefused, v.was, "")
 	j.CutOff = cutoffsJSON(cuts)
-	head := fmt.Sprintf("%s mailed recently would lose mail; nothing was changed", count(len(cuts), "pair"))
+	head := fmt.Sprintf("%s mailed within 7 days would lose mail; nothing was changed", count(len(cuts), "pair"))
 	var lines []string
 	for _, l := range policycutoff.Lines(cuts) {
 		lines = append(lines, wrapLine("  "+l))

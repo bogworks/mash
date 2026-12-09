@@ -167,7 +167,7 @@
    "id": "policy-apply-cutoff-stop",
    "where": "mashctl policy apply",
    "case": "Recent mail would be cut off",
-   "text": "not applied: 1 pair mailed recently would lose mail; nothing was changed\n  o.ops.dave -> o.dev.bob    3 messages; no rule lets ops mail dev\nhint: to keep that mail, add this to \"exceptions\" in cut.json:\n  { \"from\": \"o.ops.dave\", \"to\": \"o.dev.bob\", \"effect\": \"allow\" }\nhint: to cut it off anyway, run:\n  mashctl policy apply cut.json --block-recent-senders",
+   "text": "not applied: 1 pair mailed within 7 days would lose mail; nothing was changed\n  o.ops.dave -> o.dev.bob    3 messages; no rule lets ops mail dev\nhint: to keep that mail, add this to \"exceptions\" in cut.json:\n  { \"from\": \"o.ops.dave\", \"to\": \"o.dev.bob\", \"effect\": \"allow\" }\nhint: to cut it off anyway, run:\n  mashctl policy apply cut.json --block-recent-senders",
    "stream": "stderr",
    "exit": 1,
    "issue": "#2314",
