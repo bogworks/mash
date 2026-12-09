@@ -153,7 +153,7 @@ func TestStopMessageAndHint(t *testing.T) {
 	if h := StopHint("create"); h != "hint: delete one you no longer use: mashctl endpoint delete NAME" {
 		t.Errorf("StopHint(create) = %q", h)
 	}
-	wantApply := "hint: remove exceptions from the policy file, or delete endpoints you no longer use: mashctl endpoint delete NAME"
+	wantApply := "hint: remove exceptions, or delete endpoints you no longer use:\n  mashctl endpoint delete NAME"
 	for _, v := range []string{"apply", "plan"} {
 		if h := StopHint(v); h != wantApply {
 			t.Errorf("StopHint(%s) = %q", v, h)

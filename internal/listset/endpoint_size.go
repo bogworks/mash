@@ -274,8 +274,8 @@ func SizeCheck(c *Compiled, revocations int, servers []ServerLimits) []Problem {
 			if limit := s.connectLine(); line > limit {
 				ps = append(ps, Problem{
 					fmt.Sprintf("sender %s, server %s", e.Sender, quote(s.Server)),
-					fmt.Sprintf("its connect line would be %d bytes (user JWT %d bytes, plus %d bytes of connect options), over the %d byte limit of server %s",
-						line, m.userSizes[e.Sender], ConnectLineOverhead, limit, quote(s.Server)),
+					fmt.Sprintf("its connect line would be %d bytes, over the %d byte limit (user JWT %d plus %d of options)",
+						line, limit, m.userSizes[e.Sender], ConnectLineOverhead),
 				})
 			}
 		}

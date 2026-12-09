@@ -94,13 +94,14 @@ func StopMessage(owner string, needed, limit int, subject string) string {
 }
 
 // StopHint is the typeable next step after StopMessage, for the verb that was refused: "create" for endpoint create;
-// "apply" (and "plan", which refuses what apply would) for a policy file. Any other verb has no hint and gets "".
+// "apply" (and "plan", which refuses what apply would) for a policy file. Any other verb has no hint and gets "". The
+// hint for a policy file is two lines, the command on its own indented line, so that no line passes 80 columns.
 func StopHint(verb string) string {
 	switch verb {
 	case "create":
 		return "hint: delete one you no longer use: mashctl endpoint delete NAME"
 	case "apply", "plan":
-		return "hint: remove exceptions from the policy file, or delete endpoints you no longer use: mashctl endpoint delete NAME"
+		return "hint: remove exceptions, or delete endpoints you no longer use:\n  mashctl endpoint delete NAME"
 	}
 	return ""
 }

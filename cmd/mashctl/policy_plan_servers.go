@@ -8,6 +8,7 @@ import (
 	"io"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -198,9 +199,7 @@ func planServers(file string, res policycheck.Result, low *policycheck.Lowering,
 	// The size check runs against the limits the servers report, as the engine's does; only when the servers were
 	// not asked, or did not all report, are the nats-server defaults used, and the plan says so.
 	limits, limitsWarn := planLimits(st)
-	if limitsWarn != "" {
-		warns = append(warns, limitsWarn)
-	}
+	warns = append(warns, limitsWarn...)
 	acctLimit := accountLimit(limits)
 	// The revocations the account JWT carries now: apply counts them in its size check, so the plan does too.
 	revs := 0
@@ -222,7 +221,8 @@ func planServers(file string, res policycheck.Result, low *policycheck.Lowering,
 	if unchanged {
 		plan = listset.DryRunUnchanged(inForce, next)
 	} else {
-		plan = listset.DryRun(inForce, next, limits)
+		// the size check counts the revocations in force, once
+		plan = listset.DryRunRevoking(inForce, next, limits, revs)
 	}
 	loc := newEntryLocator(low)
 	if ap != nil {
@@ -233,7 +233,6 @@ func planServers(file string, res policycheck.Result, low *policycheck.Lowering,
 		// now. A file with the content in force is not a change: apply proves the generation again and writes no
 		// JWT (REQ-011), so the checks do not apply to it; the test is apply's own.
 		if !unchanged {
-			plan.Refusals = append(plan.Refusals, refusalsFrom(listset.SizeCheck(nextC, revs, limits), listset.StageSize)...)
 			refs, err := policyserve.FailClosed(st.ctx, prevC, nextC, st.adm, true)
 			if err != nil {
 				return cliframe.Report(stdout, stderr, cliframe.Failf("%s", config.Clean(err.Error())), jsonOut)
@@ -328,7 +327,8 @@ func planServers(file string, res policycheck.Result, low *policycheck.Lowering,
 		if !sameAsInForce && !same {
 			pendingOther = true
 			if ap == nil {
-				warns = append(warns, fmt.Sprintf("apply will stop: generation %d is pending, made from another file; finish it first: mashctl policy apply --finish", c.pending.Generation))
+				stop = append(stop, fmt.Sprintf("apply will stop: generation %d is pending from another file", c.pending.Generation))
+				cutHints = append(cutHints, "hint: finish it first: mashctl policy apply --finish")
 			}
 		}
 	}
@@ -484,11 +484,12 @@ func planServers(file string, res policycheck.Result, low *policycheck.Lowering,
 func planRefused(file, owner string, plan listset.Plan, c *listset.Compiled, limit, revs int, jsonOut bool, stdout, stderr io.Writer, ap *applyRun, warns []string) int {
 	var lines []string
 	for _, r := range plan.Refusals {
-		lines = append(lines, fmt.Sprintf("  [%s] %s: %s", r.Stage, r.Entry, r.Reason))
+		lines = append(lines, wrapLine(fmt.Sprintf("  [%s] %s: %s", r.Stage, r.Entry, r.Reason)))
 	}
 	var head, more string
 	var hint error
-	if i := slices.IndexFunc(plan.Refusals, func(r listset.Refusal) bool { return r.Stage == listset.StageSize }); i >= 0 {
+	sized := slices.IndexFunc(plan.Refusals, func(r listset.Refusal) bool { return r.Stage == listset.StageSize }) >= 0
+	if sized {
 		if es, err := listset.MeasureEndpoints(c, revs, limit); err == nil && es.AccountBytes > es.Limit {
 			// StopMessage is two lines: the head, then an indented line that goes on from it.
 			head, more, _ = strings.Cut(strings.TrimPrefix(listset.StopMessage(owner, es.AccountBytes, es.Limit, config.Clean(file)), "not applied: "), "\n")
@@ -498,7 +499,8 @@ func planRefused(file, owner string, plan listset.Plan, c *listset.Compiled, lim
 		head = fmt.Sprintf("%s is refused; nothing was changed", config.Clean(file))
 	}
 	err := cliframe.Failf("%s", head)
-	if h := listset.StopHint("plan"); h != "" {
+	// The hint is the size stop's advice (fewer exceptions or endpoints); another refusal, such as an inbox, says its own fix.
+	if h := listset.StopHint("plan"); h != "" && sized {
 		hint = err.WithHint(strings.TrimPrefix(h, "hint: "))
 	} else {
 		hint = err
@@ -630,7 +632,7 @@ func changeLines(c planChange, file string) []string {
 		out = []string{wrapLine(head + at + ": " + verbs)}
 	}
 	if c.Note != "" {
-		out = append(out, wrapLine("          note: "+config.Clean(c.Note)))
+		out = append(out, wrapLine("          note: "+strconv.Quote(c.Note)))
 	}
 	return out
 }
@@ -705,7 +707,7 @@ func (l *entryLocator) findRule(from, to string, deny bool, added []string) (pol
 			continue
 		}
 		if holds(r) {
-			score++
+			score += 4 // the rule that supplies the added verb beats an exact match that does not
 		}
 		if score > bestScore {
 			best, bestScore = i, score
@@ -936,7 +938,7 @@ func deniedByEntry(ls listset.ListSet, from, to sap.Address) bool {
 	}
 	for _, r := range ls.Rules {
 		if r.Effect == listset.Deny && slices.Contains(r.Verbs, listset.Mail) &&
-			r.From == from.Owner+"."+from.Group && r.To == to.Owner+"."+to.Group {
+			r.From == from.Owner+"."+from.Group && (r.To == to.Owner+"."+to.Group || r.To == "*") {
 			return true
 		}
 	}
@@ -1008,22 +1010,24 @@ func firstPolicyLost(c *listset.Compiled, addrs []string) ([]planReach, error) {
 }
 
 // planLimits are the servers' real limits when the servers were asked and all reported them, as the engine reads
-// them; nil (the nats-server defaults) and a warning otherwise.
-func planLimits(st *policyState) ([]listset.ServerLimits, string) {
-	const defaults = "the size check uses the nats-server defaults (4096-byte connect line, 1 MiB account JWT), not the limits of your servers"
+// them; nil (the nats-server defaults) and a warning otherwise. The warning is a headline under 80 columns and the
+// indented lines that say what the size check uses instead.
+func planLimits(st *policyState) ([]listset.ServerLimits, []string) {
+	defaults := []string{"  the size check uses the nats-server defaults, not your servers' limits:", "  a 4096-byte connect line and a 1 MiB account JWT"}
+	partial := []string{"  the size check uses only those; a silent server may have smaller ones"}
 	switch {
 	case st.probed == nil:
-		return nil, "the servers were not asked, so " + defaults
+		return nil, append([]string{"the servers were not asked for their limits"}, defaults...)
 	case st.probed.LimitsErr != nil && len(st.probed.Limits) > 0:
-		return st.probed.Limits, "not every server's limits were read (" + config.Clean(st.probed.LimitsErr.Error()) + "), so the size check uses only the limits of those that were; a silent server may have smaller ones"
+		return st.probed.Limits, append([]string{"not every server's limits were read (" + config.Clean(st.probed.LimitsErr.Error()) + ")"}, partial...)
 	case st.probed.LimitsErr != nil:
-		return nil, "the servers' limits were not read (" + config.Clean(st.probed.LimitsErr.Error()) + "), so " + defaults
+		return nil, append([]string{"the servers' limits were not read (" + config.Clean(st.probed.LimitsErr.Error()) + ")"}, defaults...)
 	case len(st.probed.Limits) == 0:
-		return nil, "the servers reported no limits, so " + defaults
+		return nil, append([]string{"the servers reported no limits"}, defaults...)
 	case !st.probed.Complete:
-		return st.probed.Limits, "not every server answered, so the size check uses only the limits of those that did; a silent server may have smaller ones"
+		return st.probed.Limits, append([]string{"not every server answered"}, partial...)
 	}
-	return st.probed.Limits, ""
+	return st.probed.Limits, nil
 }
 
 // accountLimit is the smallest account JWT limit of the servers, as MeasureEndpoints takes it (0: the default). A
@@ -1076,13 +1080,4 @@ func cutsFromInForce(cuts []policycutoff.Cut, inForce *listset.ListSet) ([]polic
 func pendingDigest(ls listset.ListSet, inForceGen uint64) listset.Digest {
 	ls.Base = inForceGen
 	return listset.DigestListSet(ls)
-}
-
-// refusalsFrom is the problems of one stage as refusals.
-func refusalsFrom(ps []listset.Problem, stage string) []listset.Refusal {
-	var out []listset.Refusal
-	for _, q := range ps {
-		out = append(out, listset.Refusal{Stage: stage, Entry: q.Entry, Reason: q.Reason})
-	}
-	return out
 }

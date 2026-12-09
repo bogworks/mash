@@ -305,7 +305,7 @@ func (v *applyView) applyCmd() string {
 func (v *applyView) cutStop(cuts []policycutoff.Cut) int {
 	j := v.base(outcomeRefused, v.was, "")
 	j.CutOff = cutoffsJSON(cuts)
-	head := fmt.Sprintf("%s mailed in the last 7 days would lose mail; nothing was changed", count(len(cuts), "pair"))
+	head := fmt.Sprintf("%s mailed within 7 days would lose mail; nothing was changed", count(len(cuts), "pair"))
 	var lines []string
 	for _, l := range policycutoff.Lines(cuts) {
 		lines = append(lines, wrapLine("  "+l))
@@ -427,16 +427,16 @@ func (v *applyView) outcome(st policyapply.Status, aerr error, ap *applyRun, exp
 	case errors.As(aerr, &gm) && v.finish:
 		return v.finishedElsewhere(gm.InForce)
 	case errors.As(aerr, &ee):
-		head := fmt.Sprintf("generation %d is in force, not generation %d as --expect-generation says; nothing was changed", ee.InForce, ee.Expected)
+		head := fmt.Sprintf("generation %d is in force, expected %d; nothing was changed", ee.InForce, ee.Expected)
 		if ee.InForce == 0 {
-			head = fmt.Sprintf("no policy is in force, not generation %d as --expect-generation says; nothing was changed", ee.Expected)
+			head = fmt.Sprintf("no policy is in force, expected %d; nothing was changed", ee.Expected)
 		}
 		hint := planHint
 		if v.autoExpect {
 			hint = "mashctl policy plan " + v.clean
-			head = fmt.Sprintf("generation %d is in force now, not generation %d that this run planned against; nothing was changed", ee.InForce, ee.Expected)
+			head = fmt.Sprintf("generation %d is in force, not the planned %d; nothing was changed", ee.InForce, ee.Expected)
 			if ee.InForce == 0 {
-				head = fmt.Sprintf("no policy is in force now, not generation %d that this run planned against; nothing was changed", ee.Expected)
+				head = fmt.Sprintf("no policy is in force, not the planned %d; nothing was changed", ee.Expected)
 			}
 		}
 		j := v.base(outcomeConflict, ee.InForce, "")
@@ -445,9 +445,9 @@ func (v *applyView) outcome(st policyapply.Status, aerr error, ap *applyRun, exp
 		j := v.base(outcomeConflict, gm.InForce, "")
 		return v.notApplied(j, fmt.Sprintf("generation %d was applied by another run; nothing was changed", gm.InForce), nil, []string{planHint})
 	case errors.Is(aerr, policyapply.ErrPendingGeneration):
-		head := "a generation is pending, made from another file; nothing was changed"
+		head := "a generation is pending from another file; nothing was changed"
 		if ap.pendingGen != 0 {
-			head = fmt.Sprintf("generation %d is pending, made from another file; nothing was changed", ap.pendingGen)
+			head = fmt.Sprintf("generation %d is pending from another file; nothing was changed", ap.pendingGen)
 		}
 		j := v.base(outcomeConflict, ap.pendingGen, "")
 		return v.notApplied(j, head, nil, []string{"finish it first: mashctl policy apply --finish"})
@@ -597,9 +597,9 @@ func (v *applyView) refusals(list []listset.Refusal, st policyapply.Status) int 
 
 // finishedElsewhere is apply --finish losing the race: another run moved the generation while this one finished it.
 func (v *applyView) finishedElsewhere(inForce uint64) int {
-	head := "the pending generation was changed by someone else during this run; nothing was changed"
+	head := "someone else changed the pending generation; nothing was changed"
 	if inForce != 0 {
-		head = fmt.Sprintf("generation %d was finished by someone else during this run; nothing was changed", inForce)
+		head = fmt.Sprintf("generation %d was finished by someone else; nothing was changed", inForce)
 	}
 	return v.notApplied(v.base(outcomeConflict, inForce, ""), head, nil, []string{"see what is in force: mashctl policy show"})
 }
@@ -646,7 +646,7 @@ func runPolicyFinish(dry bool, g cliframe.Global, env func(string) string, looku
 	case errors.Is(ferr, policyapply.ErrPendingChanged):
 		return v.notApplied(v.base(outcomeConflict, 0, ""), policyapply.ErrPendingChanged.Error()+"; nothing was changed", nil, nil)
 	case errors.Is(ferr, policyapply.ErrPendingNotStored):
-		return v.notApplied(v.base(outcomeRefused, 0, ""), "a generation is pending but the file that made it is not stored; nothing was changed", nil,
+		return v.notApplied(v.base(outcomeRefused, 0, ""), "the pending generation's file is not stored; nothing was changed", nil,
 			[]string{"apply the file that made it: mashctl policy apply FILE"})
 	}
 	if ferr == nil && st.State == policyapply.StateDryRun && jsonOut {

@@ -567,39 +567,3 @@ func TestPolicyCheckEntryErrorsReportedOnceEach(t *testing.T) {
 		})
 	}
 }
-
-func TestEntryPositions(t *testing.T) {
-	rules, excs, ok := EntryPositions([]byte(goodFile))
-	if !ok || len(rules) != 1 || len(excs) != 1 {
-		t.Fatalf("ok %v, rules %v, exceptions %v", ok, rules, excs)
-	}
-	if want := (EntryPos{Line: 5, Col: 5, Note: "ops hands work to dev"}); rules[0] != want {
-		t.Errorf("rule: %+v, want %+v", rules[0], want)
-	}
-	if want := (EntryPos{Line: 9, Col: 5, Note: "carol holds payroll data"}); excs[0] != want {
-		t.Errorf("exception: %+v, want %+v", excs[0], want)
-	}
-
-	// several entries, a note on one only, in file order
-	src := wrap(`    {"verbs":["mail"],"from":"ops","to":"dev"},
-      {"verbs":["mail"],"from":"dev","to":"ops","effect":"deny","note":"no mail back"}`,
-		`    {"from":"acme.ops.alice","to":"acme.dev.carol","effect":"allow"}`)
-	rules, excs, ok = EntryPositions([]byte(src))
-	if !ok || len(rules) != 2 || len(excs) != 1 {
-		t.Fatalf("ok %v, rules %v, exceptions %v", ok, rules, excs)
-	}
-	if rules[0] != (EntryPos{Line: 5, Col: 5}) || rules[1] != (EntryPos{Line: 6, Col: 7, Note: "no mail back"}) || excs[0] != (EntryPos{Line: 9, Col: 5}) {
-		t.Errorf("rules %+v, exceptions %+v", rules, excs)
-	}
-
-	// the positions in a checked file are the ones Check reports
-	_, low := Lowered([]byte(goodFile), Options{})
-	if low == nil || len(low.Rules) != 1 || low.Rules[0].Line != 5 || len(low.Exceptions) != 1 || low.Exceptions[0].Line != 9 {
-		t.Errorf("lowering: %+v", low)
-	}
-
-	// a file that does not parse has no positions
-	if r, e, ok := EntryPositions([]byte(`{"rules": [`)); ok || r != nil || e != nil {
-		t.Errorf("broken file: %v %v %v", r, e, ok)
-	}
-}

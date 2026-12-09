@@ -23,8 +23,8 @@ const maxNamedAddresses = 3
 const (
 	// NewAddressDetail is what a refusal for an address with no inbox says after naming the addresses. It is the
 	// status text, so it is plain and, with the names, under the 500 byte limit for a refusal.
-	NewAddressDetail = "A new address needs its endpoint made first, with `mashctl endpoint create`, which the apply does not do. " +
-		"The change was refused and nothing was pushed; submit it again once the endpoint exists."
+	NewAddressDetail = "Make its endpoint first with `mashctl endpoint create`; the apply does not. " +
+		"The change was refused and nothing was pushed."
 )
 
 // NoInboxDetail is the status text of a change that adds addresses that have no inbox yet.
@@ -51,8 +51,7 @@ func SuspendedInboxDetail(addresses []string) string {
 	if n := len(addresses) - len(shown); n > 0 {
 		list += fmt.Sprintf(" and %d more", n)
 	}
-	return list + ": its inbox is suspended; resume it first (mashctl endpoint resume ADDRESS). The change was refused and nothing was pushed; " +
-		"submit it again once the inbox is resumed."
+	return list + ": its inbox is suspended; resume it first (mashctl endpoint resume ADDRESS). The change was refused and nothing was pushed."
 }
 
 // InboxChecker reads whether an address has the inbox mail depends on and creates nothing. *admin.Admin is one.
