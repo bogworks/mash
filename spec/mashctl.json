@@ -611,6 +611,14 @@
         "issue": "#1393",
         "note": "ADR 0168 (REQ-006, Gate 1 ruling): a hint is a command that fixes the problem, or there is no hint. mashctl has no command that revokes a user it did not issue, so there is no hint; the keys FAIL row says what is wrong. v0.5.8 printed 'hint: revoke it with the tool that issued it (mashctl revokes only its own)' on stderr.",
         "replaces": "--audit-users finds a user mashctl did not issue"
+       },
+       {
+        "case": "An endpoint has no inbox",
+        "text": "config     ok\nserver     ok    tls://localhost:4222\nsign-in    ok\nstorage    ok\nendpoints  FAIL  acme.demo.alice has no inbox, so it cannot receive mail\nkeys       ok    every connected user was issued by mashctl\n\n1 problem.",
+        "stream": "stdout",
+        "exit": 1,
+        "issue": "#1099",
+        "note": "The fix is the hint: mashctl endpoint delete acme.demo.alice (--json: the same text in the endpoints check's fix). With several, the row reads '2 endpoint records have no inbox, so they cannot receive mail: a, b'. Before: '1 endpoint record has no inbox: acme.demo.alice' with the hint 'mashctl endpoint show acme.demo.alice', which fixes nothing."
        }
       ]
      }
@@ -1157,6 +1165,19 @@
         ]
        },
        {
+        "name": "x-output-next",
+        "value": [
+         {
+          "case": "--dry-run, the inbox is already missing",
+          "text": "Would delete endpoint acme.demo.alice (its inbox is already missing)",
+          "stream": "stdout",
+          "exit": 0,
+          "issue": "#1099",
+          "note": "The endpoint has a record but its inbox stream is gone (mashctl doctor says so). Before: 'Would delete endpoint acme.demo.alice and its empty inbox', which said an inbox existed. With messages, the wording does not change. Rule \"An endpoint with no inbox reads the same everywhere\"."
+         }
+        ]
+       },
+       {
         "name": "x-json",
         "value": {
          "address": "acme.demo.bob",
@@ -1369,6 +1390,19 @@
           "issue": "#1100",
           "note": "Only usage: becomes Usage: (the same as mash). show already writes <address> in its own help; ADDRESS survives only in mashctl --help's verb lines (item help-mashctl-top-usage-footer), in the --wide text of endpoint list --help (show ADDRESS in place of NAME, which becomes show the address in place of NAME) and in one hint, mashctl endpoint unset ADDRESS key (cmd/mashctl/endpoint_meta.go:74), which becomes mashctl endpoint unset <address> key. The ADDRESS column header of endpoint list --wide stays: it is a column name. The rest of this help is not laid out to the rule (no description line, Examples: or Arguments:); that comes with the generated help in the build PR. Same Usage: change in mashctl endpoint --help and every mashctl command's help.",
           "verbatim": true
+         }
+        ]
+       },
+       {
+        "name": "x-output-next",
+        "value": [
+         {
+          "case": "The endpoint has no inbox",
+          "text": "address:    acme.demo.alice\nstate:      offline\ncreated:    2026-11-19 09:40 UTC\ninbox:      missing\nlabels:     -\npublic key: UDXU4RCSV3GJRXWQ4PNDKYEL7ZBSMSGGTJYNDQGHFM4QWHBRD3ZTQ4LX",
+          "stream": "stdout",
+          "exit": 0,
+          "issue": "#1099",
+          "note": "The inbox line stands in place of the waiting line. Before, the output said 'waiting: 0 messages' and looked healthy. With --json the object carries \"inbox\": \"missing\" (the field is left out otherwise) and waiting is 0."
          }
         ]
        },
@@ -2013,6 +2047,19 @@
           "stream": "stdout",
           "exit": 0,
           "note": "The line for an empty inbox wraps by the same rule: the address on its own indented line when the line does not fit in 79 columns."
+         }
+        ]
+       },
+       {
+        "name": "x-output-next",
+        "value": [
+         {
+          "case": "The endpoint has no inbox",
+          "text": "error: acme.demo.alice has no inbox\nhint: mashctl doctor",
+          "stream": "stderr",
+          "exit": 1,
+          "issue": "#1099",
+          "note": "Suspend and resume say the same. Before: 'error: no inbox stream inbox-acme_demo_alice' (inbox) and 'error: endpoint acme_demo_alice has no inbox stream' (suspend, resume). With --json the error object carries the same text and the hint. An address with no record at all is 'error: no endpoint X' with 'hint: mashctl endpoint list' in every verb; inbox said 'no endpoint X in the directory' before."
          }
         ]
        },

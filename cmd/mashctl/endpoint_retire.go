@@ -57,6 +57,7 @@ type retireOpts struct {
 type retireResult struct {
 	planned   bool        // --dry-run: nothing was changed
 	messages  uint64      // the messages the inbox held when the removal began
+	hadInbox  bool        // whether the inbox stream existed when the removal began
 	renamedTo string      // where the creds file was put aside, when it was
 	proof     revokeProof // the servers the key revocation was proved on
 }
@@ -129,7 +130,7 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 		}
 	}
 	res := retireResult{}
-	if res.messages, err = adm.InboxMessages(ctx, addr); err != nil {
+	if res.messages, res.hadInbox, err = adm.InboxCount(ctx, addr); err != nil {
 		return retireResult{}, fail("%v", err)
 	}
 	if opts.dryRun {
