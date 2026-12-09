@@ -139,7 +139,7 @@ func (d *deployment) killedApply(ctx context.Context, t *testing.T, file string,
 // generation of the attempt that landed; after it, show says that generation is pending and the one before it is recorded.
 func (d *deployment) killedCase(ctx context.Context, t *testing.T, name string, rules func(attempt int) []listset.FileRule) (file string, gen uint64) {
 	t.Helper()
-	const attempts = 5
+	const attempts = 4 // the number of variants the cases give
 	for a := 0; a < attempts; a++ {
 		gen = d.shown(ctx, t).Generation + 1
 		doc := groupDoc(rules(a), nil)
@@ -176,14 +176,16 @@ func TestExtraApplyKilledMidRun(t *testing.T) {
 	d.wantShown(ctx, t, 1, 0)
 	d.expectMailRefused(ctx, t, design, deploy)
 
-	// Case 1: killed apply, then the same file again. The attempts differ in the verbs of one rule, so each is a new
-	// generation; every variant allows dev -> ops mail.
-	variants := [][]listset.Verb{
-		{listset.Mail}, {listset.Mail, listset.Status}, {listset.Mail, listset.Heartbeat},
-		{listset.Mail, listset.Status, listset.Heartbeat}, {listset.Mail, listset.Prompt},
-	}
+	// Case 1: killed apply, then the same file again. The attempts differ in an extra ops -> ops rule (none, mail, prompt,
+	// mail and prompt), so each compiles to a new policy and so to a new generation; every variant allows dev -> ops mail.
+	// (status and heartbeat are allowed by default, so a rule that only adds them would compile to the same policy.)
+	extra := [][]listset.Verb{nil, {listset.Mail}, {listset.Prompt}, {listset.Mail, listset.Prompt}}
 	rules1 := func(a int) []listset.FileRule {
-		return append(devToDev(), rule("dev", "ops", "", variants[a]...))
+		rs := append(devToDev(), rule("dev", "ops", "", listset.Mail))
+		if extra[a] != nil {
+			rs = append(rs, rule("ops", "ops", "", extra[a]...))
+		}
+		return rs
 	}
 	file2, gen := d.killedCase(ctx, t, "case1", rules1)
 	d.wantShown(ctx, t, gen-1, gen)
@@ -194,9 +196,13 @@ func TestExtraApplyKilledMidRun(t *testing.T) {
 	d.expectMail(ctx, t, design, build)
 	d.expectMailRefused(ctx, t, deploy, design) // not in the file
 
-	// Case 2: killed apply of the next generation, then --finish. Every variant also allows ops -> dev mail.
+	// Case 2: killed apply of the next generation, then --finish. Every variant also allows ops -> dev mail; the variants are those of case 1.
 	rules2 := func(a int) []listset.FileRule {
-		return append(rules1(0), rule("ops", "dev", "", variants[a]...))
+		rs := append(rules1(0), rule("ops", "dev", "", listset.Mail))
+		if extra[a] != nil {
+			rs = append(rs, rule("ops", "ops", "", extra[a]...))
+		}
+		return rs
 	}
 	_, gen = d.killedCase(ctx, t, "case2", rules2)
 	d.wantShown(ctx, t, gen-1, gen)
