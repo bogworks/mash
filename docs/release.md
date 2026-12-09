@@ -160,7 +160,7 @@ The numbered steps are what the command does in each state, and the manual path 
    is a github.com URL (https, `git@github.com:` or `ssh://git@github.com/`), else `bogworks/mash`. Main and the tag
    are always read from `https://github.com/<owner/name>.git`, never from origin's own URL.
    It also checks that mail reaches a fresh session no slower than in the previous release (v0.2.6 held it ~45 s
-   where v0.2.5 took ~0.1 s). It runs `mash serve` as the plugin's `.mcp.json` launches it (args and env), as a bare MCP
+   where v0.2.5 took ~0.1 s). The previous release is the highest earlier published `vN.N.N` (a tag listed in `docs/skipped-releases.txt` is passed over), for this and every comparison below. It runs `mash serve` as the plugin's `.mcp.json` launches it (args and env), as a bare MCP
    client against an embedded NATS server, with the candidate's and the previous release's binaries, which it builds and
    downloads once for this and the plugin check. Unkinded mail to a fresh session must arrive within twice the previous
    release's time (never less than a second more), `--urgent` mail within 10 s, and `--kind fyi` mail must not wake a

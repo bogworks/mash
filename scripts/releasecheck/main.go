@@ -1187,6 +1187,45 @@ func orderAbove(version string, releases []releaseRow) error {
 	return nil
 }
 
+// skippedAt reads skippedReleases at x: the tags recorded with a reason, and the tags whose line has none (those do not
+// count as skipped). A file that is absent records nothing.
+func skippedAt(o Options, x string) (skipped map[string]bool, noReason []string, err error) {
+	skipped = map[string]bool{}
+	body, has, err := fileAt(o.Repo, x, skippedReleases)
+	if err != nil || !has {
+		return skipped, nil, err
+	}
+	for _, line := range strings.Split(body, "\n") {
+		f := strings.Fields(line)
+		if len(f) == 0 || strings.HasPrefix(f[0], "#") {
+			continue
+		}
+		if len(f) < 2 {
+			noReason = append(noReason, f[0])
+			continue
+		}
+		skipped[f[0]] = true
+	}
+	return skipped, noReason, nil
+}
+
+// previousPublished is the previous release of the candidate: the highest vN.N.N tag below o.Version that is not recorded
+// in skippedReleases at x, since a tag that was never published has no binary to download or compare with.
+func previousPublished(o Options, x string, tags []string) (string, bool, error) {
+	skipped, _, err := skippedAt(o, x)
+	if err != nil {
+		return "", false, err
+	}
+	var kept []string
+	for _, t := range tags {
+		if !skipped[t] {
+			kept = append(kept, t)
+		}
+	}
+	prev, ok := release.PreviousTag(kept, o.Version)
+	return prev, ok, nil
+}
+
 // earlierReleases refuses a release while any earlier vN.N.N tag of the release repository has a release that is a
 // draft or missing (v0.2.8 and v0.2.9 were tagged and never published, and v0.2.10 shipped) unless X's skippedReleases
 // lists it with a reason. Pre-release and non-semver tags are not releases; every offender is named.
@@ -1208,24 +1247,9 @@ func earlierReleases(o Options, x string) error {
 	if len(earlier) == 0 {
 		return nil
 	}
-	skipped := map[string]bool{}
-	var noReason []string
-	body, has, err := fileAt(o.Repo, x, skippedReleases)
+	skipped, noReason, err := skippedAt(o, x)
 	if err != nil {
 		return err
-	}
-	if has {
-		for _, line := range strings.Split(body, "\n") {
-			f := strings.Fields(line)
-			if len(f) == 0 || strings.HasPrefix(f[0], "#") {
-				continue
-			}
-			if len(f) < 2 {
-				noReason = append(noReason, f[0])
-				continue
-			}
-			skipped[f[0]] = true
-		}
 	}
 	releases, err := listReleases(o)
 	if err != nil {
@@ -1268,7 +1292,11 @@ func pluginCompat(ctx context.Context, o Options, x string, b *binaries) error {
 	if err != nil {
 		return err
 	}
-	prev, hasPrev := release.PreviousTag(tags, o.Version)
+	// The previous release is the previous published one: a tag in skippedReleases is passed over.
+	prev, hasPrev, err := previousPublished(o, x, tags)
+	if err != nil {
+		return err
+	}
 	b.prevTag, b.hasPrev = prev, hasPrev
 	hooks, herr := git(o.Repo, "show", x+":"+release.PluginHooks)
 	if herr != nil {
@@ -1692,7 +1720,11 @@ func renderContract(o Options, x string) error {
 	if err != nil {
 		return err
 	}
-	prevTag, hasPrev := release.PreviousTag(tags, o.Version)
+	// The same previous release as pluginCompat's: the previous published one, a tag in skippedReleases passed over.
+	prevTag, hasPrev, err := previousPublished(o, x, tags)
+	if err != nil {
+		return err
+	}
 	var prev *string
 	var callouts []string
 	if hasPrev {
