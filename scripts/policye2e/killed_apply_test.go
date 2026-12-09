@@ -126,6 +126,14 @@ func (d *deployment) killedApply(ctx context.Context, t *testing.T, file string,
 	}
 	ws, _ := c.ProcessState.Sys().(syscall.WaitStatus)
 	if ws.Signaled() && ws.Signal() == syscall.SIGKILL {
+		// The server was frozen only after the marker: if it had taken the push before that (or takes it from the socket
+		// now), the kill is not a kill before the push and this attempt does not test what the cases claim. Give a push
+		// in flight a moment, then require that no server holds the pending generation (else the run says so and fails).
+		time.Sleep(time.Second)
+		if v := d.shown(ctx, t); v.PendingGeneration != nil && v.ServersOnTarget > 0 {
+			// a retry cannot follow: the pending record is now another file's, and the next apply would refuse it
+			t.Fatalf("a server already holds generation %d: the push was taken before the kill, so this run did not test a kill before the push; run it again", gen)
+		}
 		note("```\n$ kill -KILL %d  (nats-server pid %d stopped before and continued after)\nthe apply ended by signal: %v\n```\n", pid, srv, ws.Signal())
 		return true
 	}
