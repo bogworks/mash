@@ -217,13 +217,20 @@ func Apply(ctx context.Context, req ApplyRequest, deps ApplyDeps) (Status, error
 	}
 	ls := req.ListSet
 	ls.Base = cur.Generation
+	// Unchanged content is never size-checked (the run and mashctl policy plan skip it): applying it writes no JWT,
+	// so no limit applies and the account JWT in force is not counted.
+	var plan listset.Plan
+	unchanged := false
 	if prev != nil {
-		// Unchanged content is never size-checked (the run and mashctl policy plan skip it): count no revocations.
 		if t, err := listset.Compile(ls); err == nil && listset.DigestCompiled(prev) == listset.DigestCompiled(t) {
-			revocations = 0
+			unchanged = true
 		}
 	}
-	plan := listset.DryRunRevoking(prevLS, ls, deps.ServerLimits, revocations)
+	if unchanged {
+		plan = listset.DryRunUnchanged(prevLS, ls)
+	} else {
+		plan = listset.DryRunRevoking(prevLS, ls, deps.ServerLimits, revocations)
+	}
 	if req.OnPlan != nil {
 		req.OnPlan(plan)
 	}

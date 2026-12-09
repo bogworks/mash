@@ -1055,3 +1055,22 @@ func TestChangeLinesNoteQuotedOnce(t *testing.T) {
 		t.Errorf("a long note was cut:\n%s", text)
 	}
 }
+
+// A file with the content in force is not refused on size when a server limit has fallen below its estimate: apply
+// proves the generation again and writes no JWT (#2363). A changed file is still refused.
+func TestPlanServersUnchangedFileSkipsSizeRefusal(t *testing.T) {
+	p := newPlanFixture(t)
+	p.state(1, 0, policyapply.StateApplied, showServer{"nats1", gp(1)})
+	p.answering("nats1")
+	p.file("same.json", planSameFile)
+	p.file("other.json", planNewFile)
+	p.withLimits(listset.ServerLimits{Server: "nats1", MaxConnectLine: 300, MaxAccountJWT: 1 << 20})
+	out, errb, code := p.run("policy", "plan", "same.json")
+	if code != 0 || strings.Contains(out+errb, "connect line") {
+		t.Errorf("the unchanged file is refused on size: exit %d\n%s\n%s", code, out, errb)
+	}
+	out, errb, code = p.run("policy", "plan", "other.json")
+	if code != 1 || !strings.Contains(errb, "connect line") {
+		t.Errorf("a changed file should still be refused on size: exit %d\n%s\n%s", code, out, errb)
+	}
+}
