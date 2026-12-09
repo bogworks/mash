@@ -1030,3 +1030,46 @@ func TestPlanServersUnchangedFileSkipsSizeRefusal(t *testing.T) {
 		t.Errorf("a changed file should still be refused on size: exit %d\n%s\n%s", code, out, errb)
 	}
 }
+
+// A plan refused for size says so in two lines, each under 80 columns, with the second indented under the first, and
+// the hint last.
+func TestPlanRefusedSizeIsTwoShortLines(t *testing.T) {
+	var gf listset.GroupFile
+	if err := json.Unmarshal([]byte(planChangedFile), &gf); err != nil {
+		t.Fatal(err)
+	}
+	ls, err := listset.Lower(gf, strings.Fields(showEndpoints))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := listset.Compile(ls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := listset.Plan{Refused: true, Refusals: []listset.Refusal{{Stage: listset.StageSize, Entry: "account", Reason: "over the limit"}}}
+	for _, file := range []string{"policy.json", "policies/production-2026.json"} {
+		var out, errb bytes.Buffer
+		if code := planRefused(file, "o", plan, c, 100, 0, false, &out, &errb, nil, nil); code != 1 {
+			t.Fatalf("exit %d", code)
+		}
+		lines := strings.Split(strings.TrimSuffix(errb.String(), "\n"), "\n")
+		head, more, hint := -1, -1, -1
+		for i, l := range lines {
+			if len([]rune(l)) > 80 && !strings.HasPrefix(l, "hint:") {
+				t.Errorf("line of %d columns: %q", len([]rune(l)), l)
+			}
+			switch {
+			case strings.HasPrefix(l, "error: "+file+": the account that holds o is full"):
+				head = i
+			case strings.HasPrefix(l, "  it needs ") && strings.HasSuffix(l, "; nothing was changed"):
+				more = i
+			case strings.HasPrefix(l, "hint: "):
+				hint = i
+			}
+		}
+		if head < 0 || more != head+1 || hint != more+1 {
+			t.Errorf("head %d, more %d, hint %d in:\n%s", head, more, hint, errb.String())
+		}
+		t.Logf("\n%s", errb.String())
+	}
+}

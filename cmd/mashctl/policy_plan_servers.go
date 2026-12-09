@@ -486,11 +486,12 @@ func planRefused(file, owner string, plan listset.Plan, c *listset.Compiled, lim
 	for _, r := range plan.Refusals {
 		lines = append(lines, fmt.Sprintf("  [%s] %s: %s", r.Stage, r.Entry, r.Reason))
 	}
-	var head string
+	var head, more string
 	var hint error
 	if i := slices.IndexFunc(plan.Refusals, func(r listset.Refusal) bool { return r.Stage == listset.StageSize }); i >= 0 {
 		if es, err := listset.MeasureEndpoints(c, revs, limit); err == nil && es.AccountBytes > es.Limit {
-			head = strings.TrimPrefix(listset.StopMessage(owner, es.AccountBytes, es.Limit, config.Clean(file)), "not applied: ")
+			// StopMessage is two lines: the head, then an indented line that goes on from it.
+			head, more, _ = strings.Cut(strings.TrimPrefix(listset.StopMessage(owner, es.AccountBytes, es.Limit, config.Clean(file)), "not applied: "), "\n")
 		}
 	}
 	if head == "" {
@@ -505,7 +506,11 @@ func planRefused(file, owner string, plan listset.Plan, c *listset.Compiled, lim
 	if jsonOut && ap != nil {
 		// apply answers in its own form: outcome "refused", and the refusals as the engine's refusals are told.
 		v := &applyView{file: file, was: ap.inForceGen, warnings: warns}
-		j := v.base(outcomeRefused, ap.inForceGen, head)
+		msg := head
+		if more != "" {
+			msg += "; " + strings.TrimSpace(more)
+		}
+		j := v.base(outcomeRefused, ap.inForceGen, msg)
 		j.Refusals = plan.Refusals
 		writeJSON(stdout, j)
 		return 1
@@ -524,7 +529,16 @@ func planRefused(file, owner string, plan listset.Plan, c *listset.Compiled, lim
 	for _, l := range lines {
 		fmt.Fprintln(stderr, l)
 	}
-	return cliframe.Report(stdout, stderr, hint, false)
+	if more == "" {
+		return cliframe.Report(stdout, stderr, hint, false)
+	}
+	// the head, its second line, then the hint: Report would put the hint straight after the head.
+	code := cliframe.Report(stdout, stderr, err, false)
+	fmt.Fprintln(stderr, more)
+	if h := listset.StopHint("plan"); h != "" {
+		fmt.Fprintln(stderr, h)
+	}
+	return code
 }
 
 // triedServers is "A and B" or "A, B and C": the servers asked, with any password hidden.

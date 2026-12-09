@@ -117,7 +117,7 @@ func TestApplyOutcomes(t *testing.T) {
 			stderr: []string{"not applied: generation 3 is in force, not generation 1 as --expect-generation says; nothing was changed\n",
 				"hint: see what changed: mashctl policy plan policy.json\n"}},
 		{name: "generation moved", err: &policyapply.GenerationMovedError{InForce: 3}, code: 1,
-			stderr: []string{"not applied: generation 3 was applied by someone else during this run; nothing was changed\n"}},
+			stderr: []string{"not applied: generation 3 was applied by another run; nothing was changed\n"}},
 		{name: "pending from another file", err: fmt.Errorf("%w: generation 2 is pending, not this content", policyapply.ErrPendingGeneration), code: 1,
 			stderr: []string{"not applied: a generation is pending, made from another file; nothing was changed\n", "hint: finish it first: mashctl policy apply --finish\n"}},
 		{name: "partial", st: partialStatus(), err: fmt.Errorf("%w: x", engine.ErrPending), code: 1,
@@ -775,7 +775,7 @@ func TestApplyHintAndRevokeWarning(t *testing.T) {
 	// another error joined with it still wins
 	useEngine(t, &fakeEngine{st: appliedStatus(), err: errors.Join(&policyapply.GenerationMovedError{InForce: 3}, pe)})
 	_, errb, code = p.run("policy", "apply", "policy.json")
-	if code != 1 || !strings.Contains(errb, "generation 3 was applied by someone else") || !strings.Contains(errb, "UPUBTWO") {
+	if code != 1 || !strings.Contains(errb, "generation 3 was applied by another run") || !strings.Contains(errb, "UPUBTWO") {
 		t.Errorf("moved + probes: exit %d\n%s", code, errb)
 	}
 	useEngine(t, &fakeEngine{st: appliedStatus(), err: errors.Join(&engine.Refusals{List: []listset.Refusal{{Stage: "check", Entry: "e", Reason: "r"}}}, pe)})
@@ -805,7 +805,7 @@ func TestApplyProbesNotRevokedAnyState(t *testing.T) {
 	}{
 		{"partial", partialStatus(), errors.Join(engine.ErrPending, pe), "partial", "reached 1 of 2 servers"},
 		{"refusal", policyapply.Status{}, errors.Join(refused, pe), "refused", "[check] e: r"},
-		{"moved", policyapply.Status{}, errors.Join(&policyapply.GenerationMovedError{InForce: 3}, pe), "conflict", "generation 3 was applied by someone else"},
+		{"moved", policyapply.Status{}, errors.Join(&policyapply.GenerationMovedError{InForce: 3}, pe), "conflict", "generation 3 was applied by another run"},
 		{"failure", policyapply.Status{}, errors.Join(errors.New("boom"), pe), "", "apply failed: boom"},
 		{"nested joins", policyapply.Status{}, errors.Join(errors.New("boom"), errors.Join(errors.New("bang"), pe)), "", "apply failed"},
 		{"applied, wrapped probes, rest", appliedStatus(), errors.Join(errors.New("boom"), fmt.Errorf("x: %w", pe)), "", "apply failed: boom"},

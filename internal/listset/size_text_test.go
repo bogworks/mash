@@ -139,9 +139,16 @@ func TestPercentCap(t *testing.T) {
 
 func TestStopMessageAndHint(t *testing.T) {
 	got := StopMessage("acme", 1048986, 1<<20, "acme.lab.ivan")
-	want := "not applied: acme.lab.ivan: the account that holds acme is full (needs 1,024.4 KiB of 1,024 KiB); nothing was changed"
+	want := "not applied: acme.lab.ivan: the account that holds acme is full\n  it needs 1,024.4 KiB of 1,024 KiB; nothing was changed"
 	if got != want {
 		t.Errorf("StopMessage = %q, want %q", got, want)
+	}
+	for _, subject := range []string{"acme.lab.ivan", "policies/production-2026.json"} {
+		for _, l := range strings.Split(StopMessage("acme", 1048986, 1<<20, subject), "\n") {
+			if n := len([]rune(l)); n > 80 {
+				t.Errorf("subject %q: line of %d columns: %q", subject, n, l)
+			}
+		}
 	}
 	if h := StopHint("create"); h != "hint: delete one you no longer use: mashctl endpoint delete NAME" {
 		t.Errorf("StopHint(create) = %q", h)
@@ -155,7 +162,7 @@ func TestStopMessageAndHint(t *testing.T) {
 	if h := StopHint("other"); h != "" {
 		t.Errorf("StopHint(other) = %q, want empty", h)
 	}
-	for _, s := range []string{got, StopHint("create"), StopHint("apply")} {
+	for _, s := range []string{StopHint("create"), StopHint("apply")} {
 		if strings.Contains(s, "\n") {
 			t.Errorf("not one line: %q", s)
 		}

@@ -84,11 +84,12 @@ func (es EndpointSize) FullWarning(owner string) (string, bool) {
 	return fmt.Sprintf("warning: the account that holds %s is %d%% full: %s", owner, es.percentFull(), moreEndpoints(es.Room())), true
 }
 
-// StopMessage is the one-line refusal when the final signed account JWT is over the limit: "not applied: SUBJECT: the
-// account that holds OWNER is full (needs N KiB of LIMIT KiB); nothing was changed". subject is what the command names
+// StopMessage is the refusal when the final signed account JWT is over the limit, in two lines so that each is under
+// 80 columns: "not applied: SUBJECT: the account that holds OWNER is full", then "  it needs N KiB of LIMIT KiB;
+// nothing was changed". subject is what the command names
 // first (an endpoint address for create) and is printed as given; needed and limit are in bytes.
 func StopMessage(owner string, needed, limit int, subject string) string {
-	return fmt.Sprintf("not applied: %s: the account that holds %s is full (needs %s of %s); nothing was changed",
+	return fmt.Sprintf("not applied: %s: the account that holds %s is full\n  it needs %s of %s; nothing was changed",
 		subject, owner, KiB(needed), KiB(limit))
 }
 

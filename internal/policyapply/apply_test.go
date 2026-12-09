@@ -131,7 +131,7 @@ func TestApplyGenerationMovedBeforePush(t *testing.T) {
 	if !errors.Is(err, ErrGenerationMoved) || !errors.As(err, &gm) || gm.InForce != 2 {
 		t.Fatalf("err = %v", err)
 	}
-	if want := "generation 2 was applied by someone else during this run"; !strings.Contains(err.Error(), want) {
+	if want := "generation 2 was applied by another run"; !strings.Contains(err.Error(), want) {
 		t.Errorf("err = %q, want it to say %q", err, want)
 	}
 	if signed || len(w.cluster.pushes) != 0 {

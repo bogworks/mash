@@ -443,7 +443,7 @@ func (v *applyView) outcome(st policyapply.Status, aerr error, ap *applyRun, exp
 		return v.notApplied(j, head, nil, []string{hint})
 	case errors.As(aerr, &gm):
 		j := v.base(outcomeConflict, gm.InForce, "")
-		return v.notApplied(j, fmt.Sprintf("generation %d was applied by someone else during this run; nothing was changed", gm.InForce), nil, []string{planHint})
+		return v.notApplied(j, fmt.Sprintf("generation %d was applied by another run; nothing was changed", gm.InForce), nil, []string{planHint})
 	case errors.Is(aerr, policyapply.ErrPendingGeneration):
 		head := "a generation is pending, made from another file; nothing was changed"
 		if ap.pendingGen != 0 {

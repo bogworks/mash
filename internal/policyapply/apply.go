@@ -43,7 +43,7 @@ type GenerationMovedError struct {
 }
 
 func (e *GenerationMovedError) Error() string {
-	return fmt.Sprintf("generation %d was applied by someone else during this run: nothing was applied", e.InForce)
+	return fmt.Sprintf("generation %d was applied by another run: nothing was applied", e.InForce)
 }
 
 // Is reports whether target is ErrGenerationMoved.
