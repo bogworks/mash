@@ -38,6 +38,7 @@ There is nothing you must do if you run 0.6.2: no endpoint, key or mail changes.
 - **The lines `mash serve` logs when a new session takes over an endpoint now name who and say whole seconds.** `lease: took acme.dev.alice from this session's earlier serve; reading mail in 7 s, once that serve has stopped`, and `lease: a newer session took acme.dev.alice (host H, pid P)`, replace lines that mixed `acme_dev_alice` with `acme.dev.alice` and printed `6.191s`. ([#2112](https://github.com/bogworks/mash/pull/2112))
 - The warnings `mashctl` gives about which server it is acting on (an environment variable overriding `config.json`, or a shell that looks like it is inside a mash session) now appear once per terminal session, and again when a value they name changes, instead of before every command. `--detail` always shows them. ([#2075](https://github.com/bogworks/mash/pull/2075))
 - **The TLS page (`docs/tls-and-clusters.md`) was run again on 0.6.2.** Section 1 (TLS on one server, a private CA, mutual TLS, and endpoints on a second machine) was repeated by hand on two machines, and the page now quotes what mash 0.6.2 prints. Sections 2 and 3 were not repeated, and the page says so. ([#2263](https://github.com/bogworks/mash/pull/2263))
+- **`mashctl`'s messages now fit in 80 columns.** A long path or server address goes whole on a line of its own, and a command to paste stays on one line. ([#2434](https://github.com/bogworks/mash/pull/2434))
 
 ### Fixed
 
