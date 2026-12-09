@@ -514,6 +514,16 @@ start_server() { # needs PORT
         sleep 0.5; _i=$((_i + 1))
     done
     if proc_alive "$SPID" && listening && verify; then return 0; fi
+    # --start of a folder this script made: a server that is up and listening is kept even when the sign-in check fails
+    # (server.conf may have been edited, for another certificate or CA; the check uses the folder's own ca.pem). Only a
+    # server that did not come up is stopped.
+    if [ "$MODE" != create ] && proc_alive "$SPID" && listening; then
+        echo "warning: the server is running, but the sign-in check with $DIR/ca.pem failed" >&2
+        echo "  (was server.conf edited, for another certificate? last log lines below)" >&2
+        tail -n 3 "$DIR/server.log" 2>/dev/null | tr -d '\000' |
+            grep -Eva 'S[OANUCX][A-Z2-7]{50,}|eyJ[A-Za-z0-9_-]{20,}|-----' | cut -c1-200 | sed 's/^/  /' >&2 || true
+        return 0
+    fi
     echo "error: the server did not come up; last log lines:" >&2
     _tl=$(tail -n 5 "$DIR/server.log" 2>/dev/null | tr -d '\000' || true)
     printf '%s\n' "$_tl" |
