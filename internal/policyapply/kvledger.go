@@ -717,7 +717,8 @@ func (l *KVLedger) CheckCommitSize(rec listset.Record, jwt string, ls listset.Li
 }
 
 // CheckPendingSize implements PendingSizeChecker: it encodes the pending value as SetPendingDetail would write it
-// and returns an error wrapping ErrValueTooLarge when it is over the limit. Nothing is written.
+// and returns an error wrapping ErrValueTooLarge when it is over the limit. Nothing is written. Called at the plan
+// stage with an empty jwt it is a lower bound (record, list set and received bytes); SetPendingDetail checks the full value.
 func (l *KVLedger) CheckPendingSize(rec listset.Record, jwt string, ls listset.ListSet, received []byte) error {
 	lsb, err := json.Marshal(ls)
 	if err != nil {

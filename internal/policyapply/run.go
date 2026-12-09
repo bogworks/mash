@@ -149,13 +149,14 @@ type CommitSizeChecker interface {
 	CheckCommitSize(rec listset.Record, jwt string, ls listset.ListSet) error
 }
 
-// PendingSizeChecker is a Ledger that can tell, before anything is pushed, whether the pending value that
-// SetPendingDetail would write (the JWT, the list set and the received bytes) fits its limit. Run uses it, when the
-// ledger is one, so that an attempt whose pending record could never be stored is refused with an error wrapping
-// ErrValueTooLarge before the target is on the servers. KVLedger is one.
+// PendingSizeChecker is a Ledger that can tell whether the pending value that SetPendingDetail would write (the
+// record, the list set and the received bytes, plus the JWT) fits its limit. Apply calls it at the plan stage, with an
+// empty JWT, so that a file whose received bytes alone make the pending value too large is refused, by a dry run too,
+// before the lock and any push. KVLedger is one.
 type PendingSizeChecker interface {
 	// CheckPendingSize returns an error wrapping ErrValueTooLarge when SetPendingDetail(rec, jwt, ls, received)
-	// would. It writes nothing.
+	// would. With an empty JWT it is a lower bound: it counts the record, the list set and the received bytes, and
+	// SetPendingDetail still checks the full value. It writes nothing.
 	CheckPendingSize(rec listset.Record, jwt string, ls listset.ListSet, received []byte) error
 }
 
@@ -669,12 +670,7 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 	}
 	checkSize := func(jwt string) error {
 		if cs, ok := in.Ledger.(CommitSizeChecker); ok && hasDetail {
-			if err := cs.CheckCommitSize(rec, jwt, in.ListSet); err != nil {
-				return err
-			}
-		}
-		if ps, ok := in.Ledger.(PendingSizeChecker); ok && hasDetail {
-			return ps.CheckPendingSize(rec, jwt, in.ListSet, in.Received)
+			return cs.CheckCommitSize(rec, jwt, in.ListSet)
 		}
 		return nil
 	}

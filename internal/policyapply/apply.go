@@ -224,6 +224,11 @@ func Apply(ctx context.Context, req ApplyRequest, deps ApplyDeps) (Status, error
 		}
 		return proveInForce(ctx, req, deps, now, prev)
 	}
+	if ps, ok := deps.Ledger.(PendingSizeChecker); ok {
+		if err := ps.CheckPendingSize(listset.Record{Generation: cur.Generation + 1}, "", ls, req.Received); err != nil {
+			return Status{}, err
+		}
+	}
 	if req.DryRun {
 		st := newStatus(listset.Record{Generation: cur.Generation + 1}, StateDryRun, deps.Now)
 		st.Content, st.Signed = "", ""

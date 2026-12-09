@@ -1041,33 +1041,37 @@ func TestRunRefusesStatusValueOverLimitBeforePush(t *testing.T) {
 	}
 }
 
-// A pending value that is over the limit only because of the received bytes is refused at planning, before any push,
-// though the status value fits.
-func TestRunRefusesPendingValueOverLimitBeforePush(t *testing.T) {
+// A file whose received bytes alone make the pending value too large is refused at planning, a dry run included,
+// before the lock and any push; a small file plans as usual.
+func TestApplyRefusesPendingValueOverLimitAtPlanning(t *testing.T) {
 	e := newKVEnv(t)
-	ctx := context.Background()
-	w := newWorld14(t)
-	seed := e.ledger(KVLedgerOptions{})
-	prevLS := at014Prev()
-	if err := seed.CompareAndCommitDetail(0, listset.Record{Generation: 1, Signed: listset.DigestCompiled(w.c1)}, InForceDetail{JWT: w.j1, ListSet: &prevLS}); err != nil {
+	w, _, deps := applyWorld(t)
+	set := set1()
+	if err := e.ledger(KVLedgerOptions{}).CompareAndCommitDetail(0, w.rec1(), InForceDetail{JWT: w.j1, ListSet: &set}); err != nil {
 		t.Fatal(err)
 	}
-	ent, err := e.kv.Get(ctx, StatusKey(kvAccount))
+	ent, err := e.kv.Get(context.Background(), StatusKey(kvAccount))
 	if err != nil {
 		t.Fatal(err)
 	}
-	l := e.ledger(KVLedgerOptions{MaxValue: len(ent.Value()) + 4000})
-	w.in.Ledger = l
-	w.in.Received = make([]byte, 8000)
-	_, err = Run(ctx, w.in)
-	if !errors.Is(err, ErrValueTooLarge) || !strings.Contains(err.Error(), "pending value") {
-		t.Fatalf("err = %v, want ErrValueTooLarge for the pending value", err)
+	// The status value fits; only a large received file makes the pending value too big.
+	deps.Ledger = e.ledger(KVLedgerOptions{MaxValue: len(ent.Value()) + 4000})
+	for _, dry := range []bool{true, false} {
+		req := applyReq()
+		req.DryRun = dry
+		req.Received = make([]byte, 20000)
+		st, err := Apply(context.Background(), req, deps)
+		if !errors.Is(err, ErrValueTooLarge) || st.State == StateDryRun {
+			t.Fatalf("dry=%v: %+v %v, want ErrValueTooLarge", dry, st, err)
+		}
+		if n := len(w.cluster.pushes); n != 0 {
+			t.Errorf("dry=%v: pushes = %d, want 0", dry, n)
+		}
 	}
-	if n := len(w.cl.pushes); n != 0 {
-		t.Errorf("pushes = %d, want 0", n)
-	}
-	if _, ok, _ := l.Pending(); ok {
-		t.Error("a pending record was written")
+	req := applyReq()
+	req.DryRun = true
+	if st, err := Apply(context.Background(), req, deps); err != nil || st.State != StateDryRun {
+		t.Fatalf("small: %+v %v", st, err)
 	}
 }
 
