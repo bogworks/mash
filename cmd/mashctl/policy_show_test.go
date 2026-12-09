@@ -35,6 +35,7 @@ type showEnv struct {
 	comp             *listset.Compiled
 	gens             map[string]*uint64
 	jwts             map[uint64]string
+	inForceRevs      int                      // revocations in the in-force account JWT
 	noInForceJWT     bool                     // state() commits the generation in force without its JWT
 	incomplete       bool                     // the next answering servers are not an authoritative set
 	inForceEdit      func(*jwt.AccountClaims) // applied to the JWT state() commits for the generation in force
@@ -78,9 +79,21 @@ func newShowEnv(t *testing.T, makeBucket bool) *showEnv {
 // tag other than "" adds one line to every template, so the JWT is another generation's.
 func showJWT(t *testing.T, c *listset.Compiled, tag string) string {
 	t.Helper()
+	return showJWTRevs(t, c, tag, 0)
+}
+
+// showJWTRevs is showJWT with revs revocation entries in the account claims.
+func showJWTRevs(t *testing.T, c *listset.Compiled, tag string, revs int) string {
+	t.Helper()
 	acct, _ := nkeys.CreateAccount()
 	pub, _ := acct.PublicKey()
 	claims := jwt.NewAccountClaims(pub)
+	claims.Revocations = jwt.RevocationList{}
+	for i := 0; i < revs; i++ {
+		k, _ := nkeys.CreateUser()
+		kp, _ := k.PublicKey()
+		claims.Revocations.Revoke(kp, time.Now())
+	}
 	for _, tpl := range c.Endpoints {
 		sk, _ := nkeys.CreateAccount()
 		sc := jwt.NewUserScope()
@@ -161,7 +174,11 @@ func (s *showEnv) jwtFor(gen uint64) string {
 	case s.pending:
 		tag = "pending"
 	}
-	j := showJWT(s.t, s.comp, tag)
+	revs := 0
+	if gen == s.inForce {
+		revs = s.inForceRevs
+	}
+	j := showJWTRevs(s.t, s.comp, tag, revs)
 	if gen == s.inForce && s.inForceEdit != nil {
 		j = showResigned(s.t, j, s.inForceEdit)
 	}
