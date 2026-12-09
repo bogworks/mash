@@ -202,13 +202,13 @@ func TestRefreshWaitsTheCapWhenNothingAnswers(t *testing.T) {
 }
 
 // One events read covers a bounded number of sequences however many are gone (#2205): with 24 gone sequences before 6
-// live ones, a limit of 2 reads at most 8 per call, and polling on from the reached sequence still
+// live ones, a span of 8 reads at most 8 per call, and polling on from the reached sequence still
 // gets every live mail.
 func TestAfterBoundedReadsBoundedSequences(t *testing.T) {
 	f := newFixture(t, "a", "b")
 	a, b := f.client(t, "a"), f.client(t, "b")
 	ctx := context.Background()
-	const total, goneUpTo, limit, maxReads = 30, 24, 2, 8 // maxReads: 4 times limit
+	const total, goneUpTo, limit, maxReads = 30, 24, 2, 8 // maxReads: the span of one read, small for the test
 	for i := 1; i <= total; i++ {
 		if _, err := b.Send(ctx, tdot("a"), fmt.Sprintf("m%d", i), 0); err != nil {
 			t.Fatal(err)
@@ -218,9 +218,9 @@ func TestAfterBoundedReadsBoundedSequences(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var reads int
+	var reads atomic.Int32
 	get := func(ctx context.Context, seq uint64, opts ...jetstream.GetMsgOpt) (*jetstream.RawStreamMsg, error) {
-		reads++
+		reads.Add(1)
 		if seq <= goneUpTo {
 			return nil, jetstream.ErrMsgNotFound
 		}
@@ -232,13 +232,13 @@ func TestAfterBoundedReadsBoundedSequences(t *testing.T) {
 		if polls > total {
 			t.Fatalf("no progress, cursor %d", cur)
 		}
-		reads = 0
-		ms, reached, err := a.afterBounded(ctx, get, cur+1, total, limit)
+		reads.Store(0)
+		ms, reached, err := a.afterBounded(ctx, get, cur+1, total, limit, maxReads)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if reads > maxReads {
-			t.Fatalf("one read fetched %d sequences, bound %d", reads, maxReads)
+		if n := reads.Load(); n > maxReads {
+			t.Fatalf("one read fetched %d sequences, bound %d", n, maxReads)
 		}
 		if reached <= cur {
 			t.Fatalf("reached %d does not pass cursor %d", reached, cur)

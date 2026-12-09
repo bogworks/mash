@@ -74,6 +74,7 @@ func (f *fakeSrc) After(_ context.Context, seq uint64, limit int) ([]render.Mail
 	if len(out) >= limit && limit > 0 {
 		reached = out[len(out)-1].Seq
 	}
+	reached = max(reached, seq) // never below seq; the real read returns from-1
 	return out, reached, nil
 }
 
