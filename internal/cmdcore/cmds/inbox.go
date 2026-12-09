@@ -47,12 +47,14 @@ type CredentialNote struct {
 	Refused string `json:"refused,omitempty"` // the short name of the failed check; absent when none failed
 }
 
-// InboxQuery is what mash inbox asks the service for. Limit is 1 to InboxLimitMax. After is the number to start after
-// (0 = from the start). OnlyNew keeps the messages the session has not been told of.
+// InboxQuery is what mash inbox asks the service for. Limit is 1 to InboxLimitMax. After is the number to start after,
+// used only with FromStart. OnlyNew keeps the messages the session has not been told of.
 type InboxQuery struct {
 	OnlyNew bool
 	Limit   int
 	After   int
+	// FromStart: After was given, even at 0: list the first Limit messages above it, oldest first.
+	FromStart bool
 }
 
 // InboxView is what the service reads for mash inbox: the messages the query selects (oldest first), and the counts
@@ -112,7 +114,7 @@ func now(env *cmdcore.Env) time.Time {
 type InboxParams struct {
 	New   bool `json:"new,omitempty" flag:"--new" desc:"Only new messages: those that have not yet reached a session."`
 	Limit int  `json:"limit,omitempty" flag:"--limit" value:"n" min:"1" max:"100" desc:"How many to show, newest last. Default 20, at most 100."`
-	After int  `json:"after,omitempty" flag:"--after" value:"number" min:"0" desc:"Only messages after this number."`
+	After *int `json:"after,omitempty" flag:"--after" value:"number" min:"0" desc:"Only messages after this number; --after 0 starts at the oldest. Without it, the newest."`
 	Wide  bool `json:"wide,omitempty" flag:"--wide" desc:"More columns: the full sender address, trust and size. May pass 80 columns."`
 }
 
@@ -265,7 +267,11 @@ var Inbox = cmdcore.Command[InboxParams, InboxResult]{
 		if err != nil {
 			return InboxResult{}, err
 		}
-		v, err := svc.Inbox(ctx, InboxQuery{OnlyNew: p.New, Limit: limit, After: p.After})
+		q := InboxQuery{OnlyNew: p.New, Limit: limit}
+		if p.After != nil {
+			q.After, q.FromStart = *p.After, true
+		}
+		v, err := svc.Inbox(ctx, q)
 		if err != nil {
 			return InboxResult{}, err
 		}

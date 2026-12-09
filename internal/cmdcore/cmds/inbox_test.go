@@ -37,7 +37,7 @@ func (f *fakeBox) Inbox(_ context.Context, q cmds.InboxQuery) (cmds.InboxView, e
 		}
 	}
 	if len(ms) > q.Limit {
-		if q.After > 0 {
+		if q.After > 0 || q.FromStart {
 			ms = ms[:q.Limit]
 		} else {
 			ms = ms[len(ms)-q.Limit:]
@@ -228,9 +228,13 @@ func TestInboxOptions(t *testing.T) {
 	runInbox(b, cliframe.Global{})
 	runInbox(b, cliframe.Global{}, "--new", "--limit", "5", "--after", "1")
 	runInbox(b, cliframe.Global{}, "--limit=100")
-	want := []cmds.InboxQuery{{Limit: 20}, {OnlyNew: true, Limit: 5, After: 1}, {Limit: 100}}
+	want := []cmds.InboxQuery{{Limit: 20}, {OnlyNew: true, Limit: 5, After: 1, FromStart: true}, {Limit: 100}}
 	if !reflect.DeepEqual(b.asked, want) {
 		t.Errorf("queries %+v, want %+v", b.asked, want)
+	}
+	runInbox(b, cliframe.Global{}, "--after", "0")
+	if got := b.asked[len(b.asked)-1]; !got.FromStart || got.After != 0 {
+		t.Errorf("--after 0: %+v, want FromStart", got)
 	}
 	_, out, _ := runInbox(b, cliframe.Global{}, "--after", "1")
 	if strings.Contains(out, "\n1  ") || !strings.Contains(out, "\n2  ") {
@@ -808,6 +812,27 @@ func TestReadRefusedGivesTheClassAlone(t *testing.T) {
 		code, out, errs = runRead(rb, cliframe.Global{JSON: true}, "3")
 		if code != 1 || !strings.Contains(out, "was refused") || strings.Contains(out, `"body"`) {
 			t.Errorf("%q json: %d %q %q", tc.class, code, out, errs)
+		}
+	}
+}
+
+// A given "after", even 0, reaches the service as FromStart; an absent one does not.
+func TestInboxToolAfterZeroIsFromStart(t *testing.T) {
+	for _, c := range []struct {
+		args string
+		want cmds.InboxQuery
+	}{
+		{`{"after":0}`, cmds.InboxQuery{Limit: 20, FromStart: true}},
+		{`{"after":3}`, cmds.InboxQuery{Limit: 20, After: 3, FromStart: true}},
+		{`{}`, cmds.InboxQuery{Limit: 20}},
+	} {
+		b := specBox()
+		tool := cmdcore.MCPTool(cmds.Inbox, mailEnv(b))
+		if _, _, err := tool.CallStructured(context.Background(), json.RawMessage(c.args)); err != nil {
+			t.Fatal(err)
+		}
+		if len(b.asked) != 1 || b.asked[0] != c.want {
+			t.Errorf("%s: asked %+v, want %+v", c.args, b.asked, c.want)
 		}
 	}
 }

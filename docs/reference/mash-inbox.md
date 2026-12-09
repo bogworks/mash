@@ -18,7 +18,7 @@ mash inbox [options]
 | --- | --- | --- |
 | `--new` |  | Only new messages: those that have not yet reached a session. |
 | `--limit` | `<n>` | How many to show, newest last. Default 20, at most 100. |
-| `--after` | `<number>` | Only messages after this number. |
+| `--after` | `<number>` | Only messages after this number; `--after 0` starts at the oldest. Without it, the newest. |
 | `--wide` |  | More columns: the full sender address, trust and size. May pass 80 columns. |
 
 The global options of `mash` also apply: see [mash](mash.md#global-options).
