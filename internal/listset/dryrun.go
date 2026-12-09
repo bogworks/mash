@@ -94,6 +94,12 @@ var stageRank = map[string]int{StageInForce: 0, StageValidate: 1, StageCheck: 2,
 // no changes. A list set in force that does not itself compile is reported as an in_force refusal, because there
 // is nothing sound to compare with.
 func DryRun(inForce *ListSet, next ListSet, servers []ServerLimits) Plan {
+	return DryRunRevoking(inForce, next, servers, 0)
+}
+
+// DryRunRevoking is DryRun with the revocation entries of the account JWT in force counted against the size, as the
+// run counts them (the target keeps them all).
+func DryRunRevoking(inForce *ListSet, next ListSet, servers []ServerLimits, revocations int) Plan {
 	p := Plan{
 		Refusals: []Refusal{}, Receivers: []ReceiverChange{}, Endpoints: []EndpointChange{},
 	}
@@ -123,7 +129,7 @@ func DryRun(inForce *ListSet, next ListSet, servers []ServerLimits) Plan {
 		if err := Check(next, newC); err != nil {
 			refuse(StageCheck, problemsOf(err))
 		}
-		refuse(StageSize, SizeCheck(newC, 0, servers))
+		refuse(StageSize, SizeCheck(newC, revocations, servers))
 	}
 
 	if len(p.Refusals) == 0 {
