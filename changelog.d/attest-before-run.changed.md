@@ -1,0 +1,1 @@
+**The upgrade steps say to install a current `gh` before you run the install script, so the release is verified before any of it runs.** They used to say you could verify the build attestation later, after the script had already run the downloaded programs. ([#2451](https://github.com/bogworks/mash/issues/2451))
