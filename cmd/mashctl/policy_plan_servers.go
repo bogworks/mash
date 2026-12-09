@@ -398,7 +398,7 @@ func planServers(file string, res policycheck.Result, low *policycheck.Lowering,
 			fmt.Fprintln(stderr, wrapLine(l))
 			continue
 		}
-		fmt.Fprintln(stderr, "warning: "+l)
+		fmt.Fprintln(stderr, wrapWarning(l))
 	}
 	for _, h := range cutHints {
 		if showStop {
@@ -410,7 +410,7 @@ func planServers(file string, res policycheck.Result, low *policycheck.Lowering,
 			fmt.Fprintln(stderr, w)
 			continue
 		}
-		fmt.Fprintln(stderr, "warning: "+w)
+		fmt.Fprintln(stderr, wrapWarning(w))
 	}
 
 	if inForceGen == 0 {
@@ -891,4 +891,13 @@ func refusalsFrom(ps []listset.Problem, stage string) []listset.Refusal {
 		out = append(out, listset.Refusal{Stage: stage, Entry: q.Entry, Reason: q.Reason})
 	}
 	return out
+}
+
+// wrapWarning is "warning: " and w, each line of it wrapped to the width of the other plan lines.
+func wrapWarning(w string) string {
+	lines := strings.Split("warning: "+w, "\n")
+	for i, l := range lines {
+		lines[i] = wrapLine(l)
+	}
+	return strings.Join(lines, "\n")
 }

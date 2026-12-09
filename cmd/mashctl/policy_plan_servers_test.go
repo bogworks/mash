@@ -384,12 +384,12 @@ func TestPlanServersUsesServerLimits(t *testing.T) {
 	// servers that answered without limits, and servers not asked: defaults, said so
 	p.withLimits()
 	_, errb, code = p.run("policy", "plan", "policy.json")
-	if code != 0 || !strings.Contains(errb, "the servers reported no limits, so the size check uses the nats-server defaults") {
+	if code != 0 || !strings.Contains(flatten(errb), "the servers reported no limits, so the size check uses the nats-server defaults") {
 		t.Errorf("exit %d\n%s", code, errb)
 	}
 	notAsked(t)
 	_, errb, code = p.run("policy", "plan", "policy.json")
-	if code != 0 || !strings.Contains(errb, "the servers were not asked, so the size check uses the nats-server defaults") {
+	if code != 0 || !strings.Contains(flatten(errb), "the servers were not asked, so the size check uses the nats-server defaults") {
 		t.Errorf("exit %d\n%s", code, errb)
 	}
 }
@@ -422,7 +422,7 @@ func TestPlanServersIncompleteSetWarnsOnLimits(t *testing.T) {
 		return out, errb, jout
 	}
 	out, errb, jout := run(false)
-	if !strings.Contains(out, " of 512 KiB") || !strings.Contains(errb, warn) {
+	if !strings.Contains(out, " of 512 KiB") || !strings.Contains(flatten(errb), warn) {
 		t.Errorf("incomplete: the plan should print with the warning\n%s\n%s", out, errb)
 	}
 	var m struct {
@@ -592,8 +592,12 @@ func TestPlanServersPendingSameFile(t *testing.T) {
 	}
 }
 
-// An endpoint added after the first policy changes the compiled policy even when no rule, reach or reconnect shows
-// it: the plan says it differs, as apply's comparison does.
+// An endpoint added after the first policy changes the compiled policy: the plan says it differs, as apply's
+// comparison does. A fixture where the compiled digest alone differs does not exist through the CLI: the compiled
+// policy is the endpoint templates, and a template that is added, removed or changed always shows in the plan too (an
+// added sender gains at least its own heartbeat and status reach, a removed one loses it, a changed one is a
+// change or a reconnect), so the reach lines here mark the plan different as well. The digest term of `different`
+// is the backstop for a difference those lines miss; this test pins that an added endpoint is reported.
 func TestPlanServersAddedEndpointIsDifferent(t *testing.T) {
 	p := newPlanFixture(t)
 	// frank is in the directory but was not when generation 1 was made
@@ -659,8 +663,62 @@ func TestPlanServersPendingOtherFileStopsApply(t *testing.T) {
 		t.Errorf("stop=%v, warnings:\n%s", stop, w)
 	}
 	_, errb, _ := p.run("policy", "plan", "other.json")
-	if !strings.Contains(errb, "warning: "+want+"\n") {
+	if !strings.Contains(flatten(errb), "warning: "+want) {
 		t.Errorf("stderr:\n%s", errb)
+	}
+	for _, l := range strings.Split(errb, "\n") {
+		if len(l) > 80 {
+			t.Errorf("stderr line of %d columns:\n%s", len(l), l)
+		}
+	}
+}
+
+// flatten joins the wrapped lines of text back into one line of single spaces.
+func flatten(s string) string { return strings.Join(strings.Fields(s), " ") }
+
+// Every warning the plan prints is wrapped to the width of the other lines: the long ones (a partial limits read, a
+// generation pending from another file, the size check on defaults) never run past 80 columns.
+func TestPlanServersWarningsWrap(t *testing.T) {
+	p := newPlanFixture(t)
+	p.state(1, 2, "")
+	p.answering("nats1")
+	prev := policyServersAnswering
+	t.Cleanup(func() { policyServersAnswering = prev })
+	policyServersAnswering = func(ctx context.Context, cfg config.Config, env func(string) string, account string) (policyServerRecords, error) {
+		r, err := prev(ctx, cfg, env, account)
+		r.Limits = []listset.ServerLimits{{Server: "nats1", MaxConnectLine: 1 << 20, MaxAccountJWT: 1 << 20}}
+		r.LimitsErr = errors.New("1 of 2 servers answered")
+		return r, err
+	}
+	ls, err := listset.Lower(showGroupFile(), strings.Fields(showEndpoints))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls.Base = 1
+	unlock, err := p.ledger.Lock(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = p.ledger.SetPendingJWT(listset.Record{Generation: 2, Received: listset.Digest{4}, Content: listset.DigestListSet(ls), Signed: listset.Digest{6}}, p.jwtFor(2))
+	unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.file("other.json", planNewFile)
+	_, errb, code := p.run("policy", "plan", "other.json")
+	if code != 0 {
+		t.Fatalf("exit %d\n%s", code, errb)
+	}
+	flat := flatten(errb)
+	for _, want := range []string{"not every server's limits were read", "generation 2 is pending, made from another file"} {
+		if !strings.Contains(flat, want) {
+			t.Errorf("no warning %q:\n%s", want, errb)
+		}
+	}
+	for _, l := range strings.Split(errb, "\n") {
+		if len(l) > 80 {
+			t.Errorf("stderr line of %d columns:\n%s", len(l), l)
+		}
 	}
 }
 
@@ -706,10 +764,11 @@ func TestPlanServersIncompleteSetKeepsMismatch(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d\n%s\n%s", code, out, errb)
 	}
-	const mismatch = "warning: generation 1 is not in force on every server (on 1 of 2 servers)\n"
-	const set = "warning: the servers that answered may not be all the cluster has; a server that never answered is not shown\n"
-	i, j := strings.Index(errb, mismatch), strings.Index(errb, set)
-	if i < 0 || j < i || !strings.Contains(errb[i:j], "nats2") {
+	const mismatch = "warning: generation 1 is not in force on every server (on 1 of 2 servers)"
+	const set = "warning: the servers that answered may not be all the cluster has; a server that never answered is not shown"
+	flat := flatten(errb)
+	i, j := strings.Index(flat, mismatch), strings.Index(flat, set)
+	if i < 0 || j < i || !strings.Contains(flat[i:j], "nats2") {
 		t.Errorf("stderr:\n%s", errb)
 	}
 	// every server on the generation: only the incomplete-set warning
@@ -719,7 +778,7 @@ func TestPlanServersIncompleteSetKeepsMismatch(t *testing.T) {
 	p2.answering("nats1", "nats2")
 	p2.file("policy.json", planSameFile)
 	_, errb, _ = p2.run("policy", "plan", "policy.json")
-	if strings.Contains(errb, "is not in force on every server") || !strings.Contains(errb, set) {
+	if strings.Contains(errb, "is not in force on every server") || !strings.Contains(flatten(errb), set) {
 		t.Errorf("stderr:\n%s", errb)
 	}
 	// every answering server on the generation, one recorded server silent (no generation): the silent one is unknown,
@@ -730,7 +789,7 @@ func TestPlanServersIncompleteSetKeepsMismatch(t *testing.T) {
 	p3.answering("nats1", "nats2")
 	p3.file("policy.json", planSameFile)
 	_, errb, code = p3.run("policy", "plan", "policy.json")
-	if code != 0 || strings.Contains(errb, "is not in force on every server") || !strings.Contains(errb, set) {
+	if code != 0 || strings.Contains(errb, "is not in force on every server") || !strings.Contains(flatten(errb), set) {
 		t.Errorf("exit %d, stderr:\n%s", code, errb)
 	}
 }
@@ -760,7 +819,7 @@ func TestPlanServersPartialLimitsSizeCheck(t *testing.T) {
 	partial(1 << 20)
 	out, errb, code = p.run("policy", "plan", "policy.json")
 	const warn = "warning: not every server's limits were read (1 of 2 servers answered), so the size check uses only the limits of those that were; a silent server may have smaller ones\n"
-	if code != 0 || !strings.Contains(errb, warn) || strings.Contains(errb, "nats-server defaults") {
+	if code != 0 || !strings.Contains(flatten(errb), strings.TrimSuffix(warn, "\n")) || strings.Contains(errb, "nats-server defaults") {
 		t.Errorf("exit %d\n%s\n%s", code, out, errb)
 	}
 	// none reported: the defaults, with the reason
@@ -770,7 +829,7 @@ func TestPlanServersPartialLimitsSizeCheck(t *testing.T) {
 		return r, err
 	}
 	_, errb, code = p.run("policy", "plan", "policy.json")
-	if code != 0 || !strings.Contains(errb, "the servers' limits were not read (no server answered), so the size check uses the nats-server defaults") {
+	if code != 0 || !strings.Contains(flatten(errb), "the servers' limits were not read (no server answered), so the size check uses the nats-server defaults") {
 		t.Errorf("exit %d\n%s", code, errb)
 	}
 }
