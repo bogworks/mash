@@ -34,6 +34,7 @@ func main() {
 }
 
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	warnSkipEncryption(stderr) // once per invocation, before anything else
 	if len(args) > 0 {
 		if args[0] == "--help" || args[0] == "-h" || args[0] == "help" {
 			fmt.Fprint(stdout, help)

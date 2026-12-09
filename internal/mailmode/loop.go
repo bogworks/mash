@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 )
 
 // Prompt is what is shown when the program waits for a command.
@@ -12,6 +13,10 @@ const Prompt = "? "
 
 // Intro is the first line printed.
 const Intro = "mash-mail: a basic diagnostic tool for your mash mail. Type ? for help."
+
+// startWait bounds how long the first prompt waits for mail that was waiting
+// at start to come through Arrivals, so the "New mail:" block comes first.
+const startWait = 2 * time.Second
 
 // helpText lists the commands.
 var helpText = []string{
@@ -68,6 +73,8 @@ type session struct {
 	out      *errWriter
 	cur      int // the current message; 0 when none
 	arrivals <-chan Batch
+	failed   <-chan error
+	code     int // the exit status once the loop must end
 }
 
 // Run is the interactive loop. It reads commands from in and writes to out
@@ -76,13 +83,44 @@ type session struct {
 // is printed at once; while a message is being written it is held until the
 // body ends.
 func Run(mb Mailbox, in io.Reader, out io.Writer, intr <-chan struct{}) int {
-	s := &session{mb: mb, in: readLines(in), intr: intr, out: &errWriter{w: out}, arrivals: mb.Arrivals()}
+	return run(mb, in, out, intr, startWait)
+}
+
+func run(mb Mailbox, in io.Reader, out io.Writer, intr <-chan struct{}, wait time.Duration) int {
+	s := &session{mb: mb, in: readLines(in), intr: intr, out: &errWriter{w: out}, arrivals: mb.Arrivals(), failed: mb.Failed()}
 	s.say(Intro)
+	s.awaitBacklog(wait)
+	if s.code != 0 {
+		return s.code
+	}
 	for {
 		fmt.Fprint(s.out, Prompt)
 		if !s.idle() {
-			return 0
+			return s.code
 		}
+	}
+}
+
+// awaitBacklog shows the mail that was waiting at start before the first
+// prompt is drawn. It waits for the first batch, at most wait, and not at
+// all when the mailbox holds nothing waiting.
+func (s *session) awaitBacklog(wait time.Duration) {
+	if !s.mb.Waiting() {
+		return
+	}
+	t := time.NewTimer(wait)
+	defer t.Stop()
+	select {
+	case b, ok := <-s.arrivals:
+		if !ok {
+			s.arrivals = nil
+			return
+		}
+		s.show(b)
+	case err := <-s.failed:
+		s.die(err)
+	case <-s.intr:
+	case <-t.C:
 	}
 }
 
@@ -94,12 +132,21 @@ func (s *session) idle() bool {
 		case b, ok := <-s.arrivals:
 			if !ok {
 				s.arrivals = nil
+				select { // the reason is sent before arrivals closes
+				case err := <-s.failed:
+					s.die(err)
+					return false
+				default:
+				}
 				s.say("\nMail has stopped arriving; type q to quit.")
 				fmt.Fprint(s.out, Prompt)
 				continue
 			}
 			s.show(b)
 			fmt.Fprint(s.out, Prompt)
+		case err := <-s.failed:
+			s.die(err)
+			return false
 		case <-s.intr:
 			fmt.Fprintln(s.out)
 			return true
@@ -108,7 +155,7 @@ func (s *session) idle() bool {
 				fmt.Fprintln(s.out)
 				return false
 			}
-			return s.command(l)
+			return s.command(l) && s.code == 0
 		}
 	}
 }
@@ -142,6 +189,12 @@ func (s *session) say(text string) {
 			fmt.Fprintln(s.out, w)
 		}
 	}
+}
+
+// die ends the loop with status 1 after one line saying why.
+func (s *session) die(err error) {
+	s.code = 1
+	s.say("\nmash-mail: " + err.Error())
 }
 
 // fail prints an error line.
@@ -243,11 +296,20 @@ func (s *session) reply(l []int) {
 // send asks for the kind and the text, then sends. Mail that arrives meanwhile
 // is held, and shown by the next wait at the prompt.
 func (s *session) send(to string, replyTo int) {
-	fmt.Fprint(s.out, "Kind (task): ")
-	k, ok, _ := s.next()
-	if !ok {
-		s.say("\nMessage abandoned.")
-		return
+	var k string
+	for {
+		fmt.Fprint(s.out, "Kind (task): ")
+		l, ok, eof := s.next()
+		if !ok || eof {
+			s.say("\nMessage abandoned.")
+			return
+		}
+		k = strings.TrimSpace(l)
+		err := s.mb.ValidKind(k)
+		if err == nil {
+			break
+		}
+		s.fail(err)
 	}
 	s.say("Message (end with . on a line of its own):")
 	var body []string
@@ -262,12 +324,18 @@ func (s *session) send(to string, replyTo int) {
 		}
 		body = append(body, l)
 	}
+	select { // mail can no longer be received: say so, and do not send
+	case err := <-s.failed:
+		s.die(err)
+		return
+	default:
+	}
 	text := strings.Join(body, "\n")
 	if strings.TrimSpace(text) == "" {
 		s.say("Nothing to send.")
 		return
 	}
-	r, err := s.mb.Send(to, text, strings.TrimSpace(k), replyTo)
+	r, err := s.mb.Send(to, text, k, replyTo)
 	if err != nil {
 		s.fail(err)
 		return

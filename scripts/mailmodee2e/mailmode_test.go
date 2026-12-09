@@ -66,9 +66,10 @@ func note(t *testing.T, format string, a ...any) {
 
 // world is one NATS server and the config of the two endpoints.
 type world struct {
-	dir string // the administrator's and the endpoints' config directory
-	url string
-	ca  string
+	dir  string // the administrator's and the endpoints' config directory
+	nats string // the server's directory: the administrator's credentials and the CA
+	url  string
+	ca   string
 }
 
 func (w *world) env(addr string) []string {
@@ -108,7 +109,7 @@ var portRE = regexp.MustCompile(`servers: \[(?:tls|nats)://[^:\]]+:(\d+)\]`)
 func newWorld(t *testing.T) *world {
 	t.Helper()
 	nats := filepath.Join(work, "nats")
-	w := &world{dir: filepath.Join(work, "cfg")}
+	w := &world{dir: filepath.Join(work, "cfg"), nats: nats}
 	base := []string{"PATH=" + bin + ":" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME"), "MASH_CONFIG_DIR=" + w.dir, "MASH_STATE_DIR=" + w.dir + "-state"}
 	out, rc := run(t, base, setup, "--dir", nats, "--owner", "acme")
 	if rc != 0 || !strings.Contains(out, "started: nats-server") {
@@ -303,6 +304,43 @@ func (w *world) inbox(t *testing.T, addr string) []msg {
 	return res
 }
 
+// ---- the inbox streams ----
+
+// streamState is what an inbox stream's info says that INV-002 is about.
+type streamState struct {
+	config   string // the stream's Config section, as JSON with sorted keys
+	msgs     int
+	firstSeq int
+}
+
+// streamInfo is `nats stream info inbox-<flat> --json` as the administrator.
+func (w *world) streamInfo(t *testing.T, addr string) streamState {
+	t.Helper()
+	flat := strings.ReplaceAll(addr, ".", "_")
+	out, rc := run(t, []string{"PATH=" + bin + ":" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME")},
+		filepath.Join(bin, "nats"), "--server", w.url, "--tlsca", w.ca,
+		"--creds", filepath.Join(w.nats, "creds", "mashadmin.creds"), "stream", "info", "inbox-"+flat, "--json")
+	if rc != 0 {
+		t.Fatalf("nats stream info for %s failed (exit %d)", addr, rc)
+	}
+	var v struct {
+		Config json.RawMessage `json:"config"`
+		State  struct {
+			Messages int `json:"messages"`
+			FirstSeq int `json:"first_seq"`
+		} `json:"state"`
+	}
+	if err := json.Unmarshal([]byte(out), &v); err != nil || len(v.Config) == 0 {
+		t.Fatalf("nats stream info for %s is not the expected JSON: %v", addr, err)
+	}
+	var cfg any
+	if err := json.Unmarshal(v.Config, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	norm, _ := json.Marshal(cfg) // maps marshal with sorted keys
+	return streamState{string(norm), v.State.Messages, v.State.FirstSeq}
+}
+
 // ---- the test ----
 
 func TestE2E001(t *testing.T) {
@@ -316,6 +354,13 @@ func TestE2E001(t *testing.T) {
 	// 1. bob sends alice one message.
 	if out, rc := run(t, w.env(bob), mash, "send", alice, "first from bob: are you there?"); rc != 0 {
 		t.Fatalf("bob's send failed: %s", out)
+	}
+
+	// INV-002: the inbox streams as they are before mash-mail starts.
+	streams := []string{alice, bob}
+	before := map[string]streamState{}
+	for _, a := range streams {
+		before[a] = w.streamInfo(t, a)
 	}
 
 	// 2. mash-mail as alice: the announcement, read, reply.
@@ -418,6 +463,19 @@ func TestE2E001(t *testing.T) {
 	r.typ("q")
 	if rc := r.wait(30 * time.Second); rc != 0 {
 		t.Fatalf("the reopened mash-mail exited %d after q", rc)
+	}
+
+	// INV-002: nothing deleted or purged, no stream configuration changed.
+	for _, a := range streams {
+		after := w.streamInfo(t, a)
+		if after.config != before[a].config {
+			t.Errorf("the inbox stream of %s changed its configuration:\nbefore %s\nafter  %s", a, before[a].config, after.config)
+		}
+		if after.msgs < before[a].msgs || (before[a].msgs > 0 && after.firstSeq != before[a].firstSeq) { // an empty stream has first sequence 0
+			t.Errorf("a message of %s was deleted or purged: messages %d -> %d, first sequence %d -> %d",
+				a, before[a].msgs, after.msgs, before[a].firstSeq, after.firstSeq)
+		}
+		note(t, "- INV-002: %s inbox stream: configuration unchanged, messages %d -> %d, first sequence %d", a, before[a].msgs, after.msgs, after.firstSeq)
 	}
 
 	// 6. bob holds alice's messages, one with reply_to 1; no line mash-mail printed passes 80 columns (AT-001).

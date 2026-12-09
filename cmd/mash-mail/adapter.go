@@ -27,6 +27,19 @@ import (
 // listLimit is how many headers a first listing shows.
 const listLimit = 20
 
+// lookup is the environment as mash-mail reads it. MASH_LAUNCH_TOKEN names the
+// launch of an agent; this is not one.
+func lookup(k string) (string, bool) {
+	if k == "MASH_LAUNCH_TOKEN" {
+		return "", false
+	}
+	return os.LookupEnv(k)
+}
+
+// warnSkipEncryption says on stderr when encryption is switched off. main calls
+// it first, so it is said once per run, whatever the arguments.
+func warnSkipEncryption(stderr io.Writer) { config.WarnSkipEncryption(lookup, stderr) }
+
 // openMailbox loads the configuration the way mash does, takes the endpoint's
 // lease and returns it as a mailbox. When it
 // cannot, it says why on stderr and the second result is the exit status.
@@ -36,13 +49,6 @@ func openMailbox(ctx context.Context, stderr io.Writer) (mailmode.Mailbox, int) 
 	endpoint.OurSession = func() endpoint.SessionIdent { return endpoint.SessionIdent{} }
 
 	env := os.Getenv
-	lookup := func(k string) (string, bool) {
-		if k == "MASH_LAUNCH_TOKEN" { // that names the launch of an agent; this is not one
-			return "", false
-		}
-		return os.LookupEnv(k)
-	}
-	config.WarnSkipEncryption(lookup, stderr)
 	home := config.HomeDir(env)
 	if se := config.CheckSkipEncryption(lookup, home); se != nil {
 		return fail(stderr, se.Msg())
@@ -78,7 +84,7 @@ func openMailbox(ctx context.Context, stderr io.Writer) (mailmode.Mailbox, int) 
 		}
 		return fail(stderr, strings.TrimPrefix(err.Error(), "mash: "))
 	}
-	return newBox(ctx, ep, cfg.Owner, stderr), 0
+	return newBox(ctx, ep, cfg.Owner), 0
 }
 
 func fail(stderr io.Writer, msg string) (mailmode.Mailbox, int) {
@@ -101,6 +107,7 @@ type box struct {
 	ctx      context.Context
 	cancel   context.CancelFunc
 	arrivals chan mailmode.Batch
+	failed   chan error    // holds the reason Run ended with an error
 	ran      chan struct{} // closed when Run has returned
 
 	mu      sync.Mutex
@@ -108,15 +115,16 @@ type box struct {
 	closed  sync.Once
 }
 
-func newBox(parent context.Context, ep *endpoint.Endpoint, owner string, stderr io.Writer) *box {
+func newBox(parent context.Context, ep *endpoint.Endpoint, owner string) *box {
 	ctx, cancel := context.WithCancel(parent)
-	b := &box{ep: ep, owner: owner, ctx: ctx, cancel: cancel, arrivals: make(chan mailmode.Batch),
+	b := &box{ep: ep, owner: owner, ctx: ctx, cancel: cancel, arrivals: make(chan mailmode.Batch), failed: make(chan error, 1),
 		ran: make(chan struct{}), arrived: map[int]bool{}}
 	go func() {
 		defer close(b.ran)
 		defer close(b.arrivals)
 		if err := ep.Run(ctx, b.deliver); err != nil && ctx.Err() == nil {
-			fmt.Fprintln(stderr, "mash-mail: "+strings.TrimPrefix(err.Error(), "mash: "))
+			// Sent before arrivals closes, so the loop finds it there.
+			b.failed <- errors.New("mail is no longer received (" + plain(err).Error() + ")")
 		}
 	}()
 	return b
@@ -239,8 +247,25 @@ func (b *box) Send(to, text, kindName string, replyTo int) (mailmode.Receipt, er
 	return mailmode.Receipt{Text: r.Text(cmdcore.Opts{})}, nil
 }
 
+// ValidKind is nil for a kind mash accepts; an empty one is the default.
+func (b *box) ValidKind(name string) error {
+	if _, err := kind.Parse(name); err != nil {
+		return plain(err)
+	}
+	return nil
+}
+
+// Waiting is whether mash holds mail it has not yet delivered to this session.
+func (b *box) Waiting() bool {
+	r, err := b.ep.ReadInbox(b.ctx, endpoint.InboxQuery{Limit: 1})
+	return err == nil && r.State.Waiting > 0
+}
+
 // Arrivals is the mail that comes while the program is open.
 func (b *box) Arrivals() <-chan mailmode.Batch { return b.arrivals }
+
+// Failed is the reason mail can no longer be received, once.
+func (b *box) Failed() <-chan error { return b.failed }
 
 // Close stops taking mail and gives the endpoint back.
 func (b *box) Close() {

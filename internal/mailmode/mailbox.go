@@ -47,9 +47,18 @@ type Mailbox interface {
 	Read(n int) (Message, error)
 	// Send mails text to the address to. replyTo is the number it answers, or 0.
 	Send(to, text, kind string, replyTo int) (Receipt, error)
+	// ValidKind is nil when kind names a kind mash accepts (empty is the
+	// default), and otherwise mash's own error.
+	ValidKind(kind string) error
+	// Waiting is whether mail is waiting to come through Arrivals now.
+	Waiting() bool
 	// Arrivals delivers new mail as it comes. It is closed when mail stops
 	// arriving.
 	Arrivals() <-chan Batch
+	// Failed delivers the reason once when mail can no longer be received
+	// (the mailbox was taken, or consumption failed). It never delivers on a
+	// normal close.
+	Failed() <-chan error
 	// Close gives the mailbox back.
 	Close()
 }
