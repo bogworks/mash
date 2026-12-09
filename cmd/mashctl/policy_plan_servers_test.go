@@ -278,6 +278,30 @@ func TestPlanRefusedExitsOne(t *testing.T) {
 	}
 }
 
+// A refusal on size or inbox keeps to 80 columns: the long reasons wrap under their [stage] line, and the hint puts its
+// command on its own line (standing order 18).
+func TestPlanRefusedLinesFitEightyColumns(t *testing.T) {
+	plan := listset.Plan{Refused: true, Refusals: longRefusals()}
+	var out, errb bytes.Buffer
+	if code := planRefused("policy.json", "o", plan, nil, 0, 0, false, &out, &errb, nil, nil); code != 1 || out.Len() != 0 {
+		t.Fatalf("exit %d\nstdout %q\nstderr %q", code, out.String(), errb.String())
+	}
+	for _, want := range []string{"  [size] sender o.ops.alice,", "  [inbox] inbox: o.dev.carol, o.dev.dave, o.dev.erin and 1 more: no inbox yet.", "error: policy.json is refused; nothing was changed\n",
+		"hint: remove exceptions, or delete endpoints you no longer use:\n  mashctl endpoint delete NAME\n"} {
+		if !strings.Contains(errb.String(), want) {
+			t.Errorf("stderr lacks %q:\n%s", want, errb.String())
+		}
+	}
+	for _, l := range strings.Split(errb.String(), "\n") {
+		if strings.HasPrefix(l, "  mashctl ") {
+			continue // the command to paste stays on one line
+		}
+		if len([]rune(l)) > 80 {
+			t.Errorf("%d columns: %q", len([]rune(l)), l)
+		}
+	}
+}
+
 func TestPlanCutoffHints(t *testing.T) {
 	addr := func(s string) sap.Address {
 		a, err := sap.ParseAddress(s)
@@ -371,7 +395,7 @@ func TestPlanServersUsesServerLimits(t *testing.T) {
 	p.file("policy.json", planSameFile)
 	p.withLimits(listset.ServerLimits{Server: "nats1", MaxConnectLine: 300, MaxAccountJWT: 1 << 20})
 	out, errb, code := p.run("policy", "plan", "policy.json")
-	if code != 1 || !strings.Contains(errb, "connect line") || !strings.Contains(errb, "limit of server") {
+	if code != 1 || !strings.Contains(errb, "connect line") || !strings.Contains(errb, "byte limit (user JWT") {
 		t.Fatalf("a 300-byte connect line should refuse: exit %d\n%s\n%s", code, out, errb)
 	}
 	p.withLimits(listset.ServerLimits{Server: "nats1", MaxConnectLine: 1 << 20, MaxAccountJWT: 1 << 20})
@@ -388,19 +412,19 @@ func TestPlanServersUsesServerLimits(t *testing.T) {
 	// servers that answered without limits, and servers not asked: defaults, said so
 	p.withLimits()
 	_, errb, code = p.run("policy", "plan", "policy.json")
-	if code != 0 || !strings.Contains(errb, "the servers reported no limits, so the size check uses the nats-server defaults") {
+	if code != 0 || !strings.Contains(errb, "warning: the servers reported no limits\n  the size check uses the nats-server defaults, not your servers' limits:\n") {
 		t.Errorf("exit %d\n%s", code, errb)
 	}
 	notAsked(t)
 	_, errb, code = p.run("policy", "plan", "policy.json")
-	if code != 0 || !strings.Contains(errb, "the servers were not asked, so the size check uses the nats-server defaults") {
+	if code != 0 || !strings.Contains(errb, "warning: the servers were not asked for their limits\n  the size check uses the nats-server defaults, not your servers' limits:\n") {
 		t.Errorf("exit %d\n%s", code, errb)
 	}
 }
 
 // Limits from a server set that is not complete still size-check the plan, with a warning that a silent server may differ.
 func TestPlanServersIncompleteSetWarnsOnLimits(t *testing.T) {
-	const warn = "not every server answered, so the size check uses only the limits of those that did; a silent server may have smaller ones"
+	const warn = "not every server answered"
 	limits := listset.ServerLimits{Server: "nats1", MaxConnectLine: 1 << 20, MaxAccountJWT: 512 << 10}
 	run := func(complete bool) (string, string, string) {
 		p := newPlanFixture(t)
@@ -530,7 +554,7 @@ func TestPlanServersInboxRefusal(t *testing.T) {
 			out, errb, code := p.run("policy", "plan", "policy.json")
 			t.Logf("exit %d\nstdout:\n%s\nstderr:\n%s", code, out, errb)
 			flat := strings.Join(strings.Fields(errb), " ")
-			if strings.Contains(errb, "remove exceptions from the policy file") {
+			if strings.Contains(errb, "delete endpoints you no longer use") {
 				t.Errorf("an inbox refusal carries the size stop's hint:\n%s", errb)
 			}
 			for _, l := range strings.Split(errb, "\n") {
@@ -691,11 +715,11 @@ func TestPlanServersPendingSameFile(t *testing.T) {
 	p.file("same.json", planSameFile)
 	p.file("other.json", planNewFile)
 	out, errb, _ := p.run("policy", "plan", "same.json")
-	if strings.Contains(out+errb, "made from another file") {
+	if strings.Contains(out+errb, "pending from another file") {
 		t.Errorf("the same file is reported as another:\n%s\n%s", out, errb)
 	}
 	out, errb, _ = p.run("policy", "plan", "other.json")
-	if !strings.Contains(out+errb, "generation 2 is pending, made from another file") {
+	if !strings.Contains(out+errb, "generation 2 is pending from another file") {
 		t.Errorf("another file not reported:\n%s\n%s", out, errb)
 	}
 }
@@ -1005,12 +1029,12 @@ func TestPlanServersPendingOtherFileStopsApply(t *testing.T) {
 		t.Errorf("the same file stops apply: %s", w)
 	}
 	stop, w := stops("other.json")
-	const want = "apply will stop: generation 2 is pending, made from another file; finish it first: mashctl policy apply --finish"
+	const want = "apply will stop: generation 2 is pending from another file"
 	if !stop || !strings.Contains(w, want) {
 		t.Errorf("stop=%v, warnings:\n%s", stop, w)
 	}
 	_, errb, _ := p.run("policy", "plan", "other.json")
-	if !strings.Contains(errb, "warning: "+want+"\n") {
+	if !strings.Contains(errb, "warning: "+want+"\nhint: finish it first: mashctl policy apply --finish\n") {
 		t.Errorf("stderr:\n%s", errb)
 	}
 }
@@ -1032,7 +1056,7 @@ func TestPlanServersPendingOtherIdenticalFileDoesNotStop(t *testing.T) {
 	}
 	p.file("same.json", planSameFile)
 	out, errb, code := p.run("policy", "plan", "same.json")
-	if code != 0 || strings.Contains(out+errb, "apply will stop") || strings.Contains(out+errb, "made from another file") {
+	if code != 0 || strings.Contains(out+errb, "apply will stop") || strings.Contains(out+errb, "pending from another file") {
 		t.Errorf("exit %d\n%s\n%s", code, out, errb)
 	}
 	jout, _, code := p.run("policy", "plan", "same.json", "--json")
@@ -1105,12 +1129,12 @@ func TestPlanServersPartialLimitsSizeCheck(t *testing.T) {
 	}
 	partial(300)
 	out, errb, code := p.run("policy", "plan", "policy.json")
-	if code != 1 || !strings.Contains(errb, "connect line") || !strings.Contains(errb, "limit of server") {
+	if code != 1 || !strings.Contains(errb, "connect line") || !strings.Contains(errb, "byte limit (user JWT") {
 		t.Fatalf("the partial 300-byte limit should refuse: exit %d\n%s\n%s", code, out, errb)
 	}
 	partial(1 << 20)
 	out, errb, code = p.run("policy", "plan", "policy.json")
-	const warn = "warning: not every server's limits were read (1 of 2 servers answered), so the size check uses only the limits of those that were; a silent server may have smaller ones\n"
+	const warn = "warning: not every server's limits were read (1 of 2 servers answered)\n  the size check uses only those; a silent server may have smaller ones\n"
 	if code != 0 || !strings.Contains(errb, warn) || strings.Contains(errb, "nats-server defaults") {
 		t.Errorf("exit %d\n%s\n%s", code, out, errb)
 	}
@@ -1121,7 +1145,7 @@ func TestPlanServersPartialLimitsSizeCheck(t *testing.T) {
 		return r, err
 	}
 	_, errb, code = p.run("policy", "plan", "policy.json")
-	if code != 0 || !strings.Contains(errb, "the servers' limits were not read (no server answered), so the size check uses the nats-server defaults") {
+	if code != 0 || !strings.Contains(errb, "warning: the servers' limits were not read (no server answered)\n  the size check uses the nats-server defaults") {
 		t.Errorf("exit %d\n%s", code, errb)
 	}
 }

@@ -18,7 +18,9 @@ import (
 	"github.com/bogworks/mash/internal/policyapply"
 	"github.com/bogworks/mash/internal/policycheck"
 	"github.com/bogworks/mash/internal/policycutoff"
+	"github.com/bogworks/mash/internal/policydoc"
 	"github.com/bogworks/mash/internal/policylookback"
+	"github.com/bogworks/mash/internal/policyserve"
 	"github.com/bogworks/mash/internal/sap"
 )
 
@@ -114,12 +116,12 @@ func TestApplyOutcomes(t *testing.T) {
 			lastLine: "nothing to apply: generation 1 is in force and matches policy.json"},
 		{name: "expect generation (moved after the pre-check)", args: []string{"--expect-generation", "1"},
 			err: &policyapply.ExpectGenerationError{Expected: 1, InForce: 3}, code: 1,
-			stderr: []string{"not applied: generation 3 is in force, not generation 1 as --expect-generation says; nothing was changed\n",
+			stderr: []string{"not applied: generation 3 is in force, expected 1; nothing was changed\n",
 				"hint: see what changed: mashctl policy plan policy.json\n"}},
 		{name: "generation moved", err: &policyapply.GenerationMovedError{InForce: 3}, code: 1,
 			stderr: []string{"not applied: generation 3 was applied by someone else during this run; nothing was changed\n"}},
 		{name: "pending from another file", err: fmt.Errorf("%w: generation 2 is pending, not this content", policyapply.ErrPendingGeneration), code: 1,
-			stderr: []string{"not applied: a generation is pending, made from another file; nothing was changed\n", "hint: finish it first: mashctl policy apply --finish\n"}},
+			stderr: []string{"not applied: a generation is pending from another file; nothing was changed\n", "hint: finish it first: mashctl policy apply --finish\n"}},
 		{name: "partial", st: partialStatus(), err: fmt.Errorf("%w: x", engine.ErrPending), code: 1,
 			stderr: []string{"error: generation 2 reached 1 of 2 servers; it is pending\n",
 				"  tls://nats1:4222  generation 2  enforces the new rules\n",
@@ -131,6 +133,10 @@ func TestApplyOutcomes(t *testing.T) {
 			err: &engine.Refusals{List: []listset.Refusal{{Stage: listset.StageCheck, Entry: "rule 1", Reason: "it reaches nobody"},
 				{Stage: listset.StageSize, Entry: "account", Reason: "over the limit"}}},
 			stderr: []string{"not applied: policy.json refused; nothing was changed\n", "  [check] rule 1: it reaches nobody\n", "  [size] account: over the limit\n"}},
+		{name: "refusals with the long size and inbox reasons", st: policyapply.Status{State: policyapply.StateRefused}, code: 1,
+			err: &engine.Refusals{List: longRefusals()},
+			stderr: []string{"not applied: policy.json refused; nothing was changed\n", "  [size] sender o.ops.alice, server \"nats1\": its connect line would be 4300\n    bytes, over the 4096 byte limit (user JWT 3100 plus 1200 of options)\n",
+				"  [inbox] inbox: o.dev.carol, o.dev.dave, o.dev.erin and 1 more: no inbox yet."}},
 		{name: "engine failure", err: errors.New("the ledger is gone"), code: 1,
 			stderr: []string{"error: apply failed: the ledger is gone\n"}},
 	}
@@ -169,10 +175,12 @@ func TestApplyOutcomes(t *testing.T) {
 				t.Errorf("DryRun = %v", f.in.DryRun)
 			}
 			for _, l := range strings.Split(out+errb, "\n") {
-				// headlines and hints are one line however long (REQ-012); context lines are under 80 columns
-				head := strings.HasPrefix(l, "warning:") || strings.HasPrefix(l, "servers:") || strings.HasPrefix(l, "not applied:") ||
-					strings.HasPrefix(l, "hint:") || strings.HasPrefix(l, "error:")
-				if len([]rune(l)) >= 80 && !head {
+				// standing order 18: no line passes 80 columns; a command or JSON to paste stays on one line. The one
+				// exception is the headline the contract quotes whole (0.6.0 contract, 3b: "applied by someone else").
+				if strings.HasPrefix(l, "  mashctl ") || strings.HasPrefix(l, "  {") || strings.Contains(l, "was applied by someone else during this run") {
+					continue
+				}
+				if len([]rune(l)) > 80 {
 					t.Errorf("line of %d columns: %q", len([]rune(l)), l)
 				}
 			}
@@ -226,7 +234,7 @@ func TestApplyAutoExpectGeneration(t *testing.T) {
 	f = &fakeEngine{err: &policyapply.ExpectGenerationError{Expected: 1, InForce: 3}}
 	useEngine(t, f)
 	out, errb, code := p.run("policy", "apply", "policy.json")
-	want := "not applied: generation 3 is in force now, not generation 1 that this run planned against; nothing was changed\n" +
+	want := "not applied: generation 3 is in force, not the planned 1; nothing was changed\n" +
 		"hint: mashctl policy plan policy.json\n"
 	// the plan and the limits warning come first; the conflict is the end of stderr
 	if code != 1 || !strings.HasSuffix(errb, want) || strings.Contains(out, "applied:") {
@@ -239,7 +247,7 @@ func TestApplyAutoExpectGeneration(t *testing.T) {
 		Message    string `json:"message"`
 	}
 	if code != 1 || json.Unmarshal([]byte(out), &m) != nil || m.Outcome != "conflict" || m.Generation != 3 ||
-		m.Message != "generation 3 is in force now, not generation 1 that this run planned against; nothing was changed" {
+		m.Message != "generation 3 is in force, not the planned 1; nothing was changed" {
 		t.Errorf("conflict --json: exit %d: %s %s", code, out, errb)
 	}
 
@@ -249,7 +257,7 @@ func TestApplyAutoExpectGeneration(t *testing.T) {
 	useEngine(t, f)
 	_, errb, code = p.run("policy", "apply", "policy.json", "--expect-generation", "1")
 	if code != 1 || f.in.ExpectGeneration == nil || *f.in.ExpectGeneration != 1 ||
-		!strings.Contains(errb, "generation 3 is in force, not generation 1 as --expect-generation says") ||
+		!strings.Contains(errb, "generation 3 is in force, expected 1") ||
 		!strings.Contains(errb, "hint: see what changed: mashctl policy plan policy.json") {
 		t.Errorf("flag: exit %d, expect %v\n%s", code, f.in.ExpectGeneration, errb)
 	}
@@ -272,7 +280,7 @@ func TestApplyUnchangedFilePinsPlannedGeneration(t *testing.T) {
 	f := &fakeEngine{err: &policyapply.ExpectGenerationError{Expected: 1, InForce: 3}}
 	useEngine(t, f)
 	_, errb, code := p.run("policy", "apply", "policy.json")
-	want := "not applied: generation 3 is in force now, not generation 1 that this run planned against; nothing was changed\n" +
+	want := "not applied: generation 3 is in force, not the planned 1; nothing was changed\n" +
 		"hint: mashctl policy plan policy.json\n"
 	if code != 1 || f.calls != 1 || f.in.ExpectGeneration == nil || *f.in.ExpectGeneration != 1 || !strings.HasSuffix(errb, want) {
 		t.Errorf("exit %d, calls %d, expect %v\n%s", code, f.calls, f.in.ExpectGeneration, errb)
@@ -295,7 +303,7 @@ func TestApplyUnchangedFilePinsPlannedGeneration(t *testing.T) {
 	useEngine(t, f)
 	_, errb, code = p.run("policy", "apply", "policy.json")
 	if code != 1 || f.in.ExpectGeneration == nil || *f.in.ExpectGeneration != 0 ||
-		!strings.Contains(errb, "generation 1 is in force now, not generation 0 that this run planned against") {
+		!strings.Contains(errb, "generation 1 is in force, not the planned 0") {
 		t.Errorf("nothing in force: exit %d, expect %v\n%s", code, f.in.ExpectGeneration, errb)
 	}
 }
@@ -472,7 +480,7 @@ func TestApplyCutoffStop(t *testing.T) {
 	if code := v.cutStop(cuts); code != 1 || out.Len() != 0 {
 		t.Fatalf("exit %d, stdout %q", code, out.String())
 	}
-	want := `not applied: 1 pair mailed in the last 7 days would lose mail; nothing was changed
+	want := `not applied: 1 pair mailed within 7 days would lose mail; nothing was changed
   o.dev.bob -> o.ops.alice    9 messages; no rule lets dev mail ops
 hint: to keep that mail, add this to "exceptions" in policy.json:
   { "from": "o.dev.bob", "to": "o.ops.alice", "effect": "allow" }
@@ -656,7 +664,7 @@ func TestApplyStaleExpectComesFirst(t *testing.T) {
 	useEngine(t, f)
 	for _, file := range []string{"cut.json", "bad.json"} {
 		out, errb, code := p.run("policy", "apply", file, "--expect-generation", "5")
-		want := "not applied: generation 1 is in force, not generation 5 as --expect-generation says; nothing was changed\n" +
+		want := "not applied: generation 1 is in force, expected 5; nothing was changed\n" +
 			"hint: see what changed: mashctl policy plan " + file + "\n"
 		if code != 1 || f.calls != 0 || errb != want || out != "" {
 			t.Errorf("%s: exit %d, calls %d\nstdout %q\nstderr %q", file, code, f.calls, out, errb)
@@ -673,7 +681,7 @@ func TestApplyStaleExpectComesFirst(t *testing.T) {
 	// a file the plan refuses, with a stale expectation: the conflict, not the refusal
 	p.withLimits(listset.ServerLimits{Server: "nats1", MaxConnectLine: 300, MaxAccountJWT: 1 << 20})
 	_, errb, code := p.run("policy", "apply", "policy.json", "--expect-generation", "5")
-	if code != 1 || f.calls != 0 || !strings.Contains(errb, "not generation 5 as --expect-generation says") ||
+	if code != 1 || f.calls != 0 || !strings.Contains(errb, "expected 5") ||
 		strings.Contains(errb, "connect line") {
 		t.Errorf("plan refusal: exit %d, calls %d\n%s", code, f.calls, errb)
 	}
@@ -685,7 +693,7 @@ func TestApplyStaleExpectBeatsMissingFile(t *testing.T) {
 	f := &fakeEngine{st: appliedStatus()}
 	useEngine(t, f)
 	out, errb, code := p.run("policy", "apply", "missing.json", "--expect-generation", "5")
-	if code != 1 || f.calls != 0 || out != "" || !strings.Contains(errb, "generation 1 is in force, not generation 5 as --expect-generation says") ||
+	if code != 1 || f.calls != 0 || out != "" || !strings.Contains(errb, "generation 1 is in force, expected 5") ||
 		strings.Contains(errb, "cannot read") {
 		t.Errorf("stale: exit %d, calls %d\nstdout %q\nstderr %q", code, f.calls, out, errb)
 	}
@@ -734,7 +742,7 @@ func TestApplyExpectZeroWithNothingInForce(t *testing.T) {
 	// and a stale one says no policy is in force
 	f.calls = 0
 	_, errb, code = p.run("policy", "apply", "policy.json", "--expect-generation", "2")
-	if code != 1 || f.calls != 0 || !strings.Contains(errb, "no policy is in force, not generation 2 as --expect-generation says") {
+	if code != 1 || f.calls != 0 || !strings.Contains(errb, "no policy is in force, expected 2") {
 		t.Errorf("stale: exit %d, calls %d\n%s", code, f.calls, errb)
 	}
 }
@@ -919,5 +927,14 @@ func TestApplyUnchangedReproofFailsEndToEnd(t *testing.T) {
 	if code != 1 || !strings.Contains(errb, "generation 1 is in force, but 1 server did not prove it") ||
 		!strings.Contains(errb, "hint: prove it again: mashctl policy apply policy.json") || strings.Contains(errb, "pending") {
 		t.Errorf("exit %d\n%s", code, errb)
+	}
+}
+
+// longRefusals are the size and inbox refusals as the engine words them, with the longest texts they carry.
+func longRefusals() []listset.Refusal {
+	return []listset.Refusal{
+		{Stage: listset.StageSize, Entry: `sender o.ops.alice, server "nats1"`, Reason: "its connect line would be 4300 bytes, over the 4096 byte limit (user JWT 3100 plus 1200 of options)"},
+		{Stage: policydoc.StageInbox, Entry: "inbox", Reason: policyserve.NoInboxDetail([]string{"o.dev.carol", "o.dev.dave", "o.dev.erin", "o.dev.finn"})},
+		{Stage: policydoc.StageInbox, Entry: "inbox", Reason: policyserve.SuspendedInboxDetail([]string{"o.dev.gina"})},
 	}
 }
