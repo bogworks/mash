@@ -519,12 +519,17 @@ func (v *applyView) appliedLine(st policyapply.Status) string {
 func (v *applyView) nothingToApply(st policyapply.Status) int {
 	gen := v.was
 	line := fmt.Sprintf("nothing to apply: generation %d is in force", gen)
-	if on, total := onServers(st, gen); total > 0 {
-		line += fmt.Sprintf(" on %d of %d servers", on, total)
-	}
+	tail := ""
 	if !v.finish {
-		line += " and matches " + v.clean
+		tail = " and matches " + v.clean
 	}
+	if on, total := onServers(st, gen); total > 0 {
+		// the count goes only where the headline still fits 80 columns (REQ-012)
+		if with := fmt.Sprintf(" on %d of %d servers", on, total); len([]rune(line+with+tail)) <= 80 {
+			line += with
+		}
+	}
+	line += tail
 	if v.jsonOut {
 		j := v.base(outcomeApplied, gen, line)
 		j.NothingToApply, j.Servers = true, v.serversJSON(st)
