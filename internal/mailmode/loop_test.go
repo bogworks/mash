@@ -269,6 +269,24 @@ func TestTwoInterruptsAbandonTheMessage(t *testing.T) {
 	d.quit()
 }
 
+func TestInterruptsAcrossATypedLineStillAbandon(t *testing.T) {
+	d := start(t)
+	d.waitFor(Prompt)
+	d.type_("m acme.dev.bob\n")
+	d.waitFor("Kind (task): ")
+	d.type_("task\n")
+	d.waitFor("end with . on a line of its own")
+	d.intr <- struct{}{}
+	d.waitFor("one more Ctrl-C abandons")
+	d.type_("half\n")
+	d.intr <- struct{}{}
+	d.waitFor("Message abandoned.")
+	if len(d.box.sends) != 0 {
+		t.Errorf("sent after an abandon: %+v", d.box.sends)
+	}
+	d.quit()
+}
+
 func TestListTypesEachAndReplyKeepsTheNumber(t *testing.T) {
 	d := start(t)
 	d.waitFor(Prompt)

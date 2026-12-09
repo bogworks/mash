@@ -59,7 +59,7 @@ func Parse(line string) (Cmd, error) {
 		return Cmd{Verb: Reply, List: l}, nil
 	case "m":
 		if rest == "" || strings.ContainsAny(rest, " \t") {
-			return Cmd{}, fmt.Errorf("m needs one address (m acme.dev.bob)")
+			return Cmd{}, fmt.Errorf("m needs one address (m owner.group.name)")
 		}
 		return Cmd{Verb: Mail, Arg: rest}, nil
 	case "q", "x":

@@ -29,7 +29,7 @@ own session on the mailbox. How is it built, and how is it shipped?
 Chosen option: the first. It takes the lease as `mash serve` does and receives mail through `Run` with its own
 `Deliverer`, which returns only after the terminal write, so mash acks after display. The interactive half
 (`internal/mailmode`) talks only to a small `Mailbox` interface, so a later interface can replace it. It sets
-`endpoint.OurSession` to an empty identity so a held name is always refused, never taken over. `mash` and its public
+`endpoint.OurSession` to an empty identity so a name held by a live session is refused, never taken from it (the library still reclaims the name of a holder whose process is gone, as `mash serve` does). `mash` and its public
 verbs are unchanged. The interactive half also uses three small additions to the `Mailbox` interface beyond contract
 REQ-002 (`ValidKind`, `Waiting` and `Failed`): a bad kind is caught before the body is typed, mail waiting at start is
 shown before the first prompt, and a failed `Run` ends the loop with a line saying so. The `Deliverer` waits at most 20 s

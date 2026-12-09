@@ -68,6 +68,7 @@ func readLines(r io.Reader) <-chan string {
 
 // session is one run of the interactive loop.
 type session struct {
+	hits     int // Ctrl-C presses since the message began; two abandon it
 	mb       Mailbox
 	in       <-chan string
 	intr     <-chan struct{}
@@ -314,6 +315,7 @@ func (s *session) reply(l []int) {
 // send asks for the kind and the text, then sends. Mail that arrives meanwhile
 // is held, and shown by the next wait at the prompt.
 func (s *session) send(to string, replyTo int) {
+	s.hits = 0
 	var k string
 	for {
 		fmt.Fprint(s.out, "Kind (task): ")
@@ -369,11 +371,10 @@ func (s *session) send(to string, replyTo int) {
 // next is the next line while a message is being written. Ctrl-C once warns
 // and twice abandons (ok is false). At the end of input eof is true.
 func (s *session) next() (text string, ok, eof bool) {
-	hits := 0
 	for {
 		select {
 		case <-s.intr:
-			if hits++; hits >= 2 {
+			if s.hits++; s.hits >= 2 {
 				return "", false, false
 			}
 			s.say("\n(Interrupt -- one more Ctrl-C abandons the message)")
