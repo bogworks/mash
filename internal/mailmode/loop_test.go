@@ -178,6 +178,10 @@ func TestArrivalWhileIdlePrintsNewMail(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("Done was not called")
 	}
+	// Done is called when the block is printed; the prompt is drawn again just after it, so wait for it.
+	for end := time.Now().Add(2 * time.Second); time.Now().Before(end) && !strings.HasSuffix(d.out.String(), Prompt); {
+		time.Sleep(5 * time.Millisecond)
+	}
 	out := d.out.String()
 	i := strings.Index(out, "\nNew mail:\n")
 	if i < 0 || !strings.Contains(out[i:], "N  41 acme.dev.bob") {
