@@ -20,7 +20,9 @@ import (
 // for an answer is the next. The count is the number of times the client waited on the network, so it does not depend
 // on how fast the machine is, only on the order of the protocol.
 //
-// Every PONG counts as a response, so a command that flushes, waits for the PONG and then sends is a real round trip.
+// Every PONG counts as a response, so a command that publishes, flushes, waits for the PONG and then sends is a real
+// round trip. A flush with no PUB since the last boundary (SUBs, then a PING) is not counted: PING and SUB are not
+// requests here, so its wait has no wave of its own.
 // A later INFO, after the client's CONNECT, does not: it is the server announcing something, and no client waits on it.
 //
 // A server frame can still land in the middle of a pipelined burst (a flush's PONG, a loopback MSG) and split it. So
@@ -229,7 +231,9 @@ func (p *RTTProxy) feed(c *rttConn, f *framer, b []byte, fromClient bool) {
 }
 
 // responseWindow is the least time after a wave began that a server frame can answer one of its requests: a round
-// trip less a slack of half the one-way latency, for the jitter in when the proxy reads and logs a frame.
+// trip less a slack of half the one-way latency. An answer is never logged sooner than a round trip after its wave
+// began (the wave is stamped before the request is queued, and each direction's sleep can only overrun), so the slack
+// only narrows the window: a margin, not a correction for jitter.
 func (p *RTTProxy) responseWindow() time.Duration { return 2*p.oneWay - p.oneWay/2 }
 
 func (p *RTTProxy) clock() time.Time {
