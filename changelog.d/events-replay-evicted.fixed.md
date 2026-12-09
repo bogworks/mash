@@ -1,1 +1,0 @@
-**The experimental `events` feature (off by default) now honours its age limit for the whole replay it opens with, and drops mail that was evicted from the stream while a scan read it.** A replay no longer returns older mail than the limit allows, and a mail that left the stream mid-read is not reported.

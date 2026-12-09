@@ -1,1 +1,0 @@
-**`mashctl endpoint delete` now says where it kept the deleted-marker.** When this machine held the endpoint's creds, the file is kept as `<address>.creds.deleted` (no key in it) so mash can say the endpoint was deleted, and the command now prints that path after `Deleted endpoint`. You can remove the file; `--json` output is unchanged.

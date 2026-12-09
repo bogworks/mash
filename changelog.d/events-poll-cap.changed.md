@@ -1,1 +1,0 @@
-**With the experimental events feature, `events/poll` now returns at most 200 events per call.** A `maxEvents` larger than 200 counts as 200, and `hasMore` in the reply says more are waiting. Without `maxEvents` a call still returns 50.

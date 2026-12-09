@@ -63,7 +63,8 @@ hint: mashctl doctor
 Stream: stdout. Exit code: 1.
 
 ```text
-tls://localhost:4222: admin credentials are not set: set MASH_ADMIN_CREDS, or "admin_creds" in config.json
+tls://localhost:4222: admin credentials are not set: set MASH_ADMIN_CREDS, or
+  "admin_creds" in config.json
 ```
 
 ### No server is configured

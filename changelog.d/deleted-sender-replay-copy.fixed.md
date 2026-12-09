@@ -1,1 +1,0 @@
-**`mash read` and `mash inbox` no longer show a replayed copy of a message after its sender is deleted.** When `mash serve` dropped a second, replayed copy of a message as a duplicate, that copy could appear (labelled `unknown-signer`) once the sender left the directory; it now stays hidden, and so does mail stored before this change.
