@@ -206,7 +206,7 @@ func runPolicyApply(args []string, g cliframe.Global, env func(string) string, l
 	if code := planServers(file, res, low, g, env, lookup, stdout, stderr, ap); code != planGoOn {
 		return code
 	}
-	v := &applyView{file: file, clean: config.Clean(file), jsonOut: jsonOut, was: ap.inForceGen, next: ap.next, block: block,
+	v := &applyView{file: file, clean: config.Clean(file), jsonOut: jsonOut, was: ap.inForceGen, next: ap.next, loc: ap.loc, block: block,
 		warnings: ap.warnings, unchanged: !ap.different, stdout: stdout, stderr: stderr}
 
 	// A run that finishes a pending generation does not stop on the cutoff again (REQ-008): the stop was met when the
@@ -253,6 +253,7 @@ type applyView struct {
 	was         uint64
 	unchanged   bool            // the file is what is in force
 	next        listset.ListSet // the file as lowered, for the hints
+	loc         *entryLocator   // where the file entries are, for the hints
 	stdout      io.Writer
 	stderr      io.Writer
 }
@@ -309,7 +310,7 @@ func (v *applyView) cutStop(cuts []policycutoff.Cut) int {
 	for _, l := range policycutoff.Lines(cuts) {
 		lines = append(lines, wrapLine("  "+l))
 	}
-	return v.notApplied(j, head, lines, cutHintsText(cutoffHints(v.clean, cuts, v.next)))
+	return v.notApplied(j, head, lines, cutHintsText(cutoffHints(v.clean, cuts, v.next, v.loc)))
 }
 
 // cutHintsText turns plan's hint lines ("hint: x" and indented lines that follow) into the hints apply prints: the
@@ -449,7 +450,7 @@ func (v *applyView) outcome(st policyapply.Status, aerr error, ap *applyRun, exp
 			head = fmt.Sprintf("generation %d is pending, made from another file; nothing was changed", ap.pendingGen)
 		}
 		j := v.base(outcomeConflict, ap.pendingGen, "")
-		return v.notApplied(j, head, nil, []string{"finish it with the file that made it, then apply yours: mashctl policy apply FILE"})
+		return v.notApplied(j, head, nil, []string{"finish it first: mashctl policy apply --finish"})
 	case errors.Is(aerr, engine.ErrPending) || (aerr != nil && st.State == policyapply.StatePartial):
 		return v.partial(st)
 	case errors.As(aerr, &rf):

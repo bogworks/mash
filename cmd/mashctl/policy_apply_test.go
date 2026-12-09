@@ -16,6 +16,7 @@ import (
 	"github.com/bogworks/mash/internal/listset"
 	"github.com/bogworks/mash/internal/policy/engine"
 	"github.com/bogworks/mash/internal/policyapply"
+	"github.com/bogworks/mash/internal/policycheck"
 	"github.com/bogworks/mash/internal/policycutoff"
 	"github.com/bogworks/mash/internal/policylookback"
 	"github.com/bogworks/mash/internal/sap"
@@ -105,7 +106,7 @@ func TestApplyOutcomes(t *testing.T) {
 				"  tls://nats2:4222  generation 2  proved by the record it stores\n"},
 			lastLine: "applied: generation 2 is in force on 2 of 2 servers (was generation 1)"},
 		{name: "dry run", args: []string{"--dry-run"}, st: policyapply.Status{State: policyapply.StateDryRun}, code: 0, dry: true,
-			stdout:   []string{"plan for owner o: generation 1 in force; this would be generation 2\n", "  add     rule dev -> ops: mail\n"},
+			stdout:   []string{"plan for owner o: generation 1 in force; this would be generation 2\n", "  add     rule dev -> ops (policy.json:3:11): mail\n"},
 			lastLine: "nothing was changed"},
 		{name: "nothing to apply", st: policyapply.Status{State: policyapply.StateRefused,
 			Refusals: []listset.Refusal{{Stage: policyapply.StageUnchanged, Reason: "same content as generation 1 in force; nothing to apply"}}},
@@ -118,7 +119,7 @@ func TestApplyOutcomes(t *testing.T) {
 		{name: "generation moved", err: &policyapply.GenerationMovedError{InForce: 3}, code: 1,
 			stderr: []string{"not applied: generation 3 was applied by someone else during this run; nothing was changed\n"}},
 		{name: "pending from another file", err: fmt.Errorf("%w: generation 2 is pending, not this content", policyapply.ErrPendingGeneration), code: 1,
-			stderr: []string{"not applied: a generation is pending, made from another file; nothing was changed\n"}},
+			stderr: []string{"not applied: a generation is pending, made from another file; nothing was changed\n", "hint: finish it first: mashctl policy apply --finish\n"}},
 		{name: "partial", st: partialStatus(), err: fmt.Errorf("%w: x", engine.ErrPending), code: 1,
 			stderr: []string{"error: generation 2 reached 1 of 2 servers; it is pending\n",
 				"  tls://nats1:4222  generation 2  enforces the new rules\n",
@@ -421,6 +422,42 @@ func TestApplyJSONShape(t *testing.T) {
 	}
 }
 
+func TestApplyCutoffStopWraps(t *testing.T) {
+	a := func(s string) sap.Address {
+		x, err := sap.ParseAddress(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return x
+	}
+	mail := []listset.Verb{listset.Mail}
+	low := &policycheck.Lowering{
+		File:  listset.GroupFile{Owner: "o", Rules: []listset.FileRule{{Verbs: mail, From: "dev", To: "ops", Effect: listset.Deny}}},
+		Rules: []policycheck.EntryPos{{Line: 5, Col: 5, Note: strings.Repeat("why ", 25)[:99] + "."}},
+	}
+	next := listset.ListSet{Owner: "o", Rules: []listset.GroupRule{{From: "o.dev", To: "o.ops", Verbs: mail, Effect: listset.Deny}}}
+	file := "/home/someone/work/projects/mash/policies/production/owner-policy.json"
+	var out, errb bytes.Buffer
+	v := &applyView{file: file, clean: file, was: 1, next: next, loc: newEntryLocator(low), stdout: &out, stderr: &errb}
+	cuts := []policycutoff.Cut{{From: a("o.dev.bob"), To: a("o.ops.alice"), Count: 9, Reason: "no rule lets dev mail ops"}}
+	if code := v.cutStop(cuts); code != 1 {
+		t.Fatalf("exit %d", code)
+	}
+	if !strings.Contains(errb.String(), "hint: the deny rule at") {
+		t.Fatalf("no deny hint:\n%s", errb.String())
+	}
+	// from the first hint on; the headline is not this change's
+	_, hints, _ := strings.Cut(errb.String(), "\nhint: ")
+	for _, l := range strings.Split("hint: "+hints, "\n") {
+		if strings.HasPrefix(l, "  mashctl ") || strings.HasPrefix(l, "  {") {
+			continue // the command and the JSON to paste stay on one line
+		}
+		if len(l) > 80 {
+			t.Errorf("%d columns: %q", len(l), l)
+		}
+	}
+}
+
 func TestApplyCutoffStop(t *testing.T) {
 	addr := func(s string) sap.Address {
 		a, err := sap.ParseAddress(s)
@@ -439,7 +476,8 @@ func TestApplyCutoffStop(t *testing.T) {
   o.dev.bob -> o.ops.alice    9 messages; no rule lets dev mail ops
 hint: to keep that mail, add this to "exceptions" in policy.json:
   { "from": "o.dev.bob", "to": "o.ops.alice", "effect": "allow" }
-hint: to cut it off anyway: mashctl policy apply policy.json --block-recent-senders
+hint: to cut it off anyway, run:
+  mashctl policy apply policy.json --block-recent-senders
 `
 	if errb.String() != want {
 		t.Errorf("got:\n%s\nwant:\n%s", errb.String(), want)
@@ -769,6 +807,8 @@ func TestApplyProbesNotRevokedAnyState(t *testing.T) {
 		{"refusal", policyapply.Status{}, errors.Join(refused, pe), "refused", "[check] e: r"},
 		{"moved", policyapply.Status{}, errors.Join(&policyapply.GenerationMovedError{InForce: 3}, pe), "conflict", "generation 3 was applied by someone else"},
 		{"failure", policyapply.Status{}, errors.Join(errors.New("boom"), pe), "", "apply failed: boom"},
+		{"nested joins", policyapply.Status{}, errors.Join(errors.New("boom"), errors.Join(errors.New("bang"), pe)), "", "apply failed"},
+		{"applied, wrapped probes, rest", appliedStatus(), errors.Join(errors.New("boom"), fmt.Errorf("x: %w", pe)), "", "apply failed: boom"},
 		{"probes alone", policyapply.Status{}, pe, "", "apply failed: revoke the probes: timed out"},
 	}
 	for _, c := range cases {
@@ -816,6 +856,16 @@ func TestSplitProbesNotRevokedWrapped(t *testing.T) {
 	}
 	if _, rest, ok := splitProbesNotRevoked(fmt.Errorf("a: %w", other)); ok || rest == nil {
 		t.Errorf("no probes error: %v %v", rest, ok)
+	}
+	// two joins deep, with other errors at both levels: both survive in rest
+	other2 := errors.New("other2")
+	p, rest, ok := splitProbesNotRevoked(errors.Join(other, errors.Join(other2, fmt.Errorf("a: %w", pe))))
+	if !ok || p != pe || rest == nil || !errors.Is(rest, other) || !errors.Is(rest, other2) || errors.Is(rest, pe) {
+		t.Errorf("nested joins: %v %v %v", p, rest, ok)
+	}
+	// two joins deep with nothing else
+	if p, rest, ok := splitProbesNotRevoked(errors.Join(errors.Join(fmt.Errorf("a: %w", pe)))); !ok || p != pe || rest != nil {
+		t.Errorf("nested joins alone: %v %v %v", p, rest, ok)
 	}
 }
 
