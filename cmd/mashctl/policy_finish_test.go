@@ -30,6 +30,10 @@ func TestFinishOutcomes(t *testing.T) {
 	}{
 		{name: "applied", st: appliedStatus(), code: 0, outcome: "applied",
 			stdout: []string{"  tls://nats1:4222  generation 2", "applied: generation 2 is in force on 2 of 2 servers (was generation 1)\n"}},
+		{name: "applied, probes not revoked", st: appliedStatus(), code: 0, outcome: "applied",
+			err:    &engine.ProbesNotRevokedError{Credentials: []string{"UPUBONE"}, Err: fmt.Errorf("timed out")},
+			stdout: []string{"applied: generation 2 is in force on 2 of 2 servers (was generation 1)\n"},
+			stderr: []string{"warning: could not revoke the probe credentials: timed out; still live: UPUBONE\n"}},
 		{name: "dry run", args: []string{"--dry-run"}, st: policyapply.Status{State: policyapply.StateDryRun}, code: 0,
 			outcome: "dry-run", stdout: []string{"nothing was changed\n"}},
 		{name: "nothing pending", err: fmt.Errorf("%w", policyapply.ErrNothingPending), code: 1, outcome: "refused",
@@ -95,6 +99,21 @@ func TestFinishOutcomes(t *testing.T) {
 				t.Errorf("json carries an empty-file hint: %s", out)
 			}
 		})
+	}
+}
+
+func TestFinishJSONProbesWarning(t *testing.T) {
+	p := applyFixture(t)
+	pe := &engine.ProbesNotRevokedError{Credentials: []string{"UPUBONE"}, Err: errors.New("timed out")}
+	useEngine(t, &fakeEngine{st: appliedStatus(), err: pe})
+	out, _, code := p.run("--json", "policy", "apply", "--finish")
+	var m struct {
+		Outcome  string   `json:"outcome"`
+		Warnings []string `json:"warnings"`
+	}
+	if err := json.Unmarshal([]byte(out), &m); err != nil || code != 0 || m.Outcome != "applied" ||
+		len(m.Warnings) == 0 || m.Warnings[len(m.Warnings)-1] != "could not revoke the probe credentials: timed out; still live: UPUBONE" {
+		t.Errorf("exit %d %v\n%s", code, err, out)
 	}
 }
 

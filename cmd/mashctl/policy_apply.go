@@ -404,12 +404,16 @@ func (v *applyView) outcome(st policyapply.Status, aerr error, ap *applyRun, exp
 	var gm *policyapply.GenerationMovedError
 	var rf *engine.Refusals
 	planHint := "see what changed: mashctl policy plan " + v.clean
-	if aerr != nil && st.State == policyapply.StateApplied && strings.HasPrefix(aerr.Error(), "revoke the probes: ") {
-		// The engine joins the failure to revoke its probes onto the result: the generation is in force.
-		w := config.Clean(aerr.Error())
+	// The engine joins the failure to revoke its probes onto the result of any apply, so the credentials that stay
+	// live are named whatever the state. Take that error out first, so the other errors are judged as they always were.
+	if pe, rest, ok := splitProbesNotRevoked(aerr); ok {
+		w := probesWarning(pe)
 		v.warnings = append(v.warnings, w)
-		fmt.Fprintln(v.stderr, "warning: "+w)
-		aerr = nil
+		fmt.Fprintln(v.stderr, wrapLine("warning: "+w))
+		// Alone on an applied run it is only the warning; alone on any other run it is still the failure.
+		if st.State == policyapply.StateApplied || rest != nil {
+			aerr = rest
+		}
 	}
 	switch {
 	case errors.As(aerr, &ee) && v.finish:
@@ -624,4 +628,54 @@ func runPolicyFinish(dry bool, g cliframe.Global, env func(string) string, looku
 		return 0
 	}
 	return v.outcome(st, ferr, &applyRun{}, nil, nil)
+}
+
+// splitProbesNotRevoked takes the probe-revocation error out of err, which is that error alone or joined with others.
+// It returns the error, what is left (nil when nothing is), and whether it was there.
+func splitProbesNotRevoked(err error) (pe *engine.ProbesNotRevokedError, rest error, found bool) {
+	if err == nil {
+		return nil, nil, false
+	}
+	if p, ok := err.(*engine.ProbesNotRevokedError); ok {
+		return p, nil, true
+	}
+	if w, ok := err.(interface{ Unwrap() error }); ok {
+		// A single wrapper: the probes error under it takes the whole chain with it.
+		if p, _, ok := splitProbesNotRevoked(w.Unwrap()); ok {
+			return p, nil, true
+		}
+		return nil, err, false
+	}
+	j, ok := err.(interface{ Unwrap() []error })
+	if !ok {
+		return nil, err, false
+	}
+	var left []error
+	for _, e := range j.Unwrap() {
+		if p, r, ok := splitProbesNotRevoked(e); ok {
+			pe, found = p, true
+			if r != nil {
+				left = append(left, r)
+			}
+			continue
+		}
+		left = append(left, e)
+	}
+	if !found {
+		return nil, err, false
+	}
+	return pe, errors.Join(left...), true
+}
+
+// probesWarning is the warning for credentials the gate minted and could not revoke: it names them.
+func probesWarning(pe *engine.ProbesNotRevokedError) string {
+	w := "could not revoke the probe credentials: " + config.Clean(pe.Err.Error())
+	if len(pe.Credentials) > 0 {
+		creds := make([]string, len(pe.Credentials))
+		for i, c := range pe.Credentials {
+			creds[i] = config.Clean(c)
+		}
+		w += "; still live: " + strings.Join(creds, ", ")
+	}
+	return w
 }
