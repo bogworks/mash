@@ -1,30 +1,30 @@
 # Compatibility
 
-This page says which versions of the things mash depends on go with mash 0.6.3. Three kinds of entry are kept apart:
+This page says which versions of the things mash depends on go with mash 0.6.4. Three kinds of entry are kept apart:
 
 - **Tested** is an exact version someone ran, with the date and the record that shows it. Where the record is not in yet, the cell says so.
 - **Minimum** is a floor, with the feature that needs it.
 - **Expected** is a rule we state, not a run. It is a guess until someone tests it.
 
-The runs below were made on 0.6.0 and on 0.5.9 and are not repeated on 0.6.1, 0.6.2 or 0.6.3. 0.6.1 is 0.6.0 plus one `mash doctor` warning; 0.6.2 changes how often an endpoint reads its lease, how it reads the directory, and the setup path, and keeps mail, keys and endpoints as they are; 0.6.3 changes how `mash inbox` and `mash read` take a credential delivery and read mail from a deleted sender, adds an experimental-features switch that is off by default, and changes some `mash status`, `mash doctor` and `mashctl` outputs, and keeps mail, keys and endpoints as they are. On 2026-11-27 the 0.6.0 release candidate (commit `d49d7007`; the release commit `debcd2ac` differs from it only in docs, version strings and one test runner) was run in throwaway environments on Linux amd64, Linux arm64, macOS arm64 and macOS amd64 (x86_64 binaries under Rosetta): 0.5.10 and 0.6.0 exchanged mail both ways, the 0.5.10 to 0.6.0 upgrade steps passed, and a restarted endpoint refused a replayed prompt. The mixed 0.5.8 and 0.5.9 runs were made on 2026-11-25 in throwaway Linux containers (Go 1.27 image, `nats-server` 2.15.1), on a build from source of the 0.5.9 release candidate (commit `3fd115b1`). Each cell says which version it was run on. Cells marked **PENDING** are not filled in yet and make no claim.
+The runs below were made on 0.6.0 and on 0.5.9 and are not repeated on 0.6.1, 0.6.2, 0.6.3 or 0.6.4. 0.6.3 was tagged and never published; its changes are in 0.6.4. 0.6.1 is 0.6.0 plus one `mash doctor` warning; 0.6.2 changes how often an endpoint reads its lease, how it reads the directory, and the setup path, and keeps mail, keys and endpoints as they are; 0.6.3 changes how `mash inbox` and `mash read` take a credential delivery and read mail from a deleted sender, adds an experimental-features switch that is off by default, and changes some `mash status`, `mash doctor` and `mashctl` outputs, and keeps mail, keys and endpoints as they are; 0.6.4 adds `mash-mail`, a basic diagnostic mail program, and changes nothing in mail, keys or endpoints. On 2026-11-27 the 0.6.0 release candidate (commit `d49d7007`; the release commit `debcd2ac` differs from it only in docs, version strings and one test runner) was run in throwaway environments on Linux amd64, Linux arm64, macOS arm64 and macOS amd64 (x86_64 binaries under Rosetta): 0.5.10 and 0.6.0 exchanged mail both ways, the 0.5.10 to 0.6.0 upgrade steps passed, and a restarted endpoint refused a replayed prompt. The mixed 0.5.8 and 0.5.9 runs were made on 2026-11-25 in throwaway Linux containers (Go 1.27 image, `nats-server` 2.15.1), on a build from source of the 0.5.9 release candidate (commit `3fd115b1`). Each cell says which version it was run on. Cells marked **PENDING** are not filled in yet and make no claim.
 
-## What 0.6.3 goes with
+## What 0.6.4 goes with
 
 | Component | Tested | Minimum | Expected to work (a rule, untested) |
 |---|---|---|---|
 | Claude Code | Tested on 0.6.0: 2026-11-27, a real Claude Code 2.1.330 on a Debian 13 VM, with the release candidate: both plugin updates exited 0, the restarted session reported `mash v0.6.0`, the doctor tool showed no problems, mail before and after the update was delivered, and replies reached the peer (two runs, one with a clean home and one with the real home; no `claude` check on 0.6.1 or 0.6.2). Tested on 0.5.9: 2026-11-25, with a stand-in `claude` command that prints a version: 2.1.311 makes `mash doctor` fail (exit 1), 2.1.312 passes, 2.2.0 warns. Also 2026-11-25, a real Claude Code 2.1.330 on a Linux VM, with the from-source candidate: both plugins updated from 0.5.8 to 0.5.9 and a new session after the restart got mail. The other automated checks use a stand-in for Claude Code. | 2.1.312, which `mash doctor` enforces: it fails below it. `mash doctor` warns above the 2.1 series, because mash was tested with 2.1 only. | Later 2.1 versions. 2.2 or later may work; `mash doctor` warns. |
-| `mash` and `mashctl` together | Both built from one commit, in the automated checks. | Not stated. Install both from the same release. | Using the same release for both. |
-| `mash` 0.5.10 next to `mash` 0.6.0, on one server | Tested on 0.5.10 and 0.6.0: 2026-11-27, on all four platforms below, 0.5.10 reads 0.6.0 mail and 0.6.0 reads 0.5.10 mail. Not run on 0.6.1, 0.6.2 or 0.6.3. Earlier, on 0.5.8 and 0.5.9: 2026-11-25, Linux amd64, one server: `mash send`, `inbox`, `read` and `who` work in both directions between a 0.5.8 endpoint and a 0.5.9 endpoint, mail reads as `verified`, exit 0 each time. | Not stated. | Nothing beyond what the runs show. |
+| `mash`, `mashctl` and `mash-mail` together | All built from one commit, in the automated checks. | Not stated. Install them from the same release. | Using the same release for all. |
+| `mash` 0.5.10 next to `mash` 0.6.0, on one server | Tested on 0.5.10 and 0.6.0: 2026-11-27, on all four platforms below, 0.5.10 reads 0.6.0 mail and 0.6.0 reads 0.5.10 mail. Not run on 0.6.1, 0.6.2, 0.6.3 or 0.6.4. Earlier, on 0.5.8 and 0.5.9: 2026-11-25, Linux amd64, one server: `mash send`, `inbox`, `read` and `who` work in both directions between a 0.5.8 endpoint and a 0.5.9 endpoint, mail reads as `verified`, exit 0 each time. | Not stated. | Nothing beyond what the runs show. |
 | `mashctl` 0.5.8 and 0.5.9 on one server | Tested on 0.5.8 and 0.5.9, not yet run on 0.6.0: 2026-11-25, Linux amd64: each `mashctl` created, listed, showed and deleted endpoints made by the other, and each `mashctl doctor` ended with no problems afterwards (16 steps, all ok). | Not stated. | Use the same release for both. The upgrade is one-way; see the release notes. |
-| 0.5.0 | Untested. | 0.5.0 state is not read by 0.5.9, and 0.6.0, 0.6.1, 0.6.2 and 0.6.3 have not been checked against it; start a fresh deployment. | Nothing. |
+| 0.5.0 | Untested. | 0.5.0 state is not read by 0.5.9, and 0.6.0, 0.6.1, 0.6.2, 0.6.3 and 0.6.4 have not been checked against it; start a fresh deployment. | Nothing. |
 | `nats-server` | 2.15.3, the version the source pins (`go.mod`), run inside the automated tests. The mixed-version runs of 2026-11-25 (0.5.8 and 0.5.9) used the older 2.15.1 on their test server. | 2.10.7, which `mash-local-nats-setup.sh` enforces. `mash` and `mashctl` themselves check no server version. | Other 2.x releases that have JetStream and operator mode. |
 | Synadia Cloud | Untested. | Not stated. | Not supported ([#876](https://github.com/bogworks/mash/issues/876)). |
 | SAP protocol | 0.3, the version the source declares and the only one it implements. | 0.3. | Other SAP versions: not expected to work. |
 | Go toolchain (only to build from source) | 1.27.4: the automated checks use it (`go.mod`). | 1.27.4. | Later Go releases. |
-| Linux, amd64 | The automated tests on the release commit. The mixed-version runs of 2026-11-25 (0.5.8 and 0.5.9) were on a Go 1.27 container image. The nightly run on the 0.5.9 candidate (commit `3fd115b1`, job `test (linux, eph)`, run 45567864348, 2026-11-25) passed. On 0.6.0 (2026-11-27, rootless Docker): mixed-version mail, the upgrade proof and the replay check passed. Not run on 0.6.1, 0.6.2 or 0.6.3. | Not stated. | Any current Linux distribution. |
-| Linux, arm64 | The release binary is built and checked for a reproducible build. On 0.6.0 (2026-11-27, Debian 13 VM, rootless Podman): mixed-version mail, the upgrade proof and the replay check passed. The automated tests are not run on it. Not run on 0.6.1, 0.6.2 or 0.6.3. | Not stated. | Works as on amd64. |
-| macOS, amd64 (Intel) | The release binary is built and checked for a reproducible build. On 0.6.0 (2026-11-27, x86_64 binaries under Rosetta on an Apple silicon VM, not an Intel Mac): mixed-version mail, the upgrade proof and the replay check passed. The automated tests are not run on it. Not run on 0.6.1, 0.6.2 or 0.6.3. | Not stated. | Works as on arm64. |
-| macOS, arm64 (Apple silicon) | The automated tests on the release commit. On 0.6.0 (2026-11-27, macOS 15.7.7 arm64 in a throwaway tart VM): mixed-version mail, the upgrade proof and the replay check passed; not run on 0.6.1, 0.6.2 or 0.6.3. Tested on 0.5.9: on 2026-11-25, on macOS 15.7.7 arm64 in a throwaway tart VM, from the from-source candidate (`3fd115b1`): installing 0.5.9 by rename over 0.5.8 (release files checked against their checksums) exited 0 and the running server was left alone; six numbered messages were each delivered exactly once; `mash doctor` and `mashctl doctor` exited 0 before and after; and the 0.5.9 setup script's `--start` and `--stop` worked on 0.5.8 setup files. Not run on macOS: a live Claude Code session, the plugin update (no `claude` on the VM; the Linux run covers it), the 0.5.9 installer and `--remove`. | Not stated. | Other current macOS releases. |
+| Linux, amd64 | The automated tests on the release commit. The mixed-version runs of 2026-11-25 (0.5.8 and 0.5.9) were on a Go 1.27 container image. The nightly run on the 0.5.9 candidate (commit `3fd115b1`, job `test (linux, eph)`, run 45567864348, 2026-11-25) passed. On 0.6.0 (2026-11-27, rootless Docker): mixed-version mail, the upgrade proof and the replay check passed. Not run on 0.6.1, 0.6.2, 0.6.3 or 0.6.4. | Not stated. | Any current Linux distribution. |
+| Linux, arm64 | The release binary is built and checked for a reproducible build. On 0.6.0 (2026-11-27, Debian 13 VM, rootless Podman): mixed-version mail, the upgrade proof and the replay check passed. The automated tests are not run on it. Not run on 0.6.1, 0.6.2, 0.6.3 or 0.6.4. | Not stated. | Works as on amd64. |
+| macOS, amd64 (Intel) | The release binary is built and checked for a reproducible build. On 0.6.0 (2026-11-27, x86_64 binaries under Rosetta on an Apple silicon VM, not an Intel Mac): mixed-version mail, the upgrade proof and the replay check passed. The automated tests are not run on it. Not run on 0.6.1, 0.6.2, 0.6.3 or 0.6.4. | Not stated. | Works as on arm64. |
+| macOS, arm64 (Apple silicon) | The automated tests on the release commit. On 0.6.0 (2026-11-27, macOS 15.7.7 arm64 in a throwaway tart VM): mixed-version mail, the upgrade proof and the replay check passed; not run on 0.6.1, 0.6.2, 0.6.3 or 0.6.4. Tested on 0.5.9: on 2026-11-25, on macOS 15.7.7 arm64 in a throwaway tart VM, from the from-source candidate (`3fd115b1`): installing 0.5.9 by rename over 0.5.8 (release files checked against their checksums) exited 0 and the running server was left alone; six numbered messages were each delivered exactly once; `mash doctor` and `mashctl doctor` exited 0 before and after; and the 0.5.9 setup script's `--start` and `--stop` worked on 0.5.8 setup files. Not run on macOS: a live Claude Code session, the plugin update (no `claude` on the VM; the Linux run covers it), the 0.5.9 installer and `--remove`. | Not stated. | Other current macOS releases. |
 | Windows | Untested. | Not supported. | Does not work natively. WSL 2 with the Linux binary is expected to work. |
 
 Notes:
@@ -33,30 +33,30 @@ Notes:
 - The automated tests run on the project's own machines: Linux amd64 and macOS arm64.
 - Version numbers above are those we saw, not promises that other versions fail.
 
-## Upgrading from 0.6.2 to 0.6.3
+## Upgrading from 0.6.2 to 0.6.4
 
-0.6.3 keeps endpoints, keys and mail as they are; it changes how `mash inbox` and `mash read` take a waiting credential delivery and read mail from a deleted sender, adds an experimental-features switch (off by default, nothing in it you need), and changes a few `mash status`, `mash doctor` and `mashctl` outputs. Do the steps in this order, on each machine that has endpoints, and then on the machine where you run `mashctl`. There is nothing to do if you run 0.6.2 and do not want the new version. This upgrade has not been run between 0.6.2 and 0.6.3 endpoints on one server; the steps are those of the 0.6.2 upgrade.
+0.6.3 was tagged and never published, so nobody runs it: its changes are in 0.6.4, and you upgrade from 0.6.2 straight to 0.6.4. 0.6.4 keeps endpoints, keys and mail as they are; it adds `mash-mail`, a basic diagnostic mail program for people, changes how `mash inbox` and `mash read` take a waiting credential delivery and read mail from a deleted sender, adds an experimental-features switch (off by default, nothing in it you need), and changes a few `mash status`, `mash doctor` and `mashctl` outputs. Do the steps in this order, on each machine that has endpoints, and then on the machine where you run `mashctl`. There is nothing to do if you run 0.6.2 and do not want the new version. This upgrade has not been run between 0.6.2 and 0.6.4 endpoints on one server; the steps are those of the 0.6.2 upgrade.
 
 1. Check what you run now. `mash version` shows the version and should say `mash v0.6.2`. `mash doctor` should end with no problem and exit 0. Where you run `mashctl`, run `mashctl doctor` too. If one of them reports a problem, fix that first; see [troubleshooting](troubleshooting.md).
-2. Install both programs of 0.6.3 together, `mash` and `mashctl`, with the install script of the release. It checks each file against the release's checksums before it installs anything. It installs into `~/.local/bin`. If your current `mash` is in another folder (`command -v mash` shows where), add `MASH_INSTALL_DIR=<that folder>` before `bash install.sh`, so the new programs replace the old ones.
+2. Install the programs of 0.6.4 together, `mash`, `mashctl` and `mash-mail`, with the install script of the release. `mash-mail` is a basic diagnostic tool you may never use; the script installs it beside the others. It checks each file against the release's checksums before it installs anything. It installs into `~/.local/bin`. If your current `mash` is in another folder (`command -v mash` shows where), add `MASH_INSTALL_DIR=<that folder>` before `bash install.sh`, so the new programs replace the old ones.
 
    These lines need `gh` 2.102.0 or newer: `gh --version` shows yours, and [cli.github.com](https://cli.github.com/) has the current one. They verify the release's `SHA256SUMS` with `gh`, check the script against it and run it; the script then verifies the release again and checks each program before it installs anything. If any check fails, the `&&` stops everything after it. If `gh` says it does not know a command or flag, it is too old: update it and run the lines again. A `403` from the GitHub API means too many lookups from your address: try again later. Any other failure of a check, or the script's `error: the release failed verification; nothing was installed`: stop, keep the programs you have and report it as [SECURITY.md](../SECURITY.md) says. Without `gh`, [install.md](install.md#verify-what-you-download) shows how to check the checksums alone, and what that does not prove.
 
    ```sh
-   BASE=https://github.com/bogworks/mash/releases/download/v0.6.3
+   BASE=https://github.com/bogworks/mash/releases/download/v0.6.4
    curl -fsSLO $BASE/install.sh -O $BASE/SHA256SUMS -O $BASE/mash.intoto.jsonl &&
-   COMMIT=$(curl -fsSL -H 'Accept: application/vnd.github.sha' https://api.github.com/repos/bogworks/mash/commits/v0.6.3) &&
+   COMMIT=$(curl -fsSL -H 'Accept: application/vnd.github.sha' https://api.github.com/repos/bogworks/mash/commits/v0.6.4) &&
    gh attestation verify SHA256SUMS -R bogworks/mash --bundle mash.intoto.jsonl \
-     --signer-workflow bogworks/mash/.github/workflows/release.yml --source-ref refs/tags/v0.6.3 --source-digest "$COMMIT" &&
+     --signer-workflow bogworks/mash/.github/workflows/release.yml --source-ref refs/tags/v0.6.4 --source-digest "$COMMIT" &&
    grep ' install.sh$' SHA256SUMS | sha256sum -c - &&
-   MASH_VERSION=v0.6.3 bash install.sh
+   MASH_VERSION=v0.6.4 bash install.sh
    ```
 
    On macOS use `shasum -a 256 -c -` instead of `sha256sum -c -`.
 
-3. Update the plugin in Claude Code: `claude plugin update mash@mash`. The plugin that runs the 0.6.3 program comes out shortly after the release. Ask a session "which mash version is this?": it says `mash v0.6.3` when you have it. Until then, update again.
+3. Update the plugin in Claude Code: `claude plugin update mash@mash`. The plugin that runs the 0.6.4 program comes out shortly after the release. Ask a session "which mash version is this?": it says `mash v0.6.4` when you have it. Until then, update again.
 4. Restart each Claude Code session. Installing the new release, or updating the plugin, does not change the program that an open session uses. An open session keeps running the old version, and keeps sending and receiving mail, until you restart it. Each endpoint has its own session, so restart every one of them. If you run `mash serve` yourself, outside Claude Code, stop it with Ctrl-C, or end the process you started it as, and start `mash serve` again after installing. A new `mash serve` that replaces a still-running one of the same session waits 10 seconds before it reads mail, and the earlier one may take up to 5 seconds to notice.
-5. Check again: `mash version` now says `mash v0.6.3`. Run `mash doctor` and, where you run `mashctl`, `mashctl doctor`. Each should end with no problem (a skipped check is not one; the last line counts them); a bare `mash doctor` with more than one endpoint prints one row for each and ends `No problems.` when none has one.
+5. Check again: `mash version` now says `mash v0.6.4`. Run `mash doctor` and, where you run `mashctl`, `mashctl doctor`. Each should end with no problem (a skipped check is not one; the last line counts them); a bare `mash doctor` with more than one endpoint prints one row for each and ends `No problems.` when none has one.
 
 ## Upgrading from 0.6.1 to 0.6.2
 
@@ -145,18 +145,18 @@ The upgrade is one-way; see the release notes. These runs were made for 0.5.9 an
 
 ## Run on the published releases
 
-**PENDING** for 0.6.0, 0.6.1, 0.6.2 and 0.6.3: filled in after a release is published: the install on Linux and macOS, and the check of each release file against its checksum and build attestation.
+**PENDING** for 0.6.0, 0.6.1, 0.6.2, 0.6.3 and 0.6.4: filled in after a release is published: the install on Linux and macOS, and the check of each release file against its checksum and build attestation.
 
 ## Release scripts
 
 The release scripts, `install.sh` and `mash-local-nats-setup.sh`, are supported on Ubuntu, Debian and macOS only.
 
-| Platform | Release scripts on 0.6.0, 0.6.1, 0.6.2 and 0.6.3 |
+| Platform | Release scripts on 0.6.0, 0.6.1, 0.6.2, 0.6.3 and 0.6.4 |
 |---|---|
-| Ubuntu 24.04 | Untested on 0.6.0, 0.6.1, 0.6.2 or 0.6.3. |
-| Ubuntu 22.04 | Untested on 0.6.0, 0.6.1, 0.6.2 or 0.6.3. |
+| Ubuntu 24.04 | Untested on 0.6.0, 0.6.1, 0.6.2, 0.6.3 or 0.6.4. |
+| Ubuntu 22.04 | Untested on 0.6.0, 0.6.1, 0.6.2, 0.6.3 or 0.6.4. |
 | Debian | **PENDING**: the 2026-11-25 runs used a Go 1.27 container image; its Debian release was not recorded. |
-| macOS, arm64 | Not run on 0.6.0, 0.6.1, 0.6.2 or 0.6.3. On 0.5.9: the setup script's `--start` and `--stop` worked on 0.5.8 setup files (macOS 15.7.7, tart VM, 2026-11-25); the installer and `--remove` were not run. |
+| macOS, arm64 | Not run on 0.6.0, 0.6.1, 0.6.2, 0.6.3 or 0.6.4. On 0.5.9: the setup script's `--start` and `--stop` worked on 0.5.8 setup files (macOS 15.7.7, tart VM, 2026-11-25); the installer and `--remove` were not run. |
 | Every other platform | Not supported by the scripts. Use the [setup skill](../skills/mash-setup/SKILL.md): your agent works it out. May work; not tested or supported. |
 
 ## How to report a combination that fails
