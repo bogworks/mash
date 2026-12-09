@@ -46,10 +46,13 @@ type Lowering struct {
 	// Uncovered are the groups with an endpoint that are in no rule. The endpoints are the real ones the file names, so
 	// a file read alone seldom has one: an exception names an endpoint of its group.
 	Uncovered []listset.Uncovered
+	// Rules and Exceptions are the position and note of each entry of the file, in file order (see EntryPositions).
+	Rules, Exceptions []EntryPos
 }
 
 func (c *checker) lowering() *Lowering {
 	l := &Lowering{File: c.g, Compiled: c.comp, Groups: []GroupLines{}, Endpoints: []EndpointLines{}, Uncovered: []listset.Uncovered{}}
+	l.Rules, l.Exceptions = c.positions()
 	var named []string
 	for _, a := range c.endpointList {
 		if !c.standIn[a] {

@@ -206,7 +206,7 @@ func runPolicyApply(args []string, g cliframe.Global, env func(string) string, l
 	if code := planServers(file, res, low, g, env, lookup, stdout, stderr, ap); code != planGoOn {
 		return code
 	}
-	v := &applyView{file: file, clean: config.Clean(file), jsonOut: jsonOut, was: ap.inForceGen, next: ap.next, block: block,
+	v := &applyView{file: file, clean: config.Clean(file), jsonOut: jsonOut, was: ap.inForceGen, next: ap.next, loc: ap.loc, block: block,
 		warnings: ap.warnings, stdout: stdout, stderr: stderr}
 
 	// A run that finishes a pending generation does not stop on the cutoff again (REQ-008): the stop was met when the
@@ -252,6 +252,7 @@ type applyView struct {
 	warnings    []string // the plan's warnings, for --json
 	was         uint64
 	next        listset.ListSet // the file as lowered, for the hints
+	loc         *entryLocator   // where the file entries are, for the hints
 	stdout      io.Writer
 	stderr      io.Writer
 }
@@ -308,7 +309,7 @@ func (v *applyView) cutStop(cuts []policycutoff.Cut) int {
 	for _, l := range policycutoff.Lines(cuts) {
 		lines = append(lines, wrapLine("  "+l))
 	}
-	return v.notApplied(j, head, lines, cutHintsText(cutoffHints(v.clean, cuts, v.next)))
+	return v.notApplied(j, head, lines, cutHintsText(cutoffHints(v.clean, cuts, v.next, v.loc)))
 }
 
 // cutHintsText turns plan's hint lines ("hint: x" and indented lines that follow) into the hints apply prints: the

@@ -32,6 +32,11 @@ type planChange struct {
 	Reach  string   `json:"reach"` // allowed or denied
 	Verbs  []string `json:"verbs"`
 	Was    []string `json:"was_verbs,omitempty"` // for a change: the verbs of the entry in force
+	// Line, Col and Note place an added or changed entry in the file: where it starts and why it is there. A removed
+	// entry is not in the file, so it has none.
+	Line int    `json:"line,omitempty"`
+	Col  int    `json:"col,omitempty"`
+	Note string `json:"note,omitempty"`
 }
 
 // planReach is the pairs that gain or lose one verb, for one group pair (or for one pair of endpoints).
@@ -121,6 +126,7 @@ type applyRun struct {
 	warnings    []string               // the plan's warnings, for --json
 	planJSON    *policyPlanServersJSON // dry-run with --json: the plan, not written yet
 	state       *policyState           // the ledger apply already read for --expect-generation; apply closes it
+	loc         *entryLocator          // where the file's entries are, for the cutoff hints
 }
 
 // openPlanState reads the state of the policy the way plan does: the generation in force, the pending one and the
@@ -204,8 +210,9 @@ func planServers(file string, res policycheck.Result, low *policycheck.Lowering,
 		}
 	}
 	plan := listset.DryRun(inForce, next, limits)
+	loc := newEntryLocator(low)
 	if ap != nil {
-		ap.cfg, ap.next, ap.inForceGen = cfg, next, inForceGen
+		ap.cfg, ap.next, ap.inForceGen, ap.loc = cfg, next, inForceGen, loc
 	}
 	if !plan.Refused {
 		var prevC *listset.Compiled
@@ -242,6 +249,7 @@ func planServers(file string, res policycheck.Result, low *policycheck.Lowering,
 	}
 	newRules, newExc := policyShowEntries(&nv)
 	changes := diffEntries(append(oldRules, oldExc...), append(newRules, newExc...))
+	loc.place(changes)
 	gained, lost := reachLines(plan.Receivers, inForce != nil, groupSizes(addrs, inForce))
 	if inForce == nil {
 		// Nothing in force: every same-owner pair is open for every verb today (the 0.5.x baseline, REQ-006), so a
@@ -289,7 +297,7 @@ func planServers(file string, res policycheck.Result, low *policycheck.Lowering,
 		for _, l := range policycutoff.Lines(cuts) {
 			stop = append(stop, "  "+l)
 		}
-		cutHints = cutoffHints(cleanFile, cuts, next)
+		cutHints = cutoffHints(cleanFile, cuts, next, loc)
 	}
 
 	// Whether apply would be stopped by a pending generation made from another file.
@@ -406,7 +414,7 @@ func planServers(file string, res policycheck.Result, low *policycheck.Lowering,
 		fmt.Fprintln(stdout, wrapLine("servers: "+strings.Join(urls, ", ")+" (from "+v.ServersFrom+")"))
 	}
 	for _, c := range changes {
-		for _, l := range changeLines(c) {
+		for _, l := range changeLines(c, cleanFile) {
 			fmt.Fprintln(stdout, l)
 		}
 	}
@@ -566,16 +574,112 @@ func reachWord(reach string) string {
 }
 
 // changeLines is the text of one change: a rule on one line, an exception on two (its ends, then its verbs).
-func changeLines(c planChange) []string {
+// An entry that is in the file carries its position (FILE:LINE:COL) after its ends, and its note on a line of its own.
+func changeLines(c planChange, file string) []string {
 	head := fmt.Sprintf("  %-7s %s %s -> %s", c.Action, c.Kind, c.From, c.To)
 	verbs := reachWord(c.Reach) + strings.Join(c.Verbs, ", ")
+	at := ""
+	if c.Line > 0 {
+		at = fmt.Sprintf(" (%s:%d:%d)", file, c.Line, c.Col)
+	}
+	var out []string
 	switch {
 	case c.Kind == "exception":
-		return []string{wrapLine(head), "          " + verbs}
+		out = []string{wrapLine(head + at), "          " + verbs}
 	case c.Action == "change":
-		return []string{wrapLine(fmt.Sprintf("%s: now %s (was %s)", head, verbs, reachWord(c.Reach)+strings.Join(c.Was, ", ")))}
+		out = []string{wrapLine(fmt.Sprintf("%s%s: now %s (was %s)", head, at, verbs, reachWord(c.Reach)+strings.Join(c.Was, ", ")))}
+	default:
+		out = []string{wrapLine(head + at + ": " + verbs)}
 	}
-	return []string{wrapLine(head + ": " + verbs)}
+	if c.Note != "" {
+		out = append(out, wrapLine("          note: "+config.Clean(c.Note)))
+	}
+	return out
+}
+
+// entryLocator finds the entries of the file a plan line is about, by their ends and effect, for their position.
+type entryLocator struct {
+	file       listset.GroupFile
+	rules, exc []policycheck.EntryPos
+}
+
+// newEntryLocator is nil when there is no lowering; every method then finds nothing.
+func newEntryLocator(low *policycheck.Lowering) *entryLocator {
+	if low == nil || len(low.Rules) != len(low.File.Rules) || len(low.Exceptions) != len(low.File.Exceptions) {
+		return nil
+	}
+	return &entryLocator{file: low.File, rules: low.Rules, exc: low.Exceptions}
+}
+
+// place sets the position and note of each added or changed entry. A removed one is not in the file.
+func (l *entryLocator) place(changes []planChange) {
+	if l == nil {
+		return
+	}
+	for i := range changes {
+		c := &changes[i]
+		if c.Action == "remove" {
+			continue
+		}
+		var p policycheck.EntryPos
+		var ok bool
+		if c.Kind == "exception" {
+			p, ok = l.findException(c.From, c.To, c.Reach == "denied")
+		} else {
+			p, ok = l.findRule(c.From, c.To, c.Reach == "denied")
+		}
+		if ok {
+			c.Line, c.Col, c.Note = p.Line, p.Col, p.Note
+		}
+	}
+}
+
+// findRule is the first rule that names the group pair with the effect; a rule with "*" for a group is found when
+// none names the pair itself.
+func (l *entryLocator) findRule(from, to string, deny bool) (policycheck.EntryPos, bool) {
+	wild := -1
+	for i, r := range l.file.Rules {
+		if (r.Effect == listset.Deny) != deny {
+			continue
+		}
+		fm, tm := r.From == from || r.From == "*", r.To == to || r.To == "*"
+		switch {
+		case r.From == from && r.To == to:
+			return l.rules[i], true
+		case fm && tm && wild < 0:
+			wild = i
+		}
+	}
+	if wild >= 0 {
+		return l.rules[wild], true
+	}
+	return policycheck.EntryPos{}, false
+}
+
+func (l *entryLocator) findException(from, to string, deny bool) (policycheck.EntryPos, bool) {
+	for i, e := range l.file.Exceptions {
+		if e.From == from && e.To == to && (e.Effect == listset.ExceptionDeny) == deny {
+			return l.exc[i], true
+		}
+	}
+	return policycheck.EntryPos{}, false
+}
+
+// denier is the entry of the file that denies mail for the pair, as "deny exception" or "deny rule", with its position.
+func (l *entryLocator) denier(from, to sap.Address) (what string, p policycheck.EntryPos, ok bool) {
+	if l == nil {
+		return "", p, false
+	}
+	if p, ok := l.findException(from.String(), to.String(), true); ok {
+		return "deny exception", p, true
+	}
+	for i, r := range l.file.Rules {
+		if r.Effect == listset.Deny && slices.Contains(r.Verbs, listset.Mail) &&
+			(r.From == "*" || r.From == from.Group) && (r.To == "*" || r.To == to.Group) {
+			return "deny rule", l.rules[i], true
+		}
+	}
+	return "", p, false
 }
 
 // groupSizes is how many endpoints each group holds, counting those the policy in force names as well.
@@ -696,12 +800,28 @@ func reconnectGroups(eps []listset.EndpointChange, first bool) []planReconnect {
 
 // cutoffHints are the two hints after the pairs apply would stop on: how to keep the mail, and how to go on. An allow
 // exception is offered only where it works; a pair a deny entry denies is told so instead (REQ-008).
-func cutoffHints(file string, cuts []policycutoff.Cut, next listset.ListSet) []string {
+func cutoffHints(file string, cuts []policycutoff.Cut, next listset.ListSet, loc *entryLocator) []string {
 	var keep []string
-	var denied []string
+	var denied []string // pairs whose deciding entry is not found in the file
+	type decider struct {
+		what  string
+		p     policycheck.EntryPos
+		pairs []string
+	}
+	var deciding []*decider // one hint for each entry that denies
 	for _, c := range cuts {
 		if deniedByEntry(next, c.From, c.To) {
-			denied = append(denied, fmt.Sprintf("%s -> %s", c.From, c.To))
+			pair := fmt.Sprintf("%s -> %s", c.From, c.To)
+			what, p, ok := loc.denier(c.From, c.To)
+			if !ok {
+				denied = append(denied, pair)
+				continue
+			}
+			if i := slices.IndexFunc(deciding, func(d *decider) bool { return d.p.Line == p.Line && d.p.Col == p.Col && d.what == what }); i >= 0 {
+				deciding[i].pairs = append(deciding[i].pairs, pair)
+			} else {
+				deciding = append(deciding, &decider{what, p, []string{pair}})
+			}
 			continue
 		}
 		keep = append(keep, fmt.Sprintf(`  { "from": %q, "to": %q, "effect": "allow" }`, c.From.String(), c.To.String()))
@@ -710,6 +830,13 @@ func cutoffHints(file string, cuts []policycutoff.Cut, next listset.ListSet) []s
 	if len(keep) > 0 {
 		out = append(out, `hint: to keep that mail, add this to "exceptions" in `+file+":")
 		out = append(out, keep...)
+	}
+	for _, d := range deciding {
+		at := fmt.Sprintf("%s:%d:%d", file, d.p.Line, d.p.Col)
+		if d.p.Note != "" {
+			at += " (" + config.Clean(d.p.Note) + ")"
+		}
+		out = append(out, "hint: the "+d.what+" at "+at+" stops "+strings.Join(d.pairs, ", ")+"; an allow exception would not help, remove that deny to keep the mail")
 	}
 	if len(denied) > 0 {
 		out = append(out, "hint: a deny in "+file+" stops "+strings.Join(denied, ", ")+"; an allow exception would not help, remove that deny to keep the mail")

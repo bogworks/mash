@@ -14,6 +14,7 @@ import (
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/listset"
 	"github.com/bogworks/mash/internal/policyapply"
+	"github.com/bogworks/mash/internal/policycheck"
 	"github.com/bogworks/mash/internal/policycutoff"
 	"github.com/bogworks/mash/internal/sap"
 )
@@ -72,8 +73,8 @@ func TestPlanServersEmptyPolicy(t *testing.T) {
 	for _, want := range []string{
 		"plan for owner o: nothing in force; this would be generation 1\n",
 		"servers: " + p.e.URL + " (from MASH_SERVER)\n",
-		"  add     rule ops -> dev: mail, prompt\n",
-		"  add     exception o.ops.alice -> o.dev.carol\n          denies mail, prompt\n",
+		"  add     rule ops -> dev (policy.json:2:11): mail, prompt\n",
+		"  add     exception o.ops.alice -> o.dev.carol (policy.json:3:16)\n          denies mail, prompt\n",
 		"reach lost:   o.ops.alice -> o.dev.carol, prompt\n",
 		"size: ",
 	} {
@@ -108,9 +109,9 @@ func TestPlanServersChanges(t *testing.T) {
 	}
 	for _, want := range []string{
 		"plan for owner o: generation 1 in force; this would be generation 2\n",
-		"  change  rule ops -> dev: now mail (was mail, prompt)\n",
-		"  add     rule dev -> ops: mail\n",
-		"  add     rule qa -> qa: mail, prompt\n",
+		"  change  rule ops -> dev (policy.json:2:11): now mail (was mail, prompt)\n",
+		"  add     rule dev -> ops (policy.json:3:11): mail\n",
+		"  add     rule qa -> qa (policy.json:4:11): mail, prompt\n",
 		"  remove  exception o.ops.alice -> o.dev.carol\n          denies mail, prompt\n",
 		"reach gained: dev -> ops, mail (4 pairs)\n",
 		"reach gained: o.ops.alice -> o.dev.carol, mail\n",
@@ -284,7 +285,7 @@ func TestPlanCutoffHints(t *testing.T) {
 	}
 	bob, alice, carol := addr("o.dev.bob"), addr("o.ops.alice"), addr("o.dev.carol")
 	cuts := []policycutoff.Cut{{From: bob, To: alice, Count: 9, Reason: "no rule lets dev mail ops"}}
-	got := strings.Join(cutoffHints("policy.json", cuts, listset.ListSet{Owner: "o"}), "\n")
+	got := strings.Join(cutoffHints("policy.json", cuts, listset.ListSet{Owner: "o"}, nil), "\n")
 	want := `hint: to keep that mail, add this to "exceptions" in policy.json:
   { "from": "o.dev.bob", "to": "o.ops.alice", "effect": "allow" }
 hint: to cut it off anyway: mashctl policy apply policy.json --block-recent-senders`
@@ -293,7 +294,7 @@ hint: to cut it off anyway: mashctl policy apply policy.json --block-recent-send
 	}
 	// a deny rule defeats an allow exception, so none is offered
 	denied := listset.ListSet{Owner: "o", Rules: []listset.GroupRule{{From: "o.dev", To: "o.ops", Verbs: []listset.Verb{listset.Mail}, Effect: listset.Deny}}}
-	got = strings.Join(cutoffHints("policy.json", []policycutoff.Cut{{From: bob, To: alice, Count: 1}, {From: carol, To: alice, Count: 2}}, denied), "\n")
+	got = strings.Join(cutoffHints("policy.json", []policycutoff.Cut{{From: bob, To: alice, Count: 1}, {From: carol, To: alice, Count: 2}}, denied, nil), "\n")
 	if strings.Contains(got, `"effect": "allow"`) || !strings.Contains(got, "a deny in policy.json stops o.dev.bob -> o.ops.alice, o.dev.carol -> o.ops.alice") {
 		t.Errorf("got:\n%s", got)
 	}
@@ -588,5 +589,121 @@ func TestPlanServersPendingSameFile(t *testing.T) {
 	out, errb, _ = p.run("policy", "plan", "other.json")
 	if !strings.Contains(out+errb, "generation 2 is pending, made from another file") {
 		t.Errorf("another file not reported:\n%s\n%s", out, errb)
+	}
+}
+
+// planNotedFile has a note on the rule that changes, so the plan line and the JSON carry it.
+const planNotedFile = `{"schema":"mash.groups/1","owner":"o",
+ "rules":[
+  {"verbs":["mail"],"from":"ops","to":"dev","note":"ops mails, never prompts, dev"},
+  {"verbs":["mail"],"from":"dev","to":"ops"}
+ ],
+ "exceptions":[
+  {"from":"o.ops.alice","to":"o.dev.carol","effect":"allow","note":"carol takes alice's mail"}
+ ]}`
+
+func TestPlanServersPositionsInText(t *testing.T) {
+	p := newPlanFixture(t)
+	p.state(1, 0, policyapply.StateApplied, showServer{"nats1", gp(1)}, showServer{"nats2", gp(1)})
+	p.answering("nats1", "nats2")
+	p.file("policy.json", planNotedFile)
+	out, errb, code := p.run("policy", "plan", "policy.json")
+	if code != 0 {
+		t.Fatalf("exit %d\n%s\n%s", code, out, errb)
+	}
+	for _, want := range []string{
+		"  change  rule ops -> dev (policy.json:3:3): now mail (was mail, prompt)\n          note: ops mails, never prompts, dev\n",
+		"  add     rule dev -> ops (policy.json:4:3): mail\n",
+		"  add     exception o.ops.alice -> o.dev.carol (policy.json:7:3)\n          mail, prompt\n          note: carol takes alice's mail\n",
+		// the exception in force is gone from the file: no position
+		"  remove  exception o.ops.alice -> o.dev.carol\n          denies mail, prompt\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+	for _, l := range strings.Split(out, "\n") {
+		if len(l) > 80 {
+			t.Errorf("line over 80 columns: %q", l)
+		}
+	}
+}
+
+func TestPlanServersPositionsInJSON(t *testing.T) {
+	p := newPlanFixture(t)
+	p.state(1, 0, policyapply.StateApplied, showServer{"nats1", gp(1)}, showServer{"nats2", gp(1)})
+	p.answering("nats1", "nats2")
+	p.file("policy.json", planNotedFile)
+	out, errb, code := p.run("policy", "plan", "policy.json", "--json")
+	if code != 0 || errb != "" {
+		t.Fatalf("exit %d\n%s\n%s", code, out, errb)
+	}
+	var m struct {
+		Changes []map[string]any `json:"changes"`
+	}
+	if err := json.Unmarshal([]byte(out), &m); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]map[string]any{}
+	for _, c := range m.Changes {
+		got[c["action"].(string)+" "+c["kind"].(string)+" "+c["from"].(string)] = c
+	}
+	chg := got["change rule ops"]
+	if chg["line"] != float64(3) || chg["col"] != float64(3) || chg["note"] != "ops mails, never prompts, dev" {
+		t.Errorf("change: %v", chg)
+	}
+	add := got["add rule dev"]
+	if add["line"] != float64(4) || add["col"] != float64(3) {
+		t.Errorf("add: %v", add)
+	}
+	if _, has := add["note"]; has {
+		t.Errorf("add without a note has one: %v", add)
+	}
+	exc := got["add exception o.ops.alice"]
+	if exc["line"] != float64(7) || exc["note"] != "carol takes alice's mail" {
+		t.Errorf("exception: %v", exc)
+	}
+	rm := got["remove exception o.ops.alice"]
+	if rm == nil {
+		t.Fatalf("no remove in %v", m.Changes)
+	}
+	for _, k := range []string{"line", "col", "note"} {
+		if _, has := rm[k]; has {
+			t.Errorf("remove has %s: %v", k, rm)
+		}
+	}
+}
+
+func TestPlanCutoffHintsNamePosition(t *testing.T) {
+	addr := func(s string) sap.Address {
+		a, err := sap.ParseAddress(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+	bob, alice, carol := addr("o.dev.bob"), addr("o.ops.alice"), addr("o.dev.carol")
+	low := &policycheck.Lowering{
+		File: listset.GroupFile{Owner: "o",
+			Rules: []listset.FileRule{
+				{Verbs: []listset.Verb{listset.Mail}, From: "dev", To: "ops"},
+				{Verbs: []listset.Verb{listset.Mail, listset.Prompt}, From: "dev", To: "ops", Effect: listset.Deny},
+			},
+			Exceptions: []listset.FileException{{From: "o.dev.carol", To: "o.ops.alice", Effect: listset.ExceptionDeny}}},
+		Rules:      []policycheck.EntryPos{{Line: 4, Col: 5}, {Line: 5, Col: 5, Note: "dev must not reach ops"}},
+		Exceptions: []policycheck.EntryPos{{Line: 9, Col: 5}},
+	}
+	denied := listset.ListSet{Owner: "o", Rules: []listset.GroupRule{{From: "o.dev", To: "o.ops", Verbs: []listset.Verb{listset.Mail}, Effect: listset.Deny}}}
+	got := strings.Join(cutoffHints("policy.json", []policycutoff.Cut{{From: bob, To: alice, Count: 1}}, denied, newEntryLocator(low)), "\n")
+	want := "hint: the deny rule at policy.json:5:5 (dev must not reach ops) stops o.dev.bob -> o.ops.alice; " +
+		"an allow exception would not help, remove that deny to keep the mail"
+	if !strings.Contains(got, want) || strings.Contains(got, `"effect": "allow"`) {
+		t.Errorf("got:\n%s", got)
+	}
+	// a deny exception is named as one, with no note
+	ls := listset.ListSet{Owner: "o", Senders: []listset.SenderLists{{Sender: "o.dev.carol", Deny: []string{"o.ops.alice"}}}}
+	got = strings.Join(cutoffHints("policy.json", []policycutoff.Cut{{From: carol, To: alice, Count: 1}}, ls, newEntryLocator(low)), "\n")
+	if !strings.Contains(got, "hint: the deny exception at policy.json:9:5 stops o.dev.carol -> o.ops.alice; an allow") {
+		t.Errorf("got:\n%s", got)
 	}
 }

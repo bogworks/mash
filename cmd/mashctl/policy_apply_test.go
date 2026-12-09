@@ -105,7 +105,7 @@ func TestApplyOutcomes(t *testing.T) {
 				"  tls://nats2:4222  generation 2  proved by the record it stores\n"},
 			lastLine: "applied: generation 2 is in force on 2 of 2 servers (was generation 1)"},
 		{name: "dry run", args: []string{"--dry-run"}, st: policyapply.Status{State: policyapply.StateDryRun}, code: 0, dry: true,
-			stdout:   []string{"plan for owner o: generation 1 in force; this would be generation 2\n", "  add     rule dev -> ops: mail\n"},
+			stdout:   []string{"plan for owner o: generation 1 in force; this would be generation 2\n", "  add     rule dev -> ops (policy.json:3:11): mail\n"},
 			lastLine: "nothing was changed"},
 		{name: "nothing to apply", st: policyapply.Status{State: policyapply.StateRefused,
 			Refusals: []listset.Refusal{{Stage: policyapply.StageUnchanged, Reason: "same content as generation 1 in force; nothing to apply"}}},
