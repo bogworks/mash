@@ -37,14 +37,15 @@ storage format. It will likely be thrown away.
 
 ### REQ-001: a program of its own, on the endpoint library
 
-- MUST: `cmd/mash-mail`, a separate binary; no change to `mash`, its help or any server record. It opens the endpoint as
+- MUST: `cmd/mash-mail`, a separate binary; no change to `mash`, its help or any server configuration (it takes and refreshes its lease, sends and acks, as any session does). It opens the endpoint as
   `mash serve` does (`endpoint.Open`, `internal/endpoint/endpoint.go:578`, the same lease), lists with `ReadInbox` and
   reads with `ReadRef` and sends with `SendDetailed` (the calls `cmd/mash/cmdsvc.go:403,435,112` make), and takes new mail
   from `Endpoint.Run` (`endpoint.go:940`) with its own `Deliverer`. Its `--help` says it is a basic diagnostic tool.
 - Pick, against the lead's lean (spawn `mash serve`, speak MCP over stdio): the library. Mash has no MCP client and no MCP
   SDK (`go.mod`; `internal/mcp/server.go` is hand-written), so a client would be new code and a new dependency; and a
-  session with no hooks is "proven hookless" only after three wakes and two tool calls 12 s apart
-  (`internal/endpoint/hookless.go:25-35`) before a read counts as delivered. The library is the same lease, the same wake
+  session with no hooks is "proven hookless" only after two tool calls 12 s apart with no hook run
+  (`internal/endpoint/hookless.go:25-35,100-105`), and otherwise a read drains only a message a hook digest listed
+  (`:152-167`); until then nothing is acked. The library is the same lease, the same wake
   and the same ack (`mail.go:1656`) with neither cost. It fronts the MCP tools in the sense that matters: one session,
   one lease, one delivery path. Separate program, not a subcommand: a throwaway stays out of the public verbs
   (`cmd/mash/main.go:65`).
@@ -52,8 +53,9 @@ storage format. It will likely be thrown away.
 ### REQ-002: the seam
 
 - MUST: the interactive part uses only `type Mailbox interface { List(after int) ([]Header, error); Read(n int)
-  (Message, error); Send(to, text, kind string, replyTo int) (Receipt, error); Arrivals() <-chan []Header; Close() }`.
-  `Arrivals` is the new-mail event. A later interface replaces the interactive half alone.
+  (Message, error); Send(to, text, kind string, replyTo int) (Receipt, error); Arrivals() <-chan Batch; Close() }`,
+  where a `Batch` is the headers plus a `Done(error)` the terminal write reports to. `Arrivals` is the new-mail event; the
+  `Deliverer` returns only after `Done`, so mash acks after display and a failed write is nak'd (`mail.go:1668-1681`). A later interface replaces the interactive half alone.
 
 ### REQ-003: commands
 
@@ -70,23 +72,25 @@ storage format. It will likely be thrown away.
 
 - MUST: mail waiting at start and mail arriving while open come through `Run`: the program prints one line, `New mail:`,
   then a header line for each message; mash then acks, and a failed write is nak'd and comes again (`mail.go:1656`). A
-  delivered message stops being `new` in mash, as for a Claude session. Its body stays readable with `t N` until it ages
-  out. A second start shows only what arrived since, plus what mash still holds (undelivered).
+  delivered message stops being `new` in mash once its ack succeeds (a failed ack leaves it new and it comes again), as for a
+  Claude session. Its body stays readable with `t N` until retention removes it (age or size, `store.go:129-136`). A second start shows only what arrived since, plus what mash still holds (undelivered).
 - Chosen: at once, not at the next prompt. When idle at the prompt the lines are printed on a fresh line and the prompt is
   drawn again; a half-typed line stays in the terminal's own buffer and is still taken. While a message is being
   written nothing is printed; it is shown when the body ends. No editor, so no more is promised.
 
 ### REQ-006: two holders of one mailbox (verified)
 
-- One live holder keeps the lease; mail is never split. A create that finds the key held fails (`endpoint.go:611-700`,
+- One live holder keeps the lease; mail is never split. A create that finds the key held fails (`endpoint.go:611-726`,
   `LeaseHeldError` at `:206`); only a dead holder on this machine, or an earlier serve of the same session
   (`samesession.go:35`), is taken over. Example: alice has a Claude session on `acme.dev.alice`. `mash-mail` as alice
   then prints `acme.dev.alice is in use by another session (host h1, pid 4121)` and exits 1: it never waits and never
   takes over. Started the other way round, the Claude session waits and retries every 10 s, its status saying
   `not ready: another session holds this endpoint` (`docs/faq.md:57`), until `mash-mail` quits (it gives the lease back)
-  or dies (the lease expires in 90 s).
-- MUST: `mash-mail` clears `CLAUDE_CODE_SESSION_ID` and `MASH_LAUNCH_TOKEN` at start, so run from a Claude session's shell it
-  is not taken for that session's own newer serve, which would take its lease (`samesession.go:35-53`).
+  or dies (its lease lapses 90 s after its last refresh, sooner when a retry on the same machine finds the process gone, `samesession.go:57-68`).
+- MUST: `mash-mail` is never taken for a session's own newer serve, which would take the lease (`samesession.go:35-53`,
+  including the shared-parent fallback at `:40-52`): at start it sets the library's `OurSession` variable (`samesession.go:20`)
+  to an identity with no parent and no session id, so `sameSession` is false and a held name is always refused. Tested with
+  two launches from one shell and both orders against a Claude session.
 
 ### REQ-007: what is shown (mash's own facts, nothing renumbered)
 
@@ -100,7 +104,8 @@ storage format. It will likely be thrown away.
 
 - MUST: `r N` and `m ADDRESS` ask `Kind (task):`; Enter takes `task`. Then lines until a line with a single `.` or end of
   input; Ctrl-C twice abandons. `r` goes to the sender with `reply_to` N. No Subject: mash has none. It prints mash's line:
-  `Mail sent (number 44 in acme.dev.bob's inbox)`.
+  `Mail sent (number 44 in acme.dev.bob's inbox)` for a default task; other kinds and short question replies
+  take mash's own receipt variants and retagging (`cmd/mash/cmdsvc.go:106-112`), reused, not reworded.
 
 ### REQ-009: width and words
 
@@ -111,9 +116,9 @@ storage format. It will likely be thrown away.
 ```
 $ mash-mail
 mash-mail: a basic diagnostic tool for your mash mail. Type ? for help.
-thebog.user.randyb: 2 new messages
+acme.dev.alice: 2 new messages
 >N  38 acme.dev.bob      verified       task!     12-09 11:00 build is gre…
- N  41 acme.ops.ivan     unknown-signer fyi       12-09 11:20 deploy done
+ N  41 acme.ops.ivan     verified       fyi       12-09 11:20 deploy done
 ? 38
 Message 38
 From:     acme.dev.bob
@@ -152,15 +157,17 @@ Failure: `acme.dev.alice is in use by another session (host h1, pid 4121)` (exit
 ## 4. System boundaries
 
 - BND-001: `mash-mail` imports `internal/endpoint`, `internal/config` and `internal/render` only, no NATS package of its
-  own, and changes none of them. Approval to change: the lead. Enforcement: an import test.
+  own, and changes none of them. Approval to change: the lead. Enforcement: an import test that allows `internal/endpoint` and bars any direct import of a NATS package.
 - Standing orders checked: `standing-orders/mash.md` of 9 Dec. Conflicts: none. A person with one local NATS can use it
   (order 1); no range, herd, lane or wrangler word anywhere.
 - Preserve: `mash inbox`, `read`, `send`, the lease and the ack path, unchanged.
 
 ## 5. Invariants and constraints
 
-- INV-001: it never takes a lease from a live holder and never acks a message it has not announced.
-- INV-002: it deletes, purges and changes nothing in a stream.
+- INV-001: it never takes a lease from a live holder and never acks a message it has not announced. (`Run` itself acks
+  refused mail and duplicates without the callback, and applies credential deliveries, `mail.go:419-459,625-636`: kept as
+  mash does for any session; a refused entry shows as `mash inbox` shows it.)
+- INV-002: it deletes and purges nothing and changes no stream configuration; sends, lease and consumer acks are ordinary.
 
 ## 6. Acceptance contract
 
@@ -178,10 +185,10 @@ One local NATS and `mash-mail` alone, endpoint `acme.dev.alice`, nothing above m
 
 - Starting state: a throwaway container (`run --rm --init`), a real `nats-server`, `mash` and `mash-mail` built from the
   commit; alice (the person) and bob; bob has sent alice one message.
-- Steps: a driver on a pseudo-terminal opens `mash-mail` as alice; it announces 1 new; `1` types it; `r 1`; `m bob`; bob
+- Steps: a driver on a pseudo-terminal opens `mash-mail` as alice; it announces 1 new; `1` types it; `r 1`; `m acme.dev.bob`; bob
   sends a second message and it appears with no command typed; a second `mash-mail` as alice is refused; `q`; reopen.
 - Expected: bob holds both of alice's messages, one with `reply_to` 1; the reopen shows no new mail and `h` lists both
-  without `N`; no stream was changed. Where: a container the test makes and destroys.
+  without `N`; no message was deleted or purged and no stream configuration changed. Where: a container the test makes and destroys.
 
 ### Verification and validation
 
@@ -198,9 +205,9 @@ One local NATS and `mash-mail` alone, endpoint `acme.dev.alice`, nothing above m
 
 - Required evidence: the tests, one E2E-001 run (revision, run id), a short ADR in the build PR (a new program, the
   library as its seam), one Codex read of this contract, one triaged review of the code.
-- Release mechanics: built from `cmd/mash-mail`, shipped beside `mash` in the 0.6.4 archive, not in the plugin. The release
+- Release mechanics: built from `cmd/mash-mail`, shipped as a third per-platform binary beside `mash` and `mashctl` in the 0.6.4 release, not in the plugin. The release
   script change (an exception path): `scripts/buildrelease/main.go:29` and `internal/release` `BuildCmd` accept `mash-mail`;
-  the archive step and `scripts/releasecheck` list the second binary and its sum; its own small PR, labelled by the lead.
+  the release workflow's build, upload, SBOM and provenance steps (`.github/workflows/release.yml`) and the receipt roster (`scripts/releasecheck/receipts.go:132`) list it; its own small PR, labelled by the lead.
 - Dates, work and waiting. Waiting: Randy's ratification of r3. Work: about two and a half days from ratification (r2 was
   two; the arrival path, the lease refusal and the longer E2E add half a day). Merged by Fri 11 Dec only if ratified by
   Thu 10 Dec midday, else Sat 12 Dec. The 0.6.4 candidate follows that evening or Saturday. It does not delay 0.6.3.
