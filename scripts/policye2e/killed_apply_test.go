@@ -110,7 +110,9 @@ func (d *deployment) killedApply(ctx context.Context, t *testing.T, file string,
 	}
 
 	_ = syscall.Kill(srv, syscall.SIGSTOP)
-	killErr := syscall.Kill(pid, syscall.SIGKILL)
+	// Process.Signal, not syscall.Kill: once the Wait goroutine has reaped the process (it finished by itself), the pid
+	// may be reused, and Signal then returns os.ErrProcessDone instead of signalling another process.
+	killErr := c.Process.Signal(syscall.SIGKILL)
 	select {
 	case werr = <-exited:
 	case <-time.After(30 * time.Second):
