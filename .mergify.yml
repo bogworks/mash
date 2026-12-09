@@ -93,9 +93,18 @@ queue_rules:
       - or:
           - check-success = @github-actions/lint
           - check-skipped = @github-actions/lint
+      # changelog-notes (lint.yml): the release-notes check, required in both queues because a release-prep pull request is docs-only
+      # (CHANGELOG.md, docs/release-notes/) and takes the docs queue (ADR 0241 amends ADR 0157). The job has no needs and no skip: it always
+      # reports success, passing at once when the diff touches none of its paths, so success alone is required. A skipped or neutral
+      # conclusion (a cancelled run) is not accepted.
+      - check-success = @github-actions/changelog-notes
       - check-success = medium-dispositions # every codex medium answered in Review-Dispositions; docs-only and no-review heads report success
     merge_conditions:
       - check-success = @github-actions/pr-check
+      # changelog-notes on the queue branch too, so a batch that combines notes or checker changes that passed separately is checked whole.
+      # lint.yml runs the job on the queue draft (a pull_request from mergify/merge-queue/..., base.sha is main's tip, so its diff is the batch).
+      # Unlike adr-lint it has no draft skip, so it always reports there; a check skipped on a draft in merge conditions deadlocked the queue (#424).
+      - check-success = @github-actions/changelog-notes
     batch_size:
       min: 1
       max: 5
@@ -131,6 +140,8 @@ queue_rules:
       # lint (lint.yml): a code pull request needs it to pass; a skipped lint is not accepted here (a cancelled run also skips the job,
       # codex H1). Only the docs queue, which takes docs-only pull requests alone, accepts a skipped lint.
       - check-success = @github-actions/lint
+      # changelog-notes (lint.yml): the release-notes check, required in both queues (see the docs queue). Success alone: the job never skips.
+      - check-success = @github-actions/changelog-notes
       - check-success = medium-dispositions
     # To merge (evaluated on the queue branch's run of the exact combination): pr-check again, since a batch's
     # combined code can break what each pull request passed alone. It needs test (both OSes) and reproducible.
@@ -139,6 +150,8 @@ queue_rules:
       # lint on the queue branch's combined commit too (codex H1, round 2). A code batch always runs lint; the docs queue's
       # merge_conditions stay pr-check alone, since a docs-only batch skips lint.
       - check-success = @github-actions/lint
+      # changelog-notes again on the combined commit (see the docs queue: the job has no draft skip, so it reports on the queue draft, #424).
+      - check-success = @github-actions/changelog-notes
     # mash sees a few pull requests a day: a batch is whatever is queued, up to 5, with no wait for company. The
     # macOS leg is the slowest job, so fewer, larger runs are cheaper than many.
     batch_size:
