@@ -149,6 +149,17 @@ type CommitSizeChecker interface {
 	CheckCommitSize(rec listset.Record, jwt string, ls listset.ListSet) error
 }
 
+// PendingSizeChecker is a Ledger that can tell whether the pending value that SetPendingDetail would write (the
+// record, the list set and the received bytes, plus the JWT) fits its limit. Apply calls it at the plan stage, with an
+// empty JWT, so that a file whose received bytes alone make the pending value too large is refused, by a dry run too,
+// before the lock and any push. KVLedger is one.
+type PendingSizeChecker interface {
+	// CheckPendingSize returns an error wrapping ErrValueTooLarge when SetPendingDetail(rec, jwt, ls, received)
+	// would. With an empty JWT it is a lower bound: it counts the record, the list set and the received bytes, and
+	// SetPendingDetail still checks the full value. It writes nothing.
+	CheckPendingSize(rec listset.Record, jwt string, ls listset.ListSet, received []byte) error
+}
+
 // MemLedger is an in-memory Ledger, safe for concurrent use. It is process-local: see the package comment.
 type MemLedger struct {
 	mu      sync.Mutex // guards rec, pending, hasPend
@@ -369,6 +380,11 @@ type RunInput struct {
 	// ListSet and Received are the submission and the exact bytes it was decoded from.
 	ListSet  listset.ListSet
 	Received []byte
+	// ExpectPending, when set, is the pending record the caller built this run for: runLocked refuses with
+	// ErrPendingChanged unless the pending record it reads under the ledger lease equals it (a left-over pending
+	// record counts as none, and none refuses too). It is checked before the pending content check and before anything
+	// is signed or pushed. Nil leaves the pending record unchecked.
+	ExpectPending *listset.Record
 	// Previous is the Compiled of the generation in force (nil when none).
 	Previous *listset.Compiled
 	// Trust is the set of issuers an account record may be signed by (the operator key and the signing keys it
@@ -589,6 +605,17 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 		}
 		hasPend = false
 	}
+	if in.ExpectPending != nil {
+		want := *in.ExpectPending
+		switch {
+		case !hasPend:
+			return Status{}, fmt.Errorf("%w: generation %d was pending, now none is", ErrPendingChanged, want.Generation)
+		case pend != want && pend.Generation == want.Generation:
+			return Status{}, fmt.Errorf("%w: generation %d was pending, now another submission of it", ErrPendingChanged, want.Generation)
+		case pend != want:
+			return Status{}, fmt.Errorf("%w: generation %d was pending, now generation %d", ErrPendingChanged, want.Generation, pend.Generation)
+		}
+	}
 	if hasPend && pend.Content != rec.Content {
 		return Status{}, fmt.Errorf("%w: generation %d is pending, not this content", ErrPendingGeneration, pend.Generation)
 	}
@@ -671,6 +698,15 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 	}
 	setPending := func(jwt string) error {
 		if pl, ok := in.Ledger.(PendingListSetLedger); ok {
+			if hasPend {
+				// A retry keeps the stored list set and received bytes: only the JWT is updated, so the retry's
+				// (possibly larger) received bytes cannot fail the size check after the servers were pushed.
+				if sls, srcv, sok, err := pl.PendingListSet(); err != nil {
+					return err
+				} else if sok {
+					return pl.SetPendingDetail(pend, jwt, sls, srcv)
+				}
+			}
 			return pl.SetPendingDetail(rec, jwt, in.ListSet, in.Received)
 		}
 		if pl, ok := in.Ledger.(PendingJWTLedger); ok {

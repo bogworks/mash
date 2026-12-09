@@ -856,3 +856,56 @@ func TestSplitProbesNotRevokedWrapped(t *testing.T) {
 		t.Errorf("no probes error: %v %v", rest, ok)
 	}
 }
+
+func TestProbesWarningNotRecordedOnly(t *testing.T) {
+	w := probesWarning(&engine.ProbesNotRevokedError{NotRecorded: []string{"UPUBONE"}, Err: errors.New("disk full")})
+	if strings.Contains(w, "still live") || !strings.Contains(w, "revoked, but the issue record could not be updated: disk full") ||
+		!strings.Contains(w, "not recorded: UPUBONE") {
+		t.Errorf("warning = %q", w)
+	}
+}
+
+// An unchanged file whose proof failed on some servers made no generation: the text says the proof failed, not that a
+// generation is pending (#2333).
+func TestApplyUnchangedProofFailedIsNotPending(t *testing.T) {
+	var out, errb bytes.Buffer
+	v := &applyView{file: "policy.json", clean: "policy.json", was: 2, unchanged: true, stdout: &out, stderr: &errb}
+	// what the engine's re-proof returns: failures and a proof, no server list
+	st := policyapply.Status{Generation: 2, State: policyapply.StatePartial,
+		Failing: []policyapply.Failure{{Server: "tls://nats2:4222", Check: policyapply.CheckProof, Detail: "did not apply the record"}}}
+	if code := v.partial(st); code != 1 {
+		t.Fatalf("exit %d", code)
+	}
+	got := errb.String()
+	for _, want := range []string{"error: generation 2 is in force, but 1 server did not prove it", "tls://nats2:4222  " + string(policyapply.CheckProof) + ": did not apply the record", "hint: prove it again: mashctl policy apply policy.json"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "pending") || strings.Contains(got, "finish") {
+		t.Errorf("says pending or finish:\n%s", got)
+	}
+	// a changed file (a real pending generation) keeps its wording
+	errb.Reset()
+	v = &applyView{file: "policy.json", clean: "policy.json", was: 1, stdout: &out, stderr: &errb}
+	v.partial(partialStatus())
+	if !strings.Contains(errb.String(), "generation 2 reached 1 of 2 servers; it is pending") || !strings.Contains(errb.String(), "finish it") {
+		t.Errorf("a real pending generation lost its wording:\n%s", errb.String())
+	}
+}
+
+// The whole command, with the Status a re-proof of the generation in force really returns (no server list).
+func TestApplyUnchangedReproofFailsEndToEnd(t *testing.T) {
+	p := newPlanFixture(t)
+	p.state(1, 0, policyapply.StateApplied, showServer{"nats1", gp(1)}, showServer{"nats2", gp(1)})
+	p.answering("nats1", "nats2")
+	p.file("policy.json", planSameFile)
+	st := policyapply.Status{Generation: 1, State: policyapply.StatePartial,
+		Failing: []policyapply.Failure{{Server: "nats2", Check: policyapply.CheckProof, Detail: "did not apply the record"}}}
+	useEngine(t, &fakeEngine{st: st, err: errors.New("generation 1 in force is not proved on every server")})
+	_, errb, code := p.run("policy", "apply", "policy.json")
+	if code != 1 || !strings.Contains(errb, "generation 1 is in force, but 1 server did not prove it") ||
+		!strings.Contains(errb, "hint: prove it again: mashctl policy apply policy.json") || strings.Contains(errb, "pending") {
+		t.Errorf("exit %d\n%s", code, errb)
+	}
+}

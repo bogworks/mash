@@ -891,7 +891,7 @@ func TestPlanServersPendingOtherFileStopsApply(t *testing.T) {
 		t.Errorf("the same file stops apply: %s", w)
 	}
 	stop, w := stops("other.json")
-	const want = "apply will stop: generation 2 is pending, made from another file; finish it by applying the same file again: mashctl policy apply other.json"
+	const want = "apply will stop: generation 2 is pending, made from another file; finish it first: mashctl policy apply --finish"
 	if !stop || !strings.Contains(w, want) {
 		t.Errorf("stop=%v, warnings:\n%s", stop, w)
 	}

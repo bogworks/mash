@@ -716,6 +716,24 @@ func (l *KVLedger) CheckCommitSize(rec listset.Record, jwt string, ls listset.Li
 	return nil
 }
 
+// CheckPendingSize implements PendingSizeChecker: it encodes the pending value as SetPendingDetail would write it
+// and returns an error wrapping ErrValueTooLarge when it is over the limit. Nothing is written. Called at the plan
+// stage with an empty jwt it is a lower bound (record, list set and received bytes); SetPendingDetail checks the full value.
+func (l *KVLedger) CheckPendingSize(rec listset.Record, jwt string, ls listset.ListSet, received []byte) error {
+	lsb, err := json.Marshal(ls)
+	if err != nil {
+		return fmt.Errorf("policy ledger %s: %w", l.pendKey, err)
+	}
+	b, err := json.Marshal(pendingJWTValue{Schema: StatusSchema, Record: recordToValue(rec), JWT: jwt, ListSet: lsb, ReceivedBytes: received})
+	if err != nil {
+		return err
+	}
+	if len(b) > l.maxValue {
+		return fmt.Errorf("policy ledger %s: %w: the pending value of generation %d would be %d bytes, limit %d", l.pendKey, ErrValueTooLarge, rec.Generation, len(b), l.maxValue)
+	}
+	return nil
+}
+
 func (l *KVLedger) commit(base uint64, rec listset.Record, d InForceDetail) error {
 	var lsb json.RawMessage
 	if d.ListSet != nil {

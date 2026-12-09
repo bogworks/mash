@@ -3,6 +3,7 @@ package policyapply
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sort"
 	"sync"
@@ -161,9 +162,25 @@ type MintedSource interface {
 	Minted() []string
 }
 
+// RecordUpdateError is the error RevokeProbes returns when the revocation succeeded on the servers but marking keys
+// revoked in the issue record failed: the credentials are not live, only the record is behind.
+type RecordUpdateError struct {
+	// Keys is the public keys whose revocation could not be recorded, sorted.
+	Keys []string
+	// Err is the record failures, joined.
+	Err error
+}
+
+func (e *RecordUpdateError) Error() string {
+	return fmt.Sprintf("the probe credentials are revoked on the servers but the issue record could not be updated for %d key(s): %v", len(e.Keys), e.Err)
+}
+
+func (e *RecordUpdateError) Unwrap() error { return e.Err }
+
 // RevokeProbes revokes the probe keys pubs (duplicates ignored) and, once the revocation succeeded, marks each in the
 // record as revoked at now. Call it when the gate ends, pass or fail, with a context that outlives the gate's own.
-// With no keys it does nothing. An error from the revoker is returned and nothing is marked.
+// With no keys it does nothing. An error from the revoker is returned as is and nothing is marked;
+// a failure to mark is a *RecordUpdateError, since the keys are then revoked.
 func RevokeProbes(ctx context.Context, revoker Revoker, record IssueRecord, pubs []string, now time.Time) error {
 	pubs = slices.Clone(pubs)
 	sort.Strings(pubs)
@@ -175,12 +192,17 @@ func RevokeProbes(ctx context.Context, revoker Revoker, record IssueRecord, pubs
 		return err
 	}
 	var errs []error
+	var failed []string
 	for _, p := range pubs {
 		if err := record.MarkRevoked(ctx, p, now); err != nil {
 			errs = append(errs, err)
+			failed = append(failed, p)
 		}
 	}
-	return errors.Join(errs...)
+	if len(errs) == 0 {
+		return nil
+	}
+	return &RecordUpdateError{Keys: failed, Err: errors.Join(errs...)}
 }
 
 // RevokeMinted is RevokeProbes for every key the sources minted. Use it in a defer around Run:

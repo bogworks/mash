@@ -500,3 +500,100 @@ func TestApplyUnchangedLeaseAndDryRun(t *testing.T) {
 		t.Fatalf("dry: %+v %v locks %d", st, err, lc.locked())
 	}
 }
+
+// Apply counts the revocations of the JWT in force against the size, as the run does (#2297): a list set that fits
+// with none but not with them is refused at the size stage by a dry run, by Apply's plan, and by Run itself (called
+// directly, since Apply's plan refuses first and never reaches the run's own check).
+func TestApplyDryRunSizeCountsInForceRevocations(t *testing.T) {
+	w := newWorld(t)
+	set := set1()
+	j1 := w.j1
+	for i := 0; i < 200; i++ {
+		j1 = revokedAt(t, w.k, j1, freshUserPub(t), 2_000_000_000)
+	}
+	c2 := compile(t, set2())
+	bare, err := listset.MeasureEndpoints(c2, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	full, err := listset.MeasureEndpoints(c2, 200, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if full.AccountBytes <= bare.AccountBytes {
+		t.Fatalf("revocations do not grow the account: %d vs %d", full.AccountBytes, bare.AccountBytes)
+	}
+	limits := []listset.ServerLimits{{Server: "tight", MaxAccountJWT: bare.AccountBytes}}
+	for _, dry := range []bool{true, false} {
+		l := NewMemLedgerWith(w.rec1(), InForceDetail{JWT: j1, ListSet: &set})
+		in := w.run(l, set2(), "bytes-2")
+		deps := ApplyDeps{
+			Ledger: l, Cluster: w.cluster, Prober: w.prober, Witnesses: w.wit, Signer: in.Signer,
+			Account: w.k.acctPub, Trust: w.k.trust(t), Signers: w.k.signers, Now: fixedNow, ServerLimits: limits,
+		}
+		req := applyReq()
+		req.DryRun = dry
+		st, err := Apply(context.Background(), req, deps)
+		if st.State != StateRefused || len(st.Refusals) == 0 || st.Refusals[0].Stage != listset.StageSize {
+			t.Errorf("dry %v: want a size refusal, got %+v (err %v)", dry, st, err)
+		}
+	}
+
+	l := NewMemLedgerWith(w.rec1(), InForceDetail{JWT: j1, ListSet: &set})
+	in := w.run(l, set2(), "bytes-2")
+	in.ServerLimits = limits
+	st, err := Run(context.Background(), in)
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if st.State != StateRefused || len(st.Refusals) == 0 || st.Refusals[0].Stage != listset.StageSize {
+		t.Errorf("run: want a size refusal, got %+v", st)
+	}
+	if rec, _ := l.InForce(); rec != w.rec1() {
+		t.Errorf("run refused but in force = %+v", rec)
+	}
+}
+
+// The revocations are counted only when the content changes: the same list set as in force is proved unchanged
+// (or reported as a dry run), never refused for size, as the run and mashctl policy plan do (#2297).
+func TestApplyUnchangedSizeIgnoresInForceRevocations(t *testing.T) {
+	w := newWorld(t)
+	set := set1()
+	j1 := w.j1
+	for i := 0; i < 200; i++ {
+		j1 = revokedAt(t, w.k, j1, freshUserPub(t), 2_000_000_000)
+	}
+	c1 := compile(t, set1())
+	bare, err := listset.MeasureEndpoints(c1, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	full, err := listset.MeasureEndpoints(c1, 200, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if full.AccountBytes <= bare.AccountBytes {
+		t.Fatalf("revocations do not grow the account: %d vs %d", full.AccountBytes, bare.AccountBytes)
+	}
+	limits := []listset.ServerLimits{{Server: "tight", MaxAccountJWT: bare.AccountBytes}}
+	for _, dry := range []bool{true, false} {
+		// The cluster serves the JWT in force, revocations included, so the same content is proved on every server.
+		cluster := newCluster(j1, w.servers...)
+		prober := fakeProber{cluster: cluster, byGen: map[uint64]*listset.Compiled{1: w.c1, 2: w.c2}, allow: map[string]bool{}}
+		l := NewMemLedgerWith(w.rec1(), InForceDetail{JWT: j1, ListSet: &set})
+		in := w.run(l, set1(), "bytes-1")
+		deps := ApplyDeps{
+			Ledger: l, Cluster: cluster, Prober: prober, Witnesses: w.wit, Signer: in.Signer,
+			Account: w.k.acctPub, Trust: w.k.trust(t), Signers: w.k.signers, Now: fixedNow, ServerLimits: limits,
+		}
+		req := ApplyRequest{ListSet: set1(), Received: []byte("bytes-1"), DryRun: dry}
+		st, err := Apply(context.Background(), req, deps)
+		want := StateUnchanged
+		if dry {
+			want = StateDryRun
+		}
+		if err != nil || st.State != want || len(st.Refusals) != 0 || len(st.Failing) != 0 {
+			t.Errorf("dry %v: want state %v, no error, no refusal, got %+v (err %v)", dry, want, st, err)
+		}
+	}
+}
