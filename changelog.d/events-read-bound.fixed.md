@@ -1,0 +1,1 @@
+**With the experimental events feature, one `events/poll` no longer reads the whole inbox when much of it is deleted or forged mail.** It reads at most four times the events it may return. It can then return fewer events with `hasMore` set, and the next poll carries on from its cursor.

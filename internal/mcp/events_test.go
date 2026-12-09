@@ -22,6 +22,7 @@ type fakeSrc struct {
 	trust       sap.Trust
 	body        string           // when set, every message has this body
 	err         error            // when set, Bounds fails with it
+	boundAt     uint64           // when set, After reads at most this many sequences, then stops
 	maxLimit    int              // the largest limit After was asked for
 	inAfter     func(f *fakeSrc) // when set, runs inside After (the lock is held), to change the stream mid-read
 }
@@ -46,7 +47,7 @@ func (f *fakeSrc) add(n int) {
 	f.last += uint64(n)
 	f.mu.Unlock()
 }
-func (f *fakeSrc) After(_ context.Context, seq uint64, limit int) ([]render.Mail, error) {
+func (f *fakeSrc) After(_ context.Context, seq uint64, limit int) ([]render.Mail, uint64, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.maxLimit = max(f.maxLimit, limit)
@@ -58,14 +59,22 @@ func (f *fakeSrc) After(_ context.Context, seq uint64, limit int) ([]render.Mail
 		trust = sap.TrustVerified
 	}
 	var out []render.Mail
-	for s := max(seq+1, f.first); s <= f.last && len(out) < limit; s++ {
+	end := f.last
+	if f.boundAt > 0 {
+		end = min(end, max(seq+1, f.first)+f.boundAt-1)
+	}
+	for s := max(seq+1, f.first); s <= end && len(out) < limit; s++ {
 		body := f.body
 		if body == "" {
 			body = fmt.Sprintf("m%d\nline2", s)
 		}
 		out = append(out, render.Mail{Seq: s, From: "a_b_c", Trust: trust, At: f.atFor(s), Body: []byte(body)})
 	}
-	return out, nil
+	reached := end
+	if len(out) >= limit && limit > 0 {
+		reached = out[len(out)-1].Seq
+	}
+	return out, reached, nil
 }
 
 // eventsServer is a server with the events feature on and src as its mail.
@@ -535,5 +544,16 @@ func TestScanEvictedBetweenBoundsAndAfterIsTruncated(t *testing.T) {
 	}
 	if !slices.Equal(got, []uint64{6, 7, 8}) {
 		t.Fatalf("events %v, want [6 7 8]", got)
+	}
+}
+
+// A read that stops at its bound before limit mails (#2205) leaves the cursor at the sequence reached, not the
+// stream's end, and hasMore true, so the next poll continues after it.
+func TestPollBoundedReadKeepsHasMore(t *testing.T) {
+	src := &fakeSrc{created: 100, first: 1, last: 40, boundAt: 8, at: time.Now()}
+	h := eventsServer(t, src)
+	r := call(t, h, 1, "events/poll", `{"name":"mail.received","cursor":"s1:100:0","maxEvents":100}`)["result"].(map[string]any)
+	if len(r["events"].([]any)) != 8 || r["hasMore"] != true || r["cursor"] != "s1:100:8" {
+		t.Fatalf("%v", r)
 	}
 }

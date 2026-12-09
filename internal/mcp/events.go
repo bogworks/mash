@@ -42,8 +42,10 @@ type EventSource interface {
 	// Bounds is the stream's creation time (unix nanoseconds) and its first and last sequence (first is 0 or last+1
 	// when it holds nothing).
 	Bounds(ctx context.Context) (created int64, first, last uint64, err error)
-	// After is up to limit messages above seq, oldest first (forged mail is left out).
-	After(ctx context.Context, seq uint64, limit int) ([]render.Mail, error)
+	// After is up to limit messages above seq, oldest first (forged mail is left out), and reached, the last sequence
+	// the read covered. A read is bounded (#2205): it may stop short of limit mails with reached below the stream's
+	// last, and the next read continues after reached.
+	After(ctx context.Context, seq uint64, limit int) (mails []render.Mail, reached uint64, err error)
 }
 
 // ErrSourceGone is what an EventSource returns (wrapped is fine) when its endpoint can no longer be read for good: the
@@ -199,7 +201,7 @@ func scan(ctx context.Context, src EventSource, a evArgs, createdWas int64, afte
 	if after > last {
 		after = last
 	}
-	mails, err := src.After(ctx, after, limit)
+	mails, reached, err := src.After(ctx, after, limit)
 	if err != nil {
 		return scanResult{}, err
 	}
@@ -219,8 +221,8 @@ func scan(ctx context.Context, src EventSource, a evArgs, createdWas int64, afte
 	if len(mails) > 0 {
 		r.cur = mails[len(mails)-1].Seq
 	}
-	if len(mails) < limit && last > r.cur {
-		r.cur = last // everything up to the bounds was read; what was skipped (forged) is not coming back
+	if len(mails) < limit && min(reached, last) > r.cur {
+		r.cur = min(reached, last) // all up to reached was read; what was skipped (forged, gone) is not coming back
 	}
 	r.hasMore = r.cur < last
 	for _, m := range mails {
