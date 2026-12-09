@@ -39,7 +39,7 @@ func TestFinishOutcomes(t *testing.T) {
 		{name: "nothing pending", err: fmt.Errorf("%w", policyapply.ErrNothingPending), code: 1, outcome: "refused",
 			stderr: []string{"not applied: no generation is pending; nothing to finish\n"}},
 		{name: "pending changed", err: fmt.Errorf("%w: generation 2 was pending, now generation 3", policyapply.ErrPendingChanged), code: 1, outcome: "conflict",
-			stderr: []string{"not applied: the pending generation changed while finishing; run apply --finish again; nothing was changed\n"}},
+			stderr: []string{"not applied: the pending generation changed while finishing; nothing was changed\nhint: try again: mashctl policy apply --finish\n"}},
 		{name: "not stored", err: policyapply.ErrPendingNotStored, code: 1, outcome: "refused",
 			stderr: []string{"not applied: the pending generation's file is not stored; nothing was changed\n",
 				"hint: apply the file that made it: mashctl policy apply FILE\n"}},
@@ -80,6 +80,11 @@ func TestFinishOutcomes(t *testing.T) {
 			}
 			if emptyArgHint.MatchString(errb) {
 				t.Errorf("a hint ends with a command and an empty file argument:\n%s", errb)
+			}
+			for _, l := range strings.Split(errb, "\n") {
+				if len([]rune(l)) > 80 {
+					t.Errorf("line over 80 columns (%d): %q", len([]rune(l)), l)
+				}
 			}
 			for _, w := range c.stderr {
 				if !strings.Contains(errb, w) {

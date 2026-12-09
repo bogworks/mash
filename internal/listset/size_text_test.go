@@ -162,9 +162,8 @@ func TestStopMessageAndHint(t *testing.T) {
 	if h := StopHint("other"); h != "" {
 		t.Errorf("StopHint(other) = %q, want empty", h)
 	}
-	for _, s := range []string{StopHint("create"), StopHint("apply")} {
-		if strings.Contains(s, "\n") {
-			t.Errorf("not one line: %q", s)
-		}
+	// The apply and plan hint is two lines (80 columns); the create hint is one.
+	if s := StopHint("create"); strings.Contains(s, "\n") {
+		t.Errorf("not one line: %q", s)
 	}
 }
