@@ -151,8 +151,8 @@ func TestMergify_waitsOnlyForChecksThatExist(t *testing.T) {
 			t.Errorf("queue_conditions lack %q", want)
 		}
 	}
-	if strings.Join(q.MergeConditions, "|") != "check-success = "+actionsApp+"pr-check|check-success = "+actionsApp+"lint" {
-		t.Errorf("merge_conditions = %v, want @github-actions/pr-check and @github-actions/lint on the queue branch's run", q.MergeConditions)
+	if strings.Join(q.MergeConditions, "|") != "check-success = "+actionsApp+"pr-check|check-success = "+actionsApp+"lint|check-success = "+actionsApp+"changelog-notes" {
+		t.Errorf("merge_conditions = %v, want @github-actions/pr-check, @github-actions/lint and @github-actions/changelog-notes on the queue branch's run", q.MergeConditions)
 	}
 	if q.MergeMethod != "fast-forward" || m.MergeQueue.Mode != "serial" || m.MergeQueue.MaxParallelChecks != 1 {
 		t.Errorf("main must only move to a tested commit: merge_method %q, mode %q, max_parallel_checks %d",
@@ -170,11 +170,11 @@ func TestMergify_entryNeedsNoApproval(t *testing.T) {
 	m := loadMergify(t)
 	plain, ors := splitConditions(t, queueRule(t, m, "default").QueueConditions)
 	// the exception-path group, and the size group beside it (a pull request GitHub cannot list whole needs the label too)
-	if len(ors) != 3 || len(ors[0]) != 2 || ors[0][1] != "label = lead-approved" || !strings.HasPrefix(ors[0][0], "-files ~= ") ||
+	if len(ors) != 2 || len(ors[0]) != 2 || ors[0][1] != "label = lead-approved" || !strings.HasPrefix(ors[0][0], "-files ~= ") ||
 		len(ors[1]) != 2 || ors[1][0] != "#files < 3000" || ors[1][1] != "label = lead-approved" {
-		t.Errorf("queue_conditions or groups = %v, want the exception-path group, the #files < 3000 group (ADR 0182), then the changelog-notes group", ors)
+		t.Errorf("queue_conditions or groups = %v, want the exception-path group, the #files < 3000 group (ADR 0182)", ors)
 	}
-	wantNotes(t, ors, 2, "default")
+	wantNotes(t, plain, "default")
 	hasLint := false
 	for _, c := range plain {
 		hasLint = hasLint || c == "check-success = "+actionsApp+"lint"
@@ -548,14 +548,17 @@ func TestMergify_docsQueue(t *testing.T) {
 	}
 	d := queueRule(t, m, "docs")
 	plain, ors := splitConditions(t, d.QueueConditions)
-	if len(ors) != 3 || len(ors[0]) != 2 || ors[0][1] != "label = lead-approved" || !strings.HasPrefix(ors[0][0], "-files ~= ") {
-		t.Errorf("the docs queue or groups = %v, want the exception-path group (ADR 0182), then the lint group, then the changelog-notes group", ors)
+	if len(ors) != 2 || len(ors[0]) != 2 || ors[0][1] != "label = lead-approved" || !strings.HasPrefix(ors[0][0], "-files ~= ") {
+		t.Errorf("the docs queue or groups = %v, want the exception-path group (ADR 0182), then the lint group", ors)
 	}
 	wantLint(t, ors, 1, "docs")
-	wantNotes(t, ors, 2, "docs")
+	wantNotes(t, plain, "docs")
+	if !strings.Contains(strings.Join(d.MergeConditions, "|"), "check-success = "+actionsApp+"changelog-notes") {
+		t.Errorf("the docs queue merge_conditions %v lack changelog-notes", d.MergeConditions)
+	}
 	re := docsQueueRegex(t, m)
 	want := []string{"base = main", "-draft", "-conflict", "label != hold", `#files >= 1`, `#files < 300`, "-files ~= " + re,
-		"check-success = @github-actions/pr-check", "check-success = @github-actions/adr-lint", "check-success = @github-actions/label-reset", "check-success = medium-dispositions"}
+		"check-success = @github-actions/pr-check", "check-success = @github-actions/adr-lint", "check-success = @github-actions/label-reset", "check-success = medium-dispositions", "check-success = @github-actions/changelog-notes"}
 	got := append([]string{}, plain...)
 	sort.Strings(got)
 	sort.Strings(want)
@@ -570,9 +573,9 @@ func TestMergify_docsQueue(t *testing.T) {
 		}
 	}
 	def := queueRule(t, m, "default")
-	// the docs queue merges on pr-check alone: a docs-only batch skips lint, which the default queue also requires on the combined commit
-	if strings.Join(d.MergeConditions, "|") != "check-success = "+actionsApp+"pr-check" || d.MergeMethod != "fast-forward" {
-		t.Errorf("docs queue merge: conditions %v method %q, want pr-check alone and fast-forward (the default queue has %v)", d.MergeConditions, d.MergeMethod, def.MergeConditions)
+	// the docs queue merges on pr-check and changelog-notes: a docs-only batch skips lint, which the default queue also requires on the combined commit
+	if strings.Join(d.MergeConditions, "|") != "check-success = "+actionsApp+"pr-check|check-success = "+actionsApp+"changelog-notes" || d.MergeMethod != "fast-forward" {
+		t.Errorf("docs queue merge: conditions %v method %q, want pr-check and changelog-notes only and fast-forward (the default queue has %v)", d.MergeConditions, d.MergeMethod, def.MergeConditions)
 	}
 	// One source: the merge_protections rule's `if` carries the same regex text as the docs queue.
 	var found bool
@@ -851,13 +854,23 @@ func wantLint(t *testing.T, ors [][]string, i int, queue string) {
 	}
 }
 
-// changelog-notes (lint.yml) is a queue condition of both queues: a release-prep pull request is docs-only and takes the docs queue. The job always
-// reports (it passes at once when the diff touches none of its paths), and a cancelled run skips it, so the group is success, neutral or skipped.
-func wantNotes(t *testing.T, ors [][]string, i int, queue string) {
+// changelog-notes (lint.yml) is a plain check-success queue condition of both queues (ADR 0241): a release-prep pull request is docs-only and takes the
+// docs queue. The job always reports success (it passes at once when the diff touches none of its paths) and never skips, so neither neutral nor
+// skipped is accepted (a cancelled run must not satisfy it). It is a merge condition too, in both queues.
+func wantNotes(t *testing.T, plain []string, queue string) {
 	t.Helper()
-	want := []string{"check-success = " + actionsApp + "changelog-notes", "check-neutral = " + actionsApp + "changelog-notes", "check-skipped = " + actionsApp + "changelog-notes"}
-	if len(ors) <= i || !reflect.DeepEqual(ors[i], want) {
-		t.Errorf("%s queue or groups = %v, want %v at %d", queue, ors, want, i)
+	want := "check-success = " + actionsApp + "changelog-notes"
+	n := 0
+	for _, c := range plain {
+		if strings.Contains(c, "changelog-notes") {
+			n++
+			if c != want {
+				t.Errorf("%s queue condition %q, want %q", queue, c, want)
+			}
+		}
+	}
+	if n != 1 {
+		t.Errorf("%s queue_conditions hold %d changelog-notes conditions, want one plain %q", queue, n, want)
 	}
 	if n := load(t, "lint.yml").Jobs["changelog-notes"].Name; n != "changelog-notes" {
 		t.Errorf("lint.yml job changelog-notes is named %q, want the check name changelog-notes", n)
