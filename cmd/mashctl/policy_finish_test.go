@@ -42,7 +42,7 @@ func TestFinishOutcomes(t *testing.T) {
 			stderr: []string{"not applied: the pending generation changed while finishing; run apply --finish again; nothing was changed\n"}},
 		{name: "not stored", err: policyapply.ErrPendingNotStored, code: 1, outcome: "refused",
 			stderr: []string{"not applied: a generation is pending but the file that made it is not stored; nothing was changed\n",
-				"hint: apply the file that made it: mashctl policy apply FILE\n"}},
+				"hint: see what is pending: mashctl policy show\n"}},
 		{name: "partial", st: partialStatus(), err: fmt.Errorf("%w: x", engine.ErrPending), code: 1, outcome: "partial",
 			stderr: []string{"error: generation 2 reached 1 of 2 servers; it is pending\n",
 				"  tls://nats1:4222  generation 2  enforces the new rules\n",

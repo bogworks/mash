@@ -445,7 +445,7 @@ func (v *applyView) outcome(st policyapply.Status, aerr error, ap *applyRun, exp
 			head = fmt.Sprintf("generation %d is pending, made from another file; nothing was changed", ap.pendingGen)
 		}
 		j := v.base(outcomeConflict, ap.pendingGen, "")
-		return v.notApplied(j, head, nil, []string{"finish it with the file that made it, then apply yours: mashctl policy apply FILE"})
+		return v.notApplied(j, head, nil, []string{"finish it first: mashctl policy apply --finish"})
 	case errors.Is(aerr, engine.ErrPending) || (aerr != nil && st.State == policyapply.StatePartial):
 		return v.partial(st)
 	case errors.As(aerr, &rf):
@@ -623,7 +623,7 @@ func runPolicyFinish(dry bool, g cliframe.Global, env func(string) string, looku
 		return v.notApplied(v.base(outcomeConflict, 0, ""), policyapply.ErrPendingChanged.Error()+"; nothing was changed", nil, nil)
 	case errors.Is(ferr, policyapply.ErrPendingNotStored):
 		return v.notApplied(v.base(outcomeRefused, 0, ""), "a generation is pending but the file that made it is not stored; nothing was changed", nil,
-			[]string{"apply the file that made it: mashctl policy apply FILE"})
+			[]string{"see what is pending: mashctl policy show"})
 	}
 	if ferr == nil && st.State == policyapply.StateDryRun && jsonOut {
 		writeJSON(stdout, finishJSON{Outcome: outcomeDryRun, DryRun: true, Plan: plan})
