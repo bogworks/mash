@@ -826,3 +826,29 @@ func TestProbesWarningNotRecordedOnly(t *testing.T) {
 		t.Errorf("warning = %q", w)
 	}
 }
+
+// An unchanged file whose proof failed on some servers made no generation: the text says the proof failed, not that a
+// generation is pending (#2333).
+func TestApplyUnchangedProofFailedIsNotPending(t *testing.T) {
+	var out, errb bytes.Buffer
+	v := &applyView{file: "policy.json", clean: "policy.json", was: 2, unchanged: true, stdout: &out, stderr: &errb}
+	if code := v.partial(partialStatus()); code != 1 {
+		t.Fatalf("exit %d", code)
+	}
+	got := errb.String()
+	for _, want := range []string{"error: generation 2 is in force, but 1 of 2 servers did not prove it", "prove it again: mashctl policy apply policy.json"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "pending") || strings.Contains(got, "finish") {
+		t.Errorf("says pending or finish:\n%s", got)
+	}
+	// a changed file (a real pending generation) keeps its wording
+	errb.Reset()
+	v = &applyView{file: "policy.json", clean: "policy.json", was: 1, stdout: &out, stderr: &errb}
+	v.partial(partialStatus())
+	if !strings.Contains(errb.String(), "generation 2 reached 1 of 2 servers; it is pending") || !strings.Contains(errb.String(), "finish it") {
+		t.Errorf("a real pending generation lost its wording:\n%s", errb.String())
+	}
+}
