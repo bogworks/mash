@@ -203,22 +203,26 @@ func planServers(file string, res policycheck.Result, low *policycheck.Lowering,
 			revs = len(c.Revocations)
 		}
 	}
-	plan := listset.DryRun(inForce, next, limits)
+	var prevC *listset.Compiled
+	if inForce != nil {
+		if prevC, err = listset.Compile(*inForce); err != nil {
+			return cliframe.Report(stdout, stderr, cliframe.Failf("cannot read the policy in force: %s", config.Clean(err.Error())), jsonOut)
+		}
+	}
+	unchanged := prevC != nil && listset.DigestCompiled(prevC) == listset.DigestCompiled(nextC)
+	sizeRevs := revs // the size check counts the revocations in force, once; a file with the content in force writes no JWT
+	if unchanged {
+		sizeRevs = 0
+	}
+	plan := listset.DryRunRevoking(inForce, next, limits, sizeRevs)
 	if ap != nil {
 		ap.cfg, ap.next, ap.inForceGen = cfg, next, inForceGen
 	}
 	if !plan.Refused {
-		var prevC *listset.Compiled
-		if inForce != nil {
-			if prevC, err = listset.Compile(*inForce); err != nil {
-				return cliframe.Report(stdout, stderr, cliframe.Failf("cannot read the policy in force: %s", config.Clean(err.Error())), jsonOut)
-			}
-		}
 		// The two checks apply makes before it pushes anything, with the revocations and the inboxes as they are
 		// now. A file with the content in force is not a change: apply proves the generation again and writes no
 		// JWT (REQ-011), so the checks do not apply to it; the test is apply's own.
-		if prevC == nil || listset.DigestCompiled(prevC) != listset.DigestCompiled(nextC) {
-			plan.Refusals = append(plan.Refusals, refusalsFrom(listset.SizeCheck(nextC, revs, limits), listset.StageSize)...)
+		if !unchanged {
 			refs, err := policyserve.FailClosed(st.ctx, prevC, nextC, st.adm, true)
 			if err != nil {
 				return cliframe.Report(stdout, stderr, cliframe.Failf("%s", config.Clean(err.Error())), jsonOut)
@@ -468,11 +472,12 @@ func planServers(file string, res policycheck.Result, low *policycheck.Lowering,
 func planRefused(file, owner string, plan listset.Plan, c *listset.Compiled, limit, revs int, jsonOut bool, stdout, stderr io.Writer, ap *applyRun, warns []string) int {
 	var lines []string
 	for _, r := range plan.Refusals {
-		lines = append(lines, fmt.Sprintf("  [%s] %s: %s", r.Stage, r.Entry, r.Reason))
+		lines = append(lines, wrapLine(fmt.Sprintf("  [%s] %s: %s", r.Stage, r.Entry, r.Reason)))
 	}
 	var head string
 	var hint error
-	if i := slices.IndexFunc(plan.Refusals, func(r listset.Refusal) bool { return r.Stage == listset.StageSize }); i >= 0 {
+	sized := slices.IndexFunc(plan.Refusals, func(r listset.Refusal) bool { return r.Stage == listset.StageSize }) >= 0
+	if sized {
 		if es, err := listset.MeasureEndpoints(c, revs, limit); err == nil && es.AccountBytes > es.Limit {
 			head = strings.TrimPrefix(listset.StopMessage(owner, es.AccountBytes, es.Limit, config.Clean(file)), "not applied: ")
 		}
@@ -481,7 +486,8 @@ func planRefused(file, owner string, plan listset.Plan, c *listset.Compiled, lim
 		head = fmt.Sprintf("%s is refused; nothing was changed", config.Clean(file))
 	}
 	err := cliframe.Failf("%s", head)
-	if h := listset.StopHint("plan"); h != "" {
+	// The hint is the size stop's advice (fewer exceptions or endpoints); another refusal, such as an inbox, says its own fix.
+	if h := listset.StopHint("plan"); h != "" && sized {
 		hint = err.WithHint(strings.TrimPrefix(h, "hint: "))
 	} else {
 		hint = err
