@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Standard | contract@0.4.0 |
-| Contract id and revision | mash-mail-mode, revision 1 (draft for the lead's check) |
+| Contract id and revision | mash-mail-mode, revision 2 (draft for the lead's check) |
 | Status | Draft |
 | Herd | mash, lead `thebog.mash.lead` |
 | Board card | planner mail #2304, relayed as #833, #834, #835 |
@@ -73,7 +73,8 @@ It will likely be thrown away.
   `mail.go:1679`); the shell `mash read` never marks a message read (`cmd/mash/cmdsvc.go:523-524`, "at a shell it stays
   new"), and `mash inbox` only reads the lease (`cmdsvc.go:506-514`). So `mash-mail` never changes what a Claude session
   on the same mailbox is woken for. Consequence, stated plainly: for a person with no serve running, mail stays `new`
-  after it is typed. `new` is mash's word for "not yet delivered to a session", not mailx's "unread".
+  after it is typed. `new` is mash's word for "not yet delivered to a session", not mailx's "unread". On the second start, with no serve
+  running, he sees the same messages, still marked `N`: that is mash's state, not a bug.
 
 ### REQ-006: what is shown (mash's own facts, nothing renumbered)
 
@@ -132,9 +133,9 @@ Failure: `mash-mail: cannot reach the mash server; run `mash doctor`` (exit 1).
 
 | mailx | mash-mail, and why |
 |---|---|
+| `d` deletes | mash keeps mail until it ages out; `d` only hides it for this run, and the next start shows it again |
 | numbers run 1..n | mash's own number, gaps kept: it is how mail is named everywhere |
 | Subject | none: the header shows the message's first words; `m` asks the kind |
-| `d` deletes at `q` | `d` hides for this run: mash refuses delete |
 | `q` saves to mbox, `x` does not | `q` and `x` are the same: nothing is saved or moved |
 | N means unread | `new` means not delivered to a session; typing does not clear it |
 | sender, date, lines/bytes | full sender, trust label, kind, urgent, reply-to |
@@ -198,8 +199,9 @@ header lines match the target output; `5`, `r`, `m`, `d`, `u`, `q` behave as REQ
 
 - Confirmed: Randy's words (planner #2304, #835): basic, mailx feel, mash wins, one scenario, few tests, not a
   non-interactive mode.
-- DEC-001 (not blocking): does Randy want a lasting hide? Needs either a local file or a new delete in mash; neither
-  is in this cut. Default: hide for the run.
+- DEC-001 (Randy's, not blocking): does he want a lasting hide? Two costs: a local file of hidden numbers (a new
+  storage format, and it goes stale when mail ages out) or a real delete in mash (a server mechanism, and the inbox
+  stream refuses it today). Neither is in this cut. Default: hide for the run.
 - Delegated to the herd: the program's name (`mash-mail`), the header widths, the wording of the help.
 - Needs approval: any change to the three commands' `--json`; any server mechanism (lead, then planner).
 
@@ -211,8 +213,13 @@ header lines match the target output; `5`, `r`, `m`, `d`, `u`, `q` behave as REQ
   Release script change (an exception path, `scripts/release*`): `scripts/buildrelease/main.go:29` and
   `internal/release` `BuildCmd` accept `mash-mail` as a program (today `mash` or `mashctl`), the archive step and
   `scripts/releasecheck` list the second binary and its sum; that change is its own small PR the lead labels.
-  Date: build starts on ratification (Thu 10 Dec), merged by Fri 11 Dec, in the 0.6.4 candidate of Mon 14 Dec (the
-  planner may move it). It does not delay 0.6.3.
+  Work and waiting: ratification could be tonight (waiting, Randy's). Build: about two days of work from
+  ratification (a Sonnet build, one E2E, one triaged review), merged by Fri 11 Dec at the latest. Then only the gate run
+  sits between merge and the 0.6.4 candidate: that evening or Saturday 12 Dec; the planner may move it. It does not
+  delay 0.6.3.
+- Run it at once, from main, on a Mac: `go install github.com/bogworks/mash/cmd/mash-mail@main` once merged. It needs
+  Go 1.27.4 (`go.mod`) and a `mash` of 0.6.1 or later on the path (the `--json` of inbox, read, send; its version does
+  not matter to `mash-mail`, which only runs it). The repository is public, so no sign-in is needed.
 - Accept if: AT-001 and E2E-001 pass and nothing in `cmd/mash` changed. Reject if: it opens a NATS connection of its own
   or acknowledges, deletes or purges anything.
 
