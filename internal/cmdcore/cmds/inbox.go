@@ -47,8 +47,8 @@ type CredentialNote struct {
 	Refused string `json:"refused,omitempty"` // the short name of the failed check; absent when none failed
 }
 
-// InboxQuery is what mash inbox asks the service for. Limit is 1 to InboxLimitMax. After is the number to start after,
-// used only with FromStart. OnlyNew keeps the messages the session has not been told of.
+// InboxQuery is what mash inbox asks the service for. Limit is 1 to InboxLimitMax. After is the number to start after
+// (the first Limit above it, oldest first; FromStart says it was given, so 0 counts). OnlyNew keeps the messages the session has not been told of.
 type InboxQuery struct {
 	OnlyNew bool
 	Limit   int
@@ -114,7 +114,7 @@ func now(env *cmdcore.Env) time.Time {
 type InboxParams struct {
 	New   bool `json:"new,omitempty" flag:"--new" desc:"Only new messages: those that have not yet reached a session."`
 	Limit int  `json:"limit,omitempty" flag:"--limit" value:"n" min:"1" max:"100" desc:"How many to show, newest last. Default 20, at most 100."`
-	After *int `json:"after,omitempty" flag:"--after" value:"number" min:"0" desc:"Only messages after this number; --after 0 starts at the oldest. Without it, the newest."`
+	After *int `json:"after,omitempty" flag:"--after" value:"number" min:"0" desc:"Only messages after this number, oldest first; 0 starts at the oldest. Without it, the latest messages."`
 	Wide  bool `json:"wide,omitempty" flag:"--wide" desc:"More columns: the full sender address, trust and size. May pass 80 columns."`
 }
 
