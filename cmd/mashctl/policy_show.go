@@ -747,7 +747,7 @@ func (v policyShowJSON) headline() string {
 func renderPolicyShow(v policyShowJSON, detail bool) string {
 	var b strings.Builder
 	line := func(s string) { b.WriteString(wrapLine(s) + "\n") }
-	b.WriteString(v.headline() + "\n") // a headline is one line, however long (REQ-012)
+	b.WriteString(v.headline() + "\n") // a headline is one line (REQ-012)
 	if v.Generation == 0 && v.PendingGeneration == nil && len(v.Servers) == 0 {
 		return b.String()
 	}

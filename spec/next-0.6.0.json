@@ -250,6 +250,28 @@
    "issue": "#2314",
    "verbatim": true,
    "note": "REQ-012: exit 1, `--json` outcome `refused`. FILE is the program's own placeholder: the hint tells the operator to give the file. No line passes 80 columns (standing order 18)."
+  },
+  {
+   "id": "policy-apply-finish-someone-else",
+   "case": "Another run finished the pending generation first",
+   "text": "not applied: generation 2 was finished by someone else; nothing was changed\nhint: see what is in force: mashctl policy show",
+   "note": "REQ-012: exit 1, `--json` outcome `conflict`. The generation named is the one now in force. No line passes 80 columns (standing order 18).",
+   "where": "mashctl policy apply --finish",
+   "stream": "stderr",
+   "exit": 1,
+   "issue": "#2314",
+   "verbatim": true
+  },
+  {
+   "id": "policy-apply-finish-pending-changed",
+   "case": "The pending generation changed while finishing",
+   "text": "not applied: the pending generation changed while finishing; nothing was changed",
+   "note": "REQ-012: exit 1, `--json` outcome `conflict`. No hint: the engine returns this also when the pending generation was cleared, so a retry cannot be promised to work (ADR 0168). No line passes 80 columns (standing order 18).",
+   "where": "mashctl policy apply --finish",
+   "stream": "stderr",
+   "exit": 1,
+   "issue": "#2314",
+   "verbatim": true
   }
  ],
  "rules_next": []

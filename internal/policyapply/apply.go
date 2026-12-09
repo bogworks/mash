@@ -43,7 +43,7 @@ type GenerationMovedError struct {
 }
 
 func (e *GenerationMovedError) Error() string {
-	return fmt.Sprintf("generation %d was applied by someone else during this run: nothing was applied", e.InForce)
+	return fmt.Sprintf("generation %d was applied by another run: nothing was applied", e.InForce)
 }
 
 // Is reports whether target is ErrGenerationMoved.
@@ -397,7 +397,7 @@ var ErrPendingNotStored = errors.New("the pending generation's list set is not s
 // record is not the one the caller built its deps for: another process committed, cleared or replaced it (even with the
 // same content, as another submission of it) between the caller's read and the run. Finish checks it again under the
 // ledger lease, where nothing can change it.
-var ErrPendingChanged = errors.New("the pending generation changed while finishing; run apply --finish again")
+var ErrPendingChanged = errors.New("the pending generation changed while finishing")
 
 // FinishRequest is `apply --finish`.
 type FinishRequest struct {
