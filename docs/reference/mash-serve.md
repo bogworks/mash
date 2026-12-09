@@ -136,12 +136,13 @@ inbox without acking anything. events/poll returns at most 200 events per call
 hasMore says to poll again from the cursor: a reply may hold fewer events than
 maxEvents, even none, and still have more behind it. The server/discover reply
 carries ttlMs 0 and cacheScope "private", which the schema requires. Without
-the feature those methods do not exist and serve answers them as it answers any
-unknown method. A name mash does not know is not an error: serve warns once on standard error,
-'warning: unknown feature "foo"; known: events', drops it and carries on. A
---feature with no name is a usage error (exit 2). The features that are on,
-and where each was set, are listed by mash status and mash version in the same
-session. A feature is experimental: it may change or go away.
+the feature those methods do not exist and serve answers them as it answers
+any unknown method. A name mash does not know is not an error: serve warns
+once on standard error, 'warning: unknown feature "foo"; known: events', drops
+it and carries on. A --feature with no name is a usage error (exit 2). The
+features that are on, and where each was set, are listed by mash status and
+mash version in the same session. A feature is experimental: it may change or
+go away.
 
 ## What it replaces
 
