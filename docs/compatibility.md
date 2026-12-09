@@ -47,7 +47,7 @@ Notes:
    MASH_VERSION=v0.6.3 bash install.sh
    ```
 
-   On macOS use `shasum -a 256 -c -` instead of `sha256sum -c -`. Without `gh` the install script prints `warning: gh not found: checked checksums only, not verified`; the install still works, and you can verify the build attestation later as [install.md](install.md#verify-what-you-download) describes.
+   On macOS use `shasum -a 256 -c -` instead of `sha256sum -c -`. The install script verifies the build attestation itself when `gh` 2.102.0 or newer is installed. Without it, the script prints `warning: gh not found: checked checksums only, not verified` and installs anyway: the checksums show the files are intact, not that they came from the mash release. Verify the attestation before you run `mash` or `mashctl`: install a current `gh` and run the install again, or check by hand as [install.md](install.md#verify-what-you-download) shows.
 
 3. Update the plugin in Claude Code: `claude plugin update mash@mash`. The plugin that runs the 0.6.3 program comes out shortly after the release. Ask a session "which mash version is this?": it says `mash v0.6.3` when you have it. Until then, update again.
 4. Restart each Claude Code session. Installing the new release, or updating the plugin, does not change the program that an open session uses. An open session keeps running the old version, and keeps sending and receiving mail, until you restart it. Each endpoint has its own session, so restart every one of them. If you run `mash serve` yourself, outside Claude Code, stop it with Ctrl-C, or end the process you started it as, and start `mash serve` again after installing. A new `mash serve` that replaces a still-running one of the same session waits 10 seconds before it reads mail, and the earlier one may take up to 5 seconds to notice.
@@ -67,7 +67,7 @@ Notes:
    MASH_VERSION=v0.6.2 bash install.sh
    ```
 
-   On macOS use `shasum -a 256 -c -` instead of `sha256sum -c -`. Without `gh` the install script prints `warning: gh not found: checked checksums only, not verified`; the install still works, and you can verify the build attestation later as [install.md](install.md#verify-what-you-download) describes.
+   On macOS use `shasum -a 256 -c -` instead of `sha256sum -c -`. The install script verifies the build attestation itself when `gh` 2.102.0 or newer is installed. Without it, the script prints `warning: gh not found: checked checksums only, not verified` and installs anyway: the checksums show the files are intact, not that they came from the mash release. Verify the attestation before you run `mash` or `mashctl`: install a current `gh` and run the install again, or check by hand as [install.md](install.md#verify-what-you-download) shows.
 
 3. Update the plugin in Claude Code: `claude plugin update mash@mash`. The plugin that runs the 0.6.2 program comes out shortly after the release. Ask a session "which mash version is this?": it says `mash v0.6.2` when you have it. Until then, update again. The `mash-setup` plugin is no longer published and is not updated; if you installed it you can remove it. Setup is now a skill file in the repository.
 4. Restart each Claude Code session. Installing the new release, or updating the plugin, does not change the program that an open session uses. An open session keeps running the old version, and keeps sending and receiving mail, until you restart it. Each endpoint has its own session, so restart every one of them. If you run `mash serve` yourself, outside Claude Code, stop it with Ctrl-C, or end the process you started it as, and start `mash serve` again after installing. A new `mash serve` that replaces a still-running one of the same session waits 10 seconds before it reads mail, and the earlier one may take up to 5 seconds to notice.
@@ -87,7 +87,7 @@ Notes:
    MASH_VERSION=v0.6.1 bash install.sh
    ```
 
-   On macOS use `shasum -a 256 -c -` instead of `sha256sum -c -`. Without `gh` the install script prints `warning: gh not found: checked checksums only, not verified`; the install still works, and you can verify the build attestation later as [install.md](install.md#verify-what-you-download) describes.
+   On macOS use `shasum -a 256 -c -` instead of `sha256sum -c -`. The install script verifies the build attestation itself when `gh` 2.102.0 or newer is installed. Without it, the script prints `warning: gh not found: checked checksums only, not verified` and installs anyway: the checksums show the files are intact, not that they came from the mash release. Verify the attestation before you run `mash` or `mashctl`: install a current `gh` and run the install again, or check by hand as [install.md](install.md#verify-what-you-download) shows.
 
 3. Update the plugin in Claude Code: `claude plugin update mash@mash`. The plugin that runs the 0.6.1 program comes out shortly after the release. Ask a session "which mash version is this?": it says `mash v0.6.1` when you have it. Until then, update again.
 4. Restart each Claude Code session. Installing the new release, or updating the plugin, does not change the program that an open session uses. An open session keeps running the old version, and keeps sending and receiving mail, until you restart it. Each endpoint has its own session, so restart every one of them. If you run `mash serve` yourself, outside Claude Code, stop it with Ctrl-C, or end the process you started it as, and start `mash serve` again after installing.
@@ -107,7 +107,7 @@ This is how to move a machine that runs 0.5.10 to 0.6.0. Your endpoints, keys an
    MASH_VERSION=v0.6.0 bash install.sh
    ```
 
-   On macOS use `shasum -a 256 -c -` instead of `sha256sum -c -`. Without `gh` the install script prints `warning: gh not found: checked checksums only, not verified`; the install still works, and you can verify the build attestation later as [install.md](install.md#verify-what-you-download) describes.
+   On macOS use `shasum -a 256 -c -` instead of `sha256sum -c -`. The install script verifies the build attestation itself when `gh` 2.102.0 or newer is installed. Without it, the script prints `warning: gh not found: checked checksums only, not verified` and installs anyway: the checksums show the files are intact, not that they came from the mash release. Verify the attestation before you run `mash` or `mashctl`: install a current `gh` and run the install again, or check by hand as [install.md](install.md#verify-what-you-download) shows.
 
    Optional: a server set up before 0.6.0 still has a bucket named `mash-adoption`, which nothing reads any more. To delete it, run `nats kv del mash-adoption` with the NATS administrator's credentials; leaving it does no harm.
 
