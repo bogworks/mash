@@ -1041,6 +1041,36 @@ func TestRunRefusesStatusValueOverLimitBeforePush(t *testing.T) {
 	}
 }
 
+// A pending value that is over the limit only because of the received bytes is refused at planning, before any push,
+// though the status value fits.
+func TestRunRefusesPendingValueOverLimitBeforePush(t *testing.T) {
+	e := newKVEnv(t)
+	ctx := context.Background()
+	w := newWorld14(t)
+	seed := e.ledger(KVLedgerOptions{})
+	prevLS := at014Prev()
+	if err := seed.CompareAndCommitDetail(0, listset.Record{Generation: 1, Signed: listset.DigestCompiled(w.c1)}, InForceDetail{JWT: w.j1, ListSet: &prevLS}); err != nil {
+		t.Fatal(err)
+	}
+	ent, err := e.kv.Get(ctx, StatusKey(kvAccount))
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := e.ledger(KVLedgerOptions{MaxValue: len(ent.Value()) + 4000})
+	w.in.Ledger = l
+	w.in.Received = make([]byte, 8000)
+	_, err = Run(ctx, w.in)
+	if !errors.Is(err, ErrValueTooLarge) || !strings.Contains(err.Error(), "pending value") {
+		t.Fatalf("err = %v, want ErrValueTooLarge for the pending value", err)
+	}
+	if n := len(w.cl.pushes); n != 0 {
+		t.Errorf("pushes = %d, want 0", n)
+	}
+	if _, ok, _ := l.Pending(); ok {
+		t.Error("a pending record was written")
+	}
+}
+
 func TestKVLedgerInForceViewAndStatus(t *testing.T) {
 	e := newKVEnv(t)
 	ctx := context.Background()

@@ -60,3 +60,21 @@ func TestKVLedgerPendingListSet(t *testing.T) {
 		t.Fatalf("err = %v, want ErrValueTooLarge", err)
 	}
 }
+
+// CheckPendingSize refuses what SetPendingDetail would refuse and writes nothing.
+func TestKVLedgerCheckPendingSize(t *testing.T) {
+	e := newKVEnv(t)
+	ctx := context.Background()
+	l := e.ledger(KVLedgerOptions{MaxValue: 4096})
+	ls := set2()
+	if err := l.CheckPendingSize(testRecord(2), "j", ls, []byte("small")); err != nil {
+		t.Fatalf("small: %v", err)
+	}
+	err := l.CheckPendingSize(testRecord(2), "j", ls, make([]byte, 8000))
+	if !errors.Is(err, ErrValueTooLarge) || !strings.Contains(err.Error(), "limit 4096") {
+		t.Fatalf("large: %v", err)
+	}
+	if _, err := e.kv.Get(ctx, PendingJWTKey(kvAccount)); err == nil {
+		t.Error("CheckPendingSize wrote the pending key")
+	}
+}
