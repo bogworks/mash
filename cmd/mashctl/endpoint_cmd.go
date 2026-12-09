@@ -29,6 +29,7 @@ type epSpec struct {
 	max     int      // most positional arguments, -1 for any number
 	need    string   // what a missing positional argument is, for the error
 	offline bool     // reads no server
+	changes bool     // changes something on the server (without --dry-run): a bad server address adds "; nothing was changed"
 	// check reads the positional arguments and values into in, before anything connects. Its errors are usage errors.
 	check func(in *epInput) error
 }
@@ -161,7 +162,11 @@ func runEp(s epSpec, g cliframe.Global, args []string, env func(string) string, 
 	announceTarget(cfg, env, stderr, g.Detail)
 	adm, ctx, closeAdmin, err := ctl.OpenAdmin("mashctl", cfg)
 	if err != nil {
-		return cliframe.ReportFold(stdout, stderr, failErr(err), in.json)
+		note := ""
+		if s.changes && !in.flags["--dry-run"] {
+			note = "; nothing was changed"
+		}
+		return cliframe.ReportFold(stdout, stderr, failErrNote(err, note), in.json)
 	}
 	defer closeAdmin()
 	rt.adm, rt.ctx = adm, ctx
@@ -169,7 +174,10 @@ func runEp(s epSpec, g cliframe.Global, args []string, env func(string) string, 
 }
 
 // failErr is a failure (exit 1) with the text of err, without the program prefix the older commands put on it.
-func failErr(err error) error {
+func failErr(err error) error { return failErrNote(err, "") }
+
+// failErrNote is failErr with note added to the message of a bad server address ("; nothing was changed").
+func failErrNote(err error, note string) error {
 	if err == nil {
 		return nil
 	}
@@ -183,7 +191,7 @@ func failErr(err error) error {
 			return ce
 		}
 	}
-	if f := serverAddrErr(err); f != nil {
+	if f := serverAddrNote(err, note); f != nil {
 		return f
 	}
 	msg := err.Error()

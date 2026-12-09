@@ -11,7 +11,7 @@ import (
 
 // serverAddrErr is the failure for a server address that mashctl will not use, the same for every verb: `error:
 // <address> is not a server address` with `hint: use tls://host:4222`, or `error: <address> is not encrypted` with
-// `hint: use tls://<host:port of the address>`. It returns nil for any other error. With a list of servers, the
+// `hint: use tls://<host:port of the address>` (wss:// for a ws:// address). It returns nil for any other error. With a list of servers, the
 // address named is the bad one, with the password masked. The words of the override are not in either message: mash
 // keeps its own sentence (natsauth's Error()).
 func serverAddrErr(err error) *cliframe.Error { return serverAddrNote(err, "") }
@@ -25,7 +25,11 @@ func serverAddrNote(err error, note string) *cliframe.Error {
 	case errors.As(err, &bad):
 		return cliframe.Failf("%s is not a server address%s", config.Clean(bad.Address), note).WithHint("use tls://host:4222")
 	case errors.As(err, &plain):
-		return cliframe.Failf("%s is not encrypted%s", config.Clean(plain.Address), note).WithHint("use tls://" + config.Clean(natsauth.HostPort(plain.Address)))
+		use := "tls://"
+		if plain.Scheme == "ws" {
+			use = "wss://"
+		}
+		return cliframe.Failf("%s is not encrypted%s", config.Clean(plain.Address), note).WithHint("use " + use + config.Clean(natsauth.HostPort(plain.Address)))
 	}
 	return nil
 }

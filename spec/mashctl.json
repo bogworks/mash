@@ -430,7 +430,7 @@
         "stream": "stderr",
         "exit": 1,
         "issue": "#1099",
-        "note": "The hint has the host and port of the address given (4222 when it has none). The password of a nats:// address is masked: 'error: nats://***@127.0.0.1:4222 is not encrypted'. The name of MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION is not in this message; with the variable set, a nats:// address is allowed as before. A tls:// or wss:// address is unchanged. Every mashctl verb that uses the server says it the same way, in text and with --json (the error object carries the same two things): status, doctor, init, endpoint list, show, create, reissue and the rest. With several servers listed, it names the one that is wrong. A password in the address is masked. Before: 'error: refusing a plain nats:// connection to \"notaurl\": every mash connection requires TLS, ...' and the name of the override, over four lines."
+        "note": "The hint has the host and port of the address given (4222 when it has none). The password of a nats:// address is masked: 'error: nats://***@127.0.0.1:4222 is not encrypted'. The name of MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION is not in this message; with the variable set, a nats:// address is allowed as before. A ws:// address says 'hint: use wss://host:port' (the port given, 4222 when it has none). A tls:// or wss:// address is unchanged. Before: 'error: refusing a plain nats:// connection to \"127.0.0.1\": every mash connection requires TLS, ...' and the name of the override, over four lines."
        },
        {
         "case": "A server setting is wrong in a list",

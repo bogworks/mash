@@ -289,6 +289,7 @@ func TestRequireTLSTypedRefusals(t *testing.T) {
 		{"nats://h:0", true, true, "nats://h:0", ""},
 		{"tls://h:4222x", false, true, "tls://h:4222x", ""},
 		{"tls://a b:4222", false, true, "tls://a b:4222", ""},
+		{"ws://example.com:80", false, false, "ws://example.com:80", "example.com:80"},
 		{"nats://127.0.0.1:4222", false, false, "nats://127.0.0.1:4222", "127.0.0.1:4222"},
 		{"nats://u:s3cret@example.com", false, false, "nats://***@example.com", "example.com:4222"},
 		{"ws://[::1]:80", false, false, "ws://[::1]:80", "[::1]:80"},
@@ -325,6 +326,19 @@ func TestRequireTLSTypedRefusals(t *testing.T) {
 			t.Errorf("%s: %v", u, err)
 		}
 	}
+	// leading zeros in a port are a port
+	if _, _, err := natsauth.RequireTLS("tls://127.0.0.1:04222", false); err != nil {
+		t.Errorf("leading zero: %v", err)
+	}
+	// mash's reading accepts a tls:// or wss:// entry as given, and refuses a plain one as plain
+	for _, u := range []string{"tls://h:99999", "tls://a b", "tls://", "wss://h:0"} {
+		if _, _, err := natsauth.RequireTLSAsMash(u, false); err != nil {
+			t.Errorf("as mash %s: %v", u, err)
+		}
+	}
+	if _, _, err := natsauth.RequireTLSAsMash("nats://h:99999", false); err == nil || !strings.Contains(err.Error(), "refusing a plain nats://") {
+		t.Errorf("as mash nats://h:99999: %v", err)
+	}
 	if _, _, err := natsauth.RequireTLS("foo://h:4222", false); err == nil || !strings.Contains(err.Error(), "unsupported scheme") {
 		t.Errorf("foo://: %v", err)
 	}
@@ -343,6 +357,9 @@ func TestMaskEntryMatchesRedactURL(t *testing.T) {
 		case errors.As(err, &plain):
 			got = plain.Address
 		default:
+			if err != nil || config.RedactURL(u) != u {
+				t.Errorf("%s: err %v, want an address error or none with the text unchanged", u, err)
+			}
 			continue
 		}
 		if want := config.RedactURL(u); got != want {

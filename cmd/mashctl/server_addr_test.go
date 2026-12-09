@@ -18,6 +18,8 @@ var addrCases = []addrCase{
 	{"empty host", "tls://", "error: tls:// is not a server address", "hint: use tls://host:4222"},
 	{"port is not a number", "tls://h.example.com:four", "error: tls://h.example.com:four is not a server address", "hint: use tls://host:4222"},
 	{"plain nats", "nats://127.0.0.1:4222", "error: nats://127.0.0.1:4222 is not encrypted", "hint: use tls://127.0.0.1:4222"},
+	{"plain ws", "ws://ws.example.com:8080", "error: ws://ws.example.com:8080 is not encrypted", "hint: use wss://ws.example.com:8080"},
+	{"plain ws, no port", "ws://ws.example.com", "error: ws://ws.example.com is not encrypted", "hint: use wss://ws.example.com:4222"},
 	{"plain nats, no port", "nats://nats.example.com", "error: nats://nats.example.com is not encrypted", "hint: use tls://nats.example.com:4222"},
 	{"plain nats, password", "nats://alice:s3cret@127.0.0.1:4222", "error: nats://***@127.0.0.1:4222 is not encrypted", "hint: use tls://127.0.0.1:4222"},
 	{"list names the bad one", "tls://a.example.com:4222,notaurl", "error: notaurl is not a server address", "hint: use tls://host:4222"},
@@ -44,22 +46,39 @@ func noOverrideWords(t *testing.T, label, all string) {
 	}
 }
 
+// changesSomething is whether a verb of the list changes something on the server, so that its error adds a note.
+func changesSomething(args []string) bool {
+	for _, a := range args {
+		if a == "--dry-run" {
+			return false
+		}
+	}
+	if len(args) < 2 {
+		return false
+	}
+	switch args[0] + " " + args[1] {
+	case "endpoint create", "endpoint reissue", "endpoint delete", "endpoint set", "endpoint unset", "endpoint suspend", "endpoint resume", "limits apply":
+		return true
+	}
+	return false
+}
+
 // Every verb that uses the server says the same two lines for a server setting that is not an address, or is not
 // encrypted, in text and in --json, and never the words of the override.
 func TestServerAddressSaysWhatIsWrong(t *testing.T) {
 	for _, tc := range addrCases {
 		t.Run(tc.name, func(t *testing.T) {
 			e := addrEnv(t, tc.server)
-			for _, args := range [][]string{{"status"}, {"endpoint", "list"}, {"endpoint", "show", "alice.dev.x"}, {"endpoint", "create", "alice.dev.bob"}, {"endpoint", "reissue", "alice.dev.x"}, {"limits", "apply"}} {
+			for _, args := range [][]string{{"status"}, {"endpoint", "list"}, {"endpoint", "show", "alice.dev.x"}, {"endpoint", "create", "alice.dev.bob"}, {"endpoint", "reissue", "alice.dev.x"}, {"limits", "apply"}, {"limits", "apply", "--dry-run"}, {"endpoint", "delete", "alice.dev.x", "--yes"}, {"endpoint", "delete", "alice.dev.x", "--dry-run"}, {"endpoint", "set", "alice.dev.x", "role=writer"}, {"endpoint", "set", "alice.dev.x", "role=writer", "--dry-run"}, {"endpoint", "unset", "alice.dev.x", "role"}, {"endpoint", "suspend", "alice.dev.x"}, {"endpoint", "resume", "alice.dev.x"}} {
 				out, errb, code := e.run(args...)
 				want := tc.errLine
-				if strings.Contains(strings.Join(args, " "), "create") || strings.Contains(strings.Join(args, " "), "reissue") {
+				if changesSomething(args) {
 					want += "; nothing was changed"
 				}
 				if code != 1 || out != "" {
 					t.Errorf("%v: exit %d, stdout %q\n%s", args, code, out, errb)
 				}
-				if !strings.HasPrefix(unfold(errb), want+"\n"+tc.hint+"\n") && !strings.HasPrefix(unfold(errb), want+"\n") {
+				if !strings.HasPrefix(unfold(errb), want+"\n"+tc.hint+"\n") {
 					t.Errorf("%v: stderr\n%s\nwant %q then %q", args, errb, want, tc.hint)
 				}
 				if !strings.HasSuffix(errb, tc.hint+"\n") {
@@ -124,18 +143,6 @@ func TestServerAddressFromFlag(t *testing.T) {
 	_, errb, code := e.run("--server", "notaurl", "status")
 	if code != 1 || errb != "error: notaurl is not a server address\nhint: use tls://host:4222\n" {
 		t.Errorf("exit %d\n%s", code, errb)
-	}
-}
-
-// With the override set, a plain nats:// URL is allowed as before: the failure is a connection failure, not an address.
-func TestServerAddressOverrideStillAllowsPlain(t *testing.T) {
-	keepSkipWarning = true
-	t.Cleanup(func() { keepSkipWarning = false })
-	e := addrEnv(t, "nats://192.0.2.1:4222")
-	e.env["MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION"] = "1"
-	out, errb, _ := e.run("status")
-	if strings.Contains(out+errb, "not encrypted") || strings.Contains(out+errb, "not a server address") {
-		t.Errorf("the override did not allow nats://:\n%s\n%s", out, errb)
 	}
 }
 

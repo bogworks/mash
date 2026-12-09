@@ -181,7 +181,7 @@ const plainHint = "set MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION=1 to allow plain te
 // plainRefusal is the error for a plain scheme (every one but tls and wss) to host, with no override. It names the
 // scheme and the host, never userinfo. Its words are those of mash; mashctl renders NotEncryptedError in its own.
 func plainRefusal(scheme, host, entry string) *NotEncryptedError {
-	return &NotEncryptedError{Address: maskEntry(entry), msg: fmt.Sprintf("mash: refusing a plain %s:// connection to %q: every mash connection requires TLS, to any host (loopback included); %s", scheme, host, plainHint)}
+	return &NotEncryptedError{Address: maskEntry(entry), Scheme: scheme, msg: fmt.Sprintf("mash: refusing a plain %s:// connection to %q: every mash connection requires TLS, to any host (loopback included); %s", scheme, host, plainHint)}
 }
 
 // NotEncryptedError is RequireTLS's refusal of a plain entry (nats:// or ws://) when the override is not set. Address
@@ -189,6 +189,7 @@ func plainRefusal(scheme, host, entry string) *NotEncryptedError {
 // exits 1 like any failure, found with errors.As, never by matching its text. Error() is mash's sentence.
 type NotEncryptedError struct {
 	Address string
+	Scheme  string // "nats" or "ws"
 	msg     string
 }
 
@@ -246,7 +247,7 @@ func entryHost(entry string) (scheme string, hasScheme bool, host, port string, 
 	if rest != "" {
 		port = rest[1:]
 		n, err := strconv.Atoi(port)
-		if err != nil || n < 1 || n > 65535 || port != strconv.Itoa(n) {
+		if err != nil || n < 1 || n > 65535 || strings.Trim(port, "0123456789") != "" {
 			return scheme, hasScheme, host, port, false
 		}
 	}
@@ -277,6 +278,17 @@ func HostPort(address string) string {
 // command prints the one warning at start (config.WarnSkipEncryption). Otherwise the list is all TLS and nats.Secure() makes the connection fail when
 // the server does not offer TLS. Servers a server advertises are never added to the client's pool.
 func RequireTLS(url string, skipEncryption bool) (opts []nats.Option, plain bool, err error) {
+	return requireTLS(url, skipEncryption, true)
+}
+
+// RequireTLSAsMash is RequireTLS with the checks mash always made: a tls:// or wss:// entry is accepted as it is given
+// (a bad port or an empty host fails later, when the server does not answer), and a plain entry with a bad port is
+// refused as plain. mash and mash-mail use it so that their words do not change.
+func RequireTLSAsMash(url string, skipEncryption bool) (opts []nats.Option, plain bool, err error) {
+	return requireTLS(url, skipEncryption, false)
+}
+
+func requireTLS(url string, skipEncryption, strict bool) (opts []nats.Option, plain bool, err error) {
 	var secure bool
 	for _, e := range strings.Split(url, ",") {
 		if strings.TrimSpace(e) == "" {
@@ -285,7 +297,7 @@ func RequireTLS(url string, skipEncryption bool) (opts []nats.Option, plain bool
 		scheme, hasScheme, host, _, ok := entryHost(e)
 		switch scheme {
 		case "tls", "wss", "nats", "ws":
-			if !ok {
+			if !ok && strict {
 				return nil, false, badServer(e, host)
 			}
 		}

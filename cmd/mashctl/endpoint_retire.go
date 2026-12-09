@@ -93,7 +93,11 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 	announceTarget(cfg, env, stderr, opts.detail)
 	adm, ctx, closeAdmin, err := ctl.OpenAdmin("mashctl", cfg)
 	if err != nil {
-		return retireResult{}, failErr(err)
+		note := ""
+		if !opts.dryRun {
+			note = "; nothing was changed"
+		}
+		return retireResult{}, failErrNote(err, note)
 	}
 	defer closeAdmin()
 	recs, bad, err := adm.List(ctx)

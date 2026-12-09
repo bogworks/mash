@@ -108,7 +108,7 @@ func parseMetaKeys(args []string) ([]string, error) {
 }
 
 var endpointSetSpec = epSpec{
-	name: "set", usage: endpointSetUsage, flags: []string{"--dry-run"}, min: 2, max: -1, need: "the endpoint address and at least one key=value",
+	changes: true, name: "set", usage: endpointSetUsage, flags: []string{"--dry-run"}, min: 2, max: -1, need: "the endpoint address and at least one key=value",
 	check: func(in *epInput) error {
 		if err := checkAddress(in); err != nil {
 			return err
@@ -120,7 +120,7 @@ var endpointSetSpec = epSpec{
 }
 
 var endpointUnsetSpec = epSpec{
-	name: "unset", usage: endpointUnsetUsage, flags: []string{"--dry-run"}, min: 2, max: -1, need: "the endpoint address and at least one key",
+	changes: true, name: "unset", usage: endpointUnsetUsage, flags: []string{"--dry-run"}, min: 2, max: -1, need: "the endpoint address and at least one key",
 	check: func(in *epInput) error {
 		if err := checkAddress(in); err != nil {
 			return err
