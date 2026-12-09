@@ -150,7 +150,7 @@ it is there.
 
 ## Install the programs yourself
 
-The setup skill (`skills/mash-setup/SKILL.md`) does this for you. To do it by hand, download the install script of the latest release, check it, and run it. It puts `mash` and `mashctl` in `~/.local/bin`, with no sudo:
+The setup skill (`skills/mash-setup/SKILL.md`) does this for you. To do it by hand, download the install script of the latest release, check it, and run it. It puts `mash`, `mashctl` and `mash-mail` in `~/.local/bin`, with no sudo:
 
 ```sh
 BASE=https://github.com/bogworks/mash/releases/latest/download

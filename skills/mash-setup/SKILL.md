@@ -381,9 +381,9 @@ Ubuntu, Debian and macOS, follow the Platforms rule first.
 ### Run install.sh
 
 Show it to the person (`cat "$DL/install.sh"`), say in one sentence what it
-does (it installs `mash` and `mashctl` into the install folder, checked
-against the release's checksums), and ask. Needs a yes: running it. Then run
-it, pinned to the tag from step 3:
+does (it installs `mash`, `mashctl` and `mash-mail` into the install
+folder, checked against the release's checksums), and ask. Needs a yes:
+running it. Then run it, pinned to the tag from step 3:
 
 ```sh
 BIN="$HOME/.local/bin"; DL="$HOME/mash-setup-dl"; TAG=vX.Y.Z

@@ -27,7 +27,7 @@ ADR 0237 (PR #2450) adds `mash-mail`, and it is to be in the 0.6.4 downloads. A 
 
 Chosen option: the second. A release carries twelve binaries and twelve SBOMs, plus the two scripts and SHA256SUMS.
 `release.Programs` lists the three; `release.UpgradePrograms` (`mash`, `mashctl`) lists those compared with the previous
-release. `install.sh` still installs only `mash` and `mashctl`. The workflow's bare `mash-*` download patterns would have
+release. `install.sh` installs all three. The workflow's bare `mash-*` download patterns would have
 matched `mash-mail-*`, so they are `mash-[dl]*`.
 
 ### Consequences

@@ -20,6 +20,8 @@ import (
 const (
 	fakeMashVersion = "mash v0.5.6 (3f9a41c)"
 	fakeCtlVersion  = "mashctl 0.5.6"
+	// mash-mail has no version verb: it answers --help and rejects every other argument with exit 2.
+	fakeMailBody = "#!/bin/sh\ncase \"$1\" in --help) echo 'mash-mail: a basic diagnostic mail program'; exit 0;; esac\nexit 2\n"
 )
 
 func installTools(t *testing.T, extra map[string]string) string {
@@ -73,7 +75,7 @@ func hostPlatform(t *testing.T) (string, string) {
 	return runtime.GOOS, runtime.GOARCH
 }
 
-// fakeRelease makes a release directory: fake mash and mashctl for the host, a real SHA256SUMS, and a bundle file.
+// fakeRelease makes a release directory: fake mash, mashctl and mash-mail for the host, a real SHA256SUMS, and a bundle file.
 func fakeRelease(t *testing.T) (dir, mashName, ctlName string) {
 	t.Helper()
 	return fakeReleaseVersions(t, fakeMashVersion, fakeCtlVersion)
@@ -86,12 +88,14 @@ func fakeReleaseVersions(t *testing.T, mashVersion, ctlVersion string) (dir, mas
 	dir = t.TempDir()
 	mashName = "mash-" + goos + "-" + goarch
 	ctlName = "mashctl-" + goos + "-" + goarch
+	mailName := "mash-mail-" + goos + "-" + goarch
 	files := map[string]string{
+		mailName: fakeMailBody,
 		mashName: "#!/bin/sh\n[ \"$1\" = version ] && echo '" + mashVersion + "'\nexit 0\n",
 		ctlName:  "#!/bin/sh\n[ \"$1\" = version ] && echo '" + ctlVersion + "'\nexit 0\n",
 	}
 	var sums strings.Builder
-	for _, n := range []string{mashName, ctlName} {
+	for _, n := range []string{mashName, ctlName, mailName} {
 		if err := os.WriteFile(filepath.Join(dir, n), []byte(files[n]), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -194,7 +198,7 @@ func TestInstallSh_installsBothAndPrintsOneLineEach(t *testing.T) {
 	if r.err != nil {
 		t.Fatalf("install failed: %v\n%s", r.err, r.out)
 	}
-	for _, n := range []string{"mash", "mashctl"} {
+	for _, n := range []string{"mash", "mashctl", "mash-mail"} {
 		fi, err := os.Stat(filepath.Join(r.dest, n))
 		if err != nil {
 			t.Fatalf("%s not installed: %v", n, err)
@@ -203,10 +207,10 @@ func TestInstallSh_installsBothAndPrintsOneLineEach(t *testing.T) {
 			t.Errorf("%s has mode %v, want 0755", n, fi.Mode().Perm())
 		}
 	}
-	if entries, _ := os.ReadDir(r.dest); len(entries) != 2 {
-		t.Errorf("the folder holds %d entries, want exactly mash and mashctl", len(entries))
+	if entries, _ := os.ReadDir(r.dest); len(entries) != 3 {
+		t.Errorf("the folder holds %d entries, want exactly mash, mashctl and mash-mail", len(entries))
 	}
-	for _, want := range []string{"Installed " + fakeMashVersion + " in ~/bin", "Installed " + fakeCtlVersion + " in ~/bin"} {
+	for _, want := range []string{"Installed " + fakeMashVersion + " in ~/bin", "Installed " + fakeCtlVersion + " in ~/bin", "Installed mash-mail from v0.5.6 in ~/bin"} {
 		if !strings.Contains(r.out, want+"\n") {
 			t.Errorf("output lacks %q:\n%s", want, r.out)
 		}
@@ -240,9 +244,9 @@ func TestInstallSh_showsHomeAsTildeAndStaysQuietWhenOnPath(t *testing.T) {
 }
 
 func TestInstallSh_refusesATamperedBinary(t *testing.T) {
-	for _, which := range []int{0, 1} {
+	for _, which := range []int{0, 1, 2} {
 		rel, mashName, ctlName := fakeRelease(t)
-		victim := []string{mashName, ctlName}[which]
+		victim := []string{mashName, ctlName, "mash-mail" + strings.TrimPrefix(mashName, "mash")}[which]
 		writeFile(t, filepath.Join(rel, victim), "#!/bin/sh\necho evil\n")
 		r := runInstall(t, rel, installTools(t, nil))
 		if r.err == nil || !strings.Contains(r.out, victim+" does not match SHA256SUMS") {
@@ -253,21 +257,23 @@ func TestInstallSh_refusesATamperedBinary(t *testing.T) {
 }
 
 func TestInstallSh_refusesAMissingSumsEntry(t *testing.T) {
-	rel, mashName, ctlName := fakeRelease(t)
-	sums, _ := os.ReadFile(filepath.Join(rel, "SHA256SUMS"))
-	var keep []string
-	for _, l := range strings.Split(strings.TrimSpace(string(sums)), "\n") {
-		if !strings.HasSuffix(l, "  "+ctlName) {
-			keep = append(keep, l)
+	for _, which := range []int{1, 2} {
+		rel, mashName, ctlName := fakeRelease(t)
+		victim := []string{mashName, ctlName, "mash-mail" + strings.TrimPrefix(mashName, "mash")}[which]
+		sums, _ := os.ReadFile(filepath.Join(rel, "SHA256SUMS"))
+		var keep []string
+		for _, l := range strings.Split(strings.TrimSpace(string(sums)), "\n") {
+			if !strings.HasSuffix(l, "  "+victim) {
+				keep = append(keep, l)
+			}
 		}
+		writeFile(t, filepath.Join(rel, "SHA256SUMS"), strings.Join(keep, "\n")+"\n")
+		r := runInstall(t, rel, installTools(t, nil))
+		if r.err == nil || !strings.Contains(r.out, "SHA256SUMS has no entry for "+victim) {
+			t.Errorf("want a refusal naming %s, got err=%v\n%s", victim, r.err, r.out)
+		}
+		assertNothingInstalled(t, r.dest)
 	}
-	writeFile(t, filepath.Join(rel, "SHA256SUMS"), strings.Join(keep, "\n")+"\n")
-	r := runInstall(t, rel, installTools(t, nil))
-	if r.err == nil || !strings.Contains(r.out, "SHA256SUMS has no entry for "+ctlName) {
-		t.Errorf("want a refusal naming %s, got err=%v\n%s", ctlName, r.err, r.out)
-	}
-	assertNothingInstalled(t, r.dest)
-	_ = mashName
 }
 
 func TestInstallSh_refusesAnUnsupportedPlatform(t *testing.T) {
@@ -315,7 +321,7 @@ func TestInstallSh_refusesAnUnsafeFolder(t *testing.T) {
 		if r.err != nil {
 			t.Fatalf("install failed: %v\n%s", r.err, r.out)
 		}
-		for _, n := range []string{"mash", "mashctl"} {
+		for _, n := range []string{"mash", "mashctl", "mash-mail"} {
 			if _, err := os.Stat(filepath.Join(real, n)); err != nil {
 				t.Errorf("%s not installed in the real folder: %v", n, err)
 			}
@@ -469,7 +475,7 @@ func TestInstallSh_groupWritableLocalNamesTheFix(t *testing.T) {
 	if r.err != nil {
 		t.Fatalf("install failed after the fixes: %v\n%s", r.err, r.out)
 	}
-	for _, n := range []string{"mash", "mashctl"} {
+	for _, n := range []string{"mash", "mashctl", "mash-mail"} {
 		if _, err := os.Stat(filepath.Join(dest, n)); err != nil {
 			t.Errorf("%s not installed: %v", n, err)
 		}
@@ -593,7 +599,7 @@ func TestInstallSh_verifiesTheAttestationWithGh(t *testing.T) {
 	if strings.Contains(r.out, "warning: gh not found") {
 		t.Errorf("gh is there, so no note is wanted:\n%s", r.out)
 	}
-	if !strings.HasPrefix(r.out, "Fetching mash and mashctl from the v0.5.6 release: file://") {
+	if !strings.HasPrefix(r.out, "Fetching mash, mashctl and mash-mail from the v0.5.6 release: file://") {
 		t.Errorf("first line should name the tag:\n%s", r.out)
 	}
 
@@ -636,7 +642,7 @@ func TestInstallSh_latestIsResolvedToATagFirst(t *testing.T) {
 	if r.err != nil {
 		t.Fatalf("install failed: %v\n%s", r.err, r.out)
 	}
-	if !strings.HasPrefix(r.out, "Fetching mash and mashctl from the v0.5.6 release: https://github.com/bogworks/mash/releases/download/v0.5.6\n") {
+	if !strings.HasPrefix(r.out, "Fetching mash, mashctl and mash-mail from the v0.5.6 release: https://github.com/bogworks/mash/releases/download/v0.5.6\n") {
 		t.Errorf("first line should name the real version:\n%s", r.out)
 	}
 	calls, _ := os.ReadFile(ghLog)
@@ -776,23 +782,57 @@ func TestInstallSh_bothBinariesOrNeither(t *testing.T) {
 	}
 	writeFile(t, filepath.Join(dest, "mash"), "OLD-MASH")
 	writeFile(t, filepath.Join(dest, "mashctl"), "OLD-CTL")
+	writeFile(t, filepath.Join(dest, "mash-mail"), "OLD-MAIL")
 	realMv, err := exec.LookPath("mv")
 	if err != nil {
 		t.Skip("no mv")
 	}
-	// mv fails when it is putting the new mashctl in place.
-	tools := installTools(t, map[string]string{"mv": "for a; do last=$a; done\ncase \"$last\" in */mashctl) exit 1;; esac\nexec \"$REAL_MV\" \"$@\"\n"})
+	// mv fails when it is putting the new mash-mail in place, after mash and mashctl are already new:
+	// both are put back.
+	tools := installTools(t, map[string]string{"mv": "for a; do last=$a; done\ncase \"$last\" in */mash-mail) exit 1;; esac\nexec \"$REAL_MV\" \"$@\"\n"})
 	r := runInstallIn(t, rel, tools, home, dest, "install.sh", "REAL_MV="+realMv)
 	if r.err == nil || !strings.Contains(r.out, "nothing was installed") {
 		t.Fatalf("want a refusal, got err=%v\n%s", r.err, r.out)
 	}
-	for n, want := range map[string]string{"mash": "OLD-MASH", "mashctl": "OLD-CTL"} {
+	for n, want := range map[string]string{"mash": "OLD-MASH", "mashctl": "OLD-CTL", "mash-mail": "OLD-MAIL"} {
 		b, _ := os.ReadFile(filepath.Join(dest, n))
 		if string(b) != want {
 			t.Errorf("%s = %q, want it unchanged (%q)", n, b, want)
 		}
 	}
-	if entries, _ := os.ReadDir(dest); len(entries) != 2 {
+	if entries, _ := os.ReadDir(dest); len(entries) != 3 {
+		t.Errorf("temporary files were left in the folder: %v", entries)
+	}
+}
+
+// The same, when the second rename fails: mash is put back and mash-mail is never touched.
+func TestInstallSh_secondRenameFailureUndoesTheFirst(t *testing.T) {
+	rel, _, _ := fakeRelease(t)
+	home := tempHome(t)
+	dest := filepath.Join(home, "bin")
+	if err := os.Mkdir(dest, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := map[string]string{"mash": "OLD-MASH", "mashctl": "OLD-CTL", "mash-mail": "OLD-MAIL"}
+	for n, body := range old {
+		writeFile(t, filepath.Join(dest, n), body)
+	}
+	realMv, err := exec.LookPath("mv")
+	if err != nil {
+		t.Skip("no mv")
+	}
+	tools := installTools(t, map[string]string{"mv": "for a; do last=$a; done\ncase \"$last\" in */mashctl) exit 1;; esac\nexec \"$REAL_MV\" \"$@\"\n"})
+	r := runInstallIn(t, rel, tools, home, dest, "install.sh", "REAL_MV="+realMv)
+	if r.err == nil || !strings.Contains(r.out, "could not install mashctl: nothing was installed") {
+		t.Fatalf("want a refusal, got err=%v\n%s", r.err, r.out)
+	}
+	for n, want := range old {
+		b, _ := os.ReadFile(filepath.Join(dest, n))
+		if string(b) != want {
+			t.Errorf("%s = %q, want it unchanged (%q)", n, b, want)
+		}
+	}
+	if entries, _ := os.ReadDir(dest); len(entries) != 3 {
 		t.Errorf("temporary files were left in the folder: %v", entries)
 	}
 }
@@ -815,6 +855,7 @@ func TestInstallSh_aSignalDuringTheRenamesLeavesOneRelease(t *testing.T) {
 			}
 			writeFile(t, filepath.Join(dest, "mash"), "OLD-MASH")
 			writeFile(t, filepath.Join(dest, "mashctl"), "OLD-CTL")
+			writeFile(t, filepath.Join(dest, "mash-mail"), "OLD-MAIL")
 			realMv, err := exec.LookPath("mv")
 			if err != nil {
 				t.Skip("no mv")
@@ -836,8 +877,9 @@ func TestInstallSh_aSignalDuringTheRenamesLeavesOneRelease(t *testing.T) {
 			}
 			m, _ := os.ReadFile(filepath.Join(dest, "mash"))
 			c, _ := os.ReadFile(filepath.Join(dest, "mashctl"))
-			if !strings.Contains(string(m), fakeMashVersion) || !strings.Contains(string(c), fakeCtlVersion) {
-				t.Errorf("mash = %q, mashctl = %q: want both new", m, c)
+			ml, _ := os.ReadFile(filepath.Join(dest, "mash-mail"))
+			if !strings.Contains(string(m), fakeMashVersion) || !strings.Contains(string(c), fakeCtlVersion) || string(ml) != fakeMailBody {
+				t.Errorf("mash = %q, mashctl = %q, mash-mail = %q: want all new", m, c, ml)
 			}
 		})
 	}
@@ -1089,7 +1131,7 @@ func TestInstallSh_aSplitPairIsRepairedOnRerun(t *testing.T) {
 	if err := os.Mkdir(dest, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for n, v := range map[string]string{"mash": "mash v0.5.5 (aaaaaaa)", "mashctl": "mashctl 0.5.6"} {
+	for n, v := range map[string]string{"mash": "mash v0.5.5 (aaaaaaa)", "mashctl": "mashctl 0.5.6", "mash-mail": "mash-mail"} {
 		if err := os.WriteFile(filepath.Join(dest, n), []byte("#!/bin/sh\necho '"+v+"'\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -1099,20 +1141,28 @@ func TestInstallSh_aSplitPairIsRepairedOnRerun(t *testing.T) {
 		t.Fatalf("rerun failed: %v\n%s", r.err, r.out)
 	}
 	// The old programs are never run, so a version difference in the old pair is not noted, only repaired.
-	if strings.Contains(r.out, "differ") || strings.Contains(r.out, "only one") {
-		t.Errorf("a note for an old pair at two versions:\n%s", r.out)
+	if strings.Contains(r.out, "differ") || strings.Contains(r.out, "only some") {
+		t.Errorf("a note for an old set at two versions:\n%s", r.out)
 	}
-	for _, want := range []string{"Installed " + fakeMashVersion + " in ~/bin", "Installed " + fakeCtlVersion + " in ~/bin"} {
+	for _, want := range []string{"Installed " + fakeMashVersion + " in ~/bin", "Installed " + fakeCtlVersion + " in ~/bin", "Installed mash-mail from v0.5.6 in ~/bin"} {
 		if !strings.Contains(r.out, want+"\n") {
 			t.Errorf("output lacks %q:\n%s", want, r.out)
 		}
 	}
 	// One program missing is a split too.
+	// mash-mail missing alone is a split too.
+	if err := os.Remove(filepath.Join(dest, "mash-mail")); err != nil {
+		t.Fatal(err)
+	}
+	r = runInstallIn(t, rel, installTools(t, nil), home, dest, "install.sh")
+	if r.err != nil || !strings.Contains(r.out, "only some of the three are in ") {
+		t.Fatalf("missing mash-mail rerun: err=%v\n%s", r.err, r.out)
+	}
 	if err := os.Remove(filepath.Join(dest, "mashctl")); err != nil {
 		t.Fatal(err)
 	}
 	r = runInstallIn(t, rel, installTools(t, nil), home, dest, "install.sh")
-	if r.err != nil || !strings.Contains(r.out, "only one of mash and mashctl is in ") || !strings.Contains(r.out, ": installing v0.5.6 of both\n") {
+	if r.err != nil || !strings.Contains(r.out, "only some of the three are in ") || !strings.Contains(r.out, ": installing v0.5.6 of all\n") {
 		t.Fatalf("missing-program rerun: err=%v\n%s", r.err, r.out)
 	}
 	if _, err := os.Stat(filepath.Join(dest, "mashctl")); err != nil {
@@ -1120,8 +1170,8 @@ func TestInstallSh_aSplitPairIsRepairedOnRerun(t *testing.T) {
 	}
 	// A pair at one version says nothing.
 	r = runInstallIn(t, rel, installTools(t, nil), home, dest, "install.sh")
-	if r.err != nil || strings.Contains(r.out, "differ") || strings.Contains(r.out, "only one") {
-		t.Errorf("a whole pair was called split: err=%v\n%s", r.err, r.out)
+	if r.err != nil || strings.Contains(r.out, "differ") || strings.Contains(r.out, "only some") {
+		t.Errorf("a whole set was called split: err=%v\n%s", r.err, r.out)
 	}
 }
 
@@ -1146,14 +1196,24 @@ func TestInstallSh_refusesSwappedAssets(t *testing.T) {
 
 // A program that exits non-zero is refused even when it prints the right version.
 func TestInstallSh_refusesAProgramThatExitsNonZero(t *testing.T) {
-	for _, which := range []string{"mash", "mashctl"} {
+	for _, which := range []string{"mash", "mashctl", "mash-mail"} {
 		t.Run(which, func(t *testing.T) {
 			rel, mashName, ctlName := fakeRelease(t)
 			name, line := mashName, fakeMashVersion
-			if which == "mashctl" {
+			body := ""
+			switch which {
+			case "mashctl":
 				name, line = ctlName, fakeCtlVersion
+			case "mash-mail":
+				name = "mash-mail" + strings.TrimPrefix(mashName, "mash")
 			}
-			body := "#!/bin/sh\n[ \"$1\" = version ] && echo '" + line + "'\nexit 3\n"
+			want := "did not report its version"
+			if which == "mash-mail" {
+				body = "#!/bin/sh\n[ \"$1\" = --help ] && echo 'mash-mail: a basic diagnostic mail program'\nexit 3\n"
+				want = "did not run"
+			} else {
+				body = "#!/bin/sh\n[ \"$1\" = version ] && echo '" + line + "'\nexit 3\n"
+			}
 			writeFile(t, filepath.Join(rel, name), body)
 			sum := sha256.Sum256([]byte(body))
 			sums, err := os.ReadFile(filepath.Join(rel, "SHA256SUMS"))
@@ -1168,9 +1228,31 @@ func TestInstallSh_refusesAProgramThatExitsNonZero(t *testing.T) {
 				out = append(out, l)
 			}
 			writeFile(t, filepath.Join(rel, "SHA256SUMS"), strings.Join(out, "\n")+"\n")
-			refuseStagedPair(t, rel, "error: the downloaded "+which+" did not report its version: nothing was installed\n")
+			refuseStagedPair(t, rel, "error: the downloaded "+which+" "+want+": nothing was installed\n")
 		})
 	}
+}
+
+// An asset named mash-mail that is not mash-mail (it does not print "basic diagnostic") installs nothing.
+func TestInstallSh_refusesAMailAssetThatIsNotMashMail(t *testing.T) {
+	rel, mashName, _ := fakeRelease(t)
+	name := "mash-mail" + strings.TrimPrefix(mashName, "mash")
+	body := "#!/bin/sh\necho something else\nexit 0\n"
+	writeFile(t, filepath.Join(rel, name), body)
+	sum := sha256.Sum256([]byte(body))
+	sums, err := os.ReadFile(filepath.Join(rel, "SHA256SUMS"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, l := range strings.Split(strings.TrimSpace(string(sums)), "\n") {
+		if strings.HasSuffix(l, "  "+name) {
+			l = hex.EncodeToString(sum[:]) + "  " + name
+		}
+		out = append(out, l)
+	}
+	writeFile(t, filepath.Join(rel, "SHA256SUMS"), strings.Join(out, "\n")+"\n")
+	refuseStagedPair(t, rel, "error: the downloaded mash-mail is not mash-mail: nothing was installed\n")
 }
 
 // The staged version checks run in an isolated environment: a user's 0.5.5 configuration, in HOME or named by
@@ -1191,6 +1273,9 @@ func TestInstallSh_stagedVersionChecksIgnoreTheUsersConfiguration(t *testing.T) 
 		h := sha256.Sum256([]byte(body))
 		fmt.Fprintf(&sums, "%s  %s\n", hex.EncodeToString(h[:]), n)
 	}
+	mailName := "mash-mail" + strings.TrimPrefix(mashName, "mash")
+	mh := sha256.Sum256([]byte(fakeMailBody))
+	fmt.Fprintf(&sums, "%s  %s\n", hex.EncodeToString(mh[:]), mailName)
 	writeFile(t, filepath.Join(rel, "SHA256SUMS"), sums.String())
 	home := tempHome(t)
 	cfg := filepath.Join(home, ".config", "mash")
@@ -1203,7 +1288,7 @@ func TestInstallSh_stagedVersionChecksIgnoreTheUsersConfiguration(t *testing.T) 
 	if r.err != nil {
 		t.Fatalf("install failed with a 0.5.5 configuration present: %v\n%s", r.err, r.out)
 	}
-	for _, n := range []string{"mash", "mashctl"} {
+	for _, n := range []string{"mash", "mashctl", "mash-mail"} {
 		if _, err := os.Stat(filepath.Join(dest, n)); err != nil {
 			t.Errorf("%s not installed: %v", n, err)
 		}
@@ -1218,7 +1303,7 @@ func refuseStagedPair(t *testing.T, rel, refusal string) {
 	if err := os.Mkdir(dest, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	old := map[string]string{"mash": "#!/bin/sh\necho 'mash v0.5.4 (aaaaaaa)'\n", "mashctl": "#!/bin/sh\necho 'mashctl 0.5.4'\n"}
+	old := map[string]string{"mash": "#!/bin/sh\necho 'mash v0.5.4 (aaaaaaa)'\n", "mashctl": "#!/bin/sh\necho 'mashctl 0.5.4'\n", "mash-mail": "#!/bin/sh\necho OLD-MAIL\n"}
 	for n, body := range old {
 		if err := os.WriteFile(filepath.Join(dest, n), []byte(body), 0o755); err != nil {
 			t.Fatal(err)
@@ -1241,7 +1326,7 @@ func refuseStagedPair(t *testing.T, rel, refusal string) {
 		}
 	}
 	ents, _ := os.ReadDir(dest)
-	if len(ents) != 2 {
+	if len(ents) != 3 {
 		t.Errorf("staged files left in the folder: %v", ents)
 	}
 }
@@ -1270,8 +1355,11 @@ func TestInstallSh_a055ConfigurationDoesNotStopTheInstallOrItsReport(t *testing.
 			goos, goarch := hostPlatform(t)
 			rel := t.TempDir()
 			var sums strings.Builder
-			for n, line := range map[string]string{"mash-" + goos + "-" + goarch: fakeMashVersion, "mashctl-" + goos + "-" + goarch: fakeCtlVersion} {
+			for n, line := range map[string]string{"mash-" + goos + "-" + goarch: fakeMashVersion, "mashctl-" + goos + "-" + goarch: fakeCtlVersion, "mash-mail-" + goos + "-" + goarch: ""} {
 				body := refuser(line)
+				if line == "" {
+					body = fakeMailBody
+				}
 				writeFile(t, filepath.Join(rel, n), body)
 				h := sha256.Sum256([]byte(body))
 				fmt.Fprintf(&sums, "%s  %s\n", hex.EncodeToString(h[:]), n)
