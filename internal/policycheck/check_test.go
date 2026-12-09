@@ -253,7 +253,7 @@ func TestPolicyCheckReportsAllErrorsWithPositions(t *testing.T) {
 		`p.json:5:7: error: rule ops -> dev: unknown field "verb"; use "verbs"`,
 		`p.json:6:34: error: rule acme.ops -> dev: "from" is a group, not an address`,
 		`p.json:7:5: error: rule ops -> dev: no verbs`,
-		`p.json:10:5: error: acme.ops.alice -> globex.ops.zoe: crosses owners; remove it`,
+		`p.json:10:5: error: acme.ops.alice -> globex.ops.zoe: crosses owners: not yet`,
 		`p.json:12:5: error: acme.ops.alice -> acme.dev.bob: effect "": use allow or deny (it is required)`)
 	if got := r.Diags[3].Note; got != "shared on-call bridge" {
 		t.Errorf("note %q", got)
@@ -284,7 +284,7 @@ func TestPolicyMessagesPrintPositionAndNote(t *testing.T) {
 	r := run(wrap("", `    { "from": "acme.ops.alice", "to": "globex.ops.zoe", "effect": "allow",
       "note": "shared on-call bridge" }`))
 	got := strings.Join(r.Lines(false), "\n")
-	want := "p.json:8:5: error: acme.ops.alice -> globex.ops.zoe: crosses owners; remove it\n" +
+	want := "p.json:8:5: error: acme.ops.alice -> globex.ops.zoe: crosses owners: not yet\n" +
 		`  note: "shared on-call bridge"`
 	if got != want {
 		t.Errorf("got\n%s\nwant\n%s", got, want)
@@ -301,9 +301,9 @@ func TestPolicyCheckRefusesCrossOwnerEntry(t *testing.T) {
 	r := run(wrap(`    { "verbs": ["mail"], "from": "globex.ops", "to": "dev" }`, `    { "from": "acme.ops.alice", "to": "globex.ops.zoe", "effect": "allow" },
     { "from": "globex.ops.zoe", "to": "acme.ops.alice", "effect": "allow" }`))
 	wantHeads(t, r, Error,
-		`p.json:5:5: error: rule globex.ops -> dev: crosses owners; remove it`,
-		`p.json:8:5: error: acme.ops.alice -> globex.ops.zoe: crosses owners; remove it`,
-		`p.json:9:5: error: globex.ops.zoe -> acme.ops.alice: crosses owners; remove it`)
+		`p.json:5:5: error: rule globex.ops -> dev: crosses owners: not yet`,
+		`p.json:8:5: error: acme.ops.alice -> globex.ops.zoe: crosses owners: not yet`,
+		`p.json:9:5: error: globex.ops.zoe -> acme.ops.alice: crosses owners: not yet`)
 }
 
 func TestPolicyCheckRefusesFileOwnerNotConfiguredOwner(t *testing.T) {
@@ -337,8 +337,8 @@ func TestDuplicateEntryIgnoredWithWarning(t *testing.T) {
     { "verbs": ["mail"], "from": "ops", "to": "dev" }`, `    { "from": "acme.ops.alice", "to": "acme.dev.carol", "effect": "deny" },
     { "from": "acme.ops.alice", "to": "acme.dev.carol", "effect": "deny" }`))
 	wantHeads(t, r, Warning,
-		`p.json:6:5: warning: rule ops -> dev: mail stated twice; the second is ignored`,
-		`p.json:10:5: warning: deny acme.ops.alice -> acme.dev.carol: stated twice; the second is ignored`)
+		`p.json:6:5: warning: rule ops -> dev: mail repeated; ignored`,
+		`p.json:10:5: warning: deny acme.ops.alice -> acme.dev.carol: repeated; ignored`)
 	if !r.Valid() || r.Warnings != 2 {
 		t.Errorf("%+v", r)
 	}

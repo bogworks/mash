@@ -140,7 +140,7 @@ func TestPolicyCheck3bExamples(t *testing.T) {
 	out, errb, code := p.run("policy", "check", "bad.json")
 	wantLines := []string{
 		`bad.json:5:7: error: rule ops -> dev: unknown field "verb"; use "verbs"`,
-		`bad.json:9:5: error: acme.ops.alice -> globex.ops.zoe: crosses owners; remove it`,
+		`bad.json:9:5: error: acme.ops.alice -> globex.ops.zoe: crosses owners: not yet`,
 		`  note: "shared on-call bridge"`,
 		`bad.json:13:3: error: file: unknown field "x"`,
 	}
@@ -150,7 +150,7 @@ func TestPolicyCheck3bExamples(t *testing.T) {
 	p.file("notes.json", policyNotes)
 	_, errb, code = p.run("policy", "check", "notes.json")
 	wantLines = []string{
-		`notes.json:6:5: warning: rule ops -> dev: mail stated twice; the second is ignored`,
+		`notes.json:6:5: warning: rule ops -> dev: mail repeated; ignored`,
 		`notes.json:10:5: warning: allow acme.dev.bob -> acme.ops.alice: denied by rule 3`,
 		`notes.json:11:5: warning: allow acme.dev.carol -> acme.ops.dave: deny wins`,
 	}

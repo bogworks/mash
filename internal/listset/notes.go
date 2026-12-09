@@ -30,7 +30,7 @@ func Summary(errors, warnings, notes int) string {
 
 // The reason texts of the notes.
 const (
-	reasonStatedTwice  = "stated twice; the second is ignored"
+	reasonStatedTwice  = "repeated; ignored"
 	reasonDefaultAllow = "is open by default; this allow states the default and changes nothing"
 	reasonDenyWins     = "deny wins"
 	reasonDenyNothing  = "nothing is open between this pair, so this deny changes nothing"

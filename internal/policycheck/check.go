@@ -485,7 +485,7 @@ func (c *checker) rule(i int, n *node) {
 		if first, _, dotted := strings.Cut(side.val, "."); dotted && c.ownerOK {
 			v := vals[side.key]
 			if first != c.g.Owner {
-				late = append(late, pend{n.off, "crosses owners; remove it", ""})
+				late = append(late, pend{n.off, "crosses owners: not yet", ""})
 				bad = true
 				cov[side.key] = true
 			} else {
@@ -543,7 +543,7 @@ func (c *checker) exception(i int, n *node) {
 		for _, side := range []struct{ key, addr string }{{"from", e.From}, {"to", e.To}} {
 			if parts := strings.Split(side.addr, "."); len(parts) == 3 && parts[0] != c.g.Owner {
 				if !crossed {
-					late = append(late, pend{n.off, "crosses owners; remove it", ""})
+					late = append(late, pend{n.off, "crosses owners: not yet", ""})
 				}
 				crossed = true
 				bad = true

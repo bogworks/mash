@@ -288,7 +288,7 @@
    "id": "policy-check-cross-owner",
    "where": "mashctl policy check",
    "case": "An exception that crosses owners",
-   "text": "bad.json:9:5: error: acme.ops.alice -> globex.ops.zoe: crosses owners; remove it",
+   "text": "bad.json:9:5: error: acme.ops.alice -> globex.ops.zoe: crosses owners: not yet",
    "stream": "stderr",
    "exit": 1,
    "issue": "#2421",
