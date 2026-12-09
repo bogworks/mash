@@ -57,8 +57,10 @@ type driver struct {
 	cl      policyapply.NATSCluster
 	mint    *policyapply.ProbeMinter
 	urls    map[string]string
-	tls     []nats.Option
-	mu      sync.Mutex
+	// wrapCluster, when set, wraps the cluster the apply gate reads (a test's injected fault).
+	wrapCluster func(policyapply.Cluster) policyapply.Cluster
+	tls         []nats.Option
+	mu          sync.Mutex
 }
 
 // loadConfig reads the administrator's configuration as mashctl does.
@@ -330,8 +332,12 @@ func (v *driver) apply(ctx context.Context, doc []byte) (policyapply.Status, err
 	if err := v.iss.UsePartialFrom(v.ledger); err != nil {
 		return policyapply.Status{}, err
 	}
+	var gateCluster policyapply.Cluster = v.cl
+	if v.wrapCluster != nil {
+		gateCluster = v.wrapCluster(gateCluster)
+	}
 	st, aerr := policyapply.Apply(ctx, policyapply.ApplyRequest{ListSet: ls, Received: doc}, policyapply.ApplyDeps{
-		Ledger: v.ledger, Cluster: v.cl, Prober: prober, Witnesses: wit, Signer: v.iss, Trust: v.trust,
+		Ledger: v.ledger, Cluster: gateCluster, Prober: prober, Witnesses: wit, Signer: v.iss, Trust: v.trust,
 		Account: v.account, Inventory: 1, Signers: want,
 	})
 	// The probes and witnesses are revoked when the gate ends, pass or fail.

@@ -2,9 +2,10 @@
 # run.sh: the end-to-end tests of the 0.6.0 policy addendum (contracts/0.6.0-security-policy-e2e-addendum.md).
 # They are never run in CI: every Go file here carries the build tag e2e.
 #
-#   run.sh build BINDIR   build mash, mashctl, policymigrate, nats-server, nats and the test binary into BINDIR
+#   run.sh build BINDIR   build mash, mashctl, mashctl-policy (mashctl built with -tags policy, turned on by
+#                         MASH_FEATURES=policy), policymigrate, nats-server, nats and the test binary into BINDIR
 #                         (needs go and network access; do this on a build host, then copy BINDIR to mash-a)
-#   run.sh run            run the seven tests with the binaries in $E2E_BIN and write the receipt
+#   run.sh run            run the eight tests with the binaries in $E2E_BIN and write the receipt
 #   run.sh all            build into $E2E_BIN, then run (one host, for container runs)
 #
 # Settings (environment; every one has a default):
@@ -49,6 +50,7 @@ build() {
 	GOBIN=$bin go install github.com/nats-io/natscli/nats@v0.5.2 &&
 		go build -o "$bin/nats-server" github.com/nats-io/nats-server/v2 &&
 		go build -o "$bin/mashctl" ./cmd/mashctl &&
+		go build -tags policy -o "$bin/mashctl-policy" ./cmd/mashctl &&
 		go build -o "$bin/mash" ./cmd/mash &&
 		go build -o "$bin/policymigrate" ./scripts/policymigrate &&
 		go test -c -tags e2e -o "$bin/policye2e.test" ./scripts/policye2e
