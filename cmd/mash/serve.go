@@ -978,9 +978,9 @@ func (m mailEvents) Bounds(ctx context.Context) (int64, uint64, uint64, error) {
 	return m.ep.InboxBounds(ctx)
 }
 
-func (m mailEvents) After(ctx context.Context, seq uint64, limit int) ([]render.Mail, error) {
+func (m mailEvents) After(ctx context.Context, seq uint64, limit int) ([]render.Mail, uint64, error) {
 	if m.gone() {
-		return nil, mcp.ErrSourceGone
+		return nil, 0, mcp.ErrSourceGone
 	}
-	return m.ep.InboxAfter(ctx, seq, limit)
+	return m.ep.InboxAfterBounded(ctx, seq, limit)
 }

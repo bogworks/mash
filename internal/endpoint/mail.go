@@ -1484,6 +1484,47 @@ func (e *Endpoint) InboxAfterRef(ctx context.Context, after MsgRef, limit int) (
 	return e.collect(ctx, s.GetMsg, seqsUp(max(after.Seq+1, info.State.FirstSeq), info.State.LastSeq), limit)
 }
 
+// eventsReadSpan bounds one events read (#2205): at most this many sequences are read, however many of them are gone
+// or forged, so one poll cannot read a whole stream to fill a page. It is 4 times 200, the most events one poll may
+// return (mcp's maxEventsCap; endpoint does not import mcp), and does not depend on the client's limit, so a poll
+// asking for one event still covers 800 sequences.
+const eventsReadSpan = 4 * 200
+
+// InboxAfterBounded is InboxAfter for events/poll: it reads at most eventsReadSpan sequences above after. It also
+// returns reached, the last sequence the read covered: the stream's last when the read got to the end, else the last
+// mail returned or, when the bound was hit first, the last sequence read. A caller continues after reached.
+func (e *Endpoint) InboxAfterBounded(ctx context.Context, after uint64, limit int) ([]render.Mail, uint64, error) {
+	s, err := e.inbox(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	info := s.CachedInfo()
+	return e.afterBounded(ctx, s.GetMsg, max(after+1, info.State.FirstSeq), info.State.LastSeq, limit, eventsReadSpan)
+}
+
+// afterBounded reads sequences from..last, at most span of them, for up to limit mails.
+func (e *Endpoint) afterBounded(ctx context.Context, get getMsg, from, last uint64, limit int, span uint64) ([]render.Mail, uint64, error) {
+	if limit <= 0 {
+		return nil, from - 1, nil // nothing is read, so nothing is reached
+	}
+	end := last
+	if last >= from && last-from >= span {
+		end = from + span - 1
+	}
+	ms, err := e.collect(ctx, get, seqsUp(from, end), limit)
+	if err != nil {
+		return ms, 0, err
+	}
+	reached := end
+	if len(ms) >= limit {
+		reached = ms[len(ms)-1].Seq
+	}
+	if reached < from {
+		reached = from - 1
+	}
+	return ms, reached, nil
+}
+
 // getMsg is jetstream.Stream.GetMsg, replaceable in tests.
 type getMsg func(ctx context.Context, seq uint64, opts ...jetstream.GetMsgOpt) (*jetstream.RawStreamMsg, error)
 

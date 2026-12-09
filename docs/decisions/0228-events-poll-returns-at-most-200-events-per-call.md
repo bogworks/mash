@@ -31,9 +31,9 @@ whole inbox in one reply (issue #2178). How many events may one poll return?
 
 Chosen option: "Count a larger `maxEvents` as 200, with no error".
 
-* A `maxEvents` above 200 counts as 200. The reply's `hasMore` is true when the cap cut the batch, so the client polls
-  again from the returned cursor. A reply could already hold fewer events than asked (the inbox holds fewer, or the
-  event's arguments leave some mail out), so a client already handles that.
+* A `maxEvents` above 200 counts as 200. The reply's `hasMore` is true when the cap cut the batch, or when the read
+  bound cut it (below), so the client polls again from the returned cursor. A reply could already hold fewer events
+  than asked (the inbox holds fewer, or the event's arguments leave some mail out), so a client already handles that.
 * 200 is four times the default: large enough that a client catching up on a full inbox needs few round trips, small
   enough that one reply stays a modest read and message.
 
@@ -41,8 +41,11 @@ Chosen option: "Count a larger `maxEvents` as 200, with no error".
 
 * Good, because one reply's size is bounded.
 * Good, because no client breaks: it gets fewer events and `hasMore`.
+* Good, because the read behind a poll is bounded (issue #2205): it covers at most 800 sequences, four times the most
+  one poll may return, however many are gone or forged, and the cursor moves to the last sequence read.
 * Bad, because a client that wants a larger batch cannot have one; it polls more often.
-* Bad, because the read behind a poll is not bounded: it skips gone or forged mail to fill the batch (issue #2205).
+* Bad, because a reply may hold no events with `hasMore` true, when the bound is reached inside a run of gone or
+  forged mail; the client polls again from the cursor.
 
 ### Confirmation
 
