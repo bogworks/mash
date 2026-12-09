@@ -44,6 +44,39 @@ func TestFinishWithoutFile(t *testing.T) {
 	noOlderPush(t, w)
 }
 
+// Finish bound to the pending record its caller built deps for proceeds when the ledger still holds it.
+func TestFinishBoundToSamePending(t *testing.T) {
+	_, l, deps := pendingAfterFailedApply(t)
+	pendRec, _, _ := l.Pending()
+	st, err := Finish(context.Background(), FinishRequest{Pending: &pendRec}, deps)
+	if err != nil || st.State != StateApplied {
+		t.Fatalf("%+v %v", st, err)
+	}
+}
+
+// Finish bound to another pending record refuses with ErrPendingChanged and pushes nothing.
+func TestFinishPendingChangedRefused(t *testing.T) {
+	w, l, deps := pendingAfterFailedApply(t)
+	before := len(w.cluster.pushes)
+	pendRec, _, _ := l.Pending()
+	other := pendRec
+	other.Received[0] ^= 0xff
+	if _, err := Finish(context.Background(), FinishRequest{Pending: &other}, deps); !errors.Is(err, ErrPendingChanged) {
+		t.Fatalf("err = %v", err)
+	}
+	other = pendRec
+	other.Generation++
+	if _, err := Finish(context.Background(), FinishRequest{Pending: &other}, deps); !errors.Is(err, ErrPendingChanged) {
+		t.Fatalf("generation: err = %v", err)
+	}
+	if len(w.cluster.pushes) != before {
+		t.Errorf("pushes grew by %d", len(w.cluster.pushes)-before)
+	}
+	if _, ok, _ := l.Pending(); !ok {
+		t.Error("pending was cleared")
+	}
+}
+
 func TestFinishNothingPending(t *testing.T) {
 	_, _, deps := applyWorld(t)
 	_, err := Finish(context.Background(), FinishRequest{}, deps)

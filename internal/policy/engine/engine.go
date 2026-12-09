@@ -228,12 +228,12 @@ func (s *Session) Apply(ctx context.Context, in ApplyInput) (policyapply.Status,
 func (s *Session) Finish(ctx context.Context, in FinishInput) (policyapply.Status, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	ls, _, _, err := policyapply.LoadPending(s.ledger)
+	ls, _, pend, err := policyapply.LoadPending(s.ledger)
 	if err != nil {
 		return policyapply.Status{}, err
 	}
 	return s.run(ctx, ls, in.DryRun, func(deps policyapply.ApplyDeps) (policyapply.Status, error) {
-		return policyapply.Finish(ctx, policyapply.FinishRequest{DryRun: in.DryRun, OnPlan: in.OnPlan}, deps)
+		return policyapply.Finish(ctx, policyapply.FinishRequest{Pending: &pend, DryRun: in.DryRun, OnPlan: in.OnPlan}, deps)
 	})
 }
 

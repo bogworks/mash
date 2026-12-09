@@ -619,6 +619,8 @@ func runPolicyFinish(dry bool, g cliframe.Global, env func(string) string, looku
 	switch {
 	case errors.Is(ferr, policyapply.ErrNothingPending):
 		return v.notApplied(v.base(outcomeRefused, 0, ""), "no generation is pending; nothing to finish", nil, nil)
+	case errors.Is(ferr, policyapply.ErrPendingChanged):
+		return v.notApplied(v.base(outcomeConflict, 0, ""), policyapply.ErrPendingChanged.Error()+"; nothing was changed", nil, nil)
 	case errors.Is(ferr, policyapply.ErrPendingNotStored):
 		return v.notApplied(v.base(outcomeRefused, 0, ""), "a generation is pending but the file that made it is not stored; nothing was changed", nil,
 			[]string{"apply the file that made it: mashctl policy apply FILE"})
