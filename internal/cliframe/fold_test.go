@@ -90,3 +90,12 @@ func TestBlockMovesAWideValueBelowItsLabel(t *testing.T) {
 		t.Errorf("got %q want %q", got, want)
 	}
 }
+
+func TestFoldLoneBacktickJoinsNothing(t *testing.T) {
+	in := "error: unknown command `x and then a long tail of words that goes on and on and on past the end of the line"
+	for _, l := range strings.Split(Fold(in), "\n") {
+		if n := len([]rune(l)); n > FoldWidth {
+			t.Errorf("line of %d columns: %q", n, l)
+		}
+	}
+}

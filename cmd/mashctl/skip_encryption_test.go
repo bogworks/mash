@@ -145,7 +145,7 @@ func TestSkipEncryptionMashctlWarnsBeforeArgumentHandling(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct{ key, val, hint string }{
-		{"MASH_INSECURE_PLAINTEXT", "1", "hint: unset MASH_INSECURE_PLAINTEXT\n"},
+		{"MASH_INSECURE_PLAINTEXT", "1", "hint: unset MASH_INSECURE_PLAINTEXT; use " + skipVar + "=1\n"},
 		{skipVar, "yes", "hint: set " + skipVar + "=1 or unset it\n"},
 	} {
 		e.env[skipVar] = ""

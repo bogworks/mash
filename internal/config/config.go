@@ -311,7 +311,7 @@ func (e *SkipEncryptionError) Hint() string { return e.hint }
 // removed name MASH_INSECURE_PLAINTEXT is refused when it is set at all.
 func SkipEncryptionFrom(lookup Lookup) (bool, error) {
 	if old, _ := lookup("MASH_INSECURE_PLAINTEXT"); old != "" {
-		return false, &SkipEncryptionError{msg: "MASH_INSECURE_PLAINTEXT is no longer read; set " + SkipEncryptionEnv + "=1 instead", hint: "unset MASH_INSECURE_PLAINTEXT"}
+		return false, &SkipEncryptionError{msg: "MASH_INSECURE_PLAINTEXT is no longer read; set " + SkipEncryptionEnv + "=1 instead", hint: "unset MASH_INSECURE_PLAINTEXT; use " + SkipEncryptionEnv + "=1"}
 	}
 	v, _ := lookup(SkipEncryptionEnv)
 	switch v {
@@ -357,7 +357,7 @@ func CheckSkipEncryption(lookup Lookup, home string) *SkipEncryptionError {
 // refuseOldKey refuses the removed config.json key insecure_plaintext.
 func refuseOldKey(f file) error {
 	if f.OldInsecurePlaintext != nil {
-		return &SkipEncryptionError{msg: "insecure_plaintext in config.json is no longer read; set " + SkipEncryptionEnv + "=1 instead", hint: "remove insecure_plaintext from config.json"}
+		return &SkipEncryptionError{msg: "insecure_plaintext in config.json is no longer read; set " + SkipEncryptionEnv + "=1 instead", hint: "remove insecure_plaintext from config.json; use " + SkipEncryptionEnv + "=1"}
 	}
 	return nil
 }

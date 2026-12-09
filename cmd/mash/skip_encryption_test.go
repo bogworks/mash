@@ -230,7 +230,7 @@ func TestSkipEncryptionWarnsBeforeArgumentHandling(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct{ key, val, hint string }{
-		{"MASH_INSECURE_PLAINTEXT", "1", "hint: unset MASH_INSECURE_PLAINTEXT\n"},
+		{"MASH_INSECURE_PLAINTEXT", "1", "hint: unset MASH_INSECURE_PLAINTEXT; use " + skipVar + "=1\n"},
 		{skipVar, "yes", "hint: set " + skipVar + "=1 or unset it\n"},
 	} {
 		e := plainEnv(t, "tls://127.0.0.1:1")
@@ -248,7 +248,7 @@ func TestSkipEncryptionWarnsBeforeArgumentHandling(t *testing.T) {
 		t.Fatal(err)
 	}
 	e["MASH_CONFIG_DIR"] = dir
-	want := "hint: remove insecure_plaintext from config.json\n"
+	want := "hint: remove insecure_plaintext from config.json; use " + skipVar + "=1\n"
 	if _, errb, code := runCapture(e); code != 1 || !strings.HasSuffix(errb, want) {
 		t.Errorf("old config key, bare: exit %d, stderr %q, want hint %q", code, errb, want)
 	}

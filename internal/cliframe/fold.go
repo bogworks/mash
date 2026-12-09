@@ -14,7 +14,7 @@ const foldIndent = "  "
 // Fold lays out text, which may hold several lines, so that no line passes FoldWidth columns. A line that fits is
 // left as it is. A longer line breaks at spaces, after a semicolon when the line is already well filled, and every
 // continuation is indented two spaces. A path (a word that starts with / or ~/ or ./) that does not fit where it
-// stands goes whole on a line of its own, without the colon or comma that followed it: the sentence before it is the
+// stands goes whole on a line of its own; the colon or comma that followed it is dropped on purpose, since the path stands alone: the sentence before it is the
 // short headline, and the words after it start a new line. Nothing is cut, and a path wider than a line is not broken.
 func Fold(text string) string { return FoldAt(text, FoldWidth, foldIndent) }
 
@@ -98,9 +98,15 @@ func codeSpans(words []string) []string {
 	var out []string
 	for i := 0; i < len(words); i++ {
 		w := words[i]
-		for strings.Count(w, "`")%2 == 1 && i+1 < len(words) {
-			i++
-			w += " " + words[i]
+		if strings.Count(w, "`")%2 == 1 {
+			// join up to the word that closes the span; a lone backtick with no closing one joins nothing
+			for j := i + 1; j < len(words); j++ {
+				if strings.Contains(words[j], "`") {
+					w += " " + strings.Join(words[i+1:j+1], " ")
+					i = j
+					break
+				}
+			}
 		}
 		out = append(out, w)
 	}

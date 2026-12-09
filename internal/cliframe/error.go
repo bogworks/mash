@@ -160,7 +160,11 @@ func report(stdout, stderr io.Writer, err error, jsonOut, fold bool) int {
 		fmt.Fprintf(stderr, "error: %s\n", msg)
 	}
 	if hint != "" {
-		fmt.Fprintf(stderr, "hint: %s\n", hint)
+		line := "hint: " + hint
+		if fold && strings.Contains(hint, "; ") { // prose folds; a command to paste stays on one line
+			line = Fold(line)
+		}
+		fmt.Fprintf(stderr, "%s\n", line)
 	}
 	return code
 }

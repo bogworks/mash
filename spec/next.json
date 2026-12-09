@@ -385,7 +385,7 @@
    "id": "wide-skip-env",
    "where": "mashctl (any verb)",
    "case": "The removed name MASH_INSECURE_PLAINTEXT is set",
-   "text": "error: MASH_INSECURE_PLAINTEXT is no longer read;\n  set MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION=1 instead\nhint: unset MASH_INSECURE_PLAINTEXT",
+   "text": "error: MASH_INSECURE_PLAINTEXT is no longer read;\n  set MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION=1 instead\nhint: unset MASH_INSECURE_PLAINTEXT; use MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION=1",
    "stream": "stderr",
    "exit": 1,
    "issue": "#2421",
