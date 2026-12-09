@@ -165,7 +165,7 @@ func OpenAdminWith(prog string, cfg config.Config, extra ...nats.Option) (*madmi
 		if !errors.As(err, &pe) {
 			return nil, nil, nil, err // a refusal of the file's type, mode or owner, in its own words
 		}
-		return nil, nil, nil, fmt.Errorf(pfx+": admin credentials: %w", err)
+		return nil, nil, nil, &UnreadableCredsError{Path: config.Clean(pe.Path), Err: err}
 	} else if err := natsauth.CheckCreds(cfg.AdminCreds, raw); err != nil {
 		return nil, nil, nil, err
 	}
@@ -175,6 +175,9 @@ func OpenAdminWith(prog string, cfg config.Config, extra ...nats.Option) (*madmi
 	}
 	nc, err := nats.Connect(cfg.URL, append(append(append(natsauth.TLSOptions(cfg.TLSCA, cfg.TLSCert, cfg.TLSKey), tlsReq...), natsauth.UserCredentials(cfg.AdminCreds), nats.Name(prog)), extra...)...)
 	if err != nil {
+		if se := natsauth.SilentServer(err, config.RedactURL(cfg.URL)); se != nil {
+			return nil, nil, nil, se
+		}
 		return nil, nil, nil, fmt.Errorf(pfx+": connect %s: %w", config.RedactURL(cfg.URL), config.RedactErr(natsauth.NoServersHint(natsauth.TLSHint(err)), cfg.URL))
 	}
 	a, err := madmin.New(nc, cfg.Owner)
@@ -190,6 +193,16 @@ func OpenAdminWith(prog string, cfg config.Config, extra ...nats.Option) (*madmi
 	ctx, cancel := context.WithTimeout(context.Background(), adminDeadline(cfg))
 	return a, ctx, func() { cancel(); nc.Close() }, nil
 }
+
+// UnreadableCredsError is an admin creds file that cannot be opened (missing, or no permission). Its text names the
+// file and nothing the operating system said, as `mashctl init` words an unreadable file.
+type UnreadableCredsError struct {
+	Path string
+	Err  error // the operating system's error; never shown
+}
+
+func (e *UnreadableCredsError) Error() string { return "cannot read " + e.Path }
+func (e *UnreadableCredsError) Unwrap() error { return e.Err }
 
 // adminDeadline is the total deadline of one admin command: admin_timeout, else 30 seconds.
 func adminDeadline(cfg config.Config) time.Duration {

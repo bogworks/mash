@@ -143,6 +143,38 @@ func TLSHint(err error) error {
 	return err
 }
 
+// ServerSilentError is a server that did not answer: nothing listened, or nothing replied in time. URL is the address
+// as it may be shown (password masked by the caller). Its text is the one sentence every mashctl verb says.
+type ServerSilentError struct {
+	URL string
+	Err error // what the connection reported; never shown
+}
+
+func (e *ServerSilentError) Error() string { return "the server at " + e.URL + " did not answer" }
+func (e *ServerSilentError) Unwrap() error { return e.Err }
+
+// Unreachable reports whether err is a server that did not answer, as opposed to one that answered and refused. A
+// certificate problem is not: TLSHint words it.
+func Unreachable(err error) bool {
+	if err == nil || TLSHint(err).Error() != err.Error() {
+		return false
+	}
+	var ne net.Error
+	return errors.Is(err, nats.ErrNoServers) || errors.Is(err, nats.ErrTimeout) || errors.Is(err, nats.ErrConnectionClosed) ||
+		errors.Is(err, nats.ErrDisconnected) || (errors.As(err, &ne) && ne.Timeout()) ||
+		strings.Contains(err.Error(), "connection refused") || strings.Contains(err.Error(), "no such host") ||
+		strings.Contains(err.Error(), "no servers available")
+}
+
+// SilentServer is a *ServerSilentError for url when err is a server that did not answer, else nil. url is shown, so
+// the caller passes it password-masked.
+func SilentServer(err error, url string) error {
+	if Unreachable(err) {
+		return &ServerSilentError{URL: url, Err: err}
+	}
+	return nil
+}
+
 const noServersHint = "(check MASH_SERVER and that at least one listed server is up)"
 
 // NoServersHint appends what to check to a "no servers available for connection" error: the URL list, and that one

@@ -33,6 +33,17 @@ type statusRow struct {
 // statusDeadline bounds the connection and the questions to one server.
 const statusDeadline = 3 * time.Second
 
+// serverSilentErr is the failure for a server that did not answer, the same for every verb: `error: the server at
+// <url> did not answer` and `hint: mashctl doctor`. It returns nil for any other error.
+func serverSilentErr(err error) *cliframe.Error {
+	var se *natsauth.ServerSilentError
+	if errors.As(err, &se) {
+		return cliframe.Failf("%s", se.Error()).WithHint("mashctl doctor")
+	}
+	return nil
+}
+
+// serverSilent is the reason of a status row: the row starts with the address, so the reason leaves it out.
 const serverSilent = "the server did not answer"
 
 // serverStatus asks one server: the directory records it holds and how many of their endpoints hold a live lease. A

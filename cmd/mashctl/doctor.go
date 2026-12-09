@@ -331,7 +331,7 @@ func probe(cfg config.Config, server string, tlsReq []nats.Option) string {
 		return ""
 	}
 	if isUnreachable(err) || strings.Contains(err.Error(), "no servers available") {
-		return serverSilent
+		return (&natsauth.ServerSilentError{URL: maskURL(server)}).Error()
 	}
 	return oneLine(config.RedactErr(natsauth.NoServersHint(natsauth.TLSHint(err)), server).Error())
 }

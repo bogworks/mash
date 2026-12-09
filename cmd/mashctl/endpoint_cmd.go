@@ -183,6 +183,9 @@ func failErr(err error) error {
 			return ce
 		}
 	}
+	if silent := serverSilentErr(err); silent != nil {
+		return silent
+	}
 	msg := err.Error()
 	for _, p := range []string{"mash: ", "mashctl: "} {
 		msg = strings.TrimPrefix(msg, p)

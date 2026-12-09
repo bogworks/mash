@@ -223,7 +223,7 @@ func TestDoctorServerDown(t *testing.T) {
 	e := newXYEnv(t)
 	e.env["MASH_SERVER"] = "nats://127.0.0.1:1"
 	rep, by, code := doctorJSON(t, e.run)
-	if code != 1 || len(rep.Checks) != 6 || by["config"].State != "ok" || by["server"].State != "fail" || by["server"].Detail != serverSilent ||
+	if code != 1 || len(rep.Checks) != 6 || by["config"].State != "ok" || by["server"].State != "fail" || by["server"].Detail != "the server at nats://127.0.0.1:1 did not answer" ||
 		by["server"].Fix == nil || *by["server"].Fix != "mashctl status" {
 		t.Fatalf("%d %+v", code, rep)
 	}

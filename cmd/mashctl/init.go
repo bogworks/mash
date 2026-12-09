@@ -262,7 +262,8 @@ type initResult struct {
 func isUnreachable(err error) bool {
 	var ne net.Error
 	return errors.Is(err, nats.ErrNoServers) || errors.Is(err, nats.ErrTimeout) || errors.Is(err, nats.ErrConnectionClosed) || errors.Is(err, nats.ErrDisconnected) ||
-		(errors.As(err, &ne) && ne.Timeout()) || strings.Contains(err.Error(), "connection refused") || strings.Contains(err.Error(), "no such host")
+		(errors.As(err, &ne) && ne.Timeout()) || strings.Contains(err.Error(), "connection refused") || strings.Contains(err.Error(), "no such host") ||
+		errors.As(err, new(*natsauth.ServerSilentError))
 }
 
 // connectionLost reports whether err on nc shows the connection itself went away, as opposed to a request that got
