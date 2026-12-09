@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -588,5 +589,188 @@ func TestPlanServersPendingSameFile(t *testing.T) {
 	out, errb, _ = p.run("policy", "plan", "other.json")
 	if !strings.Contains(out+errb, "generation 2 is pending, made from another file") {
 		t.Errorf("another file not reported:\n%s\n%s", out, errb)
+	}
+}
+
+// An endpoint added after the first policy changes the compiled policy even when no rule, reach or reconnect shows
+// it: the plan says it differs, as apply's comparison does.
+func TestPlanServersAddedEndpointIsDifferent(t *testing.T) {
+	p := newPlanFixture(t)
+	// frank is in the directory but was not when generation 1 was made
+	p.stateOf(showGroupFile(), strings.Fields("o.ops.alice o.ops.dave o.dev.bob o.dev.carol"), 1, 0, policyapply.StateApplied,
+		showServer{"nats1", gp(1)}, showServer{"nats2", gp(1)})
+	p.answering("nats1", "nats2")
+	p.file("policy.json", planSameFile)
+	out, errb, code := p.run("policy", "plan", "policy.json")
+	if code != 0 {
+		t.Fatalf("exit %d\n%s\n%s", code, out, errb)
+	}
+	if strings.Contains(out, "nothing differs") || !strings.Contains(out, "plan: 0 to add, 0 to change, 0 to remove; 10 pairs gain reach, 0 lose it\n") {
+		t.Errorf("an added endpoint is not shown as a difference:\n%s", out)
+	}
+	jout, _, code := p.run("policy", "plan", "policy.json", "--json")
+	var m struct {
+		Different bool `json:"different"`
+	}
+	if code != 0 || json.Unmarshal([]byte(jout), &m) != nil || !m.Different {
+		t.Errorf("--json exit %d: %s", code, jout)
+	}
+}
+
+// A pending generation made from another file stops apply: apply_will_stop is true, and the warning points to
+// finishing that generation, never to applying the proposed file.
+func TestPlanServersPendingOtherFileStopsApply(t *testing.T) {
+	p := newPlanFixture(t)
+	p.state(1, 2, "")
+	p.answering("nats1", "nats2")
+	ls, err := listset.Lower(showGroupFile(), strings.Fields(showEndpoints))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls.Base = 1
+	unlock, err := p.ledger.Lock(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = p.ledger.SetPendingJWT(listset.Record{Generation: 2, Received: listset.Digest{4}, Content: listset.DigestListSet(ls), Signed: listset.Digest{6}}, p.jwtFor(2))
+	unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.file("same.json", planSameFile)
+	p.file("other.json", planNewFile)
+	stops := func(file string) (bool, string) {
+		jout, _, code := p.run("policy", "plan", file, "--json")
+		var m struct {
+			Stop     bool     `json:"apply_will_stop"`
+			Warnings []string `json:"warnings"`
+		}
+		if code != 0 || json.Unmarshal([]byte(jout), &m) != nil {
+			t.Fatalf("%s --json exit %d: %s", file, code, jout)
+		}
+		return m.Stop, strings.Join(m.Warnings, "\n")
+	}
+	if stop, w := stops("same.json"); stop {
+		t.Errorf("the same file stops apply: %s", w)
+	}
+	stop, w := stops("other.json")
+	const want = "apply will stop: generation 2 is pending, made from another file; finish it by applying the same file again: mashctl policy apply other.json"
+	if !stop || !strings.Contains(w, want) {
+		t.Errorf("stop=%v, warnings:\n%s", stop, w)
+	}
+	_, errb, _ := p.run("policy", "plan", "other.json")
+	if !strings.Contains(errb, "warning: "+want+"\n") {
+		t.Errorf("stderr:\n%s", errb)
+	}
+}
+
+// A file that compiles to the policy in force is not stopped by a pending generation made from another file: apply
+// proves it in force first. The plan says nothing differs and apply will not stop.
+func TestPlanServersPendingOtherIdenticalFileDoesNotStop(t *testing.T) {
+	p := newPlanFixture(t)
+	p.state(1, 2, "")
+	p.answering("nats1", "nats2")
+	unlock, err := p.ledger.Lock(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = p.ledger.SetPendingJWT(listset.Record{Generation: 2, Received: listset.Digest{4}, Content: listset.Digest{9}, Signed: listset.Digest{6}}, p.jwtFor(2))
+	unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.file("same.json", planSameFile)
+	out, errb, code := p.run("policy", "plan", "same.json")
+	if code != 0 || strings.Contains(out+errb, "apply will stop") || strings.Contains(out+errb, "made from another file") {
+		t.Errorf("exit %d\n%s\n%s", code, out, errb)
+	}
+	jout, _, code := p.run("policy", "plan", "same.json", "--json")
+	var m struct {
+		Different bool `json:"different"`
+		Stop      bool `json:"apply_will_stop"`
+	}
+	if code != 0 || json.Unmarshal([]byte(jout), &m) != nil || m.Different || m.Stop {
+		t.Errorf("--json exit %d: %s", code, jout)
+	}
+}
+
+// A server that answered on the wrong generation is shown, whether or not every server answered; an incomplete set is
+// said as well, after it.
+func TestPlanServersIncompleteSetKeepsMismatch(t *testing.T) {
+	p := newPlanFixture(t)
+	p.incomplete = true
+	p.state(1, 0, policyapply.StateApplied, showServer{"nats1", gp(1)}, showServer{"nats2", gp(1)})
+	p.answeringAt(map[string]*uint64{"nats2": gp(3)}, "nats1", "nats2")
+	p.file("policy.json", planSameFile)
+	out, errb, code := p.run("policy", "plan", "policy.json")
+	if code != 0 {
+		t.Fatalf("exit %d\n%s\n%s", code, out, errb)
+	}
+	const mismatch = "warning: generation 1 is not in force on every server (on 1 of 2 servers)\n"
+	const set = "warning: the servers that answered may not be all the cluster has; a server that never answered is not shown\n"
+	i, j := strings.Index(errb, mismatch), strings.Index(errb, set)
+	if i < 0 || j < i || !strings.Contains(errb[i:j], "nats2") {
+		t.Errorf("stderr:\n%s", errb)
+	}
+	// every server on the generation: only the incomplete-set warning
+	p2 := newPlanFixture(t)
+	p2.incomplete = true
+	p2.state(1, 0, policyapply.StateApplied, showServer{"nats1", gp(1)}, showServer{"nats2", gp(1)})
+	p2.answering("nats1", "nats2")
+	p2.file("policy.json", planSameFile)
+	_, errb, _ = p2.run("policy", "plan", "policy.json")
+	if strings.Contains(errb, "is not in force on every server") || !strings.Contains(errb, set) {
+		t.Errorf("stderr:\n%s", errb)
+	}
+	// every answering server on the generation, one recorded server silent (no generation): the silent one is unknown,
+	// not a mismatch
+	p3 := newPlanFixture(t)
+	p3.incomplete = true
+	p3.state(1, 0, policyapply.StateApplied, showServer{"nats1", gp(1)}, showServer{"nats2", gp(1)}, showServer{"nats3", gp(1)})
+	p3.answering("nats1", "nats2")
+	p3.file("policy.json", planSameFile)
+	_, errb, code = p3.run("policy", "plan", "policy.json")
+	if code != 0 || strings.Contains(errb, "is not in force on every server") || !strings.Contains(errb, set) {
+		t.Errorf("exit %d, stderr:\n%s", code, errb)
+	}
+}
+
+// The limits the servers did report are kept when another is silent: the size check uses them, and the plan still says
+// the silent server's are unknown.
+func TestPlanServersPartialLimitsSizeCheck(t *testing.T) {
+	p := newPlanFixture(t)
+	p.state(0, 0, "")
+	p.answering("nats1")
+	p.file("policy.json", planSameFile)
+	prev := policyServersAnswering
+	t.Cleanup(func() { policyServersAnswering = prev })
+	partial := func(line int) {
+		policyServersAnswering = func(ctx context.Context, cfg config.Config, env func(string) string, account string) (policyServerRecords, error) {
+			r, err := prev(ctx, cfg, env, account)
+			r.Limits = []listset.ServerLimits{{Server: "nats1", MaxConnectLine: line, MaxAccountJWT: 1 << 20}}
+			r.LimitsErr = errors.New("1 of 2 servers answered")
+			return r, err
+		}
+	}
+	partial(300)
+	out, errb, code := p.run("policy", "plan", "policy.json")
+	if code != 1 || !strings.Contains(errb, "connect line") || !strings.Contains(errb, "limit of server") {
+		t.Fatalf("the partial 300-byte limit should refuse: exit %d\n%s\n%s", code, out, errb)
+	}
+	partial(1 << 20)
+	out, errb, code = p.run("policy", "plan", "policy.json")
+	const warn = "warning: not every server's limits were read (1 of 2 servers answered), so the size check uses only the limits of those that were; a silent server may have smaller ones\n"
+	if code != 0 || !strings.Contains(errb, warn) || strings.Contains(errb, "nats-server defaults") {
+		t.Errorf("exit %d\n%s\n%s", code, out, errb)
+	}
+	// none reported: the defaults, with the reason
+	policyServersAnswering = func(ctx context.Context, cfg config.Config, env func(string) string, account string) (policyServerRecords, error) {
+		r, err := prev(ctx, cfg, env, account)
+		r.LimitsErr = errors.New("no server answered")
+		return r, err
+	}
+	_, errb, code = p.run("policy", "plan", "policy.json")
+	if code != 0 || !strings.Contains(errb, "the servers' limits were not read (no server answered), so the size check uses the nats-server defaults") {
+		t.Errorf("exit %d\n%s", code, errb)
 	}
 }

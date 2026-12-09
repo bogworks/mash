@@ -97,11 +97,9 @@ var policyServersAnswering = func(ctx context.Context, cfg config.Config, env fu
 	}
 	out := policyServerRecords{Complete: complete}
 	infos, lerr := policyserve.ReadServers(ctx, nc, max(serverCount(cfg), len(order), 1))
-	if lerr != nil {
-		out.LimitsErr = lerr
-	} else {
-		out.Limits = policyserve.Limits(infos)
-	}
+	// ReadServers returns the servers that did report with the error when others are silent: both are kept.
+	out.Limits = policyserve.Limits(infos)
+	out.LimitsErr = lerr
 	for _, id := range order {
 		out.Servers = append(out.Servers, *byID[id])
 	}
