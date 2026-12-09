@@ -88,6 +88,8 @@ run() {
 		(set -o pipefail; cd "$SRC" && go test -tags e2e -count=1 -v -timeout 40m ${E2E_RUN:+-run "$E2E_RUN"} ./scripts/policye2e 2>&1 | tee "$W/test.log")
 		rc=$?
 	fi
+	# a filtered run says so in the receipt; written before the scrub gate, so E2E_RUN is scrubbed like every other byte
+	if [ -n "${E2E_RUN:-}" ]; then echo "PARTIAL RUN: E2E_RUN=$E2E_RUN, not the full suite" >>"$E2E_RECEIPT"; fi
 	# the receipt must hold no seed and no JWT
 	if grep -Eq 'S[OANUCX][A-Z2-7]{20,}|eyJ[A-Za-z0-9_.=-]{20,}' "$E2E_RECEIPT"; then
 		echo "FAIL: the receipt holds a seed or a JWT" >&2
@@ -103,7 +105,6 @@ run() {
 	if [ "$rc" != 0 ]; then
 		echo "RESULT: FAIL (exit $rc)"
 	elif [ -n "${E2E_RUN:-}" ]; then
-		echo "PARTIAL RUN: E2E_RUN=$E2E_RUN, not the full suite" >>"$E2E_RECEIPT"
 		echo "RESULT: PASS (partial run: E2E_RUN=$E2E_RUN, not the full suite)"
 	else
 		echo "RESULT: PASS"
