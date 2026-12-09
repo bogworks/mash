@@ -623,7 +623,7 @@ func runPolicyFinish(dry bool, g cliframe.Global, env func(string) string, looku
 		return v.notApplied(v.base(outcomeConflict, 0, ""), policyapply.ErrPendingChanged.Error()+"; nothing was changed", nil, nil)
 	case errors.Is(ferr, policyapply.ErrPendingNotStored):
 		return v.notApplied(v.base(outcomeRefused, 0, ""), "a generation is pending but the file that made it is not stored; nothing was changed", nil,
-			[]string{"see what is pending: mashctl policy show"})
+			[]string{"apply the file that made it: mashctl policy apply FILE"})
 	}
 	if ferr == nil && st.State == policyapply.StateDryRun && jsonOut {
 		writeJSON(stdout, finishJSON{Outcome: outcomeDryRun, DryRun: true, Plan: plan})
