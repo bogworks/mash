@@ -140,7 +140,7 @@ func TestPolicyCheck3bExamples(t *testing.T) {
 	out, errb, code := p.run("policy", "check", "bad.json")
 	wantLines := []string{
 		`bad.json:5:7: error: rule ops -> dev: unknown field "verb"; use "verbs"`,
-		`bad.json:9:5: error: exception acme.ops.alice -> globex.ops.zoe: crosses owners, not in this release; remove it`,
+		`bad.json:9:5: error: acme.ops.alice -> globex.ops.zoe: crosses owners; remove it`,
 		`  note: "shared on-call bridge"`,
 		`bad.json:13:3: error: file: unknown field "x"`,
 	}
@@ -151,8 +151,8 @@ func TestPolicyCheck3bExamples(t *testing.T) {
 	_, errb, code = p.run("policy", "check", "notes.json")
 	wantLines = []string{
 		`notes.json:6:5: warning: rule ops -> dev: mail stated twice; the second is ignored`,
-		`notes.json:10:5: warning: exception acme.dev.bob -> acme.ops.alice (allow): an allow that a deny defeats: mail is denied by rule 3 ("dev" to "ops")`,
-		`notes.json:11:5: warning: exception acme.dev.carol -> acme.ops.dave (allow): deny wins: the same pair is also denied, so this allow is dropped`,
+		`notes.json:10:5: warning: allow acme.dev.bob -> acme.ops.alice: denied by rule 3`,
+		`notes.json:11:5: warning: allow acme.dev.carol -> acme.ops.dave: deny wins`,
 	}
 	// The wording of the second line is the engine's; the lines and their positions are the contract's.
 	got := strings.Split(strings.TrimSuffix(errb, "\n"), "\n")
@@ -187,7 +187,7 @@ func TestDiagnosticLineFormatAndOneLineHeadlines(t *testing.T) {
 	// grep error: finds the whole sentence: a long headline is one line.
 	p.file("long.json", strings.Replace(policyBad, `"acme.dev.bob"`, `"acme.dev.`+strings.Repeat("b", 120)+`"`, 1))
 	_, errb, _ = p.run("policy", "check", "long.json")
-	if !strings.Contains(errb, "exception acme.ops.alice -> acme.dev."+strings.Repeat("b", 120)) {
+	if !strings.Contains(errb, "acme.ops.alice -> acme.dev."+strings.Repeat("b", 120)) {
 		t.Errorf("%q", errb)
 	}
 }
@@ -214,7 +214,7 @@ func TestStdoutStderrSplitAndLinesUnder80Cols(t *testing.T) {
 	// a hint goes to stderr as a hint: line
 	p.file("rule.json", strings.Replace(policyGood, `"from": "ops"`, `"from": "acme.ops"`, 1))
 	out, errb, code := p.run("policy", "check", "rule.json")
-	if code != 1 || !strings.Contains(errb, "\nhint: an exception, in \"exceptions\": {") || strings.Contains(out, "hint") {
+	if code != 1 || !strings.Contains(errb, "\nhint: exception: {") || strings.Contains(out, "hint") {
 		t.Errorf("exit %d\nstdout %q\nstderr %q", code, out, errb)
 	}
 }

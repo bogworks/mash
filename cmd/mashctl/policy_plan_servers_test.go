@@ -183,8 +183,8 @@ func TestPlanServersUnreachable(t *testing.T) {
 	p.file("policy.json", planSameFile)
 	p.env["MASH_SERVER"] = "nats://127.0.0.1:1"
 	out, errb, code := p.run("policy", "plan", "policy.json")
-	want := "error: no server reachable for owner o: tried nats://127.0.0.1:1 (from MASH_SERVER)\n" +
-		"hint: to see what the file compiles to: mashctl policy plan policy.json --offline\n"
+	want := "error: no server reachable for o: tried nats://127.0.0.1:1\n" +
+		"hint: to see what it compiles to: mashctl policy plan policy.json --offline\n"
 	if code != 1 || out != "" || errb != want {
 		t.Errorf("exit %d\nstdout %q\nstderr %q", code, out, errb)
 	}

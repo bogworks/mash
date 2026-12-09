@@ -16,7 +16,7 @@ func TestPlanOfflineGoodFile(t *testing.T) {
 	p := newPolicyEnv(t)
 	p.file("policy.json", policyGood)
 	out, errb, code := p.run("policy", "plan", "policy.json", "--offline")
-	want := `policy.json compiles to these lines (NATS form), besides each endpoint's fixed lines:
+	want := `policy.json compiles to these NATS lines, besides each endpoint's fixed ones:
   each ops endpoint: pub allow agents.mail.acme.dev.*
                      pub allow agents.prompt.acme.dev.*
   acme.ops.alice:    pub deny  agents.mail.acme.dev.carol

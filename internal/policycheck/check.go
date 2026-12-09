@@ -47,9 +47,23 @@ type Diag struct {
 	off int
 }
 
-// Headline is the one line `FILE:LINE:COL: SEVERITY: entry: text`, kept to one line (REQ-012).
+// Headline is the one line `FILE:LINE:COL: SEVERITY: entry: text`. An exception is shown by its pair, with its effect
+// in front when it has one ("allow A -> B"), to leave the text room under 80 columns; Entry (JSON) keeps its full form.
 func (d Diag) Headline() string {
-	return fmt.Sprintf("%s:%d:%d: %s: %s: %s", d.File, d.Line, d.Col, d.Severity, d.Entry, d.Text)
+	return fmt.Sprintf("%s:%d:%d: %s: %s: %s", d.File, d.Line, d.Col, d.Severity, d.shortEntry(), d.Text)
+}
+
+func (d Diag) shortEntry() string {
+	e, ok := strings.CutPrefix(d.Entry, "exception ")
+	if !ok {
+		return d.Entry
+	}
+	for _, eff := range []string{"allow", "deny"} {
+		if pair, ok := strings.CutSuffix(e, " ("+eff+")"); ok {
+			return eff + " " + pair
+		}
+	}
+	return e
 }
 
 // Result is everything Check found.
@@ -471,12 +485,12 @@ func (c *checker) rule(i int, n *node) {
 		if first, _, dotted := strings.Cut(side.val, "."); dotted && c.ownerOK {
 			v := vals[side.key]
 			if first != c.g.Owner {
-				late = append(late, pend{n.off, "crosses owners, not in this release; remove it", ""})
+				late = append(late, pend{n.off, "crosses owners; remove it", ""})
 				bad = true
 				cov[side.key] = true
 			} else {
-				late = append(late, pend{v.off, fmt.Sprintf("%q takes a group such as \"ops\"; for one endpoint, use an exception", side.key),
-					fmt.Sprintf(`an exception, in "exceptions": { "from": "%[1]s.ops.alice", "to": "%[1]s.dev.bob", "effect": "allow" }`, c.g.Owner)})
+				late = append(late, pend{v.off, fmt.Sprintf("%q is a group, not an address", side.key),
+					fmt.Sprintf(`exception: {"from":"%[1]s.ops.alice","to":"%[1]s.dev.bob","effect":"allow"}`, c.g.Owner)})
 				bad = true
 				cov[side.key] = true
 			}
@@ -529,7 +543,7 @@ func (c *checker) exception(i int, n *node) {
 		for _, side := range []struct{ key, addr string }{{"from", e.From}, {"to", e.To}} {
 			if parts := strings.Split(side.addr, "."); len(parts) == 3 && parts[0] != c.g.Owner {
 				if !crossed {
-					late = append(late, pend{n.off, "crosses owners, not in this release; remove it", ""})
+					late = append(late, pend{n.off, "crosses owners; remove it", ""})
 				}
 				crossed = true
 				bad = true

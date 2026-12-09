@@ -151,12 +151,12 @@ func TestPolicyCheckRuleFromToGroupOrStar(t *testing.T) {
 	}
 	// A full address is the exception's: the message names the fix and a line to type.
 	r = run(wrap(`    { "verbs": ["mail"], "from": "acme.ops.alice", "to": "dev" }`, ""))
-	if r.Valid() || len(r.Diags) != 1 || !strings.Contains(r.Diags[0].Text, "use an exception") || r.Diags[0].Hint == "" {
+	if r.Valid() || len(r.Diags) != 1 || !strings.Contains(r.Diags[0].Text, "is a group, not an address") || r.Diags[0].Hint == "" {
 		t.Errorf("full address in a rule: %+v", r.Diags)
 	}
 	r = run(wrap(`    { "verbs": ["mail"], "from": "acme.ops", "to": "dev" }`, ""))
-	wantHeads(t, r, Error, `p.json:5:34: error: rule acme.ops -> dev: "from" takes a group such as "ops"; for one endpoint, use an exception`)
-	if got := r.Diags[0].Hint; !strings.HasPrefix(got, `an exception, in "exceptions": {`) {
+	wantHeads(t, r, Error, `p.json:5:34: error: rule acme.ops -> dev: "from" is a group, not an address`)
+	if got := r.Diags[0].Hint; !strings.HasPrefix(got, `exception: {`) {
 		t.Errorf("hint %q", got)
 	}
 	if r := run(wrap(`    { "verbs": ["mail"], "from": "o*", "to": "dev" }`, "")); r.Valid() {
@@ -214,7 +214,7 @@ func TestPolicyCheckRuleEffectDefaultsAllowAcceptsDeny(t *testing.T) {
 
 func TestPolicyCheckExceptionEffectRequired(t *testing.T) {
 	r := run(wrap("", `    { "from": "acme.ops.alice", "to": "acme.dev.carol" }`))
-	wantHeads(t, r, Error, `p.json:8:5: error: exception acme.ops.alice -> acme.dev.carol: effect "": use allow or deny (it is required)`)
+	wantHeads(t, r, Error, `p.json:8:5: error: acme.ops.alice -> acme.dev.carol: effect "": use allow or deny (it is required)`)
 	r = run(wrap("", `    { "from": "acme.ops.alice", "to": "acme.dev.carol", "effect": "allow" }`))
 	if !r.Valid() {
 		t.Errorf("allow: %v", heads(r, Error))
@@ -223,7 +223,7 @@ func TestPolicyCheckExceptionEffectRequired(t *testing.T) {
 
 func TestPolicyCheckExceptionHasNoVerbsKey(t *testing.T) {
 	r := run(wrap("", `    { "from": "acme.ops.alice", "to": "acme.dev.carol", "effect": "deny", "verbs": ["mail"] }`))
-	wantHeads(t, r, Error, `p.json:8:75: error: exception acme.ops.alice -> acme.dev.carol: unknown field "verbs"; an exception covers mail and prompt only`)
+	wantHeads(t, r, Error, `p.json:8:75: error: acme.ops.alice -> acme.dev.carol: unknown field "verbs"; an exception covers mail and prompt only`)
 }
 
 func TestPolicyNoteNeverCompiled(t *testing.T) {
@@ -251,10 +251,10 @@ func TestPolicyCheckReportsAllErrorsWithPositions(t *testing.T) {
 	r := run(src)
 	wantHeads(t, r, Error,
 		`p.json:5:7: error: rule ops -> dev: unknown field "verb"; use "verbs"`,
-		`p.json:6:34: error: rule acme.ops -> dev: "from" takes a group such as "ops"; for one endpoint, use an exception`,
+		`p.json:6:34: error: rule acme.ops -> dev: "from" is a group, not an address`,
 		`p.json:7:5: error: rule ops -> dev: no verbs`,
-		`p.json:10:5: error: exception acme.ops.alice -> globex.ops.zoe: crosses owners, not in this release; remove it`,
-		`p.json:12:5: error: exception acme.ops.alice -> acme.dev.bob: effect "": use allow or deny (it is required)`)
+		`p.json:10:5: error: acme.ops.alice -> globex.ops.zoe: crosses owners; remove it`,
+		`p.json:12:5: error: acme.ops.alice -> acme.dev.bob: effect "": use allow or deny (it is required)`)
 	if got := r.Diags[3].Note; got != "shared on-call bridge" {
 		t.Errorf("note %q", got)
 	}
@@ -284,7 +284,7 @@ func TestPolicyMessagesPrintPositionAndNote(t *testing.T) {
 	r := run(wrap("", `    { "from": "acme.ops.alice", "to": "globex.ops.zoe", "effect": "allow",
       "note": "shared on-call bridge" }`))
 	got := strings.Join(r.Lines(false), "\n")
-	want := "p.json:8:5: error: exception acme.ops.alice -> globex.ops.zoe: crosses owners, not in this release; remove it\n" +
+	want := "p.json:8:5: error: acme.ops.alice -> globex.ops.zoe: crosses owners; remove it\n" +
 		`  note: "shared on-call bridge"`
 	if got != want {
 		t.Errorf("got\n%s\nwant\n%s", got, want)
@@ -301,9 +301,9 @@ func TestPolicyCheckRefusesCrossOwnerEntry(t *testing.T) {
 	r := run(wrap(`    { "verbs": ["mail"], "from": "globex.ops", "to": "dev" }`, `    { "from": "acme.ops.alice", "to": "globex.ops.zoe", "effect": "allow" },
     { "from": "globex.ops.zoe", "to": "acme.ops.alice", "effect": "allow" }`))
 	wantHeads(t, r, Error,
-		`p.json:5:5: error: rule globex.ops -> dev: crosses owners, not in this release; remove it`,
-		`p.json:8:5: error: exception acme.ops.alice -> globex.ops.zoe: crosses owners, not in this release; remove it`,
-		`p.json:9:5: error: exception globex.ops.zoe -> acme.ops.alice: crosses owners, not in this release; remove it`)
+		`p.json:5:5: error: rule globex.ops -> dev: crosses owners; remove it`,
+		`p.json:8:5: error: acme.ops.alice -> globex.ops.zoe: crosses owners; remove it`,
+		`p.json:9:5: error: globex.ops.zoe -> acme.ops.alice: crosses owners; remove it`)
 }
 
 func TestPolicyCheckRefusesFileOwnerNotConfiguredOwner(t *testing.T) {
@@ -338,7 +338,7 @@ func TestDuplicateEntryIgnoredWithWarning(t *testing.T) {
     { "from": "acme.ops.alice", "to": "acme.dev.carol", "effect": "deny" }`))
 	wantHeads(t, r, Warning,
 		`p.json:6:5: warning: rule ops -> dev: mail stated twice; the second is ignored`,
-		`p.json:10:5: warning: exception acme.ops.alice -> acme.dev.carol (deny): stated twice; the second is ignored`)
+		`p.json:10:5: warning: deny acme.ops.alice -> acme.dev.carol: stated twice; the second is ignored`)
 	if !r.Valid() || r.Warnings != 2 {
 		t.Errorf("%+v", r)
 	}
@@ -347,7 +347,7 @@ func TestDuplicateEntryIgnoredWithWarning(t *testing.T) {
 func TestAllowAndDenyExceptionSamePairWarnsDenyWins(t *testing.T) {
 	r := run(wrap(`    { "verbs": ["mail"], "from": "dev", "to": "ops" }`, `    { "from": "acme.dev.bob", "to": "acme.ops.alice", "effect": "allow" },
     { "from": "acme.dev.bob", "to": "acme.ops.alice", "effect": "deny" }`))
-	wantHeads(t, r, Warning, `p.json:8:5: warning: exception acme.dev.bob -> acme.ops.alice (allow): deny wins: the same pair is also denied, so this allow is dropped`)
+	wantHeads(t, r, Warning, `p.json:8:5: warning: allow acme.dev.bob -> acme.ops.alice: deny wins`)
 	if !r.Valid() {
 		t.Errorf("a warning made the file invalid")
 	}
@@ -357,7 +357,7 @@ func TestAllowDefeatedByDenyRuleWarns(t *testing.T) {
 	r := run(wrap(`    { "verbs": ["mail", "prompt"], "from": "ops", "to": "dev" },
     { "verbs": ["mail"], "from": "dev", "to": "ops", "effect": "deny" }`, `    { "from": "acme.dev.bob", "to": "acme.ops.alice", "effect": "allow" }`))
 	got := heads(r, Warning)
-	if len(got) != 1 || !strings.HasPrefix(got[0], `p.json:9:5: warning: exception acme.dev.bob -> acme.ops.alice (allow): an allow that a deny defeats: mail is denied by rule 2`) {
+	if len(got) != 1 || !strings.HasPrefix(got[0], `p.json:9:5: warning: allow acme.dev.bob -> acme.ops.alice: denied by rule 2`) {
 		t.Errorf("%v", got)
 	}
 	if !r.Valid() || r.Warnings != 1 {
@@ -505,8 +505,8 @@ func TestPolicyCheckEntryErrorHidesOnlyItsOwnField(t *testing.T) {
 	// A misspelt effect key hides the engine's effect problem only; a bad to is still its own error.
 	r := run(wrap("", `    { "from": "acme.ops.alice", "to": "nobody", "efect": "allow" }`))
 	wantHeads(t, r, Error,
-		`p.json:8:5: error: exception acme.ops.alice -> nobody: to: address "nobody" has 1 dot-separated parts: want exactly three (owner.group.name)`,
-		`p.json:8:49: error: exception acme.ops.alice -> nobody: unknown field "efect"; use "effect"`)
+		`p.json:8:5: error: acme.ops.alice -> nobody: to: address "nobody" has 1 dot-separated parts: want exactly three (owner.group.name)`,
+		`p.json:8:49: error: acme.ops.alice -> nobody: unknown field "efect"; use "effect"`)
 	// A non-object entry is one error.
 	r = run(wrap(`    "ops"`, ""))
 	if n := len(heads(r, Error)); n != 1 {

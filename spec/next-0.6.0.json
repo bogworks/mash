@@ -272,6 +272,98 @@
    "exit": 1,
    "issue": "#2314",
    "verbatim": true
+  },
+  {
+   "id": "policy-check-valid-summary",
+   "where": "mashctl policy check",
+   "case": "A valid file",
+   "text": "policy.json: valid, 0 errors, 0 warnings; not compared with the servers",
+   "stream": "stdout",
+   "exit": 0,
+   "issue": "#2421",
+   "verbatim": true,
+   "note": "Replaces contract line 824 (88 columns, with a trailing \"(plan does that)\"). The program prints this line today and it already fits; the trailing words are not added. Standing order 18: no line passes 80 columns."
+  },
+  {
+   "id": "policy-check-cross-owner",
+   "where": "mashctl policy check",
+   "case": "An exception that crosses owners",
+   "text": "bad.json:9:5: error: acme.ops.alice -> globex.ops.zoe: crosses owners; remove it",
+   "stream": "stderr",
+   "exit": 1,
+   "issue": "#2421",
+   "note": "Replaces contract line 929 (111 columns). An exception is named by its pair, without the word \"exception\"; the JSON entry keeps its full form. Standing order 18: no line passes 80 columns."
+  },
+  {
+   "id": "policy-check-rule-address",
+   "where": "mashctl policy check",
+   "case": "A full address in a rule",
+   "text": "bad.json:12:15: error: rule acme.ops -> dev: \"from\" is a group, not an address\nhint: exception: {\"from\":\"acme.ops.alice\",\"to\":\"acme.dev.bob\",\"effect\":\"allow\"}",
+   "stream": "stderr",
+   "exit": 1,
+   "issue": "#2421",
+   "note": "Replaces contract lines 931 (115 columns) and 932 (106). The hint stays one line and is one JSON example, as in ADR 0168. Standing order 18: no line passes 80 columns."
+  },
+  {
+   "id": "policy-check-warn-defeated",
+   "where": "mashctl policy check",
+   "case": "An allow that a deny rule defeats",
+   "text": "notes.json:13:5: warning: allow acme.dev.bob -> acme.ops.alice: denied by rule 3",
+   "stream": "stderr",
+   "exit": 0,
+   "issue": "#2421",
+   "note": "Replaces contract line 937 (112 columns); the program words it as rule N, as it counts the rules. The exception is named by its effect and pair. For an allow rule, the verbs come first (\"mail denied by rule 3\"). Standing order 18: no line passes 80 columns."
+  },
+  {
+   "id": "policy-check-warn-deny-wins",
+   "where": "mashctl policy check",
+   "case": "An allow and a deny of one pair",
+   "text": "notes.json:16:5: warning: allow acme.dev.bob -> acme.ops.alice: deny wins",
+   "stream": "stderr",
+   "exit": 0,
+   "issue": "#2421",
+   "note": "Replaces contract line 938 (103 columns). The program warns on the allow, which the deny drops; the old words were \"deny wins: the same pair is also denied, so this allow is dropped\". Standing order 18: no line passes 80 columns."
+  },
+  {
+   "id": "policy-show-pending-headline",
+   "where": "mashctl policy show",
+   "case": "A generation pending on some servers",
+   "text": "policy for owner acme: generation 2 pending on 1 of 2 servers (was 1)",
+   "stream": "stdout",
+   "exit": 0,
+   "issue": "#2421",
+   "verbatim": true,
+   "note": "Replaces contract line 999 (81 columns). With nothing in force before, the parenthesis reads \"(was none)\". Standing order 18: no line passes 80 columns."
+  },
+  {
+   "id": "policy-plan-no-server",
+   "where": "mashctl policy plan",
+   "case": "No server reachable",
+   "text": "error: no server reachable for acme: tried tls://nats1:4222 and tls://nats2:4222\nhint: to see what it compiles to: mashctl policy plan policy.json --offline",
+   "stream": "stderr",
+   "exit": 1,
+   "issue": "#2421",
+   "note": "Replaces contract lines 950 (105 columns) and 951 (81). The words \"owner\" and \"(from config.json)\" are gone: two server URLs leave no room for the source. Standing order 18: no line passes 80 columns."
+  },
+  {
+   "id": "policy-plan-offline-heading",
+   "where": "mashctl policy plan --offline",
+   "case": "The heading over the compiled lines",
+   "text": "policy.json compiles to these NATS lines, besides each endpoint's fixed ones:",
+   "stream": "stdout",
+   "exit": 0,
+   "issue": "#2421",
+   "note": "Replaces contract line 955 (85 columns). Only the heading line is given; the lines below it are unchanged. Standing order 18: no line passes 80 columns."
+  },
+  {
+   "id": "policy-apply-no-operator-key",
+   "where": "mashctl policy apply",
+   "case": "No operator key",
+   "text": "not applied: no operator key in ~/.config/mash/keys; nothing was changed\n  on a hosted account the provider holds that key, and there is no policy\nhint: add \"operator_key\" to your setup file, then: mashctl init --config FILE",
+   "stream": "stderr",
+   "exit": 1,
+   "issue": "#2421",
+   "note": "Replaces contract lines 1013 (104 columns) and 1015 (98); the middle line is the contract's, unchanged. The code does not print this stop yet. The folder is shown, not the file name, so the path has room to vary. Standing order 18: no line passes 80 columns."
   }
  ],
  "rules_next": []

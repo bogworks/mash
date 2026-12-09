@@ -32,7 +32,7 @@ func Summary(errors, warnings, notes int) string {
 const (
 	reasonStatedTwice  = "stated twice; the second is ignored"
 	reasonDefaultAllow = "is open by default; this allow states the default and changes nothing"
-	reasonDenyWins     = "deny wins: the same pair is also denied, so this allow is dropped"
+	reasonDenyWins     = "deny wins"
 	reasonDenyNothing  = "nothing is open between this pair, so this deny changes nothing"
 	reasonRuleDenied   = "a deny rule already denies this pair, so this deny changes nothing"
 )
