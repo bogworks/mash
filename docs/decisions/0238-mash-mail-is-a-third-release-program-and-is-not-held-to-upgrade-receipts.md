@@ -1,17 +1,14 @@
 ---
 status: accepted
 date: 2026-12-09
-decision-makers: mash maintainer, through contract mash-mail-mode r3 and the mash lead (mail #846)
+decision-makers: mash maintainer, through contract mash-mail-mode r3
 ---
 
 # mash-mail is a third release program and is not held to upgrade receipts
 
-Amends: ADR-0237
-
 ## Context and Problem Statement
 
-[ADR 0237](0237-mash-mail-is-a-separate-diagnostic-program-on-the-endpoint-library.md) adds `mash-mail`, and the lead
-wants it in the 0.6.4 downloads. A release carried eight binaries (`mash` and `mashctl` for four targets). How does
+ADR 0237 (PR #2450) adds `mash-mail`, and it is to be in the 0.6.4 downloads. A release carried eight binaries (`mash` and `mashctl` for four targets). How does
 `mash-mail` ship, and is it held to the upgrade proof that compares each binary with the previous release's?
 
 ## Decision Drivers
