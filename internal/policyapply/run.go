@@ -152,7 +152,8 @@ type CommitSizeChecker interface {
 // PendingSizeChecker is a Ledger that can tell whether the pending value that SetPendingDetail would write (the
 // record, the list set and the received bytes, plus the JWT) fits its limit. Apply calls it at the plan stage, with an
 // empty JWT, so that a file whose received bytes alone make the pending value too large is refused, by a dry run too,
-// before the lock and any push. KVLedger is one.
+// before the lock and any push. Run also calls it before a retry's first push, with the real re-signed JWT, because
+// a retry writes no pending record before the push and the JWT can have grown. KVLedger is one.
 type PendingSizeChecker interface {
 	// CheckPendingSize returns an error wrapping ErrValueTooLarge when SetPendingDetail(rec, jwt, ls, received)
 	// would. With an empty JWT it is a lower bound: it counts the record, the list set and the received bytes, and
@@ -696,18 +697,39 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 	if err := apply.CheckBeforePush(tok, in.Account, in.Trust); err != nil {
 		return Status{}, err // nothing was pushed
 	}
-	setPending := func(jwt string) error {
-		if pl, ok := in.Ledger.(PendingListSetLedger); ok {
-			if hasPend {
-				// A retry keeps the stored list set and received bytes: only the JWT is updated, so the retry's
-				// (possibly larger) received bytes cannot fail the size check after the servers were pushed.
-				if sls, srcv, sok, err := pl.PendingListSet(); err != nil {
-					return err
-				} else if sok {
-					return pl.SetPendingDetail(pend, jwt, sls, srcv)
+	// pendingValue is what setPending writes besides the JWT: the record, the list set and the received bytes. A
+	// retry keeps the stored list set and received bytes (only the JWT is updated), so the retry's possibly larger
+	// received bytes cannot fail the size check after the servers were pushed. The stored set is read once.
+	var (
+		pvLoaded bool
+		pvStored bool // the pending record has a stored list set
+		pvRec    listset.Record
+		pvLS     listset.ListSet
+		pvRcv    []byte
+	)
+	pendingValue := func() (listset.Record, listset.ListSet, []byte, error) {
+		if !pvLoaded {
+			pvRec, pvLS, pvRcv = rec, in.ListSet, in.Received
+			if pl, ok := in.Ledger.(PendingListSetLedger); ok && hasPend {
+				sls, srcv, sok, err := pl.PendingListSet()
+				if err != nil {
+					return listset.Record{}, listset.ListSet{}, nil, err
+				}
+				if sok {
+					pvRec, pvLS, pvRcv, pvStored = pend, sls, srcv, true
 				}
 			}
-			return pl.SetPendingDetail(rec, jwt, in.ListSet, in.Received)
+			pvLoaded = true
+		}
+		return pvRec, pvLS, pvRcv, nil
+	}
+	setPending := func(jwt string) error {
+		if pl, ok := in.Ledger.(PendingListSetLedger); ok {
+			prec, pls, prcv, err := pendingValue()
+			if err != nil {
+				return err
+			}
+			return pl.SetPendingDetail(prec, jwt, pls, prcv)
 		}
 		if pl, ok := in.Ledger.(PendingJWTLedger); ok {
 			return pl.SetPendingJWT(rec, jwt)
@@ -745,6 +767,19 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 	if !hasPend {
 		if err := setPending(tok); err != nil {
 			return Status{}, fmt.Errorf("record generation %d as pending before pushing it: %w", rec.Generation, err)
+		}
+	} else if sc, ok := in.Ledger.(PendingSizeChecker); ok {
+		// A retry writes nothing before the push, and the re-signed JWT can be larger than the stored one (the
+		// account JWT gained revocations): check the exact value now, so that a pending record that could not be
+		// written after the push is refused before it.
+		// A pending record with no stored list set (one written before they were kept) is not checked: its
+		// value would be built from this request's bytes, which the plan stage and a successful retry accept.
+		prec, pls, prcv, err := pendingValue()
+		if err == nil && pvStored {
+			err = sc.CheckPendingSize(prec, tok, pls, prcv)
+		}
+		if err != nil {
+			return Status{}, fmt.Errorf("generation %d is pending and its re-signed JWT would not fit the pending value: %w (nothing was pushed)", rec.Generation, err)
 		}
 	}
 	acked := map[string]bool{}

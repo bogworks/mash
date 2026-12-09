@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1172,6 +1175,89 @@ func TestApplyRetryPartialKeepsStoredPendingBytes(t *testing.T) {
 	_, got, ok, err := l.PendingListSet()
 	if err != nil || !ok || string(got) != "bytes-2" {
 		t.Fatalf("stored received bytes = %d bytes %v %v, want the original bytes-2", len(got), ok, err)
+	}
+}
+
+// retryJWTSizeSetup seeds a pending generation with a short stored JWT, then returns a ledger whose limit is
+// slack bytes above the stored value; a negative slack lowers the limit after seeding, to the value without a JWT plus -slack bytes, which stands for a re-signed JWT larger than the stored one, the request to retry it, and the pending record.
+func retryJWTSizeSetup(t *testing.T, slack int) (*KVLedger, *world, ApplyDeps, ApplyRequest, listset.Record) {
+	t.Helper()
+	e := newKVEnv(t)
+	w, _, deps := applyWorld(t)
+	set := set1()
+	if err := e.ledger(KVLedgerOptions{}).CompareAndCommitDetail(0, w.rec1(), InForceDetail{JWT: w.j1, ListSet: &set}); err != nil {
+		t.Fatal(err)
+	}
+	big := e.ledger(KVLedgerOptions{})
+	base, err := big.InForce()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls := set2()
+	ls.Base = base.Generation
+	rec, _, err := listset.Accept(base, ls, []byte("bytes-2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Padded so that the pending value is the largest the ledger holds and sets the limit.
+	stored := append([]byte("bytes-2"), make([]byte, 6000)...)
+	if err := big.SetPendingDetail(rec, w.j1, ls, stored); err != nil {
+		t.Fatal(err)
+	}
+	// The size of the stored value with the short JWT, read from a refusal at a limit of one byte.
+	cerr := e.ledger(KVLedgerOptions{MaxValue: 1}).CheckPendingSize(rec, w.j1, ls, stored)
+	m := regexp.MustCompile(`would be (\d+) bytes`).FindStringSubmatch(fmt.Sprint(cerr))
+	if m == nil {
+		t.Fatalf("no size in %v", cerr)
+	}
+	n, _ := strconv.Atoi(m[1])
+	st, err := e.kv.Get(context.Background(), StatusKey(kvAccount))
+	if err != nil {
+		t.Fatal(err)
+	}
+	max := n + slack
+	if slack < 0 {
+		max = n - len(w.j1) - slack // room for the record and bytes, and -slack bytes of JWT
+	}
+	if v := len(st.Value()); v > max {
+		max = v
+	}
+	l := e.ledger(KVLedgerOptions{MaxValue: max})
+	deps.Ledger = l
+	return l, w, deps, applyReq(), rec
+}
+
+func TestApplyRetryRefusesBeforePushWhenReSignedJWTDoesNotFit(t *testing.T) {
+	l, w, deps, req, rec := retryJWTSizeSetup(t, -10)
+	w.prober.allow["s1"] = true
+	_, err := Apply(context.Background(), req, deps)
+	if !errors.Is(err, ErrValueTooLarge) {
+		t.Fatalf("retry err = %v, want ErrValueTooLarge", err)
+	}
+	if !strings.Contains(err.Error(), "nothing was pushed") {
+		t.Fatalf("err = %v, want it to say nothing was pushed", err)
+	}
+	if len(w.cluster.pushes) != 0 {
+		t.Fatalf("%d pushes, want none", len(w.cluster.pushes))
+	}
+	pend, has, err := l.Pending()
+	if err != nil || !has || pend != rec {
+		t.Fatalf("pending = %+v %v %v, want unchanged %+v", pend, has, err, rec)
+	}
+	if j, err := l.PendingJWT(); err != nil || j != w.j1 {
+		t.Fatalf("pending JWT = %q %v, want the stored one", j, err)
+	}
+}
+
+func TestApplyRetryProceedsWhenReSignedJWTFits(t *testing.T) {
+	_, w, deps, req, _ := retryJWTSizeSetup(t, 100000)
+	w.prober.allow["s1"] = true
+	_, err := Apply(context.Background(), req, deps)
+	if errors.Is(err, ErrValueTooLarge) {
+		t.Fatalf("retry refused for size: %v", err)
+	}
+	if len(w.cluster.pushes) == 0 {
+		t.Fatal("nothing was pushed")
 	}
 }
 
