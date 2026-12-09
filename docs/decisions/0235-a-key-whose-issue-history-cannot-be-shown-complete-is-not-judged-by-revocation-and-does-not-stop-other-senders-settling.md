@@ -36,7 +36,8 @@ which does not use issue times. What does an incomplete history settle?
 ## Decision Outcome
 
 Chosen option: the first. The issue record is read with each key's greatest issue time over its complete history. A key
-whose history is incomplete, capped, or absent from the history read gets no issue time, which settling reads as "cannot
+whose history is incomplete, capped, or absent from the history read, or has a revision whose issued_at is missing or
+malformed (#2367), gets no issue time, which settling reads as "cannot
 be judged": its sender is not settled by revocation, and still may be settled by a dropped signer (ADR 0233). A read
 error other than these fails the read, and nothing settles. This is the same fail-closed reading of ADR 0126 applied to
 the one key and its sender, not to the others.
@@ -50,8 +51,8 @@ the one key and its sender, not to the others.
 
 ### Confirmation
 
-`TestAdminIssueRecordAllHistory` in `internal/policyapply` (greatest time; an incomplete, capped or absent history gives
-no issue time for that key only; another read error fails the read), `TestSettledSendersRevocation` and
+`TestAdminIssueRecordAllHistory` in `internal/policyapply` (greatest time; an incomplete, capped, absent or malformed-issued_at
+history gives no issue time for that key only; another read error fails the read), `TestSettledSendersRevocation` and
 `TestSettledSendersSignerGone` in `internal/policyserve`.
 
 ## Pros and Cons of the Options
