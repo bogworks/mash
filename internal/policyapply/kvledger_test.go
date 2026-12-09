@@ -1086,3 +1086,80 @@ func TestKVLedgerInForceViewAndStatusNoListSet(t *testing.T) {
 		t.Fatalf("ok=%v err=%v", ok, err)
 	}
 }
+
+func TestAdminIssueRecordAllHistory(t *testing.T) {
+	ctx := context.Background()
+	t1 := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
+	t2 := t1.Add(time.Hour)
+	mk := func() *fakeIssued {
+		f := &fakeIssued{}
+		r := NewAdminIssueRecord(f)
+		// The later issue first, then a reissue that carries an earlier time (a clock rollback).
+		for _, at := range []time.Time{t2, t1} {
+			if err := r.Add(ctx, IssueEntry{Address: "foo.c.core", PublicKey: "UA", Purpose: PurposeProbe, IssuedAt: at}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return f
+	}
+	t.Run("greatest time of the history", func(t *testing.T) {
+		got, err := NewAdminIssueRecord(mk()).AllHistory(ctx)
+		if err != nil || len(got) != 1 {
+			t.Fatalf("%v, %+v", err, got)
+		}
+		if !got[0].IssuedAt.Equal(t2) {
+			t.Errorf("IssuedAt %v, want %v", got[0].IssuedAt, t2)
+		}
+		all, _ := NewAdminIssueRecord(mk()).All(ctx)
+		if !all[0].IssuedAt.Equal(t1) {
+			t.Errorf("All changed: %v", all[0].IssuedAt)
+		}
+	})
+	t.Run("incomplete history cannot be judged, others still are", func(t *testing.T) {
+		f := mk()
+		r := NewAdminIssueRecord(f)
+		if err := r.Add(ctx, IssueEntry{Address: "foo.c.other", PublicKey: "UB", Purpose: PurposeProbe, IssuedAt: t2}); err != nil {
+			t.Fatal(err)
+		}
+		f.histErr = map[string]error{"UA": &admin.IncompleteHistoryError{Key: "UA", Retained: 2}}
+		got, err := r.AllHistory(ctx)
+		if err != nil || len(got) != 2 {
+			t.Fatalf("%v, %+v", err, got)
+		}
+		for _, e := range got {
+			switch e.PublicKey {
+			case "UA":
+				if !e.IssuedAt.IsZero() {
+					t.Errorf("UA IssuedAt %v, want zero (cannot be judged)", e.IssuedAt)
+				}
+			case "UB":
+				if !e.IssuedAt.Equal(t2) {
+					t.Errorf("UB IssuedAt %v, want %v", e.IssuedAt, t2)
+				}
+			}
+		}
+	})
+	t.Run("truncated cannot be judged", func(t *testing.T) {
+		f := mk()
+		f.truncated = map[string]bool{"UA": true}
+		got, err := NewAdminIssueRecord(f).AllHistory(ctx)
+		if err != nil || len(got) != 1 || !got[0].IssuedAt.IsZero() {
+			t.Errorf("%v, %+v", err, got)
+		}
+	})
+	t.Run("another read error fails the read", func(t *testing.T) {
+		f := mk()
+		f.histErr = map[string]error{"UA": errors.New("boom")}
+		if _, err := NewAdminIssueRecord(f).AllHistory(ctx); err == nil {
+			t.Error("a read error returned no error")
+		}
+	})
+	t.Run("not in history", func(t *testing.T) {
+		f := mk()
+		f.hist = nil
+		got, err := NewAdminIssueRecord(f).AllHistory(ctx)
+		if err != nil || len(got) != 1 || !got[0].IssuedAt.IsZero() {
+			t.Errorf("%v, %+v (a key with no history cannot be shown complete: no issue time)", err, got)
+		}
+	})
+}
