@@ -510,13 +510,17 @@ func TestPolicyCheckPrintsTheContractExamples(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, c := range []struct{ file, body string }{{"bad.json", contractBadFile}, {"notes.json", contractNotesFile}} {
+	for _, c := range []struct {
+		file, body string
+		code       int
+	}{{"bad.json", contractBadFile, 1}, {"notes.json", contractNotesFile, 0}} {
 		p := newPolicyEnv(t)
 		p.file(c.file, c.body)
-		out, errb, _ := p.run("policy", "check", c.file)
+		out, errb, code := p.run("policy", "check", c.file)
 		got := strings.Split(strings.TrimRight(errb+out, "\n"), "\n")
 		want := contractExample(t, contractPath, c.file)
-		if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		// the diagnostics go to stderr and the one summary line to stdout; the exit codes are the headings'
+		if code != c.code || strings.Count(out, "\n") != 1 || strings.Join(got, "\n") != strings.Join(want, "\n") {
 			t.Errorf("%s: the program prints\n%s\nthe contract shows\n%s", c.file, strings.Join(got, "\n"), strings.Join(want, "\n"))
 		}
 	}
