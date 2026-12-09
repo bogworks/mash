@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"slices"
 	"sort"
 	"strings"
@@ -219,12 +218,12 @@ func planServers(file string, res policycheck.Result, low *policycheck.Lowering,
 	// A file with the content in force is not a change: apply proves the generation again and writes no JWT
 	// (REQ-011), so no size limit applies to it, even one that has fallen below the estimate since (#2363).
 	unchanged := prevC != nil && listset.DigestCompiled(prevC) == listset.DigestCompiled(nextC)
-	dryLimits := limits
+	var plan listset.Plan
 	if unchanged {
-		// DryRun with no servers checks the nats-server defaults, so say plainly that nothing limits this file.
-		dryLimits = []listset.ServerLimits{{Server: "unchanged", MaxConnectLine: math.MaxInt32, MaxAccountJWT: math.MaxInt32}}
+		plan = listset.DryRunUnchanged(inForce, next)
+	} else {
+		plan = listset.DryRun(inForce, next, limits)
 	}
-	plan := listset.DryRun(inForce, next, dryLimits)
 	loc := newEntryLocator(low)
 	if ap != nil {
 		ap.cfg, ap.next, ap.inForceGen, ap.loc = cfg, next, inForceGen, loc
