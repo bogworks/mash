@@ -93,6 +93,14 @@ queue_rules:
       - or:
           - check-success = @github-actions/lint
           - check-skipped = @github-actions/lint
+      # changelog-notes (lint.yml): the release-notes check, required in both queues because a release-prep pull request is docs-only
+      # (CHANGELOG.md, docs/release-notes/) and takes the docs queue. The job has no needs, so it always reports; it passes at once when
+      # the diff touches none of its paths. Skipped and neutral are accepted beside success: a cancelled run skips the job (the lint
+      # group's reason). Queue entry only: the batch commit already holds every pull request's notes, so merge_conditions stay as they are.
+      - or:
+          - check-success = @github-actions/changelog-notes
+          - check-neutral = @github-actions/changelog-notes
+          - check-skipped = @github-actions/changelog-notes
       - check-success = medium-dispositions # every codex medium answered in Review-Dispositions; docs-only and no-review heads report success
     merge_conditions:
       - check-success = @github-actions/pr-check
@@ -131,6 +139,14 @@ queue_rules:
       # lint (lint.yml): a code pull request needs it to pass; a skipped lint is not accepted here (a cancelled run also skips the job,
       # codex H1). Only the docs queue, which takes docs-only pull requests alone, accepts a skipped lint.
       - check-success = @github-actions/lint
+      # changelog-notes (lint.yml): the release-notes check, required in both queues (see the docs queue) because a release-prep pull request is docs-only
+      # (CHANGELOG.md, docs/release-notes/) and takes the docs queue. The job has no needs, so it always reports; it passes at once when
+      # the diff touches none of its paths. Skipped and neutral are accepted beside success: a cancelled run skips the job (the lint
+      # group's reason). Queue entry only: the batch commit already holds every pull request's notes, so merge_conditions stay as they are.
+      - or:
+          - check-success = @github-actions/changelog-notes
+          - check-neutral = @github-actions/changelog-notes
+          - check-skipped = @github-actions/changelog-notes
       - check-success = medium-dispositions
     # To merge (evaluated on the queue branch's run of the exact combination): pr-check again, since a batch's
     # combined code can break what each pull request passed alone. It needs test (both OSes) and reproducible.

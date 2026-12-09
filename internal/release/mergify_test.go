@@ -170,10 +170,11 @@ func TestMergify_entryNeedsNoApproval(t *testing.T) {
 	m := loadMergify(t)
 	plain, ors := splitConditions(t, queueRule(t, m, "default").QueueConditions)
 	// the exception-path group, and the size group beside it (a pull request GitHub cannot list whole needs the label too)
-	if len(ors) != 2 || len(ors[0]) != 2 || ors[0][1] != "label = lead-approved" || !strings.HasPrefix(ors[0][0], "-files ~= ") ||
+	if len(ors) != 3 || len(ors[0]) != 2 || ors[0][1] != "label = lead-approved" || !strings.HasPrefix(ors[0][0], "-files ~= ") ||
 		len(ors[1]) != 2 || ors[1][0] != "#files < 3000" || ors[1][1] != "label = lead-approved" {
-		t.Errorf("queue_conditions or groups = %v, want the exception-path group and the #files < 3000 group (ADR 0182)", ors)
+		t.Errorf("queue_conditions or groups = %v, want the exception-path group, the #files < 3000 group (ADR 0182), then the changelog-notes group", ors)
 	}
+	wantNotes(t, ors, 2, "default")
 	hasLint := false
 	for _, c := range plain {
 		hasLint = hasLint || c == "check-success = "+actionsApp+"lint"
@@ -547,10 +548,11 @@ func TestMergify_docsQueue(t *testing.T) {
 	}
 	d := queueRule(t, m, "docs")
 	plain, ors := splitConditions(t, d.QueueConditions)
-	if len(ors) != 2 || len(ors[0]) != 2 || ors[0][1] != "label = lead-approved" || !strings.HasPrefix(ors[0][0], "-files ~= ") {
-		t.Errorf("the docs queue or groups = %v, want the exception-path group (ADR 0182), then the lint group", ors)
+	if len(ors) != 3 || len(ors[0]) != 2 || ors[0][1] != "label = lead-approved" || !strings.HasPrefix(ors[0][0], "-files ~= ") {
+		t.Errorf("the docs queue or groups = %v, want the exception-path group (ADR 0182), then the lint group, then the changelog-notes group", ors)
 	}
 	wantLint(t, ors, 1, "docs")
+	wantNotes(t, ors, 2, "docs")
 	re := docsQueueRegex(t, m)
 	want := []string{"base = main", "-draft", "-conflict", "label != hold", `#files >= 1`, `#files < 300`, "-files ~= " + re,
 		"check-success = @github-actions/pr-check", "check-success = @github-actions/adr-lint", "check-success = @github-actions/label-reset", "check-success = medium-dispositions"}
@@ -846,6 +848,19 @@ func wantLint(t *testing.T, ors [][]string, i int, queue string) {
 	}
 	if n := load(t, "lint.yml").Jobs["lint"].Name; n != "lint" {
 		t.Errorf("lint.yml job lint is named %q, want the check name lint", n)
+	}
+}
+
+// changelog-notes (lint.yml) is a queue condition of both queues: a release-prep pull request is docs-only and takes the docs queue. The job always
+// reports (it passes at once when the diff touches none of its paths), and a cancelled run skips it, so the group is success, neutral or skipped.
+func wantNotes(t *testing.T, ors [][]string, i int, queue string) {
+	t.Helper()
+	want := []string{"check-success = " + actionsApp + "changelog-notes", "check-neutral = " + actionsApp + "changelog-notes", "check-skipped = " + actionsApp + "changelog-notes"}
+	if len(ors) <= i || !reflect.DeepEqual(ors[i], want) {
+		t.Errorf("%s queue or groups = %v, want %v at %d", queue, ors, want, i)
+	}
+	if n := load(t, "lint.yml").Jobs["changelog-notes"].Name; n != "changelog-notes" {
+		t.Errorf("lint.yml job changelog-notes is named %q, want the check name changelog-notes", n)
 	}
 }
 
