@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# The release-notes path of the draft job (release.yml), run on every released CHANGELOG.md section instead of only at a
+# tag push, so a bad entry fails the pull request that adds it and not the release.
+#   ci-changelog-notes [CHANGELOG.md]
+# For each `## [X.Y.Z] - date` heading with X.Y.Z >= 0.5.7 (the version from which release.yml runs check-entry) it builds the
+# release page (`changelog release-page`), holds the change log entry to the rubric (`check-entry`), appends the "Full
+# changes" compare line as release.yml does, and applies `check-notes`. The previous version is the highest one in the
+# change log strictly below X.Y.Z, not a git tag, so this works on a shallow clone. One line per version: ok, or the
+# errors. Exit 1 if any version fails. Run from the repository root; temp files go to $RUNNER_TEMP (or a new mktemp -d)
+# and are left for the runner to clean.
+set -euo pipefail
+
+cl=${1:-CHANGELOG.md}
+[ -f "$cl" ] || { echo "ci-changelog-notes: $cl not found (run from the repository root)" >&2; exit 2; }
+first=0.5.7
+tmp=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/ci-changelog-notes.XXXXXX")
+go build -o "$tmp/changelog" ./scripts/changelog
+
+versions=$(sed -n 's/^## \[\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)\] - .*/\1/p' "$cl" | sort -Vu)
+[ -n "$versions" ] || { echo "ci-changelog-notes: $cl has no released version section (## [X.Y.Z] - date)" >&2; exit 2; }
+
+server=${GITHUB_SERVER_URL:-https://github.com}
+repo=${GITHUB_REPOSITORY:-bogworks/mash}
+fail=0
+while read -r v; do
+  [ "$(printf '%s\n%s\n' "$v" "$first" | sort -V | head -n 1)" = "$first" ] || continue
+  prev=$(printf '%s\n' "$versions" | awk -v v="$v" '$0 == v { exit } { p = $0 } END { print p }')
+  page=$tmp/$v.md
+  out=$tmp/$v.out
+  if {
+    "$tmp/changelog" release-page --version "$v" --changelog "$cl" > "$page" &&
+      "$tmp/changelog" check-entry --version "$v" --changelog "$cl" &&
+      if [ -n "$prev" ]; then
+        printf '\nFull changes: [v%s...v%s](%s/%s/compare/v%s...v%s)\n' "$prev" "$v" "$server" "$repo" "$prev" "$v" >> "$page"
+        "$tmp/changelog" check-notes "$page" --version "$v" --prev "$prev" --changelog "$cl"
+      else
+        "$tmp/changelog" check-notes "$page"
+      fi
+  } > "$out" 2>&1; then
+    echo "$v: ok"
+  else
+    fail=1
+    echo "$v: FAILED"
+    sed 's/^/    /' "$out"
+  fi
+done <<< "$versions"
+exit "$fail"

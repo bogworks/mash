@@ -85,3 +85,33 @@ jobs:
         run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
       - name: staticcheck, policy tag
         run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 -tags policy ./cmd/mashctl/ ./internal/policycheck/ ./internal/features/
+  # The release-notes path of release.yml's draft job (release-page, check-entry, check-notes), on every released section, so
+  # a bad change log entry fails its pull request and not the tag push. Not behind the changes job: a release-prep PR is
+  # docs-only, and lint skips those. It always reports (a skip is a success), so a required check never stalls. A pull request
+  # runs the script only when its diff touches what the script reads or is.
+  changelog-notes:
+    name: changelog-notes
+    timeout-minutes: 15
+    runs-on: ${{ startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'mergify[bot]' && fromJSON('["self-hosted","mash-queue"]') || fromJSON('["self-hosted","rh-linux"]') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Release notes check on every released section
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = pull_request ]; then
+            files="$(git diff --no-renames --name-only "$BASE"...HEAD)"
+            if ! grep -qE '^"?(CHANGELOG\.md|docs/release-notes/|scripts/changelog/|internal/releasenotes/|scripts/ci-changelog-notes|\.github/workflows/lint\.yml)' <<<"$files"; then
+              echo "skipped: the diff against the base touches none of CHANGELOG.md, docs/release-notes/, scripts/changelog/, internal/releasenotes/, scripts/ci-changelog-notes, .github/workflows/lint.yml"
+              exit 0
+            fi
+          fi
+          bash scripts/ci-changelog-notes

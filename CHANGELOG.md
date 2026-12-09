@@ -6,6 +6,8 @@ All notable user-facing changes to mash are recorded here. The format follows [K
 
 ## [0.6.3] - 2026-12-11
 
+Tagged but not published; these changes ship in 0.6.4.
+
 ### Summary
 
 **mash 0.6.3 is a quiet release: `mash inbox` and `mash read` reach a credential delivery buried under ordinary mail, mail from a deleted sender stays readable, and `mash status`, `mash doctor` and `mashctl` say more clearly what they mean.** Nothing changes in your endpoints, keys or mail, and nothing in it needs a change from you. One setting is new: an experimental-features switch, off by default, with nothing in it you need. Every download has a build attestation and the release tag is signed; verify them before you run anything. Known limits are listed under Known issues in the release notes.
@@ -54,7 +56,7 @@ There is nothing you must do if you run 0.6.2: no endpoint, key or mail changes.
 - **`mashctl endpoint inbox` keeps its summary line under 80 columns.** With a large mailbox or a long address the line, such as `1010 messages for acme.dev.alice, 1010 not delivered, 1000+ refused as malformed.`, ran past 80 columns; it now continues on an indented second line (and a third for a very long address) when it would not fit, and so does the `No messages for` line of an empty mailbox ([#2083](https://github.com/bogworks/mash/issues/2083)).
 - **`mashctl endpoint inbox --json` says that `refused` is a lower bound when `refused_capped` is true.** The reference now states that a script must read `refused_capped` together with `refused`: when it is true, older messages were not counted, so at least that many are refused. ([#2116](https://github.com/bogworks/mash/pull/2116))
 - **A prompt the server refuses now fails at once.** `mash prompt` to an endpoint your credentials may not prompt reports "refused by policy: you may not prompt ..." immediately, instead of waiting a minute and ending with "no reply chunk ... timeout". ([#2272](https://github.com/bogworks/mash/pull/2272))
-- **With the experimental events feature, one `events/poll` no longer reads the whole inbox when much of it is deleted or forged mail.** It reads at most 800 stored messages, four times the most one poll may return. It can then return fewer events, even none, with `hasMore` set, and the next poll carries on from its cursor. ([#2205](https://github.com/bogworks/mash/issues/2205), [#2431](https://github.com/bogworks/mash/pull/2431))
+- **With the experimental events feature, one `events/poll` no longer reads the whole inbox when much of it is deleted or forged mail.** It reads at most 800 stored messages, four times the most one poll may return. It can then return fewer events, even none, with `hasMore` set, and the next poll carries on from its cursor. ([#2431](https://github.com/bogworks/mash/pull/2431))
 - **A host-name mismatch in a TLS error now says to use a name the server's certificate lists.** It used to end with advice to set `ca`, which does not fix it. ([#2266](https://github.com/bogworks/mash/issues/2266))
 - **The local NATS setup script's `--start` no longer stops a running server whose sign-in check fails.** It reports the error, leaves the server running and exits 1. ([#2267](https://github.com/bogworks/mash/issues/2267))
 
