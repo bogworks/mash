@@ -256,13 +256,12 @@ func doctorChecks(rep *doctorReport, env func(string) string, lookup config.Look
 	switch {
 	case err != nil:
 		why = oneLine(err.Error())
-	case cfg.URL == "":
-		why = "no server is configured"
-		fix = "" // the setup file does not exist yet for a newcomer, and what makes it depends: no one command to print
+	case notSetUp(cfg):
+		why, fix = "mash is not set up here", setupFix
 	case cfg.AdminCreds == "":
 		why = "no admin_creds in the configuration"
 	case cfg.Owner == "":
-		why = "no owner in the configuration"
+		why, fix = "no owner in the configuration", setupFix
 	}
 	if why != "" {
 		rep.add("config", stateFail, why, fix)

@@ -464,7 +464,7 @@ func TestEndpointCreateRefusals(t *testing.T) {
 	jf := filepath.Join(out, "n.join")
 	for _, args := range [][]string{{}, {"--out", jf}} {
 		so, se, code = h.run(append([]string{"endpoint", "create", ad("noserver").String()}, args...)...)
-		if code != 1 || so != "" || !strings.HasPrefix(se, "error: no server is configured\nhint: mashctl endpoint create ") {
+		if code != 1 || so != "" || se != "error: mash is not set up here; nothing was changed\nhint: mashctl init --config mash-setup.yaml\n" {
 			t.Errorf("no server %v: %d %q %q", args, code, so, se)
 		}
 	}

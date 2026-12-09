@@ -45,8 +45,8 @@ stdout:
 == create_no_server
 exit 1
 stderr:
-error: no server is configured
-hint: mashctl endpoint create o.g.a --server URL
+error: mash is not set up here; nothing was changed
+hint: mashctl init --config mash-setup.yaml
 stdout:
 == create_no_config_dir
 exit 1

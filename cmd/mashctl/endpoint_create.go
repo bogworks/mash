@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nkeys"
@@ -129,10 +130,10 @@ func epLoadTarget(verb string, in *epInput, env func(string) string, lookup conf
 	t := epTarget{addr: in.addr}
 	cfg, err := loadCtlConfig(env, lookup, true)
 	if err != nil {
-		if errors.Is(err, config.ErrNoURL) {
-			return t, cliframe.Failf("no server is configured").WithHint("mashctl endpoint " + verb + " " + in.addr.String() + " --server URL")
-		}
 		return t, failErr(err)
+	}
+	if e := notSetUpErr(cfg, true); e != nil {
+		return t, e
 	}
 	t.cfg = cfg
 	t.nextEnvPrefix = nextEnvPrefix(cfg, env)
@@ -253,9 +254,9 @@ func epPrint(w io.Writer, verb string, t epTarget, res epResult, detail, jsonOut
 		fmt.Fprintln(w, headName("Would reissue credentials for", name))
 		return
 	case verb == "create":
-		fmt.Fprintln(w, headName("Created endpoint", name))
+		fmt.Fprintln(w, headNameOwner("Created endpoint", t))
 	default:
-		fmt.Fprintln(w, headName("Reissued credentials for", name))
+		fmt.Fprintln(w, headNameOwner("Reissued credentials for", t))
 	}
 	var rows []cliframe.Row
 	if t.join {
@@ -276,6 +277,24 @@ func epPrint(w io.Writer, verb string, t epTarget, res epResult, detail, jsonOut
 	if len(rows) > 0 {
 		fmt.Fprintln(w, cliframe.Block(rows...))
 	}
+}
+
+// headNameOwner is headName for the address of t, and when its owner is not the configured one, the line says so:
+// `Created endpoint other.demo.dave (owner other, not your default acme)`. The name moves to a second line when the whole would pass
+// 80 columns, and the note to a third when the name takes the second. An owner the same as the configured one, or none configured, prints as headName does.
+func headNameOwner(head string, t epTarget) string {
+	name := t.addr.String()
+	if t.cfg.Owner == "" || t.addr.Owner == t.cfg.Owner {
+		return headName(head, name)
+	}
+	note := "(owner " + t.addr.Owner + ", not your default " + t.cfg.Owner + ")"
+	switch {
+	case utf8.RuneCountInString(head+" "+name+" "+note) <= cliframe.FoldWidth:
+		return head + " " + name + " " + note
+	case utf8.RuneCountInString("  "+name+" "+note) <= cliframe.FoldWidth:
+		return head + "\n  " + name + " " + note
+	}
+	return headName(head, name) + "\n  " + note // a very long name: the note is the third line
 }
 
 // runEndpointCreate is `mashctl endpoint create`.

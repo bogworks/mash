@@ -412,6 +412,20 @@
      {
       "name": "x-today",
       "value": "New in 0.5.6."
+     },
+     {
+      "name": "x-output-next",
+      "value": [
+       {
+        "case": "No server is configured",
+        "text": "error: mash is not set up here\nhint: mashctl init --config mash-setup.yaml",
+        "stream": "stderr",
+        "exit": 1,
+        "issue": "#1097",
+        "note": "The same words in every verb that needs configuration: status, doctor, endpoint list, show, create, reissue, delete, set, unset, suspend, resume, inbox and limits apply (init does not need it). The hint is the command to run once mash-setup.yaml exists. A verb that changes something adds \"; nothing was changed\". With --json: {\"error\":\"mash is not set up here\",\"hint\":\"mashctl init --config mash-setup.yaml\"} on stdout, exit 1. A config.json that exists but names no owner is a different case (error: config.json has no \"owner\", the same hint); that one is not \"not set up\".",
+        "replaces": "No server is configured"
+       }
+      ]
      }
     ]
    },
@@ -611,6 +625,16 @@
         "issue": "#1393",
         "note": "ADR 0168 (REQ-006, Gate 1 ruling): a hint is a command that fixes the problem, or there is no hint. mashctl has no command that revokes a user it did not issue, so there is no hint; the keys FAIL row says what is wrong. v0.5.8 printed 'hint: revoke it with the tool that issued it (mashctl revokes only its own)' on stderr.",
         "replaces": "--audit-users finds a user mashctl did not issue"
+       },
+       {
+        "case": "No server is configured",
+        "text": "config     FAIL  mash is not set up here\nserver     skip  needs the config\nsign-in    skip  needs the server\nstorage    skip  needs sign-in\nendpoints  skip  needs the storage\nkeys       skip  needs sign-in\n\n1 problem.\nhint: mashctl init --config mash-setup.yaml",
+        "stream": "stdout",
+        "exit": 1,
+        "issue": "#1100",
+        "note": "The config row says the same as status and every other verb, and carries the fix: the hint on stderr and \"fix\" in --json are mashctl init --config mash-setup.yaml (they were absent). The later rows stay skip.",
+        "replaces": "No server is configured",
+        "verbatim": true
        }
       ]
      }
@@ -981,6 +1005,27 @@
        {
         "name": "x-notes",
         "value": "With no option, the endpoint can be used on this machine at once: what a solo developer wants. --out is for another machine. --public-key is for when the seed must never leave that machine. The role, description, host, labels and capabilities are not set here: set them afterwards with mashctl endpoint set (see mashctl-endpoint-set.md). When mashctl has no certificate authority file configured, the join file's \"ca\" is null, and mash then trusts the server only through the machine's own trusted certificate authorities, as a browser would."
+       },
+       {
+        "name": "x-output-next",
+        "value": [
+         {
+          "case": "Mash is not set up here",
+          "text": "error: mash is not set up here; nothing was changed\nhint: mashctl init --config mash-setup.yaml",
+          "stream": "stderr",
+          "exit": 1,
+          "issue": "#1100",
+          "note": "See mashctl status, No server is configured."
+         },
+         {
+          "case": "Created for an owner other than the configured one",
+          "text": "Created endpoint other.demo.dave (owner other, not your default acme)\nCredentials: <config dir>/other.demo.dave.creds\nTo use it from a session you start yourself:\n  MASH_ENDPOINT=other.demo.dave claude",
+          "stream": "stdout",
+          "exit": 0,
+          "issue": "#1100",
+          "note": "A create for another owner is allowed (mash supports several owners); the first line says whose it is. For the configured owner the line is as before. endpoint reissue prints the same note after the address."
+         }
+        ]
        }
       ]
      },
@@ -1179,6 +1224,19 @@
        {
         "name": "x-notes",
         "value": "Order. The endpoint's key is cancelled on every server first; only when every server confirms is anything removed, so a failure there leaves the endpoint whole. If this machine holds the endpoint's creds file, it is set aside as <address>.creds.deleted, a marker that keeps the endpoint's name and its JWT only, no key, so mash no longer counts it as installed; the human output names the marker's path (the JSON output does not). Nothing else on any machine is touched. If a step after the cancellation fails, the error is one line naming the address and the cause in plain words, with the command to run again; the key is already cancelled, so its credentials no longer work, and running the command again is safe."
+       },
+       {
+        "name": "x-output-next",
+        "value": [
+         {
+          "case": "Mash is not set up here",
+          "text": "error: mash is not set up here; nothing was changed\nhint: mashctl init --config mash-setup.yaml",
+          "stream": "stderr",
+          "exit": 1,
+          "issue": "#1100",
+          "note": "See mashctl status, No server is configured."
+         }
+        ]
        }
       ]
      },
@@ -1295,6 +1353,27 @@
        {
         "name": "x-notes",
         "value": "Every row prints its owner and group, so a line can be grepped or cut on its own. With --wide, ADDRESS takes the place of NAME (the address carries the name)."
+       },
+       {
+        "name": "x-output-next",
+        "value": [
+         {
+          "case": "Mash is not set up here",
+          "text": "error: mash is not set up here\nhint: mashctl init --config mash-setup.yaml",
+          "stream": "stderr",
+          "exit": 1,
+          "issue": "#1100",
+          "note": "See mashctl status, No server is configured."
+         },
+         {
+          "case": "config.json has no owner",
+          "text": "error: config.json has no \"owner\"\nhint: mashctl init --config mash-setup.yaml",
+          "stream": "stderr",
+          "exit": 1,
+          "issue": "#1100",
+          "note": "The configuration exists but was set up half way: not the not-set-up message. Today the error wraps past 80 columns and has no hint."
+         }
+        ]
        }
       ]
      },
@@ -1677,6 +1756,19 @@
        {
         "name": "x-today",
         "value": "In 0.5.5, this was a top-level command, mashctl suspend."
+       },
+       {
+        "name": "x-output-next",
+        "value": [
+         {
+          "case": "Mash is not set up here",
+          "text": "error: mash is not set up here; nothing was changed\nhint: mashctl init --config mash-setup.yaml",
+          "stream": "stderr",
+          "exit": 1,
+          "issue": "#1100",
+          "note": "See mashctl status, No server is configured."
+         }
+        ]
        }
       ]
      },

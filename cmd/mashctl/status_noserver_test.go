@@ -6,11 +6,11 @@ import "testing"
 func TestStatusNoServerConfigured(t *testing.T) {
 	w := newConfWorld(t, false)
 	r := w.run("status")
-	if r.out != "" || r.errs != "error: no server is configured\nhint: mashctl init --config <file>\n" || r.code != 1 {
+	if r.out != "" || r.errs != "error: mash is not set up here\nhint: mashctl init --config mash-setup.yaml\n" || r.code != 1 {
 		t.Errorf("status: %d %q %q", r.code, r.out, r.errs)
 	}
 	r = w.run("status", "--json")
-	if r.out != "{\"error\":\"no server is configured\",\"hint\":\"mashctl init --config <file>\"}\n" || r.errs != "" || r.code != 1 {
+	if r.out != "{\"error\":\"mash is not set up here\",\"hint\":\"mashctl init --config mash-setup.yaml\"}\n" || r.errs != "" || r.code != 1 {
 		t.Errorf("status --json: %d %q %q", r.code, r.out, r.errs)
 	}
 }
@@ -18,9 +18,9 @@ func TestStatusNoServerConfigured(t *testing.T) {
 func TestDoctorNoServerConfigured(t *testing.T) {
 	w := newConfWorld(t, false)
 	r := w.run("doctor")
-	want := "config     FAIL  no server is configured\nserver     skip  needs the config\nsign-in    skip  needs the server\n" +
+	want := "config     FAIL  mash is not set up here\nserver     skip  needs the config\nsign-in    skip  needs the server\n" +
 		"storage    skip  needs sign-in\nendpoints  skip  needs the storage\nkeys       skip  needs sign-in\n\n1 problem.\n"
-	if r.out != want || r.errs != "" || r.code != 1 {
+	if r.out != want || r.errs != "hint: mashctl init --config mash-setup.yaml\n" || r.code != 1 {
 		t.Errorf("doctor: %d %q %q", r.code, r.out, r.errs)
 	}
 }
@@ -37,13 +37,14 @@ func TestStatusNoAdminCreds(t *testing.T) {
 	}
 }
 
-// A missing admin credential is reported even with no owner and no endpoint configured.
+// A server named by the environment alone, with no config and no owner, is not set up: that is said before the
+// admin credentials are asked about.
 func TestStatusNoAdminCredsServerOnly(t *testing.T) {
 	w := newConfWorld(t, false)
 	w.a.env["MASH_SERVER"] = "tls://x:4222"
 	r := w.run("status")
-	want := "tls://x:4222: admin credentials are not set: set MASH_ADMIN_CREDS, or\n  \"admin_creds\" in config.json\n"
-	if r.out != want || r.errs != "" || r.code != 1 {
+	want := "error: mash is not set up here\nhint: mashctl init --config mash-setup.yaml\n"
+	if r.out != "" || r.errs != want || r.code != 1 {
 		t.Errorf("status: %d %q %q", r.code, r.out, r.errs)
 	}
 }
