@@ -138,3 +138,69 @@ func TestUnchangedReproofAddedSigningKey(t *testing.T) {
 		t.Fatalf("%+v %v", st, err)
 	}
 }
+
+// A server that has not loaded the account holds its record in its store. After a real apply that record is the
+// re-signed JWT, so it is proved by the stored records when one reply per judged server passes HoldsCommitted.
+func TestUnchangedReproofIdleServerStoredResigned(t *testing.T) {
+	w, _, revoked, deps := reproofWorld(t)
+	newer := w.k.buildAt(t, w.c1, map[string]int64{revoked: 1000, freshUserPub(t): 2000})
+	w.cluster.jwts["s2"] = "" // has not loaded the account
+	w.cluster.stored = map[string]string{"s1": newer, "s2": newer}
+	st, err := reproof(deps)
+	if err != nil || st.State != StateUnchanged || st.Proof == nil {
+		t.Fatalf("%+v %v", st, err)
+	}
+	if len(st.Proof.ByStored) != 1 || st.Proof.ByStored[0] != "s2" || len(st.Proof.ByApplied) != 1 {
+		t.Errorf("proof %+v", st.Proof)
+	}
+}
+
+// A stored reply whose Limits claim changed is another generation: the idle server is not proved.
+func TestUnchangedReproofIdleServerStoredChangedLimits(t *testing.T) {
+	w, _, revoked, deps := reproofWorld(t)
+	newer := w.k.buildAt(t, w.c1, map[string]int64{revoked: 1000, freshUserPub(t): 2000})
+	claims, err := jwt.DecodeAccountClaims(newer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims.Limits.Conn = 7
+	changed, err := claims.Encode(w.k.acct)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.cluster.jwts["s2"] = "" // has not loaded the account
+	w.cluster.stored = map[string]string{"s1": newer, "s2": changed}
+	st, err := reproof(deps)
+	if err == nil || st.State != StatePartial {
+		t.Fatalf("%+v %v", st, err)
+	}
+}
+
+// Fewer stored replies than judged servers do not tie a reply to the idle server: it is not proved.
+func TestUnchangedReproofIdleServerStoredCountMismatch(t *testing.T) {
+	w, _, revoked, deps := reproofWorld(t)
+	newer := w.k.buildAt(t, w.c1, map[string]int64{revoked: 1000, freshUserPub(t): 2000})
+	w.cluster.jwts["s2"] = "" // has not loaded the account
+	w.cluster.stored = map[string]string{"s1": newer}
+	st, err := reproof(deps)
+	if err == nil || st.State != StatePartial {
+		t.Fatalf("%+v %v", st, err)
+	}
+}
+
+// A responder outside the judged servers answers the lookup too: the lookup is not stopped at the judged count, so the
+// extra reply is seen and no stored record is tied to the idle server (a fast stray reply must not stand in for the
+// idle server's own, stale one).
+func TestUnchangedReproofIdleServerUnidentifiedResponder(t *testing.T) {
+	w, _, revoked, deps := reproofWorld(t)
+	newer := w.k.buildAt(t, w.c1, map[string]int64{revoked: 1000, freshUserPub(t): 2000})
+	w.cluster.jwts["s2"] = "" // has not loaded the account
+	w.cluster.stored = map[string]string{"s1": newer, "s2": newer, "s3": newer}
+	st, err := reproof(deps)
+	if err == nil || st.State != StatePartial {
+		t.Fatalf("%+v %v", st, err)
+	}
+	if st.Proof != nil && len(st.Proof.ByStored) != 0 {
+		t.Errorf("proved by stored record: %+v", st.Proof)
+	}
+}
