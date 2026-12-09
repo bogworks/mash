@@ -18,6 +18,8 @@
 #   E2E_ENDPOINT_DIR   a directory on the endpoint host the run may fill (default: one host, $E2E_WORK/endpoint-host; with
 #                      E2E_ENDPOINT_SSH, $HOME of the endpoint host, asked over ssh, plus /policye2e-endpoint-STAMP)
 #   E2E_SETUP_SCRIPT   scripts/mash-local-nats-setup.sh (default: the one next to this tree)
+#   E2E_GO_BIN         a directory holding go, put on PATH when go is not already there (default /usr/local/go/bin);
+#                      build, all, and run without a prebuilt $E2E_BIN/policye2e.test need go, else run.sh exits 2
 #   E2E_COMMIT         the commit under test (default: git rev-parse HEAD of this tree)
 #
 # On the VMs (the Debian nats-server.service on 4222 is left alone; the setup script picks a free port):
@@ -29,15 +31,24 @@
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 SRC=$(cd "$HERE/../.." && pwd)
-if ! command -v go >/dev/null 2>&1; then export PATH=$PATH:/usr/local/go/bin; fi
+if ! command -v go >/dev/null 2>&1; then export PATH=${E2E_GO_BIN:-/usr/local/go/bin}:$PATH; fi
 MODE=${1:-}
 
-# fresh DIR: refuse (exit 2) a work directory that holds anything but the directory with the binaries: bin, or the first
-# directory of E2E_BIN below it when E2E_BIN is inside it.
+# need_go: exit 2 when go is not found (the modes that build or compile need it).
+need_go() {
+	if ! command -v go >/dev/null 2>&1; then
+		echo "run.sh: go not found: put it on PATH or set E2E_GO_BIN to its directory" >&2
+		exit 2
+	fi
+}
+
+# fresh DIR [strict]: refuse (exit 2) a work directory that holds anything but the directory with the binaries: bin, or the
+# first directory of E2E_BIN below it when E2E_BIN is inside it. With strict, DIR must be completely empty or absent.
 fresh() {
 	local keep=bin rel
 	case ${E2E_BIN:-} in "$1"/*) rel=${E2E_BIN#"$1"/}; keep=${rel%%/*} ;; esac
-	if [ -n "$(find "$1" -mindepth 1 -maxdepth 1 ! -name "$keep" 2>/dev/null)" ]; then
+	if [ "${2:-}" = strict ]; then keep=; fi
+	if [ -n "$(find "$1" -mindepth 1 -maxdepth 1 ! -name "${keep:-.}" 2>/dev/null)" ]; then
 		echo "run.sh: $1 already holds files; give a new E2E_WORK" >&2
 		exit 2
 	fi
@@ -88,12 +99,21 @@ run() {
 }
 
 case $MODE in
-build) build "${2:?usage: run.sh build BINDIR}" ;;
-run) run ;;
+build) need_go; build "${2:?usage: run.sh build BINDIR}" ;;
+run)
+	if [ ! -x "${E2E_BIN:-${E2E_WORK:-.}/bin}/policye2e.test" ]; then need_go; fi
+	run
+	;;
 all)
 	W=${E2E_WORK:-$HOME/policye2e-$(date +%s)}
 	export E2E_WORK=$W E2E_BIN=${E2E_BIN:-$W/bin}
-	fresh "$W" # before the build, so an earlier run's binaries are not overwritten and then refused
+	need_go
+	# before the build, so nothing earlier is overwritten: the work directory and a given E2E_BIN must be empty or absent
+	fresh "$W" strict
+	if [ -n "$(find "$E2E_BIN" -mindepth 0 -maxdepth 1 ! -type d 2>/dev/null)" ] || [ -n "$(find "$E2E_BIN" -mindepth 1 -maxdepth 1 2>/dev/null)" ]; then
+		echo "run.sh: $E2E_BIN already holds files; give a new or empty E2E_BIN" >&2
+		exit 2
+	fi
 	build "$E2E_BIN" || { echo "build failed" >&2; exit 1; }
 	run
 	;;

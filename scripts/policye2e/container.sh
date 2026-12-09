@@ -16,7 +16,7 @@ chmod 700 "$S"
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 # E2E_GO_IMAGE: the golang image the container runs (default is the pinned one below).
 IMAGE=${E2E_GO_IMAGE:-docker.io/library/golang:1.27}
-# E2E_DEADLINE: overall limit for the container run (a timeout(1) duration); keep it above the tests' 40m go timeout.
+# E2E_DEADLINE: overall limit for the container run, pull and start included (a timeout(1) duration); keep it above the tests' 40m go timeout.
 DEADLINE=${E2E_DEADLINE:-50m}
 NAME=policye2e-$$
 OUT=/out
@@ -41,17 +41,19 @@ INNER
 # only the receipt.
 chmod 755 "$S/ctl"
 chmod 1777 "$S/out"
+# NAME is unique to this run: remove by the recorded cid, or by NAME when the cid file is empty (the container may exist
+# although podman did not get to write it, e.g. an interrupted start).
 cleanup() {
-	if [ -s "$S/cid" ]; then podman rm -f "$(cat "$S/cid")" >/dev/null 2>&1 || true; fi
+	if [ -s "$S/cid" ]; then podman rm -f "$(cat "$S/cid")" >/dev/null 2>&1 || true
+	else podman rm -f "$NAME" >/dev/null 2>&1 || true; fi
 }
 trap cleanup EXIT
-podman run --init -d --name "$NAME" --cidfile "$S/cid" -e SRC_RO="$SRC_RO" -e WORK="$WORK" -e E2E_WORK_IN="$E2E_WORK_IN" \
-	-v "$S/out:$OUT" -v "$S/ctl:$CTL:ro" -v "$S/src:$SRC_RO:ro" "$IMAGE" bash "$CTL/inner.sh"
+# One attached command under the deadline, so a hung image pull or container start is covered too; on expiry timeout
+# gives 124 and the trap's cleanup still removes the container.
 rc=0
-# the deadline covers the wait; on expiry the trap's cleanup still removes the container
-rc=$(timeout "$DEADLINE" podman wait "$NAME") || rc=$?
+timeout "$DEADLINE" podman run --init --name "$NAME" --cidfile "$S/cid" -e SRC_RO="$SRC_RO" -e WORK="$WORK" -e E2E_WORK_IN="$E2E_WORK_IN" \
+	-v "$S/out:$OUT" -v "$S/ctl:$CTL:ro" -v "$S/src:$SRC_RO:ro" "$IMAGE" bash "$CTL/inner.sh" >"$S/container.log" 2>&1 || rc=$?
 if [ "$rc" = 124 ]; then
 	echo "container.sh: the run did not finish within E2E_DEADLINE ($DEADLINE); the container is removed" >&2
 fi
-podman logs "$NAME" >"$S/container.log" 2>&1 || true
 exit "$rc"
