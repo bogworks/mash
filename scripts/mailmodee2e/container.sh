@@ -16,7 +16,7 @@ chmod 700 "$S"
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 # E2E_GO_IMAGE: the golang image the container runs (default is the pinned one below).
 IMAGE=${E2E_GO_IMAGE:-docker.io/library/golang:1.27}
-# E2E_DEADLINE: overall limit for the container run, pull and start included (a timeout(1) duration); keep it above the tests' 40m go timeout.
+# E2E_DEADLINE: overall limit for the container run, pull and start included (a timeout(1) duration); keep it above the tests' go timeout (10m, set in run.sh).
 DEADLINE=${E2E_DEADLINE:-20m}
 NAME=mailmodee2e-$$
 OUT=/out

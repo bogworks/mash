@@ -2,6 +2,7 @@ package mailmode
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -93,6 +94,10 @@ func run(mb Mailbox, in io.Reader, out io.Writer, intr <-chan struct{}, wait tim
 	if s.code != 0 {
 		return s.code
 	}
+	select { // a Ctrl-C from before the first prompt is not a command
+	case <-s.intr:
+	default:
+	}
 	for {
 		fmt.Fprint(s.out, Prompt)
 		if !s.idle() {
@@ -142,8 +147,9 @@ func (s *session) idle() bool {
 				fmt.Fprint(s.out, Prompt)
 				continue
 			}
-			s.show(b)
-			fmt.Fprint(s.out, Prompt)
+			if s.show(b) {
+				fmt.Fprint(s.out, Prompt)
+			}
 		case err := <-s.failed:
 			s.die(err)
 			return false
@@ -162,7 +168,11 @@ func (s *session) idle() bool {
 
 // show prints newly arrived mail on a fresh line, makes the first message the
 // current one when there was none, and then reports the write to the mailbox.
-func (s *session) show(b Batch) {
+// It is false, and prints nothing, when the mailbox withdrew the batch.
+func (s *session) show(b Batch) bool {
+	if b.Take != nil && !b.Take() {
+		return false
+	}
 	s.out.err = nil
 	if s.cur == 0 && len(b.Headers) > 0 {
 		s.cur = b.Headers[0].Number
@@ -176,6 +186,7 @@ func (s *session) show(b Batch) {
 	if b.Done != nil {
 		b.Done(s.out.err)
 	}
+	return true
 }
 
 // say prints text, broken at 80 columns, each piece on a line of its own.
@@ -227,14 +238,21 @@ func (s *session) command(text string) bool {
 	case Type:
 		s.typeList(c.List)
 	case Next:
-		hs, err := s.mb.List(s.cur)
+		after := s.cur
+		if after == 0 {
+			after = FromStart
+		}
+		hs, err := s.mb.List(after)
 		switch {
 		case err != nil:
 			s.fail(err)
 		case len(hs) == 0:
 			s.say("No more messages.")
 		default:
+			// The number tried is the current one even when it was refused, so
+			// the next n moves on.
 			s.typeList([]int{hs[0].Number})
+			s.cur = hs[0].Number
 		}
 	case Reply:
 		s.reply(c.List)
@@ -336,6 +354,11 @@ func (s *session) send(to string, replyTo int) {
 		return
 	}
 	r, err := s.mb.Send(to, text, k, replyTo)
+	var gone *GoneError
+	if errors.As(err, &gone) {
+		s.die(err)
+		return
+	}
 	if err != nil {
 		s.fail(err)
 		return

@@ -2,8 +2,9 @@
 
 // Package mailmodee2e holds E2E-001 of contracts/interactive-mail-mode.md: mash-mail as alice, read, answer, send, mail
 // arriving by itself, a second holder refused, quit, reopen. It is behind the build tag e2e and is never built or run by
-// CI; run.sh and container.sh say how to run it. AT-001 (the output matches the target, in 80 columns) is checked by the
-// same run: every line mash-mail prints is measured.
+// CI; run.sh and container.sh say how to run it. AT-001 is checked in part by the same run: mash-mail is driven over pipes,
+// not a pty, and every line it prints is measured for width and behaviour; the
+// output is not compared with the target text as a golden file.
 package mailmodee2e
 
 import (

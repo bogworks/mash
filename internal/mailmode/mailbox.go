@@ -5,6 +5,17 @@ package mailmode
 
 import "time"
 
+// FromStart, given to List as after, asks for the lowest-numbered messages
+// (the first 20) and not the newest.
+const FromStart = -1
+
+// GoneError is the error of a call that failed because mail can no longer be
+// received (the mailbox was taken). The loop prints it as a last line and
+// exits with status 1.
+type GoneError struct{ Reason string }
+
+func (e *GoneError) Error() string { return "mail is no longer received (" + e.Reason + ")" }
+
 // Header is one line of the message list: mash's own facts about a message.
 type Header struct {
 	Number  int       // mash's own number; gaps stay
@@ -33,9 +44,15 @@ type Receipt struct {
 // Batch is mail that has just arrived. The mailbox waits for Done before it
 // treats the mail as delivered, so Done(nil) means it was written to the
 // terminal, and Done(err) that it was not.
+//
+// Take is called once, by the loop, right before it prints the batch. When it
+// returns false the mailbox has withdrawn the batch (it gave up waiting and
+// will offer the mail again): the loop prints nothing and does not call Done.
+// A nil Take always accepts.
 type Batch struct {
 	Headers []Header
 	Done    func(error)
+	Take    func() bool
 }
 
 // Mailbox is all the interactive part uses of a mailbox.
@@ -45,7 +62,7 @@ type Mailbox interface {
 	List(after int) ([]Header, error)
 	// Read returns message n.
 	Read(n int) (Message, error)
-	// Send mails text to the address to. replyTo is the number it answers, or 0.
+	// Send mails text (it returns a *GoneError when mail can no longer be received) to the address to. replyTo is the number it answers, or 0.
 	Send(to, text, kind string, replyTo int) (Receipt, error)
 	// ValidKind is nil when kind names a kind mash accepts (empty is the
 	// default), and otherwise mash's own error.

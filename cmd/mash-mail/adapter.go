@@ -13,8 +13,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
+	"time"
 
+	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/cmdcore"
 	"github.com/bogworks/mash/internal/cmdcore/cmds"
 	"github.com/bogworks/mash/internal/config"
@@ -22,6 +25,20 @@ import (
 	"github.com/bogworks/mash/internal/kind"
 	"github.com/bogworks/mash/internal/mailmode"
 	"github.com/bogworks/mash/internal/render"
+	"github.com/bogworks/mash/internal/sap"
+)
+
+// holdWait is how long deliver waits for the person to take a batch. The
+// consumer's ack wait is 30 s and nothing extends it on this path, so a batch
+// held longer would be redelivered while still shown; after holdWait it is
+// withdrawn and mash offers it again.
+const holdWait = 20 * time.Second
+
+// Batch states: offered and not yet taken, taken by the loop, withdrawn.
+const (
+	pending int32 = iota
+	taken
+	withdrawn
 )
 
 // listLimit is how many headers a first listing shows.
@@ -57,11 +74,12 @@ func openMailbox(ctx context.Context, stderr io.Writer) (mailmode.Mailbox, int) 
 	var several *config.SeveralEndpointsError
 	switch {
 	case errors.As(err, &several):
-		return fail(stderr, cmdcore.NoEndpoint(cmdcore.SeveralInstalled, "inbox", several.Addresses).Msg)
+		e := cmdcore.NoEndpoint(cmdcore.SeveralInstalled, "inbox", several.Addresses)
+		return failHint(stderr, e.Msg, "set MASH_ENDPOINT=<address> and run mash-mail again")
 	case err != nil:
 		return fail(stderr, strings.TrimPrefix(err.Error(), "mash: "))
 	case cfg.Inert():
-		return fail(stderr, cmdcore.NoEndpoint(cmdcore.NoneInstalled, "inbox", nil).Msg)
+		return failCmd(stderr, cmdcore.NoEndpoint(cmdcore.NoneInstalled, "inbox", nil))
 	}
 	if _, err := endpoint.EndpointTLS(cfg); err != nil {
 		return fail(stderr, strings.TrimPrefix(err.Error(), "mash: "))
@@ -76,20 +94,42 @@ func openMailbox(ctx context.Context, stderr io.Writer) (mailmode.Mailbox, int) 
 		case errors.As(err, &held):
 			return fail(stderr, fmt.Sprintf("%s is in use by another session (host %s, pid %s)", cfg.DisplayName(), held.Host, held.PID))
 		case errors.As(err, &cm):
-			return fail(stderr, cmdcore.NoCredentials(cfg.DisplayName(), config.TildeIn(cm.Path, cfg.Home)).Msg)
+			return failCmd(stderr, cmdcore.NoCredentials(cfg.DisplayName(), config.TildeIn(cm.Path, cfg.Home)))
 		case endpoint.IsAuthFailure(err):
-			return fail(stderr, cmdcore.NotSignedIn(cfg.DisplayName()).Msg)
+			return failCmd(stderr, cmdcore.NotSignedIn(cfg.DisplayName()))
 		case down(err):
-			return fail(stderr, cmdcore.ServerNotAnswering(config.RedactURL(cfg.URL)).Msg)
+			return failCmd(stderr, cmdcore.ServerNotAnswering(config.RedactURL(cfg.URL)))
 		}
 		return fail(stderr, strings.TrimPrefix(err.Error(), "mash: "))
 	}
 	return newBox(ctx, ep, cfg.Owner), 0
 }
 
-func fail(stderr io.Writer, msg string) (mailmode.Mailbox, int) {
-	fmt.Fprintln(stderr, "mash-mail: "+msg)
+func fail(stderr io.Writer, msg string) (mailmode.Mailbox, int) { return failHint(stderr, msg, "") }
+
+// failCmd is fail for one of mash's own errors: its message, and its hint on a
+// line of its own.
+func failCmd(stderr io.Writer, e *cliframe.Error) (mailmode.Mailbox, int) {
+	return failHint(stderr, e.Msg, e.Hint)
+}
+
+func failHint(stderr io.Writer, msg, hint string) (mailmode.Mailbox, int) {
+	fmt.Fprint(stderr, startupLines(msg, hint))
 	return nil, 1
+}
+
+// startupLines is the failure text: "mash-mail: " and msg broken at 80 columns,
+// then hint, if any, on a line of its own.
+func startupLines(msg, hint string) string {
+	var b strings.Builder
+	text := "mash-mail: " + msg
+	if hint != "" {
+		text += "\n" + hint
+	}
+	for _, l := range mailmode.Wrap(text) {
+		b.WriteString(l + "\n")
+	}
+	return b.String()
 }
 
 // down is whether err means the server could not be reached.
@@ -158,17 +198,44 @@ func (b *box) deliver(_ string, meta map[string]string) error {
 		b.arrived[h.Number] = true
 	}
 	b.mu.Unlock()
+	return offer(b.ctx, b.arrivals, hs, holdWait)
+}
+
+// offer hands hs to the loop and waits for its terminal write to be reported.
+// One wait covers the hand-over and the display. When it runs out and the loop
+// has not taken the batch, the batch is withdrawn (a loop that still holds it
+// drops it unseen) and the error makes mash nak it, so it comes again once the
+// person is back at the prompt. A batch the loop took is waited for: it is
+// being printed, and Done follows at once.
+func offer(ctx context.Context, to chan<- mailmode.Batch, hs []mailmode.Header, wait time.Duration) error {
 	done := make(chan error, 1)
+	var state atomic.Int32
+	batch := mailmode.Batch{Headers: hs, Done: func(err error) { done <- err },
+		Take: func() bool { return state.CompareAndSwap(pending, taken) }}
+	withdraw := func() error {
+		if state.CompareAndSwap(pending, withdrawn) {
+			return errors.New("not shown within the wait: offered again later")
+		}
+		return <-done
+	}
+	t := time.NewTimer(wait)
+	defer t.Stop()
 	select {
-	case b.arrivals <- mailmode.Batch{Headers: hs, Done: func(err error) { done <- err }}:
-	case <-b.ctx.Done():
-		return b.ctx.Err()
+	case to <- batch:
+	case <-t.C:
+		return withdraw()
+	case <-ctx.Done():
+		state.Store(withdrawn)
+		return ctx.Err()
 	}
 	select {
 	case err := <-done:
 		return err
-	case <-b.ctx.Done():
-		return b.ctx.Err()
+	case <-t.C:
+		return withdraw()
+	case <-ctx.Done():
+		state.Store(withdrawn)
+		return ctx.Err()
 	}
 }
 
@@ -188,7 +255,11 @@ func (b *box) header(m render.Mail, isNew bool) mailmode.Header {
 // List is the headers above after, or the last listLimit. A message is new when
 // mash has not told the session of it, or it came through Run in this run.
 func (b *box) List(after int) ([]mailmode.Header, error) {
-	r, err := b.ep.ReadInbox(b.ctx, endpoint.InboxQuery{After: uint64(max(after, 0)), Limit: listLimit})
+	q := endpoint.InboxQuery{After: uint64(max(after, 0)), Limit: listLimit}
+	if after == mailmode.FromStart {
+		q.After = 1 // from number 2 up; number 1 is looked at below
+	}
+	r, err := b.ep.ReadInbox(b.ctx, q)
 	if err != nil {
 		return nil, plain(err)
 	}
@@ -198,6 +269,15 @@ func (b *box) List(after int) ([]mailmode.Header, error) {
 	for _, m := range r.Mail {
 		undelivered := r.State.Waiting > 0 && m.Seq > r.State.AckFloor
 		out = append(out, b.header(m, undelivered || b.arrived[int(m.Seq)]))
+	}
+	if after == mailmode.FromStart {
+		// ReadInbox lists above a number, so number 1 is read on its own.
+		if m, err := b.ep.ReadRef(b.ctx, endpoint.MsgRef{Seq: 1}); err == nil {
+			out = append([]mailmode.Header{b.header(m, b.arrived[1] || r.State.Waiting > 0 && r.State.AckFloor < 1)}, out...)
+		}
+		if len(out) > listLimit {
+			out = out[:listLimit]
+		}
 	}
 	return out, nil
 }
@@ -219,13 +299,25 @@ func (b *box) Read(n int) (mailmode.Message, error) {
 	isNew := b.arrived[n]
 	b.mu.Unlock()
 	msg := mailmode.Message{Header: b.header(m, isNew), ReplyTo: int(m.ReplyTo), Body: render.Plain(m.Body)}
-	msg.Relay = m.Via
+	msg.Relay = relayDisplay(m.Via)
 	return msg, nil
+}
+
+// relayDisplay is a relayed message's "origin #number" with the origin in its
+// dotted form, as mash read shows it.
+func relayDisplay(via string) string {
+	if origin, n, ok := strings.Cut(via, " #"); ok {
+		return sap.Display(origin) + " #" + n
+	}
+	return via
 }
 
 // Send mails text as the endpoint does for `mash send`: the same kind check,
 // the same retagging of a short reply to a question, the same receipt.
 func (b *box) Send(to, text, kindName string, replyTo int) (mailmode.Receipt, error) {
+	if _, ok := b.ep.OwnLease(b.ctx); !ok {
+		return mailmode.Receipt{}, &mailmode.GoneError{Reason: "this endpoint's lease is no longer held"}
+	}
 	k, err := kind.Parse(kindName)
 	if err != nil {
 		return mailmode.Receipt{}, err

@@ -30,11 +30,18 @@ Chosen option: the first. It takes the lease as `mash serve` does and receives m
 `Deliverer`, which returns only after the terminal write, so mash acks after display. The interactive half
 (`internal/mailmode`) talks only to a small `Mailbox` interface, so a later interface can replace it. It sets
 `endpoint.OurSession` to an empty identity so a held name is always refused, never taken over. `mash` and its public
-verbs are unchanged.
+verbs are unchanged. The interactive half also uses three small additions to the `Mailbox` interface beyond contract
+REQ-002 (`ValidKind`, `Waiting` and `Failed`): a bad kind is caught before the body is typed, mail waiting at start is
+shown before the first prompt, and a failed `Run` ends the loop with a line saying so. The `Deliverer` waits at most 20 s
+for the person to take a batch, because the consumer's ack wait is 30 s and nothing extends it on this path: after that
+it retracts the batch (the loop drops a retracted batch unseen, so it cannot be shown or acked twice) and returns an
+error, so mash naks it and offers it again when the person is back at the prompt. A send checks that the lease is still
+held and, if not, ends the program with the same line.
 
 The adapter imports `internal/endpoint`, `internal/config` and `internal/render`, and also `internal/kind`,
 `internal/cmdcore` and `internal/cmdcore/cmds` so that the send kind check, retagging and receipt are mash's own words,
-not copies. No NATS package is imported directly; an import test (`cmd/mash-mail/imports_test.go`) enforces that.
+not copies. It also imports `internal/sap` (the dotted form of a relay origin, as `mash read` shows it) and
+`internal/cliframe` (the type of mash's own errors, so a hint is shown on its own line). No NATS package is imported directly; an import test (`cmd/mash-mail/imports_test.go`) enforces that.
 
 ### Consequences
 

@@ -45,6 +45,8 @@ type fakeBox struct {
 	read     []int
 	msgs     map[int]Message
 	waiting  bool // mail is waiting at start
+	refused  map[int]bool
+	lists    []int // the after of each List call
 }
 
 func newFake() *fakeBox {
@@ -56,6 +58,9 @@ func newFake() *fakeBox {
 }
 
 func (f *fakeBox) List(after int) ([]Header, error) {
+	f.mu.Lock()
+	f.lists = append(f.lists, after)
+	f.mu.Unlock()
 	var out []Header
 	for _, n := range []int{2, 3, 4, 38} {
 		if n > after {
@@ -72,6 +77,9 @@ func (f *fakeBox) Read(n int) (Message, error) {
 	m, ok := f.msgs[n]
 	if !ok {
 		return Message{}, fmt.Errorf("no message %d", n)
+	}
+	if f.refused[n] {
+		return Message{}, fmt.Errorf("message %d was refused: it was not verified", n)
 	}
 	return m, nil
 }
@@ -153,7 +161,7 @@ func (d *drive) quit() {
 
 func arrival(n int) (Batch, chan error) {
 	done := make(chan error, 1)
-	return Batch{Headers: []Header{{Number: n, From: "acme.ops.ivan", Trust: "verified", Kind: "fyi", New: true, Preview: "deploy done"}},
+	return Batch{Headers: []Header{{Number: n, From: "acme.dev.bob", Trust: "verified", Kind: "fyi", New: true, Preview: "deploy done"}},
 		Done: func(err error) { done <- err }}, done
 }
 
@@ -172,7 +180,7 @@ func TestArrivalWhileIdlePrintsNewMail(t *testing.T) {
 	}
 	out := d.out.String()
 	i := strings.Index(out, "\nNew mail:\n")
-	if i < 0 || !strings.Contains(out[i:], "N  41 acme.ops.ivan") {
+	if i < 0 || !strings.Contains(out[i:], "N  41 acme.dev.bob") {
 		t.Fatalf("no New mail block:\n%s", out)
 	}
 	if !strings.HasSuffix(out, Prompt) { // the prompt is drawn again
@@ -449,4 +457,115 @@ func TestClosedArrivalsWithoutErrorQuitsOnlyOnRequest(t *testing.T) {
 	case <-time.After(100 * time.Millisecond):
 	}
 	d.quit()
+}
+
+func TestRetractedBatchIsDroppedAndNeverShown(t *testing.T) {
+	d := start(t)
+	d.waitFor(Prompt)
+	d.type_("m acme.dev.bob\n")
+	d.waitFor("Kind (task): ")
+	b, done := arrival(45)
+	took := make(chan struct{}, 4)
+	b.Take = func() bool { took <- struct{}{}; return false } // the mailbox gave up on it
+	go func() { d.box.arrivals <- b }()
+	d.type_("\n")
+	d.waitFor("end with . on a line of its own")
+	d.type_("a long message\n.\n")
+	d.waitFor("Mail sent")
+	d.waitFor(Prompt)
+	select {
+	case <-took:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the loop never asked whether the batch still stood")
+	}
+	time.Sleep(50 * time.Millisecond)
+	if strings.Contains(d.out.String(), "New mail:") {
+		t.Fatalf("a retracted batch was shown:\n%s", d.out.String())
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("Done called for a retracted batch: %v", err)
+	default:
+	}
+	if strings.HasSuffix(d.out.String(), Prompt+Prompt) {
+		t.Errorf("a second prompt was drawn for the dropped batch:\n%s", d.out.String())
+	}
+	d.quit()
+}
+
+func TestNextWithNoCurrentTypesTheLowestMessage(t *testing.T) {
+	d := start(t)
+	d.waitFor(Prompt)
+	d.type_("n\n")
+	d.waitFor("Message 2\n")
+	d.type_("n\n")
+	d.waitFor("Message 3\n")
+	d.box.mu.Lock()
+	first := d.box.lists[0]
+	d.box.mu.Unlock()
+	if first != FromStart {
+		t.Errorf("first n listed after %d, want FromStart", first)
+	}
+	d.quit()
+}
+
+func TestNextMovesPastARefusedEntry(t *testing.T) {
+	f := newFake()
+	f.refused = map[int]bool{3: true}
+	d := startWith(t, f)
+	d.waitFor(Prompt)
+	d.type_("2\n")
+	d.waitFor("Message 2\n")
+	d.type_("n\n")
+	d.waitFor("? message 3 was refused")
+	d.type_("n\n")
+	d.waitFor("Message 4\n")
+	if n := strings.Count(d.out.String(), "message 3 was refused"); n != 1 {
+		t.Errorf("refusal shown %d times:\n%s", n, d.out.String())
+	}
+	d.quit()
+}
+
+func TestInterruptBeforeTheFirstPromptIsDrained(t *testing.T) {
+	f := newFake()
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	intr := make(chan struct{}, 4)
+	intr <- struct{}{}
+	out := &syncBuf{}
+	go run(f, pr, out, intr, time.Second)
+	d := &drive{t: t, out: out}
+	d.waitFor(Prompt)
+	time.Sleep(30 * time.Millisecond)
+	if strings.Contains(out.String(), Prompt+"\n") {
+		t.Errorf("the early Ctrl-C was taken as a command:\n%s", out.String())
+	}
+}
+
+type goneBox struct{ *fakeBox }
+
+func (g goneBox) Send(string, string, string, int) (Receipt, error) {
+	return Receipt{}, &GoneError{Reason: "lease lost"}
+}
+
+func TestSendRefusedForALostLeaseExitsOne(t *testing.T) {
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	out := &syncBuf{}
+	code := make(chan int, 1)
+	go func() { code <- run(goneBox{newFake()}, pr, out, make(chan struct{}), time.Second) }()
+	d := &drive{t: t, out: out, in: pw}
+	d.waitFor(Prompt)
+	d.type_("m acme.dev.bob\n\nhello\n.\n")
+	select {
+	case c := <-code:
+		if c != 1 {
+			t.Errorf("exit %d, want 1", c)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("did not exit")
+	}
+	if !strings.Contains(out.String(), "mash-mail: mail is no longer received (lease lost)\n") {
+		t.Errorf("no failure line:\n%s", out.String())
+	}
 }

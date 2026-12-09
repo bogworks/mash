@@ -11,9 +11,11 @@ import (
 const mashPrefix = "github.com/bogworks/mash/"
 
 // What the adapter, and only the adapter, may import from mash. The contract
-// names the first three. The last three are mash's own send words (the kind
+// names the first three. The next three are mash's own send words (the kind
 // check, the retagging of a short reply, the receipt line), which the contract
-// asks to be reused and not reworded.
+// asks to be reused and not reworded. internal/sap gives the dotted form of a relay
+// origin, as mash read shows it; internal/cliframe is the type of mash's own
+// errors, whose hint is shown on a line of its own.
 var adapterMay = map[string]bool{
 	"internal/endpoint":     true,
 	"internal/config":       true,
@@ -22,6 +24,8 @@ var adapterMay = map[string]bool{
 	"internal/cmdcore":      true,
 	"internal/cmdcore/cmds": true,
 	"internal/mailmode":     true,
+	"internal/cliframe":     true,
+	"internal/sap":          true,
 }
 
 // imports lists the import paths of each non-test Go file of dir.

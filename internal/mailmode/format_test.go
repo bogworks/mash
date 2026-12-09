@@ -79,3 +79,24 @@ func TestFormatMessage(t *testing.T) {
 		}
 	}
 }
+
+func TestEmojiCountAsTwoColumns(t *testing.T) {
+	for _, r := range []rune{0x1F300, 0x1F680, 0x1F9FF, 0x1FA70, 0x2600, 0x27BF} {
+		if cols(r) != 2 {
+			t.Errorf("cols(%U) = %d, want 2", r, cols(r))
+		}
+	}
+	h := Header{Number: 5, From: "acme.dev.bob", Trust: "verified", Kind: "fyi", New: true,
+		At: time.Date(2026, 12, 9, 11, 0, 0, 0, time.UTC), Preview: strings.Repeat("\U0001F680\u2600\U0001FA80", 40)}
+	if l := HeaderLine(h, false, 3); width(l) > Width {
+		t.Errorf("emoji preview line is %d columns: %q", width(l), l)
+	}
+}
+
+func TestWrapKeepsLinesWithinWidth(t *testing.T) {
+	for _, l := range Wrap("mash-mail: " + strings.Repeat("/a/long/path", 20) + " is missing\nmash doctor") {
+		if width(l) > Width {
+			t.Errorf("line over %d: %q", Width, l)
+		}
+	}
+}
