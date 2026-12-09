@@ -119,6 +119,36 @@ func TestFinishJSONProbesWarning(t *testing.T) {
 	}
 }
 
+func TestFinishJSONProbesWarningJoined(t *testing.T) {
+	pe := &engine.ProbesNotRevokedError{Credentials: []string{"UPUBONE"}, Err: errors.New("timed out")}
+	want := "could not revoke the probe credentials: timed out; still live: UPUBONE"
+	p := applyFixture(t)
+	useEngine(t, &fakeEngine{st: policyapply.Status{}, err: errors.Join(errors.New("boom"), pe)})
+	out, errb, code := p.run("--json", "policy", "apply", "--finish")
+	// with --json the failure is the {"error":...} object on stdout; the warning is on stderr (that the JSON error
+	// object does not carry it is Codex M2 on #2360, known-0.6.3, and is not pinned here)
+	if code != 1 || !strings.Contains(out, "apply failed: boom") || !strings.Contains(strings.Join(strings.Fields(errb), " "), "warning: "+want) {
+		t.Errorf("failure + probes: exit %d\n%s\n%s", code, out, errb)
+	}
+	p = applyFixture(t)
+	useEngine(t, &fakeEngine{st: partialStatus(), err: errors.Join(engine.ErrPending, pe)})
+	out, errb, code = p.run("--json", "policy", "apply", "--finish")
+	var m struct {
+		Outcome  string   `json:"outcome"`
+		Warnings []string `json:"warnings"`
+	}
+	if err := json.Unmarshal([]byte(out), &m); err != nil || code != 1 || m.Outcome != "partial" {
+		t.Fatalf("partial + probes: exit %d %v\n%s\n%s", code, err, out, errb)
+	}
+	found := false
+	for _, w := range m.Warnings {
+		found = found || w == want
+	}
+	if !found {
+		t.Errorf("JSON warnings lack the credentials: %v", m.Warnings)
+	}
+}
+
 func TestFinishJSONShapes(t *testing.T) {
 	p := applyFixture(t)
 	useEngine(t, &fakeEngine{st: partialStatus(), err: engine.ErrPending})
