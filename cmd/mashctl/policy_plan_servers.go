@@ -209,22 +209,30 @@ func planServers(file string, res policycheck.Result, low *policycheck.Lowering,
 			revs = len(c.Revocations)
 		}
 	}
-	plan := listset.DryRun(inForce, next, limits)
+	var prevC *listset.Compiled
+	if inForce != nil {
+		if prevC, err = listset.Compile(*inForce); err != nil {
+			return cliframe.Report(stdout, stderr, cliframe.Failf("cannot read the policy in force: %s", config.Clean(err.Error())), jsonOut)
+		}
+	}
+	// A file with the content in force is not a change: apply proves the generation again and writes no JWT
+	// (REQ-011), so no size limit applies to it, even one that has fallen below the estimate since (#2363).
+	unchanged := prevC != nil && listset.DigestCompiled(prevC) == listset.DigestCompiled(nextC)
+	var plan listset.Plan
+	if unchanged {
+		plan = listset.DryRunUnchanged(inForce, next)
+	} else {
+		plan = listset.DryRun(inForce, next, limits)
+	}
 	loc := newEntryLocator(low)
 	if ap != nil {
 		ap.cfg, ap.next, ap.inForceGen, ap.loc = cfg, next, inForceGen, loc
 	}
 	if !plan.Refused {
-		var prevC *listset.Compiled
-		if inForce != nil {
-			if prevC, err = listset.Compile(*inForce); err != nil {
-				return cliframe.Report(stdout, stderr, cliframe.Failf("cannot read the policy in force: %s", config.Clean(err.Error())), jsonOut)
-			}
-		}
 		// The two checks apply makes before it pushes anything, with the revocations and the inboxes as they are
 		// now. A file with the content in force is not a change: apply proves the generation again and writes no
 		// JWT (REQ-011), so the checks do not apply to it; the test is apply's own.
-		if prevC == nil || listset.DigestCompiled(prevC) != listset.DigestCompiled(nextC) {
+		if !unchanged {
 			plan.Refusals = append(plan.Refusals, refusalsFrom(listset.SizeCheck(nextC, revs, limits), listset.StageSize)...)
 			refs, err := policyserve.FailClosed(st.ctx, prevC, nextC, st.adm, true)
 			if err != nil {
