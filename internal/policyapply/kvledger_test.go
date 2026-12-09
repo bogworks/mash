@@ -1075,6 +1075,55 @@ func TestApplyRefusesPendingValueOverLimitAtPlanning(t *testing.T) {
 	}
 }
 
+// A retry of a pending generation keeps the value already stored (Run writes none), so a resubmission of the same list
+// set whose received bytes are larger is not refused at planning; a list set with other content is refused by Run
+// (ErrPendingGeneration), not as a size error.
+func TestApplyRetryOfPendingSkipsPlanningSizeCheck(t *testing.T) {
+	e := newKVEnv(t)
+	w, _, deps := applyWorld(t)
+	set := set1()
+	if err := e.ledger(KVLedgerOptions{}).CompareAndCommitDetail(0, w.rec1(), InForceDetail{JWT: w.j1, ListSet: &set}); err != nil {
+		t.Fatal(err)
+	}
+	ent, err := e.kv.Get(context.Background(), StatusKey(kvAccount))
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := e.ledger(KVLedgerOptions{MaxValue: len(ent.Value()) + 4000})
+	deps.Ledger = l
+	// Generation 2 is pending with small stored bytes (a first apply that pushed and did not finish).
+	base, err := l.InForce()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls := set2()
+	ls.Base = base.Generation
+	rec, _, err := listset.Accept(base, ls, []byte("bytes-2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.SetPendingDetail(rec, "", ls, []byte("bytes-2")); err != nil {
+		t.Fatal(err)
+	}
+	// Other content over the pending generation is refused as pending, not as a size error.
+	other := ApplyRequest{ListSet: set1(), Received: []byte("bytes-other")}
+	other.ListSet.Owner = "foo"
+	other.ListSet.Senders = []listset.SenderLists{{Sender: "foo.c.core", Allow: []string{"foo.c.sdk"}}, {Sender: "foo.c.docs"}, {Sender: "foo.c.sdk"}}
+	if _, err := Apply(context.Background(), other, deps); !errors.Is(err, ErrPendingGeneration) || errors.Is(err, ErrValueTooLarge) {
+		t.Fatalf("different content over a pending generation: %v, want ErrPendingGeneration", err)
+	}
+	// The same list set with extra trailing whitespace: the received bytes alone are over the limit.
+	req := applyReq()
+	req.Received = append([]byte("bytes-2"), make([]byte, 20000)...)
+	st, err := Apply(context.Background(), req, deps)
+	if errors.Is(err, ErrValueTooLarge) {
+		t.Fatalf("a retry of the pending generation was refused for size: %v", err)
+	}
+	if err != nil || st.State != StateApplied {
+		t.Fatalf("retry: %+v %v, want applied", st, err)
+	}
+}
+
 func TestKVLedgerInForceViewAndStatus(t *testing.T) {
 	e := newKVEnv(t)
 	ctx := context.Background()

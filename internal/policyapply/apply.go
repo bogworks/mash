@@ -224,7 +224,15 @@ func Apply(ctx context.Context, req ApplyRequest, deps ApplyDeps) (Status, error
 		}
 		return proveInForce(ctx, req, deps, now, prev)
 	}
-	if ps, ok := deps.Ledger.(PendingSizeChecker); ok {
+	// A retry of the pending generation keeps the value already stored (Run writes none), so a resubmission whose
+	// received bytes are larger (extra whitespace) is not refused here; a list set with other content is refused by
+	// Run (ErrPendingGeneration).
+	pend, hasPend, perr := deps.Ledger.Pending()
+	if perr != nil {
+		return Status{}, perr
+	}
+	retry := hasPend && pend.Generation == cur.Generation+1
+	if ps, ok := deps.Ledger.(PendingSizeChecker); ok && !retry {
 		if err := ps.CheckPendingSize(listset.Record{Generation: cur.Generation + 1}, "", ls, req.Received); err != nil {
 			return Status{}, err
 		}
