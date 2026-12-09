@@ -21,7 +21,11 @@ func Block(rows ...Row) string {
 	for i, r := range rows {
 		lines[i] = r.Label + ":" + strings.Repeat(" ", width-len(r.Label)) + r.Value
 		if utf8.RuneCountInString(lines[i]) > FoldWidth { // too wide: the value goes below the label, indented, whole
-			lines[i] = r.Label + ":\n" + FoldAt("  "+r.Value, FoldWidth, "  ")
+			if isPathWord(r.Value) { // a path, spaces and all, goes whole on its own line
+				lines[i] = r.Label + ":\n  " + r.Value
+			} else {
+				lines[i] = r.Label + ":\n" + FoldAt("  "+r.Value, FoldWidth, "  ")
+			}
 		}
 	}
 	return strings.Join(lines, "\n")

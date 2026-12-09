@@ -1013,7 +1013,11 @@ func confOutputProblems(path string, oc confOutCase, r confOutRun) []string {
 		pat := confPattern(want)
 		re := regexp.MustCompile("^" + pat + "\n$")
 		if !re.MatchString(got) {
-			got = confJoinFolds(got) // a long temporary folder folds a line the specification shows whole
+			// A long temporary folder folds a line the specification shows whole. Only a fold the joined line needed
+			// (it passes 80 columns once joined) is undone: a short message folded when it need not be stays a failure.
+			if j := confJoinFolds(got); confNeededFold(got, j) {
+				got = j
+			}
 		}
 		if !re.MatchString(got) {
 			p = append(p, fmt.Sprintf("%s: want %q, got %q", stream, want+"\n", got))
@@ -1104,4 +1108,18 @@ func confJoinFolds(s string) string {
 // compares the folded text in its stead. Keyed by the command path, then the case.
 var confFolded = map[string]string{
 	"status|No admin credentials": "tls://localhost:4222: admin credentials are not set: set MASH_ADMIN_CREDS, or\n  \"admin_creds\" in config.json",
+}
+
+// confNeededFold reports whether undoing the folds of got (giving joined) leaves a line wider than 80 columns, which
+// is the only reason the code folds.
+func confNeededFold(got, joined string) bool {
+	if got == joined {
+		return false
+	}
+	for _, l := range strings.Split(joined, "\n") {
+		if len([]rune(l)) > 80 {
+			return true
+		}
+	}
+	return false
 }
