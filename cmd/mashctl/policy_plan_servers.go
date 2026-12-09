@@ -215,12 +215,16 @@ func planServers(file string, res policycheck.Result, low *policycheck.Lowering,
 			return cliframe.Report(stdout, stderr, cliframe.Failf("cannot read the policy in force: %s", config.Clean(err.Error())), jsonOut)
 		}
 	}
+	// A file with the content in force is not a change: apply proves the generation again and writes no JWT
+	// (REQ-011), so no size limit applies to it, even one that has fallen below the estimate since (#2363).
 	unchanged := prevC != nil && listset.DigestCompiled(prevC) == listset.DigestCompiled(nextC)
-	sizeRevs := revs // the size check counts the revocations in force, once; a file with the content in force writes no JWT
+	var plan listset.Plan
 	if unchanged {
-		sizeRevs = 0
+		plan = listset.DryRunUnchanged(inForce, next)
+	} else {
+		// the size check counts the revocations in force, once
+		plan = listset.DryRunRevoking(inForce, next, limits, revs)
 	}
-	plan := listset.DryRunRevoking(inForce, next, limits, sizeRevs)
 	loc := newEntryLocator(low)
 	if ap != nil {
 		ap.cfg, ap.next, ap.inForceGen, ap.loc = cfg, next, inForceGen, loc

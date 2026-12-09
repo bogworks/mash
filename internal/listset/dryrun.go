@@ -100,6 +100,16 @@ func DryRun(inForce *ListSet, next ListSet, servers []ServerLimits) Plan {
 // DryRunRevoking is DryRun with the revocation entries of the account JWT in force counted against the size, as the
 // run counts them (the target keeps them all).
 func DryRunRevoking(inForce *ListSet, next ListSet, servers []ServerLimits, revocations int) Plan {
+	return dryRun(inForce, next, servers, revocations, false)
+}
+
+// DryRunUnchanged is DryRun for a list set whose compiled content is the content in force: applying it proves the
+// generation again and writes no JWT, so no size limit applies. Validate and Check still run.
+func DryRunUnchanged(inForce *ListSet, next ListSet) Plan {
+	return dryRun(inForce, next, nil, 0, true)
+}
+
+func dryRun(inForce *ListSet, next ListSet, servers []ServerLimits, revocations int, skipSize bool) Plan {
 	p := Plan{
 		Refusals: []Refusal{}, Receivers: []ReceiverChange{}, Endpoints: []EndpointChange{},
 	}
@@ -129,7 +139,9 @@ func DryRunRevoking(inForce *ListSet, next ListSet, servers []ServerLimits, revo
 		if err := Check(next, newC); err != nil {
 			refuse(StageCheck, problemsOf(err))
 		}
-		refuse(StageSize, SizeCheck(newC, revocations, servers))
+		if !skipSize {
+			refuse(StageSize, SizeCheck(newC, revocations, servers))
+		}
 	}
 
 	if len(p.Refusals) == 0 {
