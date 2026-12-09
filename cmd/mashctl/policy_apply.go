@@ -390,8 +390,11 @@ func serverRows(st policyapply.Status, gen uint64, partial bool) []string {
 	for i, f := range st.Failing {
 		if !used[i] {
 			who := ""
+			if f.Server != "" {
+				who = f.Server + "  "
+			}
 			if f.Sender != "" {
-				who = f.Sender + ": "
+				who += f.Sender + ": "
 			}
 			rows = append(rows, wrapLine(fmt.Sprintf("  %s%s: %s", who, f.Check, config.Clean(f.Detail))))
 		}
@@ -538,7 +541,17 @@ func (v *applyView) partial(st policyapply.Status) int {
 	reproof := !v.finish && v.unchanged && v.was != 0 && st.Generation == v.was
 	if reproof {
 		// The file is what is in force: no generation was made. The proof of the one in force failed on some servers.
-		head = fmt.Sprintf("generation %d is in force, but %d of %d servers did not prove it", st.Generation, total-on, total)
+		// The engine's re-proof carries the failures and the proof, not a server list: count from the failures.
+		bad := map[string]bool{}
+		for _, f := range st.Failing {
+			if f.Server != "" {
+				bad[f.Server] = true
+			}
+		}
+		head = fmt.Sprintf("generation %d is in force, but its proof failed", st.Generation)
+		if n := len(bad); n > 0 {
+			head = fmt.Sprintf("generation %d is in force, but %d %s did not prove it", st.Generation, n, plural(n, "server", "servers"))
+		}
 	}
 	if v.jsonOut {
 		j := v.base(outcomePartial, st.Generation, head)
@@ -552,7 +565,7 @@ func (v *applyView) partial(st policyapply.Status) int {
 	}
 	fmt.Fprintln(v.stderr, "hint: see each server: mashctl policy show")
 	if reproof {
-		fmt.Fprintln(v.stderr, "hint: when every server answers, prove it again: "+v.applyCmd())
+		fmt.Fprintln(v.stderr, "hint: prove it again: "+v.applyCmd())
 		return 1
 	}
 	fmt.Fprintln(v.stderr, "hint: when every server answers, finish it: "+v.applyCmd())

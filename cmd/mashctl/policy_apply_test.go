@@ -832,11 +832,14 @@ func TestProbesWarningNotRecordedOnly(t *testing.T) {
 func TestApplyUnchangedProofFailedIsNotPending(t *testing.T) {
 	var out, errb bytes.Buffer
 	v := &applyView{file: "policy.json", clean: "policy.json", was: 2, unchanged: true, stdout: &out, stderr: &errb}
-	if code := v.partial(partialStatus()); code != 1 {
+	// what the engine's re-proof returns: failures and a proof, no server list
+	st := policyapply.Status{Generation: 2, State: policyapply.StatePartial,
+		Failing: []policyapply.Failure{{Server: "tls://nats2:4222", Check: policyapply.CheckProof, Detail: "did not apply the record"}}}
+	if code := v.partial(st); code != 1 {
 		t.Fatalf("exit %d", code)
 	}
 	got := errb.String()
-	for _, want := range []string{"error: generation 2 is in force, but 1 of 2 servers did not prove it", "prove it again: mashctl policy apply policy.json"} {
+	for _, want := range []string{"error: generation 2 is in force, but 1 server did not prove it", "tls://nats2:4222  " + string(policyapply.CheckProof) + ": did not apply the record", "hint: prove it again: mashctl policy apply policy.json"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %q in:\n%s", want, got)
 		}
@@ -850,5 +853,21 @@ func TestApplyUnchangedProofFailedIsNotPending(t *testing.T) {
 	v.partial(partialStatus())
 	if !strings.Contains(errb.String(), "generation 2 reached 1 of 2 servers; it is pending") || !strings.Contains(errb.String(), "finish it") {
 		t.Errorf("a real pending generation lost its wording:\n%s", errb.String())
+	}
+}
+
+// The whole command, with the Status a re-proof of the generation in force really returns (no server list).
+func TestApplyUnchangedReproofFailsEndToEnd(t *testing.T) {
+	p := newPlanFixture(t)
+	p.state(1, 0, policyapply.StateApplied, showServer{"nats1", gp(1)}, showServer{"nats2", gp(1)})
+	p.answering("nats1", "nats2")
+	p.file("policy.json", planSameFile)
+	st := policyapply.Status{Generation: 1, State: policyapply.StatePartial,
+		Failing: []policyapply.Failure{{Server: "nats2", Check: policyapply.CheckProof, Detail: "did not apply the record"}}}
+	useEngine(t, &fakeEngine{st: st, err: errors.New("generation 1 in force is not proved on every server")})
+	_, errb, code := p.run("policy", "apply", "policy.json")
+	if code != 1 || !strings.Contains(errb, "generation 1 is in force, but 1 server did not prove it") ||
+		!strings.Contains(errb, "hint: prove it again: mashctl policy apply policy.json") || strings.Contains(errb, "pending") {
+		t.Errorf("exit %d\n%s", code, errb)
 	}
 }
