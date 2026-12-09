@@ -95,7 +95,18 @@ run() {
 	fi
 	echo "receipt: $E2E_RECEIPT"
 	grep -E '^(PASS|FAIL|SKIP)( \(extra\))?:' "$E2E_RECEIPT" || true
-	if [ "$rc" != 0 ]; then echo "RESULT: FAIL (exit $rc)"; else echo "RESULT: PASS"; fi
+	# a filtered run that selected no test is a failure, not a pass; a filtered run that passed says it is partial
+	if [ -n "${E2E_RUN:-}" ] && [ "$rc" = 0 ] && ! grep -Eq '^(PASS|FAIL|SKIP)( \(extra\))?:' "$E2E_RECEIPT"; then
+		echo "run.sh: E2E_RUN=$E2E_RUN selected no test" >&2
+		rc=1
+	fi
+	if [ "$rc" != 0 ]; then
+		echo "RESULT: FAIL (exit $rc)"
+	elif [ -n "${E2E_RUN:-}" ]; then
+		echo "RESULT: PASS (partial run: E2E_RUN=$E2E_RUN, not the full suite)"
+	else
+		echo "RESULT: PASS"
+	fi
 	return "$rc"
 }
 

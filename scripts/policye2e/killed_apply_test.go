@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -45,9 +46,10 @@ func (d *deployment) natsPID(t *testing.T) int {
 	if err != nil || pid <= 1 {
 		t.Fatalf("the server's pid file does not hold a pid")
 	}
-	comm, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/comm")
-	if err != nil || strings.TrimSpace(string(comm)) != "nats-server" {
-		t.Fatalf("pid %d is not a nats-server (/proc comm %q, err %v)", pid, comm, err)
+	// ps(1) rather than /proc: the same on Linux and macOS. The name may be a path (macOS), so compare its base.
+	comm, err := exec.Command("ps", "-o", "comm=", "-p", strconv.Itoa(pid)).Output()
+	if err != nil || filepath.Base(strings.TrimSpace(string(comm))) != "nats-server" {
+		t.Fatalf("pid %d is not a nats-server (ps comm %q, err %v)", pid, comm, err)
 	}
 	return pid
 }
