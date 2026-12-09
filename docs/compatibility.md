@@ -40,11 +40,14 @@ Notes:
 1. Check what you run now. `mash version` shows the version and should say `mash v0.6.2`. `mash doctor` should end with no problem and exit 0. Where you run `mashctl`, run `mashctl doctor` too. If one of them reports a problem, fix that first; see [troubleshooting](troubleshooting.md).
 2. Install both programs of 0.6.3 together, `mash` and `mashctl`, with the install script of the release. It checks each file against the release's checksums before it installs anything. It installs into `~/.local/bin`. If your current `mash` is in another folder (`command -v mash` shows where), add `MASH_INSTALL_DIR=<that folder>` before `bash install.sh`, so the new programs replace the old ones.
 
-   The script verifies the release only when `gh` 2.102.0 or newer is installed (`gh --version` shows yours). Without it, the script prints a warning such as `warning: gh not found: checked checksums only, not verified`, runs the downloaded programs to read their version, and installs them on the checksums alone. The checksums show the download is complete, not that the release's own build made the files. So install or update `gh` ([cli.github.com](https://cli.github.com/)) before you run the lines below. If the script prints `error: the release failed verification; nothing was installed`, stop: keep the programs you have and report it as [SECURITY.md](../SECURITY.md) says.
+   The script verifies the release only when `gh` 2.102.0 or newer is installed (`gh --version` shows yours). Without it, the script prints a warning such as `warning: gh not found: checked checksums only, not verified`, runs the downloaded programs to read their version, and installs them on the checksums alone. The checksums show the download is complete, not that the release's own build made the files. So install or update `gh` ([cli.github.com](https://cli.github.com/)) first. The lines below verify the release's `SHA256SUMS` with `gh` before they check the script against it and run it; if any check fails, the `&&` stops everything after it. If the script prints `error: the release failed verification; nothing was installed`, stop: keep the programs you have and report it as [SECURITY.md](../SECURITY.md) says.
 
    ```sh
    BASE=https://github.com/bogworks/mash/releases/download/v0.6.3
-   curl -fsSLO $BASE/install.sh -O $BASE/SHA256SUMS &&
+   curl -fsSLO $BASE/install.sh -O $BASE/SHA256SUMS -O $BASE/mash.intoto.jsonl &&
+   COMMIT=$(curl -fsSL -H 'Accept: application/vnd.github.sha' https://api.github.com/repos/bogworks/mash/commits/v0.6.3) &&
+   gh attestation verify SHA256SUMS -R bogworks/mash --bundle mash.intoto.jsonl \
+     --signer-workflow bogworks/mash/.github/workflows/release.yml --source-ref refs/tags/v0.6.3 --source-digest "$COMMIT" &&
    grep ' install.sh$' SHA256SUMS | sha256sum -c - &&
    MASH_VERSION=v0.6.3 bash install.sh
    ```
@@ -62,11 +65,14 @@ Notes:
 1. Check what you run now. `mash version` shows the version and should say `mash v0.6.1`. `mash doctor` should end with no problem and exit 0. Where you run `mashctl`, run `mashctl doctor` too. If one of them reports a problem, fix that first; see [troubleshooting](troubleshooting.md).
 2. Install both programs of 0.6.2 together, `mash` and `mashctl`, with the install script of the release. It checks each file against the release's checksums before it installs anything. It installs into `~/.local/bin`. If your current `mash` is in another folder (`command -v mash` shows where), add `MASH_INSTALL_DIR=<that folder>` before `bash install.sh`, so the new programs replace the old ones.
 
-   The script verifies the release only when `gh` 2.102.0 or newer is installed (`gh --version` shows yours). Without it, the script prints a warning such as `warning: gh not found: checked checksums only, not verified`, runs the downloaded programs to read their version, and installs them on the checksums alone. The checksums show the download is complete, not that the release's own build made the files. So install or update `gh` ([cli.github.com](https://cli.github.com/)) before you run the lines below. If the script prints `error: the release failed verification; nothing was installed`, stop: keep the programs you have and report it as [SECURITY.md](../SECURITY.md) says.
+   The script verifies the release only when `gh` 2.102.0 or newer is installed (`gh --version` shows yours). Without it, the script prints a warning such as `warning: gh not found: checked checksums only, not verified`, runs the downloaded programs to read their version, and installs them on the checksums alone. The checksums show the download is complete, not that the release's own build made the files. So install or update `gh` ([cli.github.com](https://cli.github.com/)) first. The lines below verify the release's `SHA256SUMS` with `gh` before they check the script against it and run it; if any check fails, the `&&` stops everything after it. If the script prints `error: the release failed verification; nothing was installed`, stop: keep the programs you have and report it as [SECURITY.md](../SECURITY.md) says.
 
    ```sh
    BASE=https://github.com/bogworks/mash/releases/download/v0.6.2
-   curl -fsSLO $BASE/install.sh -O $BASE/SHA256SUMS &&
+   curl -fsSLO $BASE/install.sh -O $BASE/SHA256SUMS -O $BASE/mash.intoto.jsonl &&
+   COMMIT=$(curl -fsSL -H 'Accept: application/vnd.github.sha' https://api.github.com/repos/bogworks/mash/commits/v0.6.2) &&
+   gh attestation verify SHA256SUMS -R bogworks/mash --bundle mash.intoto.jsonl \
+     --signer-workflow bogworks/mash/.github/workflows/release.yml --source-ref refs/tags/v0.6.2 --source-digest "$COMMIT" &&
    grep ' install.sh$' SHA256SUMS | sha256sum -c - &&
    MASH_VERSION=v0.6.2 bash install.sh
    ```
@@ -84,11 +90,14 @@ Notes:
 1. Check what you run now. `mash version` shows the version and should say `mash v0.6.0`. `mash doctor` should end with no problem and exit 0. Where you run `mashctl`, run `mashctl doctor` too. If one of them reports a problem, fix that first; see [troubleshooting](troubleshooting.md).
 2. Install both programs of 0.6.1 together, `mash` and `mashctl`, with the install script of the release. It checks each file against the release's checksums before it installs anything. It installs into `~/.local/bin`. If your current `mash` is in another folder (`command -v mash` shows where), add `MASH_INSTALL_DIR=<that folder>` before `bash install.sh`, so the new programs replace the old ones.
 
-   The script verifies the release only when `gh` 2.102.0 or newer is installed (`gh --version` shows yours). Without it, the script prints a warning such as `warning: gh not found: checked checksums only, not verified`, runs the downloaded programs to read their version, and installs them on the checksums alone. The checksums show the download is complete, not that the release's own build made the files. So install or update `gh` ([cli.github.com](https://cli.github.com/)) before you run the lines below. If the script prints `error: the release failed verification; nothing was installed`, stop: keep the programs you have and report it as [SECURITY.md](../SECURITY.md) says.
+   The script verifies the release only when `gh` 2.102.0 or newer is installed (`gh --version` shows yours). Without it, the script prints a warning such as `warning: gh not found: checked checksums only, not verified`, runs the downloaded programs to read their version, and installs them on the checksums alone. The checksums show the download is complete, not that the release's own build made the files. So install or update `gh` ([cli.github.com](https://cli.github.com/)) first. The lines below verify the release's `SHA256SUMS` with `gh` before they check the script against it and run it; if any check fails, the `&&` stops everything after it. If the script prints `error: the release failed verification; nothing was installed`, stop: keep the programs you have and report it as [SECURITY.md](../SECURITY.md) says.
 
    ```sh
    BASE=https://github.com/bogworks/mash/releases/download/v0.6.1
-   curl -fsSLO $BASE/install.sh -O $BASE/SHA256SUMS &&
+   curl -fsSLO $BASE/install.sh -O $BASE/SHA256SUMS -O $BASE/mash.intoto.jsonl &&
+   COMMIT=$(curl -fsSL -H 'Accept: application/vnd.github.sha' https://api.github.com/repos/bogworks/mash/commits/v0.6.1) &&
+   gh attestation verify SHA256SUMS -R bogworks/mash --bundle mash.intoto.jsonl \
+     --signer-workflow bogworks/mash/.github/workflows/release.yml --source-ref refs/tags/v0.6.1 --source-digest "$COMMIT" &&
    grep ' install.sh$' SHA256SUMS | sha256sum -c - &&
    MASH_VERSION=v0.6.1 bash install.sh
    ```
@@ -106,11 +115,14 @@ This is how to move a machine that runs 0.5.10 to 0.6.0. Your endpoints, keys an
 1. Check what you run now. `mash version` shows the version. `mash doctor` should end with no problem and exit 0. On 0.5.10, if the machine has more than one endpoint, a bare `mash doctor` stops with exit status 2 and says there is more than one endpoint: run `mash doctor --endpoint <address>` for each endpoint instead, one run per endpoint. Where you run `mashctl`, run `mashctl doctor` too. If one of them reports a problem, fix that first; see [troubleshooting](troubleshooting.md).
 2. Install both programs of 0.6.0 together, `mash` and `mashctl`, with the install script of the release. It checks each file against the release's checksums before it installs anything. It installs into `~/.local/bin`. If your current `mash` is in another folder (`command -v mash` shows where), add `MASH_INSTALL_DIR=<that folder>` before `bash install.sh`, so the new programs replace the old ones.
 
-   The script verifies the release only when `gh` 2.102.0 or newer is installed (`gh --version` shows yours). Without it, the script prints a warning such as `warning: gh not found: checked checksums only, not verified`, runs the downloaded programs to read their version, and installs them on the checksums alone. The checksums show the download is complete, not that the release's own build made the files. So install or update `gh` ([cli.github.com](https://cli.github.com/)) before you run the lines below. If the script prints `error: the release failed verification; nothing was installed`, stop: keep the programs you have and report it as [SECURITY.md](../SECURITY.md) says.
+   The script verifies the release only when `gh` 2.102.0 or newer is installed (`gh --version` shows yours). Without it, the script prints a warning such as `warning: gh not found: checked checksums only, not verified`, runs the downloaded programs to read their version, and installs them on the checksums alone. The checksums show the download is complete, not that the release's own build made the files. So install or update `gh` ([cli.github.com](https://cli.github.com/)) first. The lines below verify the release's `SHA256SUMS` with `gh` before they check the script against it and run it; if any check fails, the `&&` stops everything after it. If the script prints `error: the release failed verification; nothing was installed`, stop: keep the programs you have and report it as [SECURITY.md](../SECURITY.md) says.
 
    ```sh
    BASE=https://github.com/bogworks/mash/releases/download/v0.6.0
-   curl -fsSLO $BASE/install.sh -O $BASE/SHA256SUMS &&
+   curl -fsSLO $BASE/install.sh -O $BASE/SHA256SUMS -O $BASE/mash.intoto.jsonl &&
+   COMMIT=$(curl -fsSL -H 'Accept: application/vnd.github.sha' https://api.github.com/repos/bogworks/mash/commits/v0.6.0) &&
+   gh attestation verify SHA256SUMS -R bogworks/mash --bundle mash.intoto.jsonl \
+     --signer-workflow bogworks/mash/.github/workflows/release.yml --source-ref refs/tags/v0.6.0 --source-digest "$COMMIT" &&
    grep ' install.sh$' SHA256SUMS | sha256sum -c - &&
    MASH_VERSION=v0.6.0 bash install.sh
    ```
