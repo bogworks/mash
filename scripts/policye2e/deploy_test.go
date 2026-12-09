@@ -71,6 +71,13 @@ var portRE = regexp.MustCompile(`servers: \[(?:tls|nats)://[^:\]]+:(\d+)\]`)
 // newDeployment makes the server and the endpoints. t's cleanup stops what it started.
 func newDeployment(t *testing.T, name string, later func(func())) *deployment {
 	t.Helper()
+	return newDeploymentWith(t, name, later, nil)
+}
+
+// newDeploymentWith is newDeployment with a step run once the server is up and before mashctl init reads
+// mash-setup.yaml (the cluster test uses it to add a second server). A nil step changes nothing.
+func newDeploymentWith(t *testing.T, name string, later func(func()), beforeInit func(*deployment)) *deployment {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	d := &deployment{name: name, serves: map[string]*serveProc{}, later: later}
@@ -114,6 +121,9 @@ func newDeployment(t *testing.T, name string, later func(func())) *deployment {
 	d.ca = filepath.Join(d.nats, "ca.pem")
 	step(t, "nats-server is on 127.0.0.1:%s (port 4222 and any other server are left alone)", port)
 
+	if beforeInit != nil {
+		beforeInit(d)
+	}
 	if r := d.admin(ctx, "mashctl", "init", "--config", filepath.Join(d.nats, "mash-setup.yaml")); r.RC != 0 {
 		t.Fatalf("mashctl init failed")
 	}

@@ -33,7 +33,7 @@ apt-get update >/dev/null
 apt-get install -y iproute2 openssl >/dev/null
 useradd -m t
 cp -a "$SRC_RO" "$WORK" && chown -R t "$WORK"
-su t -c 'cd "$WORK" && E2E_RECEIPT=/out/receipt.md E2E_WORK="$E2E_WORK_IN" bash scripts/policye2e/run.sh all'
+su t -c 'cd "$WORK" && E2E_RECEIPT=/out/receipt.md E2E_WORK="$E2E_WORK_IN" E2E_RUN="${E2E_RUN:-}" bash scripts/policye2e/run.sh all'
 INNER
 # $S stays 700 (set above): the bind mounts are resolved by podman as this user, so the container's user needs no access
 # to $S itself. ctl and src are read-only mounts. out is 1777 because the container user "t" is created inside the
@@ -51,7 +51,7 @@ trap cleanup EXIT
 # One attached command under the deadline, so a hung image pull or container start is covered too; on expiry timeout
 # gives 124 and the trap's cleanup still removes the container.
 rc=0
-timeout "$DEADLINE" podman run --init --name "$NAME" --cidfile "$S/cid" -e SRC_RO="$SRC_RO" -e WORK="$WORK" -e E2E_WORK_IN="$E2E_WORK_IN" \
+timeout "$DEADLINE" podman run --init --name "$NAME" --cidfile "$S/cid" -e SRC_RO="$SRC_RO" -e WORK="$WORK" -e E2E_WORK_IN="$E2E_WORK_IN" -e E2E_RUN="${E2E_RUN:-}" \
 	-v "$S/out:$OUT" -v "$S/ctl:$CTL:ro" -v "$S/src:$SRC_RO:ro" "$IMAGE" bash "$CTL/inner.sh" >"$S/container.log" 2>&1 || rc=$?
 if [ "$rc" = 124 ]; then
 	echo "container.sh: the run did not finish within E2E_DEADLINE ($DEADLINE); the container is removed" >&2
