@@ -289,8 +289,8 @@ func TestPlanCutoffHints(t *testing.T) {
 	got := strings.Join(cutoffHints("policy.json", cuts, listset.ListSet{Owner: "o"}, nil), "\n")
 	want := `hint: to keep that mail, add this to "exceptions" in policy.json:
   { "from": "o.dev.bob", "to": "o.ops.alice", "effect": "allow" }
-hint: to cut it off anyway: mashctl policy apply policy.json
-    --block-recent-senders`
+hint: to cut it off anyway, run:
+  mashctl policy apply policy.json --block-recent-senders`
 	if got != want {
 		t.Errorf("got:\n%s\nwant:\n%s", got, want)
 	}
@@ -781,12 +781,12 @@ func TestPlanCutoffHintsWrap(t *testing.T) {
 	lines := cutoffHints(file, cuts, denied, newEntryLocator(low))
 	lines = append(lines, cutoffHints(file, cuts, listset.ListSet{Owner: "o"}, nil)...)
 	text := strings.Join(lines, "\n")
-	if !strings.Contains(text, "hint: the deny rule") || !strings.Contains(text, "hint: to cut it off anyway") {
+	if !strings.Contains(text, "hint: the deny rule") || !strings.Contains(text, "hint: to cut it off anyway, run:") {
 		t.Fatalf("hints missing:\n%s", text)
 	}
 	for _, l := range strings.Split(text, "\n") {
-		if strings.HasPrefix(l, "  {") {
-			continue // the JSON to paste stays on one line
+		if strings.HasPrefix(l, "  {") || strings.HasPrefix(l, "  mashctl ") {
+			continue // the JSON and the command to paste stay on one line
 		}
 		if len(l) > 80 {
 			t.Errorf("%d columns: %q", len(l), l)

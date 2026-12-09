@@ -902,7 +902,7 @@ func cutoffHints(file string, cuts []policycutoff.Cut, next listset.ListSet, loc
 	if len(denied) > 0 {
 		out = append(out, wrapLine("hint: a deny in "+file+" stops "+strings.Join(denied, ", ")+"; an allow exception would not help, remove that deny to keep the mail"))
 	}
-	return append(out, wrapLine("hint: to cut it off anyway: mashctl policy apply "+file+" --block-recent-senders"))
+	return append(out, "hint: to cut it off anyway, run:", "  mashctl policy apply "+file+" --block-recent-senders")
 }
 
 // deniedByEntry is true when a deny exception, or a deny rule on mail, covers the pair.

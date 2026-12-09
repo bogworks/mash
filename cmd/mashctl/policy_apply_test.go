@@ -449,6 +449,9 @@ func TestApplyCutoffStopWraps(t *testing.T) {
 	// from the first hint on; the headline is not this change's
 	_, hints, _ := strings.Cut(errb.String(), "\nhint: ")
 	for _, l := range strings.Split("hint: "+hints, "\n") {
+		if strings.HasPrefix(l, "  mashctl ") || strings.HasPrefix(l, "  {") {
+			continue // the command and the JSON to paste stay on one line
+		}
 		if len(l) > 80 {
 			t.Errorf("%d columns: %q", len(l), l)
 		}
@@ -473,8 +476,8 @@ func TestApplyCutoffStop(t *testing.T) {
   o.dev.bob -> o.ops.alice    9 messages; no rule lets dev mail ops
 hint: to keep that mail, add this to "exceptions" in policy.json:
   { "from": "o.dev.bob", "to": "o.ops.alice", "effect": "allow" }
-hint: to cut it off anyway: mashctl policy apply policy.json
-    --block-recent-senders
+hint: to cut it off anyway, run:
+  mashctl policy apply policy.json --block-recent-senders
 `
 	if errb.String() != want {
 		t.Errorf("got:\n%s\nwant:\n%s", errb.String(), want)
