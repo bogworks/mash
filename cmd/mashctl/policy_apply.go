@@ -157,13 +157,17 @@ func runPolicyApply(args []string, g cliframe.Global, env func(string) string, l
 	var cfg config.Config
 	var err error
 	ap := &applyRun{dry: dry}
+	if cfg, err = loadConfig(env, lookup); err != nil {
+		return cliframe.Report(stdout, stderr, err, jsonOut)
+	}
+	// REQ-013: no operator key stops the run before the file is read, a plan is made or a server is asked.
+	if code := policyApplyStop(file, cfg, env, jsonOut, stdout, stderr); code != 0 {
+		return code
+	}
 	if expect == nil {
 		if src, err = readFile(); err != nil {
 			return cliframe.Report(stdout, stderr, err, jsonOut)
 		}
-	}
-	if cfg, err = loadConfig(env, lookup); err != nil {
-		return cliframe.Report(stdout, stderr, err, jsonOut)
 	}
 	if expect != nil {
 		// ADR 0232: a stale --expect-generation is answered before anything else is judged, the file included,
@@ -626,6 +630,9 @@ func runPolicyFinish(dry bool, g cliframe.Global, env func(string) string, looku
 	cfg, err := loadCtlConfig(env, lookup, true)
 	if err != nil {
 		return cliframe.Report(stdout, stderr, failErr(err), jsonOut)
+	}
+	if code := policyApplyStop("", cfg, env, jsonOut, stdout, stderr); code != 0 {
+		return code
 	}
 	ctx := context.Background()
 	eng, err := policyConnect(ctx, cfg)
