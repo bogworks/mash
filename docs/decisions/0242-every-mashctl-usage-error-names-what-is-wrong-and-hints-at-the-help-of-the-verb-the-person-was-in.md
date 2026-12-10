@@ -80,8 +80,8 @@ two things.
 
 This departs from the specification's rule that an unknown flag has no hint, and from the 0.6.1 planned wording of the
 same rule in `spec/next.json` (rules_next), which is changed for mashctl. `mash` keeps its own unknown-flag line,
-without a hint; this decision does not change it. The experimental `mashctl policy` commands keep their unknown-flag
-line too.
+without a hint; this decision does not change it. The experimental `mashctl policy` commands follow the same shape:
+an unknown command, a missing verb, an unknown flag, a stray argument and a missing or invalid value end with `mashctl policy <verb> --help` (`mashctl policy --help` for the group).
 
 ### Consequences
 
