@@ -1,7 +1,7 @@
 # Who may mail whom: reach today, and the security policy
 
 > **Status.** The security policy of section 2 is being built and is switched
-> off. It arrives in 0.6.0, and no 0.5.x build can reach it. Section 1
+> off. It arrives in 0.6.0, and no 0.5.x release can reach it. Section 1
 > describes what mash does today.
 
 ## 1. Today: the owner is the wall
@@ -225,8 +225,10 @@ source: file policy.json
 lost for each verb, how many endpoints will reconnect, the size and the room
 left, and ends with `nothing was changed`. `apply --dry-run` is the plan.
 `apply` also stops, pushing nothing, when the file would cut off a pair that
-had mail stored in the last 7 days. It names the pairs and the exception that
-would keep the mail. `--block-recent-senders` goes on anyway; the stored mail
+had mail stored in the last 7 days. It names the pairs and, where an allow
+exception would keep the mail, that exception; where a deny rule stops the pair
+it names the rule to change instead, because a deny always wins.
+`--block-recent-senders` goes on anyway; the stored mail
 stays in its mailbox. The look-back sees stored mail only, because prompts
 leave no trace.
 
