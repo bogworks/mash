@@ -71,7 +71,8 @@ func TestEndpointReissueSameKey(t *testing.T) {
 	if _, ok := h.issued()[pub]; ok {
 		t.Fatal("the dry-run recorded the key")
 	}
-	if so, se, code := h.run("endpoint", "reissue", a.String(), "--out", filepath.Join(out, "n.join"), "--public-key", file); code != 0 {
+	so, se, code := h.run("endpoint", "reissue", a.String(), "--out", filepath.Join(out, "n.join"), "--public-key", file)
+	if code != 0 || strings.Contains(so, "no longer work") {
 		t.Fatalf("restore: %d %q %q", code, so, se)
 	}
 	if rec, ok := h.issued()[pub]; !ok || rec.Address != a.Flat() {

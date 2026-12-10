@@ -195,6 +195,7 @@ type epResult struct {
 	userPub string
 	acked   int
 	proof   revokeProof
+	rotated bool // reissue: the old key was cancelled, so what held it is signed out
 }
 
 // createJSON is the JSON of create.
@@ -219,6 +220,25 @@ type reissueDetailJSON struct {
 	ServersAcknowledged int      `json:"servers_acknowledged"`
 	ProvedByApplied     []string `json:"proved_by_applied_record,omitempty"`
 	ProvedByStored      []string `json:"proved_by_stored_record,omitempty"`
+}
+
+// reissueNextLine is the line after a reissue that cancelled the old key. With a join file nothing is installed here, so
+// the next step is on the machine that uses the endpoint: mash join FILE --replace (a plain mash join is refused
+// when the endpoint is installed there), then its sessions restart. With --public-key the join file holds no seed (the
+// person keeps it), so mash join needs --key with it. A file path with a space or a shell metacharacter is quoted as
+// one word, and Fold keeps it, and the seed file placeholder, whole.
+func reissueNextLine(addr string, join, noSeed bool, file string) string {
+	if join {
+		const hold = "\x00" // stands for a space inside a word that must not break
+		keep := func(s string) string { return strings.ReplaceAll(s, " ", hold) }
+		cmd := "mash join " + keep(shellQuote(file))
+		if noSeed {
+			cmd += " --key " + keep("<your seed file>")
+		}
+		line := cliframe.Fold("The old credentials no longer work. Run " + cmd + " --replace on the machine that uses " + addr + " and restart its sessions.")
+		return strings.ReplaceAll(line, hold, " ")
+	}
+	return cliframe.Fold("The old credentials no longer work. Restart any session using " + addr + " now.")
 }
 
 // epPrint prints the result of create or reissue: the action line and the join file line. Only reissue has a
@@ -256,6 +276,11 @@ func epPrint(w io.Writer, verb string, t epTarget, res epResult, detail, jsonOut
 		fmt.Fprintln(w, headName("Created endpoint", name))
 	default:
 		fmt.Fprintln(w, headName("Reissued credentials for", name))
+		// the old key is cancelled, so what holds it is signed out: say what to do next. The address is never the end of
+		// a sentence, so a fold cannot leave a full stop on a line with it.
+		if res.rotated {
+			fmt.Fprintln(w, reissueNextLine(name, t.join, !t.makeKey, t.outPath))
+		}
 	}
 	var rows []cliframe.Row
 	if t.join {

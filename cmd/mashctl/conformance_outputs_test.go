@@ -1108,6 +1108,10 @@ func confJoinFolds(s string) string {
 // compares the folded text in its stead. Keyed by the command path, then the case.
 var confFolded = map[string]string{
 	"status|No admin credentials": "tls://localhost:4222: admin credentials are not set: set MASH_ADMIN_CREDS, or\n  \"admin_creds\" in config.json",
+	// the next-step line of a reissue (UX area f): the x-output-next cases replace these three (with --out, the next step is mash join FILE --replace elsewhere)
+	"endpoint reissue|Reissued":         "Reissued credentials for acme.demo.bob\nThe old credentials no longer work. Run mash join acme.demo.bob.join --replace\n  on the machine that uses acme.demo.bob and restart its sessions.\nJoin file: acme.demo.bob.join",
+	"endpoint reissue|With --detail":    "Reissued credentials for acme.demo.bob\nThe old credentials no longer work. Run mash join acme.demo.bob.join --replace\n  on the machine that uses acme.demo.bob and restart its sessions.\nJoin file:            acme.demo.bob.join\nservers acknowledged: 2",
+	"endpoint reissue|With proof lines": "Reissued credentials for acme.demo.bob\nThe old credentials no longer work. Run mash join acme.demo.bob.join --replace\n  on the machine that uses acme.demo.bob and restart its sessions.\nJoin file:                acme.demo.bob.join\nservers acknowledged:     2\nproved by applied record: nats-1, nats-2\nproved by stored record:  nats-3",
 }
 
 // confNeededFold reports whether undoing the folds of got (giving joined) leaves a line wider than 80 columns, which

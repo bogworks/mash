@@ -1881,6 +1881,44 @@
         }
        },
        {
+        "name": "x-output-next",
+        "value": [
+         {
+          "case": "Reissued",
+          "text": "Reissued credentials for acme.demo.bob\nThe old credentials no longer work. Run mash join acme.demo.bob.join --replace\n  on the machine that uses acme.demo.bob and restart its sessions.\nJoin file: acme.demo.bob.join",
+          "stream": "stdout",
+          "exit": 0,
+          "issue": "#2500",
+          "note": "With --out, after the success line, on its own line, the next step: the old key is cancelled, so what holds it is signed out, and nothing is installed on this machine. On the machine that uses the endpoint the join file is installed with mash join FILE --replace (a plain mash join is refused there as already installed), and its sessions restart. When --public-key was used the join file holds no seed, so the line is mash join FILE --key <your seed file> --replace. A file path with a space or shell metacharacter is shown in single quotes. The line folds at a space past 80 columns, and a file path that does not fit goes whole on its own line. Not printed with --dry-run (nothing changed, so the line stays Would reissue credentials for ...), nor when the reissue fails, nor when --public-key named the key the endpoint already had (nothing was cancelled). --json is unchanged: the object has no field for it (the JSON conventions keep a result to what the command did).",
+          "replaces": "Reissued"
+         },
+         {
+          "case": "Reissued, installed here",
+          "text": "Reissued credentials for acme.demo.bob\nThe old credentials no longer work. Restart any session using acme.demo.bob now.",
+          "stream": "stdout",
+          "exit": 0,
+          "issue": "#2500",
+          "note": "Without --out the new credentials replace the old ones on this machine, so only the sessions that held the old ones restart. The address is never at the end of the sentence, so a fold cannot leave a full stop standing beside it."
+         },
+         {
+          "case": "With --detail",
+          "text": "Reissued credentials for acme.demo.bob\nThe old credentials no longer work. Run mash join acme.demo.bob.join --replace\n  on the machine that uses acme.demo.bob and restart its sessions.\nJoin file:            acme.demo.bob.join\nservers acknowledged: 2",
+          "stream": "stdout",
+          "exit": 0,
+          "issue": "#2500",
+          "replaces": "With --detail"
+         },
+         {
+          "case": "With proof lines",
+          "text": "Reissued credentials for acme.demo.bob\nThe old credentials no longer work. Run mash join acme.demo.bob.join --replace\n  on the machine that uses acme.demo.bob and restart its sessions.\nJoin file:                acme.demo.bob.join\nservers acknowledged:     2\nproved by applied record: nats-1, nats-2\nproved by stored record:  nats-3",
+          "stream": "stdout",
+          "exit": 0,
+          "issue": "#2500",
+          "replaces": "With proof lines"
+         }
+        ]
+       },
+       {
         "name": "x-mcp",
         "value": {
          "tool": null,
