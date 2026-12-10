@@ -22,7 +22,11 @@ func TestGenerationStampedOnIssueRecords(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, k := range []string{old, nw} {
-		if rec, found, _ := h.adm.IssuedByKey(ctx, k); !found || rec.Generation != 7 {
+		rec, found, err := h.adm.IssuedByKey(ctx, k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !found || rec.Generation != 7 {
 			t.Errorf("record of %.8s: found %v generation %d, want 7", k, found, rec.Generation)
 		}
 	}
@@ -35,7 +39,11 @@ func TestGenerationZeroWhenNil(t *testing.T) {
 	if _, err := enroll.Create(ctx, h.d, enroll.Request{Addr: addr("nogen"), PublicKey: pub}); err != nil {
 		t.Fatal(err)
 	}
-	if rec, found, _ := h.adm.IssuedByKey(ctx, pub); !found || rec.Generation != 0 {
+	rec, found, err := h.adm.IssuedByKey(ctx, pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !found || rec.Generation != 0 {
 		t.Fatalf("record: found %v generation %d, want 0", found, rec.Generation)
 	}
 }
@@ -59,7 +67,9 @@ func TestGenerationErrorRecordsNothing(t *testing.T) {
 		t.Fatalf("reissue err = %v, want the generation error", err)
 	}
 	for _, k := range []string{fresh, nw} {
-		if _, found, _ := h.adm.IssuedByKey(ctx, k); found {
+		if _, found, err := h.adm.IssuedByKey(ctx, k); err != nil {
+			t.Fatal(err)
+		} else if found {
 			t.Errorf("key %.8s was recorded despite the error", k)
 		}
 	}
