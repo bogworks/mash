@@ -459,6 +459,11 @@
   {
    "rule": "A line is at most 80 columns",
    "detail": "Nothing a person reads passes 80 columns, in text, on stdout and on stderr: an error, a warning, a hint line, an ordinary line. A message is reworded, or it is folded at a space with the next lines indented two spaces; a word is never cut and the sign … is never used to shorten. When the one line would pass 80 columns, the sentence is folded at a space and a path goes on a line of its own, indented two spaces, whole, even when it alone passes the width; a line that fits stays one line. A command to paste (a hint, or the line that starts a session) stays on one line. A list is a plain table and is not folded: its lines keep one record each, as the rule \"A list is a plain table\" says. The JSON does not change: an error keeps its one-line message."
+  },
+  {
+   "rule": "The server not answering reads the same everywhere",
+   "detail": "In mashctl, every verb that needs the server and gets no answer says 'error: the server at tls://host:4222 did not answer' and 'hint: mashctl doctor', exit 1, with the password of the address masked; the server row of doctor says 'the server at tls://host:4222 did not answer'; a status line says 'not ok: the server did not answer' (the line starts with the address). A server that answered and refused the credentials is a different fact: every mashctl verb says 'error: the server refused the admin credentials' with the same hint, and status and doctor use the same words. In mash, the words stay 'error: the server did not answer: tls://host:4222' and 'hint: mash doctor', exit 1. With several servers listed, the sentence is 'no server in <list> answered'. A creds file that cannot be opened is 'cannot read <path>', with the same hint, in every mashctl verb. A certificate problem keeps the words it has.",
+   "replaces": "The server not answering reads the same everywhere"
   }
  ]
 }

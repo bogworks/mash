@@ -352,6 +352,9 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 	announceTarget(cfg, env, stderr, in.detail)
 	adm, ctx, closeAdmin, err := ctl.OpenAdmin("mashctl", cfg)
 	if err != nil {
+		if fail := serverFailNote(err, "; nothing was changed"); fail != nil {
+			return t, epResult{}, fail
+		}
 		return t, epResult{}, epErrOf(addr, "server", admin.RewordUnavailable(err.Error())+"; nothing was changed")
 	}
 	defer closeAdmin()

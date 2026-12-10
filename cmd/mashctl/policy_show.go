@@ -381,6 +381,9 @@ func runPolicyShow(args []string, g cliframe.Global, env func(string) string, lo
 		}
 	}
 	st, err := openPolicyState(env, lookup, func(_ config.Config, err error) error {
+		if f := serverFailErr(err); f != nil {
+			return f
+		}
 		return cliframe.Failf("cannot read the policy state: %s", config.Clean(strings.TrimPrefix(err.Error(), "mashctl policy: ")))
 	})
 	if err != nil {
