@@ -36,6 +36,7 @@ commands:
   show <address>              show one endpoint
   create <address> ...        make an endpoint and its credentials
   reissue <address> ...       give an endpoint new credentials
+  resign <address> ...        re-sign an endpoint's credential, same key
   delete <address> ...        remove an endpoint
   set <address> key=value...  set role, description, host, capability, labels
   unset <address> key...      remove those values
@@ -63,5 +64,6 @@ None. Administration. There are no MCP tools for mashctl.
 | [`mashctl endpoint suspend`](mashctl-endpoint-suspend.md) | Refuse new mail to an endpoint. Its stored mail and its credentials are untouched. |
 | [`mashctl endpoint resume`](mashctl-endpoint-resume.md) | Take new mail again, undoing suspend. |
 | [`mashctl endpoint reissue`](mashctl-endpoint-reissue.md) | Give an endpoint new credentials and cancel the old ones. |
+| [`mashctl endpoint resign`](mashctl-endpoint-resign.md) | Give an endpoint a new credential for the key it has, and cancel the old one once it is in use. |
 | [`mashctl endpoint inbox`](mashctl-endpoint-inbox.md) | List what is in an endpoint's inbox, without showing any message's text. |
 | [`mashctl endpoint permissions`](mashctl-endpoint-permissions.md) | Print the NATS permissions an endpoint's user needs, for someone who runs their own NATS. |

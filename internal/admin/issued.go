@@ -281,6 +281,9 @@ type IssuedTimes struct {
 	// Truncated is true when the history is at the bucket's cap: the oldest revisions may have been dropped, so Max
 	// may not cover every credential ever recorded for the key.
 	Truncated bool
+	// Limit is the most revisions the bucket keeps of one key. A key with Revisions at Limit-1 or more has no room for
+	// another revision without dropping its oldest.
+	Limit int
 }
 
 // MalformedIssuedAtError is returned by IssuedHistoryByKey for a revision whose issued_at is missing or not an RFC 3339
@@ -409,6 +412,7 @@ func (a *Admin) IssuedHistoryByKey(ctx context.Context, publicKey string) (t Iss
 	}
 	t.Revisions = len(hist)
 	t.Truncated = len(hist) >= limit
+	t.Limit = limit
 	return t, true, nil
 }
 
