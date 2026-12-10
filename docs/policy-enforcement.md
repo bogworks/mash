@@ -325,10 +325,12 @@ not only the ability to reach it. Write allows as you would delegate work.
 ### The size limit
 
 Every endpoint's template is stored in the account JWT, and one JWT may not
-pass 1 MiB (1,024 KiB). Measured with a typical file (about 39 lines per
-endpoint): about 2.1 KiB (2,156 bytes) per endpoint, so the cap is reached at
-486 endpoints, and at about 465 once every endpoint is migrated, because each
-revocation takes about 93 bytes too.
+pass 1 MiB (1,024 KiB). What an endpoint costs depends on the file. Recorded on
+the built code, with endpoints from four groups and a small file: 1,425 bytes
+on average (1,588 for the largest), so the cap is reached at 740 endpoints, and
+at 696 once every endpoint is migrated, because each revocation takes about
+93 bytes too. With a typical larger file (about 39 lines per endpoint) it is
+about 2.1 KiB (2,156 bytes) per endpoint:
 
 | Endpoints in the account | Account JWT bytes | Bytes per endpoint |
 |---|---|---|
@@ -343,9 +345,9 @@ each create writes the whole record: 6.5 s per create at 10 endpoints, 10.3 s
 at 450.
 
 **Under a policy, a NATS account holds up to 400 endpoints.** That number is
-documented, not enforced; it leaves room under the computed 465 for a broader
-file and for other tools' keys in the account. For more, run more accounts.
-More rules and exceptions lower the number.
+documented, not enforced; it leaves room under the recorded 696 (less with a
+larger file) for a broader file and for other tools' keys in the account. For
+more, run more accounts. More rules and exceptions lower the number.
 
 `policy plan` and `policy show` print the room left, for example:
 
@@ -365,8 +367,8 @@ reach, to make room.
   mashctl's per-endpoint keys. mash never checks whether the account is
   dedicated. In a shared account, another tool's signing key can mint a user
   the policy does not bind.
-- 400 endpoints per account, as above; the measured ceiling is about 486, and
-  about 465 once migrated (computed).
+- 400 endpoints per account, as above; the recorded ceiling is 740, and 696
+  once migrated.
 - Under a policy, create and delete need the operator key and every server.
 - A rule change reconnects its `from` group once. A mail sent at that moment
   may end as a timeout naming the message id; sending again with that id
@@ -377,9 +379,9 @@ reach, to make room.
   operator key signs any account under its operator.
 - While a push is partial, a server that has not taken it enforces the older
   reach. NATS offers no coordinated cutover.
-- The policy covers the four `agents` verbs only. Reply and `$SRV` (NATS service) subjects are
-  outside it: a peer under the same owner that learns a reply subject can
-  publish to it.
+- The policy covers the four `agents` verbs only. Reply and `$SRV` (NATS
+  service) subjects are outside it: a peer under the same owner that learns a
+  reply subject can publish to it.
 - An allowed sender can send any number of prompts (#1985).
 - Hosted mode has no policy, the provider is trusted with the account, and a
   hosted endpoint's credential cannot be revoked by mashctl: delete stops and
