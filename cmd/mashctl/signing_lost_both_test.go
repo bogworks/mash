@@ -69,7 +69,7 @@ func TestEndpointCreateSigningLostBothRefuses(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("create: exit %d\n%s\n%s", code, out, errb)
 	}
-	wantErr := "error: signing.nk and signing.pub are missing from " + keysDir + "\nhint: mashctl init --config ~/mash-nats/mash-setup.yaml\n"
+	wantErr := "error: signing.nk and signing.pub are missing from " + keysDir + "\nhint: mashctl init --help\n"
 	if errb != wantErr || out != "" || strings.Contains(errb, skPub) {
 		t.Errorf("stderr = %q, want %q", errb, wantErr)
 	}
@@ -148,7 +148,7 @@ func TestInitSigningLostBothNeedsTheKey(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	a.refuses(1, []string{"error: signing.nk and signing.pub are missing from", "hint: mashctl init --config ~/mash-nats/mash-setup.yaml"}, map[string]any{"signing_key": nil})
+	a.refuses(1, []string{"error: signing.nk and signing.pub are missing from", "hint: mashctl init --help"}, map[string]any{"signing_key": nil})
 }
 
 // config.json records a different signing_key_pub than the setup file's signing_key: init refuses and changes
@@ -196,7 +196,7 @@ func TestEndpointDeleteSigningLostBothRefuses(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("delete: exit %d\n%s\n%s", code, out, errb)
 	}
-	wantErr := "error: signing.nk and signing.pub are missing from " + a.env["MASH_KEYS_DIR"] + "\nhint: mashctl init --config ~/mash-nats/mash-setup.yaml\n"
+	wantErr := "error: signing.nk and signing.pub are missing from " + a.env["MASH_KEYS_DIR"] + "\nhint: mashctl init --help\n"
 	if errb != wantErr || strings.Contains(errb, skPub) {
 		t.Errorf("stderr = %q, want %q", errb, wantErr)
 	}
@@ -302,7 +302,7 @@ func TestInitWithoutSigningKeyRefusesWhenSigningPubIsGone(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			a.refuses(1, []string{"error: signing.pub is missing from " + shownFolder(a.env["MASH_KEYS_DIR"], a.env["HOME"]), "hint: mashctl init --config ~/mash-nats/mash-setup.yaml"}, map[string]any{"signing_key": nil})
+			a.refuses(1, []string{"error: signing.pub is missing from " + shownFolder(a.env["MASH_KEYS_DIR"], a.env["HOME"]), "hint: mashctl init --help"}, map[string]any{"signing_key": nil})
 		})
 	}
 }

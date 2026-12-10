@@ -7,7 +7,7 @@
    "id": "signing-lost-both",
    "where": "mashctl endpoint create / reissue (strict signing)",
    "case": "signing.nk and signing.pub are both missing",
-   "text": "error: signing.nk and signing.pub are missing from <dir>\nhint: mashctl init --config ~/mash-nats/mash-setup.yaml",
+   "text": "error: signing.nk and signing.pub are missing from <dir>\nhint: mashctl init --help",
    "stream": "stderr",
    "exit": 1,
    "issue": "#1390",
@@ -17,7 +17,7 @@
    "id": "signing-pub-missing",
    "where": "mashctl endpoint create / reissue (strict signing)",
    "case": "signing.pub is missing, signing.nk is there",
-   "text": "error: signing.pub is missing from <dir>\nhint: mashctl init --config ~/mash-nats/mash-setup.yaml",
+   "text": "error: signing.pub is missing from <dir>\nhint: mashctl init --help",
    "stream": "stderr",
    "exit": 1,
    "issue": "#1390",
@@ -47,7 +47,7 @@
    "id": "signing-nk-missing",
    "where": "mashctl endpoint create / reissue (strict signing)",
    "case": "signing.nk is missing, signing.pub is there",
-   "text": "error: signing.nk is missing from <dir>\nhint: mashctl init --config ~/mash-nats/mash-setup.yaml",
+   "text": "error: signing.nk is missing from <dir>\nhint: mashctl init --help",
    "stream": "stderr",
    "exit": 1,
    "issue": "#1390",
@@ -453,7 +453,7 @@
  },
  {
   "rule": "Not set up reads one way",
-  "detail": "Every mashctl verb that needs configuration (status, doctor, endpoint list, show, create, reissue, delete, set, unset, suspend, resume and inbox, and limits apply; init does not) says, when there is no server and no config.json, 'error: mash is not set up here' with 'hint: mashctl init --config ~/mash-nats/mash-setup.yaml', in text and under --json ({\"error\",\"hint\"}). A verb that changes something adds '; nothing was changed'. doctor's config row says 'mash is not set up here' and its fix, in the hint and in --json, is the same command. A config.json that exists but names no owner is a different case: 'error: config.json has no \"owner\"' with the same hint. A server with no owner and no config.json says 'error: no owner is set: use --endpoint OWNER.GROUP.NAME, MASH_ENDPOINT, or \"owner\" in config.json', and a config.json with no server says 'error: no server is configured: set MASH_SERVER, or \"servers\" in config.json', each with 'hint: mashctl doctor' (status keeps its own word for a configured server it cannot use). An endpoint created or reissued for an owner other than the configured one succeeds, and the line says so: 'Created endpoint other.demo.dave (owner other, not your default acme)'."
+  "detail": "Every mashctl verb that needs configuration (status, doctor, endpoint list, show, create, reissue, delete, set, unset, suspend, resume and inbox, and limits apply; init does not) says, when there is no server and no config.json, 'error: mash is not set up here' with 'hint: mashctl init --help', in text and under --json ({\"error\",\"hint\"}). A verb that changes something adds '; nothing was changed'. doctor's config row says 'mash is not set up here' and its fix, in the hint and in --json, is the same command. A config.json that exists but names no owner is a different case: 'error: config.json has no \"owner\"' with the same hint. A server with no owner and no config.json says 'error: no owner is set: use --endpoint OWNER.GROUP.NAME, MASH_ENDPOINT, or \"owner\" in config.json', and a config.json with no server says 'error: no server is configured: set MASH_SERVER, or \"servers\" in config.json', each with 'hint: mashctl doctor' (status keeps its own word for a configured server it cannot use). An endpoint created or reissued for an owner other than the configured one succeeds, and the line says so: 'Created endpoint other.demo.dave (owner other, not your default acme)'."
  },
  {
   "rule": "--help has one layout, generated from this specification",

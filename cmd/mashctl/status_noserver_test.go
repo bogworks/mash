@@ -6,11 +6,11 @@ import "testing"
 func TestStatusNoServerConfigured(t *testing.T) {
 	w := newConfWorld(t, false)
 	r := w.run("status")
-	if r.out != "" || r.errs != "error: mash is not set up here\nhint: mashctl init --config ~/mash-nats/mash-setup.yaml\n" || r.code != 1 {
+	if r.out != "" || r.errs != "error: mash is not set up here\nhint: mashctl init --help\n" || r.code != 1 {
 		t.Errorf("status: %d %q %q", r.code, r.out, r.errs)
 	}
 	r = w.run("status", "--json")
-	if r.out != "{\"error\":\"mash is not set up here\",\"hint\":\"mashctl init --config ~/mash-nats/mash-setup.yaml\"}\n" || r.errs != "" || r.code != 1 {
+	if r.out != "{\"error\":\"mash is not set up here\",\"hint\":\"mashctl init --help\"}\n" || r.errs != "" || r.code != 1 {
 		t.Errorf("status --json: %d %q %q", r.code, r.out, r.errs)
 	}
 }
@@ -20,7 +20,7 @@ func TestDoctorNoServerConfigured(t *testing.T) {
 	r := w.run("doctor")
 	want := "config     FAIL  mash is not set up here\nserver     skip  needs the config\nsign-in    skip  needs the server\n" +
 		"storage    skip  needs sign-in\nendpoints  skip  needs the storage\nkeys       skip  needs sign-in\n\n1 problem.\n"
-	if r.out != want || r.errs != "hint: mashctl init --config ~/mash-nats/mash-setup.yaml\n" || r.code != 1 {
+	if r.out != want || r.errs != "hint: mashctl init --help\n" || r.code != 1 {
 		t.Errorf("doctor: %d %q %q", r.code, r.out, r.errs)
 	}
 }

@@ -128,7 +128,7 @@ func TestSigningRefusalTypes(t *testing.T) {
 			if !errors.As(err, &e) || e.Pub != pub1 {
 				t.Fatalf("type: %T", err)
 			}
-		}, "signing.nk and signing.pub are missing from <dir>", "mashctl init --config ~/mash-nats/mash-setup.yaml"},
+		}, "signing.nk and signing.pub are missing from <dir>", "mashctl init --help"},
 		{"signing.pub missing", func(t *testing.T, dir string) string {
 			rm(t, dir, "signing.pub")
 			return pub1
@@ -137,7 +137,7 @@ func TestSigningRefusalTypes(t *testing.T) {
 			if !errors.As(err, &e) || e.Pub != pub1 {
 				t.Fatalf("type: %T", err)
 			}
-		}, "signing.pub is missing from <dir>", "mashctl init --config ~/mash-nats/mash-setup.yaml"},
+		}, "signing.pub is missing from <dir>", "mashctl init --help"},
 		{"record differs from config.json", func(t *testing.T, dir string) string { return pub2 }, func(t *testing.T, err error) {
 			var e *SigningRecordMismatchError
 			if !errors.As(err, &e) || e.Expected != pub2 || e.Recorded != pub1 {
@@ -237,7 +237,7 @@ func TestSigningRefusalUnreadableInvalidMissing(t *testing.T) {
 				t.Fatalf("type %T", err)
 			}
 		}},
-		{"nk missing", "signing.nk is missing from <dir>", "mashctl init --config ~/mash-nats/mash-setup.yaml", func(t *testing.T, dir string) {
+		{"nk missing", "signing.nk is missing from <dir>", "mashctl init --help", func(t *testing.T, dir string) {
 			rm(t, dir, "signing.nk")
 		}, func(t *testing.T, err error) {
 			var e *SigningNkMissingError

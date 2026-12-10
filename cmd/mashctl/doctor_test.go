@@ -136,7 +136,7 @@ func TestDoctorWarningAndStrict(t *testing.T) {
 	f.endpoint(t, ad("a"))
 	out, errb, code := ctlRun(t, f.e, "doctor")
 	want := "config     ok\nserver     ok    " + f.e.URL + "\nsign-in    ok\nstorage    ok\nendpoints  ok    1 record, 1 inbox\nkeys       warn  no system_creds in the configuration;\n                 connected keys were not checked\n\nNo problems, 1 warning.\n"
-	const wantHint = "hint: mashctl init --config ~/mash-nats/mash-setup.yaml\n"
+	const wantHint = "hint: mashctl init --help\n"
 	if code != 0 || out != want || errb != wantHint {
 		t.Fatalf("exit %d stderr %q\n%q\nwant\n%q", code, errb, out, want)
 	}
@@ -155,7 +155,7 @@ func TestDoctorAuditUsersNoSysCreds(t *testing.T) {
 	f.endpoint(t, ad("a"))
 	out, errb, code := ctlRun(t, f.e, "doctor", "--audit-users")
 	line := "keys       FAIL  no system_creds: connected users cannot be audited\n"
-	if code != 1 || !strings.Contains(out, line) || !strings.Contains(errb, "hint: mashctl init --config ~/mash-nats/mash-setup.yaml\n") {
+	if code != 1 || !strings.Contains(out, line) || !strings.Contains(errb, "hint: mashctl init --help\n") {
 		t.Fatalf("exit %d stderr %q\n%q", code, errb, out)
 	}
 	if out, _, code := ctlRun(t, f.e, "doctor"); code != 0 || !strings.Contains(out, "keys       warn  no system_creds in the configuration;\n                 connected keys were not checked\n") {
@@ -213,7 +213,7 @@ func TestDoctorStopsAtTheFirstFailedCheck(t *testing.T) {
 	out.Reset()
 	code = runEnv([]string{"doctor"}, func(k string) string { return env[k] }, &out, &errb)
 	if code != 1 || !strings.HasPrefix(out.String(), "config     FAIL  ") || !strings.HasSuffix(out.String(), "\n\n1 problem.\n") ||
-		strings.Count(out.String(), "\n") != 8 || strings.Contains(out.String(), "hint:") || errb.String() != "hint: mashctl init --config ~/mash-nats/mash-setup.yaml\n" {
+		strings.Count(out.String(), "\n") != 8 || strings.Contains(out.String(), "hint:") || errb.String() != "hint: mashctl init --help\n" {
 		t.Fatalf("%d %q stderr %q", code, out.String(), errb.String())
 	}
 }
@@ -791,7 +791,7 @@ func TestDoctorKeysFailsWhenTheIssueRecordIsMissing(t *testing.T) {
 			t.Errorf("%v: exit %d, want 1", args, code)
 		}
 		c := by["keys"]
-		if c.State != "fail" || c.Detail != "no issue record; mashctl cannot tell its users from others" || c.Fix == nil || *c.Fix != "mashctl init --config ~/mash-nats/mash-setup.yaml" {
+		if c.State != "fail" || c.Detail != "no issue record; mashctl cannot tell its users from others" || c.Fix == nil || *c.Fix != "mashctl init --help" {
 			t.Fatalf("%v: %+v", args, c)
 		}
 		if len("keys       FAIL  "+c.Detail) > 80 {
@@ -1322,7 +1322,7 @@ func TestDoctorKeysIncompleteServerSetWithShiftingPagesIsNotChurn(t *testing.T) 
 	}
 	_, by, code := doctorJSON(t, e.run)
 	k := by["keys"]
-	if code != 1 || k.State != "fail" || reads != 1 || !strings.Contains(k.Detail, "kept changing") || k.Fix == nil || *k.Fix != "mashctl init --config ~/mash-nats/mash-setup.yaml" {
+	if code != 1 || k.State != "fail" || reads != 1 || !strings.Contains(k.Detail, "kept changing") || k.Fix == nil || *k.Fix != "mashctl init --help" {
 		t.Fatalf("%d reads %d: %+v", code, reads, k)
 	}
 }
