@@ -300,6 +300,15 @@
         "note": "The key is a clearly fake placeholder of 56 characters (a public account key starts with A). Not shown in dry-run."
        },
        {
+        "case": "Cannot reach the server",
+        "text": "error: the server at tls://localhost:4222 did not answer\nhint: mashctl doctor",
+        "stream": "stderr",
+        "exit": 1,
+        "issue": "#1099",
+        "note": "The words every mashctl verb uses when nothing answers, with the same hint. With --json the error object carries the same text and the hint. Before: 'error: cannot reach tls://localhost:4222'.",
+        "replaces": "Cannot reach the server"
+       },
+       {
         "case": "The owner is too long",
         "text": "error: mash-setup.yaml: owner is longer than 32 characters",
         "stream": "stderr",
@@ -412,6 +421,19 @@
      {
       "name": "x-today",
       "value": "New in 0.5.6."
+     },
+     {
+      "name": "x-output-next",
+      "value": [
+       {
+        "case": "The creds file cannot be read",
+        "text": "tls://localhost:4222: not ok: cannot read /nonexistent\nhint: mashctl doctor",
+        "stream": "stdout",
+        "exit": 1,
+        "issue": "#1099",
+        "note": "The line is on stdout and the hint on stderr, as for a server that does not answer. The words are those of mashctl init for a file it cannot open; before, the line carried the operating system's text and wrapped at 80 columns. A server that answered and refused the credentials keeps 'not ok: the server refused the admin credentials'."
+       }
+      ]
      }
     ]
    },
@@ -597,11 +619,11 @@
       "value": [
        {
         "case": "Server not answering",
-        "text": "config     ok\nserver     FAIL  the server did not answer: tls://localhost:4222\nsign-in    skip  needs the server\nstorage    skip  needs sign-in\nendpoints  skip  needs the storage\nkeys       skip  needs sign-in\n\n1 problem.",
+        "text": "config     ok\nserver     FAIL  the server at tls://localhost:4222 did not answer\nsign-in    skip  needs the server\nstorage    skip  needs sign-in\nendpoints  skip  needs the storage\nkeys       skip  needs sign-in\n\n1 problem.",
         "stream": "stdout",
         "exit": 1,
         "issue": "#1099",
-        "note": "Exit 1. The server row shows the address; the rule \"Both doctors work the same way\" says: \"A server row shows the address as configured.\" (today the row has no address). No hint: the one command that starts a local server is a script that is not on the PATH, and a hint is a command of ours (REQ-006). Wording as mash doctor's row. Exit code changes from 0 (v0.5.8) to 1: release notes and CHANGELOG say so under a heading for script authors."
+        "note": "Exit 1. The server row shows the address; the rule \"Both doctors work the same way\" says: \"A server row shows the address as configured.\" (today the row has no address). No hint: the one command that starts a local server is a script that is not on the PATH, and a hint is a command of ours (REQ-006). Wording as every mashctl verb says it: \"the server at <address> did not answer\" (mash doctor keeps its own words). Exit code changes from 0 (v0.5.8) to 1: release notes and CHANGELOG say so under a heading for script authors."
        },
        {
         "case": "--audit-users finds a user mashctl did not issue",
@@ -1295,6 +1317,19 @@
        {
         "name": "x-notes",
         "value": "Every row prints its owner and group, so a line can be grepped or cut on its own. With --wide, ADDRESS takes the place of NAME (the address carries the name)."
+       },
+       {
+        "name": "x-output-next",
+        "value": [
+         {
+          "case": "Cannot reach the server",
+          "text": "error: the server at tls://localhost:4222 did not answer\nhint: mashctl doctor",
+          "stream": "stderr",
+          "exit": 1,
+          "issue": "#1099",
+          "note": "Every mashctl verb that needs the server says this when nothing answers: endpoint list, show, create, set and the rest. With several servers listed, it says 'no server in <list> answered'. A server that answered and refused the credentials is 'error: the server refused the admin credentials', and a creds file that cannot be opened is 'error: cannot read <path>'; both carry the same hint. With --json the error object carries the same text and the hint. Before: 'error: connect tls://localhost:4222: nats: no servers available for connection' and a second line, with no hint."
+         }
+        ]
        }
       ]
      },

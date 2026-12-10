@@ -687,12 +687,30 @@ func TestInitUnreachableServer(t *testing.T) {
 	a.vals["servers"] = []string{"nats://127.0.0.1:1"}
 	before := tree(t, a.root)
 	out, errb, code := a.init()
-	if want := "error: cannot reach nats://127.0.0.1:1\nhint: mashctl doctor\n"; code != 1 || out != "" || errb != want {
+	if want := "error: the server at nats://127.0.0.1:1 did not answer\nhint: mashctl doctor\n"; code != 1 || out != "" || errb != want {
 		t.Fatalf("%d %q %q", code, out, errb)
 	}
 	sameTree(t, before, tree(t, a.root))
 	out, errb, code = a.init("--json")
-	if want := `{"error":"cannot reach nats://127.0.0.1:1","hint":"mashctl doctor"}` + "\n"; code != 1 || out != want || errb != "" {
+	if want := `{"error":"the server at nats://127.0.0.1:1 did not answer","hint":"mashctl doctor"}` + "\n"; code != 1 || out != want || errb != "" {
+		t.Fatalf("json: %d %q %q", code, out, errb)
+	}
+}
+
+// With several servers listed and none answering, init says so like the other verbs. The list is the addresses as
+// written: a setup file refuses a password in an address, so there is nothing to mask on this path.
+func TestInitUnreachableSeveralServers(t *testing.T) {
+	e := newApplyEnv(t)
+	a := newIniter(t, e)
+	a.vals["servers"] = []string{"nats://127.0.0.1:1", "nats://127.0.0.1:2"}
+	before := tree(t, a.root)
+	out, errb, code := a.init()
+	if want := "error: no server in nats://127.0.0.1:1,nats://127.0.0.1:2 answered\nhint: mashctl doctor\n"; code != 1 || out != "" || errb != want {
+		t.Fatalf("%d %q %q", code, out, errb)
+	}
+	sameTree(t, before, tree(t, a.root))
+	out, errb, code = a.init("--json")
+	if want := `{"error":"no server in nats://127.0.0.1:1,nats://127.0.0.1:2 answered","hint":"mashctl doctor"}` + "\n"; code != 1 || out != want || errb != "" {
 		t.Fatalf("json: %d %q %q", code, out, errb)
 	}
 }
@@ -1038,7 +1056,7 @@ func TestInitConnectionLostDuringLookup(t *testing.T) {
 	a.vals["servers"] = []string{url}
 	before := tree(t, a.root)
 	out, errb, code := a.init()
-	if want := "error: cannot reach " + url + "\nhint: mashctl doctor\n"; code != 1 || out != "" || errb != want {
+	if want := "error: the server at " + url + " did not answer" + "\nhint: mashctl doctor\n"; code != 1 || out != "" || errb != want {
 		t.Fatalf("%d %q %q", code, out, errb)
 	}
 	sameTree(t, before, tree(t, a.root))

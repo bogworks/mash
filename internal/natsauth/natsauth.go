@@ -8,9 +8,11 @@
 package natsauth
 
 import (
+	"context"
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"regexp"
@@ -141,6 +143,68 @@ func TLSHint(err error) error {
 		return fmt.Errorf("%w (the server refused the client certificate or requires one: set tls_cert and tls_key, or MASH_TLS_CERT and MASH_TLS_KEY, to a certificate the server's CA signed)", err)
 	}
 	return err
+}
+
+// ServerSilentError is a server that did not answer: nothing listened, or nothing replied in time. URL is the address
+// as it may be shown (password masked by the caller). Its text is the one sentence every mashctl verb says.
+type ServerSilentError struct {
+	URL string
+	Err error // what the connection reported; never shown
+}
+
+// With several servers (a comma-separated list) none of them answered, and the sentence says so.
+func (e *ServerSilentError) Error() string {
+	if strings.Contains(e.URL, ",") {
+		return "no server in " + e.URL + " answered"
+	}
+	return "the server at " + e.URL + " did not answer"
+}
+func (e *ServerSilentError) Unwrap() error { return e.Err }
+
+// ServerRefusedError is a server that answered and refused the admin credentials.
+type ServerRefusedError struct {
+	Err error // what the connection reported; never shown
+}
+
+func (e *ServerRefusedError) Error() string { return "the server refused the admin credentials" }
+func (e *ServerRefusedError) Unwrap() error { return e.Err }
+
+// Refused reports whether err is a server's refusal of the credentials.
+func Refused(err error) bool {
+	return err != nil && (errors.Is(err, nats.ErrAuthorization) || errors.Is(err, nats.ErrAuthExpired) ||
+		strings.Contains(strings.ToLower(err.Error()), "authorization violation"))
+}
+
+// RefusedServer is a *ServerRefusedError when err is a refusal of the credentials, else nil.
+func RefusedServer(err error) error {
+	if Refused(err) {
+		return &ServerRefusedError{Err: err}
+	}
+	return nil
+}
+
+// Unreachable reports whether err is a server that did not answer, as opposed to one that answered and refused. A
+// certificate problem is not: TLSHint words it. A listener that accepted and closed at once (end of file) is silent.
+func Unreachable(err error) bool {
+	if err == nil || TLSHint(err).Error() != err.Error() {
+		return false
+	}
+	var ne net.Error
+	return errors.Is(err, nats.ErrNoServers) || errors.Is(err, nats.ErrTimeout) || errors.Is(err, nats.ErrConnectionClosed) ||
+		errors.Is(err, nats.ErrDisconnected) || (errors.As(err, &ne) && ne.Timeout()) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, os.ErrDeadlineExceeded) || strings.Contains(err.Error(), "i/o timeout") ||
+		strings.Contains(err.Error(), "connection refused") || strings.Contains(err.Error(), "no such host") ||
+		strings.Contains(err.Error(), "no servers available")
+}
+
+// SilentServer is a *ServerSilentError for url when err is a server that did not answer, else nil. url is shown, so
+// the caller passes it password-masked.
+func SilentServer(err error, url string) error {
+	if Unreachable(err) {
+		return &ServerSilentError{URL: url, Err: err}
+	}
+	return nil
 }
 
 const noServersHint = "(check MASH_SERVER and that at least one listed server is up)"
