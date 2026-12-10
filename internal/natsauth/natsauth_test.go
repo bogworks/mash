@@ -12,6 +12,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/natsauth"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/testenv"
@@ -271,5 +272,100 @@ func TestNoServersHint(t *testing.T) {
 	plain := errors.New("connection refused")
 	if natsauth.NoServersHint(plain) != plain || natsauth.NoServersHint(nil) != nil {
 		t.Error("another error must pass through unchanged")
+	}
+}
+
+// A refusal of an address is typed: mashctl says it in its own words, and mash keeps the sentence it had.
+func TestRequireTLSTypedRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		url      string
+		override bool
+		bad      bool   // BadServerError; otherwise NotEncryptedError
+		address  string // the entry the error names, password masked
+		hostPort string // for the hint of a NotEncryptedError
+	}{
+		{"notaurl", false, true, "notaurl", ""},
+		{"127.0.0.1:4222", false, true, "127.0.0.1:4222", ""},
+		{"tls://", false, true, "tls://", ""},
+		{"tls://:4222", true, true, "tls://:4222", ""},
+		{"nats://h:0", true, true, "nats://h:0", ""},
+		{"tls://h:4222x", false, true, "tls://h:4222x", ""},
+		{"tls://a b:4222", false, true, "tls://a b:4222", ""},
+		{"ws://example.com:80", false, false, "ws://example.com:80", "example.com:80"},
+		{"nats://127.0.0.1:4222", false, false, "nats://127.0.0.1:4222", "127.0.0.1:4222"},
+		{"nats://u:s3cret@example.com", false, false, "nats://***@example.com", "example.com:4222"},
+		{"ws://[::1]:80", false, false, "ws://[::1]:80", "[::1]:80"},
+		{"tls://a.example.com:4222, nats://b.example.com:4222", false, false, "nats://b.example.com:4222", "b.example.com:4222"},
+		{"tls://a.example.com:4222,notaurl", false, true, "notaurl", ""},
+	} {
+		_, _, err := natsauth.RequireTLS(tc.url, tc.override)
+		var bad *natsauth.BadServerError
+		var plain *natsauth.NotEncryptedError
+		switch {
+		case tc.bad && errors.As(err, &bad):
+			if bad.Address != tc.address {
+				t.Errorf("%s: address %q, want %q", tc.url, bad.Address, tc.address)
+			}
+		case !tc.bad && errors.As(err, &plain):
+			if plain.Address != tc.address || natsauth.HostPort(plain.Address) != tc.hostPort {
+				t.Errorf("%s: address %q host:port %q, want %q %q", tc.url, plain.Address, natsauth.HostPort(plain.Address), tc.address, tc.hostPort)
+			}
+		default:
+			t.Errorf("%s: err %v (%T), want bad=%v", tc.url, err, err, tc.bad)
+			continue
+		}
+		if strings.Contains(err.Error(), "s3cret") {
+			t.Errorf("%s: the text carries the password: %v", tc.url, err)
+		}
+	}
+	// with the override, a scheme-less host is allowed as before
+	if _, plain, err := natsauth.RequireTLS("notaurl", true); err != nil || !plain {
+		t.Errorf("override: notaurl: plain %v, err %v", plain, err)
+	}
+	// tls:// and wss:// with a good address, and other schemes, are as before
+	for _, u := range []string{"tls://h.example.com", "wss://h.example.com:443", "tls://[::1]:4222"} {
+		if _, _, err := natsauth.RequireTLS(u, false); err != nil {
+			t.Errorf("%s: %v", u, err)
+		}
+	}
+	// leading zeros in a port are a port
+	if _, _, err := natsauth.RequireTLS("tls://127.0.0.1:04222", false); err != nil {
+		t.Errorf("leading zero: %v", err)
+	}
+	// mash's reading accepts a tls:// or wss:// entry as given, and refuses a plain one as plain
+	for _, u := range []string{"tls://h:99999", "tls://a b", "tls://", "wss://h:0"} {
+		if _, _, err := natsauth.RequireTLSAsMash(u, false); err != nil {
+			t.Errorf("as mash %s: %v", u, err)
+		}
+	}
+	if _, _, err := natsauth.RequireTLSAsMash("nats://h:99999", false); err == nil || !strings.Contains(err.Error(), "refusing a plain nats://") {
+		t.Errorf("as mash nats://h:99999: %v", err)
+	}
+	if _, _, err := natsauth.RequireTLS("foo://h:4222", false); err == nil || !strings.Contains(err.Error(), "unsupported scheme") {
+		t.Errorf("foo://: %v", err)
+	}
+}
+
+// The mask in an error is the one every other message uses.
+func TestMaskEntryMatchesRedactURL(t *testing.T) {
+	for _, u := range []string{"nats://user:pw@host:4222", "user:pw@host:4222", "tls://host:4222", "nats://a@b@host/x@y", "host"} {
+		_, _, err := natsauth.RequireTLS(u, false)
+		var bad *natsauth.BadServerError
+		var plain *natsauth.NotEncryptedError
+		got := ""
+		switch {
+		case errors.As(err, &bad):
+			got = bad.Address
+		case errors.As(err, &plain):
+			got = plain.Address
+		default:
+			if err != nil || config.RedactURL(u) != u {
+				t.Errorf("%s: err %v, want an address error or none with the text unchanged", u, err)
+			}
+			continue
+		}
+		if want := config.RedactURL(u); got != want {
+			t.Errorf("%s: %q, want %q", u, got, want)
+		}
 	}
 }

@@ -453,13 +453,13 @@ func SpoolDir(cfg config.Config) (string, error) {
 // refused here, before anything is connected, unless MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION=1 is set (natsauth.RequireTLS, REQ-014). It prints
 // nothing; PlainURL says whether a plain URL was let through.
 func EndpointTLS(cfg config.Config) ([]nats.Option, error) {
-	opts, _, err := natsauth.RequireTLS(cfg.URL, cfg.SkipEncryption)
+	opts, _, err := natsauth.RequireTLSAsMash(cfg.URL, cfg.SkipEncryption)
 	return opts, err
 }
 
 // PlainURL reports whether cfg's URL has a plain entry that the override let through (false when it is all TLS or is refused).
 func PlainURL(cfg config.Config) bool {
-	_, plain, err := natsauth.RequireTLS(cfg.URL, cfg.SkipEncryption)
+	_, plain, err := natsauth.RequireTLSAsMash(cfg.URL, cfg.SkipEncryption)
 	return err == nil && plain
 }
 

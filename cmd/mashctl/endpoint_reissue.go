@@ -119,6 +119,9 @@ func epReissue(in *epInput, env func(string) string, lookup config.Lookup, stder
 	announceTarget(cfg, env, stderr, in.detail)
 	adm, ctx, closeAdmin, err := ctl.OpenAdmin("mashctl", cfg)
 	if err != nil {
+		if f := serverAddrNote(err, "; nothing was changed"); f != nil {
+			return t, epResult{}, f
+		}
 		return t, epResult{}, epErrOf(addr, "server", admin.RewordUnavailable(err.Error())+"; nothing was changed")
 	}
 	defer closeAdmin()

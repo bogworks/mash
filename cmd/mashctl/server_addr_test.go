@@ -1,0 +1,155 @@
+package main
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+	"unicode/utf8"
+)
+
+// addrCase is one server setting and the two lines every verb says about it.
+type addrCase struct {
+	name, server, errLine, hint string
+}
+
+var addrCases = []addrCase{
+	{"no scheme", "notaurl", "error: notaurl is not a server address", "hint: use tls://host:4222"},
+	{"host and port only", "127.0.0.1:4222", "error: 127.0.0.1:4222 is not a server address", "hint: use tls://host:4222"},
+	{"empty host", "tls://", "error: tls:// is not a server address", "hint: use tls://host:4222"},
+	{"port is not a number", "tls://h.example.com:four", "error: tls://h.example.com:four is not a server address", "hint: use tls://host:4222"},
+	{"plain nats", "nats://127.0.0.1:4222", "error: nats://127.0.0.1:4222 is not encrypted", "hint: use tls://127.0.0.1:4222"},
+	{"plain ws", "ws://ws.example.com:8080", "error: ws://ws.example.com:8080 is not encrypted", "hint: use wss://ws.example.com:8080"},
+	{"plain ws, no port", "ws://ws.example.com", "error: ws://ws.example.com is not encrypted", "hint: use wss://ws.example.com:4222"},
+	{"plain nats, no port", "nats://nats.example.com", "error: nats://nats.example.com is not encrypted", "hint: use tls://nats.example.com:4222"},
+	{"plain nats, password", "nats://alice:s3cret@127.0.0.1:4222", "error: nats://***@127.0.0.1:4222 is not encrypted", "hint: use tls://127.0.0.1:4222"},
+	{"list names the bad one", "tls://a.example.com:4222,notaurl", "error: notaurl is not a server address", "hint: use tls://host:4222"},
+	{"list names the plain one", "tls://a.example.com:4222,nats://b.example.com:4222", "error: nats://b.example.com:4222 is not encrypted", "hint: use tls://b.example.com:4222"},
+}
+
+// addrEnv is an environment with the override unset, so a server setting alone is under test.
+func addrEnv(t *testing.T, server string) *applyEnv {
+	e := newApplyEnv(t).withDirectory()
+	e.env["MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION"] = ""
+	e.env["MASH_SERVER"] = server
+	return e
+}
+
+func noOverrideWords(t *testing.T, label, all string) {
+	t.Helper()
+	for _, bad := range []string{"MASH_DANGEROUSLY", "refusing a plain", "every mash connection"} {
+		if strings.Contains(all, bad) {
+			t.Errorf("%s: carries %q:\n%s", label, bad, all)
+		}
+	}
+	if strings.Contains(all, "s3cret") {
+		t.Errorf("%s: carries the password:\n%s", label, all)
+	}
+}
+
+// changesSomething is whether a verb of the list changes something on the server, so that its error adds a note.
+func changesSomething(args []string) bool {
+	for _, a := range args {
+		if a == "--dry-run" {
+			return false
+		}
+	}
+	if len(args) < 2 {
+		return false
+	}
+	switch args[0] + " " + args[1] {
+	case "endpoint create", "endpoint reissue", "endpoint delete", "endpoint set", "endpoint unset", "endpoint suspend", "endpoint resume", "limits apply":
+		return true
+	}
+	return false
+}
+
+// Every verb that uses the server says the same two lines for a server setting that is not an address, or is not
+// encrypted, in text and in --json, and never the words of the override.
+func TestServerAddressSaysWhatIsWrong(t *testing.T) {
+	for _, tc := range addrCases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := addrEnv(t, tc.server)
+			for _, args := range [][]string{{"status"}, {"endpoint", "list"}, {"endpoint", "show", "alice.dev.x"}, {"endpoint", "create", "alice.dev.bob"}, {"endpoint", "reissue", "alice.dev.x"}, {"limits", "apply"}, {"limits", "apply", "--dry-run"}, {"endpoint", "delete", "alice.dev.x", "--yes"}, {"endpoint", "delete", "alice.dev.x", "--dry-run"}, {"endpoint", "set", "alice.dev.x", "role=writer"}, {"endpoint", "set", "alice.dev.x", "role=writer", "--dry-run"}, {"endpoint", "unset", "alice.dev.x", "role"}, {"endpoint", "suspend", "alice.dev.x"}, {"endpoint", "resume", "alice.dev.x"}} {
+				out, errb, code := e.run(args...)
+				want := tc.errLine
+				if changesSomething(args) {
+					want += "; nothing was changed"
+				}
+				if code != 1 || out != "" {
+					t.Errorf("%v: exit %d, stdout %q\n%s", args, code, out, errb)
+				}
+				if !strings.HasPrefix(unfold(errb), want+"\n"+tc.hint+"\n") {
+					t.Errorf("%v: stderr\n%s\nwant %q then %q", args, errb, want, tc.hint)
+				}
+				if !strings.HasSuffix(errb, tc.hint+"\n") {
+					t.Errorf("%v: stderr does not end with %q:\n%s", args, tc.hint, errb)
+				}
+				noOverrideWords(t, strings.Join(args, " "), out+errb)
+				// --json: the same two things in the error object
+				jout, jerr, jcode := e.run(append(args, "--json")...)
+				var obj struct{ Error, Hint string }
+				if err := json.Unmarshal([]byte(jout), &obj); err != nil || jcode != 1 {
+					t.Fatalf("%v --json: exit %d, stdout %q, stderr %q: %v", args, jcode, jout, jerr, err)
+				}
+				if obj.Error+"\n" != strings.TrimPrefix(want, "error: ")+"\n" || "hint: "+obj.Hint != tc.hint {
+					t.Errorf("%v --json: %+v, want %q and %q", args, obj, want, tc.hint)
+				}
+				noOverrideWords(t, "json "+strings.Join(args, " "), jout+jerr)
+			}
+		})
+	}
+}
+
+// The text never passes 80 columns, except a hint line; a long address with the note stays whole on a line of its own.
+func TestServerAddressFoldsAt80(t *testing.T) {
+	long := "nats://a-host-name-that-is-rather-long.eu-west.internal.example.com:4222"
+	for _, args := range [][]string{{"status"}, {"endpoint", "create", "alice.dev.bob"}, {"endpoint", "reissue", "alice.dev.x"}} {
+		e := addrEnv(t, long)
+		_, errb, code := e.run(args...)
+		if code != 1 {
+			t.Fatalf("%v: exit %d", args, code)
+		}
+		for _, l := range strings.Split(strings.TrimRight(errb, "\n"), "\n") {
+			if utf8.RuneCountInString(l) > 80 && !strings.HasPrefix(l, "hint: ") && !strings.Contains(l, long) {
+				t.Errorf("%v: line over 80 columns: %q", args, l)
+			}
+		}
+		if !strings.Contains(unfold(errb), long+" is not encrypted") {
+			t.Errorf("%v: %s", args, errb)
+		}
+	}
+}
+
+// doctor says it on its server row, and the one hint is the same.
+func TestServerAddressDoctorRow(t *testing.T) {
+	for _, tc := range addrCases {
+		e := addrEnv(t, tc.server)
+		out, errb, code := e.run("doctor")
+		row := "server     FAIL  " + strings.TrimPrefix(tc.errLine, "error: ")
+		if code != 1 || !strings.Contains(unfold(out), row) || !strings.HasSuffix(errb, tc.hint+"\n") {
+			t.Errorf("%s: doctor exit %d\n%s\n%s\nwant row %q and %q", tc.name, code, out, errb, row, tc.hint)
+		}
+		noOverrideWords(t, "doctor "+tc.name, out+errb)
+		jout, _, _ := e.run("doctor", "--json")
+		if !strings.Contains(jout, strings.TrimPrefix(tc.errLine, "error: ")) || !strings.Contains(jout, strings.TrimPrefix(tc.hint, "hint: ")) {
+			t.Errorf("%s: doctor --json lacks the words:\n%s", tc.name, jout)
+		}
+	}
+}
+
+// The server given with --server is read the same way as the one in the environment.
+func TestServerAddressFromFlag(t *testing.T) {
+	e := addrEnv(t, "tls://ok.example.com:4222")
+	_, errb, code := e.run("--server", "notaurl", "status")
+	if code != 1 || errb != "error: notaurl is not a server address\nhint: use tls://host:4222\n" {
+		t.Errorf("exit %d\n%s", code, errb)
+	}
+}
+
+// init names its servers in the setup file; a bad one is said in the same two lines, with the note.
+func TestServerAddressInit(t *testing.T) {
+	a := newIniter(t, newApplyEnv(t))
+	a.env["MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION"] = ""
+	a.refuses(1, []string{"error: notaurl is not a server address; nothing was changed", "hint: use tls://host:4222"}, map[string]any{"servers": []string{"notaurl"}})
+	a.refuses(1, []string{"error: nats://192.0.2.1:4222 is not encrypted; nothing was changed", "hint: use tls://192.0.2.1:4222"}, map[string]any{"servers": []string{"nats://192.0.2.1:4222"}})
+}

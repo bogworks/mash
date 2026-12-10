@@ -23,7 +23,7 @@ Run mashctl limits <command> --help for a command's options.
 var limitsShowSpec = epSpec{name: "show", verb: "limits show", min: 0, max: 0, offline: true}
 
 var limitsApplySpec = epSpec{
-	name: "apply", verb: "limits apply", flags: []string{"--dry-run"}, min: 0, max: 1, need: "prefix",
+	changes: true, name: "apply", verb: "limits apply", flags: []string{"--dry-run"}, min: 0, max: 1, need: "prefix",
 	check: func(in *epInput) error {
 		if len(in.pos) == 0 {
 			return nil
