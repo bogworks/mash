@@ -93,10 +93,10 @@ func TestE2EHostedStop(t *testing.T) {
 	} else {
 		step(t, "endpoint create acme.dev.hosted works with no policy in force and no operator key")
 	}
-	// Delete with no policy is as in 0.5.x, which revokes with the operator key: its result without the key is recorded,
-	// not asserted (the contract says a hosted delete cannot revoke; what 0.5.x prints there is not specified).
+	// Delete with no policy is as in the released 0.6.4: it revokes with the operator key, so without the key it stops,
+	// changes nothing and says the key is still valid (the same exit and text as v0.6.4 on this setup, x-ops1, 10 Dec).
 	r = d.admin(ctx, "mashctl", "endpoint", "delete", "acme.dev.hosted", "--yes")
-	note("endpoint delete acme.dev.hosted --yes with no policy and no operator key: exit %d\n```\n%s\n```", r.RC, r.Out)
+	wantOut(t, "endpoint delete with no policy and no operator key", r, 1, "error: revoked:", "no operator key (operator.nk)", "nothing was revoked; the key is still valid")
 	restore()
 	step(t, "the operator key is back in %s", keyDir)
 }
