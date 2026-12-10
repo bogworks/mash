@@ -165,7 +165,7 @@
    "id": "wide-file-appeared-reissue",
    "where": "mashctl endpoint reissue",
    "case": "A file appeared while the command ran, its path is long",
-   "text": "error: a file appeared while the command ran\n  <path>\n  endpoint acme.demo.bob was reissued but the file was not written\nhint: mashctl endpoint reissue acme.demo.bob",
+   "text": "error: a file appeared while the command ran\n  <path>\n  endpoint acme.demo.bob was reissued but the file was not written\nhint: mashctl endpoint reissue acme.demo.bob --out <path> --public-key <pub>",
    "stream": "stderr",
    "exit": 1,
    "issue": "#2425",
