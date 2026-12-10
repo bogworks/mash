@@ -148,3 +148,57 @@ func TestReloadSenderInFlightDuringARecreateIsNotInstalled(t *testing.T) {
 		t.Fatal("the in-flight read is in the directory")
 	}
 }
+
+// A full load that removes a key moves its generation, so a load that read the key earlier and rereads it later does
+// not put the deleted record back (codex High on #2565).
+func TestFullLoadRemovingAKeyMovesItsGeneration(t *testing.T) {
+	created := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	e := keyEndpoint(nil)
+	installAt(e, map[string]recordResult{"b": {rec: store.Record{Instance: "b", User: "K_b"}, rev: 40}}, created)
+	e.mu.RLock()
+	gen := e.dirGen["b"]
+	e.mu.RUnlock()
+	installAt(e, map[string]recordResult{}, created) // a full load that no longer lists b
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	if _, ok := e.dir["b"]; ok {
+		t.Fatal("b is still in the directory")
+	}
+	if e.dirGen["b"] == gen {
+		t.Errorf("b's generation did not move (%d): a reread that saw it earlier would restore it", gen)
+	}
+}
+
+// A sender read that finds a recreated stream is read again before it is installed, since the first read may have
+// come from the old stream (codex High on #2565).
+// NEEDS A NATS SERVER (testenv.Start, in process).
+func TestReloadSenderReadsAgainAfterFindingARecreate(t *testing.T) {
+	f := newFixture(t, "a")
+	a := f.client(t, "a")
+	ctx := context.Background()
+	if err := a.loadDirectory(ctx); err != nil {
+		t.Fatal(err)
+	}
+	f.add(t, "c")
+	c := tkey("c")
+	cur := f.record(t, c)
+	st, err := a.directoryState(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := sap.SenderHeader{V: 1, User: cur.User, Name: c}
+	a.mu.Lock()
+	a.dirCreated = st.Created.Add(-time.Hour)
+	a.dirRev = map[string]uint64{c: 1 << 40}
+	a.mu.Unlock()
+	calls := 0
+	hook := func(string) error { calls++; return nil }
+	fetchRecordHook.Store(&hook)
+	defer fetchRecordHook.Store(nil)
+	if !a.reloadSender(h) {
+		t.Fatal("the sender was not installed after a recreate")
+	}
+	if calls != 2 {
+		t.Errorf("the sender was read %d times, want 2 (once, then again after the recreate was found)", calls)
+	}
+}

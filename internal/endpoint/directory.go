@@ -557,6 +557,9 @@ func (e *Endpoint) installDirectoryAt(got map[string]recordResult, reread map[st
 	for n, old := range e.dir {
 		if r, ok := dir[n]; !ok || old.User != r.User {
 			delete(e.lastSeen, n) // an answer the old key signed is not presence for the new key, or for none
+			if !ok {
+				e.bumpGen(n) // removed: a load that read the key earlier must not put it back (its generation moved)
+			}
 		}
 	}
 	e.dir = dir
@@ -633,10 +636,20 @@ func (e *Endpoint) reloadSender(h sap.SenderHeader) bool {
 		old := e.dirCreated
 		e.mu.Unlock()
 		st, err := e.directoryState(ctx)
+		var fresh recordResult
+		if err == nil && !st.Created.IsZero() && !old.IsZero() && !st.Created.Equal(old) {
+			// The first read may have come from the old stream (it was made before the state read): read again, now
+			// that the state says which stream is current, and install that read.
+			fresh = e.fetchRecord(ctx, h.Name)
+		}
 		e.mu.Lock()
-		if err != nil || st.Created.IsZero() || old.IsZero() || st.Created.Equal(old) || !e.dirCreated.Equal(old) {
+		if err != nil || st.Created.IsZero() || old.IsZero() || st.Created.Equal(old) || !e.dirCreated.Equal(old) || e.dirEpoch != epoch {
 			return false
 		}
+		if fresh.err != nil || fresh.rec.User != h.User {
+			return false
+		}
+		r = fresh
 		e.dirCreated = st.Created
 		e.dirRev = nil
 		e.dirEpoch++
