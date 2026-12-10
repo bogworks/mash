@@ -429,14 +429,6 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 			rotating = old != pub
 		}
 	}
-	revokeAt := epRevokeNow() // one reading: the future-issued check and the revocation use the same time
-	if rotating {
-		// The old key's issue record must not be dated after the revocation time, or the revocation would not cover
-		// that credential. Refused here, nothing has been changed.
-		if err := ctl.CheckNotFutureIssued(r.ctx, r.adm, []ctl.RevokeTarget{{Name: addr.String(), Key: old}}, revokeAt, r.stderr); err != nil {
-			return "", 0, nil, &epFail{refused: true, code: "future_issued", detail: err.Error()}
-		}
-	}
 	// The generation of the policy in force is read once, before anything is written: no marker, no staged key.
 	gen, gerr := policyGenerationInForce(r.ctx, r.cfg, r.env, r.adm)
 	if errors.Is(gerr, errPolicyBucketUnset) {
@@ -450,6 +442,14 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 	if gen > 0 {
 		if err := policyReissueStop(r.cfg, r.env, r.keys); err != nil {
 			return "", 0, nil, &epFail{bare: err}
+		}
+	}
+	revokeAt := epRevokeNow() // one reading: the future-issued check and the revocation use the same time
+	if rotating {
+		// The old key's issue record must not be dated after the revocation time, or the revocation would not cover
+		// that credential. Refused here, nothing has been changed.
+		if err := ctl.CheckNotFutureIssued(r.ctx, r.adm, []ctl.RevokeTarget{{Name: addr.String(), Key: old}}, revokeAt, r.stderr); err != nil {
+			return "", 0, nil, &epFail{refused: true, code: "future_issued", detail: err.Error()}
 		}
 	}
 	marker := outPath + ".pending"

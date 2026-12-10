@@ -88,7 +88,8 @@ func wantOut(t *testing.T, what string, r result, rc int, parts ...string) {
 		return
 	}
 	for _, p := range parts {
-		if !strings.Contains(r.Out, p) {
+		// mashctl folds long lines at 80 columns: compare with runs of white space collapsed
+		if !strings.Contains(strings.Join(strings.Fields(r.Out), " "), strings.Join(strings.Fields(p), " ")) {
 			t.Errorf("%s: the output does not say %q; output:\n%s", what, p, r.Out)
 			return
 		}
