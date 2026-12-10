@@ -6,8 +6,9 @@
 #                         MASH_FEATURES=policy), policymigrate, nats-server, nats and the test binary into BINDIR
 #                         (needs go and network access; do this on a build host, then copy BINDIR to mash-a)
 #   run.sh run            run the tests with the binaries in $E2E_BIN and write the receipt: the eight of the addendum, and
-#                         the extra TestExtraApplyKilledMidRun and TestE2ECreateUnderPolicy (create under a policy, AT-003;
-#                         E2E_CREATE_450=1 also grows the account to 450 endpoints)
+#                         the extra TestExtraApplyKilledMidRun, TestE2ECreateUnderPolicy (create under a policy, AT-003;
+#                         E2E_CREATE_450=1 also grows the account to 450 endpoints) and TestE2EDeleteUnderPolicy (delete
+#                         under a policy, AT-020 and the delete half of AT-003)
 #   run.sh all            build into $E2E_BIN, then run (one host, for container runs)
 #
 # Settings (environment; every one has a default):
