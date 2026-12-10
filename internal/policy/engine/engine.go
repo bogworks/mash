@@ -171,7 +171,7 @@ func (s *Session) open(ctx context.Context) error {
 	if s.ledger, err = policyapply.NewKVLedger(ctx, js, s.account, policyapply.KVLedgerOptions{Bucket: bucket}); err != nil {
 		return err
 	}
-	s.iss = &policyserve.Issuer{Keys: s.ks, Cluster: s.cl, Resolver: res, Account: s.account, Owner: c.Owner, Trust: s.trust}
+	s.iss = &policyserve.Issuer{Keys: s.ks, Cluster: s.cl, Resolver: res, Account: s.account, Owner: c.Owner, Trust: s.trust, Servers: s.servers}
 	s.mint = &policyapply.ProbeMinter{Signer: policyserve.EndpointSigner{Keys: s.ks}, Account: s.account, Record: s.rec}
 	return nil
 }

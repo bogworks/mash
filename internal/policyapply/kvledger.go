@@ -501,6 +501,35 @@ func (l *KVLedger) ReplaceInForce(ctx context.Context, gen uint64, rec listset.R
 	return fmt.Errorf("policy ledger %s: %w: changed by other writers too often", l.key, listset.ErrStaleBase)
 }
 
+// CheckReplaceSize implements ReceivedLedger: it encodes the status value as ReplaceInForce would write it (the stored
+// value with the in-force record, JWT, list set and received bytes replaced) and returns an error wrapping
+// ErrValueTooLarge when it is over the limit. Nothing is written.
+func (l *KVLedger) CheckReplaceSize(rec listset.Record, d InForceDetail) error {
+	var lsb json.RawMessage
+	if d.ListSet != nil {
+		b, err := json.Marshal(*d.ListSet)
+		if err != nil {
+			return fmt.Errorf("policy ledger %s: %w", l.key, err)
+		}
+		lsb = b
+	}
+	ctx, cancel := l.opCtx()
+	defer cancel()
+	v, _, err := l.read(ctx)
+	if err != nil {
+		return err
+	}
+	v.InForce, v.InForceJWT, v.InForceListSet, v.InForceReceived = recordToValue(rec), d.JWT, lsb, d.Received
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	if len(b) > l.maxValue {
+		return fmt.Errorf("policy ledger %s: %w: the status value of generation %d would be %d bytes, limit %d", l.key, ErrValueTooLarge, rec.Generation, len(b), l.maxValue)
+	}
+	return nil
+}
+
 // InForceView returns the record and the list set in force from one read of the status value, so they are the same
 // generation; ok is false when no list set is in force. It is what the policy view responder reads.
 func (l *KVLedger) InForceView() (listset.Record, listset.ListSet, bool, error) {

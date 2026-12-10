@@ -127,6 +127,10 @@ type ReceivedLedger interface {
 	// ErrReplaceGeneration when the generation in force is not gen (or rec is not generation gen) and ErrReplacePending
 	// when a generation is pending.
 	ReplaceInForce(ctx context.Context, gen uint64, rec listset.Record, d InForceDetail) error
+	// CheckReplaceSize returns an error wrapping ErrValueTooLarge when ReplaceInForce(gen, rec, d) would write a value
+	// over the ledger's limit (the status value as ReplaceInForce encodes it: the same in-force fields, the pending and
+	// status already stored carried). It writes nothing and does not need the lock. A ledger with no limit returns nil.
+	CheckReplaceSize(rec listset.Record, d InForceDetail) error
 }
 
 // ErrReplaceGeneration is returned by ReplaceInForce when the generation in force is not the one named.
@@ -268,6 +272,9 @@ func (l *MemLedger) ReplaceInForce(ctx context.Context, gen uint64, rec listset.
 	l.rec, l.detail = rec, d
 	return nil
 }
+
+// CheckReplaceSize implements ReceivedLedger. MemLedger has no size limit.
+func (l *MemLedger) CheckReplaceSize(listset.Record, InForceDetail) error { return nil }
 
 // InForceJWT implements DetailLedger.
 func (l *MemLedger) InForceJWT() (string, error) {

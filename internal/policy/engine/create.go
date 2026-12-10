@@ -194,9 +194,19 @@ func createEndpoint(ctx context.Context, d createDeps, sender string, gen uint64
 	}
 	kp.Wipe()
 
+	newRec := func() listset.Record {
+		rec := cur
+		rec.Content = listset.DigestListSet(nextLS)
+		rec.Signed = listset.DigestCompiled(next)
+		return rec
+	}
 	w, err := policyapply.WriteEndpoint(ctx, policyapply.WriteEndpointInput{
 		Cluster: d.Cluster, Issuer: d.Adder, Endpoint: tpl, Owner: d.Owner, Account: d.Account, Trust: d.Trust,
 		Limits: d.Limits, Servers: d.Servers,
+		// The record that follows the push must fit the ledger: refuse before the servers hold the new key.
+		BeforePush: func(tok string) error {
+			return d.Ledger.CheckReplaceSize(newRec(), policyapply.InForceDetail{JWT: tok, ListSet: &nextLS, Received: rcv})
+		},
 	})
 	if err != nil {
 		var se *policyapply.EndpointSizeError
@@ -217,10 +227,7 @@ func createEndpoint(ctx context.Context, d createDeps, sender string, gen uint64
 	// The record is replaced whenever a token was pushed or the template was not in force: an endpoint that is in the
 	// list set but whose key the account lacked still gets the pushed token in the ledger.
 	if !w.Done || !inForce {
-		rec := cur
-		rec.Content = listset.DigestListSet(nextLS)
-		rec.Signed = listset.DigestCompiled(next)
-		if err := d.Ledger.ReplaceInForce(ctx, gen, rec, policyapply.InForceDetail{JWT: acct, ListSet: &nextLS, Received: rcv}); err != nil {
+		if err := d.Ledger.ReplaceInForce(ctx, gen, newRec(), policyapply.InForceDetail{JWT: acct, ListSet: &nextLS, Received: rcv}); err != nil {
 			return CreateEndpointResult{}, fmt.Errorf("the account was written but the policy record was not updated: %w", err)
 		}
 	}

@@ -164,6 +164,8 @@ func createWriteError(addr sap.Address, err error, again string) error {
 	case errors.As(err, &se):
 		stop := strings.Split(listset.StopMessage(se.Owner, se.Bytes, se.Limit, name), "\n")
 		return &epBare{lines: stop, hint: strings.TrimPrefix(listset.StopHint("create"), "hint: ")}
+	case errors.Is(err, policyapply.ErrValueTooLarge):
+		return &epBare{lines: []string{"not applied: " + name + ": the policy record would be too large to store; nothing was changed"}, hint: "mashctl policy show"}
 	case errors.As(err, &mv):
 		return &epBare{lines: []string{fmt.Sprintf("not applied: generation %d was applied by another run; nothing was changed", mv.Now)}, hint: again}
 	case errors.As(err, &pd):

@@ -41,6 +41,10 @@ type WriteEndpointInput struct {
 	Limits []listset.ServerLimits
 	// Servers is the declared server count (0 none given).
 	Servers int
+	// BeforePush, if set, is called with the signed token after the account size check and before anything is checked
+	// against the servers or pushed. An error stops the write with nothing pushed (the engine uses it to refuse a
+	// record that the ledger could not store).
+	BeforePush func(tok string) error
 }
 
 // EndpointSizeError is the refusal of a signed account record over a server's limit. Nothing was pushed.
@@ -120,6 +124,11 @@ func WriteEndpoint(ctx context.Context, in WriteEndpointInput) (EndpointWritten,
 	}
 	if ps := listset.CheckSignedAccountWrite(in.Owner, tok, len(claims.SigningKeys), len(claims.Revocations), in.Limits); len(ps) > 0 {
 		return EndpointWritten{}, &EndpointSizeError{Owner: in.Owner, Subject: in.Endpoint.Sender, Bytes: len(tok), Problems: ps}
+	}
+	if in.BeforePush != nil {
+		if err := in.BeforePush(tok); err != nil {
+			return EndpointWritten{}, err
+		}
 	}
 	if err := apply.CheckBeforePush(tok, in.Account, in.Trust); err != nil {
 		return EndpointWritten{}, err
