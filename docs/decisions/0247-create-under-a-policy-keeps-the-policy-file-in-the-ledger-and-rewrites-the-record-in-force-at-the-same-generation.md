@@ -51,6 +51,9 @@ Chosen option: the first.
   check counts the file, and apply and create refuse before they write.
 * Bad, because a rerun after a push that reached only some servers stops with "the servers disagree on the applied account record;
   run the command again when the servers agree" until the lagging server catches up. This is a known limit.
+* Neutral, because the documented limit of 400 endpoints per NATS account is not enforced here. Create keeps working past 400 until the
+  account record reaches its fixed 1,024 KiB cap; within 10% of the cap it warns how many more endpoints fit, and at the cap it pushes
+  nothing and exits 1 with "the account ... is full; nothing was changed". More endpoints than that need another account.
 
 ### Confirmation
 
