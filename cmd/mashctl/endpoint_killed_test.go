@@ -166,7 +166,7 @@ func TestEndpointCreateOutKilledAfterEnroll(t *testing.T) {
 		t.Fatal("no directory record after the kill")
 	}
 	so, se, code := h.run(args...)
-	if code != 0 || so != "Created endpoint "+a.String()+"\nJoin file: "+jf+"\n" {
+	if code != 0 || so != "Created endpoint "+a.String()+"\n"+joinLine(jf) { // test fault: the macOS temp path is long and the output folds it (#2472)
 		t.Fatalf("rerun %d %q %q", code, so, se)
 	}
 	j, _ := readJoin(t, jf)
