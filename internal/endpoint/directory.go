@@ -313,8 +313,10 @@ func (e *Endpoint) readFresh(ctx context.Context, key string) recordResult {
 // we trust may be gone. added is true when the count rose by one: the message must be a put of a key we do not hold.
 // When the count stayed the same, one message was replaced: the key must be one we hold (an update or a delete of it).
 // Anything else returns an error and the caller does the full reload. The check is made under e.mu, in the same
-// critical section that installs the record. A new key can already be in e.dir (reloadSender installs a sender's
-// record outside the poll); that also returns an error, and the full reload is correct.
+// critical section that installs the record. A key can already be in e.dir because reloadSender installed a sender's
+// record outside the poll (learnedOutside holds those keys until the next full load). That returns an error in both
+// cases, and the full reload is correct: with added true, a held key is no new key; with added false, a held key that
+// was learned outside the poll may be a new message, not a replacement, so the message that was removed is not known.
 func (e *Endpoint) loadDirectoryNewest(ctx context.Context, seq uint64, added bool) error {
 	key, got, op, val, err := e.directGetNewest(ctx, store.DirectoryBucket)
 	if err != nil {
@@ -348,6 +350,8 @@ func (e *Endpoint) loadDirectoryNewest(ctx context.Context, seq uint64, added bo
 		}
 	} else if !had {
 		return fmt.Errorf("directory: a replaced message is not a key we hold")
+	} else if _, outside := e.learnedOutside[key]; outside {
+		return fmt.Errorf("directory: a replaced message is a key learned outside the poll")
 	}
 	if had && r.rev < e.dirRev[key] {
 		return nil // the record held was read at a newer revision than this message
@@ -423,6 +427,7 @@ func (e *Endpoint) installDirectory(got map[string]recordResult) (failed int) {
 func (e *Endpoint) installDirectoryAt(got map[string]recordResult, reread map[string]rereadKey, created time.Time) (failed int) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	e.learnedOutside = nil // the full load is the whole directory as read: nothing in it was learned outside it
 	reset := !created.IsZero() && !e.dirCreated.IsZero() && !created.Equal(e.dirCreated)
 	if reset {
 		e.dirRev = nil
@@ -565,6 +570,10 @@ func (e *Endpoint) reloadSender(h sap.SenderHeader) bool {
 	}
 	e.dir[h.Name] = r.rec
 	e.setDirRev(h.Name, r.rev)
+	if e.learnedOutside == nil {
+		e.learnedOutside = map[string]struct{}{}
+	}
+	e.learnedOutside[h.Name] = struct{}{}
 	if e.byUser == nil {
 		e.byUser = map[string]string{}
 	}

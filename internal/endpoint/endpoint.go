@@ -122,8 +122,12 @@ type Endpoint struct {
 	// failedLookups remembers, until the time it holds, a sender lookup (name, key) that found no matching record, so a
 	// flood of mail from one unknown signer costs one directory read per poll interval (reloadSender). Guarded by mu.
 	failedLookups map[string]time.Time
-	leaseGone     atomic.Bool
-	runCtx        atomic.Pointer[context.Context] // the Run in progress, see serveCtx
+	// learnedOutside holds the keys reloadSender installed or changed in dir since the last full load (installDirectoryAt
+	// clears it). The one-message poll (loadDirectoryNewest) does not take a held key in this set for a replaced
+	// message, since the poll never saw that key arrive; it asks for the full load. Guarded by mu.
+	learnedOutside map[string]struct{}
+	leaseGone      atomic.Bool
+	runCtx         atomic.Pointer[context.Context] // the Run in progress, see serveCtx
 	// loseOwn marks the own lease lost, as the watch or a failed refresh does (set by keepLease).
 	loseOwn func(error)
 	// live is the cache of the ack-time lease check (lease_fence.go).
