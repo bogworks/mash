@@ -31,6 +31,7 @@ Start with the [README](../README.md). What changed in each release: [CHANGELOG]
 - [mashctl guide](mashctl.md) and [mashctl doctor](doctor.md): explanations; the syntax is in the reference
 - [TLS, clusters and a second mashctl machine](tls-and-clusters.md)
 - [Name rule file](name-rule.md)
+- [Operating modes](operating-modes.md): self-run or hosted, side by side
 - [Synadia Cloud](synadia.md): not supported
 - [Planned, not yet released](reference/planned-not-yet-released.md)
 

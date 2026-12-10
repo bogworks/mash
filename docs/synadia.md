@@ -1,5 +1,7 @@
 # Synadia Cloud
 
+For how a hosted service differs from running your own server, see [Operating modes](operating-modes.md).
+
 `mashctl` in mash 0.5.7 does not support Synadia Cloud, or any hosted NATS where you do not hold the operator key. The issue is [#876](https://github.com/bogworks/mash/issues/876).
 
 A dedicated NATS account for mash is the recommended default and what mash is tested against; sharing an account with other tools is allowed, and mash does not assume it is alone in it. `mashctl` signs the account's JWT again with the operator key (today to revoke an endpoint's key). You give it that key at `init` and it keeps a copy in its key store (`operator.nk`), so on the administrator's host it is authority over every account under that operator, and so over every tenant of each of them, not only a shared one: give it to whoever runs the operator. The `mash` binary never holds it.
