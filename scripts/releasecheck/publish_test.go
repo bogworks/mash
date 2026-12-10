@@ -54,7 +54,7 @@ func (f *fakeWorld) WorkflowFailed(tag string) (bool, error) {
 	f.calls = append(f.calls, "workflow")
 	return f.wfFailed, nil
 }
-func (f *fakeWorld) MacOSGate(tag string) error {
+func (f *fakeWorld) MacOSGate(tag, commit string) error {
 	f.calls = append(f.calls, "macos")
 	f.macosCalls++
 	if f.macosErrOnCall > 0 && f.macosCalls != f.macosErrOnCall {
@@ -958,5 +958,41 @@ func TestMacOSJobRefusal(t *testing.T) {
 	var oe opError
 	if err := macosJobRefusal(url, []byte(`not json`)); !errors.As(err, &oe) {
 		t.Errorf("unreadable input: %v, want an operational failure", err)
+	}
+}
+
+func TestMacOSRunFor(t *testing.T) {
+	const c = "aaaa111"
+	cases := []struct {
+		name    string
+		json    string
+		wantErr string // "" none; "op" an op error; otherwise a refusal containing it
+		id      int64
+	}{
+		{"match", `[{"databaseId":7,"url":"https://x/7","headSha":"aaaa111"},{"databaseId":6,"url":"https://x/6","headSha":"bbbb"}]`, "", 7},
+		{"mismatch", `[{"databaseId":7,"url":"https://x/7","headSha":"bbbb222"}]`, "not the candidate " + c, 0},
+		{"empty", `[]`, "has no run", 0},
+		{"bad json", `{`, "op", 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			id, url, err := macosRunFor("v1", c, []byte(tc.json))
+			var g opError
+			isOp := errors.As(err, &g)
+			switch {
+			case tc.wantErr == "":
+				if err != nil || id != tc.id || url != "https://x/7" {
+					t.Fatalf("got %d %q %v", id, url, err)
+				}
+			case tc.wantErr == "op":
+				if !isOp {
+					t.Fatalf("want an op error, got %v", err)
+				}
+			default:
+				if err == nil || isOp || !strings.HasPrefix(err.Error(), "refused:") || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("want a refusal containing %q, got %v", tc.wantErr, err)
+				}
+			}
+		})
 	}
 }

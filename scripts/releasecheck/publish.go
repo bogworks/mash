@@ -35,9 +35,10 @@ type world interface {
 	Release(tag string) (string, error)
 	// WorkflowFailed reports whether release.yml's latest run for the tag ended without success.
 	WorkflowFailed(tag string) (bool, error)
-	// MacOSGate refuses unless `test (macos)` on the tag's release.yml run has succeeded (ADR 0245). A refusal is exit 3;
+	// MacOSGate refuses unless `test (macos)` has succeeded on the tag's latest release.yml run and that run is on the
+	// candidate commit (ADR 0245); a run from another commit the tag once pointed to does not count. A refusal is exit 3;
 	// not being able to read the run is a failure (exit 4).
-	MacOSGate(tag string) error
+	MacOSGate(tag, commit string) error
 	// PreTag runs the pre-tag gate (check).
 	PreTag() error
 	// CreateTag makes the signed tag at x and pushes it; it verifies the remote tag leads to x.
@@ -188,7 +189,7 @@ func runPublish(o Options, w world, x string) error {
 			}
 		}
 		say("checking test (macos) on the tag's run")
-		if err := w.MacOSGate(tag); err != nil {
+		if err := w.MacOSGate(tag, x); err != nil {
 			return stepErr(err)
 		}
 		say("running the --assets gate")
@@ -212,7 +213,7 @@ func runPublish(o Options, w world, x string) error {
 			}
 			// test (macos) may have turned red while the gates ran (a rerun): re-check before the one irreversible
 			// step (ADR 0245).
-			if err := w.MacOSGate(tag); err != nil {
+			if err := w.MacOSGate(tag, x); err != nil {
 				return stepErr(err)
 			}
 			say("publishing %s", tag)
@@ -386,26 +387,40 @@ func runFailed(b []byte) (bool, error) {
 // macosJob is the job of release.yml that runs the tests on macOS (ADR 0079, ADR 0245).
 const macosJob = "test (macos)"
 
-func (r realWorld) MacOSGate(tag string) error {
-	b, err := gh(r.o, "run", "list", "--repo", r.o.GHRepo, "--workflow", "release.yml", "--branch", tag, "--json", "databaseId,url")
+func (r realWorld) MacOSGate(tag, commit string) error {
+	b, err := gh(r.o, "run", "list", "--repo", r.o.GHRepo, "--workflow", "release.yml", "--branch", tag, "--json", "databaseId,url,headSha")
 	if err != nil {
 		return op(err)
 	}
-	var runs []struct {
-		ID  int64  `json:"databaseId"`
-		URL string `json:"url"`
+	id, url, err := macosRunFor(tag, commit, b)
+	if err != nil {
+		return err
 	}
-	if err := json.Unmarshal(b, &runs); err != nil {
-		return op(fmt.Errorf("reading gh run list: %w", err))
+	jobs, err := gh(r.o, "run", "view", fmt.Sprint(id), "--repo", r.o.GHRepo, "--json", "jobs")
+	if err != nil {
+		return op(err)
+	}
+	return macosJobRefusal(url, jobs)
+}
+
+// macosRunFor picks the tag's latest release.yml run from `gh run list --json databaseId,url,headSha` (newest first) and
+// refuses unless it is on the candidate commit: the tag may once have pointed elsewhere. Unparseable JSON is a failure (op).
+func macosRunFor(tag, commit string, runListJSON []byte) (id int64, url string, err error) {
+	var runs []struct {
+		ID      int64  `json:"databaseId"`
+		URL     string `json:"url"`
+		HeadSha string `json:"headSha"`
+	}
+	if err := json.Unmarshal(runListJSON, &runs); err != nil {
+		return 0, "", op(fmt.Errorf("reading gh run list: %w", err))
 	}
 	if len(runs) == 0 {
-		return fmt.Errorf("refused: release.yml has no run for %s, so there is no %s result; not publishing", tag, macosJob)
+		return 0, "", fmt.Errorf("refused: release.yml has no run for %s, so there is no %s result; not publishing", tag, macosJob)
 	}
-	jobs, err := gh(r.o, "run", "view", fmt.Sprint(runs[0].ID), "--repo", r.o.GHRepo, "--json", "jobs")
-	if err != nil {
-		return op(err)
+	if runs[0].HeadSha != commit {
+		return 0, "", fmt.Errorf("refused: the latest release.yml run for %s is on %s, not the candidate %s; no %s result for it; not publishing", tag, runs[0].HeadSha, commit, macosJob)
 	}
-	return macosJobRefusal(runs[0].URL, jobs)
+	return runs[0].ID, runs[0].URL, nil
 }
 
 // macosJobRefusal reads `gh run view --json jobs` for the tag's latest release.yml run (url names it) and refuses unless its

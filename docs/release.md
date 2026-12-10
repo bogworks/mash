@@ -126,7 +126,7 @@ The numbered steps are what the command does in each state, and the manual path 
    cites those lines. The record is normally the queue run (the merge queue's test on the commit `main` fast-forwards to); the gate does not check which workflow event produced a run, so read the URL and cite a queue run, never a
    nightly or a hand-started run, since the nightly gates nothing ([ADR 0160](decisions/0160-macos-runs-on-tagged-releases-only-and-the-ephemeral-pilot-runs-nightly.md);
    [ADR 0180](decisions/0180-release-check-cites-the-run-it-accepted-for-each-required-check.md)). `test (macos)` runs
-   on every `v*` tag (release.yml; macOS runs on tagged releases only, ADR 0160) but it is not a pre-tag check and the gate does not read it: `release-check publish` refuses (exit 3) to publish unless `test (macos)` succeeded on the tag's run (ADR 0245, amending ADR 0079). A Mac runner outage holds the publish; the tag and the draft are still made, and a rerun of `publish` after the job finishes goes on.
+   on every `v*` tag (release.yml; macOS runs on tagged releases only, ADR 0160) but it is not a pre-tag check and the gate does not read it: `release-check publish` refuses (exit 3) to publish unless `test (macos)` succeeded on the tag's run, which must be the run on the candidate commit (ADR 0245, amending ADR 0079). A Mac runner outage holds the publish; the tag and the draft are still made, and a rerun of `publish` after the job finishes goes on.
 2. **Prepare the release commit** (a pull request like any other, before the gate). Release preparation is where the
    shared files are written ([ADR 0068](decisions/0068-a-change-log-entry-is-a-fragment-file-and-the-adr-index-is-generated.md)):
    ```sh
