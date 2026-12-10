@@ -2,7 +2,9 @@ package endpoint
 
 import (
 	"context"
+	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/bogworks/mash/internal/admin"
@@ -92,5 +94,73 @@ func TestLoadDirectoryNewestReplacesAKeyFromTheFullLoad(t *testing.T) {
 	a.mu.RUnlock()
 	if got != role {
 		t.Errorf("b's role = %q, want %q", got, role)
+	}
+}
+
+// A key installed by learn (ensureRecord), not by reloadSender, is marked the same way: the one-message step refuses
+// to take the insertion for a replacement.
+// NEEDS A NATS SERVER (testenv.Start, in process).
+func TestLoadDirectoryNewestKeyLearnedByLearnIsNotAReplacement(t *testing.T) {
+	f := newFixture(t, "a", "b")
+	a := f.client(t, "a")
+	ctx := context.Background()
+	if err := a.loadDirectory(ctx); err != nil {
+		t.Fatal(err)
+	}
+	ghost := tkey("ghost")
+	a.learn(map[string]recordResult{ghost: {rec: lrRecord(f.users["b"])}})
+	f.add(t, "c")
+	st, err := a.directoryState(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.learn(map[string]recordResult{tkey("c"): {rec: f.record(t, tkey("c"))}})
+	err = a.loadDirectoryNewest(ctx, st.LastSeq, false)
+	if err == nil || !strings.Contains(err.Error(), "learned outside the poll") {
+		t.Fatalf("the one-message step returned %v, want the learned-outside error", err)
+	}
+}
+
+// A partial full load leaves the markers (the poller keeps its previous state and asks again); the next fully
+// successful load clears them.
+// NEEDS A NATS SERVER (testenv.Start, in process).
+func TestLoadDirectoryPartialLoadKeepsLearnedOutsideMarkers(t *testing.T) {
+	f := newFixture(t, "a", "b")
+	a := f.client(t, "a")
+	ctx := context.Background()
+	if err := a.loadDirectory(ctx); err != nil {
+		t.Fatal(err)
+	}
+	a.learn(map[string]recordResult{tkey("ghost"): {rec: lrRecord(f.users["b"])}})
+	marked := func() int {
+		a.mu.RLock()
+		defer a.mu.RUnlock()
+		return len(a.learnedOutside)
+	}
+	if marked() != 1 {
+		t.Fatalf("learnedOutside holds %d keys after learn, want 1", marked())
+	}
+	var failing atomic.Bool
+	failing.Store(true)
+	setFetchHook(t, func(key string) error {
+		if key == tkey("b") && failing.Load() {
+			return errors.New("timeout")
+		}
+		return nil
+	})
+	err := a.loadDirectory(ctx)
+	var pe *partialLoadError
+	if !errors.As(err, &pe) {
+		t.Fatalf("loadDirectory returned %v, want a partialLoadError", err)
+	}
+	if n := marked(); n != 1 {
+		t.Fatalf("learnedOutside holds %d keys after a partial load, want 1", n)
+	}
+	failing.Store(false)
+	if err := a.loadDirectory(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := marked(); n != 0 {
+		t.Fatalf("learnedOutside holds %d keys after a full load, want 0", n)
 	}
 }

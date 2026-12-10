@@ -122,8 +122,9 @@ type Endpoint struct {
 	// failedLookups remembers, until the time it holds, a sender lookup (name, key) that found no matching record, so a
 	// flood of mail from one unknown signer costs one directory read per poll interval (reloadSender). Guarded by mu.
 	failedLookups map[string]time.Time
-	// learnedOutside holds the keys reloadSender installed or changed in dir since the last full load (installDirectoryAt
-	// clears it). The one-message poll (loadDirectoryNewest) does not take a held key in this set for a replaced
+	// learnedOutside holds the keys reloadSender or learn installed or changed in dir outside the poll. loadDirectory
+	// deletes the keys that were marked before its fetch, and only when it fully succeeded (a load that errors or is
+	// partial clears nothing; a key learned during the load stays marked). The one-message poll (loadDirectoryNewest) does not take a held key in this set for a replaced
 	// message, since the poll never saw that key arrive; it asks for the full load. Guarded by mu.
 	learnedOutside map[string]struct{}
 	leaseGone      atomic.Bool

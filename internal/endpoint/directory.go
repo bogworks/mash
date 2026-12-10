@@ -217,7 +217,17 @@ func (e *Endpoint) SelfRegistered(ctx context.Context) (bool, error) {
 // key the load read at a lower revision than the cached one is read again (installLoaded): the directory KV keeps one
 // message per key (History 1), so that fresh read is the stream's current value, and it is installed even when its
 // revision is lower than the cached one. That is what a restore from a backup or a recreate of the stream looks like.
+//
+// The keys marked in learnedOutside before the fetch are cleared, and only when the load fully succeeded (installed,
+// no failed read): a load that returns an error or a partialLoadError leaves every marker, since the poller keeps its
+// previous state and the next step must still ask for a full load. A key learned during the load stays marked.
 func (e *Endpoint) loadDirectory(ctx context.Context) error {
+	e.mu.RLock()
+	marked := make([]string, 0, len(e.learnedOutside))
+	for k := range e.learnedOutside {
+		marked = append(marked, k)
+	}
+	e.mu.RUnlock()
 	keys, _, created, err := e.directoryKeys(ctx)
 	if err != nil {
 		return fmt.Errorf("mash: reading the directory: %w", err)
@@ -234,7 +244,20 @@ func (e *Endpoint) loadDirectory(ctx context.Context) error {
 	if failed > 0 {
 		return &partialLoadError{failed: failed, total: len(keys)}
 	}
+	e.mu.Lock()
+	for _, k := range marked {
+		delete(e.learnedOutside, k)
+	}
+	e.mu.Unlock()
 	return nil
+}
+
+// markLearnedOutside records that name's record was installed in dir outside the poll. The caller holds e.mu.
+func (e *Endpoint) markLearnedOutside(name string) {
+	if e.learnedOutside == nil {
+		e.learnedOutside = map[string]struct{}{}
+	}
+	e.learnedOutside[name] = struct{}{}
 }
 
 // errDirectoryRetry: a full load was not installed, and the next load decides (the poller records no state, so it
@@ -314,7 +337,7 @@ func (e *Endpoint) readFresh(ctx context.Context, key string) recordResult {
 // When the count stayed the same, one message was replaced: the key must be one we hold (an update or a delete of it).
 // Anything else returns an error and the caller does the full reload. The check is made under e.mu, in the same
 // critical section that installs the record. A key can already be in e.dir because reloadSender installed a sender's
-// record outside the poll (learnedOutside holds those keys until the next full load). That returns an error in both
+// record outside the poll, as learn does (learnedOutside holds those keys until a full load succeeds). That returns an error in both
 // cases, and the full reload is correct: with added true, a held key is no new key; with added false, a held key that
 // was learned outside the poll may be a new message, not a replacement, so the message that was removed is not known.
 func (e *Endpoint) loadDirectoryNewest(ctx context.Context, seq uint64, added bool) error {
@@ -427,7 +450,6 @@ func (e *Endpoint) installDirectory(got map[string]recordResult) (failed int) {
 func (e *Endpoint) installDirectoryAt(got map[string]recordResult, reread map[string]rereadKey, created time.Time) (failed int) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.learnedOutside = nil // the full load is the whole directory as read: nothing in it was learned outside it
 	reset := !created.IsZero() && !e.dirCreated.IsZero() && !created.Equal(e.dirCreated)
 	if reset {
 		e.dirRev = nil
@@ -570,10 +592,7 @@ func (e *Endpoint) reloadSender(h sap.SenderHeader) bool {
 	}
 	e.dir[h.Name] = r.rec
 	e.setDirRev(h.Name, r.rev)
-	if e.learnedOutside == nil {
-		e.learnedOutside = map[string]struct{}{}
-	}
-	e.learnedOutside[h.Name] = struct{}{}
+	e.markLearnedOutside(h.Name)
 	if e.byUser == nil {
 		e.byUser = map[string]string{}
 	}
