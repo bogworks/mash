@@ -83,12 +83,12 @@ jobs:
     # Skipped only when changes says docs-only; !cancelled() runs it when changes itself failed (fail closed).
     # Not on every pull request head (ops proposal, mash lead 2026-12-10): on 7-10 Dec it took ~3,650 runner-minutes in 3 days, over half
     # cancelled, 47 runs at the 30-min timeout on dev1/dev2. It runs on push to main, the weekly schedule and the merge queue (Mergify's
-    # mergify/ branches), so alerts on main still come from every change. It is not a required check, so a skipped PR-head run blocks nothing.
-    # bf2 (Ryzen) runs it in about 1 min against 6 on dev1/dev2 (Opteron).
+    # mergify/ branches), so alerts on main still come from every change.
+    # The check keeps its name and reports as skipped on a PR head (ADR 0251), so the required-check set is unchanged.
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' && !github.event.repository.private && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'mergify/')) }}
     timeout-minutes: 30
-    runs-on: [self-hosted, rh-linux, bf2]
+    runs-on: [self-hosted, rh-linux]
     permissions:
       contents: read
       actions: read
