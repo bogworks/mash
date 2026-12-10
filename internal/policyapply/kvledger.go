@@ -163,6 +163,8 @@ var (
 	_ RefusalWriter        = (*KVLedger)(nil)
 	_ DetailLedger         = (*KVLedger)(nil)
 	_ DetailLedger         = (*MemLedger)(nil)
+	_ ReceivedLedger       = (*KVLedger)(nil)
+	_ ReceivedLedger       = (*MemLedger)(nil)
 	_ PendingJWTLedger     = (*KVLedger)(nil)
 	_ PendingJWTLedger     = (*MemLedger)(nil)
 	_ PendingListSetLedger = (*KVLedger)(nil)
@@ -185,7 +187,10 @@ type statusValue struct {
 	// Both are written with the record by CompareAndCommitDetail and cleared by CompareAndCommit.
 	InForceJWT     string          `json:"in_force_jwt,omitempty"`
 	InForceListSet json.RawMessage `json:"in_force_listset,omitempty"`
-	Pending        *recordValue    `json:"pending,omitempty"`
+	// InForceReceived is the exact bytes of the policy file the record in force was applied from (base64 in JSON).
+	// Absent in a value written before they were kept: there is no migration.
+	InForceReceived []byte       `json:"in_force_received,omitempty"`
+	Pending         *recordValue `json:"pending,omitempty"`
 	// PendingJWT is read only, for a value written before the pending JWT had its own key (PendingJWTKey); never written.
 	PendingJWT string  `json:"pending_jwt,omitempty"`
 	Status     *Status `json:"status,omitempty"`
@@ -433,6 +438,67 @@ func (l *KVLedger) InForceListSet() (listset.ListSet, bool, error) {
 		return listset.ListSet{}, false, fmt.Errorf("policy ledger %s: in_force_listset: %w", l.key, err)
 	}
 	return ls, true, nil
+}
+
+// InForceReceived implements ReceivedLedger.
+func (l *KVLedger) InForceReceived() ([]byte, error) {
+	ctx, cancel := l.opCtx()
+	defer cancel()
+	v, _, err := l.read(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(v.InForceReceived) == 0 {
+		return nil, ErrNoReceivedInForce
+	}
+	return v.InForceReceived, nil
+}
+
+// ReplaceInForce implements ReceivedLedger. The caller must hold Lock (ErrLeaseLost otherwise). It writes rec, d.JWT,
+// d.ListSet and d.Received over the record in force in one compare-and-set at the revision it read, only while gen is
+// the generation in force and none is pending. The value is encoded and its size checked first (ErrValueTooLarge).
+func (l *KVLedger) ReplaceInForce(ctx context.Context, gen uint64, rec listset.Record, d InForceDetail) error {
+	if rec.Generation != gen {
+		return fmt.Errorf("%w: record is generation %d, not %d", ErrReplaceGeneration, rec.Generation, gen)
+	}
+	var lsb json.RawMessage
+	if d.ListSet != nil {
+		b, err := json.Marshal(*d.ListSet)
+		if err != nil {
+			return fmt.Errorf("policy ledger %s: %w", l.key, err)
+		}
+		lsb = b
+	}
+	ctx, cancel := context.WithTimeout(ctx, l.opTO)
+	defer cancel()
+	if err := l.fenceLease(ctx); err != nil {
+		return err
+	}
+	for range casTries {
+		v, rev, err := l.read(ctx)
+		if err != nil {
+			return err
+		}
+		cur, err := v.InForce.record()
+		if err != nil {
+			return fmt.Errorf("policy ledger %s: %w", l.key, err)
+		}
+		if cur.Generation != gen {
+			return fmt.Errorf("%w: generation %d in force, %d named", ErrReplaceGeneration, cur.Generation, gen)
+		}
+		if v.Pending != nil && v.Pending.Generation > gen {
+			return fmt.Errorf("%w: generation %d", ErrReplacePending, v.Pending.Generation)
+		}
+		v.InForce, v.InForceJWT, v.InForceListSet, v.InForceReceived = recordToValue(rec), d.JWT, lsb, d.Received
+		err = l.write(ctx, v, rev) // refuses a value over the limit before the write
+		if err == nil {
+			return nil
+		}
+		if !casLost(err) {
+			return fmt.Errorf("policy ledger %s: %w", l.key, err)
+		}
+	}
+	return fmt.Errorf("policy ledger %s: %w: changed by other writers too often", l.key, listset.ErrStaleBase)
 }
 
 // InForceView returns the record and the list set in force from one read of the status value, so they are the same
@@ -690,10 +756,10 @@ func (l *KVLedger) CompareAndCommitDetail(base uint64, rec listset.Record, d InF
 	return l.commit(base, rec, d)
 }
 
-// CheckCommitSize implements CommitSizeChecker: it encodes the status value as the commit of rec with jwt and ls
+// CheckCommitSize implements CommitSizeChecker: it encodes the status value as the commit of rec with jwt, ls and received
 // would write it (the pending record still set, as it is until the commit is done) and returns an error wrapping
 // ErrValueTooLarge when it is over the limit. Nothing is written.
-func (l *KVLedger) CheckCommitSize(rec listset.Record, jwt string, ls listset.ListSet) error {
+func (l *KVLedger) CheckCommitSize(rec listset.Record, jwt string, ls listset.ListSet, received []byte) error {
 	lsb, err := json.Marshal(ls)
 	if err != nil {
 		return fmt.Errorf("policy ledger %s: %w", l.key, err)
@@ -705,7 +771,7 @@ func (l *KVLedger) CheckCommitSize(rec listset.Record, jwt string, ls listset.Li
 		return err
 	}
 	rv := recordToValue(rec)
-	v.Schema, v.InForce, v.InForceJWT, v.InForceListSet, v.Pending = StatusSchema, rv, jwt, lsb, rv
+	v.Schema, v.InForce, v.InForceJWT, v.InForceListSet, v.InForceReceived, v.Pending = StatusSchema, rv, jwt, lsb, received, rv
 	b, err := json.Marshal(v)
 	if err != nil {
 		return err
@@ -760,7 +826,7 @@ func (l *KVLedger) commit(base uint64, rec listset.Record, d InForceDetail) erro
 		if cur.Generation != base {
 			return &listset.StaleBaseError{Stated: base, InForce: cur.Generation}
 		}
-		v.InForce, v.InForceJWT, v.InForceListSet = recordToValue(rec), d.JWT, lsb
+		v.InForce, v.InForceJWT, v.InForceListSet, v.InForceReceived = recordToValue(rec), d.JWT, lsb, d.Received
 		err = l.write(ctx, v, rev)
 		if err == nil {
 			return nil
