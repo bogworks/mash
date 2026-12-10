@@ -246,7 +246,7 @@ func TestEndpointSetWithoutAServer(t *testing.T) {
 	h := newFleetEnv(t)
 	h.env["MASH_SERVER"] = "nats://127.0.0.1:1" // nothing listens
 	out, errb, code := h.run("endpoint", "set", "o.g.b", "label.note=hello")
-	if code != 1 || !strings.Contains(errb, "no servers available") || !strings.Contains(errb, "check MASH_SERVER and that at least one listed server is up") {
+	if code != 1 || errb != "error: the server at nats://127.0.0.1:1 did not answer\nhint: mashctl doctor\n" {
 		t.Fatalf("%d %q %q", code, out, errb)
 	}
 	noSecrets(t, out, errb)

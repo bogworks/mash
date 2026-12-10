@@ -96,7 +96,8 @@ stdout:
 == create_server
 exit 1
 stderr:
-error: connect nats://127.0.0.1:1: nats: no servers available for connection (check MASH_SERVER and that at least one listed server is up); nothing was changed
+error: the server at nats://127.0.0.1:1 did not answer; nothing was changed
+hint: mashctl doctor
 stdout:
 == create_enroll_server
 exit 1
@@ -210,7 +211,8 @@ stdout:
 == reissue_server
 exit 1
 stderr:
-error: connect nats://127.0.0.1:1: nats: no servers available for connection (check MASH_SERVER and that at least one listed server is up); nothing was changed
+error: the server at nats://127.0.0.1:1 did not answer; nothing was changed
+hint: mashctl doctor
 stdout:
 == reissue_enroll_server
 exit 1

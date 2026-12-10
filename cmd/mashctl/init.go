@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -260,9 +259,7 @@ type initResult struct {
 
 // isUnreachable reports whether err is a server that did not answer, as opposed to one that answered and refused.
 func isUnreachable(err error) bool {
-	var ne net.Error
-	return errors.Is(err, nats.ErrNoServers) || errors.Is(err, nats.ErrTimeout) || errors.Is(err, nats.ErrConnectionClosed) || errors.Is(err, nats.ErrDisconnected) ||
-		(errors.As(err, &ne) && ne.Timeout()) || strings.Contains(err.Error(), "connection refused") || strings.Contains(err.Error(), "no such host")
+	return natsauth.Unreachable(err) || errors.As(err, new(*natsauth.ServerSilentError))
 }
 
 // connectionLost reports whether err on nc shows the connection itself went away, as opposed to a request that got
@@ -385,7 +382,7 @@ func doInit(setupPath string, dry, jsonOut, detail bool, env func(string) string
 		return cliframe.Failf("%v (nothing was changed)", err)
 	}
 	unreachable := func() error {
-		return cliframe.Failf("cannot reach %s", first).WithHint("mashctl doctor")
+		return serverFailErr(&natsauth.ServerSilentError{URL: first})
 	}
 	tlsOpts := natsauth.TLSOptions(cfg.TLSCA, cfg.TLSCert, cfg.TLSKey)
 	if c, aerr := nats.Connect(cfg.URL, append(slices.Clone(tlsOpts), nats.Name("mashctl-init-probe"), nats.Timeout(connectTimeout), nats.MaxReconnects(0))...); aerr == nil {
