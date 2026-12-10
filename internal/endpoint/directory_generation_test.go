@@ -202,3 +202,57 @@ func TestReloadSenderReadsAgainAfterFindingARecreate(t *testing.T) {
 		t.Errorf("the sender was read %d times, want 2 (once, then again after the recreate was found)", calls)
 	}
 }
+
+// A full load that drops a key held only as a delete marker moves the key's generation too, so an earlier load's
+// reread cannot restore the removed signer (codex High on #2565).
+func TestFullLoadDroppingADeleteMarkerMovesItsGeneration(t *testing.T) {
+	created := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	e := keyEndpoint(nil)
+	installAt(e, map[string]recordResult{"b": {err: errors.New("deleted"), gone: true, rev: 40}}, created)
+	e.mu.RLock()
+	gen, held := e.dirGen["b"], e.dirRev["b"]
+	e.mu.RUnlock()
+	if held != 40 {
+		t.Fatalf("the marker revision is %d, want 40", held)
+	}
+	installAt(e, map[string]recordResult{}, created)
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	if _, ok := e.dirRev["b"]; ok || e.dirGen["b"] == gen {
+		t.Errorf("marker kept (%v) or generation unchanged (%d)", e.dirRev["b"], e.dirGen["b"])
+	}
+}
+
+// The one-message step does not install a reply when the stream was found recreated while it was in flight (codex High
+// on #2565).
+// NEEDS A NATS SERVER (testenv.Start, in process).
+func TestOneMessageStepInFlightDuringARecreateIsNotInstalled(t *testing.T) {
+	f := newFixture(t, "a")
+	a := f.client(t, "a")
+	ctx := context.Background()
+	if err := a.loadDirectory(ctx); err != nil {
+		t.Fatal(err)
+	}
+	f.add(t, "c")
+	st, err := a.directoryState(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hook := func(string) error {
+		a.mu.Lock()
+		a.dirEpoch++ // a sender read found the stream recreated while this step was in flight
+		a.mu.Unlock()
+		return nil
+	}
+	fetchRecordHook.Store(&hook)
+	defer fetchRecordHook.Store(nil)
+	if err := a.loadDirectoryNewest(ctx, st.LastSeq, true); err == nil {
+		t.Fatal("the reply was installed after a recreate")
+	}
+	a.mu.RLock()
+	_, held := a.dir[tkey("c")]
+	a.mu.RUnlock()
+	if held {
+		t.Fatal("c is in the directory")
+	}
+}

@@ -357,6 +357,9 @@ func (e *Endpoint) readFresh(ctx context.Context, key string) recordResult {
 // That returns an error in both cases, and the full reload is correct: with added true, a held key is no new key; with added false, a held key that
 // was learned outside the poll may be a new message, not a replacement, so the message that was removed is not known.
 func (e *Endpoint) loadDirectoryNewest(ctx context.Context, seq uint64, added bool) error {
+	e.mu.RLock()
+	epoch := e.dirEpoch // the stream this read starts from
+	e.mu.RUnlock()
 	key, got, op, val, err := e.directGetNewest(ctx, store.DirectoryBucket)
 	if err != nil {
 		return err
@@ -382,6 +385,9 @@ func (e *Endpoint) loadDirectoryNewest(ctx context.Context, seq uint64, added bo
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.dirEpoch != epoch {
+		return errors.New("directory: the stream was recreated during the read") // the reply may be the old stream's: the full reload decides
+	}
 	old, had := e.dir[key]
 	if added {
 		if had || op == "DEL" || op == "PURGE" {
@@ -560,6 +566,11 @@ func (e *Endpoint) installDirectoryAt(got map[string]recordResult, reread map[st
 			if !ok {
 				e.bumpGen(n) // removed: a load that read the key earlier must not put it back (its generation moved)
 			}
+		}
+	}
+	for key := range e.dirRev {
+		if _, ok := rev[key]; !ok {
+			e.bumpGen(key) // a revision marker (a delete marker too) that this load drops: an earlier load's reread must not restore the key
 		}
 	}
 	e.dir = dir
