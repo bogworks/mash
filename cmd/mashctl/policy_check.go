@@ -103,12 +103,14 @@ func runPolicy(args []string, g cliframe.Global, env func(string) string, lookup
 	if len(args) > 0 && args[0] == "explain" {
 		return runPolicyExplain(args[1:], g, env, lookup, stdout, stderr)
 	}
-	if len(args) == 0 || args[0] != "check" {
-		msg := "policy takes a command: check, plan, apply, show or explain"
-		if len(args) > 0 {
-			msg = fmt.Sprintf("unknown policy command %q; the commands are check, plan, apply, show, explain", config.Clean(args[0]))
+	if len(args) == 0 {
+		return cliframe.ReportFold(stdout, stderr, needsVerb("policy"), jsonOut)
+	}
+	if args[0] != "check" {
+		if strings.HasPrefix(args[0], "-") && args[0] != "-" {
+			return cliframe.ReportFold(stdout, stderr, unknownFlag(args[0]).WithHint(policyHint("")), jsonOut)
 		}
-		return cliframe.Report(stdout, stderr, cliframe.Usagef("%s", msg).WithHint("mashctl policy check FILE"), jsonOut)
+		return cliframe.ReportFold(stdout, stderr, unknownCommand(args[0], policyHint("")), jsonOut)
 	}
 	return runPolicyCheck(args[1:], g, env, lookup, stdout, stderr)
 }
@@ -137,19 +139,19 @@ func runPolicyCheck(args []string, g cliframe.Global, env func(string) string, l
 	var files []string
 	for _, a := range args {
 		if strings.HasPrefix(a, "-") && a != "-" {
-			return cliframe.Report(stdout, stderr, unknownFlag(a), jsonOut)
+			return cliframe.ReportFold(stdout, stderr, unknownFlag(a).WithHint(policyHint("check")), jsonOut)
 		}
 		files = append(files, a)
 	}
 	switch {
 	case g.Set["--server"]:
-		return cliframe.Report(stdout, stderr, cliframe.Usagef("check reads only the file and takes no --server").WithHint("mashctl policy check FILE"), jsonOut)
+		return cliframe.ReportFold(stdout, stderr, cliframe.Usagef("check reads only the file and takes no --server").WithHint(policyHint("check")), jsonOut)
 	case len(files) == 0:
 		c0, _ := loadConfig(env, lookup) // only the owner, for the example
 		owner := c0.Owner
-		return cliframe.Report(stdout, stderr, cliframe.Usagef("check needs a policy file: mashctl policy check FILE").WithHint(policyMinimalFile(owner)), jsonOut)
+		return cliframe.ReportFold(stdout, stderr, cliframe.Usagef("check needs a policy file: mashctl policy check FILE").WithHint(policyMinimalFile(owner)), jsonOut)
 	case len(files) > 1:
-		return cliframe.Report(stdout, stderr, cliframe.Usagef("check takes one file").WithHint("mashctl policy check FILE"), jsonOut)
+		return cliframe.ReportFold(stdout, stderr, cliframe.Usagef("check takes one file").WithHint(policyHint("check")), jsonOut)
 	}
 	file := files[0]
 	src, err := os.ReadFile(file)
@@ -190,4 +192,13 @@ func runPolicyCheck(args []string, g cliframe.Global, env func(string) string, l
 		fmt.Fprintf(stdout, "owner: %s\nrules: %d\nexceptions: %d\n", config.Clean(res.Owner), res.Rules, res.Exceptions)
 	}
 	return code
+}
+
+// policyHint is the hint of a usage error of `mashctl policy`: the help of the verb the person was in, or of the group
+// when verb is empty (ADR 0242).
+func policyHint(verb string) string {
+	if verb == "" {
+		return "mashctl policy --help"
+	}
+	return "mashctl policy " + verb + " --help"
 }

@@ -160,7 +160,7 @@ func parseExplainArgs(args []string) (explainArgs, error) {
 		case name == "--verb" || name == "--file":
 			v, err := flagValue(args, &i, name, inline, hasInline)
 			if err != nil {
-				return a, cliframe.Usagef("%s", err).WithHint("mashctl policy explain --help")
+				return a, cliframe.Usagef("%s", err).WithHint(policyHint("explain"))
 			}
 			if name == "--verb" {
 				a.verb = v
@@ -168,13 +168,13 @@ func parseExplainArgs(args []string) (explainArgs, error) {
 				a.file = v
 			}
 		case strings.HasPrefix(args[i], "-") && args[i] != "-":
-			return a, unknownFlag(args[i])
+			return a, unknownFlag(args[i]).WithHint(policyHint("explain"))
 		default:
 			pos = append(pos, args[i])
 		}
 	}
 	if len(pos) != 2 {
-		return a, cliframe.Usagef("explain needs two endpoint addresses: mashctl policy explain FROM TO").WithHint("mashctl policy explain acme.ops.alice acme.dev.carol --verb mail")
+		return a, cliframe.Usagef("explain needs two endpoint addresses: mashctl policy explain FROM TO").WithHint(policyHint("explain"))
 	}
 	a.from, a.to = pos[0], pos[1]
 	return a, nil
@@ -185,7 +185,7 @@ func parseExplainArgs(args []string) (explainArgs, error) {
 // set); this only names the entries. Exit 0 for any answer, 1 when it cannot answer, 2 for a wrong command line.
 func runPolicyExplain(args []string, g cliframe.Global, env func(string) string, lookup config.Lookup, stdout, stderr io.Writer) int {
 	jsonOut := g.JSON
-	report := func(err error) int { return cliframe.Report(stdout, stderr, err, jsonOut) }
+	report := func(err error) int { return cliframe.ReportFold(stdout, stderr, err, jsonOut) }
 	if len(args) > 0 && (args[0] == "-h" || args[0] == "--help") {
 		fmt.Fprint(stdout, policyExplainUsage)
 		return 0
@@ -200,15 +200,15 @@ func runPolicyExplain(args []string, g cliframe.Global, env func(string) string,
 	} else if v := listset.Verb(a.verb); slices.Contains(listset.Verbs, v) {
 		verbs = []listset.Verb{v}
 	} else {
-		return report(cliframe.Usagef("%q is not a verb: use mail, prompt, status or heartbeat", config.Clean(a.verb)).WithHint("mashctl policy explain FROM TO --verb mail"))
+		return report(cliframe.Usagef("%q is not a verb: use mail, prompt, status or heartbeat", usageShown(a.verb)).WithHint(policyHint("explain")))
 	}
 	if a.file != "" && g.Set["--server"] {
-		return report(cliframe.Usagef("--file reads only the file and takes no --server").WithHint("mashctl policy explain FROM TO --file FILE"))
+		return report(cliframe.Usagef("--file reads only the file and takes no --server").WithHint(policyHint("explain")))
 	}
 	from, ferr := sap.ParseAddress(a.from)
 	to, terr := sap.ParseAddress(a.to)
 	if ferr != nil || terr != nil {
-		return report(cliframe.Usagef("not an endpoint address (the value is not shown): write owner.group.name, for example acme.dev.bob").WithHint("mashctl policy explain acme.ops.alice acme.dev.carol"))
+		return report(cliframe.Usagef("not an endpoint address (the value is not shown): write owner.group.name, for example acme.dev.bob").WithHint(policyHint("explain")))
 	}
 	if from.Owner != to.Owner {
 		return report(cliframe.Failf("%s and %s are of different owners; policy does not cross owners in this release", from, to))

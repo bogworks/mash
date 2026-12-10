@@ -192,7 +192,7 @@ func TestFinishUsage(t *testing.T) {
 		{[]string{"--finish", "--block-recent-senders"}, "apply --finish takes no --block-recent-senders"},
 	} {
 		out, errb, code := p.run(append([]string{"policy", "apply"}, c.args...)...)
-		if code != 2 || out != "" || !strings.Contains(errb, c.want) || !strings.Contains(errb, "mashctl policy apply --finish") || f.calls != 0 {
+		if code != 2 || out != "" || !strings.Contains(errb, c.want) || !strings.Contains(errb, "hint: mashctl policy apply --help") || f.calls != 0 {
 			t.Errorf("%v: exit %d\n%s\n%s", c.args, code, out, errb)
 		}
 	}

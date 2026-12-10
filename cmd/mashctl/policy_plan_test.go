@@ -149,7 +149,7 @@ func TestPlanHelpAndUnknownCommand(t *testing.T) {
 		t.Errorf("exit %d %q", code, out)
 	}
 	_, errb, code := p.run("policy", "bogus")
-	if code != 2 || !strings.Contains(errb, "check, plan") {
+	if code != 2 || errb != "error: unknown command \"bogus\"\nhint: mashctl policy --help\n" {
 		t.Errorf("exit %d %q", code, errb)
 	}
 	for _, l := range strings.Split(policyUsage, "\n") {

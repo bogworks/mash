@@ -375,9 +375,9 @@ func runPolicyShow(args []string, g cliframe.Global, env func(string) string, lo
 			fmt.Fprint(stdout, policyUsage)
 			return 0
 		case strings.HasPrefix(a, "-") && a != "-":
-			return cliframe.Report(stdout, stderr, unknownFlag(a), jsonOut)
+			return cliframe.ReportFold(stdout, stderr, unknownFlag(a).WithHint(policyHint("show")), jsonOut)
 		default:
-			return cliframe.Report(stdout, stderr, cliframe.Usagef("show takes no arguments").WithHint("mashctl policy show"), jsonOut)
+			return cliframe.ReportFold(stdout, stderr, unknownArgument(a).WithHint(policyHint("show")), jsonOut)
 		}
 	}
 	st, err := openPolicyState(env, lookup, func(_ config.Config, err error) error {

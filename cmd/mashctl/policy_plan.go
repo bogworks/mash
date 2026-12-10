@@ -50,19 +50,19 @@ func runPolicyPlan(args []string, g cliframe.Global, env func(string) string, lo
 		case a == "--offline":
 			offline = true
 		case strings.HasPrefix(a, "-") && a != "-":
-			return cliframe.Report(stdout, stderr, unknownFlag(a), jsonOut)
+			return cliframe.ReportFold(stdout, stderr, unknownFlag(a).WithHint(policyHint("plan")), jsonOut)
 		default:
 			files = append(files, a)
 		}
 	}
 	switch {
 	case offline && g.Set["--server"]:
-		return cliframe.Report(stdout, stderr, cliframe.Usagef("plan --offline asks no server, so it takes no --server").WithHint("mashctl policy plan FILE --server URL"), jsonOut)
+		return cliframe.ReportFold(stdout, stderr, cliframe.Usagef("plan --offline asks no server, so it takes no --server").WithHint(policyHint("plan")), jsonOut)
 	case len(files) == 0:
 		c0, _ := loadConfig(env, lookup) // only the owner, for the example
-		return cliframe.Report(stdout, stderr, cliframe.Usagef("plan needs a policy file: mashctl policy plan FILE").WithHint(policyMinimalFile(c0.Owner)), jsonOut)
+		return cliframe.ReportFold(stdout, stderr, cliframe.Usagef("plan needs a policy file: mashctl policy plan FILE").WithHint(policyMinimalFile(c0.Owner)), jsonOut)
 	case len(files) > 1:
-		return cliframe.Report(stdout, stderr, cliframe.Usagef("plan takes one file").WithHint("mashctl policy plan FILE"), jsonOut)
+		return cliframe.ReportFold(stdout, stderr, cliframe.Usagef("plan takes one file").WithHint(policyHint("plan")), jsonOut)
 	}
 	file := files[0]
 	src, err := os.ReadFile(file)

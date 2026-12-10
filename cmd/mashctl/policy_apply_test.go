@@ -356,9 +356,9 @@ func TestApplyUsage(t *testing.T) {
 			t.Errorf("%v: exit %d\n%s\n%s", c.args, code, out, errb)
 		}
 	}
-	// the command is listed
+	// an unknown command: the group's help is the hint
 	_, errb, code := p.run("policy", "nope")
-	if code != 2 || !strings.Contains(errb, "the commands are check, plan, apply, show") {
+	if code != 2 || errb != "error: unknown command \"nope\"\nhint: mashctl policy --help\n" {
 		t.Errorf("exit %d %q", code, errb)
 	}
 	out, _, code := p.run("policy", "--help")
