@@ -435,8 +435,12 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 			epAfterStage()
 		}
 	}
+	gen, gerr := generationFor(r.ctx, r.cfg, r.env, r.adm)
+	if gerr != nil {
+		return "", 0, &epFail{code: "server", detail: "cannot read the policy in force: " + config.Clean(gerr.Error()) + "; nothing was changed"}
+	}
 	acked := 0
-	deps := enroll.Deps{Keys: r.keys, Admin: r.adm, Account: r.acct,
+	deps := enroll.Deps{Keys: r.keys, Admin: r.adm, Account: r.acct, Generation: gen,
 		Revoke: func(ctx context.Context, u string) error {
 			if epBeforeRevokeCheck != nil {
 				epBeforeRevokeCheck()

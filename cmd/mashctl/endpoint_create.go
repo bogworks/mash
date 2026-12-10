@@ -465,7 +465,11 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 		skp.Wipe()
 	}
 
-	deps := enroll.Deps{Keys: keys, Admin: adm, Account: acct}
+	gen, gerr := generationFor(ctx, cfg, env, adm)
+	if gerr != nil {
+		return t, epResult{}, epErrOf(addr, "server", "cannot read the policy in force: "+config.Clean(gerr.Error())+"; nothing was changed")
+	}
+	deps := enroll.Deps{Keys: keys, Admin: adm, Account: acct, Generation: gen}
 	var seed []byte
 	madePending := false
 	if t.makeKey {
