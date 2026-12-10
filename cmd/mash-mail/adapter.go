@@ -175,9 +175,11 @@ func newBox(parent context.Context, ep *endpoint.Endpoint, owner string) *box {
 // deliver is the endpoint's Deliverer. It returns only after the terminal write
 // has been reported, so mash acks after display and a failed write is redelivered.
 // A message the endpoint classified as deliverable but that is refused when read
-// again (its sender's state changed in between) is offered as a refused row, the
-// row List shows, so the ack is never for mail the person did not see. A message
-// that is gone is skipped.
+// again (its sender's state changed in between) makes deliver return an error, so
+// the batch is nak'd and nothing in it is acked: on redelivery the endpoint's own
+// classifier refuses that message, records the refusal and acks it (ADR 0174: an
+// unrecorded refusal is never acked), and List then shows it as a refused row.
+// The rest of the batch is delivered then. A message that is gone is skipped.
 func (b *box) deliver(_ string, meta map[string]string) error {
 	var hs []mailmode.Header
 	for _, f := range strings.Split(meta["seqs"], ",") {
@@ -187,19 +189,13 @@ func (b *box) deliver(_ string, meta map[string]string) error {
 		}
 		m, err := b.read(b.ctx, endpoint.MsgRef{Seq: uint64(n)})
 		var nm *endpoint.NoMessageError
-		var rf *endpoint.RefusedMessageError
 		switch {
 		case errors.As(err, &nm):
 			continue // gone: nothing to announce
-		case errors.As(err, &rf):
-			class := rf.Class
-			if class == "" {
-				class = endpoint.ClassNotVerified
-			}
-			// The error carries no time, so the row has none, as the line shows it.
-			m = render.Mail{Seq: rf.Seq, From: "?", Trust: endpoint.TrustRefused, Refused: class}
 		case err != nil:
-			return err // not announced, so not acked: it comes again
+			// Not announced, so not acked: it comes again. A refused re-read is one such error: the endpoint
+			// has not recorded the refusal yet, and records it when the message comes again.
+			return err
 		}
 		hs = append(hs, b.header(m, true))
 	}
