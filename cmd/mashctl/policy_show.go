@@ -319,6 +319,9 @@ func openPolicyState(env func(string) string, lookup config.Lookup, openFail fun
 	if err != nil {
 		return nil, failErr(err)
 	}
+	if err := policyReadStop(cfg, env); err != nil {
+		return nil, err
+	}
 	cant := func(err error) error {
 		return cliframe.Failf("cannot read the policy state: %s", config.Clean(err.Error()))
 	}
