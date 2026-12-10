@@ -57,7 +57,7 @@ runners' labelling, not the workflow's.
 
 ### Run it on push to main, in the merge queue and weekly
 
-* Good, because every change is still scanned before it lands, and again on main.
+* Good, because every change is scanned when it enters the merge queue and again on main (the queue does not wait for the result: `.mergify.yml` does not require `codeql`, and this decision does not add that).
 * Good, because the check keeps its name and reports as skipped, so the required set is unchanged.
 * Bad, because a finding comes at the queue, not at the push.
 
