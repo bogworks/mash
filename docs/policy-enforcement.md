@@ -1,8 +1,8 @@
 # Who may mail whom: reach today, and the security policy
 
-> **Status.** The security policy of section 2 is built and switched off. It
-> arrives in 0.6.0, and no 0.5.x build can reach it. Section 1 describes what
-> mash does today.
+> **Status.** The security policy of section 2 is being built and is switched
+> off. It arrives in 0.6.0, and no 0.5.x build can reach it. Section 1
+> describes what mash does today.
 
 ## 1. Today: the owner is the wall
 
@@ -50,7 +50,7 @@ writing a policy file and applying it. The NATS server enforces the result, not
 mash, as it does the fixed permissions of section 1. A mail or prompt the
 policy does not allow is refused by the server before it is sent.
 
-Three terms you will meet, explained where they first matter:
+Seven terms you will meet, explained where they first matter:
 
 - An **account JWT** is a signed record the NATS server keeps for one account.
   It lists the account's keys and what each may do.
@@ -61,6 +61,10 @@ Three terms you will meet, explained where they first matter:
   sign users' credentials. Under a policy each endpoint gets its own signing
   key, called its **scoped key**, and the account JWT holds that key's
   **template**: the list of subjects the endpoint may publish to and hear.
+- The **fixed lines** are the permissions every endpoint gets whatever the file
+  says: its heartbeat, its inbox and its lease.
+- A **user key** (its seed is the secret half) is the endpoint's own key pair
+  that its credential names.
 
 ### Where the rules live, and how the server reads them
 
@@ -104,7 +108,8 @@ When an endpoint connects, the server works out its permissions like this:
    1. read it: name = alice, signer = key of alice
    2. find key of alice in account JWT "acme"; it must be there
    3. check the credential carries no permissions of its own
-   4. apply that key's template, filling {{name()}} if used:
+   4. apply that key's template, filling {{name()}} (the server fills in
+        the connecting name) if used:
         pub allow agents.mail.acme.dev.*          (rule ops -> dev)
         pub deny  agents.mail.acme.dev.carol      (exception)
         pub allow agents.hb.acme.ops.alice        (fixed line)
@@ -332,12 +337,13 @@ revocation takes about 93 bytes too.
 | 500 | 1,078,729 (over the cap) | 2,156 |
 
 A live run with a smaller file created endpoints up to 450, and the account
-record was 616,289 bytes at 453 keys. Create time grows with the count, because
+record was 616,289 bytes at 453 keys (450 endpoints plus mashctl's own keys).
+Create time grows with the count, because
 each create writes the whole record: 6.5 s per create at 10 endpoints, 10.3 s
 at 450.
 
 **Under a policy, a NATS account holds up to 400 endpoints.** That number is
-documented, not enforced; it leaves room under the measured 465 for a broader
+documented, not enforced; it leaves room under the computed 465 for a broader
 file and for other tools' keys in the account. For more, run more accounts.
 More rules and exceptions lower the number.
 
@@ -360,7 +366,7 @@ reach, to make room.
   dedicated. In a shared account, another tool's signing key can mint a user
   the policy does not bind.
 - 400 endpoints per account, as above; the measured ceiling is about 486, and
-  about 465 once migrated.
+  about 465 once migrated (computed).
 - Under a policy, create and delete need the operator key and every server.
 - A rule change reconnects its `from` group once. A mail sent at that moment
   may end as a timeout naming the message id; sending again with that id
@@ -371,7 +377,7 @@ reach, to make room.
   operator key signs any account under its operator.
 - While a push is partial, a server that has not taken it enforces the older
   reach. NATS offers no coordinated cutover.
-- The policy covers the four `agents` verbs only. Reply and `$SRV` subjects are
+- The policy covers the four `agents` verbs only. Reply and `$SRV` (NATS service) subjects are
   outside it: a peer under the same owner that learns a reply subject can
   publish to it.
 - An allowed sender can send any number of prompts (#1985).
@@ -380,7 +386,8 @@ reach, to make room.
   the provider must revoke it.
 - Until an endpoint is migrated it keeps today's reach, and one revoked before
   its new credential arrives cannot connect.
-- A lost or leaked user seed needs a new user key and a reissued join file,
+- A lost or leaked user seed needs a new user key and a reissued join file (the
+  file that carries an endpoint's credential and seed to its host),
   which carries a secret. A leaked scoped seed needs its key removed from every
   server and the endpoint created again.
 - An exception covers mail and prompt together. "Mail but not prompt" for one
