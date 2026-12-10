@@ -431,7 +431,7 @@ func (e *Endpoint) init(ctx context.Context, opts ClientOptions) error {
 			}
 		}
 		// A record that could not be read is missing from Who() until the poll reads it again.
-		e.installDirectoryAt(got, nil, keysCreated)
+		e.installDirectoryAt(got, nil, keysCreated, nil)
 		return nil
 	}
 	e.learn(got)

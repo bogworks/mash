@@ -16,7 +16,7 @@ import (
 // installAt installs a snapshot of a directory stream created at created, with the guard in force unless the stream
 // was recreated.
 func installAt(e *Endpoint, got map[string]recordResult, created time.Time) {
-	e.installDirectoryAt(got, nil, created)
+	e.installDirectoryAt(got, nil, created, nil)
 }
 
 // loadAt is the end of loadDirectory: the records read, the creation time the listing saw, the confirm read st, and
@@ -28,7 +28,7 @@ func loadAt(e *Endpoint, got map[string]recordResult, listed time.Time, st DirSt
 		}
 		return recordResult{err: errors.New("read failed")}
 	}
-	return e.installLoaded(context.Background(), got, listed, st)
+	return e.installLoaded(context.Background(), got, listed, st, nil)
 }
 
 // A restore keeps Created and lowers the stream's sequence. The cached record of b is the newer, lost one (revision 40);
@@ -155,7 +155,7 @@ func TestInstallLoadedRefusesAStreamRecreatedDuringTheLoad(t *testing.T) {
 	e := keyEndpoint(nil)
 	installAt(e, map[string]recordResult{"b": {rec: store.Record{Instance: "b", User: "K1"}, rev: 8}}, c1)
 	got := map[string]recordResult{"b": {rec: store.Record{Instance: "b", User: "K2"}, rev: 2}}
-	_, err := e.installLoaded(context.Background(), got, c1, DirState{Created: c1.Add(time.Hour), LastSeq: 3})
+	_, err := e.installLoaded(context.Background(), got, c1, DirState{Created: c1.Add(time.Hour), LastSeq: 3}, nil)
 	if err == nil {
 		t.Fatal("a load across a recreate was installed")
 	}
