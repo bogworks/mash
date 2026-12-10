@@ -46,7 +46,7 @@ stdout:
 exit 1
 stderr:
 error: mash is not set up here; nothing was changed
-hint: mashctl init --config mash-setup.yaml
+hint: mashctl init --config ~/mash-nats/mash-setup.yaml
 stdout:
 == create_no_config_dir
 exit 1

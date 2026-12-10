@@ -671,7 +671,7 @@ func seedFileFailure(field string, err error, must string) error {
 // differentSigningKey is the refusal when the key folder holds a different signing key than signing_key gives.
 func differentSigningKey(st *initState, recorded string) error {
 	return cliframe.Failf("the key folder %s holds a different signing key (public key %s) than the setup file's signing_key; nothing was changed: give that key's seed as signing_key, or use a new key folder (set MASH_KEYS_DIR)", st.keyFolder, recorded).WithWrap().
-		WithHint("MASH_KEYS_DIR=<a new folder> mashctl init --config <file>")
+		WithHint("MASH_KEYS_DIR=<a new folder> " + setupFix)
 }
 
 // shownSigningRefusal is a signing refusal of the key store as init prints it: the error:/hint: form, the key folder
@@ -1056,7 +1056,7 @@ func checkStore(ks *ctlkeys.Authority, st *initState) error {
 		// Both signing.nk and signing.pub are gone. config.json says whether a signing key was ever configured: then
 		// only the same signing_key restores it (a different one is refused with the config.json comparison).
 		if st.signPub == "" && st.cfgSignPub != "" {
-			return cliframe.Failf("signing.nk and signing.pub are missing from %s", st.keyFolder).WithHint("mashctl init --config <file>")
+			return cliframe.Failf("signing.nk and signing.pub are missing from %s", st.keyFolder).WithHint(setupFix)
 		}
 	case errors.Is(err, ctlkeys.ErrSigningKeyLost):
 		// signing.nk is gone: init with the same signing_key restores it; anything else is refused.
@@ -1084,7 +1084,7 @@ func checkStore(ks *ctlkeys.Authority, st *initState) error {
 			}
 			if cfgPub != "" && pub != cfgPub {
 				return cliframe.Failf("the key folder %s holds signing key %s but config.json records signing_key_pub %s; nothing was changed: give the seed of the recorded key as signing_key, or use a new key folder (set MASH_KEYS_DIR)", st.keyFolder, pub, cfgPub).WithWrap().
-					WithHint("MASH_KEYS_DIR=<a new folder> mashctl init --config <file>")
+					WithHint("MASH_KEYS_DIR=<a new folder> " + setupFix)
 			}
 			st.storedSignPub = pub
 		}
