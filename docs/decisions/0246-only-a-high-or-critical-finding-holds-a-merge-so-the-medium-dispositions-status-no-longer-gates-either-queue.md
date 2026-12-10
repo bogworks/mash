@@ -28,8 +28,8 @@ Critical findings hold a merge. A medium is answered in the pull request, or bec
 ## Decision Outcome
 
 Chosen option: the second. `.mergify.yml` no longer lists `check-success = medium-dispositions` in either queue's `queue_conditions` or
-`merge_conditions`. The external watcher keeps posting the status, and a reader can still see it, but nothing waits on it. The other
-entry conditions of ADR 0177 and ADR 0186 are unchanged.
+`merge_conditions`. The external watcher keeps posting the status, and a reader can still see it, but nothing waits on it. ADR 0177's entry conditions stand as later records amended them; only the
+`medium-dispositions` condition of ADR 0186 goes.
 
 ### Consequences
 
