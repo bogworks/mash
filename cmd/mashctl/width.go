@@ -3,8 +3,8 @@ package main
 import (
 	"fmt"
 	"regexp"
-	"unicode/utf8"
 
+	"github.com/bogworks/mash/internal/cellwidth"
 	"github.com/bogworks/mash/internal/cliframe"
 )
 
@@ -13,7 +13,7 @@ import (
 // message does not change: it is the one-line message, and the headline form is the text rendering only.
 
 // wide reports whether the one-line text of an error passes 80 columns.
-func wide(msg string) bool { return utf8.RuneCountInString("error: "+msg) > cliframe.FoldWidth }
+func wide(msg string) bool { return cellwidth.String("error: "+msg) > cliframe.FoldWidth }
 
 // pathFail is the error msgFormat (with the path in it) for the file or folder at path. When its one line would pass
 // 80 columns the text is headline, then the path on its own line.
@@ -37,9 +37,9 @@ func setupFailf(shown, format string, a ...any) *cliframe.Error {
 }
 
 var (
-	rePathExists   = regexp.MustCompile(`^(/\S+) already exists$`)
-	rePathAppeared = regexp.MustCompile(`^(/\S+) appeared while the command ran; (endpoint \S+ (?:is recorded|was reissued)) but (/\S+) was not written$`)
-	rePathNotKey   = regexp.MustCompile(`^(/\S+) does not hold (a NATS user public key) \((.*)\)$`)
+	rePathExists   = regexp.MustCompile(`^(/.+) already exists$`)
+	rePathAppeared = regexp.MustCompile(`^(/.+?) appeared while the command ran; (endpoint \S+ (?:is recorded|was reissued)) but (/.+) was not written$`)
+	rePathNotKey   = regexp.MustCompile(`^(/.+?) does not hold (a NATS user public key) \((.*)\)$`)
 )
 
 // pathHeadline gives an error whose message starts with a path, and passes 80 columns, the headline form.
@@ -62,7 +62,7 @@ func pathHeadline(e *cliframe.Error) *cliframe.Error {
 // foldHead is "head: body" folded at 80 columns. A head that is itself long (a server address) stands alone on the
 // first line, with the body folded below it, indented two spaces.
 func foldHead(head, body string) string {
-	if utf8.RuneCountInString(head) > 40 {
+	if cellwidth.String(head) > 40 {
 		return head + ":\n" + cliframe.Fold("  "+body)
 	}
 	return cliframe.Fold(head + ": " + body)
@@ -71,7 +71,7 @@ func foldHead(head, body string) string {
 // headName is "<head> <name>", or, when that passes 80 columns, the head and then the name on a line of its own,
 // indented two spaces.
 func headName(head, name string) string {
-	if utf8.RuneCountInString(head+" "+name) > cliframe.FoldWidth {
+	if cellwidth.String(head+" "+name) > cliframe.FoldWidth {
 		return head + "\n  " + name
 	}
 	return head + " " + name
@@ -82,7 +82,7 @@ func headName(head, name string) string {
 // on a line of its own below it, indented two spaces, so that the body is never read as part of the name.
 func headNameBody(head, name, body string) string {
 	one := head + " " + name + sepFor(body) + body
-	if utf8.RuneCountInString(one) <= cliframe.FoldWidth {
+	if cellwidth.String(one) <= cliframe.FoldWidth {
 		return one
 	}
 	if len(body) >= 4 && body[:4] == "and " {
