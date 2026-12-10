@@ -168,7 +168,7 @@ func addressIsArgument(s epSpec, args []string, at int) error {
 			opts = append(opts, name)
 		case isValue[name]:
 			opts = append(opts, name+" VALUE")
-			if !hasInline {
+			if !hasInline && i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
 				i++
 			}
 		case strings.HasPrefix(args[i], "-") && args[i] != "-":

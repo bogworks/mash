@@ -173,6 +173,9 @@ func needsVerb(group string) *cliframe.Error {
 // first verb among args, with its sub-verb when it has one (`mashctl endpoint show --help`), else the help of mashctl.
 func verbHint(args []string) string {
 	for i, a := range args {
+		if i > 0 && globalTakesValue(args[i-1]) {
+			continue // the value of a global option, not a verb
+		}
 		if !isVerb(a) && a != "version" {
 			continue
 		}
@@ -281,4 +284,13 @@ var removedCommands = map[string]string{
 	"add":     "mashctl endpoint create <address>",
 	"reissue": "mashctl endpoint reissue <address>",
 	"retire":  "mashctl endpoint delete <address>",
+}
+
+// globalTakesValue reports whether a is a global option that is followed by its value as a separate word.
+func globalTakesValue(a string) bool {
+	switch a {
+	case "--endpoint", "--creds", "--server", "--ca", "--config-dir":
+		return true
+	}
+	return false
 }

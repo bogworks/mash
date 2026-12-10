@@ -360,3 +360,17 @@ func TestUsageErrorAddressFlagWithoutAValidAddressHintsAtHelp(t *testing.T) {
 	// a valid address after the option still gives the corrected command, with --dry-run kept
 	wantUsageError(t, []string{"endpoint", "delete", "--name", "a.b.c", "--dry-run"}, msg, "mashctl endpoint delete a.b.c --dry-run")
 }
+
+// A value option followed by a flag takes no value from it: the flag stays in the corrected command (codex High on
+// #2492).
+func TestUsageErrorAddressFlagKeepsADryRunAfterAValueOption(t *testing.T) {
+	const msg = "the address is an argument, not a flag"
+	wantUsageError(t, []string{"endpoint", "create", "--name=a.b.c", "--out", "--dry-run"}, msg, "mashctl endpoint create a.b.c --out VALUE --dry-run")
+}
+
+// The hint of a usage error found before the verb is known skips the values of global options (codex Low on #2492).
+func TestVerbHintSkipsGlobalOptionValues(t *testing.T) {
+	if got, want := verbHint([]string{"--server", "status", "endpoint", "show", "--creds"}), "mashctl endpoint show --help"; got != want {
+		t.Errorf("verbHint = %q, want %q", got, want)
+	}
+}
