@@ -12,7 +12,7 @@ Release: 0.6.1. Command line equivalent: `mash inbox`.
 | --- | --- | --- | --- |
 | `new` | boolean | no | Only new messages: those that have not yet reached a session. |
 | `limit` | integer | no | How many to show, newest last. Default 20, at most 100. |
-| `after` | integer | no | Only messages after this number. |
+| `after` | integer | no | Only messages after this number; 0 starts at the oldest. |
 | `wide` | boolean | no | More columns: the full sender address, trust and size. May pass 80 columns. |
 
 ## Structured result

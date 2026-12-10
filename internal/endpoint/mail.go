@@ -1088,12 +1088,15 @@ type InboxState struct {
 	OldestWaiting time.Time
 }
 
-// InboxQuery selects the messages ReadInbox lists: those above After (the first Limit of them, oldest first) or, with
-// After zero, the newest Limit; with OnlyNew only those the session has not been told of.
+// InboxQuery selects the messages ReadInbox lists: those above After (the first Limit of them, oldest first), which with
+// FromStart set includes After zero (the oldest Limit); otherwise with After zero, the newest Limit; with OnlyNew only
+// those the session has not been told of.
 type InboxQuery struct {
 	OnlyNew bool
 	After   uint64
-	Limit   int
+	// FromStart is set when the caller gave an after, even 0: the list then starts at the oldest.
+	FromStart bool
+	Limit     int
 }
 
 // InboxRead is one reading of the inbox: the server's counts, the messages the query lists (oldest first) and how many
@@ -1213,7 +1216,7 @@ func (e *Endpoint) readInbox(ctx context.Context, q InboxQuery) (InboxRead, erro
 	if q.OnlyNew {
 		floor = st.AckFloor
 	}
-	if q.After > 0 {
+	if q.After > 0 || q.FromStart {
 		listSeqs = seqsUp(max(q.After+1, floor+1, first), last)
 	} else {
 		listSeqs = seqsDown(last, max(first, floor+1))
@@ -1372,7 +1375,7 @@ func (e *Endpoint) readInbox(ctx context.Context, q InboxQuery) (InboxRead, erro
 			}
 		}
 	}
-	if q.After == 0 {
+	if q.After == 0 && !q.FromStart {
 		sortMail(out.Mail)
 	}
 	finish()
