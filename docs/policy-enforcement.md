@@ -277,14 +277,23 @@ Endpoints under a policy:
 | `plan` (with servers), `show` | read each server | stop: no operator key |
 | `check`, `plan --offline` | work | work; nothing applies the file |
 | `endpoint create` | one proved push, then the credential | as in 0.5.x |
-| `endpoint delete` | key removed, credential revoked | as in 0.5.x |
-| A deleted endpoint's credential | stops working at once | keeps working |
+| `endpoint delete` | key removed, credential revoked | stops, changes nothing |
+| Credential after delete | stops working at once | not revoked: still works |
 
 In hosted mode mashctl cannot write a revocation, and credentials carry no
-expiry, so a deleted endpoint's credential keeps working until the provider
-acts. That is true today as well. The hosted run so far used a stand-in for a
-provider; a real provider is untested. The commands that need the key stop
-before anything is read or asked, and print:
+expiry. So without the operator key `mashctl endpoint delete` stops, exits 1
+and removes nothing, and says the key is still valid: revoking a hosted
+credential is the provider's job. That is how 0.5.x behaves today as well:
+
+```text
+error: revoked: mashctl: no operator key (operator.nk): it exists only for a
+  server `mashctl init --local` stood up; nothing was revoked;
+  the key is still valid
+```
+
+(That wording is known to be stale, issue #2559.) The hosted run so far used a
+stand-in for a provider; a real provider is untested. The commands that need
+the key stop before anything is read or asked, and print:
 
 ```text
 $ mashctl policy apply policy.json
@@ -367,7 +376,8 @@ reach, to make room.
   publish to it.
 - An allowed sender can send any number of prompts (#1985).
 - Hosted mode has no policy, the provider is trusted with the account, and a
-  deleted hosted endpoint's credential keeps working.
+  hosted endpoint's credential cannot be revoked by mashctl: delete stops and
+  the provider must revoke it.
 - Until an endpoint is migrated it keeps today's reach, and one revoked before
   its new credential arrives cannot connect.
 - A lost or leaked user seed needs a new user key and a reissued join file,
