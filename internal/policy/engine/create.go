@@ -41,6 +41,13 @@ type CreateSizeError struct {
 
 func (e *CreateSizeError) Unwrap() error { return e.EndpointSizeError }
 
+// CreateFinishError wraps what the finish function of CreateEndpoint returned, so that a caller tells a failure of its
+// own part (the credential, the directory record) from a failure of the account write. errors.As finds the wrapped error.
+type CreateFinishError struct{ Err error }
+
+func (e *CreateFinishError) Error() string { return e.Err.Error() }
+func (e *CreateFinishError) Unwrap() error { return e.Err }
+
 // CreateEndpointResult is what CreateEndpoint did. The credential is signed by the caller with Scoped.
 type CreateEndpointResult struct {
 	// Scoped loads the endpoint's scoped signing key pair from the key store. The caller owns each pair it returns and
@@ -79,9 +86,12 @@ type createDeps struct {
 // lock, checks that gen is still in force and that no generation is pending, lowers the file in force again with the
 // new endpoint, makes (or finds) its scoped key, writes the key and template in one operator-signed push proved on
 // every server, and replaces the record in force at the same generation. It never signs the credential: the caller
-// does that with Scoped. Errors: *CreateMovedError, *CreatePendingError, policyapply.ErrNoReceivedInForce,
+// does that with Scoped, in finish: finish runs under the ledger lock, after the record in force is replaced and before
+// the lock is released, so that the credential and the directory record exist before a policy apply can run and lower
+// the new endpoint. It is not called when the write did not finish; an error from it comes back as a *CreateFinishError
+// with the result. A nil finish does nothing. Errors: *CreateMovedError, *CreatePendingError, policyapply.ErrNoReceivedInForce,
 // *listset.TemplateChangeError, *CreateSizeError, *policyapply.PartialWriteError.
-func (s *Session) CreateEndpoint(ctx context.Context, addr string, gen uint64) (CreateEndpointResult, error) {
+func (s *Session) CreateEndpoint(ctx context.Context, addr string, gen uint64, finish func(context.Context, CreateEndpointResult) error) (CreateEndpointResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.iss.Ctx = ctx
@@ -104,10 +114,10 @@ func (s *Session) CreateEndpoint(ctx context.Context, addr string, gen uint64) (
 			}
 			return out, nil
 		},
-	}, addr, gen)
+	}, addr, gen, finish)
 }
 
-func createEndpoint(ctx context.Context, d createDeps, sender string, gen uint64) (CreateEndpointResult, error) {
+func createEndpoint(ctx context.Context, d createDeps, sender string, gen uint64, finish func(context.Context, CreateEndpointResult) error) (CreateEndpointResult, error) {
 	unlock, err := d.Ledger.Lock(ctx)
 	if err != nil {
 		return CreateEndpointResult{}, fmt.Errorf("take the policy lock: %w", err)
@@ -199,12 +209,14 @@ func createEndpoint(ctx context.Context, d createDeps, sender string, gen uint64
 	// w.Token is the record pushed, or, on a rerun (Done), the one the servers agree on: it carries the key. When the
 	// template is already in force the record in force is kept, and so is its JWT.
 	acct := w.Token
-	if inForce {
+	if inForce && w.Done {
 		if acct, err = d.Ledger.InForceJWT(); err != nil {
 			return CreateEndpointResult{}, err
 		}
 	}
-	if !inForce {
+	// The record is replaced whenever a token was pushed or the template was not in force: an endpoint that is in the
+	// list set but whose key the account lacked still gets the pushed token in the ledger.
+	if !w.Done || !inForce {
 		rec := cur
 		rec.Content = listset.DigestListSet(nextLS)
 		rec.Signed = listset.DigestCompiled(next)
@@ -218,8 +230,13 @@ func createEndpoint(ctx context.Context, d createDeps, sender string, gen uint64
 		Generation: int(gen), Proved: w.Proved, Servers: d.Servers, Done: w.Done,
 		Warnings: createWarnings(gf, all, sender, next, acct, d.Owner, d.Limits),
 	}
-	if w.Done || res.Servers == 0 {
+	if res.Servers == 0 {
 		res.Proved = res.Servers
+	}
+	if finish != nil {
+		if err := finish(ctx, res); err != nil {
+			return res, &CreateFinishError{Err: err}
+		}
 	}
 	return res, nil
 }

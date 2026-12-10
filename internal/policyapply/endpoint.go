@@ -63,8 +63,9 @@ func (e *EndpointSizeError) Error() string {
 }
 
 // EndpointWritten is what WriteEndpoint did. Token is the signed account record that was pushed; when Done, the account
-// record the servers agree on, which already carries the key (nothing was signed). Done is true when the agreed record already carried the endpoint's key and template. Proved is the
-// number of servers proved to apply the record (0 when Done: the agreement of the servers is the proof).
+// record the servers agree on, which already carries the key (nothing was signed). Done is true when the agreed record
+// already carried the endpoint's key and template. Proved is the number of servers proved to apply the record, on a
+// Done rerun too (the agreed record is proved on every server, stored copies included).
 type EndpointWritten struct {
 	Token  string
 	Done   bool
@@ -85,15 +86,33 @@ func (e *PartialWriteError) Error() string {
 // WriteEndpoint writes the account record of an endpoint create, in the order of Run without a generation: build the
 // record, check its size, check it locally, compare the record the servers apply now with the one it was built from
 // (nothing is pushed when it moved, and the change is named), push it to every server, then prove it on every server
-// (REQ-011). The token comes back from the push on, also with an error: the record may be on some servers. It returns a nil error only when every server is proved, or when the record already carries the endpoint's key
-// and every server agrees on it (a rerun: the agreed record is the proof). A partial result is a *PartialWriteError.
+// (REQ-011). The token comes back from the push on, also with an error: the record may be on some servers. It returns a nil error only when every server is proved. A rerun (the record already carries the endpoint's key)
+// pushes nothing but proves the agreed record on every server the same way, so that a server that has not loaded the
+// account and stores an older record is not passed over. A partial result is a *PartialWriteError.
 func WriteEndpoint(ctx context.Context, in WriteEndpointInput) (EndpointWritten, error) {
 	tok, done, err := in.Issuer.AddEndpoint(ctx, in.Endpoint)
 	if err != nil {
 		return EndpointWritten{}, err
 	}
 	if done {
-		return EndpointWritten{Token: tok, Done: true}, nil
+		// A rerun: the servers that loaded the account agree on a record that carries the key. That is not the proof:
+		// a server that has not loaded the account may still store the old record. The agreed token is proved on every
+		// server, stored copies included, before a credential may follow.
+		set, err := in.Cluster.Servers(ctx)
+		if err != nil {
+			return EndpointWritten{Token: tok, Done: true}, fmt.Errorf("server set: %w (nothing was pushed)", err)
+		}
+		if !set.Complete(in.Servers) {
+			return EndpointWritten{Token: tok, Done: true}, fmt.Errorf("%s (nothing was pushed)", set.Why(in.Servers))
+		}
+		wp, err := ProveWrite(ctx, in.Cluster, in.Account, tok, set.Servers, in.Trust)
+		if err != nil {
+			return EndpointWritten{Token: tok, Done: true}, fmt.Errorf("the record could not be proved on every server: %w", err)
+		}
+		if !wp.All() {
+			return EndpointWritten{Token: tok, Done: true}, partialOf(wp)
+		}
+		return EndpointWritten{Token: tok, Done: true, Proved: wp.Proved()}, nil
 	}
 	claims, err := jwt.DecodeAccountClaims(tok)
 	if err != nil {
@@ -136,6 +155,11 @@ func WriteEndpoint(ctx context.Context, in WriteEndpointInput) (EndpointWritten,
 	if wp.All() {
 		return EndpointWritten{Token: tok, Proved: wp.Proved()}, nil
 	}
+	return EndpointWritten{Token: tok}, partialOf(wp)
+}
+
+// partialOf is the *PartialWriteError of a proof that is not complete.
+func partialOf(wp apply.WriteProof) *PartialWriteError {
 	took := append(slices.Clone(wp.ByApplied), wp.ByStored...)
 	slices.Sort(took)
 	notTook := map[string]string{}
@@ -145,5 +169,5 @@ func WriteEndpoint(ctx context.Context, in WriteEndpointInput) (EndpointWritten,
 	if len(notTook) == 0 {
 		notTook["servers"] = "no server was proved to apply the record"
 	}
-	return EndpointWritten{Token: tok}, &PartialWriteError{Took: took, NotTook: notTook}
+	return &PartialWriteError{Took: took, NotTook: notTook}
 }

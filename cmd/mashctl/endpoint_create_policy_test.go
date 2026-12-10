@@ -9,14 +9,17 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nkeys"
 
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/ctlkeys"
+	"github.com/bogworks/mash/internal/enroll"
 	"github.com/bogworks/mash/internal/policy/engine"
 	"github.com/bogworks/mash/internal/policyapply"
+	"github.com/bogworks/mash/internal/store"
 	"github.com/bogworks/mash/internal/testenv"
 )
 
@@ -32,9 +35,10 @@ type fakeCreateEngine struct {
 	calls    []string
 	gens     []uint64
 	closed   int
+	finished int // how many times finish was called
 }
 
-func (f *fakeCreateEngine) CreateEndpoint(_ context.Context, addr string, gen uint64) (engine.CreateEndpointResult, error) {
+func (f *fakeCreateEngine) CreateEndpoint(ctx context.Context, addr string, gen uint64, finish func(context.Context, engine.CreateEndpointResult) error) (engine.CreateEndpointResult, error) {
 	f.calls, f.gens = append(f.calls, addr), append(f.gens, gen)
 	if f.err != nil {
 		return engine.CreateEndpointResult{}, f.err
@@ -44,10 +48,17 @@ func (f *fakeCreateEngine) CreateEndpoint(_ context.Context, addr string, gen ui
 		return engine.CreateEndpointResult{}, err
 	}
 	kp.Wipe()
-	return engine.CreateEndpointResult{
+	res := engine.CreateEndpointResult{
 		Scoped:     func(context.Context) (nkeys.KeyPair, error) { return f.ks.EndpointKey(addr, false) },
 		Generation: int(gen), Proved: 2, Servers: 2, Warnings: f.warnings,
-	}, nil
+	}
+	if finish != nil {
+		f.finished++
+		if err := finish(ctx, res); err != nil {
+			return res, &engine.CreateFinishError{Err: err}
+		}
+	}
+	return res, nil
 }
 
 func (f *fakeCreateEngine) Close() { f.closed++ }
@@ -164,7 +175,16 @@ func mustPublics(t *testing.T, ks *ctlkeys.Authority) map[string]string {
 	return m
 }
 
+// rawErr keeps the line breaks of stderr in the test: the harness otherwise unfolds it.
+func rawErr(t *testing.T) {
+	t.Helper()
+	prev := rawStderr
+	rawStderr = true
+	t.Cleanup(func() { rawStderr = prev })
+}
+
 func TestCreateUnderPolicyPrintsWarnings(t *testing.T) {
+	rawErr(t)
 	s := newShowEnv(t, true)
 	s.state(3, 0, policyapply.StateApplied)
 	fake := useFakeCreate(t, s)
@@ -175,8 +195,12 @@ func TestCreateUnderPolicyPrintsWarnings(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d, stderr %q", code, se)
 	}
-	if !strings.HasSuffix(so, "warning: group dev is in no rule\nhint: add a rule\nwarning: the account is 91% full\n") {
-		t.Errorf("stdout %q", so)
+	// 3b: warning: and hint: lines go to stderr, the join-file lines to stdout.
+	if se != "warning: group dev is in no rule\nhint: add a rule\nwarning: the account is 91% full\n" {
+		t.Errorf("stderr %q", se)
+	}
+	if strings.Contains(so, "warning:") || strings.Contains(so, "hint:") {
+		t.Errorf("stdout carries warnings: %q", so)
 	}
 }
 
@@ -367,5 +391,166 @@ func TestReissueUnderPolicyIsRefused(t *testing.T) {
 		if _, err := os.Lstat(f); err == nil {
 			t.Errorf("%s was left behind", f)
 		}
+	}
+}
+
+// Under a policy the address checks run before anything is written to the account: each refusal is the one the create
+// gives without a policy, and the engine is never asked.
+func TestCreateUnderPolicyRefusesBeforeTheWrite(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup func(t *testing.T, s *showEnv, out, addr string) (keyFile string)
+		code  string
+	}{
+		{"retired address", func(t *testing.T, s *showEnv, out, addr string) string {
+			s.seed(ad("ret"))
+			s.killedDelete(ad("ret"), store.RetiredFinal)
+			_, f, _ := epKey(t, out, "k")
+			return f
+		}, "key_retired"},
+		{"address taken by another key", func(t *testing.T, s *showEnv, out, addr string) string {
+			s.seed(ad("ret"))
+			_, f, _ := epKey(t, out, "k")
+			return f
+		}, "address_taken"},
+		{"public key already issued", func(t *testing.T, s *showEnv, out, addr string) string {
+			pub, f, _ := epKey(t, out, "k")
+			if err := s.adminOf().RecordIssuedChecked(context.Background(), store.Issued{PublicKey: pub, Address: ad("other").Flat(), Owner: testenv.Owner,
+				Kind: store.IssuedEndpoint, Tags: []string{}, Purpose: store.PurposeIssue}); err != nil {
+				t.Fatal(err)
+			}
+			return f
+		}, "public_key_issued"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			s := newShowEnv(t, true)
+			s.state(3, 0, policyapply.StateApplied)
+			fake := useFakeCreate(t, s)
+			out := t.TempDir()
+			addr := ad("ret").String()
+			file := c.setup(t, s, out, addr)
+			join := filepath.Join(out, "k.join")
+			args := []string{"endpoint", "create", addr, "--out", join, "--public-key", file}
+			_, se, code := s.run(args...)
+			if code != 1 {
+				t.Fatalf("exit %d, stderr %q", code, se)
+			}
+			if len(fake.calls) != 0 || fake.finished != 0 {
+				t.Fatalf("the account write ran: %v", fake.calls)
+			}
+			// the same refusal without a policy
+			feat := s.env["MASH_FEATURES"]
+			delete(s.env, "MASH_FEATURES")
+			_, se0, code0 := s.run(args...)
+			s.env["MASH_FEATURES"] = feat
+			if code0 != 1 || se0 != se {
+				t.Errorf("with policy %q, without %q (exit %d)", se, se0, code0)
+			}
+			if _, err := os.Lstat(join); err == nil {
+				t.Error("a join file was written")
+			}
+		})
+	}
+}
+
+// A refused create leaves no staged key behind (nothing was written to a server, so no rerun needs it).
+func TestCreateUnderPolicyRefusalRemovesStagedKey(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.state(3, 0, policyapply.StateApplied)
+	fake := useFakeCreate(t, s)
+	s.seed(ad("ret"))
+	s.killedDelete(ad("ret"), store.RetiredFinal)
+	join := filepath.Join(t.TempDir(), "k.join")
+	_, se, code := s.run("endpoint", "create", ad("ret").String(), "--out", join)
+	if code != 1 {
+		t.Fatalf("exit %d, stderr %q", code, se)
+	}
+	if len(fake.calls) != 0 {
+		t.Error("the account write ran")
+	}
+	if _, err := os.Lstat(join + ".pending"); err == nil {
+		t.Error("the staged key was left as .pending after a permanent refusal")
+	}
+}
+
+// A refusal that comes after the account write (a race for the address) is permanent too: the staged key goes.
+func TestCreateUnderPolicyLateRefusalRemovesStagedKey(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.state(3, 0, policyapply.StateApplied)
+	useFakeCreate(t, s)
+	prev := enrollCreate
+	enrollCreate = func(context.Context, enroll.Deps, enroll.Request) (enroll.Result, error) {
+		return enroll.Result{}, &enroll.Refusal{Code: enroll.CodeAddressTaken, Msg: "taken"}
+	}
+	t.Cleanup(func() { enrollCreate = prev })
+	join := filepath.Join(t.TempDir(), "k.join")
+	if _, se, code := s.run("endpoint", "create", testenvOwnerAddr("dev", "late"), "--out", join); code != 1 {
+		t.Fatalf("exit %d, stderr %q", code, se)
+	}
+	if _, err := os.Lstat(join + ".pending"); err == nil {
+		t.Error("the staged key was left as .pending")
+	}
+}
+
+var partialErr = &policyapply.PartialWriteError{
+	Took:    []string{"tls://nats1.example.internal:4222"},
+	NotTook: map[string]string{"tls://nats2.example.internal:4222": "timed out", "tls://nats3.example.internal:4222": "timed out"},
+}
+
+// The JSON of a partial write: the error field is the sentence, with no "error: " in it, and the hint is one command.
+func TestCreateUnderPolicyPartialJSON(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.state(3, 0, policyapply.StateApplied)
+	fake := useFakeCreate(t, s)
+	fake.err = partialErr
+	out := t.TempDir()
+	_, file, _ := epKey(t, out, "k")
+	so, _, code := s.run("endpoint", "create", testenvOwnerAddr("dev", "pj"), "--out", filepath.Join(out, "k.join"), "--public-key", file, "--json")
+	if code != 1 {
+		t.Fatalf("exit %d", code)
+	}
+	var got struct{ Error, Hint string }
+	if err := json.Unmarshal([]byte(so), &got); err != nil {
+		t.Fatalf("%v: %q", err, so)
+	}
+	if strings.Contains(got.Error, "error:") || strings.Contains(got.Error, ";  ") || !strings.Contains(got.Error, "written to 1 of 3 servers") {
+		t.Errorf("error field %q", got.Error)
+	}
+	if strings.Contains(got.Hint, "\n") || !strings.Contains(got.Hint, ": mashctl endpoint create ") {
+		t.Errorf("hint field %q", got.Hint)
+	}
+}
+
+// The hint of a partial write is under 80 columns, the command to type on a line of its own.
+func TestCreateUnderPolicyPartialHintFolds(t *testing.T) {
+	rawErr(t)
+	s := newShowEnv(t, true)
+	s.state(3, 0, policyapply.StateApplied)
+	fake := useFakeCreate(t, s)
+	fake.err = partialErr
+	out := t.TempDir()
+	_, file, _ := epKey(t, out, "k")
+	_, se, code := s.run("endpoint", "create", testenvOwnerAddr("dev", "ph"), "--out", filepath.Join(out, "k.join"), "--public-key", file)
+	if code != 1 {
+		t.Fatalf("exit %d", code)
+	}
+	lines := strings.Split(strings.TrimRight(se, "\n"), "\n")
+	at := -1
+	for i, l := range lines {
+		if strings.HasPrefix(l, "  mashctl endpoint create ") {
+			at = i
+		}
+	}
+	if at < 1 || !strings.HasPrefix(lines[at-1], "  ") && !strings.HasPrefix(lines[at-1], "hint: ") {
+		t.Fatalf("the command is not on a line of its own:\n%q", se)
+	}
+	for _, l := range lines[:at] {
+		if n := utf8.RuneCountInString(l); n > 80 {
+			t.Errorf("line of %d columns: %q", n, l)
+		}
+	}
+	if !strings.Contains(se, "nats2.example.internal:4222, tls://nats3") {
+		t.Errorf("the hint does not name both servers:\n%s", se)
 	}
 }

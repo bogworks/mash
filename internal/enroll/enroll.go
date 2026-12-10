@@ -190,6 +190,41 @@ func (d Deps) checkAddress(ctx context.Context, addr sap.Address, pub string) (e
 	return true, nil
 }
 
+// Precheck makes, without writing anything, the refusals Create makes before it signs: a retired address, an address
+// that names another key, then a public key that is revoked or issued to another address (in the order Create and the
+// issue record write give them). publicKey is the key the endpoint will use; it is required. A caller that must write
+// something else first (an account record) calls it before that write. It returns a *Refusal, or another error when a
+// read failed.
+func Precheck(ctx context.Context, d Deps, addr sap.Address, publicKey string) error {
+	if err := addr.Validate(); err != nil {
+		return fmt.Errorf("enroll: %w", err)
+	}
+	if !nkeys.IsValidPublicUserKey(publicKey) {
+		return invalidKey()
+	}
+	burned, err := d.Admin.IsBurned(ctx, addr)
+	if err != nil {
+		return err
+	}
+	if burned {
+		return &Refusal{Code: CodeKeyRetired, Msg: fmt.Sprintf("endpoint %s was retired and its address is never reassigned", addr)}
+	}
+	if _, err := d.checkAddress(ctx, addr, publicKey); err != nil {
+		return err
+	}
+	rec, found, err := d.Admin.IssuedByKey(ctx, publicKey)
+	if err != nil || !found {
+		return err
+	}
+	switch {
+	case rec.RevokedAt != "":
+		return &Refusal{Code: CodeKeyRevoked, Msg: fmt.Sprintf("the public key %s... has been revoked; make a new key", short(publicKey))}
+	case rec.Address != addr.Flat():
+		return &Refusal{Code: CodePublicKeyIssued, Msg: fmt.Sprintf("the public key %s... was already issued to another address", short(publicKey))}
+	}
+	return nil
+}
+
 // Create enrolls the endpoint at r.Addr. A run that stopped part-way is finished by running it again with the same
 // public key; the JWT is signed again. The same-host path makes a new key on every run, so a rerun after a kill leaves
 // the earlier key's issue record unused (and unrevoked until retire).

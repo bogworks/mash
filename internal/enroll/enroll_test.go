@@ -655,3 +655,71 @@ func TestCreateKilledAfterTheIssueRecordCompletesOnRerun(t *testing.T) {
 		t.Fatalf("%d directory records (err %v), want 1", len(recs), err)
 	}
 }
+
+// Precheck refuses exactly what Create refuses, with the same code and text, writes nothing, and lets a rerun of the
+// same address and key through.
+func TestPrecheckMatchesCreateRefusals(t *testing.T) {
+	h := newEnv(t)
+	ctx := context.Background()
+	gone := addr("pgone")
+	_, k1 := newKey(t)
+	if _, err := enroll.Create(ctx, h.d, enroll.Request{Addr: gone, PublicKey: k1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.adm.Deprovision(ctx, gone); err != nil {
+		t.Fatal(err)
+	}
+	a, b := addr("pa"), addr("pb")
+	_, k2 := newKey(t)
+	_, k3 := newKey(t)
+	for ad, k := range map[sap.Address]string{a: k2, b: k3} {
+		if _, err := enroll.Create(ctx, h.d, enroll.Request{Addr: ad, PublicKey: k}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, old := newKey(t)
+	rv := addr("prv")
+	if _, err := enroll.Create(ctx, h.d, enroll.Request{Addr: rv, PublicKey: old}); err != nil {
+		t.Fatal(err)
+	}
+	_, nw := newKey(t)
+	if _, err := enroll.Reissue(ctx, h.d, rv, nw); err != nil {
+		t.Fatal(err)
+	}
+	_, fresh := newKey(t)
+	cases := []struct {
+		name string
+		a    sap.Address
+		key  string
+		code string
+	}{
+		{"retired", gone, fresh, enroll.CodeKeyRetired},
+		{"taken", a, k3, enroll.CodeAddressTaken},
+		{"issued elsewhere", addr("pc"), k2, enroll.CodePublicKeyIssued},
+		{"revoked", addr("pd"), old, enroll.CodeKeyRevoked},
+		{"invalid", addr("pe"), "UABC", enroll.CodePublicKeyInvalid},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			pre := enroll.Precheck(ctx, h.d, c.a, c.key)
+			wantCode(t, pre, c.code)
+			_, cre := enroll.Create(ctx, h.d, enroll.Request{Addr: c.a, PublicKey: c.key})
+			if cre == nil || pre.Error() != cre.Error() {
+				t.Errorf("precheck %q, create %v", pre, cre)
+			}
+		})
+	}
+	// nothing written; a rerun of the same address and key, and a new address and key, pass
+	if ok, _ := h.adm.Exists(ctx, addr("pc")); ok {
+		t.Error("a record was written")
+	}
+	if err := enroll.Precheck(ctx, h.d, a, k2); err != nil {
+		t.Errorf("rerun: %v", err)
+	}
+	if err := enroll.Precheck(ctx, h.d, addr("pnew"), fresh); err != nil {
+		t.Errorf("new: %v", err)
+	}
+	if _, found, _ := h.adm.IssuedByKey(ctx, fresh); found {
+		t.Error("precheck recorded the key")
+	}
+}

@@ -24,13 +24,14 @@ type memCluster struct {
 	names     []string
 	jwts      map[string]string
 	down      map[string]bool
+	notLoaded map[string]bool // servers that have not loaded the account: only their stored record answers
 	pushes    []string
 	applied   int
 	onApplied func(n int, c *memCluster)
 }
 
 func newMemCluster(tok string, names ...string) *memCluster {
-	c := &memCluster{names: names, jwts: map[string]string{}, down: map[string]bool{}}
+	c := &memCluster{names: names, jwts: map[string]string{}, down: map[string]bool{}, notLoaded: map[string]bool{}}
 	for _, n := range names {
 		c.jwts[n] = tok
 	}
@@ -67,6 +68,10 @@ func (c *memCluster) AppliedAll(context.Context, string) (map[string]apply.Appli
 	defer c.mu.Unlock()
 	out := map[string]apply.Applied{}
 	for k, v := range c.jwts {
+		if c.notLoaded[k] {
+			out[k] = apply.Applied{Name: k, NotLoaded: true}
+			continue
+		}
 		out[k] = apply.Applied{Name: k, JWT: v}
 	}
 	return out, nil
@@ -326,5 +331,35 @@ func TestWriteEndpointOversizeRefusedBeforePush(t *testing.T) {
 	}
 	if cl.pushed() != 0 {
 		t.Fatal("pushed")
+	}
+}
+
+// A rerun finds the key on the record the servers that loaded the account agree on, but a server that has not loaded it
+// stores the old record: the write is not proved there, so WriteEndpoint is a partial write and nothing more is pushed.
+func TestWriteEndpointRerunProvesTheServerThatHasNotLoadedTheAccount(t *testing.T) {
+	w := newEpWorld(t)
+	cl := newMemCluster(w.start, "s1", "s2", "s3")
+	tok, _, err := w.issuer(cl).AddEndpoint(context.Background(), w.template)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"s1", "s2"} {
+		cl.jwts[n] = tok
+	}
+	cl.notLoaded["s3"] = true // stores w.start, without the key
+	in := w.input(cl, w.issuer(cl))
+	got, err := policyapply.WriteEndpoint(context.Background(), in)
+	var pe *policyapply.PartialWriteError
+	if !errors.As(err, &pe) || !slices.Equal(pe.Took, []string{"s1", "s2"}) || pe.NotTook["s3"] == "" {
+		t.Fatalf("err = %v, %+v", err, pe)
+	}
+	if !got.Done || got.Token != tok || cl.pushed() != 0 {
+		t.Errorf("done %v, pushes %d", got.Done, cl.pushed())
+	}
+	// the third server stores the record: proved on all three
+	cl.jwts["s3"] = tok
+	got, err = policyapply.WriteEndpoint(context.Background(), in)
+	if err != nil || got.Proved != 3 {
+		t.Fatalf("err %v, proved %d", err, got.Proved)
 	}
 }

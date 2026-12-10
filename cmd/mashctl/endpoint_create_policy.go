@@ -24,7 +24,7 @@ import (
 
 // createEngine is the part of engine.Session that a create under a policy uses; a test replaces policyCreateConnect.
 type createEngine interface {
-	CreateEndpoint(ctx context.Context, addr string, gen uint64) (engine.CreateEndpointResult, error)
+	CreateEndpoint(ctx context.Context, addr string, gen uint64, finish func(context.Context, engine.CreateEndpointResult) error) (engine.CreateEndpointResult, error)
 	Close()
 }
 
@@ -65,40 +65,50 @@ func policyCreateStop(cfg config.Config, env func(string) string, ks *ctlkeys.Au
 }
 
 // policyCreateWrite writes the endpoint's scoped key and template to the account on every server (engine.CreateEndpoint)
-// and returns what the credential is signed with and what to print. keep is true when the write may be on some servers,
-// so that a key staged by this call is kept for the rerun. A returned error is what the command prints. The caller
-// calls release on the result.
-func policyCreateWrite(ctx context.Context, cfg config.Config, env func(string) string, addr sap.Address, gen int, again string) (*policyCreated, bool, error) {
+// and, once that is proved and the record in force replaced, calls finish with what the credential is signed with and
+// what to print. The engine holds the policy lock until finish returns, so the credential and the directory record
+// exist before a policy apply can run. keep is true when the write may be on some servers, so that a key staged by this
+// call is kept for the rerun. A returned error is what the command prints. finished is true when finish was called: its
+// error, if any, is then finish's own (the caller already holds it), and the *policyCreated is returned so that the
+// caller calls release on it. When finish was not called, the *policyCreated is nil.
+func policyCreateWrite(ctx context.Context, cfg config.Config, env func(string) string, addr sap.Address, gen int, again string,
+	finish func(context.Context, *policyCreated) error) (pc *policyCreated, keep, finished bool, err error) {
 	name := addr.String()
 	eng, err := policyCreateConnect(ctx, cfg)
 	if err != nil {
-		return nil, false, epErrOf(addr, "server", admin.RewordUnavailable(config.Clean(err.Error()))+"; nothing was changed").WithWrap()
-	}
-	res, err := eng.CreateEndpoint(ctx, name, uint64(gen))
-	if err != nil {
-		eng.Close()
-		return nil, createWriteKeep(err), createWriteError(addr, err, again)
+		return nil, false, false, epErrOf(addr, "server", admin.RewordUnavailable(config.Clean(err.Error()))+"; nothing was changed").WithWrap()
 	}
 	var loaded []nkeys.KeyPair
-	pc := &policyCreated{
-		scoped: func(ctx context.Context) (nkeys.KeyPair, error) {
-			kp, err := res.Scoped(ctx)
-			if err == nil {
-				loaded = append(loaded, kp)
-			}
-			return kp, err
-		},
-		head:     fmt.Sprintf("created %s on %d of %d servers", name, res.Proved, res.Servers),
-		warnings: res.Warnings,
-		release: func() {
-			for _, kp := range loaded {
-				kp.Wipe()
-			}
-			loaded = nil
-			eng.Close()
-		},
+	_, err = eng.CreateEndpoint(ctx, name, uint64(gen), func(ctx context.Context, res engine.CreateEndpointResult) error {
+		finished = true
+		pc = &policyCreated{
+			scoped: func(ctx context.Context) (nkeys.KeyPair, error) {
+				kp, err := res.Scoped(ctx)
+				if err == nil {
+					loaded = append(loaded, kp)
+				}
+				return kp, err
+			},
+			head:     fmt.Sprintf("created %s on %d of %d servers", name, res.Proved, res.Servers),
+			warnings: res.Warnings,
+			release: func() {
+				for _, kp := range loaded {
+					kp.Wipe()
+				}
+				loaded = nil
+				eng.Close()
+			},
+		}
+		return finish(ctx, pc)
+	})
+	if finished {
+		return pc, false, true, err
 	}
-	return pc, false, nil
+	eng.Close()
+	if err == nil { // the engine did not call finish: nothing was issued
+		return nil, false, false, cliframe.Failf("%s: the account write did not finish; nothing was changed", name)
+	}
+	return nil, createWriteKeep(err), false, createWriteError(addr, err, again)
 }
 
 // createWriteKeep is true for an error that may leave the key on some servers: the rerun must find the staged user
@@ -144,7 +154,13 @@ func createWriteError(addr sap.Address, err error, again string) error {
 			missed[i] = config.Clean(n)
 		}
 		lines[0] = "error: " + lines[0]
-		return &epBare{lines: lines, hint: "when " + strings.Join(missed, ", ") + " answers, finish it: " + again}
+		hint := "when " + strings.Join(missed, ", ") + " answers, finish it: " + again
+		if utf8.RuneCountInString("hint: "+hint) > cliframe.FoldWidth {
+			// the sentence folds and the command to type stands whole on a line of its own
+			prose := strings.TrimPrefix(cliframe.Fold("hint: when "+strings.Join(missed, ", ")+" answers, finish it:"), "hint: ")
+			hint = prose + "\n  " + again
+		}
+		return &epBare{lines: lines, hint: hint}
 	case errors.As(err, &se):
 		stop := strings.Split(listset.StopMessage(se.Owner, se.Bytes, se.Limit, name), "\n")
 		return &epBare{lines: stop, hint: strings.TrimPrefix(listset.StopHint("create"), "hint: ")}

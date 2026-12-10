@@ -231,9 +231,16 @@ func epReport(stdout, stderr io.Writer, err error, jsonOut bool) int {
 		return cliframe.ReportFold(stdout, stderr, err, jsonOut)
 	}
 	if jsonOut {
-		e := cliframe.Failf("%s", strings.Join(b.lines, "; "))
+		// One sentence per line, the detail lines trimmed, and no "error: " of its own (Report adds none in JSON); a hint
+		// folded over lines is one line again.
+		parts := make([]string, len(b.lines))
+		for i, l := range b.lines {
+			parts[i] = strings.TrimSpace(l)
+		}
+		parts[0] = strings.TrimPrefix(parts[0], "error: ")
+		e := cliframe.Failf("%s", strings.Join(parts, "; "))
 		if b.hint != "" {
-			e = e.WithHint(b.hint)
+			e = e.WithHint(strings.ReplaceAll(b.hint, "\n  ", " "))
 		}
 		return cliframe.Report(stdout, stderr, e, true)
 	}
@@ -331,10 +338,16 @@ func epPrint(w io.Writer, verb string, t epTarget, res epResult, detail, jsonOut
 	if len(rows) > 0 {
 		fmt.Fprintln(w, cliframe.Block(rows...))
 	}
-	if res.policy != nil {
-		for _, l := range res.policy.warnings {
-			fmt.Fprintln(w, cliframe.Fold(l))
-		}
+}
+
+// epPrintWarnings prints the warnings and hints of a create under a policy to stderr (REQ-006's rule: warning: and
+// hint: lines go to stderr). JSON carries them in the "warnings" field instead.
+func epPrintWarnings(stderr io.Writer, res epResult) {
+	if res.policy == nil {
+		return
+	}
+	for _, l := range res.policy.warnings {
+		fmt.Fprintln(stderr, cliframe.Fold(l))
 	}
 }
 
@@ -353,6 +366,9 @@ func runEndpointCreate(args []string, g cliframe.Global, env func(string) string
 		return epReport(stdout, stderr, err, in.json)
 	}
 	epPrint(stdout, "create", t, res, false, in.json)
+	if !in.json {
+		epPrintWarnings(stderr, res)
+	}
 	return 0
 }
 
@@ -556,51 +572,80 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 			epAfterStage()
 		}
 	}
-	// Under a policy the endpoint's scoped key and template are written to the account, on every server, before the
-	// credential is signed with that key. A write that failed returns the error to print; a key this call staged is
-	// removed when nothing was changed, and kept (a rerun finishes with it) when the write may be on some servers.
-	var written *policyCreated
+	// Under a policy the address is checked first, with the refusals enroll.Create would make, so that nothing is
+	// written to the account for a create that would be refused afterwards. A key this call staged is removed.
 	if gen > 0 {
-		var keep bool
-		if written, keep, err = policyCreateWrite(ctx, cfg, env, addr, gen, t.again); err != nil {
-			if madePending && !keep {
+		if perr := enroll.Precheck(ctx, deps, addr, pub); perr != nil {
+			if madePending {
 				os.Remove(pending)
 			}
-			return t, epResult{}, err
-		}
-		defer written.release()
-		deps.Scoped = written.scoped
-	}
-	res, err := enrollCreate(ctx, deps, enroll.Request{Addr: addr, PublicKey: pub, Meta: admin.Meta{Labels: map[string]string{}}})
-	if err != nil {
-		if r, ok := epRefusalOf(err); ok {
-			if madePending && written == nil {
-				os.Remove(pending) // this call staged the key and the refusal changed nothing
+			if r, ok := epRefusalOf(perr); ok {
+				return refuse(dropPending(r))
 			}
-			return refuse(dropPending(r))
+			return fail("server", admin.RewordUnavailable(perr.Error()))
 		}
-		return partial(fmt.Sprintf("endpoint %s may be recorded but its credentials were not written: %s", addr, admin.RewordUnavailable(err.Error())))
 	}
+	// issue signs the credential, records the endpoint and writes the join or creds file. Under a policy it runs as
+	// the finish of the account write, under the policy lock, so that the directory record exists before the lock is
+	// released.
+	issue := func(ctx context.Context, written *policyCreated) (epTarget, epResult, error) {
+		if written != nil {
+			deps.Scoped = written.scoped
+		}
+		res, err := enrollCreate(ctx, deps, enroll.Request{Addr: addr, PublicKey: pub, Meta: admin.Meta{Labels: map[string]string{}}})
+		if err != nil {
+			if r, ok := epRefusalOf(err); ok {
+				if madePending {
+					os.Remove(pending) // this call staged the key and the refusal is permanent
+				}
+				return refuse(dropPending(r))
+			}
+			return partial(fmt.Sprintf("endpoint %s may be recorded but its credentials were not written: %s", addr, admin.RewordUnavailable(err.Error())))
+		}
 
-	var werr error
-	switch {
-	case credsArePending:
-		// The output already holds this key (a run killed before the directory was written): nothing to write.
+		var werr error
+		switch {
+		case credsArePending:
+			// The output already holds this key (a run killed before the directory was written): nothing to write.
+			os.Remove(pending)
+		case t.makeKey && t.join:
+			werr = epPublishStagedJoin(t.base, addr, res.JWT, seed, outPath, pending, true)
+		case t.makeKey:
+			werr = epPublishStaged(res.JWT, seed, outPath, pending, false, true)
+		default:
+			werr = writeJoinFile(outPath, t.base.withJWT(addr.String(), res.JWT))
+		}
+		if errors.Is(werr, fs.ErrExist) {
+			return partial(fmt.Sprintf("%s appeared while the command ran; endpoint %s is recorded but %s was not written", outPath, addr, outPath))
+		}
+		if werr != nil {
+			return partial(fmt.Sprintf("endpoint %s is recorded but %s was not written: %v", addr, outPath, werr))
+		}
+		return t, epResult{userPub: res.PublicKey, policy: written}, nil
+	}
+	if gen == 0 {
+		return issue(ctx, nil)
+	}
+	// The endpoint's scoped key and template are written to the account, on every server, before the credential is
+	// signed with that key. A write that failed returns the error to print; a key this call staged is removed when
+	// nothing was changed, and kept (a rerun finishes with it) when the write may be on some servers.
+	var (
+		outT   epTarget
+		outRes epResult
+		outErr error
+	)
+	written, keep, finished, err := policyCreateWrite(ctx, cfg, env, addr, gen, t.again, func(ctx context.Context, pc *policyCreated) error {
+		outT, outRes, outErr = issue(ctx, pc)
+		return outErr
+	})
+	if finished {
+		defer written.release()
+		return outT, outRes, outErr
+	}
+	if madePending && !keep {
 		os.Remove(pending)
-	case t.makeKey && t.join:
-		werr = epPublishStagedJoin(t.base, addr, res.JWT, seed, outPath, pending, true)
-	case t.makeKey:
-		werr = epPublishStaged(res.JWT, seed, outPath, pending, false, true)
-	default:
-		werr = writeJoinFile(outPath, t.base.withJWT(addr.String(), res.JWT))
 	}
-	if errors.Is(werr, fs.ErrExist) {
-		return partial(fmt.Sprintf("%s appeared while the command ran; endpoint %s is recorded but %s was not written", outPath, addr, outPath))
-	}
-	if werr != nil {
-		return partial(fmt.Sprintf("endpoint %s is recorded but %s was not written: %v", addr, outPath, werr))
-	}
-	return t, epResult{userPub: res.PublicKey, policy: written}, nil
+	return t, epResult{}, err
 }
 
 // epOutUser is the user public key of the credentials an earlier run wrote to path: the creds file, or with join the
