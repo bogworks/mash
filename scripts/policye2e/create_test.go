@@ -25,7 +25,65 @@ const (
 
 	// createBound is the longest one create may take. The receipt records the times; this is only a bound against a hang.
 	createBound = 60 * time.Second
+
+	// timingInboxMax is the inbox byte cap the timing run sets in config.json (limits.inbox_max_bytes). Every endpoint's
+	// inbox stream reserves this much of the account's JetStream disk; the default (16 MiB) fills the harness account's
+	// 2 GiB after about 118 endpoints. 2 MiB is the smallest the product accepts (twice the largest message).
+	timingInboxMax = "2MiB"
 )
+
+// smallInboxes sets limits.inbox_max_bytes in the deployment's config.json to size for the rest of the test, keeping the
+// file as it was in config.json.before-timing and putting it back (by rename) when the test ends. mashctl reads the
+// setting through config.Load, ctl.OpenAdmin (SetLimits) and the inbox stream config of each create.
+func (d *deployment) smallInboxes(t *testing.T, size string) {
+	t.Helper()
+	path := filepath.Join(d.mash, "config.json")
+	aside := path + ".before-timing"
+	st, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("read the deployment's config.json: %v", err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read the deployment's config.json: %v", err)
+	}
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("parse %s: %v", path, err)
+	}
+	limits := map[string]json.RawMessage{}
+	if cur, ok := doc["limits"]; ok && string(cur) != "null" {
+		if err := json.Unmarshal(cur, &limits); err != nil {
+			t.Fatalf("parse limits in %s: %v", path, err)
+		}
+	}
+	limits["inbox_max_bytes"], _ = json.Marshal(size)
+	doc["limits"], _ = json.Marshal(limits)
+	out, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bk, err := os.OpenFile(aside, os.O_WRONLY|os.O_CREATE|os.O_EXCL, st.Mode().Perm())
+	if err != nil {
+		t.Fatalf("keep a copy of config.json: %v", err)
+	}
+	_, werr := bk.Write(raw)
+	if cerr := bk.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr != nil {
+		t.Fatalf("keep a copy of config.json: %v", werr)
+	}
+	t.Cleanup(func() {
+		if err := os.Rename(aside, path); err != nil {
+			t.Errorf("put config.json back from %s: %v", aside, err)
+		}
+	})
+	if err := os.WriteFile(path, append(out, '\n'), st.Mode().Perm()); err != nil {
+		t.Fatalf("write config.json: %v", err)
+	}
+	note("harness setting: config.json limits.inbox_max_bytes = %q for the timing run (the original is kept as %s and put back after). Reason: each endpoint's inbox stream reserves its byte cap (default 16 MiB) from the account's JetStream disk, which scripts/mash-local-nats-setup.sh sets to 2 GiB (--js-disk), so about 118 streams fill it (err_code=10047, insufficient storage); at %s the up-to-450 endpoints reserve under 1 GiB.", size, aside, size)
+}
 
 // policyCtlRaw runs `mashctl-policy args...` (no "policy" word: the endpoint commands) as the administrator, with the
 // feature switch and the policy bucket pattern, as policyCtl does.
@@ -277,6 +335,7 @@ func TestE2ECreateUnderPolicy(t *testing.T) {
 
 	// 5. timing.
 	t.Run("timing", func(t *testing.T) {
+		d.smallInboxes(t, timingInboxMax)
 		grow := func(from, to int) {
 			for i := from; i <= to; i++ {
 				addr := fmt.Sprintf("acme.dev.t%03d", i)
@@ -288,6 +347,9 @@ func TestE2ECreateUnderPolicy(t *testing.T) {
 						return
 					}
 					recordCommand(d.policyShow("endpoint create "+addr), r.Out, r.RC)
+					if strings.Contains(r.Out, "err_code=10047") || strings.Contains(r.Out, "insufficient storage resources") {
+						t.Fatalf("create %s (endpoint %d) failed on a harness storage limit, not a defect in create: the NATS account's JetStream disk reservation (--js-disk in scripts/mash-local-nats-setup.sh) is used up by the inbox streams' byte caps; lower config.json limits.inbox_max_bytes (timingInboxMax in create_test.go, now %s) or raise the account's disk", addr, i, timingInboxMax)
+					}
 					t.Fatalf("create %s (endpoint %d) failed (exit %d)", addr, i, r.RC)
 				}
 				if i%10 == 0 || i == to {
