@@ -83,10 +83,10 @@ jobs:
     # Skipped only when changes says docs-only; !cancelled() runs it when changes itself failed (fail closed).
     # Not on every pull request head (ops proposal, mash lead 2026-12-10): on 7-10 Dec it took ~3,650 runner-minutes in 3 days, over half
     # cancelled, 47 runs at the 30-min timeout on dev1/dev2. It runs on push to main, the weekly schedule and the merge queue (Mergify's
-    # mergify/ branches), so alerts on main still come from every change.
+    # mergify/merge-queue/ branches of this repository, opened by mergify[bot]: the guard of adr-lint.yml and ADR 0222, since a pull request author controls the branch name), so alerts on main still come from every change.
     # The check keeps its name and reports as skipped on a PR head (ADR 0251), so the required-check set is unchanged.
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' && !github.event.repository.private && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'mergify/')) }}
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' && !github.event.repository.private && (github.event_name != 'pull_request' || (startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'mergify[bot]')) }}
     timeout-minutes: 30
     runs-on: [self-hosted, rh-linux]
     permissions:

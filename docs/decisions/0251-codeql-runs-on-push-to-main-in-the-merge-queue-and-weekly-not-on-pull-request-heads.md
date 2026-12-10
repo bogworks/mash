@@ -31,7 +31,7 @@ merge. How does mash keep code scanning without that cost?
 ## Decision Outcome
 
 Chosen option: "push to main, in the merge queue and weekly". The `codeql` job of `security.yml` runs on a push to
-main, on the weekly schedule, and on a pull request only when its head branch is a merge-queue branch (`mergify/`). On
+main, on the weekly schedule, and on a pull request only when it is a merge-queue pull request: its head branch starts with `mergify/merge-queue/`, the head is in this repository and `mergify[bot]` is the author (the guard of ADR 0222, because a pull request author controls the branch name). On
 any other pull request head the job is skipped by its job-level condition, not by a workflow-level `paths` filter, so
 the check keeps its name and reports as skipped: the required check set of ADR 0079 is unchanged and nothing waits for a
 check that never reports. The job keeps the runner list `[self-hosted, rh-linux]`; which host serves it is the
