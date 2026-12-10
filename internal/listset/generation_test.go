@@ -4,7 +4,10 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -308,5 +311,37 @@ func TestAccept_ChangedContentStillAccepted(t *testing.T) {
 	got, c, err := Accept(first, next, recv(next))
 	if err != nil || c == nil || got.Generation != 2 {
 		t.Fatalf("changed content: %+v %v", got, err)
+	}
+}
+
+// The rule (#2394): a change to Compile that alters the compiled output of any list set changes the digest the stored
+// generation signed, so every apply after an upgrade refuses it (the stored list set no longer digests to its
+// record) and no command re-records it. A compiler change therefore keeps the digest of every list set it compiled
+// before. This pins the digest of the compiled output of every case of the AT-004 corpus; the golden file changes
+// only with a new digest domain (a new "mash.compiled.vN" and the migration that goes with it), never to quiet the
+// test: run `go test ./internal/listset -run CompiledDigests -update` only then.
+func TestCompiledDigestsOfTheCorpusArePinned(t *testing.T) {
+	var b strings.Builder
+	for _, c := range corpus() {
+		out, err := Compile(c.ls)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		fmt.Fprintf(&b, "%s\t%s\n", c.name, DigestCompiled(out))
+	}
+	got := b.String()
+	path := filepath.Join("testdata", "compiled_digests.golden.txt")
+	if *update {
+		if err := os.WriteFile(path, []byte(got), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	want, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("%v (run go test ./internal/listset -run CompiledDigests -update)", err)
+	}
+	if got != string(want) {
+		t.Errorf("the compiled output of a corpus case now digests differently: a compiler change must keep the digest (#2394)\nwant:\n%s\ngot:\n%s", want, got)
 	}
 }

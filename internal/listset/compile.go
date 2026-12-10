@@ -34,6 +34,10 @@ type Compiled struct {
 
 // Compile validates ls, derives one template per sender and checks its own output with Check. On any error it
 // returns nil and the error: a *ValidationError, or a *CheckError.
+//
+// A change to Compile keeps the digest of what it compiled before (DigestCompiled): the digest of the compiled output
+// is what a generation signs, and an apply refuses a stored list set that no longer digests to it, with no command to
+// re-record it. TestCompiledDigestsOfTheCorpusArePinned holds every corpus case to that.
 func Compile(ls ListSet) (*Compiled, error) {
 	m, err := validate(ls)
 	if err != nil {
