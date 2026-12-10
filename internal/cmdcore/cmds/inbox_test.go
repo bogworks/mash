@@ -37,7 +37,7 @@ func (f *fakeBox) Inbox(_ context.Context, q cmds.InboxQuery) (cmds.InboxView, e
 		}
 	}
 	if len(ms) > q.Limit {
-		if q.After > 0 {
+		if q.After > 0 || q.FromStart {
 			ms = ms[:q.Limit]
 		} else {
 			ms = ms[len(ms)-q.Limit:]
@@ -228,7 +228,7 @@ func TestInboxOptions(t *testing.T) {
 	runInbox(b, cliframe.Global{})
 	runInbox(b, cliframe.Global{}, "--new", "--limit", "5", "--after", "1")
 	runInbox(b, cliframe.Global{}, "--limit=100")
-	want := []cmds.InboxQuery{{Limit: 20}, {OnlyNew: true, Limit: 5, After: 1}, {Limit: 100}}
+	want := []cmds.InboxQuery{{Limit: 20}, {OnlyNew: true, Limit: 5, After: 1, FromStart: true}, {Limit: 100}}
 	if !reflect.DeepEqual(b.asked, want) {
 		t.Errorf("queries %+v, want %+v", b.asked, want)
 	}
@@ -809,5 +809,31 @@ func TestReadRefusedGivesTheClassAlone(t *testing.T) {
 		if code != 1 || !strings.Contains(out, "was refused") || strings.Contains(out, `"body"`) {
 			t.Errorf("%q json: %d %q %q", tc.class, code, out, errs)
 		}
+	}
+}
+
+// --after 0 is a given after: the query says so (FromStart), the listing starts at the oldest, and the tool's after 0
+// does the same; with no after the query does not.
+func TestInboxAfterZeroIsGiven(t *testing.T) {
+	b := specBox()
+	runInbox(b, cliframe.Global{}, "--after", "0", "--limit", "1")
+	if got := b.asked[0]; !got.FromStart || got.After != 0 || got.Limit != 1 {
+		t.Errorf("--after 0: %+v", got)
+	}
+	_, out, _ := runInbox(b, cliframe.Global{}, "--after", "0", "--limit", "1")
+	if !strings.Contains(out, "\n1  ") || strings.Contains(out, "\n2  ") {
+		t.Errorf("--after 0 --limit 1 lists the oldest: %q", out)
+	}
+	mb := specBox()
+	tool := cmdcore.MCPTool(cmds.Inbox, mailEnv(mb))
+	if _, _, err := tool.CallStructured(context.Background(), json.RawMessage(`{"after":0,"limit":1}`)); err != nil {
+		t.Fatal(err)
+	}
+	if got := mb.asked[0]; !got.FromStart || got.After != 0 {
+		t.Errorf("tool after 0: %+v", got)
+	}
+	mb = specBox()
+	if _, _, err := cmdcore.MCPTool(cmds.Inbox, mailEnv(mb)).CallStructured(context.Background(), json.RawMessage(`{"limit":1}`)); err != nil || mb.asked[0].FromStart {
+		t.Errorf("tool without after: %+v, %v", mb.asked, err)
 	}
 }

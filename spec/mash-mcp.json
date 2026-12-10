@@ -142,7 +142,7 @@
      "name": "after",
      "type": "integer",
      "required": false,
-     "description": "Only messages after this number."
+     "description": "Only messages after this number; 0 starts at the oldest."
     },
     {
      "name": "wide",
