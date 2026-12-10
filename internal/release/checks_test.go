@@ -249,7 +249,8 @@ func TestCheckCI_aSpoofedNameFromAnotherAppIsRefused(t *testing.T) {
 	}
 }
 
-// test (macos) is advisory (ADR 0079): the gate neither requires it nor reads its conclusion.
+// test (macos) is not in RequiredChecks: this gate judges commits on main, where macOS never runs. It holds the publish through
+// `release-check publish` instead (ADR 0245).
 func TestCheckCI_theAdvisoryMacOSCheckNeitherPassesNorBlocks(t *testing.T) {
 	rs := runs(RequiredChecks...)
 	if err := CheckCI(rs, candidate); err != nil {

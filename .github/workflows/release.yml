@@ -109,8 +109,9 @@ jobs:
           scripts/draft-guard "$GITHUB_REF_NAME" "$RUNNER_TEMP/releases.json"
   test-macos:
     name: test (macos)
-    # Runs on every v* tag (macOS runs only on tagged releases), in parallel with build. ADVISORY (ADR 0079): not in release.RequiredChecks and no
-    # job needs it, so a macOS runner outage never blocks a tag; its result is on the tag's run. Not on a workflow_dispatch dry run: with the Mac
+    # Runs on every v* tag (macOS runs only on tagged releases), in parallel with build. It HOLDS THE PUBLISH (ADR 0245, amending ADR 0079): `release-check publish` refuses unless this job
+    # succeeded on the tag's run. It is still not in release.RequiredChecks (that list judges main's commits, where macOS never runs) and no job here
+    # needs it, so the tag and the draft are made whatever it does; a macOS runner outage holds only the publish. Not on a workflow_dispatch dry run: with the Mac
     # runner offline the job would queue for up to 24 h and the next dry run would wait behind it (concurrency release-<ref>, no cancel).
     if: ${{ github.event_name == 'push' }}
     timeout-minutes: 30

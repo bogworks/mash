@@ -30,9 +30,9 @@ type CheckRun struct {
 // which is refused as a spoof.
 const CIApp = "github-actions"
 
-// RequiredChecks are the check runs ci.yml produces that a candidate must have passed. test (macos) is advisory (ADR 0079):
-// it is produced and visible but not required here. TODO(macos-gate): require it again, with pr-check's needs, when we
-// confirm the macOS runner no longer pauses running jobs.
+// RequiredChecks are the check runs ci.yml produces that a candidate must have passed. test (macos) is not here:
+// ci.yml never runs it (macOS runs on tags only, ADR 0160) and this list judges commits on main. It holds the publish
+// instead, through `release-check publish` (ADR 0245, amending ADR 0079).
 var RequiredChecks = []string{"test (linux)", "reproducible"}
 
 func joined(problems []string) error {

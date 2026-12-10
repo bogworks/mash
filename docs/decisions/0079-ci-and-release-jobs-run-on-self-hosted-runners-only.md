@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: accepted; amended by ADR-0245 (a red `test (macos)` on the tag's run now holds the publish)
 date: 2026-11-10
 decision-makers: Randy Bias (mash maintainer)
 ---

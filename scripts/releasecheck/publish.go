@@ -35,6 +35,9 @@ type world interface {
 	Release(tag string) (string, error)
 	// WorkflowFailed reports whether release.yml's latest run for the tag ended without success.
 	WorkflowFailed(tag string) (bool, error)
+	// MacOSGate refuses unless `test (macos)` on the tag's release.yml run has succeeded (ADR 0245). A refusal is exit 3;
+	// not being able to read the run is a failure (exit 4).
+	MacOSGate(tag string) error
 	// PreTag runs the pre-tag gate (check).
 	PreTag() error
 	// CreateTag makes the signed tag at x and pushes it; it verifies the remote tag leads to x.
@@ -183,6 +186,10 @@ func runPublish(o Options, w world, x string) error {
 			if err := w.PreTag(); err != nil {
 				return stepErr(err)
 			}
+		}
+		say("checking test (macos) on the tag's run")
+		if err := w.MacOSGate(tag); err != nil {
+			return stepErr(err)
 		}
 		say("running the --assets gate")
 		if err := w.Assets(); err != nil {
@@ -369,6 +376,59 @@ func runFailed(b []byte) (bool, error) {
 		return false, nil
 	}
 	return runs[0].Status == "completed" && runs[0].Conclusion != "success", nil
+}
+
+// macosJob is the job of release.yml that runs the tests on macOS (ADR 0079, ADR 0245).
+const macosJob = "test (macos)"
+
+func (r realWorld) MacOSGate(tag string) error {
+	b, err := gh(r.o, "run", "list", "--repo", r.o.GHRepo, "--workflow", "release.yml", "--branch", tag, "--json", "databaseId,url")
+	if err != nil {
+		return op(err)
+	}
+	var runs []struct {
+		ID  int64  `json:"databaseId"`
+		URL string `json:"url"`
+	}
+	if err := json.Unmarshal(b, &runs); err != nil {
+		return op(fmt.Errorf("reading gh run list: %w", err))
+	}
+	if len(runs) == 0 {
+		return fmt.Errorf("refused: release.yml has no run for %s, so there is no %s result; not publishing", tag, macosJob)
+	}
+	jobs, err := gh(r.o, "run", "view", fmt.Sprint(runs[0].ID), "--repo", r.o.GHRepo, "--json", "jobs")
+	if err != nil {
+		return op(err)
+	}
+	return macosJobRefusal(runs[0].URL, jobs)
+}
+
+// macosJobRefusal reads `gh run view --json jobs` for the tag's latest release.yml run (url names it) and refuses unless its
+// `test (macos)` job succeeded. A job that is not finished is refused too, with the words "still running"; a missing job is refused.
+func macosJobRefusal(url string, jobsJSON []byte) error {
+	var v struct {
+		Jobs []struct {
+			Name       string `json:"name"`
+			Status     string `json:"status"`
+			Conclusion string `json:"conclusion"`
+		} `json:"jobs"`
+	}
+	if err := json.Unmarshal(jobsJSON, &v); err != nil {
+		return op(fmt.Errorf("reading gh run view: %w", err))
+	}
+	for _, j := range v.Jobs {
+		if j.Name != macosJob {
+			continue
+		}
+		switch {
+		case j.Status != "completed":
+			return fmt.Errorf("refused: %s is still running (%s) on %s; rerun when it has finished (ADR 0245)", macosJob, j.Status, url)
+		case j.Conclusion != "success":
+			return fmt.Errorf("refused: %s ended %q on %s; not publishing (ADR 0245)", macosJob, j.Conclusion, url)
+		}
+		return nil
+	}
+	return fmt.Errorf("refused: %s has no %s job; not publishing (ADR 0245)", url, macosJob)
 }
 
 func (r realWorld) PreTag() error { return check(r.ctx, r.o) }
