@@ -312,7 +312,7 @@ func TestE2EDeleteUnderPolicy(t *testing.T) {
 // refusal of the send.
 func refusedOnConnect(r result) bool { return r.RC != 0 && authRefusedRE.MatchString(r.Out) }
 
-var authRefusedRE = regexp.MustCompile(`(?i)authori[sz]ation violation|authentication`)
+var authRefusedRE = regexp.MustCompile(`(?i)authori[sz]ation violation|authentication|cannot sign in|refused its credentials`)
 
 // refusedAtConnect says whether a send result is the server's refusal of the connection (an authorization violation) or
 // of the send (the permission error refused reports): a non-zero exit alone is not enough.
