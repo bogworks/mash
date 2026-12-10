@@ -29,9 +29,10 @@ func TestE2EListedEndpoints(t *testing.T) {
 	})
 
 	t.Run("mail only, whole group", func(t *testing.T) {
-		d.ensure(ctx, t, []listset.FileRule{rule("dev", "ops", "", listset.Mail)}, nil)
-		d.expectMail(ctx, t, design, deploy)
-		d.expectMail(ctx, t, build, deploy)
-		d.expectPromptRefused(ctx, t, design, deploy)
+		d.ensure(ctx, t, []listset.FileRule{rule("ops", "dev", "", listset.Mail)}, nil)
+		d.expectMail(ctx, t, deploy, design)
+		d.expectMail(ctx, t, deploy, build)
+		d.expectPromptRefused(ctx, t, deploy, design)
+		d.expectMailRefused(ctx, t, design, deploy) // one way only
 	})
 }

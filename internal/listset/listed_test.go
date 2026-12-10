@@ -43,9 +43,9 @@ func TestListedEndpointsOnly(t *testing.T) {
 		check(t, g, "acme.dev.design", "acme.ops.deploy", false, false) // one way only
 	})
 	t.Run("rule with mail only", func(t *testing.T) {
-		g := GroupFile{Rules: []FileRule{{From: "dev", To: "ops", Verbs: []Verb{Mail}}}}
-		check(t, g, "acme.dev.design", "acme.ops.deploy", true, false)
-		check(t, g, "acme.dev.build", "acme.ops.deploy", true, false)
-		check(t, g, "acme.ops.deploy", "acme.dev.design", false, false)
+		g := GroupFile{Rules: []FileRule{{From: "ops", To: "dev", Verbs: []Verb{Mail}}}}
+		check(t, g, "acme.ops.deploy", "acme.dev.design", true, false)
+		check(t, g, "acme.ops.deploy", "acme.dev.build", true, false)
+		check(t, g, "acme.dev.design", "acme.ops.deploy", false, false)
 	})
 }
