@@ -141,14 +141,17 @@ func TestE2EMisSignedWrite(t *testing.T) {
 		i := strings.Index(j.Out, "{")
 		var v struct {
 			Outcome string `json:"outcome"`
+			Error   string `json:"error"`
 		}
 		if i < 0 {
 			t.Errorf("%s: apply --json printed no JSON object; output:\n%s", what, j.Out)
 		} else if err := json.NewDecoder(strings.NewReader(j.Out[i:])).Decode(&v); err != nil {
 			t.Errorf("%s: apply --json did not decode: %v; output:\n%s", what, err, j.Out)
 		}
-		if v.Outcome == "" || v.Outcome == "applied" {
-			t.Errorf("%s: apply --json outcome %q; want a non-empty outcome other than \"applied\"", what, v.Outcome)
+		// a failed apply prints either an outcome (not "applied") or an error object (live run c9a59418: the wrong key
+		// gives {"error":"apply failed: ... not an accepted issuer ..."} with no outcome field); one of them is required
+		if v.Outcome == "applied" || (v.Outcome == "" && v.Error == "") {
+			t.Errorf("%s: apply --json has outcome %q and error %q; want an error or an outcome other than \"applied\"", what, v.Outcome, v.Error)
 		}
 		if j.RC != 1 || v.Outcome == "applied" {
 			t.Errorf("%s: apply --json exit %d, outcome %q; want exit 1 and not \"applied\"; output:\n%s", what, j.RC, v.Outcome, j.Out)
