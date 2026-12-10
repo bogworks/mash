@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"regexp"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/bogworks/mash/internal/cliframe"
@@ -88,12 +89,15 @@ func headNameBody(head, name, body string) string {
 	if len(body) >= 4 && body[:4] == "and " {
 		return cliframe.Fold(head+" "+body) + "\n  " + name
 	}
+	if strings.HasPrefix(body, "(") {
+		return cliframe.Fold(head+" "+body) + "\n  " + name
+	}
 	return cliframe.Fold(head+" ("+body+")") + "\n  " + name
 }
 
 // sepFor is the glue between a name and the text after it: a space, or ": " for a list of changes.
 func sepFor(body string) string {
-	if len(body) >= 4 && body[:4] == "and " {
+	if len(body) >= 4 && body[:4] == "and " || strings.HasPrefix(body, "(") {
 		return " "
 	}
 	return ": "

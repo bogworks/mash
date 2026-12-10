@@ -549,7 +549,11 @@ func doctorEndpoints(rep *doctorReport, snap admin.AuditSnapshot) {
 		fails = append(fails, finding{fmt.Sprintf("%s no endpoint record: %s", count(n, "inbox")+" "+plural(n, "has", "have"), names(orphan)), show(orphan[0]), false})
 	}
 	if n := len(noInbox); n > 0 {
-		fails = append(fails, finding{fmt.Sprintf("%s no inbox: %s", count(n, "endpoint record")+" "+plural(n, "has", "have"), names(noInbox)), show(noInbox[0]), false})
+		what := noInbox[0] + " has no inbox, so it cannot receive mail"
+		if n > 1 {
+			what = fmt.Sprintf("%s have no inbox, so they cannot receive mail: %s", count(n, "endpoint record"), names(noInbox))
+		}
+		fails = append(fails, finding{what, "mashctl endpoint delete " + noInbox[0], false})
 	}
 	if n := len(lost); n > 0 {
 		fails = append(fails, finding{fmt.Sprintf("%s lost mail unread: %s", count(n, "inbox")+" "+plural(n, "has", "have"), names(lost)), "mashctl endpoint inbox " + lost[0], false})

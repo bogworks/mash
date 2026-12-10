@@ -45,9 +45,23 @@ const inspectMaxSignedAge = 5 * time.Minute
 
 // RefusedError is a refusal of an inspection that is the caller's to fix (an unknown endpoint, no stream), as against
 // a failure to read the server.
-type RefusedError struct{ Msg string }
+type RefusedError struct {
+	Msg string
+	// Err is the fact behind the refusal when callers tell it apart (ErrNoInbox, ErrNoEndpoint); nil otherwise.
+	Err error
+}
 
 func (e *RefusedError) Error() string { return e.Msg }
+
+// Unwrap is the fact behind the refusal.
+func (e *RefusedError) Unwrap() error { return e.Err }
+
+// ErrNoInbox is the fact that an endpoint's inbox stream does not exist; errors.Is finds it in the errors of the inbox
+// view and of suspend and resume.
+var ErrNoInbox = errors.New("no inbox stream")
+
+// ErrNoEndpoint is the fact that an address has no directory record.
+var ErrNoEndpoint = errors.New("no endpoint record")
 
 // InboxTarget is the inbox an address names.
 type InboxTarget struct {
@@ -188,7 +202,7 @@ func (a *Admin) ResolveInbox(ctx context.Context, address string) (InboxTarget, 
 	}
 	e, err := kv.Get(ctx, key)
 	if errors.Is(err, jetstream.ErrKeyNotFound) {
-		return InboxTarget{}, &RefusedError{Msg: fmt.Sprintf("mash: no endpoint %s in the directory", config.Clean(address))}
+		return InboxTarget{}, &RefusedError{Msg: fmt.Sprintf("mash: no endpoint %s in the directory", config.Clean(address)), Err: ErrNoEndpoint}
 	}
 	if err != nil {
 		return InboxTarget{}, fmt.Errorf("mash: directory %s: %w", config.Clean(key), err)
@@ -215,7 +229,7 @@ func (a *Admin) InspectInbox(ctx context.Context, addr sap.Address, opts Inspect
 	name := addr.InboxStream()
 	s, err := a.js.Stream(ctx, name)
 	if errors.Is(err, jetstream.ErrStreamNotFound) {
-		return nil, &RefusedError{Msg: fmt.Sprintf("mash: no inbox stream %s", config.Clean(name))}
+		return nil, &RefusedError{Msg: fmt.Sprintf("mash: no inbox stream %s", config.Clean(name)), Err: ErrNoInbox}
 	}
 	if err != nil {
 		return nil, fmt.Errorf("mash: stream %s: %w", config.Clean(name), err)

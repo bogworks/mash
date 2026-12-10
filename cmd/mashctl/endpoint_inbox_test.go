@@ -575,7 +575,7 @@ func TestEndpointInboxNoConsumerAndRefusals(t *testing.T) {
 	if err := f.js.DeleteStream(context.Background(), ad("plain").InboxStream()); err != nil {
 		t.Fatal(err)
 	}
-	if _, errb, code := ctlRun(t, f.e, "endpoint", "inbox", "o.g.plain"); code != 1 || !strings.Contains(errb, "no inbox stream") {
+	if _, errb, code := ctlRun(t, f.e, "endpoint", "inbox", "o.g.plain"); code != 1 || errb != "error: o.g.plain has no inbox\nhint: mashctl doctor\n" {
 		t.Errorf("no stream: %d %q", code, errb)
 	}
 }
