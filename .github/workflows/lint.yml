@@ -18,6 +18,7 @@ jobs:
   # and a schedule always run. The check names stay: a skipped job reports as skipped.
   changes:
     timeout-minutes: 5
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ${{ startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'mergify[bot]' && fromJSON('["self-hosted","mash-queue"]') || fromJSON('["self-hosted","rh-gate"]') }}
     outputs:
       code: ${{ steps.diff.outputs.code }}
@@ -63,7 +64,7 @@ jobs:
     name: lint
     # Skipped only when changes says docs-only; !cancelled() runs it when changes itself failed (fail closed).
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     timeout-minutes: 15
     runs-on: ${{ startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'mergify[bot]' && fromJSON('["self-hosted","mash-queue"]') || fromJSON('["self-hosted","rh-linux"]') }}
     steps:
@@ -93,6 +94,7 @@ jobs:
   changelog-notes:
     name: changelog-notes
     timeout-minutes: 15
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ${{ startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'mergify[bot]' && fromJSON('["self-hosted","mash-queue"]') || fromJSON('["self-hosted","rh-linux"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

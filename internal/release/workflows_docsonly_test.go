@@ -68,10 +68,10 @@ func TestDocsOnly_heavyJobsSkipOnTheChangesOutput(t *testing.T) {
 			}
 		}
 	}
-	if got := load(t, "ci.yml").Jobs["test"].If; got != heavyIf {
+	if got := load(t, "ci.yml").Jobs["test"].If; withoutForkGuard(got) != heavyIf {
 		t.Errorf("ci.yml/test if = %q, want %q", got, heavyIf)
 	}
-	if got := load(t, "ci.yml").Jobs["reproducible"].If; got != reproIf {
+	if got := load(t, "ci.yml").Jobs["reproducible"].If; withoutForkGuard(got) != reproIf {
 		t.Errorf("ci.yml/reproducible if = %q, want %q", got, reproIf)
 	}
 	// The macOS and eph legs never run per change; they live in release.yml (tag) and nightly.yml (schedule on main).
@@ -93,10 +93,10 @@ func TestDocsOnly_heavyJobsSkipOnTheChangesOutput(t *testing.T) {
 		}
 	}
 	ci := load(t, "ci.yml")
-	if j := ci.Jobs["adr-numbers"]; j.If != "" || j.Needs != nil {
+	if j := ci.Jobs["adr-numbers"]; withoutForkGuard(j.If) != "" || j.Needs != nil {
 		t.Errorf("adr-numbers must run on every event: %+v", j)
 	}
-	if got := ci.Jobs["pr-check"].If; got != "always()" {
+	if got := ci.Jobs["pr-check"].If; withoutForkGuard(got) != "always()" {
 		t.Errorf("pr-check if = %q, want always()", got)
 	}
 	if got := load(t, "adr-lint.yml").Jobs["adr-lint"].If; strings.Contains(got, "code") {

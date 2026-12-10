@@ -15,8 +15,8 @@ name: adr-lint
 #
 # Trigger (ADR 0223, amending ADRs 0078 and 0178): pull_request, not pull_request_target. GitHub blocked pull_request_target
 # on 2 Dec 2026, so the required adr-lint check failed at startup and nothing could queue. Job name, check name and
-# runner are unchanged. The token is read-only here (contents: read, checks: read), so a fork pull request runs the same
-# as a same-repo one: nothing it does needs a write.
+# runner are unchanged. The token is read-only here (contents: read, checks: read). A pull request from a fork skips every
+# job (ADR 0254), so nothing from a fork reaches a runner.
 #
 # Trust: a pull request now runs ITS OWN copy of this workflow file, so a pull request that edits it gates itself. The
 # mitigations are outside this file: .github/ is an exception path in .mergify.yml that needs the lead-approved label,
@@ -27,7 +27,7 @@ name: adr-lint
 # commit's checker; its change takes effect once it has merged. (The first pull request that adds scripts/adrlint has no
 # checker at its base and cannot pass this workflow until a maintainer merges it.)
 # This job runs on the repository's self-hosted runners (labels self-hosted, rh-linux), like every job (ADR 0079); a pull
-# request from a fork is not skipped, it runs there once a person approves the run. Its fork safety does not depend on the
+# request from a fork skips every job (ADR 0254). Its safety does not depend on the
 # runner: the trust logic above (base-branch checker, pull request as data only) is the same wherever it runs, and nothing
 # from the pull request is run. The body and the labels reach the tool through env, never through the text of the shell
 # script. A fork checkout may lack the base commit, so the base commit
@@ -37,9 +37,9 @@ name: adr-lint
 # Decision line, and the pull request they batch was judged on its own head. The skip is a job-level if that needs ALL of:
 # the head ref starts with mergify/merge-queue/, the head is in this same repository, and the pull request's author is the
 # Mergify bot (mergify[bot]). A pull request author controls the branch name, so the prefix alone would let anyone who can
-# push a branch bypass the check; a fork pull request, or a human's pull request on such a branch name, is still judged.
+# push a branch bypass the check; a human's pull request on such a branch name is still judged.
 # The fields come from the event payload (this runs on pull_request); the mergify[bot] author and the same-repo head are
-# what the skip tests, and a fork cannot have mergify[bot] as its pull request author.
+# what the skip tests.
 on:
   pull_request:
     types: [opened, edited, synchronize, reopened, labeled, unlabeled]
@@ -60,7 +60,7 @@ concurrency:
   queue: max
 jobs:
   adr-lint:
-    if: ${{ !(startsWith(github.event.pull_request.head.ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'mergify[bot]') }}
+    if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && !(startsWith(github.event.pull_request.head.ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'mergify[bot]') }}
     runs-on: [self-hosted, rh-gate]
     timeout-minutes: 10
     steps:

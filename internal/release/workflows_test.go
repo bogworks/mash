@@ -405,7 +405,7 @@ func TestCI_requiredJobsKeepTheirCheckNames(t *testing.T) {
 			}
 			// The only condition is the heavy-job one: a push always runs it (the candidate is a commit on main) and only a
 			// docs-only pull request skips it.
-			if j.If != reproIf || len(j.Strategy.Matrix) != 0 || j.ContinueOnError != nil {
+			if withoutForkGuard(j.If) != reproIf || len(j.Strategy.Matrix) != 0 || j.ContinueOnError != nil {
 				t.Errorf("the reproducible job must run under the heavy-job condition only, unmatrixed and strictly: %+v", j)
 			}
 		}
@@ -1466,7 +1466,7 @@ func TestCI_prCheckGatesOnEveryRequiredJob(t *testing.T) {
 	if !ok {
 		t.Fatal("ci.yml has no pr-check job")
 	}
-	if j.Name != "" || j.If != "always()" || j.ContinueOnError != nil || len(j.Strategy.Matrix) != 0 {
+	if j.Name != "" || withoutForkGuard(j.If) != "always()" || j.ContinueOnError != nil || len(j.Strategy.Matrix) != 0 {
 		t.Fatalf("pr-check must be named pr-check, run always(), strictly and unmatrixed: %+v", j)
 	}
 	needs := fmt.Sprint(j.Needs)
@@ -1503,7 +1503,7 @@ func TestCI_prCheckGatesOnEveryRequiredJob(t *testing.T) {
 	}
 	// A push to main skips the heavy jobs exactly when changes says its added paths are docs-only (code=false): the release gate
 	// (internal/release/checks.go, CheckCIWalk) judges such a head by the newest tested commit under it.
-	if tj := w.Jobs["test"]; strings.Contains(tj.If, "github.event_name") || !strings.Contains(tj.If, "needs.changes.outputs.code != 'false'") {
+	if tj := w.Jobs["test"]; strings.Contains(withoutForkGuard(tj.If), "github.event_name") || !strings.Contains(tj.If, "needs.changes.outputs.code != 'false'") {
 		t.Errorf("the test job must skip only on the changes output (code=false), on a push as on a pull request: if %q", tj.If)
 	}
 }
@@ -2624,7 +2624,7 @@ func TestADRLint_skipsOnlyMergifyQueueDrafts(t *testing.T) {
 	const want = "${{ !(startsWith(github.event.pull_request.head.ref, 'mergify/merge-queue/') && " +
 		"github.event.pull_request.head.repo.full_name == github.repository && " +
 		"github.event.pull_request.user.login == 'mergify[bot]') }}"
-	if strings.TrimSpace(j.If) != want {
+	if strings.TrimSpace(withoutForkGuard(j.If)) != want {
 		t.Fatalf("adr-lint job if = %q, want %q", j.If, want)
 	}
 	for _, clause := range []string{

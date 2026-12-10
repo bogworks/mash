@@ -3,7 +3,7 @@ name: ci
 # a docs-only batch is one): the release gate (internal/release CheckCIWalk) judges such a head by the newest commit below
 # it whose tests ran, provided every commit between is docs-only. Every job runs on a
 # self-hosted runner picked by literal labels: [self-hosted, rh-linux] or [self-hosted, rh-gate] (ADR 0079). The required jobs pick [self-hosted, mash-queue] instead on Mergify's own merge-queue draft: head branch `mergify/merge-queue/` by github.head_ref, head repository this repository, author mergify[bot], the same guard as adr-lint.yml because a PR author controls the branch name, ADR 0222. The macOS leg runs in release.yml on tags, the eph pilot in nightly.yml; they never run per change, ADR 0160. A pull
-# request from a fork runs on them too; the repository holds an outside contributor's run for a person's approval. Every pull request runs, so it always gets the pr-check that its review waits for (scripts/review-pr); a docs-only one skips the heavy jobs (test, reproducible, conformance) at job level, so every check name still reports, and runs the cheap ones (changes, adr-numbers, pr-check). The review watcher waits only on pr-check, so conformance, which gates nothing, is skipped on docs-only too. What counts as docs-only is in scripts/ci-changes; docs/branch-protection.md states the rule. Neither a macOS nor an eph job runs here (rule 21, ADR 0160): macOS runs on tagged releases in release.yml, the eph pilot nightly on main in nightly.yml; docs/ci-table.md is the table.
+# request from a fork skips every job (ADR 0254). Every pull request runs, so it always gets the pr-check that its review waits for (scripts/review-pr); a docs-only one skips the heavy jobs (test, reproducible, conformance) at job level, so every check name still reports, and runs the cheap ones (changes, adr-numbers, pr-check). The review watcher waits only on pr-check, so conformance, which gates nothing, is skipped on docs-only too. What counts as docs-only is in scripts/ci-changes; docs/branch-protection.md states the rule. Neither a macOS nor an eph job runs here (rule 21, ADR 0160): macOS runs on tagged releases in release.yml, the eph pilot nightly on main in nightly.yml; docs/ci-table.md is the table.
 on:
   push:
     branches: [main]
@@ -26,6 +26,7 @@ jobs:
   # a push by the paths it added. A merge group and a schedule always count as code. The heavy jobs skip on code=false at job level; the check names stay, a skipped job reports as skipped.
   changes:
     timeout-minutes: 5
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ${{ startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'mergify[bot]' && fromJSON('["self-hosted","mash-queue"]') || fromJSON('["self-hosted","rh-gate"]') }}
     permissions:
       contents: read
@@ -94,7 +95,7 @@ jobs:
     # A heavy job: skipped only when changes says docs-only (code=false). !cancelled() lets it run when changes itself
     # failed (the output is then empty, not false), so a broken classifier runs the work rather than skipping it; pr-check
     # fails on a changes job that did not succeed.
-    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     timeout-minutes: 45
     runs-on: ${{ startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'mergify[bot]' && fromJSON('["self-hosted","mash-queue"]') || fromJSON('["self-hosted","rh-linux"]') }}
     steps:
@@ -116,9 +117,9 @@ jobs:
     # A heavy job: skipped only when changes says docs-only (code=false). !cancelled() lets it run when changes itself
     # failed (the output is then empty, not false), so a broken classifier runs the work rather than skipping it; pr-check
     # fails on a changes job that did not succeed.
-    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'mergify/')) }}
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'mergify/')) && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     timeout-minutes: 30
-    # Same runner as the other Linux jobs; a fork pull request runs on it too.
+    # Same runner as the other Linux jobs; a pull request from a fork skips every job (ADR 0254).
     # This is the release-facing check (codex H1 on #39).
     runs-on: ${{ startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'mergify[bot]' && fromJSON('["self-hosted","mash-queue"]') || fromJSON('["self-hosted","rh-linux"]') }}
     env:
@@ -185,6 +186,7 @@ jobs:
   # check.
   adr-numbers:
     timeout-minutes: 5
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ${{ startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'mergify[bot]' && fromJSON('["self-hosted","mash-queue"]') || fromJSON('["self-hosted","rh-linux"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -206,6 +208,7 @@ jobs:
     # linter is a change under scripts/, which is code and gets the full review).
     # It also checks that no tracked file is a binary or over the size limit (#1247), so a docs-only pull request that adds one cannot
     # skip the test that otherwise catches it; scripts/repofiles is built from the base revision like the linter.
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ${{ startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'mergify[bot]' && fromJSON('["self-hosted","mash-queue"]') || fromJSON('["self-hosted","rh-gate"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -245,7 +248,7 @@ jobs:
   # still gives a verdict.
   pr-check:
     needs: [changes, test, reproducible, adr-numbers, docs-lint]
-    if: always()
+    if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     timeout-minutes: 5
     runs-on: ${{ startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'mergify[bot]' && fromJSON('["self-hosted","mash-queue"]') || fromJSON('["self-hosted","rh-gate"]') }}
     steps:

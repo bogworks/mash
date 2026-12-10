@@ -22,6 +22,7 @@ jobs:
   # and a schedule always run. The check names stay: a skipped job reports as skipped.
   changes:
     timeout-minutes: 5
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: [self-hosted, rh-gate]
     outputs:
       code: ${{ steps.diff.outputs.code }}
@@ -66,7 +67,7 @@ jobs:
   govulncheck:
     # Skipped only when changes says docs-only; !cancelled() runs it when changes itself failed (fail closed).
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     timeout-minutes: 15
     runs-on: [self-hosted, rh-linux]
     steps:
@@ -86,7 +87,7 @@ jobs:
     # mergify/merge-queue/ branches of this repository, opened by mergify[bot]: the guard of adr-lint.yml and ADR 0222, since a pull request author controls the branch name), so alerts on main still come from every change.
     # The check keeps its name and reports as skipped on a PR head (ADR 0251), so the required-check set is unchanged.
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' && !github.event.repository.private && (github.event_name != 'pull_request' || (startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'mergify[bot]')) }}
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' && !github.event.repository.private && (github.event_name != 'pull_request' || (startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'mergify[bot]')) && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     timeout-minutes: 30
     runs-on: [self-hosted, rh-linux]
     permissions:

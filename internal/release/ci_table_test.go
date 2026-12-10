@@ -37,7 +37,7 @@ func eventsOf(t *testing.T, file, jobName string) []string {
 	if _, ok := on["workflow_dispatch"]; ok && file == "release.yml" {
 		base["tag"] = true // the dry run is a tag-path rehearsal
 	}
-	cond := strings.Join(strings.Fields(j.If), " ")
+	cond := strings.Join(strings.Fields(withoutForkGuard(j.If)), " ")
 	// Each condition this table knows is matched WHOLE (no substring: an extra `&& ...` must fail this test, not pass it).
 	const heavy = "${{ !cancelled() && needs.changes.outputs.code != 'false' }}"
 	const notOnPlainPR = "${{ !cancelled() && needs.changes.outputs.code != 'false' && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'mergify/')) }}"

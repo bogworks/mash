@@ -30,12 +30,9 @@ name: label-reset
 # --no-ext-diff --no-textconv). The inputs are the pull request number and the commit ids from the event, passed through
 # env, never through the text of the script. The token is used in one step only (the fetch); the build and the verdict
 # run without it.
-# Fork pull requests: under pull_request a same-repo pull request gets the write token declared below, but a pull request
-# from a fork gets a READ-ONLY token whatever permissions says, and the label edits need write. So for a fork pull request
-# label-reset cannot reset labels: the job reads the labels (a read works) and, if lead-approved or decision-confirmed is
-# set, gh pr edit is refused and the job FAILS (nothing swallows the error), so the head has no green label-reset and
-# cannot enter the queue; if neither label is set there is nothing to remove and the job succeeds. A maintainer handles a
-# fork pull request: they land its change through a same-repo branch, or remove the labels and re-run by hand.
+# A pull request from a fork skips every job (ADR 0254), label-reset included: a fork gets a READ-ONLY token whatever
+# permissions says and the label edits need write, so there is nothing for the job to do there. A maintainer lands a fork
+# change through a same-repo branch, where the job runs like any other.
 # It runs on the self-hosted labels like every job (ADR 0079), and no GitHub-hosted runner is used. If no runner with
 # those labels is online the job never starts, the label-reset check never appears and the queue condition keeps the
 # pull request out (fail closed).
@@ -56,6 +53,7 @@ concurrency:
 jobs:
   label-reset:
     name: label-reset
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: [self-hosted, rh-gate]
     timeout-minutes: 5
     steps:

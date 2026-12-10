@@ -649,3 +649,127 @@ func TestEphJobUsesEphemeralRunners(t *testing.T) {
 		t.Errorf("jobs on %s = %v, want exactly nightly.yml/test-eph", ephLabels, got)
 	}
 }
+
+// ADR 0254: a pull request from a fork skips every job. forkGuard is the condition a job's if carries.
+const forkGuard = "github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository"
+
+// forkGuardViolations reads one workflow file. If a `pull_request` starts it, each job must carry forkGuard in its if, or
+// need (transitively) a job that is covered and has no always() or cancelled() in its own if (those run after a skipped need).
+func forkGuardViolations(name, text string) []string {
+	var w struct {
+		On   any `yaml:"on"`
+		Jobs map[string]struct {
+			If    any `yaml:"if"`
+			Needs any `yaml:"needs"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal([]byte(text), &w); err != nil {
+		return []string{fmt.Sprintf("%s: %v", name, err)}
+	}
+	triggered := false
+	switch on := w.On.(type) {
+	case string:
+		triggered = on == "pull_request"
+	case []any:
+		for _, e := range on {
+			triggered = triggered || e == "pull_request"
+		}
+	case map[string]any:
+		_, triggered = on["pull_request"]
+	}
+	if !triggered {
+		return nil
+	}
+	var covered func(id string, seen map[string]bool) bool
+	covered = func(id string, seen map[string]bool) bool {
+		if seen[id] {
+			return false
+		}
+		seen[id] = true
+		j, ok := w.Jobs[id]
+		if !ok {
+			return false
+		}
+		cond := ""
+		if j.If != nil {
+			cond = fmt.Sprint(j.If)
+		}
+		if strings.Contains(cond, forkGuard) {
+			return true
+		}
+		if strings.Contains(cond, "always()") || strings.Contains(cond, "cancelled()") {
+			return false
+		}
+		var needs []string
+		switch n := j.Needs.(type) {
+		case string:
+			needs = []string{n}
+		case []any:
+			for _, e := range n {
+				needs = append(needs, fmt.Sprint(e))
+			}
+		}
+		for _, n := range needs {
+			if covered(n, seen) {
+				return true
+			}
+		}
+		return false
+	}
+	var out []string
+	for id := range w.Jobs {
+		if !covered(id, map[string]bool{}) {
+			out = append(out, fmt.Sprintf("%s job %s: a pull request from a fork would run it (ADR 0254): no fork guard in its if and no needs on a guarded job", name, id))
+		}
+	}
+	return out
+}
+
+func TestWorkflows_forkPullRequestsSkip(t *testing.T) {
+	files, err := filepath.Glob("../../.github/workflows/*.yml")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no workflows: %v", err)
+	}
+	for _, f := range files {
+		raw, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, v := range forkGuardViolations(filepath.Base(f), string(raw)) {
+			t.Error(v)
+		}
+	}
+}
+
+func TestForkGuard_catchesEachViolation(t *testing.T) {
+	g := "if: ${{ " + forkGuard + " }}"
+	cases := []struct {
+		name, text string
+		bad        bool
+	}{
+		{"job with no if", "on: pull_request\njobs:\n  a:\n    runs-on: x\n", true},
+		{"dependent with always and no guard", "on:\n  pull_request:\njobs:\n  a:\n    " + g + "\n  b:\n    needs: a\n    if: always()\n", true},
+		{"dependent with cancelled and no guard", "on: [pull_request]\njobs:\n  a:\n    " + g + "\n  b:\n    needs: [a]\n    if: ${{ !cancelled() }}\n", true},
+		{"need on an unguarded job", "on: pull_request\njobs:\n  a:\n    runs-on: x\n  b:\n    needs: a\n", true},
+		{"guarded job and a plain dependent", "on: pull_request\njobs:\n  a:\n    " + g + "\n  b:\n    needs: a\n  c:\n    needs: b\n    if: github.event_name == 'pull_request'\n", false},
+		{"always with the guard", "on:\n  pull_request:\njobs:\n  a:\n    if: always() && (" + forkGuard + ")\n", false},
+		{"no pull_request trigger", "on:\n  push:\njobs:\n  a:\n    runs-on: x\n", false},
+	}
+	for _, c := range cases {
+		if got := forkGuardViolations("t.yml", c.text); (len(got) > 0) != c.bad {
+			t.Errorf("%s: bad=%v, violations %v", c.name, c.bad, got)
+		}
+	}
+}
+
+// withoutForkGuard removes the ADR 0254 fork guard from a job's if, so a test that pins the rest of the condition reads it
+// as it was before the guard (a job whose if was only the guard reads as empty).
+func withoutForkGuard(s string) string {
+	g := "(" + forkGuard + ")"
+	s = strings.ReplaceAll(s, " && "+g, "")
+	s = strings.ReplaceAll(s, g+" && ", "")
+	if strings.TrimSpace(s) == "${{ "+forkGuard+" }}" {
+		return ""
+	}
+	return s
+}

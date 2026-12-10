@@ -6,8 +6,7 @@ name: policy-tests
 #     (scripts/ci-nats-version-changed decides), runs `scripts/release-check --policy-tests`;
 #   - every push to main or a release/* branch runs it, so a version change that landed is still gated.
 # Any other pull request gets the job as a skipped no-op: the check name still reports. A pull request from a fork
-# runs it too, as in ci.yml: the repository holds an outside contributor's run for a person's approval (a repository
-# setting), and the decision comes from the base revision's script. The job runs on a self-hosted runner picked by literal
+# skips every job (ADR 0254), as in ci.yml, and the decision comes from the base revision's script. The job runs on a self-hosted runner picked by literal
 # labels (ADR 0079), and the live tests use an in-process nats-server: nothing here needs the network beyond the module
 # cache. Making `policy-tests` a required status check is a repository setting a maintainer changes
 # (docs/branch-protection.md).
@@ -26,6 +25,7 @@ jobs:
   policy-tests:
     name: policy-tests
     timeout-minutes: 30
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: [self-hosted, rh-linux]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
