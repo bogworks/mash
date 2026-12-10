@@ -108,8 +108,7 @@ type Issued struct {
 	Owner   string   `json:"owner,omitempty"`
 	Kind    string   `json:"kind"`
 	Tags    []string `json:"tags"`
-	// Generation is the generation of the policy the JWT was issued under. mash has no policy generation yet, so it
-	// is 0.
+	// Generation is the generation of the policy in force when the key was issued; 0 when no policy was in force.
 	Generation int `json:"generation"`
 	// IssuedAt is RFC 3339, UTC.
 	IssuedAt string `json:"issued_at"`
