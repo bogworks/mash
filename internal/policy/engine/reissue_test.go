@@ -93,7 +93,8 @@ func TestReissueEndpointRefusals(t *testing.T) {
 	t.Run("not in the list set in force", func(t *testing.T) {
 		w := newReissueWorld(t, []string{"acme.dev.a", "acme.ops.b"}, "s1", "s2")
 		_, err := reissueEndpoint(ctx, w.rd, "acme.dev.c", w.rec.Generation, never)
-		if err == nil || !strings.Contains(err.Error(), "endpoint acme.dev.c is not under the policy in force: it has no scoped key") {
+		var np *NotUnderPolicyError
+		if !errors.As(err, &np) || np.Sender != "acme.dev.c" || !strings.Contains(err.Error(), "endpoint acme.dev.c is not under the policy in force: it has no scoped key") {
 			t.Fatalf("err = %v", err)
 		}
 		if w.ledger.locked {
@@ -104,7 +105,8 @@ func TestReissueEndpointRefusals(t *testing.T) {
 		w := newReissueWorld(t, threeEndpoints, "s1", "s2")
 		w.keys.made = nil
 		_, err := reissueEndpoint(ctx, w.rd, "acme.dev.c", w.rec.Generation, never)
-		if err == nil || !strings.Contains(err.Error(), "endpoint acme.dev.c is not under the policy in force: it has no scoped key") {
+		var np *NotUnderPolicyError
+		if !errors.As(err, &np) || np.Sender != "acme.dev.c" {
 			t.Fatalf("err = %v", err)
 		}
 		if w.keys.made != nil {
@@ -179,11 +181,19 @@ func TestReissueEndpointWritesAndReplacesUnderTheLock(t *testing.T) {
 	}
 }
 
-func TestReissueEndpointRerunDoesNotReplace(t *testing.T) {
+// A rerun whose record in force already is the agreed record pushes and replaces nothing.
+func TestReissueEndpointRerunWithTheLedgerCurrentDoesNotReplace(t *testing.T) {
 	w := newReissueWorld(t, threeEndpoints, "s1", "s2")
 	w.rev.done = true
 	w.cl = newFakeCluster(w.rev.tok, "s1", "s2") // the servers agree on the record that already revokes the key
 	w.rd.Cluster = w.cl
+	unlock, _ := w.ledger.Lock(context.Background())
+	err := w.ledger.ReplaceInForce(context.Background(), w.rec.Generation, w.rec, policyapply.InForceDetail{JWT: w.rev.tok, ListSet: &w.ls, Received: w.rcv})
+	unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.ledger.replaced = 0
 	res, err := reissueEndpoint(context.Background(), w.rd, "acme.dev.c", w.rec.Generation, writeOnce("UUSER"))
 	if err != nil {
 		t.Fatal(err)
@@ -191,9 +201,75 @@ func TestReissueEndpointRerunDoesNotReplace(t *testing.T) {
 	if !res.Done || res.Proved != 2 || w.cl.pushes != 0 || w.ledger.replaced != 0 {
 		t.Errorf("%+v, pushes %d, replaced %d", res, w.cl.pushes, w.ledger.replaced)
 	}
-	if jwt, _ := w.ledger.InForceJWT(); jwt != "jwt-in-force" {
-		t.Errorf("JWT %q, want the one in force kept", jwt)
+}
+
+// A rerun after a run that was stopped before it replaced the record in force repairs the ledger: it pushes nothing and
+// stores the agreed record as the JWT in force, as a delete does.
+func TestReissueEndpointRerunRepairsAStaleLedger(t *testing.T) {
+	w := newReissueWorld(t, threeEndpoints, "s1", "s2")
+	w.rev.done = true
+	w.cl = newFakeCluster(w.rev.tok, "s1", "s2")
+	w.rd.Cluster = w.cl
+	res, err := reissueEndpoint(context.Background(), w.rd, "acme.dev.c", w.rec.Generation, writeOnce("UUSER"))
+	if err != nil {
+		t.Fatal(err)
 	}
+	if !res.Done || w.cl.pushes != 0 || w.ledger.replaced != 1 {
+		t.Errorf("%+v, pushes %d, replaced %d", res, w.cl.pushes, w.ledger.replaced)
+	}
+	if jwt, _ := w.ledger.InForceJWT(); jwt != w.rev.tok {
+		t.Errorf("JWT %q, want the agreed record", jwt)
+	}
+	if rec, _ := w.ledger.InForce(); rec != w.rec {
+		t.Errorf("record %+v, was %+v", rec, w.rec)
+	}
+}
+
+// A failure of the ledger update after a proved push is a *LedgerUpdateError, which the caller tells from a failure
+// before the push.
+func TestReissueEndpointLedgerFailureAfterTheProofIsTyped(t *testing.T) {
+	w := newReissueWorld(t, threeEndpoints, "s1", "s2")
+	boom := errors.New("kv down")
+	w.ledger.replaceErr = boom
+	_, err := reissueEndpoint(context.Background(), w.rd, "acme.dev.c", w.rec.Generation, writeOnce("UUSER"))
+	var le *LedgerUpdateError
+	if !errors.As(err, &le) || !errors.Is(err, boom) || w.cl.pushes != 1 {
+		t.Fatalf("err = %v, pushes %d", err, w.cl.pushes)
+	}
+	var pu *PushError
+	if errors.As(err, &pu) {
+		t.Error("a ledger failure is not a push error")
+	}
+	// the size error from the ledger after the push is a ledger failure too, never a refusal before it
+	w2 := newReissueWorld(t, threeEndpoints, "s1", "s2")
+	w2.ledger.replaceErr = policyapply.ErrValueTooLarge
+	_, err = reissueEndpoint(context.Background(), w2.rd, "acme.dev.c", w2.rec.Generation, writeOnce("UUSER"))
+	if !errors.As(err, &le) || !errors.Is(err, policyapply.ErrValueTooLarge) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// A failure while pushing is a *PushError; a refusal from the issuer before the push is returned as it is.
+func TestReissueEndpointErrorsBeforeAndAfterThePush(t *testing.T) {
+	w := newReissueWorld(t, threeEndpoints, "s1", "s2")
+	w.cl.pushErr = errors.New("connection reset")
+	_, err := reissueEndpoint(context.Background(), w.rd, "acme.dev.c", w.rec.Generation, writeOnce("UUSER"))
+	var pu *PushError
+	if !errors.As(err, &pu) {
+		t.Fatalf("a push failure: %v", err)
+	}
+	w = newReissueWorld(t, threeEndpoints, "s1", "s2")
+	w.rd.Revoker = &refusingRevoker{}
+	_, err = reissueEndpoint(context.Background(), w.rd, "acme.dev.c", w.rec.Generation, writeOnce("UUSER"))
+	if err == nil || errors.As(err, &pu) || w.cl.pushes != 0 {
+		t.Fatalf("a refusal before the push: %v, pushes %d", err, w.cl.pushes)
+	}
+}
+
+type refusingRevoker struct{ fakeUserRevoker }
+
+func (*refusingRevoker) RevokeUser(context.Context, string, string, time.Time) (string, bool, error) {
+	return "", false, errors.New("the servers hold different records")
 }
 
 func TestReissueEndpointWriteErrorLeavesTheLedger(t *testing.T) {

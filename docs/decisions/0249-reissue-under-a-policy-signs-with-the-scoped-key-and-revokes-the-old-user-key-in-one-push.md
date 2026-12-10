@@ -38,14 +38,19 @@ Chosen option: the first.
 * The push is compared, size-checked, written to every server and proved on every server, as for create and delete. The record in
   force is then replaced at the same generation, with the same list set and policy file and the pushed token as its JWT.
 * The engine takes the ledger lock and runs the reissue inside it. It refuses an endpoint that is not in the list set in force, or
-  that has no scoped key, before anything is signed or staged.
-* A rerun finds the account the servers agree on as its state: when the old key is already revoked (at any time) nothing is pushed,
-  the servers are proved again and the reissue goes on. There is no new pending slot. A rerun after a push that reached only some
+  that has no scoped key, before anything is signed or pushed (a marker or staged key this run made is removed).
+* A rerun finds the account the servers agree on as its state: when the old key is already revoked at a time at or after the reissue's own, nothing is pushed,
+  the servers are proved again and the reissue goes on. An older revocation (every migrated key carries one, timed before its
+  credential) is raised to the reissue's time and pushed: a revocation covers only credentials issued up to its time, and it is never
+  lowered. A rerun after a proved push has a later time, so it pushes the raised revocation again: the same key entry, no growth. A
+  rerun that finds the record in force differing from the agreed record replaces it, as delete does. There is no new pending slot. A rerun after a push that reached only some
   servers stops with "the servers disagree" until they agree, the known limit of ADR 0247.
 * Without the operator key the reissue stops before a marker is written or a key is staged. `--dry-run` needs no key. Without a
   policy, reissue is unchanged.
 * Success reads `reissued NAME on S of S servers; its old key no longer works`; a partial write exits 1 and names the servers where
-  the old key still works.
+  the old key still works. A failure before the push (a refusal, servers that disagree, a size or local check) pushed nothing and
+  removes the marker or staged key; a failure after the push began, or of the ledger update after a proved push, keeps them, and a
+  rerun finishes it.
 
 ### Consequences
 

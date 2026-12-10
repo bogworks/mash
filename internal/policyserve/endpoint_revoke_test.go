@@ -50,16 +50,64 @@ func TestRevokeUserAddsOnlyTheRevocation(t *testing.T) {
 	}
 }
 
-func TestRevokeUserRerunIsDone(t *testing.T) {
+// A rerun after a proved push has a later time: it pushes the revocation again, raised, with the same key entry and
+// no new revocation entry (the list does not grow).
+func TestRevokeUserRerunAfterAProvedPushRaisesTheRevocation(t *testing.T) {
 	w, start, user := removeWorld(t)
-	at := time.Now().Add(time.Hour)
+	at := time.Now().Add(time.Hour).Truncate(time.Second)
+	tok, done, err := w.issuer(newMemCluster(start, "s1")).RevokeUser(context.Background(), newSender, user, at)
+	if err != nil || done {
+		t.Fatalf("first: done %v err %v", done, err)
+	}
+	tok2, done, err := w.issuer(newMemCluster(tok, "s1")).RevokeUser(context.Background(), newSender, user, at.Add(time.Hour))
+	if err != nil || done || tok2 == tok {
+		t.Fatalf("done %v err %v same %v", done, err, tok2 == tok)
+	}
+	ac, first := decode(t, tok2), decode(t, tok)
+	if got := ac.Revocations[user]; got != at.Add(time.Hour).Unix() {
+		t.Errorf("revocation %d, want %d", got, at.Add(time.Hour).Unix())
+	}
+	if len(ac.Revocations) != len(first.Revocations) || len(ac.SigningKeys) != len(first.SigningKeys) {
+		t.Errorf("revocations %d (was %d), keys %d (was %d)", len(ac.Revocations), len(first.Revocations), len(ac.SigningKeys), len(first.SigningKeys))
+	}
+}
+
+// A revocation at the same time or later than at is done, with the record the servers agree on.
+func TestRevokeUserRevocationAtOrAfterAtIsDone(t *testing.T) {
+	w, start, user := removeWorld(t)
+	at := time.Now().Add(time.Hour).Truncate(time.Second)
 	tok, _, err := w.issuer(newMemCluster(start, "s1")).RevokeUser(context.Background(), newSender, user, at)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tok2, done, err := w.issuer(newMemCluster(tok, "s1")).RevokeUser(context.Background(), newSender, user, at.Add(time.Hour))
+	tok2, done, err := w.issuer(newMemCluster(tok, "s1")).RevokeUser(context.Background(), newSender, user, at)
 	if err != nil || !done || tok2 != tok {
 		t.Fatalf("done %v err %v same %v", done, err, tok2 == tok)
+	}
+}
+
+// A key that already carries an older revocation (a migrated key: the migration revoked it before its same-key
+// credential) is not done: the revocation is raised to at and pushed, and everything else is unchanged.
+func TestRevokeUserAnOlderRevocationIsRaised(t *testing.T) {
+	w, start, user := removeWorld(t)
+	at := time.Now().Add(time.Hour).Truncate(time.Second)
+	old := at.Add(-30 * time.Minute)
+	ac := decode(t, start)
+	ac.Revocations.Revoke(user, old)
+	tok, err := ac.Encode(w.op)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, done, err := w.issuer(newMemCluster(tok, "s1")).RevokeUser(context.Background(), newSender, user, at)
+	if err != nil || done || out == tok {
+		t.Fatalf("done %v err %v same %v", done, err, out == tok)
+	}
+	got := decode(t, out)
+	if got.Revocations[user] != at.Unix() {
+		t.Errorf("revocation %d, want %d", got.Revocations[user], at.Unix())
+	}
+	if len(got.Revocations) != len(ac.Revocations) || len(got.SigningKeys) != len(ac.SigningKeys) {
+		t.Errorf("revocations %d (was %d), keys %d (was %d)", len(got.Revocations), len(ac.Revocations), len(got.SigningKeys), len(ac.SigningKeys))
 	}
 }
 

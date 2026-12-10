@@ -18,11 +18,44 @@ import (
 
 var _ policyapply.UserRevoker = (*policyserve.Issuer)(nil)
 
+// NotUnderPolicyError: the endpoint is not under the policy in force (it is not in the list set, or the key store holds
+// no scoped key for it), so a reissue cannot sign its credential. Nothing was changed. Err is the cause when there is one.
+type NotUnderPolicyError struct {
+	Sender string
+	Err    error
+}
+
+func (e *NotUnderPolicyError) Error() string {
+	msg := "endpoint " + e.Sender + " is not under the policy in force: it has no scoped key"
+	if e.Err != nil {
+		msg += " (" + e.Err.Error() + ")"
+	}
+	return msg
+}
+
+func (e *NotUnderPolicyError) Unwrap() error { return e.Err }
+
+// LedgerUpdateError: the account record was pushed and proved on every server (the old key is revoked everywhere) but
+// the policy record in force could not be updated. Running the command again finishes it.
+type LedgerUpdateError struct{ Err error }
+
+func (e *LedgerUpdateError) Error() string {
+	return "the account was written but the policy record was not updated: " + e.Err.Error()
+}
+func (e *LedgerUpdateError) Unwrap() error { return e.Err }
+
+// PushError wraps a failure of the account write that came after the push began (the push itself, or the proof of it):
+// the old key may be revoked on some servers. A failure before the push is not wrapped, and nothing was pushed.
+type PushError struct{ Err error }
+
+func (e *PushError) Error() string { return e.Err.Error() }
+func (e *PushError) Unwrap() error { return e.Err }
+
 // ReissueEndpointResult is what the account write of an endpoint reissue did.
 type ReissueEndpointResult struct {
 	// Proved is the number of servers proved to apply the account record, and Servers the number of servers asked.
 	Proved, Servers int
-	// Done is true when the account already revoked the user key (a rerun): nothing was pushed.
+	// Done is true when the account already revoked the user key at or after the time asked (a rerun): nothing was pushed.
 	Done bool
 	// Generation is the generation in force; a reissue changes the record at the same generation.
 	Generation int
@@ -59,8 +92,9 @@ type reissueDeps struct {
 // pair each call, which the caller wipes) and a write function. write revokes the old user key and replaces the record
 // in force at the same generation; the list set does not change. The ledger lock stays held until run returns. The
 // result is that of the last successful write (zero if run never called it); run's error comes back unwrapped. Errors:
-// *CreateMovedError, *CreatePendingError, policyapply.ErrNoReceivedInForce, *CreateSizeError,
-// *policyapply.PartialWriteError.
+// *CreateMovedError, *CreatePendingError, policyapply.ErrNoReceivedInForce, *NotUnderPolicyError, *CreateSizeError,
+// *policyapply.PartialWriteError, *PushError (a failure after the push began) and *LedgerUpdateError (the push was
+// proved, the ledger update failed). Any other error from write came before the push: nothing was pushed.
 func (s *Session) ReissueEndpoint(ctx context.Context, addr string, gen uint64, run func(ctx context.Context, scoped func(context.Context) (nkeys.KeyPair, error), write ReissueWriteFunc) error) (ReissueEndpointResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -118,11 +152,11 @@ func reissueEndpoint(ctx context.Context, d reissueDeps, sender string, gen uint
 		}
 	}
 	if !inForce {
-		return ReissueEndpointResult{}, fmt.Errorf("endpoint %s is not under the policy in force: it has no scoped key", sender)
+		return ReissueEndpointResult{}, &NotUnderPolicyError{Sender: sender}
 	}
 	probe, err := d.Keys.EndpointKey(sender, false)
 	if err != nil {
-		return ReissueEndpointResult{}, fmt.Errorf("endpoint %s is not under the policy in force: it has no scoped key (%v)", sender, err)
+		return ReissueEndpointResult{}, &NotUnderPolicyError{Sender: sender, Err: err}
 	}
 	probe.Wipe()
 
@@ -146,12 +180,24 @@ func reissueEndpoint(ctx context.Context, d reissueDeps, sender string, gen uint
 			if errors.As(err, &pe) && pe.URLs == nil {
 				pe.URLs = d.URLs
 			}
+			if pe == nil && w.Token != "" && !w.Done { // the push began
+				return ReissueWritten{}, &PushError{Err: err}
+			}
 			return ReissueWritten{}, err
 		}
-		// On a rerun (Done) the record in force and its JWT are kept.
-		if !w.Done {
+		// w.Token is the record pushed, or, on a rerun (Done), the one the servers agree on. A rerun still repairs the
+		// ledger when an earlier run was stopped before it replaced the record in force.
+		replace := !w.Done
+		if w.Done {
+			inJWT, err := d.Ledger.InForceJWT()
+			if err != nil {
+				return ReissueWritten{}, &LedgerUpdateError{Err: err}
+			}
+			replace = inJWT != w.Token
+		}
+		if replace {
 			if err := d.Ledger.ReplaceInForce(ctx, gen, cur, policyapply.InForceDetail{JWT: w.Token, ListSet: &inLS, Received: rcv}); err != nil {
-				return ReissueWritten{}, fmt.Errorf("the account was written but the policy record was not updated: %w", err)
+				return ReissueWritten{}, &LedgerUpdateError{Err: err}
 			}
 		}
 		out := ReissueWritten{Proved: w.Proved, Servers: d.Servers, Done: w.Done}

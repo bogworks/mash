@@ -13,8 +13,30 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/jwt/v2"
+
 	"github.com/bogworks/mash/internal/ctlkeys"
 )
+
+// readRevocationTimes is the revocation list of the account JWT the servers hold: user public key -> the time (unix
+// seconds) its revocation covers credentials issued up to.
+func (d *deployment) readRevocationTimes(ctx context.Context, t *testing.T) map[string]int64 {
+	t.Helper()
+	v := d.driver(ctx, t)
+	tok, err := v.res.Lookup(ctx, v.account)
+	if err != nil {
+		t.Fatalf("read the account JWT: %v", err)
+	}
+	ac, err := jwt.DecodeAccountClaims(tok)
+	if err != nil {
+		t.Fatalf("decode the account JWT: %v", err)
+	}
+	m := map[string]int64{}
+	for k, ts := range ac.Revocations {
+		m[k] = ts
+	}
+	return m
+}
 
 // timedReissue runs `mashctl endpoint reissue addr args...` like timedDelete does (no receipt entry of its own; the
 // caller records the ones it chooses) and says how long it took.
@@ -38,15 +60,20 @@ func (d *deployment) timedReissue(ctx context.Context, addr string, args ...stri
 	return result{Out: buf.String(), RC: rc}, took
 }
 
-// Extra coverage for the last sentence of AT-018 and for AT-012 and REQ-010 (not a counted scenario): an endpoint
-// reissued under a policy through the real `mashctl endpoint reissue`. Without the operator key it stops and changes
-// nothing; with it, the new credential is signed by the endpoint's scoped key, the old credential is refused on connect
-// and the new one works, the account gains exactly one revocation (the old user key) and no signing key or template
-// moves, and no other endpoint is disconnected. A reissue with the key the directory already names is refused. The run
-// records how long a reissue takes.
+// Extra coverage for the last sentence of AT-018 and for REQ-010 (not a counted scenario): an endpoint reissued under
+// a policy through the real `mashctl endpoint reissue`. Without the operator key it stops and changes nothing; with it,
+// the new credential is signed by the endpoint's scoped key, the old credential is refused on connect and the new one
+// works, the account gains exactly one revocation (the old user key) and no signing key or template moves, and no other
+// endpoint is disconnected. A MIGRATED endpoint (design), whose key already carries the migration's older revocation, is
+// reissued too: its revocation time is raised, its pre-reissue credential is refused on connect and the new one works.
+// The run records how long a reissue takes.
 //
-// The test makes its own deployment, set up as TestE2EDeleteUnderPolicy sets up its own. design and build stay as they
-// are (build is the bystander); gus is the endpoint reissued.
+// AT-012 is only half shown here: this deployment has no foreign key, template or claim, so the test shows that mash's
+// own keys and templates are unchanged; that a foreign scoped key survives byte for byte is the unit test
+// TestRevokeUserAddsOnlyTheRevocation (internal/policyserve).
+//
+// The test makes its own deployment, set up as TestE2EDeleteUnderPolicy sets up its own. build is the bystander; gus
+// (created under the policy) and design (migrated) are the endpoints reissued.
 func TestE2EReissueUnderPolicy(t *testing.T) {
 	recordExtra(t)
 	d := newDeployment(t, "reissue", t.Cleanup)
@@ -182,7 +209,7 @@ func TestE2EReissueUnderPolicy(t *testing.T) {
 	}
 	note("the generation stamp of the new credential (it equals the generation in force) is covered by the unit tests in internal/policy/engine and cmd/mashctl; this test asserts the issuer, which is what binds the credential to the policy")
 
-	// AT-012: the account changed by one revocation and nothing else.
+	// The account changed by one revocation and nothing else (mash's own keys and templates; no foreign key is present).
 	after := d.readAccount(ctx, t)
 	if !equalKeys(withGus.keys, after.keys) {
 		t.Errorf("the signing keys or their templates changed by the reissue: %d -> %d keys", len(withGus.keys), len(after.keys))
@@ -214,6 +241,8 @@ func TestE2EReissueUnderPolicy(t *testing.T) {
 	// The old credential (still the copy on the endpoint host) is refused on connect; the new one works.
 	time.Sleep(5 * time.Second) // the server closes the old connection; a reconnect forced on others would show by now
 	tok := token("mail")
+	// refusedAtConnect also passes on a permission refusal of the send; gus could mail design before the reissue, so
+	// here a refusal can only be the old credential's.
 	if rr := d.mail(ctx, gus, design, tok); !refusedAtConnect(rr) {
 		t.Errorf("a connect with %s's old credential was not refused by the server: send exited %d with %q", gus, rr.RC, rr.Out)
 	} else if ok, _ := d.delivered(ctx, t, design, gus, tok); ok {
@@ -242,13 +271,15 @@ func TestE2EReissueUnderPolicy(t *testing.T) {
 	}
 	d.expectMail(ctx, t, design, build)
 
-	// 4. a reissue with the key the directory already names is refused and changes nothing.
+	// 4. a reissue with the key the directory already names is refused and changes nothing. This refusal comes from the
+	// 0.5.x resume check, before any policy code runs: a pre-policy check, not REQ-010 evidence.
 	pubFile := filepath.Join(d.dir, gus+".pub")
 	if err := os.WriteFile(pubFile, []byte(nc.Subject+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	outFile := filepath.Join(d.dir, gus+".join")
 	r = d.policyCtlRaw(ctx, "endpoint", "reissue", gus, "--out", outFile, "--public-key", pubFile)
+	note("pre-policy check (not policy coverage): the refusal below comes from the resume check, before any policy code runs")
 	wantOut(t, "reissue "+gus+" with its current public key", r, 1, "nothing would be rotated")
 	if _, err := os.Stat(outFile); err == nil {
 		t.Errorf("a join file was written by the refused reissue: %s", outFile)
@@ -260,7 +291,65 @@ func TestE2EReissueUnderPolicy(t *testing.T) {
 		step(t, "the key_unchanged refusal changed nothing: jti %s, %d signing keys, %d revocations", last.jti, len(last.keys), len(revAfter))
 	}
 
-	// 5. one server down.
+	// 5. a migrated endpoint: design's key already carries the migration's revocation, timed before the credential in use.
+	// The reissue must raise that revocation (a revocation covers only credentials issued up to its time), or the
+	// migrated credential would keep working.
+	designOld, err := os.ReadFile(filepath.Join(d.mash, design+".creds"))
+	if err != nil {
+		t.Fatalf("no creds file for %s on the administrator host: %v", design, err)
+	}
+	dc, err := credsClaims(designOld)
+	if err != nil {
+		t.Fatalf("decode %s's creds: %v", design, err)
+	}
+	designUser := dc.Subject
+	timesBefore := d.readRevocationTimes(ctx, t)
+	if _, had := timesBefore[designUser]; !had {
+		t.Fatalf("the migrated user key %s of %s has no revocation before the reissue; the migration should have added one", designUser, design)
+	}
+	step(t, "%s is migrated: its user key %s is already revoked at %d, before its credential in use", design, designUser, timesBefore[designUser])
+	beforeDesign := d.readAccount(ctx, t)
+	cidsB := d.stableCids(ctx, t, build)
+	r, took = d.timedReissue(ctx, design)
+	recordCommand(d.policyShow("endpoint reissue "+design), r.Out, r.RC)
+	step(t, "reissue of the migrated %s took %s", design, took.Round(time.Millisecond))
+	wantOut(t, "reissue "+design, r, 0, fmt.Sprintf("reissued %s on %d of %d servers; its old key no longer works", design, servers, servers))
+	timesAfter := d.readRevocationTimes(ctx, t)
+	if timesAfter[designUser] <= timesBefore[designUser] {
+		t.Errorf("the revocation of %s's old key was not raised: %d -> %d", design, timesBefore[designUser], timesAfter[designUser])
+	} else {
+		step(t, "the revocation of %s's old key was raised: %d -> %d", design, timesBefore[designUser], timesAfter[designUser])
+	}
+	if len(timesAfter) != len(timesBefore) {
+		t.Errorf("the number of revocations changed: %d -> %d", len(timesBefore), len(timesAfter))
+	}
+	if afterDesign := d.readAccount(ctx, t); !equalKeys(beforeDesign.keys, afterDesign.keys) {
+		t.Errorf("the signing keys or their templates changed by the reissue of %s", design)
+	}
+	time.Sleep(5 * time.Second)
+	tok2 := token("mail")
+	if rr := d.mail(ctx, design, build, tok2); !refusedOnConnect(rr) {
+		t.Errorf("a connect with %s's pre-reissue (migrated) credential was not refused by the server: send exited %d with %q", design, rr.RC, rr.Out)
+	} else if ok, _ := d.delivered(ctx, t, build, design, tok2); ok {
+		t.Errorf("mail sent with %s's migrated credential reached build", design)
+	} else {
+		step(t, "a fresh connect with %s's pre-reissue credential is refused with the server's error (exit %d); nothing reached build", design, rr.RC)
+		note("send with the pre-reissue credential:\n```\n%s\n```", rr.Out)
+	}
+	d.stopServe(design)
+	if err := d.ep.putFile(ctx, filepath.Join(d.mash, design+".creds"), d.epCreds(design), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d.startServe(ctx, t, design)
+	d.waitOnline(ctx, t, design)
+	d.expectMail(ctx, t, design, build)
+	d.expectMail(ctx, t, build, design)
+	step(t, "%s connects and sends with the new credential", design)
+	if got := d.stableCids(ctx, t, build); !slices.Equal(got[build], cidsB[build]) {
+		t.Errorf("build was reconnected by the reissue of %s: %v -> %v", design, cidsB[build], got[build])
+	}
+
+	// 6. one server down.
 	t.Run("one server down", func(t *testing.T) {
 		reason := fmt.Sprintf("the deployment has %d NATS server(s) and the harness records the pid of one only: no second server to stop", servers)
 		step(t, "SKIPPED: one server down: %s", reason)

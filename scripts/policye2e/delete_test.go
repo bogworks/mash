@@ -308,10 +308,15 @@ func TestE2EDeleteUnderPolicy(t *testing.T) {
 	})
 }
 
+// refusedOnConnect is the strict form: the send failed with the server's authorization error on connect, not a permission
+// refusal of the send.
+func refusedOnConnect(r result) bool { return r.RC != 0 && authRefusedRE.MatchString(r.Out) }
+
 var authRefusedRE = regexp.MustCompile(`(?i)authori[sz]ation violation|authentication`)
 
 // refusedAtConnect says whether a send result is the server's refusal of the connection (an authorization violation) or
 // of the send (the permission error refused reports): a non-zero exit alone is not enough.
+// It also passes when the send is refused by permission (refused), so a caller must know the sender could send before.
 func refusedAtConnect(r result) bool {
 	return refused(r) || (r.RC != 0 && authRefusedRE.MatchString(r.Out))
 }

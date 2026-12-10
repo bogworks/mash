@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nats-io/nkeys"
 
@@ -88,7 +89,7 @@ func createUnderPolicy(t *testing.T, s *showEnv, name string) (dir, oldPub strin
 }
 
 // errNoScoped is the engine's refusal of an endpoint that is not in the list set in force.
-var errNoScoped = errors.New("endpoint o.g.ref is not under the policy in force: it has no scoped key")
+var errNoScoped error = &engine.NotUnderPolicyError{Sender: "o.g.ref"}
 
 func absent(t *testing.T, paths ...string) {
 	t.Helper()
@@ -251,7 +252,10 @@ func TestReissueUnderPolicyInstallsCredsSignedByTheScopedKey(t *testing.T) {
 	}
 }
 
-func TestReissueUnderPolicyRepeatRunWithOldKeyAlreadyRevokedSaysSo(t *testing.T) {
+// The engine's Done (the old key is already revoked at or after this run's time, so nothing is pushed) still lets the
+// reissue finish and says so. A first run never finds Done for a key that was only just made; here the engine reports it
+// for the rerun of a push that was proved earlier.
+func TestReissueUnderPolicyRerunOfAProvedPushSaysSo(t *testing.T) {
 	s := newShowEnv(t, true)
 	s.state(3, 0, policyapply.StateApplied)
 	dir, _ := createUnderPolicy(t, s, "again")
@@ -283,7 +287,7 @@ func TestReissueUnderPolicyPartialWriteKeepsTheMarkerAndTheStagedKey(t *testing.
 	if code != 1 || out != "" {
 		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, se)
 	}
-	if !strings.HasPrefix(se, "error: "+a.String()+": written to 1 of 3 servers; its old key still works on") {
+	if !strings.HasPrefix(se, "error: "+a.String()+": old key revoked on 1 of 3 servers; it still works on the others\n  tls://a:1  revoked") {
 		t.Errorf("headline: %q", se)
 	}
 	if !strings.Contains(se, "\n  tls://a:1  revoked\n  tls://b:2  write failed: timed out\n  n3  write failed: refused\nhint: when n2, n3 answer, finish it:") {
@@ -325,7 +329,7 @@ func TestReissueUnderPolicyPartialWriteWithMadeKeyKeepsTheStagedKey(t *testing.T
 	fake.writeErr = &policyapply.PartialWriteError{Took: []string{"n1"}, NotTook: map[string]string{"n2": "timed out"}}
 	newJoin := filepath.Join(dir, "mk.join")
 	out, se, code := s.run("endpoint", "reissue", a.String(), "--out", newJoin)
-	if code != 1 || out != "" || !strings.Contains(se, "its old key still works on n2") {
+	if code != 1 || out != "" || !strings.Contains(se, "old key revoked on 1 of 2 servers; it still works on the others") {
 		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, se)
 	}
 	if _, err := os.Lstat(newJoin + ".pending"); err != nil {
@@ -354,7 +358,7 @@ func TestReissueUnderPolicyRefusalsLeaveNothingStaged(t *testing.T) {
 	}{
 		{"not in the list set", func(f *fakeReissueEngine) {
 			f.pre = errNoScoped
-		}, "error: o.g.ref: endpoint o.g.ref is not under the policy in force: it has no scoped key"},
+		}, "not applied: o.g.ref is not under the policy in force: it has no scoped key; nothing was changed\nhint: mashctl policy show"},
 		{"pending", func(f *fakeReissueEngine) { f.pre = &engine.CreatePendingError{Generation: 4} },
 			"not applied: o.g.ref: generation 4 is pending, not on every server;"},
 		{"moved", func(f *fakeReissueEngine) { f.pre = &engine.CreateMovedError{Expected: 3, Now: 4} },
@@ -408,12 +412,12 @@ func TestReissueUnderPolicyOfAnEndpointNotInTheListSetStagesNothing(t *testing.T
 	s.state(3, 0, policyapply.StateApplied)
 	s.seed(ad("legacy"))
 	fake, calls := fakeReissue(t, s, true)
-	fake.pre = errors.New("endpoint o.g.legacy is not under the policy in force: it has no scoped key")
+	fake.pre = &engine.NotUnderPolicyError{Sender: "o.g.legacy"}
 	creds := s.creds(ad("legacy"))
 	before, _ := os.ReadFile(creds)
 	recs := s.records()
 	out, se, code := s.run("endpoint", "reissue", "o.g.legacy")
-	if code != 1 || out != "" || !strings.HasPrefix(se, "error: o.g.legacy: endpoint o.g.legacy is not under the policy in force") {
+	if code != 1 || out != "" || strings.Join(strings.Fields(se), " ") != "not applied: o.g.legacy is not under the policy in force: it has no scoped key; nothing was changed hint: mashctl policy show" {
 		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, se)
 	}
 	if len(*calls) != 0 {
@@ -453,5 +457,111 @@ func TestReissueUnderPolicyWipesTheScopedKeys(t *testing.T) {
 		if got, err := kp.Seed(); err == nil && string(got) == string(live) {
 			t.Error("a scoped key was not wiped")
 		}
+	}
+}
+
+// The headline of a partial write is one line of 80 columns or less, and no line is longer, with long server URLs.
+func TestReissueUnderPolicyPartialWriteFoldsAt80Columns(t *testing.T) {
+	rawErr(t)
+	s := newShowEnv(t, true)
+	s.state(3, 0, policyapply.StateApplied)
+	dir, _ := createUnderPolicy(t, s, "wide")
+	fake, _ := fakeReissue(t, s, false)
+	a := ad("wide")
+	long := "tls://nats-server-with-a-very-long-host-name.east.example.internal:4222"
+	fake.writeErr = &policyapply.PartialWriteError{
+		Took:    []string{"nats-east-1"},
+		NotTook: map[string]string{"nats-east-2": "timed out after thirty seconds waiting for the answer", "nats-west-1": "refused"},
+		URLs:    map[string]string{"nats-east-1": long, "nats-east-2": long + "2", "nats-west-1": long + "3"},
+	}
+	_, se, code := s.run("endpoint", "reissue", a.String(), "--out", filepath.Join(dir, "w.join"))
+	if code != 1 {
+		t.Fatalf("exit %d, stderr %q", code, se)
+	}
+	lines := strings.Split(strings.TrimRight(se, "\n"), "\n")
+	if want := "error: " + a.String() + ": old key revoked on 1 of 3 servers; it still works on the others"; lines[0] != want || len(want) > 80 {
+		t.Errorf("headline %q (%d columns)", lines[0], len(lines[0]))
+	}
+	for _, l := range lines {
+		if strings.HasPrefix(l, "  mashctl ") { // the command to type stands whole on a line of its own
+			continue
+		}
+		if n := utf8.RuneCountInString(l); n > 80 {
+			t.Errorf("%d columns: %q", n, l)
+		}
+	}
+	if flat := strings.Join(strings.Fields(se), " "); !strings.Contains(flat, long+" revoked") || !strings.Contains(flat, long+"2 write failed: timed out") {
+		t.Errorf("rows missing:\n%s", se)
+	}
+}
+
+// A failure of the policy record update after a proved push keeps the marker and says the old key is revoked everywhere;
+// a failure of the write before the push removes what this run staged. The rerun finishes either.
+func TestReissueUnderPolicyLedgerFailureKeepsWhatWasStaged(t *testing.T) {
+	for _, mode := range []string{"public key", "made here"} {
+		t.Run(mode, func(t *testing.T) {
+			rawErr(t)
+			s := newShowEnv(t, true)
+			s.state(3, 0, policyapply.StateApplied)
+			dir, oldPub := createUnderPolicy(t, s, "led")
+			fake, _ := fakeReissue(t, s, false)
+			a := ad("led")
+			fake.writeErr = &engine.LedgerUpdateError{Err: errors.New("kv down")}
+			newJoin := filepath.Join(dir, "new.join")
+			args := []string{"endpoint", "reissue", a.String(), "--out", newJoin}
+			if mode == "public key" {
+				_, newFile, _ := epKey(t, dir, "new")
+				args = append(args, "--public-key", newFile)
+			}
+			out, se, code := s.run(args...)
+			flat := strings.Join(strings.Fields(se), " ")
+			if code != 1 || out != "" || !strings.Contains(flat, "the old key is revoked on every server but the policy record was not updated; run the command again") || strings.Contains(flat, "nothing was changed") {
+				t.Fatalf("exit %d, stdout %q, stderr %q", code, out, se)
+			}
+			if _, err := os.Lstat(newJoin + ".pending"); err != nil {
+				t.Errorf("the marker or staged key was not kept: %v", err)
+			}
+			if rec, _ := s.record(a); rec.User != oldPub {
+				t.Errorf("the directory moved to %s", rec.User)
+			}
+			fake.writeErr = nil
+			if out, se, code = s.run(args...); code != 0 {
+				t.Fatalf("rerun: exit %d, stdout %q, stderr %q", code, out, se)
+			}
+		})
+	}
+}
+
+// Failures of the write that came before the push (a refusal of the issuer, servers that disagree) remove the marker or
+// the staged key; a PushError (the push began) keeps it.
+func TestReissueUnderPolicyWriteFailuresBeforeAndAfterThePush(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		kept bool
+	}{
+		{"servers disagree", errors.New("the servers hold different records: the key is not proved on every server, so nothing is written"), false},
+		{"another key", errors.New("the account carries another key for endpoint o.g.x, which is not this endpoint's: it is left as it is"), false},
+		{"push failed", &engine.PushError{Err: errors.New("push: connection reset")}, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			rawErr(t)
+			s := newShowEnv(t, true)
+			s.state(3, 0, policyapply.StateApplied)
+			dir, _ := createUnderPolicy(t, s, "bp")
+			fake, _ := fakeReissue(t, s, false)
+			fake.writeErr = c.err
+			newJoin := filepath.Join(dir, "new.join")
+			_, newFile, _ := epKey(t, dir, "new")
+			_, se, code := s.run("endpoint", "reissue", ad("bp").String(), "--out", newJoin, "--public-key", newFile)
+			if code != 1 {
+				t.Fatalf("exit %d, stderr %q", code, se)
+			}
+			_, err := os.Lstat(newJoin + ".pending")
+			if c.kept != (err == nil) {
+				t.Errorf("marker kept %v, want %v", err == nil, c.kept)
+			}
+		})
 	}
 }

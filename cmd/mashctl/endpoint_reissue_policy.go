@@ -95,24 +95,17 @@ func policyReissueRun(ctx context.Context, cfg config.Config, env func(string) s
 	return nil, nil, policyReissueError(addr, derr, again)
 }
 
-// policyReissueNothingPushed is true for a failure that pushed nothing to any server, so a rotation marker or a key
-// staged by this run is not needed by a rerun.
+// policyReissueNothingPushed is true for a write failure that pushed nothing to any server, so a rotation marker or a
+// key staged by this run is not needed by a rerun. The engine marks every failure that came after the push began
+// (PartialWriteError, PushError) and the one after the proof (LedgerUpdateError); any other failure of the write
+// came before the push.
 func policyReissueNothingPushed(err error) bool {
 	var (
 		pe *policyapply.PartialWriteError
-		se *engine.CreateSizeError
-		mv *engine.CreateMovedError
-		pd *engine.CreatePendingError
-		tc *listset.TemplateChangeError
+		pu *engine.PushError
+		le *engine.LedgerUpdateError
 	)
-	switch {
-	case errors.As(err, &pe):
-		return false
-	case errors.As(err, &se), errors.Is(err, policyapply.ErrValueTooLarge), errors.As(err, &mv), errors.As(err, &pd),
-		errors.Is(err, policyapply.ErrNoReceivedInForce), errors.As(err, &tc):
-		return true
-	}
-	return false
+	return !errors.As(err, &pe) && !errors.As(err, &pu) && !errors.As(err, &le)
 }
 
 // policyReissueError words a failed account write of a reissue as 3b words the others: a stop that changed nothing
@@ -126,6 +119,8 @@ func policyReissueError(addr sap.Address, err error, again string) error {
 		mv *engine.CreateMovedError
 		pd *engine.CreatePendingError
 		tc *listset.TemplateChangeError
+		np *engine.NotUnderPolicyError
+		le *engine.LedgerUpdateError
 	)
 	switch {
 	case errors.As(err, &pe):
@@ -140,11 +135,8 @@ func policyReissueError(addr sap.Address, err error, again string) error {
 			missed = append(missed, n)
 		}
 		slices.Sort(missed)
-		still := make([]string, len(missed))
-		for i, n := range missed {
-			still[i] = row(n)
-		}
-		lines := []string{fmt.Sprintf("error: %s: %s; its old key still works on %s", name, pe.Error(), strings.Join(still, ", "))}
+		// The headline is one line of at most 80 columns whatever the URLs are; the servers are in the rows.
+		lines := []string{fmt.Sprintf("error: %s: old key revoked on %d of %d servers; it still works on the others", name, len(pe.Took), len(pe.Took)+len(pe.NotTook))}
 		for _, n := range pe.Took {
 			lines = append(lines, "  "+row(n)+"  revoked")
 		}
@@ -165,6 +157,10 @@ func policyReissueError(addr sap.Address, err error, again string) error {
 			hint = prose + "\n  " + again
 		}
 		return &epBare{lines: lines, hint: hint}
+	case errors.As(err, &le):
+		return cliframe.Failf("%s: the old key is revoked on every server but the policy record was not updated; run the command again", name).WithWrap().WithHint(again)
+	case errors.As(err, &np):
+		return &epBare{lines: []string{"not applied: " + name + " is not under the policy in force: it has no scoped key; nothing was changed"}, hint: "mashctl policy show"}
 	case errors.As(err, &se):
 		stop := strings.Split(listset.StopMessage(se.Owner, se.Bytes, se.Limit, name), "\n")
 		return &epBare{lines: stop, hint: "mashctl policy show"}

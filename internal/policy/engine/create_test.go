@@ -65,6 +65,7 @@ type fakeCluster struct {
 	stored    map[string]string
 	notLoaded map[string]bool
 	pushes    int
+	pushErr   error // returned by Push when set
 }
 
 func newFakeCluster(tok string, names ...string) *fakeCluster {
@@ -101,6 +102,9 @@ func (c *fakeCluster) LookupAll(context.Context, string, int) ([]string, error) 
 }
 func (c *fakeCluster) Push(_ context.Context, tok string, _ []string) ([]apply.ServerAck, error) {
 	c.pushes++
+	if c.pushErr != nil {
+		return nil, c.pushErr
+	}
 	var acks []apply.ServerAck
 	for _, n := range c.names {
 		c.applied[n], c.stored[n] = tok, tok
@@ -112,9 +116,10 @@ func (c *fakeCluster) Push(_ context.Context, tok string, _ []string) ([]apply.S
 // lockLedger records the lock state and the replacements of the ledger it wraps.
 type lockLedger struct {
 	policyapply.ReceivedLedger
-	locked   bool
-	locks    int
-	replaced int
+	locked     bool
+	locks      int
+	replaced   int
+	replaceErr error // returned by ReplaceInForce when set
 }
 
 func (l *lockLedger) Lock(ctx context.Context) (func(), error) {
@@ -131,6 +136,9 @@ func (l *lockLedger) ReplaceInForce(ctx context.Context, gen uint64, rec listset
 		return errors.New("ReplaceInForce without the lock")
 	}
 	l.replaced++
+	if l.replaceErr != nil {
+		return l.replaceErr
+	}
 	return l.ReceivedLedger.ReplaceInForce(ctx, gen, rec, d)
 }
 

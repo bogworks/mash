@@ -155,8 +155,8 @@ func DeleteEndpoint(ctx context.Context, in DeleteEndpointInput) (EndpointWritte
 type UserRevoker interface {
 	BaseReader
 	// RevokeUser returns the signed account record that revokes the user's key (the endpoint sender's), everything
-	// else unchanged. done is true, with tok the agreed record's token, when the agreed record already revokes it:
-	// nothing is signed.
+	// else unchanged. done is true, with tok the agreed record's token, when the agreed record already revokes it at
+	// or after at: nothing is signed. An older revocation (a migrated key carries one) is raised to at and pushed.
 	RevokeUser(ctx context.Context, sender, user string, at time.Time) (tok string, done bool, err error)
 }
 

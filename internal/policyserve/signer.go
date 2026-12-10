@@ -409,8 +409,10 @@ func (s *Issuer) RemoveEndpoint(ctx context.Context, sender, user string, at tim
 // has none, and its reissue is refused. A key of the same role under another public key is an error; it is never
 // touched. It sets the applied record SignedFrom reports.
 //
-// done is true, and tok is the account JWT the servers agree on, when user is already revoked at any time (a later
-// revocation is never lowered): a rerun after a write that was proved signs nothing.
+// done is true, and tok is the account JWT the servers agree on, only when user is already revoked at a time at or
+// after at: a revocation covers only credentials issued up to its time, so an older one (a migrated key carries one)
+// is raised to at and pushed, and a later one is never lowered. A rerun after a proved push has a later at, so it
+// pushes the raised revocation again: the same key entry, no growth.
 func (s *Issuer) RevokeUser(ctx context.Context, sender, user string, at time.Time) (tok string, done bool, err error) {
 	if s.Owner == "" || !strings.HasPrefix(sender, s.Owner+".") {
 		return "", false, fmt.Errorf("endpoint %q is not an endpoint of owner %q", sender, s.Owner)
@@ -450,7 +452,7 @@ func (s *Issuer) RevokeUser(ctx context.Context, sender, user string, at time.Ti
 	if !found {
 		return "", false, fmt.Errorf("endpoint %s has no scoped key in the account", sender)
 	}
-	if _, revoked := base.Revocations[user]; revoked {
+	if ts, revoked := base.Revocations[user]; revoked && ts >= at.Unix() {
 		if s.Mixed() {
 			return "", false, errors.New("the servers hold different records: the key is not proved on every server, so nothing is written")
 		}
