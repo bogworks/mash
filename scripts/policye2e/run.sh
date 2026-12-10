@@ -21,7 +21,10 @@
 #   E2E_GO_BIN         a directory holding go, put on PATH when go is not already there (default /usr/local/go/bin);
 #                      build, all, and run without a prebuilt $E2E_BIN/policye2e.test need go, else run.sh exits 2
 #   E2E_OLD_BIN        the directory holding the released v0.6.4 mash and mashctl; the AT-008 upgrade test
-#                      (TestE2EUpgradeFromRelease) SKIPS with a message when it is empty
+#                      (TestE2EUpgradeFromRelease) FAILS a full run (E2E_RUN empty
+#                      or selecting it) when it is empty, and skips only when E2E_RUN selects other tests
+#   E2E_OLD_VERSION    the version the released build reports in `mash version` (default v0.6.4); the old build must
+#                      report it and the build under test must not
 #   E2E_RUN            a go test -run pattern, to run some tests only (default: all)
 #   E2E_COMMIT         the commit under test (default: git rev-parse HEAD of this tree)
 #

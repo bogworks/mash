@@ -6,8 +6,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -131,19 +133,41 @@ func (d *deployment) connectWith(ctx context.Context, t *testing.T, raw []byte) 
 	return err
 }
 
+// authRefusedRE matches the server's refusal of a credential (as opposed to a TLS or timeout error).
+var authRefusedRE = regexp.MustCompile(`(?i)authorization violation|authentication`)
+
+func authRefused(err error) bool {
+	return errors.Is(err, nats.ErrAuthorization) || authRefusedRE.MatchString(err.Error())
+}
+
+// expectVersions runs mash version and mashctl version and checks whether each output contains ver (want) or not.
+func (d *deployment) expectVersions(ctx context.Context, t *testing.T, ver string, want bool, label string) {
+	t.Helper()
+	for _, bin := range []string{"mash", "mashctl"} {
+		r := d.admin(ctx, bin, "version")
+		if r.RC != 0 || strings.Contains(r.Out, ver) != want {
+			t.Fatalf("the %s %s version output %q (exit %d): want it to contain %q: %v", label, bin, firstLine(r.Out), r.RC, ver, want)
+		}
+		step(t, "the %s %s reports %s", label, bin, firstLine(r.Out))
+	}
+}
+
 // AT-008: an upgrade from the released v0.6.4 (no policy code) to the policy build changes nothing until a policy is
 // applied; then the migration and a policy work. E2E_OLD_BIN holds the released mash and mashctl.
 func TestE2EUpgradeFromRelease(t *testing.T) {
 	record(t)
 	if cfg.OldBin == "" {
-		t.Skip("E2E_OLD_BIN is empty: set it to the directory holding the released v0.6.4 mash and mashctl to run AT-008")
+		if partial, _ := regexp.MatchString(strings.SplitN(cfg.Run, "/", 2)[0], t.Name()); cfg.Run != "" && !partial {
+			t.Skip("E2E_OLD_BIN is empty and E2E_RUN selects other tests")
+		}
+		t.Fatal("E2E_OLD_BIN is required for AT-008: set it to the directory holding the released mash and mashctl")
 	}
+	note("old version %s (E2E_OLD_VERSION)", cfg.OldVersion)
 	d := newDeploymentBin(t, "upgrade", t.Cleanup, cfg.OldBin)
 	ctx := ctxT(t)
 
 	// the released binaries, and that they carry no policy command
-	d.admin(ctx, "mash", "version")
-	d.admin(ctx, "mashctl", "version")
+	d.expectVersions(ctx, t, cfg.OldVersion, true, "released")
 	polFile := filepath.Join(d.dir, "policy-upgrade.json")
 	if err := os.WriteFile(polFile, groupDoc(devToDev(), nil), 0o600); err != nil {
 		t.Fatal(err)
@@ -205,8 +229,7 @@ func TestE2EUpgradeFromRelease(t *testing.T) {
 	if err := d.ep.putFile(ctx, filepath.Join(d.bin, "mash"), d.epMash, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	d.admin(ctx, "mash", "version")
-	d.admin(ctx, "mashctl", "version")
+	d.expectVersions(ctx, t, cfg.OldVersion, false, "policy build")
 	for _, a := range allEndpoints {
 		d.startServe(ctx, t, a)
 	}
@@ -273,14 +296,21 @@ func TestE2EUpgradeFromRelease(t *testing.T) {
 	for _, a := range acmeEndpoints {
 		d.natsAs(ctx, t, a) // the new credential connects
 		var err error
-		for i := 0; i < 10; i++ {
-			if err = d.connectWith(ctx, t, credBefore[a]); err != nil {
+		deadline := time.Now().Add(30 * time.Second)
+		for {
+			err = d.connectWith(ctx, t, credBefore[a])
+			if err != nil && authRefused(err) {
+				break
+			}
+			if time.Now().After(deadline) {
 				break
 			}
 			time.Sleep(2 * time.Second)
 		}
 		if err == nil {
 			t.Errorf("%s: the old credential still connects after the migration", a)
+		} else if !authRefused(err) {
+			t.Errorf("%s: the old credential was not shown refused by authentication; last error: %v", a, err)
 		}
 	}
 	step(t, "after the migration the new credentials connect and the old acme credentials do not")
