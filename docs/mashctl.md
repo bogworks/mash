@@ -204,6 +204,28 @@ Two `mashctl` machines must not reissue the same endpoint at the same moment. Th
 
 **A killed run** is finished by running the same command again. The new key waits in `<creds file>.pending` (or `<PATH>.pending` with `--out`). A reissue that stopped after the new credentials were written, or could not read the directory record back to confirm them, is finished the same way: it keeps the new key, confirms it and removes the `.pending` file, and does not revoke the new key.
 
+## mashctl endpoint resign
+
+```sh
+mashctl endpoint resign ADDRESS [--wait TIME] [--again] [--dry-run] [--json]
+```
+
+Gives an endpoint a new credential for the key it already has, and cancels the old credential once the endpoint is seen using the new one ([ADR 0218](decisions/0218-a-same-key-re-sign-is-a-standing-mashctl-operation-delivered-to-the-endpoints-inbox.md)). The key does not change, so the endpoint's seed and its place in the directory stay as they are; nothing is written on the endpoint's machine. It needs no policy file and takes the system account credentials, because it reads the connections.
+
+It refuses, and changes nothing, when the endpoint does not exist, is retired or suspended, when its key is revoked, or when the key's issue record is full (64 entries of one key).
+
+The steps, in order:
+
+1. Under the endpoint's name lock (the one `reissue` takes), it reads the key from the directory and the key's issue record.
+2. It signs a new user JWT for the same key, with the endpoint's name and permissions, under the key that signs endpoints today. Its issue time is strictly later than every issue time recorded for the key and than any revocation of the key in the account JWT: the command waits for the clock to pass that time (at most 10 seconds; a later time is refused as a clock error), then reads the issue time back from the token. The issue record gets the entry, tagged `resign`, before anything is sent.
+3. It stores the JWT, alone as the body, in the endpoint's inbox as mail with the headers `Mash-Credential: 1` and `Mash-Kind: fyi`. mashctl has no signing identity of its own, so it publishes over the administrator connection and the message carries no sender: a receiving `mash` labels it `[absent]`, and an endpoint that refuses unverified mail (the default) drops mail with that label before it reaches the session. How a receiver takes a credential from this mail is in ADR 0218. The mail stays in the inbox of an endpoint that is offline.
+4. It waits up to `--wait` (a number of seconds, or a time such as `30s` or `2m`; default 60 seconds, at most 1 hour) for proof: a connection of the endpoint's key whose JWT was signed by the same issuer and issued at the new time, seen in the connection list of the account. It reads every server. The key alone is not proof, because the old credential has the same key.
+5. Only then does it revoke the key in the account JWT on every server, at one second before the new issue time. A JWT issued at or before that time is refused, so the old credential stops working and the new one does not. It first refuses if the key's issue record holds a credential dated after the new one (ADR 0115).
+
+If the endpoint is not seen in time, nothing is revoked and the old credential keeps working. The command says so, with `hint: mashctl endpoint resign ADDRESS`, and exits 1; with `--json` it prints the facts first. Running the same command again finishes it: when the newest entry of the key's record is a `resign` entry that no revocation covers yet, and the inbox is still within its retention, the command does not sign again. It waits for proof of the credential already sent and then revokes, reading that credential from the inbox and proving it by its key, its signer and its issue time; a mail that is not that credential counts as gone, and the command signs again. `--again` signs a new credential in that case instead. With a finished re-sign, or with an entry from a reissue or create, a run signs a new credential. If the revocation fails on some server after proof, the command says the new credential is in use and the old one is not cancelled, and running it again revokes.
+
+On success it prints `Re-signed alice.dev.design; the old credential no longer works`. `--detail` adds the key, the issue time, the cancel time and `servers acknowledged`. `--dry-run` prints `Would re-sign the credential of alice.dev.design` (or `Would finish re-signing ...` when one is waiting) and changes nothing. With `--json` it prints `address`, `key`, `iat`, `signed`, `delivered`, `proved`, `revoked_at` (null when nothing was revoked) and `dry_run`; with `--detail` it adds `servers_acknowledged`.
+
 ## mashctl endpoint delete
 
 ```sh
