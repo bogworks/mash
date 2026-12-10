@@ -122,8 +122,16 @@ type Endpoint struct {
 	// failedLookups remembers, until the time it holds, a sender lookup (name, key) that found no matching record, so a
 	// flood of mail from one unknown signer costs one directory read per poll interval (reloadSender). Guarded by mu.
 	failedLookups map[string]time.Time
-	leaseGone     atomic.Bool
-	runCtx        atomic.Pointer[context.Context] // the Run in progress, see serveCtx
+	// learnedOutside holds the keys reloadSender or learn installed or changed in dir outside the poll, each with the
+	// generation markLearnedOutside gave it (learnGen, which every mark increments). loadDirectory snapshots the keys and
+	// generations before its fetch and, only when it fully succeeded (a load that errors or is partial clears nothing),
+	// deletes a key whose generation is still the snapshotted one; a key learned or marked again during the load keeps
+	// its newer generation and stays marked. The one-message poll (loadDirectoryNewest) does not take a held key in this
+	// set for a replaced message, since the poll never saw that key arrive; it asks for the full load. Guarded by mu.
+	learnedOutside map[string]uint64
+	learnGen       uint64
+	leaseGone      atomic.Bool
+	runCtx         atomic.Pointer[context.Context] // the Run in progress, see serveCtx
 	// loseOwn marks the own lease lost, as the watch or a failed refresh does (set by keepLease).
 	loseOwn func(error)
 	// live is the cache of the ack-time lease check (lease_fence.go).
@@ -136,6 +144,9 @@ type Endpoint struct {
 	dir        map[string]store.Record                            // by name
 	dirRev     map[string]uint64                                  // by name: the KV revision each record in dir was read at (0: unknown); an older read never replaces a newer one. It also holds the revision of the delete marker (or unusable value) of a key that is not in dir, so a read made before the delete is refused. The guard only stops a stale read that was in flight. Revisions are sequences of the directory stream, so they go back when it is restored or recreated: a full load reads a key again that it would refuse, and installs that fresh read even at a lower revision; installDirectoryAt empties dirRev when the stream was recreated
 	dirCreated time.Time                                          // the creation time of the directory stream the revisions in dirRev were read from (zero: not known); a different one means the stream was recreated, and dirRev is reset at once
+	dirGen     map[string]uint64                                  // by name: the mutation generation of the key's last install in dir or dirRev (dirMut at that time); never reset on a recreate, so a reused revision cannot hide a concurrent install
+	dirMut     uint64                                             // the last generation given: one counter for every key, only ever rising
+	dirEpoch   uint64                                             // counts the times the directory stream was found recreated; a load that started in an earlier epoch is not installed
 	byUser     map[string]string                                  // user key -> name
 	freshRead  func(ctx context.Context, key string) recordResult // set only by tests: replaces the read of a key a full load reads again
 	lastSeen   map[string]time.Time                               // by name: the last verified answer to a presence probe

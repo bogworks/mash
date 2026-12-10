@@ -431,7 +431,7 @@ func (e *Endpoint) init(ctx context.Context, opts ClientOptions) error {
 			}
 		}
 		// A record that could not be read is missing from Who() until the poll reads it again.
-		e.installDirectoryAt(got, nil, keysCreated)
+		e.installDirectoryAt(got, nil, keysCreated, nil)
 		return nil
 	}
 	e.learn(got)
@@ -462,6 +462,9 @@ func (e *Endpoint) learn(got map[string]recordResult) {
 			}
 			if old, ok := e.dir[name]; ok && old.User != r.rec.User {
 				delete(e.lastSeen, name) // an answer the old key signed is not presence for the new key
+			}
+			if old, ok := e.dir[name]; !ok || old.User != r.rec.User {
+				e.markLearnedOutside(name) // installed outside the poll: a new key, or a different one
 			}
 			e.dir[name] = r.rec
 			e.setDirRev(name, r.rev)
