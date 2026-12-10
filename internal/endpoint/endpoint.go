@@ -351,11 +351,6 @@ func credsReadError(path string, err error) error {
 	return fmt.Errorf("mash: credentials: %w", err)
 }
 
-func readIdentity(path string) (sap.Identity, error) {
-	id, _, err := readIdentities(path)
-	return id, err
-}
-
 // readIdentities is the identity of the creds file at path in both forms: the legacy one and the SDK one.
 func readIdentities(path string) (sap.Identity, sapsdk.Identity, error) {
 	raw, err := os.ReadFile(path)
