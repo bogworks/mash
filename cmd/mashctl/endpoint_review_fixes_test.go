@@ -95,9 +95,12 @@ func TestJoinFileCAKeepsOnlyCertificates(t *testing.T) {
 	combined := write("c.pem", c1+keyBlock)
 	h.env["MASH_CA"] = combined
 	jf := filepath.Join(dir, "x.join")
+	rawStderr = true // read the folds: the message must be exactly cliframe.Fold of its one line (a short path is left alone, a long one folds) (#2552)
+	t.Cleanup(func() { rawStderr = false })
 	so, se, code := h.run("endpoint", "create", ad("x").String(), "--out", jf)
-	if code != 1 || so != "" || (se != "error: "+combined+" must hold only certificates\n" && se != cliframe.Fold("error: "+combined+" must hold only certificates")+"\n") || len(h.records()) != 0 || !gone(t, jf) { // test fault: the macOS temp path is long and the output folds it (#2472)
-		t.Errorf("command: %d %q %q", code, so, se)
+	want := cliframe.Fold("error: "+combined+" must hold only certificates") + "\n"
+	if code != 1 || so != "" || se != want || len(h.records()) != 0 || !gone(t, jf) {
+		t.Errorf("command: %d %q %q want %q", code, so, se, want)
 	}
 	if strings.Contains(se, string(seed)) {
 		t.Error("the message holds the key")
