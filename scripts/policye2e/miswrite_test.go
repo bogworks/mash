@@ -63,7 +63,7 @@ func TestE2EMisSignedWrite(t *testing.T) {
 		return p
 	}
 	file1 := write("policy1.json", devToDev(), nil)
-	file2 := write("policy2.json", devToDev(), []listset.FileException{{From: design, To: build, Effect: listset.ExceptionDeny}})
+	file2 := write("policy2.json", devToDev(), []listset.FileException{{From: build, To: design, Effect: listset.ExceptionDeny}})
 
 	// 1. a good policy: generation 1 in force.
 	wantOut(t, "apply the first policy", d.policyCtl(ctx, nil, "apply", file1), 0, "applied: generation 1 is in force")
@@ -133,16 +133,18 @@ func TestE2EMisSignedWrite(t *testing.T) {
 	notProved("apply signed by the wrong key")
 	notProved("the same wrong key again")
 
+	// The exception is on build -> design, a pair that has sent no mail: design -> build was mailed above, and an
+	// exception on it would be stopped by the seven-day cutoff guard (AT-006), which would hide what this test shows.
 	// 3. the real key back (the rename replaces the wrong key's file): the rerun repairs it.
 	if err := os.Rename(aside, opKey); err != nil {
 		t.Fatal(err)
 	}
 	wantOut(t, "apply with the real key", d.policyCtl(ctx, nil, "apply", file2), 0, "applied: generation 2 is in force")
 	d.wantShown(ctx, t, 2, 0)
-	d.expectMailRefused(ctx, t, design, build) // the exception
+	d.expectMailRefused(ctx, t, build, design) // the exception
 
 	// 4. after a server restart every endpoint of the account connects, and mail the policy allows is delivered.
 	d.restartNats(ctx, t)
 	d.waitOnline(ctx, t, design, build)
-	d.expectMail(ctx, t, build, design)
+	d.expectMail(ctx, t, design, build)
 }
