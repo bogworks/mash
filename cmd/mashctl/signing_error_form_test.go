@@ -20,12 +20,12 @@ var signingRefusalCases = []struct {
 	hint  string
 }{
 	{"both missing", func(t *testing.T, a *initer, keysDir string) { removeSigningFiles(t, keysDir) },
-		"signing.nk and signing.pub are missing from DIR", "mashctl init --config <file>"},
+		"signing.nk and signing.pub are missing from DIR", "mashctl init --help"},
 	{"pub missing", func(t *testing.T, a *initer, keysDir string) {
 		if err := os.Remove(filepath.Join(keysDir, "signing.pub")); err != nil {
 			t.Fatal(err)
 		}
-	}, "signing.pub is missing from DIR", "mashctl init --config <file>"},
+	}, "signing.pub is missing from DIR", "mashctl init --help"},
 	{"record mismatch", func(t *testing.T, a *initer, keysDir string) {
 		cfgDir := a.env["MASH_CONFIG_DIR"]
 		pub, raw := configSigningPub(t, cfgDir)
@@ -101,7 +101,7 @@ func TestInitSigningRefusalForm(t *testing.T) {
 	defer func() { a.env["HOME"] = home }()
 	delete(a.vals, "signing_key")
 	_, errb, code := a.init()
-	want := "error: signing.nk and signing.pub are missing from ~/" + filepath.Base(a.env["MASH_KEYS_DIR"]) + "\nhint: mashctl init --config <file>\n"
+	want := "error: signing.nk and signing.pub are missing from ~/" + filepath.Base(a.env["MASH_KEYS_DIR"]) + "\nhint: mashctl init --help\n"
 	if code != 1 || errb != want {
 		t.Fatalf("exit %d, stderr %q, want %q", code, errb, want)
 	}

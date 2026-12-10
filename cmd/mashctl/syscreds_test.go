@@ -207,7 +207,7 @@ func TestSysCredsPathIsConfigJSONOnly(t *testing.T) {
 	}
 	_, err := sysCredsPath("", noEnv, config.Config{})
 	var ce *cliframe.Error
-	if !errors.As(err, &ce) || ce.Msg != "no system account credentials" || ce.Hint != "mashctl init --config <file>" {
+	if !errors.As(err, &ce) || ce.Msg != "no system account credentials" || ce.Hint != "mashctl init --help" {
 		t.Errorf("no creds: %#v", err)
 	}
 }

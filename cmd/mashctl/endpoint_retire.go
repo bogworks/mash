@@ -82,6 +82,9 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 	if err != nil {
 		return retireResult{}, failErr(err)
 	}
+	if e := notSetUpErr(cfg, true); e != nil {
+		return retireResult{}, e
+	}
 	servers := serverCount(cfg)
 	credsPath, credsErr := credsFileFor(cfg, addr)
 	if credsErr != nil {
