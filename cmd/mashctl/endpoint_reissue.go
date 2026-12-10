@@ -416,6 +416,19 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 			return "", 0, &epFail{refused: true, code: "future_issued", detail: err.Error()}
 		}
 	}
+	// The generation of the policy in force is read once, before anything is written: no marker, no staged key.
+	gen, gerr := policyGenerationInForce(r.ctx, r.cfg, r.env, r.adm)
+	if errors.Is(gerr, errPolicyBucketUnset) {
+		return "", 0, &epFail{code: "server", wrap: true, detail: gerr.Error()}
+	}
+	if gerr != nil {
+		return "", 0, &epFail{code: "server", wrap: true, detail: "cannot read the policy in force: " + admin.RewordUnavailable(config.Clean(gerr.Error())) + "; nothing was changed"}
+	}
+	// Reissue signs with the scoped key and revokes the old user key under a policy: not built yet (REQ-010, a later
+	// change). It stops here, before a marker is written or a key is staged.
+	if gen > 0 {
+		return "", 0, &epFail{code: "policy", detail: "reissue under a policy is not built yet"}
+	}
 	marker := outPath + ".pending"
 	if !makeKey && !resume {
 		// The rotation is recorded before the directory moves, and removed only after the JWT is written: a run stopped
@@ -436,7 +449,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		}
 	}
 	acked := 0
-	deps := enroll.Deps{Keys: r.keys, Admin: r.adm, Account: r.acct,
+	deps := enroll.Deps{Keys: r.keys, Admin: r.adm, Account: r.acct, Generation: func(context.Context) (int, error) { return gen, nil },
 		Revoke: func(ctx context.Context, u string) error {
 			if epBeforeRevokeCheck != nil {
 				epBeforeRevokeCheck()

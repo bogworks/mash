@@ -1,0 +1,16 @@
+//go:build !policy
+
+package main
+
+import (
+	"context"
+
+	madmin "github.com/bogworks/mash/internal/admin"
+	"github.com/bogworks/mash/internal/config"
+)
+
+// policyGenerationInForce is 0 in a build without the policy tag: the policy engine is not linked into a release (ADR
+// 0231), so every issue record keeps generation 0.
+func policyGenerationInForce(context.Context, config.Config, func(string) string, *madmin.Admin) (int, error) {
+	return 0, nil
+}
