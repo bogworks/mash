@@ -382,7 +382,7 @@ func doInit(setupPath string, dry, jsonOut, detail bool, env func(string) string
 		return cliframe.Failf("%v (nothing was changed)", err)
 	}
 	unreachable := func() error {
-		return serverFailErr(&natsauth.ServerSilentError{URL: first})
+		return serverFailErr(&natsauth.ServerSilentError{URL: maskURL(cfg.URL)})
 	}
 	tlsOpts := natsauth.TLSOptions(cfg.TLSCA, cfg.TLSCert, cfg.TLSKey)
 	if c, aerr := nats.Connect(cfg.URL, append(slices.Clone(tlsOpts), nats.Name("mashctl-init-probe"), nats.Timeout(connectTimeout), nats.MaxReconnects(0))...); aerr == nil {
