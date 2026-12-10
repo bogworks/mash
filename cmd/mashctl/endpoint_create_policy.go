@@ -40,6 +40,12 @@ var policyCreateConnect = func(ctx context.Context, cfg config.Config) (createEn
 // policyCreateStop is the stop of a create under a policy without the operator key (REQ-010, 3b): nothing is staged
 // and nothing is pushed. nil when the key is in the store.
 func policyCreateStop(cfg config.Config, env func(string) string, ks *ctlkeys.Authority) error {
+	return policyStop("create", cfg, env, ks)
+}
+
+// policyStop is the stop of verb (create or delete) under a policy without the operator key. nil when the key is in the
+// store.
+func policyStop(verb string, cfg config.Config, env func(string) string, ks *ctlkeys.Authority) error {
 	kp, _, err := ks.Operator()
 	if err == nil {
 		kp.Wipe()
@@ -52,7 +58,7 @@ func policyCreateStop(cfg config.Config, env func(string) string, ks *ctlkeys.Au
 	if derr != nil {
 		dir = "the key store"
 	}
-	lines := []string{"not applied: under a policy, create needs the operator key; nothing was changed"}
+	lines := []string{"not applied: under a policy, " + verb + " needs the operator key; nothing was changed"}
 	if where := "  no operator key in " + config.Clean(dir); utf8.RuneCountInString(where) > cliframe.FoldWidth {
 		lines = append(lines, "  no operator key in", "  "+config.Clean(dir))
 	} else {

@@ -108,7 +108,7 @@ func runEndpointDelete(args []string, g cliframe.Global, env func(string) string
 	opts.confirm = func(messages uint64) error { return confirmDelete(prompt, in.addr, messages) }
 	res, err := retireAddress(in.addr, opts, env, lookup, stderr)
 	if err != nil {
-		return cliframe.ReportFold(stdout, stderr, err, in.json)
+		return epReport(stdout, stderr, err, in.json)
 	}
 	name := in.addr.String()
 	if res.planned {
@@ -128,7 +128,11 @@ func runEndpointDelete(args []string, g cliframe.Global, env func(string) string
 		}
 		return 0
 	}
-	fmt.Fprintln(stdout, headName("Deleted endpoint", name))
+	if res.policy != nil {
+		fmt.Fprintf(stdout, "deleted %s on %d of %d servers; its credential no longer works\n", name, res.policy.servers, res.policy.servers)
+	} else {
+		fmt.Fprintln(stdout, headName("Deleted endpoint", name))
+	}
 	if g.Detail {
 		if len(res.proof.Applied) > 0 {
 			fmt.Fprint(stdout, proofLine("proved by applied record", res.proof.Applied))

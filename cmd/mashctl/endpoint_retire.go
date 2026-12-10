@@ -45,6 +45,13 @@ var deprovisionIfUser = (*admin.Admin).DeprovisionIfUser
 // retireRevokeNow is the clock for the revocation time the future-dated creds check compares against; a test replaces it.
 var retireRevokeNow = time.Now
 
+// retirePush pushes the account record that drops the endpoint's user key at the revocation time at. Without a policy it
+// is the revocation of the user key; under one it is the engine's operator-signed write (REQ-010).
+type retirePush func(ctx context.Context, user string, at time.Time) error
+
+// policyDeleted is what the account write of a delete under a policy did.
+type policyDeleted struct{ servers int }
+
 // retireOpts are the choices of one removal.
 type retireOpts struct {
 	dryRun, yes bool
@@ -55,10 +62,11 @@ type retireOpts struct {
 
 // retireResult is what one removal did.
 type retireResult struct {
-	planned   bool        // --dry-run: nothing was changed
-	messages  uint64      // the messages the inbox held when the removal began
-	renamedTo string      // where the creds file was put aside, when it was
-	proof     revokeProof // the servers the key revocation was proved on
+	planned   bool           // --dry-run: nothing was changed
+	messages  uint64         // the messages the inbox held when the removal began
+	renamedTo string         // where the creds file was put aside, when it was
+	proof     revokeProof    // the servers the key revocation was proved on
+	policy    *policyDeleted // set when the account write ran under a policy
 }
 
 // plainMsg drops the program prefix the libraries put on a message.
@@ -136,6 +144,22 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 		res.planned = true
 		return res, nil
 	}
+	// The generation of the policy in force is read once, before anything is asked or touched. Under a policy the
+	// operator key writes the account, and its absence stops here.
+	gen := 0
+	if user != "" {
+		var gerr error
+		if gen, gerr = policyGenerationInForce(ctx, cfg, env, adm); errors.Is(gerr, errPolicyBucketUnset) {
+			return retireResult{}, epErrOf(addr, "server", gerr.Error()).WithWrap()
+		} else if gerr != nil {
+			return retireResult{}, epErrOf(addr, "server", "cannot read the policy in force: "+admin.RewordUnavailable(config.Clean(gerr.Error()))+"; nothing was changed").WithWrap()
+		}
+		if gen > 0 {
+			if err := policyDeleteStop(cfg, env); err != nil {
+				return retireResult{}, err
+			}
+		}
+	}
 	if !opts.yes {
 		if err := opts.confirm(res.messages); err != nil {
 			return retireResult{}, err
@@ -152,6 +176,11 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 		// The user key is revoked inside the guarded removal, under the name's lock and only for the record it accepts:
 		// a failed revocation removes nothing, a refused removal revokes nothing.
 		var revokeErr, checkErr error
+		// push drops the user key at the revocation time. Under a policy the engine's write replaces it.
+		push := retirePush(func(ctx context.Context, u string, at time.Time) error {
+			_, err := revokeUsers(ctx, cfg, env, servers, []string{u}, &revokeOut, func() time.Time { return at })
+			return err
+		})
 		recorder := adm
 		adm = adm.WithRevoker(func(ctx context.Context, u string) error {
 			if beforeRetireRevoke != nil {
@@ -179,8 +208,7 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 					return fmt.Errorf("creds check: %w", err)
 				}
 			}
-			_, err := revokeUsers(ctx, cfg, env, servers, []string{u}, &revokeOut, func() time.Time { return revokeAt })
-			if err != nil {
+			if err := push(ctx, u, revokeAt); err != nil {
 				revokeErr = err
 				return fmt.Errorf("user key %s...: %w", ctl.ShortKey(u), err)
 			}
@@ -196,8 +224,25 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 		if err := checkServerSet(ctx, cfg, env, servers); err != nil {
 			return retireResult{}, fail("%v; %s", err, ctl.NotRevoked)
 		}
-		if err := deprovisionIfUser(adm, ctx, addr, user); err != nil {
+		var derr error
+		if gen > 0 {
+			// The removal runs inside the engine's write, so the policy lock covers the purge.
+			pd, runErr, perr := policyDeleteRun(ctx, cfg, env, addr, gen, opts.again, func(p retirePush) error {
+				push = p
+				return deprovisionIfUser(adm, ctx, addr, user)
+			})
+			if perr != nil {
+				return retireResult{}, perr
+			}
+			derr, res.policy = runErr, pd
+		} else {
+			derr = deprovisionIfUser(adm, ctx, addr, user)
+		}
+		if err := derr; err != nil {
 			if admin.IsRefusal(err) {
+				if gen > 0 && revokeErr != nil && errors.Is(err, revokeErr) {
+					return retireResult{}, policyDeleteError(addr, revokeErr, opts.again)
+				}
 				if revokeErr != nil && errors.Is(err, revokeErr) && errors.Is(revokeErr, ctlkeys.ErrSigningKeyLost) {
 					return retireResult{}, failErr(revokeErr) // the key store's own error: / hint: lines
 				}
