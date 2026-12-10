@@ -32,6 +32,11 @@ type Deps struct {
 	// A caller that reads the generation once up front passes a closure over that value, so this package never reads
 	// the ledger. A rerun of a killed create stamps the generation in force at the rerun, not at the first run.
 	Generation func(ctx context.Context) (int, error)
+	// Scoped, when non-nil, returns the endpoint's scoped account-signing key; the user credential is then signed with
+	// it (mint.SignScopedUser, for Account) and not with the legacy signer. The caller owns the key and wipes it.
+	// A generation above 0 is stamped only on a credential signed this way: with Scoped nil the stamp is 0 whatever
+	// Generation returns (#2524).
+	Scoped func(ctx context.Context) (nkeys.KeyPair, error)
 }
 
 // The refusal codes. When several apply, Create reports the first of: CodePublicKeyInvalid, CodeKeyRetired,
@@ -91,12 +96,20 @@ func (d Deps) SignUser(addr sap.Address, publicKey string) (string, error) {
 }
 
 // sign is SignUser that also checks the signing account is Deps.Account, before anything is written.
-func (d Deps) sign(addr sap.Address, publicKey string) (string, error) {
+// With Deps.Scoped set it signs a scoped user with that key instead.
+func (d Deps) sign(ctx context.Context, addr sap.Address, publicKey string) (string, error) {
 	if !nkeys.IsValidPublicUserKey(publicKey) {
 		return "", invalidKey()
 	}
 	if err := addr.Validate(); err != nil {
 		return "", fmt.Errorf("enroll: %w", err)
+	}
+	if d.Scoped != nil {
+		kp, err := d.Scoped(ctx)
+		if err != nil {
+			return "", fmt.Errorf("enroll: the scoped signing key: %w", err)
+		}
+		return mint.SignScopedUser(kp, d.Account, addr.String(), publicKey)
 	}
 	tok, acct, err := mint.SignUser(d.Keys, addr, publicKey)
 	if err != nil {
@@ -142,6 +155,9 @@ func (d Deps) record(ctx context.Context, addr sap.Address, publicKey, purpose s
 			return fmt.Errorf("enroll: read the generation of the policy in force: %w", gerr)
 		}
 		gen = g
+	}
+	if d.Scoped == nil {
+		gen = 0 // not signed through a policy, so the credential carries no generation (#2524)
 	}
 	err := d.Admin.RecordIssuedChecked(ctx, store.Issued{PublicKey: publicKey, Address: addr.Flat(), Owner: addr.Owner,
 		Kind: store.IssuedEndpoint, Tags: []string{}, Generation: gen, Purpose: purpose})
@@ -197,7 +213,7 @@ func Create(ctx context.Context, d Deps, r Request) (Result, error) {
 	if _, err := d.checkAddress(ctx, r.Addr, pub); err != nil {
 		return fail(err)
 	}
-	tok, err := d.sign(r.Addr, pub)
+	tok, err := d.sign(ctx, r.Addr, pub)
 	if err != nil {
 		return fail(err)
 	}
@@ -274,7 +290,7 @@ func Reissue(ctx context.Context, d Deps, addr sap.Address, publicKey string) (R
 		if err != nil {
 			return err
 		}
-		if tok, err = d.sign(addr, pub); err != nil {
+		if tok, err = d.sign(ctx, addr, pub); err != nil {
 			return err
 		}
 		if err := d.record(ctx, addr, pub, store.PurposeRotation); err != nil {
