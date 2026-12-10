@@ -435,7 +435,7 @@
      },
      {
       "name": "--after",
-      "description": "Only messages after this number.",
+      "description": "Only messages after this number, oldest first; 0 starts at the oldest. Without it, the latest messages.",
       "arguments": [
        {
         "name": "number",
