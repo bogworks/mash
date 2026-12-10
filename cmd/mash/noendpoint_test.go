@@ -189,16 +189,16 @@ func TestUnknownCommandIsRefusedBeforeTheEndpointLookup(t *testing.T) {
 		}
 		env := map[string]string{"HOME": home, "MASH_SERVER": w.env["a"]["MASH_SERVER"], "MASH_CA": w.e.CAFile}
 		for _, bad := range []string{"key create"} {
-			if r := runMash(env, bad); r.code != 2 || r.errs != "error: unknown command "+strconv.Quote(bad)+"\n" {
+			if r := runMash(env, bad); r.code != 2 || r.errs != "error: unknown command "+strconv.Quote(bad)+"\nhint: mash --help\n" {
 				t.Errorf("%d endpoints, %q: %+v", n, bad, r)
 			}
 		}
 		r := runMash(env, "nonsense")
-		if want := "error: unknown command \"nonsense\"\n"; r.code != 2 || r.out != "" || r.errs != want {
+		if want := "error: unknown command \"nonsense\"\nhint: mash --help\n"; r.code != 2 || r.out != "" || r.errs != want {
 			t.Errorf("%d endpoints: %+v, want %q", n, r, want)
 		}
 		j := runMash(env, "nonsense", "--json")
-		if want := `{"error":"unknown command \"nonsense\""}` + "\n"; j.code != 2 || j.errs != "" || j.out != want {
+		if want := `{"error":"unknown command \"nonsense\"","hint":"mash --help"}` + "\n"; j.code != 2 || j.errs != "" || j.out != want {
 			t.Errorf("%d endpoints --json: %+v, want %q", n, j, want)
 		}
 	}
