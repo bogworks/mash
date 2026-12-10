@@ -70,13 +70,31 @@ func TestE2EMisSignedWrite(t *testing.T) {
 	d.wantShown(ctx, t, 1, 0)
 	d.expectMail(ctx, t, design, build)
 
+	accountToken := func() string {
+		t.Helper()
+		v := d.driver(ctx, t)
+		tok, err := v.res.Lookup(ctx, v.account)
+		if err != nil {
+			t.Fatalf("read the account JWT: %v", err)
+		}
+		return tok
+	}
+	tokBefore := accountToken()
+
 	// 2. the operator key is replaced; the real file is moved aside, never deleted, and put back by cleanup if a failure
 	// stops the test before step 3.
 	c, err := d.loadConfig()
 	if err != nil {
 		t.Fatal(err)
 	}
-	keyDir, err := ctlkeys.DirFor(c, func(string) string { return "" }) // the administrator's env sets no MASH_KEYS_DIR
+	// the key folder mashctl uses: its own environment decides (MASH_KEYS_DIR when the administrator's env sets it)
+	adminEnv := map[string]string{}
+	for _, kv := range d.adminEnv() {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			adminEnv[k] = v
+		}
+	}
+	keyDir, err := ctlkeys.DirFor(c, func(k string) string { return adminEnv[k] })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,6 +150,14 @@ func TestE2EMisSignedWrite(t *testing.T) {
 	}
 	notProved("apply signed by the wrong key")
 	notProved("the same wrong key again")
+	// Nothing reached the server: with the wrong key mashctl stops at its own check of the account record's issuer,
+	// before it signs or pushes anything (the case where the server receives a bad push and the proof then fails is the
+	// unit tests' on the proof logic, internal/policyapply/writeproof_test.go), so the account JWT is byte-identical.
+	if got := accountToken(); got != tokBefore {
+		t.Errorf("the account JWT changed though no wrong-key apply succeeded (%d bytes before, %d after)", len(tokBefore), len(got))
+	} else {
+		step(t, "the account JWT is byte-identical before and after the wrong-key runs")
+	}
 
 	// The exception is on build -> design, a pair that has sent no mail: design -> build was mailed above, and an
 	// exception on it would be stopped by the seven-day cutoff guard (AT-006), which would hide what this test shows.
