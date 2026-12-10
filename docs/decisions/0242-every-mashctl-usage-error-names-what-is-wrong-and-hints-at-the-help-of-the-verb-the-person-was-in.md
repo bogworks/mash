@@ -66,7 +66,7 @@ two things.
 * The endpoint address given as a flag (`--address`, `--addr`, `--name`; the global `--endpoint` is the owner selector, and without an address
   it keeps `error: missing the endpoint address (owner.group.name)`) to a command that takes
   it as an argument: `error: the address is an argument, not a flag`, `hint: mashctl endpoint show acme.demo.bob`,
-  with the address the person gave when it is one, else the example. The hint is the person's own command and never
+  with the address the person gave, and only when it is an endpoint address; with none, or one that is not (and `--name --dry-run` is none: a word that starts with `-` is never the address), the hint is `mashctl endpoint show --help`, never an example address. The hint is the person's own command and never
   more: the flags they typed are kept by name (`--dry-run` always), a flag that takes a value shows `VALUE`, the keys
   of `set` and `unset` are kept (`host=VALUE`; `KEY=VALUE` for a word that is not a key), no value is repeated, and
   `--json` is left out. A malformed address keeps its text only in the positional form.

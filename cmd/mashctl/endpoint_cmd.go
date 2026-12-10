@@ -127,21 +127,27 @@ func (s epSpec) takesAddress() bool { return strings.HasPrefix(s.need, "the endp
 var addressFlags = map[string]bool{"--address": true, "--addr": true, "--name": true}
 
 // addressIsArgument is the error of an address given as an option. The hint is the command with the address in its
-// place, built from the person's own arguments and never more than they typed: the address when it is one (else the
-// one the help uses), the keys of set and unset (KEY when the word is not a key the verb takes, and never a value),
-// every flag of the command by name, and each flag that takes a value with VALUE for it. An argument the command does
-// not know is left out. at is where the address option stands in args.
+// place, only when the value the person gave is an endpoint address (the parser the verbs use): built from their own
+// arguments and never more than they typed, the keys of set and unset (KEY when the word is not a key the verb takes,
+// and never a value), every flag of the command by name, and each flag that takes a value with VALUE for it. An
+// argument the command does not know is left out. When the value is missing or is not an address, the hint is the help
+// of the verb: never an example address, never a command that acts. A word that starts with - is never the value of
+// the address option (it is the next flag, and stays where it is). at is where the option stands in args.
 func addressIsArgument(s epSpec, args []string, at int) error {
-	addr, flagWords := "acme.demo.bob", 1
+	helpHint := "mashctl endpoint " + s.name + " --help"
+	if s.verb != "" {
+		helpHint = "mashctl " + s.verb + " --help"
+	}
+	msg := "the address is an argument, not a flag"
+	addr, flagWords := "", 1
 	if _, v, ok := strings.Cut(args[at], "="); ok {
-		if _, err := sap.ParseAddress(v); err == nil {
-			addr = v
-		}
-	} else if at+1 < len(args) {
+		addr = v
+	} else if at+1 < len(args) && !strings.HasPrefix(args[at+1], "-") {
 		flagWords = 2
-		if _, err := sap.ParseAddress(args[at+1]); err == nil {
-			addr = args[at+1]
-		}
+		addr = args[at+1]
+	}
+	if _, err := sap.ParseAddress(addr); err != nil {
+		return cliframe.Usagef("%s", msg).WithHint(helpHint)
 	}
 	isFlag, isValue := map[string]bool{}, map[string]bool{}
 	for _, f := range s.flags {
@@ -189,7 +195,7 @@ func addressIsArgument(s epSpec, args []string, at int) error {
 		}
 	}
 	hint := append([]string{"mashctl endpoint " + s.name, addr}, keys...)
-	return cliframe.Usagef("the address is an argument, not a flag").WithHint(strings.Join(append(hint, opts...), " "))
+	return cliframe.Usagef("%s", msg).WithHint(strings.Join(append(hint, opts...), " "))
 }
 
 // jsonRequested reports whether args hold --json (bare, or with a value: the flag takes none, and that is the error

@@ -203,8 +203,8 @@ func TestUsageErrorAddressGivenAsAFlag(t *testing.T) {
 				wantUsageError(t, []string{"endpoint", verb, f, addr}, "the address is an argument, not a flag", hint)
 				wantUsageError(t, []string{"endpoint", verb, f + "=" + addr}, "the address is an argument, not a flag", hint)
 				wantUsageError(t, []string{"endpoint", verb, f, "acme.demo.alice"}, "the address is an argument, not a flag", strings.Replace(hint, addr, "acme.demo.alice", 1))
-				// not an address: the example stands in for it, and the value is not echoed
-				wantUsageError(t, []string{"endpoint", verb, f, "sekret"}, "the address is an argument, not a flag", hint)
+				// not an address: the hint is the help of the verb, never an example address, and the value is not echoed
+				wantUsageError(t, []string{"endpoint", verb, f, "sekret"}, "the address is an argument, not a flag", "mashctl endpoint "+verb+" --help")
 			})
 		}
 	}
@@ -217,7 +217,7 @@ func TestUsageErrorAddressGivenAsAFlag(t *testing.T) {
 		t.Errorf("global --endpoint: %d %q", r.code, r.errs)
 	}
 	// a malformed address keeps its text in the positional form only; as a flag the address is not read
-	wantUsageError(t, []string{"endpoint", "show", "--address=bad..addr"}, "the address is an argument, not a flag", "mashctl endpoint show acme.demo.bob")
+	wantUsageError(t, []string{"endpoint", "show", "--address=bad..addr"}, "the address is an argument, not a flag", "mashctl endpoint show --help")
 	if r := confRun(t, "endpoint", "show", "--endpoint=bad..addr"); r.code != 2 || !strings.HasPrefix(r.errs, "error: missing the endpoint address (owner.group.name)\n") {
 		t.Errorf("--endpoint after the verb: %d %q", r.code, r.errs)
 	}
@@ -334,4 +334,29 @@ func TestUsageErrorNegativeNumberAndEmptyKey(t *testing.T) {
 	wantUsageError(t, []string{"endpoint", "inbox", "acme.demo.bob", "--limit", "-1"}, "--limit needs a whole number of 1 or more", "mashctl endpoint inbox --help")
 	wantUsageError(t, []string{"endpoint", "inbox", "acme.demo.bob", "--after", "-1"}, "--after must be a whole number", "mashctl endpoint inbox --help")
 	wantUsageError(t, []string{"endpoint", "set", "acme.demo.bob", "role="}, "role has no value", "mashctl endpoint unset <address> role")
+}
+
+// An address option with no valid address never yields a runnable command: the hint is the help of the verb, with no
+// example address, and a following flag is never taken for the address.
+func TestUsageErrorAddressFlagWithoutAValidAddressHintsAtHelp(t *testing.T) {
+	const msg = "the address is an argument, not a flag"
+	for _, verb := range []string{"delete", "reissue", "create", "set"} {
+		help := "mashctl endpoint " + verb + " --help"
+		wantUsageError(t, []string{"endpoint", verb, "--name=invalid", "--yes"}, msg, help)
+		wantUsageError(t, []string{"endpoint", verb, "--name", "invalid", "--yes", "--dry-run"}, msg, help)
+		wantUsageError(t, []string{"endpoint", verb, "--address"}, msg, help)
+		wantUsageError(t, []string{"endpoint", verb, "--address="}, msg, help)
+		wantUsageError(t, []string{"endpoint", verb, "--name", "--dry-run"}, msg, help)
+		wantUsageError(t, []string{"endpoint", verb, "--addr", "--yes", "--dry-run"}, msg, help)
+		r := confRun(t, "endpoint", verb, "--name", "--dry-run", "--json")
+		if want := `{"error":"` + msg + `","hint":"` + help + `"}` + "\n"; r.code != 2 || r.out != want || r.errs != "" {
+			t.Errorf("%s --name --dry-run --json: %d %q %q, want %q", verb, r.code, r.out, r.errs, want)
+		}
+		r = confRun(t, "endpoint", verb, "--name=invalid", "--json")
+		if want := `{"error":"` + msg + `","hint":"` + help + `"}` + "\n"; r.code != 2 || r.out != want || r.errs != "" {
+			t.Errorf("%s --name=invalid --json: %d %q %q, want %q", verb, r.code, r.out, r.errs, want)
+		}
+	}
+	// a valid address after the option still gives the corrected command, with --dry-run kept
+	wantUsageError(t, []string{"endpoint", "delete", "--name", "a.b.c", "--dry-run"}, msg, "mashctl endpoint delete a.b.c --dry-run")
 }
