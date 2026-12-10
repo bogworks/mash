@@ -5,3 +5,4 @@ self-hosted-runner:
     - rh-gate
     - rh-linux-eph
     - mash-queue
+    - bf2

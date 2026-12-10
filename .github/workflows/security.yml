@@ -1,7 +1,7 @@
 name: security
 # A docs-only pull request skips the work at job level (the changes job, scripts/ci-changes), so govulncheck and codeql
-# still report, as skipped; no workflow-level paths filter, since a required check that never reports stalls the merge
-# queue. A push and the weekly schedule always run, because new advisories appear without any change here. No
+# still report, as skipped (codeql runs on a pull request only in the merge queue); no workflow-level paths filter, since a
+# required check that never reports stalls the merge queue. A push and the weekly schedule always run, because new advisories appear without any change here. No
 # third-party actions: govulncheck runs through `go run` at a pinned version, CodeQL is GitHub's own.
 on:
   push:
@@ -81,10 +81,14 @@ jobs:
   codeql:
     # Code scanning is free on public repositories only; on a private one the upload fails ("Code scanning is not enabled").
     # Skipped only when changes says docs-only; !cancelled() runs it when changes itself failed (fail closed).
+    # Not on every pull request head (ops proposal, mash lead 2026-12-10): on 7-10 Dec it took ~3,650 runner-minutes in 3 days, over half
+    # cancelled, 47 runs at the 30-min timeout on dev1/dev2. It runs on push to main, the weekly schedule and the merge queue (Mergify's
+    # mergify/ branches), so alerts on main still come from every change. It is not a required check, so a skipped PR-head run blocks nothing.
+    # bf2 (Ryzen) runs it in about 1 min against 6 on dev1/dev2 (Opteron).
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' && !github.event.repository.private }}
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' && !github.event.repository.private && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'mergify/')) }}
     timeout-minutes: 30
-    runs-on: [self-hosted, rh-linux]
+    runs-on: [self-hosted, rh-linux, bf2]
     permissions:
       contents: read
       actions: read
