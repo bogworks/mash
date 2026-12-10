@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: proposed; amended by ADR-0240 (the old parser and verifier are removed, not kept as a test oracle)
 date: 2026-11-24
 decision-makers: Randy Bias (mash maintainer; contract 0.6.0 REQ-005)
 ---

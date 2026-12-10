@@ -25,23 +25,21 @@ import (
 // copy of its builder, because the corpus lives in a _test.go file of another package and nothing is exported from
 // non-test code) has two columns:
 //
-//   - old: expectMash, the verdict of mash's lenient parser, as data. It is asserted on the old code only
-//     (TestOldColumnOnTheOldCode), never on this package.
 //   - strict: expectSDK, the verdict of the SDK's parser, plus the class this package gives. It is asserted on this
-//     package's adapter (TestStrictColumn). The ten shapes are the cases where the two columns differ.
+//     package's adapter (TestStrictColumn). The ten shapes are the cases that carry a why: each says what mash's
+//     removed lenient parser read it as (ADR 0240 records that parser as gone and not kept as an oracle).
 //
 // The missing-header control ("no header") is absent in both columns.
 
 type compatCase struct {
-	name       string
-	hdr        string // the Agent-Sender value; empty with noHdr false is an empty value
-	noHdr      bool   // no Agent-Sender header at all
-	extraHdr   string // a second Agent-Sender value
-	subject    string // arrival subject
-	payload    string
-	expectMash sap.Trust // old column
-	expectSDK  sap.Trust // strict column
-	why        string
+	name      string
+	hdr       string // the Agent-Sender value; empty with noHdr false is an empty value
+	noHdr     bool   // no Agent-Sender header at all
+	extraHdr  string // a second Agent-Sender value
+	subject   string // arrival subject
+	payload   string
+	expectSDK sap.Trust // strict column
+	why       string
 }
 
 // values is every Agent-Sender value of the case's message, as a caller of the adapter passes them.
@@ -59,8 +57,7 @@ func (c compatCase) values() []string {
 type compatKit struct {
 	t       *testing.T
 	kp      nkeys.KeyPair
-	old     sap.Identity // the oracle
-	id      Identity     // the adapter's
+	id      Identity // the adapter's
 	account string
 }
 
@@ -76,15 +73,11 @@ func newCompatKit(t *testing.T) compatKit {
 		t.Fatal(err)
 	}
 	seed, _ := usr.Seed()
-	old, err := sap.NewIdentity(seed, apub)
-	if err != nil {
-		t.Fatal(err)
-	}
 	id, err := NewIdentity(seed, apub)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return compatKit{t: t, kp: usr, old: old, id: id, account: apub}
+	return compatKit{t: t, kp: usr, id: id, account: apub}
 }
 
 var compatNow = time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC)
@@ -96,10 +89,10 @@ func oldSignedInput(account, user, subject, ts, nonce string, payload []byte) []
 		ts + "\n" + nonce + "\n" + hex.EncodeToString(sum[:]) + "\n")
 }
 
-// signed is a header from the OLD signer, so the fixtures are what a released mash writes.
+// signed is a header from the adapter's signer, which writes the same bytes the released mash wrote.
 func (k compatKit) signed(subject, payload, name string) string {
 	k.t.Helper()
-	h, err := k.old.Sign(subject, []byte(payload), name, compatNow, "nonce-1")
+	h, err := k.id.Sign(subject, []byte(payload), name, compatNow, "nonce-1")
 	if err != nil {
 		k.t.Fatal(err)
 	}
@@ -109,7 +102,7 @@ func (k compatKit) signed(subject, payload, name string) string {
 // sig signs the given fields as the SAP does, for headers the signer would not produce.
 func (k compatKit) sig(account, sub, ts, nonce, payload string) string {
 	k.t.Helper()
-	b, err := k.kp.Sign(oldSignedInput(account, k.old.User, sub, ts, nonce, []byte(payload)))
+	b, err := k.kp.Sign(oldSignedInput(account, k.id.User, sub, ts, nonce, []byte(payload)))
 	if err != nil {
 		k.t.Fatal(err)
 	}
@@ -122,7 +115,7 @@ func q(s string) string { b, _ := json.Marshal(s); return string(b) }
 func members(ms ...string) string { return "{" + strings.Join(ms, ",") + "}" }
 
 func (k compatKit) base(account, sub, ts, nonce, payload string) []string {
-	return []string{`"v":1`, `"account":` + q(account), `"user":` + q(k.old.User), `"sub":` + q(sub),
+	return []string{`"v":1`, `"account":` + q(account), `"user":` + q(k.id.User), `"sub":` + q(sub),
 		`"ts":` + q(ts), `"nonce":` + q(nonce), `"sig":` + q(k.sig(account, sub, ts, nonce, payload))}
 }
 
@@ -166,67 +159,67 @@ func (k compatKit) cases() []compatCase {
 	}
 	vv := sap.Trust("verified")
 	c := []compatCase{
-		{name: "signed name claude-code", hdr: k.signed(subCC, pay, "claude-code"), subject: subCC, payload: pay, expectMash: vv, expectSDK: vv},
-		{name: "signed name with spaces and unicode", hdr: k.signed(subCC, pay, "Zoë the agent 日本"), subject: subCC, payload: pay, expectMash: vv, expectSDK: vv},
-		{name: "signed no name", hdr: k.signed(subCC, pay, ""), subject: subCC, payload: pay, expectMash: vv, expectSDK: vv},
-		{name: "signed three-token agent subject", hdr: k.signed(sub3, pay, "a-o-n"), subject: sub3, payload: pay, expectMash: vv, expectSDK: vv},
-		{name: "signed empty payload", hdr: k.signed(subCC, "", "x"), subject: subCC, payload: "", expectMash: vv, expectSDK: vv},
-		{name: "account $G", hdr: members(k.base("$G", subCC, ts, nonce, pay)...), subject: subCC, payload: pay, expectMash: vv, expectSDK: vv},
-		{name: "account name form", hdr: members(k.base("acme-corp_1", subCC, ts, nonce, pay)...), subject: subCC, payload: pay, expectMash: vv, expectSDK: vv},
-		{name: "extra unknown members", hdr: std(`"future":{"a":[1,2]}`, `"x":"y"`), subject: subCC, payload: pay, expectMash: vv, expectSDK: vv},
+		{name: "signed name claude-code", hdr: k.signed(subCC, pay, "claude-code"), subject: subCC, payload: pay, expectSDK: vv},
+		{name: "signed name with spaces and unicode", hdr: k.signed(subCC, pay, "Zoë the agent 日本"), subject: subCC, payload: pay, expectSDK: vv},
+		{name: "signed no name", hdr: k.signed(subCC, pay, ""), subject: subCC, payload: pay, expectSDK: vv},
+		{name: "signed three-token agent subject", hdr: k.signed(sub3, pay, "a-o-n"), subject: sub3, payload: pay, expectSDK: vv},
+		{name: "signed empty payload", hdr: k.signed(subCC, "", "x"), subject: subCC, payload: "", expectSDK: vv},
+		{name: "account $G", hdr: members(k.base("$G", subCC, ts, nonce, pay)...), subject: subCC, payload: pay, expectSDK: vv},
+		{name: "account name form", hdr: members(k.base("acme-corp_1", subCC, ts, nonce, pay)...), subject: subCC, payload: pay, expectSDK: vv},
+		{name: "extra unknown members", hdr: std(`"future":{"a":[1,2]}`, `"x":"y"`), subject: subCC, payload: pay, expectSDK: vv},
 
-		{name: "no header", noHdr: true, subject: subCC, payload: pay, expectMash: sap.TrustAbsent, expectSDK: sap.TrustAbsent},
-		{name: "empty header value", hdr: "", subject: subCC, payload: pay, expectMash: sap.TrustAbsent, expectSDK: sap.TrustMalformed,
+		{name: "no header", noHdr: true, subject: subCC, payload: pay, expectSDK: sap.TrustAbsent},
+		{name: "empty header value", hdr: "", subject: subCC, payload: pay, expectSDK: sap.TrustMalformed,
 			why: "an Agent-Sender header present with an empty value: mash reads it as no header, the SDK as not a JSON object"},
-		{name: "claimed, no sig", hdr: unsigned(`"name":"x"`), subject: subCC, payload: pay, expectMash: sap.TrustClaimed, expectSDK: sap.TrustClaimed},
-		{name: "unknown v 2", hdr: strings.Replace(std(), `"v":1`, `"v":2`, 1), subject: subCC, payload: pay, expectMash: sap.TrustAbsent, expectSDK: sap.TrustAbsent},
-		{name: "v as a string", hdr: strings.Replace(std(), `"v":1`, `"v":"1"`, 1), subject: subCC, payload: pay, expectMash: sap.TrustMalformed, expectSDK: sap.TrustMalformed},
-		{name: "v missing", hdr: strings.Replace(std(), `"v":1,`, ``, 1), subject: subCC, payload: pay, expectMash: sap.TrustMalformed, expectSDK: sap.TrustMalformed},
-		{name: "not JSON", hdr: "not json", subject: subCC, payload: pay, expectMash: sap.TrustMalformed, expectSDK: sap.TrustMalformed},
-		{name: "JSON array", hdr: "[1]", subject: subCC, payload: pay, expectMash: sap.TrustMalformed, expectSDK: sap.TrustMalformed},
-		{name: "account missing", hdr: members(`"v":1`, `"user":`+q(k.id.User)), subject: subCC, payload: pay, expectMash: sap.TrustMalformed, expectSDK: sap.TrustMalformed},
-		{name: "user missing", hdr: members(`"v":1`, `"account":`+q(acct)), subject: subCC, payload: pay, expectMash: sap.TrustMalformed, expectSDK: sap.TrustMalformed},
-		{name: "bad user key", hdr: strings.Replace(std(), k.id.User, "UNOTAKEY", 1), subject: subCC, payload: pay, expectMash: sap.TrustMalformed, expectSDK: sap.TrustMalformed},
-		{name: "bad account", hdr: members(k.base("A!bad", subCC, ts, nonce, pay)...), subject: subCC, payload: pay, expectMash: sap.TrustMalformed, expectSDK: sap.TrustMalformed},
-		{name: "NKEY-shaped account with bad CRC", hdr: members(k.base(badCRC(acct), subCC, ts, nonce, pay)...), subject: subCC, payload: pay, expectMash: sap.TrustMalformed, expectSDK: sap.TrustMalformed},
+		{name: "claimed, no sig", hdr: unsigned(`"name":"x"`), subject: subCC, payload: pay, expectSDK: sap.TrustClaimed},
+		{name: "unknown v 2", hdr: strings.Replace(std(), `"v":1`, `"v":2`, 1), subject: subCC, payload: pay, expectSDK: sap.TrustAbsent},
+		{name: "v as a string", hdr: strings.Replace(std(), `"v":1`, `"v":"1"`, 1), subject: subCC, payload: pay, expectSDK: sap.TrustMalformed},
+		{name: "v missing", hdr: strings.Replace(std(), `"v":1,`, ``, 1), subject: subCC, payload: pay, expectSDK: sap.TrustMalformed},
+		{name: "not JSON", hdr: "not json", subject: subCC, payload: pay, expectSDK: sap.TrustMalformed},
+		{name: "JSON array", hdr: "[1]", subject: subCC, payload: pay, expectSDK: sap.TrustMalformed},
+		{name: "account missing", hdr: members(`"v":1`, `"user":`+q(k.id.User)), subject: subCC, payload: pay, expectSDK: sap.TrustMalformed},
+		{name: "user missing", hdr: members(`"v":1`, `"account":`+q(acct)), subject: subCC, payload: pay, expectSDK: sap.TrustMalformed},
+		{name: "bad user key", hdr: strings.Replace(std(), k.id.User, "UNOTAKEY", 1), subject: subCC, payload: pay, expectSDK: sap.TrustMalformed},
+		{name: "bad account", hdr: members(k.base("A!bad", subCC, ts, nonce, pay)...), subject: subCC, payload: pay, expectSDK: sap.TrustMalformed},
+		{name: "NKEY-shaped account with bad CRC", hdr: members(k.base(badCRC(acct), subCC, ts, nonce, pay)...), subject: subCC, payload: pay, expectSDK: sap.TrustMalformed},
 
-		{name: "tampered payload", hdr: std(), subject: subCC, payload: `{"text":"HELLO"}`, expectMash: sap.TrustForged, expectSDK: sap.TrustForged},
-		{name: "wrong sub (signed for another subject)", hdr: members(k.base(acct, "agents.mail.zz.o.n", ts, nonce, pay)...), subject: subCC, payload: pay, expectMash: sap.TrustForged, expectSDK: sap.TrustForged},
-		{name: "arrival subject differs from sub", hdr: std(), subject: "agents.mail.other.o.n", payload: pay, expectMash: sap.TrustForged, expectSDK: sap.TrustForged},
-		{name: "signature valid base64url, wrong length", hdr: strings.Replace(std(), `"sig":"`, `"sig":"AAAA`, 1), subject: subCC, payload: pay, expectMash: sap.TrustForged, expectSDK: sap.TrustMalformed,
+		{name: "tampered payload", hdr: std(), subject: subCC, payload: `{"text":"HELLO"}`, expectSDK: sap.TrustForged},
+		{name: "wrong sub (signed for another subject)", hdr: members(k.base(acct, "agents.mail.zz.o.n", ts, nonce, pay)...), subject: subCC, payload: pay, expectSDK: sap.TrustForged},
+		{name: "arrival subject differs from sub", hdr: std(), subject: "agents.mail.other.o.n", payload: pay, expectSDK: sap.TrustForged},
+		{name: "signature valid base64url, wrong length", hdr: strings.Replace(std(), `"sig":"`, `"sig":"AAAA`, 1), subject: subCC, payload: pay, expectSDK: sap.TrustMalformed,
 			why: "a sig that is base64url but 4 characters over the 86 of 64 bytes: mash only fails the signature check (forged), the SDK rejects the length first (malformed)"},
-		{name: "signature of right form, does not verify", hdr: strings.Replace(std(), k.sig(acct, subCC, ts, nonce, pay), base64.RawURLEncoding.EncodeToString(make([]byte, 64)), 1), subject: subCC, payload: pay, expectMash: sap.TrustForged, expectSDK: sap.TrustForged},
-		{name: "signature not base64", hdr: strings.Replace(std(), `"sig":"`, `"sig":"!!`, 1), subject: subCC, payload: pay, expectMash: sap.TrustForged, expectSDK: sap.TrustMalformed,
+		{name: "signature of right form, does not verify", hdr: strings.Replace(std(), k.sig(acct, subCC, ts, nonce, pay), base64.RawURLEncoding.EncodeToString(make([]byte, 64)), 1), subject: subCC, payload: pay, expectSDK: sap.TrustForged},
+		{name: "signature not base64", hdr: strings.Replace(std(), `"sig":"`, `"sig":"!!`, 1), subject: subCC, payload: pay, expectSDK: sap.TrustMalformed,
 			why: "sig is not base64url: mash forged (verifySig false), SDK malformed"},
-		{name: "wrong signer key", hdr: strings.Replace(std(), k.id.User, otherUser(k.t), 1), subject: subCC, payload: pay, expectMash: sap.TrustForged, expectSDK: sap.TrustForged},
-		{name: "sig present, sub missing", hdr: members(`"v":1`, `"account":`+q(acct), `"user":`+q(k.id.User), `"ts":`+q(ts), `"nonce":`+q(nonce), `"sig":`+q(k.sig(acct, "", ts, nonce, pay))), subject: subCC, payload: pay, expectMash: sap.TrustMalformed, expectSDK: sap.TrustMalformed},
-		{name: "empty sub with sig", hdr: members(k.base(acct, "", ts, nonce, pay)...), subject: subCC, payload: pay, expectMash: sap.TrustMalformed, expectSDK: sap.TrustMalformed},
-		{name: "sig present, nonce missing", hdr: members(`"v":1`, `"account":`+q(acct), `"user":`+q(k.id.User), `"sub":`+q(subCC), `"ts":`+q(ts), `"sig":`+q(k.sig(acct, subCC, ts, "", pay))), subject: subCC, payload: pay, expectMash: sap.TrustMalformed, expectSDK: sap.TrustMalformed},
-		{name: "nonce with a bad character", hdr: members(k.base(acct, subCC, ts, "bad nonce!", pay)...), subject: subCC, payload: pay, expectMash: sap.TrustMalformed, expectSDK: sap.TrustMalformed},
-		{name: "nonce 64 chars", hdr: members(k.base(acct, subCC, ts, strings.Repeat("n", 64), pay)...), subject: subCC, payload: pay, expectMash: vv, expectSDK: vv},
-		{name: "nonce 65 chars", hdr: members(k.base(acct, subCC, ts, strings.Repeat("n", 65), pay)...), subject: subCC, payload: pay, expectMash: sap.TrustMalformed, expectSDK: sap.TrustMalformed},
+		{name: "wrong signer key", hdr: strings.Replace(std(), k.id.User, otherUser(k.t), 1), subject: subCC, payload: pay, expectSDK: sap.TrustForged},
+		{name: "sig present, sub missing", hdr: members(`"v":1`, `"account":`+q(acct), `"user":`+q(k.id.User), `"ts":`+q(ts), `"nonce":`+q(nonce), `"sig":`+q(k.sig(acct, "", ts, nonce, pay))), subject: subCC, payload: pay, expectSDK: sap.TrustMalformed},
+		{name: "empty sub with sig", hdr: members(k.base(acct, "", ts, nonce, pay)...), subject: subCC, payload: pay, expectSDK: sap.TrustMalformed},
+		{name: "sig present, nonce missing", hdr: members(`"v":1`, `"account":`+q(acct), `"user":`+q(k.id.User), `"sub":`+q(subCC), `"ts":`+q(ts), `"sig":`+q(k.sig(acct, subCC, ts, "", pay))), subject: subCC, payload: pay, expectSDK: sap.TrustMalformed},
+		{name: "nonce with a bad character", hdr: members(k.base(acct, subCC, ts, "bad nonce!", pay)...), subject: subCC, payload: pay, expectSDK: sap.TrustMalformed},
+		{name: "nonce 64 chars", hdr: members(k.base(acct, subCC, ts, strings.Repeat("n", 64), pay)...), subject: subCC, payload: pay, expectSDK: vv},
+		{name: "nonce 65 chars", hdr: members(k.base(acct, subCC, ts, strings.Repeat("n", 65), pay)...), subject: subCC, payload: pay, expectSDK: sap.TrustMalformed},
 
-		{name: "ts with fractional seconds and Z", hdr: members(k.base(acct, subCC, "2026-11-15T12:00:00.123Z", nonce, pay)...), subject: subCC, payload: pay, expectMash: vv, expectSDK: vv},
-		{name: "ts with +01:00 offset", hdr: members(k.base(acct, subCC, "2026-11-15T13:00:00+01:00", nonce, pay)...), subject: subCC, payload: pay, expectMash: vv, expectSDK: sap.TrustMalformed,
+		{name: "ts with fractional seconds and Z", hdr: members(k.base(acct, subCC, "2026-11-15T12:00:00.123Z", nonce, pay)...), subject: subCC, payload: pay, expectSDK: vv},
+		{name: "ts with +01:00 offset", hdr: members(k.base(acct, subCC, "2026-11-15T13:00:00+01:00", nonce, pay)...), subject: subCC, payload: pay, expectSDK: sap.TrustMalformed,
 			why: strict + "ts must be UTC with Z; mash accepts any offset"},
-		{name: "ts not RFC3339", hdr: members(k.base(acct, subCC, "yesterday", nonce, pay)...), subject: subCC, payload: pay, expectMash: sap.TrustMalformed, expectSDK: sap.TrustMalformed},
+		{name: "ts not RFC3339", hdr: members(k.base(acct, subCC, "yesterday", nonce, pay)...), subject: subCC, payload: pay, expectSDK: sap.TrustMalformed},
 
-		{name: "duplicate user member", hdr: strings.Replace(std(), `"user":`, `"user":"UXXX","user":`, 1), subject: subCC, payload: pay, expectMash: vv, expectSDK: sap.TrustMalformed,
+		{name: "duplicate user member", hdr: strings.Replace(std(), `"user":`, `"user":"UXXX","user":`, 1), subject: subCC, payload: pay, expectSDK: sap.TrustMalformed,
 			why: strict + "a repeated member name is malformed; mash's map decode keeps the last"},
-		{name: "duplicate name member", hdr: withName(`"name":"a","name":"b"`), subject: subCC, payload: pay, expectMash: vv, expectSDK: sap.TrustMalformed,
+		{name: "duplicate name member", hdr: withName(`"name":"a","name":"b"`), subject: subCC, payload: pay, expectSDK: sap.TrustMalformed,
 			why: strict + "a repeated member name is malformed; mash's map decode keeps the last"},
-		{name: "header over 2048 bytes", hdr: std(`"pad":` + q(strings.Repeat("p", 2100))), subject: subCC, payload: pay, expectMash: vv, expectSDK: sap.TrustMalformed,
+		{name: "header over 2048 bytes", hdr: std(`"pad":` + q(strings.Repeat("p", 2100))), subject: subCC, payload: pay, expectSDK: sap.TrustMalformed,
 			why: strict + "value over 2048 bytes is malformed; mash has no size cap"},
-		{name: "name with a control character", hdr: withName(`"name":"a\u0001b"`), subject: subCC, payload: pay, expectMash: vv, expectSDK: sap.TrustMalformed,
+		{name: "name with a control character", hdr: withName(`"name":"a\u0001b"`), subject: subCC, payload: pay, expectSDK: sap.TrustMalformed,
 			why: strict + "control characters are not allowed in name"},
-		{name: "name of 64 chars", hdr: withName(`"name":` + q(strings.Repeat("n", 64))), subject: subCC, payload: pay, expectMash: vv, expectSDK: vv},
-		{name: "name of 65 chars", hdr: withName(`"name":` + q(strings.Repeat("n", 65))), subject: subCC, payload: pay, expectMash: vv, expectSDK: sap.TrustMalformed,
+		{name: "name of 64 chars", hdr: withName(`"name":` + q(strings.Repeat("n", 64))), subject: subCC, payload: pay, expectSDK: vv},
+		{name: "name of 65 chars", hdr: withName(`"name":` + q(strings.Repeat("n", 65))), subject: subCC, payload: pay, expectSDK: sap.TrustMalformed,
 			why: strict + "name over 64 UTF-16 units"},
-		{name: "name with an unpaired surrogate escape", hdr: withName(`"name":"a\ud800b"`), subject: subCC, payload: pay, expectMash: vv, expectSDK: sap.TrustMalformed,
+		{name: "name with an unpaired surrogate escape", hdr: withName(`"name":"a\ud800b"`), subject: subCC, payload: pay, expectSDK: sap.TrustMalformed,
 			why: strict + "a lone surrogate escape in name"},
-		{name: "sub with a space", hdr: members(k.base(acct, "agents.mail.a b.o.n", ts, nonce, pay)...), subject: "agents.mail.a b.o.n", payload: pay, expectMash: vv, expectSDK: sap.TrustMalformed,
+		{name: "sub with a space", hdr: members(k.base(acct, "agents.mail.a b.o.n", ts, nonce, pay)...), subject: "agents.mail.a b.o.n", payload: pay, expectSDK: sap.TrustMalformed,
 			why: strict + "sub must have the shape of a NATS subject (no whitespace)"},
-		{name: "two Agent-Sender values", hdr: k.signed(subCC, pay, "x"), extraHdr: k.signed(subCC, pay, "y"), subject: subCC, payload: pay, expectMash: vv, expectSDK: sap.TrustMalformed,
+		{name: "two Agent-Sender values", hdr: k.signed(subCC, pay, "x"), extraHdr: k.signed(subCC, pay, "y"), subject: subCC, payload: pay, expectSDK: sap.TrustMalformed,
 			why: "mash reads the first value of the header; the SDK refuses more than one value"},
 	}
 	return c
@@ -302,21 +295,6 @@ func TestCorpusIsTheWholeCorpus(t *testing.T) {
 	}
 }
 
-// TestOldColumnOnTheOldCode asserts the old column on the old verifier only, so the data is known to be the old verdicts.
-func TestOldColumnOnTheOldCode(t *testing.T) {
-	for _, c := range newCompatKit(t).cases() {
-		t.Run(c.name, func(t *testing.T) {
-			first := ""
-			if v := c.values(); len(v) > 0 {
-				first = v[0] // mash read the first value of the header
-			}
-			if _, got := sap.VerifyStored(first, c.subject, []byte(c.payload)); got != c.expectMash {
-				t.Errorf("old verifier %s, old column %s", got, c.expectMash)
-			}
-		})
-	}
-}
-
 // TestStrictColumn drives every fixture through the adapter. The strict column equals the SDK's verdict; the ten
 // shapes are malformed with their class; the missing-header control is absent.
 func TestStrictColumn(t *testing.T) {
@@ -334,20 +312,17 @@ func TestStrictColumn(t *testing.T) {
 			if want := wantStoredClass(c); class != want {
 				t.Errorf("class %q, want %q", class, want)
 			}
-			if c.expectMash != c.expectSDK {
+			if c.why != "" {
 				shape, ok := shapeClass[c.name]
 				if !ok {
-					t.Fatalf("old %s and strict %s differ outside the ten shapes (an eleventh: a contract amendment)", c.expectMash, c.expectSDK)
-				}
-				if c.why == "" {
-					t.Errorf("the columns differ with no why")
+					t.Fatalf("a case with a why outside the ten shapes (an eleventh: a contract amendment)")
 				}
 				if c.expectSDK != sap.TrustMalformed || class != shape {
 					t.Errorf("shape %q must be malformed with its class, got %s %q", shape, c.expectSDK, class)
 				}
 				covered[shape] = true
 			} else if _, ok := shapeClass[c.name]; ok {
-				t.Errorf("a shape case on which the columns agree")
+				t.Errorf("a shape case with no why")
 			}
 		})
 	}
@@ -369,8 +344,8 @@ func TestMissingHeaderControl(t *testing.T) {
 		}
 	}
 	for _, c := range newCompatKit(t).cases() {
-		if c.name == "no header" && (c.expectMash != sap.TrustAbsent || c.expectSDK != sap.TrustAbsent) {
-			t.Fatalf("the control is absent in both columns, got %s and %s", c.expectMash, c.expectSDK)
+		if c.name == "no header" && (c.expectSDK != sap.TrustAbsent) {
+			t.Fatalf("the control is absent, got %s", c.expectSDK)
 		}
 	}
 	if _, class := Classify("s", []string{""}, nil); class != "empty sender header" {
@@ -436,8 +411,60 @@ func TestClassifyHasNoSideEffect(t *testing.T) {
 	}
 }
 
-// TestSignAndIDSigAreByteIdentical: the same inputs through the old signer and the adapter give the same bytes.
-func TestSignAndIDSigAreByteIdentical(t *testing.T) {
+// The known-answer vector is SAP Appendix B.13 (test-only throwaway seed). The header and the id_sig below were
+// captured once from mash's own signer at the commit before it was removed (8346c9ea^, Identity.Sign and
+// Identity.IDSig); the header equals the Appendix B.13 header byte for byte. Ed25519 is deterministic, so the adapter
+// (the SDK's signer) must write exactly these bytes, or headers already issued by released mash would stop matching.
+const (
+	katSeed    = "SUAEJ6GDK6FSSB54LD45Q7W25AW7NUT7MVLBABIR5MIPFUTBW7ZNPK2KYE"
+	katAccount = "AABYLMBR6Q2CDXTLGRQCFA2GP76BGCDF7NZF2OVHH4RQ7L3Y3TZWJDRL"
+	katUser    = "UCDUW5V44EBDBIK2FL4CTNDBQFNGBEZVJHSZGQVKRHASN4AV4IWPB5NT"
+	katSubject = "agents.prompt.demo-agent.alice.example"
+	katPayload = `{"prompt":"hello"}`
+	katNonce   = "nonce-operator-account-signed"
+	katHeader  = `{"v":1,"account":"AABYLMBR6Q2CDXTLGRQCFA2GP76BGCDF7NZF2OVHH4RQ7L3Y3TZWJDRL","user":"UCDUW5V44EBDBIK2FL4CTNDBQFNGBEZVJHSZGQVKRHASN4AV4IWPB5NT","name":"claude-code","sub":"agents.prompt.demo-agent.alice.example","ts":"2026-08-28T12:00:00Z","nonce":"nonce-operator-account-signed","sig":"EPGc0tNF0ZQeBqXUduwUp3zdi33k1AKIXOX-PUPSeY9QtS4V3d2EZLq-fHuPuYkw6Cc3HdVn_jVI58Y_3YBZBw"}`
+	katIDSig   = "kEXg7beIdsGnuuAlMdQlAUVkW7xymjebaFjeyIVEG29-w3KLnZcNjKQiXcJNoM-C1OoUsH64ex3xv2mEC2iDCw"
+)
+
+// TestSignKnownAnswer: the adapter signs a fixed input to the exact released header and id_sig, and the SDK's
+// verifier reads that fixed header as verified. A change to both signing and verifying cannot pass this.
+func TestSignKnownAnswer(t *testing.T) {
+	id, err := NewIdentity([]byte(katSeed), katAccount)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id.User != katUser || id.Account != katAccount {
+		t.Fatalf("identity %s.%s", id.Account, id.User)
+	}
+	ts := time.Date(2026, 8, 28, 12, 0, 0, 0, time.UTC)
+	h, err := id.Sign(katSubject, []byte(katPayload), "claude-code", ts, katNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := h.Encode(); got != katHeader {
+		t.Fatalf("header\n got %s\nwant %s", got, katHeader)
+	}
+	sig, err := id.IDSig("claude-code", "alice", katSubject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sig != katIDSig {
+		t.Fatalf("id_sig\n got %s\nwant %s", sig, katIDSig)
+	}
+	if got, tr := VerifyStored([]string{katHeader}, katSubject, []byte(katPayload)); tr != sap.TrustVerified || got.User != katUser {
+		t.Fatalf("the SDK says %s of the fixed header (%+v)", tr, got)
+	}
+	if !VerifyIDSig(katUser, katAccount, "claude-code", "alice", katSubject, katIDSig) {
+		t.Fatal("the fixed id_sig does not verify")
+	}
+	if VerifyIDSig(katUser, katAccount, "claude-code", "bob", katSubject, katIDSig) {
+		t.Fatal("the fixed id_sig verifies over another owner")
+	}
+}
+
+// TestSignAndIDSigThroughTheAdapter: the adapter's header and id_sig are deterministic for the same inputs, verify
+// through the adapter, and a changed id_sig does not.
+func TestSignAndIDSigThroughTheAdapter(t *testing.T) {
 	k := newCompatKit(t)
 	cases := []struct{ subject, payload, name string }{
 		{"agents.mail.cc.o.n", `{"text":"hello"}`, "claude-code"},
@@ -447,16 +474,16 @@ func TestSignAndIDSigAreByteIdentical(t *testing.T) {
 	}
 	for _, now := range []time.Time{compatNow, compatNow.Add(1234567 * time.Nanosecond), compatNow.Add(-time.Hour)} {
 		for _, c := range cases {
-			want, err := k.old.Sign(c.subject, []byte(c.payload), c.name, now, "nonce-xyz_9")
-			if err != nil {
-				t.Fatal(err)
-			}
 			got, err := k.id.Sign(c.subject, []byte(c.payload), c.name, now, "nonce-xyz_9")
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got != want || got.Encode() != want.Encode() {
-				t.Errorf("header differs:\n old %s\n new %s", want.Encode(), got.Encode())
+			again, err := k.id.Sign(c.subject, []byte(c.payload), c.name, now, "nonce-xyz_9")
+			if err != nil || again != got {
+				t.Errorf("signing is not repeatable:\n %s\n %s (%v)", got.Encode(), again.Encode(), err)
+			}
+			if _, tr := VerifyStored([]string{got.Encode()}, c.subject, []byte(c.payload)); tr != sap.TrustVerified {
+				t.Errorf("the adapter says %s of its own header %s", tr, got.Encode())
 			}
 		}
 	}
@@ -466,9 +493,6 @@ func TestSignAndIDSigAreByteIdentical(t *testing.T) {
 	if a.Nonce == "" || a.Nonce == b.Nonce || len(a.Nonce) > 64 {
 		t.Errorf("nonces %q %q", a.Nonce, b.Nonce)
 	}
-	if _, tr := sap.VerifyStored(a.Encode(), "agents.mail.cc.o.n", nil); tr != sap.TrustVerified {
-		t.Errorf("the old verifier says %s of a header the adapter signed", tr)
-	}
 	if _, tr := VerifyStored([]string{a.Encode()}, "agents.mail.cc.o.n", nil); tr != sap.TrustVerified {
 		t.Errorf("the adapter says %s of its own header", tr)
 	}
@@ -476,37 +500,29 @@ func TestSignAndIDSigAreByteIdentical(t *testing.T) {
 	for _, c := range []struct{ agent, owner, subject string }{
 		{"claude-code", "acme", "agents.prompt.acme.ops.alpha"}, {"", "", ""}, {"日本", "o", "s.t"},
 	} {
-		want, err := k.old.IDSig(c.agent, c.owner, c.subject)
+		got, err := k.id.IDSig(c.agent, c.owner, c.subject)
 		if err != nil {
 			t.Fatal(err)
 		}
-		got, err := k.id.IDSig(c.agent, c.owner, c.subject)
-		if err != nil || got != want {
-			t.Fatalf("id_sig %q, old %q (%v)", got, want, err)
+		if again, err := k.id.IDSig(c.agent, c.owner, c.subject); err != nil || again != got {
+			t.Fatalf("id_sig is not repeatable: %q %q (%v)", got, again, err)
 		}
-		if !VerifyIDSig(k.id.User, k.account, c.agent, c.owner, c.subject, got) ||
-			!sap.VerifyIDSig(k.id.User, k.account, c.agent, c.owner, c.subject, got) {
-			t.Error("id_sig does not verify on both sides")
+		if !VerifyIDSig(k.id.User, k.account, c.agent, c.owner, c.subject, got) {
+			t.Error("id_sig does not verify")
 		}
-		// the verdicts agree on a bad one, too
 		other := otherUser(t)
 		for _, bad := range []struct{ user, acct, agent, sig string }{
 			{other, k.account, c.agent, got}, {k.id.User, k.account, c.agent + "x", got},
 			{k.id.User, k.account + "x", c.agent, got}, {k.id.User, k.account, c.agent, got[:80]}, {k.id.User, k.account, c.agent, "!!"},
 		} {
-			o := sap.VerifyIDSig(bad.user, bad.acct, bad.agent, c.owner, c.subject, bad.sig)
-			n := VerifyIDSig(bad.user, bad.acct, bad.agent, c.owner, c.subject, bad.sig)
-			if o || n {
-				t.Errorf("a bad id_sig verifies: old %v new %v (%+v)", o, n, bad)
+			if VerifyIDSig(bad.user, bad.acct, bad.agent, c.owner, c.subject, bad.sig) {
+				t.Errorf("a bad id_sig verifies (%+v)", bad)
 			}
 		}
 	}
-	if k.id.ID() != k.old.ID() {
-		t.Error("ID differs")
-	}
 }
 
-func TestIdentityFromCredsMatchesTheOld(t *testing.T) {
+func TestIdentityFromCreds(t *testing.T) {
 	k := newCompatKit(t)
 	seed, _ := k.kp.Seed()
 	creds := credsFor(t, k.kp, k.account)
@@ -521,10 +537,12 @@ func TestIdentityFromCredsMatchesTheOld(t *testing.T) {
 	if got.Account != old.Account || got.User != old.User || got.ID() != old.ID() {
 		t.Fatalf("%v vs %v", got, old)
 	}
-	want, _ := old.Sign("agents.mail.cc.o.n", nil, "x", compatNow, "n1")
 	have, err := got.Sign("agents.mail.cc.o.n", nil, "x", compatNow, "n1")
-	if err != nil || have != want {
-		t.Fatalf("%v %v", have, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, tr := VerifyStored([]string{have.Encode()}, "agents.mail.cc.o.n", nil); tr != sap.TrustVerified {
+		t.Fatalf("a header signed from the creds: %s", tr)
 	}
 	if _, err := IdentityFromCredsAt("x.creds", []byte("junk")); err == nil {
 		t.Fatal("junk creds accepted")
@@ -616,7 +634,7 @@ func TestSigningRefusalsMatchTheSDK(t *testing.T) {
 // liveFixture is a verified live request: the header's ts is compatNow.
 func liveFixture(k compatKit, nonce string) (hdr, subject string, payload []byte) {
 	const subj = "agents.prompt.cc.o.n"
-	h, err := k.old.Sign(subj, []byte(`{"prompt":"hi"}`), "alice", compatNow, nonce)
+	h, err := k.id.Sign(subj, []byte(`{"prompt":"hi"}`), "alice", compatNow, nonce)
 	if err != nil {
 		k.t.Fatal(err)
 	}
@@ -859,8 +877,8 @@ func TestSDKNonceSetCaps(t *testing.T) {
 }
 
 // TestEleventhShapeCandidates pins what the adapter does with headers outside the ten shapes on which the SDK's parser
-// and mash's old one also differ. They are NOT in the corpus and NOT among the contract's ten. Each row says the old
-// verdict (asserted on the old code) and the strict one. If any of these is to be refused or accepted otherwise, that is
+// and mash's old one also differed. They are NOT in the corpus and NOT among the contract's ten. Each row says the old
+// verdict (as data; the old verifier is removed) and the strict one, which is asserted. If any of these is to be refused or accepted otherwise, that is
 // a contract amendment.
 func TestEleventhShapeCandidates(t *testing.T) {
 	k := newCompatKit(t)
@@ -895,9 +913,6 @@ func TestEleventhShapeCandidates(t *testing.T) {
 				subject = "agents..n"
 			} else if strings.Contains(c.hdr, `agents.a\u0001.n`) || strings.Contains(c.hdr, "agents.a\x01.n") {
 				subject = "agents.a\x01.n"
-			}
-			if _, got := sap.VerifyStored(c.hdr, subject, []byte(pay)); got != c.old {
-				t.Errorf("old verifier %s, expected %s", got, c.old)
 			}
 			trust, class := Classify(subject, []string{c.hdr}, []byte(pay))
 			if trust != c.strict || class != c.class {
