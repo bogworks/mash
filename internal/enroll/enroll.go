@@ -29,6 +29,8 @@ type Deps struct {
 	Revoke func(ctx context.Context, userPub string) error
 	// Generation, when non-nil, returns the generation of the policy in force; it is stamped on every issue record
 	// this package writes. An error from it fails the issue before anything is recorded. Nil records generation 0.
+	// A caller that reads the generation once up front passes a closure over that value, so this package never reads
+	// the ledger. A rerun of a killed create stamps the generation in force at the rerun, not at the first run.
 	Generation func(ctx context.Context) (int, error)
 }
 

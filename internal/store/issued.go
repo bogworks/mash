@@ -108,7 +108,8 @@ type Issued struct {
 	Owner   string   `json:"owner,omitempty"`
 	Kind    string   `json:"kind"`
 	Tags    []string `json:"tags"`
-	// Generation is the generation of the policy in force when the key was issued; 0 when no policy was in force.
+	// Generation is the generation of the policy in force when the key was issued; 0 when no policy was in force. It
+	// records when the key was issued, not that the credential is bound by that generation's template (REQ-010, PR 2).
 	Generation int `json:"generation"`
 	// IssuedAt is RFC 3339, UTC.
 	IssuedAt string `json:"issued_at"`

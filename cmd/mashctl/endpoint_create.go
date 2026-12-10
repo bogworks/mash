@@ -68,6 +68,7 @@ type epRefusal struct {
 type epFail struct {
 	refused      bool
 	code, detail string
+	wrap         bool   // the message is long prose: wrap it
 	again        bool   // the run did part of its work: the same command finishes it
 	hint         string // a command that helps, when there is one
 }
@@ -105,6 +106,9 @@ func (f *epFail) err(addr sap.Address) *cliframe.Error {
 	e := epErrOf(addr, f.code, f.detail)
 	if f.hint != "" {
 		e = e.WithHint(f.hint)
+	}
+	if f.wrap {
+		e = e.WithWrap()
 	}
 	return e
 }
@@ -465,11 +469,12 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 		skp.Wipe()
 	}
 
-	gen, gerr := generationFor(ctx, cfg, env, adm)
+	// The generation of the policy in force is read once, before anything is staged or recorded.
+	gen, gerr := policyGenerationInForce(ctx, cfg, env, adm)
 	if gerr != nil {
-		return t, epResult{}, epErrOf(addr, "server", "cannot read the policy in force: "+config.Clean(gerr.Error())+"; nothing was changed")
+		return t, epResult{}, epErrOf(addr, "server", "cannot read the policy in force: "+admin.RewordUnavailable(config.Clean(gerr.Error()))+"; nothing was changed").WithWrap()
 	}
-	deps := enroll.Deps{Keys: keys, Admin: adm, Account: acct, Generation: gen}
+	deps := enroll.Deps{Keys: keys, Admin: adm, Account: acct, Generation: func(context.Context) (int, error) { return gen, nil }}
 	var seed []byte
 	madePending := false
 	if t.makeKey {
