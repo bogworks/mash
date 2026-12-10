@@ -5,8 +5,7 @@ decision-makers: Randy Bias (mash maintainer)
 ---
 
 # Every queue entry requires the `medium-dispositions` status, and docs-only heads report success
-
-Superseded by [ADR 0246](0246-only-a-high-or-critical-finding-holds-a-merge-so-the-medium-dispositions-status-no-longer-gates-either-queue.md).
+Superseded by [0246](0246-only-a-high-or-critical-finding-holds-a-merge-so-the-medium-dispositions-status-no-longer-gates-either-queue.md).
 
 Amends: ADR-0157, ADR-0177
 
