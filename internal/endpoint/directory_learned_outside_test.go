@@ -164,3 +164,67 @@ func TestLoadDirectoryPartialLoadKeepsLearnedOutsideMarkers(t *testing.T) {
 		t.Fatalf("learnedOutside holds %d keys after a full load, want 0", n)
 	}
 }
+
+// A key marked again while a full load runs keeps its marker: the load may have read the key before that install,
+// so clearing it would let a flat-count step take the insertion for a replacement (a generation per mark).
+// NEEDS A NATS SERVER (testenv.Start, in process).
+func TestLoadDirectoryKeepsAKeyMarkedAgainDuringTheLoad(t *testing.T) {
+	f := newFixture(t, "a", "b")
+	a := f.client(t, "a")
+	ctx := context.Background()
+	if err := a.loadDirectory(ctx); err != nil {
+		t.Fatal(err)
+	}
+	k := tkey("b")
+	a.mu.Lock()
+	a.markLearnedOutside(k)
+	first := a.learnedOutside[k]
+	a.mu.Unlock()
+
+	var once atomic.Bool
+	setFetchHook(t, func(key string) error {
+		if key == k && once.CompareAndSwap(false, true) {
+			a.mu.Lock()
+			a.markLearnedOutside(k) // reloadSender or learn installs k again while the load runs
+			a.mu.Unlock()
+		}
+		return nil
+	})
+	if err := a.loadDirectory(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !once.Load() {
+		t.Fatal("the load never read b, so the hook did not run")
+	}
+	a.mu.RLock()
+	gen, still := a.learnedOutside[k]
+	a.mu.RUnlock()
+	if !still {
+		t.Fatal("the full load cleared a marker that was set again during the load")
+	}
+	if gen <= first {
+		t.Fatalf("the marker has generation %d, want one above %d", gen, first)
+	}
+
+	role := "reviewer" // a flat-count change of the held key
+	if _, err := f.adm.SetMeta(ctx, taddr("b"), admin.MetaUpdate{Role: &role}); err != nil {
+		t.Fatal(err)
+	}
+	st, err := a.directoryState(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = a.loadDirectoryNewest(ctx, st.LastSeq, false)
+	if err == nil || !strings.Contains(err.Error(), "learned outside the poll") {
+		t.Fatalf("the one-message step returned %v, want the learned-outside error", err)
+	}
+	if err := a.loadDirectory(ctx); err != nil { // the next full load, with no mark during it, clears it
+		t.Fatal(err)
+	}
+	a.mu.RLock()
+	n := len(a.learnedOutside)
+	a.mu.RUnlock()
+	if n != 0 {
+		t.Errorf("learnedOutside holds %d keys after a quiet full load, want 0", n)
+	}
+}
