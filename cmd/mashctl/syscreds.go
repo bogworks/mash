@@ -46,6 +46,9 @@ func connectSys(cfg config.Config, flagVal string, env func(string) string) (*na
 	}
 	tlsReq, _, err := natsauth.RequireTLS(cfg.URL, cfg.SkipEncryption)
 	if err != nil {
+		if serverAddrErr(err) != nil { // typed: the caller says it in the words every verb uses
+			return nil, err
+		}
 		return nil, fmt.Errorf("connect %s with the system account credentials: %v", config.RedactURL(cfg.URL), config.RedactErr(err, cfg.URL))
 	}
 	opts := append(append(natsauth.TLSOptions(cfg.TLSCA, cfg.TLSCert, cfg.TLSKey), tlsReq...),

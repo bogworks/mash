@@ -329,6 +329,9 @@ func openPolicyState(env func(string) string, lookup config.Lookup, openFail fun
 	}
 	adm, ctx, closeAdmin, err := ctl.OpenAdminWith("mashctl policy", cfg, nats.NoReconnect(), nats.IgnoreDiscoveredServers(), nats.Timeout(statusDeadline))
 	if err != nil {
+		if f := serverAddrErr(err); f != nil {
+			return nil, f
+		}
 		return nil, openFail(cfg, err)
 	}
 	fail := func(err error) (*policyState, error) {

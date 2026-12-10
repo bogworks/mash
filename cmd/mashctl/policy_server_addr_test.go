@@ -1,0 +1,54 @@
+//go:build policy
+
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// policy show, plan and apply say a bad or plain server address in the two lines every verb says, in text and in
+// --json, with the exit code of the other verbs, and never in the words of the override.
+func TestPolicyServerAddressSaysWhatIsWrong(t *testing.T) {
+	cases := []addrCase{
+		{"bad address", "foo bar", "error: foo bar is not a server address", "hint: use tls://host:4222"},
+		{"plain nats", "nats://host:4222", "error: nats://host:4222 is not encrypted", "hint: use tls://host:4222"},
+		{"plain, password", "nats://alice:s3cret@host:4222", "error: nats://***@host:4222 is not encrypted", "hint: use tls://host:4222"},
+		{"list names the bad one", "tls://a.example.com:4222,foo bar", "error: foo bar is not a server address", "hint: use tls://host:4222"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newShowEnv(t, true)
+			e.env["MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION"] = ""
+			e.env["MASH_SERVER"] = tc.server
+			file := filepath.Join(t.TempDir(), "policy.json")
+			body := `{ "schema": "mash.groups/1", "owner": "o", "rules": [ { "verbs": ["mail"], "from": "ops", "to": "dev" } ], "exceptions": [] }`
+			if err := os.WriteFile(file, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			for _, args := range [][]string{{"policy", "show"}, {"policy", "plan", file}, {"policy", "apply", file}, {"policy", "apply", file, "--dry-run"}, {"policy", "apply", file, "--expect-generation", "1"}} {
+				want := tc.errLine // the state is read before anything is changed, so no note
+				out, errb, code := e.run(args...)
+				if code != 1 || out != "" {
+					t.Errorf("%v: exit %d, stdout %q\n%s", args, code, out, errb)
+				}
+				if !strings.HasPrefix(unfold(errb), want+"\n"+tc.hint+"\n") || !strings.HasSuffix(errb, tc.hint+"\n") {
+					t.Errorf("%v: stderr\n%s\nwant %q then %q", args, errb, want, tc.hint)
+				}
+				noOverrideWords(t, strings.Join(args, " "), out+errb)
+				jout, jerr, jcode := e.run(append(args, "--json")...)
+				var obj struct{ Error, Hint string }
+				if err := json.Unmarshal([]byte(jout), &obj); err != nil || jcode != 1 {
+					t.Fatalf("%v --json: exit %d, stdout %q, stderr %q: %v", args, jcode, jout, jerr, err)
+				}
+				if obj.Error != strings.TrimPrefix(want, "error: ") || "hint: "+obj.Hint != tc.hint {
+					t.Errorf("%v --json: %+v, want %q and %q", args, obj, want, tc.hint)
+				}
+				noOverrideWords(t, "json "+strings.Join(args, " "), jout+jerr)
+			}
+		})
+	}
+}

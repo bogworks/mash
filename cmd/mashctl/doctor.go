@@ -763,6 +763,9 @@ func signingKeyFinding(ctx context.Context, cfg config.Config, env func(string) 
 	if errors.Is(err, apply.ErrServerHasNoAccountJWT) { // that server's account lists no key
 		return say("the signing key is not listed in the account", "")
 	}
+	if why, hint := serverAddrWords(err); why != "" {
+		return say(why, hint)
+	}
 	if err != nil { // the key cannot be shown listed, so the row does not pass
 		return say("the account could not be read: "+oneLine(admin.RewordUnavailable(err.Error())), "")
 	}
@@ -830,6 +833,10 @@ func doctorKeysRow(rep *doctorReport, ctx context.Context, adm *admin.Admin, cfg
 		return
 	}
 	nc, err := connectSys(cfg, "", env)
+	if why, hint := serverAddrWords(err); why != "" {
+		rep.add("keys", stateFail, why, hint)
+		return
+	}
 	if err != nil {
 		failKeys(err.Error())
 		return

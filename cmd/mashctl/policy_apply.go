@@ -223,6 +223,9 @@ func runPolicyApply(args []string, g cliframe.Global, env func(string) string, l
 	ctx := context.Background()
 	eng, err := policyConnect(ctx, ap.cfg)
 	if err != nil {
+		if f := serverAddrNote(err, "; nothing was changed"); f != nil {
+			return cliframe.Report(stdout, stderr, f, jsonOut)
+		}
 		return cliframe.Report(stdout, stderr, cliframe.Failf("cannot open the policy engine: %s; nothing was changed", config.Clean(err.Error())), jsonOut)
 	}
 	defer eng.Close()
@@ -630,6 +633,9 @@ func runPolicyFinish(dry bool, g cliframe.Global, env func(string) string, looku
 	ctx := context.Background()
 	eng, err := policyConnect(ctx, cfg)
 	if err != nil {
+		if f := serverAddrNote(err, "; nothing was changed"); f != nil {
+			return cliframe.Report(stdout, stderr, f, jsonOut)
+		}
 		return cliframe.Report(stdout, stderr, cliframe.Failf("cannot open the policy engine: %s; nothing was changed", config.Clean(err.Error())), jsonOut)
 	}
 	defer eng.Close()
