@@ -4,6 +4,27 @@ All notable user-facing changes to mash are recorded here. The format follows [K
 
 ## [Unreleased]
 
+## [0.6.5] - 2026-12-11
+
+### Summary
+
+**mash 0.6.5 is a quality release: the full test suite now passes on macOS as well as on Linux.** The one change a person sees is on a Mac. When the server's certificate is not trusted, the error now says how to fix it: set `ca` in the setup file, or `MASH_CA`, to the PEM file of the CA that signed the server's certificate, as it already did on Linux. A release is also no longer published while its macOS tests have failed. Nothing changes in your endpoints, keys or mail, and nothing in it needs a change from you. Every download has a build attestation and the release tag is signed; verify them before you run anything. Known limits are listed under Known issues in the release notes.
+
+### Upgrading
+
+Nothing to do. There are no endpoint, key or mail changes. When you next install, install `mash`, `mashctl` and `mash-mail` 0.6.5 from the same release with the README's install steps, update the `mash` plugin with `claude plugin update mash@mash`, and restart each Claude Code session, because an open session keeps running the version it started with. The full steps are on the [compatibility page](https://github.com/bogworks/mash/blob/v0.6.5/docs/compatibility.md#upgrading-from-064-to-065).
+
+### Changed
+
+- **A release is no longer published while its macOS tests have failed.** ([#2516](https://github.com/bogworks/mash/pull/2516))
+
+### Fixed
+
+- **On a Mac, a server certificate the system does not trust now gets the hint to set `ca` or `MASH_CA` to the PEM file of the CA that signed it, as it does on Linux.** ([#2513](https://github.com/bogworks/mash/pull/2513))
+
+Known issues: 9 known issues, listed in the [release notes](https://github.com/bogworks/mash/blob/v0.6.5/docs/release-notes/0.6.5.md#known-issues)
+Links: [Release notes](https://github.com/bogworks/mash/blob/v0.6.5/docs/release-notes/0.6.5.md), [full changes](https://github.com/bogworks/mash/compare/v0.6.4...v0.6.5), [verify your download](https://github.com/bogworks/mash/blob/v0.6.5/docs/install.md#verify-what-you-download)
+
 ## [0.6.4] - 2026-12-11
 
 ### Summary
