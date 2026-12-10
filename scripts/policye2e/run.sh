@@ -20,6 +20,8 @@
 #   E2E_SETUP_SCRIPT   scripts/mash-local-nats-setup.sh (default: the one next to this tree)
 #   E2E_GO_BIN         a directory holding go, put on PATH when go is not already there (default /usr/local/go/bin);
 #                      build, all, and run without a prebuilt $E2E_BIN/policye2e.test need go, else run.sh exits 2
+#   E2E_OLD_BIN        the directory holding the released v0.6.4 mash and mashctl; the AT-008 upgrade test
+#                      (TestE2EUpgradeFromRelease) SKIPS with a message when it is empty
 #   E2E_RUN            a go test -run pattern, to run some tests only (default: all)
 #   E2E_COMMIT         the commit under test (default: git rev-parse HEAD of this tree)
 #
@@ -73,6 +75,7 @@ run() {
 	fresh "$W" # a new work directory only (a prebuilt $W/bin is allowed)
 	local bin=${E2E_BIN:-$W/bin}
 	export E2E_WORK=$W E2E_BIN=$bin
+	export E2E_OLD_BIN=${E2E_OLD_BIN:-}
 	export E2E_RECEIPT=${E2E_RECEIPT:-$W/receipt.md}
 	export E2E_SETUP_SCRIPT=${E2E_SETUP_SCRIPT:-$SRC/scripts/mash-local-nats-setup.sh}
 	export E2E_COMMIT=${E2E_COMMIT:-$(git -C "$SRC" rev-parse HEAD 2>/dev/null || echo unknown)}
