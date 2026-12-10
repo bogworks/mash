@@ -27,6 +27,11 @@ type Deps struct {
 	Account string // account public key
 	// Revoke revokes one user key on every server. Reissue requires it.
 	Revoke func(ctx context.Context, userPub string) error
+	// Generation, when non-nil, returns the generation of the policy in force; it is stamped on every issue record
+	// this package writes. An error from it fails the issue before anything is recorded. Nil records generation 0.
+	// A caller that reads the generation once up front passes a closure over that value, so this package never reads
+	// the ledger. A rerun of a killed create stamps the generation in force at the rerun, not at the first run.
+	Generation func(ctx context.Context) (int, error)
 }
 
 // The refusal codes. When several apply, Create reports the first of: CodePublicKeyInvalid, CodeKeyRetired,
@@ -130,8 +135,16 @@ func short(k string) string { return fmt.Sprintf("%.8s", k) }
 
 // record writes the issue record of publicKey for addr and maps its refusals.
 func (d Deps) record(ctx context.Context, addr sap.Address, publicKey, purpose string) error {
+	gen := 0
+	if d.Generation != nil {
+		g, gerr := d.Generation(ctx)
+		if gerr != nil {
+			return fmt.Errorf("enroll: read the generation of the policy in force: %w", gerr)
+		}
+		gen = g
+	}
 	err := d.Admin.RecordIssuedChecked(ctx, store.Issued{PublicKey: publicKey, Address: addr.Flat(), Owner: addr.Owner,
-		Kind: store.IssuedEndpoint, Tags: []string{}, Purpose: purpose})
+		Kind: store.IssuedEndpoint, Tags: []string{}, Generation: gen, Purpose: purpose})
 	switch {
 	case err == nil:
 		return nil
