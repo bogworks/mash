@@ -1,0 +1,203 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/bogworks/mash/internal/apply"
+	"github.com/bogworks/mash/internal/listset"
+	"github.com/bogworks/mash/internal/policyapply"
+	"github.com/bogworks/mash/internal/policyserve"
+)
+
+var _ policyapply.EndpointRemover = (*policyserve.Issuer)(nil)
+
+// DeleteEndpointResult is what the account write of an endpoint delete did.
+type DeleteEndpointResult struct {
+	// Proved is the number of servers proved to apply the account record, and Servers the number of servers asked.
+	Proved, Servers int
+	// Done is true when the account already lacked the endpoint's key (a rerun): nothing was pushed.
+	Done bool
+	// Generation is the generation in force; a delete changes the record at the same generation.
+	Generation int
+}
+
+// DeleteWriteFunc removes the endpoint's scoped key and user key from the account of the policy in force, in one
+// operator-signed push proved on every server, and replaces the record in force at the same generation. user is the
+// endpoint's user key and at the time of the removal. Errors are those of DeleteEndpoint.
+type DeleteWriteFunc func(ctx context.Context, user string, at time.Time) (DeleteEndpointResult, error)
+
+// deleteDeps are the parts deleteEndpoint needs, so that it runs without servers in a test.
+type deleteDeps struct {
+	Ledger  policyapply.ReceivedLedger
+	List    func(ctx context.Context) ([]string, error) // the owner's endpoint addresses, flat
+	Remover policyapply.EndpointRemover
+	Cluster policyapply.Cluster
+	Owner   string
+	Account string
+	Trust   apply.Trust
+	Limits  []listset.ServerLimits
+	Servers int
+	URLs    map[string]string // server name -> client URL, for the rows of a partial write
+}
+
+// DeleteEndpoint removes the endpoint addr from the policy in force, as REQ-010 says, the inverse of CreateEndpoint. It
+// takes the ledger lock, checks that gen is still in force and that no generation is pending, lowers the file in force
+// again without the endpoint, and calls run with a write function. run is the caller's guarded removal: it calls write
+// at the right point, and the ledger lock stays held until run returns, so that what run does after the write (the
+// directory purge) happens before a policy apply can put the key back. write pushes the account record without the
+// endpoint's keys and replaces the record in force at the same generation. The result is that of the last successful
+// write (zero if run never called it); run's error comes back unwrapped. Errors: *CreateMovedError, *CreatePendingError,
+// policyapply.ErrNoReceivedInForce, *listset.TemplateChangeError, *CreateSizeError, *policyapply.PartialWriteError.
+func (s *Session) DeleteEndpoint(ctx context.Context, addr string, gen uint64, run func(ctx context.Context, write DeleteWriteFunc) error) (DeleteEndpointResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.iss.Ctx = ctx
+	return deleteEndpoint(ctx, deleteDeps{
+		Ledger: s.ledger, Remover: s.iss, Cluster: s.cl, Owner: s.cfg.Owner, Account: s.account,
+		Trust: s.trust, Limits: s.limits, Servers: s.servers, URLs: s.urls,
+		List: func(ctx context.Context) ([]string, error) {
+			recs, _, err := s.adm.List(ctx)
+			if err != nil {
+				return nil, err
+			}
+			var out []string
+			for _, r := range recs {
+				if r.Owner != s.cfg.Owner {
+					continue
+				}
+				if a, err := r.Address(); err == nil {
+					out = append(out, a.String())
+				}
+			}
+			return out, nil
+		},
+	}, addr, gen, run)
+}
+
+func deleteEndpoint(ctx context.Context, d deleteDeps, sender string, gen uint64, run func(ctx context.Context, write DeleteWriteFunc) error) (DeleteEndpointResult, error) {
+	unlock, err := d.Ledger.Lock(ctx)
+	if err != nil {
+		return DeleteEndpointResult{}, fmt.Errorf("take the policy lock: %w", err)
+	}
+	defer unlock()
+
+	cur, err := d.Ledger.InForce()
+	if err != nil {
+		return DeleteEndpointResult{}, err
+	}
+	if cur.Generation != gen {
+		return DeleteEndpointResult{}, &CreateMovedError{Expected: gen, Now: cur.Generation}
+	}
+	if gen == 0 || gen > math.MaxInt {
+		return DeleteEndpointResult{}, fmt.Errorf("no policy is in force (generation %d)", gen)
+	}
+	if pend, ok, err := d.Ledger.Pending(); err != nil {
+		return DeleteEndpointResult{}, err
+	} else if ok && pend.Generation > cur.Generation {
+		return DeleteEndpointResult{}, &CreatePendingError{Generation: pend.Generation}
+	}
+	rcv, err := d.Ledger.InForceReceived()
+	if err != nil {
+		return DeleteEndpointResult{}, err
+	}
+	gf, err := listset.DecodeGroups(rcv)
+	if err != nil {
+		return DeleteEndpointResult{}, fmt.Errorf("the policy file in force does not decode: %w", err)
+	}
+	inLS, ok, err := d.Ledger.InForceListSet()
+	if err != nil {
+		return DeleteEndpointResult{}, err
+	}
+	if !ok {
+		return DeleteEndpointResult{}, fmt.Errorf("%w: generation %d", policyapply.ErrNoInForceListSet, gen)
+	}
+	inC, err := listset.Compile(inLS)
+	if err != nil {
+		return DeleteEndpointResult{}, fmt.Errorf("compile the list set in force (generation %d): %w", gen, err)
+	}
+	listed, err := d.List(ctx)
+	if err != nil {
+		return DeleteEndpointResult{}, fmt.Errorf("cannot read the endpoints: %w", err)
+	}
+	if parts := strings.Split(sender, "."); len(parts) != 3 || parts[0] != d.Owner {
+		return DeleteEndpointResult{}, fmt.Errorf("endpoint %q is not an address of owner %q", sender, d.Owner)
+	}
+
+	// A rerun: the endpoint is already out of the list set in force (an earlier run replaced the record, and only the
+	// account key or the directory record may be left). Otherwise it leaves, and the record is replaced after the write.
+	senderWasInForce := false
+	for _, e := range inC.Endpoints {
+		if e.Sender == sender {
+			senderWasInForce = true
+		}
+	}
+	next, nextLS := inC, inLS
+	if senderWasInForce {
+		with := slices.Clone(listed)
+		if !slices.Contains(with, sender) {
+			with = append(with, sender)
+		}
+		leave, err := listset.EndpointLeave(gf, with, sender, inC)
+		if err != nil {
+			return DeleteEndpointResult{}, err
+		}
+		next, nextLS = leave.Next, leave.ListSet
+		nextLS.Base = inLS.Base // the same generation: the base it was stored at
+	}
+
+	newRec := func() listset.Record {
+		rec := cur
+		rec.Content = listset.DigestListSet(nextLS)
+		rec.Signed = listset.DigestCompiled(next)
+		return rec
+	}
+	var last DeleteEndpointResult
+	write := func(ctx context.Context, user string, at time.Time) (DeleteEndpointResult, error) {
+		w, err := policyapply.DeleteEndpoint(ctx, policyapply.DeleteEndpointInput{
+			Cluster: d.Cluster, Issuer: d.Remover, Sender: sender, User: user, At: at, Owner: d.Owner, Account: d.Account,
+			Trust: d.Trust, Limits: d.Limits, Servers: d.Servers,
+			// The record that follows the push must fit the ledger: refuse before the servers lose the key.
+			BeforePush: func(tok string) error {
+				return d.Ledger.CheckReplaceSize(newRec(), policyapply.InForceDetail{JWT: tok, ListSet: &nextLS, Received: rcv})
+			},
+		})
+		if err != nil {
+			var se *policyapply.EndpointSizeError
+			if errors.As(err, &se) {
+				return DeleteEndpointResult{}, &CreateSizeError{EndpointSizeError: se, Limit: accountLimit(d.Limits)}
+			}
+			var pe *policyapply.PartialWriteError
+			if errors.As(err, &pe) && pe.URLs == nil {
+				pe.URLs = d.URLs
+			}
+			return DeleteEndpointResult{}, err
+		}
+		// w.Token is the record pushed, or, on a rerun (Done), the one the servers agree on. When the endpoint was not in
+		// force the record in force is kept, and so is its JWT.
+		acct := w.Token
+		if w.Done && !senderWasInForce {
+			if acct, err = d.Ledger.InForceJWT(); err != nil {
+				return DeleteEndpointResult{}, err
+			}
+		}
+		if !w.Done || senderWasInForce {
+			if err := d.Ledger.ReplaceInForce(ctx, gen, newRec(), policyapply.InForceDetail{JWT: acct, ListSet: &nextLS, Received: rcv}); err != nil {
+				return DeleteEndpointResult{}, fmt.Errorf("the account was written but the policy record was not updated: %w", err)
+			}
+		}
+		res := DeleteEndpointResult{Proved: w.Proved, Servers: d.Servers, Done: w.Done, Generation: int(gen)}
+		if res.Servers == 0 {
+			res.Proved = res.Servers
+		}
+		last = res
+		return res, nil
+	}
+	err = run(ctx, write)
+	return last, err
+}
