@@ -78,9 +78,6 @@ type wideRan struct {
 	subs []string
 	// part: the case's text is a part of stdout (the case shows one row of a longer report)
 	part bool
-	// anyExit: the exit code is not compared. The case is a warning printed before the command connects, and the
-	// server named in it (env.example) cannot be reached from a test, so the command fails after printing it.
-	anyExit bool
 }
 
 // wideUnimplemented: the cases the build does not print yet (the issue is the case's own).
@@ -156,7 +153,7 @@ func wideProblems(c wideCase, r wideRan) []string {
 		text = strings.NewReplacer(r.subs...).Replace(text)
 	}
 	want := text + "\n"
-	if r.ran.code != c.Exit && !r.anyExit {
+	if r.ran.code != c.Exit {
 		p = append(p, fmt.Sprintf("exit: want %d, got %d", c.Exit, r.ran.code))
 	}
 	got, other, otherName := r.ran.out, r.ran.errs, "stderr"
@@ -307,10 +304,7 @@ func init() {
 		p := filepath.Join(aux, "join.json")
 		epAfterEnroll = func() { os.WriteFile(p, []byte("x\n"), 0o600) }
 		t.Cleanup(func() { epAfterEnroll = nil })
-		// a reissue that writes a join file can only be run again with its own --out and --public-key, so the hint of
-		// the case ("mashctl endpoint reissue acme.demo.bob") carries them here
-		retry := "hint: mashctl endpoint reissue acme.demo.bob"
-		return wideRan{ran: w.run("endpoint", "reissue", "acme.demo.bob", "--public-key", pub, "--out", p), subs: []string{"<path>", p, retry, retry + " --out " + p + " --public-key " + pub}}
+		return wideRan{ran: w.run("endpoint", "reissue", "acme.demo.bob", "--public-key", pub, "--out", p), subs: []string{"<path>", p, "<pub>", pub}}
 	})
 	reg("wide-public-key-invalid", func(t *testing.T) wideRan {
 		w := wideWorld(t, "")
@@ -420,18 +414,18 @@ func init() {
 	reg("wide-env-override", func(t *testing.T) wideRan {
 		w := wideWorld(t, "")
 		wideServers(t, w, "tls://file.example:4222")
-		w.a.env["MASH_SERVER"] = "tls://env.example:4222"
+		w.a.env["MASH_SERVER"] = w.url               // the environment names the embedded server, so the command goes on to run
 		w.a.env["MASH_ENDPOINT"] = "acme.demo.alice" // the warning is given inside a session: an endpoint named by the shell
 		w.a.env["MASH_STATE_DIR"] = t.TempDir()      // the warning prints once per session: a new state folder is a new session
-		return wideRan{ran: w.run("endpoint", "create", "acme.demo.bob", "--dry-run"), part: true, anyExit: true}
+		return wideRan{ran: w.run("endpoint", "create", "acme.demo.bob", "--dry-run"), subs: []string{"tls://env.example:4222", w.url}}
 	})
 	reg("wide-session-warning", func(t *testing.T) wideRan {
 		w := wideWorld(t, "")
-		wideServers(t, w, "tls://env.example:4222") // the same server: no override to warn of
-		w.a.env["MASH_SERVER"] = "tls://env.example:4222"
+		wideServers(t, w, w.url) // the same server: no override to warn of
+		w.a.env["MASH_SERVER"] = w.url
 		w.a.env["MASH_LAUNCH_TOKEN"] = "x"
 		w.a.env["MASH_STATE_DIR"] = t.TempDir()
-		return wideRan{ran: w.run("endpoint", "create", "acme.demo.bob", "--dry-run"), part: true, anyExit: true}
+		return wideRan{ran: w.run("endpoint", "create", "acme.demo.bob", "--dry-run"), subs: []string{"tls://env.example:4222", w.url}}
 	})
 	reg("wide-skip-env", func(t *testing.T) wideRan {
 		return wideBare(t, map[string]string{"MASH_INSECURE_PLAINTEXT": "1"}, "", "status")
@@ -440,7 +434,11 @@ func init() {
 		return wideBare(t, nil, `{"insecure_plaintext":true}`, "status")
 	})
 	reg("wide-name-rule-file-unreadable", func(t *testing.T) wideRan {
-		return wideBare(t, map[string]string{"MASH_NAME_RULE_FILE": "/srv/mash/rules/the-organization-wide-name-rules/current/name-rule.yaml"}, "", "status")
+		// a path that is missing under this test's own folder, as long as the case's: it stands in for the spec's path
+		missing := filepath.Join(longDir(t, 60), "no-such-folder", "name-rule.yaml")
+		r := wideBare(t, map[string]string{"MASH_NAME_RULE_FILE": missing}, "", "status")
+		r.subs = []string{"/srv/mash/rules/the-organization-wide-name-rules/current/name-rule.yaml", missing}
+		return r
 	})
 	reg("wide-removed-command", func(t *testing.T) wideRan {
 		return wideBare(t, nil, "", "add")
