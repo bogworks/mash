@@ -33,7 +33,7 @@ The ruleset requires only `pr-check`, `label-reset`, `adr-lint` and `Mergify Mer
 
 A check can only be selected as required after it has run once, so add `lint`, `govulncheck` and `codeql` after their first runs on `main`.
 
-`lint`, `govulncheck` and `codeql` run on every pull request (no path filter), so docs-only pull requests are not left pending.
+`lint` and `govulncheck` run on every pull request, and `codeql` reports on every one (skipped unless the head is a merge-queue branch, ADR 0251), with no path filter, so docs-only pull requests are not left pending.
 
 ### Docs-only pull requests
 
