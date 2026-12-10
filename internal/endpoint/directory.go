@@ -605,6 +605,9 @@ func (e *Endpoint) reloadSender(h sap.SenderHeader) bool {
 	e.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
+	e.mu.RLock()
+	epoch := e.dirEpoch // the stream this read starts from: a recreate found since makes the read one of the old stream
+	e.mu.RUnlock()
 	r := e.fetchRecord(ctx, h.Name)
 	if r.err != nil || r.rec.User != h.User {
 		e.mu.Lock()
@@ -617,6 +620,9 @@ func (e *Endpoint) reloadSender(h sap.SenderHeader) bool {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.dirEpoch != epoch {
+		return false // another read found the stream recreated while this one was in flight: it may hold the old stream's record
+	}
 	if e.dir == nil {
 		e.dir = map[string]store.Record{}
 	}

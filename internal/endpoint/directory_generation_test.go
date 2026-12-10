@@ -116,3 +116,35 @@ func TestRereadDoesNotOverwriteAnInstallAtAReusedRevision(t *testing.T) {
 		t.Errorf("b holds key %q, want K_conc (the concurrent install)", got)
 	}
 }
+
+// A sender read that is in flight when another read finds the stream recreated may hold the old stream's record: it
+// is not installed (codex High on #2565).
+// NEEDS A NATS SERVER (testenv.Start, in process).
+func TestReloadSenderInFlightDuringARecreateIsNotInstalled(t *testing.T) {
+	f := newFixture(t, "a")
+	a := f.client(t, "a")
+	if err := a.loadDirectory(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	f.add(t, "c")
+	c := tkey("c")
+	cur := f.record(t, c)
+	h := sap.SenderHeader{V: 1, User: cur.User, Name: c}
+	hook := func(string) error {
+		a.mu.Lock()
+		a.dirEpoch++ // another read found the stream recreated while this one was in flight
+		a.mu.Unlock()
+		return nil
+	}
+	fetchRecordHook.Store(&hook)
+	defer fetchRecordHook.Store(nil)
+	if a.reloadSender(h) {
+		t.Fatal("a read in flight during a recreate was installed")
+	}
+	a.mu.RLock()
+	_, held := a.dir[c]
+	a.mu.RUnlock()
+	if held {
+		t.Fatal("the in-flight read is in the directory")
+	}
+}
