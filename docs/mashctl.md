@@ -60,7 +60,7 @@ These change the endpoint's directory record (what `who --wide` shows). They con
 - Both print `Updated endpoint ADDRESS`. A command that leaves the record as it is prints `Nothing to change on endpoint ADDRESS`.
 - `--dry-run` prints `Would update endpoint ADDRESS: what` and `Nothing was changed.`, and changes nothing.
 - `--json` prints `{"address": ..., "set": {...}}` or `{"address": ..., "unset": [...]}`, with `"dry_run": true` for a dry run and `"dry_run": false` otherwise.
-- A key that cannot be set, a missing value, a key given twice and an unknown flag exit 2 and are not echoed back. An endpoint with no directory record exits 1.
+- A key that cannot be set, a missing value, a key given twice and an unknown flag exit 2 and are not echoed back, except a key that is shaped like a key name (letters, digits, `.`, `_`, `-`, at most 40): that one is named. An endpoint with no directory record exits 1.
 
 Labels do not change a minted user: the permissions of an endpoint do not depend on them, so setting one leaves nothing to reissue.
 
@@ -273,7 +273,7 @@ Every failure is `error: WHAT` on standard error and at most one `hint: COMMAND`
 
 | Error | Exit | Meaning |
 | --- | --- | --- |
-| `unknown flag --x` | 2 | A flag that does not exist (no hint). `--make-key`, `--jwt-out`, `--creds-out`, `--label`, `--owner`, `--group`, `--name` and the other metadata options are gone. |
+| `unknown flag --x` | 2 | A flag that does not exist (the hint is `mashctl endpoint create --help`). `--make-key`, `--jwt-out`, `--creds-out`, `--label`, `--owner`, `--group`, `--name` and the other metadata options are gone. |
 | `not an endpoint address` | 2 | The address is not `owner.group.name`. |
 | `--public-key needs --out, the join file to write` | 2 | A public key is signed for a machine that makes its own seed. |
 | `ADDRESS already exists` | 1 | create: the endpoint exists. Use `endpoint reissue`. |
@@ -319,7 +319,7 @@ Because revocation is by key and time, a new credential for an endpoint needs a 
 
 ## Exit codes and arguments
 
-mashctl exits with 0, 1 or 2 only: 0 it worked, 1 it failed (one line on standard error says why), 2 the command line was wrong, and nothing was attempted. Every verb exits 0 on success, 2 for a usage error (a wrong or missing argument, an unknown flag, a stray argument, an argument that fails validation) and 1 for any failure; `doctor` exits 1 for a problem, and for a warning too with `--strict` (see [doctor.md](doctor.md#exit-codes)). An argument that fails validation is named in the message but never printed back, so a secret pasted into the wrong place is not echoed. `mashctl endpoint permissions ADDRESS` prints the permission set of the endpoint's NATS user as JSON, and nothing else, on stdout; it reads no server. The keys are `pub` and `sub`, each with `allow` and `deny`; `deny` is always printed, as `[]` when it is empty. Errors are `error: WHAT` on standard error, then an optional `hint: COMMAND`; with `--json` the commands of this form print `{"error": ..., "hint": ...}` on standard output instead.
+mashctl exits with 0, 1 or 2 only: 0 it worked, 1 it failed (one line on standard error says why), 2 the command line was wrong, and nothing was attempted. Every verb exits 0 on success, 2 for a usage error (a wrong or missing argument, an unknown flag, a stray argument, an argument that fails validation) and 1 for any failure; `doctor` exits 1 for a problem, and for a warning too with `--strict` (see [doctor.md](doctor.md#exit-codes)). An argument that fails validation is named in the message but never printed back, so a secret pasted into the wrong place is not echoed. A stray word is shown only when it is short (at most 40 characters) and does not look like a seed, a JWT or a URL with a user; otherwise the message says `unknown argument` and no more. `mashctl endpoint permissions ADDRESS` prints the permission set of the endpoint's NATS user as JSON, and nothing else, on stdout; it reads no server. The keys are `pub` and `sub`, each with `allow` and `deny`; `deny` is always printed, as `[]` when it is empty. Errors are `error: WHAT` on standard error, then an optional `hint: COMMAND`; with `--json` the commands of this form print `{"error": ..., "hint": ...}` on standard output instead.
 
 ## Before you push with nsc
 

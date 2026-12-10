@@ -89,14 +89,22 @@ func parseEpInput(s epSpec, args []string) (epInput, error) {
 				return in, cliframe.Usagef("%v", err).WithHint(hint)
 			}
 			in.values[name] = v
+		case isFlag[name]: // with a value: the flag takes none
+			return in, noValueFlag(name).WithHint(hint)
 		case a != "-" && strings.HasPrefix(a, "-"):
-			return in, unknownFlag(a)
+			if s.takesAddress() && addressFlags[name] && len(in.pos) == 0 {
+				return in, addressIsArgument(s, args, i)
+			}
+			return in, unknownFlag(a).WithHint(hint)
 		default:
 			in.pos = append(in.pos, a)
 		}
 	}
 	if len(in.pos) < s.min {
 		return in, cliframe.Usagef("missing %s", s.need).WithHint(hint)
+	}
+	if s.max == 0 && len(in.pos) > 0 { // a command that takes no argument: name the one it does not know
+		return in, unknownArgument(in.pos[0]).WithHint(hint)
 	}
 	if s.max >= 0 && len(in.pos) > s.max {
 		return in, cliframe.Usagef("too many arguments").WithHint(hint)
@@ -112,18 +120,90 @@ func parseEpInput(s epSpec, args []string) (epInput, error) {
 	return in, nil
 }
 
-// jsonRequested reports whether args hold a bare --json, so a usage error can be answered in JSON. The value after a
-// flag that takes one is skipped.
-func jsonRequested(args []string, valueFlags ...string) bool {
+// takesAddress reports whether the command's argument is an endpoint address.
+func (s epSpec) takesAddress() bool { return strings.HasPrefix(s.need, "the endpoint address") }
+
+// addressFlags are the options a person who has used another tool tries for the endpoint address.
+var addressFlags = map[string]bool{"--address": true, "--addr": true, "--name": true}
+
+// addressIsArgument is the error of an address given as an option. The hint is the command with the address in its
+// place, only when the value the person gave is an endpoint address (the parser the verbs use): built from their own
+// arguments and never more than they typed, the keys of set and unset (KEY when the word is not a key the verb takes,
+// and never a value), every flag of the command by name, and each flag that takes a value with VALUE for it. An
+// argument the command does not know is left out. When the value is missing or is not an address, the hint is the help
+// of the verb: never an example address, never a command that acts. A word that starts with - is never the value of
+// the address option (it is the next flag, and stays where it is). at is where the option stands in args.
+func addressIsArgument(s epSpec, args []string, at int) error {
+	helpHint := "mashctl endpoint " + s.name + " --help"
+	if s.verb != "" {
+		helpHint = "mashctl " + s.verb + " --help"
+	}
+	msg := "the address is an argument, not a flag"
+	addr, flagWords := "", 1
+	if _, v, ok := strings.Cut(args[at], "="); ok {
+		addr = v
+	} else if at+1 < len(args) && !strings.HasPrefix(args[at+1], "-") {
+		flagWords = 2
+		addr = args[at+1]
+	}
+	if _, err := sap.ParseAddress(addr); err != nil {
+		return cliframe.Usagef("%s", msg).WithHint(helpHint)
+	}
+	isFlag, isValue := map[string]bool{}, map[string]bool{}
+	for _, f := range s.flags {
+		isFlag[f] = true
+	}
+	for _, f := range s.values {
+		isValue[f] = true
+	}
+	var keys, opts []string
 	for i := 0; i < len(args); i++ {
-		if args[i] == "--json" {
-			return true
+		if i == at {
+			i += flagWords - 1
+			continue
 		}
-		for _, f := range valueFlags {
-			if args[i] == f {
+		name, _, hasInline := strings.Cut(args[i], "=")
+		switch {
+		case isFlag[name] && !hasInline:
+			opts = append(opts, name)
+		case isValue[name]:
+			opts = append(opts, name+" VALUE")
+			if !hasInline {
 				i++
-				break
 			}
+		case strings.HasPrefix(args[i], "-") && args[i] != "-":
+		case s.name == "set":
+			k, _, _ := strings.Cut(args[i], "=")
+			if !metaKeyOK(k) {
+				k = "KEY"
+			}
+			keys = append(keys, k+"=VALUE")
+		case s.name == "unset":
+			if !metaKeyOK(args[i]) {
+				keys = append(keys, "KEY")
+			} else {
+				keys = append(keys, args[i])
+			}
+		}
+	}
+	if len(keys) == 0 {
+		switch s.name {
+		case "set":
+			keys = []string{"KEY=VALUE"}
+		case "unset":
+			keys = []string{"KEY"}
+		}
+	}
+	hint := append([]string{"mashctl endpoint " + s.name, addr}, keys...)
+	return cliframe.Usagef("%s", msg).WithHint(strings.Join(append(hint, opts...), " "))
+}
+
+// jsonRequested reports whether args hold --json (bare, or with a value: the flag takes none, and that is the error
+// answered), so a usage error is answered in JSON wherever it stands, also after a flag that lost its value.
+func jsonRequested(args []string) bool {
+	for _, a := range args {
+		if name, _, _ := strings.Cut(a, "="); name == "--json" {
+			return true
 		}
 	}
 	return false
@@ -147,7 +227,7 @@ func runEp(s epSpec, g cliframe.Global, args []string, env func(string) string, 
 	}
 	in, err := parseEpInput(s, args)
 	if err != nil {
-		return cliframe.ReportFold(stdout, stderr, err, jsonRequested(args, s.values...))
+		return cliframe.ReportFold(stdout, stderr, err, jsonRequested(args))
 	}
 	in.detail = g.Detail
 	rt := &epRuntime{in: &in, stdout: stdout, stderr: stderr}

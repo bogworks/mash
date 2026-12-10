@@ -106,30 +106,29 @@ func runPolicyApply(args []string, g cliframe.Global, env func(string) string, l
 		case name == "--expect-generation":
 			if !hasVal {
 				if i+1 >= len(args) {
-					return cliframe.Report(stdout, stderr, cliframe.Usagef("--expect-generation needs a generation number").WithHint("mashctl policy apply FILE --expect-generation 1"), jsonOut)
+					return cliframe.ReportFold(stdout, stderr, cliframe.Usagef("--expect-generation needs a generation number").WithHint(policyHint("apply")), jsonOut)
 				}
 				i++
 				val = args[i]
 			}
 			n, err := strconv.ParseUint(val, 10, 64)
 			if err != nil {
-				return cliframe.Report(stdout, stderr, cliframe.Usagef("--expect-generation takes a generation number, not %q", config.Clean(val)).WithHint("mashctl policy apply FILE --expect-generation 1"), jsonOut)
+				return cliframe.ReportFold(stdout, stderr, cliframe.Usagef("--expect-generation takes a generation number, not %q", usageShown(val)).WithHint(policyHint("apply")), jsonOut)
 			}
 			expect = &n
 		case strings.HasPrefix(a, "-") && a != "-":
-			return cliframe.Report(stdout, stderr, unknownFlag(a), jsonOut)
+			return cliframe.ReportFold(stdout, stderr, unknownFlag(a).WithHint(policyHint("apply")), jsonOut)
 		default:
 			files = append(files, a)
 		}
 	}
 	if finish {
-		hint := "mashctl policy apply --finish [--dry-run] [--server URL]"
 		for _, bad := range []struct {
 			given bool
 			what  string
 		}{{len(files) > 0, "file"}, {expect != nil, "--expect-generation"}, {block, "--block-recent-senders"}} {
 			if bad.given {
-				return cliframe.Report(stdout, stderr, cliframe.Usagef("apply --finish takes no %s: it finishes the pending generation without a file", bad.what).WithHint(hint), jsonOut)
+				return cliframe.ReportFold(stdout, stderr, cliframe.Usagef("apply --finish takes no %s: it finishes the pending generation without a file", bad.what).WithHint(policyHint("apply")), jsonOut)
 			}
 		}
 		return runPolicyFinish(dry, g, env, lookup, stdout, stderr)
@@ -137,9 +136,9 @@ func runPolicyApply(args []string, g cliframe.Global, env func(string) string, l
 	switch {
 	case len(files) == 0:
 		c0, _ := loadConfig(env, lookup) // only the owner, for the example
-		return cliframe.Report(stdout, stderr, cliframe.Usagef("apply needs a policy file: mashctl policy apply FILE").WithHint(policyMinimalFile(c0.Owner)), jsonOut)
+		return cliframe.ReportFold(stdout, stderr, cliframe.Usagef("apply needs a policy file: mashctl policy apply FILE").WithHint(policyMinimalFile(c0.Owner)), jsonOut)
 	case len(files) > 1:
-		return cliframe.Report(stdout, stderr, cliframe.Usagef("apply takes one file").WithHint("mashctl policy apply FILE"), jsonOut)
+		return cliframe.ReportFold(stdout, stderr, cliframe.Usagef("apply takes one file").WithHint(policyHint("apply")), jsonOut)
 	}
 	file := files[0]
 	readFile := func() ([]byte, error) {

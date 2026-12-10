@@ -54,10 +54,11 @@ Run mashctl endpoint <command> --help for a command's options.
 
 // runEndpoint is `mashctl endpoint <verb>`. Each verb has the signature of the run functions of this package.
 func runEndpoint(args []string, g cliframe.Global, env func(string) string, lookup config.Lookup, stdout, stderr io.Writer) int {
+	args, g = groupArgs(args, g)
 	if len(args) == 0 {
-		return cliframe.ReportFold(stdout, stderr, cliframe.Usagef("missing command").WithHint("mashctl endpoint --help"), false)
+		return cliframe.ReportFold(stdout, stderr, needsVerb("endpoint"), g.JSON)
 	}
-	if args[0] == "-h" || args[0] == "--help" {
+	if args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
 		fmt.Fprint(stdout, endpointHelp)
 		return 0
 	}
@@ -68,7 +69,7 @@ func runEndpoint(args []string, g cliframe.Global, env func(string) string, look
 		}
 	}
 	if args[0] != "-" && strings.HasPrefix(args[0], "-") { // an option the parent does not have is not a sub-command name
-		return cliframe.ReportFold(stdout, stderr, unknownFlag(args[0]), jsonRequested(args))
+		return cliframe.ReportFold(stdout, stderr, unknownFlag(args[0]).WithHint("mashctl endpoint --help"), jsonRequested(args))
 	}
-	return cliframe.ReportFold(stdout, stderr, cliframe.Usagef("unknown command %q", config.Clean(args[0])).WithHint("mashctl endpoint --help"), jsonRequested(rest))
+	return cliframe.ReportFold(stdout, stderr, unknownCommand(args[0], "mashctl endpoint --help"), jsonRequested(rest))
 }

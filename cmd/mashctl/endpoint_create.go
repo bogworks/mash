@@ -286,7 +286,7 @@ func runEndpointCreate(args []string, g cliframe.Global, env func(string) string
 	}
 	in, err := parseEpInput(endpointCreateSpec, args)
 	if err != nil {
-		return cliframe.ReportFold(stdout, stderr, err, jsonRequested(args, "--out", "--public-key"))
+		return cliframe.ReportFold(stdout, stderr, err, jsonRequested(args))
 	}
 	t, res, err := epCreate(&in, env, lookup, stderr)
 	if err != nil {
