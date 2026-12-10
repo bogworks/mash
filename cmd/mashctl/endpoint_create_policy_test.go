@@ -1,0 +1,371 @@
+//go:build policy
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/nats-io/jwt/v2"
+	"github.com/nats-io/nkeys"
+
+	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/ctlkeys"
+	"github.com/bogworks/mash/internal/policy/engine"
+	"github.com/bogworks/mash/internal/policyapply"
+	"github.com/bogworks/mash/internal/testenv"
+)
+
+// testenvOwnerAddr is the address of the endpoint inst in group of the test's owner.
+func testenvOwnerAddr(group, inst string) string { return testenv.Owner + "." + group + "." + inst }
+
+// fakeCreateEngine stands in for the account write: it makes the endpoint's scoped key in the key store, as the engine
+// does, and writes nothing to any server.
+type fakeCreateEngine struct {
+	ks       *ctlkeys.Authority
+	err      error // what CreateEndpoint returns, when set
+	warnings []string
+	calls    []string
+	gens     []uint64
+	closed   int
+}
+
+func (f *fakeCreateEngine) CreateEndpoint(_ context.Context, addr string, gen uint64) (engine.CreateEndpointResult, error) {
+	f.calls, f.gens = append(f.calls, addr), append(f.gens, gen)
+	if f.err != nil {
+		return engine.CreateEndpointResult{}, f.err
+	}
+	kp, err := f.ks.EndpointKey(addr, true)
+	if err != nil {
+		return engine.CreateEndpointResult{}, err
+	}
+	kp.Wipe()
+	return engine.CreateEndpointResult{
+		Scoped:     func(context.Context) (nkeys.KeyPair, error) { return f.ks.EndpointKey(addr, false) },
+		Generation: int(gen), Proved: 2, Servers: 2, Warnings: f.warnings,
+	}, nil
+}
+
+func (f *fakeCreateEngine) Close() { f.closed++ }
+
+// useFakeCreate puts an operator key into the test key store and replaces the engine with a fake.
+func useFakeCreate(t *testing.T, s *showEnv) *fakeCreateEngine {
+	t.Helper()
+	seed, err := nkeys.CreateOperator()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := seed.Seed()
+	file := filepath.Join(t.TempDir(), "operator.nk")
+	if err := os.WriteFile(file, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.keys().ImportOperator(file); err != nil {
+		t.Fatal(err)
+	}
+	fakeRevoke(t, nil) // no live system account: the revocation check of the user key answers "not revoked"
+	f := &fakeCreateEngine{ks: s.keys()}
+	prev := policyCreateConnect
+	policyCreateConnect = func(context.Context, config.Config) (createEngine, error) { return f, nil }
+	t.Cleanup(func() { policyCreateConnect = prev })
+	return f
+}
+
+// joinUserClaims is the user claims in the join file at path: its user JWT (a create with --public-key), or the JWT in
+// its creds.
+func joinUserClaims(t *testing.T, path string) *jwt.UserClaims {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var j joinFile
+	if err := json.Unmarshal(raw, &j); err != nil {
+		t.Fatal(err)
+	}
+	tok := j.UserJWT
+	if tok == "" {
+		if tok, err = jwt.ParseDecoratedJWT([]byte(j.Creds)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	uc, err := jwt.DecodeUserClaims(tok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return uc
+}
+
+// #2524: under a policy the credential is signed by the endpoint's scoped key, not by the account key.
+func TestCreateUnderPolicySignsWithScopedKey(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.state(3, 0, policyapply.StateApplied)
+	fake := useFakeCreate(t, s)
+	out := t.TempDir()
+	pub, file, _ := epKey(t, out, "k")
+	join := filepath.Join(out, "k.join")
+	addr := testenvOwnerAddr("dev", "gus")
+	so, se, code := s.run("endpoint", "create", addr, "--out", join, "--public-key", file)
+	if code != 0 {
+		t.Fatalf("exit %d, stderr %q", code, se)
+	}
+	if !strings.HasPrefix(so, "created "+addr+" on 2 of 2 servers\n") {
+		t.Errorf("stdout %q", so)
+	}
+	if len(fake.calls) != 1 || fake.calls[0] != addr || fake.gens[0] != 3 {
+		t.Errorf("engine calls %v at %v", fake.calls, fake.gens)
+	}
+	if g := issuedGen(t, s, pub); g != 3 {
+		t.Errorf("record generation = %d, want 3", g)
+	}
+	ks := s.keys()
+	scopedPub, ok := mustPublics(t, ks)[addr]
+	if !ok {
+		t.Fatal("no scoped key was made")
+	}
+	_, acct, err := ks.Account()
+	if err != nil {
+		t.Fatal(err)
+	}
+	uc := joinUserClaims(t, join)
+	if uc.Issuer != scopedPub || uc.Issuer == acct {
+		t.Errorf("issuer %s, want the scoped key %s (account %s)", uc.Issuer, scopedPub, acct)
+	}
+	if sp, err := ks.SigningRecord(); err == nil && sp != "" && uc.Issuer == sp {
+		t.Error("signed with signing.pub")
+	}
+	if uc.IssuerAccount != acct {
+		t.Errorf("issuer_account %s, want %s", uc.IssuerAccount, acct)
+	}
+	if !uc.HasEmptyPermissions() {
+		t.Error("the user is not scoped")
+	}
+	if len(uc.Pub.Allow)+len(uc.Pub.Deny)+len(uc.Sub.Allow)+len(uc.Sub.Deny) != 0 || uc.Resp != nil {
+		t.Errorf("permissions in a scoped user: %+v %+v", uc.Pub, uc.Sub)
+	}
+	if uc.Name != addr || uc.Subject != pub {
+		t.Errorf("name %q subject %s", uc.Name, uc.Subject)
+	}
+	if fake.closed != 1 {
+		t.Errorf("engine closed %d times", fake.closed)
+	}
+}
+
+func mustPublics(t *testing.T, ks *ctlkeys.Authority) map[string]string {
+	t.Helper()
+	m, err := ks.EndpointPublics()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func TestCreateUnderPolicyPrintsWarnings(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.state(3, 0, policyapply.StateApplied)
+	fake := useFakeCreate(t, s)
+	fake.warnings = []string{"warning: group dev is in no rule", "hint: add a rule", "warning: the account is 91% full"}
+	out := t.TempDir()
+	_, file, _ := epKey(t, out, "k")
+	so, se, code := s.run("endpoint", "create", testenvOwnerAddr("dev", "w"), "--out", filepath.Join(out, "k.join"), "--public-key", file)
+	if code != 0 {
+		t.Fatalf("exit %d, stderr %q", code, se)
+	}
+	if !strings.HasSuffix(so, "warning: group dev is in no rule\nhint: add a rule\nwarning: the account is 91% full\n") {
+		t.Errorf("stdout %q", so)
+	}
+}
+
+const operatorStop = `not applied: under a policy, create needs the operator key; nothing was changed
+  no operator key in %s
+  on your own servers, add "operator_key" to your setup file
+  (a hosted account has no policy: the provider holds that key)
+hint: mashctl init --config FILE
+`
+
+func TestCreateUnderPolicyWithoutOperatorKeyStops(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.state(3, 0, policyapply.StateApplied)
+	fakeRevoke(t, nil)
+	fake := &fakeCreateEngine{ks: s.keys()}
+	prev := policyCreateConnect
+	policyCreateConnect = func(context.Context, config.Config) (createEngine, error) { return fake, nil }
+	t.Cleanup(func() { policyCreateConnect = prev })
+	out := t.TempDir()
+	pub, file, _ := epKey(t, out, "k")
+	join := filepath.Join(out, "k.join")
+	_, se, code := s.run("endpoint", "create", testenvOwnerAddr("dev", "noop"), "--out", join, "--public-key", file)
+	dir := s.env["MASH_KEYS_DIR"]
+	want := strings.Replace(operatorStop, "no operator key in %s", "no operator key in "+dir, 1)
+	if len(dir) > 59 { // the path goes on a line of its own when the line would pass 80 columns
+		want = strings.Replace(operatorStop, "no operator key in %s", "no operator key in\n  "+dir, 1)
+	}
+	if code != 1 || se != want {
+		t.Fatalf("exit %d, stderr:\n%q\nwant:\n%q", code, se, want)
+	}
+	if len(fake.calls) != 0 {
+		t.Error("the engine was asked")
+	}
+	for _, f := range []string{join, join + ".pending"} {
+		if _, err := os.Lstat(f); err == nil {
+			t.Errorf("%s was written", f)
+		}
+	}
+	if _, found, _ := s.adminOf().IssuedByKey(context.Background(), pub); found {
+		t.Error("an issue record was written")
+	}
+}
+
+func TestCreateUnderPolicyStops(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want []string // substrings of stderr
+		keep bool     // the staged key is kept
+	}{
+		{"partial write", &policyapply.PartialWriteError{Took: []string{"nats1"}, NotTook: map[string]string{"nats2": "timed out after 10s"}},
+			[]string{"error: ", ": written to 1 of 2 servers; no credential issued, so it cannot connect yet", "\n  nats1  written\n",
+				"\n  nats2  write failed: timed out after 10s\n", "\n  its key takes room on nats1 until the create is finished or deleted\n",
+				"\nhint: when nats2 answers, finish it: mashctl endpoint create "}, true},
+		{"no policy file kept", policyapply.ErrNoReceivedInForce,
+			[]string{"not applied: ", "the policy file in force is not kept; nothing was changed", "hint: apply the policy file again: mashctl policy apply FILE"}, false},
+		{"generation moved", &engine.CreateMovedError{Expected: 3, Now: 4},
+			[]string{"not applied: generation 4 was applied by another run; nothing was changed"}, false},
+		{"pending", &engine.CreatePendingError{Generation: 4},
+			[]string{"is pending, not on every server; nothing was changed", "hint: mashctl policy apply --finish"}, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			s := newShowEnv(t, true)
+			s.state(3, 0, policyapply.StateApplied)
+			fake := useFakeCreate(t, s)
+			fake.err = c.err
+			out := t.TempDir()
+			pub, file, _ := epKey(t, out, "k")
+			join := filepath.Join(out, "k.join")
+			_, se, code := s.run("endpoint", "create", testenvOwnerAddr("dev", "stop"), "--out", join, "--public-key", file)
+			if code != 1 {
+				t.Fatalf("exit %d, stderr %q", code, se)
+			}
+			flat := strings.Join(strings.Fields(se), " ") // the text folds at 80 columns
+			for _, w := range c.want {
+				if !strings.Contains(se, w) && !strings.Contains(flat, strings.Join(strings.Fields(w), " ")) {
+					t.Errorf("stderr lacks %q:\n%s", w, se)
+				}
+			}
+			if _, err := os.Lstat(join); err == nil {
+				t.Error("a creds file was written")
+			}
+			if _, found, _ := s.adminOf().IssuedByKey(context.Background(), pub); found {
+				t.Error("an issue record was written: a credential was issued")
+			}
+			if fake.closed != 1 {
+				t.Errorf("engine closed %d times", fake.closed)
+			}
+		})
+	}
+}
+
+// Without --public-key the key is staged: it is removed when nothing was changed and kept for the rerun after a partial write.
+func TestCreateUnderPolicyStagedKey(t *testing.T) {
+	for _, partial := range []bool{false, true} {
+		s := newShowEnv(t, true)
+		s.state(3, 0, policyapply.StateApplied)
+		fake := useFakeCreate(t, s)
+		fake.err = &engine.CreatePendingError{Generation: 4}
+		if partial {
+			fake.err = &policyapply.PartialWriteError{Took: []string{"nats1"}, NotTook: map[string]string{"nats2": "down"}}
+		}
+		join := filepath.Join(t.TempDir(), "k.join")
+		if _, se, code := s.run("endpoint", "create", testenvOwnerAddr("dev", "stg"), "--out", join); code != 1 {
+			t.Fatalf("exit %d, stderr %q", code, se)
+		}
+		_, err := os.Lstat(join + ".pending")
+		if partial != (err == nil) {
+			t.Errorf("partial %v: staged key present = %v", partial, err == nil)
+		}
+		if _, err := os.Lstat(join); err == nil {
+			t.Error("a join file was written")
+		}
+	}
+}
+
+func TestCreateWithPolicySwitchOnAndBucketUnsetIsRefused(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.state(3, 0, policyapply.StateApplied)
+	fake := useFakeCreate(t, s)
+	delete(s.env, policyapply.PolicyBucketEnv)
+	out := t.TempDir()
+	pub, file, _ := epKey(t, out, "k")
+	_, se, code := s.run("endpoint", "create", testenvOwnerAddr("dev", "nob"), "--out", filepath.Join(out, "k.join"), "--public-key", file)
+	if code != 1 || se != "error: policy is on but MASH_POLICY_BUCKET is not set; nothing was changed\n" {
+		t.Fatalf("exit %d, stderr %q", code, se)
+	}
+	if len(fake.calls) != 0 {
+		t.Error("the engine was asked")
+	}
+	if _, found, _ := s.adminOf().IssuedByKey(context.Background(), pub); found {
+		t.Error("an issue record was written")
+	}
+}
+
+func TestCreateWithSwitchOffIsUnchanged(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.state(3, 0, policyapply.StateApplied)
+	fake := useFakeCreate(t, s)
+	delete(s.env, "MASH_FEATURES")
+	fakeRevoke(t, nil)
+	out := t.TempDir()
+	pub, file, _ := epKey(t, out, "k")
+	join := filepath.Join(out, "k.join")
+	so, se, code := s.run("endpoint", "create", testenvOwnerAddr("dev", "off"), "--out", join, "--public-key", file)
+	if code != 0 || !strings.HasPrefix(so, "Created endpoint ") {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, so, se)
+	}
+	if len(fake.calls) != 0 {
+		t.Error("the engine was asked")
+	}
+	if g := issuedGen(t, s, pub); g != 0 {
+		t.Errorf("generation = %d, want 0", g)
+	}
+	if uc := joinUserClaims(t, join); uc.HasEmptyPermissions() || len(uc.Pub.Allow) == 0 {
+		t.Errorf("the legacy credential carries its permissions: empty permissions %v, pub %v", uc.HasEmptyPermissions(), uc.Pub.Allow)
+	}
+}
+
+func TestReissueUnderPolicyIsRefused(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.state(3, 0, policyapply.StateApplied)
+	useFakeCreate(t, s)
+	calls := fakeRevoke(t, nil)
+	out := t.TempDir()
+	oldPub, oldFile, _ := epKey(t, out, "old")
+	a := ad("rei")
+	if _, se, code := s.run("endpoint", "create", a.String(), "--out", filepath.Join(out, "old.join"), "--public-key", oldFile); code != 0 {
+		t.Fatalf("create: %q", se)
+	}
+	newPub, newFile, _ := epKey(t, out, "new")
+	newJoin := filepath.Join(out, "new.join")
+	_, se, code := s.run("endpoint", "reissue", a.String(), "--out", newJoin, "--public-key", newFile)
+	if code != 1 || se != "error: reissue under a policy is not built yet\n" {
+		t.Fatalf("exit %d, stderr %q", code, se)
+	}
+	if len(*calls) != 0 {
+		t.Errorf("a key was revoked: %v", *calls)
+	}
+	if _, found, _ := s.adminOf().IssuedByKey(context.Background(), newPub); found {
+		t.Error("an issue record of the new key")
+	}
+	if rec, found, err := s.adminOf().IssuedByKey(context.Background(), oldPub); err != nil || !found || rec.RevokedAt != "" {
+		t.Errorf("old record: found %v, err %v", found, err)
+	}
+	for _, f := range []string{newJoin, newJoin + ".pending"} {
+		if _, err := os.Lstat(f); err == nil {
+			t.Errorf("%s was left behind", f)
+		}
+	}
+}

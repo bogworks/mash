@@ -49,6 +49,13 @@ func (s *Issuer) Mixed() bool {
 	return s.mixed
 }
 
+// setBaseTok keeps the raw token of the base current last returned.
+func (s *Issuer) setBaseTok(t string) {
+	s.mu.Lock()
+	s.baseTok = t
+	s.mu.Unlock()
+}
+
 func (s *Issuer) setMixed(v bool) {
 	s.mu.Lock()
 	s.mixed = v
@@ -256,6 +263,7 @@ func (s *Issuer) current(ctx context.Context) (*jwt.AccountClaims, error) {
 						return nil, fmt.Errorf("the pending account record fails the local check: %w", err)
 					}
 					s.setMixed(true)
+					s.setBaseTok(pendingToken)
 					return claims, nil
 				}
 			}
@@ -263,12 +271,13 @@ func (s *Issuer) current(ctx context.Context) (*jwt.AccountClaims, error) {
 			for _, r := range loaded {
 				parts = append(parts, fmt.Sprintf("%s applies record %s", serverLabel(r.id, applied[r.id].Name), shortJTI(r.jti)))
 			}
-			return nil, fmt.Errorf("the servers disagree on the applied account record (%s): nothing is written, and mash never picks one", strings.Join(parts, "; "))
+			return nil, fmt.Errorf("the servers disagree on the applied account record (%s): nothing is written, and mash never picks one; run the command again when the servers agree", strings.Join(parts, "; "))
 		}
 		claims, err := apply.VerifyAccountJWT(loaded[0].token, s.Account, s.Trust)
 		if err != nil {
 			return nil, fmt.Errorf("the applied account record fails the local check: %w", err)
 		}
+		s.setBaseTok(loaded[0].token)
 		return claims, nil
 	}
 
@@ -291,5 +300,6 @@ func (s *Issuer) current(ctx context.Context) (*jwt.AccountClaims, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the stored account record fails the local check: %w", err)
 	}
+	s.setBaseTok(toks[0])
 	return claims, nil
 }

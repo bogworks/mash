@@ -22,6 +22,8 @@ func (e *TemplateChangeError) Error() string {
 type EndpointJoinResult struct {
 	// Template is the new endpoint's template.
 	Template EndpointTemplate
+	// ListSet is the lowered list set Next was compiled from (Base 0: the caller sets the base it stores it at).
+	ListSet ListSet
 	// Next is the full compiled policy with the new endpoint added; every other template equals the one in force.
 	Next *Compiled
 	// Uncovered are the groups, with the new endpoint counted, that the file's rules and exceptions do not cover
@@ -83,7 +85,7 @@ func EndpointJoin(gf GroupFile, endpoints []string, sender string, inForce *Comp
 			return EndpointJoinResult{}, &TemplateChangeError{Endpoints: changed}
 		}
 	}
-	res.Next = next
+	res.ListSet, res.Next = ls, next
 	res.Uncovered = UncoveredGroups(gf, all)
 	return res, nil
 }

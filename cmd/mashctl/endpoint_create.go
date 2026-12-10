@@ -128,6 +128,10 @@ type epTarget struct {
 	nextEnvPrefix string // the settings the Next line must carry for a later session: MASH_CONFIG_DIR, and MASH_SERVER and MASH_CA when a flag gave them
 }
 
+// errPolicyBucketUnset is policyGenerationInForce's error when the policy switch is on and MASH_POLICY_BUCKET is not
+// set: without the bucket the policy in force cannot be read, and an issue must not guess that there is none.
+var errPolicyBucketUnset = errors.New("policy is on but MASH_POLICY_BUCKET is not set; nothing was changed")
+
 // epLoadTarget reads the configuration and the options. Nothing is written and no server is asked.
 func epLoadTarget(verb string, in *epInput, env func(string) string, lookup config.Lookup) (epTarget, error) {
 	t := epTarget{addr: in.addr}
@@ -199,6 +203,45 @@ type epResult struct {
 	userPub string
 	acked   int
 	proof   revokeProof
+	policy  *policyCreated // a create under a policy: the account write it made, and what to print about it
+}
+
+// policyCreated is what a create under a policy did before the credential (endpoint_create_policy.go): the scoped key
+// the credential is signed with, the headline of the output and the warnings that follow the join-file lines.
+type policyCreated struct {
+	scoped   func(context.Context) (nkeys.KeyPair, error)
+	head     string
+	warnings []string
+	release  func() // wipes the scoped keys that were loaded and closes what the write opened
+}
+
+// epBare is a stop that prints as lines of its own, with no "error: " in front: the "not applied:" stops of a create
+// under a policy (REQ-010, 3b). Nothing was changed. In JSON it is the usual {"error", "hint"} object.
+type epBare struct {
+	lines []string // the first line is the headline, the rest the detail, as printed
+	hint  string
+}
+
+func (e *epBare) Error() string { return strings.TrimPrefix(e.lines[0], "not applied: ") }
+
+// epReport writes err to the user: an epBare as its own lines, anything else as cliframe does.
+func epReport(stdout, stderr io.Writer, err error, jsonOut bool) int {
+	var b *epBare
+	if !errors.As(err, &b) {
+		return cliframe.ReportFold(stdout, stderr, err, jsonOut)
+	}
+	if jsonOut {
+		e := cliframe.Failf("%s", strings.Join(b.lines, "; "))
+		if b.hint != "" {
+			e = e.WithHint(b.hint)
+		}
+		return cliframe.Report(stdout, stderr, e, true)
+	}
+	fmt.Fprintln(stderr, cliframe.Fold(strings.Join(b.lines, "\n")))
+	if b.hint != "" {
+		fmt.Fprintln(stderr, "hint: "+b.hint)
+	}
+	return 1
 }
 
 // createJSON is the JSON of create.
@@ -208,6 +251,8 @@ type createJSON struct {
 	Creds         *string `json:"creds"` // the credentials file installed here; null when a join file was written
 	JoinFile      *string `json:"join_file"`
 	DryRun        bool    `json:"dry_run"`
+	// Warnings are the warnings of a create under a policy (an uncovered group, an account nearly full); absent otherwise.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // reissueJSON is the JSON of reissue.
@@ -238,7 +283,11 @@ func epPrint(w io.Writer, verb string, t epTarget, res epResult, detail, jsonOut
 	}
 	if jsonOut {
 		if verb == "create" {
-			writeJSON(w, createJSON{Address: name, InstalledHere: !t.join, Creds: creds, JoinFile: join, DryRun: res.planned})
+			cj := createJSON{Address: name, InstalledHere: !t.join, Creds: creds, JoinFile: join, DryRun: res.planned}
+			if res.policy != nil {
+				cj.Warnings = res.policy.warnings
+			}
+			writeJSON(w, cj)
 		} else {
 			r := reissueJSON{Address: name, JoinFile: join, DryRun: res.planned}
 			if detail && !res.planned {
@@ -256,6 +305,8 @@ func epPrint(w io.Writer, verb string, t epTarget, res epResult, detail, jsonOut
 	case res.planned:
 		fmt.Fprintln(w, headName("Would reissue credentials for", name))
 		return
+	case verb == "create" && res.policy != nil:
+		fmt.Fprintln(w, cliframe.Fold(res.policy.head))
 	case verb == "create":
 		fmt.Fprintln(w, headName("Created endpoint", name))
 	default:
@@ -280,6 +331,11 @@ func epPrint(w io.Writer, verb string, t epTarget, res epResult, detail, jsonOut
 	if len(rows) > 0 {
 		fmt.Fprintln(w, cliframe.Block(rows...))
 	}
+	if res.policy != nil {
+		for _, l := range res.policy.warnings {
+			fmt.Fprintln(w, cliframe.Fold(l))
+		}
+	}
 }
 
 // runEndpointCreate is `mashctl endpoint create`.
@@ -294,7 +350,7 @@ func runEndpointCreate(args []string, g cliframe.Global, env func(string) string
 	}
 	t, res, err := epCreate(&in, env, lookup, stderr)
 	if err != nil {
-		return cliframe.ReportFold(stdout, stderr, err, in.json)
+		return epReport(stdout, stderr, err, in.json)
 	}
 	epPrint(stdout, "create", t, res, false, in.json)
 	return 0
@@ -471,8 +527,17 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 
 	// The generation of the policy in force is read once, before anything is staged or recorded.
 	gen, gerr := policyGenerationInForce(ctx, cfg, env, adm)
+	if errors.Is(gerr, errPolicyBucketUnset) {
+		return t, epResult{}, epErrOf(addr, "server", gerr.Error()).WithWrap()
+	}
 	if gerr != nil {
 		return t, epResult{}, epErrOf(addr, "server", "cannot read the policy in force: "+admin.RewordUnavailable(config.Clean(gerr.Error()))+"; nothing was changed").WithWrap()
+	}
+	// Under a policy the operator key is needed to write the account, and is checked before anything is staged.
+	if gen > 0 {
+		if err := policyCreateStop(cfg, env, keys); err != nil {
+			return t, epResult{}, err
+		}
 	}
 	deps := enroll.Deps{Keys: keys, Admin: adm, Account: acct, Generation: func(context.Context) (int, error) { return gen, nil }}
 	var seed []byte
@@ -491,10 +556,25 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 			epAfterStage()
 		}
 	}
+	// Under a policy the endpoint's scoped key and template are written to the account, on every server, before the
+	// credential is signed with that key. A write that failed returns the error to print; a key this call staged is
+	// removed when nothing was changed, and kept (a rerun finishes with it) when the write may be on some servers.
+	var written *policyCreated
+	if gen > 0 {
+		var keep bool
+		if written, keep, err = policyCreateWrite(ctx, cfg, env, addr, gen, t.again); err != nil {
+			if madePending && !keep {
+				os.Remove(pending)
+			}
+			return t, epResult{}, err
+		}
+		defer written.release()
+		deps.Scoped = written.scoped
+	}
 	res, err := enrollCreate(ctx, deps, enroll.Request{Addr: addr, PublicKey: pub, Meta: admin.Meta{Labels: map[string]string{}}})
 	if err != nil {
 		if r, ok := epRefusalOf(err); ok {
-			if madePending {
+			if madePending && written == nil {
 				os.Remove(pending) // this call staged the key and the refusal changed nothing
 			}
 			return refuse(dropPending(r))
@@ -520,7 +600,7 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 	if werr != nil {
 		return partial(fmt.Sprintf("endpoint %s is recorded but %s was not written: %v", addr, outPath, werr))
 	}
-	return t, epResult{userPub: res.PublicKey}, nil
+	return t, epResult{userPub: res.PublicKey, policy: written}, nil
 }
 
 // epOutUser is the user public key of the credentials an earlier run wrote to path: the creds file, or with join the

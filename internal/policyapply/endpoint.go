@@ -17,7 +17,8 @@ import (
 type EndpointAdder interface {
 	BaseReader
 	// AddEndpoint returns the signed account record: the agreed one with the endpoint's scoped key added, everything
-	// else unchanged. done is true, with no token, when the agreed record already carries that key and template.
+	// else unchanged. done is true, with tok the agreed record's token (it carries the key), when the agreed record
+	// already carries that key and template: nothing is signed.
 	AddEndpoint(ctx context.Context, ep listset.EndpointTemplate) (tok string, done bool, err error)
 }
 
@@ -61,6 +62,15 @@ func (e *EndpointSizeError) Error() string {
 	return b.String()
 }
 
+// EndpointWritten is what WriteEndpoint did. Token is the signed account record that was pushed; when Done, the account
+// record the servers agree on, which already carries the key (nothing was signed). Done is true when the agreed record already carried the endpoint's key and template. Proved is the
+// number of servers proved to apply the record (0 when Done: the agreement of the servers is the proof).
+type EndpointWritten struct {
+	Token  string
+	Done   bool
+	Proved int
+}
+
 // PartialWriteError says the write was proved on only some of the servers: Took are the servers proved to apply the
 // record, NotTook each other server with the reason. No credential may follow it.
 type PartialWriteError struct {
@@ -75,30 +85,30 @@ func (e *PartialWriteError) Error() string {
 // WriteEndpoint writes the account record of an endpoint create, in the order of Run without a generation: build the
 // record, check its size, check it locally, compare the record the servers apply now with the one it was built from
 // (nothing is pushed when it moved, and the change is named), push it to every server, then prove it on every server
-// (REQ-011). It returns nil only when every server is proved, or when the record already carries the endpoint's key
+// (REQ-011). The token comes back from the push on, also with an error: the record may be on some servers. It returns a nil error only when every server is proved, or when the record already carries the endpoint's key
 // and every server agrees on it (a rerun: the agreed record is the proof). A partial result is a *PartialWriteError.
-func WriteEndpoint(ctx context.Context, in WriteEndpointInput) error {
+func WriteEndpoint(ctx context.Context, in WriteEndpointInput) (EndpointWritten, error) {
 	tok, done, err := in.Issuer.AddEndpoint(ctx, in.Endpoint)
 	if err != nil {
-		return err
+		return EndpointWritten{}, err
 	}
 	if done {
-		return nil
+		return EndpointWritten{Token: tok, Done: true}, nil
 	}
 	claims, err := jwt.DecodeAccountClaims(tok)
 	if err != nil {
-		return fmt.Errorf("the signed account record does not decode: %w", err)
+		return EndpointWritten{}, fmt.Errorf("the signed account record does not decode: %w", err)
 	}
 	if ps := listset.CheckSignedAccountWrite(in.Owner, tok, len(claims.SigningKeys), len(claims.Revocations), in.Limits); len(ps) > 0 {
-		return &EndpointSizeError{Owner: in.Owner, Subject: in.Endpoint.Sender, Bytes: len(tok), Problems: ps}
+		return EndpointWritten{}, &EndpointSizeError{Owner: in.Owner, Subject: in.Endpoint.Sender, Bytes: len(tok), Problems: ps}
 	}
 	if err := apply.CheckBeforePush(tok, in.Account, in.Trust); err != nil {
-		return err
+		return EndpointWritten{}, err
 	}
 	from := in.Issuer.SignedFrom()
 	now, err := in.Issuer.AppliedNow(ctx)
 	if err != nil {
-		return fmt.Errorf("read the account record again before the push: %w (nothing was pushed)", err)
+		return EndpointWritten{}, fmt.Errorf("read the account record again before the push: %w (nothing was pushed)", err)
 	}
 	if now != from {
 		msg := fmt.Sprintf("the account record changed after the plan was made (built from %s, the servers apply %s now)", apply.ShortJTI(from), apply.ShortJTI(now))
@@ -107,24 +117,24 @@ func WriteEndpoint(ctx context.Context, in WriteEndpointInput) error {
 				msg += ": " + strings.Join(parts, ", ") + " changed"
 			}
 		}
-		return fmt.Errorf("%s: nothing was pushed; run again", msg)
+		return EndpointWritten{}, fmt.Errorf("%s: nothing was pushed; run again", msg)
 	}
 	set, err := in.Cluster.Servers(ctx)
 	if err != nil {
-		return fmt.Errorf("server set: %w (nothing was pushed)", err)
+		return EndpointWritten{}, fmt.Errorf("server set: %w (nothing was pushed)", err)
 	}
 	if !set.Complete(in.Servers) {
-		return fmt.Errorf("%s (nothing was pushed)", set.Why(in.Servers))
+		return EndpointWritten{}, fmt.Errorf("%s (nothing was pushed)", set.Why(in.Servers))
 	}
 	if _, err := in.Cluster.Push(ctx, tok, set.Names); err != nil {
-		return fmt.Errorf("push: %w", err)
+		return EndpointWritten{Token: tok}, fmt.Errorf("push: %w", err)
 	}
 	wp, err := ProveWrite(ctx, in.Cluster, in.Account, tok, set.Servers, in.Trust)
 	if err != nil {
-		return fmt.Errorf("the write could not be proved: %w", err)
+		return EndpointWritten{Token: tok}, fmt.Errorf("the write could not be proved: %w", err)
 	}
 	if wp.All() {
-		return nil
+		return EndpointWritten{Token: tok, Proved: wp.Proved()}, nil
 	}
 	took := append(slices.Clone(wp.ByApplied), wp.ByStored...)
 	slices.Sort(took)
@@ -135,5 +145,5 @@ func WriteEndpoint(ctx context.Context, in WriteEndpointInput) error {
 	if len(notTook) == 0 {
 		notTook["servers"] = "no server was proved to apply the record"
 	}
-	return &PartialWriteError{Took: took, NotTook: notTook}
+	return EndpointWritten{Token: tok}, &PartialWriteError{Took: took, NotTook: notTook}
 }

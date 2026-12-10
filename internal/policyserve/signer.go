@@ -54,11 +54,12 @@ type Issuer struct {
 	// Now gives the time; nil means time.Now.
 	Now func() time.Time
 
-	mu    sync.Mutex
-	last  int64              // the issue time of the JWT this Issuer made last
-	from  string             // the jti of the applied record Sign built from last
-	base  *jwt.AccountClaims // a copy of the applied record AddEndpoint built from last, to name a change (Changes)
-	mixed bool               // the last base read took the partial-apply exception
+	mu      sync.Mutex
+	last    int64              // the issue time of the JWT this Issuer made last
+	from    string             // the jti of the applied record Sign built from last
+	base    *jwt.AccountClaims // a copy of the applied record AddEndpoint built from last, to name a change (Changes)
+	mixed   bool               // the last base read took the partial-apply exception
+	baseTok string             // the raw token of the base the last current returned
 }
 
 var (
@@ -275,8 +276,9 @@ func (s *Issuer) Sign(rec listset.Record, c *listset.Compiled) (string, error) {
 // other key and claim is carried unchanged: plain keys, another tool's scoped keys, this and other owners' endpoint
 // keys and the revocations. It never rebuilds another endpoint's key. It sets the applied record SignedFrom reports.
 //
-// done is true, and tok is "", when that record already carries this exact key with this template: a rerun after a
-// write that was proved, or one that every server now agrees on. Nothing is signed and no second key is made. The
+// done is true, and tok is the account JWT the servers agree on (it carries the key), when that record already
+// carries this exact key with this template: a rerun after a write that was proved, or one that every server now
+// agrees on. Nothing is signed and no second key is made. The
 // key store must already hold the endpoint's key. A key of the same role under another public key, or this key under
 // another template, is an error. It implements policyapply.EndpointAdder.
 func (s *Issuer) AddEndpoint(ctx context.Context, ep listset.EndpointTemplate) (tok string, done bool, err error) {
@@ -293,6 +295,7 @@ func (s *Issuer) AddEndpoint(ctx context.Context, ep listset.EndpointTemplate) (
 	}
 	s.mu.Lock()
 	s.from, s.base = base.ID, snap
+	agreed := s.baseTok
 	s.mu.Unlock()
 	kp, err := s.Keys.EndpointKey(ep.Sender, false)
 	if err != nil {
@@ -315,7 +318,7 @@ func (s *Issuer) AddEndpoint(ctx context.Context, ep listset.EndpointTemplate) (
 			if s.Mixed() {
 				return "", false, errors.New("the servers hold different records: the key is not proved on every server, so nothing is written")
 			}
-			return "", true, nil
+			return agreed, true, nil
 		case k == pub:
 			return "", false, fmt.Errorf("the account already carries the key of endpoint %s with another template", ep.Sender)
 		case ok && us.Role == ep.Sender:

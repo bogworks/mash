@@ -224,7 +224,7 @@ func TestAddEndpointRerunIsDone(t *testing.T) {
 	}
 	cl2 := newMemCluster(tok, "s1")
 	tok2, done, err := w.issuer(cl2).AddEndpoint(context.Background(), w.template)
-	if err != nil || !done || tok2 != "" {
+	if err != nil || !done || tok2 != tok {
 		t.Fatalf("tok %q done %v err %v", tok2, done, err)
 	}
 	// the same key under another template is not this endpoint's rerun
@@ -239,7 +239,7 @@ func TestAddEndpointRerunIsDone(t *testing.T) {
 func TestWriteEndpointProvedOnAllServers(t *testing.T) {
 	w := newEpWorld(t)
 	cl := newMemCluster(w.start, "s1", "s2")
-	if err := policyapply.WriteEndpoint(context.Background(), w.input(cl, w.issuer(cl))); err != nil {
+	if _, err := policyapply.WriteEndpoint(context.Background(), w.input(cl, w.issuer(cl))); err != nil {
 		t.Fatal(err)
 	}
 	for n, tok := range cl.jwts {
@@ -271,7 +271,7 @@ func TestWriteEndpointAccountMovedPushesNothing(t *testing.T) {
 			c.mu.Unlock()
 		}
 	}
-	err = policyapply.WriteEndpoint(context.Background(), w.input(cl, w.issuer(cl)))
+	_, err = policyapply.WriteEndpoint(context.Background(), w.input(cl, w.issuer(cl)))
 	if err == nil || !strings.Contains(err.Error(), "revocations") || !strings.Contains(err.Error(), "nothing was pushed") {
 		t.Fatalf("err = %v", err)
 	}
@@ -285,7 +285,7 @@ func TestWriteEndpointPartialThenRerun(t *testing.T) {
 	w := newEpWorld(t)
 	cl := newMemCluster(w.start, "s1", "s2")
 	cl.down["s2"] = true
-	err := policyapply.WriteEndpoint(context.Background(), w.input(cl, w.issuer(cl)))
+	_, err := policyapply.WriteEndpoint(context.Background(), w.input(cl, w.issuer(cl)))
 	var pe *policyapply.PartialWriteError
 	if !errors.As(err, &pe) || err.Error() != "written to 1 of 2 servers" || !slices.Equal(pe.Took, []string{"s1"}) || pe.NotTook["s2"] == "" {
 		t.Fatalf("err = %v, %+v", err, pe)
@@ -295,7 +295,7 @@ func TestWriteEndpointPartialThenRerun(t *testing.T) {
 	cl.jwts["s2"] = cl.jwts["s1"]
 	cl.down["s2"] = false
 	cl.mu.Unlock()
-	if err := policyapply.WriteEndpoint(context.Background(), w.input(cl, w.issuer(cl))); err != nil {
+	if _, err := policyapply.WriteEndpoint(context.Background(), w.input(cl, w.issuer(cl))); err != nil {
 		t.Fatal(err)
 	}
 	if cl.pushed() != 1 {
@@ -319,7 +319,7 @@ func TestWriteEndpointOversizeRefusedBeforePush(t *testing.T) {
 	cl := newMemCluster(w.start, "s1")
 	in := w.input(cl, w.issuer(cl))
 	in.Limits = []listset.ServerLimits{{Server: "s1", MaxAccountJWT: 200}}
-	err := policyapply.WriteEndpoint(context.Background(), in)
+	_, err := policyapply.WriteEndpoint(context.Background(), in)
 	var se *policyapply.EndpointSizeError
 	if !errors.As(err, &se) || len(se.Problems) != 1 {
 		t.Fatalf("err = %v", err)
