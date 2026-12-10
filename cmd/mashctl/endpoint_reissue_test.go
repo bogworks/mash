@@ -136,7 +136,7 @@ func TestEndpointReissueOut(t *testing.T) {
 	oldRec, _ := h.record(a)
 	jf := filepath.Join(out, "far.join")
 	so, se, code := h.run("endpoint", "reissue", a.String(), "--out", jf)
-	if code != 0 || so != "Reissued credentials for "+a.String()+"\n"+reissueNext(a.String())+joinLine(jf) { // test fault: the macOS temp path is long and the output folds it (#2472)
+	if code != 0 || so != "Reissued credentials for "+a.String()+"\n"+reissueNextOut(a.String(), jf)+joinLine(jf) { // test fault: the macOS temp path is long and the output folds it (#2472)
 		t.Fatalf("%d %q %q", code, so, se)
 	}
 	if got, _ := os.ReadFile(creds); string(got) != string(installed) {
@@ -186,7 +186,7 @@ func TestEndpointReissueOutKilledResumes(t *testing.T) {
 	}
 	first, _ := os.ReadFile(jf)
 	so, se, code := h.run("endpoint", "reissue", a.String(), "--out", jf)
-	if code != 0 || so != "Reissued credentials for "+a.String()+"\n"+reissueNext(a.String())+joinLine(jf) { // test fault: the macOS temp path is long and the output folds it (#2472)
+	if code != 0 || so != "Reissued credentials for "+a.String()+"\n"+reissueNextOut(a.String(), jf)+joinLine(jf) { // test fault: the macOS temp path is long and the output folds it (#2472)
 		t.Fatalf("rerun: %d %q %q", code, so, se)
 	}
 	if got, _ := os.ReadFile(jf); string(got) != string(first) {

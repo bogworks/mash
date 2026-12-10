@@ -124,7 +124,8 @@ func epReissue(in *epInput, env func(string) string, lookup config.Lookup, stder
 	defer closeAdmin()
 
 	proof := &revokeProof{}
-	run := epRun{proof: proof, ctx: ctx, adm: adm, cfg: cfg, env: env, servers: servers, keys: keys, acct: acct, stderr: stderr,
+	restored := new(bool)
+	run := epRun{proof: proof, restored: restored, ctx: ctx, adm: adm, cfg: cfg, env: env, servers: servers, keys: keys, acct: acct, stderr: stderr,
 		base: t.base, join: t.join, again: t.again}
 	failed := func(f *epFail) (epTarget, epResult, error) {
 		e := f.err(addr)
@@ -170,7 +171,9 @@ func epReissue(in *epInput, env func(string) string, lookup config.Lookup, stder
 	if f != nil {
 		return failed(f)
 	}
-	return t, epResult{userPub: userPub, acked: acked, proof: *proof}, nil
+	// The old key is cancelled, by this run or by the run it finishes, except in the restore case: the supplied key is
+	// the one the endpoint already had, and nothing is revoked.
+	return t, epResult{userPub: userPub, acked: acked, proof: *proof, rotated: !*restored}, nil
 }
 
 // epMarker is what the rotation marker <out>.pending holds: the public key being rotated to and the address.
@@ -290,18 +293,19 @@ func epCheckCreds(path string, addr sap.Address, dirUser, dirAcct string, staged
 
 // epRun is what one reissue needs: the open admin connection, the keys and the server settings.
 type epRun struct {
-	ctx     context.Context
-	adm     *admin.Admin
-	cfg     config.Config
-	env     func(string) string
-	servers int
-	keys    *ctlkeys.Authority
-	acct    string
-	stderr  io.Writer
-	base    joinBase     // the servers and CA of a join file
-	join    bool         // --out: the output is a join file and nothing is installed here
-	again   string       // the command that finishes a run that did part of its work
-	proof   *revokeProof // set by the revoke hook: the servers the revocation was proved on
+	ctx      context.Context
+	adm      *admin.Admin
+	cfg      config.Config
+	env      func(string) string
+	servers  int
+	keys     *ctlkeys.Authority
+	acct     string
+	stderr   io.Writer
+	base     joinBase     // the servers and CA of a join file
+	join     bool         // --out: the output is a join file and nothing is installed here
+	again    string       // the command that finishes a run that did part of its work
+	proof    *revokeProof // set by the revoke hook: the servers the revocation was proved on
+	restored *bool        // set when the supplied key is the one the endpoint already had: nothing is revoked
 }
 
 // epBeforeRevokeCheck is a test seam called inside the revoke hook, under the name's lock, before its future-issued check.
@@ -406,6 +410,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 			rotating = false
 		} else {
 			rotating = old != pub
+			*r.restored = !rotating
 		}
 	}
 	revokeAt := epRevokeNow() // one reading: the future-issued check and the revocation use the same time
