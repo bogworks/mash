@@ -132,13 +132,23 @@ func TestE2EMisSignedWrite(t *testing.T) {
 		} else {
 			step(t, "%s: exit 1 and no applied line", what)
 		}
+		// the refusal names the key (internal/apply/trust.go: "... is not an accepted issuer ... operator key"); the output
+		// wraps at 80 columns, so match it folded
+		if low := strings.ToLower(strings.Join(strings.Fields(r.Out), " ")); !strings.Contains(low, "operator key") && !strings.Contains(low, "issuer") {
+			t.Errorf("%s: the refusal does not mention the operator key or the issuer; output:\n%s", what, r.Out)
+		}
 		j := d.policyCtl(ctx, nil, "apply", file2, "--json")
 		i := strings.Index(j.Out, "{")
 		var v struct {
 			Outcome string `json:"outcome"`
 		}
-		if i >= 0 {
-			_ = json.NewDecoder(strings.NewReader(j.Out[i:])).Decode(&v)
+		if i < 0 {
+			t.Errorf("%s: apply --json printed no JSON object; output:\n%s", what, j.Out)
+		} else if err := json.NewDecoder(strings.NewReader(j.Out[i:])).Decode(&v); err != nil {
+			t.Errorf("%s: apply --json did not decode: %v; output:\n%s", what, err, j.Out)
+		}
+		if v.Outcome == "" || v.Outcome == "applied" {
+			t.Errorf("%s: apply --json outcome %q; want a non-empty outcome other than \"applied\"", what, v.Outcome)
 		}
 		if j.RC != 1 || v.Outcome == "applied" {
 			t.Errorf("%s: apply --json exit %d, outcome %q; want exit 1 and not \"applied\"; output:\n%s", what, j.RC, v.Outcome, j.Out)
