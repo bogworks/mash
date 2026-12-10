@@ -108,8 +108,7 @@ When an endpoint connects, the server works out its permissions like this:
    1. read it: name = alice, signer = key of alice
    2. find key of alice in account JWT "acme"; it must be there
    3. check the credential carries no permissions of its own
-   4. apply that key's template, filling {{name()}} (the server fills in
-        the connecting name) if used:
+   4. apply that key's template, whose lines are literal:
         pub allow agents.mail.acme.dev.*          (rule ops -> dev)
         pub deny  agents.mail.acme.dev.carol      (exception)
         pub allow agents.hb.acme.ops.alice        (fixed line)
@@ -138,8 +137,10 @@ not signed. Four verbs are the vocabulary:
 
 With a file in force, mail and prompt are denied unless a rule or an exception
 allows them. Status and heartbeat are allowed unless a rule denies them. A
-rule is one-way, so a reply needs its own rule. A group may mail itself only if
-a rule says so (`*` counts). A deny always wins, and order does not matter.
+rule is one-way, so new mail or a prompt in the reverse direction needs its
+own rule (NATS replies are outside the policy, see the limits below). A group
+may mail itself only if a rule says so (`*` counts). A deny always wins, and
+order does not matter.
 
 ```json
 {
@@ -302,15 +303,16 @@ the key stop before anything is read or asked, and print:
 
 ```text
 $ mashctl policy apply policy.json
-not applied: no operator key in ~/.config/mash/keys; nothing was changed
+not applied: no operator key in KEYS_DIR; nothing was changed
   on your own servers, add "operator_key" to your setup file
   (a hosted account has no policy: the provider holds that key)
 hint: mashctl init --config FILE
 ```
 
 `plan` and `show` print the same lines, led by `error: no operator key in ...`
-in place of `not applied: ...`. The folder shown is where your key store really
-is. The operator key lives in mashctl's key store on the mashctl host; endpoint
+in place of `not applied: ...`. KEYS_DIR stands for the folder your key store
+really is: `~/.config/mash/keys` unless `MASH_KEYS_DIR` or `--config-dir` moved
+it. The operator key lives in mashctl's key store on the mashctl host; endpoint
 hosts and `mash serve` never need it. See [Synadia Cloud](synadia.md) and
 [Bring your own NATS server](nats-server.md).
 
