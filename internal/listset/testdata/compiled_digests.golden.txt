@@ -3,3 +3,6 @@ a sender allowed nobody, every verb closed	sha256:f54331cb02cfd6012649271f67f5fc
 a key with deny exceptions: the sentinel on the other users, none on a key without one	sha256:b137761fa47a3334553ee837c0ed32b1a1ce7aad36ecd84f1ca6b1f341693677
 cross-group allows go one way; an allow of a shared verb's own group is harmless	sha256:64128609dfdba345dea58b27c75a38bb21395a8b2b23ba79385a16a9581bc620
 an exception covers all four verbs, whatever the group's mix	sha256:bb57bd5f0859330a50b3fbf12050d286fbba9170abfcc2566953aea70c6c59ab
+group file: allow and deny across groups, a heartbeat deny	sha256:b33da76cf30260a8f2f4e7b5418d173daa76a73e6a77c51a212a54dcbc7c3f17
+group file: star from, star to, allow and deny exceptions	sha256:63700b806a0ef4b42c280e451892071031a9b2baabdd85bef2406b0f0f626089
+group file: one group left uncovered	sha256:0bf1347625364f5e616c44b14a54e6c1bf9b5bbf8fb6ef7a8f9999c943f5ef11

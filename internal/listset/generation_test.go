@@ -316,32 +316,96 @@ func TestAccept_ChangedContentStillAccepted(t *testing.T) {
 
 // The rule (#2394): a change to Compile that alters the compiled output of any list set changes the digest the stored
 // generation signed, so every apply after an upgrade refuses it (the stored list set no longer digests to its
-// record) and no command re-records it. A compiler change therefore keeps the digest of every list set it compiled
-// before. This pins the digest of the compiled output of every case of the AT-004 corpus; the golden file changes
-// only with a new digest domain (a new "mash.compiled.vN" and the migration that goes with it), never to quiet the
-// test: run `go test ./internal/listset -run CompiledDigests -update` only then.
+// record) and no command re-records it. A change that alters the digested content (the lines, the names, the response
+// permission) of anything Compile compiled before must therefore not happen; reordering lines does not change the
+// digest. This pins the digest of the compiled output of every case of the AT-004 corpus and of list sets built
+// through the group-file path (Lower, then Compile). Add a new case by appending its line to the golden file by hand;
+// do not run -update for that, it rewrites every digest. -update is for a new digest domain (a new "mash.compiled.vN"
+// and the migration that goes with it), never to quiet the test.
 func TestCompiledDigestsOfTheCorpusArePinned(t *testing.T) {
-	var b strings.Builder
-	for _, c := range corpus() {
-		out, err := Compile(c.ls)
+	type pinned struct{ name, digest string }
+	var got []pinned
+	pin := func(name string, ls ListSet) {
+		out, err := Compile(ls)
 		if err != nil {
-			t.Fatalf("%s: %v", c.name, err)
+			t.Fatalf("%s: %v", name, err)
 		}
-		fmt.Fprintf(&b, "%s\t%s\n", c.name, DigestCompiled(out))
+		got = append(got, pinned{name, fmt.Sprint(DigestCompiled(out))})
 	}
-	got := b.String()
+	for _, c := range corpus() {
+		pin(c.name, c.ls)
+	}
+	eps := []string{"acme.dev.alice", "acme.qa.carol", "acme.ops.bob"}
+	rule := func(eff RuleEffect, from, to string, vs ...Verb) FileRule {
+		return FileRule{Verbs: vs, From: from, To: to, Effect: eff}
+	}
+	groupCases := []struct {
+		name string
+		g    GroupFile
+	}{
+		{"group file: allow and deny across groups, a heartbeat deny", GroupFile{Owner: "acme", Rules: []FileRule{
+			rule(Allow, "dev", "qa", Mail, Prompt),
+			rule(Allow, "qa", "ops", Mail, Status),
+			rule(Allow, "ops", "dev", Mail),
+			rule(Deny, "dev", "ops", Heartbeat),
+			rule(Deny, "qa", "dev", Prompt),
+		}}},
+		{"group file: star from, star to, allow and deny exceptions", GroupFile{Owner: "acme",
+			Rules: []FileRule{rule(Allow, "*", "dev", Mail), rule(Allow, "ops", "*", Status, Heartbeat)},
+			Exceptions: []FileException{
+				{From: "acme.qa.carol", To: "acme.ops.bob", Effect: ExceptionAllow},
+				{From: "acme.dev.alice", To: "acme.qa.carol", Effect: ExceptionDeny},
+			}}},
+		{"group file: one group left uncovered", GroupFile{Owner: "acme", Rules: []FileRule{
+			rule(Allow, "dev", "ops", Mail),
+			rule(Allow, "ops", "dev", Mail, Prompt),
+		}}},
+	}
+	for _, c := range groupCases {
+		ls, err := Lower(c.g, eps)
+		if err != nil {
+			t.Fatalf("%s: lower: %v", c.name, err)
+		}
+		pin(c.name, ls)
+	}
+
 	path := filepath.Join("testdata", "compiled_digests.golden.txt")
 	if *update {
-		if err := os.WriteFile(path, []byte(got), 0o644); err != nil {
+		var b strings.Builder
+		for _, p := range got {
+			fmt.Fprintf(&b, "%s\t%s\n", p.name, p.digest)
+		}
+		if err := os.WriteFile(path, []byte(b.String()), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		return
 	}
-	want, err := os.ReadFile(path)
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("%v (run go test ./internal/listset -run CompiledDigests -update)", err)
 	}
-	if got != string(want) {
-		t.Errorf("the compiled output of a corpus case now digests differently: a compiler change must keep the digest (#2394)\nwant:\n%s\ngot:\n%s", want, got)
+	want := map[string]string{}
+	for _, line := range strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n") {
+		name, digest, ok := strings.Cut(line, "\t")
+		if !ok {
+			t.Fatalf("golden line without a tab: %q", line)
+		}
+		want[name] = digest
+	}
+	seen := map[string]bool{}
+	for _, p := range got {
+		seen[p.name] = true
+		w, ok := want[p.name]
+		switch {
+		case !ok:
+			t.Errorf("%q is not in the golden file: append its line by hand, do not run -update (it rewrites every digest):\n%s\t%s", p.name, p.name, p.digest)
+		case w != p.digest:
+			t.Errorf("compiled output of %s now digests differently: a compiler change must keep the digest (#2394)\nwant %s\ngot  %s", p.name, w, p.digest)
+		}
+	}
+	for name := range want {
+		if !seen[name] {
+			t.Errorf("golden line %q has no case", name)
+		}
 	}
 }
