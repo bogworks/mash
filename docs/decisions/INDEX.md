@@ -162,7 +162,7 @@
 | [0183](0183-the-reply-grant-on-inbox-and-srv-stays-and-is-stated-as-outside-the-mail-policy.md) | The publish grant on `_INBOX.>` and `$SRV.>` stays, and is stated as outside the mail policy | accepted | 2026-11-25 |
 | [0184](0184-who-json-prints-every-field-null-when-unset-and-fields-are-only-added.md) | `who --json` prints every field, null when unset, and fields are only added | accepted | 2026-11-25 |
 | [0185](0185-from-0-6-0-the-pre-tag-gate-requires-the-upgrade-proof-receipts-and-publish-takes-them.md) | From 0.6.0 the pre-tag gate requires the upgrade-proof receipts, and `publish` takes them | accepted | 2026-11-25 |
-| [0186](0186-every-queue-entry-requires-the-medium-dispositions-status-and-docs-only-heads-report-success.md) | Every queue entry requires the `medium-dispositions` status, and docs-only heads report success | accepted | 2026-11-26 |
+| [0186](0186-every-queue-entry-requires-the-medium-dispositions-status-and-docs-only-heads-report-success.md) | Every queue entry requires the `medium-dispositions` status, and docs-only heads report success | superseded by ADR-0246 | 2026-11-26 |
 | [0187](0187-one-exit-rule-for-mash-and-mashctl-and-the-plain-url-and-encryption-override-refusals-exit-1.md) | One exit rule for mash and mashctl, and the plain-URL and encryption-override refusals exit 1 | accepted | 2026-11-26 |
 | [0188](0188-under-s5-presence-also-checks-the-registration-account-and-owner-against-the-directory.md) | Under S5 presence also checks the registration's account and owner against the directory | accepted | 2026-11-26 |
 | [0189](0189-the-scorecard-workflow-is-the-one-job-that-runs-on-a-github-hosted-runner.md) | The Scorecard workflow is the one job that runs on a GitHub-hosted runner | accepted | 2026-11-26 |
@@ -216,3 +216,5 @@
 | [0237](0237-mash-mail-is-a-separate-diagnostic-program-on-the-endpoint-library.md) | mash-mail is a separate diagnostic program on the endpoint library | accepted | 2026-12-09 |
 | [0238](0238-mash-mail-is-a-third-release-program-and-is-not-held-to-upgrade-receipts.md) | mash-mail is a third release program and is not held to upgrade receipts | accepted | 2026-12-09 |
 | [0241](0241-both-merge-queues-require-the-changelog-notes-check-so-a-docs-only-release-prep-pull-request-is-held-to-the-release-notes.md) | Both merge queues require the changelog-notes check, so a docs-only release-prep pull request is held to the release notes | accepted | 2026-12-09 |
+| [0245](0245-a-red-test-macos-on-the-tags-run-holds-the-publish.md) | A red test (macos) on the tag's run holds the publish | accepted | 2026-12-10 |
+| [0246](0246-only-a-high-or-critical-finding-holds-a-merge-so-the-medium-dispositions-status-no-longer-gates-either-queue.md) | Only a High or Critical finding holds a merge, so the `medium-dispositions` status no longer gates either queue | accepted | 2026-12-10 |
