@@ -1454,7 +1454,7 @@ func TestBuildTwice_cleansUpEvenWhenTheRefIsAlreadyGone(t *testing.T) {
 // ciOnlyJobs are ci.yml's jobs that the release gate does not require: changes (does a pull request touch code?) and
 // pr-check (the one check a pull request's merge waits for), and conformance (the fast static slice a pull request's
 // review starts on; it gates neither a merge nor a release).
-// test (macos) is advisory (ADR 0079, TODO(macos-gate) in ci.yml) and so is test (linux, eph) (ADR 0123): visible, but they gate neither a merge nor a release.
+// test (macos) gates neither a merge nor the tag but holds the publish (ADR 0245), and test (linux, eph) is advisory (ADR 0123); so is test (linux, eph) (ADR 0123): visible, but they gate neither a merge nor a release.
 var ciOnlyJobs = []string{"adr-numbers", "changes", "conformance", "docs-lint", "pr-check"}
 
 // pr-check is the single check scripts/review-pr waits for before a review: it must run on every pull request (a
@@ -1484,7 +1484,7 @@ func TestCI_prCheckGatesOnEveryRequiredJob(t *testing.T) {
 		t.Error("push must not use paths-ignore: a workflow-level path filter can keep a required check from ever reporting (docs-only pushes skip at job level instead, and the release gate walks back to a tested commit)")
 	}
 	if strings.Contains(needs, "test-macos") {
-		t.Errorf("pr-check needs test-macos, which is advisory (TODO(macos-gate) in ci.yml): %v", j.Needs)
+		t.Errorf("pr-check needs test-macos, which never runs per change (ADR 0160): %v", j.Needs)
 	}
 	if _, ok := w.Jobs["test-macos"]; ok {
 		t.Error("ci.yml has test-macos: macOS runs on tagged releases only (release.yml)")
@@ -1497,7 +1497,7 @@ func TestCI_prCheckGatesOnEveryRequiredJob(t *testing.T) {
 	}
 	for jn, rj := range load(t, "release.yml").Jobs {
 		if jn != "test-macos" && strings.Contains(fmt.Sprint(rj.Needs), "test-macos") {
-			t.Errorf("release.yml job %s needs test-macos, which is advisory (ADR 0079): a macOS runner outage must not block a tag", jn)
+			t.Errorf("release.yml job %s needs test-macos, which would let a macOS runner outage block the tag and the draft (ADR 0245: it holds only the publish)", jn)
 		}
 	}
 	// A push to main skips the heavy jobs exactly when changes says its added paths are docs-only (code=false): the release gate

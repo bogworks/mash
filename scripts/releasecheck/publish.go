@@ -35,6 +35,10 @@ type world interface {
 	Release(tag string) (string, error)
 	// WorkflowFailed reports whether release.yml's latest run for the tag ended without success.
 	WorkflowFailed(tag string) (bool, error)
+	// MacOSGate refuses unless `test (macos)` has succeeded on the tag's latest release.yml run and that run is on the
+	// candidate commit (ADR 0245); a run from another commit the tag once pointed to does not count. A refusal is exit 3;
+	// not being able to read the run is a failure (exit 4).
+	MacOSGate(tag, commit string) error
 	// PreTag runs the pre-tag gate (check).
 	PreTag() error
 	// CreateTag makes the signed tag at x and pushes it; it verifies the remote tag leads to x.
@@ -184,6 +188,10 @@ func runPublish(o Options, w world, x string) error {
 				return stepErr(err)
 			}
 		}
+		say("checking test (macos) on the tag's run")
+		if err := w.MacOSGate(tag, x); err != nil {
+			return stepErr(err)
+		}
 		say("running the --assets gate")
 		if err := w.Assets(); err != nil {
 			return stepErr(err)
@@ -201,6 +209,11 @@ func runPublish(o Options, w world, x string) error {
 			// Another version may have been published during the gates: judge the order again, right before the
 			// irreversible step. Publishing across versions is not locked; this narrows the window (ADR 0001).
 			if err := w.Order(x); err != nil {
+				return stepErr(err)
+			}
+			// test (macos) may have turned red while the gates ran (a rerun): re-check before the one irreversible
+			// step (ADR 0245).
+			if err := w.MacOSGate(tag, x); err != nil {
 				return stepErr(err)
 			}
 			say("publishing %s", tag)
@@ -369,6 +382,73 @@ func runFailed(b []byte) (bool, error) {
 		return false, nil
 	}
 	return runs[0].Status == "completed" && runs[0].Conclusion != "success", nil
+}
+
+// macosJob is the job of release.yml that runs the tests on macOS (ADR 0079, ADR 0245).
+const macosJob = "test (macos)"
+
+func (r realWorld) MacOSGate(tag, commit string) error {
+	b, err := gh(r.o, "run", "list", "--repo", r.o.GHRepo, "--workflow", "release.yml", "--branch", tag, "--json", "databaseId,url,headSha")
+	if err != nil {
+		return op(err)
+	}
+	id, url, err := macosRunFor(tag, commit, b)
+	if err != nil {
+		return err
+	}
+	jobs, err := gh(r.o, "run", "view", fmt.Sprint(id), "--repo", r.o.GHRepo, "--json", "jobs")
+	if err != nil {
+		return op(err)
+	}
+	return macosJobRefusal(url, jobs)
+}
+
+// macosRunFor picks the tag's latest release.yml run from `gh run list --json databaseId,url,headSha` (newest first) and
+// refuses unless it is on the candidate commit: the tag may once have pointed elsewhere. Unparseable JSON is a failure (op).
+func macosRunFor(tag, commit string, runListJSON []byte) (id int64, url string, err error) {
+	var runs []struct {
+		ID      int64  `json:"databaseId"`
+		URL     string `json:"url"`
+		HeadSha string `json:"headSha"`
+	}
+	if err := json.Unmarshal(runListJSON, &runs); err != nil {
+		return 0, "", op(fmt.Errorf("reading gh run list: %w", err))
+	}
+	if len(runs) == 0 {
+		return 0, "", fmt.Errorf("refused: release.yml has no run for %s, so there is no %s result; not publishing", tag, macosJob)
+	}
+	if runs[0].HeadSha != commit {
+		return 0, "", fmt.Errorf("refused: the latest release.yml run for %s is on %s, not the candidate %s; no %s result for it; not publishing", tag, runs[0].HeadSha, commit, macosJob)
+	}
+	return runs[0].ID, runs[0].URL, nil
+}
+
+// macosJobRefusal reads `gh run view --json jobs` for the tag's latest release.yml run (url names it) and refuses unless its
+// `test (macos)` job succeeded. A job that is not finished is refused too, with the words "still running"; a missing job is refused.
+func macosJobRefusal(url string, jobsJSON []byte) error {
+	var v struct {
+		Jobs []struct {
+			Name       string `json:"name"`
+			Status     string `json:"status"`
+			Conclusion string `json:"conclusion"`
+		} `json:"jobs"`
+	}
+	if err := json.Unmarshal(jobsJSON, &v); err != nil {
+		return op(fmt.Errorf("reading gh run view: %w", err))
+	}
+	for _, j := range v.Jobs {
+		if j.Name != macosJob {
+			continue
+		}
+		switch {
+		case j.Status != "completed":
+			return fmt.Errorf("refused: %s is still running (%s) on %s; rerun when it has finished (ADR 0245)", macosJob, j.Status, url)
+		case j.Conclusion != "success":
+			return fmt.Errorf("refused: %s ended %q on %s; not publishing (ADR 0245)", macosJob, j.Conclusion, url)
+		}
+		return nil
+	}
+	return fmt.Errorf("refused: %s has no %s job; not publishing (ADR 0245)", url, macosJob)
 }
 
 func (r realWorld) PreTag() error { return check(r.ctx, r.o) }
