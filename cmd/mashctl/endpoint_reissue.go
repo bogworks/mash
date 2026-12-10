@@ -166,6 +166,13 @@ func epReissue(in *epInput, env func(string) string, lookup config.Lookup, stder
 		return t, epResult{planned: true}, nil
 	}
 
+	// Under a policy the operator key writes the account, and the server-set check below reads the account with it: the
+	// stop comes first, so that nothing is read or changed without the key.
+	if gen, gerr := policyGenerationInForce(ctx, cfg, env, adm); gerr == nil && gen > 0 {
+		if err := policyReissueStop(cfg, env, keys); err != nil {
+			return t, epResult{}, err
+		}
+	}
 	if err := checkServerSet(ctx, cfg, env, servers); err != nil {
 		return t, epResult{}, cliframe.Failf("%v", err).WithHint("mashctl doctor")
 	}
