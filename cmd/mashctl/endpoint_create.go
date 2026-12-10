@@ -71,6 +71,7 @@ type epFail struct {
 	wrap         bool   // the message is long prose: wrap it
 	again        bool   // the run did part of its work: the same command finishes it
 	hint         string // a command that helps, when there is one
+	bare         error  // a stop of a reissue under a policy, worded already (an *epBare or a *cliframe.Error): code and detail are not used
 }
 
 // epErrOf is the error a command reports for a refusal or failure of addr. An address that is taken or deleted is
@@ -204,6 +205,8 @@ type epResult struct {
 	acked   int
 	proof   revokeProof
 	policy  *policyCreated // a create under a policy: the account write it made, and what to print about it
+	// reissued is a reissue under a policy: the account write that revoked the old key, and what to print about it.
+	reissued *policyReissued
 }
 
 // policyCreated is what a create under a policy did before the credential (endpoint_create_policy.go): the scoped key
@@ -316,6 +319,8 @@ func epPrint(w io.Writer, verb string, t epTarget, res epResult, detail, jsonOut
 		fmt.Fprintln(w, cliframe.Fold(res.policy.head))
 	case verb == "create":
 		fmt.Fprintln(w, headName("Created endpoint", name))
+	case res.reissued != nil:
+		fmt.Fprintln(w, policyReissuedLine(name, res.reissued))
 	default:
 		fmt.Fprintln(w, headName("Reissued credentials for", name))
 	}

@@ -364,39 +364,6 @@ func TestCreateWithSwitchOffIsUnchanged(t *testing.T) {
 	}
 }
 
-func TestReissueUnderPolicyIsRefused(t *testing.T) {
-	s := newShowEnv(t, true)
-	s.state(3, 0, policyapply.StateApplied)
-	useFakeCreate(t, s)
-	calls := fakeRevoke(t, nil)
-	out := t.TempDir()
-	oldPub, oldFile, _ := epKey(t, out, "old")
-	a := ad("rei")
-	if _, se, code := s.run("endpoint", "create", a.String(), "--out", filepath.Join(out, "old.join"), "--public-key", oldFile); code != 0 {
-		t.Fatalf("create: %q", se)
-	}
-	newPub, newFile, _ := epKey(t, out, "new")
-	newJoin := filepath.Join(out, "new.join")
-	_, se, code := s.run("endpoint", "reissue", a.String(), "--out", newJoin, "--public-key", newFile)
-	if code != 1 || se != "error: reissue under a policy is not built yet\n" {
-		t.Fatalf("exit %d, stderr %q", code, se)
-	}
-	if len(*calls) != 0 {
-		t.Errorf("a key was revoked: %v", *calls)
-	}
-	if _, found, _ := s.adminOf().IssuedByKey(context.Background(), newPub); found {
-		t.Error("an issue record of the new key")
-	}
-	if rec, found, err := s.adminOf().IssuedByKey(context.Background(), oldPub); err != nil || !found || rec.RevokedAt != "" {
-		t.Errorf("old record: found %v, err %v", found, err)
-	}
-	for _, f := range []string{newJoin, newJoin + ".pending"} {
-		if _, err := os.Lstat(f); err == nil {
-			t.Errorf("%s was left behind", f)
-		}
-	}
-}
-
 // Under a policy the address checks run before anything is written to the account: each refusal is the one the create
 // gives without a policy, and the engine is never asked.
 func TestCreateUnderPolicyRefusesBeforeTheWrite(t *testing.T) {

@@ -1,0 +1,457 @@
+//go:build policy
+
+package main
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nkeys"
+
+	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/ctlkeys"
+	"github.com/bogworks/mash/internal/policy/engine"
+	"github.com/bogworks/mash/internal/policyapply"
+)
+
+// fakeReissueEngine stands in for the account write of a reissue: it calls the rotation the way the engine does, with
+// the scoped key of the key store, records what the write was asked, and writes nothing to any server.
+type fakeReissueEngine struct {
+	ks       *ctlkeys.Authority
+	pre      error // returned before the rotation runs (the engine's own refusals)
+	writeErr error // returned by the write
+	done     bool  // the write finds the old key revoked already: nothing is pushed
+	calls    []string
+	gens     []uint64
+	users    []string
+	ats      []time.Time
+	loaded   []nkeys.KeyPair
+	closed   int
+}
+
+func (f *fakeReissueEngine) ReissueEndpoint(ctx context.Context, addr string, gen uint64,
+	run func(context.Context, func(context.Context) (nkeys.KeyPair, error), engine.ReissueWriteFunc) error) (engine.ReissueEndpointResult, error) {
+	f.calls, f.gens = append(f.calls, addr), append(f.gens, gen)
+	if f.pre != nil {
+		return engine.ReissueEndpointResult{}, f.pre
+	}
+	scoped := func(context.Context) (nkeys.KeyPair, error) {
+		kp, err := f.ks.EndpointKey(addr, false)
+		if err == nil {
+			f.loaded = append(f.loaded, kp)
+		}
+		return kp, err
+	}
+	write := func(_ context.Context, user string, at time.Time) (engine.ReissueWritten, error) {
+		f.users, f.ats = append(f.users, user), append(f.ats, at)
+		if f.writeErr != nil {
+			return engine.ReissueWritten{}, f.writeErr
+		}
+		return engine.ReissueWritten{Proved: 2, Servers: 2, Done: f.done}, nil
+	}
+	return engine.ReissueEndpointResult{}, run(ctx, scoped, write)
+}
+
+func (f *fakeReissueEngine) Close() { f.closed++ }
+
+// fakeReissue replaces the engine of a reissue. The operator key and the revokeUsers fake come from useFakeCreate or
+// importOperator (withKey); revokeUsers is faked too, because under a policy it must not be called.
+func fakeReissue(t *testing.T, s *showEnv, withKey bool) (*fakeReissueEngine, *[]revokeCall) {
+	t.Helper()
+	if withKey {
+		importOperator(t, s)
+	}
+	calls := fakeRevoke(t, nil)
+	f := &fakeReissueEngine{ks: s.keys()}
+	prev := policyReissueConnect
+	policyReissueConnect = func(context.Context, config.Config) (reissueEngine, error) { return f, nil }
+	t.Cleanup(func() { policyReissueConnect = prev })
+	return f, calls
+}
+
+// createUnderPolicy creates name under generation 3 with a key of the test's own (a join file), and returns the
+// directory dir for further files, the key pair of the endpoint and its address.
+func createUnderPolicy(t *testing.T, s *showEnv, name string) (dir, oldPub string) {
+	t.Helper()
+	useFakeCreate(t, s)
+	dir = t.TempDir()
+	pub, file, _ := epKey(t, dir, "old")
+	if _, se, code := s.run("endpoint", "create", ad(name).String(), "--out", filepath.Join(dir, "old.join"), "--public-key", file); code != 0 {
+		t.Fatalf("create: %q", se)
+	}
+	return dir, pub
+}
+
+// errNoScoped is the engine's refusal of an endpoint that is not in the list set in force.
+var errNoScoped = errors.New("endpoint o.g.ref is not under the policy in force: it has no scoped key")
+
+func absent(t *testing.T, paths ...string) {
+	t.Helper()
+	for _, p := range paths {
+		if _, err := os.Lstat(p); err == nil {
+			t.Errorf("%s exists", p)
+		}
+	}
+}
+
+func TestReissueUnderPolicyWithoutOperatorKeyStops(t *testing.T) {
+	for _, mode := range []string{"installed here", "join file"} {
+		t.Run(mode, func(t *testing.T) {
+			s := newShowEnv(t, true)
+			s.state(3, 0, policyapply.StateApplied)
+			s.seed(ad("nokey"))
+			fake, calls := fakeReissue(t, s, false)
+			creds := s.creds(ad("nokey"))
+			before, _ := os.ReadFile(creds)
+			recs := s.records()
+			args := []string{"endpoint", "reissue", "o.g.nokey"}
+			join := filepath.Join(t.TempDir(), "n.join")
+			target := creds
+			if mode == "join file" {
+				_, file, _ := epKey(t, t.TempDir(), "n")
+				args = append(args, "--out", join, "--public-key", file)
+				target = join
+			}
+			out, se, code := s.run(args...)
+			dir := s.env["MASH_KEYS_DIR"]
+			want := strings.Replace(operatorStop, "create needs", "reissue needs", 1)
+			want = strings.Replace(want, "no operator key in %s", "no operator key in "+dir, 1)
+			if len(dir) > 59 {
+				want = strings.Replace(strings.Replace(operatorStop, "create needs", "reissue needs", 1), "no operator key in %s", "no operator key in\n  "+dir, 1)
+			}
+			if code != 1 || out != "" || se != want {
+				t.Fatalf("exit %d, stdout %q, stderr:\n%q\nwant:\n%q", code, out, se, want)
+			}
+			if len(fake.calls) != 0 || len(*calls) != 0 {
+				t.Errorf("something was called: engine %v, revoke %v", fake.calls, *calls)
+			}
+			absent(t, target+".pending", creds+".pending", join)
+			if after, _ := os.ReadFile(creds); string(after) != string(before) {
+				t.Error("the creds file changed")
+			}
+			if got := s.records(); strings.Join(got, ",") != strings.Join(recs, ",") {
+				t.Errorf("records %v, were %v", got, recs)
+			}
+		})
+	}
+}
+
+func TestReissueUnderPolicyDryRunNeedsNoKey(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.state(3, 0, policyapply.StateApplied)
+	s.seed(ad("dry"))
+	fake, calls := fakeReissue(t, s, false)
+	out, se, code := s.run("endpoint", "reissue", "o.g.dry", "--dry-run")
+	if code != 0 || out != "Would reissue credentials for o.g.dry\n" {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, se)
+	}
+	if len(fake.calls) != 0 || len(*calls) != 0 {
+		t.Errorf("something was called: engine %v, revoke %v", fake.calls, *calls)
+	}
+	absent(t, s.creds(ad("dry"))+".pending")
+}
+
+// The credential is signed with the endpoint's scoped key, the issue record carries the generation in force, and the
+// old user key is revoked by the engine's one write, not by revokeUsers.
+func TestReissueUnderPolicyRevokesWithOneWrite(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.state(3, 0, policyapply.StateApplied)
+	dir, oldPub := createUnderPolicy(t, s, "rei")
+	fake, calls := fakeReissue(t, s, false)
+	a := ad("rei")
+	newPub, newFile, _ := epKey(t, dir, "new")
+	newJoin := filepath.Join(dir, "new.join")
+	base := time.Now().Add(time.Hour)
+	reads := 0
+	prev := epRevokeNow
+	epRevokeNow = func() time.Time { reads++; return base }
+	t.Cleanup(func() { epRevokeNow = prev })
+	out, se, code := s.run("endpoint", "reissue", a.String(), "--out", newJoin, "--public-key", newFile)
+	if code != 0 {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, se)
+	}
+	if !strings.HasPrefix(out, "reissued "+a.String()+" on 2 of 2 servers; its old key no longer works\n") || strings.Contains(out, "Reissued credentials") {
+		t.Errorf("stdout %q", out)
+	}
+	if !strings.Contains(out, "Join file") {
+		t.Errorf("the join file row is gone: %q", out)
+	}
+	if len(fake.calls) != 1 || fake.calls[0] != a.String() || fake.gens[0] != 3 {
+		t.Errorf("engine calls %v at %v", fake.calls, fake.gens)
+	}
+	if len(fake.users) != 1 || fake.users[0] != oldPub {
+		t.Errorf("write users %v, want the old key %s", fake.users, oldPub)
+	}
+	if len(fake.ats) != 1 || !fake.ats[0].Equal(base) {
+		t.Errorf("write at %v, want %v", fake.ats, base)
+	}
+	if len(*calls) != 0 {
+		t.Errorf("revokeUsers was called under a policy: %+v", *calls)
+	}
+	ks := s.keys()
+	scopedPub, ok := mustPublics(t, ks)[a.String()]
+	if !ok {
+		t.Fatal("no scoped key")
+	}
+	_, acct, err := ks.Account()
+	if err != nil {
+		t.Fatal(err)
+	}
+	uc := joinUserClaims(t, newJoin)
+	if uc.Subject != newPub || uc.Issuer != scopedPub || uc.IssuerAccount != acct {
+		t.Errorf("subject %s issuer %s issuer_account %s, want %s, %s, %s", uc.Subject, uc.Issuer, uc.IssuerAccount, newPub, scopedPub, acct)
+	}
+	if g := issuedGen(t, s, newPub); g != 3 {
+		t.Errorf("generation on the new record = %d, want 3", g)
+	}
+	if rec, ok := s.record(a); !ok || rec.User != newPub {
+		t.Errorf("the directory names %q, want the new key", rec.User)
+	}
+	absent(t, newJoin+".pending")
+	if fake.closed != 1 {
+		t.Errorf("engine closed %d times", fake.closed)
+	}
+}
+
+func TestReissueUnderPolicyInstallsCredsSignedByTheScopedKey(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.state(3, 0, policyapply.StateApplied)
+	useFakeCreate(t, s)
+	a := ad("inst")
+	if _, se, code := s.run("endpoint", "create", a.String()); code != 0 {
+		t.Fatalf("create: %q", se)
+	}
+	creds := s.creds(a)
+	oldPub := credsClaims(t, creds).Subject
+	fake, calls := fakeReissue(t, s, false)
+	out, se, code := s.run("endpoint", "reissue", a.String())
+	if code != 0 || !strings.HasPrefix(out, "reissued "+a.String()+" on 2 of 2 servers; its old key no longer works\n") {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, se)
+	}
+	uc := credsClaims(t, creds)
+	scopedPub := mustPublics(t, s.keys())[a.String()]
+	_, acct, _ := s.keys().Account()
+	if uc.Subject == oldPub || uc.Issuer != scopedPub || uc.IssuerAccount != acct {
+		t.Errorf("subject %s (was %s) issuer %s issuer_account %s, want issuer %s account %s", uc.Subject, oldPub, uc.Issuer, uc.IssuerAccount, scopedPub, acct)
+	}
+	if g := issuedGen(t, s, uc.Subject); g != 3 {
+		t.Errorf("generation on the new record = %d, want 3", g)
+	}
+	if len(fake.users) != 1 || fake.users[0] != oldPub || len(*calls) != 0 {
+		t.Errorf("write users %v (want the old key %s), revokeUsers %+v", fake.users, oldPub, *calls)
+	}
+	absent(t, creds+".pending")
+	if rec, _ := s.record(a); rec.User != uc.Subject {
+		t.Errorf("the directory names %s", rec.User)
+	}
+}
+
+func TestReissueUnderPolicyRepeatRunWithOldKeyAlreadyRevokedSaysSo(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.state(3, 0, policyapply.StateApplied)
+	dir, _ := createUnderPolicy(t, s, "again")
+	fake, _ := fakeReissue(t, s, false)
+	fake.done = true
+	_, newFile, _ := epKey(t, dir, "new")
+	out, se, code := s.run("endpoint", "reissue", ad("again").String(), "--out", filepath.Join(dir, "new.join"), "--public-key", newFile)
+	if code != 0 || !strings.HasPrefix(out, "reissued "+ad("again").String()+"; its old key no longer works\n") {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, se)
+	}
+}
+
+func TestReissueUnderPolicyPartialWriteKeepsTheMarkerAndTheStagedKey(t *testing.T) {
+	rawErr(t)
+	s := newShowEnv(t, true)
+	s.state(3, 0, policyapply.StateApplied)
+	dir, oldPub := createUnderPolicy(t, s, "part")
+	fake, calls := fakeReissue(t, s, false)
+	a := ad("part")
+	fake.writeErr = &policyapply.PartialWriteError{
+		Took:    []string{"n1"},
+		NotTook: map[string]string{"n2": "timed out", "n3": "refused"},
+		URLs:    map[string]string{"n1": "tls://a:1", "n2": "tls://b:2"},
+	}
+	newPub, newFile, _ := epKey(t, dir, "new")
+	newJoin := filepath.Join(dir, "new.join")
+	out, se, code := s.run("endpoint", "reissue", a.String(), "--out", newJoin, "--public-key", newFile)
+	again := "mashctl endpoint reissue " + a.String() + " --out " + newJoin + " --public-key " + newFile
+	if code != 1 || out != "" {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, se)
+	}
+	if !strings.HasPrefix(se, "error: "+a.String()+": written to 1 of 3 servers; its old key still works on") {
+		t.Errorf("headline: %q", se)
+	}
+	if !strings.Contains(se, "\n  tls://a:1  revoked\n  tls://b:2  write failed: timed out\n  n3  write failed: refused\nhint: when n2, n3 answer, finish it:") {
+		t.Errorf("rows or hint not as written:\n%s", se)
+	}
+	if !strings.Contains(strings.Join(strings.Fields(se), " "), strings.Join(strings.Fields(again), " ")) || strings.Contains(se, "--yes") {
+		t.Errorf("the hint is not the same command:\n%s", se)
+	}
+	if len(*calls) != 0 {
+		t.Errorf("revokeUsers was called: %+v", *calls)
+	}
+	if _, err := os.Lstat(newJoin + ".pending"); err != nil {
+		t.Errorf("the rotation marker was not kept: %v", err)
+	}
+	absent(t, newJoin)
+	if rec, _ := s.record(a); rec.User != oldPub {
+		t.Errorf("the directory moved to %s", rec.User)
+	}
+	// the rerun, with the servers answering, finishes it
+	fake.writeErr = nil
+	out, se, code = s.run("endpoint", "reissue", a.String(), "--out", newJoin, "--public-key", newFile)
+	if code != 0 || !strings.HasPrefix(out, "reissued "+a.String()+" on 2 of 2 servers") {
+		t.Fatalf("rerun: exit %d, stdout %q, stderr %q", code, out, se)
+	}
+	if rec, _ := s.record(a); rec.User != newPub {
+		t.Errorf("the directory names %s after the rerun", rec.User)
+	}
+	absent(t, newJoin+".pending")
+}
+
+// A partial write with a key made here keeps the staged seed beside the creds file.
+func TestReissueUnderPolicyPartialWriteWithMadeKeyKeepsTheStagedKey(t *testing.T) {
+	rawErr(t)
+	s := newShowEnv(t, true)
+	s.state(3, 0, policyapply.StateApplied)
+	dir, oldPub := createUnderPolicy(t, s, "mk")
+	fake, _ := fakeReissue(t, s, false)
+	a := ad("mk")
+	fake.writeErr = &policyapply.PartialWriteError{Took: []string{"n1"}, NotTook: map[string]string{"n2": "timed out"}}
+	newJoin := filepath.Join(dir, "mk.join")
+	out, se, code := s.run("endpoint", "reissue", a.String(), "--out", newJoin)
+	if code != 1 || out != "" || !strings.Contains(se, "its old key still works on n2") {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, se)
+	}
+	if _, err := os.Lstat(newJoin + ".pending"); err != nil {
+		t.Errorf("the staged key was not kept: %v", err)
+	}
+	absent(t, newJoin)
+	if rec, _ := s.record(a); rec.User != oldPub {
+		t.Errorf("the directory moved to %s", rec.User)
+	}
+	fake.writeErr = nil
+	if out, se, code = s.run("endpoint", "reissue", a.String(), "--out", newJoin); code != 0 {
+		t.Fatalf("rerun: exit %d, stdout %q, stderr %q", code, out, se)
+	}
+	if rec, _ := s.record(a); rec.User == oldPub {
+		t.Error("the rerun did not move the directory")
+	}
+	absent(t, newJoin+".pending")
+}
+
+// A stop before the rotation runs, or a write that pushed nothing, leaves nothing staged, and the old key works.
+func TestReissueUnderPolicyRefusalsLeaveNothingStaged(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup func(f *fakeReissueEngine)
+		want  string // in stderr
+	}{
+		{"not in the list set", func(f *fakeReissueEngine) {
+			f.pre = errNoScoped
+		}, "error: o.g.ref: endpoint o.g.ref is not under the policy in force: it has no scoped key"},
+		{"pending", func(f *fakeReissueEngine) { f.pre = &engine.CreatePendingError{Generation: 4} },
+			"not applied: o.g.ref: generation 4 is pending, not on every server;"},
+		{"moved", func(f *fakeReissueEngine) { f.pre = &engine.CreateMovedError{Expected: 3, Now: 4} },
+			"not applied: generation 4 was applied by another run; nothing was changed"},
+		{"no file kept", func(f *fakeReissueEngine) { f.pre = policyapply.ErrNoReceivedInForce },
+			"not applied: o.g.ref: the policy file in force is not kept; nothing was changed"},
+		{"size", func(f *fakeReissueEngine) { f.writeErr = policyapply.ErrValueTooLarge },
+			"not applied: o.g.ref: the policy record would be too large to store;"},
+	}
+	for _, mode := range []string{"public key", "made here"} {
+		for _, c := range cases {
+			t.Run(mode+"/"+c.name, func(t *testing.T) {
+				rawErr(t)
+				s := newShowEnv(t, true)
+				s.state(3, 0, policyapply.StateApplied)
+				dir, oldPub := createUnderPolicy(t, s, "ref")
+				fake, calls := fakeReissue(t, s, false)
+				c.setup(fake)
+				a := ad("ref")
+				newJoin := filepath.Join(dir, "new.join")
+				args := []string{"endpoint", "reissue", a.String(), "--out", newJoin}
+				if mode == "public key" {
+					_, newFile, _ := epKey(t, dir, "new")
+					args = append(args, "--public-key", newFile)
+				}
+				out, se, code := s.run(args...)
+				if code != 1 || out != "" || !strings.Contains(strings.Join(strings.Fields(se), " "), strings.Join(strings.Fields(c.want), " ")) {
+					t.Fatalf("exit %d, stdout %q, stderr:\n%q\nwant it to contain:\n%q", code, out, se, c.want)
+				}
+				if len(*calls) != 0 {
+					t.Errorf("revokeUsers was called: %+v", *calls)
+				}
+				absent(t, newJoin, newJoin+".pending")
+				if rec, _ := s.record(a); rec.User != oldPub {
+					t.Errorf("the directory moved to %s", rec.User)
+				}
+				// the rerun, with the cause gone, finishes it
+				fake.pre, fake.writeErr = nil, nil
+				if out, se, code = s.run(args...); code != 0 || !strings.HasPrefix(out, "reissued "+a.String()+" on 2 of 2 servers") {
+					t.Fatalf("rerun: exit %d, stdout %q, stderr %q", code, out, se)
+				}
+			})
+		}
+	}
+}
+
+// The engine refuses an endpoint that has no scoped key before the rotation runs: nothing is signed or recorded.
+func TestReissueUnderPolicyOfAnEndpointNotInTheListSetStagesNothing(t *testing.T) {
+	rawErr(t)
+	s := newShowEnv(t, true)
+	s.state(3, 0, policyapply.StateApplied)
+	s.seed(ad("legacy"))
+	fake, calls := fakeReissue(t, s, true)
+	fake.pre = errors.New("endpoint o.g.legacy is not under the policy in force: it has no scoped key")
+	creds := s.creds(ad("legacy"))
+	before, _ := os.ReadFile(creds)
+	recs := s.records()
+	out, se, code := s.run("endpoint", "reissue", "o.g.legacy")
+	if code != 1 || out != "" || !strings.HasPrefix(se, "error: o.g.legacy: endpoint o.g.legacy is not under the policy in force") {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, se)
+	}
+	if len(*calls) != 0 {
+		t.Errorf("revokeUsers was called: %+v", *calls)
+	}
+	absent(t, creds+".pending")
+	if after, _ := os.ReadFile(creds); string(after) != string(before) {
+		t.Error("the creds file changed")
+	}
+	if got := s.records(); strings.Join(got, ",") != strings.Join(recs, ",") {
+		t.Errorf("records %v, were %v", got, recs)
+	}
+	if len(fake.loaded) != 0 {
+		t.Error("a scoped key was loaded")
+	}
+}
+
+func TestReissueUnderPolicyWipesTheScopedKeys(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.state(3, 0, policyapply.StateApplied)
+	dir, _ := createUnderPolicy(t, s, "wipe")
+	fake, _ := fakeReissue(t, s, false)
+	_, newFile, _ := epKey(t, dir, "new")
+	if out, se, code := s.run("endpoint", "reissue", ad("wipe").String(), "--out", filepath.Join(dir, "new.join"), "--public-key", newFile); code != 0 {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, se)
+	}
+	if len(fake.loaded) == 0 {
+		t.Fatal("no scoped key was loaded")
+	}
+	fresh, err := fake.ks.EndpointKey(ad("wipe").String(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fresh.Wipe()
+	live, _ := fresh.Seed()
+	for _, kp := range fake.loaded {
+		if got, err := kp.Seed(); err == nil && string(got) == string(live) {
+			t.Error("a scoped key was not wiped")
+		}
+	}
+}

@@ -47,33 +47,14 @@ func TestIssueRecordCarriesGenerationInForce(t *testing.T) {
 	s := newShowEnv(t, true)
 	s.state(3, 0, policyapply.StateApplied)
 	useFakeCreate(t, s)
-	c, se := createThenRefusedReissue(t, s, "gen")
+	fakeReissue(t, s, false)
+	c, r := createThenReissue(t, s, "gen")
 	if c != 3 {
 		t.Errorf("generation on the create record = %d; want 3 (signed with the scoped key)", c)
 	}
-	if se != "error: reissue under a policy is not built yet\n" {
-		t.Errorf("reissue stderr %q", se)
+	if r != 3 {
+		t.Errorf("generation on the reissue record = %d; want 3 (signed with the scoped key)", r)
 	}
-}
-
-// createThenRefusedReissue creates name under a policy (the account write is a fake), tries to reissue it, which is
-// refused, and returns the generation on the create record and the stderr of the reissue.
-func createThenRefusedReissue(t *testing.T, s *showEnv, name string) (created int, reissueStderr string) {
-	t.Helper()
-	fakeRevoke(t, nil)
-	setFakeAcked(t, 3)
-	out := t.TempDir()
-	oldPub, oldFile, _ := epKey(t, out, "old")
-	a := ad(name)
-	if _, se, code := s.run("endpoint", "create", a.String(), "--out", filepath.Join(out, "old.join"), "--public-key", oldFile); code != 0 {
-		t.Fatalf("create: %q", se)
-	}
-	_, newFile, _ := epKey(t, out, "new")
-	_, se, code := s.run("endpoint", "reissue", a.String(), "--out", filepath.Join(out, "new.join"), "--public-key", newFile)
-	if code != 1 {
-		t.Fatalf("reissue exit %d, stderr %q", code, se)
-	}
-	return issuedGen(t, s, oldPub), se
 }
 
 func TestIssueRecordGenerationZeroWithoutPolicy(t *testing.T) {
@@ -96,11 +77,12 @@ func TestIssueRecordCarriesCommittedNotPendingGeneration(t *testing.T) {
 	s := newShowEnv(t, true)
 	s.state(3, 4, policyapply.StatePartial)
 	fake := useFakeCreate(t, s)
-	if c, _ := createThenRefusedReissue(t, s, "pend"); c != 3 {
-		t.Errorf("generation = %d; want 3 (the pending 4 is not in force)", c)
+	re, _ := fakeReissue(t, s, false)
+	if c, r := createThenReissue(t, s, "pend"); c != 3 || r != 3 {
+		t.Errorf("generation = %d, %d; want 3, 3 (the pending 4 is not in force)", c, r)
 	}
-	if len(fake.gens) != 1 || fake.gens[0] != 3 {
-		t.Errorf("the engine was asked under %v", fake.gens)
+	if len(fake.gens) != 1 || fake.gens[0] != 3 || len(re.gens) != 1 || re.gens[0] != 3 {
+		t.Errorf("the engines were asked under %v and %v", fake.gens, re.gens)
 	}
 }
 
