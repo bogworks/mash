@@ -1,0 +1,248 @@
+package policyapply
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/nats-io/jwt/v2"
+
+	"github.com/bogworks/mash/internal/apply"
+	"github.com/bogworks/mash/internal/listset"
+)
+
+// EndpointAdder builds the account record of an endpoint create (policyserve.Issuer). It is also the BaseReader of
+// the record it built from.
+type EndpointAdder interface {
+	BaseReader
+	// AddEndpoint returns the signed account record: the agreed one with the endpoint's scoped key added, everything
+	// else unchanged. done is true, with tok the agreed record's token (it carries the key), when the agreed record
+	// already carries that key and template: nothing is signed.
+	AddEndpoint(ctx context.Context, ep listset.EndpointTemplate) (tok string, done bool, err error)
+}
+
+// ChangeNamer is optionally implemented by an EndpointAdder: it names the parts of the account record that changed
+// since AddEndpoint read it, so that the refusal says what changed (apply.ChangedParts).
+type ChangeNamer interface {
+	Changes(ctx context.Context) ([]string, error)
+}
+
+// WriteEndpointInput is what WriteEndpoint needs.
+type WriteEndpointInput struct {
+	Cluster Cluster
+	Issuer  EndpointAdder
+	// Endpoint is the new endpoint's template (role = its address).
+	Endpoint listset.EndpointTemplate
+	// Owner and Account are the owner the account belongs to and the account's public key.
+	Owner, Account string
+	Trust          apply.Trust
+	// Limits are the account JWT limits of the servers (listset.CheckSignedAccountWrite).
+	Limits []listset.ServerLimits
+	// Servers is the declared server count (0 none given).
+	Servers int
+	// BeforePush, if set, is called with the signed token after the account size check and before anything is checked
+	// against the servers or pushed. An error stops the write with nothing pushed (the engine uses it to refuse a
+	// record that the ledger could not store).
+	BeforePush func(tok string) error
+}
+
+// EndpointSizeError is the refusal of a signed account record over a server's limit. Nothing was pushed.
+type EndpointSizeError struct {
+	Owner, Subject string
+	Bytes          int
+	Problems       []listset.Problem
+}
+
+func (e *EndpointSizeError) Error() string {
+	var b strings.Builder
+	b.WriteString("the account that holds " + e.Owner + " is full: ")
+	for i, p := range e.Problems {
+		if i > 0 {
+			b.WriteString("; ")
+		}
+		b.WriteString(p.String())
+	}
+	return b.String()
+}
+
+// EndpointWritten is what WriteEndpoint did. Token is the signed account record that was pushed; when Done, the account
+// record the servers agree on, which already carries the key (nothing was signed). Done is true when the agreed record
+// already carried the endpoint's key and template. Proved is the number of servers proved to apply the record, on a
+// Done rerun too (the agreed record is proved on every server, stored copies included).
+type EndpointWritten struct {
+	Token  string
+	Done   bool
+	Proved int
+}
+
+// PartialWriteError says the write was proved on only some of the servers: Took are the servers proved to apply the
+// record, NotTook each other server with the reason, both by server name. URLs, when the caller knows them, maps a server
+// name to its client URL, for the rows that name each server. No credential may follow it.
+type PartialWriteError struct {
+	Took    []string
+	NotTook map[string]string
+	URLs    map[string]string
+}
+
+func (e *PartialWriteError) Error() string {
+	return fmt.Sprintf("written to %d of %d servers", len(e.Took), len(e.Took)+len(e.NotTook))
+}
+
+// WriteEndpoint writes the account record of an endpoint create, in the order of Run without a generation: build the
+// record, check its size, check it locally, compare the record the servers apply now with the one it was built from
+// (nothing is pushed when it moved, and the change is named), push it to every server, then prove it on every server
+// (REQ-011). The token comes back from the push on, also with an error: the record may be on some servers. It returns a nil error only when every server is proved. A rerun (the record already carries the endpoint's key)
+// pushes nothing but proves the agreed record on every server the same way, so that a server that has not loaded the
+// account and stores an older record is not passed over. A partial result is a *PartialWriteError.
+func WriteEndpoint(ctx context.Context, in WriteEndpointInput) (EndpointWritten, error) {
+	tok, done, err := in.Issuer.AddEndpoint(ctx, in.Endpoint)
+	if err != nil {
+		return EndpointWritten{}, err
+	}
+	return writeAccount(ctx, writeAccountInput{
+		Cluster: in.Cluster, Issuer: in.Issuer, Subject: in.Endpoint.Sender, Owner: in.Owner, Account: in.Account,
+		Trust: in.Trust, Limits: in.Limits, Servers: in.Servers, BeforePush: in.BeforePush,
+	}, tok, done)
+}
+
+// EndpointRemover builds the account record of an endpoint delete (policyserve.Issuer). It is also the BaseReader of
+// the record it built from, and optionally a ChangeNamer.
+type EndpointRemover interface {
+	BaseReader
+	// RemoveEndpoint returns the signed account record: the agreed one without the user's scoped key (the endpoint
+	// sender's), everything else unchanged. done is true, with tok the agreed record's token, when the agreed record
+	// already lacks that key: nothing is signed.
+	RemoveEndpoint(ctx context.Context, sender, user string, at time.Time) (tok string, done bool, err error)
+}
+
+// DeleteEndpointInput is what DeleteEndpoint needs: the fields of WriteEndpointInput, with the endpoint named by its
+// Sender and User and the time At of the removal in place of a template.
+type DeleteEndpointInput struct {
+	Cluster Cluster
+	Issuer  EndpointRemover
+	// Sender and User are the endpoint's address and its user key; At is the time of the removal.
+	Sender, User string
+	At           time.Time
+	// Owner and Account are the owner the account belongs to and the account's public key.
+	Owner, Account string
+	Trust          apply.Trust
+	// Limits are the account JWT limits of the servers (listset.CheckSignedAccountWrite).
+	Limits []listset.ServerLimits
+	// Servers is the declared server count (0 none given).
+	Servers int
+	// BeforePush is as in WriteEndpointInput.
+	BeforePush func(tok string) error
+}
+
+// DeleteEndpoint writes the account record of an endpoint delete exactly as WriteEndpoint writes that of a create:
+// size check, local check, compare with the record it was built from, push to every server, proof on every server. A
+// rerun (the agreed record already lacks the key) pushes nothing and proves the agreed record on every server.
+func DeleteEndpoint(ctx context.Context, in DeleteEndpointInput) (EndpointWritten, error) {
+	tok, done, err := in.Issuer.RemoveEndpoint(ctx, in.Sender, in.User, in.At)
+	if err != nil {
+		return EndpointWritten{}, err
+	}
+	return writeAccount(ctx, writeAccountInput{
+		Cluster: in.Cluster, Issuer: in.Issuer, Subject: in.Sender, Owner: in.Owner, Account: in.Account,
+		Trust: in.Trust, Limits: in.Limits, Servers: in.Servers, BeforePush: in.BeforePush,
+	}, tok, done)
+}
+
+// writeAccountInput is what writeAccount needs, the part the create and the delete share.
+type writeAccountInput struct {
+	Cluster        Cluster
+	Issuer         BaseReader
+	Subject        string
+	Owner, Account string
+	Trust          apply.Trust
+	Limits         []listset.ServerLimits
+	Servers        int
+	BeforePush     func(tok string) error
+}
+
+// writeAccount runs what follows the signing of an endpoint create or delete (see WriteEndpoint).
+func writeAccount(ctx context.Context, in writeAccountInput, tok string, done bool) (EndpointWritten, error) {
+	if done {
+		// A rerun: the servers that loaded the account agree on a record that carries the key. That is not the proof:
+		// a server that has not loaded the account may still store the old record. The agreed token is proved on every
+		// server, stored copies included, before a credential may follow.
+		set, err := in.Cluster.Servers(ctx)
+		if err != nil {
+			return EndpointWritten{Token: tok, Done: true}, fmt.Errorf("server set: %w (nothing was pushed)", err)
+		}
+		if !set.Complete(in.Servers) {
+			return EndpointWritten{Token: tok, Done: true}, fmt.Errorf("%s (nothing was pushed)", set.Why(in.Servers))
+		}
+		wp, err := ProveWrite(ctx, in.Cluster, in.Account, tok, set.Servers, in.Trust)
+		if err != nil {
+			return EndpointWritten{Token: tok, Done: true}, fmt.Errorf("the record could not be proved on every server: %w", err)
+		}
+		if !wp.All() {
+			return EndpointWritten{Token: tok, Done: true}, partialOf(wp)
+		}
+		return EndpointWritten{Token: tok, Done: true, Proved: wp.Proved()}, nil
+	}
+	claims, err := jwt.DecodeAccountClaims(tok)
+	if err != nil {
+		return EndpointWritten{}, fmt.Errorf("the signed account record does not decode: %w", err)
+	}
+	if ps := listset.CheckSignedAccountWrite(in.Owner, tok, len(claims.SigningKeys), len(claims.Revocations), in.Limits); len(ps) > 0 {
+		return EndpointWritten{}, &EndpointSizeError{Owner: in.Owner, Subject: in.Subject, Bytes: len(tok), Problems: ps}
+	}
+	if in.BeforePush != nil {
+		if err := in.BeforePush(tok); err != nil {
+			return EndpointWritten{}, err
+		}
+	}
+	if err := apply.CheckBeforePush(tok, in.Account, in.Trust); err != nil {
+		return EndpointWritten{}, err
+	}
+	from := in.Issuer.SignedFrom()
+	now, err := in.Issuer.AppliedNow(ctx)
+	if err != nil {
+		return EndpointWritten{}, fmt.Errorf("read the account record again before the push: %w (nothing was pushed)", err)
+	}
+	if now != from {
+		msg := fmt.Sprintf("the account record changed after the plan was made (built from %s, the servers apply %s now)", apply.ShortJTI(from), apply.ShortJTI(now))
+		if cn, ok := in.Issuer.(ChangeNamer); ok {
+			if parts, err := cn.Changes(ctx); err == nil && len(parts) > 0 {
+				msg += ": " + strings.Join(parts, ", ") + " changed"
+			}
+		}
+		return EndpointWritten{}, fmt.Errorf("%s: nothing was pushed; run again", msg)
+	}
+	set, err := in.Cluster.Servers(ctx)
+	if err != nil {
+		return EndpointWritten{}, fmt.Errorf("server set: %w (nothing was pushed)", err)
+	}
+	if !set.Complete(in.Servers) {
+		return EndpointWritten{}, fmt.Errorf("%s (nothing was pushed)", set.Why(in.Servers))
+	}
+	if _, err := in.Cluster.Push(ctx, tok, set.Names); err != nil {
+		return EndpointWritten{Token: tok}, fmt.Errorf("push: %w", err)
+	}
+	wp, err := ProveWrite(ctx, in.Cluster, in.Account, tok, set.Servers, in.Trust)
+	if err != nil {
+		return EndpointWritten{Token: tok}, fmt.Errorf("the write could not be proved: %w", err)
+	}
+	if wp.All() {
+		return EndpointWritten{Token: tok, Proved: wp.Proved()}, nil
+	}
+	return EndpointWritten{Token: tok}, partialOf(wp)
+}
+
+// partialOf is the *PartialWriteError of a proof that is not complete.
+func partialOf(wp apply.WriteProof) *PartialWriteError {
+	took := append(slices.Clone(wp.ByApplied), wp.ByStored...)
+	slices.Sort(took)
+	notTook := map[string]string{}
+	for srv, why := range wp.NotProved {
+		notTook[srv] = why
+	}
+	if len(notTook) == 0 {
+		notTook["servers"] = "no server was proved to apply the record"
+	}
+	return &PartialWriteError{Took: took, NotTook: notTook}
+}

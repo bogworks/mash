@@ -19,6 +19,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/apply"
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/ctl"
@@ -71,6 +72,7 @@ type Session struct {
 	account string
 	sys     *nats.Conn
 	closers []func()
+	adm     *admin.Admin
 	ledger  *policyapply.KVLedger
 	rec     *policyapply.AdminIssueRecord
 	iss     *policyserve.Issuer
@@ -124,7 +126,7 @@ func (s *Session) open(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	s.inboxes = adm
+	s.inboxes, s.adm = adm, adm
 	if s.servers = config.ServerCount(c.URL); s.servers < 1 {
 		return errors.New("policy: no server URL is configured")
 	}
@@ -169,7 +171,7 @@ func (s *Session) open(ctx context.Context) error {
 	if s.ledger, err = policyapply.NewKVLedger(ctx, js, s.account, policyapply.KVLedgerOptions{Bucket: bucket}); err != nil {
 		return err
 	}
-	s.iss = &policyserve.Issuer{Keys: s.ks, Cluster: s.cl, Resolver: res, Account: s.account, Owner: c.Owner, Trust: s.trust}
+	s.iss = &policyserve.Issuer{Keys: s.ks, Cluster: s.cl, Resolver: res, Account: s.account, Owner: c.Owner, Trust: s.trust, Servers: s.servers}
 	s.mint = &policyapply.ProbeMinter{Signer: policyserve.EndpointSigner{Keys: s.ks}, Account: s.account, Record: s.rec}
 	return nil
 }

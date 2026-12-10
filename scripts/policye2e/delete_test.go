@@ -1,0 +1,317 @@
+//go:build e2e
+
+package policye2e
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/nats-io/jwt/v2"
+
+	"github.com/bogworks/mash/internal/ctlkeys"
+)
+
+// timedDelete runs `mashctl endpoint delete addr --yes` like timedCreate does (no receipt entry of its own; the caller
+// records the ones it chooses) and says how long it took.
+func (d *deployment) timedDelete(ctx context.Context, addr string) (result, time.Duration) {
+	e := append(d.adminEnv(), "MASH_FEATURES=policy", "MASH_POLICY_BUCKET="+policyBucketPattern())
+	cctx, cancel := context.WithTimeout(ctx, createBound)
+	defer cancel()
+	c := host{name: "mash-a"}.cmd(cctx, e, ctlPolicy, "endpoint", "delete", addr, "--yes")
+	var buf bytes.Buffer
+	c.Stdout, c.Stderr = &buf, &buf
+	start := time.Now()
+	err := c.Run()
+	took := time.Since(start)
+	rc := 0
+	if err != nil {
+		rc = exitCode(err)
+		if _, ok := err.(*exec.ExitError); !ok {
+			buf.WriteString("\n" + err.Error() + "\n")
+		}
+	}
+	return result{Out: buf.String(), RC: rc}, took
+}
+
+// readRevocations reads the account JWT from the resolver and returns the public keys it revokes.
+func (d *deployment) readRevocations(ctx context.Context, t *testing.T) map[string]bool {
+	t.Helper()
+	v := d.driver(ctx, t)
+	tok, err := v.res.Lookup(ctx, v.account)
+	if err != nil {
+		t.Fatalf("read the account JWT: %v", err)
+	}
+	ac, err := jwt.DecodeAccountClaims(tok)
+	if err != nil {
+		t.Fatalf("decode the account JWT: %v", err)
+	}
+	m := map[string]bool{}
+	for k := range ac.Revocations {
+		m[k] = true
+	}
+	return m
+}
+
+// Extra coverage for AT-020 and the delete half of AT-003 and REQ-010 (not a counted scenario): an endpoint deleted
+// under a policy through the real `mashctl endpoint delete`. Without the operator key it stops and changes nothing
+// (--dry-run too); with it, the scoped key leaves the account, the user key is revoked, no other key or template moves,
+// the endpoint's connection is closed and its old credential is refused, no other endpoint reconnects, and mail between
+// the others still works. A second delete finds no endpoint and changes nothing. The run records how long a delete
+// takes, for gus and for ten more endpoints created and deleted in turn.
+//
+// The test makes its own deployment, set up as TestE2ECreateUnderPolicy sets up its own.
+func TestE2EDeleteUnderPolicy(t *testing.T) {
+	recordExtra(t)
+	d := newDeployment(t, "delete", t.Cleanup)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Hour)
+	t.Cleanup(cancel)
+
+	// 1. migrated, a policy applied, design and build online, gus created and serving.
+	d.migrate(ctx, t)
+	v := d.driver(ctx, t)
+	file := filepath.Join(d.dir, "policy1.json")
+	doc := groupDoc(devToDev(), nil)
+	if err := os.WriteFile(file, doc, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	note("policy file policy1.json:\n```\n%s\n```", doc)
+	wantOut(t, "apply", d.policyCtl(ctx, nil, "apply", file), 0, "applied: generation 1 is in force")
+	d.wantShown(ctx, t, 1, 0)
+	d.waitOnline(ctx, t, design, build)
+	servers := len(v.urls)
+	step(t, "the deployment has %d NATS server(s)", servers)
+
+	base := d.readAccount(ctx, t)
+	wantOut(t, "create "+gus, d.policyCtlRaw(ctx, "endpoint", "create", gus), 0, "created "+gus+" on")
+	credsFile := filepath.Join(d.mash, gus+".creds")
+	if err := d.ep.putFile(ctx, credsFile, d.epCreds(gus), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d.startServe(ctx, t, gus)
+	d.waitOnline(ctx, t, gus)
+	cids := d.stableCids(ctx, t, design, build, gus)
+	step(t, "design, build and %s are connected under generation 1; connection ids: design %v, build %v, gus %v", gus, cids[design], cids[build], cids[gus])
+	d.expectMail(ctx, t, design, build) // dev -> dev
+	d.expectMail(ctx, t, gus, design)
+
+	withGus := d.readAccount(ctx, t)
+	var scoped string
+	for k := range withGus.keys {
+		if _, had := base.keys[k]; !had {
+			scoped = k
+		}
+	}
+	if scoped == "" || len(withGus.keys) != len(base.keys)+1 {
+		t.Fatalf("the account has %d signing keys after the create, want %d (exactly one new)", len(withGus.keys), len(base.keys)+1)
+	}
+	raw, err := os.ReadFile(credsFile)
+	if err != nil {
+		t.Fatalf("no creds file after the create: %v", err)
+	}
+	uc, err := credsClaims(raw)
+	if err != nil {
+		t.Fatalf("decode the creds: %v", err)
+	}
+	userKey := uc.Subject
+	step(t, "the account JWT before the delete: %d signing keys, jti %s; %s's scoped key %s, its user key %s", len(withGus.keys), withGus.jti, gus, scoped, userKey)
+	revBefore := d.readRevocations(ctx, t)
+	if revBefore[userKey] {
+		t.Fatalf("the user key %s is revoked before the delete", userKey)
+	}
+	step(t, "the account holds %d revocation(s) before the delete", len(revBefore))
+
+	// 2. without the operator key.
+	keyDir, err := ctlkeys.DirFor(v.cfg, func(string) string { return "" }) // mashctl runs with only MASH_CONFIG_DIR set
+	if err != nil {
+		t.Fatal(err)
+	}
+	opKey := filepath.Join(keyDir, "operator.nk")
+	aside := filepath.Join(d.dir, "operator.nk.aside")
+	if _, err := os.Stat(opKey); err != nil {
+		t.Fatalf("the operator key is not at %s: %v", opKey, err)
+	}
+	asideOut := false
+	restore := func() {
+		if asideOut {
+			if err := os.Rename(aside, opKey); err != nil {
+				t.Errorf("put the operator key back: %v", err)
+				return
+			}
+			asideOut = false
+		}
+	}
+	t.Cleanup(restore)
+	unchanged := func(what string) {
+		t.Helper()
+		a := d.readAccount(ctx, t)
+		r := d.readRevocations(ctx, t)
+		if a.jti != withGus.jti || !equalKeys(withGus.keys, a.keys) || len(r) != len(revBefore) {
+			t.Errorf("the account changed although %s: jti %s -> %s, %d -> %d keys, %d -> %d revocations", what, withGus.jti, a.jti, len(withGus.keys), len(a.keys), len(revBefore), len(r))
+		} else {
+			step(t, "nothing changed on the account after %s: jti %s, %d signing keys, %d revocations", what, a.jti, len(a.keys), len(r))
+		}
+		if _, err := os.Stat(credsFile); err != nil {
+			t.Errorf("the creds file is gone after %s: %v", what, err)
+		}
+		if got := cidsOf(d.connz(ctx, t), gus); !slices.Equal(got, cids[gus]) {
+			t.Errorf("%s's connection changed after %s: %v -> %v", gus, what, cids[gus], got)
+		} else {
+			step(t, "%s still holds its connection (ids %v)", gus, got)
+		}
+	}
+	if err := os.Rename(opKey, aside); err != nil {
+		t.Fatalf("move the operator key aside: %v", err)
+	}
+	asideOut = true
+	step(t, "the operator key is moved aside (to %s) for steps 2 and 3", aside)
+	r := d.policyCtlRaw(ctx, "endpoint", "delete", gus, "--yes")
+	wantOut(t, "delete without the operator key", r, 1, "not applied: under a policy, delete needs the operator key")
+	unchanged("the refused delete")
+
+	// 3. --dry-run, still without the key.
+	r = d.policyCtlRaw(ctx, "endpoint", "delete", gus, "--dry-run")
+	restore()
+	step(t, "the operator key is back in %s", keyDir)
+	wantOut(t, "delete --dry-run without the operator key", r, 0)
+	unchanged("the dry run")
+
+	// 4. with the key.
+	r, took := d.timedDelete(ctx, gus)
+	recordCommand(d.policyShow("endpoint delete "+gus+" --yes"), r.Out, r.RC)
+	step(t, "delete of %s took %s", gus, took.Round(time.Millisecond))
+	wantOut(t, "delete "+gus, r, 0, fmt.Sprintf("deleted %s on %d of %d servers; its credential no longer works", gus, servers, servers))
+	// The line "it was connected; the servers closed its connection" is dropped by ruling and is not asserted.
+
+	gone := d.readAccount(ctx, t)
+	for k, sc := range withGus.keys {
+		if k == scoped {
+			if _, still := gone.keys[k]; still {
+				t.Errorf("the scoped key %s of %s is still on the account", k, gus)
+			}
+			continue
+		}
+		if gone.keys[k] != sc {
+			t.Errorf("signing key %s was changed or removed by the delete", k)
+		}
+	}
+	for k := range gone.keys {
+		if _, had := withGus.keys[k]; !had {
+			t.Errorf("the delete added a signing key: %s", k)
+		}
+	}
+	if len(gone.keys) != len(withGus.keys)-1 {
+		t.Errorf("the account has %d signing keys after the delete, want %d (exactly one fewer)", len(gone.keys), len(withGus.keys)-1)
+	} else {
+		step(t, "the account's signing keys lost exactly %s's scoped key (%d -> %d); every other key and template is identical", gus, len(withGus.keys), len(gone.keys))
+	}
+	revAfter := d.readRevocations(ctx, t)
+	if !revAfter[userKey] {
+		t.Errorf("%s's user key %s is not in the account's revocations", gus, userKey)
+	} else {
+		step(t, "%s's user key %s is in the account's revocations (%d -> %d)", gus, userKey, len(revBefore), len(revAfter))
+	}
+	d.wantShown(ctx, t, 1, 0)
+
+	deadline := time.Now().Add(30 * time.Second)
+	for len(cidsOf(d.connz(ctx, t), gus)) > 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Second)
+	}
+	if got := cidsOf(d.connz(ctx, t), gus); len(got) > 0 {
+		t.Errorf("%s still has connections %v after the delete", gus, got)
+	} else {
+		step(t, "%s's connection (ids %v) is gone from the server", gus, cids[gus])
+		if sp := d.serves[gus]; sp != nil && sp.alive() {
+			step(t, "%s's serve process is still running: the server closed the connection, the process did not quit", gus)
+		} else {
+			note("the server no longer lists %s's connection; its serve process had exited by the time it was checked, so whether the server closed the connection or the process quit first is not asserted", gus)
+		}
+	}
+	// A fresh connect with the old creds (the copy on the endpoint host) is refused by the server: a send as gus gets the
+	// permission or authorization error (as expectMailRefused requires) and nothing arrives.
+	tok := token("mail")
+	if rr := d.mail(ctx, gus, design, tok); !refusedAtConnect(rr) {
+		t.Errorf("a connect with %s's old credential was not refused by the server: send exited %d with %q", gus, rr.RC, rr.Out)
+	} else if ok, _ := d.delivered(ctx, t, design, gus, tok); ok {
+		t.Errorf("mail sent with %s's old credential reached design", gus)
+	} else {
+		step(t, "a fresh connect with %s's old credential is refused with the server's error (exit %d); nothing reached design", gus, rr.RC)
+		note("send with the old credential:\n```\n%s\n```", rr.Out)
+	}
+	time.Sleep(5 * time.Second) // a reconnect forced by the delete would show by now
+	now := d.stableCids(ctx, t, design, build)
+	for _, a := range []string{design, build} {
+		if !slices.Equal(now[a], cids[a]) {
+			t.Errorf("%s was reconnected by the delete: connection ids %v -> %v", a, cids[a], now[a])
+		} else {
+			step(t, "%s kept its connection (ids %v): the delete reconnected no one", a, now[a])
+		}
+	}
+	d.expectMail(ctx, t, design, build) // dev -> dev still works
+	if rr := d.mail(ctx, design, gus, token("mail")); rr.RC == 0 {
+		t.Errorf("mail design -> %s exited 0 after the delete, want it not delivered", gus)
+	} else {
+		step(t, "mail design -> %s is not deliverable (exit %d)", gus, rr.RC)
+		note("send to the deleted address:\n```\n%s\n```", rr.Out)
+	}
+	if _, err := os.Stat(credsFile); err == nil {
+		t.Errorf("the creds file %s is still in place after the delete", credsFile)
+	}
+	if _, err := os.Stat(credsFile + ".deleted"); err != nil {
+		t.Errorf("the creds file was not archived as %s.deleted: %v", credsFile, err)
+	} else {
+		step(t, "the creds file is archived as %s.deleted", filepath.Base(credsFile))
+	}
+	d.stopServe(gus)
+
+	// 5. the same command again.
+	r = d.policyCtlRaw(ctx, "endpoint", "delete", gus, "--yes")
+	wantOut(t, "delete "+gus+" again", r, 1, "no endpoint "+gus)
+	again := d.readAccount(ctx, t)
+	if again.jti != gone.jti || !equalKeys(gone.keys, again.keys) || len(d.readRevocations(ctx, t)) != len(revAfter) {
+		t.Errorf("the second delete changed the account: jti %s -> %s", gone.jti, again.jti)
+	} else {
+		step(t, "the second delete changed nothing: jti %s, %d signing keys, %d revocations", again.jti, len(again.keys), len(revAfter))
+	}
+
+	// 6. timing: ten more, each created and then deleted.
+	t.Run("timing", func(t *testing.T) {
+		for i := 1; i <= 10; i++ {
+			addr := fmt.Sprintf("acme.dev.d%02d", i)
+			cr, _ := d.timedCreate(ctx, addr)
+			if cr.RC != 0 {
+				recordCommand(d.policyShow("endpoint create "+addr), cr.Out, cr.RC)
+				t.Fatalf("create %s failed (exit %d)", addr, cr.RC)
+			}
+			dr, took := d.timedDelete(ctx, addr)
+			if dr.RC != 0 {
+				recordCommand(d.policyShow("endpoint delete "+addr+" --yes"), dr.Out, dr.RC)
+				t.Fatalf("delete %s failed (exit %d)", addr, dr.RC)
+			}
+			step(t, "delete %d of 10 (%s) took %s", i, addr, took.Round(time.Millisecond))
+		}
+		d.wantShown(ctx, t, 1, 0)
+	})
+
+	// 7. one server down.
+	t.Run("one server down", func(t *testing.T) {
+		reason := fmt.Sprintf("the deployment has %d NATS server(s) and the harness records the pid of one only: no second server to stop", servers)
+		step(t, "SKIPPED: one server down: %s", reason)
+		t.Skip(reason)
+	})
+}
+
+var authRefusedRE = regexp.MustCompile(`(?i)authori[sz]ation violation|authentication|cannot sign in|refused its credentials`)
+
+// refusedAtConnect says whether a send result is the server's refusal of the connection (an authorization violation) or
+// of the send (the permission error refused reports): a non-zero exit alone is not enough.
+func refusedAtConnect(r result) bool {
+	return refused(r) || (r.RC != 0 && authRefusedRE.MatchString(r.Out))
+}

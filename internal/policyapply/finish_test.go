@@ -1,6 +1,7 @@
 package policyapply
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"testing"
@@ -24,6 +25,7 @@ func pendingAfterFailedApply(t *testing.T) (*world, *MemLedger, ApplyDeps) {
 func TestFinishWithoutFile(t *testing.T) {
 	w, l, deps := pendingAfterFailedApply(t)
 	pendRec, _, _ := l.Pending()
+	_, pendRcv, _, _ := l.PendingListSet()
 	st, err := Finish(context.Background(), FinishRequest{}, deps)
 	if err != nil {
 		t.Fatal(err)
@@ -40,6 +42,9 @@ func TestFinishWithoutFile(t *testing.T) {
 	}
 	if ls, ok, _ := l.InForceListSet(); !ok || ls.Base != 1 {
 		t.Errorf("in-force list set = %+v %v", ls, ok)
+	}
+	if got, err := l.InForceReceived(); err != nil || !bytes.Equal(got, pendRcv) || len(got) == 0 {
+		t.Errorf("in-force received after finish = %q, %v; want the pending bytes %q", got, err, pendRcv)
 	}
 	noOlderPush(t, w)
 }
