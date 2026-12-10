@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"math"
 	"strings"
 	"testing"
@@ -10,7 +11,9 @@ import (
 
 	"github.com/bogworks/mash/internal/cmdcore"
 	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/endpoint"
 	"github.com/bogworks/mash/internal/mailmode"
+	"github.com/bogworks/mash/internal/render"
 )
 
 // The test imports mash only for the variable and the line it names; the
@@ -114,5 +117,62 @@ func TestToIntHoldsAtTheLargestInt(t *testing.T) {
 	}
 	if got := toInt(math.MaxUint64); got != math.MaxInt {
 		t.Fatalf("toInt(MaxUint64) = %d, want MaxInt", got)
+	}
+}
+
+func TestDeliverOfARefusedReadReturnsAnErrorSoNothingIsAcked(t *testing.T) {
+	var refused *endpoint.RefusedMessageError
+	arrivals := make(chan mailmode.Batch, 1)
+	b := &box{ctx: context.Background(), arrivals: arrivals, arrived: map[int]bool{},
+		read: func(_ context.Context, r endpoint.MsgRef) (render.Mail, error) {
+			switch r.Seq {
+			case 4:
+				return render.Mail{Seq: 4, From: "a"}, nil
+			case 5:
+				return render.Mail{}, &endpoint.RefusedMessageError{Seq: 5, Class: "malformed"}
+			}
+			return render.Mail{}, errors.New("unexpected")
+		}}
+	err := b.deliver("", map[string]string{"seqs": "4,5"})
+	if !errors.As(err, &refused) {
+		t.Fatalf("deliver = %v: want the refused error, so the endpoint naks the batch", err)
+	}
+	if len(b.arrived) != 0 || len(arrivals) != 0 {
+		t.Fatalf("arrived %v, offered %d: a batch with a refused re-read is not offered or marked", b.arrived, len(arrivals))
+	}
+}
+
+func TestDeliverSkipsAGoneMessageAndOffersTheRest(t *testing.T) {
+	arrivals := make(chan mailmode.Batch, 1)
+	b := &box{ctx: context.Background(), arrivals: arrivals, arrived: map[int]bool{},
+		read: func(_ context.Context, r endpoint.MsgRef) (render.Mail, error) {
+			if r.Seq == 5 {
+				return render.Mail{}, &endpoint.NoMessageError{Seq: 5, Endpoint: "x"}
+			}
+			return render.Mail{Seq: r.Seq, From: "a"}, nil
+		}}
+	got := make(chan []mailmode.Header, 1)
+	go func() {
+		bt := <-arrivals
+		bt.Take()
+		got <- bt.Headers
+		bt.Done(nil)
+	}()
+	if err := b.deliver("", map[string]string{"seqs": "4,5,6"}); err != nil {
+		t.Fatal(err)
+	}
+	hs := <-got
+	if len(hs) != 2 || hs[0].Number != 4 || hs[1].Number != 6 || !b.arrived[4] || !b.arrived[6] || b.arrived[5] {
+		t.Fatalf("offered %+v, arrived %v: want 4 and 6 only", hs, b.arrived)
+	}
+}
+
+func TestDeliverOfAllGoneOffersNothing(t *testing.T) {
+	b := &box{ctx: context.Background(), arrived: map[int]bool{},
+		read: func(_ context.Context, r endpoint.MsgRef) (render.Mail, error) {
+			return render.Mail{}, &endpoint.NoMessageError{Seq: r.Seq, Endpoint: "x"}
+		}}
+	if err := b.deliver("", map[string]string{"seqs": "5"}); err != nil || len(b.arrived) != 0 {
+		t.Fatalf("err %v arrived %v", err, b.arrived)
 	}
 }
