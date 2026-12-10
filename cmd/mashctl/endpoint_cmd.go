@@ -29,6 +29,7 @@ type epSpec struct {
 	max     int      // most positional arguments, -1 for any number
 	need    string   // what a missing positional argument is, for the error
 	offline bool     // reads no server
+	writes  bool     // changes something: a refusal says nothing was changed
 	// check reads the positional arguments and values into in, before anything connects. Its errors are usage errors.
 	check func(in *epInput) error
 }
@@ -157,6 +158,9 @@ func runEp(s epSpec, g cliframe.Global, args []string, env func(string) string, 
 	cfg, err := loadCtlConfig(env, lookup, true)
 	if err != nil {
 		return cliframe.ReportFold(stdout, stderr, failErr(err), in.json)
+	}
+	if e := notSetUpErr(cfg, s.writes); e != nil {
+		return cliframe.ReportFold(stdout, stderr, e, in.json)
 	}
 	announceTarget(cfg, env, stderr, g.Detail)
 	adm, ctx, closeAdmin, err := ctl.OpenAdmin("mashctl", cfg)

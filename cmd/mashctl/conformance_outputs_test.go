@@ -1102,12 +1102,16 @@ func confJoinFolds(s string) string {
 	return unfoldFrom(s, false)
 }
 
-// confFolded holds the cases of the released specification whose text changed under standing order 18: the code
+// confFolded holds the cases of the released specification whose text changed (a fold under standing order 18, or
+// the not-set-up words of "Not set up reads one way"): the code
 // prints the folded form, and spec/mashctl.json carries it in an x-output-next entry with `replaces` naming the case
 // (ADR 0164). The released case stays in x-output until the release marker moves it; this is the one place the test
 // compares the folded text in its stead. Keyed by the command path, then the case.
 var confFolded = map[string]string{
-	"status|No admin credentials": "tls://localhost:4222: admin credentials are not set: set MASH_ADMIN_CREDS, or\n  \"admin_creds\" in config.json",
+	"status|No server is configured":                 "error: mash is not set up here\nhint: mashctl init --help",
+	"doctor|No server is configured":                 "config     FAIL  mash is not set up here\nserver     skip  needs the config\nsign-in    skip  needs the server\nstorage    skip  needs sign-in\nendpoints  skip  needs the storage\nkeys       skip  needs sign-in\n\n1 problem.\nhint: mashctl init --help",
+	"doctor|The signing key is not in the key store": "config     ok\nserver     ok    tls://localhost:4222\nsign-in    ok\nstorage    ok\nendpoints  ok    3 records, 3 inboxes\nkeys       FAIL  the signing key is not in the key store\n\n1 problem.\nhint: mashctl init --help",
+	"status|No admin credentials":                    "tls://localhost:4222: admin credentials are not set: set MASH_ADMIN_CREDS, or\n  \"admin_creds\" in config.json",
 }
 
 // confNeededFold reports whether undoing the folds of got (giving joined) leaves a line wider than 80 columns, which

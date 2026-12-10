@@ -27,7 +27,7 @@ func sysCredsPath(_ string, _ func(string) string, cfg config.Config) (string, e
 	if cfg.SysCreds != "" {
 		return cfg.SysCreds, nil
 	}
-	return "", cliframe.Failf("no system account credentials").WithHint("mashctl init --config <file>")
+	return "", cliframe.Failf("no system account credentials").WithHint(setupFix)
 }
 
 // connectSys connects with the system account credentials (config.json "system_creds").

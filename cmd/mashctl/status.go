@@ -125,6 +125,9 @@ func runStatus(args []string, g cliframe.Global, env func(string) string, lookup
 	if err != nil {
 		return cliframe.ReportFold(stdout, stderr, failErr(err), jsonOut)
 	}
+	if notSetUp(cfg) {
+		return cliframe.ReportFold(stdout, stderr, notSetUpErr(cfg, false), jsonOut)
+	}
 	var servers []string
 	for _, s := range strings.Split(cfg.URL, ",") {
 		if s = strings.TrimSpace(s); s != "" {
@@ -132,7 +135,7 @@ func runStatus(args []string, g cliframe.Global, env func(string) string, lookup
 		}
 	}
 	if len(servers) == 0 {
-		return cliframe.ReportFold(stdout, stderr, cliframe.Failf("no server is configured").WithHint(initFix), jsonOut)
+		return cliframe.ReportFold(stdout, stderr, cliframe.Failf("no server is configured").WithHint(setupFix), jsonOut)
 	}
 	for _, s := range servers { // a plain URL without the override is a refusal, not a state of the server
 		if _, _, err := natsauth.RequireTLS(s, cfg.SkipEncryption); err != nil {
