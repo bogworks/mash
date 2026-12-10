@@ -54,27 +54,37 @@ func TestE2EHostedStop(t *testing.T) {
 	if err := os.WriteFile(file, groupDoc(devToDev(), nil), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{
+	common := []string{
 		"no operator key in",
+		"nothing was changed",
 		`on your own servers, add "operator_key" to your setup file`,
 		"a hosted account has no policy: the provider holds that key",
 		"mashctl init --config FILE",
 	}
-	for _, args := range [][]string{
-		{"apply", file},
-		{"apply", "--finish"},
-		{"plan", file},
-		{"show"},
+	for _, c := range []struct {
+		args []string
+		head string
+	}{
+		{[]string{"apply", file}, "not applied:"},
+		{[]string{"apply", "--finish"}, "not applied:"},
+		{[]string{"plan", file}, "error:"},
+		{[]string{"show"}, "error:"},
 	} {
-		r := d.policyCtl(ctx, nil, args...)
-		wantOut(t, "policy "+strings.Join(args, " ")+" without the operator key", r, 1, want...)
+		r := d.policyCtl(ctx, nil, c.args...)
+		wantOut(t, "policy "+strings.Join(c.args, " ")+" without the operator key", r, 1, append([]string{c.head}, common[:1]...)...)
+		wantOut(t, "policy "+strings.Join(c.args, " ")+" without the operator key (text)", r, 1, common[2:]...)
+		if !strings.Contains(strings.Join(strings.Fields(r.Out), " "), "nothing was changed") && c.head == "not applied:" {
+			t.Errorf("policy %s does not say nothing was changed:\n%s", c.args[0], r.Out)
+		}
 		if strings.Contains(r.Out, "mashctl: no operator key (operator.nk)") {
-			t.Errorf("policy %s printed the raw key error:\n%s", args[0], r.Out)
+			t.Errorf("policy %s printed the raw key error:\n%s", c.args[0], r.Out)
 		}
 	}
 	// plan --offline and check need no key and no server.
 	r := d.policyCtl(ctx, nil, "check", file)
 	wantOut(t, "policy check without the operator key", r, 0)
+	r = d.policyCtl(ctx, nil, "plan", file, "--offline")
+	wantOut(t, "policy plan --offline without the operator key", r, 0)
 
 	// With no policy in force, create is as in 0.5.x, key or no key.
 	r = d.admin(ctx, "mashctl", "endpoint", "create", "acme.dev.hosted")
@@ -83,6 +93,10 @@ func TestE2EHostedStop(t *testing.T) {
 	} else {
 		step(t, "endpoint create acme.dev.hosted works with no policy in force and no operator key")
 	}
+	// Delete with no policy is as in 0.5.x, which revokes with the operator key: its result without the key is recorded,
+	// not asserted (the contract says a hosted delete cannot revoke; what 0.5.x prints there is not specified).
+	r = d.admin(ctx, "mashctl", "endpoint", "delete", "acme.dev.hosted", "--yes")
+	note("endpoint delete acme.dev.hosted --yes with no policy and no operator key: exit %d\n```\n%s\n```", r.RC, r.Out)
 	restore()
 	step(t, "the operator key is back in %s", keyDir)
 }
