@@ -8,14 +8,116 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/bogworks/mash/internal/apply"
+	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/ctlkeys"
 	"github.com/bogworks/mash/internal/natsauth"
 )
+
+// sysView is the server's system view of the account (connections, the account JWT) without the policy driver: opening
+// the driver creates the policy bucket, which a released deployment must not see before the policy build is on it.
+type sysView struct {
+	sys     *nats.Conn
+	res     apply.NATS
+	account string
+	trust   apply.Trust
+}
+
+func (d *deployment) openSysView(ctx context.Context, t *testing.T) *sysView {
+	t.Helper()
+	c, err := d.loadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDir, err := ctlkeys.DirFor(c, os.Getenv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ks, err := ctlkeys.Open(keyDir, c.SigningKeyPub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, acct, err := ks.Account()
+	if err != nil {
+		t.Fatal(err)
+	}
+	trust, err := apply.LoadTrust(ks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sysRaw, err := config.ReadCredsFile(c.SysCreds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nc, err := nats.Connect(c.URL, append(append([]nats.Option{}, natsauth.TLSOptions(c.TLSCA, c.TLSCert, c.TLSKey)...),
+		natsauth.UserCredentialBytes(sysRaw), nats.Name("policye2e-upgrade-sys"), nats.Timeout(5*time.Second))...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.later(nc.Close)
+	return &sysView{sys: nc, res: apply.NATS{Conn: nc}, account: acct, trust: trust}
+}
+
+func (v *sysView) connz(ctx context.Context, t *testing.T) []apply.ConnzConn {
+	t.Helper()
+	cs, err := v.res.Connz(ctx, v.account, nil, 0)
+	if err != nil {
+		t.Fatalf("connz: %v", err)
+	}
+	var out []apply.ConnzConn
+	for _, s := range cs {
+		out = append(out, s.Conns...)
+	}
+	return out
+}
+
+// waitFresh waits until each endpoint has a connection, and none of the ids it had in before (nil: any connection).
+func (v *sysView) waitFresh(ctx context.Context, t *testing.T, before map[string][]uint64, addrs ...string) {
+	t.Helper()
+	deadline := time.Now().Add(60 * time.Second)
+	for {
+		conns := v.connz(ctx, t)
+		missing := ""
+		for _, a := range addrs {
+			now := cidsOf(conns, a)
+			if len(now) == 0 {
+				missing = a + " (not connected)"
+				break
+			}
+			for _, c := range now {
+				if slices.Contains(before[a], c) {
+					missing = a + " (still on the old connection)"
+				}
+			}
+		}
+		if missing == "" {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s did not connect on a new connection within 60 s", missing)
+		}
+		time.Sleep(time.Second)
+	}
+}
+
+// accountShape is the account JWT's identity (jti) and its signing keys, sorted.
+func (v *sysView) accountShape(ctx context.Context, t *testing.T) (string, []string) {
+	t.Helper()
+	ac, err := apply.CurrentAccountClaims(ctx, v.res, v.account, v.trust, 1)
+	if err != nil {
+		t.Fatalf("account JWT: %v", err)
+	}
+	keys := ac.SigningKeys.Keys()
+	slices.Sort(keys)
+	return ac.ID, keys
+}
 
 // connectWith says whether the server accepts a connection on these credential bytes.
 func (d *deployment) connectWith(ctx context.Context, t *testing.T, raw []byte) error {
@@ -47,8 +149,8 @@ func TestE2EUpgradeFromRelease(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := host{name: "mash-a"}.run(ctx, append(d.adminEnv(), "MASH_FEATURES=policy"), "mashctl", "policy", "check", polFile)
-	if r.RC == 0 || strings.Contains(r.Out, "Usage: mashctl policy") {
-		t.Errorf("the released mashctl ran a policy command (exit %d)", r.RC)
+	if r.RC == 0 || !strings.Contains(r.Out, `unknown command "policy"`) {
+		t.Errorf("the released mashctl did not refuse policy as an unknown command (exit %d): %s", r.RC, firstLine(r.Out))
 	} else {
 		step(t, "the released mashctl has no policy command, even with MASH_FEATURES=policy (exit %d)", r.RC)
 	}
@@ -57,7 +159,8 @@ func TestE2EUpgradeFromRelease(t *testing.T) {
 	for _, a := range allEndpoints {
 		d.startServe(ctx, t, a)
 	}
-	d.waitOnline(ctx, t, allEndpoints...)
+	sv := d.openSysView(ctx, t)
+	sv.waitFresh(ctx, t, nil, allEndpoints...)
 	reach := func(label string) {
 		t.Run("reach "+label, func(t *testing.T) {
 			d.expectMail(ctx, t, design, build)
@@ -66,19 +169,32 @@ func TestE2EUpgradeFromRelease(t *testing.T) {
 		})
 	}
 	reach("on the released build")
+	// the credentials as the endpoint host holds them (what serve reads), and the administrator's copies
 	credBefore := map[string][]byte{}
 	for _, a := range allEndpoints {
-		raw, err := os.ReadFile(filepath.Join(d.mash, a+".creds"))
+		raw, err := d.ep.get(ctx, d.epCreds(a))
 		if err != nil {
 			t.Fatal(err)
 		}
 		credBefore[a] = raw
 		sum := sha256.Sum256(raw)
-		note("credential %s sha256 %s", a, hex.EncodeToString(sum[:]))
+		note("credential %s on the endpoint host sha256 %s", a, hex.EncodeToString(sum[:]))
 	}
-	conns := d.connz(ctx, t)
+	adminBefore := map[string][]byte{}
 	for _, a := range allEndpoints {
-		note("released build: %s connection ids %v", a, cidsOf(conns, a))
+		raw, err := os.ReadFile(filepath.Join(d.mash, a+".creds"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		adminBefore[a] = raw
+	}
+	jtiBefore, keysBefore := sv.accountShape(ctx, t)
+	note("account JWT before the upgrade: jti %s, signing keys %v", jtiBefore, keysBefore)
+	conns := sv.connz(ctx, t)
+	oldCids := map[string][]uint64{}
+	for _, a := range allEndpoints {
+		oldCids[a] = cidsOf(conns, a)
+		note("released build: %s connection ids %v", a, oldCids[a])
 	}
 
 	// b. the upgrade: stop the serves (the tunnel stays), put the policy build on the endpoint host, restart
@@ -94,18 +210,26 @@ func TestE2EUpgradeFromRelease(t *testing.T) {
 	for _, a := range allEndpoints {
 		d.startServe(ctx, t, a)
 	}
-	d.waitOnline(ctx, t, allEndpoints...)
-	conns = d.connz(ctx, t)
+	sv.waitFresh(ctx, t, oldCids, allEndpoints...)
+	conns = sv.connz(ctx, t)
 	for _, a := range allEndpoints {
-		note("policy build: %s connection ids %v", a, cidsOf(conns, a))
+		note("policy build: %s connection ids %v (new connections, none of %v)", a, cidsOf(conns, a), oldCids[a])
+	}
+	if jti, keys := sv.accountShape(ctx, t); jti != jtiBefore || !slices.Equal(keys, keysBefore) {
+		t.Errorf("the account JWT changed by the upgrade (jti %s -> %s, signing keys %v -> %v)", jtiBefore, jti, keysBefore, keys)
+	} else {
+		step(t, "the upgrade did not write the account (same JWT id, same signing keys)")
 	}
 	for _, a := range allEndpoints {
-		raw, err := os.ReadFile(filepath.Join(d.mash, a+".creds"))
+		raw, err := d.ep.get(ctx, d.epCreds(a))
 		if err != nil {
 			t.Fatal(err)
 		}
 		if string(raw) != string(credBefore[a]) {
-			t.Errorf("%s: the credential file changed by the upgrade", a)
+			t.Errorf("%s: the credential file on the endpoint host changed by the upgrade", a)
+		}
+		if adm, err := os.ReadFile(filepath.Join(d.mash, a+".creds")); err != nil || string(adm) != string(adminBefore[a]) {
+			t.Errorf("%s: the administrator's copy of the credential changed by the upgrade (err %v)", a, err)
 		}
 		uc, err := credsClaims(raw)
 		if err != nil {
@@ -115,6 +239,8 @@ func TestE2EUpgradeFromRelease(t *testing.T) {
 			t.Errorf("%s: credential is not a 0.5.x credential after the upgrade (issuer account %q, %d publish lines)", a, uc.IssuerAccount, len(uc.Pub.Allow))
 		}
 	}
+	// Only now is the policy driver opened (it makes the policy bucket if there is none, so the bucket may exist from here;
+	// the released phase above never opened it). Generation 0 is the check that no policy is in force.
 	v := d.driver(ctx, t)
 	if pubs, err := v.ks.EndpointPublics(); err != nil || len(pubs) != 0 {
 		t.Errorf("per-endpoint keys exist after the upgrade (%d, err %v), want none", len(pubs), err)
@@ -137,6 +263,11 @@ func TestE2EUpgradeFromRelease(t *testing.T) {
 	}
 
 	// c. the migration with the endpoints online
+	// migrate starts the acme serves itself; a running serve keeps its old credential in memory, so stop them first (the
+	// globex endpoint stays up on its old credential)
+	for _, a := range acmeEndpoints {
+		d.stopServe(a)
+	}
 	d.migrate(ctx, t)
 	reach("after the migration")
 	for _, a := range acmeEndpoints {
