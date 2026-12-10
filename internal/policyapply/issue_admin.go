@@ -125,9 +125,9 @@ func (r *AdminIssueRecord) All(ctx context.Context) ([]IssueEntry, error) {
 
 // AllHistory is All for settling a removal by revocation (ADR 0126): each entry's IssuedAt is the greatest issue time
 // over the key's complete history, not the latest revision's, because a reissue that keeps the key can carry an
-// earlier time after a clock rollback. A key whose history cannot be shown complete, is capped or is absent from the
-// history read gets a zero
-// IssuedAt, which settling reads as "cannot be judged": that key never settles its sender by revocation, and no other
+// earlier time after a clock rollback. A key whose history cannot be shown complete, is capped and not covered
+// (admin.IssuedTimes.Covered: no retained entry carries the key's newest issue time), or is absent from the history
+// read gets a zero IssuedAt, which settling reads as "cannot be judged": that key never settles its sender by revocation, and no other
 // key or sender is affected (a permanent condition of one key must not stop every other sender from settling). Any
 // other read error fails the whole read, and nothing settles. All stays as it is for other callers.
 func (r *AdminIssueRecord) AllHistory(ctx context.Context) ([]IssueEntry, error) {
@@ -147,8 +147,10 @@ func (r *AdminIssueRecord) AllHistory(ctx context.Context) ([]IssueEntry, error)
 			e.IssuedAt = time.Time{}
 		case err != nil:
 			return nil, fmt.Errorf("issue history of key %s: %w", e.PublicKey, err)
-		case !found, t.Truncated:
-			// A key in the record with no history, or a capped one, cannot be shown complete.
+		case !found, t.Truncated && !t.Covered:
+			// A key in the record with no history, or one at the cap that is not covered (no retained entry carries
+			// the key's newest issue time, so an older, later-dated revision may have been dropped), cannot be shown
+			// complete. A covered capped history is complete: its Max counts the carried time.
 			e.IssuedAt = time.Time{}
 		case t.Max.After(e.IssuedAt):
 			e.IssuedAt = t.Max.UTC()
