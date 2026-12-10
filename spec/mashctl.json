@@ -2375,6 +2375,83 @@
       "verbatim": true
      }
     ]
+   },
+   {
+    "name": "x-output-next",
+    "value": [
+       {
+        "case": "An unknown flag",
+        "text": "error: unknown flag --bogus\nhint: mashctl status --help",
+        "stream": "stderr",
+        "exit": 2,
+        "issue": "UX review M15 / L6",
+        "note": "Every mashctl usage error is 'error: <what>' and a hint, 'mashctl <verb> --help' for the verb the person was in ('mashctl endpoint show --help', 'mashctl --help' when there is no verb), in text and with --json (the object carries the same two things). An unknown flag is the same before or after the verb, with a value or without; only its name is shown, never a value after '=', cut at 40 characters. ADR 0242 departs from the rule that an unknown flag has no hint, and ADR 0250 brings mash to the same shape. Before: no hint line."
+       },
+       {
+        "case": "A flag without its value",
+        "text": "error: --server needs a value\nhint: mashctl status --help",
+        "stream": "stderr",
+        "exit": 2,
+        "issue": "UX review M15 / L6",
+        "note": "The global flags --server, --creds, --ca, --config-dir and --endpoint. When the next word looks like a flag the error says so: 'error: --server needs a value; \"--json\" looks like a flag (write --server=--json to use it as the value)', folded under 80 columns. With --json anywhere in the arguments the error is the JSON object ('--json' is not taken as the value). A negative number is a value: 'endpoint inbox ADDRESS --limit -1' says '--limit needs a whole number of 1 or more'. Before: 'mashctl: --server needs a value' with no hint, and text under --json."
+       },
+       {
+        "case": "-- and a flag that takes no value",
+        "text": "error: -- is not supported\nhint: mashctl status --help",
+        "stream": "stderr",
+        "exit": 2,
+        "issue": "UX review, second read (L1, L3)",
+        "note": "'--' does not end the options: it is refused. A flag that takes no value, given one ('--detail=x', '--no-color=1', '--json=true', 'doctor --strict=yes', 'endpoint delete ADDRESS --yes=no') is 'error: --detail takes no value' with the same hint; '--json=true' is answered in JSON. -h and --help are help wherever they stand for status, doctor and version. Before: 'error: unknown flag --' and 'error: unknown flag --detail'."
+       },
+       {
+        "case": "A removed verb",
+        "text": "error: add was removed\nhint: mashctl endpoint create <address>",
+        "stream": "stderr",
+        "exit": 2,
+        "issue": "UX review, second read (M1)",
+        "note": "mashctl add, reissue and retire, with whatever follows. The hint is the command that replaces it (mashctl endpoint reissue <address>, mashctl endpoint delete <address>). With --json the object carries the same two things. Before: 'mashctl: add was removed. Use: mashctl endpoint create acme.demo.bob' and nothing on standard output under --json."
+       },
+       {
+        "case": "An argument the command does not take",
+        "text": "error: unknown argument \"extra\"\nhint: mashctl version --help",
+        "stream": "stderr",
+        "exit": 2,
+        "issue": "UX review M15 / L6",
+        "note": "mashctl version, status, doctor, init and limits show take no argument. The argument is named, quoted as in 'unknown command' (through config.Clean); a word longer than 40 characters, or shaped like a seed, a JWT or a URL with a user, is not repeated ('error: unknown argument'). '-' is an unknown argument for every command, 'mashctl -' included. Before: 'error: unknown argument' for version, and 'error: too many arguments' for the others."
+       },
+       {
+        "case": "A word that is not a verb",
+        "text": "error: unknown command \"frob\"\nhint: mashctl --help",
+        "stream": "stderr",
+        "exit": 2,
+        "issue": "UX review M15 / L6",
+        "note": "Inside a group the hint is the group's help: 'error: unknown command \"frob\"' and 'hint: mashctl endpoint --help' (or 'mashctl limits --help'). Before: no hint at the top, and 'mashctl limits takes show or apply' for limits."
+       },
+       {
+        "case": "A verb group with no verb",
+        "text": "error: limits needs a verb\nhint: mashctl limits --help",
+        "stream": "stderr",
+        "exit": 2,
+        "issue": "UX review M15 / L6",
+        "note": "The same for 'mashctl endpoint' ('error: endpoint needs a verb') and for 'mashctl' alone ('error: mashctl needs a verb', 'hint: mashctl --help'). Before: limits and mashctl alone printed a usage block on stderr, and endpoint said 'error: missing command'. 'mashctl endpoint help' and 'mashctl limits help' print the group's help, as --help does, with exit 0."
+       },
+       {
+        "case": "The address is given as a flag",
+        "text": "error: the address is an argument, not a flag\nhint: mashctl endpoint show acme.demo.bob",
+        "stream": "stderr",
+        "exit": 2,
+        "issue": "UX review M15 / L6",
+        "note": "For every command that takes an endpoint address (create, reissue, delete, show, set, unset, suspend, resume, inbox, permissions) given --address, --addr or --name in its place. The global --endpoint (the owner selector) is not an address flag: with no address, 'mashctl --endpoint=acme.demo.me endpoint delete' says 'error: missing the endpoint address (owner.group.name)', as before. The hint is the person's own command and never more than they typed: the address they gave, only when it is an endpoint address (else, or when the value is missing or is a flag such as --dry-run, the hint is the help of the verb, e.g. mashctl endpoint delete --help, never an example address), the flags they typed by name (--dry-run always; a flag that takes a value shows VALUE), and for set and unset their keys ('host=VALUE', 'host'; KEY=VALUE or KEY for a word that is not a key), never a value; --json is left out and an argument the command does not know is dropped. A malformed address keeps 'error: not an endpoint address (the value is not shown): write owner.group.name, for example acme.demo.bob' only in the positional form; given as a flag, the error is the one above with the help of the verb as hint. Before: 'error: unknown flag --address' for the three."
+       },
+       {
+        "case": "A key that set cannot take",
+        "text": "error: bogus is not a key you can set\nhint: mashctl endpoint set --help",
+        "stream": "stderr",
+        "exit": 2,
+        "issue": "UX review M15 / L6",
+        "note": "endpoint set --help lists the keys: role, description, host, note, capability and label.NAME. unset says the same with 'unset'. A label key whose name is not valid says what a label name is: 'error: label.9x is not a key you can set: a label name is a letter, then up to 31 of a-z 0-9 _ . -'. A key that is not shaped like a key name (letters, digits, . _ -, at most 40) is not shown: 'error: not a key you can set'. Before: 'error: argument 2 has a key that cannot be set (the key is not shown): the keys are role, description, host, note, capability, label.<name>; a label name is a letter, then up to 31 of a-z 0-9 _ . -' over three lines, with the same hint."
+       }
+    ]
    }
   ]
  }

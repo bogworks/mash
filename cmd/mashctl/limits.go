@@ -13,13 +13,6 @@ import (
 	"github.com/bogworks/mash/internal/store"
 )
 
-const limitsHelp = `Usage: mashctl limits <command>
-commands:
-  show                   print the limits in force
-  apply [prefix]         raise existing inboxes to the configured limits
-Run mashctl limits <command> --help for a command's options.
-`
-
 var limitsShowSpec = epSpec{name: "show", verb: "limits show", min: 0, max: 0, offline: true}
 
 var limitsApplySpec = epSpec{
@@ -77,12 +70,12 @@ func underPrefix(a sap.Address, p []string) bool {
 
 // runLimits is `mashctl limits <show|apply>`.
 func runLimits(args []string, g cliframe.Global, env func(string) string, lookup config.Lookup, stdout, stderr io.Writer) int {
+	args, g = groupArgs(args, g)
 	if len(args) == 0 {
-		fmt.Fprint(stderr, limitsHelp)
-		return 2
+		return cliframe.ReportFold(stdout, stderr, needsVerb("limits"), g.JSON)
 	}
-	if args[0] == "-h" || args[0] == "--help" {
-		fmt.Fprint(stdout, limitsHelp)
+	if args[0] == "-h" || args[0] == "--help" || args[0] == "help" { // the text `mashctl limits --help` prints
+		fmt.Fprint(stdout, verbUsage([]string{"limits"}))
 		return 0
 	}
 	rest := args[1:]
@@ -93,9 +86,9 @@ func runLimits(args []string, g cliframe.Global, env func(string) string, lookup
 		return runLimitsApply(rest, g, env, lookup, stdout, stderr)
 	}
 	if strings.HasPrefix(args[0], "-") {
-		return cliframe.ReportFold(stdout, stderr, unknownFlag(args[0]), jsonRequested(args))
+		return cliframe.ReportFold(stdout, stderr, unknownFlag(args[0]).WithHint("mashctl limits --help"), jsonRequested(args))
 	}
-	return cliframe.ReportFold(stdout, stderr, cliframe.Usagef("mashctl limits takes show or apply").WithHint("mashctl limits --help"), jsonRequested(rest))
+	return cliframe.ReportFold(stdout, stderr, unknownCommand(args[0], "mashctl limits --help"), jsonRequested(rest))
 }
 
 // sizeText is a byte count the way a person says it: 16 MiB.

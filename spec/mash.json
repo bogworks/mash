@@ -2430,7 +2430,7 @@
      },
      {
       "case": "mash nope",
-      "text": "error: unknown command \"nope\"",
+      "text": "error: unknown command \"nope\"\nhint: mash --help",
       "stream": "stderr",
       "exit": 2
      }
