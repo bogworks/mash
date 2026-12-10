@@ -77,10 +77,12 @@ type EndpointWritten struct {
 }
 
 // PartialWriteError says the write was proved on only some of the servers: Took are the servers proved to apply the
-// record, NotTook each other server with the reason. No credential may follow it.
+// record, NotTook each other server with the reason, both by server name. URLs, when the caller knows them, maps a server
+// name to its client URL, for the rows that name each server. No credential may follow it.
 type PartialWriteError struct {
 	Took    []string
 	NotTook map[string]string
+	URLs    map[string]string
 }
 
 func (e *PartialWriteError) Error() string {

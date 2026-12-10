@@ -251,9 +251,10 @@ func TestCreateUnderPolicyStops(t *testing.T) {
 		want []string // substrings of stderr
 		keep bool     // the staged key is kept
 	}{
-		{"partial write", &policyapply.PartialWriteError{Took: []string{"nats1"}, NotTook: map[string]string{"nats2": "timed out after 10s"}},
-			[]string{"error: ", ": written to 1 of 2 servers; no credential issued, so it cannot connect yet", "\n  nats1  written\n",
-				"\n  nats2  write failed: timed out after 10s\n", "\n  its key takes room on nats1 until the create is finished or deleted\n",
+		{"partial write", &policyapply.PartialWriteError{Took: []string{"nats1"}, NotTook: map[string]string{"nats2": "timed out after 10s"},
+			URLs: map[string]string{"nats1": "tls://nats1:4222", "nats2": "tls://nats2:4222"}},
+			[]string{"error: ", ": written to 1 of 2 servers; no credential issued, so it cannot connect yet", "\n  tls://nats1:4222  written\n",
+				"\n  tls://nats2:4222  write failed: timed out after 10s\n", "\n  its key takes room on nats1 until the create is finished or deleted\n",
 				"\nhint: when nats2 answers, finish it: mashctl endpoint create "}, true},
 		{"no policy file kept", policyapply.ErrNoReceivedInForce,
 			[]string{"not applied: ", "the policy file in force is not kept; nothing was changed", "hint: apply the policy file again: mashctl policy apply FILE"}, false},

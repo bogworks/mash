@@ -132,8 +132,14 @@ func createWriteError(addr sap.Address, err error, again string) error {
 	switch {
 	case errors.As(err, &pe):
 		lines := []string{fmt.Sprintf("%s: %s; no credential issued, so it cannot connect yet", name, pe.Error())}
+		row := func(n string) string { // the server URL when known, else its name
+			if u := pe.URLs[n]; u != "" {
+				return config.Clean(u)
+			}
+			return config.Clean(n)
+		}
 		for _, n := range pe.Took {
-			lines = append(lines, "  "+config.Clean(n)+"  written")
+			lines = append(lines, "  "+row(n)+"  written")
 		}
 		missed := make([]string, 0, len(pe.NotTook))
 		for n := range pe.NotTook {
@@ -141,7 +147,7 @@ func createWriteError(addr sap.Address, err error, again string) error {
 		}
 		slices.Sort(missed)
 		for _, n := range missed {
-			lines = append(lines, "  "+config.Clean(n)+"  write failed: "+config.Clean(pe.NotTook[n]))
+			lines = append(lines, "  "+row(n)+"  write failed: "+config.Clean(pe.NotTook[n]))
 		}
 		if len(pe.Took) > 0 {
 			on := make([]string, len(pe.Took))

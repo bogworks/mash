@@ -80,6 +80,7 @@ type createDeps struct {
 	Trust   apply.Trust
 	Limits  []listset.ServerLimits
 	Servers int
+	URLs    map[string]string // server name -> client URL, for the rows of a partial write
 }
 
 // CreateEndpoint adds the endpoint addr to the account of the policy in force, as REQ-010 says: it takes the ledger
@@ -97,7 +98,7 @@ func (s *Session) CreateEndpoint(ctx context.Context, addr string, gen uint64, f
 	s.iss.Ctx = ctx
 	return createEndpoint(ctx, createDeps{
 		Ledger: s.ledger, Keys: s.ks, Adder: s.iss, Cluster: s.cl, Owner: s.cfg.Owner, Account: s.account,
-		Trust: s.trust, Limits: s.limits, Servers: s.servers,
+		Trust: s.trust, Limits: s.limits, Servers: s.servers, URLs: s.urls,
 		List: func(ctx context.Context) ([]string, error) {
 			recs, _, err := s.adm.List(ctx)
 			if err != nil {
@@ -212,6 +213,10 @@ func createEndpoint(ctx context.Context, d createDeps, sender string, gen uint64
 		var se *policyapply.EndpointSizeError
 		if errors.As(err, &se) {
 			return CreateEndpointResult{}, &CreateSizeError{EndpointSizeError: se, Limit: accountLimit(d.Limits)}
+		}
+		var pe *policyapply.PartialWriteError
+		if errors.As(err, &pe) && pe.URLs == nil {
+			pe.URLs = d.URLs
 		}
 		return CreateEndpointResult{}, err
 	}

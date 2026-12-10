@@ -393,6 +393,7 @@ func TestCreateEndpointRerunProvesEveryServer(t *testing.T) {
 	w.cl.notLoaded["s3"] = true
 	w.cl.stored["s3"] = w.agreed // the old record, without the key
 	w.d.Cluster = w.cl
+	w.d.URLs = map[string]string{"s1": "tls://s1:4222", "s2": "tls://s2:4222", "s3": "tls://s3:4222"}
 	finished := 0
 	res, err := createEndpoint(context.Background(), w.d, "acme.dev.c", w.rec.Generation, func(context.Context, CreateEndpointResult) error {
 		finished++
@@ -401,6 +402,9 @@ func TestCreateEndpointRerunProvesEveryServer(t *testing.T) {
 	var pe *policyapply.PartialWriteError
 	if !errors.As(err, &pe) || !slices.Equal(pe.Took, []string{"s1", "s2"}) || pe.NotTook["s3"] == "" {
 		t.Fatalf("err = %v, %+v", err, pe)
+	}
+	if pe.URLs["s1"] != "tls://s1:4222" || pe.URLs["s3"] != "tls://s3:4222" {
+		t.Errorf("URLs = %v", pe.URLs)
 	}
 	if finished != 0 {
 		t.Error("a credential was issued after a partial proof")
