@@ -11,9 +11,9 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/nats-io/jwt/v2"
@@ -157,38 +157,115 @@ func NoServersHint(err error) error {
 	return err
 }
 
-// serverParts splits one server URL (a scheme is optional; a port is optional) into its lower-case scheme ("nats" when
-// there is none) and its host.
-func serverParts(entry string) (scheme, host string) {
+// maskEntry hides the userinfo of one server entry, as config.RedactURL does (natsauth cannot import config): anything
+// before the last "@" of the authority is replaced by "***".
+func maskEntry(entry string) string {
 	e := strings.TrimSpace(entry)
-	scheme = "nats"
-	if sch, rest, ok := strings.Cut(e, "://"); ok {
-		scheme, e = strings.ToLower(sch), rest
+	prefix, rest := "", e
+	if i := strings.Index(e, "://"); i >= 0 {
+		prefix, rest = e[:i+3], e[i+3:]
 	}
-	e, _, _ = strings.Cut(e, "/")
-	if i := strings.LastIndex(e, "@"); i >= 0 {
-		e = e[i+1:]
+	end := len(rest)
+	if j := strings.IndexAny(rest, "/?#"); j >= 0 {
+		end = j
 	}
-	if h, _, err := net.SplitHostPort(e); err == nil {
-		return scheme, h
+	if at := strings.LastIndex(rest[:end], "@"); at >= 0 {
+		return prefix + "***@" + rest[at+1:]
 	}
-	return scheme, strings.Trim(e, "[]")
+	return e
 }
 
 // plainHint is the tail of every refusal of a plain connection: the setting that allows it and the fix.
 const plainHint = "set MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION=1 to allow plain text; the fix is to use a tls:// URL with the server's certificate (MASH_CA or \"ca\" for a private CA)"
 
 // plainRefusal is the error for a plain scheme (every one but tls and wss) to host, with no override. It names the
-// scheme and the host, never userinfo.
-func plainRefusal(scheme, host string) error {
-	return &PlainRefusalError{msg: fmt.Sprintf("mash: refusing a plain %s:// connection to %q: every mash connection requires TLS, to any host (loopback included); %s", scheme, host, plainHint)}
+// scheme and the host, never userinfo. Its words are those of mash; mashctl renders NotEncryptedError in its own.
+func plainRefusal(scheme, host, entry string) *NotEncryptedError {
+	return &NotEncryptedError{Address: maskEntry(entry), Scheme: scheme, msg: fmt.Sprintf("mash: refusing a plain %s:// connection to %q: every mash connection requires TLS, to any host (loopback included); %s", scheme, host, plainHint)}
 }
 
-// PlainRefusalError is RequireTLS's refusal of a plain URL. It is a configuration error: a command that reports it
-// exits 1 like any failure, found with errors.As, never by matching its text.
-type PlainRefusalError struct{ msg string }
+// NotEncryptedError is RequireTLS's refusal of a plain entry (nats:// or ws://) when the override is not set. Address
+// is the entry as it was given, with the password masked. It is a configuration error: a command that reports it
+// exits 1 like any failure, found with errors.As, never by matching its text. Error() is mash's sentence.
+type NotEncryptedError struct {
+	Address string
+	Scheme  string // "nats" or "ws"
+	msg     string
+}
 
-func (e *PlainRefusalError) Error() string { return e.msg }
+func (e *NotEncryptedError) Error() string { return e.msg }
+
+// BadServerError is RequireTLS's refusal of an entry that is not a server address: it has no scheme (and no override
+// is set), no host, a port that is not a number, or text that cannot be an address. Address is the entry as it was
+// given, with the password masked. Error() is mash's sentence.
+type BadServerError struct {
+	Address string
+	msg     string
+}
+
+func (e *BadServerError) Error() string { return e.msg }
+
+func badServer(entry, host string) error {
+	addr := maskEntry(entry)
+	return &BadServerError{Address: addr, msg: fmt.Sprintf("mash: %q is not a server address (host %q): use tls://host:4222", addr, host)}
+}
+
+// entryHost reads one server entry (the scheme is optional): its lower-case scheme, whether it had one, its host and
+// its port ("" when there is none), and whether the rest is an address at all: a host that is not empty and has no
+// space, and a port that is a number from 1 to 65535.
+func entryHost(entry string) (scheme string, hasScheme bool, host, port string, ok bool) {
+	e := strings.TrimSpace(entry)
+	scheme = "nats"
+	if sch, rest, found := strings.Cut(e, "://"); found {
+		scheme, e, hasScheme = strings.ToLower(sch), rest, true
+	}
+	if i := strings.IndexAny(e, "/?#"); i >= 0 {
+		e = e[:i]
+	}
+	if i := strings.LastIndex(e, "@"); i >= 0 {
+		e = e[i+1:]
+	}
+	var rest string
+	switch {
+	case strings.HasPrefix(e, "["):
+		end := strings.Index(e, "]")
+		if end < 0 {
+			return scheme, hasScheme, e, "", false
+		}
+		host, rest = e[1:end], e[end+1:]
+		if rest != "" && !strings.HasPrefix(rest, ":") {
+			return scheme, hasScheme, host, "", false
+		}
+	case strings.Count(e, ":") > 1:
+		return scheme, hasScheme, e, "", false
+	default:
+		host, rest, _ = strings.Cut(e, ":")
+		if strings.Contains(e, ":") {
+			rest = ":" + rest
+		}
+	}
+	if rest != "" {
+		port = rest[1:]
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 || strings.Trim(port, "0123456789") != "" {
+			return scheme, hasScheme, host, port, false
+		}
+	}
+	return scheme, hasScheme, host, port, host != "" && !strings.ContainsAny(host, " \t\r\n")
+}
+
+// HostPort is the host:port of a server address, for the hint that says what to write: the port is 4222 when the
+// address has none, and an IPv6 host is in brackets.
+func HostPort(address string) string {
+	_, _, host, port, _ := entryHost(address)
+	if port == "" {
+		port = "4222"
+	}
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	return host + ":" + port
+}
 
 // RequireTLS is the one rule for every connection mash and mashctl make (admin, system and endpoint), applied to url (a
 // comma-separated server list) before anything is connected. Every entry must be tls:// or wss://, to any host
@@ -201,20 +278,39 @@ func (e *PlainRefusalError) Error() string { return e.msg }
 // command prints the one warning at start (config.WarnSkipEncryption). Otherwise the list is all TLS and nats.Secure() makes the connection fail when
 // the server does not offer TLS. Servers a server advertises are never added to the client's pool.
 func RequireTLS(url string, skipEncryption bool) (opts []nats.Option, plain bool, err error) {
+	return requireTLS(url, skipEncryption, true)
+}
+
+// RequireTLSAsMash is RequireTLS with the checks mash always made: a tls:// or wss:// entry is accepted as it is given
+// (a bad port or an empty host fails later, when the server does not answer), and a plain entry with a bad port is
+// refused as plain. mash and mash-mail use it so that their words do not change.
+func RequireTLSAsMash(url string, skipEncryption bool) (opts []nats.Option, plain bool, err error) {
+	return requireTLS(url, skipEncryption, false)
+}
+
+func requireTLS(url string, skipEncryption, strict bool) (opts []nats.Option, plain bool, err error) {
 	var secure bool
 	for _, e := range strings.Split(url, ",") {
 		if strings.TrimSpace(e) == "" {
 			continue
 		}
-		scheme, host := serverParts(e)
-		host, _, _ = strings.Cut(host, "?")
-		host, _, _ = strings.Cut(host, "#")
+		scheme, hasScheme, host, _, ok := entryHost(e)
+		switch scheme {
+		case "tls", "wss", "nats", "ws":
+			if !ok && strict {
+				return nil, false, badServer(e, host)
+			}
+		}
 		switch scheme {
 		case "tls", "wss":
 			secure = true
 		case "nats", "ws":
 			if !skipEncryption {
-				return nil, false, plainRefusal(scheme, host)
+				refusal := plainRefusal(scheme, host, e)
+				if !hasScheme { // no scheme: not a server address (mash keeps the sentence it had)
+					return nil, false, &BadServerError{Address: refusal.Address, msg: refusal.msg}
+				}
+				return nil, false, refusal
 			}
 			plain = true
 		default:

@@ -36,7 +36,7 @@ var stdinIsTerminal = func() bool {
 var confirmStdin = func() io.Reader { return os.Stdin }
 
 var endpointDeleteSpec = epSpec{
-	name: "delete", usage: endpointDeleteUsage, flags: []string{"--yes", "--dry-run"}, min: 1, max: 1,
+	changes: true, name: "delete", usage: endpointDeleteUsage, flags: []string{"--yes", "--dry-run"}, min: 1, max: 1,
 	need:  "the endpoint address (owner.group.name)",
 	check: checkAddress,
 }

@@ -1,0 +1,45 @@
+package main
+
+import (
+	"errors"
+	"strings"
+
+	"github.com/bogworks/mash/internal/cliframe"
+	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/natsauth"
+)
+
+// serverAddrErr is the failure for a server address that mashctl will not use, the same for every verb: `error:
+// <address> is not a server address` with `hint: use tls://host:4222`, or `error: <address> is not encrypted` with
+// `hint: use tls://<host:port of the address>` (wss:// for a ws:// address). It returns nil for any other error. With a list of servers, the
+// address named is the bad one, with the password masked. The words of the override are not in either message: mash
+// keeps its own sentence (natsauth's Error()).
+func serverAddrErr(err error) *cliframe.Error { return serverAddrNote(err, "") }
+
+// serverAddrNote is serverAddrErr with note added to the message ("; nothing was changed"); the frame folds the line
+// at a space when it would pass 80 columns.
+func serverAddrNote(err error, note string) *cliframe.Error {
+	var bad *natsauth.BadServerError
+	var plain *natsauth.NotEncryptedError
+	switch {
+	case errors.As(err, &bad):
+		return cliframe.Failf("%s is not a server address%s", config.Clean(bad.Address), note).WithHint("use tls://host:4222")
+	case errors.As(err, &plain):
+		use := "tls://"
+		if plain.Scheme == "ws" {
+			use = "wss://"
+		}
+		return cliframe.Failf("%s is not encrypted%s", config.Clean(plain.Address), note).WithHint("use " + use + config.Clean(natsauth.HostPort(plain.Address)))
+	}
+	return nil
+}
+
+// serverAddrWords is the sentence and the hint of serverAddrErr as plain strings (a row of doctor), or "" for another
+// error.
+func serverAddrWords(err error) (why, hint string) {
+	e := serverAddrErr(err)
+	if e == nil {
+		return "", ""
+	}
+	return strings.TrimPrefix(e.Msg, "error: "), e.Hint
+}

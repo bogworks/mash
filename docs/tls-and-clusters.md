@@ -100,7 +100,14 @@ The same settings serve `mashctl`, `mash serve`, `mash hook` and the other `mash
 
 Every mash connection requires TLS, and the one override is the environment variable `MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION=1`; the rules are on [TLS](nats-server.md#tls). The release's local setup script, `mash-local-nats-setup.sh` (see the [setup script reference](reference/setup.md)), makes a private certificate authority and a server certificate for 127.0.0.1, so the local quick start runs over TLS with no extra setting.
 
-A plain URL without it fails with exit code 1 and this text (`mashctl doctor` shows it on its `server` row, shortened):
+A plain URL without it fails with exit code 1. `mashctl` says:
+
+```
+error: nats://127.0.0.1:4222 is not encrypted
+hint: use tls://127.0.0.1:4222
+```
+
+and an address that is not a server address at all (no `tls://` or other scheme, unless the override is set; no host; a port that is not a number) says `error: notaurl is not a server address` and `hint: use tls://host:4222`. A `ws://` address says `hint: use wss://host:port`. `mashctl` does not name the override or the private-CA setting in these lines: the override is described above, and the `ca` setting (`MASH_CA`) for a private certificate authority is in the table above and under [TLS](nats-server.md#tls). With several servers listed, the message names the one that is wrong. `mashctl doctor` shows the same sentence on its `server` row. `mash` keeps its own refusal, which also names the override:
 
 ```
 error: refusing a plain nats:// connection to "HOST": every mash connection requires TLS, to any host (loopback included); set MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION=1 to allow plain text; the fix is to use a tls:// URL with the server's certificate (MASH_CA or "ca" for a private CA)
