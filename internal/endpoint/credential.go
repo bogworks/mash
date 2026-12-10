@@ -41,6 +41,12 @@ const maxCredentialBody = 16 << 10
 //
 // The sender's trust label is not an input: the JWT's own signature and the checks are the gate.
 func TakeCredential(credsPath string, addr sap.Address, hdr nats.Header, body []byte) (taken bool, report string, err error) {
+	return TakeCredentialContext(context.Background(), credsPath, addr, hdr, body)
+}
+
+// TakeCredentialContext is TakeCredential with a context that bounds the wait for the creds lock: when ctx is done the
+// wait ends as credswap.ErrLockTimeout, a transient refusal.
+func TakeCredentialContext(ctx context.Context, credsPath string, addr sap.Address, hdr nats.Header, body []byte) (taken bool, report string, err error) {
 	vals := hdr.Values(CredentialHeader)
 	if len(vals) == 0 {
 		return false, "", nil
@@ -59,7 +65,7 @@ func TakeCredential(credsPath string, addr sap.Address, hdr nats.Header, body []
 	if cur := installedJWT(credsPath); cur != "" && cur == strings.TrimSpace(delivered) {
 		return true, "mash found this credential already in the creds file for this endpoint", nil
 	}
-	if err := credswap.Swap(credsPath, delivered, credswap.Want{Address: addr.String()}); err != nil {
+	if err := credswap.SwapContext(ctx, credsPath, delivered, credswap.Want{Address: addr.String()}); err != nil {
 		return false, refusedLine(err), err
 	}
 	issued := ""
@@ -422,7 +428,7 @@ func (e *Endpoint) TakeCredentials(ctx context.Context) (reports []string, err e
 			if c := CredentialEntry(e.cfg.Creds, e.ident, raw.Header, raw.Data); c.Taken || c.Refused == "not newer" {
 				continue
 			}
-			taken, report, terr := TakeCredential(e.cfg.Creds, e.ident, raw.Header, raw.Data)
+			taken, report, terr := TakeCredentialContext(ctx, e.cfg.Creds, e.ident, raw.Header, raw.Data)
 			switch {
 			case taken:
 				reports = append(reports, report)

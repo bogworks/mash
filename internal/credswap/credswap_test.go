@@ -2,6 +2,7 @@ package credswap
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -402,7 +403,7 @@ func TestLockFileStaysAndABusyLockReplacesNothing(t *testing.T) {
 	if fi := stat(t)(os.Stat(p + ".lock")); fi.Mode().Perm() != 0o600 {
 		t.Fatalf("lock mode %v", fi.Mode().Perm())
 	}
-	unlock, err := lockFile(p)
+	unlock, err := lockFile(context.Background(), p)
 	fatal(t, err)
 	old := lockWait
 	lockWait = 50 * time.Millisecond
@@ -434,5 +435,48 @@ func TestSwapThroughASymlinkReplacesTheTarget(t *testing.T) {
 	}
 	if tok := str(t)(nkeys.ParseDecoratedJWT(raw(t)(os.ReadFile(target)))); tok != nj {
 		t.Fatal("the target does not hold the delivered JWT")
+	}
+}
+
+func TestSwapContextEndsTheLockWaitWhenTheContextIsDone(t *testing.T) {
+	defer SetLockWaitForTest(time.Minute)()
+	w := newWorld(t)
+	for _, tc := range []struct {
+		name string
+		hold func(t *testing.T, p string) string // returns the path to swap through
+	}{
+		{"plain path", func(t *testing.T, p string) string {
+			unlock, err := lockFile(context.Background(), p)
+			fatal(t, err)
+			t.Cleanup(unlock)
+			return p
+		}},
+		{"symlink, resolved lock held", func(t *testing.T, p string) string {
+			link := filepath.Join(t.TempDir(), "link.creds")
+			fatal(t, os.Symlink(p, link))
+			unlock, err := lockFile(context.Background(), p)
+			fatal(t, err)
+			t.Cleanup(unlock)
+			return link
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := w.file(t)
+			before := raw(t)(os.ReadFile(p))
+			path := tc.hold(t, p)
+			ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+			defer cancel()
+			start := time.Now()
+			err := SwapContext(ctx, path, w.newJWT(t, addr, 2000), Want{Address: addr})
+			if !errors.Is(err, ErrLockTimeout) {
+				t.Fatalf("SwapContext = %v", err)
+			}
+			if el := time.Since(start); el > 2*time.Second {
+				t.Fatalf("waited %v, the context ended at 100ms", el)
+			}
+			if string(raw(t)(os.ReadFile(p))) != string(before) {
+				t.Fatal("a refused swap changed the file")
+			}
+		})
 	}
 }
