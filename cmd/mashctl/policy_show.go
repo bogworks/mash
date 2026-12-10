@@ -22,6 +22,7 @@ import (
 	"github.com/bogworks/mash/internal/ctl"
 	"github.com/bogworks/mash/internal/listset"
 	"github.com/bogworks/mash/internal/policy"
+	"github.com/bogworks/mash/internal/policy/engine"
 	"github.com/bogworks/mash/internal/policyapply"
 	"github.com/bogworks/mash/internal/policydoc"
 	"github.com/bogworks/mash/internal/policyserve"
@@ -231,8 +232,10 @@ type policyShowJSON struct {
 	Exceptions        []policyShowEntry   `json:"exceptions"`
 	Size              *policyShowSize     `json:"size"`
 	Warnings          []policyShowWarning `json:"warnings"`
-	Endpoints         map[string][]string `json:"endpoints,omitempty"`
-	Latest            *policyShowLatest   `json:"latest_attempt,omitempty"`
+	// Unbound names the endpoints issued before the policy that it does not bind (REQ-010); absent when there are none.
+	Unbound   []string            `json:"unbound,omitempty"`
+	Endpoints map[string][]string `json:"endpoints,omitempty"`
+	Latest    *policyShowLatest   `json:"latest_attempt,omitempty"`
 	// PendingFileSHA256 is "sha256:<hex>" of the file the pending generation was made from; absent with none pending.
 	PendingFileSHA256 string `json:"pending_file_sha256,omitempty"`
 }
@@ -401,6 +404,15 @@ func runPolicyShow(args []string, g cliframe.Global, env func(string) string, lo
 		warns = append(warns, "warning: the servers were not asked, so a silent one is not shown as such; the generations are those the last apply recorded")
 	} else if probeErr != nil {
 		warns = append(warns, "warning: the servers were not asked and the ledger records no server generations, so none are shown; this does not say the policy is not in force")
+	}
+	if h := res.Header.InForceGeneration; h > 0 {
+		ub, uerr := engine.Unbound(st.ctx, st.adm, cfg.Owner)
+		if uerr != nil {
+			warns = append(warns, "warning: could not tell which endpoints the policy does not bind: "+config.Clean(uerr.Error()))
+		} else {
+			v.Unbound = ub
+			warns = append(warns, unboundWarning(ub, detail, true)...)
+		}
 	}
 	if jsonOut {
 		writeJSON(stdout, v)

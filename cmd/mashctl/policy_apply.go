@@ -70,6 +70,7 @@ type policyApplyJSON struct {
 	Refusals       []listset.Refusal     `json:"refusals"`
 	Failing        []policyapply.Failure `json:"failing"`
 	Warnings       []string              `json:"warnings"`
+	Unbound        []string              `json:"unbound,omitempty"`
 	Message        string                `json:"message"`
 }
 
@@ -207,7 +208,7 @@ func runPolicyApply(args []string, g cliframe.Global, env func(string) string, l
 		return code
 	}
 	v := &applyView{file: file, clean: config.Clean(file), jsonOut: jsonOut, was: ap.inForceGen, next: ap.next, loc: ap.loc, block: block,
-		warnings: ap.warnings, unchanged: !ap.different, stdout: stdout, stderr: stderr}
+		warnings: ap.warnings, unbound: ap.unbound, unchanged: !ap.different, stdout: stdout, stderr: stderr}
 
 	// A run that finishes a pending generation does not stop on the cutoff again (REQ-008): the stop was met when the
 	// generation was made. When the pending one is another file's, the engine refuses it below.
@@ -250,6 +251,7 @@ type applyView struct {
 	finish      bool     // apply --finish: no file
 	autoExpect  bool     // the run expects the planned generation; the person gave no --expect-generation
 	warnings    []string // the plan's warnings, for --json
+	unbound     []string // the endpoints the policy does not bind, for --json
 	was         uint64
 	unchanged   bool            // the file is what is in force
 	next        listset.ListSet // the file as lowered, for the hints
@@ -269,7 +271,7 @@ func cutoffsJSON(cuts []policycutoff.Cut) []planCutoff {
 func (v *applyView) base(outcome string, gen uint64, msg string) policyApplyJSON {
 	return policyApplyJSON{File: v.file, Outcome: outcome, Generation: gen, WasGeneration: v.was, Servers: []applyServerJSON{},
 		CutOff: []planCutoff{}, Refusals: []listset.Refusal{}, Failing: []policyapply.Failure{},
-		Warnings: append([]string{}, v.warnings...), Message: msg}
+		Warnings: append([]string{}, v.warnings...), Unbound: v.unbound, Message: msg}
 }
 
 // notApplied prints a stop that pushed nothing: the headline, any detail lines, the hints. Exit 1.
