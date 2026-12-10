@@ -186,7 +186,7 @@ func TestDeleteUnderPolicyRefusals(t *testing.T) {
 		{"pending", func(f *fakeDeleteEngine) { f.pre = &engine.CreatePendingError{Generation: 4} },
 			"not applied: o.g.ref: generation 4 is pending, not on every server;\n  nothing was changed\nhint: mashctl policy apply --finish\n"},
 		{"moved", func(f *fakeDeleteEngine) { f.pre = &engine.CreateMovedError{Expected: 3, Now: 4} },
-			"not applied: generation 4 was applied by another run; nothing was changed\nhint: mashctl endpoint delete o.g.ref\n"},
+			"not applied: generation 4 was applied by another run; nothing was changed\nhint: mashctl endpoint delete o.g.ref --yes\n"},
 		{"size", func(f *fakeDeleteEngine) { f.writeErr = policyapply.ErrValueTooLarge },
 			"not applied: o.g.ref: the policy record would be too large to store;\n  nothing was changed\nhint: mashctl policy show\n"},
 		{"no file kept", func(f *fakeDeleteEngine) { f.pre = policyapply.ErrNoReceivedInForce },
@@ -249,14 +249,14 @@ func TestDeleteUnderPolicyPartialWrite(t *testing.T) {
 		"  tls://a:1  deleted\n" +
 		"  tls://b:2  write failed: timed out\n" +
 		"  n3  write failed: refused\n" +
-		"hint: when n2, n3 answers, finish it: mashctl endpoint delete o.g.part --yes\n"
+		"hint: when n2, n3 answer, finish it: mashctl endpoint delete o.g.part --yes\n"
 	if code != 1 || out != "" {
 		t.Fatalf("exit %d, stdout %q", code, out)
 	}
 	if got := strings.Join(strings.Fields(se), " "); got != strings.Join(strings.Fields(want), " ") {
 		t.Errorf("stderr:\n%q\nwant:\n%q", se, want)
 	}
-	if !strings.Contains(se, "\n  tls://a:1  deleted\n  tls://b:2  write failed: timed out\n  n3  write failed: refused\nhint: when n2, n3 answers, finish it: mashctl endpoint delete o.g.part --yes\n") {
+	if !strings.Contains(se, "\n  tls://a:1  deleted\n  tls://b:2  write failed: timed out\n  n3  write failed: refused\nhint: when n2, n3 answer, finish it: mashctl endpoint delete o.g.part --yes\n") {
 		t.Errorf("the rows or the hint are not as written:\n%s", se)
 	}
 	if !strings.HasPrefix(se, "error: o.g.part: deleted on 1 of 3 servers; its credential still works on") {
@@ -288,5 +288,51 @@ func TestDeleteWithPolicySwitchOnAndBucketUnsetIsRefused(t *testing.T) {
 	}
 	if _, ok := s.record(ad("nob")); !ok {
 		t.Error("the record was removed")
+	}
+}
+
+// The removal ran under a policy but pushed nothing (its key was already gone): no server count and no write claimed.
+func TestPolicyDeleteRunWithoutAWrite(t *testing.T) {
+	f := &fakeDeleteEngine{}
+	prev := policyDeleteConnect
+	policyDeleteConnect = func(context.Context, config.Config) (deleteEngine, error) { return f, nil }
+	t.Cleanup(func() { policyDeleteConnect = prev })
+	out, runErr, err := policyDeleteRun(context.Background(), config.Config{}, func(string) string { return "" }, ad("gone"), 3, "mashctl endpoint delete o.g.gone",
+		func(retirePush) error { return nil })
+	if err != nil || runErr != nil {
+		t.Fatalf("err %v, runErr %v", err, runErr)
+	}
+	if out == nil || out.wrote {
+		t.Fatalf("out %+v, want the policy path with no write", out)
+	}
+	if got := policyDeletedLine("o.g.gone", out); got != "deleted o.g.gone; its credential no longer works" {
+		t.Errorf("line %q", got)
+	}
+	if got := policyDeletedLine("o.g.gus", &policyDeleted{servers: 2, wrote: true}); got != "deleted o.g.gus on 2 of 2 servers; its credential no longer works" {
+		t.Errorf("line %q", got)
+	}
+	long := "acme.research.a-very-long-endpoint-name-indeed"
+	got := policyDeletedLine(long, &policyDeleted{servers: 2, wrote: true})
+	if !strings.Contains(got, "\n") {
+		t.Errorf("the line is not folded at 80 columns: %q", got)
+	}
+	for _, l := range strings.Split(got, "\n") {
+		if len(l) > 80 {
+			t.Errorf("line over 80 columns: %q", l)
+		}
+	}
+}
+
+// The hint of a moved generation or a generic failure reruns without asking again.
+func TestPolicyDeleteHintsCarryYes(t *testing.T) {
+	again := "mashctl endpoint delete o.g.ref"
+	for _, err := range []error{&engine.CreateMovedError{Expected: 3, Now: 4}, os.ErrDeadlineExceeded} {
+		var b strings.Builder
+		rerr := policyDeleteError(ad("ref"), err, again)
+		rawErr(t)
+		epReport(&b, &b, rerr, false)
+		if !strings.Contains(b.String(), "hint: "+again+" --yes") {
+			t.Errorf("%v: hint lacks --yes:\n%s", err, b.String())
+		}
 	}
 }

@@ -129,7 +129,7 @@ func runEndpointDelete(args []string, g cliframe.Global, env func(string) string
 		return 0
 	}
 	if res.policy != nil {
-		fmt.Fprintf(stdout, "deleted %s on %d of %d servers; its credential no longer works\n", name, res.policy.servers, res.policy.servers)
+		fmt.Fprintln(stdout, policyDeletedLine(name, res.policy))
 	} else {
 		fmt.Fprintln(stdout, headName("Deleted endpoint", name))
 	}
@@ -145,6 +145,15 @@ func runEndpointDelete(args []string, g cliframe.Global, env func(string) string
 		fmt.Fprint(stdout, keptMarkerLine(res.renamedTo))
 	}
 	return 0
+}
+
+// policyDeletedLine is the success line of a delete under a policy: the write's server count when a write happened,
+// else (the removal ran but the key was already gone) only that the credential no longer works. It folds at 80 columns.
+func policyDeletedLine(name string, pd *policyDeleted) string {
+	if !pd.wrote {
+		return cliframe.Fold(fmt.Sprintf("deleted %s; its credential no longer works", name))
+	}
+	return cliframe.Fold(fmt.Sprintf("deleted %s on %d of %d servers; its credential no longer works", name, pd.servers, pd.servers))
 }
 
 // keptMarkerLine says where the deleted-marker was kept. On one line when it

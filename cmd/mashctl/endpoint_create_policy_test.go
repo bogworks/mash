@@ -256,6 +256,8 @@ func TestCreateUnderPolicyStops(t *testing.T) {
 			[]string{"error: ", ": written to 1 of 2 servers; no credential issued, so it cannot connect yet", "\n  tls://nats1:4222  written\n",
 				"\n  tls://nats2:4222  write failed: timed out after 10s\n", "\n  its key takes room on nats1 until the create is finished or deleted\n",
 				"\nhint: when nats2 answers, finish it: mashctl endpoint create "}, true},
+		{"partial write, two servers missed", &policyapply.PartialWriteError{Took: []string{"nats1"}, NotTook: map[string]string{"nats2": "timed out", "nats3": "refused"}},
+			[]string{"\nhint: when nats2, nats3 answer, finish it: mashctl endpoint create "}, true},
 		{"no policy file kept", policyapply.ErrNoReceivedInForce,
 			[]string{"not applied: ", "the policy file in force is not kept; nothing was changed", "hint: apply the policy file again: mashctl policy apply FILE"}, false},
 		{"generation moved", &engine.CreateMovedError{Expected: 3, Now: 4},

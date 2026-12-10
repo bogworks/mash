@@ -68,12 +68,15 @@ func policyDeleteRun(ctx context.Context, cfg config.Config, env func(string) st
 			if err != nil {
 				return err
 			}
-			out = &policyDeleted{servers: r.Servers}
+			out = &policyDeleted{servers: r.Servers, wrote: true}
 			return nil
 		})
 		return runErr
 	})
 	if ran {
+		if out == nil && runErr == nil { // the removal found nothing to push: the key was already gone, no write happened
+			out = &policyDeleted{}
+		}
 		return out, runErr, nil
 	}
 	if derr == nil { // the engine did not call the removal: nothing was removed
@@ -122,10 +125,14 @@ func policyDeleteError(addr sap.Address, err error, again string) error {
 			missed[i] = config.Clean(n)
 		}
 		finish := again + " --yes"
-		hint := "when " + strings.Join(missed, ", ") + " answers, finish it: " + finish
+		verb := "answers"
+		if len(missed) > 1 {
+			verb = "answer"
+		}
+		hint := "when " + strings.Join(missed, ", ") + " " + verb + ", finish it: " + finish
 		if utf8.RuneCountInString("hint: "+hint) > cliframe.FoldWidth {
 			// the sentence folds and the command to type stands whole on a line of its own
-			prose := strings.TrimPrefix(cliframe.Fold("hint: when "+strings.Join(missed, ", ")+" answers, finish it:"), "hint: ")
+			prose := strings.TrimPrefix(cliframe.Fold("hint: when "+strings.Join(missed, ", ")+" "+verb+", finish it:"), "hint: ")
 			hint = prose + "\n  " + finish
 		}
 		return &epBare{lines: lines, hint: hint}
@@ -135,7 +142,7 @@ func policyDeleteError(addr sap.Address, err error, again string) error {
 	case errors.Is(err, policyapply.ErrValueTooLarge):
 		return &epBare{lines: []string{"not applied: " + name + ": the policy record would be too large to store; nothing was changed"}, hint: "mashctl policy show"}
 	case errors.As(err, &mv):
-		return &epBare{lines: []string{fmt.Sprintf("not applied: generation %d was applied by another run; nothing was changed", mv.Now)}, hint: again}
+		return &epBare{lines: []string{fmt.Sprintf("not applied: generation %d was applied by another run; nothing was changed", mv.Now)}, hint: again + " --yes"}
 	case errors.As(err, &pd):
 		return &epBare{lines: []string{fmt.Sprintf("not applied: %s: generation %d is pending, not on every server; nothing was changed", name, pd.Generation)},
 			hint: "mashctl policy apply --finish"}
@@ -146,5 +153,5 @@ func policyDeleteError(addr sap.Address, err error, again string) error {
 		return &epBare{lines: []string{"not applied: " + name + ": " + config.Clean(tc.Error()) + "; nothing was changed"}, hint: "mashctl policy apply FILE"}
 	}
 	// The servers disagree, the account moved, a push or a proof failed: the text says what was and was not pushed.
-	return cliframe.Failf("%s: %s", name, config.Clean(err.Error())).WithWrap().WithHint(again)
+	return cliframe.Failf("%s: %s", name, config.Clean(err.Error())).WithWrap().WithHint(again + " --yes")
 }

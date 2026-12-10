@@ -180,14 +180,8 @@ func deleteEndpoint(ctx context.Context, d deleteDeps, sender string, gen uint64
 		}
 		// w.Token is the record pushed, or, on a rerun (Done), the one the servers agree on. When the endpoint was not in
 		// force the record in force is kept, and so is its JWT.
-		acct := w.Token
-		if w.Done && !senderWasInForce {
-			if acct, err = d.Ledger.InForceJWT(); err != nil {
-				return DeleteEndpointResult{}, err
-			}
-		}
 		if !w.Done || senderWasInForce {
-			if err := d.Ledger.ReplaceInForce(ctx, gen, newRec(), policyapply.InForceDetail{JWT: acct, ListSet: &nextLS, Received: rcv}); err != nil {
+			if err := d.Ledger.ReplaceInForce(ctx, gen, newRec(), policyapply.InForceDetail{JWT: w.Token, ListSet: &nextLS, Received: rcv}); err != nil {
 				return DeleteEndpointResult{}, fmt.Errorf("the account was written but the policy record was not updated: %w", err)
 			}
 		}

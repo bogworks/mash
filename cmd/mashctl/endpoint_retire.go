@@ -50,7 +50,10 @@ var retireRevokeNow = time.Now
 type retirePush func(ctx context.Context, user string, at time.Time) error
 
 // policyDeleted is what the account write of a delete under a policy did.
-type policyDeleted struct{ servers int }
+type policyDeleted struct {
+	servers int
+	wrote   bool // false when the removal ran but pushed nothing (the key was already gone)
+}
 
 // retireOpts are the choices of one removal.
 type retireOpts struct {

@@ -166,10 +166,14 @@ func createWriteError(addr sap.Address, err error, again string) error {
 			missed[i] = config.Clean(n)
 		}
 		lines[0] = "error: " + lines[0]
-		hint := "when " + strings.Join(missed, ", ") + " answers, finish it: " + again
+		verb := "answers"
+		if len(missed) > 1 {
+			verb = "answer"
+		}
+		hint := "when " + strings.Join(missed, ", ") + " " + verb + ", finish it: " + again
 		if utf8.RuneCountInString("hint: "+hint) > cliframe.FoldWidth {
 			// the sentence folds and the command to type stands whole on a line of its own
-			prose := strings.TrimPrefix(cliframe.Fold("hint: when "+strings.Join(missed, ", ")+" answers, finish it:"), "hint: ")
+			prose := strings.TrimPrefix(cliframe.Fold("hint: when "+strings.Join(missed, ", ")+" "+verb+", finish it:"), "hint: ")
 			hint = prose + "\n  " + again
 		}
 		return &epBare{lines: lines, hint: hint}

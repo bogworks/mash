@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"testing"
 	"time"
@@ -227,15 +228,21 @@ func TestE2EDeleteUnderPolicy(t *testing.T) {
 		t.Errorf("%s still has connections %v after the delete", gus, got)
 	} else {
 		step(t, "%s's connection (ids %v) is gone from the server", gus, cids[gus])
+		if sp := d.serves[gus]; sp != nil && sp.alive() {
+			step(t, "%s's serve process is still running: the server closed the connection, the process did not quit", gus)
+		} else {
+			note("the server no longer lists %s's connection; its serve process had exited by the time it was checked, so whether the server closed the connection or the process quit first is not asserted", gus)
+		}
 	}
-	// A fresh connect with the old creds (the copy on the endpoint host) is refused: a send as gus fails and nothing arrives.
+	// A fresh connect with the old creds (the copy on the endpoint host) is refused by the server: a send as gus gets the
+	// permission or authorization error (as expectMailRefused requires) and nothing arrives.
 	tok := token("mail")
-	if rr := d.mail(ctx, gus, design, tok); rr.RC == 0 {
-		t.Errorf("a connect with %s's old credential still works: send exited 0", gus)
+	if rr := d.mail(ctx, gus, design, tok); !refusedAtConnect(rr) {
+		t.Errorf("a connect with %s's old credential was not refused by the server: send exited %d with %q", gus, rr.RC, rr.Out)
 	} else if ok, _ := d.delivered(ctx, t, design, gus, tok); ok {
 		t.Errorf("mail sent with %s's old credential reached design", gus)
 	} else {
-		step(t, "a fresh connect with %s's old credential is refused (exit %d); nothing reached design", gus, rr.RC)
+		step(t, "a fresh connect with %s's old credential is refused with the server's error (exit %d); nothing reached design", gus, rr.RC)
 		note("send with the old credential:\n```\n%s\n```", rr.Out)
 	}
 	time.Sleep(5 * time.Second) // a reconnect forced by the delete would show by now
@@ -299,4 +306,12 @@ func TestE2EDeleteUnderPolicy(t *testing.T) {
 		step(t, "SKIPPED: one server down: %s", reason)
 		t.Skip(reason)
 	})
+}
+
+var authRefusedRE = regexp.MustCompile(`(?i)authori[sz]ation violation|authentication`)
+
+// refusedAtConnect says whether a send result is the server's refusal of the connection (an authorization violation) or
+// of the send (the permission error refused reports): a non-zero exit alone is not enough.
+func refusedAtConnect(r result) bool {
+	return refused(r) || (r.RC != 0 && authRefusedRE.MatchString(r.Out))
 }
