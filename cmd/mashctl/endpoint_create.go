@@ -256,6 +256,8 @@ func epPrint(w io.Writer, verb string, t epTarget, res epResult, detail, jsonOut
 		fmt.Fprintln(w, headName("Created endpoint", name))
 	default:
 		fmt.Fprintln(w, headName("Reissued credentials for", name))
+		// the old key is cancelled, so a session that holds it is signed out: say what to do next
+		fmt.Fprintln(w, cliframe.Fold("The old credentials no longer work. Restart any session using "+name+"."))
 	}
 	var rows []cliframe.Row
 	if t.join {

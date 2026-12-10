@@ -428,6 +428,10 @@
  ],
  "rules_next": [
  {
+  "rule": "A next step is its own line",
+  "detail": "When what a command did leaves the person with something to do, the line after the success line says it, in one plain sentence with a full stop: 'The old credentials no longer work. Restart any session using acme.demo.bob.' after 'Reissued credentials for acme.demo.bob'. It is printed only when something changed (not with --dry-run, not on a failure), it folds at a space past 80 columns, and the JSON does not carry it."
+ },
+ {
   "rule": "A list is a plain table",
   "detail": "A header row in capitals, two spaces between columns, no borders. Every cell is printed on every row, so a line stands on its own and can be grepped or cut: a repeated owner or group is not left blank. A sender or an endpoint is always its full address. --wide adds columns, and may show the address in place of NAME where both would not fit in 80 (the address carries the name). When an address is long, a line may be longer than 80 columns: nothing is truncated or wrapped, so every line stays one record that grep and cut can use. The 80-column limit applies to the demo's example addresses. Example, at the 64-character maximum: Bob's address northwindtraders.platformengineering.nightlypullrequestreviewers (owner.group.name, 64 characters) is printed whole in the address column of mash inbox and of mashctl endpoint list, and those lines pass 80 columns with nothing cut. An empty list is one sentence.",
   "replaces": "A list is a plain table"

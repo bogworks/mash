@@ -1881,6 +1881,36 @@
         }
        },
        {
+        "name": "x-output-next",
+        "value": [
+         {
+          "case": "Reissued",
+          "text": "Reissued credentials for acme.demo.bob\nThe old credentials no longer work. Restart any session using acme.demo.bob.\nJoin file: acme.demo.bob.join",
+          "stream": "stdout",
+          "exit": 0,
+          "issue": "#2500",
+          "note": "After the success line, on its own line, the next step: the old key is cancelled, so a session that holds it is signed out. Printed on every success, with or without --out. Not printed with --dry-run (nothing changed, so the line stays Would reissue credentials for ...), nor when the reissue fails. --json is unchanged: the object has no field for it (the JSON conventions keep a result to what the command did).",
+          "replaces": "Reissued"
+         },
+         {
+          "case": "With --detail",
+          "text": "Reissued credentials for acme.demo.bob\nThe old credentials no longer work. Restart any session using acme.demo.bob.\nJoin file:            acme.demo.bob.join\nservers acknowledged: 2",
+          "stream": "stdout",
+          "exit": 0,
+          "issue": "#2500",
+          "replaces": "With --detail"
+         },
+         {
+          "case": "With proof lines",
+          "text": "Reissued credentials for acme.demo.bob\nThe old credentials no longer work. Restart any session using acme.demo.bob.\nJoin file:                acme.demo.bob.join\nservers acknowledged:     2\nproved by applied record: nats-1, nats-2\nproved by stored record:  nats-3",
+          "stream": "stdout",
+          "exit": 0,
+          "issue": "#2500",
+          "replaces": "With proof lines"
+         }
+        ]
+       },
+       {
         "name": "x-mcp",
         "value": {
          "tool": null,
