@@ -12,7 +12,6 @@ import (
 	"strings"
 	"syscall"
 	"testing"
-	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -2910,11 +2909,6 @@ func TestRelease_scriptsAreCarriedThroughEveryJob(t *testing.T) {
 // TestMacosStrayProcessCheck: the test-macos job ends with a check that a test left no process running from the job's
 // temporary folder (#2163). It only detects, and runs even when go test failed.
 func TestMacosStrayProcessCheck(t *testing.T) {
-	if os.Getenv("MASH_STRAY_CHILD") != "" {
-		// This is the stray: a copy of the test binary, started below from RUNNER_TEMP. It only has to stay alive.
-		time.Sleep(30 * time.Second)
-		return
-	}
 	steps := load(t, "release.yml").Jobs["test-macos"].Steps
 	idx := func(name string) int {
 		for i, st := range steps {
@@ -2960,13 +2954,11 @@ func TestMacosStrayProcessCheck(t *testing.T) {
 		t.Fatalf("ps failed but the check exited 0: %s", out)
 	}
 	path = good
-	// The stray is a copy of this test binary, not of /bin/sleep: on macOS a copied Apple system binary can be killed
-	// at exec (platform binary and arm64e rules), so it was gone before the check ran. A Go binary copies cleanly.
-	self, err := os.Executable()
+	sleepPath, err := exec.LookPath("sleep")
 	if err != nil {
-		t.Fatal(err)
+		t.Skip("no sleep on PATH")
 	}
-	data, err := os.ReadFile(self)
+	data, err := os.ReadFile(sleepPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2974,12 +2966,11 @@ func TestMacosStrayProcessCheck(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	stray := filepath.Join(dir, "stray")
+	stray := filepath.Join(dir, "sleep")
 	if err := os.WriteFile(stray, data, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	child := exec.Command(stray, "-test.run=^TestMacosStrayProcessCheck$")
-	child.Env = append(os.Environ(), "MASH_STRAY_CHILD=1")
+	child := exec.Command(stray, "30")
 	// A new session has no controlling terminal, as a leftover mash serve does (H1).
 	child.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := child.Start(); err != nil {
