@@ -5,6 +5,7 @@ package policye2e
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -65,8 +66,21 @@ func TestE2ECutoff(t *testing.T) {
 	for _, a := range acmeEndpoints {
 		was[a] = cidsOf(before, a)
 	}
+	accountToken := func() string {
+		t.Helper()
+		v := d.driver(ctx, t)
+		tok, err := v.res.Lookup(ctx, v.account)
+		if err != nil {
+			t.Fatalf("read the account JWT: %v", err)
+		}
+		return tok
+	}
+	var tokBefore string // taken at the start of the stopped-apply phase
 	nothingPushed := func(what string) {
 		t.Helper()
+		if tok := accountToken(); tok != tokBefore {
+			t.Errorf("%s: the account JWT changed", what)
+		}
 		d.wantShown(ctx, t, 0, 0)
 		after := d.connz(ctx, t)
 		for _, a := range acmeEndpoints {
@@ -78,14 +92,20 @@ func TestE2ECutoff(t *testing.T) {
 
 	// 2. plan warns.
 	r := d.policyCtl(ctx, nil, "plan", file1)
-	wantOut(t, "plan", r, 0, "warning: apply will stop:", "1 pair", pair)
+	wantOut(t, "plan", r, 0, "warning: apply will stop:", pair)
+	if !regexp.MustCompile(`\b1 pair\b`).MatchString(strings.Join(strings.Fields(r.Out), " ")) {
+		t.Errorf("plan: the output does not say \"1 pair\"; output:\n%s", r.Out)
+	}
 
 	// 3. apply stops, exit 1, pushes nothing.
+	tokBefore = accountToken()
 	r = d.policyCtl(ctx, nil, "apply", file1)
 	wantOut(t, "apply", r, 1, "not applied:", "would lose mail; nothing was changed", pair,
-		`hint: to keep that mail, add this to "exceptions" in`,
 		`"from": "`+deploy+`"`, `"to": "`+design+`"`,
 		"--block-recent-senders")
+	if f := strings.Join(strings.Fields(r.Out), " "); !strings.Contains(f, `hint: to keep that mail, add this to "exceptions" in`) {
+		t.Errorf("apply: the output does not carry the exceptions hint; output:\n%s", r.Out)
+	}
 	nothingPushed("apply that stopped")
 
 	// 4. a deny rule covers the pair: the hint names the rule, not an exception.
@@ -94,10 +114,11 @@ func TestE2ECutoff(t *testing.T) {
 	wantOut(t, "apply with a deny rule", r, 1, "not applied:", "would lose mail; nothing was changed", pair,
 		"the deny rule at", "--block-recent-senders")
 	// the hint wraps at 80 columns, so match it with the folds taken out
-	if flat := strings.Join(strings.Fields(r.Out), " "); !strings.Contains(flat, "an allow exception would not help") {
+	flat := strings.Join(strings.Fields(r.Out), " ")
+	if !strings.Contains(flat, "an allow exception would not help") {
 		t.Errorf("apply with a deny rule: the hint does not say an allow exception would not help; output:\n%s", r.Out)
 	}
-	if strings.Contains(r.Out, `to keep that mail, add this to "exceptions"`) {
+	if strings.Contains(flat, `to keep that mail, add this to "exceptions"`) {
 		t.Errorf("the hint offers an exception where a deny rule covers the pair; output:\n%s", r.Out)
 	}
 	nothingPushed("apply with a deny rule that stopped")
