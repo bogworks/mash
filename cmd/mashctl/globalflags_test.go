@@ -78,7 +78,7 @@ func TestGlobalFlagErrorsAreUsageExit2(t *testing.T) {
 	h := newFleetEnv(t)
 	for _, args := range [][]string{{"limits", "apply", "--server"}, {"--endpoint", "--json", "limits", "apply"}} {
 		_, errb, code := h.run(args...)
-		if code != 2 || !strings.HasPrefix(errb, "mashctl: --") || !strings.Contains(errb, "needs a value") {
+		if code != 2 || !strings.HasPrefix(errb, "error: --") || !strings.Contains(errb, "needs a value") || !strings.Contains(errb, "\nhint: mashctl limits apply --help\n") {
 			t.Errorf("%v: %d %q", args, code, errb)
 		}
 	}

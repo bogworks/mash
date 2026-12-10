@@ -49,9 +49,9 @@ func runVersion(args []string, stdout, stderr io.Writer) int {
 			asJSON = true
 		default:
 			if strings.HasPrefix(a, "-") && a != "-" {
-				return cliframe.ReportFold(stdout, stderr, unknownFlag(a), jsonRequested(args))
+				return cliframe.ReportFold(stdout, stderr, unknownFlag(a).WithHint("mashctl version --help"), jsonRequested(args))
 			}
-			return cliframe.ReportFold(stdout, stderr, cliframe.Usagef("unknown argument").WithHint("mashctl version --help"), jsonRequested(args))
+			return cliframe.ReportFold(stdout, stderr, cliframe.Usagef("unknown argument %s", usageShown(a)).WithHint("mashctl version --help"), jsonRequested(args))
 		}
 	}
 	bi, _ := readBuildInfo()

@@ -90,13 +90,23 @@ func parseEpInput(s epSpec, args []string) (epInput, error) {
 			}
 			in.values[name] = v
 		case a != "-" && strings.HasPrefix(a, "-"):
-			return in, unknownFlag(a)
+			if s.takesAddress() && addressFlags[name] && len(in.pos) == 0 {
+				given := inline
+				if !hasInline && i+1 < len(args) {
+					given = args[i+1]
+				}
+				return in, addressIsArgument(s, given)
+			}
+			return in, unknownFlag(a).WithHint(hint)
 		default:
 			in.pos = append(in.pos, a)
 		}
 	}
 	if len(in.pos) < s.min {
 		return in, cliframe.Usagef("missing %s", s.need).WithHint(hint)
+	}
+	if s.max == 0 && len(in.pos) > 0 { // a command that takes no argument: name the one it does not know
+		return in, cliframe.Usagef("unknown argument %s", usageShown(in.pos[0])).WithHint(hint)
 	}
 	if s.max >= 0 && len(in.pos) > s.max {
 		return in, cliframe.Usagef("too many arguments").WithHint(hint)
@@ -110,6 +120,35 @@ func parseEpInput(s epSpec, args []string) (epInput, error) {
 		}
 	}
 	return in, nil
+}
+
+// takesAddress reports whether the command's argument is an endpoint address.
+func (s epSpec) takesAddress() bool { return strings.HasPrefix(s.need, "the endpoint address") }
+
+// addressFlags are the options a person who has used another tool tries for the endpoint address.
+var addressFlags = map[string]bool{"--endpoint": true, "--address": true, "--addr": true, "--name": true}
+
+// addressTail is what follows the address in the example of a command that needs more than the address.
+var addressTail = map[string]string{"set": " role=reviewer", "unset": " role"}
+
+// addressIsArgument is the error of an address given as an option: the hint is the command with the address in its
+// place, the address the person gave when it is one, else the one the help uses.
+func addressIsArgument(s epSpec, given string) error {
+	addr := "acme.demo.bob"
+	if _, err := sap.ParseAddress(given); err == nil {
+		addr = given
+	}
+	return cliframe.Usagef("the address is an argument, not a flag").WithHint("mashctl endpoint " + s.name + " " + addr + addressTail[s.name])
+}
+
+// parseEpInputG is parseEpInput for a command that also knows the global options: --endpoint is one of them, and
+// given in place of the address it is the address as a flag.
+func parseEpInputG(s epSpec, g cliframe.Global, args []string) (epInput, error) {
+	in, err := parseEpInput(s, args)
+	if err != nil && s.takesAddress() && len(in.pos) == 0 && g.Set["--endpoint"] && strings.HasPrefix(err.Error(), "missing ") {
+		return in, addressIsArgument(s, g.Endpoint)
+	}
+	return in, err
 }
 
 // jsonRequested reports whether args hold a bare --json, so a usage error can be answered in JSON. The value after a
@@ -145,7 +184,7 @@ func runEp(s epSpec, g cliframe.Global, args []string, env func(string) string, 
 		fmt.Fprint(stdout, s.usage)
 		return 0
 	}
-	in, err := parseEpInput(s, args)
+	in, err := parseEpInputG(s, g, args)
 	if err != nil {
 		return cliframe.ReportFold(stdout, stderr, err, jsonRequested(args, s.values...))
 	}

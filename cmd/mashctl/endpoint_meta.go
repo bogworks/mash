@@ -36,9 +36,6 @@ Example:
   mashctl endpoint unset acme.demo.bob host label.team
 `
 
-// metaKeys are the keys of `endpoint set` and `endpoint unset`, besides label.<name>.
-const metaKeys = "role, description, host, note, capability, label.<name>"
-
 // metaPair is one key=value of `endpoint set`.
 type metaPair struct{ key, value string }
 
@@ -58,6 +55,15 @@ func metaKeyOK(k string) bool {
 	return ok && store.ValidLabelKey(name)
 }
 
+// badMetaKey is the error of a key that set or unset does not take. A label key says what a label name is, since the
+// help lists label.<name> only.
+func badMetaKey(k, verb string) *cliframe.Error {
+	if strings.HasPrefix(k, "label.") {
+		return cliframe.Usagef("%s is not a key you can %s: a label name is a letter, then up to 31 of a-z 0-9 _ . -", usageShown(k), verb)
+	}
+	return cliframe.Usagef("%s is not a key you can %s", usageShown(k), verb)
+}
+
 // parseMetaPairs reads the key=value arguments of `endpoint set`. A value or key that is wrong is never echoed.
 func parseMetaPairs(args []string) ([]metaPair, error) {
 	var out []metaPair
@@ -68,7 +74,7 @@ func parseMetaPairs(args []string) ([]metaPair, error) {
 			return nil, cliframe.Usagef("argument %d is not key=value (the value is not shown)", i+2).WithHint("mashctl endpoint set --help")
 		}
 		if !metaKeyOK(k) {
-			return nil, cliframe.Usagef("argument %d has a key that cannot be set (the key is not shown): the keys are %s; a label name is a letter, then up to 31 of a-z 0-9 _ . -", i+2, metaKeys).WithHint("mashctl endpoint set --help")
+			return nil, badMetaKey(k, "set").WithHint("mashctl endpoint set --help")
 		}
 		if v == "" {
 			return nil, cliframe.Usagef("%s has no value", k).WithHint("to remove it: mashctl endpoint unset <address> " + k)
@@ -97,7 +103,7 @@ func parseMetaKeys(args []string) ([]string, error) {
 			return nil, cliframe.Usagef("unset takes keys, not key=value: argument %d has a value (the value is not shown)", i+2).WithHint("mashctl endpoint unset --help")
 		}
 		if !metaKeyOK(a) {
-			return nil, cliframe.Usagef("argument %d is not a key of the record (the key is not shown): the keys are %s", i+2, metaKeys).WithHint("mashctl endpoint unset --help")
+			return nil, badMetaKey(a, "unset").WithHint("mashctl endpoint unset --help")
 		}
 		if slices.Contains(out, a) {
 			return nil, cliframe.Usagef("%s is given twice", a).WithHint("mashctl endpoint unset --help")
