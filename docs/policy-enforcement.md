@@ -311,10 +311,11 @@ hint: mashctl init --config FILE
 
 `plan` and `show` print the same lines, led by `error: no operator key in ...`
 in place of `not applied: ...`. KEYS_DIR stands for the folder your key store
-really is: `~/.config/mash/keys` unless `MASH_KEYS_DIR` or `--config-dir` moved
-it. The operator key lives in mashctl's key store on the mashctl host; endpoint
-hosts and `mash serve` never need it. See [Synadia Cloud](synadia.md) and
-[Bring your own NATS server](nats-server.md).
+really is: `keys` inside mash's configuration folder (`MASH_CONFIG_DIR` or
+`--config-dir`, else `$XDG_CONFIG_HOME/mash`, else `~/.config/mash`), unless
+`MASH_KEYS_DIR` names another. The operator key lives in mashctl's key store
+on the mashctl host; endpoint hosts and `mash serve` never need it. See
+[Synadia Cloud](synadia.md) and [Bring your own NATS server](nats-server.md).
 
 ### Allowed means authority
 
@@ -374,8 +375,8 @@ reach, to make room.
 - Under a policy, create and delete need the operator key and every server.
 - A rule change reconnects its `from` group once. A mail sent at that moment
   may end as a timeout naming the message id; sending again with that id
-  delivers it once. A prompt in flight fails with an error. Stored mail is
-  untouched.
+  within two minutes delivers it once (a later retry may store a second
+  copy). A prompt in flight fails with an error. Stored mail is untouched.
 - Whoever holds an endpoint's scoped seed has that endpoint's reach. Whoever
   holds mashctl's key store or the operator key has every reach, and the
   operator key signs any account under its operator.
