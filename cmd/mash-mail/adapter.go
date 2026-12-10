@@ -144,6 +144,7 @@ func down(err error) bool {
 // box is an open endpoint as a mailbox.
 type box struct {
 	ep       *endpoint.Endpoint
+	read     func(context.Context, endpoint.MsgRef) (render.Mail, error) // ep.ReadRef; a seam for tests
 	owner    string
 	ctx      context.Context
 	cancel   context.CancelFunc
@@ -158,7 +159,7 @@ type box struct {
 
 func newBox(parent context.Context, ep *endpoint.Endpoint, owner string) *box {
 	ctx, cancel := context.WithCancel(parent)
-	b := &box{ep: ep, owner: owner, ctx: ctx, cancel: cancel, arrivals: make(chan mailmode.Batch), failed: make(chan error, 1),
+	b := &box{ep: ep, read: ep.ReadRef, owner: owner, ctx: ctx, cancel: cancel, arrivals: make(chan mailmode.Batch), failed: make(chan error, 1),
 		ran: make(chan struct{}), arrived: map[int]bool{}}
 	go func() {
 		defer close(b.ran)
@@ -173,6 +174,10 @@ func newBox(parent context.Context, ep *endpoint.Endpoint, owner string) *box {
 
 // deliver is the endpoint's Deliverer. It returns only after the terminal write
 // has been reported, so mash acks after display and a failed write is redelivered.
+// A message the endpoint classified as deliverable but that is refused when read
+// again (its sender's state changed in between) is offered as a refused row, the
+// row List shows, so the ack is never for mail the person did not see. A message
+// that is gone is skipped.
 func (b *box) deliver(_ string, meta map[string]string) error {
 	var hs []mailmode.Header
 	for _, f := range strings.Split(meta["seqs"], ",") {
@@ -180,12 +185,19 @@ func (b *box) deliver(_ string, meta map[string]string) error {
 		if err != nil {
 			continue
 		}
-		m, err := b.ep.ReadRef(b.ctx, endpoint.MsgRef{Seq: uint64(n)})
+		m, err := b.read(b.ctx, endpoint.MsgRef{Seq: uint64(n)})
 		var nm *endpoint.NoMessageError
 		var rf *endpoint.RefusedMessageError
 		switch {
-		case errors.As(err, &nm), errors.As(err, &rf):
-			continue // gone, or refused: nothing to announce
+		case errors.As(err, &nm):
+			continue // gone: nothing to announce
+		case errors.As(err, &rf):
+			class := rf.Class
+			if class == "" {
+				class = endpoint.ClassNotVerified
+			}
+			// The error carries no time, so the row has none, as the line shows it.
+			m = render.Mail{Seq: rf.Seq, From: "?", Trust: endpoint.TrustRefused, Refused: class}
 		case err != nil:
 			return err // not announced, so not acked: it comes again
 		}
