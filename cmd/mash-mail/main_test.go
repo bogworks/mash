@@ -176,3 +176,17 @@ func TestDeliverOfAllGoneOffersNothing(t *testing.T) {
 		t.Fatalf("err %v arrived %v", err, b.arrived)
 	}
 }
+
+// A message that came through Run is new until it is read, and not after (#2528).
+func TestAReadMessageIsNoLongerNew(t *testing.T) {
+	b := &box{arrived: map[int]bool{1: true, 2: true}}
+	if !b.shown(1) {
+		t.Error("message 1 arrived and was not new when it was read")
+	}
+	if b.shown(1) {
+		t.Error("message 1 is still new after it was read")
+	}
+	if !b.arrived[2] {
+		t.Error("reading message 1 cleared message 2")
+	}
+}
