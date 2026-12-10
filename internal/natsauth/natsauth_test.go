@@ -62,6 +62,8 @@ func TestTLSHint(t *testing.T) {
 		{"tls: failed to verify certificate: x509: certificate signed by unknown authority", `"ca"`},
 		{"tls: failed to verify certificate: x509: certificate is valid for nats.example.com, not other.example.com", "name or address in the server setting"},
 		{"x509: certificate is not valid for any names, but wanted to match 127.0.0.1", "name or address in the server setting"},
+		// macOS: Go verifies through the platform, whose error is untyped text (crypto/x509/root_darwin.go)
+		{"nats: tls error: tls: failed to verify certificate: x509: \u201c127.0.0.1\u201d certificate is not trusted", `"ca"`},
 		{"remote error: tls: bad certificate", "tls_cert and tls_key"},
 		{"remote error: tls: certificate required", "tls_cert and tls_key"},
 	} {

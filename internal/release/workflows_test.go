@@ -12,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -2909,6 +2910,11 @@ func TestRelease_scriptsAreCarriedThroughEveryJob(t *testing.T) {
 // TestMacosStrayProcessCheck: the test-macos job ends with a check that a test left no process running from the job's
 // temporary folder (#2163). It only detects, and runs even when go test failed.
 func TestMacosStrayProcessCheck(t *testing.T) {
+	if os.Getenv("MASH_STRAY_CHILD") != "" {
+		// This is the stray: a copy of the test binary, started below from RUNNER_TEMP. It only has to stay alive.
+		time.Sleep(30 * time.Second)
+		return
+	}
 	steps := load(t, "release.yml").Jobs["test-macos"].Steps
 	idx := func(name string) int {
 		for i, st := range steps {
@@ -2954,11 +2960,13 @@ func TestMacosStrayProcessCheck(t *testing.T) {
 		t.Fatalf("ps failed but the check exited 0: %s", out)
 	}
 	path = good
-	sleepPath, err := exec.LookPath("sleep")
+	// The stray is a copy of this test binary, not of /bin/sleep: on macOS a copied Apple system binary can be killed
+	// at exec (platform binary and arm64e rules), so it was gone before the check ran. A Go binary copies cleanly.
+	self, err := os.Executable()
 	if err != nil {
-		t.Skip("no sleep on PATH")
+		t.Fatal(err)
 	}
-	data, err := os.ReadFile(sleepPath)
+	data, err := os.ReadFile(self)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2966,18 +2974,38 @@ func TestMacosStrayProcessCheck(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	stray := filepath.Join(dir, "sleep")
+	stray := filepath.Join(dir, "stray")
 	if err := os.WriteFile(stray, data, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	child := exec.Command(stray, "30")
+	child := exec.Command(stray, "-test.run=^TestMacosStrayProcessCheck$")
+	child.Env = append(os.Environ(), "MASH_STRAY_CHILD=1")
 	// A new session has no controlling terminal, as a leftover mash serve does (H1).
 	child.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := child.Start(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = child.Process.Kill(); _ = child.Wait() })
+	// Wait is called once, here; the cleanup kills the process and waits on the channel. The test must prove the stray
+	// is alive: on macOS 15.8 (CI host) a copied /bin/sleep is killed at exec (SIGKILL, code signature), so there was
+	// no stray and the test passed vacuously.
+	exited := make(chan struct{})
+	go func() { _ = child.Wait(); close(exited) }()
+	t.Cleanup(func() { _ = child.Process.Kill(); <-exited })
+	notAlive := func() {
+		t.Helper()
+		t.Fatalf("the stray child exited before the check ran: %v; the test would pass silently", child.ProcessState)
+	}
+	select {
+	case <-exited:
+		notAlive()
+	case <-time.After(200 * time.Millisecond):
+	}
 	out, err := run()
+	select {
+	case <-exited:
+		notAlive()
+	default:
+	}
 	if err == nil {
 		t.Fatalf("a process runs from RUNNER_TEMP but the check exited 0: %s", out)
 	}
