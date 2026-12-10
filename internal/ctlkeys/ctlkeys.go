@@ -61,7 +61,7 @@ func asFrame(target any, f *cliframe.Error) bool {
 type SigningLostBothError struct{ Pub, Dir string }
 
 func (e *SigningLostBothError) frame() *cliframe.Error {
-	return signingFrame(fmt.Sprintf("signing.nk and signing.pub are missing from %s", e.Dir), "mashctl init --config <file>")
+	return signingFrame(fmt.Sprintf("signing.nk and signing.pub are missing from %s", e.Dir), "mashctl init --config ~/mash-nats/mash-setup.yaml")
 }
 func (e *SigningLostBothError) Error() string { return e.frame().Msg }
 
@@ -76,7 +76,7 @@ func (e *SigningLostBothError) As(target any) bool { return asFrame(target, e.fr
 type SigningPubMissingError struct{ Pub, Dir string }
 
 func (e *SigningPubMissingError) frame() *cliframe.Error {
-	return signingFrame(fmt.Sprintf("signing.pub is missing from %s", e.Dir), "mashctl init --config <file>")
+	return signingFrame(fmt.Sprintf("signing.pub is missing from %s", e.Dir), "mashctl init --config ~/mash-nats/mash-setup.yaml")
 }
 func (e *SigningPubMissingError) Error() string { return e.frame().Msg }
 
@@ -91,7 +91,7 @@ func (e *SigningPubMissingError) As(target any) bool { return asFrame(target, e.
 type SigningNkMissingError struct{ Recorded, Dir string }
 
 func (e *SigningNkMissingError) frame() *cliframe.Error {
-	return signingFrame(fmt.Sprintf("signing.nk is missing from %s", e.Dir), "mashctl init --config <file>")
+	return signingFrame(fmt.Sprintf("signing.nk is missing from %s", e.Dir), "mashctl init --config ~/mash-nats/mash-setup.yaml")
 }
 func (e *SigningNkMissingError) Error() string { return e.frame().Msg }
 

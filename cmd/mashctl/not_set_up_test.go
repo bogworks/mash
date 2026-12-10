@@ -43,7 +43,7 @@ func within80(t *testing.T, what, s string) {
 
 const (
 	notSetUpMsg = "error: mash is not set up here"
-	setupHint   = "hint: mashctl init --config mash-setup.yaml"
+	setupHint   = "hint: " + setupFix
 )
 
 // Every verb that needs configuration says the same thing when there is none, in text and in --json, and a verb that
@@ -85,20 +85,56 @@ func TestNotSetUpEveryVerb(t *testing.T) {
 			out, errb, code = runIn(env, append(append([]string{}, v.args...), "--json")...)
 			var j struct{ Error, Hint string }
 			if err := json.Unmarshal([]byte(out), &j); err != nil || errb != "" || code != 1 ||
-				j.Error != "mash is not set up here"+note || j.Hint != "mashctl init --config mash-setup.yaml" {
+				j.Error != "mash is not set up here"+note || j.Hint != setupFix {
 				t.Errorf("--json: %d %q %q", code, out, errb)
 			}
 		})
 	}
 }
 
-// A server named by the environment alone, with no config and so no owner, is not set up either.
+// A server named by the environment alone, with no config.json and no owner: the fix is not `init` (the environment
+// route works with an owner from MASH_ENDPOINT or --endpoint), so the message says what to give, and the hint is doctor.
 func TestNotSetUpServerButNoConfig(t *testing.T) {
 	env := emptyHome(t)
 	env["MASH_SERVER"] = "tls://x:4222"
+	want := "error: no owner is set: use --endpoint OWNER.GROUP.NAME, MASH_ENDPOINT, or\n       \"owner\" in config.json\nhint: mashctl doctor\n"
 	_, errb, code := runIn(env, "endpoint", "list")
-	if errb != notSetUpMsg+"\n"+setupHint+"\n" || code != 1 {
+	if errb != want || code != 1 {
 		t.Errorf("%d %q", code, errb)
+	}
+	within80(t, "no owner", errb)
+	want = "error: no owner is set: use --endpoint OWNER.GROUP.NAME, MASH_ENDPOINT, or\n       \"owner\" in config.json; nothing was changed\nhint: mashctl doctor\n"
+	_, errb, code = runIn(env, "endpoint", "suspend", "acme.demo.alice")
+	if errb != want || code != 1 {
+		t.Errorf("suspend: %d %q", code, errb)
+	}
+	within80(t, "no owner, writes", errb)
+}
+
+// A config.json that exists but names no server (here only an owner) is not "not set up here": the server is what is
+// missing, and the words are the ones mashctl always used for it.
+func TestConfigWithoutServer(t *testing.T) {
+	env := emptyHome(t)
+	if err := os.WriteFile(filepath.Join(env["MASH_CONFIG_DIR"], "config.json"), []byte(`{"owner":"acme"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	line := "error: no server is configured: set MASH_SERVER, or \"servers\" in config.json"
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"endpoint", "list"}, line + "\nhint: mashctl doctor\n"},
+		{[]string{"endpoint", "create", "acme.demo.alice"}, line + ";\n       nothing was changed\nhint: mashctl doctor\n"},
+	} {
+		_, errb, code := runIn(env, c.args...)
+		if errb != c.want || code != 1 {
+			t.Errorf("%v: %d %q, want %q", c.args, code, errb, c.want)
+		}
+		within80(t, strings.Join(c.args, " "), errb)
+	}
+	_, errb, code := runIn(env, "status")
+	if errb != "error: no server is configured\nhint: "+setupFix+"\n" || code != 1 {
+		t.Errorf("status: %d %q", code, errb)
 	}
 }
 
@@ -109,7 +145,7 @@ func TestHalfSetUpHasNoOwner(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(env["MASH_CONFIG_DIR"], "config.json"), []byte(`{"servers":["tls://x:4222"]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, args := range [][]string{{"endpoint", "list"}, {"status"}, {"endpoint", "create", "acme.demo.alice"}, {"endpoint", "suspend", "acme.demo.alice"}} {
+	for _, args := range [][]string{{"endpoint", "list"}, {"endpoint", "create", "acme.demo.alice"}, {"endpoint", "suspend", "acme.demo.alice"}} {
 		note := ""
 		if len(args) > 1 && (args[1] == "create" || args[1] == "suspend") {
 			note = "; nothing was changed"
@@ -146,7 +182,7 @@ func TestDoctorNotSetUp(t *testing.T) {
 		t.Fatalf("doctor --json: %v: %q", err, out)
 	}
 	if len(rep.Checks) == 0 || rep.Checks[0].Name != "config" || rep.Checks[0].Detail == nil || *rep.Checks[0].Detail != "mash is not set up here" ||
-		rep.Checks[0].Fix == nil || *rep.Checks[0].Fix != "mashctl init --config mash-setup.yaml" {
+		rep.Checks[0].Fix == nil || *rep.Checks[0].Fix != setupFix {
 		t.Errorf("doctor --json: %q", out)
 	}
 	for _, c := range rep.Checks[1:] {
@@ -188,18 +224,51 @@ func TestCreateOtherOwnerLine(t *testing.T) {
 	}
 }
 
-// A long address moves the note to the second line with the name, and no line passes 80 columns.
+// The name stays on the first line unless it does not fit there; the note is the next line, split after its comma
+// when two 32-character owners make it too long, and no line passes 80 columns.
 func TestOtherOwnerLineFolds(t *testing.T) {
-	long := epTarget{}
-	long.cfg.Owner = "acme"
-	var err error
-	long.addr, err = sap.ParseAddress("otherowner." + strings.Repeat("g", 26) + "." + strings.Repeat("a", 26))
-	if err != nil {
-		t.Fatal(err)
+	target := func(owner, addr string) epTarget {
+		tg := epTarget{}
+		tg.cfg.Owner = owner
+		var err error
+		if tg.addr, err = sap.ParseAddress(addr); err != nil {
+			t.Fatal(err)
+		}
+		return tg
 	}
-	got := headNameOwner("Created endpoint", long)
-	if !strings.HasPrefix(got, "Created endpoint\n  otherowner.") || !strings.HasSuffix(got, "\n  (owner otherowner, not your default acme)") {
-		t.Errorf("folded: %q", got)
+	o32, d32 := strings.Repeat("o", 32), strings.Repeat("d", 32)
+	for _, c := range []struct{ name, got, want string }{
+		{"long name", headNameOwner("Created endpoint", target("acme", "otherowner."+strings.Repeat("g", 26)+"."+strings.Repeat("a", 26))),
+			"Created endpoint\n  otherowner." + strings.Repeat("g", 26) + "." + strings.Repeat("a", 26) + "\n  (owner otherowner, not your default acme)"},
+		{"note on its own line", headNameOwner("Created endpoint", target("acme", "otherowner."+strings.Repeat("g", 20)+"."+strings.Repeat("a", 20))),
+			"Created endpoint otherowner." + strings.Repeat("g", 20) + "." + strings.Repeat("a", 20) + "\n  (owner otherowner, not your default acme)"},
+		{"two 32-character owners", headNameOwner("Created endpoint", target(d32, o32+".g.a")),
+			"Created endpoint " + o32 + ".g.a\n  (owner " + o32 + ",\n  not your default " + d32 + ")"},
+		{"short", headNameOwner("Created endpoint", target("acme", "other.demo.dave")),
+			"Created endpoint other.demo.dave (owner other, not your default acme)"},
+	} {
+		if c.got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, c.got, c.want)
+		}
+		within80(t, c.name, c.got)
 	}
-	within80(t, "folded", got)
+}
+
+// A dry run names the owner too, for a create and for a reissue.
+func TestDryRunOtherOwnerLine(t *testing.T) {
+	h := newFleetEnv(t)
+	if out, errb, code := h.run("endpoint", "create", "other.demo.erin"); code != 0 { // a reissue needs the endpoint
+		t.Fatalf("create: %d %q %q", code, out, errb)
+	}
+	for verb, head := range map[string]string{"create": "Would create endpoint", "reissue": "Would reissue credentials for"} {
+		name := "other.demo.erin"
+		if verb == "create" {
+			name = "other.demo.gus"
+		}
+		out, errb, code := h.run("endpoint", verb, name, "--dry-run")
+		want := head + " " + name + " (owner other, not your default " + h.e.Owner + ")\n"
+		if code != 0 || !strings.HasPrefix(out, want) {
+			t.Errorf("%s --dry-run: %d %q %q, want prefix %q", verb, code, out, errb, want)
+		}
+	}
 }

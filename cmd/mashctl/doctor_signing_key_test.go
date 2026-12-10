@@ -74,7 +74,7 @@ func TestDoctorKeysSigningKeyNotInTheKeyStore(t *testing.T) {
 	if out, _, _ := a.run("doctor", "--json"); strings.Contains(out, skPub) || strings.Contains(out, "signing_key") {
 		t.Fatalf("--json names the signing key: %s", out)
 	}
-	if code != 1 || c.State != "fail" || c.Detail != want || c.Fix == nil || *c.Fix != "mashctl init --config <file>" {
+	if code != 1 || c.State != "fail" || c.Detail != want || c.Fix == nil || *c.Fix != "mashctl init --config ~/mash-nats/mash-setup.yaml" {
 		t.Fatalf("%d %+v", code, c)
 	}
 }
@@ -166,7 +166,7 @@ func TestDoctorKeysSigningKeyNotInTheKeyStoreWithoutSysCreds(t *testing.T) {
 	}
 	c, code := doctorKeysRowOf(t, a)
 	want := "the signing key is not in the key store\nno system_creds in the configuration; connected keys were not checked"
-	if code != 1 || c.State != "fail" || c.Detail != want || c.Fix == nil || *c.Fix != "mashctl init --config <file>" {
+	if code != 1 || c.State != "fail" || c.Detail != want || c.Fix == nil || *c.Fix != "mashctl init --config ~/mash-nats/mash-setup.yaml" {
 		t.Fatalf("%d %+v", code, c)
 	}
 	if out, _, _ := a.run("doctor", "--json"); strings.Contains(out, skPub) {

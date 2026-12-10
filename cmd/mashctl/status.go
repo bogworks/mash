@@ -156,14 +156,17 @@ func runStatus(args []string, g cliframe.Global, env func(string) string, lookup
 	if err != nil {
 		return cliframe.ReportFold(stdout, stderr, failErr(err), jsonOut)
 	}
-	if e := notSetUpErr(cfg, false); e != nil {
-		return cliframe.ReportFold(stdout, stderr, e, jsonOut)
+	if notSetUp(cfg) {
+		return cliframe.ReportFold(stdout, stderr, notSetUpErr(cfg, false), jsonOut)
 	}
 	var servers []string
 	for _, s := range strings.Split(cfg.URL, ",") {
 		if s = strings.TrimSpace(s); s != "" {
 			servers = append(servers, s)
 		}
+	}
+	if len(servers) == 0 {
+		return cliframe.ReportFold(stdout, stderr, cliframe.Failf("no server is configured").WithHint(setupFix), jsonOut)
 	}
 	// A plain URL without the override is a refusal, not a state of the server. The whole list, never one entry: a
 	// piece of a password with a comma in it would be named as a host.

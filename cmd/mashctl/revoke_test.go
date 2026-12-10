@@ -161,7 +161,7 @@ func TestServerCountIsTheConfiguredServers(t *testing.T) {
 func TestRevokeUserKeysNoSysCredsSaysInitConfig(t *testing.T) {
 	_, err := revokeUserKeys(context.Background(), config.Config{Dir: t.TempDir()}, func(string) string { return "" }, 1, nil, io.Discard, nil)
 	var ce *cliframe.Error
-	if !errors.As(err, &ce) || ce.Msg != "no system account credentials" || ce.Hint != "mashctl init --config <file>" {
+	if !errors.As(err, &ce) || ce.Msg != "no system account credentials" || ce.Hint != "mashctl init --config ~/mash-nats/mash-setup.yaml" {
 		t.Errorf("%#v", err)
 	}
 }
