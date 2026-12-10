@@ -165,7 +165,7 @@ func TestEndpointSetUnsetJSON(t *testing.T) {
 	}
 	// a refusal in JSON mode is one JSON object on stdout and nothing on stderr
 	out, errb, code = h.run("endpoint", "set", "o.g.b", "bogus=1", "--json")
-	if code != 2 || errb != "" || !strings.HasPrefix(out, "{\n  \"error\": \"argument 2 has a key that cannot be set") {
+	if code != 2 || errb != "" || out != "{\n  \"error\": \"bogus is not a key you can set\",\n  \"hint\": \"mashctl endpoint set --help\"\n}\n" {
 		t.Fatalf("bad key --json: %d %q %q", code, out, errb)
 	}
 }
@@ -181,16 +181,16 @@ func TestEndpointSetUnsetRefusals(t *testing.T) {
 	}{
 		{[]string{"set", "o.g.nobody", "role=v"}, 1, "no endpoint o.g.nobody"},
 		{[]string{"unset", "o.g.nobody", "role"}, 1, "no endpoint o.g.nobody"},
-		{[]string{"set", "o.g.a", "bogus=v"}, 2, "key that cannot be set"},
-		{[]string{"set", "o.g.a", "label=v"}, 2, "key that cannot be set"},
-		{[]string{"set", "o.g.a", "cap=v"}, 2, "key that cannot be set"},
+		{[]string{"set", "o.g.a", "bogus=v"}, 2, "bogus is not a key you can set"},
+		{[]string{"set", "o.g.a", "label=v"}, 2, "label is not a key you can set"},
+		{[]string{"set", "o.g.a", "cap=v"}, 2, "cap is not a key you can set"},
 		{[]string{"set", "o.g.a", "label.Bad=v"}, 2, "a letter, then up to 31"},
 		{[]string{"set", "o.g.a", "role"}, 2, "not key=value"},
 		{[]string{"set", "o.g.a", "role="}, 2, "role has no value"},
 		{[]string{"set", "o.g.a", "label.k=1", "label.k=2"}, 2, "given twice"},
 		{[]string{"set", "o.g.a", "role=1", "role=2"}, 2, "given twice"},
 		{[]string{"unset", "o.g.a", "role=x"}, 2, "keys, not key=value"},
-		{[]string{"unset", "o.g.a", "bogus"}, 2, "not a key of the record"},
+		{[]string{"unset", "o.g.a", "bogus"}, 2, "bogus is not a key you can unset"},
 		{[]string{"unset", "o.g.a", "host", "host"}, 2, "given twice"},
 		{[]string{"set", "o.g.a"}, 2, "missing the endpoint address and at least one key=value"},
 		{[]string{"unset", "o.g.a"}, 2, "missing the endpoint address and at least one key"},
