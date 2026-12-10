@@ -11,6 +11,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -281,8 +282,9 @@ func TestE2EMigrationSteps(t *testing.T) {
 		t.Errorf("second receive output does not say check 5 failed and nothing was changed: %q", r.Out)
 	}
 	r = pm("deliver", "-owner", "acme", "-out", out)
-	if r.RC != 0 || !strings.Contains(r.Out, "already existed and was written over") {
-		t.Errorf("deliver over existing files (exit %d) did not warn that they were written over", r.RC)
+	// one warning per file, each line wraps at 80 columns, so count on the folded output
+	if n := strings.Count(strings.Join(strings.Fields(r.Out), " "), "already existed and was written over"); r.RC != 0 || n != len(acmeEndpoints) {
+		t.Errorf("deliver over existing files (exit %d) warned %d times that a file was written over, want %d; output:\n%s", r.RC, n, len(acmeEndpoints), r.Out)
 	}
 	if r := recv(build); r.RC != 0 || !strings.Contains(r.Out, "replaced") {
 		t.Fatalf("receive for build (exit %d) failed", r.RC)
@@ -300,10 +302,16 @@ func TestE2EMigrationSteps(t *testing.T) {
 	if r.RC == 0 {
 		t.Errorf("revoke exited 0 with deploy still on its old credential, want a refusal")
 	}
-	if !strings.Contains(r.Out, deploy+" ") || !strings.Contains(r.Out, "not proved") {
+	flatRevoke := strings.Join(strings.Fields(r.Out), " ")
+	if !regexp.MustCompile(`(^| )` + regexp.QuoteMeta(deploy) + ` not proved\b`).MatchString(flatRevoke) {
 		t.Errorf("revoke does not name %s as not proved: %q", deploy, r.Out)
 	}
-	if !strings.Contains(r.Out, "their old credentials still work") {
+	for _, a := range []string{design, build} {
+		if regexp.MustCompile(`(^| )` + regexp.QuoteMeta(a) + ` not proved\b`).MatchString(flatRevoke) {
+			t.Errorf("revoke names %s as not proved though it was proved on its new credential: %q", a, r.Out)
+		}
+	}
+	if !strings.Contains(flatRevoke, "their old credentials still work") {
 		t.Errorf("revoke does not say the unproved endpoints' old credentials still work")
 	}
 	acMid, _ := d.migAccountNow(ctx, t)
@@ -323,8 +331,21 @@ func TestE2EMigrationSteps(t *testing.T) {
 	}
 	step(t, "revoke refused (exit %d) naming %s, not proved; its key is not revoked and its old credential still connects", r.RC, deploy)
 	// deploy is named before step 4 also by status
-	if r := pm("status", "-owner", "acme"); r.RC != 0 || !strings.Contains(r.Out, deploy) {
-		t.Errorf("policymigrate status does not list %s", deploy)
+	// the SEEN column (the fourth) is "no" for deploy and "yes" for design
+	if r := pm("status", "-owner", "acme"); r.RC != 0 {
+		t.Errorf("policymigrate status exited %d", r.RC)
+	} else {
+		seen := func(a string) string {
+			for _, l := range strings.Split(r.Out, "\n") {
+				if f := strings.Fields(l); len(f) >= 4 && f[0] == a {
+					return f[3]
+				}
+			}
+			return "(no row)"
+		}
+		if sd, sg := seen(deploy), seen(design); sd != "no" || sg != "yes" {
+			t.Errorf("status SEEN column: %s %q, %s %q; want \"no\" and \"yes\"; output:\n%s", deploy, sd, design, sg, r.Out)
+		}
 	}
 
 	if r := recv(deploy); r.RC != 0 || !strings.Contains(r.Out, "replaced") {
@@ -358,4 +379,5 @@ func TestE2EMigrationSteps(t *testing.T) {
 	step(t, "old credentials refused with an authentication refusal; new credentials accepted")
 	d.expectMail(ctx, t, design, build)
 	d.expectMail(ctx, t, build, design)
+	d.expectMail(ctx, t, deploy, design)
 }
