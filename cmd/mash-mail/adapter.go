@@ -296,12 +296,20 @@ func (b *box) Read(n int) (mailmode.Message, error) {
 	case err != nil:
 		return mailmode.Message{}, plain(err)
 	}
-	b.mu.Lock()
-	isNew := b.arrived[n]
-	b.mu.Unlock()
+	isNew := b.shown(n)
 	msg := mailmode.Message{Header: b.header(m, isNew), ReplyTo: toInt(m.ReplyTo), Body: render.Plain(m.Body)}
 	msg.Relay = relayDisplay(m.Via)
 	return msg, nil
+}
+
+// shown is whether message n still counts as new in this run, and takes it off: a message that has been read is not
+// marked N by a later list (#2528). The read that shows it is the last to call it new.
+func (b *box) shown(n int) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	was := b.arrived[n]
+	delete(b.arrived, n)
+	return was
 }
 
 // toInt is a sequence number as an int, held at the largest int when it does not fit.
