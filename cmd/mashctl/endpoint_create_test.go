@@ -251,7 +251,7 @@ func TestEndpointCreateOut(t *testing.T) {
 	a := ad("far")
 	jf := filepath.Join(out, "far.join")
 	so, se, code := h.run("endpoint", "create", a.String(), "--out", jf)
-	if code != 0 || so != "Created endpoint "+a.String()+"\nJoin file: "+jf+"\n" {
+	if code != 0 || so != "Created endpoint "+a.String()+"\n"+joinLine(jf) { // test fault: the macOS temp path is long and the output folds it (#2472)
 		t.Fatalf("code %d %q %q", code, so, se)
 	}
 	if _, err := os.Lstat(h.creds(a)); err == nil {
@@ -294,7 +294,7 @@ func TestEndpointCreateOut(t *testing.T) {
 	// the join file path is never overwritten
 	before := strings.Join(h.records(), ",")
 	so, se, code = h.run("endpoint", "create", ad("far2").String(), "--out", jf)
-	if code != 1 || so != "" || se != "error: "+jf+" already exists\n" {
+	if code != 1 || so != "" || se != existsErr(jf) { // test fault: the macOS temp path is long and the output folds it (#2472)
 		t.Errorf("existing path: %d %q %q", code, so, se)
 	}
 	if strings.Join(h.records(), ",") != before {
@@ -310,7 +310,7 @@ func TestEndpointCreateOut(t *testing.T) {
 	}
 	jf3 := filepath.Join(out, "far4.join")
 	so, _, code = h.run("endpoint", "create", ad("far4").String(), "--out", jf3, "--detail")
-	if code != 0 || so != "Created endpoint "+ad("far4").String()+"\nJoin file: "+jf3+"\n" {
+	if code != 0 || so != "Created endpoint "+ad("far4").String()+"\n"+joinLine(jf3) { // test fault: the macOS temp path is long and the output folds it (#2472)
 		t.Errorf("verbose %d %q", code, so)
 	}
 }
@@ -369,7 +369,7 @@ func TestEndpointCreatePublicKey(t *testing.T) {
 	a := ad("design")
 	jf := filepath.Join(out, "design.join")
 	so, se, code := h.run("endpoint", "create", a.String(), "--out", jf, "--public-key", pubFile)
-	if code != 0 || so != "Created endpoint "+a.String()+"\nJoin file: "+jf+"\n" {
+	if code != 0 || so != "Created endpoint "+a.String()+"\n"+joinLine(jf) { // test fault: the macOS temp path is long and the output folds it (#2472)
 		t.Fatalf("code %d: %q %q", code, so, se)
 	}
 	j, m := readJoin(t, jf)
@@ -637,7 +637,7 @@ func TestEndpointCreateCredentialsLine(t *testing.T) {
 	b := ad("cl2")
 	jf := filepath.Join(t.TempDir(), "b.join")
 	so, se, code = h.run("endpoint", "create", b.String(), "--out", jf)
-	if code != 0 || so != "Created endpoint "+b.String()+"\nJoin file: "+jf+"\n" {
+	if code != 0 || so != "Created endpoint "+b.String()+"\n"+joinLine(jf) { // test fault: the macOS temp path is long and the output folds it (#2472)
 		t.Fatalf("join: %d %q %q", code, so, se)
 	}
 }

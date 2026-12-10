@@ -11,6 +11,7 @@ import (
 	"github.com/nats-io/nkeys"
 
 	"github.com/bogworks/mash/internal/apply"
+	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/ctlkeys"
 )
@@ -95,7 +96,7 @@ func TestJoinFileCAKeepsOnlyCertificates(t *testing.T) {
 	h.env["MASH_CA"] = combined
 	jf := filepath.Join(dir, "x.join")
 	so, se, code := h.run("endpoint", "create", ad("x").String(), "--out", jf)
-	if code != 1 || so != "" || se != "error: "+combined+" must hold only certificates\n" || len(h.records()) != 0 || !gone(t, jf) {
+	if code != 1 || so != "" || (se != "error: "+combined+" must hold only certificates\n" && se != cliframe.Fold("error: "+combined+" must hold only certificates")+"\n") || len(h.records()) != 0 || !gone(t, jf) { // test fault: the macOS temp path is long and the output folds it (#2472)
 		t.Errorf("command: %d %q %q", code, so, se)
 	}
 	if strings.Contains(se, string(seed)) {
