@@ -13,7 +13,7 @@ import (
 // ("servers acknowledged:") plus one space (#1050). Without --detail the block is the one Join file line.
 func TestReissueDetailBlockOneWidth(t *testing.T) {
 	a, _ := sap.ParseAddress("acme.demo.bob")
-	tg := epTarget{addr: a, join: true, outPath: "acme.demo.bob.join"}
+	tg := epTarget{addr: a, join: true, makeKey: true, outPath: "acme.demo.bob.join"}
 	var w bytes.Buffer
 	epPrint(&w, "reissue", tg, epResult{acked: 2, rotated: true}, true, false)
 	if want := "Reissued credentials for acme.demo.bob\nThe old credentials no longer work. Run mash join acme.demo.bob.join --replace\n  on the machine that uses acme.demo.bob and restart its sessions.\nJoin file:            acme.demo.bob.join\nservers acknowledged: 2\n"; w.String() != want {
@@ -71,7 +71,7 @@ func reissueNextOut(addr, file string) string {
 // a line with the address.
 func TestReissueOutSaysJoinReplace(t *testing.T) {
 	a, _ := sap.ParseAddress("acme.demo.bob")
-	tg := epTarget{addr: a, join: true, outPath: "acme.demo.bob.join"}
+	tg := epTarget{addr: a, join: true, makeKey: true, outPath: "acme.demo.bob.join"}
 	var w bytes.Buffer
 	epPrint(&w, "reissue", tg, epResult{rotated: true}, false, false)
 	want := "Reissued credentials for acme.demo.bob\n" +
@@ -100,11 +100,40 @@ func TestReissueOutSaysJoinReplace(t *testing.T) {
 func TestReissueUnchangedKeyClaimsNothing(t *testing.T) {
 	a, _ := sap.ParseAddress("acme.demo.bob")
 	for _, join := range []bool{false, true} {
-		tg := epTarget{addr: a, join: join, outPath: "acme.demo.bob.join"}
+		tg := epTarget{addr: a, join: join, makeKey: true, outPath: "acme.demo.bob.join"}
 		var w bytes.Buffer
 		epPrint(&w, "reissue", tg, epResult{}, false, false)
 		if strings.Contains(w.String(), "no longer work") {
 			t.Errorf("join=%v: %q", join, w.String())
 		}
+	}
+}
+
+// With --public-key the join file holds no seed, so the line carries --key with the seed file placeholder; a path with
+// a space is quoted and kept whole through the fold.
+func TestReissueOutPublicKeyLine(t *testing.T) {
+	a, _ := sap.ParseAddress("acme.demo.bob")
+	tg := epTarget{addr: a, join: true, outPath: "acme.demo.bob.join"}
+	var w bytes.Buffer
+	epPrint(&w, "reissue", tg, epResult{rotated: true}, false, false)
+	want := "Reissued credentials for acme.demo.bob\n" +
+		"The old credentials no longer work. Run mash join acme.demo.bob.join --key\n" +
+		"  <your seed file> --replace on the machine that uses acme.demo.bob and restart\n" +
+		"  its sessions.\n" +
+		"Join file: acme.demo.bob.join\n"
+	if w.String() != want {
+		t.Errorf("public key %q", w.String())
+	}
+	tg.outPath = "/home/alice/my files/acme.demo.bob.join"
+	w.Reset()
+	epPrint(&w, "reissue", tg, epResult{rotated: true}, false, false)
+	if !strings.Contains(w.String(), "'/home/alice/my files/acme.demo.bob.join'") {
+		t.Errorf("path not quoted whole: %q", w.String())
+	}
+	tg.makeKey = true
+	w.Reset()
+	epPrint(&w, "reissue", tg, epResult{rotated: true}, false, false)
+	if !strings.Contains(w.String(), "'/home/alice/my files/acme.demo.bob.join'") || strings.Contains(w.String(), "--key") {
+		t.Errorf("plain out, spaced path: %q", w.String())
 	}
 }

@@ -224,10 +224,19 @@ type reissueDetailJSON struct {
 
 // reissueNextLine is the line after a reissue that cancelled the old key. With a join file nothing is installed here, so
 // the next step is on the machine that uses the endpoint: mash join FILE --replace (a plain mash join is refused
-// when the endpoint is installed there), then its sessions restart.
-func reissueNextLine(addr string, join bool, file string) string {
+// when the endpoint is installed there), then its sessions restart. With --public-key the join file holds no seed (the
+// person keeps it), so mash join needs --key with it. A file path with a space or a shell metacharacter is quoted as
+// one word, and Fold keeps it, and the seed file placeholder, whole.
+func reissueNextLine(addr string, join, noSeed bool, file string) string {
 	if join {
-		return cliframe.Fold("The old credentials no longer work. Run mash join " + file + " --replace on the machine that uses " + addr + " and restart its sessions.")
+		const hold = "\x00" // stands for a space inside a word that must not break
+		keep := func(s string) string { return strings.ReplaceAll(s, " ", hold) }
+		cmd := "mash join " + keep(shellQuote(file))
+		if noSeed {
+			cmd += " --key " + keep("<your seed file>")
+		}
+		line := cliframe.Fold("The old credentials no longer work. Run " + cmd + " --replace on the machine that uses " + addr + " and restart its sessions.")
+		return strings.ReplaceAll(line, hold, " ")
 	}
 	return cliframe.Fold("The old credentials no longer work. Restart any session using " + addr + " now.")
 }
@@ -270,7 +279,7 @@ func epPrint(w io.Writer, verb string, t epTarget, res epResult, detail, jsonOut
 		// the old key is cancelled, so what holds it is signed out: say what to do next. The address is never the end of
 		// a sentence, so a fold cannot leave a full stop on a line with it.
 		if res.rotated {
-			fmt.Fprintln(w, reissueNextLine(name, t.join, t.outPath))
+			fmt.Fprintln(w, reissueNextLine(name, t.join, !t.makeKey, t.outPath))
 		}
 	}
 	var rows []cliframe.Row

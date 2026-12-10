@@ -429,7 +429,7 @@
  "rules_next": [
  {
   "rule": "A next step is its own line",
-  "detail": "When what a command did leaves the person with something to do, the line after the success line says it, in one plain sentence with a full stop: 'The old credentials no longer work. Restart any session using acme.demo.bob now.' after 'Reissued credentials for acme.demo.bob' (with --out, nothing is installed here, so it names the step on the other machine: 'Run mash join FILE --replace on the machine that uses acme.demo.bob and restart its sessions.'). The address is never the last word, so a fold cannot leave a full stop beside it. It is not printed when nothing was cancelled. It is printed only when something changed (not with --dry-run, not on a failure), it folds at a space past 80 columns, and the JSON does not carry it."
+  "detail": "When what a command did leaves the person with something to do, the line after the success line says it, in one plain sentence with a full stop: 'The old credentials no longer work. Restart any session using acme.demo.bob now.' after 'Reissued credentials for acme.demo.bob' (with --out, nothing is installed here, so it names the step on the other machine: 'Run mash join FILE --replace on the machine that uses acme.demo.bob and restart its sessions.'; with --public-key the join file holds no seed, so it is mash join FILE --key <your seed file> --replace). The address is never the last word, so a fold cannot leave a full stop beside it. It is not printed when nothing was cancelled. It is printed only when something changed (not with --dry-run, not on a failure), it folds at a space past 80 columns, and the JSON does not carry it."
  },
  {
   "rule": "A list is a plain table",
