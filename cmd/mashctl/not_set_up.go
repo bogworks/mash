@@ -7,7 +7,7 @@ import (
 
 // setupFix is the command that sets mash up: the setup script's default file, as in docs/guide/by-hand.md. Every
 // "not set up" message, doctor's config row and every other fix that is `mashctl init` carry it (ADR 0168).
-const setupFix = "mashctl init --config ~/mash-nats/mash-setup.yaml"
+const setupFix = "mashctl init --help"
 
 // notSetUp reports that mash has not been set up here: no server is configured and there is no config.json either.
 // A config.json with no server, or a server with no owner, is configured part way and has its own words.

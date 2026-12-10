@@ -66,12 +66,12 @@ server that does not answer shows one `FAIL` line and four `skip` lines, not fiv
 
 | Check | `FAIL` when | `warn` when | Fix |
 | --- | --- | --- | --- |
-| `config` | the configuration does not load, or has no servers, no `admin_creds` or no owner (the detail is the reason; with no server and no config.json it is `mash is not set up here`) | | `mashctl init --config ~/mash-nats/mash-setup.yaml` |
+| `config` | the configuration does not load, or has no servers, no `admin_creds` or no owner (the detail is the reason; with no server and no config.json it is `mash is not set up here`) | | `mashctl init --help` |
 | `server` | the first server listed does not answer over TLS (the detail is the server's URL when it does) | | `mashctl status` |
-| `sign-in` | the server refuses the admin credentials, or they cannot be used | | `mashctl init --config ~/mash-nats/mash-setup.yaml` |
-| `storage` | the directory or lease bucket is missing, the lease bucket allows rollup writes (it has not been hardened) or cannot be read | another bucket is missing, a bucket's size cap is below the configured one, or a bucket is 90% full or more | `mashctl init --config ~/mash-nats/mash-setup.yaml` |
+| `sign-in` | the server refuses the admin credentials, or they cannot be used | | `mashctl init --help` |
+| `storage` | the directory or lease bucket is missing, the lease bucket allows rollup writes (it has not been hardened) or cannot be read | another bucket is missing, a bucket's size cap is below the configured one, or a bucket is 90% full or more | `mashctl init --help` |
 | `endpoints` | a directory record cannot be read; an inbox has no endpoint record; a record has no inbox; an inbox lost mail unread; a retirement was started and not finished; the retired-name bucket has no size cap or a bad configuration | an inbox is 90% full or more; the retired-name bucket is at or over 50% of its cap; a lease has no endpoint record | the command for the first finding: `mashctl endpoint show ADDRESS`, `mashctl endpoint inbox ADDRESS`, `mashctl endpoint delete ADDRESS`, `mashctl limits apply ADDRESS` |
-| `keys` | the signing key in `config.json` is not in the key folder or not listed in the account JWT, a key recorded as revoked is still connected, not every server answered, or, with `--audit-users`, a connected user was not issued by mashctl (the finding names it) | no `system_creds` in the configuration, so nothing was checked (a failure under `--audit-users`, which cannot audit without it); mashctl's users kept connecting and leaving while they were read (`mashctl's users kept connecting and leaving; read 3 times; wait a minute and run it again`) | `mashctl init --config ~/mash-nats/mash-setup.yaml`; with `--audit-users`, `revoke it with the tool that issued it (mashctl revokes only its own)` |
+| `keys` | the signing key in `config.json` is not in the key folder or not listed in the account JWT, a key recorded as revoked is still connected, not every server answered, or, with `--audit-users`, a connected user was not issued by mashctl (the finding names it) | no `system_creds` in the configuration, so nothing was checked (a failure under `--audit-users`, which cannot audit without it); mashctl's users kept connecting and leaving while they were read (`mashctl's users kept connecting and leaving; read 3 times; wait a minute and run it again`) | `mashctl init --help`; with `--audit-users`, `revoke it with the tool that issued it (mashctl revokes only its own)` |
 
 When a check finds several things its detail lists them, separated by `;` (on the `keys` row, a warning or a long finding starts a line of its own), failures first, and names up to three
 addresses for each (`and N more` after that).
@@ -117,8 +117,8 @@ take effect (check that every server holds the account JWT with the revocation, 
 keys are used.
 
 When `config.json` names a signing key (`signing_key_pub`), the row also fails if the key folder does not hold that key
-(`mashctl init --config ~/mash-nats/mash-setup.yaml` restores it) or the account JWT on a server (every server's copy is checked) does not list it as a plain signing key,
-which the servers refuse every user it signs for. A server that holds no account JWT counts as not listing the key. The row's hint is the signing key finding's own (`mashctl init --config ~/mash-nats/mash-setup.yaml` when the key store lacks the key); when the key is not listed or the account cannot be read there is none, even if another failure of the row has one. The key store part runs without `system_creds`; the account part needs them. The finding does not name the key.
+(`mashctl init --help` says how to restore it) or the account JWT on a server (every server's copy is checked) does not list it as a plain signing key,
+which the servers refuse every user it signs for. A server that holds no account JWT counts as not listing the key. The row's hint is the signing key finding's own (`mashctl init --help` when the key store lacks the key); when the key is not listed or the account cannot be read there is none, even if another failure of the row has one. The key store part runs without `system_creds`; the account part needs them. The finding does not name the key.
 
 #### Other users on the account
 
@@ -164,7 +164,7 @@ On a busy account one run can miss a connection; run it again. With more than 81
 server, under steady churn, the decisions come from partial reads and a run can miss a revoked key or a user of
 mashctl's that is connected (known issue #1360).
 
-Without the issue record (the `mash-issued` bucket) the keys row fails with `no issue record; mashctl cannot tell its users from others` and the fix `mashctl init --config ~/mash-nats/mash-setup.yaml`, with or without `--audit-users`. Without `system_creds` the check warns and reads nothing; with `--audit-users` it fails instead, since no user was audited.
+Without the issue record (the `mash-issued` bucket) the keys row fails with `no issue record; mashctl cannot tell its users from others` and the fix `mashctl init --help`, with or without `--audit-users`. Without `system_creds` the check warns and reads nothing; with `--audit-users` it fails instead, since no user was audited.
 
 ## Exit codes
 
