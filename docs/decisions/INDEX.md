@@ -215,3 +215,4 @@
 | [0236](0236-a-key-with-a-malformed-issue-time-in-its-history-is-treated-as-incomplete-history.md) | A key with a malformed issue time in its history is treated as an incomplete history | accepted | 2026-12-09 |
 | [0237](0237-mash-mail-is-a-separate-diagnostic-program-on-the-endpoint-library.md) | mash-mail is a separate diagnostic program on the endpoint library | accepted | 2026-12-09 |
 | [0238](0238-mash-mail-is-a-third-release-program-and-is-not-held-to-upgrade-receipts.md) | mash-mail is a third release program and is not held to upgrade receipts | accepted | 2026-12-09 |
+| [0241](0241-both-merge-queues-require-the-changelog-notes-check-so-a-docs-only-release-prep-pull-request-is-held-to-the-release-notes.md) | Both merge queues require the changelog-notes check, so a docs-only release-prep pull request is held to the release notes | accepted | 2026-12-09 |

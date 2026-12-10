@@ -150,6 +150,7 @@ func MCPServer(mcp []byte) (command string, args []string, env map[string]string
 var tagRE = regexp.MustCompile(`^v([0-9]+)\.([0-9]+)\.([0-9]+)$`)
 
 // PreviousTag is the highest vN.N.N tag strictly below version (N.N.N), ignoring every other tag; false when none.
+// It does not know which tags were published: a caller passes over the tags of docs/skipped-releases.txt first.
 func PreviousTag(tags []string, version string) (string, bool) {
 	key := tagKey
 	cur, ok := key("v" + version)

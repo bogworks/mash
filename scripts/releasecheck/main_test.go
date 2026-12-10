@@ -1773,3 +1773,36 @@ func TestCheck_docsOnlyCandidateFailedChecksAreNotWalkedPast(t *testing.T) {
 		t.Fatalf("a failed candidate must be refused, got %v", err)
 	}
 }
+
+// A tag recorded in docs/skipped-releases.txt was never published: it is not the previous release, and a line without a
+// reason does not make it one.
+func TestPreviousPublishedPassesOverSkippedTags(t *testing.T) {
+	f := newFixture(t)
+	withEarlierTags(t, f, "v0.0.8", "v0.0.9")
+	tags := []string{"v0.0.8", "v0.0.9", "v0.1.0-rc1", "notatag"}
+	prev, ok, err := previousPublished(f.o, f.o.X, tags)
+	if err != nil || !ok || prev != "v0.0.9" {
+		t.Fatalf("no skip file: got %q %v %v, want v0.0.9", prev, ok, err)
+	}
+	commitSkipped(t, f, "# never published\nv0.0.9 tagged, never published (its changes ship in the next release)\n")
+	skipped, noReason, err := skippedAt(f.o, f.o.X)
+	if err != nil || !skipped["v0.0.9"] || len(noReason) != 0 {
+		t.Fatalf("skippedAt: %v %v %v", skipped, noReason, err)
+	}
+	prev, ok, err = previousPublished(f.o, f.o.X, tags)
+	if err != nil || !ok || prev != "v0.0.8" {
+		t.Fatalf("v0.0.9 skipped: got %q %v %v, want v0.0.8", prev, ok, err)
+	}
+	commitSkipped(t, f, "v0.0.9\n")
+	skipped, noReason, err = skippedAt(f.o, f.o.X)
+	if err != nil || skipped["v0.0.9"] || len(noReason) != 1 || noReason[0] != "v0.0.9" {
+		t.Fatalf("a line without a reason: %v %v %v", skipped, noReason, err)
+	}
+	if prev, _, _ = previousPublished(f.o, f.o.X, tags); prev != "v0.0.9" {
+		t.Fatalf("a reasonless line must not skip: got %q", prev)
+	}
+	commitSkipped(t, f, "v0.0.8 a\nv0.0.9 b\n")
+	if _, ok, _ = previousPublished(f.o, f.o.X, tags); ok {
+		t.Fatal("every earlier tag skipped: want no previous release")
+	}
+}
