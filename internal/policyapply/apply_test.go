@@ -1,6 +1,7 @@
 package policyapply
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -50,6 +51,9 @@ func TestApplyApplied(t *testing.T) {
 	}
 	if ls, ok, _ := l.InForceListSet(); !ok || ls.Base != 1 {
 		t.Errorf("in-force list set = %+v %v", ls, ok)
+	}
+	if got, err := l.InForceReceived(); err != nil || !bytes.Equal(got, applyReq().Received) {
+		t.Errorf("in-force received = %q, %v; want the file applied", got, err)
 	}
 }
 

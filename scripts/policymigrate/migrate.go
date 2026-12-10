@@ -23,7 +23,7 @@ import (
 )
 
 // resignedTag marks the issue record revision of a migrated credential. The credential itself carries no tag.
-const resignedTag = "resigned"
+const resignedTag = store.TagResigned
 
 // maxWait is the longest the script waits for the clock to pass the floor of a new credential. A floor further in the
 // future than this means the issue record or a revocation is dated ahead of the clock, which is refused, not waited out.

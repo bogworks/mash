@@ -17,6 +17,7 @@ import (
 	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/listset"
+	"github.com/bogworks/mash/internal/policy/engine"
 	"github.com/bogworks/mash/internal/policycheck"
 	"github.com/bogworks/mash/internal/policycutoff"
 	"github.com/bogworks/mash/internal/policylookback"
@@ -88,6 +89,7 @@ type policyPlanServersJSON struct {
 	Reconnects         []planReconnect    `json:"reconnects"`
 	Size               *policyShowSize    `json:"size"`
 	Warnings           []string           `json:"warnings"`
+	Unbound            []string           `json:"unbound,omitempty"` // endpoints issued before the policy that it does not bind
 	Summary            planSummary        `json:"summary"`
 	Changed            bool               `json:"changed"`
 	LookBackIncomplete bool               `json:"look_back_incomplete"`
@@ -125,6 +127,7 @@ type applyRun struct {
 	cuts        []policycutoff.Cut
 	incomplete  bool                   // the look-back could not read all stored mail
 	warnings    []string               // the plan's warnings, for --json
+	unbound     []string               // the endpoints the policy does not bind, for --json
 	planJSON    *policyPlanServersJSON // dry-run with --json: the plan, not written yet
 	state       *policyState           // the ledger apply already read for --expect-generation; apply closes it
 	loc         *entryLocator          // where the file's entries are, for the cutoff hints
@@ -342,6 +345,14 @@ func planServers(file string, res policycheck.Result, low *policycheck.Lowering,
 	if w, ok := es.FullWarning(cfg.Owner); ok {
 		warns = append(warns, strings.TrimPrefix(w, "warning: "))
 	}
+	unbound, uerr := engine.Unbound(st.ctx, newUnboundSource(st), cfg.Owner)
+	var unboundRows []string // the names and the hint: text only, JSON has the unbound field
+	if uerr != nil {
+		warns = append(warns, unboundCouldNot(uerr))
+	} else if ul := unboundWarning(unbound, detail, false, false); len(ul) > 0 {
+		warns = append(warns, ul...)
+		unboundRows = ul[1:]
+	}
 	warns = append(warns, serverWarnings(v, st.probeErr, st.probed, inForceGen)...)
 
 	sum := planSummary{}
@@ -390,8 +401,14 @@ func planServers(file string, res policycheck.Result, low *policycheck.Lowering,
 		if showStop {
 			out.Warnings = append(out.Warnings, stop...)
 		}
-		out.Warnings = append(out.Warnings, warns...)
+		for _, w := range warns {
+			if !slices.Contains(unboundRows, w) {
+				out.Warnings = append(out.Warnings, w)
+			}
+		}
+		out.Unbound = unbound
 		if ap != nil {
+			ap.unbound = unbound
 			ap.warnings = out.Warnings
 			ap.planJSON = &out
 			return planGoOn
@@ -422,8 +439,12 @@ func planServers(file string, res policycheck.Result, low *policycheck.Lowering,
 		}
 	}
 	for _, w := range warns {
-		if strings.HasPrefix(w, " ") || strings.HasPrefix(w, "in ") {
+		if strings.HasPrefix(w, " ") || strings.HasPrefix(w, "in ") || strings.HasPrefix(w, "hint: ") {
 			fmt.Fprintln(stderr, w)
+			continue
+		}
+		if strings.HasPrefix(w, unboundCouldNotHead) {
+			fmt.Fprintln(stderr, unboundCouldNotLine(w))
 			continue
 		}
 		fmt.Fprintln(stderr, "warning: "+w)

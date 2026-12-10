@@ -18,6 +18,10 @@ const IssuedStreamName = "KV_" + IssuedBucket
 // sees; the cap is still a cap: a 65th revision of one key evicts the oldest, and the record holds the last 64.
 const IssuedHistory = 64
 
+// TagResigned is the tag on the issue record revision of a credential the policy migration re-signed. A key issued
+// before a policy that carries it is bound by that policy (REQ-010); the credential itself carries no tag.
+const TagResigned = "resigned"
+
 // IssuedMinHistory is the smallest per-key history verification accepts. The first version of the record kept 8
 // revisions of a key; such a bucket is accepted and `mashctl init` raises it to IssuedHistory (a raise loses
 // nothing).
@@ -108,8 +112,8 @@ type Issued struct {
 	Owner   string   `json:"owner,omitempty"`
 	Kind    string   `json:"kind"`
 	Tags    []string `json:"tags"`
-	// Generation is the generation of the policy the JWT was issued under. mash has no policy generation yet, so it
-	// is 0.
+	// Generation is the generation of the policy in force when the key was issued; 0 when no policy was in force. It
+	// records when the key was issued, not that the credential is bound by that generation's template (REQ-010, PR 2).
 	Generation int `json:"generation"`
 	// IssuedAt is RFC 3339, UTC.
 	IssuedAt string `json:"issued_at"`

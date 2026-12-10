@@ -1,0 +1,338 @@
+//go:build policy
+
+package main
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nkeys"
+
+	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/policy/engine"
+	"github.com/bogworks/mash/internal/policyapply"
+)
+
+// fakeDeleteEngine stands in for the account write of a delete: it calls the removal the way the engine does and
+// records what the write was asked, and writes nothing to any server.
+type fakeDeleteEngine struct {
+	pre      error // returned before the removal runs (the engine's own refusals)
+	writeErr error // returned by the write
+	calls    []string
+	gens     []uint64
+	users    []string
+	ats      []time.Time
+	closed   int
+}
+
+func (f *fakeDeleteEngine) DeleteEndpoint(ctx context.Context, addr string, gen uint64, run func(context.Context, engine.DeleteWriteFunc) error) (engine.DeleteEndpointResult, error) {
+	f.calls, f.gens = append(f.calls, addr), append(f.gens, gen)
+	if f.pre != nil {
+		return engine.DeleteEndpointResult{}, f.pre
+	}
+	write := func(_ context.Context, user string, at time.Time) (engine.DeleteEndpointResult, error) {
+		f.users, f.ats = append(f.users, user), append(f.ats, at)
+		if f.writeErr != nil {
+			return engine.DeleteEndpointResult{}, f.writeErr
+		}
+		return engine.DeleteEndpointResult{Proved: 2, Servers: 2, Generation: int(gen)}, nil
+	}
+	return engine.DeleteEndpointResult{}, run(ctx, write)
+}
+
+func (f *fakeDeleteEngine) Close() { f.closed++ }
+
+// importOperator puts an operator key into the test key store.
+func importOperator(t *testing.T, s *showEnv) {
+	t.Helper()
+	seed, err := nkeys.CreateOperator()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := seed.Seed()
+	file := filepath.Join(t.TempDir(), "operator.nk")
+	if err := os.WriteFile(file, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.keys().ImportOperator(file); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// fakeDelete replaces the engine of a delete; withKey puts the operator key into the store. revokeUsers is faked too:
+// under a policy it must not be called.
+func fakeDelete(t *testing.T, s *showEnv, withKey bool) (*fakeDeleteEngine, *[]revokeCall) {
+	t.Helper()
+	if withKey {
+		importOperator(t, s)
+	}
+	calls := fakeRevoke(t, nil)
+	f := &fakeDeleteEngine{}
+	prev := policyDeleteConnect
+	policyDeleteConnect = func(context.Context, config.Config) (deleteEngine, error) { return f, nil }
+	t.Cleanup(func() { policyDeleteConnect = prev })
+	return f, calls
+}
+
+func TestDeleteUnderPolicyWithoutOperatorKeyStops(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.state(3, 0, policyapply.StateApplied)
+	s.seed(ad("nokey"))
+	fake, calls := fakeDelete(t, s, false)
+	creds := s.creds(ad("nokey"))
+	before, _ := os.ReadFile(creds)
+	recs := s.records()
+	out, se, code := s.run("endpoint", "delete", "o.g.nokey", "--yes")
+	dir := s.env["MASH_KEYS_DIR"]
+	want := strings.Replace(operatorStop, "create needs", "delete needs", 1)
+	want = strings.Replace(want, "no operator key in %s", "no operator key in "+dir, 1)
+	if len(dir) > 59 { // the path goes on a line of its own when the line would pass 80 columns
+		want = strings.Replace(strings.Replace(operatorStop, "create needs", "delete needs", 1), "no operator key in %s", "no operator key in\n  "+dir, 1)
+	}
+	if code != 1 || out != "" || se != want {
+		t.Fatalf("exit %d, stdout %q, stderr:\n%q\nwant:\n%q", code, out, se, want)
+	}
+	if len(fake.calls) != 0 || len(*calls) != 0 {
+		t.Errorf("something was called: engine %v, revoke %v", fake.calls, *calls)
+	}
+	if after, _ := os.ReadFile(creds); string(after) != string(before) {
+		t.Error("the creds file changed")
+	}
+	if got := s.records(); strings.Join(got, ",") != strings.Join(recs, ",") {
+		t.Errorf("records %v, were %v", got, recs)
+	}
+}
+
+func TestDeleteUnderPolicyDryRunNeedsNoKey(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.state(3, 0, policyapply.StateApplied)
+	s.seed(ad("dry"))
+	fake, calls := fakeDelete(t, s, false)
+	out, se, code := s.run("endpoint", "delete", "o.g.dry", "--dry-run")
+	if code != 0 || !strings.HasPrefix(out, "Would delete endpoint o.g.dry") {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, se)
+	}
+	if len(fake.calls) != 0 || len(*calls) != 0 {
+		t.Errorf("something was called: engine %v, revoke %v", fake.calls, *calls)
+	}
+	if _, ok := s.record(ad("dry")); !ok {
+		t.Error("the record was removed")
+	}
+}
+
+func TestDeleteUnderPolicyRemovesWithOneWrite(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.state(3, 0, policyapply.StateApplied)
+	s.seed(ad("gus"))
+	rec, _ := s.record(ad("gus"))
+	fake, calls := fakeDelete(t, s, true)
+	base := time.Now().Add(time.Hour)
+	reads := 0
+	prev := retireRevokeNow
+	retireRevokeNow = func() time.Time { reads++; return base.Add(time.Duration(reads-1) * time.Hour) }
+	t.Cleanup(func() { retireRevokeNow = prev })
+	out, se, code := s.run("endpoint", "delete", "o.g.gus", "--yes")
+	if code != 0 {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, se)
+	}
+	if !strings.HasPrefix(out, "deleted o.g.gus on 2 of 2 servers; its credential no longer works\n") || strings.Contains(out, "Deleted endpoint") {
+		t.Errorf("stdout %q", out)
+	}
+	if len(fake.calls) != 1 || fake.calls[0] != "o.g.gus" || fake.gens[0] != 3 {
+		t.Errorf("engine calls %v at %v", fake.calls, fake.gens)
+	}
+	if len(fake.users) != 1 || fake.users[0] != rec.User {
+		t.Errorf("write users %v, want the record's user key %s", fake.users, rec.User)
+	}
+	if reads != 1 || len(fake.ats) != 1 || !fake.ats[0].Equal(base) {
+		t.Errorf("clock read %d times, write at %v, want the checked time %v", reads, fake.ats, base)
+	}
+	if len(*calls) != 0 {
+		t.Errorf("revokeUsers was called under a policy: %+v", *calls)
+	}
+	if _, ok := s.record(ad("gus")); ok {
+		t.Error("the directory record is still there")
+	}
+	if st, err := s.adminOf().RetireState(context.Background(), ad("gus")); err != nil || st != "final" {
+		t.Errorf("marker %q %v", st, err)
+	}
+	if fake.closed != 1 {
+		t.Errorf("engine closed %d times", fake.closed)
+	}
+}
+
+func TestDeleteUnderPolicyJSONShapeIsUnchanged(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.state(3, 0, policyapply.StateApplied)
+	s.seed(ad("js"))
+	fakeDelete(t, s, true)
+	out, se, code := s.run("endpoint", "delete", "o.g.js", "--yes", "--json")
+	if code != 0 || strings.TrimSpace(out) != `{"address":"o.g.js","deleted":true,"messages_deleted":0,"dry_run":false}` {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, se)
+	}
+}
+
+// A refused or failed write leaves the endpoint as it was, the credential working, and the rerun finishes it.
+func TestDeleteUnderPolicyRefusals(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup func(f *fakeDeleteEngine)
+		want  string // stderr, after rawErr
+	}{
+		{"pending", func(f *fakeDeleteEngine) { f.pre = &engine.CreatePendingError{Generation: 4} },
+			"not applied: o.g.ref: generation 4 is pending, not on every server;\n  nothing was changed\nhint: mashctl policy apply --finish\n"},
+		{"moved", func(f *fakeDeleteEngine) { f.pre = &engine.CreateMovedError{Expected: 3, Now: 4} },
+			"not applied: generation 4 was applied by another run; nothing was changed\nhint: mashctl endpoint delete o.g.ref --yes\n"},
+		{"size", func(f *fakeDeleteEngine) { f.writeErr = policyapply.ErrValueTooLarge },
+			"not applied: o.g.ref: the policy record would be too large to store;\n  nothing was changed\nhint: mashctl policy show\n"},
+		{"no file kept", func(f *fakeDeleteEngine) { f.pre = policyapply.ErrNoReceivedInForce },
+			"not applied: o.g.ref: the policy file in force is not kept; nothing was changed\nhint: apply the policy file again: mashctl policy apply FILE\n"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			rawErr(t)
+			s := newShowEnv(t, true)
+			s.state(3, 0, policyapply.StateApplied)
+			s.seed(ad("ref"))
+			fake, calls := fakeDelete(t, s, true)
+			c.setup(fake)
+			creds := s.creds(ad("ref"))
+			recs := s.records()
+			out, se, code := s.run("endpoint", "delete", "o.g.ref", "--yes")
+			if code != 1 || out != "" || se != c.want {
+				t.Fatalf("exit %d, stdout %q, stderr:\n%q\nwant:\n%q", code, out, se, c.want)
+			}
+			if len(*calls) != 0 {
+				t.Errorf("revokeUsers was called: %+v", *calls)
+			}
+			if _, err := os.Lstat(creds); err != nil {
+				t.Errorf("the creds file is gone: %v", err)
+			}
+			if got := s.records(); strings.Join(got, ",") != strings.Join(recs, ",") {
+				t.Errorf("records %v, were %v", got, recs)
+			}
+			if st, _ := s.adminOf().RetireState(context.Background(), ad("ref")); st == "pending" {
+				t.Error("the retirement marker is left pending")
+			}
+			if fake.closed != 1 {
+				t.Errorf("engine closed %d times", fake.closed)
+			}
+			// the rerun, with the cause gone, finishes it
+			fake.pre, fake.writeErr = nil, nil
+			out, se, code = s.run("endpoint", "delete", "o.g.ref", "--yes")
+			if code != 0 || !strings.HasPrefix(out, "deleted o.g.ref on 2 of 2 servers") {
+				t.Fatalf("rerun: exit %d, stdout %q, stderr %q", code, out, se)
+			}
+		})
+	}
+}
+
+func TestDeleteUnderPolicyPartialWrite(t *testing.T) {
+	rawErr(t)
+	s := newShowEnv(t, true)
+	s.state(3, 0, policyapply.StateApplied)
+	s.seed(ad("part"))
+	fake, calls := fakeDelete(t, s, true)
+	fake.writeErr = &policyapply.PartialWriteError{
+		Took:    []string{"n1"},
+		NotTook: map[string]string{"n2": "timed out", "n3": "refused"},
+		URLs:    map[string]string{"n1": "tls://a:1", "n2": "tls://b:2"},
+	}
+	recs := s.records()
+	out, se, code := s.run("endpoint", "delete", "o.g.part", "--yes")
+	want := "error: o.g.part: deleted on 1 of 3 servers; its credential still works on\n" +
+		"  tls://b:2, n3\n" +
+		"  tls://a:1  deleted\n" +
+		"  tls://b:2  write failed: timed out\n" +
+		"  n3  write failed: refused\n" +
+		"hint: when n2, n3 answer, finish it: mashctl endpoint delete o.g.part --yes\n"
+	if code != 1 || out != "" {
+		t.Fatalf("exit %d, stdout %q", code, out)
+	}
+	if got := strings.Join(strings.Fields(se), " "); got != strings.Join(strings.Fields(want), " ") {
+		t.Errorf("stderr:\n%q\nwant:\n%q", se, want)
+	}
+	if !strings.Contains(se, "\n  tls://a:1  deleted\n  tls://b:2  write failed: timed out\n  n3  write failed: refused\nhint: when n2, n3 answer, finish it: mashctl endpoint delete o.g.part --yes\n") {
+		t.Errorf("the rows or the hint are not as written:\n%s", se)
+	}
+	if !strings.HasPrefix(se, "error: o.g.part: deleted on 1 of 3 servers; its credential still works on") {
+		t.Errorf("headline: %q", se)
+	}
+	if len(*calls) != 0 {
+		t.Errorf("revokeUsers was called: %+v", *calls)
+	}
+	if got := s.records(); strings.Join(got, ",") != strings.Join(recs, ",") {
+		t.Errorf("records %v, were %v", got, recs)
+	}
+	if _, err := os.Lstat(s.creds(ad("part"))); err != nil {
+		t.Errorf("the creds file is gone: %v", err)
+	}
+}
+
+func TestDeleteWithPolicySwitchOnAndBucketUnsetIsRefused(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.state(3, 0, policyapply.StateApplied)
+	s.seed(ad("nob"))
+	fake, calls := fakeDelete(t, s, true)
+	delete(s.env, policyapply.PolicyBucketEnv)
+	out, se, code := s.run("endpoint", "delete", "o.g.nob", "--yes")
+	if code != 1 || out != "" || se != "error: policy is on but MASH_POLICY_BUCKET is not set; nothing was changed\n" {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, se)
+	}
+	if len(fake.calls) != 0 || len(*calls) != 0 {
+		t.Errorf("something was called: engine %v, revoke %v", fake.calls, *calls)
+	}
+	if _, ok := s.record(ad("nob")); !ok {
+		t.Error("the record was removed")
+	}
+}
+
+// The removal ran under a policy but pushed nothing (its key was already gone): no server count and no write claimed.
+func TestPolicyDeleteRunWithoutAWrite(t *testing.T) {
+	f := &fakeDeleteEngine{}
+	prev := policyDeleteConnect
+	policyDeleteConnect = func(context.Context, config.Config) (deleteEngine, error) { return f, nil }
+	t.Cleanup(func() { policyDeleteConnect = prev })
+	out, runErr, err := policyDeleteRun(context.Background(), config.Config{}, func(string) string { return "" }, ad("gone"), 3, "mashctl endpoint delete o.g.gone",
+		func(retirePush) error { return nil })
+	if err != nil || runErr != nil {
+		t.Fatalf("err %v, runErr %v", err, runErr)
+	}
+	if out == nil || out.wrote {
+		t.Fatalf("out %+v, want the policy path with no write", out)
+	}
+	if got := policyDeletedLine("o.g.gone", out); got != "deleted o.g.gone; its credential no longer works" {
+		t.Errorf("line %q", got)
+	}
+	if got := policyDeletedLine("o.g.gus", &policyDeleted{servers: 2, wrote: true}); got != "deleted o.g.gus on 2 of 2 servers; its credential no longer works" {
+		t.Errorf("line %q", got)
+	}
+	long := "acme.research.a-very-long-endpoint-name-indeed"
+	got := policyDeletedLine(long, &policyDeleted{servers: 2, wrote: true})
+	if !strings.Contains(got, "\n") {
+		t.Errorf("the line is not folded at 80 columns: %q", got)
+	}
+	for _, l := range strings.Split(got, "\n") {
+		if len(l) > 80 {
+			t.Errorf("line over 80 columns: %q", l)
+		}
+	}
+}
+
+// The hint of a moved generation or a generic failure reruns without asking again.
+func TestPolicyDeleteHintsCarryYes(t *testing.T) {
+	again := "mashctl endpoint delete o.g.ref"
+	for _, err := range []error{&engine.CreateMovedError{Expected: 3, Now: 4}, os.ErrDeadlineExceeded} {
+		var b strings.Builder
+		rerr := policyDeleteError(ad("ref"), err, again)
+		rawErr(t)
+		epReport(&b, &b, rerr, false)
+		if !strings.Contains(b.String(), "hint: "+again+" --yes") {
+			t.Errorf("%v: hint lacks --yes:\n%s", err, b.String())
+		}
+	}
+}
