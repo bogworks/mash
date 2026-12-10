@@ -272,3 +272,35 @@ func TestDryRunOtherOwnerLine(t *testing.T) {
 		}
 	}
 }
+
+// doctor's config row names the missing owner before the missing admin_creds: a config.json with a server and neither
+// says "no owner", one with an owner and no admin_creds says "no admin_creds"; in text and under --json.
+func TestDoctorConfigOwnerBeforeAdminCreds(t *testing.T) {
+	for _, c := range []struct{ name, json, why string }{
+		{"server only", `{"servers":["tls://x:4222"]}`, "no owner in the configuration"},
+		{"owner, no admin_creds", `{"servers":["tls://x:4222"],"owner":"alice"}`, "no admin_creds in the configuration"},
+		{"server and a key, nothing else", `{"servers":["tls://x:4222"],"signing_key_pub":""}`, "no owner in the configuration"},
+	} {
+		env := emptyHome(t)
+		if err := os.WriteFile(filepath.Join(env["MASH_CONFIG_DIR"], "config.json"), []byte(c.json), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out, _, code := runIn(env, "doctor")
+		if code != 1 || !strings.HasPrefix(out, "config     FAIL  "+c.why+"\n") {
+			t.Errorf("%s: doctor: %d %q, want config FAIL %q", c.name, code, out, c.why)
+		}
+		out, _, _ = runIn(env, "doctor", "--json")
+		var rep struct {
+			Checks []struct {
+				Name, State string
+				Detail      *string
+			}
+		}
+		if err := json.Unmarshal([]byte(out), &rep); err != nil {
+			t.Fatalf("%s: doctor --json: %v: %q", c.name, err, out)
+		}
+		if len(rep.Checks) == 0 || rep.Checks[0].Name != "config" || rep.Checks[0].State != "fail" || rep.Checks[0].Detail == nil || *rep.Checks[0].Detail != c.why {
+			t.Errorf("%s: doctor --json: %q", c.name, out)
+		}
+	}
+}
