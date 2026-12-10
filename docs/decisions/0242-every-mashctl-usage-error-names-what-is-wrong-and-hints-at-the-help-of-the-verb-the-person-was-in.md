@@ -44,8 +44,20 @@ two things.
 * A word that is not a verb: `error: unknown command "frob"`, `hint: mashctl --help`; inside a group,
   `hint: mashctl endpoint --help` or `hint: mashctl limits --help`. `mashctl limits frob` says the same instead of
   `mashctl limits takes show or apply`.
-* An argument a command does not take: `error: unknown argument "extra"`, quoted as `unknown command` is (before: `unknown argument`, or for a verb with
-  no argument at all, `too many arguments`).
+* An argument a command does not take: `error: unknown argument "extra"`, quoted as `unknown command` is (before:
+  `unknown argument`, or for a verb with no argument at all, `too many arguments`). A word longer than 40 characters,
+  or shaped like a seed, a JWT or a URL with a user, is not repeated: `error: unknown argument`. `-` is an unknown
+  argument for every command (`mashctl -`, `status -`, `limits -`, `endpoint -`).
+* `--` is not supported: `error: -- is not supported`, the same hint, rather than a second way to write an argument.
+* A flag that takes no value, given one (`--detail=x`, `--no-color=1`, `--json=true`, `doctor --strict=yes`,
+  `delete --yes=no`): `error: --detail takes no value`; `--json=true` is answered in JSON. `-h` and `--help` are help
+  wherever they stand for `status`, `doctor` and `version`, which take no value.
+* A flag that lost its value, with `--json` anywhere in the arguments: the error is the JSON object (`--json` is not
+  taken as the value). A negative number is a value, so `--limit -1` says what the flag needs, not that a value is
+  missing.
+* The verbs `endpoint` replaced (`add`, `reissue`, `retire`) are the same error: `error: add was removed`, `hint:
+  mashctl endpoint create <address>`, exit 2, and the object with `--json`. Before: `mashctl: add was removed. Use:
+  ...`, with no hint and nothing on standard output under `--json`.
 * A verb group, or mashctl itself, run with nothing after it: `error: limits needs a verb`, `hint: mashctl limits
   --help` (`error: mashctl needs a verb`, `hint: mashctl --help`). Neither the specification nor an earlier decision
   asks for help in this case, and an error is the shape of every other wrong command line. The usage block is no
@@ -54,8 +66,10 @@ two things.
 * The endpoint address given as a flag (`--address`, `--addr`, `--name`; the global `--endpoint` is the owner selector, and without an address
   it keeps `error: missing the endpoint address (owner.group.name)`) to a command that takes
   it as an argument: `error: the address is an argument, not a flag`, `hint: mashctl endpoint show acme.demo.bob`,
-  with the address the person gave when it is one, else the example. A malformed address keeps its text only in the
-  positional form.
+  with the address the person gave when it is one, else the example. The hint is the person's own command and never
+  more: the flags they typed are kept by name (`--dry-run` always), a flag that takes a value shows `VALUE`, the keys
+  of `set` and `unset` are kept (`host=VALUE`; `KEY=VALUE` for a word that is not a key), no value is repeated, and
+  `--json` is left out. A malformed address keeps its text only in the positional form.
 * A key `set` or `unset` does not take: `error: bogus is not a key you can set`, `hint: mashctl endpoint set --help`,
   which lists the keys. A label key whose name is not valid adds what a label name is.
   The key is shown only when it is shaped like a key name (letters, digits, `.`, `_`, `-`, at most 40 characters);

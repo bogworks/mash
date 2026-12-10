@@ -2393,7 +2393,23 @@
         "stream": "stderr",
         "exit": 2,
         "issue": "UX review M15 / L6",
-        "note": "The global flags --server, --creds, --ca, --config-dir and --endpoint. When the next word looks like a flag the error says so: 'error: --server needs a value; \"--json\" looks like a flag (write --server=--json to use it as the value)', folded under 80 columns. Before: 'mashctl: --server needs a value' with no hint."
+        "note": "The global flags --server, --creds, --ca, --config-dir and --endpoint. When the next word looks like a flag the error says so: 'error: --server needs a value; \"--json\" looks like a flag (write --server=--json to use it as the value)', folded under 80 columns. With --json anywhere in the arguments the error is the JSON object ('--json' is not taken as the value). A negative number is a value: 'endpoint inbox ADDRESS --limit -1' says '--limit needs a whole number of 1 or more'. Before: 'mashctl: --server needs a value' with no hint, and text under --json."
+       },
+       {
+        "case": "-- and a flag that takes no value",
+        "text": "error: -- is not supported\nhint: mashctl status --help",
+        "stream": "stderr",
+        "exit": 2,
+        "issue": "UX review, second read (L1, L3)",
+        "note": "'--' does not end the options: it is refused. A flag that takes no value, given one ('--detail=x', '--no-color=1', '--json=true', 'doctor --strict=yes', 'endpoint delete ADDRESS --yes=no') is 'error: --detail takes no value' with the same hint; '--json=true' is answered in JSON. -h and --help are help wherever they stand for status, doctor and version. Before: 'error: unknown flag --' and 'error: unknown flag --detail'."
+       },
+       {
+        "case": "A removed verb",
+        "text": "error: add was removed\nhint: mashctl endpoint create <address>",
+        "stream": "stderr",
+        "exit": 2,
+        "issue": "UX review, second read (M1)",
+        "note": "mashctl add, reissue and retire, with whatever follows. The hint is the command that replaces it (mashctl endpoint reissue <address>, mashctl endpoint delete <address>). With --json the object carries the same two things. Before: 'mashctl: add was removed. Use: mashctl endpoint create acme.demo.bob' and nothing on standard output under --json."
        },
        {
         "case": "An argument the command does not take",
@@ -2401,7 +2417,7 @@
         "stream": "stderr",
         "exit": 2,
         "issue": "UX review M15 / L6",
-        "note": "mashctl version, status, doctor, init and limits show take no argument. The argument is named, quoted as in 'unknown command' (through config.Clean, cut at 40 characters). Before: 'error: unknown argument' for version, and 'error: too many arguments' for the others."
+        "note": "mashctl version, status, doctor, init and limits show take no argument. The argument is named, quoted as in 'unknown command' (through config.Clean); a word longer than 40 characters, or shaped like a seed, a JWT or a URL with a user, is not repeated ('error: unknown argument'). '-' is an unknown argument for every command, 'mashctl -' included. Before: 'error: unknown argument' for version, and 'error: too many arguments' for the others."
        },
        {
         "case": "A word that is not a verb",
@@ -2425,7 +2441,7 @@
         "stream": "stderr",
         "exit": 2,
         "issue": "UX review M15 / L6",
-        "note": "For every command that takes an endpoint address (create, reissue, delete, show, set, unset, suspend, resume, inbox, permissions) given --address, --addr or --name in its place. The global --endpoint (the owner selector) is not an address flag: with no address, 'mashctl --endpoint=acme.demo.me endpoint delete' says 'error: missing the endpoint address (owner.group.name)', as before. The hint has the address the person gave when it is one, else acme.demo.bob; set and unset add a key (role=reviewer, role) so that the command runs. A malformed address keeps 'error: not an endpoint address (the value is not shown): write owner.group.name, for example acme.demo.bob' only in the positional form; given as a flag, the address is not read and the error is the one above. Before: 'error: unknown flag --address' for the three."
+        "note": "For every command that takes an endpoint address (create, reissue, delete, show, set, unset, suspend, resume, inbox, permissions) given --address, --addr or --name in its place. The global --endpoint (the owner selector) is not an address flag: with no address, 'mashctl --endpoint=acme.demo.me endpoint delete' says 'error: missing the endpoint address (owner.group.name)', as before. The hint is the person's own command and never more than they typed: the address they gave when it is one (else acme.demo.bob), the flags they typed by name (--dry-run always; a flag that takes a value shows VALUE), and for set and unset their keys ('host=VALUE', 'host'; KEY=VALUE or KEY for a word that is not a key), never a value; --json is left out and an argument the command does not know is dropped. A malformed address keeps 'error: not an endpoint address (the value is not shown): write owner.group.name, for example acme.demo.bob' only in the positional form; given as a flag, the address is not read and the error is the one above. Before: 'error: unknown flag --address' for the three."
        },
        {
         "case": "A key that set cannot take",

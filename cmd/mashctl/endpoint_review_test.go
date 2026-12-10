@@ -203,9 +203,9 @@ func TestEndpointUsageErrorsInJSON(t *testing.T) {
 			}
 		})
 	}
-	// a value that looks like --json is a value, not the flag
-	if so, _, _ := h.run("endpoint", "create", "o.g.x", "--out", "--json", "--bogus"); so != "" {
-		t.Errorf("--json taken as a value printed %q", so)
+	// --json is not a value: the error is answered in JSON
+	if so, _, _ := h.run("endpoint", "create", "o.g.x", "--out", "--json", "--bogus"); !strings.HasPrefix(so, `{"error":"--out needs a value`) {
+		t.Errorf("--json after a flag without its value: %q", so)
 	}
 }
 

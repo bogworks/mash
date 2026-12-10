@@ -117,9 +117,12 @@ func TestUsageErrorFlagWithoutItsValue(t *testing.T) {
 	wantUsageError(t, []string{"status", "--server", "--bogus"}, "--server needs a value; \"--bogus\" looks like a flag (write\n  --server=--bogus to use it as the value)", "mashctl status --help")
 	wantUsageError(t, []string{"endpoint", "show", "acme.demo.bob", "--creds", "--x"}, "--creds needs a value; \"--x\" looks like a flag (write --creds=--x to use\n  it as the value)", "mashctl endpoint show --help")
 	wantUsageError(t, []string{"--server"}, "--server needs a value", "mashctl --help")
-	// the value that looks like a flag is not taken for the JSON request: the answer is text
-	if r := confRun(t, "--server", "--json", "status"); r.code != 2 || r.out != "" || !strings.HasPrefix(r.errs, "error: --server needs a value; \"--json\" looks like a flag") {
-		t.Errorf("--server --json: %d %q %q", r.code, r.out, r.errs)
+	// --json is not a value: wherever it stands, the missing-value error is answered in JSON
+	for _, a := range [][]string{{"--server", "--json"}, {"status", "--server", "--json"}, {"init", "--config", "--json"},
+		{"endpoint", "create", "acme.demo.bob", "--out", "--json"}, {"endpoint", "inbox", "acme.demo.bob", "--limit", "--json"}} {
+		if r := confRun(t, a...); r.code != 2 || r.errs != "" || !strings.HasPrefix(r.out, "{\"error\":\""+a[len(a)-2]+" needs a value; \\\"--json\\\" looks like a flag") {
+			t.Errorf("%v: %d %q %q", a, r.code, r.out, r.errs)
+		}
 	}
 	// a flag of the verb, not a global one
 	// (written last, --json would be taken for its value)
@@ -144,7 +147,7 @@ func TestUsageErrorUnknownArgumentIsNamed(t *testing.T) {
 		wantUsageError(t, v.args("extra"), `unknown argument "extra"`, v.help())
 	}
 	wantUsageError(t, []string{"version", "ex\x1btra"}, `unknown argument "ex\\x1btra"`, "mashctl version --help")
-	wantUsageError(t, []string{"version", strings.Repeat("y", 100)}, `unknown argument "`+strings.Repeat("y", 40)+`..."`, "mashctl version --help")
+	wantUsageError(t, []string{"version", strings.Repeat("y", 100)}, "unknown argument", "mashctl version --help")
 	// a command that takes arguments keeps its own count error
 	wantUsageError(t, []string{"endpoint", "show", "acme.demo.bob", "extra"}, "too many arguments", "mashctl endpoint show --help")
 }
@@ -192,7 +195,7 @@ func TestUsageErrorAddressGivenAsAFlag(t *testing.T) {
 			continue
 		}
 		verb := v.words[1]
-		tail := map[string]string{"set": " role=reviewer", "unset": " role"}[verb]
+		tail := map[string]string{"set": " KEY=VALUE", "unset": " KEY"}[verb]
 		hint := "mashctl endpoint " + verb + " " + addr + tail
 		for _, f := range []string{"--address", "--addr", "--name"} {
 			t.Run(verb+" "+f, func(t *testing.T) {
@@ -255,4 +258,80 @@ func TestUsageErrorsHaveNoPrefixAndNoUsageBlock(t *testing.T) {
 			t.Errorf("%v: %s", args, fmt.Sprintf("%d %q %q", r.code, r.out, r.errs))
 		}
 	}
+}
+
+// The hint of an address given as a flag is the person's own command with the address where it belongs: the flags they
+// typed are kept (--dry-run above all), the keys of set and unset are kept as KEY=VALUE, no value is echoed, and an
+// argument the command does not know is left out. It is never a command that does more than what was typed.
+func TestUsageErrorAddressFlagHintKeepsTheOtherArguments(t *testing.T) {
+	const msg = "the address is an argument, not a flag"
+	wantUsageError(t, []string{"endpoint", "reissue", "--address", "a.b.c", "--dry-run"}, msg, "mashctl endpoint reissue a.b.c --dry-run")
+	wantUsageError(t, []string{"endpoint", "create", "--name", "a.b.c", "--dry-run", "--out", "x.creds"}, msg, "mashctl endpoint create a.b.c --dry-run --out VALUE")
+	wantUsageError(t, []string{"endpoint", "create", "--name=a.b.c", "--out=x.creds", "--public-key", "k.pub", "--dry-run"}, msg, "mashctl endpoint create a.b.c --out VALUE --public-key VALUE --dry-run")
+	wantUsageError(t, []string{"endpoint", "set", "--address", "a.b.c", "host=h1"}, msg, "mashctl endpoint set a.b.c host=VALUE")
+	wantUsageError(t, []string{"endpoint", "set", "--address", "a.b.c", "host=h1", "label.team=x", "--dry-run"}, msg, "mashctl endpoint set a.b.c host=VALUE label.team=VALUE --dry-run")
+	wantUsageError(t, []string{"endpoint", "set", "--address", "a.b.c", "hunter2=3"}, msg, "mashctl endpoint set a.b.c KEY=VALUE")
+	wantUsageError(t, []string{"endpoint", "unset", "--addr=a.b.c", "host", "--dry-run"}, msg, "mashctl endpoint unset a.b.c host --dry-run")
+	wantUsageError(t, []string{"endpoint", "delete", "--name", "a.b.c", "--yes", "--dry-run"}, msg, "mashctl endpoint delete a.b.c --yes --dry-run")
+	// the flags the person wrote before the address option are kept too, and a flag the command lacks is dropped
+	wantUsageError(t, []string{"endpoint", "reissue", "--dry-run", "--address", "a.b.c", "--bogus"}, msg, "mashctl endpoint reissue a.b.c --dry-run")
+	// --json is the output, not part of the command: the object carries the same hint
+	r := confRun(t, "endpoint", "create", "--name", "a.b.c", "--dry-run", "--json", "--out", "x.creds")
+	if want := `{"error":"` + msg + `","hint":"mashctl endpoint create a.b.c --dry-run --out VALUE"}` + "\n"; r.code != 2 || r.out != want || r.errs != "" {
+		t.Errorf("create --name --json: %d %q %q, want %q", r.code, r.out, r.errs, want)
+	}
+}
+
+// A word that is not an argument is named when it is short and does not look like a secret; else the error does not
+// repeat it.
+func TestUsageErrorUnknownArgumentNeverEchoesASecret(t *testing.T) {
+	for _, w := range []string{"SABCDEFGHIJKLMNOPQRSTUVWXYZ234567", "eyJhbGciOiJFZDI1NTE5In0", "nats://alice:pw@host:4222", strings.Repeat("y", 41)} {
+		wantUsageError(t, []string{"status", w}, "unknown argument", "mashctl status --help")
+		wantUsageError(t, []string{"version", w}, "unknown argument", "mashctl version --help")
+		wantUsageError(t, []string{w}, "unknown command", "mashctl --help")
+	}
+	wantUsageError(t, []string{"status", "SOMETHING"}, `unknown argument "SOMETHING"`, "mashctl status --help")
+	wantUsageError(t, []string{"status", strings.Repeat("y", 40)}, `unknown argument "`+strings.Repeat("y", 40)+`"`, "mashctl status --help")
+}
+
+// `--` is not supported, and `-` is an argument no command takes, in every place the two can stand.
+func TestUsageErrorDoubleDashAndDash(t *testing.T) {
+	wantUsageError(t, []string{"--", "status"}, "-- is not supported", "mashctl status --help")
+	wantUsageError(t, []string{"status", "--"}, "-- is not supported", "mashctl status --help")
+	wantUsageError(t, []string{"endpoint", "list", "--"}, "-- is not supported", "mashctl endpoint list --help")
+	wantUsageError(t, []string{"limits", "--"}, "-- is not supported", "mashctl limits --help")
+	wantUsageError(t, []string{"-"}, `unknown argument "-"`, "mashctl --help")
+	wantUsageError(t, []string{"status", "-"}, `unknown argument "-"`, "mashctl status --help")
+	wantUsageError(t, []string{"limits", "-"}, `unknown argument "-"`, "mashctl limits --help")
+	wantUsageError(t, []string{"endpoint", "-"}, `unknown argument "-"`, "mashctl endpoint --help")
+}
+
+// A flag that takes no value says so when it is given one, and --json=true is answered in JSON.
+func TestUsageErrorFlagThatTakesNoValue(t *testing.T) {
+	wantUsageError(t, []string{"status", "--detail=x"}, "--detail takes no value", "mashctl status --help")
+	wantUsageError(t, []string{"status", "--no-color=1"}, "--no-color takes no value", "mashctl status --help")
+	wantUsageError(t, []string{"doctor", "--strict=yes"}, "--strict takes no value", "mashctl doctor --help")
+	wantUsageError(t, []string{"endpoint", "delete", "acme.demo.bob", "--yes=no"}, "--yes takes no value", "mashctl endpoint delete --help")
+	wantUsageError(t, []string{"endpoint", "create", "acme.demo.bob", "--dry-run=1"}, "--dry-run takes no value", "mashctl endpoint create --help")
+	wantUsageError(t, []string{"--detail=x"}, "--detail takes no value", "mashctl --help")
+	if r := confRun(t, "status", "--json=true"); r.code != 2 || r.errs != "" || !strings.HasPrefix(r.out, `{"error":"--json takes no value"`) {
+		t.Errorf("--json=true: %d %q %q", r.code, r.out, r.errs)
+	}
+}
+
+// -h is help wherever it stands for the commands that take no value.
+func TestHelpWherever(t *testing.T) {
+	for _, args := range [][]string{{"status", "extra", "-h"}, {"doctor", "extra", "--help"}, {"version", "extra", "-h"}, {"status", "--strict", "--help"}} {
+		if r := confRun(t, args...); r.code != 0 || r.errs != "" || !strings.Contains(r.out, "Usage") {
+			t.Errorf("%v: %d %q %q", args, r.code, r.out, r.errs)
+		}
+	}
+}
+
+// A negative number given to a flag is a value the flag does not accept, not a missing value; a key without a value
+// points at the command that removes it, as a command only.
+func TestUsageErrorNegativeNumberAndEmptyKey(t *testing.T) {
+	wantUsageError(t, []string{"endpoint", "inbox", "acme.demo.bob", "--limit", "-1"}, "--limit needs a whole number of 1 or more", "mashctl endpoint inbox --help")
+	wantUsageError(t, []string{"endpoint", "inbox", "acme.demo.bob", "--after", "-1"}, "--after must be a whole number", "mashctl endpoint inbox --help")
+	wantUsageError(t, []string{"endpoint", "set", "acme.demo.bob", "role="}, "role has no value", "mashctl endpoint unset <address> role")
 }

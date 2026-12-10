@@ -94,7 +94,7 @@ func parseMetaPairs(args []string) ([]metaPair, error) {
 			return nil, badMetaKey(k, "set").WithHint("mashctl endpoint set --help")
 		}
 		if v == "" {
-			return nil, cliframe.Usagef("%s has no value", k).WithHint("to remove it: mashctl endpoint unset <address> " + k)
+			return nil, cliframe.Usagef("%s has no value", k).WithHint("mashctl endpoint unset <address> " + k)
 		}
 		if k == "capability" {
 			for _, c := range strings.Split(v, ",") {
