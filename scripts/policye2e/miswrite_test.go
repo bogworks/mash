@@ -94,7 +94,12 @@ func TestE2EMisSignedWrite(t *testing.T) {
 			adminEnv[k] = v
 		}
 	}
-	keyDir, err := ctlkeys.DirFor(c, func(k string) string { return adminEnv[k] })
+	keyDir, err := ctlkeys.DirFor(c, func(k string) string { // the child inherits this process's environment, the list overrides it
+		if v, ok := adminEnv[k]; ok {
+			return v
+		}
+		return os.Getenv(k)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
