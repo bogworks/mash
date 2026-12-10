@@ -398,6 +398,8 @@ reach, to make room.
 - An exception covers mail and prompt together. "Mail but not prompt" for one
   endpoint cannot be written. A whole group can: give its rule
   `"verbs": ["mail"]`.
+- A failed revoke of the probe credentials that `apply` makes leaves a probe
+  live for up to 5 minutes. It has no reach of its own and expires by itself.
 - Synadia Cloud has no policy; it keeps owner-wide reach.
 
 ## 3. Words
