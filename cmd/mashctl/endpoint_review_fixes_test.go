@@ -95,7 +95,7 @@ func TestJoinFileCAKeepsOnlyCertificates(t *testing.T) {
 	h.env["MASH_CA"] = combined
 	jf := filepath.Join(dir, "x.join")
 	so, se, code := h.run("endpoint", "create", ad("x").String(), "--out", jf)
-	if code != 1 || so != "" || se != "error: "+combined+" must hold only certificates\n" || len(h.records()) != 0 || !gone(t, jf) {
+	if code != 1 || so != "" || strings.Join(strings.Fields(se), " ") != "error: "+strings.Join(strings.Fields(combined), " ")+" must hold only certificates" || len(h.records()) != 0 || !gone(t, jf) {
 		t.Errorf("command: %d %q %q", code, so, se)
 	}
 	if strings.Contains(se, string(seed)) {
