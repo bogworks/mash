@@ -13,7 +13,6 @@ import (
 
 	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/cmdcore/render"
-	"github.com/bogworks/mash/internal/config"
 )
 
 // CLIFunc runs one command from its arguments (the global options already removed by cliframe.Extract) and returns the
@@ -146,9 +145,9 @@ func parseArgs(name string, fields []field, args []string, pv reflect.Value) err
 		return nil
 	}
 	unknown := func(a string) error {
-		// The same form as an unknown flag before the verb, and no hint (ADR 0168): the flag's name only, never a value after `=`.
+		// The same form as an unknown flag before the verb, with the help of the verb as its hint (ADR 0242): the flag's name only, never a value after `=`.
 		flag, _, _ := strings.Cut(a, "=")
-		return cliframe.Usagef("unknown flag %s", config.Clean(flag))
+		return UnknownFlag(flag).WithHint("mash " + name + " --help")
 	}
 	usage := func(format string, a ...any) error {
 		return cliframe.Usagef(format, a...).WithHint("mash " + name + " --help")
@@ -160,7 +159,7 @@ func parseArgs(name string, fields []field, args []string, pv reflect.Value) err
 		a := args[i]
 		if onlyPos || a == "-" || !strings.HasPrefix(a, "-") {
 			if npos >= len(pos) {
-				return usage("unexpected argument %q for mash %s", a, name)
+				return UnexpectedArgument(a, "mash "+name+" --help")
 			}
 			if !pos[npos].optional && strings.TrimSpace(a) == "" {
 				return usage("mash %s needs <%s>", name, pos[npos].arg)

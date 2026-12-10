@@ -91,6 +91,11 @@ func runVerbs(args []string, env func(string) string, lookup config.Lookup, stdo
 		fmt.Fprint(stdout, verbUsage(args))
 		return 0
 	}
+	if isVerb(args[0]) && args[0] != "doctor" && args[0] != "endpoint" && !helpAsked(args[1:]) { // doctor reports a bad setting as a row; for endpoint --endpoint is the owner selector; help changes nothing
+		if e := badEndpointValue(lookup, args); e != nil {
+			return cliframe.ReportFold(stdout, stderr, e, jsonRequested(args[1:]) || global.JSON)
+		}
+	}
 	switch args[0] {
 	case "init": // takes over a server you already run, from a setup file
 		return runInit(args[1:], global, env, lookup, stdout, stderr)

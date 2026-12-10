@@ -29,5 +29,5 @@ func keyCmd(args []string, stdin io.Reader, stdout, stderr io.Writer, global cli
 		return newCommands(func(context.Context) (*cmdcore.Env, error) { return &cmdcore.Env{}, nil }).
 			RunCLI("key create", args[2:], stdin, stdout, stderr, global)
 	}
-	return cliframe.Report(stdout, stderr, cliframe.Usagef("mash key has no command %s", args[1]).WithHint("mash key --help"), global.JSON)
+	return cliframe.Report(stdout, stderr, keyUsage(args[1]), global.JSON)
 }

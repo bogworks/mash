@@ -2385,7 +2385,7 @@
         "stream": "stderr",
         "exit": 2,
         "issue": "UX review M15 / L6",
-        "note": "Every mashctl usage error is 'error: <what>' and a hint, 'mashctl <verb> --help' for the verb the person was in ('mashctl endpoint show --help', 'mashctl --help' when there is no verb), in text and with --json (the object carries the same two things). An unknown flag is the same before or after the verb, with a value or without; only its name is shown, never a value after '=', cut at 40 characters. ADR 0242 departs from the rule that an unknown flag has no hint; mash keeps its line. Before: no hint line."
+        "note": "Every mashctl usage error is 'error: <what>' and a hint, 'mashctl <verb> --help' for the verb the person was in ('mashctl endpoint show --help', 'mashctl --help' when there is no verb), in text and with --json (the object carries the same two things). An unknown flag is the same before or after the verb, with a value or without; only its name is shown, never a value after '=', cut at 40 characters. ADR 0242 departs from the rule that an unknown flag has no hint, and ADR 0250 brings mash to the same shape. Before: no hint line."
        },
        {
         "case": "A flag without its value",
