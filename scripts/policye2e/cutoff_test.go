@@ -92,7 +92,11 @@ func TestE2ECutoff(t *testing.T) {
 	file2 := write("cut2.json", append(devToDev(), rule("ops", "dev", "deny", listset.Mail)))
 	r = d.policyCtl(ctx, nil, "apply", file2)
 	wantOut(t, "apply with a deny rule", r, 1, "not applied:", "would lose mail; nothing was changed", pair,
-		"the deny rule at", "an allow exception would not help", "--block-recent-senders")
+		"the deny rule at", "--block-recent-senders")
+	// the hint wraps at 80 columns, so match it with the folds taken out
+	if flat := strings.Join(strings.Fields(r.Out), " "); !strings.Contains(flat, "an allow exception would not help") {
+		t.Errorf("apply with a deny rule: the hint does not say an allow exception would not help; output:\n%s", r.Out)
+	}
 	if strings.Contains(r.Out, `to keep that mail, add this to "exceptions"`) {
 		t.Errorf("the hint offers an exception where a deny rule covers the pair; output:\n%s", r.Out)
 	}
