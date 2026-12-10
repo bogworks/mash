@@ -5,7 +5,11 @@
 #   run.sh build BINDIR   build mash, mashctl, mashctl-policy (mashctl built with -tags policy, turned on by
 #                         MASH_FEATURES=policy), policymigrate, nats-server, nats and the test binary into BINDIR
 #                         (needs go and network access; do this on a build host, then copy BINDIR to mash-a)
-#   run.sh run            run the eight tests with the binaries in $E2E_BIN and write the receipt
+#   run.sh run            run the tests with the binaries in $E2E_BIN and write the receipt: the eight of the addendum, and
+#                         the extra TestExtraApplyKilledMidRun, TestE2ECreateUnderPolicy (create under a policy, AT-003;
+#                         E2E_CREATE_450=1 also grows the account to 450 endpoints, and the time limit to 150m: E2E_TIMEOUT sets it) and TestE2EDeleteUnderPolicy (delete
+#                         under a policy, AT-020 and the delete half of AT-003) and TestE2EReissueUnderPolicy (reissue
+#                         under a policy, the last sentence of AT-018 and AT-012)
 #   run.sh all            build into $E2E_BIN, then run (one host, for container runs)
 #
 # Settings (environment; every one has a default):
@@ -29,6 +33,9 @@
 #     on a host with go and network:  scripts/policye2e/run.sh build /tmp/e2e-bin   (then copy it, and this tree, to mash-a)
 #     on mash-a:  E2E_BIN=/tmp/e2e-bin E2E_ENDPOINT_SSH=randyb@10.77.0.2 scripts/policye2e/run.sh run
 # The receipt records every command and its output, seeds and JWTs scrubbed. The exit code is nonzero if any test fails.
+# The test binary's time limit: E2E_TIMEOUT, else 150m with E2E_CREATE_450=1 (450 creates take about an hour), else 40m.
+E2E_TIMEOUT="${E2E_TIMEOUT:-$([ "${E2E_CREATE_450:-}" = 1 ] && echo 150m || echo 40m)}"
+
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 SRC=$(cd "$HERE/../.." && pwd)
@@ -84,10 +91,10 @@ run() {
 	case ${E2E_RUN:-} in *$'\n'*|*$'\r'*) echo "run.sh: E2E_RUN must be one line" >&2; return 2 ;; esac
 	local rc
 	if [ -x "$bin/policye2e.test" ]; then
-		"$bin/policye2e.test" -test.v -test.timeout 40m ${E2E_RUN:+-test.run "$E2E_RUN"} 2>&1 | tee "$W/test.log"
+		"$bin/policye2e.test" -test.v -test.timeout "$E2E_TIMEOUT" ${E2E_RUN:+-test.run "$E2E_RUN"} 2>&1 | tee "$W/test.log"
 		rc=${PIPESTATUS[0]}
 	else
-		(set -o pipefail; cd "$SRC" && go test -tags e2e -count=1 -v -timeout 40m ${E2E_RUN:+-run "$E2E_RUN"} ./scripts/policye2e 2>&1 | tee "$W/test.log")
+		(set -o pipefail; cd "$SRC" && go test -tags e2e -count=1 -v -timeout "$E2E_TIMEOUT" ${E2E_RUN:+-run "$E2E_RUN"} ./scripts/policye2e 2>&1 | tee "$W/test.log")
 		rc=$?
 	fi
 	# a filtered run says so in the receipt; written before the scrub gate, so E2E_RUN is scrubbed like every other byte
