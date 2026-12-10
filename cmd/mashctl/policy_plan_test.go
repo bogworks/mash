@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/bogworks/mash/internal/ctlkeys"
 	"github.com/bogworks/mash/internal/listset"
 )
 
@@ -41,6 +42,14 @@ func TestPlanWithoutServerSaysSo(t *testing.T) {
 	p := newPolicyEnv(t)
 	p.file("policy.json", policyGood)
 	p.env["MASH_POLICY_BUCKET"], p.env["MASH_ENDPOINT"] = "t_{owner}_policy", "acme.dev.x"
+	p.env["MASH_KEYS_DIR"] = filepath.Join(p.dir, "keys") // plan with servers needs the operator key (REQ-013)
+	ka, err := ctlkeys.Open(p.env["MASH_KEYS_DIR"], "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ka.InitOperator(); err != nil {
+		t.Fatal(err)
+	}
 	out, errb, code := p.run("policy", "plan", "policy.json")
 	if code != 1 || out != "" || !strings.HasPrefix(errb, "error: ") || !strings.Contains(errb, "no server") {
 		t.Errorf("exit %d\nstdout %q\nstderr %q", code, out, errb)
