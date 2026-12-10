@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/bogworks/mash/internal/cellwidth"
 )
 
 func TestFold(t *testing.T) {
@@ -104,5 +106,46 @@ func TestFoldIndentedPathWithSpacesStaysWhole(t *testing.T) {
 	p := "  /home/alice/My Documents/" + strings.Repeat("a-long-folder/", 6) + "setup file.json"
 	if got := Fold(p); got != p {
 		t.Errorf("Fold = %q, want the path whole", got)
+	}
+}
+
+func TestFoldCountsCellsNotRunes(t *testing.T) {
+	for _, c := range []struct{ name, word string }{
+		{"CJK", "日本語日本"},   // 5 runes, 10 cells
+		{"emoji", "🙂🙂🙂🙂🙂"}, // 5 runes, 10 cells
+	} {
+		in := "error: alice and bob " + strings.Repeat(c.word+" ", 7) + "end"
+		if utf8.RuneCountInString(in) > FoldWidth || cellwidth.String(in) <= FoldWidth {
+			t.Fatalf("%s: setup: runes %d cells %d", c.name, utf8.RuneCountInString(in), cellwidth.String(in))
+		}
+		got := Fold(in)
+		lines := strings.Split(got, "\n")
+		if len(lines) < 2 {
+			t.Errorf("%s: not folded: %q", c.name, got)
+		}
+		for _, l := range lines {
+			if cellwidth.String(l) > FoldWidth {
+				t.Errorf("%s: line of %d cells: %q", c.name, cellwidth.String(l), l)
+			}
+		}
+		if strings.Join(strings.Fields(got), " ") != in {
+			t.Errorf("%s: words lost or split: %q", c.name, got)
+		}
+	}
+}
+
+func TestFoldKeepsAWideWordWhole(t *testing.T) {
+	word := strings.Repeat("日", 45) // 90 cells, 45 runes
+	got := Fold("error: " + word + " end")
+	if !strings.Contains(got, word) {
+		t.Errorf("wide word broken: %q", got)
+	}
+}
+
+func TestFoldAsciiUnchangedByCells(t *testing.T) {
+	in := "error: " + strings.Repeat("word ", 20) + "end"
+	want := "error: word word word word word word word word word word word word word word\n  word word word word word word end"
+	if got := Fold(in); got != want {
+		t.Errorf("got %q", got)
 	}
 }

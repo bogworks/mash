@@ -2,7 +2,8 @@ package cliframe
 
 import (
 	"strings"
-	"unicode/utf8"
+
+	"github.com/bogworks/mash/internal/cellwidth"
 )
 
 // FoldWidth is the widest line a person is shown (standing order 18).
@@ -41,7 +42,7 @@ func isPathWord(w string) bool {
 }
 
 func foldLine(line string, width int, indent string) []string {
-	if utf8.RuneCountInString(line) <= width {
+	if cellwidth.String(line) <= width {
 		return []string{line}
 	}
 	lead := line[:len(line)-len(strings.TrimLeft(line, " "))]
@@ -69,7 +70,7 @@ func foldLine(line string, width int, indent string) []string {
 				joined += " "
 			}
 			joined += w
-			if utf8.RuneCountInString(joined) <= width {
+			if cellwidth.String(joined) <= width {
 				cur, has = joined, true
 				continue
 			}
@@ -82,12 +83,12 @@ func foldLine(line string, width int, indent string) []string {
 			next += " "
 		}
 		next += w
-		if has && utf8.RuneCountInString(next) > width {
+		if has && cellwidth.String(next) > width {
 			flush()
 			next = cont + w
 		}
 		cur, has = next, true
-		if strings.HasSuffix(w, ";") && utf8.RuneCountInString(cur) >= width*6/10 {
+		if strings.HasSuffix(w, ";") && cellwidth.String(cur) >= width*6/10 {
 			flush()
 		}
 	}
