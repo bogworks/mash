@@ -5,17 +5,21 @@ import (
 	"errors"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/store"
 )
 
 type fakeEndpoints struct {
-	recs   []store.Record
-	issued []store.Issued
-	err    error
-	lists  int
-	reads  int
+	recs    []store.Record
+	issued  []store.Issued
+	revs    map[string]int64
+	err     error
+	revErr  error
+	lists   int
+	reads   int
+	revokes int
 }
 
 func (f *fakeEndpoints) List(context.Context) ([]store.Record, []admin.BadRecord, error) {
@@ -28,45 +32,99 @@ func (f *fakeEndpoints) Issued(context.Context) ([]store.Issued, bool, error) {
 	return f.issued, true, nil
 }
 
+func (f *fakeEndpoints) Revocations(context.Context) (map[string]int64, error) {
+	f.revokes++
+	return f.revs, f.revErr
+}
+
 func ep(owner, name, user string) store.Record {
 	return store.Record{Owner: owner, Group: "g", Instance: name, User: user}
 }
 
+const issuedAt = "2026-02-01T00:00:00Z"
+
+var issuedUnix = time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC).Unix()
+
 func TestUnbound(t *testing.T) {
 	f := &fakeEndpoints{
 		recs: []store.Record{
-			ep("o", "zed", "Uz"),      // legacy: no issue record at all
-			ep("o", "migrated", "Um"), // generation 0 with the tag
-			ep("o", "policy", "Up"),   // created under generation 3
-			ep("o", "alpha", "Ua"),    // legacy: generation 0, no tag
-			ep("o", "revoked", "Ur"),  // its only record is revoked
-			ep("x", "other", "Uo"),    // another owner
+			ep("o", "zed", "Uz"),       // legacy: no issue record at all
+			ep("o", "migrated", "Um"),  // tagged, old key revoked before the new credential: finished
+			ep("o", "midway", "Ud"),    // tagged at step 2, old key not revoked yet
+			ep("o", "policy", "Up"),    // created under generation 3
+			ep("o", "alpha", "Ua"),     // legacy: generation 0, no tag
+			ep("o", "revoked", "Ur"),   // legacy record, key revoked after it was issued: dead
+			ep("o", "exact", "Ue"),     // key revoked at the issue time: dead
+			ep("o", "killed", "Uk"),    // policy endpoint killed by a delete: dead
+			ep("o", "marked", "Uq"),    // record marked revoked
+			ep("o", "legacyrev", "Ul"), // legacy, revoked before it was issued: still legacy
+			ep("x", "other", "Uo"),     // another owner
 		},
 		issued: []store.Issued{
-			{PublicKey: "Um", Tags: []string{store.TagResigned}},
-			{PublicKey: "Up", Generation: 3},
-			{PublicKey: "Ua", Tags: []string{"other"}},
-			{PublicKey: "Ur", Generation: 3, RevokedAt: "2026-01-01T00:00:00Z"},
+			{PublicKey: "Um", IssuedAt: issuedAt, Tags: []string{store.TagResigned}},
+			{PublicKey: "Ud", IssuedAt: issuedAt, Tags: []string{store.TagResigned}},
+			{PublicKey: "Up", IssuedAt: issuedAt, Generation: 3},
+			{PublicKey: "Ua", IssuedAt: issuedAt, Tags: []string{"other"}},
+			{PublicKey: "Ur", IssuedAt: issuedAt},
+			{PublicKey: "Ue", IssuedAt: issuedAt},
+			{PublicKey: "Uk", IssuedAt: issuedAt, Generation: 3},
+			{PublicKey: "Uq", IssuedAt: issuedAt, Generation: 3, RevokedAt: "2026-03-01T00:00:00Z"},
+			{PublicKey: "Ul", IssuedAt: issuedAt},
 			{PublicKey: "Uo"},
+		},
+		revs: map[string]int64{
+			"Um": issuedUnix - 1,
+			"Ur": issuedUnix + 100,
+			"Ue": issuedUnix,
+			"Uk": issuedUnix + 5,
+			"Ul": issuedUnix - 50,
 		},
 	}
 	got, err := Unbound(context.Background(), f, "o")
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"o.g.alpha", "o.g.revoked", "o.g.zed"}
+	// legacyrev: a revocation before the issue time does not kill the record, and a legacy one stays named.
+	want := []string{"o.g.alpha", "o.g.legacyrev", "o.g.midway", "o.g.zed"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("unbound = %v, want %v", got, want)
 	}
-	if f.lists != 1 || f.reads != 1 {
-		t.Fatalf("reads: list %d issued %d, want one each", f.lists, f.reads)
+	if f.lists != 1 || f.reads != 1 || f.revokes != 1 {
+		t.Fatalf("reads: list %d issued %d revocations %d, want one each", f.lists, f.reads, f.revokes)
+	}
+}
+
+func TestUnboundTaggedNotYetRevokedIsNamed(t *testing.T) {
+	f := &fakeEndpoints{recs: []store.Record{ep("o", "a", "Ua")},
+		issued: []store.Issued{{PublicKey: "Ua", IssuedAt: issuedAt, Tags: []string{store.TagResigned}}}}
+	got, err := Unbound(context.Background(), f, "o")
+	if err != nil || !reflect.DeepEqual(got, []string{"o.g.a"}) {
+		t.Fatalf("got %v, %v; want o.g.a", got, err)
+	}
+}
+
+func TestUnboundTaggedAfterStep4IsBound(t *testing.T) {
+	f := &fakeEndpoints{recs: []store.Record{ep("o", "a", "Ua")},
+		issued: []store.Issued{{PublicKey: "Ua", IssuedAt: issuedAt, Tags: []string{store.TagResigned}}},
+		revs:   map[string]int64{"Ua": issuedUnix - 1}}
+	got, err := Unbound(context.Background(), f, "o")
+	if err != nil || len(got) != 0 {
+		t.Fatalf("got %v, %v; want none", got, err)
+	}
+}
+
+func TestUnboundRevocationError(t *testing.T) {
+	f := &fakeEndpoints{revErr: errors.New("no account record")}
+	if _, err := Unbound(context.Background(), f, "o"); err == nil {
+		t.Fatal("want the revocations error")
 	}
 }
 
 func TestUnboundNoneWhenAllBound(t *testing.T) {
 	f := &fakeEndpoints{
 		recs:   []store.Record{ep("o", "a", "Ua"), ep("o", "b", "Ub")},
-		issued: []store.Issued{{PublicKey: "Ua", Generation: 1}, {PublicKey: "Ub", Tags: []string{store.TagResigned}}},
+		issued: []store.Issued{{PublicKey: "Ua", Generation: 1}, {PublicKey: "Ub", IssuedAt: issuedAt, Tags: []string{store.TagResigned}}},
+		revs:   map[string]int64{"Ub": issuedUnix - 1},
 	}
 	got, err := Unbound(context.Background(), f, "o")
 	if err != nil || len(got) != 0 {

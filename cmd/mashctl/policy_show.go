@@ -233,9 +233,11 @@ type policyShowJSON struct {
 	Size              *policyShowSize     `json:"size"`
 	Warnings          []policyShowWarning `json:"warnings"`
 	// Unbound names the endpoints issued before the policy that it does not bind (REQ-010); absent when there are none.
-	Unbound   []string            `json:"unbound,omitempty"`
-	Endpoints map[string][]string `json:"endpoints,omitempty"`
-	Latest    *policyShowLatest   `json:"latest_attempt,omitempty"`
+	Unbound []string `json:"unbound,omitempty"`
+	// UnboundError says why the endpoints could not be checked, so a reader of the JSON can tell that from none.
+	UnboundError string              `json:"unbound_error,omitempty"`
+	Endpoints    map[string][]string `json:"endpoints,omitempty"`
+	Latest       *policyShowLatest   `json:"latest_attempt,omitempty"`
 	// PendingFileSHA256 is "sha256:<hex>" of the file the pending generation was made from; absent with none pending.
 	PendingFileSHA256 string `json:"pending_file_sha256,omitempty"`
 }
@@ -406,12 +408,13 @@ func runPolicyShow(args []string, g cliframe.Global, env func(string) string, lo
 		warns = append(warns, "warning: the servers were not asked and the ledger records no server generations, so none are shown; this does not say the policy is not in force")
 	}
 	if h := res.Header.InForceGeneration; h > 0 {
-		ub, uerr := engine.Unbound(st.ctx, st.adm, cfg.Owner)
+		ub, uerr := engine.Unbound(st.ctx, newUnboundSource(st), cfg.Owner)
 		if uerr != nil {
-			warns = append(warns, "warning: could not tell which endpoints the policy does not bind: "+config.Clean(uerr.Error()))
+			v.UnboundError = config.Clean(uerr.Error())
+			warns = append(warns, unboundCouldNotLine(unboundCouldNot(uerr)))
 		} else {
 			v.Unbound = ub
-			warns = append(warns, unboundWarning(ub, detail, true)...)
+			warns = append(warns, unboundWarning(ub, detail, true, true)...)
 		}
 	}
 	if jsonOut {

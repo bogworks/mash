@@ -345,11 +345,11 @@ func planServers(file string, res policycheck.Result, low *policycheck.Lowering,
 	if w, ok := es.FullWarning(cfg.Owner); ok {
 		warns = append(warns, strings.TrimPrefix(w, "warning: "))
 	}
-	unbound, uerr := engine.Unbound(st.ctx, st.adm, cfg.Owner)
+	unbound, uerr := engine.Unbound(st.ctx, newUnboundSource(st), cfg.Owner)
 	var unboundRows []string // the names and the hint: text only, JSON has the unbound field
 	if uerr != nil {
-		warns = append(warns, "could not tell which endpoints the policy does not bind: "+config.Clean(uerr.Error()))
-	} else if ul := unboundWarning(unbound, detail, false); len(ul) > 0 {
+		warns = append(warns, unboundCouldNot(uerr))
+	} else if ul := unboundWarning(unbound, detail, false, false); len(ul) > 0 {
 		warns = append(warns, ul...)
 		unboundRows = ul[1:]
 	}
@@ -441,6 +441,10 @@ func planServers(file string, res policycheck.Result, low *policycheck.Lowering,
 	for _, w := range warns {
 		if strings.HasPrefix(w, " ") || strings.HasPrefix(w, "in ") || strings.HasPrefix(w, "hint: ") {
 			fmt.Fprintln(stderr, w)
+			continue
+		}
+		if strings.HasPrefix(w, unboundCouldNotHead) {
+			fmt.Fprintln(stderr, unboundCouldNotLine(w))
 			continue
 		}
 		fmt.Fprintln(stderr, "warning: "+w)

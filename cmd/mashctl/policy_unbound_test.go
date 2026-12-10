@@ -8,6 +8,9 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/nats-io/jwt/v2"
 
 	"github.com/bogworks/mash/internal/policyapply"
 	"github.com/bogworks/mash/internal/sap"
@@ -15,27 +18,27 @@ import (
 )
 
 func TestUnboundWarningText(t *testing.T) {
-	if got := unboundWarning(nil, false, true); got != nil {
+	if got := unboundWarning(nil, false, true, true); got != nil {
 		t.Errorf("none: %q", got)
 	}
-	one := strings.Join(unboundWarning([]string{"o.dev.bob"}, false, true), "\n")
+	one := strings.Join(unboundWarning([]string{"o.dev.bob"}, false, true, true), "\n")
 	if want := "warning: 1 endpoint issued before this policy is not bound by it\n  o.dev.bob\nhint: mashctl endpoint reissue o.dev.bob"; one != want {
 		t.Errorf("singular:\n%s", one)
 	}
-	two := strings.Join(unboundWarning([]string{"o.a.x", "o.b.y"}, false, false), "\n")
-	if want := "2 endpoints issued before this policy are not bound by it\n  o.a.x\n  o.b.y\nhint: mashctl endpoint reissue o.a.x"; two != want {
-		t.Errorf("plural, no prefix:\n%s", two)
+	two := strings.Join(unboundWarning([]string{"o.a.x", "o.b.y"}, false, false, false), "\n")
+	if want := "2 endpoints issued before this policy are not bound by it\n  o.a.x\n  o.b.y"; two != want {
+		t.Errorf("plural, no prefix, no hint:\n%s", two)
 	}
 	var names []string
 	for i := 0; i < 13; i++ {
 		names = append(names, fmt.Sprintf("o.g.e%02d", i))
 	}
-	got := unboundWarning(names, false, true)
+	got := unboundWarning(names, false, true, true)
 	if len(got) != 1+10+1+1 || got[0] != "warning: 13 endpoints issued before this policy are not bound by it" ||
 		got[10] != "  o.g.e09" || got[11] != "  and 3 more" || got[12] != "hint: mashctl endpoint reissue o.g.e00" {
 		t.Errorf("over ten:\n%s", strings.Join(got, "\n"))
 	}
-	all := unboundWarning(names, true, true)
+	all := unboundWarning(names, true, true, true)
 	if len(all) != 1+13+1 || strings.Contains(strings.Join(all, "\n"), "more") || all[13] != "  o.g.e12" {
 		t.Errorf("--detail:\n%s", strings.Join(all, "\n"))
 	}
@@ -62,8 +65,38 @@ func issuedAs(t *testing.T, s *showEnv, name string, gen int, tags ...string) {
 	}
 }
 
-// unboundShowEnv has a policy in force and three endpoints: bob made before any policy, carol migrated, dave made
-// under generation 3.
+// revokeBeforeIssue makes the account JWT the next state() commits revoke the current user key of an endpoint one
+// second before its issue record: the migration's step 4.
+func revokeBeforeIssue(t *testing.T, s *showEnv, name string) {
+	t.Helper()
+	a, err := sap.ParseAddress(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, ok := s.record(a)
+	if !ok {
+		t.Fatalf("no record of %s", name)
+	}
+	rec, found, err := s.adminOf().IssuedByKey(context.Background(), r.User)
+	if err != nil || !found {
+		t.Fatalf("issue record of %s: %v %v", name, found, err)
+	}
+	at, err := time.Parse(time.RFC3339, rec.IssuedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prev := s.inForceEdit
+	edit := showRevokeKeyAt(r.User, at.Unix()-1)
+	s.inForceEdit = func(c *jwt.AccountClaims) {
+		if prev != nil {
+			prev(c)
+		}
+		edit(c)
+	}
+}
+
+// unboundShowEnv has a policy in force and three endpoints: bob made before any policy, carol migrated and her old
+// key revoked, dave made under generation 3.
 func unboundShowEnv(t *testing.T) *showEnv {
 	t.Helper()
 	s := newShowEnv(t, true)
@@ -73,6 +106,7 @@ func unboundShowEnv(t *testing.T) *showEnv {
 	}
 	issuedAs(t, s, "o.dev.carol", 0, store.TagResigned)
 	issuedAs(t, s, "o.dev.dave", 3)
+	revokeBeforeIssue(t, s, "o.dev.carol")
 	s.state(3, 0, policyapply.StateApplied)
 	s.answering()
 	return s
@@ -93,6 +127,42 @@ func TestShowWarnsOfUnboundEndpoints(t *testing.T) {
 		Unbound []string `json:"unbound"`
 	}
 	if code != 0 || json.Unmarshal([]byte(out), &m) != nil || len(m.Unbound) != 1 || m.Unbound[0] != "o.dev.bob" {
+		t.Errorf("--json exit %d: %s", code, out)
+	}
+}
+
+// A migrated endpoint is named until step 4 revokes its old key.
+func TestShowNamesMigratedEndpointUntilStep4(t *testing.T) {
+	s := newShowEnv(t, true)
+	a, _ := sap.ParseAddress("o.dev.carol")
+	s.seed(a)
+	issuedAs(t, s, "o.dev.carol", 0, store.TagResigned)
+	s.state(3, 0, policyapply.StateApplied)
+	s.answering()
+	_, errb, code := s.run("policy", "show")
+	if code != 0 || !strings.Contains(errb, "  o.dev.carol\nhint: mashctl endpoint reissue o.dev.carol\n") {
+		t.Errorf("exit %d stderr:\n%s", code, errb)
+	}
+}
+
+func TestShowReadFailureIsSaidInTextAndJSON(t *testing.T) {
+	s := unboundShowEnv(t)
+	s.showSetServerJWTs(map[string]string{"nats1": "not-a-jwt", "nats2": "not-a-jwt"})
+	_, errb, code := s.run("policy", "show")
+	if code != 0 || !strings.Contains(errb, "warning: could not tell which endpoints the policy does not bind:") {
+		t.Fatalf("exit %d stderr:\n%s", code, errb)
+	}
+	for _, l := range strings.Split(errb, "\n") {
+		if len(l) > 80 {
+			t.Errorf("line over 80 columns: %q", l)
+		}
+	}
+	out, _, code := s.run("policy", "show", "--json")
+	var m struct {
+		Unbound      []string `json:"unbound"`
+		UnboundError string   `json:"unbound_error"`
+	}
+	if code != 0 || json.Unmarshal([]byte(out), &m) != nil || m.UnboundError == "" || len(m.Unbound) != 0 {
 		t.Errorf("--json exit %d: %s", code, out)
 	}
 }
@@ -125,8 +195,9 @@ func TestPlanAndApplyDryRunWarnOfUnboundEndpoints(t *testing.T) {
 	p.answering("nats1", "nats2")
 	p.file("policy.json", planSameFile)
 	_, errb, code := p.run("policy", "plan", "policy.json")
-	want := "warning: 3 endpoints issued before this policy are not bound by it\n  o.dev.bob\n  o.dev.carol\n  o.qa.frank\nhint: mashctl endpoint reissue o.dev.bob\n"
-	if code != 0 || !strings.Contains(errb, want) {
+	// dave is migrated and no revocation of his old key is known, so he is named too; plan has no hint line.
+	want := "warning: 4 endpoints issued before this policy are not bound by it\n  o.dev.bob\n  o.dev.carol\n  o.ops.dave\n  o.qa.frank\n"
+	if code != 0 || !strings.Contains(errb, want) || strings.Contains(errb, "hint: mashctl endpoint reissue") {
 		t.Errorf("plan exit %d stderr:\n%s", code, errb)
 	}
 	out, _, code := p.run("policy", "plan", "policy.json", "--json")
@@ -134,7 +205,7 @@ func TestPlanAndApplyDryRunWarnOfUnboundEndpoints(t *testing.T) {
 		Warnings []string `json:"warnings"`
 		Unbound  []string `json:"unbound"`
 	}
-	if code != 0 || json.Unmarshal([]byte(out), &m) != nil || strings.Join(m.Unbound, ",") != "o.dev.bob,o.dev.carol,o.qa.frank" {
+	if code != 0 || json.Unmarshal([]byte(out), &m) != nil || strings.Join(m.Unbound, ",") != "o.dev.bob,o.dev.carol,o.ops.dave,o.qa.frank" {
 		t.Fatalf("plan --json exit %d: %s", code, out)
 	}
 	n := 0
@@ -156,8 +227,28 @@ func TestPlanAndApplyDryRunWarnOfUnboundEndpoints(t *testing.T) {
 	}
 	out, _, code = p.run("policy", "apply", "policy.json", "--dry-run", "--json")
 	m.Unbound = nil
-	if code != 0 || json.Unmarshal([]byte(out), &m) != nil || len(m.Unbound) != 3 {
+	if code != 0 || json.Unmarshal([]byte(out), &m) != nil || len(m.Unbound) != 4 {
 		t.Errorf("apply --dry-run --json exit %d: %s", code, out)
+	}
+}
+
+func TestPlanReadFailureIsSaidInTextAndJSON(t *testing.T) {
+	p := newPlanFixture(t)
+	p.state(0, 0, "")
+	p.showSetServerJWTs(map[string]string{"nats1": "not-a-jwt", "nats2": "not-a-jwt"})
+	p.file("policy.json", planSameFile)
+	_, errb, code := p.run("policy", "plan", "policy.json")
+	if code != 0 || !strings.Contains(errb, "warning: could not tell which endpoints the policy does not bind:") {
+		t.Fatalf("exit %d stderr:\n%s", code, errb)
+	}
+	out, _, code := p.run("policy", "plan", "policy.json", "--json")
+	var m struct {
+		Warnings []string `json:"warnings"`
+		Unbound  []string `json:"unbound"`
+	}
+	if code != 0 || json.Unmarshal([]byte(out), &m) != nil || len(m.Unbound) != 0 ||
+		!strings.Contains(strings.Join(m.Warnings, "\n"), "could not tell which endpoints the policy does not bind: ") {
+		t.Errorf("--json exit %d: %s", code, out)
 	}
 }
 
