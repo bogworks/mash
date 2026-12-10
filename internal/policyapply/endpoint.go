@@ -150,6 +150,49 @@ func DeleteEndpoint(ctx context.Context, in DeleteEndpointInput) (EndpointWritte
 	}, tok, done)
 }
 
+// UserRevoker builds the account record that revokes a user key (policyserve.Issuer). It is also the BaseReader of
+// the record it built from, and optionally a ChangeNamer.
+type UserRevoker interface {
+	BaseReader
+	// RevokeUser returns the signed account record that revokes the user's key (the endpoint sender's), everything
+	// else unchanged. done is true, with tok the agreed record's token, when the agreed record already revokes it:
+	// nothing is signed.
+	RevokeUser(ctx context.Context, sender, user string, at time.Time) (tok string, done bool, err error)
+}
+
+// RevokeUserInput is what RevokeEndpointUser needs: the fields of DeleteEndpointInput, with a UserRevoker.
+type RevokeUserInput struct {
+	Cluster Cluster
+	Issuer  UserRevoker
+	// Sender and User are the endpoint's address and its user key; At is the time of the revocation.
+	Sender, User string
+	At           time.Time
+	// Owner and Account are the owner the account belongs to and the account's public key.
+	Owner, Account string
+	Trust          apply.Trust
+	// Limits are the account JWT limits of the servers (listset.CheckSignedAccountWrite).
+	Limits []listset.ServerLimits
+	// Servers is the declared server count (0 none given).
+	Servers int
+	// BeforePush is as in WriteEndpointInput.
+	BeforePush func(tok string) error
+}
+
+// RevokeEndpointUser writes the account record that revokes an endpoint's user key exactly as DeleteEndpoint writes
+// that of a delete: size check, local check, compare with the record it was built from, push to every server, proof
+// on every server. A rerun (the agreed record already revokes the key) pushes nothing and proves the agreed record on
+// every server.
+func RevokeEndpointUser(ctx context.Context, in RevokeUserInput) (EndpointWritten, error) {
+	tok, done, err := in.Issuer.RevokeUser(ctx, in.Sender, in.User, in.At)
+	if err != nil {
+		return EndpointWritten{}, err
+	}
+	return writeAccount(ctx, writeAccountInput{
+		Cluster: in.Cluster, Issuer: in.Issuer, Subject: in.Sender, Owner: in.Owner, Account: in.Account,
+		Trust: in.Trust, Limits: in.Limits, Servers: in.Servers, BeforePush: in.BeforePush,
+	}, tok, done)
+}
+
 // writeAccountInput is what writeAccount needs, the part the create and the delete share.
 type writeAccountInput struct {
 	Cluster        Cluster
