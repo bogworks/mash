@@ -2397,11 +2397,11 @@
        },
        {
         "case": "An argument the command does not take",
-        "text": "error: unknown argument extra\nhint: mashctl version --help",
+        "text": "error: unknown argument \"extra\"\nhint: mashctl version --help",
         "stream": "stderr",
         "exit": 2,
         "issue": "UX review M15 / L6",
-        "note": "mashctl version, status, doctor, init and limits show take no argument. The argument is named (through config.Clean, cut at 40 characters). Before: 'error: unknown argument' for version, and 'error: too many arguments' for the others."
+        "note": "mashctl version, status, doctor, init and limits show take no argument. The argument is named, quoted as in 'unknown command' (through config.Clean, cut at 40 characters). Before: 'error: unknown argument' for version, and 'error: too many arguments' for the others."
        },
        {
         "case": "A word that is not a verb",
@@ -2425,7 +2425,7 @@
         "stream": "stderr",
         "exit": 2,
         "issue": "UX review M15 / L6",
-        "note": "For every command that takes an endpoint address (create, reissue, delete, show, set, unset, suspend, resume, inbox, permissions) given --endpoint, --address, --addr or --name in its place. The hint has the address the person gave when it is one, else acme.demo.bob; set and unset add a key (role=reviewer, role) so that the command runs. A malformed address keeps 'error: not an endpoint address (the value is not shown): write owner.group.name, for example acme.demo.bob'. Before: 'error: missing the endpoint address (owner.group.name)' for --endpoint, and 'error: unknown flag --address' for the others."
+        "note": "For every command that takes an endpoint address (create, reissue, delete, show, set, unset, suspend, resume, inbox, permissions) given --address, --addr or --name in its place. The global --endpoint (the owner selector) is not an address flag: with no address, 'mashctl --endpoint=acme.demo.me endpoint delete' says 'error: missing the endpoint address (owner.group.name)', as before. The hint has the address the person gave when it is one, else acme.demo.bob; set and unset add a key (role=reviewer, role) so that the command runs. A malformed address keeps 'error: not an endpoint address (the value is not shown): write owner.group.name, for example acme.demo.bob' only in the positional form; given as a flag, the address is not read and the error is the one above. Before: 'error: unknown flag --address' for the three."
        },
        {
         "case": "A key that set cannot take",
@@ -2433,7 +2433,7 @@
         "stream": "stderr",
         "exit": 2,
         "issue": "UX review M15 / L6",
-        "note": "endpoint set --help lists the keys: role, description, host, note, capability and label.NAME. unset says the same with 'unset'. A label key whose name is not valid says what a label name is: 'error: label.9x is not a key you can set: a label name is a letter, then up to 31 of a-z 0-9 _ . -'. Before: 'error: argument 2 has a key that cannot be set (the key is not shown): the keys are role, description, host, note, capability, label.<name>; a label name is a letter, then up to 31 of a-z 0-9 _ . -' over three lines, with the same hint."
+        "note": "endpoint set --help lists the keys: role, description, host, note, capability and label.NAME. unset says the same with 'unset'. A label key whose name is not valid says what a label name is: 'error: label.9x is not a key you can set: a label name is a letter, then up to 31 of a-z 0-9 _ . -'. A key that is not shaped like a key name (letters, digits, . _ -, at most 40) is not shown: 'error: not a key you can set'. Before: 'error: argument 2 has a key that cannot be set (the key is not shown): the keys are role, description, host, note, capability, label.<name>; a label name is a letter, then up to 31 of a-z 0-9 _ . -' over three lines, with the same hint."
        }
     ]
    }

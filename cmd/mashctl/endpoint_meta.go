@@ -56,15 +56,32 @@ func metaKeyOK(k string) bool {
 }
 
 // badMetaKey is the error of a key that set or unset does not take. A label key says what a label name is, since the
-// help lists label.<name> only.
+// help lists label.<name> only. The key is shown only when it looks like a key name (letters, digits, . _ -, at most
+// 40 characters): anything else may be a value typed in the wrong place, so the line says only that it is not a key.
 func badMetaKey(k, verb string) *cliframe.Error {
-	if strings.HasPrefix(k, "label.") {
-		return cliframe.Usagef("%s is not a key you can %s: a label name is a letter, then up to 31 of a-z 0-9 _ . -", usageShown(k), verb)
+	if !plausibleKey(k) {
+		return cliframe.Usagef("not a key you can %s", verb)
 	}
-	return cliframe.Usagef("%s is not a key you can %s", usageShown(k), verb)
+	if strings.HasPrefix(k, "label.") {
+		return cliframe.Usagef("%s is not a key you can %s: a label name is a letter, then up to 31 of a-z 0-9 _ . -", k, verb)
+	}
+	return cliframe.Usagef("%s is not a key you can %s", k, verb)
 }
 
-// parseMetaPairs reads the key=value arguments of `endpoint set`. A value or key that is wrong is never echoed.
+// plausibleKey reports whether k looks like a key name: letters, digits, '.', '_' and '-', 1 to 40 characters.
+func plausibleKey(k string) bool {
+	if k == "" || len(k) > 40 || config.Clean(k) != k {
+		return false
+	}
+	for _, r := range k {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '_' || r == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+// parseMetaPairs reads the key=value arguments of `endpoint set`. A value is never echoed, and a key only when it looks like a key name (badMetaKey).
 func parseMetaPairs(args []string) ([]metaPair, error) {
 	var out []metaPair
 	seen := map[string]bool{}

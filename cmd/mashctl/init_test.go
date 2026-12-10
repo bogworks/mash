@@ -517,7 +517,7 @@ func TestInitCommandLineErrors(t *testing.T) {
 		{[]string{"init"}, "error: mashctl init needs --config <file>\nhint: mashctl init --help\n"},
 		{[]string{"init", "--local"}, "error: unknown flag --local\nhint: mashctl init --help\n"},
 		{[]string{"init", "--start", "--config", "x"}, "error: unknown flag --start\nhint: mashctl init --help\n"},
-		{[]string{"init", "--config", "x", "extra"}, "error: unknown argument extra\nhint: mashctl init --help\n"},
+		{[]string{"init", "--config", "x", "extra"}, "error: unknown argument \"extra\"\nhint: mashctl init --help\n"},
 		{[]string{"init", "--config"}, "error: --config needs a value\nhint: mashctl init --help\n"},
 	}
 	for _, c := range cases {

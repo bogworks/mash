@@ -126,14 +126,25 @@ func TestUsageErrorFlagWithoutItsValue(t *testing.T) {
 	if r := confRun(t, "endpoint", "create", "acme.demo.bob", "--json", "--out"); r.code != 2 || r.errs != "" || r.out != "{\"error\":\"--out needs a value\",\"hint\":\"mashctl endpoint create --help\"}\n" {
 		t.Errorf("create --out: %d %q %q", r.code, r.out, r.errs)
 	}
+	// --json between the group and the verb: the value flag at the end is the one named, in text and in JSON
+	for _, a := range [][]string{{"endpoint", "--json", "create", "acme.demo.bob", "--out"}, {"endpoint", "--json", "create", "acme.demo.bob", "--public-key"}, {"endpoint", "--json", "inbox", "acme.demo.bob", "--limit"}} {
+		flag := a[len(a)-1]
+		if r := confRun(t, a...); r.code != 2 || r.errs != "" || !strings.HasPrefix(r.out, "{\"error\":\""+flag+" needs a value\"") {
+			t.Errorf("%v: %d %q %q", a, r.code, r.out, r.errs)
+		}
+		text := append([]string{a[0]}, a[2:]...)
+		if r := confRun(t, text...); r.code != 2 || r.out != "" || !strings.HasPrefix(r.errs, "error: "+flag+" needs a value\n") {
+			t.Errorf("%v: %d %q %q", text, r.code, r.out, r.errs)
+		}
+	}
 }
 
 func TestUsageErrorUnknownArgumentIsNamed(t *testing.T) {
 	for _, v := range []usageVerb{{[]string{"version"}, nil}, {[]string{"status"}, nil}, {[]string{"doctor"}, nil}, {[]string{"init"}, nil}, {[]string{"limits", "show"}, nil}} {
-		wantUsageError(t, v.args("extra"), "unknown argument extra", v.help())
+		wantUsageError(t, v.args("extra"), `unknown argument "extra"`, v.help())
 	}
-	wantUsageError(t, []string{"version", "ex\x1btra"}, `unknown argument ex\x1btra`, "mashctl version --help")
-	wantUsageError(t, []string{"version", strings.Repeat("y", 100)}, "unknown argument "+strings.Repeat("y", 40)+"...", "mashctl version --help")
+	wantUsageError(t, []string{"version", "ex\x1btra"}, `unknown argument "ex\\x1btra"`, "mashctl version --help")
+	wantUsageError(t, []string{"version", strings.Repeat("y", 100)}, `unknown argument "`+strings.Repeat("y", 40)+`..."`, "mashctl version --help")
 	// a command that takes arguments keeps its own count error
 	wantUsageError(t, []string{"endpoint", "show", "acme.demo.bob", "extra"}, "too many arguments", "mashctl endpoint show --help")
 }
@@ -183,7 +194,7 @@ func TestUsageErrorAddressGivenAsAFlag(t *testing.T) {
 		verb := v.words[1]
 		tail := map[string]string{"set": " role=reviewer", "unset": " role"}[verb]
 		hint := "mashctl endpoint " + verb + " " + addr + tail
-		for _, f := range []string{"--endpoint", "--address", "--addr", "--name"} {
+		for _, f := range []string{"--address", "--addr", "--name"} {
 			t.Run(verb+" "+f, func(t *testing.T) {
 				// the address as the next word, inline, and the address given with the other arguments
 				wantUsageError(t, []string{"endpoint", verb, f, addr}, "the address is an argument, not a flag", hint)
@@ -198,7 +209,15 @@ func TestUsageErrorAddressGivenAsAFlag(t *testing.T) {
 	wantUsageError(t, []string{"endpoint", "show", "--color", addr}, "unknown flag --color", "mashctl endpoint show --help")
 	wantUsageError(t, []string{"status", "--address", addr}, "unknown flag --address", "mashctl status --help")
 	wantUsageError(t, []string{"endpoint", "list", "--name", "acme"}, "unknown flag --name", "mashctl endpoint list --help")
-	// a malformed address keeps its text
+	// the global --endpoint is the owner selector, not an address flag: a missing address says so as before
+	if r := confRun(t, "--endpoint=acme.demo.me", "endpoint", "delete"); r.code != 2 || !strings.HasPrefix(r.errs, "error: missing the endpoint address (owner.group.name)\nhint: mashctl endpoint delete --help\n") {
+		t.Errorf("global --endpoint: %d %q", r.code, r.errs)
+	}
+	// a malformed address keeps its text in the positional form only; as a flag the address is not read
+	wantUsageError(t, []string{"endpoint", "show", "--address=bad..addr"}, "the address is an argument, not a flag", "mashctl endpoint show acme.demo.bob")
+	if r := confRun(t, "endpoint", "show", "--endpoint=bad..addr"); r.code != 2 || !strings.HasPrefix(r.errs, "error: missing the endpoint address (owner.group.name)\n") {
+		t.Errorf("--endpoint after the verb: %d %q", r.code, r.errs)
+	}
 	r := confRun(t, "endpoint", "show", "bob")
 	if r.code != 2 || !strings.HasPrefix(r.errs, "error: not an endpoint address (the value is not shown): write owner.group.name,\n  for example acme.demo.bob\nhint: mashctl endpoint show --help\n") {
 		t.Errorf("malformed address: %d %q", r.code, r.errs)
@@ -218,7 +237,13 @@ func TestUsageErrorKeyThatSetCannotTake(t *testing.T) {
 		}
 	}
 	// a long key is cut, and the line fits 80 columns
-	wantUsageError(t, []string{"endpoint", "set", "acme.demo.bob", strings.Repeat("k", 100) + "=1"}, strings.Repeat("k", 40)+"... is not a key you can set", "mashctl endpoint set --help")
+	wantUsageError(t, []string{"endpoint", "set", "acme.demo.bob", strings.Repeat("k", 100) + "=1"}, "not a key you can set", "mashctl endpoint set --help")
+	// a key that is not shaped like a key name is not shown: it may be a value typed in the wrong place
+	wantUsageError(t, []string{"endpoint", "set", "acme.demo.bob", "hun ter2=1"}, "not a key you can set", "mashctl endpoint set --help")
+	wantUsageError(t, []string{"endpoint", "set", "acme.demo.bob", "p@ss=1"}, "not a key you can set", "mashctl endpoint set --help")
+	wantUsageError(t, []string{"endpoint", "unset", "acme.demo.bob", "p@ss"}, "not a key you can unset", "mashctl endpoint unset --help")
+	// a key with a plausible shape is shown, secret or not: keys are not secrets
+	wantUsageError(t, []string{"endpoint", "set", "acme.demo.bob", "hunter2=1"}, "hunter2 is not a key you can set", "mashctl endpoint set --help")
 }
 
 // The shape, for every case above, in one place: no usage error prints a block of usage, a program prefix, or a line

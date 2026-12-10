@@ -96,7 +96,7 @@ func runEndpointDelete(args []string, g cliframe.Global, env func(string) string
 		fmt.Fprint(stdout, endpointDeleteUsage)
 		return 0
 	}
-	in, err := parseEpInputG(endpointDeleteSpec, g, args)
+	in, err := parseEpInput(endpointDeleteSpec, args)
 	if err != nil {
 		return cliframe.ReportFold(stdout, stderr, err, jsonRequested(args))
 	}

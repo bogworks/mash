@@ -284,7 +284,7 @@ func runEndpointCreate(args []string, g cliframe.Global, env func(string) string
 		fmt.Fprint(stdout, endpointCreateUsage)
 		return 0
 	}
-	in, err := parseEpInputG(endpointCreateSpec, g, args)
+	in, err := parseEpInput(endpointCreateSpec, args)
 	if err != nil {
 		return cliframe.ReportFold(stdout, stderr, err, jsonRequested(args, "--out", "--public-key"))
 	}

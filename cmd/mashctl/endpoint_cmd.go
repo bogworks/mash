@@ -106,7 +106,7 @@ func parseEpInput(s epSpec, args []string) (epInput, error) {
 		return in, cliframe.Usagef("missing %s", s.need).WithHint(hint)
 	}
 	if s.max == 0 && len(in.pos) > 0 { // a command that takes no argument: name the one it does not know
-		return in, cliframe.Usagef("unknown argument %s", usageShown(in.pos[0])).WithHint(hint)
+		return in, cliframe.Usagef("unknown argument %q", usageShown(in.pos[0])).WithHint(hint)
 	}
 	if s.max >= 0 && len(in.pos) > s.max {
 		return in, cliframe.Usagef("too many arguments").WithHint(hint)
@@ -126,7 +126,7 @@ func parseEpInput(s epSpec, args []string) (epInput, error) {
 func (s epSpec) takesAddress() bool { return strings.HasPrefix(s.need, "the endpoint address") }
 
 // addressFlags are the options a person who has used another tool tries for the endpoint address.
-var addressFlags = map[string]bool{"--endpoint": true, "--address": true, "--addr": true, "--name": true}
+var addressFlags = map[string]bool{"--address": true, "--addr": true, "--name": true}
 
 // addressTail is what follows the address in the example of a command that needs more than the address.
 var addressTail = map[string]string{"set": " role=reviewer", "unset": " role"}
@@ -139,16 +139,6 @@ func addressIsArgument(s epSpec, given string) error {
 		addr = given
 	}
 	return cliframe.Usagef("the address is an argument, not a flag").WithHint("mashctl endpoint " + s.name + " " + addr + addressTail[s.name])
-}
-
-// parseEpInputG is parseEpInput for a command that also knows the global options: --endpoint is one of them, and
-// given in place of the address it is the address as a flag.
-func parseEpInputG(s epSpec, g cliframe.Global, args []string) (epInput, error) {
-	in, err := parseEpInput(s, args)
-	if err != nil && s.takesAddress() && len(in.pos) == 0 && g.Set["--endpoint"] && strings.HasPrefix(err.Error(), "missing ") {
-		return in, addressIsArgument(s, g.Endpoint)
-	}
-	return in, err
 }
 
 // jsonRequested reports whether args hold a bare --json, so a usage error can be answered in JSON. The value after a
@@ -184,7 +174,7 @@ func runEp(s epSpec, g cliframe.Global, args []string, env func(string) string, 
 		fmt.Fprint(stdout, s.usage)
 		return 0
 	}
-	in, err := parseEpInputG(s, g, args)
+	in, err := parseEpInput(s, args)
 	if err != nil {
 		return cliframe.ReportFold(stdout, stderr, err, jsonRequested(args, s.values...))
 	}

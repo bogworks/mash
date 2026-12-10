@@ -169,7 +169,7 @@ func TestDoctorUsageAndRemovedVerbs(t *testing.T) {
 	for args, want := range map[string]string{
 		"doctor --x":        "error: unknown flag --x\nhint: mashctl doctor --help\n",
 		"doctor --dry-run":  "error: unknown flag --dry-run\nhint: mashctl doctor --help\n",
-		"doctor extra":      "error: unknown argument extra\nhint: mashctl doctor --help\n",
+		"doctor extra":      "error: unknown argument \"extra\"\nhint: mashctl doctor --help\n",
 		"audit":             "error: unknown command \"audit\"\nhint: mashctl --help\n",
 		"issued check":      "error: unknown command \"issued\"\nhint: mashctl --help\n",
 		"issued list":       "error: unknown command \"issued\"\nhint: mashctl --help\n",

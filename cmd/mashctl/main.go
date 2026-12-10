@@ -159,8 +159,9 @@ func verbHint(args []string) string {
 }
 
 // groupArgs reads the arguments of a verb group (endpoint, limits). A --json written between the group and its verb
-// is a global option like any other: it moves to the end, where the verb parses it. With nothing after it the group
-// has no verb, and the answer is JSON.
+// is a global option like any other: it moves to just after the verb, where the verb parses it, so that a flag that
+// needs a value and has none at the end of the line is the one named, not --json. With nothing after it the group has
+// no verb, and the answer is JSON.
 func groupArgs(args []string, g cliframe.Global) ([]string, cliframe.Global) {
 	n := 0
 	for n < len(args) && args[n] == "--json" {
@@ -173,7 +174,12 @@ func groupArgs(args []string, g cliframe.Global) ([]string, cliframe.Global) {
 		g.JSON = true
 		return nil, g
 	}
-	return append(append([]string{}, args[n:]...), "--json"), g
+	rest := args[n:]
+	if len(rest) > 1 && (rest[1] == "-h" || rest[1] == "--help") { // help is read from the first word after the verb
+		return append(append([]string{}, rest...), "--json"), g
+	}
+	out := append([]string{rest[0], "--json"}, rest[1:]...)
+	return out, g
 }
 
 // isEndpointVerb reports whether name is a verb of `mashctl endpoint`.

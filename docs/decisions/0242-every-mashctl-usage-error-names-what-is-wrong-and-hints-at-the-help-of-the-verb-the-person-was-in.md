@@ -44,18 +44,23 @@ two things.
 * A word that is not a verb: `error: unknown command "frob"`, `hint: mashctl --help`; inside a group,
   `hint: mashctl endpoint --help` or `hint: mashctl limits --help`. `mashctl limits frob` says the same instead of
   `mashctl limits takes show or apply`.
-* An argument a command does not take: `error: unknown argument extra` (before: `unknown argument`, or for a verb with
+* An argument a command does not take: `error: unknown argument "extra"`, quoted as `unknown command` is (before: `unknown argument`, or for a verb with
   no argument at all, `too many arguments`).
 * A verb group, or mashctl itself, run with nothing after it: `error: limits needs a verb`, `hint: mashctl limits
   --help` (`error: mashctl needs a verb`, `hint: mashctl --help`). Neither the specification nor an earlier decision
   asks for help in this case, and an error is the shape of every other wrong command line. The usage block is no
   longer printed.
 * `help` is accepted in every group, as `--help` is: `mashctl endpoint help`, `mashctl limits help`.
-* The endpoint address given as a flag (`--endpoint`, `--address`, `--addr`, `--name`) to a command that takes
+* The endpoint address given as a flag (`--address`, `--addr`, `--name`; the global `--endpoint` is the owner selector, and without an address
+  it keeps `error: missing the endpoint address (owner.group.name)`) to a command that takes
   it as an argument: `error: the address is an argument, not a flag`, `hint: mashctl endpoint show acme.demo.bob`,
-  with the address the person gave when it is one, else the example. A malformed address keeps its text.
+  with the address the person gave when it is one, else the example. A malformed address keeps its text only in the
+  positional form.
 * A key `set` or `unset` does not take: `error: bogus is not a key you can set`, `hint: mashctl endpoint set --help`,
   which lists the keys. A label key whose name is not valid adds what a label name is.
+  The key is shown only when it is shaped like a key name (letters, digits, `.`, `_`, `-`, at most 40 characters);
+  anything else is `error: not a key you can set`, since it may be a value typed in the wrong place. A value-shaped
+  word that passes (`hunter2`) is shown: keys are not secrets.
 * A `--json` written between a group and its verb (`mashctl limits --json show`) is a global option like any other,
   and is no longer reported as an unknown flag.
 
