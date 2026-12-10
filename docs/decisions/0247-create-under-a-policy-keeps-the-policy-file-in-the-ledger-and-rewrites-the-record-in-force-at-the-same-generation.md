@@ -54,6 +54,10 @@ Chosen option: the first.
 * Neutral, because the documented limit of 400 endpoints per NATS account is not enforced here. Create keeps working past 400 until the
   account record reaches its fixed 1,024 KiB cap; within 10% of the cap it warns how many more endpoints fit, and at the cap it pushes
   nothing and exits 1 with "the account ... is full; nothing was changed". More endpoints than that need another account.
+* Bad, because a create takes longer the more endpoints the account holds: each create rewrites and pushes the whole account record.
+  Measured on a test deployment (one server, AT-003): 6.5 s per create at 10 endpoints, 6.7 s at 100, 8.1 s at 290 and 10.3 s at 450,
+  with the account record at 141 KB (103 keys) at 100 endpoints and 616 KB (453 keys) at the end. This is a known limit; no
+  mechanism is added for it.
 
 ### Confirmation
 
