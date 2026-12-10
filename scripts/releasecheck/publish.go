@@ -210,6 +210,11 @@ func runPublish(o Options, w world, x string) error {
 			if err := w.Order(x); err != nil {
 				return stepErr(err)
 			}
+			// test (macos) may have turned red while the gates ran (a rerun): re-check before the one irreversible
+			// step (ADR 0245).
+			if err := w.MacOSGate(tag); err != nil {
+				return stepErr(err)
+			}
 			say("publishing %s", tag)
 			if err := w.Publish(tag); err != nil {
 				return stepErr(err) // no verifying SHA256SUMS.sig is a refusal (3); gh failing is not
