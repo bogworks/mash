@@ -38,6 +38,19 @@ INSTALL_BASE="$REPO_URL/releases/latest/download"
 NOT_INSTALLED="mash is not installed: the mash plugin found no mash program. Install it: curl -fsSL $INSTALL_BASE/install.sh | bash"
 HINT="$NOT_INSTALLED"
 
+# Intel Macs are not supported from 0.6.5 (ADR 0256): there is no darwin-amd64 release asset, so the launcher fetches nothing
+# there and says why. A mash built from source and found on PATH still runs when MASH_PLUGIN_REQUIRE_VERIFIED is off.
+INTEL_MAC_MSG="Intel Macs are not supported from 0.6.5. Build mash from source: https://github.com/bogworks/mash/blob/main/docs/install.md#verify-what-you-download"
+intel_mac() {
+  [ "$(uname -s)" = Darwin ] || return 1
+  case "$(uname -m)" in x86_64|amd64) return 0 ;; esac
+  return 1
+}
+if intel_mac; then
+  NOT_INSTALLED="mash is not installed: $INTEL_MAC_MSG"
+  HINT="$NOT_INSTALLED"
+fi
+
 log() { printf '%s\n' "mash launcher: $*" >&2; }
 
 # Why the pinned binary could not be fetched or verified; set by dlfail (and the hook skip), named in the refusal message.
@@ -128,7 +141,9 @@ asset_want() {
     *) FAILWHY="unsupported OS $(uname -s)"; return 1 ;;
   esac
   case "$(uname -m)" in
-    x86_64|amd64) _arch=amd64 ;;
+    x86_64|amd64)
+      [ "$_os" = darwin ] && { FAILWHY="$INTEL_MAC_MSG"; return 1; }
+      _arch=amd64 ;;
     aarch64|arm64) _arch=arm64 ;;
     *) FAILWHY="unsupported architecture $(uname -m)"; return 1 ;;
   esac

@@ -137,14 +137,14 @@ func goodAssetsFor(version string) map[string]string {
 func TestExpectedSums_isSha256sumOutput(t *testing.T) {
 	got := goodSums()
 	lines := strings.Split(strings.TrimSuffix(got, "\n"), "\n")
-	want := []string{"mash-darwin-amd64", "mash-darwin-arm64", "mash-linux-amd64", "mash-linux-arm64",
-		"mashctl-darwin-amd64", "mashctl-darwin-arm64", "mashctl-linux-amd64", "mashctl-linux-arm64",
-		"mash-mail-darwin-amd64", "mash-mail-darwin-arm64", "mash-mail-linux-amd64", "mash-mail-linux-arm64",
+	want := []string{"mash-darwin-arm64", "mash-linux-amd64", "mash-linux-arm64",
+		"mashctl-darwin-arm64", "mashctl-linux-amd64", "mashctl-linux-arm64",
+		"mash-mail-darwin-arm64", "mash-mail-linux-amd64", "mash-mail-linux-arm64",
 		"install.sh", "mash-local-nats-setup.sh",
-		"mash-darwin-amd64.cdx.json", "mash-darwin-arm64.cdx.json", "mash-linux-amd64.cdx.json", "mash-linux-arm64.cdx.json",
-		"mashctl-darwin-amd64.cdx.json", "mashctl-darwin-arm64.cdx.json", "mashctl-linux-amd64.cdx.json", "mashctl-linux-arm64.cdx.json",
-		"mash-mail-darwin-amd64.cdx.json", "mash-mail-darwin-arm64.cdx.json", "mash-mail-linux-amd64.cdx.json", "mash-mail-linux-arm64.cdx.json", ProvenanceName}
-	if len(lines) != 27 {
+		"mash-darwin-arm64.cdx.json", "mash-linux-amd64.cdx.json", "mash-linux-arm64.cdx.json",
+		"mashctl-darwin-arm64.cdx.json", "mashctl-linux-amd64.cdx.json", "mashctl-linux-arm64.cdx.json",
+		"mash-mail-darwin-arm64.cdx.json", "mash-mail-linux-amd64.cdx.json", "mash-mail-linux-arm64.cdx.json", ProvenanceName}
+	if len(lines) != 21 {
 		t.Fatalf("%q", got)
 	}
 	for i, ln := range lines {
@@ -180,14 +180,14 @@ func TestCheckAssets(t *testing.T) {
 			delete(m, "mash-linux-amd64")
 		}), "mash-linux-amd64 is missing"},
 		"truncated sums": {mutate(func(m map[string]string) {
-			m[SumsName] = "sha256:" + sha([]byte(goodSums()[:12*(64+2)+4*len("mash-linux-amd64")+4*len("mashctl-linux-amd64")+4*len("mash-mail-linux-amd64")]))
+			m[SumsName] = "sha256:" + sha([]byte(goodSums()[:9*(64+2)+3*len("mash-linux-amd64")+3*len("mashctl-linux-amd64")+3*len("mash-mail-linux-amd64")]))
 		}), "SHA256SUMS has digest"},
 		"missing mashctl binary":   {mutate(func(m map[string]string) { delete(m, "mashctl-linux-arm64") }), "mashctl-linux-arm64 is missing"},
 		"substituted mashctl":      {mutate(func(m map[string]string) { m["mashctl-darwin-arm64"] = "sha256:" + strings.Repeat("0", 64) }), "mashctl-darwin-arm64 has digest"},
-		"missing mashctl sbom":     {mutate(func(m map[string]string) { delete(m, "mashctl-darwin-amd64.cdx.json") }), "mashctl-darwin-amd64.cdx.json is missing"},
+		"missing mashctl sbom":     {mutate(func(m map[string]string) { delete(m, "mashctl-darwin-arm64.cdx.json") }), "mashctl-darwin-arm64.cdx.json is missing"},
 		"missing mash-mail binary": {mutate(func(m map[string]string) { delete(m, "mash-mail-linux-arm64") }), "mash-mail-linux-arm64 is missing"},
 		"substituted mash-mail":    {mutate(func(m map[string]string) { m["mash-mail-darwin-arm64"] = "sha256:" + strings.Repeat("0", 64) }), "mash-mail-darwin-arm64 has digest"},
-		"missing mash-mail sbom":   {mutate(func(m map[string]string) { delete(m, "mash-mail-darwin-amd64.cdx.json") }), "mash-mail-darwin-amd64.cdx.json is missing"},
+		"missing mash-mail sbom":   {mutate(func(m map[string]string) { delete(m, "mash-mail-darwin-arm64.cdx.json") }), "mash-mail-darwin-arm64.cdx.json is missing"},
 		"mashctl missing from the sums": {mutate(func(m map[string]string) {
 			h := hashes()
 			delete(h, Binary{"mashctl", Target{"linux", "amd64"}})
@@ -311,25 +311,25 @@ func TestCheckAssets_keyless(t *testing.T) {
 	}
 }
 
-// A release carries mash, mashctl (ADR 0148) and mash-mail for every target: twelve binaries and twelve SBOMs.
+// A release carries mash, mashctl (ADR 0148) and mash-mail for every target: nine binaries and nine SBOMs.
 func TestBinaries_areMashMashctlAndMashMailForEveryTarget(t *testing.T) {
 	var got []string
 	for _, b := range Binaries() {
 		got = append(got, b.AssetName())
 	}
-	want := []string{"mash-darwin-amd64", "mash-darwin-arm64", "mash-linux-amd64", "mash-linux-arm64",
-		"mashctl-darwin-amd64", "mashctl-darwin-arm64", "mashctl-linux-amd64", "mashctl-linux-arm64",
-		"mash-mail-darwin-amd64", "mash-mail-darwin-arm64", "mash-mail-linux-amd64", "mash-mail-linux-arm64"}
+	want := []string{"mash-darwin-arm64", "mash-linux-amd64", "mash-linux-arm64",
+		"mashctl-darwin-arm64", "mashctl-linux-amd64", "mashctl-linux-arm64",
+		"mash-mail-darwin-arm64", "mash-mail-linux-amd64", "mash-mail-linux-arm64"}
 	if strings.Join(got, " ") != strings.Join(want, " ") {
 		t.Fatalf("binaries %v, want %v", got, want)
 	}
-	if n := Targets[0].CtlAssetName(); n != "mashctl-darwin-amd64" {
+	if n := Targets[0].CtlAssetName(); n != "mashctl-darwin-arm64" {
 		t.Errorf("CtlAssetName %q", n)
 	}
-	if n := Targets[0].MailAssetName(); n != "mash-mail-darwin-amd64" {
+	if n := Targets[0].MailAssetName(); n != "mash-mail-darwin-arm64" {
 		t.Errorf("MailAssetName %q", n)
 	}
-	if n := len(CIAssetNames(current)); n != 15 { // two scripts, twelve SBOMs and the provenance
+	if n := len(CIAssetNames(current)); n != 12 { // two scripts, nine SBOMs and the provenance
 		t.Errorf("%d CI assets", n)
 	}
 }
@@ -348,12 +348,12 @@ func TestPrograms_includeMashMail(t *testing.T) {
 	if n != len(Targets) {
 		t.Errorf("%d mash-mail binaries, want %d", n, len(Targets))
 	}
-	if len(Binaries()) != 12 {
-		t.Errorf("%d binaries, want 12", len(Binaries()))
+	if len(Binaries()) != 9 {
+		t.Errorf("%d binaries, want 9", len(Binaries()))
 	}
 	// The upgrade proof covers only the programs an earlier release carried.
-	if got := len(UpgradeBinaries()); got != 8 {
-		t.Errorf("%d upgrade binaries, want 8", got)
+	if got := len(UpgradeBinaries()); got != 6 {
+		t.Errorf("%d upgrade binaries, want 6", got)
 	}
 }
 
@@ -370,8 +370,8 @@ func TestScripts_areListedAfterTheBinariesAndHeldToTheRepository(t *testing.T) {
 		t.Fatalf("scripts %q", got)
 	}
 	lines := strings.Split(goodSums(), "\n")
-	if !strings.HasSuffix(lines[12], "  install.sh") || !strings.HasSuffix(lines[13], "  mash-local-nats-setup.sh") || !strings.HasSuffix(lines[14], "  mash-darwin-amd64.cdx.json") {
-		t.Errorf("the scripts are not lines 13 and 14:\n%s", goodSums())
+	if !strings.HasSuffix(lines[9], "  install.sh") || !strings.HasSuffix(lines[10], "  mash-local-nats-setup.sh") || !strings.HasSuffix(lines[11], "  mash-darwin-arm64.cdx.json") {
+		t.Errorf("the scripts are not lines 10 and 11:\n%s", goodSums())
 	}
 	content := map[string][]byte{"install.sh": []byte("a\n"), "mash-local-nats-setup.sh": []byte("b\n")}
 	have := map[string]string{"install.sh": "sha256:" + sha(content["install.sh"]), "mash-local-nats-setup.sh": "sha256:" + sha(content["mash-local-nats-setup.sh"])}
@@ -407,21 +407,21 @@ func TestScriptNamesFor(t *testing.T) {
 // Releases up to 0.5.9 carry the 0.5.5 migration script as a third script (ADR 0152); a published one is still re-verified.
 func TestLegacyReleases_carryThreeScripts(t *testing.T) {
 	for _, v := range []string{"0.5.9", "0.5.8", "0.5.5", "0.5.0"} {
-		if n := len(CIAssetNames(v)); n != 16 { // three scripts, twelve SBOMs and the provenance
+		if n := len(CIAssetNames(v)); n != 13 { // three scripts, nine SBOMs and the provenance
 			t.Errorf("%s: %d CI assets", v, n)
 		}
 		sums := goodSumsFor(v)
 		lines := strings.Split(strings.TrimSuffix(sums, "\n"), "\n")
-		if len(lines) != 28 {
+		if len(lines) != 22 {
 			t.Fatalf("%s: %d lines:\n%s", v, len(lines), sums)
 		}
-		for i, suffix := range []string{"  install.sh", "  mash-local-nats-setup.sh", "  mash-migrate-0.5.5.sh", "  mash-darwin-amd64.cdx.json"} {
-			if !strings.HasSuffix(lines[12+i], suffix) {
-				t.Errorf("%s: line %d is not %s:\n%s", v, 13+i, suffix, sums)
+		for i, suffix := range []string{"  install.sh", "  mash-local-nats-setup.sh", "  mash-migrate-0.5.5.sh", "  mash-darwin-arm64.cdx.json"} {
+			if !strings.HasSuffix(lines[9+i], suffix) {
+				t.Errorf("%s: line %d is not %s:\n%s", v, 10+i, suffix, sums)
 			}
 		}
 		kl := ExpectedSums(v, hashes(), ciHashesFor(v), true)
-		if kll := strings.Split(strings.TrimSuffix(kl, "\n"), "\n"); len(kll) != 27 || strings.Contains(kl, ProvenanceName) {
+		if kll := strings.Split(strings.TrimSuffix(kl, "\n"), "\n"); len(kll) != 21 || strings.Contains(kl, ProvenanceName) {
 			t.Errorf("%s: keyless sums have %d lines:\n%s", v, len(kll), kl)
 		}
 		if err := CheckAssets(v, goodAssetsFor(v), hashes(), false); err != nil {
@@ -456,11 +456,11 @@ func TestLegacyReleases_carryThreeScripts(t *testing.T) {
 
 func TestCurrentReleases_carryTwoScripts(t *testing.T) {
 	for _, v := range []string{"0.5.10", "", "nonsense"} {
-		if n := len(CIAssetNames(v)); n != 15 {
+		if n := len(CIAssetNames(v)); n != 12 {
 			t.Errorf("%q: %d CI assets", v, n)
 		}
 		m := goodAssetsFor(v)
-		if len(m) != 28 { // twelve binaries, two scripts, twelve SBOMs, the provenance and SHA256SUMS
+		if len(m) != 22 { // nine binaries, two scripts, nine SBOMs, the provenance and SHA256SUMS
 			t.Errorf("%q: %d assets", v, len(m))
 		}
 		m["mash-migrate-0.5.5.sh"] = "sha256:" + strings.Repeat("9", 64)

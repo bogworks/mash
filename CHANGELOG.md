@@ -8,11 +8,11 @@ All notable user-facing changes to mash are recorded here. The format follows [K
 
 ### Summary
 
-**mash 0.6.5 is a quality release: every test job passes, macOS included.** The one change a person sees is on a Mac. When the server's certificate is not trusted, the error now says how to fix it: set `ca` in the setup file, or `MASH_CA`, to the PEM file of the CA that signed the server's certificate, as it already did on Linux. A release is also no longer published while its macOS tests have failed. Nothing changes in your endpoints, keys or mail, and nothing in it needs a change from you. Every download has a build attestation and the release tag is signed; verify them before you run anything. Known limits are listed under Known issues in the release notes.
+**mash 0.6.5 is a quality release: every test job passes, macOS included. It is also the first release with no download for Intel Macs; Apple silicon Macs and Linux are unchanged.** The one change a person sees is on a Mac. When the server's certificate is not trusted, the error now says how to fix it: set `ca` in the setup file, or `MASH_CA`, to the PEM file of the CA that signed the server's certificate, as it already did on Linux. A release is also no longer published while its macOS tests have failed. Nothing changes in your endpoints, keys or mail, and nothing in it needs a change from you. Every download has a build attestation and the release tag is signed; verify them before you run anything. Known limits are listed under Known issues in the release notes.
 
 ### Upgrading
 
-Nothing to do. There are no endpoint, key or mail changes. When you next install, install `mash`, `mashctl` and `mash-mail` 0.6.5 from the same release with the README's install steps, update the `mash` plugin with `claude plugin update mash@mash`, and restart each Claude Code session, because an open session keeps running the version it started with. The full steps are on the [compatibility page](https://github.com/bogworks/mash/blob/v0.6.5/docs/compatibility.md#upgrading-from-064-to-065).
+On an Intel Mac there is no 0.6.5 download: keep 0.6.4, or build from source. Everywhere else, nothing to do. There are no endpoint, key or mail changes. When you next install, install `mash`, `mashctl` and `mash-mail` 0.6.5 from the same release with the README's install steps, update the `mash` plugin with `claude plugin update mash@mash`, and restart each Claude Code session, because an open session keeps running the version it started with. The full steps are on the [compatibility page](https://github.com/bogworks/mash/blob/v0.6.5/docs/compatibility.md#upgrading-from-064-to-065).
 
 ### Changed
 
