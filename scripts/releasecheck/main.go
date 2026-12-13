@@ -1228,7 +1228,7 @@ func previousPublished(o Options, x string, tags []string) (string, bool, error)
 
 // earlierReleases refuses a release while any earlier vN.N.N tag of the release repository has a release that is a
 // draft or missing (v0.2.8 and v0.2.9 were tagged and never published, and v0.2.10 shipped) unless X's skippedReleases
-// lists it with a reason. Pre-release and non-semver tags are not releases; every offender is named.
+// lists it with a reason. A published tag must not be skipped. Pre-release and non-semver tags are not releases; every offender is named.
 func earlierReleases(o Options, x string) error {
 	tags, err := remoteTags(o)
 	if err != nil {
@@ -1264,8 +1264,11 @@ func earlierReleases(o Options, x string) error {
 		b, _ := parseSemver(earlier[j])
 		return semverLess(a, b)
 	})
-	var bad []string
+	var bad, stale []string
 	for _, t := range earlier {
+		if published[t] && skipped[t] {
+			stale = append(stale, t)
+		}
 		if !published[t] && !skipped[t] {
 			state := "has no release"
 			if _, drafted := published[t]; drafted {
@@ -1277,10 +1280,14 @@ func earlierReleases(o Options, x string) error {
 			bad = append(bad, t+" "+state)
 		}
 	}
+	var problems []error
 	if len(bad) > 0 {
-		return fmt.Errorf("earlier tags are not released: %s: publish it (gh release edit <tag> --draft=false) or record it in %s with a reason", strings.Join(bad, ", "), skippedReleases)
+		problems = append(problems, fmt.Errorf("earlier tags are not released: %s: publish it (gh release edit <tag> --draft=false) or record it in %s with a reason", strings.Join(bad, ", "), skippedReleases))
 	}
-	return nil
+	if len(stale) > 0 {
+		problems = append(problems, fmt.Errorf("remove published tags from %s: %s", skippedReleases, strings.Join(stale, ", ")))
+	}
+	return errors.Join(problems...)
 }
 
 // pluginCompat runs the plugin of X (its hooks.json and .mcp.json as committed) against the candidate's binary and the

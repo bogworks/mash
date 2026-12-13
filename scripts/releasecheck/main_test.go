@@ -1629,6 +1629,17 @@ func TestCheck_earlierReleasesMustBePublishedOrRecordedAsSkipped(t *testing.T) {
 	}
 }
 
+func TestEarlierReleasesRejectsPublishedSkip(t *testing.T) {
+	f := newFixture(t)
+	withEarlierTags(t, f, "v0.0.8", "v0.0.9")
+	f.setReleases(map[string]bool{"v0.0.9": false})
+	commitSkipped(t, f, "v0.0.8 never published\nv0.0.9 superseded\n")
+	err := earlierReleases(f.o, f.o.X)
+	if err == nil || !strings.Contains(err.Error(), "v0.0.9") || !strings.Contains(err.Error(), skippedReleases) || strings.Contains(err.Error(), "v0.0.8") {
+		t.Fatalf("want a refusal naming only the published skip v0.0.9 and %s, got %v", skippedReleases, err)
+	}
+}
+
 func TestCheck_earlierReleasesReadAtTheCandidateNotTheCheckout(t *testing.T) {
 	f := newFixture(t)
 	withEarlierTags(t, f, "v0.0.8")
