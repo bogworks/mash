@@ -744,6 +744,14 @@ check "intel mac, cache present, serve: exits non-zero" test "$RC" != 0
 check "intel mac, cache present, serve: exactly the refusal line" eq "$(cat "$T/err")" "Intel Macs are not supported from 0.6.5. Build mash from source: https://github.com/bogworks/mash/blob/main/docs/install.md#verify-what-you-download"
 check "intel mac, cache present, serve: no cache log" eq "$(grep -c 'cached' "$T/err")" 0
 
+# Intel Mac, SessionStart (__prefetch): the same line on stdout, with and without an older mash on PATH
+mkdir -p "$T/intelpath"; printf '#!/bin/sh\necho old\n' > "$T/intelpath/mash"; chmod +x "$T/intelpath/mash"
+CLAUDE_PLUGIN_DATA="$T/intels" PATH="$FU:$T/intelpath:$BASEPATH" sh "$P/scripts/mash" __prefetch > "$T/out" 2> "$T/err"; RC=$?
+check "intel mac, older mash on PATH, SessionStart: exits 0" eq "$RC" 0
+check "intel mac, older mash on PATH, SessionStart: the Intel line" eq "$(cat "$T/out")" "Intel Macs are not supported from 0.6.5. Build mash from source: https://github.com/bogworks/mash/blob/main/docs/install.md#verify-what-you-download"
+CLAUDE_PLUGIN_DATA="$T/intels" PATH="$FU:$BASEPATH" sh "$P/scripts/mash" __prefetch > "$T/out" 2> "$T/err"
+check "intel mac, no mash, SessionStart: not installed, with the Intel line" eq "$(cat "$T/out")" "mash is not installed: Intel Macs are not supported from 0.6.5. Build mash from source: https://github.com/bogworks/mash/blob/main/docs/install.md#verify-what-you-download"
+
 # Rosetta on Apple silicon: uname says x86_64 but sysctl.proc_translated is 1, so it is not refused
 printf '#!/bin/sh\necho 1\n' > "$FU/sysctl"; chmod +x "$FU/sysctl"
 CLAUDE_PLUGIN_DATA="$T/rosetta" PATH="$FU:$BASEPATH" MASH_RELEASE_BASE="$NOREL" sh "$P/scripts/mash" hello > "$T/out" 2> "$T/err"; RC=$?
