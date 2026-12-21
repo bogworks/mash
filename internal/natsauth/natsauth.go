@@ -15,6 +15,8 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nats.go"
@@ -132,8 +134,12 @@ func TLSHint(err error) error {
 	var host x509.HostnameError
 	msg := err.Error()
 	switch {
-	case errors.As(err, &host), strings.Contains(msg, "x509: certificate is valid for"), strings.Contains(msg, "x509: certificate is not valid for any names"):
-		// the CA is trusted; the name in the server setting is not one the certificate lists, so "ca" would not help
+	case errors.As(err, &host), strings.Contains(msg, "x509: certificate is valid for"), strings.Contains(msg, "x509: certificate is not valid for any names"),
+		strings.Contains(msg, "x509: cannot validate certificate for"):
+		// Go checks the name before the chain, so the CA may be trusted or not: the advice is conditional on this being the server expected
+		if h, covered, ok := certName(err); ok {
+			return &CertNameError{Host: h, Covered: covered, Err: err, noIPs: len(covered) == 0 && !errors.As(err, &host) && strings.Contains(msg, "any IP SANs")}
+		}
 		return fmt.Errorf("%w (the name or address in the server setting must be one the server's certificate lists: use that name, or give the server a certificate that lists this one)", err)
 	case errors.As(err, &unknown), strings.Contains(msg, "unknown authority"),
 		// On macOS Go verifies through the platform, which returns an untyped error, not UnknownAuthorityError:
@@ -145,6 +151,94 @@ func TLSHint(err error) error {
 		return fmt.Errorf("%w (the server refused the client certificate or requires one: set tls_cert and tls_key, or MASH_TLS_CERT and MASH_TLS_KEY, to a certificate the server's CA signed)", err)
 	}
 	return err
+}
+
+// CertNameError is a connect failure because the server's certificate does not cover the name the client dialed (the
+// CA may or may not be trusted: Go checks the name first). Its text is one short sentence that says what the certificate covers and what to do; Err, the
+// error from the TLS library, stays reachable with errors.Unwrap.
+type CertNameError struct {
+	Host    string   // the name or address the client dialed
+	Covered []string // the names and addresses the certificate lists; none when it lists none or the error did not say
+	Err     error
+	noIPs   bool // the certificate has no IP address at all (Go's third text says no more)
+}
+
+func (e *CertNameError) Unwrap() error { return e.Err }
+
+func (e *CertNameError) Error() string {
+	var has string
+	switch {
+	case len(e.Covered) == 0 && e.noIPs:
+		has = "it lists no IP addresses"
+	case len(e.Covered) == 0:
+		has = "it lists no names"
+	default:
+		list := make([]string, len(e.Covered))
+		for i, c := range e.Covered {
+			list[i] = printable(c) // a server chose these names: no control character reaches a terminal
+		}
+		more := ""
+		if len(list) > 4 {
+			more, list = fmt.Sprintf(", and %d more", len(list)-4), list[:4]
+		}
+		has = "it covers " + strings.Join(list, ", ") + more
+	}
+	host := e.Host // %q below escapes it
+	return fmt.Sprintf("the server's certificate does not cover %q (%s): if this is the server you expect, dial a name it covers, or reissue the certificate to include %q", host, has, host)
+}
+
+// printable is s with every control character and invalid byte shown as a visible escape (\x1b, \u0085).
+func printable(s string) string {
+	var b strings.Builder
+	for i, r := range s {
+		switch {
+		case r == utf8.RuneError && !utf8.ValidString(s[i:i+1]):
+			fmt.Fprintf(&b, "\\x%02x", s[i])
+		case unicode.IsControl(r):
+			fmt.Fprintf(&b, "\\u%04x", r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// certName finds the dialed name and the names the certificate lists in a name-mismatch error: from the
+// x509.HostnameError when there is one, else from the text of Go's three messages. ok is false when the error is none
+// of them or names no host.
+func certName(err error) (host string, covered []string, ok bool) {
+	var he x509.HostnameError
+	if errors.As(err, &he) && he.Host != "" && he.Certificate != nil {
+		covered = append(covered, he.Certificate.DNSNames...)
+		for _, ip := range he.Certificate.IPAddresses {
+			covered = append(covered, ip.String())
+		}
+		return he.Host, covered, true
+	}
+	msg := err.Error()
+	word := func(s string) string { // the name is the first word, up to a space or a closing parenthesis
+		if i := strings.IndexAny(s, " )"); i >= 0 {
+			s = s[:i]
+		}
+		return s
+	}
+	if _, rest, found := strings.Cut(msg, "x509: certificate is valid for "); found {
+		list, tail, found := strings.Cut(rest, ", not ")
+		if h := word(tail); found && h != "" {
+			return h, strings.Split(list, ", "), true
+		}
+	}
+	if _, rest, found := strings.Cut(msg, "x509: certificate is not valid for any names, but wanted to match "); found {
+		if h := word(rest); h != "" {
+			return h, nil, true
+		}
+	}
+	if _, rest, found := strings.Cut(msg, "x509: cannot validate certificate for "); found {
+		if h := word(rest); h != "" && strings.Contains(rest, "doesn't contain any IP SANs") {
+			return h, nil, true
+		}
+	}
+	return "", nil, false
 }
 
 const noServersHint = "(check MASH_SERVER and that at least one listed server is up)"
