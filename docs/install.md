@@ -114,7 +114,9 @@ Mail needs those hooks to run. They do not run with `disableAllHooks: true` in a
   MASH_ENDPOINT=alice.dev.design claude --name alice.dev.design --channels plugin:mash@mash
   ```
 
-- **Neither.** Start the session without a channel flag. Mail arrives at the next prompt or tool call and an idle session is not woken.
+- **A setup token supplied through `apiKeyHelper`.** If the session signs in with a token from `claude setup-token` that `apiKeyHelper` hands to Claude Code, the wake may not work, whichever flag you use: `mash serve` writes it, and Claude Code starts no turn. Observed on Claude Code 2.1.319 and 2.1.326 (not tested on 2.1.354); a session that also had a full claude.ai login underneath still woke. A Console API key was not tested ([known issue #2590](https://github.com/bogworks/mash/issues/2590)). Mail still arrives at the next prompt or tool call. `/status` in Claude Code shows which sign-in is active.
+
+- **No channel.** Start the session without a channel flag. Mail arrives at the next prompt or tool call and an idle session is not woken.
 
 `--name` puts the address in the prompt box and the terminal title, so you can tell who you are talking to; `/rename alice.dev.design` does the same for a session already open. The setup skill writes one command per agent with the right flags inside, so you type one word per session. Without a channel, hooks still deliver mail ([Hook delivery](operations.md)).
 
