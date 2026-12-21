@@ -200,8 +200,11 @@ main() {
     *) arch=$uname_m ;;
     esac
     os=$uname_s
+    # Intel Macs are not supported from 0.6.5 (ADR 0256): there is no darwin-amd64 release asset, so nothing is fetched.
+    [ "$os/$arch" != darwin/amd64 ] ||
+        die "Intel Macs are not supported from 0.6.5. Build mash from source: https://github.com/bogworks/mash/blob/main/docs/install.md#verify-what-you-download"
     case "$os/$arch" in
-    linux/amd64 | linux/arm64 | darwin/amd64 | darwin/arm64) ;;
+    linux/amd64 | linux/arm64 | darwin/arm64) ;;
     *) die "$os/$arch is not a platform mash is built for" ;;
     esac
 

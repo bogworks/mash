@@ -95,11 +95,11 @@ func TestDescribeLinked(t *testing.T) {
 		t.Errorf("clean: got %q", got)
 	}
 	got := describeLinked([]targetLinks{
-		{"darwin/amd64", []string{"internal/policyapply"}},
 		{"darwin/arm64", []string{"internal/listset", "internal/policyapply"}},
 		{"linux/amd64", nil},
+		{"linux/arm64", []string{"internal/policyapply"}},
 	})
-	want := "internal/listset (darwin/arm64), internal/policyapply (darwin/amd64, darwin/arm64)"
+	want := "internal/listset (darwin/arm64), internal/policyapply (darwin/arm64, linux/arm64)"
 	if got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}

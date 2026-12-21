@@ -353,6 +353,19 @@ func TestInstallSh_refusesAnUnsupportedPlatform(t *testing.T) {
 	}
 }
 
+func TestInstallSh_refusesAnIntelMac(t *testing.T) {
+	rel, _, _ := fakeRelease(t)
+	tools := installTools(t, map[string]string{"uname": "case \"$1\" in -s) echo Darwin;; -m) echo x86_64;; esac\n"})
+	r := runInstall(t, rel, tools)
+	if r.err == nil || !strings.Contains(r.out, "Intel Macs are not supported from 0.6.5. Build mash from source:") {
+		t.Errorf("want the Intel Mac refusal, got err=%v\n%s", r.err, r.out)
+	}
+	if strings.Contains(r.out, "is not a platform mash is built for") {
+		t.Errorf("the Intel Mac refusal must be the plain one:\n%s", r.out)
+	}
+	assertNothingInstalled(t, r.dest)
+}
+
 func TestInstallSh_mapsMachineNames(t *testing.T) {
 	goos, goarch := hostPlatform(t)
 	machine := map[string]string{"amd64": "x86_64", "arm64": "aarch64"}[goarch]
