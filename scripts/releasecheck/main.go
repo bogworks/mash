@@ -1190,22 +1190,11 @@ func orderAbove(version string, releases []releaseRow) error {
 // skippedAt reads skippedReleases at x: the tags recorded with a reason, and the tags whose line has none (those do not
 // count as skipped). A file that is absent records nothing.
 func skippedAt(o Options, x string) (skipped map[string]bool, noReason []string, err error) {
-	skipped = map[string]bool{}
 	body, has, err := fileAt(o.Repo, x, skippedReleases)
 	if err != nil || !has {
-		return skipped, nil, err
+		return map[string]bool{}, nil, err
 	}
-	for _, line := range strings.Split(body, "\n") {
-		f := strings.Fields(line)
-		if len(f) == 0 || strings.HasPrefix(f[0], "#") {
-			continue
-		}
-		if len(f) < 2 {
-			noReason = append(noReason, f[0])
-			continue
-		}
-		skipped[f[0]] = true
-	}
+	skipped, noReason = release.ParseSkipped(body)
 	return skipped, noReason, nil
 }
 
