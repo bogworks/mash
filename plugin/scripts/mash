@@ -336,7 +336,8 @@ resolve() {
 # Intel Mac (before any cache check, so the output is the one line): one plain line, nothing downloaded, nothing else tried (ADR 0256). MASH_BIN still overrides.
 if [ -z "${MASH_BIN:-}" ] && intel_mac; then
   if [ "$PREFETCH" = 1 ]; then
-    path_mash >/dev/null || printf '%s\n' "$NOT_INSTALLED"
+    # An older mash on PATH does not change that serve refuses, so SessionStart says why.
+    if path_mash >/dev/null; then printf '%s\n' "$INTEL_MAC_MSG"; else printf '%s\n' "$NOT_INSTALLED"; fi
     exit 0
   fi
   printf '%s\n' "$INTEL_MAC_MSG" >&2
