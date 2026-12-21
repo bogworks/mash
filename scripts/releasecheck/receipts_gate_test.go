@@ -81,13 +81,13 @@ func TestReceiptsGate_0510WithReceipts(t *testing.T) {
 
 func TestReceiptsGate_0510EveryProblemIsReported(t *testing.T) {
 	exp := receiptExpected()
-	rs := validReceipts(exp, lineAT011)[:2] // two platforms of four
+	rs := validReceipts(exp, lineAT011)[:2] // two of the three platforms
 	_, err := runStep(gateOptions("0.5.10", writeReceipts(t, rs), exp))
 	if err == nil || exitCode(err) != 3 {
 		t.Fatalf("exit %d, err %v; want a refusal", exitCode(err), err)
 	}
-	if n := strings.Count(err.Error(), "AT-011 "); n != 4 { // mash and mashctl on each of the two missing platforms
-		t.Fatalf("%d AT-011 problems, want 4:\n%v", n, err)
+	if n := strings.Count(err.Error(), "AT-011 "); n != 2 { // mash and mashctl on the one missing platform
+		t.Fatalf("%d AT-011 problems, want 2:\n%v", n, err)
 	}
 }
 
@@ -138,8 +138,8 @@ func TestReceiptsGate_0600RefusesWhatIsShort(t *testing.T) {
 
 	// AT-011 only: the line needs AT-012 as well.
 	_, err = runStep(gateOptions("0.6.0", writeReceipts(t, validReceipts(exp, lineAT011)), exp))
-	if err == nil || exitCode(err) != 3 || strings.Count(err.Error(), "AT-012 ") != 4 {
-		t.Fatalf("no AT-012: exit %d, err %v; want a refusal naming all four platforms", exitCode(err), err)
+	if err == nil || exitCode(err) != 3 || strings.Count(err.Error(), "AT-012 ") != 3 {
+		t.Fatalf("no AT-012: exit %d, err %v; want a refusal naming all three platforms", exitCode(err), err)
 	}
 
 	// AT-012 that ran other binaries than the gate's.
@@ -319,7 +319,7 @@ func TestReceiptsGate_realExpected(t *testing.T) {
 	if ps := exp.validate(lineSwitchOn); len(ps) > 0 {
 		t.Fatalf("the computed Expected is not complete: %v", ps)
 	}
-	if exp.Commit != x || len(exp.Platforms) != 4 || len(exp.Executables) != 12 || len(exp.Prior) != 8 {
+	if exp.Commit != x || len(exp.Platforms) != 3 || len(exp.Executables) != 9 || len(exp.Prior) != 6 {
 		t.Fatalf("commit %s platforms %d executables %d prior %d", exp.Commit, len(exp.Platforms), len(exp.Executables), len(exp.Prior))
 	}
 	if exp.PrevVersion != "0.0.9" || exp.OlderVersion != "0.0.9" || exp.NewerVersion != f.o.Version {
