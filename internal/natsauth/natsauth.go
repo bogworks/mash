@@ -15,6 +15,8 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nats.go"
@@ -171,14 +173,34 @@ func (e *CertNameError) Error() string {
 	case len(e.Covered) == 0:
 		has = "it lists no names"
 	default:
-		list := e.Covered
+		list := make([]string, len(e.Covered))
+		for i, c := range e.Covered {
+			list[i] = printable(c) // a server chose these names: no control character reaches a terminal
+		}
 		more := ""
 		if len(list) > 4 {
 			more, list = fmt.Sprintf(", and %d more", len(list)-4), list[:4]
 		}
 		has = "it covers " + strings.Join(list, ", ") + more
 	}
-	return fmt.Sprintf("the server's certificate does not cover %q (%s): dial a name it covers, or reissue the certificate to include %q", e.Host, has, e.Host)
+	host := e.Host // %q below escapes it
+	return fmt.Sprintf("the server's certificate does not cover %q (%s): dial a name it covers, or reissue the certificate to include %q", host, has, host)
+}
+
+// printable is s with every control character and invalid byte shown as a visible escape (\x1b, \u0085).
+func printable(s string) string {
+	var b strings.Builder
+	for i, r := range s {
+		switch {
+		case r == utf8.RuneError && !utf8.ValidString(s[i:i+1]):
+			fmt.Fprintf(&b, "\\x%02x", s[i])
+		case unicode.IsControl(r):
+			fmt.Fprintf(&b, "\\u%04x", r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 // certName finds the dialed name and the names the certificate lists in a name-mismatch error: from the

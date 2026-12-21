@@ -314,3 +314,16 @@ func TestNoServersHint(t *testing.T) {
 		t.Error("another error must pass through unchanged")
 	}
 }
+
+func TestCertNameErrorEscapesControlCharacters(t *testing.T) {
+	e := &natsauth.CertNameError{Host: "h\x1b[2J", Covered: []string{"a\x1b]0;pwn\x07.test", "b\x85.test"}, Err: errors.New("x509")}
+	got := e.Error()
+	for _, r := range got {
+		if r < 0x20 || (r >= 0x7f && r < 0xa0) {
+			t.Fatalf("control character %U reached the text: %q", r, got)
+		}
+	}
+	if !strings.Contains(got, `a\u001b]0;pwn\u0007.test`) {
+		t.Errorf("covered name not escaped visibly: %q", got)
+	}
+}
