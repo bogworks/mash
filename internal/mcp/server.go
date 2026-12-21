@@ -70,6 +70,10 @@ type Server struct {
 
 	notified   atomic.Int64 // channel notifications written
 	notifiedAt atomic.Int64 // unix nanoseconds of the last one
+
+	// OnNotify, when set before Run, is called after each channel notification is written, with the count so far and
+	// when the last was. It must not block: Notify's caller waits for it.
+	OnNotify func(n int64, at time.Time)
 }
 
 // ClientInfo is the name and version the client sent in its initialize request; both are empty before one is seen.
@@ -248,8 +252,12 @@ func (s *Server) Notify(content string, meta map[string]string) error {
 	}
 	err := s.write(map[string]any{"jsonrpc": "2.0", "method": "notifications/claude/channel", "params": params})
 	if err == nil {
-		s.notified.Add(1)
-		s.notifiedAt.Store(time.Now().UnixNano())
+		now := time.Now()
+		s.notifiedAt.Store(now.UnixNano())
+		n := s.notified.Add(1)
+		if s.OnNotify != nil {
+			s.OnNotify(n, now)
+		}
 	}
 	return err
 }

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/bogworks/mash/internal/cliframe"
@@ -63,6 +64,26 @@ func storedMailNotChecked(dir string) string { return "not checked: " + dir + " 
 // the exit status.
 func StoredMailCheck(dir string) HealthCheck {
 	return HealthCheck{Name: CheckStoredMail, State: CheckSkip, Detail: storedMailNotChecked(dir), Fix: StoredMailFix}
+}
+
+// ChannelWakesCheck is doctor's channel row: the same facts as status --detail's channel wakes line. It is always ok.
+func ChannelWakesCheck(s *SessionState) HealthCheck {
+	return HealthCheck{Name: CheckWakes, State: CheckOK, Detail: "wakes sent: " + s.channelWakes()}
+}
+
+// ChannelWakesLine is the line of status --detail (and the wakes row of doctor) on the channel notifications serve wrote:
+// "channel wakes sent: 12, last 2026-12-21 20:28 UTC", or "channel wakes sent: none since this session started".
+func (s SessionState) ChannelWakesLine() string { return "channel wakes sent: " + s.channelWakes() }
+
+func (s SessionState) channelWakes() string {
+	if s.ChannelWrites == 0 || s.LastChannelWrite == nil {
+		return "none since this session started"
+	}
+	last := *s.LastChannelWrite
+	if t, err := time.Parse(time.RFC3339, last); err == nil {
+		last = t.UTC().Format("2006-01-02 15:04") + " UTC"
+	}
+	return fmt.Sprintf("%d, last %s", s.ChannelWrites, last)
 }
 
 // storedMailLine is the stored mail row of status --detail ("" when the scan is not skipped).
@@ -184,6 +205,8 @@ const (
 	// CheckDelivery is whether mail that arrives can be stored on this machine. It is checked only inside a session.
 	CheckDelivery = "delivery"
 	CheckRefused  = "refused"
+	// CheckWakes is the informational row of the channel notifications serve wrote; it is shown only with a session's state.
+	CheckWakes = "channel"
 	// CheckStoredMail is the row doctor shows only while the stored-mail scan is skipped for want of a writable state dir.
 	CheckStoredMail = "stored mail"
 )
@@ -327,6 +350,11 @@ type SessionState struct {
 	HoldsEndpoint bool   `json:"holds_endpoint"`
 	Hooks         string `json:"hooks"`
 	Storage       string `json:"storage"`
+	// ChannelWrites is how many channel notifications serve has written to Claude Code since it started, and
+	// LastChannelWrite (RFC 3339, UTC) when the last was; absent when none. A write is not delivery: mash cannot see whether
+	// Claude Code takes the event. Only in status's detail.
+	ChannelWrites    int     `json:"channel_writes"`
+	LastChannelWrite *string `json:"last_channel_write,omitempty"`
 	// MainHook is true when a hook of the main session itself (not only a subagent's) has run since the session bound its
 	// mail folder. It is not in the JSON: the text line about how mail arrives reads it.
 	MainHook bool `json:"-"`
@@ -486,7 +514,7 @@ func (r StatusResult) DetailText(cmdcore.Opts) string {
 		return "session:        none\n" + r.refused.statusLines() + storedMailLine(r.storedSkip)
 	}
 	yn := map[bool]string{true: "yes", false: "no"}
-	return fmt.Sprintf("holds endpoint: %s\nhooks:          %s\nstorage:        %s\n%s", yn[r.session.HoldsEndpoint], r.session.Hooks, r.session.Storage, r.refused.statusLines()+storedMailLine(r.storedSkip)+trafficLine(r.session.Traffic))
+	return fmt.Sprintf("holds endpoint: %s\nhooks:          %s\nstorage:        %s\n%s\n%s", yn[r.session.HoldsEndpoint], r.session.Hooks, r.session.Storage, r.session.ChannelWakesLine(), r.refused.statusLines()+storedMailLine(r.storedSkip)+trafficLine(r.session.Traffic))
 }
 
 // noSessionEndpoint is the answer of a session that names no endpoint.
@@ -970,6 +998,14 @@ func doctorOf(rep HealthReport, claude, launcher *HealthCheck, strict bool) Doct
 		}
 		checks = append(append(append([]HealthCheck{}, checks[:at]...), *launcher), checks[at:]...)
 	}
+	if rep.Session != nil && signedIn(rep.Checks) { // informational: a count of what serve wrote, never a problem
+		for i, c := range checks {
+			if c.Name == CheckDelivery {
+				checks = append(append(append([]HealthCheck{}, checks[:i+1]...), ChannelWakesCheck(rep.Session)), checks[i+1:]...)
+				break
+			}
+		}
+	}
 	if rep.StoredSkipDir != "" { // the scan was skipped: a skip row after delivery, which changes no count
 		at := len(checks)
 		for i, c := range checks {
@@ -994,6 +1030,22 @@ func doctorOf(rep HealthReport, claude, launcher *HealthCheck, strict bool) Doct
 	r.hint = cmdcore.DoctorHint(fixes, warnFixes)
 	r.HintText = strPtr(r.hint)
 	return r
+}
+
+// signedIn is true when the config, creds, server and sign-in rows were all checked and none failed: a session that cannot
+// reach its server has no wakes worth reading yet.
+func signedIn(checks []HealthCheck) bool {
+	n := 0
+	for _, c := range checks {
+		switch c.Name {
+		case CheckConfig, CheckCreds, CheckServer, CheckSignIn:
+			if c.State != CheckOK && c.State != CheckWarn {
+				return false
+			}
+			n++
+		}
+	}
+	return n == 4
 }
 
 // doctorSeveral checks every installed endpoint as a run with --endpoint would, and totals them. The claude row is

@@ -199,6 +199,28 @@ func TestNotifyAfterInitialized(t *testing.T) {
 	}
 }
 
+// Notified counts the channel notifications written, with the time of the last, and OnNotify hears of each.
+func TestNotifiedCountsWrites(t *testing.T) {
+	h := start(t, nil)
+	h.initialize(t)
+	<-h.s.Initialized()
+	if n, at := h.s.Notified(); n != 0 || !at.IsZero() {
+		t.Fatalf("before any: %d %v", n, at)
+	}
+	var heard []int64
+	h.s.OnNotify = func(n int64, _ time.Time) { heard = append(heard, n) }
+	before := time.Now()
+	for i := 0; i < 2; i++ {
+		if err := h.s.Notify("you have mail", nil); err != nil {
+			t.Fatal(err)
+		}
+		h.next(t)
+	}
+	if n, at := h.s.Notified(); n != 2 || at.Before(before) || len(heard) != 2 || heard[0] != 1 || heard[1] != 2 {
+		t.Errorf("after two: %d %v, heard %v", n, at, heard)
+	}
+}
+
 func TestPing(t *testing.T) {
 	h := start(t, nil)
 	h.send(t, `{"jsonrpc":"2.0","id":"p1","method":"ping"}`)

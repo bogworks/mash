@@ -327,6 +327,9 @@ func (h *healthSvc) sessionOnDisk() *cmds.SessionState {
 	if tr, ok := endpoint.TrafficOnDisk(spool.Spool{Dir: dir}); ok {
 		st.Traffic = trafficState(tr)
 	}
+	if n, at, ok := endpoint.ChannelWritesOnDisk(spool.Spool{Dir: dir}); ok {
+		st.ChannelWrites, st.LastChannelWrite = channelWrites(n, at)
+	}
 	return st
 }
 

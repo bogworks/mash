@@ -282,3 +282,18 @@ func TestStorageFailsWhileSpoolUnbound(t *testing.T) {
 		t.Fatalf("after a bind: %s, want %s", got, StorageOK)
 	}
 }
+
+// serve records the channel notifications it wrote, and a shell reads them: none yet, then the count and the last time.
+func TestRecordHookStateCarriesChannelWrites(t *testing.T) {
+	e, sp := boundEndpoint(t, time.Now().Add(-time.Minute))
+	e.RecordHookState()
+	if n, last, ok := ChannelWritesOnDisk(sp); !ok || n != 0 || !last.IsZero() {
+		t.Errorf("none written: %d %v %v", n, last, ok)
+	}
+	at := time.Now().Add(-time.Second).UTC().Truncate(time.Millisecond)
+	e.NoteChannelWrites(3, at)
+	e.RecordHookState()
+	if n, last, ok := ChannelWritesOnDisk(sp); !ok || n != 3 || !last.Equal(at) {
+		t.Errorf("three written: %d %v %v", n, last, ok)
+	}
+}

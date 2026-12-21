@@ -92,6 +92,7 @@ acme.demo.bob: ready, online
 holds endpoint: yes
 hooks:          ran
 storage:        ok
+channel wakes sent: none since this session started
 refused:        none
 ```
 
@@ -104,6 +105,7 @@ acme.demo.bob: ready, online
 holds endpoint: yes
 hooks:          ran
 storage:        ok
+channel wakes sent: none since this session started
 refused:        none
 traffic:        3.1K messages, 940 KB in the last hour
 ```
@@ -127,6 +129,7 @@ acme.demo.bob: ready, online
 holds endpoint: yes
 hooks:          ran
 storage:        ok
+channel wakes sent: none since this session started
 refused:        1 message: time not in UTC
 ```
 
@@ -139,6 +142,7 @@ acme.demo.bob: ready, online
 holds endpoint: yes
 hooks:          ran
 storage:        ok
+channel wakes sent: none since this session started
 refused:        4 messages
                 2 not verified
                 1 time not in UTC
@@ -154,6 +158,7 @@ acme.demo.bob: ready, online
 holds endpoint: yes
 hooks:          ran
 storage:        ok
+channel wakes sent: none since this session started
 refused:        none
 stored mail:    not checked: ~/.local/state/mash/acme.demo.bob is not writable
 ```
@@ -279,7 +284,8 @@ usual one. The values are an example.
   "session": {
     "holds_endpoint": true,
     "hooks": "ran",
-    "storage": "ok"
+    "storage": "ok",
+    "channel_writes": 0
   },
   "refused": 0,
   "refused_by_class": {},
@@ -307,10 +313,16 @@ certificate included; server_untrusted is only for a server we do not trust;
 checking_stored_mail is reported, not ready, while the first start's check of
 stored mail runs; unknown is for a failure that fits none, and its free-text
 reason then carries what was seen. 'session' is null at a shell and, inside a
-session, says three things about that session: holds_endpoint (true or false);
+session, says these things about that session: holds_endpoint (true or false);
 hooks, whether the agent host's hooks have delivered mail in this session:
 ran, not_run, suspected, degraded or refused, with the meanings 0.5.5's
-delivery line had; and storage, ok or failing. A program proving that a newly
+delivery line had; storage, ok or failing; channel_writes, how many channel
+notifications serve has written to Claude Code since it started; and
+last_channel_write, when the last was (RFC 3339, UTC; left out when there is
+none). A write is not delivery: mash cannot see whether Claude Code takes the
+event. --detail prints the same as one line, "channel wakes sent: 12, last
+2026-12-21 20:28 UTC" (or "none since this session started"), and mash doctor
+shows it on an informational channel row. A program proving that a newly
 started session can receive mail reads holds_endpoint true and hooks ran. At a
 shell on the session's own machine, status reads the same state from what
 serve has recorded on disk, so the command and the tool agree. These names, in
