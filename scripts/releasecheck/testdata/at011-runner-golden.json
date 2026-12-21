@@ -10,7 +10,7 @@
       "goarch": "amd64",
       "sha256": "01e3a8a93832704f4e7668d5184a9ec736f0381d522d7c89338dacead76482c0",
       "build": {
-        "toolchain": "go1.27.4",
+        "toolchain": "go1.27.5",
         "tags": [],
         "flags": [
           "-trimpath",
@@ -27,7 +27,7 @@
       "goarch": "amd64",
       "sha256": "5022e1a6ffad2ea289c92528db29be29a7f9d57bb632110c7e61584ea06a8c1d",
       "build": {
-        "toolchain": "go1.27.4",
+        "toolchain": "go1.27.5",
         "tags": [],
         "flags": [
           "-trimpath",

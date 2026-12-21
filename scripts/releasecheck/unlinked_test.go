@@ -151,7 +151,7 @@ func TestPolicyUnlinkedStepGoList(t *testing.T) {
 			}
 			repo := t.TempDir()
 			gitT(t, repo, "init", "-q")
-			write(t, repo, "go.mod", "module "+tc.mod+"\n\ngo 1.27.4\n")
+			write(t, repo, "go.mod", "module "+tc.mod+"\n\ngo 1.27.5\n")
 			write(t, repo, "cmd/mash/main.go", expand(tc.mash))
 			write(t, repo, "cmd/mashctl/main.go", expand(tc.mashct))
 			write(t, repo, "internal/policy/policy.go", "package policy\n")
