@@ -366,6 +366,40 @@ func TestInstallSh_refusesAnIntelMac(t *testing.T) {
 	assertNothingInstalled(t, r.dest)
 }
 
+func TestInstallSh_intelMacMessageFollowsMashRepo(t *testing.T) {
+	rel, _, _ := fakeRelease(t)
+	tools := installTools(t, map[string]string{"uname": "case \"$1\" in -s) echo Darwin;; -m) echo x86_64;; esac\n"})
+	r := runInstall(t, rel, tools, "MASH_REPO=someone/fork")
+	if r.err == nil || !strings.Contains(r.out, "https://github.com/someone/fork/blob/main/docs/install.md#verify-what-you-download") {
+		t.Errorf("want the source-build link to follow MASH_REPO, got err=%v\n%s", r.err, r.out)
+	}
+	if strings.Contains(r.out, "bogworks/mash") {
+		t.Errorf("the link must not name the default repository:\n%s", r.out)
+	}
+}
+
+func TestInstallSh_rosettaShellIsAppleSilicon(t *testing.T) {
+	rel, _, _ := fakeRelease(t)
+	uname := "case \"$1\" in -s) echo Darwin;; -m) echo x86_64;; esac\n"
+	// Rosetta: sysctl prints 1, so the machine is arm64 and is not refused as an Intel Mac.
+	tools := installTools(t, map[string]string{"uname": uname, "sysctl": "echo 1\n"})
+	r := runInstall(t, rel, tools)
+	if strings.Contains(r.out, "Intel Macs are not supported") || strings.Contains(r.out, "is not a platform mash is built for") {
+		t.Errorf("a Rosetta shell on Apple silicon must take the arm64 path:\n%s", r.out)
+	}
+	if !strings.Contains(r.out, "darwin-arm64") {
+		t.Errorf("want the darwin-arm64 asset to be the one fetched, got err=%v\n%s", r.err, r.out)
+	}
+	// Not translated (0) or sysctl failing: an Intel Mac, refused.
+	for _, body := range []string{"echo 0\n", "exit 1\n"} {
+		tools = installTools(t, map[string]string{"uname": uname, "sysctl": body})
+		r = runInstall(t, rel, tools)
+		if r.err == nil || !strings.Contains(r.out, "Intel Macs are not supported from 0.6.5.") {
+			t.Errorf("sysctl %q: want the Intel Mac refusal, got err=%v\n%s", body, r.err, r.out)
+		}
+	}
+}
+
 func TestInstallSh_mapsMachineNames(t *testing.T) {
 	goos, goarch := hostPlatform(t)
 	machine := map[string]string{"amd64": "x86_64", "arm64": "aarch64"}[goarch]

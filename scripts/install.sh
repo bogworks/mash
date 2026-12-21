@@ -194,6 +194,11 @@ main() {
     # The machine's type.
     uname_s=$(uname -s | tr '[:upper:]' '[:lower:]')
     uname_m=$(uname -m)
+    # A shell under Rosetta on Apple silicon reports x86_64; sysctl.proc_translated is 1 there: that is arm64.
+    if [ "$uname_s" = darwin ] && { [ "$uname_m" = x86_64 ] || [ "$uname_m" = amd64 ]; } &&
+        [ "$(sysctl -n sysctl.proc_translated 2>/dev/null)" = 1 ]; then
+        uname_m=arm64
+    fi
     case "$uname_m" in
     x86_64 | amd64) arch=amd64 ;;
     aarch64 | arm64) arch=arm64 ;;
@@ -202,7 +207,7 @@ main() {
     os=$uname_s
     # Intel Macs are not supported from 0.6.5 (ADR 0256): there is no darwin-amd64 release asset, so nothing is fetched.
     [ "$os/$arch" != darwin/amd64 ] ||
-        die "Intel Macs are not supported from 0.6.5. Build mash from source: https://github.com/bogworks/mash/blob/main/docs/install.md#verify-what-you-download"
+        die "Intel Macs are not supported from 0.6.5. Build mash from source: https://github.com/$REPO/blob/main/docs/install.md#verify-what-you-download"
     case "$os/$arch" in
     linux/amd64 | linux/arm64 | darwin/arm64) ;;
     *) die "$os/$arch is not a platform mash is built for" ;;

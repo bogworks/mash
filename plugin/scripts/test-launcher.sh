@@ -737,6 +737,26 @@ check "intel mac: one plain refusal line on stderr" eq "$(cat "$T/err")" "Intel 
 check "intel mac: nothing on stdout" empty_file "$T/out"
 check "intel mac: nothing downloaded" absent "$T/intel/bin"
 
+# Intel Mac with a populated managed cache: serve refuses with the one line, no cache check or log
+mkdir -p "$T/intelc"; cp -R "$T/sd3" "$T/intelc/data" 2>/dev/null
+CLAUDE_PLUGIN_DATA="$T/intelc/data" PATH="$FU:$BASEPATH" sh "$P/scripts/mash" serve > "$T/out" 2> "$T/err"; RC=$?
+check "intel mac, cache present, serve: exits non-zero" test "$RC" != 0
+check "intel mac, cache present, serve: exactly the refusal line" eq "$(cat "$T/err")" "Intel Macs are not supported from 0.6.5. Build mash from source: https://github.com/bogworks/mash/blob/main/docs/install.md#verify-what-you-download"
+check "intel mac, cache present, serve: no cache log" eq "$(grep -c 'cached' "$T/err")" 0
+
+# Rosetta on Apple silicon: uname says x86_64 but sysctl.proc_translated is 1, so it is not refused
+printf '#!/bin/sh\necho 1\n' > "$FU/sysctl"; chmod +x "$FU/sysctl"
+CLAUDE_PLUGIN_DATA="$T/rosetta" PATH="$FU:$BASEPATH" MASH_RELEASE_BASE="$NOREL" sh "$P/scripts/mash" hello > "$T/out" 2> "$T/err"; RC=$?
+check "rosetta: not refused as an Intel Mac" eq "$(grep -c 'Intel Macs' "$T/err")" 0
+check "rosetta: asks for the darwin-arm64 asset" contains "$(cat "$T/err")" "darwin-arm64"
+# sysctl reports 0 or fails: an Intel Mac
+printf '#!/bin/sh\necho 0\n' > "$FU/sysctl"
+CLAUDE_PLUGIN_DATA="$T/rosetta0" PATH="$FU:$BASEPATH" sh "$P/scripts/mash" hello > "$T/out" 2> "$T/err"
+check "sysctl 0: refused as an Intel Mac" contains "$(cat "$T/err")" "Intel Macs are not supported"
+printf '#!/bin/sh\nexit 1\n' > "$FU/sysctl"
+CLAUDE_PLUGIN_DATA="$T/rosetta1" PATH="$FU:$BASEPATH" sh "$P/scripts/mash" hello > "$T/out" 2> "$T/err"
+check "sysctl fails: refused as an Intel Mac" contains "$(cat "$T/err")" "Intel Macs are not supported"
+
 echo
 echo "$PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]
