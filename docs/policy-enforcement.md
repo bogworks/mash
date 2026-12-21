@@ -268,8 +268,10 @@ Endpoints under a policy:
   output says the credential still works there; run the same command again.
 - `endpoint reissue` after a lost user seed signs the new credential with the
   same scoped key and revokes the old user key. A leaked scoped key mints
-  credentials with that endpoint's reach, so delete the endpoint and create it
-  again.
+  credentials with that endpoint's reach, so delete the endpoint and create a
+  new one at a new address. Deleting retires the address for good and its
+  stored mail is lost, so copy out what you need first and update every rule
+  that names the old address.
 - Creates and deletes run one at a time, and while a generation is pending they
   are refused, so each push carries one known set of templates.
 - Endpoints made before the policy keep today's reach until they are migrated
@@ -396,7 +398,9 @@ reach, to make room.
 - A lost or leaked user seed needs a new user key and a reissued join file (the
   file that carries an endpoint's credential and seed to its host),
   which carries a secret. A leaked scoped seed needs its key removed from every
-  server and the endpoint created again.
+  server (delete the endpoint) and a new endpoint at a new address: the old
+  address is retired for good, its stored mail is lost, and rules that name it
+  need updating.
 - An exception covers mail and prompt together. "Mail but not prompt" for one
   endpoint cannot be written. A whole group can: give its rule
   `"verbs": ["mail"]`.
