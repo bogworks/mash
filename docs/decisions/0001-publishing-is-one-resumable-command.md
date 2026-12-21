@@ -96,7 +96,8 @@ binaries and `SHA256SUMS`; the signature the command relies on is the signed tag
 
 `scripts/releasecheck/publish_test.go` drives each state, including resumption after a failure at every step;
 `internal/release/workflows_test.go` and `release_notes_test.go` check the draft guard and the notes base; the daily
-publish check (`publish-check.yml`) flags a draft or an out-of-order release after the fact.
+publish check (`publish-check.yml`) flags a draft or an out-of-order release after the fact. It accepts a tag
+recorded in `docs/skipped-releases.txt` as never published, and flags a recorded tag that has a published release.
 
 ## Pros and Cons of the Options
 
