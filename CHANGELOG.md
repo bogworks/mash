@@ -16,7 +16,7 @@ On an Intel Mac there is no 0.6.5 download: keep 0.6.4, or build from source. Ev
 
 ### Changed
 
-- **Intel Macs are no longer built, tested or downloadable (ADR 0256).** A release ships `mash`, `mashctl` and `mash-mail` for Linux (amd64, arm64) and Apple silicon only; on an Intel Mac the installer and the plugin say so and stop, and mash is built from source. ([#NNNN](https://github.com/bogworks/mash/pull/NNNN))
+- **Intel Macs are no longer built, tested or downloadable (ADR 0256).** A release ships `mash`, `mashctl` and `mash-mail` for Linux (amd64, arm64) and Apple silicon only; on an Intel Mac the installer and the plugin say so and stop, and mash is built from source. ([#2583](https://github.com/bogworks/mash/pull/2583))
 - **A release is no longer published while its macOS tests have failed.** ([#2516](https://github.com/bogworks/mash/pull/2516))
 
 ### Fixed
