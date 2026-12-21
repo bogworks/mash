@@ -10,7 +10,7 @@ import (
 
 func withWakes(n int, last string) *fakeHealth {
 	f := inSessionWith(nil)
-	f.rep.Session.ChannelWrites = n
+	f.rep.Session.ChannelWrites = &n
 	if last != "" {
 		f.rep.Session.LastChannelWrite = &last
 	}
@@ -68,11 +68,30 @@ func TestDoctorChannelRowIsInformational(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "channel   ok    wakes sent: none since this session started\n") {
 		t.Errorf("zero: %d %q", code, out)
 	}
-	// a session that could not sign in has nothing to say here
+	// a session whose state is known shows the row even when sign-in failed
 	f = withWakes(0, "")
 	f.rep.Checks = []cmds.HealthCheck{ok("config", ""), ok("creds", ""), ok("server", "tls://myserver:4222"),
 		{Name: "sign-in", State: cmds.CheckFail, Detail: "the server refused these credentials"}, {Name: "delivery", State: cmds.CheckSkip, Detail: "needs sign-in"}}
+	code, out, _ = runDoctor(f, cliframe.Global{})
+	if !strings.Contains(out, "channel   ok    wakes sent: none since this session started\n") || code == 0 {
+		t.Errorf("failed sign-in: %d %q", code, out)
+	}
+}
+
+// A record from a serve that did not count (no channel_writes) gives no line, no row and no JSON fields.
+func TestChannelWakesUnknownIsOmitted(t *testing.T) {
+	f := inSessionWith(nil)
+	f.rep.Session.ChannelWrites = nil
+	_, out, _ := runStatus(f, cliframe.Global{Detail: true})
+	if strings.Contains(out, "channel") || !strings.Contains(out, "storage:        ok\nrefused:") {
+		t.Errorf("detail: %q", out)
+	}
+	_, js, _ := runStatus(f, cliframe.Global{JSON: true, Detail: true})
+	if strings.Contains(js, "channel_writes") || strings.Contains(js, "last_channel_write") {
+		t.Errorf("json: %s", js)
+	}
+	f.rep.Checks = []cmds.HealthCheck{ok("config", ""), ok("creds", ""), ok("server", "tls://myserver:4222"), ok("sign-in", ""), ok("delivery", "")}
 	if _, out, _ = runDoctor(f, cliframe.Global{}); strings.Contains(out, "channel") {
-		t.Errorf("failed sign-in: %q", out)
+		t.Errorf("doctor: %q", out)
 	}
 }

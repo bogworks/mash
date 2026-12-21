@@ -68,8 +68,9 @@ type Server struct {
 	emu           sync.Mutex
 	streams       map[string]context.CancelFunc // open events/stream requests, by request id
 
-	notified   atomic.Int64 // channel notifications written
-	notifiedAt atomic.Int64 // unix nanoseconds of the last one
+	nmu        sync.Mutex // the two below, changed together
+	notified   int64      // channel notifications written
+	notifiedAt time.Time  // when the last was
 
 	// OnNotify, when set before Run, is called after each channel notification is written, with the count so far and
 	// when the last was. It must not block: Notify's caller waits for it.
@@ -173,7 +174,12 @@ func (s *Server) write(v any) error {
 	}
 	s.wmu.Lock()
 	defer s.wmu.Unlock()
-	_, err = s.out.Write(append(b, '\n'))
+	return s.writeLocked(b)
+}
+
+// writeLocked writes one encoded message; the caller holds wmu.
+func (s *Server) writeLocked(b []byte) error {
+	_, err := s.out.Write(append(b, '\n'))
 	return err
 }
 
@@ -250,26 +256,35 @@ func (s *Server) Notify(content string, meta map[string]string) error {
 	if meta != nil {
 		params["meta"] = meta
 	}
-	err := s.write(map[string]any{"jsonrpc": "2.0", "method": "notifications/claude/channel", "params": params})
-	if err == nil {
-		now := time.Now()
-		s.notifiedAt.Store(now.UnixNano())
-		n := s.notified.Add(1)
-		if s.OnNotify != nil {
-			s.OnNotify(n, now)
-		}
+	b, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "method": "notifications/claude/channel", "params": params})
+	if err != nil {
+		return err
 	}
-	return err
+	// The write, the count and OnNotify happen under the write lock, so concurrent notifications are counted and reported
+	// in the order they were written.
+	s.wmu.Lock()
+	defer s.wmu.Unlock()
+	if err := s.writeLocked(b); err != nil {
+		return err
+	}
+	now := time.Now()
+	s.nmu.Lock()
+	s.notified++
+	n := s.notified
+	s.notifiedAt = now
+	s.nmu.Unlock()
+	if s.OnNotify != nil {
+		s.OnNotify(n, now)
+	}
+	return nil
 }
 
 // Notified is how many channel notifications have been written to the client, and when the last was (zero if none).
 // A write is not delivery: mash cannot see whether Claude Code takes channel events.
 func (s *Server) Notified() (int64, time.Time) {
-	n := s.notified.Load()
-	if n == 0 {
-		return 0, time.Time{}
-	}
-	return n, time.Unix(0, s.notifiedAt.Load())
+	s.nmu.Lock()
+	defer s.nmu.Unlock()
+	return s.notified, s.notifiedAt
 }
 
 // Run serves until the input ends or ctx is cancelled.

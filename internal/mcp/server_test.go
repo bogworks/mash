@@ -221,6 +221,36 @@ func TestNotifiedCountsWrites(t *testing.T) {
 	}
 }
 
+// Concurrent notifications are reported to OnNotify in count order.
+func TestNotifyConcurrentOrdered(t *testing.T) {
+	h := start(t, nil)
+	h.initialize(t)
+	<-h.s.Initialized()
+	var mu sync.Mutex
+	var heard []int64
+	h.s.OnNotify = func(n int64, _ time.Time) { mu.Lock(); heard = append(heard, n); mu.Unlock() }
+	const total = 20
+	var wg sync.WaitGroup
+	for i := 0; i < total; i++ {
+		wg.Add(1)
+		go func() { defer wg.Done(); _ = h.s.Notify("you have mail", nil) }()
+	}
+	for i := 0; i < total; i++ {
+		h.next(t)
+	}
+	wg.Wait()
+	mu.Lock()
+	defer mu.Unlock()
+	for i, n := range heard {
+		if n != int64(i+1) {
+			t.Fatalf("heard %v", heard)
+		}
+	}
+	if len(heard) != total {
+		t.Errorf("heard %d", len(heard))
+	}
+}
+
 func TestPing(t *testing.T) {
 	h := start(t, nil)
 	h.send(t, `{"jsonrpc":"2.0","id":"p1","method":"ping"}`)

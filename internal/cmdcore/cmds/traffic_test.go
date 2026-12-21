@@ -84,7 +84,8 @@ func TestTrafficUnits(t *testing.T) {
 
 func inSessionWith(tr *cmds.TrafficState) *fakeHealth {
 	f := report("acme.demo.bob", true, ok("config", ""), ok("creds", ""), ok("server", "tls://myserver:4222"), ok("sign-in", ""))
-	f.rep.Session = &cmds.SessionState{HoldsEndpoint: true, Hooks: cmds.HooksRan, Storage: cmds.StorageOK, MainHook: true, Traffic: tr}
+	none := 0
+	f.rep.Session = &cmds.SessionState{HoldsEndpoint: true, Hooks: cmds.HooksRan, Storage: cmds.StorageOK, MainHook: true, Traffic: tr, ChannelWrites: &none}
 	return f
 }
 

@@ -161,13 +161,15 @@ func (s *statusSource) sessionNow(noLease bool) *cmds.SessionState {
 }
 
 // channelWrites is a count of channel notifications and the time of the last as status says them: the time is RFC 3339
-// in UTC, and absent when none was written.
-func channelWrites(n int64, at time.Time) (int, *string) {
+// in UTC, and absent when none was written (the count is then 0, not absent: absent means not known).
+func channelWrites(n int64, at time.Time) (*int, *string) {
 	if n <= 0 || at.IsZero() {
-		return 0, nil
+		zero := 0
+		return &zero, nil
 	}
 	s := at.UTC().Format(time.RFC3339)
-	return int(n), &s
+	c := int(n)
+	return &c, &s
 }
 
 // trafficState is the endpoint's last-hour figures as status says them.

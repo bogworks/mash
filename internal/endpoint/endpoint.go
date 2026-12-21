@@ -55,12 +55,12 @@ type Endpoint struct {
 	traffic     trafficRing
 	trafficSnap atomic.Pointer[Traffic]
 
-	// chanWrites is how many channel notifications serve has written to its client, chanAt the unix nanoseconds of the last
-	// (0 for none); chanKick wakes the recorder to write them into the hook record. recFailLogged is true while a failed
+	// chanSnap is how many channel notifications serve has written to its client and when the last was, as one snapshot
+	// (nil for none); chanKick wakes the recorder to write them into the hook record. recFailLogged is true while a failed
 	// record write has been logged and none has succeeded since.
-	chanWrites, chanAt atomic.Int64
-	chanKick           chan struct{}
-	recFailLogged      atomic.Bool
+	chanSnap      atomic.Pointer[chanWrites]
+	chanKick      chan struct{}
+	recFailLogged atomic.Bool
 
 	// relay traces relay-by-asking from signed headers and timing only (relay.go).
 	relay *relayTracker

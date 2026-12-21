@@ -73,17 +73,23 @@ func ChannelWakesCheck(s *SessionState) HealthCheck {
 
 // ChannelWakesLine is the line of status --detail (and the wakes row of doctor) on the channel notifications serve wrote:
 // "channel wakes sent: 12, last 2026-12-21 20:28 UTC", or "channel wakes sent: none since this session started".
-func (s SessionState) ChannelWakesLine() string { return "channel wakes sent: " + s.channelWakes() }
+// It is empty when the count is not known (a serve from before it was kept).
+func (s SessionState) ChannelWakesLine() string {
+	if s.ChannelWrites == nil {
+		return ""
+	}
+	return "channel wakes sent: " + s.channelWakes() + "\n"
+}
 
 func (s SessionState) channelWakes() string {
-	if s.ChannelWrites == 0 || s.LastChannelWrite == nil {
+	if s.ChannelWrites == nil || *s.ChannelWrites == 0 || s.LastChannelWrite == nil {
 		return "none since this session started"
 	}
 	last := *s.LastChannelWrite
 	if t, err := time.Parse(time.RFC3339, last); err == nil {
 		last = t.UTC().Format("2006-01-02 15:04") + " UTC"
 	}
-	return fmt.Sprintf("%d, last %s", s.ChannelWrites, last)
+	return fmt.Sprintf("%d, last %s", *s.ChannelWrites, last)
 }
 
 // storedMailLine is the stored mail row of status --detail ("" when the scan is not skipped).
@@ -353,7 +359,8 @@ type SessionState struct {
 	// ChannelWrites is how many channel notifications serve has written to Claude Code since it started, and
 	// LastChannelWrite (RFC 3339, UTC) when the last was; absent when none. A write is not delivery: mash cannot see whether
 	// Claude Code takes the event. Only in status's detail.
-	ChannelWrites    int     `json:"channel_writes"`
+	// Both are absent when the session's state is known but not the count (a serve from before it was kept).
+	ChannelWrites    *int    `json:"channel_writes,omitempty"`
 	LastChannelWrite *string `json:"last_channel_write,omitempty"`
 	// MainHook is true when a hook of the main session itself (not only a subagent's) has run since the session bound its
 	// mail folder. It is not in the JSON: the text line about how mail arrives reads it.
@@ -514,7 +521,7 @@ func (r StatusResult) DetailText(cmdcore.Opts) string {
 		return "session:        none\n" + r.refused.statusLines() + storedMailLine(r.storedSkip)
 	}
 	yn := map[bool]string{true: "yes", false: "no"}
-	return fmt.Sprintf("holds endpoint: %s\nhooks:          %s\nstorage:        %s\n%s\n%s", yn[r.session.HoldsEndpoint], r.session.Hooks, r.session.Storage, r.session.ChannelWakesLine(), r.refused.statusLines()+storedMailLine(r.storedSkip)+trafficLine(r.session.Traffic))
+	return fmt.Sprintf("holds endpoint: %s\nhooks:          %s\nstorage:        %s\n%s%s", yn[r.session.HoldsEndpoint], r.session.Hooks, r.session.Storage, r.session.ChannelWakesLine(), r.refused.statusLines()+storedMailLine(r.storedSkip)+trafficLine(r.session.Traffic))
 }
 
 // noSessionEndpoint is the answer of a session that names no endpoint.
@@ -998,13 +1005,15 @@ func doctorOf(rep HealthReport, claude, launcher *HealthCheck, strict bool) Doct
 		}
 		checks = append(append(append([]HealthCheck{}, checks[:at]...), *launcher), checks[at:]...)
 	}
-	if rep.Session != nil && signedIn(rep.Checks) { // informational: a count of what serve wrote, never a problem
+	if rep.Session != nil && rep.Session.ChannelWrites != nil { // informational: a count of what serve wrote, never a problem
+		at := len(checks)
 		for i, c := range checks {
 			if c.Name == CheckDelivery {
-				checks = append(append(append([]HealthCheck{}, checks[:i+1]...), ChannelWakesCheck(rep.Session)), checks[i+1:]...)
+				at = i + 1
 				break
 			}
 		}
+		checks = append(append(append([]HealthCheck{}, checks[:at]...), ChannelWakesCheck(rep.Session)), checks[at:]...)
 	}
 	if rep.StoredSkipDir != "" { // the scan was skipped: a skip row after delivery, which changes no count
 		at := len(checks)
@@ -1030,22 +1039,6 @@ func doctorOf(rep HealthReport, claude, launcher *HealthCheck, strict bool) Doct
 	r.hint = cmdcore.DoctorHint(fixes, warnFixes)
 	r.HintText = strPtr(r.hint)
 	return r
-}
-
-// signedIn is true when the config, creds, server and sign-in rows were all checked and none failed: a session that cannot
-// reach its server has no wakes worth reading yet.
-func signedIn(checks []HealthCheck) bool {
-	n := 0
-	for _, c := range checks {
-		switch c.Name {
-		case CheckConfig, CheckCreds, CheckServer, CheckSignIn:
-			if c.State != CheckOK && c.State != CheckWarn {
-				return false
-			}
-			n++
-		}
-	}
-	return n == 4
 }
 
 // doctorSeveral checks every installed endpoint as a run with --endpoint would, and totals them. The claude row is

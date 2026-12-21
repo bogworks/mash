@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -468,7 +469,14 @@ func TestStatusAndDoctorDoorsAgree(t *testing.T) {
 				wantText = strings.Replace(wantText, "delivery  skip  checked only inside a Claude Code session", "delivery  ok", 1)
 				wantText = strings.Replace(wantText, "2 checks were skipped.", "1 check was skipped.", 1)
 			}
-			if got := resultText(r); got != wantText {
+			// a session also knows its own channel wakes, which a shell reads only from a serve that bound its spool
+			chanRow := regexp.MustCompile(`(?m)^channel +ok +wakes sent: [^\n]*\n`)
+			dropChan := !strings.Contains(wantText, "\nchannel ")
+			got := resultText(r)
+			if dropChan {
+				got = chanRow.ReplaceAllString(got, "")
+			}
+			if got != wantText {
 				t.Errorf("%s/%s: MCP text %q, CLI %q", name, tool, got, wantText)
 			}
 			var cliObj map[string]any
@@ -487,6 +495,15 @@ func TestStatusAndDoctorDoorsAgree(t *testing.T) {
 						m["state"], m["detail"] = "ok", nil
 					}
 				}
+			}
+			if rows, _ := sc["checks"].([]any); dropChan && tool == "doctor" {
+				var keep []any
+				for _, row := range rows {
+					if row.(map[string]any)["name"] != "channel" {
+						keep = append(keep, row)
+					}
+				}
+				sc["checks"] = keep
 			}
 			if !reflect.DeepEqual(cliObj, sc) {
 				t.Errorf("%s/%s: structured %v, CLI --json %v", name, tool, sc, cliObj)
@@ -524,7 +541,7 @@ func TestDegradedServeAnswersStatusAndDoctor(t *testing.T) {
 	r = s.call(t, 13, "doctor", `{}`)
 	sc, _ := r["structuredContent"].(map[string]any)
 	rows, _ := sc["checks"].([]any)
-	if sc == nil || sc["endpoint"] != nil || sc["problems"] != float64(1) || sc["warnings"] != float64(0) || len(rows) != 7 {
+	if sc == nil || sc["endpoint"] != nil || sc["problems"] != float64(1) || sc["warnings"] != float64(0) || len(rows) != 8 { // the channel row too: the session's own state is known
 		t.Fatalf("structured %v", r)
 	}
 	if rows[2].(map[string]any)["state"] != "skip" || rows[2].(map[string]any)["detail"] != "needs the config" {

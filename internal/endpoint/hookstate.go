@@ -47,15 +47,24 @@ type HookRecord struct {
 	Traffic *Traffic `json:"traffic,omitempty"`
 	// ChannelWrites is how many channel notifications this serve has written to its client since it started, and
 	// LastChannelWrite when the last was (nil for none). A write is not delivery: mash cannot see whether the client takes it.
-	ChannelWrites    int64      `json:"channel_writes,omitempty"`
+	// ChannelWrites is nil in a record from a serve that did not count them; this serve always writes it, 0 included.
+	ChannelWrites    *int64     `json:"channel_writes,omitempty"`
 	LastChannelWrite *time.Time `json:"last_channel_write,omitempty"`
 }
 
 // NoteChannelWrites tells the endpoint that serve has written its n-th channel notification, at at. It records them in
 // the hook record, at most once per notification, from the recorder's own goroutine: it never waits for the spool.
 func (e *Endpoint) NoteChannelWrites(n int64, at time.Time) {
-	e.chanAt.Store(at.UnixNano())
-	e.chanWrites.Store(n)
+	next := &chanWrites{n: n, at: at}
+	for {
+		cur := e.chanSnap.Load()
+		if cur != nil && cur.n >= n { // a later call with a lower count came out of order: keep the larger
+			break
+		}
+		if e.chanSnap.CompareAndSwap(cur, next) {
+			break
+		}
+	}
 	select {
 	case e.chanKick <- struct{}{}:
 	default: // a record is already due
@@ -64,11 +73,18 @@ func (e *Endpoint) NoteChannelWrites(n int64, at time.Time) {
 
 // ChannelWrites is how many channel notifications serve has written since it started, and when the last was (zero if none).
 func (e *Endpoint) ChannelWrites() (int64, time.Time) {
-	n := e.chanWrites.Load()
-	if n == 0 {
+	c := e.chanSnap.Load()
+	if c == nil || c.n == 0 {
 		return 0, time.Time{}
 	}
-	return n, time.Unix(0, e.chanAt.Load()).UTC()
+	return c.n, c.at.UTC()
+}
+
+// chanWrites is the count of channel notifications and the time of the last, kept as one value so that they are read
+// together.
+type chanWrites struct {
+	n  int64
+	at time.Time
 }
 
 // hookStateOf is the hook state from the spool's own files and the detector's verdict. A hook run since the bind (the
@@ -186,8 +202,10 @@ func (e *Endpoint) recordHookState(ctx context.Context) {
 		cp := *tr
 		rec.Traffic = &cp
 	}
-	if n, at := e.ChannelWrites(); n > 0 {
-		rec.ChannelWrites, rec.LastChannelWrite = n, &at
+	n, at := e.ChannelWrites()
+	rec.ChannelWrites = &n // always, 0 included: a record without it is from a serve that did not count
+	if n > 0 {
+		rec.LastChannelWrite = &at
 	}
 	// The detector's state as it stands: no call is ending now, so none is supplied (a synthetic call time would make one
 	// real call followed by HookGrace look like a second call that never happened).
@@ -323,16 +341,17 @@ func TrafficOnDisk(sp spool.Spool) (Traffic, bool) {
 }
 
 // ChannelWritesOnDisk is, at a shell, how many channel notifications the live serve of this machine's session recorded as
-// written, and when the last was (zero if none). ok is false when there is no such serve.
+// written, and when the last was (zero if none). ok is false when there is no such serve, or its record has no count (a
+// serve from before the count was kept): then nothing is known, which is not the same as none.
 func ChannelWritesOnDisk(sp spool.Spool) (n int64, last time.Time, ok bool) {
 	rec, ok := liveRecord(sp)
-	if !ok {
+	if !ok || rec.ChannelWrites == nil {
 		return 0, time.Time{}, false
 	}
 	if rec.LastChannelWrite != nil {
 		last = rec.LastChannelWrite.UTC()
 	}
-	return rec.ChannelWrites, last, true
+	return *rec.ChannelWrites, last, true
 }
 
 // ScanOnDisk is true at a shell when the live serve of this machine's session says it is checking the stored mail
