@@ -44,7 +44,8 @@ which contains the usual one. The values are an example.
   "session": {
     "holds_endpoint": true,
     "hooks": "ran",
-    "storage": "ok"
+    "storage": "ok",
+    "channel_writes": 0
   },
   "refused": 0,
   "refused_by_class": {},

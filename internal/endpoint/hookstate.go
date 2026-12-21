@@ -45,6 +45,46 @@ type HookRecord struct {
 	At       time.Time `json:"at"`
 	// Traffic is the connection's last hour as of the serve's last sample (traffic.go); a shell shows it as the session's.
 	Traffic *Traffic `json:"traffic,omitempty"`
+	// ChannelWrites is how many channel notifications this serve has written to its client since it started, and
+	// LastChannelWrite when the last was (nil for none). A write is not delivery: mash cannot see whether the client takes it.
+	// ChannelWrites is nil in a record from a serve that did not count them; this serve always writes it, 0 included.
+	ChannelWrites    *int64     `json:"channel_writes,omitempty"`
+	LastChannelWrite *time.Time `json:"last_channel_write,omitempty"`
+}
+
+// NoteChannelWrites tells the endpoint that serve has written its n-th channel notification, at at. It records them in
+// the hook record, at most once per notification, from the recorder's own goroutine: it never waits for the spool.
+func (e *Endpoint) NoteChannelWrites(n int64, at time.Time) {
+	next := &chanWrites{n: n, at: at}
+	for {
+		cur := e.chanSnap.Load()
+		if cur != nil && cur.n >= n { // a later call with a lower count came out of order: keep the larger
+			break
+		}
+		if e.chanSnap.CompareAndSwap(cur, next) {
+			break
+		}
+	}
+	select {
+	case e.chanKick <- struct{}{}:
+	default: // a record is already due
+	}
+}
+
+// ChannelWrites is how many channel notifications serve has written since it started, and when the last was (zero if none).
+func (e *Endpoint) ChannelWrites() (int64, time.Time) {
+	c := e.chanSnap.Load()
+	if c == nil || c.n == 0 {
+		return 0, time.Time{}
+	}
+	return c.n, c.at.UTC()
+}
+
+// chanWrites is the count of channel notifications and the time of the last, kept as one value so that they are read
+// together.
+type chanWrites struct {
+	n  int64
+	at time.Time
 }
 
 // hookStateOf is the hook state from the spool's own files and the detector's verdict. A hook run since the bind (the
@@ -162,6 +202,11 @@ func (e *Endpoint) recordHookState(ctx context.Context) {
 		cp := *tr
 		rec.Traffic = &cp
 	}
+	n, at := e.ChannelWrites()
+	rec.ChannelWrites = &n // always, 0 included: a record without it is from a serve that did not count
+	if n > 0 {
+		rec.LastChannelWrite = &at
+	}
 	// The detector's state as it stands: no call is ending now, so none is supplied (a synthetic call time would make one
 	// real call followed by HookGrace look like a second call that never happened).
 	switch e.hl.state(time.Time{}) {
@@ -176,10 +221,18 @@ func (e *Endpoint) recordHookState(ctx context.Context) {
 	}
 	rec.At = time.Now().UTC()
 	b, err := json.Marshal(rec)
-	if err == nil && sp.NoteHookState(b) == nil {
-		key := string(kb)
-		e.hookRecorded.Store(&key)
+	if err != nil {
+		return
 	}
+	if err = sp.NoteHookState(b); err != nil {
+		if e.log != nil && e.recFailLogged.CompareAndSwap(false, true) {
+			e.log.Printf("session record: %v (a status at a shell cannot show this session's state)", err)
+		}
+		return
+	}
+	e.recFailLogged.Store(false)
+	key := string(kb)
+	e.hookRecorded.Store(&key)
 }
 
 // holdsLease is true while this serve holds the endpoint: always without a lease (tests, no-lease mode), otherwise until
@@ -219,6 +272,7 @@ func (e *Endpoint) recordHookStates(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+		case <-e.chanKick:
 		}
 	}
 }
@@ -284,6 +338,20 @@ func TrafficOnDisk(sp spool.Spool) (Traffic, bool) {
 		return Traffic{}, false
 	}
 	return *rec.Traffic, true
+}
+
+// ChannelWritesOnDisk is, at a shell, how many channel notifications the live serve of this machine's session recorded as
+// written, and when the last was (zero if none). ok is false when there is no such serve, or its record has no count (a
+// serve from before the count was kept): then nothing is known, which is not the same as none.
+func ChannelWritesOnDisk(sp spool.Spool) (n int64, last time.Time, ok bool) {
+	rec, ok := liveRecord(sp)
+	if !ok || rec.ChannelWrites == nil {
+		return 0, time.Time{}, false
+	}
+	if rec.LastChannelWrite != nil {
+		last = rec.LastChannelWrite.UTC()
+	}
+	return *rec.ChannelWrites, last, true
 }
 
 // ScanOnDisk is true at a shell when the live serve of this machine's session says it is checking the stored mail

@@ -282,3 +282,47 @@ func TestStorageFailsWhileSpoolUnbound(t *testing.T) {
 		t.Fatalf("after a bind: %s, want %s", got, StorageOK)
 	}
 }
+
+// serve records the channel notifications it wrote, and a shell reads them: none yet, then the count and the last time.
+func TestRecordHookStateCarriesChannelWrites(t *testing.T) {
+	e, sp := boundEndpoint(t, time.Now().Add(-time.Minute))
+	e.RecordHookState()
+	if n, last, ok := ChannelWritesOnDisk(sp); !ok || n != 0 || !last.IsZero() {
+		t.Errorf("none written: %d %v %v", n, last, ok)
+	}
+	at := time.Now().Add(-time.Second).UTC().Truncate(time.Millisecond)
+	e.NoteChannelWrites(3, at)
+	e.RecordHookState()
+	if n, last, ok := ChannelWritesOnDisk(sp); !ok || n != 3 || !last.Equal(at) {
+		t.Errorf("three written: %d %v %v", n, last, ok)
+	}
+}
+
+// A record from a serve that did not count channel writes (no channel_writes) says nothing about them; a record with 0 says
+// none. A lower count that arrives after a higher one (concurrent notifications run out of order) is ignored.
+func TestChannelWritesPresenceAndOrder(t *testing.T) {
+	e, sp := boundEndpoint(t, time.Now().Add(-time.Minute))
+	e.RecordHookState()
+	b, _ := sp.HookState()
+	var m map[string]json.RawMessage
+	if json.Unmarshal(b, &m) != nil || string(m["channel_writes"]) != "0" {
+		t.Fatalf("a record with no writes: %s", b)
+	}
+	if _, ok := m["last_channel_write"]; ok {
+		t.Errorf("last_channel_write with none: %s", b)
+	}
+	delete(m, "channel_writes")
+	old, _ := json.Marshal(m)
+	if err := sp.NoteHookState(old); err != nil {
+		t.Fatal(err)
+	}
+	if n, last, ok := ChannelWritesOnDisk(sp); ok {
+		t.Errorf("an old record is known: %d %v", n, last)
+	}
+	at := time.Now().UTC().Truncate(time.Millisecond)
+	e.NoteChannelWrites(5, at)
+	e.NoteChannelWrites(4, at.Add(-time.Second))
+	if n, got := e.ChannelWrites(); n != 5 || !got.Equal(at) {
+		t.Errorf("out of order: %d %v", n, got)
+	}
+}

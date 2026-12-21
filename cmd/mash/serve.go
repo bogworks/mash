@@ -263,6 +263,7 @@ func serve(parent context.Context, cfg config.Config, cfgErr error, adapter host
 	reportSettings(src, stderr)
 	degraded := func(instr string, notify bool) int {
 		srv := mcp.New(stdin, stdout, "mash", endpoint.CurrentVersion(), instr, infoTools(src))
+		src.notified = srv.Notified
 		if notify {
 			go func() {
 				select {
@@ -340,6 +341,13 @@ func serve(parent context.Context, cfg config.Config, cfgErr error, adapter host
 	}
 	src.state = &state
 	srv := mcp.New(stdin, stdout, "mash", endpoint.CurrentVersion(), instr, tools(&state, src))
+	src.notified = srv.Notified
+	// Each notification written is recorded for a status at a shell (the recorder's goroutine does the writing, not this one).
+	srv.OnNotify = func(n int64, at time.Time) {
+		if st := state.Load(); st != nil && st.ep != nil {
+			st.ep.NoteChannelWrites(n, at)
+		}
+	}
 	srv.EventsEnabled = cfg.Features.Has("events")
 	srv.Events = func() (mcp.EventSource, error) {
 		ep, err := state.Load().usable(cfg.DisplayName())

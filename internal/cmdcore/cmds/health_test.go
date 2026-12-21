@@ -149,7 +149,8 @@ func TestStatusMatchesSpec(t *testing.T) {
 	// the fuller object contains the usual one, and is the specification's
 	inSession := func() *fakeHealth {
 		f := report("acme.demo.bob", true, ok("config", ""), ok("creds", ""), ok("server", "tls://myserver:4222"), ok("sign-in", ""))
-		f.rep.Session = &cmds.SessionState{HoldsEndpoint: true, Hooks: cmds.HooksRan, Storage: cmds.StorageOK}
+		none := 0
+		f.rep.Session = &cmds.SessionState{HoldsEndpoint: true, Hooks: cmds.HooksRan, Storage: cmds.StorageOK, ChannelWrites: &none}
 		return f
 	}
 	if _, js, _ := runStatus(inSession(), cliframe.Global{JSON: true, Detail: true}); !sameJSON(t, js+"\n", string(mustJSON(specTool(t, "status")["structured_detail"]))) || !sameJSON(t, js+"\n", string(mustJSON(meta["x-json-detail"]))) {

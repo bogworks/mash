@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/bogworks/mash/internal/cmdcore"
 	"github.com/bogworks/mash/internal/cmdcore/cmds"
@@ -26,6 +27,9 @@ type statusSource struct {
 	cfgErr     error
 	pluginRoot string
 	state      *atomic.Pointer[sessionState]
+	// notified is how many channel notifications this serve's MCP server has written, and when the last was (nil before
+	// there is one).
+	notified func() (int64, time.Time)
 }
 
 // mailHeld is whether the session holds mail because its mail folder cannot be written now: the spool it requires
@@ -134,6 +138,9 @@ func (s sessionSvc) LauncherCheck() (cmds.HealthCheck, bool) { return launcherCh
 // sessionNow is what status --detail says about this session: whether it holds its endpoint, whether the agent host's hooks have delivered mail in it, and whether its mail folder works.
 func (s *statusSource) sessionNow(noLease bool) *cmds.SessionState {
 	st := &cmds.SessionState{HoldsEndpoint: false, Hooks: cmds.HooksNotRun, Storage: cmds.StorageOK}
+	if s.notified != nil {
+		st.ChannelWrites, st.LastChannelWrite = channelWrites(s.notified())
+	}
 	if s.state == nil {
 		return st
 	}
@@ -151,6 +158,18 @@ func (s *statusSource) sessionNow(noLease bool) *cmds.SessionState {
 		st.Storage = cmds.StorageFailing
 	}
 	return st
+}
+
+// channelWrites is a count of channel notifications and the time of the last as status says them: the time is RFC 3339
+// in UTC, and absent when none was written (the count is then 0, not absent: absent means not known).
+func channelWrites(n int64, at time.Time) (*int, *string) {
+	if n <= 0 || at.IsZero() {
+		zero := 0
+		return &zero, nil
+	}
+	s := at.UTC().Format(time.RFC3339)
+	c := int(n)
+	return &c, &s
 }
 
 // trafficState is the endpoint's last-hour figures as status says them.

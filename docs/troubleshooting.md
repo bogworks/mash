@@ -202,6 +202,8 @@ A session's mail delivery is in one of these states. `mash status --detail` (and
 - Degraded: no mash hook has run although this session has made tool calls. Hooks are not running. Read each message with the `read` tool (by its number).
 - Refused: mash's hook runs in this session but is not recognised as this session's: the hook ran outside the process tree of `mash serve` and its session id did not match.
 
+To tell whether an idle session was woken at all, `mash status --detail` (and the `status` tool with `detail`) also says `channel wakes sent: 12, last 2026-12-21 20:28 UTC` (JSON: `channel_writes` and `last_channel_write` under `session`), and `mash doctor` shows the same on its `channel` row. A write is not delivery: it shows that `mash serve` wrote the wake to Claude Code, and mash cannot see whether Claude Code takes the event.
+
 Causes and fixes for degraded:
 - `disableAllHooks: true` in a user, project, local or managed settings file: remove it.
 - Managed `allowManagedHooksOnly`: an administrator must force-enable `mash@mash` in managed `enabledPlugins`.
