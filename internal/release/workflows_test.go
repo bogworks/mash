@@ -147,7 +147,13 @@ func TestWorkflows_everyJobHasATimeout(t *testing.T) {
 			if j.Uses != "" {
 				continue // a reusable-workflow caller job cannot set timeout-minutes; the called workflow does
 			}
-			if j.TimeoutMinutes <= 0 || j.TimeoutMinutes > 60 {
+			// The full Linux suite under -race takes over 30 minutes on a slow runner: ci.yml's test (linux) and its
+			// nightly twin (ADR 0123: same timeout) may take 75; every other job keeps 60.
+			limit := 60
+			if (name == "ci.yml" && jn == "test") || (name == "nightly.yml" && jn == "test-eph") {
+				limit = 75
+			}
+			if j.TimeoutMinutes <= 0 || j.TimeoutMinutes > limit {
 				t.Errorf("%s: job %s has timeout-minutes %d", name, jn, j.TimeoutMinutes)
 			}
 		}
