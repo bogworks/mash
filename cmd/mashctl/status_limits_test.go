@@ -202,3 +202,38 @@ func TestLimitsApply(t *testing.T) {
 		t.Fatalf("bad prefix: %d %q %q", code, out, errb)
 	}
 }
+
+// A certificate from a trusted CA that lacks the dialed name: the row says the name, what the certificate covers and
+// the way out, whole (Clean's cap does not cut it), and no line passes 80 columns. Doctor's server row says the same.
+func TestStatusCertificateNameMismatch(t *testing.T) {
+	h := newFleetEnv(t)
+	url, ca := testenv.SANMissServer(t, "nats.test")
+	h.env["MASH_SERVER"], h.env["MASH_CA"] = url, ca
+	delete(h.env, "MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION")
+	sentence := `the server's certificate does not cover "127.0.0.1" (it covers nats.test): ` +
+		`dial a name it covers, or reissue the certificate to include "127.0.0.1"`
+	out, errb, code := h.run("status")
+	if code != 1 || errb != "hint: mashctl doctor\n" {
+		t.Fatalf("status: %d %q %q", code, out, errb)
+	}
+	if strings.Contains(out, "...") || strings.Contains(out, "x509") || !strings.HasSuffix(out, "include \"127.0.0.1\"\n") {
+		t.Errorf("the row is cut or has raw x509 text: %q", out)
+	}
+	for _, l := range strings.Split(strings.TrimSuffix(out, "\n"), "\n") {
+		if n := len([]rune(l)); n > 80 {
+			t.Errorf("line of %d columns: %q", n, l)
+		}
+	}
+	if !strings.Contains(strings.Join(strings.Fields(out), " "), sentence) {
+		t.Errorf("status = %q, want the sentence %q", out, sentence)
+	}
+	out, _, _ = h.run("status", "--json")
+	var row struct{ Reason string }
+	if err := json.Unmarshal([]byte(out), &row); err != nil || row.Reason != sentence {
+		t.Errorf("status --json = %q (%v)", out, err)
+	}
+	out, _, _ = h.run("doctor")
+	if strings.Contains(out, "...") || !strings.Contains(strings.Join(strings.Fields(out), " "), sentence) {
+		t.Errorf("doctor = %q, want the whole sentence", out)
+	}
+}

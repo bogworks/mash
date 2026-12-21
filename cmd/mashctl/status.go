@@ -64,6 +64,10 @@ func serverStatus(cfg config.Config, server string) statusRow {
 		case strings.Contains(msg, "Authorization Violation"), strings.Contains(msg, "authorization violation"):
 			return notOK("the server refused the admin credentials")
 		default:
+			var ne *natsauth.CertNameError
+			if errors.As(err, &ne) { // the sentence alone: it names the host, and a cut would lose its advice
+				return notOK(ne.Error())
+			}
 			return notOK(msg)
 		}
 	}

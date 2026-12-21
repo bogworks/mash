@@ -174,6 +174,15 @@ func (h *healthSvc) serverCheck(ctx context.Context) cmds.HealthCheck {
 	if err := endpoint.CheckServer(octx, h.cfg); err != nil {
 		c.Detail, c.Code = "the server did not answer: "+url, cmds.CodeServerUnreachable
 		switch {
+		case errors.Is(err, endpoint.ErrServerCertName):
+			// the CA is trusted: say what the certificate covers, and the way out
+			var ne *natsauth.CertNameError
+			if errors.As(err, &ne) {
+				c.Detail = ne.Error()
+			} else {
+				c.Detail = "the server's certificate does not cover the name in the server setting: " + url
+			}
+			c.Code = cmds.CodeServerUntrusted
 		case errors.Is(err, endpoint.ErrServerCertUntrusted):
 			c.Detail = "the server's certificate is not trusted: " + url
 			// no hint: join cannot change the CA of a folder that has an endpoint

@@ -581,6 +581,27 @@ func TestStatusAndDoctorUntrustedCertificate(t *testing.T) {
 	}
 }
 
+// A certificate from a CA the client trusts that does not cover the dialed name is not "not trusted": status and doctor
+// say the name, what the certificate covers and the way out, and the reason code stays server_untrusted.
+func TestStatusAndDoctorCertificateNameMismatch(t *testing.T) {
+	w := tlsWorld(t, "a")
+	url, ca := testenv.SANMissServer(t, "nats.test")
+	env := strictEnv(w, "a", map[string]string{"MASH_SERVER": url, "MASH_CA": ca, "MASH_OPEN_TIMEOUT": "5s"})
+	text := `the server's certificate does not cover "127.0.0.1" (it covers nats.test): ` +
+		`dial a name it covers, or reissue the certificate to include "127.0.0.1"`
+	r := runMash(env, "status")
+	if r.code != 1 || r.out != tTo("a")+": not ready: "+text+"\n" || r.errs != "hint: mash doctor\n" {
+		t.Fatalf("status: %+v", r)
+	}
+	if code, rc, _, _ := detailOf(t, env); code != 1 || rc != "server_untrusted" {
+		t.Errorf("reason code %q, want server_untrusted", rc)
+	}
+	d := runMash(env, "doctor")
+	if d.code != 1 || !strings.Contains(d.out, "server    FAIL  "+text+"\n") {
+		t.Fatalf("doctor:\n%+v", d)
+	}
+}
+
 // A plain (non-TLS) server behind a tls:// address has its own text too.
 func TestStatusAndDoctorNotATLSServer(t *testing.T) {
 	w := newWorld(t, "a") // a plain server
