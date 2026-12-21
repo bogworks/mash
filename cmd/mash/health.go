@@ -175,7 +175,7 @@ func (h *healthSvc) serverCheck(ctx context.Context) cmds.HealthCheck {
 		c.Detail, c.Code = "the server did not answer: "+url, cmds.CodeServerUnreachable
 		switch {
 		case errors.Is(err, endpoint.ErrServerCertName):
-			// the CA is trusted: say what the certificate covers, and the way out
+			// the name is wrong; the CA is not known to be trusted (Go checks the name first): say what the certificate covers, conditionally
 			var ne *natsauth.CertNameError
 			if errors.As(err, &ne) {
 				c.Detail = ne.Error()

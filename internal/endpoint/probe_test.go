@@ -148,7 +148,7 @@ func TestCheckServerNameMismatch(t *testing.T) {
 			t.Fatalf("%v: err = %v, want both name and untrusted kinds", tc.dns, err)
 		}
 		want := `the server's certificate does not cover "127.0.0.1" ` + tc.covers +
-			`: dial a name it covers, or reissue the certificate to include "127.0.0.1"`
+			`: if this is the server you expect, dial a name it covers, or reissue the certificate to include "127.0.0.1"`
 		if !strings.HasSuffix(err.Error(), want) || strings.Count(err.Error(), "x509") != 0 {
 			t.Errorf("%v: err = %q, want it to end with %q and carry no raw x509 text", tc.dns, err, want)
 		}
@@ -156,6 +156,26 @@ func TestCheckServerNameMismatch(t *testing.T) {
 		if !errors.As(err, &ne) || ne.Host != "127.0.0.1" {
 			t.Errorf("%v: no CertNameError for the host in %v", tc.dns, err)
 		}
+	}
+}
+
+// Go checks the name before the chain, so a server with an untrusted CA and a wrong name reports the name. The text
+// must not call the certificate trusted, and its advice stays conditional on this being the expected server.
+func TestCheckServerWrongCAAndWrongName(t *testing.T) {
+	url, _ := testenv.SANMissServer(t, "evil.test")
+	_, otherCA := testenv.SANMissServer(t, "other.test") // a CA that did not sign the server's certificate
+	cfg := config.Config{URL: url, TLSCA: otherCA, Name: "bob", Owner: "acme", Group: "demo"}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	err := CheckServer(ctx, cfg)
+	if err == nil {
+		t.Fatal("want a failure")
+	}
+	if strings.Contains(err.Error(), "is trusted") || strings.Contains(err.Error(), "CA is trusted") {
+		t.Errorf("the text claims trust: %q", err)
+	}
+	if !strings.Contains(err.Error(), "if this is the server you expect") {
+		t.Errorf("the advice is not conditional: %q", err)
 	}
 }
 

@@ -211,7 +211,7 @@ func TestStatusCertificateNameMismatch(t *testing.T) {
 	h.env["MASH_SERVER"], h.env["MASH_CA"] = url, ca
 	delete(h.env, "MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION")
 	sentence := `the server's certificate does not cover "127.0.0.1" (it covers nats.test): ` +
-		`dial a name it covers, or reissue the certificate to include "127.0.0.1"`
+		`if this is the server you expect, dial a name it covers, or reissue the certificate to include "127.0.0.1"`
 	out, errb, code := h.run("status")
 	if code != 1 || errb != "hint: mashctl doctor\n" {
 		t.Fatalf("status: %d %q %q", code, out, errb)

@@ -76,7 +76,7 @@ func TestTLSHint(t *testing.T) {
 	}
 }
 
-const sanAdvice = `: dial a name it covers, or reissue the certificate to include `
+const sanAdvice = `: if this is the server you expect, dial a name it covers, or reissue the certificate to include `
 
 // A certificate that does not cover the dialed name: the sentence names the host and what the certificate covers,
 // from each of Go's three texts and from the real error; "ca" is never advised.

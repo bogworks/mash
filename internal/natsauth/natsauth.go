@@ -136,7 +136,7 @@ func TLSHint(err error) error {
 	switch {
 	case errors.As(err, &host), strings.Contains(msg, "x509: certificate is valid for"), strings.Contains(msg, "x509: certificate is not valid for any names"),
 		strings.Contains(msg, "x509: cannot validate certificate for"):
-		// the CA is trusted; the name in the server setting is not one the certificate lists, so "ca" would not help
+		// Go checks the name before the chain, so the CA may be trusted or not: the advice is conditional on this being the server expected
 		if h, covered, ok := certName(err); ok {
 			return &CertNameError{Host: h, Covered: covered, Err: err, noIPs: len(covered) == 0 && !errors.As(err, &host) && strings.Contains(msg, "any IP SANs")}
 		}
@@ -154,7 +154,7 @@ func TLSHint(err error) error {
 }
 
 // CertNameError is a connect failure because the server's certificate does not cover the name the client dialed (the
-// CA is trusted). Its text is one short sentence that says what the certificate covers and what to do; Err, the
+// CA may or may not be trusted: Go checks the name first). Its text is one short sentence that says what the certificate covers and what to do; Err, the
 // error from the TLS library, stays reachable with errors.Unwrap.
 type CertNameError struct {
 	Host    string   // the name or address the client dialed
@@ -184,7 +184,7 @@ func (e *CertNameError) Error() string {
 		has = "it covers " + strings.Join(list, ", ") + more
 	}
 	host := e.Host // %q below escapes it
-	return fmt.Sprintf("the server's certificate does not cover %q (%s): dial a name it covers, or reissue the certificate to include %q", host, has, host)
+	return fmt.Sprintf("the server's certificate does not cover %q (%s): if this is the server you expect, dial a name it covers, or reissue the certificate to include %q", host, has, host)
 }
 
 // printable is s with every control character and invalid byte shown as a visible escape (\x1b, \u0085).
