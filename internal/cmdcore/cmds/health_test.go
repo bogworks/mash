@@ -191,6 +191,12 @@ func TestStatusMatchesSpec(t *testing.T) {
 			code, out, errs = runStatus(f, cliframe.Global{})
 		case "With --detail, inside a session":
 			code, out, errs = runStatus(inSession(), cliframe.Global{Detail: true})
+		case "With --detail, inside a session, after a wake that no hook has followed":
+			f := inSession()
+			n, last, note := 1, "2026-12-21T20:28:41Z", cmds.ChannelNoteNoHook
+			f.rep.Session.Hooks = cmds.HooksNotRun
+			f.rep.Session.ChannelWrites, f.rep.Session.LastChannelWrite, f.rep.Session.ChannelNote = &n, &last, &note
+			code, out, errs = runStatus(f, cliframe.Global{Detail: true})
 		case "With --detail, inside a session, after the connection has run an hour":
 			f := inSession()
 			f.rep.Session.Traffic = &cmds.TrafficState{LastHour: cmds.TrafficCount{InMsgs: 1554, OutMsgs: 1554, InBytes: 795000, OutBytes: 145000}, WindowS: 3600, BytesAreMessagesOnly: true}

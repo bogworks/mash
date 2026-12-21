@@ -66,19 +66,40 @@ func StoredMailCheck(dir string) HealthCheck {
 	return HealthCheck{Name: CheckStoredMail, State: CheckSkip, Detail: storedMailNotChecked(dir), Fix: StoredMailFix}
 }
 
-// ChannelWakesCheck is doctor's channel row: the same facts as status --detail's channel wakes line. It is always ok.
+// What status --detail, doctor and channel_note say when no hook has run since the last channel wake: what mash knows and
+// what to check, naming no cause. status --detail prints two lines, channel_note joins them with "; ", and doctor, whose
+// detail column is indented, also breaks the first line to stay within 80 columns.
+const (
+	channelNoteSince  = "no hook has run since;"
+	channelNoteWhat   = "check the channel flag and the sign-in in /status"
+	channelNoteCheck  = channelNoteSince + " " + channelNoteWhat
+	channelNoteSee    = `see "An idle session is not woken" in docs/troubleshooting.md`
+	ChannelNoteNoHook = channelNoteCheck + "; " + channelNoteSee
+)
+
+// ChannelWakesCheck is doctor's channel row: the same facts as status --detail's channel wakes lines. It is always ok.
 func ChannelWakesCheck(s *SessionState) HealthCheck {
-	return HealthCheck{Name: CheckWakes, State: CheckOK, Detail: "wakes sent: " + s.channelWakes()}
+	c := HealthCheck{Name: CheckWakes, State: CheckOK, Detail: "wakes sent: " + s.channelWakes()}
+	if s.ChannelNote != nil {
+		c.Lines = []string{c.Detail, channelNoteSince, channelNoteWhat, channelNoteSee}
+		c.Detail += "; " + *s.ChannelNote
+	}
+	return c
 }
 
 // ChannelWakesLine is the line of status --detail (and the wakes row of doctor) on the channel notifications serve wrote:
 // "channel wakes sent: 12, last 2026-12-21 20:28 UTC", or "channel wakes sent: none since this session started".
+// The channel note, when there is one, follows on two lines of its own.
 // It is empty when the count is not known (a serve from before it was kept).
 func (s SessionState) ChannelWakesLine() string {
 	if s.ChannelWrites == nil {
 		return ""
 	}
-	return "channel wakes sent: " + s.channelWakes() + "\n"
+	l := "channel wakes sent: " + s.channelWakes() + "\n"
+	if s.ChannelNote != nil {
+		l += channelNoteCheck + "\n" + channelNoteSee + "\n"
+	}
+	return l
 }
 
 func (s SessionState) channelWakes() string {
@@ -357,11 +378,13 @@ type SessionState struct {
 	Hooks         string `json:"hooks"`
 	Storage       string `json:"storage"`
 	// ChannelWrites is how many channel notifications serve has written to Claude Code since it started, and
-	// LastChannelWrite (RFC 3339, UTC) when the last was; absent when none. A write is not delivery: mash cannot see whether
+	// LastChannelWrite (RFC 3339, UTC) when the last was; null when none. A write is not delivery: mash cannot see whether
 	// Claude Code takes the event. Only in status's detail.
-	// Both are absent when the session's state is known but not the count (a serve from before it was kept).
-	ChannelWrites    *int    `json:"channel_writes,omitempty"`
-	LastChannelWrite *string `json:"last_channel_write,omitempty"`
+	// Both are null when the session's state is known but not the count (a serve from before it was kept).
+	ChannelWrites    *int    `json:"channel_writes"`
+	LastChannelWrite *string `json:"last_channel_write"`
+	// ChannelNote is ChannelNoteNoHook when wakes were written and no hook has run since the last, else null.
+	ChannelNote *string `json:"channel_note"`
 	// MainHook is true when a hook of the main session itself (not only a subagent's) has run since the session bound its
 	// mail folder. It is not in the JSON: the text line about how mail arrives reads it.
 	MainHook bool `json:"-"`

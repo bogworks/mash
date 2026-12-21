@@ -313,24 +313,26 @@ func (h *healthSvc) deliveryCheck() cmds.HealthCheck {
 }
 
 // sessionOnDisk is what status says at a shell about the session on this machine, from what its serve recorded in the
-// spool: nil when there is none (no session, or its serve is gone).
-func (h *healthSvc) sessionOnDisk() *cmds.SessionState {
+// spool, and whether that serve is checking the stored mail: nil and false when there is none (no session, or its serve
+// is gone).
+func (h *healthSvc) sessionOnDisk() (*cmds.SessionState, bool) {
 	dir, err := endpoint.SpoolDir(h.cfg)
 	if err != nil {
-		return nil
+		return nil, false
 	}
-	hooks, storage, mainHook, ok := endpoint.SessionOnDisk(spool.Spool{Dir: dir})
+	d, ok := endpoint.SessionOnDisk(spool.Spool{Dir: dir})
 	if !ok {
-		return nil
+		return nil, false
 	}
-	st := &cmds.SessionState{HoldsEndpoint: true, Hooks: hooks, Storage: storage, MainHook: mainHook}
-	if tr, ok := endpoint.TrafficOnDisk(spool.Spool{Dir: dir}); ok {
-		st.Traffic = trafficState(tr)
+	st := &cmds.SessionState{HoldsEndpoint: true, Hooks: d.Hooks, Storage: d.Storage, MainHook: d.MainHook}
+	if d.Traffic != nil {
+		st.Traffic = trafficState(*d.Traffic)
 	}
-	if n, at, ok := endpoint.ChannelWritesOnDisk(spool.Spool{Dir: dir}); ok {
-		st.ChannelWrites, st.LastChannelWrite = channelWrites(n, at)
+	if d.ChannelWrites != nil {
+		st.ChannelWrites, st.LastChannelWrite = channelWrites(*d.ChannelWrites, d.LastChannelWrite)
+		st.ChannelNote = channelNote(d.NoHookSinceWake)
 	}
-	return st
+	return st, d.Scanning
 }
 
 // Health runs the checks in order: config, creds, server, sign-in, delivery, refused, and always returns all six rows. A
@@ -410,13 +412,14 @@ func (h *healthSvc) Health(ctx context.Context) (cmds.HealthReport, error) {
 		rep.StoredSkipDir = config.Tilde(h.scanSkipped())
 	}
 	if !h.session { // a shell on the session's machine reads what its serve recorded, as the tool would say it, whatever the sign-in said
-		if rep.Session = h.sessionOnDisk(); rep.Session != nil && rep.Session.Storage == cmds.StorageFailing {
+		var scanning bool
+		if rep.Session, scanning = h.sessionOnDisk(); rep.Session != nil && rep.Session.Storage == cmds.StorageFailing {
 			rep.MailHeld = true
 		}
 		if folderBroken {
 			rep.MailHeld = true
 		}
-		if dir, err := endpoint.SpoolDir(h.cfg); err == nil && endpoint.ScanOnDisk(spool.Spool{Dir: dir}) {
+		if scanning {
 			rep.StoredScan = true
 		}
 		if dir, err := endpoint.SpoolDir(h.cfg); err == nil {
