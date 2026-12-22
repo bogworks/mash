@@ -412,6 +412,7 @@ func (v *applyView) outcome(st policyapply.Status, aerr error, ap *applyRun, exp
 	var ee *policyapply.ExpectGenerationError
 	var gm *policyapply.GenerationMovedError
 	var rf *engine.Refusals
+	var sl *engine.StaleListingError
 	planHint := "see what changed: mashctl policy plan " + v.clean
 	// The engine joins the failure to revoke its probes onto the result of any apply, so the credentials that stay
 	// live are named whatever the state. Take that error out first, so the other errors are judged as they always were.
@@ -428,7 +429,7 @@ func (v *applyView) outcome(st policyapply.Status, aerr error, ap *applyRun, exp
 	case errors.As(aerr, &ee) && v.finish:
 		v.was = ee.Expected // the engine expected the generation before the pending one
 		return v.finishedElsewhere(ee.InForce)
-	case errors.As(aerr, &gm) && v.finish:
+	case errors.As(aerr, &gm) && v.finish && !gm.Rewritten:
 		return v.finishedElsewhere(gm.InForce)
 	case errors.As(aerr, &ee):
 		head := fmt.Sprintf("generation %d is in force, expected %d; nothing was changed", ee.InForce, ee.Expected)
@@ -445,9 +446,20 @@ func (v *applyView) outcome(st policyapply.Status, aerr error, ap *applyRun, exp
 		}
 		j := v.base(outcomeConflict, ee.InForce, "")
 		return v.notApplied(j, head, nil, []string{hint})
+	case errors.As(aerr, &gm) && gm.Rewritten:
+		j := v.base(outcomeConflict, gm.InForce, "")
+		head := fmt.Sprintf("generation %d changed during this apply; nothing was changed", gm.InForce)
+		return v.notApplied(j, head, nil, []string{v.applyCmd()})
 	case errors.As(aerr, &gm):
 		j := v.base(outcomeConflict, gm.InForce, "")
 		return v.notApplied(j, fmt.Sprintf("generation %d was applied by another run; nothing was changed", gm.InForce), nil, []string{planHint})
+	case errors.As(aerr, &sl):
+		j := v.base(outcomeConflict, v.was, "")
+		head := config.Clean(sl.Error())
+		if !v.jsonOut { // the addresses make the line long (REQ-012: 80 columns)
+			head = strings.TrimPrefix(wrapLine("not applied: "+head), "not applied: ")
+		}
+		return v.notApplied(j, head, nil, []string{v.applyCmd()})
 	case errors.Is(aerr, policyapply.ErrPendingGeneration):
 		head := "a generation is pending from another file; nothing was changed"
 		if ap.pendingGen != 0 {

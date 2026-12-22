@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 # run.sh: the end-to-end tests of the 0.6.0 policy addendum (contracts/0.6.0-security-policy-e2e-addendum.md).
-# They are never run in CI: every Go file here carries the build tag e2e.
+# They are never run in CI: every Go file that runs them carries the build tag e2e (run_sh_test.go, which checks this
+# script with stubs, does not).
 #
 #   run.sh build BINDIR   build mash, mashctl, mashctl-policy (mashctl built with -tags policy, turned on by
 #                         MASH_FEATURES=policy), policymigrate, nats-server, nats and the test binary into BINDIR
 #                         (needs go and network access; do this on a build host, then copy BINDIR to mash-a)
-#   run.sh run            run the eight tests with the binaries in $E2E_BIN and write the receipt
+#   run.sh run            run the tests with the binaries in $E2E_BIN and write the receipt: the eight of the addendum, and
+#                         the extra TestExtraApplyKilledMidRun, TestE2EApplyStaleListing and TestE2ECreateUnderPolicy (create under a policy, AT-003;
+#                         E2E_CREATE_450=1 also grows the account to 450 endpoints)
 #   run.sh all            build into $E2E_BIN, then run (one host, for container runs)
 #
 # Settings (environment; every one has a default):
@@ -108,6 +111,9 @@ run() {
 	: >"$E2E_RECEIPT"
 	# E2E_RUN goes into the receipt and a result line: one line, or a value could forge a PASS: line
 	case ${E2E_RUN:-} in *$'\n'*|*$'\r'*) echo "run.sh: E2E_RUN must be one line" >&2; return 2 ;; esac
+	# the 450 endpoints of E2E_CREATE_450 take most of an hour more
+	local limit=40m
+	if [ "${E2E_CREATE_450:-}" = 1 ]; then limit=4h; fi
 	# a prebuilt test binary in $bin is used; else one is compiled into a new folder of this run, so that a later run never
 	# picks up a stale one. It is never run from go test's temporary folder, so its digest is of the file run.
 	local testbin=$bin/policye2e.test tdir
@@ -123,7 +129,7 @@ run() {
 	# the scrub gate below reads the whole receipt, this line too
 	if [ -n "${E2E_RUN:-}" ]; then printf 'PARTIAL RUN: E2E_RUN=%s, not the full suite\n' "$E2E_RUN" >>"$E2E_RECEIPT" || return; fi
 	echo >>"$E2E_RECEIPT" || return
-	"$testbin" -test.v -test.timeout 40m ${E2E_RUN:+-test.run "$E2E_RUN"} 2>&1 | tee "$W/test.log"
+	"$testbin" -test.v -test.timeout "$limit" ${E2E_RUN:+-test.run "$E2E_RUN"} 2>&1 | tee "$W/test.log"
 	rc=${PIPESTATUS[0]}
 	# the receipt must hold no seed and no JWT
 	if grep -Eq 'S[OANUCX][A-Z2-7]{20,}|eyJ[A-Za-z0-9_.=-]{20,}' "$E2E_RECEIPT"; then

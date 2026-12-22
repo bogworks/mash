@@ -160,6 +160,9 @@ func epReissue(in *epInput, env func(string) string, lookup config.Lookup, stder
 				return refuse(ref)
 			}
 		}
+		if f := run.policyStop(); f != nil {
+			return failed(f)
+		}
 		return t, epResult{planned: true}, nil
 	}
 
@@ -417,9 +420,8 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		}
 	}
 	// The generation of the policy in force is read once, before anything is written: no marker, no staged key.
-	gen, gerr := policyGenerationInForce(r.ctx, r.cfg, r.env, r.adm)
-	if gerr != nil {
-		return "", 0, &epFail{code: "server", wrap: true, detail: "cannot read the policy in force: " + admin.RewordUnavailable(config.Clean(gerr.Error())) + "; nothing was changed"}
+	if f := r.policyStop(); f != nil {
+		return "", 0, f
 	}
 	marker := outPath + ".pending"
 	if !makeKey && !resume {
@@ -441,7 +443,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		}
 	}
 	acked := 0
-	deps := enroll.Deps{Keys: r.keys, Admin: r.adm, Account: r.acct, Generation: func(context.Context) (int, error) { return gen, nil },
+	deps := enroll.Deps{Keys: r.keys, Admin: r.adm, Account: r.acct, Generation: func(context.Context) (int, error) { return 0, nil }, // none in force: see policyStop
 		Revoke: func(ctx context.Context, u string) error {
 			if epBeforeRevokeCheck != nil {
 				epBeforeRevokeCheck()
@@ -647,3 +649,24 @@ func epPublishStaged(jwtText string, seed []byte, path, pending string, replace,
 
 // epSyncDir syncs a directory; a test replaces it to record the order against the removal of the staged seed.
 var epSyncDir = syncDir
+
+// policyStop refuses a reissue that the policy does not allow: one while the first apply is pending, one that cannot
+// read the policy, and any under a policy (it would sign with the scoped key and revoke the old user key: not built yet,
+// REQ-010, a later change).
+func (r epRun) policyStop() *epFail {
+	gen, gerr := policyGenerationInForce(r.ctx, r.cfg, r.env, r.adm)
+	var pend *policyPendingError
+	if errors.As(gerr, &pend) {
+		return &epFail{code: "policy", detail: pend.Error(), hint: "mashctl policy apply --finish"}
+	}
+	if errors.Is(gerr, errPolicyBucketUnset) {
+		return &epFail{code: "server", wrap: true, detail: gerr.Error()}
+	}
+	if gerr != nil {
+		return &epFail{code: "server", wrap: true, detail: "cannot read the policy in force: " + admin.RewordUnavailable(config.Clean(gerr.Error())) + "; nothing was changed"}
+	}
+	if gen > 0 {
+		return &epFail{code: "policy", detail: "reissue under a policy is not built yet"}
+	}
+	return nil
+}

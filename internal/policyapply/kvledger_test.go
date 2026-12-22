@@ -295,6 +295,31 @@ func TestKVLedgerCommitChecksLease(t *testing.T) {
 	}
 }
 
+// CheckLease is nil only while the lease is this ledger's.
+func TestKVLedgerCheckLease(t *testing.T) {
+	e := newKVEnv(t)
+	ctx := context.Background()
+	a := e.ledger(KVLedgerOptions{Holder: "a"})
+	if err := a.CheckLease(ctx); !errors.Is(err, ErrLeaseLost) {
+		t.Fatalf("without the lock: %v", err)
+	}
+	unlock, err := a.Lock(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	if err := a.CheckLease(ctx); err != nil {
+		t.Fatalf("under the lease: %v", err)
+	}
+	entry, _ := e.kv.Get(ctx, LeaseKey(kvAccount))
+	if _, err := e.kv.Update(ctx, LeaseKey(kvAccount), entry.Value(), entry.Revision()); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.CheckLease(ctx); !errors.Is(err, ErrLeaseLost) {
+		t.Fatalf("after the lease changed: %v", err)
+	}
+}
+
 // pushWatch counts the pushes of a cluster and the most that ran at once.
 type pushWatch struct {
 	Cluster
@@ -1113,20 +1138,24 @@ func TestApplyRetryOfPendingSkipsPlanningSizeCheck(t *testing.T) {
 	if _, err := Apply(context.Background(), other, deps); !errors.Is(err, ErrPendingGeneration) || errors.Is(err, ErrValueTooLarge) {
 		t.Fatalf("different content over a pending generation: %v, want ErrPendingGeneration", err)
 	}
-	// The same list set with extra trailing whitespace: the received bytes alone are over the limit.
+	// The same list set with extra trailing whitespace: the received bytes alone are over the limit. Planning does not
+	// check a retry of the pending generation, but the commit keeps the file in force, so the commit size check refuses
+	// it before anything is pushed (as the status value, not the pending value).
 	req := applyReq()
 	req.Received = append([]byte("bytes-2"), make([]byte, 20000)...)
-	st, err := Apply(context.Background(), req, deps)
-	if errors.Is(err, ErrValueTooLarge) {
-		t.Fatalf("a retry of the pending generation was refused for size: %v", err)
+	_, err = Apply(context.Background(), req, deps)
+	if !errors.Is(err, ErrValueTooLarge) || !strings.Contains(err.Error(), "status value") {
+		t.Fatalf("retry with oversize bytes: %v, want ErrValueTooLarge on the status value", err)
 	}
-	if err != nil || st.State != StateApplied {
-		t.Fatalf("retry: %+v %v, want applied", st, err)
+	if rec, ok, _ := l.Pending(); !ok || rec.Generation != 2 {
+		t.Errorf("pending changed: %+v %v", rec, ok)
 	}
 }
 
-// A retry of a pending generation that stays partial after the push rewrites only the JWT: the stored list set and
-// received bytes stay, so the retry's larger received bytes cannot fail with ErrValueTooLarge after the push.
+// A retry of a pending generation rewrites only the JWT of the pending value: the stored list set and received bytes
+// stay. The commit keeps the received bytes in force, so a retry whose bytes would not fit the status value is refused
+// by the commit size check before the push (it can no longer fail for size after the push), and the pending value is
+// untouched.
 func TestApplyRetryPartialKeepsStoredPendingBytes(t *testing.T) {
 	e := newKVEnv(t)
 	w, _, deps := applyWorld(t)
@@ -1156,15 +1185,12 @@ func TestApplyRetryPartialKeepsStoredPendingBytes(t *testing.T) {
 	w.prober.allow["s1"] = true // a check fails after the push: the run stays partial
 	req := applyReq()
 	req.Received = append([]byte("bytes-2"), make([]byte, 20000)...)
-	st, err := Apply(context.Background(), req, deps)
-	if errors.Is(err, ErrValueTooLarge) {
-		t.Fatalf("a partial retry failed for size after the push: %v", err)
+	_, err = Apply(context.Background(), req, deps)
+	if !errors.Is(err, ErrValueTooLarge) || !strings.Contains(err.Error(), "status value") {
+		t.Fatalf("retry: %v, want ErrValueTooLarge on the status value", err)
 	}
-	if err == nil || st.State != StatePartial {
-		t.Fatalf("retry: %+v %v, want partial", st, err)
-	}
-	if len(w.cluster.pushes) == 0 {
-		t.Fatal("nothing was pushed")
+	if len(w.cluster.pushes) != 0 {
+		t.Fatal("pushed before the size refusal")
 	}
 	pend, has, err := l.Pending()
 	if err != nil || !has || pend.Generation != rec.Generation || pend.Content != rec.Content {
