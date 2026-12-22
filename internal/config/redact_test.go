@@ -1,11 +1,14 @@
 package config
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/bogworks/mash/internal/natsauth"
 )
 
 // Every password below is fake. Each holds "FAKE" or "PW", and neither may show up in anything printed.
@@ -38,5 +41,13 @@ func TestRedactMalformedPassword(t *testing.T) {
 		if got := RedactErr(err, u).Error(); leaks(got) {
 			t.Errorf("RedactErr(%q) leaks: %s", u, got)
 		}
+	}
+}
+
+// A valid list with users is not called invalid.
+func TestRedactErrServerListWithUsers(t *testing.T) {
+	u := "tls://a:FAKEPW1@h1:4222,tls://b:FAKEPW2@h2:4222"
+	if got := RedactErr(errors.New("dial h1: refused"), u).Error(); got != natsauth.HiddenReason {
+		t.Errorf("%s", got)
 	}
 }

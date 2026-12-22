@@ -2,6 +2,10 @@ package natsauth
 
 import "strings"
 
+// HiddenReason is shown in place of a reason that may quote a part of a password. It is true of a malformed server
+// URL and of a valid list whose entries carry users.
+const HiddenReason = "cannot show the reason: the server address contains a user or password; take it out and try again"
+
 // RedactURL hides the userinfo of a server URL: "nats://user:pass@host" becomes "nats://***@host". Everything from the
 // scheme (or the start of a value without one) to the last "@" is replaced, across a comma-separated list, because an
 // unescaped password may hold "/", "?", "#", "@", "," or "://". So a list loses the entries before the last one that

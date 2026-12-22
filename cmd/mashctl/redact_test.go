@@ -3,6 +3,8 @@ package main
 import (
 	"strings"
 	"testing"
+
+	"github.com/bogworks/mash/internal/natsauth"
 )
 
 // Every password here is fake.
@@ -26,6 +28,43 @@ func TestStatusAndDoctorWithCommaInPassword(t *testing.T) {
 			so, se, _ := h.run(args...)
 			if out := so + se; strings.Contains(out, "FAKE") || strings.Contains(out, "PW@") {
 				t.Errorf("skip=%q %v: %s", skip, args, out)
+			}
+		}
+	}
+}
+
+// A valid list with users: no MASH_SERVER in the Next line, one line that says to set it.
+func TestEndpointCreateWithAServerListWithUsers(t *testing.T) {
+	h := newFleetEnv(t)
+	list := strings.Replace(h.env["MASH_SERVER"], "://", "://a:FAKEPW1@", 1) + "," +
+		strings.Replace(h.env["MASH_SERVER"], "://", "://b:FAKEPW2@", 1)
+	a := ad("pw2")
+	so, se, code := h.run("endpoint", "create", a.String(), "--server", list)
+	const say = "Set MASH_SERVER there yourself, without the user and password."
+	if code != 0 || strings.Contains(so+se, "FAKE") || strings.Contains(so, "MASH_SERVER=") || !strings.Contains(so, say+"\n") {
+		t.Fatalf("%d %q %q", code, so, se)
+	}
+	if len(say) >= 80 {
+		t.Errorf("%d columns", len(say))
+	}
+}
+
+// A valid list with users that is down: the reason is hidden, and nothing calls the list invalid.
+func TestStatusAndDoctorWithAServerListWithUsers(t *testing.T) {
+	h := newFleetEnv(t)
+	h.env["MASH_SERVER"] = "tls://a:FAKEPW1@b.invalid:4222,tls://c:FAKEPW2@d.invalid:4222"
+	for _, args := range [][]string{{"status"}, {"status", "--json"}, {"doctor"}} {
+		so, se, code := h.run(args...)
+		out := so + se
+		text := strings.Join(strings.Fields(out), " ") // the text output folds the sentence
+		if code == 0 || strings.Contains(out, "FAKE") || strings.Contains(out, "not valid") || !strings.Contains(text, natsauth.HiddenReason) {
+			t.Errorf("%v: %d %s", args, code, out)
+		}
+		if args[len(args)-1] != "--json" {
+			for _, line := range strings.Split(out, "\n") {
+				if len(line) >= 80 {
+					t.Errorf("%v: %d columns: %s", args, len(line), line)
+				}
 			}
 		}
 	}

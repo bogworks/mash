@@ -281,7 +281,7 @@ func doctorChecks(rep *doctorReport, env func(string) string, lookup config.Look
 	if natsauth.MalformedUserinfo(cfg.URL) { // the server or the reason may be a piece of a password
 		shown = maskURL(cfg.URL)
 		if why != "" {
-			why = "the server URL is not valid"
+			why = natsauth.HiddenReason
 		}
 	}
 	if why != "" {

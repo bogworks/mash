@@ -76,8 +76,9 @@ func RedactURL(s string) string { return natsauth.RedactURL(s) }
 
 // RedactErr returns err with every occurrence of the server URL u (or, for a list, of any one of its entries that
 // carries credentials) in its text replaced by the redacted form. An error whose text does not carry the URL, or a
-// URL without credentials, comes back as it was. For a malformed URL, or one url.Parse rejected, the whole text is
-// replaced: it may quote a part of the password that is not the URL itself.
+// URL without credentials, comes back as it was. When natsauth.MalformedUserinfo(u) (a malformed URL, or a list with
+// users), or url.Parse rejected it, the whole text is replaced by natsauth.HiddenReason: it may quote a part of the
+// password that is not the URL itself.
 func RedactErr(err error, u string) error {
 	if err == nil || RedactURL(u) == u {
 		return err
@@ -86,7 +87,7 @@ func RedactErr(err error, u string) error {
 	// them ("lookup pa: no such host").
 	var pe *url.Error
 	if natsauth.MalformedUserinfo(u) || errors.As(err, &pe) && pe.Op == "parse" {
-		return fmt.Errorf("invalid server URL %q", RedactURL(u))
+		return errors.New(natsauth.HiddenReason)
 	}
 	msg := err.Error()
 	out := strings.ReplaceAll(msg, u, RedactURL(u))

@@ -20,6 +20,7 @@ import (
 	"github.com/bogworks/mash/internal/ctl"
 	"github.com/bogworks/mash/internal/ctlkeys"
 	"github.com/bogworks/mash/internal/enroll"
+	"github.com/bogworks/mash/internal/natsauth"
 	"github.com/bogworks/mash/internal/sap"
 )
 
@@ -122,6 +123,7 @@ type epTarget struct {
 	again   string // the command that finishes a run that did part of its work
 
 	nextEnvPrefix string // the settings the Next line must carry for a later session: MASH_CONFIG_DIR, and MASH_SERVER and MASH_CA when a flag gave them
+	nextSetServer bool   // the flag gave a server value that cannot be printed: say to set MASH_SERVER
 }
 
 // epLoadTarget reads the configuration and the options. Nothing is written and no server is asked.
@@ -136,6 +138,7 @@ func epLoadTarget(verb string, in *epInput, env func(string) string, lookup conf
 	}
 	t.cfg = cfg
 	t.nextEnvPrefix = nextEnvPrefix(cfg, env)
+	t.nextSetServer = cfg.Source["servers"] == "flag:--server" && natsauth.MalformedUserinfo(cfg.URL)
 	if t.base, err = joinBaseOf(cfg); err != nil {
 		if errors.Is(err, errCAFile) {
 			return t, cliframe.Failf("%s", strings.TrimPrefix(err.Error(), errCAFile.Error()+": "))
@@ -266,6 +269,9 @@ func epPrint(w io.Writer, verb string, t epTarget, res epResult, detail, jsonOut
 		// finds the creds only in the folder they went to, so a folder other than the one mash uses by default is named; when
 		// something else starts sessions on this endpoint, nothing more is needed
 		fmt.Fprintf(w, "To use it from a session you start yourself:\n  %sMASH_ENDPOINT=%s claude\n", t.nextEnvPrefix, name)
+		if t.nextSetServer {
+			fmt.Fprintln(w, "Set MASH_SERVER there yourself, without the user and password.")
+		}
 	}
 	if verb == "reissue" && detail {
 		rows = append(rows, cliframe.Row{Label: "servers acknowledged", Value: strconv.Itoa(res.acked)})
@@ -740,7 +746,7 @@ var enrollReissue = enroll.Reissue
 // would not get the same setting: "MASH_CONFIG_DIR=<dir> " when dir is not the folder mash uses with no --config-dir and
 // no MASH_CONFIG_DIR, and "MASH_SERVER=<list, without user info> " and "MASH_CA=<path> " when the --server or --ca flag
 // gave the value (an environment variable or config.json is there for the next command too). A relative CA path is made
-// absolute.
+// absolute. MASH_SERVER is left out when natsauth.MalformedUserinfo: what is left after masking is not the whole list.
 func nextEnvPrefix(cfg config.Config, env func(string) string) string {
 	var b strings.Builder
 	if dir := cfg.Dir; dir != "" {
@@ -754,7 +760,7 @@ func nextEnvPrefix(cfg config.Config, env func(string) string) string {
 			b.WriteString("MASH_CONFIG_DIR=" + shellQuote(dir) + " ")
 		}
 	}
-	if cfg.Source["servers"] == "flag:--server" && cfg.URL != "" {
+	if cfg.Source["servers"] == "flag:--server" && cfg.URL != "" && !natsauth.MalformedUserinfo(cfg.URL) {
 		server := strings.Replace(config.RedactURL(cfg.URL), "***@", "", 1) // the address only: never the user info
 		b.WriteString("MASH_SERVER=" + shellQuote(server) + " ")
 	}
