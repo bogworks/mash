@@ -206,21 +206,19 @@ func TestFencedOutput(t *testing.T) {
 		body   string
 		counts bool
 	}{
-		"records around output":    {head + all + fence("out\n") + pass, true},
-		"other commit printed":     {head + all + fence("commit under test: "+strings.Repeat("0", 40)+"\n") + pass, true},
-		"bad digest printed":       {head + all + fence("binary sha256: abc  mash\n") + pass, true},
-		"PASS printed":             {head + all + fence(pass), false},
-		"digests printed":          {head + fence(all) + pass, false},
-		"after an info string":     {head + all + fence("```sh\n"+pass), false},
-		"after a shorter fence":    {head + all + "````\n```\n" + pass + "````\n", false},
-		"after the other fence":    {head + all + fence("~~~\n"+pass), false},
-		"tilde fence":              {head + all + "~~~\n" + pass + "~~~\n", false},
-		"output closes the fence":  {head + all + fence("```\n"+pass), false},
-		"CRLF":                     {head + all + strings.ReplaceAll(fence(pass), "\n", "\r\n"), false},
-		"FAIL printed":             {head + all + pass + fence("FAIL: TestLit/two_words\n"), false},
-		"SKIP printed":             {head + all + pass + fence("SKIP: TestLit\n"), false},
-		"PARTIAL RUN printed":      {head + all + pass + fence("PARTIAL RUN: x\n"), false},
-		"FAIL after an open fence": {head + all + pass + "```\nFAIL: TestLit/two_words\n", false},
+		"records around output": {head + all + fence("out\n") + pass, true},
+		"other commit printed":  {head + all + fence("commit under test: "+strings.Repeat("0", 40)+"\n") + pass, true},
+		"bad digest printed":    {head + all + fence("binary sha256: abc  mash\n") + pass, true},
+		"PASS printed":          {head + all + fence(pass), false},
+		"digests printed":       {head + fence(all) + pass, false},
+		"after an info string":  {head + all + fence("```sh\n"+pass), false},
+		"after a shorter fence": {head + all + "````\n```\n" + pass + "````\n", false},
+		"after the other fence": {head + all + fence("~~~\n"+pass), false},
+		"tilde fence":           {head + all + "~~~\n" + pass + "~~~\n", false},
+		"CRLF":                  {head + all + strings.ReplaceAll(fence(pass), "\n", "\r\n"), false},
+		"FAIL printed":          {head + all + pass + fence("FAIL: TestLit/two_words\n"), false},
+		"SKIP printed":          {head + all + pass + fence("SKIP: TestLit\n"), false},
+		"PARTIAL RUN printed":   {head + all + pass + fence("PARTIAL RUN: x\n"), false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			rd := t.TempDir()
@@ -385,6 +383,9 @@ func TestOwnStepFailures(t *testing.T) {
 		"receipt with no commit":  {receipt: map[string]string{"r.md": "PASS: TestLit\n"}, want: "not a receipt"},
 		"receipt with two":        {receipt: map[string]string{"r.md": "commit under test: a\ncommit under test: b\n"}, want: "two commits"},
 		"receipt with bad digest": {receipt: map[string]string{"r.md": "commit under test: a\nbinary sha256: abc  mash\n"}, want: "malformed digest"},
+		"receipt in open fence":   {receipt: map[string]string{"r.md": "commit under test: a\nPASS: TestLit\n```\nFAIL: TestLit\n"}, want: "r.md: ends inside a Markdown fence"},
+		"fence hides the commit":  {receipt: map[string]string{"r.md": "```\ncommit under test: a\n"}, want: "r.md: ends inside a Markdown fence"},
+		"output closes the fence": {receipt: map[string]string{"r.md": "commit under test: a\n```\n$ cmd\n```\nPASS: TestLit\n(exit 0)\n```\n"}, want: "r.md: ends inside a Markdown fence"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()

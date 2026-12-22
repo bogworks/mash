@@ -19,8 +19,9 @@
 // outside a Markdown fence (three or more backticks or tildes at the start of a line), and no "FAIL:" or "SKIP:" line
 // for the test, for a test above it or for a subtest of it. A receipt with a "PARTIAL RUN:" line
 // (scripts/policye2e/run.sh writes one when E2E_RUN filters the suite) counts for no test. Fenced lines are command
-// output: their commit, digest and PASS lines are not read, and a receipt that ends inside a fence has no PASS. Output
-// that itself closes the fence around it is not detected. FAIL, SKIP and PARTIAL RUN lines are read inside fences too.
+// output: their commit, digest and PASS lines are not read; FAIL, SKIP and PARTIAL RUN lines are read inside fences too.
+// A receipt that ends inside a fence is malformed. Output that itself closes the fence around it is not detected when
+// the fences still pair up.
 // The binaries a receipt must name are the test binary of the row's package (<last element of the package>.test); for
 // ./scripts/policye2e also mash, mashctl, mashctl-policy,
 // nats-server, nats and policymigrate. The digests are not compared with any build: they record what ran.
@@ -310,7 +311,7 @@ func parseReceipt(name string, r io.Reader) (receipt, error) {
 		}
 	}
 	if fence != "" { // the fences do not pair up, so what was read as outside them cannot be trusted
-		clear(rc.passed)
+		return rc, errors.New("ends inside a Markdown fence")
 	}
 	if rc.commit == "" {
 		return rc, errors.New(`no "commit under test:" line, so not a receipt`)
