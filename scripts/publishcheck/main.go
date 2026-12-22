@@ -3,7 +3,8 @@
 //
 //	R1  every v* tag has a release: a published one, or a draft younger than 2 h (R3 flags a draft older than that);
 //	    a release-candidate tag (vX.Y.Z-rcN) with no release at all is exempt, and so is a tag the -skipped file records
-//	    with a reason as never published; such a tag that has a published (non-draft) release is a violation
+//	    with a reason as never published; such a tag that has a published (non-draft) release is a violation, whether or
+//	    not the tag still exists
 //	R2  published releases, release candidates excluded, were published in version order: by semver, published_at
 //	    never goes down; each adjacent pair where a lower version came out after a higher one is reported
 //	R3  no draft release, an rc draft included, is older than 2 h, measured from the draft's last upload (see
@@ -141,9 +142,23 @@ func readSkipped(path string) (map[string]bool, error) {
 	return skipped, nil
 }
 
-// check returns the violations, one line each, in rule order and then version order.
-func check(repo string, tags []string, releases []ghRelease, skipped map[string]bool, now time.Time) []string {
+// check returns the violations, one line each, in rule order and then version order. skippedPath is the file skipped
+// was read from, for the messages.
+func check(repo string, tags []string, releases []ghRelease, skipped map[string]bool, skippedPath string, now time.Time) []string {
 	var out []string
+	byTag := map[string][]ghRelease{}
+	for _, r := range releases {
+		byTag[r.TagName] = append(byTag[r.TagName], r)
+	}
+	published := func(tag string) bool {
+		return slices.ContainsFunc(byTag[tag], func(r ghRelease) bool { return !r.Draft })
+	}
+	// A skipped tag with a published release is checked even when the tag itself is gone.
+	for tag := range skipped {
+		if published(tag) && !slices.Contains(tags, tag) {
+			tags = append(tags, tag)
+		}
+	}
 	slices.SortFunc(tags, func(a, b string) int {
 		va, oka := parseVersion(a)
 		vb, okb := parseVersion(b)
@@ -152,23 +167,20 @@ func check(repo string, tags []string, releases []ghRelease, skipped map[string]
 		}
 		return cmp.Compare(a, b)
 	})
-	byTag := map[string][]ghRelease{}
-	for _, r := range releases {
-		byTag[r.TagName] = append(byTag[r.TagName], r)
-	}
 
 	// R1
 	for _, tag := range tags {
+		if skipped[tag] && published(tag) {
+			out = append(out, fmt.Sprintf("R1 %s %s: listed in %s as never published, but has a published release", repo, tag, skippedPath))
+			continue
+		}
 		v, ok := parseVersion(tag)
 		if !ok {
 			out = append(out, fmt.Sprintf("R1 %s %s: not a vX.Y.Z[-rcN] tag", repo, tag))
 			continue
 		}
-		rs := byTag[tag]
 		switch {
-		case skipped[tag] && slices.ContainsFunc(rs, func(r ghRelease) bool { return !r.Draft }):
-			out = append(out, fmt.Sprintf("R1 %s %s: listed in %s as never published, but has a published release", repo, tag, skippedFile))
-		case len(rs) > 0: // a published release, or a draft in flight that R3 governs
+		case len(byTag[tag]) > 0: // a published release, or a draft in flight that R3 governs
 		case skipped[tag]:
 		case v.isRC():
 		default:
@@ -258,7 +270,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	for _, r := range refs {
 		tags = append(tags, strings.TrimPrefix(r.Ref, "refs/tags/"))
 	}
-	lines := check(*repo, tags, releases, skipped, now)
+	lines := check(*repo, tags, releases, skipped, *skippedFlag, now)
 	for _, l := range lines {
 		fmt.Fprintln(stdout, l)
 	}
