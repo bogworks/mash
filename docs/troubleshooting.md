@@ -168,9 +168,9 @@ Check:
 
 Message, on stderr: `warning: 1 discovery answer could not be verified` (or `2 discovery answers` and so on). It is not an error: `who` still lists the directory. Something in the account answered the discovery request, but mash could not match the answer to an endpoint in its directory: its signature or key did not verify, or its address is not one mash's directory can hold.
 
-Another cause is an endpoint whose host registers an owner other than the directory's. It answers, and its signature is good, but the owner in its registration is not the owner of its directory record, so mash does not attribute the answer to it. It is listed as `offline` and counted here, although it is running. `who` cannot say which answers failed; the endpoint's own host decides the owner it registers.
+One cause is an agent run by the SAP Go SDK's host under a mash address whose owner and group differ, such as `alice.sdk.reviewer`. It answers, and its signature is good, but the host registers the address's group as the owner, so mash does not accept the answer. The agent is listed as `offline` and counted here, although it is running, and `mash prompt` refuses it. Until [#2628](https://github.com/bogworks/mash/issues/2628) is fixed, give the agent an address with the same word as owner and group, such as `alice.alice.reviewer`; [mash and SAP](sap.md#the-departure) shows how. `who` cannot say which answers failed.
 
-The usual cause is an agent hosted by another SAP SDK whose session id is outside mash's token rule, such as a UUID or a name with capitals. mash cannot find such an agent. Fix: give it a mash address and run it under that, as [mash and SAP](sap.md#the-departure) shows.
+Another cause is an agent hosted by another SAP SDK whose session id is outside mash's token rule, such as a UUID or a name with capitals. mash cannot find such an agent; [mash and SAP](sap.md#the-departure) has the rule.
 
 ## Mail does not arrive and `mash doctor` counts refused messages
 
