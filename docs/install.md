@@ -11,7 +11,7 @@ This walks through one machine running Claude Code sessions with mash. Provision
 
 ## 1. The binary
 
-Supported platforms: Linux (amd64, arm64) and macOS on Apple silicon (arm64), the release targets (`mash-`, `mashctl-` and `mash-mail-` for `linux-amd64`, `linux-arm64` and `darwin-arm64`, each with a `.cdx.json`, next to `install.sh`, `mash-local-nats-setup.sh` and `SHA256SUMS`; see [release.md](release.md)). Intel Macs are not supported from 0.6.5 ([ADR 0256](decisions/0256-intel-macs-are-not-supported-no-darwin-amd64-build-test-or-download.md)): there is no download, the installer and the plugin say so and stop, and mash is built from source ([see below](#verify-what-you-download)); releases up to 0.6.4 still have a darwin-amd64 download. Native Windows is not supported: the spool lock and the hooks need Unix file locking and a POSIX shell. WSL 2 with the Linux binary is expected to work but has not been tested.
+Supported platforms: Linux (amd64, arm64) and macOS on Apple silicon (arm64), the release targets (`mash-`, `mashctl-` and `mash-mail-` for `linux-amd64`, `linux-arm64` and `darwin-arm64`, each with a `.cdx.json`, next to `install.sh`, `mash-local-nats-setup.sh` and `SHA256SUMS`; see [release.md](release.md)). Intel Macs are not supported from 0.6.5 ([ADR 0256](decisions/0256-intel-macs-are-not-supported-no-darwin-amd64-build-test-or-download.md)): there is no download, the installer and the plugin say so and stop, and mash is built from source, with `MASH_BIN` set to the result ([Build from source](#build-from-source)); releases up to 0.6.4 still have a darwin-amd64 download. Native Windows is not supported: the spool lock and the hooks need Unix file locking and a POSIX shell. WSL 2 with the Linux binary is expected to work but has not been tested.
 
 mash is one static Go binary, and `install.sh` is the install: it puts `mash`, `mashctl` and `mash-mail` on your machine, checked. **Install it first (below) until your plugin release is pinned**: the plugin fetches and verifies its own copy only once it carries a `mash.pins` file from a release (the post-release commit described next), and an unpinned plugin, which is what a checkout of the repository gives you, uses the `mash` on your `PATH` and does not start without one. With a pinned plugin there is nothing to install by hand: no `go install`, no `PATH` edit, no root.
 
@@ -38,6 +38,8 @@ It finds the machine's type (Linux or macOS, amd64 or arm64; on an Intel Mac it 
 If you want a NATS server on this machine, `mash-local-nats-setup.sh` is the other script of the release; [by hand, step 3](guide/by-hand.md#3-make-a-server) uses it.
 
 ### Verify what you download
+
+On an Intel Mac there is nothing to download: go to [Build from source](#build-from-source).
 
 Every file of a release is covered by `SHA256SUMS`. `SHA256SUMS`, the binaries and the two scripts (`install.sh`, `mash-local-nats-setup.sh`) are also subjects of the release's build provenance attestation, which GitHub signs for the release's own workflow.
 
@@ -78,7 +80,26 @@ If `gh` is missing or older than 2.102.0, skip the `gh attestation verify` lines
 
 An agent does not pipe a download into a shell: the setup skill downloads each script, checks it against `SHA256SUMS`, shows you what it is about to run and runs it after a yes. Both scripts are also the repository's own `scripts/` files at the release commit, byte for byte; the release check compares them ([ADR 0150](decisions/0150-releases-carry-install-and-local-nats-setup-scripts-as-attested-assets.md)).
 
-To build from source instead, `go install github.com/bogworks/mash/cmd/mash@v0.5.10` and `go install github.com/bogworks/mash/cmd/mashctl@v0.5.10` need Go 1.27.5 or newer; the result is not the attested build. Use the tag of the release you want, not `@latest`.
+### Build from source
+
+You need Go 1.27.5 or newer. The result is not the attested build. Use the tag of the release you want, not `@latest`:
+
+```sh
+go install github.com/bogworks/mash/cmd/mash@v0.6.5
+go install github.com/bogworks/mash/cmd/mashctl@v0.6.5
+go install github.com/bogworks/mash/cmd/mash-mail@v0.6.5
+```
+
+Go puts the programs in `$(go env GOPATH)/bin`, usually `~/go/bin`, or in the folder `go env GOBIN` prints if it prints one.
+
+**On an Intel Mac, also set `MASH_BIN`.** From 0.6.5 the plugin does not start there without it, even with a working `mash` on your `PATH`. Set it to the full path of the `mash` you built, in the shell you start Claude Code from, so that the MCP server and the hooks both get it:
+
+```sh
+export MASH_BIN="$(go env GOPATH)/bin/mash"
+claude
+```
+
+Put the `export` line in your shell's startup file to keep it. The plugin runs the file `MASH_BIN` names as it is, downloads nothing and does not check it, so build again when you update the plugin. mash is not tested on Intel Macs. To stay on 0.6.4 there instead, do not update the plugin.
 
 ## 2. The plugin
 
