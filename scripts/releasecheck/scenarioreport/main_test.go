@@ -74,6 +74,56 @@ func repo(t *testing.T) (string, string) {
 	return dir, commit
 }
 
+// Variables that select a repository (a git hook sets them) override -repo, so no git subprocess may inherit them. They
+// point only at a checkout this test made.
+func TestGitEnvironment(t *testing.T) {
+	other, _ := repo(t)
+	write(t, other, map[string]string{"scripts/other": "x\n"})
+	for _, args := range [][]string{
+		{"add", "scripts"},
+		{"-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "--no-verify", "-m", "y"},
+	} {
+		if _, err := git(other, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	head, err := git(other, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, commit := repo(t)
+	gitDir := filepath.Join(other, ".git")
+	for name, value := range map[string]string{
+		"GIT_DIR":              gitDir,
+		"GIT_WORK_TREE":        other,
+		"GIT_INDEX_FILE":       filepath.Join(gitDir, "index"),
+		"GIT_COMMON_DIR":       gitDir,
+		"GIT_OBJECT_DIRECTORY": filepath.Join(gitDir, "objects"),
+	} {
+		t.Setenv(name, value)
+	}
+
+	code, out, errOut := runReport("-repo", dir)
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	if !strings.HasPrefix(out, "scenario report for commit "+commit+" ") || strings.Contains(out, "local changes") {
+		t.Errorf("the report is not of -repo at %s:\n%s", commit, out)
+	}
+
+	fixture, made := repo(t)
+	if _, err := os.Stat(filepath.Join(fixture, ".git")); err != nil {
+		t.Errorf("the fixture has no repository of its own: %v", err)
+	}
+	after, err := git(other, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after != head || made == head {
+		t.Errorf("the fixture used the other checkout: its HEAD was %s, is %s; the fixture's is %s", head, after, made)
+	}
+}
+
 func digests(names ...string) string {
 	var b strings.Builder
 	for _, n := range names {
@@ -154,6 +204,9 @@ func TestReceipts(t *testing.T) {
 		"parent only":        {head + digests(all...) + "PASS: TestLit\n", false},
 		"also failed":        {head + digests(all...) + pass + "FAIL: TestLit/two_words\n", false},
 		"skipped":            {head + digests(all...) + pass + "SKIP: TestLit/two_words\n", false},
+		"failed, space":      {head + digests(all...) + pass + "FAIL: TestLit/two_words \n", false},
+		"skipped, tab, CRLF": {head + digests(all...) + pass + "SKIP: TestLit/two_words\t \r\n", false},
+		"passed, space":      {head + digests(all...) + "PASS: TestLit/two_words \t\n", true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			rd := t.TempDir()

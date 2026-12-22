@@ -22,6 +22,8 @@
 // output: their commit, digest and PASS lines are not read; FAIL, SKIP and PARTIAL RUN lines are read inside fences too.
 // A receipt that ends inside a fence is malformed. Output that itself closes the fence around it is not detected when
 // the fences still pair up.
+// A filtered "-run TestX/sub" run also prints a passing TestX, and only the E2E_RUN of scripts/policye2e/run.sh is marked
+// "PARTIAL RUN:", so a hand-made or unmarked filtered receipt is not detected.
 // The binaries a receipt must name are the test binary of the row's package (<last element of the package>.test); for
 // ./scripts/policye2e also mash, mashctl, mashctl-policy,
 // nats-server, nats and policymigrate. The digests are not compared with any build: they record what ran.
@@ -299,7 +301,7 @@ func parseReceipt(name string, r io.Reader) (receipt, error) {
 			return rc, fmt.Errorf("malformed digest line %q", s)
 		} else if strings.HasPrefix(s, "PARTIAL RUN:") {
 			rc.partial = true
-		} else if m := resultRE.FindStringSubmatch(s); m != nil {
+		} else if m := resultRE.FindStringSubmatch(strings.TrimRight(s, " \t")); m != nil {
 			if m[1] != "PASS" {
 				rc.failed[m[2]] = true
 			} else if !fenced {
@@ -485,8 +487,21 @@ func report(w io.Writer, repo, commit, receiptDir string) error {
 	return nil
 }
 
+// repoVars select or redirect a repository (git rev-parse --local-env-vars, and GIT_NAMESPACE). A git hook sets some of
+// them, and they override -C.
+var repoVars = []string{
+	"GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_CONFIG", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS",
+	"GIT_DIR", "GIT_GRAFT_FILE", "GIT_IMPLICIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_NAMESPACE", "GIT_NO_REPLACE_OBJECTS",
+	"GIT_OBJECT_DIRECTORY", "GIT_PREFIX", "GIT_REPLACE_REF_BASE", "GIT_SHALLOW_FILE", "GIT_WORK_TREE",
+}
+
+// git runs git in repo, and in no other repository that the environment names.
 func git(repo string, args ...string) (string, error) {
 	cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
+	cmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool {
+		name, _, _ := strings.Cut(kv, "=")
+		return slices.Contains(repoVars, name)
+	})
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
