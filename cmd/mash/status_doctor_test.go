@@ -436,9 +436,10 @@ func TestStatusAndDoctorDoorsAgree(t *testing.T) {
 	other := testenv.Start(t)
 	badCreds, _ := other.Mint(t, tAddr("a"))
 	cases := map[string]map[string]string{
-		"ready":     strictEnv(w, "a", nil),
-		"refused":   strictEnv(w, "a", map[string]string{"MASH_CREDS": badCreds}),
-		"no server": strictEnv(w, "a", map[string]string{"MASH_SERVER": "tls://127.0.0.1:1", "MASH_OPEN_TIMEOUT": "2s"}),
+		"ready": strictEnv(w, "a", nil),
+		// a state directory each, so that no shell of these two reads the record of the ready case's serve
+		"refused":   strictEnv(w, "a", map[string]string{"MASH_CREDS": badCreds, "MASH_STATE_DIR": t.TempDir()}),
+		"no server": strictEnv(w, "a", map[string]string{"MASH_SERVER": "tls://127.0.0.1:1", "MASH_OPEN_TIMEOUT": "2s", "MASH_STATE_DIR": t.TempDir()}),
 	}
 	writeRefused(t, cases["refused"], 2)
 	id := 100
@@ -452,6 +453,11 @@ func TestStatusAndDoctorDoorsAgree(t *testing.T) {
 			id++
 			if name == "ready" { // the stored-mail scan is over, and a hook has run in the session, so its delivery row is ok (the shell skips it, see below)
 				hookRan(t, w, s, "a")
+			}
+			if name == "ready" { // the shell reads the session, its channel wakes included, from what serve has recorded
+				eventually(t, 10*time.Second, "the shell reads the session's channel wakes", func() bool {
+					return strings.Contains(runMash(env, "status", "--detail").out, "channel wakes sent: ")
+				})
 			}
 			cli := runMash(env, tool)
 			cj := runMash(env, tool, "--json")
@@ -469,10 +475,14 @@ func TestStatusAndDoctorDoorsAgree(t *testing.T) {
 				wantText = strings.Replace(wantText, "delivery  skip  checked only inside a Claude Code session", "delivery  ok", 1)
 				wantText = strings.Replace(wantText, "2 checks were skipped.", "1 check was skipped.", 1)
 			}
-			// a session also knows its own channel wakes, which a shell reads only from a serve that bound its spool
+			// a session also knows its own channel wakes, which a shell reads only from a serve that bound its spool: only
+			// the ready case has one, so only the others drop the session's row
 			chanRow := regexp.MustCompile(`(?m)^channel +ok +wakes sent: [^\n]*\n`)
-			dropChan := !strings.Contains(wantText, "\nchannel ")
+			dropChan := name != "ready"
 			got := resultText(r)
+			if tool == "doctor" && chanRow.MatchString(wantText) == dropChan {
+				t.Errorf("%s: the shell's channel row, wanted %v: %q", name, !dropChan, wantText)
+			}
 			if dropChan {
 				got = chanRow.ReplaceAllString(got, "")
 			}

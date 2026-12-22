@@ -62,6 +62,7 @@ func withoutTraffic(raw json.RawMessage) string {
 	delete(m, "traffic")
 	delete(m, "channel_writes")
 	delete(m, "last_channel_write")
+	delete(m, "channel_note")
 	b, _ := json.Marshal(m)
 	return string(b)
 }

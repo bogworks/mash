@@ -1,0 +1,1 @@
+**A hint when no hook has run since a channel wake.** `mash status --detail` and `mash doctor` now say when a channel wake was sent and no hook has run since, and what to check: that the session was started with its channel flag, and which sign-in `/status` shows in Claude Code. See [issue 2581](https://github.com/bogworks/mash/issues/2581).
