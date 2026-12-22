@@ -16,9 +16,12 @@
 //	binary sha256: <64 hex>  <binary name>     one line for every binary the run used
 //	PASS: <test>                               the test as the list names it, subtests after a slash
 //
-// and no "FAIL:" or "SKIP:" line for the test, for a test above it or for a subtest of it. A receipt with a
-// "PARTIAL RUN:" line (scripts/policye2e/run.sh writes one when E2E_RUN filters the suite) counts for no test. The
-// binaries a receipt must name are the test binary of the row's package (<last element of the package>.test); for
+// outside a Markdown fence (three or more backticks or tildes at the start of a line), and no "FAIL:" or "SKIP:" line
+// for the test, for a test above it or for a subtest of it. A receipt with a "PARTIAL RUN:" line
+// (scripts/policye2e/run.sh writes one when E2E_RUN filters the suite) counts for no test. Fenced lines are command
+// output: their commit, digest and PASS lines are not read, and a receipt that ends inside a fence has no PASS. Output
+// that itself closes the fence around it is not detected. FAIL, SKIP and PARTIAL RUN lines are read inside fences too.
+// The binaries a receipt must name are the test binary of the row's package (<last element of the package>.test); for
 // ./scripts/policye2e also mash, mashctl, mashctl-policy,
 // nats-server, nats and policymigrate. The digests are not compared with any build: they record what ran.
 //
@@ -47,6 +50,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 const (
@@ -92,6 +96,10 @@ func parseList(l list, r io.Reader) ([]row, error) {
 		f := strings.Fields(line)
 		if len(f) < 4 {
 			return nil, bad("want <id> <package> <test> <required|%s>", l.waitingWord)
+		}
+		// one spelling per package: the binaries a receipt must name are chosen by it
+		if rel, ok := strings.CutPrefix(f[1], "./"); f[1] != "-" && (!ok || !filepath.IsLocal(rel) || rel != path.Clean(rel)) {
+			return nil, bad("%q is not a canonical package path (./dir/dir)", f[1])
 		}
 		if !idRE.MatchString(f[0]) {
 			return nil, bad("%q is not an id of this file", f[0])
@@ -158,12 +166,36 @@ func testFuncs(dir string, tags []string) (map[string]*ast.FuncDecl, error) {
 			return nil, err
 		}
 		for _, d := range f.Decls {
-			if fn, ok := d.(*ast.FuncDecl); ok && fn.Recv == nil && strings.HasPrefix(fn.Name.Name, "Test") && fn.Type.Params.NumFields() == 1 {
+			if fn, ok := d.(*ast.FuncDecl); ok && isTest(fn) {
 				out[fn.Name.Name] = fn
 			}
 		}
 	}
 	return out, nil
+}
+
+// isTest reports whether go test runs fn as a test: the name is Test, or Test and then anything but a lower-case
+// letter, and it takes one *testing.T and returns nothing. So TestMain(m *testing.M) is not one.
+func isTest(fn *ast.FuncDecl) bool {
+	rest, ok := strings.CutPrefix(fn.Name.Name, "Test")
+	if first, _ := utf8.DecodeRuneInString(rest); !ok || unicode.IsLower(first) {
+		return false
+	}
+	t := fn.Type
+	if fn.Recv != nil || t.TypeParams != nil || t.Results.NumFields() != 0 || t.Params.NumFields() != 1 {
+		return false
+	}
+	ptr, ok := t.Params.List[0].Type.(*ast.StarExpr)
+	if !ok {
+		return false
+	}
+	switch x := ptr.X.(type) {
+	case *ast.Ident: // a dot import
+		return x.Name == "T"
+	case *ast.SelectorExpr:
+		return x.Sel.Name == "T"
+	}
+	return false
 }
 
 // subtestName is a t.Run name as go test reports it.
@@ -185,10 +217,11 @@ const (
 )
 
 // findSubtest looks for sub among the .Run(name, func) calls written in fn. Only a string literal can be compared: a
-// name that is built at run time, or a deeper level under a literal, is unknown. A subtest made by a helper function is
-// not seen.
+// name that is built at run time, a deeper level under a literal, or a call written inside another Run call (a subtest
+// of that subtest) is unknown. A subtest made by a helper function is not seen.
 func findSubtest(fn *ast.FuncDecl, sub string) found {
 	res := missing
+	var end token.Pos // the end of the function of the last outermost Run call
 	ast.Inspect(fn, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
 		if !ok || len(call.Args) != 2 {
@@ -196,6 +229,10 @@ func findSubtest(fn *ast.FuncDecl, sub string) found {
 		}
 		if sel, ok := call.Fun.(*ast.SelectorExpr); !ok || sel.Sel.Name != "Run" {
 			return true
+		}
+		nested := call.Pos() < end
+		if !nested {
+			end = call.Args[1].End()
 		}
 		lit, ok := call.Args[0].(*ast.BasicLit)
 		if !ok || lit.Kind != token.STRING {
@@ -207,8 +244,10 @@ func findSubtest(fn *ast.FuncDecl, sub string) found {
 		name, err := strconv.Unquote(lit.Value)
 		switch {
 		case err != nil:
-		case subtestName(name) == sub:
+		case subtestName(name) == sub && !nested:
 			res = exists
+		case subtestName(name) == sub && res == missing:
+			res = unknown
 		case strings.HasPrefix(sub, subtestName(name)+"/") && res == missing:
 			res = unknown
 		}
@@ -229,38 +268,49 @@ var (
 	commitRE = regexp.MustCompile(`^commit under test: (\S+)$`)
 	digestRE = regexp.MustCompile(`^binary sha256: [0-9a-f]{64}  (\S+)$`)
 	resultRE = regexp.MustCompile(`^(PASS|FAIL|SKIP): (\S+)$`)
+	fenceRE  = regexp.MustCompile("^(`{3,}|~{3,})")
 )
 
 func parseReceipt(name string, r io.Reader) (receipt, error) {
 	rc := receipt{name: name, binaries: map[string]bool{}, passed: map[string]bool{}, failed: map[string]bool{}}
 	br := bufio.NewReader(r) // command output in a receipt can have lines of any length
+	fence := ""              // the run of ` or ~ that opened the fence the line is in
 	for {
 		line, err := br.ReadString('\n')
 		if err != nil && err != io.EOF {
 			return rc, err
 		}
 		s := strings.TrimRight(line, "\r\n")
-		if m := commitRE.FindStringSubmatch(s); m != nil {
+		fenced := fence != ""
+		if m := fenceRE.FindString(s); !fenced {
+			fence = m
+		} else if strings.HasPrefix(m, fence) && strings.TrimRight(s, " \t") == m {
+			fence = ""
+		}
+		if m := commitRE.FindStringSubmatch(s); m != nil && !fenced {
 			if rc.commit != "" && rc.commit != m[1] {
 				return rc, errors.New("names two commits")
 			}
 			rc.commit = m[1]
-		} else if m := digestRE.FindStringSubmatch(s); m != nil {
+		} else if m := digestRE.FindStringSubmatch(s); m != nil && !fenced {
 			rc.binaries[m[1]] = true
-		} else if strings.HasPrefix(s, "binary sha256:") {
+		} else if strings.HasPrefix(s, "binary sha256:") && !fenced {
 			return rc, fmt.Errorf("malformed digest line %q", s)
 		} else if strings.HasPrefix(s, "PARTIAL RUN:") {
 			rc.partial = true
 		} else if m := resultRE.FindStringSubmatch(s); m != nil {
-			if m[1] == "PASS" {
-				rc.passed[m[2]] = true
-			} else {
+			if m[1] != "PASS" {
 				rc.failed[m[2]] = true
+			} else if !fenced {
+				rc.passed[m[2]] = true
 			}
 		}
 		if err == io.EOF {
 			break
 		}
+	}
+	if fence != "" { // the fences do not pair up, so what was read as outside them cannot be trusted
+		clear(rc.passed)
 	}
 	if rc.commit == "" {
 		return rc, errors.New(`no "commit under test:" line, so not a receipt`)

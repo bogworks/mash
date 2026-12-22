@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -168,6 +169,127 @@ func TestReceipts(t *testing.T) {
 	}
 }
 
+// Each binary a receipt must name is needed on its own. The lists are written out here, not taken from the code.
+func TestRequiredBinaries(t *testing.T) {
+	for pkg, want := range map[string][]string{
+		"./scripts/policye2e": {"policye2e.test", "mash", "mashctl", "mashctl-policy", "nats-server", "nats", "policymigrate"},
+		"./internal/policy":   {"policy.test"},
+	} {
+		e := row{Pkg: pkg, Test: "TestPlain"}
+		receiptOf := func(names []string) receipt {
+			rc, err := parseReceipt("r.md", strings.NewReader("commit under test: c\n"+digests(names...)+"PASS: TestPlain\n"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return rc
+		}
+		if !counts(receiptOf(want), "c", e) {
+			t.Errorf("%s: a receipt naming %v does not count", pkg, want)
+		}
+		for i, b := range want {
+			if counts(receiptOf(slices.Concat(want[:i], want[i+1:])), "c", e) {
+				t.Errorf("%s: a receipt without %s counts", pkg, b)
+			}
+		}
+	}
+}
+
+// Lines inside a Markdown fence are command output: they give no commit, digest or PASS, but a FAIL, SKIP or PARTIAL RUN
+// there still counts against the receipt.
+func TestFencedOutput(t *testing.T) {
+	dir, commit := repo(t)
+	head := "commit under test: " + commit + "\n"
+	all := digests(append([]string{"policye2e.test"}, e2eBinaries...)...)
+	pass := "PASS: TestLit/two_words\n"
+	fence := func(body string) string { return "```\n$ cmd\n" + body + "(exit 0)\n```\n" }
+	for name, c := range map[string]struct {
+		body   string
+		counts bool
+	}{
+		"records around output":    {head + all + fence("out\n") + pass, true},
+		"other commit printed":     {head + all + fence("commit under test: "+strings.Repeat("0", 40)+"\n") + pass, true},
+		"bad digest printed":       {head + all + fence("binary sha256: abc  mash\n") + pass, true},
+		"PASS printed":             {head + all + fence(pass), false},
+		"digests printed":          {head + fence(all) + pass, false},
+		"after an info string":     {head + all + fence("```sh\n"+pass), false},
+		"after a shorter fence":    {head + all + "````\n```\n" + pass + "````\n", false},
+		"after the other fence":    {head + all + fence("~~~\n"+pass), false},
+		"tilde fence":              {head + all + "~~~\n" + pass + "~~~\n", false},
+		"output closes the fence":  {head + all + fence("```\n"+pass), false},
+		"CRLF":                     {head + all + strings.ReplaceAll(fence(pass), "\n", "\r\n"), false},
+		"FAIL printed":             {head + all + pass + fence("FAIL: TestLit/two_words\n"), false},
+		"SKIP printed":             {head + all + pass + fence("SKIP: TestLit\n"), false},
+		"PARTIAL RUN printed":      {head + all + pass + fence("PARTIAL RUN: x\n"), false},
+		"FAIL after an open fence": {head + all + pass + "```\nFAIL: TestLit/two_words\n", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rd := t.TempDir()
+			write(t, rd, map[string]string{"receipt.md": c.body})
+			code, out, errOut := runReport("-repo", dir, "-receipts", rd)
+			if code != 0 {
+				t.Fatalf("exit %d: %s", code, errOut)
+			}
+			if got := !strings.Contains(sectionOf(out, "ids with no receipt for the commit"), "c/E2E-1:"); got != c.counts {
+				t.Errorf("counts %v, want %v:\n%s", got, c.counts, out)
+			}
+		})
+	}
+}
+
+// Only what go test runs is a test, and only a t.Run written directly in it is its child.
+func TestSourceRules(t *testing.T) {
+	dir, _ := repo(t)
+	write(t, dir, map[string]string{
+		"scripts/policye2e/rules_test.go": `package p
+
+import "testing"
+
+func TestMain(m *testing.M)             {}
+func Testify(t *testing.T)              {}
+func TestValue(t testing.T)             {}
+func TestResult(t *testing.T) error     { return nil }
+func TestGeneric[V any](t *testing.T)   {}
+func Test_under(t *testing.T)           {}
+func TestNest(t *testing.T) {
+	t.Run("outer", func(t *testing.T) {
+		t.Run("inner", func(t *testing.T) {})
+	})
+	t.Run("after", func(t *testing.T) {})
+}
+`,
+		scenarioList: "c/E2E-1 ./scripts/policye2e TestMain required\n" +
+			"c/E2E-2 ./scripts/policye2e Testify required\n" +
+			"c/E2E-3 ./scripts/policye2e TestValue required\n" +
+			"c/E2E-4 ./scripts/policye2e TestResult required\n" +
+			"c/E2E-5 ./scripts/policye2e TestGeneric required\n" +
+			"c/E2E-6 ./scripts/policye2e Test_under required\n" +
+			"c/E2E-7 ./scripts/policye2e TestNest/inner required\n" +
+			"c/E2E-8 ./scripts/policye2e TestNest/outer/inner required\n" +
+			"c/E2E-9 ./scripts/policye2e TestNest/outer required\n" +
+			"c/E2E-10 ./scripts/policye2e TestNest/after required\n",
+	})
+	code, out, errOut := runReport("-repo", dir)
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	gone := sectionOf(out, "named tests not in the source")
+	unchecked := sectionOf(out, "subtests that cannot be checked from source")
+	for id, want := range map[string]string{
+		"c/E2E-1": "gone", "c/E2E-2": "gone", "c/E2E-3": "gone", "c/E2E-4": "gone", "c/E2E-5": "gone",
+		"c/E2E-6": "found", "c/E2E-7": "unchecked", "c/E2E-8": "unchecked", "c/E2E-9": "found", "c/E2E-10": "found",
+	} {
+		got := "found"
+		if strings.Contains(gone, id+"  ") {
+			got = "gone"
+		} else if strings.Contains(unchecked, id+"  ") {
+			got = "unchecked"
+		}
+		if got != want {
+			t.Errorf("%s is %s, want %s:\n%s", id, got, want, out)
+		}
+	}
+}
+
 // A receipt of a run filtered by E2E_RUN counts for no test, and the report says why it was ignored.
 func TestPartialRunReceipt(t *testing.T) {
 	dir, commit := repo(t)
@@ -253,8 +375,13 @@ func TestOwnStepFailures(t *testing.T) {
 		"required with no test":   {files: map[string]string{scenarioList: "c/E2E-1 - - required\n"}, want: "names a package"},
 		"id with no contract":     {files: map[string]string{scenarioList: "E2E-1 - - waiting why\n"}, want: "not an id"},
 		"empty list":              {files: map[string]string{scenarioList: "# nothing\n"}, want: "lists no tests"},
+		"package trailing slash":  {files: map[string]string{scenarioList: "c/E2E-1 ./scripts/policye2e/ TestLit required\n"}, want: "not a canonical package path"},
+		"package double slash":    {files: map[string]string{scenarioList: "c/E2E-1 ./scripts//policye2e TestLit required\n"}, want: "not a canonical package path"},
+		"package dot element":     {files: map[string]string{scenarioList: "c/E2E-1 ././scripts/policye2e TestLit required\n"}, want: "not a canonical package path"},
+		"package without ./":      {files: map[string]string{scenarioList: "c/E2E-1 scripts/policye2e TestLit required\n"}, want: "not a canonical package path"},
+		"package outside":         {files: map[string]string{policyList: "AT-001 ./../policye2e TestLit required\n"}, want: "not a canonical package path"},
 		"source does not parse":   {files: map[string]string{"scripts/policye2e/bad_test.go": "package p\nfunc {\n"}, want: "sources of"},
-		"receipts dir missing":    {args: []string{"-receipts", "/nonexistent/receipts"}, want: "receipts"},
+		"receipts dir missing":    {args: []string{"-receipts", filepath.Join(t.TempDir(), "missing")}, want: "receipts"},
 		"receipt with no commit":  {receipt: map[string]string{"r.md": "PASS: TestLit\n"}, want: "not a receipt"},
 		"receipt with two":        {receipt: map[string]string{"r.md": "commit under test: a\ncommit under test: b\n"}, want: "two commits"},
 		"receipt with bad digest": {receipt: map[string]string{"r.md": "commit under test: a\nbinary sha256: abc  mash\n"}, want: "malformed digest"},
