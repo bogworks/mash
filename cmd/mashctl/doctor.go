@@ -277,11 +277,18 @@ func doctorChecks(rep *doctorReport, env func(string) string, lookup config.Look
 			servers = append(servers, s)
 		}
 	}
-	if why := probeServer(cfg, servers[0]); why != "" {
+	why, shown := probeServer(cfg, servers[0]), maskURL(servers[0])
+	if natsauth.MalformedUserinfo(cfg.URL) { // the server or the reason may be a piece of a password
+		shown = maskURL(cfg.URL)
+		if why != "" {
+			why = "the server URL is not valid"
+		}
+	}
+	if why != "" {
 		rep.add("server", stateFail, why, "mashctl status")
 		return
 	}
-	rep.add("server", stateOK, maskURL(servers[0]), "")
+	rep.add("server", stateOK, shown, "")
 
 	// 3. sign-in: the admin credentials connect
 	adm, ctx, closeAdmin, err := ctl.OpenAdmin("mashctl", cfg)

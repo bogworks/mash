@@ -307,6 +307,11 @@ func RequireTLS(url string, skipEncryption bool) (opts []nats.Option, plain bool
 		scheme, host := serverParts(e)
 		host, _, _ = strings.Cut(host, "?")
 		host, _, _ = strings.Cut(host, "#")
+		bad := MalformedUserinfo(url)
+		if bad { // the entry may be a piece of a password: name the host after the last "@" only
+			first, _, _ := strings.Cut(RedactURL(url), ",")
+			_, host = serverParts(first)
+		}
 		switch scheme {
 		case "tls", "wss":
 			secure = true
@@ -316,6 +321,9 @@ func RequireTLS(url string, skipEncryption bool) (opts []nats.Option, plain bool
 			}
 			plain = true
 		default:
+			if bad {
+				return nil, false, fmt.Errorf("mash: invalid server URL %q (use tls://, or wss://, and percent-encode a password)", RedactURL(url))
+			}
 			return nil, false, fmt.Errorf("mash: unsupported scheme %q for %q (use tls://, or wss://): the client would dial it as plain text; the fix is to use a tls:// URL with the server's certificate (MASH_CA or \"ca\" for a private CA)", scheme, host)
 		}
 	}

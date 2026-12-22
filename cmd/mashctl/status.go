@@ -144,6 +144,15 @@ func runStatus(args []string, g cliframe.Global, env func(string) string, lookup
 		}
 	}
 	rows := statusRows(cfg, servers, serverStatus)
+	if natsauth.MalformedUserinfo(cfg.URL) { // a server or a reason may be a piece of a password
+		why := "the server URL is not valid"
+		for i := range rows {
+			rows[i].Server = maskURL(cfg.URL)
+			if rows[i].Reason != nil && !rows[i].unset {
+				rows[i].Reason = &why
+			}
+		}
+	}
 	bad, hint := false, false
 	for _, r := range rows {
 		bad = bad || !r.OK

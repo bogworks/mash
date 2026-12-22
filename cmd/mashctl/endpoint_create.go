@@ -738,8 +738,9 @@ var enrollReissue = enroll.Reissue
 
 // nextEnvPrefix is what goes before MASH_ENDPOINT on the Next line, each part only when a later session in a plain shell
 // would not get the same setting: "MASH_CONFIG_DIR=<dir> " when dir is not the folder mash uses with no --config-dir and
-// no MASH_CONFIG_DIR, and "MASH_SERVER=<list> " and "MASH_CA=<path> " when the --server or --ca flag gave the value
-// (an environment variable or config.json is there for the next command too). A relative CA path is made absolute.
+// no MASH_CONFIG_DIR, and "MASH_SERVER=<list, without user info> " and "MASH_CA=<path> " when the --server or --ca flag
+// gave the value (an environment variable or config.json is there for the next command too). A relative CA path is made
+// absolute.
 func nextEnvPrefix(cfg config.Config, env func(string) string) string {
 	var b strings.Builder
 	if dir := cfg.Dir; dir != "" {
@@ -754,7 +755,8 @@ func nextEnvPrefix(cfg config.Config, env func(string) string) string {
 		}
 	}
 	if cfg.Source["servers"] == "flag:--server" && cfg.URL != "" {
-		b.WriteString("MASH_SERVER=" + shellQuote(cfg.URL) + " ")
+		server := strings.Replace(config.RedactURL(cfg.URL), "***@", "", 1) // the address only: never the user info
+		b.WriteString("MASH_SERVER=" + shellQuote(server) + " ")
 	}
 	if cfg.Source["ca"] == "flag:--ca" && cfg.TLSCA != "" {
 		ca := cfg.TLSCA

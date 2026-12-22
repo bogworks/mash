@@ -1,0 +1,37 @@
+package natsauth
+
+import "strings"
+
+// RedactURL hides the userinfo of a server URL: "nats://user:pass@host" becomes "nats://***@host". Everything from the
+// scheme (or the start of a value without one) to the last "@" is replaced, across a comma-separated list, because an
+// unescaped password may hold "/", "?", "#", "@", "," or "://". So a list loses the entries before the last one that
+// has an "@", and an "@" in a path or query is masked too. A value with no "@" is returned unchanged. Redact a list
+// before splitting it, never entry by entry.
+func RedactURL(s string) string {
+	at := strings.LastIndex(s, "@")
+	if at < 0 {
+		return s
+	}
+	return s[:userStart(s)] + "***@" + s[at+1:]
+}
+
+// userStart is where the userinfo of s would begin: after the leading blanks and a scheme mash knows. Anything else
+// before "://" may be part of a password, so it is not kept.
+func userStart(s string) int {
+	rest := strings.TrimLeft(s, " \t")
+	n := len(s) - len(rest)
+	if scheme, _, ok := strings.Cut(rest, "://"); ok {
+		switch strings.ToLower(scheme) {
+		case "nats", "tls", "ws", "wss":
+			n += len(scheme) + 3
+		}
+	}
+	return n
+}
+
+// MalformedUserinfo reports a server URL whose text before the last "@" holds "/", "?", "#" or ",": the client then
+// reads part of a password as a host, port or further server, so nothing it says about the URL is safe to print.
+func MalformedUserinfo(s string) bool {
+	at := strings.LastIndex(s, "@")
+	return at >= 0 && strings.ContainsAny(s[min(userStart(s), at):at], "/?#,")
+}

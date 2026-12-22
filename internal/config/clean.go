@@ -7,6 +7,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/bogworks/mash/internal/natsauth"
 )
 
 // CleanMax is the longest string Clean returns, in runes before the trailing "...".
@@ -69,55 +71,27 @@ func clean(s string, max int) string {
 	return b.String()
 }
 
-// RedactURL hides the userinfo of a server URL: "nats://user:pass@host" becomes "nats://***@host". A comma-separated
-// list is redacted entry by entry. An entry without "://" is read the way the NATS client reads it (it prepends
-// nats://), so "user:pass@host:4222" becomes "***@host:4222". An entry with no "@" is returned unchanged. It is safe
-// on input that is not a valid URL: everything from the scheme (or the start of an entry without one) to the last "@"
-// is replaced, because an unescaped password may hold "/", "?", "#" or "@". An "@" in a path or query is masked too.
-func RedactURL(s string) string {
-	if strings.Contains(s, ",") {
-		parts := strings.Split(s, ",")
-		for i, p := range parts {
-			parts[i] = redactOne(p)
-		}
-		return strings.Join(parts, ",")
-	}
-	return redactOne(s)
-}
-
-func redactOne(s string) string {
-	prefix := ""
-	rest := s
-	if i := strings.Index(s, "://"); i >= 0 {
-		prefix, rest = s[:i+3], s[i+3:]
-	} else {
-		trimmed := strings.TrimLeft(s, " \t")
-		prefix, rest = s[:len(s)-len(trimmed)], trimmed
-	}
-	at := strings.LastIndex(rest, "@")
-	if at < 0 {
-		return s
-	}
-	return prefix + "***@" + rest[at+1:]
-}
+// RedactURL is natsauth.RedactURL: the userinfo of a server URL, hidden.
+func RedactURL(s string) string { return natsauth.RedactURL(s) }
 
 // RedactErr returns err with every occurrence of the server URL u (or, for a list, of any one of its entries that
 // carries credentials) in its text replaced by the redacted form. An error whose text does not carry the URL, or a
-// URL without credentials, comes back as it was.
+// URL without credentials, comes back as it was. For a malformed URL, or one url.Parse rejected, the whole text is
+// replaced: it may quote a part of the password that is not the URL itself.
 func RedactErr(err error, u string) error {
 	if err == nil || RedactURL(u) == u {
 		return err
 	}
-	// url.Parse quotes pieces of what it rejected (`invalid port ":pa" after host`), which for a password holding "/",
-	// "?" or "#" is part of the password: drop its reason.
+	// url.Parse quotes pieces of what it rejected (`invalid port ":pa" after host`), and a dial of a misread URL names
+	// them ("lookup pa: no such host").
 	var pe *url.Error
-	if errors.As(err, &pe) && pe.Op == "parse" {
-		return fmt.Errorf("parse %q: invalid server URL", RedactURL(u))
+	if natsauth.MalformedUserinfo(u) || errors.As(err, &pe) && pe.Op == "parse" {
+		return fmt.Errorf("invalid server URL %q", RedactURL(u))
 	}
 	msg := err.Error()
 	out := strings.ReplaceAll(msg, u, RedactURL(u))
 	for _, p := range strings.Split(u, ",") {
-		if r := redactOne(p); r != p && strings.TrimSpace(p) != "" {
+		if r := RedactURL(p); r != p && strings.TrimSpace(p) != "" {
 			out = strings.ReplaceAll(out, strings.TrimSpace(p), strings.TrimSpace(r))
 		}
 	}
