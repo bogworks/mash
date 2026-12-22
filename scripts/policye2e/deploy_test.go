@@ -118,7 +118,7 @@ func newDeployment(t *testing.T, name string, later func(func())) *deployment {
 		t.Fatalf("mashctl init failed")
 	}
 	for _, a := range allEndpoints {
-		if r := d.admin(ctx, "mashctl", "endpoint", "create", a); r.RC != 0 || !strings.Contains(r.Out, "Created endpoint "+a) {
+		if r := d.admin(ctx, "mashctl", "endpoint", "create", a); r.RC != 0 || !strings.Contains(flat(r.Out), "Created endpoint "+a) {
 			t.Fatalf("mashctl endpoint create %s failed", a)
 		}
 	}
