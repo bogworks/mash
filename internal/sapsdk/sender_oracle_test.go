@@ -460,27 +460,51 @@ func TestSignKnownAnswer(t *testing.T) {
 	if VerifyIDSig(katUser, katAccount, "claude-code", "bob", katSubject, katIDSig) {
 		t.Fatal("the fixed id_sig verifies over another owner")
 	}
+	// A CR or LF in the id_sig is refused. mash's old verifier skipped them, as Go's base64 decoder does.
+	for _, br := range []string{"\r", "\n"} {
+		for _, sig := range []string{katIDSig[:40] + br + katIDSig[40:], katIDSig + br} {
+			if VerifyIDSig(katUser, katAccount, "claude-code", "alice", katSubject, sig) {
+				t.Errorf("an id_sig with a line break verifies: %q", sig)
+			}
+		}
+	}
 }
 
-// TestSignAndIDSigThroughTheAdapter: the adapter's header and id_sig are deterministic for the same inputs, verify
-// through the adapter, and a changed id_sig does not.
+// TestSignAndIDSigThroughTheAdapter: the adapter writes the old signer's exact header and id_sig bytes, they verify
+// through the adapter, and a changed id_sig does not. The expected values were captured from mash's own signer
+// (sap.Identity.Sign and IDSig) at commit 43541712, with katSeed and katAccount.
 func TestSignAndIDSigThroughTheAdapter(t *testing.T) {
-	k := newCompatKit(t)
-	cases := []struct{ subject, payload, name string }{
-		{"agents.mail.cc.o.n", `{"text":"hello"}`, "claude-code"},
-		{"agents.mail.a.o.n", "", ""},
-		{"agents.mail.a.o.n", "binary\x00\xff", "Zoë the agent 日本"},
-		{"agents.prompt.a.o.n", strings.Repeat("x", 4096), strings.Repeat("n", 64)},
+	id, err := NewIdentity([]byte(katSeed), katAccount)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// wantNow is the header at compatNow (a part of a second later writes the same), wantEarlier an hour before.
+	cases := []struct{ subject, payload, name, wantNow, wantEarlier string }{
+		{"agents.mail.cc.o.n", `{"text":"hello"}`, "claude-code",
+			`{"v":1,"account":"AABYLMBR6Q2CDXTLGRQCFA2GP76BGCDF7NZF2OVHH4RQ7L3Y3TZWJDRL","user":"UCDUW5V44EBDBIK2FL4CTNDBQFNGBEZVJHSZGQVKRHASN4AV4IWPB5NT","name":"claude-code","sub":"agents.mail.cc.o.n","ts":"2026-11-15T12:00:00Z","nonce":"nonce-xyz_9","sig":"IuQZIQ2aiCR8j2dl9ldAYtlwjTILnZ-65r9lr51mK86X7-v_BwDlHkp9IPLRLzT_K6XGsrsoWwU71CfDaaQqDw"}`,
+			`{"v":1,"account":"AABYLMBR6Q2CDXTLGRQCFA2GP76BGCDF7NZF2OVHH4RQ7L3Y3TZWJDRL","user":"UCDUW5V44EBDBIK2FL4CTNDBQFNGBEZVJHSZGQVKRHASN4AV4IWPB5NT","name":"claude-code","sub":"agents.mail.cc.o.n","ts":"2026-11-15T11:00:00Z","nonce":"nonce-xyz_9","sig":"TocZuHNAf3w77Da0s6f98dczOuE9-Yu4QpqMQ5oXK5xp0YWvNO0wUC90aF-QekX8ASLBLRYkHC9CHp5lXUAaAw"}`},
+		{"agents.mail.a.o.n", "", "",
+			`{"v":1,"account":"AABYLMBR6Q2CDXTLGRQCFA2GP76BGCDF7NZF2OVHH4RQ7L3Y3TZWJDRL","user":"UCDUW5V44EBDBIK2FL4CTNDBQFNGBEZVJHSZGQVKRHASN4AV4IWPB5NT","sub":"agents.mail.a.o.n","ts":"2026-11-15T12:00:00Z","nonce":"nonce-xyz_9","sig":"VzjwMPFj8FSeH5Yaoh_ObGI90VSassKQZzrZP2IBRuJV--AamiqFEhFt-uum7cztnDpVOfjdRHSLJV2V6y07BA"}`,
+			`{"v":1,"account":"AABYLMBR6Q2CDXTLGRQCFA2GP76BGCDF7NZF2OVHH4RQ7L3Y3TZWJDRL","user":"UCDUW5V44EBDBIK2FL4CTNDBQFNGBEZVJHSZGQVKRHASN4AV4IWPB5NT","sub":"agents.mail.a.o.n","ts":"2026-11-15T11:00:00Z","nonce":"nonce-xyz_9","sig":"4LzG0rqtxi9SHYikW1xLnhwSuQI8BZicA82VkVGgv-_hYdMjhQ8yDP64xRdpDCTk5hbrhYsd8Bt1EotaPz-5CQ"}`},
+		{"agents.mail.a.o.n", "binary\x00\xff", "Zoë the agent 日本",
+			`{"v":1,"account":"AABYLMBR6Q2CDXTLGRQCFA2GP76BGCDF7NZF2OVHH4RQ7L3Y3TZWJDRL","user":"UCDUW5V44EBDBIK2FL4CTNDBQFNGBEZVJHSZGQVKRHASN4AV4IWPB5NT","name":"Zoë the agent 日本","sub":"agents.mail.a.o.n","ts":"2026-11-15T12:00:00Z","nonce":"nonce-xyz_9","sig":"GuwMSV43ai4DjL0y523zbMzEa5EBOxdr72bQYihb8dD9U0EPtGceukqjL76S6AcBhbnuGk8gKGp4530dSargDA"}`,
+			`{"v":1,"account":"AABYLMBR6Q2CDXTLGRQCFA2GP76BGCDF7NZF2OVHH4RQ7L3Y3TZWJDRL","user":"UCDUW5V44EBDBIK2FL4CTNDBQFNGBEZVJHSZGQVKRHASN4AV4IWPB5NT","name":"Zoë the agent 日本","sub":"agents.mail.a.o.n","ts":"2026-11-15T11:00:00Z","nonce":"nonce-xyz_9","sig":"JGTt9MIXfmZbue0_YpgjoQNwv9acZsWpfXFHP5NaGf_DXELvldO-Q5HjTcAoeMHo_brTwVq91yrHlSP92FEUDg"}`},
+		{"agents.prompt.a.o.n", strings.Repeat("x", 4096), strings.Repeat("n", 64),
+			`{"v":1,"account":"AABYLMBR6Q2CDXTLGRQCFA2GP76BGCDF7NZF2OVHH4RQ7L3Y3TZWJDRL","user":"UCDUW5V44EBDBIK2FL4CTNDBQFNGBEZVJHSZGQVKRHASN4AV4IWPB5NT","name":"nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn","sub":"agents.prompt.a.o.n","ts":"2026-11-15T12:00:00Z","nonce":"nonce-xyz_9","sig":"tETK8l7wQN42Fkb2GA6rfwwNfZJ9ES7AvK23Q__OYWKL0t9j6xEK9AI5QzIkPiFmF38D7PV7PdOJc4HTwkM4AQ"}`,
+			`{"v":1,"account":"AABYLMBR6Q2CDXTLGRQCFA2GP76BGCDF7NZF2OVHH4RQ7L3Y3TZWJDRL","user":"UCDUW5V44EBDBIK2FL4CTNDBQFNGBEZVJHSZGQVKRHASN4AV4IWPB5NT","name":"nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn","sub":"agents.prompt.a.o.n","ts":"2026-11-15T11:00:00Z","nonce":"nonce-xyz_9","sig":"OZBlAZHXw6VnQS8Uszx4rF1F3K61GtnnXhKn_6BIBm_AbLx-jbYQsSAn9dZFuUZaSFx9yzxOL7qSvxTAiumeBg"}`},
 	}
 	for _, now := range []time.Time{compatNow, compatNow.Add(1234567 * time.Nanosecond), compatNow.Add(-time.Hour)} {
 		for _, c := range cases {
-			got, err := k.id.Sign(c.subject, []byte(c.payload), c.name, now, "nonce-xyz_9")
+			want := c.wantNow
+			if now.Before(compatNow) {
+				want = c.wantEarlier
+			}
+			got, err := id.Sign(c.subject, []byte(c.payload), c.name, now, "nonce-xyz_9")
 			if err != nil {
 				t.Fatal(err)
 			}
-			again, err := k.id.Sign(c.subject, []byte(c.payload), c.name, now, "nonce-xyz_9")
-			if err != nil || again != got {
-				t.Errorf("signing is not repeatable:\n %s\n %s (%v)", got.Encode(), again.Encode(), err)
+			if got.Encode() != want {
+				t.Errorf("header\n got %s\nwant %s", got.Encode(), want)
 			}
 			if _, tr := VerifyStored([]string{got.Encode()}, c.subject, []byte(c.payload)); tr != sap.TrustVerified {
 				t.Errorf("the adapter says %s of its own header %s", tr, got.Encode())
@@ -488,8 +512,8 @@ func TestSignAndIDSigThroughTheAdapter(t *testing.T) {
 		}
 	}
 	// A fresh nonce is the SDK's: a valid one, and different each call.
-	a, _ := k.id.Sign("agents.mail.cc.o.n", nil, "x", compatNow, "")
-	b, _ := k.id.Sign("agents.mail.cc.o.n", nil, "x", compatNow, "")
+	a, _ := id.Sign("agents.mail.cc.o.n", nil, "x", compatNow, "")
+	b, _ := id.Sign("agents.mail.cc.o.n", nil, "x", compatNow, "")
 	if a.Nonce == "" || a.Nonce == b.Nonce || len(a.Nonce) > 64 {
 		t.Errorf("nonces %q %q", a.Nonce, b.Nonce)
 	}
@@ -497,23 +521,28 @@ func TestSignAndIDSigThroughTheAdapter(t *testing.T) {
 		t.Errorf("the adapter says %s of its own header", tr)
 	}
 
-	for _, c := range []struct{ agent, owner, subject string }{
-		{"claude-code", "acme", "agents.prompt.acme.ops.alpha"}, {"", "", ""}, {"日本", "o", "s.t"},
+	for _, c := range []struct{ agent, owner, subject, want string }{
+		{"claude-code", "acme", "agents.prompt.acme.ops.alpha",
+			"is1W9i1eiz_ZyO4SOd2tFNm2tSCDxJ3XEy3SDXwAGtkvm7TsFHZ-gY3KowGpbpobkES_HhDywDXTXBt3MtGdAg"},
+		{"", "", "",
+			"mLte-y9HCiLnnO-NUvdhea348s2P8NIPLgL4d0WND2nBgB7zxkwW1WfzFL_h8Kc3wATUlc4uOTQkI-fUH4ydBA"},
+		{"日本", "o", "s.t",
+			"Me_OMN_-Pox1YCGiilc66s-q4GSZWgWYM3iNfr0rU79WllS0IhTpdPISGXL-7jNbwmgOIjK7_7I-LZpDh1d_AA"},
 	} {
-		got, err := k.id.IDSig(c.agent, c.owner, c.subject)
+		got, err := id.IDSig(c.agent, c.owner, c.subject)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if again, err := k.id.IDSig(c.agent, c.owner, c.subject); err != nil || again != got {
-			t.Fatalf("id_sig is not repeatable: %q %q (%v)", got, again, err)
+		if got != c.want {
+			t.Errorf("id_sig\n got %s\nwant %s", got, c.want)
 		}
-		if !VerifyIDSig(k.id.User, k.account, c.agent, c.owner, c.subject, got) {
+		if !VerifyIDSig(id.User, id.Account, c.agent, c.owner, c.subject, got) {
 			t.Error("id_sig does not verify")
 		}
 		other := otherUser(t)
 		for _, bad := range []struct{ user, acct, agent, sig string }{
-			{other, k.account, c.agent, got}, {k.id.User, k.account, c.agent + "x", got},
-			{k.id.User, k.account + "x", c.agent, got}, {k.id.User, k.account, c.agent, got[:80]}, {k.id.User, k.account, c.agent, "!!"},
+			{other, id.Account, c.agent, got}, {id.User, id.Account, c.agent + "x", got},
+			{id.User, id.Account + "x", c.agent, got}, {id.User, id.Account, c.agent, got[:80]}, {id.User, id.Account, c.agent, "!!"},
 		} {
 			if VerifyIDSig(bad.user, bad.acct, bad.agent, c.owner, c.subject, bad.sig) {
 				t.Errorf("a bad id_sig verifies (%+v)", bad)

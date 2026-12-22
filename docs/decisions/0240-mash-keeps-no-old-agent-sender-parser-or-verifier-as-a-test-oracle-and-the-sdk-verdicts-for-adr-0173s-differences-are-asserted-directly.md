@@ -47,7 +47,10 @@ What replaces the oracle:
   eleventh differing case.
 * The signing side is held by a known-answer test, `TestSignKnownAnswer` in `internal/sapsdk`: the adapter must write
   the exact SAP Appendix B.13 header and a fixed `id_sig`, both captured from mash's own signer before it was removed,
-  and the SDK must read that header as verified.
+  and the SDK must read that header as verified. `TestSignAndIDSigThroughTheAdapter` does the same for the edge cases
+  (a name that is not ASCII, an empty name, a time with fractions of a second).
+* One verdict changes: the SDK refuses an `id_sig` with a carriage return or a line feed in it, which mash's old check
+  accepted. mash never writes one.
 
 ### Consequences
 
