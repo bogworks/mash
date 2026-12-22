@@ -103,7 +103,7 @@ A symbol or behaviour that could not be confirmed in the source is written `unve
 | Inbox views: `inbox`, `read`, `status`, `doctor`, `who`, `send`, `version` | none | kept in mash | MCP tools in `spec/mash-mcp.json`. W changes how they show sender trust; the tools stay. |
 | `mashctl` administration | none | kept in mash | Standalone, no NATS client in the display path. |
 | `internal/natsauth` and the permission templates (`admin/permissions.go`, ADR 0102) | none | kept in mash | The SDK does not model accounts or permissions. |
-| Policy packages (`internal/policy*`) | none | kept in mash | The 0.6.0 policy engine. Switched off, and a release candidate that links one is refused by `releasecheck`. |
+| Policy packages (`internal/policy*`) | none | kept in mash | The policy engine, in no release so far. Switched off, and a release candidate that links one is refused by `releasecheck`. |
 | SDK `tools`, `connect`, `agentstest`, `conformance` | n/a | not used by shipped mash | `conformance` and `agentstest` serve stage C and the tests only. `tools` and `connect` are not used (S5 builds no SDK caller). |
 
 ## Where mash differs from plain SAP, and why
@@ -144,4 +144,4 @@ A live reply gives 400 for a malformed header, 401 for the nonce cap with its ow
 
 ### What stays out
 
-The SDK host (S6) is not adopted: mash serves itself through `nats.go/micro` until Synadia ships what mash needs, and mash will not wrap, patch or copy it. The 0.6.0 policy engine is mash's, has no SDK equivalent, lands as code that is switched off, and is not reachable in a 0.5.x release.
+The SDK host (S6) is not adopted: mash serves itself through `nats.go/micro` until Synadia ships what mash needs, and mash will not wrap, patch or copy it. The policy engine is mash's, has no SDK equivalent, lands as code that is switched off, and is not reachable in a 0.5.x release.

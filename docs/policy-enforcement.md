@@ -1,8 +1,8 @@
 # Who may mail whom: reach today, and the security policy
 
 > **Status.** The security policy of section 2 is being built and is switched
-> off. It arrives in 0.6.0, and no 0.5.x release can reach it. Section 1
-> describes what mash does today.
+> off. It is in no release so far, and no released `mash` or `mashctl` can
+> reach it. Section 1 describes what mash does today.
 
 ## 1. Today: the owner is the wall
 
@@ -286,7 +286,7 @@ Endpoints under a policy:
 | `apply`, `apply --finish` | push, prove everywhere | stop: no operator key |
 | `plan` (with servers), `show` | read each server | stop: no operator key |
 | `check`, `plan --offline` | work | work; nothing applies the file |
-| `endpoint create` | one proved push, then the credential | as in 0.5.x |
+| `endpoint create` | one proved push, then the credential | as in the released `mashctl` |
 | `endpoint delete` | key removed, credential revoked | stops, changes nothing |
 | Credential after delete | stops working at once | not revoked: still works |
 
@@ -301,7 +301,17 @@ which one they applied.
 In hosted mode mashctl cannot write a revocation, and credentials carry no
 expiry. So without the operator key `mashctl endpoint delete` stops, exits 1
 and removes nothing, and says the key is still valid: revoking a hosted
-credential is the provider's job. That is how 0.5.x behaves today as well:
+credential is the provider's job. That is how the released `mashctl` behaves
+today as well. With no system account credentials, as on a hosted account, it
+prints:
+
+```text
+error: no system account credentials; nothing was revoked; the key is still
+  valid
+```
+
+Where the setup has those credentials and only the operator key is missing, it
+prints:
 
 ```text
 error: revoked: mashctl: no operator key (operator.nk): it exists only for a
@@ -309,9 +319,9 @@ error: revoked: mashctl: no operator key (operator.nk): it exists only for a
   the key is still valid
 ```
 
-(That wording is known to be stale, issue #2559.) The hosted run so far used a
-stand-in for a provider; a real provider is untested. The commands that need
-the key stop before anything is read or asked, and print:
+(The wording of the second message is known to be stale, issue #2559.) The
+hosted run so far used a stand-in for a provider; a real provider is untested.
+The commands that need the key stop before anything is read or asked, and print:
 
 ```text
 $ mashctl policy apply policy.json
