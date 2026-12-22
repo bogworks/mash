@@ -419,7 +419,7 @@ func TestRevokeUsersAtRaisesAndNeverLowers(t *testing.T) {
 		t.Fatal(err)
 	}
 	hi := revokeAt.Add(time.Hour)
-	p.At = map[string]time.Time{up: hi, down: revokeAt.Add(-time.Minute)}
+	p.At = map[string]time.Time{up: hi, down: revokeAt}
 	res, err := RevokeUsers(context.Background(), p, []string{up, down})
 	if err != nil || len(res.Revoked) != 1 || res.Revoked[0] != up || len(res.Raised) != 1 || res.Raised[0] != up || len(res.Already) != 1 || res.Already[0] != down {
 		t.Fatalf("%+v %v", res, err)
@@ -444,5 +444,119 @@ func TestRevokeUsersBadAtRefusedBeforeAnyPush(t *testing.T) {
 	}
 	if fk.lookups != 0 || fk.pushes != 0 {
 		t.Fatalf("I/O happened: lookups %d pushes %d", fk.lookups, fk.pushes)
+	}
+}
+
+// rereadFake answers the first stored-copy lookup with first and every later one with then.
+type rereadFake struct {
+	*fake
+	first, then []string
+	reads       int
+}
+
+func (r *rereadFake) LookupAll(context.Context, string, int) ([]string, error) {
+	r.reads++
+	if r.reads == 1 {
+		return r.first, nil
+	}
+	return r.then, nil
+}
+
+// A push is written from the newest copy, so a later revocation that only another copy holds would be lost: with a time
+// for the key in At the call is refused before the push.
+func TestRevokeUsersAtRefusesALaterRevocationInAnyCopy(t *testing.T) {
+	const at = 1_700_000_000
+	later := time.Unix(at+10, 0)
+	for _, c := range []struct {
+		name  string
+		entry string // the key of the entry in the other copy: "" for the revoked user key
+		where string // which copy holds it
+	}{
+		{"older stored copy", "", "stored"},
+		{"older stored copy, account-wide", jwt.All, "stored"},
+		{"the base itself", "", "base"},
+		{"a record a server applies", "", "applied"},
+		{"only the first read", "", "first"},
+		{"only the read before the push", "", "reread"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ks, op, acct := baseEnv(t)
+			_, fk := setup(t)
+			u := userKey(t)
+			entry := c.entry
+			if entry == "" {
+				entry = u
+			}
+			revoking := jwt.NewAccountClaims(acct)
+			revoking.Revocations = jwt.RevocationList{}
+			revoking.Revocations.Revoke(entry, later)
+			older := tokenAt(t, op, revoking, 1000)
+			plain := tokenAt(t, op, jwt.NewAccountClaims(acct), 2000)
+			fk.servers = ServerSet{Names: []string{"s1", "s2"}, Expected: 2}
+			fk.acks = []ServerAck{{Server: "s1", Code: 200}, {Server: "s2", Code: 200}}
+			fk.applyPush = true
+			fk.token, fk.all = plain, []string{plain, plain}
+			var r Resolver = fk
+			switch c.where {
+			case "stored":
+				fk.all = []string{plain, older}
+			case "base":
+				base := tokenAt(t, op, revoking, 3000)
+				fk.token, fk.all = base, []string{base, base}
+			case "applied":
+				fk.applied = map[string]Applied{"s1": {Name: "s1", JWT: older}, "s2": {Name: "s2", NotLoaded: true}}
+			case "first":
+				r = &rereadFake{fake: fk, first: []string{plain, older}, then: []string{plain, plain}}
+			case "reread":
+				r = &rereadFake{fake: fk, first: []string{plain, plain}, then: []string{plain, older}}
+			}
+			p := RevokeParams{Keys: ks, Resolver: r, Servers: 2, VerifyTries: 1, VerifyWait: 1, At: map[string]time.Time{u: time.Unix(at, 0)}}
+			_, err := RevokeUsers(context.Background(), p, []string{u})
+			var lr *LaterRevocationError
+			if !errors.As(err, &lr) || lr.Key != u || lr.Held.Unix() != later.Unix() || lr.Asked.Unix() != at || fk.pushes != 0 {
+				t.Fatalf("got %v, %d pushes", err, fk.pushes)
+			}
+			for _, want := range []string{"later revocation of key " + u, isoTime(later.Unix()), "nothing was pushed"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("no %q in %q", want, err)
+				}
+			}
+		})
+	}
+}
+
+// An entry at the time asked for is what a run that reached only some servers left: running it again must work. A key
+// with no time in At is revoked now, whatever an older copy says.
+func TestRevokeUsersAtAllowsAnEqualTimeAndKeysWithoutOne(t *testing.T) {
+	const at = 1_700_000_000
+	for name, c := range map[string]struct {
+		held   int64
+		withAt bool
+	}{
+		"equal time":                    {at, true},
+		"no time, later in an old copy": {revokeAt.Unix() + 10, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ks, op, acct := baseEnv(t)
+			_, fk := setup(t)
+			u := userKey(t)
+			revoking := jwt.NewAccountClaims(acct)
+			revoking.Revocations = jwt.RevocationList{}
+			revoking.Revocations.Revoke(u, time.Unix(c.held, 0))
+			older := tokenAt(t, op, revoking, 1000)
+			plain := tokenAt(t, op, jwt.NewAccountClaims(acct), 2000)
+			fk.servers = ServerSet{Names: []string{"s1", "s2"}, Expected: 2}
+			fk.token, fk.all = plain, []string{plain, older}
+			p := RevokeParams{Keys: ks, Resolver: fk, Servers: 2, VerifyTries: 1, VerifyWait: 1, Now: func() time.Time { return revokeAt }}
+			want := revokeAt.Unix()
+			if c.withAt {
+				p.At, want = map[string]time.Time{u: time.Unix(at, 0)}, at
+			}
+			// The fake acknowledges nothing: the push happens and is not confirmed.
+			_, err := RevokeUsers(context.Background(), p, []string{u})
+			if !errors.Is(err, ErrNotConfirmed) || fk.pushes != 1 || revocationsOf(t, fk.lastPush)[u] != want {
+				t.Fatalf("got %v, %d pushes", err, fk.pushes)
+			}
+		})
 	}
 }

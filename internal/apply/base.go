@@ -25,6 +25,9 @@ type baseJWT struct {
 	// short is "" when at least expect servers answered the lookup, else the neutral sentence saying how many did. A
 	// writer refuses on it; a read-only run prints it as a warning.
 	short string
+	// records is every verified record the lookup read, the base among them: the applied ones and the stored copies,
+	// older ones too.
+	records []*jwt.AccountClaims
 }
 
 // serverExpect is the number of servers a lookup should wait for: what the ping and the inventory say, or 0 (unknown,
@@ -91,6 +94,7 @@ func lookupBase(ctx context.Context, r Resolver, acct string, trust Trust, expec
 		appliedShort = fmt.Sprintf("only %d of %d servers answered the account record request", len(applied), expect)
 	}
 	var ab baseJWT
+	var records []*jwt.AccountClaims    // every verified record read (baseJWT.records)
 	var allRecords []*jwt.AccountClaims // set when applied records tie at the newest iat: every verified applied record
 	if len(loaded) > 0 {
 		// Verify the applied records and find the newest iat. One record at it is the applied base (chooseBase keeps
@@ -113,6 +117,7 @@ func lookupBase(ctx context.Context, r Resolver, acct string, trust Trust, expec
 				tied = append(tied, t)
 			}
 		}
+		records = append(records, every...)
 		if len(tied) == 1 {
 			if ab, err = chooseBase(loaded, acct, trust, 0); err != nil {
 				return baseJWT{}, err
@@ -126,11 +131,8 @@ func lookupBase(ctx context.Context, r Resolver, acct string, trust Trust, expec
 	for _, t := range loaded {
 		loadedSet[t] = true
 	}
-	toks, err := r.LookupAll(ctx, acct, LookupFullWindow)
+	toks, err := lookupFull(ctx, r, acct)
 	if err != nil {
-		if len(toks) > 0 {
-			err = fmt.Errorf("a server's reply to the account lookup was refused: %w", err)
-		}
 		return baseJWT{}, fmt.Errorf("%s: %w", what, err)
 	}
 	storedShort := ""
@@ -160,6 +162,7 @@ func lookupBase(ctx context.Context, r Resolver, acct string, trust Trust, expec
 			}
 			continue
 		}
+		records = append(records, c)
 		if ab.claims != nil {
 			if c.IssuedAt < ab.claims.IssuedAt {
 				continue
@@ -185,6 +188,7 @@ func lookupBase(ctx context.Context, r Resolver, acct string, trust Trust, expec
 			return b, err
 		}
 		b.short = firstNonEmpty(appliedShort, storedShort)
+		b.records = records
 		return b, nil
 	}
 	b, err := chooseBase(cands, acct, trust, 0)
@@ -200,7 +204,17 @@ func lookupBase(ctx context.Context, r Resolver, acct string, trust Trust, expec
 		b.warn = fmt.Sprintf("the base is a stored copy newer than any record a server applies (iat %s)", isoTime(b.claims.IssuedAt))
 	}
 	b.short = firstNonEmpty(appliedShort, storedShort)
+	b.records = records
 	return b, nil
+}
+
+// lookupFull collects every stored copy over the full window. Any error is returned, also when some replies came.
+func lookupFull(ctx context.Context, r Resolver, acct string) ([]string, error) {
+	toks, err := r.LookupAll(ctx, acct, LookupFullWindow)
+	if err != nil && len(toks) > 0 {
+		err = fmt.Errorf("a server's reply to the account lookup was refused: %w", err)
+	}
+	return toks, err
 }
 
 // missingRevocation returns the first public key (in sorted order) that a record of records revokes and base does not
