@@ -8,11 +8,13 @@ stdout:
 exit 2
 stderr:
 error: unknown flag --bogus
+hint: mashctl endpoint create --help
 stdout:
 == create_removed_option
 exit 2
 stderr:
 error: unknown flag --make-key
+hint: mashctl endpoint create --help
 stdout:
 == create_slash_form
 exit 2
@@ -136,16 +138,19 @@ stdout:
 exit 2
 stderr:
 error: unknown flag --bogus
+hint: mashctl endpoint reissue --help
 stdout:
 == reissue_removed_all
 exit 2
 stderr:
 error: unknown flag --all
+hint: mashctl endpoint reissue --help
 stdout:
 == reissue_removed_make_key
 exit 2
 stderr:
 error: unknown flag --make-key
+hint: mashctl endpoint reissue --help
 stdout:
 == reissue_address_missing
 exit 2
@@ -169,11 +174,13 @@ stdout:
 exit 2
 stderr:
 error: unknown flag --servers
+hint: mashctl endpoint delete --help
 stdout:
 == delete_sys_creds_option_gone
 exit 2
 stderr:
 error: unknown flag --sys-creds
+hint: mashctl endpoint delete --help
 stdout:
 == reissue_config
 exit 1

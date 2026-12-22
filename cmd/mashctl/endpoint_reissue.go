@@ -84,7 +84,7 @@ func runEndpointReissue(args []string, g cliframe.Global, env func(string) strin
 	}
 	in, err := parseEpInput(endpointReissueSpec, args)
 	if err != nil {
-		return cliframe.ReportFold(stdout, stderr, err, jsonRequested(args, "--out", "--public-key"))
+		return cliframe.ReportFold(stdout, stderr, err, jsonRequested(args))
 	}
 	t, res, err := epReissue(&in, env, lookup, stderr)
 	if err != nil {
