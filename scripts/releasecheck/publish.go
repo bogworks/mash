@@ -35,9 +35,9 @@ type world interface {
 	Release(tag string) (string, error)
 	// WorkflowFailed reports whether release.yml's latest run for the tag ended without success.
 	WorkflowFailed(tag string) (bool, error)
-	// MacOSGate refuses unless `test (macos)` has succeeded on the tag's latest release.yml run and that run is on the
-	// candidate commit (ADR 0245); a run from another commit the tag once pointed to does not count. A refusal is exit 3;
-	// not being able to read the run is a failure (exit 4).
+	// MacOSGate refuses unless `test (macos)` has succeeded on the tag's latest tag-push run of release.yml and that run
+	// is on the candidate commit (ADR 0245); a run from another commit the tag once pointed to does not count. A refusal
+	// is exit 3; not being able to read the run is a failure (exit 4).
 	MacOSGate(tag, commit string) error
 	// PreTag runs the pre-tag gate (check).
 	PreTag() error
@@ -388,7 +388,7 @@ func runFailed(b []byte) (bool, error) {
 const macosJob = "test (macos)"
 
 func (r realWorld) MacOSGate(tag, commit string) error {
-	b, err := gh(r.o, "run", "list", "--repo", r.o.GHRepo, "--workflow", "release.yml", "--branch", tag, "--json", "databaseId,url,headSha")
+	b, err := gh(r.o, "run", "list", "--repo", r.o.GHRepo, "--workflow", "release.yml", "--branch", tag, "--event", "push", "--json", "databaseId,url,headSha")
 	if err != nil {
 		return op(err)
 	}
@@ -403,8 +403,9 @@ func (r realWorld) MacOSGate(tag, commit string) error {
 	return macosJobRefusal(url, jobs)
 }
 
-// macosRunFor picks the tag's latest release.yml run from `gh run list --json databaseId,url,headSha` (newest first) and
-// refuses unless it is on the candidate commit: the tag may once have pointed elsewhere. Unparseable JSON is a failure (op).
+// macosRunFor picks the tag's latest tag-push run of release.yml from `gh run list --event push --json
+// databaseId,url,headSha` (newest first) and refuses unless it is on the candidate commit: the tag may once have pointed
+// elsewhere. Unparseable JSON is a failure (op).
 func macosRunFor(tag, commit string, runListJSON []byte) (id int64, url string, err error) {
 	var runs []struct {
 		ID      int64  `json:"databaseId"`

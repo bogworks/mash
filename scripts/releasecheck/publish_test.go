@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -994,5 +995,30 @@ func TestMacOSRunFor(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A workflow_dispatch run on the tag skips test (macos) and is newer than the tag-push run: the gate reads the push run.
+func TestMacOSGate_aDispatchRunDoesNotHideThePushRun(t *testing.T) {
+	dir := t.TempDir()
+	script := `#!/bin/sh
+case "$1 $2" in
+  "run list") case "$*" in
+      *"--event push"*) echo '[{"databaseId":6,"url":"https://x/6","headSha":"aaaa111"}]' ;;
+      *) echo '[{"databaseId":7,"url":"https://x/7","headSha":"aaaa111"},{"databaseId":6,"url":"https://x/6","headSha":"aaaa111"}]' ;;
+    esac ;;
+  "run view") case "$3" in
+      6) echo '{"jobs":[{"name":"test (macos)","status":"completed","conclusion":"success"}]}' ;;
+      *) echo '{"jobs":[{"name":"test (macos)","status":"completed","conclusion":"skipped"}]}' ;;
+    esac ;;
+esac
+`
+	gh := filepath.Join(dir, "gh")
+	if err := os.WriteFile(gh, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := realWorld{ctx: context.Background(), o: Options{GH: gh, GHRepo: "bogworks/mash"}}
+	if err := r.MacOSGate("v1.2.3", "aaaa111"); err != nil {
+		t.Fatalf("the push run passed, but: %v", err)
 	}
 }

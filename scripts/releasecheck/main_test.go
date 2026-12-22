@@ -1622,7 +1622,7 @@ func TestCheck_earlierReleasesMustBePublishedOrRecordedAsSkipped(t *testing.T) {
 			if c.skipped == "v0.0.8\n" && !strings.Contains(err.Error(), "missing its reason") {
 				t.Errorf("the refusal does not say the line is missing its reason: %v", err)
 			}
-			if !strings.Contains(err.Error(), "gh release edit") || !strings.Contains(err.Error(), skippedReleases) {
+			if !strings.Contains(err.Error(), "scripts/release-check publish <version> <X>") || strings.Contains(err.Error(), "gh release edit") || !strings.Contains(err.Error(), skippedReleases) {
 				t.Errorf("the refusal does not give the fix: %v", err)
 			}
 		})

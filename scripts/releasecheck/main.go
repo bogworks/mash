@@ -1271,7 +1271,7 @@ func earlierReleases(o Options, x string) error {
 	}
 	var problems []error
 	if len(bad) > 0 {
-		problems = append(problems, fmt.Errorf("earlier tags are not released: %s: publish it (gh release edit <tag> --draft=false) or record it in %s with a reason", strings.Join(bad, ", "), skippedReleases))
+		problems = append(problems, fmt.Errorf("earlier tags are not released: %s: publish it with scripts/release-check publish <version> <X> for that release, or record it in %s with a reason", strings.Join(bad, ", "), skippedReleases))
 	}
 	if len(stale) > 0 {
 		problems = append(problems, fmt.Errorf("remove published tags from %s: %s", skippedReleases, strings.Join(stale, ", ")))
