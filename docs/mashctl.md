@@ -214,7 +214,7 @@ mashctl endpoint renew ADDRESS [--wait TIME] [--again] [--dry-run] [--json]
 
 Gives an endpoint a new credential for the key it already has, and cancels the old credential once the endpoint is seen using the new one ([ADR 0218](decisions/0218-a-same-key-re-sign-is-a-standing-mashctl-operation-delivered-to-the-endpoints-inbox.md)). The key does not change, so the endpoint's seed and its place in the directory stay as they are; nothing is written on the endpoint's machine. It needs no policy file and takes the system account credentials, because it reads the connections.
 
-It refuses, and changes nothing, when the endpoint does not exist, is retired or suspended or has no inbox (`hint: mashctl doctor`), or when the key's issue record is full for renew: it keeps 64 entries of one key, and renew leaves the last one free, so it refuses at 63 and hints a reissue. At 64 the oldest entries may have been dropped, and renew, `endpoint reissue` and `endpoint delete` all refuse the key. It also refuses a revoked key, with the hint `mashctl endpoint reissue ADDRESS`: a key marked revoked in the issue record, or one the account JWT of any server, stored or applied, revokes at or after the newest issue time recorded for it. That holds for a waiting credential and with `--again` too. To read the revocations it needs an answer from every server.
+It refuses, and changes nothing, when the endpoint does not exist, is retired or suspended, or when the key's issue record is full for renew: it keeps 64 entries of one key, and renew leaves the last one free, so it refuses at 63 and hints a reissue. At 64 the oldest entries may have been dropped, and renew, `endpoint reissue` and `endpoint delete` all refuse the key. It also refuses a revoked key, with the hint `mashctl endpoint reissue ADDRESS`: a key marked revoked in the issue record, or one the account JWT of any server, stored or applied, revokes at or after the newest issue time recorded for it. That holds for a waiting credential and with `--again` too. To read the revocations it needs an answer from every server.
 
 The steps, in order:
 
@@ -313,6 +313,7 @@ Every failure is `error: WHAT` on standard error and at most one `hint: COMMAND`
 | `no config folder to write the credentials file in` | 1 | Set `MASH_CONFIG_DIR`, or use `--out`. |
 | `no account signing key` | 1 | Run `mashctl init --config FILE` first. |
 | `the public key ... was already issued to another address`, `... was revoked` | 1 | A key is used at one address, once: make a new key with `mash key create`. A supplied key is checked before it is signed. |
+| `ADDRESS has no inbox` | 1 | renew: the endpoint cannot be sent a credential. Nothing was signed. Run `mashctl doctor`. |
 | `the account has a revocation for ... the key has no issue record` | 1 | With no issue record, `mashctl endpoint reissue ADDRESS` gives a new key. For a staged key, remove the `.pending` file first when the hint says so. |
 | `the account has a revocation for ... its issue record is damaged or incomplete` | 1 | No mashctl command replaces the key, and `endpoint reissue` and `endpoint delete` refuse it too. Revoke it by hand in the account JWT (see [Revocation](#revocation)) and create an endpoint with another address. |
 | `the public key is already this endpoint's key` | 1 | reissue: nothing would be rotated. |
