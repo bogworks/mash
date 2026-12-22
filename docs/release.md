@@ -597,9 +597,11 @@ Public publication is `release-check publish` (or its steps by hand) and follows
 ## Daily publish check
 
 `.github/workflows/publish-check.yml` runs every day and on demand. It audits the repository with its own `github.token`
-(no secret) through `scripts/publishcheck`: every `v*` tag has a release (an rc tag with none is exempt), published
-non-rc releases went out in version order, and no draft is older than 2 hours. A violation opens or updates an issue and
-ends the run red. Fix it by publishing the release or deleting the stale draft.
+(no secret) through `scripts/publishcheck`: every `v*` tag has a release (an rc tag with none is exempt, and so is a tag
+that `docs/skipped-releases.txt` lists with a reason as never published), a tag listed there has no published release
+(even if the tag is gone), published non-rc releases went out in version order, and no draft is older than 2 hours. A
+violation opens or updates an issue and ends the run red. Fix a missing release or a stale draft by publishing the release
+or deleting the draft; fix a listed tag that has a published release by correcting the list or the release.
 
 ## New repository setup
 
