@@ -589,6 +589,7 @@ type fakeIssued struct {
 	hist      map[string][]time.Time
 	histErr   map[string]error
 	truncated map[string]bool
+	covered   map[string]bool
 }
 
 func (f *fakeIssued) IssuedHistoryByKey(_ context.Context, pub string) (admin.IssuedTimes, bool, error) {
@@ -599,7 +600,7 @@ func (f *fakeIssued) IssuedHistoryByKey(_ context.Context, pub string) (admin.Is
 	if len(h) == 0 {
 		return admin.IssuedTimes{}, false, nil
 	}
-	t := admin.IssuedTimes{Latest: h[len(h)-1], Revisions: len(h), Truncated: f.truncated[pub]}
+	t := admin.IssuedTimes{Latest: h[len(h)-1], Revisions: len(h), Truncated: f.truncated[pub], Covered: f.covered[pub]}
 	for _, x := range h {
 		if x.After(t.Max) {
 			t.Max = x
@@ -1303,6 +1304,19 @@ func TestAdminIssueRecordAllHistory(t *testing.T) {
 		got, err := NewAdminIssueRecord(f).AllHistory(ctx)
 		if err != nil || len(got) != 1 || !got[0].IssuedAt.IsZero() {
 			t.Errorf("%v, %+v", err, got)
+		}
+	})
+	t.Run("truncated but covered is complete", func(t *testing.T) {
+		now := time.Now().UTC().Truncate(time.Second)
+		future := now.Add(time.Hour)
+		f := &fakeIssued{hist: map[string][]time.Time{"UK": {now, future, now}}, truncated: map[string]bool{"UK": true}, covered: map[string]bool{"UK": true}}
+		r := NewAdminIssueRecord(f)
+		if err := r.Add(ctx, IssueEntry{Address: "foo.c.core", PublicKey: "UK", Purpose: PurposeIssue, IssuedAt: now}); err != nil {
+			t.Fatal(err)
+		}
+		got, err := r.AllHistory(ctx)
+		if err != nil || len(got) != 1 || !got[0].IssuedAt.Equal(future) {
+			t.Errorf("%v, %+v, want the future time (a covered capped history is complete)", err, got)
 		}
 	})
 	t.Run("another read error fails the read", func(t *testing.T) {
