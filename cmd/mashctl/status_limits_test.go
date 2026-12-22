@@ -237,3 +237,26 @@ func TestStatusCertificateNameMismatch(t *testing.T) {
 		t.Errorf("doctor = %q, want the whole sentence", out)
 	}
 }
+
+// Many long names on the certificate: the reason is not cut, so what to do is still at its end.
+func TestStatusCertificateNameMismatchLongNames(t *testing.T) {
+	h := newFleetEnv(t)
+	var names []string
+	for _, c := range []string{"a", "b", "c", "d", "e", "f"} {
+		names = append(names, strings.Repeat(c, 60)+"."+strings.Repeat(c, 60)+".test")
+	}
+	url, ca := testenv.SANMissServer(t, names...)
+	h.env["MASH_SERVER"], h.env["MASH_CA"] = url, ca
+	delete(h.env, "MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION")
+	sentence := `the server's certificate does not cover "127.0.0.1" (it covers ` + strings.Join(names[:4], ", ") +
+		`, and 2 more): if this is the server you expect, dial a name it covers, or reissue the certificate to include "127.0.0.1"`
+	out, _, _ := h.run("status", "--json")
+	var row struct{ Reason string }
+	if err := json.Unmarshal([]byte(out), &row); err != nil || row.Reason != sentence {
+		t.Errorf("status --json = %q (%v)", out, err)
+	}
+	out, _, code := h.run("status")
+	if code != 1 || !strings.HasSuffix(out, "include \"127.0.0.1\"\n") || strings.Contains(out, "...") {
+		t.Errorf("status: %d %q", code, out)
+	}
+}

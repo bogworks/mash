@@ -199,41 +199,50 @@ func TestNotifyAfterInitialized(t *testing.T) {
 	}
 }
 
-// Notified counts the channel notifications written, with the time of the last, and OnNotify hears of each.
-func TestNotifiedCountsWrites(t *testing.T) {
+// Woken counts the mail wakes written, with the time of the last, and OnWake hears of each. Notify (a live prompt, a
+// notice of mash's own) is not counted and does not move the time.
+func TestWokenCountsMailWakesOnly(t *testing.T) {
 	h := start(t, nil)
 	h.initialize(t)
 	<-h.s.Initialized()
-	if n, at := h.s.Notified(); n != 0 || !at.IsZero() {
+	if n, at := h.s.Woken(); n != 0 || !at.IsZero() {
 		t.Fatalf("before any: %d %v", n, at)
 	}
 	var heard []int64
-	h.s.OnNotify = func(n int64, _ time.Time) { heard = append(heard, n) }
+	h.s.OnWake = func(n int64, _ time.Time) { heard = append(heard, n) }
 	before := time.Now()
 	for i := 0; i < 2; i++ {
-		if err := h.s.Notify("you have mail", nil); err != nil {
+		if err := h.s.Wake("you have mail", nil); err != nil {
 			t.Fatal(err)
 		}
 		h.next(t)
 	}
-	if n, at := h.s.Notified(); n != 2 || at.Before(before) || len(heard) != 2 || heard[0] != 1 || heard[1] != 2 {
+	if n, at := h.s.Woken(); n != 2 || at.Before(before) || len(heard) != 2 || heard[0] != 1 || heard[1] != 2 {
 		t.Errorf("after two: %d %v, heard %v", n, at, heard)
+	}
+	_, last := h.s.Woken()
+	if err := h.s.Notify("a notice", nil); err != nil {
+		t.Fatal(err)
+	}
+	h.next(t)
+	if n, at := h.s.Woken(); n != 2 || !at.Equal(last) || len(heard) != 2 {
+		t.Errorf("after a notice: %d %v (last wake %v), heard %v", n, at, last, heard)
 	}
 }
 
-// Concurrent notifications are reported to OnNotify in count order.
-func TestNotifyConcurrentOrdered(t *testing.T) {
+// Concurrent wakes are reported to OnWake in count order.
+func TestWakeConcurrentOrdered(t *testing.T) {
 	h := start(t, nil)
 	h.initialize(t)
 	<-h.s.Initialized()
 	var mu sync.Mutex
 	var heard []int64
-	h.s.OnNotify = func(n int64, _ time.Time) { mu.Lock(); heard = append(heard, n); mu.Unlock() }
+	h.s.OnWake = func(n int64, _ time.Time) { mu.Lock(); heard = append(heard, n); mu.Unlock() }
 	const total = 20
 	var wg sync.WaitGroup
 	for i := 0; i < total; i++ {
 		wg.Add(1)
-		go func() { defer wg.Done(); _ = h.s.Notify("you have mail", nil) }()
+		go func() { defer wg.Done(); _ = h.s.Wake("you have mail", nil) }()
 	}
 	for i := 0; i < total; i++ {
 		h.next(t)

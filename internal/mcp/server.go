@@ -68,13 +68,13 @@ type Server struct {
 	emu           sync.Mutex
 	streams       map[string]context.CancelFunc // open events/stream requests, by request id
 
-	nmu        sync.Mutex // the two below, changed together
-	notified   int64      // channel notifications written
-	notifiedAt time.Time  // when the last was
+	nmu    sync.Mutex // the two below, changed together
+	wakes  int64      // mail wakes written
+	wokeAt time.Time  // when the last was
 
-	// OnNotify, when set before Run, is called after each channel notification is written, with the count so far and
-	// when the last was. It must not block: Notify's caller waits for it.
-	OnNotify func(n int64, at time.Time)
+	// OnWake, when set before Run, is called after each mail wake is written, with the count so far and when the last
+	// was. It must not block: Wake's caller waits for it.
+	OnWake func(n int64, at time.Time)
 }
 
 // ClientInfo is the name and version the client sent in its initialize request; both are empty before one is seen.
@@ -250,8 +250,17 @@ func (s *Server) answer(id json.RawMessage) {
 	}
 }
 
-// Notify pushes a channel event into the session.
+// Notify pushes a channel event into the session: a live prompt or a notice of mash's own. It is not counted.
 func (s *Server) Notify(content string, meta map[string]string) error {
+	return s.channel(content, meta, false)
+}
+
+// Wake is Notify for a mail wake: it is counted (Woken, OnWake).
+func (s *Server) Wake(content string, meta map[string]string) error {
+	return s.channel(content, meta, true)
+}
+
+func (s *Server) channel(content string, meta map[string]string, wake bool) error {
 	params := map[string]any{"content": content}
 	if meta != nil {
 		params["meta"] = meta
@@ -260,31 +269,31 @@ func (s *Server) Notify(content string, meta map[string]string) error {
 	if err != nil {
 		return err
 	}
-	// The write, the count and OnNotify happen under the write lock, so concurrent notifications are counted and reported
-	// in the order they were written.
+	// The write, the count and OnWake happen under the write lock, so concurrent wakes are counted and reported in the
+	// order they were written.
 	s.wmu.Lock()
 	defer s.wmu.Unlock()
-	if err := s.writeLocked(b); err != nil {
+	if err := s.writeLocked(b); err != nil || !wake {
 		return err
 	}
 	now := time.Now()
 	s.nmu.Lock()
-	s.notified++
-	n := s.notified
-	s.notifiedAt = now
+	s.wakes++
+	n := s.wakes
+	s.wokeAt = now
 	s.nmu.Unlock()
-	if s.OnNotify != nil {
-		s.OnNotify(n, now)
+	if s.OnWake != nil {
+		s.OnWake(n, now)
 	}
 	return nil
 }
 
-// Notified is how many channel notifications have been written to the client, and when the last was (zero if none).
-// A write is not delivery: mash cannot see whether Claude Code takes channel events.
-func (s *Server) Notified() (int64, time.Time) {
+// Woken is how many mail wakes have been written to the client, and when the last was (zero if none). A write is not
+// delivery: mash cannot see whether Claude Code takes channel events.
+func (s *Server) Woken() (int64, time.Time) {
 	s.nmu.Lock()
 	defer s.nmu.Unlock()
-	return s.notified, s.notifiedAt
+	return s.wakes, s.wokeAt
 }
 
 // Run serves until the input ends or ctx is cancelled.
