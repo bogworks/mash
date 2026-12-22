@@ -19,3 +19,8 @@ func policyGenerationInForce(context.Context, config.Config, func(string) string
 func policyHoldNone(context.Context, config.Config, func(string) string, *madmin.Admin) (func(), error) {
 	return func() {}, nil
 }
+
+// policyHoldDelete holds nothing in a build without the policy tag.
+func policyHoldDelete(context.Context, config.Config, func(string) string, *madmin.Admin) (func(), error) {
+	return func() {}, nil
+}

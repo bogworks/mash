@@ -272,3 +272,85 @@ func TestApplyWhileTheKeyLockIsHeld(t *testing.T) {
 		t.Errorf("exit %d, stderr %q", code, se)
 	}
 }
+
+// An apply that starts after a delete revoked the key, and before the directory record is gone, waits for the delete:
+// it cannot list the deleted endpoint and restore it.
+func TestApplyStartedDuringADeleteDoesNotListTheEndpoint(t *testing.T) {
+	for name, c := range map[string]struct {
+		inForce, pending uint64
+		state            policyapply.State
+	}{"none": {}, "in force": {1, 0, policyapply.StateApplied}, "pending": {1, 2, policyapply.StatePartial}} {
+		t.Run(name, func(t *testing.T) {
+			s := newShowEnv(t, true)
+			s.seed(ad("a"))
+			s.writeConfig(`{"system_creds":"/x/sys.creds"}`)
+			if c.state != "" {
+				s.state(c.inForce, c.pending, c.state)
+			}
+			lockingRevoke(t, s.fleetEnv)
+			revoke := revokeUsers // lockingRevoke's cleanup restores the original
+			listed := make(chan bool, 1)
+			started := false
+			revokeUsers = func(ctx context.Context, cfg config.Config, env func(string) string, n int, users []string, w io.Writer, at func() time.Time) (int, error) {
+				acked, err := revoke(ctx, cfg, env, n, users, w, at)
+				started = true
+				done := make(chan struct{})
+				go func() { // what an apply does: the policy lock, then the directory
+					defer close(done)
+					lctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+					defer cancel()
+					unlock, lerr := s.ledger.Lock(lctx)
+					if lerr != nil {
+						t.Error(lerr)
+						listed <- true
+						return
+					}
+					defer unlock()
+					_, ok := s.record(ad("a"))
+					listed <- ok
+				}()
+				select { // an unlocked delete lets the apply list before the record goes
+				case <-done:
+				case <-time.After(time.Second):
+				}
+				return acked, err
+			}
+			so, se, code := s.run("endpoint", "delete", "o.g.a", "--yes")
+			if code != 0 || !started {
+				t.Fatalf("exit %d, revoked %v, stdout %q, stderr %q", code, started, so, se)
+			}
+			if <-listed {
+				t.Error("an apply started after the revocation listed the deleted endpoint")
+			}
+		})
+	}
+}
+
+// An apply that took the key directory lock before the reissue took the policy lock refuses the reissue before the
+// issue record is written.
+func TestReissueWhenAPolicyApplyTakesTheKeyLockBeforeTheIssue(t *testing.T) {
+	h, user, creds := seededWithCreds(t)
+	lockingRevoke(t, h)
+	issued := len(h.issued())
+	var unlock func()
+	epAfterStage = func() {
+		var err error
+		if unlock, err = h.keys().LockApply(time.Second); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() {
+		epAfterStage = nil
+		if unlock != nil {
+			unlock()
+		}
+	})
+	so, se, code := h.run("endpoint", "reissue", "o.g.a")
+	if unlock == nil {
+		t.Fatal("the apply never started")
+	}
+	refusedForApply(t, h, user, creds, so, se, code)
+	if n := len(h.issued()); n != issued {
+		t.Errorf("%d issue records, was %d", n, issued)
+	}
+}

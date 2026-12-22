@@ -337,6 +337,12 @@ func (l *liveAccount) recordsOn(ctx context.Context, set apply.ServerSet) ([]str
 	if !set.Complete(l.servers) || len(applied) < max(l.servers, len(set.Names)) {
 		return nil, nil, fmt.Errorf("only %d servers answered the account record request; %s", len(applied), set.Why(l.servers))
 	}
+	// As many replies as servers is not enough: each discovered server has to be one of them.
+	for _, s := range set.Servers {
+		if _, ok := applied[s.ID]; !ok {
+			return nil, nil, fmt.Errorf("server %.64s did not answer the account record request", config.Clean(s.Name))
+		}
+	}
 	var toks []string
 	stored := false
 	for _, a := range applied {

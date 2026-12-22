@@ -18,6 +18,7 @@ type writeCluster struct {
 	held      [2]string
 	onServers func()
 	pushes    int
+	answers   []string // the server IDs that answer AppliedAll; nil: the discovered ones
 }
 
 var writeNames = []string{"s1", "s2"}
@@ -35,7 +36,11 @@ func (c *writeCluster) Servers(context.Context) (apply.ServerSet, error) {
 
 func (c *writeCluster) AppliedAll(context.Context, string) (map[string]apply.Applied, error) {
 	out := map[string]apply.Applied{}
-	for i, n := range writeNames {
+	ids := c.answers
+	if ids == nil {
+		ids = writeNames
+	}
+	for i, n := range ids {
 		out[n] = apply.Applied{Name: n, JWT: c.held[i]}
 	}
 	return out, nil
@@ -112,5 +117,15 @@ func TestWriteComparesAfterTheServerDiscovery(t *testing.T) {
 	err := l.Write(context.Background(), base, target)
 	if !errors.Is(err, errRecordChanged) || c.pushes != 0 {
 		t.Fatalf("err = %v, pushes = %d, want errRecordChanged and none", err, c.pushes)
+	}
+}
+
+// As many replies as servers is not enough: every discovered server has to be among them.
+func TestWriteNeedsAReplyFromEveryServer(t *testing.T) {
+	l, c, base, target, _ := writeRecords(t)
+	c.answers = []string{"s1", "s3"}
+	err := l.Write(context.Background(), base, target)
+	if err == nil || c.pushes != 0 {
+		t.Fatalf("err = %v, pushes = %d, want a refusal and no push", err, c.pushes)
 	}
 }

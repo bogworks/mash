@@ -482,6 +482,22 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		return "", 0, &epFail{code: "server", wrap: true, detail: "cannot read the policy in force: " + admin.RewordUnavailable(config.Clean(herr.Error())) + "; nothing was changed"}
 	}
 	defer release()
+	// Again under the policy lock: an apply may have taken the key directory lock since the check above, and no new one
+	// can while this lock is held. Refused here, before the issue record is written.
+	if rotating {
+		unlock, err := r.keys.Lock(0)
+		if errors.Is(err, ctlkeys.ErrApplyRunning) {
+			if madePending {
+				os.Remove(pending)
+			} else if !makeKey && !resume {
+				os.Remove(marker)
+			}
+			return "", 0, epApplyRunning()
+		}
+		if err == nil {
+			unlock()
+		}
+	}
 	acked := 0
 	deps := enroll.Deps{Keys: r.keys, Admin: r.adm, Account: r.acct, Generation: func(context.Context) (int, error) { return 0, nil }, // none in force: see policyStop
 		Revoke: func(ctx context.Context, u string) error {

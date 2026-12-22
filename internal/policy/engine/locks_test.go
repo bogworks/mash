@@ -26,6 +26,7 @@ import (
 	"github.com/bogworks/mash/internal/natsfixture"
 	"github.com/bogworks/mash/internal/policyapply"
 	"github.com/bogworks/mash/internal/sap"
+	"github.com/bogworks/mash/internal/store"
 )
 
 // liveWorld is a local operator-mode server with two endpoints that have inboxes and scoped keys, an empty policy
@@ -131,12 +132,18 @@ func must(t *testing.T, err error) {
 	}
 }
 
-// account is the account record the server holds.
-func (w *liveWorld) account(t *testing.T) *jwt.AccountClaims {
+// accountToken is the signed account record the server holds.
+func (w *liveWorld) accountToken(t *testing.T) string {
 	t.Helper()
 	m, err := w.sys.Request("$SYS.REQ.ACCOUNT."+w.s.account+".CLAIMS.LOOKUP", nil, 5*time.Second)
 	must(t, err)
-	c, err := jwt.DecodeAccountClaims(string(m.Data))
+	return string(m.Data)
+}
+
+// account is the claims of that record.
+func (w *liveWorld) account(t *testing.T) *jwt.AccountClaims {
+	t.Helper()
+	c, err := jwt.DecodeAccountClaims(w.accountToken(t))
 	must(t, err)
 	return c
 }
@@ -232,14 +239,29 @@ func TestApplyProbeRevocationIsUnderTheKeyLock(t *testing.T) {
 				return
 			}
 			defer unlock()
-			free <- w.account(t).ID
+			free <- w.accountToken(t)
 		}()
 		time.Sleep(200 * time.Millisecond)
 		return nil
 	})
 	must(t, err)
-	if at, end := <-free, w.account(t).ID; at != end {
-		t.Errorf("the account was written after the lock was free: %s then %s", at, end)
+	if at, end := <-free, w.accountToken(t); at != end {
+		t.Errorf("the account was written after the lock was free: %.80s then %.80s", at, end)
+	}
+	issued, _, err := w.s.adm.Issued(context.Background())
+	must(t, err)
+	revoked, probes := w.account(t).Revocations, 0
+	for _, i := range issued {
+		if i.Purpose != store.PurposeProbe {
+			continue
+		}
+		probes++
+		if _, ok := revoked[i.PublicKey]; !ok {
+			t.Errorf("the probe key %s was not revoked", i.PublicKey)
+		}
+	}
+	if probes == 0 {
+		t.Error("no probe key was minted")
 	}
 }
 
