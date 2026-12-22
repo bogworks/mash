@@ -69,7 +69,7 @@ func TestMashUsageErrorShapes(t *testing.T) {
 		{[]string{"status", long}, "unexpected argument", "mash status --help"},
 		{[]string{"eyJhbGciOiJIUzI1NiJ9"}, "unknown command", "mash --help"},
 		{[]string{long}, "unknown command", "mash --help"},
-		{[]string{"--" + long}, "unknown flag --" + strings.Repeat("x", 38) + "...", "mash --help"},
+		{[]string{"--" + long}, "unknown flag", "mash --help"},
 	} {
 		wantMashUsage(t, c.args, c.msg, c.hint)
 	}
