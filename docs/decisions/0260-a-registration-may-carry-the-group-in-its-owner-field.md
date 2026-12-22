@@ -36,6 +36,9 @@ At c898d9da, [docs/sap.md](../sap.md) promises the opposite: create `alice/sdk/r
 owner `sdk`, and mash finds it. Those steps end in the refusal. Correcting the page is
 [#2630](https://github.com/bogworks/mash/issues/2630).
 
+There is one exception. When an address has the same word as owner and group, such as `acme.acme.bob`, the host writes
+the value mash expects. In a run, `mash who` listed such an endpoint as `online` and `mash prompt` got its answer.
+
 ## Decision Drivers
 
 * An endpoint that is up should not be shown as offline.
@@ -71,7 +74,7 @@ owner and pass. Comparing the field catches a host that fills it in differently;
 
 | | (a) wait | (b) owner or group | (c) not compared |
 | --- | --- | --- | --- |
-| `mash who`, SDK-hosted endpoint that is up and signs its registration | `offline`, and `warning: 1 discovery answer could not be verified` | `online`, no warning | `online`, no warning |
+| `mash who`, SDK-hosted endpoint that is up and signs its registration, with a group that is not the owner's name | `offline`, and `warning: 1 discovery answer could not be verified` | `online`, no warning | `online`, no warning |
 | `mash prompt` to it | `error: acme.ops.bob is not online (no SAP registration answered)` | the prompt is sent | the prompt is sent |
 | `mash who` and `mash prompt`, `owner` field names something else | refused, as above | refused, as above | accepted; the odd value is not shown |
 | `mash who`, SDK-hosted endpoint whose host was given no signer | `offline`, with the warning | the same as (a) | the same as (a) |
@@ -150,8 +153,11 @@ reading the code. If this is accepted, the change is confirmed by:
 ### (a) Leave it and wait for Synadia
 
 * Good, because there is nothing to build and the field keeps one meaning.
-* Bad, because an endpoint that is up stays `offline`, with no date for an end to it.
-* Bad, because mash's documentation must keep saying that such an endpoint cannot be found.
+* Good, because there is a workaround: an address with the same word as owner and group.
+* Bad, because the workaround takes the group away from its use, and an endpoint that already exists needs a new address
+  and so a new mailbox.
+* Bad, because any other SDK-hosted endpoint that is up stays `offline`, with no date for an end to it.
+* Bad, because mash's documentation must keep saying that such an endpoint cannot be found without the workaround.
 
 ### (b) Accept the owner or the group
 
