@@ -214,6 +214,24 @@ func notFound(a sap.Address) error {
 	return pathFail("no endpoint %s", "no endpoint", a.String()).WithHint("mashctl endpoint list")
 }
 
+// noInboxFail is the failure of an endpoint whose record exists but whose inbox stream is gone. The fix is the one doctor
+// names.
+func noInboxFail(a sap.Address) error {
+	return pathFail("%s has no inbox", "no inbox:", a.String()).WithHint("mashctl doctor")
+}
+
+// inboxFail words an error of a verb that reads or changes the inbox of a: a missing record and a missing inbox read the
+// same in every verb, with the dotted address; any other error is failErr's.
+func inboxFail(a sap.Address, err error) error {
+	switch {
+	case errors.Is(err, admin.ErrNoEndpoint):
+		return notFound(a)
+	case errors.Is(err, admin.ErrNoInbox):
+		return noInboxFail(a)
+	}
+	return failErr(err)
+}
+
 // loadRecord is the directory record of a, with the warnings of the records that could not be read.
 func (rt *epRuntime) loadRecord(a sap.Address) (store.Record, error) {
 	recs, bad, err := rt.adm.List(rt.ctx)
