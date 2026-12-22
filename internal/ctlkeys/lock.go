@@ -18,6 +18,30 @@ var ErrLocked = errors.New("another mashctl command that writes the account JWT 
 // ErrLockBusy is the error of LockFile when another holder keeps the lock past the wait.
 var ErrLockBusy = errors.New("another process holds the lock")
 
+// ErrApplyRunning is the error of Lock when the holder is a policy apply. errors.Is matches it to ErrLocked too.
+var ErrApplyRunning error = applyRunning{}
+
+type applyRunning struct{}
+
+func (applyRunning) Error() string        { return "a policy apply is running" }
+func (applyRunning) Is(target error) bool { return target == ErrLocked }
+
+// applyHolder is what LockApply leaves in the lock file while it holds it, so a command that is refused can say why.
+const applyHolder = "policy apply\n"
+
+// LockApply is Lock for a policy apply: while it holds the lock, another Lock that gives up returns ErrApplyRunning.
+func (a *Authority) LockApply(wait time.Duration) (unlock func(), err error) {
+	unlock, err = a.Lock(wait)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(filepath.Join(a.dir, lockName), []byte(applyHolder), 0o600); err != nil {
+		unlock()
+		return nil, fmt.Errorf("mashctl: write the lock file: %w", err)
+	}
+	return unlock, nil
+}
+
 // Lock takes an exclusive advisory lock on <keydir>/apply.lock (0600), waiting up to wait for another holder, and
 // returns the function that releases it. The lock covers appliers that share this key directory; it does nothing
 // for copies of the keys on other hosts, and on platforms without flock it is a no-op.
@@ -28,9 +52,21 @@ func (a *Authority) Lock(wait time.Duration) (unlock func(), err error) {
 	path := filepath.Join(a.dir, lockName)
 	unlock, err = LockFile(path, wait)
 	if errors.Is(err, ErrLockBusy) {
-		return nil, fmt.Errorf("%w (%s): wait for it to finish and run the command again", ErrLocked, path)
+		busy := ErrLocked
+		if holder, rerr := os.ReadFile(path); rerr == nil && string(holder) == applyHolder {
+			busy = ErrApplyRunning
+		}
+		return nil, fmt.Errorf("%w (%s): wait for it to finish and run the command again", busy, path)
 	}
-	return unlock, err
+	if err != nil {
+		return nil, err
+	}
+	// The holder before this one may have left its name behind.
+	if err := os.Truncate(path, 0); err != nil {
+		unlock()
+		return nil, fmt.Errorf("mashctl: write the lock file: %w", err)
+	}
+	return unlock, nil
 }
 
 // LockFile takes an exclusive advisory lock on the file at path, creating it 0600 if it is missing, waiting up to wait

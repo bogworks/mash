@@ -304,6 +304,15 @@ type epRun struct {
 	proof   *revokeProof // set by the revoke hook: the servers the revocation was proved on
 }
 
+// epKeyLockWait is how long a reissue waits for the key directory lock before it starts, as a revocation waits.
+const epKeyLockWait = 5 * time.Second
+
+// epApplyRunning is the answer of a reissue refused because a policy apply holds the key directory lock.
+func epApplyRunning() *epFail {
+	return &epFail{code: "apply_running", wrap: true, again: true,
+		detail: "not reissued: " + ctlkeys.ErrApplyRunning.Error() + "; nothing was changed"}
+}
+
 // epBeforeRevokeCheck is a test seam called inside the revoke hook, under the name's lock, before its future-issued check.
 var epBeforeRevokeCheck func()
 
@@ -433,6 +442,17 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 	if gen > 0 {
 		return "", 0, &epFail{code: "policy", detail: "reissue under a policy is not built yet"}
 	}
+	// The issue record of the new key is written before the revocation asks for the key directory lock: a policy apply
+	// that holds it refuses the reissue here, before anything is written.
+	if rotating {
+		unlock, err := r.keys.Lock(epKeyLockWait)
+		if errors.Is(err, ctlkeys.ErrApplyRunning) {
+			return "", 0, epApplyRunning()
+		}
+		if err == nil {
+			unlock() // the revocation takes it again, and reports any other trouble with it
+		}
+	}
 	marker := outPath + ".pending"
 	if !makeKey && !resume {
 		// The rotation is recorded before the directory moves, and removed only after the JWT is written: a run stopped
@@ -442,9 +462,10 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 			return "", 0, &epFail{code: "write", detail: fmt.Sprintf("cannot record the rotation in %s: %v; nothing was changed", marker, err)}
 		}
 	}
+	madePending := false // this call staged the key
 	if makeKey {
 		var err error
-		if pub, seed, _, err = epStageKey(pending); err != nil {
+		if pub, seed, madePending, err = epStageKey(pending); err != nil {
 			return "", 0, &epFail{code: "write", detail: fmt.Sprintf("cannot stage the new key in %s: %v; nothing was changed", pending, err)}
 		}
 		defer clear(seed)
@@ -493,6 +514,14 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 				os.Remove(marker)
 			}
 			return "", 0, &epFail{refused: true, code: ref.Code, detail: ref.Detail}
+		}
+		if errors.Is(err, ctlkeys.ErrApplyRunning) { // an apply that started after the check above: nothing was revoked
+			if madePending {
+				os.Remove(pending)
+			} else if !makeKey && !resume {
+				os.Remove(marker)
+			}
+			return "", 0, epApplyRunning()
 		}
 		return "", 0, &epFail{code: "server", detail: admin.RewordUnavailable(err.Error()) + "; the endpoint may be partly reissued", again: true}
 	}

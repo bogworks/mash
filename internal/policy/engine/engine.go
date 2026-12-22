@@ -341,11 +341,34 @@ func (s *Session) run(ctx context.Context, lset listset.ListSet, dryRun bool, do
 			return policyserve.SettledWitnesses{Inner: wit, Servers: servers, Senders: settled}, nil
 		},
 	}
+	// The key directory lock is held from the run's first read of the account until the probes are revoked, so that no
+	// delete, reissue or revoke writes the account in between (#2667, #2666). It covers this key directory only (#199).
+	var unlockKeys func()
+	defer func() {
+		if unlockKeys != nil {
+			unlockKeys()
+		}
+	}()
+	lockKeys := func(wait time.Duration) (err error) {
+		if unlockKeys == nil {
+			unlockKeys, err = s.ks.LockApply(wait)
+		}
+		return err
+	}
+	deps.LockAccount = func() error { return lockKeys(keyLockWait) }
 	st, aerr := do(deps)
 	// The probes and witnesses are revoked when the gate ends, pass or fail, with a context that outlives the gate's.
 	rctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	return st, revokeAfterGate(rctx, s.iss, s.rec, aerr, prober, wit)
+	var rv policyapply.Revoker = s.iss
+	// A run that stopped before it took the lock has witnesses to revoke all the same. Without the lock nothing is
+	// written: they are reported as not revoked.
+	if len(prober.Minted())+len(wit.Minted()) > 0 {
+		if err := lockKeys(probeLockWait); err != nil {
+			rv = unlockedRevoker{err}
+		}
+	}
+	return st, revokeAfterGate(rctx, rv, s.rec, aerr, prober, wit)
 }
 
 // WitnessCreds is the witnesses the gate requires, as the credentials to open them with: every target endpoint when

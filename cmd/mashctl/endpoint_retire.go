@@ -205,6 +205,9 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 				if checkErr != nil && errors.Is(err, checkErr) {
 					return retireResult{}, fail("%v", checkErr)
 				}
+				if errors.Is(revokeErr, ctlkeys.ErrApplyRunning) { // the lock was never taken: nothing was revoked
+					return retireResult{}, cliframe.Failf("%s was not deleted: %v; nothing was changed", name, ctlkeys.ErrApplyRunning).WithWrapAt(68).WithHint(opts.again)
+				}
 				if revokeErr != nil && errors.Is(err, revokeErr) {
 					if errors.Is(revokeErr, apply.ErrNotConfirmed) {
 						if k, n, ok := apply.ConfirmCounts(revokeErr); ok {

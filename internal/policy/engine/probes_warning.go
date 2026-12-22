@@ -32,6 +32,14 @@ func (e *ProbesNotRevokedError) Error() string { return "revoke the probes: " + 
 
 func (e *ProbesNotRevokedError) Unwrap() error { return e.Err }
 
+// probeLockWait is how long the revocation of the probes waits for the key directory lock when the run did not take it.
+var probeLockWait = 30 * time.Second
+
+// unlockedRevoker revokes nothing: the key directory lock could not be taken, for err.
+type unlockedRevoker struct{ err error }
+
+func (r unlockedRevoker) Revoke(context.Context, []string) (string, error) { return "", r.err }
+
 // revokeAfterGate revokes what the sources minted and folds a failure into aerr as a *ProbesNotRevokedError: alone when
 // aerr is nil, else joined onto it.
 func revokeAfterGate(ctx context.Context, rv policyapply.Revoker, rec policyapply.IssueRecord, aerr error, sources ...policyapply.MintedSource) error {
