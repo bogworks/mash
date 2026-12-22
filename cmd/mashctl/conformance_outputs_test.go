@@ -659,6 +659,35 @@ func init() {
 	reg("endpoint create With --dry-run", func(t *testing.T) confOutRun {
 		return confOutRun{ran: newConfWorld(t, true).run("endpoint", "create", "acme.demo.bob", "--dry-run")}
 	})
+	// a machine where mash is not set up: no config.json and no server
+	for _, c := range []struct {
+		verb string
+		args []string
+	}{
+		{"endpoint create", []string{"endpoint", "create", "acme.demo.bob"}},
+		{"endpoint delete", []string{"endpoint", "delete", "acme.demo.bob", "--yes"}},
+		{"endpoint list", []string{"endpoint", "list"}},
+		{"endpoint suspend", []string{"endpoint", "suspend", "acme.demo.bob"}},
+	} {
+		reg(c.verb+" Mash is not set up here", func(t *testing.T) confOutRun {
+			return confOutRun{ran: newConfWorld(t, false).run(c.args...)}
+		})
+	}
+	reg("endpoint list config.json has no owner", func(t *testing.T) confOutRun {
+		w := newConfWorld(t, false)
+		cfg := filepath.Join(w.a.env["MASH_CONFIG_DIR"], "config.json")
+		if err := os.MkdirAll(filepath.Dir(cfg), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(cfg, []byte(`{"servers":["`+w.url+`"]}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return confOutRun{ran: w.run("endpoint", "list")}
+	})
+	reg("endpoint create Created for an owner other than the configured one", func(t *testing.T) confOutRun {
+		w := newConfWorld(t, true)
+		return confOutRun{ran: w.run("endpoint", "create", "other.demo.dave"), subs: []string{"<config dir>", w.a.env["MASH_CONFIG_DIR"]}}
+	})
 	reg("endpoint create --public-key without --out", func(t *testing.T) confOutRun {
 		return confOutRun{ran: newConfWorld(t, true).run("endpoint", "create", "acme.demo.bob", "--public-key", "bob.pub")}
 	})
@@ -1074,7 +1103,7 @@ func confOutputProblems(path string, oc confOutCase, r confOutRun) []string {
 
 // confOutputs walks the x-output cases of the tracked commands.
 func confOutputs(t *testing.T, tracked []specCommand) {
-	checked, replaced := map[string]bool{}, map[string]bool{}
+	checked := map[string]bool{}
 	for _, sc := range tracked {
 		for _, oc := range sc.c.outputs() {
 			sc, oc := sc, oc
@@ -1091,13 +1120,6 @@ func confOutputs(t *testing.T, tracked []specCommand) {
 					t.Fatalf("%s: no runner and not a description: no case is skipped silently", key)
 				}
 				checked[key] = true
-				if confReplaced[sc.path+"|"+oc.Case] {
-					text, err := confReplacement(sc.c, oc.Case)
-					if err != nil {
-						t.Fatalf("%s: %v", key, err)
-					}
-					oc.Text, replaced[sc.path+"|"+oc.Case] = text, true
-				}
 				confFail(t, "output "+key, confOutputProblems(sc.path, oc, run(t)))
 			})
 		}
@@ -1106,11 +1128,6 @@ func confOutputs(t *testing.T, tracked []specCommand) {
 		for key := range confOutputRunners {
 			if !checked[key] {
 				t.Errorf("a runner for %q, which is no x-output case of a 0.5.8 command (or did not run)", key)
-			}
-		}
-		for key := range confReplaced {
-			if !replaced[key] {
-				t.Errorf("%q is in confReplaced but no case that ran has that key", key)
 			}
 		}
 	})
@@ -1141,44 +1158,9 @@ var (
 func confJoinFolds(s string) string {
 	s = confDoctorCont.ReplaceAllString(s, " $1")
 	s = confBlockValue.ReplaceAllString(s, "$1: ")
-	// A status line that starts with a server address is not joined: its fold is the one the specification shows
-	// (see confReplaced), and a fold of a long temporary folder is in an error or a warning.
+	// A status line that starts with a server address is not joined: its fold is the one the specification shows, and a
+	// fold of a long temporary folder is in an error or a warning.
 	return unfoldFrom(s, false)
-}
-
-// confReplaced holds the cases of the released specification whose text changed (a fold under standing order 18, or
-// the not-set-up words of "Not set up reads one way"): the code prints the new form, and spec/mashctl.json carries it
-// in an x-output-next entry with `replaces` naming the case (ADR 0164). The released case stays in x-output until the
-// release marker moves it; this is the one place the test compares the replacing text in its stead. Keyed by the
-// command path, then the case.
-var confReplaced = map[string]bool{
-	"status|No server is configured":                 true,
-	"doctor|No server is configured":                 true,
-	"doctor|The signing key is not in the key store": true,
-}
-
-// confReplacement is the text of the one x-output-next entry of c that replaces the case name. None, or more than
-// one, is an error: the specification and the build must not part unseen.
-func confReplacement(c confCmd, name string) (string, error) {
-	var found []string
-	for _, m := range c.Metadata {
-		if m.Name != "x-output-next" {
-			continue
-		}
-		var next []struct{ Text, Replaces string }
-		if err := json.Unmarshal(m.Value, &next); err != nil {
-			return "", err
-		}
-		for _, n := range next {
-			if n.Replaces == name {
-				found = append(found, n.Text)
-			}
-		}
-	}
-	if len(found) != 1 {
-		return "", fmt.Errorf("%d x-output-next entries replace %q, want 1", len(found), name)
-	}
-	return found[0], nil
 }
 
 // confNeededFold reports whether undoing the folds of got (giving joined) leaves a line wider than 80 columns, which
@@ -1193,27 +1175,4 @@ func confNeededFold(got, joined string) bool {
 		}
 	}
 	return false
-}
-
-// A released case's replaced text comes from the one x-output-next entry that replaces it: none, or two, is a failure.
-func TestReplacementComesFromTheSpecification(t *testing.T) {
-	cmd := func(next string) confCmd {
-		var c confCmd
-		if err := json.Unmarshal([]byte(`{"metadata":[{"name":"x-output-next","value":`+next+`}]}`), &c); err != nil {
-			t.Fatal(err)
-		}
-		return c
-	}
-	got, err := confReplacement(cmd(`[{"case":"b","text":"new","replaces":"a"},{"case":"c","text":"other"}]`), "a")
-	if err != nil || got != "new" {
-		t.Errorf("one entry: %q %v", got, err)
-	}
-	for name, next := range map[string]string{
-		"missing":   `[{"case":"a","text":"new"}]`,
-		"ambiguous": `[{"case":"b","text":"new","replaces":"a"},{"case":"c","text":"newer","replaces":"a"}]`,
-	} {
-		if got, err := confReplacement(cmd(next), "a"); err == nil {
-			t.Errorf("%s: no error, got %q", name, got)
-		}
-	}
 }

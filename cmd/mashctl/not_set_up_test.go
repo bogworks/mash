@@ -62,6 +62,7 @@ func TestNotSetUpEveryVerb(t *testing.T) {
 		{[]string{"endpoint", "create", a}, true},
 		{[]string{"endpoint", "create", a, "--out", "a.join"}, true},
 		{[]string{"endpoint", "reissue", a}, true},
+		{[]string{"endpoint", "renew", a}, true},
 		{[]string{"endpoint", "delete", a, "--yes"}, true},
 		{[]string{"endpoint", "set", a, "role=x"}, true},
 		{[]string{"endpoint", "unset", a, "role"}, true},
@@ -90,6 +91,30 @@ func TestNotSetUpEveryVerb(t *testing.T) {
 				t.Errorf("--json: %d %q %q", code, out, errb)
 			}
 		})
+	}
+}
+
+// An endpoint named by MASH_ENDPOINT on a machine with no server, no config folder and no HOME is not set up either:
+// the missing folder is not what the person is told.
+func TestNotSetUpNoHome(t *testing.T) {
+	env := map[string]string{"MASH_ENDPOINT": "acme.demo.alice"}
+	for _, c := range []struct {
+		args []string
+		note string
+	}{
+		{[]string{"status"}, ""},
+		{[]string{"endpoint", "list"}, ""},
+		{[]string{"endpoint", "create", "acme.demo.bob"}, "; nothing was changed"},
+		{[]string{"endpoint", "renew", "acme.demo.bob"}, "; nothing was changed"},
+	} {
+		out, errb, code := runIn(env, c.args...)
+		if want := notSetUpMsg + c.note + "\n" + setupHint + "\n"; out != "" || errb != want || code != 1 {
+			t.Errorf("%v: %d %q %q, want stderr %q", c.args, code, out, errb, want)
+		}
+	}
+	out, errb, code := runIn(env, "doctor")
+	if !strings.HasPrefix(out, "config     FAIL  mash is not set up here\n") || errb != setupHint+"\n" || code != 1 {
+		t.Errorf("doctor: %d %q %q", code, out, errb)
 	}
 }
 

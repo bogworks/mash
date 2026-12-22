@@ -398,14 +398,17 @@ func init() {
 		w := wideWorld(t, "")
 		return wideRan{ran: w.run("endpoint", "list", "Not A Prefix")}
 	})
-	// No long host name resolves in a unit test, so status's fold is called directly, with an address of exactly the
+	// No long host name resolves in a unit test, so status's row printer is given a successful row, with an address of exactly the
 	// 40 characters from which the case's note says it stands alone.
 	reg("wide-status-long-server", func(t *testing.T) wideRan {
 		server := "tls://" + strings.Repeat("s", 24) + ".test:4222"
 		if len(server) != 40 {
 			t.Fatalf("the address is %d characters, want 40", len(server))
 		}
-		return wideRan{ran: confRan{out: foldHead(server, "ok, 3 endpoints, 1 online") + "\n"}, subs: []string{"<server>", server}}
+		var out bytes.Buffer
+		endpoints, online := 3, 1
+		printStatusRows(&out, []statusRow{{Server: server, OK: true, Endpoints: &endpoints, Online: &online}})
+		return wideRan{ran: confRan{out: out.String()}, subs: []string{"<server>", server}}
 	})
 	reg("wide-doctor-detail", func(t *testing.T) wideRan {
 		w := wideWorld(t, "")

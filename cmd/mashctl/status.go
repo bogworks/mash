@@ -33,6 +33,19 @@ type statusRow struct {
 	kept string
 }
 
+// printStatusRows is status's text output: one line per server, folded by foldHead.
+func printStatusRows(w io.Writer, rows []statusRow) {
+	for _, r := range rows {
+		if r.OK {
+			fmt.Fprintln(w, foldHead(r.Server, fmt.Sprintf("ok, %s, %d online", count(*r.Endpoints, "endpoint"), *r.Online)))
+		} else if r.unset {
+			fmt.Fprintln(w, foldHead(r.Server, *r.Reason))
+		} else {
+			fmt.Fprintln(w, foldHead(r.Server, "not ok: "+*r.Reason))
+		}
+	}
+}
+
 // statusDeadline bounds the connection and the questions to one server.
 const statusDeadline = 3 * time.Second
 
@@ -199,15 +212,7 @@ func runStatus(args []string, g cliframe.Global, env func(string) string, lookup
 			Servers []statusRow `json:"servers"`
 		}{rows})
 	default:
-		for _, r := range rows {
-			if r.OK {
-				fmt.Fprintln(stdout, foldHead(r.Server, fmt.Sprintf("ok, %s, %d online", count(*r.Endpoints, "endpoint"), *r.Online)))
-			} else if r.unset {
-				fmt.Fprintln(stdout, foldHead(r.Server, *r.Reason))
-			} else {
-				fmt.Fprintln(stdout, foldHead(r.Server, "not ok: "+*r.Reason))
-			}
-		}
+		printStatusRows(stdout, rows)
 	}
 	if bad {
 		if !jsonOut && hint {
