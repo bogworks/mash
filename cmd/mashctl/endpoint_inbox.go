@@ -157,7 +157,7 @@ func runEndpointInbox(args []string, g cliframe.Global, env func(string) string,
 	return runEp(endpointInboxSpec, g, args, env, lookup, stdout, stderr, func(rt *epRuntime) error {
 		addr, o := rt.in.addr, rt.in
 		if _, err := rt.adm.ResolveInbox(rt.ctx, addr.String()); err != nil {
-			return failErr(err)
+			return inboxFail(addr, err)
 		}
 		opts := admin.InspectOptions{Limit: o.limit}
 		if o.afterSet {
@@ -165,7 +165,7 @@ func runEndpointInbox(args []string, g cliframe.Global, env func(string) string,
 		}
 		in, err := rt.adm.InspectInbox(rt.ctx, addr, opts)
 		if err != nil {
-			return failErr(err)
+			return inboxFail(addr, err)
 		}
 		rep := buildInboxJSON(addr, in)
 		total, undelivered, msgs := rep.Total, rep.Undelivered, rep.Messages

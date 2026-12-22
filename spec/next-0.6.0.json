@@ -363,7 +363,27 @@
    "stream": "stderr",
    "exit": 1,
    "issue": "#2421",
-   "note": "Replaces contract lines 1013 (104 columns) and 1015 (98); the explanation is in the refusal text and the hint is the command alone (ADR 0168). The code does not print this stop yet. The folder is shown, not the file name, so the path has room to vary. Standing order 18: no line passes 80 columns. The folder shown is the default; the real stop prints the folder the key store resolves to (MASH_KEYS_DIR or the configured directory), never a fixed path."
+   "note": "Replaces contract lines 1013 (104 columns) and 1015 (98); the explanation is in the refusal text and the hint is the command alone (ADR 0168). The code prints this stop for policy apply and policy apply --finish. The folder is shown, not the file name, so the path has room to vary. Standing order 18: no line passes 80 columns. The folder shown is the default; the real stop prints the folder the key store resolves to (MASH_KEYS_DIR or the configured directory), never a fixed path."
+  },
+  {
+   "id": "policy-plan-no-operator-key",
+   "where": "mashctl policy plan (with servers)",
+   "case": "No operator key",
+   "text": "error: no operator key in ~/.config/mash/keys\n  on your own servers, add \"operator_key\" to your setup file\n  (a hosted account has no policy: the provider holds that key)\nhint: mashctl init --config FILE",
+   "stream": "stderr",
+   "exit": 1,
+   "issue": "#2421",
+   "note": "Same stop as policy apply, without the not-applied words: this command only reads. Not printed by plan --offline or check, which need no key. The folder shown is the default; the real stop prints the folder the key store resolves to, folded to 80 columns."
+  },
+  {
+   "id": "policy-show-no-operator-key",
+   "where": "mashctl policy show",
+   "case": "No operator key",
+   "text": "error: no operator key in ~/.config/mash/keys\n  on your own servers, add \"operator_key\" to your setup file\n  (a hosted account has no policy: the provider holds that key)\nhint: mashctl init --config FILE",
+   "stream": "stderr",
+   "exit": 1,
+   "issue": "#2421",
+   "note": "Same stop as policy apply, without the not-applied words: this command only reads. Not printed by plan --offline or check, which need no key. The folder shown is the default; the real stop prints the folder the key store resolves to, folded to 80 columns."
   }
  ],
  "rules_next": []
