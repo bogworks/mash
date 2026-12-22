@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-12-22
-decision-makers: Randy Bias (project owner)
+decision-makers: the mash coordinator (mash-lead)
 ---
 
 # An earlier version that is both published and listed as skipped is refused
