@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -12,7 +13,7 @@ import (
 )
 
 // signingRefusalCases are the six signing refusals: how to bring the key store to each, the two lines mashctl prints
-// (DIR is the key folder) and the exit code. Every command that signs prints them the same way; endpoint create is the one run here.
+// (DIR is the key folder) and the exit code. Every command that signs prints them the same way; endpoint create and reissue are run here.
 var signingRefusalCases = []struct {
 	name  string
 	setup func(t *testing.T, a *initer, keysDir string)
@@ -62,30 +63,47 @@ var signingRefusalCases = []struct {
 
 var longKey = regexp.MustCompile(`[A-Z2-7]{56}`)
 
-// Each signing refusal prints exactly `error:` and `hint:` on stderr, nothing on stdout, exit 1, and no public key.
+// Each signing refusal prints exactly `error:` and `hint:` on stderr, nothing on stdout, exit 1, and no public key,
+// and a refused reissue leaves the creds file as it was and stages nothing.
 func TestSigningRefusalsPrintErrorAndHint(t *testing.T) {
 	for _, c := range signingRefusalCases {
 		t.Run(c.name, func(t *testing.T) {
 			e, sk, osk := strictEnv(t)
 			a := initStrict(t, e, sk, osk, true)
 			keysDir := a.env["MASH_KEYS_DIR"]
+			if out, errb, code := a.run("endpoint", "create", "alice.g.old"); code != 0 {
+				t.Fatalf("create: %d\n%s\n%s", code, out, errb)
+			}
+			creds := filepath.Join(a.env["MASH_CONFIG_DIR"], "alice.g.old.creds")
+			before := mustRead(t, creds)
 			c.setup(t, a, keysDir)
-			out, errb, code := a.run("endpoint", "create", "alice.g.x")
-			want := "error: " + strings.ReplaceAll(c.msg, "DIR", keysDir) + "\nhint: " + c.hint + "\n"
-			if code != 1 || out != "" || errb != want {
-				t.Fatalf("exit %d, stdout %q, stderr %q\nwant stderr %q", code, out, errb, want)
+			msg := strings.ReplaceAll(c.msg, "DIR", keysDir)
+			for _, cmd := range [][]string{{"endpoint", "create", "alice.g.x"}, {"endpoint", "reissue", "alice.g.old"}} {
+				out, errb, code := a.run(cmd...)
+				// reissue names the server it acts on before it looks at the keys
+				got := errb[max(strings.Index(errb, "error: "), 0):]
+				want := "error: " + msg + "\nhint: " + c.hint + "\n"
+				if code != 1 || out != "" || got != want {
+					t.Fatalf("%v: exit %d, stdout %q, stderr %q\nwant stderr %q", cmd, code, out, errb, want)
+				}
+				if longKey.MatchString(got) {
+					t.Errorf("%v: stderr holds a public key: %q", cmd, got)
+				}
+				// --json: one object on stdout
+				out, errb, code = a.run(append(cmd, "--json")...)
+				var o map[string]string
+				if code != 1 || json.Unmarshal([]byte(out), &o) != nil {
+					t.Fatalf("%v --json: exit %d, stdout %q, stderr %q", cmd, code, out, errb)
+				}
+				if o["error"] != msg || o["hint"] != c.hint || len(o) != 2 {
+					t.Errorf("%v --json = %v", cmd, o)
+				}
 			}
-			if longKey.MatchString(errb) {
-				t.Errorf("stderr holds a public key: %q", errb)
+			if !bytes.Equal(mustRead(t, creds), before) {
+				t.Error("reissue changed the creds file")
 			}
-			// --json: one object on stdout, nothing on stderr
-			out, errb, code = a.run("endpoint", "create", "alice.g.x", "--json")
-			var o map[string]string
-			if code != 1 || errb != "" || json.Unmarshal([]byte(out), &o) != nil {
-				t.Fatalf("--json: exit %d, stdout %q, stderr %q", code, out, errb)
-			}
-			if o["error"] != strings.ReplaceAll(c.msg, "DIR", keysDir) || o["hint"] != c.hint || len(o) != 2 {
-				t.Errorf("--json = %v", o)
+			if _, err := os.Lstat(creds + ".pending"); err == nil {
+				t.Error("reissue left a .pending file")
 			}
 		})
 	}

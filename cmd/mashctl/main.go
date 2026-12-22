@@ -89,6 +89,9 @@ func runVerbs(args []string, env func(string) string, lookup config.Lookup, stdo
 	}
 	if isVerb(args[0]) && args[0] != "endpoint" && (helpRequested(args[0], args[1:]) || args[0] == "status" && helpAsked(args[1:])) { // before any dispatch or config load: help changes nothing
 		fmt.Fprint(stdout, verbUsage(args))
+		if args[0] == "init" {
+			fmt.Fprint(stdout, setupHelp())
+		}
 		return 0
 	}
 	switch args[0] {

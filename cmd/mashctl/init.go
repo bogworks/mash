@@ -94,6 +94,43 @@ var (
 	setupOptional = map[string]bool{"ca": true, "signing_key": true}
 )
 
+// setupAbout says what each setup key holds, for `mashctl init --help`.
+var setupAbout = map[string]string{
+	"servers":      "the server addresses, as a list",
+	"ca":           "the certificate authority's certificate file",
+	"owner":        "the first owner's name",
+	"admin_creds":  "the administrator's creds file",
+	"system_creds": "the system account's creds file",
+	"operator_key": "the operator key file that signs the account",
+	"account_key":  "the account's identity seed file",
+	"signing_key":  "one of the account's signing seed files",
+}
+
+// setupHelp is what `mashctl init --help` says about the setup file (ADR 0263).
+func setupHelp() string {
+	var b strings.Builder
+	b.WriteString("\nThe setup file is YAML. It holds paths and addresses, never keys. A relative\n" +
+		"path is read from the file's folder. The key files are mode 0600.\n")
+	for _, k := range setupKeys {
+		about := setupAbout[k]
+		if setupOptional[k] {
+			about = "(optional) " + about
+		}
+		fmt.Fprintf(&b, "  %-14s %s\n", k, about)
+	}
+	b.WriteString(`Example setup file:
+  servers:
+    - tls://localhost:4222
+  ca: ca.pem
+  owner: acme
+  admin_creds: admin.creds
+  system_creds: system.creds
+  operator_key: operator.seed
+  account_key: account.seed
+`)
+	return b.String()
+}
+
 // setupFile is the setup file `mashctl init --config` reads: paths and addresses, never secrets. Every path in it is
 // absolute here: a relative one was resolved against the folder of the file.
 type setupFile struct {
@@ -675,7 +712,8 @@ func differentSigningKey(st *initState, recorded string) error {
 }
 
 // shownSigningRefusal is a signing refusal of the key store as init prints it: the error:/hint: form, the key folder
-// written with ~ for the home directory.
+// written with ~ for the home directory. init has read a setup file, so where the fix is init the hint names it, not
+// init's help (ADR 0263 does not cover these).
 func shownSigningRefusal(err error, st *initState) error {
 	var ce *cliframe.Error
 	if !errors.As(err, &ce) || ce == nil {
@@ -683,6 +721,9 @@ func shownSigningRefusal(err error, st *initState) error {
 	}
 	c := *ce
 	c.Msg = strings.Replace(c.Msg, st.keyDir, st.keyFolder, 1)
+	if c.Hint == setupFix {
+		c.Hint = "mashctl init --config <file>"
+	}
 	return &c
 }
 
@@ -1080,7 +1121,7 @@ func checkStore(ks *ctlkeys.Authority, st *initState) error {
 			if rec == "" {
 				// signing.nk without its record and no signing_key to restore it: recording the key in config.json
 				// would make every later command refuse, so init refuses now, before any write.
-				return &ctlkeys.SigningPubMissingError{Pub: pub, Dir: st.keyFolder}
+				return shownSigningRefusal(&ctlkeys.SigningPubMissingError{Pub: pub, Dir: st.keyFolder}, st)
 			}
 			if cfgPub != "" && pub != cfgPub {
 				return cliframe.Failf("the key folder %s holds signing key %s but config.json records signing_key_pub %s; nothing was changed: give the seed of the recorded key as signing_key, or use a new key folder (set MASH_KEYS_DIR)", st.keyFolder, pub, cfgPub).WithWrap().

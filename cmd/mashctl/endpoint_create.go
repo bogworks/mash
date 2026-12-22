@@ -327,6 +327,22 @@ func runEndpointCreate(args []string, g cliframe.Global, env func(string) string
 	return 0
 }
 
+// epSigningCheck is the refusal when the key that would sign the user cannot be used; create and reissue run it before
+// they change anything. No signing key configured (ErrNoSigningKey) means the identity key signs.
+func epSigningCheck(keys *ctlkeys.Authority) error {
+	skp, _, err := keys.Signing()
+	switch {
+	case err == nil:
+		skp.Wipe()
+	case errors.Is(err, ctlkeys.ErrSigningKeyLost): // error: / hint: from the key store, exactly
+		return failErr(err)
+	case !errors.Is(err, ctlkeys.ErrNoSigningKey):
+		return cliframe.Failf("%s; nothing was changed", strings.TrimPrefix(err.Error(), "mashctl: ")).WithWrap().
+			WithHint(setupFix)
+	}
+	return nil
+}
+
 // epCreate makes the endpoint, or with --dry-run checks that it could be made.
 func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr io.Writer) (epTarget, epResult, error) {
 	addr, dry := in.addr, in.flags["--dry-run"]
@@ -482,18 +498,9 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 	}
 
 	// The signing key is checked before anything is staged or recorded: a lost signing.nk fails every create the
-	// same way, and the endpoint record enrollCreate writes first would be left without credentials. No signing key
-	// configured (ErrNoSigningKey) means the identity key signs, as before.
-	if skp, _, serr := keys.Signing(); serr != nil {
-		if !errors.Is(serr, ctlkeys.ErrNoSigningKey) {
-			if errors.Is(serr, ctlkeys.ErrSigningKeyLost) { // error: / hint: from the key store, exactly
-				return t, epResult{}, failErr(serr)
-			}
-			return t, epResult{}, cliframe.Failf("%s; nothing was changed", strings.TrimPrefix(serr.Error(), "mashctl: ")).WithWrap().
-				WithHint(setupFix)
-		}
-	} else {
-		skp.Wipe()
+	// same way, and the endpoint record enrollCreate writes first would be left without credentials.
+	if serr := epSigningCheck(keys); serr != nil {
+		return t, epResult{}, serr
 	}
 
 	// The generation of the policy in force is read once, before anything is staged or recorded.
