@@ -87,6 +87,8 @@ func runReport(args ...string) (int, string, string) {
 	return code, out.String(), errOut.String()
 }
 
+const noTestTitle = "ids with no test (of the ids in the two lists; contract ids missing from them are not reported)"
+
 // sectionOf is the body of one section of the report.
 func sectionOf(out, title string) string {
 	_, rest, _ := strings.Cut(out, "\n"+title+":\n")
@@ -105,7 +107,7 @@ func TestFindings(t *testing.T) {
 		want    []string
 		not     []string
 	}{
-		{"ids with no test", []string{"policytests/AT-002", "c/E2E-6"}, []string{"c/E2E-5"}},
+		{noTestTitle, []string{"policytests/AT-002", "c/E2E-6"}, []string{"c/E2E-5"}},
 		{"named tests not in the source", []string{"TestLit/gone", "TestGone"}, []string{"two_words", "TestPlain", "TestBuilt"}},
 		{"subtests that cannot be checked from source", []string{"TestBuilt/a"}, []string{"TestLit"}},
 		{"ids with no receipt for the commit", []string{"policytests/AT-001", "c/E2E-1: none of its required tests (1)"}, []string{"c/E2E-5", "c/E2E-6"}},
@@ -161,6 +163,43 @@ func TestReceipts(t *testing.T) {
 			}
 			if got := !strings.Contains(sectionOf(out, "ids with no receipt for the commit"), "c/E2E-1"); got != c.counts {
 				t.Errorf("counts %v, want %v:\n%s", got, c.counts, out)
+			}
+		})
+	}
+}
+
+// A FAIL or SKIP line above or below a test, in the same go test tree, stops it counting.
+func TestReceiptsTree(t *testing.T) {
+	dir, commit := repo(t)
+	write(t, dir, map[string]string{scenarioList: "c/E2E-1 ./scripts/policye2e TestLit required\n" +
+		"c/E2E-2 ./scripts/policye2e TestLit/two_words required\n"})
+	head := "commit under test: " + commit + "\n" + digests(append([]string{"policye2e.test"}, e2eBinaries...)...) +
+		"PASS: TestLit\nPASS: TestLit/two_words\n"
+	for name, c := range map[string]struct {
+		line          string
+		parent, child bool // whether the row counts
+	}{
+		"clean":                  {"", true, true},
+		"parent failed":          {"FAIL: TestLit", false, false},
+		"parent skipped":         {"SKIP: TestLit", false, false},
+		"subtest failed":         {"FAIL: TestLit/two_words", false, false},
+		"subtest skipped":        {"SKIP: TestLit/two_words", false, false},
+		"other subtest failed":   {"FAIL: TestLit/other", false, true},
+		"deeper subtest skipped": {"SKIP: TestLit/two_words/deeper", false, false},
+		"a longer name failed":   {"FAIL: TestLitMore", true, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rd := t.TempDir()
+			write(t, rd, map[string]string{"receipt.md": head + c.line + "\n"})
+			code, out, errOut := runReport("-repo", dir, "-receipts", rd)
+			if code != 0 {
+				t.Fatalf("exit %d: %s", code, errOut)
+			}
+			got := sectionOf(out, "ids with no receipt for the commit")
+			for id, want := range map[string]bool{"c/E2E-1:": c.parent, "c/E2E-2:": c.child} {
+				if counted := !strings.Contains(got, id); counted != want {
+					t.Errorf("%s counts %v, want %v:\n%s", id, counted, want, out)
+				}
 			}
 		})
 	}
@@ -237,6 +276,10 @@ func TestRealLists(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, r := range rows {
+		// the harness writes a result line for top-level tests only
+		if r.Pkg == e2ePackage && strings.Contains(r.Test, "/") {
+			t.Errorf("%s: %s is a subtest, which no e2e receipt names", r.ID, r.Test)
+		}
 		contract, _, _ := strings.Cut(r.ID, "/")
 		if _, err := os.Stat(filepath.Join(root, "contracts", contract+".md")); err != nil {
 			t.Errorf("%s: %v", r.ID, err)

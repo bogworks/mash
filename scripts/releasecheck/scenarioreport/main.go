@@ -1,6 +1,7 @@
 // Command scenarioreport reports which contract scenarios have no test, no receipt or are waiting. It reads
 // scripts/releasecheck/policytests.txt and scenariotests.txt. It judges policy-tag builds (what the policy and e2e
-// tests build), not released mash.
+// tests build), not released mash. It knows only the ids in those two files: a contract id that is missing from them is
+// not reported.
 //
 // Usage: go run ./scripts/releasecheck/scenarioreport [-repo DIR] [-receipts DIR]
 //
@@ -15,11 +16,12 @@
 //	binary sha256: <64 hex>  <binary name>     one line for every binary the run used
 //	PASS: <test>                               the test as the list names it, subtests after a slash
 //
-// and no "FAIL: <test>" or "SKIP: <test>" line. The binaries a receipt must name are the test binary of the row's
+// and no "FAIL:" or "SKIP:" line for the test, for a test above it or for a subtest of it. The binaries a receipt must name are the test binary of the row's
 // package (<last element of the package>.test); for ./scripts/policye2e also mash, mashctl, mashctl-policy,
 // nats-server, nats and policymigrate. The digests are not compared with any build: they record what ran.
 //
-// scripts/policye2e/run.sh writes no binary digests today, so its receipts do not count.
+// scripts/policye2e writes these result lines for top-level tests only, so its rows name those (a test passes only if
+// its subtests do not fail). scripts/policye2e/run.sh also writes no binary digests today, so its receipts do not count.
 package main
 
 import (
@@ -294,8 +296,13 @@ func needed(pkg string) []string {
 }
 
 func counts(rc receipt, commit string, e row) bool {
-	if rc.commit != commit || !rc.passed[e.Test] || rc.failed[e.Test] {
+	if rc.commit != commit || !rc.passed[e.Test] {
 		return false
+	}
+	for name := range rc.failed { // the test itself, a test above it or a subtest of it
+		if strings.HasPrefix(e.Test+"/", name+"/") || strings.HasPrefix(name, e.Test+"/") {
+			return false
+		}
 	}
 	return !slices.ContainsFunc(needed(e.Pkg), func(b string) bool { return !rc.binaries[b] })
 }
@@ -412,7 +419,7 @@ func report(w io.Writer, repo, commit, receiptDir string) error {
 
 	fmt.Fprintf(w, "scenario report for commit %s (policy-tag builds, not released mash): %d ids\n", commit, len(ids))
 	section(w, "receipts", notes)
-	section(w, "ids with no test", noTest)
+	section(w, "ids with no test (of the ids in the two lists; contract ids missing from them are not reported)", noTest)
 	section(w, "named tests not in the source", gone)
 	section(w, "subtests that cannot be checked from source", unchecked)
 	section(w, "ids with no receipt for the commit", noReceipt)

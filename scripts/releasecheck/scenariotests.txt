@@ -4,35 +4,18 @@
 # One row per test:  <contract>/<id>  <package>  <test>  <status>  [reason or note]
 #   contract  the file name under contracts/ without .md: ids such as AT-001 repeat across contracts.
 #   test      the name as `go test -json` reports it, subtests after a slash (spaces in a subtest name are underscores).
+#             scripts/policye2e writes a result line for top-level tests only, so its rows name those.
 #             Every package here is built with the e2e tag.
 #   status    required: the id needs a receipt for this test.
 #             waiting:  the id cannot count yet; the rest of the line says why. "-" for package and test if none exists.
 #
 # E2E-X1 (TestExtraApplyKilledMidRun) is extra coverage, not a counted scenario, so it has no row.
 
-0.6.0-security-policy-e2e-addendum/E2E-1  ./scripts/policye2e  TestE2EInsideReachDelivers/mail  required
-0.6.0-security-policy-e2e-addendum/E2E-1  ./scripts/policye2e  TestE2EInsideReachDelivers/prompt  required
-0.6.0-security-policy-e2e-addendum/E2E-2  ./scripts/policye2e  TestE2EOutsideReachRefused/mail  required
-0.6.0-security-policy-e2e-addendum/E2E-2  ./scripts/policye2e  TestE2EOutsideReachRefused/prompt  required
-0.6.0-security-policy-e2e-addendum/E2E-3  ./scripts/policye2e  TestE2ENoPolicyIsOpen/mail_acme.dev.design_to_acme.dev.build  required
-0.6.0-security-policy-e2e-addendum/E2E-3  ./scripts/policye2e  TestE2ENoPolicyIsOpen/mail_acme.dev.design_to_acme.ops.deploy  required
-0.6.0-security-policy-e2e-addendum/E2E-3  ./scripts/policye2e  TestE2ENoPolicyIsOpen/mail_acme.dev.build_to_acme.dev.design  required
-0.6.0-security-policy-e2e-addendum/E2E-3  ./scripts/policye2e  TestE2ENoPolicyIsOpen/mail_acme.dev.build_to_acme.ops.deploy  required
-0.6.0-security-policy-e2e-addendum/E2E-3  ./scripts/policye2e  TestE2ENoPolicyIsOpen/mail_acme.ops.deploy_to_acme.dev.design  required
-0.6.0-security-policy-e2e-addendum/E2E-3  ./scripts/policye2e  TestE2ENoPolicyIsOpen/mail_acme.ops.deploy_to_acme.dev.build  required
-0.6.0-security-policy-e2e-addendum/E2E-3  ./scripts/policye2e  TestE2ENoPolicyIsOpen/prompt_acme.dev.design_to_acme.dev.build  required
-0.6.0-security-policy-e2e-addendum/E2E-3  ./scripts/policye2e  TestE2ENoPolicyIsOpen/prompt_acme.dev.design_to_acme.ops.deploy  required
-0.6.0-security-policy-e2e-addendum/E2E-3  ./scripts/policye2e  TestE2ENoPolicyIsOpen/prompt_acme.dev.build_to_acme.dev.design  required
-0.6.0-security-policy-e2e-addendum/E2E-3  ./scripts/policye2e  TestE2ENoPolicyIsOpen/prompt_acme.dev.build_to_acme.ops.deploy  required
-0.6.0-security-policy-e2e-addendum/E2E-3  ./scripts/policye2e  TestE2ENoPolicyIsOpen/prompt_acme.ops.deploy_to_acme.dev.design  required
-0.6.0-security-policy-e2e-addendum/E2E-3  ./scripts/policye2e  TestE2ENoPolicyIsOpen/prompt_acme.ops.deploy_to_acme.dev.build  required
-0.6.0-security-policy-e2e-addendum/E2E-3  ./scripts/policye2e  TestE2ENoPolicyIsOpen/mail_acme.dev.design_to_globex.dev.ann_is_refused_even_with_no_policy  required
+0.6.0-security-policy-e2e-addendum/E2E-1  ./scripts/policye2e  TestE2EInsideReachDelivers  required
+0.6.0-security-policy-e2e-addendum/E2E-2  ./scripts/policye2e  TestE2EOutsideReachRefused  required
+0.6.0-security-policy-e2e-addendum/E2E-3  ./scripts/policye2e  TestE2ENoPolicyIsOpen  required
 0.6.0-security-policy-e2e-addendum/E2E-4  ./scripts/policye2e  TestE2EChangeTakesEffectRunning  required
-0.6.0-security-policy-e2e-addendum/E2E-5  ./scripts/policye2e  TestE2ECrossOwnerRefused/check_refuses_a_rule_line_naming_globex  required
-0.6.0-security-policy-e2e-addendum/E2E-5  ./scripts/policye2e  TestE2ECrossOwnerRefused/check_refuses_an_exception_naming_a_globex_endpoint  required
-0.6.0-security-policy-e2e-addendum/E2E-5  ./scripts/policye2e  TestE2ECrossOwnerRefused/the_server_denies_acme_mail_to_globex  required
+0.6.0-security-policy-e2e-addendum/E2E-5  ./scripts/policye2e  TestE2ECrossOwnerRefused  required
 0.6.0-security-policy-e2e-addendum/E2E-6  ./scripts/policye2e  TestE2EApplyCommands  waiting  the contract counts it only with the two-VM receipt on mash-a and mash-b, which is not in
-0.6.0-security-policy-e2e-addendum/E2E-7  ./scripts/policye2e  TestE2EStatusHeartbeatOpenUnlessDenied/open_under_a_policy  required
-0.6.0-security-policy-e2e-addendum/E2E-7  ./scripts/policye2e  TestE2EStatusHeartbeatOpenUnlessDenied/a_deny_rule_closes_them  required
-0.6.0-security-policy-e2e-addendum/E2E-8  ./scripts/policye2e  TestE2EDenyBeatsAllow/a_deny_rule_beats_an_allow_rule  required
-0.6.0-security-policy-e2e-addendum/E2E-8  ./scripts/policye2e  TestE2EDenyBeatsAllow/a_deny_exception_beats_an_allow_rule  required
+0.6.0-security-policy-e2e-addendum/E2E-7  ./scripts/policye2e  TestE2EStatusHeartbeatOpenUnlessDenied  required
+0.6.0-security-policy-e2e-addendum/E2E-8  ./scripts/policye2e  TestE2EDenyBeatsAllow  required
