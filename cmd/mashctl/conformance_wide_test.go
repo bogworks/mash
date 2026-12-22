@@ -76,8 +76,10 @@ func wideSpecCases(t *testing.T) []wideCase {
 type wideRan struct {
 	ran  confRan
 	subs []string
-	// part: the case's text is a part of stdout (the case shows one row of a longer report)
+	// part: the case's text is some whole lines of stdout (the case shows one row of a longer report), and errs is
+	// all that the run may say on stderr
 	part bool
+	errs string
 }
 
 // wideUnimplemented: the cases the build does not print yet (the issue is the case's own).
@@ -123,6 +125,25 @@ func wideServers(t *testing.T, w *confWorld, servers ...string) {
 	}
 }
 
+// wideOwnLongAddr makes the owner of confLongAddr the configured one, so that no other-owner note is printed.
+func wideOwnLongAddr(t *testing.T, w *confWorld) {
+	t.Helper()
+	cfg := filepath.Join(w.a.env["MASH_CONFIG_DIR"], "config.json")
+	b, err := os.ReadFile(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	m["owner"], _, _ = strings.Cut(confLongAddr, ".")
+	b, _ = json.Marshal(m)
+	if err := os.WriteFile(cfg, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // wideBare runs args with no server: env is the environment (and the configuration folder a fresh one), config the
 // text of its config.json.
 func wideBare(t *testing.T, env map[string]string, config string, args ...string) wideRan {
@@ -162,8 +183,12 @@ func wideProblems(c wideCase, r wideRan) []string {
 	}
 	switch {
 	case r.part:
-		if !strings.Contains(got, want) {
-			p = append(p, fmt.Sprintf("%s: want it to hold %q, got %q", c.Stream, want, got))
+		// the case is some whole lines of a longer report
+		if !strings.Contains("\n"+got, "\n"+want) {
+			p = append(p, fmt.Sprintf("%s: want it to hold the lines %q, got %q", c.Stream, want, got))
+		}
+		if r.ran.errs != r.errs {
+			p = append(p, fmt.Sprintf("stderr: want %q, got %q", r.errs, r.ran.errs))
 		}
 	case got != want:
 		p = append(p, fmt.Sprintf("%s: want %q, got %q", c.Stream, want, got))
@@ -258,6 +283,7 @@ func init() {
 
 	reg("wide-create-done", func(t *testing.T) wideRan {
 		w := wideWorld(t, "")
+		wideOwnLongAddr(t, w)
 		return wideRan{ran: w.run("endpoint", "create", confLongAddr), subs: []string{"<address>", confLongAddr, "<config dir>", dirOf(w)}}
 	})
 	reg("wide-create-creds-path", func(t *testing.T) wideRan {
@@ -267,6 +293,7 @@ func init() {
 	})
 	reg("wide-create-dry-run", func(t *testing.T) wideRan {
 		w := wideWorld(t, "")
+		wideOwnLongAddr(t, w)
 		return wideRan{ran: w.run("endpoint", "create", confLongAddr, "--dry-run"), subs: addrSub(confLongAddr)}
 	})
 	reg("wide-address-exists", func(t *testing.T) wideRan {
@@ -327,11 +354,13 @@ func init() {
 	})
 	reg("wide-reissue-done", func(t *testing.T) wideRan {
 		w := wideWorld(t, "")
+		wideOwnLongAddr(t, w)
 		w.do("endpoint", "create", confLongAddr)
 		return wideRan{ran: w.run("endpoint", "reissue", confLongAddr), subs: addrSub(confLongAddr)}
 	})
 	reg("wide-reissue-dry-run", func(t *testing.T) wideRan {
 		w := wideWorld(t, "")
+		wideOwnLongAddr(t, w)
 		w.do("endpoint", "create", confLongAddr)
 		return wideRan{ran: w.run("endpoint", "reissue", confLongAddr, "--dry-run"), subs: addrSub(confLongAddr)}
 	})
@@ -369,7 +398,15 @@ func init() {
 		w := wideWorld(t, "")
 		return wideRan{ran: w.run("endpoint", "list", "Not A Prefix")}
 	})
-	wideSkipped["wide-status-long-server"] = "the server address must be 40 characters or more and answer: the embedded server is at 127.0.0.1 and a long host name cannot be made to resolve in a unit test"
+	// No long host name resolves in a unit test, so status's fold is called directly, with an address of exactly the
+	// 40 characters from which the case's note says it stands alone.
+	reg("wide-status-long-server", func(t *testing.T) wideRan {
+		server := "tls://" + strings.Repeat("s", 24) + ".test:4222"
+		if len(server) != 40 {
+			t.Fatalf("the address is %d characters, want 40", len(server))
+		}
+		return wideRan{ran: confRan{out: foldHead(server, "ok, 3 endpoints, 1 online") + "\n"}, subs: []string{"<server>", server}}
+	})
 	reg("wide-doctor-detail", func(t *testing.T) wideRan {
 		w := wideWorld(t, "")
 		w.do("endpoint", "create", "acme.demo.bob")
@@ -387,7 +424,8 @@ func init() {
 		if err := os.WriteFile(cfg, b, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		return wideRan{ran: w.run("doctor"), part: true}
+		// the warning row has a fix, so doctor prints it as its hint
+		return wideRan{ran: w.run("doctor"), part: true, errs: "hint: " + setupFix + "\n"}
 	})
 	reg("wide-init-setup-key", func(t *testing.T) wideRan {
 		w := newConfWorld(t, false)
