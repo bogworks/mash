@@ -81,6 +81,8 @@ func (f *fakeKeys) EndpointKey(sender string, create bool) (nkeys.KeyPair, error
 	return kp, nil
 }
 
+func (f *fakeKeys) WriteAccount(_ time.Duration, write func() error) error { return write() }
+
 func (f *fakeKeys) EndpointPublics() (map[string]string, error) {
 	out := map[string]string{}
 	for s, seed := range f.seeds {

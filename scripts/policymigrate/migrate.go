@@ -29,6 +29,9 @@ const resignedTag = "resigned"
 // future than this means the issue record or a revocation is dated ahead of the clock, which is refused, not waited out.
 const maxWait = 2 * time.Minute
 
+// keyLockWait is how long the keys step waits for the key-store lock, as long as a revocation waits for it.
+const keyLockWait = 5 * time.Second
+
 // Issues is the issue record (internal/admin.Admin).
 type Issues interface {
 	Issued(ctx context.Context) ([]store.Issued, bool, error)
@@ -40,6 +43,8 @@ type Issues interface {
 type Keys interface {
 	EndpointKey(sender string, create bool) (nkeys.KeyPair, error)
 	EndpointPublics() (map[string]string, error)
+	// WriteAccount runs a write of the account JWT under the key-store lock.
+	WriteAccount(wait time.Duration, write func() error) error
 }
 
 // Signer signs a user JWT with the scoped key of one endpoint (policyserve.EndpointSigner).
@@ -311,6 +316,12 @@ func (m *Migration) StepKeys(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// The account is read, signed and written under the key-store lock.
+	return m.Keys.WriteAccount(keyLockWait, func() error { return m.stepKeys(ctx, eps, c) })
+}
+
+// stepKeys is the part of StepKeys that reads and writes the account record.
+func (m *Migration) stepKeys(ctx context.Context, eps []endpoint, c *listset.Compiled) error {
 	claims, err := m.Acct.Claims(ctx)
 	if err != nil {
 		return fmt.Errorf("read the account record: %w", err)

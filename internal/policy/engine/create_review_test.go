@@ -67,12 +67,13 @@ type lockedKeys struct {
 	err      error
 }
 
-func (k *lockedKeys) Lock(time.Duration) (func(), error) {
+func (k *lockedKeys) WriteAccount(_ time.Duration, write func() error) error {
 	if k.err != nil {
-		return nil, k.err
+		return k.err
 	}
 	k.held, k.outOrder = true, !k.ledger.locked
-	return func() { k.held = false }, nil
+	defer func() { k.held = false }()
+	return write()
 }
 
 type watchCluster struct {

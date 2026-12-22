@@ -37,7 +37,7 @@ func (k *fakeKeys) EndpointKey(sender string, create bool) (nkeys.KeyPair, error
 	return fresh(kp), nil
 }
 
-func (k *fakeKeys) Lock(time.Duration) (func(), error) { return func() {}, nil }
+func (k *fakeKeys) WriteAccount(_ time.Duration, write func() error) error { return write() }
 
 // fresh is a copy of kp that the caller may wipe.
 func fresh(kp nkeys.KeyPair) nkeys.KeyPair {

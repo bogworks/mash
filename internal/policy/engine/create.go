@@ -74,8 +74,8 @@ type CreateEndpointResult struct {
 // createKeys is the part of the key store a create uses.
 type createKeys interface {
 	EndpointKey(sender string, create bool) (nkeys.KeyPair, error)
-	// Lock is the key-store lock that every command writing the account JWT takes.
-	Lock(wait time.Duration) (unlock func(), err error)
+	// WriteAccount runs a write of the account JWT under the key-store lock (ctlkeys.Authority.WriteAccount).
+	WriteAccount(wait time.Duration, write func() error) error
 }
 
 // keyLockWait is how long a create waits for the key-store lock, as long as a revocation waits for it.
@@ -217,20 +217,19 @@ func createEndpoint(ctx context.Context, d createDeps, sender string, gen uint64
 		return rec
 	}
 	// The account is read, written and proved under the key-store lock, so that no revocation is written in between.
-	// Lock order: the ledger lock, then this one; nothing that holds this one takes the ledger lock.
-	unlockKeys, err := d.Keys.Lock(keyLockWait)
-	if err != nil {
-		return CreateEndpointResult{}, err
-	}
-	w, err := policyapply.WriteEndpoint(ctx, policyapply.WriteEndpointInput{
-		Cluster: d.Cluster, Issuer: d.Adder, Endpoint: tpl, Owner: d.Owner, Account: d.Account, Trust: d.Trust,
-		Limits: d.Limits, Servers: d.Servers,
-		// The record that follows the push must fit the ledger: refuse before the servers hold the new key.
-		BeforePush: func(tok string) error {
-			return d.Ledger.CheckReplaceSize(newRec(), policyapply.InForceDetail{JWT: tok, ListSet: &nextLS, Received: rcv})
-		},
+	// Lock order: the ledger lock, then this one.
+	var w policyapply.EndpointWritten
+	err = d.Keys.WriteAccount(keyLockWait, func() (err error) {
+		w, err = policyapply.WriteEndpoint(ctx, policyapply.WriteEndpointInput{
+			Cluster: d.Cluster, Issuer: d.Adder, Endpoint: tpl, Owner: d.Owner, Account: d.Account, Trust: d.Trust,
+			Limits: d.Limits, Servers: d.Servers,
+			// The record that follows the push must fit the ledger: refuse before the servers hold the new key.
+			BeforePush: func(tok string) error {
+				return d.Ledger.CheckReplaceSize(newRec(), policyapply.InForceDetail{JWT: tok, ListSet: &nextLS, Received: rcv})
+			},
+		})
+		return err
 	})
-	unlockKeys()
 	if err != nil {
 		var se *policyapply.EndpointSizeError
 		if errors.As(err, &se) {

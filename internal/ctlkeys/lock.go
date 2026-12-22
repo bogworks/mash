@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// lockName is the advisory lock file in the key directory that serializes the commands that write the account JWT (`mashctl endpoint delete`, a rotating `endpoint reissue`).
+// lockName is the advisory lock file in the key directory that serializes the writers of the account JWT (account.go).
 const lockName = "apply.lock"
 
 // ErrLocked is the error of Lock when another holder keeps the lock past the wait.
