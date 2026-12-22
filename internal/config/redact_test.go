@@ -2,6 +2,8 @@ package config
 
 import (
 	"errors"
+	"fmt"
+	"net"
 	"strings"
 	"testing"
 	"time"
@@ -49,5 +51,29 @@ func TestRedactErrServerListWithUsers(t *testing.T) {
 	u := "tls://a:FAKEPW1@h1:4222,tls://b:FAKEPW2@h2:4222"
 	if got := RedactErr(errors.New("dial h1: refused"), u).Error(); got != natsauth.HiddenReason {
 		t.Errorf("%s", got)
+	}
+}
+
+// The hidden error is still classified as the original was, and no printed form of it holds the original.
+func TestRedactErrHiddenKeepsClassification(t *testing.T) {
+	u := "tls://a:FAKEPW1@h1:4222,tls://b:FAKEPW2@h2:4222"
+	for _, cause := range []error{nats.ErrNoServers, nats.ErrAuthorization, &net.DNSError{Err: "FAKE", Name: "PW", IsTimeout: true}} {
+		got := RedactErr(fmt.Errorf("dial %s: %w", u, cause), u)
+		var ne net.Error
+		if timeout := errors.As(cause, &ne); timeout {
+			if !errors.As(got, &ne) || !ne.Timeout() || leaks(ne.Error()) {
+				t.Errorf("%v: net.Error timeout lost or leaks: %v", cause, ne)
+			}
+		} else if !errors.Is(got, cause) || errors.As(got, &ne) {
+			t.Errorf("%v: classification changed", cause)
+		}
+		if errors.Unwrap(got) != nil {
+			t.Errorf("%v: unwraps", cause)
+		}
+		for _, f := range []string{"%v", "%+v", "%s", "%#v"} {
+			if s := fmt.Sprintf(f, got) + fmt.Sprintf(f, fmt.Errorf("connect: %w", got)); leaks(s) {
+				t.Errorf("%s leaks: %s", f, s)
+			}
+		}
 	}
 }

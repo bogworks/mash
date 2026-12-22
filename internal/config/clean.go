@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"strings"
 	"unicode"
@@ -78,7 +79,7 @@ func RedactURL(s string) string { return natsauth.RedactURL(s) }
 // carries credentials) in its text replaced by the redacted form. An error whose text does not carry the URL, or a
 // URL without credentials, comes back as it was. When natsauth.MalformedUserinfo(u) (a malformed URL, or a list with
 // users), or url.Parse rejected it, the whole text is replaced by natsauth.HiddenReason: it may quote a part of the
-// password that is not the URL itself.
+// password that is not the URL itself. That error still answers errors.Is, and errors.As for net.Error, as err does.
 func RedactErr(err error, u string) error {
 	if err == nil || RedactURL(u) == u {
 		return err
@@ -87,7 +88,7 @@ func RedactErr(err error, u string) error {
 	// them ("lookup pa: no such host").
 	var pe *url.Error
 	if natsauth.MalformedUserinfo(u) || errors.As(err, &pe) && pe.Op == "parse" {
-		return errors.New(natsauth.HiddenReason)
+		return &hiddenError{func() error { return err }}
 	}
 	msg := err.Error()
 	out := strings.ReplaceAll(msg, u, RedactURL(u))
@@ -100,6 +101,25 @@ func RedactErr(err error, u string) error {
 		return err
 	}
 	return errors.New(out)
+}
+
+// hiddenError is natsauth.HiddenReason in place of an error's text, keeping what callers classify it by. It has no
+// Unwrap, and holds the error in a func so that no format verb prints it.
+type hiddenError struct{ cause func() error }
+
+func (e *hiddenError) Error() string { return natsauth.HiddenReason }
+
+func (e *hiddenError) Is(target error) bool { return errors.Is(e.cause(), target) }
+
+// As answers for net.Error only, with a stand-in that says whether it timed out: the original quotes the address.
+func (e *hiddenError) As(target any) bool {
+	t, ok := target.(*net.Error)
+	var ne net.Error
+	if !ok || !errors.As(e.cause(), &ne) {
+		return false
+	}
+	*t = &net.DNSError{Err: natsauth.HiddenReason, IsTimeout: ne.Timeout()}
+	return true
 }
 
 // HasUserinfo reports whether a server URL carries credentials ("user@" or "user:pass@" before the host).

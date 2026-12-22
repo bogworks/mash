@@ -33,9 +33,11 @@ func userStart(s string) int {
 	return n
 }
 
-// MalformedUserinfo reports a server URL whose text before the last "@" holds "/", "?", "#" or ",": the client then
-// reads part of a password as a host, port or further server, so nothing it says about the URL is safe to print.
+// MalformedUserinfo reports a server URL whose text before the last "@" holds "/", "?", "#" or ",", or whose text
+// before "://" holds "@" (no scheme, and "://" later on): the client then reads part of a password as a scheme, host,
+// port or further server, so nothing it says about the URL is safe to print.
 func MalformedUserinfo(s string) bool {
 	at := strings.LastIndex(s, "@")
-	return at >= 0 && strings.ContainsAny(s[min(userStart(s), at):at], "/?#,")
+	scheme, _, ok := strings.Cut(s, "://")
+	return at >= 0 && (strings.ContainsAny(s[min(userStart(s), at):at], "/?#,") || ok && strings.Contains(scheme, "@"))
 }

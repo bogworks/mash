@@ -192,7 +192,7 @@ func connectSys(cfg config.Config) (*nats.Conn, error) {
 	}
 	tlsReq, _, err := natsauth.RequireTLS(cfg.URL, cfg.SkipEncryption)
 	if err != nil {
-		return nil, fmt.Errorf("connect %s: %v", config.RedactURL(cfg.URL), config.RedactErr(err, cfg.URL))
+		return nil, err // it names no userinfo
 	}
 	opts := append(append(natsauth.TLSOptions(cfg.TLSCA, cfg.TLSCert, cfg.TLSKey), tlsReq...),
 		natsauth.UserCredentialBytes(raw), nats.Name("policymigrate"), nats.Timeout(5*time.Second), nats.MaxReconnects(0))
