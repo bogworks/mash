@@ -13,6 +13,9 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/echo"
 )
 
 // Tool is one MCP tool. A Call error is returned to Claude as an error result.
@@ -382,7 +385,7 @@ func (s *Server) handle(ctx context.Context, line []byte) {
 		go s.call(ctx, req.ID, p.Name, p.Arguments)
 	default:
 		if isCall {
-			_ = s.fail(req.ID, -32601, "method not supported: "+req.Method)
+			_ = s.fail(req.ID, -32601, "method not supported"+colon(named(req.Method)))
 		}
 	}
 }
@@ -409,7 +412,7 @@ func (s *Server) call(ctx context.Context, id json.RawMessage, name string, args
 	text := func(t string, isErr bool) error { return reply(t, isErr, nil) }
 	t, ok := s.tools[name]
 	if !ok {
-		_ = text("unknown tool "+name, true)
+		_ = text("unknown tool"+named(name), true)
 		return
 	}
 	if len(args) == 0 {
@@ -445,4 +448,20 @@ func (s *Server) call(ctx context.Context, id json.RawMessage, name string, args
 	if reply(out, false, structured) == nil && t.AfterWrite != nil {
 		t.AfterWrite(args)
 	}
+}
+
+// named is " "+w for the end of an "unknown ..." answer, or nothing when the one rule (echo.OK) does not name w.
+func named(w string) string {
+	if !echo.OK(w) {
+		return ""
+	}
+	return " " + config.Clean(w)
+}
+
+// colon is s after a ":", or nothing when s is empty.
+func colon(s string) string {
+	if s == "" {
+		return ""
+	}
+	return ":" + s
 }

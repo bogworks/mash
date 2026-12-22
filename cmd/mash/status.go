@@ -106,7 +106,7 @@ func leaseCause(cfg config.Config, err error) string {
 	case endpoint.IsAuthFailure(err):
 		return cmds.CauseCredsRefused
 	case transient(err) || strings.Contains(msg, "no servers available"):
-		return cmds.CauseServerSilent + ": " + config.RedactURL(cfg.URL)
+		return cmds.CauseServerSilent + ": " + config.ShownURL(cfg.URL)
 	default:
 		return redactText(strings.TrimPrefix(msg, "mash: "))
 	}

@@ -32,19 +32,34 @@ func keyUsage(w string) *cliframe.Error {
 }
 
 // verbHint is the help of the first command among args (`mash status --help`), else of mash. The value of a global
-// option is not a command.
+// option is not a command, and global options may stand between `key` and `create`.
 func verbHint(args []string) string {
 	for i := 0; i < len(args); i++ {
 		switch a := args[i]; {
-		case a == "--endpoint" || a == "--creds" || a == "--server" || a == "--ca" || a == "--config-dir":
+		case globalTakesValue(a):
 			if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
 				i++
 			}
-		case a == "key" && i+1 < len(args) && args[i+1] == "create":
-			return "mash key create --help"
+		case a == "key":
+			j := i + 1
+			for j < len(args) && strings.HasPrefix(args[j], "-") {
+				if globalTakesValue(args[j]) && j+1 < len(args) && !strings.HasPrefix(args[j+1], "-") {
+					j++
+				}
+				j++
+			}
+			if j < len(args) && args[j] == "create" {
+				return "mash key create --help"
+			}
+			return "mash key --help"
 		case commandVerb(a) || helpTopic[a] || a == "version":
 			return "mash " + a + " --help"
 		}
 	}
 	return "mash --help"
+}
+
+// globalTakesValue reports a global option whose value is the next argument.
+func globalTakesValue(a string) bool {
+	return a == "--endpoint" || a == "--creds" || a == "--server" || a == "--ca" || a == "--config-dir"
 }

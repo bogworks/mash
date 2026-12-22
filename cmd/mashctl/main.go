@@ -136,7 +136,7 @@ func unknownFlag(a string) *cliframe.Error {
 	case hasValue && (name == "--json" || name == cliframe.DetailFlag || name == "--no-color"):
 		return noValueFlag(name)
 	}
-	return cmdcore.UnknownFlag(name)
+	return cmdcore.UnknownFlag(a)
 }
 
 // noValueFlag is the error of a flag that takes no value, given one (--detail=x).

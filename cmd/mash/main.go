@@ -312,8 +312,7 @@ func runLookup(ctx context.Context, args []string, env func(string) string, look
 	}
 	if args[0] == "serve" && len(args) > 1 { // serve's one option, --accept-unverified, is out of args: anything left is wrong
 		if strings.HasPrefix(args[1], "-") { // the same form as everywhere else, with serve's help as its hint (ADR 0250)
-			flag, _, _ := strings.Cut(args[1], "=")
-			return cliframe.Report(stdout, stderr, cmdcore.UnknownFlag(flag).WithHint("mash serve --help"), global.JSON)
+			return cliframe.Report(stdout, stderr, cmdcore.UnknownFlag(args[1]).WithHint("mash serve --help"), global.JSON)
 		}
 		return cliframe.Report(stdout, stderr, cmdcore.UnexpectedArgument(args[1], "mash serve --help"), global.JSON)
 	}

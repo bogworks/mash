@@ -20,6 +20,7 @@ import (
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/ctl"
 	"github.com/bogworks/mash/internal/ctlkeys"
+	"github.com/bogworks/mash/internal/echo"
 	"github.com/bogworks/mash/internal/enroll"
 	"github.com/bogworks/mash/internal/sap"
 )
@@ -385,7 +386,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 			if _, serr := os.Lstat(outPath); serr == nil {
 				have, herr := epOutUser(outPath, addr, true)
 				if herr != nil || !staged || have != stagedPub {
-					return "", 0, &epFail{refused: true, code: "file_exists", detail: fmt.Sprintf("%s already exists", outPath)}
+					return "", 0, &epFail{refused: true, code: "file_exists", detail: fmt.Sprintf("%s already exists", echo.Path(outPath))}
 				}
 				written = true
 			}
@@ -397,7 +398,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		// A run that held the lock before this one may have written the file: check again under the lock, before the
 		// server key is rotated, so a refusal here changes nothing.
 		if _, serr := os.Lstat(outPath); serr == nil {
-			return "", 0, &epFail{refused: true, code: "file_exists", detail: fmt.Sprintf("%s already exists", outPath)}
+			return "", 0, &epFail{refused: true, code: "file_exists", detail: fmt.Sprintf("%s already exists", echo.Path(outPath))}
 		}
 		if resume {
 			if old != pub || !epMarkerMatches(outPath, pub, addr) {

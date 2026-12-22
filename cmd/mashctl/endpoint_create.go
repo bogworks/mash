@@ -19,6 +19,7 @@ import (
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/ctl"
 	"github.com/bogworks/mash/internal/ctlkeys"
+	"github.com/bogworks/mash/internal/echo"
 	"github.com/bogworks/mash/internal/enroll"
 	"github.com/bogworks/mash/internal/natsauth"
 	"github.com/bogworks/mash/internal/sap"
@@ -187,7 +188,7 @@ func epLoadTarget(verb string, in *epInput, env func(string) string, lookup conf
 func epReadPublicKey(path string) (string, *epRefusal) {
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return "", &epRefusal{"public_key_unreadable", fmt.Sprintf("cannot read the public key file %s: %v", path, errors.Unwrap(err))}
+		return "", &epRefusal{"public_key_unreadable", fmt.Sprintf("cannot read the public key file %s: %v", echo.Path(path), errors.Unwrap(err))}
 	}
 	k := strings.TrimSpace(string(b))
 	if !nkeys.IsValidPublicUserKey(k) {
@@ -344,7 +345,7 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 		if _, lerr := os.Lstat(outPath); lerr == nil {
 			have, cerr := epOutUser(outPath, addr, t.join)
 			if cerr != nil || have != pendingKey {
-				return refuse(&epRefusal{"creds_exists", fmt.Sprintf("%s already exists", outPath)})
+				return refuse(&epRefusal{"creds_exists", fmt.Sprintf("%s already exists", echo.Path(outPath))})
 			}
 			credsArePending = true
 		}
@@ -566,7 +567,7 @@ func epPublishStagedJoin(base joinBase, addr sap.Address, jwtText string, seed [
 // epPathFree refuses an existing path (anything at all, a dangling link included).
 func epPathFree(path string) *epRefusal {
 	if _, err := os.Lstat(path); err == nil {
-		return &epRefusal{"file_exists", fmt.Sprintf("%s already exists", path)}
+		return &epRefusal{"file_exists", fmt.Sprintf("%s already exists", echo.Path(path))}
 	}
 	return nil
 }
@@ -732,7 +733,7 @@ func epCredsUserOf(raw []byte, path string, addr sap.Address) (string, error) {
 		return "", err
 	}
 	if uc.Name != addr.String() {
-		return "", fmt.Errorf("the JWT in %s is for %q, not %s", path, uc.Name, addr)
+		return "", fmt.Errorf("the JWT in %s is for %q, not %s", echo.Path(path), uc.Name, addr)
 	}
 	kp, err := jwt.ParseDecoratedUserNKey(raw)
 	if err != nil {

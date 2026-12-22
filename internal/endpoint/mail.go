@@ -17,6 +17,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/bogworks/mash/internal/echo"
 	"github.com/bogworks/mash/internal/kind"
 	"github.com/bogworks/mash/internal/render"
 	"github.com/bogworks/mash/internal/sap"
@@ -682,7 +683,7 @@ func ValidateSendID(id string) error {
 	}
 	for _, r := range id {
 		if r < 0x21 || r > 0x7e {
-			return fmt.Errorf("mash: send id %q must be printable ASCII with no spaces", id)
+			return fmt.Errorf("mash: send id %s must be printable ASCII with no spaces", echo.Quote(id))
 		}
 	}
 	return nil

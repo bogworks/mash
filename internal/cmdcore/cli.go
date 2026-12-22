@@ -146,8 +146,7 @@ func parseArgs(name string, fields []field, args []string, pv reflect.Value) err
 	}
 	unknown := func(a string) error {
 		// The same form as an unknown flag before the verb, with the help of the verb as its hint (ADR 0242): the flag's name only, never a value after `=`.
-		flag, _, _ := strings.Cut(a, "=")
-		return UnknownFlag(flag).WithHint("mash " + name + " --help")
+		return UnknownFlag(a).WithHint("mash " + name + " --help")
 	}
 	usage := func(format string, a ...any) error {
 		return cliframe.Usagef(format, a...).WithHint("mash " + name + " --help")
@@ -180,7 +179,7 @@ func parseArgs(name string, fields []field, args []string, pv reflect.Value) err
 		}
 		f := find(key)
 		if f == nil || f.positional() {
-			return unknown(key)
+			return unknown(a)
 		}
 		if !f.repeat {
 			if given[f.index] {

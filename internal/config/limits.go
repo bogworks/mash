@@ -3,11 +3,13 @@ package config
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/bogworks/mash/internal/echo"
 	"github.com/bogworks/mash/internal/store"
 )
 
@@ -32,6 +34,11 @@ func ParseLimits(raw json.RawMessage) (store.Limits, error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&f); err != nil {
+		if name, ok := strings.CutPrefix(err.Error(), "json: unknown field "); ok {
+			if u, uerr := strconv.Unquote(name); uerr != nil || !echo.OK(u) {
+				err = errors.New("json: unknown field " + echo.Hidden)
+			}
+		}
 		return l, fmt.Errorf("mash: config.json \"limits\": %w", err)
 	}
 	for _, p := range []struct {
@@ -99,7 +106,7 @@ func ParseSize(s string) (int64, error) {
 	}
 	n, err := strconv.ParseInt(t, 10, 64)
 	if err != nil || n <= 0 || n > (1<<62)/mult {
-		return 0, fmt.Errorf("%q is not a size above zero (for example \"16MiB\", \"512KiB\" or 1048576)", s)
+		return 0, fmt.Errorf("%s is not a size above zero (for example \"16MiB\", \"512KiB\" or 1048576)", echo.Quote(s))
 	}
 	return n * mult, nil
 }
@@ -109,13 +116,13 @@ func ParseAge(s string) (time.Duration, error) {
 	if t, ok := strings.CutSuffix(strings.TrimSpace(s), "d"); ok {
 		n, err := strconv.ParseInt(t, 10, 32)
 		if err != nil || n <= 0 {
-			return 0, fmt.Errorf("%q is not an age above zero (for example \"30d\" or \"720h\")", s)
+			return 0, fmt.Errorf("%s is not an age above zero (for example \"30d\" or \"720h\")", echo.Quote(s))
 		}
 		return time.Duration(n) * 24 * time.Hour, nil
 	}
 	d, err := time.ParseDuration(s)
 	if err != nil || d <= 0 {
-		return 0, fmt.Errorf("%q is not an age above zero (for example \"30d\" or \"720h\")", s)
+		return 0, fmt.Errorf("%s is not an age above zero (for example \"30d\" or \"720h\")", echo.Quote(s))
 	}
 	return d, nil
 }
