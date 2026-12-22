@@ -48,15 +48,20 @@ func fresh(kp nkeys.KeyPair) nkeys.KeyPair {
 }
 
 // fakeAdder answers AddEndpoint with done (the account already carries the key, tok is the record the servers agree
-// on), or, when done is false, with a new signed record tok to push.
+// on), or, when done is false, with a new signed record tok to push, built from the record from.
 type fakeAdder struct {
-	calls int
-	tok   string
-	done  bool
+	calls     int
+	tok, from string
+	done      bool
 }
 
-func (f *fakeAdder) SignedFrom() string                         { return "" }
-func (f *fakeAdder) AppliedNow(context.Context) (string, error) { return "", nil }
+func (f *fakeAdder) SignedFrom() string {
+	if f.done {
+		return f.tok
+	}
+	return f.from
+}
+func (f *fakeAdder) AppliedNow(context.Context) (string, error) { return f.SignedFrom(), nil }
 func (f *fakeAdder) AddEndpoint(context.Context, listset.EndpointTemplate) (string, bool, error) {
 	f.calls++
 	return f.tok, f.done, nil
@@ -224,7 +229,7 @@ func newCreateWorldWith(t *testing.T, withReceived bool, endpoints []string, ser
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := policyapply.InForceDetail{JWT: "jwt-in-force", ListSet: &ls}
+	d := policyapply.InForceDetail{ListSet: &ls}
 	if withReceived {
 		d.Received = rcv
 	}
@@ -236,10 +241,11 @@ func newCreateWorldWith(t *testing.T, withReceived bool, endpoints []string, ser
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := &createWorld{ledger: &lockLedger{ReceivedLedger: policyapply.NewMemLedgerWith(rec, d)}, rec: rec, ls: ls, rcv: rcv,
-		keys: &fakeKeys{}, op: op, acct: acctPub}
+	w := &createWorld{rec: rec, ls: ls, rcv: rcv, keys: &fakeKeys{}, op: op, acct: acctPub}
 	w.agreed = w.accountToken(t, 0)
-	w.adder = &fakeAdder{tok: w.agreed, done: true}
+	d.JWT = w.agreed
+	w.ledger = &lockLedger{ReceivedLedger: policyapply.NewMemLedgerWith(rec, d)}
+	w.adder = &fakeAdder{tok: w.agreed, from: w.agreed, done: true}
 	w.cl = newFakeCluster(w.agreed, servers...)
 	w.d = createDeps{Ledger: w.ledger, Keys: w.keys, Adder: w.adder, Cluster: w.cl, Owner: "acme", Account: acctPub, Trust: trust,
 		Servers: len(servers)}
@@ -399,14 +405,14 @@ func TestCreateEndpointRerunStoresTheAgreedJWT(t *testing.T) {
 	w.adder.tok = tok
 	w.cl = newFakeCluster(tok, "s1", "s2")
 	w.d.Cluster = w.cl
-	if old, _ := w.ledger.InForceJWT(); old != "jwt-in-force" {
+	if old, _ := w.ledger.InForceJWT(); old != w.agreed {
 		t.Fatalf("old JWT %q", old)
 	}
 	if _, err := createEndpoint(context.Background(), w.d, "acme.dev.c", w.rec.Generation, nil); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := w.ledger.InForceJWT()
-	if got == "jwt-in-force" || got != tok {
+	if got == w.agreed || got != tok {
 		t.Fatalf("the ledger kept %q, not the servers' record", got)
 	}
 	c, err := jwt.DecodeAccountClaims(got)
@@ -522,34 +528,6 @@ func TestCreateEndpointFinishRunsUnderTheLock(t *testing.T) {
 			t.Fatalf("err %v, called %v", err, called)
 		}
 	})
-}
-
-// The endpoint is already in force, but the account the write is built from lacks its key: the token that was pushed is
-// what the record in force keeps.
-func TestCreateEndpointReplacesRecordWhenTheKeyWasPushedForAnEndpointInForce(t *testing.T) {
-	w := newCreateWorldWith(t, true, []string{"acme.dev.a", "acme.dev.c", "acme.ops.b"}, "s1", "s2")
-	w.commit(w.keyedToken(t, "acme.dev.c"))
-	kp, _ := w.keys.EndpointKey("acme.dev.c", false)
-	pub, _ := kp.PublicKey()
-	kp.Wipe()
-	pushed := w.accountToken(t, 0, pub)
-	w.adder.tok, w.adder.done = pushed, false
-	res, err := createEndpoint(context.Background(), w.d, "acme.dev.c", w.rec.Generation, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.Done || w.cl.pushes != 1 || res.Proved != 2 {
-		t.Errorf("done %v, pushes %d, proved %d", res.Done, w.cl.pushes, res.Proved)
-	}
-	if w.ledger.replaced != 1 {
-		t.Fatalf("%d replacements", w.ledger.replaced)
-	}
-	if got, _ := w.ledger.InForceJWT(); got != pushed {
-		t.Errorf("the ledger kept %q, not the pushed record", got)
-	}
-	if rec, _ := w.ledger.InForce(); rec != w.rec {
-		t.Errorf("the record changed: %+v, was %+v", rec, w.rec)
-	}
 }
 
 // The 10% warning, with a real account JWT, real limits and a real compiled list set.

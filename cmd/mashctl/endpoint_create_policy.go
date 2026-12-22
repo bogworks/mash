@@ -130,8 +130,16 @@ func createWriteError(addr sap.Address, err error, again string) error {
 		pd *engine.CreatePendingError
 		tc *listset.TemplateChangeError
 		ke *engine.CreateKeyError
+		re *engine.CreateRecordError
 	)
 	switch {
+	case errors.As(err, &re):
+		lines := []string{"not applied: " + name, "  the servers' account record differs from the policy in force",
+			"  nothing was changed"}
+		for _, d := range re.Differs {
+			lines = append(lines, "  "+config.Clean(d))
+		}
+		return &epBare{lines: lines, hint: "undo that change with the tool that made it, check with\n  mashctl policy show, then run again:\n  " + again}
 	case errors.As(err, &ke):
 		return &epBare{lines: []string{"not applied: " + name + ": " + ke.Error() + "; nothing was changed"},
 			hint: "restore the endpoint's key file, then run again:\n  " + again}

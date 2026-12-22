@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -64,6 +65,14 @@ func (e *CreateKeyError) Error() string {
 	return "its scoped key is not the one the policy in force names"
 }
 
+// CreateRecordError: the account record the servers hold no longer has what the committed record has: the scopes of the
+// endpoints in force, or its revocations. Differs has a line for each. Nothing was written.
+type CreateRecordError struct{ Differs []string }
+
+func (e *CreateRecordError) Error() string {
+	return "the servers' account record differs from the policy in force: " + strings.Join(e.Differs, "; ")
+}
+
 // CreateFinishError wraps what the finish function of CreateEndpoint returned, so that a caller tells a failure of its
 // own part (the credential, the directory record) from a failure of the account write. errors.As finds the wrapped error.
 type CreateFinishError struct{ Err error }
@@ -118,7 +127,7 @@ type createDeps struct {
 // the lock is released, so that the credential and the directory record exist before a policy apply can run and lower
 // the new endpoint. It is not called when the write did not finish; an error from it comes back as a *CreateFinishError
 // with the result. A nil finish does nothing. Errors: *CreateMovedError, *CreatePendingError, policyapply.ErrNoReceivedInForce,
-// *listset.TemplateChangeError, *CreateSizeError, *policyapply.PartialWriteError, *CreateMayBeWrittenError.
+// *listset.TemplateChangeError, *CreateRecordError, *CreateSizeError, *policyapply.PartialWriteError, *CreateMayBeWrittenError.
 // The key-store lock is taken after the ledger lock and held across the account write.
 func (s *Session) CreateEndpoint(ctx context.Context, addr string, gen uint64, finish func(context.Context, CreateEndpointResult) error) (CreateEndpointResult, error) {
 	s.mu.Lock()
@@ -244,6 +253,7 @@ func createEndpoint(ctx context.Context, d createDeps, sender string, gen uint64
 		w, err = policyapply.WriteEndpoint(ctx, policyapply.WriteEndpointInput{
 			Cluster: d.Cluster, Issuer: d.Adder, Endpoint: tpl, Owner: d.Owner, Account: d.Account, Trust: d.Trust,
 			Limits: d.Limits, Servers: d.Servers, BeforeCompare: d.Ledger.CheckLease,
+			CheckBase: func(base string) error { return committedRecord(d, inC, base) },
 			// The record that follows the push must fit the ledger: refuse before the servers hold the new key.
 			BeforePush: func(tok string) error {
 				return d.Ledger.CheckReplaceSize(newRec(), policyapply.InForceDetail{JWT: tok, ListSet: &nextLS, Received: rcv})
@@ -269,14 +279,13 @@ func createEndpoint(ctx context.Context, d createDeps, sender string, gen uint64
 	// w.Token is the record pushed, or, on a rerun (Done), the one the servers agree on: it carries the key. When the
 	// template is already in force the record in force is kept, and so is its JWT.
 	acct := w.Token
-	if inForce && w.Done {
+	if inForce {
 		if acct, err = d.Ledger.InForceJWT(); err != nil {
 			return CreateEndpointResult{}, &CreateMayBeWrittenError{Err: err}
 		}
 	}
-	// The record is replaced whenever a token was pushed or the template was not in force: an endpoint that is in the
-	// list set but whose key the account lacked still gets the pushed token in the ledger.
-	if !w.Done || !inForce {
+	// An endpoint in force has its key on the servers (committedRecord), so nothing was pushed for it.
+	if !inForce {
 		if err := d.Ledger.ReplaceInForce(ctx, gen, newRec(), policyapply.InForceDetail{JWT: acct, ListSet: &nextLS, Received: rcv}); err != nil {
 			return CreateEndpointResult{}, &CreateMayBeWrittenError{Err: fmt.Errorf("the account was written but the policy record was not updated: %w", err)}
 		}
@@ -300,6 +309,68 @@ func createEndpoint(ctx context.Context, d createDeps, sender string, gen uint64
 		}
 	}
 	return res, nil
+}
+
+// committedRecord is nil when base, the account record the servers hold, has the scoped key of every endpoint in force
+// with the settings of the committed record, and every revocation of the committed record. Only those are compared: a
+// key added since, another tenant's keys and the account's other settings are not mash's to check.
+func committedRecord(d createDeps, inForce *listset.Compiled, base string) error {
+	tok, err := d.Ledger.InForceJWT()
+	if err != nil {
+		return err
+	}
+	want, err := jwt.DecodeAccountClaims(tok)
+	if err != nil {
+		return fmt.Errorf("the account record in force does not decode: %w", err)
+	}
+	have, err := jwt.DecodeAccountClaims(base)
+	if err != nil {
+		return fmt.Errorf("the account record the servers hold does not decode: %w", err)
+	}
+	var differs []string
+	for _, e := range inForce.Endpoints {
+		var keys []string // the committed scoped keys under the endpoint's role
+		for _, k := range want.SigningKeys.Keys() {
+			sc, _ := want.SigningKeys.GetScope(k)
+			if us, ok := sc.(*jwt.UserScope); ok && us.Role == e.Sender {
+				keys = append(keys, k)
+			}
+		}
+		// Where one of them is the key store's, it is mash's, and another under the same role is another tool's.
+		kp, err := d.Keys.EndpointKey(e.Sender, false)
+		switch {
+		case errors.Is(err, ctlkeys.ErrNoEndpointKey):
+		case err != nil:
+			return fmt.Errorf("the scoped key of %s: %w", e.Sender, err)
+		default:
+			pub, err := kp.PublicKey()
+			kp.Wipe()
+			if err != nil {
+				return fmt.Errorf("the scoped key of %s: %w", e.Sender, err)
+			}
+			if slices.Contains(keys, pub) {
+				keys = []string{pub}
+			}
+		}
+		for _, k := range keys {
+			committed, _ := want.SigningKeys.GetScope(k)
+			switch held, ok := have.SigningKeys.GetScope(k); {
+			case !ok:
+				differs = append(differs, e.Sender+": its scoped key is missing")
+			case policyapply.ScopeKey(held) != policyapply.ScopeKey(committed):
+				differs = append(differs, e.Sender+": its scoped key has other settings")
+			}
+		}
+	}
+	for _, u := range slices.Sorted(maps.Keys(want.Revocations)) {
+		if at, ok := have.Revocations[u]; !ok || at < want.Revocations[u] {
+			differs = append(differs, fmt.Sprintf("user key %.8s...: the revocation is gone or dated earlier", u))
+		}
+	}
+	if len(differs) > 0 {
+		return &CreateRecordError{Differs: differs}
+	}
+	return nil
 }
 
 // committedKey is nil when the key store holds the scoped key of sender that the account record in force names.

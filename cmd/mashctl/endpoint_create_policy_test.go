@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -608,6 +609,30 @@ func TestCreateUnderPolicyPartialHintFolds(t *testing.T) {
 	}
 	if !strings.Contains(se, "nats2.example.internal:4222, tls://nats3") {
 		t.Errorf("the hint does not name both servers:\n%s", se)
+	}
+}
+
+// A refusal over the account record names what differs and what to run, in lines under 80 columns.
+func TestCreateWriteErrorNamesWhatDiffers(t *testing.T) {
+	addr, err := sap.ParseAddress(testenvOwnerAddr("dev", "bob"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const again = "mashctl endpoint create again"
+	differs := []string{"acme.dev.a: its scoped key is missing", "user key UABCDEFG...: the revocation is gone or dated earlier"}
+	var out, errb bytes.Buffer
+	if code := epReport(&out, &errb, createWriteError(addr, &engine.CreateRecordError{Differs: differs}, again), false); code != 1 {
+		t.Fatalf("exit %d", code)
+	}
+	for _, want := range append(differs, "not applied: "+addr.String(), "nothing was changed", "mashctl policy show", "  "+again) {
+		if !strings.Contains(errb.String(), want) {
+			t.Errorf("no %q in:\n%s", want, errb.String())
+		}
+	}
+	for _, l := range strings.Split(errb.String(), "\n") {
+		if utf8.RuneCountInString(l) >= 80 {
+			t.Errorf("line of %d columns: %q", utf8.RuneCountInString(l), l)
+		}
 	}
 }
 
