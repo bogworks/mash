@@ -292,7 +292,8 @@ func (e *PlainRefusalError) Error() string { return e.msg }
 // comma-separated server list) before anything is connected. Every entry must be tls:// or wss://, to any host
 // (loopback included). An entry whose scheme is not nats, tls, ws or wss is refused as unsupported in every case (the
 // client would dial it as plain TCP). A plain entry (nats://, ws://, or no scheme) is refused unless skipEncryption
-// (MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION=1) is set. The errors name the scheme and the host, never the URL's userinfo.
+// (MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION=1) is set. The errors name the scheme and the host, never the URL's userinfo;
+// when MalformedUserinfo(url) (a list with users is one) they name no server. Pass the whole list, never one entry.
 //
 // With skipEncryption set, a plain entry is allowed to any host: no TLS is forced (a list may mix plain and TLS
 // entries, and each works as its scheme says), and plain says an entry was plain. Nothing is printed here: every
@@ -300,6 +301,7 @@ func (e *PlainRefusalError) Error() string { return e.msg }
 // the server does not offer TLS. Servers a server advertises are never added to the client's pool.
 func RequireTLS(url string, skipEncryption bool) (opts []nats.Option, plain bool, err error) {
 	var secure bool
+	bad := MalformedUserinfo(url) // an entry may be a piece of a password: name no server
 	for _, e := range strings.Split(url, ",") {
 		if strings.TrimSpace(e) == "" {
 			continue
@@ -307,22 +309,20 @@ func RequireTLS(url string, skipEncryption bool) (opts []nats.Option, plain bool
 		scheme, host := serverParts(e)
 		host, _, _ = strings.Cut(host, "?")
 		host, _, _ = strings.Cut(host, "#")
-		bad := MalformedUserinfo(url)
-		if bad { // the entry may be a piece of a password: name the host after the last "@" only
-			first, _, _ := strings.Cut(RedactURL(url), ",")
-			_, host = serverParts(first)
-		}
 		switch scheme {
 		case "tls", "wss":
 			secure = true
 		case "nats", "ws":
 			if !skipEncryption {
+				if bad {
+					return nil, false, &PlainRefusalError{msg: "mash: refusing a plain connection: every mash connection requires TLS (the server is not named: the address holds a user or password); percent-encode a password; " + plainHint}
+				}
 				return nil, false, plainRefusal(scheme, host)
 			}
 			plain = true
 		default:
 			if bad {
-				return nil, false, fmt.Errorf("mash: invalid server URL %q (use tls://, or wss://, and percent-encode a password)", RedactURL(url))
+				return nil, false, errors.New("mash: unsupported scheme in the server address (use tls://, or wss://, and percent-encode a password); the server is not named: the address holds a user or password")
 			}
 			return nil, false, fmt.Errorf("mash: unsupported scheme %q for %q (use tls://, or wss://): the client would dial it as plain text; the fix is to use a tls:// URL with the server's certificate (MASH_CA or \"ca\" for a private CA)", scheme, host)
 		}

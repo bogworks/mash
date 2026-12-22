@@ -24,3 +24,23 @@ func TestRedactedRefusalWithCommaOrSchemeInPassword(t *testing.T) {
 		t.Errorf("still a plain refusal: %v", err)
 	}
 }
+
+// A list with users: the refusal names no server, because the one after the last "@" may not be the refused one.
+func TestRefusalOfAListWithUsersNamesNoServer(t *testing.T) {
+	for _, u := range []string{
+		"nats://a.example:4222,tls://u:FAKEPW@b.example:4222",
+		"http://a.example:4222,tls://u:FAKEPW@b.example:4222",
+		"tls://bob:FAKE,SECRET,PW@b.example:4222",
+	} {
+		_, _, err := RequireTLS(u, false)
+		if err == nil {
+			t.Errorf("RequireTLS(%q): accepted", u)
+			continue
+		}
+		for _, no := range []string{"a.example", "b.example", "FAKE", "SECRET", "PW@"} {
+			if strings.Contains(err.Error(), no) {
+				t.Errorf("RequireTLS(%q) names %q: %v", u, no, err)
+			}
+		}
+	}
+}

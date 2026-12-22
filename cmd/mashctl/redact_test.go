@@ -19,15 +19,19 @@ func TestEndpointCreateNeverPrintsAServerPassword(t *testing.T) {
 }
 
 func TestStatusAndDoctorWithCommaInPassword(t *testing.T) {
-	const url = "tls://bob:FAKE,PW@b.invalid:4222"
-	for _, skip := range []string{"", "1"} {
-		h := newFleetEnv(t)
-		h.env["MASH_SERVER"] = url
-		h.env["MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION"] = skip
-		for _, args := range [][]string{{"status"}, {"status", "--json"}, {"doctor"}} {
-			so, se, _ := h.run(args...)
-			if out := so + se; strings.Contains(out, "FAKE") || strings.Contains(out, "PW@") {
-				t.Errorf("skip=%q %v: %s", skip, args, out)
+	for _, url := range []string{
+		"tls://bob:FAKE,PW@b.invalid:4222",
+		"tls://bob:FAKE,SECRET,PW@b.invalid:4222", // the middle piece has no "@" of its own
+	} {
+		for _, skip := range []string{"", "1"} {
+			h := newFleetEnv(t)
+			h.env["MASH_SERVER"] = url
+			h.env["MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION"] = skip
+			for _, args := range [][]string{{"status"}, {"status", "--json"}, {"doctor"}} {
+				so, se, _ := h.run(args...)
+				if out := so + se; strings.Contains(out, "FAKE") || strings.Contains(out, "SECRET") || strings.Contains(out, "PW@") {
+					t.Errorf("%s skip=%q %v: %s", url, skip, args, out)
+				}
 			}
 		}
 	}

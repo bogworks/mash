@@ -138,10 +138,10 @@ func runStatus(args []string, g cliframe.Global, env func(string) string, lookup
 	if len(servers) == 0 {
 		return cliframe.ReportFold(stdout, stderr, cliframe.Failf("no server is configured").WithHint(initFix), jsonOut)
 	}
-	for _, s := range servers { // a plain URL without the override is a refusal, not a state of the server
-		if _, _, err := natsauth.RequireTLS(s, cfg.SkipEncryption); err != nil {
-			return cliframe.ReportFold(stdout, stderr, cliframe.Failf("%s", strings.TrimPrefix(err.Error(), "mash: ")), jsonOut)
-		}
+	// A plain URL without the override is a refusal, not a state of the server. The whole list, never one entry: a
+	// piece of a password with a comma in it would be named as a host.
+	if _, _, err := natsauth.RequireTLS(cfg.URL, cfg.SkipEncryption); err != nil {
+		return cliframe.ReportFold(stdout, stderr, cliframe.Failf("%s", strings.TrimPrefix(err.Error(), "mash: ")), jsonOut)
 	}
 	rows := statusRows(cfg, servers, serverStatus)
 	if natsauth.MalformedUserinfo(cfg.URL) { // a server or a reason may be a piece of a password
