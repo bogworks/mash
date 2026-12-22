@@ -56,7 +56,7 @@ This is a documented change in what one slot means. The subject keeps its shape 
 
 ### Security
 
-`mash who` can show a stopped endpoint as online. A registration's signature has no time in it, so another endpoint of the same owner can keep the answer X gave while it ran and send it again after X has stopped. `mash who` then lists X as `online` with no warning, and `mash prompt` sends the prompt and fails with `no reply chunk`. With the permissions mash gives an endpoint, the other endpoint cannot receive X's prompts. It cannot sign as X either, so an answer it makes up itself is refused.
+`mash who` can show a stopped endpoint as online. A registration's signature has no time in it, so another endpoint of the same owner can keep the answer X gave while it ran and send it again after X has stopped. `mash who` then lists X as `online` with no warning, and `mash prompt` sends the prompt and fails with `no reply chunk`. With the permissions mash gives an endpoint, the other endpoint cannot receive X's prompts. It cannot sign as X either, so an answer it makes up itself is refused. An endpoint of another owner can also collect X's answer, but the server does not let it deliver the copy to you. A NATS user you make by hand with broader permissions can do more: if it may subscribe to `agents.prompt.>` and publish to reply inboxes, it can also receive X's prompts and answer them, and `mash prompt` prints that answer. Give every user in the account only the permissions it needs.
 
 ## Service metadata
 
