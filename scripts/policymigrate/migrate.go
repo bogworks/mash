@@ -734,6 +734,10 @@ func (m *Migration) StepRevoke(ctx context.Context, unproved []string) error {
 	for _, a := range left {
 		m.printf("  %-28s not proved: a cutoff, left as it is\n", a)
 	}
+	if len(left) > 0 {
+		m.printf("A running mash serve uses its new credential only at its next connect: restart the\n")
+		m.printf("serve of each endpoint not proved, then run revoke again.\n")
+	}
 	if len(at) > 0 {
 		m.printf("A key revoked before its new credential arrived cannot connect until it does.\n")
 		if err := m.Revoker.RevokeAt(ctx, at); err != nil {

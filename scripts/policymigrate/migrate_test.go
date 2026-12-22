@@ -558,7 +558,7 @@ func TestRevokeOnlyProvedKeysAtIatMinusOne(t *testing.T) {
 		t.Error("an unproved key was revoked")
 	}
 	o := f.out.String()
-	for _, w := range []string{phone, "not proved", "cannot connect until it does"} {
+	for _, w := range []string{phone, "not proved", "cannot connect until it does", "restart the"} {
 		if !strings.Contains(o+r.msg, w) {
 			t.Errorf("output lacks %q:\n%s%s", w, o, r.msg)
 		}
