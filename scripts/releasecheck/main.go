@@ -945,7 +945,7 @@ func checkAssetsRecord(ctx context.Context, o Options, rec *gateRecord) error {
 		return r.result("release " + tag + " assets")
 	}
 	var resp struct {
-		IsDraft bool `json:"isDraft"`
+		IsDraft *bool `json:"isDraft"`
 		Assets  []struct {
 			Name   string `json:"name"`
 			Digest string `json:"digest"`
@@ -954,7 +954,10 @@ func checkAssetsRecord(ctx context.Context, o Options, rec *gateRecord) error {
 	if err := json.Unmarshal(b, &resp); err != nil {
 		return gateError{fmt.Errorf("could not read the release's assets: %w", err)}
 	}
-	if published == resp.IsDraft { // what we built to was chosen by the first read: the two must agree (published.go)
+	if resp.IsDraft == nil { // absent or null says neither: it must not read as published
+		return gateError{fmt.Errorf("could not decide release %s assets: the read of its assets does not say whether it is published (isDraft is absent or null); run it again", tag)}
+	}
+	if published == *resp.IsDraft { // what we built to was chosen by the first read: the two must agree (published.go)
 		return gateError{fmt.Errorf("could not decide release %s assets: the two reads of whether it is published do not agree (the first failed, or it changed during the gate); run it again", tag)}
 	}
 	// The notes: prose first, a compare link, no commit list, no placeholder; judged only above the cutover (notes.go).
@@ -992,9 +995,9 @@ func checkAssetsRecord(ctx context.Context, o Options, rec *gateRecord) error {
 			// A keyless release has none: its SHA256SUMS is an attested subject instead.
 			if r.ok() {
 				if kl {
-					r.step("SHA256SUMS is checked against our builds, and its attestation verifies (keyless: no SHA256SUMS.sig)", signedSums(o, tag, x, resp.IsDraft, true, have, hashes, rec))
+					r.step("SHA256SUMS is checked against our builds, and its attestation verifies (keyless: no SHA256SUMS.sig)", signedSums(o, tag, x, *resp.IsDraft, true, have, hashes, rec))
 				} else {
-					r.step("SHA256SUMS is checked against our builds, and signed by a release signer", signedSums(o, tag, x, resp.IsDraft, false, have, hashes, rec))
+					r.step("SHA256SUMS is checked against our builds, and signed by a release signer", signedSums(o, tag, x, *resp.IsDraft, false, have, hashes, rec))
 				}
 			}
 		}

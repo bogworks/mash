@@ -122,3 +122,31 @@ func TestAssets_aPublishedReleaseTheFirstReadMissedIsNotDecided(t *testing.T) {
 		})
 	}
 }
+
+// The later read must say whether the release is published: an absent or null isDraft is not "published".
+func TestAssets_aLaterReadThatDoesNotSayWhetherItIsPublishedIsNotDecided(t *testing.T) {
+	for name, field := range map[string]string{"absent": ``, "null": `,"isDraft":null`} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			setAssets(t, f, nil)
+			f.attachSig(t, mustSign(t, keyOfFixture(t, f), string(sumsOfFixture(t, f))), false)
+			f.editAssets(t, func(s string) string {
+				out := strings.Replace(s, `,"isDraft":false`, field, 1)
+				if out == s {
+					t.Fatalf("isDraft was not edited: %s", s)
+				}
+				return out
+			})
+			dir := filepath.Dir(f.o.GH)
+			write(t, dir, "gh-first", "#!/bin/sh\ncase \"$*\" in *\"--json isDraft\") echo '{\"isDraft\":false}'; exit 0 ;; esac\nexec \""+f.o.GH+"\" \"$@\"\n")
+			f.o.GH = filepath.Join(dir, "gh-first")
+			if err := os.Chmod(f.o.GH, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			err := checkAssets(context.Background(), f.o)
+			if exitCode(err) != 4 || !strings.Contains(err.Error(), "could not decide") || !strings.Contains(err.Error(), "isDraft is absent or null") {
+				t.Errorf("want exit 4, got %d: %v", exitCode(err), err)
+			}
+		})
+	}
+}

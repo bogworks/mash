@@ -18,6 +18,9 @@ var buildToolchain = Toolchain
 
 var toolchainRE = regexp.MustCompile(`^go1\.[0-9]+(\.[0-9]+)?$`)
 
+// plainNameRE is what a program, GOOS or GOARCH read from a release's commit may be: they become parts of output paths.
+var plainNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
+
 // AsReleased makes builds and Binaries follow what buildGo and checksGo (internal/release/build.go and checks.go at a
 // release's commit) declare, until restore is called. It reads the sources and runs nothing from them. A declaration
 // it cannot read is an error, and then nothing changes. It is not safe for concurrent use: only the gate calls it.
@@ -48,6 +51,11 @@ func AsReleased(buildGo, checksGo []byte) (restore func(), err error) {
 	if err != nil {
 		return nil, fmt.Errorf("no readable Programs: %w", err)
 	}
+	for _, p := range programs {
+		if !plainNameRE.MatchString(p) {
+			return nil, fmt.Errorf("no readable Programs: %q is not a plain name", p)
+		}
+	}
 	list, ok := decl["Targets"].(*ast.CompositeLit)
 	if !ok || len(list.Elts) == 0 {
 		return nil, errors.New("no readable Targets")
@@ -57,6 +65,9 @@ func AsReleased(buildGo, checksGo []byte) (restore func(), err error) {
 		pair, err := stringList(e)
 		if err != nil || len(pair) != 2 {
 			return nil, errors.New("no readable Targets: each must be {GOOS, GOARCH}")
+		}
+		if !plainNameRE.MatchString(pair[0]) || !plainNameRE.MatchString(pair[1]) {
+			return nil, fmt.Errorf("no readable Targets: {%q, %q} are not plain names", pair[0], pair[1])
 		}
 		targets = append(targets, Target{pair[0], pair[1]})
 	}

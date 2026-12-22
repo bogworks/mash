@@ -3,6 +3,7 @@ package release
 import (
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -55,6 +56,29 @@ func TestAsReleasedRefusesWhatItCannotRead(t *testing.T) {
 		if restore, err := AsReleased([]byte(src[0]), []byte(src[1])); err == nil {
 			restore()
 			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+// The names become parts of output paths, so anything but a plain name is refused and nothing changes.
+func TestAsReleasedRefusesNamesThatAreNotPlain(t *testing.T) {
+	want := Binaries()
+	for _, bad := range []string{"..", "a/b", `a\b`, ""} {
+		q := strconv.Quote(bad)
+		for where, d := range map[string][3]string{
+			"program": {q, `"linux"`, `"amd64"`},
+			"GOOS":    {`"mash"`, q, `"amd64"`},
+			"GOARCH":  {`"mash"`, `"linux"`, q},
+		} {
+			build := "package release\nconst Toolchain = \"go1.20.1\"\nvar Programs = []string{\"mash\", " + d[0] + "}\n"
+			checks := "package release\nvar Targets = []Target{{\"linux\", \"arm64\"}, {" + d[1] + ", " + d[2] + "}}\n"
+			if restore, err := AsReleased([]byte(build), []byte(checks)); err == nil {
+				restore()
+				t.Errorf("%s %q: accepted", where, bad)
+			}
+			if !slices.Equal(Binaries(), want) || buildToolchain != Toolchain {
+				t.Fatalf("%s %q: declarations changed", where, bad)
+			}
 		}
 	}
 }
