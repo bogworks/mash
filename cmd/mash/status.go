@@ -151,6 +151,10 @@ func (s *statusSource) sessionNow(noLease bool) *cmds.SessionState {
 	st.HoldsEndpoint = noLease
 	st.Hooks = cur.ep.HookState()
 	st.MainHook = cur.ep.MainHookRan()
+	// only the holder: a shell has no record of a session that lost the endpoint, and the two must agree
+	if noLease && s.notified != nil {
+		st.ChannelNote = channelNote(cur.ep.NoHookSinceWake(s.notified()))
+	}
 	if tr, ok := cur.ep.Traffic(); ok {
 		st.Traffic = trafficState(tr)
 	}
@@ -170,6 +174,15 @@ func channelWrites(n int64, at time.Time) (*int, *string) {
 	s := at.UTC().Format(time.RFC3339)
 	c := int(n)
 	return &c, &s
+}
+
+// channelNote is status's channel_note: the note when no hook has run since the last channel wake, else nil.
+func channelNote(noHook bool) *string {
+	if !noHook {
+		return nil
+	}
+	s := cmds.ChannelNoteNoHook
+	return &s
 }
 
 // trafficState is the endpoint's last-hour figures as status says them.

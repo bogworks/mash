@@ -45,7 +45,9 @@ which contains the usual one. The values are an example.
     "holds_endpoint": true,
     "hooks": "ran",
     "storage": "ok",
-    "channel_writes": 0
+    "channel_writes": 0,
+    "last_channel_write": null,
+    "channel_note": null
   },
   "refused": 0,
   "refused_by_class": {},

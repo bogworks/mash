@@ -306,15 +306,56 @@ func (e *Endpoint) clearHookState() {
 	e.hookRecorded.Store(nil)
 }
 
+// WakeGrace is how long after a channel write the lack of a hook run says nothing: a turn needs a moment to start, and
+// its first hook a moment more.
+const WakeGrace = 30 * time.Second
+
+// noHookSinceWake is whether a channel wake was written, long enough ago, and no hook has run since: neither the main
+// session's nor a subagent's. It says nothing when the hooks are degraded or refused: they are then the known problem.
+// The session and a shell both decide with it, so that they agree.
+func noHookSinceWake(sp spool.Spool, hooks string, writes int64, last, now time.Time) bool {
+	if hooks == HookDegraded || hooks == HookRefused || writes <= 0 || last.IsZero() || now.Sub(last) < WakeGrace {
+		return false
+	}
+	return !sp.HookedSince(last) && !sp.AliveSince(last)
+}
+
+// NoHookSinceWake is noHookSinceWake for this session, whose serve has written writes channel notifications, the last at
+// last. Before the spool is bound it is false: there is no record of hook runs to read.
+func (e *Endpoint) NoHookSinceWake(writes int64, last time.Time) bool {
+	e.hl.mu.Lock()
+	sp, bound := e.hl.sp, e.hl.bound
+	e.hl.mu.Unlock()
+	return bound && noHookSinceWake(sp, e.HookState(), writes, last, time.Now())
+}
+
+// DiskSession is what a shell knows about the session on this machine, all from one read of its serve's record.
+type DiskSession struct {
+	Hooks, Storage string
+	// MainHook is true when a hook of the main session itself has run since the record's Since (what
+	// Endpoint.MainHookRan says in the session).
+	MainHook bool
+	// Scanning is true while serve checks the stored mail before it delivers any (StoredScanRunning).
+	Scanning bool
+	// Traffic is the last hour as of serve's last sample (up to a minute old); nil before there are figures.
+	Traffic *Traffic
+	// ChannelWrites is how many channel notifications serve recorded as written, and LastChannelWrite when the last was
+	// (zero if none). nil when the record has no count (a serve from before it was kept): nothing is known then, which is
+	// not the same as none.
+	ChannelWrites    *int64
+	LastChannelWrite time.Time
+	// NoHookSinceWake is what Endpoint.NoHookSinceWake says in the session.
+	NoHookSinceWake bool
+}
+
 // SessionOnDisk is what mash status at a shell says about the session on this machine whose serve recorded its state in
-// the spool: the hook state and the storage word, which is decided here, by trying the folder. ok is false when no live
-// serve of this machine recorded one (no session, or one that no longer holds the endpoint). The serve's process must
-// still exist: a killed serve leaves its file behind. mainHook is true when a hook of the main session itself has run
-// since the record's Since (what Endpoint.MainHookRan says in the session).
-func SessionOnDisk(sp spool.Spool) (hooks, storage string, mainHook, ok bool) {
+// the spool. The storage word is decided here, by trying the folder. ok is false when no live serve of this machine
+// recorded one (no session, or one that no longer holds the endpoint). The serve's process must still exist: a killed
+// serve leaves its file behind.
+func SessionOnDisk(sp spool.Spool) (DiskSession, bool) {
 	rec, ok := liveRecord(sp)
 	if !ok {
-		return "", "", false, false
+		return DiskSession{}, false
 	}
 	det := HooklessNone
 	switch rec.Hooks {
@@ -323,42 +364,16 @@ func SessionOnDisk(sp spool.Spool) (hooks, storage string, mainHook, ok bool) {
 	case HookSuspected:
 		det = HooklessSuspected
 	}
-	st := StorageOK
+	d := DiskSession{Hooks: hookStateOf(sp, rec.Since, det), Storage: StorageOK, MainHook: sp.HookedSince(rec.Since),
+		Scanning: rec.Scanning, Traffic: rec.Traffic, ChannelWrites: rec.ChannelWrites}
 	if !sp.Writable() {
-		st = StorageFailing
+		d.Storage = StorageFailing
 	}
-	return hookStateOf(sp, rec.Since, det), st, sp.HookedSince(rec.Since), true
-}
-
-// TrafficOnDisk is, at a shell, the traffic of the last hour that the live serve of this machine's session recorded at its
-// last sample (up to a minute old). ok is false when there is no such serve or it has no figures yet.
-func TrafficOnDisk(sp spool.Spool) (Traffic, bool) {
-	rec, ok := liveRecord(sp)
-	if !ok || rec.Traffic == nil {
-		return Traffic{}, false
+	if rec.ChannelWrites != nil && rec.LastChannelWrite != nil {
+		d.LastChannelWrite = rec.LastChannelWrite.UTC()
+		d.NoHookSinceWake = noHookSinceWake(sp, d.Hooks, *rec.ChannelWrites, d.LastChannelWrite, time.Now())
 	}
-	return *rec.Traffic, true
-}
-
-// ChannelWritesOnDisk is, at a shell, how many channel notifications the live serve of this machine's session recorded as
-// written, and when the last was (zero if none). ok is false when there is no such serve, or its record has no count (a
-// serve from before the count was kept): then nothing is known, which is not the same as none.
-func ChannelWritesOnDisk(sp spool.Spool) (n int64, last time.Time, ok bool) {
-	rec, ok := liveRecord(sp)
-	if !ok || rec.ChannelWrites == nil {
-		return 0, time.Time{}, false
-	}
-	if rec.LastChannelWrite != nil {
-		last = rec.LastChannelWrite.UTC()
-	}
-	return *rec.ChannelWrites, last, true
-}
-
-// ScanOnDisk is true at a shell when the live serve of this machine's session says it is checking the stored mail
-// (StoredScanRunning), from what it recorded in the spool.
-func ScanOnDisk(sp spool.Spool) bool {
-	rec, ok := liveRecord(sp)
-	return ok && rec.Scanning
+	return d, true
 }
 
 // DirAccessible is whether this process can write to dir and search it (a directory it cannot search cannot take a new entry), by asking the system without writing anything (the hook record

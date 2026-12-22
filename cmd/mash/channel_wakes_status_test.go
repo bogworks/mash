@@ -6,24 +6,41 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/bogworks/mash/internal/cmdcore/cmds"
+	"github.com/bogworks/mash/internal/endpoint"
 )
 
 var channelWakesRow = regexp.MustCompile(`(?m)^channel wakes sent: (none since this session started|\d+, last \d{4}-\d\d-\d\d \d\d:\d\d UTC)$`)
 
-// shellChannel is channel_writes and last_channel_write of the session object of status --detail --json at the shell.
+// shellChannel is channel_writes and last_channel_write of the session object of status --detail --json at the shell
+// ("" for a null time). Both fields, and channel_note, must be there.
 func shellChannel(t *testing.T, w *world) (int, string) {
 	t.Helper()
 	out, _ := w.cli(t, "a", "status", "--detail", "--json")
 	var m struct {
-		Session struct {
-			Writes int    `json:"channel_writes"`
-			Last   string `json:"last_channel_write"`
-		} `json:"session"`
+		Session map[string]json.RawMessage `json:"session"`
 	}
 	if err := json.Unmarshal([]byte(out), &m); err != nil {
 		t.Fatalf("status --detail --json: %q: %v", out, err)
 	}
-	return m.Session.Writes, m.Session.Last
+	for _, k := range []string{"channel_writes", "last_channel_write", "channel_note"} {
+		if _, ok := m.Session[k]; !ok {
+			t.Fatalf("no %s in %s", k, out)
+		}
+	}
+	var n *int
+	var last *string
+	if err := json.Unmarshal(m.Session["channel_writes"], &n); err != nil || n == nil {
+		t.Fatalf("channel_writes: %s (%v)", out, err)
+	}
+	if err := json.Unmarshal(m.Session["last_channel_write"], &last); err != nil {
+		t.Fatalf("last_channel_write: %s (%v)", out, err)
+	}
+	if last == nil {
+		return *n, ""
+	}
+	return *n, *last
 }
 
 // Before serve writes a channel notification the tool and the shell say none; after one, both say a count with the time, and
@@ -71,5 +88,44 @@ func TestStatusDetailChannelWritesInSessionAndAtShell(t *testing.T) {
 	}
 	if doc, _ := w.cli(t, "a", "doctor"); !regexp.MustCompile(`(?m)^channel +ok +wakes sent: [1-9][0-9]*, last `).MatchString(doc) {
 		t.Errorf("doctor: %s", doc)
+	}
+}
+
+// A wake the shell reads from the record, older than the grace with no hook after it, is named by status --detail and
+// doctor at the shell; a hook run ends it. The record's time is set, so nothing waits.
+func TestChannelNoteAtShell(t *testing.T) {
+	w, s := hooklessWorld(t, time.Hour)
+	sp := spoolFor(w, "a")
+	var rec map[string]any
+	eventually(t, 10*time.Second, "serve records its state", func() bool {
+		b, ok := sp.HookState()
+		rec = nil // Unmarshal keeps a map's old keys
+		return ok && json.Unmarshal(b, &rec) == nil && rec["channel_writes"] != nil && rec["scanning"] == nil
+	})
+	// serve rewrites the record only when what it records changes, and nothing does here
+	rec["channel_writes"], rec["last_channel_write"] = 1, time.Now().Add(-2*endpoint.WakeGrace).UTC()
+	b, err := json.Marshal(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sp.NoteHookState(b); err != nil {
+		t.Fatal(err)
+	}
+	out, code := w.cli(t, "a", "status", "--detail")
+	if code != 0 || !strings.Contains(out, "\n"+strings.Replace(cmds.ChannelNoteNoHook, "; see ", "\nsee ", 1)+"\n") {
+		t.Errorf("status: %d %s", code, out)
+	}
+	if doc, _ := w.cli(t, "a", "doctor"); !regexp.MustCompile(`(?m)^channel +ok +wakes sent: 1, last .*\n +no hook has run since;\n +check the channel flag and the sign-in in /status\n +see "An idle session is not woken" in docs/troubleshooting\.md$`).MatchString(doc) {
+		t.Errorf("doctor: %s", doc)
+	}
+	// the session has written no wake of its own, so its tool says nothing
+	if tool := resultText(s.call(t, 40, "status", `{"detail":true}`)); strings.Contains(tool, "no hook has run since") {
+		t.Errorf("tool: %s", tool)
+	}
+	if err := sp.Touch(); err != nil {
+		t.Fatal(err)
+	}
+	if out, _ := w.cli(t, "a", "status", "--detail"); strings.Contains(out, "no hook has run since") {
+		t.Errorf("after a hook: %s", out)
 	}
 }
