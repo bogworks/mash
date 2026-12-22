@@ -7,6 +7,7 @@
 package credswap
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -75,8 +76,9 @@ var clockSkew = 5 * time.Minute
 var lockWait = 10 * time.Second
 
 // lockFile takes an exclusive advisory lock on "<path>.lock", which is created 0600 if missing and never removed. It
-// polls without blocking, so a stuck holder costs lockWait and no more. The returned func releases the lock.
-func lockFile(path string) (func(), error) {
+// polls without blocking, so a stuck holder costs lockWait and no more, and less when ctx is done first: the wait ends
+// then with the same ErrLockTimeout, a transient failure. The returned func releases the lock.
+func lockFile(ctx context.Context, path string) (func(), error) {
 	f, err := os.OpenFile(path+".lock", os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("credswap: %w", err)
@@ -91,11 +93,14 @@ func lockFile(path string) (func(), error) {
 			f.Close()
 			return nil, fmt.Errorf("credswap: %w", err)
 		}
-		if time.Now().After(deadline) {
+		if time.Now().After(deadline) || ctx.Err() != nil {
 			f.Close()
 			return nil, fail(ErrLockTimeout, "%s.lock is held by another writer; nothing was written", path)
 		}
-		time.Sleep(10 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+		case <-time.After(10 * time.Millisecond):
+		}
 	}
 }
 
@@ -232,10 +237,16 @@ func claimsOf(current []byte) (*jwt.UserClaims, error) {
 // best-effort check that narrows, but cannot close, the window for it, so such a writer can still be overwritten. If
 // path is a symlink, Swap resolves it once after taking the lock and replaces the file it points to, not the link; it
 // then also takes "<resolved>.lock", so every alias of one file contends on that file's lock. A failed check, a changed
-// file or a lock held too long replaces nothing. The file is read as the rest of mash reads creds
+// file or a lock held too long (lockWait, or ctx done first, in SwapContext) replaces nothing. The file is read as the rest of mash reads creds
 // (config.ReadCredsFile): a regular file, not readable by other users.
 func Swap(path, delivered string, want Want) error {
-	unlock, err := lockFile(path)
+	return SwapContext(context.Background(), path, delivered, want)
+}
+
+// SwapContext is Swap with a context: a wait for either lock (the supplied path's, then the resolved file's, both under
+// ctx) ends when ctx is done, as ErrLockTimeout, so a caller with a deadline is not held up for lockWait per lock.
+func SwapContext(ctx context.Context, path, delivered string, want Want) error {
+	unlock, err := lockFile(ctx, path)
 	if err != nil {
 		return err
 	}
@@ -248,7 +259,7 @@ func Swap(path, delivered string, want Want) error {
 	if path != supplied {
 		// The supplied path's lock first, then the resolved file's. A swap through the target alone takes only the
 		// resolved lock, so this order cannot deadlock.
-		unlockResolved, err := lockFile(path)
+		unlockResolved, err := lockFile(ctx, path)
 		if err != nil {
 			return err
 		}
