@@ -297,6 +297,9 @@ func (r *renewRun) look(ctx context.Context) (renewSeen, error) {
 	if st.Suspended {
 		return s, r.refuse("%s is suspended and takes no mail", addr).WithHint("mashctl endpoint resume " + addr.String())
 	}
+	if st.NoInbox {
+		return s, noInboxFail(addr)
+	}
 	rec, found, err := r.adm.IssuedByKey(ctx, pub)
 	if err != nil {
 		return s, epErrOf(addr, "server", admin.RewordUnavailable(err.Error()))

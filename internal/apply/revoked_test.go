@@ -205,3 +205,58 @@ func TestKeyRevocationNamesTheServerSilentInTheLookup(t *testing.T) {
 		}
 	}
 }
+
+// revocationsRead is KeyRevocation of a user key over two stored copies, each with the given entries (by key, or
+// jwt.All), and no server that has loaded the account.
+func revocationsRead(t *testing.T, one, two func(u string) map[string]int64) KeyRevocationTimes {
+	t.Helper()
+	ks, fk := setup(t)
+	op, _, _ := ks.Operator()
+	_, apub, _ := ks.Account()
+	u := userKey(t)
+	for _, entries := range []func(string) map[string]int64{one, two} {
+		ac := jwt.NewAccountClaims(apub)
+		ac.Revocations = jwt.RevocationList{}
+		for k, at := range entries(u) {
+			ac.Revocations.Revoke(k, time.Unix(at, 0))
+		}
+		tok, err := ac.Encode(op)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fk.all = append(fk.all, tok)
+	}
+	fk.servers = ServerSet{Names: []string{"s1", "s2"}, Expected: 2}
+	got, err := KeyRevocation(context.Background(), RevokeParams{Keys: ks, Resolver: fk, Servers: 2}, u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+func TestKeyRevocationCountsTheAccountWideEntry(t *testing.T) {
+	all := func(string) map[string]int64 { return map[string]int64{jwt.All: 1_700_000_000} }
+	got := revocationsRead(t, all, all)
+	if !got.Any || !got.All || got.Latest.Unix() != 1_700_000_000 || got.Earliest.Unix() != 1_700_000_000 {
+		t.Fatalf("%+v", got)
+	}
+}
+
+func TestKeyRevocationTakesTheLaterOfTheKeyAndAccountWideEntries(t *testing.T) {
+	for name, at := range map[string][2]int64{"account-wide later": {100, 500}, "key later": {500, 100}} {
+		both := func(u string) map[string]int64 { return map[string]int64{u: at[0], jwt.All: at[1]} }
+		got := revocationsRead(t, both, both)
+		if !got.All || got.Latest.Unix() != 500 || got.Earliest.Unix() != 500 {
+			t.Errorf("%s: %+v", name, got)
+		}
+	}
+}
+
+func TestKeyRevocationAccountWideOnOneServer(t *testing.T) {
+	all := func(string) map[string]int64 { return map[string]int64{jwt.All: 1_700_000_000} }
+	none := func(string) map[string]int64 { return nil }
+	got := revocationsRead(t, all, none)
+	if !got.Any || got.All || got.Latest.Unix() != 1_700_000_000 || !got.Earliest.IsZero() {
+		t.Fatalf("%+v", got)
+	}
+}

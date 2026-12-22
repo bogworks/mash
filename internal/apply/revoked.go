@@ -184,7 +184,9 @@ func appliedClaims(ctx context.Context, p RevokeParams, read accountRead) ([]*jw
 	return out, nil
 }
 
-// KeyRevocationTimes is what the servers' copies of the account JWT say about the revocation of one user key.
+// KeyRevocationTimes is what the servers' copies of the account JWT say about the revocation of one user key. A copy
+// names the key when it has an entry for the key or an account-wide one (jwt.All), and revokes it at the later of the
+// two, as the server does.
 type KeyRevocationTimes struct {
 	// Latest is the latest time any copy revokes the key at; a user JWT of the key issued at or before it is refused by
 	// the server holding that copy. Zero when no copy names the key.
@@ -198,7 +200,8 @@ type KeyRevocationTimes struct {
 
 // KeyRevocation reports how the servers' copies of the account JWT, stored and applied, revoke the user public key pub.
 // It reads the stored copies as KeyRevoked does and the applied records as appliedClaims does, and refuses to answer
-// unless it has seen every server. A server may apply a record other than the one it stores.
+// unless it has seen every server. A server may apply a record other than the one it stores. Unlike KeyRevoked, it
+// counts an account-wide entry, so the times must be compared with the issue time of the JWT in question.
 func KeyRevocation(ctx context.Context, p RevokeParams, pub string) (KeyRevocationTimes, error) {
 	read, err := storedClaims(ctx, p)
 	var short *shortLookupError
@@ -216,7 +219,7 @@ func KeyRevocation(ctx context.Context, p RevokeParams, pub string) (KeyRevocati
 	var out KeyRevocationTimes
 	named := 0
 	for _, c := range copies {
-		t, ok := c.Revocations[pub]
+		t, ok := revocationOf(c, pub)
 		if !ok {
 			continue
 		}
@@ -235,4 +238,14 @@ func KeyRevocation(ctx context.Context, p RevokeParams, pub string) (KeyRevocati
 		out.Earliest = time.Time{}
 	}
 	return out, nil
+}
+
+// revocationOf is the time c revokes the user key pub at: the later of the key's own entry and the account-wide one.
+// false when c has neither.
+func revocationOf(c *jwt.AccountClaims, pub string) (int64, bool) {
+	t, ok := c.Revocations[pub]
+	if all, has := c.Revocations[jwt.All]; has && (!ok || all > t) {
+		return all, true
+	}
+	return t, ok
 }
