@@ -33,8 +33,6 @@ type fakeWorld struct {
 	keyless         bool   // the tag is at or above the cutover: its tag is pushed by the minting service
 	downloadsErr    error  // what VerifyLatestDownloads says
 	macosErr        error  // what MacOSGate says
-	macosErrOnCall  int    // > 0: MacOSGate says macosErr only on this call (1-based); 0: on every call
-	macosCalls      int
 }
 
 func newFake() *fakeWorld { return &fakeWorld{release: relNone, now: time.Unix(1000, 0)} }
@@ -57,10 +55,6 @@ func (f *fakeWorld) WorkflowFailed(tag string) (bool, error) {
 }
 func (f *fakeWorld) MacOSGate(tag, commit string) error {
 	f.calls = append(f.calls, "macos")
-	f.macosCalls++
-	if f.macosErrOnCall > 0 && f.macosCalls != f.macosErrOnCall {
-		return nil
-	}
 	return f.macosErr
 }
 func (f *fakeWorld) PreTag() error { f.calls = append(f.calls, "pretag"); return f.preErr }
@@ -865,7 +859,7 @@ func TestPublish_macOSGateHoldsThePublish(t *testing.T) {
 			t.Fatalf("err = %v, want a failure (exit 4)", err)
 		}
 	})
-	t.Run("success: publishes, the macOS check first", func(t *testing.T) {
+	t.Run("success: publishes, the macOS check before the assets gate", func(t *testing.T) {
 		f := newFake()
 		f.tagAt, f.release = "abc", relDraft
 		if err := run(f); err != nil {
@@ -882,40 +876,6 @@ func TestPublish_macOSGateHoldsThePublish(t *testing.T) {
 		}
 		if m < 0 || a < 0 || m > a {
 			t.Errorf("macos at %d, assets at %d: %v", m, a, f.calls)
-		}
-		lm, p := -1, -1
-		for i, c := range f.calls {
-			if c == "macos" {
-				lm = i
-			}
-			if c == "publish" {
-				p = i
-			}
-		}
-		if lm < a || p < 0 || lm > p {
-			t.Errorf("last macos at %d, assets at %d, publish at %d: %v", lm, a, p, f.calls)
-		}
-	})
-	t.Run("turned red during the gates: not published", func(t *testing.T) {
-		f := newFake()
-		f.tagAt, f.release = "abc", relDraft
-		f.macosErr, f.macosErrOnCall = errors.New("refused: test (macos) ended \"failure\""), 2
-		err := run(f)
-		var g gateError
-		if err == nil || errors.As(err, &g) || !strings.Contains(err.Error(), "test (macos)") {
-			t.Fatalf("err = %v, want the macOS refusal", err)
-		}
-		sawAssets := false
-		for _, c := range f.calls {
-			if c == "assets" {
-				sawAssets = true
-			}
-			if c == "publish" {
-				t.Fatalf("published after the macOS check turned red: %v", f.calls)
-			}
-		}
-		if !sawAssets {
-			t.Errorf("assets gate did not run: %v", f.calls)
 		}
 	})
 }
@@ -1020,5 +980,24 @@ esac
 	r := realWorld{ctx: context.Background(), o: Options{GH: gh, GHRepo: "bogworks/mash"}}
 	if err := r.MacOSGate("v1.2.3", "aaaa111"); err != nil {
 		t.Fatalf("the push run passed, but: %v", err)
+	}
+}
+
+// test (macos) may turn red while the publish checks run (a rerun): Publish reads it last, just before the release edit.
+func TestPublish_realWorldReadsMacOSAfterTheAttestationsJustBeforePublishing(t *testing.T) {
+	f := signedDraft(t)
+	f.listLatest()
+	write(t, f.ghDir(), "jobs.json", `{"jobs":[{"name":"test (macos)","status":"completed","conclusion":"failure"}]}`)
+	before := len(f.ghLog())
+	err := f.publish()
+	if err == nil || exitCode(err) != 3 || !strings.Contains(err.Error(), "test (macos)") {
+		t.Fatalf("err = %v (exit %d), want the macOS refusal", err, exitCode(err))
+	}
+	log := f.ghLog()[before:]
+	if strings.Contains(log, "release edit") {
+		t.Fatalf("published after the macOS check turned red:\n%s", log)
+	}
+	if a, m := strings.LastIndex(log, "attestation verify"), strings.Index(log, "run list"); a < 0 || m < a {
+		t.Errorf("want the run read after the last attestation check:\n%s", log)
 	}
 }
