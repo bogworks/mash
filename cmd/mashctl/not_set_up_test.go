@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -132,9 +133,17 @@ func TestConfigWithoutServer(t *testing.T) {
 		}
 		within80(t, strings.Join(c.args, " "), errb)
 	}
-	_, errb, code := runIn(env, "status")
-	if errb != "error: no server is configured\nhint: "+setupFix+"\n" || code != 1 {
-		t.Errorf("status: %d %q", code, errb)
+	// status says the same as every other verb: there is no configured server it could have a word of its own for
+	out, errb, code := runIn(env, "status")
+	if out != "" || errb != line+"\nhint: mashctl doctor\n" || code != 1 {
+		t.Errorf("status: %d %q %q", code, out, errb)
+	}
+	within80(t, "status", errb)
+	out, errb, code = runIn(env, "status", "--json")
+	var j struct{ Error, Hint string }
+	if err := json.Unmarshal([]byte(out), &j); err != nil || errb != "" || code != 1 ||
+		j.Error != `no server is configured: set MASH_SERVER, or "servers" in config.json` || j.Hint != "mashctl doctor" {
+		t.Errorf("status --json: %d %q %q", code, out, errb)
 	}
 }
 
@@ -217,10 +226,19 @@ func TestCreateOtherOwnerLine(t *testing.T) {
 	if code != 0 || !strings.HasPrefix(out, "Reissued credentials for "+same.String()+"\n") {
 		t.Fatalf("reissue same owner: %d %q", code, out)
 	}
-	// --json is unchanged: the address and nothing about the default owner
-	out, _, code = h.run("endpoint", "create", "other.demo.fay", "--json")
-	if code != 0 || strings.Contains(out, "default") {
-		t.Fatalf("json: %d %q", code, out)
+	// --json is unchanged: the address and the same fields, nothing about the default owner
+	out, errb, code = h.run("endpoint", "create", "other.demo.fay", "--json")
+	var j map[string]any
+	if err := json.Unmarshal([]byte(out), &j); err != nil || code != 0 {
+		t.Fatalf("json: %d %v %q %q", code, err, out, errb)
+	}
+	var fields []string
+	for k := range j {
+		fields = append(fields, k)
+	}
+	sort.Strings(fields)
+	if got := strings.Join(fields, " "); got != "address creds dry_run installed_here join_file" || j["address"] != "other.demo.fay" {
+		t.Fatalf("json: fields %q, address %v: %q", got, j["address"], out)
 	}
 }
 

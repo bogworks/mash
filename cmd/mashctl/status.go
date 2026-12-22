@@ -156,7 +156,7 @@ func runStatus(args []string, g cliframe.Global, env func(string) string, lookup
 	if err != nil {
 		return cliframe.ReportFold(stdout, stderr, failErr(err), jsonOut)
 	}
-	if notSetUp(cfg) {
+	if cfg.URL == "" { // not set up, or set up part way with no server: the words of every other verb
 		return cliframe.ReportFold(stdout, stderr, notSetUpErr(cfg, false), jsonOut)
 	}
 	var servers []string
