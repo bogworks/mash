@@ -130,3 +130,33 @@ func TestLimitsHelpWithABadEndpoint(t *testing.T) {
 		}
 	}
 }
+
+// The hint names the verb typed, with global options written between the group and its verb (codex Low on #2532).
+func TestBadEndpointHintNamesTheVerbPastGlobalOptions(t *testing.T) {
+	for in, want := range map[string]string{
+		"limits --json show --endpoint bob":           "mashctl limits show --help",
+		"limits --json --json apply --endpoint bob":   "mashctl limits apply --help",
+		"limits --endpoint bob --json show":           "mashctl limits show --help",
+		"--json limits --json show --endpoint=bob":    "mashctl limits show --help",
+		"limits --json --endpoint bob --detail apply": "mashctl limits apply --help",
+	} {
+		d := t.TempDir()
+		env := map[string]string{"HOME": d, "MASH_CONFIG_DIR": d}
+		var out, errb bytes.Buffer
+		code := runEnv(strings.Fields(in), func(k string) string { return env[k] }, &out, &errb)
+		if got := out.String() + errb.String(); code != 2 || !strings.Contains(got, "is not an endpoint address") || !strings.Contains(got, want) {
+			t.Errorf("%s: exit %d, %q, want hint %q", in, code, got, want)
+		}
+	}
+	// the same for a global option left without its value, where the arguments are as typed
+	for in, want := range map[string]string{
+		"limits --server status show --creds": "mashctl limits show --help",
+		"endpoint --json show --creds":        "mashctl endpoint show --help",
+		"limits --detail --server=x --ca":     "mashctl limits --help",
+		"endpoint --no-color --config-dir":    "mashctl endpoint --help",
+	} {
+		if got := verbHint(strings.Fields(in)); got != want {
+			t.Errorf("verbHint(%s) = %q, want %q", in, got, want)
+		}
+	}
+}

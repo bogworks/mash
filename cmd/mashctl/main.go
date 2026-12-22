@@ -167,8 +167,15 @@ func verbHint(args []string) string {
 			continue
 		}
 		words := a
-		if i+1 < len(args) {
-			next := args[i+1]
+		j := i + 1
+		for j < len(args) && strings.HasPrefix(args[j], "-") { // global options between the group and its verb
+			if globalTakesValue(args[j]) && j+1 < len(args) && !strings.HasPrefix(args[j+1], "-") {
+				j++
+			}
+			j++
+		}
+		if j < len(args) {
+			next := args[j]
 			if a == "limits" && (next == "show" || next == "apply") || a == "endpoint" && isEndpointVerb(next) {
 				words += " " + next
 			}
