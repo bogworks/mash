@@ -57,15 +57,18 @@ It uses the setup script's server as it is: `mashctl endpoint renew` needs no op
 scenario checks that none exists in either home. Four endpoints are made the contract's way: alice (the sender), bob (runs `mash serve`), carol
 (offline) and dave (only ever runs `mash inbox`).
 
-1. Online: bob's serve is live and alice has mailed him. `mashctl endpoint renew alice.dev.bob` exits 0 and says `Renewed`; bob's creds file
+1. Online: bob's serve is live and alice has mailed him. The harness holds the lock his serve takes to swap its creds file, then starts
+   `mashctl endpoint renew alice.dev.bob`: with the delivery there and not in use, the old creds stay accepted for 40 s (longer than a revocation takes). Once the lock is let go, renew
+   exits 0 and says `Renewed`; bob's creds file
    holds a JWT for the same key (and the same seed) with a newer iat, his serve reports taking it and keeps running, a connection with the new creds is
    accepted, the old creds are refused by the server, and a message bob sends after the swap is `[verified]` at alice.
 2. Offline: a renewal with `--wait 3s` exits 1 saying the endpoint was not seen using the new credential and that nothing was cancelled; the
    creds file and the old credential are untouched. When carol's serve next connects it takes the credential; the old credential is still accepted (used, not yet proved);
-   a second run proves it, cancels the old one, and the old creds are refused.
+   a second run finishes the first (`--json`: `signed` false, the first run's iat; the installed credential unchanged): it proves it, cancels the old
+   one, and the old creds are refused.
 3. Inbox only: the same for dave, who takes the credential on `mash inbox`; the second run is proved by commands of dave's that run back to back while renew waits.
 4. Wrong and forged deliveries (AT-023), on each of the three paths. Four crafted deliveries are published to the endpoint's mail subject with the
-   admin creds, each otherwise as good as a real renewal: a credential for another endpoint, for another account, with a bad signature, and for a
+   admin creds, each otherwise as good as a real renewal: a credential named for another endpoint, for another account, with a bad signature, and for a
    public key that is not the local seed's. Each is reported refused for its own reason; the creds file is byte-identical, the endpoint still connects,
    and the old credential is still accepted (nothing was cancelled).
 5. Order: the old credential is accepted before the proof (before any renewal, after a run that was not proved, and after the endpoint took the new one)

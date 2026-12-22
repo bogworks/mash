@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/nats-io/jwt/v2"
@@ -39,6 +41,19 @@ const (
 	tookText = "mash took a new credential for this endpoint"
 	// refusedMark ends every report line of a refused delivery.
 	refusedMark = "nothing was replaced"
+	// heldText and lockedText are both in the line serve logs for a delivery it could not swap in because another
+	// writer holds the creds lock.
+	heldText   = "a credential delivery could not be handled and will be retried"
+	lockedText = "locked by another writer"
+
+	// renewAllowance is what a run of renew may take besides its --wait: 30 s for the reads, the signing and the send,
+	// and the 90 s that each of the revocation and the read-back has (cmd/mashctl).
+	renewAllowance = 30*time.Second + 2*90*time.Second
+
+	// heldWindow is how long the old credential must stay accepted while the delivery waits for bob's held-off swap. A
+	// revocation is not at once: on this server a whole run of one takes about 25 s, so one look right after the delivery
+	// would pass a renew that revoked before the proof.
+	heldWindow = 40 * time.Second
 )
 
 // forgedCredential is one crafted delivery of AT-023's wrong and forged cases: a JWT that is otherwise as good as a real
@@ -56,7 +71,7 @@ type credTarget struct {
 }
 
 // forgedCredentials makes the four crafted deliveries for the endpoint self: a credential for another endpoint (other's
-// name and key), one for another account (signed by an account key of its own), one whose signature is bad, and one
+// name, self's key), one for another account (signed by an account key of its own), one whose signature is bad, and one
 // whose public key does not match self's seed. Each is signed by acct, the account key that signs the endpoint's real
 // credentials, except the other-account one. The iat is the time of the call.
 func forgedCredentials(acct nkeys.KeyPair, self, other credTarget) ([]forgedCredential, error) {
@@ -88,7 +103,7 @@ func forgedCredentials(acct nkeys.KeyPair, self, other credTarget) ([]forgedCred
 		pub     string
 		edit    func(string) string
 	}{
-		{"another endpoint", "is not named for this endpoint's address", acct, other.Address, other.Pub, nil},
+		{"another endpoint", "is not named for this endpoint's address", acct, other.Address, self.Pub, nil},
 		{"another account", "is for a different account", foreign, self.Address, self.Pub, nil},
 		{"bad signature", "signature or issuer is not valid", acct, self.Address, self.Pub, corruptSignature},
 		{"key not the local seed's", "is for a different key than this endpoint's seed", acct, self.Address, other.Pub, nil},
@@ -159,12 +174,13 @@ func sameKeyNewer(before, after credsState) bool {
 	return after.Key == before.Key && after.Seed == before.Seed && after.Key == after.Seed && after.Name == before.Name && after.Iat > before.Iat
 }
 
-// policyFiles lists, relative to root, every regular file or directory whose name has "policy" in it.
-func policyFiles(root string) []string {
+// policyFiles lists, relative to root, every regular file or directory whose name has "policy" in it. An error means
+// the tree was not all read, so an empty list proves nothing.
+func policyFiles(root string) ([]string, error) {
 	var out []string
-	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
-			return nil
+			return err
 		}
 		if strings.Contains(strings.ToLower(d.Name()), "policy") {
 			rel, _ := filepath.Rel(root, p)
@@ -172,7 +188,43 @@ func policyFiles(root string) []string {
 		}
 		return nil
 	})
-	return out
+	return out, err
+}
+
+// holdCredsLock takes the lock a swap of the creds file at creds takes ("<creds>.lock", internal/credswap), so a serve
+// that has a delivery cannot install it until release is called. release may be called more than once.
+func holdCredsLock(creds string) (release func(), err error) {
+	f, err := os.OpenFile(creds+".lock", os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return sync.OnceFunc(func() { f.Close() }), nil // closing drops the lock
+}
+
+// heldOff says whether a serve's log shows a delivery it could not swap in because the creds lock is held.
+func heldOff(log string) bool {
+	for _, l := range strings.Split(log, "\n") {
+		if strings.Contains(l, heldText) && strings.Contains(l, lockedText) {
+			return true
+		}
+	}
+	return false
+}
+
+// finishedFirst says whether out, the --json answer of a run of renew, finishes the renewal whose credential was issued
+// at iat: nothing was signed again, and it is proved and the old credential cancelled.
+func finishedFirst(out string, iat int64) bool {
+	var j struct {
+		Iat       *int64  `json:"iat"`
+		Signed    *bool   `json:"signed"`
+		Proved    bool    `json:"proved"`
+		RevokedAt *string `json:"revoked_at"`
+	}
+	return json.Unmarshal([]byte(out), &j) == nil && j.Signed != nil && !*j.Signed && j.Iat != nil && *j.Iat == iat && j.Proved && j.RevokedAt != nil
 }
 
 // isAuthViolation says whether err is the server refusing the credentials, not a failure to reach it.
@@ -215,6 +267,20 @@ func (s *at26) refusedWithin(creds string, d time.Duration) (bool, string) {
 		if time.Now().After(end) {
 			return false, "last answer: " + errDetail(err) + "(nil means accepted)"
 		}
+	}
+}
+
+// acceptedFor connects with creds once a second for d and says whether the server accepted every connection.
+func (s *at26) acceptedFor(creds string, d time.Duration) (bool, string) {
+	start := time.Now()
+	for {
+		if err := s.connect(creds); err != nil {
+			return false, "after " + time.Since(start).Round(time.Second).String() + ": " + errDetail(err)
+		}
+		if time.Since(start) >= d {
+			return true, ""
+		}
+		time.Sleep(time.Second)
 	}
 }
 
@@ -312,14 +378,24 @@ func (s *at26) sessionRefusals(p *Proc, n int) string {
 	return p.Stderr()
 }
 
-// renew runs mashctl endpoint renew for who from the mashctl host.
-func (s *at26) renew(label, who string, wait string) Result {
-	return s.a.Ctl(label, s.ha, s.a.Conn(), "endpoint", "renew", who, "--wait", wait)
+// renew runs mashctl endpoint renew for who from the mashctl host, with a command limit above its --wait.
+func (s *at26) renew(label, who string, wait time.Duration, more ...string) Result {
+	args := append([]string{"endpoint", "renew", who, "--wait", strconv.Itoa(int(wait/time.Second)) + "s"}, more...)
+	return s.a.CtlWithin(wait+renewAllowance, label, s.ha, s.a.Conn(), args...)
 }
 
 // renewDone records the checks of a renewal that finished: exit 0, "Renewed".
 func (s *at26) renewDone(name string, r Result) bool {
 	return s.a.C.Check(name+": mashctl endpoint renew exits 0 and says Renewed", r.Code == 0 && strings.Contains(r.Stdout, "Renewed"), exitDetail(r)+"; "+snip(grepLine(r.Text(), "Renewed")))
+}
+
+// renewFinished records the checks of a second run that finished the first one: taken is the creds file at path as the
+// endpoint left it after taking the first run's credential. r ran with --json.
+func (s *at26) renewFinished(name string, r Result, path string, taken credsState) {
+	s.a.C.Check(name+": mashctl endpoint renew exits 0 and finishes the first run (--json: signed=false, the first run's iat, proved, the old credential cancelled)",
+		r.Code == 0 && finishedFirst(r.Stdout, taken.Iat), exitDetail(r)+"; "+snip(r.Stdout))
+	now, err := readCredsState(path)
+	s.a.C.Check(name+": the second run leaves the installed credential unchanged (same digest)", err == nil && now.Sum == taken.Sum, errDetail(err))
 }
 
 // renewNotProved records the checks of a renewal that waited and did not see the endpoint use the new credential.
@@ -339,8 +415,8 @@ var AT026 = Scenario{
 		"alice.dev.carol (offline) and alice.dev.dave (runs only mash inbox), each made the contract's way on an endpoint machine apart from the mashctl host. " +
 		"AT-023's wrong and forged cases are published to each path with the admin creds (a credential for another endpoint, for another account, with a bad signature, and for a key that is not the local seed's): " +
 		"the creds file stays byte-identical, the endpoint still connects, the old credential is still accepted. " +
-		"Then mashctl endpoint renew: online, the serve swaps and reconnects, the old credential is refused after the proof and not before, and the endpoint's next message is still [verified] at alice; " +
-		"offline, a short wait is not proved and cancels nothing, the credential is taken at the endpoint's next connect, and a second run proves and cancels; " +
+		"Then mashctl endpoint renew: online, with the serve's swap held off the delivered credential is not in use and the old one is still accepted; let go, the serve swaps and reconnects, the old credential is refused after the proof, and the endpoint's next message is still [verified] at alice; " +
+		"offline, a short wait is not proved and cancels nothing, the credential is taken at the endpoint's next connect, and a second run signs nothing, proves and cancels; " +
 		"inbox only, the same through mash inbox.",
 	Body: func(a *AT) { a.at026() },
 }
@@ -369,10 +445,12 @@ func (a *AT) at026() {
 	}
 	// no policy file anywhere in the run's configuration (the contract: AT-026 runs with no policy file)
 	var found []string
+	var walkErr error
 	for _, h := range []Home{ha, he} {
-		found = append(found, policyFiles(h.Config)...)
+		f, err := policyFiles(h.Config)
+		found, walkErr = append(found, f...), errors.Join(walkErr, err)
 	}
-	a.C.Check("no policy file exists in the run's configuration (the mashctl host or the endpoint machine)", len(found) == 0, strings.Join(found, ", "))
+	a.C.Check("no policy file exists in the run's configuration (the mashctl host or the endpoint machine)", walkErr == nil && len(found) == 0, strings.Join(found, ", ")+" "+errDetail(walkErr))
 
 	self := func(name string) credTarget { return credTarget{Address: "alice.dev." + name, Pub: s.keyOf(eps[name])} }
 	s.online(eps, self("bob"), self("carol"))
@@ -421,7 +499,23 @@ func (s *at26) online(eps map[string]ep, bob, other credTarget) {
 		a.C.Check("forged (serve): the serve is still running", !p.Exited(), "")
 	}
 
-	rr := s.renew("renew-bob", "alice.dev.bob", "60s")
+	// bob's swap is held off while renew runs: the delivery is there and the endpoint does not use it yet
+	release, err := holdCredsLock(eps["bob"].creds)
+	if !a.C.Check("online: the harness holds the lock bob's serve takes to swap its creds file", err == nil, errDetail(err)) {
+		return
+	}
+	defer release()
+	done := make(chan Result, 1)
+	go func() { done <- s.renew("renew-bob", "alice.dev.bob", 90*time.Second) }()
+	held := p.WaitFor(40*time.Second, func(o, e string) bool { return heldOff(o) || heldOff(e) })
+	accepted, why := s.acceptedFor(old, heldWindow)
+	st, err := readCredsState(eps["bob"].creds)
+	waiting := len(done) == 0
+	a.C.Check("order: the new credential is delivered to bob's serve and not in use: the swap is held off, the creds file is unchanged, renew is still waiting",
+		held && err == nil && st.Sum == before.Sum && waiting, fmt.Sprintf("held off %t, renew waiting %t, err %s", held, waiting, errDetail(err)))
+	a.C.Check("order: delivered and not in use, the old credential is still accepted by every new connection for "+heldWindow.String(), accepted, why)
+	release()
+	rr := <-done
 	s.renewDone("online", rr)
 	after, err := readCredsState(eps["bob"].creds)
 	a.C.Check("online: bob's creds file holds a JWT for the same key (and the same seed) with a newer iat", err == nil && sameKeyNewer(before, after), fmt.Sprintf("iat %d -> %d, err %s", before.Iat, after.Iat, errDetail(err)))
@@ -519,7 +613,7 @@ func (s *at26) offline(eps map[string]ep, carol, other credTarget) {
 			p.Stop()
 		}
 	}
-	rr := s.renew("renew-carol-short", "alice.dev.carol", "3s")
+	rr := s.renew("renew-carol-short", "alice.dev.carol", 3*time.Second)
 	s.renewNotProved("offline", rr)
 	st, err := readCredsState(path)
 	a.C.Check("offline: carol's creds file is unchanged while she is offline", err == nil && st.Sum == before.Sum, errDetail(err))
@@ -534,8 +628,8 @@ func (s *at26) offline(eps map[string]ep, carol, other credTarget) {
 	after, err := readCredsState(path)
 	a.C.Check("offline: carol's creds file holds a JWT for the same key with a newer iat", err == nil && sameKeyNewer(before, after), fmt.Sprintf("iat %d -> %d, err %s", before.Iat, after.Iat, errDetail(err)))
 	a.C.Check("order: the endpoint uses the new credential and nothing is proved yet: the old credential is still accepted", s.connect(old) == nil, "")
-	rr = s.renew("renew-carol-again", "alice.dev.carol", "60s")
-	s.renewDone("offline, second run", rr)
+	rr = s.renew("renew-carol-again", "alice.dev.carol", 60*time.Second, "--json")
+	s.renewFinished("offline, second run", rr, path, after)
 	refused, d := s.refusedWithin(old, 30*time.Second)
 	a.C.Check("order: after the proof, the old credential is refused", refused, d)
 	a.C.Check("offline: after the proof a connection with the new credential is accepted", s.connect(path) == nil, "")
@@ -561,7 +655,7 @@ func (s *at26) inboxOnly(eps map[string]ep, dave, other credTarget) {
 		s.reportsAll("inbox", r.Text(), fc)
 		s.replacedNothing(path, "inbox", before, old)
 	}
-	rr := s.renew("renew-dave-short", "alice.dev.dave", "3s")
+	rr := s.renew("renew-dave-short", "alice.dev.dave", 3*time.Second)
 	s.renewNotProved("inbox only", rr)
 	st, err := readCredsState(path)
 	a.C.Check("inbox: dave's creds file is unchanged until he runs a command", err == nil && st.Sum == before.Sum, errDetail(err))
@@ -590,10 +684,10 @@ func (s *at26) inboxOnly(eps map[string]ep, dave, other credTarget) {
 			a.Mash("dave-inbox-loop", s.he, env, "inbox")
 		}
 	}()
-	rr = s.renew("renew-dave-again", "alice.dev.dave", "90s")
+	rr = s.renew("renew-dave-again", "alice.dev.dave", 90*time.Second, "--json")
 	close(stop)
 	wg.Wait()
-	s.renewDone("inbox only, second run", rr)
+	s.renewFinished("inbox only, second run", rr, path, after)
 	refused, d := s.refusedWithin(old, 30*time.Second)
 	a.C.Check("order: after the proof, the old credential is refused", refused, d)
 	a.C.Check("inbox: after the proof a connection with the new credential is accepted", s.connect(path) == nil, "")

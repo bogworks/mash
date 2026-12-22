@@ -79,6 +79,11 @@ func TestForgedCredentialsAreRefusedForTheirOwnReason(t *testing.T) {
 			t.Errorf("%s: the refusal %q lacks the harness's expected text %q", c.Case, err, c.Want)
 		}
 	}
+	// "another endpoint" has one fault, the name: its key is this endpoint's own
+	uo, err := jwt.DecodeUserClaims(fc[0].JWT)
+	if err != nil || fc[0].Case != "another endpoint" || uo.Name != other.Address || uo.Subject != f.pub {
+		t.Errorf("another endpoint: %+v %v", uo, err)
+	}
 	// the control: the same builder without a flaw passes the check
 	uc := jwt.NewUserClaims(f.pub)
 	uc.Name = "alice.dev.bob"
@@ -153,18 +158,103 @@ func TestReadCredsStateAndSameKeyNewer(t *testing.T) {
 
 func TestPolicyFiles(t *testing.T) {
 	dir := t.TempDir()
-	if got := policyFiles(dir); len(got) != 0 {
+	find := func() []string {
+		t.Helper()
+		got, err := policyFiles(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	if got := find(); len(got) != 0 {
 		t.Fatalf("an empty directory has %v", got)
 	}
 	os.MkdirAll(filepath.Join(dir, "config"), 0o700)
 	os.WriteFile(filepath.Join(dir, "config", "alice.dev.bob.creds"), []byte("x"), 0o600)
-	if got := policyFiles(dir); len(got) != 0 {
+	if got := find(); len(got) != 0 {
 		t.Fatalf("no policy file, found %v", got)
 	}
 	os.WriteFile(filepath.Join(dir, "config", "Policy.yaml"), []byte("x"), 0o600)
 	os.WriteFile(filepath.Join(dir, "mash-policy.json"), []byte("x"), 0o600)
-	if got := policyFiles(dir); len(got) != 2 {
+	if got := find(); len(got) != 2 {
 		t.Fatalf("found %v", got)
+	}
+	if _, err := policyFiles(filepath.Join(dir, "none")); err == nil {
+		t.Error("a folder that cannot be read counts as holding no policy file")
+	}
+	locked := filepath.Join(dir, "locked")
+	os.MkdirAll(locked, 0o700)
+	os.Chmod(locked, 0)
+	t.Cleanup(func() { os.Chmod(locked, 0o700) })
+	if _, err := os.ReadDir(locked); err != nil { // root reads it all the same
+		if _, err := policyFiles(dir); err == nil {
+			t.Error("an unreadable folder is passed over")
+		}
+	}
+}
+
+func TestHoldCredsLockHoldsOffASwap(t *testing.T) {
+	f := newAT26Fixture(t)
+	time.Sleep(1100 * time.Millisecond) // the delivery is newer than the creds file's
+	uc := jwt.NewUserClaims(f.pub)
+	uc.Name = "alice.dev.bob"
+	tok, _ := uc.Encode(f.acct)
+	defer credswap.SetLockWaitForTest(50 * time.Millisecond)()
+	release, err := holdCredsLock(f.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	want := credswap.Want{Address: "alice.dev.bob"}
+	err = credswap.Swap(f.path, tok, want)
+	if !errors.Is(err, credswap.ErrLockTimeout) || !strings.Contains(err.Error(), lockedText) {
+		t.Fatalf("a swap while the lock is held: %v", err)
+	}
+	release()
+	release()
+	if err := credswap.Swap(f.path, tok, want); err != nil {
+		t.Errorf("a swap after release: %v", err)
+	}
+}
+
+func TestHeldOff(t *testing.T) {
+	line := "mash[bob]: " + heldText + " in 5s: credswap: the creds file is " + lockedText + ": x\n"
+	if !heldOff("other\n" + line) {
+		t.Error("the line of a held swap is not seen")
+	}
+	if heldOff(heldText+" in 5s: a write failed\n"+lockedText+"\n") || heldOff("") {
+		t.Error("another failure reads as a held swap")
+	}
+}
+
+func TestFinishedFirst(t *testing.T) {
+	good := `{"iat":7,"signed":false,"proved":true,"revoked_at":"2026-01-01T00:00:00Z"}`
+	if !finishedFirst(good, 7) {
+		t.Fatal("a finishing run is not seen")
+	}
+	for name, out := range map[string]string{
+		"signed anew":   strings.Replace(good, `"signed":false`, `"signed":true`, 1),
+		"no signed":     strings.Replace(good, `"signed":false,`, "", 1),
+		"another iat":   strings.Replace(good, `"iat":7`, `"iat":8`, 1),
+		"not proved":    strings.Replace(good, `"proved":true`, `"proved":false`, 1),
+		"not cancelled": strings.Replace(good, `"2026-01-01T00:00:00Z"`, "null", 1),
+		"not JSON":      "Renewed alice.dev.bob",
+	} {
+		if finishedFirst(out, 7) {
+			t.Errorf("%s counts as finishing the first run", name)
+		}
+	}
+}
+
+func TestRunWithinSetsOneCommandsLimit(t *testing.T) {
+	out := t.TempDir()
+	r := &Runner{Out: out, Cwd: out, Timeout: 100 * time.Millisecond}
+	args := []string{"sleep", "0.5"}
+	if res := r.RunWithin(10*time.Second, out, "long", args, nil, ""); res.Code != 0 {
+		t.Errorf("a command within its own limit: exit %d %s", res.Code, res.Stderr)
+	}
+	if res := r.Run("short", args, nil, ""); res.Code == 0 {
+		t.Error("the runner's own limit changed for another command")
 	}
 }
 
