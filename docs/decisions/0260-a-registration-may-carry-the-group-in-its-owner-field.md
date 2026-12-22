@@ -1,7 +1,7 @@
 ---
-status: proposed
+status: accepted
 date: 2026-12-22
-decision-makers: Randy Bias (mash maintainer), not yet decided
+decision-makers: Randy Bias (mash maintainer), 22 Dec 2026
 ---
 
 # A registration may carry the address's group in its owner field
@@ -49,12 +49,15 @@ the value mash expects. In a run, `mash who` listed such an endpoint as `online`
 ## Considered Options
 
 * (a) Leave the check as it is and wait for Synadia.
-* (b) Also accept the address's group in the owner field, with every other check unchanged (proposed).
+* (b) Also accept the address's group in the owner field, with every other check unchanged (chosen).
 * (c) Stop comparing the field, and rely on the signed subject.
 
 ## Decision Outcome
 
-Proposed: option (b). `Verify` accepts a registration when the `owner` field is the record's owner or the group in the
+Chosen: option (b). The maintainer's words: "mash accepts the owner or the group in that field. No SDK or protocol
+change."
+
+`Verify` accepts a registration when the `owner` field is the record's owner or the group in the
 prompt subject. Any other value is still refused. These checks all stay:
 
 * the signature (`id_sig`) verifies over the user key, account, agent, owner field and prompt subject;
@@ -134,10 +137,10 @@ An endpoint served by the SDK's host holds no mash lease, so `mashctl` does not 
 
 ### Confirmation
 
-Nothing is built yet, and no fix has been run. The refusal and the replay cases above were run in a container with the
+This record was accepted before the change was built. The refusal and the replay cases above were run in a container with the
 `mash` binary built from c898d9da, a real nats-server with mash's own permissions and no TLS, and the SDK's host v0.1.3
 at a three-part address. The signed host was up and answered a direct request, and mash refused it. The rest comes from
-reading the code. If this is accepted, the change is confirmed by:
+reading the code. The change is confirmed by:
 
 * `TestVerify`: the group is accepted; another value, another key, another account and another subject are refused.
   A group in the field with a signature made over the owner is refused.
