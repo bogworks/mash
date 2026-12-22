@@ -158,8 +158,8 @@ queue_rules:
     # A failed batch is run once more before it is bisected: a flaky check (mash#6) costs a rerun, not an innocent
     # ejection. Allowed because max_parallel_checks is 1.
     max_checks_retries: 1
-    # test and reproducible are allowed 30 minutes each, and the macOS runner may be busy with another job first.
-    checks_timeout: 60 min
+    # test (linux) is allowed 75 minutes and reproducible 30; the rest is room for the runners to be busy first.
+    checks_timeout: 100 min
     # main moves to the queue branch's head, the exact commit the merge_conditions passed on, so main is always a
     # tested commit. Branch protection must let Mergify bypass the pull request requirement: it pushes main itself.
     merge_method: fast-forward
