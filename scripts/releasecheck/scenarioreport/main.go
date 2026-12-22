@@ -29,7 +29,7 @@
 // nats-server, nats and policymigrate. The digests are not compared with any build: they record what ran.
 //
 // scripts/policye2e writes these result lines for top-level tests only, so its rows name those (a test passes only if
-// its subtests do not fail). scripts/policye2e/run.sh also writes no binary digests today, so its receipts do not count.
+// its subtests do not fail). scripts/policye2e/run.sh writes the binary digests for the files it runs.
 package main
 
 import (
