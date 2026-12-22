@@ -24,6 +24,7 @@ import (
 
 	"github.com/bogworks/mash/internal/apply"
 	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/ctlkeys"
 	"github.com/bogworks/mash/internal/enroll"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/store"
@@ -1577,6 +1578,16 @@ func TestEndpointRenewReissueElsewhereDuringTheRevoke(t *testing.T) {
 		default:
 		}
 	}
+	// entered reports whether the reissue has reached its hook, leaving the mark in place.
+	entered := func() bool {
+		select {
+		case <-reached:
+			reached <- struct{}{}
+			return true
+		default:
+			return false
+		}
+	}
 	early := false
 	push := revokeUsersAt
 	revokeUsersAt = func(ctx context.Context, cfg config.Config, env func(string) string, n int, at map[string]time.Time, out io.Writer) (int, error) {
@@ -1584,13 +1595,15 @@ func TestEndpointRenewReissueElsewhereDuringTheRevoke(t *testing.T) {
 			o, e, c := m.b.run("endpoint", "reissue", m.addr.String())
 			done <- confRan{o, e, c}
 		}()
+		// give the reissue a head start on the push
 		select {
 		case <-reached:
-			early = true
 			reached <- struct{}{}
 		case <-time.After(3 * time.Second):
 		}
-		return push(ctx, cfg, env, n, at, out)
+		acked, err := push(ctx, cfg, env, n, at, out)
+		early = entered() // renew holds the lock until this returns
+		return acked, err
 	}
 	a := m.w.run("endpoint", "renew", m.addr.String())
 	if m.pushes != 1 {
@@ -1855,5 +1868,145 @@ func TestEndpointRenewNotProvedNamesTheReadError(t *testing.T) {
 	_, errb, code := h.run("endpoint", "renew", a.String(), "--wait", "0s")
 	if flat := strings.Join(strings.Fields(errb), " "); code != 1 || !strings.Contains(flat, "the connections could not be read: no reply from the server") {
 		t.Errorf("%d %q", code, errb)
+	}
+}
+
+// accountWide is the real resolver, with an account-wide revocation added to every record it reads. The server never
+// sees it, so the administrator's credential keeps working.
+type accountWide struct {
+	apply.NATS
+	t    *testing.T
+	keys *ctlkeys.Authority
+	at   time.Time
+}
+
+func (a accountWide) add(tok string) string {
+	c, err := jwt.DecodeAccountClaims(tok)
+	if err != nil {
+		a.t.Error(err)
+		return tok
+	}
+	if c.Revocations == nil {
+		c.Revocations = jwt.RevocationList{}
+	}
+	c.Revocations.Revoke(jwt.All, a.at)
+	op, _, err := a.keys.Operator()
+	if err != nil {
+		a.t.Error(err)
+		return tok
+	}
+	out, err := c.Encode(op)
+	if err != nil {
+		a.t.Error(err)
+		return tok
+	}
+	return out
+}
+
+func (a accountWide) LookupAll(ctx context.Context, account string, expect int) ([]string, error) {
+	toks, err := a.NATS.LookupAll(ctx, account, expect)
+	for i := range toks {
+		toks[i] = a.add(toks[i])
+	}
+	return toks, err
+}
+
+func (a accountWide) AppliedAll(ctx context.Context, account string) (map[string]apply.Applied, error) {
+	m, err := a.NATS.AppliedAll(ctx, account)
+	for id, v := range m {
+		if v.Loaded() {
+			v.JWT = a.add(v.JWT)
+			m[id] = v
+		}
+	}
+	return m, err
+}
+
+// renewUnderAccountWide runs renew on a real server, for an endpoint whose account reads show an account-wide
+// revocation at the time at gives for the endpoint's newest issue time.
+func renewUnderAccountWide(t *testing.T, at func(issued time.Time) time.Time) (confRan, int) {
+	t.Helper()
+	m := newRenewTwoMachines(t)
+	env := func(k string) string { return m.w.a.env[k] }
+	cfg, err := loadCtlConfig(env, config.LookupFromFunc(env), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, _, err := epAccountOf(cfg, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uc, err := jwt.DecodeUserClaims(m.old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := at(time.Unix(uc.IssuedAt, 0))
+	prev := keyRevokedAt
+	t.Cleanup(func() { keyRevokedAt = prev })
+	keyRevokedAt = func(ctx context.Context, cfg config.Config, env func(string) string, servers int, pub string) (apply.KeyRevocationTimes, error) {
+		nc, err := connectSys(cfg, "", env)
+		if err != nil {
+			return apply.KeyRevocationTimes{}, err
+		}
+		defer nc.Close()
+		r := accountWide{NATS: apply.NATS{Conn: nc, Inventory: servers}, t: t, keys: keys, at: all}
+		return apply.KeyRevocation(ctx, apply.RevokeParams{Keys: keys, Resolver: r, Servers: servers}, pub)
+	}
+	ran := m.w.run("endpoint", "renew", m.addr.String())
+	return ran, m.pushes
+}
+
+func TestEndpointRenewRefusesAccountWideRevocation(t *testing.T) {
+	for name, after := range map[string]time.Duration{"at the issue time": 0, "after it": time.Hour} {
+		t.Run(name, func(t *testing.T) {
+			r, pushes := renewUnderAccountWide(t, func(issued time.Time) time.Time { return issued.Add(after) })
+			flat := strings.Join(strings.Fields(r.errs), " ")
+			if r.code != 1 || r.out != "" || !strings.Contains(flat, "the key was revoked") || !strings.Contains(flat, "nothing was changed") || pushes != 0 {
+				t.Errorf("%d %q %q, %d pushes", r.code, r.out, r.errs, pushes)
+			}
+		})
+	}
+}
+
+func TestEndpointRenewAfterAnOlderAccountWideRevocation(t *testing.T) {
+	r, pushes := renewUnderAccountWide(t, func(issued time.Time) time.Time { return issued.Add(-time.Hour) })
+	if r.code != 0 || pushes != 1 {
+		t.Fatalf("%d %q %q, %d pushes", r.code, r.out, r.errs, pushes)
+	}
+}
+
+func TestEndpointRenewNoInbox(t *testing.T) {
+	h := newFleetEnv(t)
+	a := ad("bob")
+	h.seed(a)
+	f := fakeRenew(t, func(int) []apply.ConnzConn { return nil })
+	pub := userOf(t, h, a)
+	js, err := jetstream.New(h.e.Conn(t, h.e.AdminCreds))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := js.DeleteStream(context.Background(), a.InboxStream()); err != nil {
+		t.Fatal(err)
+	}
+	revisions := func() int {
+		times, _, err := h.adminOf().IssuedHistoryByKey(context.Background(), pub)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return times.Revisions
+	}
+	before := revisions()
+	want := "error: " + a.String() + " has no inbox\nhint: mashctl doctor\n"
+	for _, extra := range [][]string{{"--dry-run"}, nil} {
+		out, errb, code := h.run(append([]string{"endpoint", "renew", a.String(), "--wait", "0s"}, extra...)...)
+		if code != 1 || out != "" || !strings.HasSuffix(errb, want) {
+			t.Errorf("%v: %d %q %q", extra, code, out, errb)
+		}
+		if n := revisions(); n != before {
+			t.Errorf("%v: %d issue revisions, was %d", extra, n, before)
+		}
+	}
+	if len(f.revokeCalls()) != 0 {
+		t.Errorf("revoked %v", f.revokeCalls())
 	}
 }
