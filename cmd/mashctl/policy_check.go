@@ -87,8 +87,9 @@ func policyCommand(args []string, g cliframe.Global, env func(string) string, lo
 
 // runPolicy is `mashctl policy`, reached only with the switch on.
 func runPolicy(args []string, g cliframe.Global, env func(string) string, lookup config.Lookup, stdout, stderr io.Writer) int {
+	g.JSON = g.JSON || jsonRequested(args) // --json=true is refused, and the refusal is in JSON (ADR 0242)
 	jsonOut := g.JSON
-	if len(args) > 0 && (args[0] == "-h" || args[0] == "--help") {
+	if len(args) > 0 && (args[0] == "-h" || args[0] == "--help" || args[0] == "help") {
 		fmt.Fprint(stdout, policyUsage)
 		return 0
 	}

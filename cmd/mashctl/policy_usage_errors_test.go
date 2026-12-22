@@ -74,3 +74,61 @@ func TestPolicyUsageErrorStrayArgumentAndMissingValue(t *testing.T) {
 	wantPolicyUsageError(t, []string{"policy", "explain", "acme.ops.alice", "acme.dev.carol", "--verb", "frob"}, `"frob" is not a verb: use mail, prompt, status or heartbeat`, "mashctl policy explain --help")
 	wantPolicyUsageError(t, []string{"policy", "explain", "acme.ops.alice"}, "explain needs two endpoint addresses: mashctl policy explain FROM TO", "mashctl policy explain --help")
 }
+
+// A value that looks like a secret is not repeated, in text or JSON (ADR 0062, ADR 0242). Every value here is fake.
+var fakeSecrets = []string{
+	"nats://alice:fake-pw@host:4222",
+	"nats://alice:fake/pw@host:4222",
+	"alice:fake-pw@host:4222",
+	"SUAFAKEFAKEFAKEFAKEFAKEFAKE",
+	"eyJmYWtlIjoidG9rZW4ifQ.fake",
+	strings.Repeat("fake", 11),
+}
+
+func TestPolicyUsageErrorExpectGenerationSecretNotShown(t *testing.T) {
+	msg, h := "--expect-generation takes a generation number, not (value not shown)", "mashctl policy apply --help"
+	for _, s := range fakeSecrets {
+		wantPolicyUsageError(t, []string{"policy", "apply", "p.json", "--expect-generation", s}, msg, h)
+		wantPolicyUsageError(t, []string{"policy", "apply", "p.json", "--expect-generation=" + s}, msg, h)
+	}
+}
+
+func TestPolicyUsageErrorVerbSecretNotShown(t *testing.T) {
+	msg, h := "(value not shown) is not a verb: use mail, prompt, status or heartbeat", "mashctl policy explain --help"
+	pos := []string{"policy", "explain", "acme.ops.alice", "acme.dev.carol"}
+	for _, s := range fakeSecrets {
+		wantPolicyUsageError(t, append(append([]string{}, pos...), "--verb", s), msg, h)
+		wantPolicyUsageError(t, append(append([]string{}, pos...), "--verb="+s), msg, h)
+	}
+}
+
+// --json=true is refused (the flag takes no value) and answered in JSON, with no bare --json beside it.
+func TestPolicyUsageErrorJSONWithValue(t *testing.T) {
+	for _, c := range []struct {
+		args []string
+		hint string
+	}{
+		{[]string{"policy", "--json=true"}, "mashctl policy --help"},
+		{[]string{"policy", "check", "p.json", "--json=true"}, "mashctl policy check --help"},
+		{[]string{"policy", "plan", "p.json", "--json=true"}, "mashctl policy plan --help"},
+		{[]string{"policy", "apply", "p.json", "--json=true"}, "mashctl policy apply --help"},
+		{[]string{"policy", "show", "--json=true"}, "mashctl policy show --help"},
+		{[]string{"policy", "explain", "--json=true"}, "mashctl policy explain --help"},
+	} {
+		out, errb, code := newPolicyEnv(t).run(c.args...)
+		var obj map[string]string
+		if err := json.Unmarshal([]byte(out), &obj); err != nil || code != 2 || errb != "" ||
+			obj["error"] != "--json takes no value" || obj["hint"] != c.hint {
+			t.Errorf("%v: exit %d, stdout %q, stderr %q", c.args, code, out, errb)
+		}
+	}
+}
+
+func TestPolicyHelpWord(t *testing.T) {
+	p := newPolicyEnv(t)
+	want, _, _ := p.run("policy", "--help")
+	out, errb, code := p.run("policy", "help")
+	if code != 0 || errb != "" || out != want || !strings.HasPrefix(out, "Usage: mashctl policy check") {
+		t.Errorf("exit %d, stdout %q, stderr %q", code, out, errb)
+	}
+}
