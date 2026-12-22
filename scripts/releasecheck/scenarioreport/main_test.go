@@ -168,6 +168,36 @@ func TestReceipts(t *testing.T) {
 	}
 }
 
+// A receipt of a run filtered by E2E_RUN counts for no test, and the report says why it was ignored.
+func TestPartialRunReceipt(t *testing.T) {
+	dir, commit := repo(t)
+	head := "commit under test: " + commit + "\n"
+	all := digests(append([]string{"policye2e.test"}, e2eBinaries...)...)
+	partial := "PARTIAL RUN: E2E_RUN=TestLit, not the full suite\n"
+	for name, body := range map[string]string{
+		"complete":   head + all + "PASS: TestLit/two_words\n" + partial,
+		"no digests": head + "PASS: TestLit/two_words\n" + partial,
+		"line first": partial + head + all + "PASS: TestLit/two_words\n",
+		"CRLF":       head + all + "PASS: TestLit/two_words\n" + strings.ReplaceAll(partial, "\n", "\r\n"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			rd := t.TempDir()
+			write(t, rd, map[string]string{"receipt.md": body})
+			code, out, errOut := runReport("-repo", dir, "-receipts", rd)
+			if code != 0 {
+				t.Fatalf("exit %d: %s", code, errOut)
+			}
+			if got := sectionOf(out, "ids with no receipt for the commit"); !strings.Contains(got, "c/E2E-1:") {
+				t.Errorf("a partial run counted:\n%s", out)
+			}
+			want := "receipt.md: does not count: it is a partial run"
+			if got := sectionOf(out, "receipts"); !strings.Contains(got, want) {
+				t.Errorf("%q is missing from\n%s", want, got)
+			}
+		})
+	}
+}
+
 // A FAIL or SKIP line above or below a test, in the same go test tree, stops it counting.
 func TestReceiptsTree(t *testing.T) {
 	dir, commit := repo(t)

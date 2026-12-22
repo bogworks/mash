@@ -16,8 +16,10 @@
 //	binary sha256: <64 hex>  <binary name>     one line for every binary the run used
 //	PASS: <test>                               the test as the list names it, subtests after a slash
 //
-// and no "FAIL:" or "SKIP:" line for the test, for a test above it or for a subtest of it. The binaries a receipt must name are the test binary of the row's
-// package (<last element of the package>.test); for ./scripts/policye2e also mash, mashctl, mashctl-policy,
+// and no "FAIL:" or "SKIP:" line for the test, for a test above it or for a subtest of it. A receipt with a
+// "PARTIAL RUN:" line (scripts/policye2e/run.sh writes one when E2E_RUN filters the suite) counts for no test. The
+// binaries a receipt must name are the test binary of the row's package (<last element of the package>.test); for
+// ./scripts/policye2e also mash, mashctl, mashctl-policy,
 // nats-server, nats and policymigrate. The digests are not compared with any build: they record what ran.
 //
 // scripts/policye2e writes these result lines for top-level tests only, so its rows name those (a test passes only if
@@ -220,6 +222,7 @@ type receipt struct {
 	name, commit   string
 	binaries       map[string]bool
 	passed, failed map[string]bool // failed holds FAIL and SKIP lines
+	partial        bool            // the run was filtered
 }
 
 var (
@@ -246,6 +249,8 @@ func parseReceipt(name string, r io.Reader) (receipt, error) {
 			rc.binaries[m[1]] = true
 		} else if strings.HasPrefix(s, "binary sha256:") {
 			return rc, fmt.Errorf("malformed digest line %q", s)
+		} else if strings.HasPrefix(s, "PARTIAL RUN:") {
+			rc.partial = true
 		} else if m := resultRE.FindStringSubmatch(s); m != nil {
 			if m[1] == "PASS" {
 				rc.passed[m[2]] = true
@@ -296,7 +301,7 @@ func needed(pkg string) []string {
 }
 
 func counts(rc receipt, commit string, e row) bool {
-	if rc.commit != commit || !rc.passed[e.Test] {
+	if rc.commit != commit || rc.partial || !rc.passed[e.Test] {
 		return false
 	}
 	for name := range rc.failed { // the test itself, a test above it or a subtest of it
@@ -410,6 +415,8 @@ func report(w io.Writer, repo, commit, receiptDir string) error {
 		switch {
 		case rc.commit != commit:
 			notes = append(notes, rc.name+": does not count: it is for commit "+rc.commit)
+		case rc.partial:
+			notes = append(notes, rc.name+": does not count: it is a partial run")
 		case len(rc.binaries) == 0:
 			notes = append(notes, rc.name+": does not count: it names no binary digests")
 		default:
