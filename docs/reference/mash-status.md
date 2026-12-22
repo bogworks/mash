@@ -92,6 +92,22 @@ acme.demo.bob: ready, online
 holds endpoint: yes
 hooks:          ran
 storage:        ok
+channel wakes sent: none since this session started
+refused:        none
+```
+
+### With --detail, inside a session, after a wake that no hook has followed
+
+Stream: stdout. Exit code: 0.
+
+```text
+acme.demo.bob: ready, online
+holds endpoint: yes
+hooks:          not_run
+storage:        ok
+channel wakes sent: 1, last 2026-12-21 20:28 UTC
+no hook has run since; check the channel flag and the sign-in in /status
+see "An idle session is not woken" in docs/troubleshooting.md
 refused:        none
 ```
 
@@ -104,6 +120,7 @@ acme.demo.bob: ready, online
 holds endpoint: yes
 hooks:          ran
 storage:        ok
+channel wakes sent: none since this session started
 refused:        none
 traffic:        3.1K messages, 940 KB in the last hour
 ```
@@ -127,6 +144,7 @@ acme.demo.bob: ready, online
 holds endpoint: yes
 hooks:          ran
 storage:        ok
+channel wakes sent: none since this session started
 refused:        1 message: time not in UTC
 ```
 
@@ -139,6 +157,7 @@ acme.demo.bob: ready, online
 holds endpoint: yes
 hooks:          ran
 storage:        ok
+channel wakes sent: none since this session started
 refused:        4 messages
                 2 not verified
                 1 time not in UTC
@@ -154,6 +173,7 @@ acme.demo.bob: ready, online
 holds endpoint: yes
 hooks:          ran
 storage:        ok
+channel wakes sent: none since this session started
 refused:        none
 stored mail:    not checked: ~/.local/state/mash/acme.demo.bob is not writable
 ```
@@ -279,7 +299,10 @@ usual one. The values are an example.
   "session": {
     "holds_endpoint": true,
     "hooks": "ran",
-    "storage": "ok"
+    "storage": "ok",
+    "channel_writes": 0,
+    "last_channel_write": null,
+    "channel_note": null
   },
   "refused": 0,
   "refused_by_class": {},
@@ -307,17 +330,30 @@ certificate included; server_untrusted is only for a server we do not trust;
 checking_stored_mail is reported, not ready, while the first start's check of
 stored mail runs; unknown is for a failure that fits none, and its free-text
 reason then carries what was seen. 'session' is null at a shell and, inside a
-session, says three things about that session: holds_endpoint (true or false);
+session, says these things about that session: holds_endpoint (true or false);
 hooks, whether the agent host's hooks have delivered mail in this session:
 ran, not_run, suspected, degraded or refused, with the meanings 0.5.5's
-delivery line had; and storage, ok or failing. A program proving that a newly
-started session can receive mail reads holds_endpoint true and hooks ran. At a
-shell on the session's own machine, status reads the same state from what
-serve has recorded on disk, so the command and the tool agree. These names, in
-the usual and the fuller object alike, are part of what 0.5.6 promises not to
-change. 'ready' means: the configuration is readable, the server answers, and
-it accepts this endpoint's credentials. A DELETED ENDPOINT: on the machine
-where mashctl endpoint delete ran, the set-aside file
+delivery line had; storage, ok or failing; channel_writes, how many channel
+notifications serve has written to Claude Code since it started;
+last_channel_write, when the last was (RFC 3339, UTC; null when there is
+none); and channel_note, a note when a wake was written at least 30 seconds
+ago and no hook has run since, else null: "no hook has run since; check the
+channel flag and the sign-in in /status; see "An idle session is not woken" in
+docs/troubleshooting.md". It is null too when hooks are degraded or refused,
+which the hooks word already says. At a shell, channel_writes and
+last_channel_write are null, and the line is left out, when the serve that
+holds the session is from before they were kept. A write is not delivery: mash
+cannot see whether Claude Code takes the event. --detail prints the same as
+one line, "channel wakes sent: 12, last 2026-12-21 20:28 UTC" (or "none since
+this session started"), with the two lines of channel_note after it when there
+is one, and mash doctor shows both on an informational channel row. A program
+proving that a newly started session can receive mail reads holds_endpoint
+true and hooks ran. At a shell on the session's own machine, status reads the
+same state from what serve has recorded on disk, so the command and the tool
+agree. These names, in the usual and the fuller object alike, are part of what
+0.5.6 promises not to change. 'ready' means: the configuration is readable,
+the server answers, and it accepts this endpoint's credentials. A DELETED
+ENDPOINT: on the machine where mashctl endpoint delete ran, the set-aside file
 &lt;address&gt;.creds.deleted is the evidence, and status names it with
 reason_code endpoint_deleted (the case above), as doctor does in its sign-in
 row; on another machine, where a creds file survives, the server's refusal is

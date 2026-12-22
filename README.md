@@ -99,7 +99,7 @@ Read and execute `skills/mash-setup/SKILL.md` in this repository: it asks the pe
 Two paths, one bus: live traffic (presence, status, live prompts) rides plain NATS and is not stored; mail rides
 JetStream (the NATS feature that stores messages on the server) and is kept up to 30 days. ([details](docs/comparison.md#4-two-paths-live-and-durable))
 
-**Status: v0.6.5, pre-1.0.** One host adapter (Claude Code). Linux and macOS, amd64 and arm64; Windows is not supported (WSL 2 with the Linux binary is expected to work but has not been tested). Interfaces may still change before 1.0. Known limits are listed in [the comparison](docs/comparison.md#9-known-limits).
+**Status: v0.6.5, pre-1.0.** One host adapter (Claude Code). Linux (amd64 and arm64) and macOS on Apple silicon; Windows is not supported (WSL 2 with the Linux binary is expected to work but has not been tested). Interfaces may still change before 1.0. Known limits are listed in [the comparison](docs/comparison.md#9-known-limits).
 
 ## Get started
 

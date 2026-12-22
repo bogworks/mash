@@ -419,7 +419,7 @@ func (s joinSvc) Join(_ context.Context, req cmds.JoinRequest) (cmds.JoinOutcome
 			WithHint("mash join " + req.File + " --config-dir <folder>")
 	}
 
-	out := cmds.JoinOutcome{Endpoint: address, Servers: slices.Clone(j.Servers), Creds: s.shown(credsPath), CredsPath: absPath(credsPath), Finished: finishing}
+	out := cmds.JoinOutcome{Endpoint: address, Servers: strings.Split(config.RedactURL(strings.Join(j.Servers, ",")), ","), Creds: s.shown(credsPath), CredsPath: absPath(credsPath), Finished: finishing}
 	_, lerr := os.Lstat(credsPath)
 	credsExist := lerr == nil
 	if credsExist && !req.Replace && !finishing {

@@ -139,7 +139,7 @@ func (s *Session) open(ctx context.Context) error {
 		return err
 	}
 	if s.sys, err = nats.Connect(c.URL, s.connOpts(natsauth.UserCredentialBytes(sysRaw), "mashctl-policy-sys")...); err != nil {
-		return fmt.Errorf("policy: connect the system account: %w", err)
+		return fmt.Errorf("policy: connect the system account: %w", config.RedactErr(err, c.URL))
 	}
 	res := apply.NATS{Conn: s.sys, Inventory: s.servers}
 	s.cl = policyapply.NATSCluster{Conn: s.sys, Inventory: s.servers}
@@ -159,7 +159,7 @@ func (s *Session) open(ctx context.Context) error {
 	}
 	anc, err := nats.Connect(c.URL, s.connOpts(natsauth.UserCredentialBytes(admRaw), "mashctl-policy-admin")...)
 	if err != nil {
-		return fmt.Errorf("policy: connect the administrator: %w", err)
+		return fmt.Errorf("policy: connect the administrator: %w", config.RedactErr(err, c.URL))
 	}
 	s.closers = append(s.closers, anc.Close)
 	js, err := jetstream.New(anc)

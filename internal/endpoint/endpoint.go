@@ -55,6 +55,13 @@ type Endpoint struct {
 	traffic     trafficRing
 	trafficSnap atomic.Pointer[Traffic]
 
+	// chanSnap is how many channel notifications serve has written to its client and when the last was, as one snapshot
+	// (nil for none); chanKick wakes the recorder to write them into the hook record. recFailLogged is true while a failed
+	// record write has been logged and none has succeeded since.
+	chanSnap      atomic.Pointer[chanWrites]
+	chanKick      chan struct{}
+	recFailLogged atomic.Bool
+
 	// relay traces relay-by-asking from signed headers and timing only (relay.go).
 	relay *relayTracker
 
@@ -530,7 +537,7 @@ func OpenClientWith(ctx context.Context, cfg config.Config, opts ClientOptions) 
 	refs.flush = nc.FlushWithContext
 	refs.publish = func(_ context.Context, subject string) error { return nc.Publish(subject, nil) }
 	e := &Endpoint{cfg: cfg, ident: ident, key: key, nc: nc, id: id, sid: sid, subj: subj,
-		log: log.New(os.Stderr, "mash["+cfg.DisplayName()+"]: ", 0), instance: nuid.Next(), waking: newWakingTracker(), relay: newRelayTracker(cfg.RelayWindow), refusals: refs, connHook: hook,
+		log: log.New(os.Stderr, "mash["+cfg.DisplayName()+"]: ", 0), chanKick: make(chan struct{}, 1), instance: nuid.Next(), waking: newWakingTracker(), relay: newRelayTracker(cfg.RelayWindow), refusals: refs, connHook: hook,
 		failBeforeAck: failpointBeforeAck(os.Getenv("MASH_SERVE_FAILPOINT")), spoolReq: make(chan spoolBind),
 		dir: map[string]store.Record{}, byUser: map[string]string{}, lastSeen: map[string]time.Time{}}
 	if opts.Presence {

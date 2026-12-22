@@ -15,7 +15,7 @@ func rsha(s string) string {
 	return hex.EncodeToString(h[:])
 }
 
-var receiptPlatforms = []Platform{{"linux", "amd64"}, {"linux", "arm64"}, {"darwin", "amd64"}, {"darwin", "arm64"}}
+var receiptPlatforms = []Platform{{"linux", "amd64"}, {"linux", "arm64"}, {"darwin", "arm64"}}
 
 func receiptExpected() Expected {
 	e := Expected{
@@ -168,7 +168,7 @@ func TestReceiptsRefused(t *testing.T) {
 				}
 			}
 			return rs
-		}, []string{"AT-011 mashctl linux/amd64", "AT-011 mashctl linux/arm64", "AT-011 mashctl darwin/amd64", "AT-011 mashctl darwin/arm64"}},
+		}, []string{"AT-011 mashctl linux/amd64", "AT-011 mashctl linux/arm64", "AT-011 mashctl darwin/arm64"}},
 		{"linux green and no macOS", 0, func(rs []Receipt) []Receipt {
 			var out []Receipt
 			for _, r := range rs {
@@ -178,7 +178,7 @@ func TestReceiptsRefused(t *testing.T) {
 				out = append(out, r)
 			}
 			return out
-		}, []string{"AT-011 mash darwin/amd64: no passing receipt matches (no receipt covers it)", "AT-011 mashctl darwin/arm64"}},
+		}, []string{"AT-011 mash darwin/arm64: no passing receipt matches (no receipt covers it)", "AT-011 mashctl darwin/arm64"}},
 		{"extra and duplicate receipts do not mask a missing one", 0, func(rs []Receipt) []Receipt {
 			r := *at11(rs, lin)
 			r.Executables = nil
@@ -295,10 +295,10 @@ func TestReceiptsExpectedEmptyFailsClosed(t *testing.T) {
 		{"SHA256SUMS", func(e *Expected) { e.SumsSHA = "" }, "expected SHA256SUMS sha256"},
 		{"page", func(e *Expected) { e.UpgradePage = "" }, "expected upgrade page"},
 		{"previous version", func(e *Expected) { e.PrevVersion = "" }, "expected previous version"},
-		{"executables", func(e *Expected) { e.Executables = e.Executables[:7] }, "expected mashctl darwin/arm64"},
+		{"executables", func(e *Expected) { e.Executables = e.Executables[:len(e.Executables)-1] }, "expected mashctl darwin/arm64"},
 		{"executable digest", func(e *Expected) { e.Executables[0].SHA256 = "" }, "expected mash linux/amd64 sha256"},
 		{"toolchain", func(e *Expected) { e.Executables[0].Build.Toolchain = "" }, "toolchain"},
-		{"prior", func(e *Expected) { e.Prior = e.Prior[:7] }, "expected previous release mashctl darwin/arm64"},
+		{"prior", func(e *Expected) { e.Prior = e.Prior[:len(e.Prior)-1] }, "expected previous release mashctl darwin/arm64"},
 		{"corpus", func(e *Expected) { e.CorpusSHA = "" }, "expected mail corpus"},
 		{"older version", func(e *Expected) { e.OlderVersion = "" }, "expected older version"},
 	}
@@ -404,4 +404,33 @@ func TestReceiptsLoad(t *testing.T) {
 			t.Fatal("no error")
 		}
 	})
+}
+
+// A release ships three platforms (ADR 0256): a set of receipts covering linux amd64, linux arm64 and darwin arm64 passes;
+// one with no darwin/arm64 receipt is refused for it.
+func TestReceiptsThreePlatforms(t *testing.T) {
+	exp := receiptExpected()
+	if len(exp.Platforms) != 3 {
+		t.Fatalf("platforms %v, want the three of ADR 0256", exp.Platforms)
+	}
+	for _, line := range []proofLine{lineAT011, lineSwitchOn} {
+		rs := validReceipts(exp, line)
+		if ps := checkReceipts(exp, rs, line); len(ps) != 0 {
+			t.Errorf("%s: the three platforms refused: %v", lineName(line), ps)
+		}
+		var kept []Receipt
+		for _, r := range rs {
+			if r.Kind == kindAT011 && r.Executables[0].GOOS == "darwin" && r.Executables[0].GOARCH == "arm64" {
+				continue
+			}
+			if r.Kind == kindAT012 && r.GOOS == "darwin" && r.GOARCH == "arm64" {
+				continue
+			}
+			kept = append(kept, r)
+		}
+		ps := checkReceipts(exp, kept, line)
+		if !strings.Contains(strings.Join(ps, "\n"), "darwin/arm64") {
+			t.Errorf("%s: set without darwin/arm64 not refused for it: %v", lineName(line), ps)
+		}
+	}
 }

@@ -11,7 +11,7 @@
 // It verifies the candidate is on main of the release repository; CI's check runs on X succeeded; X builds, from
 // fresh clones in different directories, to identical bytes whose `version` line is exactly "mash v<version> (<first 7 characters of X>)".
 // With --assets it verifies the remote tag v<version> is annotated, signed by a key this machine trusts and points at
-// X, and that the draft release carries exactly the twelve binaries (mash, mashctl and mash-mail), the two scripts and SHA256SUMS, each equal to our own build of X.
+// X, and that the draft release carries exactly the nine binaries (mash, mashctl and mash-mail), the two scripts and SHA256SUMS, each equal to our own build of X.
 // It then signs SHA256SUMS (ssh-keygen -Y sign, namespace mash-release) after checking every line against those builds, verifies
 // the signature against ci/release.allowed_signers at X and uploads SHA256SUMS.sig; RELEASE_SIGNING_KEY names the key (the one that signs the tag).
 // With --consumer (maintainers only: needs a downstream consumer's checkout) it also runs that checkout's own check of mash against X, as its .mash-consumer-check manifest directs (docs/release.md): opt-in, as it can take 30+ minutes.
@@ -866,7 +866,7 @@ func releaseSignersFile(signers, fp string) (string, error) {
 }
 
 // checkAssets verifies the draft release for v<version> belongs to X: the tag is annotated, signed by a trusted key and
-// points at X (and still does after the assets were read), and the release carries exactly the twelve binaries and
+// points at X (and still does after the assets were read), and the release carries exactly the nine binaries and
 // SHA256SUMS, each equal to our own fresh build of X for that target.
 func checkAssets(ctx context.Context, o Options) error { return checkAssetsRecord(ctx, o, nil) }
 
@@ -1190,22 +1190,11 @@ func orderAbove(version string, releases []releaseRow) error {
 // skippedAt reads skippedReleases at x: the tags recorded with a reason, and the tags whose line has none (those do not
 // count as skipped). A file that is absent records nothing.
 func skippedAt(o Options, x string) (skipped map[string]bool, noReason []string, err error) {
-	skipped = map[string]bool{}
 	body, has, err := fileAt(o.Repo, x, skippedReleases)
 	if err != nil || !has {
-		return skipped, nil, err
+		return map[string]bool{}, nil, err
 	}
-	for _, line := range strings.Split(body, "\n") {
-		f := strings.Fields(line)
-		if len(f) == 0 || strings.HasPrefix(f[0], "#") {
-			continue
-		}
-		if len(f) < 2 {
-			noReason = append(noReason, f[0])
-			continue
-		}
-		skipped[f[0]] = true
-	}
+	skipped, noReason = release.ParseSkipped(body)
 	return skipped, noReason, nil
 }
 
@@ -1228,7 +1217,7 @@ func previousPublished(o Options, x string, tags []string) (string, bool, error)
 
 // earlierReleases refuses a release while any earlier vN.N.N tag of the release repository has a release that is a
 // draft or missing (v0.2.8 and v0.2.9 were tagged and never published, and v0.2.10 shipped) unless X's skippedReleases
-// lists it with a reason. Pre-release and non-semver tags are not releases; every offender is named.
+// lists it with a reason. A published tag must not be skipped. Pre-release and non-semver tags are not releases; every offender is named.
 func earlierReleases(o Options, x string) error {
 	tags, err := remoteTags(o)
 	if err != nil {
@@ -1264,8 +1253,11 @@ func earlierReleases(o Options, x string) error {
 		b, _ := parseSemver(earlier[j])
 		return semverLess(a, b)
 	})
-	var bad []string
+	var bad, stale []string
 	for _, t := range earlier {
+		if published[t] && skipped[t] {
+			stale = append(stale, t)
+		}
 		if !published[t] && !skipped[t] {
 			state := "has no release"
 			if _, drafted := published[t]; drafted {
@@ -1277,10 +1269,14 @@ func earlierReleases(o Options, x string) error {
 			bad = append(bad, t+" "+state)
 		}
 	}
+	var problems []error
 	if len(bad) > 0 {
-		return fmt.Errorf("earlier tags are not released: %s: publish it (gh release edit <tag> --draft=false) or record it in %s with a reason", strings.Join(bad, ", "), skippedReleases)
+		problems = append(problems, fmt.Errorf("earlier tags are not released: %s: publish it (gh release edit <tag> --draft=false) or record it in %s with a reason", strings.Join(bad, ", "), skippedReleases))
 	}
-	return nil
+	if len(stale) > 0 {
+		problems = append(problems, fmt.Errorf("remove published tags from %s: %s", skippedReleases, strings.Join(stale, ", ")))
+	}
+	return errors.Join(problems...)
 }
 
 // pluginCompat runs the plugin of X (its hooks.json and .mcp.json as committed) against the candidate's binary and the
