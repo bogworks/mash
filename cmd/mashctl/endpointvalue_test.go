@@ -96,3 +96,37 @@ func TestMashctlNeverPrintsAPassword(t *testing.T) {
 		}
 	}
 }
+
+// The value of a flag is never printed, wherever the flag stands around help.
+func TestMashctlHelpNeverPrintsAFlagValue(t *testing.T) {
+	const secret = "FAKE-not-a-real-secret"
+	for _, c := range []string{
+		"help --bogus=S", "help -x=S", "help key --x=S", "help limits --x=S", "help limits show --x=S",
+		"--help --x=S", "-h --x=S", "--x=S help", "limits help --x=S", "limits --help --x=S", "limits --x=S help",
+		"endpoint help --x=S", "endpoint --x=S help", "endpoint list --help --x=S", "status help --x=S",
+		"doctor help --x=S", "init help --x=S", "version help --x=S",
+	} {
+		args := strings.Fields(strings.ReplaceAll(c, "=S", "="+secret))
+		for _, a := range [][]string{args, append(slices.Clone(args), "--json")} {
+			d := t.TempDir()
+			env := map[string]string{"HOME": d, "MASH_CONFIG_DIR": d}
+			var out, errb bytes.Buffer
+			code := runEnv(a, func(k string) string { return env[k] }, &out, &errb)
+			if strings.Contains(out.String()+errb.String(), secret) {
+				t.Errorf("%v: value printed: exit %d, stdout %q, stderr %q", a, code, &out, &errb)
+			}
+		}
+	}
+}
+
+// Group help is help whatever the endpoint is set to (ADR 0242).
+func TestLimitsHelpWithABadEndpoint(t *testing.T) {
+	for _, args := range [][]string{{"limits", "help"}, {"limits", "--json", "help"}} {
+		d := t.TempDir()
+		env := map[string]string{"HOME": d, "MASH_CONFIG_DIR": d, "MASH_ENDPOINT": "bob"}
+		var out, errb bytes.Buffer
+		if code := runEnv(args, func(k string) string { return env[k] }, &out, &errb); code != 0 || out.Len() == 0 || errb.Len() != 0 {
+			t.Errorf("%v: exit %d, stdout %q, stderr %q", args, code, &out, &errb)
+		}
+	}
+}

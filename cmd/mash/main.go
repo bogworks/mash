@@ -247,7 +247,7 @@ func runLookup(ctx context.Context, args []string, env func(string) string, look
 	global, args, gerr := cliframe.ExtractOwning(cliframe.Spec{Tool: "mash", CredsEnv: "MASH_CREDS", CredsKey: "creds"}, args, nil)
 	if gerr != nil {
 		// The options did not parse, so --json is looked for by hand.
-		return cliframe.Report(stdout, stderr, cliframe.Usagef("%s", strings.TrimPrefix(gerr.Error(), "mash: ")).WithHint("mash --help"), slices.Contains(rawArgs, "--json"))
+		return cliframe.Report(stdout, stderr, cliframe.Usagef("%s", strings.TrimPrefix(gerr.Error(), "mash: ")).WithHint(verbHint(rawArgs)), slices.Contains(rawArgs, "--json"))
 	}
 	if len(args) == 0 {
 		return cliframe.Report(stdout, stderr, cliframe.Usagef("mash needs a command").WithHint("mash --help"), global.JSON)
@@ -272,8 +272,10 @@ func runLookup(ctx context.Context, args []string, env func(string) string, look
 		return cliframe.Report(stdout, stderr, serr, global.JSON)
 	}
 	if args[0] == "help" { // `mash help` prints what `mash --help` does; `mash help send` what `mash send --help` does
-		if len(args) == 1 {
+		if len(args) == 1 || args[1] == "-h" || args[1] == "--help" {
 			args = []string{"--help"}
+		} else if strings.HasPrefix(args[1], "-") && args[1] != "-" { // a flag, not a topic: its name only, never its value
+			return cliframe.Report(stdout, stderr, cmdcore.UnknownFlag(args[1]).WithHint(verbHint(args[1:])), global.JSON)
 		} else if _, known := helpTopic[args[1]]; !known && !commandVerb(args[1]) {
 			return cliframe.Report(stdout, stderr, cmdcore.UnknownWord("command", args[1]).WithHint("mash --help"), global.JSON)
 		} else if args[1] == "key" && len(args) > 2 && args[2] == "create" {

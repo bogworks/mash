@@ -43,6 +43,18 @@ func TestMashUsageErrorShapes(t *testing.T) {
 		{[]string{"status", "--bogus=secret"}, "unknown flag --bogus", "mash status --help"},
 		{[]string{"frob"}, `unknown command "frob"`, "mash --help"},
 		{[]string{"help", "frob"}, `unknown command "frob"`, "mash --help"},
+		// a flag where help expects a command is an unknown flag: its name only
+		{[]string{"help", "--bogus"}, "unknown flag --bogus", "mash --help"},
+		{[]string{"help", "--bogus=secret"}, "unknown flag --bogus", "mash --help"},
+		{[]string{"help", "-x=secret"}, "unknown flag -x", "mash --help"},
+		{[]string{"help", "--bogus=secret", "status"}, "unknown flag --bogus", "mash status --help"},
+		// a global option left without its value keeps the hint of the command
+		{[]string{"status", "--endpoint"}, "--endpoint needs a value", "mash status --help"},
+		{[]string{"key", "create", "--creds"}, "--creds needs a value", "mash key create --help"},
+		{[]string{"prompt", "--server"}, "--server needs a value", "mash prompt --help"},
+		{[]string{"--config-dir", "status", "--endpoint"}, "--endpoint needs a value", "mash --help"},
+		{[]string{"--bogus", "key", "create"}, "unknown flag --bogus", "mash key create --help"},
+		{[]string{"--bogus", "prompt"}, "unknown flag --bogus", "mash prompt --help"},
 		{[]string{"frob", "--bogus"}, `unknown command "frob"`, "mash --help"},
 		{[]string{"status", "extra"}, `unexpected argument "extra"`, "mash status --help"},
 		{[]string{"key", "frob"}, `unknown command "frob"`, "mash key --help"},
@@ -60,6 +72,33 @@ func TestMashUsageErrorShapes(t *testing.T) {
 		{[]string{"--" + long}, "unknown flag --" + strings.Repeat("x", 38) + "...", "mash --help"},
 	} {
 		wantMashUsage(t, c.args, c.msg, c.hint)
+	}
+}
+
+// The value of a flag is never printed, wherever the flag stands around help.
+func TestMashHelpNeverPrintsAFlagValue(t *testing.T) {
+	const secret = "FAKE-not-a-real-secret"
+	for _, c := range []string{
+		"help --bogus=S", "help -x=S", "help -- --bogus=S", "help --bogus=S key", "help frob --bogus=S",
+		"help key --x=S", "help key create --x=S", "help send --x=S", "help serve --x=S", "help prompt --x=S",
+		"--help --x=S", "-h --x=S", "--x=S help", "key help --x=S", "key --help --x=S", "key create --help --x=S",
+		"send --help --x=S", "serve --help --x=S", "version --help --x=S",
+	} {
+		args := strings.Fields(strings.ReplaceAll(c, "=S", "="+secret))
+		for _, a := range [][]string{args, append([]string{"--json"}, args...)} {
+			if r := usageRun(t, a); strings.Contains(r.out+r.errs, secret) {
+				t.Errorf("%v: value printed: exit %d, stdout %q, stderr %q", a, r.code, r.out, r.errs)
+			}
+		}
+	}
+}
+
+// `mash help --help` and `mash help -h` are the tool's own help: the flag exists.
+func TestMashHelpOfHelp(t *testing.T) {
+	for _, f := range []string{"--help", "-h"} {
+		if r := usageRun(t, []string{"help", f}); r.code != 0 || r.errs != "" || r.out != usageRun(t, []string{"help"}).out {
+			t.Errorf("help %s: exit %d, stdout %q, stderr %q", f, r.code, r.out, r.errs)
+		}
 	}
 }
 

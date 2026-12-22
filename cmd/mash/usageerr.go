@@ -31,10 +31,18 @@ func keyUsage(w string) *cliframe.Error {
 	return cmdcore.UnknownWord("command", w).WithHint("mash key --help")
 }
 
-// verbHint is the help of the first command among args (`mash status --help`), else of mash.
+// verbHint is the help of the first command among args (`mash status --help`), else of mash. The value of a global
+// option is not a command.
 func verbHint(args []string) string {
-	for _, a := range args {
-		if commandVerb(a) || a == "key" || a == "serve" || a == "hook" || a == "version" {
+	for i := 0; i < len(args); i++ {
+		switch a := args[i]; {
+		case a == "--endpoint" || a == "--creds" || a == "--server" || a == "--ca" || a == "--config-dir":
+			if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+				i++
+			}
+		case a == "key" && i+1 < len(args) && args[i+1] == "create":
+			return "mash key create --help"
+		case commandVerb(a) || helpTopic[a] || a == "version":
 			return "mash " + a + " --help"
 		}
 	}

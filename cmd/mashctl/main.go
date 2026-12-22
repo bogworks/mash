@@ -90,7 +90,12 @@ func runVerbs(args []string, env func(string) string, lookup config.Lookup, stdo
 		fmt.Fprint(stdout, verbUsage(args))
 		return 0
 	}
-	if isVerb(args[0]) && args[0] != "doctor" && args[0] != "endpoint" && !helpAsked(args[1:]) { // doctor reports a bad setting as a row; for endpoint --endpoint is the owner selector; help changes nothing
+	limitsHelp := false // `limits help` is help too
+	if args[0] == "limits" {
+		words, _ := groupArgs(args[1:], global)
+		limitsHelp = len(words) > 0 && words[0] == "help"
+	}
+	if isVerb(args[0]) && args[0] != "doctor" && args[0] != "endpoint" && !helpAsked(args[1:]) && !limitsHelp { // doctor reports a bad setting as a row; for endpoint --endpoint is the owner selector; help changes nothing
 		if e := badEndpointValue(lookup, args); e != nil {
 			return cliframe.ReportFold(stdout, stderr, e, jsonRequested(args[1:]) || global.JSON)
 		}
