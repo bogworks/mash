@@ -43,14 +43,16 @@ need_go() {
 	fi
 }
 
-# digests BINDIR: one "binary sha256:" line for each file the run executes from BINDIR, in the form
-# scripts/releasecheck/scenarioreport reads. Prints nothing and fails unless every file can be hashed.
+# digests BINDIR TESTBIN: one "binary sha256:" line for each file the run executes (the test binary TESTBIN, the rest from
+# BINDIR), in the form scripts/releasecheck/scenarioreport reads. Prints nothing and fails unless every file can be hashed.
 digests() {
-	local n d out=
+	local n f d out=
 	for n in policye2e.test mash mashctl mashctl-policy nats-server nats policymigrate; do
+		f=$1/$n
+		if [ "$n" = policye2e.test ]; then f=$2; fi
 		# -x too: the tests find these on PATH, which would pass over a file that cannot be executed
-		if ! { [ -f "$1/$n" ] && [ -x "$1/$n" ] && d=$(sha256sum <"$1/$n"); }; then
-			echo "run.sh: no digest of $1/$n: it must be a readable, executable file" >&2
+		if ! { [ -f "$f" ] && [ -x "$f" ] && d=$(sha256sum <"$f"); }; then
+			echo "run.sh: no digest of $f: it must be a readable, executable file" >&2
 			return 1
 		fi
 		out+="binary sha256: ${d%% *}  $n"$'\n'
@@ -95,20 +97,28 @@ run() {
 	mkdir -p "$W"
 	chmod 700 "$W"
 	unset MASH_ENDPOINT MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION
+	# a receipt folder made here is private (0700); one that already exists keeps its mode
+	(umask 077 && mkdir -p "$(dirname "$E2E_RECEIPT")") || return
 	: >"$E2E_RECEIPT"
 	# E2E_RUN goes into the receipt and a result line: one line, or a value could forge a PASS: line
 	case ${E2E_RUN:-} in *$'\n'*|*$'\r'*) echo "run.sh: E2E_RUN must be one line" >&2; return 2 ;; esac
-	# the test binary is compiled into $bin, never run from go test's temporary folder, so its digest is of the file run
-	if [ ! -x "$bin/policye2e.test" ]; then
-		(cd "$SRC" && go test -c -tags e2e -o "$bin/policye2e.test" ./scripts/policye2e) || return
+	# a prebuilt test binary in $bin is used; else one is compiled into a new folder of this run, so that a later run never
+	# picks up a stale one. It is never run from go test's temporary folder, so its digest is of the file run.
+	local testbin=$bin/policye2e.test tdir
+	if [ ! -x "$testbin" ]; then
+		tdir=$(mktemp -d "$W/testbin.XXXXXX") && tdir=$(cd "$tdir" && pwd) || return # absolute: go test runs in $SRC
+		testbin=$tdir/policye2e.test
+		(cd "$SRC" && go test -c -tags e2e -o "$testbin" ./scripts/policye2e) || return
 	fi
 	local rc sums
-	sums=$(digests "$bin") || return
-	printf '%s\n\n' "$sums" >>"$E2E_RECEIPT" || return
-	"$bin/policye2e.test" -test.v -test.timeout 40m ${E2E_RUN:+-test.run "$E2E_RUN"} 2>&1 | tee "$W/test.log"
+	sums=$(digests "$bin" "$testbin") || return
+	printf '%s\n' "$sums" >>"$E2E_RECEIPT" || return
+	# a filtered run says so in the receipt before the tests start, so that an interrupted run cannot look like a full one;
+	# the scrub gate below reads the whole receipt, this line too
+	if [ -n "${E2E_RUN:-}" ]; then printf 'PARTIAL RUN: E2E_RUN=%s, not the full suite\n' "$E2E_RUN" >>"$E2E_RECEIPT" || return; fi
+	echo >>"$E2E_RECEIPT" || return
+	"$testbin" -test.v -test.timeout 40m ${E2E_RUN:+-test.run "$E2E_RUN"} 2>&1 | tee "$W/test.log"
 	rc=${PIPESTATUS[0]}
-	# a filtered run says so in the receipt; written before the scrub gate, so E2E_RUN is scrubbed like every other byte
-	if [ -n "${E2E_RUN:-}" ]; then echo "PARTIAL RUN: E2E_RUN=$E2E_RUN, not the full suite" >>"$E2E_RECEIPT"; fi
 	# the receipt must hold no seed and no JWT
 	if grep -Eq 'S[OANUCX][A-Z2-7]{20,}|eyJ[A-Za-z0-9_.=-]{20,}' "$E2E_RECEIPT"; then
 		echo "FAIL: the receipt holds a seed or a JWT" >&2
