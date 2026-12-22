@@ -40,6 +40,10 @@ Chosen option: the first.
   the ledger lock, only while that generation is in force and none is pending. Create calls it after the proof.
 * No new pending slot. A rerun finds its scoped key in the account the servers agree on, reads that record's JWT, updates the ledger
   and signs the credential. The scoped key is never made twice.
+* Before anything is pushed, on a rerun too, create compares the account record the servers hold with the committed one.
+  It refuses, and changes nothing, when the scoped key of an endpoint in force is missing or has other settings, or when a
+  committed revocation is gone or dated earlier. A lost key is not pushed back: undo the change with the tool that made
+  it. Other keys and the account's other settings are not compared.
 * The credential is signed with the endpoint's scoped key, and an issue record is stamped with a generation only when it was signed
   that way (issue #2524). Reissue under a policy is refused until its own change.
 * Under the policy switch, an unset `MASH_POLICY_BUCKET` refuses a create: no default bucket name is invented.

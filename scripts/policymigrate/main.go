@@ -284,7 +284,7 @@ func openMigration(owner, state string) (*Migration, func(), error) {
 // liveAccount is Account and Conns over the system account connection.
 type liveAccount struct {
 	nc      *nats.Conn
-	cl      policyapply.NATSCluster
+	cl      policyapply.Cluster
 	res     apply.NATS
 	issuer  *policyserve.Issuer
 	account string
@@ -321,11 +321,16 @@ func (l *liveAccount) Tokens(ctx context.Context) ([]string, error) {
 
 // records are the distinct signed records the servers hold, told apart by the whole token, and their claims.
 func (l *liveAccount) records(ctx context.Context) ([]string, []*jwt.AccountClaims, error) {
-	applied, err := l.res.AppliedAll(ctx, l.account)
+	set, err := l.cl.Servers(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
-	set, err := l.cl.Servers(ctx)
+	return l.recordsOn(ctx, set)
+}
+
+// recordsOn is records for servers already discovered: it does no discovery of its own.
+func (l *liveAccount) recordsOn(ctx context.Context, set apply.ServerSet) ([]string, []*jwt.AccountClaims, error) {
+	applied, err := l.cl.AppliedAll(ctx, l.account)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -345,7 +350,7 @@ func (l *liveAccount) records(ctx context.Context) ([]string, []*jwt.AccountClai
 		}
 	}
 	if stored {
-		more, err := l.res.LookupAll(ctx, l.account, max(l.servers, len(set.Names)))
+		more, err := l.cl.LookupAll(ctx, l.account, max(l.servers, len(set.Names)))
 		if err != nil {
 			return nil, nil, err
 		}
@@ -372,12 +377,13 @@ func (l *liveAccount) records(ctx context.Context) ([]string, []*jwt.AccountClai
 	return held, out, nil
 }
 
-func (l *liveAccount) Sign(ctx context.Context, c *listset.Compiled) (string, error) {
+func (l *liveAccount) Sign(ctx context.Context, c *listset.Compiled) (string, string, error) {
 	l.issuer.Ctx = ctx
-	return l.issuer.Sign(listset.Record{}, c)
+	tok, err := l.issuer.Sign(listset.Record{}, c)
+	return tok, l.issuer.SignedFrom(), err
 }
 
-func (l *liveAccount) Write(ctx context.Context, token string) error {
+func (l *liveAccount) Write(ctx context.Context, base, token string) error {
 	if err := apply.CheckBeforePush(token, l.account, l.trust); err != nil {
 		return err
 	}
@@ -387,6 +393,17 @@ func (l *liveAccount) Write(ctx context.Context, token string) error {
 	}
 	if !set.Complete(l.servers) {
 		return errors.New(set.Why(l.servers))
+	}
+	// The token was signed earlier, from base. The servers are discovered already, so only this read is between the
+	// compare and the push. token itself is what an earlier run of this step may have left on some servers.
+	held, _, err := l.recordsOn(ctx, set)
+	if err != nil {
+		return fmt.Errorf("read the account record again before the push: %w", err)
+	}
+	for _, t := range held {
+		if t != base && t != token {
+			return errRecordChanged
+		}
 	}
 	acks, err := l.cl.Push(ctx, token, set.Names)
 	if err != nil {

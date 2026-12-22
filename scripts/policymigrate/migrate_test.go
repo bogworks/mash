@@ -113,6 +113,10 @@ type fakeAccount struct {
 	keys    *fakeKeys
 	held    []string // when set, the record each server holds (a split state)
 	failAt  int      // a Write reaches server 1 only, and fails, while set
+
+	beforeSign func()   // runs before Sign reads the record
+	changed    bool     // Write finds the record changed
+	bases      []string // the signing base of each Write
 }
 
 func (f *fakeAccount) Limits(context.Context) ([]listset.ServerLimits, error) { return f.limits, nil }
@@ -138,9 +142,12 @@ func (f *fakeAccount) Claims(ctx context.Context) ([]*jwt.AccountClaims, error) 
 	return out, nil
 }
 
-func (f *fakeAccount) Sign(_ context.Context, c *listset.Compiled) (string, error) {
+func (f *fakeAccount) Sign(_ context.Context, c *listset.Compiled) (string, string, error) {
+	if f.beforeSign != nil {
+		f.beforeSign()
+	}
 	if len(f.held) > 1 && f.held[0] != f.held[1] {
-		return "", errors.New("the servers disagree on the applied account record")
+		return "", "", errors.New("the servers disagree on the applied account record")
 	}
 	ac, _ := jwt.DecodeAccountClaims(f.token)
 	for k := range ac.SigningKeys {
@@ -158,10 +165,15 @@ func (f *fakeAccount) Sign(_ context.Context, c *listset.Compiled) (string, erro
 		sc.Template.Permissions = e.Permissions
 		ac.SigningKeys.AddScopedSigner(sc)
 	}
-	return ac.Encode(f.op)
+	tok, err := ac.Encode(f.op)
+	return tok, f.token, err
 }
 
-func (f *fakeAccount) Write(_ context.Context, token string) error {
+func (f *fakeAccount) Write(_ context.Context, base, token string) error {
+	f.bases = append(f.bases, base)
+	if f.changed {
+		return errRecordChanged
+	}
 	f.writes++
 	if f.failAt > 0 {
 		f.held = []string{token, f.token}
@@ -827,5 +839,33 @@ func TestKeysSecondPartialWriteStillResumes(t *testing.T) {
 	}
 	if f.acct.held != nil {
 		t.Fatal("the servers still disagree")
+	}
+}
+
+// The base a push is compared with is the record the new one was signed from, also on a resumed run, and a changed
+// record is answered as nothing pushed.
+func TestKeysWriteGetsTheSigningBase(t *testing.T) {
+	f := newFixture(t)
+	var moved string
+	f.acct.beforeSign = func() { // the record moves between the first read and the signing
+		ac, _ := jwt.DecodeAccountClaims(f.acct.token)
+		ac.Name = "renamed"
+		moved, _ = ac.Encode(f.acct.op)
+		f.acct.token = moved
+	}
+	f.acct.failAt = 1
+	if err := f.keyStep(); err == nil {
+		t.Fatal("a write that reached one server must fail")
+	}
+	f.acct.beforeSign = nil
+	f.acct.failAt = 0
+	f.acct.changed = true
+	err := f.keyStep()
+	var r *refusal
+	if !errors.As(err, &r) || r.changed || !strings.Contains(flat(r.msg), "nothing was pushed") {
+		t.Fatalf("err = %v, want a refusal that says nothing was pushed", err)
+	}
+	if len(f.acct.bases) != 2 || f.acct.bases[0] != moved || f.acct.bases[1] != moved {
+		t.Fatal("a write was not given the record the new one was signed from")
 	}
 }

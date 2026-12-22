@@ -62,11 +62,16 @@ type Account interface {
 	// push: two records signed in the same second share a claims ID.
 	Tokens(ctx context.Context) ([]string, error)
 	// Sign builds the account JWT of c from the record the servers hold, keeping every key that is not this owner's.
-	Sign(ctx context.Context, c *listset.Compiled) (string, error)
+	// base is the signed token of the record it was built from.
+	Sign(ctx context.Context, c *listset.Compiled) (token, base string, err error)
 	// Write checks the token locally, pushes it to every server and proves it on every server. It is an error
-	// unless all are proved.
-	Write(ctx context.Context, token string) error
+	// unless all are proved. It is errRecordChanged, with nothing pushed, when a server holds a record that is
+	// neither base nor token right before the push.
+	Write(ctx context.Context, base, token string) error
 }
+
+// errRecordChanged: a server holds another account record than the one the new one was signed from.
+var errRecordChanged = errors.New("the account record changed after the new one was signed")
 
 // Conns lists the connections of the account on every server.
 type Conns interface {
@@ -380,10 +385,10 @@ func (m *Migration) stepKeys(ctx context.Context, eps []endpoint, c *listset.Com
 	if err != nil {
 		return fmt.Errorf("read the account record: %w", err)
 	}
-	token := m.resumeKeys(eps, pubs, c, held)
+	base, token := m.resumeKeys(eps, pubs, c, held)
 	resumed := token != ""
 	if !resumed {
-		token, err = m.Acct.Sign(ctx, c)
+		token, base, err = m.Acct.Sign(ctx, c)
 		if err != nil {
 			return fmt.Errorf("sign the account record: %w", err)
 		}
@@ -405,11 +410,14 @@ func (m *Migration) stepKeys(ctx context.Context, eps []endpoint, c *listset.Com
 		if err := os.MkdirAll(m.State, 0o700); err != nil {
 			return err
 		}
-		if err := writePrivate(m.keysPath(), []byte(held[0]+"\n"+token+"\n")); err != nil {
+		if err := writePrivate(m.keysPath(), []byte(base+"\n"+token+"\n")); err != nil {
 			return fmt.Errorf("keep the signed account record: %w", err)
 		}
 	}
-	if err := m.Acct.Write(ctx, token); err != nil {
+	if err := m.Acct.Write(ctx, base, token); err != nil {
+		if errors.Is(err, errRecordChanged) {
+			return refuse("policymigrate keys", "%v; nothing was pushed", err)
+		}
 		r := refuse("policymigrate keys", "the account write was not proved on every server: %v\nRun the same command again to finish it.", err)
 		r.changed = true
 		return r
@@ -425,16 +433,16 @@ func (m *Migration) keysPath() string { return filepath.Join(m.State, "keys-targ
 
 // resumeKeys returns the signed record kept by an earlier partial run of step 1 when the servers hold only the base
 // record and that record (some server has each), or "" when there is nothing to resume. A split that is anything else
-// returns "", and Sign refuses it.
-func (m *Migration) resumeKeys(eps []endpoint, pubs map[string]string, c *listset.Compiled, held []string) string {
+// returns "", and Sign refuses it. base is the record the kept one was signed from.
+func (m *Migration) resumeKeys(eps []endpoint, pubs map[string]string, c *listset.Compiled, held []string) (base, token string) {
 	b, err := os.ReadFile(m.keysPath())
 	if err != nil {
-		return ""
+		return "", ""
 	}
-	base, token, _ := strings.Cut(strings.TrimSpace(string(b)), "\n")
+	base, token, _ = strings.Cut(strings.TrimSpace(string(b)), "\n")
 	tc, err := jwt.DecodeAccountClaims(token)
 	if err != nil || tc.Subject != m.Account {
-		return ""
+		return "", ""
 	}
 	inPlace := func(ac *jwt.AccountClaims) bool {
 		for i, e := range eps {
@@ -445,14 +453,14 @@ func (m *Migration) resumeKeys(eps []endpoint, pubs map[string]string, c *listse
 		return true
 	}
 	if !inPlace(tc) {
-		return ""
+		return "", ""
 	}
 	for _, t := range held {
 		if t != token && t != base {
-			return ""
+			return "", ""
 		}
 	}
-	return token
+	return base, token
 }
 
 func (m *Migration) requireKeys(ctx context.Context, eps []endpoint) (map[string]string, []*jwt.AccountClaims, error) {
