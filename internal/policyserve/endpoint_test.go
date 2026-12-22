@@ -285,6 +285,45 @@ func TestWriteEndpointAccountMovedPushesNothing(t *testing.T) {
 	}
 }
 
+// movingServers is a cluster whose account record changes while the server set is being asked for.
+type movingServers struct {
+	*memCluster
+	moved string
+}
+
+func (c movingServers) Servers(ctx context.Context) (apply.ServerSet, error) {
+	c.mu.Lock()
+	for _, n := range c.names {
+		c.jwts[n] = c.moved
+	}
+	c.mu.Unlock()
+	return c.memCluster.Servers(ctx)
+}
+
+// REQ-014: the compare is immediately before the push, so a write made while the server set is asked for (it waits
+// for replies) is seen, and nothing is pushed over it.
+func TestWriteEndpointAccountMovedDuringServerDiscoveryPushesNothing(t *testing.T) {
+	w := newEpWorld(t)
+	cl := newMemCluster(w.start, "s1")
+	other := decode(t, w.start)
+	u, _ := nkeys.CreateUser()
+	other.Revoke(pubOf(u))
+	time.Sleep(1100 * time.Millisecond) // a later issue time gives the moved record another jti
+	moved, err := other.Encode(w.op)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := w.input(cl, w.issuer(cl))
+	in.Cluster = movingServers{memCluster: cl, moved: moved}
+	_, err = policyapply.WriteEndpoint(context.Background(), in)
+	if err == nil || !strings.Contains(err.Error(), "nothing was pushed") {
+		t.Errorf("err = %v", err)
+	}
+	if cl.pushed() != 0 {
+		t.Error("pushed over the other write")
+	}
+}
+
 // One server down: a typed partial error, and a rerun with the same key adds no second key.
 func TestWriteEndpointPartialThenRerun(t *testing.T) {
 	w := newEpWorld(t)

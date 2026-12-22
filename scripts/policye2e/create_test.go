@@ -277,8 +277,9 @@ func TestE2ECreateUnderPolicy(t *testing.T) {
 
 	// 5. timing.
 	t.Run("timing", func(t *testing.T) {
-		grow := func(from, to int) {
-			for i := from; i <= to; i++ {
+		have := len(acmeEndpoints) + 1 // the migrated endpoints and gus
+		grow := func(to int) {
+			for i := have + 1; i <= to; i++ {
 				addr := fmt.Sprintf("acme.dev.t%03d", i)
 				r, took := d.timedCreate(ctx, addr)
 				if r.RC != 0 {
@@ -290,18 +291,30 @@ func TestE2ECreateUnderPolicy(t *testing.T) {
 					recordCommand(d.policyShow("endpoint create "+addr), r.Out, r.RC)
 					t.Fatalf("create %s (endpoint %d) failed (exit %d)", addr, i, r.RC)
 				}
+				have = i
 				if i%10 == 0 || i == to {
 					step(t, "endpoint %d of %d (%s): create took %s", i, to, addr, took.Round(time.Millisecond))
 				}
 			}
 		}
-		grow(2, 100) // gus is the first
-		a := d.readAccount(ctx, t)
+		// total checks that the account holds one signing key for each of the n endpoints.
+		total := func(n int) accountState {
+			a := d.readAccount(ctx, t)
+			if len(a.keys) != n {
+				t.Errorf("the account has %d signing keys, want %d: one for each endpoint", len(a.keys), n)
+			}
+			return a
+		}
+		grow(100)
+		a := total(100)
 		step(t, "at 100 endpoints: the account JWT is %d bytes, %d signing keys", a.size, len(a.keys))
 		d.wantShown(ctx, t, 1, 0)
 		if os.Getenv("E2E_CREATE_450") == "1" {
-			grow(101, 450)
-			a = d.readAccount(ctx, t)
+			grow(450)
+			a = total(have) // under 450 only when the account filled up first
+			if have != 450 {
+				step(t, "the account filled up at %d endpoints", have)
+			}
 			step(t, "at the end of the 450 run: the account JWT is %d bytes, %d signing keys", a.size, len(a.keys))
 			d.wantShown(ctx, t, 1, 0)
 		} else {

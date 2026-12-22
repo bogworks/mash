@@ -133,6 +133,15 @@ func WriteEndpoint(ctx context.Context, in WriteEndpointInput) (EndpointWritten,
 	if err := apply.CheckBeforePush(tok, in.Account, in.Trust); err != nil {
 		return EndpointWritten{}, err
 	}
+	// Asking for the server set waits for replies, so it comes before the compare: nothing that waits is between the
+	// compare and the push (REQ-014).
+	set, err := in.Cluster.Servers(ctx)
+	if err != nil {
+		return EndpointWritten{}, fmt.Errorf("server set: %w (nothing was pushed)", err)
+	}
+	if !set.Complete(in.Servers) {
+		return EndpointWritten{}, fmt.Errorf("%s (nothing was pushed)", set.Why(in.Servers))
+	}
 	from := in.Issuer.SignedFrom()
 	now, err := in.Issuer.AppliedNow(ctx)
 	if err != nil {
@@ -146,13 +155,6 @@ func WriteEndpoint(ctx context.Context, in WriteEndpointInput) (EndpointWritten,
 			}
 		}
 		return EndpointWritten{}, fmt.Errorf("%s: nothing was pushed; run again", msg)
-	}
-	set, err := in.Cluster.Servers(ctx)
-	if err != nil {
-		return EndpointWritten{}, fmt.Errorf("server set: %w (nothing was pushed)", err)
-	}
-	if !set.Complete(in.Servers) {
-		return EndpointWritten{}, fmt.Errorf("%s (nothing was pushed)", set.Why(in.Servers))
 	}
 	if _, err := in.Cluster.Push(ctx, tok, set.Names); err != nil {
 		return EndpointWritten{Token: tok}, fmt.Errorf("push: %w", err)

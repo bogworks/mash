@@ -471,9 +471,6 @@ func (l *KVLedger) ReplaceInForce(ctx context.Context, gen uint64, rec listset.R
 	}
 	ctx, cancel := context.WithTimeout(ctx, l.opTO)
 	defer cancel()
-	if err := l.fenceLease(ctx); err != nil {
-		return err
-	}
 	for range casTries {
 		v, rev, err := l.read(ctx)
 		if err != nil {
@@ -490,6 +487,10 @@ func (l *KVLedger) ReplaceInForce(ctx context.Context, gen uint64, rec listset.R
 			return fmt.Errorf("%w: generation %d", ErrReplacePending, v.Pending.Generation)
 		}
 		v.InForce, v.InForceJWT, v.InForceListSet, v.InForceReceived = recordToValue(rec), d.JWT, lsb, d.Received
+		// Before each write: a writer that lost the lease between two tries must not write over the newer record.
+		if err := l.fenceLease(ctx); err != nil {
+			return err
+		}
 		err = l.write(ctx, v, rev) // refuses a value over the limit before the write
 		if err == nil {
 			return nil
