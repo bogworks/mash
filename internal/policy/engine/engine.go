@@ -218,6 +218,7 @@ func (s *Session) Apply(ctx context.Context, in ApplyInput) (policyapply.Status,
 		}
 	}
 	return s.run(ctx, in.ListSet, in.DryRun, func(deps policyapply.ApplyDeps) (policyapply.Status, error) {
+		deps.BeforeWrite = listingFence(s.ledger, s.listed, in.ListSet)
 		return policyapply.Apply(ctx, policyapply.ApplyRequest{
 			ListSet: in.ListSet, Received: in.Received, ExpectGeneration: in.ExpectGeneration, DryRun: in.DryRun, OnPlan: in.OnPlan,
 		}, deps)

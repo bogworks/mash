@@ -418,6 +418,10 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 	}
 	// The generation of the policy in force is read once, before anything is written: no marker, no staged key.
 	gen, gerr := policyGenerationInForce(r.ctx, r.cfg, r.env, r.adm)
+	var pend *policyPendingError
+	if errors.As(gerr, &pend) {
+		return "", 0, &epFail{code: "policy", detail: pend.Error(), hint: "mashctl policy apply --finish"}
+	}
 	if errors.Is(gerr, errPolicyBucketUnset) {
 		return "", 0, &epFail{code: "server", wrap: true, detail: gerr.Error()}
 	}

@@ -412,6 +412,7 @@ func (v *applyView) outcome(st policyapply.Status, aerr error, ap *applyRun, exp
 	var ee *policyapply.ExpectGenerationError
 	var gm *policyapply.GenerationMovedError
 	var rf *engine.Refusals
+	var sl *engine.StaleListingError
 	planHint := "see what changed: mashctl policy plan " + v.clean
 	// The engine joins the failure to revoke its probes onto the result of any apply, so the credentials that stay
 	// live are named whatever the state. Take that error out first, so the other errors are judged as they always were.
@@ -448,6 +449,9 @@ func (v *applyView) outcome(st policyapply.Status, aerr error, ap *applyRun, exp
 	case errors.As(aerr, &gm):
 		j := v.base(outcomeConflict, gm.InForce, "")
 		return v.notApplied(j, fmt.Sprintf("generation %d was applied by another run; nothing was changed", gm.InForce), nil, []string{planHint})
+	case errors.As(aerr, &sl):
+		j := v.base(outcomeConflict, v.was, "")
+		return v.notApplied(j, config.Clean(sl.Error()), nil, []string{v.applyCmd()})
 	case errors.Is(aerr, policyapply.ErrPendingGeneration):
 		head := "a generation is pending from another file; nothing was changed"
 		if ap.pendingGen != 0 {

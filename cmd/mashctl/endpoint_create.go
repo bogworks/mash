@@ -134,6 +134,14 @@ type epTarget struct {
 // set: without the bucket the policy in force cannot be read, and an issue must not guess that there is none.
 var errPolicyBucketUnset = errors.New("policy is on but MASH_POLICY_BUCKET is not set; nothing was changed")
 
+// policyPendingError is policyGenerationInForce's error when no generation is in force and the first one is pending:
+// the servers may hold it already, so an issue must not go as if there were no policy.
+type policyPendingError struct{ generation uint64 }
+
+func (e *policyPendingError) Error() string {
+	return fmt.Sprintf("generation %d is pending, not on every server; nothing was changed", e.generation)
+}
+
 // epLoadTarget reads the configuration and the options. Nothing is written and no server is asked.
 func epLoadTarget(verb string, in *epInput, env func(string) string, lookup config.Lookup) (epTarget, error) {
 	t := epTarget{addr: in.addr}
@@ -549,6 +557,10 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 
 	// The generation of the policy in force is read once, before anything is staged or recorded.
 	gen, gerr := policyGenerationInForce(ctx, cfg, env, adm)
+	var pend *policyPendingError
+	if errors.As(gerr, &pend) {
+		return t, epResult{}, &epBare{lines: []string{"not applied: " + addr.String() + ": " + pend.Error()}, hint: "mashctl policy apply --finish"}
+	}
 	if errors.Is(gerr, errPolicyBucketUnset) {
 		return t, epResult{}, epErrOf(addr, "server", gerr.Error()).WithWrap()
 	}

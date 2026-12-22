@@ -121,7 +121,8 @@ func policyCreateWrite(ctx context.Context, cfg config.Config, env func(string) 
 // key again.
 func createWriteKeep(err error) bool {
 	var pe *policyapply.PartialWriteError
-	return errors.As(err, &pe)
+	var me *engine.CreateMayBeWrittenError
+	return errors.As(err, &pe) || errors.As(err, &me)
 }
 
 // createWriteError words a failed write as 3b does: a stop that changed nothing prints as "not applied:", a write that

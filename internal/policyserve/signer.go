@@ -321,8 +321,6 @@ func (s *Issuer) AddEndpoint(ctx context.Context, ep listset.EndpointTemplate) (
 			return agreed, true, nil
 		case k == pub:
 			return "", false, fmt.Errorf("the account already carries the key of endpoint %s with another template", ep.Sender)
-		case ok && us.Role == ep.Sender:
-			return "", false, fmt.Errorf("the account already carries another key for endpoint %s", ep.Sender)
 		}
 	}
 	base.SigningKeys.AddScopedSigner(sc)

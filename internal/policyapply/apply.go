@@ -2,6 +2,7 @@ package policyapply
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"slices"
@@ -264,7 +265,11 @@ func Apply(ctx context.Context, req ApplyRequest, deps ApplyDeps) (Status, error
 		if now.Generation != cur.Generation {
 			return Status{}, &GenerationMovedError{InForce: now.Generation}
 		}
-		return proveInForce(ctx, req, deps, now)
+		st, err := proveInForce(ctx, req, deps, now)
+		if err == nil {
+			err = keepReceived(ctx, req, deps, now)
+		}
+		return st, err
 	}
 	// A retry of the pending generation keeps the value already stored (Run writes none), so a resubmission whose
 	// received bytes are larger (extra whitespace) is not refused here; a list set with other content is refused by
@@ -329,6 +334,32 @@ func Apply(ctx context.Context, req ApplyRequest, deps ApplyDeps) (Status, error
 		}
 	}
 	return st, nil
+}
+
+// keepReceived stores the file of an unchanged apply when the ledger holds none for the generation in force, which an
+// endpoint create needs: "apply the policy file again" is the advice it gives. Nothing else in the record changes. The
+// caller holds the ledger lock.
+func keepReceived(ctx context.Context, req ApplyRequest, deps ApplyDeps, cur listset.Record) error {
+	l, ok := deps.Ledger.(ReceivedLedger)
+	if !ok {
+		return nil
+	}
+	if _, err := l.InForceReceived(); !errors.Is(err, ErrNoReceivedInForce) {
+		return err
+	}
+	if pend, ok, err := l.Pending(); err != nil || (ok && pend.Generation > cur.Generation) {
+		return err // a pending generation brings its own file
+	}
+	tok, err := l.InForceJWT()
+	if err != nil {
+		return err
+	}
+	ls, ok, err := l.InForceListSet()
+	if err != nil || !ok {
+		return err
+	}
+	cur.Received = sha256.Sum256(req.Received)
+	return l.ReplaceInForce(ctx, cur.Generation, cur, InForceDetail{JWT: tok, ListSet: &ls, Received: req.Received})
 }
 
 // proveInForce is Apply for a list set whose compiled content is the generation in force: nothing to apply. It uses no

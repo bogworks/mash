@@ -7,6 +7,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nkeys"
@@ -41,6 +42,13 @@ type CreateSizeError struct {
 
 func (e *CreateSizeError) Unwrap() error { return e.EndpointSizeError }
 
+// CreateMayBeWrittenError wraps a failure that came after the push may have reached a server, so the key may be on the
+// account. errors.As finds the wrapped error.
+type CreateMayBeWrittenError struct{ Err error }
+
+func (e *CreateMayBeWrittenError) Error() string { return e.Err.Error() }
+func (e *CreateMayBeWrittenError) Unwrap() error { return e.Err }
+
 // CreateFinishError wraps what the finish function of CreateEndpoint returned, so that a caller tells a failure of its
 // own part (the credential, the directory record) from a failure of the account write. errors.As finds the wrapped error.
 type CreateFinishError struct{ Err error }
@@ -66,7 +74,12 @@ type CreateEndpointResult struct {
 // createKeys is the part of the key store a create uses.
 type createKeys interface {
 	EndpointKey(sender string, create bool) (nkeys.KeyPair, error)
+	// Lock is the key-store lock that every command writing the account JWT takes.
+	Lock(wait time.Duration) (unlock func(), err error)
 }
+
+// keyLockWait is how long a create waits for the key-store lock, as long as a revocation waits for it.
+const keyLockWait = 5 * time.Second
 
 // createDeps are the parts createEndpoint needs, so that it runs without servers in a test.
 type createDeps struct {
@@ -91,7 +104,8 @@ type createDeps struct {
 // the lock is released, so that the credential and the directory record exist before a policy apply can run and lower
 // the new endpoint. It is not called when the write did not finish; an error from it comes back as a *CreateFinishError
 // with the result. A nil finish does nothing. Errors: *CreateMovedError, *CreatePendingError, policyapply.ErrNoReceivedInForce,
-// *listset.TemplateChangeError, *CreateSizeError, *policyapply.PartialWriteError.
+// *listset.TemplateChangeError, *CreateSizeError, *policyapply.PartialWriteError, *CreateMayBeWrittenError.
+// The key-store lock is taken after the ledger lock and held across the account write.
 func (s *Session) CreateEndpoint(ctx context.Context, addr string, gen uint64, finish func(context.Context, CreateEndpointResult) error) (CreateEndpointResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -99,23 +113,26 @@ func (s *Session) CreateEndpoint(ctx context.Context, addr string, gen uint64, f
 	return createEndpoint(ctx, createDeps{
 		Ledger: s.ledger, Keys: s.ks, Adder: s.iss, Cluster: s.cl, Owner: s.cfg.Owner, Account: s.account,
 		Trust: s.trust, Limits: s.limits, Servers: s.servers, URLs: s.urls,
-		List: func(ctx context.Context) ([]string, error) {
-			recs, _, err := s.adm.List(ctx)
-			if err != nil {
-				return nil, err
-			}
-			var out []string
-			for _, r := range recs {
-				if r.Owner != s.cfg.Owner {
-					continue
-				}
-				if a, err := r.Address(); err == nil {
-					out = append(out, a.String())
-				}
-			}
-			return out, nil
-		},
+		List: s.listed,
 	}, addr, gen, finish)
+}
+
+// listed is the addresses of the owner's endpoints in the directory.
+func (s *Session) listed(ctx context.Context) ([]string, error) {
+	recs, _, err := s.adm.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, r := range recs {
+		if r.Owner != s.cfg.Owner {
+			continue
+		}
+		if a, err := r.Address(); err == nil {
+			out = append(out, a.String())
+		}
+	}
+	return out, nil
 }
 
 func createEndpoint(ctx context.Context, d createDeps, sender string, gen uint64, finish func(context.Context, CreateEndpointResult) error) (CreateEndpointResult, error) {
@@ -164,6 +181,13 @@ func createEndpoint(ctx context.Context, d createDeps, sender string, gen uint64
 		return CreateEndpointResult{}, fmt.Errorf("cannot read the endpoints: %w", err)
 	}
 
+	// An endpoint in force that the directory does not list keeps its template: a create changes no other endpoint.
+	for _, e := range inC.Endpoints {
+		if !slices.Contains(listed, e.Sender) {
+			listed = append(listed, e.Sender)
+		}
+	}
+
 	// A rerun: the template is already in force (the write was proved and the record replaced, and only the credential
 	// is left). Otherwise the endpoint joins; a directory record of this address, made by an earlier run, is the same
 	// endpoint and is not a second one.
@@ -201,6 +225,12 @@ func createEndpoint(ctx context.Context, d createDeps, sender string, gen uint64
 		rec.Signed = listset.DigestCompiled(next)
 		return rec
 	}
+	// The account is read, written and proved under the key-store lock, so that no revocation is written in between.
+	// Lock order: the ledger lock, then this one; nothing that holds this one takes the ledger lock.
+	unlockKeys, err := d.Keys.Lock(keyLockWait)
+	if err != nil {
+		return CreateEndpointResult{}, err
+	}
 	w, err := policyapply.WriteEndpoint(ctx, policyapply.WriteEndpointInput{
 		Cluster: d.Cluster, Issuer: d.Adder, Endpoint: tpl, Owner: d.Owner, Account: d.Account, Trust: d.Trust,
 		Limits: d.Limits, Servers: d.Servers,
@@ -209,6 +239,7 @@ func createEndpoint(ctx context.Context, d createDeps, sender string, gen uint64
 			return d.Ledger.CheckReplaceSize(newRec(), policyapply.InForceDetail{JWT: tok, ListSet: &nextLS, Received: rcv})
 		},
 	})
+	unlockKeys()
 	if err != nil {
 		var se *policyapply.EndpointSizeError
 		if errors.As(err, &se) {
@@ -218,6 +249,9 @@ func createEndpoint(ctx context.Context, d createDeps, sender string, gen uint64
 		if errors.As(err, &pe) && pe.URLs == nil {
 			pe.URLs = d.URLs
 		}
+		if w.Token != "" {
+			err = &CreateMayBeWrittenError{Err: err}
+		}
 		return CreateEndpointResult{}, err
 	}
 
@@ -226,14 +260,14 @@ func createEndpoint(ctx context.Context, d createDeps, sender string, gen uint64
 	acct := w.Token
 	if inForce && w.Done {
 		if acct, err = d.Ledger.InForceJWT(); err != nil {
-			return CreateEndpointResult{}, err
+			return CreateEndpointResult{}, &CreateMayBeWrittenError{Err: err}
 		}
 	}
 	// The record is replaced whenever a token was pushed or the template was not in force: an endpoint that is in the
 	// list set but whose key the account lacked still gets the pushed token in the ledger.
 	if !w.Done || !inForce {
 		if err := d.Ledger.ReplaceInForce(ctx, gen, newRec(), policyapply.InForceDetail{JWT: acct, ListSet: &nextLS, Received: rcv}); err != nil {
-			return CreateEndpointResult{}, fmt.Errorf("the account was written but the policy record was not updated: %w", err)
+			return CreateEndpointResult{}, &CreateMayBeWrittenError{Err: fmt.Errorf("the account was written but the policy record was not updated: %w", err)}
 		}
 	}
 
@@ -274,6 +308,11 @@ func createWarnings(gf listset.GroupFile, all []string, sender string, next *lis
 		revs = len(c.Revocations)
 	}
 	if es, err := listset.MeasureEndpoints(next, revs, accountLimit(limits)); err == nil {
+		// The signed record also carries what the estimate does not know of, such as another tool's keys.
+		if extra := len(acct) - es.AccountBytes; extra > 0 && es.AvgPerEndpoint > 0 {
+			es.AccountBytes = len(acct)
+			es.Ceiling = es.Endpoints + max(es.Limit-len(acct), 0)/es.AvgPerEndpoint
+		}
 		if w, ok := es.FullWarning(owner); ok {
 			out = append(out, w)
 		}
