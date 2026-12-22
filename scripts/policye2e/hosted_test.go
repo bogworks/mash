@@ -76,7 +76,7 @@ func TestE2EHostedStop(t *testing.T) {
 		if !strings.Contains(strings.Join(strings.Fields(r.Out), " "), "nothing was changed") && c.head == "not applied:" {
 			t.Errorf("policy %s does not say nothing was changed:\n%s", c.args[0], r.Out)
 		}
-		if strings.Contains(r.Out, "mashctl: no operator key (operator.nk)") {
+		if strings.Contains(flat(r.Out), "mashctl: no operator key (operator.nk)") {
 			t.Errorf("policy %s printed the raw key error:\n%s", c.args[0], r.Out)
 		}
 	}
@@ -88,7 +88,7 @@ func TestE2EHostedStop(t *testing.T) {
 
 	// With no policy in force, create is as in 0.5.x, key or no key.
 	r = d.admin(ctx, "mashctl", "endpoint", "create", "acme.dev.hosted")
-	if r.RC != 0 || !strings.Contains(r.Out, "Created endpoint acme.dev.hosted") {
+	if r.RC != 0 || !strings.Contains(flat(r.Out), "Created endpoint acme.dev.hosted") {
 		t.Errorf("endpoint create with no policy and no operator key: exit %d, output:\n%s", r.RC, r.Out)
 	} else {
 		step(t, "endpoint create acme.dev.hosted works with no policy in force and no operator key")
