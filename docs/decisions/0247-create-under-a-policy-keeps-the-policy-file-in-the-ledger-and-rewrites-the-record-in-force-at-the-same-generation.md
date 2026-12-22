@@ -41,9 +41,11 @@ Chosen option: the first.
 * No new pending slot. A rerun finds its scoped key in the account the servers agree on, reads that record's JWT, updates the ledger
   and signs the credential. The scoped key is never made twice.
 * Before anything is pushed, on a rerun too, create compares the account record the servers hold with the committed one.
-  It refuses, and changes nothing, when the scoped key of an endpoint in force is missing or has other settings, or when a
-  committed revocation is gone or dated earlier. A lost key is not pushed back: undo the change with the tool that made
-  it. Other keys and the account's other settings are not compared.
+  It refuses, and changes nothing, when the scoped key of an endpoint in force is missing or has other settings, or when
+  the revocation of a user key in the issue record is gone or dated earlier (for one made since the commit, only its
+  presence is checked). Other tenants' keys and revocations, and the account's other settings, are not compared and are
+  carried as the servers hold them. A lost key is not pushed back, since mash cannot tell it from one removed on purpose.
+  Restoring the key file is the only repair, because a deleted address cannot be used again; there is no repair command.
 * The credential is signed with the endpoint's scoped key, and an issue record is stamped with a generation only when it was signed
   that way (issue #2524). Reissue under a policy is refused until its own change.
 * Under the policy switch, an unset `MASH_POLICY_BUCKET` refuses a create: no default bucket name is invented.
