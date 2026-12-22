@@ -136,23 +136,62 @@ func TestEndpointCreateWithAServerListWithUsers(t *testing.T) {
 	}
 }
 
-// A valid list with users that is down: the reason is hidden, and nothing calls the list invalid.
+// A valid list with users: mash's own reasons and a local file's are kept, the NATS client's are hidden.
 func TestStatusAndDoctorWithAServerListWithUsers(t *testing.T) {
-	h := newFleetEnv(t)
-	h.env["MASH_SERVER"] = "tls://a:FAKEPW1@b.invalid:4222,tls://c:FAKEPW2@d.invalid:4222"
-	for _, args := range [][]string{{"status"}, {"status", "--json"}, {"doctor"}} {
-		so, se, code := h.run(args...)
-		out := so + se
-		text := strings.Join(strings.Fields(out), " ") // the text output folds the sentence
-		if code == 0 || strings.Contains(out, "FAKE") || strings.Contains(out, "not valid") || !strings.Contains(text, natsauth.HiddenReason) {
-			t.Errorf("%v: %d %s", args, code, out)
+	const down = "tls://a:FAKEPW1@b.invalid:4222,tls://c:FAKEPW2@d.invalid:4222"
+	for _, c := range []struct {
+		name, list, key, value, want string
+		doctor                       bool // doctor reaches the same reason
+	}{
+		{"down", down, "", "", serverSilent, true},
+		{"no creds file", down, "MASH_ADMIN_CREDS", "/nonexistent/admin.creds", "/nonexistent/admin.creds", false},
+		{"client's reason", "", "", "", natsauth.HiddenReason, true},
+	} {
+		h := newFleetEnv(t)
+		if c.list == "" { // tls to a server without it: the reason is the client's
+			u := strings.Replace(h.env["MASH_SERVER"], "nats://", "tls://a:FAKEPW1@", 1)
+			c.list = u + "," + strings.Replace(u, "a:FAKEPW1@", "c:FAKEPW2@", 1)
 		}
-		if args[len(args)-1] != "--json" {
-			for _, line := range strings.Split(out, "\n") {
-				if len(line) >= 80 {
-					t.Errorf("%v: %d columns: %s", args, len(line), line)
+		h.env["MASH_SERVER"] = c.list
+		if c.key != "" {
+			h.env[c.key] = c.value
+		}
+		cmds := [][]string{{"status"}, {"status", "--json"}}
+		if c.doctor {
+			cmds = append(cmds, []string{"doctor"}, []string{"doctor", "--json"})
+		}
+		for _, args := range cmds {
+			so, se, code := h.run(args...)
+			out := so + se
+			text := strings.Join(strings.Fields(out), " ") // the text output folds the sentence
+			if args[len(args)-1] == "--json" {
+				text, _ = jsonDiagnostic(t, so)
+			}
+			if code == 0 || strings.Contains(out, "FAKE") || strings.Contains(out, "not valid") || !strings.Contains(text, c.want) {
+				t.Errorf("%s %v: %d, no %q: %s", c.name, args, code, c.want, out)
+			}
+			if args[len(args)-1] != "--json" {
+				for _, line := range strings.Split(out, "\n") {
+					if c.key == "" && len(line) >= 80 { // a path is not folded
+						t.Errorf("%s %v: %d columns: %s", c.name, args, len(line), line)
+					}
 				}
 			}
+		}
+	}
+}
+
+// A CA file that cannot be read is a local fault: it is named although the address holds a password.
+func TestStatusAndDoctorKeepALocalFileError(t *testing.T) {
+	h := newFleetEnv(t)
+	u := strings.Replace(h.env["MASH_SERVER"], "nats://", "tls://a:FAKEPW1@", 1)
+	h.env["MASH_SERVER"] = u + "," + strings.Replace(u, "a:FAKEPW1@", "c:FAKEPW2@", 1)
+	h.env["MASH_CA"] = "/nonexistent/ca.pem"
+	for _, args := range [][]string{{"status", "--json"}, {"doctor", "--json"}} {
+		so, se, code := h.run(args...)
+		why, _ := jsonDiagnostic(t, so)
+		if code == 0 || strings.Contains(so+se, "FAKE") || !strings.Contains(why, "/nonexistent/ca.pem") {
+			t.Errorf("%v: %d %s%s", args, code, so, se)
 		}
 	}
 }

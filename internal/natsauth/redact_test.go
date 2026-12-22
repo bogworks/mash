@@ -28,3 +28,11 @@ func TestRefusalWithoutSchemeAndLaterSeparator(t *testing.T) {
 		t.Errorf("RedactURL: %s", got)
 	}
 }
+
+func TestAnonymousUnsupportedSchemeKeepsTheCAGuidance(t *testing.T) {
+	_, _, err := RequireTLS("foo://bob:FAKE/PW@b.example:4222", false)
+	if err == nil || strings.Contains(err.Error(), "FAKE") || strings.Contains(err.Error(), "b.example") ||
+		!strings.Contains(err.Error(), "unsupported scheme") || !strings.Contains(err.Error(), `MASH_CA or "ca"`) {
+		t.Fatalf("refusal: %v", err)
+	}
+}

@@ -123,6 +123,18 @@ func TLSOptions(ca, cert, key string) []nats.Option {
 	return opts
 }
 
+// CheckTLSFiles loads the files TLSOptions names, as the client would, and returns why it cannot. The error is about a
+// local file: it holds no part of a server address.
+func CheckTLSFiles(ca, cert, key string) error {
+	var o nats.Options
+	for _, opt := range TLSOptions(ca, cert, key) {
+		if err := opt(&o); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // TLSHint appends the setting to change to a connect error that is a TLS failure: a server certificate the client
 // does not trust points at "ca" (MASH_CA), a certificate that does not list the server's name at the server setting, a server that refuses the client's certificate (or wants one) at tls_cert and tls_key.
 // Any other error is returned unchanged.
@@ -322,7 +334,7 @@ func RequireTLS(url string, skipEncryption bool) (opts []nats.Option, plain bool
 			plain = true
 		default:
 			if bad {
-				return nil, false, errors.New("mash: unsupported scheme in the server address (use tls://, or wss://, and percent-encode a password); the server is not named: the address holds a user or password")
+				return nil, false, errors.New("mash: unsupported scheme in the server address (use tls://, or wss://, and percent-encode a password); the server is not named: the address holds a user or password; the fix is to use a tls:// URL with the server's certificate (MASH_CA or \"ca\" for a private CA)")
 			}
 			return nil, false, fmt.Errorf("mash: unsupported scheme %q for %q (use tls://, or wss://): the client would dial it as plain text; the fix is to use a tls:// URL with the server's certificate (MASH_CA or \"ca\" for a private CA)", scheme, host)
 		}

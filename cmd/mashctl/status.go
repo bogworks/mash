@@ -28,6 +28,9 @@ type statusRow struct {
 	Reason    *string `json:"reason"`
 
 	unset bool // the reason is a missing setting: nothing was tried, so doctor cannot help
+	// kept is the reason to show when the address may hold a password: mash's own text or a local file's, set where
+	// the reason is made. Empty when the reason is the NATS client's, which may quote the address.
+	kept string
 }
 
 // statusDeadline bounds the connection and the questions to one server.
@@ -44,29 +47,42 @@ func serverStatus(cfg config.Config, server string) statusRow {
 		row.Reason = &why
 		return row
 	}
+	own := func(why string) statusRow { // a reason that holds no part of the address
+		row = notOK(why)
+		row.kept = *row.Reason
+		return row
+	}
+	const noAdminCreds = "admin credentials are not set: set MASH_ADMIN_CREDS, or \"admin_creds\" in config.json"
 	cfg.URL = server
 	cfg.AdminTimeout = statusDeadline // one silent server must not hold the others' rows
 	// OpenAdminWith checks the owner first; a missing credential is reported either way.
 	if cfg.AdminCreds == "" {
 		row.unset = true
-		return notOK("admin credentials are not set: set MASH_ADMIN_CREDS, or \"admin_creds\" in config.json")
+		return own(noAdminCreds)
 	}
 	adm, ctx, closeAdmin, err := ctl.OpenAdminWith("mashctl", cfg, nats.NoReconnect(), nats.IgnoreDiscoveredServers(), nats.Timeout(statusDeadline))
 	if err != nil {
 		var noCreds *ctl.NoAdminCredsError
 		if errors.As(err, &noCreds) {
 			row.unset = true
-			return notOK("admin credentials are not set: set MASH_ADMIN_CREDS, or \"admin_creds\" in config.json")
+			return own(noAdminCreds)
 		}
 		switch msg := err.Error(); {
 		case isUnreachable(err), strings.Contains(msg, "no servers available"):
-			return notOK(serverSilent)
-		case strings.Contains(msg, "Authorization Violation"), strings.Contains(msg, "authorization violation"):
-			return notOK("the server refused the admin credentials")
+			return own(serverSilent)
+		case errors.Is(err, nats.ErrAuthorization), strings.Contains(msg, "Authorization Violation"), strings.Contains(msg, "authorization violation"):
+			return own("the server refused the admin credentials")
 		default:
 			var ne *natsauth.CertNameError
 			if errors.As(err, &ne) { // the sentence alone: it names the host, and a cut would lose its advice
 				return notOK(ne.Error())
+			}
+			var ce *ctl.ConnectError
+			if !errors.As(err, &ce) {
+				return own(msg)
+			}
+			if ce.Local != nil {
+				row.kept = config.Clean(ce.Local.Error())
 			}
 			return notOK(msg)
 		}
@@ -154,10 +170,13 @@ func runStatus(args []string, g cliframe.Global, env func(string) string, lookup
 	}
 	rows := statusRows(cfg, servers, serverStatus)
 	if natsauth.MalformedUserinfo(cfg.URL) { // a server or a reason may be a piece of a password
-		why := natsauth.HiddenReason
 		for i := range rows {
 			rows[i].Server = hiddenServer(cfg.URL, i, len(rows))
-			if rows[i].Reason != nil && !rows[i].unset {
+			if rows[i].Reason != nil {
+				why := rows[i].kept
+				if why == "" {
+					why = natsauth.HiddenReason
+				}
 				rows[i].Reason = &why
 			}
 		}
