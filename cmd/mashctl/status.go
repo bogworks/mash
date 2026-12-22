@@ -102,6 +102,15 @@ func count(n int, noun string) string {
 	return fmt.Sprintf("%d %ss", n, noun)
 }
 
+// hiddenServer names server i of n when natsauth.MalformedUserinfo(url), so that no address can be shown: by its
+// place in the list, or as the whole value masked when there is only one.
+func hiddenServer(url string, i, n int) string {
+	if n > 1 {
+		return fmt.Sprintf("server %d of %d", i+1, n)
+	}
+	return maskURL(url)
+}
+
 // statusRows asks every server at the same time and returns the rows in the order of servers.
 func statusRows(cfg config.Config, servers []string, ask func(config.Config, string) statusRow) []statusRow {
 	rows := make([]statusRow, len(servers))
@@ -147,7 +156,7 @@ func runStatus(args []string, g cliframe.Global, env func(string) string, lookup
 	if natsauth.MalformedUserinfo(cfg.URL) { // a server or a reason may be a piece of a password
 		why := natsauth.HiddenReason
 		for i := range rows {
-			rows[i].Server = maskURL(cfg.URL)
+			rows[i].Server = hiddenServer(cfg.URL, i, len(rows))
 			if rows[i].Reason != nil && !rows[i].unset {
 				rows[i].Reason = &why
 			}

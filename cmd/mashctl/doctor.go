@@ -277,9 +277,17 @@ func doctorChecks(rep *doctorReport, env func(string) string, lookup config.Look
 			servers = append(servers, s)
 		}
 	}
+	bad := natsauth.MalformedUserinfo(cfg.URL) // the server or the reason may be a piece of a password
+	if bad {
+		// the refusal of the whole list names no server, so it is shown in full, and nothing is dialed
+		if _, _, err := natsauth.RequireTLS(cfg.URL, cfg.SkipEncryption); err != nil {
+			rep.add("server", stateFail, strings.TrimPrefix(err.Error(), "mash: "), "mashctl status")
+			return
+		}
+	}
 	why, shown := probeServer(cfg, servers[0]), maskURL(servers[0])
-	if natsauth.MalformedUserinfo(cfg.URL) { // the server or the reason may be a piece of a password
-		shown = maskURL(cfg.URL)
+	if bad {
+		shown = hiddenServer(cfg.URL, 0, len(servers))
 		if why != "" {
 			why = natsauth.HiddenReason
 		}
