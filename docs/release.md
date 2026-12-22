@@ -445,6 +445,8 @@ In v0.5.0 these tests check the internal policy engine; no command line for it s
 
 The list is `scripts/releasecheck/policytests.txt`, one row per test: an AT id (`AT-NNN`, required in the first field), package, test name, `required` or `pending`. The table below keeps a short label beside each id.
 
+`go run ./scripts/releasecheck/scenarioreport` reports, from this list and `scripts/releasecheck/scenariotests.txt` (the end-to-end scenarios of the contracts), which ids have no test, no receipt for the commit or are waiting. It blocks no release, and it judges policy-tag builds, not released mash.
+
 | Label | AT id | What | Status |
 | --- | --- | --- | --- |
 | compile | AT-004 | the compile test over the corpus, and the no-template-function case (`TestAT004_Corpus`, `TestEndpointTemplatesHaveNoTemplateFunctions`) | required |
