@@ -162,10 +162,21 @@ func TestStatusToolReadyWithAHealthySpool(t *testing.T) {
 	s := startServe(t, w.env["a"])
 	s.initialize(t)
 	s.tools(t)
-	time.Sleep(time.Second)
-	if got := toolText(t, s, 10, "status"); !strings.HasPrefix(got, tTo("a")+": ready") {
-		t.Errorf("status: %q", got)
-	}
+	// The first start checks the stored mail, and status says not ready (an error result) until that ends. The scanned
+	// line shows serve got that far; status may still be a moment behind it, so it is polled too.
+	waitStoredScan(t, w.env["a"])
+	var got string
+	defer func() {
+		if t.Failed() {
+			t.Logf("last status: %q", got)
+		}
+	}()
+	id := 10
+	eventually(t, 30*time.Second, "status says ready", func() bool {
+		id++
+		got = reportText(t, s, id, "status")
+		return strings.HasPrefix(got, tTo("a")+": ready")
+	})
 }
 
 // A name that is no command is refused before any endpoint is looked for: the same unknown-command text and exit 2
