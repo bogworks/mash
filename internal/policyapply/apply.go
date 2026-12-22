@@ -151,6 +151,8 @@ type ApplyDeps struct {
 	Now func() time.Time
 	// LockAccount is RunInput.LockAccount.
 	LockAccount func() error
+	// Issued is RunInput.Issued; the proof of an unchanged apply reads it too.
+	Issued IssuedKeys
 }
 
 // Apply is Run for a caller that has a document: it takes what the document states and reads the rest from the ledger.
@@ -319,7 +321,7 @@ func Apply(ctx context.Context, req ApplyRequest, deps ApplyDeps) (Status, error
 		KeptSigners: deps.KeptSigners, ForeignSigners: deps.ForeignSigners, PlainSigners: deps.PlainSigners, RequiredPlainSigners: deps.RequiredPlainSigners,
 		ServerLimits: deps.ServerLimits,
 		BeforeWrite:  deps.BeforeWrite, Now: deps.Now,
-		LockAccount: deps.LockAccount,
+		LockAccount: deps.LockAccount, Issued: deps.Issued,
 	}
 	var st Status
 	if deps.Provisioner != nil {
@@ -521,7 +523,8 @@ func Finish(ctx context.Context, req FinishRequest, deps ApplyDeps) (Status, err
 // loaded the account and holds it in its store) stands. A server that applies another record is then judged by what it
 // holds now: after a real apply the gate revokes its probe and witness credentials, which pushes a newer account JWT
 // (new jti and iat, more revocations). Such a server is proved when its JWT verifies from an accepted issuer and
-// HoldsCommitted(held, tok): every other claim is equal and every revocation tok has is kept. A server that has not
+// HoldsCommitted(held, tok): every other claim is equal and every revocation of mash's that tok has is kept. A server that
+// has not
 // loaded the account (it holds nothing on the JWT read) holds its record in its store, and a lookup reply cannot be
 // paired with a server, so such servers are proved by the stored records only under the count rule of the proof of the
 // write: exactly as many replies as judged servers and every reply passes the same judgement; they are then proved
@@ -537,6 +540,10 @@ func proveHeld(ctx context.Context, deps ApplyDeps, tok string, set apply.Server
 	jwts, err := deps.Cluster.AccountJWTs(ctx, deps.Account)
 	if err != nil {
 		return apply.WriteProof{}, fmt.Errorf("read account JWTs: %w", err)
+	}
+	own, err := ReadOwnKeys(ctx, deps.Issued)
+	if err != nil {
+		return apply.WriteProof{}, err
 	}
 	var idle []string // not proved and no record on the JWT read: did not answer, or has not loaded the account
 	for _, n := range set.Names {
@@ -558,7 +565,7 @@ func proveHeld(ctx context.Context, deps ApplyDeps, tok string, set apply.Server
 			p.NotProved[n] = "holds a record that does not verify: " + derr.Error()
 			continue
 		}
-		if ok, why := HoldsCommitted(held, tok); !ok {
+		if ok, why := HoldsCommitted(held, tok, own); !ok {
 			p.NotProved[n] = "holds a record that is not the committed generation: " + why + " (jti " + apply.ShortJTI(got.ID) + ")"
 			continue
 		}
@@ -578,7 +585,7 @@ func proveHeld(ctx context.Context, deps ApplyDeps, tok string, set apply.Server
 		if _, derr := apply.VerifyAccountJWT(r, deps.Account, deps.Trust); derr != nil {
 			return p, nil
 		}
-		if ok, _ := HoldsCommitted(r, tok); !ok {
+		if ok, _ := HoldsCommitted(r, tok, own); !ok {
 			return p, nil
 		}
 	}

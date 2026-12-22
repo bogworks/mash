@@ -16,7 +16,6 @@ import (
 	"github.com/bogworks/mash/internal/ctlkeys"
 	"github.com/bogworks/mash/internal/listset"
 	"github.com/bogworks/mash/internal/policyapply"
-	"github.com/bogworks/mash/internal/store"
 )
 
 // CreateMovedError: the generation in force is not the one the caller read before it started (another apply ran in
@@ -105,16 +104,11 @@ type createKeys interface {
 // keyLockWait is how long a create waits for the key-store lock, as long as a revocation waits for it.
 const keyLockWait = 5 * time.Second
 
-// createIssued reads the issue record (admin.Admin.Issued): every user key mash issued, deleted endpoints' too.
-type createIssued interface {
-	Issued(ctx context.Context) ([]store.Issued, bool, error)
-}
-
 // createDeps are the parts createEndpoint needs, so that it runs without servers in a test.
 type createDeps struct {
 	Ledger  policyapply.ReceivedLedger
 	Keys    createKeys
-	Issued  createIssued
+	Issued  policyapply.IssuedKeys
 	Adder   policyapply.EndpointAdder
 	Cluster policyapply.Cluster
 	Owner   string
@@ -369,19 +363,15 @@ func committedRecord(ctx context.Context, d createDeps, inForce *listset.Compile
 			}
 		}
 	}
-	// A revocation is mash's when the issue record holds its user key. It must still be there, dated no earlier than in
-	// the committed record. One made since the commit is known by the issue record's revoked_at alone: only its presence
-	// is checked, as that time can be later than the one in the account.
-	issued, _, err := d.Issued.Issued(ctx)
+	// The revocations of the user keys mash issued, by the rule apply uses too.
+	own, err := policyapply.ReadOwnKeys(ctx, d.Issued)
 	if err != nil {
-		return fmt.Errorf("read the issue record: %w", err)
+		return err
 	}
-	for _, r := range issued {
-		at, held := have.Revocations[r.PublicKey]
-		committed, was := want.Revocations[r.PublicKey]
-		if (was && (!held || at < committed)) || (!held && r.RevokedAt != "") {
-			differs = append(differs, fmt.Sprintf("user key %.8s...: the revocation is gone or dated earlier", r.PublicKey))
-		}
+	lost := append(own.Lost(have, want), own.Unrevoked(have)...)
+	slices.Sort(lost)
+	for _, k := range slices.Compact(lost) {
+		differs = append(differs, fmt.Sprintf("user key %.8s...: the revocation is gone or dated earlier", k))
 	}
 	if len(differs) > 0 {
 		return &CreateRecordError{Differs: differs}

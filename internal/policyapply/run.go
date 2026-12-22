@@ -440,6 +440,8 @@ const (
 
 // RunInput is one submission.
 type RunInput struct {
+	// Issued is the issue record, which says which revocations are mash's (OwnKeys). Nil requires every one.
+	Issued    IssuedKeys
 	Cluster   Cluster
 	Prober    Prober
 	Witnesses Witnesses
@@ -744,19 +746,31 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 	if err != nil {
 		return Status{}, err
 	}
+	// Read under the account lock, like the servers' records, so that no revocation of mash's is made in between.
+	own, err := ReadOwnKeys(ctx, in.Issued)
+	if err != nil {
+		return Status{}, err // nothing was pushed
+	}
 	keeps := func(target string) error {
-		if err := keepsRevocations(prevJWT, hasDetail && base.Generation > 0, target); err != nil {
+		if err := KeepsRevocations(prevJWT, hasDetail && base.Generation > 0, target, own); err != nil {
 			return err
 		}
 		for _, sj := range serverJWTs {
-			if err := keepsRevocations(sj, true, target); err != nil {
+			if err := KeepsRevocations(sj, true, target, own); err != nil {
 				return fmt.Errorf("%w (the revocations a server holds)", err)
 			}
 		}
 		if pendJWT != "" {
-			if err := keepsRevocations(pendJWT, true, target); err != nil {
+			if err := KeepsRevocations(pendJWT, true, target, own); err != nil {
 				return fmt.Errorf("%w (the pending attempt's revocations)", err)
 			}
+		}
+		tc, err := jwt.DecodeAccountClaims(target)
+		if err != nil {
+			return fmt.Errorf("%w: the account JWT does not decode: %w", ErrSignedMismatch, err)
+		}
+		if lost := own.Unrevoked(tc); len(lost) > 0 {
+			return fmt.Errorf("%w: the account JWT does not keep the revocations in force (missing or lowered): %s", ErrSignedMismatch, strings.Join(lost, ", "))
 		}
 		return nil
 	}
@@ -962,17 +976,11 @@ func serverRevocationJWTs(ctx context.Context, in RunInput) ([]string, error) {
 	return out, nil
 }
 
-// keepsRevocations checks that target revokes every key the in-force JWT prev revokes, each at a time no earlier than
-// in prev: a revocation is never lowered or removed, so a later generation cannot restore an old key. tracked says
-// the ledger stores the in-force JWT and a generation is in force; an empty prev then fails closed. It returns an
-// error wrapping ErrSignedMismatch naming the keys that are missing or lowered.
-func keepsRevocations(prev string, tracked bool, target string) error {
-	return KeepsRevocations(prev, tracked, target)
-}
-
-// KeepsRevocations is the check Run makes before it pushes: target must revoke every key the in-force JWT prev
-// revokes, each at a time no earlier than in prev. tracked says a generation is in force and the ledger stores its JWT.
-func KeepsRevocations(prev string, tracked bool, target string) error {
+// KeepsRevocations is the check Run makes before it pushes: target must revoke every key of own (mash's keys; nil:
+// every key) that the account JWT prev revokes, each at a time no earlier than in prev, so a later generation cannot
+// restore an old key. tracked says a generation is in force and the ledger stores its JWT; an empty prev then fails
+// closed. It returns an error wrapping ErrSignedMismatch naming the keys that are missing or lowered.
+func KeepsRevocations(prev string, tracked bool, target string, own OwnKeys) error {
 	if !tracked {
 		return nil
 	}
@@ -987,14 +995,8 @@ func KeepsRevocations(prev string, tracked bool, target string) error {
 	if err != nil {
 		return fmt.Errorf("%w: the account JWT does not decode: %w", ErrSignedMismatch, err)
 	}
-	var missing []string
-	for k, at := range pc.Revocations {
-		if got, has := tc.Revocations[k]; !has || got < at {
-			missing = append(missing, k)
-		}
-	}
+	missing := own.Lost(tc, pc)
 	if len(missing) > 0 {
-		slices.Sort(missing)
 		return fmt.Errorf("%w: the account JWT does not keep the revocations in force (missing or lowered): %s", ErrSignedMismatch, strings.Join(missing, ", "))
 	}
 	return nil
