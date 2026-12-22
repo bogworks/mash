@@ -198,6 +198,8 @@ On success it prints `Reissued credentials for alice.dev.design`, then `Join fil
 
 `--public-key` naming the key the endpoint already has is refused: nothing would be rotated. Make a new key with `mash key create --out NAME.seed`. The one exception is a rerun after a killed `--public-key` reissue: the command leaves `<PATH>.pending` while the key changes, and a rerun with the same key and `--out` finishes the join file and removes the file.
 
+After `endpoint renew`, the account's revocation list has an entry for the endpoint's own key, dated before its newest credential. It cancels the old credential only, so `create` and `reissue` do not treat that key as revoked. They tell this from the key's issue record. Without a good record they cannot tell, and refuse. With no issue record, `mashctl endpoint reissue ADDRESS` gives a new key. A record is damaged or incomplete when it has an unreadable time, cannot be shown complete or is full. Then no mashctl command replaces the key, and `endpoint reissue` and `endpoint delete` refuse it too: revoke it by hand in the account JWT (see [Revocation](#revocation)) and create an endpoint with another address.
+
 Before it revokes, `reissue` refuses when the old key's issue record shows a JWT issued in the future, because the revocation would not cover that JWT; fix the clock. With no `--out` it also checks the existing creds file first: it must name this endpoint, hold a seed and a JWT for the same key, and match the directory's key and the account that signs. Move an unrelated file aside, as the hint says, and run again.
 
 Two `mashctl` machines must not reissue the same endpoint at the same moment. The command checks the directory key after it writes and reports that another reissue changed the key if so; it cannot stop the race, and the older key stays revoked either way. On one host, a lock on the creds file's `.lock` file keeps two reissues of an address apart; the operating system releases it when the run ends or is killed. The lock works on a local filesystem, not across hosts or on a network filesystem that does not honour `flock`.
@@ -313,6 +315,8 @@ Every failure is `error: WHAT` on standard error and at most one `hint: COMMAND`
 | `no config folder to write the credentials file in` | 1 | Set `MASH_CONFIG_DIR`, or use `--out`. |
 | `no account signing key` | 1 | Run `mashctl init --config FILE` first. |
 | `the public key ... was already issued to another address`, `... was revoked` | 1 | A key is used at one address, once: make a new key with `mash key create`. A supplied key is checked before it is signed. |
+| `the account has a revocation for ... the key has no issue record` | 1 | With no issue record, `mashctl endpoint reissue ADDRESS` gives a new key. For a staged key, remove the `.pending` file first when the hint says so. |
+| `the account has a revocation for ... its issue record is damaged or incomplete` | 1 | No mashctl command replaces the key, and `endpoint reissue` and `endpoint delete` refuse it too. Revoke it by hand in the account JWT (see [Revocation](#revocation)) and create an endpoint with another address. |
 | `the public key is already this endpoint's key` | 1 | reissue: nothing would be rotated. |
 | `the staged key ... was revoked` | 1 | The key staged in the `.pending` file was revoked: remove the file and run again. |
 | `another reissue of ADDRESS holds the lock` | 1 | The detail names its pid and host when readable. Run again later. A `.lock` directory made by an earlier mash is reported the same way; if no reissue is running, remove it once by hand. |
@@ -320,7 +324,7 @@ Every failure is `error: WHAT` on standard error and at most one `hint: COMMAND`
 | `another reissue changed ADDRESS's key while this one ran` | 1 | The file this run wrote was removed. Run the command again. |
 | `... issued in the future` | 1 | reissue: the old key's JWT was issued after now. Fix the clock. Nothing was changed. |
 | `only N of M servers answered` | 1 | Fewer servers answered than the count says. Nothing was revoked. |
-| `... cannot tell whether the public key ... is revoked` | 1 | A server did not answer. Nothing was changed. |
+| `... cannot tell whether the public key ... is revoked` | 1 | A server did not answer, or the endpoint's record or issue record could not be read. Nothing was changed. |
 | server unreachable, directory not writable | 1 | Nothing was changed. |
 
 `endpoint show` exits 1 when there is no such endpoint. `endpoint delete` refuses with a plain message and exit 1 when the address does not exist, too few servers answered the account lookup, the user key's issue time is in the future (fix the clock), the revocation could not be confirmed, or the record belongs to another user key. Nothing is changed in any of these cases.
@@ -341,7 +345,9 @@ Before a revocation is written, `endpoint delete` reads the issue record of each
 
 `endpoint delete` makes the same check, before the revocation and with the same clock reading, and refuses the same way with nothing changed. The check also refuses a key whose recorded history cannot be shown to be complete: the issue-record stream carries a `mash_issued_history` marker (`full` for a bucket made at 64 revisions, `raised:N:S` when `mashctl init --config` raised one from N), and a key of a bucket with no marker that has 8 or more revisions, or of a raised bucket that had N or more up to the raise, may have lost a future-dated one. The refusal says its issued history cannot be shown to be complete; revoke that key by hand in the account JWT, only after checking where it was issued ([ADR 0115](decisions/0115-a-revocation-needs-the-issue-record-to-show-a-keys-whole-history-and-the-bucket-says-so-in-its-stream-metadata.md)).
 
-Because revocation is by key and time, a new credential for an endpoint needs a new user key (a new nkey), and a user JWT issued in the same second as the revocation is revoked too.
+Because revocation is by key and time, a user JWT issued in the same second as the revocation is revoked too, and one issued later for the same key works. `endpoint renew` uses this to keep the key, so an entry in the list does not always mean that the key is revoked.
+
+To revoke a key by hand, use the tool that manages the account (for example `nsc`): add a revocation for the user key (`public_key` in `mashctl endpoint show ADDRESS --json`), dated now, to the account JWT, and push it to every server. The endpoint's credential then stops working, and the endpoint needs another address.
 
 ## Exit codes and arguments
 

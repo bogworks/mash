@@ -73,6 +73,7 @@ type epFail struct {
 	wrap         bool   // the message is long prose: wrap it
 	again        bool   // the run did part of its work: the same command finishes it
 	hint         string // a command that helps, when there is one
+	noHint       bool   // no command helps: drop the hint the code would get
 }
 
 // epErrOf is the error a command reports for a refusal or failure of addr. An address that is taken or deleted is
@@ -106,7 +107,7 @@ func epErrOf(addr sap.Address, code, detail string) *cliframe.Error {
 func (r *epRefusal) err(addr sap.Address) error { return epErrOf(addr, r.Code, r.Detail) }
 func (f *epFail) err(addr sap.Address) *cliframe.Error {
 	e := epErrOf(addr, f.code, f.detail)
-	if f.hint != "" {
+	if f.hint != "" || f.noHint {
 		e = e.WithHint(f.hint)
 	}
 	if f.wrap {
@@ -505,7 +506,7 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 	// A supplied key that the account JWT revokes is never signed, whether or not an issue record says so (a JWT
 	// issued after the revocation time would authenticate). This runs in a dry run too.
 	if !t.makeKey {
-		if f := epKeyRevokedFail(ctx, cfg, env, servers, pub); f != nil {
+		if f := epKeyRevokedFail(ctx, adm, cfg, env, servers, addr, pub); f != nil {
 			if f.code == "revocation_unknown" {
 				return t, epResult{}, lookupFailed(f.err(addr))
 			}
@@ -514,9 +515,13 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 	}
 	// A staged key that the account JWT has revoked can never be used again: refuse, nothing was changed.
 	if pendingKey != "" {
-		revoked, rerr := keyRevoked(ctx, cfg, env, servers, pendingKey)
+		revoked, unsure, rerr := epRevokedFor(ctx, adm, cfg, env, servers, addr, pendingKey)
 		if rerr != nil {
 			return t, epResult{}, lookupFailed(epErrOf(addr, "revocation_unknown", fmt.Sprintf("cannot tell whether the staged key %s is revoked: %v; nothing was changed", pending, rerr)))
+		}
+		if unsure != epSure {
+			detail, hint := epStagedUnsure(cfg, addr, pending, unsure)
+			return t, epResult{}, pathHeadline(cliframe.Failf("%s", detail)).WithHint(hint)
 		}
 		if revoked {
 			return t, epResult{}, cliframe.Failf("the staged key %s was revoked", pending).WithHint("rm " + pending)
@@ -866,13 +871,21 @@ func epIssuedRefusal(ctx context.Context, adm *admin.Admin, addr sap.Address, pu
 	return nil, nil
 }
 
-// epKeyRevokedFail is nil when the account JWT does not revoke the user key pub. A revoked key is the refusal
-// key_revoked: a JWT issued for it after the revocation time could authenticate, so it is never signed. A check that
-// cannot be made is the error revocation_unknown.
-func epKeyRevokedFail(ctx context.Context, cfg config.Config, env func(string) string, servers int, pub string) *epFail {
-	revoked, err := keyRevoked(ctx, cfg, env, servers, pub)
+// epKeyRevokedFail is nil when the user key pub is not revoked for addr (see epRevokedFor). A revoked key is the
+// refusal key_revoked: a JWT issued for it after the revocation time could authenticate, so it is never signed. A check
+// that cannot be made is the error revocation_unknown.
+func epKeyRevokedFail(ctx context.Context, adm *admin.Admin, cfg config.Config, env func(string) string, servers int, addr sap.Address, pub string) *epFail {
+	revoked, unsure, err := epRevokedFor(ctx, adm, cfg, env, servers, addr, pub)
 	if err != nil {
 		return &epFail{code: "revocation_unknown", detail: fmt.Sprintf("cannot tell whether the public key %.8s... is revoked: %v; nothing was changed", pub, err)}
+	}
+	if unsure != epSure {
+		f := &epFail{refused: true, code: enroll.CodeKeyRevoked, detail: epUnsureDetail(fmt.Sprintf("the public key %.8s...", pub), unsure)}
+		if unsure == epNoRecord {
+			f.hint = "mashctl endpoint reissue " + addr.String()
+		}
+		f.noHint = f.hint == ""
+		return f
 	}
 	if revoked {
 		return &epFail{refused: true, code: enroll.CodeKeyRevoked, detail: fmt.Sprintf("the public key %.8s... was revoked; make a new key with: mash key create --out NAME.seed", pub)}

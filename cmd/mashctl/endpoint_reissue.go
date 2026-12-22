@@ -142,7 +142,7 @@ func epReissue(in *epInput, env func(string) string, lookup config.Lookup, stder
 	if !t.makeKey {
 		// The supplied key is never signed (or re-signed, in the resume and restore cases of epKeyUnchanged, where it
 		// is the directory's current key) while the account JWT revokes it. A refusal here leaves any marker as it is.
-		if f := epKeyRevokedFail(ctx, cfg, env, servers, pub); f != nil {
+		if f := epKeyRevokedFail(ctx, adm, cfg, env, servers, addr, pub); f != nil {
 			return failed(f)
 		}
 		ref, res, err := epKeyUnchanged(ctx, adm, addr, pub, outPath)
@@ -374,9 +374,13 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		stagedPub := epStagedPub(pending)
 		if stagedPub != "" {
 			// A staged key that the account JWT has revoked can never be used: refuse before anything changes.
-			revoked, rerr := keyRevoked(r.ctx, r.cfg, r.env, r.servers, stagedPub)
+			revoked, unsure, rerr := epRevokedFor(r.ctx, r.adm, r.cfg, r.env, r.servers, addr, stagedPub)
 			if rerr != nil {
 				return "", 0, &epFail{code: "revocation_unknown", detail: fmt.Sprintf("cannot tell whether the staged key %s is revoked: %v; nothing was changed", pending, rerr)}
+			}
+			if unsure != epSure {
+				detail, hint := epStagedUnsure(r.cfg, addr, pending, unsure)
+				return "", 0, &epFail{refused: true, code: "staged_key_revoked", detail: detail, hint: hint}
 			}
 			if revoked {
 				return "", 0, &epFail{refused: true, code: "staged_key_revoked", detail: fmt.Sprintf("the staged key %s was revoked", pending), hint: "rm " + pending}
