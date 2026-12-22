@@ -55,7 +55,7 @@ type Endpoint struct {
 	traffic     trafficRing
 	trafficSnap atomic.Pointer[Traffic]
 
-	// chanSnap is how many channel notifications serve has written to its client and when the last was, as one snapshot
+	// chanSnap is how many mail wakes serve has written to its client and when the last was, as one snapshot
 	// (nil for none); chanKick wakes the recorder to write them into the hook record. recFailLogged is true while a failed
 	// record write has been logged and none has succeeded since.
 	chanSnap      atomic.Pointer[chanWrites]

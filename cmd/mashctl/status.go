@@ -65,8 +65,10 @@ func serverStatus(cfg config.Config, server string) statusRow {
 			return notOK("the server refused the admin credentials")
 		default:
 			var ne *natsauth.CertNameError
-			if errors.As(err, &ne) { // the sentence alone: it names the host, and a cut would lose its advice
-				return notOK(ne.Error())
+			if errors.As(err, &ne) { // the sentence alone, escaped and not cut: its advice is at the end
+				why := config.Escape(ne.Error())
+				row.Reason = &why
+				return row
 			}
 			return notOK(msg)
 		}

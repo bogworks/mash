@@ -87,7 +87,7 @@ func ChannelWakesCheck(s *SessionState) HealthCheck {
 	return c
 }
 
-// ChannelWakesLine is the line of status --detail (and the wakes row of doctor) on the channel notifications serve wrote:
+// ChannelWakesLine is the line of status --detail (and the wakes row of doctor) on the mail wakes serve wrote:
 // "channel wakes sent: 12, last 2026-12-21 20:28 UTC", or "channel wakes sent: none since this session started".
 // The channel note, when there is one, follows on two lines of its own.
 // It is empty when the count is not known (a serve from before it was kept).
@@ -232,7 +232,7 @@ const (
 	// CheckDelivery is whether mail that arrives can be stored on this machine. It is checked only inside a session.
 	CheckDelivery = "delivery"
 	CheckRefused  = "refused"
-	// CheckWakes is the informational row of the channel notifications serve wrote; it is shown only with a session's state.
+	// CheckWakes is the informational row of the mail wakes serve wrote; it is shown only with a session's state.
 	CheckWakes = "channel"
 	// CheckStoredMail is the row doctor shows only while the stored-mail scan is skipped for want of a writable state dir.
 	CheckStoredMail = "stored mail"
@@ -377,7 +377,7 @@ type SessionState struct {
 	HoldsEndpoint bool   `json:"holds_endpoint"`
 	Hooks         string `json:"hooks"`
 	Storage       string `json:"storage"`
-	// ChannelWrites is how many channel notifications serve has written to Claude Code since it started, and
+	// ChannelWrites is how many mail wakes serve has written to Claude Code since it started, and
 	// LastChannelWrite (RFC 3339, UTC) when the last was; null when none. A write is not delivery: mash cannot see whether
 	// Claude Code takes the event. Only in status's detail.
 	// Both are null when the session's state is known but not the count (a serve from before it was kept).
