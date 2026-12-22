@@ -1229,6 +1229,14 @@
           "exit": 0,
           "issue": "#1099",
           "note": "The endpoint has a record but its inbox stream is gone (mashctl doctor says so). Before: 'Would delete endpoint acme.demo.alice and its empty inbox', which said an inbox existed. With messages, the wording does not change. Rule \"An endpoint with no inbox reads the same everywhere\"."
+         },
+         {
+          "case": "Mash is not set up here",
+          "text": "error: mash is not set up here; nothing was changed\nhint: mashctl init --help",
+          "stream": "stderr",
+          "exit": 1,
+          "issue": "#1100",
+          "note": "See mashctl status, No server is configured."
          }
         ]
        },
@@ -1255,19 +1263,6 @@
        {
         "name": "x-notes",
         "value": "Order. The endpoint's key is cancelled on every server first; only when every server confirms is anything removed, so a failure there leaves the endpoint whole. If this machine holds the endpoint's creds file, it is set aside as <address>.creds.deleted, a marker that keeps the endpoint's name and its JWT only, no key, so mash no longer counts it as installed; the human output names the marker's path (the JSON output does not). Nothing else on any machine is touched. If a step after the cancellation fails, the error is one line naming the address and the cause in plain words, with the command to run again; the key is already cancelled, so its credentials no longer work, and running the command again is safe."
-       },
-       {
-        "name": "x-output-next",
-        "value": [
-         {
-          "case": "Mash is not set up here",
-          "text": "error: mash is not set up here; nothing was changed\nhint: mashctl init --help",
-          "stream": "stderr",
-          "exit": 1,
-          "issue": "#1100",
-          "note": "See mashctl status, No server is configured."
-         }
-        ]
        }
       ]
      },
