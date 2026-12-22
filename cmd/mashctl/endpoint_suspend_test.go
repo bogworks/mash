@@ -125,7 +125,7 @@ func TestEndpointSuspendTakesNoDryRun(t *testing.T) {
 	h.seed(ad("c"))
 	for _, verb := range []string{"suspend", "resume"} {
 		out, errb, code := h.run("endpoint", verb, "o.g.c", "--dry-run")
-		want := "error: unknown flag --dry-run\n"
+		want := "error: unknown flag --dry-run\nhint: mashctl endpoint " + verb + " --help\n"
 		if code != 2 || out != "" || errb != want {
 			t.Errorf("%s: %d %q %q", verb, code, out, errb)
 		}

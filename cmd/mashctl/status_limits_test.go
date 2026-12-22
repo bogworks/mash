@@ -120,13 +120,13 @@ func TestLimitsShow(t *testing.T) {
 func TestLimitsNeedsASubVerb(t *testing.T) {
 	h := newFleetEnv(t)
 	out, errb, code := h.run("limits")
-	if code != 2 || out != "" || !strings.Contains(errb, "show") || !strings.Contains(errb, "apply") {
+	if code != 2 || out != "" || errb != "error: limits needs a verb\nhint: mashctl limits --help\n" {
 		t.Fatalf("limits: %d %q %q", code, out, errb)
 	}
-	if out, errb, code = h.run("limits", "--show"); code != 2 || out != "" || errb != "error: unknown flag --show\n" {
+	if out, errb, code = h.run("limits", "--show"); code != 2 || out != "" || errb != "error: unknown flag --show\nhint: mashctl limits --help\n" {
 		t.Fatalf("limits --show: %d %q %q", code, out, errb)
 	}
-	if _, errb, code = h.run("limits", "frob"); code != 2 || errb != "error: mashctl limits takes show or apply\nhint: mashctl limits --help\n" {
+	if _, errb, code = h.run("limits", "frob"); code != 2 || errb != "error: unknown command \"frob\"\nhint: mashctl limits --help\n" {
 		t.Fatalf("limits frob: %d %q", code, errb)
 	}
 }

@@ -278,7 +278,7 @@ func connectionLost(nc *nats.Conn, err error) bool {
 func runInit(args []string, g cliframe.Global, env func(string) string, lookup config.Lookup, stdout, stderr io.Writer) int {
 	in, err := parseEpInput(initSpec, args)
 	if err != nil {
-		return cliframe.ReportFold(stdout, stderr, err, jsonRequested(args, "--config"))
+		return cliframe.ReportFold(stdout, stderr, err, jsonRequested(args))
 	}
 	jsonOut := in.json || g.JSON
 	return cliframe.ReportFold(stdout, stderr, doInit(in.values["--config"], in.flags["--dry-run"], jsonOut, g.Detail, env, lookup, stdout, stderr), jsonOut)

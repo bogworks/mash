@@ -21,7 +21,7 @@ func flagValue(args []string, i *int, name, inline string, hasInline bool) (stri
 		return "", fmt.Errorf("%s needs a value", name)
 	}
 	next := args[*i+1]
-	if next != "-" && strings.HasPrefix(next, "-") {
+	if next != "-" && strings.HasPrefix(next, "-") && !negativeNumber(next) {
 		shown, _, _ := strings.Cut(next, "=") // never echo what follows an '=': it may be a secret
 		if len(shown) > 32 {
 			shown = shown[:32]
@@ -34,4 +34,19 @@ func flagValue(args []string, i *int, name, inline string, hasInline bool) (stri
 	}
 	*i++
 	return next, nil
+}
+
+// negativeNumber reports whether s is a minus sign and digits: a value that is a number, not a flag, so that the
+// flag's own check says it is not valid (--limit -1) instead of "needs a value".
+func negativeNumber(s string) bool {
+	d := strings.TrimPrefix(s, "-")
+	if d == "" || d == s {
+		return false
+	}
+	for _, r := range d {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
