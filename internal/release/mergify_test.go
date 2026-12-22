@@ -735,13 +735,28 @@ func TestMergify_exceptionPaths(t *testing.T) {
 		"scripts/release-check", "internal/release/checks.go", "spec/mash.json", "docs/decisions/0001-x.md",
 		"contracts/0.5.5-build-plan.md", "internal/policy/x.go", "internal/policyserve/a.go", "internal/policyapply/b.go",
 		"internal/listset/check.go",
-		"scripts/build-twice", "scripts/adrlint/main.go", "scripts/doclint/main.go", "scripts/changelog/main.go", "scripts/review-pr"} {
+		"scripts/build-twice", "scripts/adrlint/main.go", "scripts/doclint/main.go", "scripts/changelog/main.go", "scripts/review-pr",
+		// the end-to-end tests that judge a change, and their run scripts (ADR 0261)
+		"scripts/policye2e/run.sh", "scripts/mailmodee2e/run.sh", "scripts/liveat/run.sh", "scripts/ownerproof/run.sh",
+		"scripts/replayproof/run.sh", "scripts/storedmail/run.sh", "scripts/upgradeproof/run.sh",
+		"scripts/policye2e/sub/x_test.go",
+		// the oracle at006.sh runs on both sides, and the migration's live run (ADR 0261)
+		"internal/endpoint/stored_dup_oracle_test.go", "scripts/policymigrate/live/live.sh",
+		"scripts/policymigrate/live/livetool/main.go"} {
 		if !fileRegexMatches(t, re, p) {
 			t.Errorf("%q must be an exception path", p)
 		}
 	}
 	for _, p := range []string{"cmd/mash/main.go", "internal/endpoint/mail.go", "internal/listsetx/x.go", "internal/issuex/x.go",
-		"README.md", "docs/guide/quickstart.md", "scripts/mash-local-nats-setup.sh", "internal/sap/address.go"} {
+		"README.md", "docs/guide/quickstart.md", "scripts/mash-local-nats-setup.sh", "internal/sap/address.go",
+		// look-alikes of the ADR 0261 directories
+		"scripts/policye2ex/run.sh", "scripts/xpolicye2e/run.sh", "scripts/mailmodee2e.sh", "scripts/liveat_test.go",
+		"scripts/ownerproofs/run.sh", "scripts/replayproof-notes.md", "internal/storedmail/x.go", "docs/scripts/upgradeproof/x.md",
+		// the migration tool itself, and look-alikes of the oracle and the live run
+		"scripts/policymigrate/main.go", "scripts/policymigrate/migrate_test.go", "scripts/policymigrate/livex/x.sh",
+		"scripts/policymigrate/live.sh", "internal/endpoint/stored_dup_test.go",
+		"internal/endpoint/stored_dup_oracle_test.go.orig", "internal/endpoint/stored_dup_oracle_testxgo",
+		"x/internal/endpoint/stored_dup_oracle_test.go"} {
 		if fileRegexMatches(t, re, p) {
 			t.Errorf("%q must not be an exception path", p)
 		}
