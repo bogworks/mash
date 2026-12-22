@@ -444,6 +444,6 @@ func init() {
 		return wideBare(t, nil, "", "add")
 	})
 	reg("wide-flag-value", func(t *testing.T) wideRan {
-		return wideBare(t, nil, "", "--endpoint", "--json", "status")
+		return wideBare(t, nil, "", "--endpoint", "--detail", "status")
 	})
 }

@@ -418,11 +418,11 @@
    "id": "wide-flag-value",
    "where": "mashctl (any verb)",
    "case": "A global option takes a flag as its value",
-   "text": "mashctl: --endpoint needs a value; \"--json\" looks like a flag (write\n  --endpoint=--json to use it as the value)",
+   "text": "error: --endpoint needs a value; \"--detail\" looks like a flag (write\n  --endpoint=--detail to use it as the value)\nhint: mashctl status --help",
    "stream": "stderr",
    "exit": 2,
    "issue": "#2421",
-   "note": "Standing order 18: nothing a person reads passes 80 columns. The text breaks at a space, at most 80 columns, and the lines after the first are indented two spaces; no word is cut and none is left out. The wording is the one the line had. The JSON is unchanged.",
+   "note": "Standing order 18: nothing a person reads passes 80 columns. The text breaks at a space, at most 80 columns, and the lines after the first are indented two spaces; no word is cut and none is left out. It is the usage error every wrong command line is (ADR 0242): the hint is the help of the verb, and --json gives the object, which is also the answer when --json is the word that looks like a flag.",
    "verbatim": true
   }
  ],
