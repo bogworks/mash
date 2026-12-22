@@ -557,9 +557,9 @@ func triedServers(cfg config.Config) string {
 
 func serverURLs(cfg config.Config) []string {
 	var out []string
-	for _, u := range strings.Split(cfg.URL, ",") {
+	for _, u := range strings.Split(maskURL(cfg.URL), ",") { // mask, then split: a password may hold a comma
 		if u = strings.TrimSpace(u); u != "" {
-			out = append(out, maskURL(u))
+			out = append(out, u)
 		}
 	}
 	return out
