@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -42,6 +43,44 @@ func TestMashNeverPrintsAPassword(t *testing.T) {
 				if strings.Contains(out+errs, password) {
 					t.Errorf("MASH_ENDPOINT=%q %v: password printed: stdout %q, stderr %q", c.env, args, out, errs)
 				}
+			}
+		}
+	}
+}
+
+// An address argument with a user and password is refused without being quoted (#2665): by send, who and prompt, in
+// text and with --json, and by the send and who tools.
+func TestAddressArgumentNeverPrintsAPassword(t *testing.T) {
+	const password = "FAKE-not-a-real-password"
+	w := newWorld(t, "a", "b")
+	s := startServe(t, w.env["a"])
+	s.initialize(t)
+	id := 100
+	for _, v := range []string{"user:" + password + "@host:4222", "user:" + password + "@nats.example.com:4222"} {
+		for _, args := range [][]string{{"send", v, "hi"}, {"who", v}, {"prompt", v, "hi"}} {
+			forms := [][]string{args}
+			if args[0] != "prompt" { // prompt has no --json form
+				forms = append(forms, append([]string{"--json"}, args...))
+			}
+			for _, a := range forms {
+				out, errs, code := runSplit(t, w, "a", a...)
+				if code != 2 || strings.Contains(out+errs, password) {
+					t.Errorf("%v: exit %d, stdout %q, stderr %q", a, code, out, errs)
+				}
+			}
+		}
+		for _, c := range []struct{ tool, args string }{
+			{"send", `{"address":"` + v + `","message":"hi"}`},
+			{"who", `{"prefix":"` + v + `"}`},
+		} {
+			id++
+			r := s.call(t, id, c.tool, c.args)
+			b, err := json.Marshal(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r["isError"] != true || strings.Contains(string(b), password) {
+				t.Errorf("%s tool: %s", c.tool, b)
 			}
 		}
 	}
