@@ -228,6 +228,58 @@ func TestEndpointRevokedKeyStaysRefused(t *testing.T) {
 	})
 }
 
+// A full history that is covered gives the newest issue time, also when the entry issued then is no longer kept and only
+// max_issued_at holds it. For the directory's key a revocation at that time or later is refused; one before it is live.
+func TestEndpointRevokedKeyWithFullCoveredHistory(t *testing.T) {
+	h := newFleetEnv(t)
+	fakeRevoke(t, nil)
+	at := time.Now().Add(-time.Minute).Truncate(time.Second)
+	a, pub, file := liveKey(t, h, "fc", at)
+	h.fillHistory(a, pub)
+	for range 3 { // the entry issued at at is dropped, and every entry kept is older
+		h.recordAt(a, pub, at.Add(-10*time.Second))
+	}
+	if times, _, err := h.adminOf().IssuedHistoryByKey(context.Background(), pub); err != nil || !times.Truncated || !times.Covered ||
+		!times.Max.Equal(at) || !times.Latest.Before(at) {
+		t.Fatalf("not full and covered, with the newest time %v: %+v %v", at, times, err)
+	}
+	env := func(k string) string { return h.env[k] }
+	cfg, err := loadCtlConfig(env, config.LookupFromFunc(env), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(rev time.Time, want bool) {
+		t.Helper()
+		fakeKeyRevokedAt(t, pub, rev)
+		if revoked, unsure, err := epRevokedFor(context.Background(), h.adminOf(), cfg, env, 0, a, pub); err != nil || revoked != want || unsure != epSure {
+			t.Errorf("%v: %v %v %v", rev.Sub(at), revoked, unsure, err)
+		}
+	}
+	out := filepath.Join(t.TempDir(), "x.join")
+	// the revoked cases first: the live create changes state
+	for _, rev := range []time.Time{at, at.Add(time.Second)} {
+		check(rev, true)
+		before := epSnapshot(t, h, h.dir, filepath.Dir(out))
+		for _, verb := range []string{"create", "reissue"} {
+			so, se, code := h.run("endpoint", verb, a.String(), "--out", out, "--public-key", file)
+			if code != 1 || so != "" || !strings.Contains(flat(se), "was revoked hint: mash key create --out NAME.seed") {
+				t.Errorf("%v %s: %d %q %q", rev.Sub(at), verb, code, so, se)
+			}
+		}
+		if got := epSnapshot(t, h, h.dir, filepath.Dir(out)); got != before {
+			t.Errorf("state changed:\n%s\nwas:\n%s", got, before)
+		}
+	}
+	check(at.Add(-time.Second), false)
+	so, se, code := h.run("endpoint", "reissue", a.String(), "--out", out, "--public-key", file)
+	if code != 1 || so != "" || !strings.Contains(flat(se), "already this endpoint's key") {
+		t.Errorf("reissue: %d %q %q", code, so, se)
+	}
+	if so, se, code := h.run("endpoint", "create", a.String(), "--out", out, "--public-key", file); code != 0 {
+		t.Errorf("create: %d %q %q", code, so, se)
+	}
+}
+
 // recordKinds are the ways an issue record gives no issue time to compare with, each with the text of the refusal.
 // spoil makes the record of the key so. incomplete comes last: it takes the history marker off the whole bucket.
 func recordKinds(t *testing.T, h *fleetEnv, at time.Time) []recordKind {
@@ -246,12 +298,16 @@ func recordKinds(t *testing.T, h *fleetEnv, at time.Time) []recordKind {
 		{"missing", noRecord, "", func(sap.Address, string) {}},
 		{"malformed", damaged, "missing or malformed issued_at", func(a sap.Address, pub string) { h.putIssued(pub, damagedEntry(a, pub)) }},
 		{"truncated", damaged, "re-recorded 64 times or more", func(a sap.Address, pub string) {
-			h.recordAt(a, pub, at)
-			h.fillHistory(a, pub)
-			h.recordAt(a, pub, at)
-			h.recordAt(a, pub, at)
-			if times, _, err := h.adminOf().IssuedHistoryByKey(context.Background(), pub); err != nil || !times.Truncated {
-				t.Fatalf("not truncated: %+v %v", times, err)
+			for i := range store.IssuedHistory { // written as an older mashctl did: no max_issued_at
+				b, err := json.Marshal(store.Issued{PublicKey: pub, Address: a.Flat(), Owner: a.Owner, Kind: store.IssuedEndpoint,
+					Tags: []string{}, Purpose: store.PurposeIssue, IssuedAt: at.Add(time.Duration(i+1-store.IssuedHistory) * time.Second).UTC().Format(time.RFC3339)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				h.putIssued(pub, b)
+			}
+			if times, _, err := h.adminOf().IssuedHistoryByKey(context.Background(), pub); err != nil || !times.Truncated || times.Covered {
+				t.Fatalf("not truncated and uncovered: %+v %v", times, err)
 			}
 		}},
 		{"incomplete", damaged, "cannot be shown to be complete", func(a sap.Address, pub string) {
@@ -436,9 +492,11 @@ func TestEndpointRevokedKeyReadFailures(t *testing.T) {
 		}
 	}
 	t.Run("servers", func(t *testing.T) {
+		prev := keyRevokedAt
+		t.Cleanup(func() { keyRevokedAt = prev })
 		keyRevokedAt = func(context.Context, config.Config, func(string) string, int, string, revRead) (apply.KeyRevocationTimes, error) {
 			return apply.KeyRevocationTimes{}, errors.New("no answer")
-		} // restored by the cleanup of fakeKeyRevokedAt
+		}
 		unknown(t)
 		pending := h.creds(a) + ".pending"
 		if err := os.WriteFile(pending, credsSeed(t, h.creds(a)), 0o600); err != nil {

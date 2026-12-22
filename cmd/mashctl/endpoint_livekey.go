@@ -60,7 +60,7 @@ func epRevokedFor(ctx context.Context, adm *admin.Admin, cfg config.Config, env 
 		return failed(err)
 	case !found:
 		return false, epNoRecord, nil
-	case times.Truncated:
+	case times.Truncated && !times.Covered:
 		return false, epBadRecord, nil
 	}
 	rev, err := keyRevokedAt(ctx, cfg, env, servers, pub, revReadFull)
