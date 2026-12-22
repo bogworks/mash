@@ -83,6 +83,7 @@ func newFixture(t *testing.T) *fixture {
 		write(t, repo, "scripts/"+n, scriptBody(n))
 	}
 	write(t, repo, release.PluginMCP, "{\"mcpServers\": {\"mash\": {\"command\": \"mash\", \"args\": [\"serve\"]}}}\n")
+	declareRelease(t, repo, release.Targets)
 	gitT(t, repo, "add", "-A")
 	gitT(t, repo, "commit", "-q", "-m", "candidate")
 	gitT(t, repo, "remote", "add", "origin", origin)
@@ -105,6 +106,7 @@ case "$1" in
       if [ -f "ROOT/files/$n" ]; then cat "ROOT/files/$n"; else echo "no assets match the file pattern" >&2; exit 1; fi ;;
     upload) mkdir -p "ROOT/files"; cp "$4" "ROOT/files/$(basename "$4")" ;;
     *) cat "ROOT/assets.json" ;; esac ;;
+  run) case "$2" in list) echo "[{\"databaseId\":1,\"url\":\"https://x/1\",\"headSha\":\"$(cat ROOT/x)\"}]" ;; view) cat "ROOT/jobs.json" ;; esac ;;
   attestation) b=$(basename "$3"); sbom=; bundle=
     sw=; prev=; sd=; sr=
     for a in "$@"; do [ "$a" = --predicate-type ] && sbom=1; [ "$a" = --bundle ] && bundle=1
@@ -133,6 +135,7 @@ esac
 		t.Fatal(err)
 	}
 	write(t, root, "x", x)
+	write(t, root, "jobs.json", `{"jobs":[{"name":"test (macos)","status":"completed","conclusion":"success"}]}`)
 	f.o = Options{Repo: repo, X: x, Version: fixtureVersion, GH: gh, GHRepo: "bogworks/mash", Remote: origin, Out: &bytes.Buffer{},
 		Signers: filepath.Join(root, "allowed_signers")}
 	t.Setenv("RELEASE_SIGNING_KEY", sumsKey.priv)
@@ -1622,7 +1625,7 @@ func TestCheck_earlierReleasesMustBePublishedOrRecordedAsSkipped(t *testing.T) {
 			if c.skipped == "v0.0.8\n" && !strings.Contains(err.Error(), "missing its reason") {
 				t.Errorf("the refusal does not say the line is missing its reason: %v", err)
 			}
-			if !strings.Contains(err.Error(), "gh release edit") || !strings.Contains(err.Error(), skippedReleases) {
+			if !strings.Contains(err.Error(), "scripts/release-check publish <version> <X>") || strings.Contains(err.Error(), "gh release edit") || !strings.Contains(err.Error(), skippedReleases) {
 				t.Errorf("the refusal does not give the fix: %v", err)
 			}
 		})

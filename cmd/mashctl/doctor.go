@@ -277,17 +277,36 @@ func doctorChecks(rep *doctorReport, env func(string) string, lookup config.Look
 			servers = append(servers, s)
 		}
 	}
-	if why := probeServer(cfg, servers[0]); why != "" {
+	bad := natsauth.MalformedUserinfo(cfg.URL) // the server or the reason may be a piece of a password
+	if bad {
+		// the refusal of the whole list names no server, so it is shown in full, and nothing is dialed
+		if _, _, err := natsauth.RequireTLS(cfg.URL, cfg.SkipEncryption); err != nil {
+			rep.add("server", stateFail, strings.TrimPrefix(err.Error(), "mash: "), "mashctl status")
+			return
+		}
+	}
+	why, kept := probeServer(cfg, servers[0])
+	shown := maskURL(servers[0])
+	if bad {
+		shown = hiddenServer(cfg.URL, 0, len(servers))
+		if why != "" {
+			why = natsauth.HiddenReason
+			if kept != "" {
+				why = kept
+			}
+		}
+	}
+	if why != "" {
 		rep.add("server", stateFail, why, "mashctl status")
 		return
 	}
-	rep.add("server", stateOK, maskURL(servers[0]), "")
+	rep.add("server", stateOK, shown, "")
 
 	// 3. sign-in: the admin credentials connect
 	adm, ctx, closeAdmin, err := ctl.OpenAdmin("mashctl", cfg)
 	if err != nil {
 		msg := oneLine(err.Error())
-		if strings.Contains(msg, "uthorization violation") {
+		if errors.Is(err, nats.ErrAuthorization) || strings.Contains(msg, "uthorization violation") {
 			msg = "the server refused the admin credentials"
 		}
 		rep.add("sign-in", stateFail, msg, initFix)
@@ -306,34 +325,36 @@ func doctorChecks(rep *doctorReport, env func(string) string, lookup config.Look
 }
 
 // probeServer connects to one server, with the TLS settings of the configuration and no credentials. A server that
-// answers, or that refuses the connection for want of credentials, is up; the reason a server is not is returned.
-func probeServer(cfg config.Config, server string) string {
+// answers, or that refuses the connection for want of credentials, is up; the reason a server is not is returned, and
+// again as kept when it is mash's own text or a local file's, which hold no part of the address.
+func probeServer(cfg config.Config, server string) (why, kept string) {
 	tlsReq, _, err := natsauth.RequireTLS(server, cfg.SkipEncryption)
 	if err != nil {
-		return oneLine(err.Error())
+		why = oneLine(err.Error())
+		return why, why
 	}
-	if why := probe(cfg, server, tlsReq); why != "" {
-		return why
-	}
-	return ""
+	return probe(cfg, server, tlsReq)
 }
 
-func probe(cfg config.Config, server string, tlsReq []nats.Option) string {
+func probe(cfg config.Config, server string, tlsReq []nats.Option) (why, kept string) {
 	opts := append(append(natsauth.TLSOptions(cfg.TLSCA, cfg.TLSCert, cfg.TLSKey), tlsReq...),
 		nats.Name("mashctl-doctor"), nats.NoReconnect(), nats.IgnoreDiscoveredServers(), nats.Timeout(statusDeadline))
 	nc, err := nats.Connect(server, opts...)
 	if err == nil {
 		nc.Close()
-		return ""
+		return "", ""
 	}
 	if errors.Is(err, nats.ErrAuthorization) || errors.Is(err, nats.ErrAuthExpired) ||
 		strings.Contains(strings.ToLower(err.Error()), "authorization violation") {
-		return ""
+		return "", ""
 	}
 	if isUnreachable(err) || strings.Contains(err.Error(), "no servers available") {
-		return serverSilent
+		return serverSilent, serverSilent
 	}
-	return oneLine(config.RedactErr(natsauth.NoServersHint(natsauth.TLSHint(err)), server).Error())
+	if ferr := natsauth.CheckTLSFiles(cfg.TLSCA, cfg.TLSCert, cfg.TLSKey); ferr != nil {
+		kept = oneLine(ferr.Error())
+	}
+	return oneLine(config.RedactErr(natsauth.NoServersHint(natsauth.TLSHint(err)), server).Error()), kept
 }
 
 // bucketStatus is the byte cap and use of one bucket.

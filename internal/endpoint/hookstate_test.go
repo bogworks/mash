@@ -284,7 +284,7 @@ func TestStorageFailsWhileSpoolUnbound(t *testing.T) {
 	}
 }
 
-// serve records the channel notifications it wrote, and a shell reads them: none yet, then the count and the last time.
+// serve records the mail wakes it wrote, and a shell reads them: none yet, then the count and the last time.
 func TestRecordHookStateCarriesChannelWrites(t *testing.T) {
 	e, sp := boundEndpoint(t, time.Now().Add(-time.Minute))
 	e.RecordHookState()

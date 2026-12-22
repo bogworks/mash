@@ -54,7 +54,7 @@ func TestRunSkippedTags(t *testing.T) {
 		"listed, no release":          {listed, relsJSON(), 0, ""},
 		"listed, young draft":         {listed, relsJSON(rel("v0.6.3", true, false, "2026-10-31T11:30:00Z", "")), 0, ""},
 		"listed, old draft is R3":     {listed, relsJSON(rel("v0.6.3", true, false, "2026-10-31T09:00:00Z", "")), 1, "R3 o/r v0.6.3: draft release last touched 2026-10-31T09:00:00Z, 3h0m0s old (limit 2h0m0s)\n"},
-		"listed, published release":   {listed, relsJSON(published), 1, "R1 o/r v0.6.3: listed in docs/skipped-releases.txt as never published, but has a published release\n"},
+		"listed, published release":   {listed, relsJSON(published), 1, "R1 o/r v0.6.3: listed in SKIPPED as never published, but has a published release\n"},
 		"no reason, no release":       {"v0.6.3\n", relsJSON(), 1, "R1 o/r v0.6.3: tag has no release\n"},
 		"no reason, published":        {"v0.6.3\n", relsJSON(published), 0, ""},
 		"another tag is not exempted": {"v0.6.2 reason\n", relsJSON(), 1, "R1 o/r v0.6.3: tag has no release\n"},
@@ -69,8 +69,43 @@ func TestRunSkippedTags(t *testing.T) {
 			}
 			var out, errb bytes.Buffer
 			got := run([]string{"-repo", "o/r", "-tags", tf, "-releases", rf, "-skipped", sf, "-now", now}, &out, &errb)
+			tc.out = strings.ReplaceAll(tc.out, "SKIPPED", sf)
 			if got != tc.want || out.String() != tc.out {
 				t.Errorf("exit %d stdout %q, want %d %q (stderr %q)", got, out.String(), tc.want, tc.out, errb.String())
+			}
+		})
+	}
+}
+
+// A published release of a skipped tag is a violation after its tag is deleted, listed in version order among the other
+// R1 lines; a live one is reported once.
+func TestRunSkippedDeletedTag(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	if err := os.MkdirAll("docs", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(skippedFile, []byte("v0.6.3 never published\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rels := relsJSON(rel("v0.6.3", false, false, "2026-10-01T00:00:00Z", "2026-10-01T00:10:00Z"))
+	const skippedLine = "R1 o/r v0.6.3: listed in docs/skipped-releases.txt as never published, but has a published release\n"
+	for name, tc := range map[string]struct{ tags, out string }{
+		"no tags":  {tagsJSON(), skippedLine},
+		"live tag": {tagsJSON("v0.6.3"), skippedLine},
+		"between other tags": {tagsJSON("v0.6.4", "v0.6.2"),
+			"R1 o/r v0.6.2: tag has no release\n" + skippedLine + "R1 o/r v0.6.4: tag has no release\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for path, body := range map[string]string{"tags.json": tc.tags, "releases.json": rels} {
+				if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var out, errb bytes.Buffer
+			got := run([]string{"-repo", "o/r", "-tags", "tags.json", "-releases", "releases.json", "-now", now}, &out, &errb)
+			if got != 1 || out.String() != tc.out {
+				t.Errorf("exit %d stdout %q, want 1 %q (stderr %q)", got, out.String(), tc.out, errb.String())
 			}
 		})
 	}

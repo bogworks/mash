@@ -45,15 +45,15 @@ type HookRecord struct {
 	At       time.Time `json:"at"`
 	// Traffic is the connection's last hour as of the serve's last sample (traffic.go); a shell shows it as the session's.
 	Traffic *Traffic `json:"traffic,omitempty"`
-	// ChannelWrites is how many channel notifications this serve has written to its client since it started, and
+	// ChannelWrites is how many mail wakes this serve has written to its client since it started, and
 	// LastChannelWrite when the last was (nil for none). A write is not delivery: mash cannot see whether the client takes it.
 	// ChannelWrites is nil in a record from a serve that did not count them; this serve always writes it, 0 included.
 	ChannelWrites    *int64     `json:"channel_writes,omitempty"`
 	LastChannelWrite *time.Time `json:"last_channel_write,omitempty"`
 }
 
-// NoteChannelWrites tells the endpoint that serve has written its n-th channel notification, at at. It records them in
-// the hook record, at most once per notification, from the recorder's own goroutine: it never waits for the spool.
+// NoteChannelWrites tells the endpoint that serve has written its n-th mail wake, at at. It records them in
+// the hook record, at most once per wake, from the recorder's own goroutine: it never waits for the spool.
 func (e *Endpoint) NoteChannelWrites(n int64, at time.Time) {
 	next := &chanWrites{n: n, at: at}
 	for {
@@ -71,7 +71,7 @@ func (e *Endpoint) NoteChannelWrites(n int64, at time.Time) {
 	}
 }
 
-// ChannelWrites is how many channel notifications serve has written since it started, and when the last was (zero if none).
+// ChannelWrites is how many mail wakes serve has written since it started, and when the last was (zero if none).
 func (e *Endpoint) ChannelWrites() (int64, time.Time) {
 	c := e.chanSnap.Load()
 	if c == nil || c.n == 0 {
@@ -80,7 +80,7 @@ func (e *Endpoint) ChannelWrites() (int64, time.Time) {
 	return c.n, c.at.UTC()
 }
 
-// chanWrites is the count of channel notifications and the time of the last, kept as one value so that they are read
+// chanWrites is the count of mail wakes and the time of the last, kept as one value so that they are read
 // together.
 type chanWrites struct {
 	n  int64
@@ -306,11 +306,11 @@ func (e *Endpoint) clearHookState() {
 	e.hookRecorded.Store(nil)
 }
 
-// WakeGrace is how long after a channel write the lack of a hook run says nothing: a turn needs a moment to start, and
+// WakeGrace is how long after a mail wake the lack of a hook run says nothing: a turn needs a moment to start, and
 // its first hook a moment more.
 const WakeGrace = 30 * time.Second
 
-// noHookSinceWake is whether a channel wake was written, long enough ago, and no hook has run since: neither the main
+// noHookSinceWake is whether a mail wake was written, long enough ago, and no hook has run since: neither the main
 // session's nor a subagent's. It says nothing when the hooks are degraded or refused: they are then the known problem.
 // The session and a shell both decide with it, so that they agree.
 func noHookSinceWake(sp spool.Spool, hooks string, writes int64, last, now time.Time) bool {
@@ -320,7 +320,7 @@ func noHookSinceWake(sp spool.Spool, hooks string, writes int64, last, now time.
 	return !sp.HookedSince(last) && !sp.AliveSince(last)
 }
 
-// NoHookSinceWake is noHookSinceWake for this session, whose serve has written writes channel notifications, the last at
+// NoHookSinceWake is noHookSinceWake for this session, whose serve has written writes mail wakes, the last at
 // last. Before the spool is bound it is false: there is no record of hook runs to read.
 func (e *Endpoint) NoHookSinceWake(writes int64, last time.Time) bool {
 	e.hl.mu.Lock()
@@ -339,7 +339,7 @@ type DiskSession struct {
 	Scanning bool
 	// Traffic is the last hour as of serve's last sample (up to a minute old); nil before there are figures.
 	Traffic *Traffic
-	// ChannelWrites is how many channel notifications serve recorded as written, and LastChannelWrite when the last was
+	// ChannelWrites is how many mail wakes serve recorded as written, and LastChannelWrite when the last was
 	// (zero if none). nil when the record has no count (a serve from before it was kept): nothing is known then, which is
 	// not the same as none.
 	ChannelWrites    *int64

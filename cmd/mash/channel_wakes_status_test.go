@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -43,7 +44,7 @@ func shellChannel(t *testing.T, w *world) (int, string) {
 	return *n, *last
 }
 
-// Before serve writes a channel notification the tool and the shell say none; after one, both say a count with the time, and
+// Before serve writes a mail wake the tool and the shell say none; after one, both say a count with the time, and
 // the usual answer does not mention it.
 func TestStatusDetailChannelWritesInSessionAndAtShell(t *testing.T) {
 	w, s := hooklessWorld(t, 150*time.Millisecond)
@@ -127,5 +128,58 @@ func TestChannelNoteAtShell(t *testing.T) {
 	}
 	if out, _ := w.cli(t, "a", "status", "--detail"); strings.Contains(out, "no hook has run since") {
 		t.Errorf("after a hook: %s", out)
+	}
+}
+
+// Notices are not mail wakes: a serve that waits for a held endpoint and then comes online has sent two, and the tool
+// and the shell both still say none. The first mail wake after that counts.
+func TestChannelWakesLeaveOutNoticesWhileHeld(t *testing.T) {
+	setTiming(t, 50*time.Millisecond, 20*time.Second)
+	w := newWorld(t, "a", "b")
+	kv := leaseKV(t, w)
+	holdLease(t, kv, tAddr("a").Flat())
+	s := startServe(t, w.env["a"])
+	s.initialize(t)
+	s.tools(t)
+	s.await(t, 5*time.Second, isChannel) // the held notice
+	freeLease(t, kv, tAddr("a").Flat())
+	s.awaitOnline(t)
+	const none = "channel wakes sent: none since this session started"
+	if out := resultText(s.call(t, 40, "status", `{"detail":true}`)); !strings.Contains(out, none) {
+		t.Errorf("tool after notices: %s", out)
+	}
+	eventually(t, 10*time.Second, "the shell reads no wake", func() bool {
+		out, _ := w.cli(t, "a", "status", "--detail")
+		return strings.Contains(out, none)
+	})
+	if _, code := w.cli(t, "b", "send", tTo("a"), "wake me"); code != 0 {
+		t.Fatal("send failed")
+	}
+	s.await(t, 15*time.Second, isChannel)
+	const one = "channel wakes sent: 1, last "
+	id := 41
+	eventually(t, 10*time.Second, "the tool counts the wake", func() bool {
+		id++
+		return strings.Contains(resultText(s.call(t, id, "status", `{"detail":true}`)), one)
+	})
+	eventually(t, 10*time.Second, "the shell reads the wake", func() bool {
+		out, _ := w.cli(t, "a", "status", "--detail")
+		return strings.Contains(out, one)
+	})
+}
+
+// The count, its time and the no-hook note come from one reading of the wake snapshot: a wake between two readings
+// could drop the note while the answer showed the older time.
+func TestSessionNowReadsWakesOnce(t *testing.T) {
+	reads := 0
+	var state atomic.Pointer[sessionState]
+	state.Store(&sessionState{ep: &endpoint.Endpoint{}})
+	src := &statusSource{state: &state, woken: func() (int64, time.Time) {
+		reads++
+		return 1, time.Now().Add(-time.Hour)
+	}}
+	src.sessionNow(true)
+	if reads != 1 {
+		t.Errorf("the wake snapshot was read %d times, want 1", reads)
 	}
 }
