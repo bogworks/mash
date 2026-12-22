@@ -38,6 +38,7 @@ rising counter at every install of that key, and a re-read replaces a record onl
 the load saw, so a reused revision cannot hide a concurrent install. A sender read that is below the cached revision asks
 for the stream's creation time once: a time different from the one the cache was read under means a recreate, and the
 read is installed after the revisions are emptied and the epoch is moved; the same time keeps today's refusal.
+A sender read dropped because a recreate was found while it was in flight is made once more.
 
 ### Consequences
 

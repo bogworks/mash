@@ -478,7 +478,7 @@ func (e *Endpoint) installDirectory(got map[string]recordResult) (failed int) {
 // (reread: the fresh result and the generation the key had when it was found refused, prev). The fresh result is
 // the stream's current value (History 1) and is installed even at a lower revision, but only while dirGen[key] still
 // equals prev, checked here under e.mu: when it changed, a concurrent read installed something since (at any revision,
-// a reused one included), and that stays.
+// a reused one included), and that stays, with its revision, also when this load finds the stream recreated.
 // A fresh read that failed keeps the cached record and counts in failed.
 //
 // created is the creation time of the stream as a state read made after the records were fetched saw it (zero: not
@@ -495,6 +495,7 @@ func (e *Endpoint) installDirectoryAt(got map[string]recordResult, reread map[st
 		return 0, true
 	}
 	reset := !created.IsZero() && !e.dirCreated.IsZero() && !created.Equal(e.dirCreated)
+	held := e.dirRev // the revisions before a recreate empties them: an install made since the read again keeps its own
 	if reset {
 		e.dirRev = nil
 		e.dirEpoch++
@@ -517,15 +518,21 @@ func (e *Endpoint) installDirectoryAt(got map[string]recordResult, reread map[st
 		if rr, ok := reread[key]; ok {
 			r = rr.r
 			e.warnBad(key, r)
+			since := e.dirGen[key] != rr.prev // a concurrent read installed something since: it stays
+			heldRev := e.dirRev[key]
+			if since {
+				heldRev = held[key]
+			}
 			switch {
 			case r.err != nil && !r.gone:
 				failed++
 				fallthrough
-			case !reset && e.dirGen[key] != rr.prev: // a concurrent read installed something since: it stays
+			case since:
 				if cached {
-					keep(key)
-				} else if marker > 0 {
-					rev[key] = marker
+					dir[key] = e.dir[key]
+					rev[key] = heldRev
+				} else if heldRev > 0 {
+					rev[key] = heldRev
 				}
 			case r.err == nil:
 				dir[key] = r.rec
@@ -619,6 +626,16 @@ func (e *Endpoint) reloadSender(h sap.SenderHeader) bool {
 	e.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
+	changed, recreated := e.readSender(ctx, h, fail)
+	if recreated { // the read was dropped: make it once more, against the current epoch
+		changed, _ = e.readSender(ctx, h, fail)
+	}
+	return changed
+}
+
+// readSender is one read of reloadSender's. recreated is true when the read was dropped because the stream was found
+// recreated while it was in flight.
+func (e *Endpoint) readSender(ctx context.Context, h sap.SenderHeader, fail string) (changed, recreated bool) {
 	e.mu.RLock()
 	epoch := e.dirEpoch // the stream this read starts from: a recreate found since makes the read one of the old stream
 	e.mu.RUnlock()
@@ -630,12 +647,12 @@ func (e *Endpoint) reloadSender(h sap.SenderHeader) bool {
 		}
 		e.failedLookups[fail] = time.Now().Add(DirectoryPoll)
 		e.mu.Unlock()
-		return false
+		return false, false
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.dirEpoch != epoch {
-		return false // another read found the stream recreated while this one was in flight: it may hold the old stream's record
+		return false, true // another read found the stream recreated while this one was in flight: it may hold the old stream's record
 	}
 	if e.dir == nil {
 		e.dir = map[string]store.Record{}
@@ -644,7 +661,7 @@ func (e *Endpoint) reloadSender(h sap.SenderHeader) bool {
 		// The cache holds a revision above this read's: the record was replaced while the read was in flight, or the
 		// stream was restored or recreated and numbers its records again. The stream's creation time tells a recreate
 		// (asked without e.mu held): the revisions held are then of the old stream, and the read is installed.
-		old := e.dirCreated
+		old, gen := e.dirCreated, e.dirGen[h.Name]
 		e.mu.Unlock()
 		st, err := e.directoryState(ctx)
 		var fresh recordResult
@@ -654,11 +671,15 @@ func (e *Endpoint) reloadSender(h sap.SenderHeader) bool {
 			fresh = e.fetchRecord(ctx, h.Name)
 		}
 		e.mu.Lock()
-		if err != nil || st.Created.IsZero() || old.IsZero() || st.Created.Equal(old) || !e.dirCreated.Equal(old) || e.dirEpoch != epoch {
-			return false
+		if !e.dirCreated.Equal(old) || e.dirEpoch != epoch {
+			return false, true
+		}
+		// A generation that moved is an install made while e.mu was free: this read does not replace it.
+		if err != nil || st.Created.IsZero() || old.IsZero() || st.Created.Equal(old) || e.dirGen[h.Name] != gen {
+			return false, false
 		}
 		if fresh.err != nil || fresh.rec.User != h.User {
-			return false
+			return false, false
 		}
 		r = fresh
 		e.dirCreated = st.Created
@@ -667,7 +688,7 @@ func (e *Endpoint) reloadSender(h sap.SenderHeader) bool {
 	}
 	if old, ok := e.dir[h.Name]; ok && old.User == r.rec.User {
 		e.setDirRev(h.Name, max(r.rev, e.dirRev[h.Name]))
-		return false
+		return false, false
 	}
 	if old, ok := e.dir[h.Name]; ok && e.byUser[old.User] == h.Name {
 		delete(e.byUser, old.User)
@@ -682,5 +703,5 @@ func (e *Endpoint) reloadSender(h sap.SenderHeader) bool {
 		e.byUser = map[string]string{}
 	}
 	e.byUser[r.rec.User] = h.Name
-	return true
+	return true, false
 }

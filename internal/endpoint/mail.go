@@ -117,12 +117,12 @@ func (e *Endpoint) classify(subject string, values []string, data []byte, stored
 	e.mu.RUnlock()
 	if name == "" || (h.Name != "" && h.Name != name) {
 		// The directory cache may predate the sender (it is re-read every DirectoryPoll): read that one record now,
-		// once, before the message is called unknown-signer and, by default, dropped for good.
-		if e.reloadSender(h) {
-			e.mu.RLock()
-			name = e.byUser[h.User]
-			e.mu.RUnlock()
-		}
+		// once, before the message is called unknown-signer and, by default, dropped for good. The cache is looked at
+		// again whatever the lookup returns: another read may have installed the sender while it was in flight.
+		e.reloadSender(h)
+		e.mu.RLock()
+		name = e.byUser[h.User]
+		e.mu.RUnlock()
 	}
 	if name == "" || (h.Name != "" && h.Name != name) {
 		return shownName(h), sap.TrustUnknownSigner, h, true
