@@ -400,7 +400,7 @@ func mailItem(m render.Mail, floor uint64, waiting bool) cmds.MailItem {
 // session), not from the messages listed: a listing is only a window. A message is new when it is above the consumer's
 // acknowledged floor. How many waiting messages are urgent is counted over all of them, in the same pass as the totals.
 func inboxOn(ctx context.Context, ep *endpoint.Endpoint, q cmds.InboxQuery, w wakeSettings, noServe bool) (cmds.InboxView, error) {
-	r, err := ep.ReadInbox(ctx, endpoint.InboxQuery{OnlyNew: q.OnlyNew, After: uint64(q.After), Limit: q.Limit})
+	r, err := ep.ReadInbox(ctx, endpoint.InboxQuery{OnlyNew: q.OnlyNew, After: uint64(q.After), FromStart: q.FromStart, Limit: q.Limit})
 	if err != nil {
 		return cmds.InboxView{}, plainFail(err)
 	}
