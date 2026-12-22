@@ -21,7 +21,6 @@ commands_restrictions:
 # One ordered queue, one queue run at a time: fast-forward allows only serial mode
 # (https://docs.mergify.com/merge-queue/queue-modes/).
 merge_queue:
-  mode: serial
   max_parallel_checks: 1
 
 # A pull request is queued by itself once it is not a draft and not held; queue_conditions still make it wait for
