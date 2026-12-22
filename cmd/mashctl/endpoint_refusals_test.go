@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/bogworks/mash/internal/cellwidth"
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/enroll"
 	"github.com/bogworks/mash/internal/sap"
@@ -392,13 +393,13 @@ func wideLines(t *testing.T, outs ...string) {
 	t.Helper()
 	for _, o := range outs {
 		for _, l := range strings.Split(o, "\n") {
-			if utf8.RuneCountInString(l) <= 80 || strings.HasPrefix(l, "hint: ") || strings.HasPrefix(l, "  MASH_") {
+			if cellwidth.String(l) <= 80 || strings.HasPrefix(l, "hint: ") || strings.HasPrefix(l, "  MASH_") {
 				continue
 			}
 			if f := strings.Fields(l); len(f) == 1 && strings.HasPrefix(l, " ") {
 				continue
 			}
-			t.Errorf("line passes 80 columns (%d): %q", utf8.RuneCountInString(l), l)
+			t.Errorf("line passes 80 columns (%d): %q", cellwidth.String(l), l)
 		}
 	}
 }

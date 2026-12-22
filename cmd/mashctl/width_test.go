@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/bogworks/mash/internal/cellwidth"
 	"github.com/bogworks/mash/internal/cliframe"
 )
 
@@ -225,9 +226,18 @@ func TestEndpointCreateExistsSpacedPath(t *testing.T) {
 	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// the folds kept: what is asserted is where the lines break, which the unfolded text would hide
+	rawStderr = true
+	t.Cleanup(func() { rawStderr = false })
 	_, se, code := h.run("endpoint", "create", ad("far").String(), "--out", file)
-	if code != 1 || se != "error: the file already exists "+file+"\n" {
+	if code != 1 || se != "error: the file already exists\n  "+file+"\n" {
 		t.Errorf("text: %d %q", code, se)
+	}
+	for _, l := range strings.Split(se, "\n") {
+		// only the path, alone on its line, may pass 80 columns
+		if cellwidth.String(l) > cliframe.FoldWidth && l != "  "+file {
+			t.Errorf("line of %d cells: %q", cellwidth.String(l), l)
+		}
 	}
 	so, se, code := h.run("endpoint", "create", ad("far2").String(), "--out", file, "--json")
 	if code != 1 || se != "" || so != `{"error":"`+file+` already exists"}`+"\n" {
