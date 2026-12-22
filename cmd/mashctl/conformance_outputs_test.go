@@ -30,6 +30,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -872,6 +873,40 @@ func init() {
 		return confOutRun{ran: confTerminal(t, func() confRan {
 			return w.run("endpoint", "reissue", "acme.demo.bob", "--out", "acme.demo.bob.join", "--json")
 		})}
+	})
+	reg("endpoint renew Renewed", func(t *testing.T) confOutRun {
+		w := newConfWorld(t, true)
+		w.do("endpoint", "create", "acme.demo.bob")
+		confFakeRenew(t, w, "acme.demo.bob", true)
+		return confOutRun{ran: w.run("endpoint", "renew", "acme.demo.bob")}
+	})
+	reg("endpoint renew Not in use in time", func(t *testing.T) confOutRun {
+		w := newConfWorld(t, true)
+		w.do("endpoint", "create", "acme.demo.bob")
+		confFakeRenew(t, w, "acme.demo.bob", false)
+		return confOutRun{ran: w.run("endpoint", "renew", "acme.demo.bob", "--wait", "0s")}
+	})
+	reg("endpoint renew No such endpoint", func(t *testing.T) confOutRun {
+		w := newConfWorld(t, true)
+		confFakeRenew(t, w, "acme.demo.dave", false)
+		return confOutRun{ran: w.run("endpoint", "renew", "acme.demo.dave")}
+	})
+	reg("endpoint renew --json", func(t *testing.T) confOutRun {
+		w := newConfWorld(t, true)
+		w.do("endpoint", "create", "acme.demo.bob")
+		confFakeRenew(t, w, "acme.demo.bob", true)
+		ran := confTerminal(t, func() confRan { return w.run("endpoint", "renew", "acme.demo.bob", "--json") })
+		var j struct {
+			Key       string `json:"key"`
+			IssuedAt  int64  `json:"iat"`
+			RevokedAt string `json:"revoked_at"`
+		}
+		if err := json.Unmarshal([]byte(ran.out), &j); err != nil {
+			t.Fatalf("renew --json: %v: %q", err, ran.out)
+		}
+		return confOutRun{ran: ran, subs: []string{
+			"UDXU4RCSJNZOIQHZNWXHXORDPRTGNJAHAHFRGZNEEJCPQTT2M7NLCNF4", j.Key, "1790000000", strconv.FormatInt(j.IssuedAt, 10),
+			"2026-12-02T10:00:00Z", j.RevokedAt}}
 	})
 
 	reg("version Version", func(t *testing.T) confOutRun {

@@ -102,7 +102,7 @@ func (a *Admin) recordIssued(ctx context.Context, r store.Issued, checked bool) 
 	if err != nil {
 		return err
 	}
-	return casIssued(ctx, kv, r.PublicKey, func(cur *store.Issued) (store.Issued, bool, error) {
+	return a.casIssued(ctx, kv, r.PublicKey, func(cur *store.Issued) (store.Issued, bool, error) {
 		if checked && cur != nil {
 			if cur.RevokedAt != "" {
 				return store.Issued{}, false, store.ErrKeyRevoked
@@ -138,7 +138,7 @@ func (a *Admin) MarkRevoked(ctx context.Context, publicKey string, at time.Time)
 		return fmt.Errorf("mash: issue record bucket: %w", err)
 	}
 	stamp := at.UTC().Format(time.RFC3339)
-	return casIssued(ctx, kv, publicKey, func(cur *store.Issued) (store.Issued, bool, error) {
+	return a.casIssued(ctx, kv, publicKey, func(cur *store.Issued) (store.Issued, bool, error) {
 		if cur == nil {
 			return store.Issued{}, false, ErrNotRecorded
 		}
@@ -153,8 +153,10 @@ func (a *Admin) MarkRevoked(ctx context.Context, publicKey string, at time.Time)
 
 // casIssued is a read-modify-write of one record: change gets the current entry (nil when there is none) and returns
 // the entry to write and whether to write it. The write is Create or Update at the revision read, retried when
-// another writer got there first.
-func casIssued(ctx context.Context, kv jetstream.KeyValue, key string, change func(cur *store.Issued) (store.Issued, bool, error)) error {
+// another writer got there first. The entry written carries MaxIssuedAt: the greater of its own issued_at and the
+// value carried from the entry it follows (see carriedMax), computed inside the attempt so the chain holds at the
+// revision the write is made at.
+func (a *Admin) casIssued(ctx context.Context, kv jetstream.KeyValue, key string, change func(cur *store.Issued) (store.Issued, bool, error)) error {
 	for range issuedCASTries {
 		var cur *store.Issued
 		var rev uint64
@@ -177,6 +179,10 @@ func casIssued(ctx context.Context, kv jetstream.KeyValue, key string, change fu
 		if !write {
 			return nil
 		}
+		next.MaxIssuedAt, err = a.carriedMax(ctx, kv, key, cur, next.IssuedAt)
+		if err != nil {
+			return err
+		}
 		b, err := json.Marshal(next)
 		if err != nil {
 			return err
@@ -195,6 +201,44 @@ func casIssued(ctx context.Context, kv jetstream.KeyValue, key string, change fu
 		return fmt.Errorf("mash: issue record: %w", err)
 	}
 	return fmt.Errorf("mash: issue record %s: changed by another writer too often; try again", key)
+}
+
+// carriedMax is the max_issued_at for an entry with issued_at issuedAt that follows cur (nil for the key's first
+// entry): the greatest issued_at over the key's entries up to and including it, as RFC 3339 UTC, or "" when that cannot
+// be known. A first entry carries its own time; an entry after one that has a readable max_issued_at carries the
+// greater of the two. After an entry with none (written by an older mashctl, or a malformed value) the key's history
+// is read: when it is complete (not at the cap unless covered, no *IncompleteHistoryError, no *MalformedIssuedAtError) its Max starts
+// the chain; otherwise the chain is not started and the result is "", so that key keeps the limit of an uncovered
+// history. An issuedAt that is not a time also gives "": the write is not refused for it here.
+func (a *Admin) carriedMax(ctx context.Context, kv jetstream.KeyValue, key string, cur *store.Issued, issuedAt string) (string, error) {
+	at, err := time.Parse(time.RFC3339, issuedAt)
+	if err != nil {
+		return "", nil
+	}
+	at = at.UTC()
+	if cur != nil {
+		if m, err := time.Parse(time.RFC3339, cur.MaxIssuedAt); err == nil {
+			if m.After(at) {
+				at = m.UTC()
+			}
+			return at.Format(time.RFC3339), nil
+		}
+		t, found, err := a.issuedHistory(ctx, kv, key)
+		var bad *MalformedIssuedAtError
+		var incomplete *IncompleteHistoryError
+		switch {
+		case errors.As(err, &bad), errors.As(err, &incomplete):
+			return "", nil
+		case err != nil:
+			return "", err
+		case !found || (t.Truncated && !t.Covered):
+			return "", nil
+		}
+		if t.Max.After(at) {
+			at = t.Max
+		}
+	}
+	return at.Format(time.RFC3339), nil
 }
 
 // isWrongLastSeq reports whether err is the stream's refusal of a write made at a stale revision.
@@ -279,8 +323,15 @@ type IssuedTimes struct {
 	// Revisions is how many revisions the bucket still holds of the key.
 	Revisions int
 	// Truncated is true when the history is at the bucket's cap: the oldest revisions may have been dropped, so Max
-	// may not cover every credential ever recorded for the key.
+	// may not cover every credential ever recorded for the key, unless Covered.
 	Truncated bool
+	// Covered is true when some retained revision carries a readable max_issued_at. Max also counts every retained
+	// revision's max_issued_at, and each entry's max_issued_at covers every entry before it, so by induction a dropped
+	// older revision cannot hold a later time than Max: Truncated does not weaken Max for a covered history.
+	Covered bool
+	// Limit is the most revisions the bucket keeps of one key. A key with Revisions at Limit-1 or more has no room for
+	// another revision without dropping its oldest.
+	Limit int
 }
 
 // MalformedIssuedAtError is returned by IssuedHistoryByKey for a revision whose issued_at is missing or not an RFC 3339
@@ -346,6 +397,11 @@ func (a *Admin) IssuedHistoryByKey(ctx context.Context, publicKey string) (t Iss
 	if err != nil {
 		return IssuedTimes{}, false, fmt.Errorf("mash: issue record bucket: %w", err)
 	}
+	return a.issuedHistory(ctx, kv, publicKey)
+}
+
+// issuedHistory is IssuedHistoryByKey on an open bucket.
+func (a *Admin) issuedHistory(ctx context.Context, kv jetstream.KeyValue, publicKey string) (t IssuedTimes, found bool, err error) {
 	hist, err := kv.History(ctx, publicKey)
 	if errors.Is(err, jetstream.ErrKeyNotFound) {
 		return IssuedTimes{}, false, nil
@@ -403,12 +459,19 @@ func (a *Admin) IssuedHistoryByKey(ctx context.Context, publicKey string) (t Iss
 		if at.After(t.Max) {
 			t.Max = at
 		}
+		if m, merr := time.Parse(time.RFC3339, rec.MaxIssuedAt); merr == nil {
+			t.Covered = true
+			if m = m.UTC(); m.After(t.Max) {
+				t.Max = m
+			}
+		}
 		if i == len(hist)-1 {
 			t.Latest = at
 		}
 	}
 	t.Revisions = len(hist)
 	t.Truncated = len(hist) >= limit
+	t.Limit = limit
 	return t, true, nil
 }
 

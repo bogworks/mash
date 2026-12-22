@@ -41,8 +41,7 @@ endpoint locked out?
 
 Chosen option: "A standing mashctl operation with delivery to the endpoint's inbox".
 
-* **The operation.** A same-key re-sign is a standing mashctl operation. Its working name is `mashctl endpoint resign`;
-  the name is the maintainer's to give, and the pull requests use the working name until then. It re-signs under
+* **The operation.** A same-key re-sign is a standing mashctl operation, `mashctl endpoint renew`. It re-signs under
   whatever key signs the endpoint today, needs no policy file, records the credential in the issue record, and mails it
   to the endpoint's own inbox with its own message kind and version.
 * **No secret travels.** The mail holds a user JWT and nothing else. A new key pair is a seed, which is a secret, so it
@@ -71,7 +70,7 @@ Chosen option: "A standing mashctl operation with delivery to the endpoint's inb
   the sender's, and the JWT is never shown.
 * **The swap.** The endpoint writes a new creds file with the delivered JWT and the same seed, to a temporary file in
   the same directory with mode 0600, syncs it, and renames it over the old one. The swap and mashctl's reissue and
-  resign take an exclusive lock on a file beside it (`<creds>.lock`); `mash join` does not. A creds path that is a
+  renew take an exclusive lock on a file beside it (`<creds>.lock`); `mash join` does not. A creds path that is a
   symlink is resolved, the file it points to is replaced, and the lock beside that file is taken too, so every name of
   one file shares a lock. The lock is held from the read to the rename, so two deliveries cannot cross: the one that
   waits reads the newer credential and is refused as not newer. The swap also reads the file again before the rename and

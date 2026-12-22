@@ -31,6 +31,7 @@ var usageVerbs = []usageVerb{
 	{[]string{"endpoint", "show"}, []string{"acme.demo.bob"}},
 	{[]string{"endpoint", "create"}, []string{"acme.demo.bob"}},
 	{[]string{"endpoint", "reissue"}, []string{"acme.demo.bob"}},
+	{[]string{"endpoint", "renew"}, []string{"acme.demo.bob"}},
 	{[]string{"endpoint", "delete"}, []string{"acme.demo.bob"}},
 	{[]string{"endpoint", "set"}, []string{"acme.demo.bob", "role=x"}},
 	{[]string{"endpoint", "unset"}, []string{"acme.demo.bob", "role"}},

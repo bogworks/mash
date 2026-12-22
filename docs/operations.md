@@ -202,6 +202,11 @@ Another tool's signing keys in a shared account, plain or scoped, are carried un
 
 One administrator at a time is mash's stated limit. `mashctl` does not lock across operators or machines, so two administrators who change one account, or reissue one endpoint, at the same moment can interleave their writes. Known under this limit: [#199](https://github.com/bogworks/mash/issues/199) (account JWT writers are not serialised across operators), [#627](https://github.com/bogworks/mash/issues/627), [#767](https://github.com/bogworks/mash/issues/767) and [#872](https://github.com/bogworks/mash/issues/872) (reissue on two machines can interleave). There is no lock for this: agree who administers before you start.
 
+`endpoint renew`, `endpoint reissue` and `endpoint delete` each cancel a credential by writing the whole account record. Do not run one of them while another administrator runs any of them on the same account from another machine, even for a different endpoint. If two overlap, the record written last wins and the other cancellation is lost, while both commands report success:
+
+- **A deleted endpoint can connect again.** `mashctl doctor` reports `1 revoked key is still connected`, but only while that endpoint is connected, and it does not name the endpoint. A clean `doctor` therefore does not prove the deletion holds. No `mashctl` command cancels the key again: a second `endpoint delete` cancels nothing, even where it prints `Deleted endpoint`, because the endpoint's record is already gone.
+- **A credential that `endpoint renew` replaced can connect again.** No `mashctl` command shows this: `doctor`, `doctor --audit-users` and `endpoint show` look the same as after a good renewal. If a renewal may have overlapped another change, repair it without waiting for a sign: with the endpoint online, run `mashctl endpoint renew ADDRESS` again. If it does not finish, run `mashctl endpoint reissue ADDRESS`, which gives the endpoint a new key, so it needs its new credentials before it can connect.
+
 ### Finding endpoints: `who` and `--json`
 
 ```
