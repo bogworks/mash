@@ -40,7 +40,7 @@ func newDeleteWorld(t *testing.T, endpoints []string, servers ...string) *delete
 	w := newCreateWorldWith(t, true, endpoints, servers...)
 	rem := &fakeRemover{tok: w.accountToken(t, 0), done: false}
 	dw := &deleteWorld{createWorld: w, rem: rem}
-	dw.dd = deleteDeps{Ledger: w.d.Ledger, List: w.d.List, Remover: rem, Cluster: w.cl, Owner: w.d.Owner, Account: w.d.Account,
+	dw.dd = deleteDeps{Ledger: w.d.Ledger, Keys: w.keys, List: w.d.List, Remover: rem, Cluster: w.cl, Owner: w.d.Owner, Account: w.d.Account,
 		Trust: w.d.Trust, Limits: w.d.Limits, Servers: w.d.Servers, URLs: w.d.URLs}
 	return dw
 }
@@ -72,7 +72,7 @@ func TestDeleteEndpointRefusals(t *testing.T) {
 	t.Run("no policy file in the ledger", func(t *testing.T) {
 		w := newCreateWorldWith(t, false, threeEndpoints, "s1", "s2")
 		dw := &deleteWorld{createWorld: w, rem: &fakeRemover{}}
-		dw.dd = deleteDeps{Ledger: w.d.Ledger, List: w.d.List, Remover: dw.rem, Cluster: w.cl, Owner: "acme", Account: w.acct}
+		dw.dd = deleteDeps{Ledger: w.d.Ledger, Keys: w.keys, List: w.d.List, Remover: dw.rem, Cluster: w.cl, Owner: "acme", Account: w.acct}
 		_, err := deleteEndpoint(ctx, dw.dd, "acme.dev.c", w.rec.Generation, never)
 		if !errors.Is(err, policyapply.ErrNoReceivedInForce) {
 			t.Fatalf("err = %v", err)
@@ -312,5 +312,63 @@ func TestDeleteEndpointRunErrorWithoutWrite(t *testing.T) {
 	res, err = deleteEndpoint(context.Background(), w.dd, "acme.dev.c", w.rec.Generation, func(context.Context, DeleteWriteFunc) error { return nil })
 	if err != nil || res != (DeleteEndpointResult{}) {
 		t.Fatalf("err %v, result %+v", err, res)
+	}
+}
+
+type watchRemover struct {
+	*fakeRemover
+	seen func(string)
+}
+
+func (r watchRemover) RemoveEndpoint(ctx context.Context, sender, user string, at time.Time) (string, bool, error) {
+	r.seen("read")
+	return r.fakeRemover.RemoveEndpoint(ctx, sender, user, at)
+}
+
+// The account write of a delete is made under the key-store lock that revoke takes, inside the ledger lock.
+func TestDeleteEndpointHoldsTheKeyStoreLockAcrossTheWrite(t *testing.T) {
+	ctx := context.Background()
+	write := func(ctx context.Context, write DeleteWriteFunc) error {
+		_, err := write(ctx, "UUSER", time.Now())
+		return err
+	}
+	w := newDeleteWorld(t, threeEndpoints, "s1", "s2")
+	keys := &lockedKeys{fakeKeys: w.keys, ledger: w.ledger}
+	got := map[string]bool{}
+	seen := func(step string) { got[step] = got[step] || keys.held }
+	w.dd.Keys, w.dd.Remover, w.dd.Cluster = keys, watchRemover{w.rem, seen}, watchCluster{w.cl, seen}
+	if _, err := deleteEndpoint(ctx, w.dd, "acme.dev.c", w.rec.Generation, write); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []string{"read", "push", "proof"} {
+		if !got[step] {
+			t.Errorf("%s ran without the key-store lock", step)
+		}
+	}
+	if keys.held || keys.outOrder {
+		t.Errorf("still held %v, taken outside the ledger lock %v", keys.held, keys.outOrder)
+	}
+
+	w = newDeleteWorld(t, threeEndpoints, "s1", "s2")
+	busy := errors.New("busy")
+	w.dd.Keys = &lockedKeys{fakeKeys: w.keys, ledger: w.ledger, err: busy}
+	if _, err := deleteEndpoint(ctx, w.dd, "acme.dev.c", w.rec.Generation, write); !errors.Is(err, busy) || w.rem.calls != 0 || w.cl.pushes != 0 {
+		t.Errorf("lock held elsewhere: err %v, account read %d times, pushes %d", err, w.rem.calls, w.cl.pushes)
+	}
+}
+
+// An endpoint in force that the directory does not list keeps its template: a delete removes only its own.
+func TestDeleteEndpointKeepsAnUnlistedEndpointInForce(t *testing.T) {
+	w := newDeleteWorld(t, threeEndpoints, "s1", "s2")
+	w.dd.List = func(context.Context) ([]string, error) { return []string{"acme.dev.c", "acme.ops.b"}, nil }
+	if _, err := deleteEndpoint(context.Background(), w.dd, "acme.dev.c", w.rec.Generation, func(ctx context.Context, write DeleteWriteFunc) error {
+		_, err := write(ctx, "UUSER", time.Now())
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ls, _, _ := w.ledger.InForceListSet()
+	if got := senders(ls, t); !slices.Equal(got, []string{"acme.dev.a", "acme.ops.b"}) {
+		t.Errorf("senders in force %v", got)
 	}
 }

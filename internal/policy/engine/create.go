@@ -74,11 +74,10 @@ type CreateEndpointResult struct {
 // createKeys is the part of the key store a create uses.
 type createKeys interface {
 	EndpointKey(sender string, create bool) (nkeys.KeyPair, error)
-	// Lock is the key-store lock that every command writing the account JWT takes.
-	Lock(wait time.Duration) (unlock func(), err error)
+	keyLocker
 }
 
-// keyLockWait is how long a create waits for the key-store lock, as long as a revocation waits for it.
+// keyLockWait is how long a create or a delete waits for the key-store lock, as long as a revocation waits for it.
 const keyLockWait = 5 * time.Second
 
 // createDeps are the parts createEndpoint needs, so that it runs without servers in a test.

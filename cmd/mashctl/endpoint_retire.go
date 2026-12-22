@@ -153,7 +153,10 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 	gen := 0
 	if user != "" {
 		var gerr error
-		if gen, gerr = policyGenerationInForce(ctx, cfg, env, adm); errors.Is(gerr, errPolicyBucketUnset) {
+		var pend *policyPendingError
+		if gen, gerr = policyGenerationInForce(ctx, cfg, env, adm); errors.As(gerr, &pend) {
+			return retireResult{}, &epBare{lines: []string{"not applied: " + name + ": " + pend.Error()}, hint: "mashctl policy apply --finish"}
+		} else if errors.Is(gerr, errPolicyBucketUnset) {
 			return retireResult{}, epErrOf(addr, "server", gerr.Error()).WithWrap()
 		} else if gerr != nil {
 			return retireResult{}, epErrOf(addr, "server", "cannot read the policy in force: "+admin.RewordUnavailable(config.Clean(gerr.Error()))+"; nothing was changed").WithWrap()

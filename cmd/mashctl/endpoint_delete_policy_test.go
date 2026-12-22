@@ -10,8 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nats-io/nkeys"
-
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/policy/engine"
 	"github.com/bogworks/mash/internal/policyapply"
@@ -46,29 +44,14 @@ func (f *fakeDeleteEngine) DeleteEndpoint(ctx context.Context, addr string, gen 
 
 func (f *fakeDeleteEngine) Close() { f.closed++ }
 
-// importOperator puts an operator key into the test key store.
-func importOperator(t *testing.T, s *showEnv) {
-	t.Helper()
-	seed, err := nkeys.CreateOperator()
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw, _ := seed.Seed()
-	file := filepath.Join(t.TempDir(), "operator.nk")
-	if err := os.WriteFile(file, raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := s.keys().ImportOperator(file); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// fakeDelete replaces the engine of a delete; withKey puts the operator key into the store. revokeUsers is faked too:
-// under a policy it must not be called.
+// fakeDelete replaces the engine of a delete; without withKey it removes the operator key newShowEnv put into the
+// store. revokeUsers is faked too: under a policy it must not be called.
 func fakeDelete(t *testing.T, s *showEnv, withKey bool) (*fakeDeleteEngine, *[]revokeCall) {
 	t.Helper()
-	if withKey {
-		importOperator(t, s)
+	if !withKey {
+		if err := os.Remove(filepath.Join(s.env["MASH_KEYS_DIR"], "operator.nk")); err != nil {
+			t.Fatal(err)
+		}
 	}
 	calls := fakeRevoke(t, nil)
 	f := &fakeDeleteEngine{}
@@ -334,5 +317,25 @@ func TestPolicyDeleteHintsCarryYes(t *testing.T) {
 		if !strings.Contains(b.String(), "hint: "+again+" --yes") {
 			t.Errorf("%v: hint lacks --yes:\n%s", err, b.String())
 		}
+	}
+}
+
+// With the first apply pending no generation is in force: delete writes nothing and says to finish the apply.
+func TestDeleteRefusedWhileFirstApplyIsPending(t *testing.T) {
+	rawErr(t)
+	s := newShowEnv(t, true)
+	s.state(0, 1, policyapply.StatePartial)
+	s.seed(ad("early"))
+	fake, calls := fakeDelete(t, s, true)
+	out, se, code := s.run("endpoint", "delete", "o.g.early", "--yes")
+	want := "not applied: o.g.early: generation 1 is pending, not on every server;\n  nothing was changed\nhint: mashctl policy apply --finish\n"
+	if code != 1 || out != "" || se != want {
+		t.Fatalf("exit %d, stdout %q, stderr:\n%q\nwant:\n%q", code, out, se, want)
+	}
+	if len(fake.calls) != 0 || len(*calls) != 0 {
+		t.Errorf("something was called: engine %v, revoke %v", fake.calls, *calls)
+	}
+	if _, ok := s.record(ad("early")); !ok {
+		t.Error("the record was removed")
 	}
 }

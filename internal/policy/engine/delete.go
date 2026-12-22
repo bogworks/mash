@@ -32,9 +32,15 @@ type DeleteEndpointResult struct {
 // endpoint's user key and at the time of the removal. Errors are those of DeleteEndpoint.
 type DeleteWriteFunc func(ctx context.Context, user string, at time.Time) (DeleteEndpointResult, error)
 
+// keyLocker is the key-store lock that every command writing the account JWT takes.
+type keyLocker interface {
+	Lock(wait time.Duration) (unlock func(), err error)
+}
+
 // deleteDeps are the parts deleteEndpoint needs, so that it runs without servers in a test.
 type deleteDeps struct {
 	Ledger  policyapply.ReceivedLedger
+	Keys    keyLocker
 	List    func(ctx context.Context) ([]string, error) // the owner's endpoint addresses, flat
 	Remover policyapply.EndpointRemover
 	Cluster policyapply.Cluster
@@ -59,24 +65,9 @@ func (s *Session) DeleteEndpoint(ctx context.Context, addr string, gen uint64, r
 	defer s.mu.Unlock()
 	s.iss.Ctx = ctx
 	return deleteEndpoint(ctx, deleteDeps{
-		Ledger: s.ledger, Remover: s.iss, Cluster: s.cl, Owner: s.cfg.Owner, Account: s.account,
+		Ledger: s.ledger, Keys: s.ks, Remover: s.iss, Cluster: s.cl, Owner: s.cfg.Owner, Account: s.account,
 		Trust: s.trust, Limits: s.limits, Servers: s.servers, URLs: s.urls,
-		List: func(ctx context.Context) ([]string, error) {
-			recs, _, err := s.adm.List(ctx)
-			if err != nil {
-				return nil, err
-			}
-			var out []string
-			for _, r := range recs {
-				if r.Owner != s.cfg.Owner {
-					continue
-				}
-				if a, err := r.Address(); err == nil {
-					out = append(out, a.String())
-				}
-			}
-			return out, nil
-		},
+		List: s.listed,
 	}, addr, gen, run)
 }
 
@@ -129,6 +120,13 @@ func deleteEndpoint(ctx context.Context, d deleteDeps, sender string, gen uint64
 		return DeleteEndpointResult{}, fmt.Errorf("endpoint %q is not an address of owner %q", sender, d.Owner)
 	}
 
+	// An endpoint in force that the directory does not list keeps its template: a delete removes only its own.
+	for _, e := range inC.Endpoints {
+		if !slices.Contains(listed, e.Sender) {
+			listed = append(listed, e.Sender)
+		}
+	}
+
 	// A rerun: the endpoint is already out of the list set in force (an earlier run replaced the record, and only the
 	// account key or the directory record may be left). Otherwise it leaves, and the record is replaced after the write.
 	senderWasInForce := false
@@ -139,11 +137,7 @@ func deleteEndpoint(ctx context.Context, d deleteDeps, sender string, gen uint64
 	}
 	next, nextLS := inC, inLS
 	if senderWasInForce {
-		with := slices.Clone(listed)
-		if !slices.Contains(with, sender) {
-			with = append(with, sender)
-		}
-		leave, err := listset.EndpointLeave(gf, with, sender, inC)
+		leave, err := listset.EndpointLeave(gf, listed, sender, inC)
 		if err != nil {
 			return DeleteEndpointResult{}, err
 		}
@@ -159,6 +153,12 @@ func deleteEndpoint(ctx context.Context, d deleteDeps, sender string, gen uint64
 	}
 	var last DeleteEndpointResult
 	write := func(ctx context.Context, user string, at time.Time) (DeleteEndpointResult, error) {
+		// The account is read, written and proved under the key-store lock, as a create does it. Lock order: the ledger
+		// lock, then this one. The removal calls this write in place of revokeUsers, so nothing under it takes it again.
+		unlockKeys, err := d.Keys.Lock(keyLockWait)
+		if err != nil {
+			return DeleteEndpointResult{}, err
+		}
 		w, err := policyapply.DeleteEndpoint(ctx, policyapply.DeleteEndpointInput{
 			Cluster: d.Cluster, Issuer: d.Remover, Sender: sender, User: user, At: at, Owner: d.Owner, Account: d.Account,
 			Trust: d.Trust, Limits: d.Limits, Servers: d.Servers,
@@ -167,6 +167,7 @@ func deleteEndpoint(ctx context.Context, d deleteDeps, sender string, gen uint64
 				return d.Ledger.CheckReplaceSize(newRec(), policyapply.InForceDetail{JWT: tok, ListSet: &nextLS, Received: rcv})
 			},
 		})
+		unlockKeys()
 		if err != nil {
 			var se *policyapply.EndpointSizeError
 			if errors.As(err, &se) {
