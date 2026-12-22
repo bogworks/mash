@@ -43,6 +43,21 @@ need_go() {
 	fi
 }
 
+# digests BINDIR: one "binary sha256:" line for each file the run executes from BINDIR, in the form
+# scripts/releasecheck/scenarioreport reads. Prints nothing and fails unless every file can be hashed.
+digests() {
+	local n d out=
+	for n in policye2e.test mash mashctl mashctl-policy nats-server nats policymigrate; do
+		# -x too: the tests find these on PATH, which would pass over a file that cannot be executed
+		if ! { [ -f "$1/$n" ] && [ -x "$1/$n" ] && d=$(sha256sum <"$1/$n"); }; then
+			echo "run.sh: no digest of $1/$n: it must be a readable, executable file" >&2
+			return 1
+		fi
+		out+="binary sha256: ${d%% *}  $n"$'\n'
+	done
+	printf '%s' "$out"
+}
+
 # fresh DIR [strict]: refuse (exit 2) a work directory that holds anything but the directory with the binaries: bin, or the
 # first directory of E2E_BIN below it when E2E_BIN is inside it. With strict, DIR must be completely empty or absent.
 fresh() {
@@ -72,6 +87,7 @@ run() {
 	W=${E2E_WORK:-$HOME/policye2e-$(date +%s)}
 	fresh "$W" # a new work directory only (a prebuilt $W/bin is allowed)
 	local bin=${E2E_BIN:-$W/bin}
+	case $bin in /*) ;; *) bin=$PWD/$bin ;; esac
 	export E2E_WORK=$W E2E_BIN=$bin
 	export E2E_RECEIPT=${E2E_RECEIPT:-$W/receipt.md}
 	export E2E_SETUP_SCRIPT=${E2E_SETUP_SCRIPT:-$SRC/scripts/mash-local-nats-setup.sh}
@@ -82,14 +98,15 @@ run() {
 	: >"$E2E_RECEIPT"
 	# E2E_RUN goes into the receipt and a result line: one line, or a value could forge a PASS: line
 	case ${E2E_RUN:-} in *$'\n'*|*$'\r'*) echo "run.sh: E2E_RUN must be one line" >&2; return 2 ;; esac
-	local rc
-	if [ -x "$bin/policye2e.test" ]; then
-		"$bin/policye2e.test" -test.v -test.timeout 40m ${E2E_RUN:+-test.run "$E2E_RUN"} 2>&1 | tee "$W/test.log"
-		rc=${PIPESTATUS[0]}
-	else
-		(set -o pipefail; cd "$SRC" && go test -tags e2e -count=1 -v -timeout 40m ${E2E_RUN:+-run "$E2E_RUN"} ./scripts/policye2e 2>&1 | tee "$W/test.log")
-		rc=$?
+	# the test binary is compiled into $bin, never run from go test's temporary folder, so its digest is of the file run
+	if [ ! -x "$bin/policye2e.test" ]; then
+		(cd "$SRC" && go test -c -tags e2e -o "$bin/policye2e.test" ./scripts/policye2e) || return
 	fi
+	local rc sums
+	sums=$(digests "$bin") || return
+	printf '%s\n\n' "$sums" >>"$E2E_RECEIPT" || return
+	"$bin/policye2e.test" -test.v -test.timeout 40m ${E2E_RUN:+-test.run "$E2E_RUN"} 2>&1 | tee "$W/test.log"
+	rc=${PIPESTATUS[0]}
 	# a filtered run says so in the receipt; written before the scrub gate, so E2E_RUN is scrubbed like every other byte
 	if [ -n "${E2E_RUN:-}" ]; then echo "PARTIAL RUN: E2E_RUN=$E2E_RUN, not the full suite" >>"$E2E_RECEIPT"; fi
 	# the receipt must hold no seed and no JWT
