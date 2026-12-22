@@ -101,8 +101,47 @@ func TestInitSigningRefusalForm(t *testing.T) {
 	defer func() { a.env["HOME"] = home }()
 	delete(a.vals, "signing_key")
 	_, errb, code := a.init()
-	want := "error: signing.nk and signing.pub are missing from ~/" + filepath.Base(a.env["MASH_KEYS_DIR"]) + "\nhint: mashctl init --help\n"
+	want := "error: signing.nk and signing.pub are missing from ~/" + filepath.Base(a.env["MASH_KEYS_DIR"]) + "\nhint: mashctl init --config <file>\n"
 	if code != 1 || errb != want {
 		t.Fatalf("exit %d, stderr %q, want %q", code, errb, want)
 	}
+}
+
+// The person has just run init with a setup file, so a key folder that holds another signing key is answered with that
+// command and a new key folder, not with its help (ADR 0168). Both refusals: with signing_key and without it.
+func TestInitDifferentSigningKeyHintRunsInitAgain(t *testing.T) {
+	const hint = "hint: MASH_KEYS_DIR=<a new folder> mashctl init --config <file>\n"
+	t.Run("signing_key differs from the stored key", func(t *testing.T) {
+		e, sk, osk := strictEnv(t)
+		a := initStrict(t, e, sk, osk, true)
+		other, err := nkeys.CreateAccount()
+		if err != nil {
+			t.Fatal(err)
+		}
+		otherPub, _ := other.PublicKey()
+		claims := e.claims()
+		claims.SigningKeys.Add(otherPub)
+		tok, err := claims.Encode(osk)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pushAccountJWT(t, e, tok)
+		a.refuses(1, []string{"different signing key", hint},
+			map[string]any{"signing_key": seedFile(t, filepath.Join(a.root, "in"), "other.seed", other)})
+	})
+	t.Run("config.json records another key and none is given", func(t *testing.T) {
+		e, sk, osk := strictEnv(t)
+		a := initStrict(t, e, sk, osk, true)
+		cfgDir := a.env["MASH_CONFIG_DIR"]
+		pub, raw := configSigningPub(t, cfgDir)
+		other, err := nkeys.CreateAccount()
+		if err != nil {
+			t.Fatal(err)
+		}
+		otherPub, _ := other.PublicKey()
+		if err := os.WriteFile(filepath.Join(cfgDir, "config.json"), []byte(strings.Replace(raw, pub, otherPub, 1)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		a.refuses(1, []string{"records signing_key_pub", hint}, map[string]any{"signing_key": nil})
+	})
 }

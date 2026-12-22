@@ -422,7 +422,7 @@
         "stream": "stderr",
         "exit": 1,
         "issue": "#1097",
-        "note": "The same words in every verb that needs configuration: status, doctor, endpoint list, show, create, reissue, delete, set, unset, suspend, resume, inbox and limits apply (init does not need it). The hint is the command to run once mash-setup.yaml exists. A verb that changes something adds \"; nothing was changed\". With --json: {\"error\":\"mash is not set up here\",\"hint\":\"mashctl init --help\"} on stdout, exit 1. A config.json that exists but names no owner is a different case (error: config.json has no \"owner\", the same hint); so is a server with no owner and no config.json (error: no owner is set: use --endpoint OWNER.GROUP.NAME, MASH_ENDPOINT, or \"owner\" in config.json; hint: mashctl doctor), and a config.json with no server (error: no server is configured: set MASH_SERVER, or \"servers\" in config.json; hint: mashctl doctor). \"Not set up here\" means there is no server and no config.json at all.",
+        "note": "The same words in every verb that needs configuration: status, doctor, endpoint list, show, create, reissue, delete, set, unset, suspend, resume, inbox and limits apply (init does not need it). The hint is `mashctl init --help`: it names no setup file, as none may exist yet. A verb that changes something adds \"; nothing was changed\". With --json: {\"error\":\"mash is not set up here\",\"hint\":\"mashctl init --help\"} on stdout, exit 1. A config.json that exists but names no owner is a different case (error: config.json has no \"owner\", the same hint); so is a server with no owner and no config.json (error: no owner is set: use --endpoint OWNER.GROUP.NAME, MASH_ENDPOINT, or \"owner\" in config.json; hint: mashctl doctor), and a config.json with no server (error: no server is configured: set MASH_SERVER, or \"servers\" in config.json; hint: mashctl doctor). \"Not set up here\" means there is no server and no config.json at all.",
         "replaces": "No server is configured"
        }
       ]
@@ -650,7 +650,7 @@
         "stream": "stdout, then the hint on stderr",
         "exit": 1,
         "issue": "#1288",
-        "note": "Only the hint changes: every doctor fix that is mashctl init names the setup script's default file, as docs/guide/by-hand.md does (ADR 0168), where it printed a placeholder.",
+        "note": "Only the hint changes: every doctor fix that is mashctl init is mashctl init --help, which names no setup file (ADR 0168), where it printed a placeholder.",
         "replaces": "The signing key is not in the key store",
         "verbatim": true
        }

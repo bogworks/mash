@@ -5,8 +5,9 @@ import (
 	"github.com/bogworks/mash/internal/config"
 )
 
-// setupFix is the command that sets mash up: the setup script's default file, as in docs/guide/by-hand.md. Every
-// "not set up" message, doctor's config row and every other fix that is `mashctl init` carry it (ADR 0168).
+// setupFix is the hint toward setting mash up: init's own help, which names no setup file, as none may exist yet. The
+// "not set up" messages, doctor's config row and its other fixes that are `mashctl init` carry it (ADR 0168). A
+// refusal that init itself prints after reading a setup file may name `mashctl init --config` instead.
 const setupFix = "mashctl init --help"
 
 // notSetUp reports that mash has not been set up here: no server is configured and there is no config.json either.

@@ -148,7 +148,7 @@ func TestInitSigningLostBothNeedsTheKey(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	a.refuses(1, []string{"error: signing.nk and signing.pub are missing from", "hint: mashctl init --help"}, map[string]any{"signing_key": nil})
+	a.refuses(1, []string{"error: signing.nk and signing.pub are missing from", "hint: mashctl init --config <file>\n"}, map[string]any{"signing_key": nil})
 }
 
 // config.json records a different signing_key_pub than the setup file's signing_key: init refuses and changes
