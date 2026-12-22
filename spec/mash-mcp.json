@@ -142,7 +142,7 @@
      "name": "after",
      "type": "integer",
      "required": false,
-     "description": "Only messages after this number."
+     "description": "Only messages after this number, oldest first; 0 starts at the oldest. Without it, the latest messages."
     },
     {
      "name": "wide",
@@ -370,7 +370,10 @@
     "session": {
      "holds_endpoint": true,
      "hooks": "ran",
-     "storage": "ok"
+     "storage": "ok",
+     "channel_writes": 0,
+     "last_channel_write": null,
+     "channel_note": null
     },
     "refused": 0,
     "refused_by_class": {},

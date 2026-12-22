@@ -63,21 +63,9 @@ func (f *fakeCreateEngine) CreateEndpoint(ctx context.Context, addr string, gen 
 
 func (f *fakeCreateEngine) Close() { f.closed++ }
 
-// useFakeCreate puts an operator key into the test key store and replaces the engine with a fake.
+// useFakeCreate replaces the engine with a fake. The operator key is the one newShowEnv put into the key store.
 func useFakeCreate(t *testing.T, s *showEnv) *fakeCreateEngine {
 	t.Helper()
-	seed, err := nkeys.CreateOperator()
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw, _ := seed.Seed()
-	file := filepath.Join(t.TempDir(), "operator.nk")
-	if err := os.WriteFile(file, raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := s.keys().ImportOperator(file); err != nil {
-		t.Fatal(err)
-	}
 	fakeRevoke(t, nil) // no live system account: the revocation check of the user key answers "not revoked"
 	f := &fakeCreateEngine{ks: s.keys()}
 	prev := policyCreateConnect
@@ -214,6 +202,9 @@ hint: mashctl init --config FILE
 func TestCreateUnderPolicyWithoutOperatorKeyStops(t *testing.T) {
 	s := newShowEnv(t, true)
 	s.state(3, 0, policyapply.StateApplied)
+	if err := os.Remove(filepath.Join(s.env["MASH_KEYS_DIR"], "operator.nk")); err != nil {
+		t.Fatal(err)
+	}
 	fakeRevoke(t, nil)
 	fake := &fakeCreateEngine{ks: s.keys()}
 	prev := policyCreateConnect

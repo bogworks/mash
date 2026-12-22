@@ -3,6 +3,7 @@ package endpoint
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -588,6 +589,38 @@ func TestCollectCostsThePage(t *testing.T) {
 		ms, err := a.collect(ctx, get, seqsDown(span, 1), 3)
 		if err != nil || len(ms) != 3 || reads.Load() != int64(3+gone) {
 			t.Fatalf("%d gone: %d mails, %d reads, %v: want 3 mails and %d reads", gone, len(ms), reads.Load(), err, 3+gone)
+		}
+	}
+}
+
+// An After that was given, even at 0, lists the first Limit messages oldest first; without one, the newest.
+func TestReadInboxAfterZeroFromStart(t *testing.T) {
+	f := newFixture(t, "a", "b")
+	ctx := context.Background()
+	b := f.client(t, "b")
+	for i := 1; i <= 5; i++ {
+		if _, err := b.Send(ctx, tdot("a"), "m", 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := strict(t, f, "a")
+	for _, c := range []struct {
+		q    InboxQuery
+		want []uint64
+	}{
+		{InboxQuery{After: 0, FromStart: true, Limit: 2}, []uint64{1, 2}},
+		{InboxQuery{Limit: 2}, []uint64{4, 5}},
+	} {
+		r, err := a.ReadInbox(ctx, c.q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []uint64
+		for _, m := range r.Mail {
+			got = append(got, m.Seq)
+		}
+		if !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%+v: listed %v, want %v", c.q, got, c.want)
 		}
 	}
 }

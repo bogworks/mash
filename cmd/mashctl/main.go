@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -48,12 +49,10 @@ func runVerbs(args []string, env func(string) string, lookup config.Lookup, stdo
 		return cliframe.ReportFold(stdout, stderr, cliframe.Failf("%s", skipErr.Msg()).WithHint(skipErr.Hint()), slices.Contains(args, "--json"))
 	}
 	if len(args) == 0 {
-		fmt.Fprint(stderr, ctl.Usage("mashctl"))
-		return 2
+		return cliframe.ReportFold(stdout, stderr, cliframe.Usagef("mashctl needs a verb").WithHint("mashctl --help"), false)
 	}
-	if msg, ok := removedCommands[args[0]]; ok { // before any flag, config or dispatch: nothing runs
-		fmt.Fprintln(stderr, msg)
-		return 2
+	if replacement, ok := removedCommands[args[0]]; ok { // before any flag, config or dispatch: nothing runs
+		return cliframe.ReportFold(stdout, stderr, cliframe.Usagef("%s was removed", args[0]).WithHint(replacement), jsonRequested(args[1:]))
 	}
 	if args[0] == "--version" { // `mashctl --version` is `mashctl version`
 		args = append([]string{"version"}, args[1:]...)
@@ -61,13 +60,11 @@ func runVerbs(args []string, env func(string) string, lookup config.Lookup, stdo
 	// The global options are taken out of the arguments wherever they stand; a flag shadows its environment variable.
 	spec := cliframe.Spec{Tool: "mashctl", CredsEnv: "MASH_ADMIN_CREDS", CredsKey: "admin_creds"}
 	global, rest0, gerr := cliframe.ExtractOwning(spec, args, map[string][]string{"endpoint": {"--json"}, "doctor": {"--json"}, "version": {"--json"}, "init": {"--json"}, "status": {"--json"}, "limits": {"--json"}}) // these parse their own
-	if gerr != nil {
-		fmt.Fprintln(stderr, cliframe.Fold("mashctl: "+gerr.Error()))
-		return 2
+	if gerr != nil {                                                                                                                                                                                                    // a global flag without its value: the same error shape as every other usage error
+		return cliframe.ReportFold(stdout, stderr, cliframe.Usagef("%s", gerr.Error()).WithHint(verbHint(args)), jsonRequested(args))
 	}
 	if len(rest0) == 0 {
-		fmt.Fprint(stderr, ctl.Usage("mashctl"))
-		return 2
+		return cliframe.ReportFold(stdout, stderr, cliframe.Usagef("mashctl needs a verb").WithHint("mashctl --help"), global.JSON)
 	}
 	args = rest0
 	env, lookup = global.Shadow(spec, env, lookup)
@@ -86,11 +83,11 @@ func runVerbs(args []string, env func(string) string, lookup config.Lookup, stdo
 			return code
 		}
 	}
-	if args[0] == "doctor" && helpRequested(args[0], args[1:]) { // its usage is its own text
+	if args[0] == "doctor" && (helpRequested(args[0], args[1:]) || helpAsked(args[1:])) { // its usage is its own text; its words are flags, so help anywhere
 		fmt.Fprint(stdout, doctorUsage)
 		return 0
 	}
-	if isVerb(args[0]) && args[0] != "endpoint" && helpRequested(args[0], args[1:]) { // before any dispatch or config load: help changes nothing
+	if isVerb(args[0]) && args[0] != "endpoint" && (helpRequested(args[0], args[1:]) || args[0] == "status" && helpAsked(args[1:])) { // before any dispatch or config load: help changes nothing
 		fmt.Fprint(stdout, verbUsage(args))
 		return 0
 	}
@@ -106,19 +103,126 @@ func runVerbs(args []string, env func(string) string, lookup config.Lookup, stdo
 	case "endpoint":
 		return runEndpoint(args[1:], global, env, lookup, stdout, stderr)
 	default:
-		// Neither error carries a hint (ADR 0168): a hint is a command that fixes the problem, or there is none.
+		// Every usage error is `error: <what>` and the help of the verb the person was in (ADR 0242).
 		if strings.HasPrefix(args[0], "-") && args[0] != "-" { // a flag that does not exist: its name only, never a value after `=`
-			return cliframe.ReportFold(stdout, stderr, unknownFlag(args[0]), jsonRequested(args[1:]) || global.JSON)
+			return cliframe.ReportFold(stdout, stderr, unknownFlag(args[0]).WithHint(verbHint(args)), jsonRequested(args[1:]) || global.JSON)
 		}
-		return cliframe.ReportFold(stdout, stderr, cliframe.Usagef("unknown command %q", config.Clean(args[0])), jsonRequested(args[1:]) || global.JSON)
+		return cliframe.ReportFold(stdout, stderr, unknownCommand(args[0], "mashctl --help"), jsonRequested(args[1:]) || global.JSON)
 	}
 }
 
-// unknownFlag is the one error for a flag that does not exist, wherever it stands: its name only (never a value after
-// `=`), and no hint (ADR 0168).
-func unknownFlag(a string) error {
-	name, _, _ := strings.Cut(a, "=")
-	return cliframe.Usagef("unknown flag %s", config.Clean(name))
+// usageShown is an argument as a usage error names it: through config.Clean, and cut at 40 characters so that the
+// error line fits 80 columns however long the argument is.
+func usageShown(s string) string {
+	s = config.Clean(s)
+	if r := []rune(s); len(r) > 40 {
+		return string(r[:40]) + "..."
+	}
+	return s
+}
+
+// secretShaped matches what a person may have pasted into the wrong place: an NKey seed, a JWT, a URL with a user.
+var secretShaped = regexp.MustCompile(`^S[A-Z]{3}[A-Z0-9]{20,}|^eyJ|://[^/]*@`)
+
+// unknownWord is a word the person typed that is not an argument or a command, as an error names it: not at all when
+// it is longer than 40 characters or looks like a secret, else through usageShown.
+func unknownWord(kind, w string) *cliframe.Error {
+	if len([]rune(w)) > 40 || secretShaped.MatchString(w) {
+		return cliframe.Usagef("unknown %s", kind)
+	}
+	return cliframe.Usagef("unknown %s %q", kind, usageShown(w))
+}
+
+// unknownArgument is the one error for a stray argument.
+func unknownArgument(a string) *cliframe.Error { return unknownWord("argument", a) }
+
+// unknownFlag is the one error for a flag that does not exist, wherever it stands: its name only, never a value after
+// `=`. `--` is not supported, `-` (stdin to some tools) is an argument none of the commands takes, and a flag that
+// exists and takes no value is told so. The caller adds the hint, the help of the verb the person was in.
+func unknownFlag(a string) *cliframe.Error {
+	name, _, hasValue := strings.Cut(a, "=")
+	switch {
+	case a == "--":
+		return cliframe.Usagef("-- is not supported")
+	case a == "-":
+		return unknownArgument(a)
+	case hasValue && (name == "--json" || name == cliframe.DetailFlag || name == "--no-color"):
+		return noValueFlag(name)
+	}
+	return cliframe.Usagef("unknown flag %s", usageShown(name))
+}
+
+// noValueFlag is the error of a flag that takes no value, given one (--detail=x).
+func noValueFlag(name string) *cliframe.Error { return cliframe.Usagef("%s takes no value", name) }
+
+// unknownCommand is the one error for a word that is not a verb of the tool or of a group, with the group's help as
+// its hint.
+func unknownCommand(word, hint string) *cliframe.Error {
+	if word == "-" {
+		return unknownArgument(word).WithHint(hint)
+	}
+	return unknownWord("command", word).WithHint(hint)
+}
+
+// needsVerb is the one error for a verb group run with nothing after it.
+func needsVerb(group string) *cliframe.Error {
+	return cliframe.Usagef("%s needs a verb", group).WithHint("mashctl " + group + " --help")
+}
+
+// verbHint is the hint of a usage error found before the verb is known to the code that found it: the help of the
+// first verb among args, with its sub-verb when it has one (`mashctl endpoint show --help`), else the help of mashctl.
+func verbHint(args []string) string {
+	for i, a := range args {
+		if i > 0 && globalTakesValue(args[i-1]) {
+			continue // the value of a global option, not a verb
+		}
+		if !isVerb(a) && a != "version" {
+			continue
+		}
+		words := a
+		if i+1 < len(args) {
+			next := args[i+1]
+			if a == "limits" && (next == "show" || next == "apply") || a == "endpoint" && isEndpointVerb(next) {
+				words += " " + next
+			}
+		}
+		return "mashctl " + words + " --help"
+	}
+	return "mashctl --help"
+}
+
+// groupArgs reads the arguments of a verb group (endpoint, limits). A --json written between the group and its verb
+// is a global option like any other: it moves to just after the verb, where the verb parses it, so that a flag that
+// needs a value and has none at the end of the line is the one named, not --json. With nothing after it the group has
+// no verb, and the answer is JSON.
+func groupArgs(args []string, g cliframe.Global) ([]string, cliframe.Global) {
+	n := 0
+	for n < len(args) && args[n] == "--json" {
+		n++
+	}
+	switch {
+	case n == 0:
+		return args, g
+	case n == len(args):
+		g.JSON = true
+		return nil, g
+	}
+	rest := args[n:]
+	if len(rest) > 1 && (rest[1] == "-h" || rest[1] == "--help") { // help is read from the first word after the verb
+		return append(append([]string{}, rest...), "--json"), g
+	}
+	out := append([]string{rest[0], "--json"}, rest[1:]...)
+	return out, g
+}
+
+// isEndpointVerb reports whether name is a verb of `mashctl endpoint`.
+func isEndpointVerb(name string) bool {
+	for _, v := range endpointVerbTable {
+		if v.name == name {
+			return true
+		}
+	}
+	return false
 }
 
 // helpRequested reports whether -h or --help is the first argument after the verb, or, for a verb with sub-verbs
@@ -175,8 +279,18 @@ func isVerb(name string) bool {
 }
 
 // removedCommands are the verbs `endpoint` replaced. They run nothing and name the replacement; they are not aliases.
+// The value is the command that replaces each, the hint of the usage error.
 var removedCommands = map[string]string{
-	"add":     "mashctl: add was removed. Use: mashctl endpoint create acme.demo.bob",
-	"reissue": "mashctl: reissue was removed. Use: mashctl endpoint reissue acme.demo.bob",
-	"retire":  "mashctl: retire was removed. Use: mashctl endpoint delete acme.demo.bob",
+	"add":     "mashctl endpoint create <address>",
+	"reissue": "mashctl endpoint reissue <address>",
+	"retire":  "mashctl endpoint delete <address>",
+}
+
+// globalTakesValue reports whether a is a global option that is followed by its value as a separate word.
+func globalTakesValue(a string) bool {
+	switch a {
+	case "--endpoint", "--creds", "--server", "--ca", "--config-dir":
+		return true
+	}
+	return false
 }

@@ -145,6 +145,17 @@ func (e *NoAdminCredsError) Error() string {
 	return e.Prefix + ": no admin credentials: set MASH_ADMIN_CREDS, or \"admin_creds\" in config.json"
 }
 
+// ConnectError is a failure of the NATS client to connect: its text may quote the server address. Every other error of
+// OpenAdminWith is mash's own or a local file's. Local is set when a TLS file that cannot be loaded is the cause.
+type ConnectError struct {
+	Local error
+	err   error
+}
+
+func (e *ConnectError) Error() string { return e.err.Error() }
+
+func (e *ConnectError) Unwrap() error { return e.err }
+
 // OpenAdminWith is OpenAdmin with extra connection options, applied after the standard ones.
 func OpenAdminWith(prog string, cfg config.Config, extra ...nats.Option) (*madmin.Admin, context.Context, func(), error) {
 	pfx, _, _ := strings.Cut(prog, " ")
@@ -175,7 +186,8 @@ func OpenAdminWith(prog string, cfg config.Config, extra ...nats.Option) (*madmi
 	}
 	nc, err := nats.Connect(cfg.URL, append(append(append(natsauth.TLSOptions(cfg.TLSCA, cfg.TLSCert, cfg.TLSKey), tlsReq...), natsauth.UserCredentials(cfg.AdminCreds), nats.Name(prog)), extra...)...)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf(pfx+": connect %s: %w", config.RedactURL(cfg.URL), config.RedactErr(natsauth.NoServersHint(natsauth.TLSHint(err)), cfg.URL))
+		return nil, nil, nil, &ConnectError{Local: natsauth.CheckTLSFiles(cfg.TLSCA, cfg.TLSCert, cfg.TLSKey),
+			err: fmt.Errorf(pfx+": connect %s: %w", config.RedactURL(cfg.URL), config.RedactErr(natsauth.NoServersHint(natsauth.TLSHint(err)), cfg.URL))}
 	}
 	a, err := madmin.New(nc, cfg.Owner)
 	if err != nil {

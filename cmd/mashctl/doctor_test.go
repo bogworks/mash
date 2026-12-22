@@ -167,13 +167,13 @@ func TestDoctorAuditUsersNoSysCreds(t *testing.T) {
 func TestDoctorUsageAndRemovedVerbs(t *testing.T) {
 	f := newAuditEnv(t)
 	for args, want := range map[string]string{
-		"doctor --x":        "error: unknown flag --x\n",
-		"doctor --dry-run":  "error: unknown flag --dry-run\n",
-		"doctor extra":      "error: too many arguments\nhint: mashctl doctor --help\n",
-		"audit":             "error: unknown command \"audit\"\n",
-		"issued check":      "error: unknown command \"issued\"\n",
-		"issued list":       "error: unknown command \"issued\"\n",
-		"audit --creds-dir": "error: unknown command \"audit\"\n",
+		"doctor --x":        "error: unknown flag --x\nhint: mashctl doctor --help\n",
+		"doctor --dry-run":  "error: unknown flag --dry-run\nhint: mashctl doctor --help\n",
+		"doctor extra":      "error: unknown argument \"extra\"\nhint: mashctl doctor --help\n",
+		"audit":             "error: unknown command \"audit\"\nhint: mashctl --help\n",
+		"issued check":      "error: unknown command \"issued\"\nhint: mashctl --help\n",
+		"issued list":       "error: unknown command \"issued\"\nhint: mashctl --help\n",
+		"audit --creds-dir": "error: unknown command \"audit\"\nhint: mashctl --help\n",
 	} {
 		out, errb, code := ctlRun(t, f.e, strings.Fields(args)...)
 		if code != 2 || out != "" || errb != want {
@@ -318,7 +318,7 @@ func TestDoctorEndpoints(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, by, code := doctorJSON(t, f.run(t))
-	if c := by["endpoints"]; c.State != "fail" || c.Detail != "1 endpoint record has no inbox: o.g.b" || c.Fix == nil || *c.Fix != "mashctl endpoint show o.g.b" || code != 1 {
+	if c := by["endpoints"]; c.State != "fail" || c.Detail != "o.g.b has no inbox, so it cannot receive mail" || c.Fix == nil || *c.Fix != "mashctl endpoint delete o.g.b" || code != 1 {
 		t.Fatalf("%d %+v", code, c)
 	}
 
@@ -327,7 +327,7 @@ func TestDoctorEndpoints(t *testing.T) {
 	f.publishBig(t, ad("c").MailSubject(), 20) // nothing read: the cap dropped the oldest
 	_, by, _ = doctorJSON(t, f.run(t))
 	c := by["endpoints"]
-	if c.State != "fail" || !strings.HasSuffix(c.Detail, "; 1 inbox has lost mail unread: o.g.c") || c.Fix == nil || *c.Fix != "mashctl endpoint show o.g.b" {
+	if c.State != "fail" || !strings.HasSuffix(c.Detail, "; 1 inbox has lost mail unread: o.g.c") || c.Fix == nil || *c.Fix != "mashctl endpoint delete o.g.b" {
 		t.Fatalf("%+v", c)
 	}
 }

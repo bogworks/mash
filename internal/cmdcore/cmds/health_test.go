@@ -149,7 +149,8 @@ func TestStatusMatchesSpec(t *testing.T) {
 	// the fuller object contains the usual one, and is the specification's
 	inSession := func() *fakeHealth {
 		f := report("acme.demo.bob", true, ok("config", ""), ok("creds", ""), ok("server", "tls://myserver:4222"), ok("sign-in", ""))
-		f.rep.Session = &cmds.SessionState{HoldsEndpoint: true, Hooks: cmds.HooksRan, Storage: cmds.StorageOK}
+		none := 0
+		f.rep.Session = &cmds.SessionState{HoldsEndpoint: true, Hooks: cmds.HooksRan, Storage: cmds.StorageOK, ChannelWrites: &none}
 		return f
 	}
 	if _, js, _ := runStatus(inSession(), cliframe.Global{JSON: true, Detail: true}); !sameJSON(t, js+"\n", string(mustJSON(specTool(t, "status")["structured_detail"]))) || !sameJSON(t, js+"\n", string(mustJSON(meta["x-json-detail"]))) {
@@ -190,6 +191,12 @@ func TestStatusMatchesSpec(t *testing.T) {
 			code, out, errs = runStatus(f, cliframe.Global{})
 		case "With --detail, inside a session":
 			code, out, errs = runStatus(inSession(), cliframe.Global{Detail: true})
+		case "With --detail, inside a session, after a wake that no hook has followed":
+			f := inSession()
+			n, last, note := 1, "2026-12-21T20:28:41Z", cmds.ChannelNoteNoHook
+			f.rep.Session.Hooks = cmds.HooksNotRun
+			f.rep.Session.ChannelWrites, f.rep.Session.LastChannelWrite, f.rep.Session.ChannelNote = &n, &last, &note
+			code, out, errs = runStatus(f, cliframe.Global{Detail: true})
 		case "With --detail, inside a session, after the connection has run an hour":
 			f := inSession()
 			f.rep.Session.Traffic = &cmds.TrafficState{LastHour: cmds.TrafficCount{InMsgs: 1554, OutMsgs: 1554, InBytes: 795000, OutBytes: 145000}, WindowS: 3600, BytesAreMessagesOnly: true}

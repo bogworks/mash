@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# ci-tool: run a pinned tool that the self-hosted runners carry, never fetching it. CI must not depend on the network to
+# get its linters (a DNS timeout in `go run <tool>@<version>` failed a merge batch).
+#   ci-tool <name> <module>@<version> [args...]   check the tool, then exec it with args
+#   ci-tool --check <name> <module>@<version>     check only (for a job whose tool steps are continue-on-error)
+# The tool is $MASH_CI_TOOLS_DIR/<name> (default /opt/ci-tools/bin, read-only on the runners; the variable is for tests).
+# Its embedded command path (the `path` line of `go version -m`, so go must be on PATH) has to be <module>/cmd/<name>,
+# and its module version (the `mod` line) has to equal the pin. A missing tool, another command or any other version fails
+# the step: there is no fallback to `go run`, `go install` or a download.
+set -euo pipefail
+
+usage='usage: ci-tool [--check] <name> <module>@<version> [args...]'
+check=0
+if [ "${1:-}" = --check ]; then check=1; shift; fi
+name=${1:?$usage}
+pin=${2:?$usage}
+shift 2
+module=${pin%@*}
+want=${pin##*@}
+[ "$module" != "$pin" ] && [ -n "$module" ] && [ -n "$want" ] || { echo "$usage" >&2; exit 2; }
+bin=${MASH_CI_TOOLS_DIR:-/opt/ci-tools/bin}/$name
+
+fail() {
+  local found=${1//[$'\r\n']/ } # an annotation ends at the first newline
+  echo "::error::ci-tool: wanted $name ($module $want) at $bin, found $found; ask operations to correct the runner. CI does not fetch this tool."
+  exit 1
+}
+
+[ -f "$bin" ] && [ -x "$bin" ] || fail "no executable file there"
+info=$(go version -m "$bin" 2>&1) || fail "a file whose version could not be read (go version -m: $info)"
+found=$(awk -v m="$module" '$1 == "mod" && $2 == m { print $3; exit }' <<<"$info")
+[ -n "$found" ] || fail "a binary with no version of module $module"
+path=$(awk '$1 == "path" { print $2; exit }' <<<"$info")
+[ "$path" = "$module/cmd/$name" ] || fail "a binary of command ${path:-(none)}, not $module/cmd/$name"
+[ "$found" = "$want" ] || fail "version $found"
+echo "ci-tool: $name $module $found at $bin"
+[ "$check" = 0 ] || exit 0
+exec "$bin" "$@"
