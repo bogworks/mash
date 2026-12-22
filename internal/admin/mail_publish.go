@@ -16,9 +16,14 @@ import (
 // parked (suspended) or does not exist.
 var ErrInboxTakesNoMail = errors.New("the endpoint's inbox takes no mail")
 
+// ErrDuplicateMail is what PublishMail returns when the inbox already holds a message with the same Nats-Msg-Id: the
+// server acknowledges the publish as a duplicate and does not store it.
+var ErrDuplicateMail = errors.New("a message with this id is already stored, so this one was not")
+
 // PublishMail stores one mail message in the inbox of addr: it publishes body, with header, on the endpoint's mail
 // subject and returns the stream sequence the inbox acknowledged. It is a plain publish over the admin connection, so
-// the message carries no Agent-Sender header: a receiver labels it absent. The caller sets every header it wants.
+// the message carries no Agent-Sender header: a receiver labels it absent. The caller sets every header it wants. A
+// publish the server drops as a duplicate is ErrDuplicateMail.
 func (a *Admin) PublishMail(ctx context.Context, addr sap.Address, header nats.Header, body []byte) (uint64, error) {
 	if err := addr.Validate(); err != nil {
 		return 0, fmt.Errorf("mash: publish mail: %w", err)
@@ -35,18 +40,23 @@ func (a *Admin) PublishMail(ctx context.Context, addr sap.Address, header nats.H
 	if err != nil {
 		return 0, fmt.Errorf("mash: publish mail to %s: %w", addr, err)
 	}
+	if ack.Duplicate {
+		return 0, ErrDuplicateMail
+	}
 	return ack.Sequence, nil
 }
 
 // mailScanSlack is how far before the time a caller names a stored message may be dated and still be read: the server
-// stamps the message, the caller's clock named the time.
-const mailScanSlack = time.Minute
+// stamps the message, the caller's clock named the time. It is the clock skew a receiver of a credential allows
+// (internal/credswap).
+const mailScanSlack = 5 * time.Minute
 
 // HasMail reports whether the inbox of addr holds a message on its mail subject with header hdr set and Nats-Msg-Id
-// msgID, stored since since. It reads the stream from the newest message back and stops at the first one stored before
-// since (less a minute), so it reads only the mail of that window. It writes nothing. A missing inbox stream holds no
-// mail.
-func (a *Admin) HasMail(ctx context.Context, addr sap.Address, hdr, msgID string, since time.Time) (bool, error) {
+// msgID, stored since since, whose body match accepts (nil accepts any). Anyone who may publish to the inbox can use an
+// id first, so a message match refuses is skipped and the scan goes on. It reads the stream from the newest message
+// back and stops at the first one stored before since (less 5 minutes), so it reads only the mail of that window. It
+// writes nothing. A missing inbox stream holds no mail.
+func (a *Admin) HasMail(ctx context.Context, addr sap.Address, hdr, msgID string, since time.Time, match func(body []byte) bool) (bool, error) {
 	if err := addr.Validate(); err != nil {
 		return false, fmt.Errorf("mash: has mail: %w", err)
 	}
@@ -73,7 +83,7 @@ func (a *Admin) HasMail(ctx context.Context, addr sap.Address, hdr, msgID string
 		if m.Time.Before(since.Add(-mailScanSlack)) {
 			return false, nil
 		}
-		if m.Subject == addr.MailSubject() && m.Header.Get(hdr) != "" && m.Header.Get(jetstream.MsgIDHeader) == msgID {
+		if m.Subject == addr.MailSubject() && m.Header.Get(hdr) != "" && m.Header.Get(jetstream.MsgIDHeader) == msgID && (match == nil || match(m.Data)) {
 			return true, nil
 		}
 	}

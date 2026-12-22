@@ -1,6 +1,6 @@
 Generated from spec/*.json by go run ./scripts/refgen. Do not edit.
 
-# mashctl endpoint resign
+# mashctl endpoint renew
 
 Give an endpoint a new credential for the key it has, and cancel the old one
 once it is in use.
@@ -10,7 +10,7 @@ Release: 0.6.1. Group: Endpoints.
 ## Usage
 
 ```text
-mashctl endpoint resign <address> [options]
+mashctl endpoint renew <address> [options]
 ```
 
 ## Options
@@ -33,7 +33,7 @@ The global options of `mashctl` also apply: see
 ## Examples
 
 ```text
-mashctl endpoint resign acme.demo.bob
+mashctl endpoint renew acme.demo.bob
 ```
 
 ## Exit codes
@@ -46,12 +46,12 @@ mashctl endpoint resign acme.demo.bob
 
 ## Output
 
-### Re-signed
+### Renewed
 
 Stream: stdout. Exit code: 0.
 
 ```text
-Re-signed acme.demo.bob; the old credential no longer works
+Renewed acme.demo.bob; the old credential no longer works
 ```
 
 ### Not in use in time
@@ -64,7 +64,7 @@ error: acme.demo.bob has not been seen using the new credential in time: nothing
        if the endpoint is offline it takes the new one when it next connects;
        if it cannot connect with the new one, mashctl endpoint reissue and a
        join file recover it
-hint: mashctl endpoint resign acme.demo.bob
+hint: mashctl endpoint renew acme.demo.bob
 ```
 
 ### No such endpoint

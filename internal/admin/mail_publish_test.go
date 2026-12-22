@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -50,6 +51,30 @@ func TestPublishMailRefusedWhenParkedOrMissing(t *testing.T) {
 	for _, name := range []string{"alpha", "nobody"} {
 		if _, err := a.PublishMail(ctx, ep(t, name), nil, []byte("x")); !errors.Is(err, admin.ErrInboxTakesNoMail) {
 			t.Errorf("%s: %v, want ErrInboxTakesNoMail", name, err)
+		}
+	}
+}
+
+// Someone who stores a message under an id first gets the later publish dropped: PublishMail says so, and HasMail does
+// not take the other message for it.
+func TestPublishMailDuplicateIDIsNotSent(t *testing.T) {
+	e, a, _ := setup(t)
+	ctx := context.Background()
+	provisionFor(t, e, a, "alpha")
+	hdr := nats.Header{}
+	hdr.Set("Mash-Credential", "1")
+	hdr.Set("Nats-Msg-Id", "the-id")
+	start := time.Now()
+	if _, err := a.PublishMail(ctx, ep(t, "alpha"), hdr, []byte("junk")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.PublishMail(ctx, ep(t, "alpha"), hdr, []byte("real")); !errors.Is(err, admin.ErrDuplicateMail) {
+		t.Errorf("duplicate: %v", err)
+	}
+	for body, want := range map[string]bool{"real": false, "junk": true} {
+		held, err := a.HasMail(ctx, ep(t, "alpha"), "Mash-Credential", "the-id", start, func(b []byte) bool { return string(b) == body })
+		if err != nil || held != want {
+			t.Errorf("%s: held %v %v", body, held, err)
 		}
 	}
 }

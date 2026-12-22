@@ -36,7 +36,7 @@ var treeSamples = map[string]treeSample{
 		dryArgs: func(_ sap.Address, _ string) []string { return []string{ad("treenew").String()} }},
 	"reissue": {usage: endpointReissueUsage, positional: 1, arg: "<address>",
 		dryArgs: func(a sap.Address, _ string) []string { return []string{a.String()} }},
-	"resign": {usage: endpointResignUsage, positional: 1, arg: "<address>",
+	"renew": {usage: endpointRenewUsage, positional: 1, arg: "<address>",
 		dryArgs: func(a sap.Address, _ string) []string { return []string{a.String()} }},
 	"delete": {usage: endpointDeleteUsage, positional: 1, arg: "<address>",
 		dryArgs: func(a sap.Address, _ string) []string { return []string{a.String()} }},
@@ -72,7 +72,7 @@ func TestEndpointCommandTree(t *testing.T) {
 	}
 	h := newFleetEnv(t)
 	fakeKeyRevoked(t, func(string) (bool, error) { return false, nil })
-	fakeResign(t, func(int) []apply.ConnzConn { return nil })
+	fakeRenew(t, func(int) []apply.ConnzConn { return nil })
 	pubDir := t.TempDir()
 	_, pubFile, _ := epKey(t, pubDir, "tree")
 	addr := ad("tree")
