@@ -294,7 +294,11 @@ func (s *session) typeList(l []int) {
 			continue
 		}
 		s.cur = n
+		s.out.err = nil
 		s.lines(FormatMessage(m))
+		if s.out.err == nil && m.Shown != nil {
+			m.Shown()
+		}
 	}
 }
 

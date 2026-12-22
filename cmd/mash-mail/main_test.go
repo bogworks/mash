@@ -177,16 +177,60 @@ func TestDeliverOfAllGoneOffersNothing(t *testing.T) {
 	}
 }
 
-// A message that came through Run is new until it is read, and not after (#2528).
-func TestAReadMessageIsNoLongerNew(t *testing.T) {
-	b := &box{arrived: map[int]bool{1: true, 2: true}}
-	if !b.shown(1) {
-		t.Error("message 1 arrived and was not new when it was read")
-	}
-	if b.shown(1) {
-		t.Error("message 1 is still new after it was read")
-	}
-	if !b.arrived[2] {
-		t.Error("reading message 1 cleared message 2")
+// After a command on an arrived message, the list marks it N only if it has not been displayed (REQ-007).
+// The real loop drives the real Read and then List.
+func TestOnlyADisplayClearsTheNewMark(t *testing.T) {
+	for _, c := range []struct {
+		name, in string
+		isNew    bool
+	}{
+		{"not read", "h\n", true},
+		{"typed", "1\nh\n", false},
+		{"next", "n\nh\n", false},
+		{"reply with an empty body", "r 1\n\n.\nh\n", true},
+		{"reply abandoned", "R 1\n", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			b := &box{ctx: context.Background(), owner: "acme", arrived: map[int]bool{1: true},
+				read: func(_ context.Context, r endpoint.MsgRef) (render.Mail, error) {
+					return render.Mail{Seq: r.Seq, From: "acme_dev_bob", Body: []byte("hello")}, nil
+				},
+				inbox: func(_ context.Context, q endpoint.InboxQuery) (endpoint.InboxRead, error) {
+					r := endpoint.InboxRead{State: endpoint.InboxState{Total: 1, AckFloor: 1}}
+					if q.After < 1 { // List(0), the headers command
+						r.Mail = []render.Mail{{Seq: 1, From: "acme_dev_bob", Body: []byte("hello")}}
+					}
+					return r, nil
+				}}
+			// "reply abandoned" ends the input while the kind is asked for, so it lists afterwards.
+			var out bytes.Buffer
+			mailmode.Run(b, strings.NewReader(c.in), &out, nil)
+			hs, err := b.List(0)
+			if err != nil || len(hs) != 1 {
+				t.Fatalf("list %+v, %v", hs, err)
+			}
+			if hs[0].New != c.isNew {
+				t.Errorf("new = %v, want %v:\n%s", hs[0].New, c.isNew, out.String())
+			}
+		})
 	}
 }
+
+// A display whose write failed is not a display.
+func TestAFailedDisplayKeepsTheNewMark(t *testing.T) {
+	b := &box{ctx: context.Background(), owner: "acme", arrived: map[int]bool{1: true},
+		read: func(_ context.Context, r endpoint.MsgRef) (render.Mail, error) {
+			return render.Mail{Seq: r.Seq, From: "acme_dev_bob", Body: []byte("hello")}, nil
+		},
+		inbox: func(context.Context, endpoint.InboxQuery) (endpoint.InboxRead, error) {
+			return endpoint.InboxRead{}, nil
+		}}
+	mailmode.Run(b, strings.NewReader("1\n"), failingWriter{}, nil)
+	if !b.arrived[1] {
+		t.Error("a message that could not be written lost its new mark")
+	}
+}
+
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("closed") }
