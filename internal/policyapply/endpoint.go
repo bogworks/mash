@@ -2,11 +2,11 @@ package policyapply
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
-
-	"github.com/nats-io/jwt/v2"
 
 	"github.com/bogworks/mash/internal/apply"
 	"github.com/bogworks/mash/internal/listset"
@@ -120,11 +120,9 @@ func WriteEndpoint(ctx context.Context, in WriteEndpointInput) (EndpointWritten,
 		}
 		return EndpointWritten{Token: tok, Done: true, Proved: wp.Proved()}, nil
 	}
-	claims, err := jwt.DecodeAccountClaims(tok)
-	if err != nil {
-		return EndpointWritten{}, fmt.Errorf("the signed account record does not decode: %w", err)
-	}
-	if ps := listset.CheckSignedAccountWrite(in.Owner, tok, len(claims.SigningKeys), len(claims.Revocations), in.Limits); len(ps) > 0 {
+	// The size is checked before anything decodes the token: the decoder refuses one over its own cap.
+	keys, revs := accountCounts(tok)
+	if ps := listset.CheckSignedAccountWrite(in.Owner, tok, keys, revs, in.Limits); len(ps) > 0 {
 		return EndpointWritten{}, &EndpointSizeError{Owner: in.Owner, Subject: in.Endpoint.Sender, Bytes: len(tok), Problems: ps}
 	}
 	if in.BeforePush != nil {
@@ -167,6 +165,23 @@ func WriteEndpoint(ctx context.Context, in WriteEndpointInput) (EndpointWritten,
 		return EndpointWritten{Token: tok, Proved: wp.Proved()}, nil
 	}
 	return EndpointWritten{Token: tok}, partialOf(wp)
+}
+
+// accountCounts is the number of signing keys and revocation entries of the account record tok, read from its payload
+// without the decoder's size cap. A token that cannot be read counts none: CheckBeforePush refuses it.
+func accountCounts(tok string) (keys, revocations int) {
+	var c struct {
+		Nats struct {
+			SigningKeys []json.RawMessage `json:"signing_keys"`
+			Revocations map[string]int64  `json:"revocations"`
+		} `json:"nats"`
+	}
+	if parts := strings.Split(tok, "."); len(parts) == 3 {
+		if b, err := base64.RawURLEncoding.DecodeString(parts[1]); err == nil && json.Unmarshal(b, &c) == nil {
+			return len(c.Nats.SigningKeys), len(c.Nats.Revocations)
+		}
+	}
+	return 0, 0
 }
 
 // partialOf is the *PartialWriteError of a proof that is not complete.

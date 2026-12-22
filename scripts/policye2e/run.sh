@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # run.sh: the end-to-end tests of the 0.6.0 policy addendum (contracts/0.6.0-security-policy-e2e-addendum.md).
-# They are never run in CI: every Go file here carries the build tag e2e.
+# They are never run in CI: every Go file that runs them carries the build tag e2e (run_sh_test.go, which checks this
+# script with stubs, does not).
 #
 #   run.sh build BINDIR   build mash, mashctl, mashctl-policy (mashctl built with -tags policy, turned on by
 #                         MASH_FEATURES=policy), policymigrate, nats-server, nats and the test binary into BINDIR
@@ -84,12 +85,14 @@ run() {
 	: >"$E2E_RECEIPT"
 	# E2E_RUN goes into the receipt and a result line: one line, or a value could forge a PASS: line
 	case ${E2E_RUN:-} in *$'\n'*|*$'\r'*) echo "run.sh: E2E_RUN must be one line" >&2; return 2 ;; esac
-	local rc
+	# the 450 endpoints of E2E_CREATE_450 take most of an hour more
+	local rc limit=40m
+	if [ "${E2E_CREATE_450:-}" = 1 ]; then limit=4h; fi
 	if [ -x "$bin/policye2e.test" ]; then
-		"$bin/policye2e.test" -test.v -test.timeout 40m ${E2E_RUN:+-test.run "$E2E_RUN"} 2>&1 | tee "$W/test.log"
+		"$bin/policye2e.test" -test.v -test.timeout "$limit" ${E2E_RUN:+-test.run "$E2E_RUN"} 2>&1 | tee "$W/test.log"
 		rc=${PIPESTATUS[0]}
 	else
-		(set -o pipefail; cd "$SRC" && go test -tags e2e -count=1 -v -timeout 40m ${E2E_RUN:+-run "$E2E_RUN"} ./scripts/policye2e 2>&1 | tee "$W/test.log")
+		(set -o pipefail; cd "$SRC" && go test -tags e2e -count=1 -v -timeout "$limit" ${E2E_RUN:+-run "$E2E_RUN"} ./scripts/policye2e 2>&1 | tee "$W/test.log")
 		rc=$?
 	fi
 	# a filtered run says so in the receipt; written before the scrub gate, so E2E_RUN is scrubbed like every other byte

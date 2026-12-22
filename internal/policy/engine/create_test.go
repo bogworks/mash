@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nkeys"
@@ -34,6 +35,8 @@ func (k *fakeKeys) EndpointKey(sender string, create bool) (nkeys.KeyPair, error
 	k.made[sender] = kp
 	return fresh(kp), nil
 }
+
+func (k *fakeKeys) Lock(time.Duration) (func(), error) { return func() {}, nil }
 
 // fresh is a copy of kp that the caller may wipe.
 func fresh(kp nkeys.KeyPair) nkeys.KeyPair {
