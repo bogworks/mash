@@ -867,7 +867,8 @@ func releaseSignersFile(signers, fp string) (string, error) {
 
 // checkAssets verifies the draft release for v<version> belongs to X: the tag is annotated, signed by a trusted key and
 // points at X (and still does after the assets were read), and the release carries exactly the nine binaries and
-// SHA256SUMS, each equal to our own fresh build of X for that target.
+// SHA256SUMS, each equal to our own fresh build of X for that target. A published release is held to the binaries and
+// toolchain X declares instead (asPublished).
 func checkAssets(ctx context.Context, o Options) error { return checkAssetsRecord(ctx, o, nil) }
 
 // checkAssetsRecord is checkAssets that also leaves what it established in rec (when not nil), for publish to bind to.
@@ -920,6 +921,13 @@ func checkAssetsRecord(ctx context.Context, o Options, rec *gateRecord) error {
 		}
 	}
 
+	// A published release is held to its own toolchain and asset set, a candidate's draft to ours (published.go).
+	restore, published, aerr := asPublished(o, x, tag)
+	defer restore()
+	if aerr != nil {
+		r.step("the published release's toolchain and asset set are read from X", op(aerr))
+		return r.result("release " + tag + " assets")
+	}
 	// Our own build of X for every target.
 	hashes := map[release.Binary]string{}
 	var berrs []error
@@ -937,7 +945,7 @@ func checkAssetsRecord(ctx context.Context, o Options, rec *gateRecord) error {
 		return r.result("release " + tag + " assets")
 	}
 	var resp struct {
-		IsDraft bool `json:"isDraft"`
+		IsDraft *bool `json:"isDraft"`
 		Assets  []struct {
 			Name   string `json:"name"`
 			Digest string `json:"digest"`
@@ -945,6 +953,12 @@ func checkAssetsRecord(ctx context.Context, o Options, rec *gateRecord) error {
 	}
 	if err := json.Unmarshal(b, &resp); err != nil {
 		return gateError{fmt.Errorf("could not read the release's assets: %w", err)}
+	}
+	if resp.IsDraft == nil { // absent or null says neither: it must not read as published
+		return gateError{fmt.Errorf("could not decide release %s assets: the read of its assets does not say whether it is published (isDraft is absent or null); run it again", tag)}
+	}
+	if published == *resp.IsDraft { // what we built to was chosen by the first read: the two must agree (published.go)
+		return gateError{fmt.Errorf("could not decide release %s assets: the two reads of whether it is published do not agree (the first failed, or it changed during the gate); run it again", tag)}
 	}
 	// The notes: prose first, a compare link, no commit list, no placeholder; judged only above the cutover (notes.go).
 	// From 0.5.7 the body is docs/release-notes/<version>.md at X.
@@ -981,9 +995,9 @@ func checkAssetsRecord(ctx context.Context, o Options, rec *gateRecord) error {
 			// A keyless release has none: its SHA256SUMS is an attested subject instead.
 			if r.ok() {
 				if kl {
-					r.step("SHA256SUMS is checked against our builds, and its attestation verifies (keyless: no SHA256SUMS.sig)", signedSums(o, tag, x, resp.IsDraft, true, have, hashes, rec))
+					r.step("SHA256SUMS is checked against our builds, and its attestation verifies (keyless: no SHA256SUMS.sig)", signedSums(o, tag, x, *resp.IsDraft, true, have, hashes, rec))
 				} else {
-					r.step("SHA256SUMS is checked against our builds, and signed by a release signer", signedSums(o, tag, x, resp.IsDraft, false, have, hashes, rec))
+					r.step("SHA256SUMS is checked against our builds, and signed by a release signer", signedSums(o, tag, x, *resp.IsDraft, false, have, hashes, rec))
 				}
 			}
 		}

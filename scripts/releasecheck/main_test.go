@@ -83,6 +83,7 @@ func newFixture(t *testing.T) *fixture {
 		write(t, repo, "scripts/"+n, scriptBody(n))
 	}
 	write(t, repo, release.PluginMCP, "{\"mcpServers\": {\"mash\": {\"command\": \"mash\", \"args\": [\"serve\"]}}}\n")
+	declareRelease(t, repo, release.Targets)
 	gitT(t, repo, "add", "-A")
 	gitT(t, repo, "commit", "-q", "-m", "candidate")
 	gitT(t, repo, "remote", "add", "origin", origin)

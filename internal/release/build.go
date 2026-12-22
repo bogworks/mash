@@ -40,7 +40,7 @@ func buildEnv(base []string, goos, goarch string) []string {
 		}
 		out = append(out, kv)
 	}
-	out = append(out, "GOTOOLCHAIN="+Toolchain, "GOENV=off", "GOWORK=off", "GOFLAGS=", "CGO_ENABLED=0")
+	out = append(out, "GOTOOLCHAIN="+buildToolchain, "GOENV=off", "GOWORK=off", "GOFLAGS=", "CGO_ENABLED=0")
 	if goos != "" {
 		out = append(out, "GOOS="+goos)
 	}
