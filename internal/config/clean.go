@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -70,9 +71,9 @@ func clean(s string, max int) string {
 
 // RedactURL hides the userinfo of a server URL: "nats://user:pass@host" becomes "nats://***@host". A comma-separated
 // list is redacted entry by entry. An entry without "://" is read the way the NATS client reads it (it prepends
-// nats://), so "user:pass@host:4222" becomes "***@host:4222". An entry with no userinfo is returned unchanged. It is
-// safe on input that is not a valid URL: anything before the last "@" in the authority (up to the next "/", "?" or
-// "#") is replaced.
+// nats://), so "user:pass@host:4222" becomes "***@host:4222". An entry with no "@" is returned unchanged. It is safe
+// on input that is not a valid URL: everything from the scheme (or the start of an entry without one) to the last "@"
+// is replaced, because an unescaped password may hold "/", "?", "#" or "@". An "@" in a path or query is masked too.
 func RedactURL(s string) string {
 	if strings.Contains(s, ",") {
 		parts := strings.Split(s, ",")
@@ -93,11 +94,7 @@ func redactOne(s string) string {
 		trimmed := strings.TrimLeft(s, " \t")
 		prefix, rest = s[:len(s)-len(trimmed)], trimmed
 	}
-	end := len(rest)
-	if j := strings.IndexAny(rest, "/?#"); j >= 0 {
-		end = j
-	}
-	at := strings.LastIndex(rest[:end], "@")
+	at := strings.LastIndex(rest, "@")
 	if at < 0 {
 		return s
 	}
@@ -110,6 +107,12 @@ func redactOne(s string) string {
 func RedactErr(err error, u string) error {
 	if err == nil || RedactURL(u) == u {
 		return err
+	}
+	// url.Parse quotes pieces of what it rejected (`invalid port ":pa" after host`), which for a password holding "/",
+	// "?" or "#" is part of the password: drop its reason.
+	var pe *url.Error
+	if errors.As(err, &pe) && pe.Op == "parse" {
+		return fmt.Errorf("parse %q: invalid server URL", RedactURL(u))
 	}
 	msg := err.Error()
 	out := strings.ReplaceAll(msg, u, RedactURL(u))

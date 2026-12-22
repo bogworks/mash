@@ -263,10 +263,10 @@ func serverParts(entry string) (scheme, host string) {
 	if sch, rest, ok := strings.Cut(e, "://"); ok {
 		scheme, e = strings.ToLower(sch), rest
 	}
-	e, _, _ = strings.Cut(e, "/")
-	if i := strings.LastIndex(e, "@"); i >= 0 {
+	if i := strings.LastIndex(e, "@"); i >= 0 { // before the "/" cut: an unescaped password may hold "/"
 		e = e[i+1:]
 	}
+	e, _, _ = strings.Cut(e, "/")
 	if h, _, err := net.SplitHostPort(e); err == nil {
 		return scheme, h
 	}
