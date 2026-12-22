@@ -140,7 +140,7 @@ func TestEndpointSuspendRefusals(t *testing.T) {
 	h.seed(ad("c"))
 	for _, verb := range []string{"suspend", "resume"} {
 		// Any error is 1, never 3.
-		if out, errb, code := h.run("endpoint", verb, "o.g.ghost"); code != 1 || out != "" || !strings.HasPrefix(errb, "error: ") || !strings.Contains(errb, "no inbox stream") {
+		if out, errb, code := h.run("endpoint", verb, "o.g.ghost"); code != 1 || out != "" || !strings.HasPrefix(errb, "error: ") || errb != "error: no endpoint o.g.ghost\nhint: mashctl endpoint list\n" {
 			t.Errorf("%s ghost: %d %q %q", verb, code, out, errb)
 		}
 		if out, errb, code := h.run("endpoint", verb); code != 2 || out != "" || !strings.HasPrefix(errb, "error: missing the endpoint address") || !strings.Contains(errb, "hint: mashctl endpoint "+verb+" --help") {
