@@ -4,15 +4,20 @@ All notable user-facing changes to mash are recorded here. The format follows [K
 
 ## [Unreleased]
 
-## [0.6.5] - 2026-12-11
+## [0.6.5] - 2026-12-22
 
 ### Summary
 
-**mash 0.6.5 is a quality release: every test job passes, macOS included. It is also the first release with no download for Intel Macs; Apple silicon Macs and Linux are unchanged.** The one change a person sees is on a Mac. When the server's certificate is not trusted, the error now says how to fix it: set `ca` in the setup file, or `MASH_CA`, to the PEM file of the CA that signed the server's certificate, as it already did on Linux. A release is also no longer published while its macOS tests have failed. Nothing changes in your endpoints, keys or mail, and nothing in it needs a change from you. Every download has a build attestation and the release tag is signed; verify them before you run anything. Known limits are listed under Known issues in the release notes.
+**mash 0.6.5 is a quality release: clearer messages when something is wrong, and every test job passes, macOS included. It is also the first release with no download for Intel Macs; there are still downloads for Apple silicon Macs and Linux.** `mash status --detail` and `mash doctor` now say whether mash has tried to wake an idle Claude Code session, which helps when mail waits and the session does not react. Two certificate errors now say what to do: one for a certificate that does not cover the server name you used and, on a Mac, one for a certificate the system does not trust. A password in a mistyped server address is now masked where part of it used to be printed. The programs are built with Go 1.27.5, which fixes six vulnerabilities in Go's standard library. A release is also no longer published while its macOS tests have failed. Nothing changes in your endpoints, keys or mail, and nothing in it needs a change from you. Every download has a build attestation and the release tag is signed; verify them before you run anything. Known limits are listed under Known issues in the release notes.
 
 ### Upgrading
 
 On an Intel Mac there is no 0.6.5 download: keep 0.6.4, or build from source. Everywhere else, nothing to do. There are no endpoint, key or mail changes. When you next install, install `mash`, `mashctl` and `mash-mail` 0.6.5 from the same release with the README's install steps, update the `mash` plugin with `claude plugin update mash@mash`, and restart each Claude Code session, because an open session keeps running the version it started with. The full steps are on the [compatibility page](https://github.com/bogworks/mash/blob/v0.6.5/docs/compatibility.md#upgrading-from-064-to-065).
+
+### Added
+
+- **`mash status --detail`, the `status` tool and `mash doctor` say how many channel wakes mash has sent to an idle Claude Code session and when the last was.** The JSON has `channel_writes` and `last_channel_write`. ([#2584](https://github.com/bogworks/mash/pull/2584))
+- **When no mash hook has run since the last wake, they also say so and what to check: the channel flag and the sign-in.** The JSON has `channel_note`. ([#2595](https://github.com/bogworks/mash/pull/2595))
 
 ### Changed
 
@@ -22,8 +27,14 @@ On an Intel Mac there is no 0.6.5 download: keep 0.6.4, or build from source. Ev
 ### Fixed
 
 - **On a Mac, a server certificate the system does not trust now gets the hint to set `ca` or `MASH_CA` to the PEM file of the CA that signed it, as it does on Linux.** ([#2513](https://github.com/bogworks/mash/pull/2513))
+- **A server certificate that does not cover the name you connect to now says so in `mash` and `mashctl`, with the names it covers and what to do.** ([#2587](https://github.com/bogworks/mash/pull/2587))
 
-Known issues: 9 known issues, listed in the [release notes](https://github.com/bogworks/mash/blob/v0.6.5/docs/release-notes/0.6.5.md#known-issues)
+### Security
+
+- **A password with an unescaped `/`, `?` or `#` in a server address is now masked when mash prints the address.** `mashctl init` now refuses an address with an `@` in its path or query. ([#2597](https://github.com/bogworks/mash/pull/2597))
+- **The programs are built with Go 1.27.5, which fixes six vulnerabilities in Go's standard library.** ([#2586](https://github.com/bogworks/mash/pull/2586))
+
+Known issues: 12 known issues, listed in the [release notes](https://github.com/bogworks/mash/blob/v0.6.5/docs/release-notes/0.6.5.md#known-issues)
 Links: [Release notes](https://github.com/bogworks/mash/blob/v0.6.5/docs/release-notes/0.6.5.md), [full changes](https://github.com/bogworks/mash/compare/v0.6.4...v0.6.5), [verify your download](https://github.com/bogworks/mash/blob/v0.6.5/docs/install.md#verify-what-you-download)
 
 ## [0.6.4] - 2026-12-11
