@@ -295,6 +295,31 @@ func TestKVLedgerCommitChecksLease(t *testing.T) {
 	}
 }
 
+// CheckLease is nil only while the lease is this ledger's.
+func TestKVLedgerCheckLease(t *testing.T) {
+	e := newKVEnv(t)
+	ctx := context.Background()
+	a := e.ledger(KVLedgerOptions{Holder: "a"})
+	if err := a.CheckLease(ctx); !errors.Is(err, ErrLeaseLost) {
+		t.Fatalf("without the lock: %v", err)
+	}
+	unlock, err := a.Lock(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	if err := a.CheckLease(ctx); err != nil {
+		t.Fatalf("under the lease: %v", err)
+	}
+	entry, _ := e.kv.Get(ctx, LeaseKey(kvAccount))
+	if _, err := e.kv.Update(ctx, LeaseKey(kvAccount), entry.Value(), entry.Revision()); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.CheckLease(ctx); !errors.Is(err, ErrLeaseLost) {
+		t.Fatalf("after the lease changed: %v", err)
+	}
+}
+
 // pushWatch counts the pushes of a cluster and the most that ran at once.
 type pushWatch struct {
 	Cluster

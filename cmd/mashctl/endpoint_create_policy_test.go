@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,6 +20,7 @@ import (
 	"github.com/bogworks/mash/internal/enroll"
 	"github.com/bogworks/mash/internal/policy/engine"
 	"github.com/bogworks/mash/internal/policyapply"
+	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/store"
 	"github.com/bogworks/mash/internal/testenv"
 )
@@ -199,39 +201,101 @@ const operatorStop = `not applied: under a policy, create needs the operator key
 hint: mashctl init --config FILE
 `
 
+// The operator key is missing: the revocation of a given or staged key cannot be looked up either (the real lookup
+// needs it), and the user gets REQ-010's refusal, not the lookup's error.
 func TestCreateUnderPolicyWithoutOperatorKeyStops(t *testing.T) {
-	s := newShowEnv(t, true)
-	s.state(3, 0, policyapply.StateApplied)
-	if err := os.Remove(filepath.Join(s.env["MASH_KEYS_DIR"], "operator.nk")); err != nil {
-		t.Fatal(err)
+	for _, staged := range []bool{false, true} {
+		t.Run(map[bool]string{false: "public key", true: "staged key"}[staged], func(t *testing.T) {
+			s := newShowEnv(t, true)
+			s.state(3, 0, policyapply.StateApplied)
+			if err := os.Remove(filepath.Join(s.env["MASH_KEYS_DIR"], "operator.nk")); err != nil {
+				t.Fatal(err)
+			}
+			fake := &fakeCreateEngine{ks: s.keys()}
+			prev := policyCreateConnect
+			policyCreateConnect = func(context.Context, config.Config) (createEngine, error) { return fake, nil }
+			t.Cleanup(func() { policyCreateConnect = prev })
+			out := t.TempDir()
+			pub, file, _ := epKey(t, out, "k")
+			join := filepath.Join(out, "k.join")
+			args := []string{"endpoint", "create", testenvOwnerAddr("dev", "noop"), "--out", join}
+			if staged {
+				var err error
+				if pub, _, _, err = epStageKey(join + ".pending"); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				args = append(args, "--public-key", file)
+			}
+			_, se, code := s.run(args...)
+			if want := operatorStopIn(s); code != 1 || se != want {
+				t.Fatalf("exit %d, stderr:\n%q\nwant:\n%q", code, se, want)
+			}
+			if len(fake.calls) != 0 {
+				t.Error("the engine was asked")
+			}
+			if _, err := os.Lstat(join); err == nil {
+				t.Errorf("%s was written", join)
+			}
+			if _, err := os.Lstat(join + ".pending"); (err == nil) != staged {
+				t.Errorf("staged key present = %v", err == nil)
+			}
+			if _, found, _ := s.adminOf().IssuedByKey(context.Background(), pub); found {
+				t.Error("an issue record was written")
+			}
+		})
 	}
-	fakeRevoke(t, nil)
-	fake := &fakeCreateEngine{ks: s.keys()}
-	prev := policyCreateConnect
-	policyCreateConnect = func(context.Context, config.Config) (createEngine, error) { return fake, nil }
-	t.Cleanup(func() { policyCreateConnect = prev })
-	out := t.TempDir()
-	pub, file, _ := epKey(t, out, "k")
-	join := filepath.Join(out, "k.join")
-	_, se, code := s.run("endpoint", "create", testenvOwnerAddr("dev", "noop"), "--out", join, "--public-key", file)
+}
+
+// operatorStopIn is operatorStop with s's key folder in it.
+func operatorStopIn(s *showEnv) string {
 	dir := s.env["MASH_KEYS_DIR"]
-	want := strings.Replace(operatorStop, "no operator key in %s", "no operator key in "+dir, 1)
 	if len(dir) > 59 { // the path goes on a line of its own when the line would pass 80 columns
-		want = strings.Replace(operatorStop, "no operator key in %s", "no operator key in\n  "+dir, 1)
+		return strings.Replace(operatorStop, "no operator key in %s", "no operator key in\n  "+dir, 1)
 	}
-	if code != 1 || se != want {
-		t.Fatalf("exit %d, stderr:\n%q\nwant:\n%q", code, se, want)
-	}
-	if len(fake.calls) != 0 {
-		t.Error("the engine was asked")
-	}
-	for _, f := range []string{join, join + ".pending"} {
-		if _, err := os.Lstat(f); err == nil {
-			t.Errorf("%s was written", f)
-		}
-	}
-	if _, found, _ := s.adminOf().IssuedByKey(context.Background(), pub); found {
-		t.Error("an issue record was written")
+	return strings.Replace(operatorStop, "no operator key in %s", "no operator key in "+dir, 1)
+}
+
+// A dry run refuses what the real run of create and reissue refuses for the policy, in the same words.
+func TestDryRunUnderPolicyRefusesAsTheRealRunDoes(t *testing.T) {
+	for _, tc := range []struct {
+		name, verb string
+		setup      func(t *testing.T, s *showEnv)
+	}{
+		{"create, first apply pending", "create", func(_ *testing.T, s *showEnv) { s.state(0, 1, policyapply.StatePartial) }},
+		{"create, bucket unset", "create", func(_ *testing.T, s *showEnv) { delete(s.env, policyapply.PolicyBucketEnv) }},
+		{"create, no operator key", "create", func(t *testing.T, s *showEnv) {
+			if err := os.Remove(filepath.Join(s.env["MASH_KEYS_DIR"], "operator.nk")); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"reissue, first apply pending", "reissue", func(_ *testing.T, s *showEnv) { s.state(0, 1, policyapply.StatePartial) }},
+		{"reissue, bucket unset", "reissue", func(_ *testing.T, s *showEnv) { delete(s.env, policyapply.PolicyBucketEnv) }},
+		{"reissue, policy in force", "reissue", func(*testing.T, *showEnv) {}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newShowEnv(t, true)
+			useFakeCreate(t, s)
+			out := t.TempDir()
+			addr := ad("dry").String()
+			if tc.verb == "reissue" { // the endpoint exists before the policy does
+				_, oldFile, _ := epKey(t, out, "old")
+				if _, se, code := s.run("endpoint", "create", addr, "--out", filepath.Join(out, "old.join"), "--public-key", oldFile); code != 0 {
+					t.Fatalf("create: %q", se)
+				}
+			}
+			if !strings.Contains(tc.name, "pending") {
+				s.state(3, 0, policyapply.StateApplied)
+			}
+			tc.setup(t, s)
+			_, file, _ := epKey(t, out, "k")
+			args := []string{"endpoint", tc.verb, addr, "--out", filepath.Join(out, "k.join"), "--public-key", file}
+			_, real, realCode := s.run(args...)
+			so, dry, code := s.run(append(args, "--dry-run")...)
+			if realCode != 1 || code != 1 || dry != real {
+				t.Errorf("real: exit %d, stderr %q\ndry: exit %d, stdout %q, stderr %q", realCode, real, code, so, dry)
+			}
+		})
 	}
 }
 
@@ -544,5 +608,27 @@ func TestCreateUnderPolicyPartialHintFolds(t *testing.T) {
 	}
 	if !strings.Contains(se, "nats2.example.internal:4222, tls://nats3") {
 		t.Errorf("the hint does not name both servers:\n%s", se)
+	}
+}
+
+// An endpoint in force without its committed key is refused in one sentence, with the step that mends it.
+func TestCreateWriteErrorNamesTheKeyStore(t *testing.T) {
+	addr, err := sap.ParseAddress(testenvOwnerAddr("dev", "bob"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const again = "mashctl endpoint create again"
+	for missing, want := range map[bool]string{true: "is not in the key store", false: "is not the one the policy in force names"} {
+		var b *epBare
+		if !errors.As(createWriteError(addr, &engine.CreateKeyError{Missing: missing}, again), &b) {
+			t.Fatal("not an epBare")
+		}
+		if len(b.lines) != 1 || !strings.HasPrefix(b.lines[0], "not applied: "+addr.String()+": ") ||
+			!strings.Contains(b.lines[0], want) || !strings.HasSuffix(b.lines[0], "; nothing was changed") {
+			t.Errorf("lines %q", b.lines)
+		}
+		if b.hint != "restore the endpoint's key file, then run again:\n  "+again {
+			t.Errorf("hint %q", b.hint)
+		}
 	}
 }

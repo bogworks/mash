@@ -266,6 +266,28 @@ func epReport(stdout, stderr io.Writer, err error, jsonOut bool) int {
 	return 1
 }
 
+// epCreatePolicy is the generation of the policy in force (0 none), once a create under it is shown to be possible: no
+// first apply is pending, the policy can be read, and under one the operator key is there to write the account.
+func epCreatePolicy(ctx context.Context, cfg config.Config, env func(string) string, adm *admin.Admin, addr sap.Address, keys *ctlkeys.Authority) (int, error) {
+	gen, gerr := policyGenerationInForce(ctx, cfg, env, adm)
+	var pend *policyPendingError
+	if errors.As(gerr, &pend) {
+		return 0, &epBare{lines: []string{"not applied: " + addr.String() + ": " + pend.Error()}, hint: "mashctl policy apply --finish"}
+	}
+	if errors.Is(gerr, errPolicyBucketUnset) {
+		return 0, epErrOf(addr, "server", gerr.Error()).WithWrap()
+	}
+	if gerr != nil {
+		return 0, epErrOf(addr, "server", "cannot read the policy in force: "+admin.RewordUnavailable(config.Clean(gerr.Error()))+"; nothing was changed").WithWrap()
+	}
+	if gen > 0 {
+		if err := policyCreateStop(cfg, env, keys); err != nil {
+			return 0, err
+		}
+	}
+	return gen, nil
+}
+
 // createJSON is the JSON of create.
 type createJSON struct {
 	Address       string  `json:"address"`
@@ -472,10 +494,24 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 		}
 	}
 
+	// Under a policy the revocation lookups below need the operator key too: when one fails and that key is what is
+	// missing, the refusal that says what to do about it is given instead (REQ-010).
+	lookupFailed := func(other error) error {
+		if gen, gerr := policyGenerationInForce(ctx, cfg, env, adm); gerr == nil && gen > 0 {
+			if err := policyCreateStop(cfg, env, keys); err != nil {
+				return err
+			}
+		}
+		return other
+	}
+
 	// A supplied key that the account JWT revokes is never signed, whether or not an issue record says so (a JWT
 	// issued after the revocation time would authenticate). This runs in a dry run too.
 	if !t.makeKey {
 		if f := epKeyRevokedFail(ctx, cfg, env, servers, pub); f != nil {
+			if f.code == "revocation_unknown" {
+				return t, epResult{}, lookupFailed(f.err(addr))
+			}
 			return t, epResult{}, f.err(addr)
 		}
 	}
@@ -483,7 +519,7 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 	if pendingKey != "" {
 		revoked, rerr := keyRevoked(ctx, cfg, env, servers, pendingKey)
 		if rerr != nil {
-			return fail("revocation_unknown", fmt.Sprintf("cannot tell whether the staged key %s is revoked: %v; nothing was changed", pending, rerr))
+			return t, epResult{}, lookupFailed(epErrOf(addr, "revocation_unknown", fmt.Sprintf("cannot tell whether the staged key %s is revoked: %v; nothing was changed", pending, rerr)))
 		}
 		if revoked {
 			return t, epResult{}, cliframe.Failf("the staged key %s was revoked", pending).WithHint("rm " + pending)
@@ -527,18 +563,27 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 		if burned {
 			return refuse(&epRefusal{enroll.CodeKeyRetired, ""})
 		}
+		// finished is true when the earlier run got through: the real run then reports that, and writes nothing.
+		finished := false
 		switch user, _, err := adm.UserOf(ctx, addr); {
 		case errors.Is(err, admin.ErrNoRecord):
 		case err != nil:
 			return fail("server", admin.RewordUnavailable(err.Error()))
 		case user != pub:
 			return refuse(&epRefusal{enroll.CodeAddressTaken, ""})
+		default:
+			finished = credsArePending
 		}
 		if pub != "" {
 			if ref, err := epIssuedRefusal(ctx, adm, addr, pub); err != nil {
 				return fail("server", admin.RewordUnavailable(err.Error()))
 			} else if ref != nil {
 				return refuse(ref)
+			}
+		}
+		if !finished {
+			if _, err := epCreatePolicy(ctx, cfg, env, adm, addr, keys); err != nil {
+				return t, epResult{}, err
 			}
 		}
 		return t, epResult{planned: true}, nil
@@ -560,23 +605,11 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 	}
 
 	// The generation of the policy in force is read once, before anything is staged or recorded.
-	gen, gerr := policyGenerationInForce(ctx, cfg, env, adm)
-	var pend *policyPendingError
-	if errors.As(gerr, &pend) {
-		return t, epResult{}, &epBare{lines: []string{"not applied: " + addr.String() + ": " + pend.Error()}, hint: "mashctl policy apply --finish"}
+	gen, err := epCreatePolicy(ctx, cfg, env, adm, addr, keys)
+	if err != nil {
+		return t, epResult{}, err
 	}
-	if errors.Is(gerr, errPolicyBucketUnset) {
-		return t, epResult{}, epErrOf(addr, "server", gerr.Error()).WithWrap()
-	}
-	if gerr != nil {
-		return t, epResult{}, epErrOf(addr, "server", "cannot read the policy in force: "+admin.RewordUnavailable(config.Clean(gerr.Error()))+"; nothing was changed").WithWrap()
-	}
-	// Under a policy the operator key is needed to write the account, and is checked before anything is staged.
-	if gen > 0 {
-		if err := policyCreateStop(cfg, env, keys); err != nil {
-			return t, epResult{}, err
-		}
-	}
+
 	deps := enroll.Deps{Keys: keys, Admin: adm, Account: acct, Generation: func(context.Context) (int, error) { return gen, nil }}
 	var seed []byte
 	madePending := false
@@ -652,6 +685,7 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 			if madePending {
 				os.Remove(pending)
 			}
+			var pend *policyPendingError
 			if errors.As(err, &pend) {
 				return t, epResult{}, &epBare{lines: []string{"not applied: " + addr.String() + ": " + pend.Error()}, hint: "mashctl policy apply --finish"}
 			}

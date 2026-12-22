@@ -129,8 +129,12 @@ func createWriteError(addr sap.Address, err error, again string) error {
 		mv *engine.CreateMovedError
 		pd *engine.CreatePendingError
 		tc *listset.TemplateChangeError
+		ke *engine.CreateKeyError
 	)
 	switch {
+	case errors.As(err, &ke):
+		return &epBare{lines: []string{"not applied: " + name + ": " + ke.Error() + "; nothing was changed"},
+			hint: "restore the endpoint's key file, then run again:\n  " + again}
 	case errors.As(err, &pe):
 		lines := []string{fmt.Sprintf("%s: %s; no credential issued, so it cannot connect yet", name, pe.Error())}
 		row := func(n string) string { // the server URL when known, else its name

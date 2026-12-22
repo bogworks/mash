@@ -363,11 +363,10 @@ about 2.1 KiB (2,156 bytes) per endpoint:
 | 100 | 216,329 | 2,156 |
 | 500 | 1,078,729 (over the cap) | 2,156 |
 
-A live run with a smaller file created endpoints up to 450, and the account
-record was 616,289 bytes at 453 keys (450 endpoints plus mashctl's own keys).
-Create time grows with the count, because
-each create writes the whole record: 6.5 s per create at 10 endpoints, 10.3 s
-at 450.
+A live run with a smaller file created endpoints up to 453, and the account
+record was 616,289 bytes at 453 keys, one for each endpoint. Create time grows
+with the count, because each create writes the whole record: 6.5 s per create
+at 13 endpoints, 10.3 s at 453.
 
 **Under a policy, a NATS account holds up to 400 endpoints.** That number is
 documented, not enforced; it leaves room under the recorded 696 (less with a

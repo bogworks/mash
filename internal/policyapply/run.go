@@ -45,9 +45,11 @@ var ErrNoTrust = errors.New("no trust: the keys the account record may be signed
 // BaseReader is a Signer that builds the target from the account record the servers apply, and can read that record's
 // ID again. Run compares the two right before the first push and pushes nothing when they differ (contract r8 REQ-014).
 type BaseReader interface {
-	// SignedFrom is the jti of the applied record the last Sign built from ("" when none).
+	// SignedFrom is the signed token of the applied record the last Sign built from ("" when none). It is the whole
+	// token and never the jti: the jti is made from the general claims only, so two account records signed in the same
+	// second share it whatever their signing keys and revocations are. A token is never printed (recordID).
 	SignedFrom() string
-	// AppliedNow is the jti of the applied record the servers report now. An error (the servers disagree, one does
+	// AppliedNow is the token of the applied record the servers report now. An error (the servers disagree, one does
 	// not answer) stops the run before any push.
 	AppliedNow(ctx context.Context) (string, error)
 }
@@ -131,6 +133,9 @@ type ReceivedLedger interface {
 	// over the ledger's limit (the status value as ReplaceInForce encodes it: the same in-force fields, the pending and
 	// status already stored carried). It writes nothing and does not need the lock. A ledger with no limit returns nil.
 	CheckReplaceSize(rec listset.Record, d InForceDetail) error
+	// CheckLease returns an error unless the caller still holds Lock: a lock that could be lost (a lease) is checked
+	// before a write that the ledger does not fence itself.
+	CheckLease(ctx context.Context) error
 }
 
 // ErrReplaceGeneration is returned by ReplaceInForce when the generation in force is not the one named.
@@ -272,6 +277,9 @@ func (l *MemLedger) ReplaceInForce(ctx context.Context, gen uint64, rec listset.
 	l.rec, l.detail = rec, d
 	return nil
 }
+
+// CheckLease implements ReceivedLedger. MemLedger's lock cannot be lost.
+func (l *MemLedger) CheckLease(context.Context) error { return nil }
 
 // CheckReplaceSize implements ReceivedLedger. MemLedger has no size limit.
 func (l *MemLedger) CheckReplaceSize(listset.Record, InForceDetail) error { return nil }
@@ -808,7 +816,7 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 		}
 		if now != from {
 			return Status{}, fmt.Errorf("the account record changed after the plan was made (built from %s, the servers apply %s now): nothing was pushed; run again",
-				apply.ShortJTI(from), apply.ShortJTI(now))
+				recordID(from), recordID(now))
 		}
 	}
 	// The generation is pending from before the first push, so a crash at any later point leaves it pending with at
@@ -1085,4 +1093,12 @@ func revocationCount(tok string) int {
 		return 0
 	}
 	return len(c.Revocations)
+}
+
+// recordID names the account record of the signed token tok in a message: its short jti, never the token.
+func recordID(tok string) string {
+	if c, err := jwt.DecodeAccountClaims(tok); err == nil {
+		return apply.ShortJTI(c.ID)
+	}
+	return apply.ShortJTI(tok)
 }

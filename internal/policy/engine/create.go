@@ -13,6 +13,7 @@ import (
 	"github.com/nats-io/nkeys"
 
 	"github.com/bogworks/mash/internal/apply"
+	"github.com/bogworks/mash/internal/ctlkeys"
 	"github.com/bogworks/mash/internal/listset"
 	"github.com/bogworks/mash/internal/policyapply"
 )
@@ -48,6 +49,20 @@ type CreateMayBeWrittenError struct{ Err error }
 
 func (e *CreateMayBeWrittenError) Error() string { return e.Err.Error() }
 func (e *CreateMayBeWrittenError) Unwrap() error { return e.Err }
+
+// CreateKeyError: the endpoint is in force, and the key store does not hold the scoped key the record in force names
+// for it: the key is Missing, or it is another one. Nothing was written; a create never makes a second key.
+type CreateKeyError struct {
+	Sender  string
+	Missing bool
+}
+
+func (e *CreateKeyError) Error() string {
+	if e.Missing {
+		return "its scoped key is not in the key store"
+	}
+	return "its scoped key is not the one the policy in force names"
+}
 
 // CreateFinishError wraps what the finish function of CreateEndpoint returned, so that a caller tells a failure of its
 // own part (the credential, the directory record) from a failure of the account write. errors.As finds the wrapped error.
@@ -204,11 +219,17 @@ func createEndpoint(ctx context.Context, d createDeps, sender string, gen uint64
 	}
 	all := append(slices.Clone(others), sender)
 
-	kp, err := d.Keys.EndpointKey(sender, true) // never overwrites: a rerun gets the same key
-	if err != nil {
-		return CreateEndpointResult{}, fmt.Errorf("the scoped key of %s: %w", sender, err)
+	if inForce {
+		if err := committedKey(d, sender); err != nil {
+			return CreateEndpointResult{}, err
+		}
+	} else {
+		kp, err := d.Keys.EndpointKey(sender, true) // never overwrites: a rerun gets the same key
+		if err != nil {
+			return CreateEndpointResult{}, fmt.Errorf("the scoped key of %s: %w", sender, err)
+		}
+		kp.Wipe()
 	}
-	kp.Wipe()
 
 	newRec := func() listset.Record {
 		rec := cur
@@ -222,7 +243,7 @@ func createEndpoint(ctx context.Context, d createDeps, sender string, gen uint64
 	err = d.Keys.WriteAccount(keyLockWait, func() (err error) {
 		w, err = policyapply.WriteEndpoint(ctx, policyapply.WriteEndpointInput{
 			Cluster: d.Cluster, Issuer: d.Adder, Endpoint: tpl, Owner: d.Owner, Account: d.Account, Trust: d.Trust,
-			Limits: d.Limits, Servers: d.Servers,
+			Limits: d.Limits, Servers: d.Servers, BeforeCompare: d.Ledger.CheckLease,
 			// The record that follows the push must fit the ledger: refuse before the servers hold the new key.
 			BeforePush: func(tok string) error {
 				return d.Ledger.CheckReplaceSize(newRec(), policyapply.InForceDetail{JWT: tok, ListSet: &nextLS, Received: rcv})
@@ -270,11 +291,44 @@ func createEndpoint(ctx context.Context, d createDeps, sender string, gen uint64
 		res.Proved = res.Servers
 	}
 	if finish != nil {
+		// finish issues the credential: not after another run may have taken the policy lock.
+		if err := d.Ledger.CheckLease(ctx); err != nil {
+			return CreateEndpointResult{}, &CreateMayBeWrittenError{Err: fmt.Errorf("no credential was issued: %w", err)}
+		}
 		if err := finish(ctx, res); err != nil {
 			return res, &CreateFinishError{Err: err}
 		}
 	}
 	return res, nil
+}
+
+// committedKey is nil when the key store holds the scoped key of sender that the account record in force names.
+func committedKey(d createDeps, sender string) error {
+	kp, err := d.Keys.EndpointKey(sender, false)
+	if errors.Is(err, ctlkeys.ErrNoEndpointKey) {
+		return &CreateKeyError{Sender: sender, Missing: true}
+	}
+	if err != nil {
+		return fmt.Errorf("the scoped key of %s: %w", sender, err)
+	}
+	defer kp.Wipe()
+	pub, err := kp.PublicKey()
+	if err != nil {
+		return fmt.Errorf("the scoped key of %s: %w", sender, err)
+	}
+	tok, err := d.Ledger.InForceJWT()
+	if err != nil {
+		return err
+	}
+	ac, err := jwt.DecodeAccountClaims(tok)
+	if err != nil {
+		return fmt.Errorf("the account record in force does not decode: %w", err)
+	}
+	scope, _ := ac.SigningKeys.GetScope(pub)
+	if us, ok := scope.(*jwt.UserScope); !ok || us.Role != sender {
+		return &CreateKeyError{Sender: sender}
+	}
+	return nil
 }
 
 // createWarnings are the two warnings of 3b: the new endpoint's group is in no rule (REQ-007, AT-007), with the hint
