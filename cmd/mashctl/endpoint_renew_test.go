@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -538,6 +539,122 @@ func TestEndpointRenewPendingRerunAtHistoryCap(t *testing.T) {
 	calls := f.revokeCalls()
 	if len(calls) != 1 || !calls[0][pub].Equal(time.Unix(first.IssuedAt-1, 0)) {
 		t.Errorf("revocations %v", calls)
+	}
+}
+
+// legacyHistory gives pub's issue record n revisions, each with max_issued_at, in a bucket with no history marker that
+// keeps limit revisions of a key.
+func (h *fleetEnv) legacyHistory(a sap.Address, pub string, limit, n int) {
+	h.t.Helper()
+	ctx := context.Background()
+	base := time.Now().Add(-48 * time.Hour)
+	for i := h.issuedHistory0(pub); i < n; i++ {
+		rec := store.Issued{PublicKey: pub, Address: a.Flat(), Owner: a.Owner, Kind: store.IssuedEndpoint, Tags: []string{}, Purpose: store.PurposeIssue,
+			IssuedAt: base.Add(time.Duration(i) * time.Second).UTC().Format(time.RFC3339)}
+		if err := h.adminOf().RecordIssuedChecked(ctx, rec); err != nil {
+			h.t.Fatal(err)
+		}
+	}
+	h.unmarkIssuedStream()
+	js, err := jetstream.New(h.e.Conn(h.t, h.e.AdminCreds))
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	s, err := js.Stream(ctx, store.IssuedStreamName)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	info, err := s.Info(ctx)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	sc := info.Config
+	sc.MaxMsgsPerSubject = int64(limit)
+	if _, err := js.UpdateStream(ctx, sc); err != nil {
+		h.t.Fatal(err)
+	}
+	times, _, err := h.adminOf().IssuedHistoryByKey(ctx, pub)
+	if err != nil || !times.Covered || times.Revisions != n || times.Limit != limit {
+		h.t.Fatalf("history %+v %v, want %d covered revisions at limit %d", times, err, n, limit)
+	}
+}
+
+// In a bucket with no history marker the eighth entry of a key leaves its history not provably complete, so a run that
+// would write it is refused and changes nothing; the hinted reissue still works.
+func TestEndpointRenewRefusesTheLastProvableHistory(t *testing.T) {
+	for _, limit := range []int{store.IssuedMinHistory, store.IssuedHistory} {
+		t.Run(strconv.Itoa(limit), func(t *testing.T) {
+			h := newFleetEnv(t)
+			a := ad("bob")
+			h.seed(a)
+			pub := userOf(t, h, a)
+			f := fakeRenew(t, func(int) []apply.ConnzConn { return nil })
+			h.legacyHistory(a, pub, limit, store.IssuedMinHistory-1)
+			recs, rec := h.records(), fmt.Sprintf("%+v", h.issued()[pub])
+			out, errb, code := h.run("endpoint", "renew", a.String(), "--wait", "0s")
+			flat := strings.Join(strings.Fields(errb), " ")
+			if code != 1 || out != "" || !strings.Contains(flat, "has no room for a renewal: its bucket has no history marker") ||
+				!strings.Contains(flat, "nothing was changed") || !strings.Contains(flat, "mashctl endpoint reissue "+a.String()) {
+				t.Fatalf("renew: %d %q %q", code, out, errb)
+			}
+			if n := h.issuedHistory(pub); n != store.IssuedMinHistory-1 || fmt.Sprintf("%+v", h.issued()[pub]) != rec || !slices.Equal(recs, h.records()) {
+				t.Errorf("record changed: %d revisions, %+v", n, h.issued()[pub])
+			}
+			if n := len(h.inboxMessages(a)); n != 0 {
+				t.Errorf("inbox holds %d messages", n)
+			}
+			if calls := f.revokeCalls(); len(calls) != 0 {
+				t.Errorf("revocations %v", calls)
+			}
+			calls := fakeRevoke(t, nil)
+			out, errb, code = h.run("endpoint", "reissue", a.String())
+			if code != 0 {
+				t.Fatalf("reissue: %d %q %q", code, out, errb)
+			}
+			if got := userOf(t, h, a); got == pub {
+				t.Error("reissue kept the key")
+			}
+			if len(*calls) != 1 || !slices.Equal((*calls)[0].users, []string{pub}) || h.issued()[pub].RevokedAt == "" {
+				t.Errorf("the old key is not cancelled: %+v %+v", *calls, h.issued()[pub])
+			}
+		})
+	}
+}
+
+// One revision fewer leaves room: the run signs, and finishes with the old credential cancelled.
+func TestEndpointRenewWithRoomInAnUnmarkedBucket(t *testing.T) {
+	for _, limit := range []int{store.IssuedMinHistory, store.IssuedHistory} {
+		t.Run(strconv.Itoa(limit), func(t *testing.T) {
+			h := newFleetEnv(t)
+			a := ad("bob")
+			h.seed(a)
+			pub := userOf(t, h, a)
+			f := fakeRenew(t, func(int) []apply.ConnzConn {
+				msgs := h.inboxMessages(a)
+				if len(msgs) == 0 {
+					return nil
+				}
+				uc, err := jwt.DecodeUserClaims(string(msgs[len(msgs)-1].Data))
+				if err != nil {
+					t.Error(err)
+					return nil
+				}
+				return []apply.ConnzConn{connOf(uc)}
+			})
+			h.legacyHistory(a, pub, limit, store.IssuedMinHistory-2)
+			out, errb, code := h.run("endpoint", "renew", a.String(), "--json")
+			var j map[string]any
+			if code != 0 || json.Unmarshal([]byte(out), &j) != nil || j["signed"] != true || j["proved"] != true || j["revoked_at"] == nil {
+				t.Fatalf("renew: %d %q %q", code, out, errb)
+			}
+			_, uc := h.theMessage(a)
+			if calls := f.revokeCalls(); len(calls) != 1 || !calls[0][pub].Equal(time.Unix(uc.IssuedAt-1, 0)) {
+				t.Errorf("revocations %v", calls)
+			}
+			if n := h.issuedHistory(pub); n != store.IssuedMinHistory-1 {
+				t.Errorf("history holds %d", n)
+			}
+		})
 	}
 }
 

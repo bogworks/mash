@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"time"
 
@@ -332,6 +333,9 @@ type IssuedTimes struct {
 	// Limit is the most revisions the bucket keeps of one key. A key with Revisions at Limit-1 or more has no room for
 	// another revision without dropping its oldest.
 	Limit int
+	// NextUnprovable is true when one more revision of the key would leave its history not provably complete
+	// (historyProvable), so that every later read of it would be an *IncompleteHistoryError.
+	NextUnprovable bool
 }
 
 // MalformedIssuedAtError is returned by IssuedHistoryByKey for a revision whose issued_at is missing or not an RFC 3339
@@ -472,6 +476,9 @@ func (a *Admin) issuedHistory(ctx context.Context, kv jetstream.KeyValue, public
 	t.Revisions = len(hist)
 	t.Truncated = len(hist) >= limit
 	t.Limit = limit
+	// The next revision gets a stream sequence above every one there is. A history at its limit would also drop one;
+	// with no marker and a limit of store.IssuedMinHistory it is already unprovable and does not get here.
+	t.NextUnprovable = !historyProvable(marker, append(seqs, math.MaxUint64))
 	return t, true, nil
 }
 
