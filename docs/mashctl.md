@@ -69,7 +69,7 @@ Labels do not change a minted user: the permissions of an endpoint do not depend
 - `mashctl endpoint suspend ADDRESS` refuses all inbound mail to ADDRESS's inbox and prints `Suspended endpoint ADDRESS`. Suspend does not revoke: it is reversible, and the endpoint can still connect with its creds. Stored mail stays readable and is not purged.
 - `mashctl endpoint resume ADDRESS` restores delivery and prints `Resumed endpoint ADDRESS`.
 - `mashctl endpoint show ADDRESS` shows `state: suspended` for a suspended endpoint, and `endpoint list` shows `suspended` in its STATE column.
-- Both take `--json` (`{"address": ..., "online": ..., "suspended": ...}`). An endpoint with no inbox stream exits 1.
+- Both take `--json` (`{"address": ..., "online": ..., "suspended": ...}`). An endpoint with no inbox exits 1: `error: acme.demo.bob has no inbox`, hint `mashctl doctor`.
 
 See [operations.md](operations.md#suspend-an-endpoints-inbound-mail).
 
@@ -87,7 +87,7 @@ Lists the messages stored in one endpoint's inbox and whether each was delivered
 
 - ADDRESS is read from the directory record, one key; an address that names no record is refused (exit 1).
 - The default is the last 20 messages, oldest first. `--limit n` caps the count. `--after NUMBER` shows only the messages after that message number, as `mash inbox --after` does; with it the first n messages after the number are shown. A value that is not a whole number exits 2 with `error: --after must be a whole number`.
-- Exit codes: 0 success, 1 a refusal (an unknown endpoint, no inbox stream) or it could not complete (no server, no credentials), 2 a usage error.
+- Exit codes: 0 success, 1 a refusal (an unknown endpoint, no inbox) or it could not complete (no server, no credentials), 2 a usage error.
 
 The text form prints a line with the count, then a table:
 
@@ -246,9 +246,9 @@ labels:     team=blue
 public key: UDXU4RCSV3GJRXWQ4PNDKYEL7ZBSMSGGTJYNDQGHFM4QWHBRD3ZTQ4LX
 ```
 
-`role`, `host`, `description`, `capability` and `note` lines appear when the record has them. The labels are padded to the longest label in the block plus one space, so with a `description` the values start one column further right. It exits 1 when the endpoint does not exist. Both change nothing.
+`role`, `host`, `description`, `capability` and `note` lines appear when the record has them. The labels are padded to the longest label in the block plus one space, so with a `description` the values start one column further right. An endpoint whose inbox is gone prints `inbox:      missing` in place of the waiting line; `mashctl doctor` names it and the fix, `mashctl endpoint delete`. It exits 1 when the endpoint does not exist. Both change nothing.
 
-`--json` prints, for `list`, `{"endpoints": [{"address", "owner", "group", "name", "online", "suspended"}]}`, and for `show`, `address`, `online`, `suspended`, `created` (RFC 3339), `waiting`, `role`, `host`, `description` and `note` (each `null` when unset, never `""` and never left out), `capabilities` (a list, `[]` when none), `labels` and `public_key`.
+`--json` prints, for `list`, `{"endpoints": [{"address", "owner", "group", "name", "online", "suspended"}]}`, and for `show`, `address`, `online`, `suspended`, `created` (RFC 3339), `waiting`, `inbox` (`"missing"`, present only when the endpoint has no inbox), `role`, `host`, `description` and `note` (each `null` when unset, never `""` and never left out), `capabilities` (a list, `[]` when none), `labels` and `public_key`.
 
 ## mashctl version
 
