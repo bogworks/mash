@@ -8,6 +8,7 @@ package endpoint
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -99,7 +100,8 @@ func TestS5AT015_NegativesEachRejectedNeverAttributed(t *testing.T) {
 }
 
 // TestS5AT015_OwnerDifferenceRefused is the owner case of the negative list: a registration validly signed by bob's
-// key whose metadata owner differs from the directory record's owner. REQ-016 refuses it, behind the S5 switch.
+// key whose metadata owner is neither the directory record's owner nor the address's group (ADR 0260). REQ-016
+// refuses it, behind the S5 switch.
 func TestS5AT015_OwnerDifferenceRefused(t *testing.T) {
 	needS5Caller(t, "AT-015 negatives, owner")
 	z := newS5Fix(t)
@@ -109,6 +111,78 @@ func TestS5AT015_OwnerDifferenceRefused(t *testing.T) {
 		if f.Name == "owner" {
 			s5CheckNegative(t, z, tp, f)
 		}
+	}
+}
+
+// s5GroupOwnerRegistration is the genuine registration with a's group in the metadata owner field, signed again by
+// a's own key over that value: what the SAP SDK's host registers (ADR 0260).
+func s5GroupOwnerRegistration(t *testing.T, z *s5Fix, a sap.Address, genuine []byte) []byte {
+	t.Helper()
+	id := sdkIdentity(t, z.creds[a.Flat()])
+	var info map[string]any
+	if err := json.Unmarshal(genuine, &info); err != nil {
+		t.Fatal(err)
+	}
+	md := info["metadata"].(map[string]any)
+	agent, _ := md["agent"].(string)
+	sig, err := id.IDSig(agent, a.Group, mustSubj(a).Prompt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	md["owner"], md["id_sig"] = a.Group, sig
+	data, err := json.Marshal(info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+// TestS5AT015_GroupInOwnerFieldAccepted: a registration for bob, validly signed by bob's key with metadata owner =
+// bob's group, is accepted by the recipient discovery of prompt and by presence (who), attributed to bob's address,
+// and not counted as not verified (ADR 0260).
+func TestS5AT015_GroupInOwnerFieldAccepted(t *testing.T) {
+	needS5Caller(t, "AT-015 group in the owner field")
+	setS5Hook(t, s5On())
+	z := newS5Fix(t)
+	group := s5GroupOwnerRegistration(t, z, z.bob, z.genuineRegistration(t, z.bob))
+	z.race(t, s5None, []s5Answer{{Name: "group-owner", Data: group}}, nil) // bob is offline: only this answer
+	alice, err := OpenClientWith(context.Background(), z.cfgAt(z.alice), ClientOptions{FullDirectory: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(alice.Close)
+
+	subj, err := alice.DiscoverRecipient(s5Ctx(t), z.bob.Flat())
+	if err != nil || subj != mustSubj(z.bob).Prompt {
+		t.Fatalf("recipient discovery: %q, %v, want %q", subj, err, mustSubj(z.bob).Prompt)
+	}
+	if n := alice.AnswersNotVerified(); n != 0 {
+		t.Fatalf("recipient discovery counted %d answers as not verified, want 0", n)
+	}
+
+	cl, _ := z.caller(t, z.alice, s5Inputs{})
+	got, err := cl.Discover(s5Ctx(t), z.bob)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Accepted) != 1 || got.Accepted[0].Address != z.bob || got.Accepted[0].UserNKey != z.users[z.bob.Flat()] {
+		t.Fatalf("presence accepted %+v, want exactly bob's registration", got.Accepted)
+	}
+	if got.NotVerified != 0 || cl.NotVerified() != 0 {
+		t.Fatalf("presence counted it as not verified: %d, total %d", got.NotVerified, cl.NotVerified())
+	}
+
+	if n := alice.applyPresence(&nats.Msg{Data: group}); n != 1 || alice.AnswersNotVerified() != 0 {
+		t.Fatalf("the answer counted %d and rejected %d, want 1 and 0", n, alice.AnswersNotVerified())
+	}
+	var online []string
+	for _, p := range alice.Who() {
+		if p.Online {
+			online = append(online, flatOf(p.Record))
+		}
+	}
+	if len(online) != 1 || online[0] != z.bob.Flat() {
+		t.Fatalf("who shows %q online, want only %s", online, z.bob.Flat())
 	}
 }
 
