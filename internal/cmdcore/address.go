@@ -7,10 +7,19 @@ import (
 	"github.com/bogworks/mash/internal/sap"
 )
 
+// named is a refused value as its usage error names it: only as Echo allows (#2665).
+func named(s string) string {
+	if v, ok := Echo(s); ok {
+		return v
+	}
+	return "that value"
+}
+
 // ParseAddress is the one check every command that takes an address makes. An address is owner.group.name: three dotted
 // parts, each lower-case letters, digits and single dashes. It returns the address as it is shown (the same string).
 // Anything else, the flat owner_group_name and the slashed owner/group/name included, is a usage error (exit 2):
 // "<s> is not an address; write it as <the dotted form>", with the hint when it is not empty (the command's own help).
+// A value Echo refuses is not quoted: "that value" stands for <s>, here and in ParsePrefix.
 // When no dotted form can be made from s, the error says owner.group.name.
 func ParseAddress(s, hint string) (string, error) {
 	a, err := sap.ParseAddress(s)
@@ -22,7 +31,7 @@ func ParseAddress(s, hint string) (string, error) {
 	if g, gerr := sap.ParseAddress(guess); gerr == nil {
 		want = g.String()
 	}
-	e := cliframe.Usagef("%s is not an address; write it as %s", s, want)
+	e := cliframe.Usagef("%s is not an address; write it as %s", named(s), want)
 	if hint != "" {
 		e = e.WithHint(hint)
 	}
@@ -38,7 +47,7 @@ func ParsePrefix(s, hint string) (string, error) {
 	if p, ok := validPrefix(s); ok {
 		return p, nil
 	}
-	e := cliframe.Usagef("%s is not an owner, an owner.group or an address", s)
+	e := cliframe.Usagef("%s is not an owner, an owner.group or an address", named(s))
 	if hint != "" {
 		e = e.WithHint(hint)
 	}
