@@ -58,8 +58,8 @@ Chosen option: "Two optional fields on each entry".
   history at the cap counts as complete, for the revocation check of ADR 0115, for the policy gate's inventory
   (ADR 0235), and for `endpoint renew`.
 
-Both fields are written from the first release that has `endpoint renew`. The checks that accept a covered history at
-the cap come in a pull request of their own; until it merges they refuse such a history as before.
+Both fields are written from the first release that has `endpoint renew`, and the checks above accept a covered history at
+the cap.
 
 ### Consequences
 

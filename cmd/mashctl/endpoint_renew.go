@@ -364,13 +364,15 @@ func (r *renewRun) look(ctx context.Context) (renewSeen, error) {
 	}
 	// Room for another issue entry is needed only by a run that signs. A pending run signs nothing: it waits for the
 	// credential already sent and cancels the old one, so a full history does not stop it. Truncated also means the
-	// newest time may not cover every credential; for a pending run the pending entry is the newest, so that holds.
-	// A truncated history is refused by reissue and delete too, so no command is hinted for it.
-	if s.pendingIat == 0 && times.Truncated {
-		return s, r.refuse("the issue record of %s is full: it keeps %d entries of one key and the oldest may have been dropped, so renew, reissue and delete all refuse this key (see docs/mashctl.md)", addr, times.Limit)
+	// newest time may not cover every credential; for a pending run the pending entry is the newest, so that holds. A
+	// covered history (a retained entry carries max_issued_at) has no such limit: the newest entry holds the key's
+	// newest issue time however many older ones were dropped. A truncated history that is not covered is refused by
+	// reissue and delete too, so no command is hinted for it.
+	if s.pendingIat == 0 && !times.Covered && times.Truncated {
+		return s, r.refuse("the issue record of %s is full: it keeps %d entries of one key, the oldest may have been dropped, and none of them carries the newest issue time (an older mashctl wrote them), so renew, reissue and delete all refuse this key (see docs/mashctl.md)", addr, times.Limit)
 	}
-	if s.pendingIat == 0 && times.Limit > 0 && times.Revisions+1 >= times.Limit {
-		return s, r.refuse("the issue record of %s is full for renew: it keeps %d entries of one key, and renew leaves the last free one unused; a reissue gives the endpoint a new key", addr, times.Limit).WithHint("mashctl endpoint reissue " + addr.String())
+	if s.pendingIat == 0 && !times.Covered && times.Limit > 0 && times.Revisions+1 >= times.Limit {
+		return s, r.refuse("the issue record of %s is full for renew: it keeps %d entries of one key, renew leaves the last one free, and none of them carries the newest issue time (an older mashctl wrote them); a reissue gives the endpoint a new key", addr, times.Limit).WithHint("mashctl endpoint reissue " + addr.String())
 	}
 	return s, nil
 }

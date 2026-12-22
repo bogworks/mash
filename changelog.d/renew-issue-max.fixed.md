@@ -1,0 +1,1 @@
+**`mashctl endpoint delete` and `endpoint reissue` no longer refuse a key only because its issue record is full, so `endpoint renew` can be run on one key any number of times.** Each entry now carries the key's newest issue time (`max_issued_at`); a key that an older `mashctl` already filled to 64 entries is still refused.
