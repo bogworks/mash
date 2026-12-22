@@ -28,7 +28,10 @@ func fakeKeyRevokedAt(t *testing.T, pub string, at time.Time) {
 	t.Helper()
 	fakeKeyRevoked(t, func(p string) (bool, error) { return p == pub, nil })
 	prev := keyRevokedAt
-	keyRevokedAt = func(_ context.Context, _ config.Config, _ func(string) string, _ int, p string) (apply.KeyRevocationTimes, error) {
+	keyRevokedAt = func(_ context.Context, _ config.Config, _ func(string) string, _ int, p string, read revRead) (apply.KeyRevocationTimes, error) {
+		if read != revReadFull {
+			t.Errorf("the key's revocation was read quickly")
+		}
 		if p != pub {
 			return apply.KeyRevocationTimes{}, nil
 		}
@@ -433,7 +436,7 @@ func TestEndpointRevokedKeyReadFailures(t *testing.T) {
 		}
 	}
 	t.Run("servers", func(t *testing.T) {
-		keyRevokedAt = func(context.Context, config.Config, func(string) string, int, string) (apply.KeyRevocationTimes, error) {
+		keyRevokedAt = func(context.Context, config.Config, func(string) string, int, string, revRead) (apply.KeyRevocationTimes, error) {
 			return apply.KeyRevocationTimes{}, errors.New("no answer")
 		} // restored by the cleanup of fakeKeyRevokedAt
 		unknown(t)
