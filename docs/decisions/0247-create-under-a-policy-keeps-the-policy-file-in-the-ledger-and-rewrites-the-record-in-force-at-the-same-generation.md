@@ -33,8 +33,9 @@ JWT that every server must apply, so a create that adds a key makes every later 
 Chosen option: the first.
 
 * The in-force status value gains `in_force_received`, the exact bytes of the policy file the generation in force was applied from,
-  written at commit by apply and by finish. A value without it is refused by create with "apply the policy file again". It is a hard
-  cut: there is no migration.
+  written at commit by apply and by finish. An apply whose compiled content is already in force (a rule for a group with no
+  endpoint, say) replaces the file, and the record's digest of it, at the same generation when its bytes differ. A value
+  without it is refused by create with "apply the policy file again". It is a hard cut: there is no migration.
 * `ReplaceInForce(gen, record, detail)` replaces the record, the account JWT, the list set and the file at the same generation, under
   the ledger lock, only while that generation is in force and none is pending. Create calls it after the proof.
 * No new pending slot. A rerun finds its scoped key in the account the servers agree on, reads that record's JWT, updates the ledger

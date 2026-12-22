@@ -451,7 +451,11 @@ func (v *applyView) outcome(st policyapply.Status, aerr error, ap *applyRun, exp
 		return v.notApplied(j, fmt.Sprintf("generation %d was applied by another run; nothing was changed", gm.InForce), nil, []string{planHint})
 	case errors.As(aerr, &sl):
 		j := v.base(outcomeConflict, v.was, "")
-		return v.notApplied(j, config.Clean(sl.Error()), nil, []string{v.applyCmd()})
+		head := config.Clean(sl.Error())
+		if !v.jsonOut { // the addresses make the line long (REQ-012: 80 columns)
+			head = strings.TrimPrefix(wrapLine("not applied: "+head), "not applied: ")
+		}
+		return v.notApplied(j, head, nil, []string{v.applyCmd()})
 	case errors.Is(aerr, policyapply.ErrPendingGeneration):
 		head := "a generation is pending from another file; nothing was changed"
 		if ap.pendingGen != 0 {

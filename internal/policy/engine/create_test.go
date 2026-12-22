@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -562,5 +563,61 @@ func TestCreateWarningsAccountNearlyFull(t *testing.T) {
 	// no limit given: the default
 	if got := createWarnings(gf, eps, "acme.dev.e00", next, acct, "acme", nil); len(got) != 0 {
 		t.Errorf("warnings with the default limit: %q", got)
+	}
+}
+
+// A rule for a group with no endpoint changes no template, so the apply that adds it is "unchanged". The create of the
+// group's first endpoint must still be lowered from that file, not from the one before it.
+func TestCreateEndpointLowersTheFileOfAnUnchangedApply(t *testing.T) {
+	ctx := context.Background()
+	endpoints := []string{"acme.dev.a", "acme.ops.b"}
+	w := newCreateWorld(t, true)
+	w.ledger.ReceivedLedger = policyapply.NewMemLedgerWith(w.rec, policyapply.InForceDetail{JWT: w.agreed, ListSet: &w.ls, Received: w.rcv})
+	a, err := listset.DecodeGroups(w.rcv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := a
+	// prod may mail every group but not ops.
+	b.Rules = append(slices.Clone(a.Rules),
+		listset.FileRule{Verbs: []listset.Verb{listset.Mail}, From: "prod", To: "*"},
+		listset.FileRule{Verbs: []listset.Verb{listset.Mail}, From: "prod", To: "ops", Effect: listset.Deny})
+	rcvB, err := json.Marshal(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lsB, err := listset.Lower(b, endpoints)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := policyapply.Apply(ctx, policyapply.ApplyRequest{ListSet: lsB, Received: rcvB},
+		policyapply.ApplyDeps{Ledger: w.ledger, Cluster: w.cl, Trust: w.d.Trust, Account: w.acct, Inventory: 2})
+	if err != nil || st.State != policyapply.StateUnchanged || w.cl.pushes != 0 {
+		t.Fatalf("apply of the second file: %+v, %v, %d pushes", st, err, w.cl.pushes)
+	}
+	if _, err := createEndpoint(ctx, w.d, "acme.prod.c", w.rec.Generation, nil); err != nil {
+		t.Fatal(err)
+	}
+	template := func(ls listset.ListSet) listset.EndpointTemplate {
+		t.Helper()
+		c, err := listset.Compile(ls)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range c.Endpoints {
+			if e.Sender == "acme.prod.c" {
+				return e
+			}
+		}
+		t.Fatal("no template for acme.prod.c")
+		return listset.EndpointTemplate{}
+	}
+	got, _, _ := w.ledger.InForceListSet()
+	want, err := listset.Lower(b, append(slices.Clone(endpoints), "acme.prod.c"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g, x := template(got), template(want); !reflect.DeepEqual(g, x) {
+		t.Errorf("template of acme.prod.c lacks the second file's rules:\n got %+v\nwant %+v", g, x)
 	}
 }

@@ -1,6 +1,7 @@
 package policyapply
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -163,8 +164,8 @@ type ApplyDeps struct {
 // If the generation in force changes between the read and Run's lock, nothing is pushed and the error is a
 // *GenerationMovedError (ErrGenerationMoved). A list set Run refuses (validate, check or sizes) comes back as the refused
 // Status and a *Refusals. A list set with the content in force is not a refusal (REQ-011): it uses no generation,
-// pushes nothing and writes nothing; the Status is StateUnchanged (StateDryRun with DryRun) and the in-force generation is proved again on every
-// server (see proveInForce). A generation that was pushed and not applied comes back as its Status (partial) and an
+// and pushes nothing; the Status is StateUnchanged (StateDryRun with DryRun) and the in-force generation is proved again on every
+// server (see proveInForce). The one thing it writes is the file, when its bytes are new (see keepReceived). A generation that was pushed and not applied comes back as its Status (partial) and an
 // error matching ErrPending.
 func Apply(ctx context.Context, req ApplyRequest, deps ApplyDeps) (Status, error) {
 	var (
@@ -336,16 +337,21 @@ func Apply(ctx context.Context, req ApplyRequest, deps ApplyDeps) (Status, error
 	return st, nil
 }
 
-// keepReceived stores the file of an unchanged apply when the ledger holds none for the generation in force, which an
-// endpoint create needs: "apply the policy file again" is the advice it gives. Nothing else in the record changes. The
-// caller holds the ledger lock.
+// keepReceived stores the file of an unchanged apply when its bytes are not the ledger's (another file, or none). An
+// endpoint create lowers the stored file, and a change can compile to the content in force and still matter to it: a
+// rule for a group that has no endpoint yet. Only the file and its digest in the record change, at the same generation,
+// after the size check. The caller holds the ledger lock.
 func keepReceived(ctx context.Context, req ApplyRequest, deps ApplyDeps, cur listset.Record) error {
 	l, ok := deps.Ledger.(ReceivedLedger)
 	if !ok {
 		return nil
 	}
-	if _, err := l.InForceReceived(); !errors.Is(err, ErrNoReceivedInForce) {
+	held, err := l.InForceReceived()
+	if err != nil && !errors.Is(err, ErrNoReceivedInForce) {
 		return err
+	}
+	if bytes.Equal(held, req.Received) {
+		return nil
 	}
 	if pend, ok, err := l.Pending(); err != nil || (ok && pend.Generation > cur.Generation) {
 		return err // a pending generation brings its own file
@@ -359,7 +365,11 @@ func keepReceived(ctx context.Context, req ApplyRequest, deps ApplyDeps, cur lis
 		return err
 	}
 	cur.Received = sha256.Sum256(req.Received)
-	return l.ReplaceInForce(ctx, cur.Generation, cur, InForceDetail{JWT: tok, ListSet: &ls, Received: req.Received})
+	d := InForceDetail{JWT: tok, ListSet: &ls, Received: req.Received}
+	if err := l.CheckReplaceSize(cur, d); err != nil {
+		return err
+	}
+	return l.ReplaceInForce(ctx, cur.Generation, cur, d)
 }
 
 // proveInForce is Apply for a list set whose compiled content is the generation in force: nothing to apply. It uses no
