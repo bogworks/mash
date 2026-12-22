@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nkeys"
@@ -655,7 +656,11 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 				return t, epResult{}, &epBare{lines: []string{"not applied: " + addr.String() + ": " + pend.Error()}, hint: "mashctl policy apply --finish"}
 			}
 			if errors.Is(err, errPolicyAppeared) {
-				return t, epResult{}, &epBare{lines: []string{"not applied: " + addr.String() + ": " + err.Error()}, hint: t.again}
+				lines := []string{"not applied: " + addr.String() + ": " + err.Error()}
+				if utf8.RuneCountInString(lines[0]) >= cliframe.FoldWidth { // a long address has a line of its own
+					lines = []string{"not applied: " + addr.String(), "  " + err.Error()}
+				}
+				return t, epResult{}, &epBare{lines: lines, hint: t.again}
 			}
 			return t, epResult{}, epErrOf(addr, "server", "cannot read the policy in force: "+admin.RewordUnavailable(config.Clean(err.Error()))+"; nothing was changed").WithWrap()
 		}

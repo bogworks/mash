@@ -16,6 +16,7 @@ import (
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/ctlkeys"
 	"github.com/bogworks/mash/internal/policyapply"
+	"github.com/bogworks/mash/internal/sap"
 )
 
 // lockingRevoke is revokeUsers as far as the key directory lock goes: the real one takes it before it reads anything.
@@ -131,30 +132,110 @@ func TestCreateWhenTheFirstApplyCommitsMidway(t *testing.T) {
 		inForce, pending uint64
 		state            policyapply.State
 	}{"in force": {1, 0, policyapply.StateApplied}, "pending": {0, 1, policyapply.StatePartial}} {
+		for _, address := range []string{"o.g.new", longAddress} {
+			t.Run(name+" "+address, func(t *testing.T) {
+				s := newShowEnv(t, true)
+				epAfterStage = func() { s.state(c.inForce, c.pending, c.state) }
+				t.Cleanup(func() { epAfterStage = nil })
+				out := filepath.Join(t.TempDir(), "new.join")
+				so, se, code := s.run("endpoint", "create", address, "--out", out)
+				flat := strings.Join(strings.Fields(se), " ")
+				if code != 1 || !strings.Contains(flat, "nothing was changed") || !strings.Contains(flat, "policy") {
+					t.Errorf("exit %d, stdout %q, stderr %q", code, so, se)
+				}
+				for _, l := range strings.Split(se, "\n") {
+					if utf8.RuneCountInString(l) >= 80 && !strings.Contains(l, out) {
+						t.Errorf("line of %d columns: %q", utf8.RuneCountInString(l), l)
+					}
+				}
+				a, err := sap.ParseAddress(address)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, ok := s.record(a); ok {
+					t.Error("the endpoint was recorded")
+				}
+				for _, f := range []string{out, out + ".pending"} {
+					if _, err := os.Lstat(f); err == nil {
+						t.Errorf("%s was left behind", f)
+					}
+				}
+			})
+		}
+	}
+}
+
+const longAddress = "o.research-and-development.nightly-build-agent-number-one"
+
+// A reissue that read "no policy" does not sign a credential once the first apply is in force or pending (#2530).
+func TestReissueWhenTheFirstApplyCommitsMidway(t *testing.T) {
+	for name, c := range map[string]struct {
+		inForce, pending uint64
+		state            policyapply.State
+	}{"in force": {1, 0, policyapply.StateApplied}, "pending": {0, 1, policyapply.StatePartial}} {
 		t.Run(name, func(t *testing.T) {
 			s := newShowEnv(t, true)
+			s.seed(ad("a"))
+			s.writeConfig(`{"system_creds":"/x/sys.creds"}`)
+			lockingRevoke(t, s.fleetEnv)
+			rec, ok := s.record(ad("a"))
+			creds, err := os.ReadFile(s.creds(ad("a")))
+			if !ok || err != nil {
+				t.Fatalf("seed: found %v, %v", ok, err)
+			}
+			issued := len(s.issued())
 			epAfterStage = func() { s.state(c.inForce, c.pending, c.state) }
 			t.Cleanup(func() { epAfterStage = nil })
-			out := filepath.Join(t.TempDir(), "new.join")
-			so, se, code := s.run("endpoint", "create", "o.g.new", "--out", out)
+			so, se, code := s.run("endpoint", "reissue", "o.g.a")
 			flat := strings.Join(strings.Fields(se), " ")
-			if code != 1 || !strings.Contains(flat, "nothing was changed") || !strings.Contains(flat, "policy") {
+			if code != 1 || !strings.Contains(flat, "nothing was changed") || !strings.Contains(flat, "policy") ||
+				!strings.Contains(flat, "hint: mashctl ") {
 				t.Errorf("exit %d, stdout %q, stderr %q", code, so, se)
 			}
 			for _, l := range strings.Split(se, "\n") {
-				if utf8.RuneCountInString(l) >= 80 && !strings.Contains(l, out) {
+				if utf8.RuneCountInString(l) >= 80 && !strings.Contains(l, s.creds(ad("a"))) {
 					t.Errorf("line of %d columns: %q", utf8.RuneCountInString(l), l)
 				}
 			}
-			if _, ok := s.record(ad("new")); ok {
-				t.Error("the endpoint was recorded")
+			if now, ok := s.record(ad("a")); !ok || now.User != rec.User {
+				t.Errorf("record: found %v, user changed %v", ok, now.User != rec.User)
 			}
-			for _, f := range []string{out, out + ".pending"} {
-				if _, err := os.Lstat(f); err == nil {
-					t.Errorf("%s was left behind", f)
-				}
+			if now, err := os.ReadFile(s.creds(ad("a"))); err != nil || string(now) != string(creds) {
+				t.Errorf("the creds file changed: %v", err)
+			}
+			if _, err := os.Lstat(s.creds(ad("a")) + ".pending"); err == nil {
+				t.Error("the staged key was left behind")
+			}
+			if n := len(s.issued()); n != issued {
+				t.Errorf("%d issue records, was %d", n, issued)
 			}
 		})
+	}
+}
+
+// With no policy in force a reissue signs and records under the policy lock, so no first apply pushes in between.
+func TestReissueWithNoPolicyHoldsThePolicyLock(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.seed(ad("a"))
+	s.writeConfig(`{"system_creds":"/x/sys.creds"}`)
+	lockingRevoke(t, s.fleetEnv)
+	ran, free := false, false
+	epBeforeRevokeCheck = func() {
+		ran = true
+		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		defer cancel()
+		if unlock, err := s.ledger.Lock(ctx); err == nil {
+			free = true
+			unlock()
+		}
+	}
+	t.Cleanup(func() { epBeforeRevokeCheck = nil })
+	so, se, code := s.run("endpoint", "reissue", "o.g.a")
+	if code != 0 || !ran {
+		t.Fatalf("exit %d, ran %v, stdout %q, stderr %q", code, ran, so, se)
+	}
+	if free {
+		t.Error("the policy lock was free while the credential was issued")
 	}
 }
 

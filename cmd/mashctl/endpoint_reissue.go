@@ -473,6 +473,24 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 			epAfterStage()
 		}
 	}
+	// gen is 0 here. Under the policy lock, as a create with no policy issues, so that the first apply neither commits
+	// during the issue nor pushes without it (#2530).
+	release, herr := policyHoldNone(r.ctx, r.cfg, r.env, r.adm)
+	if herr != nil {
+		if madePending {
+			os.Remove(pending)
+		} else if !makeKey && !resume {
+			os.Remove(marker)
+		}
+		if errors.As(herr, &pend) {
+			return "", 0, &epFail{code: "policy", wrap: true, detail: "not reissued: " + pend.Error() + "; nothing was changed", hint: "mashctl policy apply --finish"}
+		}
+		if errors.Is(herr, errPolicyAppeared) {
+			return "", 0, &epFail{code: "policy", wrap: true, again: true, detail: "not reissued: " + herr.Error()}
+		}
+		return "", 0, &epFail{code: "server", wrap: true, detail: "cannot read the policy in force: " + admin.RewordUnavailable(config.Clean(herr.Error())) + "; nothing was changed"}
+	}
+	defer release()
 	acked := 0
 	deps := enroll.Deps{Keys: r.keys, Admin: r.adm, Account: r.acct, Generation: func(context.Context) (int, error) { return gen, nil },
 		Revoke: func(ctx context.Context, u string) error {
