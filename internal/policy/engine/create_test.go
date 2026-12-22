@@ -19,6 +19,7 @@ import (
 	"github.com/bogworks/mash/internal/ctlkeys"
 	"github.com/bogworks/mash/internal/listset"
 	"github.com/bogworks/mash/internal/policyapply"
+	"github.com/bogworks/mash/internal/store"
 )
 
 type fakeKeys struct{ made map[string]nkeys.KeyPair }
@@ -144,6 +145,15 @@ func (l *lockLedger) ReplaceInForce(ctx context.Context, gen uint64, rec listset
 	return l.ReceivedLedger.ReplaceInForce(ctx, gen, rec, d)
 }
 
+type fakeIssued struct {
+	recs []store.Issued
+	err  error
+}
+
+func (f *fakeIssued) Issued(context.Context) ([]store.Issued, bool, error) {
+	return f.recs, true, f.err
+}
+
 type createWorld struct {
 	ledger *lockLedger
 	rec    listset.Record
@@ -151,6 +161,7 @@ type createWorld struct {
 	rcv    []byte
 	adder  *fakeAdder
 	keys   *fakeKeys
+	issued *fakeIssued
 	cl     *fakeCluster
 	op     nkeys.KeyPair
 	acct   string
@@ -241,13 +252,13 @@ func newCreateWorldWith(t *testing.T, withReceived bool, endpoints []string, ser
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := &createWorld{rec: rec, ls: ls, rcv: rcv, keys: &fakeKeys{}, op: op, acct: acctPub}
+	w := &createWorld{rec: rec, ls: ls, rcv: rcv, keys: &fakeKeys{}, issued: &fakeIssued{}, op: op, acct: acctPub}
 	w.agreed = w.accountToken(t, 0)
 	d.JWT = w.agreed
 	w.ledger = &lockLedger{ReceivedLedger: policyapply.NewMemLedgerWith(rec, d)}
 	w.adder = &fakeAdder{tok: w.agreed, from: w.agreed, done: true}
 	w.cl = newFakeCluster(w.agreed, servers...)
-	w.d = createDeps{Ledger: w.ledger, Keys: w.keys, Adder: w.adder, Cluster: w.cl, Owner: "acme", Account: acctPub, Trust: trust,
+	w.d = createDeps{Ledger: w.ledger, Keys: w.keys, Issued: w.issued, Adder: w.adder, Cluster: w.cl, Owner: "acme", Account: acctPub, Trust: trust,
 		Servers: len(servers)}
 	return w
 }

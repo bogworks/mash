@@ -652,8 +652,15 @@ func TestCreateWriteErrorNamesTheKeyStore(t *testing.T) {
 			!strings.Contains(b.lines[0], want) || !strings.HasSuffix(b.lines[0], "; nothing was changed") {
 			t.Errorf("lines %q", b.lines)
 		}
-		if b.hint != "restore the endpoint's key file, then run again:\n  "+again {
-			t.Errorf("hint %q", b.hint)
+		for _, want := range []string{"\n  endpoints/" + addr.String() + ".nk\n", "\n  " + again + "\n", "does not repair this"} {
+			if !strings.Contains(b.hint, want) {
+				t.Errorf("no %q in hint %q", want, b.hint)
+			}
+		}
+		for _, l := range strings.Split("hint: "+b.hint, "\n") {
+			if utf8.RuneCountInString(l) >= 80 {
+				t.Errorf("line of %d columns: %q", utf8.RuneCountInString(l), l)
+			}
 		}
 	}
 }

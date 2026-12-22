@@ -11,6 +11,7 @@ import (
 	"github.com/nats-io/nkeys"
 
 	"github.com/bogworks/mash/internal/policyapply"
+	"github.com/bogworks/mash/internal/store"
 )
 
 func userPublic(t *testing.T) string {
@@ -32,14 +33,17 @@ func accountPublic(t *testing.T) string {
 }
 
 // A create builds on the account record the servers hold only when it still has the scopes of the endpoints in force
-// and the revocations of the committed record. What mash does not manage may differ (#2658).
+// and the revocations of the user keys mash issued. What mash does not manage may differ (#2658).
 func TestCreateEndpointChecksTheRecordItBuildsOn(t *testing.T) {
 	const a, b = "acme.dev.a", "acme.ops.b"
 	for _, tc := range []struct {
 		name string
-		// edit changes the servers' record; keyA is the scoped key of a in it, other another owner's scoped key.
+		// edit changes the servers' record; keyA is the scoped key of a in it, other another owner's scoped key, gone the
+		// revoked user key of an endpoint mash deleted.
 		edit func(t *testing.T, c *jwt.AccountClaims, keyA, other, gone string)
-		want string // "" when the create goes through
+		// later is a user key mash revoked after the commit: the issue record says so, the servers' record does not.
+		later bool
+		want  string // "" when the create goes through
 	}{
 		{name: "unchanged", edit: func(*testing.T, *jwt.AccountClaims, string, string, string) {}},
 		{name: "another tenant", edit: func(t *testing.T, c *jwt.AccountClaims, _, other, _ string) {
@@ -66,6 +70,15 @@ func TestCreateEndpointChecksTheRecordItBuildsOn(t *testing.T) {
 			}},
 		{name: "scope missing", want: a + ": its scoped key is missing",
 			edit: func(_ *testing.T, c *jwt.AccountClaims, keyA, _, _ string) { delete(c.SigningKeys, keyA) }},
+		{name: "another tenant removes its own revocation", edit: func(_ *testing.T, c *jwt.AccountClaims, _, _, gone string) {
+			for u := range c.Revocations {
+				if u != gone {
+					delete(c.Revocations, u)
+				}
+			}
+		}},
+		{name: "a revocation since the commit is gone", want: "the revocation is gone or dated earlier", later: true,
+			edit: func(*testing.T, *jwt.AccountClaims, string, string, string) {}},
 		{name: "revocation gone", want: "the revocation is gone or dated earlier",
 			edit: func(_ *testing.T, c *jwt.AccountClaims, _, _, gone string) { delete(c.Revocations, gone) }},
 		{name: "revocation earlier", want: "the revocation is gone or dated earlier",
@@ -92,6 +105,16 @@ func TestCreateEndpointChecksTheRecordItBuildsOn(t *testing.T) {
 				foreign.Template.Pub.Allow.Add("foreign")
 				committed.SigningKeys.AddScopedSigner(foreign)
 				committed.RevokeAt(gone, time.Unix(1000, 0))
+				theirs := userPublic(t)
+				committed.RevokeAt(theirs, time.Unix(1000, 0))
+				// mash's own keys: a deleted endpoint's, one it has not revoked, and maybe one revoked since the commit.
+				w.issued.recs = []store.Issued{
+					{PublicKey: gone, Address: "acme.dev.old", RevokedAt: "1970-01-01T00:16:40Z"},
+					{PublicKey: userPublic(t), Address: a},
+				}
+				if tc.later {
+					w.issued.recs = append(w.issued.recs, store.Issued{PublicKey: userPublic(t), RevokedAt: "1970-01-01T00:33:20Z"})
+				}
 				sign := func(c *jwt.AccountClaims) string {
 					tok, err := c.Encode(w.op)
 					must(t, err)
@@ -143,6 +166,16 @@ func TestCreateEndpointChecksTheRecordItBuildsOn(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// An issue record that cannot be read is refused: mash cannot tell which revocations are its own.
+func TestCreateEndpointWantsTheIssueRecord(t *testing.T) {
+	w := newCreateWorld(t, true)
+	w.issued.err = errors.New("no answer")
+	_, err := createEndpoint(context.Background(), w.d, "acme.dev.c", w.rec.Generation, nil)
+	if err == nil || !strings.Contains(err.Error(), "read the issue record") || w.cl.pushes != 0 {
+		t.Fatalf("err = %v, pushes %d", err, w.cl.pushes)
 	}
 }
 

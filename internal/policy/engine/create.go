@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -17,6 +16,7 @@ import (
 	"github.com/bogworks/mash/internal/ctlkeys"
 	"github.com/bogworks/mash/internal/listset"
 	"github.com/bogworks/mash/internal/policyapply"
+	"github.com/bogworks/mash/internal/store"
 )
 
 // CreateMovedError: the generation in force is not the one the caller read before it started (another apply ran in
@@ -65,12 +65,12 @@ func (e *CreateKeyError) Error() string {
 	return "its scoped key is not the one the policy in force names"
 }
 
-// CreateRecordError: the account record the servers hold no longer has what the committed record has: the scopes of the
-// endpoints in force, or its revocations. Differs has a line for each. Nothing was written.
+// CreateRecordError: the account record the servers hold no longer has what mash put in it: the scopes of the endpoints
+// in force, or the revocations of user keys mash issued. Differs has a line for each. Nothing was written.
 type CreateRecordError struct{ Differs []string }
 
 func (e *CreateRecordError) Error() string {
-	return "the servers' account record differs from the policy in force: " + strings.Join(e.Differs, "; ")
+	return "the servers' account record is not as mash left it: " + strings.Join(e.Differs, "; ")
 }
 
 // CreateFinishError wraps what the finish function of CreateEndpoint returned, so that a caller tells a failure of its
@@ -105,10 +105,16 @@ type createKeys interface {
 // keyLockWait is how long a create waits for the key-store lock, as long as a revocation waits for it.
 const keyLockWait = 5 * time.Second
 
+// createIssued reads the issue record (admin.Admin.Issued): every user key mash issued, deleted endpoints' too.
+type createIssued interface {
+	Issued(ctx context.Context) ([]store.Issued, bool, error)
+}
+
 // createDeps are the parts createEndpoint needs, so that it runs without servers in a test.
 type createDeps struct {
 	Ledger  policyapply.ReceivedLedger
 	Keys    createKeys
+	Issued  createIssued
 	Adder   policyapply.EndpointAdder
 	Cluster policyapply.Cluster
 	Owner   string
@@ -134,7 +140,7 @@ func (s *Session) CreateEndpoint(ctx context.Context, addr string, gen uint64, f
 	defer s.mu.Unlock()
 	s.iss.Ctx = ctx
 	return createEndpoint(ctx, createDeps{
-		Ledger: s.ledger, Keys: s.ks, Adder: s.iss, Cluster: s.cl, Owner: s.cfg.Owner, Account: s.account,
+		Ledger: s.ledger, Keys: s.ks, Issued: s.adm, Adder: s.iss, Cluster: s.cl, Owner: s.cfg.Owner, Account: s.account,
 		Trust: s.trust, Limits: s.limits, Servers: s.servers, URLs: s.urls,
 	}, addr, gen, finish)
 }
@@ -253,7 +259,7 @@ func createEndpoint(ctx context.Context, d createDeps, sender string, gen uint64
 		w, err = policyapply.WriteEndpoint(ctx, policyapply.WriteEndpointInput{
 			Cluster: d.Cluster, Issuer: d.Adder, Endpoint: tpl, Owner: d.Owner, Account: d.Account, Trust: d.Trust,
 			Limits: d.Limits, Servers: d.Servers, BeforeCompare: d.Ledger.CheckLease,
-			CheckBase: func(base string) error { return committedRecord(d, inC, base) },
+			CheckBase: func(base string) error { return committedRecord(ctx, d, inC, base) },
 			// The record that follows the push must fit the ledger: refuse before the servers hold the new key.
 			BeforePush: func(tok string) error {
 				return d.Ledger.CheckReplaceSize(newRec(), policyapply.InForceDetail{JWT: tok, ListSet: &nextLS, Received: rcv})
@@ -312,9 +318,10 @@ func createEndpoint(ctx context.Context, d createDeps, sender string, gen uint64
 }
 
 // committedRecord is nil when base, the account record the servers hold, has the scoped key of every endpoint in force
-// with the settings of the committed record, and every revocation of the committed record. Only those are compared: a
-// key added since, another tenant's keys and the account's other settings are not mash's to check.
-func committedRecord(d createDeps, inForce *listset.Compiled, base string) error {
+// with the settings of the committed record, and the revocations of the user keys mash issued. Only those are compared:
+// a key added since, another tenant's keys and revocations and the account's other settings are not mash's to check,
+// and the write carries them as the servers hold them.
+func committedRecord(ctx context.Context, d createDeps, inForce *listset.Compiled, base string) error {
 	tok, err := d.Ledger.InForceJWT()
 	if err != nil {
 		return err
@@ -362,9 +369,18 @@ func committedRecord(d createDeps, inForce *listset.Compiled, base string) error
 			}
 		}
 	}
-	for _, u := range slices.Sorted(maps.Keys(want.Revocations)) {
-		if at, ok := have.Revocations[u]; !ok || at < want.Revocations[u] {
-			differs = append(differs, fmt.Sprintf("user key %.8s...: the revocation is gone or dated earlier", u))
+	// A revocation is mash's when the issue record holds its user key. It must still be there, dated no earlier than in
+	// the committed record. One made since the commit is known by the issue record's revoked_at alone: only its presence
+	// is checked, as that time can be later than the one in the account.
+	issued, _, err := d.Issued.Issued(ctx)
+	if err != nil {
+		return fmt.Errorf("read the issue record: %w", err)
+	}
+	for _, r := range issued {
+		at, held := have.Revocations[r.PublicKey]
+		committed, was := want.Revocations[r.PublicKey]
+		if (was && (!held || at < committed)) || (!held && r.RevokedAt != "") {
+			differs = append(differs, fmt.Sprintf("user key %.8s...: the revocation is gone or dated earlier", r.PublicKey))
 		}
 	}
 	if len(differs) > 0 {
