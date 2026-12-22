@@ -309,7 +309,7 @@ func runLookup(ctx context.Context, args []string, env func(string) string, look
 		return cliframe.Report(stdout, stderr, cliframe.Usagef("mash serve is started by an agent host, not by hand").WithHint("mash serve --help"), global.JSON)
 	}
 	if args[0] == "serve" && len(args) > 1 { // serve's one option, --accept-unverified, is out of args: anything left is wrong
-		if strings.HasPrefix(args[1], "-") { // the same form as everywhere else, and no hint (ADR 0168)
+		if strings.HasPrefix(args[1], "-") { // the same form as everywhere else, with serve's help as its hint (ADR 0250)
 			flag, _, _ := strings.Cut(args[1], "=")
 			return cliframe.Report(stdout, stderr, cmdcore.UnknownFlag(flag).WithHint("mash serve --help"), global.JSON)
 		}

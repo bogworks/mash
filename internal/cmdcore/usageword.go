@@ -20,14 +20,23 @@ func shown(s string) string {
 	return s
 }
 
-// UnknownWord is the usage error for a word the person typed that is not an argument or a command (ADR 0242): it is
-// named through config.Clean and cut at 40 characters, and not named at all when it is longer than that or looks like
-// a secret. The caller adds the hint.
-func UnknownWord(kind, w string) *cliframe.Error {
-	if len([]rune(w)) > 40 || secretShaped.MatchString(w) {
-		return cliframe.Usagef("unknown %s", kind)
+// Echo is a typed word or value as a usage error may name it, through config.Clean. ok is false when it must not be
+// named at all: longer than 40 characters, shaped like a secret, or with a user before a host (with a scheme or not).
+// It is the one rule of both tools.
+func Echo(w string) (string, bool) {
+	if len([]rune(w)) > 40 || secretShaped.MatchString(w) || config.HasUserinfo(w) {
+		return "", false
 	}
-	return cliframe.Usagef("unknown %s %q", kind, shown(w))
+	return shown(w), true
+}
+
+// UnknownWord is the usage error for a word the person typed that is not an argument or a command (ADR 0242): it is
+// named only as Echo allows. The caller adds the hint.
+func UnknownWord(kind, w string) *cliframe.Error {
+	if v, ok := Echo(w); ok {
+		return cliframe.Usagef("unknown %s %q", kind, v)
+	}
+	return cliframe.Usagef("unknown %s", kind)
 }
 
 // UnknownFlag is the usage error for a flag that does not exist: its name only, never a value after `=`, cut at 40
@@ -39,9 +48,8 @@ func UnknownFlag(a string) *cliframe.Error {
 
 // UnexpectedArgument is the usage error for a stray argument of a command, with the help of that command as its hint.
 func UnexpectedArgument(a, hint string) *cliframe.Error {
-	w := "argument"
-	if len([]rune(a)) > 40 || secretShaped.MatchString(a) {
-		return cliframe.Usagef("unexpected %s", w).WithHint(hint)
+	if v, ok := Echo(a); ok {
+		return cliframe.Usagef("unexpected argument %q", v).WithHint(hint)
 	}
-	return cliframe.Usagef("unexpected %s %q", w, shown(a)).WithHint(hint)
+	return cliframe.Usagef("unexpected argument").WithHint(hint)
 }

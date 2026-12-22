@@ -645,6 +645,12 @@ func loadPicking(lookup Lookup, home string, autoPick bool) (Config, error) {
 	switch {
 	case endpoint != "":
 		if a, err := sap.ParseAddress(endpoint); err != nil {
+			if HasUserinfo(endpoint) { // the parser quotes what it rejects, a password with it
+				if fl, ok := lookup(FlagSourcePrefix + endpointSetting); ok && fl != "" {
+					endpointSetting = fl
+				}
+				err = errors.New("not an endpoint address: write owner.group.name (the value is not shown)")
+			}
 			endpointErr = fmt.Errorf("mash: %s: %w", endpointSetting, err)
 		} else {
 			c.Owner, c.Group, c.Name = a.Owner, a.Group, a.Instance
