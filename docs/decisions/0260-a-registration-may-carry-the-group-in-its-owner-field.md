@@ -32,8 +32,9 @@ refuses a registration whose `owner` is not the directory record's owner
 check was switched on in 0.6.0. The older code, still in the tree, does not compare the field, so 0.6.0 took back what
 [#1039](https://github.com/bogworks/mash/issues/1039) had fixed. ADR 0188 names this cost.
 
-[docs/sap.md](../sap.md) still promises the opposite: create `alice/sdk/reviewer`, run the SDK agent with owner `sdk`,
-and mash finds it. Those steps end in the refusal.
+At c898d9da, [docs/sap.md](../sap.md) promises the opposite: create `alice/sdk/reviewer`, run the SDK agent with
+owner `sdk`, and mash finds it. Those steps end in the refusal. Correcting the page is
+[#2630](https://github.com/bogworks/mash/issues/2630).
 
 ## Decision Drivers
 
@@ -70,19 +71,37 @@ owner and pass. Comparing the field catches a host that fills it in differently;
 
 | | (a) wait | (b) owner or group | (c) not compared |
 | --- | --- | --- | --- |
-| `mash who`, SDK-hosted endpoint that is up | `offline`, and `warning: 1 discovery answer could not be verified` | `online`, no warning | `online`, no warning |
-| `mash prompt` to it | `mash: acme.ops.bob is not online (no SAP registration answered)` | the prompt is sent | the prompt is sent |
+| `mash who`, SDK-hosted endpoint that is up and signs its registration | `offline`, and `warning: 1 discovery answer could not be verified` | `online`, no warning | `online`, no warning |
+| `mash prompt` to it | `error: acme.ops.bob is not online (no SAP registration answered)` | the prompt is sent | the prompt is sent |
 | `mash who` and `mash prompt`, `owner` field names something else | refused, as above | refused, as above | accepted; the odd value is not shown |
+| `mash who`, SDK-hosted endpoint whose host was given no signer | `offline`, with the warning | the same as (a) | the same as (a) |
 | Endpoints served by mash | no change | no change | no change |
 | New for someone who holds the endpoint's key | nothing | nothing they could not do by writing the owner | may also sign any owner value and be accepted |
-| New for someone who does not | nothing | can replay an SDK-hosted endpoint's answer (below) | the same as (b) |
+| New for another endpoint of the same owner | nothing | can replay an SDK-hosted endpoint's answer (below) | the same as (b) |
+| New for an endpoint of another owner | nothing | nothing: it can collect an answer but not deliver it | the same as (b) |
+| New for a NATS user of the account that mash did not make, with broad rights | nothing | can replay the answer, and receive and answer the prompts (below) | the same as (b) |
 
-**Replay.** A registration's signature carries no time. Any endpoint under the same owner can ask for a registration,
-keep the answer, and send it again after the real endpoint has stopped. `mash who` then shows the stopped endpoint as
-online, and `mash prompt` sends a prompt that nobody answers. This is already so for every endpoint mash serves.
-Options (b) and (c) extend it to SDK-hosted endpoints, whose answers mash refuses today. The replayer does not receive
-the prompt, because only the endpoint's own credential may subscribe to its prompt subject, and cannot sign as the
-endpoint. This ADR does not change or fix replay.
+### Replay
+
+A registration's signature has no time in it, so an old answer can be sent again. mash already has this limit for the
+endpoints it serves (the "Fake presence" row of the [threat model](../security/threat-model.md)). Options (b) and (c)
+extend it to SDK-hosted endpoints, whose answers mash refuses today. This ADR does not fix it. We ran these cases on
+c898d9da with an endpoint mash serves:
+
+* **Who can collect an answer.** Any endpoint in the account, also one of another owner. It asks with a reply subject
+  under `$SRV.`, where every endpoint may publish and subscribe.
+* **Who can deliver it.** Only someone who may publish to the asker's reply inbox: an endpoint of the same owner, or a
+  user with broader rights. The server refused the endpoint of another owner.
+* **What a person sees.** `mash who` lists the stopped endpoint as `online` with no warning. `mash prompt` sends the
+  prompt and fails with `prompt: no reply chunk within 1m0s: nats: no responders available for request`.
+* **How long a copy lasts.** As long as the directory record keeps that key and account. A copy taken before the
+  endpoint restarted was still accepted. Copies of an SDK host's answers collected before (b) ships would be accepted
+  once it does.
+* **Who receives the prompt.** Not another endpoint, as long as every user has the permissions mash gives
+  (`internal/admin/permissions.go`): only the endpoint's own credential may subscribe to its prompt subject. mash does
+  not check at run time that every user of the account is limited in this way. A user given broad rights by hand
+  replayed the answer, received the prompt and answered it. `mash prompt` printed that answer and exited 0, because
+  replies to a prompt are not signed.
 
 ### Other places that read the field
 
@@ -100,26 +119,31 @@ An endpoint served by the SDK's host holds no mash lease, so `mashctl` does not 
 
 ### Consequences
 
-* Good, because `mash who` and `mash prompt` work with an SDK-hosted endpoint, as docs/sap.md says.
+* Good, because `mash who` and `mash prompt` work with an SDK-hosted endpoint that signs its registration.
 * Good, because the change is one comparison, with no change to what mash sends or to the SDK.
 * Good, because a host that writes an unrelated owner is still refused and counted.
 * Bad, because the owner field then has two accepted meanings, and a reader of raw registrations cannot tell which one
   a host used without looking at the subject.
-* Bad, because replay, as described above, reaches SDK-hosted endpoints too.
+* Bad, because replay, as described above, reaches SDK-hosted endpoints too, including answers collected before the
+  change.
+* Bad, because an SDK host that was given no signer stays `offline`: its registration has no signature to check.
 * Neutral, because if Synadia later lets a host state its owner, the second value can be dropped by a new ADR.
 
 ### Confirmation
 
-Nothing is built yet. The findings above come from reading the code at c898d9da and SDK v0.1.3, and from the evidence
-in #2628; no fix has been run. If this is accepted, the change is confirmed by:
+Nothing is built yet, and no fix has been run. The refusal and the replay cases above were run in a container with the
+`mash` binary built from c898d9da, a real nats-server with mash's own permissions and no TLS, and the SDK's host v0.1.3
+at a three-part address. The signed host was up and answered a direct request, and mash refused it. The rest comes from
+reading the code. If this is accepted, the change is confirmed by:
 
 * `TestVerify`: the group is accepted; another value, another key, another account and another subject are refused.
   A group in the field with a signature made over the owner is refused.
 * The negative tests of the S5 acceptance suite still refuse an unrelated owner, for `who` and for `prompt`.
 * A run with the SDK's real host at a three-part address: `mash who` shows it online with no warning, and `mash prompt`
-  gets its answer. The issue shows an answer to the SDK's own caller only, so mash's prompt must be tried.
+  gets its answer.
 * The same change corrects the text that says such an endpoint is refused: `spec/mash.json`, `spec/mash-mcp.json`, the
-  reference pages made from them, and docs/sdk-mapping.md. docs/sap.md is checked against the run.
+  reference pages made from them, docs/sdk-mapping.md, docs/troubleshooting.md (the "could not be verified" section) and
+  docs/sap.md (the departure and its Security section).
 
 ## Pros and Cons of the Options
 
@@ -127,7 +151,7 @@ in #2628; no fix has been run. If this is accepted, the change is confirmed by:
 
 * Good, because there is nothing to build and the field keeps one meaning.
 * Bad, because an endpoint that is up stays `offline`, with no date for an end to it.
-* Bad, because docs/sap.md must then be corrected to say that such an endpoint cannot be found.
+* Bad, because mash's documentation must keep saying that such an endpoint cannot be found.
 
 ### (b) Accept the owner or the group
 
@@ -147,6 +171,11 @@ in #2628; no fix has been run. If this is accepted, the change is confirmed by:
 
 * Amends [ADR 0188](0188-under-s5-presence-also-checks-the-registration-account-and-owner-against-the-directory.md):
   only its line "`metadata.owner` equals the record's owner", and the consequence that follows from it.
+* It also departs from one of ADR 0188's drivers, "A registration under another owner token must not mark this owner's
+  endpoint online", in one case: when the address's group has the same name as another owner. For `acme.zeta.bob`, a
+  registration that says `zeta` would be accepted, also where `zeta` is an owner of its own. It is still signed with the
+  key of `acme.zeta.bob` and marks only that endpoint online.
 * The field also counts in REQ-016 of the 0.6.0 SDK adoption contract, which asks for the owner to match. Accepting (b)
   or (c) departs from that wording.
-* Issues: [#2628](https://github.com/bogworks/mash/issues/2628), [#1039](https://github.com/bogworks/mash/issues/1039).
+* Issues: [#2628](https://github.com/bogworks/mash/issues/2628), [#2630](https://github.com/bogworks/mash/issues/2630),
+  [#1039](https://github.com/bogworks/mash/issues/1039).
