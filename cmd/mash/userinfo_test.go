@@ -48,39 +48,60 @@ func TestMashNeverPrintsAPassword(t *testing.T) {
 	}
 }
 
-// An address argument with a user and password is refused without being quoted (#2665): by send, who and prompt, in
-// text and with --json, and by the send and who tools.
-func TestAddressArgumentNeverPrintsAPassword(t *testing.T) {
+// An address argument that may not be quoted (a password, a token shape, over 40 characters; all fake) is refused
+// without being named, whole or as a correction made from it (#2665): by send, who and prompt, in text and with --json,
+// and by the send and who tools.
+func TestAddressArgumentNeverPrintsARefusedValue(t *testing.T) {
 	const password = "FAKE-not-a-real-password"
+	const notAddress = "that value is not an address; write it as owner.group.name"
+	const notPrefix = "that value is not an owner, an owner.group or an address"
 	w := newWorld(t, "a", "b")
 	s := startServe(t, w.env["a"])
 	s.initialize(t)
 	id := 100
-	for _, v := range []string{"user:" + password + "@host:4222", "user:" + password + "@nats.example.com:4222"} {
-		for _, args := range [][]string{{"send", v, "hi"}, {"who", v}, {"prompt", v, "hi"}} {
-			forms := [][]string{args}
-			if args[0] != "prompt" { // prompt has no --json form
-				forms = append(forms, append([]string{"--json"}, args...))
+	for _, v := range []string{
+		"user:" + password + "@host:4222",
+		"user:" + password + "@nats.example.com:4222",
+		"eyJfake_not_real", // token-shaped, and lower case and dotted it would be an address
+		"acme_demonstration-group_a-fake-long-instance",
+	} {
+		for _, c := range []struct{ verb, msg string }{{"send", notAddress}, {"who", notPrefix}, {"prompt", notAddress}} {
+			args := []string{c.verb, v}
+			if c.verb != "who" {
+				args = append(args, "hi")
 			}
-			for _, a := range forms {
-				out, errs, code := runSplit(t, w, "a", a...)
-				if code != 2 || strings.Contains(out+errs, password) {
-					t.Errorf("%v: exit %d, stdout %q, stderr %q", a, code, out, errs)
-				}
+			hint := "mash " + c.verb + " --help"
+			out, errs, code := runSplit(t, w, "a", args...)
+			if code != 2 || out != "" || errs != "error: "+c.msg+"\nhint: "+hint+"\n" {
+				t.Errorf("%v: exit %d, stdout %q, stderr %q", args, code, out, errs)
+			}
+			if c.verb == "prompt" { // prompt has no --json form
+				continue
+			}
+			args = append([]string{"--json"}, args...)
+			out, errs, code = runSplit(t, w, "a", args...)
+			if code != 2 || errs != "" || out != `{"error":"`+c.msg+`","hint":"`+hint+`"}`+"\n" {
+				t.Errorf("%v: exit %d, stdout %q, stderr %q", args, code, out, errs)
 			}
 		}
-		for _, c := range []struct{ tool, args string }{
-			{"send", `{"address":"` + v + `","message":"hi"}`},
-			{"who", `{"prefix":"` + v + `"}`},
+		for _, c := range []struct{ tool, args, msg string }{
+			{"send", `{"address":"` + v + `","message":"hi"}`, notAddress},
+			{"who", `{"prefix":"` + v + `"}`, notPrefix},
 		} {
 			id++
 			r := s.call(t, id, c.tool, c.args)
-			b, err := json.Marshal(r)
+			sc, _ := r["structuredContent"].(map[string]any)
+			b, err := json.Marshal(r["content"])
 			if err != nil {
 				t.Fatal(err)
 			}
-			if r["isError"] != true || strings.Contains(string(b), password) {
-				t.Errorf("%s tool: %s", c.tool, b)
+			hint := "mash " + c.tool + " --help"
+			text, err := json.Marshal([]map[string]string{{"text": "error: " + c.msg + "\nhint: " + hint, "type": "text"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r["isError"] != true || len(sc) != 2 || sc["error"] != c.msg || sc["hint"] != hint || string(b) != string(text) {
+				t.Errorf("%s tool, %q: %v", c.tool, v, r)
 			}
 		}
 	}
