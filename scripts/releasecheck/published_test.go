@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -23,12 +24,14 @@ func declareRelease(t *testing.T, repo string, targets []release.Target) (build,
 	return build, checks
 }
 
-// An X that declares another asset set than this checkout (darwin amd64 too, as 0.6.4 does): its published release is
-// held to that set, while the same assets as a draft, the candidate being made, are refused.
+// An X that declares another toolchain and asset set than this checkout (darwin amd64 too, as 0.6.4 does): its published
+// release is held to those, while the same assets as a draft, the candidate being made, are refused.
 func TestAssets_onlyAPublishedReleaseIsHeldToTheAssetSetOfX(t *testing.T) {
 	for _, draft := range []bool{false, true} {
 		f := newFixture(t)
 		build, checks := declareRelease(t, f.repo, append([]release.Target{{GOOS: "darwin", GOARCH: "amd64"}}, release.Targets...))
+		const theirs = "go1.20.1"
+		write(t, f.repo, "internal/release/build.go", strings.Replace(build, release.Toolchain, theirs, 1))
 		gitT(t, f.repo, "add", "internal/release")
 		gitT(t, f.repo, "commit", "-q", "-m", "four platforms")
 		gitT(t, f.repo, "push", "-q", "origin", "main")
@@ -44,10 +47,30 @@ func TestAssets_onlyAPublishedReleaseIsHeldToTheAssetSetOfX(t *testing.T) {
 		}
 		setAssets(t, f, nil)
 		f.attachSig(t, mustSign(t, keyOfFixture(t, f), string(sumsOfFixture(t, f))), draft)
+		hashes := f.ourBuilds()
 		restore()
 		ours := len(release.Binaries())
 
+		// The assets were built above with the checkout's Go; the hook answers with those hashes and records which Go the
+		// gate asked for, so theirs is never downloaded.
+		asked := map[string]bool{}
+		f.o.build = func(_ context.Context, _, out, goos, goarch, _, _ string) (string, error) {
+			for _, kv := range release.BuildEnv(nil, goos, goarch) {
+				if v, ok := strings.CutPrefix(kv, "GOTOOLCHAIN="); ok {
+					asked[v] = true
+				}
+			}
+			return hashes[release.Binary{Program: filepath.Base(out), Target: release.Target{GOOS: goos, GOARCH: goarch}}], nil
+		}
+		want := theirs
+		if draft {
+			want = release.Toolchain
+		}
+
 		err = checkAssets(context.Background(), f.o)
+		if len(asked) != 1 || !asked[want] {
+			t.Errorf("draft=%v: built with %v, want only %s", draft, asked, want)
+		}
 		switch {
 		case !draft && err != nil:
 			t.Errorf("published: %v", err)
@@ -75,5 +98,27 @@ func TestAssets_aPublishedReleaseWithNoDeclarationsIsNotDecided(t *testing.T) {
 	f.editAssets(t, func(s string) string { return strings.Replace(s, `"isDraft":true`, `"isDraft":false`, 1) })
 	if err := checkAssets(context.Background(), f.o); exitCode(err) != 4 {
 		t.Errorf("want exit 4, got %d: %v", exitCode(err), err)
+	}
+}
+
+// The first read decides what to build with. If it fails or says nothing and the later read says published, x's
+// declarations were not used, so the gate does not decide.
+func TestAssets_aPublishedReleaseTheFirstReadMissedIsNotDecided(t *testing.T) {
+	for name, first := range map[string]string{"fails": "exit 1", "is malformed": "echo '{}'; exit 0"} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			setAssets(t, f, nil)
+			f.attachSig(t, mustSign(t, keyOfFixture(t, f), string(sumsOfFixture(t, f))), false)
+			dir := filepath.Dir(f.o.GH)
+			write(t, dir, "gh-first", "#!/bin/sh\ncase \"$*\" in *\"--json isDraft\") "+first+" ;; esac\nexec \""+f.o.GH+"\" \"$@\"\n")
+			f.o.GH = filepath.Join(dir, "gh-first")
+			if err := os.Chmod(f.o.GH, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			err := checkAssets(context.Background(), f.o)
+			if exitCode(err) != 4 || !strings.Contains(err.Error(), "run it again") {
+				t.Errorf("want exit 4, got %d: %v", exitCode(err), err)
+			}
+		})
 	}
 }

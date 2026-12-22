@@ -954,8 +954,8 @@ func checkAssetsRecord(ctx context.Context, o Options, rec *gateRecord) error {
 	if err := json.Unmarshal(b, &resp); err != nil {
 		return gateError{fmt.Errorf("could not read the release's assets: %w", err)}
 	}
-	if published && resp.IsDraft { // what we built to is for a published release only
-		return gateError{fmt.Errorf("could not decide release %s assets: the release turned back into a draft during the gate", tag)}
+	if published == resp.IsDraft { // what we built to was chosen by the first read: the two must agree (published.go)
+		return gateError{fmt.Errorf("could not decide release %s assets: the two reads of whether it is published do not agree (the first failed, or it changed during the gate); run it again", tag)}
 	}
 	// The notes: prose first, a compare link, no commit list, no placeholder; judged only above the cutover (notes.go).
 	// From 0.5.7 the body is docs/release-notes/<version>.md at X.
