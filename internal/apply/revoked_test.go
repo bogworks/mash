@@ -260,3 +260,52 @@ func TestKeyRevocationAccountWideOnOneServer(t *testing.T) {
 		t.Fatalf("%+v", got)
 	}
 }
+
+// The stored copies are collected over the full window: with the expected count the two fast replies would end the
+// lookup before the slow server whose copy revokes the key.
+func TestKeyRevocationSeesASlowCopyBehindAnExtraReply(t *testing.T) {
+	ks, fk := setup(t)
+	op, _, _ := ks.Operator()
+	_, apub, _ := ks.Account()
+	u := userKey(t)
+	ac := jwt.NewAccountClaims(apub)
+	ac.Revocations = jwt.RevocationList{}
+	ac.Revocations.Revoke(u, time.Unix(1_700_000_000, 0))
+	slow, err := ac.Encode(op)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fk.servers = ServerSet{Names: []string{"s1", "s2"}, Expected: 2}
+	w := &windowed{fake: fk, copies: []string{fk.token, fk.token, slow}}
+	got, err := KeyRevocation(context.Background(), RevokeParams{Keys: ks, Resolver: w, Servers: 2}, u)
+	if err != nil || !got.Any || got.All || got.Latest.Unix() != 1_700_000_000 {
+		t.Fatalf("%+v %v (asked %v)", got, err, w.asked)
+	}
+}
+
+// A reply that was refused may have been the copy that revokes the key.
+func TestKeyRevocationRefusesPartialRepliesWithError(t *testing.T) {
+	ks, fk := setup(t)
+	fk.servers = ServerSet{Names: []string{"s1", "s2"}, Expected: 2}
+	r := &partial{fake: fk, copies: []string{fk.token, fk.token}, err: errors.New("refused reply")}
+	_, err := KeyRevocation(context.Background(), RevokeParams{Keys: ks, Resolver: r, Servers: 2}, userKey(t))
+	if err == nil || !strings.Contains(err.Error(), "refused reply") {
+		t.Fatalf("got %v, want the refusal", err)
+	}
+}
+
+// The quick read stops at the expected number of replies; KeyRevocation waits the full window.
+func TestKeyRevocationQuickStopsAtTheExpectedReplies(t *testing.T) {
+	ks, fk := setup(t)
+	fk.servers = ServerSet{Names: []string{"s1", "s2"}, Expected: 2}
+	u := userKey(t)
+	for _, c := range []struct {
+		read func(context.Context, RevokeParams, string) (KeyRevocationTimes, error)
+		want int
+	}{{KeyRevocationQuick, 2}, {KeyRevocation, LookupFullWindow}} {
+		w := &windowed{fake: fk, copies: []string{fk.token, fk.token}}
+		if _, err := c.read(context.Background(), RevokeParams{Keys: ks, Resolver: w, Servers: 2}, u); err != nil || len(w.asked) != 1 || w.asked[0] != c.want {
+			t.Errorf("asked %v, want %d (%v)", w.asked, c.want, err)
+		}
+	}
+}
