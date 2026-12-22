@@ -136,10 +136,22 @@ func revokedInAccount(ctx context.Context, cfg config.Config, env func(string) s
 	})
 }
 
+// revRead is how long keyRevokedAt collects the stored copies of the account JWT.
+type revRead int
+
+const (
+	revReadFull  revRead = iota // over the full window
+	revReadQuick                // until the expected number of replies
+)
+
 // keyRevokedAt reports how the account JWTs of the servers revoke the user key pub: the latest and the earliest time of
-// any server's copy, and whether any or every copy does. A test replaces it.
-var keyRevokedAt = func(ctx context.Context, cfg config.Config, env func(string) string, servers int, pub string) (apply.KeyRevocationTimes, error) {
+// any server's copy, and whether any or every copy does. read is revReadFull, or revReadQuick for a caller that cannot
+// wait for the full window (apply.KeyRevocationQuick). A test replaces it.
+var keyRevokedAt = func(ctx context.Context, cfg config.Config, env func(string) string, servers int, pub string, read revRead) (apply.KeyRevocationTimes, error) {
 	return readAccountOf(ctx, cfg, env, servers, func(ctx context.Context, p apply.RevokeParams) (apply.KeyRevocationTimes, error) {
+		if read == revReadQuick {
+			return apply.KeyRevocationQuick(ctx, p, pub)
+		}
 		return apply.KeyRevocation(ctx, p, pub)
 	})
 }
