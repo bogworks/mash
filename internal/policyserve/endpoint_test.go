@@ -185,6 +185,40 @@ func decode(t *testing.T, tok string) *jwt.AccountClaims {
 	return ac
 }
 
+// sameID signs a and b in the same second until their claims IDs are equal: the ID is made from the general claims only
+// (issuer, subject, issue time), so two account records signed in one second share it. No test waits a second to tell
+// them apart.
+func sameID(t *testing.T, a, b *jwt.AccountClaims, op nkeys.KeyPair) (string, string) {
+	t.Helper()
+	for range 1000 {
+		ta, err := a.Encode(op)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tb, err := b.Encode(op)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if decode(t, ta).ID == decode(t, tb).ID {
+			if ta == tb {
+				t.Fatal("the two records are the same record")
+			}
+			return ta, tb
+		}
+	}
+	t.Fatal("two records never shared an ID")
+	return "", ""
+}
+
+// revokedTwin is w.start and a copy of it with one more revocation, both with the same claims ID.
+func (w *epWorld) revokedTwin(t *testing.T) (start, moved string) {
+	t.Helper()
+	other := decode(t, w.start)
+	u, _ := nkeys.CreateUser()
+	other.Revoke(pubOf(u))
+	return sameID(t, decode(t, w.start), other, w.op)
+}
+
 // AT-012: AddEndpoint adds exactly one scoped key and carries every other key and claim unchanged.
 func TestAddEndpointAddsOneKeyAndKeepsTheRest(t *testing.T) {
 	w := newEpWorld(t)
@@ -260,15 +294,8 @@ func TestWriteEndpointProvedOnAllServers(t *testing.T) {
 // AT-015: the account moved after it was read: nothing is pushed and the change is named.
 func TestWriteEndpointAccountMovedPushesNothing(t *testing.T) {
 	w := newEpWorld(t)
-	cl := newMemCluster(w.start, "s1")
-	other := decode(t, w.start)
-	u, _ := nkeys.CreateUser()
-	other.Revoke(pubOf(u))
-	time.Sleep(1100 * time.Millisecond) // a jti is made from the issue time (one second), so the moved record must be issued later
-	moved, err := other.Encode(w.op)
-	if err != nil {
-		t.Fatal(err)
-	}
+	start, moved := w.revokedTwin(t)
+	cl := newMemCluster(start, "s1")
 	cl.onApplied = func(n int, c *memCluster) {
 		if n == 2 { // 1 is AddEndpoint's read, 2 the compare before the push
 			c.mu.Lock()
@@ -276,7 +303,7 @@ func TestWriteEndpointAccountMovedPushesNothing(t *testing.T) {
 			c.mu.Unlock()
 		}
 	}
-	_, err = policyapply.WriteEndpoint(context.Background(), w.input(cl, w.issuer(cl)))
+	_, err := policyapply.WriteEndpoint(context.Background(), w.input(cl, w.issuer(cl)))
 	if err == nil || !strings.Contains(err.Error(), "revocations") || !strings.Contains(err.Error(), "nothing was pushed") {
 		t.Fatalf("err = %v", err)
 	}
@@ -304,18 +331,11 @@ func (c movingServers) Servers(ctx context.Context) (apply.ServerSet, error) {
 // for replies) is seen, and nothing is pushed over it.
 func TestWriteEndpointAccountMovedDuringServerDiscoveryPushesNothing(t *testing.T) {
 	w := newEpWorld(t)
-	cl := newMemCluster(w.start, "s1")
-	other := decode(t, w.start)
-	u, _ := nkeys.CreateUser()
-	other.Revoke(pubOf(u))
-	time.Sleep(1100 * time.Millisecond) // a later issue time gives the moved record another jti
-	moved, err := other.Encode(w.op)
-	if err != nil {
-		t.Fatal(err)
-	}
+	start, moved := w.revokedTwin(t)
+	cl := newMemCluster(start, "s1")
 	in := w.input(cl, w.issuer(cl))
 	in.Cluster = movingServers{memCluster: cl, moved: moved}
-	_, err = policyapply.WriteEndpoint(context.Background(), in)
+	_, err := policyapply.WriteEndpoint(context.Background(), in)
 	if err == nil || !strings.Contains(err.Error(), "nothing was pushed") {
 		t.Errorf("err = %v", err)
 	}

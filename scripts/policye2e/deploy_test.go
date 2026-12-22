@@ -16,6 +16,9 @@ import (
 	"time"
 
 	"github.com/nats-io/jwt/v2"
+
+	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/ctlkeys"
 )
 
 // The setup of the addendum: owner acme with groups dev and ops, and a second owner globex in the same account.
@@ -59,6 +62,22 @@ type deployment struct {
 
 func (d *deployment) adminEnv() []string {
 	return []string{"PATH=" + cfg.Bin + ":" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME"), "MASH_CONFIG_DIR=" + d.mash, "MASH_STATE_DIR=" + d.mash + "-state"}
+}
+
+// keyDir is the key folder that the administrator's mashctl uses (c is loadConfig's).
+func (d *deployment) keyDir(c config.Config) (string, error) {
+	env := map[string]string{}
+	for _, kv := range d.adminEnv() {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			env[k] = v
+		}
+	}
+	return ctlkeys.DirFor(c, func(k string) string { // the child inherits this process's environment, the list overrides it
+		if v, ok := env[k]; ok {
+			return v
+		}
+		return os.Getenv(k)
+	})
 }
 
 // admin runs a command of the administrator on this host.
@@ -240,4 +259,18 @@ func credsClaims(raw []byte) (*jwt.UserClaims, error) {
 		return nil, err
 	}
 	return jwt.DecodeUserClaims(tok)
+}
+
+// The child inherits this process's environment, so a MASH_KEYS_DIR set here moves its key folder.
+func TestKeyDirFollowsAdminEnvironment(t *testing.T) {
+	want := t.TempDir()
+	t.Setenv("MASH_KEYS_DIR", want)
+	d := &deployment{mash: t.TempDir()}
+	c, err := d.loadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := d.keyDir(c); err != nil || got != want {
+		t.Fatalf("key folder %q, %v; want %q", got, err, want)
+	}
 }

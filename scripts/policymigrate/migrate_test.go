@@ -115,12 +115,17 @@ type fakeAccount struct {
 
 func (f *fakeAccount) Limits(context.Context) ([]listset.ServerLimits, error) { return f.limits, nil }
 
-func (f *fakeAccount) Claims(context.Context) ([]*jwt.AccountClaims, error) {
-	var out []*jwt.AccountClaims
+func (f *fakeAccount) Tokens(context.Context) ([]string, error) {
 	toks := append([]string(nil), f.held...)
 	for len(toks) < f.servers {
 		toks = append(toks, f.token)
 	}
+	return toks, nil
+}
+
+func (f *fakeAccount) Claims(ctx context.Context) ([]*jwt.AccountClaims, error) {
+	var out []*jwt.AccountClaims
+	toks, _ := f.Tokens(ctx)
 	for _, t := range toks {
 		ac, err := jwt.DecodeAccountClaims(t)
 		if err != nil {
@@ -755,6 +760,41 @@ func TestKeysSplitNeitherBaseNorTargetIsRefused(t *testing.T) {
 	f.acct.failAt = 0
 	if err := f.keyStep(); err == nil {
 		t.Fatal("a split that is neither base nor target must be refused")
+	}
+	if f.acct.writes != 1 {
+		t.Errorf("writes = %d, want 1 (nothing pushed on the refused retry)", f.acct.writes)
+	}
+}
+
+// A record signed in the same second as the base shares its claims ID. It is still another record: the kept record is
+// never pushed over it.
+func TestKeysSplitWithTheBaseIDIsRefused(t *testing.T) {
+	f := newFixture(t)
+	base, _ := jwt.DecodeAccountClaims(f.acct.token)
+	moved, _ := jwt.DecodeAccountClaims(f.acct.token)
+	u, _ := nkeys.CreateUser()
+	up, _ := u.PublicKey()
+	moved.Revoke(up)
+	var other string
+	for range 1000 {
+		a, _ := base.Encode(f.acct.op)
+		b, _ := moved.Encode(f.acct.op)
+		ca, _ := jwt.DecodeAccountClaims(a)
+		cb, _ := jwt.DecodeAccountClaims(b)
+		if ca.ID == cb.ID {
+			f.acct.token, other = a, b
+			break
+		}
+	}
+	if other == "" {
+		t.Fatal("two records never shared an ID")
+	}
+	f.acct.failAt = 1
+	_ = f.keyStep()
+	f.acct.held[1] = other
+	f.acct.failAt = 0
+	if err := f.keyStep(); err == nil {
+		t.Fatal("a record with the base's ID and another revocation must be refused")
 	}
 	if f.acct.writes != 1 {
 		t.Errorf("writes = %d, want 1 (nothing pushed on the refused retry)", f.acct.writes)

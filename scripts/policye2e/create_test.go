@@ -16,8 +16,6 @@ import (
 	"time"
 
 	"github.com/nats-io/jwt/v2"
-
-	"github.com/bogworks/mash/internal/ctlkeys"
 )
 
 const (
@@ -154,7 +152,7 @@ func TestE2ECreateUnderPolicy(t *testing.T) {
 	credsFile := filepath.Join(d.mash, gus+".creds")
 
 	// 2. without the operator key.
-	keyDir, err := ctlkeys.DirFor(v.cfg, func(string) string { return "" }) // mashctl runs with only MASH_CONFIG_DIR set
+	keyDir, err := d.keyDir(v.cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

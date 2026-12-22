@@ -45,6 +45,9 @@ type WriteEndpointInput struct {
 	// against the servers or pushed. An error stops the write with nothing pushed (the engine uses it to refuse a
 	// record that the ledger could not store).
 	BeforePush func(tok string) error
+	// BeforeCompare, if set, is called once the servers are known and before the compare that precedes the push (the
+	// engine checks that it still holds the ledger lock). An error stops the write with nothing pushed.
+	BeforeCompare func(ctx context.Context) error
 }
 
 // EndpointSizeError is the refusal of a signed account record over a server's limit. Nothing was pushed.
@@ -142,13 +145,18 @@ func WriteEndpoint(ctx context.Context, in WriteEndpointInput) (EndpointWritten,
 	if !set.Complete(in.Servers) {
 		return EndpointWritten{}, fmt.Errorf("%s (nothing was pushed)", set.Why(in.Servers))
 	}
+	if in.BeforeCompare != nil {
+		if err := in.BeforeCompare(ctx); err != nil {
+			return EndpointWritten{}, fmt.Errorf("%w (nothing was pushed)", err)
+		}
+	}
 	from := in.Issuer.SignedFrom()
 	now, err := in.Issuer.AppliedNow(ctx)
 	if err != nil {
 		return EndpointWritten{}, fmt.Errorf("read the account record again before the push: %w (nothing was pushed)", err)
 	}
 	if now != from {
-		msg := fmt.Sprintf("the account record changed after the plan was made (built from %s, the servers apply %s now)", apply.ShortJTI(from), apply.ShortJTI(now))
+		msg := fmt.Sprintf("the account record changed after the plan was made (built from %s, the servers apply %s now)", recordID(from), recordID(now))
 		if cn, ok := in.Issuer.(ChangeNamer); ok {
 			if parts, err := cn.Changes(ctx); err == nil && len(parts) > 0 {
 				msg += ": " + strings.Join(parts, ", ") + " changed"

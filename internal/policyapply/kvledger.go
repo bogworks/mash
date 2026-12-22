@@ -772,6 +772,9 @@ func (l *KVLedger) fenceLease(ctx context.Context) error {
 	return l.checkLease(ctx)
 }
 
+// CheckLease implements ReceivedLedger: ErrLeaseLost unless this ledger holds the lease now.
+func (l *KVLedger) CheckLease(ctx context.Context) error { return l.fenceLease(ctx) }
+
 // CompareAndCommit implements Ledger. It stores no JWT or list set and clears those of the generation it replaces
 // (see CompareAndCommitDetail). It first checks that the lease is still this ledger's (ErrLeaseLost), then
 // commits at the revision it read, and only if the generation in force is still base; a lost compare-and-set is read

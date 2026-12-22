@@ -12,7 +12,6 @@ import (
 
 	"github.com/nats-io/nkeys"
 
-	"github.com/bogworks/mash/internal/ctlkeys"
 	"github.com/bogworks/mash/internal/listset"
 )
 
@@ -87,19 +86,7 @@ func TestE2EMisSignedWrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// the key folder mashctl uses: its own environment decides (MASH_KEYS_DIR when the administrator's env sets it)
-	adminEnv := map[string]string{}
-	for _, kv := range d.adminEnv() {
-		if k, v, ok := strings.Cut(kv, "="); ok {
-			adminEnv[k] = v
-		}
-	}
-	keyDir, err := ctlkeys.DirFor(c, func(k string) string { // the child inherits this process's environment, the list overrides it
-		if v, ok := adminEnv[k]; ok {
-			return v
-		}
-		return os.Getenv(k)
-	})
+	keyDir, err := d.keyDir(c)
 	if err != nil {
 		t.Fatal(err)
 	}
