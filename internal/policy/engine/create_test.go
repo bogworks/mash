@@ -212,9 +212,8 @@ func newCreateWorldWith(t *testing.T, withReceived bool, endpoints []string, ser
 	w.agreed = w.accountToken(t, 0)
 	w.adder = &fakeAdder{tok: w.agreed, done: true}
 	w.cl = newFakeCluster(w.agreed, servers...)
-	list := slices.Clone(endpoints)
 	w.d = createDeps{Ledger: w.ledger, Keys: w.keys, Adder: w.adder, Cluster: w.cl, Owner: "acme", Account: acctPub, Trust: trust,
-		Servers: len(servers), List: func(context.Context) ([]string, error) { return list, nil }}
+		Servers: len(servers)}
 	return w
 }
 

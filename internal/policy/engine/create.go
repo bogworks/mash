@@ -84,7 +84,6 @@ const keyLockWait = 5 * time.Second
 // createDeps are the parts createEndpoint needs, so that it runs without servers in a test.
 type createDeps struct {
 	Ledger  policyapply.ReceivedLedger
-	List    func(ctx context.Context) ([]string, error) // the owner's endpoint addresses, flat
 	Keys    createKeys
 	Adder   policyapply.EndpointAdder
 	Cluster policyapply.Cluster
@@ -113,7 +112,6 @@ func (s *Session) CreateEndpoint(ctx context.Context, addr string, gen uint64, f
 	return createEndpoint(ctx, createDeps{
 		Ledger: s.ledger, Keys: s.ks, Adder: s.iss, Cluster: s.cl, Owner: s.cfg.Owner, Account: s.account,
 		Trust: s.trust, Limits: s.limits, Servers: s.servers, URLs: s.urls,
-		List: s.listed,
 	}, addr, gen, finish)
 }
 
@@ -176,22 +174,15 @@ func createEndpoint(ctx context.Context, d createDeps, sender string, gen uint64
 	if err != nil {
 		return CreateEndpointResult{}, fmt.Errorf("compile the list set in force (generation %d): %w", gen, err)
 	}
-	listed, err := d.List(ctx)
-	if err != nil {
-		return CreateEndpointResult{}, fmt.Errorf("cannot read the endpoints: %w", err)
-	}
-
-	// An endpoint in force that the directory does not list keeps its template: a create changes no other endpoint.
+	// A rerun: the template is already in force (the write was proved and the record replaced, and only the credential
+	// is left). Otherwise the endpoint joins the endpoints in force, and no other: one that only the directory lists has
+	// no scoped key here, so it stays as it is until the next apply.
+	var others []string
 	for _, e := range inC.Endpoints {
-		if !slices.Contains(listed, e.Sender) {
-			listed = append(listed, e.Sender)
+		if e.Sender != sender {
+			others = append(others, e.Sender)
 		}
 	}
-
-	// A rerun: the template is already in force (the write was proved and the record replaced, and only the credential
-	// is left). Otherwise the endpoint joins; a directory record of this address, made by an earlier run, is the same
-	// endpoint and is not a second one.
-	others := slices.DeleteFunc(slices.Clone(listed), func(e string) bool { return e == sender })
 	var (
 		tpl     listset.EndpointTemplate
 		next    *listset.Compiled

@@ -130,10 +130,9 @@ func TestCreateEndpointHoldsTheKeyStoreLockAcrossTheWrite(t *testing.T) {
 	}
 }
 
-// An endpoint in force that the directory does not list keeps its template.
+// An endpoint in force keeps its template, whether or not the directory still lists it: a create reads no directory.
 func TestCreateEndpointKeepsAnUnlistedEndpointInForce(t *testing.T) {
 	w := newCreateWorldWith(t, true, []string{"acme.dev.a", "acme.dev.d", "acme.ops.b"}, "s1")
-	w.d.List = func(context.Context) ([]string, error) { return []string{"acme.dev.a", "acme.ops.b"}, nil }
 	if _, err := createEndpoint(context.Background(), w.d, "acme.dev.c", w.rec.Generation, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -204,5 +203,41 @@ func TestCreateEndpointSaysWhenTheWriteMayHaveReachedAServer(t *testing.T) {
 	_, err = createEndpoint(context.Background(), w.d, "acme.dev.c", w.rec.Generation+1, nil)
 	if errors.As(err, &me) {
 		t.Fatalf("nothing was pushed: %v", err)
+	}
+}
+
+// A create lowers no endpoint but the ones in force and the new one: one that only the directory lists (created with
+// the policy switch off) has no scoped key, so it must not be committed. The next apply of the file is what adds it.
+func TestCreateEndpointLeavesADirectoryOnlyEndpointToApply(t *testing.T) {
+	ctx := context.Background()
+	w := newCreateWorld(t, true)
+	listing := []string{"acme.dev.a", "acme.ops.b", "acme.dev.d"}
+	if _, err := createEndpoint(ctx, w.d, "acme.dev.c", w.rec.Generation, nil); err != nil {
+		t.Fatal(err)
+	}
+	gf, err := listset.DecodeGroups(w.rcv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls, err := listset.Lower(gf, append(slices.Clone(listing), "acme.dev.c"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The apply stops where it opens its witnesses: it has a change to push by then.
+	reached := errors.New("changed")
+	var added []string
+	st, err := policyapply.Apply(ctx, policyapply.ApplyRequest{ListSet: ls, Received: w.rcv}, policyapply.ApplyDeps{
+		Ledger: w.ledger, Cluster: w.cl, Account: w.acct, Trust: w.d.Trust,
+		OpenWitnesses: func(_ context.Context, prev, target *listset.Compiled, _ policyapply.Expect) (policyapply.Witnesses, error) {
+			for _, e := range target.Endpoints {
+				if !slices.ContainsFunc(prev.Endpoints, func(p listset.EndpointTemplate) bool { return p.Sender == e.Sender }) {
+					added = append(added, e.Sender)
+				}
+			}
+			return nil, reached
+		},
+	})
+	if !errors.Is(err, reached) || !slices.Equal(added, []string{"acme.dev.d"}) {
+		t.Fatalf("apply: state %q, err %v, added %v", st.State, err, added)
 	}
 }

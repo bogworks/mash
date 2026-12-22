@@ -42,9 +42,14 @@ var ErrGenerationMoved = errors.New("the generation in force moved during the ru
 type GenerationMovedError struct {
 	// InForce is the generation that is in force now.
 	InForce uint64
+	// Rewritten is true when the generation is the same and its list set is not: an endpoint create changed it.
+	Rewritten bool
 }
 
 func (e *GenerationMovedError) Error() string {
+	if e.Rewritten {
+		return fmt.Sprintf("generation %d changed during this run: nothing was applied", e.InForce)
+	}
 	return fmt.Sprintf("generation %d was applied by another run: nothing was applied", e.InForce)
 }
 
@@ -265,6 +270,10 @@ func Apply(ctx context.Context, req ApplyRequest, deps ApplyDeps) (Status, error
 		}
 		if now.Generation != cur.Generation {
 			return Status{}, &GenerationMovedError{InForce: now.Generation}
+		}
+		// An endpoint create replaces the list set at the same generation: the file may no longer match it.
+		if now.Signed != cur.Signed {
+			return Status{}, &GenerationMovedError{InForce: now.Generation, Rewritten: true}
 		}
 		st, err := proveInForce(ctx, req, deps, now)
 		if err == nil {
