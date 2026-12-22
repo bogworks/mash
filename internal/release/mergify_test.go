@@ -33,8 +33,7 @@ type mergify struct {
 		Actions    map[string]map[string]any `yaml:"actions"`
 	} `yaml:"pull_request_rules"`
 	MergeQueue struct {
-		Mode              string `yaml:"mode"`
-		MaxParallelChecks int    `yaml:"max_parallel_checks"`
+		MaxParallelChecks int `yaml:"max_parallel_checks"`
 	} `yaml:"merge_queue"`
 	MergeProtections []struct {
 		Name              string `yaml:"name"`
@@ -154,12 +153,57 @@ func TestMergify_waitsOnlyForChecksThatExist(t *testing.T) {
 	if strings.Join(q.MergeConditions, "|") != "check-success = "+actionsApp+"pr-check|check-success = "+actionsApp+"lint|check-success = "+actionsApp+"changelog-notes" {
 		t.Errorf("merge_conditions = %v, want @github-actions/pr-check, @github-actions/lint and @github-actions/changelog-notes on the queue branch's run", q.MergeConditions)
 	}
-	if q.MergeMethod != "fast-forward" || m.MergeQueue.Mode != "serial" || m.MergeQueue.MaxParallelChecks != 1 {
-		t.Errorf("main must only move to a tested commit: merge_method %q, mode %q, max_parallel_checks %d",
-			q.MergeMethod, m.MergeQueue.Mode, m.MergeQueue.MaxParallelChecks)
+	if q.MergeMethod != "fast-forward" || m.MergeQueue.MaxParallelChecks != 1 {
+		t.Errorf("main must only move to a tested commit: merge_method %q, max_parallel_checks %d",
+			q.MergeMethod, m.MergeQueue.MaxParallelChecks)
+	}
+	b, err := os.ReadFile("../../.mergify.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := serialQueue(b); err != nil {
+		t.Errorf("main must only move to a tested commit: .mergify.yml: %v", err)
 	}
 	if !strings.Contains(strings.Join(m.Protections.AutoMerge, "\n"), "label != hold") {
 		t.Error("auto_merge_conditions must honour the hold label")
+	}
+}
+
+// serialQueue fails unless the config leaves the merge queue serial: merge_queue.mode is absent (serial is the default)
+// or "serial", and no scopes are configured, which a queue with no mode would follow instead
+// (https://docs.mergify.com/merge-queue/queue-modes/).
+func serialQueue(config []byte) error {
+	var c map[string]any
+	if err := yaml.Unmarshal(config, &c); err != nil {
+		return err
+	}
+	mq, _ := c["merge_queue"].(map[string]any)
+	if mode, set := mq["mode"]; set && mode != "serial" {
+		return fmt.Errorf("merge_queue.mode is %v, want absent or serial", mode)
+	}
+	if _, set := c["scopes"]; set {
+		return fmt.Errorf("scopes is configured")
+	}
+	if _, set := mq["scopes"]; set {
+		return fmt.Errorf("merge_queue.scopes is configured")
+	}
+	return nil
+}
+
+func TestMergify_serialQueue(t *testing.T) {
+	for _, c := range []struct {
+		name, config string
+		ok           bool
+	}{
+		{"no mode", "merge_queue:\n  max_parallel_checks: 1\n", true},
+		{"mode serial", "merge_queue:\n  mode: serial\n", true},
+		{"mode parallel", "merge_queue:\n  mode: parallel\n", false},
+		{"top-level scopes", "scopes:\n  source:\n    manual:\nmerge_queue:\n  max_parallel_checks: 1\n", false},
+		{"merge_queue scopes", "merge_queue:\n  scopes: [a]\n", false},
+	} {
+		if err := serialQueue([]byte(c.config)); (err == nil) != c.ok {
+			t.Errorf("%s: serialQueue = %v, want ok %v", c.name, err, c.ok)
+		}
 	}
 }
 
