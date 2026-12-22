@@ -15,6 +15,7 @@ import (
 
 	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/echo"
 	"github.com/bogworks/mash/internal/listset"
 	"github.com/bogworks/mash/internal/policy/engine"
 	"github.com/bogworks/mash/internal/policyapply"
@@ -113,7 +114,7 @@ func runPolicyApply(args []string, g cliframe.Global, env func(string) string, l
 			}
 			n, err := strconv.ParseUint(val, 10, 64)
 			if err != nil {
-				return cliframe.Report(stdout, stderr, cliframe.Usagef("--expect-generation takes a generation number, not %q", config.Clean(val)).WithHint("mashctl policy apply FILE --expect-generation 1"), jsonOut)
+				return cliframe.Report(stdout, stderr, cliframe.Usagef("--expect-generation takes a generation number, not %s", echo.Quote(val)).WithHint("mashctl policy apply FILE --expect-generation 1"), jsonOut)
 			}
 			expect = &n
 		case strings.HasPrefix(a, "-") && a != "-":
@@ -149,7 +150,7 @@ func runPolicyApply(args []string, g cliframe.Global, env func(string) string, l
 			if errors.As(err, &pe) {
 				err = pe.Err
 			}
-			return nil, cliframe.Failf("cannot read %s: %s", config.Clean(file), err)
+			return nil, cliframe.Failf("cannot read %s: %s", echo.Path(config.Clean(file)), echo.PathError(file, err))
 		}
 		return src, nil
 	}
@@ -179,18 +180,18 @@ func runPolicyApply(args []string, g cliframe.Global, env func(string) string, l
 		defer st.close()
 		ap.state = st
 		if inForce := st.res.Header.InForceGeneration; inForce != *expect {
-			v := &applyView{file: file, clean: config.Clean(file), jsonOut: jsonOut, was: inForce, stdout: stdout, stderr: stderr}
+			v := &applyView{file: file, clean: echo.Path(config.Clean(file)), jsonOut: jsonOut, was: inForce, stdout: stdout, stderr: stderr}
 			return v.outcome(policyapply.Status{}, &policyapply.ExpectGenerationError{Expected: *expect, InForce: inForce}, ap, expect, nil)
 		}
 		if src, err = readFile(); err != nil {
 			return cliframe.Report(stdout, stderr, err, jsonOut)
 		}
 	}
-	res, low := policycheck.Lowered(src, policycheck.Options{File: file, Owner: cfg.Owner})
+	res, low := policycheck.Lowered(src, policycheck.Options{File: echo.Path(file), Owner: cfg.Owner})
 	if !res.Valid() || low == nil {
 		// Nothing was asked of any server: the diagnostics are check's, in its form.
 		if jsonOut {
-			out := applyInvalidJSON{Outcome: outcomeRefused, policyCheckJSON: policyCheckJSON{File: file, Errors: res.Errors,
+			out := applyInvalidJSON{Outcome: outcomeRefused, policyCheckJSON: policyCheckJSON{File: echo.Path(file), Errors: res.Errors,
 				Warnings: res.Warnings, Diagnostics: []policycheck.Diag{}}}
 			for _, d := range res.Diags {
 				if d.Severity != policycheck.Info || detail {
@@ -210,7 +211,7 @@ func runPolicyApply(args []string, g cliframe.Global, env func(string) string, l
 	if code := planServers(file, res, low, g, env, lookup, stdout, stderr, ap); code != planGoOn {
 		return code
 	}
-	v := &applyView{file: file, clean: config.Clean(file), jsonOut: jsonOut, was: ap.inForceGen, next: ap.next, loc: ap.loc, block: block,
+	v := &applyView{file: file, clean: echo.Path(config.Clean(file)), jsonOut: jsonOut, was: ap.inForceGen, next: ap.next, loc: ap.loc, block: block,
 		warnings: ap.warnings, unchanged: !ap.different, stdout: stdout, stderr: stderr}
 
 	// A run that finishes a pending generation does not stop on the cutoff again (REQ-008): the stop was met when the
@@ -271,7 +272,7 @@ func cutoffsJSON(cuts []policycutoff.Cut) []planCutoff {
 }
 
 func (v *applyView) base(outcome string, gen uint64, msg string) policyApplyJSON {
-	return policyApplyJSON{File: v.file, Outcome: outcome, Generation: gen, WasGeneration: v.was, Servers: []applyServerJSON{},
+	return policyApplyJSON{File: echo.Path(v.file), Outcome: outcome, Generation: gen, WasGeneration: v.was, Servers: []applyServerJSON{},
 		CutOff: []planCutoff{}, Refusals: []listset.Refusal{}, Failing: []policyapply.Failure{},
 		Warnings: append([]string{}, v.warnings...), Message: msg}
 }
@@ -479,7 +480,7 @@ func (v *applyView) outcome(st policyapply.Status, aerr error, ap *applyRun, exp
 		if v.jsonOut {
 			pj := ap.planJSON
 			if pj == nil {
-				pj = &policyPlanServersJSON{File: v.file}
+				pj = &policyPlanServersJSON{File: echo.Path(v.file)}
 			}
 			writeJSON(v.stdout, struct {
 				Outcome string `json:"outcome"`

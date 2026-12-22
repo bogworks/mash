@@ -540,7 +540,7 @@ func OpenClientWith(ctx context.Context, cfg config.Config, opts ClientOptions) 
 		nats.ReconnectHandler(func(*nats.Conn) { call(nil) }),
 	)...)
 	if err != nil {
-		return nil, fmt.Errorf("mash: connect %s: %w", config.RedactURL(cfg.URL), config.RedactErr(natsauth.TLSHint(err), cfg.URL))
+		return nil, fmt.Errorf("mash: connect %s: %w", config.ShownURL(cfg.URL), config.RedactErr(natsauth.TLSHint(err), cfg.URL))
 	}
 	refs.flush = nc.FlushWithContext
 	refs.publish = func(_ context.Context, subject string) error { return nc.Publish(subject, nil) }

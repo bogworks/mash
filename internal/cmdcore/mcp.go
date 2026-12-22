@@ -204,7 +204,11 @@ func decodeArgs[P any](fields []field, args json.RawMessage, p *P) error {
 	}
 	if len(unknown) > 0 {
 		sort.Strings(unknown)
-		return cliframe.Usagef("unknown argument %s", unknown[0]).WithHint("the arguments are " + strings.Join(names, ", "))
+		msg := "unknown argument"
+		if v, ok := Echo(unknown[0]); ok {
+			msg += " " + v
+		}
+		return cliframe.Usagef("%s", msg).WithHint("the arguments are " + strings.Join(names, ", "))
 	}
 	for _, f := range fields {
 		if f.json == "" || f.json == "-" {

@@ -188,7 +188,7 @@ func OpenAdminWith(prog string, cfg config.Config, extra ...nats.Option) (*madmi
 	nc, err := nats.Connect(cfg.URL, append(append(append(natsauth.TLSOptions(cfg.TLSCA, cfg.TLSCert, cfg.TLSKey), tlsReq...), natsauth.UserCredentials(cfg.AdminCreds), nats.Name(prog)), extra...)...)
 	if err != nil {
 		return nil, nil, nil, &ConnectError{Local: natsauth.CheckTLSFiles(cfg.TLSCA, cfg.TLSCert, cfg.TLSKey),
-			err: fmt.Errorf(pfx+": connect %s: %w", config.RedactURL(cfg.URL), config.RedactErr(natsauth.NoServersHint(natsauth.TLSHint(err)), cfg.URL))}
+			err: fmt.Errorf(pfx+": connect %s: %w", config.ShownURL(cfg.URL), config.RedactErr(natsauth.NoServersHint(natsauth.TLSHint(err)), cfg.URL))}
 	}
 	a, err := madmin.New(nc, cfg.Owner)
 	if err != nil {
