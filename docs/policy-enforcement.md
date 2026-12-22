@@ -290,6 +290,14 @@ Endpoints under a policy:
 | `endpoint delete` | key removed, credential revoked | stops, changes nothing |
 | Credential after delete | stops working at once | not revoked: still works |
 
+A hosted provider runs the NATS server as well as holding the operator key.
+The `mash` program that a session runs is the same in both modes; the modes
+differ in what `mashctl`, the administrator's tool, can do. `mashctl` cannot
+set up a hosted account today, because `mashctl init` needs the operator key
+(see [Synadia Cloud](synadia.md)). A hosted customer also has no system user,
+so `mashctl` can neither push an account record to the servers nor ask them
+which one they applied.
+
 In hosted mode mashctl cannot write a revocation, and credentials carry no
 expiry. So without the operator key `mashctl endpoint delete` stops, exits 1
 and removes nothing, and says the key is still valid: revoking a hosted
