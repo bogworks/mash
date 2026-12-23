@@ -275,7 +275,9 @@ go run github.com/bogworks/mash/scripts/signrecords@v0.6.6 -address acme.dev.des
 
 The endpoint keeps its credentials, its mail and its state: a suspended one stays suspended. The note, role, host, labels, description and capabilities are empty afterwards; set them again with `mashctl endpoint set`.
 
-**One endpoint stops every run.** Someone who holds an endpoint's credentials can damage records again and again, and the script writes nothing while one is damaged. Then sign the endpoints one by one with `-address`, the one that does the damage too, and delete that one with `mashctl endpoint delete`.
+A run without `-address` names a damaged record, leaves it as it is, signs the others and exits 1.
+
+**One endpoint stops every run.** Someone who holds an endpoint's credentials can put another key into a record that is not signed yet, again and again, and the script writes nothing while a record names another key than its credential. Then sign the endpoints one by one with `-address`, the one that does the damage too, and delete that one with `mashctl endpoint delete`.
 
 ## Removing an endpoint
 
