@@ -48,6 +48,7 @@ type epInput struct {
 	after    uint64
 	afterSet bool
 	edit     metaEdit
+	wait     time.Duration
 }
 
 // epRuntime is what a command's body works with.

@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/bogworks/mash/internal/echo"
 	"github.com/bogworks/mash/internal/features"
 	"github.com/bogworks/mash/internal/namerule"
 	"github.com/bogworks/mash/internal/sap"
@@ -320,7 +321,7 @@ func SkipEncryptionFrom(lookup Lookup) (bool, error) {
 	case "1":
 		return true, nil
 	}
-	return false, &SkipEncryptionError{msg: fmt.Sprintf("%s=%q is not 1 (set it to 1 to turn encryption off, or unset it)", SkipEncryptionEnv, v), hint: "set " + SkipEncryptionEnv + "=1 or unset it"}
+	return false, &SkipEncryptionError{msg: fmt.Sprintf("%s=%s is not 1 (set it to 1 to turn encryption off, or unset it)", SkipEncryptionEnv, echo.Quote(v)), hint: "set " + SkipEncryptionEnv + "=1 or unset it"}
 }
 
 // WarnSkipEncryption prints SkipEncryptionWarning to stderr when SkipEncryptionEnv is on. A command calls it once,
@@ -645,6 +646,12 @@ func loadPicking(lookup Lookup, home string, autoPick bool) (Config, error) {
 	switch {
 	case endpoint != "":
 		if a, err := sap.ParseAddress(endpoint); err != nil {
+			if fl, ok := lookup(FlagSourcePrefix + endpointSetting); ok && fl != "" {
+				endpointSetting = fl
+			}
+			if !echo.OK(endpoint) { // the parser quotes what it rejects, a secret with it
+				err = errors.New("not an endpoint address: write owner.group.name (the value is not shown)")
+			}
 			endpointErr = fmt.Errorf("mash: %s: %w", endpointSetting, err)
 		} else {
 			c.Owner, c.Group, c.Name = a.Owner, a.Group, a.Instance
@@ -660,7 +667,11 @@ func loadPicking(lookup Lookup, home string, autoPick bool) (Config, error) {
 		case 1:
 			autoPicked = true
 			if a, err := sap.ParseAddress(found[0]); err != nil {
-				endpointErr = fmt.Errorf("mash: the installed endpoint %s: %w", found[0], err)
+				if !echo.OK(found[0]) {
+					endpointErr = errors.New("mash: the installed endpoint is not an endpoint address (the value is not shown)")
+				} else {
+					endpointErr = fmt.Errorf("mash: the installed endpoint %s: %w", found[0], err)
+				}
 			} else {
 				c.Owner, c.Group, c.Name = a.Owner, a.Group, a.Instance
 			}
@@ -681,7 +692,7 @@ func loadPicking(lookup Lookup, home string, autoPick bool) (Config, error) {
 		if v := env(p.key); v != "" {
 			n, err := strconv.Atoi(v)
 			if err != nil || n < 0 {
-				return c, fmt.Errorf("mash: %s=%q is not a non-negative integer", p.key, v)
+				return c, fmt.Errorf("mash: %s=%s is not a non-negative integer", p.key, echo.Quote(v))
 			}
 			*p.dst = n
 		}
@@ -695,7 +706,7 @@ func loadPicking(lookup Lookup, home string, autoPick bool) (Config, error) {
 	case "0", "false":
 		c.SpoolFromStart = false
 	default:
-		return c, fmt.Errorf("mash: MASH_SPOOL_FROM_START=%q is not 1, true, 0 or false", v)
+		return c, fmt.Errorf("mash: MASH_SPOOL_FROM_START=%s is not 1, true, 0 or false", echo.Quote(v))
 	}
 
 	// Only "1" and "true" turn it on and "0" and "false" off: a typo must not silently keep mail on the channel path.
@@ -706,7 +717,7 @@ func loadPicking(lookup Lookup, home string, autoPick bool) (Config, error) {
 	case "0", "false":
 		c.SpoolRequired = false
 	default:
-		return c, fmt.Errorf("mash: MASH_SPOOL_REQUIRED=%q is not 1, true, 0 or false", v)
+		return c, fmt.Errorf("mash: MASH_SPOOL_REQUIRED=%s is not 1, true, 0 or false", echo.Quote(v))
 	}
 
 	switch v := env("MASH_ACCEPT_UNVERIFIED"); v {
@@ -716,7 +727,7 @@ func loadPicking(lookup Lookup, home string, autoPick bool) (Config, error) {
 	case "0", "false":
 		c.AcceptUnverified = false
 	default:
-		return c, fmt.Errorf("mash: MASH_ACCEPT_UNVERIFIED=%q is not 1, true, 0 or false", v)
+		return c, fmt.Errorf("mash: MASH_ACCEPT_UNVERIFIED=%s is not 1, true, 0 or false", echo.Quote(v))
 	}
 
 	c.SkipEncryption = skip
@@ -874,7 +885,7 @@ func validLaunchToken(t string) bool {
 func idleWake(v string) (time.Duration, error) {
 	d, err := time.ParseDuration(v)
 	if err != nil || d < 5*time.Second || d > 30*time.Minute {
-		return 0, fmt.Errorf("%q is not a duration from 5s to 30m (for example \"45s\" or \"2m\")", v)
+		return 0, fmt.Errorf("%s is not a duration from 5s to 30m (for example \"45s\" or \"2m\")", echo.Quote(v))
 	}
 	return d, nil
 }
@@ -886,7 +897,7 @@ const DefaultRelayWindow = 60 * time.Second
 func relayWindow(v string) (time.Duration, error) {
 	d, err := time.ParseDuration(v)
 	if err != nil || d < time.Second || d > time.Hour {
-		return 0, fmt.Errorf("%q is not a duration from 1s to 1h (for example \"60s\" or \"5m\")", v)
+		return 0, fmt.Errorf("%s is not a duration from 1s to 1h (for example \"60s\" or \"5m\")", echo.Quote(v))
 	}
 	return d, nil
 }
@@ -895,7 +906,7 @@ func relayWindow(v string) (time.Duration, error) {
 func positiveDuration(v string) (time.Duration, error) {
 	d, err := time.ParseDuration(v)
 	if err != nil || d <= 0 {
-		return 0, fmt.Errorf("%q is not a duration above zero (for example \"20s\" or \"1m\")", v)
+		return 0, fmt.Errorf("%s is not a duration above zero (for example \"20s\" or \"1m\")", echo.Quote(v))
 	}
 	return d, nil
 }
@@ -965,7 +976,7 @@ func (c *Config) loadNameRule(lookup Lookup, f file, dir, home string) error {
 			required = true
 		case "false":
 		default:
-			return fmt.Errorf("mash: MASH_NAME_RULE_REQUIRED=%q is not true or false", v)
+			return fmt.Errorf("mash: MASH_NAME_RULE_REQUIRED=%s is not true or false", echo.Quote(v))
 		}
 	} else {
 		var err error
@@ -1047,6 +1058,9 @@ func (c *Config) loadWakeAge(f file, env func(string) string) error {
 		case raw == "0":
 			age = "0"
 		default:
+			if !echo.OK(raw) {
+				raw = echo.Hidden
+			}
 			return fmt.Errorf("mash: %s %s is not a duration (for example \"30m\", \"1h\" or \"2d\") or 0", from, raw)
 		}
 	}
@@ -1075,6 +1089,9 @@ func ValidWakeAge(v string) bool {
 }
 
 func quoteSetting(v string) string {
+	if !echo.OK(v) {
+		return echo.Hidden
+	}
 	if strings.HasPrefix(strings.TrimSpace(v), `"`) {
 		return strings.TrimSpace(v)
 	}
@@ -1084,7 +1101,7 @@ func quoteSetting(v string) string {
 // wakeAge parses the wake age: 0 (off), a whole number and m, h or d (minutes, hours, days), or a Go duration such as
 // 90s or 1h30m; any positive length.
 func wakeAge(v string) (time.Duration, error) {
-	bad := fmt.Errorf("%q is not a duration (for example \"30m\", \"1h\" or \"2d\") or 0", v)
+	bad := fmt.Errorf("%s is not a duration (for example \"30m\", \"1h\" or \"2d\") or 0", echo.Quote(v))
 	t := strings.TrimSpace(v)
 	if t == "0" {
 		return 0, nil

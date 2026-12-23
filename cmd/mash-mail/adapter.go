@@ -99,7 +99,7 @@ func openMailbox(ctx context.Context, stderr io.Writer) (mailmode.Mailbox, int) 
 		case endpoint.IsAuthFailure(err):
 			return failCmd(stderr, cmdcore.NotSignedIn(cfg.DisplayName()))
 		case down(err):
-			return failCmd(stderr, cmdcore.ServerNotAnswering(config.RedactURL(cfg.URL)))
+			return failCmd(stderr, cmdcore.ServerNotAnswering(config.ShownURL(cfg.URL)))
 		}
 		return fail(stderr, strings.TrimPrefix(err.Error(), "mash: "))
 	}

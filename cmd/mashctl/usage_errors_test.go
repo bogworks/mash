@@ -31,6 +31,7 @@ var usageVerbs = []usageVerb{
 	{[]string{"endpoint", "show"}, []string{"acme.demo.bob"}},
 	{[]string{"endpoint", "create"}, []string{"acme.demo.bob"}},
 	{[]string{"endpoint", "reissue"}, []string{"acme.demo.bob"}},
+	{[]string{"endpoint", "renew"}, []string{"acme.demo.bob"}},
 	{[]string{"endpoint", "delete"}, []string{"acme.demo.bob"}},
 	{[]string{"endpoint", "set"}, []string{"acme.demo.bob", "role=x"}},
 	{[]string{"endpoint", "unset"}, []string{"acme.demo.bob", "role"}},
@@ -92,9 +93,9 @@ func TestUsageErrorUnknownFlagEveryVerb(t *testing.T) {
 			wantUsageError(t, append([]string{"--bogus", "value"}, v.args()...), "unknown flag --bogus", v.help())
 		})
 	}
-	// a name too long for one line is cut, so the line fits 80 columns
+	// a name of more than 40 characters is not shown (echo.OK)
 	long := "--" + strings.Repeat("x", 200)
-	wantUsageError(t, []string{"status", long}, "unknown flag --"+strings.Repeat("x", 38)+"...", "mashctl status --help")
+	wantUsageError(t, []string{"status", long}, "unknown flag", "mashctl status --help")
 }
 
 func TestUsageErrorUnknownFlagAtTheTopAndInAGroup(t *testing.T) {

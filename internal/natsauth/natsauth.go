@@ -14,6 +14,7 @@ import (
 	"net"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -21,6 +22,8 @@ import (
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
+
+	"github.com/bogworks/mash/internal/echo"
 )
 
 // ErrNotJWTCreds marks a creds file that does not hold a user JWT and its seed.
@@ -31,7 +34,7 @@ var ErrNotJWTCreds = errors.New("not operator-mode JWT credentials")
 func CredsError(path string, cause error) error {
 	what := "the creds file"
 	if path != "" {
-		what = path
+		what = echo.Path(path)
 	}
 	return fmt.Errorf("mash: %s is not operator-mode JWT credentials (a .creds file with a user JWT and its seed, from `nsc` or Synadia Cloud); token, user/password and plain-nkey servers are not supported: %w: %w", what, ErrNotJWTCreds, cause)
 }
@@ -195,7 +198,7 @@ func (e *CertNameError) Error() string {
 		}
 		has = "it covers " + strings.Join(list, ", ") + more
 	}
-	host := e.Host // %q below escapes it
+	host := echo.Path(e.Host) // %q below escapes it
 	return fmt.Sprintf("the server's certificate does not cover %q (%s): if this is the server you expect, dial a name it covers, or reissue the certificate to include %q", host, has, host)
 }
 
@@ -285,13 +288,22 @@ func serverParts(entry string) (scheme, host string) {
 	return scheme, strings.Trim(e, "[]")
 }
 
+// quoteScheme is the scheme of entry as a message names it. The echo rule reads it as typed: serverParts lowers it,
+// and a key's shape is in its capitals.
+func quoteScheme(entry, scheme string) string {
+	if typed, _, ok := strings.Cut(strings.TrimSpace(entry), "://"); ok && !echo.OK(typed) {
+		return echo.Hidden
+	}
+	return strconv.Quote(scheme)
+}
+
 // plainHint is the tail of every refusal of a plain connection: the setting that allows it and the fix.
 const plainHint = "set MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION=1 to allow plain text; the fix is to use a tls:// URL with the server's certificate (MASH_CA or \"ca\" for a private CA)"
 
 // plainRefusal is the error for a plain scheme (every one but tls and wss) to host, with no override. It names the
 // scheme and the host, never userinfo.
 func plainRefusal(scheme, host string) error {
-	return &PlainRefusalError{msg: fmt.Sprintf("mash: refusing a plain %s:// connection to %q: every mash connection requires TLS, to any host (loopback included); %s", scheme, host, plainHint)}
+	return &PlainRefusalError{msg: fmt.Sprintf("mash: refusing a plain %s:// connection to %q: every mash connection requires TLS, to any host (loopback included); %s", scheme, echo.Path(host), plainHint)}
 }
 
 // PlainRefusalError is RequireTLS's refusal of a plain URL. It is a configuration error: a command that reports it
@@ -336,7 +348,7 @@ func RequireTLS(url string, skipEncryption bool) (opts []nats.Option, plain bool
 			if bad {
 				return nil, false, errors.New("mash: unsupported scheme in the server address (use tls://, or wss://, and percent-encode a password); the server is not named: the address holds a user or password; the fix is to use a tls:// URL with the server's certificate (MASH_CA or \"ca\" for a private CA)")
 			}
-			return nil, false, fmt.Errorf("mash: unsupported scheme %q for %q (use tls://, or wss://): the client would dial it as plain text; the fix is to use a tls:// URL with the server's certificate (MASH_CA or \"ca\" for a private CA)", scheme, host)
+			return nil, false, fmt.Errorf("mash: unsupported scheme %s for %q (use tls://, or wss://): the client would dial it as plain text; the fix is to use a tls:// URL with the server's certificate (MASH_CA or \"ca\" for a private CA)", quoteScheme(e, scheme), echo.Path(host))
 		}
 	}
 	opts = []nats.Option{nats.IgnoreDiscoveredServers()}

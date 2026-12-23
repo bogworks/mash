@@ -13,6 +13,7 @@ import (
 
 	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/cmdcore"
+	"github.com/bogworks/mash/internal/echo"
 )
 
 // Sentinels a Sender returns, wrapped or bare, for the two failures Send words itself.
@@ -233,7 +234,7 @@ func messageText(env *cmdcore.Env, p SendParams) (string, error) {
 		b, err = os.ReadFile(p.File)
 	}
 	if err != nil {
-		return "", cliframe.Failf("cannot read the message: %v", err)
+		return "", cliframe.Failf("cannot read the message: %s", echo.PathError(p.File, err))
 	}
 	text := string(b)
 	if t, ok := strings.CutSuffix(text, "\n"); ok { // one trailing newline goes, as $(...) drops it; CRLF is one newline

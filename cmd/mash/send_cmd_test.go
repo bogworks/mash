@@ -64,7 +64,7 @@ func TestSendCommandBothForms(t *testing.T) {
 	}{
 		{[]string{"send"}, "error: mash send needs <address>\n"},
 		{[]string{"send", tTo("a")}, "error: mash send needs the message text\n"},
-		{[]string{"send", tTo("a"), "a", "b"}, "error: unexpected argument \"b\" for mash send\n"},
+		{[]string{"send", tTo("a"), "a", "b"}, "error: unexpected argument \"b\"\n"},
 		{[]string{"send", tTo("a"), "x", "--kind", "loud"}, "error: --kind must be one of blocker, question, task, result, fyi\n"},
 		{[]string{"send", tTo("a"), "x", "--reply-to", "0"}, "error: --reply-to must be a whole number of 1 or more\n"},
 		{[]string{"send", tTo("a"), "x", "--kind", "fyi", "--kind", "task"}, "error: --kind was given twice\n"},
@@ -193,7 +193,7 @@ func TestHelpCommandMatchesHelpFlag(t *testing.T) {
 	}
 	var o, e bytes.Buffer
 	if code := run([]string{"help", "nosuch"}, envFrom(nil), strings.NewReader(""), &o, quiet(&e)); code != 2 || o.Len() != 0 ||
-		e.String() != "error: unknown command \"nosuch\"\n" {
+		e.String() != "error: unknown command \"nosuch\"\nhint: mash --help\n" {
 		t.Errorf("help nosuch: %d %q %q", code, o.String(), e.String())
 	}
 	// the tool's own help has the table's commands generated from it

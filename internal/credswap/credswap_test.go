@@ -119,7 +119,7 @@ func (w *world) newJWT(t *testing.T, name string, iat int64) string {
 	return issue(t, w.signer, str(t)(w.acct.PublicKey()), w.userPub, name, iat)
 }
 
-func TestGoodResignPassesAndSwapsTheFile(t *testing.T) {
+func TestGoodRenewalPassesAndSwapsTheFile(t *testing.T) {
 	w := newWorld(t)
 	p := w.file(t)
 	nj := w.newJWT(t, addr, 2000)
