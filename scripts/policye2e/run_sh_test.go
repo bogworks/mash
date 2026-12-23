@@ -104,7 +104,8 @@ func runScript(t *testing.T, dir, script, arg string, env ...string) (string, in
 	writeFile(t, file, readFile(t, script))
 	cmd := exec.Command("bash", file, arg)
 	cmd.Dir = dir
-	cmd.Env = append([]string{"PATH=" + filepath.Join(dir, "path") + ":" + os.Getenv("PATH"), "HOME=" + dir, "E2E_COMMIT=x",
+	// PWD: without it bash names dir by its physical path, which is another one where the temporary folder is a symlink (macOS)
+	cmd.Env = append([]string{"PWD=" + dir, "PATH=" + filepath.Join(dir, "path") + ":" + os.Getenv("PATH"), "HOME=" + dir, "E2E_COMMIT=x",
 		"GO_LOG=" + filepath.Join(dir, "go.log"), "TEST_BIN=" + filepath.Join(dir, "test-bin")}, env...)
 	out, err := cmd.CombinedOutput()
 	var ee *exec.ExitError
@@ -193,10 +194,10 @@ func TestRunShStoppedRunLeavesTheReceipt(t *testing.T) {
 
 // run.sh all takes relative paths from the folder it is started in, before and after the build.
 func TestRunShAllWithRelativePaths(t *testing.T) {
-	for _, work := range []string{"work", "$PWD/work"} {
-		dir := runShDir(t, "#!/bin/sh\necho \"OLD $E2E_OLD_BIN\"\necho \"SETUP $E2E_SETUP_SCRIPT\"\n")
+	for _, work := range []string{"work", "./work", "$PWD/work"} {
+		dir := runShDir(t, "#!/bin/sh\necho \"OLD $E2E_OLD_BIN\"\necho \"SETUP $E2E_SETUP_SCRIPT\"\necho \"ENDPOINT $E2E_ENDPOINT_DIR\"\n")
 		out, rc := runScript(t, dir, "run.sh", "all", "E2E_WORK="+strings.Replace(work, "$PWD", dir, 1), "E2E_BIN=work/tools",
-			"E2E_RECEIPT=receipt.md", "E2E_OLD_BIN=old", "E2E_SETUP_SCRIPT=setup.sh")
+			"E2E_RECEIPT=receipt.md", "E2E_OLD_BIN=old", "E2E_SETUP_SCRIPT=setup.sh", "E2E_ENDPOINT_DIR=endpoint")
 		if rc != 0 {
 			t.Errorf("E2E_WORK=%s: exit %d\n%s", work, rc, out)
 			continue
@@ -204,11 +205,23 @@ func TestRunShAllWithRelativePaths(t *testing.T) {
 		if old, setup := field(out, "OLD"), field(out, "SETUP"); old != dir+"/old" || setup != dir+"/setup.sh" {
 			t.Errorf("E2E_WORK=%s: the tests got E2E_OLD_BIN=%s E2E_SETUP_SCRIPT=%s", work, old, setup)
 		}
+		if got := field(out, "ENDPOINT"); got != dir+"/endpoint" {
+			t.Errorf("E2E_WORK=%s: the tests got E2E_ENDPOINT_DIR=%s", work, got)
+		}
 		for _, f := range []string{"work/tools/mash", "work/test.log", "receipt.md"} {
 			if _, err := os.Stat(filepath.Join(dir, f)); err != nil {
 				t.Errorf("E2E_WORK=%s: %v", work, err)
 			}
 		}
+	}
+}
+
+// With an endpoint host, E2E_ENDPOINT_DIR is a path there, so run.sh hands it on as it is.
+func TestRunShKeepsTheEndpointDirOfAnotherHost(t *testing.T) {
+	dir := runShDir(t, "#!/bin/sh\necho \"ENDPOINT $E2E_ENDPOINT_DIR\"\n")
+	out, rc := runScript(t, dir, "run.sh", "run", "E2E_BIN=bin", "E2E_WORK=work", "E2E_ENDPOINT_SSH=bob@example.invalid", "E2E_ENDPOINT_DIR=endpoint")
+	if got := field(out, "ENDPOINT"); rc != 0 || got != "endpoint" {
+		t.Errorf("exit %d, E2E_ENDPOINT_DIR=%s\n%s", rc, got, out)
 	}
 }
 

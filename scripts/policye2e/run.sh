@@ -42,9 +42,13 @@ set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 SRC=$(cd "$HERE/../.." && pwd)
 MODE=${1:-}
-# build changes to $SRC, so relative paths are made absolute first
-for v in E2E_BIN E2E_WORK E2E_RECEIPT E2E_OLD_BIN E2E_SETUP_SCRIPT E2E_GO_BIN; do
-	case ${!v:-} in ''|/*) ;; *) export "$v=$PWD/${!v}" ;; esac
+# build changes to $SRC, so relative paths are made absolute first; a leading ./ goes, since fresh compares two of them.
+# With E2E_ENDPOINT_SSH the endpoint directory is on another host, so it stays as given.
+for v in E2E_BIN E2E_WORK E2E_RECEIPT E2E_OLD_BIN E2E_SETUP_SCRIPT E2E_GO_BIN E2E_ENDPOINT_DIR; do
+	if [ "$v" = E2E_ENDPOINT_DIR ] && [ -n "${E2E_ENDPOINT_SSH:-}" ]; then continue; fi
+	p=${!v:-}
+	while [[ $p == ./* ]]; do p=${p#./}; done
+	case $p in ''|/*) ;; *) export "$v=$PWD/$p" ;; esac
 done
 if ! command -v go >/dev/null 2>&1; then export PATH=${E2E_GO_BIN:-/usr/local/go/bin}:$PATH; fi
 
