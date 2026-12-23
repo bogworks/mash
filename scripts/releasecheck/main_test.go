@@ -501,6 +501,7 @@ func TestCheck_aForkConfiguredAsOriginDoesNotMakeACandidateOnMain(t *testing.T) 
 }
 
 func TestCheck_ghAndRemoteFailuresAreFourNotARefusal(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	f.o.GH = filepath.Join(t.TempDir(), "no-such-gh")
 	if got := exitCode(f.check()); got != 4 {
@@ -885,6 +886,7 @@ func stubBuild(f *fixture, body []byte) {
 // A failure of the gate's own plumbing (the built file cannot be read, the binary cannot be started) says nothing
 // about the candidate: exit 4, could not decide.
 func TestReproducible_localFailuresAreFourNotARefusal(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	stubBuild(f, nil) // the build "succeeds" and leaves no file to stage
 	if got := exitCode(f.check()); got != 4 {
@@ -921,6 +923,7 @@ func TestReproducible_aHangingVersionIsRefusedAtADeadline(t *testing.T) {
 
 // A `version` that exits 0 but leaves a child holding its output open is the candidate's misbehaviour too.
 func TestReproducible_aLingeringChildIsARefusalNotFour(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	stubBuild(f, []byte("#!/bin/sh\n(sleep 30 &)\nexit 0\n"))
 	err := f.check()
@@ -997,6 +1000,7 @@ func commitPlugin(t *testing.T, f *fixture, name, body string) {
 }
 
 func TestCheck_pluginRunsAgainstThePreviousReleasesBinary(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	withPrevious(t, f, oldMash)
 	if err := f.check(); err != nil {
@@ -1408,6 +1412,7 @@ func commitContract(t *testing.T, f *fixture, body, subject string) {
 }
 
 func TestCheck_renderContractStep(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name     string
 		setup    func(t *testing.T, f *fixture)
@@ -1452,6 +1457,7 @@ func TestCheck_renderContractStep(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			f := newFixture(t)
 			c.setup(t, f)
 			err := renderContract(f.o, gitT(t, f.repo, "rev-parse", f.o.X))

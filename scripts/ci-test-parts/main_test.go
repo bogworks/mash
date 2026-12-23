@@ -74,6 +74,13 @@ func TestGoesWrong(t *testing.T) {
 	case "exit 0 misleading":
 		fmt.Print("PASS\nBYPASS\n")
 		syscall.Exit(0)
+	case "exit 0 as passed":
+		fmt.Print("--- PASS: TestGoesWrong (0.00s)\nPASS\n")
+		syscall.Exit(0)
+	case "no newline":
+		fmt.Print("text without a newline")
+	case "skip":
+		t.Skip("not here")
 	case "killed":
 		syscall.Kill(os.Getpid(), syscall.SIGKILL)
 	case "hang":
@@ -228,7 +235,7 @@ func ran(t *testing.T, log string) []rec {
 }
 
 // The command runs what go test -count=1 -race ./... runs, each test once, in the same folder, built the same way and with the
-// same flags, and each part has a temporary folder of its own. A test added to the package runs without a change anywhere else.
+// same flags but for -test.v, and each part has a temporary folder of its own. A test added to the package runs without a change anywhere else.
 func TestRun_whatGoTestRuns(t *testing.T) {
 	log := newFixture(t, "")
 	for _, added := range []string{"", "TestAdded"} {
@@ -247,7 +254,11 @@ func TestRun_whatGoTestRuns(t *testing.T) {
 			t.Fatalf("exit %d:\n%s", rc, out)
 		}
 		got := ran(t, log)
-		if !slices.EqualFunc(got, want, func(a, b rec) bool { a.Tmp, b.Tmp = "", ""; return a == b }) {
+		if !slices.EqualFunc(got, want, func(a, b rec) bool {
+			a.Tmp, b.Tmp = "", ""
+			a.How = strings.ReplaceAll(a.How, ",-test.v=test2json", "")
+			return a == b
+		}) {
 			t.Errorf("the parts ran\n%q\ngo test ran\n%q", got, want)
 		}
 		tmps := map[string]bool{}
@@ -278,9 +289,10 @@ func TestRun_failures(t *testing.T) {
 	for _, tc := range []struct{ mode, timeout, want string }{
 		{"fail", "5m", "this test failed"},
 		{"exit 0", "5m", "unexpected call to os.Exit(0) during test"},
-		{"exit 0 unseen", "5m", "without the PASS line"},
-		{"exit 0 misleading", "5m", "without the PASS line"},
-		{"silent", "5m", "without the PASS line"},
+		{"exit 0 unseen", "5m", "exited 0 without a result of"},
+		{"exit 0 misleading", "5m", "exited 0 without a result of"},
+		{"exit 0 as passed", "5m", "tests, the first TestGoesWrong"},
+		{"silent", "5m", "exited 0 without a result of"},
 		{"killed", "5m", "signal: killed"},
 		{"hang", "3s", "test timed out after 3s"},
 		{"stuck", "3s", "killed, still running 1s after its timeout"},
@@ -294,6 +306,32 @@ func TestRun_failures(t *testing.T) {
 				t.Errorf("exit %d, want 1 and an output with %q:\n%s", rc, tc.want, out)
 			}
 		})
+	}
+}
+
+// A test that is skipped, or whose output ends without a newline, has a result like any other.
+func TestRun_passes(t *testing.T) {
+	for _, mode := range []string{"skip", "no newline"} {
+		t.Run(mode, func(t *testing.T) {
+			newFixture(t, mode)
+			if rc, out := parts("5m"); rc != 0 {
+				t.Errorf("exit %d:\n%s", rc, out)
+			}
+		})
+	}
+}
+
+// The output of a failed part leaves out what go test without -v leaves out.
+func TestRun_failureOutput(t *testing.T) {
+	newFixture(t, "fail")
+	_, out := parts("5m")
+	if !strings.Contains(out, "--- FAIL: TestGoesWrong") {
+		t.Errorf("the failed test is not named:\n%s", out)
+	}
+	for _, not := range []string{"\x16", "=== RUN", "--- PASS"} {
+		if strings.Contains(out, not) {
+			t.Errorf("the output has %q:\n%s", not, out)
+		}
 	}
 }
 

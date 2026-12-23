@@ -259,7 +259,7 @@ func doctorChecks(rep *doctorReport, env func(string) string, lookup config.Look
 	case cfg.URL == "":
 		why = "no server is configured"
 	case cfg.Owner == "":
-		why = "no owner in the configuration"
+		why = notSetUpErr(cfg, false).Msg
 	case cfg.AdminCreds == "":
 		why = "no admin_creds in the configuration"
 	}
@@ -296,7 +296,7 @@ func doctorChecks(rep *doctorReport, env func(string) string, lookup config.Look
 		}
 	}
 	if why != "" {
-		rep.add("server", stateFail, why, "mashctl status")
+		rep.add("server", stateFail, why, "")
 		return
 	}
 	rep.add("server", stateOK, shown, "")
@@ -305,9 +305,6 @@ func doctorChecks(rep *doctorReport, env func(string) string, lookup config.Look
 	adm, ctx, closeAdmin, err := ctl.OpenAdmin("mashctl", cfg)
 	if err != nil {
 		msg := oneLine(err.Error())
-		if errors.Is(err, nats.ErrAuthorization) || strings.Contains(msg, "uthorization violation") {
-			msg = "the server refused the admin credentials"
-		}
 		rep.add("sign-in", stateFail, msg, setupFix)
 		return
 	}
@@ -343,12 +340,12 @@ func probe(cfg config.Config, server string, tlsReq []nats.Option) (why, kept st
 		nc.Close()
 		return "", ""
 	}
-	if errors.Is(err, nats.ErrAuthorization) || errors.Is(err, nats.ErrAuthExpired) ||
-		strings.Contains(strings.ToLower(err.Error()), "authorization violation") {
+	if natsauth.Refused(err) {
 		return "", ""
 	}
 	if isUnreachable(err) || strings.Contains(err.Error(), "no servers available") {
-		return serverSilent, serverSilent
+		// the kept text names no address: it is shown when the address may hold a password
+		return (&natsauth.ServerSilentError{URL: maskURL(server)}).Error(), serverSilent
 	}
 	if ferr := natsauth.CheckTLSFiles(cfg.TLSCA, cfg.TLSCert, cfg.TLSKey); ferr != nil {
 		kept = oneLine(ferr.Error())
