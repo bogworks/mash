@@ -4,6 +4,7 @@ import (
 	"context"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -204,7 +205,9 @@ func TestListedMailIsListedOnceAgainAfterARebind(t *testing.T) {
 		ev := &events{}
 		done := make(chan struct{})
 		go func() { _ = ep.Run(ctx, ev.deliver); close(done) }()
-		return ep, ev, func() { cancel(); <-done; ep.Close() }
+		stop := sync.OnceFunc(func() { cancel(); <-done; ep.Close() })
+		t.Cleanup(stop) // a failed wait must not leave a serve running into the next test
+		return ep, ev, stop
 	}
 	a1, _, stop1 := open()
 	cc := store.ConsumerConfig()
@@ -228,8 +231,7 @@ func TestListedMailIsListedOnceAgainAfterARebind(t *testing.T) {
 	var passes atomic.Int64 // settle passes begun: a pass runs its wake check after the seam, on the serve's one goroutine
 	testSettleSeam = func() { passes.Add(1) }
 	t.Cleanup(func() { testSettleSeam = nil }) // registered before the endpoint's stop, so it runs after the endpoint stops
-	a2, ev2, stop2 := open()
-	t.Cleanup(stop2)
+	a2, ev2, _ := open()
 	until(t, "respooled", func() bool { return len(waiting(t, sp)) == 3 })
 	for _, e := range waiting(t, sp) {
 		if e.Listed || sp.IsListed(spool.Ref{Seq: e.Seq}) {
