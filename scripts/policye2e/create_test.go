@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -89,7 +90,8 @@ func (d *deployment) readAccount(ctx context.Context, t *testing.T) accountState
 }
 
 // sizeWithOneMore is the length of the account JWT tok with one more scoped key, under the template the endpoint like has
-// there: what a create of an address of the same length and group makes the operator sign (throwaway keys here).
+// there: what a create of an address of the same length and group makes the operator sign (throwaway keys here). It also
+// gives the length of a token over jwt.MaxTokenSize, which the library refuses to encode.
 func sizeWithOneMore(tok, like string) (int, error) {
 	ac, err := jwt.DecodeAccountClaims(tok)
 	if err != nil {
@@ -118,8 +120,52 @@ func sizeWithOneMore(tok, like string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	next, err := ac.Encode(op)
+	next, err := listset.SignAccount(ac, op)
+	if over := (*listset.OverCapError)(nil); errors.As(err, &over) {
+		return over.Bytes, nil
+	}
 	return len(next), err
+}
+
+// An account just under the cap has a token; the key that takes it over the cap is still measured.
+func TestSizeWithOneMoreOverTheCap(t *testing.T) {
+	const like = "acme.dev.t101"
+	newKey := func(kp nkeys.KeyPair, err error) (nkeys.KeyPair, string) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		pub, err := kp.PublicKey()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return kp, pub
+	}
+	op, _ := newKey(nkeys.CreateOperator())
+	_, apub := newKey(nkeys.CreateAccount())
+	ac := jwt.NewAccountClaims(apub)
+	scope := jwt.NewUserScope()
+	_, scope.Key = newKey(nkeys.CreateAccount())
+	scope.Role = like
+	scope.Template.Pub.Allow.Add(strings.Repeat("s", 1000))
+	ac.SigningKeys.AddScopedSigner(scope)
+	ac.Description = strings.Repeat("d", 700_000)
+	tok, err := ac.Encode(op)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 3 bytes of claims are 4 of the token: leave room for less than one more key
+	ac.Description += strings.Repeat("d", (jwt.MaxTokenSize-len(tok))*3/4-300)
+	if tok, err = ac.Encode(op); err != nil {
+		t.Fatal(err)
+	}
+	need, err := sizeWithOneMore(tok, like)
+	if err != nil {
+		t.Fatalf("an account of %d bytes with one more key: %v", len(tok), err)
+	}
+	if d := need - len(tok); need <= jwt.MaxTokenSize || d < 1000*4/3 || d > 3000 {
+		t.Errorf("an account of %d bytes needs %d with one more key; want over %d by that key's size", len(tok), need, jwt.MaxTokenSize)
+	}
 }
 
 // accountFull is nil when r, the failed create of addr, is the refusal for size, and the account JWT it refused (need
