@@ -1,0 +1,21 @@
+# The scenarios of the end-to-end contracts and the tests that run them. scripts/releasecheck/scenarioreport reads this
+# file and policytests.txt and reports what is missing; the release gate does not read it.
+#
+# One row per test:  <contract>/<id>  <package>  <test>  <status>  [reason or note]
+#   contract  the file name under contracts/ without .md: ids such as AT-001 repeat across contracts.
+#   test      the name as `go test -json` reports it, subtests after a slash (spaces in a subtest name are underscores).
+#             scripts/policye2e writes a result line for top-level tests only, so its rows name those.
+#             Every package here is built with the e2e tag.
+#   status    required: the id needs a receipt for this test.
+#             waiting:  the id cannot count yet; the rest of the line says why. "-" for package and test if none exists.
+#
+# E2E-X1 (TestExtraApplyKilledMidRun) is extra coverage, not a counted scenario, so it has no row.
+
+0.6.0-security-policy-e2e-addendum/E2E-1  ./scripts/policye2e  TestE2EInsideReachDelivers  required
+0.6.0-security-policy-e2e-addendum/E2E-2  ./scripts/policye2e  TestE2EOutsideReachRefused  required
+0.6.0-security-policy-e2e-addendum/E2E-3  ./scripts/policye2e  TestE2ENoPolicyIsOpen  required
+0.6.0-security-policy-e2e-addendum/E2E-4  ./scripts/policye2e  TestE2EChangeTakesEffectRunning  required
+0.6.0-security-policy-e2e-addendum/E2E-5  ./scripts/policye2e  TestE2ECrossOwnerRefused  required
+0.6.0-security-policy-e2e-addendum/E2E-6  ./scripts/policye2e  TestE2EApplyCommands  waiting  the contract counts it only with the two-VM receipt on mash-a and mash-b, which is not in
+0.6.0-security-policy-e2e-addendum/E2E-7  ./scripts/policye2e  TestE2EStatusHeartbeatOpenUnlessDenied  required
+0.6.0-security-policy-e2e-addendum/E2E-8  ./scripts/policye2e  TestE2EDenyBeatsAllow  required

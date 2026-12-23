@@ -8,11 +8,13 @@ stdout:
 exit 2
 stderr:
 error: unknown flag --bogus
+hint: mashctl endpoint create --help
 stdout:
 == create_removed_option
 exit 2
 stderr:
 error: unknown flag --make-key
+hint: mashctl endpoint create --help
 stdout:
 == create_slash_form
 exit 2
@@ -45,8 +47,8 @@ stdout:
 == create_no_server
 exit 1
 stderr:
-error: no server is configured
-hint: mashctl endpoint create o.g.a --server URL
+error: mash is not set up here; nothing was changed
+hint: mashctl init --help
 stdout:
 == create_no_config_dir
 exit 1
@@ -96,7 +98,8 @@ stdout:
 == create_server
 exit 1
 stderr:
-error: connect nats://127.0.0.1:1: nats: no servers available for connection (check MASH_SERVER and that at least one listed server is up); nothing was changed
+error: the server at nats://127.0.0.1:1 did not answer; nothing was changed
+hint: mashctl doctor
 stdout:
 == create_enroll_server
 exit 1
@@ -136,16 +139,19 @@ stdout:
 exit 2
 stderr:
 error: unknown flag --bogus
+hint: mashctl endpoint reissue --help
 stdout:
 == reissue_removed_all
 exit 2
 stderr:
 error: unknown flag --all
+hint: mashctl endpoint reissue --help
 stdout:
 == reissue_removed_make_key
 exit 2
 stderr:
 error: unknown flag --make-key
+hint: mashctl endpoint reissue --help
 stdout:
 == reissue_address_missing
 exit 2
@@ -169,11 +175,13 @@ stdout:
 exit 2
 stderr:
 error: unknown flag --servers
+hint: mashctl endpoint delete --help
 stdout:
 == delete_sys_creds_option_gone
 exit 2
 stderr:
 error: unknown flag --sys-creds
+hint: mashctl endpoint delete --help
 stdout:
 == reissue_config
 exit 1
@@ -210,7 +218,8 @@ stdout:
 == reissue_server
 exit 1
 stderr:
-error: connect nats://127.0.0.1:1: nats: no servers available for connection (check MASH_SERVER and that at least one listed server is up); nothing was changed
+error: the server at nats://127.0.0.1:1 did not answer; nothing was changed
+hint: mashctl doctor
 stdout:
 == reissue_enroll_server
 exit 1

@@ -34,6 +34,14 @@ func serverAddrNote(err error, note string) *cliframe.Error {
 	return nil
 }
 
+// unchangedNote is the note of a verb that changes something: none with --dry-run, which changes nothing in any case.
+func unchangedNote(dry bool) string {
+	if dry {
+		return ""
+	}
+	return "; nothing was changed"
+}
+
 // serverAddrWords is the sentence and the hint of serverAddrErr as plain strings (a row of doctor), or "" for another
 // error.
 func serverAddrWords(err error) (why, hint string) {

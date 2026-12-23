@@ -44,7 +44,7 @@ func TestLearnReplacedRecordDropsTheOldKey(t *testing.T) {
 
 // Presence: an $SRV.INFO answer signed by the replaced key is not counted.
 // presenceFor is a presence answer for lrName signed by id.
-func presenceFor(t *testing.T, id sap.Identity) *nats.Msg {
+func presenceFor(t *testing.T, id testID) *nats.Msg {
 	t.Helper()
 	subject := "agents.prompt.acme.team1.bob"
 	sig, err := id.IDSig(sap.AgentName, "acme", subject)
@@ -72,7 +72,7 @@ func lrOnline(e *Endpoint) bool {
 }
 
 // markedOnlineByK1 is a client that read bob's record with K1 and counted K1's presence answer.
-func markedOnlineByK1(t *testing.T) (e *Endpoint, k1, k2 sap.Identity) {
+func markedOnlineByK1(t *testing.T) (e *Endpoint, k1, k2 testID) {
 	t.Helper()
 	k1, k2 = newFormIdentity(t), newFormIdentity(t)
 	e = keyEndpoint(nil)

@@ -78,6 +78,15 @@ const (
 	IssuedAdmin = "admin"
 )
 
+// The tags of an entry whose issued_at is the JWT's exact iat and whose older credentials are revoked at one second
+// before it.
+const (
+	// IssuedTagRenew marks a credential of `mashctl endpoint renew`.
+	IssuedTagRenew = "renew"
+	// IssuedTagResigned marks a credential signed again by scripts/policymigrate.
+	IssuedTagResigned = "resigned"
+)
+
 // The purposes of an issued user: why mash issued the credential. The set is closed; an unknown purpose is refused on
 // write.
 const (
@@ -108,8 +117,8 @@ type Issued struct {
 	Owner   string   `json:"owner,omitempty"`
 	Kind    string   `json:"kind"`
 	Tags    []string `json:"tags"`
-	// Generation is the generation of the policy the JWT was issued under. mash has no policy generation yet, so it
-	// is 0.
+	// Generation is the generation of the policy in force when the key was issued; 0 when no policy was in force. It
+	// records when the key was issued, not that the credential is bound by that generation's template (REQ-010, PR 2).
 	Generation int `json:"generation"`
 	// IssuedAt is RFC 3339, UTC.
 	IssuedAt string `json:"issued_at"`
@@ -118,6 +127,15 @@ type Issued struct {
 	Purpose string `json:"purpose,omitempty"`
 	// RevokedAt is RFC 3339, UTC: when mash revoked the key. Omitted while unset; once set it is never cleared.
 	RevokedAt string `json:"revoked_at,omitempty"`
+	// MaxIssuedAt is RFC 3339, UTC: the greatest issued_at of this key over this entry and every entry written before
+	// it. Every write carries it (the admin package sets it under the revision check), so the newest retained entry
+	// holds the key's newest issue time even after the bucket dropped the older revisions. An entry written by an
+	// older mashctl has none; a key whose chain could not be started honestly (its record was written only by an
+	// older mashctl and already held IssuedHistory entries) has none either (ADR 0262).
+	MaxIssuedAt string `json:"max_issued_at,omitempty"`
+	// Issuer is the public key that signed the JWT. Only `mashctl endpoint renew` sets it: a rerun proves the
+	// credential it sent by a connection whose JWT names this signer (ADR 0262). MarkRevoked keeps it.
+	Issuer string `json:"issuer,omitempty"`
 }
 
 // EffectivePurpose is Purpose, or PurposeIssue for a record written before the field existed. An unknown value is

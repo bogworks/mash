@@ -41,6 +41,12 @@ const maxCredentialBody = 16 << 10
 //
 // The sender's trust label is not an input: the JWT's own signature and the checks are the gate.
 func TakeCredential(credsPath string, addr sap.Address, hdr nats.Header, body []byte) (taken bool, report string, err error) {
+	return TakeCredentialContext(context.Background(), credsPath, addr, hdr, body)
+}
+
+// TakeCredentialContext is TakeCredential with a context that bounds the wait for the creds lock: when ctx is done the
+// wait ends as credswap.ErrLockTimeout, a transient refusal.
+func TakeCredentialContext(ctx context.Context, credsPath string, addr sap.Address, hdr nats.Header, body []byte) (taken bool, report string, err error) {
 	vals := hdr.Values(CredentialHeader)
 	if len(vals) == 0 {
 		return false, "", nil
@@ -59,7 +65,7 @@ func TakeCredential(credsPath string, addr sap.Address, hdr nats.Header, body []
 	if cur := installedJWT(credsPath); cur != "" && cur == strings.TrimSpace(delivered) {
 		return true, "mash found this credential already in the creds file for this endpoint", nil
 	}
-	if err := credswap.Swap(credsPath, delivered, credswap.Want{Address: addr.String()}); err != nil {
+	if err := credswap.SwapContext(ctx, credsPath, delivered, credswap.Want{Address: addr.String()}); err != nil {
 		return false, refusedLine(err), err
 	}
 	issued := ""
@@ -325,7 +331,11 @@ func (e *Endpoint) credentialMail(raw *jetstream.RawStreamMsg) render.Mail {
 // another stream (the stream was recreated). The cursor advances over messages that were handled or are not deliveries,
 // (a delivery that is refused is reported once, by the run that meets it, and the cursor passes it) and stops at a read
 // error. It is written once, at the end of the run, also when the scan ran out of its budget, which is how the next run
-// resumes there; a write that fails is ignored. With no state directory there is no cursor. The scan has a
+// resumes there; a write that fails is ignored. With no state directory there is no cursor. Runs of one endpoint take
+// turns: an exclusive advisory lock on credscan.lock in the spool directory is held from before the cursor is read until
+// after it is written, so a run that waits reads the cursor of the one before it and does not report what that one
+// reported. The wait ends with the scan's own deadline: a run that cannot get the lock in time returns
+// ErrCredentialScanIncomplete (or, when the caller's own context ended, that error). The scan has a
 // deadline of its own (credentialScanContext). A scan that runs out of that budget while the caller's own context is
 // still live returns the reports collected so far and ErrCredentialScanIncomplete (wrapping context.DeadlineExceeded):
 // it is not a failure, the caller warns and goes on, and serve or a later command takes what was not reached. Every
@@ -357,13 +367,6 @@ func (e *Endpoint) TakeCredentials(ctx context.Context) (reports []string, err e
 		return nil, nil
 	}
 	id := streamIdentity(info)
-	start := first
-	if c, ok := e.readCredentialCursor(id); ok && c <= last && c+1 > start { // a cursor past the stream's end is damaged: scan from first
-		start = c + 1
-	}
-	scanned := start - 1 // the last sequence scanned in full, as far as the cursor may be advanced
-	stopped := false     // a refused delivery or an error was met: the cursor stays before it
-	defer func() { e.writeCredentialCursor(id, scanned, start-1) }()
 	// The scan has its own deadline, a part of the caller's, so the listing or read that follows it still has time. A
 	// scan that runs out of it, with the caller's context still live, is ErrCredentialScanIncomplete.
 	parent := ctx
@@ -375,6 +378,25 @@ func (e *Endpoint) TakeCredentials(ctx context.Context) (reports []string, err e
 		}
 		return nil
 	}
+	if e.cfg.StateDir != "" {
+		// One scan at a time per endpoint, from before the cursor is read until after it is written, so a second run
+		// reads the first run's cursor. The wait ends with the scan's own deadline.
+		unlock, lerr := e.lockCredentialScan(ctx)
+		if lerr != nil {
+			if err := incomplete(); err != nil {
+				return nil, err
+			}
+			return nil, fmt.Errorf("mash: inbox: %w", parent.Err())
+		}
+		defer unlock() // registered before the cursor write below, so it runs after it
+	}
+	start := first
+	if c, ok := e.readCredentialCursor(id); ok && c <= last && c+1 > start { // a cursor past the stream's end is damaged: scan from first
+		start = c + 1
+	}
+	scanned := start - 1 // the last sequence scanned in full, as far as the cursor may be advanced
+	stopped := false     // a refused delivery or an error was met: the cursor stays before it
+	defer func() { e.writeCredentialCursor(id, scanned, start-1) }()
 	mailSubject := e.ident.MailSubject()
 	batches := 0
 	for seq := start; seq <= last; {
@@ -422,7 +444,7 @@ func (e *Endpoint) TakeCredentials(ctx context.Context) (reports []string, err e
 			if c := CredentialEntry(e.cfg.Creds, e.ident, raw.Header, raw.Data); c.Taken || c.Refused == "not newer" {
 				continue
 			}
-			taken, report, terr := TakeCredential(e.cfg.Creds, e.ident, raw.Header, raw.Data)
+			taken, report, terr := TakeCredentialContext(ctx, e.cfg.Creds, e.ident, raw.Header, raw.Data)
 			switch {
 			case taken:
 				reports = append(reports, report)

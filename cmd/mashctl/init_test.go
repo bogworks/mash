@@ -515,9 +515,9 @@ func TestInitCommandLineErrors(t *testing.T) {
 		want string
 	}{
 		{[]string{"init"}, "error: mashctl init needs --config <file>\nhint: mashctl init --help\n"},
-		{[]string{"init", "--local"}, "error: unknown flag --local\n"},
-		{[]string{"init", "--start", "--config", "x"}, "error: unknown flag --start\n"},
-		{[]string{"init", "--config", "x", "extra"}, "error: too many arguments\nhint: mashctl init --help\n"},
+		{[]string{"init", "--local"}, "error: unknown flag --local\nhint: mashctl init --help\n"},
+		{[]string{"init", "--start", "--config", "x"}, "error: unknown flag --start\nhint: mashctl init --help\n"},
+		{[]string{"init", "--config", "x", "extra"}, "error: unknown argument \"extra\"\nhint: mashctl init --help\n"},
 		{[]string{"init", "--config"}, "error: --config needs a value\nhint: mashctl init --help\n"},
 	}
 	for _, c := range cases {
@@ -687,12 +687,30 @@ func TestInitUnreachableServer(t *testing.T) {
 	a.vals["servers"] = []string{"nats://127.0.0.1:1"}
 	before := tree(t, a.root)
 	out, errb, code := a.init()
-	if want := "error: cannot reach nats://127.0.0.1:1\nhint: mashctl doctor\n"; code != 1 || out != "" || errb != want {
+	if want := "error: the server at nats://127.0.0.1:1 did not answer\nhint: mashctl doctor\n"; code != 1 || out != "" || errb != want {
 		t.Fatalf("%d %q %q", code, out, errb)
 	}
 	sameTree(t, before, tree(t, a.root))
 	out, errb, code = a.init("--json")
-	if want := `{"error":"cannot reach nats://127.0.0.1:1","hint":"mashctl doctor"}` + "\n"; code != 1 || out != want || errb != "" {
+	if want := `{"error":"the server at nats://127.0.0.1:1 did not answer","hint":"mashctl doctor"}` + "\n"; code != 1 || out != want || errb != "" {
+		t.Fatalf("json: %d %q %q", code, out, errb)
+	}
+}
+
+// With several servers listed and none answering, init says so like the other verbs. The list is the addresses as
+// written: a setup file refuses a password in an address, so there is nothing to mask on this path.
+func TestInitUnreachableSeveralServers(t *testing.T) {
+	e := newApplyEnv(t)
+	a := newIniter(t, e)
+	a.vals["servers"] = []string{"nats://127.0.0.1:1", "nats://127.0.0.1:2"}
+	before := tree(t, a.root)
+	out, errb, code := a.init()
+	if want := "error: no server in nats://127.0.0.1:1,nats://127.0.0.1:2 answered\nhint: mashctl doctor\n"; code != 1 || out != "" || errb != want {
+		t.Fatalf("%d %q %q", code, out, errb)
+	}
+	sameTree(t, before, tree(t, a.root))
+	out, errb, code = a.init("--json")
+	if want := `{"error":"no server in nats://127.0.0.1:1,nats://127.0.0.1:2 answered","hint":"mashctl doctor"}` + "\n"; code != 1 || out != want || errb != "" {
 		t.Fatalf("json: %d %q %q", code, out, errb)
 	}
 }
@@ -703,11 +721,11 @@ func TestAdoptAndInitLocalAreGone(t *testing.T) {
 	a := newIniter(t, e)
 	before := tree(t, a.root)
 	out, errb, code := a.run("adopt", "--server", e.srv.ClientURL(), "--operator-key", a.opSeed)
-	if code != 2 || out != "" || !strings.HasPrefix(errb, "error: unknown command \"adopt\"\n") {
+	if code != 2 || out != "" || errb != "error: unknown command \"adopt\"\nhint: mashctl --help\n" {
 		t.Errorf("adopt: %d %q %q", code, out, errb)
 	}
 	for _, args := range [][]string{{"init", "--local"}, {"init", "--local", "--start", "--dir", filepath.Join(a.root, "srv")}} {
-		if out, errb, code = a.run(args...); code != 2 || out != "" || !strings.HasPrefix(errb, "error: unknown flag --") || strings.Contains(errb, "hint:") {
+		if out, errb, code = a.run(args...); code != 2 || out != "" || !strings.HasPrefix(errb, "error: unknown flag --") || !strings.HasSuffix(errb, "\nhint: mashctl init --help\n") {
 			t.Errorf("%v: %d %q %q", args, code, out, errb)
 		}
 	}
@@ -771,7 +789,7 @@ func TestInitStrictSigningKeyUsage(t *testing.T) {
 	if err := os.WriteFile(dead, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	a.refuses(1, []string{"admin_creds", "cannot connect", "nothing was changed"}, map[string]any{"admin_creds": dead})
+	a.refuses(1, []string{"the server refused the admin credentials", "nothing was changed"}, map[string]any{"admin_creds": dead})
 
 	// A user signed by the account signing key is accepted.
 	sc := filepath.Join(a.root, "in", "signer.creds")
@@ -1038,7 +1056,7 @@ func TestInitConnectionLostDuringLookup(t *testing.T) {
 	a.vals["servers"] = []string{url}
 	before := tree(t, a.root)
 	out, errb, code := a.init()
-	if want := "error: cannot reach " + url + "\nhint: mashctl doctor\n"; code != 1 || out != "" || errb != want {
+	if want := "error: the server at " + url + " did not answer" + "\nhint: mashctl doctor\n"; code != 1 || out != "" || errb != want {
 		t.Fatalf("%d %q %q", code, out, errb)
 	}
 	sameTree(t, before, tree(t, a.root))

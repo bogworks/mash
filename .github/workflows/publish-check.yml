@@ -2,7 +2,9 @@ name: publish-check
 # "Publishing must be deterministic": a daily check of the repo this workflow runs in, three rules (scripts/publishcheck
 # has the code):
 #   R1  every v* tag has a release: a published one, or a draft younger than 2 h (R3 flags a draft older than that); a
-#       release-candidate tag (vX.Y.Z-rcN) with no release at all is exempt, because its draft was deleted
+#       release-candidate tag (vX.Y.Z-rcN) with no release at all is exempt, because its draft was deleted, and so is a
+#       tag docs/skipped-releases.txt lists with a reason as never published; a listed tag that has a published release
+#       is a violation, whether or not the tag still exists
 #   R2  published releases, release candidates excluded, went out in version order (semver; published_at never goes down)
 #   R3  no draft release is older than 2 h, rc drafts included, measured from the latest of the release's and its assets'
 #       created/updated times (the release's own created_at is the tagged commit's date): an rc draft left over 2 h is a
@@ -23,7 +25,7 @@ concurrency:
   group: publish-check
   cancel-in-progress: false
 env:
-  GOTOOLCHAIN: go1.27.4
+  GOTOOLCHAIN: go1.27.5
 jobs:
   check:
     runs-on: [self-hosted, rh-linux]

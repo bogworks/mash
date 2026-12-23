@@ -304,13 +304,13 @@ func TestRelayTraceIgnoresUnverifiedSenders(t *testing.T) {
 	w := newRelayWorld(t, "a", "b", "c", "d")
 	ctx := context.Background()
 	// Claimed mail (no signature) carrying a Via-looking header is not counted, and is no candidate for a later send.
-	rawMark(t, w.f, "a", "b", "claimed relay", func(id sap.Identity, h *sap.SenderHeader, m *nats.Msg) {
+	rawMark(t, w.f, "a", "b", "claimed relay", func(id testID, h *sap.SenderHeader, m *nats.Msg) {
 		v, _ := id.SignVia(*h, tkey("d"), 1)
 		m.Header.Set(ViaHeader, v)
 		h.Sig = ""
 	})
 	// Verified mail with a forged Via: shown nowhere, counted nowhere (but the mail itself is recorded).
-	rawMark(t, w.f, "c", "b", "forged via", func(id sap.Identity, h *sap.SenderHeader, m *nats.Msg) {
+	rawMark(t, w.f, "c", "b", "forged via", func(id testID, h *sap.SenderHeader, m *nats.Msg) {
 		m.Header.Set(ViaHeader, "d#1.AAAA")
 	})
 	// Both mails, whether delivered as one summary or two events: the send below must see c's as the latest recorded.
@@ -334,7 +334,7 @@ func TestRelayTraceIgnoresUnverifiedSenders(t *testing.T) {
 	}
 	// Only a's claimed mail came before: with c's out of the way the claimed one alone makes no candidate.
 	w2 := newRelayWorld(t, "a", "b", "d")
-	rawMark(t, w2.f, "a", "b", "claimed only", func(id sap.Identity, h *sap.SenderHeader, m *nats.Msg) { h.Sig = "" })
+	rawMark(t, w2.f, "a", "b", "claimed only", func(id testID, h *sap.SenderHeader, m *nats.Msg) { h.Sig = "" })
 	w2.ev.waitFor(t, 1, 10*time.Second)
 	if _, err := w2.b.Send(ctx, tdot("d"), "x", 0); err != nil {
 		t.Fatal(err)
