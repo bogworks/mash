@@ -573,7 +573,7 @@ func TestDoctorKeysUnusableSystemCreds(t *testing.T) {
 	e := newXYEnv(t)
 	e.writeConfig(`{"system_creds":"/nonexistent/sys.creds"}`)
 	_, by, code := doctorJSON(t, e.run)
-	if c := by["keys"]; code != 1 || c.State != "fail" || !strings.Contains(c.Detail, "system account credentials") {
+	if c := by["keys"]; code != 1 || c.State != "fail" || !strings.Contains(c.Detail, "cannot read /nonexistent/sys.creds") {
 		t.Fatalf("%d %+v", code, c)
 	}
 }
