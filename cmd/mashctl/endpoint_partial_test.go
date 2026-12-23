@@ -37,11 +37,13 @@ var partialCauses = []struct {
 		})
 	}},
 	{"b", "its record could not be read", func(t *testing.T, w *confWorld) confRan {
-		// the record is replaced by something unreadable meanwhile, so the guarded removal reads it again
+		// the record is replaced meanwhile, so the guarded removal reads it again, and the directory does not answer (a
+		// record that is only damaged does not hold the removal up)
 		return partialInHook(t, w, func() {
 			if _, err := partialKV(t, w, store.DirectoryBucket).Put(w.ctx, "acme_demo_bob", []byte("not json")); err != nil {
 				t.Fatal(err)
 			}
+			partialUpdate(t, w, "KV_"+store.DirectoryBucket, func(c *jetstream.StreamConfig) { c.AllowDirect = false })
 		})
 	}},
 	{"c", "its record changed meanwhile", func(t *testing.T, w *confWorld) confRan {
@@ -127,12 +129,17 @@ func partialKV(t *testing.T, w *confWorld, bucket string) jetstream.KeyValue {
 
 func partialSeal(t *testing.T, w *confWorld, stream string) {
 	t.Helper()
+	partialUpdate(t, w, stream, func(c *jetstream.StreamConfig) { c.Sealed = true })
+}
+
+func partialUpdate(t *testing.T, w *confWorld, stream string, change func(*jetstream.StreamConfig)) {
+	t.Helper()
 	s, err := w.js.Stream(w.ctx, stream)
 	if err != nil {
 		t.Fatal(err)
 	}
 	cfg := s.CachedInfo().Config
-	cfg.Sealed = true
+	change(&cfg)
 	if _, err := w.js.UpdateStream(w.ctx, cfg); err != nil {
 		t.Fatal(err)
 	}
