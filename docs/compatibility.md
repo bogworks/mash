@@ -55,7 +55,7 @@ On the machine where you run `mashctl`, as the user you run it as:
    ./signrecords/signrecords
    ```
 
-   On a Mac add `-e GOOS=darwin -e GOARCH=arm64` before `-v`, and run `./signrecords/darwin_arm64/signrecords`.
+   On a Mac add `-e GOOS=darwin -e GOARCH=arm64` before `-v`, and run `./signrecords/darwin_arm64/signrecords`. Nobody has run that on a Mac yet; if it fails there, install Go and use the first line.
 
 4. It ends with `Signed 3 now, 0 signed before.` and exit 0. If it lists endpoints it could not sign, or stops, see [signed records](operations.md#signed-records): most often it needs the credentials file of an endpoint whose session is not running.
 5. `mashctl doctor` ends with no problem.

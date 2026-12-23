@@ -303,7 +303,7 @@ func TestAMismatchStopsBeforeAnythingIsWritten(t *testing.T) {
 	ok(t, err)
 	m.put(store.DirectoryBucket, address(t, y).Flat(), bad)
 	m.unchanged(func() {
-		m.want(1, []string{"the record of " + y + " names another key than its credential; nothing was written", m.minted[x].UserPub, m.minted[y].UserPub, "signrecords -address " + y}, "-creds", fx, "-creds", fy)
+		m.want(1, []string{"the record of " + y + " names another key than its credential; nothing was written", m.minted[x].UserPub, m.minted[y].UserPub, "run it again with -address " + y}, "-creds", fx, "-creds", fy)
 	})
 	m.put(store.DirectoryBucket, address(t, y).Flat(), []byte("{"))
 	m.unchanged(func() {
