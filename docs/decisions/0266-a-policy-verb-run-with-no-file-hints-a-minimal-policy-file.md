@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-12-23
-decision-makers: Randy Bias (mash maintainer)
+decision-makers: the mash coordinator (mash-lead)
 ---
 
 # A policy verb run with no file hints a minimal policy file
