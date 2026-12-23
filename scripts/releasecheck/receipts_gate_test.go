@@ -311,6 +311,7 @@ func TestReceiptsGate_realExpected(t *testing.T) {
 	oldX := f.x
 	f.o.X, f.x = x, x
 	ours := f.ourBuilds()
+	f.realBuilds() // the gate makes its own builds to compare with ours
 	if err := f.o.defaults(); err != nil {
 		t.Fatal(err)
 	}

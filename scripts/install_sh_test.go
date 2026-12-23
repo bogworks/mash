@@ -12,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // install.sh is run against a fake release directory through a file:// base, with a PATH that holds only the tools
@@ -27,7 +28,7 @@ const (
 func installTools(t *testing.T, extra map[string]string) string {
 	t.Helper()
 	bin := t.TempDir()
-	for _, tool := range []string{"bash", "curl", "awk", "sha256sum", "mktemp", "tr", "head", "ls", "dirname", "mkdir", "cp", "chmod", "mv", "rm", "rmdir", "cat", "uname", "id", "env"} {
+	for _, tool := range []string{"bash", "curl", "awk", "sha256sum", "mktemp", "tr", "head", "ls", "dirname", "mkdir", "cp", "chmod", "mv", "rm", "rmdir", "cat", "uname", "id", "env", "sleep"} {
 		if _, ok := extra[tool]; ok {
 			continue
 		}
@@ -1540,5 +1541,210 @@ func TestInstallSh_anUpgradeFromTwoProgramsSaysNothingOfASplit(t *testing.T) {
 	}
 	if b, err := os.ReadFile(filepath.Join(dest, "mash-mail")); err != nil || string(b) != fakeMailBody {
 		t.Errorf("mash-mail = %q, err=%v: want installed", b, err)
+	}
+}
+
+// A program that is a symbolic link is put back as that link, whether or not its target exists.
+func TestInstallSh_aFailedRenamePutsLinksBack(t *testing.T) {
+	rel, _, _ := fakeRelease(t)
+	home := tempHome(t)
+	dest := filepath.Join(home, "bin")
+	if err := os.Mkdir(dest, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mine := filepath.Join(home, "my-mashctl")
+	writeFile(t, mine, "MY-CTL")
+	links := map[string]string{"mash": "../gone/mash", "mashctl": mine}
+	for n, target := range links {
+		if err := os.Symlink(target, filepath.Join(dest, n)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	realMv, err := exec.LookPath("mv")
+	if err != nil {
+		t.Skip("no mv")
+	}
+	tools := installTools(t, map[string]string{"mv": "for a; do last=$a; done\ncase \"$last\" in */mash-mail) exit 1;; esac\nexec \"$REAL_MV\" \"$@\"\n"})
+	r := runInstallIn(t, rel, tools, home, dest, "install.sh", "REAL_MV="+realMv)
+	if r.err == nil || !strings.Contains(r.out, "could not install mash-mail: nothing was installed") {
+		t.Fatalf("want a refusal, got err=%v\n%s", r.err, r.out)
+	}
+	for n, want := range links {
+		if got, err := os.Readlink(filepath.Join(dest, n)); err != nil || got != want {
+			t.Errorf("%s links to %q (err=%v), want the old link to %q", n, got, err, want)
+		}
+	}
+	if b, _ := os.ReadFile(mine); string(b) != "MY-CTL" {
+		t.Errorf("the link's target = %q, want it untouched", b)
+	}
+	if entries, _ := os.ReadDir(dest); len(entries) != 2 {
+		t.Errorf("temporary files were left in the folder: %v", entries)
+	}
+}
+
+const installLock = ".mash-install.lock"
+
+// Two installs of different releases into one folder take turns. The first is held between its renames of mash and
+// mashctl until the second says it is waiting (or, with no lock, has finished): the folder must end with one release.
+func TestInstallSh_twoInstallsIntoOneFolderTakeTurns(t *testing.T) {
+	relA, _, _ := fakeRelease(t)
+	relB, _, _ := fakeReleaseVersions(t, "mash v0.5.7 (bbbbbbb)", "mashctl 0.5.7")
+	// The second release's mash-mail differs too, so a leftover of the first one shows.
+	mailB := fakeMailBody + "# v0.5.7\n"
+	mailName := "mash-mail-" + runtime.GOOS + "-" + runtime.GOARCH
+	sums, err := os.ReadFile(filepath.Join(relB, "SHA256SUMS"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldSum, newSum := sha256.Sum256([]byte(fakeMailBody)), sha256.Sum256([]byte(mailB))
+	writeFile(t, filepath.Join(relB, mailName), mailB)
+	writeFile(t, filepath.Join(relB, "SHA256SUMS"), strings.Replace(string(sums), hex.EncodeToString(oldSum[:]), hex.EncodeToString(newSum[:]), 1))
+	home := tempHome(t)
+	dest := filepath.Join(home, "bin")
+	realMv, err := exec.LookPath("mv")
+	if err != nil {
+		t.Skip("no mv")
+	}
+	flags := t.TempDir()
+	held, resume := filepath.Join(flags, "held"), filepath.Join(flags, "resume")
+	hold := "for a; do last=$a; done\n" +
+		"case \"$last\" in */mashctl) echo >\"$HELD\"; until [ -e \"$RESUME\" ]; do sleep 0.1; done;; esac\n" +
+		"exec \"$REAL_MV\" \"$@\"\n"
+	toolsA, toolsB := installTools(t, map[string]string{"mv": hold}), installTools(t, nil)
+	script := patchedInstall(t)
+
+	doneA, doneB := make(chan installRun, 1), make(chan installRun, 1)
+	go func() {
+		doneA <- runInstallIn(t, relA, toolsA, home, dest, script, "REAL_MV="+realMv, "HELD="+held, "RESUME="+resume)
+	}()
+	waitFor(t, "the first install to reach its renames", func() bool { _, err := os.Stat(held); return err == nil })
+	// The second install's own sleep says that it is waiting.
+	waiting := filepath.Join(flags, "waiting")
+	realSleep, err := exec.LookPath("sleep")
+	if err != nil {
+		t.Skip("no sleep")
+	}
+	if err := os.Remove(filepath.Join(toolsB, "sleep")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(toolsB, "sleep"), []byte("#!/bin/sh\necho >\"$WAITING\"\nexec \"$REAL_SLEEP\" \"$@\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		doneB <- runInstallIn(t, relB, toolsB, home, dest, script, "MASH_VERSION=v0.5.7", "WAITING="+waiting, "REAL_SLEEP="+realSleep)
+	}()
+	var b installRun
+	finishedB := false
+	waitFor(t, "the second install to wait or finish", func() bool {
+		select {
+		case b = <-doneB:
+			finishedB = true
+			return true
+		default:
+		}
+		_, err := os.Stat(waiting)
+		return err == nil
+	})
+	writeFile(t, resume, "")
+	a := <-doneA
+	if finishedB {
+		t.Error("the second install did not wait for the first")
+	} else {
+		b = <-doneB
+	}
+	if a.err != nil || b.err != nil {
+		t.Fatalf("want both to install: first err=%v\n%s\nsecond err=%v\n%s", a.err, a.out, b.err, b.out)
+	}
+	if n := strings.Count(b.stdout, "Another install into ~/bin is running: waiting for it\n"); n != 1 {
+		t.Errorf("the second install said %d times that it waits, want once:\n%s", n, b.out)
+	}
+	m, _ := os.ReadFile(filepath.Join(dest, "mash"))
+	c, _ := os.ReadFile(filepath.Join(dest, "mashctl"))
+	if !strings.Contains(string(m), "v0.5.7") || !strings.Contains(string(c), "0.5.7") {
+		t.Errorf("mash = %q, mashctl = %q: want both from the second install", m, c)
+	}
+	if mail, _ := os.ReadFile(filepath.Join(dest, "mash-mail")); string(mail) != mailB {
+		t.Errorf("mash-mail = %q: want the second install's", mail)
+	}
+	if entries, _ := os.ReadDir(dest); len(entries) != 3 {
+		t.Errorf("the folder holds %v, want exactly mash, mashctl and mash-mail", entries)
+	}
+}
+
+func waitFor(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for end := time.Now().Add(20 * time.Second); !ok(); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+	}
+}
+
+// A lock left by an install that was killed: the installer gives up, leaves the lock alone, and prints a command
+// that removes it as printed. The next install then works.
+func TestInstallSh_aLeftoverLockNamesTheCommandThatRemovesIt(t *testing.T) {
+	rel, _, _ := fakeRelease(t)
+	home := tempHome(t)
+	dest := filepath.Join(home, "al's bin")
+	lock := filepath.Join(dest, installLock)
+	if err := os.MkdirAll(lock, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sleeps := filepath.Join(t.TempDir(), "sleeps")
+	tools := installTools(t, map[string]string{"sleep": "echo \"$*\" >>\"$SLEEPS\"\n"})
+	r := runInstallIn(t, rel, tools, home, dest, "install.sh", "SLEEPS="+sleeps)
+	if got, _ := os.ReadFile(sleeps); string(got) != strings.Repeat("1\n", 30) {
+		t.Errorf("slept %q, want 30 waits of one second", got)
+	}
+	if r.err == nil {
+		t.Fatalf("installed past another install's lock:\n%s", r.out)
+	}
+	if n := strings.Count(r.out, "waiting for it"); n != 1 {
+		t.Errorf("said %d times that it waits, want once:\n%s", n, r.out)
+	}
+	const first = "error: another install into ~/al's bin is running: nothing was installed\n" +
+		"hint: if no other install is running, remove its lock and install again:\n" +
+		"hint: "
+	cmd, ok := strings.CutPrefix(r.stderr[max(0, strings.Index(r.stderr, "error: ")):], first)
+	if !ok {
+		t.Fatalf("stderr:\n%s\nwant it to hold:\n%s", r.stderr, first)
+	}
+	if entries, _ := os.ReadDir(dest); len(entries) != 1 || entries[0].Name() != installLock {
+		t.Errorf("the folder holds %v, want only the lock", entries)
+	}
+	if out, err := exec.Command("sh", "-c", cmd).CombinedOutput(); err != nil {
+		t.Fatalf("the printed command %q failed: %v\n%s", cmd, err, out)
+	}
+	if r = runInstallIn(t, rel, tools, home, dest, "install.sh", "SLEEPS="+sleeps); r.err != nil {
+		t.Errorf("the install after removing the lock failed: %v\n%s", r.err, r.out)
+	}
+	if _, err := os.Lstat(lock); err == nil {
+		t.Error("the lock is still there after a finished install")
+	}
+}
+
+// Ctrl-C (or TERM, HUP) while the programs are being staged releases the lock and leaves nothing behind.
+func TestInstallSh_aSignalWhileStagingReleasesTheLock(t *testing.T) {
+	realCp, err := exec.LookPath("cp")
+	if err != nil {
+		t.Skip("no cp")
+	}
+	for _, sig := range []string{"INT", "TERM", "HUP"} {
+		t.Run(sig, func(t *testing.T) {
+			rel, _, _ := fakeRelease(t)
+			home := tempHome(t)
+			dest := filepath.Join(home, "bin")
+			seen := filepath.Join(t.TempDir(), "seen")
+			stub := "[ -d \"$LOCKDIR\" ] && echo >\"$SEEN\"\nkill -s " + sig + " -- \"-$PPID\"\nexec \"$REAL_CP\" \"$@\"\n"
+			tools := installTools(t, map[string]string{"cp": stub})
+			r := runInstallGroup(t, true, rel, tools, home, dest, "install.sh", "REAL_CP="+realCp, "SEEN="+seen, "LOCKDIR="+filepath.Join(dest, installLock))
+			if r.err == nil {
+				t.Fatalf("want the install stopped by SIG%s:\n%s", sig, r.out)
+			}
+			if _, err := os.Stat(seen); err != nil {
+				t.Error("the lock was not held while staging")
+			}
+			assertNothingInstalled(t, dest)
+		})
 	}
 }

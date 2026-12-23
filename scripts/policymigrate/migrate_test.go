@@ -50,6 +50,12 @@ func (f *fakeIssues) IssuedHistoryByKey(_ context.Context, k string) (admin.Issu
 			t.Max = at
 		}
 		t.Latest = at
+		if at, err := time.Parse(time.RFC3339, r.MaxIssuedAt); err == nil {
+			t.Covered = true
+			if at.After(t.Max) {
+				t.Max = at
+			}
+		}
 	}
 	t.Revisions, t.Truncated = len(h), f.truncated
 	return t, true, nil
@@ -64,6 +70,7 @@ func (f *fakeIssues) RecordIssuedChecked(_ context.Context, r store.Issued) erro
 type fakeKeys struct {
 	seeds   map[string][]byte
 	created int
+	before  func() // runs before the lock is given, as the command that held it
 }
 
 // EndpointKey returns a fresh key pair read from the stored seed, as the key store reads its file: the caller wipes it.
@@ -81,7 +88,12 @@ func (f *fakeKeys) EndpointKey(sender string, create bool) (nkeys.KeyPair, error
 	return kp, nil
 }
 
-func (f *fakeKeys) WriteAccount(_ time.Duration, write func() error) error { return write() }
+func (f *fakeKeys) WriteAccount(_ time.Duration, write func() error) error {
+	if f.before != nil {
+		f.before()
+	}
+	return write()
+}
 
 func (f *fakeKeys) EndpointPublics() (map[string]string, error) {
 	out := map[string]string{}
@@ -388,6 +400,51 @@ func TestKeysRerunWritesNothing(t *testing.T) {
 	}
 }
 
+// A delete or reissue that held the lock before this run is in the list the run signs (#2726).
+func TestKeysReadsTheEndpointsUnderTheLock(t *testing.T) {
+	gone := addrs[1]
+	revoke := func(f *fixture) {
+		k, now := f.oldKey(gone), time.Now()
+		rec := f.issues.recs[k][0]
+		rec.RevokedAt = now.UTC().Format(time.RFC3339)
+		f.issues.recs[k] = append(f.issues.recs[k], rec)
+		f.acct.revoke(map[string]time.Time{k: now})
+	}
+	t.Run("delete", func(t *testing.T) {
+		f := newFixture(t)
+		f.keys.before = func() { revoke(f) }
+		if err := f.keyStep(); err != nil {
+			t.Fatal(err)
+		}
+		ac, _ := jwt.DecodeAccountClaims(f.acct.token)
+		for k := range ac.SigningKeys {
+			if sc, _ := ac.SigningKeys.GetScope(k); sc != nil && sc.(*jwt.UserScope).Role == gone {
+				t.Errorf("the deleted endpoint %s got a key", gone)
+			}
+		}
+		if f.keys.created != 1 || f.pub(gone) != "" {
+			t.Errorf("%d endpoint keys were made, want 1", f.keys.created)
+		}
+	})
+	t.Run("reissue", func(t *testing.T) {
+		f := newFixture(t)
+		f.keys.before = func() {
+			rec := f.issues.recs[f.oldKey(gone)][0]
+			revoke(f)
+			kp, _ := nkeys.CreateUser()
+			rec.PublicKey, _ = kp.PublicKey()
+			f.issues.recs[rec.PublicKey] = []store.Issued{rec}
+		}
+		if err := f.keyStep(); err != nil {
+			t.Fatal(err)
+		}
+		// step 4 revokes the two current keys, and the replaced key's revocation stays
+		if !strings.Contains(f.out.String(), "with the 3 revocations of step 4 counted") {
+			t.Errorf("the new key was not counted:\n%s", f.out)
+		}
+	})
+}
+
 // ---- step 2 ----
 
 func TestCredentialsIssuedAfterCurrentAndAfterRevocation(t *testing.T) {
@@ -480,6 +537,28 @@ func TestCredentialsRefuseTruncatedHistoryAndMissingKeys(t *testing.T) {
 	}
 	if es, _ := os.ReadDir(f.state); len(es) > 0 {
 		t.Error("a credential file was made before the checks passed")
+	}
+}
+
+// A full history whose newest entry carries the key's newest issue time is not refused, and the new credential is later
+// than that time, also when the entry that had it was dropped (#2714).
+func TestCredentialsFullCoveredHistory(t *testing.T) {
+	f := newFixture(t)
+	if err := f.keyStep(); err != nil {
+		t.Fatal(err)
+	}
+	f.issues.truncated = true
+	newest := time.Now().Add(2 * time.Second).Truncate(time.Second)
+	for _, a := range addrs {
+		f.issues.recs[f.oldKey(a)][0].MaxIssuedAt = newest.UTC().Format(time.RFC3339)
+	}
+	if err := f.credStep(); err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range addrs {
+		if got := f.newIat(a); got <= newest.Unix() {
+			t.Errorf("%s: iat %d not later than the newest issue time %d", a, got, newest.Unix())
+		}
 	}
 }
 

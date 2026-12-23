@@ -1,6 +1,7 @@
 package release
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -502,6 +503,17 @@ func TestCI_testJobsAreIndependent(t *testing.T) {
 	}
 }
 
+// noKeygen ends a test that could not make a key with ssh-keygen. A developer's machine (CI is not set) skips it only
+// when there is no ssh-keygen at all. Every other failure, and any failure in CI, fails the test, so the test cannot
+// silently stop running.
+func noKeygen(t *testing.T, err error, out []byte) {
+	t.Helper()
+	if os.Getenv("CI") == "" && errors.Is(err, exec.ErrNotFound) {
+		t.Skipf("no ssh-keygen: %v\n%s", err, out)
+	}
+	t.Fatalf("ssh-keygen could not make a key: %v\n%s", err, out)
+}
+
 // guardRepo makes a repository whose origin/main holds X, signing with a throwaway SSH key.
 func guardRepo(t *testing.T) (dir, x string) {
 	t.Helper()
@@ -524,7 +536,7 @@ func guardRepo(t *testing.T) (dir, x string) {
 	g("fetch", "-q", "origin")
 	key := filepath.Join(root, "k")
 	if out, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key).CombinedOutput(); err != nil {
-		t.Skipf("no ssh-keygen: %v\n%s", err, out)
+		noKeygen(t, err, out)
 	}
 	pub, _ := os.ReadFile(key + ".pub")
 	if err := os.WriteFile(filepath.Join(root, "signers"), []byte("t@t "+string(pub)), 0o644); err != nil {

@@ -75,11 +75,14 @@ func (e *EndpointSizeError) Error() string {
 // EndpointWritten is what WriteEndpoint did. Token is the signed account record that was pushed; when Done, the account
 // record the servers agree on, which already carries the key (nothing was signed). Done is true when the agreed record
 // already carried the endpoint's key and template. Proved is the number of servers proved to apply the record, on a
-// Done rerun too (the agreed record is proved on every server, stored copies included).
+// Done rerun too (the agreed record is proved on every server, stored copies included). ByApplied and ByStored name
+// those servers by how they were proved: by the record they apply or by the record they store (REQ-011).
 type EndpointWritten struct {
 	Token  string
 	Done   bool
 	Proved int
+
+	ByApplied, ByStored []string
 }
 
 // PartialWriteError says the write was proved on only some of the servers: Took are the servers proved to apply the
@@ -89,6 +92,10 @@ type PartialWriteError struct {
 	Took    []string
 	NotTook map[string]string
 	URLs    map[string]string
+	// KeptPrevious says every server the push went to answered OK, none applies the pushed record and every server that
+	// has loaded the account still applies the record the write was built from: the key that signed is likely not the
+	// operator key (REQ-011).
+	KeptPrevious bool
 }
 
 func (e *PartialWriteError) Error() string {
@@ -130,7 +137,8 @@ func WriteEndpoint(ctx context.Context, in WriteEndpointInput) (EndpointWritten,
 		if !wp.All() {
 			return EndpointWritten{Token: tok, Done: true}, partialOf(wp)
 		}
-		return EndpointWritten{Token: tok, Done: true, Proved: wp.Proved()}, nil
+		return EndpointWritten{Token: tok, Done: true, Proved: wp.Proved(),
+			ByApplied: wp.ByApplied, ByStored: wp.ByStored}, nil
 	}
 	// The size is checked before anything decodes the token: the decoder refuses one over its own cap.
 	keys, revs := accountCounts(tok)
@@ -173,7 +181,8 @@ func WriteEndpoint(ctx context.Context, in WriteEndpointInput) (EndpointWritten,
 		}
 		return EndpointWritten{}, fmt.Errorf("%s: nothing was pushed; run again", msg)
 	}
-	if _, err := in.Cluster.Push(ctx, tok, set.Names); err != nil {
+	acks, err := in.Cluster.Push(ctx, tok, set.Names)
+	if err != nil {
 		return EndpointWritten{Token: tok}, fmt.Errorf("push: %w", err)
 	}
 	wp, err := ProveWrite(ctx, in.Cluster, in.Account, tok, set.Servers, in.Trust)
@@ -181,9 +190,43 @@ func WriteEndpoint(ctx context.Context, in WriteEndpointInput) (EndpointWritten,
 		return EndpointWritten{Token: tok}, fmt.Errorf("the write could not be proved: %w", err)
 	}
 	if wp.All() {
-		return EndpointWritten{Token: tok, Proved: wp.Proved()}, nil
+		return EndpointWritten{Token: tok, Proved: wp.Proved(), ByApplied: wp.ByApplied, ByStored: wp.ByStored}, nil
 	}
-	return EndpointWritten{Token: tok}, partialOf(wp)
+	pe := partialOf(wp)
+	pe.KeptPrevious = allOK(set.Names, acks) && keptPrevious(wp, from)
+	return EndpointWritten{Token: tok}, pe
+}
+
+// allOK reports whether every server of names answered the push with OK, and no responder answered otherwise.
+func allOK(names []string, acks []apply.ServerAck) bool {
+	ok := map[string]bool{}
+	for _, a := range acks {
+		if !a.OK() {
+			return false
+		}
+		ok[a.Server] = true
+	}
+	return len(names) > 0 && !slices.ContainsFunc(names, func(n string) bool { return !ok[n] })
+}
+
+// keptPrevious reports whether the proof wp of a push shows that no server applied it: none applies the pushed record,
+// at least one has loaded the account, every one that has applies exactly from, the record the push was built from, and
+// every other one has not loaded it. It reads wp only, so the verdict is of one moment. The whole token is compared,
+// never the jti (see BaseReader).
+func keptPrevious(wp apply.WriteProof, from string) bool {
+	if len(wp.ByApplied) > 0 || len(wp.AppliesOther) == 0 {
+		return false
+	}
+	for srv, why := range wp.NotProved {
+		if tok, loaded := wp.AppliesOther[srv]; loaded {
+			if tok != from {
+				return false
+			}
+		} else if !strings.HasPrefix(why, "has not loaded the account") {
+			return false
+		}
+	}
+	return true
 }
 
 // accountCounts is the number of signing keys and revocation entries of the account record tok, read from its payload

@@ -305,16 +305,30 @@ func TestCreateEndpointRefusals(t *testing.T) {
 
 func TestCreateEndpointReplacesRecordAtSameGeneration(t *testing.T) {
 	w := newCreateWorld(t, true)
+	// A fresh write: the record with the endpoint's key is pushed. s2 has not loaded the account, so it is proved by
+	// the record it stores.
+	old := w.agreed
 	w.agreed = w.keyedToken(t, "acme.dev.c")
-	w.adder.tok = w.agreed
-	w.cl = newFakeCluster(w.agreed, "s1", "s2")
+	w.adder.tok, w.adder.from, w.adder.done = w.agreed, old, false
+	w.cl = newFakeCluster(old, "s1", "s2")
+	w.cl.notLoaded["s2"] = true
 	w.d.Cluster = w.cl
+	provedAs := func(res CreateEndpointResult) {
+		t.Helper()
+		if !slices.Equal(res.ByApplied, []string{"s1"}) || !slices.Equal(res.ByStored, []string{"s2"}) {
+			t.Errorf("proved by the applied record %q, by the stored one %q; want s1 and s2", res.ByApplied, res.ByStored)
+		}
+	}
 	res, err := createEndpoint(context.Background(), w.d, "acme.dev.c", w.rec.Generation, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !res.Done || res.Generation != int(w.rec.Generation) || res.Proved != 2 || res.Servers != 2 {
+	if res.Done || res.Generation != int(w.rec.Generation) || res.Proved != 2 || res.Servers != 2 {
 		t.Errorf("result %+v", res)
+	}
+	provedAs(res)
+	if w.cl.pushes != 1 {
+		t.Errorf("%d pushes on a fresh write", w.cl.pushes)
 	}
 	rec, err := w.ledger.InForce()
 	if err != nil {
@@ -335,7 +349,7 @@ func TestCreateEndpointReplacesRecordAtSameGeneration(t *testing.T) {
 		t.Error("the digests did not change")
 	}
 	if jwt, _ := w.ledger.InForceJWT(); jwt != w.agreed {
-		t.Errorf("the JWT of a done create is %q", jwt)
+		t.Errorf("the JWT kept by the create is %q", jwt)
 	}
 	if got, _ := w.ledger.InForceReceived(); string(got) != string(w.rcv) {
 		t.Error("the file in force changed")
@@ -351,10 +365,20 @@ func TestCreateEndpointReplacesRecordAtSameGeneration(t *testing.T) {
 	if len(res.Warnings) != 0 {
 		t.Errorf("warnings %q", res.Warnings)
 	}
-	// Run again: the template is in force, so the record is left as it is.
+	// Run again: the account carries the key and the template is in force, so nothing is pushed and the record is left
+	// as it is.
 	before, _ := w.ledger.InForce()
-	if _, err := createEndpoint(context.Background(), w.d, "acme.dev.c", w.rec.Generation, nil); err != nil {
+	w.adder.done = true
+	again, err := createEndpoint(context.Background(), w.d, "acme.dev.c", w.rec.Generation, nil)
+	if err != nil {
 		t.Fatal(err)
+	}
+	provedAs(again)
+	if !again.Done {
+		t.Error("the rerun is not reported as done")
+	}
+	if w.cl.pushes != 1 {
+		t.Errorf("the rerun pushed: %d pushes", w.cl.pushes)
 	}
 	if after, _ := w.ledger.InForce(); after != before {
 		t.Error("the rerun changed the record")
