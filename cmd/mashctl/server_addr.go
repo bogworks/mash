@@ -23,7 +23,7 @@ func serverAddrNote(err error, note string) *cliframe.Error {
 	var plain *natsauth.NotEncryptedError
 	switch {
 	case errors.As(err, &bad) && bad.Address == "": // one of a list that holds a password: none is named
-		return cliframe.Failf("an address in the server list is not a server address%s", note).WithHint("use tls://host:4222").WithWrap()
+		return cliframe.Failf("an address in the server list is not a server address%s", note).WithHint("take the user and password out, or percent-encode the password; each address is tls://host:4222").WithWrap()
 	case errors.As(err, &bad):
 		return cliframe.Failf("%s is not a server address%s", config.Clean(bad.Address), note).WithHint("use tls://host:4222").WithWrap()
 	case errors.As(err, &plain):

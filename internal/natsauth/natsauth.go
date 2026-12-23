@@ -504,7 +504,7 @@ func requireTLS(url string, skipEncryption, strict bool) (opts []nats.Option, pl
 		}
 	}
 	if unread { // no Address: the entry may be a piece of a password
-		return nil, false, &BadServerError{msg: "mash: the server list holds an address that is not one (it is not named: the list holds a user or password): use tls://host:4222"}
+		return nil, false, &BadServerError{msg: "mash: the server list holds an address that is not one (it is not named: the list holds a user or password): take the user and password out, or percent-encode the password; each address is tls://host:4222"}
 	}
 	opts = []nats.Option{nats.IgnoreDiscoveredServers()}
 	if plain {

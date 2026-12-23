@@ -66,7 +66,8 @@ func TestStatusAndDoctorWithCommaInPassword(t *testing.T) {
 			// the last piece has no scheme, so without the override the list is refused as plain
 			want := []string{"refusing a plain connection", "percent-encode a password", "MASH_CA"}
 			if skip != "" {
-				want = []string{natsauth.HiddenReason}
+				// the list is refused before any server is tried, and no entry is named
+				want = []string{"an address in the server list is not a server address", "percent-encode the password"}
 			}
 			for _, args := range [][]string{{"status"}, {"status", "--json"}, {"doctor"}, {"doctor", "--json"}} {
 				so, se, code := h.run(args...)
@@ -78,13 +79,16 @@ func TestStatusAndDoctorWithCommaInPassword(t *testing.T) {
 				if args[len(args)-1] == "--json" {
 					var servers []string
 					why, servers = jsonDiagnostic(t, so)
+					if skip != "" {
+						why = so // the error and the hint are both in the answer
+					}
 					for i, s := range servers {
 						if label := fmt.Sprintf("server %d of %d", i+1, len(servers)); s != label {
 							t.Errorf("%s %v: server %q, want %q", url, args, s, label)
 						}
 					}
-					if n := strings.Count(url, ",") + 1; args[0] == "status" && skip != "" && len(servers) != n {
-						t.Errorf("%s %v: %d servers, want %d", url, args, len(servers), n)
+					if args[0] == "status" && skip != "" && len(servers) != 0 {
+						t.Errorf("%s %v: %d servers, want none", url, args, len(servers))
 					}
 				} else {
 					for _, line := range strings.Split(out, "\n") {

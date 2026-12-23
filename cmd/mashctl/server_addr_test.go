@@ -231,7 +231,7 @@ func TestDoctorRefusesALaterUnsupportedScheme(t *testing.T) {
 func TestServerAddressBadEntryBesideAUser(t *testing.T) {
 	e := addrEnv(t, "tls://a.example.com:99999,tls://user:Zq7secret@b.example.com:4222")
 	_, errb, code := e.run("status")
-	if code != 1 || unfold(errb) != unfold("error: an address in the server list is not a server address\nhint: use tls://host:4222\n") {
+	if code != 1 || strings.Join(strings.Fields(errb), " ") != "error: an address in the server list is not a server address hint: take the user and password out, or percent-encode the password; each address is tls://host:4222" {
 		t.Errorf("exit %d\n%s", code, errb)
 	}
 }
