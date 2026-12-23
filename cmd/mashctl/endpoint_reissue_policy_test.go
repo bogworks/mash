@@ -161,6 +161,49 @@ func TestReissueUnderPolicyDryRunNeedsNoKey(t *testing.T) {
 	absent(t, s.creds(ad("dry"))+".pending")
 }
 
+// Without the operator key a dry run cannot read whether an earlier key is still accepted: it says so.
+func TestReissueUnderPolicyDryRunWithoutKeySaysWhatWasNotChecked(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.state(3, 0, policyapply.StateApplied)
+	dir, _ := createUnderPolicy(t, s, "unread")
+	fakeReissue(t, s, true)
+	a := ad("unread").String()
+	_, second, _ := epKey(t, dir, "second")
+	if _, se, code := s.run("endpoint", "reissue", a, "--out", filepath.Join(dir, "second.join"), "--public-key", second); code != 0 {
+		t.Fatalf("exit %d, stderr %q", code, se)
+	}
+	fakeReissue(t, s, false)
+	_, third, _ := epKey(t, dir, "third")
+	out, se, code := s.run("endpoint", "reissue", a, "--out", filepath.Join(dir, "third.join"), "--public-key", third, "--dry-run")
+	if code != 0 || !strings.HasPrefix(out, "Would reissue credentials for "+a) || !strings.Contains(flat(se), "warning: the keys of "+a+" were not checked") {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, se)
+	}
+}
+
+// A clock behind the revocation of the staged key stops create and reissue under a policy, and their dry runs, alike.
+func TestClockBehindUnderPolicyDryRun(t *testing.T) {
+	for _, verb := range []string{"create", "reissue"} {
+		t.Run(verb, func(t *testing.T) {
+			s := newShowEnv(t, true)
+			s.state(3, 0, policyapply.StateApplied)
+			useFakeCreate(t, s)
+			fakeReissue(t, s, true)
+			a := ad("clock-" + verb)
+			ahead := time.Now().Add(time.Hour).Truncate(time.Second)
+			pub := s.seedNoRecord(a)
+			s.recordTaggedAt(a, pub, renewTag, ahead.Add(time.Second))
+			fakeKeyRevokedAt(t, pub, ahead)
+			if err := os.WriteFile(s.creds(a)+".pending", credsSeed(t, s.creds(a)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			so, se, code := s.run("endpoint", verb, a.String(), "--dry-run")
+			if code != 1 || so != "" || !strings.Contains(flat(se), "this machine's clock is behind the revocation of the key "+pub[:8]) {
+				t.Errorf("dry: exit %d, stdout %q, stderr %q", code, so, se)
+			}
+		})
+	}
+}
+
 // The credential is signed with the endpoint's scoped key, the issue record carries the generation in force, and the
 // old user key is revoked by the engine's one write, not by revokeUsers.
 func TestReissueUnderPolicyRevokesWithOneWrite(t *testing.T) {
@@ -596,7 +639,12 @@ func TestReissueUnderPolicyCancelsALostEarlierKeyAfterTheWrite(t *testing.T) {
 		}
 		return lost(p)
 	})
-	out, se, code := s.run("endpoint", "reissue", a.String(), "--out", filepath.Join(dir, "third.join"), "--public-key", thirdFile)
+	args := []string{"endpoint", "reissue", a.String(), "--out", filepath.Join(dir, "third.join"), "--public-key", thirdFile}
+	out, se, code := s.run(append(args, "--dry-run")...)
+	if code != 0 || !strings.Contains(out, "Would cancel an earlier key of "+a.String()+" again") || len(*calls) != 0 || len(fake.users) != len(second) {
+		t.Fatalf("dry run: exit %d, stdout %q, stderr %q", code, out, se)
+	}
+	out, se, code = s.run(args...)
 	if code != 0 || !strings.Contains(out, "Cancelled an earlier key of "+a.String()+" again") {
 		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, se)
 	}

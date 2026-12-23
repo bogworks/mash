@@ -48,6 +48,15 @@ type Deps struct {
 // Every iat is later than the zero time.
 func IssuedLater(iat int64, after time.Time) bool { return after.IsZero() || iat > after.Unix() }
 
+// ClockBehind is the refusal of a credential of publicKey with the issue time iat that is not later than after, the
+// latest revocation of the key, or nil. A dry run asks it with the time now, as nothing is signed.
+func ClockBehind(publicKey string, iat int64, after time.Time) *Refusal {
+	if IssuedLater(iat, after) {
+		return nil
+	}
+	return &Refusal{Code: CodeClockBehind, Msg: fmt.Sprintf("this machine's clock is behind the revocation of the key %s..., so the server would refuse a credential signed now; correct the clock, then run the same command again", short(publicKey))}
+}
+
 // The refusal codes. When several apply, Create reports the first of: CodePublicKeyInvalid, CodeKeyRetired,
 // CodeAddressTaken, CodeClockBehind, CodePublicKeyIssued, CodeKeyRevoked.
 const (
@@ -163,8 +172,8 @@ func (d Deps) record(ctx context.Context, addr sap.Address, publicKey, purpose, 
 	if err != nil || uc.IssuedAt <= 0 {
 		return errors.New("enroll: the signed credential has no readable issue time; no issue record was written")
 	}
-	if !IssuedLater(uc.IssuedAt, d.IssuedAfter) {
-		return &Refusal{Code: CodeClockBehind, Msg: fmt.Sprintf("this machine's clock is behind the revocation of the key %s..., so the server would refuse a credential signed now; correct the clock, then run the same command again", short(publicKey))}
+	if r := ClockBehind(publicKey, uc.IssuedAt, d.IssuedAfter); r != nil {
+		return r
 	}
 	gen := 0
 	if d.Generation != nil {
