@@ -270,7 +270,7 @@ hint: mash doctor
 Stream: stdout. Exit code: 0.
 
 ```text
-About 2 messages for acme.demo.alice, about 1 new, about 1 urgent.
+2 messages for acme.demo.alice, 1 new, 1 urgent (counts may be off).
 exact: no (mail read out of order may still be counted as urgent)
 
 NUMBER  FROM           SENT     STATE  URGENT  KIND      MESSAGE
@@ -283,7 +283,7 @@ NUMBER  FROM           SENT     STATE  URGENT  KIND      MESSAGE
 Stream: stdout. Exit code: 0.
 
 ```text
-About 2 messages for acme.demo.alice, about 2 new, about 1 urgent.
+2 messages for acme.demo.alice, 2 new, 1 urgent (counts may be off).
 
 NUMBER  FROM           SENT     STATE  URGENT  KIND      MESSAGE
 1       acme.demo.bob  10s ago  new    no      task      lunch at noon?
@@ -295,7 +295,7 @@ NUMBER  FROM           SENT     STATE  URGENT  KIND      MESSAGE
 Stream: stdout. Exit code: 0.
 
 ```text
-About 1000 messages for acme.demo.alice, about 90 new, about 4 urgent.
+1000 messages for acme.demo.alice, 90 new, 4 urgent (counts may be off).
 ```
 
 ### Counts without serve running, with --detail
@@ -303,8 +303,8 @@ About 1000 messages for acme.demo.alice, about 90 new, about 4 urgent.
 Stream: stdout. Exit code: 0.
 
 ```text
-About 2 messages for acme.demo.alice, about 2 new, about 1 urgent.
-exact: no (mash serve is not running, so unverified mail is counted)
+2 messages for acme.demo.alice, 2 new, 1 urgent (counts may be off).
+exact: no (mash serve is not running, so duplicate mail may be counted as new)
 
 NUMBER  FROM           SENT     STATE  URGENT  KIND      MESSAGE
 1       acme.demo.bob  10s ago  new    no      task      lunch at noon?
@@ -316,7 +316,7 @@ NUMBER  FROM           SENT     STATE  URGENT  KIND      MESSAGE
 Stream: stdout. Exit code: 0.
 
 ```text
-About 1000 messages for acme.demo.alice, about 90 new, about 4 urgent.
+1000 messages for acme.demo.alice, 90 new, 4 urgent (counts may be off).
 exact: no (only the oldest 1000 messages were checked)
 
 NUMBER  FROM           SENT     STATE  URGENT  KIND      MESSAGE
@@ -329,9 +329,9 @@ NUMBER  FROM           SENT     STATE  URGENT  KIND      MESSAGE
 Stream: stdout. Exit code: 0.
 
 ```text
-About 1000 messages for acme.demo.alice, about 90 new, about 4 urgent.
+1000 messages for acme.demo.alice, 90 new, 4 urgent (counts may be off).
 exact: no (only the oldest 1000 messages were checked)
-exact: no (mash serve is not running, so unverified mail is counted)
+exact: no (mash serve is not running, so duplicate mail may be counted as new)
 
 NUMBER  FROM           SENT     STATE  URGENT  KIND      MESSAGE
 1       acme.demo.bob  10s ago  new    no      task      lunch at noon?

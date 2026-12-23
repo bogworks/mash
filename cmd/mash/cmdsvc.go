@@ -514,8 +514,8 @@ func (s *cliSvc) Inbox(ctx context.Context, q cmds.InboxQuery) (cmds.InboxView, 
 	if err := s.takeCredentials(c, ep); err != nil {
 		return cmds.InboxView{}, err
 	}
-	// Without a live lease mash serve is not running: it is the part that verifies and refuses mail, so what is counted
-	// here may include mail it has not yet refused (#958). A failed read of the lease counts as not running.
+	// Without a live lease mash serve is not running: it is the part that drops a copy of a signed message, so what is
+	// counted here may include one (#958, #2649). A failed read of the lease counts as not running.
 	_, up := ep.OwnLease(c)
 	return inboxOn(c, ep, q, wakeOf(s.cfg), !up)
 }

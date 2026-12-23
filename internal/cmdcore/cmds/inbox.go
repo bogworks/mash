@@ -69,7 +69,7 @@ type InboxView struct {
 	// OldestWaiting is when the oldest waiting message was stored; zero when none is waiting.
 	OldestWaiting time.Time
 	// Capped is why the counting pass did not read all the waiting mail ("" when it did): the counts are then upper
-	// bounds. NoServe: mash serve is not running, so mail it has not verified cannot have been refused yet.
+	// bounds. NoServe: mash serve is not running, so a copy of a signed message has not been dropped yet.
 	Capped  string
 	NoServe bool
 	// OutOfOrder: mail above the oldest new one was read out of order, so the urgent count may still include it (#1399).
@@ -192,6 +192,9 @@ func yesNo(b bool) string {
 	return "no"
 }
 
+// countsMayBeOff ends the summary line when the counts are not exact, whatever the reason.
+const countsMayBeOff = "(counts may be off)"
+
 // Text is the summary line, the wake lines when they apply, a blank line and the table; or "No messages for ADDRESS."
 // when the inbox holds none. A listing with no message in it (--new with none new, --after past the last) has the
 // summary and no table.
@@ -200,13 +203,16 @@ func (r InboxResult) Text(o cmdcore.Opts) string {
 		return "No messages for " + r.Endpoint + "."
 	}
 	var b strings.Builder
-	about, total := "", render.Plural(r.Total, "message")
-	if !r.Exact { // a count that is not exact says so in the count itself (#958)
-		about, total = "about ", "About "+total
-	}
-	b.WriteString(total + " for " + r.Endpoint + ", " + about + strconv.Itoa(r.New) + " new, " + about + strconv.Itoa(r.Urgent) + " urgent")
+	b.WriteString(render.Plural(r.Total, "message") + " for " + r.Endpoint + ", " + strconv.Itoa(r.New) + " new, " + strconv.Itoa(r.Urgent) + " urgent")
 	if r.Refused > 0 {
 		b.WriteString(", " + strconv.Itoa(r.Refused) + " refused")
+	}
+	if !r.Exact { // counts that are not exact say so, once (#958, #2649); on a line of its own when it does not fit
+		sep := " "
+		if render.DisplayWidth(b.String()+sep+countsMayBeOff+".") > previewCols {
+			sep = "\n  "
+		}
+		b.WriteString(sep + countsMayBeOff)
 	}
 	b.WriteString(".")
 	if o.Detail && !r.Exact { // why, directly under the count line; Opts.Detail is read here because the result is not a Detailer, which would add a param to the MCP tool
@@ -320,8 +326,10 @@ var Inbox = cmdcore.Command[InboxParams, InboxResult]{
 	},
 }
 
-// NoServeWhy is the reason of a count made while mash serve is not running.
-const NoServeWhy = "mash serve is not running, so unverified mail is counted"
+// NoServeWhy is the reason of a count made while mash serve is not running. Only serve drops a copy of a signed message
+// (a replay), so a copy waiting is counted as new. Mail that would be refused as not verified is not counted until serve has recorded
+// the refusal, except past the cap of the count, which Capped names.
+const NoServeWhy = "mash serve is not running, so duplicate mail may be counted as new"
 
 func noServe(v InboxView) string {
 	if v.NoServe {
