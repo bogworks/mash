@@ -285,6 +285,11 @@ func TestE2EMisSignedWrite(t *testing.T) {
 	if strings.Contains(low, "not an accepted issuer") || !strings.Contains(low, "no server applied") {
 		t.Errorf("push of a wrong-key record: want the servers' answer (\"no server applied\"), not mashctl's own refusal; output:\n%s", pushed.Out)
 	}
+	// the push reached the server: the record it stores is the one signed by the wrong key
+	if got, err := jwt.DecodeAccountClaims(accountToken()); err != nil || got.Issuer != wrongPub {
+		t.Errorf("after the rejected push: the stored account JWT is not signed by the wrong key (%v)", err)
+	}
+	d.wantShown(ctx, t, 2, 3) // generation 3 stays pending (ADR 0205)
 	// the same push again with --json: the rejection is in the answer too (AT-024)
 	j := d.policyCtl(ctx, nil, "apply", file1, "--json")
 	var answer struct {
@@ -299,9 +304,7 @@ func TestE2EMisSignedWrite(t *testing.T) {
 	if j.RC != 1 || answer.Outcome == "" || answer.Outcome == "applied" || !strings.Contains(strings.ToLower(answer.Message), "no server applied") {
 		t.Errorf("push of a wrong-key record --json: exit %d, outcome %q; want exit 1, not \"applied\" and the servers' rejection; output:\n%s", j.RC, answer.Outcome, j.Out)
 	}
-	if s := d.shown(ctx, t); s.Generation != 2 {
-		t.Errorf("after the rejected push: policy show records generation %d, want 2", s.Generation)
-	}
+	d.wantShown(ctx, t, 2, 3)
 	restoreJWT()
 	if err := os.Rename(aside, opKey); err != nil {
 		t.Fatal(err)
