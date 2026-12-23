@@ -2,13 +2,14 @@
 
 One table, pinned by `internal/release/ci_table_test.go`: the test reads `.github/workflows/ci.yml`, `release.yml` and `nightly.yml`, works out the events each job runs on from the workflow's triggers and the job's `if`, and fails when the result differs from this table (ADR 0160). To change what runs when, change the workflow and this table in the same pull request.
 
-Events: **pr** an ordinary pull request push; **draft** a Mergify merge-queue draft (a pull request on a `mergify/` branch, tested once per batch); **main** a push to main; **tag** a `v*` tag push (and the release dry run); **nightly** the schedule on main. A docs-only change (every path a Markdown file or under `docs/`, `scripts/ci-changes`) skips the heavy jobs (`test (linux)`, `test (linux, policy)`, `reproducible`, `conformance`) at job level; the cheap jobs below still report.
+Events: **pr** an ordinary pull request push; **draft** a Mergify merge-queue draft (a pull request on a `mergify/` branch, tested once per batch); **main** a push to main; **tag** a `v*` tag push (and the release dry run); **nightly** the schedule on main. A docs-only change (every path a Markdown file or under `docs/`, `scripts/ci-changes`) skips the heavy jobs (`test (linux)`, `test (linux, policy)`, `test (changed)`, `reproducible`, `conformance`) at job level; the cheap jobs below still report.
 
 | File | Job (check name) | Events | Gates | Notes |
 |---|---|---|---|---|
 | ci.yml | changes | pr, draft, main | yes | the classifier (`scripts/ci-changes`) |
 | ci.yml | test (linux) | draft, main | yes (required check) | heavy; skipped on a docs-only change; not on an ordinary pull request push ([ADR 0273](decisions/0273-the-full-linux-suite-does-not-run-on-a-pull-request-push.md)); the tree without build tags |
 | ci.yml | test (linux, policy) | draft, main | yes (required check) | heavy; skipped on a docs-only change; not on an ordinary pull request push; the packages built with the policy tag ([ADR 0270](decisions/0270-the-policy-tagged-tests-run-in-a-required-job-of-their-own.md)) |
+| ci.yml | test (changed) | pr | through `pr-check`, on a push only; never a required check | the tests the change can affect, with the race detector ([ADR 0274](decisions/0274-a-pull-request-push-tests-the-packages-the-change-can-affect.md)); `scripts/ci-test-changed` chooses them; skipped on a docs-only change; not the full suite, which is the queue's |
 | ci.yml | reproducible | draft, main | yes (required check) | heavy; not on an ordinary pull request push |
 | ci.yml | conformance | pr | no | fast static slice; the review starts after it; never on a queue draft |
 | ci.yml | adr-numbers | pr, draft, main | yes | cheap |

@@ -69,9 +69,14 @@ func unread(t *testing.T, ep *Endpoint) uint64 {
 	return i.NumPending + uint64(i.NumAckPending)
 }
 
+// waitBound is how long until waits. Serve reads its lease before it delivers or acks; on a slow host that read can time
+// out, and then the mail waits for its next delivery, a second or more each time, so 5 s was too short (#2800). It stays
+// below the consumer's 30 s AckWait, so a redelivery cannot stand in for an ack that was never sent.
+const waitBound = 20 * time.Second
+
 func until(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	untilWithin(t, 5*time.Second, what, cond, nil)
+	untilWithin(t, waitBound, what, cond, nil)
 }
 
 // untilWithin is until with its own bound, for waits that sit behind a server round trip and can be slow on a loaded
