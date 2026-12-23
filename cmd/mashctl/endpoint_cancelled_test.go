@@ -1430,6 +1430,44 @@ func TestEndpointDeleteAgainSecondListFails(t *testing.T) {
 	}
 }
 
+// An endpoint that fills the issue record does not stop a delete: the keys that the list would have named are not looked
+// at, and delete says so. The key in the marker is still looked at by itself.
+func TestEndpointDeleteWhenTheListTakesTooLong(t *testing.T) {
+	const line = "warning: not every earlier key of acme.demo.alice could be checked: the issue record could not be read in time"
+	slow := func(t *testing.T) {
+		t.Cleanup(func() { earlierShare = adminShare })
+		earlierShare = func(context.Context) time.Duration { return 0 }
+	}
+	t.Run("endpoint", func(t *testing.T) {
+		w := newAgainWorld(t)
+		w.do("endpoint", "create", againAlice)
+		key := w.key(againAlice)
+		slow(t)
+		r := w.run("endpoint", "delete", againAlice, "--yes")
+		if r.code != 0 || !strings.Contains(flat(r.errs), line) || !w.markedRevoked(key) {
+			t.Fatalf("%d %q %q", r.code, r.out, r.errs)
+		}
+	})
+	t.Run("deleted", func(t *testing.T) {
+		w, key, _, calls := deletedAlice(t)
+		fakeRevocations(t, lostOnly(key))
+		slow(t)
+		r := w.run("endpoint", "delete", againAlice)
+		if r.code != 0 || !strings.Contains(flat(r.errs), line) || len(*calls) != 1 || !slices.Equal((*calls)[0].users, []string{key}) {
+			t.Fatalf("%d %q %q %v", r.code, r.out, r.errs, *calls)
+		}
+	})
+	t.Run("key of another address", func(t *testing.T) {
+		w, key, _, calls := deletedAlice(t)
+		fakeRevocations(t, lostOnly(key))
+		w.giveToBob(key)
+		slow(t)
+		if r := w.run("endpoint", "delete", againAlice); r.code != 1 || len(*calls) != 0 {
+			t.Fatalf("%d %q %q %v", r.code, r.out, r.errs, *calls)
+		}
+	})
+}
+
 const damagedLine = "warning: not every earlier key of acme.demo.alice could be checked: issue record "
 
 // A deleted endpoint's key that the issue record now gives to another address is that endpoint's, and delete run again

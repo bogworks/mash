@@ -159,7 +159,8 @@ func TestDeprovisionWithoutARevokerOnAFullList(t *testing.T) {
 	}
 }
 
-// A removal reads the entries of its own endpoint and of no other: an endpoint can add as many as it likes.
+// A removal reads the entries of its own endpoint and of no other: an endpoint can add as many as it likes. Only the look
+// for earlier keys reads the whole issue record, and the removal goes on without it.
 func TestEndpointDeleteReadsItsOwnEntriesOnly(t *testing.T) {
 	ctx := context.Background()
 	w := newConfWorld(t, true)
@@ -199,6 +200,11 @@ func TestEndpointDeleteReadsItsOwnEntriesOnly(t *testing.T) {
 	}
 	if err := w.js.Conn().Flush(); err != nil {
 		t.Fatal(err)
+	}
+	list := retireEarlierKeys
+	t.Cleanup(func() { retireEarlierKeys = list })
+	retireEarlierKeys = func(ctx context.Context, adm *admin.Admin, addr sap.Address, m *store.Retired) (map[string]time.Time, []error, error) {
+		return map[string]time.Time{}, nil, nil
 	}
 	w.do("endpoint", "delete", "acme.demo.box", "--yes")
 	if err := w.js.Conn().Flush(); err != nil {

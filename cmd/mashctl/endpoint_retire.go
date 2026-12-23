@@ -266,9 +266,18 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 		ctx = limit.next()
 		lerr := adm.WithNameLock(ctx, addr, func(ctx context.Context, _ admin.NameLock) error {
 			// The issue record may have given a key to another endpoint since lost was made: that key is left alone.
-			keys, _, err := retireEarlierKeys(ctx, adm, addr, &marker)
+			keys, unread, err := retireEarlierKeys(ctx, adm, addr, &marker)
 			if err != nil {
 				return err
+			}
+			if slices.Contains(unread, errNotListed) { // each of them by itself, then
+				for _, k := range lost {
+					if rec, found, err := adm.IssuedByKey(ctx, k); err != nil {
+						return err
+					} else if !found || rec.Address == addr.Flat() {
+						keys[k] = time.Time{}
+					}
+				}
 			}
 			lost = slices.DeleteFunc(lost, func(k string) bool { _, ours := keys[k]; return !ours })
 			if len(lost) == 0 {

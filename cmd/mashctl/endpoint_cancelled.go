@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -21,12 +22,32 @@ import (
 // another's revocation: a key that was cancelled is accepted again. These functions find the earlier keys of an
 // address that this has happened to, so that delete and reissue can cancel them again.
 
+// errNotListed: the issue record holds more keys than could be read in the time there is for them.
+var errNotListed = errors.New("the issue record could not be read in time")
+
+// earlierShare is the time earlierKeys has for the list; a test replaces it.
+var earlierShare = adminShare
+
 // earlierKeys are the keys addr used before, each with the time its revocation has to reach (cancelBound). They are
 // the recorded endpoint keys of the address that mash has revoked and, for a deleted address (marker is its retired
 // marker), the marker's user key, recorded or not, unless the issue record says it belongs to another address now.
-// damaged says which entries of the issue record could not be used: their keys are not looked at.
+// damaged says which entries of the issue record could not be used: their keys are not looked at. An endpoint can add
+// keys to the issue record, so the list has a share of the time only; when that is not enough, damaged says so
+// (errNotListed), and keys has the marker's key at most.
 func earlierKeys(ctx context.Context, adm *admin.Admin, addr sap.Address, marker *store.Retired) (keys map[string]time.Time, damaged []error, err error) {
-	recs, _, damaged, err := adm.IssuedReadable(ctx)
+	lctx, cancel := context.WithTimeout(ctx, earlierShare(ctx))
+	defer cancel()
+	recs, _, damaged, err := adm.IssuedReadable(lctx)
+	if err != nil && lctx.Err() != nil && ctx.Err() == nil {
+		recs, damaged, err = nil, []error{errNotListed}, nil
+		if marker != nil && marker.User != "" {
+			var rec store.Issued
+			var found bool
+			if rec, found, err = adm.IssuedByKey(ctx, marker.User); found {
+				recs = append(recs, rec)
+			}
+		}
+	}
 	if err != nil {
 		return nil, nil, err
 	}
