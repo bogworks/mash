@@ -174,7 +174,7 @@ type ApplyDeps struct {
 // *GenerationMovedError (ErrGenerationMoved). A list set Run refuses (validate, check or sizes) comes back as the refused
 // Status and a *Refusals. A list set with the content in force is not a refusal (REQ-011): it uses no generation,
 // and pushes nothing; the Status is StateUnchanged (StateDryRun with DryRun) and the in-force generation is proved again on every
-// server (see proveInForce). The one thing it writes is the file, when its bytes are new (see keepReceived). A generation that was pushed and not applied comes back as its Status (partial) and an
+// server (see proveInForce). The one thing it writes is the file with its list set, when the file's bytes are new (see keepReceived). A generation that was pushed and not applied comes back as its Status (partial) and an
 // error matching ErrPending.
 func Apply(ctx context.Context, req ApplyRequest, deps ApplyDeps) (Status, error) {
 	var (
@@ -356,10 +356,11 @@ func Apply(ctx context.Context, req ApplyRequest, deps ApplyDeps) (Status, error
 	return st, nil
 }
 
-// keepReceived stores the file of an unchanged apply when its bytes are not the ledger's (another file, or none). An
-// endpoint create lowers the stored file, and a change can compile to the content in force and still matter to it: a
-// rule for a group that has no endpoint yet. Only the file and its digest in the record change, at the same generation,
-// after the size check. The caller holds the ledger lock.
+// keepReceived stores the file of an unchanged apply when its bytes are not the ledger's (another file, or none), and
+// the list set lowered from it. An endpoint create lowers the stored file, and a change can compile to the content in
+// force and still matter to it: a rule for a group that has no endpoint yet. The stored list set is what `policy show`
+// prints, so it must be that file's. Only these two and their digests in the record change, at the same generation and
+// base, after the size check. The caller holds the ledger lock.
 func keepReceived(ctx context.Context, req ApplyRequest, deps ApplyDeps, cur listset.Record) error {
 	l, ok := deps.Ledger.(ReceivedLedger)
 	if !ok {
@@ -379,11 +380,13 @@ func keepReceived(ctx context.Context, req ApplyRequest, deps ApplyDeps, cur lis
 	if err != nil {
 		return err
 	}
-	ls, ok, err := l.InForceListSet()
+	old, ok, err := l.InForceListSet()
 	if err != nil || !ok {
 		return err
 	}
-	cur.Received = sha256.Sum256(req.Received)
+	ls := req.ListSet
+	ls.Base = old.Base
+	cur.Received, cur.Content = sha256.Sum256(req.Received), listset.DigestListSet(ls)
 	d := InForceDetail{JWT: tok, ListSet: &ls, Received: req.Received}
 	if err := l.CheckReplaceSize(cur, d); err != nil {
 		return err
