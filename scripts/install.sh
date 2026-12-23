@@ -35,6 +35,7 @@ BASE=""
 STAGED=()  # temporary files made in the install folder
 FETCHED=() # files downloaded into WORKDIR
 VHOME=""   # the empty home the staged version checks run in, inside WORKDIR
+LOCK=""    # the lock folder in the install folder, while this install holds it
 
 cleanup() {
     local f
@@ -47,6 +48,9 @@ cleanup() {
         done
         [ -n "$VHOME" ] && rm -rf -- "$VHOME"
         rmdir -- "$WORKDIR" 2>/dev/null || true
+    fi
+    if [ -n "$LOCK" ]; then
+        rmdir -- "$LOCK" 2>/dev/null || true
     fi
 }
 
@@ -182,6 +186,34 @@ unsafe_path() {
     else
         echo "$first is writable by its group or other users (so is $others): not installing there. Fix: chmod go-w$fix, then run the installer again"
     fi
+}
+
+# take_lock DIR SHOWN: make the lock folder in DIR (SHOWN in messages), so two
+# installs into one folder take turns; cleanup removes it. While another install
+# holds it, wait up to 30 seconds, then die with the command that removes it: a
+# hard kill leaves it behind.
+take_lock() {
+    local path="$1/.mash-install.lock" waited=0 gone=0 err q sq="'\\''"
+    until err=$(mkdir -- "$path" 2>&1); do
+        if [ ! -d "$path" ]; then
+            # Released just now, so try again; or it cannot be made at all.
+            gone=$((gone + 1))
+            [ "$gone" -lt 5 ] && continue
+            echo "$err" >&2
+            die "could not write in $1"
+        fi
+        if [ "$waited" = 30 ]; then
+            q=${path//\'/$sq}
+            echo "error: another install into $2 is running: nothing was installed" >&2
+            echo "hint: if no other install is running, remove its lock and install again:" >&2
+            echo "hint: rmdir '$q'" >&2
+            exit 1
+        fi
+        [ "$waited" != 0 ] || echo "Another install into $2 is running: waiting for it"
+        sleep 1
+        waited=$((waited + 1))
+    done
+    LOCK=$path
 }
 
 main() {
@@ -338,6 +370,10 @@ main() {
         [ "$got" = "$want" ] || die "$name does not match SHA256SUMS: nothing was installed"
     done
 
+    # From here to the exit, one install at a time in this folder.
+    shown=$(tilde "$dir")
+    take_lock "$real" "$shown"
+
     # A partial set left by a hard kill between the renames (mash or mashctl
     # missing while another program is there) is not "installed": the install
     # below replaces all three, which repairs it. An upgrade from a release
@@ -372,14 +408,16 @@ main() {
     fi
 
     # A copy of each program the install replaces, to put back if a rename fails.
+    # A symbolic link, dangling or not, is copied as the link (-RP: macOS needs
+    # the -R for -P to count).
     local -a backups=()
     local i n=${#progs[@]}
     for ((i = 0; i < n; i++)); do
         backups[i]=""
-        if [ -f "$real/${progs[i]}" ]; then
+        if [ -e "$real/${progs[i]}" ] || [ -L "$real/${progs[i]}" ]; then
             backups[i]=$(mktemp "$real/.${progs[i]}-old.XXXXXX") || die "could not write in $real"
             STAGED+=("${backups[i]}")
-            cp -p -- "$real/${progs[i]}" "${backups[i]}"
+            cp -RPp -- "$real/${progs[i]}" "${backups[i]}"
         fi
     done
     # Ignore SIGINT, SIGTERM and SIGHUP across the renames and the undo, so an
@@ -415,7 +453,6 @@ main() {
         [ -z "${backups[i]}" ] || rm -f -- "${backups[i]}"
     done
 
-    shown=$(tilde "$dir")
     for name in mash mashctl; do
         line=$(version_line "$real/$name")
         [ -n "$line" ] || die "the installed $name did not report its version"
