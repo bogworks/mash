@@ -40,6 +40,8 @@ type fakeCreateEngine struct {
 	gens     []uint64
 	closed   int
 	finished int // how many times finish was called
+
+	applied []string // the servers proved by the record they apply, when set
 }
 
 func (f *fakeCreateEngine) CreateEndpoint(ctx context.Context, addr string, gen uint64, finish func(context.Context, engine.CreateEndpointResult) error) (engine.CreateEndpointResult, error) {
@@ -56,6 +58,9 @@ func (f *fakeCreateEngine) CreateEndpoint(ctx context.Context, addr string, gen 
 		Scoped:     func(context.Context) (nkeys.KeyPair, error) { return f.ks.EndpointKey(addr, false) },
 		Generation: int(gen), Proved: 2, Servers: 2, Warnings: f.warnings,
 		ByApplied: []string{"nats-2"}, ByStored: []string{"nats-10"},
+	}
+	if f.applied != nil {
+		res.ByApplied = f.applied
 	}
 	if finish != nil {
 		f.finished++
