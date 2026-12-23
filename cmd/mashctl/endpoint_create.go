@@ -12,12 +12,13 @@ import (
 	"strings"
 	"time"
 	"unicode"
-	"unicode/utf8"
 
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nkeys"
 
 	"github.com/bogworks/mash/internal/admin"
+	"github.com/bogworks/mash/internal/apply"
+	"github.com/bogworks/mash/internal/cellwidth"
 	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/ctl"
@@ -225,6 +226,8 @@ type epResult struct {
 	proof   revokeProof
 	rotated bool           // reissue: the old key was cancelled, so what held it is signed out
 	policy  *policyCreated // a create under a policy: the account write it made, and what to print about it
+
+	cancelledAgain int // reissue: the earlier keys that a server still accepted and that were cancelled again
 }
 
 // policyCreated is what a create under a policy did before the credential (endpoint_create_policy.go): the scoped key
@@ -315,6 +318,8 @@ type reissueJSON struct {
 	Address  string  `json:"address"`
 	JoinFile *string `json:"join_file"`
 	DryRun   bool    `json:"dry_run"`
+
+	CancelledAgain int `json:"cancelled_again,omitempty"`
 }
 
 // reissueDetailJSON is reissue's JSON with --detail. The proof arrays are here and only here, as in the text.
@@ -383,7 +388,7 @@ func epPrint(w io.Writer, verb string, t epTarget, res epResult, detail, jsonOut
 			}
 			writeJSON(w, cj)
 		} else {
-			r := reissueJSON{Address: name, JoinFile: join, DryRun: res.planned}
+			r := reissueJSON{Address: name, JoinFile: join, DryRun: res.planned, CancelledAgain: res.cancelledAgain}
 			if detail && !res.planned {
 				writeJSON(w, reissueDetailJSON{reissueJSON: r, ServersAcknowledged: res.acked, ProvedByApplied: res.proof.Applied, ProvedByStored: res.proof.Stored})
 			} else {
@@ -436,6 +441,13 @@ func epPrint(w io.Writer, verb string, t epTarget, res epResult, detail, jsonOut
 	if len(rows) > 0 {
 		fmt.Fprintln(w, cliframe.Block(rows...))
 	}
+	if n := res.cancelledAgain; n > 0 {
+		what, them := "an earlier key", "it"
+		if n > 1 {
+			what, them = fmt.Sprintf("%d earlier keys", n), "them"
+		}
+		fmt.Fprintln(w, cliframe.Fold(fmt.Sprintf("Cancelled %s of %s again: a server still accepted %s", what, name, them)))
+	}
 }
 
 // headNameOwner is headName for the address of t, and when its owner is not the configured one, the line says so:
@@ -455,10 +467,10 @@ func withOwnerNote(one, broken string, t epTarget) string {
 		return broken
 	}
 	owner, def := "(owner "+t.addr.Owner+",", "not your default "+t.cfg.Owner+")"
-	if l := one + " " + owner + " " + def; utf8.RuneCountInString(l) <= cliframe.FoldWidth {
+	if l := one + " " + owner + " " + def; cellwidth.String(l) <= cliframe.FoldWidth {
 		return l
 	}
-	if note := "  " + owner + " " + def; utf8.RuneCountInString(note) <= cliframe.FoldWidth {
+	if note := "  " + owner + " " + def; cellwidth.String(note) <= cliframe.FoldWidth {
 		return broken + "\n" + note
 	}
 	return broken + "\n  " + owner + "\n  " + def
@@ -625,7 +637,8 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 	// issued after the revocation time would authenticate). This runs in a dry run too.
 	var cutoff time.Time // a credential of the key signed now must be issued later than this (epRevokedFor)
 	if !t.makeKey {
-		after, f := epKeyRevokedFail(ctx, adm, cfg, env, servers, addr, pub)
+		rev, rerr := keyRevokedAt(ctx, cfg, env, servers, pub, revReadFull)
+		after, f := epKeyRevokedFail(ctx, adm, addr, pub, rev, rerr)
 		if f != nil {
 			if f.code == "revocation_unknown" {
 				return t, epResult{}, lookupFailed(f.cause, f.err(addr))
@@ -771,7 +784,7 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 			return t, epResult{userPub: pendingKey}, nil
 		case uerr == nil && user != pendingKey:
 			return refuse(&epRefusal{enroll.CodeAddressTaken, ""})
-		case uerr != nil || cerr != nil || have != pendingKey || !ours:
+		case cerr != nil || have != pendingKey || !ours:
 			return t, epResult{}, epErrOf(addr, "creds_exists", fmt.Sprintf("another run changed %s or its .pending file; nothing was changed", echo.Path(outPath))).
 				WithWrap().WithHint(t.again)
 		}
@@ -869,7 +882,7 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 			}
 			if errors.Is(err, errPolicyAppeared) {
 				lines := []string{"not applied: " + addr.String() + ": " + err.Error()}
-				if utf8.RuneCountInString(lines[0]) >= cliframe.FoldWidth { // a long address has a line of its own
+				if cellwidth.String(lines[0]) >= cliframe.FoldWidth { // a long address has a line of its own
 					lines = []string{"not applied: " + addr.String(), "  " + err.Error()}
 				}
 				return t, epResult{}, &epBare{lines: lines, hint: t.again}
@@ -1095,12 +1108,13 @@ func epIssuedRefusal(ctx context.Context, adm *admin.Admin, addr sap.Address, pu
 	return nil, nil
 }
 
-// epKeyRevokedFail is nil when the user key pub is not revoked for addr (see epRevokedFor). A revoked key is the
+// epKeyRevokedFail is nil when the user key pub is not revoked for addr (see epRevokedFor); rev and rerr are what the
+// read of the account JWT said about pub, or why it failed. A revoked key is the
 // refusal key_revoked: a JWT issued for it after the revocation time could authenticate, so it is never signed. A check
-// that cannot be made is the error revocation_unknown. cutoff is epRevokedFor's: zero unless the key is live although it
-// has a revocation.
-func epKeyRevokedFail(ctx context.Context, adm *admin.Admin, cfg config.Config, env func(string) string, servers int, addr sap.Address, pub string) (cutoff time.Time, fail *epFail) {
-	revoked, cutoff, unsure, err := epRevokedFor(ctx, adm, cfg, env, servers, addr, pub)
+// that cannot be made is the error revocation_unknown. cutoff is epRevokedFor's: the account-wide revocation time of a
+// key with no entry of its own, or the latest revocation of a key that is live although it has one, else zero.
+func epKeyRevokedFail(ctx context.Context, adm *admin.Admin, addr sap.Address, pub string, rev apply.KeyRevocationTimes, rerr error) (cutoff time.Time, fail *epFail) {
+	revoked, cutoff, unsure, err := epRevokedBy(ctx, adm, addr, pub, rev, rerr)
 	if err != nil {
 		return time.Time{}, &epFail{code: "revocation_unknown", detail: fmt.Sprintf("cannot tell whether the public key %.8s... is revoked: %v; nothing was changed", pub, err), cause: err}
 	}

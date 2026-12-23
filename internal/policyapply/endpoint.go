@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -96,6 +97,9 @@ type PartialWriteError struct {
 	// has loaded the account still applies the record the write was built from: the key that signed is likely not the
 	// operator key (REQ-011).
 	KeptPrevious bool
+	// KeptGeneration, with KeptPrevious, is the generation of the record those servers still apply; nil when it is not
+	// known (Run sets it).
+	KeptGeneration *uint64
 }
 
 func (e *PartialWriteError) Error() string {
@@ -115,6 +119,11 @@ func WriteEndpoint(ctx context.Context, in WriteEndpointInput) (EndpointWritten,
 		if cerr := in.CheckBase(base); cerr != nil {
 			return EndpointWritten{}, cerr
 		}
+	}
+	var over *listset.OverCapError
+	if errors.As(err, &over) {
+		ps := listset.CheckAccountSize(in.Owner, over.Bytes, over.Keys, over.Revocations, in.Limits)
+		return EndpointWritten{}, &EndpointSizeError{Owner: in.Owner, Subject: in.Endpoint.Sender, Bytes: over.Bytes, Problems: ps}
 	}
 	if err != nil {
 		return EndpointWritten{}, err
@@ -197,11 +206,12 @@ func WriteEndpoint(ctx context.Context, in WriteEndpointInput) (EndpointWritten,
 	return EndpointWritten{Token: tok}, pe
 }
 
-// allOK reports whether every server of names answered the push with OK, and no responder answered otherwise.
+// allOK reports whether every server of names answered the push with OK, no responder answered otherwise, and none
+// outside names answered: a proof may not ask that one.
 func allOK(names []string, acks []apply.ServerAck) bool {
 	ok := map[string]bool{}
 	for _, a := range acks {
-		if !a.OK() {
+		if !a.OK() || !slices.Contains(names, a.Server) {
 			return false
 		}
 		ok[a.Server] = true
@@ -211,10 +221,11 @@ func allOK(names []string, acks []apply.ServerAck) bool {
 
 // keptPrevious reports whether the proof wp of a push shows that no server applied it: none applies the pushed record,
 // at least one has loaded the account, every one that has applies exactly from, the record the push was built from, and
-// every other one has not loaded it. It reads wp only, so the verdict is of one moment. The whole token is compared,
-// never the jti (see BaseReader).
+// every other one has not loaded it. An unidentified responder may apply the pushed record, so with one it shows
+// nothing. It reads wp only, so the verdict is of one moment. The whole token is compared, never the jti (see
+// BaseReader).
 func keptPrevious(wp apply.WriteProof, from string) bool {
-	if len(wp.ByApplied) > 0 || len(wp.AppliesOther) == 0 {
+	if len(wp.ByApplied) > 0 || len(wp.AppliesOther) == 0 || wp.Unidentified > 0 {
 		return false
 	}
 	for srv, why := range wp.NotProved {

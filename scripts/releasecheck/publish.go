@@ -497,7 +497,11 @@ func (r realWorld) Order(x string) error {
 	if err := aboveLatestPublished(r.o); err != nil {
 		return err
 	}
-	return earlierReleases(r.o, x)
+	if err := earlierReleases(r.o, x); err != nil {
+		return err
+	}
+	_, err := pinsNamePrevious(r.o, x) // a release published during the gates makes the pins stale
+	return err
 }
 
 func (r realWorld) Publish(tag string) error {

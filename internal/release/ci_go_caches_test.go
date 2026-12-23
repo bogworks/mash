@@ -336,6 +336,10 @@ func TestGoTestAction_thePartsSplitTheSuite(t *testing.T) {
 			if st.Run == "" {
 				continue
 			}
+			// What GitHub runs for shell: bash. Another shell runs the step in another way than this test does.
+			if st.Shell != "bash" {
+				t.Errorf("step %q has shell %q, want bash", st.Name, st.Shell)
+			}
 			cmd := exec.Command("bash", "-e", "-o", "pipefail", "-c", st.Run)
 			cmd.Dir = t.TempDir()
 			cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "GO_LOG="+log, "GO_FAIL="+fail)

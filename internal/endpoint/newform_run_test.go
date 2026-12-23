@@ -213,7 +213,7 @@ func TestAddressMailBothWays(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if h, tr := sapsdk.VerifyStored(hm.Header.Values(sap.HeaderName), hm.Subject, hm.Data); h.Name != ida.Flat() || tr == sap.TrustForged || tr == sap.TrustMalformed {
+	if h, tr := sapsdk.VerifyStored(hm.Header.Values(sap.HeaderName), hm.Subject, hm.Data); h.Name != ida.Flat() || tr != sap.TrustVerified {
 		t.Fatalf("heartbeat header %+v %v", h, tr)
 	}
 }

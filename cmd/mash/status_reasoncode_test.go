@@ -255,6 +255,7 @@ func TestStatusSessionStaleRecordIsNull(t *testing.T) {
 }
 
 func TestStatusSessionGoneWhenServeStops(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t, "a", "b")
 	w.env["a"]["MASH_SPOOL_FROM_START"] = "1"
 	s := startServe(t, w.env["a"])

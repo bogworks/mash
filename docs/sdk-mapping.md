@@ -6,7 +6,7 @@ Every row's status is one of four forms: `adopted`, `kept in mash (why)`, `kept 
 
 ## Reading this page
 
-The SDK is a dependency of `mash` and `mashctl` from v0.5.10: both build addresses and subjects through it (`internal/sap`, stage S3). From v0.6.0, mash signs, verifies and classifies senders through it too: the identity adapter (S4), the wiring and views (W) and the checks on discovery answers (S5) are on in the released binaries. Where a row says `adopted`, the note names the stage, and v0.6.0 is the release that has it unless the note says otherwise. The stage-4 and stage-5 code is guarded out of 0.5.x binaries. mash's own signing and verifying of SAP headers and `id_sig` values is removed from `internal/sap`; the policy view still calls mash's live verify, as its row says.
+The SDK is a dependency of `mash` and `mashctl` from v0.5.10: both build addresses and subjects through it (`internal/sap`, stage S3). From v0.6.0, mash signs, verifies and classifies senders through it too: the identity adapter (S4), the wiring and views (W) and the checks on discovery answers (S5) are on in the released binaries. Where a row says `adopted`, the note names the stage, and v0.6.0 is the release that has it unless the note says otherwise. The stage-4 and stage-5 code is guarded out of 0.5.x binaries. mash's own signing and verifying of SAP headers and `id_sig` values is removed from `internal/sap`.
 
 | Stage | What it is |
 | --- | --- |
@@ -38,7 +38,7 @@ A symbol or behaviour that could not be confirmed in the source is written `unve
 
 | mash package or API | SDK equivalent | status | note |
 | --- | --- | --- | --- |
-| `sap.ParseSender`, the old lenient `Agent-Sender` parse (`sender.go`) | the SDK's strict `Agent-Sender` parser, reached through `identity` | adopted | S4, per ADR 0173: the strict parser is adopted outright. Ten shapes mash used to read now class as malformed; X1 to X3 below are the three accepted differences. On since v0.6.0. The old parse is left only inside the live verify that the policy view calls. |
+| `sap.ParseSender`, the old lenient `Agent-Sender` parse (`sender.go`) | the SDK's strict `Agent-Sender` parser, reached through `identity` | adopted | S4, per ADR 0173: the strict parser is adopted outright. Ten shapes mash used to read now class as malformed; X1 to X3 below are the three accepted differences. On since v0.6.0. The old parse is removed. |
 | `sap.Trust` and the label set verified / claimed / unknown-signer / absent / stale | `identity.Trust` and `Classify` (verified, claimed, unverified-class names as the SDK spells them; the exact SDK strings are frozen by ADR 0173 and the contract) | adopted for the SDK classes; kept in mash for `unknown-signer` and `stale` | S4 adopts `sapsdk.Classify`. The two extra labels are mash's: see the mail model. |
 | `Endpoint.classify` (`service.go`) | `Classify` | adopted | S4 then W. The endpoint calls the adapter instead of its own logic. On since v0.6.0. |
 | `refused-malformed.seqs` record of live prompts refused as malformed | none | kept in mash (the SDK refuses; it does not keep a record) | Written and read since v0.6.0. |
@@ -49,9 +49,9 @@ A symbol or behaviour that could not be confirmed in the source is written `unve
 | mash package or API | SDK equivalent | status | note |
 | --- | --- | --- | --- |
 | `Endpoint.verifyLive` (`service.go`) | `identity.Gate` with `AdmitPrompt` and `PreAccept` | adopted | S4, as `sapsdk.VerifyLive(values, subject, payload, now, nonces, listed)`, returning an outcome, an HTTP-style status and a reason. On since v0.6.0. |
-| The policy view's live verify (`policyview.go`) | `identity.Gate` | kept in mash until the policy work moves it | It still calls mash's own `sap.VerifyLive` with mash's own `NonceSet`. They are what is left of mash's live verify in `internal/sap`. |
+| The policy view's live verify (`policyview.go`) | `identity.Gate` | adopted | Through `sapsdk.VerifyLive`, with every `Agent-Sender` value and the directory lookup as `PreAccept`. The policy view is not linked into a released binary. mash's own `sap.VerifyLive` and `sap.NonceSet` are removed. |
 | Live reply statuses | the SDK gate's outcomes | adopted | 400 for a malformed header, 401 for the nonce cap (with its own text), 403 for a sender not listed. |
-| Nonce store (mash's own set) | the SDK's nonce set | adopted, behind a mash interface | S4. The endpoint keeps its own `NonceSet` interface (fresh, seen, full) so that the store is mash's and the SDK's caps apply: 100,000 entries overall and 10,000 per sender. The policy view still uses the old set in `internal/sap`. |
+| Nonce store (mash's own set) | the SDK's nonce set | adopted, behind a mash interface | S4. The endpoint keeps its own `NonceSet` interface (fresh, seen, full) so that the store is mash's and the SDK's caps apply: 100,000 entries overall and 10,000 per sender. The policy view uses the same set type. |
 | Stored-mail verification (`client.go`, `mail.go`, `admin/inbox_inspect.go`) | `VerifyStored` | adopted | S4, through `sapsdk.VerifyStored`. The stale label is applied by mash after the SDK verifies: see the mail model. On since v0.6.0. |
 | `release-check --compat` | the SDK's `conformance` package and `cmd/sapconform` | adopted | Stage C runs the compatibility checks against a candidate. mash does not import `conformance` or `agentstest` into a shipped binary. |
 

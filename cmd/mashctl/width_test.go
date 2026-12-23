@@ -7,9 +7,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/bogworks/mash/internal/cellwidth"
 	"github.com/bogworks/mash/internal/cliframe"
+	"github.com/bogworks/mash/internal/sap"
 )
 
 // Nothing a person reads passes 80 columns (standing order 18). These tests run the commands with an address of
@@ -294,5 +296,95 @@ func TestEndpointCreateExistsSpacedPath(t *testing.T) {
 	}
 	if code != 1 || se != "" || len(got) != 1 || got["error"] != file+" already exists" {
 		t.Errorf("json: %d %q %q", code, so, se)
+	}
+}
+
+// An error that already has a text of its own keeps it: a taken endpoint whose --out file has the endpoint's own name
+// is refused for the endpoint, not for a file that is not there.
+func TestTakenEndpointWithOutOfTheSameName(t *testing.T) {
+	h := newFleetEnv(t)
+	t.Chdir(t.TempDir())
+	a := wideAddr()
+	if _, se, code := h.run("endpoint", "create", a); code != 0 {
+		t.Fatalf("create: %d %q", code, se)
+	}
+	rawStderr = true
+	t.Cleanup(func() { rawStderr = false })
+	_, se, code := h.run("endpoint", "create", a, "--out", a)
+	if want := "error: the endpoint already exists\n  " + a + "\n"; code != 1 || se != want {
+		t.Errorf("%d %q, want %q", code, se, want)
+	}
+}
+
+// A setup file named by a relative path with spaces stands whole on its own line, whether it is missing or wrong.
+func TestSetupFileRelativeSpacedPath(t *testing.T) {
+	a := newIniter(t, newApplyEnv(t))
+	t.Chdir(t.TempDir())
+	dir := filepath.Join("alice files", "bob and alice share this long folder name for the test")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	junk, missing := filepath.Join(dir, "a setup file.yaml"), filepath.Join(dir, "no such file.yaml")
+	if err := os.WriteFile(junk, []byte("servers: [\"tls://x:4222\"]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rawStderr = true
+	t.Cleanup(func() { rawStderr = false })
+	for _, c := range []struct{ file, want string }{
+		{junk, "error: setup file: missing key owner\n  " + junk + "\n"},
+		{missing, "error: cannot read the setup file\n  " + missing + "\n"},
+	} {
+		_, se, code := a.run("init", "--config", c.file)
+		if code != 1 || !strings.HasPrefix(se, c.want) {
+			t.Errorf("%s: %d %q, want %q", c.file, code, se, c.want)
+		}
+	}
+}
+
+// wideOnly fails the test unless s is at most 80 characters and more than 80 terminal cells: a text that only the
+// count of cells folds.
+func wideOnly(t *testing.T, s string) {
+	t.Helper()
+	if r, c := utf8.RuneCountInString(s), cellwidth.String(s); r > cliframe.FoldWidth || c <= cliframe.FoldWidth {
+		t.Fatalf("%d characters, %d cells: %q", r, c, s)
+	}
+}
+
+// The lines a command lays out itself are measured in terminal cells: a character of two cells counts as two.
+func TestOwnFoldsCountCells(t *testing.T) {
+	const marker = "日本語"
+	wideOnly(t, "Kept "+marker+" (no key), so mash can say this endpoint was deleted; you can remove it.")
+	if got, want := keptMarkerLine(marker), "Kept this file (no key), so mash can say this endpoint was deleted:\n  "+marker+"\n"; got != want {
+		t.Errorf("keptMarkerLine: %q, want %q", got, want)
+	}
+
+	one, two := strings.Repeat("東", 20), strings.Repeat("🙂", 20)
+	wideOnly(t, "proved: "+one+", "+two)
+	wideOnly(t, "  "+one+", "+two)
+	if got, want := proofLine("proved", []string{one, two}), "proved:\n  "+one+",\n  "+two+"\n"; got != want {
+		t.Errorf("proofLine: %q, want %q", got, want)
+	}
+
+	addr := strings.Repeat("東", 35)
+	wideOnly(t, "No messages for "+addr+".")
+	if got, want := inboxEmpty(addr), "No messages for\n  "+addr+"."; got != want {
+		t.Errorf("inboxEmpty: %q, want %q", got, want)
+	}
+	wideOnly(t, "2 messages for "+addr+", 1 not delivered.")
+	if got, want := inboxSummary(2, 1, addr, 0, false), "2 messages for\n  "+addr+",\n  1 not delivered."; got != want {
+		t.Errorf("inboxSummary: %q, want %q", got, want)
+	}
+
+	// config.json "owner" is printed as it was written
+	for _, c := range []struct{ def, want string }{
+		{strings.Repeat("東", 20), "Created endpoint o.g.a\n  (owner o, not your default " + strings.Repeat("東", 20) + ")"},
+		{strings.Repeat("東", 26), "Created endpoint o.g.a\n  (owner o,\n  not your default " + strings.Repeat("東", 26) + ")"},
+	} {
+		tg := epTarget{addr: sap.Address{Owner: "o", Group: "g", Instance: "a"}}
+		tg.cfg.Owner = c.def
+		wideOnly(t, "Created endpoint o.g.a (owner o, not your default "+c.def+")")
+		if got := headNameOwner("Created endpoint", tg); got != c.want {
+			t.Errorf("headNameOwner: %q, want %q", got, c.want)
+		}
 	}
 }

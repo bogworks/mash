@@ -8,11 +8,11 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/nats-io/nkeys"
 
 	"github.com/bogworks/mash/internal/admin"
+	"github.com/bogworks/mash/internal/cellwidth"
 	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/ctlkeys"
@@ -53,7 +53,7 @@ func policyCreateStop(cfg config.Config, env func(string) string, ks *ctlkeys.Au
 		dir = "the key store"
 	}
 	lines := []string{"not applied: under a policy, create needs the operator key; nothing was changed"}
-	if where := "  no operator key in " + config.Clean(dir); utf8.RuneCountInString(where) > cliframe.FoldWidth {
+	if where := "  no operator key in " + config.Clean(dir); cellwidth.String(where) > cliframe.FoldWidth {
 		lines = append(lines, "  no operator key in", "  "+config.Clean(dir))
 	} else {
 		lines = append(lines, where)
@@ -130,11 +130,11 @@ func proofRowsByServer(applied, stored []string) []string {
 	slices.Sort(names)
 	width := 0
 	for _, n := range names {
-		width = max(width, utf8.RuneCountInString(config.Clean(n)))
+		width = max(width, cellwidth.String(config.Clean(n)))
 	}
 	var rows []string
 	for _, n := range names {
-		rows = append(rows, wrapLine(fmt.Sprintf("  %-*s  %s", width, config.Clean(n), provedBy(p, n))))
+		rows = append(rows, wrapLine("  "+config.Clean(n)+strings.Repeat(" ", width-cellwidth.String(config.Clean(n)))+"  "+provedBy(p, n)))
 	}
 	return rows
 }
@@ -217,7 +217,7 @@ func createWriteError(addr sap.Address, err error, again string) error {
 		}
 		lines[0] = "error: " + lines[0]
 		hint := "when " + strings.Join(missed, ", ") + " answers, finish it: " + again
-		if utf8.RuneCountInString("hint: "+hint) > cliframe.FoldWidth {
+		if cellwidth.String("hint: "+hint) > cliframe.FoldWidth {
 			// the sentence folds and the command to type stands whole on a line of its own
 			prose := strings.TrimPrefix(cliframe.Fold("hint: when "+strings.Join(missed, ", ")+" answers, finish it:"), "hint: ")
 			hint = prose + "\n  " + again

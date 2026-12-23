@@ -1,6 +1,7 @@
 package listset
 
 import (
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -12,7 +13,8 @@ import (
 )
 
 // signedEndpointAccount signs the real account JWT of c the way the issue path would: one scoped key per endpoint, plus
-// revocations revoked user keys. It returns the token and the signing key of each sender.
+// revocations revoked user keys. It returns the token and the signing key of each sender. An account over the library's
+// cap has no token: a filler of the size it would have stands for it.
 func signedEndpointAccount(t *testing.T, c *Compiled, revocations int) (string, string, map[string]nkeys.KeyPair) {
 	t.Helper()
 	op, claims, apub, err := newAccountClaims()
@@ -39,7 +41,10 @@ func signedEndpointAccount(t *testing.T, c *Compiled, revocations int) (string, 
 		}
 		claims.Revocations.Revoke(pub, time.Now())
 	}
-	tok, err := claims.Encode(op)
+	tok, err := SignAccount(claims, op)
+	if over := (*OverCapError)(nil); errors.As(err, &over) {
+		return strings.Repeat("x", over.Bytes), apub, signers
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,6 +136,9 @@ func TestSizeCheckAtTheLimit(t *testing.T) {
 	ps = SizeCheck(big, 0, nil)
 	if len(ps) != 1 || ps[0].Entry != `account "acme", server "default"` {
 		t.Fatalf("default over: %v", ps)
+	}
+	if r := ps[0].Reason; !strings.Contains(r, "3000 endpoints") || !strings.Contains(r, "endpoints fit at this size") {
+		t.Errorf("default over: %q", r)
 	}
 
 	// The signed token is the authority, with the same boundary.

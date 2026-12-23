@@ -122,11 +122,10 @@ func measureEndpoints(c *Compiled, revocations int) (endpointMeasure, error) {
 	if err != nil {
 		return m, err
 	}
-	tok, err := claims.Encode(op)
+	m.base, err = accountLen(claims, op)
 	if err != nil {
 		return m, err
 	}
-	m.base = len(tok)
 
 	// One single-endpoint encode for each distinct template; the sender (the role) differs by its JSON length only.
 	type cost struct{ bytes, senderLen int }
@@ -149,11 +148,11 @@ func measureEndpoints(c *Compiled, revocations int) (endpointMeasure, error) {
 				return m, err
 			}
 			addEndpointSigner(one, e, pub)
-			t, err := one.Encode(op)
+			n, err := accountLen(one, op) // one template alone can be over the cap
 			if err != nil {
 				return m, err
 			}
-			k = cost{bytes: len(t) - m.base, senderLen: jsonLen(e.Sender)}
+			k = cost{bytes: n - m.base, senderLen: jsonLen(e.Sender)}
 			cache[key] = k
 		}
 		n := k.bytes + jsonLen(e.Sender) - k.senderLen
@@ -176,11 +175,10 @@ func measureEndpoints(c *Compiled, revocations int) (endpointMeasure, error) {
 		signers[e.Sender] = kp
 		addEndpointSigner(full, e, pub)
 	}
-	tok, err = full.Encode(op)
+	noRev, err := accountLen(full, op)
 	if err != nil {
 		return m, err
 	}
-	noRev := len(tok)
 	if n := len(c.Endpoints); n > 0 {
 		m.avg = (noRev - m.base + n - 1) / n
 		m.max = max(m.max, m.avg)
@@ -188,10 +186,9 @@ func measureEndpoints(c *Compiled, revocations int) (endpointMeasure, error) {
 	if err := addRevocations(full, revocations); err != nil {
 		return m, err
 	}
-	if tok, err = full.Encode(op); err != nil {
+	if m.account, err = accountLen(full, op); err != nil {
 		return m, err
 	}
-	m.account = len(tok)
 	m.revBytes = m.account - noRev
 
 	ukp, err := nkeys.CreateUser()
@@ -300,13 +297,21 @@ func CheckSignedAccountWrite(owner, token string, endpoints, revocations int, se
 	if len(servers) == 0 {
 		servers = []ServerLimits{{Server: "default"}}
 	}
+	return CheckAccountSize(owner, len(token), endpoints, revocations, servers)
+}
+
+// CheckAccountSize is CheckSignedAccountWrite for a record of the given size, such as one too large to be encoded.
+func CheckAccountSize(owner string, size, endpoints, revocations int, servers []ServerLimits) []Problem {
+	if len(servers) == 0 {
+		servers = []ServerLimits{{Server: "default"}}
+	}
 	var ps []Problem
 	for _, s := range servers {
-		if limit := s.accountJWT(); len(token) > limit {
+		if limit := s.accountJWT(); size > limit {
 			ps = append(ps, Problem{
 				fmt.Sprintf("account %s, server %s", quote(owner), quote(s.Server)),
 				fmt.Sprintf("the signed account JWT with %d endpoints and %d revocation entries is %d bytes, over the %d byte limit of server %s: fewer exceptions, or fewer endpoints; an account holds one key per endpoint",
-					endpoints, revocations, len(token), limit, quote(s.Server)),
+					endpoints, revocations, size, limit, quote(s.Server)),
 			})
 		}
 	}

@@ -20,7 +20,7 @@ func wide(msg string) bool { return cellwidth.String("error: "+msg) > cliframe.F
 func pathFail(msgFormat, headline, path string) *cliframe.Error {
 	e := cliframe.Failf(msgFormat, path)
 	if wide(e.Msg) {
-		return e.WithText(headline + "\n  " + path)
+		return e.WithPathText(headline+"\n  "+path, path)
 	}
 	return e
 }
@@ -31,15 +31,16 @@ func setupFailf(shown, format string, a ...any) *cliframe.Error {
 	msg := fmt.Sprintf(format, a...)
 	e := cliframe.Failf("%s: %s", shown, msg)
 	if wide(e.Msg) {
-		return e.WithText("setup file: " + msg + "\n  " + shown)
+		return e.WithPathText("setup file: "+msg+"\n  "+shown, shown)
 	}
 	return e
 }
 
 // pathHeadline gives an error whose message starts with one of paths, and passes 80 columns, the headline form. The
-// paths are the ones the command was given, so one with spaces, relative or not, is taken whole.
+// paths are the ones the command was given, so one with spaces, relative or not, is taken whole. An error that already
+// has a text of its own keeps it.
 func pathHeadline(e *cliframe.Error, paths ...string) *cliframe.Error {
-	if !wide(e.Msg) {
+	if e.Text != "" || !wide(e.Msg) {
 		return e
 	}
 	for _, path := range paths {

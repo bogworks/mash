@@ -27,6 +27,9 @@ import (
 	"github.com/bogworks/mash/internal/testenv"
 )
 
+// realKeyRevokedAt is the read of one key that no test has replaced.
+var realKeyRevokedAt = keyRevokedAt
+
 // testenvOwnerAddr is the address of the endpoint inst in group of the test's owner.
 func testenvOwnerAddr(group, inst string) string { return testenv.Owner + "." + group + "." + inst }
 
@@ -252,6 +255,9 @@ func TestCreateUnderPolicyWithoutOperatorKeyStops(t *testing.T) {
 			prev := policyCreateConnect
 			policyCreateConnect = func(context.Context, config.Config) (createEngine, error) { return fake, nil }
 			t.Cleanup(func() { policyCreateConnect = prev })
+			read := keyRevokedAt
+			keyRevokedAt = realKeyRevokedAt
+			t.Cleanup(func() { keyRevokedAt = read })
 			out := t.TempDir()
 			pub, file, _ := epKey(t, out, "k")
 			join := filepath.Join(out, "k.join")
@@ -698,6 +704,42 @@ func TestCreateWriteErrorNamesTheKeyStore(t *testing.T) {
 				t.Errorf("line of %d columns: %q", utf8.RuneCountInString(l), l)
 			}
 		}
+	}
+}
+
+// The key folder and the server names of a create's stops are measured in terminal cells.
+func TestCreateUnderPolicyStopsCountCells(t *testing.T) {
+	store := t.TempDir()
+	if err := os.Chmod(store, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ks, err := ctlkeys.Open(store, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := "/" + strings.Repeat("鍵", 32)
+	wideOnly(t, "  no operator key in "+dir)
+	var bare *epBare
+	if err := policyCreateStop(config.Config{}, func(string) string { return dir }, ks); !errors.As(err, &bare) {
+		t.Fatalf("policyCreateStop: %v", err)
+	}
+	if got := strings.Join(bare.lines, "\n"); !strings.Contains(got, "\n  no operator key in\n  "+dir+"\n") {
+		t.Errorf("the folder is not on a line of its own: %q", got)
+	}
+
+	addr, err := sap.ParseAddress("acme.demo.bob")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const again = "mashctl endpoint create"
+	server := strings.Repeat("東", 20)
+	wideOnly(t, "hint: when "+server+" answers, finish it: "+again)
+	bare = nil
+	if err := createWriteError(addr, &policyapply.PartialWriteError{NotTook: map[string]string{server: "timed out"}}, again); !errors.As(err, &bare) {
+		t.Fatalf("createWriteError: %v", err)
+	}
+	if want := "when " + server + " answers, finish it:\n  " + again; bare.hint != want {
+		t.Errorf("hint %q, want %q", bare.hint, want)
 	}
 }
 

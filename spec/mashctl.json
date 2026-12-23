@@ -522,11 +522,11 @@
        },
        {
         "case": "A revoked key is connected and mashctl's users keep connecting and leaving",
-        "text": "config     ok\nserver     ok    tls://localhost:4222\nsign-in    ok\nstorage    ok\nendpoints  ok    3 records, 3 inboxes\nkeys       FAIL  1 revoked key is still connected\n                 mashctl's users kept connecting and leaving; read 3 times\n                 wait a minute and run it again\n\n1 problem.",
-        "stream": "stdout",
+        "text": "config     ok\nserver     ok    tls://localhost:4222\nsign-in    ok\nstorage    ok\nendpoints  ok    3 records, 3 inboxes\nkeys       FAIL  1 revoked key is still connected: acme.demo.alice\n                 mashctl's users kept connecting and leaving; read 3 times\n                 wait a minute and run it again\n\n1 problem.\nhint: mashctl endpoint reissue acme.demo.alice",
+        "stream": "stdout, then the hint on stderr",
         "exit": 1,
-        "issue": "#1361",
-        "note": "A warning or a failure with several lines has each on a line of its own, within 80 columns."
+        "issue": "#1361 / #2657",
+        "note": "A warning or a failure with several lines has each on a line of its own, within 80 columns. A revoked key's finding names its endpoint; the hint cancels the key again: reissue for an endpoint that exists, delete for a deleted one."
        },
        {
         "case": "--audit-users: two servers whose users keep changing",
@@ -1231,6 +1231,46 @@
           "exit": 1,
           "issue": "#1100",
           "note": "See mashctl status, No server is configured."
+         },
+         {
+          "case": "A server still accepts an earlier key",
+          "text": "Cancelled an earlier key of acme.demo.bob again: a server still accepted it\nDeleted endpoint acme.demo.bob\nKept this file (no key), so mash can say this endpoint was deleted:\n  <config dir>/acme.demo.bob.creds.deleted",
+          "stream": "stdout",
+          "exit": 0,
+          "issue": "#2657",
+          "note": "The keys that reissues of the endpoint replaced are cancelled again where a server lost the cancellation, before the current key is cancelled. With several the line says 'earlier keys' and 'them'. With --dry-run it starts with 'Would cancel', and with --json the count is cancelled_again."
+         },
+         {
+          "case": "Run again: a server still accepts the deleted endpoint's key",
+          "text": "Cancelled the key of acme.demo.bob again: a server still accepted it",
+          "stream": "stdout",
+          "exit": 0,
+          "issue": "#2657",
+          "note": "A finished delete run again reads the revocations on every server and cancels the endpoint's recorded keys where one is missing. It asks nothing when this is all there is to do. With nothing missing and nothing else to finish it says there is no such endpoint. With several keys the line says 'keys' and 'them'."
+         },
+         {
+          "case": "Run again, with --dry-run",
+          "text": "Would cancel the key of acme.demo.bob again: a server still accepts it",
+          "stream": "stdout",
+          "exit": 0,
+          "issue": "#2657",
+          "note": "Nothing is changed."
+         },
+         {
+          "case": "Run again, and a server did not confirm the cancellation",
+          "text": "error: the key of acme.demo.bob is not cancelled yet: 1 of 2 servers\n       did not confirm it\nhint: mashctl endpoint delete acme.demo.bob",
+          "stream": "stderr",
+          "exit": 1,
+          "issue": "#2657",
+          "note": "The endpoint is deleted already, so the line speaks of its key only."
+         },
+         {
+          "case": "Run again, with --json",
+          "text": "{\n  \"address\": \"acme.demo.bob\",\n  \"deleted\": true,\n  \"messages_deleted\": 0,\n  \"dry_run\": false,\n  \"cancelled_again\": 1\n}",
+          "stream": "stdout",
+          "exit": 0,
+          "issue": "#2657",
+          "note": "cancelled_again is an integer, the number of keys cancelled again (with --dry-run, the number that would be). It is optional: left out when 0."
          }
         ]
        },
@@ -2017,6 +2057,22 @@
           "exit": 0,
           "note": "--json is shown as it prints at a terminal (indented); piped it is one compact line. dry_run is always present: false when nothing was asked to be a dry run, so a script reads one shape.",
           "verbatim": true
+         },
+         {
+          "case": "A server still accepts an earlier key",
+          "text": "Reissued credentials for acme.demo.bob\nThe old credentials no longer work. Run mash join acme.demo.bob.join --replace\n  on the machine that uses acme.demo.bob and restart its sessions.\nJoin file: acme.demo.bob.join\nCancelled an earlier key of acme.demo.bob again: a server still accepted it",
+          "stream": "stdout",
+          "exit": 0,
+          "issue": "#2657",
+          "note": "The keys that earlier reissues replaced are cancelled again where a server lost the cancellation. With several the line says how many earlier keys."
+         },
+         {
+          "case": "A server still accepts an earlier key, with --json",
+          "text": "{\n  \"address\": \"acme.demo.bob\",\n  \"join_file\": \"acme.demo.bob.join\",\n  \"dry_run\": false,\n  \"cancelled_again\": 1\n}",
+          "stream": "stdout",
+          "exit": 0,
+          "issue": "#2657",
+          "note": "cancelled_again is an integer, the number of earlier keys cancelled again. It is optional: left out when 0."
          }
         ]
        },
@@ -2132,7 +2188,14 @@
           "text": "{\n  \"address\": \"acme.demo.bob\",\n  \"key\": \"UDXU4RCSJNZOIQHZNWXHXORDPRTGNJAHAHFRGZNEEJCPQTT2M7NLCNF4\",\n  \"iat\": 1790000000,\n  \"signed\": true,\n  \"delivered\": true,\n  \"proved\": true,\n  \"revoked_at\": \"2026-12-02T10:00:00Z\",\n  \"dry_run\": false\n}",
           "stream": "stdout",
           "exit": 0,
-          "note": "--json is shown as it prints at a terminal (indented); piped it is one compact line. When the endpoint is not seen in time the same object prints with proved false and revoked_at null, and the exit code is 1.",
+          "note": "--json is shown as it prints at a terminal (indented); piped it is one compact line. When the endpoint is not seen in time, or the cancellation was sent and cannot be read back, the same object prints with revoked_at null, error (the reason) and, when there is a next step, hint, and the exit code is 1. Any other failure prints error and hint alone.",
+          "verbatim": true
+         },
+         {
+          "case": "--json, not in use in time",
+          "text": "{\n  \"address\": \"acme.demo.bob\",\n  \"key\": \"UDXU4RCSJNZOIQHZNWXHXORDPRTGNJAHAHFRGZNEEJCPQTT2M7NLCNF4\",\n  \"iat\": 1790000000,\n  \"signed\": true,\n  \"delivered\": true,\n  \"proved\": false,\n  \"revoked_at\": null,\n  \"dry_run\": false,\n  \"error\": \"acme.demo.bob has not been seen using the new credential in time: nothing was cancelled and the old credential still works; if the endpoint is offline it takes the new one when it next connects; if it cannot connect with the new one, mashctl endpoint reissue and a join file recover it\",\n  \"hint\": \"mashctl endpoint renew acme.demo.bob\"\n}",
+          "stream": "stdout",
+          "exit": 1,
           "verbatim": true
          }
         ]

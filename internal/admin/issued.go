@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"time"
@@ -252,38 +253,98 @@ func isWrongLastSeq(err error) bool {
 // not exist (nothing was ever recorded). An entry that cannot be read or decoded is an error: a check must not pass
 // over a record it cannot read.
 func (a *Admin) Issued(ctx context.Context) (recs []store.Issued, present bool, err error) {
+	recs, present, damaged, err := a.IssuedReadable(ctx)
+	if err == nil && len(damaged) > 0 {
+		return nil, true, damaged[0]
+	}
+	return recs, present, err
+}
+
+// IssuedReadable is Issued for a caller that can go on without a damaged entry: recs are the entries that can be read,
+// and damaged says, in key order, which cannot be decoded or name another key. A failed read of the bucket is still an
+// error, one that stops part of the way included.
+func (a *Admin) IssuedReadable(ctx context.Context) (recs []store.Issued, present bool, damaged []error, err error) {
 	kv, err := a.js.KeyValue(ctx, store.IssuedBucket)
 	if errors.Is(err, jetstream.ErrBucketNotFound) {
-		return nil, false, nil
+		return nil, false, nil, nil
 	}
 	if err != nil {
-		return nil, false, fmt.Errorf("mash: issue record bucket: %w", err)
+		return nil, false, nil, fmt.Errorf("mash: issue record bucket: %w", err)
 	}
-	keys, err := kv.Keys(ctx)
-	if errors.Is(err, jetstream.ErrNoKeysFound) {
-		return []store.Issued{}, true, nil
-	}
+	entries, err := issuedEntries(ctx, kv)
 	if err != nil {
-		return nil, true, fmt.Errorf("mash: issue record bucket: %w", err)
+		return nil, true, nil, fmt.Errorf("mash: issue record bucket: %w", err)
 	}
-	slices.Sort(keys)
-	recs = make([]store.Issued, 0, len(keys))
-	for _, k := range keys {
-		e, err := kv.Get(ctx, k)
-		if err != nil {
-			return nil, true, fmt.Errorf("mash: issue record %s: %w", k, err)
-		}
+	recs = make([]store.Issued, 0, len(entries))
+	for _, e := range entries {
+		k := e.Key()
 		var r store.Issued
 		if err := json.Unmarshal(e.Value(), &r); err != nil {
-			return nil, true, fmt.Errorf("mash: issue record %s: unreadable entry", k)
+			damaged = append(damaged, fmt.Errorf("mash: issue record %s: unreadable entry", k))
+			continue
 		}
 		if r.PublicKey != k {
-			return nil, true, fmt.Errorf("mash: issue record %s: the entry names another key", k)
+			damaged = append(damaged, fmt.Errorf("mash: issue record %s: the entry names another key", k))
+			continue
 		}
 		r.Purpose = r.EffectivePurpose() // a record from before the field is an ordinary issue
 		recs = append(recs, r)
 	}
-	return recs, true, nil
+	return recs, true, damaged, nil
+}
+
+// issuedEntries reads the latest entry of every key of kv, sorted by key and without the deleted ones, in one stream:
+// the number of requests does not grow with the number of keys. A stream or a context that ends before the last entry
+// is an error, so what it returns is always the whole record.
+//
+// The watcher's nil mark alone does not prove that. When a delivery is lost, nats.go starts its ordered consumer again
+// from that place with every old revision, and it gives the mark after as many deliveries as there were keys, old
+// revisions counted. So the end is the mark together with a last delivery after which the server had nothing pending.
+// That delivery can be a delete, so deletes are asked for and left out here.
+func issuedEntries(ctx context.Context, kv jetstream.KeyValue) ([]jetstream.KeyValueEntry, error) {
+	w, err := kv.WatchAll(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if ctx.Err() == nil { // the client stops the watcher itself when its context ends
+			_ = w.Stop()
+		}
+		// The client's delivery waits for room in the channel: take what is left until the client closes it.
+		go func() {
+			for range w.Updates() {
+			}
+		}()
+	}()
+	latest := map[string]jetstream.KeyValueEntry{}
+	var pending uint64 // what the server had left to send after the last delivery
+	for marked := false; !marked || pending > 0; {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case e, open := <-w.Updates():
+			switch {
+			case !open && ctx.Err() != nil:
+				return nil, ctx.Err()
+			case !open:
+				return nil, errors.New("the read stopped before the last entry")
+			case e == nil:
+				marked = true
+			default:
+				pending = e.Delta()
+				if old, seen := latest[e.Key()]; !seen || e.Revision() > old.Revision() {
+					latest[e.Key()] = e
+				}
+			}
+		}
+	}
+	entries := make([]jetstream.KeyValueEntry, 0, len(latest))
+	for _, k := range slices.Sorted(maps.Keys(latest)) {
+		if e := latest[k]; e.Operation() == jetstream.KeyValuePut {
+			entries = append(entries, e)
+		}
+	}
+	return entries, nil
 }
 
 // IssuedByKey returns the latest issue record of publicKey. found is false when the key is not recorded or the bucket
@@ -306,6 +367,33 @@ func (a *Admin) IssuedByKey(ctx context.Context, publicKey string) (rec store.Is
 		return store.Issued{}, false, fmt.Errorf("mash: issue record %s: %w", publicKey, err)
 	}
 	if err := json.Unmarshal(e.Value(), &rec); err != nil {
+		return store.Issued{}, false, fmt.Errorf("mash: issue record %s: unreadable entry", publicKey)
+	}
+	if rec.PublicKey != publicKey {
+		return store.Issued{}, false, fmt.Errorf("mash: issue record %s: the entry names another key", publicKey)
+	}
+	rec.Purpose = rec.EffectivePurpose()
+	return rec, true, nil
+}
+
+// FirstIssuedByKey returns the oldest retained issue record of publicKey: how the key came to be, which a later
+// record of the same key (a renewal) does not change. found is as in IssuedByKey.
+func (a *Admin) FirstIssuedByKey(ctx context.Context, publicKey string) (rec store.Issued, found bool, err error) {
+	kv, err := a.js.KeyValue(ctx, store.IssuedBucket)
+	if errors.Is(err, jetstream.ErrBucketNotFound) {
+		return store.Issued{}, false, nil
+	}
+	if err != nil {
+		return store.Issued{}, false, fmt.Errorf("mash: issue record bucket: %w", err)
+	}
+	hist, err := kv.History(ctx, publicKey)
+	if errors.Is(err, jetstream.ErrKeyNotFound) || err == nil && len(hist) == 0 {
+		return store.Issued{}, false, nil
+	}
+	if err != nil {
+		return store.Issued{}, false, fmt.Errorf("mash: issue record %s: %w", publicKey, err)
+	}
+	if err := json.Unmarshal(hist[0].Value(), &rec); err != nil {
 		return store.Issued{}, false, fmt.Errorf("mash: issue record %s: unreadable entry", publicKey)
 	}
 	if rec.PublicKey != publicKey {

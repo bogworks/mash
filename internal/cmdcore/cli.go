@@ -40,7 +40,7 @@ func CLIWith[P any, R Result](c Command[P, R], env EnvFunc, frame Frame) CLIFunc
 		}
 		var p P
 		if err := parseArgs(c.Name, fields, args, reflect.ValueOf(&p).Elem()); err != nil {
-			return cliframe.Report(stdout, stderr, err, g.JSON)
+			return cliframe.Report(stdout, stderr, err, g.JSON || cliframe.JSONRequested(args))
 		}
 		ctx := context.Background()
 		if env == nil {

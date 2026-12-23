@@ -39,7 +39,10 @@ func UnknownWord(kind, w string) *cliframe.Error {
 // Echo allows. Pass the whole word: with an "@" after the "=", a name with a ":" is the start of a password. The
 // caller adds the hint.
 func UnknownFlag(a string) *cliframe.Error {
-	name, _, _ := strings.Cut(a, "=")
+	name, _, valued := strings.Cut(a, "=")
+	if valued && name == "--json" { // it exists (ADR 0250): the same words as mashctl's
+		return cliframe.Usagef("--json takes no value")
+	}
 	v, ok := Echo(name)
 	if !ok || strings.Contains(name, ":") && strings.Contains(a, "@") {
 		return cliframe.Usagef("unknown flag")

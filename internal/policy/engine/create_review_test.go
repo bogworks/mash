@@ -143,20 +143,22 @@ func TestCreateEndpointKeepsAnUnlistedEndpointInForce(t *testing.T) {
 	}
 }
 
-// A record over the JWT decoder's own 1 MiB cap is refused as a full account, not as one that does not decode.
+// A record over the JWT library's own 1 MiB cap cannot be encoded: the signing's refusal reaches the caller as a full
+// account, with the size the record would have had.
 func TestCreateEndpointOverTheDecoderCapIsASizeRefusal(t *testing.T) {
 	w := newCreateWorld(t, true)
 	ac := jwt.NewAccountClaims(w.acct)
 	ac.Tags.Add(strings.Repeat("x", jwt.MaxTokenSize))
-	tok, err := ac.Encode(w.op)
-	if err != nil {
-		t.Fatal(err)
+	_, err := listset.SignAccount(ac, w.op)
+	var over *listset.OverCapError
+	if !errors.As(err, &over) {
+		t.Fatalf("signing an over-cap account: %v", err)
 	}
-	w.adder.tok, w.adder.done = tok, false
+	w.adder.err, w.adder.done = over, false
 	_, err = createEndpoint(context.Background(), w.d, "acme.dev.c", w.rec.Generation, nil)
 	var se *CreateSizeError
-	if !errors.As(err, &se) || se.Bytes != len(tok) || w.cl.pushes != 0 {
-		t.Fatalf("pushes %d, err = %.200v", w.cl.pushes, err)
+	if !errors.As(err, &se) || se.Bytes != over.Bytes || se.Bytes <= jwt.MaxTokenSize || len(se.Problems) != 1 || w.cl.pushes != 0 {
+		t.Fatalf("pushes %d, err = %.300v", w.cl.pushes, err)
 	}
 }
 
@@ -224,19 +226,28 @@ func TestCreateEndpointLeavesADirectoryOnlyEndpointToApply(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The apply stops where it opens its witnesses: it has a change to push by then.
+	// The apply stops where it signs: it has a change to push by then.
 	reached := errors.New("changed")
 	var added []string
 	st, err := policyapply.Apply(ctx, policyapply.ApplyRequest{ListSet: ls, Received: w.rcv}, policyapply.ApplyDeps{
 		Ledger: w.ledger, Cluster: w.cl, Account: w.acct, Trust: w.d.Trust,
-		OpenWitnesses: func(_ context.Context, prev, target *listset.Compiled, _ policyapply.Expect) (policyapply.Witnesses, error) {
+		Signers: map[string]string{},
+		Signer: policyapply.SignerFuncs{SignFn: func(_ listset.Record, target *listset.Compiled) (string, error) {
+			held, _, err := w.ledger.InForceListSet()
+			if err != nil {
+				return "", err
+			}
+			prev, err := listset.Compile(held)
+			if err != nil {
+				return "", err
+			}
 			for _, e := range target.Endpoints {
 				if !slices.ContainsFunc(prev.Endpoints, func(p listset.EndpointTemplate) bool { return p.Sender == e.Sender }) {
 					added = append(added, e.Sender)
 				}
 			}
-			return nil, reached
-		},
+			return "", reached
+		}},
 	})
 	if !errors.Is(err, reached) || !slices.Equal(added, []string{"acme.dev.d"}) {
 		t.Fatalf("apply: state %q, err %v, added %v", st.State, err, added)

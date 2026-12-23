@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -112,5 +113,27 @@ func TestReportWrapAt(t *testing.T) {
 	}
 	if d := Failf("%s", msg).WithWrap(); d.WrapAt != 0 || e.WrapAt != 68 {
 		t.Errorf("WrapAt %d %d", d.WrapAt, e.WrapAt)
+	}
+}
+
+// A wrapped error is measured in terminal cells: a character of two cells counts as two, a combining mark as none.
+func TestReportWrapCountsCells(t *testing.T) {
+	e20, m20, x40 := strings.Repeat("東", 20), strings.Repeat("🙂", 20), strings.Repeat("東", 40)
+	marks := strings.Repeat("e\u0301", 73) // 146 characters, 73 cells: "error: " and it fill the line exactly
+	for _, tc := range []struct {
+		name, msg, want string
+		at              int
+	}{
+		{"space", e20 + " " + m20, "error: " + e20 + "\n       " + m20 + "\n", 0},
+		{"semicolon", "ab; " + e20 + " " + m20, "error: ab;\n       " + e20 + "\n       " + m20 + "\n", 0},
+		{"a narrower width", "一二三 四五六", "error: 一二三\n       四五六\n", 16},
+		{"a word wider than a line", x40 + " end", "error:\n       " + x40 + "\n       end\n", 0},
+		{"combining marks", marks, "error: " + marks + "\n", 0},
+	} {
+		var out, errb bytes.Buffer
+		Report(&out, &errb, Failf("%s", tc.msg).WithWrapAt(tc.at), false)
+		if errb.String() != tc.want {
+			t.Errorf("%s: %q, want %q", tc.name, errb.String(), tc.want)
+		}
 	}
 }
