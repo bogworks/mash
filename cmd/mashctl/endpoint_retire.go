@@ -145,6 +145,18 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 			return retireResult{}, err
 		}
 	}
+	// The policy lock is held from here until the directory record is gone, and is taken before the name's lock and the
+	// key directory lock. A policy apply would otherwise restore an endpoint revoked but still listed.
+	release, herr := policyHoldDelete(ctx, cfg, env, adm)
+	if herr != nil {
+		cause := plainMsg(admin.RewordUnavailable(config.Clean(herr.Error())))
+		if errors.Is(herr, context.DeadlineExceeded) {
+			cause = "the policy lock was not free in time"
+		}
+		cause = strings.TrimSuffix(cause, "; nothing was changed")
+		return retireResult{}, cliframe.Failf("%s was not deleted: %s; nothing was changed", name, cause).WithWrapAt(68).WithHint(opts.again)
+	}
+	defer release()
 	if cleanup {
 		if derr := adm.Deprovision(ctx, addr); derr != nil {
 			return retireResult{}, partial(admin.CauseEarlierRemovalStuck)
@@ -207,6 +219,9 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 				}
 				if checkErr != nil && errors.Is(err, checkErr) {
 					return retireResult{}, fail("%v", checkErr)
+				}
+				if errors.Is(revokeErr, ctlkeys.ErrApplyRunning) { // the lock was never taken: nothing was revoked
+					return retireResult{}, cliframe.Failf("%s was not deleted: %v; nothing was changed", name, ctlkeys.ErrApplyRunning).WithWrapAt(68).WithHint(opts.again)
 				}
 				if revokeErr != nil && errors.Is(err, revokeErr) {
 					if errors.Is(revokeErr, apply.ErrNotConfirmed) {

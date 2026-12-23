@@ -406,7 +406,7 @@ func TestCheck_consumerOnANonLinuxHostBuildsTheCandidateForLinux(t *testing.T) {
 		if goos == "linux" {
 			body = "linux build " + goos + "/" + goarch
 		}
-		return "a", os.WriteFile(out, []byte(body), 0o755)
+		return "a", writeExec(out, []byte(body))
 	}
 	builds := 0
 	cand := h.o.candBinary
@@ -433,7 +433,7 @@ func TestCheck_aLinuxBuildThatFailsIsNotRunAndNamesTheStep(t *testing.T) {
 		if goos == "linux" {
 			return "", errors.New("linux build broke")
 		}
-		return "a", os.WriteFile(out, []byte(goodMash), 0o755)
+		return "a", writeExec(out, []byte(goodMash))
 	}
 	err := h.check()
 	if err == nil || !strings.Contains(err.Error(), "linux build broke") || h.calls != 0 {
@@ -534,6 +534,7 @@ func TestCheck_consumerRunsFromACleanCloneNotTheDirtyCheckout(t *testing.T) {
 }
 
 func TestCheck_consumerRefusesResultsStampedWithAnotherMash(t *testing.T) {
+	t.Parallel()
 	h := newConsumerFixture(t)
 	h.results = strp(strings.Replace(mashSetPass("@BIN@"), `"candidate_mash":"@BIN@"`, `"candidate_mash":"/usr/bin/mash"`, 1) + mashSetPass("/also/other"))
 	err := h.check()
@@ -590,6 +591,7 @@ func TestParseConsumerManifest(t *testing.T) {
 }
 
 func TestCheck_consumerManifestIsHandedOver(t *testing.T) {
+	t.Parallel()
 	h := newConsumerFixture(t)
 	if err := h.check(); err != nil {
 		t.Fatal(err)
@@ -620,6 +622,7 @@ func TestCheck_aManifestNamingNoScriptIsFourAndNotRun(t *testing.T) {
 }
 
 func TestCheck_aManifestOnlyInTheDirtyCheckoutIsNotUsed(t *testing.T) {
+	t.Parallel()
 	h := newConsumerFixture(t)
 	gitT(t, h.dir, "rm", "-q", ".mash-consumer-check")
 	gitT(t, h.dir, "commit", "-q", "-m", "drop manifest")

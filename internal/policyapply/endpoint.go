@@ -41,6 +41,9 @@ type WriteEndpointInput struct {
 	Limits []listset.ServerLimits
 	// Servers is the declared server count (0 none given).
 	Servers int
+	// CheckBase, if set, is called with the account record the servers agree on, the one the write is built from, before
+	// anything is pushed, on a rerun too. An error stops the write with nothing pushed.
+	CheckBase func(base string) error
 	// BeforePush, if set, is called with the signed token after the account size check and before anything is checked
 	// against the servers or pushed. An error stops the write with nothing pushed (the engine uses it to refuse a
 	// record that the ledger could not store).
@@ -100,6 +103,12 @@ func (e *PartialWriteError) Error() string {
 // account and stores an older record is not passed over. A partial result is a *PartialWriteError.
 func WriteEndpoint(ctx context.Context, in WriteEndpointInput) (EndpointWritten, error) {
 	tok, done, err := in.Issuer.AddEndpoint(ctx, in.Endpoint)
+	// Checked also when AddEndpoint refused the record it read, so that the refusal names what differs.
+	if base := in.Issuer.SignedFrom(); in.CheckBase != nil && (err == nil || base != "") {
+		if cerr := in.CheckBase(base); cerr != nil {
+			return EndpointWritten{}, cerr
+		}
+	}
 	if err != nil {
 		return EndpointWritten{}, err
 	}

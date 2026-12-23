@@ -114,6 +114,7 @@ func TestPolicyUnlinkedStepSeam(t *testing.T) {
 }
 
 func TestPolicyUnlinkedStepGoList(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("go"); err != nil {
 		t.Skip("go is not on PATH")
 	}
@@ -214,5 +215,21 @@ func TestRefusalReasonsAndLabelByVersion(t *testing.T) {
 				t.Errorf("label %q: want under 80 columns and no version; the reasons carry the detail", unlinkedLabel)
 			}
 		})
+	}
+}
+
+// The refusal of the policy engine says when it may be lifted, in lines under 80 columns.
+func TestPolicyRefusalSaysWhenItMayBeLifted(t *testing.T) {
+	got := refusalReason("internal/policyapply")
+	flat := strings.Join(strings.Fields(got), " ")
+	want := "the policy engine is not part of a release; this refusal may be lifted only when no open issue has " +
+		"the label policy-switch-on-blocker"
+	if flat != want {
+		t.Errorf("got %q", got)
+	}
+	for _, l := range strings.Split(got, "\n") {
+		if len(l) >= 80 {
+			t.Errorf("line of %d columns: %q", len(l), l)
+		}
 	}
 }

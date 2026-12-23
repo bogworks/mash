@@ -258,10 +258,10 @@ func doctorChecks(rep *doctorReport, env func(string) string, lookup config.Look
 		why = "mash is not set up here"
 	case cfg.URL == "":
 		why = "no server is configured"
-	case cfg.AdminCreds == "":
-		why = "no admin_creds in the configuration"
 	case cfg.Owner == "":
 		why = "no owner in the configuration"
+	case cfg.AdminCreds == "":
+		why = "no admin_creds in the configuration"
 	}
 	if why != "" {
 		rep.add("config", stateFail, why, fix)

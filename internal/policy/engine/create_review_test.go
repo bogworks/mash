@@ -67,12 +67,13 @@ type lockedKeys struct {
 	err      error
 }
 
-func (k *lockedKeys) Lock(time.Duration) (func(), error) {
+func (k *lockedKeys) WriteAccount(_ time.Duration, write func() error) error {
 	if k.err != nil {
-		return nil, k.err
+		return k.err
 	}
 	k.held, k.outOrder = true, !k.ledger.locked
-	return func() { k.held = false }, nil
+	defer func() { k.held = false }()
+	return write()
 }
 
 type watchCluster struct {
@@ -239,5 +240,31 @@ func TestCreateEndpointLeavesADirectoryOnlyEndpointToApply(t *testing.T) {
 	})
 	if !errors.Is(err, reached) || !slices.Equal(added, []string{"acme.dev.d"}) {
 		t.Fatalf("apply: state %q, err %v, added %v", st.State, err, added)
+	}
+}
+
+// The push is refused when the target and the directory no longer hold the same endpoints: one was deleted since the
+// endpoints were listed (the push would put its key back), or, before the first policy, one was created (#2530).
+func TestApplyRefusesAListingThatNoLongerHolds(t *testing.T) {
+	ctx := context.Background()
+	w := newCreateWorld(t, true)
+	now := []string{"acme.dev.a"} // acme.ops.b was deleted
+	list := func(context.Context) ([]string, error) { return now, nil }
+	var se *StaleListingError
+	err := listingFence(w.ledger, list, w.ls)(ctx, policyapply.FencePush)
+	if !errors.As(err, &se) || !slices.Equal(se.Deleted, []string{"acme.ops.b"}) || len(se.Endpoints) != 0 {
+		t.Errorf("a deleted endpoint in the target: %v", err)
+	} else if want := "acme.ops.b was deleted while this apply was being planned; nothing was changed"; err.Error() != want {
+		t.Errorf("message %q", err)
+	}
+	first := policyapply.NewMemLedger(listset.Record{})
+	now = []string{"acme.dev.a", "acme.ops.b", "acme.dev.c"} // created before the first apply pushed
+	err = listingFence(first, list, w.ls)(ctx, policyapply.FencePush)
+	if !errors.As(err, &se) || !slices.Equal(se.Endpoints, []string{"acme.dev.c"}) {
+		t.Errorf("a create before the first apply: %v", err)
+	}
+	now = now[:2]
+	if err := listingFence(first, list, w.ls)(ctx, policyapply.FencePush); err != nil {
+		t.Errorf("an unchanged directory: %v", err)
 	}
 }

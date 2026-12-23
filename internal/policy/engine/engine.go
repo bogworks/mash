@@ -298,6 +298,7 @@ func (s *Session) run(ctx context.Context, lset listset.ListSet, dryRun bool, do
 	deps := policyapply.ApplyDeps{
 		Ledger: s.ledger, Cluster: s.cl, Prober: prober, Signer: s.iss, Trust: s.trust,
 		Account: s.account, Inventory: s.servers, Signers: want, ServerLimits: s.limits,
+		Issued:      s.adm,
 		Provisioner: policyserve.Provisioner{Keys: s.ks, Sets: []*listset.Compiled{prev, target}, Inboxes: s.inboxes},
 		// Witnesses are connections the endpoints' own credentials open before the push; the servers must close those
 		// whose template changes. The first policy changes every template, so every sender has one.
@@ -341,11 +342,16 @@ func (s *Session) run(ctx context.Context, lset listset.ListSet, dryRun bool, do
 			return policyserve.SettledWitnesses{Inner: wit, Servers: servers, Senders: settled}, nil
 		},
 	}
+	// The key directory lock is held from the run's first read of the account until the probes are revoked, so that no
+	// delete, reissue or revoke writes the account in between (#2667, #2666). It covers this key directory only (#199).
+	hold := s.ks.ApplyHold()
+	defer hold.Release()
+	deps.LockAccount = func() error { return hold.Take(keyLockWait) }
 	st, aerr := do(deps)
 	// The probes and witnesses are revoked when the gate ends, pass or fail, with a context that outlives the gate's.
 	rctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	return st, revokeAfterGate(rctx, s.iss, s.rec, aerr, prober, wit)
+	return st, revokeAfterGate(rctx, heldRevoker{hold, s.iss}, s.rec, aerr, prober, wit)
 }
 
 // WitnessCreds is the witnesses the gate requires, as the credentials to open them with: every target endpoint when

@@ -124,7 +124,7 @@ func ghAssets(t *testing.T, assets map[string]string, noDigest bool) (Options, s
 		"\"release download\") while [ $# -gt 0 ]; do [ \"$1\" = --pattern ] && cat " + dir + "/c-\"$2\"; shift; done ;;\n" +
 		"esac\n"
 	gh := filepath.Join(dir, "gh")
-	if err := os.WriteFile(gh, []byte(script), 0o755); err != nil {
+	if err := writeExec(gh, []byte(script)); err != nil {
 		t.Fatal(err)
 	}
 	return Options{GH: gh, GHRepo: "bogworks/mash"}, log

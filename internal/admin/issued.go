@@ -321,6 +321,9 @@ type IssuedTimes struct {
 	// when a re-record of the same key (a reissue that keeps the key) carries an earlier time than a revision before it,
 	// as after a clock rollback.
 	Latest, Max time.Time
+	// Renewed is the greatest issued_at over the retained revisions tagged store.IssuedTagRenew or
+	// store.IssuedTagResigned; zero when none is.
+	Renewed time.Time
 	// Revisions is how many revisions the bucket still holds of the key.
 	Revisions int
 	// Truncated is true when the history is at the bucket's cap: the oldest revisions may have been dropped, so Max
@@ -462,6 +465,9 @@ func (a *Admin) issuedHistory(ctx context.Context, kv jetstream.KeyValue, public
 		at = at.UTC()
 		if at.After(t.Max) {
 			t.Max = at
+		}
+		if (slices.Contains(rec.Tags, store.IssuedTagRenew) || slices.Contains(rec.Tags, store.IssuedTagResigned)) && at.After(t.Renewed) {
+			t.Renewed = at
 		}
 		if m, merr := time.Parse(time.RFC3339, rec.MaxIssuedAt); merr == nil {
 			t.Covered = true
