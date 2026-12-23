@@ -109,8 +109,10 @@ func removalKeys(ctx context.Context, cfg config.Config, env func(string) string
 	if marked != "" { // the removal that wrote it saw the record while it was good
 		return []string{marked}, unread, nil
 	}
+	why := "no trusted source names its key"
 	hint := "give its public key to the script signrecords (docs/operations.md, Signed records), then delete it"
 	if old != nil {
+		why = "the keys known of it are cancelled, but it may have a newer one"
 		// Every key that is known is cancelled. A key whose signed entries may have been pushed out of the issue record can
 		// be a newer one of this endpoint.
 		hidden, unchecked := hiddenKeys(sctx, adm, src, unsigned, addr)
@@ -119,17 +121,17 @@ func removalKeys(ctx context.Context, cfg config.Config, env func(string) string
 			return []string{old.Key}, unread, nil
 		case len(hidden) == 0:
 		case unchecked != "": // one of them may be another endpoint's: nobody is told to cancel it
-			notes = append(notes, "the keys known of it are cancelled, but it may have a newer one, and whose the unknown keys are could not be checked: "+unchecked)
+			notes = append(notes, "whose the unknown keys are could not be checked: "+unchecked)
 			hint = "run it again; if a record is unreadable, repair that one first (docs/operations.md, Signed records)"
 		default:
-			notes = append(notes, "the keys known of it are cancelled, but it may have a newer one: unsigned entries fill the issue record of "+count(len(hidden), "key"))
+			notes = append(notes, "unsigned entries fill the issue record of "+count(len(hidden), "key"))
 			hint = "see docs/operations.md, A key that the issue record hides, for " + names(hidden)
 		}
 	}
 	if late() {
 		hint = "run it again with a longer admin_timeout, such as MASH_ADMIN_TIMEOUT=30m"
 	}
-	e := refuse("no trusted source names its key")
+	e := refuse(why)
 	if len(notes) > 0 {
 		e.Msg += " (" + strings.Join(notes, "; ") + ")"
 	}

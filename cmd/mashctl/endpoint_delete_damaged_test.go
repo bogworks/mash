@@ -724,3 +724,15 @@ func TestEndpointDeleteSaysThatTheIssueRecordWasNotRead(t *testing.T) {
 		})
 	}
 }
+
+// The refusal does not say that no source names a key when one does, and the key is cancelled.
+func TestEndpointDeleteSaysThatTheKnownKeysAreCancelled(t *testing.T) {
+	d := newDamageWorld(t)
+	d.dropCreds()
+	d.cancelledKey()
+	d.flood(d.key)
+	d.damage()
+	if errs := d.refused("is damaged and the keys known of it are cancelled, but it may have a newer one; nothing was changed (unsigned entries fill the issue record of 1 key)"); strings.Contains(errs, "no trusted source") {
+		t.Errorf("says both: %q", errs)
+	}
+}
