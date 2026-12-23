@@ -10,6 +10,8 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/nats-io/nkeys"
+
 	"github.com/bogworks/mash/internal/sap"
 )
 
@@ -331,33 +333,52 @@ func TestDryRunOtherOwnerLine(t *testing.T) {
 	}
 }
 
-// doctor's config row names the missing owner before the missing admin_creds: a config.json with a server and neither
-// says "no owner", one with an owner and no admin_creds says "no admin_creds"; in text and under --json.
+// doctor's config row names the missing owner before the missing admin_creds, in the words every other verb uses for
+// it: a config.json with no owner says so, and a server with no config.json says where an owner can be set; an owner
+// and no admin_creds says "no admin_creds"; in text and under --json.
 func TestDoctorConfigOwnerBeforeAdminCreds(t *testing.T) {
-	for _, c := range []struct{ name, json, why string }{
-		{"server only", `{"servers":["tls://x:4222"]}`, "no owner in the configuration"},
-		{"owner, no admin_creds", `{"servers":["tls://x:4222"],"owner":"alice"}`, "no admin_creds in the configuration"},
-		{"server and a key, nothing else", `{"servers":["tls://x:4222"],"signing_key_pub":""}`, "no owner in the configuration"},
+	kp, err := nkeys.CreateAccount()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, err := kp.PublicKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const (
+		inFile = `config.json has no "owner"`
+		noFile = `no owner is set: use --endpoint OWNER.GROUP.NAME, MASH_ENDPOINT, or "owner" in config.json`
+	)
+	folded := strings.Replace(noFile, " MASH_ENDPOINT", "\n"+strings.Repeat(" ", 17)+"MASH_ENDPOINT", 1)
+	for _, c := range []struct{ name, json, why, text string }{
+		{"server only", `{"servers":["tls://x:4222"]}`, inFile, inFile},
+		{"owner, no admin_creds", `{"servers":["tls://x:4222"],"owner":"alice"}`, "no admin_creds in the configuration", "no admin_creds in the configuration"},
+		{"server and a key, nothing else", `{"servers":["tls://x:4222"],"signing_key_pub":"` + pub + `"}`, inFile, inFile},
+		{"server from the environment, no config.json", "", noFile, folded},
 	} {
 		env := emptyHome(t)
-		if err := os.WriteFile(filepath.Join(env["MASH_CONFIG_DIR"], "config.json"), []byte(c.json), 0o600); err != nil {
+		if c.json == "" {
+			env["MASH_SERVER"] = "tls://x:4222"
+		} else if err := os.WriteFile(filepath.Join(env["MASH_CONFIG_DIR"], "config.json"), []byte(c.json), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		out, _, code := runIn(env, "doctor")
-		if code != 1 || !strings.HasPrefix(out, "config     FAIL  "+c.why+"\n") {
-			t.Errorf("%s: doctor: %d %q, want config FAIL %q", c.name, code, out, c.why)
+		out, errb, code := runIn(env, "doctor")
+		if code != 1 || !strings.HasPrefix(out, "config     FAIL  "+c.text+"\nserver ") || errb != setupHint+"\n" {
+			t.Errorf("%s: doctor: %d %q %q, want config FAIL %q", c.name, code, out, errb, c.text)
 		}
+		within80(t, c.name, out)
 		out, _, _ = runIn(env, "doctor", "--json")
 		var rep struct {
 			Checks []struct {
 				Name, State string
-				Detail      *string
+				Detail, Fix *string
 			}
 		}
 		if err := json.Unmarshal([]byte(out), &rep); err != nil {
 			t.Fatalf("%s: doctor --json: %v: %q", c.name, err, out)
 		}
-		if len(rep.Checks) == 0 || rep.Checks[0].Name != "config" || rep.Checks[0].State != "fail" || rep.Checks[0].Detail == nil || *rep.Checks[0].Detail != c.why {
+		if len(rep.Checks) == 0 || rep.Checks[0].Name != "config" || rep.Checks[0].State != "fail" || rep.Checks[0].Detail == nil || *rep.Checks[0].Detail != c.why ||
+			rep.Checks[0].Fix == nil || *rep.Checks[0].Fix != setupFix {
 			t.Errorf("%s: doctor --json: %q", c.name, out)
 		}
 	}

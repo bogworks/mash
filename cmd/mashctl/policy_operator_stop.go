@@ -6,8 +6,8 @@ import (
 	"errors"
 	"io"
 	"strings"
-	"unicode/utf8"
 
+	"github.com/bogworks/mash/internal/cellwidth"
 	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/ctlkeys"
@@ -52,9 +52,9 @@ func operatorKeyProbe(cfg config.Config, env func(string) string) (string, error
 // line when the line is too long, and a long tail (tail2) moves below it when the folder line is still too long.
 func foldNoOperatorHead(prefix, tail, d, tail2 string) string {
 	head := "no operator key in " + d + tail
-	if utf8.RuneCountInString(prefix+head) > cliframe.FoldWidth {
+	if cellwidth.String(prefix+head) > cliframe.FoldWidth {
 		head = "no operator key in\n  " + d + tail
-		if utf8.RuneCountInString("  "+d+tail) > cliframe.FoldWidth {
+		if cellwidth.String("  "+d+tail) > cliframe.FoldWidth {
 			head = "no operator key in\n  " + d + tail2
 		}
 	}

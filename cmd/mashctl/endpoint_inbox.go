@@ -7,9 +7,9 @@ import (
 	"strings"
 	"text/tabwriter"
 	"time"
-	"unicode/utf8"
 
 	"github.com/bogworks/mash/internal/admin"
+	"github.com/bogworks/mash/internal/cellwidth"
 	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/cmdcore/render"
 	"github.com/bogworks/mash/internal/config"
@@ -192,7 +192,7 @@ const inboxSummaryWidth = 79
 // columns, else the address on a line of its own, indented as inboxSummary's is.
 func inboxEmpty(addr string) string {
 	one := fmt.Sprintf("No messages for %s.", addr)
-	if utf8.RuneCountInString(one) <= inboxSummaryWidth {
+	if cellwidth.String(one) <= inboxSummaryWidth {
 		return one
 	}
 	return "No messages for\n  " + addr + "."
@@ -204,11 +204,11 @@ func inboxEmpty(addr string) string {
 func inboxSummary(total, undelivered uint64, addr string, malformed int, capped bool) string {
 	rest := fmt.Sprintf("%d not delivered%s.", undelivered, malformedPart(malformed, capped))
 	one := fmt.Sprintf("%s for %s, %s", messages(total), addr, rest)
-	if utf8.RuneCountInString(one) <= inboxSummaryWidth {
+	if cellwidth.String(one) <= inboxSummaryWidth {
 		return one
 	}
 	first := fmt.Sprintf("%s for %s,", messages(total), addr)
-	if utf8.RuneCountInString(first) <= inboxSummaryWidth {
+	if cellwidth.String(first) <= inboxSummaryWidth {
 		return first + "\n  " + rest
 	}
 	return messages(total) + " for\n  " + addr + ",\n  " + rest

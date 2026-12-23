@@ -259,7 +259,7 @@ func doctorChecks(rep *doctorReport, env func(string) string, lookup config.Look
 	case cfg.URL == "":
 		why = "no server is configured"
 	case cfg.Owner == "":
-		why = "no owner in the configuration"
+		why = notSetUpErr(cfg, false).Msg
 	case cfg.AdminCreds == "":
 		why = "no admin_creds in the configuration"
 	}

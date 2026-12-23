@@ -162,3 +162,19 @@ func TestPlanOfflineAndCheckNeedNoOperatorKey(t *testing.T) {
 		}
 	}
 }
+
+// The folder of the key store is measured in terminal cells: one with characters of two cells moves to a line of its
+// own when the line passes 80 columns.
+func TestOperatorStopCountsCells(t *testing.T) {
+	dir := "/" + strings.Repeat("鍵", 28)
+	wideOnly(t, "error: no operator key in "+dir)
+	if got, want := foldNoOperatorHead("error: ", "", dir, ""), "no operator key in\n  "+dir; got != want {
+		t.Errorf("one line: %q, want %q", got, want)
+	}
+	long := "/" + strings.Repeat("鍵", 35)
+	wideOnly(t, "  "+long+"; nothing was changed")
+	if got, want := foldNoOperatorHead("not applied: ", "; nothing was changed", long, "\n  nothing was changed"),
+		"no operator key in\n  "+long+"\n  nothing was changed"; got != want {
+		t.Errorf("long tail: %q, want %q", got, want)
+	}
+}
