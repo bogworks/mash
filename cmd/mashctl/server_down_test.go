@@ -306,7 +306,7 @@ func TestServerRefusedWithAnotherDown(t *testing.T) {
 			t.Fatalf("endpoint list: %d %q %q, want %q", code, out, errb, want)
 		}
 		cfg := config.Config{URL: h.env["MASH_SERVER"], SysCreds: foreign, SkipEncryption: true}
-		if err := connectAdmin(cfg, cfg.URL, raw); !natsauth.Refused(err) {
+		if err := connectAdmin(cfg, cfg.URL, raw); !natsauth.Refused(err) && !errors.As(err, new(*natsauth.ServerRefusedError)) {
 			t.Fatalf("init's admin connection: %v, want the refusal", err)
 		}
 		if _, err := connectSys(cfg, "", env); err == nil || !strings.Contains(err.Error(), "Authorization Violation") {
