@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -32,6 +33,9 @@ func configSigningPub(t *testing.T, cfgDir string) (string, string) {
 	return rest[:strings.Index(rest, `"`)], raw
 }
 
+// accountSeed matches an account seed as a whole word: a random public key may hold any few letters of one.
+var accountSeed = regexp.MustCompile(`\bSA[A-Z2-7]{56}\b`)
+
 // init with signing_key records the PUBLIC key in config.json, and never a seed.
 func TestInitRecordsSigningKeyPub(t *testing.T) {
 	e, sk, osk := strictEnv(t)
@@ -42,7 +46,7 @@ func TestInitRecordsSigningKeyPub(t *testing.T) {
 	if got != skPub {
 		t.Fatalf("signing_key_pub = %q, want %s\n%s", got, skPub, raw)
 	}
-	if strings.Contains(raw, string(seed)) || strings.Contains(raw, "SAA") {
+	if strings.Contains(raw, string(seed)) || accountSeed.MatchString(raw) {
 		t.Fatalf("config.json holds seed text:\n%s", raw)
 	}
 	// without signing_key, no field

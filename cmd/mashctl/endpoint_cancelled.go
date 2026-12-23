@@ -20,43 +20,63 @@ import (
 // another's revocation: a key that was cancelled is accepted again. These functions find the earlier keys of an
 // address that this has happened to, so that delete and reissue can cancel them again.
 
-// earlierKeys are the keys addr used before, each with the time its revocation has to reach: the newest issue time the
-// issue record holds for it (the zero time when no time can be read). They are the recorded endpoint keys of the
-// address that mash has revoked and, for a deleted address (marker is its retired marker), the marker's user key,
-// recorded or not. A key in exclude (the current, new or staged key) is never an earlier one.
-func earlierKeys(ctx context.Context, adm *admin.Admin, addr sap.Address, marker *store.Retired, exclude ...string) (map[string]time.Time, error) {
-	recs, _, err := adm.Issued(ctx)
+// earlierKeys are the keys addr used before, each with the time its revocation has to reach (cancelBound). They are
+// the recorded endpoint keys of the address that mash has revoked and, for a deleted address (marker is its retired
+// marker), the marker's user key, recorded or not, unless the issue record says it belongs to another address now. A
+// key in exclude (the current, new or staged key) is never an earlier one. damaged says which entries of the issue
+// record could not be used: their keys are not looked at.
+func earlierKeys(ctx context.Context, adm *admin.Admin, addr sap.Address, marker *store.Retired, exclude ...string) (keys map[string]time.Time, damaged []error, err error) {
+	recs, _, damaged, err := adm.IssuedReadable(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	keys := map[string]time.Time{}
+	keys = map[string]time.Time{}
 	byKey := map[string]store.Issued{}
 	for _, r := range recs {
 		byKey[r.PublicKey] = r
 		if r.Address == addr.Flat() && r.Kind == store.IssuedEndpoint && r.RevokedAt != "" {
-			keys[r.PublicKey] = cancelBound(r)
+			keys[r.PublicKey] = cancelBound(ctx, adm, r)
 		}
 	}
 	if marker != nil && marker.User != "" {
-		bound := cancelBound(byKey[marker.User])
-		if bound.IsZero() {
-			bound = latestTime(marker.RetiredAt)
+		rec, recorded := byKey[marker.User]
+		if !recorded || rec.Address == addr.Flat() {
+			bound, known := keys[marker.User]
+			if recorded && !known {
+				bound = cancelBound(ctx, adm, rec)
+			}
+			if bound.IsZero() {
+				bound = latestTime(marker.RetiredAt)
+			}
+			keys[marker.User] = bound
 		}
-		keys[marker.User] = bound
 	}
 	for _, k := range exclude {
 		delete(keys, k)
 	}
-	return keys, nil
+	return keys, damaged, nil
 }
 
-// cancelBound is the time a revocation of r's key has to reach: the newest issue time of the record, else the time it
-// says the key was revoked.
-func cancelBound(r store.Issued) time.Time {
-	if t := latestTime(r.IssuedAt, r.MaxIssuedAt); !t.IsZero() {
-		return t
+// cancelBound is the time a revocation of r's key has to reach: the newest issue time the issue record holds for it
+// (the zero time when no time can be read). An entry without max_issued_at does not say what older revisions hold, so
+// they are read. When they cannot all be read, the time the key was revoked counts too: the revocation was made then,
+// after every issue time was checked.
+func cancelBound(ctx context.Context, adm *admin.Admin, r store.Issued) time.Time {
+	if !latestTime(r.MaxIssuedAt).IsZero() {
+		return latestTime(r.IssuedAt, r.MaxIssuedAt)
 	}
-	return latestTime(r.RevokedAt)
+	t, found, err := adm.IssuedHistoryByKey(ctx, r.PublicKey)
+	if err != nil || !found || (t.Truncated && !t.Covered) {
+		return latestTime(r.IssuedAt, r.RevokedAt)
+	}
+	return t.Max
+}
+
+// warnDamaged says that damaged entries of the issue record may hide an earlier key of addr.
+func warnDamaged(stderr io.Writer, addr sap.Address, damaged []error) {
+	if len(damaged) > 0 {
+		fmt.Fprintf(stderr, "warning: not every earlier key of %s could be checked: %s\n", addr, config.Clean(plainMsg(damaged[0].Error())))
+	}
 }
 
 // latestTime is the latest of the RFC 3339 times that can be read, or the zero time.

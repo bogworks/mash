@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -689,12 +691,20 @@ func TestEndpointFutureIssuedEarlierKeyRefuses(t *testing.T) {
 		w, old, calls := reissuedAlice(t)
 		cur := w.key(againAlice)
 		future(w, old)
+		before := w.issuedRevisions()
 		r := w.run("endpoint", "reissue", againAlice)
 		if r.code != 1 || !strings.Contains(strings.Join(strings.Fields(r.errs), " "), "dated in the future") && !strings.Contains(strings.Join(strings.Fields(r.errs), " "), "issued in the future") {
 			t.Fatalf("%d %q %q", r.code, r.out, r.errs)
 		}
 		if len(*calls) != 0 || w.key(againAlice) != cur {
 			t.Fatalf("changed: %v", *calls)
+		}
+		if after := w.issuedRevisions(); !maps.Equal(before, after) {
+			t.Fatalf("the issue record changed: %v, was %v", after, before)
+		}
+		// the staged key and the rotation marker have this name
+		if _, err := os.Lstat(w.credsPath(againAlice) + ".pending"); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("a staged key or marker was left: %v", err)
 		}
 	})
 	t.Run("delete again", func(t *testing.T) {
@@ -728,6 +738,28 @@ func (w againWorld) put(key string, raw []byte) {
 	}
 }
 
+// issuedRevisions is the latest revision of every entry of the issue record.
+func (w againWorld) issuedRevisions() map[string]uint64 {
+	w.t.Helper()
+	kv, err := w.js.KeyValue(w.ctx, store.IssuedBucket)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	keys, err := kv.Keys(w.ctx)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	out := map[string]uint64{}
+	for _, k := range keys {
+		e, err := kv.Get(w.ctx, k)
+		if err != nil {
+			w.t.Fatal(err)
+		}
+		out[k] = e.Revision()
+	}
+	return out
+}
+
 // A damaged record, of another endpoint or of an earlier key that is still cancelled, does not block a reissue: one
 // warning line, and only the current key is cancelled.
 func TestEndpointReissueWithADamagedRecord(t *testing.T) {
@@ -743,7 +775,7 @@ func TestEndpointReissueWithADamagedRecord(t *testing.T) {
 			w.damage(bad)
 			*calls = nil
 			r := w.run("endpoint", "reissue", againAlice)
-			if r.code != 0 || strings.Contains(r.out, "again") || strings.Count(r.errs, "warning: earlier keys of acme.demo.alice were not checked") != 1 {
+			if r.code != 0 || strings.Contains(r.out, "again") || strings.Count(r.errs, damagedLine) != 1 {
 				t.Fatalf("%d %q %q", r.code, r.out, r.errs)
 			}
 			if len(*calls) != 1 || !slices.Equal((*calls)[0].users, []string{cur}) {
@@ -836,5 +868,183 @@ func TestDoctorRevokedKeyNamesTheAddressAndHint(t *testing.T) {
 				t.Fatalf("%q", errb)
 			}
 		})
+	}
+}
+
+const damagedLine = "warning: not every earlier key of acme.demo.alice could be checked: issue record "
+
+// A deleted endpoint's key that the issue record now gives to another address is that endpoint's, and delete run again
+// leaves it alone.
+func TestEndpointDeleteAgainLeavesAKeyOfAnotherAddress(t *testing.T) {
+	w := newAgainWorld(t)
+	w.do("endpoint", "create", againAlice)
+	key, creds := w.key(againAlice), w.keepCreds(againAlice)
+	w.do("endpoint", "delete", againAlice, "--yes")
+	w.setRevocation(key, 0)
+	w.do("endpoint", "create", againBob)
+	bob := againAddr(t, againBob)
+	raw, err := json.Marshal(store.Issued{PublicKey: key, Address: bob.Flat(), Owner: bob.Owner, Kind: store.IssuedEndpoint,
+		Tags: []string{}, IssuedAt: time.Now().UTC().Format(time.RFC3339)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.put(key, raw)
+	r := w.run("endpoint", "delete", againAlice, "--yes")
+	if r.code != 1 || r.out != "" || !strings.Contains(r.errs, "no endpoint "+againAlice) {
+		t.Fatalf("%d %q %q", r.code, r.out, r.errs)
+	}
+	if !w.accepts(creds) {
+		t.Fatal("the other endpoint's key was cancelled")
+	}
+}
+
+// revokedKey puts a new key of alice into the issue record, one revision for each issue time, none with max_issued_at.
+// A zero time stands for a revision that cannot be read.
+func (w againWorld) revokedKey(revoked time.Time, issued ...time.Time) string {
+	w.t.Helper()
+	kp, err := nkeys.CreateUser()
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	key, err := kp.PublicKey()
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	addr := againAddr(w.t, againAlice)
+	for _, at := range issued {
+		if at.IsZero() {
+			w.damage(key)
+			continue
+		}
+		raw, err := json.Marshal(store.Issued{PublicKey: key, Address: addr.Flat(), Owner: addr.Owner, Kind: store.IssuedEndpoint,
+			Tags: []string{}, IssuedAt: at.UTC().Format(time.RFC3339), RevokedAt: revoked.UTC().Format(time.RFC3339)})
+		if err != nil {
+			w.t.Fatal(err)
+		}
+		w.put(key, raw)
+	}
+	return key
+}
+
+// Without max_issued_at an older revision can hold the newest issue time, and a revocation before it does not count.
+func TestEndpointReissueCancelsAKeyWhoseOlderRevisionIsNewerAndLost(t *testing.T) {
+	w := newAgainWorld(t)
+	calls := fakeRevoke(t, nil)
+	w.do("endpoint", "create", againAlice)
+	cur, now := w.key(againAlice), time.Now()
+	old := w.revokedKey(now.Add(-30*time.Minute), now.Add(-time.Hour), now.Add(-3*time.Hour))
+	fakeRevocations(t, func(p string) (apply.KeyRevocationTimes, error) {
+		if p == old {
+			return revokedEverywhereAt(now.Add(-2 * time.Hour))
+		}
+		return revokedEverywhereAt(now.Add(time.Hour))
+	})
+	*calls = nil
+	r := w.run("endpoint", "reissue", againAlice)
+	if r.code != 0 || !strings.Contains(r.out, reissueAgainLine) || len(*calls) != 1 || !slices.Equal((*calls)[0].users, []string{cur, old}) {
+		t.Fatalf("%d %q %q %v", r.code, r.out, r.errs, *calls)
+	}
+}
+
+// When the older revisions cannot be read, the revocation has to reach the time the key was revoked.
+func TestEndpointCancelBoundWithAnUnreadableHistory(t *testing.T) {
+	w := newAgainWorld(t)
+	w.do("endpoint", "create", againAlice)
+	now := time.Now().Truncate(time.Second)
+	revoked := now.Add(-time.Hour)
+	old := w.revokedKey(revoked, time.Time{}, now.Add(-3*time.Hour))
+	keys, damaged, err := earlierKeys(w.ctx, w.adm, againAddr(t, againAlice), nil)
+	if err != nil || len(damaged) != 0 || !keys[old].Equal(revoked) {
+		t.Fatalf("%v %v %v, want %v", keys, damaged, err, revoked)
+	}
+}
+
+// A damaged entry of another endpoint hides no earlier key: a lost one is cancelled again, with one warning.
+func TestEndpointDamagedRecordAndALostEarlierKey(t *testing.T) {
+	for _, verb := range []string{"reissue", "delete again"} {
+		t.Run(verb, func(t *testing.T) {
+			w, old, calls := reissuedAlice(t)
+			w.do("endpoint", "create", againBob)
+			cur := w.key(againAlice)
+			args, users := []string{"endpoint", "reissue", againAlice}, []string{cur, old}
+			if verb == "delete again" {
+				w.do("endpoint", "delete", againAlice, "--yes")
+				args, users = []string{"endpoint", "delete", againAlice}, []string{old}
+			}
+			w.damage(w.key(againBob))
+			fakeRevocations(t, lostOnly(old))
+			*calls = nil
+			r := w.run(args...)
+			if r.code != 0 || !strings.Contains(r.out, "again: a server still accepted it") || strings.Count(r.errs, "warning:") != 1 || !strings.Contains(r.errs, damagedLine) {
+				t.Fatalf("%d %q %q", r.code, r.out, r.errs)
+			}
+			if len(*calls) != 1 || !slices.Equal((*calls)[0].users, users) {
+				t.Fatalf("calls %v, want %v", *calls, users)
+			}
+		})
+	}
+}
+
+// An interrupted removal is finished although an entry of another endpoint is damaged.
+func TestEndpointDeleteFinishesWithADamagedRecord(t *testing.T) {
+	w := newAgainWorld(t)
+	calls := fakeRevoke(t, nil)
+	w.do("endpoint", "create", againAlice)
+	w.do("endpoint", "create", againBob)
+	prev := deprovisionIfUser
+	t.Cleanup(func() { deprovisionIfUser = prev })
+	deprovisionIfUser = func(a *admin.Admin, ctx context.Context, addr sap.Address, user string) error {
+		if err := prev(a, ctx, addr, user); err != nil {
+			return err
+		}
+		return errors.New("stopped after the record was gone")
+	}
+	if r := w.run("endpoint", "delete", againAlice, "--yes"); r.code != 1 {
+		t.Fatalf("%d %q %q", r.code, r.out, r.errs)
+	}
+	deprovisionIfUser = prev
+	w.damage(w.key(againBob))
+	*calls = nil
+	r := w.run("endpoint", "delete", againAlice, "--yes")
+	if r.code != 0 || !strings.HasPrefix(r.out, "Deleted endpoint "+againAlice+"\n") || !strings.Contains(r.errs, damagedLine) || len(*calls) != 0 {
+		t.Fatalf("%d %q %q %v", r.code, r.out, r.errs, *calls)
+	}
+	if _, err := os.Stat(w.credsPath(againAlice)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("creds file left: %v", err)
+	}
+}
+
+// The damaged entry is the deleted endpoint's own key and a server lost its cancellation: nothing can show that a new
+// one would cover it, so delete refuses and revokes nothing.
+func TestEndpointDeleteAgainDamagedOwnRecordRefuses(t *testing.T) {
+	w, key, creds, calls := deletedAlice(t)
+	w.restoreCreds(creds)
+	w.damage(key)
+	fakeRevocations(t, onOneServerOnly)
+	r := w.run("endpoint", "delete", againAlice, "--yes")
+	if r.code != 1 || r.out != "" || !strings.Contains(r.errs, damagedLine) || !strings.Contains(flat(r.errs), "its issue record could not be read") || len(*calls) != 0 {
+		t.Fatalf("%d %q %q %v", r.code, r.out, r.errs, *calls)
+	}
+	if _, err := os.Stat(w.credsPath(againAlice)); err != nil {
+		t.Fatalf("creds file moved: %v", err)
+	}
+}
+
+// A run that only cancels keys asked for no confirmation: a creds file that appears meanwhile stays.
+func TestEndpointDeleteAgainLeavesACredsFileThatAppeared(t *testing.T) {
+	w, _, creds, calls := deletedAlice(t)
+	fakeRevocations(t, onOneServerOnly)
+	revoke := revokeUsers
+	revokeUsers = func(ctx context.Context, cfg config.Config, env func(string) string, n int, users []string, out io.Writer, now func() time.Time) (int, error) {
+		w.restoreCreds(creds)
+		return revoke(ctx, cfg, env, n, users, out, now)
+	}
+	t.Cleanup(func() { revokeUsers = revoke })
+	r := w.run("endpoint", "delete", againAlice)
+	if r.code != 0 || r.out != againLine || len(*calls) != 1 {
+		t.Fatalf("%d %q %q %v", r.code, r.out, r.errs, *calls)
+	}
+	if _, err := os.Stat(w.credsPath(againAlice)); err != nil {
+		t.Fatalf("creds file moved: %v", err)
 	}
 }

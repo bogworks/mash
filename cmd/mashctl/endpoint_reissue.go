@@ -494,13 +494,24 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 	}
 	// Another change to the account may have undone the cancellation of an earlier key of this address: those are
 	// cancelled with the old one. They are read here, before the name lock is taken, because the read takes seconds and
-	// the lock is short. A record that cannot be read (of any endpoint) must not block a reissue.
+	// the lock is short. A record that cannot be read (of any endpoint) must not block a reissue. A future-dated one of
+	// these keys is refused here, before anything is written; the revoke hook checks again.
 	var lost []string
 	if rotating {
-		if keys, err := earlierKeys(r.ctx, r.adm, addr, nil, old, pub, epStagedPub(pending)); err != nil {
+		if keys, damaged, err := earlierKeys(r.ctx, r.adm, addr, nil, old, pub, epStagedPub(pending)); err != nil {
 			fmt.Fprintf(r.stderr, "warning: earlier keys of %s were not checked: %s\n", addr, config.Clean(plainMsg(err.Error())))
-		} else if lost, err = stillAccepted(r.ctx, r.cfg, r.env, r.servers, keys); err != nil {
-			return "", 0, &epFail{code: "server", detail: admin.RewordUnavailable(err.Error()) + "; nothing was changed", again: true}
+		} else {
+			warnDamaged(r.stderr, addr, damaged)
+			if lost, err = stillAccepted(r.ctx, r.cfg, r.env, r.servers, keys); err != nil {
+				return "", 0, &epFail{code: "server", detail: admin.RewordUnavailable(err.Error()) + "; nothing was changed", again: true}
+			}
+			targets := make([]ctl.RevokeTarget, len(lost))
+			for i, k := range lost {
+				targets[i] = ctl.RevokeTarget{Name: addr.String(), Key: k}
+			}
+			if err := ctl.CheckNotFutureIssued(r.ctx, r.adm, targets, revokeAt, r.stderr); err != nil {
+				return "", 0, &epFail{refused: true, code: "future_issued", detail: err.Error()}
+			}
 		}
 	}
 	// The generation of the policy in force is read once, before anything is written: no marker, no staged key.

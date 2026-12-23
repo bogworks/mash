@@ -36,8 +36,11 @@ Chosen option: "`endpoint delete ADDRESS` run again", because it is the command 
 records it needs exist.
 
 * **Which keys.** For a deleted endpoint, the key in its retirement marker and every key the issue record holds as
-  revoked for that address. A key counts as cancelled when every server, in its stored and its applied record, revokes
-  it at or after the newest issue time recorded for it. An older entry, which `endpoint renew` leaves, is not enough.
+  revoked for that address. A key that the issue record now gives to another address is that endpoint's and is left
+  alone. A key counts as cancelled when every server, in its stored and its applied record, revokes it at or after the
+  newest issue time recorded for it, in any kept revision. An older entry, which `endpoint renew` leaves, is not enough.
+* **Damaged entries.** An entry of the issue record that cannot be read does not stop the repair of the other keys. Both
+  commands go on with the entries they can read and print one warning that not every earlier key could be checked.
 * **How.** The same check for credentials dated in the future, the same revocation and the same proof on every server as
   the first delete. A server that does not answer is an error, and the command never reports a deletion then.
 * **When nothing is missing** the command answers as before. The marker stays final and the address stays burned.
@@ -56,7 +59,8 @@ records it needs exist.
 ### Confirmation
 
 Tests in `cmd/mashctl`: a lost revocation is made again on delete and on reissue; a server that does not answer fails the
-command; the current, new and staged keys are never revoked as earlier ones.
+command; the current, new and staged keys are never revoked as earlier ones, nor is a key of another endpoint; a damaged
+entry of another endpoint hides no lost revocation.
 
 ## Pros and Cons of the Options
 

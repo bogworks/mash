@@ -169,10 +169,11 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 		}
 		cleanup = marker.IsPending() || left
 		// Another change to the account may have undone the cancellation of a key of this address.
-		keys, kerr := earlierKeys(ctx, adm, addr, &marker)
+		keys, damaged, kerr := earlierKeys(ctx, adm, addr, &marker)
 		if kerr != nil {
 			return retireResult{}, fail("%v: nothing was changed", kerr)
 		}
+		warnDamaged(stderr, addr, damaged)
 		if lost, kerr = stillAccepted(ctx, cfg, env, servers, keys); kerr != nil {
 			if errors.Is(kerr, ctlkeys.ErrSigningKeyLost) {
 				return retireResult{}, failErr(kerr)
@@ -231,6 +232,9 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 		}
 		res.proof = out.proof
 		printWarnings(out.String(), stderr)
+		if res.cancelOnly { // nothing was confirmed, so a creds file that appeared meanwhile is left alone
+			return res, nil
+		}
 	}
 	if cleanup {
 		if derr := adm.Deprovision(ctx, addr); derr != nil {
