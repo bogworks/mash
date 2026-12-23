@@ -252,10 +252,30 @@ type evParams struct {
 
 // parseParams decodes the params of events/poll and events/stream. Absent params decode as null does: they name no
 // event. A value of the wrong type is an error, not its zero value: a cursor read as null would skip mail (#2497).
+// An explicit null is such a value everywhere but in the cursor, and a maxEvents too large for an integer counts as
+// the cap, as any larger one does (ADR 0228).
 func parseParams(raw json.RawMessage) (evParams, error) {
 	var p evParams
 	if len(raw) == 0 {
 		return p, nil
+	}
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &members); err != nil {
+		return p, errors.New("params must be an object")
+	}
+	for _, name := range []string{"name", "maxEvents", "maxAgeMs", "heartbeatMs"} {
+		if string(members[name]) == "null" {
+			return p, fmt.Errorf("parameter %q has the wrong type", name)
+		}
+	}
+	huge := tooLarge(members["maxEvents"])
+	if huge {
+		delete(members, "maxEvents")
+		b, err := json.Marshal(members)
+		if err != nil {
+			return p, err
+		}
+		raw = b
 	}
 	if err := json.Unmarshal(raw, &p); err != nil {
 		var te *json.UnmarshalTypeError
@@ -264,7 +284,19 @@ func parseParams(raw json.RawMessage) (evParams, error) {
 		}
 		return p, errors.New("params must be an object")
 	}
+	if huge {
+		p.MaxEvents = maxEventsCap
+	}
 	return p, nil
+}
+
+// tooLarge reports whether raw is a positive integer that does not fit an int.
+func tooLarge(raw json.RawMessage) bool {
+	if len(raw) == 0 || strings.Trim(string(raw), "0123456789") != "" {
+		return false
+	}
+	_, err := strconv.Atoi(string(raw))
+	return errors.Is(err, strconv.ErrRange)
 }
 
 // handleEvents serves the events methods; it reports whether it took the request.

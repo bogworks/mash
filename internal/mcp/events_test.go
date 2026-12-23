@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -218,6 +219,10 @@ func TestPollAndStreamRefuseParamsThatDoNotDecode(t *testing.T) {
 			{`{"name":"mail.received","cursor":"s1:100:1","maxAgeMs":"60000"}`, `parameter "maxAgeMs" has the wrong type`},
 			{`{"name":"mail.received","cursor":"s1:100:1","heartbeatMs":true}`, `parameter "heartbeatMs" has the wrong type`},
 			{`{"name":7,"cursor":null}`, `parameter "name" has the wrong type`},
+			{`{"name":null,"cursor":null}`, `parameter "name" has the wrong type`},
+			{`{"name":"mail.received","cursor":null,"maxEvents":null}`, `parameter "maxEvents" has the wrong type`},
+			{`{"name":"mail.received","cursor":null,"maxAgeMs":null}`, `parameter "maxAgeMs" has the wrong type`},
+			{`{"name":"mail.received","cursor":null,"heartbeatMs":null}`, `parameter "heartbeatMs" has the wrong type`},
 			{`["mail.received"]`, `params must be an object`},
 			{`"mail.received"`, `params must be an object`},
 		} {
@@ -227,6 +232,23 @@ func TestPollAndStreamRefuseParamsThatDoNotDecode(t *testing.T) {
 			if !ok || e["code"].(float64) != -32602 || e["message"] != c.message || r["id"].(float64) != float64(id) {
 				t.Errorf("%s %s: got %v, want -32602 %q", method, c.params, r, c.message)
 			}
+		}
+	}
+}
+
+// A maxEvents too large for an integer is capped like any other large one (ADR 0228), not refused.
+func TestPollAndStreamTakeAHugeMaxEvents(t *testing.T) {
+	for _, n := range []string{`100000`, `9223372036854775808`, `99999999999999999999999999`} {
+		p, err := parseParams(json.RawMessage(`{"name":"mail.received","cursor":"s1:100:1","maxEvents":` + n + `}`))
+		if err != nil || p.MaxEvents < maxEventsCap || p.Name != "mail.received" || p.Cursor == nil {
+			t.Errorf("maxEvents %s: %+v, %v", n, p, err)
+		}
+	}
+	h := eventsServer(t, &fakeSrc{created: 100, first: 1, last: 4, at: time.Now()})
+	for i, method := range []string{"events/poll", "events/stream"} {
+		r := call(t, h, i+1, method, `{"name":"mail.received","cursor":null,"maxEvents":99999999999999999999999999}`)
+		if e, ok := r["error"]; ok {
+			t.Errorf("%s: %v", method, e)
 		}
 	}
 }
