@@ -116,7 +116,7 @@ func testDamagedRecord(t *testing.T, hdr nats.Header) {
 }
 
 // When no record is usable doctor names the one cause, with the server's version, and does not list the records.
-func TestDoctorSaysTheDirectoryIsUnusable(t *testing.T) {
+func TestStatusAndDoctorSayTheDirectoryIsUnusable(t *testing.T) {
 	const line = "the endpoint records are not signed yet; the administrator signs them once after the upgrade"
 	flat := func(s string) string { return strings.Join(strings.Fields(s), " ") }
 	h := newFleetEnv(t)
@@ -135,7 +135,16 @@ func TestDoctorSaysTheDirectoryIsUnusable(t *testing.T) {
 	if got := flat(so + se); strings.Contains(got, line) || !strings.Contains(got, "1 endpoint record is unreadable") {
 		t.Errorf("one of two: %q", got)
 	}
+	if so, se, code := h.run("status"); code != 0 || !strings.Contains(so, "ok, 1 endpoint,") {
+		t.Errorf("status, one of two: exit %d %q %q", code, so, se)
+	}
 	h.restoreRecord(ad("two"), nil)
+	if so, se, code := h.run("status"); code != 1 || strings.Count(flat(so), "not ok: "+line+" "+version) != 1 || !strings.Contains(se, "hint: mashctl doctor") {
+		t.Errorf("status, both: exit %d\n%s%s", code, so, se)
+	}
+	if so, _, code := h.run("status", "--json"); code != 1 || !strings.Contains(so, `"ready":false`) || !strings.Contains(so, line) {
+		t.Errorf("status --json, both: exit %d %q", code, so)
+	}
 	so, se, code := h.run("doctor")
 	if got := flat(so + se); code == 0 || strings.Count(got, line+" "+version) != 1 || strings.Contains(got, "unreadable") || strings.Contains(got, "no endpoint record") {
 		t.Errorf("both: exit %d\n%s%s", code, so, se)

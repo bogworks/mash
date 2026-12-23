@@ -61,14 +61,11 @@ type AuditBadRecord struct {
 // NoneUsable is the one line that says why the directory has entries and none is usable, "" when one is or it is empty.
 // server is the server's version.
 func (s AuditSnapshot) NoneUsable(server string) string {
-	if len(s.Records) > 0 {
-		return ""
-	}
 	errs := make([]error, len(s.BadRecords))
 	for i, b := range s.BadRecords {
 		errs[i] = b.Err
 	}
-	return storedmsg.NoneUsable(errs, server)
+	return noneUsable(len(s.Records), errs, server)
 }
 
 // AuditLease is one lease key. Tombstone is the fence a deprovision leaves until it expires.
@@ -87,6 +84,22 @@ type AuditSnapshot struct {
 
 	LeaseRollup bool   // the lease bucket exists and its stream still allows rollup writes (it has not been hardened)
 	LeaseError  string // the lease bucket exists and its stream configuration could not be read; empty otherwise
+}
+
+// NoneUsable is AuditSnapshot.NoneUsable for what List returned: the number of its records, and its bad records.
+func NoneUsable(records int, bad []BadRecord, server string) string {
+	errs := make([]error, len(bad))
+	for i, b := range bad {
+		errs[i] = b.Err
+	}
+	return noneUsable(records, errs, server)
+}
+
+func noneUsable(records int, errs []error, server string) string {
+	if records > 0 {
+		return ""
+	}
+	return storedmsg.NoneUsable(errs, server)
 }
 
 // AuditRetiredMarker is one key of the retired-name bucket: the marker, or why its value could not be read.
