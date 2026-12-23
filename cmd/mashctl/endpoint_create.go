@@ -881,7 +881,7 @@ func epKeyRevokedFail(ctx context.Context, adm *admin.Admin, cfg config.Config, 
 	}
 	if unsure != epSure {
 		f := &epFail{refused: true, code: enroll.CodeKeyRevoked, detail: epUnsureDetail(fmt.Sprintf("the public key %.8s...", pub), unsure)}
-		if unsure == epNoRecord {
+		if unsure != epBadRecord {
 			f.hint = "mashctl endpoint reissue " + addr.String()
 		}
 		f.noHint = f.hint == ""

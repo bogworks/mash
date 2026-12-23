@@ -54,7 +54,7 @@ const (
 	maxRenewWait     = time.Hour
 
 	// renewTag marks an issue record entry as a credential of renew.
-	renewTag = "renew"
+	renewTag = store.IssuedTagRenew
 
 	// The mail that carries the credential: Mash-Credential names the kind and its version, the body is the user JWT.
 	renewCredentialHeader  = "Mash-Credential"

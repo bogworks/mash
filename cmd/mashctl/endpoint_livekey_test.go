@@ -96,12 +96,22 @@ func (h *fleetEnv) seedNoRecord(a sap.Address) (pub string) {
 	return m.UserPub
 }
 
-// liveKey is an endpoint whose key has the issue time at recorded, with its public key file.
+// recordTaggedAt records pub for a as issued at at, by the writer that tags its entries tag.
+func (h *fleetEnv) recordTaggedAt(a sap.Address, pub, tag string, at time.Time) {
+	h.t.Helper()
+	rec := store.Issued{PublicKey: pub, Address: a.Flat(), Owner: a.Owner, Kind: store.IssuedEndpoint, Tags: []string{tag},
+		Purpose: store.PurposeIssue, IssuedAt: at.UTC().Format(time.RFC3339)}
+	if err := h.adminOf().RecordIssuedChecked(context.Background(), rec); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+// liveKey is an endpoint whose key has a renewal at at recorded, with its public key file.
 func liveKey(t *testing.T, h *fleetEnv, name string, at time.Time) (a sap.Address, pub, file string) {
 	t.Helper()
 	a = ad(name)
 	pub = h.seedNoRecord(a)
-	h.recordAt(a, pub, at)
+	h.recordTaggedAt(a, pub, renewTag, at)
 	return a, pub, pubFile(t, pub)
 }
 
@@ -180,6 +190,7 @@ func TestEndpointLiveRevokedKeyIsNotRefused(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		h.recordTaggedAt(ad("lk3"), pub1, renewTag, iat) // as renew records it
 		fakeKeyRevokedAt(t, pub1, iat.Add(-time.Second))
 		if so, se, code := h.run(args...); code != 0 || !gone(t, jf+".pending") || gone(t, jf) {
 			t.Fatalf("%d %q %q", code, so, se)
@@ -230,48 +241,63 @@ func TestEndpointRevokedKeyStaysRefused(t *testing.T) {
 }
 
 // A full history that is covered gives the newest issue time, also when the entry issued then is no longer kept and only
-// max_issued_at holds it. For the directory's key a revocation at that time or later is refused; one before it is live.
+// max_issued_at holds it. For the directory's key a revocation at that time or later is refused. One before it is live
+// while the renewal's entry is kept; once that is dropped mashctl cannot tell, and a plain reissue gives a new key.
 func TestEndpointRevokedKeyWithFullCoveredHistory(t *testing.T) {
 	h := newFleetEnv(t)
 	fakeRevoke(t, nil)
 	at := time.Now().Add(-time.Minute).Truncate(time.Second)
-	a, pub, file := liveKey(t, h, "fc", at)
-	h.fillHistory(a, pub)
-	for range 3 { // the entry issued at at is dropped, and every entry kept is older
-		h.recordAt(a, pub, at.Add(-10*time.Second))
+	var a sap.Address
+	var pub, file string
+	fill := func(name string) { // a full history, with the renewal's entry the oldest one kept
+		t.Helper()
+		a, pub, file = liveKey(t, h, name, at)
+		h.fillHistory(a, pub)
+		for range 2 {
+			h.recordAt(a, pub, at.Add(-10*time.Second))
+		}
 	}
-	if times, _, err := h.adminOf().IssuedHistoryByKey(context.Background(), pub); err != nil || !times.Truncated || !times.Covered ||
-		!times.Max.Equal(at) || !times.Latest.Before(at) {
-		t.Fatalf("not full and covered, with the newest time %v: %+v %v", at, times, err)
+	full := func(renewed time.Time) {
+		t.Helper()
+		if times, _, err := h.adminOf().IssuedHistoryByKey(context.Background(), pub); err != nil || !times.Truncated || !times.Covered ||
+			!times.Max.Equal(at) || !times.Latest.Before(at) || !times.Renewed.Equal(renewed) {
+			t.Fatalf("not full and covered, with the newest time %v and renewal %v: %+v %v", at, renewed, times, err)
+		}
 	}
+	fill("fc")
+	full(at)
 	env := func(k string) string { return h.env[k] }
 	cfg, err := loadCtlConfig(env, config.LookupFromFunc(env), true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	check := func(rev time.Time, want bool) {
+	check := func(rev time.Time, want bool, wantUnsure epUnsure) {
 		t.Helper()
 		fakeKeyRevokedAt(t, pub, rev)
-		if revoked, unsure, err := epRevokedFor(context.Background(), h.adminOf(), cfg, env, 0, a, pub); err != nil || revoked != want || unsure != epSure {
+		if revoked, unsure, err := epRevokedFor(context.Background(), h.adminOf(), cfg, env, 0, a, pub); err != nil || revoked != want || unsure != wantUnsure {
 			t.Errorf("%v: %v %v %v", rev.Sub(at), revoked, unsure, err)
 		}
 	}
 	out := filepath.Join(t.TempDir(), "x.join")
-	// the revoked cases first: the live create changes state
-	for _, rev := range []time.Time{at, at.Add(time.Second)} {
-		check(rev, true)
-		before := epSnapshot(t, h, h.dir, filepath.Dir(out))
-		for _, verb := range []string{"create", "reissue"} {
-			so, se, code := h.run("endpoint", verb, a.String(), "--out", out, "--public-key", file)
-			if code != 1 || so != "" || !strings.Contains(flat(se), "was revoked hint: mash key create --out NAME.seed") {
-				t.Errorf("%v %s: %d %q %q", rev.Sub(at), verb, code, so, se)
+	revoked := func() {
+		t.Helper()
+		for _, rev := range []time.Time{at, at.Add(time.Second)} {
+			check(rev, true, epSure)
+			before := epSnapshot(t, h, h.dir, filepath.Dir(out))
+			for _, verb := range []string{"create", "reissue"} {
+				so, se, code := h.run("endpoint", verb, a.String(), "--out", out, "--public-key", file)
+				if code != 1 || so != "" || !strings.Contains(flat(se), "was revoked hint: mash key create --out NAME.seed") {
+					t.Errorf("%v %s: %d %q %q", rev.Sub(at), verb, code, so, se)
+				}
+			}
+			if got := epSnapshot(t, h, h.dir, filepath.Dir(out)); got != before {
+				t.Errorf("state changed:\n%s\nwas:\n%s", got, before)
 			}
 		}
-		if got := epSnapshot(t, h, h.dir, filepath.Dir(out)); got != before {
-			t.Errorf("state changed:\n%s\nwas:\n%s", got, before)
-		}
 	}
-	check(at.Add(-time.Second), false)
+	// the revoked cases first: the live create changes state
+	revoked()
+	check(at.Add(-time.Second), false, epSure)
 	so, se, code := h.run("endpoint", "reissue", a.String(), "--out", out, "--public-key", file)
 	if code != 1 || so != "" || !strings.Contains(flat(se), "already this endpoint's key") {
 		t.Errorf("reissue: %d %q %q", code, so, se)
@@ -279,10 +305,33 @@ func TestEndpointRevokedKeyWithFullCoveredHistory(t *testing.T) {
 	if so, se, code := h.run("endpoint", "create", a.String(), "--out", out, "--public-key", file); code != 0 {
 		t.Errorf("create: %d %q %q", code, so, se)
 	}
+
+	// another endpoint: one more record drops the renewal's entry
+	fill("fd")
+	h.recordAt(a, pub, at.Add(-10*time.Second))
+	full(time.Time{})
+	out = filepath.Join(t.TempDir(), "y.join")
+	revoked()
+	check(at.Add(-time.Second), false, epNoRenewal)
+	before := epSnapshot(t, h, h.dir, filepath.Dir(out))
+	want := fmt.Sprintf("the account has a revocation for the public key %.8s..., and its issue record is full and no longer holds an entry of a renewal, so mashctl cannot tell whether the key is still good; nothing was changed", pub)
+	hint := "mashctl endpoint reissue " + a.String()
+	for _, verb := range []string{"create", "reissue"} {
+		so, se, code := h.run("endpoint", verb, a.String(), "--out", out, "--public-key", file)
+		if code != 1 || so != "" || !strings.Contains(flat(se), want) || !hinted(se, hint) {
+			t.Errorf("%s: %d %q %q", verb, code, so, se)
+		}
+	}
+	if got := epSnapshot(t, h, h.dir, filepath.Dir(out)); got != before {
+		t.Errorf("state changed:\n%s\nwas:\n%s", got, before)
+	}
+	if so, se, code := h.run("endpoint", "reissue", a.String()); code != 0 || userOf(t, h, a) == pub {
+		t.Errorf("the advice does not work: %d %q %q", code, so, se)
+	}
 }
 
 // An endpoint whose record was written in a later second than its JWT was signed: a revocation dated at the iat cancels
-// that JWT, so the key is revoked, and one second before it the key is live.
+// that JWT, so the key is revoked. It is revoked one second before it too: no renewal recorded the key.
 func TestEndpointRevokedKeyAtTheIatOfASlowEnrollment(t *testing.T) {
 	h := newFleetEnv(t)
 	fakeRevoke(t, nil)
@@ -327,7 +376,97 @@ func TestEndpointRevokedKeyAtTheIatOfASlowEnrollment(t *testing.T) {
 	if got := epSnapshot(t, h, h.dir, filepath.Dir(out)); got != before {
 		t.Errorf("state changed:\n%s\nwas:\n%s", got, before)
 	}
-	check(at.Add(-time.Second), false)
+	check(at.Add(-time.Second), true)
+}
+
+// An untagged record later than its credential, as mashctl v0.6.5 and earlier could write it, does not show that a key
+// is live: a revocation dated between the two covers the credential.
+func TestEndpointRevokedKeyOfAnUntaggedLaterRecord(t *testing.T) {
+	h := newFleetEnv(t)
+	fakeRevoke(t, nil)
+	out := filepath.Join(t.TempDir(), "x.join")
+	for _, verb := range []string{"create", "reissue"} {
+		for _, staged := range []bool{false, true} {
+			name := "late-" + verb
+			if staged {
+				name += "-staged"
+			}
+			t.Run(name, func(t *testing.T) {
+				a := ad(name)
+				pub := h.seedNoRecord(a)
+				raw, err := os.ReadFile(h.creds(a))
+				if err != nil {
+					t.Fatal(err)
+				}
+				tok, err := jwt.ParseDecoratedJWT(raw)
+				if err != nil {
+					t.Fatal(err)
+				}
+				uc, err := jwt.DecodeUserClaims(tok)
+				if err != nil {
+					t.Fatal(err)
+				}
+				iat := time.Unix(uc.IssuedAt, 0)
+				h.recordAt(a, pub, iat.Add(2*time.Second))
+				fakeKeyRevokedAt(t, pub, iat.Add(time.Second))
+				args := []string{"endpoint", verb, a.String()}
+				want, hint := "was revoked", "mash key create --out NAME.seed"
+				extras := [][]string{nil, {"--dry-run"}}
+				if staged {
+					pending := h.creds(a) + ".pending"
+					if err := os.WriteFile(pending, credsSeed(t, h.creds(a)), 0o600); err != nil {
+						t.Fatal(err)
+					}
+					want, hint = "the staged key "+pending+" was revoked", "rm "+pending
+					extras = [][]string{nil}
+				} else {
+					args = append(args, "--out", out, "--public-key", pubFile(t, pub))
+				}
+				before := epSnapshot(t, h, h.dir, filepath.Dir(out))
+				// a long path is printed whole, so compare with all space taken out
+				squeeze := func(s string) string { return strings.Join(strings.Fields(s), "") }
+				for _, extra := range extras {
+					so, se, code := h.run(append(args, extra...)...)
+					if code != 1 || so != "" || !strings.Contains(squeeze(se), squeeze(want)) || !hinted(se, hint) {
+						t.Errorf("%v: %d %q %q", extra, code, so, se)
+					}
+				}
+				if got := epSnapshot(t, h, h.dir, filepath.Dir(out)); got != before {
+					t.Errorf("state changed:\n%s\nwas:\n%s", got, before)
+				}
+			})
+		}
+	}
+}
+
+// Only a renewal's entry, from renew or from scripts/policymigrate, shows that a revoked key is live. A later untagged
+// entry of the key does not move the time a revocation is compared with.
+func TestEndpointRevokedKeyComparedWithTheRenewal(t *testing.T) {
+	h := newFleetEnv(t)
+	fakeRevoke(t, nil)
+	env := func(k string) string { return h.env[k] }
+	cfg, err := loadCtlConfig(env, config.LookupFromFunc(env), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().Add(-time.Minute).Truncate(time.Second)
+	for _, tag := range []string{renewTag, store.IssuedTagResigned} {
+		t.Run(tag, func(t *testing.T) {
+			a := ad("cmp-" + tag)
+			pub := h.seedNoRecord(a)
+			h.recordTaggedAt(a, pub, tag, at)
+			h.recordAt(a, pub, at.Add(10*time.Second))
+			for _, c := range []struct {
+				rev  time.Duration
+				want bool
+			}{{-time.Second, false}, {0, true}, {5 * time.Second, true}, {10 * time.Second, true}} {
+				fakeKeyRevokedAt(t, pub, at.Add(c.rev))
+				if revoked, unsure, err := epRevokedFor(context.Background(), h.adminOf(), cfg, env, 0, a, pub); err != nil || revoked != c.want || unsure != epSure {
+					t.Errorf("%v: %v %v %v", c.rev, revoked, unsure, err)
+				}
+			}
+		})
+	}
 }
 
 // recordKinds are the ways an issue record gives no issue time to compare with, each with the text of the refusal.
@@ -335,8 +474,9 @@ func TestEndpointRevokedKeyAtTheIatOfASlowEnrollment(t *testing.T) {
 func recordKinds(t *testing.T, h *fleetEnv, at time.Time) []recordKind {
 	t.Helper()
 	const (
-		noRecord = "and the key has no issue record, so mashctl cannot tell whether the key is still good; nothing was changed"
-		damaged  = "and its issue record is damaged or incomplete, so mashctl cannot tell whether the key is still good; endpoint reissue and endpoint delete refuse this key too, so revoke it by hand in the account JWT; nothing was changed"
+		noRecord  = "and the key has no issue record, so mashctl cannot tell whether the key is still good; nothing was changed"
+		noRenewal = "and its issue record is full and no longer holds an entry of a renewal, so mashctl cannot tell whether the key is still good; nothing was changed"
+		damaged   = "and its issue record is damaged or incomplete, so mashctl cannot tell whether the key is still good; endpoint reissue and endpoint delete refuse this key too, so revoke it by hand in the account JWT; nothing was changed"
 	)
 	// older adds enough earlier entries that an unmarked bucket cannot show the history complete
 	older := func(a sap.Address, pub string) {
@@ -360,6 +500,14 @@ func recordKinds(t *testing.T, h *fleetEnv, at time.Time) []recordKind {
 				t.Fatalf("not truncated and uncovered: %+v %v", times, err)
 			}
 		}},
+		{"norenewal", noRenewal, "", func(a sap.Address, pub string) {
+			for i := range store.IssuedHistory {
+				h.recordAt(a, pub, at.Add(time.Duration(i+1-store.IssuedHistory)*time.Second))
+			}
+			if times, _, err := h.adminOf().IssuedHistoryByKey(context.Background(), pub); err != nil || !times.Truncated || !times.Covered || !times.Renewed.IsZero() {
+				t.Fatalf("not full and covered with no renewal: %+v %v", times, err)
+			}
+		}},
 		{"incomplete", damaged, "cannot be shown to be complete", func(a sap.Address, pub string) {
 			older(a, pub)
 			h.unmarkIssuedStream()
@@ -377,6 +525,9 @@ type recordKind struct {
 	spoil      func(a sap.Address, pub string)
 }
 
+// plain reports whether the refusal for this kind hints a plain reissue.
+func (k recordKind) plain() bool { return k.name == "missing" || k.name == "norenewal" }
+
 // hinted reports whether the output se ends with the hint, or has no hint at all when hint is "".
 func hinted(se, hint string) bool {
 	if hint == "" {
@@ -385,8 +536,9 @@ func hinted(se, hint string) bool {
 	return strings.HasSuffix(se, "\nhint: "+hint+"\n")
 }
 
-// With no trustworthy issue time the current key is neither live nor known revoked. With no record the refusal hints a
-// plain reissue, which works. With a damaged or incomplete one there is no hint, and reissue and delete refuse too.
+// With no trustworthy issue time the current key is neither live nor known revoked. With no record, or a full one with
+// no renewal's entry, the refusal hints a plain reissue, which works. With a damaged or incomplete one there is no hint,
+// and reissue and delete refuse too.
 func TestEndpointRevokedKeyWithDamagedRecord(t *testing.T) {
 	h := newFleetEnv(t)
 	calls := fakeRevoke(t, nil)
@@ -401,7 +553,7 @@ func TestEndpointRevokedKeyWithDamagedRecord(t *testing.T) {
 			fakeKeyRevokedAt(t, pub, at.Add(-time.Hour))
 			before := epSnapshot(t, h, h.dir)
 			hint := ""
-			if k.name == "missing" {
+			if k.plain() {
 				hint = "mashctl endpoint reissue " + a.String()
 			}
 			want := fmt.Sprintf("the account has a revocation for the public key %.8s..., %s", pub, k.text)
@@ -411,7 +563,7 @@ func TestEndpointRevokedKeyWithDamagedRecord(t *testing.T) {
 					t.Errorf("%s: %d %q %q", verb, code, so, se)
 				}
 			}
-			if k.name != "missing" { // what the text says of the other two commands
+			if !k.plain() { // what the text says of the other two commands
 				for _, args := range [][]string{{"reissue", a.String()}, {"delete", a.String(), "--yes"}} {
 					n := len(*calls)
 					so, se, code := h.run(append([]string{"endpoint"}, args...)...)
@@ -423,7 +575,7 @@ func TestEndpointRevokedKeyWithDamagedRecord(t *testing.T) {
 			if got := epSnapshot(t, h, h.dir); got != before {
 				t.Errorf("state changed:\n%s\nwas:\n%s", got, before)
 			}
-			if k.name == "missing" {
+			if k.plain() {
 				if so, se, code := h.run("endpoint", "reissue", a.String()); code != 0 {
 					t.Errorf("the advice does not work: %d %q %q", code, so, se)
 				}
@@ -432,8 +584,8 @@ func TestEndpointRevokedKeyWithDamagedRecord(t *testing.T) {
 	}
 }
 
-// The staged places, for each kind of record. A pending file beside the creds path blocks a plain reissue, so with no
-// record the hint removes it; one beside a join file does not. With a damaged record there is no hint.
+// The staged places, for each kind of record. A pending file beside the creds path blocks a plain reissue, so a hint of
+// one removes it; one beside a join file does not. With a damaged record there is no hint.
 func TestEndpointStagedRevokedKeyWithDamagedRecord(t *testing.T) {
 	at := time.Now().Add(-time.Minute).Truncate(time.Second)
 	for i := range len(recordKinds(t, nil, at)) {
@@ -450,7 +602,7 @@ func TestEndpointStagedRevokedKeyWithDamagedRecord(t *testing.T) {
 					a := ad("sd-" + name)
 					pub := h.seedNoRecord(a)
 					k.spoil(a, pub)
-					fakeKeyRevokedAt(t, pub, time.Now())
+					fakeKeyRevokedAt(t, pub, at.Add(-time.Hour))
 					pending := h.creds(a) + ".pending"
 					args := []string{"endpoint", verb, a.String()}
 					if join {
@@ -462,7 +614,7 @@ func TestEndpointStagedRevokedKeyWithDamagedRecord(t *testing.T) {
 						t.Fatal(err)
 					}
 					hint := ""
-					if k.name == "missing" {
+					if k.plain() {
 						hint = "rm " + pending
 						if join {
 							hint = "mashctl endpoint reissue " + a.String()
@@ -480,7 +632,7 @@ func TestEndpointStagedRevokedKeyWithDamagedRecord(t *testing.T) {
 					if got := epSnapshot(t, h, h.dir); got != before {
 						t.Errorf("state changed:\n%s\nwas:\n%s", got, before)
 					}
-					if k.name != "missing" {
+					if !k.plain() {
 						// the other two commands, with the pending file in place and then out of the way
 						refuse := func() {
 							for _, args := range [][]string{{"reissue", a.String()}, {"delete", a.String(), "--yes"}} {

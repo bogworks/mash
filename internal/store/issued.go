@@ -78,6 +78,15 @@ const (
 	IssuedAdmin = "admin"
 )
 
+// The tags of an entry whose issued_at is the JWT's exact iat and whose older credentials are revoked at one second
+// before it.
+const (
+	// IssuedTagRenew marks a credential of `mashctl endpoint renew`.
+	IssuedTagRenew = "renew"
+	// IssuedTagResigned marks a credential signed again by scripts/policymigrate.
+	IssuedTagResigned = "resigned"
+)
+
 // The purposes of an issued user: why mash issued the credential. The set is closed; an unknown purpose is refused on
 // write.
 const (
