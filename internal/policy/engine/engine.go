@@ -298,6 +298,7 @@ func (s *Session) run(ctx context.Context, lset listset.ListSet, dryRun bool, do
 	deps := policyapply.ApplyDeps{
 		Ledger: s.ledger, Cluster: s.cl, Prober: prober, Signer: s.iss, Trust: s.trust,
 		Account: s.account, Inventory: s.servers, Signers: want, ServerLimits: s.limits,
+		Issued:      s.adm,
 		Provisioner: policyserve.Provisioner{Keys: s.ks, Sets: []*listset.Compiled{prev, target}, Inboxes: s.inboxes},
 		// Witnesses are connections the endpoints' own credentials open before the push; the servers must close those
 		// whose template changes. The first policy changes every template, so every sender has one.

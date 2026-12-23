@@ -179,6 +179,16 @@ func TestCreateEndpointWantsTheIssueRecord(t *testing.T) {
 	}
 }
 
+// An issue record that does not exist is refused too.
+func TestCreateEndpointRefusesAnAbsentIssueRecord(t *testing.T) {
+	w := newCreateWorld(t, true)
+	w.issued.absent = true
+	_, err := createEndpoint(context.Background(), w.d, "acme.dev.c", w.rec.Generation, nil)
+	if err == nil || !strings.Contains(err.Error(), "does not exist") || w.cl.pushes != 0 || w.ledger.replaced != 0 {
+		t.Fatalf("err = %v, pushes %d, replaced %d", err, w.cl.pushes, w.ledger.replaced)
+	}
+}
+
 // A committed record that cannot be read is refused: there is nothing to check against.
 func TestCreateEndpointWantsACommittedRecord(t *testing.T) {
 	w := newCreateWorld(t, true)

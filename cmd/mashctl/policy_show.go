@@ -246,6 +246,8 @@ type ledgerCapture struct {
 	ls         listset.ListSet
 	pending    listset.Record
 	hasPending bool
+	// own says which revocations are mash's (policyapply.HoldsCommitted).
+	own policyapply.OwnKeys
 }
 
 // appliedJWTs are the account JWTs the ledger holds for the generation in force and for the pending one, each "" when
@@ -360,6 +362,9 @@ func openPolicyState(env func(string) string, lookup config.Lookup, openFail fun
 	if err != nil {
 		return fail(cant(err))
 	}
+	if capt.own, err = policyapply.ReadOwnKeys(ctx, adm); err != nil {
+		return fail(cant(err))
+	}
 	st := &policyState{cfg: cfg, adm: adm, ctx: ctx, close: closeAdmin, account: account, ledger: ledger, capt: capt, res: res, jwts: jwts, probeErr: probeErr}
 	if probeErr == nil {
 		st.probed = &recs
@@ -467,7 +472,7 @@ func buildPolicyShow(cfg config.Config, res policydoc.ShowResult, c *ledgerCaptu
 			v.Servers = append(v.Servers, policyShowServer{Server: s.Server, Gen: s.Generation})
 		}
 	} else {
-		recGen := serverGenerations(recs, h.InForceGeneration, applied.InForce, v.PendingGeneration, applied.Pending)
+		recGen := serverGenerations(recs, h.InForceGeneration, applied.InForce, v.PendingGeneration, applied.Pending, c.own)
 		up := true
 		answering := map[string]int{}
 		for _, sv := range recs.Servers {
@@ -551,11 +556,11 @@ func buildPolicyShow(cfg config.Config, res policydoc.ShowResult, c *ledgerCaptu
 // generation in force when policyapply.HoldsCommitted(its JWT, the committed JWT) is true: it holds the committed
 // JWT, or the committed JWT with revocations added since (the apply gate's probe revocations re-sign the account JWT
 // after the commit). That is every claim equal but the claims ID, the issued-at time and the revocations, with every
-// committed revocation kept at no earlier time; extra revocations are allowed, any other changed claim (a limit, a
-// signing key, its scope or permissions) is not the generation (ADR 0234, amending ADR 0117). The pending generation
+// committed revocation of mash's (own) kept at no earlier time; extra revocations are allowed, any other changed claim
+// (a limit, a signing key, its scope or permissions) is not the generation (ADR 0234, amending ADR 0117). The pending generation
 // is matched exactly: the server's JWT is the pushed one, whole. A server whose JWT is neither, or that holds none or
 // one that does not decode, is absent: its generation is not proved.
-func serverGenerations(recs *policyServerRecords, inForceGen uint64, inForceJWT string, pending *uint64, pendingJWT string) map[string]*uint64 {
+func serverGenerations(recs *policyServerRecords, inForceGen uint64, inForceJWT string, pending *uint64, pendingJWT string, own policyapply.OwnKeys) map[string]*uint64 {
 	out := map[string]*uint64{}
 	for _, sv := range recs.Servers {
 		if sv.JWT == "" {
@@ -566,7 +571,7 @@ func serverGenerations(recs *policyServerRecords, inForceGen uint64, inForceJWT 
 		case pending != nil && pendingJWT != "" && sv.JWT == pendingJWT:
 			g = *pending
 		default:
-			if ok, _ := policyapply.HoldsCommitted(sv.JWT, inForceJWT); !ok {
+			if ok, _ := policyapply.HoldsCommitted(sv.JWT, inForceJWT, own); !ok {
 				continue
 			}
 			g = inForceGen
