@@ -56,7 +56,7 @@ type directoryRecord struct {
 // *DamagedError. Any other error is a failed read.
 func (a *Admin) readRecord(ctx context.Context, key string) (directoryRecord, error) {
 	if !validKey.MatchString(key) {
-		return directoryRecord{}, jetstream.ErrInvalidKey
+		return directoryRecord{}, &DamagedError{Key: key, Err: errNoName}
 	}
 	m, err := storedmsg.Request(ctx, a.nc, "$JS.API.DIRECT.GET.KV_"+store.DirectoryBucket+".$KV."+store.DirectoryBucket+"."+key, nil)
 	if err != nil {
@@ -121,8 +121,11 @@ var (
 	errOtherAccount = errors.New("mash: the account key is of another account than the admin credentials; nothing was changed")
 )
 
-// validKey is the names a KV client accepts for a key: a key becomes part of a subject.
+// validKey is the names a KV client accepts for a key: a key becomes part of a subject. The server stores entries under
+// other names too. Such an entry is a damaged one, so that it does not hold up the others.
 var validKey = regexp.MustCompile(`^[-/_=.a-zA-Z0-9]+$`)
+
+var errNoName = errors.New("not the name of an endpoint")
 
 // entryKeys lists every key that has a message in bucket, sorted; a deleted key is one of them. The KV client's own
 // list leaves out a key whose newest message only looks like a delete marker.
