@@ -57,15 +57,20 @@ Chosen option: "Two optional fields on each entry".
   retained entry has `max_issued_at`, the history is covered: a dropped entry cannot hold a later time. A covered
   history at the cap counts as complete, for the revocation check of ADR 0115, for the policy gate's inventory
   (ADR 0235), and for `endpoint renew`.
+* **A bucket with no history marker.** The rule of ADR 0115 stays: 8 or more entries of a key are not shown complete,
+  covered or not. `endpoint renew` refuses to write the eighth entry, because it could not then cancel the old
+  credential, and hints `endpoint reissue`.
 
-Both fields are written from the first release that has `endpoint renew`. The checks that accept a covered history at
-the cap come in a pull request of their own; until it merges they refuse such a history as before.
+Both fields are written from the first release that has `endpoint renew`, and the checks above accept a covered history at
+the cap.
 
 ### Consequences
 
 * Good, because a second run proves the credential that was sent, whoever has mailed the endpoint since and whichever
   key signs today.
-* Good, because a key can be renewed without limit, and a revocation still covers every credential.
+* Good, because a key can be renewed without limit in a bucket with a history marker, and a revocation still covers every
+  credential.
+* Bad, because in a bucket with no history marker a key stops at 7 entries, and the endpoint then needs a new key.
 * Good, because nothing is migrated: older entries are read as before, and a key starts the chain on its next write.
 * Bad, because a key whose record an older `mashctl` filled to its cap, or one short of it, stays limited. At 63
   entries one reissue gives the endpoint a new key, which does not have the limit; at 64 reissue refuses the key too.

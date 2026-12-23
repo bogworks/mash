@@ -45,9 +45,11 @@ var ErrNoTrust = errors.New("no trust: the keys the account record may be signed
 // BaseReader is a Signer that builds the target from the account record the servers apply, and can read that record's
 // ID again. Run compares the two right before the first push and pushes nothing when they differ (contract r8 REQ-014).
 type BaseReader interface {
-	// SignedFrom is the jti of the applied record the last Sign built from ("" when none).
+	// SignedFrom is the signed token of the applied record the last Sign built from ("" when none). It is the whole
+	// token and never the jti: the jti is made from the general claims only, so two account records signed in the same
+	// second share it whatever their signing keys and revocations are. A token is never printed (recordID).
 	SignedFrom() string
-	// AppliedNow is the jti of the applied record the servers report now. An error (the servers disagree, one does
+	// AppliedNow is the token of the applied record the servers report now. An error (the servers disagree, one does
 	// not answer) stops the run before any push.
 	AppliedNow(ctx context.Context) (string, error)
 }
@@ -103,7 +105,44 @@ type InForceDetail struct {
 	JWT string
 	// ListSet is the list set of the generation in force; nil when not stored.
 	ListSet *listset.ListSet
+	// Received is the exact bytes of the policy file the generation in force was applied from; nil when not stored (a
+	// ledger written before they were kept). Create reads it to lower the file again.
+	Received []byte
 }
+
+// HasReceived reports whether the policy file bytes of the generation in force are stored.
+func (d InForceDetail) HasReceived() bool { return len(d.Received) > 0 }
+
+// ErrNoReceivedInForce is returned by InForceReceived when the ledger holds no policy file for the generation in force
+// (nothing in force, or a ledger written before the file was kept). There is no migration: apply the policy file again.
+var ErrNoReceivedInForce = errors.New("the ledger holds no policy file for the generation in force: apply the policy file again")
+
+// ReceivedLedger is a DetailLedger that also keeps the policy file bytes of the generation in force and can replace the
+// record in force at the same generation. MemLedger and KVLedger are.
+type ReceivedLedger interface {
+	DetailLedger
+	// InForceReceived returns the policy file bytes of the generation in force, or an error matching
+	// ErrNoReceivedInForce.
+	InForceReceived() ([]byte, error)
+	// ReplaceInForce is a compare-and-set of the record in force at the same generation gen: it stores rec, d.JWT,
+	// d.ListSet and d.Received in place of the ones in force. The caller must hold Lock. It fails with an error matching
+	// ErrReplaceGeneration when the generation in force is not gen (or rec is not generation gen) and ErrReplacePending
+	// when a generation is pending.
+	ReplaceInForce(ctx context.Context, gen uint64, rec listset.Record, d InForceDetail) error
+	// CheckReplaceSize returns an error wrapping ErrValueTooLarge when ReplaceInForce(gen, rec, d) would write a value
+	// over the ledger's limit (the status value as ReplaceInForce encodes it: the same in-force fields, the pending and
+	// status already stored carried). It writes nothing and does not need the lock. A ledger with no limit returns nil.
+	CheckReplaceSize(rec listset.Record, d InForceDetail) error
+	// CheckLease returns an error unless the caller still holds Lock: a lock that could be lost (a lease) is checked
+	// before a write that the ledger does not fence itself.
+	CheckLease(ctx context.Context) error
+}
+
+// ErrReplaceGeneration is returned by ReplaceInForce when the generation in force is not the one named.
+var ErrReplaceGeneration = errors.New("the generation in force is not the one to replace")
+
+// ErrReplacePending is returned by ReplaceInForce when a generation is pending.
+var ErrReplacePending = errors.New("a generation is pending; finish it first")
 
 // DetailLedger is a Ledger that also keeps the signed JWT and the list set of the generation in force. Run uses it,
 // when the ledger is one, to commit them with the record and to keep the JWT in force, whose revocations every
@@ -144,9 +183,9 @@ type PendingListSetLedger interface {
 // fits its limit. Run uses it, when the ledger is one, so that a commit that could never be recorded is refused with
 // an error wrapping ErrValueTooLarge before the target is on the servers. KVLedger is one.
 type CommitSizeChecker interface {
-	// CheckCommitSize returns an error when committing rec with jwt as the JWT in force and ls as its list set would
+	// CheckCommitSize returns an error when committing rec with jwt as the JWT in force, ls as its list set and received as its policy file would
 	// write a value over the ledger's limit. It writes nothing.
-	CheckCommitSize(rec listset.Record, jwt string, ls listset.ListSet) error
+	CheckCommitSize(rec listset.Record, jwt string, ls listset.ListSet, received []byte) error
 }
 
 // PendingSizeChecker is a Ledger that can tell whether the pending value that SetPendingDetail would write (the
@@ -213,6 +252,37 @@ func (l *MemLedger) CompareAndCommitDetail(base uint64, rec listset.Record, d In
 	l.rec, l.detail = rec, d
 	return nil
 }
+
+// InForceReceived implements ReceivedLedger.
+func (l *MemLedger) InForceReceived() ([]byte, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !l.detail.HasReceived() {
+		return nil, ErrNoReceivedInForce
+	}
+	return slices.Clone(l.detail.Received), nil
+}
+
+// ReplaceInForce implements ReceivedLedger. The caller must hold Lock; MemLedger does not check.
+func (l *MemLedger) ReplaceInForce(ctx context.Context, gen uint64, rec listset.Record, d InForceDetail) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if rec.Generation != gen || l.rec.Generation != gen {
+		return fmt.Errorf("%w: generation %d in force, %d named, record is %d", ErrReplaceGeneration, l.rec.Generation, gen, rec.Generation)
+	}
+	if l.hasPend && l.pending.Generation > gen {
+		return fmt.Errorf("%w: generation %d", ErrReplacePending, l.pending.Generation)
+	}
+	d.Received = slices.Clone(d.Received)
+	l.rec, l.detail = rec, d
+	return nil
+}
+
+// CheckLease implements ReceivedLedger. MemLedger's lock cannot be lost.
+func (l *MemLedger) CheckLease(context.Context) error { return nil }
+
+// CheckReplaceSize implements ReceivedLedger. MemLedger has no size limit.
+func (l *MemLedger) CheckReplaceSize(listset.Record, InForceDetail) error { return nil }
 
 // InForceJWT implements DetailLedger.
 func (l *MemLedger) InForceJWT() (string, error) {
@@ -686,7 +756,7 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 	}
 	checkSize := func(jwt string) error {
 		if cs, ok := in.Ledger.(CommitSizeChecker); ok && hasDetail {
-			return cs.CheckCommitSize(rec, jwt, in.ListSet)
+			return cs.CheckCommitSize(rec, jwt, in.ListSet, in.Received)
 		}
 		return nil
 	}
@@ -737,7 +807,7 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 		}
 		if now != from {
 			return Status{}, fmt.Errorf("the account record changed after the plan was made (built from %s, the servers apply %s now): nothing was pushed; run again",
-				apply.ShortJTI(from), apply.ShortJTI(now))
+				recordID(from), recordID(now))
 		}
 	}
 	// The generation is pending from before the first push, so a crash at any later point leaves it pending with at
@@ -823,7 +893,7 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 	var cerr error
 	if hasDetail {
 		ls := in.ListSet
-		cerr = dl.CompareAndCommitDetail(base.Generation, rec, InForceDetail{JWT: tok, ListSet: &ls})
+		cerr = dl.CompareAndCommitDetail(base.Generation, rec, InForceDetail{JWT: tok, ListSet: &ls, Received: in.Received})
 	} else {
 		cerr = in.Ledger.CompareAndCommit(base.Generation, rec)
 	}
@@ -1014,4 +1084,12 @@ func revocationCount(tok string) int {
 		return 0
 	}
 	return len(c.Revocations)
+}
+
+// recordID names the account record of the signed token tok in a message: its short jti, never the token.
+func recordID(tok string) string {
+	if c, err := jwt.DecodeAccountClaims(tok); err == nil {
+		return apply.ShortJTI(c.ID)
+	}
+	return apply.ShortJTI(tok)
 }

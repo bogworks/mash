@@ -5,13 +5,80 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/nats-io/jwt/v2"
+	"github.com/nats-io/nkeys"
+
 	"github.com/bogworks/mash/internal/enroll"
 )
+
+// scopedKey returns a Deps.Scoped over one fresh account-signing key.
+func scopedKey(t *testing.T) func(context.Context) (nkeys.KeyPair, error) {
+	t.Helper()
+	kp, err := nkeys.CreateAccount()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return func(context.Context) (nkeys.KeyPair, error) { return kp, nil }
+}
+
+func TestScopedGenerationStampsAndSignsWithScopedKey(t *testing.T) {
+	h := newEnv(t)
+	ctx := context.Background()
+	h.d.Generation = func(context.Context) (int, error) { return 3, nil }
+	h.d.Scoped = scopedKey(t)
+	kp, _ := h.d.Scoped(ctx)
+	spub, _ := kp.PublicKey()
+	a := addr("scoped")
+	_, pub := newKey(t)
+	res, err := enroll.Create(ctx, h.d, enroll.Request{Addr: a, PublicKey: pub})
+	if err != nil {
+		t.Fatal(err)
+	}
+	uc, err := jwt.DecodeUserClaims(res.JWT)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if uc.Issuer != spub || uc.IssuerAccount != h.e.Account || !uc.HasEmptyPermissions() || uc.Name != a.String() {
+		t.Errorf("claims: issuer %s (want %s) issuer_account %s scoped %v name %s", uc.Issuer, spub, uc.IssuerAccount, uc.HasEmptyPermissions(), uc.Name)
+	}
+	rec, found, err := h.adm.IssuedByKey(ctx, pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !found || rec.Generation != 3 {
+		t.Fatalf("record: found %v generation %d, want 3", found, rec.Generation)
+	}
+}
+
+func TestGenerationWithoutScopedStampsZero(t *testing.T) {
+	h := newEnv(t)
+	ctx := context.Background()
+	h.d.Generation = func(context.Context) (int, error) { return 3, nil }
+	a := addr("legacy")
+	_, old := newKey(t)
+	if _, err := enroll.Create(ctx, h.d, enroll.Request{Addr: a, PublicKey: old}); err != nil {
+		t.Fatal(err)
+	}
+	_, nw := newKey(t)
+	if _, err := enroll.Reissue(ctx, h.d, a, nw); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{old, nw} {
+		rec, found, err := h.adm.IssuedByKey(ctx, k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !found || rec.Generation != 0 {
+			t.Errorf("record of %.8s: found %v generation %d, want 0 (no Scoped)", k, found, rec.Generation)
+		}
+	}
+}
 
 func TestGenerationStampedOnIssueRecords(t *testing.T) {
 	h := newEnv(t)
 	ctx := context.Background()
 	h.d.Generation = func(context.Context) (int, error) { return 7, nil }
+	h.d.Scoped = scopedKey(t)
 	a := addr("gen")
 	_, old := newKey(t)
 	if _, err := enroll.Create(ctx, h.d, enroll.Request{Addr: a, PublicKey: old}); err != nil {

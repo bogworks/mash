@@ -289,12 +289,27 @@ func TestOtherOwnerLineFolds(t *testing.T) {
 			"Created endpoint " + o32 + ".g.a\n  (owner " + o32 + ",\n  not your default " + d32 + ")"},
 		{"short", headNameOwner("Created endpoint", target("acme", "other.demo.dave")),
 			"Created endpoint other.demo.dave (owner other, not your default acme)"},
+		{"under a policy", policyHeadline(target("acme", "other.demo.dave"), "created other.demo.dave on 2 of 2 servers"),
+			"created other.demo.dave on 2 of 2 servers (owner other, not your default acme)"},
+		{"under a policy, own owner", policyHeadline(target("acme", "acme.demo.dave"), "created acme.demo.dave on 2 of 2 servers"),
+			"created acme.demo.dave on 2 of 2 servers"},
 	} {
 		if c.got != c.want {
 			t.Errorf("%s: got %q, want %q", c.name, c.got, c.want)
 		}
 		within80(t, c.name, c.got)
 	}
+}
+
+// policyHeadline is the first lines epPrint writes for a create under a policy whose headline is head.
+func policyHeadline(t epTarget, head string) string {
+	var out bytes.Buffer
+	epPrint(&out, "create", t, epResult{policy: &policyCreated{head: head}}, false, false)
+	lines := strings.Split(out.String(), "\n")
+	if strings.HasPrefix(lines[1], "  (owner ") {
+		return lines[0] + "\n" + lines[1]
+	}
+	return lines[0]
 }
 
 // A dry run names the owner too, for a create and for a reissue.

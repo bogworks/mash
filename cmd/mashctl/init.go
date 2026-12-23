@@ -28,6 +28,7 @@ import (
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/ctl"
 	"github.com/bogworks/mash/internal/ctlkeys"
+	"github.com/bogworks/mash/internal/echo"
 	"github.com/bogworks/mash/internal/natsauth"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/store"
@@ -155,9 +156,9 @@ func loadSetup(path, home string) (setupFile, error) {
 	var sf setupFile
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return sf, pathFail("cannot read %s", "cannot read the setup file", config.Clean(path))
+		return sf, pathFail("cannot read %s", "cannot read the setup file", echo.Path(config.Clean(path)))
 	}
-	shown := config.Clean(path)
+	shown := echo.Path(config.Clean(path))
 	var doc map[string]any
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
 		return sf, setupFailf(shown, "not a YAML file of keys: %s", config.Clean(strings.TrimPrefix(err.Error(), "yaml: ")))
@@ -339,7 +340,7 @@ func doInit(setupPath string, dry, jsonOut, detail bool, env func(string) string
 	cfg.URL, cfg.Owner, cfg.AdminCreds = strings.Join(sf.servers, ","), sf.owner, sf.adminCreds
 	if sf.ca != "" {
 		if _, err := os.Stat(sf.ca); err != nil {
-			return cliframe.Failf("ca: cannot read %s", config.Clean(sf.ca))
+			return cliframe.Failf("ca: cannot read %s", echo.Path(config.Clean(sf.ca)))
 		}
 		cfg.TLSCA = sf.ca
 	}
@@ -402,7 +403,7 @@ func doInit(setupPath string, dry, jsonOut, detail bool, env func(string) string
 	// The key store, the destination files and config.json must not conflict: checked now so nothing is written on a
 	// refusal.
 	if cfg.SigningKeyPub != "" && !nkeys.IsValidPublicAccountKey(cfg.SigningKeyPub) {
-		return cliframe.Failf("signing_key_pub in %s is not an account public key (%q): fix or restore it, or move config.json aside (nothing was changed)", st.cfgPath, cfg.SigningKeyPub)
+		return cliframe.Failf("signing_key_pub in %s is not an account public key (%s): fix or restore it, or move config.json aside (nothing was changed)", st.cfgPath, echo.Quote(cfg.SigningKeyPub))
 	}
 	st.cfgSignPub = cfg.SigningKeyPub
 	if err := checkStore(ks, st); err != nil {

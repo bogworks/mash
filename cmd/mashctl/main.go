@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -94,6 +93,16 @@ func runVerbs(args []string, env func(string) string, lookup config.Lookup, stdo
 		}
 		return 0
 	}
+	limitsHelp := false // `limits help` is help too
+	if args[0] == "limits" {
+		words, _ := groupArgs(args[1:], global)
+		limitsHelp = len(words) > 0 && words[0] == "help"
+	}
+	if isVerb(args[0]) && args[0] != "doctor" && args[0] != "endpoint" && !helpAsked(args[1:]) && !limitsHelp { // doctor reports a bad setting as a row; for endpoint --endpoint is the owner selector; help changes nothing
+		if e := badEndpointValue(lookup, args); e != nil {
+			return cliframe.ReportFold(stdout, stderr, e, jsonRequested(args[1:]) || global.JSON)
+		}
+	}
 	switch args[0] {
 	case "init": // takes over a server you already run, from a setup file
 		return runInit(args[1:], global, env, lookup, stdout, stderr)
@@ -114,30 +123,8 @@ func runVerbs(args []string, env func(string) string, lookup config.Lookup, stdo
 	}
 }
 
-// usageShown is an argument as a usage error names it: through config.Clean, and cut at 40 characters so that the
-// error line fits 80 columns however long the argument is.
-func usageShown(s string) string {
-	s = config.Clean(s)
-	if r := []rune(s); len(r) > 40 {
-		return string(r[:40]) + "..."
-	}
-	return s
-}
-
-// secretShaped matches what a person may have pasted into the wrong place: an NKey seed, a JWT, a URL with a user.
-var secretShaped = regexp.MustCompile(`^S[A-Z]{3}[A-Z0-9]{20,}|^eyJ|://[^/]*@`)
-
-// unknownWord is a word the person typed that is not an argument or a command, as an error names it: not at all when
-// it is longer than 40 characters or looks like a secret, else through usageShown.
-func unknownWord(kind, w string) *cliframe.Error {
-	if len([]rune(w)) > 40 || secretShaped.MatchString(w) {
-		return cliframe.Usagef("unknown %s", kind)
-	}
-	return cliframe.Usagef("unknown %s %q", kind, usageShown(w))
-}
-
 // unknownArgument is the one error for a stray argument.
-func unknownArgument(a string) *cliframe.Error { return unknownWord("argument", a) }
+func unknownArgument(a string) *cliframe.Error { return cmdcore.UnknownWord("argument", a) }
 
 // unknownFlag is the one error for a flag that does not exist, wherever it stands: its name only, never a value after
 // `=`. `--` is not supported, `-` (stdin to some tools) is an argument none of the commands takes, and a flag that
@@ -152,7 +139,7 @@ func unknownFlag(a string) *cliframe.Error {
 	case hasValue && (name == "--json" || name == cliframe.DetailFlag || name == "--no-color"):
 		return noValueFlag(name)
 	}
-	return cliframe.Usagef("unknown flag %s", usageShown(name))
+	return cmdcore.UnknownFlag(a)
 }
 
 // noValueFlag is the error of a flag that takes no value, given one (--detail=x).
@@ -164,7 +151,7 @@ func unknownCommand(word, hint string) *cliframe.Error {
 	if word == "-" {
 		return unknownArgument(word).WithHint(hint)
 	}
-	return unknownWord("command", word).WithHint(hint)
+	return cmdcore.UnknownWord("command", word).WithHint(hint)
 }
 
 // needsVerb is the one error for a verb group run with nothing after it.
@@ -183,8 +170,15 @@ func verbHint(args []string) string {
 			continue
 		}
 		words := a
-		if i+1 < len(args) {
-			next := args[i+1]
+		j := i + 1
+		for j < len(args) && strings.HasPrefix(args[j], "-") { // global options between the group and its verb
+			if globalTakesValue(args[j]) && j+1 < len(args) && !strings.HasPrefix(args[j+1], "-") {
+				j++
+			}
+			j++
+		}
+		if j < len(args) {
+			next := args[j]
 			if a == "limits" && (next == "show" || next == "apply") || a == "endpoint" && isEndpointVerb(next) {
 				words += " " + next
 			}

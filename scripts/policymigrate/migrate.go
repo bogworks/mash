@@ -53,6 +53,9 @@ type Account interface {
 	Limits(ctx context.Context) ([]listset.ServerLimits, error)
 	// Claims are the distinct account records the servers hold now. It is an error unless every server answered.
 	Claims(ctx context.Context) ([]*jwt.AccountClaims, error)
+	// Tokens are the signed tokens of those records, in the order of Claims. Records are compared by these before a
+	// push: two records signed in the same second share a claims ID.
+	Tokens(ctx context.Context) ([]string, error)
 	// Sign builds the account JWT of c from the record the servers hold, keeping every key that is not this owner's.
 	Sign(ctx context.Context, c *listset.Compiled) (string, error)
 	// Write checks the token locally, pushes it to every server and proves it on every server. It is an error
@@ -362,7 +365,11 @@ func (m *Migration) StepKeys(ctx context.Context) error {
 		}
 		kp.Wipe()
 	}
-	token := m.resumeKeys(eps, pubs, c, claims)
+	held, err := m.Acct.Tokens(ctx)
+	if err != nil {
+		return fmt.Errorf("read the account record: %w", err)
+	}
+	token := m.resumeKeys(eps, pubs, c, held)
 	resumed := token != ""
 	if !resumed {
 		token, err = m.Acct.Sign(ctx, c)
@@ -382,12 +389,12 @@ func (m *Migration) StepKeys(ctx context.Context) error {
 		return tooBig(ps)
 	}
 	// The signed record is kept before it is pushed, so a retry after a partial write pushes this same record.
-	// A resumed run keeps the file as it is: it already holds the base record's ID, which claims[0] may no longer be.
+	// A resumed run keeps the file as it is: it already holds the base record, which held[0] may no longer be.
 	if !resumed {
 		if err := os.MkdirAll(m.State, 0o700); err != nil {
 			return err
 		}
-		if err := writePrivate(m.keysPath(), []byte(claims[0].ID+"\n"+token+"\n")); err != nil {
+		if err := writePrivate(m.keysPath(), []byte(held[0]+"\n"+token+"\n")); err != nil {
 			return fmt.Errorf("keep the signed account record: %w", err)
 		}
 	}
@@ -408,12 +415,12 @@ func (m *Migration) keysPath() string { return filepath.Join(m.State, "keys-targ
 // resumeKeys returns the signed record kept by an earlier partial run of step 1 when the servers hold only the base
 // record and that record (some server has each), or "" when there is nothing to resume. A split that is anything else
 // returns "", and Sign refuses it.
-func (m *Migration) resumeKeys(eps []endpoint, pubs map[string]string, c *listset.Compiled, claims []*jwt.AccountClaims) string {
+func (m *Migration) resumeKeys(eps []endpoint, pubs map[string]string, c *listset.Compiled, held []string) string {
 	b, err := os.ReadFile(m.keysPath())
 	if err != nil {
 		return ""
 	}
-	baseID, token, _ := strings.Cut(strings.TrimSpace(string(b)), "\n")
+	base, token, _ := strings.Cut(strings.TrimSpace(string(b)), "\n")
 	tc, err := jwt.DecodeAccountClaims(token)
 	if err != nil || tc.Subject != m.Account {
 		return ""
@@ -429,8 +436,8 @@ func (m *Migration) resumeKeys(eps []endpoint, pubs map[string]string, c *listse
 	if !inPlace(tc) {
 		return ""
 	}
-	for _, ac := range claims {
-		if ac.ID != tc.ID && ac.ID != baseID {
+	for _, t := range held {
+		if t != token && t != base {
 			return ""
 		}
 	}
