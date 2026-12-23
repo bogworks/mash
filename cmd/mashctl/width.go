@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"regexp"
 	"strings"
 
 	"github.com/bogworks/mash/internal/cellwidth"
@@ -37,27 +36,39 @@ func setupFailf(shown, format string, a ...any) *cliframe.Error {
 	return e
 }
 
-var (
-	rePathExists   = regexp.MustCompile(`^(/.+) already exists$`)
-	rePathAppeared = regexp.MustCompile(`^(/.+?) appeared while the command ran; (endpoint \S+ (?:is recorded|was reissued)) but (/.+) was not written$`)
-	rePathNotKey   = regexp.MustCompile(`^(/.+?) does not hold (a NATS user public key) \((.*)\)$`)
-)
-
-// pathHeadline gives an error whose message starts with a path, and passes 80 columns, the headline form.
-func pathHeadline(e *cliframe.Error) *cliframe.Error {
+// pathHeadline gives an error whose message starts with one of paths, and passes 80 columns, the headline form. The
+// paths are the ones the command was given, so one with spaces, relative or not, is taken whole.
+func pathHeadline(e *cliframe.Error, paths ...string) *cliframe.Error {
 	if !wide(e.Msg) {
 		return e
 	}
-	if g := rePathExists.FindStringSubmatch(e.Msg); g != nil {
-		return e.WithText("the file already exists\n  " + g[1])
-	}
-	if g := rePathAppeared.FindStringSubmatch(e.Msg); g != nil && g[1] == g[3] {
-		return e.WithText("a file appeared while the command ran\n  " + g[1] + "\n  " + g[2] + " but the file was not written")
-	}
-	if g := rePathNotKey.FindStringSubmatch(e.Msg); g != nil {
-		return e.WithText("the public key file does not hold " + g[2] + "\n  " + g[1] + "\n  (a public key is " + g[3] + ")")
+	for _, path := range paths {
+		rest, ok := strings.CutPrefix(e.Msg, path+" ")
+		if path == "" || !ok {
+			continue
+		}
+		if rest == "already exists" {
+			return e.WithPathText("the file already exists\n  "+path, path)
+		}
+		if done, ok := strings.CutPrefix(rest, "appeared while the command ran; "); ok {
+			if done, ok = strings.CutSuffix(done, " but "+path+" was not written"); ok {
+				return e.WithPathText("a file appeared while the command ran\n  "+path+"\n  "+done+" but the file was not written", path)
+			}
+		}
+		const notKey = "a NATS user public key"
+		if form, ok := strings.CutPrefix(rest, "does not hold "+notKey+" ("); ok && strings.HasSuffix(form, ")") {
+			return e.WithPathText("the public key file does not hold "+notKey+"\n  "+path+"\n  (a public key is "+form, path)
+		}
 	}
 	return e
+}
+
+// headlined is pathHeadline for the error a command is about to report.
+func headlined(err error, paths ...string) error {
+	if e, ok := err.(*cliframe.Error); ok {
+		return pathHeadline(e, paths...)
+	}
+	return err
 }
 
 // foldHead is "head: body" folded at 80 columns. A head that is itself long (a server address) stands alone on the

@@ -137,8 +137,8 @@ func TestFoldCountsCellsNotRunes(t *testing.T) {
 func TestFoldKeepsAWideWordWhole(t *testing.T) {
 	word := strings.Repeat("日", 45) // 90 cells, 45 runes
 	got := Fold("error: " + word + " end")
-	if !strings.Contains(got, word) {
-		t.Errorf("wide word broken: %q", got)
+	if want := "error:\n  " + word + "\n  end"; got != want {
+		t.Errorf("got %q want %q", got, want)
 	}
 }
 

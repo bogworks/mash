@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -194,7 +195,7 @@ func TestPathHeadlineSpacedPath(t *testing.T) {
 		{"reissued", spaced + " appeared while the command ran; endpoint acme.demo.alice was reissued but " + spaced + " was not written",
 			"a file appeared while the command ran\n  " + spaced + "\n  endpoint acme.demo.alice was reissued but the file was not written"},
 	} {
-		e := pathHeadline(cliframe.Failf("%s", c.msg))
+		e := pathHeadline(cliframe.Failf("%s", c.msg), spaced)
 		if e.Msg != c.msg {
 			t.Errorf("%s: json message changed: %q", c.name, e.Msg)
 		}
@@ -204,15 +205,62 @@ func TestPathHeadlineSpacedPath(t *testing.T) {
 	}
 	// the not-a-key message as the command makes it: the remedy goes to the hint, the rest is the message
 	msg := spaced + " does not hold a NATS user public key (U, then 55 base32 characters)"
-	e := pathHeadline(cliframe.Failf("%s", msg))
+	e := pathHeadline(cliframe.Failf("%s", msg), spaced)
 	want := "the public key file does not hold a NATS user public key\n  " + spaced + "\n  (a public key is U, then 55 base32 characters)"
 	if e.Text != want || e.Msg != msg {
 		t.Errorf("not a key: text %q msg %q", e.Text, e.Msg)
 	}
 	// two different paths are not the appeared refusal
 	odd := spaced + " appeared while the command ran; endpoint acme.demo.bob is recorded but " + spaced + "x was not written"
-	if e := pathHeadline(cliframe.Failf("%s", odd)); e.Text != "" {
+	if e := pathHeadline(cliframe.Failf("%s", odd), spaced); e.Text != "" {
 		t.Errorf("unequal paths got a headline: %q", e.Text)
+	}
+}
+
+// A relative path, and one that holds the words of the refusal itself, are the path the command was given: whole.
+func TestPathHeadlineGivenPath(t *testing.T) {
+	for _, p := range []string{
+		"alice files/bob and alice share this long folder name/and one more/far.join",
+		"/tmp/alice files/x does not hold a NATS user public key (old)/a long enough name.pub",
+	} {
+		msg := p + " does not hold a NATS user public key (U, then 55 base32 characters)"
+		e := pathHeadline(cliframe.Failf("%s", msg), "", p)
+		want := "the public key file does not hold a NATS user public key\n  " + p + "\n  (a public key is U, then 55 base32 characters)"
+		if e.Text != want || e.Msg != msg {
+			t.Errorf("text %q msg %q", e.Text, e.Msg)
+		}
+		var out, errb bytes.Buffer
+		cliframe.ReportFold(&out, &errb, e, false)
+		if got := errb.String(); got != "error: "+want+"\n" {
+			t.Errorf("folded: %q", got)
+		}
+	}
+}
+
+// --out and --public-key may be relative: the path is still whole, on a line of its own.
+func TestEndpointRefusalsRelativeSpacedPath(t *testing.T) {
+	h := newFleetEnv(t)
+	t.Chdir(t.TempDir())
+	dir := filepath.Join("alice files", "bob and alice share this long folder name for the test")
+	file := filepath.Join(dir, "far.join")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rawStderr = true
+	t.Cleanup(func() { rawStderr = false })
+	for _, verb := range []string{"create", "reissue"} {
+		_, se, code := h.run("endpoint", verb, ad("far").String(), "--out", file)
+		if code != 1 || se != "error: the file already exists\n  "+file+"\n" {
+			t.Errorf("%s --out: %d %q", verb, code, se)
+		}
+		_, se, code = h.run("endpoint", verb, ad("far").String(), "--public-key", file, "--out", "new.join")
+		want := "error: the public key file does not hold a NATS user public key\n  " + file + "\n"
+		if code != 1 || !strings.HasPrefix(se, want) {
+			t.Errorf("%s --public-key: %d %q", verb, code, se)
+		}
 	}
 }
 
@@ -240,7 +288,11 @@ func TestEndpointCreateExistsSpacedPath(t *testing.T) {
 		}
 	}
 	so, se, code := h.run("endpoint", "create", ad("far2").String(), "--out", file, "--json")
-	if code != 1 || se != "" || so != `{"error":"`+file+` already exists"}`+"\n" {
+	var got map[string]string
+	if err := json.Unmarshal([]byte(so), &got); err != nil {
+		t.Fatalf("json: %v: %q", err, so)
+	}
+	if code != 1 || se != "" || len(got) != 1 || got["error"] != file+" already exists" {
 		t.Errorf("json: %d %q %q", code, so, se)
 	}
 }
