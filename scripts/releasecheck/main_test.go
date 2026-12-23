@@ -1901,7 +1901,7 @@ func TestPinsNamePrevious(t *testing.T) {
 	}
 	withEarlierTags(t, f, "v0.6.2", "v0.6.3", "v0.6.4")
 	const skip = "v0.6.3 never published\n"
-	o := Options{Repo: f.repo, Version: "0.6.5"}
+	o := Options{Repo: f.repo, Remote: "origin", Version: "0.6.5"}
 
 	_, err := pinsNamePrevious(o, at("version=0.6.2\n", skip))
 	if err == nil {
@@ -1928,15 +1928,30 @@ func TestPinsNamePrevious(t *testing.T) {
 	gitT(t, f.repo, "push", "-q", "origin", "v0.6.4")
 	stale := at("version=0.6.2\n", skip)
 	gitT(t, f.repo, "tag", "-d", "v0.6.4")
-	far := o
-	far.Remote = "origin"
-	if _, err := pinsNamePrevious(far, stale); err == nil || !strings.Contains(err.Error(), "should name v0.6.4") {
+	if _, err := pinsNamePrevious(o, stale); err == nil || !strings.Contains(err.Error(), "should name v0.6.4") {
 		t.Errorf("a tag only the remote has: %v", err)
 	}
 	gitT(t, f.repo, "tag", "v0.6.4", f.x)
+	// a remote that cannot be read is not passed over
+	gone := o
+	gone.Remote = filepath.Join(t.TempDir(), "gone.git")
+	if _, err := pinsNamePrevious(gone, at("version=0.6.4\n", skip)); !errors.As(err, new(opError)) { // the report counts this as undecided: exit 4
+		t.Errorf("an unreadable remote: %v", err)
+	}
 	// a skipped tag is not the previous release
 	o.Version = "0.6.4"
 	if _, err := pinsNamePrevious(o, at("version=0.6.2\n", skip)); err != nil {
 		t.Errorf("0.6.4 with 0.6.3 skipped: %v", err)
+	}
+}
+
+// The whole check refuses a stale pin: the step cannot be left out of check() unnoticed.
+func TestCheck_refusesAStalePin(t *testing.T) {
+	f := newFixture(t)
+	withPrevious(t, f, oldMash)
+	commitPlugin(t, f, pluginPins, "version=0.0.8\n")
+	err := f.check()
+	if err == nil || exitCode(err) != 3 || !strings.Contains(err.Error(), "names v0.0.8, and it should name v0.0.9") {
+		t.Fatalf("exit %d: %v", exitCode(err), err)
 	}
 }

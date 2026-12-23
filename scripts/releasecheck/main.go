@@ -1249,18 +1249,17 @@ var pinsVersion = regexp.MustCompile(`(?m)^version=([0-9][0-9A-Za-z.+-]*)$`)
 
 // pinsNamePrevious refuses a release unless pluginPins at x names the newest release before it (issue #2680: 0.6.4 was
 // published and never pinned). The tags are this clone's and the remote's together, so a clone that misses one does not
-// pass on an older one; with the remote out of reach it compares with the clone's alone. It returns that release, ""
-// when it found none.
+// pass on an older one; a remote that cannot be read is an error. It returns that release, "" when it found none.
 func pinsNamePrevious(o Options, x string) (string, error) {
 	listing, err := git(o.Repo, "tag", "-l", "v*")
 	if err != nil {
 		return "", op(err)
 	}
-	tags := strings.Fields(listing)
-	if remote, err := remoteTags(o); err == nil { // earlierReleases reports a remote that cannot be read
-		tags = append(tags, remote...)
+	remote, err := remoteTags(o)
+	if err != nil {
+		return "", err // never compare with the clone's tags alone: it may miss the newest
 	}
-	prev, ok, err := previousPublished(o, x, tags)
+	prev, ok, err := previousPublished(o, x, append(strings.Fields(listing), remote...))
 	if err != nil || !ok {
 		return "", err // no earlier release: nothing to pin
 	}
