@@ -185,8 +185,10 @@ func OpenAdminWith(prog string, cfg config.Config, extra ...nats.Option) (*madmi
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("%s: %w", pfx, err)
 	}
-	nc, err := nats.Connect(cfg.URL, append(append(append(natsauth.TLSOptions(cfg.TLSCA, cfg.TLSCert, cfg.TLSKey), tlsReq...), natsauth.UserCredentials(cfg.AdminCreds), nats.Name(prog)), extra...)...)
+	creds, refusal := natsauth.RefusalOverSilence(cfg.URL, natsauth.UserCredentials(cfg.AdminCreds))
+	nc, err := nats.Connect(cfg.URL, append(append(append(natsauth.TLSOptions(cfg.TLSCA, cfg.TLSCert, cfg.TLSKey), tlsReq...), creds, nats.Name(prog)), extra...)...)
 	if err != nil {
+		err = refusal(err)
 		if se := natsauth.SilentServer(err, config.ShownURL(cfg.URL)); se != nil {
 			return nil, nil, nil, se
 		}

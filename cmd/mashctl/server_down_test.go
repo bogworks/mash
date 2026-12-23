@@ -287,6 +287,34 @@ func TestServerDownSeveralServers(t *testing.T) {
 	}
 }
 
+// One server of the list refuses the credentials and the other is down: the refusal is said, whichever the client tries
+// last (it tries them in random order).
+func TestServerRefusedWithAnotherDown(t *testing.T) {
+	h := newFleetEnv(t)
+	foreign := filepath.Join(t.TempDir(), "foreign.creds")
+	writeForeignCreds(t, foreign)
+	raw, err := os.ReadFile(foreign)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.env["MASH_ADMIN_CREDS"] = foreign
+	h.env["MASH_SERVER"] += ",nats://127.0.0.1:1"
+	env := func(k string) string { return h.env[k] }
+	want := "error: the server refused the admin credentials\nhint: mashctl doctor\n"
+	for range 12 { // each order comes up with near certainty
+		if out, errb, code := h.run("endpoint", "list"); code != 1 || out != "" || errb != want {
+			t.Fatalf("endpoint list: %d %q %q, want %q", code, out, errb, want)
+		}
+		cfg := config.Config{URL: h.env["MASH_SERVER"], SysCreds: foreign, SkipEncryption: true}
+		if err := connectAdmin(cfg, cfg.URL, raw); !natsauth.Refused(err) {
+			t.Fatalf("init's admin connection: %v, want the refusal", err)
+		}
+		if _, err := connectSys(cfg, "", env); err == nil || !strings.Contains(err.Error(), "Authorization Violation") {
+			t.Fatalf("system credentials: %v, want the refusal", err)
+		}
+	}
+}
+
 // A long address or a long list never passes 80 columns in doctor, status or an endpoint verb.
 func TestServerDownLongListFits80Columns(t *testing.T) {
 	rawStderr = true // the helper unfolds stderr unless told not to

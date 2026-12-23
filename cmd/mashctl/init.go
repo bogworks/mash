@@ -1247,9 +1247,11 @@ func dialAdmin(cfg config.Config, url string, raw []byte) (*nats.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
+	creds, refusal := natsauth.RefusalOverSilence(url, natsauth.UserCredentialBytes(raw))
 	c, err := nats.Connect(url, append(append(natsauth.TLSOptions(cfg.TLSCA, cfg.TLSCert, cfg.TLSKey), tlsReq...),
-		natsauth.UserCredentialBytes(raw), nats.Name("mashctl-init-admin"), nats.Timeout(connectTimeout), nats.MaxReconnects(0))...)
+		creds, nats.Name("mashctl-init-admin"), nats.Timeout(connectTimeout), nats.MaxReconnects(0))...)
 	if err != nil {
+		err = refusal(err)
 		if se := natsauth.SilentServer(err, maskURL(url)); se != nil {
 			return nil, se
 		}

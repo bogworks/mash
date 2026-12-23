@@ -18,6 +18,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"unicode"
 	"unicode/utf8"
 
@@ -114,6 +115,35 @@ func UserCredentialBytes(creds []byte) nats.Option {
 	read := func() ([]byte, error) { return append([]byte(nil), creds...), nil } // a copy: Wipe zeroes the parsed seed, which aliases its input
 	return nats.UserJWT(jwtFor("", read), sigFor("", read))
 }
+
+// RefusalOverSilence is for a connection to a list of servers. The client tries them in random order and returns the
+// error of the last one only, so a refusal is lost when a server that is down is tried after the one that refused. The
+// option is creds (UserCredentials or UserCredentialBytes), and remembers that a server asked for them. The function is
+// called with the connect error: when a server of the list asked for the credentials and the error is that of one that
+// did not answer, it returns the refusal instead.
+func RefusalOverSilence(url string, creds nats.Option) (nats.Option, func(error) error) {
+	var asked atomic.Bool
+	opt := func(o *nats.Options) error {
+		if err := creds(o); err != nil {
+			return err
+		}
+		userJWT := o.UserJWT
+		o.UserJWT = func() (string, error) { // called for a server that has answered, never for one that is down
+			asked.Store(true)
+			return userJWT()
+		}
+		return nil
+	}
+	return opt, func(err error) error {
+		if asked.Load() && strings.Contains(url, ",") && Unreachable(err) {
+			return errRefusal
+		}
+		return err
+	}
+}
+
+// errRefusal is a refusal in the words the client uses when the server that refused is the last one tried.
+var errRefusal = errors.New("nats: Authorization Violation")
 
 // TLSOptions are the client options for mash's TLS settings: ca is a PEM file of root CAs that replaces the system
 // roots, and cert and key are a PEM client certificate and its key. An empty setting adds nothing.
