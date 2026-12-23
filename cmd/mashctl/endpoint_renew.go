@@ -140,9 +140,11 @@ type renewResult struct {
 	proved    bool
 	revokedAt time.Time // zero when nothing was revoked
 	acked     int
+	failure   *cliframe.Error // why the run is not finished, for --json; nil when it is
 }
 
-// renewJSON is the JSON of renew.
+// renewJSON is the JSON of renew. Error and Hint are there only when the run is not finished, with the names every
+// failure has under --json.
 type renewJSON struct {
 	Address   string  `json:"address"`
 	Key       string  `json:"key"`
@@ -152,6 +154,8 @@ type renewJSON struct {
 	Proved    bool    `json:"proved"`
 	RevokedAt *string `json:"revoked_at"`
 	DryRun    bool    `json:"dry_run"`
+	Error     string  `json:"error,omitempty"`
+	Hint      string  `json:"hint,omitempty"`
 }
 
 // renewDetailJSON is renew's JSON with --detail.
@@ -168,6 +172,9 @@ func (r renewResult) jsonOf(addr sap.Address) renewJSON {
 	if !r.revokedAt.IsZero() {
 		s := r.revokedAt.UTC().Format(time.RFC3339)
 		j.RevokedAt = &s
+	}
+	if r.failure != nil {
+		j.Error, j.Hint = r.failure.Msg, r.failure.Hint
 	}
 	return j
 }
@@ -187,7 +194,8 @@ func runEndpointRenew(args []string, g cliframe.Global, env func(string) string,
 	if err != nil {
 		var u *renewUnfinished
 		if errors.As(err, &u) && in.json {
-			// the facts are the answer; the exit code says the run is not finished
+			// the facts are the answer, with the reason; the exit code says the run is not finished
+			res.failure = u.err
 			printRenew(stdout, in.addr, res, g.Detail, true)
 			return 1
 		}

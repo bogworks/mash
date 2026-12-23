@@ -21,6 +21,7 @@ import (
 	"github.com/bogworks/mash/internal/listset"
 	"github.com/bogworks/mash/internal/policyapply"
 	"github.com/bogworks/mash/internal/sap"
+	"github.com/bogworks/mash/internal/sapsdk"
 )
 
 // Request ops.
@@ -53,7 +54,7 @@ type Options struct {
 	// Now gives the time requests are judged by; nil means time.Now.
 	Now func() time.Time
 	// Nonces is the replay set of signed requests; nil means a fresh in-memory set.
-	Nonces sap.NonceSet
+	Nonces sapsdk.NonceSet
 	// ResolveAddress maps a verified user public key to the endpoint's three-part address. ok is false when the key
 	// names no endpoint. Required.
 	ResolveAddress func(ctx context.Context, userPub string) (address string, ok bool, err error)
@@ -142,7 +143,7 @@ func Mount(nc *nats.Conn, opts Options) (stop func() error, err error) {
 		opts.Now = time.Now
 	}
 	if opts.Nonces == nil {
-		opts.Nonces = sap.NewNonceSet(4 * sap.LiveSkew)
+		opts.Nonces = sapsdk.NewNonceSet(2 * sapsdk.LiveSkew)
 	}
 	r := &responder{opts: opts}
 	svc, err := micro.AddService(nc, micro.Config{
@@ -171,25 +172,48 @@ func reply(req micro.Request, v any) {
 func refuse(req micro.Request, msg string) { reply(req, ErrorReply{Error: msg}) }
 
 func (r *responder) handle(req micro.Request) {
-	now := r.opts.Now()
-	h, trust := sap.VerifyLive(req.Headers().Get(sap.HeaderName), req.Subject(), req.Data(), now, r.opts.Nonces)
-	if trust != sap.TrustVerified {
-		refuse(req, ErrSignatureRequired)
-		return
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	caller, ok, err := r.opts.ResolveAddress(ctx, h.User)
-	if err != nil {
-		refuse(req, "cannot resolve the sender: "+err.Error())
-		return
+	// Every Agent-Sender value goes to the SDK's strict verifier (ADR 0173). It asks listed only for a key whose
+	// signature verified, and records the nonce only of a key that listed admits.
+	// A key of another owner's endpoint is not admitted either, so that it takes no place under the nonce cap.
+	var caller string
+	var resolveErr error
+	var outsider bool
+	listed := func(user, _ string) bool {
+		a, ok, err := r.opts.ResolveAddress(ctx, user)
+		if err != nil {
+			resolveErr = err
+			return false
+		}
+		if ok && a != "" {
+			if parts := strings.Split(a, "."); len(parts) != 3 || parts[0] != r.opts.Owner {
+				outsider = true
+				return false
+			}
+			caller = a
+		}
+		return caller != ""
 	}
-	if !ok || caller == "" {
+	res := sapsdk.VerifyLive(req.Headers().Values(sap.HeaderName), req.Subject(), req.Data(), r.opts.Now(), r.opts.Nonces, listed)
+	switch res.Outcome {
+	case sapsdk.Admitted:
+	case sapsdk.NotListed:
+		if resolveErr != nil {
+			refuse(req, "cannot resolve the sender: "+resolveErr.Error())
+			return
+		}
+		if outsider {
+			refuse(req, fmt.Sprintf("the sender is not an endpoint under owner %q", r.opts.Owner))
+			return
+		}
 		refuse(req, "the signing key names no endpoint")
 		return
-	}
-	if parts := strings.Split(caller, "."); len(parts) != 3 || parts[0] != r.opts.Owner {
-		refuse(req, fmt.Sprintf("the sender is not an endpoint under owner %q", r.opts.Owner))
+	case sapsdk.OverNonceCap:
+		refuse(req, res.Reason()) // a verified sender: it is not told that a signature is required
+		return
+	default:
+		refuse(req, ErrSignatureRequired)
 		return
 	}
 	var q Request
