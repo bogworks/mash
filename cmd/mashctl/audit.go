@@ -95,7 +95,7 @@ type auditRetiredMarker struct {
 	Group     string `json:"group"`
 	Instance  string `json:"instance"`
 	User      string `json:"user,omitempty"`
-	State     string `json:"state"`      // pending or final (a marker with no state counts as final)
+	State     string `json:"state"`      // pending, final (a marker with no state counts as final) or unsigned
 	RetiredAt string `json:"retired_at"` // as the marker holds it, RFC 3339 UTC
 }
 
@@ -104,6 +104,7 @@ type auditRetired struct {
 	Present     bool                 `json:"present"` // false: no bucket, so no retirement ever happened
 	Final       int                  `json:"final"`
 	Pending     int                  `json:"pending"`
+	Unsigned    int                  `json:"unsigned"`     // entries the administrator did not sign: the name stays refused
 	Bytes       uint64               `json:"bytes"`        // bytes the bucket stores
 	MaxBytes    int64                `json:"max_bytes"`    // the bucket's cap (store.RetiredMaxBytes for a bucket mash made)
 	PercentUsed float64              `json:"percent_used"` // bytes / max_bytes, 0 to 100, two decimals
@@ -143,6 +144,15 @@ func buildRetired(snap admin.AuditRetired) (auditRetired, []auditProblem) {
 	for _, m := range snap.Markers {
 		if m.Error != "" {
 			probs = append(probs, auditProblem{What: "retired", Item: m.Key, Error: m.Error})
+			continue
+		}
+		if m.Unsigned { // it blocks the name and proves nothing: retired before the entries were signed, or not at all
+			ar.Unsigned++
+			mk := auditRetiredMarker{Key: m.Key, State: admin.RetireUnsigned}
+			if addr, err := sap.AddressFromFlat(m.Key); err == nil {
+				mk.Address, mk.Owner, mk.Group, mk.Instance = addr.String(), addr.Owner, addr.Group, addr.Instance
+			}
+			ar.Markers = append(ar.Markers, mk)
 			continue
 		}
 		state := store.RetiredFinal

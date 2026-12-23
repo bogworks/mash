@@ -289,7 +289,8 @@ type RevokeTarget struct {
 // error. A key whose retained history cannot be shown to be complete from the bucket's marker
 // (store.IssuedMarkerKey, madmin.IncompleteHistoryError) is refused too, with the way forward: revoke it by hand. A key with no record at all (the bucket or the key is absent: an older deployment, a key mash did not issue)
 // gets one warning line on stderr and the revocation goes on. A record that exists but cannot be read, or whose
-// issued_at is missing or not a time in any retained revision, cannot be ruled out and refuses the whole command.
+// issued_at is missing or not a time in any retained revision, cannot be ruled out and refuses the whole command. Only
+// records the administrator signed count: an endpoint that has others stored under its key does not stop its own removal.
 func CheckNotFutureIssued(ctx context.Context, a *madmin.Admin, targets []RevokeTarget, at time.Time, stderr io.Writer) error {
 	for _, t := range targets {
 		times, found, err := a.IssuedHistoryByKey(ctx, t.Key)
@@ -307,6 +308,9 @@ func CheckNotFutureIssued(ctx context.Context, a *madmin.Admin, targets []Revoke
 		if !found {
 			fmt.Fprintln(stderr, cliframe.Fold(fmt.Sprintf("warning: user key %s has no issue record, so a future-dated credential cannot be ruled out; revoking anyway", config.Clean(t.Key))))
 			continue
+		}
+		if times.PushedOut {
+			fmt.Fprintln(stderr, cliframe.Fold(fmt.Sprintf("warning: the issue record of user key %s is full of entries the administrator did not sign, so an older record may be gone and a future-dated credential cannot be ruled out; revoking anyway", config.Clean(t.Key))))
 		}
 		who := t.Name
 		if who == "" {

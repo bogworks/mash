@@ -362,7 +362,7 @@ func TestDeprovisionRetiredMarkerCrashIsRecoverable(t *testing.T) {
 	ctx := context.Background()
 	id, user := provNewForm(t, e, a, "acme", "team1", "ops1")
 	// State left by a crash between the marker and the record removal: marker, record and stream all present.
-	rk, _ := js.KeyValue(ctx, store.RetiredBucket)
+	rk, _ := testenv.Signed(ctx, js, store.RetiredBucket)
 	val, _ := json.Marshal(store.Retired{Owner: "acme", Group: "team1", Instance: "ops1", User: user, RetiredAt: "2026-11-10T00:00:00Z"})
 	if _, err := rk.Create(ctx, id.Flat(), val); err != nil {
 		t.Fatal(err)

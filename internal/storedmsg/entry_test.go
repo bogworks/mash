@@ -86,6 +86,10 @@ func TestReadEntry(t *testing.T) {
 			}
 		}
 	}
+	stored := storedmsg.StoredReader{Conn: nc, Bucket: bucket, Account: pub}
+	if got, err := stored.Newest(ctx, key); err != nil || got.Err != nil || string(got.Value) != "two" || got.Revision != rev || got.Key != key {
+		t.Errorf("as stored: %+v %v", got, err)
+	}
 	if _, err := storedmsg.PutEntry(ctx, js, acct, bucket, key, []byte("late"), rev-1); err == nil {
 		t.Error("a write over a newer revision passed")
 	}
@@ -125,6 +129,9 @@ func TestReadEntry(t *testing.T) {
 		got, err := storedmsg.ReadEntry(store(c.hdr, v), bucket, key, pub)
 		if !errors.Is(err, c.want) || !errors.Is(err, storedmsg.ErrNotEntry) || got.Value != nil || got.Deleted {
 			t.Errorf("%s: %+v %v, want %v", c.name, got, err, c.want)
+		}
+		if got, err := stored.Newest(ctx, key); err != nil || !errors.Is(got.Err, c.want) || !errors.Is(got.Err, storedmsg.ErrNotEntry) || got.Value != nil || got.Deleted || got.Revision != rev || got.Key != key {
+			t.Errorf("%s, as stored: %+v %v, want %v", c.name, got, err, c.want)
 		}
 	}
 
@@ -168,7 +175,72 @@ func TestReadEntry(t *testing.T) {
 		if got, err := storedmsg.ReadEntry(get(key), bucket, key, pub); err != nil || !got.Deleted || got.Revision == 0 || got.Value != nil {
 			t.Errorf("%s: %+v %v", c.name, got, err)
 		}
+		if got, err := stored.Newest(ctx, key); err != nil || got.Err != nil || !got.Deleted || got.Value != nil {
+			t.Errorf("%s, as stored: %+v %v", c.name, got, err)
+		}
 	}
+}
+
+// History gives every message kept of a key and only of it, each judged by itself, and ends while a writer goes on.
+func TestStoredReaderHistory(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	e := testenv.Start(t)
+	nc := e.Conn(t, e.AdminCreds)
+	js, err := jetstream.New(nc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const bucket = "ENTRIES"
+	kv, err := js.CreateKeyValue(ctx, jetstream.KeyValueConfig{Bucket: bucket, History: 64})
+	if err != nil {
+		t.Fatal(err)
+	}
+	acct, pub := accountKey(t)
+	r := storedmsg.StoredReader{Conn: nc, Bucket: bucket, Account: pub}
+	if _, err := r.Newest(ctx, "a"); !errors.Is(err, jetstream.ErrKeyNotFound) {
+		t.Errorf("newest of nothing: %v", err)
+	}
+	if h, err := r.History(ctx, "a"); err != nil || len(h) != 0 {
+		t.Errorf("history of nothing: %+v %v", h, err)
+	}
+	if _, err := storedmsg.PutEntry(ctx, js, acct, bucket, "a", []byte("one"), 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := storedmsg.PutEntry(ctx, js, acct, bucket, "a.b", []byte("other"), 0); err != nil {
+		t.Fatal(err)
+	}
+	rev, err := kv.Put(ctx, "a", []byte("false"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rev, err = storedmsg.PutEntry(ctx, js, acct, bucket, "a", []byte("two"), rev); err != nil {
+		t.Fatal(err)
+	}
+	h, err := r.History(ctx, "a")
+	if err != nil || len(h) != 3 || string(h[0].Value) != "one" || !errors.Is(h[1].Err, storedmsg.ErrUnsigned) || h[1].Value != nil || string(h[2].Value) != "two" || h[2].Revision != rev {
+		t.Fatalf("history: %+v %v", h, err)
+	}
+
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				_, _ = js.PublishAsync("$KV."+bucket+".a", []byte("false"))
+			}
+		}
+	}()
+	for range 20 {
+		if h, err := r.History(ctx, "a"); err != nil || len(h) > 64 {
+			t.Errorf("history under a writer: %d %v", len(h), err)
+		}
+	}
+	close(stop)
+	<-done
 }
 
 func accountKey(t *testing.T) (nkeys.KeyPair, string) {

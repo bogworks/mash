@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -52,7 +53,7 @@ func signedBytes(bucket, key string, value []byte) []byte {
 }
 
 // PutEntry writes value as the entry key of bucket, signed with the account's identity key. rev is the revision it
-// replaces, 0 for a key that was never written. Every write of an entry that ReadEntry reads goes through here.
+// replaces, 0 for a key that was never written. Every write of an entry that ReadEntry or a StoredReader reads goes through here.
 func PutEntry(ctx context.Context, js jetstream.JetStream, account nkeys.KeyPair, bucket, key string, value []byte, rev uint64) (uint64, error) {
 	sig, err := account.Sign(signedBytes(bucket, key, value))
 	if err != nil {
@@ -112,53 +113,67 @@ func ReadEntry(m *nats.Msg, bucket, key, account string) (Entry, error) {
 	if e.Key == "" || key != "" && e.Key != key || m.Header[hdrStream][0] != "KV_"+bucket {
 		return e, ErrNotEntry
 	}
-	marker := len(m.Header[hdrOp]) > 0
+	stored := nats.Header{}
 	for h, v := range m.Header {
+		if !slices.Contains(added, h) {
+			stored[h] = v
+		}
+	}
+	var err error
+	if e.Deleted, err = checkStored(stored, bucket, e.Key, m.Data, account); err != nil || e.Deleted {
+		return e, err
+	}
+	e.Value = m.Data
+	return e, nil
+}
+
+// checkStored says what the entry key of bucket is, which was stored with the headers h and the value value: a delete
+// marker, or an entry the account signed. Any other is an ErrNotEntry.
+func checkStored(h nats.Header, bucket, key string, value []byte, account string) (deleted bool, err error) {
+	marker := len(h[hdrOp]) > 0
+	for k, v := range h {
 		ok := len(v) == 1
-		switch h {
-		case hdrStream, hdrSubject, hdrSequence, hdrTime:
+		switch k {
 		case hdrExpected:
 			ok = ok && digits(v[0])
 		case SignatureHeader:
 			ok = ok && !marker
 		case hdrOp:
-			ok = ok && (v[0] == "DEL" || v[0] == "PURGE") && len(m.Data) == 0
+			ok = ok && (v[0] == "DEL" || v[0] == "PURGE") && len(value) == 0
 		case hdrRollup:
 			ok = ok && marker && v[0] == jetstream.MsgRollupSubject
 		default:
 			ok = false
 		}
 		if !ok {
-			return e, ErrUnknownForm
+			return false, ErrUnknownForm
 		}
 	}
 	if marker {
-		e.Deleted = true
-		return e, nil
+		return true, nil
 	}
-	sig := m.Header[SignatureHeader]
+	sig := h[SignatureHeader]
 	if len(sig) == 0 {
-		return e, ErrUnsigned
+		return false, ErrUnsigned
 	}
-	if len(m.Header[hdrExpected]) == 0 {
-		return e, ErrUnknownForm // mash signs no entry without it
+	if len(h[hdrExpected]) == 0 {
+		return false, ErrUnknownForm // mash signs no entry without it
 	}
 	raw, err := base64.StdEncoding.Strict().DecodeString(sig[0])
 	if err != nil {
-		return e, ErrBadSignature
+		return false, ErrBadSignature
 	}
 	if !nkeys.IsValidPublicAccountKey(account) {
-		return e, errors.New("mash: no account key to check the directory with")
+		return false, errors.New("mash: no account key to check the entry with")
 	}
 	pub, err := nkeys.FromPublicKey(account)
 	if err != nil {
-		return e, err
+		return false, err
 	}
-	if pub.Verify(signedBytes(bucket, e.Key, m.Data), raw) != nil {
-		return e, ErrBadSignature
+	if pub.Verify(signedBytes(bucket, key, value), raw) != nil {
+		return false, ErrBadSignature
 	}
-	e.Value = m.Data
-	return e, nil
+	return false, nil
 }
 
 // serverStatus is the error of an answer that shows a status and no message. The server's own shows nothing else, except

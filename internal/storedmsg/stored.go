@@ -1,0 +1,139 @@
+package storedmsg
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+)
+
+// StoredReader reads the signed entries of one bucket whose older entries matter too: the issue record and the list of
+// retired names. It asks the server for the message as it was stored, so number, subject, header block and value come
+// apart from each other, which a direct get does not give. Account is the account's public key, from the caller's own
+// files, never from the server.
+type StoredReader struct {
+	Conn    *nats.Conn
+	Bucket  string
+	Account string
+}
+
+// StoredEntry is one stored message of a key. Err is nil for a signed entry and for a delete marker, and an ErrNotEntry
+// for anything else: then only Key and Revision, which are the server's, are set.
+type StoredEntry struct {
+	Entry
+	Err error
+}
+
+// Newest is the newest message of key, whatever it is. A key without one is jetstream.ErrKeyNotFound. An error is a
+// failed read.
+func (r StoredReader) Newest(ctx context.Context, key string) (StoredEntry, error) {
+	return r.get(ctx, key, map[string]any{"last_by_subj": r.subject(key)})
+}
+
+// History is every message kept of key, oldest first, up to the one that is the newest at the start: a writer that does
+// not stop does not keep the read going. A key without a message has none.
+func (r StoredReader) History(ctx context.Context, key string) ([]StoredEntry, error) {
+	last, err := r.Newest(ctx, key)
+	if errors.Is(err, jetstream.ErrKeyNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var all []StoredEntry
+	for next := uint64(1); next <= last.Revision; {
+		e, err := r.get(ctx, key, map[string]any{"seq": next, "next_by_subj": r.subject(key)})
+		if errors.Is(err, jetstream.ErrKeyNotFound) {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		if e.Revision < next {
+			return nil, errors.New("mash: the server gave an older message than the one asked for")
+		}
+		if e.Revision > last.Revision {
+			break
+		}
+		all = append(all, e)
+		next = e.Revision + 1
+	}
+	return all, nil
+}
+
+func (r StoredReader) subject(key string) string { return "$KV." + r.Bucket + "." + key }
+
+// errNoMessage is the server's error code for a message that is not there.
+const errNoMessage = 10037
+
+func (r StoredReader) get(ctx context.Context, key string, ask map[string]any) (StoredEntry, error) {
+	body, err := json.Marshal(ask)
+	if err != nil {
+		return StoredEntry{}, err
+	}
+	m, err := Request(ctx, r.Conn, "$JS.API.STREAM.MSG.GET.KV_"+r.Bucket, body)
+	if err != nil {
+		return StoredEntry{}, err
+	}
+	var a struct {
+		Error   *jetstream.APIError `json:"error"`
+		Message *struct {
+			Subject string `json:"subject"`
+			Seq     uint64 `json:"seq"`
+			Header  []byte `json:"hdrs"`
+			Data    []byte `json:"data"`
+		} `json:"message"`
+	}
+	if err := json.Unmarshal(m.Data, &a); err != nil {
+		return StoredEntry{}, fmt.Errorf("mash: the server's answer about %s: %w", key, err)
+	}
+	switch {
+	case a.Error != nil && a.Error.ErrorCode == errNoMessage:
+		return StoredEntry{}, jetstream.ErrKeyNotFound
+	case a.Error != nil:
+		return StoredEntry{}, a.Error
+	case a.Message == nil || a.Message.Seq == 0 || a.Message.Subject != r.subject(key):
+		return StoredEntry{}, fmt.Errorf("mash: the server's answer about %s is not complete", key)
+	}
+	e := StoredEntry{Entry: Entry{Key: strings.TrimPrefix(a.Message.Subject, "$KV."+r.Bucket+"."), Revision: a.Message.Seq}}
+	h, err := storedHeader(a.Message.Header)
+	if err == nil {
+		e.Deleted, err = checkStored(h, r.Bucket, key, a.Message.Data, r.Account)
+	}
+	switch {
+	case errors.Is(err, ErrNotEntry):
+		e.Err = err
+	case err != nil:
+		return StoredEntry{}, err
+	case !e.Deleted:
+		e.Value = a.Message.Data
+	}
+	return e, nil
+}
+
+// storedHeader is the headers of a stored header block. A block that holds more than the headers it shows, or one of them
+// twice, has not the form of an entry.
+func storedHeader(block []byte) (nats.Header, error) {
+	if len(block) == 0 {
+		return nil, nil
+	}
+	h, err := nats.DecodeHeadersMsg(block)
+	if err != nil {
+		return nil, ErrUnknownForm
+	}
+	n := len("NATS/1.0\r\n") + len("\r\n")
+	for k, v := range h {
+		if len(v) != 1 {
+			return nil, ErrUnknownForm
+		}
+		n += len(k) + len(": ") + len(v[0]) + len("\r\n")
+	}
+	if n != len(block) {
+		return nil, ErrUnknownForm
+	}
+	return h, nil
+}

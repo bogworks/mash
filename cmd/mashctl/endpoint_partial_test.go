@@ -18,6 +18,7 @@ import (
 
 	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/store"
+	"github.com/bogworks/mash/internal/storedmsg"
 )
 
 // partialCauses are the ten causes of the specification, in its order: the letter, the cause words, and a driver that
@@ -77,7 +78,11 @@ var partialCauses = []struct {
 		}
 		m := store.Retired{Owner: "acme", Group: "demo", Instance: "bob", RetiredAt: time.Now().UTC().Format(time.RFC3339), State: store.RetiredPending}
 		val := []byte(`{"owner":"acme","group":"demo","instance":"bob","retired_at":"` + m.RetiredAt + `","state":"pending"}`)
-		if _, err := partialKV(t, w, store.RetiredBucket).Create(w.ctx, "acme_demo_bob", val); err != nil {
+		kp, err := keysAccountKey(t, w.a.src.ks).Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := storedmsg.PutEntry(w.ctx, w.js, kp, store.RetiredBucket, "acme_demo_bob", val, 0); err != nil {
 			t.Fatal(err)
 		}
 		partialSeal(t, w, store.LeaseStreamName)
