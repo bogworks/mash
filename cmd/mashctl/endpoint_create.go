@@ -77,7 +77,8 @@ type epFail struct {
 	wrap         bool   // the message is long prose: wrap it
 	again        bool   // the run did part of its work: the same command finishes it
 	hint         string // a command that helps, when there is one
-	cause        error  // the error behind detail, when a caller judges it
+	bare         error  // a stop of a reissue under a policy, worded already (an *epBare or a *cliframe.Error): code and detail are not used
+	cause        error  // the error behind detail, when a caller judges it; one every verb words the same way is shown so
 	noHint       bool   // no command helps: drop the hint the code would get
 }
 
@@ -111,6 +112,9 @@ func epErrOf(addr sap.Address, code, detail string) *cliframe.Error {
 
 func (r *epRefusal) err(addr sap.Address) error { return epErrOf(addr, r.Code, r.Detail) }
 func (f *epFail) err(addr sap.Address) *cliframe.Error {
+	if e := serverFailNote(f.cause, "; nothing was changed"); e != nil {
+		return e
+	}
 	e := epErrOf(addr, f.code, f.detail)
 	if f.hint != "" || f.noHint {
 		e = e.WithHint(f.hint)
@@ -141,8 +145,25 @@ type epTarget struct {
 // set: without the bucket the policy in force cannot be read, and an issue must not guess that there is none.
 var errPolicyBucketUnset = errors.New("policy is on but MASH_POLICY_BUCKET is not set; nothing was changed")
 
-// errPolicyAppeared is a create that read no policy and found one in force when it came to issue.
+// errPolicyAppeared is a command that read no policy and found one in force when it came to write.
 var errPolicyAppeared = errors.New("a policy was applied meanwhile; nothing was changed")
+
+// policyMeanwhile words policyHoldNone's refusal of a command that read no policy in force and found one in force or
+// pending under the policy lock; again is the command to run again. It is nil for any other error.
+func policyMeanwhile(addr sap.Address, err error, again string) error {
+	var pend *policyPendingError
+	if errors.As(err, &pend) {
+		return &epBare{lines: []string{"not applied: " + addr.String() + ": " + pend.Error()}, hint: "mashctl policy apply --finish"}
+	}
+	if !errors.Is(err, errPolicyAppeared) {
+		return nil
+	}
+	lines := []string{"not applied: " + addr.String() + ": " + err.Error()}
+	if cellwidth.String(lines[0]) >= cliframe.FoldWidth { // a long address has a line of its own
+		lines = []string{"not applied: " + addr.String(), "  " + err.Error()}
+	}
+	return &epBare{lines: lines, hint: again}
+}
 
 // policyPendingError is policyGenerationInForce's error when no generation is in force and the first one is pending:
 // the servers may hold it already, so an issue must not go as if there were no policy.
@@ -226,6 +247,8 @@ type epResult struct {
 	proof   revokeProof
 	rotated bool           // reissue: the old key was cancelled, so what held it is signed out
 	policy  *policyCreated // a create under a policy: the account write it made, and what to print about it
+	// reissued is a reissue under a policy: the account write that revoked the old key, and what to print about it.
+	reissued *policyReissued
 
 	cancelledAgain int // reissue: the earlier keys that a server still accepted and that were cancelled again
 }
@@ -411,6 +434,8 @@ func epPrint(w io.Writer, verb string, t epTarget, res epResult, detail, jsonOut
 		}
 	case verb == "create":
 		fmt.Fprintln(w, headNameOwner("Created endpoint", t))
+	case res.reissued != nil:
+		fmt.Fprintln(w, policyReissuedLine(name, res.reissued))
 	default:
 		fmt.Fprintln(w, headNameOwner("Reissued credentials for", t))
 		// the old key is cancelled, so what holds it is signed out: say what to do next. The address is never the end of
@@ -421,9 +446,9 @@ func epPrint(w io.Writer, verb string, t epTarget, res epResult, detail, jsonOut
 	}
 	var rows []cliframe.Row
 	if t.join {
-		rows = append(rows, cliframe.Row{Label: "Join file", Value: t.outPath})
+		rows = append(rows, cliframe.Row{Label: "Join file", Value: t.outPath, Path: true})
 	} else if verb == "create" {
-		fmt.Fprintln(w, cliframe.Block(cliframe.Row{Label: "Credentials", Value: t.outPath}))
+		fmt.Fprintln(w, cliframe.Block(cliframe.Row{Label: "Credentials", Value: t.outPath, Path: true}))
 		// the creds are installed here: the second line is for a person who starts the session themselves, and that session
 		// finds the creds only in the folder they went to, so a folder other than the one mash uses by default is named; when
 		// something else starts sessions on this endpoint, nothing more is needed
@@ -651,7 +676,7 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 	if pendingKey != "" {
 		revoked, after, unsure, rerr := epRevokedFor(ctx, adm, cfg, env, servers, addr, pendingKey)
 		if rerr != nil {
-			return t, epResult{}, lookupFailed(rerr, epErrOf(addr, "revocation_unknown", fmt.Sprintf("cannot tell whether the staged key %s is revoked: %v; nothing was changed", pending, rerr)))
+			return t, epResult{}, lookupFailed(rerr, epStagedUnknown(pending, rerr).err(addr))
 		}
 		if unsure != epSure {
 			detail, hint := epStagedUnsure(cfg, addr, pending, unsure)
@@ -876,16 +901,8 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 			if madePending {
 				os.Remove(pending)
 			}
-			var pend *policyPendingError
-			if errors.As(err, &pend) {
-				return t, epResult{}, &epBare{lines: []string{"not applied: " + addr.String() + ": " + pend.Error()}, hint: "mashctl policy apply --finish"}
-			}
-			if errors.Is(err, errPolicyAppeared) {
-				lines := []string{"not applied: " + addr.String() + ": " + err.Error()}
-				if cellwidth.String(lines[0]) >= cliframe.FoldWidth { // a long address has a line of its own
-					lines = []string{"not applied: " + addr.String(), "  " + err.Error()}
-				}
-				return t, epResult{}, &epBare{lines: lines, hint: t.again}
+			if r := policyMeanwhile(addr, err, t.again); r != nil {
+				return t, epResult{}, r
 			}
 			return t, epResult{}, epErrOf(addr, "server", "cannot read the policy in force: "+admin.RewordUnavailable(config.Clean(err.Error()))+"; nothing was changed").WithWrap()
 		}
@@ -1148,6 +1165,11 @@ func epKeyRevokedFail(ctx context.Context, adm *admin.Admin, addr sap.Address, p
 		return time.Time{}, &epFail{refused: true, code: enroll.CodeKeyRevoked, detail: fmt.Sprintf("the public key %.8s... was revoked; make a new key with: mash key create --out NAME.seed", pub)}
 	}
 	return cutoff, nil
+}
+
+// epStagedUnknown is the failure when the check whether the staged key in the file pending is revoked cannot be made.
+func epStagedUnknown(pending string, err error) *epFail {
+	return &epFail{code: "revocation_unknown", detail: fmt.Sprintf("cannot tell whether the staged key %s is revoked: %v; nothing was changed", pending, err), cause: err}
 }
 
 // epCredsUser is the user public key a creds file names, once the file is shown to be usable: it holds a user JWT

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
 	"time"
@@ -133,8 +134,7 @@ type RevokeResult struct {
 // RevokeUsers adds a revocation for each user public key to the account JWT, re-signs it with the operator key and
 // pushes it to every known server. A key whose revocation is older than its time (p.At[key], else now) is raised to
 // it (a JWT issued after the old time would otherwise stay valid); one that already covers now is left as it is. No
-// entry of the copy the push is written from is lowered or removed, but an entry that only an older copy holds is not
-// carried into the push. So for a key with a time in p.At the call is refused before any push (LaterRevocationError)
+// entry is lowered or removed, and the push carries every revocation any copy it read holds (CarryRevocations). For a key with a time in p.At the call is refused before any push (LaterRevocationError)
 // when a copy it read, stored or applied, revokes the key later than that time. Every key is validated before any I/O.
 func RevokeUsers(ctx context.Context, p RevokeParams, users []string) (RevokeResult, error) {
 	var res RevokeResult
@@ -221,6 +221,8 @@ func revokeHeld(ctx context.Context, p RevokeParams, users []string, now func() 
 
 	var claims *jwt.AccountClaims
 	var token string
+	// Every record read in this call, by both lookups of every try: what one of them revokes is kept (ADR 0282).
+	var read []*jwt.AccountClaims
 	for attempt := 0; ; attempt++ {
 		base, err := lookupBase(ctx, p.Resolver, acctPub, trust, expect, set.Servers, "look up the account JWT")
 		if err != nil {
@@ -229,7 +231,7 @@ func revokeHeld(ctx context.Context, p RevokeParams, users []string, now func() 
 		if base.short != "" {
 			return res, fmt.Errorf("revoke: refusing: %s (nothing was changed)", shortRefusal(base.short))
 		}
-		if err := laterRevocation(base.records, users, p.At); err != nil {
+		if err := laterRevocation(base.revoking(), users, p.At); err != nil {
 			return res, err
 		}
 		cur := base.token
@@ -277,6 +279,11 @@ func revokeHeld(ctx context.Context, p RevokeParams, users []string, now func() 
 		}
 		res.Revoked, res.Already, res.Raised = nil, nil, nil
 		stamp := now()
+		// The push replaces every other copy, so it keeps what each of them revokes (ADR 0282). Which keys asked for are
+		// revoked already is told from the base as it was: another copy's revocation is not in force before the push.
+		before := maps.Clone(claims.Revocations)
+		read = append(read, base.revoking()...)
+		carried := CarryRevocations(claims, read)
 		if claims.Revocations == nil {
 			claims.Revocations = jwt.RevocationList{}
 		}
@@ -285,7 +292,7 @@ func revokeHeld(ctx context.Context, p RevokeParams, users []string, now func() 
 			if at, ok := p.At[u]; ok {
 				stamp = at
 			}
-			old, has := claims.Revocations[u]
+			old, has := before[u]
 			if has && old >= stamp.Unix() {
 				res.Already = append(res.Already, u)
 				continue
@@ -296,7 +303,7 @@ func revokeHeld(ctx context.Context, p RevokeParams, users []string, now func() 
 				res.Raised = append(res.Raised, u)
 			}
 		}
-		if len(res.Revoked) == 0 {
+		if len(res.Revoked) == 0 && !carried {
 			// Every key is revoked on the resolver, but an earlier push may have reached only some servers: send the
 			// current token again, unchanged (no re-sign), and confirm it like a new revocation.
 			token = cur
@@ -318,11 +325,12 @@ func revokeHeld(ctx context.Context, p RevokeParams, users []string, now func() 
 		if again.short != "" {
 			return res, fmt.Errorf("revoke: refusing: %s (nothing was pushed)", shortRefusal(again.short))
 		}
+		read = append(read, again.revoking()...)
 		// The read the push follows: a copy may have changed while the one built from did not.
-		if err := laterRevocation(again.records, users, p.At); err != nil {
+		if err := laterRevocation(again.revoking(), users, p.At); err != nil {
 			return res, err
 		}
-		if again.token == cur {
+		if again.token == cur && missingRevocation(claims, again.revoking()) == "" {
 			break
 		}
 		if attempt == 1 {

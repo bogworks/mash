@@ -133,8 +133,10 @@ func stillAccepted(ctx context.Context, cfg config.Config, env func(string) stri
 
 // revokeChecked cancels users in one call, all at one time, after checking for each of them that a revocation at that
 // time covers it (the issue record, and the creds file at credsPath when there is one). One refusal refuses all, and
-// then checkErr is set and nothing was revoked. revokeErr is the revocation's own failure.
-func revokeChecked(ctx context.Context, adm *admin.Admin, cfg config.Config, env func(string) string, servers int, name, credsPath string, users []string, out *proofBuffer, stderr io.Writer) (checkErr, revokeErr error) {
+// then checkErr is set and nothing was revoked. revokeErr is the revocation's own failure. push, when not nil, revokes in
+// place of revokeUsers, each key at the time that at gives for it.
+func revokeChecked(ctx context.Context, adm *admin.Admin, cfg config.Config, env func(string) string, servers int, name, credsPath string, users []string, out *proofBuffer, stderr io.Writer,
+	push func(ctx context.Context, at func(user string) time.Time) error) (checkErr, revokeErr error) {
 	times := make(map[string]time.Time, len(users))
 	at := retireRevokeNow() // one reading: the checks and the revocation use the same time
 	// The issue record is read first: a key whose recorded history is future-dated, or cannot be shown to be
@@ -165,7 +167,13 @@ func revokeChecked(ctx context.Context, adm *admin.Admin, cfg config.Config, env
 			}
 		}
 	}
-	if _, err := revokeUsers(ctx, cfg, env, servers, users, out, func(u string) time.Time { return times[u] }); err != nil {
+	if push == nil {
+		push = func(ctx context.Context, at func(string) time.Time) error {
+			_, err := revokeUsers(ctx, cfg, env, servers, users, out, at)
+			return err
+		}
+	}
+	if err := push(ctx, func(u string) time.Time { return times[u] }); err != nil {
 		return nil, err
 	}
 	for _, u := range users {

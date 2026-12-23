@@ -432,13 +432,13 @@ func doInit(setupPath string, dry, jsonOut, detail bool, env func(string) string
 		return serverFailErr(&natsauth.ServerSilentError{URL: maskURL(cfg.URL)})
 	}
 	tlsOpts := natsauth.TLSOptions(cfg.TLSCA, cfg.TLSCert, cfg.TLSKey)
-	if c, aerr := nats.Connect(cfg.URL, append(slices.Clone(tlsOpts), nats.Name("mashctl-init-probe"), nats.Timeout(connectTimeout), nats.MaxReconnects(0))...); aerr == nil {
+	if c, aerr := natsauth.Connect(cfg.URL, append(slices.Clone(tlsOpts), nats.Name("mashctl-init-probe"), nats.Timeout(connectTimeout), nats.MaxReconnects(0))...); aerr == nil {
 		c.Close()
 		return cliframe.Failf("%s accepts a connection without credentials: it does not look like an operator-mode server with a full resolver, so init has nothing to take over (nothing was changed)", first)
 	} else if isUnreachable(aerr) {
 		return unreachable()
 	}
-	nc, err := nats.Connect(cfg.URL, append(append(slices.Clone(tlsOpts), tlsReq...),
+	nc, err := natsauth.Connect(cfg.URL, append(append(slices.Clone(tlsOpts), tlsReq...),
 		natsauth.UserCredentialBytes(st.sysCredsRaw), nats.Name("mashctl-init"), nats.Timeout(connectTimeout), nats.MaxReconnects(0))...)
 	if err != nil {
 		if isUnreachable(err) {
@@ -1247,11 +1247,14 @@ func dialAdmin(cfg config.Config, url string, raw []byte) (*nats.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	c, err := nats.Connect(url, append(append(natsauth.TLSOptions(cfg.TLSCA, cfg.TLSCert, cfg.TLSKey), tlsReq...),
+	c, err := natsauth.Connect(url, append(append(natsauth.TLSOptions(cfg.TLSCA, cfg.TLSCert, cfg.TLSKey), tlsReq...),
 		natsauth.UserCredentialBytes(raw), nats.Name("mashctl-init-admin"), nats.Timeout(connectTimeout), nats.MaxReconnects(0))...)
 	if err != nil {
 		if se := natsauth.SilentServer(err, maskURL(url)); se != nil {
 			return nil, se
+		}
+		if re := natsauth.RefusedServer(err); re != nil {
+			return nil, re
 		}
 		return nil, natsauth.TLSHint(err)
 	}

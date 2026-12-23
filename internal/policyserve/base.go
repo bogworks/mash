@@ -266,9 +266,13 @@ func (s *Issuer) current(ctx context.Context) (*jwt.AccountClaims, error) {
 					return claims, nil
 				}
 			}
-			var parts []string
+			var toks, parts []string
 			for _, r := range loaded {
-				parts = append(parts, fmt.Sprintf("%s applies record %s", serverLabel(r.id, applied[r.id].Name), shortJTI(r.jti)))
+				toks = append(toks, r.token)
+			}
+			ids := policyapply.RecordIDs(toks...)
+			for i, r := range loaded {
+				parts = append(parts, fmt.Sprintf("%s applies record %s", serverLabel(r.id, applied[r.id].Name), ids[i]))
 			}
 			return nil, fmt.Errorf("the servers disagree on the applied account record (%s): nothing is written, and mash never picks one; run the command again when the servers agree", strings.Join(parts, "; "))
 		}

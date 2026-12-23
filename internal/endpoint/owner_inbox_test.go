@@ -89,6 +89,7 @@ func (f *fixture) stoppedService(t *testing.T, name string, asker *Endpoint) (in
 // An endpoint of another owner sees a discovery request and its reply subject, but cannot answer it: the server
 // refuses the publish, and the forged answer for an offline endpoint is never accepted.
 func TestOtherOwnerCannotForgeDiscoveryAnswer(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, "b", "ghost")
 	b := f.client(t, "b")
 	bob := f.otherOwner(t)
@@ -132,6 +133,7 @@ func TestOtherOwnerCannotForgeDiscoveryAnswer(t *testing.T) {
 // A genuine signed registration replayed by an endpoint of another owner into a presence probe is refused, so who
 // does not show the offline endpoint online; and the endpoints of the owner do not answer him at all.
 func TestOtherOwnerCannotReplayPresence(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, "a", "b", "ghost")
 	f.serve(t, "a", noPrompt)
 	b := f.client(t, "b")
@@ -250,6 +252,7 @@ func answerInfo(t *testing.T, c *Endpoint, md map[string]string, subject string)
 // Discovery matches the prompt subject only: a registration with another metadata owner is found when its subject is
 // the wanted one, and one whose metadata claims the wanted address is refused when its subject is not.
 func TestDiscoverMatchesSubjectNotMetadata(t *testing.T) {
+	t.Parallel()
 	want := mustSubj(taddr("ghost")).Prompt
 	for _, c := range []struct {
 		desc, subject string
@@ -276,6 +279,7 @@ func TestDiscoverMatchesSubjectNotMetadata(t *testing.T) {
 // Discovery accepts a subject only when it is exactly the wanted prompt subject: a wildcard, an extra token or
 // another verb on the same T3.T4.T5 is not an answer for the address.
 func TestDiscoverRefusesMalformedSubjects(t *testing.T) {
+	t.Parallel()
 	want := mustSubj(taddr("ghost")).Prompt
 	tail := strings.TrimPrefix(want, "agents.prompt.")
 	for _, c := range []struct{ desc, subject string }{

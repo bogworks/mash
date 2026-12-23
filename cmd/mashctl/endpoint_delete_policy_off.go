@@ -1,0 +1,15 @@
+//go:build !policy
+
+package main
+
+import (
+	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/sap"
+)
+
+// policyDeleteStop is nil in a build without the policy tag: no generation above 0 is ever read there (ADR 0231), so
+// delete never takes the policy path and needs no operator key.
+func policyDeleteStop(config.Config, func(string) string) error { return nil }
+
+// policyDeleteError words a failed account write of a delete; never reached without the policy tag.
+func policyDeleteError(_ sap.Address, err error, _ string) error { return err }

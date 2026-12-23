@@ -118,7 +118,7 @@ func runEndpointDelete(args []string, g cliframe.Global, env func(string) string
 	opts.confirm = func(messages uint64) error { return confirmDelete(prompt, in.addr, messages) }
 	res, err := retireAddress(in.addr, opts, env, lookup, stderr)
 	if err != nil {
-		return cliframe.ReportFold(stdout, stderr, err, in.json)
+		return epReport(stdout, stderr, err, in.json)
 	}
 	name := in.addr.String()
 	if res.planned {
@@ -151,7 +151,9 @@ func runEndpointDelete(args []string, g cliframe.Global, env func(string) string
 	if res.cancelledAgain > 0 {
 		fmt.Fprintln(stdout, res.againLine("Cancelled", name, "accepted"))
 	}
-	if !res.cancelOnly {
+	if res.policy != nil {
+		fmt.Fprintln(stdout, policyDeletedLine(name, res.policy))
+	} else if !res.cancelOnly {
 		fmt.Fprintln(stdout, headName("Deleted endpoint", name))
 	}
 	if res.keys > 1 {
@@ -169,6 +171,15 @@ func runEndpointDelete(args []string, g cliframe.Global, env func(string) string
 		fmt.Fprint(stdout, keptMarkerLine(res.renamedTo))
 	}
 	return 0
+}
+
+// policyDeletedLine is the success line of a delete under a policy: the write's server count when a write happened,
+// else (the removal ran but the key was already gone) only that the credential no longer works. It folds at 80 columns.
+func policyDeletedLine(name string, pd *policyDeleted) string {
+	if !pd.wrote {
+		return cliframe.Fold(fmt.Sprintf("deleted %s; its credential no longer works", name))
+	}
+	return cliframe.Fold(fmt.Sprintf("deleted %s on %d of %d servers; its credential no longer works", name, pd.servers, pd.servers))
 }
 
 // againLine says which keys of name were, or would be, cancelled again: the earlier keys of an endpoint that still had

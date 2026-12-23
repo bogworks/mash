@@ -73,6 +73,7 @@ type policyApplyJSON struct {
 	Refusals       []listset.Refusal     `json:"refusals"`
 	Failing        []policyapply.Failure `json:"failing"`
 	Warnings       []string              `json:"warnings"`
+	Unbound        []string              `json:"unbound,omitempty"`
 	Message        string                `json:"message"`
 }
 
@@ -213,7 +214,7 @@ func runPolicyApply(args []string, g cliframe.Global, env func(string) string, l
 		return code
 	}
 	v := &applyView{file: file, clean: echo.Path(config.Clean(file)), jsonOut: jsonOut, was: ap.inForceGen, next: ap.next, loc: ap.loc, block: block,
-		expect: expect, warnings: ap.warnings, unchanged: !ap.different, keyFile: operatorKeyFile(cfg, env), global: g, dry: dry, stdout: stdout, stderr: stderr}
+		expect: expect, warnings: ap.warnings, unbound: ap.unbound, unchanged: !ap.different, keyFile: operatorKeyFile(cfg, env), global: g, dry: dry, stdout: stdout, stderr: stderr}
 
 	// A run that finishes a pending generation does not stop on the cutoff again (REQ-008): the stop was met when the
 	// generation was made. When the pending one is another file's, the engine refuses it below.
@@ -229,6 +230,9 @@ func runPolicyApply(args []string, g cliframe.Global, env func(string) string, l
 	ctx := context.Background()
 	eng, err := policyConnect(ctx, ap.cfg)
 	if err != nil {
+		if f := serverAddrNote(err, unchangedNote(dry)); f != nil {
+			return cliframe.Report(stdout, stderr, f, jsonOut)
+		}
 		return cliframe.Report(stdout, stderr, cliframe.Failf("cannot open the policy engine: %s; nothing was changed", config.Clean(err.Error())), jsonOut)
 	}
 	defer eng.Close()
@@ -257,6 +261,7 @@ type applyView struct {
 	finish      bool     // apply --finish: no file
 	autoExpect  bool     // the run expects the planned generation; the person gave no --expect-generation
 	warnings    []string // the plan's warnings, for --json
+	unbound     []string // the endpoints the policy does not bind, for --json
 	was         uint64
 	unchanged   bool            // the file is what is in force
 	next        listset.ListSet // the file as lowered, for the hints
@@ -279,7 +284,7 @@ func cutoffsJSON(cuts []policycutoff.Cut) []planCutoff {
 func (v *applyView) base(outcome string, gen uint64, msg string) policyApplyJSON {
 	return policyApplyJSON{File: echo.Path(v.file), Outcome: outcome, Generation: gen, WasGeneration: v.was, Servers: []applyServerJSON{},
 		CutOff: []planCutoff{}, Refusals: []listset.Refusal{}, Failing: []policyapply.Failure{},
-		Warnings: append([]string{}, v.warnings...), Message: msg}
+		Warnings: append([]string{}, v.warnings...), Unbound: v.unbound, Message: msg}
 }
 
 // notApplied prints a stop that pushed nothing: the headline, any detail lines, the hints. Exit 1.
@@ -731,6 +736,9 @@ func runPolicyFinish(dry bool, g cliframe.Global, env func(string) string, looku
 	ctx := context.Background()
 	eng, err := policyConnect(ctx, cfg)
 	if err != nil {
+		if f := serverAddrNote(err, unchangedNote(dry)); f != nil {
+			return cliframe.Report(stdout, stderr, f, jsonOut)
+		}
 		return cliframe.Report(stdout, stderr, cliframe.Failf("cannot open the policy engine: %s; nothing was changed", config.Clean(err.Error())), jsonOut)
 	}
 	defer eng.Close()

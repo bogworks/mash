@@ -17,6 +17,7 @@ import (
 	"github.com/bogworks/mash/internal/ctlkeys"
 	"github.com/bogworks/mash/internal/policyapply"
 	"github.com/bogworks/mash/internal/sap"
+	"github.com/bogworks/mash/internal/store"
 )
 
 // lockingRevoke is revokeUsers as far as the key directory lock goes: the real one takes it before it reads anything.
@@ -213,6 +214,82 @@ func TestReissueWhenTheFirstApplyCommitsMidway(t *testing.T) {
 	}
 }
 
+// A delete that read "no policy" does not revoke and remove once the first apply is in force or pending: the plain
+// revoke would leave the endpoint's key in the policy (#2530). The apply lands while delete asks for the address,
+// after the read and before the hold.
+func TestDeleteWhenTheFirstApplyCommitsMidway(t *testing.T) {
+	for name, c := range map[string]struct {
+		inForce, pending uint64
+		state            policyapply.State
+		want, hint       string
+	}{
+		"in force": {1, 0, policyapply.StateApplied, "a policy was applied meanwhile", "hint: mashctl endpoint delete "},
+		"pending":  {0, 1, policyapply.StatePartial, "generation 1 is pending", "hint: mashctl policy apply --finish"},
+	} {
+		for _, address := range []string{"o.g.a", longAddress} {
+			t.Run(name+" "+address, func(t *testing.T) {
+				s := newShowEnv(t, true)
+				a, err := sap.ParseAddress(address)
+				if err != nil {
+					t.Fatal(err)
+				}
+				s.seed(a)
+				s.writeConfig(`{"system_creds":"/x/sys.creds"}`)
+				fake, calls := fakeDelete(t, s, true)
+				rec, ok := s.record(a)
+				creds, err := os.ReadFile(s.creds(a))
+				if !ok || err != nil {
+					t.Fatalf("seed: found %v, %v", ok, err)
+				}
+				applied := false
+				oldTerm, oldStdin := stdinIsTerminal, confirmStdin
+				t.Cleanup(func() { stdinIsTerminal, confirmStdin = oldTerm, oldStdin })
+				stdinIsTerminal = func() bool { return true }
+				confirmStdin = func() io.Reader {
+					applied = true
+					s.state(c.inForce, c.pending, c.state)
+					return strings.NewReader(address + "\n")
+				}
+				so, se, code := s.run("endpoint", "delete", address)
+				flat := strings.Join(strings.Fields(se), " ")
+				if code != 1 || !applied || !strings.Contains(flat, c.want) || !strings.Contains(flat, "nothing was changed") ||
+					!strings.Contains(flat, c.hint) {
+					t.Errorf("exit %d, applied %v, stdout %q, stderr %q", code, applied, so, se)
+				}
+				for _, l := range strings.Split(se, "\n") {
+					if utf8.RuneCountInString(l) >= 80 && !strings.HasPrefix(l, "hint: ") {
+						t.Errorf("line of %d columns: %q", utf8.RuneCountInString(l), l)
+					}
+				}
+				if len(*calls) != 0 || len(fake.calls) != 0 {
+					t.Errorf("something was written: revoke %v, engine %v", *calls, fake.calls)
+				}
+				if now, ok := s.record(a); !ok || now.User != rec.User {
+					t.Errorf("record: found %v, user changed %v", ok, now.User != rec.User)
+				}
+				if now, err := os.ReadFile(s.creds(a)); err != nil || string(now) != string(creds) {
+					t.Errorf("the creds file changed: %v", err)
+				}
+			})
+		}
+	}
+}
+
+// A delete that finishes a killed one has no record and so read no policy: a policy in force does not refuse it.
+func TestDeleteCleanupUnderAPolicyIsNotRefused(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.state(1, 0, policyapply.StateApplied)
+	s.seed(ad("a"))
+	s.writeConfig(`{"system_creds":"/x/sys.creds"}`)
+	fakeDelete(t, s, true)
+	s.killedDelete(ad("a"), store.RetiredPending)
+	so, se, code := s.run("endpoint", "delete", "o.g.a", "--yes")
+	if code != 0 {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, so, se)
+	}
+	s.assertCleaned(ad("a"))
+}
+
 // With no policy in force a reissue signs and records under the policy lock, so no first apply pushes in between.
 func TestReissueWithNoPolicyHoldsThePolicyLock(t *testing.T) {
 	s := newShowEnv(t, true)
@@ -329,25 +406,20 @@ func TestApplyWhileTheKeyLockIsHeld(t *testing.T) {
 }
 
 // An apply that starts after a delete revoked the key, and before the directory record is gone, waits for the delete:
-// it cannot list the deleted endpoint and restore it.
+// it cannot list the deleted endpoint and restore it. With a policy in force the engine that writes the account holds
+// the lock, and it is taken once.
 func TestApplyStartedDuringADeleteDoesNotListTheEndpoint(t *testing.T) {
-	for name, c := range map[string]struct {
-		inForce, pending uint64
-		state            policyapply.State
-	}{"none": {}, "in force": {1, 0, policyapply.StateApplied}, "pending": {1, 2, policyapply.StatePartial}} {
+	for name, inForce := range map[string]uint64{"none": 0, "in force": 1} {
 		t.Run(name, func(t *testing.T) {
 			s := newShowEnv(t, true)
 			s.seed(ad("a"))
 			s.writeConfig(`{"system_creds":"/x/sys.creds"}`)
-			if c.state != "" {
-				s.state(c.inForce, c.pending, c.state)
+			if inForce > 0 {
+				s.state(inForce, 0, policyapply.StateApplied)
 			}
-			lockingRevoke(t, s.fleetEnv)
-			revoke := revokeUsers // lockingRevoke's cleanup restores the original
 			listed := make(chan bool, 1)
 			started := false
-			revokeUsers = func(ctx context.Context, cfg config.Config, env func(string) string, n int, users []string, w io.Writer, at func(string) time.Time) (int, error) {
-				acked, err := revoke(ctx, cfg, env, n, users, w, at)
+			apply := func() {
 				started = true
 				done := make(chan struct{})
 				go func() { // what an apply does: the policy lock, then the directory
@@ -368,7 +440,19 @@ func TestApplyStartedDuringADeleteDoesNotListTheEndpoint(t *testing.T) {
 				case <-done:
 				case <-time.After(time.Second):
 				}
-				return acked, err
+			}
+			var fake *fakeDeleteEngine
+			if inForce > 0 {
+				fake, _ = fakeDelete(t, s, true)
+				fake.lock, fake.onWrite = s.ledger.Lock, apply
+			} else {
+				lockingRevoke(t, s.fleetEnv)
+				revoke := revokeUsers // lockingRevoke's cleanup restores the original
+				revokeUsers = func(ctx context.Context, cfg config.Config, env func(string) string, n int, users []string, w io.Writer, at func(string) time.Time) (int, error) {
+					acked, err := revoke(ctx, cfg, env, n, users, w, at)
+					apply()
+					return acked, err
+				}
 			}
 			so, se, code := s.run("endpoint", "delete", "o.g.a", "--yes")
 			if code != 0 || !started {
@@ -376,6 +460,40 @@ func TestApplyStartedDuringADeleteDoesNotListTheEndpoint(t *testing.T) {
 			}
 			if <-listed {
 				t.Error("an apply started after the revocation listed the deleted endpoint")
+			}
+			if fake != nil && fake.holds != 1 {
+				t.Errorf("the engine's policy lock was taken %d times", fake.holds)
+			}
+		})
+	}
+}
+
+// A delete under a policy whose lock is not free, or whose write finds an apply holding the key directory lock, says
+// what a delete without one says, and removes nothing.
+func TestDeleteUnderPolicyRefusedByALock(t *testing.T) {
+	for name, c := range map[string]struct {
+		lockErr, writeErr error
+		want              string
+	}{
+		"policy lock": {lockErr: context.DeadlineExceeded, want: "o.g.a was not deleted: the policy lock was not free in time; nothing was changed"},
+		"apply":       {writeErr: ctlkeys.ErrApplyRunning, want: "o.g.a was not deleted: a policy apply is running; nothing was changed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newShowEnv(t, true)
+			s.state(3, 0, policyapply.StateApplied)
+			s.seed(ad("a"))
+			fake, _ := fakeDelete(t, s, true)
+			fake.lockErr, fake.writeErr = c.lockErr, c.writeErr
+			so, se, code := s.run("endpoint", "delete", "o.g.a", "--yes")
+			flat := strings.Join(strings.Fields(se), " ")
+			if code != 1 || so != "" || !strings.Contains(flat, c.want) || !strings.Contains(flat, "hint: mashctl endpoint delete o.g.a") {
+				t.Errorf("exit %d, stdout %q, stderr %q", code, so, se)
+			}
+			if _, ok := s.record(ad("a")); !ok {
+				t.Error("the record was removed")
+			}
+			if fake.closed != 1 {
+				t.Errorf("the engine was closed %d times", fake.closed)
 			}
 		})
 	}

@@ -432,7 +432,7 @@
         "stream": "stderr",
         "exit": 1,
         "issue": "#1099",
-        "note": "Every mashctl verb that uses the server says it the same way, in text and with --json (the error object carries the same two things): status, doctor, init, endpoint list, show, create, reissue and the rest. With several servers listed, it names the one that is wrong. A password in the address is masked. Before: 'error: refusing a plain nats:// connection to \"notaurl\": every mash connection requires TLS, ...' and the name of the override, over four lines. An address that is not a server address has no scheme (notaurl, 127.0.0.1:4222), no host, or a port that is not a number."
+        "note": "Every mashctl verb that uses the server says it the same way, in text and with --json (the error object carries the same two things): status, doctor, init, endpoint list, show, create, reissue and the rest. With several servers listed, it names the one that is wrong. The exception is when the entry may be a piece of a password (the text before the last @ holds a comma, /, ? or #): no entry is named, the error is 'an address in the server list is not a server address' and the hint is 'take the user and password out, or percent-encode the password; each address is tls://host:4222'. An entry with no scheme in such a list (notaurl,tls://u:p@b:4222), with the override unset, still gets the 'refusing a plain connection' text, which names no server. A password in the address is masked. Before: 'error: refusing a plain nats:// connection to \"notaurl\": every mash connection requires TLS, ...' and the name of the override, over four lines. An address that is not a server address has no scheme (notaurl, 127.0.0.1:4222), no host, or a port that is not a number."
        },
        {
         "case": "The server setting is a plain nats:// address",
@@ -2188,7 +2188,7 @@
           "text": "{\n  \"address\": \"acme.demo.bob\",\n  \"key\": \"UDXU4RCSJNZOIQHZNWXHXORDPRTGNJAHAHFRGZNEEJCPQTT2M7NLCNF4\",\n  \"iat\": 1790000000,\n  \"signed\": true,\n  \"delivered\": true,\n  \"proved\": true,\n  \"revoked_at\": \"2026-12-02T10:00:00Z\",\n  \"dry_run\": false\n}",
           "stream": "stdout",
           "exit": 0,
-          "note": "--json is shown as it prints at a terminal (indented); piped it is one compact line. When the endpoint is not seen in time, or the cancellation was sent and cannot be read back, the same object prints with revoked_at null, error (the reason) and, when there is a next step, hint, and the exit code is 1. Any other failure prints error and hint alone.",
+          "note": "--json is shown as it prints at a terminal (indented); piped it is one compact line. When the endpoint is not seen in time, or the cancellation was sent and cannot be read back, the same object prints with revoked_at null, error (the reason) and, when there is a next step, hint, and the exit code is 1. Any other failure prints error, with hint when there is a next step, and nothing else.",
           "verbatim": true
          },
          {

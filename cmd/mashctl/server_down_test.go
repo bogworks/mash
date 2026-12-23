@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -287,6 +288,39 @@ func TestServerDownSeveralServers(t *testing.T) {
 	}
 }
 
+// downLast is server with nine that are down after it: the client tries them in random order, so nine times in ten one
+// that is down is the last, whose error alone the client reports.
+func downLast(server string) []string {
+	return append([]string{server}, slices.Repeat([]string{"nats://127.0.0.1:1"}, 9)...)
+}
+
+// One server of the list refuses the credentials and the others are down: the refusal is said.
+func TestServerRefusedWithAnotherDown(t *testing.T) {
+	h := newFleetEnv(t)
+	foreign := filepath.Join(t.TempDir(), "foreign.creds")
+	writeForeignCreds(t, foreign)
+	raw, err := os.ReadFile(foreign)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.env["MASH_ADMIN_CREDS"] = foreign
+	h.env["MASH_SERVER"] = strings.Join(downLast(h.env["MASH_SERVER"]), ",")
+	env := func(k string) string { return h.env[k] }
+	want := "error: the server refused the admin credentials\nhint: mashctl doctor\n"
+	for range 4 { // each connection meets a down server last with near certainty
+		if out, errb, code := h.run("endpoint", "list"); code != 1 || out != "" || errb != want {
+			t.Fatalf("endpoint list: %d %q %q, want %q", code, out, errb, want)
+		}
+		cfg := config.Config{URL: h.env["MASH_SERVER"], SysCreds: foreign, SkipEncryption: true}
+		if err := connectAdmin(cfg, cfg.URL, raw); !natsauth.Refused(err) && !errors.As(err, new(*natsauth.ServerRefusedError)) {
+			t.Fatalf("init's admin connection: %v, want the refusal", err)
+		}
+		if _, err := connectSys(cfg, "", env); err == nil || !strings.Contains(err.Error(), "Authorization Violation") {
+			t.Fatalf("system credentials: %v, want the refusal", err)
+		}
+	}
+}
+
 // A long address or a long list never passes 80 columns in doctor, status or an endpoint verb.
 func TestServerDownLongListFits80Columns(t *testing.T) {
 	rawStderr = true // the helper unfolds stderr unless told not to
@@ -361,6 +395,27 @@ func TestInitServerFailWords(t *testing.T) {
 	}
 }
 
+// init with one server of the list up and the others down: every connection it makes gets the answer of the one that is
+// up. The first signs in without credentials and must be refused; the next two use the system and the admin credentials.
+func TestInitWithOtherServersDown(t *testing.T) {
+	e := newApplyEnv(t)
+	a := newIniter(t, e)
+	refused := filepath.Join(t.TempDir(), "refused.creds")
+	writeForeignCreds(t, refused)
+	a.vals["servers"] = downLast(a.vals["servers"].([]string)[0])
+	good := a.vals["system_creds"]
+	for range 4 {
+		a.vals["system_creds"] = refused
+		if out, errb, code := a.init("--dry-run"); code != 1 || out != "" || !strings.Contains(unfold(errb), "with the system creds: nats: Authorization Violation") {
+			t.Fatalf("refused system credentials: %d %q %q", code, out, errb)
+		}
+		a.vals["system_creds"] = good
+		if out, errb, code := a.init("--dry-run"); code != 0 {
+			t.Fatalf("one server up: %d %q %q", code, out, errb)
+		}
+	}
+}
+
 // renew says an unanswering server as create does, with the hint.
 func TestServerDownRenew(t *testing.T) {
 	h := downEnv(t)
@@ -387,6 +442,50 @@ func TestRenewUnreadableSystemCreds(t *testing.T) {
 	// the line that names the server renew writes to comes first
 	if r.code != 1 || r.out != "" || !strings.HasSuffix(unfold(r.errs), want) {
 		t.Errorf("%d %q %q, want %q", r.code, r.out, r.errs, want)
+	}
+}
+
+// The check whether a supplied key is revoked needs the system credentials: when they cannot be read, create and
+// reissue say so as renew does.
+func TestPublicKeyUnreadableSystemCreds(t *testing.T) {
+	w := newConfWorld(t, true)
+	w.do("endpoint", "create", "acme.demo.bob")
+	env := func(k string) string { return w.a.env[k] }
+	cfg, err := loadCtlConfig(env, config.LookupFromFunc(env), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(cfg.SysCreds); err != nil {
+		t.Fatal(err)
+	}
+	ukp, _ := nkeys.CreateUser()
+	upub, _ := ukp.PublicKey()
+	pub, join := filepath.Join(t.TempDir(), "k.pub"), filepath.Join(t.TempDir(), "k.join")
+	if err := os.WriteFile(pub, []byte(upub+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	want := "error: cannot read " + cfg.SysCreds + "; nothing was changed\nhint: mashctl doctor\n"
+	for _, args := range [][]string{{"create", "acme.demo.alice"}, {"reissue", "acme.demo.bob"}} {
+		r := w.run("endpoint", args[0], args[1], "--public-key", pub, "--out", join)
+		if r.code != 1 || r.out != "" || !strings.HasSuffix(unfold(r.errs), want) {
+			t.Errorf("%s: %d %q %q, want %q", args[0], r.code, r.out, r.errs, want)
+		}
+	}
+}
+
+// A server that refuses the admin credentials on init's later connections says so in the words of every verb.
+func TestInitAdminConnectionRefused(t *testing.T) {
+	h := newFleetEnv(t)
+	foreign := filepath.Join(t.TempDir(), "foreign.creds")
+	writeForeignCreds(t, foreign)
+	raw, err := os.ReadFile(foreign)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Config{SkipEncryption: true}
+	_, err = askJetStream(cfg, h.env["MASH_SERVER"], raw, 0)
+	if fail := serverFailErr(err); fail == nil || fail.Error() != "the server refused the admin credentials" {
+		t.Errorf("askJetStream: %v", err)
 	}
 }
 

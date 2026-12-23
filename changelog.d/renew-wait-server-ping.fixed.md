@@ -1,0 +1,1 @@
+**A short `endpoint renew --wait` is no longer stretched by asking which servers there are.** That question now stops when the wait ends. Part of [#2675](https://github.com/bogworks/mash/issues/2675).

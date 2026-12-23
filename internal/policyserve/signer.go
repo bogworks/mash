@@ -334,6 +334,133 @@ func (s *Issuer) AddEndpoint(ctx context.Context, ep listset.EndpointTemplate) (
 	return tok, false, err
 }
 
+// RemoveEndpoint builds the account JWT of an endpoint delete: the inverse of AddEndpoint. From the account record the
+// servers agree on (current), it removes the one scoped signing key of endpoint sender (role = sender and the public key
+// the key store holds for it) and revokes user, the endpoint's user public key, at time at. A revocation is only ever
+// raised: one already at a later time stays. Every other signing key, scope, claim, limit and revocation is carried
+// unchanged. It sets the applied record SignedFrom reports.
+//
+// done is true, and tok is the account JWT the servers agree on, when the key store's key is not in it and user is
+// already revoked at any time: the removed signer already kills the credential, so a rerun after a write that was
+// proved, or one every server now agrees on, signs nothing. When the key is gone and no revocation exists, only the
+// revocation is added. Another tool's key, whatever its role, is carried unchanged (ADR 0204). The key store's key
+// under another role or with no scope is an error: it would stay trusted.
+func (s *Issuer) RemoveEndpoint(ctx context.Context, sender, user string, at time.Time) (tok string, done bool, err error) {
+	if s.Owner == "" || !strings.HasPrefix(sender, s.Owner+".") {
+		return "", false, fmt.Errorf("endpoint %q is not an endpoint of owner %q", sender, s.Owner)
+	}
+	base, err := s.current(ctx)
+	if err != nil {
+		return "", false, fmt.Errorf("read the account JWT: %w", err)
+	}
+	snap, err := cloneClaims(base)
+	if err != nil {
+		return "", false, err
+	}
+	s.mu.Lock()
+	s.from, s.base = s.baseTok, snap
+	agreed := s.baseTok
+	s.mu.Unlock()
+	kp, err := s.Keys.EndpointKey(sender, false)
+	if err != nil {
+		return "", false, fmt.Errorf("endpoint %s: %w", sender, err)
+	}
+	pub, err := kp.PublicKey()
+	kp.Wipe()
+	if err != nil {
+		return "", false, fmt.Errorf("endpoint %s: %w", sender, err)
+	}
+	found := false
+	if scope, ok := base.SigningKeys.GetScope(pub); ok {
+		if us, scoped := scope.(*jwt.UserScope); !scoped || us == nil || us.Role != sender {
+			return "", false, fmt.Errorf("the account carries the key of endpoint %s under another role or with no scope, so it would stay trusted: nothing was signed", sender)
+		}
+		found = true
+	}
+	old, revoked := base.Revocations[user]
+	if !found && revoked {
+		if s.Mixed() {
+			return "", false, errors.New("the servers hold different records: the key is not proved on every server, so nothing is written")
+		}
+		return agreed, true, nil
+	}
+	if found {
+		delete(base.SigningKeys, pub)
+	}
+	if !revoked || old < at.Unix() {
+		if base.Revocations == nil {
+			base.Revocations = jwt.RevocationList{}
+		}
+		base.Revocations.Revoke(user, at)
+	}
+	if err := s.waitAfter(ctx, base.IssuedAt); err != nil {
+		return "", false, err
+	}
+	tok, err = s.encode(base)
+	return tok, false, err
+}
+
+// RevokeUser builds the account JWT of a reissue under a policy: RemoveEndpoint without removing the signing key. From
+// the account record the servers agree on (current), it revokes user, the endpoint's old user public key, at time at,
+// and carries every other signing key, scope, claim, limit and revocation unchanged. The endpoint's scoped key (role =
+// sender and the public key the key store holds for it) must be in the account: an endpoint that was never migrated
+// has none, and its reissue is refused. So is one whose key is there under another role or with no scope: the new
+// credential would not have the endpoint's rights. Another tool's key, whatever its role, is carried unchanged (ADR
+// 0204). It sets the applied record SignedFrom reports.
+//
+// done is true, and tok is the account JWT the servers agree on, only when user is already revoked at a time at or
+// after at: a revocation covers only credentials issued up to its time, so an older one (a migrated key carries one)
+// is raised to at and pushed, and a later one is never lowered. A rerun after a proved push has a later at, so it
+// pushes the raised revocation again: the same key entry, no growth.
+func (s *Issuer) RevokeUser(ctx context.Context, sender, user string, at time.Time) (tok string, done bool, err error) {
+	if s.Owner == "" || !strings.HasPrefix(sender, s.Owner+".") {
+		return "", false, fmt.Errorf("endpoint %q is not an endpoint of owner %q", sender, s.Owner)
+	}
+	base, err := s.current(ctx)
+	if err != nil {
+		return "", false, fmt.Errorf("read the account JWT: %w", err)
+	}
+	snap, err := cloneClaims(base)
+	if err != nil {
+		return "", false, err
+	}
+	s.mu.Lock()
+	s.from, s.base = s.baseTok, snap
+	agreed := s.baseTok
+	s.mu.Unlock()
+	kp, err := s.Keys.EndpointKey(sender, false)
+	if err != nil {
+		return "", false, fmt.Errorf("endpoint %s: %w", sender, err)
+	}
+	pub, err := kp.PublicKey()
+	kp.Wipe()
+	if err != nil {
+		return "", false, fmt.Errorf("endpoint %s: %w", sender, err)
+	}
+	scope, ok := base.SigningKeys.GetScope(pub)
+	if !ok {
+		return "", false, fmt.Errorf("endpoint %s has no scoped key in the account", sender)
+	}
+	if us, scoped := scope.(*jwt.UserScope); !scoped || us == nil || us.Role != sender {
+		return "", false, fmt.Errorf("the account carries the key of endpoint %s under another role or with no scope: nothing was signed", sender)
+	}
+	if ts, revoked := base.Revocations[user]; revoked && ts >= at.Unix() {
+		if s.Mixed() {
+			return "", false, errors.New("the servers hold different records: the key is not proved on every server, so nothing is written")
+		}
+		return agreed, true, nil
+	}
+	if base.Revocations == nil {
+		base.Revocations = jwt.RevocationList{}
+	}
+	base.Revocations.Revoke(user, at)
+	if err := s.waitAfter(ctx, base.IssuedAt); err != nil {
+		return "", false, err
+	}
+	tok, err = s.encode(base)
+	return tok, false, err
+}
+
 // cloneClaims copies ac through its JSON form.
 func cloneClaims(ac *jwt.AccountClaims) (*jwt.AccountClaims, error) {
 	b, err := json.Marshal(ac)

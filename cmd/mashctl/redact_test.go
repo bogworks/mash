@@ -52,6 +52,28 @@ func jsonDiagnostic(t *testing.T, out string) (why string, servers []string) {
 	return why, servers
 }
 
+// jsonSentenceAndHint is two fields of a --json answer: "error" and "hint" of status, or "detail" and "fix" of
+// doctor's failed server check.
+func jsonSentenceAndHint(t *testing.T, verb, out string) (sentence, hint string) {
+	t.Helper()
+	var v struct {
+		Error, Hint string
+		Checks      []struct{ Name, State, Detail, Fix string }
+	}
+	if err := json.Unmarshal([]byte(out), &v); err != nil {
+		t.Fatalf("not JSON: %v: %s", err, out)
+	}
+	if verb != "doctor" {
+		return v.Error, v.Hint
+	}
+	for _, c := range v.Checks {
+		if c.Name == "server" && c.State == "fail" {
+			return c.Detail, c.Fix
+		}
+	}
+	return "", ""
+}
+
 func TestStatusAndDoctorWithCommaInPassword(t *testing.T) {
 	rawStderr = true // the lines as printed, for the width
 	defer func() { rawStderr = false }()
@@ -66,7 +88,8 @@ func TestStatusAndDoctorWithCommaInPassword(t *testing.T) {
 			// the last piece has no scheme, so without the override the list is refused as plain
 			want := []string{"refusing a plain connection", "percent-encode a password", "MASH_CA"}
 			if skip != "" {
-				want = []string{natsauth.HiddenReason}
+				// the list is refused before any server is tried, and no entry is named
+				want = []string{"an address in the server list is not a server address", "percent-encode the password"}
 			}
 			for _, args := range [][]string{{"status"}, {"status", "--json"}, {"doctor"}, {"doctor", "--json"}} {
 				so, se, code := h.run(args...)
@@ -78,13 +101,21 @@ func TestStatusAndDoctorWithCommaInPassword(t *testing.T) {
 				if args[len(args)-1] == "--json" {
 					var servers []string
 					why, servers = jsonDiagnostic(t, so)
+					if skip != "" {
+						sentence, hint := jsonSentenceAndHint(t, args[0], so)
+						if sentence != "an address in the server list is not a server address" ||
+							hint != "take the user and password out, or percent-encode the password; each address is tls://host:4222" {
+							t.Errorf("%s %v: %q, hint %q", url, args, sentence, hint)
+						}
+						why = sentence + "; " + hint
+					}
 					for i, s := range servers {
 						if label := fmt.Sprintf("server %d of %d", i+1, len(servers)); s != label {
 							t.Errorf("%s %v: server %q, want %q", url, args, s, label)
 						}
 					}
-					if n := strings.Count(url, ",") + 1; args[0] == "status" && skip != "" && len(servers) != n {
-						t.Errorf("%s %v: %d servers, want %d", url, args, len(servers), n)
+					if args[0] == "status" && skip != "" && len(servers) != 0 {
+						t.Errorf("%s %v: %d servers, want none", url, args, len(servers))
 					}
 				} else {
 					for _, line := range strings.Split(out, "\n") {

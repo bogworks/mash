@@ -29,7 +29,7 @@ type mergify struct {
 	} `yaml:"priority_rules"`
 	PullRequestRules []struct {
 		Name       string                    `yaml:"name"`
-		Conditions []string                  `yaml:"conditions"`
+		Conditions []any                     `yaml:"conditions"`
 		Actions    map[string]map[string]any `yaml:"actions"`
 	} `yaml:"pull_request_rules"`
 	MergeQueue struct {
@@ -73,7 +73,7 @@ func splitConditions(t *testing.T, conds []any) (plain []string, ors [][]string)
 	return
 }
 
-// queueRule returns the queue rule of that name (the docs queue is first, the default queue second).
+// queueRule returns the queue rule of that name (in order: docs, default, release-lines).
 func queueRule(t *testing.T, m mergify, name string) (q struct {
 	Name            string   `yaml:"name"`
 	QueueConditions []any    `yaml:"queue_conditions"`
@@ -123,8 +123,8 @@ func TestMergify_waitsOnlyForChecksThatExist(t *testing.T) {
 	}
 	check := regexp.MustCompile(`^check-success = (.+)$`)
 	m := loadMergify(t)
-	if len(m.QueueRules) != 2 || m.QueueRules[0].Name != "docs" || m.QueueRules[1].Name != "default" {
-		t.Fatalf("want the docs queue first and the default queue second, got %d queue rules", len(m.QueueRules))
+	if len(m.QueueRules) != 3 || m.QueueRules[0].Name != "docs" || m.QueueRules[1].Name != "default" || m.QueueRules[2].Name != "release-lines" {
+		t.Fatalf("want the docs, default and release-lines queues in that order, got %d queue rules", len(m.QueueRules))
 	}
 	q := queueRule(t, m, "default")
 	queuePlain, _ := splitConditions(t, q.QueueConditions)
@@ -350,7 +350,8 @@ func TestMergify_outsiderApprovalsDieOnPush(t *testing.T) {
 		// The maintainer's login is read from the rule itself, so no login is written in this test.
 		excluded := false
 		for _, c := range r.Conditions {
-			if l, ok := strings.CutPrefix(c, "-author = "); ok && strings.TrimSpace(l) != "" {
+			s, _ := c.(string)
+			if l, ok := strings.CutPrefix(s, "-author = "); ok && strings.TrimSpace(l) != "" {
 				excluded = true
 			}
 		}
@@ -471,9 +472,11 @@ func TestMergify_mergeProtectionsSkipsQueueDrafts(t *testing.T) {
 		{"pr/alice/x", "mergify[bot]", true},
 		{"pr/alice/x", "alice", true},
 	} {
-		attrs := map[string]string{"base": "main", "head": c.head, "author": c.author, "files": "internal/x.go"}
-		if got := evalCondition(t, r.If, attrs); got != c.active {
-			t.Errorf("head %q author %q: rule active = %v, want %v", c.head, c.author, got, c.active)
+		for _, base := range []string{"main", "release/0.6"} {
+			attrs := map[string]string{"base": base, "head": c.head, "author": c.author, "files": "internal/x.go"}
+			if got := evalCondition(t, r.If, attrs); got != c.active {
+				t.Errorf("base %q head %q author %q: rule active = %v, want %v", base, c.head, c.author, got, c.active)
+			}
 		}
 	}
 }
@@ -524,11 +527,14 @@ func TestMergify_actionsChecksAreAppQualified(t *testing.T) {
 			}
 		}
 	}
-	q := queueRule(t, loadMergify(t), "default")
-	plain, _ := splitConditions(t, q.QueueConditions)
+	var all []string
+	for _, q := range loadMergify(t).QueueRules {
+		plain, _ := splitConditions(t, q.QueueConditions)
+		all = append(append(all, plain...), q.MergeConditions...)
+	}
 	check := regexp.MustCompile(`^check-success = (.+)$`)
 	seen := map[string]bool{}
-	for _, c := range append(append([]string{}, plain...), q.MergeConditions...) {
+	for _, c := range all {
 		mm := check.FindStringSubmatch(c)
 		if mm == nil {
 			continue
@@ -608,11 +614,16 @@ func docsQueueRegex(t *testing.T, m mergify) string {
 // and the usual blockers), none of the review or approval ones, and merges the same way as the default queue.
 func TestMergify_docsQueue(t *testing.T) {
 	m := loadMergify(t)
-	if len(m.QueueRules) != 2 || m.QueueRules[0].Name != "docs" {
-		t.Fatalf("the docs queue must be the first of two queue rules: %v", m.QueueRules)
+	if len(m.QueueRules) != 3 || m.QueueRules[0].Name != "docs" {
+		t.Fatalf("the docs queue must be the first of three queue rules: %v", m.QueueRules)
 	}
 	d := queueRule(t, m, "docs")
 	plain, ors := splitConditions(t, d.QueueConditions)
+	// the base group comes first (main or a release line, TestMergify_releaseLines); the rest is as for one base
+	if len(ors) == 0 || strings.Join(ors[0], "|") != "base = main|"+releaseBase {
+		t.Fatalf("the docs queue or groups = %v, want [base = main, %s] first", ors, releaseBase)
+	}
+	ors = ors[1:]
 	if len(ors) != 2 || len(ors[0]) != 2 || ors[0][1] != "label = lead-approved" || !strings.HasPrefix(ors[0][0], "-files ~= ") {
 		t.Errorf("the docs queue or groups = %v, want the exception-path group (ADR 0182), then the lint group", ors)
 	}
@@ -622,7 +633,7 @@ func TestMergify_docsQueue(t *testing.T) {
 		t.Errorf("the docs queue merge_conditions %v lack changelog-notes", d.MergeConditions)
 	}
 	re := docsQueueRegex(t, m)
-	want := []string{"base = main", "-draft", "-conflict", "label != hold", `#files >= 1`, `#files < 300`, "-files ~= " + re,
+	want := []string{"-draft", "-conflict", "label != hold", `#files >= 1`, `#files < 300`, "-files ~= " + re,
 		"check-success = @github-actions/pr-check", "check-success = @github-actions/adr-lint", "check-success = @github-actions/label-reset", "check-success = @github-actions/changelog-notes"}
 	got := append([]string{}, plain...)
 	sort.Strings(got)
@@ -768,12 +779,14 @@ func exceptionGroup(t *testing.T, m mergify, queue string) string {
 	return strings.TrimPrefix(group[0], "-files ~= ")
 }
 
-// The exception-path regex (ADR 0182) is one source written in two queues: the text must be identical.
-func TestMergify_exceptionRegexIsTheSameInBothQueues(t *testing.T) {
+// The exception-path regex (ADR 0182) is one source written in every queue: the text must be identical.
+func TestMergify_exceptionRegexIsTheSameInEveryQueue(t *testing.T) {
 	m := loadMergify(t)
-	d, def := exceptionGroup(t, m, "docs"), exceptionGroup(t, m, "default")
-	if d != def {
-		t.Errorf("exception-path regex differs:\ndocs:    %s\ndefault: %s", d, def)
+	def := exceptionGroup(t, m, "default")
+	for _, queue := range []string{"docs", "release-lines"} {
+		if got := exceptionGroup(t, m, queue); got != def {
+			t.Errorf("exception-path regex differs:\n%s: %s\ndefault: %s", queue, got, def)
+		}
 	}
 	if _, err := regexp.Compile(def); err != nil {
 		t.Errorf("exception-path regex does not compile in RE2: %v", err)
@@ -846,7 +859,7 @@ func TestMergify_exceptionRegexCoversTheEngineList(t *testing.T) {
 // A pull request touching an exception path enters a queue only with `lead-approved`; every other one needs no label.
 func TestMergify_exceptionPathsNeedTheLabelToQueue(t *testing.T) {
 	m := loadMergify(t)
-	for _, queue := range []string{"default", "docs"} {
+	for _, queue := range []string{"default", "docs", "release-lines"} {
 		var conds []any // the file and label conditions; checks and the rest are not modelled
 		for _, c := range queueRule(t, m, queue).QueueConditions {
 			if s, ok := c.(string); ok && !(strings.HasPrefix(s, "#files") || strings.HasPrefix(s, "-files")) {
@@ -866,10 +879,10 @@ func TestMergify_exceptionPathsNeedTheLabelToQueue(t *testing.T) {
 			{"exception path among others, no label", "docs/a.md\ndocs/decisions/0001-x.md", "", false},
 			{"ordinary docs, no label", "docs/a.md", "", true},
 		} {
-			if queue == "default" {
+			if queue != "docs" {
 				c.files = strings.ReplaceAll(c.files, "docs/a.md", "cmd/mash/main.go")
 			}
-			attrs := map[string]string{"files": c.files, "label": c.labels}
+			attrs := map[string]string{"base": "main", "files": c.files, "label": c.labels}
 			// the docs queue only takes docs-only pull requests, so a code file is modelled by the default queue alone
 			if got := evalCondition(t, conds, attrs); got != c.eligible {
 				t.Errorf("%s queue, %s: eligible = %v, want %v", queue, c.name, got, c.eligible)
@@ -970,4 +983,118 @@ func isCheckGroup(c any) bool {
 		}
 	}
 	return false
+}
+
+// releaseBase is the one condition that means "a patch release line" (ADR 0280).
+const releaseBase = `base ~= ^release/[0-9]+\.[0-9]+$`
+
+// baseAndFileConditions keeps the conditions of a queue that decide by base branch and changed files, which is what
+// separates the queues; checks, labels and draft state are the same kind of thing in each.
+func baseAndFileConditions(conds []any) (out []any) {
+	for _, c := range conds {
+		s := fmt.Sprint(c)
+		if m, ok := c.(map[string]any); ok {
+			if list, _ := m["or"].([]any); len(list) > 0 {
+				s = fmt.Sprint(list[0])
+			}
+			if strings.HasPrefix(s, "base ") {
+				out = append(out, c)
+			}
+		} else if strings.HasPrefix(s, "base ") || strings.HasPrefix(s, "#files") {
+			out = append(out, c)
+		} else if strings.HasPrefix(s, "-files ~= ^(?!") {
+			out = append(out, c)
+		}
+	}
+	return
+}
+
+// Mergify takes the first queue whose conditions a pull request meets. main's pull requests never land in the
+// release-lines queue, a release line's never in the default queue, and docs-only ones of both take the docs queue.
+func TestMergify_releaseLinesAreRoutedApart(t *testing.T) {
+	m := loadMergify(t)
+	for _, c := range []struct {
+		base, files string
+		want        []string // every queue that admits it, in order
+	}{
+		{"main", "internal/x.go", []string{"default"}},
+		{"main", "docs/a.md", []string{"docs"}},
+		{"release/0.6", "internal/x.go", []string{"release-lines"}},
+		{"release/10.12", "internal/x.go", []string{"release-lines"}},
+		{"release/0.6", "docs/a.md", []string{"docs"}},
+		{"release/0.6.6", "internal/x.go", nil},
+		{"release/0", "internal/x.go", nil},
+		{"release/0.6-rc", "docs/a.md", nil},
+		{"release/next", "internal/x.go", nil},
+		{"xrelease/0.6", "internal/x.go", nil},
+		{"pr/x/release/0.6", "internal/x.go", nil},
+	} {
+		var got []string
+		for _, q := range m.QueueRules {
+			if evalCondition(t, baseAndFileConditions(q.QueueConditions), map[string]string{"base": c.base, "files": c.files}) {
+				got = append(got, q.Name)
+			}
+		}
+		// the default and release-lines queues have no files condition: a docs-only pull request meets the docs queue first
+		if len(got) > 1 && got[0] == "docs" {
+			got = got[:1]
+		}
+		if !reflect.DeepEqual(got, c.want) {
+			t.Errorf("base %q files %q: queues %v, want %v", c.base, c.files, got, c.want)
+		}
+	}
+}
+
+// A release line is protected like main: the release-lines queue is entered on the default queue's conditions, and
+// merges on checks that the workflows of the released tag report on the queue's draft.
+func TestMergify_releaseLinesQueue(t *testing.T) {
+	m := loadMergify(t)
+	def, rel := queueRule(t, m, "default"), queueRule(t, m, "release-lines")
+	want := strings.Replace(fmt.Sprint(def.QueueConditions), "base = main", releaseBase, 1)
+	if got := fmt.Sprint(rel.QueueConditions); got != want {
+		t.Errorf("release-lines queue_conditions:\n%s\nwant the default queue's, for a release line:\n%s", got, want)
+	}
+	var merge []string
+	for _, n := range []string{"pr-check", "lint", "changelog-notes", "test (linux)", "reproducible"} {
+		merge = append(merge, "check-success = "+actionsApp+n)
+	}
+	// full-tier and test (linux, policy) are not jobs of v0.6.5's ci.yml: naming one would wait for ever.
+	if !reflect.DeepEqual(rel.MergeConditions, merge) {
+		t.Errorf("release-lines merge_conditions = %v, want %v", rel.MergeConditions, merge)
+	}
+	if rel.MergeMethod != "fast-forward" {
+		t.Errorf("release-lines merge_method = %q, want fast-forward", rel.MergeMethod)
+	}
+}
+
+// The hold rule and the label rules act on a release line's pull request as on one into main.
+func TestMergify_releaseLinesGetTheRules(t *testing.T) {
+	m := loadMergify(t)
+	baseOf := func(conds []any) []any {
+		for _, c := range conds {
+			if mm, ok := c.(map[string]any); ok && strings.Contains(fmt.Sprint(mm), "base ") {
+				return []any{c}
+			}
+		}
+		return nil
+	}
+	rules := map[string][]any{m.MergeProtections[0].Name: m.MergeProtections[0].If}
+	for _, r := range m.PullRequestRules {
+		// the ejection notice has no base condition
+		if r.Name != "tell the author about an ejection" {
+			rules[r.Name] = r.Conditions
+		}
+	}
+	for name, conds := range rules {
+		b := baseOf(conds)
+		if b == nil {
+			t.Errorf("rule %q has no base group", name)
+			continue
+		}
+		for base, want := range map[string]bool{"main": true, "release/0.6": true, "release/0.6.6": false, "pr/x/y": false} {
+			if got := evalCondition(t, b, map[string]string{"base": base}); got != want {
+				t.Errorf("rule %q, base %q: applies = %v, want %v", name, base, got, want)
+			}
+		}
+	}
 }

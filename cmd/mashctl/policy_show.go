@@ -17,11 +17,13 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	madmin "github.com/bogworks/mash/internal/admin"
+	"github.com/bogworks/mash/internal/cellwidth"
 	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/ctl"
 	"github.com/bogworks/mash/internal/listset"
 	"github.com/bogworks/mash/internal/policy"
+	"github.com/bogworks/mash/internal/policy/engine"
 	"github.com/bogworks/mash/internal/policyapply"
 	"github.com/bogworks/mash/internal/policydoc"
 	"github.com/bogworks/mash/internal/policyserve"
@@ -238,8 +240,12 @@ type policyShowJSON struct {
 	Exceptions        []policyShowEntry   `json:"exceptions"`
 	Size              *policyShowSize     `json:"size"`
 	Warnings          []policyShowWarning `json:"warnings"`
-	Endpoints         map[string][]string `json:"endpoints,omitempty"`
-	Latest            *policyShowLatest   `json:"latest_attempt,omitempty"`
+	// Unbound names the endpoints issued before the policy that it does not bind (REQ-010); absent when there are none.
+	Unbound []string `json:"unbound,omitempty"`
+	// UnboundError says why the endpoints could not be checked, so a reader of the JSON can tell that from none.
+	UnboundError string              `json:"unbound_error,omitempty"`
+	Endpoints    map[string][]string `json:"endpoints,omitempty"`
+	Latest       *policyShowLatest   `json:"latest_attempt,omitempty"`
 	// PendingFileSHA256 is "sha256:<hex>" of the file the pending generation was made from; absent with none pending.
 	PendingFileSHA256 string `json:"pending_file_sha256,omitempty"`
 }
@@ -341,6 +347,9 @@ func openPolicyState(env func(string) string, lookup config.Lookup, openFail fun
 	}
 	adm, ctx, closeAdmin, err := ctl.OpenAdminWith("mashctl policy", cfg, env, nats.NoReconnect(), nats.IgnoreDiscoveredServers(), nats.Timeout(statusDeadline))
 	if err != nil {
+		if f := serverAddrErr(err); f != nil {
+			return nil, f
+		}
 		return nil, openFail(cfg, err)
 	}
 	fail := func(err error) (*policyState, error) {
@@ -419,6 +428,16 @@ func runPolicyShow(args []string, g cliframe.Global, env func(string) string, lo
 		warns = append(warns, "warning: the servers were not asked, so a silent one is not shown as such; the generations are those the last apply recorded")
 	} else if probeErr != nil {
 		warns = append(warns, "warning: the servers were not asked and the ledger records no server generations, so none are shown; this does not say the policy is not in force")
+	}
+	if h := res.Header.InForceGeneration; h > 0 {
+		ub, uerr := engine.Unbound(st.ctx, newUnboundSource(st), cfg.Owner)
+		if uerr != nil {
+			v.UnboundError = config.Clean(uerr.Error())
+			warns = append(warns, unboundCouldNotLine(unboundCouldNot(uerr)))
+		} else {
+			v.Unbound = ub
+			warns = append(warns, unboundWarning(ub, detail, true, true)...)
+		}
 	}
 	if jsonOut {
 		writeJSON(stdout, v)
@@ -864,20 +883,38 @@ func serverText(s policyShowServer, v policyShowJSON, shared bool) string {
 	return fmt.Sprintf("%s  generation %d", name, *s.Gen)
 }
 
+// wider reports whether s takes more than n terminal cells; it reads no further than it must.
+func wider(s string, n int) bool {
+	cells := 0
+	for _, r := range s {
+		if cells += cellwidth.Rune(r); cells > n {
+			return true
+		}
+	}
+	return false
+}
+
 // wrapLine breaks a line longer than showWidth at a space, the rest indented under it. It never breaks inside the
 // leading indent. A word that does not fit is left whole, and the line breaks at the first space after it.
 func wrapLine(s string) string {
 	var out []string
-	for len(s) > showWidth {
+	for wider(s, showWidth) {
+		limit, cells := len(s), 0 // limit: the bytes of s that fit in showWidth terminal cells
+		for n, r := range s {
+			if cells += cellwidth.Rune(r); cells > showWidth {
+				limit = n
+				break
+			}
+		}
 		indent := len(s) - len(strings.TrimLeft(s, " "))
 		i := -1
-		if indent < showWidth {
-			if j := strings.LastIndex(s[indent:showWidth], " "); j >= 0 {
+		if indent < limit {
+			if j := strings.LastIndex(s[indent:limit], " "); j >= 0 {
 				i = indent + j
 			}
 		}
 		if i < 0 {
-			from := max(indent, showWidth)
+			from := max(indent, limit)
 			if j := strings.Index(s[from:], " "); j >= 0 {
 				i = from + j
 			}

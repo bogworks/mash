@@ -16,8 +16,10 @@ import (
 	"net"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 
@@ -113,6 +115,55 @@ func UserCredentials(file string) nats.Option {
 func UserCredentialBytes(creds []byte) nats.Option {
 	read := func() ([]byte, error) { return append([]byte(nil), creds...), nil } // a copy: Wipe zeroes the parsed seed, which aliases its input
 	return nats.UserJWT(jwtFor("", read), sigFor("", read))
+}
+
+// Connect is nats.Connect for a list of servers of which some may be down. The client tries them in random order and
+// returns the error of the last one only, so what a server answered (a refusal, a certificate problem) is lost when one
+// that is down is tried after it. When the list fails with the error of a server that did not answer, each server is
+// therefore tried once more by itself, all at the same time. The first connection in the order of the list is returned,
+// and only when there is none the first error of a server that did answer: as in the client's own list, a server that
+// lets the caller in wins over one that refuses. When none answers, the client's own error stands. A connection made this
+// way knows only its own server, not the rest of the list; it comes about only when a server comes back between the two
+// tries, and the commands that use it end within seconds.
+func Connect(url string, opts ...nats.Option) (*nats.Conn, error) {
+	nc, err := nats.Connect(url, opts...)
+	if err == nil || !Unreachable(err) {
+		return nc, err
+	}
+	var servers []string
+	for _, s := range strings.Split(url, ",") { // as the client splits it
+		if s = strings.TrimSpace(s); s != "" {
+			servers = append(servers, s)
+		}
+	}
+	if len(servers) < 2 {
+		return nil, err
+	}
+	conns, errs := make([]*nats.Conn, len(servers)), make([]error, len(servers))
+	var wg sync.WaitGroup
+	for i, s := range servers {
+		wg.Go(func() { conns[i], errs[i] = nats.Connect(s, opts...) })
+	}
+	wg.Wait()
+	answer := bestAnswer(errs)
+	for i, c := range conns {
+		if c != nil && i != answer {
+			c.Close()
+		}
+	}
+	if answer < 0 {
+		return nil, err
+	}
+	return conns[answer], errs[answer]
+}
+
+// bestAnswer is the index of the first server that let the caller in (a nil error), else of the first that answered with
+// an error, else -1.
+func bestAnswer(errs []error) int {
+	if i := slices.Index(errs, nil); i >= 0 {
+		return i
+	}
+	return slices.IndexFunc(errs, func(e error) bool { return !Unreachable(e) })
 }
 
 // TLSOptions are the client options for mash's TLS settings: ca is a PEM file of root CAs that replaces the system
@@ -220,6 +271,7 @@ func Unreachable(err error) bool {
 		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, context.DeadlineExceeded) ||
 		errors.Is(err, os.ErrDeadlineExceeded) || strings.Contains(err.Error(), "i/o timeout") ||
 		strings.Contains(err.Error(), "connection refused") || strings.Contains(err.Error(), "no such host") ||
+		strings.Contains(err.Error(), "network is unreachable") || strings.Contains(err.Error(), "no route to host") ||
 		strings.Contains(err.Error(), "no servers available")
 }
 
@@ -467,7 +519,7 @@ func RequireTLSAsMash(url string, skipEncryption bool) (opts []nats.Option, plai
 }
 
 func requireTLS(url string, skipEncryption, strict bool) (opts []nats.Option, plain bool, err error) {
-	var secure bool
+	var secure, unread bool       // unread: an entry is not an address, and it may be a piece of a password
 	bad := MalformedUserinfo(url) // an entry may be a piece of a password: name no server
 	for _, e := range strings.Split(url, ",") {
 		if strings.TrimSpace(e) == "" {
@@ -479,6 +531,7 @@ func requireTLS(url string, skipEncryption, strict bool) (opts []nats.Option, pl
 			if !ok && strict && !bad { // a bad list is refused below, or its connection fails, with no part of it named
 				return nil, false, badServer(e, host)
 			}
+			unread = unread || (!ok && strict)
 		}
 		switch scheme {
 		case "tls", "wss":
@@ -501,6 +554,9 @@ func requireTLS(url string, skipEncryption, strict bool) (opts []nats.Option, pl
 			}
 			return nil, false, fmt.Errorf("mash: unsupported scheme %s for %q (use tls://, or wss://): the client would dial it as plain text; the fix is to use a tls:// URL with the server's certificate (MASH_CA or \"ca\" for a private CA)", quoteScheme(e, scheme), echo.Path(host))
 		}
+	}
+	if unread { // no Address: the entry may be a piece of a password
+		return nil, false, &BadServerError{msg: "mash: the server list holds an address that is not one (it is not named: the list holds a user or password): take the user and password out, or percent-encode the password; each address is tls://host:4222"}
 	}
 	opts = []nats.Option{nats.IgnoreDiscoveredServers()}
 	if plain {
