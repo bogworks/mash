@@ -10,6 +10,7 @@ import (
 
 	"github.com/bogworks/mash/internal/cmdcore/cmds"
 	"github.com/bogworks/mash/internal/endpoint"
+	"github.com/bogworks/mash/internal/spool"
 )
 
 var channelWakesRow = regexp.MustCompile(`(?m)^channel wakes sent: (none since this session started|\d+, last \d{4}-\d\d-\d\d \d\d:\d\d UTC)$`)
@@ -181,5 +182,36 @@ func TestSessionNowReadsWakesOnce(t *testing.T) {
 	src.sessionNow(true)
 	if reads != 1 {
 		t.Errorf("the wake snapshot was read %d times, want 1", reads)
+	}
+}
+
+// The session's own tool names a wake older than the grace that no hook has followed, with that wake's count and time,
+// and only while the session holds its endpoint; a hook run ends it.
+func TestSessionNowHasTheChannelNote(t *testing.T) {
+	w := newWorld(t, "a")
+	ep := w.openEP(t, "a")
+	sp := spool.Spool{Dir: t.TempDir()}
+	if err := ep.SetSpool(sp, ""); err != nil {
+		t.Fatal(err)
+	}
+	var state atomic.Pointer[sessionState]
+	state.Store(&sessionState{ep: ep})
+	at := time.Now().Add(-time.Minute)
+	src := &statusSource{state: &state, woken: func() (int64, time.Time) { return 2, at }}
+	st := src.sessionNow(true)
+	if st.ChannelNote == nil || *st.ChannelNote != cmds.ChannelNoteNoHook {
+		t.Errorf("channel_note: %v, want %q", st.ChannelNote, cmds.ChannelNoteNoHook)
+	}
+	if st.ChannelWrites == nil || *st.ChannelWrites != 2 || st.LastChannelWrite == nil || *st.LastChannelWrite != at.UTC().Format(time.RFC3339) {
+		t.Errorf("channel_writes %v, last_channel_write %v", st.ChannelWrites, st.LastChannelWrite)
+	}
+	if st := src.sessionNow(false); st.ChannelNote != nil {
+		t.Errorf("without the endpoint: %q", *st.ChannelNote)
+	}
+	if err := sp.Touch(); err != nil {
+		t.Fatal(err)
+	}
+	if st := src.sessionNow(true); st.ChannelNote != nil {
+		t.Errorf("after a hook: %q", *st.ChannelNote)
 	}
 }

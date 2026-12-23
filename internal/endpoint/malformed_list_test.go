@@ -229,13 +229,13 @@ func TestMalformedTakesPrecedenceOverUnverified(t *testing.T) {
 	}
 }
 
-// A shell reads "checking stored mail" from the serve's record, only while that serve exists.
 // scanOnDisk is whether a shell reads from the serve's record that the stored mail is being checked.
 func scanOnDisk(sp spool.Spool) bool {
 	d, _ := SessionOnDisk(sp)
 	return d.Scanning
 }
 
+// A shell reads "checking stored mail" from the serve's record, only while that serve exists.
 func TestScanOnDiskReadsTheServesRecord(t *testing.T) {
 	sp := spool.Spool{Dir: t.TempDir()}
 	if scanOnDisk(sp) {

@@ -356,8 +356,9 @@ func TestNoHookSinceWake(t *testing.T) {
 		{"degraded", HookDegraded, 1, wake, false},
 		{"refused", HookRefused, 1, wake, false},
 		{"no wakes", HookRan, 0, time.Time{}, false},
-		{"within the grace", HookRan, 1, now.Add(-WakeGrace + time.Second), false},
-		{"at the grace", HookRan, 1, now.Add(-WakeGrace), true},
+		// the grace is 30 seconds: written out, so that a change of WakeGrace shows here
+		{"within the grace", HookRan, 1, now.Add(-29 * time.Second), false},
+		{"at the grace", HookRan, 1, now.Add(-30 * time.Second), true},
 	} {
 		if got := noHookSinceWake(sp, c.hooks, c.writes, c.last, now); got != c.want {
 			t.Errorf("%s: %v", c.name, got)
