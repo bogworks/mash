@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/bogworks/mash/internal/config"
@@ -600,11 +601,16 @@ func TestPlanServersCountsRevocations(t *testing.T) {
 		t.Fatal(err)
 	}
 	limit := (zero.AccountBytes + many.AccountBytes) / 2
+	var held func(p *planFixture) string // the record nats1 applies; nil: the committed one
 	run := func(file string, n int) (string, string, int) {
 		p := newPlanFixture(t)
 		p.inForceRevs = n
 		p.state(1, 0, policyapply.StateApplied, showServer{"nats1", gp(1)})
 		p.answering("nats1")
+		if held != nil {
+			tok := held(p)
+			p.showSetServerJWTs(map[string]string{"nats1": tok, "nats2": tok})
+		}
 		p.file("policy.json", file)
 		p.withLimits(listset.ServerLimits{Server: "nats1", MaxConnectLine: 1 << 20, MaxAccountJWT: limit})
 		return p.run("policy", "plan", "policy.json")
@@ -620,6 +626,60 @@ func TestPlanServersCountsRevocations(t *testing.T) {
 	out, errb, code = run(planSameFile, revs)
 	if code != 0 || strings.Contains(errb, "[size]") {
 		t.Fatalf("an identical file should not be refused: exit %d\n%s\n%s", code, out, errb)
+	}
+	// Another tenant changed the revocations on the servers since the commit: apply builds on those, so they count.
+	held = func(p *planFixture) string {
+		return showResigned(t, p.jwtFor(1), func(c *jwt.AccountClaims) { c.Revocations = nil })
+	}
+	if out, errb, code := run(planChangedFile, revs); code != 0 {
+		t.Fatalf("no revocations on the servers should fit: exit %d\n%s\n%s", code, out, errb)
+	}
+	held = func(p *planFixture) string {
+		return showResigned(t, p.jwtFor(1), func(c *jwt.AccountClaims) {
+			for range revs {
+				showRevoke(c)
+			}
+		})
+	}
+	if out, errb, code := run(planChangedFile, 0); code != 1 || strings.Count(errb, "[size]") != 1 {
+		t.Fatalf("%d revocations on the servers should refuse: exit %d\n%s\n%s", revs, code, out, errb)
+	}
+}
+
+// The record whose revocations count is the one apply builds on: the servers' own where they agree, the pending one
+// after a partial apply, and the committed one where the servers were not asked or do not agree.
+func TestPlanBaseRecord(t *testing.T) {
+	all := func(toks ...string) *policyServerRecords {
+		r := &policyServerRecords{Complete: true}
+		for _, tok := range toks {
+			r.Servers = append(r.Servers, policyServer{JWT: tok})
+		}
+		return r
+	}
+	unloaded := all("held", "")
+	unloaded.Servers[1].NotLoaded = true
+	silent := all("held", "held")
+	silent.Complete = false
+	jwts := appliedJWTs{InForce: "in force", Pending: "pending"}
+	for name, c := range map[string]struct {
+		probed *policyServerRecords
+		jwts   appliedJWTs
+		want   string
+	}{
+		"not asked":              {nil, jwts, "in force"},
+		"agreed":                 {all("held", "held"), jwts, "held"},
+		"one has not loaded it":  {unloaded, jwts, "held"},
+		"one gave no record":     {all("held", ""), jwts, "in force"},
+		"none has loaded it":     {all("", ""), jwts, "in force"},
+		"a server is missing":    {silent, jwts, "in force"},
+		"partial apply":          {all("in force", "pending"), jwts, "pending"},
+		"a third record":         {all("in force", "pending", "other"), jwts, "in force"},
+		"differ, none pending":   {all("in force", "other"), appliedJWTs{InForce: "in force"}, "in force"},
+		"differ, not in pending": {all("in force", "other"), jwts, "in force"},
+	} {
+		if got := planBaseRecord(c.probed, c.jwts); got != c.want {
+			t.Errorf("%s: %q, want %q", name, got, c.want)
+		}
 	}
 }
 

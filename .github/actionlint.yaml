@@ -5,4 +5,5 @@ self-hosted-runner:
     - rh-gate
     - rh-linux-eph
     - mash-queue
+    - mash-queue-test
     - ARM64

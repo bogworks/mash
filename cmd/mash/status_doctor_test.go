@@ -432,6 +432,7 @@ func writeRefused(t *testing.T, env map[string]string, n int) {
 // The doors agree: for each state of the endpoint, the CLI's --json is the MCP tool's structured result, and the MCP
 // text is the CLI's stdout followed by its stderr hint (an MCP tool has no stderr).
 func TestStatusAndDoctorDoorsAgree(t *testing.T) {
+	t.Parallel()
 	w := tlsWorld(t, "a")
 	other := testenv.Start(t)
 	badCreds, _ := other.Mint(t, tAddr("a"))

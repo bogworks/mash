@@ -117,6 +117,7 @@ func TestCheck_previousLauncherPluginRunsAgainstTheCandidate(t *testing.T) {
 }
 
 func TestCheck_unrelatedMCPCommandIsRefused(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	commitPlugin(t, f, release.PluginMCP, "{\"mcpServers\": {\"mash\": {\"command\": \"node\", \"args\": [\"serve\"]}}}\n")
 	if err := f.check(); err == nil || exitCode(err) != 3 || !strings.Contains(err.Error(), `"node"`) {

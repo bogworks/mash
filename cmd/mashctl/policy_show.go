@@ -17,6 +17,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	madmin "github.com/bogworks/mash/internal/admin"
+	"github.com/bogworks/mash/internal/cellwidth"
 	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/ctl"
@@ -37,6 +38,8 @@ type policyServer struct {
 	// JWT is the account JWT the server applies; "" when it answered without one (it has not loaded the account, or
 	// its record could not be taken), so its generation is not proved.
 	JWT string
+	// NotLoaded is true when the server answered that it does not have the account.
+	NotLoaded bool
 }
 
 // policyServerRecords is what the servers say about the account when they were asked: those that answer now, each
@@ -93,7 +96,7 @@ var policyServersAnswering = func(ctx context.Context, cfg config.Config, env fu
 		if r.Name != "" {
 			sv.Name = r.Name
 		}
-		sv.JWT = r.JWT
+		sv.JWT, sv.NotLoaded = r.JWT, r.NotLoaded
 	}
 	out := policyServerRecords{Complete: complete}
 	infos, lerr := policyserve.ReadServers(ctx, nc, max(serverCount(cfg), len(order), 1))
@@ -155,7 +158,9 @@ func accountzReplies(ctx context.Context, nc *nats.Conn, account string, want in
 					JWT string `json:"jwt"`
 				} `json:"account_detail"`
 			} `json:"data"`
-			Error *struct{} `json:"error"`
+			Error *struct {
+				Description string `json:"description"`
+			} `json:"error"`
 		}
 		if len(msg.Data) > 4*policy.AccountJWTLimit || json.Unmarshal(msg.Data, &r) != nil || r.Server.ID == "" || seen[r.Server.ID] {
 			continue
@@ -164,6 +169,9 @@ func accountzReplies(ctx context.Context, nc *nats.Conn, account string, want in
 		sv := policyServer{ID: r.Server.ID, Name: r.Server.Name}
 		if r.Error == nil && r.Data != nil && r.Data.Account != nil && len(r.Data.Account.JWT) <= policy.AccountJWTLimit {
 			sv.JWT = r.Data.Account.JWT
+		}
+		if r.Error != nil && r.Error.Description == "Account "+account+" does not exist" {
+			sv.NotLoaded = true
 		}
 		out = append(out, sv)
 	}
@@ -857,20 +865,38 @@ func serverText(s policyShowServer, v policyShowJSON, shared bool) string {
 	return fmt.Sprintf("%s  generation %d", name, *s.Gen)
 }
 
+// wider reports whether s takes more than n terminal cells; it reads no further than it must.
+func wider(s string, n int) bool {
+	cells := 0
+	for _, r := range s {
+		if cells += cellwidth.Rune(r); cells > n {
+			return true
+		}
+	}
+	return false
+}
+
 // wrapLine breaks a line longer than showWidth at a space, the rest indented under it. It never breaks inside the
 // leading indent. A word that does not fit is left whole, and the line breaks at the first space after it.
 func wrapLine(s string) string {
 	var out []string
-	for len(s) > showWidth {
+	for wider(s, showWidth) {
+		limit, cells := len(s), 0 // limit: the bytes of s that fit in showWidth terminal cells
+		for n, r := range s {
+			if cells += cellwidth.Rune(r); cells > showWidth {
+				limit = n
+				break
+			}
+		}
 		indent := len(s) - len(strings.TrimLeft(s, " "))
 		i := -1
-		if indent < showWidth {
-			if j := strings.LastIndex(s[indent:showWidth], " "); j >= 0 {
+		if indent < limit {
+			if j := strings.LastIndex(s[indent:limit], " "); j >= 0 {
 				i = indent + j
 			}
 		}
 		if i < 0 {
-			from := max(indent, showWidth)
+			from := max(indent, limit)
 			if j := strings.Index(s[from:], " "); j >= 0 {
 				i = from + j
 			}

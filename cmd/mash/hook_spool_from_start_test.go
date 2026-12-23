@@ -68,6 +68,7 @@ func TestServeSpoolFromStartWakesAtOnceBeforeAnyHook(t *testing.T) {
 // If serve cannot make the spool, MASH_SPOOL_FROM_START holds the mail: Claude drops early channel events but the
 // channel acks, so the mail stays unacked in the inbox, and the model is told to use the inbox and read tools.
 func TestServeSpoolFromStartNeedsASpool(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t, "a", "b")
 	w.env["a"]["MASH_SPOOL_FROM_START"] = "1"
 	// $HOME/.local/state is a file, so the spool directory cannot be made.

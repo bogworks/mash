@@ -320,6 +320,34 @@ func TestUsageErrorFlagThatTakesNoValue(t *testing.T) {
 	}
 }
 
+// --json=true is refused in JSON wherever it stands: before the verb, between a group and its verb, and after it.
+func TestUsageErrorJSONWithValueWherever(t *testing.T) {
+	check := func(args []string, hint string) {
+		t.Helper()
+		r := confRun(t, args...)
+		if want := `{"error":"--json takes no value","hint":"` + hint + `"}` + "\n"; r.code != 2 || r.errs != "" || r.out != want {
+			t.Errorf("%v: exit %d, stdout %q, stderr %q; want exit 2, stdout %q", args, r.code, r.out, r.errs, want)
+		}
+	}
+	check([]string{"--json=true"}, "mashctl --help")
+	check([]string{"--json=true", "policy"}, "mashctl --help")
+	for _, v := range usageVerbs {
+		check(append([]string{"--json=true"}, v.args()...), v.help())
+		check(v.args("--json=true"), v.help())
+	}
+	for _, g := range []string{"endpoint", "limits"} {
+		check([]string{g, "--json=true"}, "mashctl "+g+" --help")
+	}
+	check([]string{"limits", "--json=true", "show"}, "mashctl limits --help")
+	check([]string{"endpoint", "--json=true", "list"}, "mashctl endpoint --help")
+	// a refused setting, found before the arguments are read
+	bad := map[string]string{"HOME": t.TempDir(), skipVar: "yes"}
+	var out, errb strings.Builder
+	if code := runEnv([]string{"--json=true", "status"}, func(k string) string { return bad[k] }, &out, &errb); code != 1 || errb.String() != "" || !strings.HasPrefix(out.String(), `{"error":"`+skipVar) {
+		t.Errorf("refused setting: exit %d, stdout %q, stderr %q", code, out.String(), errb.String())
+	}
+}
+
 // -h is help wherever it stands for the commands that take no value.
 func TestHelpWherever(t *testing.T) {
 	for _, args := range [][]string{{"status", "extra", "-h"}, {"doctor", "extra", "--help"}, {"version", "extra", "-h"}, {"status", "--strict", "--help"}} {

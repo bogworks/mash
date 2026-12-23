@@ -246,7 +246,11 @@ func runEp(s epSpec, g cliframe.Global, args []string, env func(string) string, 
 	announceTarget(cfg, env, stderr, g.Detail)
 	adm, ctx, closeAdmin, err := ctl.OpenAdmin("mashctl", cfg)
 	if err != nil {
-		return cliframe.ReportFold(stdout, stderr, failErr(err), in.json)
+		note := ""
+		if s.writes && !in.flags["--dry-run"] {
+			note = "; nothing was changed"
+		}
+		return cliframe.ReportFold(stdout, stderr, failErrNote(err, note), in.json)
 	}
 	defer closeAdmin()
 	rt.adm, rt.ctx = adm, ctx
@@ -254,7 +258,10 @@ func runEp(s epSpec, g cliframe.Global, args []string, env func(string) string, 
 }
 
 // failErr is a failure (exit 1) with the text of err, without the program prefix the older commands put on it.
-func failErr(err error) error {
+func failErr(err error) error { return failErrNote(err, "") }
+
+// failErrNote is failErr with note added to the message of a bad server address ("; nothing was changed").
+func failErrNote(err error, note string) error {
 	if err == nil {
 		return nil
 	}
@@ -267,6 +274,9 @@ func failErr(err error) error {
 		if errors.As(err, &ce) && ce != nil {
 			return ce
 		}
+	}
+	if f := serverAddrNote(err, note); f != nil {
+		return f
 	}
 	if silent := serverFailErr(err); silent != nil {
 		return silent

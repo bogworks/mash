@@ -10,8 +10,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/bogworks/mash/internal/natsauth"
-
-	"github.com/bogworks/mash/internal/echo"
 )
 
 // CleanMax is the longest string Clean returns, in runes before the trailing "...".
@@ -124,14 +122,8 @@ func (e *hiddenError) As(target any) bool {
 	return true
 }
 
-// ShownURL is a server URL as a message names it: RedactURL, and not at all when it is shaped like a key (echo.Path).
-func ShownURL(s string) string {
-	r := RedactURL(s)
-	if echo.Path(strings.ReplaceAll(r, "***@", "")) == echo.Hidden {
-		return echo.Hidden
-	}
-	return r
-}
+// ShownURL is natsauth.ShownURL: a server URL as a message names it.
+func ShownURL(s string) string { return natsauth.ShownURL(s) }
 
 // HasUserinfo reports whether a server URL carries credentials ("user@" or "user:pass@" before the host).
 func HasUserinfo(s string) bool {

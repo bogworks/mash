@@ -16,6 +16,7 @@ import (
 	"github.com/nats-io/nkeys"
 
 	"github.com/bogworks/mash/internal/apply"
+	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/store"
 )
@@ -146,12 +147,6 @@ func renewedFake(t *testing.T, h *fleetEnv, on *sap.Address) *renewFake {
 			return nil
 		}
 		return []apply.ConnzConn{connOf(uc)}
-	})
-	fakeKeyRevoked(t, func(p string) (bool, error) {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		_, ok := f.revoked[p]
-		return ok, nil
 	})
 	return f
 }
@@ -343,6 +338,67 @@ func mustMove(t *testing.T, from, to string) {
 	t.Helper()
 	if err := os.Rename(from, to); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A create was stopped after it wrote the creds file and before the directory had the endpoint, and every credential of
+// the account was revoked since. The rerun finishes with a later credential, unless another run changed the staged key.
+func TestEndpointCreateFinishesAfterARevocationWithNoRecord(t *testing.T) {
+	h := newFleetEnv(t)
+	fakeRevoke(t, nil)
+	for _, changed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("changed-%v", changed), func(t *testing.T) {
+			a := ad(fmt.Sprintf("norec-%v", changed))
+			out, pending := h.creds(a), h.creds(a)+".pending"
+			if err := epPrepDir(filepath.Dir(out)); err != nil {
+				t.Fatal(err)
+			}
+			pub, seed, _, err := epStageKey(pending)
+			if err != nil {
+				t.Fatal(err)
+			}
+			uc := jwt.NewUserClaims(pub)
+			uc.Name = a.String()
+			kp, _, err := h.keys().Account()
+			if err != nil {
+				t.Fatal(err)
+			}
+			tok, err := uc.Encode(kp)
+			if err != nil {
+				t.Fatal(err)
+			}
+			creds, err := jwt.FormatUserConfig(tok, seed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			mustWrite(t, out, creds)
+			iat := outIat(t, out, a, false)
+			prev := keyRevokedAt
+			t.Cleanup(func() { keyRevokedAt = prev })
+			keyRevokedAt = func(context.Context, config.Config, func(string) string, int, string, revRead) (apply.KeyRevocationTimes, error) {
+				at := time.Unix(iat, 0) // the entry for every key: the key has none of its own
+				return apply.KeyRevocationTimes{Latest: at, Earliest: at, Any: true, All: true}, nil
+			}
+			passSecond(iat)
+			ran := beforeCreateLock(t, func() {
+				if changed {
+					mustMove(t, pending, filepath.Join(t.TempDir(), "kept"))
+				}
+			})
+			so, se, code := h.run("endpoint", "create", a.String())
+			if !*ran {
+				t.Fatalf("the create took no lock: %d %q %q", code, so, se)
+			}
+			if changed {
+				if code != 1 || !strings.Contains(flat(se), "another run changed") {
+					t.Errorf("%d %q %q", code, so, se)
+				}
+				return
+			}
+			if code != 0 || !gone(t, pending) || userOf(t, h, a) != pub || outIat(t, out, a, false) <= iat {
+				t.Errorf("%d %q %q", code, so, se)
+			}
+		})
 	}
 }
 

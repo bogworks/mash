@@ -1,6 +1,10 @@
 package natsauth
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/bogworks/mash/internal/echo"
+)
 
 // HiddenReason is shown in place of a reason that may quote a part of a password. It is true of a malformed server
 // URL and of a valid list whose entries carry users.
@@ -17,6 +21,15 @@ func RedactURL(s string) string {
 		return s
 	}
 	return s[:userStart(s)] + "***@" + s[at+1:]
+}
+
+// ShownURL is a server URL as a message names it: RedactURL, and not at all when it is shaped like a key (echo.Path).
+func ShownURL(s string) string {
+	r := RedactURL(s)
+	if echo.Path(strings.ReplaceAll(r, "***@", "")) == echo.Hidden {
+		return echo.Hidden
+	}
+	return r
 }
 
 // userStart is where the userinfo of s would begin: after the leading blanks and a scheme mash knows. Anything else

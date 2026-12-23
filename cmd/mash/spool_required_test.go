@@ -14,6 +14,7 @@ import (
 // acked, stderr says it is held and how to read it, and once the spool can be made the background
 // retry binds it, the held mail is spooled, and a hook drains it and serve acks it.
 func TestServeSpoolRequiredHoldsMailAndBindsWhenTheSpoolRecovers(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t, "a", "b")
 	w.env["a"]["MASH_SPOOL_REQUIRED"] = "1"
 	// The state directory is named explicitly (MASH_STATE_DIR), so the test never depends on HOME or XDG_STATE_HOME.
