@@ -174,7 +174,7 @@ type ApplyDeps struct {
 // *GenerationMovedError (ErrGenerationMoved). A list set Run refuses (validate, check or sizes) comes back as the refused
 // Status and a *Refusals. A list set with the content in force is not a refusal (REQ-011): it uses no generation,
 // and pushes nothing; the Status is StateUnchanged (StateDryRun with DryRun) and the in-force generation is proved again on every
-// server (see proveInForce). The one thing it writes is the file, when its bytes are new (see keepReceived). A generation that was pushed and not applied comes back as its Status (partial) and an
+// server (see proveInForce). The one thing it writes is the file with its list set, when the file's bytes are new (see keepReceived). A generation that was pushed and not applied comes back as its Status (partial) and an
 // error matching ErrPending.
 func Apply(ctx context.Context, req ApplyRequest, deps ApplyDeps) (Status, error) {
 	var (
@@ -281,7 +281,10 @@ func Apply(ctx context.Context, req ApplyRequest, deps ApplyDeps) (Status, error
 		}
 		st, err := proveInForce(ctx, req, deps, now)
 		if err == nil {
-			err = keepReceived(ctx, req, deps, now)
+			var kept listset.Record
+			if kept, err = keepReceived(ctx, req, deps, now); err == nil {
+				st.Content = kept.Content.String()
+			}
 		}
 		return st, err
 	}
@@ -356,39 +359,47 @@ func Apply(ctx context.Context, req ApplyRequest, deps ApplyDeps) (Status, error
 	return st, nil
 }
 
-// keepReceived stores the file of an unchanged apply when its bytes are not the ledger's (another file, or none). An
-// endpoint create lowers the stored file, and a change can compile to the content in force and still matter to it: a
-// rule for a group that has no endpoint yet. Only the file and its digest in the record change, at the same generation,
-// after the size check. The caller holds the ledger lock.
-func keepReceived(ctx context.Context, req ApplyRequest, deps ApplyDeps, cur listset.Record) error {
+// keepReceived stores the file of an unchanged apply and the list set lowered from it, unless the ledger already holds
+// both: the file's bytes and a list set with that digest. An endpoint create lowers the stored file, and a change can
+// compile to the content in force and still matter to it: a rule for a group that has no endpoint yet. The stored list
+// set is what `policy show` prints, so it must be that file's. Only these two and their digests in the record change, at
+// the same generation and base, after the size check. It returns the record now held. The caller holds the ledger lock.
+func keepReceived(ctx context.Context, req ApplyRequest, deps ApplyDeps, cur listset.Record) (listset.Record, error) {
 	l, ok := deps.Ledger.(ReceivedLedger)
 	if !ok {
-		return nil
+		return cur, nil
 	}
 	held, err := l.InForceReceived()
 	if err != nil && !errors.Is(err, ErrNoReceivedInForce) {
-		return err
+		return cur, err
 	}
-	if bytes.Equal(held, req.Received) {
-		return nil
+	old, ok, err := l.InForceListSet()
+	if err != nil || !ok {
+		return cur, err
+	}
+	ls := req.ListSet
+	ls.Base = old.Base
+	digest := listset.DigestListSet(ls)
+	if bytes.Equal(held, req.Received) && digest == listset.DigestListSet(old) {
+		return cur, nil
 	}
 	if pend, ok, err := l.Pending(); err != nil || (ok && pend.Generation > cur.Generation) {
-		return err // a pending generation brings its own file
+		return cur, err // a pending generation brings its own file
 	}
 	tok, err := l.InForceJWT()
 	if err != nil {
-		return err
+		return cur, err
 	}
-	ls, ok, err := l.InForceListSet()
-	if err != nil || !ok {
-		return err
-	}
-	cur.Received = sha256.Sum256(req.Received)
+	next := cur
+	next.Received, next.Content = sha256.Sum256(req.Received), digest
 	d := InForceDetail{JWT: tok, ListSet: &ls, Received: req.Received}
-	if err := l.CheckReplaceSize(cur, d); err != nil {
-		return err
+	if err := l.CheckReplaceSize(next, d); err != nil {
+		return cur, err
 	}
-	return l.ReplaceInForce(ctx, cur.Generation, cur, d)
+	if err := l.ReplaceInForce(ctx, cur.Generation, next, d); err != nil {
+		return cur, err
+	}
+	return next, nil
 }
 
 // proveInForce is Apply for a list set whose compiled content is the generation in force: nothing to apply. It uses no

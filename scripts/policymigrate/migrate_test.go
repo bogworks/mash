@@ -25,9 +25,10 @@ import (
 // ---- fakes ----
 
 type fakeIssues struct {
-	recs      map[string][]store.Issued // key -> history
-	truncated bool
-	records   int
+	recs           map[string][]store.Issued // key -> history
+	truncated      bool
+	nextUnprovable string // the key whose history has no room for another entry
+	records        int
 }
 
 func (f *fakeIssues) Issued(context.Context) ([]store.Issued, bool, error) {
@@ -57,7 +58,7 @@ func (f *fakeIssues) IssuedHistoryByKey(_ context.Context, k string) (admin.Issu
 			}
 		}
 	}
-	t.Revisions, t.Truncated = len(h), f.truncated
+	t.Revisions, t.Truncated, t.NextUnprovable = len(h), f.truncated, k == f.nextUnprovable
 	return t, true, nil
 }
 
@@ -540,6 +541,27 @@ func TestCredentialsRefuseTruncatedHistoryAndMissingKeys(t *testing.T) {
 	}
 }
 
+// A key whose history would stop being provably complete with one more entry is not issued for, as renew refuses it
+// (#2767).
+func TestCredentialsRefuseNextUnprovableHistory(t *testing.T) {
+	f := newFixture(t)
+	if err := f.keyStep(); err != nil {
+		t.Fatal(err)
+	}
+	f.issues.nextUnprovable = f.oldKey(addrs[len(addrs)-1]) // the last one checked: the first passes
+	err := f.credStep()
+	var r *refusal
+	if !errors.As(err, &r) || !strings.Contains(r.msg, "no room for another entry") || !strings.Contains(r.msg, "nothing was changed") {
+		t.Fatalf("next unprovable: %v", err)
+	}
+	if f.issues.records != 0 {
+		t.Error("a credential was recorded")
+	}
+	if es, _ := os.ReadDir(f.state); len(es) > 0 {
+		t.Error("a credential file was made before the checks passed")
+	}
+}
+
 // A full history whose newest entry carries the key's newest issue time is not refused, and the new credential is later
 // than that time, also when the entry that had it was dropped (#2714).
 func TestCredentialsFullCoveredHistory(t *testing.T) {
@@ -556,8 +578,19 @@ func TestCredentialsFullCoveredHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, a := range addrs {
-		if got := f.newIat(a); got <= newest.Unix() {
-			t.Errorf("%s: iat %d not later than the newest issue time %d", a, got, newest.Unix())
+		b, err := os.ReadFile(filepath.Join(f.state, a+".jwt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		uc, err := jwt.DecodeUserClaims(strings.TrimSpace(string(b)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if uc.IssuedAt <= newest.Unix() {
+			t.Errorf("%s: iat %d not later than the newest issue time %d", a, uc.IssuedAt, newest.Unix())
+		}
+		if got := f.newIat(a); got != uc.IssuedAt {
+			t.Errorf("%s: record %d, credential %d", a, got, uc.IssuedAt)
 		}
 	}
 }
