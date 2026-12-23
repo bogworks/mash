@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"regexp"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/bogworks/mash/internal/cliframe"
@@ -59,10 +60,10 @@ func pathHeadline(e *cliframe.Error) *cliframe.Error {
 	return e
 }
 
-// foldHead is "head: body" folded at 80 columns. A head that is itself long (a server address) stands alone on the
-// first line, with the body folded below it, indented two spaces.
+// foldHead is "head: body" folded at 80 columns. A head that is itself long (a server address of 40 characters or
+// more) stands alone on the first line, with the body folded below it, indented two spaces.
 func foldHead(head, body string) string {
-	if utf8.RuneCountInString(head) > 40 {
+	if utf8.RuneCountInString(head) >= 40 {
 		return head + ":\n" + cliframe.Fold("  "+body)
 	}
 	return cliframe.Fold(head + ": " + body)
@@ -88,12 +89,15 @@ func headNameBody(head, name, body string) string {
 	if len(body) >= 4 && body[:4] == "and " {
 		return cliframe.Fold(head+" "+body) + "\n  " + name
 	}
+	if strings.HasPrefix(body, "(") {
+		return cliframe.Fold(head+" "+body) + "\n  " + name
+	}
 	return cliframe.Fold(head+" ("+body+")") + "\n  " + name
 }
 
 // sepFor is the glue between a name and the text after it: a space, or ": " for a list of changes.
 func sepFor(body string) string {
-	if len(body) >= 4 && body[:4] == "and " {
+	if len(body) >= 4 && body[:4] == "and " || strings.HasPrefix(body, "(") {
 		return " "
 	}
 	return ": "

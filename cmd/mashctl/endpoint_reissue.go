@@ -20,6 +20,7 @@ import (
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/ctl"
 	"github.com/bogworks/mash/internal/ctlkeys"
+	"github.com/bogworks/mash/internal/echo"
 	"github.com/bogworks/mash/internal/enroll"
 	"github.com/bogworks/mash/internal/sap"
 )
@@ -84,7 +85,7 @@ func runEndpointReissue(args []string, g cliframe.Global, env func(string) strin
 	}
 	in, err := parseEpInput(endpointReissueSpec, args)
 	if err != nil {
-		return cliframe.ReportFold(stdout, stderr, err, jsonRequested(args, "--out", "--public-key"))
+		return cliframe.ReportFold(stdout, stderr, err, jsonRequested(args))
 	}
 	t, res, err := epReissue(&in, env, lookup, stderr)
 	if err != nil {
@@ -161,11 +162,17 @@ func epReissue(in *epInput, env func(string) string, lookup config.Lookup, stder
 				return refuse(ref)
 			}
 		}
+		if f := run.policyStop(); f != nil {
+			return failed(f)
+		}
 		return t, epResult{planned: true}, nil
 	}
 
 	if err := checkServerSet(ctx, cfg, env, servers); err != nil {
 		return t, epResult{}, cliframe.Failf("%v", err).WithHint("mashctl doctor")
+	}
+	if serr := epSigningCheck(keys); serr != nil {
+		return t, epResult{}, serr
 	}
 	userPub, acked, f := run.reissue(addr, t.makeKey, pub, outPath, resume)
 	if f != nil {
@@ -389,7 +396,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 			if _, serr := os.Lstat(outPath); serr == nil {
 				have, herr := epOutUser(outPath, addr, true)
 				if herr != nil || !staged || have != stagedPub {
-					return "", 0, &epFail{refused: true, code: "file_exists", detail: fmt.Sprintf("%s already exists", outPath)}
+					return "", 0, &epFail{refused: true, code: "file_exists", detail: fmt.Sprintf("%s already exists", echo.Path(outPath))}
 				}
 				written = true
 			}
@@ -401,7 +408,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		// A run that held the lock before this one may have written the file: check again under the lock, before the
 		// server key is rotated, so a refusal here changes nothing.
 		if _, serr := os.Lstat(outPath); serr == nil {
-			return "", 0, &epFail{refused: true, code: "file_exists", detail: fmt.Sprintf("%s already exists", outPath)}
+			return "", 0, &epFail{refused: true, code: "file_exists", detail: fmt.Sprintf("%s already exists", echo.Path(outPath))}
 		}
 		if resume {
 			if old != pub || !epMarkerMatches(outPath, pub, addr) {
@@ -420,6 +427,10 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		if err := ctl.CheckNotFutureIssued(r.ctx, r.adm, []ctl.RevokeTarget{{Name: addr.String(), Key: old}}, revokeAt, r.stderr); err != nil {
 			return "", 0, &epFail{refused: true, code: "future_issued", detail: err.Error()}
 		}
+	}
+	// The generation of the policy in force is read once, before anything is written: no marker, no staged key.
+	if f := r.policyStop(); f != nil {
+		return "", 0, f
 	}
 	marker := outPath + ".pending"
 	if !makeKey && !resume {
@@ -441,7 +452,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		}
 	}
 	acked := 0
-	deps := enroll.Deps{Keys: r.keys, Admin: r.adm, Account: r.acct,
+	deps := enroll.Deps{Keys: r.keys, Admin: r.adm, Account: r.acct, Generation: func(context.Context) (int, error) { return 0, nil }, // none in force: see policyStop
 		Revoke: func(ctx context.Context, u string) error {
 			if epBeforeRevokeCheck != nil {
 				epBeforeRevokeCheck()
@@ -647,3 +658,24 @@ func epPublishStaged(jwtText string, seed []byte, path, pending string, replace,
 
 // epSyncDir syncs a directory; a test replaces it to record the order against the removal of the staged seed.
 var epSyncDir = syncDir
+
+// policyStop refuses a reissue that the policy does not allow: one while the first apply is pending, one that cannot
+// read the policy, and any under a policy (it would sign with the scoped key and revoke the old user key: not built yet,
+// REQ-010, a later change).
+func (r epRun) policyStop() *epFail {
+	gen, gerr := policyGenerationInForce(r.ctx, r.cfg, r.env, r.adm)
+	var pend *policyPendingError
+	if errors.As(gerr, &pend) {
+		return &epFail{code: "policy", detail: pend.Error(), hint: "mashctl policy apply --finish"}
+	}
+	if errors.Is(gerr, errPolicyBucketUnset) {
+		return &epFail{code: "server", wrap: true, detail: gerr.Error()}
+	}
+	if gerr != nil {
+		return &epFail{code: "server", wrap: true, detail: "cannot read the policy in force: " + admin.RewordUnavailable(config.Clean(gerr.Error())) + "; nothing was changed"}
+	}
+	if gen > 0 {
+		return &epFail{code: "policy", detail: "reissue under a policy is not built yet"}
+	}
+	return nil
+}

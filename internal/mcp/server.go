@@ -13,6 +13,9 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/echo"
 )
 
 // Tool is one MCP tool. A Call error is returned to Claude as an error result.
@@ -68,8 +71,13 @@ type Server struct {
 	emu           sync.Mutex
 	streams       map[string]context.CancelFunc // open events/stream requests, by request id
 
-	notified   atomic.Int64 // channel notifications written
-	notifiedAt atomic.Int64 // unix nanoseconds of the last one
+	nmu    sync.Mutex // the two below, changed together
+	wakes  int64      // mail wakes written
+	wokeAt time.Time  // when the last was
+
+	// OnWake, when set before Run, is called after each mail wake is written, with the count so far and when the last
+	// was. It must not block: Wake's caller waits for it.
+	OnWake func(n int64, at time.Time)
 }
 
 // ClientInfo is the name and version the client sent in its initialize request; both are empty before one is seen.
@@ -169,7 +177,12 @@ func (s *Server) write(v any) error {
 	}
 	s.wmu.Lock()
 	defer s.wmu.Unlock()
-	_, err = s.out.Write(append(b, '\n'))
+	return s.writeLocked(b)
+}
+
+// writeLocked writes one encoded message; the caller holds wmu.
+func (s *Server) writeLocked(b []byte) error {
+	_, err := s.out.Write(append(b, '\n'))
 	return err
 }
 
@@ -240,28 +253,50 @@ func (s *Server) answer(id json.RawMessage) {
 	}
 }
 
-// Notify pushes a channel event into the session.
+// Notify pushes a channel event into the session: a live prompt or a notice of mash's own. It is not counted.
 func (s *Server) Notify(content string, meta map[string]string) error {
+	return s.channel(content, meta, false)
+}
+
+// Wake is Notify for a mail wake: it is counted (Woken, OnWake).
+func (s *Server) Wake(content string, meta map[string]string) error {
+	return s.channel(content, meta, true)
+}
+
+func (s *Server) channel(content string, meta map[string]string, wake bool) error {
 	params := map[string]any{"content": content}
 	if meta != nil {
 		params["meta"] = meta
 	}
-	err := s.write(map[string]any{"jsonrpc": "2.0", "method": "notifications/claude/channel", "params": params})
-	if err == nil {
-		s.notified.Add(1)
-		s.notifiedAt.Store(time.Now().UnixNano())
+	b, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "method": "notifications/claude/channel", "params": params})
+	if err != nil {
+		return err
 	}
-	return err
+	// The write, the count and OnWake happen under the write lock, so concurrent wakes are counted and reported in the
+	// order they were written.
+	s.wmu.Lock()
+	defer s.wmu.Unlock()
+	if err := s.writeLocked(b); err != nil || !wake {
+		return err
+	}
+	now := time.Now()
+	s.nmu.Lock()
+	s.wakes++
+	n := s.wakes
+	s.wokeAt = now
+	s.nmu.Unlock()
+	if s.OnWake != nil {
+		s.OnWake(n, now)
+	}
+	return nil
 }
 
-// Notified is how many channel notifications have been written to the client, and when the last was (zero if none).
-// A write is not delivery: mash cannot see whether Claude Code takes channel events.
-func (s *Server) Notified() (int64, time.Time) {
-	n := s.notified.Load()
-	if n == 0 {
-		return 0, time.Time{}
-	}
-	return n, time.Unix(0, s.notifiedAt.Load())
+// Woken is how many mail wakes have been written to the client, and when the last was (zero if none). A write is not
+// delivery: mash cannot see whether Claude Code takes channel events.
+func (s *Server) Woken() (int64, time.Time) {
+	s.nmu.Lock()
+	defer s.nmu.Unlock()
+	return s.wakes, s.wokeAt
 }
 
 // Run serves until the input ends or ctx is cancelled.
@@ -350,7 +385,7 @@ func (s *Server) handle(ctx context.Context, line []byte) {
 		go s.call(ctx, req.ID, p.Name, p.Arguments)
 	default:
 		if isCall {
-			_ = s.fail(req.ID, -32601, "method not supported: "+req.Method)
+			_ = s.fail(req.ID, -32601, "method not supported"+colon(named(req.Method)))
 		}
 	}
 }
@@ -377,7 +412,7 @@ func (s *Server) call(ctx context.Context, id json.RawMessage, name string, args
 	text := func(t string, isErr bool) error { return reply(t, isErr, nil) }
 	t, ok := s.tools[name]
 	if !ok {
-		_ = text("unknown tool "+name, true)
+		_ = text("unknown tool"+named(name), true)
 		return
 	}
 	if len(args) == 0 {
@@ -413,4 +448,20 @@ func (s *Server) call(ctx context.Context, id json.RawMessage, name string, args
 	if reply(out, false, structured) == nil && t.AfterWrite != nil {
 		t.AfterWrite(args)
 	}
+}
+
+// named is " "+w for the end of an "unknown ..." answer, or nothing when the one rule (echo.OK) does not name w.
+func named(w string) string {
+	if !echo.OK(w) {
+		return ""
+	}
+	return " " + config.Clean(w)
+}
+
+// colon is s after a ":", or nothing when s is empty.
+func colon(s string) string {
+	if s == "" {
+		return ""
+	}
+	return ":" + s
 }

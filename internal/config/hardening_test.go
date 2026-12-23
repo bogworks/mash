@@ -3,6 +3,8 @@ package config
 import (
 	"bytes"
 	"errors"
+	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -38,17 +40,27 @@ func TestRedactURL(t *testing.T) {
 		{"tls://tok@host", "tls://***@host"},
 		{"tls://host:4222", "tls://host:4222"},
 		{"host:4222", "host:4222"},
-		{"nats://u:p@ss@host/path@x", "nats://***@host/path@x"},
+		{"nats://u:p@ss@host/path@x", "nats://***@x"},
 		{"nats://u:p%zz@host", "nats://***@host"},
-		{"nats://host/a@b", "nats://host/a@b"},
+		{"nats://host/a@b", "nats://***@b"},
 		{"", ""},
 		{"user:pass@h:4222", "***@h:4222"},
 		{"tok@h", "***@h"},
 		{"h:4222", "h:4222"},
-		{"h:4222/a@b", "h:4222/a@b"},
-		{"u:p@h?x=y@z", "***@h?x=y@z"},
-		{"nats://u:p@h,u2:p2@h2", "nats://***@h,***@h2"},
-		{"h1:4222, u:p@h2:4222,tok@h3", "h1:4222, ***@h2:4222,***@h3"},
+		{"h:4222/a@b", "***@b"},
+		{"u:p@h?x=y@z", "***@z"},
+		{"nats://u:p@h,u2:p2@h2", "nats://***@h2"},
+		{"h1:4222, u:p@h2:4222,tok@h3", "***@h3"},
+		{"tls://bob:FAKE/PW@b.example:4222", "tls://***@b.example:4222"},
+		{"tls://bob:FAKE?PW@b.example:4222", "tls://***@b.example:4222"},
+		{"tls://bob:FAKE#PW@b.example:4222", "tls://***@b.example:4222"},
+		{"tls://bob:FAKE@PW@b.example:4222", "tls://***@b.example:4222"},
+		{"bob:FAKE/PW@b.example:4222", "***@b.example:4222"},
+		{"tls://bob:FAKE/PW@b.example:4222,tls://c.example:4222", "tls://***@b.example:4222,tls://c.example:4222"},
+		{"tls://bob:FAKE,PW@b.example:4222", "tls://***@b.example:4222"},
+		{"bob:FAKE://PW@b.example:4222", "***@b.example:4222"},
+		{" TLS://u:p@h", " TLS://***@h"},
+		{"tls://c.example:4222/path?x=1#f", "tls://c.example:4222/path?x=1#f"},
 	} {
 		if got := RedactURL(c.in); got != c.want {
 			t.Errorf("RedactURL(%q) = %q, want %q", c.in, got, c.want)
@@ -63,6 +75,17 @@ func TestRedactURL(t *testing.T) {
 	}
 	if e := RedactErr(errors.New("dial u:p@h:4222"), "u:p@h:4222"); strings.Contains(e.Error(), "u:p") {
 		t.Fatalf("RedactErr leaks: %v", e)
+	}
+	for _, u := range []string{"tls://bob:FAKE/PW@b.example:4222", "tls://bob:FAKE?PW@b.example:4222", "tls://bob:FAKE#PW@b.example:4222"} {
+		_, perr := url.Parse(u)
+		if perr == nil {
+			t.Fatalf("url.Parse(%q) accepted", u)
+		}
+		for _, in := range []error{perr, fmt.Errorf("connect: %w", perr), errors.New("dial " + u + ": refused")} {
+			if got := RedactErr(in, u).Error(); strings.Contains(got, "FAKE") || strings.Contains(got, "PW") {
+				t.Errorf("RedactErr(%q) leaks: %s", u, got)
+			}
+		}
 	}
 	if !HasUserinfo("nats://u:p@h") || !HasUserinfo("nats://u:p%zz@h") || HasUserinfo("tls://h:4222") {
 		t.Fatal("HasUserinfo")

@@ -93,3 +93,43 @@ func TestVerifyRecordWithoutAccount(t *testing.T) {
 		t.Error("a record with no account accepted a registration that claims none")
 	}
 }
+
+// The group of the signed prompt subject is accepted in the owner field, which is what the SAP SDK's host writes there
+// (ADR 0260). Every other check holds with the group in the field, and no other value is accepted.
+func TestVerifyGroupInOwnerField(t *testing.T) {
+	bob, carol := identity(t, "ACCT"), identity(t, "ACCT")
+	dir := Directory{User: bob.User, HasRecord: true, Owner: "acme", Account: "ACCT"}
+	good := reg(t, bob, "ops", subject) // validly signed by bob, the owner field holds the subject's group
+
+	if name, ok := Verify(good, dir); !ok || name != "acme_ops_bob" {
+		t.Fatalf("the registration with the group in the owner field: %q, %v", name, ok)
+	}
+
+	signedOwner := reg(t, bob, "acme", subject) // signed over the owner, then the field is changed to the group
+	signedOwner.Metadata["owner"] = "ops"
+	signedGroup := reg(t, bob, "ops", subject) // the reverse
+	signedGroup.Metadata["owner"] = "acme"
+	otherAccount := bob // bob's key, signing for an account that is not the record's
+	otherAccount.Account = "OTHER"
+
+	for _, c := range []struct {
+		name string
+		reg  Registration
+		dir  Directory
+	}{
+		{"an unrelated owner", reg(t, bob, "someone-else", subject), dir},
+		{"the instance name in the owner field", reg(t, bob, "bob", subject), dir},
+		{"an empty owner field", reg(t, bob, "", subject), dir},
+		{"signed over the owner, field changed to the group", signedOwner, dir},
+		{"signed over the group, field changed to the owner", signedGroup, dir},
+		{"another key (carol's key, answering for bob)", reg(t, carol, "ops", subject), dir},
+		{"another account", reg(t, otherAccount, "ops", subject), dir},
+		{"another subject than the one signed", Registration{Subject: "agents.prompt.acme.ops.carol", Metadata: good.Metadata}, dir},
+		{"no record for the address", good, Directory{User: bob.User, Owner: "acme", Account: "ACCT"}},
+		{"a record with no account", good, Directory{User: bob.User, HasRecord: true, Owner: "acme"}},
+	} {
+		if _, ok := Verify(c.reg, c.dir); ok {
+			t.Errorf("%s: verified", c.name)
+		}
+	}
+}

@@ -162,10 +162,22 @@ func TestStatusToolReadyWithAHealthySpool(t *testing.T) {
 	s := startServe(t, w.env["a"])
 	s.initialize(t)
 	s.tools(t)
-	time.Sleep(time.Second)
-	if got := toolText(t, s, 10, "status"); !strings.HasPrefix(got, tTo("a")+": ready") {
-		t.Errorf("status: %q", got)
-	}
+	// The first start checks the stored mail, and status says not ready (an error result) until that ends. The scanned
+	// line shows serve got that far; status may still be a moment behind it, so it is polled too.
+	waitStoredScan(t, w.env["a"])
+	var got string
+	defer func() {
+		if t.Failed() {
+			t.Logf("last status: %q", got)
+		}
+	}()
+	id := 10
+	eventually(t, 30*time.Second, "status says ready", func() bool {
+		id++
+		r := s.call(t, id, "status", `{}`)
+		got = resultText(r)
+		return r["isError"] != true && strings.HasPrefix(got, tTo("a")+": ready")
+	})
 }
 
 // A name that is no command is refused before any endpoint is looked for: the same unknown-command text and exit 2
@@ -189,16 +201,16 @@ func TestUnknownCommandIsRefusedBeforeTheEndpointLookup(t *testing.T) {
 		}
 		env := map[string]string{"HOME": home, "MASH_SERVER": w.env["a"]["MASH_SERVER"], "MASH_CA": w.e.CAFile}
 		for _, bad := range []string{"key create"} {
-			if r := runMash(env, bad); r.code != 2 || r.errs != "error: unknown command "+strconv.Quote(bad)+"\n" {
+			if r := runMash(env, bad); r.code != 2 || r.errs != "error: unknown command "+strconv.Quote(bad)+"\nhint: mash --help\n" {
 				t.Errorf("%d endpoints, %q: %+v", n, bad, r)
 			}
 		}
 		r := runMash(env, "nonsense")
-		if want := "error: unknown command \"nonsense\"\n"; r.code != 2 || r.out != "" || r.errs != want {
+		if want := "error: unknown command \"nonsense\"\nhint: mash --help\n"; r.code != 2 || r.out != "" || r.errs != want {
 			t.Errorf("%d endpoints: %+v, want %q", n, r, want)
 		}
 		j := runMash(env, "nonsense", "--json")
-		if want := `{"error":"unknown command \"nonsense\""}` + "\n"; j.code != 2 || j.errs != "" || j.out != want {
+		if want := `{"error":"unknown command \"nonsense\"","hint":"mash --help"}` + "\n"; j.code != 2 || j.errs != "" || j.out != want {
 			t.Errorf("%d endpoints --json: %+v, want %q", n, j, want)
 		}
 	}

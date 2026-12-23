@@ -369,7 +369,7 @@ func TestScanFinishesBeforeConsumptionAndResumesAfterAKill(t *testing.T) {
 	if !ep.StoredScanRunning() {
 		t.Fatal("the scan is running and StoredScanRunning is false")
 	}
-	waitFor(t, "the serve to record the scan state", 15*time.Second, func() bool { return ScanOnDisk(sp) })
+	waitFor(t, "the serve to record the scan state", 15*time.Second, func() bool { return scanOnDisk(sp) })
 	time.Sleep(400 * time.Millisecond)
 	if got := ev2.all(); len(got) != 0 {
 		t.Fatalf("delivered while the scan ran: %v", got)
@@ -392,7 +392,7 @@ func TestScanFinishesBeforeConsumptionAndResumesAfterAKill(t *testing.T) {
 		t.Fatalf("events: %s", all)
 	}
 	requireNoBodies(t, ev2)
-	waitFor(t, "the scan state to clear", 15*time.Second, func() bool { return !ep.StoredScanRunning() && !ScanOnDisk(sp) })
+	waitFor(t, "the scan state to clear", 15*time.Second, func() bool { return !ep.StoredScanRunning() && !scanOnDisk(sp) })
 	if l := l0(t, cfg); l.Scanned != last || len(l.Entries) != len(cases) {
 		t.Fatalf("after the resume: %+v", l)
 	}

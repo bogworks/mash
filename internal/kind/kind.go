@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/bogworks/mash/internal/echo"
 )
 
 // Kind is a mail kind. The zero value is Task: a send with no kind wakes the recipient; fyi and result are opt-ins.
@@ -33,7 +35,8 @@ func Names() string {
 
 // Parse reads a kind, case-insensitively; empty is Task. Anything else is an error naming the allowed kinds.
 func Parse(s string) (Kind, error) {
-	s = strings.ToLower(strings.TrimSpace(s))
+	typed := strings.TrimSpace(s) // the echo rule needs it as typed: a key's shape is in its capitals
+	s = strings.ToLower(typed)
 	if s == "" {
 		return Task, nil
 	}
@@ -42,7 +45,7 @@ func Parse(s string) (Kind, error) {
 			return k, nil
 		}
 	}
-	return Task, fmt.Errorf("unknown kind %q (one of %s)", s, Names())
+	return Task, fmt.Errorf("unknown kind %s (one of %s)", echo.Quote(typed), Names())
 }
 
 // Of is the kind a received header value names: a missing or unknown one is Task, so an old sender's mail wakes, as

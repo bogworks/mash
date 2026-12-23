@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bogworks/mash/internal/echo"
 	"github.com/bogworks/mash/internal/render"
 	"github.com/bogworks/mash/internal/sap"
 )
@@ -91,7 +92,7 @@ func parseArgs(raw json.RawMessage) (evArgs, error) {
 		case "verified_only":
 			err = json.Unmarshal(v, &a.verifiedOnly)
 		default:
-			return a, fmt.Errorf("unknown argument %q", k)
+			return a, fmt.Errorf("unknown argument %s", echo.Quote(k))
 		}
 		if err != nil {
 			return a, fmt.Errorf("argument %q has the wrong type", k)

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nkeys"
@@ -19,7 +20,9 @@ import (
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/ctl"
 	"github.com/bogworks/mash/internal/ctlkeys"
+	"github.com/bogworks/mash/internal/echo"
 	"github.com/bogworks/mash/internal/enroll"
+	"github.com/bogworks/mash/internal/natsauth"
 	"github.com/bogworks/mash/internal/sap"
 )
 
@@ -68,6 +71,7 @@ type epRefusal struct {
 type epFail struct {
 	refused      bool
 	code, detail string
+	wrap         bool   // the message is long prose: wrap it
 	again        bool   // the run did part of its work: the same command finishes it
 	hint         string // a command that helps, when there is one
 }
@@ -106,6 +110,9 @@ func (f *epFail) err(addr sap.Address) *cliframe.Error {
 	if f.hint != "" {
 		e = e.WithHint(f.hint)
 	}
+	if f.wrap {
+		e = e.WithWrap()
+	}
 	return e
 }
 
@@ -122,6 +129,19 @@ type epTarget struct {
 	again   string // the command that finishes a run that did part of its work
 
 	nextEnvPrefix string // the settings the Next line must carry for a later session: MASH_CONFIG_DIR, and MASH_SERVER and MASH_CA when a flag gave them
+	nextSetServer bool   // the flag gave a server value that cannot be printed: say to set MASH_SERVER
+}
+
+// errPolicyBucketUnset is policyGenerationInForce's error when the policy switch is on and MASH_POLICY_BUCKET is not
+// set: without the bucket the policy in force cannot be read, and an issue must not guess that there is none.
+var errPolicyBucketUnset = errors.New("policy is on but MASH_POLICY_BUCKET is not set; nothing was changed")
+
+// policyPendingError is policyGenerationInForce's error when no generation is in force and the first one is pending:
+// the servers may hold it already, so an issue must not go as if there were no policy.
+type policyPendingError struct{ generation uint64 }
+
+func (e *policyPendingError) Error() string {
+	return fmt.Sprintf("generation %d is pending, not on every server; nothing was changed", e.generation)
 }
 
 // epLoadTarget reads the configuration and the options. Nothing is written and no server is asked.
@@ -129,13 +149,14 @@ func epLoadTarget(verb string, in *epInput, env func(string) string, lookup conf
 	t := epTarget{addr: in.addr}
 	cfg, err := loadCtlConfig(env, lookup, true)
 	if err != nil {
-		if errors.Is(err, config.ErrNoURL) {
-			return t, cliframe.Failf("no server is configured").WithHint("mashctl endpoint " + verb + " " + in.addr.String() + " --server URL")
-		}
 		return t, failErr(err)
+	}
+	if e := notSetUpErr(cfg, true); e != nil {
+		return t, e
 	}
 	t.cfg = cfg
 	t.nextEnvPrefix = nextEnvPrefix(cfg, env)
+	t.nextSetServer = cfg.Source["servers"] == "flag:--server" && natsauth.MalformedUserinfo(cfg.URL)
 	if t.base, err = joinBaseOf(cfg); err != nil {
 		if errors.Is(err, errCAFile) {
 			return t, cliframe.Failf("%s", strings.TrimPrefix(err.Error(), errCAFile.Error()+": "))
@@ -180,7 +201,7 @@ func epLoadTarget(verb string, in *epInput, env func(string) string, lookup conf
 func epReadPublicKey(path string) (string, *epRefusal) {
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return "", &epRefusal{"public_key_unreadable", fmt.Sprintf("cannot read the public key file %s: %v", path, errors.Unwrap(err))}
+		return "", &epRefusal{"public_key_unreadable", fmt.Sprintf("cannot read the public key file %s: %v", echo.Path(path), errors.Unwrap(err))}
 	}
 	k := strings.TrimSpace(string(b))
 	if !nkeys.IsValidPublicUserKey(k) {
@@ -195,7 +216,75 @@ type epResult struct {
 	userPub string
 	acked   int
 	proof   revokeProof
-	rotated bool // reissue: the old key was cancelled, so what held it is signed out
+	rotated bool           // reissue: the old key was cancelled, so what held it is signed out
+	policy  *policyCreated // a create under a policy: the account write it made, and what to print about it
+}
+
+// policyCreated is what a create under a policy did before the credential (endpoint_create_policy.go): the scoped key
+// the credential is signed with, the headline of the output and the warnings that follow the join-file lines.
+type policyCreated struct {
+	scoped   func(context.Context) (nkeys.KeyPair, error)
+	head     string
+	warnings []string
+	release  func() // wipes the scoped keys that were loaded and closes what the write opened
+}
+
+// epBare is a stop that prints as lines of its own, with no "error: " in front: the "not applied:" stops of a create
+// under a policy (REQ-010, 3b). Nothing was changed. In JSON it is the usual {"error", "hint"} object.
+type epBare struct {
+	lines []string // the first line is the headline, the rest the detail, as printed
+	hint  string
+}
+
+func (e *epBare) Error() string { return strings.TrimPrefix(e.lines[0], "not applied: ") }
+
+// epReport writes err to the user: an epBare as its own lines, anything else as cliframe does.
+func epReport(stdout, stderr io.Writer, err error, jsonOut bool) int {
+	var b *epBare
+	if !errors.As(err, &b) {
+		return cliframe.ReportFold(stdout, stderr, err, jsonOut)
+	}
+	if jsonOut {
+		// One sentence per line, the detail lines trimmed, and no "error: " of its own (Report adds none in JSON); a hint
+		// folded over lines is one line again.
+		parts := make([]string, len(b.lines))
+		for i, l := range b.lines {
+			parts[i] = strings.TrimSpace(l)
+		}
+		parts[0] = strings.TrimPrefix(parts[0], "error: ")
+		e := cliframe.Failf("%s", strings.Join(parts, "; "))
+		if b.hint != "" {
+			e = e.WithHint(strings.ReplaceAll(b.hint, "\n  ", " "))
+		}
+		return cliframe.Report(stdout, stderr, e, true)
+	}
+	fmt.Fprintln(stderr, cliframe.Fold(strings.Join(b.lines, "\n")))
+	if b.hint != "" {
+		fmt.Fprintln(stderr, "hint: "+b.hint)
+	}
+	return 1
+}
+
+// epCreatePolicy is the generation of the policy in force (0 none), once a create under it is shown to be possible: no
+// first apply is pending, the policy can be read, and under one the operator key is there to write the account.
+func epCreatePolicy(ctx context.Context, cfg config.Config, env func(string) string, adm *admin.Admin, addr sap.Address, keys *ctlkeys.Authority) (int, error) {
+	gen, gerr := policyGenerationInForce(ctx, cfg, env, adm)
+	var pend *policyPendingError
+	if errors.As(gerr, &pend) {
+		return 0, &epBare{lines: []string{"not applied: " + addr.String() + ": " + pend.Error()}, hint: "mashctl policy apply --finish"}
+	}
+	if errors.Is(gerr, errPolicyBucketUnset) {
+		return 0, epErrOf(addr, "server", gerr.Error()).WithWrap()
+	}
+	if gerr != nil {
+		return 0, epErrOf(addr, "server", "cannot read the policy in force: "+admin.RewordUnavailable(config.Clean(gerr.Error()))+"; nothing was changed").WithWrap()
+	}
+	if gen > 0 {
+		if err := policyCreateStop(cfg, env, keys); err != nil {
+			return 0, err
+		}
+	}
+	return gen, nil
 }
 
 // createJSON is the JSON of create.
@@ -205,6 +294,8 @@ type createJSON struct {
 	Creds         *string `json:"creds"` // the credentials file installed here; null when a join file was written
 	JoinFile      *string `json:"join_file"`
 	DryRun        bool    `json:"dry_run"`
+	// Warnings are the warnings of a create under a policy (an uncovered group, an account nearly full); absent otherwise.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // reissueJSON is the JSON of reissue.
@@ -254,7 +345,11 @@ func epPrint(w io.Writer, verb string, t epTarget, res epResult, detail, jsonOut
 	}
 	if jsonOut {
 		if verb == "create" {
-			writeJSON(w, createJSON{Address: name, InstalledHere: !t.join, Creds: creds, JoinFile: join, DryRun: res.planned})
+			cj := createJSON{Address: name, InstalledHere: !t.join, Creds: creds, JoinFile: join, DryRun: res.planned}
+			if res.policy != nil {
+				cj.Warnings = res.policy.warnings
+			}
+			writeJSON(w, cj)
 		} else {
 			r := reissueJSON{Address: name, JoinFile: join, DryRun: res.planned}
 			if detail && !res.planned {
@@ -267,15 +362,17 @@ func epPrint(w io.Writer, verb string, t epTarget, res epResult, detail, jsonOut
 	}
 	switch {
 	case res.planned && verb == "create":
-		fmt.Fprintln(w, headName("Would create endpoint", name))
+		fmt.Fprintln(w, headNameOwner("Would create endpoint", t))
 		return
 	case res.planned:
-		fmt.Fprintln(w, headName("Would reissue credentials for", name))
+		fmt.Fprintln(w, headNameOwner("Would reissue credentials for", t))
 		return
+	case verb == "create" && res.policy != nil:
+		fmt.Fprintln(w, withOwnerNote(res.policy.head, cliframe.Fold(res.policy.head), t))
 	case verb == "create":
-		fmt.Fprintln(w, headName("Created endpoint", name))
+		fmt.Fprintln(w, headNameOwner("Created endpoint", t))
 	default:
-		fmt.Fprintln(w, headName("Reissued credentials for", name))
+		fmt.Fprintln(w, headNameOwner("Reissued credentials for", t))
 		// the old key is cancelled, so what holds it is signed out: say what to do next. The address is never the end of
 		// a sentence, so a fold cannot leave a full stop on a line with it.
 		if res.rotated {
@@ -291,6 +388,9 @@ func epPrint(w io.Writer, verb string, t epTarget, res epResult, detail, jsonOut
 		// finds the creds only in the folder they went to, so a folder other than the one mash uses by default is named; when
 		// something else starts sessions on this endpoint, nothing more is needed
 		fmt.Fprintf(w, "To use it from a session you start yourself:\n  %sMASH_ENDPOINT=%s claude\n", t.nextEnvPrefix, name)
+		if t.nextSetServer {
+			fmt.Fprintln(w, "Set MASH_SERVER there yourself, without the user and password.")
+		}
 	}
 	if verb == "reissue" && detail {
 		rows = append(rows, cliframe.Row{Label: "servers acknowledged", Value: strconv.Itoa(res.acked)})
@@ -303,6 +403,43 @@ func epPrint(w io.Writer, verb string, t epTarget, res epResult, detail, jsonOut
 	}
 }
 
+// headNameOwner is headName for the address of t, and when its owner is not the configured one, the line says so:
+// `Created endpoint other.demo.dave (owner other, not your default acme)`. When the whole would pass 80 columns the
+// name stays on the first line, as headName puts it (on the next only when it does not fit there), and the note is
+// the next line, indented two spaces and split after its comma when it is too long itself. An owner the same as the
+// configured one, or none configured, prints as headName does.
+func headNameOwner(head string, t epTarget) string {
+	name := t.addr.String()
+	return withOwnerNote(head+" "+name, headName(head, name), t)
+}
+
+// withOwnerNote adds headNameOwner's note on the owner to a head line: one is the head unbroken, broken the head as it
+// prints without the note.
+func withOwnerNote(one, broken string, t epTarget) string {
+	if t.cfg.Owner == "" || t.addr.Owner == t.cfg.Owner {
+		return broken
+	}
+	owner, def := "(owner "+t.addr.Owner+",", "not your default "+t.cfg.Owner+")"
+	if l := one + " " + owner + " " + def; utf8.RuneCountInString(l) <= cliframe.FoldWidth {
+		return l
+	}
+	if note := "  " + owner + " " + def; utf8.RuneCountInString(note) <= cliframe.FoldWidth {
+		return broken + "\n" + note
+	}
+	return broken + "\n  " + owner + "\n  " + def
+}
+
+// epPrintWarnings prints the warnings and hints of a create under a policy to stderr (REQ-006's rule: warning: and
+// hint: lines go to stderr). JSON carries them in the "warnings" field instead.
+func epPrintWarnings(stderr io.Writer, res epResult) {
+	if res.policy == nil {
+		return
+	}
+	for _, l := range res.policy.warnings {
+		fmt.Fprintln(stderr, cliframe.Fold(l))
+	}
+}
+
 // runEndpointCreate is `mashctl endpoint create`.
 func runEndpointCreate(args []string, g cliframe.Global, env func(string) string, lookup config.Lookup, stdout, stderr io.Writer) int {
 	if helpAsked(args) {
@@ -311,14 +448,33 @@ func runEndpointCreate(args []string, g cliframe.Global, env func(string) string
 	}
 	in, err := parseEpInput(endpointCreateSpec, args)
 	if err != nil {
-		return cliframe.ReportFold(stdout, stderr, err, jsonRequested(args, "--out", "--public-key"))
+		return cliframe.ReportFold(stdout, stderr, err, jsonRequested(args))
 	}
 	t, res, err := epCreate(&in, env, lookup, stderr)
 	if err != nil {
-		return cliframe.ReportFold(stdout, stderr, err, in.json)
+		return epReport(stdout, stderr, err, in.json)
 	}
 	epPrint(stdout, "create", t, res, false, in.json)
+	if !in.json {
+		epPrintWarnings(stderr, res)
+	}
 	return 0
+}
+
+// epSigningCheck is the refusal when the key that would sign the user cannot be used; create and reissue run it before
+// they change anything. No signing key configured (ErrNoSigningKey) means the identity key signs.
+func epSigningCheck(keys *ctlkeys.Authority) error {
+	skp, _, err := keys.Signing()
+	switch {
+	case err == nil:
+		skp.Wipe()
+	case errors.Is(err, ctlkeys.ErrSigningKeyLost): // error: / hint: from the key store, exactly
+		return failErr(err)
+	case !errors.Is(err, ctlkeys.ErrNoSigningKey):
+		return cliframe.Failf("%s; nothing was changed", strings.TrimPrefix(err.Error(), "mashctl: ")).WithWrap().
+			WithHint(setupFix)
+	}
+	return nil
 }
 
 // epCreate makes the endpoint, or with --dry-run checks that it could be made.
@@ -359,7 +515,7 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 		if _, lerr := os.Lstat(outPath); lerr == nil {
 			have, cerr := epOutUser(outPath, addr, t.join)
 			if cerr != nil || have != pendingKey {
-				return refuse(&epRefusal{"creds_exists", fmt.Sprintf("%s already exists", outPath)})
+				return refuse(&epRefusal{"creds_exists", fmt.Sprintf("%s already exists", echo.Path(outPath))})
 			}
 			credsArePending = true
 		}
@@ -403,10 +559,24 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 		}
 	}
 
+	// Under a policy the revocation lookups below need the operator key too: when one fails and that key is what is
+	// missing, the refusal that says what to do about it is given instead (REQ-010).
+	lookupFailed := func(other error) error {
+		if gen, gerr := policyGenerationInForce(ctx, cfg, env, adm); gerr == nil && gen > 0 {
+			if err := policyCreateStop(cfg, env, keys); err != nil {
+				return err
+			}
+		}
+		return other
+	}
+
 	// A supplied key that the account JWT revokes is never signed, whether or not an issue record says so (a JWT
 	// issued after the revocation time would authenticate). This runs in a dry run too.
 	if !t.makeKey {
 		if f := epKeyRevokedFail(ctx, cfg, env, servers, pub); f != nil {
+			if f.code == "revocation_unknown" {
+				return t, epResult{}, lookupFailed(f.err(addr))
+			}
 			return t, epResult{}, f.err(addr)
 		}
 	}
@@ -414,7 +584,7 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 	if pendingKey != "" {
 		revoked, rerr := keyRevoked(ctx, cfg, env, servers, pendingKey)
 		if rerr != nil {
-			return fail("revocation_unknown", fmt.Sprintf("cannot tell whether the staged key %s is revoked: %v; nothing was changed", pending, rerr))
+			return t, epResult{}, lookupFailed(epErrOf(addr, "revocation_unknown", fmt.Sprintf("cannot tell whether the staged key %s is revoked: %v; nothing was changed", pending, rerr)))
 		}
 		if revoked {
 			return t, epResult{}, cliframe.Failf("the staged key %s was revoked", pending).WithHint("rm " + pending)
@@ -458,12 +628,16 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 		if burned {
 			return refuse(&epRefusal{enroll.CodeKeyRetired, ""})
 		}
+		// finished is true when the earlier run got through: the real run then reports that, and writes nothing.
+		finished := false
 		switch user, _, err := adm.UserOf(ctx, addr); {
 		case errors.Is(err, admin.ErrNoRecord):
 		case err != nil:
 			return fail("server", admin.RewordUnavailable(err.Error()))
 		case user != pub:
 			return refuse(&epRefusal{enroll.CodeAddressTaken, ""})
+		default:
+			finished = credsArePending
 		}
 		if pub != "" {
 			if ref, err := epIssuedRefusal(ctx, adm, addr, pub); err != nil {
@@ -472,25 +646,27 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 				return refuse(ref)
 			}
 		}
+		if !finished {
+			if _, err := epCreatePolicy(ctx, cfg, env, adm, addr, keys); err != nil {
+				return t, epResult{}, err
+			}
+		}
 		return t, epResult{planned: true}, nil
 	}
 
 	// The signing key is checked before anything is staged or recorded: a lost signing.nk fails every create the
-	// same way, and the endpoint record enrollCreate writes first would be left without credentials. No signing key
-	// configured (ErrNoSigningKey) means the identity key signs, as before.
-	if skp, _, serr := keys.Signing(); serr != nil {
-		if !errors.Is(serr, ctlkeys.ErrNoSigningKey) {
-			if errors.Is(serr, ctlkeys.ErrSigningKeyLost) { // error: / hint: from the key store, exactly
-				return t, epResult{}, failErr(serr)
-			}
-			return t, epResult{}, cliframe.Failf("%s; nothing was changed", strings.TrimPrefix(serr.Error(), "mashctl: ")).WithWrap().
-				WithHint("mashctl init --config <file>")
-		}
-	} else {
-		skp.Wipe()
+	// same way, and the endpoint record enrollCreate writes first would be left without credentials.
+	if serr := epSigningCheck(keys); serr != nil {
+		return t, epResult{}, serr
 	}
 
-	deps := enroll.Deps{Keys: keys, Admin: adm, Account: acct}
+	// The generation of the policy in force is read once, before anything is staged or recorded.
+	gen, err := epCreatePolicy(ctx, cfg, env, adm, addr, keys)
+	if err != nil {
+		return t, epResult{}, err
+	}
+
+	deps := enroll.Deps{Keys: keys, Admin: adm, Account: acct, Generation: func(context.Context) (int, error) { return gen, nil }}
 	var seed []byte
 	madePending := false
 	if t.makeKey {
@@ -507,36 +683,80 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 			epAfterStage()
 		}
 	}
-	res, err := enrollCreate(ctx, deps, enroll.Request{Addr: addr, PublicKey: pub, Meta: admin.Meta{Labels: map[string]string{}}})
-	if err != nil {
-		if r, ok := epRefusalOf(err); ok {
+	// Under a policy the address is checked first, with the refusals enroll.Create would make, so that nothing is
+	// written to the account for a create that would be refused afterwards. A key this call staged is removed.
+	if gen > 0 {
+		if perr := enroll.Precheck(ctx, deps, addr, pub); perr != nil {
 			if madePending {
-				os.Remove(pending) // this call staged the key and the refusal changed nothing
+				os.Remove(pending)
 			}
-			return refuse(dropPending(r))
+			if r, ok := epRefusalOf(perr); ok {
+				return refuse(dropPending(r))
+			}
+			return fail("server", admin.RewordUnavailable(perr.Error()))
 		}
-		return partial(fmt.Sprintf("endpoint %s may be recorded but its credentials were not written: %s", addr, admin.RewordUnavailable(err.Error())))
 	}
+	// issue signs the credential, records the endpoint and writes the join or creds file. Under a policy it runs as
+	// the finish of the account write, under the policy lock, so that the directory record exists before the lock is
+	// released.
+	issue := func(ctx context.Context, written *policyCreated) (epTarget, epResult, error) {
+		if written != nil {
+			deps.Scoped = written.scoped
+		}
+		res, err := enrollCreate(ctx, deps, enroll.Request{Addr: addr, PublicKey: pub, Meta: admin.Meta{Labels: map[string]string{}}})
+		if err != nil {
+			if r, ok := epRefusalOf(err); ok {
+				if madePending {
+					os.Remove(pending) // this call staged the key and the refusal is permanent
+				}
+				return refuse(dropPending(r))
+			}
+			return partial(fmt.Sprintf("endpoint %s may be recorded but its credentials were not written: %s", addr, admin.RewordUnavailable(err.Error())))
+		}
 
-	var werr error
-	switch {
-	case credsArePending:
-		// The output already holds this key (a run killed before the directory was written): nothing to write.
+		var werr error
+		switch {
+		case credsArePending:
+			// The output already holds this key (a run killed before the directory was written): nothing to write.
+			os.Remove(pending)
+		case t.makeKey && t.join:
+			werr = epPublishStagedJoin(t.base, addr, res.JWT, seed, outPath, pending, true)
+		case t.makeKey:
+			werr = epPublishStaged(res.JWT, seed, outPath, pending, false, true)
+		default:
+			werr = writeJoinFile(outPath, t.base.withJWT(addr.String(), res.JWT))
+		}
+		if errors.Is(werr, fs.ErrExist) {
+			return partial(fmt.Sprintf("%s appeared while the command ran; endpoint %s is recorded but %s was not written", outPath, addr, outPath))
+		}
+		if werr != nil {
+			return partial(fmt.Sprintf("endpoint %s is recorded but %s was not written: %v", addr, outPath, werr))
+		}
+		return t, epResult{userPub: res.PublicKey, policy: written}, nil
+	}
+	if gen == 0 {
+		return issue(ctx, nil)
+	}
+	// The endpoint's scoped key and template are written to the account, on every server, before the credential is
+	// signed with that key. A write that failed returns the error to print; a key this call staged is removed when
+	// nothing was changed, and kept (a rerun finishes with it) when the write may be on some servers.
+	var (
+		outT   epTarget
+		outRes epResult
+		outErr error
+	)
+	written, keep, finished, err := policyCreateWrite(ctx, cfg, env, addr, gen, t.again, func(ctx context.Context, pc *policyCreated) error {
+		outT, outRes, outErr = issue(ctx, pc)
+		return outErr
+	})
+	if finished {
+		defer written.release()
+		return outT, outRes, outErr
+	}
+	if madePending && !keep {
 		os.Remove(pending)
-	case t.makeKey && t.join:
-		werr = epPublishStagedJoin(t.base, addr, res.JWT, seed, outPath, pending, true)
-	case t.makeKey:
-		werr = epPublishStaged(res.JWT, seed, outPath, pending, false, true)
-	default:
-		werr = writeJoinFile(outPath, t.base.withJWT(addr.String(), res.JWT))
 	}
-	if errors.Is(werr, fs.ErrExist) {
-		return partial(fmt.Sprintf("%s appeared while the command ran; endpoint %s is recorded but %s was not written", outPath, addr, outPath))
-	}
-	if werr != nil {
-		return partial(fmt.Sprintf("endpoint %s is recorded but %s was not written: %v", addr, outPath, werr))
-	}
-	return t, epResult{userPub: res.PublicKey}, nil
+	return t, epResult{}, err
 }
 
 // epOutUser is the user public key of the credentials an earlier run wrote to path: the creds file, or with join the
@@ -576,7 +796,7 @@ func epPublishStagedJoin(base joinBase, addr sap.Address, jwtText string, seed [
 // epPathFree refuses an existing path (anything at all, a dangling link included).
 func epPathFree(path string) *epRefusal {
 	if _, err := os.Lstat(path); err == nil {
-		return &epRefusal{"file_exists", fmt.Sprintf("%s already exists", path)}
+		return &epRefusal{"file_exists", fmt.Sprintf("%s already exists", echo.Path(path))}
 	}
 	return nil
 }
@@ -742,7 +962,7 @@ func epCredsUserOf(raw []byte, path string, addr sap.Address) (string, error) {
 		return "", err
 	}
 	if uc.Name != addr.String() {
-		return "", fmt.Errorf("the JWT in %s is for %q, not %s", path, uc.Name, addr)
+		return "", fmt.Errorf("the JWT in %s is for %q, not %s", echo.Path(path), uc.Name, addr)
 	}
 	kp, err := jwt.ParseDecoratedUserNKey(raw)
 	if err != nil {
@@ -763,8 +983,9 @@ var enrollReissue = enroll.Reissue
 
 // nextEnvPrefix is what goes before MASH_ENDPOINT on the Next line, each part only when a later session in a plain shell
 // would not get the same setting: "MASH_CONFIG_DIR=<dir> " when dir is not the folder mash uses with no --config-dir and
-// no MASH_CONFIG_DIR, and "MASH_SERVER=<list> " and "MASH_CA=<path> " when the --server or --ca flag gave the value
-// (an environment variable or config.json is there for the next command too). A relative CA path is made absolute.
+// no MASH_CONFIG_DIR, and "MASH_SERVER=<list, without user info> " and "MASH_CA=<path> " when the --server or --ca flag
+// gave the value (an environment variable or config.json is there for the next command too). A relative CA path is made
+// absolute. MASH_SERVER is left out when natsauth.MalformedUserinfo: what is left after masking is not the whole list.
 func nextEnvPrefix(cfg config.Config, env func(string) string) string {
 	var b strings.Builder
 	if dir := cfg.Dir; dir != "" {
@@ -778,8 +999,9 @@ func nextEnvPrefix(cfg config.Config, env func(string) string) string {
 			b.WriteString("MASH_CONFIG_DIR=" + shellQuote(dir) + " ")
 		}
 	}
-	if cfg.Source["servers"] == "flag:--server" && cfg.URL != "" {
-		b.WriteString("MASH_SERVER=" + shellQuote(cfg.URL) + " ")
+	if cfg.Source["servers"] == "flag:--server" && cfg.URL != "" && !natsauth.MalformedUserinfo(cfg.URL) {
+		server := strings.Replace(config.RedactURL(cfg.URL), "***@", "", 1) // the address only: never the user info
+		b.WriteString("MASH_SERVER=" + shellQuote(server) + " ")
 	}
 	if cfg.Source["ca"] == "flag:--ca" && cfg.TLSCA != "" {
 		ca := cfg.TLSCA

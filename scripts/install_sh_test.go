@@ -85,6 +85,12 @@ func fakeRelease(t *testing.T) (dir, mashName, ctlName string) {
 func fakeReleaseVersions(t *testing.T, mashVersion, ctlVersion string) (dir, mashName, ctlName string) {
 	t.Helper()
 	goos, goarch := hostPlatform(t)
+	return fakeReleaseFor(t, goos, goarch, mashVersion, ctlVersion)
+}
+
+// fakeReleaseFor is fakeReleaseVersions for a named platform, whatever the host is.
+func fakeReleaseFor(t *testing.T, goos, goarch, mashVersion, ctlVersion string) (dir, mashName, ctlName string) {
+	t.Helper()
 	dir = t.TempDir()
 	mashName = "mash-" + goos + "-" + goarch
 	ctlName = "mashctl-" + goos + "-" + goarch
@@ -350,6 +356,59 @@ func TestInstallSh_refusesAnUnsupportedPlatform(t *testing.T) {
 	r = runInstall(t, rel, tools)
 	if r.err == nil || !strings.Contains(r.out, "linux/riscv64 is not a platform mash is built for") {
 		t.Errorf("want the refusal for riscv64, got err=%v\n%s", r.err, r.out)
+	}
+}
+
+func TestInstallSh_refusesAnIntelMac(t *testing.T) {
+	rel, _, _ := fakeRelease(t)
+	tools := installTools(t, map[string]string{"uname": "case \"$1\" in -s) echo Darwin;; -m) echo x86_64;; esac\n"})
+	r := runInstall(t, rel, tools)
+	if r.err == nil || !strings.Contains(r.out, "Intel Macs are not supported from 0.6.5. Build mash from source:") {
+		t.Errorf("want the Intel Mac refusal, got err=%v\n%s", r.err, r.out)
+	}
+	if strings.Contains(r.out, "is not a platform mash is built for") {
+		t.Errorf("the Intel Mac refusal must be the plain one:\n%s", r.out)
+	}
+	assertNothingInstalled(t, r.dest)
+}
+
+func TestInstallSh_intelMacMessageFollowsMashRepo(t *testing.T) {
+	rel, _, _ := fakeRelease(t)
+	tools := installTools(t, map[string]string{"uname": "case \"$1\" in -s) echo Darwin;; -m) echo x86_64;; esac\n"})
+	r := runInstall(t, rel, tools, "MASH_REPO=someone/fork")
+	if r.err == nil || !strings.Contains(r.out, "https://github.com/someone/fork/blob/main/docs/install.md#verify-what-you-download") {
+		t.Errorf("want the source-build link to follow MASH_REPO, got err=%v\n%s", r.err, r.out)
+	}
+	if strings.Contains(r.out, "bogworks/mash") {
+		t.Errorf("the link must not name the default repository:\n%s", r.out)
+	}
+}
+
+func TestInstallSh_rosettaShellIsAppleSilicon(t *testing.T) {
+	// a darwin-arm64 release on every host, so the arm64 asset is the only one that can install
+	rel, _, _ := fakeReleaseFor(t, "darwin", "arm64", fakeMashVersion, fakeCtlVersion)
+	uname := "case \"$1\" in -s) echo Darwin;; -m) echo x86_64;; esac\n"
+	// Rosetta: sysctl prints 1, so the machine is arm64 and is not refused as an Intel Mac.
+	tools := installTools(t, map[string]string{"uname": uname, "sysctl": "echo 1\n"})
+	r := runInstall(t, rel, tools)
+	if strings.Contains(r.out, "Intel Macs are not supported") || strings.Contains(r.out, "is not a platform mash is built for") {
+		t.Errorf("a Rosetta shell on Apple silicon must take the arm64 path:\n%s", r.out)
+	}
+	if r.err != nil {
+		t.Fatalf("a Rosetta shell on Apple silicon must install the darwin-arm64 build, got err=%v\n%s", r.err, r.out)
+	}
+	for _, n := range []string{"mash", "mashctl", "mash-mail"} {
+		if _, err := os.Stat(filepath.Join(r.dest, n)); err != nil {
+			t.Errorf("%s not installed: %v", n, err)
+		}
+	}
+	// Not translated (0) or sysctl failing: an Intel Mac, refused.
+	for _, body := range []string{"echo 0\n", "exit 1\n"} {
+		tools = installTools(t, map[string]string{"uname": uname, "sysctl": body})
+		r = runInstall(t, rel, tools)
+		if r.err == nil || !strings.Contains(r.out, "Intel Macs are not supported from 0.6.5.") {
+			t.Errorf("sysctl %q: want the Intel Mac refusal, got err=%v\n%s", body, r.err, r.out)
+		}
 	}
 }
 

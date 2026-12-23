@@ -12,6 +12,7 @@ import (
 
 	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/echo"
 	"github.com/bogworks/mash/internal/features"
 	"github.com/bogworks/mash/internal/policycheck"
 )
@@ -106,7 +107,7 @@ func runPolicy(args []string, g cliframe.Global, env func(string) string, lookup
 	if len(args) == 0 || args[0] != "check" {
 		msg := "policy takes a command: check, plan, apply, show or explain"
 		if len(args) > 0 {
-			msg = fmt.Sprintf("unknown policy command %q; the commands are check, plan, apply, show, explain", config.Clean(args[0]))
+			msg = fmt.Sprintf("unknown policy command %s; the commands are check, plan, apply, show, explain", echo.Quote(args[0]))
 		}
 		return cliframe.Report(stdout, stderr, cliframe.Usagef("%s", msg).WithHint("mashctl policy check FILE"), jsonOut)
 	}
@@ -158,19 +159,19 @@ func runPolicyCheck(args []string, g cliframe.Global, env func(string) string, l
 		if errors.As(err, &pe) {
 			err = pe.Err
 		}
-		return cliframe.Report(stdout, stderr, cliframe.Failf("cannot read %s: %s", config.Clean(file), err), jsonOut)
+		return cliframe.Report(stdout, stderr, cliframe.Failf("cannot read %s: %s", echo.Path(config.Clean(file)), echo.PathError(file, err)), jsonOut)
 	}
 	cfg, err := loadConfig(env, lookup) // only the owner is wanted, but a configuration that does not load is refused: no owner would pass any file
 	if err != nil {
 		return cliframe.Report(stdout, stderr, err, jsonOut)
 	}
-	res := policycheck.Check(src, policycheck.Options{File: file, Owner: cfg.Owner})
+	res := policycheck.Check(src, policycheck.Options{File: echo.Path(file), Owner: cfg.Owner})
 	code := 0
 	if !res.Valid() {
 		code = 1
 	}
 	if jsonOut {
-		out := policyCheckJSON{File: file, Valid: res.Valid(), Errors: res.Errors, Warnings: res.Warnings, Diagnostics: []policycheck.Diag{}}
+		out := policyCheckJSON{File: echo.Path(file), Valid: res.Valid(), Errors: res.Errors, Warnings: res.Warnings, Diagnostics: []policycheck.Diag{}}
 		for _, d := range res.Diags {
 			if d.Severity != policycheck.Info || detail {
 				out.Diagnostics = append(out.Diagnostics, d)
