@@ -714,10 +714,12 @@ func (v *applyView) finishedElsewhere(inForce uint64) int {
 
 // finishJSON is the --json answer of apply --finish --dry-run: the plan the engine gave, and nothing was pushed.
 type finishJSON struct {
-	Outcome string        `json:"outcome"`
-	DryRun  bool          `json:"dry_run"`
-	Changed bool          `json:"changed"`
-	Plan    *listset.Plan `json:"plan"`
+	Outcome  string        `json:"outcome"`
+	DryRun   bool          `json:"dry_run"`
+	Changed  bool          `json:"changed"`
+	Plan     *listset.Plan `json:"plan"`
+	Warnings []string      `json:"warnings"`
+	Unbound  []string      `json:"unbound,omitempty"`
 }
 
 // runPolicyFinish is `mashctl policy apply --finish [--dry-run]`: it has the engine finish the pending generation
@@ -749,7 +751,12 @@ func runPolicyFinish(dry bool, g cliframe.Global, env func(string) string, looku
 			fmt.Fprint(stdout, policydoc.RenderPlan(policydoc.DiffPlan{Plan: p, SizeLimits: policydoc.SizeLimitsDefault}))
 		}
 	}})
-	v := &applyView{jsonOut: jsonOut, finish: true, warnings: []string{}, keyFile: operatorKeyFile(cfg, env), global: g, dry: dry, stdout: stdout, stderr: stderr}
+	// Read after the engine: a finished generation is then on every server.
+	warnLines, warnings, unbound := finishUnbound(env, lookup, g.Detail)
+	for _, l := range warnLines {
+		fmt.Fprintln(stderr, l)
+	}
+	v := &applyView{jsonOut: jsonOut, finish: true, warnings: append([]string{}, warnings...), unbound: unbound, keyFile: operatorKeyFile(cfg, env), global: g, dry: dry, stdout: stdout, stderr: stderr}
 	if st.Generation > 0 {
 		// The engine finishes the pending generation as the successor of the one in force (it expects Generation-1).
 		v.was = st.Generation - 1
@@ -764,7 +771,7 @@ func runPolicyFinish(dry bool, g cliframe.Global, env func(string) string, looku
 			[]string{"apply the file that made it: mashctl policy apply FILE"})
 	}
 	if ferr == nil && st.State == policyapply.StateDryRun && jsonOut {
-		writeJSON(stdout, finishJSON{Outcome: outcomeDryRun, DryRun: true, Plan: plan})
+		writeJSON(stdout, finishJSON{Outcome: outcomeDryRun, DryRun: true, Plan: plan, Warnings: v.warnings, Unbound: v.unbound})
 		return 0
 	}
 	return v.outcome(st, ferr, &applyRun{}, nil, nil)

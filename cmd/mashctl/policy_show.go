@@ -430,7 +430,10 @@ func runPolicyShow(args []string, g cliframe.Global, env func(string) string, lo
 		warns = append(warns, "warning: the servers were not asked and the ledger records no server generations, so none are shown; this does not say the policy is not in force")
 	}
 	if h := res.Header.InForceGeneration; h > 0 {
-		ub, uerr := engine.Unbound(st.ctx, newUnboundSource(st), cfg.Owner)
+		ub, bad, uerr := engine.Unbound(st.ctx, newUnboundSource(st), cfg.Owner)
+		for _, b := range bad {
+			warns = append(warns, cliframe.Fold("warning: "+badRecordText(b)))
+		}
 		if uerr != nil {
 			v.UnboundError = config.Clean(uerr.Error())
 			warns = append(warns, unboundCouldNotLine(unboundCouldNot(uerr)))

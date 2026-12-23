@@ -13,6 +13,7 @@ import (
 
 type fakeEndpoints struct {
 	recs    []store.Record
+	bad     []admin.BadRecord
 	issued  []store.Issued
 	revs    map[string]int64
 	err     error
@@ -24,7 +25,7 @@ type fakeEndpoints struct {
 
 func (f *fakeEndpoints) List(context.Context) ([]store.Record, []admin.BadRecord, error) {
 	f.lists++
-	return f.recs, nil, f.err
+	return f.recs, f.bad, f.err
 }
 
 func (f *fakeEndpoints) Issued(context.Context) ([]store.Issued, bool, error) {
@@ -68,7 +69,7 @@ func TestUnbound(t *testing.T) {
 			{PublicKey: "Ur", IssuedAt: issuedAt},
 			{PublicKey: "Ue", IssuedAt: issuedAt},
 			{PublicKey: "Uk", IssuedAt: issuedAt, Generation: 3},
-			{PublicKey: "Uq", IssuedAt: issuedAt, Generation: 3, RevokedAt: "2026-03-01T00:00:00Z"},
+			{PublicKey: "Uq", IssuedAt: issuedAt, RevokedAt: "2026-03-01T00:00:00Z"},
 			{PublicKey: "Ul", IssuedAt: issuedAt},
 			{PublicKey: "Uo"},
 		},
@@ -80,7 +81,7 @@ func TestUnbound(t *testing.T) {
 			"Ul": issuedUnix - 50,
 		},
 	}
-	got, err := Unbound(context.Background(), f, "o")
+	got, _, err := Unbound(context.Background(), f, "o")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +98,7 @@ func TestUnbound(t *testing.T) {
 func TestUnboundTaggedNotYetRevokedIsNamed(t *testing.T) {
 	f := &fakeEndpoints{recs: []store.Record{ep("o", "a", "Ua")},
 		issued: []store.Issued{{PublicKey: "Ua", IssuedAt: issuedAt, Tags: []string{store.IssuedTagResigned}}}}
-	got, err := Unbound(context.Background(), f, "o")
+	got, _, err := Unbound(context.Background(), f, "o")
 	if err != nil || !reflect.DeepEqual(got, []string{"o.g.a"}) {
 		t.Fatalf("got %v, %v; want o.g.a", got, err)
 	}
@@ -107,7 +108,7 @@ func TestUnboundTaggedAfterStep4IsBound(t *testing.T) {
 	f := &fakeEndpoints{recs: []store.Record{ep("o", "a", "Ua")},
 		issued: []store.Issued{{PublicKey: "Ua", IssuedAt: issuedAt, Tags: []string{store.IssuedTagResigned}}},
 		revs:   map[string]int64{"Ua": issuedUnix - 1}}
-	got, err := Unbound(context.Background(), f, "o")
+	got, _, err := Unbound(context.Background(), f, "o")
 	if err != nil || len(got) != 0 {
 		t.Fatalf("got %v, %v; want none", got, err)
 	}
@@ -115,7 +116,7 @@ func TestUnboundTaggedAfterStep4IsBound(t *testing.T) {
 
 func TestUnboundRevocationError(t *testing.T) {
 	f := &fakeEndpoints{revErr: errors.New("no account record")}
-	if _, err := Unbound(context.Background(), f, "o"); err == nil {
+	if _, _, err := Unbound(context.Background(), f, "o"); err == nil {
 		t.Fatal("want the revocations error")
 	}
 }
@@ -126,7 +127,7 @@ func TestUnboundNoneWhenAllBound(t *testing.T) {
 		issued: []store.Issued{{PublicKey: "Ua", Generation: 1}, {PublicKey: "Ub", IssuedAt: issuedAt, Tags: []string{store.IssuedTagResigned}}},
 		revs:   map[string]int64{"Ub": issuedUnix - 1},
 	}
-	got, err := Unbound(context.Background(), f, "o")
+	got, _, err := Unbound(context.Background(), f, "o")
 	if err != nil || len(got) != 0 {
 		t.Fatalf("got %v, %v; want none", got, err)
 	}
@@ -134,7 +135,41 @@ func TestUnboundNoneWhenAllBound(t *testing.T) {
 
 func TestUnboundListError(t *testing.T) {
 	f := &fakeEndpoints{err: errors.New("down")}
-	if _, err := Unbound(context.Background(), f, "o"); err == nil {
+	if _, _, err := Unbound(context.Background(), f, "o"); err == nil {
 		t.Fatal("want the list error")
+	}
+}
+
+// A migration is finished only by a revocation that reaches the issue time minus one second: an older one is from an
+// earlier reissue of the key.
+func TestUnboundOlderRevocationDoesNotFinishMigration(t *testing.T) {
+	for _, c := range []struct {
+		name, at string
+		rev      int64
+		want     []string
+	}{
+		{"two seconds before", issuedAt, issuedUnix - 2, []string{"o.g.a"}},
+		{"long before", issuedAt, issuedUnix - 3600, []string{"o.g.a"}},
+		{"no issue time", "", issuedUnix, []string{"o.g.a"}},
+		{"one second before", issuedAt, issuedUnix - 1, nil},
+	} {
+		f := &fakeEndpoints{recs: []store.Record{ep("o", "a", "Ua")},
+			issued: []store.Issued{{PublicKey: "Ua", IssuedAt: c.at, Tags: []string{store.IssuedTagResigned}}},
+			revs:   map[string]int64{"Ua": c.rev}}
+		got, _, err := Unbound(context.Background(), f, "o")
+		if err != nil || !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: got %v, %v; want %v", c.name, got, err, c.want)
+		}
+	}
+}
+
+func TestUnboundReturnsUnreadableRecords(t *testing.T) {
+	bad := []admin.BadRecord{{Key: "o.g.broken", Error: "not JSON"}}
+	for _, revErr := range []error{nil, errors.New("no account record")} {
+		f := &fakeEndpoints{bad: bad, revErr: revErr}
+		_, got, err := Unbound(context.Background(), f, "o")
+		if !errors.Is(err, revErr) || !reflect.DeepEqual(got, bad) {
+			t.Errorf("got %v, %v; want %v, %v", got, err, bad, revErr)
+		}
 	}
 }
