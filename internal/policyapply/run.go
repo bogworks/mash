@@ -737,6 +737,10 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 	frozen := cloneCompiled(compiled)
 	signCopy := cloneCompiled(frozen)
 	tok, err := in.Signer.Sign(rec, signCopy)
+	var over *listset.OverCapError
+	if errors.As(err, &over) {
+		return Status{}, fmt.Errorf("%w: %d bytes, limit %d", ErrAccountJWTTooLarge, over.Bytes, policy.AccountJWTLimit)
+	}
 	if err != nil {
 		return Status{}, fmt.Errorf("sign generation %d: %w", rec.Generation, err)
 	}

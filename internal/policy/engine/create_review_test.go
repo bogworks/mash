@@ -143,20 +143,22 @@ func TestCreateEndpointKeepsAnUnlistedEndpointInForce(t *testing.T) {
 	}
 }
 
-// A record over the JWT decoder's own 1 MiB cap is refused as a full account, not as one that does not decode.
+// A record over the JWT library's own 1 MiB cap cannot be encoded: the signing's refusal reaches the caller as a full
+// account, with the size the record would have had.
 func TestCreateEndpointOverTheDecoderCapIsASizeRefusal(t *testing.T) {
 	w := newCreateWorld(t, true)
 	ac := jwt.NewAccountClaims(w.acct)
 	ac.Tags.Add(strings.Repeat("x", jwt.MaxTokenSize))
-	tok, err := ac.Encode(w.op)
-	if err != nil {
-		t.Fatal(err)
+	_, err := listset.SignAccount(ac, w.op)
+	var over *listset.OverCapError
+	if !errors.As(err, &over) {
+		t.Fatalf("signing an over-cap account: %v", err)
 	}
-	w.adder.tok, w.adder.done = tok, false
+	w.adder.err, w.adder.done = over, false
 	_, err = createEndpoint(context.Background(), w.d, "acme.dev.c", w.rec.Generation, nil)
 	var se *CreateSizeError
-	if !errors.As(err, &se) || se.Bytes != len(tok) || w.cl.pushes != 0 {
-		t.Fatalf("pushes %d, err = %.200v", w.cl.pushes, err)
+	if !errors.As(err, &se) || se.Bytes != over.Bytes || se.Bytes <= jwt.MaxTokenSize || len(se.Problems) != 1 || w.cl.pushes != 0 {
+		t.Fatalf("pushes %d, err = %.300v", w.cl.pushes, err)
 	}
 }
 
