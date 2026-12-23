@@ -278,19 +278,7 @@ func TestEndpointDeleteOfADamagedRecordWithAHiddenKey(t *testing.T) {
 func TestEndpointDeleteAgainAfterTheRecordWasDamaged(t *testing.T) {
 	d := newDamageWorld(t)
 	d.dropCreds()
-	cfg, env := d.config()
-	ctx, cancel := context.WithCancel(d.ctx)
-	stopped := d.adm.WithRevoker(func(ctx context.Context, u string) error {
-		_, err := revokeUserKeys(ctx, cfg, env, serverCount(cfg), []string{u}, io.Discard, nil)
-		cancel()
-		return err
-	})
-	if err := stopped.DeprovisionIfUser(ctx, d.addr, d.key); err == nil {
-		t.Fatal("the removal did not stop")
-	}
-	if s, err := d.adm.RetireState(d.ctx, d.addr); err != nil || s != store.RetiredPending {
-		t.Fatalf("the retired name: %q %v", s, err)
-	}
+	d.stopAfterRevocation()
 	d.flood(d.key)
 	d.damage()
 	d.do("endpoint", "delete", "acme.demo.bad", "--yes")
@@ -371,4 +359,45 @@ func TestEndpointDeleteFinishesAPendingRemoval(t *testing.T) {
 	if !revokedNow(d, d.key) {
 		t.Error("the account does not cancel the key")
 	}
+}
+
+// stopAfterRevocation is a removal that stops once the key is cancelled.
+func (d *damageWorld) stopAfterRevocation() {
+	d.t.Helper()
+	cfg, env := d.config()
+	ctx, cancel := context.WithCancel(d.ctx)
+	stopped := d.adm.WithRevoker(func(ctx context.Context, u string) error {
+		_, err := revokeUserKeys(ctx, cfg, env, serverCount(cfg), []string{u}, io.Discard, nil)
+		defer cancel()
+		if err == nil {
+			err = d.adm.MarkRevoked(d.ctx, u, time.Now())
+		}
+		return err
+	})
+	if err := stopped.DeprovisionIfUser(ctx, d.addr, d.key); err == nil {
+		d.t.Fatal("the removal did not stop")
+	}
+	if s, err := d.adm.RetireState(d.ctx, d.addr); err != nil || s != store.RetiredPending {
+		d.t.Fatalf("the retired name: %q %v", s, err)
+	}
+}
+
+// The entry that says a key is cancelled can be the one that fills its history. That does not stop the next run.
+func TestEndpointDeleteAgainWithAFullHistory(t *testing.T) {
+	d := newDamageWorld(t)
+	rec, _, err := d.adm.IssuedByKey(d.ctx, d.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range store.IssuedHistory - 2 {
+		if err := d.adm.RecordIssued(d.ctx, rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d.stopAfterRevocation()
+	if h, _, err := d.adm.IssuedHistoryByKey(d.ctx, d.key); err != nil || !h.Truncated {
+		t.Fatalf("the history is not full: %+v %v", h, err)
+	}
+	d.do("endpoint", "delete", "acme.demo.bad", "--yes")
+	d.gone(d.key)
 }

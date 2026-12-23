@@ -138,12 +138,15 @@ func revokeChecked(ctx context.Context, adm *admin.Admin, cfg config.Config, env
 	at := retireRevokeNow() // one reading: the checks and the revocation use the same time
 	// The issue record is read first: a key whose recorded history is future-dated, or cannot be shown to be
 	// complete, refuses the removal.
-	targets := make([]ctl.RevokeTarget, len(users))
-	for i, u := range users {
-		targets[i] = ctl.RevokeTarget{Name: name, Key: u}
-	}
-	if err := ctl.CheckNotFutureIssued(ctx, adm, targets, at, stderr); err != nil {
-		return err, nil
+	for _, u := range users {
+		err := ctl.CheckNotFutureIssued(ctx, adm, []ctl.RevokeTarget{{Name: name, Key: u}}, at, stderr)
+		var cut *ctl.HistoryCutError
+		if errors.As(err, &cut) && alreadyCancelled(ctx, cfg, env, servers, u, cut.Max) {
+			err = nil // by an earlier run, whose own entry filled the history
+		}
+		if err != nil {
+			return err, nil
+		}
 	}
 	// The creds file is an optional source of a user's JWT. A JWT dated after the revocation time, or a creds file
 	// that exists but cannot be checked, refuses.

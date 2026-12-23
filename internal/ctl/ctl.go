@@ -308,6 +308,17 @@ type RevokeTarget struct {
 	Name, Key string
 }
 
+// HistoryCutError is CheckNotFutureIssued's refusal of a key whose oldest issue times may be gone. Max is the latest it
+// has.
+type HistoryCutError struct {
+	who string
+	Max time.Time
+}
+
+func (e *HistoryCutError) Error() string {
+	return fmt.Sprintf("%s: the key has been re-recorded %d times or more; its oldest issue times are no longer kept; cannot show that no earlier credential is dated in the future; run again once this machine's clock is known to be right and the revocation time is well past the newest recorded issue time (%s), or fix the clock; nothing was changed", e.who, store.IssuedHistory, e.Max.Format(time.RFC3339))
+}
+
 // CheckNotFutureIssued refuses a revocation at time at when the issue record shows a user's JWT issued after at: NATS
 // honours a revocation only for JWTs issued at or before it, so that JWT would stay valid. It looks at every issue
 // time the record retains of the key, not only the latest: a reissue that keeps the key writes a new revision with a
@@ -353,7 +364,7 @@ func CheckNotFutureIssued(ctx context.Context, a *madmin.Admin, targets []Revoke
 			return fmt.Errorf("%s: an earlier credential of this key was dated in the future (%s): the revocation would not cover it; wait until the revocation time is past that time, or fix this machine's clock (or the machine that minted it), and run again; nothing was changed", who, times.Max.Format(time.RFC3339))
 		}
 		if times.Truncated && !times.Covered {
-			return fmt.Errorf("%s: the key has been re-recorded %d times or more; its oldest issue times are no longer kept; cannot show that no earlier credential is dated in the future; run again once this machine's clock is known to be right and the revocation time is well past the newest recorded issue time (%s), or fix the clock; nothing was changed", who, store.IssuedHistory, times.Max.Format(time.RFC3339))
+			return &HistoryCutError{who: who, Max: times.Max}
 		}
 	}
 	return nil
