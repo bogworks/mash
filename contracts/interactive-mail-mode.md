@@ -217,7 +217,7 @@ One local NATS and `mash-mail` alone, endpoint `acme.dev.alice`, nothing above m
 - Dates, work and waiting. Waiting: Randy's ratification of r3. Work: about two and a half days from ratification (r2 was
   two; the arrival path, the lease refusal and the longer E2E add half a day). Merged by Fri 11 Dec only if ratified by
   Thu 10 Dec midday, else Sat 12 Dec. The 0.6.4 candidate follows that evening or Saturday. It does not delay 0.6.3.
-- Mac, once merged: `go install github.com/bogworks/mash/cmd/mash-mail@main` (public repo; Go 1.27.4 per `go.mod`). It
+- Mac, once merged: `go install github.com/bogworks/mash/cmd/mash-mail@main` (public repo; Go 1.27.5 per `go.mod`). It
   needs no `mash` on the path, since it links the library, only the same config and credentials.
 - Accept if: AT-001 and E2E-001 pass and `mash` is unchanged. Reject if: it takes a live lease, or deletes, purges or
   acknowledges anything it has not announced.

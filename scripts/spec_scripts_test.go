@@ -130,6 +130,7 @@ func TestInstallSpecMatchesScript(t *testing.T) {
 	checkSpecAgainstScript(t, "install.json", "install.sh", map[string][]sub{
 		// the repository (MASH_REPO) and the tag vary with the release installed
 		"Verified":                        {{"bogworks/mash v0.5.9", "$REPO $tag"}},
+		"Intel Mac":                       {{"bogworks/mash", "$REPO"}},
 		"The tag's commit cannot be read": {{"bogworks/mash v0.5.9", "$REPO $tag"}},
 	})
 }

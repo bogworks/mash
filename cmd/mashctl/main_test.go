@@ -59,7 +59,7 @@ func TestMashctlVerbs(t *testing.T) {
 
 func TestMashctlUsageAndErrors(t *testing.T) {
 	e := testenv.Start(t)
-	if out, errb, code := ctlRun(t, e); code != 2 || out != "" || !strings.Contains(errb, "mashctl init") || strings.Contains(errb, "mash admin") {
+	if out, errb, code := ctlRun(t, e); code != 2 || out != "" || errb != "error: mashctl needs a verb\nhint: mashctl --help\n" {
 		t.Fatalf("no args: %d %q %q", code, out, errb)
 	}
 	for _, h := range []string{"help", "-h", "--help"} {
@@ -70,12 +70,12 @@ func TestMashctlUsageAndErrors(t *testing.T) {
 	// the removed verbs are unknown commands, like any other
 	for _, verb := range []string{"provision", "deprovision", "list", "show", "set-meta", "label", "unlabel", "suspend", "resume", "suspended", "permissions", "inbox"} {
 		for _, args := range [][]string{{verb}, {verb, "o.g.c"}, {verb, "--help"}} {
-			if out, errb, code := ctlRun(t, e, args...); code != 2 || out != "" || errb != "error: unknown command \""+verb+"\"\n" {
+			if out, errb, code := ctlRun(t, e, args...); code != 2 || out != "" || errb != "error: unknown command \""+verb+"\"\nhint: mashctl --help\n" {
 				t.Errorf("%v: %d %q %q", args, code, out, errb)
 			}
 		}
 	}
-	if out, errb, code := ctlRun(t, e, "frob"); code != 2 || out != "" || errb != "error: unknown command \"frob\"\n" {
+	if out, errb, code := ctlRun(t, e, "frob"); code != 2 || out != "" || errb != "error: unknown command \"frob\"\nhint: mashctl --help\n" {
 		t.Fatalf("unknown: %d %q %q", code, out, errb)
 	}
 	if out, _, code := ctlRun(t, e, "version"); code != 0 || !regexp.MustCompile(`^mashctl v\S+( \(\S+\))?\n$`).MatchString(out) {
@@ -122,8 +122,8 @@ func TestMashctlAddressOnly(t *testing.T) {
 }
 
 // A global option stands before the verb, as it does for mash: `mashctl --json status` is `mashctl status --json`.
-// An unknown flag is an unknown flag wherever it stands, never an unknown command; neither error carries a hint
-// (ADR 0168), and a flag's value is never echoed.
+// An unknown flag is an unknown flag wherever it stands, never an unknown command; the hint is the help of the verb
+// (ADR 0242), and a flag's value is never echoed.
 func TestMashctlGlobalOptionsBeforeVerb(t *testing.T) {
 	e := testenv.Start(t)
 	after, aerr, acode := ctlRun(t, e, "status", "--json")
@@ -131,19 +131,19 @@ func TestMashctlGlobalOptionsBeforeVerb(t *testing.T) {
 	if acode != bcode || after != before || aerr != berr || !strings.HasPrefix(before, "{") {
 		t.Fatalf("--json before the verb: %d %q %q; after: %d %q %q", bcode, before, berr, acode, after, aerr)
 	}
-	if out, errb, code := ctlRun(t, e, "--verbose", "status"); code != 2 || out != "" || errb != "error: unknown flag --verbose\n" {
+	if out, errb, code := ctlRun(t, e, "--verbose", "status"); code != 2 || out != "" || errb != "error: unknown flag --verbose\nhint: mashctl status --help\n" {
 		t.Errorf("unknown flag before the verb: %d %q %q", code, out, errb)
 	}
-	if out, errb, code := ctlRun(t, e, "status", "--bogus"); code != 2 || out != "" || errb != "error: unknown flag --bogus\n" {
+	if out, errb, code := ctlRun(t, e, "status", "--bogus"); code != 2 || out != "" || errb != "error: unknown flag --bogus\nhint: mashctl status --help\n" {
 		t.Errorf("unknown flag after the verb: %d %q %q", code, out, errb)
 	}
-	if out, errb, code := ctlRun(t, e, "status", "--x=secret"); code != 2 || out != "" || errb != "error: unknown flag --x\n" {
+	if out, errb, code := ctlRun(t, e, "status", "--x=secret"); code != 2 || out != "" || errb != "error: unknown flag --x\nhint: mashctl status --help\n" {
 		t.Errorf("flag value echoed after the verb: %d %q %q", code, out, errb)
 	}
-	if out, errb, code := ctlRun(t, e, "nope"); code != 2 || out != "" || errb != "error: unknown command \"nope\"\n" {
+	if out, errb, code := ctlRun(t, e, "nope"); code != 2 || out != "" || errb != "error: unknown command \"nope\"\nhint: mashctl --help\n" {
 		t.Errorf("unknown command: %d %q %q", code, out, errb)
 	}
-	if out, errb, code := ctlRun(t, e, "--x=secret", "status"); code != 2 || out != "" || errb != "error: unknown flag --x\n" || strings.Contains(errb, "secret") {
+	if out, errb, code := ctlRun(t, e, "--x=secret", "status"); code != 2 || out != "" || errb != "error: unknown flag --x\nhint: mashctl status --help\n" || strings.Contains(errb, "secret") {
 		t.Errorf("flag value echoed: %d %q %q", code, out, errb)
 	}
 	if out, errb, code := ctlRun(t, e, "--version"); code != 0 || errb != "" || !strings.HasPrefix(out, "mashctl v") {

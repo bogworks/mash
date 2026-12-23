@@ -124,7 +124,7 @@ func TestServeFlagsShadowTheEnvironment(t *testing.T) {
 
 // serve takes no argument but --accept-unverified (and the global options): a wrong command line is a usage error.
 func TestServeRefusesUnknownArguments(t *testing.T) {
-	for args, want := range map[string]string{"--x": "error: unknown flag --x\n", "-q": "error: unknown flag -q\n"} {
+	for args, want := range map[string]string{"--x": "error: unknown flag --x\nhint: mash serve --help\n", "-q": "error: unknown flag -q\nhint: mash serve --help\n"} {
 		var out, errb bytes.Buffer
 		if code := run([]string{"serve", args}, func(string) string { return "" }, strings.NewReader(""), &out, &errb); code != 2 ||
 			!strings.HasPrefix(errb.String(), want) || out.Len() != 0 {
@@ -133,7 +133,7 @@ func TestServeRefusesUnknownArguments(t *testing.T) {
 	}
 	var out, errb bytes.Buffer
 	if code := run([]string{"serve", "stray"}, func(string) string { return "" }, strings.NewReader(""), &out, &errb); code != 2 ||
-		!strings.HasPrefix(errb.String(), "error: serve takes no argument stray") {
+		!strings.HasPrefix(errb.String(), "error: unexpected argument \"stray\"\nhint: mash serve --help\n") {
 		t.Errorf("serve stray: %d %q", code, errb.String())
 	}
 }

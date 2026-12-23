@@ -11,12 +11,12 @@ This walks through one machine running Claude Code sessions with mash. Provision
 
 ## 1. The binary
 
-Supported platforms: Linux and macOS (amd64, arm64), the release targets (`mash-`, `mashctl-` and `mash-mail-` for `{linux,darwin}-{amd64,arm64}`, each with a `.cdx.json`, next to `install.sh`, `mash-local-nats-setup.sh` and `SHA256SUMS`; see [release.md](release.md)). Native Windows is not supported: the spool lock and the hooks need Unix file locking and a POSIX shell. WSL 2 with the Linux binary is expected to work but has not been tested.
+Supported platforms: Linux (amd64, arm64) and macOS on Apple silicon (arm64), the release targets (`mash-`, `mashctl-` and `mash-mail-` for `linux-amd64`, `linux-arm64` and `darwin-arm64`, each with a `.cdx.json`, next to `install.sh`, `mash-local-nats-setup.sh` and `SHA256SUMS`; see [release.md](release.md)). Intel Macs are not supported from 0.6.5 ([ADR 0256](decisions/0256-intel-macs-are-not-supported-no-darwin-amd64-build-test-or-download.md)): there is no download, the installer and the plugin say so and stop, and mash is built from source, with `MASH_BIN` set to the result ([Build from source](#build-from-source)); releases up to 0.6.4 still have a darwin-amd64 download. Native Windows is not supported: the spool lock and the hooks need Unix file locking and a POSIX shell. WSL 2 with the Linux binary is expected to work but has not been tested.
 
 mash is one static Go binary, and `install.sh` is the install: it puts `mash`, `mashctl` and `mash-mail` on your machine, checked. **Install it first (below) until your plugin release is pinned**: the plugin fetches and verifies its own copy only once it carries a `mash.pins` file from a release (the post-release commit described next), and an unpinned plugin, which is what a checkout of the repository gives you, uses the `mash` on your `PATH` and does not start without one. With a pinned plugin there is nothing to install by hand: no `go install`, no `PATH` edit, no root.
 
 - A `SessionStart` hook prefetches the binary into the plugin's data directory (`${CLAUDE_PLUGIN_DATA}/bin`) on first use, so the MCP server starts without a download. The server launcher downloads it as a fallback.
-- Once pinned after a release (a post-release commit of `plugin/scripts/mash.pins`), the plugin carries a `mash.pins` file beside its launcher with the release version and the sha256 of each platform binary (linux and darwin, amd64 and arm64); without it the launcher is unpinned and uses `mash` from PATH. A download that does not match is refused and deleted, and the binary must report the pinned version before it is used. Pinning also bumps the plugin's version to `<version>-pin.1`, so installed plugins update and receive the pin. Updating the plugin updates the binary.
+- Once pinned after a release (a post-release commit of `plugin/scripts/mash.pins`), the plugin carries a `mash.pins` file beside its launcher with the release version and the sha256 of each platform binary (linux amd64, linux arm64 and darwin arm64; darwin amd64 up to 0.6.4); without it the launcher is unpinned and uses `mash` from PATH. A download that does not match is refused and deleted, and the binary must report the pinned version before it is used. Pinning also bumps the plugin's version to `<version>-pin.1`, so installed plugins update and receive the pin. Updating the plugin updates the binary.
 - Resolution order: `$MASH_BIN` (an explicit override), the downloaded copy for the pinned version, then (pinned) a fresh download of it, falling back to `mash` on the `PATH` only if that download fails, so an older install on the `PATH` never overrides the pin. Hooks never wait more than a few seconds for a download (a 5 s budget, then `PATH`, and no retry for 5 minutes after a failure). An unpinned plugin uses `mash` on the `PATH` only and never downloads.
 - Verification (provisional): the environment variable `MASH_PLUGIN_REQUIRE_VERIFIED` decides whether the launcher may ever run a binary it has not verified against `mash.pins`. It is off by default, which is today's behaviour: a failed pinned download falls back to `mash` on the `PATH` with a warning naming what failed, an unpinned plugin uses `mash` on the `PATH` with a warning naming the pins file, and a cached downloaded binary is used as it is, except that once per session (when the session's `__prefetch` step or `serve` starts, never in a hook) the launcher re-hashes it against `mash.pins`: a copy that does not match is moved aside to `mash-<version>.bad-<time>` in the same folder, and a fresh one is downloaded and verified. `mash doctor` shows a `launcher` row in a session the plugin started: `ok` with `the plugin runs its own mash, the release it was made for`, or `warn` with `the plugin could not use its own mash, so it runs the one on your PATH` when the fallback ran. When it is on (`1`, `true`, `yes` or `on`; `0`, `false`, `no` and `off` are off), the launcher exits 127, with what failed and how to turn the setting off on stderr, when the plugin is unpinned (no `mash.pins`, or one that is empty, unreadable or has no valid `version=` line), when the cached downloaded binary's sha256 does not match `mash.pins` (it is checked on every run, which costs a hash of the binary, and it is neither re-fetched nor replaced by `mash` on the `PATH`), and when the pinned binary cannot be fetched or fails verification (a failed download, a sha256 mismatch, no pinned sha256 for your platform, an unsupported OS or architecture, no hashing tool, a downloaded binary that does not run or reports the wrong version, or a hook skipping a download that failed recently). It never runs a `mash` from the `PATH`. When it is on, a hook therefore keeps refusing for 300 s (5 minutes) after a failed download; that is by design. Any other value, including an empty one, is treated as on, with a note naming it. mash only reads this concrete setting: mash has no profile that groups settings: you set each one. The variable's name, its source and the default are provisional and may change; the launcher reads the setting in one place. `$MASH_BIN` is an explicit operator choice, trusted as given and never verified, whether the setting is on or off, and a successful verified download and the prefetch are not affected.
 - The MCP server runs `${CLAUDE_PLUGIN_ROOT}/scripts/mash` directly, so the launcher needs its exec bit: git-based marketplace installs (`claude plugin marketplace add bogworks/mash`, then `claude plugin install mash@mash`) preserve the mode. The hooks run it as `sh ${CLAUDE_PLUGIN_ROOT}/scripts/mash`, which needs no exec bit.
@@ -33,11 +33,13 @@ bash install.sh
 
 On macOS use `shasum -a 256 -c -` instead of `sha256sum -c -`.
 
-It finds the machine's type (Linux or macOS, amd64 or arm64), downloads `mash`, `mashctl` and `mash-mail` from the same release together with that release's `SHA256SUMS`, checks each binary against it, and puts all three in `~/.local/bin` (`MASH_INSTALL_DIR` names another folder; `MASH_VERSION=v0.5.10` pins a release, and without it the script first looks up the latest release's tag and downloads from that tag; `MASH_REPO=owner/name` names another repository, default `bogworks/mash`, for the download, the tag lookup and the attestation check; `MASH_API_BASE` names where the tag's commit is looked up when gh cannot, default `https://api.github.com`; a `MASH_RELEASE_BASE` mirror needs `MASH_VERSION`). It prints one line for each, with the path it used, for example `Installed mash v0.5.10 (<commit>) in ~/.local/bin` (`mash-mail` has no version command: its line reads `Installed mash-mail from v0.5.10 in ~/.local/bin`, and before anything is put in place it is checked by its checksum and by running `mash-mail --help`), asks nothing and needs no `sudo`. If the folder is not on your `PATH` it says so in one line. A release older than the one that added `mash-mail` (for example `MASH_VERSION=v0.5.10`) has no `mash-mail` in its `SHA256SUMS`: the script then installs `mash` and `mashctl` only, ends with `This release has no mash-mail; installed mash and mashctl only.`, and leaves any `mash-mail` already in the folder as it is. A symbolic link to the folder is followed. It refuses a folder that belongs to another user, or that, or any folder above it, other users can write to (a root-owned sticky folder such as `/tmp` above it is fine), and on any failed check nothing is installed; all three binaries are staged before any is put in place. Ctrl-C, a closed terminal or a `kill` (SIGINT, SIGTERM, SIGHUP) while it swaps them in leaves all old or all new, never a mix; another signal, such as `kill -9` or SIGQUIT, can still split them in a very small window.
+It finds the machine's type (Linux or macOS, amd64 or arm64; on an Intel Mac it prints "Intel Macs are not supported from 0.6.5. Build mash from source" and exits non-zero), downloads `mash`, `mashctl` and `mash-mail` from the same release together with that release's `SHA256SUMS`, checks each binary against it, and puts all three in `~/.local/bin` (`MASH_INSTALL_DIR` names another folder; `MASH_VERSION=v0.5.10` pins a release, and without it the script first looks up the latest release's tag and downloads from that tag; `MASH_REPO=owner/name` names another repository, default `bogworks/mash`, for the download, the tag lookup and the attestation check; `MASH_API_BASE` names where the tag's commit is looked up when gh cannot, default `https://api.github.com`; a `MASH_RELEASE_BASE` mirror needs `MASH_VERSION`). It prints one line for each, with the path it used, for example `Installed mash v0.5.10 (<commit>) in ~/.local/bin` (`mash-mail` has no version command: its line reads `Installed mash-mail from v0.5.10 in ~/.local/bin`, and before anything is put in place it is checked by its checksum and by running `mash-mail --help`), asks nothing and needs no `sudo`. If the folder is not on your `PATH` it says so in one line. A release older than the one that added `mash-mail` (for example `MASH_VERSION=v0.5.10`) has no `mash-mail` in its `SHA256SUMS`: the script then installs `mash` and `mashctl` only, ends with `This release has no mash-mail; installed mash and mashctl only.`, and leaves any `mash-mail` already in the folder as it is. A symbolic link to the folder is followed. It refuses a folder that belongs to another user, or that, or any folder above it, other users can write to (a root-owned sticky folder such as `/tmp` above it is fine), and on any failed check nothing is installed; all three binaries are staged before any is put in place. Ctrl-C, a closed terminal or a `kill` (SIGINT, SIGTERM, SIGHUP) while it swaps them in leaves all old or all new, never a mix; another signal, such as `kill -9` or SIGQUIT, can still split them in a very small window.
 
 If you want a NATS server on this machine, `mash-local-nats-setup.sh` is the other script of the release; [by hand, step 3](guide/by-hand.md#3-make-a-server) uses it.
 
 ### Verify what you download
+
+On an Intel Mac there is nothing to download: go to [Build from source](#build-from-source).
 
 Every file of a release is covered by `SHA256SUMS`. `SHA256SUMS`, the binaries and the two scripts (`install.sh`, `mash-local-nats-setup.sh`) are also subjects of the release's build provenance attestation, which GitHub signs for the release's own workflow.
 
@@ -78,7 +80,26 @@ If `gh` is missing or older than 2.102.0, skip the `gh attestation verify` lines
 
 An agent does not pipe a download into a shell: the setup skill downloads each script, checks it against `SHA256SUMS`, shows you what it is about to run and runs it after a yes. Both scripts are also the repository's own `scripts/` files at the release commit, byte for byte; the release check compares them ([ADR 0150](decisions/0150-releases-carry-install-and-local-nats-setup-scripts-as-attested-assets.md)).
 
-To build from source instead, `go install github.com/bogworks/mash/cmd/mash@v0.5.10` and `go install github.com/bogworks/mash/cmd/mashctl@v0.5.10` need Go 1.27.4 or newer; the result is not the attested build. Use the tag of the release you want, not `@latest`.
+### Build from source
+
+You need Go 1.27.5 or newer. The result is not the attested build. Use the tag of the release you want, not `@latest`:
+
+```sh
+go install github.com/bogworks/mash/cmd/mash@v0.6.5
+go install github.com/bogworks/mash/cmd/mashctl@v0.6.5
+go install github.com/bogworks/mash/cmd/mash-mail@v0.6.5
+```
+
+Go puts the programs in `$(go env GOPATH)/bin`, usually `~/go/bin`, or in the folder `go env GOBIN` prints if it prints one.
+
+**On an Intel Mac, also set `MASH_BIN`.** From 0.6.5 the plugin does not start there without it, even with a working `mash` on your `PATH`. Set it to the full path of the `mash` you built, in the shell you start Claude Code from, so that the MCP server and the hooks both get it:
+
+```sh
+export MASH_BIN="$(go env GOPATH)/bin/mash"
+claude
+```
+
+Put the `export` line in your shell's startup file to keep it. The plugin runs the file `MASH_BIN` names as it is, downloads nothing and does not check it, so build again when you update the plugin. mash is not tested on Intel Macs. To stay on 0.6.4 there instead, do not update the plugin.
 
 ## 2. The plugin
 
@@ -114,7 +135,9 @@ Mail needs those hooks to run. They do not run with `disableAllHooks: true` in a
   MASH_ENDPOINT=alice.dev.design claude --name alice.dev.design --channels plugin:mash@mash
   ```
 
-- **Neither.** Start the session without a channel flag. Mail arrives at the next prompt or tool call and an idle session is not woken.
+- **A setup token supplied through `apiKeyHelper`.** If the session signs in with a token from `claude setup-token` that `apiKeyHelper` hands to Claude Code, the wake may not work, whichever flag you use: `mash serve` writes it, and Claude Code starts no turn. Observed on Claude Code 2.1.319 and 2.1.326 (not tested on 2.1.354); a session that also had a full claude.ai login underneath still woke. A Console API key was not tested ([known issue #2590](https://github.com/bogworks/mash/issues/2590)). Mail still arrives at the next prompt or tool call. `/status` in Claude Code shows which sign-in is active.
+
+- **No channel.** Start the session without a channel flag. Mail arrives at the next prompt or tool call and an idle session is not woken.
 
 `--name` puts the address in the prompt box and the terminal title, so you can tell who you are talking to; `/rename alice.dev.design` does the same for a session already open. The setup skill writes one command per agent with the right flags inside, so you type one word per session. Without a channel, hooks still deliver mail ([Hook delivery](operations.md)).
 
@@ -237,7 +260,7 @@ The CLI never takes the lease, so it works alongside the running session.
 | `nats-server` | 2.10.7 or newer (tested on 2.15), only where you run the server |
 | Claude Code | 2.1.312 or newer (older ones are not refused, but are not tested) |
 | `mash`, `mashctl` and the `mash` plugin | the same release (for example 0.5.9) |
-| Go, to build from source | 1.27.4 or newer |
+| Go, to build from source | 1.27.5 or newer |
 
 ## Uninstall
 

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -61,6 +62,7 @@ func TestNotSetUpEveryVerb(t *testing.T) {
 		{[]string{"endpoint", "create", a}, true},
 		{[]string{"endpoint", "create", a, "--out", "a.join"}, true},
 		{[]string{"endpoint", "reissue", a}, true},
+		{[]string{"endpoint", "renew", a}, true},
 		{[]string{"endpoint", "delete", a, "--yes"}, true},
 		{[]string{"endpoint", "set", a, "role=x"}, true},
 		{[]string{"endpoint", "unset", a, "role"}, true},
@@ -89,6 +91,30 @@ func TestNotSetUpEveryVerb(t *testing.T) {
 				t.Errorf("--json: %d %q %q", code, out, errb)
 			}
 		})
+	}
+}
+
+// An endpoint named by MASH_ENDPOINT on a machine with no server, no config folder and no HOME is not set up either:
+// the missing folder is not what the person is told.
+func TestNotSetUpNoHome(t *testing.T) {
+	env := map[string]string{"MASH_ENDPOINT": "acme.demo.alice"}
+	for _, c := range []struct {
+		args []string
+		note string
+	}{
+		{[]string{"status"}, ""},
+		{[]string{"endpoint", "list"}, ""},
+		{[]string{"endpoint", "create", "acme.demo.bob"}, "; nothing was changed"},
+		{[]string{"endpoint", "renew", "acme.demo.bob"}, "; nothing was changed"},
+	} {
+		out, errb, code := runIn(env, c.args...)
+		if want := notSetUpMsg + c.note + "\n" + setupHint + "\n"; out != "" || errb != want || code != 1 {
+			t.Errorf("%v: %d %q %q, want stderr %q", c.args, code, out, errb, want)
+		}
+	}
+	out, errb, code := runIn(env, "doctor")
+	if !strings.HasPrefix(out, "config     FAIL  mash is not set up here\n") || errb != setupHint+"\n" || code != 1 {
+		t.Errorf("doctor: %d %q %q", code, out, errb)
 	}
 }
 
@@ -132,9 +158,17 @@ func TestConfigWithoutServer(t *testing.T) {
 		}
 		within80(t, strings.Join(c.args, " "), errb)
 	}
-	_, errb, code := runIn(env, "status")
-	if errb != "error: no server is configured\nhint: "+setupFix+"\n" || code != 1 {
-		t.Errorf("status: %d %q", code, errb)
+	// status says the same as every other verb: there is no configured server it could have a word of its own for
+	out, errb, code := runIn(env, "status")
+	if out != "" || errb != line+"\nhint: mashctl doctor\n" || code != 1 {
+		t.Errorf("status: %d %q %q", code, out, errb)
+	}
+	within80(t, "status", errb)
+	out, errb, code = runIn(env, "status", "--json")
+	var j struct{ Error, Hint string }
+	if err := json.Unmarshal([]byte(out), &j); err != nil || errb != "" || code != 1 ||
+		j.Error != `no server is configured: set MASH_SERVER, or "servers" in config.json` || j.Hint != "mashctl doctor" {
+		t.Errorf("status --json: %d %q %q", code, out, errb)
 	}
 }
 
@@ -217,10 +251,19 @@ func TestCreateOtherOwnerLine(t *testing.T) {
 	if code != 0 || !strings.HasPrefix(out, "Reissued credentials for "+same.String()+"\n") {
 		t.Fatalf("reissue same owner: %d %q", code, out)
 	}
-	// --json is unchanged: the address and nothing about the default owner
-	out, _, code = h.run("endpoint", "create", "other.demo.fay", "--json")
-	if code != 0 || strings.Contains(out, "default") {
-		t.Fatalf("json: %d %q", code, out)
+	// --json is unchanged: the address and the same fields, nothing about the default owner
+	out, errb, code = h.run("endpoint", "create", "other.demo.fay", "--json")
+	var j map[string]any
+	if err := json.Unmarshal([]byte(out), &j); err != nil || code != 0 {
+		t.Fatalf("json: %d %v %q %q", code, err, out, errb)
+	}
+	var fields []string
+	for k := range j {
+		fields = append(fields, k)
+	}
+	sort.Strings(fields)
+	if got := strings.Join(fields, " "); got != "address creds dry_run installed_here join_file" || j["address"] != "other.demo.fay" {
+		t.Fatalf("json: fields %q, address %v: %q", got, j["address"], out)
 	}
 }
 
@@ -246,12 +289,27 @@ func TestOtherOwnerLineFolds(t *testing.T) {
 			"Created endpoint " + o32 + ".g.a\n  (owner " + o32 + ",\n  not your default " + d32 + ")"},
 		{"short", headNameOwner("Created endpoint", target("acme", "other.demo.dave")),
 			"Created endpoint other.demo.dave (owner other, not your default acme)"},
+		{"under a policy", policyHeadline(target("acme", "other.demo.dave"), "created other.demo.dave on 2 of 2 servers"),
+			"created other.demo.dave on 2 of 2 servers (owner other, not your default acme)"},
+		{"under a policy, own owner", policyHeadline(target("acme", "acme.demo.dave"), "created acme.demo.dave on 2 of 2 servers"),
+			"created acme.demo.dave on 2 of 2 servers"},
 	} {
 		if c.got != c.want {
 			t.Errorf("%s: got %q, want %q", c.name, c.got, c.want)
 		}
 		within80(t, c.name, c.got)
 	}
+}
+
+// policyHeadline is the first lines epPrint writes for a create under a policy whose headline is head.
+func policyHeadline(t epTarget, head string) string {
+	var out bytes.Buffer
+	epPrint(&out, "create", t, epResult{policy: &policyCreated{head: head}}, false, false)
+	lines := strings.Split(out.String(), "\n")
+	if strings.HasPrefix(lines[1], "  (owner ") {
+		return lines[0] + "\n" + lines[1]
+	}
+	return lines[0]
 }
 
 // A dry run names the owner too, for a create and for a reissue.

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -31,6 +32,7 @@ type fakeWorld struct {
 	notMarkedLatest error  // what VerifyLatest says
 	keyless         bool   // the tag is at or above the cutover: its tag is pushed by the minting service
 	downloadsErr    error  // what VerifyLatestDownloads says
+	macosErr        error  // what MacOSGate says
 }
 
 func newFake() *fakeWorld { return &fakeWorld{release: relNone, now: time.Unix(1000, 0)} }
@@ -50,6 +52,10 @@ func (f *fakeWorld) Release(tag string) (string, error) {
 func (f *fakeWorld) WorkflowFailed(tag string) (bool, error) {
 	f.calls = append(f.calls, "workflow")
 	return f.wfFailed, nil
+}
+func (f *fakeWorld) MacOSGate(tag, commit string) error {
+	f.calls = append(f.calls, "macos")
+	return f.macosErr
 }
 func (f *fakeWorld) PreTag() error { f.calls = append(f.calls, "pretag"); return f.preErr }
 func (f *fakeWorld) CreateTag(tag, x string) error {
@@ -822,5 +828,176 @@ func TestVerifyLatest_readOnly(t *testing.T) {
 	b, _ := os.ReadFile(log)
 	if strings.Contains(string(b), "edit") {
 		t.Errorf("verification wrote: %s", b)
+	}
+}
+
+func TestPublish_macOSGateHoldsThePublish(t *testing.T) {
+	t.Run("refused: exit 3, nothing published", func(t *testing.T) {
+		f := newFake()
+		f.tagAt, f.release = "abc", relDraft
+		f.macosErr = errors.New("refused: test (macos) ended \"failure\"")
+		err := run(f)
+		if err == nil || !strings.Contains(err.Error(), "test (macos)") {
+			t.Fatalf("err = %v, want the macOS refusal", err)
+		}
+		var g gateError
+		if errors.As(err, &g) {
+			t.Errorf("a refusal (exit 3) was reported as a failure (exit 4): %v", err)
+		}
+		for _, c := range f.calls {
+			if c == "publish" || c == "assets" {
+				t.Fatalf("went on after the macOS refusal: %v", f.calls)
+			}
+		}
+	})
+	t.Run("could not read the run: exit 4", func(t *testing.T) {
+		f := newFake()
+		f.tagAt, f.release = "abc", relDraft
+		f.macosErr = op(errors.New("gh: no network"))
+		var g gateError
+		if err := run(f); !errors.As(err, &g) {
+			t.Fatalf("err = %v, want a failure (exit 4)", err)
+		}
+	})
+	t.Run("success: publishes, the macOS check before the assets gate", func(t *testing.T) {
+		f := newFake()
+		f.tagAt, f.release = "abc", relDraft
+		if err := run(f); err != nil {
+			t.Fatal(err)
+		}
+		m, a := -1, -1
+		for i, c := range f.calls {
+			if c == "macos" && m < 0 {
+				m = i
+			}
+			if c == "assets" && a < 0 {
+				a = i
+			}
+		}
+		if m < 0 || a < 0 || m > a {
+			t.Errorf("macos at %d, assets at %d: %v", m, a, f.calls)
+		}
+	})
+}
+
+func TestMacOSJobRefusal(t *testing.T) {
+	const url = "https://github.com/bogworks/mash/actions/runs/77"
+	jobs := func(status, conclusion string) []byte {
+		return []byte(`{"jobs":[{"name":"build","status":"completed","conclusion":"success"},{"name":"test (macos)","status":"` + status + `","conclusion":"` + conclusion + `"}]}`)
+	}
+	cases := []struct {
+		name string
+		in   []byte
+		want string // "" passes
+	}{
+		{"success", jobs("completed", "success"), ""},
+		{"failure", jobs("completed", "failure"), `ended "failure"`},
+		{"cancelled", jobs("completed", "cancelled"), `ended "cancelled"`},
+		{"skipped", jobs("completed", "skipped"), `ended "skipped"`},
+		{"in progress", jobs("in_progress", ""), "still running"},
+		{"queued", jobs("queued", ""), "still running"},
+		{"missing", []byte(`{"jobs":[{"name":"build","status":"completed","conclusion":"success"}]}`), "no test (macos) job"},
+		{"no jobs", []byte(`{"jobs":[]}`), "no test (macos) job"},
+	}
+	for _, c := range cases {
+		err := macosJobRefusal(url, c.in)
+		if c.want == "" {
+			if err != nil {
+				t.Errorf("%s: %v", c.name, err)
+			}
+			continue
+		}
+		if err == nil || !strings.HasPrefix(err.Error(), "refused: ") || !strings.Contains(err.Error(), c.want) || !strings.Contains(err.Error(), url) {
+			t.Errorf("%s: err = %v, want a refusal with %q naming the run", c.name, err, c.want)
+		}
+		var g gateError
+		var oe opError
+		if errors.As(err, &g) || errors.As(err, &oe) {
+			t.Errorf("%s: a refusal must be exit 3, not a failure: %v", c.name, err)
+		}
+	}
+	var oe opError
+	if err := macosJobRefusal(url, []byte(`not json`)); !errors.As(err, &oe) {
+		t.Errorf("unreadable input: %v, want an operational failure", err)
+	}
+}
+
+func TestMacOSRunFor(t *testing.T) {
+	const c = "aaaa111"
+	cases := []struct {
+		name    string
+		json    string
+		wantErr string // "" none; "op" an op error; otherwise a refusal containing it
+		id      int64
+	}{
+		{"match", `[{"databaseId":7,"url":"https://x/7","headSha":"aaaa111"},{"databaseId":6,"url":"https://x/6","headSha":"bbbb"}]`, "", 7},
+		{"mismatch", `[{"databaseId":7,"url":"https://x/7","headSha":"bbbb222"}]`, "not the candidate " + c, 0},
+		{"empty", `[]`, "has no run", 0},
+		{"bad json", `{`, "op", 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			id, url, err := macosRunFor("v1", c, []byte(tc.json))
+			var g opError
+			isOp := errors.As(err, &g)
+			switch {
+			case tc.wantErr == "":
+				if err != nil || id != tc.id || url != "https://x/7" {
+					t.Fatalf("got %d %q %v", id, url, err)
+				}
+			case tc.wantErr == "op":
+				if !isOp {
+					t.Fatalf("want an op error, got %v", err)
+				}
+			default:
+				if err == nil || isOp || !strings.HasPrefix(err.Error(), "refused:") || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("want a refusal containing %q, got %v", tc.wantErr, err)
+				}
+			}
+		})
+	}
+}
+
+// A workflow_dispatch run on the tag skips test (macos) and is newer than the tag-push run: the gate reads the push run.
+func TestMacOSGate_aDispatchRunDoesNotHideThePushRun(t *testing.T) {
+	dir := t.TempDir()
+	script := `#!/bin/sh
+case "$1 $2" in
+  "run list") case "$*" in
+      *"--event push"*) echo '[{"databaseId":6,"url":"https://x/6","headSha":"aaaa111"}]' ;;
+      *) echo '[{"databaseId":7,"url":"https://x/7","headSha":"aaaa111"},{"databaseId":6,"url":"https://x/6","headSha":"aaaa111"}]' ;;
+    esac ;;
+  "run view") case "$3" in
+      6) echo '{"jobs":[{"name":"test (macos)","status":"completed","conclusion":"success"}]}' ;;
+      *) echo '{"jobs":[{"name":"test (macos)","status":"completed","conclusion":"skipped"}]}' ;;
+    esac ;;
+esac
+`
+	gh := filepath.Join(dir, "gh")
+	if err := os.WriteFile(gh, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := realWorld{ctx: context.Background(), o: Options{GH: gh, GHRepo: "bogworks/mash"}}
+	if err := r.MacOSGate("v1.2.3", "aaaa111"); err != nil {
+		t.Fatalf("the push run passed, but: %v", err)
+	}
+}
+
+// test (macos) may turn red while the publish checks run (a rerun): Publish reads it last, just before the release edit.
+func TestPublish_realWorldReadsMacOSAfterTheAttestationsJustBeforePublishing(t *testing.T) {
+	f := signedDraft(t)
+	f.listLatest()
+	write(t, f.ghDir(), "jobs.json", `{"jobs":[{"name":"test (macos)","status":"completed","conclusion":"failure"}]}`)
+	before := len(f.ghLog())
+	err := f.publish()
+	if err == nil || exitCode(err) != 3 || !strings.Contains(err.Error(), "test (macos)") {
+		t.Fatalf("err = %v (exit %d), want the macOS refusal", err, exitCode(err))
+	}
+	log := f.ghLog()[before:]
+	if strings.Contains(log, "release edit") {
+		t.Fatalf("published after the macOS check turned red:\n%s", log)
+	}
+	if a, m := strings.LastIndex(log, "attestation verify"), strings.Index(log, "run list"); a < 0 || m < a {
+		t.Errorf("want the run read after the last attestation check:\n%s", log)
 	}
 }

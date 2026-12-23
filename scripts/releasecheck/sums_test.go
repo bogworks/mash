@@ -636,13 +636,13 @@ func (f *fixture) noAttestation(t *testing.T, name string) {
 
 // The gate verifies build provenance of every binary with gh attestation verify, against the release repository.
 func TestAssets_verifiesAttestationOfEveryBinary(t *testing.T) {
-	t.Run("all twelve binaries and the three scripts verify", func(t *testing.T) {
+	t.Run("all nine binaries and the three scripts verify", func(t *testing.T) {
 		f := signedFixture(t, nil)
 		if err := checkAssets(context.Background(), f.o); err != nil {
 			t.Fatalf("a correct draft was refused: %v", err)
 		}
 		log := f.ghLog()
-		for _, n := range []string{"mash-linux-amd64", "mash-linux-arm64", "mash-darwin-amd64", "mash-darwin-arm64", "mashctl-linux-amd64", "mashctl-linux-arm64", "mashctl-darwin-amd64", "mashctl-darwin-arm64", "mash-mail-linux-amd64", "mash-mail-linux-arm64", "mash-mail-darwin-amd64", "mash-mail-darwin-arm64", "install.sh", "mash-local-nats-setup.sh", "mash-migrate-0.5.5.sh"} {
+		for _, n := range []string{"mash-linux-amd64", "mash-linux-arm64", "mash-darwin-arm64", "mashctl-linux-amd64", "mashctl-linux-arm64", "mashctl-darwin-arm64", "mash-mail-linux-amd64", "mash-mail-linux-arm64", "mash-mail-darwin-arm64", "install.sh", "mash-local-nats-setup.sh", "mash-migrate-0.5.5.sh"} {
 			if !strings.Contains(log, n+" -R "+f.o.GHRepo) || !strings.Contains(log, "attestation verify") {
 				t.Errorf("%s was not verified against %s:\n%s", n, f.o.GHRepo, log)
 			}
@@ -663,8 +663,8 @@ func TestAssets_verifiesAttestationOfEveryBinary(t *testing.T) {
 				}
 			}
 		}
-		if calls != 42 {
-			t.Errorf("%d gh attestation verify calls, want 42 (12 build provenance, 12 attached provenance bundles, 12 SBOM; and 3 build provenance and 3 attached bundles for the scripts, a release up to 0.5.9 having three)", calls)
+		if calls != 33 {
+			t.Errorf("%d gh attestation verify calls, want 33 (9 build provenance, 9 attached provenance bundles, 9 SBOM; and 3 build provenance and 3 attached bundles for the scripts, a release up to 0.5.9 having three)", calls)
 		}
 	})
 	t.Run("a mashctl binary without an attestation is refused naming it", func(t *testing.T) {
@@ -840,7 +840,7 @@ func TestAssets_verifiesSBOMAndBuildProvenanceOfEveryBinary(t *testing.T) {
 		f := signedFixture(t, nil)
 		var out []string
 		for _, ln := range strings.Split(strings.TrimSpace(string(sumsOfFixture(t, f))), "\n") {
-			if !strings.HasSuffix(ln, "  mash-darwin-amd64.cdx.json") {
+			if !strings.HasSuffix(ln, "  mash-darwin-arm64.cdx.json") {
 				out = append(out, ln)
 			}
 		}
@@ -976,19 +976,19 @@ func TestAssets_verifiesSBOMAndBuildProvenanceOfEveryBinary(t *testing.T) {
 	t.Run("the scripts are listed after the binaries and before the SBOMs", func(t *testing.T) {
 		f := signedFixture(t, nil)
 		lines := strings.Split(strings.TrimSpace(string(sumsOfFixture(t, f))), "\n")
-		if !strings.HasSuffix(lines[12], "  install.sh") || !strings.HasSuffix(lines[13], "  mash-local-nats-setup.sh") || !strings.HasSuffix(lines[14], "  mash-migrate-0.5.5.sh") || !strings.HasSuffix(lines[15], ".cdx.json") {
+		if !strings.HasSuffix(lines[9], "  install.sh") || !strings.HasSuffix(lines[10], "  mash-local-nats-setup.sh") || !strings.HasSuffix(lines[11], "  mash-migrate-0.5.5.sh") || !strings.HasSuffix(lines[12], ".cdx.json") {
 			t.Fatalf("SHA256SUMS order:\n%s", strings.Join(lines, "\n"))
 		}
 		// The same lines in another order are not what the workflow writes: refused.
-		lines[12], lines[13] = lines[13], lines[12]
+		lines[9], lines[10] = lines[10], lines[9]
 		f.setSums(t, strings.Join(lines, "\n")+"\n")
 		refused(t, f, "SHA256SUMS")
 	})
 	t.Run("publish refuses the same way and does not publish", func(t *testing.T) {
 		f := signedDraft(t)
-		f.markerFor(t, "noprov", "mash-darwin-amd64")
+		f.markerFor(t, "noprov", "mash-darwin-arm64")
 		err := f.publish()
-		if err == nil || exitCode(err) != 3 || !strings.Contains(err.Error(), "mash-darwin-amd64") {
+		if err == nil || exitCode(err) != 3 || !strings.Contains(err.Error(), "mash-darwin-arm64") {
 			t.Fatalf("err = %v (exit %d)", err, exitCode(err))
 		}
 		if strings.Contains(f.ghLog(), "release edit") {
@@ -1079,7 +1079,7 @@ func TestSums_checkEntriesByVersion(t *testing.T) {
 			lines = append(lines, h+"  "+tg.AssetName())
 		}
 		ci := release.SumsCINames(c.version, true)
-		if n := len(ci) - 12; n != c.scripts {
+		if n := len(ci) - 9; n != c.scripts {
 			t.Fatalf("%q: %d scripts in %v", c.version, n, ci)
 		}
 		for _, n := range ci {

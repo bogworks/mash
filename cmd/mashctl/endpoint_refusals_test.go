@@ -440,3 +440,12 @@ func existsErr(path string) string {
 	}
 	return "error: " + path + " already exists\n"
 }
+
+// joinLine is the Join file line of a create or reissue, with its newline: one line, or the path on its own line when
+// that passes 80 columns (a long temp path, as on macOS, folds it; #2472).
+func joinLine(path string) string {
+	if utf8.RuneCountInString("Join file: "+path) > 80 {
+		return "Join file:\n  " + path + "\n"
+	}
+	return "Join file: " + path + "\n"
+}

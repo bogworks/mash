@@ -51,14 +51,18 @@ func shellSession(t *testing.T, w *world) (string, string) {
 	return withoutTraffic(m.Session), out
 }
 
-// withoutTraffic is the session object without its "traffic" key: these tests are about the hook and storage words, and
-// the traffic figures change with the connection (traffic_status_test.go reads them).
+// withoutTraffic is the session object without its "traffic" and channel write keys: these tests are about the hook and
+// storage words, and the traffic figures change with the connection (traffic_status_test.go reads them; so does
+// channel_wakes_status_test.go the channel writes).
 func withoutTraffic(raw json.RawMessage) string {
 	var m map[string]json.RawMessage
 	if json.Unmarshal(raw, &m) != nil || m == nil {
 		return string(raw)
 	}
 	delete(m, "traffic")
+	delete(m, "channel_writes")
+	delete(m, "last_channel_write")
+	delete(m, "channel_note")
 	b, _ := json.Marshal(m)
 	return string(b)
 }

@@ -11,6 +11,7 @@ import (
 	"github.com/nats-io/nkeys"
 
 	"github.com/bogworks/mash/internal/apply"
+	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/ctlkeys"
 )
@@ -91,11 +92,16 @@ func TestJoinFileCAKeepsOnlyCertificates(t *testing.T) {
 		}
 	}
 	// through the command: exit 1, the message alone, nothing written
-	combined := write("c.pem", c1+keyBlock)
+	combined := write(strings.Repeat("c", 80)+".pem", c1+keyBlock) // long enough that the message folds on any host
 	h.env["MASH_CA"] = combined
 	jf := filepath.Join(dir, "x.join")
 	so, se, code := h.run("endpoint", "create", ad("x").String(), "--out", jf)
-	if code != 1 || so != "" || se != "error: "+combined+" must hold only certificates\n" || len(h.records()) != 0 || !gone(t, jf) {
+	msg := "error: " + combined + " must hold only certificates"
+	folded := cliframe.Fold(msg)
+	if folded == msg {
+		t.Fatal("the fixture path is too short to fold")
+	}
+	if code != 1 || so != "" || se != folded+"\n" || len(h.records()) != 0 || !gone(t, jf) {
 		t.Errorf("command: %d %q %q", code, so, se)
 	}
 	if strings.Contains(se, string(seed)) {

@@ -180,7 +180,7 @@ func partialWorld(t *testing.T) (w *baseWorld, tIn, tPend, tOther, jIn, jPend, j
 	tIn, jIn = w.record(t, "in-force", w.op)
 	tPend, jPend = w.record(t, "pending", w.op)
 	tOther, jOther = w.record(t, "other", w.op)
-	w.iss.Partial = &PartialState{InForce: jIn, Pending: jPend}
+	w.iss.Partial = &PartialState{InForce: tIn, Pending: tPend}
 	return
 }
 
@@ -210,6 +210,47 @@ func TestBasePartialThirdRecordStops(t *testing.T) {
 	}
 	if w.iss.Mixed() {
 		t.Fatal("mixed")
+	}
+}
+
+// twin is two account records that share a claims ID and differ in a revocation.
+func (w *baseWorld) twin(t *testing.T, name string) (a, b string) {
+	t.Helper()
+	ac := jwt.NewAccountClaims(w.iss.Account)
+	ac.Name = name
+	other := jwt.NewAccountClaims(w.iss.Account)
+	other.Name = name
+	u, _ := nkeys.CreateUser()
+	other.Revoke(pubOf(u))
+	return sameID(t, ac, other, w.op)
+}
+
+// Two servers whose records share a claims ID but differ are not in agreement.
+func TestBaseServersDisagreeWithOneID(t *testing.T) {
+	w := newBaseWorld(t, 2)
+	a, b := w.twin(t, "one")
+	w.iss.Resolver = baseResolver{applied: map[string]apply.Applied{"A": {JWT: a}, "B": {JWT: b}}}
+	if _, err := w.iss.current(context.Background()); err == nil || !strings.Contains(err.Error(), "disagree") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// In a partial apply a record that only shares the pending record's claims ID is not the pending record.
+func TestBasePartialRecordWithThePendingIDStops(t *testing.T) {
+	w := newBaseWorld(t, 2)
+	pend, other := w.twin(t, "pending")
+	tIn, _ := w.record(t, "in-force", w.op)
+	l := policyapply.NewMemLedgerWith(recordOf(1), policyapply.InForceDetail{JWT: tIn})
+	if err := l.SetPendingJWT(recordOf(2), pend); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.iss.UsePartialFrom(l); err != nil {
+		t.Fatal(err)
+	}
+	w.iss.Resolver = baseResolver{applied: map[string]apply.Applied{"A": {JWT: pend}, "B": {JWT: other}}}
+	_, err := w.iss.current(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "neither as in force nor as pending") {
+		t.Fatalf("err = %v", err)
 	}
 }
 
@@ -251,7 +292,7 @@ func TestPerServerRows(t *testing.T) {
 func recordOf(g uint64) listset.Record { return listset.Record{Generation: g} }
 
 func TestPartialFromLedger(t *testing.T) {
-	w, tIn, tPend, _, jIn, jPend, _ := partialWorld(t)
+	w, tIn, tPend, _, _, _, _ := partialWorld(t)
 
 	// No pending generation: nil.
 	l := policyapply.NewMemLedgerWith(recordOf(1), policyapply.InForceDetail{JWT: tIn})
@@ -259,21 +300,21 @@ func TestPartialFromLedger(t *testing.T) {
 		t.Fatalf("p %v err %v", p, err)
 	}
 
-	// Pending with both JWTs stored: both jtis.
+	// Pending with both JWTs stored: both tokens.
 	if err := l.SetPendingJWT(recordOf(2), tPend); err != nil {
 		t.Fatal(err)
 	}
 	p, err := PartialFromLedger(l)
-	if err != nil || p == nil || p.InForce != jIn || p.Pending != jPend {
+	if err != nil || p == nil || p.InForce != tIn || p.Pending != tPend {
 		t.Fatalf("p %+v err %v", p, err)
 	}
 
-	// No stored in-force JWT: the in-force jti is empty.
+	// No stored in-force JWT: the in-force token is empty.
 	l2 := policyapply.NewMemLedger(recordOf(1))
 	if err := l2.SetPendingJWT(recordOf(2), tPend); err != nil {
 		t.Fatal(err)
 	}
-	if p, err := PartialFromLedger(l2); err != nil || p == nil || p.InForce != "" || p.Pending != jPend {
+	if p, err := PartialFromLedger(l2); err != nil || p == nil || p.InForce != "" || p.Pending != tPend {
 		t.Fatalf("p %+v err %v", p, err)
 	}
 
@@ -291,7 +332,7 @@ func TestPartialFromLedger(t *testing.T) {
 }
 
 func TestUsePartialFromAcceptsMixedPair(t *testing.T) {
-	w, tIn, tPend, _, jIn, jPend, _ := partialWorld(t)
+	w, tIn, tPend, _, _, jPend, _ := partialWorld(t)
 	w.iss.Partial = nil
 	w.iss.Resolver = baseResolver{applied: map[string]apply.Applied{"A": {JWT: tIn}, "B": {JWT: tPend}, "C": {JWT: tIn}}}
 	if _, err := w.iss.current(context.Background()); err == nil {
@@ -304,8 +345,8 @@ func TestUsePartialFromAcceptsMixedPair(t *testing.T) {
 	if err := w.iss.UsePartialFrom(l); err != nil {
 		t.Fatal(err)
 	}
-	if w.iss.Partial == nil || w.iss.Partial.InForce != jIn || w.iss.Partial.Pending != jPend {
-		t.Fatalf("partial %+v", w.iss.Partial)
+	if w.iss.Partial == nil || w.iss.Partial.InForce != tIn || w.iss.Partial.Pending != tPend {
+		t.Fatal("the partial state does not hold the two tokens")
 	}
 	c, err := w.iss.current(context.Background())
 	if err != nil || c.ID != jPend || !w.iss.Mixed() {

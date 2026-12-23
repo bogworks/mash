@@ -19,6 +19,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/apply"
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/ctl"
@@ -71,6 +72,7 @@ type Session struct {
 	account string
 	sys     *nats.Conn
 	closers []func()
+	adm     *admin.Admin
 	ledger  *policyapply.KVLedger
 	rec     *policyapply.AdminIssueRecord
 	iss     *policyserve.Issuer
@@ -124,7 +126,7 @@ func (s *Session) open(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	s.inboxes = adm
+	s.inboxes, s.adm = adm, adm
 	if s.servers = config.ServerCount(c.URL); s.servers < 1 {
 		return errors.New("policy: no server URL is configured")
 	}
@@ -139,7 +141,7 @@ func (s *Session) open(ctx context.Context) error {
 		return err
 	}
 	if s.sys, err = nats.Connect(c.URL, s.connOpts(natsauth.UserCredentialBytes(sysRaw), "mashctl-policy-sys")...); err != nil {
-		return fmt.Errorf("policy: connect the system account: %w", err)
+		return fmt.Errorf("policy: connect the system account: %w", config.RedactErr(err, c.URL))
 	}
 	res := apply.NATS{Conn: s.sys, Inventory: s.servers}
 	s.cl = policyapply.NATSCluster{Conn: s.sys, Inventory: s.servers}
@@ -159,7 +161,7 @@ func (s *Session) open(ctx context.Context) error {
 	}
 	anc, err := nats.Connect(c.URL, s.connOpts(natsauth.UserCredentialBytes(admRaw), "mashctl-policy-admin")...)
 	if err != nil {
-		return fmt.Errorf("policy: connect the administrator: %w", err)
+		return fmt.Errorf("policy: connect the administrator: %w", config.RedactErr(err, c.URL))
 	}
 	s.closers = append(s.closers, anc.Close)
 	js, err := jetstream.New(anc)
@@ -169,7 +171,7 @@ func (s *Session) open(ctx context.Context) error {
 	if s.ledger, err = policyapply.NewKVLedger(ctx, js, s.account, policyapply.KVLedgerOptions{Bucket: bucket}); err != nil {
 		return err
 	}
-	s.iss = &policyserve.Issuer{Keys: s.ks, Cluster: s.cl, Resolver: res, Account: s.account, Owner: c.Owner, Trust: s.trust}
+	s.iss = &policyserve.Issuer{Keys: s.ks, Cluster: s.cl, Resolver: res, Account: s.account, Owner: c.Owner, Trust: s.trust, Servers: s.servers}
 	s.mint = &policyapply.ProbeMinter{Signer: policyserve.EndpointSigner{Keys: s.ks}, Account: s.account, Record: s.rec}
 	return nil
 }
@@ -216,6 +218,7 @@ func (s *Session) Apply(ctx context.Context, in ApplyInput) (policyapply.Status,
 		}
 	}
 	return s.run(ctx, in.ListSet, in.DryRun, func(deps policyapply.ApplyDeps) (policyapply.Status, error) {
+		deps.BeforeWrite = listingFence(s.ledger, s.listed, in.ListSet)
 		return policyapply.Apply(ctx, policyapply.ApplyRequest{
 			ListSet: in.ListSet, Received: in.Received, ExpectGeneration: in.ExpectGeneration, DryRun: in.DryRun, OnPlan: in.OnPlan,
 		}, deps)

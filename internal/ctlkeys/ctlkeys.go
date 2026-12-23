@@ -21,6 +21,7 @@ import (
 
 	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/echo"
 )
 
 var (
@@ -229,7 +230,7 @@ func Open(dir, expectSigningPub string) (*Authority, error) {
 		return nil, errors.New("mashctl: empty key directory")
 	}
 	if expectSigningPub != "" && !signingKind.valid(expectSigningPub) {
-		return nil, fmt.Errorf("mashctl: signing_key_pub in config.json (%q) is not an account public key: fix it or restore it", expectSigningPub)
+		return nil, fmt.Errorf("mashctl: signing_key_pub in config.json (%s) is not an account public key: fix it or restore it", echo.Quote(expectSigningPub))
 	}
 	a := &Authority{dir: filepath.Clean(dir), expectSigning: expectSigningPub}
 	if _, err := checkDir(a.dir); err != nil {
