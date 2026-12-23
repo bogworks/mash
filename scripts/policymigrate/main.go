@@ -356,9 +356,14 @@ func (l *liveAccount) recordsOn(ctx context.Context, set apply.ServerSet) ([]str
 		}
 	}
 	if stored {
-		more, err := l.cl.LookupAll(ctx, l.account, max(l.servers, len(set.Names)))
+		more, err := l.cl.LookupAll(ctx, l.account, apply.LookupFullWindow)
 		if err != nil {
 			return nil, nil, err
+		}
+		// These replies carry no server identity, so a count is the best check there is. There is one per reply, and
+		// equal records are not merged.
+		if want := max(l.servers, len(set.Names)); len(more) < want {
+			return nil, nil, fmt.Errorf("only %d of %d servers answered the stored record request", len(more), want)
 		}
 		toks = append(toks, more...)
 	}
