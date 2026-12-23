@@ -45,3 +45,21 @@ Chosen option: the first. `policyapply.OwnKeys` is the rule.
 ### Confirmation
 
 `internal/policyapply/apply_revocations_test.go` and `internal/policy/engine/create_record_test.go`.
+
+## Pros and Cons of the Options
+
+### The revocations of the user keys in the issue record
+
+* Good, because another tenant's change to its own revocations does not stop an apply.
+* Bad, because a revocation made by hand for a user key the issue record does not hold is not required.
+
+### Every revocation
+
+* Good, because no revocation can go missing without apply saying so.
+* Bad, because one tenant removing its own revocation stops every apply.
+
+## More Information
+
+* Amends [ADR 0234](0234-a-server-holds-the-committed-generation-when-it-holds-the-committed-account-jwt-or-it-with-revocations-added-since.md).
+* The rule create follows is in
+  [ADR 0247](0247-create-under-a-policy-keeps-the-policy-file-in-the-ledger-and-rewrites-the-record-in-force-at-the-same-generation.md).
