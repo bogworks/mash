@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -20,16 +19,11 @@ type sumsKey struct{ priv, pub string } // pub is the allowed_signers key part: 
 func newSumsKey(t *testing.T, dir, name string) sumsKey {
 	t.Helper()
 	k, err := makeSumsKey(dir, name)
-	if errors.Is(err, errNoKeygen) {
-		t.Skipf("no ssh-keygen to make a signing key: %v", err)
-	}
 	if err != nil {
-		t.Fatal(err)
+		noKeygen(t, err, nil)
 	}
 	return k
 }
-
-var errNoKeygen = errors.New("ssh-keygen failed")
 
 // sharedSumsKey is the sums key of every fixture, made once by TestMain.
 var (
@@ -40,7 +34,7 @@ var (
 func makeSumsKey(dir, name string) (sumsKey, error) {
 	k := filepath.Join(dir, name)
 	if out, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", k, "-C", name).CombinedOutput(); err != nil {
-		return sumsKey{}, fmt.Errorf("%w: %v\n%s", errNoKeygen, err, out)
+		return sumsKey{}, fmt.Errorf("ssh-keygen: %w\n%s", err, out)
 	}
 	b, err := os.ReadFile(k + ".pub")
 	if err != nil {
@@ -804,6 +798,7 @@ func TestAssets_verifiesSBOMAndBuildProvenanceOfEveryBinary(t *testing.T) {
 	t.Run("a correct release passes and every check ran against the release repository", func(t *testing.T) {
 		t.Parallel()
 		f := signedFixture(t, nil)
+		f.realBuilds()
 		if err := checkAssets(context.Background(), f.o); err != nil {
 			t.Fatalf("a correct draft was refused: %v", err)
 		}
