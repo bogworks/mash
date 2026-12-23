@@ -51,6 +51,8 @@ Chosen option: the first.
 * The account is read, written and proved under the key directory lock (ADR 0265), as create does it. The lock order is the
   same as create's: ledger, then the address's name lock, then the key directory lock.
 * While a generation is pending, delete is refused and changes nothing, whether or not that generation names the endpoint.
+* A delete that cancels an earlier key of the endpoint first reads the policy again under the lock, and stops if the
+  generation moved or one is pending. That cancellation is the ordinary revocation, not part of the delete's own write.
 * A rerun finds the account the servers agree on as its state. If the key is gone and the user key is revoked (at any time), the
   push is done: the servers are proved again, the record in force is replaced if it still lists the endpoint, and the removal goes on.
   There is no new pending slot. A rerun after a push that reached only some servers stops with "the servers disagree" until they
