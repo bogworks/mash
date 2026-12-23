@@ -49,6 +49,7 @@ type driver struct {
 	trust   apply.Trust
 	account string
 	sys     *nats.Conn
+	js      jetstream.JetStream // as the administrator
 	adm     func()
 	ledger  *policyapply.KVLedger
 	rec     *policyapply.AdminIssueRecord
@@ -167,6 +168,7 @@ func (d *deployment) openDriver(ctx context.Context) (*driver, error) {
 	if err != nil {
 		return nil, err
 	}
+	v.js = js
 	bucket, err := policyapply.PolicyBucket(policyBucketPattern(), c.Owner)
 	if err != nil {
 		return nil, err
