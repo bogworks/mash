@@ -398,7 +398,7 @@ func onTarget(st Status, gen uint64) bool {
 }
 
 // pushed sends tok to every server and reports whether the push was acknowledged by all of them without error. Each
-// server that answered OK is recorded in acked, when it is not nil.
+// server that answered OK is true in acked, when it is not nil; one the push went to that never did is false.
 func pushed(ctx context.Context, in GateInput, tok string, acked map[string]bool) bool {
 	set, err := in.Cluster.Servers(ctx)
 	if err != nil {
@@ -418,6 +418,11 @@ func pushed(ctx context.Context, in GateInput, tok string, acked map[string]bool
 		got[a.Server] = true
 		if acked != nil {
 			acked[a.Server] = true
+		}
+	}
+	if acked != nil {
+		for _, n := range set.Names {
+			acked[n] = acked[n] || got[n]
 		}
 	}
 	if !ok {
@@ -887,8 +892,8 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 		// The target was pushed. Unless every server is back on the previous generation it may be visible, so it is
 		// pending: only a resubmission of the same content may follow.
 		perr := setPending(tok)
-		if err == nil && hasBase && len(acked) > 0 && keptPrevious(ctx, br, tok, from) {
-			st.Rejected = rejected(ctx, in, tok)
+		if err == nil && hasBase && allAcked(acked) {
+			st.Rejected = rejected(ctx, in, tok, from)
 		}
 		if err == nil {
 			err = perr
@@ -934,14 +939,25 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 	return st, nil
 }
 
-// rejected is the per-server result of a push that the loaded servers did not apply; nil when it cannot be had.
-func rejected(ctx context.Context, in RunInput, tok string) *PartialWriteError {
+// allAcked reports whether every server a push went to answered OK (see pushed).
+func allAcked(acked map[string]bool) bool {
+	for _, ok := range acked {
+		if !ok {
+			return false
+		}
+	}
+	return len(acked) > 0
+}
+
+// rejected is the per-server result of a push that no server applied (keptPrevious, from one proof); nil when that
+// proof does not show it or cannot be had.
+func rejected(ctx context.Context, in RunInput, tok, from string) *PartialWriteError {
 	set, err := in.Cluster.Servers(ctx)
-	if err != nil {
+	if err != nil || !set.Complete(in.Inventory) {
 		return nil
 	}
 	wp, err := ProveWrite(ctx, in.Cluster, in.Account, tok, set.Servers, in.Trust)
-	if err != nil || wp.All() {
+	if err != nil || !keptPrevious(wp, from) {
 		return nil
 	}
 	pe := partialOf(wp)

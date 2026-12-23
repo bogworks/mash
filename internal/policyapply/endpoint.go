@@ -89,8 +89,9 @@ type PartialWriteError struct {
 	Took    []string
 	NotTook map[string]string
 	URLs    map[string]string
-	// KeptPrevious says the push was answered with OK and every server that has loaded the account still applies the
-	// record the write was built from: the key that signed is likely not the operator key (REQ-011).
+	// KeptPrevious says every server the push went to answered OK, none applies the pushed record and every server that
+	// has loaded the account still applies the record the write was built from: the key that signed is likely not the
+	// operator key (REQ-011).
 	KeptPrevious bool
 }
 
@@ -188,19 +189,40 @@ func WriteEndpoint(ctx context.Context, in WriteEndpointInput) (EndpointWritten,
 		return EndpointWritten{Token: tok, Proved: wp.Proved()}, nil
 	}
 	pe := partialOf(wp)
-	pe.KeptPrevious = slices.ContainsFunc(acks, apply.ServerAck.OK) && keptPrevious(ctx, in.Issuer, tok, from)
+	pe.KeptPrevious = allOK(set.Names, acks) && keptPrevious(wp, from)
 	return EndpointWritten{Token: tok}, pe
 }
 
-// keptPrevious reports whether, after pushed went out, the servers that have loaded the account all still apply from,
-// the record it was built from. The whole token is compared, never the jti (see BaseReader). A server that does not
-// answer, or servers that disagree, make it false.
-func keptPrevious(ctx context.Context, br BaseReader, pushed, from string) bool {
-	if pushed == from {
+// allOK reports whether every server of names answered the push with OK, and no responder answered otherwise.
+func allOK(names []string, acks []apply.ServerAck) bool {
+	ok := map[string]bool{}
+	for _, a := range acks {
+		if !a.OK() {
+			return false
+		}
+		ok[a.Server] = true
+	}
+	return len(names) > 0 && !slices.ContainsFunc(names, func(n string) bool { return !ok[n] })
+}
+
+// keptPrevious reports whether the proof wp of a push shows that no server applied it: none applies the pushed record,
+// at least one has loaded the account, every one that has applies exactly from, the record the push was built from, and
+// every other one has not loaded it. It reads wp only, so the verdict is of one moment. The whole token is compared,
+// never the jti (see BaseReader).
+func keptPrevious(wp apply.WriteProof, from string) bool {
+	if len(wp.ByApplied) > 0 || len(wp.AppliesOther) == 0 {
 		return false
 	}
-	now, err := br.AppliedNow(ctx)
-	return err == nil && now == from
+	for srv, why := range wp.NotProved {
+		if tok, loaded := wp.AppliesOther[srv]; loaded {
+			if tok != from {
+				return false
+			}
+		} else if !strings.HasPrefix(why, "has not loaded the account") {
+			return false
+		}
+	}
+	return true
 }
 
 // accountCounts is the number of signing keys and revocation entries of the account record tok, read from its payload

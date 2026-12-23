@@ -212,7 +212,7 @@ func runPolicyApply(args []string, g cliframe.Global, env func(string) string, l
 		return code
 	}
 	v := &applyView{file: file, clean: echo.Path(config.Clean(file)), jsonOut: jsonOut, was: ap.inForceGen, next: ap.next, loc: ap.loc, block: block,
-		warnings: ap.warnings, unchanged: !ap.different, keyFile: operatorKeyFile(cfg, env), stdout: stdout, stderr: stderr}
+		expect: expect, warnings: ap.warnings, unchanged: !ap.different, keyFile: operatorKeyFile(cfg, env), stdout: stdout, stderr: stderr}
 
 	// A run that finishes a pending generation does not stop on the cutoff again (REQ-008): the stop was met when the
 	// generation was made. When the pending one is another file's, the engine refuses it below.
@@ -252,6 +252,7 @@ type applyView struct {
 	file, clean string
 	jsonOut     bool
 	block       bool     // --block-recent-senders was given
+	expect      *uint64  // --expect-generation as the person gave it
 	finish      bool     // apply --finish: no file
 	autoExpect  bool     // the run expects the planned generation; the person gave no --expect-generation
 	warnings    []string // the plan's warnings, for --json
@@ -295,7 +296,7 @@ func (v *applyView) notApplied(j policyApplyJSON, head string, lines, hints []st
 	return 1
 }
 
-// applyCmd is this command again, with --block-recent-senders when the person gave it.
+// applyCmd is this command again, with --block-recent-senders and --expect-generation when the person gave them.
 func (v *applyView) applyCmd() string {
 	if v.finish {
 		return "mashctl policy apply --finish"
@@ -303,6 +304,9 @@ func (v *applyView) applyCmd() string {
 	cmd := "mashctl policy apply " + v.clean
 	if v.block {
 		cmd += " --block-recent-senders"
+	}
+	if v.expect != nil {
+		cmd += " --expect-generation " + strconv.FormatUint(*v.expect, 10)
 	}
 	return cmd
 }

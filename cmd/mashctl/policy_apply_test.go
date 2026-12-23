@@ -223,6 +223,40 @@ func TestApplyRejectedByEveryServer(t *testing.T) {
 	}
 }
 
+// The command to run again keeps the --expect-generation the person gave, so the retry refuses what the first run
+// would have; one the person did not give is not added.
+func TestApplyRetryKeepsExpectGeneration(t *testing.T) {
+	rejected := partialStatus()
+	rejected.Rejected = &policyapply.PartialWriteError{KeptPrevious: true, NotTook: map[string]string{
+		"tls://nats1:4222": "applies another record (jti ABCDEFGH)"}}
+	const cmd = "mashctl policy apply policy.json"
+	for _, c := range []struct {
+		name string
+		st   policyapply.Status
+		json bool
+	}{{"rejected", rejected, false}, {"rejected", rejected, true}, {"partial", partialStatus(), false}} {
+		for _, given := range []bool{true, false} {
+			p := applyFixture(t)
+			useEngine(t, &fakeEngine{st: c.st, err: fmt.Errorf("%w: x", engine.ErrPending)})
+			args := []string{"policy", "apply", "policy.json"}
+			if given {
+				args = append(args, "--expect-generation=1")
+			}
+			if c.json {
+				args = append(args, "--json")
+			}
+			out, errb, code := p.run(args...)
+			got := errb
+			if c.json {
+				got = out
+			}
+			if code != 1 || !strings.Contains(got, cmd) || strings.Contains(got, cmd+" --expect-generation 1") != given {
+				t.Errorf("%s json %v given %v: exit %d:\n%s", c.name, c.json, given, code, got)
+			}
+		}
+	}
+}
+
 func TestApplyPassesTheFile(t *testing.T) {
 	p := applyFixture(t)
 	f := &fakeEngine{st: appliedStatus()}

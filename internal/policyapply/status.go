@@ -81,8 +81,8 @@ type Status struct {
 	Failing    []Failure          `json:"failing"`
 	InForce    bool               `json:"in_force"`
 	Proof      *Proof             `json:"proof,omitempty"`
-	// Rejected is set when the push of this run was answered with OK and every server that has loaded the account still
-	// applies the record before it (PartialWriteError.KeptPrevious). It is not stored.
+	// Rejected is set when every server answered the push of this run with OK and none applied it
+	// (PartialWriteError.KeptPrevious). It is not stored.
 	Rejected  *PartialWriteError `json:"-"`
 	UpdatedAt string             `json:"updated_at"`
 }
