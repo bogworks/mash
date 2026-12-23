@@ -18,6 +18,15 @@ type writeCluster struct {
 	held      [2]string
 	onServers func()
 	pushes    int
+	answers   []string // the server IDs that answer AppliedAll; nil: the discovered ones
+	notLoaded bool     // the last server has not loaded the account
+	stored    []string // LookupAll's replies, one per server that answered
+	asked     []int    // the expect of each LookupAll
+}
+
+func (c *writeCluster) LookupAll(_ context.Context, _ string, expect int) ([]string, error) {
+	c.asked = append(c.asked, expect)
+	return c.stored, nil
 }
 
 var writeNames = []string{"s1", "s2"}
@@ -35,8 +44,15 @@ func (c *writeCluster) Servers(context.Context) (apply.ServerSet, error) {
 
 func (c *writeCluster) AppliedAll(context.Context, string) (map[string]apply.Applied, error) {
 	out := map[string]apply.Applied{}
-	for i, n := range writeNames {
+	ids := c.answers
+	if ids == nil {
+		ids = writeNames
+	}
+	for i, n := range ids {
 		out[n] = apply.Applied{Name: n, JWT: c.held[i]}
+	}
+	if c.notLoaded {
+		out[ids[len(ids)-1]] = apply.Applied{Name: ids[len(ids)-1], NotLoaded: true}
 	}
 	return out, nil
 }
@@ -112,5 +128,47 @@ func TestWriteComparesAfterTheServerDiscovery(t *testing.T) {
 	err := l.Write(context.Background(), base, target)
 	if !errors.Is(err, errRecordChanged) || c.pushes != 0 {
 		t.Fatalf("err = %v, pushes = %d, want errRecordChanged and none", err, c.pushes)
+	}
+}
+
+// As many replies as servers is not enough: every discovered server has to be among them.
+func TestWriteNeedsAReplyFromEveryServer(t *testing.T) {
+	l, c, base, target, _ := writeRecords(t)
+	c.answers = []string{"s1", "s3"}
+	err := l.Write(context.Background(), base, target)
+	if err == nil || c.pushes != 0 {
+		t.Fatalf("err = %v, pushes = %d, want a refusal and no push", err, c.pushes)
+	}
+}
+
+// With a server that has not loaded the account, the stored records are read over the full window and counted: a
+// server that did not answer the lookup may hold another record. Equal replies count once each.
+func TestRecordsNeedAStoredReplyFromEveryServer(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		servers int
+		replies int
+		ok      bool
+	}{
+		{"every server, the same record", 2, 2, true},
+		{"one reply short", 2, 1, false},
+		{"one reply short, no declared count", 0, 1, false},
+		{"no reply", 2, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l, c, base, _, _ := writeRecords(t)
+			l.servers = tc.servers
+			c.notLoaded = true
+			for range tc.replies {
+				c.stored = append(c.stored, base)
+			}
+			held, err := l.Tokens(context.Background())
+			if tc.ok != (err == nil) {
+				t.Fatalf("held = %d, err = %v, want ok = %v", len(held), err, tc.ok)
+			}
+			if len(c.asked) != 1 || c.asked[0] != apply.LookupFullWindow {
+				t.Fatalf("the lookup was asked with %v, not LookupFullWindow", c.asked)
+			}
+		})
 	}
 }

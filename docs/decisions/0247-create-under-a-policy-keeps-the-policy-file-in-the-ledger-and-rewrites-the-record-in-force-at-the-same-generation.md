@@ -38,6 +38,8 @@ Chosen option: the first.
   without it is refused by create with "apply the policy file again". It is a hard cut: there is no migration.
 * `ReplaceInForce(gen, record, detail)` replaces the record, the account JWT, the list set and the file at the same generation, under
   the ledger lock, only while that generation is in force and none is pending. Create calls it after the proof.
+* `endpoint delete` holds the ledger lock, taken before the name's lock and the key directory lock, until the directory
+  record is gone, so that an apply cannot restore the endpoint it is deleting.
 * No new pending slot. A rerun finds its scoped key in the account the servers agree on, reads that record's JWT, updates the ledger
   and signs the credential. The scoped key is never made twice.
 * Before anything is pushed, on a rerun too, create compares the account record the servers hold with the committed one.

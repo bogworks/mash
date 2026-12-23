@@ -337,6 +337,12 @@ func (l *liveAccount) recordsOn(ctx context.Context, set apply.ServerSet) ([]str
 	if !set.Complete(l.servers) || len(applied) < max(l.servers, len(set.Names)) {
 		return nil, nil, fmt.Errorf("only %d servers answered the account record request; %s", len(applied), set.Why(l.servers))
 	}
+	// As many replies as servers is not enough: each discovered server has to be one of them.
+	for _, s := range set.Servers {
+		if _, ok := applied[s.ID]; !ok {
+			return nil, nil, fmt.Errorf("server %.64s did not answer the account record request", config.Clean(s.Name))
+		}
+	}
 	var toks []string
 	stored := false
 	for _, a := range applied {
@@ -350,9 +356,14 @@ func (l *liveAccount) recordsOn(ctx context.Context, set apply.ServerSet) ([]str
 		}
 	}
 	if stored {
-		more, err := l.cl.LookupAll(ctx, l.account, max(l.servers, len(set.Names)))
+		more, err := l.cl.LookupAll(ctx, l.account, apply.LookupFullWindow)
 		if err != nil {
 			return nil, nil, err
+		}
+		// These replies carry no server identity, so a count is the best check there is. There is one per reply, and
+		// equal records are not merged.
+		if want := max(l.servers, len(set.Names)); len(more) < want {
+			return nil, nil, fmt.Errorf("only %d of %d servers answered the stored record request", len(more), want)
 		}
 		toks = append(toks, more...)
 	}
