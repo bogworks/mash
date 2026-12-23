@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -16,6 +17,9 @@ import (
 	"time"
 
 	"github.com/nats-io/jwt/v2"
+	"github.com/nats-io/nkeys"
+
+	"github.com/bogworks/mash/internal/listset"
 )
 
 const (
@@ -141,6 +145,126 @@ func (d *deployment) readAccount(ctx context.Context, t *testing.T) accountState
 		s.keys[k] = string(b)
 	}
 	return s
+}
+
+// sizeWithOneMore is the length of the account JWT tok with one more scoped key, under the template the endpoint like has
+// there: what a create of an address of the same length and group makes the operator sign (throwaway keys here). It also
+// gives the length of a token over jwt.MaxTokenSize, which the library refuses to encode.
+func sizeWithOneMore(tok, like string) (int, error) {
+	ac, err := jwt.DecodeAccountClaims(tok)
+	if err != nil {
+		return 0, err
+	}
+	var more *jwt.UserScope
+	for _, k := range ac.SigningKeys.Keys() {
+		sc, _ := ac.SigningKeys.GetScope(k)
+		if us, ok := sc.(*jwt.UserScope); ok && us.Role == like {
+			c := *us
+			more = &c
+		}
+	}
+	if more == nil {
+		return 0, fmt.Errorf("the account has no scoped key of %s", like)
+	}
+	key, err := nkeys.CreateAccount()
+	if err != nil {
+		return 0, err
+	}
+	if more.Key, err = key.PublicKey(); err != nil {
+		return 0, err
+	}
+	ac.SigningKeys.AddScopedSigner(more)
+	op, err := nkeys.CreateOperator()
+	if err != nil {
+		return 0, err
+	}
+	next, err := listset.SignAccount(ac, op)
+	if over := (*listset.OverCapError)(nil); errors.As(err, &over) {
+		return over.Bytes, nil
+	}
+	return len(next), err
+}
+
+// An account just under the cap has a token; the key that takes it over the cap is still measured.
+func TestSizeWithOneMoreOverTheCap(t *testing.T) {
+	const like = "acme.dev.t101"
+	newKey := func(kp nkeys.KeyPair, err error) (nkeys.KeyPair, string) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		pub, err := kp.PublicKey()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return kp, pub
+	}
+	op, _ := newKey(nkeys.CreateOperator())
+	_, apub := newKey(nkeys.CreateAccount())
+	ac := jwt.NewAccountClaims(apub)
+	scope := jwt.NewUserScope()
+	_, scope.Key = newKey(nkeys.CreateAccount())
+	scope.Role = like
+	scope.Template.Pub.Allow.Add(strings.Repeat("s", 1000))
+	ac.SigningKeys.AddScopedSigner(scope)
+	ac.Description = strings.Repeat("d", 700_000)
+	tok, err := ac.Encode(op)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 3 bytes of claims are 4 of the token: leave room for less than one more key
+	ac.Description += strings.Repeat("d", (jwt.MaxTokenSize-len(tok))*3/4-300)
+	if tok, err = ac.Encode(op); err != nil {
+		t.Fatal(err)
+	}
+	need, err := sizeWithOneMore(tok, like)
+	if err != nil {
+		t.Fatalf("an account of %d bytes with one more key: %v", len(tok), err)
+	}
+	if d := need - len(tok); need <= jwt.MaxTokenSize || d < 1000*4/3 || d > 3000 {
+		t.Errorf("an account of %d bytes needs %d with one more key; want over %d by that key's size", len(tok), need, jwt.MaxTokenSize)
+	}
+}
+
+// accountFull is nil when r, the failed create of addr, is the refusal for size, and the account JWT it refused (need
+// bytes, measured here) is over limit. Otherwise it says why r does not show a full account.
+func accountFull(r result, addr string, need, limit int) error {
+	if need <= limit {
+		return fmt.Errorf("the account JWT with %s would be %d bytes, within the limit of %d", addr, need, limit)
+	}
+	want := fmt.Sprintf("not applied: %s: the account that holds acme is full it needs %s of %s; nothing was changed", addr, listset.KiB(need), listset.KiB(limit))
+	if r.RC != 1 || !strings.Contains(flat(r.Out), want) {
+		return fmt.Errorf("exit %d, and the output does not say %q", r.RC, want)
+	}
+	return nil
+}
+
+// The 450 run may stop early only on a real size refusal (#2703).
+func TestAccountFull(t *testing.T) {
+	const addr, limit = "acme.dev.t102", jwt.MaxTokenSize
+	refusal := func(addr string, need, limit int) string {
+		return listset.StopMessage("acme", need, limit, addr) + "\n" + listset.StopHint("create") + "\n"
+	}
+	for _, c := range []struct {
+		name string
+		r    result
+		need int
+		full bool
+	}{
+		{"over the limit", result{refusal(addr, limit+1, limit), 1}, limit + 1, true},
+		{"at the limit", result{refusal(addr, limit, limit), 1}, limit, false},
+		{"full at a small size", result{refusal(addr, 140<<10, limit), 1}, 140 << 10, false},
+		{"full at a small size, against a smaller limit", result{refusal(addr, 141<<10, 140<<10), 1}, 141 << 10, false},
+		{"over the limit, but the refusal gives a smaller size", result{refusal(addr, 141<<10, 140<<10), 1}, limit + 1, false},
+		{"the refusal of another address", result{refusal("acme.dev.t103", limit+1, limit), 1}, limit + 1, false},
+		{"another thing is full", result{"not applied: " + addr + ": its inbox is full; nothing was changed\n", 1}, limit + 1, false},
+		{"the policy record is too large", result{"not applied: " + addr + ": the policy record would be too large to store; nothing was changed\n", 1}, limit + 1, false},
+		{"another exit code", result{refusal(addr, limit+1, limit), 2}, limit + 1, false},
+	} {
+		if err := accountFull(c.r, addr, c.need, limit); (err == nil) != c.full {
+			t.Errorf("%s: full account %v (%v), want %v", c.name, err == nil, err, c.full)
+		}
+	}
 }
 
 // stableCids waits until the connection ids of addrs are the same on two reads two seconds apart (a policy apply closes
@@ -335,21 +459,35 @@ func TestE2ECreateUnderPolicy(t *testing.T) {
 	t.Run("timing", func(t *testing.T) {
 		d.smallInboxes(t, timingInboxMax)
 		have := len(acmeEndpoints) + 1 // the migrated endpoints and gus
+		name := func(i int) string { return fmt.Sprintf("acme.dev.t%03d", i) }
 		grow := func(to int) {
 			for i := have + 1; i <= to; i++ {
-				addr := fmt.Sprintf("acme.dev.t%03d", i)
+				addr := name(i)
 				r, took := d.timedCreate(ctx, addr)
 				if r.RC != 0 {
-					if to > 100 && strings.Contains(r.Out, "is full") { // the 450 run: how far the account goes is part of the record
-						recordCommand(d.policyShow("endpoint create "+addr), r.Out, r.RC)
-						step(t, "endpoint %d: the account is full; the run stops here", i)
-						return
-					}
 					recordCommand(d.policyShow("endpoint create "+addr), r.Out, r.RC)
 					if strings.Contains(r.Out, "err_code=10047") || strings.Contains(r.Out, "insufficient storage resources") {
 						t.Fatalf("create %s (endpoint %d) failed on a harness storage limit, not a defect in create: the NATS account's JetStream disk reservation (--js-disk in scripts/mash-local-nats-setup.sh) is used up by the inbox streams' byte caps; lower config.json limits.inbox_max_bytes (timingInboxMax in create_test.go, now %s) or raise the account's disk", addr, i, timingInboxMax)
 					}
-					t.Fatalf("create %s (endpoint %d) failed (exit %d)", addr, i, r.RC)
+					if to <= 100 {
+						t.Fatalf("create %s (endpoint %d) failed (exit %d)", addr, i, r.RC)
+					}
+					// the 450 run: how far the account goes is part of the record. The account JWT the servers hold and the
+					// server's own max_payload say whether it is full, not the refusal alone.
+					tok, err := v.res.Lookup(ctx, v.account)
+					if err != nil {
+						t.Fatalf("create %s (endpoint %d) failed (exit %d); read the account JWT: %v", addr, i, r.RC, err)
+					}
+					need, err := sizeWithOneMore(tok, name(i-1))
+					if err != nil {
+						t.Fatalf("create %s (endpoint %d) failed (exit %d); measure the account JWT: %v", addr, i, r.RC, err)
+					}
+					limit := min(int(v.sys.MaxPayload()), jwt.MaxTokenSize)
+					if err := accountFull(r, addr, need, limit); err != nil {
+						t.Fatalf("create %s (endpoint %d) failed (exit %d), and the account is not full: %v", addr, i, r.RC, err)
+					}
+					step(t, "endpoint %d: the account is full (its JWT would be %d bytes, over the limit of %d); the run stops here", i, need, limit)
+					return
 				}
 				have = i
 				if i%10 == 0 || i == to {

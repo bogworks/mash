@@ -115,7 +115,9 @@ type sendOutcome struct {
 
 // sendAcrossClose watches for the server to close the connections old of addr, then has p, its serve, send args. The
 // result is that of a send which was still outstanding, with addr not yet reconnected, hold after its request was
-// written to p; otherwise the result carries an error. Call it before the change that closes the connections.
+// written to p; otherwise the result carries an error. The limit of this: the request was written to p's stdin while addr
+// was disconnected, but nothing p reports says that the send had reached its publish by then. Call it before the change
+// that closes the connections.
 func sendAcrossClose(ctx context.Context, t *testing.T, d *deployment, p *serveProc, addr string, old []uint64, args map[string]any) <-chan sendOutcome {
 	t.Helper()
 	const hold = 250 * time.Millisecond // below the endpoint's 2 s reconnect wait
@@ -297,10 +299,9 @@ func TestE2EReconnectScope(t *testing.T) {
 				t.Errorf("round %d: the send across the close failed with something other than the timeout naming id %s: %q", round, key, r.out)
 			}
 			settle(ctx, t, d, before, design, build)
-			if !r.isErr {
-				if n := d.countFrom(ctx, t, build, design, text); n != 1 {
-					t.Errorf("round %d: the send across the close succeeded and build's inbox holds %d copies (id %s); want exactly 1", round, n, key)
-				}
+			held := d.countFrom(ctx, t, build, design, text) // before the retry
+			if !r.isErr && held != 1 {
+				t.Errorf("round %d: the send across the close succeeded and build's inbox holds %d copies (id %s); want exactly 1", round, held, key)
 			}
 			out, isErr, err := sd.call(ctx, "send", args)
 			if err != nil {
@@ -309,9 +310,10 @@ func TestE2EReconnectScope(t *testing.T) {
 			if isErr {
 				t.Fatalf("round %d: the retry with id %s on the new connection failed: %q", round, key, out)
 			}
-			// ADR 0031: after a send that succeeded, the same id stores nothing new and says so.
-			if !r.isErr && out != duplicateReceipt {
-				t.Errorf("round %d: the retry with id %s of a send that succeeded answered %q; want the duplicate receipt %q", round, key, out, duplicateReceipt)
+			// ADR 0031: when the first send stored the message, whether it succeeded or timed out, the same id stores nothing
+			// new and says so.
+			if (!r.isErr || held > 0) && out != duplicateReceipt {
+				t.Errorf("round %d: the retry with id %s (first send: error=%v, %d copies in build's inbox before the retry) answered %q; want the duplicate receipt %q", round, key, r.isErr, held, out, duplicateReceipt)
 			}
 			if n := d.countFrom(ctx, t, build, design, text); n != 1 {
 				t.Errorf("round %d: build's inbox holds %d messages from design with text %q (id %s) after the retry; want exactly 1", round, n, text, key)
