@@ -13,7 +13,7 @@ import (
 // level on the changes job's code output; no workflow-level paths filter exists, because a required check that never
 // reports stalls the merge queue. scripts/ci-changes is the classifier; docs/branch-protection.md states the rule.
 
-// heavyIf is the job-level condition of every heavy job in ci.yml that gates (test, reproducible): skipped only
+// heavyIf is the job-level condition of every heavy job in ci.yml that gates (test, test-policy; reproducible adds to it): skipped only
 // when changes answered code=false, run when changes failed (an empty output), and never run after a cancellation.
 const heavyIf = "${{ !cancelled() && needs.changes.outputs.code != 'false' }}"
 
@@ -43,7 +43,7 @@ func TestDocsOnly_noWorkflowLevelPathFilter(t *testing.T) {
 // Each heavy job needs changes and is skipped by the changes output; every cheap or required job is not.
 func TestDocsOnly_heavyJobsSkipOnTheChangesOutput(t *testing.T) {
 	heavy := map[string][]string{
-		"ci.yml":       {"test", "reproducible", "conformance"},
+		"ci.yml":       {"test", "test-policy", "reproducible", "conformance"},
 		"lint.yml":     {"lint"},
 		"security.yml": {"govulncheck", "codeql"},
 	}
@@ -68,8 +68,10 @@ func TestDocsOnly_heavyJobsSkipOnTheChangesOutput(t *testing.T) {
 			}
 		}
 	}
-	if got := load(t, "ci.yml").Jobs["test"].If; got != heavyIf {
-		t.Errorf("ci.yml/test if = %q, want %q", got, heavyIf)
+	for _, jn := range []string{"test", "test-policy"} {
+		if got := load(t, "ci.yml").Jobs[jn].If; got != heavyIf {
+			t.Errorf("ci.yml/%s if = %q, want %q", jn, got, heavyIf)
+		}
 	}
 	if got := load(t, "ci.yml").Jobs["reproducible"].If; got != reproIf {
 		t.Errorf("ci.yml/reproducible if = %q, want %q", got, reproIf)
@@ -395,7 +397,12 @@ func TestDocsOnly_pushOfAQueueTestedCommitRunsNothingAgain(t *testing.T) {
 		r.App.Slug = CIApp
 		return r
 	}
-	runs := []CheckRun{mk(1, "test (linux)", "success"), mk(2, "reproducible", "success"), mk(3, "test (linux)", "skipped"), mk(4, "reproducible", "skipped")}
+	var runs []CheckRun
+	for _, conclusion := range []string{"success", "skipped"} {
+		for _, n := range RequiredChecks {
+			runs = append(runs, mk(int64(len(runs)+1), n, conclusion))
+		}
+	}
 	if st, err := evaluate(runs, "x"); err != nil || st != ciPassed {
 		t.Errorf("a draft's passed runs behind a push's skipped runs: state %v, err %v; want passed", st, err)
 	}

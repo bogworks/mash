@@ -857,16 +857,33 @@ func serverText(s policyShowServer, v policyShowJSON, shared bool) string {
 	return fmt.Sprintf("%s  generation %d", name, *s.Gen)
 }
 
-// wrapLine breaks a line longer than showWidth at a space, the rest indented under it.
+// wrapLine breaks a line longer than showWidth at a space, the rest indented under it. It never breaks inside the
+// leading indent. A word that does not fit is left whole, and the line breaks at the first space after it.
 func wrapLine(s string) string {
 	var out []string
 	for len(s) > showWidth {
-		i := strings.LastIndex(s[:showWidth], " ")
-		if i <= 0 {
+		indent := len(s) - len(strings.TrimLeft(s, " "))
+		i := -1
+		if indent < showWidth {
+			if j := strings.LastIndex(s[indent:showWidth], " "); j >= 0 {
+				i = indent + j
+			}
+		}
+		if i < 0 {
+			from := max(indent, showWidth)
+			if j := strings.Index(s[from:], " "); j >= 0 {
+				i = from + j
+			}
+		}
+		if i < 0 {
+			break
+		}
+		rest := strings.TrimLeft(s[i:], " ")
+		if rest == "" {
 			break
 		}
 		out = append(out, s[:i])
-		s = "    " + strings.TrimLeft(s[i:], " ")
+		s = "    " + rest
 	}
 	return strings.Join(append(out, s), "\n")
 }

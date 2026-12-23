@@ -224,3 +224,61 @@ func TestRunMixedBaseOnlyFinishesPending(t *testing.T) {
 		t.Fatal("the pending generation was not pushed")
 	}
 }
+
+// REQ-011: Rejected needs one proof that no server applied the push and every loaded one applies the record it was
+// built from, after every server answered the push with OK.
+func TestRunSaysWhenNoServerAppliedThePush(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		setup func(w *world, s1, s2, other string)
+		want  bool
+	}{
+		{"all keep it", func(w *world, s1, s2, _ string) { w.cluster.reject = map[string]bool{s1: true, s2: true} }, true},
+		{"one has not loaded the account", func(w *world, s1, s2, _ string) {
+			w.cluster.reject = map[string]bool{s1: true, s2: true}
+			w.cluster.notLoaded = map[string]bool{s2: true}
+		}, true},
+		{"one took it", func(w *world, _, s2, _ string) { w.cluster.reject = map[string]bool{s2: true} }, false},
+		// The reads before the push saw the old record; s2 applies the pushed one by the time of the proof.
+		{"one applies it late", func(w *world, s1, _, _ string) { w.cluster.reject = map[string]bool{s1: true} }, false},
+		// A pending generation: the base is its record, and AppliedNow answers it while another server holds the
+		// one in force.
+		{"the servers hold two records", func(w *world, s1, s2, other string) {
+			w.cluster.reject = map[string]bool{s1: true, s2: true}
+			w.cluster.appliedAs = map[string]string{s2: other}
+		}, false},
+		{"one refuses the push", func(w *world, s1, s2, _ string) {
+			w.cluster.reject = map[string]bool{s1: true}
+			w.cluster.failPush[s2] = true
+		}, false},
+		{"one never answers the push", func(w *world, s1, s2, _ string) {
+			w.cluster.reject = map[string]bool{s1: true}
+			w.cluster.dropN[s2] = 10
+		}, false},
+	} {
+		w := newWorld(t)
+		l := NewMemLedgerWith(w.rec1(), InForceDetail{JWT: w.j1})
+		in := w.run(l, set2(), "bytes-2")
+		in.Signer = baseSigner{SignerFuncs: in.Signer.(SignerFuncs), from: w.j1, now: w.j1}
+		ac, err := jwt.DecodeAccountClaims(w.j1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ac.Name = "another"
+		other, err := ac.Encode(w.k.acct)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.setup(w, w.servers[0], w.servers[1], other)
+		st, err := Run(context.Background(), in)
+		if err != nil || st.State != StatePartial {
+			t.Fatalf("%s: %v, %+v", c.name, err, st)
+		}
+		if got := st.Rejected != nil; got != c.want {
+			t.Errorf("%s: rejected = %+v", c.name, st.Rejected)
+		}
+		if c.want && st.Rejected != nil && (!st.Rejected.KeptPrevious || len(st.Rejected.NotTook)+len(st.Rejected.Took) != len(w.servers)) {
+			t.Errorf("%s: rejected = %+v", c.name, st.Rejected)
+		}
+	}
+}

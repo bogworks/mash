@@ -76,6 +76,7 @@ type epFail struct {
 	wrap         bool   // the message is long prose: wrap it
 	again        bool   // the run did part of its work: the same command finishes it
 	hint         string // a command that helps, when there is one
+	cause        error  // the error behind detail, when a caller judges it
 	noHint       bool   // no command helps: drop the hint the code would get
 }
 
@@ -232,7 +233,9 @@ type policyCreated struct {
 	scoped   func(context.Context) (nkeys.KeyPair, error)
 	head     string
 	warnings []string
-	release  func() // wipes the scoped keys that were loaded and closes what the write opened
+	rows     []string    // how each server was proved, under the headline
+	proof    revokeProof // the same, for the JSON
+	release  func()      // wipes the scoped keys that were loaded and closes what the write opened
 }
 
 // epBare is a stop that prints as lines of its own, with no "error: " in front: the "not applied:" stops of a create
@@ -302,6 +305,9 @@ type createJSON struct {
 	DryRun        bool    `json:"dry_run"`
 	// Warnings are the warnings of a create under a policy (an uncovered group, an account nearly full); absent otherwise.
 	Warnings []string `json:"warnings,omitempty"`
+	// The servers a create under a policy proved, by the record they apply and by the record they store.
+	ProvedByApplied []string `json:"proved_by_applied_record,omitempty"`
+	ProvedByStored  []string `json:"proved_by_stored_record,omitempty"`
 }
 
 // reissueJSON is the JSON of reissue.
@@ -373,6 +379,7 @@ func epPrint(w io.Writer, verb string, t epTarget, res epResult, detail, jsonOut
 			cj := createJSON{Address: name, InstalledHere: !t.join, Creds: creds, JoinFile: join, DryRun: res.planned}
 			if res.policy != nil {
 				cj.Warnings = res.policy.warnings
+				cj.ProvedByApplied, cj.ProvedByStored = res.policy.proof.Applied, res.policy.proof.Stored
 			}
 			writeJSON(w, cj)
 		} else {
@@ -394,6 +401,9 @@ func epPrint(w io.Writer, verb string, t epTarget, res epResult, detail, jsonOut
 		return
 	case verb == "create" && res.policy != nil:
 		fmt.Fprintln(w, withOwnerNote(res.policy.head, cliframe.Fold(res.policy.head), t))
+		for _, r := range res.policy.rows {
+			fmt.Fprintln(w, r)
+		}
 	case verb == "create":
 		fmt.Fprintln(w, headNameOwner("Created endpoint", t))
 	default:
@@ -477,7 +487,11 @@ func runEndpointCreate(args []string, g cliframe.Global, env func(string) string
 	}
 	t, res, err := epCreate(&in, env, lookup, stderr)
 	if err != nil {
-		return epReport(stdout, stderr, headlined(err, t.outPath, in.values["--public-key"]), in.json)
+		paths := []string{t.outPath, in.values["--public-key"]}
+		if code, done := reportIssuerStop(err, &in, g, t.cfg, env, paths, stdout, stderr); done {
+			return code
+		}
+		return epReport(stdout, stderr, headlined(err, paths...), in.json)
 	}
 	epPrint(stdout, "create", t, res, false, in.json)
 	if !in.json {
@@ -592,12 +606,14 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 	}
 
 	// Under a policy the revocation lookups below need the operator key too: when one fails and that key is what is
-	// missing, the refusal that says what to do about it is given instead (REQ-010).
-	lookupFailed := func(other error) error {
+	// missing, the refusal that says what to do about it is given instead (REQ-010). The repair of a refused operator
+	// key (cause) is added only under a policy too: with none in force the output stays as it was (ADR 0214).
+	lookupFailed := func(cause, other error) error {
 		if gen, gerr := policyGenerationInForce(ctx, cfg, env, adm); gerr == nil && gen > 0 {
 			if err := policyCreateStop(cfg, env, keys); err != nil {
 				return err
 			}
+			return markIssuerStop(cause, other)
 		}
 		return other
 	}
@@ -609,7 +625,7 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 		after, f := epKeyRevokedFail(ctx, adm, cfg, env, servers, addr, pub)
 		if f != nil {
 			if f.code == "revocation_unknown" {
-				return t, epResult{}, lookupFailed(f.err(addr))
+				return t, epResult{}, lookupFailed(f.cause, f.err(addr))
 			}
 			return t, epResult{}, f.err(addr)
 		}
@@ -619,7 +635,7 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 	if pendingKey != "" {
 		revoked, after, unsure, rerr := epRevokedFor(ctx, adm, cfg, env, servers, addr, pendingKey)
 		if rerr != nil {
-			return t, epResult{}, lookupFailed(epErrOf(addr, "revocation_unknown", fmt.Sprintf("cannot tell whether the staged key %s is revoked: %v; nothing was changed", pending, rerr)))
+			return t, epResult{}, lookupFailed(rerr, epErrOf(addr, "revocation_unknown", fmt.Sprintf("cannot tell whether the staged key %s is revoked: %v; nothing was changed", pending, rerr)))
 		}
 		if unsure != epSure {
 			detail, hint := epStagedUnsure(cfg, addr, pending, unsure)
@@ -1083,7 +1099,7 @@ func epIssuedRefusal(ctx context.Context, adm *admin.Admin, addr sap.Address, pu
 func epKeyRevokedFail(ctx context.Context, adm *admin.Admin, cfg config.Config, env func(string) string, servers int, addr sap.Address, pub string) (cutoff time.Time, fail *epFail) {
 	revoked, cutoff, unsure, err := epRevokedFor(ctx, adm, cfg, env, servers, addr, pub)
 	if err != nil {
-		return time.Time{}, &epFail{code: "revocation_unknown", detail: fmt.Sprintf("cannot tell whether the public key %.8s... is revoked: %v; nothing was changed", pub, err)}
+		return time.Time{}, &epFail{code: "revocation_unknown", detail: fmt.Sprintf("cannot tell whether the public key %.8s... is revoked: %v; nothing was changed", pub, err), cause: err}
 	}
 	if unsure != epSure {
 		f := &epFail{refused: true, code: enroll.CodeKeyRevoked, detail: epUnsureDetail(fmt.Sprintf("the public key %.8s...", pub), unsure)}

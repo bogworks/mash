@@ -9,6 +9,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -39,6 +40,8 @@ type fakeCreateEngine struct {
 	gens     []uint64
 	closed   int
 	finished int // how many times finish was called
+
+	applied []string // the servers proved by the record they apply, when set
 }
 
 func (f *fakeCreateEngine) CreateEndpoint(ctx context.Context, addr string, gen uint64, finish func(context.Context, engine.CreateEndpointResult) error) (engine.CreateEndpointResult, error) {
@@ -54,6 +57,10 @@ func (f *fakeCreateEngine) CreateEndpoint(ctx context.Context, addr string, gen 
 	res := engine.CreateEndpointResult{
 		Scoped:     func(context.Context) (nkeys.KeyPair, error) { return f.ks.EndpointKey(addr, false) },
 		Generation: int(gen), Proved: 2, Servers: 2, Warnings: f.warnings,
+		ByApplied: []string{"nats-2"}, ByStored: []string{"nats-10"},
+	}
+	if f.applied != nil {
+		res.ByApplied = f.applied
 	}
 	if finish != nil {
 		f.finished++
@@ -154,6 +161,35 @@ func TestCreateUnderPolicySignsWithScopedKey(t *testing.T) {
 	}
 	if fake.closed != 1 {
 		t.Errorf("engine closed %d times", fake.closed)
+	}
+}
+
+// REQ-011: create says which servers were proved by the record they apply and which by the record they store, in the
+// words of policy apply.
+func TestCreateUnderPolicyReportsProofKinds(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.state(3, 0, policyapply.StateApplied)
+	useFakeCreate(t, s)
+	out := t.TempDir()
+	_, file, _ := epKey(t, out, "k")
+	addr := testenvOwnerAddr("dev", "gus")
+	so, se, code := s.run("endpoint", "create", addr, "--out", filepath.Join(out, "a.join"), "--public-key", file)
+	want := "created " + addr + " on 2 of 2 servers\n" +
+		"  nats-10  proved by the record it stores\n" +
+		"  nats-2   proved by the record it applies\n"
+	if code != 0 || !strings.HasPrefix(so, want) {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, so, se)
+	}
+	_, file, _ = epKey(t, out, "l")
+	so, se, code = s.run("endpoint", "create", testenvOwnerAddr("dev", "hal"), "--out", filepath.Join(out, "b.join"),
+		"--public-key", file, "--json")
+	var j struct {
+		Applied []string `json:"proved_by_applied_record"`
+		Stored  []string `json:"proved_by_stored_record"`
+	}
+	if code != 0 || json.Unmarshal([]byte(so), &j) != nil || !slices.Equal(j.Applied, []string{"nats-2"}) ||
+		!slices.Equal(j.Stored, []string{"nats-10"}) {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, so, se)
 	}
 }
 
@@ -662,5 +698,47 @@ func TestCreateWriteErrorNamesTheKeyStore(t *testing.T) {
 				t.Errorf("line of %d columns: %q", utf8.RuneCountInString(l), l)
 			}
 		}
+	}
+}
+
+// REQ-011: a create whose record no server applied names the likely cause, the repair and the order of it.
+func TestCreateUnderPolicyRejectedByEveryServer(t *testing.T) {
+	rawErr(t)
+	s := newShowEnv(t, true)
+	s.state(3, 0, policyapply.StateApplied)
+	fake := useFakeCreate(t, s)
+	fake.err = &engine.CreateMayBeWrittenError{Err: &policyapply.PartialWriteError{KeptPrevious: true,
+		Took:    []string{"n3"},
+		NotTook: map[string]string{"n1": "applies another record (jti ABCDEFGH)", "n2": "applies another record (jti ABCDEFGH)"},
+		URLs:    map[string]string{"n1": "tls://nats1:4222"}}}
+	out := t.TempDir()
+	_, file, _ := epKey(t, out, "k")
+	addr := testenvOwnerAddr("dev", "rj")
+	args := []string{"endpoint", "create", addr, "--out", filepath.Join(out, "k.join"), "--public-key", file}
+	_, se, code := s.run(args...)
+	if code != 1 {
+		t.Fatalf("exit %d", code)
+	}
+	for _, want := range []string{
+		"error: no server applied the account record mashctl pushed; it is not in force\n",
+		"  " + addr + ": no credential issued\n",
+		"  tls://nats1:4222  still applies the record before this write\n",
+		"  n2  still applies the record before this write\n",
+		"  n3  has not loaded the account; it stores that record\n",
+		"  the likely cause: the key in the key store is not the operator key\n",
+		"  do not restart a server before the repair: it would load that record\n  and refuse every endpoint of the account\n",
+		"operator.nk\n  with the operator key, then run the same command again:\n  mashctl endpoint create " + addr,
+	} {
+		if !strings.Contains(se, want) {
+			t.Errorf("stderr lacks %q:\n%s", want, se)
+		}
+	}
+	so, _, code := s.run(append(args, "--json")...)
+	var got struct{ Error, Hint string }
+	if err := json.Unmarshal([]byte(so), &got); err != nil || code != 1 {
+		t.Fatalf("exit %d, %v: %q", code, err, so)
+	}
+	if !strings.Contains(got.Error, "do not restart a server before the repair") || !strings.Contains(got.Hint, "with the operator key") || strings.Contains(got.Hint, "\n") {
+		t.Errorf("json %+v", got)
 	}
 }

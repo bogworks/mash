@@ -204,6 +204,45 @@ func TestPollTruncatedAndErrors(t *testing.T) {
 	}
 }
 
+// Params that do not decode are refused (#2497). Ignoring the error left a cursor of the wrong type null, and the call
+// answered from the end of the inbox: the mail after the client's real position was skipped without a word.
+func TestPollAndStreamRefuseParamsThatDoNotDecode(t *testing.T) {
+	src := &fakeSrc{created: 100, first: 1, last: 4, at: time.Now()}
+	h := eventsServer(t, src)
+	id := 0
+	for _, method := range []string{"events/poll", "events/stream"} {
+		for _, c := range []struct{ params, message string }{
+			{`{"name":"mail.received","cursor":42}`, `parameter "cursor" has the wrong type`},
+			{`{"name":"mail.received","cursor":{"seq":4}}`, `parameter "cursor" has the wrong type`},
+			{`{"name":"mail.received","cursor":"s1:100:1","maxEvents":"2"}`, `parameter "maxEvents" has the wrong type`},
+			{`{"name":"mail.received","cursor":"s1:100:1","maxAgeMs":"60000"}`, `parameter "maxAgeMs" has the wrong type`},
+			{`{"name":"mail.received","cursor":"s1:100:1","heartbeatMs":true}`, `parameter "heartbeatMs" has the wrong type`},
+			{`{"name":7,"cursor":null}`, `parameter "name" has the wrong type`},
+			{`["mail.received"]`, `params must be an object`},
+			{`"mail.received"`, `params must be an object`},
+		} {
+			id++
+			r := call(t, h, id, method, c.params)
+			e, ok := r["error"].(map[string]any)
+			if !ok || e["code"].(float64) != -32602 || e["message"] != c.message || r["id"].(float64) != float64(id) {
+				t.Errorf("%s %s: got %v, want -32602 %q", method, c.params, r, c.message)
+			}
+		}
+	}
+}
+
+// Params that are absent or null name no event, as {} does: the answer stays NotFound.
+func TestPollWithoutParamsIsNotFound(t *testing.T) {
+	h := eventsServer(t, &fakeSrc{created: 100, first: 1, last: 4, at: time.Now()})
+	for i, params := range []string{``, `,"params":null`, `,"params":{}`} {
+		h.send(t, fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"events/poll"%s}`, i+1, params))
+		r := h.next(t)
+		if e, ok := r["error"].(map[string]any); !ok || e["code"].(float64) != -32023 {
+			t.Errorf("params %q: %v", params, r)
+		}
+	}
+}
+
 func TestPollStaleStreamIdentityIsTruncated(t *testing.T) {
 	src := &fakeSrc{created: 200, first: 1, last: 3, at: time.Now()}
 	h := eventsServer(t, src)
