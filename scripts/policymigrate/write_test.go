@@ -142,7 +142,8 @@ func TestWriteNeedsAReplyFromEveryServer(t *testing.T) {
 }
 
 // With a server that has not loaded the account, the stored records are read over the full window and counted: a
-// server that did not answer the lookup may hold another record. Equal replies count once each.
+// server that did not answer the lookup may hold another record. Equal replies count once each. A reply too many is
+// from a server that is not known, and is refused as apply.Prove does (#2729).
 func TestRecordsNeedAStoredReplyFromEveryServer(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -154,6 +155,8 @@ func TestRecordsNeedAStoredReplyFromEveryServer(t *testing.T) {
 		{"one reply short", 2, 1, false},
 		{"one reply short, no declared count", 0, 1, false},
 		{"no reply", 2, 0, false},
+		{"one reply too many", 2, 3, false},
+		{"one reply too many, no declared count", 0, 3, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			l, c, base, _, _ := writeRecords(t)
@@ -185,6 +188,7 @@ func TestRecordsCountAServerThatAnsweredButWasNotDiscovered(t *testing.T) {
 		{"a reply from each", 2, 3, true},
 		{"the further server's missing", 2, 2, false},
 		{"the further server's missing, no declared count", 0, 2, false},
+		{"one reply more than servers that answered", 2, 4, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			l, c, base, _, _ := writeRecords(t)
