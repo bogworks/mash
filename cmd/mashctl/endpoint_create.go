@@ -77,7 +77,7 @@ type epFail struct {
 	wrap         bool   // the message is long prose: wrap it
 	again        bool   // the run did part of its work: the same command finishes it
 	hint         string // a command that helps, when there is one
-	cause        error  // the error behind detail, when a caller judges it
+	cause        error  // the error behind detail, when a caller judges it; one every verb words the same way is shown so
 	noHint       bool   // no command helps: drop the hint the code would get
 }
 
@@ -111,6 +111,9 @@ func epErrOf(addr sap.Address, code, detail string) *cliframe.Error {
 
 func (r *epRefusal) err(addr sap.Address) error { return epErrOf(addr, r.Code, r.Detail) }
 func (f *epFail) err(addr sap.Address) *cliframe.Error {
+	if e := serverFailNote(f.cause, "; nothing was changed"); e != nil {
+		return e
+	}
 	e := epErrOf(addr, f.code, f.detail)
 	if f.hint != "" || f.noHint {
 		e = e.WithHint(f.hint)
@@ -651,7 +654,7 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 	if pendingKey != "" {
 		revoked, after, unsure, rerr := epRevokedFor(ctx, adm, cfg, env, servers, addr, pendingKey)
 		if rerr != nil {
-			return t, epResult{}, lookupFailed(rerr, epErrOf(addr, "revocation_unknown", fmt.Sprintf("cannot tell whether the staged key %s is revoked: %v; nothing was changed", pending, rerr)))
+			return t, epResult{}, lookupFailed(rerr, epStagedUnknown(pending, rerr).err(addr))
 		}
 		if unsure != epSure {
 			detail, hint := epStagedUnsure(cfg, addr, pending, unsure)
@@ -1134,6 +1137,11 @@ func epKeyRevokedFail(ctx context.Context, adm *admin.Admin, addr sap.Address, p
 		return time.Time{}, &epFail{refused: true, code: enroll.CodeKeyRevoked, detail: fmt.Sprintf("the public key %.8s... was revoked; make a new key with: mash key create --out NAME.seed", pub)}
 	}
 	return cutoff, nil
+}
+
+// epStagedUnknown is the failure when the check whether the staged key in the file pending is revoked cannot be made.
+func epStagedUnknown(pending string, err error) *epFail {
+	return &epFail{code: "revocation_unknown", detail: fmt.Sprintf("cannot tell whether the staged key %s is revoked: %v; nothing was changed", pending, err), cause: err}
 }
 
 // epCredsUser is the user public key a creds file names, once the file is shown to be usable: it holds a user JWT

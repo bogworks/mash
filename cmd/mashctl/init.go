@@ -1253,6 +1253,9 @@ func dialAdmin(cfg config.Config, url string, raw []byte) (*nats.Conn, error) {
 		if se := natsauth.SilentServer(err, maskURL(url)); se != nil {
 			return nil, se
 		}
+		if re := natsauth.RefusedServer(err); re != nil {
+			return nil, re
+		}
 		return nil, natsauth.TLSHint(err)
 	}
 	return c, nil
