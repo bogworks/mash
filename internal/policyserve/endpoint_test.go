@@ -462,3 +462,37 @@ func TestWriteEndpointRejectedByEveryServer(t *testing.T) {
 		}
 	}
 }
+
+// A record the library refuses to encode is still reported as the account being full, with nothing pushed (#2578).
+func TestWriteEndpointOverTheLibrarysCapSaysFull(t *testing.T) {
+	w := newEpWorld(t)
+	w.start = fillAccount(t, w.start, w.op, jwt.MaxTokenSize-1000)
+	w.template.Permissions.Pub.Allow.Add("agents.mail.foo.c." + strings.Repeat("n", 2000))
+	cl := newMemCluster(w.start, "s1")
+	_, err := policyapply.WriteEndpoint(context.Background(), w.input(cl, w.issuer(cl)))
+	var se *policyapply.EndpointSizeError
+	if !errors.As(err, &se) || len(se.Problems) != 1 || se.Bytes <= jwt.MaxTokenSize {
+		t.Fatalf("err = %v", err)
+	}
+	if !strings.Contains(se.Error(), "is full: ") || !strings.Contains(se.Error(), "over the 1048576 byte limit") {
+		t.Errorf("err = %v", se)
+	}
+	if cl.pushed() != 0 {
+		t.Fatal("pushed")
+	}
+}
+
+// fillAccount is tok, signed again with a description that brings it to within a few bytes under size.
+func fillAccount(t *testing.T, tok string, op nkeys.KeyPair, size int) string {
+	t.Helper()
+	ac := decode(t, tok)
+	ac.Description = strings.Repeat("d", (size-len(tok))*3/4-64)
+	out, err := ac.Encode(op)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out) > size || len(out) < size-500 {
+		t.Fatalf("filled to %d, want just under %d", len(out), size)
+	}
+	return out
+}

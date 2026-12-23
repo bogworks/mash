@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -115,6 +116,11 @@ func WriteEndpoint(ctx context.Context, in WriteEndpointInput) (EndpointWritten,
 		if cerr := in.CheckBase(base); cerr != nil {
 			return EndpointWritten{}, cerr
 		}
+	}
+	var over *listset.OverCapError
+	if errors.As(err, &over) {
+		ps := listset.CheckAccountSize(in.Owner, over.Bytes, over.Keys, over.Revocations, in.Limits)
+		return EndpointWritten{}, &EndpointSizeError{Owner: in.Owner, Subject: in.Endpoint.Sender, Bytes: over.Bytes, Problems: ps}
 	}
 	if err != nil {
 		return EndpointWritten{}, err
