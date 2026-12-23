@@ -197,19 +197,18 @@ func (a *Admin) ResolveInbox(ctx context.Context, address string) (InboxTarget, 
 		return InboxTarget{}, &RefusedError{Msg: fmt.Sprintf("mash: inbox %s: %v", config.Clean(address), err)}
 	}
 	key := addr.Flat()
-	kv, err := a.dir(ctx)
-	if err != nil {
+	if _, err := a.dir(ctx); err != nil {
 		return InboxTarget{}, err
 	}
-	e, err := kv.Get(ctx, key)
+	_, err = a.readRecord(ctx, key)
 	if errors.Is(err, jetstream.ErrKeyNotFound) {
 		return InboxTarget{}, &RefusedError{Msg: fmt.Sprintf("mash: no endpoint %s in the directory", config.Clean(address)), Err: ErrNoEndpoint}
 	}
+	if errors.Is(err, ErrDamaged) {
+		return InboxTarget{}, &RefusedError{Msg: fmt.Sprintf("mash: directory record %s is not readable: %v", config.Clean(key), err)}
+	}
 	if err != nil {
 		return InboxTarget{}, fmt.Errorf("mash: directory %s: %w", config.Clean(key), err)
-	}
-	if _, err := store.ParseRecord(key, e.Value()); err != nil {
-		return InboxTarget{}, &RefusedError{Msg: fmt.Sprintf("mash: directory record %s is not readable: %v", config.Clean(key), err)}
 	}
 	return InboxTarget{Address: address, Flat: key, Stream: addr.InboxStream()}, nil
 }
@@ -446,10 +445,8 @@ func (a *Admin) inspectSender(ctx context.Context, cache *senderCache, mailSubje
 				}
 			}
 			if cache.kv != nil {
-				if e, err := cache.kv.Get(ctx, h.Name); err == nil {
-					if r, err := store.ParseRecord(h.Name, e.Value()); err == nil {
-						user = r.User
-					}
+				if r, err := a.readRecord(ctx, h.Name); err == nil {
+					user = r.User
 				}
 			}
 		}

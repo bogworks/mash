@@ -97,14 +97,11 @@ func (a *Admin) Suspend(ctx context.Context, addr sap.Address) (_ SuspendState, 
 	if slices.Equal(cfg.Subjects, []string{store.SuspendedSubject(name)}) {
 		return SuspendState{}, fmt.Errorf("mash: inbox of %s is parked but its saved subjects are missing, so suspend cannot tell what to restore; restore them by hand or deprovision", name)
 	}
-	// The record is read only to remember whose it was; a missing directory or record leaves the user empty.
+	// The record is read only to remember whose it was; a missing directory, or a missing or damaged record, leaves the
+	// user empty.
 	savedUser := ""
-	if kv, err := a.dir(ctx); err == nil {
-		if e, err := kv.Get(ctx, name); err == nil {
-			if rec, err := store.ParseRecord(name, e.Value()); err == nil {
-				savedUser = rec.User
-			}
-		}
+	if rec, err := a.readRecord(ctx, name); err == nil {
+		savedUser = rec.User
 	}
 	saved, _ := json.Marshal(cfg.Subjects)
 	meta := maps.Clone(cfg.Metadata)

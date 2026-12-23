@@ -15,6 +15,7 @@ import (
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/sapsdk"
 	"github.com/bogworks/mash/internal/store"
+	"github.com/bogworks/mash/internal/storedmsg"
 )
 
 // OnlineWindow is how recently an answer must have been seen to count as online when no presence probe has been
@@ -330,8 +331,7 @@ func (e *Endpoint) readFresh(ctx context.Context, key string) recordResult {
 	}
 	v, rev, err := e.directGetKVAt(ctx, store.DirectoryBucket, key)
 	if err != nil {
-		return recordResult{err: fmt.Errorf("directory %s: %w", key, err), rev: rev,
-			gone: errors.Is(err, jetstream.ErrKeyNotFound) || errors.Is(err, jetstream.ErrKeyDeleted)}
+		return noRecord(key, rev, err)
 	}
 	rec, err := store.ParseRecord(key, v)
 	return recordResult{rec: rec, err: err, gone: err != nil, bad: err != nil, rev: rev}
@@ -351,7 +351,8 @@ func (e *Endpoint) readFresh(ctx context.Context, key string) recordResult {
 // was learned outside the poll may be a new message, not a replacement, so the message that was removed is not known.
 func (e *Endpoint) loadDirectoryNewest(ctx context.Context, seq uint64, added bool) error {
 	key, got, op, val, err := e.directGetNewest(ctx, store.DirectoryBucket)
-	if err != nil {
+	notEntry := errors.Is(err, storedmsg.ErrNotEntry)
+	if err != nil && !notEntry {
 		return err
 	}
 	if got != seq {
@@ -366,8 +367,10 @@ func (e *Endpoint) loadDirectoryNewest(ctx context.Context, seq uint64, added bo
 		}
 	}
 	var r recordResult
-	switch op {
-	case "DEL", "PURGE":
+	switch {
+	case notEntry:
+		r = noRecord(key, got, err)
+	case op == "DEL" || op == "PURGE":
 		r = recordResult{err: jetstream.ErrKeyDeleted, gone: true, rev: got}
 	default:
 		rec, perr := store.ParseRecord(key, val)

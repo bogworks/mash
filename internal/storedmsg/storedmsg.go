@@ -41,6 +41,51 @@ func IsMail(mailSubject, subject string, hdr nats.Header) bool {
 	return subject == mailSubject
 }
 
+// ErrNotEntry says that the message at a KV key is no entry: it was stored with a header that a KV client never writes
+// and only a server's answer carries, or with a status.
+var ErrNotEntry = errors.New("it was not written as an entry")
+
+// ParseKV reads the answer m to a direct get of one KV entry: its value, its subject and sequence as the server gives
+// them, and its KV-Operation ("" for a put, "DEL" or "PURGE" for a marker). With ErrNotEntry the subject and sequence
+// are still the server's. A 404 is jetstream.ErrKeyNotFound.
+func ParseKV(m *nats.Msg) (data []byte, subject string, rev uint64, op string, err error) {
+	subject = lastValue(m.Header, hdrSubject)
+	rev, _ = strconv.ParseUint(lastValue(m.Header, hdrSequence), 10, 64)
+	// The server adds each of these once, after the stored headers, and the batch headers never.
+	for _, h := range added {
+		if len(m.Header.Values(h)) > 1 {
+			return nil, subject, rev, "", ErrNotEntry
+		}
+	}
+	if len(m.Header.Values(hdrNumPending)) > 0 || len(m.Header.Values(hdrLastSequence)) > 0 {
+		return nil, subject, rev, "", ErrNotEntry
+	}
+	if st := m.Header.Get("Status"); st != "" {
+		switch {
+		case len(m.Header.Values(hdrSequence)) > 0: // the server's own status has no sequence, so this one was stored with the status
+			return nil, subject, rev, "", ErrNotEntry
+		case st == "404":
+			return nil, "", 0, "", jetstream.ErrKeyNotFound
+		case st == "503":
+			return nil, "", 0, "", nats.ErrNoResponders
+		}
+		return nil, "", 0, "", fmt.Errorf("mash: direct get: status %s %s", st, m.Header.Get("Description"))
+	}
+	if rev == 0 || subject == "" {
+		return nil, "", 0, "", errors.New("mash: the answer to a direct get is not complete")
+	}
+	return m.Data, subject, rev, m.Header.Get("KV-Operation"), nil
+}
+
+// lastValue is the server's own value of a header the server adds last.
+func lastValue(h nats.Header, k string) string {
+	v := h.Values(k)
+	if len(v) == 0 {
+		return ""
+	}
+	return v[len(v)-1]
+}
+
 // Get reads the message seq of s or, with next set, the first message at or after seq on the subject next. The subject,
 // sequence and time are the server's, and Header is what the message was stored with. jetstream's GetMsg does not give
 // that: it takes the first value of each header the server adds, which is the message's own when it was stored with one,
@@ -63,21 +108,26 @@ func Get(ctx context.Context, nc *nats.Conn, s jetstream.Stream, seq uint64, nex
 	if err != nil {
 		return nil, err
 	}
+	m, err := Request(ctx, nc, "$JS.API.DIRECT.GET."+cfg.Name, req)
+	if err != nil {
+		return nil, err
+	}
+	return parse(m)
+}
+
+// Request sends the direct get subj with body and returns the server's answer, a status included.
+func Request(ctx context.Context, nc *nats.Conn, subj string, body []byte) (*nats.Msg, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, 5*time.Second) // the JetStream API's default
 		defer cancel()
 	}
-	subj := "$JS.API.DIRECT.GET." + cfg.Name
-	m, err := nc.RequestWithContext(ctx, subj, req)
+	m, err := nc.RequestWithContext(ctx, subj, body)
 	if errors.Is(err, nats.ErrNoResponders) {
 		// The client library says this too for a message stored with an empty body and "Status: 503".
-		m, err = requestRaw(ctx, nc, subj, req)
+		return requestRaw(ctx, nc, subj, body)
 	}
-	if err != nil {
-		return nil, err
-	}
-	return parse(m)
+	return m, err
 }
 
 // requestRaw is a request whose answer is not looked at by the client library.
@@ -101,8 +151,8 @@ func requestRaw(ctx context.Context, nc *nats.Conn, subj string, body []byte) (*
 }
 
 // parse reads the answer to a direct get. The server adds its headers after the stored ones, so its value is the last
-// one; they are taken off again, which leaves the headers the message was stored with. An answer with none of them is
-// the server's status, not a message.
+// one; they are taken off again, which leaves the headers the message was stored with. An answer without a sequence
+// is the server's status, not a message.
 func parse(m *nats.Msg) (*jetstream.RawStreamMsg, error) {
 	last := map[string]string{}
 	for _, h := range added {
@@ -110,7 +160,7 @@ func parse(m *nats.Msg) (*jetstream.RawStreamMsg, error) {
 			last[h] = v[len(v)-1]
 		}
 	}
-	if len(last) == 0 {
+	if last[hdrSequence] == "" { // the server's status may name the subject it was asked for
 		switch st := m.Header.Get("Status"); st {
 		case "404":
 			return nil, jetstream.ErrMsgNotFound

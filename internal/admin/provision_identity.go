@@ -78,7 +78,7 @@ func (a *Admin) Provision(ctx context.Context, addr sap.Address, user, account, 
 	if err := retiredRoom(rbs); err != nil {
 		return store.Record{}, err
 	}
-	if _, err := kv.Get(ctx, flat); err == nil {
+	if _, err := a.readRecord(ctx, flat); err == nil || errors.Is(err, ErrDamaged) {
 		return store.Record{}, &alreadyProvisionedError{addr}
 	} else if !errors.Is(err, jetstream.ErrKeyNotFound) {
 		return store.Record{}, err

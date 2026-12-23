@@ -191,6 +191,13 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 	if user == "" {
 		// No record. A run killed after the record was purged leaves the retirement marker pending, and maybe the lease
 		// and the inbox stream. The same command finishes it (ADR 0088), with or without a creds file.
+		// A damaged record hides the key that a removal has to revoke. Only for an address whose removal was finished
+		// is there none left, and the entry is what this run cleans up.
+		if !found || marker.IsPending() {
+			if derr := damagedIn(bad, addr); derr != nil {
+				return retireResult{}, derr
+			}
+		}
 		if !found {
 			return retireResult{}, notFound
 		}
