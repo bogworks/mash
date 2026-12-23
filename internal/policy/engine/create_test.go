@@ -54,6 +54,7 @@ type fakeAdder struct {
 	calls     int
 	tok, from string
 	done      bool
+	err       error // what AddEndpoint fails with
 }
 
 func (f *fakeAdder) SignedFrom() string {
@@ -65,7 +66,7 @@ func (f *fakeAdder) SignedFrom() string {
 func (f *fakeAdder) AppliedNow(context.Context) (string, error) { return f.SignedFrom(), nil }
 func (f *fakeAdder) AddEndpoint(context.Context, listset.EndpointTemplate) (string, bool, error) {
 	f.calls++
-	return f.tok, f.done, nil
+	return f.tok, f.done, f.err
 }
 
 // fakeCluster is a cluster of named servers. Each holds a record it applies; a name in notLoaded has not loaded the
