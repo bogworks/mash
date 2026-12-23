@@ -282,7 +282,7 @@
    "exit": 0,
    "issue": "#2421",
    "verbatim": true,
-   "note": "Replaces contract line 824 (88 columns, with a trailing \"(plan does that)\"). The program prints this line today and it already fits; the trailing words are not added. Standing order 18: no line passes 80 columns."
+   "note": "Replaces the contract's summary line for policy.json (section 3b, Example session; 88 columns, with a trailing \"(plan does that)\"). The program prints this line today and it already fits; the trailing words are not added. Standing order 18: no line passes 80 columns."
   },
   {
    "id": "policy-check-cross-owner",
@@ -312,7 +312,7 @@
    "stream": "stderr",
    "exit": 0,
    "issue": "#2421",
-   "note": "Replaces contract line 937 (112 columns); the program words it as rule N, as it counts the rules. The exception is named by its effect and pair. For an allow rule, the verbs come first (\"mail denied by rule 3\"). Standing order 18: no line passes 80 columns."
+   "note": "Replaces the contract's warning on the defeated allow in notes.json (section 3b, Each command; 112 columns); the program words it as rule N, as it counts the rules. The exception is named by its effect and pair. For an allow rule, the verbs come first (\"mail denied by rule 3\"). Standing order 18: no line passes 80 columns."
   },
   {
    "id": "policy-check-warn-deny-wins",
@@ -322,7 +322,7 @@
    "stream": "stderr",
    "exit": 0,
    "issue": "#2421",
-   "note": "Replaces contract line 938 (103 columns). The program warns on the allow, which the deny drops; the old words were \"deny wins: the same pair is also denied, so this allow is dropped\". Standing order 18: no line passes 80 columns."
+   "note": "Replaces the contract's warning on the pair both allowed and denied in notes.json (section 3b, Each command; 103 columns). The program warns on the allow, which the deny drops; the old words were \"deny wins: the same pair is also denied, so this allow is dropped\". Standing order 18: no line passes 80 columns."
   },
   {
    "id": "policy-show-pending-headline",
@@ -333,7 +333,7 @@
    "exit": 0,
    "issue": "#2421",
    "verbatim": true,
-   "note": "Replaces contract line 999 (81 columns). With nothing in force before, the parenthesis reads \"(was none)\". Standing order 18: no line passes 80 columns."
+   "note": "Replaces the contract's headline of `policy show` with a pending generation (section 3b, Each command; 81 columns). With nothing in force before, the parenthesis reads \"(was none)\". Standing order 18: no line passes 80 columns."
   },
   {
    "id": "policy-plan-no-server",
@@ -353,7 +353,7 @@
    "stream": "stdout",
    "exit": 0,
    "issue": "#2421",
-   "note": "Replaces contract line 955 (85 columns). Only the heading line is given; the lines below it are unchanged. Standing order 18: no line passes 80 columns."
+   "note": "Replaces the contract's heading of `policy plan --offline` (section 3b, Each command; 85 columns). Only the heading line is given; the lines below it are unchanged. Standing order 18: no line passes 80 columns."
   },
   {
    "id": "policy-apply-no-operator-key",
@@ -363,7 +363,7 @@
    "stream": "stderr",
    "exit": 1,
    "issue": "#2421",
-   "note": "Replaces contract lines 1013 (104 columns) and 1015 (98); the explanation is in the refusal text and the hint is the command alone (ADR 0168). The code prints this stop for policy apply and policy apply --finish. The folder is shown, not the file name, so the path has room to vary. Standing order 18: no line passes 80 columns. The folder shown is the default; the real stop prints the folder the key store resolves to (MASH_KEYS_DIR or the configured directory), never a fixed path."
+   "note": "Replaces the contract's stop without the operator key and its hint (section 3b, Each command; 104 and 98 columns); the explanation is in the refusal text and the hint is the command alone (ADR 0168). The code prints this stop for policy apply and policy apply --finish. The folder is shown, not the file name, so the path has room to vary. Standing order 18: no line passes 80 columns. The folder shown is the default; the real stop prints the folder the key store resolves to (MASH_KEYS_DIR or the configured directory), never a fixed path."
   },
   {
    "id": "policy-plan-no-operator-key",
