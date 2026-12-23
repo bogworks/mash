@@ -22,3 +22,5 @@ Events: **pr** an ordinary pull request push; **draft** a Mergify merge-queue dr
 Beside the jobs of `ci.yml`, a draft runs `lint` and `changelog-notes` (`lint.yml`), `govulncheck` and `codeql` (`security.yml`) and `policy-tests` (`policy-tests.yml`), on the queue's own runners. When Mergify closes the draft, merged or not, `queue-draft-runs.yml` cancels those of its runs that have not ended ([ADR 0277](decisions/0277-a-closed-queue-drafts-runs-are-cancelled-and-its-advisory-jobs-use-the-queues-runners.md)).
 
 Not in the table, by rule: no macOS and no eph job runs on a pull request, a queue draft or a push to main.
+
+On a queue draft `test (linux)` and `test (linux, policy)` run on the runners labelled `mash-queue-test`, and no other job does; the other required jobs run on `mash-queue` ([ADR 0278](decisions/0278-the-queue-s-two-linux-test-jobs-run-on-runners-of-their-own.md)). When no runner carries `mash-queue-test`, both tests wait until one gets the label. They never move to another runner, so `full-tier` and `pr-check` wait too and no code change merges; the queue stops waiting for a batch after its `checks_timeout` (`.mergify.yml`).

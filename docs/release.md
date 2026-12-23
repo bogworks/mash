@@ -654,3 +654,6 @@ and tick it off in the repository's setup issue.
       `[self-hosted, mash-queue]` when the pull request head branch starts with `mergify/merge-queue/`, comes from this repository and is authored by `mergify[bot]` ([ADR 0222](decisions/0222-queue-jobs-run-on-the-mash-queue-runners.md), [ADR 0277](decisions/0277-a-closed-queue-drafts-runs-are-cancelled-and-its-advisory-jobs-use-the-queues-runners.md)), so register the `mash-queue` runners too. Register runners
       with those labels only on machines the maintainers control. Pull requests from forks run on them too, so keep the
       Actions setting that holds an outside contributor's run for a person's approval (the item above).
+- [ ] Runners labelled `mash-queue-test`: in the queue, `test (linux)` and `test (linux, policy)` run on them, not on
+      `mash-queue` ([ADR 0278](decisions/0278-the-queue-s-two-linux-test-jobs-run-on-runners-of-their-own.md)).
+      Without one, no code change merges.
