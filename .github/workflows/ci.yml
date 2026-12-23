@@ -129,7 +129,7 @@ jobs:
     name: test (changed)
     needs: changes
     # Ordinary pull request pushes with code only: a queue draft and main run the full suite instead.
-    if: github.event_name == 'pull_request' && !startsWith(github.head_ref, 'mergify/') && needs.changes.outputs.code != 'false'
+    if: github.event_name == 'pull_request' && !(startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'mergify[bot]') && needs.changes.outputs.code != 'false'
     timeout-minutes: 75
     runs-on: [self-hosted, rh-linux]
     steps:
@@ -323,7 +323,7 @@ jobs:
   # checks of a push cannot satisfy it.
   full-tier:
     needs: [changes, test, test-policy, reproducible]
-    if: ${{ always() && github.event_name == 'pull_request' && startsWith(github.head_ref, 'mergify/') }}
+    if: ${{ always() && github.event_name == 'pull_request' && startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'mergify[bot]' }}
     timeout-minutes: 5
     runs-on: ${{ startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'mergify[bot]' && fromJSON('["self-hosted","mash-queue"]') || fromJSON('["self-hosted","rh-gate"]') }}
     steps:
@@ -369,7 +369,7 @@ jobs:
           ADR: ${{ needs.adr-numbers.result }}
           DOCS: ${{ needs.docs-lint.result }}
           EVENT: ${{ github.event_name }}
-          DRAFT: ${{ startsWith(github.head_ref, 'mergify/') }}
+          DRAFT: ${{ startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'mergify[bot]' }}
         run: |
           set -eu
           echo "changes: $CHANGES, code=$CODE; test: $TEST; test-policy: $POLICY; test-changed: $CHANGED; reproducible: $REPRO; adr-numbers: $ADR; docs-lint: $DOCS"

@@ -42,11 +42,12 @@ func eventsOf(t *testing.T, file, jobName string) []string {
 	const heavy = "${{ !cancelled() && needs.changes.outputs.code != 'false' }}"
 	const notOnPlainPR = "${{ !cancelled() && needs.changes.outputs.code != 'false' && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'mergify/')) }}"
 	const prOnly = "github.event_name == 'pull_request' && !startsWith(github.head_ref, 'mergify/') && needs.changes.outputs.code != 'false'"
-	const draftOnly = "${{ always() && github.event_name == 'pull_request' && startsWith(github.head_ref, 'mergify/') }}"
+	const pushOnly = "github.event_name == 'pull_request' && !(startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'mergify[bot]') && needs.changes.outputs.code != 'false'" // test (changed): every push but a queue draft
+	const draftOnly = "${{ always() && github.event_name == 'pull_request' && startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'mergify[bot]' }}"
 	switch {
 	case cond == "" || cond == "always()" || cond == "${{ always() }}" || cond == heavy:
 		// every event the workflow triggers on
-	case cond == prOnly:
+	case cond == prOnly || cond == pushOnly:
 		base = map[string]bool{"pr": base["pr"]}
 	case cond == draftOnly:
 		base = map[string]bool{"draft": base["draft"]}

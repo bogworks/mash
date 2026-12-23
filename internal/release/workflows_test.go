@@ -1556,6 +1556,21 @@ func TestCI_prCheckVerdict(t *testing.T) {
 	if script == "" {
 		t.Fatal("pr-check has no run step")
 	}
+	// What the script is told about the event: a push and a queue draft are told apart by these two, the draft by the guard of
+	// runs-on, since a pull request's author controls the branch name.
+	for _, st := range load(t, "ci.yml").Jobs["pr-check"].Steps {
+		if st.Run == "" {
+			continue
+		}
+		for k, want := range map[string]string{
+			"EVENT": "${{ github.event_name }}",
+			"DRAFT": "${{ startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'mergify[bot]' }}",
+		} {
+			if st.Env[k] != want {
+				t.Errorf("pr-check env %s = %q, want %q", k, st.Env[k], want)
+			}
+		}
+	}
 	for _, c := range []struct {
 		code, test, repro, adr string
 		ok                     bool
@@ -1599,6 +1614,17 @@ func TestCI_prCheckVerdict(t *testing.T) {
 			if out, err := cmd.CombinedOutput(); (err == nil) != c.ok {
 				t.Errorf("%s skipped, event=%q draft=%q: ok=%v, want %v (%s)", skipped, c.event, c.draft, err == nil, c.ok, out)
 			}
+		}
+	}
+	// All three heavy jobs skipped together, as an ordinary push has them.
+	for event, draft := range map[string]string{"pull_request": "false", "push": "false"} {
+		cmd := exec.Command("bash", "-c", script)
+		cmd.Env = append(os.Environ(), "CHANGES=success", "CODE=true", "TEST=skipped", "POLICY=skipped", "CHANGED=success", "REPRO=skipped", "ADR=success", "DOCS=success", "EVENT="+event, "DRAFT="+draft)
+		if event == "push" {
+			cmd.Env = append(cmd.Env, "CHANGED=skipped")
+		}
+		if out, err := cmd.CombinedOutput(); (err == nil) != (event == "pull_request") {
+			t.Errorf("all heavy jobs skipped on %s: ok=%v (%s)", event, err == nil, out)
 		}
 	}
 	// A changes job that did not succeed is no answer, whatever the other jobs did.
@@ -1719,7 +1745,7 @@ func TestCI_prCheckChangedVerdict(t *testing.T) {
 // is no required check's: the release gate reads checks by name, and this one covers a part of the suite.
 func TestCI_testChangedJob(t *testing.T) {
 	j := load(t, "ci.yml").Jobs["test-changed"]
-	if want := "github.event_name == 'pull_request' && !startsWith(github.head_ref, 'mergify/') && needs.changes.outputs.code != 'false'"; j.If != want {
+	if want := "github.event_name == 'pull_request' && !(startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'mergify[bot]') && needs.changes.outputs.code != 'false'"; j.If != want {
 		t.Errorf("test-changed if = %q, want %q", j.If, want)
 	}
 	if j.Name != "test (changed)" || slices.Contains(RequiredChecks, j.Name) || j.ContinueOnError != nil || len(j.Strategy.Matrix) != 0 {
@@ -3225,7 +3251,7 @@ func TestMacosStrayProcessCheck(t *testing.T) {
 // when the three heavy jobs succeeded, or the change is docs-only.
 func TestCI_fullTierVerdict(t *testing.T) {
 	j := load(t, "ci.yml").Jobs["full-tier"]
-	if want := "${{ always() && github.event_name == 'pull_request' && startsWith(github.head_ref, 'mergify/') }}"; j.If != want || j.Name != "" || j.ContinueOnError != nil {
+	if want := "${{ always() && github.event_name == 'pull_request' && startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'mergify[bot]' }}"; j.If != want || j.Name != "" || j.ContinueOnError != nil {
 		t.Fatalf("full-tier must run on a queue draft only, strictly and under its own id: %+v", j)
 	}
 	for _, n := range []string{"changes", "test", "test-policy", "reproducible"} {
