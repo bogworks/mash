@@ -9,11 +9,11 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/nats-io/nkeys"
 
 	"github.com/bogworks/mash/internal/admin"
+	"github.com/bogworks/mash/internal/cellwidth"
 	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/ctlkeys"
@@ -159,7 +159,7 @@ func policyReissueError(addr sap.Address, err error, again string) error {
 			verb = "answer"
 		}
 		hint := "when " + strings.Join(missed, ", ") + " " + verb + ", finish it: " + again
-		if utf8.RuneCountInString("hint: "+hint) > cliframe.FoldWidth {
+		if cellwidth.String("hint: "+hint) > cliframe.FoldWidth {
 			// the sentence folds and the command to type stands whole on a line of its own
 			prose := strings.TrimPrefix(cliframe.Fold("hint: when "+strings.Join(missed, ", ")+" "+verb+", finish it:"), "hint: ")
 			hint = prose + "\n  " + again
