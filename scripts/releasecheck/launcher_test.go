@@ -45,6 +45,7 @@ func commitFiles(t *testing.T, f *fixture, files map[string]string) {
 }
 
 func TestCheck_launcherFormPlugin(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name     string
 		prefetch string
@@ -90,6 +91,7 @@ func TestCheck_launcherFormReachesTheLatencyStep(t *testing.T) {
 
 // A previous release whose plugin runs the launcher is run against the candidate, with the candidate's binary as MASH_BIN.
 func TestCheck_previousLauncherPluginRunsAgainstTheCandidate(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	files := launcherPlugin("exit 0", true)
 	prev := map[string]*string{}

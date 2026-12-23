@@ -89,6 +89,72 @@ func TestLockKeepsWhatItDidNotWrite(t *testing.T) {
 	}
 }
 
+// The path may be swapped for a symlink once the lock is taken: what Lock and LockApply erase and write is in the file
+// they locked, not in the one the path names by then.
+func TestLockWritesTheFileItLocked(t *testing.T) {
+	const other = "not mashctl's\n"
+	for _, c := range []struct {
+		name          string
+		apply         bool
+		content, want string // of the locked file
+		target        string // what the symlink's target holds, before and after
+	}{
+		{"lock", false, applyHolder, "", applyHolder},
+		{"apply lock", true, applyHolder, applyHolder, applyHolder},
+		// The symlink's target holds the name: it says nothing about the file that is locked.
+		{"lock, other bytes", false, other, other, applyHolder},
+		{"apply lock, other bytes", true, other, other, applyHolder},
+		// Only the locked file gets the name: a write through the path shows in one file or the other.
+		{"apply lock, empty", true, "", applyHolder, other},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.Chmod(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			a, err := Open(dir, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, lockName)
+			locked := filepath.Join(dir, "locked")
+			target := filepath.Join(t.TempDir(), "target")
+			for p, content := range map[string]string{path: c.content, target: c.target} {
+				if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			afterLock = func() {
+				if err := os.Rename(path, locked); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(target, path); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Cleanup(func() { afterLock = func() {} })
+			lock := a.Lock
+			if c.apply {
+				lock = a.LockApply
+			}
+			unlock, err := lock(time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer unlock()
+			for p, want := range map[string]string{target: c.target, locked: c.want} {
+				got, err := os.ReadFile(p)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(got) != want {
+					t.Errorf("%s = %q, want %q", filepath.Base(p), got, want)
+				}
+			}
+		})
+	}
+}
+
 // A hold taken twice is one hold, and Release frees it for the next writer; WriteAccount holds it while it writes.
 func TestAccountHoldAndWriteAccount(t *testing.T) {
 	dir := t.TempDir()

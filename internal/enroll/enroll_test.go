@@ -723,3 +723,55 @@ func TestPrecheckMatchesCreateRefusals(t *testing.T) {
 		t.Error("precheck recorded the key")
 	}
 }
+
+// The recorded issue time is the JWT's iat, not the time of the write: a revocation dated at the iat cancels the JWT,
+// so a later recorded time would pass the key off as live. Generation runs between signing and recording.
+func TestRecordedIssueTimeIsTheIat(t *testing.T) {
+	h := newEnv(t)
+	ctx := context.Background()
+	var recording int64 // the second in which the record was about to be written
+	h.d.Generation = func(context.Context) (int, error) {
+		for start := time.Now().Unix(); time.Now().Unix() <= start; {
+			time.Sleep(10 * time.Millisecond)
+		}
+		recording = time.Now().Unix()
+		return 0, nil
+	}
+	check := func(name string, res enroll.Result, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		uc, err := jwt.DecodeUserClaims(res.JWT)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if recording <= uc.IssuedAt {
+			t.Fatalf("%s: recorded in second %d, not after the iat %d", name, recording, uc.IssuedAt)
+		}
+		want := time.Unix(uc.IssuedAt, 0).UTC().Format(time.RFC3339)
+		rec, found, err := h.adm.IssuedByKey(ctx, res.PublicKey)
+		if err != nil || !found || rec.IssuedAt != want {
+			t.Errorf("%s: issued_at %q, want %q (%v %v)", name, rec.IssuedAt, want, found, err)
+		}
+	}
+	a := addr("iat")
+	_, first := newKey(t)
+	res, err := enroll.Create(ctx, h.d, enroll.Request{Addr: a, PublicKey: first})
+	check("create", res, err)
+	_, second := newKey(t)
+	res, err = enroll.Reissue(ctx, h.d, a, second)
+	check("reissue with a public key", res, err)
+	res, err = enroll.Reissue(ctx, h.d, a, "")
+	check("reissue with a key made here", res, err)
+
+	h.d.Scoped = scopedKey(t)
+	kp, _ := h.d.Scoped(ctx)
+	spub, _ := kp.PublicKey()
+	_, third := newKey(t)
+	res, err = enroll.Create(ctx, h.d, enroll.Request{Addr: addr("iatscoped"), PublicKey: third})
+	check("create under a policy", res, err)
+	if uc, err := jwt.DecodeUserClaims(res.JWT); err != nil || uc.Issuer != spub {
+		t.Errorf("create under a policy: not signed with the scoped key %s (%v)", spub, err)
+	}
+}

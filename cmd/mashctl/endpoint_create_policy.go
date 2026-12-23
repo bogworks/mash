@@ -97,6 +97,8 @@ func policyCreateWrite(ctx context.Context, cfg config.Config, env func(string) 
 			},
 			head:     fmt.Sprintf("created %s on %d of %d servers", name, res.Proved, res.Servers),
 			warnings: res.Warnings,
+			rows:     proofRowsByServer(res.ByApplied, res.ByStored),
+			proof:    revokeProof{Applied: res.ByApplied, Stored: res.ByStored},
 			release: func() {
 				for _, kp := range loaded {
 					kp.Wipe()
@@ -111,10 +113,49 @@ func policyCreateWrite(ctx context.Context, cfg config.Config, env func(string) 
 		return pc, false, true, err
 	}
 	eng.Close()
+	var pe *policyapply.PartialWriteError
+	if errors.As(err, &pe) && pe.KeptPrevious {
+		return nil, true, false, createRejected(addr, pe, operatorKeyFile(cfg, env), again)
+	}
 	if err == nil { // the engine did not call finish: nothing was issued
 		return nil, false, false, cliframe.Failf("%s: the account write did not finish; nothing was changed", name)
 	}
-	return nil, createWriteKeep(err), false, createWriteError(addr, err, again)
+	keep = createWriteKeep(err)
+	shown := createWriteError(addr, err, again)
+	if !keep { // nothing was pushed
+		shown = markIssuerStop(err, shown)
+	}
+	return nil, keep, false, shown
+}
+
+// proofRowsByServer is one row for each proved server, by name, saying how it was proved, in the words of policy
+// apply (REQ-011).
+func proofRowsByServer(applied, stored []string) []string {
+	p := &policyapply.Proof{ByApplied: applied, ByStored: stored}
+	names := slices.Concat(applied, stored)
+	slices.Sort(names)
+	width := 0
+	for _, n := range names {
+		width = max(width, utf8.RuneCountInString(config.Clean(n)))
+	}
+	var rows []string
+	for _, n := range names {
+		rows = append(rows, wrapLine(fmt.Sprintf("  %-*s  %s", width, config.Clean(n), provedBy(p, n))))
+	}
+	return rows
+}
+
+// createRejected is the stop of a create whose record no server applied (REQ-011): the repair, and no restart before
+// it. No credential was issued; the rerun finds the staged key.
+func createRejected(addr sap.Address, pe *policyapply.PartialWriteError, keyFile, again string) error {
+	lines := []string{"error: " + rejectedHead, "  " + addr.String() + ": no credential issued"}
+	lines = append(lines, rejectedLines(pe, func(n string) string {
+		if u := pe.URLs[n]; u != "" {
+			return u
+		}
+		return n
+	})...)
+	return &epBare{lines: lines, hint: rejectedRepair(keyFile) + ":\n  " + again}
 }
 
 // createWriteKeep is true for an error that may leave the key on some servers: the rerun must find the staged user

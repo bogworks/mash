@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/bogworks/mash/internal/admin"
+	"github.com/bogworks/mash/internal/apply"
 	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/ctl"
@@ -53,7 +54,7 @@ const (
 	maxRenewWait     = time.Hour
 
 	// renewTag marks an issue record entry as a credential of renew.
-	renewTag = "renew"
+	renewTag = store.IssuedTagRenew
 
 	// The mail that carries the credential: Mash-Credential names the kind and its version, the body is the user JWT.
 	renewCredentialHeader  = "Mash-Credential"
@@ -248,11 +249,7 @@ type renewRun struct {
 // ctx is a context for one step of the run. The deadline of the admin connection is for a short command; the wait for
 // proof is longer, so each step has its own.
 func (r *renewRun) ctx() (context.Context, context.CancelFunc) {
-	d := r.cfg.AdminTimeout
-	if d <= 0 {
-		d = config.DefaultAdminTimeout
-	}
-	return context.WithTimeout(context.Background(), d)
+	return context.WithTimeout(context.Background(), (&stepLimit{cfg: r.cfg}).timeout())
 }
 
 // renewSeen is what the run read about the endpoint before it changes anything.
@@ -297,6 +294,9 @@ func (r *renewRun) look(ctx context.Context) (renewSeen, error) {
 	if st.Suspended {
 		return s, r.refuse("%s is suspended and takes no mail", addr).WithHint("mashctl endpoint resume " + addr.String())
 	}
+	if st.NoInbox {
+		return s, noInboxFail(addr)
+	}
 	rec, found, err := r.adm.IssuedByKey(ctx, pub)
 	if err != nil {
 		return s, epErrOf(addr, "server", admin.RewordUnavailable(err.Error()))
@@ -320,8 +320,11 @@ func (r *renewRun) look(ctx context.Context) (renewSeen, error) {
 	case err != nil:
 		return s, epErrOf(addr, "server", admin.RewordUnavailable(err.Error()))
 	}
-	rev, err := keyRevokedAt(ctx, r.cfg, r.env, r.servers, pub)
+	rev, err := keyRevokedAt(ctx, r.cfg, r.env, r.servers, pub, revReadFull)
 	if err != nil {
+		if fail := serverFailNote(err, "; nothing was changed"); fail != nil {
+			return s, fail
+		}
 		return s, epErrOf(addr, "server", admin.RewordUnavailable(err.Error())+"; nothing was changed")
 	}
 	// A revocation at or after the newest recorded issue time (to the second) cancels every credential recorded for the
@@ -408,6 +411,9 @@ func epRenew(in *epInput, env func(string) string, lookup config.Lookup, stderr 
 	announceTarget(cfg, env, stderr, in.detail)
 	adm, _, closeAdmin, err := ctl.OpenAdmin("mashctl", cfg)
 	if err != nil {
+		if fail := serverFailNote(err, "; nothing was changed"); fail != nil {
+			return renewResult{}, fail
+		}
 		return renewResult{}, epErrOf(addr, "server", admin.RewordUnavailable(err.Error())+"; nothing was changed")
 	}
 	defer closeAdmin()
@@ -427,6 +433,9 @@ func epRenew(in *epInput, env func(string) string, lookup config.Lookup, stderr 
 	// anything is signed.
 	probe, closeProbe, err := renewOpenProbe(cfg, env)
 	if err != nil {
+		if fail := serverFailNote(err, "; nothing was changed"); fail != nil {
+			return renewResult{}, fail
+		}
 		return renewResult{}, epErrOf(addr, "server", admin.RewordUnavailable(err.Error())+"; nothing was changed")
 	}
 	defer closeProbe()
@@ -670,7 +679,7 @@ func (r *renewRun) notProved(res renewResult, connErr error) *cliframe.Error {
 	if rec.RevokedAt != "" {
 		return changed("its key was revoked").WithHint(reissue)
 	}
-	rev, err := keyRevokedAt(ctx, r.cfg, r.env, r.servers, res.pub)
+	rev, err := keyRevokedAt(ctx, r.cfg, r.env, r.servers, res.pub, revReadFull)
 	switch {
 	case err != nil:
 		return unknown(err)
@@ -741,7 +750,9 @@ func (r *renewRun) revokeOldLocked(ctx context.Context, l admin.NameLock, res re
 		return 0, cliframe.Failf("the issue record says the key of %s was revoked at %s, so this run cancelled nothing", addr, config.Clean(rec.RevokedAt)).
 			WithHint(reissue).WithWrap()
 	}
-	rev, err := keyRevokedAt(ctx, r.cfg, r.env, r.servers, res.pub)
+	// A quick read is enough here, and the lock has no time to spare for a full one: RevokeUsers reads the full window
+	// before it pushes and refuses on a later revocation in any copy.
+	rev, err := keyRevokedAt(ctx, r.cfg, r.env, r.servers, res.pub, revReadQuick)
 	if err != nil {
 		return 0, unread(err)
 	}
@@ -770,6 +781,12 @@ func (r *renewRun) revokeOldLocked(ctx context.Context, l admin.NameLock, res re
 			fmt.Fprintln(r.stderr, l)
 		}
 	}
+	var later *apply.LaterRevocationError
+	if errors.As(err, &later) {
+		// Running renew again cannot help: the server refuses the new credential too.
+		return 0, cliframe.Failf("%s uses the new credential, but a server holds a later revocation of its key, dated %s, so the new one is refused there; nothing was pushed", addr, later.Held.Format(time.RFC3339)).
+			WithHint(reissue).WithWrap()
+	}
 	if err != nil {
 		return 0, cliframe.Failf("%s uses the new credential, but the old one was not cancelled on every server: %v; run the same command again", addr, config.Clean(err.Error())).
 			WithHint("mashctl endpoint renew " + addr.String()).WithWrap()
@@ -786,9 +803,9 @@ func (r *renewRun) confirmRevoked(res renewResult, acked int) (renewResult, erro
 	reissue := "mashctl endpoint reissue " + addr.String()
 	ctx, cancel := context.WithTimeout(context.Background(), applyDeadline)
 	defer cancel()
-	// apply.RevokeUsers never lowers a cutoff, so a server that already holds a revocation of the key dated at or after
-	// the new credential's iat keeps it, and refuses the new credential. Read the revocation back to find out.
-	rev, err := keyRevokedAt(ctx, r.cfg, r.env, r.servers, res.pub)
+	// A server that holds a revocation of the key dated at or after the new credential's iat refuses that credential.
+	// apply.RevokeUsers pushes nothing when it reads one, but one can get in after its reads. Read every copy to find out.
+	rev, err := keyRevokedAt(ctx, r.cfg, r.env, r.servers, res.pub, revReadFull)
 	if err != nil {
 		return res, &renewUnfinished{cliframe.Failf("%s uses the new credential; the old one's cancellation was pushed but is not proven on every server: %v; run the same command again", addr, config.Clean(err.Error())).
 			WithHint(again).WithWrap()}

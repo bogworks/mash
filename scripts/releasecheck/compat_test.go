@@ -264,7 +264,7 @@ func must[T any](v T, err error) T {
 func TestCompatCandidateAndEvidence(t *testing.T) {
 	dir := t.TempDir()
 	cand := filepath.Join(dir, "cand-mash")
-	if err := os.WriteFile(cand, []byte("the candidate"), 0o755); err != nil {
+	if err := writeExec(cand, []byte("the candidate")); err != nil {
 		t.Fatal(err)
 	}
 	ev := filepath.Join(dir, "evidence.json")
@@ -344,7 +344,7 @@ func TestCompatDefaultRepo(t *testing.T) {
 	dir := t.TempDir()
 	log := filepath.Join(dir, "gh.log")
 	gh := filepath.Join(dir, "gh")
-	if err := os.WriteFile(gh, []byte("#!/bin/sh\necho \"$*\" >> "+log+"\nexit 1\n"), 0o755); err != nil {
+	if err := writeExec(gh, []byte("#!/bin/sh\necho \"$*\" >> "+log+"\nexit 1\n")); err != nil {
 		t.Fatal(err)
 	}
 	repoOf := func() string {
@@ -453,7 +453,7 @@ func TestWrapper_relativePathsBecomeAbsolute(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(caller, "cand"), nil, 0o755); err != nil {
+	if err := writeExec(filepath.Join(caller, "cand"), nil); err != nil {
 		t.Fatal(err)
 	}
 	abs := func(p string) string { return filepath.Join(caller, p) }
@@ -621,7 +621,7 @@ func loadEvidence(t *testing.T, file string) Receipt {
 func TestCompatEvidenceSatisfiesTheGate(t *testing.T) {
 	dir := t.TempDir()
 	cand := filepath.Join(dir, "cand-mash")
-	if err := os.WriteFile(cand, []byte("the candidate"), 0o755); err != nil {
+	if err := writeExec(cand, []byte("the candidate")); err != nil {
 		t.Fatal(err)
 	}
 	ev := filepath.Join(dir, "evidence.json")

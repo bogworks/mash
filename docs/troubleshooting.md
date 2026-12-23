@@ -69,6 +69,12 @@ Fix: do what the warning says (for example `chmod go-w ~/.config/mash/config.jso
 
 Fix: the message names every such folder, nearest first, and prints one `chmod go-w '<folder>' '<folder>'` command that fixes them all (each folder is in single quotes, so a path with a space pastes safely). Run that command and run the install line again. Or set `MASH_INSTALL_DIR` to a folder only you can write to.
 
+## `another install into ... is running` from `install.sh`
+
+Two installs into one folder take turns: the second prints `Another install into ~/.local/bin is running: waiting for it` and goes on when the first ends. After 30 seconds it stops with `error: another install into ~/.local/bin is running: nothing was installed`. If no other install is running, an earlier one was killed and left its lock, the empty folder `.mash-install.lock`, in the install folder.
+
+Fix: run the `rmdir` command the message prints, then install again.
+
 ## `mash is not installed`
 
 Full text: `mash is not installed: the mash plugin found no mash program. Install it: curl -fsSL https://github.com/bogworks/mash/releases/latest/download/install.sh | bash`. (That is the plugin's own text; do not pipe it. Download `install.sh` and `SHA256SUMS`, check, then `bash install.sh`, as the [install guide](install.md) shows.) The plugin's session-start hook prints it as one line on stdout, so the agent sees it and can tell you; the MCP launcher prints it on stderr after `mash launcher:` lines and exits 127, and the MCP server does not start. The line always names the project's own latest release, even when `MASH_RELEASE_BASE` is set.
@@ -228,6 +234,12 @@ A batch of more than 10 messages or 16 KiB is shown as a digest: one line per me
 - The inbox keeps 30 days or 16 MiB and drops the oldest first, unread included. Run `mash inbox --after N --limit 50` and compare the NUMBER column.
 - If the sender saw `Mail sent (number N in <recipient>'s inbox)` before a host crash of a self-hosted server, up to about 2 minutes may be lost without `sync_interval: always` ([operations.md](operations.md#durability-and-sync_interval)).
 - `mashctl limits show` prints the limits in force.
+
+## `mash status --detail` shows more traffic than mail
+
+The `traffic:` line, for example `traffic:        215 messages, 70 KB in the last 1 min`, does not count mail. It counts every NATS message in and out on this session's own connection to the server: mail, and also mash's own requests, the server's answers to them, and presence. So it is well above the number of mails, most of all in the first minutes of a session, and traffic goes on even while no mail arrives: an idle session carries about 3,000 messages an hour. The size is that of the messages themselves; the network carries more.
+
+To see how many mails there are, run `mash inbox`.
 
 ## `mashctl limits apply` refuses
 

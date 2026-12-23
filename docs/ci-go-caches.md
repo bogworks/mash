@@ -15,7 +15,7 @@ Set `MASH_CI_WARM=1` in the runner's environment (its service environment or `.e
 
 | Kind | Jobs |
 |---|---|
-| `race` | `test (linux)` in ci.yml |
+| `race` | `test (linux)`, `test (linux, policy)` and `test (changed)` in ci.yml, `test (linux, eph)` in nightly.yml |
 | `check` | `conformance` in ci.yml, `lint` in lint.yml, `govulncheck` in security.yml |
 
 The release jobs, `reproducible`, `adr-lint`, `publish-check`, `codeql` and `test (macos)` never call it.
@@ -36,8 +36,9 @@ The release jobs, `reproducible`, `adr-lint`, `publish-check`, `codeql` and `tes
 * Nothing in it, at any depth, may be writable by the runner user (mode, group or ACL). Root passes every write test,
   so the runner must not run as root.
 * Built only by a job that runs no pull request code (a main-only workflow, on a runner pull requests cannot select),
-  trimmed to what `go vet` and `go test -race ./...` (kind `race`) or the lint and vulnerability checks (kind `check`)
-  used. Keep it on tmpfs or another fast disk; `cp -a` of it runs once per job.
+  trimmed to what `go vet` and `go test -race`, without tags and with the `policy` tag as in
+  `.github/actions/go-test/action.yml` (kind `race`), or the lint and vulnerability checks (kind `check`) used. Keep it
+  on tmpfs or another fast disk; `cp -a` of it runs once per job.
 * Refresh it by building the new seed beside the old one and swapping the directories with `mv` (an atomic rename). The
   script takes no lock, so editing a seed in place can give a running job a torn copy.
 * Disk: each concurrent job holds a full copy in its `RUNNER_TEMP`. Measure the seed and size the disk for the runner's

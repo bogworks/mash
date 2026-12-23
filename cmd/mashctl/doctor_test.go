@@ -223,8 +223,8 @@ func TestDoctorServerDown(t *testing.T) {
 	e := newXYEnv(t)
 	e.env["MASH_SERVER"] = "nats://127.0.0.1:1"
 	rep, by, code := doctorJSON(t, e.run)
-	if code != 1 || len(rep.Checks) != 6 || by["config"].State != "ok" || by["server"].State != "fail" || by["server"].Detail != serverSilent ||
-		by["server"].Fix == nil || *by["server"].Fix != "mashctl status" {
+	if code != 1 || len(rep.Checks) != 6 || by["config"].State != "ok" || by["server"].State != "fail" || by["server"].Detail != "the server at nats://127.0.0.1:1 did not answer" ||
+		by["server"].Fix != nil {
 		t.Fatalf("%d %+v", code, rep)
 	}
 	for _, n := range []string{"sign-in", "storage", "endpoints", "keys"} {
@@ -519,6 +519,11 @@ func TestDoctorKeysHasNoExemptionForTheCommandsOwnAdmin(t *testing.T) {
 	}
 }
 
+// reissuesX says whether the row's fix is the command that cancels x's key.
+func reissuesX(c doctorCheck) bool {
+	return c.Fix != nil && *c.Fix == "mashctl endpoint reissue "+xy("x").String()
+}
+
 // A key the record holds as revoked that is still connected is its own failure.
 func TestDoctorKeysReportsARevokedKeyStillConnected(t *testing.T) {
 	e := newXYEnv(t)
@@ -536,7 +541,7 @@ func TestDoctorKeysReportsARevokedKeyStillConnected(t *testing.T) {
 	if err := adm.MarkRevoked(ctx, xKey, time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)); err != nil {
 		t.Fatal(err)
 	}
-	if _, by, code := doctorJSON(t, e.run); code != 1 || by["keys"].State != "fail" || by["keys"].Detail != "1 revoked key is still connected" {
+	if _, by, code := doctorJSON(t, e.run); code != 1 || by["keys"].State != "fail" || by["keys"].Detail != "1 revoked key is still connected: "+xy("x").String() || !reissuesX(by["keys"]) {
 		t.Fatalf("revoked and connected: %d %+v", code, by["keys"])
 	}
 }
@@ -573,7 +578,7 @@ func TestDoctorKeysUnusableSystemCreds(t *testing.T) {
 	e := newXYEnv(t)
 	e.writeConfig(`{"system_creds":"/nonexistent/sys.creds"}`)
 	_, by, code := doctorJSON(t, e.run)
-	if c := by["keys"]; code != 1 || c.State != "fail" || !strings.Contains(c.Detail, "system account credentials") {
+	if c := by["keys"]; code != 1 || c.State != "fail" || !strings.Contains(c.Detail, "cannot read /nonexistent/sys.creds") {
 		t.Fatalf("%d %+v", code, c)
 	}
 }
@@ -699,13 +704,13 @@ func TestDoctorRevokedStillConnectedFailsWithoutAudit(t *testing.T) {
 	rogueKey(t, e, "tool-a")
 	for _, args := range [][]string{{}, {"--strict"}} {
 		_, by, code := doctorJSON(t, e.run, args...)
-		if c := by["keys"]; code != 1 || c.State != "fail" || c.Detail != "1 revoked key is still connected\n1 other user, not issued by mashctl" || c.Fix != nil {
+		if c := by["keys"]; code != 1 || c.State != "fail" || c.Detail != "1 revoked key is still connected: "+xy("x").String()+"\n1 other user, not issued by mashctl" || !reissuesX(c) {
 			t.Fatalf("%v: %d %+v", args, code, c)
 		}
 	}
 	_, by, code := doctorJSON(t, e.run, "--audit-users")
 	c := by["keys"]
-	if code != 1 || !strings.HasPrefix(c.Detail, "1 revoked key is still connected\n1 connected user was not issued by mashctl:\nU") || c.Fix != nil {
+	if code != 1 || !strings.HasPrefix(c.Detail, "1 revoked key is still connected: "+xy("x").String()+"\n1 connected user was not issued by mashctl:\nU") || !reissuesX(c) {
 		t.Fatalf("audit: %d %+v", code, c)
 	}
 }
@@ -914,13 +919,13 @@ func TestDoctorKeysRevokedAndMashChurnLinesFit80Columns(t *testing.T) {
 	calls := scriptScans(t, keyScan(true, xKey), keyScan(true), keyScan(true, xKey))
 	_, by, code := doctorJSON(t, e.run)
 	*calls = 0
-	const want = "1 revoked key is still connected\nmashctl's users kept connecting and leaving; read 3 times\nwait a minute and run it again"
-	if c := by["keys"]; code != 1 || c.State != "fail" || c.Detail != want || c.Fix != nil {
+	want := "1 revoked key is still connected: " + xy("x").String() + "\nmashctl's users kept connecting and leaving; read 3 times\nwait a minute and run it again"
+	if c := by["keys"]; code != 1 || c.State != "fail" || c.Detail != want || !reissuesX(c) {
 		t.Fatalf("%d %+v", code, c)
 	}
 	out, errb, _ := e.run("doctor")
 	text := cleanText(e, out)
-	if !strings.Contains(text, "keys       FAIL  1 revoked key is still connected\n                 mashctl's users kept connecting and leaving; read 3 times\n                 wait a minute and run it again\n") {
+	if !strings.Contains(text, "keys       FAIL  1 revoked key is still connected: "+xy("x").String()+"\n                 mashctl's users kept connecting and leaving; read 3 times\n                 wait a minute and run it again\n") {
 		t.Fatalf("%q", text)
 	}
 	if n, l := maxLine(text + errb); n > 80 {
@@ -1107,9 +1112,9 @@ func TestDoctorKeysChurnOfMashUsersWarns(t *testing.T) {
 	}
 }
 
-// A row with a revoked key still connected prints no hint, even when a churn warning follows it: rerunning doctor does
-// not end the connection. The churn warning alone has no hint either: waiting is not a fix.
-func TestDoctorKeysRevokedAndChurnHasNoHint(t *testing.T) {
+// A row with a revoked key still connected hints the command that cancels the key, also when a churn warning follows it.
+// The churn warning alone has no hint: waiting is not a fix.
+func TestDoctorKeysRevokedAndChurnHint(t *testing.T) {
 	e := newXYEnv(t)
 	_, xKey := credsSubject(t, e.credsPath(xy("x").String()))
 	adm, ctx, closeAdm := e.admin()
@@ -1119,12 +1124,12 @@ func TestDoctorKeysRevokedAndChurnHasNoHint(t *testing.T) {
 	}
 	calls := scriptScans(t, keyScan(true, xKey), keyScan(true), keyScan(true, xKey))
 	out, errb, code := e.run("doctor")
-	if code != 1 || !strings.Contains(cleanText(e, out), "FAIL") || strings.Contains(errb, "hint:") {
+	if code != 1 || !strings.Contains(cleanText(e, out), "FAIL") || !strings.Contains(errb, "hint: mashctl endpoint reissue "+xy("x").String()+"\n") {
 		t.Fatalf("revoked and churn: %d %q %q", code, out, errb)
 	}
 	*calls = 0
 	_, by, _ := doctorJSON(t, e.run)
-	if c := by["keys"]; c.State != "fail" || c.Fix != nil {
+	if c := by["keys"]; c.State != "fail" || !reissuesX(c) {
 		t.Fatalf("json: %+v", c)
 	}
 	// Churn alone, with no revoked key, has no hint.
@@ -1214,7 +1219,7 @@ func TestDoctorKeysRevokedSeenInEarlierReadFails(t *testing.T) {
 	for _, args := range [][]string{{}, {"--strict"}} {
 		*calls = 0
 		_, by, code := doctorJSON(t, e.run, args...)
-		if c := by["keys"]; code != 1 || c.State != "fail" || !strings.HasPrefix(c.Detail, "1 revoked key is still connected") || c.Fix != nil {
+		if c := by["keys"]; code != 1 || c.State != "fail" || !strings.HasPrefix(c.Detail, "1 revoked key is still connected: "+xy("x").String()) || !reissuesX(c) {
 			t.Fatalf("%v: %d %+v", args, code, c)
 		}
 	}

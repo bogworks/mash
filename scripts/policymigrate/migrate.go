@@ -23,7 +23,7 @@ import (
 )
 
 // resignedTag marks the issue record revision of a migrated credential. The credential itself carries no tag.
-const resignedTag = "resigned"
+const resignedTag = store.IssuedTagResigned
 
 // maxWait is the longest the script waits for the clock to pass the floor of a new credential. A floor further in the
 // future than this means the issue record or a revocation is dated ahead of the clock, which is refused, not waited out.
@@ -316,6 +316,12 @@ func withRevocations(token string, keys []string) (string, error) {
 // StepKeys is step 1: one scoped key per endpoint, each with its 0.5.x permission set as its template, in one account
 // write that is proved on every server. The size is checked first with room for the revocations of step 4.
 func (m *Migration) StepKeys(ctx context.Context) error {
+	return m.Keys.WriteAccount(keyLockWait, func() error { return m.stepKeys(ctx) })
+}
+
+// stepKeys is StepKeys under the key-store lock. The endpoints are read under it too: a delete or reissue that held the
+// lock before this run is then in the list that is signed.
+func (m *Migration) stepKeys(ctx context.Context) error {
 	eps, err := m.endpoints(ctx)
 	if err != nil {
 		return err
@@ -324,12 +330,6 @@ func (m *Migration) StepKeys(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	// The account is read, signed and written under the key-store lock.
-	return m.Keys.WriteAccount(keyLockWait, func() error { return m.stepKeys(ctx, eps, c) })
-}
-
-// stepKeys is the part of StepKeys that reads and writes the account record.
-func (m *Migration) stepKeys(ctx context.Context, eps []endpoint, c *listset.Compiled) error {
 	claims, err := m.Acct.Claims(ctx)
 	if err != nil {
 		return fmt.Errorf("read the account record: %w", err)
@@ -516,9 +516,14 @@ func (m *Migration) StepCredentials(ctx context.Context) error {
 		if !found {
 			return refuse("", "%s has no issue history; nothing was changed", e.Sender)
 		}
-		if t.Truncated {
-			return refuse("", "the issue history of %s is at its cap, so its latest issue time may be unknown, and a new "+
+		if t.Truncated && !t.Covered {
+			return refuse("", "the issue history of %s is at its cap and no entry in it carries the newest issue time, so a new "+
 				"credential could not be shown to be later than every old one; nothing was changed", e.Sender)
+		}
+		if t.NextUnprovable {
+			return refuse("", "the issue record of %s has no room for another entry: its bucket has no history marker, so with "+
+				"one more entry mashctl could not show that the history is complete, and could not cancel a credential of its key; "+
+				"nothing was changed", e.Sender)
 		}
 		floor := max(t.Max.Unix(), revokedAt(claims, e.Key))
 		if floor-m.Clock.Now().Unix() > int64(maxWait/time.Second) {

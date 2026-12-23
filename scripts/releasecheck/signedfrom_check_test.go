@@ -7,6 +7,7 @@ import (
 
 // The pre-tag check() validates the signed-from record itself: below 0.6.0 with no --receipts nothing else reads it.
 func TestCheck_validatesSignedFromBelowTheSwitchWithoutReceipts(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct{ name, body, want string }{
 		{"malformed", "v0.0.1\nsigned-from 0.6.2\n", "docs/release-cutover"},
 		{"below the cutover", "v0.0.1\nsigned-from v0.0.0\n", "docs/release-cutover"},

@@ -18,6 +18,7 @@ import (
 	"github.com/nats-io/nkeys"
 
 	"github.com/bogworks/mash/internal/sap"
+	"github.com/bogworks/mash/internal/sapsdk"
 )
 
 // AT-4, the security boundaries. Every check is a NEGATIVE test: it fails when the protection it names is removed. The
@@ -389,7 +390,7 @@ var at4MailCases = []at4MailCase{
 // craftMail makes the Agent-Sender header of one case, for a message to subject with payload. legit is the sender's
 // own identity (the creds of an endpoint that exists); stranger signs with a key the directory has never seen; name is
 // the sender's directory key. "" is no header at all. kind "control" is a correctly signed message, now.
-func craftMail(kind string, legit, stranger sap.Identity, name, subject string, payload []byte, now time.Time) (string, error) {
+func craftMail(kind string, legit, stranger sapsdk.Identity, name, subject string, payload []byte, now time.Time) (string, error) {
 	switch kind {
 	case "absent":
 		return "", nil
@@ -1184,13 +1185,13 @@ func (s *at4) mail() {
 	if !a.C.Check("mail: the sender's creds are read", err == nil, "") {
 		return
 	}
-	legit, err := sap.IdentityFromCreds(design)
+	legit, err := sapsdk.IdentityFromCredsAt("", design)
 	if !a.C.Check("mail: the sender's identity is built from its own creds file", err == nil, errDetail(err)) {
 		return
 	}
 	skp, _ := nkeys.CreateUser()
 	sseed, _ := skp.Seed()
-	stranger, err := sap.NewIdentity(sseed, legit.Account)
+	stranger, err := sapsdk.NewIdentity(sseed, legit.Account)
 	if !a.C.Check("mail: a stranger's key (in no directory record) is made, in the same account", err == nil, errDetail(err)) {
 		return
 	}

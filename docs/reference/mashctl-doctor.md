@@ -104,7 +104,7 @@ hint: revoke it with the tool that issued it (mashctl revokes only its own)
 
 ### A revoked key is connected and mashctl's users keep connecting and leaving
 
-Stream: stdout. Exit code: 1.
+Stream: stdout, then the hint on stderr. Exit code: 1.
 
 ```text
 config     ok
@@ -112,11 +112,12 @@ server     ok    tls://localhost:4222
 sign-in    ok
 storage    ok
 endpoints  ok    3 records, 3 inboxes
-keys       FAIL  1 revoked key is still connected
+keys       FAIL  1 revoked key is still connected: acme.demo.alice
                  mashctl's users kept connecting and leaving; read 3 times
                  wait a minute and run it again
 
 1 problem.
+hint: mashctl endpoint reissue acme.demo.alice
 ```
 
 ### --audit-users: two servers whose users keep changing
@@ -231,6 +232,21 @@ Stream: stdout. Exit code: 0.
     }
   ]
 }
+```
+
+### Server not answering
+
+Stream: stdout. Exit code: 1.
+
+```text
+config     ok
+server     FAIL  the server at tls://localhost:4222 did not answer
+sign-in    skip  needs the server
+storage    skip  needs sign-in
+endpoints  skip  needs the storage
+keys       skip  needs sign-in
+
+1 problem.
 ```
 
 ## JSON

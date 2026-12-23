@@ -151,6 +151,7 @@ func (f *fixture) makeKeyless(t *testing.T, cutover string) {
 }
 
 func TestVerifyTag_keyless(t *testing.T) {
+	t.Parallel()
 	tagObj := func(f *fixture) string {
 		obj, _, err := tagRefs(f.repo, f.origin, "v0.1.0")
 		if err != nil {

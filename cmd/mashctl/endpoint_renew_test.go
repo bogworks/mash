@@ -25,6 +25,7 @@ import (
 
 	"github.com/bogworks/mash/internal/apply"
 	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/ctlkeys"
 	"github.com/bogworks/mash/internal/enroll"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/store"
@@ -74,7 +75,7 @@ func fakeRenew(t *testing.T, conns func(read int) []apply.ConnzConn) *renewFake 
 		}
 		return 1, nil
 	}
-	keyRevokedAt = func(_ context.Context, _ config.Config, _ func(string) string, _ int, pub string) (apply.KeyRevocationTimes, error) {
+	keyRevokedAt = func(_ context.Context, _ config.Config, _ func(string) string, _ int, pub string, _ revRead) (apply.KeyRevocationTimes, error) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		at, ok := f.revoked[pub]
@@ -82,9 +83,9 @@ func fakeRenew(t *testing.T, conns func(read int) []apply.ConnzConn) *renewFake 
 			return apply.KeyRevocationTimes{}, nil
 		}
 		if f.lagging[pub] {
-			return apply.KeyRevocationTimes{Latest: at, Any: true}, nil
+			return apply.KeyRevocationTimes{Latest: at, Any: true, Own: true}, nil
 		}
-		return apply.KeyRevocationTimes{Latest: at, Earliest: at, Any: true, All: true}, nil
+		return revokedEverywhereAt(at)
 	}
 	t.Cleanup(func() {
 		renewOpenProbe, revokeUsersAt, keyRevokedAt, renewPoll = prevProbe, prevAt, prevGet, prevPoll
@@ -524,10 +525,19 @@ func TestEndpointRenewPendingRerunAtHistoryCap(t *testing.T) {
 		return []apply.ConnzConn{connOf(uc)}
 	})
 	h.fillHistory(a, pub)
+	// one more entry, so the first run's is the one that fills the history
+	rec := store.Issued{PublicKey: pub, Address: a.Flat(), Owner: a.Owner, Kind: store.IssuedEndpoint, Tags: []string{}, Purpose: store.PurposeIssue,
+		IssuedAt: time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)}
+	if err := h.adminOf().RecordIssuedChecked(context.Background(), rec); err != nil {
+		t.Fatal(err)
+	}
 	if _, _, code := h.run("endpoint", "renew", a.String(), "--wait", "0s"); code == 0 {
 		t.Fatal("first run proved")
 	}
 	_, first := h.theMessage(a)
+	if n := h.issuedHistory(pub); n != store.IssuedHistory {
+		t.Fatalf("history holds %d, want the cap", n)
+	}
 	connected.Lock()
 	connected.on = true
 	connected.Unlock()
@@ -927,6 +937,7 @@ func TestEndpointRenewRevocationAtOrAfterNewestIssueRefuses(t *testing.T) {
 // reads; only the connection list is faked.
 func TestEndpointRenewRefusesKeyRevokedByAStoppedReissue(t *testing.T) {
 	w := newConfWorld(t, true)
+	loneServer(t)
 	env := func(k string) string { return w.a.env[k] }
 	cfg, err := loadCtlConfig(env, config.LookupFromFunc(env), true)
 	if err != nil {
@@ -999,7 +1010,7 @@ func TestEndpointRenewRefusesKeyRevokedByAStoppedReissue(t *testing.T) {
 	if err != nil || !found || rec.RevokedAt != "" {
 		t.Fatalf("record: %v %v revoked_at %q", found, err, rec.RevokedAt)
 	}
-	if revoked, err := keyRevoked(w.ctx, cfg, env, serverCount(cfg), old); err != nil || !revoked {
+	if rev, err := keyRevokedAt(w.ctx, cfg, env, serverCount(cfg), old, revReadFull); err != nil || !rev.Own {
 		t.Fatalf("the account does not revoke the key: %v", err)
 	}
 	before, _, err := w.adm.IssuedHistoryByKey(w.ctx, old)
@@ -1303,6 +1314,45 @@ func TestEndpointRenewRefusals(t *testing.T) {
 		!strings.Contains(flat, "docs/mashctl.md") || strings.Contains(flat, "hint:") {
 		t.Errorf("capped: %q", errb)
 	}
+
+	// one short of the cap with no entry covered: renew leaves the last one free, and reissue is hinted
+	n := ad("nearcap")
+	h.seed(n)
+	npub := userOf(t, h, n)
+	for i := 0; i < store.IssuedHistory-1; i++ {
+		h.putOldIssued(store.Issued{PublicKey: npub, Address: n.Flat(), Owner: n.Owner, Kind: store.IssuedEndpoint, Tags: []string{}, Purpose: store.PurposeIssue,
+			IssuedAt: base.Add(time.Duration(i) * time.Second).UTC().Format(time.RFC3339)})
+	}
+	// The entry seed wrote carries max_issued_at, which an older mashctl did not write. The stream refuses a purge, so
+	// drop it by keeping one revision fewer for a moment.
+	js, err := jetstream.New(h.e.Conn(t, h.e.AdminCreds))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := js.Stream(context.Background(), store.IssuedStreamName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc := stream.CachedInfo().Config
+	for _, keep := range []int64{store.IssuedHistory - 1, store.IssuedHistory} {
+		sc.MaxMsgsPerSubject = keep
+		if _, err := js.UpdateStream(context.Background(), sc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	times, _, err := h.adminOf().IssuedHistoryByKey(context.Background(), npub)
+	if err != nil || times.Revisions != store.IssuedHistory-1 || times.Covered || times.Truncated {
+		t.Fatalf("history %+v %v, want %d uncovered revisions", times, err, store.IssuedHistory-1)
+	}
+	refused("near cap", n, "is full for renew")
+	_, errb, _ = h.run("endpoint", "renew", n.String(), "--wait", "0s")
+	flat = strings.Join(strings.Fields(errb), " ")
+	if !strings.Contains(flat, "nothing was changed") || !strings.Contains(flat, "hint: mashctl endpoint reissue "+n.String()) {
+		t.Errorf("near cap: %q", errb)
+	}
+	if rec := h.issued()[npub]; rec.RevokedAt != "" || h.issuedHistory(npub) != store.IssuedHistory-1 {
+		t.Errorf("near cap: record changed: %+v", rec)
+	}
 }
 
 func TestEndpointRenewArgs(t *testing.T) {
@@ -1400,10 +1450,10 @@ func TestEndpointRenewRevocationAtOrAfterNewCredentialFails(t *testing.T) {
 	prev := keyRevokedAt
 	// before the run's own revocation nothing is revoked; after it, one server still holds a revocation at the new
 	// credential's iat, which the revocation write did not lower
-	keyRevokedAt = func(ctx context.Context, cfg config.Config, env func(string) string, n int, k string) (apply.KeyRevocationTimes, error) {
+	keyRevokedAt = func(ctx context.Context, cfg config.Config, env func(string) string, n int, k string, read revRead) (apply.KeyRevocationTimes, error) {
 		calls := f.revokeCalls()
 		if len(calls) == 0 {
-			return prev(ctx, cfg, env, n, k)
+			return prev(ctx, cfg, env, n, k, read)
 		}
 		at := calls[0][pub].Add(time.Second)
 		return apply.KeyRevocationTimes{Latest: at, Earliest: calls[0][pub], Any: true}, nil
@@ -1431,9 +1481,9 @@ func TestEndpointRenewRevocationReadBackFailureFails(t *testing.T) {
 			h.seed(a)
 			f := renewConnectedFake(t, h, a)
 			prev := keyRevokedAt
-			keyRevokedAt = func(ctx context.Context, cfg config.Config, env func(string) string, n int, k string) (apply.KeyRevocationTimes, error) {
+			keyRevokedAt = func(ctx context.Context, cfg config.Config, env func(string) string, n int, k string, read revRead) (apply.KeyRevocationTimes, error) {
 				if len(f.revokeCalls()) == 0 {
-					return prev(ctx, cfg, env, n, k)
+					return prev(ctx, cfg, env, n, k, read)
 				}
 				return apply.KeyRevocationTimes{}, errors.New(silent)
 			}
@@ -1500,10 +1550,10 @@ func TestEndpointRenewReadBackHasItsOwnTime(t *testing.T) {
 		return push(ctx, cfg, env, n, at, out)
 	}
 	readBacks := 0
-	read := keyRevokedAt
-	keyRevokedAt = func(ctx context.Context, cfg config.Config, env func(string) string, n int, k string) (apply.KeyRevocationTimes, error) {
+	prevRead := keyRevokedAt
+	keyRevokedAt = func(ctx context.Context, cfg config.Config, env func(string) string, n int, k string, read revRead) (apply.KeyRevocationTimes, error) {
 		if pushCtx == nil {
-			return read(ctx, cfg, env, n, k)
+			return prevRead(ctx, cfg, env, n, k, read)
 		}
 		readBacks++
 		// The push has used up its context: a read on it, or on one that ends no later, gets no time.
@@ -1517,7 +1567,7 @@ func TestEndpointRenewReadBackHasItsOwnTime(t *testing.T) {
 		if _, err := kv.Get(context.Background(), "limits-lock."+a.Flat()); !errors.Is(err, jetstream.ErrKeyNotFound) {
 			t.Errorf("the name lock is held during the read-back: %v", err)
 		}
-		return read(ctx, cfg, env, n, k)
+		return prevRead(ctx, cfg, env, n, k, read)
 	}
 	out, errb, code := h.run("endpoint", "renew", a.String())
 	if code != 0 || !strings.HasPrefix(out, "Renewed") || errb != "" || readBacks != 1 {
@@ -1603,6 +1653,21 @@ func newRenewTwoMachines(t *testing.T) *renewTwoMachines {
 	return m
 }
 
+// keys opens the key store of the first machine.
+func (m *renewTwoMachines) keys() *ctlkeys.Authority {
+	m.t.Helper()
+	env := func(k string) string { return m.w.a.env[k] }
+	cfg, err := loadCtlConfig(env, config.LookupFromFunc(env), true)
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	keys, _, err := epAccountOf(cfg, env)
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	return keys
+}
+
 // credsOf reads the JWT and the seed of the endpoint's creds file on a machine.
 func (m *renewTwoMachines) credsOf(a *initer) (string, []byte) {
 	m.t.Helper()
@@ -1674,6 +1739,7 @@ func (m *renewTwoMachines) reissued() {
 // record again and pushes nothing. The lock itself is covered by TestEndpointRenewReissueElsewhereDuringTheRevoke.
 func TestEndpointRenewReissueElsewhereBeforeTheRevoke(t *testing.T) {
 	m := newRenewTwoMachines(t)
+	loneServer(t)
 	if !m.accepted(m.old, m.seed) {
 		t.Fatal("the old credential does not connect before the test")
 	}
@@ -1696,6 +1762,7 @@ func TestEndpointRenewReissueElsewhereBeforeTheRevoke(t *testing.T) {
 // A reissue on another machine that starts while renew holds the name lock waits for it, or refuses.
 func TestEndpointRenewReissueElsewhereDuringTheRevoke(t *testing.T) {
 	m := newRenewTwoMachines(t)
+	loneServer(t)
 	// b's deadline covers its wait for the lock and its own revocation after it: with the default 30s, a lock taken late
 	// in that wait leaves too little for the revocation, and b fails for time instead of waiting or refusing.
 	m.b.env["MASH_ADMIN_TIMEOUT"] = "90s"
@@ -1711,6 +1778,16 @@ func TestEndpointRenewReissueElsewhereDuringTheRevoke(t *testing.T) {
 		default:
 		}
 	}
+	// entered reports whether the reissue has reached its hook, leaving the mark in place.
+	entered := func() bool {
+		select {
+		case <-reached:
+			reached <- struct{}{}
+			return true
+		default:
+			return false
+		}
+	}
 	early := false
 	push := revokeUsersAt
 	revokeUsersAt = func(ctx context.Context, cfg config.Config, env func(string) string, n int, at map[string]time.Time, out io.Writer) (int, error) {
@@ -1718,13 +1795,15 @@ func TestEndpointRenewReissueElsewhereDuringTheRevoke(t *testing.T) {
 			o, e, c := m.b.run("endpoint", "reissue", m.addr.String())
 			done <- confRan{o, e, c}
 		}()
+		// give the reissue a head start on the push
 		select {
 		case <-reached:
-			early = true
 			reached <- struct{}{}
 		case <-time.After(3 * time.Second):
 		}
-		return push(ctx, cfg, env, n, at, out)
+		acked, err := push(ctx, cfg, env, n, at, out)
+		early = entered() // renew holds the lock until this returns
+		return acked, err
 	}
 	a := m.w.run("endpoint", "renew", m.addr.String())
 	if m.pushes != 1 {
@@ -1852,10 +1931,10 @@ func TestEndpointRenewRevocationMissingOnAServerFails(t *testing.T) {
 			pub := userOf(t, h, a)
 			f := renewConnectedFake(t, h, a)
 			prev := keyRevokedAt
-			keyRevokedAt = func(ctx context.Context, cfg config.Config, env func(string) string, n int, k string) (apply.KeyRevocationTimes, error) {
+			keyRevokedAt = func(ctx context.Context, cfg config.Config, env func(string) string, n int, k string, read revRead) (apply.KeyRevocationTimes, error) {
 				calls := f.revokeCalls()
 				if len(calls) == 0 {
-					return prev(ctx, cfg, env, n, k)
+					return prev(ctx, cfg, env, n, k, read)
 				}
 				return after(calls[0][pub]), nil
 			}
@@ -1945,7 +2024,7 @@ func TestEndpointRenewNotProvedSaysWhatIsRead(t *testing.T) {
 			f.revoked[uc.Subject] = time.Unix(uc.IssuedAt+1, 0)
 		}, []string{"its key was revoked", "hint: mashctl endpoint reissue"}, []string{"still works", "nothing was cancelled"}},
 		{"read failed", func(*fleetEnv, sap.Address, *renewFake, *jwt.UserClaims) {
-			keyRevokedAt = func(context.Context, config.Config, func(string) string, int, string) (apply.KeyRevocationTimes, error) {
+			keyRevokedAt = func(context.Context, config.Config, func(string) string, int, string, revRead) (apply.KeyRevocationTimes, error) {
 				return apply.KeyRevocationTimes{}, errors.New("a server did not answer")
 			}
 		}, []string{"not known whether the old credential still works everywhere", "a server did not answer"}, []string{"nothing was cancelled"}},
@@ -1989,5 +2068,366 @@ func TestEndpointRenewNotProvedNamesTheReadError(t *testing.T) {
 	_, errb, code := h.run("endpoint", "renew", a.String(), "--wait", "0s")
 	if flat := strings.Join(strings.Fields(errb), " "); code != 1 || !strings.Contains(flat, "the connections could not be read: no reply from the server") {
 		t.Errorf("%d %q", code, errb)
+	}
+}
+
+// accountWide is the real resolver, with an account-wide revocation added to every record it reads. The server never
+// sees it, so the administrator's credential keeps working.
+type accountWide struct {
+	apply.Resolver
+	t    *testing.T
+	keys *ctlkeys.Authority
+	at   time.Time
+}
+
+func (a accountWide) add(tok string) string {
+	c, err := jwt.DecodeAccountClaims(tok)
+	if err != nil {
+		a.t.Error(err)
+		return tok
+	}
+	if c.Revocations == nil {
+		c.Revocations = jwt.RevocationList{}
+	}
+	c.Revocations.Revoke(jwt.All, a.at)
+	op, _, err := a.keys.Operator()
+	if err != nil {
+		a.t.Error(err)
+		return tok
+	}
+	out, err := c.Encode(op)
+	if err != nil {
+		a.t.Error(err)
+		return tok
+	}
+	return out
+}
+
+func (a accountWide) LookupAll(ctx context.Context, account string, expect int) ([]string, error) {
+	toks, err := a.Resolver.LookupAll(ctx, account, expect)
+	for i := range toks {
+		toks[i] = a.add(toks[i])
+	}
+	return toks, err
+}
+
+func (a accountWide) AppliedAll(ctx context.Context, account string) (map[string]apply.Applied, error) {
+	m, err := a.Resolver.AppliedAll(ctx, account)
+	for id, v := range m {
+		if v.Loaded() {
+			v.JWT = a.add(v.JWT)
+			m[id] = v
+		}
+	}
+	return m, err
+}
+
+// laterAccountWide runs renew on a real server, for an endpoint whose account reads show an account-wide revocation
+// dated at the new credential's issue time, from the moment shows says.
+func laterAccountWide(t *testing.T, shows func(m *renewTwoMachines, proved bool) bool) (confRan, *renewTwoMachines) {
+	t.Helper()
+	m := newRenewTwoMachines(t)
+	loneServer(t)
+	keys := m.keys()
+	proved := false
+	m.onProof = func() { proved = true }
+	prev := keyRevokedAt
+	t.Cleanup(func() { keyRevokedAt = prev })
+	keyRevokedAt = func(ctx context.Context, cfg config.Config, env func(string) string, servers int, pub string, read revRead) (apply.KeyRevocationTimes, error) {
+		if !shows(m, proved) {
+			return prev(ctx, cfg, env, servers, pub, read)
+		}
+		uc, err := jwt.DecodeUserClaims(m.mailed())
+		if err != nil {
+			return apply.KeyRevocationTimes{}, err
+		}
+		nc, err := connectSys(cfg, "", env)
+		if err != nil {
+			return apply.KeyRevocationTimes{}, err
+		}
+		defer nc.Close()
+		r := accountWide{Resolver: accountResolver(nc, servers), t: t, keys: keys, at: time.Unix(uc.IssuedAt, 0)}
+		return apply.KeyRevocation(ctx, apply.RevokeParams{Keys: keys, Resolver: r, Servers: servers}, pub)
+	}
+	return m.w.run("endpoint", "renew", m.addr.String()), m
+}
+
+// An account-wide revocation that gets in after the credential is signed never reads as success: seen under the lock it
+// stops the push, and one that shows only after the push is found by the read-back.
+func TestEndpointRenewAccountWideRevocationAfterSigning(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		shows  func(m *renewTwoMachines, proved bool) bool
+		want   string
+		pushes int
+	}{
+		{"before the push", func(_ *renewTwoMachines, proved bool) bool { return proved }, "so this run cancelled nothing", 0},
+		{"after the push", func(m *renewTwoMachines, _ bool) bool { return m.pushes > 0 }, "so the new one is refused there", 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r, m := laterAccountWide(t, c.shows)
+			flat := strings.Join(strings.Fields(r.errs), " ")
+			if r.code != 1 || r.out != "" || !strings.Contains(flat, c.want) || m.pushes != c.pushes ||
+				!strings.Contains(flat, "hint: mashctl endpoint reissue "+m.addr.String()) {
+				t.Errorf("%d %q %q, %d pushes", r.code, r.out, r.errs, m.pushes)
+			}
+		})
+	}
+}
+
+// slowCopy is the real resolver plus, while on says so, one more stored copy that only a lookup over the full window
+// collects: a slow server's, which the quick lookup has enough replies without.
+type slowCopy struct {
+	apply.Resolver
+	copy   string
+	on     func() bool
+	pushes *int
+}
+
+func (s slowCopy) LookupAll(ctx context.Context, account string, expect int) ([]string, error) {
+	toks, err := s.Resolver.LookupAll(ctx, account, expect)
+	if expect == apply.LookupFullWindow && s.on() {
+		toks = append(toks, s.copy)
+	}
+	return toks, err
+}
+
+func (s slowCopy) Push(ctx context.Context, tok string, names []string) ([]apply.ServerAck, error) {
+	*s.pushes++ // a push overwrites the slow server's copy
+	return s.Resolver.Push(ctx, tok, names)
+}
+
+// The read under the lock is quick and can miss the one copy that revokes the key later than the new credential. The
+// revocation write reads every copy, so it pushes nothing and the run fails: without that the push would overwrite the
+// revocation and the run would report success.
+func TestEndpointRenewLockedReadMissesASlowCopy(t *testing.T) {
+	realWindows(t)
+	m := newRenewTwoMachines(t)
+	loneServer(t)
+	keys := m.keys()
+	env := func(k string) string { return m.w.a.env[k] }
+	cfg, err := loadCtlConfig(env, config.LookupFromFunc(env), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, err := jwt.DecodeUserClaims(m.old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nc, err := connectSys(cfg, "", env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(nc.Close)
+	real := accountResolver(nc, serverCount(cfg))
+	// The slow server's copy is the record of now with a revocation of the key; the servers then get a newer record.
+	_, acct, err := keys.Account()
+	if err != nil {
+		t.Fatal(err)
+	}
+	toks, err := real.LookupAll(context.Background(), acct, apply.LookupFullWindow)
+	if err != nil || len(toks) == 0 {
+		t.Fatal(toks, err)
+	}
+	claims, err := jwt.DecodeAccountClaims(toks[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claims.Revocations == nil {
+		claims.Revocations = jwt.RevocationList{}
+	}
+	held := time.Now().Add(time.Hour).Truncate(time.Second)
+	claims.Revocations.Revoke(old.Subject, held)
+	op, _, err := keys.Operator()
+	if err != nil {
+		t.Fatal(err)
+	}
+	slow, err := claims.Encode(op)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(1100 * time.Millisecond) // an issue time is in whole seconds
+	other, err := nkeys.CreateUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherPub, err := other.PublicKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := apply.RevokeUsers(context.Background(), apply.RevokeParams{Keys: keys, Resolver: real, Servers: serverCount(cfg)}, []string{otherPub}); err != nil {
+		t.Fatal(err)
+	}
+
+	proved, pushes := false, 0
+	m.onProof = func() { proved = true }
+	r := slowCopy{Resolver: real, copy: slow, on: func() bool { return proved && pushes == 0 }, pushes: &pushes}
+	prevAt, prevPush := keyRevokedAt, revokeUsersAt
+	t.Cleanup(func() { keyRevokedAt, revokeUsersAt = prevAt, prevPush })
+	keyRevokedAt = func(ctx context.Context, _ config.Config, _ func(string) string, servers int, pub string, read revRead) (apply.KeyRevocationTimes, error) {
+		p := apply.RevokeParams{Keys: keys, Resolver: r, Servers: servers}
+		if read == revReadQuick {
+			return apply.KeyRevocationQuick(ctx, p, pub)
+		}
+		return apply.KeyRevocation(ctx, p, pub)
+	}
+	revokeUsersAt = func(ctx context.Context, _ config.Config, _ func(string) string, servers int, at map[string]time.Time, _ io.Writer) (int, error) {
+		res, err := apply.RevokeUsers(ctx, apply.RevokeParams{Keys: keys, Resolver: r, Servers: servers, At: at}, []string{old.Subject})
+		return res.Acked, err
+	}
+	got := m.w.run("endpoint", "renew", m.addr.String())
+	flat := strings.Join(strings.Fields(got.errs), " ")
+	if got.code != 1 || got.out != "" || pushes != 0 || strings.Contains(got.errs, "Renewed") ||
+		!strings.Contains(flat, "a server holds a later revocation of its key, dated "+held.UTC().Format(time.RFC3339)) ||
+		!strings.Contains(flat, "nothing was pushed") || !strings.Contains(flat, "hint: mashctl endpoint reissue "+m.addr.String()) {
+		t.Errorf("%d %q %q, %d pushes", got.code, got.out, got.errs, pushes)
+	}
+}
+
+// Only the read under the endpoint's name lock before the push is quick.
+func TestEndpointRenewOnlyTheLockedReadIsQuick(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		proved bool
+		want   []revRead
+	}{
+		// before the lock, under it before signing, under it before the push, the read-back
+		{"renewed", true, []revRead{revReadFull, revReadFull, revReadQuick, revReadFull}},
+		// before the lock, under it before signing, after the wait ended
+		{"not proved", false, []revRead{revReadFull, revReadFull, revReadFull}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newFleetEnv(t)
+			a := ad("bob")
+			h.seed(a)
+			renewAtProof(t, h, a, c.proved, func(*renewFake, *jwt.UserClaims) {})
+			var reads []revRead
+			prev := keyRevokedAt
+			keyRevokedAt = func(ctx context.Context, cfg config.Config, env func(string) string, n int, k string, read revRead) (apply.KeyRevocationTimes, error) {
+				reads = append(reads, read)
+				return prev(ctx, cfg, env, n, k, read)
+			}
+			h.run("endpoint", "renew", a.String(), "--wait", "0s")
+			if !slices.Equal(reads, c.want) {
+				t.Errorf("reads %v, want %v", reads, c.want)
+			}
+		})
+	}
+}
+
+// The real read behind keyRevokedAt takes the full window only when asked to.
+func TestKeyRevokedAtReadWindow(t *testing.T) {
+	realWindows(t)
+	m := newRenewTwoMachines(t)
+	env := func(k string) string { return m.w.a.env[k] }
+	cfg, err := loadCtlConfig(env, config.LookupFromFunc(env), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, err := jwt.DecodeUserClaims(m.old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	took := func(read revRead) time.Duration {
+		start := time.Now()
+		if _, err := keyRevokedAt(context.Background(), cfg, env, serverCount(cfg), old.Subject, read); err != nil {
+			t.Fatal(err)
+		}
+		return time.Since(start)
+	}
+	// Both reads ping the servers first; only the full one then waits its 5 s window.
+	quick, full := took(revReadQuick), took(revReadFull)
+	if full-quick < 3*time.Second {
+		t.Errorf("quick read %v, full read %v", quick, full)
+	}
+}
+
+// renewUnderAccountWide runs renew on a real server, for an endpoint whose account reads show an account-wide
+// revocation at the time at gives for the endpoint's newest issue time.
+func renewUnderAccountWide(t *testing.T, at func(issued time.Time) time.Time) (confRan, int) {
+	t.Helper()
+	m := newRenewTwoMachines(t)
+	loneServer(t)
+	env := func(k string) string { return m.w.a.env[k] }
+	cfg, err := loadCtlConfig(env, config.LookupFromFunc(env), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, _, err := epAccountOf(cfg, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uc, err := jwt.DecodeUserClaims(m.old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := at(time.Unix(uc.IssuedAt, 0))
+	prev := keyRevokedAt
+	t.Cleanup(func() { keyRevokedAt = prev })
+	keyRevokedAt = func(ctx context.Context, cfg config.Config, env func(string) string, servers int, pub string, _ revRead) (apply.KeyRevocationTimes, error) {
+		nc, err := connectSys(cfg, "", env)
+		if err != nil {
+			return apply.KeyRevocationTimes{}, err
+		}
+		defer nc.Close()
+		r := accountWide{Resolver: accountResolver(nc, servers), t: t, keys: keys, at: all}
+		return apply.KeyRevocation(ctx, apply.RevokeParams{Keys: keys, Resolver: r, Servers: servers}, pub)
+	}
+	ran := m.w.run("endpoint", "renew", m.addr.String())
+	return ran, m.pushes
+}
+
+func TestEndpointRenewRefusesAccountWideRevocation(t *testing.T) {
+	for name, after := range map[string]time.Duration{"at the issue time": 0, "after it": time.Hour} {
+		t.Run(name, func(t *testing.T) {
+			r, pushes := renewUnderAccountWide(t, func(issued time.Time) time.Time { return issued.Add(after) })
+			flat := strings.Join(strings.Fields(r.errs), " ")
+			if r.code != 1 || r.out != "" || !strings.Contains(flat, "the key was revoked") || !strings.Contains(flat, "nothing was changed") || pushes != 0 {
+				t.Errorf("%d %q %q, %d pushes", r.code, r.out, r.errs, pushes)
+			}
+		})
+	}
+}
+
+func TestEndpointRenewAfterAnOlderAccountWideRevocation(t *testing.T) {
+	r, pushes := renewUnderAccountWide(t, func(issued time.Time) time.Time { return issued.Add(-time.Hour) })
+	if r.code != 0 || pushes != 1 {
+		t.Fatalf("%d %q %q, %d pushes", r.code, r.out, r.errs, pushes)
+	}
+}
+
+func TestEndpointRenewNoInbox(t *testing.T) {
+	h := newFleetEnv(t)
+	a := ad("bob")
+	h.seed(a)
+	f := fakeRenew(t, func(int) []apply.ConnzConn { return nil })
+	pub := userOf(t, h, a)
+	js, err := jetstream.New(h.e.Conn(t, h.e.AdminCreds))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := js.DeleteStream(context.Background(), a.InboxStream()); err != nil {
+		t.Fatal(err)
+	}
+	revisions := func() int {
+		times, _, err := h.adminOf().IssuedHistoryByKey(context.Background(), pub)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return times.Revisions
+	}
+	before := revisions()
+	want := "error: " + a.String() + " has no inbox\nhint: mashctl doctor\n"
+	for _, extra := range [][]string{{"--dry-run"}, nil} {
+		out, errb, code := h.run(append([]string{"endpoint", "renew", a.String(), "--wait", "0s"}, extra...)...)
+		if code != 1 || out != "" || !strings.HasSuffix(errb, want) {
+			t.Errorf("%v: %d %q %q", extra, code, out, errb)
+		}
+		if n := revisions(); n != before {
+			t.Errorf("%v: %d issue revisions, was %d", extra, n, before)
+		}
+	}
+	if len(f.revokeCalls()) != 0 {
+		t.Errorf("revoked %v", f.revokeCalls())
 	}
 }

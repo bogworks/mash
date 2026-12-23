@@ -38,12 +38,40 @@ func appliedLine(out string) bool {
 	return false
 }
 
+// wantRepair fails unless out, the text of a command the issuer check refused, gives the repair: replace the key in
+// keyFile, then run the command again. Nothing was pushed, so it warns of no restart.
+func wantRepair(t *testing.T, what, out, keyFile, again string) {
+	t.Helper()
+	got := strings.Join(strings.Fields(strings.ReplaceAll(out, "\\\n", " ")), " ")
+	want := "hint: replace the key in " + keyFile + " with the operator key, then run the same command again: " + again
+	if !strings.Contains(got, want) {
+		t.Errorf("%s: the output lacks %q:\n%s", what, want, out)
+	}
+	if strings.Contains(got, "restart") {
+		t.Errorf("%s: the output warns of a restart though nothing was pushed:\n%s", what, out)
+	}
+}
+
+// wantRepairJSON is wantRepair for the hint of a --json answer.
+func wantRepairJSON(t *testing.T, what, out, keyFile, again string) {
+	t.Helper()
+	var v struct {
+		Hint string `json:"hint"`
+	}
+	i := strings.Index(out, "{")
+	want := "replace the key in " + keyFile + " with the operator key, then run the same command again: " + again
+	if i < 0 || json.NewDecoder(strings.NewReader(out[i:])).Decode(&v) != nil || v.Hint != want {
+		t.Errorf("%s: the hint is %q, want %q; output:\n%s", what, v.Hint, want, out)
+	}
+}
+
 // AT-024: a mis-signed write is never proved. The operator key in the administrator's key store is replaced by another
 // operator key, so the account record mashctl pushes is signed by a key the server does not trust. The contract says
 // the server answers 200 to such a push; whether this harness's server does is the server's behavior and is not
 // asserted here. What is asserted is what mashctl must do whatever the server answered: the write is not proved, the
 // run fails (exit 1, no "applied:" line, --json never reads "applied"), a rerun with the same key fails the same way,
-// and with the real key back a rerun repairs it and every endpoint connects after a server restart.
+// and with the real key back a rerun repairs it and every endpoint connects after a server restart. The refusal of
+// policy apply and of endpoint create gives that repair.
 func TestE2EMisSignedWrite(t *testing.T) {
 	record(t)
 	d := newDeployment(t, "miswrite", t.Cleanup)
@@ -129,7 +157,9 @@ func TestE2EMisSignedWrite(t *testing.T) {
 		if low := strings.ToLower(strings.Join(strings.Fields(r.Out), " ")); !strings.Contains(low, "operator key") && !strings.Contains(low, "issuer") {
 			t.Errorf("%s: the refusal does not mention the operator key or the issuer; output:\n%s", what, r.Out)
 		}
+		wantRepair(t, what, r.Out, opKey, "mashctl policy apply "+file2)
 		j := d.policyCtl(ctx, nil, "apply", file2, "--json")
+		wantRepairJSON(t, what+" (--json)", j.Out, opKey, "mashctl policy apply "+file2+" --json")
 		i := strings.Index(j.Out, "{")
 		var v struct {
 			Outcome string `json:"outcome"`
@@ -155,6 +185,18 @@ func TestE2EMisSignedWrite(t *testing.T) {
 	}
 	notProved("apply signed by the wrong key")
 	notProved("the same wrong key again")
+	// endpoint create under the policy is stopped by the same check.
+	const added = "acme.dev.gus"
+	c1 := d.policyCtlRaw(ctx, "endpoint", "create", added)
+	if c1.RC != 1 || !strings.Contains(flat(c1.Out), "not an accepted issuer") {
+		t.Errorf("create with the wrong key: exit %d; want 1 and the issuer refusal:\n%s", c1.RC, c1.Out)
+	}
+	wantRepair(t, "create with the wrong key", c1.Out, opKey, "mashctl endpoint create "+added)
+	c2 := d.policyCtlRaw(ctx, "endpoint", "create", added, "--json")
+	if c2.RC != 1 {
+		t.Errorf("create --json with the wrong key: exit %d, want 1", c2.RC)
+	}
+	wantRepairJSON(t, "create --json with the wrong key", c2.Out, opKey, "mashctl endpoint create "+added+" --json")
 	// Nothing reached the server: with the wrong key mashctl stops at its own check of the account record's issuer,
 	// before it signs or pushes anything (the case where the server receives a bad push and the proof then fails is the
 	// unit tests' on the proof logic, internal/policyapply/writeproof_test.go), so the account JWT is byte-identical.

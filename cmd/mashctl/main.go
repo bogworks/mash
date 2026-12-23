@@ -74,6 +74,10 @@ func runVerbs(args []string, env func(string) string, lookup config.Lookup, stdo
 	case "version":
 		return runVersion(args[1:], stdout, stderr)
 	case "help", "-h", "--help":
+		if len(args) > 1 && args[1] == "init" { // what `init --help` prints, the setup file included (ADR 0263)
+			fmt.Fprint(stdout, verbUsage(args[1:2])+setupHelp())
+			return 0
+		}
 		fmt.Fprint(stdout, ctl.TopHelp("mashctl", cmdcore.Glossary, cmdcore.GlobalOptionsUnder(helpFrame, "Global options (before or after the verb):")+"\n\nRun mashctl <command> --help for a command's options."))
 		return 0
 	}

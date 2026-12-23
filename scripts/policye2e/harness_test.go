@@ -324,7 +324,7 @@ func (h host) startServe(ctx context.Context, envv []string, mashBin, addr strin
 		p.stop()
 		return nil, fmt.Errorf("serve %s: initialize: %w", addr, err)
 	}
-	p.write(map[string]any{"jsonrpc": "2.0", "method": "notifications/initialized"})
+	_ = p.write(map[string]any{"jsonrpc": "2.0", "method": "notifications/initialized"})
 	return p, nil
 }
 
@@ -339,11 +339,12 @@ func (w *lockedWriter) Write(p []byte) (int, error) {
 	return w.b.Write(p)
 }
 
-func (p *serveProc) write(v any) {
+func (p *serveProc) write(v any) error {
 	b, _ := json.Marshal(v)
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	_, _ = p.in.Write(append(b, '\n'))
+	_, err := p.in.Write(append(b, '\n'))
+	return err
 }
 
 func (p *serveProc) read(r io.Reader) {
@@ -371,7 +372,7 @@ func (p *serveProc) read(r io.Reader) {
 			default:
 			}
 		case m.Method != "" && len(m.ID) > 0: // a request of the server (ping): answer it
-			p.write(map[string]any{"jsonrpc": "2.0", "id": json.RawMessage(m.ID), "result": map[string]any{}})
+			_ = p.write(map[string]any{"jsonrpc": "2.0", "id": json.RawMessage(m.ID), "result": map[string]any{}})
 		case len(m.ID) > 0:
 			var id int
 			if json.Unmarshal(m.ID, &id) != nil {
@@ -393,21 +394,29 @@ func (p *serveProc) read(r io.Reader) {
 }
 
 func (p *serveProc) rpc(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	wait, _ := p.request(method, params) // after a failed write, wait reports that serve exited
+	return wait(ctx)
+}
+
+// request writes one request and returns when the write has; wait then gives its answer. err is the write's.
+func (p *serveProc) request(method string, params any) (wait func(context.Context) (json.RawMessage, error), err error) {
 	p.mu.Lock()
 	p.nextID++
 	id := p.nextID
 	ch := make(chan json.RawMessage, 1)
 	p.pending[id] = ch
 	p.mu.Unlock()
-	p.write(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params})
-	select {
-	case r := <-ch:
-		return r, nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case <-p.done:
-		return nil, fmt.Errorf("mash serve exited: %s", p.stderr())
-	}
+	err = p.write(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params})
+	return func(ctx context.Context) (json.RawMessage, error) {
+		select {
+		case r := <-ch:
+			return r, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-p.done:
+			return nil, fmt.Errorf("mash serve exited: %s", p.stderr())
+		}
+	}, err
 }
 
 func (p *serveProc) stderr() string {
@@ -418,7 +427,19 @@ func (p *serveProc) stderr() string {
 
 // call calls one MCP tool and returns its text and whether it reported an error.
 func (p *serveProc) call(ctx context.Context, tool string, args map[string]any) (text string, isErr bool, err error) {
-	raw, err := p.rpc(ctx, "tools/call", map[string]any{"name": tool, "arguments": args})
+	wait, _ := p.startCall(tool, args)
+	return wait(ctx)
+}
+
+// startCall is call in two steps: it returns when the request has been written to serve, and wait then gives the
+// result. err is the write's.
+func (p *serveProc) startCall(tool string, args map[string]any) (wait func(context.Context) (string, bool, error), err error) {
+	answer, err := p.request("tools/call", map[string]any{"name": tool, "arguments": args})
+	return func(ctx context.Context) (string, bool, error) { return toolResult(answer(ctx)) }, err
+}
+
+// toolResult reads the answer to a tools/call.
+func toolResult(raw json.RawMessage, err error) (string, bool, error) {
 	if err != nil {
 		return "", false, err
 	}

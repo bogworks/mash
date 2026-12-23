@@ -116,9 +116,9 @@ release -n mash-release -s SHA256SUMS.sig < SHA256SUMS`. The reasoning is in
 
 The numbered steps are what the command does in each state, and the manual path when it cannot run.
 
-1. **Candidate.** X is a commit on `main` of the release repository with CI green: `test (linux)`
-   and `reproducible` (both from GitHub Actions, run on the maintainers' self-hosted runners) on X itself. A docs-only
-   X, whose heavy jobs are skipped, is judged by the newest commit below it on `main`'s first parent whose required checks
+1. **Candidate.** X is a commit on `main` of the release repository with CI green: `test (linux)`,
+   `test (linux, policy)` and `reproducible` (all from GitHub Actions, run on the maintainers' self-hosted runners) on X
+   itself. A docs-only X, whose heavy jobs are skipped, is judged by the newest commit below it on `main`'s first parent whose required checks
    ran and passed, and only when every commit between that commit and X changes documentation alone (the same definition as
    `scripts/ci-changes`; at most 50 commits back; a failed, cancelled or spoofed run, or a code commit without passing
    checks, is refused). `scripts/release-check` prints the run it accepted for each required check (name, check-run id, URL
@@ -622,7 +622,7 @@ and tick it off in the repository's setup issue.
       read-only.
 - [ ] Ruleset for `main`, as specified in [branch-protection.md](branch-protection.md) (follow that file; the points
       that are easy to miss): require a pull request, with the Mergify app as the bypass actor for its tested
-      fast-forward merges; require the status checks `test (linux)`, `reproducible`,
+      fast-forward merges; require the status checks `test (linux)`, `test (linux, policy)`, `reproducible`,
       `lint`, `govulncheck`, `codeql` and `Mergify Merge Protections` (Merge Protections is only enforced once the
       ruleset requires that check), plus code scanning results; block deletion and force pushes; linear history.
       Do **not** require signed commits: contributors' and automation's commits are not all signed. (Releases below the cutover are

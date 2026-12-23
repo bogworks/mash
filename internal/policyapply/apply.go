@@ -151,6 +151,8 @@ type ApplyDeps struct {
 	Now func() time.Time
 	// LockAccount is RunInput.LockAccount.
 	LockAccount func() error
+	// Issued is RunInput.Issued; the proof of an unchanged apply reads it too.
+	Issued IssuedKeys
 }
 
 // Apply is Run for a caller that has a document: it takes what the document states and reads the rest from the ledger.
@@ -172,7 +174,7 @@ type ApplyDeps struct {
 // *GenerationMovedError (ErrGenerationMoved). A list set Run refuses (validate, check or sizes) comes back as the refused
 // Status and a *Refusals. A list set with the content in force is not a refusal (REQ-011): it uses no generation,
 // and pushes nothing; the Status is StateUnchanged (StateDryRun with DryRun) and the in-force generation is proved again on every
-// server (see proveInForce). The one thing it writes is the file, when its bytes are new (see keepReceived). A generation that was pushed and not applied comes back as its Status (partial) and an
+// server (see proveInForce). The one thing it writes is the file with its list set, when the file's bytes are new (see keepReceived). A generation that was pushed and not applied comes back as its Status (partial) and an
 // error matching ErrPending.
 func Apply(ctx context.Context, req ApplyRequest, deps ApplyDeps) (Status, error) {
 	var (
@@ -279,7 +281,10 @@ func Apply(ctx context.Context, req ApplyRequest, deps ApplyDeps) (Status, error
 		}
 		st, err := proveInForce(ctx, req, deps, now)
 		if err == nil {
-			err = keepReceived(ctx, req, deps, now)
+			var kept listset.Record
+			if kept, err = keepReceived(ctx, req, deps, now); err == nil {
+				st.Content = kept.Content.String()
+			}
 		}
 		return st, err
 	}
@@ -301,6 +306,11 @@ func Apply(ctx context.Context, req ApplyRequest, deps ApplyDeps) (Status, error
 		st.Content, st.Signed = "", ""
 		return st, nil
 	}
+	// The issue record is read before anything is minted: a run that cannot read it ends here, with no witness to
+	// revoke and so no write of the account. Run reads it again under the locks and judges by that read.
+	if _, err := ReadOwnKeys(ctx, deps.Issued); err != nil {
+		return Status{}, err
+	}
 	if deps.OpenWitnesses != nil {
 		exp, err := NewExpect(prev, target)
 		if err != nil {
@@ -319,7 +329,7 @@ func Apply(ctx context.Context, req ApplyRequest, deps ApplyDeps) (Status, error
 		KeptSigners: deps.KeptSigners, ForeignSigners: deps.ForeignSigners, PlainSigners: deps.PlainSigners, RequiredPlainSigners: deps.RequiredPlainSigners,
 		ServerLimits: deps.ServerLimits,
 		BeforeWrite:  deps.BeforeWrite, Now: deps.Now,
-		LockAccount: deps.LockAccount,
+		LockAccount: deps.LockAccount, Issued: deps.Issued,
 	}
 	var st Status
 	if deps.Provisioner != nil {
@@ -349,39 +359,47 @@ func Apply(ctx context.Context, req ApplyRequest, deps ApplyDeps) (Status, error
 	return st, nil
 }
 
-// keepReceived stores the file of an unchanged apply when its bytes are not the ledger's (another file, or none). An
-// endpoint create lowers the stored file, and a change can compile to the content in force and still matter to it: a
-// rule for a group that has no endpoint yet. Only the file and its digest in the record change, at the same generation,
-// after the size check. The caller holds the ledger lock.
-func keepReceived(ctx context.Context, req ApplyRequest, deps ApplyDeps, cur listset.Record) error {
+// keepReceived stores the file of an unchanged apply and the list set lowered from it, unless the ledger already holds
+// both: the file's bytes and a list set with that digest. An endpoint create lowers the stored file, and a change can
+// compile to the content in force and still matter to it: a rule for a group that has no endpoint yet. The stored list
+// set is what `policy show` prints, so it must be that file's. Only these two and their digests in the record change, at
+// the same generation and base, after the size check. It returns the record now held. The caller holds the ledger lock.
+func keepReceived(ctx context.Context, req ApplyRequest, deps ApplyDeps, cur listset.Record) (listset.Record, error) {
 	l, ok := deps.Ledger.(ReceivedLedger)
 	if !ok {
-		return nil
+		return cur, nil
 	}
 	held, err := l.InForceReceived()
 	if err != nil && !errors.Is(err, ErrNoReceivedInForce) {
-		return err
+		return cur, err
 	}
-	if bytes.Equal(held, req.Received) {
-		return nil
+	old, ok, err := l.InForceListSet()
+	if err != nil || !ok {
+		return cur, err
+	}
+	ls := req.ListSet
+	ls.Base = old.Base
+	digest := listset.DigestListSet(ls)
+	if bytes.Equal(held, req.Received) && digest == listset.DigestListSet(old) {
+		return cur, nil
 	}
 	if pend, ok, err := l.Pending(); err != nil || (ok && pend.Generation > cur.Generation) {
-		return err // a pending generation brings its own file
+		return cur, err // a pending generation brings its own file
 	}
 	tok, err := l.InForceJWT()
 	if err != nil {
-		return err
+		return cur, err
 	}
-	ls, ok, err := l.InForceListSet()
-	if err != nil || !ok {
-		return err
-	}
-	cur.Received = sha256.Sum256(req.Received)
+	next := cur
+	next.Received, next.Content = sha256.Sum256(req.Received), digest
 	d := InForceDetail{JWT: tok, ListSet: &ls, Received: req.Received}
-	if err := l.CheckReplaceSize(cur, d); err != nil {
-		return err
+	if err := l.CheckReplaceSize(next, d); err != nil {
+		return cur, err
 	}
-	return l.ReplaceInForce(ctx, cur.Generation, cur, d)
+	if err := l.ReplaceInForce(ctx, cur.Generation, next, d); err != nil {
+		return cur, err
+	}
+	return next, nil
 }
 
 // proveInForce is Apply for a list set whose compiled content is the generation in force: nothing to apply. It uses no
@@ -521,7 +539,8 @@ func Finish(ctx context.Context, req FinishRequest, deps ApplyDeps) (Status, err
 // loaded the account and holds it in its store) stands. A server that applies another record is then judged by what it
 // holds now: after a real apply the gate revokes its probe and witness credentials, which pushes a newer account JWT
 // (new jti and iat, more revocations). Such a server is proved when its JWT verifies from an accepted issuer and
-// HoldsCommitted(held, tok): every other claim is equal and every revocation tok has is kept. A server that has not
+// HoldsCommitted(held, tok): every other claim is equal and every revocation of mash's that tok has is kept. A server that
+// has not
 // loaded the account (it holds nothing on the JWT read) holds its record in its store, and a lookup reply cannot be
 // paired with a server, so such servers are proved by the stored records only under the count rule of the proof of the
 // write: exactly as many replies as judged servers and every reply passes the same judgement; they are then proved
@@ -530,6 +549,11 @@ func proveHeld(ctx context.Context, deps ApplyDeps, tok string, set apply.Server
 	p, err := ProveWrite(ctx, deps.Cluster, deps.Account, tok, set.Servers, deps.Trust)
 	if err != nil {
 		return p, err
+	}
+	// Read also when every server applies tok itself: no apply succeeds without the issue record.
+	own, err := ReadOwnKeys(ctx, deps.Issued)
+	if err != nil {
+		return apply.WriteProof{}, err
 	}
 	if len(p.NotProved) == 0 {
 		return p, nil
@@ -558,7 +582,7 @@ func proveHeld(ctx context.Context, deps ApplyDeps, tok string, set apply.Server
 			p.NotProved[n] = "holds a record that does not verify: " + derr.Error()
 			continue
 		}
-		if ok, why := HoldsCommitted(held, tok); !ok {
+		if ok, why := HoldsCommitted(held, tok, own); !ok {
 			p.NotProved[n] = "holds a record that is not the committed generation: " + why + " (jti " + apply.ShortJTI(got.ID) + ")"
 			continue
 		}
@@ -578,7 +602,7 @@ func proveHeld(ctx context.Context, deps ApplyDeps, tok string, set apply.Server
 		if _, derr := apply.VerifyAccountJWT(r, deps.Account, deps.Trust); derr != nil {
 			return p, nil
 		}
-		if ok, _ := HoldsCommitted(r, tok); !ok {
+		if ok, _ := HoldsCommitted(r, tok, own); !ok {
 			return p, nil
 		}
 	}

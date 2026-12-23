@@ -31,14 +31,14 @@ func TestValidDirectoryKey(t *testing.T) {
 	}
 }
 
-func newFormIdentity(t *testing.T) sap.Identity {
+func newFormIdentity(t *testing.T) testID {
 	t.Helper()
 	kp, err := nkeys.CreateUser()
 	if err != nil {
 		t.Fatal(err)
 	}
 	seed, _ := kp.Seed()
-	id, err := sap.NewIdentity(seed, "acme")
+	id, err := newTestID(seed, "acme")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +56,7 @@ func keyEndpoint(recs map[string]store.Record) *Endpoint {
 	return e
 }
 
-func signedHeader(t *testing.T, id sap.Identity, name string) (nats.Header, string, []byte) {
+func signedHeader(t *testing.T, id testID, name string) (nats.Header, string, []byte) {
 	t.Helper()
 	subj, data := "agents.mail.acme.team1.me", []byte("hi")
 	h, err := id.Sign(subj, data, name, time.Now(), "")
@@ -75,7 +75,7 @@ func TestClassifyKeys(t *testing.T) {
 	})
 	cases := []struct {
 		desc  string
-		id    sap.Identity
+		id    testID
 		name  string
 		trust sap.Trust
 		from  string
@@ -94,7 +94,7 @@ func TestClassifyKeys(t *testing.T) {
 	}
 }
 
-func presenceMsg(t *testing.T, id sap.Identity, agent, subject string) *nats.Msg {
+func presenceMsg(t *testing.T, id testID, agent, subject string) *nats.Msg {
 	t.Helper()
 	sig, err := id.IDSig(agent, "acme", subject)
 	if err != nil {
@@ -139,7 +139,7 @@ func TestApplyPresenceIgnoresMetadataOwner(t *testing.T) {
 	a, b := newFormIdentity(t), newFormIdentity(t)
 	e := keyEndpoint(map[string]store.Record{key: {Owner: "acme", Group: "team1", Instance: "ops1", User: a.User}})
 	subj := "agents.prompt.acme.team1.ops1"
-	with := func(id sap.Identity, owner, signed, subject string) *nats.Msg {
+	with := func(id testID, owner, signed, subject string) *nats.Msg {
 		sig, err := id.IDSig(sap.AgentName, owner, signed)
 		if err != nil {
 			t.Fatal(err)
@@ -173,7 +173,7 @@ func TestApplyPresenceRefusesOtherCredential(t *testing.T) {
 	a, b := newFormIdentity(t), newFormIdentity(t)
 	e := keyEndpoint(map[string]store.Record{key: {Owner: "acme", Group: "team1", Instance: "ops1", User: a.User}})
 	subj := "agents.prompt.acme.team1.ops1"
-	answer := func(id sap.Identity, sign bool) *nats.Msg {
+	answer := func(id testID, sign bool) *nats.Msg {
 		md := map[string]string{"owner": "acme", "agent": sap.AgentName, "account": id.Account, "user_nkey": id.User}
 		if sign {
 			sig, err := id.IDSig(sap.AgentName, "acme", subj)
@@ -187,7 +187,7 @@ func TestApplyPresenceRefusesOtherCredential(t *testing.T) {
 	}
 	for _, c := range []struct {
 		desc string
-		id   sap.Identity
+		id   testID
 		sign bool
 	}{
 		{"other credential, valid id_sig of its own", b, true},

@@ -258,10 +258,10 @@ func doctorChecks(rep *doctorReport, env func(string) string, lookup config.Look
 		why = "mash is not set up here"
 	case cfg.URL == "":
 		why = "no server is configured"
-	case cfg.AdminCreds == "":
-		why = "no admin_creds in the configuration"
 	case cfg.Owner == "":
 		why = "no owner in the configuration"
+	case cfg.AdminCreds == "":
+		why = "no admin_creds in the configuration"
 	}
 	if why != "" {
 		rep.add("config", stateFail, why, fix)
@@ -296,7 +296,7 @@ func doctorChecks(rep *doctorReport, env func(string) string, lookup config.Look
 		}
 	}
 	if why != "" {
-		rep.add("server", stateFail, why, "mashctl status")
+		rep.add("server", stateFail, why, "")
 		return
 	}
 	rep.add("server", stateOK, shown, "")
@@ -305,9 +305,6 @@ func doctorChecks(rep *doctorReport, env func(string) string, lookup config.Look
 	adm, ctx, closeAdmin, err := ctl.OpenAdmin("mashctl", cfg)
 	if err != nil {
 		msg := oneLine(err.Error())
-		if errors.Is(err, nats.ErrAuthorization) || strings.Contains(msg, "uthorization violation") {
-			msg = "the server refused the admin credentials"
-		}
 		rep.add("sign-in", stateFail, msg, setupFix)
 		return
 	}
@@ -343,12 +340,12 @@ func probe(cfg config.Config, server string, tlsReq []nats.Option) (why, kept st
 		nc.Close()
 		return "", ""
 	}
-	if errors.Is(err, nats.ErrAuthorization) || errors.Is(err, nats.ErrAuthExpired) ||
-		strings.Contains(strings.ToLower(err.Error()), "authorization violation") {
+	if natsauth.Refused(err) {
 		return "", ""
 	}
 	if isUnreachable(err) || strings.Contains(err.Error(), "no servers available") {
-		return serverSilent, serverSilent
+		// the kept text names no address: it is shown when the address may hold a password
+		return (&natsauth.ServerSilentError{URL: maskURL(server)}).Error(), serverSilent
 	}
 	if ferr := natsauth.CheckTLSFiles(cfg.TLSCA, cfg.TLSCert, cfg.TLSKey); ferr != nil {
 		kept = oneLine(ferr.Error())
@@ -629,7 +626,7 @@ var scanConns = scanConnections
 // scanConnections reads the connections of account from every server over nc (a system account connection). An error is
 // a failure to ask at all; a partial answer is reported in Incomplete, never passed over.
 func scanConnections(ctx context.Context, nc *nats.Conn, account string, servers int) (connScan, error) {
-	res := apply.NATS{Conn: nc, Inventory: servers}
+	res := apply.NATS{Conn: nc, Inventory: servers, ReadWait: readWait}
 	set, err := res.Servers(ctx)
 	if err != nil {
 		return connScan{}, err
@@ -743,6 +740,36 @@ func doctorKeys(rep *doctorReport, ctx context.Context, adm *admin.Admin, cfg co
 	rep.add("keys", stateFail, detail, fix)
 }
 
+// revokedAddresses are the addresses the issue record gives for the revoked keys (an admin key has none), sorted,
+// and the command that cancels the keys of the first of them that has one: delete for a deleted endpoint or
+// one whose delete was stopped, else reissue for an endpoint in the directory. A lookup that fails only leaves the hint out.
+func revokedAddresses(ctx context.Context, adm *admin.Admin, recs []store.Issued, revoked []string) (addrs []string, fix string) {
+	for _, r := range recs {
+		if r.Kind != store.IssuedAdmin && r.Address != "" && slices.Contains(revoked, r.PublicKey) && !slices.Contains(addrs, dotted(r.Address)) {
+			addrs = append(addrs, dotted(r.Address))
+		}
+	}
+	slices.Sort(addrs)
+	for _, name := range addrs {
+		a, err := sap.ParseAddress(name)
+		if err != nil {
+			continue // a legacy name
+		}
+		// First whether it was deleted: a delete that was stopped may leave the directory entry, and reissue refuses then.
+		state, err := adm.RetireState(ctx, a)
+		if err != nil {
+			continue
+		}
+		if state != "" {
+			return addrs, "mashctl endpoint delete " + a.String()
+		}
+		if _, _, err := adm.UserOf(ctx, a); err == nil {
+			return addrs, "mashctl endpoint reissue " + a.String()
+		}
+	}
+	return addrs, ""
+}
+
 // signingKeyFinding is the signing key part of the keys row: the key store holds the signing key that config.json's
 // signing_key_pub names, and the account JWT lists it as a plain signing key. A configuration with no signing_key_pub
 // is not a finding here; an account JWT that cannot be read is one, since the key cannot be shown listed.
@@ -810,7 +837,7 @@ func doctorAccountClaims(ctx context.Context, cfg config.Config, env func(string
 	ctx, cancel := context.WithTimeout(ctx, applyDeadline)
 	defer cancel()
 	servers := serverCount(cfg)
-	return apply.AccountClaimsCopies(ctx, apply.NATS{Conn: nc, Inventory: servers}, acctPub, trust, servers)
+	return apply.AccountClaimsCopies(ctx, apply.NATS{Conn: nc, Inventory: servers, ReadWait: readWait}, acctPub, trust, servers)
 }
 
 func doctorKeysRow(rep *doctorReport, ctx context.Context, adm *admin.Admin, cfg config.Config, env func(string) string, auditUsers bool) {
@@ -845,6 +872,7 @@ func doctorKeysRow(rep *doctorReport, ctx context.Context, adm *admin.Admin, cfg
 		return
 	}
 	defer nc.Close()
+	unbounded := ctx // for the reads after the scans, which may have used up the scans' deadline
 	ctx, cancel := context.WithTimeout(ctx, applyDeadline)
 	defer cancel()
 	var attempts []connScan
@@ -917,13 +945,21 @@ func doctorKeysRow(rep *doctorReport, ctx context.Context, adm *admin.Admin, cfg
 	}
 	slices.Sort(revoked)
 	var fails []finding
-	const fix = "" // no mashctl command ends a revoked key's connection, so the finding has no hint
 	auditFix := "revoke it with the tool that issued it (mashctl revokes only its own)"
 	if len(unrecorded)+keyless > 1 {
 		auditFix = "revoke them with the tool that issued them (mashctl revokes only its own)"
 	}
+	revokedFix := ""
 	if n := len(revoked); n > 0 {
-		fails = append(fails, finding{text: fmt.Sprintf("%s still connected", count(n, "revoked key")+" "+plural(n, "is", "are")), fix: fix})
+		text := fmt.Sprintf("%s still connected", count(n, "revoked key")+" "+plural(n, "is", "are"))
+		lctx, lcancel := context.WithTimeout(unbounded, applyDeadline)
+		var addrs []string
+		addrs, revokedFix = revokedAddresses(lctx, adm, recs, revoked)
+		lcancel()
+		if len(addrs) > 0 {
+			text += ": " + strings.Join(addrs, ", ")
+		}
+		fails = append(fails, finding{text: text})
 	}
 	if scan.Incomplete != "" {
 		f := finding{incompleteLines(scan.Incomplete), setupFix, true} // wrapped or not, it is lines of its own
@@ -945,13 +981,16 @@ func doctorKeysRow(rep *doctorReport, ctx context.Context, adm *admin.Admin, cfg
 		other = fmt.Sprintf("%s, not issued by mashctl", count(n, "other user"))
 		okDetail = "mashctl's users ok; " + other
 	}
-	if len(revoked) > 0 { // rerunning or revoking elsewhere does not end the connection, so no finding in the row has a hint
+	if len(revoked) > 0 { // rerunning or revoking elsewhere does not end the connection: only the revoked keys have a hint
 		for i := range fails {
 			fails[i].fix = ""
 		}
 		for i := range warns {
 			warns[i].fix = ""
 		}
+	}
+	if len(revoked) > 0 {
+		fails[0].fix = revokedFix // the revoked keys are the first failure
 	}
 	addFindings(rep, "keys", okDetail, fails, warns)
 	if c := &rep.Checks[len(rep.Checks)-1]; other != "" && (c.State == stateFail || c.State == stateWarn) { // the count stays on a line of its own
