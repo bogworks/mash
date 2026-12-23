@@ -522,7 +522,7 @@ func (m *Migration) StepCredentials(ctx context.Context) error {
 		}
 		if t.NextUnprovable {
 			return refuse("", "the issue record of %s has no room for another entry: its bucket has no history marker, so with "+
-				"one more mashctl could not show that the history is complete, and could not cancel a credential of its key; "+
+				"one more entry mashctl could not show that the history is complete, and could not cancel a credential of its key; "+
 				"nothing was changed", e.Sender)
 		}
 		floor := max(t.Max.Unix(), revokedAt(claims, e.Key))

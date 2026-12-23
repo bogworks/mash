@@ -27,7 +27,7 @@ import (
 type fakeIssues struct {
 	recs           map[string][]store.Issued // key -> history
 	truncated      bool
-	nextUnprovable bool
+	nextUnprovable string // the key whose history has no room for another entry
 	records        int
 }
 
@@ -58,7 +58,7 @@ func (f *fakeIssues) IssuedHistoryByKey(_ context.Context, k string) (admin.Issu
 			}
 		}
 	}
-	t.Revisions, t.Truncated, t.NextUnprovable = len(h), f.truncated, f.nextUnprovable
+	t.Revisions, t.Truncated, t.NextUnprovable = len(h), f.truncated, k == f.nextUnprovable
 	return t, true, nil
 }
 
@@ -548,7 +548,7 @@ func TestCredentialsRefuseNextUnprovableHistory(t *testing.T) {
 	if err := f.keyStep(); err != nil {
 		t.Fatal(err)
 	}
-	f.issues.nextUnprovable = true
+	f.issues.nextUnprovable = f.oldKey(addrs[len(addrs)-1]) // the last one checked: the first passes
 	err := f.credStep()
 	var r *refusal
 	if !errors.As(err, &r) || !strings.Contains(r.msg, "no room for another entry") || !strings.Contains(r.msg, "nothing was changed") {
