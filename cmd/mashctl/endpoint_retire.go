@@ -174,7 +174,7 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 			return retireResult{}, fail("%v: nothing was changed", kerr)
 		}
 		warnDamaged(stderr, addr, damaged)
-		if lost, kerr = stillAccepted(ctx, cfg, env, servers, keys); kerr != nil {
+		if lost, kerr = stillAccepted(ctx, cfg, env, servers, keys, nil); kerr != nil {
 			if errors.Is(kerr, ctlkeys.ErrSigningKeyLost) {
 				return retireResult{}, failErr(kerr)
 			}

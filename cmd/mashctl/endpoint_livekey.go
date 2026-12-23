@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/bogworks/mash/internal/admin"
+	"github.com/bogworks/mash/internal/apply"
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/store"
@@ -25,8 +26,10 @@ const (
 	epNoRoomRaised                 // the same in a bucket that already keeps the most entries: mashctl init leaves it
 )
 
-// epRevokedFor reports whether the user key pub is revoked for addr. The account JWT having no entry for the key
-// answers it. An entry does not: renew and scripts/policymigrate keep an endpoint's key and revoke it at one second
+// epRevokedFor reports whether the user key pub is revoked for addr, from one read of every server's account JWT,
+// stored and applied, over the full window. No copy having an entry for the key itself answers it: the key is not
+// revoked. An account-wide entry revokes credentials, not the key, so it only sets cutoff. An entry for the key does
+// not answer it: renew and scripts/policymigrate keep an endpoint's key and revoke it at one second
 // before the new credential, which cancels the old credential only. So a key with an entry is live when the directory
 // names it for addr, its issue record is for addr and not marked revoked, and every revocation is dated before both the
 // newest issue time recorded and the newest one a renewal recorded (admin.IssuedTimes.Renewed). No other entry shows
@@ -36,11 +39,21 @@ const (
 // would not be provably complete with one more entry (admin.IssuedTimes.NextUnprovable): after that entry no command
 // could revoke the key. err means the question could not be answered.
 //
-// cutoff is the latest revocation of a key that is live although it has one: a credential of the key is good only when
-// it is issued later (enroll.IssuedLater). It is the zero time in every other case.
+// cutoff is the latest revocation of a key that may be signed: a credential of the key is good only when it is issued
+// later (enroll.IssuedLater). It is the account-wide time of a key with no entry of its own, the latest revocation of a
+// key that is live although it has one, and the zero time in every other case.
 func epRevokedFor(ctx context.Context, adm *admin.Admin, cfg config.Config, env func(string) string, servers int, addr sap.Address, pub string) (revoked bool, cutoff time.Time, unsure epUnsure, err error) {
-	if revoked, err = keyRevoked(ctx, cfg, env, servers, pub); err != nil || !revoked {
+	rev, err := keyRevokedAt(ctx, cfg, env, servers, pub, revReadFull)
+	return epRevokedBy(ctx, adm, addr, pub, rev, err)
+}
+
+// epRevokedBy is epRevokedFor with the read already made: rev is what it said about pub, and err why it failed.
+func epRevokedBy(ctx context.Context, adm *admin.Admin, addr sap.Address, pub string, rev apply.KeyRevocationTimes, err error) (bool, time.Time, epUnsure, error) {
+	if err != nil {
 		return false, time.Time{}, epSure, err
+	}
+	if !rev.Own {
+		return false, rev.Latest, epSure, nil
 	}
 	failed := func(err error) (bool, time.Time, epUnsure, error) {
 		return false, time.Time{}, epSure, errors.New(admin.RewordUnavailable(err.Error()))
@@ -78,10 +91,6 @@ func epRevokedFor(ctx context.Context, adm *admin.Admin, cfg config.Config, env 
 		return answer(false, epNoRecord)
 	case times.Truncated && !times.Covered:
 		return answer(false, epBadRecord)
-	}
-	rev, err := keyRevokedAt(ctx, cfg, env, servers, pub, revReadFull)
-	if err != nil {
-		return failed(err)
 	}
 	switch {
 	case rev.Latest.Unix() >= times.Max.Unix():

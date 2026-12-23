@@ -123,19 +123,6 @@ func (p revokeProof) rows() []cliframe.Row {
 	return rows
 }
 
-// keyRevoked reports whether the account JWT revokes the user key pub (at any time); a test replaces it.
-var keyRevoked = revokedInAccount
-
-// revokedInAccount opens the key store, connects with the system account credentials and reports, with
-// apply.KeyRevoked, whether the account JWT of any server revokes pub. It reads every server's copy, verifies each
-// against the operator trust and refuses on an incomplete server set or a silent server. Any failure to establish the
-// answer is an error, never "not revoked".
-func revokedInAccount(ctx context.Context, cfg config.Config, env func(string) string, servers int, pub string) (bool, error) {
-	return readAccount(ctx, cfg, env, servers, func(ctx context.Context, p apply.RevokeParams) (bool, error) {
-		return apply.KeyRevoked(ctx, p, pub)
-	})
-}
-
 // revRead is how long keyRevokedAt collects the stored copies of the account JWT.
 type revRead int
 
@@ -164,12 +151,15 @@ var keysRevokedAt = func(ctx context.Context, cfg config.Config, env func(string
 	})
 }
 
-// readAccount opens the key store, connects with the system account credentials and runs read over every server.
-func readAccount(ctx context.Context, cfg config.Config, env func(string) string, servers int, read func(context.Context, apply.RevokeParams) (bool, error)) (bool, error) {
-	return readAccountOf(ctx, cfg, env, servers, read)
+// signingRevokedAt is keyRevokedAt over the full window for pub, a key to be signed, and for the earlier keys of its
+// address, all from one read (apply.KeyRevocations). A test replaces it.
+var signingRevokedAt = func(ctx context.Context, cfg config.Config, env func(string) string, servers int, pub string, earlier []string) (map[string]apply.KeyRevocationTimes, error) {
+	return readAccountOf(ctx, cfg, env, servers, func(ctx context.Context, p apply.RevokeParams) (map[string]apply.KeyRevocationTimes, error) {
+		return apply.KeyRevocations(ctx, p, append([]string{pub}, earlier...))
+	})
 }
 
-// readAccountOf is readAccount for a read of any result type.
+// readAccountOf opens the key store, connects with the system account credentials and runs read over every server.
 func readAccountOf[T any](ctx context.Context, cfg config.Config, env func(string) string, servers int, read func(context.Context, apply.RevokeParams) (T, error)) (T, error) {
 	var zero T
 	keyDir, err := ctlkeys.DirFor(cfg, env)

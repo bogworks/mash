@@ -147,12 +147,6 @@ func renewedFake(t *testing.T, h *fleetEnv, on *sap.Address) *renewFake {
 		}
 		return []apply.ConnzConn{connOf(uc)}
 	})
-	fakeKeyRevoked(t, func(p string) (bool, error) {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		_, ok := f.revoked[p]
-		return ok, nil
-	})
 	return f
 }
 

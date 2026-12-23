@@ -18,6 +18,7 @@ import (
 	"github.com/nats-io/nkeys"
 
 	"github.com/bogworks/mash/internal/admin"
+	"github.com/bogworks/mash/internal/apply"
 	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/ctl"
@@ -614,7 +615,8 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 	// issued after the revocation time would authenticate). This runs in a dry run too.
 	var cutoff time.Time // a credential of the key signed now must be issued later than this (epRevokedFor)
 	if !t.makeKey {
-		after, f := epKeyRevokedFail(ctx, adm, cfg, env, servers, addr, pub)
+		rev, rerr := keyRevokedAt(ctx, cfg, env, servers, pub, revReadFull)
+		after, f := epKeyRevokedFail(ctx, adm, addr, pub, rev, rerr)
 		if f != nil {
 			if f.code == "revocation_unknown" {
 				return t, epResult{}, lookupFailed(f.err(addr))
@@ -1081,12 +1083,13 @@ func epIssuedRefusal(ctx context.Context, adm *admin.Admin, addr sap.Address, pu
 	return nil, nil
 }
 
-// epKeyRevokedFail is nil when the user key pub is not revoked for addr (see epRevokedFor). A revoked key is the
+// epKeyRevokedFail is nil when the user key pub is not revoked for addr (see epRevokedFor); rev and rerr are what the
+// read of the account JWT said about pub, or why it failed. A revoked key is the
 // refusal key_revoked: a JWT issued for it after the revocation time could authenticate, so it is never signed. A check
-// that cannot be made is the error revocation_unknown. cutoff is epRevokedFor's: zero unless the key is live although it
-// has a revocation.
-func epKeyRevokedFail(ctx context.Context, adm *admin.Admin, cfg config.Config, env func(string) string, servers int, addr sap.Address, pub string) (cutoff time.Time, fail *epFail) {
-	revoked, cutoff, unsure, err := epRevokedFor(ctx, adm, cfg, env, servers, addr, pub)
+// that cannot be made is the error revocation_unknown. cutoff is epRevokedFor's: the account-wide revocation time of a
+// key with no entry of its own, or the latest revocation of a key that is live although it has one, else zero.
+func epKeyRevokedFail(ctx context.Context, adm *admin.Admin, addr sap.Address, pub string, rev apply.KeyRevocationTimes, rerr error) (cutoff time.Time, fail *epFail) {
+	revoked, cutoff, unsure, err := epRevokedBy(ctx, adm, addr, pub, rev, rerr)
 	if err != nil {
 		return time.Time{}, &epFail{code: "revocation_unknown", detail: fmt.Sprintf("cannot tell whether the public key %.8s... is revoked: %v; nothing was changed", pub, err)}
 	}

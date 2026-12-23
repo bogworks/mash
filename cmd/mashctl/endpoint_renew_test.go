@@ -83,9 +83,9 @@ func fakeRenew(t *testing.T, conns func(read int) []apply.ConnzConn) *renewFake 
 			return apply.KeyRevocationTimes{}, nil
 		}
 		if f.lagging[pub] {
-			return apply.KeyRevocationTimes{Latest: at, Any: true}, nil
+			return apply.KeyRevocationTimes{Latest: at, Any: true, Own: true}, nil
 		}
-		return apply.KeyRevocationTimes{Latest: at, Earliest: at, Any: true, All: true}, nil
+		return revokedEverywhereAt(at)
 	}
 	t.Cleanup(func() {
 		renewOpenProbe, revokeUsersAt, keyRevokedAt, renewPoll = prevProbe, prevAt, prevGet, prevPoll
@@ -1009,7 +1009,7 @@ func TestEndpointRenewRefusesKeyRevokedByAStoppedReissue(t *testing.T) {
 	if err != nil || !found || rec.RevokedAt != "" {
 		t.Fatalf("record: %v %v revoked_at %q", found, err, rec.RevokedAt)
 	}
-	if revoked, err := keyRevoked(w.ctx, cfg, env, serverCount(cfg), old); err != nil || !revoked {
+	if rev, err := keyRevokedAt(w.ctx, cfg, env, serverCount(cfg), old, revReadFull); err != nil || !rev.Own {
 		t.Fatalf("the account does not revoke the key: %v", err)
 	}
 	before, _, err := w.adm.IssuedHistoryByKey(w.ctx, old)

@@ -216,6 +216,9 @@ func TestCreateUnderPolicyWithoutOperatorKeyStops(t *testing.T) {
 			prev := policyCreateConnect
 			policyCreateConnect = func(context.Context, config.Config) (createEngine, error) { return fake, nil }
 			t.Cleanup(func() { policyCreateConnect = prev })
+			read := keyRevokedAt
+			keyRevokedAt = realKeyRevokedAt
+			t.Cleanup(func() { keyRevokedAt = read })
 			out := t.TempDir()
 			pub, file, _ := epKey(t, out, "k")
 			join := filepath.Join(out, "k.join")

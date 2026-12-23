@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/bogworks/mash/internal/admin"
+	"github.com/bogworks/mash/internal/apply"
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/ctl"
 	"github.com/bogworks/mash/internal/sap"
@@ -92,15 +93,25 @@ func latestTime(values ...string) time.Time {
 
 // stillAccepted are the keys, sorted, that some server still accepts: not every server's account JWT revokes them as
 // of their time or later (an older revocation, as a renewal leaves, does not count). A server that does not answer is
-// an error. All keys are answered by one read; with no keys nothing is read.
-func stillAccepted(ctx context.Context, cfg config.Config, env func(string) string, servers int, keys map[string]time.Time) ([]string, error) {
-	if len(keys) == 0 {
-		return nil, nil
-	}
+// an error. read holds the answers of a read already made, or is nil. The keys it does not cover are answered by one
+// read; with no such key nothing is read.
+func stillAccepted(ctx context.Context, cfg config.Config, env func(string) string, servers int, keys map[string]time.Time, read map[string]apply.KeyRevocationTimes) ([]string, error) {
 	sorted := slices.Sorted(maps.Keys(keys))
-	revs, err := keysRevokedAt(ctx, cfg, env, servers, sorted)
-	if err != nil {
-		return nil, err
+	revs := map[string]apply.KeyRevocationTimes{}
+	var missing []string
+	for _, k := range sorted {
+		if rev, ok := read[k]; ok {
+			revs[k] = rev
+		} else {
+			missing = append(missing, k)
+		}
+	}
+	if len(missing) > 0 {
+		more, err := keysRevokedAt(ctx, cfg, env, servers, missing)
+		if err != nil {
+			return nil, err
+		}
+		maps.Copy(revs, more)
 	}
 	var out []string
 	for _, k := range sorted {

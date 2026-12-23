@@ -84,6 +84,9 @@ func newFleetEnvAt(t *testing.T, dir string) *fleetEnv {
 	return h
 }
 
+// realKeyRevokedAt is the read of one key that no test has replaced.
+var realKeyRevokedAt = keyRevokedAt
+
 // allKeysCancelled makes every server cancel every key, from a time long after any credential, for the test.
 func allKeysCancelled(t *testing.T) {
 	fakeRevocations(t, func(string) (apply.KeyRevocationTimes, error) {
@@ -309,19 +312,48 @@ func fakeRevoke(t *testing.T, err error) *[]revokeCall {
 		return fakeAcked, nil
 	}
 	t.Cleanup(func() { revokeUsers = prev })
-	fakeKeyRevoked(t, func(string) (bool, error) { return false, nil })
 	// The fake revokes nothing, so it stands for an account that lost no earlier cancellation: every server cancels
-	// every key from a time long after any credential.
+	// every key from a time long after any credential. The read of one key, which create, reissue and renew ask before
+	// they sign, finds no revocation.
 	allKeysCancelled(t)
+	fakeKeyRevoked(t, func(string) (bool, error) { return false, nil })
 	return &calls
 }
 
-// fakeKeyRevoked replaces the account revocation read for the test: f answers for a user public key.
+// fakeKeyRevoked replaces the account revocation read of one key for the test: f answers for a user public key. A
+// revoked key has an entry of its own on every server, dated long after any credential.
 func fakeKeyRevoked(t *testing.T, f func(pub string) (bool, error)) {
 	t.Helper()
-	prev := keyRevoked
-	keyRevoked = func(_ context.Context, _ config.Config, _ func(string) string, _ int, pub string) (bool, error) {
-		return f(pub)
+	fakeSigningRead(t)
+	prev := keyRevokedAt
+	keyRevokedAt = func(_ context.Context, _ config.Config, _ func(string) string, _ int, pub string, _ revRead) (apply.KeyRevocationTimes, error) {
+		revoked, err := f(pub)
+		if err != nil || !revoked {
+			return apply.KeyRevocationTimes{}, err
+		}
+		return revokedEverywhereAt(time.Now().Add(24 * time.Hour))
 	}
-	t.Cleanup(func() { keyRevoked = prev })
+	t.Cleanup(func() { keyRevokedAt = prev })
+}
+
+// fakeSigningRead makes the read of a key to be signed and of the earlier keys ask the two other reads, as they are when
+// it is made: keyRevokedAt for the key to be signed, keysRevokedAt for the earlier ones.
+func fakeSigningRead(t *testing.T) {
+	t.Helper()
+	prev := signingRevokedAt
+	signingRevokedAt = func(ctx context.Context, cfg config.Config, env func(string) string, servers int, pub string, earlier []string) (map[string]apply.KeyRevocationTimes, error) {
+		rev, err := keyRevokedAt(ctx, cfg, env, servers, pub, revReadFull)
+		if err != nil {
+			return nil, err
+		}
+		out := map[string]apply.KeyRevocationTimes{}
+		if len(earlier) > 0 {
+			if out, err = keysRevokedAt(ctx, cfg, env, servers, earlier); err != nil {
+				return nil, err
+			}
+		}
+		out[pub] = rev
+		return out, nil
+	}
+	t.Cleanup(func() { signingRevokedAt = prev })
 }

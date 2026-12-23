@@ -154,6 +154,7 @@ func (w againWorld) setRevocation(key string, at int64) {
 // fakeRevocations answers the account revocation reads, of one key and of several: f says how each key is revoked.
 func fakeRevocations(t *testing.T, f func(pub string) (apply.KeyRevocationTimes, error)) {
 	t.Helper()
+	fakeSigningRead(t)
 	prev, prevAll := keyRevokedAt, keysRevokedAt
 	keyRevokedAt = func(_ context.Context, _ config.Config, _ func(string) string, _ int, p string, _ revRead) (apply.KeyRevocationTimes, error) {
 		return f(p)
@@ -178,7 +179,7 @@ func onOneServerOnly(string) (apply.KeyRevocationTimes, error) {
 }
 
 func revokedEverywhereAt(at time.Time) (apply.KeyRevocationTimes, error) {
-	return apply.KeyRevocationTimes{Latest: at, Earliest: at, Any: true, All: true}, nil
+	return apply.KeyRevocationTimes{Latest: at, Earliest: at, Any: true, All: true, Own: true}, nil
 }
 
 // deletedAlice is a world in which alice was created and deleted with a fake revocation; key is her key and creds a

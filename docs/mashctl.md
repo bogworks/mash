@@ -182,7 +182,7 @@ error: --public-key needs --out, the join file to write
 hint: mashctl endpoint create --help
 ```
 
-**A killed run.** Run the same command again. The key waits in `<creds file>.pending` (or `<PATH>.pending` with `--out`), so the second run finishes with the same key and removes the file. When the endpoint was renewed in between, the credential in an output file the first run wrote is cancelled, and the second run replaces that file with a new one. With `--public-key` the second run signs again and writes the join file. A creds file or inbox left by a run that never completed shows in `mashctl doctor` as an inbox with no endpoint record.
+**A killed run.** Run the same command again. The key waits in `<creds file>.pending` (or `<PATH>.pending` with `--out`), so the second run finishes with the same key and removes the file. When the endpoint was renewed in between, or every credential of the account was cancelled, the credential in an output file the first run wrote no longer works, and the second run replaces that file with a new one. With `--public-key` the second run signs again and writes the join file. A creds file or inbox left by a run that never completed shows in `mashctl doctor` as an inbox with no endpoint record.
 
 ## mashctl endpoint reissue
 

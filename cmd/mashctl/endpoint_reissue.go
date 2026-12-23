@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,6 +18,7 @@ import (
 	"github.com/nats-io/nkeys"
 
 	"github.com/bogworks/mash/internal/admin"
+	"github.com/bogworks/mash/internal/apply"
 	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/ctl"
@@ -161,7 +163,8 @@ func epReissue(in *epInput, env func(string) string, lookup config.Lookup, stder
 	if !t.makeKey {
 		// The supplied key is never signed (or re-signed, in the resume and restore cases of epKeyUnchanged, where it
 		// is the directory's current key) while the account JWT revokes it. A refusal here leaves any marker as it is.
-		after, f := epKeyRevokedFail(ctx, adm, cfg, env, servers, addr, pub)
+		rev, rerr := run.readToSign(addr, pub)
+		after, f := epKeyRevokedFail(ctx, adm, addr, pub, rev, rerr)
 		if f != nil {
 			return failed(f)
 		}
@@ -346,6 +349,24 @@ type epRun struct {
 	restored *bool        // set when no key is cancelled: the supplied key was already the endpoint's, or a create was stopped
 
 	cancelled *int // set by the revoke hook: the earlier keys that were cancelled again
+
+	read map[string]apply.KeyRevocationTimes // what readToSign read, by key
+}
+
+// readToSign reads how the account JWT revokes pub, the key to be signed. The same read asks about the earlier keys of
+// addr and keeps the answers on the run, so that a reissue reads once. When the earlier keys cannot be listed, pub is
+// read alone; reissue lists them again and says so.
+func (r *epRun) readToSign(addr sap.Address, pub string) (apply.KeyRevocationTimes, error) {
+	var earlier []string
+	if keys, _, err := earlierKeys(r.ctx, r.adm, addr, nil, pub); err == nil {
+		earlier = slices.Sorted(maps.Keys(keys))
+	}
+	read, err := signingRevokedAt(r.ctx, r.cfg, r.env, r.servers, pub, earlier)
+	if err != nil {
+		return apply.KeyRevocationTimes{}, err
+	}
+	r.read = read
+	return read[pub], nil
 }
 
 // epKeyLockWait is how long a reissue waits for the key directory lock before it starts, as a revocation waits.
@@ -427,7 +448,8 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		stagedPub := epStagedPub(pending)
 		if stagedPub != "" {
 			// A staged key that the account JWT has revoked can never be used: refuse before anything changes.
-			revoked, after, unsure, rerr := epRevokedFor(r.ctx, r.adm, r.cfg, r.env, r.servers, addr, stagedPub)
+			rev, err := r.readToSign(addr, stagedPub)
+			revoked, after, unsure, rerr := epRevokedBy(r.ctx, r.adm, addr, stagedPub, rev, err)
 			if rerr != nil {
 				return "", 0, &epFail{code: "revocation_unknown", detail: fmt.Sprintf("cannot tell whether the staged key %s is revoked: %v; nothing was changed", pending, rerr)}
 			}
@@ -493,16 +515,17 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		}
 	}
 	// Another change to the account may have undone the cancellation of an earlier key of this address: those are
-	// cancelled with the old one. They are read here, before the name lock is taken, because the read takes seconds and
-	// the lock is short. A record that cannot be read (of any endpoint) must not block a reissue. A future-dated one of
-	// these keys is refused here, before anything is written; the revoke hook checks again.
+	// cancelled with the old one. They are listed here, before the name lock is taken, and what readToSign has not read
+	// about them is read here too, because a read takes seconds and the lock is short. A record that cannot be read (of
+	// any endpoint) must not block a reissue. A future-dated one of these keys is refused here, before anything is
+	// written; the revoke hook checks again.
 	var lost []string
 	if rotating {
 		if keys, damaged, err := earlierKeys(r.ctx, r.adm, addr, nil, old, pub, epStagedPub(pending)); err != nil {
 			fmt.Fprintf(r.stderr, "warning: earlier keys of %s were not checked: %s\n", addr, config.Clean(plainMsg(err.Error())))
 		} else {
 			warnDamaged(r.stderr, addr, damaged)
-			if lost, err = stillAccepted(r.ctx, r.cfg, r.env, r.servers, keys); err != nil {
+			if lost, err = stillAccepted(r.ctx, r.cfg, r.env, r.servers, keys, r.read); err != nil {
 				return "", 0, &epFail{code: "server", detail: admin.RewordUnavailable(err.Error()) + "; nothing was changed", again: true}
 			}
 			targets := make([]ctl.RevokeTarget, len(lost))
@@ -630,6 +653,10 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		if ref, ok := epRefusalOf(err); ok {
 			if ref.Code == enroll.CodeClockBehind {
 				// The staged key may be the only copy of the live key's seed, and a resumed run needs its marker: both stay.
+				// The marker of a rotation that did not start is removed.
+				if !makeKey && !resume && rotating {
+					os.Remove(marker)
+				}
 				return "", 0, &epFail{refused: true, code: ref.Code, detail: ref.Detail, wrap: true, hint: r.again}
 			}
 			if makeKey {
