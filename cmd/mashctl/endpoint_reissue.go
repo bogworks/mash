@@ -23,6 +23,7 @@ import (
 	"github.com/bogworks/mash/internal/echo"
 	"github.com/bogworks/mash/internal/enroll"
 	"github.com/bogworks/mash/internal/sap"
+	"github.com/bogworks/mash/internal/store"
 )
 
 const endpointReissueUsage = `Usage: mashctl endpoint reissue <address> [--out PATH] [--public-key PATH]
@@ -140,7 +141,8 @@ func epReissue(in *epInput, env func(string) string, lookup config.Lookup, stder
 	defer closeAdmin()
 
 	proof := &revokeProof{}
-	run := epRun{proof: proof, ctx: ctx, adm: adm, cfg: cfg, env: env, servers: servers, keys: keys, acct: acct, stderr: stderr,
+	restored := new(bool)
+	run := epRun{proof: proof, restored: restored, ctx: ctx, adm: adm, cfg: cfg, env: env, servers: servers, keys: keys, acct: acct, stderr: stderr,
 		base: t.base, join: t.join, again: t.again}
 	failed := func(f *epFail) (epTarget, epResult, error) {
 		e := f.err(addr)
@@ -195,20 +197,33 @@ func epReissue(in *epInput, env func(string) string, lookup config.Lookup, stder
 	if f != nil {
 		return failed(f)
 	}
-	return t, epResult{userPub: userPub, acked: acked, proof: *proof}, nil
+	// The old key is cancelled, by this run or by the run it finishes, except where run.restored says none was.
+	return t, epResult{userPub: userPub, acked: acked, proof: *proof, rotated: !*restored}, nil
 }
 
-// epMarker is what the rotation marker <out>.pending holds: the public key being rotated to and the address.
-func epMarker(pub string, addr sap.Address) []byte { return []byte(pub + "\n" + addr.String() + "\n") }
+// epMarker is what the rotation marker <out>.pending holds: the public key being rotated to and the address, and for
+// the restore case (the directory already named the key) a third line, so that the rerun of a stopped run knows that
+// nothing was cancelled.
+func epMarker(pub string, addr sap.Address, restore bool) []byte {
+	m := pub + "\n" + addr.String() + "\n"
+	if restore {
+		m += "restore\n"
+	}
+	return []byte(m)
+}
 
-// epMarkerMatches reports whether the marker file for outPath names pub and addr.
-func epMarkerMatches(outPath, pub string, addr sap.Address) bool {
+// epMarkerMatches reports whether the marker file for outPath names pub and addr, and whether it marks a restore.
+func epMarkerMatches(outPath, pub string, addr sap.Address) (ok, restore bool) {
 	fi, err := os.Lstat(outPath + ".pending")
 	if err != nil || !fi.Mode().IsRegular() {
-		return false
+		return false, false
 	}
 	b, err := os.ReadFile(outPath + ".pending")
-	return err == nil && bytes.Equal(b, epMarker(pub, addr))
+	if err != nil {
+		return false, false
+	}
+	restore = bytes.Equal(b, epMarker(pub, addr, true))
+	return restore || bytes.Equal(b, epMarker(pub, addr, false)), restore
 }
 
 // epKeyUnchanged is the refusal key_unchanged when pub is the key the directory already names for addr: enroll.Reissue
@@ -221,7 +236,7 @@ func epKeyUnchanged(ctx context.Context, adm *admin.Admin, addr sap.Address, pub
 	if err != nil || cur != pub {
 		return nil, false, err
 	}
-	if epMarkerMatches(outPath, pub, addr) {
+	if ok, _ := epMarkerMatches(outPath, pub, addr); ok {
 		return nil, true, nil
 	}
 	if _, found, err := adm.IssuedByKey(ctx, pub); err != nil || !found {
@@ -315,18 +330,19 @@ func epCheckCreds(path string, addr sap.Address, dirUser, dirAcct string, staged
 
 // epRun is what one reissue needs: the open admin connection, the keys and the server settings.
 type epRun struct {
-	ctx     context.Context
-	adm     *admin.Admin
-	cfg     config.Config
-	env     func(string) string
-	servers int
-	keys    *ctlkeys.Authority
-	acct    string
-	stderr  io.Writer
-	base    joinBase     // the servers and CA of a join file
-	join    bool         // --out: the output is a join file and nothing is installed here
-	again   string       // the command that finishes a run that did part of its work
-	proof   *revokeProof // set by the revoke hook: the servers the revocation was proved on
+	ctx      context.Context
+	adm      *admin.Admin
+	cfg      config.Config
+	env      func(string) string
+	servers  int
+	keys     *ctlkeys.Authority
+	acct     string
+	stderr   io.Writer
+	base     joinBase     // the servers and CA of a join file
+	join     bool         // --out: the output is a join file and nothing is installed here
+	again    string       // the command that finishes a run that did part of its work
+	proof    *revokeProof // set by the revoke hook: the servers the revocation was proved on
+	restored *bool        // set when no key is cancelled: the supplied key was already the endpoint's, or a create was stopped
 }
 
 // epKeyLockWait is how long a reissue waits for the key directory lock before it starts, as a revocation waits.
@@ -432,6 +448,16 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 			return "", 0, f
 		}
 		rotating = !staged
+		if staged {
+			// An earlier run moved the directory to the staged key. A reissue cancelled the old key first; a stopped
+			// create leaves the same files and cancelled nothing. The key's issue record tells them apart, and is read
+			// here because this run records the key again, as a rotation.
+			rec, found, err := r.adm.IssuedByKey(r.ctx, stagedPub)
+			if err != nil {
+				return "", 0, &epFail{code: "server", detail: admin.RewordUnavailable(err.Error())}
+			}
+			*r.restored = !found || rec.EffectivePurpose() != store.PurposeRotation
+		}
 	} else {
 		// A run that held the lock before this one may have written the file: check again under the lock, before the
 		// server key is rotated, so a refusal here changes nothing.
@@ -439,12 +465,15 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 			return "", 0, &epFail{refused: true, code: "file_exists", detail: fmt.Sprintf("%s already exists", echo.Path(outPath))}
 		}
 		if resume {
-			if old != pub || !epMarkerMatches(outPath, pub, addr) {
+			ok, restore := epMarkerMatches(outPath, pub, addr)
+			if old != pub || !ok {
 				return "", 0, &epFail{refused: true, code: "key_unchanged", detail: "the public key is already this endpoint's key, so nothing would be rotated; make a new key with: mash key create --out NAME.seed"}
 			}
 			rotating = false
+			*r.restored = restore
 		} else {
 			rotating = old != pub
+			*r.restored = !rotating
 		}
 	}
 	revokeAt := epRevokeNow() // one reading: the future-issued check and the revocation use the same time
@@ -475,7 +504,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		// The rotation is recorded before the directory moves, and removed only after the JWT is written: a run stopped
 		// in between is finished by the same command, which finds the marker.
 		os.Remove(marker)
-		if err := epWriteNew(marker, epMarker(pub, addr)); err != nil {
+		if err := epWriteNew(marker, epMarker(pub, addr, *r.restored)); err != nil {
 			return "", 0, &epFail{code: "write", detail: fmt.Sprintf("cannot record the rotation in %s: %v; nothing was changed", marker, err)}
 		}
 	}

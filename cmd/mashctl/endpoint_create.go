@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/nats-io/jwt/v2"
@@ -221,6 +222,7 @@ type epResult struct {
 	userPub string
 	acked   int
 	proof   revokeProof
+	rotated bool           // reissue: the old key was cancelled, so what held it is signed out
 	policy  *policyCreated // a create under a policy: the account write it made, and what to print about it
 }
 
@@ -317,6 +319,44 @@ type reissueDetailJSON struct {
 	ProvedByStored      []string `json:"proved_by_stored_record,omitempty"`
 }
 
+// reissueNextLine is the line after a reissue that cancelled the old key. With a join file nothing is installed here, so
+// the next step is on the machine that uses the endpoint: mash join FILE --replace (a plain mash join is refused
+// when the endpoint is installed there), then its sessions restart. With --public-key the join file holds no seed (the
+// person keeps it), so mash join needs --key with it. A file path with a space or a shell metacharacter is quoted as
+// one word, and Fold keeps it, and the seed file placeholder, whole.
+func reissueNextLine(addr string, join, noSeed bool, file string) string {
+	if join {
+		// Inside a word that Fold must print as it is, each rune Fold would split at, join at or trim is held as a
+		// private-use rune (the file's own private-use runes too) and put back afterwards.
+		const first, last = 0xE000, 0xF8FF
+		var held []rune
+		keep := func(s string) string {
+			return strings.Map(func(r rune) rune {
+				if !unicode.IsSpace(r) && !strings.ContainsRune(",:`", r) && (r < first || r > last) {
+					return r
+				}
+				held = append(held, r)
+				return rune(first + len(held) - 1)
+			}, s)
+		}
+		if strings.HasPrefix(file, "-") {
+			file = "./" + file // or mash join would read it as a flag
+		}
+		cmd := "mash join " + keep(shellQuote(file))
+		if noSeed {
+			cmd += " --key " + keep("<your seed file>")
+		}
+		line := cliframe.Fold("The old credentials no longer work. Run " + cmd + " --replace on the machine that uses " + addr + " and restart its sessions.")
+		return strings.Map(func(r rune) rune {
+			if i := int(r) - first; i >= 0 && i < len(held) {
+				return held[i]
+			}
+			return r
+		}, line)
+	}
+	return cliframe.Fold("The old credentials no longer work. Restart any session using " + addr + " now.")
+}
+
 // epPrint prints the result of create or reissue: the action line and the join file line. Only reissue has a
 // --detail form (servers acknowledged, and with --json a servers_acknowledged key, neither on --dry-run). Neither the
 // seed nor a JWT is ever printed.
@@ -358,6 +398,11 @@ func epPrint(w io.Writer, verb string, t epTarget, res epResult, detail, jsonOut
 		fmt.Fprintln(w, headNameOwner("Created endpoint", t))
 	default:
 		fmt.Fprintln(w, headNameOwner("Reissued credentials for", t))
+		// the old key is cancelled, so what holds it is signed out: say what to do next. The address is never the end of
+		// a sentence, so a fold cannot leave a full stop on a line with it.
+		if res.rotated {
+			fmt.Fprintln(w, reissueNextLine(name, t.join, !t.makeKey, t.outPath))
+		}
 	}
 	var rows []cliframe.Row
 	if t.join {

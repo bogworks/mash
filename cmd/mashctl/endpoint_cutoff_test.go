@@ -75,7 +75,7 @@ func TestEndpointClockBehindTheRevocation(t *testing.T) {
 				case "public-key":
 					args = append(args, "--public-key", pubFile(t, pub))
 					if verb == "reissue" { // the marker of a stopped run
-						staged = epMarker(pub, a)
+						staged = epMarker(pub, a, false)
 					} else {
 						staged = nil
 					}
@@ -654,7 +654,7 @@ func TestEndpointRenewedKeyWithNoRoomInItsRecord(t *testing.T) {
 						args = append(args, "--public-key", pubFile(t, pub))
 						what = fmt.Sprintf("the public key %.8s...", pub)
 						if verb == "reissue" { // the marker of a stopped run
-							staged = epMarker(pub, a)
+							staged = epMarker(pub, a, false)
 						} else {
 							staged = nil
 						}
