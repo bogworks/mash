@@ -217,7 +217,19 @@ func (e *Endpoint) SelfRegistered(ctx context.Context) (bool, error) {
 // key the load read at a lower revision than the cached one is read again (installLoaded): the directory KV keeps one
 // message per key (History 1), so that fresh read is the stream's current value, and it is installed even when its
 // revision is lower than the cached one. That is what a restore from a backup or a recreate of the stream looks like.
+//
+// The keys marked in learnedOutside before the fetch are snapshotted with their generation, and a key is cleared
+// only when the load fully succeeded (installed, no failed read) and its generation is still the snapshotted one: a
+// load that returns an error or a partialLoadError leaves every marker, since the poller keeps its previous state and
+// the next step must still ask for a full load. A key learned during the load stays marked, and so does a key that was
+// marked again during the load (its generation moved), since the load may have read it before that install.
 func (e *Endpoint) loadDirectory(ctx context.Context) error {
+	e.mu.RLock()
+	marked := make(map[string]uint64, len(e.learnedOutside))
+	for k, g := range e.learnedOutside {
+		marked[k] = g
+	}
+	e.mu.RUnlock()
 	keys, _, created, err := e.directoryKeys(ctx)
 	if err != nil {
 		return fmt.Errorf("mash: reading the directory: %w", err)
@@ -234,7 +246,25 @@ func (e *Endpoint) loadDirectory(ctx context.Context) error {
 	if failed > 0 {
 		return &partialLoadError{failed: failed, total: len(keys)}
 	}
+	e.mu.Lock()
+	for k, g := range marked {
+		if cur, ok := e.learnedOutside[k]; ok && cur == g {
+			delete(e.learnedOutside, k)
+		}
+	}
+	e.mu.Unlock()
 	return nil
+}
+
+// markLearnedOutside records that name's record was installed in dir outside the poll. Every call takes the next
+// generation (learnGen) for the key, so a full load that snapshotted an earlier generation does not clear a marker
+// set after its snapshot. The caller holds e.mu.
+func (e *Endpoint) markLearnedOutside(name string) {
+	if e.learnedOutside == nil {
+		e.learnedOutside = map[string]uint64{}
+	}
+	e.learnGen++
+	e.learnedOutside[name] = e.learnGen
 }
 
 // errDirectoryRetry: a full load was not installed, and the next load decides (the poller records no state, so it
@@ -313,8 +343,10 @@ func (e *Endpoint) readFresh(ctx context.Context, key string) recordResult {
 // we trust may be gone. added is true when the count rose by one: the message must be a put of a key we do not hold.
 // When the count stayed the same, one message was replaced: the key must be one we hold (an update or a delete of it).
 // Anything else returns an error and the caller does the full reload. The check is made under e.mu, in the same
-// critical section that installs the record. A new key can already be in e.dir (reloadSender installs a sender's
-// record outside the poll); that also returns an error, and the full reload is correct.
+// critical section that installs the record. A key can already be in e.dir because reloadSender installed a sender's
+// record outside the poll, as learn does (learnedOutside holds those keys, each with a generation, until a full load that saw that generation succeeds).
+// That returns an error in both cases, and the full reload is correct: with added true, a held key is no new key; with added false, a held key that
+// was learned outside the poll may be a new message, not a replacement, so the message that was removed is not known.
 func (e *Endpoint) loadDirectoryNewest(ctx context.Context, seq uint64, added bool) error {
 	key, got, op, val, err := e.directGetNewest(ctx, store.DirectoryBucket)
 	if err != nil {
@@ -348,6 +380,8 @@ func (e *Endpoint) loadDirectoryNewest(ctx context.Context, seq uint64, added bo
 		}
 	} else if !had {
 		return fmt.Errorf("directory: a replaced message is not a key we hold")
+	} else if _, outside := e.learnedOutside[key]; outside {
+		return fmt.Errorf("directory: a replaced message is a key learned outside the poll")
 	}
 	if had && r.rev < e.dirRev[key] {
 		return nil // the record held was read at a newer revision than this message
@@ -565,6 +599,7 @@ func (e *Endpoint) reloadSender(h sap.SenderHeader) bool {
 	}
 	e.dir[h.Name] = r.rec
 	e.setDirRev(h.Name, r.rev)
+	e.markLearnedOutside(h.Name)
 	if e.byUser == nil {
 		e.byUser = map[string]string{}
 	}

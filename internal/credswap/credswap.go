@@ -1,6 +1,6 @@
 // Package credswap checks and swaps in a new credential for the same endpoint key.
 //
-// A same-key re-sign gives an endpoint a new user JWT for the public key it already has (ADR 0218). The credential
+// A renewal (`mashctl endpoint renew`) gives an endpoint a new user JWT for the public key it already has (ADR 0218). The credential
 // carries no secret, so it can travel as mail. The endpoint keeps its seed. Before the endpoint replaces its creds file
 // it runs Check, and a failed check replaces nothing. Swap does both under one read of the file. Nothing here needs a
 // policy file or a server.
@@ -106,7 +106,7 @@ func lockFile(ctx context.Context, path string) (func(), error) {
 
 // afterCheck runs between the check and the final read before the rename; tests use it to change the file there. The
 // final read is a best-effort check: it narrows, but cannot close, the window for a writer that takes no lock, because
-// the read and the rename are two operations. Swap and mashctl's reissue and resign take "<path>.lock"; "mash join"
+// the read and the rename are two operations. Swap and mashctl's reissue and renew take "<path>.lock"; "mash join"
 // does not, so this re-read is what narrows the window for it.
 var afterCheck = func() {}
 
@@ -137,7 +137,7 @@ func account(uc *jwt.UserClaims) string {
 	return uc.Issuer
 }
 
-// Check runs the receiver checks of a same-key re-sign. current is the endpoint's creds file and delivered is the
+// Check runs the receiver checks of a renewed credential. current is the endpoint's creds file and delivered is the
 // delivered user JWT. All of these must hold:
 //
 //   - the delivery is a JWT alone, with no seed;
@@ -231,7 +231,7 @@ func claimsOf(current []byte) (*jwt.UserClaims, error) {
 
 // Swap replaces the creds file at path with one that holds delivered and the seed already in the file. It reads the
 // file, runs Check on what it read, writes a 0600 temp file in the same directory, syncs it, and renames it over path
-// only if the file still holds the bytes Check judged. Swap and mashctl's reissue and resign take an exclusive lock on
+// only if the file still holds the bytes Check judged. Swap and mashctl's reissue and renew take an exclusive lock on
 // "<path>.lock". Swap holds it from the read to the rename, so two deliveries cannot cross: the one that waits re-reads
 // the file and is judged against the newer credential. "mash join" takes no lock; the re-read before the rename is a
 // best-effort check that narrows, but cannot close, the window for it, so such a writer can still be overwritten. If

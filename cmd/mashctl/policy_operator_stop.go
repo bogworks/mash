@@ -11,6 +11,7 @@ import (
 	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/ctlkeys"
+	"github.com/bogworks/mash/internal/echo"
 )
 
 // policyApplyStop is REQ-013: apply (and apply --finish) needs the operator key, and says so first, before the file is
@@ -25,7 +26,7 @@ func policyApplyStop(file string, cfg config.Config, env func(string) string, js
 		return cliframe.Report(stdout, stderr, cliframe.Failf("cannot read the operator key: %s; nothing was changed", config.Clean(err.Error())), jsonOut)
 	}
 	head := foldNoOperatorHead("not applied: ", "; nothing was changed", dir, "\n  nothing was changed")
-	v := &applyView{jsonOut: jsonOut, finish: file == "", file: file, clean: config.Clean(file), warnings: []string{}, stdout: stdout, stderr: stderr}
+	v := &applyView{jsonOut: jsonOut, finish: file == "", file: file, clean: echo.Path(config.Clean(file)), warnings: []string{}, stdout: stdout, stderr: stderr}
 	return v.notApplied(v.base(outcomeRefused, 0, ""), head, noOperatorLines, []string{"mashctl init --config FILE"})
 }
 

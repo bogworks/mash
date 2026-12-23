@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/echo"
 	"github.com/bogworks/mash/internal/joinfile"
 )
 
@@ -44,12 +45,12 @@ func joinBaseOf(cfg config.Config) (joinBase, error) {
 	if cfg.TLSCA != "" {
 		raw, err := os.ReadFile(cfg.TLSCA)
 		if err != nil {
-			return b, fmt.Errorf("cannot read the CA file %s: %v", cfg.TLSCA, errors.Unwrap(err))
+			return b, fmt.Errorf("cannot read the CA file %s: %v", echo.Path(cfg.TLSCA), errors.Unwrap(err))
 		}
 		defer clear(raw)
 		certs, ok := onlyCertificates(raw)
 		if !ok {
-			return b, fmt.Errorf("%w: %s must hold only certificates", errCAFile, cfg.TLSCA)
+			return b, fmt.Errorf("%w: %s must hold only certificates", errCAFile, echo.Path(cfg.TLSCA))
 		}
 		b.ca = &certs
 	}
@@ -117,7 +118,7 @@ func readJoinCreds(path string) ([]byte, error) {
 	defer clear(raw)
 	var j joinFile
 	if err := json.Unmarshal(raw, &j); err != nil {
-		return nil, fmt.Errorf("%s is not a join file", path)
+		return nil, fmt.Errorf("%s is not a join file", echo.Path(path))
 	}
 	if j.Creds == "" {
 		return nil, fmt.Errorf("%s holds no creds", path)

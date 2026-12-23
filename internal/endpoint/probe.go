@@ -45,7 +45,7 @@ func CheckServer(ctx context.Context, cfg config.Config) error {
 	if isAuthFailure(err) {
 		return nil
 	}
-	werr := fmt.Errorf("mash: connect %s: %w", config.RedactURL(cfg.URL), config.RedactErr(natsauth.TLSHint(err), cfg.URL))
+	werr := fmt.Errorf("mash: connect %s: %w", config.ShownURL(cfg.URL), config.RedactErr(natsauth.TLSHint(err), cfg.URL))
 	if kind := classifyServerError(err); kind != nil {
 		return &ServerError{Kind: kind, Err: werr}
 	}
