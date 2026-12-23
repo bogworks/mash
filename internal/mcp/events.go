@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/big"
 	"strconv"
 	"strings"
 	"time"
@@ -245,9 +246,26 @@ type evParams struct {
 	Name        string          `json:"name"`
 	Arguments   json.RawMessage `json:"arguments"`
 	Cursor      *string         `json:"cursor"`
-	MaxEvents   int             `json:"maxEvents"`
+	MaxEvents   eventCount      `json:"maxEvents"`
 	MaxAgeMs    int64           `json:"maxAgeMs"`
 	HeartbeatMs int             `json:"heartbeatMs"`
+}
+
+// eventCount is a maxEvents. An integer too large for an int, however it is spelled, counts as the cap.
+type eventCount int
+
+func (n *eventCount) UnmarshalJSON(b []byte) error {
+	if json.Unmarshal(b, (*int)(n)) == nil {
+		return nil
+	}
+	if f, _ := strconv.ParseFloat(string(b), 64); f >= math.MaxInt {
+		// Rat tells a fraction from an integer; it takes no exponent above a million, which leaves no fraction.
+		if r, ok := new(big.Rat).SetString(string(b)); !ok || r.IsInt() {
+			*n = maxEventsCap
+			return nil
+		}
+	}
+	return errors.New(`parameter "maxEvents" has the wrong type`)
 }
 
 // parseParams decodes the params of events/poll and events/stream. Absent params decode as null does: they name no
@@ -263,40 +281,19 @@ func parseParams(raw json.RawMessage) (evParams, error) {
 	if err := json.Unmarshal(raw, &members); err != nil {
 		return p, errors.New("params must be an object")
 	}
-	for _, name := range []string{"name", "maxEvents", "maxAgeMs", "heartbeatMs"} {
+	for _, name := range []string{"name", "arguments", "maxEvents", "maxAgeMs", "heartbeatMs"} {
 		if string(members[name]) == "null" {
 			return p, fmt.Errorf("parameter %q has the wrong type", name)
 		}
 	}
-	huge := tooLarge(members["maxEvents"])
-	if huge {
-		delete(members, "maxEvents")
-		b, err := json.Marshal(members)
-		if err != nil {
-			return p, err
-		}
-		raw = b
-	}
 	if err := json.Unmarshal(raw, &p); err != nil {
 		var te *json.UnmarshalTypeError
-		if errors.As(err, &te) && te.Field != "" {
+		if errors.As(err, &te) {
 			return p, fmt.Errorf("parameter %q has the wrong type", te.Field)
 		}
-		return p, errors.New("params must be an object")
-	}
-	if huge {
-		p.MaxEvents = maxEventsCap
+		return p, err
 	}
 	return p, nil
-}
-
-// tooLarge reports whether raw is a positive integer that does not fit an int.
-func tooLarge(raw json.RawMessage) bool {
-	if len(raw) == 0 || strings.Trim(string(raw), "0123456789") != "" {
-		return false
-	}
-	_, err := strconv.Atoi(string(raw))
-	return errors.Is(err, strconv.ErrRange)
 }
 
 // handleEvents serves the events methods; it reports whether it took the request.
@@ -326,7 +323,7 @@ func (s *Server) handleEvents(ctx context.Context, req request) bool {
 			s.startStream(ctx, req.ID, src, a, p, cur)
 			return true
 		}
-		limit := p.MaxEvents
+		limit := int(p.MaxEvents)
 		if limit <= 0 {
 			limit = defaultMaxEvents
 		}

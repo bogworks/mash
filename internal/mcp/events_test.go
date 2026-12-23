@@ -171,16 +171,18 @@ func TestPollNullThenCursor(t *testing.T) {
 }
 
 func TestPollCapsMaxEvents(t *testing.T) {
-	src := &fakeSrc{created: 100, first: 1, last: 500, at: time.Now()}
-	h := eventsServer(t, src)
-	r := call(t, h, 1, "events/poll", `{"name":"mail.received","cursor":"s1:100:0","maxEvents":100000}`)["result"].(map[string]any)
-	if len(r["events"].([]any)) != 200 || r["hasMore"] != true || r["cursor"] != "s1:100:200" {
-		t.Fatalf("%v", r)
-	}
-	src.mu.Lock()
-	defer src.mu.Unlock()
-	if src.maxLimit != 200 {
-		t.Fatalf("After was asked for %d, want 200", src.maxLimit)
+	for _, n := range []string{`100000`, `99999999999999999999999999`, `1e999`} {
+		src := &fakeSrc{created: 100, first: 1, last: 500, at: time.Now()}
+		h := eventsServer(t, src)
+		r, ok := call(t, h, 1, "events/poll", `{"name":"mail.received","cursor":"s1:100:0","maxEvents":`+n+`}`)["result"].(map[string]any)
+		if !ok || len(r["events"].([]any)) != 200 || r["hasMore"] != true || r["cursor"] != "s1:100:200" {
+			t.Fatalf("maxEvents %s: %v", n, r)
+		}
+		src.mu.Lock()
+		if src.maxLimit != 200 {
+			t.Errorf("maxEvents %s: After was asked for %d, want 200", n, src.maxLimit)
+		}
+		src.mu.Unlock()
 	}
 }
 
@@ -223,6 +225,15 @@ func TestPollAndStreamRefuseParamsThatDoNotDecode(t *testing.T) {
 			{`{"name":"mail.received","cursor":null,"maxEvents":null}`, `parameter "maxEvents" has the wrong type`},
 			{`{"name":"mail.received","cursor":null,"maxAgeMs":null}`, `parameter "maxAgeMs" has the wrong type`},
 			{`{"name":"mail.received","cursor":null,"heartbeatMs":null}`, `parameter "heartbeatMs" has the wrong type`},
+			{`{"name":"mail.received","cursor":null,"arguments":null}`, `parameter "arguments" has the wrong type`},
+			{`{"name":"mail.received","cursor":42,"cursor":null}`, `parameter "cursor" has the wrong type`},
+			{`{"name":"mail.received","cursor":42,"cursor":null,"maxEvents":99999999999999999999}`, `parameter "cursor" has the wrong type`},
+			{`{"name":"mail.received","cursor":null,"maxEvents":-99999999999999999999}`, `parameter "maxEvents" has the wrong type`},
+			{`{"name":"mail.received","cursor":null,"maxEvents":-1e999}`, `parameter "maxEvents" has the wrong type`},
+			{`{"name":"mail.received","cursor":null,"maxEvents":1.5}`, `parameter "maxEvents" has the wrong type`},
+			{`{"name":"mail.received","cursor":null,"maxEvents":99999999999999999999.5}`, `parameter "maxEvents" has the wrong type`},
+			{`{"name":"mail.received","cursor":null,"maxEvents":"1e999"}`, `parameter "maxEvents" has the wrong type`},
+			{`{"name":"mail.received","cursor":null,"maxEvents":{}}`, `parameter "maxEvents" has the wrong type`},
 			{`["mail.received"]`, `params must be an object`},
 			{`"mail.received"`, `params must be an object`},
 		} {
@@ -238,7 +249,7 @@ func TestPollAndStreamRefuseParamsThatDoNotDecode(t *testing.T) {
 
 // A maxEvents too large for an integer is capped like any other large one (ADR 0228), not refused.
 func TestPollAndStreamTakeAHugeMaxEvents(t *testing.T) {
-	for _, n := range []string{`100000`, `9223372036854775808`, `99999999999999999999999999`} {
+	for _, n := range []string{`100000`, `9223372036854775808`, `99999999999999999999999999`, `1E20`, `1.5e+21`, `1e999`, `1e9999999`} {
 		p, err := parseParams(json.RawMessage(`{"name":"mail.received","cursor":"s1:100:1","maxEvents":` + n + `}`))
 		if err != nil || p.MaxEvents < maxEventsCap || p.Name != "mail.received" || p.Cursor == nil {
 			t.Errorf("maxEvents %s: %+v, %v", n, p, err)
