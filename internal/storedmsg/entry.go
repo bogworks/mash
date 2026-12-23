@@ -219,6 +219,10 @@ func digits(s string) bool {
 	return s != "" && strings.Trim(s, "0123456789") == ""
 }
 
+// SignCommand is what the administrator runs once to sign the entries that a mashctl before 0.6.6 wrote. The upgrade guide
+// gives it too, and a way without Go.
+const SignCommand = "go run github.com/bogworks/mash/scripts/signrecords@v0.6.6"
+
 // NoneUsable is the one line that says why a directory has entries and none of them can be used: errs is why each entry
 // is not, and server the version the server gives. It is "" when errs is empty, which the caller gives when some entry is
 // usable: then each bad entry is named by itself.
@@ -233,7 +237,7 @@ func NoneUsable(errs []error, server string) string {
 	}
 	switch {
 	case unsigned:
-		return "the endpoint records are not signed yet; the administrator signs them once after the upgrade (server " + server + ")"
+		return "the endpoint records are not signed yet (server " + server + "); after the upgrade the administrator runs this once: `" + SignCommand + "`"
 	case form:
 		return "no endpoint record can be read: this version of mash does not know the form of the server's answers (server " + server + ")"
 	default:

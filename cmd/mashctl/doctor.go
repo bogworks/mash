@@ -27,6 +27,7 @@ import (
 	"github.com/bogworks/mash/internal/natsauth"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/store"
+	"github.com/bogworks/mash/internal/storedmsg"
 )
 
 // doctorUsage is the text of `mashctl doctor --help`.
@@ -922,7 +923,7 @@ func doctorKeysRow(rep *doctorReport, ctx context.Context, adm *admin.Admin, cfg
 		return
 	}
 	if len(recs) == 0 && unsigned > 0 { // the same: nothing in it says which users are mashctl's
-		rep.add("keys", stateFail, "the issue record is not signed yet\nthe administrator signs it once after the upgrade", "")
+		rep.add("keys", stateFail, "the issue record is not signed yet\nafter the upgrade the administrator runs this once: `"+storedmsg.SignCommand+"`", "")
 		return
 	}
 	nc, err := connectSys(cfg, "", env)

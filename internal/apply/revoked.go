@@ -291,3 +291,21 @@ func revocationOf(c *jwt.AccountClaims, pub string) (int64, bool) {
 	}
 	return t, ok
 }
+
+// Revocations is every revocation in any server's copy of the account JWT, stored or applied, with the latest time of
+// each key. Like KeyRevocation it fails unless it has seen every server.
+func Revocations(ctx context.Context, p RevokeParams) (map[string]time.Time, error) {
+	copies, err := revocationCopies(ctx, p, true)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]time.Time{}
+	for _, c := range copies {
+		for key, at := range c.Revocations {
+			if t := time.Unix(at, 0); t.After(out[key]) {
+				out[key] = t
+			}
+		}
+	}
+	return out, nil
+}

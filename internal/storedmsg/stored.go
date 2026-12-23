@@ -24,10 +24,12 @@ type StoredReader struct {
 }
 
 // StoredEntry is one stored message of a key. Err is nil for a signed entry and for a delete marker, and an ErrNotEntry
-// for anything else: then only Key and Revision, which are the server's, are set.
+// for anything else: then only Key and Revision, which are the server's, are set, and Unproven.
 type StoredEntry struct {
 	Entry
 	Err error
+	// Unproven is the value of a message with Err: nobody's word. Only a check against another source may use it.
+	Unproven []byte
 }
 
 // Newest is the newest message of key, whatever it is. A key without one is jetstream.ErrKeyNotFound. An error is a
@@ -178,7 +180,7 @@ func (r StoredReader) get(ctx context.Context, key string, ask map[string]any) (
 	}
 	switch {
 	case errors.Is(err, ErrNotEntry):
-		e.Err = err
+		e.Err, e.Unproven = err, a.Message.Data
 	case err != nil:
 		return StoredEntry{}, err
 	case !e.Deleted:

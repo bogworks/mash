@@ -36,14 +36,13 @@ func (w *world) unsign(t *testing.T, names ...string) {
 // When no entry of the directory is usable, status and doctor say so once, with the server's version. When one is not,
 // its own endpoint is told, and the others see nothing.
 func TestStatusAndDoctorSayTheDirectoryIsUnusable(t *testing.T) {
-	const line = "the endpoint records are not signed yet; the administrator signs them once after the upgrade"
 	flat := func(s string) string { return strings.Join(strings.Fields(s), " ") } // doctor folds a long line
 	w := newWorld(t, "a", "b")
-	version := "(server " + w.e.Conn(t, w.e.AdminCreds).ConnectedServerVersion() + ")"
+	line := "the endpoint records are not signed yet (server " + w.e.Conn(t, w.e.AdminCreds).ConnectedServerVersion() + "); after the upgrade the administrator runs this once: `go run github.com/bogworks/mash/scripts/signrecords@v0.6.6`"
 	w.unsign(t, "a", "b")
 	for _, args := range [][]string{{"status"}, {"status", "--json"}, {"doctor"}} {
 		r := runMash(w.env["a"], args...)
-		if out := flat(r.out + r.errs); r.code == 0 || strings.Count(out, line+" "+version) != 1 {
+		if out := flat(r.out + r.errs); r.code == 0 || strings.Count(out, line) != 1 {
 			t.Errorf("%v: exit %d %q", args, r.code, out)
 		}
 	}

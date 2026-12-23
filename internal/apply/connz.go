@@ -42,7 +42,7 @@ const (
 )
 
 // ConnzConn is one connection of one server as CONNZ reports it with auth on. Key is the connected user's public key
-// (CONNZ's authorized_user: for a JWT user the JWT's subject). The user's JWT is never read.
+// (CONNZ's authorized_user: for a JWT user the JWT's subject).
 type ConnzConn struct {
 	Key       string   `json:"public_key"`
 	Account   string   `json:"account"`
@@ -51,10 +51,13 @@ type ConnzConn struct {
 	Tags      []string `json:"tags,omitempty"`
 	CID       uint64   `json:"cid"`
 	// IP is the client's address as the server saw it (CONNZ's ip). UserName is the name claim of the user's JWT and
-	// IssuedAt its iat (Unix seconds; 0 when the JWT was not given or does not decode). Only these two claims are kept.
+	// IssuedAt its iat (Unix seconds; 0 when the JWT was not given or does not decode).
 	IP       string `json:"ip,omitempty"`
 	UserName string `json:"user_name,omitempty"`
 	IssuedAt int64  `json:"issued_at,omitempty"`
+	// Claims is the user's JWT, whose signature by its issuer was checked when it was decoded; nil when it was not given
+	// or does not decode. It is never printed.
+	Claims *jwt.UserClaims `json:"-"`
 }
 
 // ConnzServer is what one server said: its name and id and every connection it reported for the account.
@@ -118,7 +121,7 @@ func (r connzReply) name() string {
 // error, or whose answer cannot be read, is an error (the check must not pass over a server it could not read). Each
 // server's further pages (a reply carries at most page connections, DefaultConnzPage when page <= 0) are asked for on
 // that server's own subject, so a server with more connections than one page is read whole. The connections' JWTs, which
-// CONNZ returns with auth on, are not kept: only the name and iat claims are read from each.
+// CONNZ returns with auth on, are kept decoded only (ConnzConn.Claims).
 func (n NATS) Connz(ctx context.Context, account string, expect []string, page int) ([]ConnzServer, error) {
 	if page <= 0 {
 		page = DefaultConnzPage
@@ -328,7 +331,7 @@ func (n NATS) connzScanOnce(ctx context.Context, cs *ConnzServer, account string
 			cc := ConnzConn{Key: c.User, Account: c.Account, Name: c.Name, IssuerKey: c.IssuerKey, Tags: c.Tags, CID: c.CID, IP: c.IP}
 			if c.JWT != "" {
 				if uc, err := jwt.DecodeUserClaims(c.JWT); err == nil {
-					cc.UserName, cc.IssuedAt = uc.Name, uc.IssuedAt
+					cc.UserName, cc.IssuedAt, cc.Claims = uc.Name, uc.IssuedAt, uc
 				}
 			}
 			cs.Conns = append(cs.Conns, cc)

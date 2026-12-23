@@ -33,6 +33,56 @@ Notes:
 - The automated tests run on the project's own machines: Linux amd64 and macOS arm64.
 - Version numbers above are those we saw, not promises that other versions fail.
 
+## Upgrading from 0.6.5 to 0.6.6
+
+**The administrator signs the endpoint records once, before any session is updated.** From 0.6.6 on, `mash` and `mashctl` use the record of an endpoint only if the account's key signed it, and the records you have are not signed yet. A session on 0.6.6 has no mail until they are. Sessions on 0.6.5 keep working all the time.
+
+On the machine where you run `mashctl`, as the user you run it as:
+
+1. Finish any `endpoint create`, `reissue` or `delete` that was interrupted: run it again with the `mashctl` you have.
+2. Install 0.6.6 there, with the lines of step 2 below.
+3. Sign the records. With Go 1.27.5 or newer:
+
+   ```sh
+   go run github.com/bogworks/mash/scripts/signrecords@v0.6.6
+   ```
+
+   Without Go, let the official Go container build the program, and run it yourself. The container sees an empty folder and none of your keys:
+
+   ```sh
+   mkdir signrecords && docker run --rm -e CGO_ENABLED=0 -v "$PWD/signrecords:/go/bin" \
+     golang:1.27.5 go install github.com/bogworks/mash/scripts/signrecords@v0.6.6
+   ./signrecords/signrecords
+   ```
+
+   On a Mac add `-e GOOS=darwin -e GOARCH=arm64` before `-v`, and run `./signrecords/darwin_arm64/signrecords`.
+
+4. It ends with `Signed 3 now, 0 signed before.` and exit 0. If it lists endpoints it could not sign, or stops, see [signed records](operations.md#signed-records): most often it needs the credentials file of an endpoint whose session is not running.
+5. `mashctl doctor` ends with no problem.
+
+If you run `mashctl` on a second machine, install 0.6.6 there too, and run the same command there once: it records that machine's own administrator key. Do not use a 0.6.5 `mashctl` afterwards. It removes the signature of each record it writes; if that happened, sign again.
+
+Then do these steps on each machine that has endpoints:
+
+1. Check what you run now. `mash version` says `mash v0.6.5`, and `mash doctor` ends with no problem.
+2. Install `mash`, `mashctl` and `mash-mail` 0.6.6 together. What the lines check, and what a failure means, is in [the steps from 0.6.4](#upgrading-from-064-to-065).
+
+   ```sh
+   BASE=https://github.com/bogworks/mash/releases/download/v0.6.6
+   curl -fsSLO $BASE/install.sh -O $BASE/SHA256SUMS -O $BASE/mash.intoto.jsonl &&
+   COMMIT=$(curl -fsSL -H 'Accept: application/vnd.github.sha' https://api.github.com/repos/bogworks/mash/commits/v0.6.6) &&
+   gh attestation verify SHA256SUMS -R bogworks/mash --bundle mash.intoto.jsonl \
+     --signer-workflow bogworks/mash/.github/workflows/release.yml --source-ref refs/tags/v0.6.6 --source-digest "$COMMIT" &&
+   grep ' install.sh$' SHA256SUMS | sha256sum -c - &&
+   MASH_VERSION=v0.6.6 bash install.sh
+   ```
+
+   On macOS use `shasum -a 256 -c -` instead of `sha256sum -c -`.
+
+3. Update the plugin in Claude Code: `claude plugin update mash@mash`.
+4. Restart each Claude Code session, and each `mash serve` you run yourself. An open session keeps running the old version, with its mail, until you restart it. Do not leave one on 0.6.5: it still uses records that nobody signed.
+5. Check again: `mash version` says `mash v0.6.6`, and `mash doctor` ends with no problem. If it says that the endpoint records are not signed yet, the first part of this section was not done.
+
 ## Upgrading from 0.6.4 to 0.6.5
 
 0.6.5 keeps endpoints, keys and mail as they are. `mash status --detail` and `mash doctor` say how many signals mash has sent to Claude Code, two certificate errors say how to fix them, and more of a mistyped server address is masked, so `mashctl init` refuses an address with an `@` in its path or query. On an Intel Mac there is no 0.6.5 download, and the 0.6.5 plugin starts mash there only when `MASH_BIN` names the program to run. To stay on 0.6.4, do none of the steps below, the plugin update included. To use 0.6.5, build it from source in place of step 2 and set `MASH_BIN` before step 4 ([install.md](install.md#build-from-source)). Do the steps in this order, on each machine that has endpoints, and then on the machine where you run `mashctl`. There is nothing to do if you run 0.6.4 and do not want the new version. This upgrade has not been run between 0.6.4 and 0.6.5 endpoints on one server; the steps are those of the 0.6.2 upgrade.
