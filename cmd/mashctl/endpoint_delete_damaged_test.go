@@ -702,3 +702,25 @@ func TestDoctorGivesTheSigningCommandOnce(t *testing.T) {
 	}
 	t.Log("\n" + r.out)
 }
+
+// Another source names a key while the issue record cannot be read: the delete goes on, and says what it could not see.
+func TestEndpointDeleteSaysThatTheIssueRecordWasNotRead(t *testing.T) {
+	const warning = "warning: the issue record could not be read in time; acme.demo.bad may have other keys, and those were not cancelled"
+	for name, unread := range map[string]bool{"unread": true, "read": false} {
+		t.Run(name, func(t *testing.T) {
+			d := newDamageWorld(t)
+			d.damage()
+			if unread {
+				issueShare = func(context.Context) time.Duration { return 0 }
+				t.Cleanup(func() { issueShare = adminShare })
+			}
+			r := d.run("endpoint", "delete", "acme.demo.bad", "--yes")
+			if text := strings.Join(strings.Fields(r.errs), " "); r.code != 0 || strings.Contains(text, warning) != unread {
+				t.Errorf("exit %d\n%s%s", r.code, r.out, r.errs)
+			}
+			if d.connects() {
+				t.Error("the credential still connects")
+			}
+		})
+	}
+}

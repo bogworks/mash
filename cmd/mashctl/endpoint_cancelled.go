@@ -25,8 +25,8 @@ import (
 // errNotListed: the issue record holds more keys than could be read in the time there is for them.
 var errNotListed = errors.New("the issue record could not be read in time")
 
-// earlierShare is the time earlierKeys has for the list; a test replaces it.
-var earlierShare = adminShare
+// issueShare is the time a removal has for the whole issue record; a test replaces it.
+var issueShare = adminShare
 
 // earlierKeys are the keys addr used before, each with the time its revocation has to reach (cancelBound). They are
 // the recorded endpoint keys of the address that mash has revoked and, for a deleted address (marker is its retired
@@ -35,7 +35,7 @@ var earlierShare = adminShare
 // keys to the issue record, so the list has a share of the time only; when that is not enough, damaged says so
 // (errNotListed), and keys has the marker's key at most.
 func earlierKeys(ctx context.Context, adm *admin.Admin, addr sap.Address, marker *store.Retired) (keys map[string]time.Time, damaged []error, err error) {
-	lctx, cancel := context.WithTimeout(ctx, earlierShare(ctx))
+	lctx, cancel := context.WithTimeout(ctx, issueShare(ctx))
 	defer cancel()
 	recs, _, damaged, err := adm.IssuedReadable(lctx)
 	if err != nil && lctx.Err() != nil && ctx.Err() == nil {

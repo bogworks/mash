@@ -185,6 +185,7 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 	notFound := cliframe.Failf("no endpoint %s", name).WithHint("mashctl endpoint list")
 	cleanup := false  // the server holds the leftovers of an interrupted removal that this run finishes
 	vouched := false  // the keys are from what the administrator can trust, not from the record
+	unread := ""      // why the issue record, one of those sources, could not be read
 	var lost []string // the keys of a deleted endpoint, or the earlier keys of any other, that a server still accepts
 	// notCancelledAgain is what a failed cancellation of lost says.
 	notCancelledAgain := func(revokeErr error) error {
@@ -231,7 +232,7 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 		case badRecord && state != store.RetiredFinal, state == admin.RetireUnsigned && (left || credsToMove(credsPath)):
 			// A damaged record says nothing about the key that a removal has to revoke, and an unsigned entry in the retired
 			// names proves no removal: the key comes from elsewhere.
-			if current, err = removalKeys(ctx, cfg, env, adm, servers, addr, marked, badRecord); err != nil {
+			if current, unread, err = removalKeys(ctx, cfg, env, adm, servers, addr, marked, badRecord); err != nil {
 				return retireResult{}, err
 			}
 			user, vouched, stopped = current[0], true, true // it may be cancelled already
@@ -421,6 +422,9 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 				return fmt.Errorf("user key %s...: %w", ctl.ShortKey(current[0]), rerr)
 			}
 			revokedOK = true
+			if unread != "" {
+				fmt.Fprintln(stderr, cliframe.Fold(fmt.Sprintf("warning: %s; %s may have other keys, and those were not cancelled", unread, name)))
+			}
 			return nil
 		})
 		if afterRetireRead != nil {
@@ -449,7 +453,7 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 				stop = fail("%v; %s", serr, ctl.NotRevoked)
 				return stop
 			}
-			if current, err = removalKeys(ctx, cfg, env, adm, servers, addr, marked, true); err != nil {
+			if current, unread, err = removalKeys(ctx, cfg, env, adm, servers, addr, marked, true); err != nil {
 				stop = err
 				return stop
 			}

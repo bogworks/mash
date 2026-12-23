@@ -1435,8 +1435,8 @@ func TestEndpointDeleteAgainSecondListFails(t *testing.T) {
 func TestEndpointDeleteWhenTheListTakesTooLong(t *testing.T) {
 	const line = "warning: not every earlier key of acme.demo.alice could be checked: the issue record could not be read in time"
 	slow := func(t *testing.T) {
-		t.Cleanup(func() { earlierShare = adminShare })
-		earlierShare = func(context.Context) time.Duration { return 0 }
+		t.Cleanup(func() { issueShare = adminShare })
+		issueShare = func(context.Context) time.Duration { return 0 }
 	}
 	t.Run("endpoint", func(t *testing.T) {
 		w := newAgainWorld(t)
