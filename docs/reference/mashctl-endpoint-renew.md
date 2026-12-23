@@ -93,6 +93,25 @@ Stream: stdout. Exit code: 0.
 }
 ```
 
+### --json, not in use in time
+
+Stream: stdout. Exit code: 1.
+
+```text
+{
+  "address": "acme.demo.bob",
+  "key": "UDXU4RCSJNZOIQHZNWXHXORDPRTGNJAHAHFRGZNEEJCPQTT2M7NLCNF4",
+  "iat": 1790000000,
+  "signed": true,
+  "delivered": true,
+  "proved": false,
+  "revoked_at": null,
+  "dry_run": false,
+  "error": "acme.demo.bob has not been seen using the new credential in time: nothing was cancelled and the old credential still works; if the endpoint is offline it takes the new one when it next connects; if it cannot connect with the new one, mashctl endpoint reissue and a join file recover it",
+  "hint": "mashctl endpoint renew acme.demo.bob"
+}
+```
+
 ## JSON
 
 With `--json` the result is this shape. The values are an example.

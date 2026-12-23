@@ -595,6 +595,26 @@ func (v *applyView) nothingToApply(st policyapply.Status) int {
 	return 0
 }
 
+// rejectedJSON is the servers and the failures of a push no server applied, from the proof that says so: what the gate
+// saw before it (st.Servers, st.Proof, st.Failing) can say otherwise.
+func rejectedJSON(st policyapply.Status) ([]applyServerJSON, []policyapply.Failure) {
+	servers, failing := []applyServerJSON{}, []policyapply.Failure{}
+	for _, n := range st.Rejected.Took { // proved by the record it stores
+		servers = append(servers, applyServerJSON{Server: n, Generation: &st.Generation, Proved: true})
+	}
+	for n, why := range st.Rejected.NotTook {
+		row := applyServerJSON{Server: n}
+		if strings.HasPrefix(why, "applies another record") {
+			row.Generation = st.Rejected.KeptGeneration
+		}
+		servers = append(servers, row)
+		failing = append(failing, policyapply.Failure{Server: n, Check: policyapply.CheckProof, Detail: why})
+	}
+	slices.SortFunc(servers, func(a, b applyServerJSON) int { return strings.Compare(a.Server, b.Server) })
+	slices.SortFunc(failing, func(a, b policyapply.Failure) int { return strings.Compare(a.Server, b.Server) })
+	return servers, failing
+}
+
 // rejected is a push no server applied (REQ-011): the repair, and no restart before it.
 func (v *applyView) rejected(st policyapply.Status) int {
 	hint := rejectedRepair(v.keyFile) + ":\n  " + v.applyCmd()
@@ -605,7 +625,7 @@ func (v *applyView) rejected(st policyapply.Status) int {
 		}
 		parts = append(parts, strings.ReplaceAll(hint, "\n  ", " "))
 		j := v.base(outcomePartial, st.Generation, strings.Join(parts, " "))
-		j.Servers, j.Failing = v.serversJSON(st), append(j.Failing, st.Failing...)
+		j.Servers, j.Failing = rejectedJSON(st)
 		writeJSON(v.stdout, j)
 		return 1
 	}

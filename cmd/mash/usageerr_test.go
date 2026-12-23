@@ -75,6 +75,42 @@ func TestMashUsageErrorShapes(t *testing.T) {
 	}
 }
 
+// --json with a value is refused, and the refusal is in JSON wherever it stands, as mashctl's is (ADR 0242, ADR 0250).
+func TestMashJSONWithValueIsRefusedInJSON(t *testing.T) {
+	check := func(args []string, msg, hint string) {
+		t.Helper()
+		r := usageRun(t, args)
+		if want := `{"error":"` + msg + `","hint":"` + hint + `"}` + "\n"; r.code != 2 || r.errs != "" || r.out != want {
+			t.Errorf("%v: exit %d, stdout %q, stderr %q; want exit 2, stdout %q", args, r.code, r.out, r.errs, want)
+		}
+	}
+	const unknown = "--json takes no value"
+	check([]string{"--json=true"}, unknown, "mash --help")
+	check([]string{"help", "--json=true"}, unknown, "mash --help")
+	check([]string{"key", "--json=true"}, unknown, "mash key --help")
+	check([]string{"key", "--json=true", "create"}, unknown, "mash key --help")
+	check([]string{"serve", "--json=true"}, unknown, "mash serve --help")
+	for _, v := range []string{"send", "inbox", "read", "who", "status", "doctor", "version", "join", "key create"} {
+		words, hint := strings.Fields(v), "mash "+v+" --help"
+		check(append([]string{"--json=true"}, words...), unknown, hint)
+		check(append(append([]string{}, words...), "--json=true"), unknown, hint)
+	}
+	// another usage error on the same line is in JSON too
+	check([]string{"frob", "--json=true"}, `unknown command \"frob\"`, "mash --help")
+	check([]string{"who", "--json=true", "--endpoint"}, "--endpoint needs a value", "mash who --help")
+	// a refused setting, found before the arguments are read
+	bad := map[string]string{"HOME": t.TempDir(), skipVar: "yes"}
+	if out, errb, code := statusOut(t, bad, "--json=true", "who"); code != 1 || errb != "" || !strings.HasPrefix(out, `{"error":"`+skipVar) {
+		t.Errorf("refused setting: exit %d, stdout %q, stderr %q", code, out, errb)
+	}
+	// after "--" it is text, not an option
+	for _, args := range [][]string{{"status", "--", "--json=true"}, {"status", "--", "--json"}} {
+		if r := usageRun(t, args); r.code != 2 || r.out != "" || !strings.HasPrefix(r.errs, "error: unexpected argument") {
+			t.Errorf("%v: exit %d, stdout %q, stderr %q", args, r.code, r.out, r.errs)
+		}
+	}
+}
+
 // The value of a flag is never printed, wherever the flag stands around help.
 func TestMashHelpNeverPrintsAFlagValue(t *testing.T) {
 	const secret = "FAKE-not-a-real-secret"

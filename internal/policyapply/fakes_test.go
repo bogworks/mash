@@ -146,12 +146,16 @@ type fakeCluster struct {
 	jwts      map[string]string
 	dropN     map[string]int  // pushes to drop silently, per server
 	failPush  map[string]bool // servers that answer 500
+	extraAck  string          // a server outside the set that answers a push with OK
 	badAck    map[string]bool // servers that take the JWT but answer 500
 	reject    map[string]bool // servers that answer OK and keep the record they had
 	pushes    []string
 	appliedAs map[string]string // servers that report this record as the applied one, whatever they hold
 	notLoaded map[string]bool   // servers that report the account as not loaded
 	stored    map[string]string // the stored records the claims lookup returns; nil: the same as jwts
+	onApplied func(n int)       // runs before the nth answer of AppliedAll (from 1)
+	applied   int
+	afterPush func() // runs after each push
 }
 
 func newCluster(tok string, names ...string) *fakeCluster {
@@ -163,7 +167,22 @@ func newCluster(tok string, names ...string) *fakeCluster {
 }
 
 func (f *fakeCluster) Servers(context.Context) (apply.ServerSet, error) {
-	return apply.ServerSet{Names: slices.Clone(f.names), Expected: f.expected}, nil
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	set := apply.ServerSet{Names: slices.Clone(f.names), Expected: f.expected}
+	for _, n := range f.names {
+		set.Servers = append(set.Servers, apply.ServerRef{ID: n, Name: n})
+	}
+	return set, nil
+}
+
+// replace takes server old out of the cluster and puts server name, which applies tok, in its place.
+func (f *fakeCluster) replace(old, name, tok string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.names = append(slices.DeleteFunc(slices.Clone(f.names), func(n string) bool { return n == old }), name)
+	delete(f.jwts, old)
+	f.jwts[name] = tok
 }
 
 func (f *fakeCluster) AccountJWTs(context.Context, string) (map[string]string, error) {
@@ -178,6 +197,13 @@ func (f *fakeCluster) AccountJWTs(context.Context, string) (map[string]string, e
 
 // AppliedAll answers from jwts: a server with a record applies it, one with "" has not loaded the account.
 func (f *fakeCluster) AppliedAll(context.Context, string) (map[string]apply.Applied, error) {
+	f.mu.Lock()
+	f.applied++
+	n, hook := f.applied, f.onApplied
+	f.mu.Unlock()
+	if hook != nil {
+		hook(n)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	out := map[string]apply.Applied{}
@@ -220,10 +246,16 @@ func (f *fakeCluster) LookupAll(_ context.Context, _ string, expect int) ([]stri
 }
 
 func (f *fakeCluster) Push(_ context.Context, tok string, _ []string) ([]apply.ServerAck, error) {
+	if f.afterPush != nil {
+		defer f.afterPush() // after the unlock
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.pushes = append(f.pushes, tok)
 	var acks []apply.ServerAck
+	if f.extraAck != "" {
+		acks = append(acks, apply.ServerAck{Server: f.extraAck, Code: 200})
+	}
 	for _, n := range f.names {
 		switch {
 		case f.dropN[n] > 0:

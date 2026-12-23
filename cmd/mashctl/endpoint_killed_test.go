@@ -11,6 +11,7 @@ import (
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/bogworks/mash/internal/apply"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/store"
 )
@@ -376,4 +377,48 @@ func TestEndpointReissueKilledRestoreClaimsNothing(t *testing.T) {
 		t.Errorf("revoked %+v", *calls)
 	}
 	noPending(t, h)
+}
+
+// The run that finishes a stopped create records the key as a rotation; stopped too, the third run still claims nothing.
+func TestEndpointReissueAfterKilledCreateStoppedClaimsNothing(t *testing.T) {
+	h := newFleetEnv(t)
+	calls := fakeRevoke(t, nil)
+	a := ad("kcs")
+	if code := killAt(h, &epAfterEnroll, "endpoint", "create", a.String()); code != -1 {
+		t.Fatalf("create not stopped: %d", code)
+	}
+	if code := killAt(h, &epAfterEnroll, "endpoint", "reissue", a.String()); code != -1 {
+		t.Fatalf("reissue not stopped: %d", code)
+	}
+	so, se, code := h.run("endpoint", "reissue", a.String())
+	if code != 0 || so != "Reissued credentials for "+a.String()+"\n" {
+		t.Errorf("reissue %d %q %q", code, so, se)
+	}
+	if len(*calls) != 0 {
+		t.Errorf("revoked %+v", *calls)
+	}
+}
+
+// A renewal between a stopped reissue and its rerun records the new key again; the rerun still says what was cancelled.
+func TestEndpointReissueStoppedThenRenewedSaysSo(t *testing.T) {
+	h := newFleetEnv(t)
+	fakeRevoke(t, nil)
+	fakeRenew(t, func(int) []apply.ConnzConn { return nil })
+	a := ad("krn")
+	if _, se, code := h.run("endpoint", "create", a.String()); code != 0 {
+		t.Fatalf("create %q", se)
+	}
+	if code := killAt(h, &epAfterEnroll, "endpoint", "reissue", a.String()); code != -1 {
+		t.Fatalf("not stopped: %d", code)
+	}
+	rec, _ := h.record(a)
+	// no session is connected, so the renewal cancels nothing; it has recorded the key again, which is what matters here
+	_, se0, _ := h.run("endpoint", "renew", a.String(), "--wait", "1")
+	if got := h.issued()[rec.User].Purpose; got == store.PurposeRotation {
+		t.Fatalf("the renewal left the latest record a rotation, so the test proves nothing: %q", se0)
+	}
+	so, se, code := h.run("endpoint", "reissue", a.String())
+	if code != 0 || !strings.Contains(so, "no longer work") {
+		t.Errorf("rerun %d %q %q", code, so, se)
+	}
 }

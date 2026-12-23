@@ -222,6 +222,7 @@ func userPubOf(t *testing.T, tok string) string {
 
 // The MCP tools never show the body of a delivery either: serve takes it, and the tools list and read mash's entry.
 func TestMCPInboxAndReadNeverShowACredentialJWT(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t, "a")
 	s := startServe(t, w.env["a"])
 	s.initialize(t)

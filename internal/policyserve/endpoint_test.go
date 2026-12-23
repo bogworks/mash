@@ -31,6 +31,7 @@ type memCluster struct {
 	pushes    []string
 	applied   int
 	onApplied func(n int, c *memCluster)
+	unknown   string // the stored record of a server that only the claims lookup reaches; "": there is none
 }
 
 func newMemCluster(tok string, names ...string) *memCluster {
@@ -86,6 +87,9 @@ func (c *memCluster) LookupAll(context.Context, string, int) ([]string, error) {
 	var out []string
 	for _, n := range c.names {
 		out = append(out, c.jwts[n])
+	}
+	if c.unknown != "" {
+		out = append(out, c.unknown)
 	}
 	return out, nil
 }
@@ -446,6 +450,11 @@ func TestWriteEndpointRejectedByEveryServer(t *testing.T) {
 		{"one", []string{"s2"}, nil, false},
 		{"one refuses", []string{"s1"}, func(c *memCluster) { c.failPush = map[string]bool{"s2": true} }, false},
 		{"one does not answer", []string{"s1"}, func(c *memCluster) { c.noAck = map[string]bool{"s2": true} }, false},
+		{"one has not loaded the account", []string{"s1", "s2"}, func(c *memCluster) { c.notLoaded["s2"] = true }, true},
+		// A responder nobody knows holds a stored record: what it applies is not known.
+		{"one has not loaded the account, and an unknown server answers", []string{"s1", "s2"}, func(c *memCluster) {
+			c.notLoaded["s2"], c.unknown = true, w.start
+		}, false},
 	} {
 		cl := newMemCluster(w.start, "s1", "s2")
 		cl.reject = map[string]bool{}
@@ -461,4 +470,38 @@ func TestWriteEndpointRejectedByEveryServer(t *testing.T) {
 			t.Errorf("%s: err = %v, %+v", c.name, err, pe)
 		}
 	}
+}
+
+// A record the library refuses to encode is still reported as the account being full, with nothing pushed (#2578).
+func TestWriteEndpointOverTheLibrarysCapSaysFull(t *testing.T) {
+	w := newEpWorld(t)
+	w.start = fillAccount(t, w.start, w.op, jwt.MaxTokenSize-1000)
+	w.template.Permissions.Pub.Allow.Add("agents.mail.foo.c." + strings.Repeat("n", 2000))
+	cl := newMemCluster(w.start, "s1")
+	_, err := policyapply.WriteEndpoint(context.Background(), w.input(cl, w.issuer(cl)))
+	var se *policyapply.EndpointSizeError
+	if !errors.As(err, &se) || len(se.Problems) != 1 || se.Bytes <= jwt.MaxTokenSize {
+		t.Fatalf("err = %v", err)
+	}
+	if !strings.Contains(se.Error(), "is full: ") || !strings.Contains(se.Error(), "over the 1048576 byte limit") {
+		t.Errorf("err = %v", se)
+	}
+	if cl.pushed() != 0 {
+		t.Fatal("pushed")
+	}
+}
+
+// fillAccount is tok, signed again with a description that brings it to within a few bytes under size.
+func fillAccount(t *testing.T, tok string, op nkeys.KeyPair, size int) string {
+	t.Helper()
+	ac := decode(t, tok)
+	ac.Description = strings.Repeat("d", (size-len(tok))*3/4-64)
+	out, err := ac.Encode(op)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out) > size || len(out) < size-500 {
+		t.Fatalf("filled to %d, want just under %d", len(out), size)
+	}
+	return out
 }

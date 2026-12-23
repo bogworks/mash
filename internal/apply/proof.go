@@ -48,6 +48,9 @@ type WriteProof struct {
 	NotProved map[string]string // server -> reason
 	// AppliesOther is, for each server of NotProved that applies a record other than the pushed one, that record.
 	AppliesOther map[string]string // server -> token
+	// Unidentified is how many more servers answered the lookup of the stored record than are judged: responders that
+	// are neither listed nor answered the INFO request, so what they apply is not known. 0 when it was not asked.
+	Unidentified int
 }
 
 // All reports whether every server of the write is proved. A proof of no server is not a proof.
@@ -208,7 +211,7 @@ func decideProof(pushed, account string, listed []ServerRef, applied map[string]
 			}
 		}
 	}
-	p := WriteProof{NotProved: map[string]string{}}
+	p := WriteProof{NotProved: map[string]string{}, Unidentified: max(0, len(stored)-len(js))}
 	for _, i := range order {
 		n := labels[i]
 		if js[i].Reply == nil {
