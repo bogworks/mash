@@ -1447,11 +1447,8 @@ func TestEndpointRenewRevocationReadBackFailureFails(t *testing.T) {
 				t.Fatalf("%d %q %q, %d pushes", code, out, errb, len(f.revokeCalls()))
 			}
 			if jsonOut {
-				var j map[string]any
-				if err := json.Unmarshal([]byte(out), &j); err != nil {
-					t.Fatalf("%v: %q", err, out)
-				}
-				if v, ok := j["revoked_at"]; !ok || v != nil || j["proved"] != true {
+				j := renewFailedJSON(t, out)
+				if j["revoked_at"] != nil || j["proved"] != true || !strings.Contains(j["error"].(string), silent) || j["hint"] != "mashctl endpoint renew "+a.String() {
 					t.Errorf("%q", out)
 				}
 				return
@@ -2002,7 +1999,53 @@ func TestEndpointRenewNotProvedSaysWhatIsRead(t *testing.T) {
 				t.Errorf("revoked: %v", f.revokeCalls())
 			}
 		})
+		t.Run(c.name+", --json", func(t *testing.T) {
+			h := newFleetEnv(t)
+			a := ad("bob")
+			h.seed(a)
+			renewAtProof(t, h, a, false, func(f *renewFake, uc *jwt.UserClaims) { c.during(h, a, f, uc) })
+			out, errb, code := h.run("endpoint", "renew", a.String(), "--wait", "0s", "--json")
+			j := renewFailedJSON(t, out)
+			if code != 1 || errb != "" || j["delivered"] != true || j["proved"] != false || j["revoked_at"] != nil {
+				t.Errorf("%d %q %q", code, out, errb)
+			}
+			// what the text says after "error: " and "hint: "
+			said := j["error"].(string)
+			if hint, ok := j["hint"]; ok {
+				said += " hint: " + hint.(string)
+			}
+			for _, w := range c.want {
+				if !strings.Contains(said, w) {
+					t.Errorf("no %q in %q", w, out)
+				}
+			}
+			for _, w := range c.deny {
+				if strings.Contains(said, w) {
+					t.Errorf("%q in %q", w, out)
+				}
+			}
+			if _, ok := j["hint"]; ok == (c.name == "key changed") {
+				t.Errorf("hint present %v in %q", ok, out)
+			}
+		})
 	}
+}
+
+// renewFailedJSON reads the --json answer of a run that did not finish: the facts, the reason, and the hint if any.
+func renewFailedJSON(t *testing.T, out string) map[string]any {
+	t.Helper()
+	var j map[string]any
+	if err := json.Unmarshal([]byte(out), &j); err != nil {
+		t.Fatalf("%v: %q", err, out)
+	}
+	want := []string{"address", "key", "iat", "signed", "delivered", "proved", "revoked_at", "dry_run", "error"}
+	if _, ok := j["hint"]; ok {
+		want = append(want, "hint")
+	}
+	if s, _ := j["error"].(string); s == "" || !sameKeys(j, want) {
+		t.Fatalf("not the facts with a reason: %q", out)
+	}
+	return j
 }
 
 // When no read of the connections succeeds, the message says why.
@@ -2017,6 +2060,10 @@ func TestEndpointRenewNotProvedNamesTheReadError(t *testing.T) {
 	_, errb, code := h.run("endpoint", "renew", a.String(), "--wait", "0s")
 	if flat := strings.Join(strings.Fields(errb), " "); code != 1 || !strings.Contains(flat, "the connections could not be read: no reply from the server") {
 		t.Errorf("%d %q", code, errb)
+	}
+	out, _, _ := h.run("endpoint", "renew", a.String(), "--wait", "0s", "--json")
+	if s := renewFailedJSON(t, out)["error"].(string); !strings.Contains(s, "the connections could not be read: no reply from the server") {
+		t.Errorf("--json: %q", out)
 	}
 }
 
