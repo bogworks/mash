@@ -1,0 +1,1 @@
+**`mashctl endpoint create` and `endpoint reissue`, run again with the same key, no longer leave a key that mashctl can never cancel.** In a bucket made before mash marked its history, the eighth entry of a key did that. They now refuse it before anything is changed and say what to do. ([#2723](https://github.com/bogworks/mash/issues/2723))

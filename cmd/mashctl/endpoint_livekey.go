@@ -124,6 +124,24 @@ func epUnsureDetail(what string, unsure epUnsure) string {
 	return fmt.Sprintf("the account has a revocation for %s, and %s, so mashctl cannot tell whether the key is still good; %snothing was changed", what, why, after)
 }
 
+// epNoRoomFail is the refusal of a create or a reissue for a key that no server revokes and whose issue record has no
+// room for another entry, or nil when err is not an *admin.NoRoomError. With staged the key is the one in the pending
+// file, else a supplied one. In a bucket that mashctl init does not raise, only a new key helps.
+func epNoRoomFail(err error, pub, pending string, staged bool) *epFail {
+	var full *admin.NoRoomError
+	if !errors.As(err, &full) {
+		return nil
+	}
+	what, hint, more := fmt.Sprintf("the public key %.8s...", pub), "mash key create --out NAME.seed", ""
+	if staged {
+		what, hint, more = "the staged key "+pending, "rm "+pending, "; remove that file, then run the same command again for a new key"
+	}
+	if full.Limit < store.IssuedHistory {
+		hint, more = setupFix, ""
+	}
+	return &epFail{refused: true, code: "no_room", detail: epUnsureDetail(what, epNoRoom) + more, hint: hint, wrap: true}
+}
+
 // noRoom reports whether the key is good and only its issue record has no room.
 func (u epUnsure) noRoom() bool { return u == epNoRoom || u == epNoRoomRaised }
 
