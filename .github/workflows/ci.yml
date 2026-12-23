@@ -4,17 +4,19 @@ name: ci
 # it whose tests ran, provided every commit between is docs-only. Every job runs on a
 # self-hosted runner picked by literal labels: [self-hosted, rh-linux] or [self-hosted, rh-gate] (ADR 0079). The required jobs pick [self-hosted, mash-queue] instead on Mergify's own merge-queue draft: head branch `mergify/merge-queue/` by github.head_ref, head repository this repository, author mergify[bot], the same guard as adr-lint.yml because a PR author controls the branch name, ADR 0222. The macOS leg runs in release.yml on tags, the eph pilot in nightly.yml; they never run per change, ADR 0160. A pull
 # request from a fork runs on them too; the repository holds an outside contributor's run for a person's approval. Every pull request runs, so it always gets the pr-check that its review waits for (scripts/review-pr); a docs-only one skips the heavy jobs (test, test-policy, test-changed, reproducible, conformance) at job level, so every check name still reports, and runs the cheap ones (changes, adr-numbers, pr-check). The review watcher waits only on pr-check, so conformance, which gates nothing, is skipped on docs-only too. What counts as docs-only is in scripts/ci-changes; docs/branch-protection.md states the rule. Neither a macOS nor an eph job runs here (rule 21, ADR 0160): macOS runs on tagged releases in release.yml, the eph pilot nightly on main in nightly.yml; docs/ci-table.md is the table.
+# A push to a release/** branch runs what a push to main runs, so the commits of such a branch have the required checks too.
+# Nothing here publishes or writes to the repository.
 on:
   push:
-    branches: [main]
+    branches: [main, "release/**"]
   pull_request:
   merge_group:
 permissions:
   contents: read
 env:
   GOTOOLCHAIN: go1.27.5
-# A new push to a pull request supersedes its older run; a run on main is never cancelled (the release gate reads
-# main's check runs).
+# A new push to a pull request supersedes its older run; the run of a push is never cancelled (the release gate
+# reads main's check runs).
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}

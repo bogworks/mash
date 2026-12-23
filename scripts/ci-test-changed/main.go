@@ -17,7 +17,8 @@
 //   - A Go file, a file a package embeds, or a data file inside a package's
 //     folder under cmd/ or internal/: that package, and every package whose
 //     build or tests import it, directly or not, with or without the policy
-//     tag.
+//     tag. For a Go file that is no test, also the packages whose tests name
+//     its folder, as a test that builds a command does.
 //   - A Markdown file, or a file under one of knownTops: the packages whose
 //     tests name the path or a folder above it.
 //   - Anything else: the full suite.
@@ -38,7 +39,7 @@ import (
 	"flag"
 	"fmt"
 	"go/ast"
-	"go/build/constraint"
+	"go/build"
 	"go/parser"
 	"go/token"
 	"io"
@@ -145,6 +146,7 @@ func choose(base string) (plan, error) {
 	var pl plan
 	changed := map[string][]string{} // package -> its changed files
 	read := map[string]bool{}        // paths a test may read by name -> whether a package is chosen for it
+	folders := map[string]bool{}     // folders of the changed Go files that are no tests
 	for _, p := range paths {
 		owners, byName, ok := classify(p, pkgs)
 		if !ok {
@@ -155,6 +157,8 @@ func choose(base string) (plan, error) {
 		}
 		if byName {
 			read[p] = len(owners) > 0
+		} else if !strings.HasSuffix(p, "_test.go") {
+			folders[path.Dir(p)] = true
 		}
 	}
 
@@ -187,10 +191,17 @@ func choose(base string) (plan, error) {
 			}
 		}
 	}
-	if len(read) > 0 {
+	if len(read)+len(folders) > 0 {
 		names, err := namedPaths(pkgs)
 		if err != nil {
 			return plan{}, err
+		}
+		for _, f := range sortedKeys(folders) {
+			for d, n := range names {
+				if why[d] == "" && n[f] {
+					why[d] = "its tests name " + f
+				}
+			}
 		}
 		for _, p := range sortedKeys(read) {
 			found := read[p]
@@ -302,9 +313,12 @@ type pkg struct {
 	embeds      map[string]bool
 	tests       map[string]bool // test files either build compiles
 	plainTests  map[string]bool // test files the plain build compiles
+	policyTests map[string]bool // test files the policy build compiles
 }
 
-// list returns the module's packages by folder ("." for the root).
+// list returns the module's packages by folder ("." for the root), as go test
+// -race sees them: -race for what only the race build compiles, -test for the
+// files a test embeds.
 func list() (map[string]*pkg, error) {
 	mod, err := output("go", "list", "-m")
 	if err != nil {
@@ -319,14 +333,14 @@ func list() (map[string]*pkg, error) {
 	}
 	pkgs := map[string]*pkg{}
 	for _, tags := range []string{"", "policy"} {
-		out, err := output("go", "list", "-tags", tags, "-json=ImportPath,Imports,TestImports,XTestImports,TestGoFiles,XTestGoFiles,EmbedFiles,TestEmbedFiles,XTestEmbedFiles", "./...")
+		out, err := output("go", "list", "-race", "-test", "-tags", tags, "-json=ImportPath,ForTest,Imports,TestImports,XTestImports,TestGoFiles,XTestGoFiles,EmbedFiles,TestEmbedFiles,XTestEmbedFiles", "./...")
 		if err != nil {
 			return nil, err
 		}
 		dec := json.NewDecoder(bytes.NewReader(out))
 		for {
 			var l struct {
-				ImportPath                                  string
+				ImportPath, ForTest                         string
 				Imports, TestImports, XTestImports          []string
 				TestGoFiles, XTestGoFiles                   []string
 				EmbedFiles, TestEmbedFiles, XTestEmbedFiles []string
@@ -336,13 +350,16 @@ func list() (map[string]*pkg, error) {
 			} else if err != nil {
 				return nil, fmt.Errorf("go list: %w", err)
 			}
+			if l.ForTest != "" || strings.HasSuffix(l.ImportPath, ".test") {
+				continue // what -test adds: the test binary, and the packages rebuilt for it
+			}
 			d, ok := folder(l.ImportPath)
 			if !ok {
 				return nil, fmt.Errorf("go list: %s is outside %s", l.ImportPath, module)
 			}
 			p := pkgs[d]
 			if p == nil {
-				p = &pkg{imports: map[string]bool{}, testImports: map[string]bool{}, embeds: map[string]bool{}, tests: map[string]bool{}, plainTests: map[string]bool{}}
+				p = &pkg{imports: map[string]bool{}, testImports: map[string]bool{}, embeds: map[string]bool{}, tests: map[string]bool{}, plainTests: map[string]bool{}, policyTests: map[string]bool{}}
 				pkgs[d] = p
 			}
 			p.plain = p.plain || tags == ""
@@ -363,6 +380,8 @@ func list() (map[string]*pkg, error) {
 				p.tests[path.Join(d, f)] = true
 				if tags == "" {
 					p.plainTests[path.Join(d, f)] = true
+				} else {
+					p.policyTests[path.Join(d, f)] = true
 				}
 			}
 		}
@@ -370,8 +389,8 @@ func list() (map[string]*pkg, error) {
 	return pkgs, nil
 }
 
-// policyOnly says whether the Go file p at revision rev is compiled with the
-// policy tag and not without it.
+// policyOnly says whether the Go file p at revision rev is compiled here with
+// the policy tag and not without it.
 func policyOnly(rev, p string) bool {
 	if !strings.HasSuffix(p, ".go") {
 		return false
@@ -380,22 +399,18 @@ func policyOnly(rev, p string) bool {
 	if err != nil {
 		return false // not in this revision: added or deleted
 	}
-	for l := range strings.Lines(string(src)) {
-		if strings.HasPrefix(l, "package ") {
-			break
-		}
-		if x, err := constraint.Parse(strings.TrimSpace(l)); err == nil {
-			with := x.Eval(func(string) bool { return true })
-			without := x.Eval(func(tag string) bool { return tag != "policy" })
-			return with && !without
-		}
+	compiled := func(tags ...string) bool {
+		c := build.Default
+		c.BuildTags = append(tags, "race")
+		c.OpenFile = func(string) (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(src)), nil }
+		ok, err := c.MatchFile(path.Dir(p), path.Base(p))
+		return ok && err == nil
 	}
-	return false
+	return compiled("policy") && !compiled()
 }
 
 // slowTestsIn returns the tests slowTests skips that the changed files of
-// cmd/mashctl define: those of the plain build, and those only the policy
-// build has.
+// cmd/mashctl define: those of the plain build and those of the policy build.
 func slowTestsIn(files []string, p *pkg) (plain, tagged []string, err error) {
 	for _, f := range files {
 		if !p.tests[f] {
@@ -412,7 +427,8 @@ func slowTestsIn(files []string, p *pkg) (plain, tagged []string, err error) {
 			}
 			if p.plainTests[f] {
 				plain = append(plain, fn.Name.Name)
-			} else {
+			}
+			if p.policyTests[f] {
 				tagged = append(tagged, fn.Name.Name)
 			}
 		}
