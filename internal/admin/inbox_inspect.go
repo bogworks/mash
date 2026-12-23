@@ -200,8 +200,8 @@ func (a *Admin) ResolveInbox(ctx context.Context, address string) (InboxTarget, 
 }
 
 // InspectInbox reads the stored messages of inbox-<flat> of addr and the delivery state of its `deliver` consumer. It uses
-// only STREAM.INFO, a direct get by sequence and CONSUMER.INFO of the existing consumer (and directory key reads to
-// name senders), so it changes nothing: it never creates, binds or fetches from a consumer and never acknowledges.
+// only STREAM.INFO, a direct get by sequence (the stream API's get for a message that hides headers) and CONSUMER.INFO of
+// the existing consumer (and directory key reads to name senders), so it changes nothing: it never creates, binds or fetches from a consumer and never acknowledges.
 func (a *Admin) InspectInbox(ctx context.Context, addr sap.Address, opts InspectOptions) (*InboxInspection, error) {
 	if opts.Limit < 0 {
 		return nil, fmt.Errorf("mash: inspect limit %d: must be 1 or more", opts.Limit)
@@ -269,8 +269,8 @@ func (a *Admin) InspectInbox(ctx context.Context, addr sap.Address, opts Inspect
 	// is not read.
 	limit := uint64(refusedCountCap)
 	out.RefusedCapped = st.Msgs > limit
-	read := func(batch []uint64) ([]*jetstream.RawStreamMsg, error) {
-		raws := make([]*jetstream.RawStreamMsg, len(batch))
+	read := func(batch []uint64) ([]*inspected, error) {
+		raws := make([]*inspected, len(batch))
 		errs := make([]error, len(raws))
 		var wg sync.WaitGroup
 		sem := make(chan struct{}, inspectConcurrency)
@@ -282,7 +282,14 @@ func (a *Admin) InspectInbox(ctx context.Context, addr sap.Address, opts Inspect
 				if inspectReadHook != nil {
 					inspectReadHook(batch[i])
 				}
-				raws[i], errs[i] = storedmsg.Get(ctx, a.nc, s, batch[i], "")
+				raw, err := storedmsg.Get(ctx, a.nc, s, batch[i], "")
+				hidden := errors.Is(err, storedmsg.ErrHidden)
+				if hidden { // refused as the endpoint refuses it; read this way its time and size are the server's
+					if raw, err = storedmsg.GetStored(ctx, a.nc, name, batch[i], ""); errors.Is(err, storedmsg.ErrHidden) {
+						err = nil
+					}
+				}
+				raws[i], errs[i] = &inspected{raw, hidden}, err
 			}()
 		}
 		wg.Wait()
@@ -295,7 +302,7 @@ func (a *Admin) InspectInbox(ctx context.Context, addr sap.Address, opts Inspect
 		}
 		return raws, nil
 	}
-	judge := func(seq uint64, raw *jetstream.RawStreamMsg, counted bool) {
+	judge := func(seq uint64, raw *inspected, counted bool) {
 		sender, trust, reason := a.inspectSender(ctx, senders, addr.MailSubject(), raw)
 		if reason != "" && counted {
 			out.Refused++
@@ -380,6 +387,12 @@ const (
 // refusedCountCap is how many of the newest stored messages the refused counts cover. A test may lower it.
 var refusedCountCap = 1000
 
+// inspected is a stored message, and whether it hides headers (storedmsg.ErrHidden).
+type inspected struct {
+	*jetstream.RawStreamMsg
+	hidden bool
+}
+
 // senderCache holds the directory handle and the user key on record for each sender name already looked up.
 type senderCache struct {
 	kv     jetstream.KeyValue
@@ -390,8 +403,8 @@ type senderCache struct {
 // inspectSender names a message's sender and its trust label the way the receiving endpoint does, with the directory
 // asked by the signer's own name (one key read) instead of listing it. A signed name that is not a directory key, or
 // whose record holds another user key, is unknown-signer.
-func (a *Admin) inspectSender(ctx context.Context, cache *senderCache, mailSubject string, raw *jetstream.RawStreamMsg) (sender, trust, reason string) {
-	if !storedmsg.IsMail(mailSubject, raw.Subject, raw.Header) { // refused as the endpoint refuses it
+func (a *Admin) inspectSender(ctx context.Context, cache *senderCache, mailSubject string, raw *inspected) (sender, trust, reason string) {
+	if raw.hidden || !storedmsg.IsMail(mailSubject, raw.Subject, raw.Header) { // refused as the endpoint refuses it
 		return "?", string(sap.TrustMalformed), sapsdk.ClassNotVerified
 	}
 	values := raw.Header.Values(sap.HeaderName)

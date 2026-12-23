@@ -366,16 +366,17 @@ func (e *Endpoint) scanStored(ctx context.Context) error {
 					return err
 				}
 			}
+			trust, class := sap.TrustMalformed, sapsdk.ClassNotVerified // what is not mail, as the serve path refuses it
 			switch {
 			case errs[i] == nil:
+				if e.isMail(raws[i]) {
+					trust, class = sapsdk.Classify(raws[i].Subject, raws[i].Header.Values(sap.HeaderName), raws[i].Data)
+				}
+			case errors.Is(errs[i], storedmsg.ErrHidden):
 			case errors.Is(errs[i], jetstream.ErrMsgNotFound):
 				continue
 			default:
 				return fmt.Errorf("mash: stored mail check: read #%d: %w", seq, errs[i])
-			}
-			trust, class := sapsdk.Classify(raws[i].Subject, raws[i].Header.Values(sap.HeaderName), raws[i].Data)
-			if !e.isMail(raws[i]) {
-				trust, class = sap.TrustMalformed, sapsdk.ClassNotVerified // as the serve path refuses it
 			}
 			if trust != sap.TrustMalformed {
 				continue

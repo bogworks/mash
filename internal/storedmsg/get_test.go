@@ -3,12 +3,15 @@ package storedmsg_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/nats-io/nuid"
 
 	"github.com/bogworks/mash/internal/storedmsg"
 	"github.com/bogworks/mash/internal/testenv"
@@ -108,4 +111,66 @@ func TestGet(t *testing.T) {
 			t.Errorf("%v, want ErrNoResponders", err)
 		}
 	})
+}
+
+// A block that is not shown whole is ErrHidden, however its lines are written; up to 40 headers of any form are not.
+func TestGetHidden(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	e := testenv.Start(t)
+	nc := e.RawHeaderConn(t, e.AdminCreds, "o_dev_x")
+	js, err := jetstream.New(e.Conn(t, e.AdminCreds))
+	if err != nil {
+		t.Fatal(err)
+	}
+	four := "Nats-Stream: %s\r\nNats-Subject: hidden.%s\r\nNats-Sequence: 1\r\nNats-Time-Stamp: 2020-01-01T00:00:00Z"
+	for name, c := range map[string]struct {
+		lines  string
+		hidden bool
+	}{
+		"spaces":                      {strings.Repeat("\r\nA: b", 39), false},
+		"no spaces":                   {strings.Repeat("\r\nA:b", 39), false},
+		"line feeds":                  {strings.Repeat("\nA:b", 39), false},
+		"the server's, shown":         {"\r\n" + four, false},
+		"an empty line":               {"\r\n\r\nA: b", true},
+		"an empty line with a feed":   {"\n\nA: b", true},
+		"an empty line at the end":    {"\r\n\r\n", true},
+		"no colon":                    {"\r\nab", true},
+		"the server's, hidden":        {"\r\n" + four + "\r\n\r\nA: b", true},
+		"the server's and a status":   {"\r\nStatus: 404\r\n" + four + "\r\n\r\nA: b", true},
+		"a status":                    {"\r\nStatus: 404\r\n\r\nA: b", true},
+		"short lines, the server's":   {strings.Repeat("\nA:b", 200) + "\n" + four + "\n\nA: b", true},
+		"the server's in short lines": {"\n" + strings.NewReplacer(": ", ":", "\r", "").Replace(four) + "\n\nA:b", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, direct := range []bool{true, false} {
+				stream := nuid.Next()
+				s, err := js.CreateStream(ctx, jetstream.StreamConfig{Name: stream, Subjects: []string{"hidden." + stream}, AllowDirect: direct})
+				if err != nil {
+					t.Fatal(err)
+				}
+				lines := c.lines
+				if strings.Contains(lines, "%s") {
+					lines = fmt.Sprintf(lines, stream, stream)
+				}
+				m := &nats.Msg{Subject: "hidden." + stream, Header: nats.Header{"X": {"y" + testenv.RawHeader(lines)}}, Data: []byte("body")}
+				if _, err := nc.RequestMsg(m, 5*time.Second); err != nil {
+					t.Fatal(err)
+				}
+				for _, next := range []string{"", "hidden." + stream} {
+					got, err := storedmsg.Get(ctx, nc, s, 1, next)
+					if c.hidden && (got != nil || !errors.Is(err, storedmsg.ErrHidden)) {
+						t.Errorf("direct %v: %+v %v, want ErrHidden", direct, got, err)
+					}
+					if !c.hidden && (err != nil || got.Sequence != 1 || string(got.Data) != "body" || time.Since(got.Time) > time.Minute || got.Header.Get("X") != "y") {
+						t.Errorf("direct %v: %+v %v", direct, got, err)
+					}
+				}
+				got, err := storedmsg.GetStored(ctx, nc, stream, 1, "")
+				if errors.Is(err, storedmsg.ErrHidden) != c.hidden || got == nil || got.Sequence != 1 || string(got.Data) != "body" || time.Since(got.Time) > time.Minute {
+					t.Errorf("stored: %+v %v", got, err)
+				}
+			}
+		})
+	}
 }

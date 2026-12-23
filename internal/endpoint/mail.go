@@ -416,8 +416,17 @@ func (e *Endpoint) consume(ctx context.Context, deliver Deliverer) (func(), erro
 			_ = m.NakWithDelay(time.Second) // the lease is gone: not queued, not acked; redelivered after a second, not in a loop
 			return
 		}
+		mail, err := e.checkDelivered(ctx, m, ref.Seq)
+		if err != nil {
+			// Not known, so neither delivered nor refused: tried again.
+			if ctx.Err() == nil {
+				e.log.Printf("#%s not checked, tried again: %v", FormatMsgRef(ref), err)
+			}
+			_ = m.NakWithDelay(time.Second)
+			return
+		}
 		defer e.waking.received(ref)
-		if !storedmsg.IsMail(e.ident.MailSubject(), m.Subject(), m.Headers()) {
+		if !mail {
 			// Not mail of this inbox: refused before the signature or a credential in it
 			// is looked at, with the one terminal disposition of a malformed message.
 			e.refuseMalformedMsg(m, ref.Seq, sapsdk.ClassNotVerified)
@@ -913,6 +922,9 @@ func (e *Endpoint) viaOrigin(ctx context.Context, seq uint64) (string, error) {
 		return "", err
 	}
 	raw, err := storedmsg.Get(ctx, e.nc, s, seq, "")
+	if errors.Is(err, storedmsg.ErrHidden) {
+		return "", fmt.Errorf("mash: message #%d names no sender that can be declared as the origin of a relay", seq)
+	}
 	if err != nil {
 		return "", fmt.Errorf("mash: no message #%d in your inbox to relay", seq)
 	}
@@ -1278,6 +1290,7 @@ func (e *Endpoint) readInbox(ctx context.Context, q InboxQuery) (InboxRead, erro
 					}
 					bytes += len(raws[i].Data)
 				case errors.Is(errs[i], jetstream.ErrMsgNotFound):
+				case errors.Is(errs[i], storedmsg.ErrHidden): // judged below, by its number alone
 				default:
 					return bytes, fmt.Errorf("mash: inbox: read #%s: %w", FormatMsgRef(MsgRef{Seq: n}), errs[i])
 				}
@@ -1286,13 +1299,18 @@ func (e *Endpoint) readInbox(ctx context.Context, q InboxQuery) (InboxRead, erro
 				return bytes, fmt.Errorf("mash: inbox: %w", err)
 			}
 			for i, n := range batch {
-				if raws[i] == nil {
+				hidden := errors.Is(errs[i], storedmsg.ErrHidden)
+				if raws[i] == nil && !hidden {
 					continue
 				}
 				if class, isRefused := classes[n]; isRefused { // listed, never delivered, never new
 					if listed[n] && !q.OnlyNew { // a refused message is never new, so --new does not list it
-						mails[n] = refusedMail(raws[i], class)
+						mails[n] = refusedMail(n, raws[i], class)
 					}
+					continue
+				}
+				if hidden {
+					drop(n)
 					continue
 				}
 				m, ok := e.toMailWith(raws[i], refused)
@@ -1422,6 +1440,9 @@ func (e *Endpoint) ReadRef(ctx context.Context, r MsgRef) (render.Mail, error) {
 	if errors.Is(err, jetstream.ErrMsgNotFound) {
 		return render.Mail{}, &NoMessageError{Seq: r.Seq, Endpoint: e.Display()}
 	}
+	if errors.Is(err, storedmsg.ErrHidden) { // serve has not judged it yet
+		return render.Mail{}, &RefusedMessageError{Seq: r.Seq, Class: sapsdk.ClassNotVerified}
+	}
 	if err != nil {
 		return render.Mail{}, fmt.Errorf("mash: read #%d: %w", r.Seq, err)
 	}
@@ -1466,7 +1487,7 @@ func (e *Endpoint) InboxAbove(ctx context.Context, floor uint64, limit int) ([]r
 func sortMail(ms []render.Mail) {
 	sort.SliceStable(ms, func(i, j int) bool {
 		a, b := ms[i], ms[j]
-		if !a.At.Equal(b.At) {
+		if !a.At.IsZero() && !b.At.IsZero() && !a.At.Equal(b.At) { // a refused message may have no known time
 			return a.At.Before(b.At)
 		}
 		return refOf(a).Less(refOf(b))
@@ -1608,13 +1629,16 @@ func (e *Endpoint) collectFloor(ctx context.Context, get getMsg, seqs seqRange, 
 			if errors.Is(errs[i], jetstream.ErrMsgNotFound) {
 				continue
 			}
-			if errs[i] != nil {
+			hidden := errors.Is(errs[i], storedmsg.ErrHidden)
+			if errs[i] != nil && !hidden {
 				return out, dropped, fmt.Errorf("mash: inbox: read #%s: %w", FormatMsgRef(MsgRef{Seq: seq}), errs[i])
 			}
 			if class, isRefused := classes[seq]; isRefused {
 				if !skipRefused { // a refused message is never new: --new passes skipRefused
-					out = append(out, refusedMail(raws[i], class))
+					out = append(out, refusedMail(seq, raws[i], class))
 				}
+			} else if hidden {
+				dropped = append(dropped, seq)
 			} else if m, ok := e.toMailWith(raws[i], refused); ok {
 				out = append(out, m)
 			} else {
@@ -1704,6 +1728,21 @@ func (e *Endpoint) deliverBatch(deliver Deliverer, show []pending, seen *seenSet
 		}
 		e.waking.done(refOf(p.mail))
 	}
+}
+
+// checkDelivered reports whether the delivered message seq is mail of this inbox. The client library may not show all
+// headers a message was stored with, and a delivery does not say so; the stored message, read again, does. An error is a
+// failed read, which says nothing about the message.
+func (e *Endpoint) checkDelivered(ctx context.Context, m jetstream.Msg, seq uint64) (bool, error) {
+	if !storedmsg.IsMail(e.ident.MailSubject(), m.Subject(), m.Headers()) {
+		return false, nil
+	}
+	cfg := jetstream.StreamConfig{Name: e.ident.InboxStream(), AllowDirect: true} // as every inbox stream is made
+	_, err := storedmsg.GetFrom(ctx, e.nc, cfg, seq, "")
+	if errors.Is(err, storedmsg.ErrHidden) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // refuseMalformedMsg finishes the serve path for a message with a malformed header: the log line, then the record

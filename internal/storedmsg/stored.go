@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -72,47 +73,65 @@ func (r StoredReader) subject(key string) string { return "$KV." + r.Bucket + ".
 // errNoMessage is the server's error code for a message that is not there.
 const errNoMessage = 10037
 
-func (r StoredReader) get(ctx context.Context, key string, ask map[string]any) (StoredEntry, error) {
+// storedAnswer is a message as the stream API's own get gives it.
+type storedAnswer struct {
+	Subject string    `json:"subject"`
+	Seq     uint64    `json:"seq"`
+	Header  []byte    `json:"hdrs"`
+	Data    []byte    `json:"data"`
+	Time    time.Time `json:"time"`
+}
+
+// askStored asks the stream API for one message of stream. A message that is not there is jetstream.ErrMsgNotFound.
+func askStored(ctx context.Context, nc *nats.Conn, stream string, ask map[string]any) (*storedAnswer, error) {
 	body, err := json.Marshal(ask)
 	if err != nil {
-		return StoredEntry{}, err
+		return nil, err
 	}
-	m, err := Request(ctx, r.Conn, "$JS.API.STREAM.MSG.GET.KV_"+r.Bucket, body)
+	m, err := Request(ctx, nc, "$JS.API.STREAM.MSG.GET."+stream, body)
 	if err != nil {
-		return StoredEntry{}, err
+		return nil, err
 	}
 	var a struct {
 		Error   *jetstream.APIError `json:"error"`
-		Message *struct {
-			Subject string `json:"subject"`
-			Seq     uint64 `json:"seq"`
-			Header  []byte `json:"hdrs"`
-			Data    []byte `json:"data"`
-		} `json:"message"`
+		Message *storedAnswer       `json:"message"`
 	}
 	if err := json.Unmarshal(m.Data, &a); err != nil {
-		return StoredEntry{}, fmt.Errorf("mash: the server's answer about %s: %w", key, err)
+		return nil, fmt.Errorf("mash: the server's answer about a message of %s: %w", stream, err)
 	}
 	switch {
 	case a.Error != nil && a.Error.ErrorCode == errNoMessage:
-		return StoredEntry{}, jetstream.ErrKeyNotFound
+		return nil, jetstream.ErrMsgNotFound
 	case a.Error != nil:
-		return StoredEntry{}, a.Error
-	case a.Message == nil || a.Message.Seq == 0 || a.Message.Subject != r.subject(key):
+		return nil, a.Error
+	case a.Message == nil || a.Message.Seq == 0:
+		return nil, fmt.Errorf("mash: the server's answer about a message of %s is not complete", stream)
+	}
+	return a.Message, nil
+}
+
+func (r StoredReader) get(ctx context.Context, key string, ask map[string]any) (StoredEntry, error) {
+	m, err := askStored(ctx, r.Conn, "KV_"+r.Bucket, ask)
+	switch {
+	case errors.Is(err, jetstream.ErrMsgNotFound):
+		return StoredEntry{}, jetstream.ErrKeyNotFound
+	case err != nil:
+		return StoredEntry{}, err
+	case m.Subject != r.subject(key):
 		return StoredEntry{}, fmt.Errorf("mash: the server's answer about %s is not complete", key)
 	}
-	e := StoredEntry{Entry: Entry{Key: strings.TrimPrefix(a.Message.Subject, "$KV."+r.Bucket+"."), Revision: a.Message.Seq}}
-	h, err := storedHeader(a.Message.Header)
+	e := StoredEntry{Entry: Entry{Key: strings.TrimPrefix(m.Subject, "$KV."+r.Bucket+"."), Revision: m.Seq}}
+	h, err := storedHeader(m.Header)
 	if err == nil {
-		e.Deleted, err = checkStored(h, r.Bucket, key, a.Message.Data, r.Account)
+		e.Deleted, err = checkStored(h, r.Bucket, key, m.Data, r.Account)
 	}
 	switch {
 	case errors.Is(err, ErrNotEntry):
-		e.Err, e.Unproven = err, a.Message.Data
+		e.Err, e.Unproven = err, m.Data
 	case err != nil:
 		return StoredEntry{}, err
 	case !e.Deleted:
-		e.Value = a.Message.Data
+		e.Value = m.Data
 	}
 	return e, nil
 }
