@@ -3,6 +3,8 @@ package main
 import (
 	"errors"
 	"fmt"
+	"github.com/bogworks/mash/internal/ctl"
+	"io/fs"
 	"time"
 
 	"github.com/nats-io/jwt/v2"
@@ -39,6 +41,10 @@ func connectSys(cfg config.Config, flagVal string, env func(string) string) (*na
 	// The same mode check as admin and endpoint credentials: a file other users can read is refused, before it is used.
 	raw, err := config.ReadCredsFile(credsPath)
 	if err != nil {
+		var pe *fs.PathError
+		if errors.As(err, &pe) {
+			return nil, &ctl.UnreadableCredsError{Path: config.Clean(pe.Path), Err: err}
+		}
 		return nil, fmt.Errorf("system account credentials: %v", err)
 	}
 	if err := natsauth.CheckCreds(credsPath, raw); err != nil {
@@ -52,6 +58,9 @@ func connectSys(cfg config.Config, flagVal string, env func(string) string) (*na
 		natsauth.UserCredentialBytes(raw), nats.Name("mashctl-sys"), nats.Timeout(connectTimeout), nats.MaxReconnects(0))
 	nc, err := nats.Connect(cfg.URL, opts...)
 	if err != nil {
+		if se := natsauth.SilentServer(err, maskURL(cfg.URL)); se != nil {
+			return nil, se
+		}
 		return nil, fmt.Errorf("connect %s with the system account credentials: %v", config.ShownURL(cfg.URL), config.RedactErr(natsauth.NoServersHint(natsauth.TLSHint(err)), cfg.URL))
 	}
 	return nc, nil

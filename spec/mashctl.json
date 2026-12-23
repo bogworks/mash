@@ -198,9 +198,11 @@
        },
        {
         "case": "Cannot reach the server",
-        "text": "error: cannot reach tls://localhost:4222\nhint: mashctl doctor",
+        "text": "error: the server at tls://localhost:4222 did not answer\nhint: mashctl doctor",
         "stream": "stderr",
-        "exit": 1
+        "exit": 1,
+        "issue": "#1099",
+        "note": "The words every mashctl verb uses when nothing answers, with the same hint; with several servers listed, 'no server in <list> answered'. With --json the error object carries the same text and the hint."
        },
        {
         "case": "The account's limits are below what one endpoint needs",
@@ -389,6 +391,14 @@
         "stream": "stdout",
         "exit": 0,
         "verbatim": true
+       },
+       {
+        "case": "The creds file cannot be read",
+        "text": "tls://localhost:4222: not ok: cannot read /nonexistent\nhint: mashctl doctor",
+        "stream": "stdout",
+        "exit": 1,
+        "issue": "#1099",
+        "note": "The line is on stdout and the hint on stderr, as for a server that does not answer. The words are those of mashctl init for a file it cannot open; before, the line carried the operating system's text and wrapped at 80 columns. A server that answered and refused the credentials keeps 'not ok: the server refused the admin credentials'."
        }
       ]
      },
@@ -528,6 +538,14 @@
         "exit": 0,
         "note": "--json is shown as it prints at a terminal (indented); piped it is one compact line (rule \"--json prints one object\"). A row with no detail has \"detail\": null, as mash doctor --json has. The row's own \"state\" (ok, warn, fail, skip) is a different fact from online and keeps its name.",
         "verbatim": true
+       },
+       {
+        "case": "Server not answering",
+        "text": "config     ok\nserver     FAIL  the server at tls://localhost:4222 did not answer\nsign-in    skip  needs the server\nstorage    skip  needs sign-in\nendpoints  skip  needs the storage\nkeys       skip  needs sign-in\n\n1 problem.",
+        "stream": "stdout",
+        "exit": 1,
+        "issue": "#1099",
+        "note": "Exit 1. The server row shows the address; the rule \"Both doctors work the same way\" says: \"A server row shows the address as configured.\" No hint: the one command that starts a local server is a script that is not on the PATH, and a hint is a command of ours (REQ-006). Wording as every mashctl verb says it: \"the server at <address> did not answer\" (mash doctor keeps its own words)."
        }
       ]
      },
@@ -594,14 +612,6 @@
      {
       "name": "x-output-next",
       "value": [
-       {
-        "case": "Server not answering",
-        "text": "config     ok\nserver     FAIL  the server did not answer: tls://localhost:4222\nsign-in    skip  needs the server\nstorage    skip  needs sign-in\nendpoints  skip  needs the storage\nkeys       skip  needs sign-in\n\n1 problem.",
-        "stream": "stdout",
-        "exit": 1,
-        "issue": "#1099",
-        "note": "Exit 1. The server row shows the address; the rule \"Both doctors work the same way\" says: \"A server row shows the address as configured.\" (today the row has no address). No hint: the one command that starts a local server is a script that is not on the PATH, and a hint is a command of ours (REQ-006). Wording as mash doctor's row. Exit code changes from 0 (v0.5.8) to 1: release notes and CHANGELOG say so under a heading for script authors."
-       },
        {
         "case": "--audit-users finds a user mashctl did not issue",
         "text": "config     ok\nserver     ok    tls://localhost:4222\nsign-in    ok\nstorage    ok\nendpoints  ok    3 records, 3 inboxes\nkeys       FAIL  1 connected user was not issued by mashctl:\n                 UDXU4RCSJNZOIQHZNWXHXORDPRTGNJAHAHFRGZNEEJCPQTT2M7NLCNF4\n\n1 problem.",
@@ -1363,6 +1373,14 @@
           "exit": 1,
           "issue": "#1100",
           "note": "The configuration exists but was set up half way: not the not-set-up message. Today the error wraps past 80 columns and has no hint."
+         },
+         {
+          "case": "Cannot reach the server",
+          "text": "error: the server at tls://localhost:4222 did not answer\nhint: mashctl doctor",
+          "stream": "stderr",
+          "exit": 1,
+          "issue": "#1099",
+          "note": "Every mashctl verb that needs the server says this when nothing answers: endpoint list, show, create, set and the rest. policy plan and apply keep their own refusal for a server that does not answer ('no server reachable for <owner>', with the --offline hint). With several servers listed, it says 'no server in <list> answered'. A server that answered and refused the credentials is 'error: the server refused the admin credentials', and a creds file that cannot be opened is 'error: cannot read <path>'; both carry the same hint. With --json the error object carries the same text and the hint."
          }
         ]
        },

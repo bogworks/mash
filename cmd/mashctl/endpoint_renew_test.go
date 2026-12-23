@@ -937,6 +937,7 @@ func TestEndpointRenewRevocationAtOrAfterNewestIssueRefuses(t *testing.T) {
 // reads; only the connection list is faked.
 func TestEndpointRenewRefusesKeyRevokedByAStoppedReissue(t *testing.T) {
 	w := newConfWorld(t, true)
+	loneServer(t)
 	env := func(k string) string { return w.a.env[k] }
 	cfg, err := loadCtlConfig(env, config.LookupFromFunc(env), true)
 	if err != nil {
@@ -1738,6 +1739,7 @@ func (m *renewTwoMachines) reissued() {
 // record again and pushes nothing. The lock itself is covered by TestEndpointRenewReissueElsewhereDuringTheRevoke.
 func TestEndpointRenewReissueElsewhereBeforeTheRevoke(t *testing.T) {
 	m := newRenewTwoMachines(t)
+	loneServer(t)
 	if !m.accepted(m.old, m.seed) {
 		t.Fatal("the old credential does not connect before the test")
 	}
@@ -1760,6 +1762,7 @@ func TestEndpointRenewReissueElsewhereBeforeTheRevoke(t *testing.T) {
 // A reissue on another machine that starts while renew holds the name lock waits for it, or refuses.
 func TestEndpointRenewReissueElsewhereDuringTheRevoke(t *testing.T) {
 	m := newRenewTwoMachines(t)
+	loneServer(t)
 	// b's deadline covers its wait for the lock and its own revocation after it: with the default 30s, a lock taken late
 	// in that wait leaves too little for the revocation, and b fails for time instead of waiting or refusing.
 	m.b.env["MASH_ADMIN_TIMEOUT"] = "90s"
@@ -2071,7 +2074,7 @@ func TestEndpointRenewNotProvedNamesTheReadError(t *testing.T) {
 // accountWide is the real resolver, with an account-wide revocation added to every record it reads. The server never
 // sees it, so the administrator's credential keeps working.
 type accountWide struct {
-	apply.NATS
+	apply.Resolver
 	t    *testing.T
 	keys *ctlkeys.Authority
 	at   time.Time
@@ -2101,7 +2104,7 @@ func (a accountWide) add(tok string) string {
 }
 
 func (a accountWide) LookupAll(ctx context.Context, account string, expect int) ([]string, error) {
-	toks, err := a.NATS.LookupAll(ctx, account, expect)
+	toks, err := a.Resolver.LookupAll(ctx, account, expect)
 	for i := range toks {
 		toks[i] = a.add(toks[i])
 	}
@@ -2109,7 +2112,7 @@ func (a accountWide) LookupAll(ctx context.Context, account string, expect int) 
 }
 
 func (a accountWide) AppliedAll(ctx context.Context, account string) (map[string]apply.Applied, error) {
-	m, err := a.NATS.AppliedAll(ctx, account)
+	m, err := a.Resolver.AppliedAll(ctx, account)
 	for id, v := range m {
 		if v.Loaded() {
 			v.JWT = a.add(v.JWT)
@@ -2124,6 +2127,7 @@ func (a accountWide) AppliedAll(ctx context.Context, account string) (map[string
 func laterAccountWide(t *testing.T, shows func(m *renewTwoMachines, proved bool) bool) (confRan, *renewTwoMachines) {
 	t.Helper()
 	m := newRenewTwoMachines(t)
+	loneServer(t)
 	keys := m.keys()
 	proved := false
 	m.onProof = func() { proved = true }
@@ -2142,7 +2146,7 @@ func laterAccountWide(t *testing.T, shows func(m *renewTwoMachines, proved bool)
 			return apply.KeyRevocationTimes{}, err
 		}
 		defer nc.Close()
-		r := accountWide{NATS: apply.NATS{Conn: nc, Inventory: servers, ReadWait: readWait}, t: t, keys: keys, at: time.Unix(uc.IssuedAt, 0)}
+		r := accountWide{Resolver: accountResolver(nc, servers), t: t, keys: keys, at: time.Unix(uc.IssuedAt, 0)}
 		return apply.KeyRevocation(ctx, apply.RevokeParams{Keys: keys, Resolver: r, Servers: servers}, pub)
 	}
 	return m.w.run("endpoint", "renew", m.addr.String()), m
@@ -2174,14 +2178,14 @@ func TestEndpointRenewAccountWideRevocationAfterSigning(t *testing.T) {
 // slowCopy is the real resolver plus, while on says so, one more stored copy that only a lookup over the full window
 // collects: a slow server's, which the quick lookup has enough replies without.
 type slowCopy struct {
-	apply.NATS
+	apply.Resolver
 	copy   string
 	on     func() bool
 	pushes *int
 }
 
 func (s slowCopy) LookupAll(ctx context.Context, account string, expect int) ([]string, error) {
-	toks, err := s.NATS.LookupAll(ctx, account, expect)
+	toks, err := s.Resolver.LookupAll(ctx, account, expect)
 	if expect == apply.LookupFullWindow && s.on() {
 		toks = append(toks, s.copy)
 	}
@@ -2190,7 +2194,7 @@ func (s slowCopy) LookupAll(ctx context.Context, account string, expect int) ([]
 
 func (s slowCopy) Push(ctx context.Context, tok string, names []string) ([]apply.ServerAck, error) {
 	*s.pushes++ // a push overwrites the slow server's copy
-	return s.NATS.Push(ctx, tok, names)
+	return s.Resolver.Push(ctx, tok, names)
 }
 
 // The read under the lock is quick and can miss the one copy that revokes the key later than the new credential. The
@@ -2199,6 +2203,7 @@ func (s slowCopy) Push(ctx context.Context, tok string, names []string) ([]apply
 func TestEndpointRenewLockedReadMissesASlowCopy(t *testing.T) {
 	realWindows(t)
 	m := newRenewTwoMachines(t)
+	loneServer(t)
 	keys := m.keys()
 	env := func(k string) string { return m.w.a.env[k] }
 	cfg, err := loadCtlConfig(env, config.LookupFromFunc(env), true)
@@ -2214,7 +2219,7 @@ func TestEndpointRenewLockedReadMissesASlowCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(nc.Close)
-	real := apply.NATS{Conn: nc, Inventory: serverCount(cfg)}
+	real := accountResolver(nc, serverCount(cfg))
 	// The slow server's copy is the record of now with a revocation of the key; the servers then get a newer record.
 	_, acct, err := keys.Account()
 	if err != nil {
@@ -2250,13 +2255,13 @@ func TestEndpointRenewLockedReadMissesASlowCopy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := apply.RevokeUsers(context.Background(), apply.RevokeParams{Keys: keys, Resolver: real, Servers: real.Inventory}, []string{otherPub}); err != nil {
+	if _, err := apply.RevokeUsers(context.Background(), apply.RevokeParams{Keys: keys, Resolver: real, Servers: serverCount(cfg)}, []string{otherPub}); err != nil {
 		t.Fatal(err)
 	}
 
 	proved, pushes := false, 0
 	m.onProof = func() { proved = true }
-	r := slowCopy{NATS: real, copy: slow, on: func() bool { return proved && pushes == 0 }, pushes: &pushes}
+	r := slowCopy{Resolver: real, copy: slow, on: func() bool { return proved && pushes == 0 }, pushes: &pushes}
 	prevAt, prevPush := keyRevokedAt, revokeUsersAt
 	t.Cleanup(func() { keyRevokedAt, revokeUsersAt = prevAt, prevPush })
 	keyRevokedAt = func(ctx context.Context, _ config.Config, _ func(string) string, servers int, pub string, read revRead) (apply.KeyRevocationTimes, error) {
@@ -2342,6 +2347,7 @@ func TestKeyRevokedAtReadWindow(t *testing.T) {
 func renewUnderAccountWide(t *testing.T, at func(issued time.Time) time.Time) (confRan, int) {
 	t.Helper()
 	m := newRenewTwoMachines(t)
+	loneServer(t)
 	env := func(k string) string { return m.w.a.env[k] }
 	cfg, err := loadCtlConfig(env, config.LookupFromFunc(env), true)
 	if err != nil {
@@ -2364,7 +2370,7 @@ func renewUnderAccountWide(t *testing.T, at func(issued time.Time) time.Time) (c
 			return apply.KeyRevocationTimes{}, err
 		}
 		defer nc.Close()
-		r := accountWide{NATS: apply.NATS{Conn: nc, Inventory: servers, ReadWait: readWait}, t: t, keys: keys, at: all}
+		r := accountWide{Resolver: accountResolver(nc, servers), t: t, keys: keys, at: all}
 		return apply.KeyRevocation(ctx, apply.RevokeParams{Keys: keys, Resolver: r, Servers: servers}, pub)
 	}
 	ran := m.w.run("endpoint", "renew", m.addr.String())

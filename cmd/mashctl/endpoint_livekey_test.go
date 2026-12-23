@@ -812,6 +812,7 @@ func (r renewedWorld) connect(t *testing.T, tok string, opts ...nats.Option) (*n
 // renew for real, on the server. reissue --public-key of the renewed key is not refused as revoked, and the rerun of a
 // stopped one finishes with a credential the server takes.
 func TestEndpointReissuePublicKeyAfterARealRenew(t *testing.T) {
+	// No loneServer here: this renew and this reissue run with the resolver and the waits of the product.
 	rw := newRenewedWorld(t)
 	w, addr, pub := rw.w, rw.addr, rw.pub
 	dir := t.TempDir()
@@ -848,6 +849,7 @@ func TestEndpointReissuePublicKeyAfterARealRenew(t *testing.T) {
 // With a damaged issue record no mashctl command replaces or removes a renewed key. The way the refusal names works on
 // the server: a revocation put in the account JWT by hand, with no mashctl command, ends the endpoint's credential.
 func TestEndpointDamagedRecordKeyIsRevokedByHand(t *testing.T) {
+	loneServer(t)
 	rw := newRenewedWorld(t)
 	w, addr, pub := rw.w, rw.addr, rw.pub
 	tok, err := rw.mailed()

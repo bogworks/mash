@@ -223,8 +223,8 @@ func TestDoctorServerDown(t *testing.T) {
 	e := newXYEnv(t)
 	e.env["MASH_SERVER"] = "nats://127.0.0.1:1"
 	rep, by, code := doctorJSON(t, e.run)
-	if code != 1 || len(rep.Checks) != 6 || by["config"].State != "ok" || by["server"].State != "fail" || by["server"].Detail != serverSilent ||
-		by["server"].Fix == nil || *by["server"].Fix != "mashctl status" {
+	if code != 1 || len(rep.Checks) != 6 || by["config"].State != "ok" || by["server"].State != "fail" || by["server"].Detail != "the server at nats://127.0.0.1:1 did not answer" ||
+		by["server"].Fix != nil {
 		t.Fatalf("%d %+v", code, rep)
 	}
 	for _, n := range []string{"sign-in", "storage", "endpoints", "keys"} {
@@ -578,7 +578,7 @@ func TestDoctorKeysUnusableSystemCreds(t *testing.T) {
 	e := newXYEnv(t)
 	e.writeConfig(`{"system_creds":"/nonexistent/sys.creds"}`)
 	_, by, code := doctorJSON(t, e.run)
-	if c := by["keys"]; code != 1 || c.State != "fail" || !strings.Contains(c.Detail, "system account credentials") {
+	if c := by["keys"]; code != 1 || c.State != "fail" || !strings.Contains(c.Detail, "cannot read /nonexistent/sys.creds") {
 		t.Fatalf("%d %+v", code, c)
 	}
 }

@@ -119,16 +119,16 @@ func TestEndpointSuppliedKeyRevocationRead(t *testing.T) {
 					if err != nil || len(toks) == 0 {
 						t.Fatal(toks, err)
 					}
-					return slowCopy{NATS: real, copy: withEntry(toks[0], pub, past), on: func() bool { return true }, pushes: new(int)}
+					return slowCopy{Resolver: real, copy: withEntry(toks[0], pub, past), on: func() bool { return true }, pushes: new(int)}
 				}, "was revoked"},
 				{"applied only", func(pub string) apply.Resolver {
 					return appliedOnly{NATS: real, change: func(tok string) string { return withEntry(tok, pub, past) }}
 				}, "was revoked"},
 				{"account-wide ahead", func(string) apply.Resolver {
-					return accountWide{NATS: real, t: t, keys: keys, at: ahead}
+					return accountWide{Resolver: real, t: t, keys: keys, at: ahead}
 				}, "this machine's clock is behind the revocation of the key"},
 				{"account-wide past", func(string) apply.Resolver {
-					return accountWide{NATS: real, t: t, keys: keys, at: past}
+					return accountWide{Resolver: real, t: t, keys: keys, at: past}
 				}, ""},
 			} {
 				kp, err := nkeys.CreateUser()

@@ -645,6 +645,29 @@ func TestCreateEndpointLowersTheFileOfAnUnchangedApply(t *testing.T) {
 	if err != nil || st.State != policyapply.StateUnchanged || w.cl.pushes != 0 {
 		t.Fatalf("apply of the second file: %+v, %v, %d pushes", st, err, w.cl.pushes)
 	}
+	// What policy show says of prod before the create is what the create then gives it (#2702).
+	prodMail := func() (rules []listset.RuleView) {
+		t.Helper()
+		ls, _, _ := w.ledger.InForceListSet()
+		c, err := listset.Compile(ls)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v, err := listset.Show(ls, c, w.rec.Generation)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range v.Rules {
+			if r.From == "acme.prod" && r.Verb == listset.Mail {
+				rules = append(rules, r)
+			}
+		}
+		return rules
+	}
+	shown := prodMail()
+	if len(shown) != 2 {
+		t.Errorf("rules of prod shown before the create: %+v, want the second file's two", shown)
+	}
 	if _, err := createEndpoint(ctx, w.d, "acme.prod.c", w.rec.Generation, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -661,6 +684,9 @@ func TestCreateEndpointLowersTheFileOfAnUnchangedApply(t *testing.T) {
 		}
 		t.Fatal("no template for acme.prod.c")
 		return listset.EndpointTemplate{}
+	}
+	if after := prodMail(); !reflect.DeepEqual(after, shown) {
+		t.Errorf("rules of prod shown before the create: %+v; after it: %+v", shown, after)
 	}
 	got, _, _ := w.ledger.InForceListSet()
 	want, err := listset.Lower(b, append(slices.Clone(endpoints), "acme.prod.c"))

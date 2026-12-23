@@ -24,6 +24,11 @@ import (
 // revokeUsers revokes user keys in the account JWT and returns how many servers took the update; a test replaces it.
 var revokeUsers = revokeUserKeys
 
+// accountResolver is the resolver over a system account connection; a test replaces it.
+var accountResolver = func(nc *nats.Conn, servers int) apply.Resolver {
+	return apply.NATS{Conn: nc, Inventory: servers, ReadWait: readWait}
+}
+
 // revokeUserKeys opens the key store (the operator and account keys), connects with the system account credentials and
 // revokes each user key with apply.RevokeUsers, printing one line per key. It never prints a seed. A non-nil now is the
 // revocation time; nil means the current time.
@@ -61,7 +66,7 @@ func revokeKeysAt(ctx context.Context, cfg config.Config, env func(string) strin
 	defer nc.Close()
 	ctx, cancel := context.WithTimeout(ctx, applyDeadline)
 	defer cancel()
-	res, err := apply.RevokeUsers(ctx, apply.RevokeParams{Keys: ks, Resolver: apply.NATS{Conn: nc, Inventory: servers, ReadWait: readWait}, Servers: servers, Now: now, At: at}, users)
+	res, err := apply.RevokeUsers(ctx, apply.RevokeParams{Keys: ks, Resolver: accountResolver(nc, servers), Servers: servers, Now: now, At: at}, users)
 	if err != nil {
 		return 0, err
 	}
@@ -166,7 +171,7 @@ var signingRevokedAt = func(ctx context.Context, cfg config.Config, env func(str
 
 // readResolver is what readAccountOf reads through; a test replaces it.
 var readResolver = func(nc *nats.Conn, servers int) apply.Resolver {
-	return apply.NATS{Conn: nc, Inventory: servers, ReadWait: readWait}
+	return accountResolver(nc, servers)
 }
 
 // readAccountOf opens the key store, connects with the system account credentials and runs read over every server.
