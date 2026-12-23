@@ -39,7 +39,7 @@ Notes:
 
 On the machine where you run `mashctl`, as the user you run it as:
 
-1. Finish any `endpoint create`, `reissue` or `delete` that was interrupted: run it again with the `mashctl` you have.
+1. Finish any `endpoint create`, `reissue` or `delete` that was interrupted: run it again with the `mashctl` you have. The 0.6.6 `mashctl` finishes a `delete` that 0.6.5 left halfway only if it can still learn the endpoint's key, most often from its credentials file.
 2. Install 0.6.6 there, with the lines of step 2 below.
 3. Sign the records. With Go 1.27.5 or newer:
 

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
@@ -11,10 +12,14 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/nats-io/nkeys"
 
+	"github.com/bogworks/mash/internal/admin"
+	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/store"
+	"github.com/bogworks/mash/internal/storedmsg"
 )
 
 // damageWorld is a mesh with the endpoint acme.demo.bad, whose record and issue record others write to.
@@ -226,13 +231,19 @@ func TestEndpointDeleteOfADamagedRecordWithTwoKeys(t *testing.T) {
 	}
 }
 
-func revokedNow(d *damageWorld, key string) bool {
+func (d *damageWorld) config() (config.Config, func(string) string) {
 	d.t.Helper()
 	env := func(k string) string { return d.a.env[k] }
 	cfg, err := loadCtlConfig(env, func(k string) (string, bool) { v, ok := d.a.env[k]; return v, ok }, true)
 	if err != nil {
 		d.t.Fatal(err)
 	}
+	return cfg, env
+}
+
+func revokedNow(d *damageWorld, key string) bool {
+	d.t.Helper()
+	cfg, env := d.config()
 	is, err := revokedInAccount(d.ctx, cfg, env, serverCount(cfg), key)
 	if err != nil {
 		d.t.Fatal(err)
@@ -267,11 +278,7 @@ func TestEndpointDeleteOfADamagedRecordWithAHiddenKey(t *testing.T) {
 func TestEndpointDeleteAgainAfterTheRecordWasDamaged(t *testing.T) {
 	d := newDamageWorld(t)
 	d.dropCreds()
-	env := func(k string) string { return d.a.env[k] }
-	cfg, err := loadCtlConfig(env, func(k string) (string, bool) { v, ok := d.a.env[k]; return v, ok }, true)
-	if err != nil {
-		t.Fatal(err)
-	}
+	cfg, env := d.config()
 	ctx, cancel := context.WithCancel(d.ctx)
 	stopped := d.adm.WithRevoker(func(ctx context.Context, u string) error {
 		_, err := revokeUserKeys(ctx, cfg, env, serverCount(cfg), []string{u}, io.Discard, nil)
@@ -288,4 +295,80 @@ func TestEndpointDeleteAgainAfterTheRecordWasDamaged(t *testing.T) {
 	d.damage()
 	d.do("endpoint", "delete", "acme.demo.bad", "--yes")
 	d.gone()
+}
+
+func (d *damageWorld) dropRecord() {
+	d.t.Helper()
+	st, err := d.js.Stream(d.ctx, "KV_"+store.DirectoryBucket)
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	if err := st.Purge(d.ctx, jetstream.WithPurgeSubject("$KV."+store.DirectoryBucket+"."+d.addr.Flat())); err != nil {
+		d.t.Fatal(err)
+	}
+}
+
+// An entry in the retired names that nobody signed starts no removal: without a key from elsewhere nothing is changed, and
+// with one that key is cancelled first. A removal that 0.6.5 left unfinished looks the same.
+func TestEndpointDeleteWithAnUnsignedRetiredName(t *testing.T) {
+	d := newDamageWorld(t)
+	d.dropRecord()
+	d.put(store.RetiredBucket, d.addr.Flat())
+	issued, err := os.ReadFile(d.creds())
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.dropCreds()
+	d.flood(d.key)
+	r := d.run("endpoint", "delete", "acme.demo.bad", "--yes")
+	if text := strings.Join(strings.Fields(r.errs), " "); r.code != 1 || !strings.Contains(text, "no key was cancelled and nothing was changed") {
+		t.Errorf("exit %d %q", r.code, r.errs)
+	}
+	t.Log(r.errs)
+	if s, err := d.adm.RetireState(d.ctx, d.addr); err != nil || s != admin.RetireUnsigned {
+		t.Errorf("the retired name: %q %v", s, err)
+	}
+	if _, err := d.js.Stream(d.ctx, d.addr.InboxStream()); err != nil {
+		t.Errorf("the inbox: %v", err)
+	}
+	if !d.connects() {
+		t.Error("the key was cancelled")
+	}
+
+	if err := os.WriteFile(d.creds(), issued, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d.do("endpoint", "delete", "acme.demo.bad", "--yes")
+	d.gone()
+	if !revokedNow(d, d.key) {
+		t.Error("the account does not cancel the key")
+	}
+}
+
+// A signed marker says that a removal began, not that the key was cancelled.
+func TestEndpointDeleteFinishesAPendingRemoval(t *testing.T) {
+	d := newDamageWorld(t)
+	b, err := json.Marshal(store.Retired{Owner: d.addr.Owner, Group: d.addr.Group, Instance: d.addr.Instance, User: d.key, RetiredAt: "2026-01-01T00:00:00Z", State: store.RetiredPending})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, env := d.config()
+	ks, err := openKeys(cfg, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kp, _, err := ks.Account()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer kp.Wipe()
+	if _, err := storedmsg.PutEntry(d.ctx, d.js, kp, store.RetiredBucket, d.addr.Flat(), b, 0); err != nil {
+		t.Fatal(err)
+	}
+	d.dropRecord()
+	d.do("endpoint", "delete", "acme.demo.bad", "--yes")
+	d.gone(d.key)
+	if !revokedNow(d, d.key) {
+		t.Error("the account does not cancel the key")
+	}
 }

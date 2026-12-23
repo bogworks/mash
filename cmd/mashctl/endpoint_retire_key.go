@@ -17,13 +17,16 @@ import (
 	"github.com/bogworks/mash/internal/sap"
 )
 
-// removalKeys is the user keys of an endpoint whose directory record is damaged, for its removal, the newest first: from
-// the signed issue record, its creds file, its connected session, or marked, the key in the signed marker of a removal
+// removalKeys is the user keys of an endpoint whose directory record is damaged, or that has none and only an unsigned
+// entry in the retired names (damaged is false then), for its removal, the newest first: from the signed issue record, its creds file, its connected session, or marked, the key in the signed marker of a removal
 // that began. Never from the record. Nothing is changed. When the sources name more than one, the administrator gave each
 // of them to this endpoint and none may stay. A key that is cancelled already is given too when no source names another,
 // so that a removal that stopped after the revocation can be finished; but not when something may hide a newer key.
-func removalKeys(ctx context.Context, cfg config.Config, env func(string) string, adm *admin.Admin, servers int, addr sap.Address, marked string) ([]string, error) {
+func removalKeys(ctx context.Context, cfg config.Config, env func(string) string, adm *admin.Admin, servers int, addr sap.Address, marked string, damaged bool) ([]string, error) {
 	refuse := func(why string) *cliframe.Error {
+		if !damaged {
+			return cliframe.Failf("%s has no directory record and %s; no key was cancelled and nothing was changed", addr, plainMsg(why)).WithWrapAt(68)
+		}
 		return cliframe.Failf("the directory record of %s is damaged and %s; nothing was changed", addr, plainMsg(why)).WithWrapAt(68)
 	}
 	failed := func(what string, err error) *cliframe.Error {
