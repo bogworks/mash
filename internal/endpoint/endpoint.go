@@ -1029,7 +1029,7 @@ func (e *Endpoint) Close() {
 	e.nc.Close()
 }
 
-// leaseStopWait bounds Run's and Close's waits on things that can stick in a log line.
+// leaseStopWait bounds Run's and Close's waits on things that can stick on a blocked terminal.
 const leaseStopWait = 2 * time.Second
 
 // releaseTimeout bounds Close's lease release, retries included.

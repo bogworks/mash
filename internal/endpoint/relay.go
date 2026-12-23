@@ -235,7 +235,8 @@ func (t *relayTracker) worker(wake, quit <-chan struct{}, done chan<- struct{}) 
 }
 
 // stop ends persistence: the worker writes a change still waiting, but stop waits for it no longer than
-// relayStopWait, so a stalled state file system cannot hang shutdown.
+// relayStopWait, and for the line that says so no longer than leaseStopWait, so neither a stalled state file system
+// nor a blocked terminal can hang shutdown.
 func (t *relayTracker) stop() {
 	if t == nil {
 		return
@@ -254,7 +255,16 @@ func (t *relayTracker) stop() {
 	case <-done:
 	case <-timer.C:
 		if logf != nil {
-			logf("relay counters: final write gave up after %s (state directory not answering)", t.stopWait())
+			// The same terminal that blocks must not hold up the stop here (#2924).
+			said := make(chan struct{})
+			go func() {
+				logf("relay counters: final write gave up after %s (state directory not answering)", t.stopWait())
+				close(said)
+			}()
+			select {
+			case <-said:
+			case <-time.After(leaseStopWait):
+			}
 		}
 	}
 }
