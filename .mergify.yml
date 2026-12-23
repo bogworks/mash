@@ -144,6 +144,10 @@ queue_rules:
     # combined code can break what each pull request passed alone. It needs test (both OSes) and reproducible.
     merge_conditions:
       - check-success = @github-actions/pr-check
+      # full-tier (ADR 0273): a pull request push runs no full suite, and this check succeeds on a queue draft only, so the
+      # checks of a push cannot merge it. It also keeps these conditions different from queue_conditions, which keeps Mergify
+      # from merging an up-to-date pull request without a draft. Not in queue_conditions: nothing on a push could satisfy it.
+      - check-success = @github-actions/full-tier
       # lint on the queue branch's combined commit too (codex H1, round 2). A code batch always runs lint; the docs queue's
       # merge_conditions stay pr-check alone, since a docs-only batch skips lint.
       - check-success = @github-actions/lint
