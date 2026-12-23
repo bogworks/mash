@@ -1200,17 +1200,38 @@ func TestEndpointRenewWaitBounds(t *testing.T) {
 	t.Cleanup(func() { renewPoll = prev })
 	renewPoll = 5 * time.Millisecond
 
-	start := time.Now()
+	// the wait polls until a read shows the connection: the long wait is ended by the read count, not the clock
 	reads := 0
+	proved, err := r.waitProof(func(context.Context) (connScan, error) {
+		if reads++; reads < 3 {
+			return connScan{}, nil
+		}
+		return seen, nil
+	}, "UKEY", "AISSUER", 100, time.Minute)
+	if !proved || err != nil || reads != 3 {
+		t.Errorf("poll: proved %v (%v) after %d reads", proved, err, reads)
+	}
+
+	// no read's deadline runs past the wait, which began before the first read did, and no poll moves it later
+	const short = 50 * time.Millisecond
+	reads = 0
+	var first time.Time
 	_, _ = r.waitProof(func(ctx context.Context) (connScan, error) {
 		reads++
-		if dl, ok := ctx.Deadline(); !ok || dl.After(start.Add(100*time.Millisecond)) {
-			t.Errorf("a read may run past the wait: %v %v", dl.Sub(start), ok)
+		now := time.Now()
+		dl, ok := ctx.Deadline()
+		if reads == 1 {
+			first = dl
+			if !ok || dl.After(now.Add(short)) {
+				t.Errorf("a read may run past the wait: %v %v", dl.Sub(now), ok)
+			}
+		} else if !ok || dl.After(first) {
+			t.Errorf("read %d's deadline is %v after the first's: %v", reads, dl.Sub(first), ok)
 		}
 		return connScan{}, nil
-	}, "UKEY", "AISSUER", 100, 50*time.Millisecond)
-	if reads < 2 {
-		t.Errorf("%d reads, want a poll", reads)
+	}, "UKEY", "AISSUER", 100, short)
+	if reads < 1 {
+		t.Error("no read within the wait")
 	}
 
 	// a read that returns the connection after the deadline
@@ -1221,7 +1242,8 @@ func TestEndpointRenewWaitBounds(t *testing.T) {
 		t.Error("proof seen after the deadline was accepted")
 	}
 
-	reads, start = 0, time.Now()
+	reads = 0
+	start := time.Now()
 	ok, _ := r.waitProof(func(ctx context.Context) (connScan, error) {
 		reads++
 		if dl, ok := ctx.Deadline(); !ok || dl.Before(start.Add(applyDeadline)) || dl.After(start.Add(applyDeadline+time.Second)) {

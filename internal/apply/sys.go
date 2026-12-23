@@ -53,6 +53,8 @@ const (
 	pingSettle = 300 * time.Millisecond
 	// pingTotal is the longest the ping waits for the rest of a cluster that has not all replied yet.
 	pingTotal = 3 * time.Second
+	// pingFlush is the longest the ping's flush takes, as nats.Conn.Flush.
+	pingFlush = 10 * time.Second
 	ackWait   = 5 * time.Second // as lookupTimeout and pushTimeout: a loaded resolver can take longer than 2 s (#1522)
 
 	lookupTimeout = 5 * time.Second
@@ -319,6 +321,8 @@ func foldInfo(out map[string]Applied, account string, data []byte) error {
 // Servers pings the system account and collects the replies: it waits up to pingFirst for the first one and then
 // until pingSettle passes without a new one. If the set is still not complete (see ServerSet.Complete) it keeps
 // listening until pingTotal has passed since the ping, so a slow server is not left out of the expected set.
+// The flush and the reads end when ctx does: a set that is complete by then is returned, and any other comes with
+// ctx's error.
 func (n NATS) Servers(ctx context.Context) (ServerSet, error) {
 	var set ServerSet
 	inbox := n.Conn.NewRespInbox()
@@ -330,15 +334,29 @@ func (n NATS) Servers(ctx context.Context) (ServerSet, error) {
 	if err := n.Conn.PublishMsg(&nats.Msg{Subject: pingSubject, Reply: inbox}); err != nil {
 		return set, err
 	}
-	if err := n.Conn.Flush(); err != nil {
+	fctx, fcancel := context.WithTimeout(ctx, pingFlush) // FlushWithContext needs a deadline, and ctx may have none
+	defer fcancel()
+	if err := n.Conn.FlushWithContext(fctx); err != nil {
 		return set, err
 	}
 	start := time.Now()
 	seen := map[string]bool{}
 	wait := pingFirst
-	for ctx.Err() == nil {
-		msg, err := sub.NextMsg(wait)
+	for {
+		if err := ctx.Err(); err != nil {
+			if set.Complete(n.Inventory) {
+				break
+			}
+			sort.Strings(set.Names)
+			return set, err
+		}
+		rctx, rcancel := context.WithTimeout(ctx, wait)
+		msg, err := sub.NextMsgWithContext(rctx)
+		rcancel()
 		if err != nil {
+			if ctx.Err() != nil {
+				continue // cut short, not quiet: decided above
+			}
 			// quiet for the settle window: done when complete, or when the total wait is used up.
 			left := pingTotal - time.Since(start)
 			if set.Complete(n.Inventory) || set.Gateways || set.ClusterConflict || left <= 0 || len(set.Names) == 0 {
