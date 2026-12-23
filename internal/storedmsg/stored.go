@@ -47,8 +47,14 @@ func (r StoredReader) History(ctx context.Context, key string) ([]StoredEntry, e
 	if err != nil {
 		return nil, err
 	}
+	return r.HistoryTo(ctx, last)
+}
+
+// HistoryTo is the History of last's key up to last, which Newest gave.
+func (r StoredReader) HistoryTo(ctx context.Context, last StoredEntry) ([]StoredEntry, error) {
+	key := last.Key
 	var all []StoredEntry
-	for next := uint64(1); next <= last.Revision; {
+	for next := uint64(1); next < last.Revision; {
 		e, err := r.get(ctx, key, map[string]any{"seq": next, "next_by_subj": r.subject(key)})
 		if errors.Is(err, jetstream.ErrKeyNotFound) {
 			break
@@ -59,13 +65,13 @@ func (r StoredReader) History(ctx context.Context, key string) ([]StoredEntry, e
 		if e.Revision < next {
 			return nil, errors.New("mash: the server gave an older message than the one asked for")
 		}
-		if e.Revision > last.Revision {
+		if e.Revision >= last.Revision {
 			break
 		}
 		all = append(all, e)
 		next = e.Revision + 1
 	}
-	return all, nil
+	return append(all, last), nil
 }
 
 func (r StoredReader) subject(key string) string { return "$KV." + r.Bucket + "." + key }

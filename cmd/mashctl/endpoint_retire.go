@@ -97,17 +97,12 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 		return retireResult{}, failErr(err)
 	}
 	defer closeAdmin()
-	recs, bad, err := adm.List(ctx)
-	if err != nil {
+	rec, _, err := adm.Record(ctx, addr) // this one alone: other entries, however many, do not hold a removal up
+	damaged := errors.Is(err, admin.ErrDamaged)
+	if err != nil && !damaged {
 		return retireResult{}, fail("%v; %s", err, ctl.NotRevoked)
 	}
-	for _, b := range bad {
-		b.Warn(stderr, "mashctl")
-	}
-	var user string
-	if r, ok := findRecord(recs, addr); ok {
-		user = r.User
-	}
+	user := rec.User
 	notFound := cliframe.Failf("no endpoint %s", name).WithHint("mashctl endpoint list")
 	cleanup := false // the server holds the leftovers of an interrupted removal that this run finishes
 	if user == "" {
@@ -119,10 +114,8 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 		}
 		// A damaged record hides the key that a removal has to revoke. Only for an address whose removal was finished
 		// is there none left, and the entry is what this run cleans up.
-		if state != store.RetiredFinal {
-			if derr := damagedIn(bad, addr); derr != nil {
-				return retireResult{}, derr
-			}
+		if damaged && state != store.RetiredFinal {
+			return retireResult{}, damagedRecord(addr)
 		}
 		if state == "" {
 			return retireResult{}, notFound

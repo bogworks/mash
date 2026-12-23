@@ -257,7 +257,7 @@ A `mashctl` before 0.6.6 signed none of this. The script `signrecords` signs wha
 - a public key you give: `-key ADDRESS=KEY`;
 - the credential of a connected session, as the server reports it.
 
-A credential counts only if a key that `mashctl` holds signed it, it names that endpoint, and it is not cancelled. An endpoint that no source names is listed and not signed: start its session, or give its credentials file, and run the script again. Where a record names another key than its credential, or two sources disagree, the script stops and names both keys. It takes the note, role, host, labels, description and capabilities as they stand; nothing confirms them, so look at them with `mashctl endpoint show`.
+A credential counts only if a key that `mashctl` holds signed it, it names that endpoint, and it is not cancelled. An endpoint that no source names is listed and not signed: start its session, or give its credentials file, and run the script again. Where a record names another key than its credential, or two sources disagree, the script stops and names both keys. It takes the note, role, host, labels, description and capabilities as they stand; nothing confirms them, so look at them with `mashctl endpoint show`. A run may take 5 minutes. When the script says that the time ran out, give it more, such as `-timeout 30m`.
 
 **A damaged record.** `mash status` and `mashctl doctor` name an endpoint whose record is damaged, and `mashctl` changes nothing on it. To write a new one:
 

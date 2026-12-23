@@ -7,11 +7,13 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/nats-io/nkeys"
 
 	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/store"
 	"github.com/bogworks/mash/internal/storedmsg"
 )
@@ -140,4 +142,42 @@ func (a *Admin) entryKeys(ctx context.Context, bucket string) ([]string, error) 
 	}
 	slices.Sort(keys)
 	return keys, nil
+}
+
+// readConcurrency bounds the requests in flight when a whole bucket is read. An endpoint can add keys, so one request
+// after the other could take longer than a command has.
+const readConcurrency = 64
+
+// readEach calls read for every key, up to readConcurrency at a time, and gives the answers in the order of keys.
+func readEach[T any](ctx context.Context, keys []string, read func(context.Context, string) (T, error)) ([]T, []error) {
+	out, errs := make([]T, len(keys)), make([]error, len(keys))
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, readConcurrency)
+	for i, k := range keys {
+		sem <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-sem }()
+			out[i], errs[i] = read(ctx, k)
+		})
+	}
+	wg.Wait()
+	return out, errs
+}
+
+// Record is the directory record of addr, and whether it has one. An entry that is no record is a *DamagedError. It reads
+// that one entry, so what else the directory holds does not matter.
+func (a *Admin) Record(ctx context.Context, addr sap.Address) (rec store.Record, found bool, err error) {
+	if _, err := a.dir(ctx); err != nil {
+		return store.Record{}, false, err
+	}
+	r, err := a.readRecord(ctx, addr.Flat())
+	switch {
+	case errors.Is(err, jetstream.ErrKeyNotFound):
+		return store.Record{}, false, nil
+	case err != nil && !errors.Is(err, ErrDamaged):
+		return store.Record{}, false, wordUnavailable(fmt.Errorf("directory %s: %w", addr.Flat(), err))
+	case err != nil:
+		return store.Record{}, false, err
+	}
+	return r.Record, true, nil
 }

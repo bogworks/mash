@@ -163,7 +163,7 @@ func (a *Admin) signedIssued(ctx context.Context, key string) (rec *store.Issued
 	}
 	newest = last.Revision
 	if last.Err != nil {
-		all, err := r.History(ctx, key)
+		all, err := r.HistoryTo(ctx, last)
 		if err != nil {
 			return nil, 0, 0, fmt.Errorf("mash: issue record %s: %w", key, err)
 		}
@@ -244,16 +244,22 @@ func (a *Admin) IssuedUnsigned(ctx context.Context) (recs []store.Issued, unsign
 		return nil, 0, true, fmt.Errorf("mash: issue record bucket: %w", err)
 	}
 	recs = make([]store.Issued, 0, len(keys))
-	for _, k := range keys {
+	read, errs := readEach(ctx, keys, func(ctx context.Context, k string) (*store.Issued, error) {
 		r, found, err := a.signedRecord(ctx, k)
-		if err != nil {
-			return nil, 0, true, err
+		if err != nil || !found {
+			return nil, err
 		}
-		if !found {
+		return &r, nil
+	})
+	for i, r := range read {
+		switch {
+		case errs[i] != nil:
+			return nil, 0, true, errs[i]
+		case r == nil:
 			unsigned++
-			continue
+		default:
+			recs = append(recs, *r)
 		}
-		recs = append(recs, r)
 	}
 	return recs, unsigned, true, nil
 }

@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -152,5 +154,57 @@ func TestDeprovisionWithoutARevokerOnAFullList(t *testing.T) {
 	}
 	if _, ok := h.record(ad("n")); !ok {
 		t.Error("the directory record is gone")
+	}
+}
+
+// A removal reads the entries of its own endpoint and of no other: an endpoint can add as many as it likes.
+func TestEndpointDeleteReadsItsOwnEntriesOnly(t *testing.T) {
+	ctx := context.Background()
+	w := newConfWorld(t, true)
+	w.do("endpoint", "create", "acme.demo.box")
+	addr, err := sap.ParseAddress("acme.demo.box")
+	if err != nil {
+		t.Fatal(err)
+	}
+	user, _, err := w.adm.UserOf(ctx, addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 20 {
+		for _, b := range []string{store.DirectoryBucket, store.RetiredBucket, store.IssuedBucket} {
+			if _, err := w.js.Publish(ctx, fmt.Sprintf("$KV.%s.acme_demo_z%d", b, i), []byte("{}")); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	var mu sync.Mutex
+	own, others := 0, []string{}
+	for _, subj := range []string{"$JS.API.DIRECT.GET.>", "$JS.API.STREAM.MSG.GET.*"} {
+		if _, err := w.js.Conn().Subscribe(subj, func(m *nats.Msg) {
+			mu.Lock()
+			defer mu.Unlock()
+			ask := m.Subject + " " + string(m.Data)
+			switch {
+			case !strings.Contains(ask, "$KV."):
+			case strings.Contains(ask, "."+addr.Flat()) || strings.Contains(ask, "."+user):
+				own++
+			default:
+				others = append(others, ask)
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.js.Conn().Flush(); err != nil {
+		t.Fatal(err)
+	}
+	w.do("endpoint", "delete", "acme.demo.box", "--yes")
+	if err := w.js.Conn().Flush(); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if own == 0 || len(others) > 0 {
+		t.Errorf("%d reads of its own entries, and of others: %q", own, others)
 	}
 }

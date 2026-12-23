@@ -218,10 +218,14 @@ func notFound(a sap.Address) error {
 func damagedIn(bad []admin.BadRecord, a sap.Address) error {
 	for _, b := range bad {
 		if b.Key == a.Flat() {
-			return cliframe.Failf("the directory record of %s is damaged; nothing was changed", a)
+			return damagedRecord(a)
 		}
 	}
 	return nil
+}
+
+func damagedRecord(a sap.Address) error {
+	return cliframe.Failf("the directory record of %s is damaged; nothing was changed", a)
 }
 
 // loadRecord is the directory record of a, with the warnings of the records that could not be read.
