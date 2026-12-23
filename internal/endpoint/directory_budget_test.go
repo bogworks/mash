@@ -39,13 +39,7 @@ func TestDirectoryWriteBudget(t *testing.T) {
 	for i := 0; i < budgetEndpoints; i++ {
 		eps[i], _ = f.run(t, fmt.Sprintf("n%02d", i))
 	}
-	for i := 0; i < budgetEndpoints; i++ {
-		ep := eps[i]
-		waitFor(t, fmt.Sprintf("endpoint %d to load the directory", i), 30*time.Second, func() bool { return len(ep.Who()) == budgetRecords })
-	}
-	// enough polls after the loads that no first load is still to come
-	s := d.state.Load()
-	waitFor(t, "the endpoints to settle", 30*time.Second, func() bool { return d.state.Load() >= s+2*budgetEndpoints })
+	waitLoaded(t, d)
 	g0 := d.gets.Load()
 
 	f.add(t, "new")
@@ -54,7 +48,7 @@ func TestDirectoryWriteBudget(t *testing.T) {
 		waitFor(t, fmt.Sprintf("endpoint %d to see the new record", i), 30*time.Second, func() bool { return hasName(ep.Who(), "new") })
 	}
 	// a few more polls, so a second reload for the same write would be counted too
-	s = d.state.Load()
+	s := d.state.Load()
 	waitFor(t, "polls after the write", 30*time.Second, func() bool { return d.state.Load() >= s+2*budgetEndpoints })
 
 	gets := d.gets.Load() - g0
@@ -68,8 +62,24 @@ func TestDirectoryWriteBudget(t *testing.T) {
 	t.Logf("direct gets for one write in a directory of %d: %d across %d endpoints", budgetRecords, gets, budgetEndpoints)
 }
 
+// waitLoaded waits until every endpoint has made both of its full loads, one when it opens and one at its first poll.
+// The first poll can come late on a busy machine, whatever the others have polled by then, so the wait is for the gets of
+// all these loads: a load still to come would be counted as the cost of the write.
+func waitLoaded(t *testing.T, d *dirTraffic) {
+	t.Helper()
+	waitFor(t, "every endpoint to have loaded the directory twice", 30*time.Second, func() bool {
+		return d.gets.Load() >= 2*budgetRecords*budgetEndpoints
+	})
+	// Provisioning adds a few gets of its own, so the last of the loads may still be running: wait for polls without a get.
+	for quiet := false; !quiet; {
+		polls, gets := d.state.Load(), d.gets.Load()
+		waitFor(t, "the endpoints to settle", 30*time.Second, func() bool { return d.state.Load() >= polls+2*budgetEndpoints })
+		quiet = d.gets.Load() == gets
+	}
+}
+
 // budgetRun starts budgetEndpoints running endpoints on a directory of budgetRecords records and waits until each has
-// loaded it and the polling has settled. It returns the endpoints, the traffic counter and the admin's KV handle.
+// loaded it, at its opening and at its first poll. It returns the endpoints, the traffic counter and the admin's KV handle.
 func budgetRun(t *testing.T) ([]*Endpoint, *dirTraffic, jetstream.KeyValue) {
 	t.Helper()
 	setPoll(t, budgetPoll, time.Hour)
@@ -80,11 +90,7 @@ func budgetRun(t *testing.T) ([]*Endpoint, *dirTraffic, jetstream.KeyValue) {
 	for i := range eps {
 		eps[i], _ = f.run(t, fmt.Sprintf("n%02d", i))
 	}
-	for i, ep := range eps {
-		waitFor(t, fmt.Sprintf("endpoint %d to load the directory", i), 30*time.Second, func() bool { return len(ep.Who()) == budgetRecords })
-	}
-	s := d.state.Load()
-	waitFor(t, "the endpoints to settle", 30*time.Second, func() bool { return d.state.Load() >= s+2*budgetEndpoints })
+	waitLoaded(t, d)
 	js, err := jetstream.New(f.e.Conn(t, f.e.AdminCreds))
 	if err != nil {
 		t.Fatal(err)
