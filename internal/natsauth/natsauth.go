@@ -16,9 +16,10 @@ import (
 	"net"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 
@@ -116,34 +117,42 @@ func UserCredentialBytes(creds []byte) nats.Option {
 	return nats.UserJWT(jwtFor("", read), sigFor("", read))
 }
 
-// RefusalOverSilence is for a connection to a list of servers. The client tries them in random order and returns the
-// error of the last one only, so a refusal is lost when a server that is down is tried after the one that refused. The
-// option is creds (UserCredentials or UserCredentialBytes), and remembers that a server asked for them. The function is
-// called with the connect error: when a server of the list asked for the credentials and the error is that of one that
-// did not answer, it returns the refusal instead.
-func RefusalOverSilence(url string, creds nats.Option) (nats.Option, func(error) error) {
-	var asked atomic.Bool
-	opt := func(o *nats.Options) error {
-		if err := creds(o); err != nil {
-			return err
-		}
-		userJWT := o.UserJWT
-		o.UserJWT = func() (string, error) { // called for a server that has answered, never for one that is down
-			asked.Store(true)
-			return userJWT()
-		}
-		return nil
+// Connect is nats.Connect for a list of servers of which some may be down. The client tries them in random order and
+// returns the error of the last one only, so what a server answered (a refusal, a certificate problem) is lost when one
+// that is down is tried after it. When the list fails with the error of a server that did not answer, each server is
+// therefore tried once more by itself, all at the same time, and the first answer in the order of the list is returned: a
+// connection, or the error of a server that did answer. When none answers, the client's own error stands.
+func Connect(url string, opts ...nats.Option) (*nats.Conn, error) {
+	nc, err := nats.Connect(url, opts...)
+	if err == nil || !Unreachable(err) {
+		return nc, err
 	}
-	return opt, func(err error) error {
-		if asked.Load() && strings.Contains(url, ",") && Unreachable(err) {
-			return errRefusal
+	var servers []string
+	for _, s := range strings.Split(url, ",") { // as the client splits it
+		if s = strings.TrimSpace(s); s != "" {
+			servers = append(servers, s)
 		}
-		return err
 	}
+	if len(servers) < 2 {
+		return nil, err
+	}
+	conns, errs := make([]*nats.Conn, len(servers)), make([]error, len(servers))
+	var wg sync.WaitGroup
+	for i, s := range servers {
+		wg.Go(func() { conns[i], errs[i] = nats.Connect(s, opts...) })
+	}
+	wg.Wait()
+	answer := slices.IndexFunc(errs, func(e error) bool { return !Unreachable(e) }) // nil, a connection, is an answer too
+	for i, c := range conns {
+		if c != nil && i != answer {
+			c.Close()
+		}
+	}
+	if answer < 0 {
+		return nil, err
+	}
+	return conns[answer], errs[answer]
 }
-
-// errRefusal is a refusal in the words the client uses when the server that refused is the last one tried.
-var errRefusal = errors.New("nats: Authorization Violation")
 
 // TLSOptions are the client options for mash's TLS settings: ca is a PEM file of root CAs that replaces the system
 // roots, and cert and key are a PEM client certificate and its key. An empty setting adds nothing.

@@ -54,12 +54,10 @@ func connectSys(cfg config.Config, flagVal string, env func(string) string) (*na
 	if err != nil {
 		return nil, err // it names no userinfo
 	}
-	creds, refusal := natsauth.RefusalOverSilence(cfg.URL, natsauth.UserCredentialBytes(raw))
 	opts := append(append(natsauth.TLSOptions(cfg.TLSCA, cfg.TLSCert, cfg.TLSKey), tlsReq...),
-		creds, nats.Name("mashctl-sys"), nats.Timeout(connectTimeout), nats.MaxReconnects(0))
-	nc, err := nats.Connect(cfg.URL, opts...)
+		natsauth.UserCredentialBytes(raw), nats.Name("mashctl-sys"), nats.Timeout(connectTimeout), nats.MaxReconnects(0))
+	nc, err := natsauth.Connect(cfg.URL, opts...)
 	if err != nil {
-		err = refusal(err)
 		if se := natsauth.SilentServer(err, maskURL(cfg.URL)); se != nil {
 			return nil, se
 		}
