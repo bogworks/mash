@@ -250,6 +250,23 @@ type evParams struct {
 	HeartbeatMs int             `json:"heartbeatMs"`
 }
 
+// parseParams decodes the params of events/poll and events/stream. Absent params decode as null does: they name no
+// event. A value of the wrong type is an error, not its zero value: a cursor read as null would skip mail (#2497).
+func parseParams(raw json.RawMessage) (evParams, error) {
+	var p evParams
+	if len(raw) == 0 {
+		return p, nil
+	}
+	if err := json.Unmarshal(raw, &p); err != nil {
+		var te *json.UnmarshalTypeError
+		if errors.As(err, &te) && te.Field != "" {
+			return p, fmt.Errorf("parameter %q has the wrong type", te.Field)
+		}
+		return p, errors.New("params must be an object")
+	}
+	return p, nil
+}
+
 // handleEvents serves the events methods; it reports whether it took the request.
 func (s *Server) handleEvents(ctx context.Context, req request) bool {
 	switch req.Method {
@@ -264,8 +281,11 @@ func (s *Server) handleEvents(ctx context.Context, req request) bool {
 	case "events/list":
 		_ = s.result(req.ID, eventsList())
 	case "events/poll", "events/stream":
-		var p evParams
-		_ = json.Unmarshal(req.Params, &p)
+		p, err := parseParams(req.Params)
+		if err != nil {
+			_ = s.fail(req.ID, codeInvalid, err.Error())
+			return true
+		}
 		a, src, cur, ok := s.validate(req, p)
 		if !ok {
 			return true
