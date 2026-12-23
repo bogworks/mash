@@ -298,7 +298,7 @@ func downLast(server string) []string {
 func TestServerRefusedWithAnotherDown(t *testing.T) {
 	h := newFleetEnv(t)
 	foreign := filepath.Join(t.TempDir(), "foreign.creds")
-	writeForeignCreds(t, foreign)
+	writeForeignCreds(t, foreign, h.accountPub())
 	raw, err := os.ReadFile(foreign)
 	if err != nil {
 		t.Fatal(err)
