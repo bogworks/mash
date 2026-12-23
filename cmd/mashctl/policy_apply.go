@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/bogworks/mash/internal/apply"
 	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/ctlkeys"
@@ -212,7 +213,7 @@ func runPolicyApply(args []string, g cliframe.Global, env func(string) string, l
 		return code
 	}
 	v := &applyView{file: file, clean: echo.Path(config.Clean(file)), jsonOut: jsonOut, was: ap.inForceGen, next: ap.next, loc: ap.loc, block: block,
-		expect: expect, warnings: ap.warnings, unchanged: !ap.different, keyFile: operatorKeyFile(cfg, env), stdout: stdout, stderr: stderr}
+		expect: expect, warnings: ap.warnings, unchanged: !ap.different, keyFile: operatorKeyFile(cfg, env), global: g, dry: dry, stdout: stdout, stderr: stderr}
 
 	// A run that finishes a pending generation does not stop on the cutoff again (REQ-008): the stop was met when the
 	// generation was made. When the pending one is another file's, the engine refuses it below.
@@ -261,6 +262,8 @@ type applyView struct {
 	next        listset.ListSet // the file as lowered, for the hints
 	loc         *entryLocator   // where the file entries are, for the hints
 	keyFile     string          // the operator key file, for the repair hint
+	global      cliframe.Global // the global flags given, for the repair hint
+	dry         bool            // --dry-run was given
 	stdout      io.Writer
 	stderr      io.Writer
 }
@@ -309,6 +312,26 @@ func (v *applyView) applyCmd() string {
 		cmd += " --expect-generation " + strconv.FormatUint(*v.expect, 10)
 	}
 	return cmd
+}
+
+// againUnits is this command again with every flag the person gave (runAgain).
+func (v *applyView) againUnits() []string {
+	words := []string{"mashctl policy apply"}
+	if v.finish {
+		words = append(words, "--finish")
+	} else {
+		words = append(words, againWord(v.file, "FILE"))
+	}
+	if v.block {
+		words = append(words, "--block-recent-senders")
+	}
+	if v.expect != nil {
+		words = append(words, "--expect-generation "+strconv.FormatUint(*v.expect, 10))
+	}
+	if v.dry {
+		words = append(words, "--dry-run")
+	}
+	return runAgain(v.global, v.jsonOut, words...)
 }
 
 // cutStop is REQ-008: the file would stop mail that flowed in the last 7 days; nothing was pushed.
@@ -483,6 +506,8 @@ func (v *applyView) outcome(st policyapply.Status, aerr error, ap *applyRun, exp
 		return v.partial(st)
 	case errors.As(aerr, &rf):
 		return v.refusals(rf.List, st)
+	case errors.Is(aerr, apply.ErrIssuerNotAccepted): // the issuer check: nothing was pushed
+		return issuerRefused("apply failed: "+config.Clean(aerr.Error()), v.keyFile, v.againUnits(), v.jsonOut, v.stdout, v.stderr)
 	case aerr != nil:
 		return cliframe.Report(v.stdout, v.stderr, cliframe.Failf("apply failed: %s", config.Clean(aerr.Error())), v.jsonOut)
 	}
@@ -696,7 +721,7 @@ func runPolicyFinish(dry bool, g cliframe.Global, env func(string) string, looku
 			fmt.Fprint(stdout, policydoc.RenderPlan(policydoc.DiffPlan{Plan: p, SizeLimits: policydoc.SizeLimitsDefault}))
 		}
 	}})
-	v := &applyView{jsonOut: jsonOut, finish: true, warnings: []string{}, keyFile: operatorKeyFile(cfg, env), stdout: stdout, stderr: stderr}
+	v := &applyView{jsonOut: jsonOut, finish: true, warnings: []string{}, keyFile: operatorKeyFile(cfg, env), global: g, dry: dry, stdout: stdout, stderr: stderr}
 	if st.Generation > 0 {
 		// The engine finishes the pending generation as the successor of the one in force (it expects Generation-1).
 		v.was = st.Generation - 1

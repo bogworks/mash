@@ -11,6 +11,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/bogworks/mash/internal/apply"
 	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/ctlkeys"
@@ -121,4 +122,116 @@ func rejectedRepair(keyFile string) string {
 		head = "replace the key in\n  " + keyFile
 	}
 	return head + "\n  with the operator key, then run the same command again"
+}
+
+// runAgain is the command the person ran, as units that are not split over lines: words are the command and its own
+// arguments, and the global flags the person gave follow. A value that must not be shown is a placeholder.
+func runAgain(g cliframe.Global, jsonOut bool, words ...string) []string {
+	add := func(flag, value, placeholder string) {
+		words = append(words, flagWord(flag, value, placeholder))
+	}
+	if g.Set["--config-dir"] {
+		add("--config-dir", g.ConfigDir, "PATH")
+	}
+	for _, s := range g.Servers {
+		if strings.Contains(s, "@") { // a user, and maybe a password, before the host
+			s = ""
+		}
+		add("--server", s, "URL")
+	}
+	if g.Set["--creds"] {
+		add("--creds", g.Creds, "PATH")
+	}
+	if g.Set["--ca"] {
+		add("--ca", g.CA, "PATH")
+	}
+	if g.Set["--endpoint"] {
+		add("--endpoint", g.Endpoint, "ADDRESS")
+	}
+	if g.Detail {
+		words = append(words, cliframe.DetailFlag)
+	}
+	if jsonOut {
+		words = append(words, "--json")
+	}
+	if g.Set["--no-color"] {
+		words = append(words, "--no-color")
+	}
+	return words
+}
+
+// flagWord is flag and its value as one unit of the command. A value that begins with a dash is joined with "=": the
+// parser takes it in no other form.
+func flagWord(flag, value, placeholder string) string {
+	sep := " "
+	if strings.HasPrefix(value, "-") {
+		sep = "="
+	}
+	return flag + sep + againWord(value, placeholder)
+}
+
+// againWord is value as one word of a shell command, or placeholder when it is empty or must not be shown.
+func againWord(value, placeholder string) string {
+	v := config.Escape(value) // not cut: the command is run again as printed
+	if v == "" || echo.Path(v) != v {
+		return placeholder
+	}
+	return shellQuote(v)
+}
+
+// commandLines lays units out as a command in lines of 80 columns, each but the last ending in a backslash.
+func commandLines(units []string) string {
+	line, out := " ", ""
+	for _, u := range units {
+		if line != " " && utf8.RuneCountInString(line+" "+u+" \\") > cliframe.FoldWidth {
+			out += line + " \\\n"
+			line = "   "
+		}
+		line += " " + u
+	}
+	return out + line
+}
+
+// issuerRefused prints mashctl's refusal of an account record whose issuer it does not accept
+// (apply.ErrIssuerNotAccepted), made before anything was pushed: msg, and the repair with the command to run again.
+func issuerRefused(msg, keyFile string, again []string, jsonOut bool, stdout, stderr io.Writer) int {
+	hint := rejectedRepair(keyFile) + ":\n" + commandLines(again)
+	if jsonOut {
+		hint = strings.ReplaceAll(rejectedRepair(keyFile), "\n  ", " ") + ": " + strings.Join(again, " ")
+	}
+	return cliframe.Report(stdout, stderr, cliframe.Failf("%s", msg).WithWrap().WithHint(hint), jsonOut)
+}
+
+// issuerStop marks the error of a create that the issuer check stopped before anything was pushed.
+type issuerStop struct{ err error }
+
+func (e *issuerStop) Error() string { return e.err.Error() }
+func (e *issuerStop) Unwrap() error { return e.err }
+
+// markIssuerStop is shown, marked when cause is the issuer check's refusal.
+func markIssuerStop(cause, shown error) error {
+	if !errors.Is(cause, apply.ErrIssuerNotAccepted) {
+		return shown
+	}
+	return &issuerStop{shown}
+}
+
+// reportIssuerStop prints a marked create error with the repair. done is false for any other error.
+func reportIssuerStop(err error, in *epInput, g cliframe.Global, cfg config.Config, env func(string) string,
+	paths []string, stdout, stderr io.Writer) (code int, done bool) {
+	var stop *issuerStop
+	var ce *cliframe.Error
+	if !errors.As(err, &stop) || !errors.As(headlined(stop.err, paths...), &ce) {
+		return 0, false
+	}
+	words := []string{"mashctl endpoint create", in.addr.String()}
+	for _, f := range []string{"--out", "--public-key"} {
+		if v := in.values[f]; v != "" {
+			words = append(words, flagWord(f, v, "PATH"))
+		}
+	}
+	if in.flags["--dry-run"] {
+		words = append(words, "--dry-run")
+	}
+	return issuerRefused(ce.Msg, operatorKeyFile(cfg, env), runAgain(g, in.json, words...), in.json, stdout, stderr), true
 }
