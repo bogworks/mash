@@ -81,7 +81,7 @@ func (c *memCluster) AppliedAll(context.Context, string) (map[string]apply.Appli
 	return out, nil
 }
 
-func (c *memCluster) LookupAll(context.Context, string, int) ([]string, error) {
+func (c *memCluster) LookupAll(_ context.Context, _ string, expect int) ([]string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	var out []string
@@ -90,6 +90,9 @@ func (c *memCluster) LookupAll(context.Context, string, int) ([]string, error) {
 	}
 	if c.unknown != "" {
 		out = append(out, c.unknown)
+	}
+	if expect > 0 && len(out) > expect {
+		out = out[:expect] // as the transport: it stops once that many answered
 	}
 	return out, nil
 }
