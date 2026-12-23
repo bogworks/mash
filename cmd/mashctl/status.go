@@ -126,6 +126,9 @@ func serverStatus(cfg config.Config, server string) statusRow {
 			}
 			var ce *ctl.ConnectError
 			if !errors.As(err, &ce) {
+				if serverAddrErr(err) != nil { // it names the entry, which may be a piece of a password
+					return notOK(msg)
+				}
 				return own(msg)
 			}
 			if ce.Local != nil {

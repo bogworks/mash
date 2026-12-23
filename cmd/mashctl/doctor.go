@@ -333,6 +333,9 @@ func probeServer(cfg config.Config, server string) (why, kept string) {
 	tlsReq, _, err := natsauth.RequireTLS(server, cfg.SkipEncryption)
 	if err != nil {
 		why = oneLine(err.Error())
+		if serverAddrErr(err) != nil { // it names the entry, which may be a piece of a password
+			return why, ""
+		}
 		return why, why
 	}
 	return probe(cfg, server, tlsReq)

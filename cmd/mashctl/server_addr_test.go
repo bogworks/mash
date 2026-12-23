@@ -171,25 +171,28 @@ func TestServerAddressInitDryRun(t *testing.T) {
 // A password that is not percent-encoded and holds a comma cuts the list inside the password: no verb names a piece.
 func TestServerAddressNeverNamesAPieceOfAPassword(t *testing.T) {
 	for _, server := range []string{
-		"nats://alice:FAKE,PW@h.example.com:4222",
-		"tls://alice:FAKE,PW@h.example.com:4222",
-		"tls://alice:FAKE,nats://PW@h.example.com:4222",
-		"tls://alice:FAKE,PIECE:x,PW@h.example.com:4222",
-		"tls://alice:FAKE,foo://PIECE,PW@h.example.com:4222",
+		"nats://alice:FAKE,PW@h.invalid:4222",
+		"tls://alice:FAKE,PW@h.invalid:4222",
+		"tls://alice:FAKE,nats://PW@h.invalid:4222",
+		"tls://alice:FAKE,PIECE:x,PW@h.invalid:4222",
+		"tls://alice:FAKE,foo://PIECE,PW@h.invalid:4222",
 	} {
-		e := addrEnv(t, server)
-		for _, args := range [][]string{{"status"}, {"doctor"}, {"endpoint", "list"}, {"endpoint", "show", "alice.dev.x"}, {"endpoint", "create", "alice.dev.bob"}, {"endpoint", "reissue", "alice.dev.x"}, {"endpoint", "renew", "alice.dev.x"}, {"endpoint", "delete", "alice.dev.x", "--yes"}, {"endpoint", "set", "alice.dev.x", "role=writer"}, {"endpoint", "suspend", "alice.dev.x"}, {"limits", "apply"}} {
-			for _, js := range []bool{false, true} {
-				if js {
-					args = append(args, "--json")
-				}
-				out, errb, code := e.run(args...)
-				all := out + errb
-				if code != 1 || strings.Contains(all, "FAKE") || strings.Contains(all, "PIECE") || strings.Contains(all, "PW") {
-					t.Errorf("%s %v: exit %d\n%s", server, args, code, all)
-				}
-				if !strings.Contains(unfold(all), "percent-encode a password") {
-					t.Errorf("%s %v: does not say what to do\n%s", server, args, all)
+		for _, skip := range []string{"", "1"} {
+			e := addrEnv(t, server)
+			e.env["MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION"] = skip
+			for _, args := range [][]string{{"status"}, {"doctor"}, {"endpoint", "list"}, {"endpoint", "show", "alice.dev.x"}, {"endpoint", "create", "alice.dev.bob"}, {"endpoint", "reissue", "alice.dev.x"}, {"endpoint", "renew", "alice.dev.x"}, {"endpoint", "delete", "alice.dev.x", "--yes"}, {"endpoint", "set", "alice.dev.x", "role=writer"}, {"endpoint", "suspend", "alice.dev.x"}, {"limits", "apply"}} {
+				for _, js := range []bool{false, true} {
+					if js {
+						args = append(args, "--json")
+					}
+					out, errb, code := e.run(args...)
+					all := out + errb
+					if code != 1 || strings.Contains(all, "FAKE") || strings.Contains(all, "PIECE") || strings.Contains(all, "PW") {
+						t.Errorf("%s skip=%q %v: exit %d\n%s", server, skip, args, code, all)
+					}
+					if skip == "" && !strings.Contains(unfold(all), "percent-encode a password") {
+						t.Errorf("%s %v: does not say what to do\n%s", server, args, all)
+					}
 				}
 			}
 		}
