@@ -421,4 +421,7 @@ func TestEndpointReissueStoppedThenRenewedSaysSo(t *testing.T) {
 	if code != 0 || !strings.Contains(so, "no longer work") {
 		t.Errorf("rerun %d %q %q", code, so, se)
 	}
+	if now, _ := h.record(a); now.User != rec.User {
+		t.Errorf("the rerun rotated again: %s, want the staged key %s", now.User, rec.User)
+	}
 }

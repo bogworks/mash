@@ -1934,9 +1934,11 @@ func TestPinsNamePrevious(t *testing.T) {
 		t.Errorf("no pins: %v", err)
 	}
 	// only the line the launcher reads counts
-	for _, pins := range []string{" version=0.6.4\n", "version=0.6.4\r\n", "version=0.6.2\nversion=0.6.4\n"} {
-		if _, err := pinsNamePrevious(o, at(pins, skip)); err == nil {
-			t.Errorf("%q passed", pins)
+	// every checksum is there, so the version line is the only thing wrong
+	sums := strings.SplitN(pinsFor("0.6.4"), "\n", 2)[1]
+	for _, line := range []string{" version=0.6.4\n", "version=0.6.4\r\n", "version=0.6.2\nversion=0.6.4\n"} {
+		if _, err := pinsNamePrevious(o, at(line+sums, skip)); err == nil || !strings.Contains(err.Error(), "should name v0.6.4") {
+			t.Errorf("%q: %v", line, err)
 		}
 	}
 	// the right version with a checksum missing
