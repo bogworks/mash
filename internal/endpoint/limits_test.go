@@ -86,6 +86,7 @@ func TestInboxConsumerConfigOnTheServer(t *testing.T) {
 
 // An unacked message is redelivered without limit (MaxDeliver -1): well past a handful of times.
 func TestInboxConsumerRedeliversWithoutLimit(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, "a", "b")
 	ctx := context.Background()
 	js := adminJS(t, f)
@@ -124,6 +125,7 @@ func TestInboxConsumerRedeliversWithoutLimit(t *testing.T) {
 // No more than MaxAckPending (1000) messages are outstanding at once: with 1005 waiting and none acked, a pull for more
 // gets exactly 1000; acking one lets one more through.
 func TestInboxConsumerCapsOutstandingAt1000(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, "a")
 	ctx := context.Background()
 	js := adminJS(t, f)

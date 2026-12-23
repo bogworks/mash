@@ -26,9 +26,9 @@ import (
 
 var (
 	// ErrNoOperatorKey is returned by Operator when operator.nk is absent.
-	ErrNoOperatorKey = errors.New("mashctl: no operator key (operator.nk): it exists only for a server `mashctl init --local` stood up")
+	ErrNoOperatorKey = errors.New("mashctl: no operator key (operator.nk): on your own servers, add operator_key to your setup file and run mashctl init; a hosted account has none")
 	// ErrNoSystemKey is returned by System when system.nk is absent.
-	ErrNoSystemKey = errors.New("mashctl: no system account key (system.nk): it exists only for a server `mashctl init --local` stood up")
+	ErrNoSystemKey = errors.New("mashctl: no system account key (system.nk) in the key store")
 	// ErrNoAccountKey is returned by Account when the account identity key (account.nk) is absent.
 	ErrNoAccountKey = errors.New("mashctl: no account identity key (account.nk): run `mashctl init`")
 	// ErrNoSigningKey is returned by Signing when signing.nk is absent: the account has no separate signing key
