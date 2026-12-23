@@ -40,3 +40,19 @@ ADR 0264: the revocations of mash's own keys.
 * Good, because a write no longer restores a key's access.
 * Bad, because a revocation another tenant removed comes back while a server still holds an older copy.
 * Bad, because a policy write needs every server to answer the lookup.
+
+## Pros and Cons of the Options
+
+### Carry
+
+* Good, because every write of the account record follows one rule.
+* Bad, because a revocation removed on purpose can come back.
+
+### Leave them
+
+* Good, because mash puts nothing back that it does not manage.
+* Bad, because a key gets its access back through a policy write.
+
+## More Information
+
+Issue #2805.
