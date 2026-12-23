@@ -3,6 +3,8 @@ package main
 import (
 	"errors"
 	"fmt"
+	"github.com/bogworks/mash/internal/ctl"
+	"io/fs"
 	"time"
 
 	"github.com/nats-io/jwt/v2"
@@ -39,6 +41,10 @@ func connectSys(cfg config.Config, flagVal string, env func(string) string) (*na
 	// The same mode check as admin and endpoint credentials: a file other users can read is refused, before it is used.
 	raw, err := config.ReadCredsFile(credsPath)
 	if err != nil {
+		var pe *fs.PathError
+		if errors.As(err, &pe) {
+			return nil, &ctl.UnreadableCredsError{Path: config.Clean(pe.Path), Err: err}
+		}
 		return nil, fmt.Errorf("system account credentials: %v", err)
 	}
 	if err := natsauth.CheckCreds(credsPath, raw); err != nil {

@@ -517,11 +517,17 @@ func doInit(setupPath string, dry, jsonOut, detail bool, env func(string) string
 		if re := natsauth.RefusedServer(err); re != nil {
 			return serverFailNote(re, "; nothing was changed")
 		}
+		if fail := serverFailNote(err, "; nothing was changed"); fail != nil {
+			return fail
+		}
 		return cliframe.Failf("admin_creds: %v (nothing was changed)", err)
 	} else if w != "" {
 		warns = append(warns, w)
 	}
 	if _, err := askJetStream(cfg, cfg.URL, st.adminRaw, lim.DiskStorage); err != nil {
+		if fail := serverFailNote(err, "; nothing was changed"); fail != nil {
+			return fail
+		}
 		return cliframe.Failf("%v (nothing was changed)", err)
 	}
 	nc.Close()
@@ -1244,6 +1250,9 @@ func dialAdmin(cfg config.Config, url string, raw []byte) (*nats.Conn, error) {
 	c, err := nats.Connect(url, append(append(natsauth.TLSOptions(cfg.TLSCA, cfg.TLSCert, cfg.TLSKey), tlsReq...),
 		natsauth.UserCredentialBytes(raw), nats.Name("mashctl-init-admin"), nats.Timeout(connectTimeout), nats.MaxReconnects(0))...)
 	if err != nil {
+		if se := natsauth.SilentServer(err, maskURL(url)); se != nil {
+			return nil, se
+		}
 		return nil, natsauth.TLSHint(err)
 	}
 	return c, nil

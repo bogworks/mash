@@ -97,12 +97,15 @@ func TestLockWritesTheFileItLocked(t *testing.T) {
 		name          string
 		apply         bool
 		content, want string // of the locked file
+		target        string // what the symlink's target holds, before and after
 	}{
-		{"lock", false, applyHolder, ""},
-		{"apply lock", true, applyHolder, applyHolder},
+		{"lock", false, applyHolder, "", applyHolder},
+		{"apply lock", true, applyHolder, applyHolder, applyHolder},
 		// The symlink's target holds the name: it says nothing about the file that is locked.
-		{"lock, other bytes", false, other, other},
-		{"apply lock, other bytes", true, other, other},
+		{"lock, other bytes", false, other, other, applyHolder},
+		{"apply lock, other bytes", true, other, other, applyHolder},
+		// Only the locked file gets the name: a write through the path shows in one file or the other.
+		{"apply lock, empty", true, "", applyHolder, other},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -116,7 +119,7 @@ func TestLockWritesTheFileItLocked(t *testing.T) {
 			path := filepath.Join(dir, lockName)
 			locked := filepath.Join(dir, "locked")
 			target := filepath.Join(t.TempDir(), "target")
-			for p, content := range map[string]string{path: c.content, target: applyHolder} {
+			for p, content := range map[string]string{path: c.content, target: c.target} {
 				if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
 					t.Fatal(err)
 				}
@@ -139,7 +142,7 @@ func TestLockWritesTheFileItLocked(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer unlock()
-			for p, want := range map[string]string{target: applyHolder, locked: c.want} {
+			for p, want := range map[string]string{target: c.target, locked: c.want} {
 				got, err := os.ReadFile(p)
 				if err != nil {
 					t.Fatal(err)
