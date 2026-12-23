@@ -227,7 +227,8 @@ func TestWorkflows_goCacheStepsCallCIGoCaches(t *testing.T) {
 
 // The two Linux test jobs (test, test-eph) run their steps through the local action .github/actions/go-test, so the
 // race warm-up step lives in that action: the action runs ci-go-caches race, exactly as pinned, before its setup-go step,
-// and each job checks out first (a local action is read from the checkout) and calls the action.
+// and each job checks out first (a local action is read from the checkout) and calls the action. Neither step has
+// an if or a continue-on-error: with one, the job would pass without the tests.
 func TestWorkflows_goCacheStepInTheSharedTestAction(t *testing.T) {
 	t.Parallel()
 	b, err := os.ReadFile("../../.github/actions/go-test/action.yml")
@@ -266,6 +267,11 @@ func TestWorkflows_goCacheStepInTheSharedTestAction(t *testing.T) {
 		}
 		if steps[1].With["forbidden-words"] != "${{ vars.MASH_FORBIDDEN_WORDS }}" {
 			t.Errorf("ci.yml/%s: the action must be given the forbidden words from vars: %v", jn, steps[1].With)
+		}
+		for _, st := range steps {
+			if st.If != "" || st.ContinueOnError != nil {
+				t.Errorf("%s: step %s has if/continue-on-error: %q %v", jn, st.Uses, st.If, st.ContinueOnError)
+			}
 		}
 	}
 }

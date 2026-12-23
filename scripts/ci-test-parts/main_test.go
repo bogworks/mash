@@ -1,0 +1,346 @@
+package main
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+// The fixture is a module with two packages. Each test writes its name, folder, build and flags (how) and temporary folder to
+// $FIXTURE_LOG, and $FIXTURE_MODE makes the package slow, whose tests run in parts, go wrong in one way.
+var fixture = map[string]string{
+	"go.mod":            "module fixture\n\ngo 1.27\n",
+	"slow/how_test.go":  "package slow\n" + how,
+	"other/how_test.go": "package other\n" + how,
+	"slow/a_test.go": `package slow
+
+import (
+	"fmt"
+	"os"
+	"os/signal"
+	"slices"
+	"syscall"
+	"testing"
+	"time"
+)
+
+func TestMain(m *testing.M) {
+	if !slices.Contains(os.Args, "-test.list") {
+		switch os.Getenv("FIXTURE_MODE") {
+		case "silent":
+			os.Exit(0)
+		case "stuck":
+			signal.Ignore(syscall.SIGQUIT)
+			time.Sleep(time.Hour)
+		}
+	}
+	os.Exit(m.Run())
+}
+
+func record(name string) {
+	f, err := os.OpenFile(os.Getenv("FIXTURE_LOG"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		panic(err)
+	}
+	defer f.Close()
+	dir, _ := os.Getwd()
+	fmt.Fprintf(f, "%s %s %s %s\n", name, dir, how(), os.TempDir())
+}
+
+func TestA(t *testing.T) { record(t.Name()) }
+func TestAB(t *testing.T) { record(t.Name()) }
+func TestGoesWrong(t *testing.T) {
+	record(t.Name())
+	switch os.Getenv("FIXTURE_MODE") {
+	case "fail":
+		t.Error("this test failed")
+	case "exit 0":
+		os.Exit(0)
+	case "exit 0 unseen":
+		syscall.Exit(0)
+	case "killed":
+		syscall.Kill(os.Getpid(), syscall.SIGKILL)
+	case "hang":
+		time.Sleep(time.Hour)
+	}
+}
+`,
+	"slow/b_test.go": `package slow
+
+import (
+	"fmt"
+	"testing"
+)
+
+func TestB(t *testing.T) { t.Run("sub", func(t *testing.T) { record(t.Name()) }) }
+func FuzzC(f *testing.F) {
+	f.Add("one")
+	f.Add("two")
+	f.Fuzz(func(t *testing.T, s string) { record(t.Name() + s) })
+}
+func Example_d() {
+	record("Example_d")
+	fmt.Println("d")
+	// Output: d
+}
+func BenchmarkE(b *testing.B) { record(b.Name()) }
+`,
+	"other/other_test.go": `package other
+
+import (
+	"os"
+	"testing"
+)
+
+func TestOther(t *testing.T) {
+	f, err := os.OpenFile(os.Getenv("FIXTURE_LOG"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	f.WriteString("TestOther - " + how() + " -\n")
+	if os.Getenv("FIXTURE_MODE") == "other fails" {
+		t.Error("the other package failed")
+	}
+}
+`,
+}
+
+// how, in the fixture, is how the test binary was built and called: -race, -tags and the flags other than -test.run.
+const how = `
+import (
+	"os"
+	"runtime/debug"
+	"slices"
+	"strings"
+)
+
+func how() string {
+	var h []string
+	bi, _ := debug.ReadBuildInfo()
+	for _, s := range bi.Settings {
+		if s.Key == "-race" || s.Key == "-tags" {
+			h = append(h, s.Key+"="+s.Value)
+		}
+	}
+	for _, a := range os.Args[1:] {
+		if !strings.HasPrefix(a, "-test.run=") {
+			h = append(h, a)
+		}
+	}
+	slices.Sort(h)
+	return strings.Join(h, ",")
+}
+`
+
+// newFixture writes the fixture, makes it the working directory and returns the path of its log.
+func newFixture(t *testing.T, mode string) string {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("the fixture uses Unix signals")
+	}
+	root := t.TempDir()
+	for name, body := range fixture {
+		write(t, filepath.Join(root, name), body)
+	}
+	log := filepath.Join(t.TempDir(), "log")
+	t.Chdir(root)
+	t.Setenv("GOWORK", "off")
+	t.Setenv("GOFLAGS", "")
+	t.Setenv("FIXTURE_LOG", log)
+	t.Setenv("FIXTURE_MODE", mode)
+	return log
+}
+
+func write(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// parts runs the command on the fixture and returns its exit status and output.
+func parts(timeout string) (int, string) {
+	var out bytes.Buffer
+	w := &lockedWriter{w: &out}
+	rc := run([]string{"-split", "./slow", "-parts", "3", "-timeout", timeout, "-tags", "some", "./..."}, w, w)
+	return rc, out.String()
+}
+
+// ran is the sorted lines of the log, each cut to its first n fields, and empties the log.
+func ran(t *testing.T, log string, n int) []string {
+	t.Helper()
+	b, err := os.ReadFile(log)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(log, 0); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, l := range lines(b) {
+		got = append(got, strings.Join(strings.Fields(l)[:n], " "))
+	}
+	slices.Sort(got)
+	return got
+}
+
+// The command runs what go test -count=1 -race ./... runs, each test once, in the same folder, built the same way and with the
+// same flags, and each part has a temporary folder of its own. A test added to the package runs without a change anywhere else.
+func TestRun_whatGoTestRuns(t *testing.T) {
+	log := newFixture(t, "")
+	for _, added := range []string{"", "TestAdded"} {
+		if added != "" {
+			write(t, "slow/c_test.go", "package slow\n\nimport \"testing\"\n\nfunc "+added+"(t *testing.T) { record(t.Name()) }\n")
+		}
+		if out, err := exec.Command("go", "test", "-count=1", "-race", "-tags", "some", "-timeout", "5m", "./...").CombinedOutput(); err != nil {
+			t.Fatalf("go test: %v\n%s", err, out)
+		}
+		want := ran(t, log, 3)
+		if len(want) < 8 || added != "" && !strings.Contains(strings.Join(want, "\n"), added) {
+			t.Fatalf("go test ran only %q", want)
+		}
+		rc, out := parts("5m")
+		if rc != 0 {
+			t.Fatalf("exit %d:\n%s", rc, out)
+		}
+		all, err := os.ReadFile(log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := ran(t, log, 3); !slices.Equal(got, want) {
+			t.Errorf("the parts ran\n%s\ngo test ran\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
+		tmps := map[string]bool{}
+		for _, l := range lines(all) {
+			if f := strings.Fields(l); f[3] != "-" {
+				tmps[f[3]] = true
+				if _, err := os.Stat(f[3]); err == nil {
+					t.Errorf("the temporary folder %s was left behind", f[3])
+				}
+			}
+		}
+		if len(tmps) != 3 {
+			t.Errorf("3 parts used the temporary folders %v", tmps)
+		}
+		for i := 1; i <= 3; i++ {
+			if want := fmt.Sprintf("ok  \tfixture/slow (part %d of 3, ", i); !strings.Contains(out, want) {
+				t.Errorf("the output lacks %q:\n%s", want, out)
+			}
+		}
+	}
+}
+
+// A part, or the other packages, that did not pass fails the command, whatever way it went wrong, and the output says how.
+func TestRun_failures(t *testing.T) {
+	old := grace
+	grace = time.Second
+	t.Cleanup(func() { grace = old })
+	for _, tc := range []struct{ mode, timeout, want string }{
+		{"fail", "5m", "this test failed"},
+		{"exit 0", "5m", "unexpected call to os.Exit(0) during test"},
+		{"exit 0 unseen", "5m", "without the PASS line"},
+		{"silent", "5m", "without the PASS line"},
+		{"killed", "5m", "signal: killed"},
+		{"hang", "3s", "test timed out after 3s"},
+		{"stuck", "3s", "killed, still running 1s after its timeout"},
+		{"other fails", "5m", "the other package failed"},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			newFixture(t, tc.mode)
+			rc, out := parts(tc.timeout)
+			if rc != 1 || !strings.Contains(out, tc.want) {
+				t.Errorf("exit %d, want 1 and an output with %q:\n%s", rc, tc.want, out)
+			}
+		})
+	}
+}
+
+// Parts that are not exactly the tests of the package fail the command before any test runs.
+func TestRun_refusesWrongParts(t *testing.T) {
+	t.Cleanup(func() { assign = roundRobin })
+	for _, tc := range []struct {
+		name, want string
+		assign     func([]string, int) [][]string
+	}{
+		{"one dropped", "Example_d is in 0 parts, want 1", func(all []string, n int) [][]string {
+			return roundRobin(slices.DeleteFunc(slices.Clone(all), func(s string) bool { return s == "Example_d" }), n)
+		}},
+		{"one twice", "TestA is in 2 parts, want 1", func(all []string, n int) [][]string {
+			p := roundRobin(all, n)
+			p[1] = append(p[1], "TestA")
+			return p
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			log := newFixture(t, "")
+			assign = tc.assign
+			rc, out := parts("5m")
+			if rc != 1 || !strings.Contains(out, tc.want) {
+				t.Errorf("exit %d, want 1 and an output with %q:\n%s", rc, tc.want, out)
+			}
+			if got := ran(t, log, 1); len(got) != 0 {
+				t.Errorf("tests ran all the same: %q", got)
+			}
+		})
+	}
+}
+
+func TestRun_refusesArguments(t *testing.T) {
+	newFixture(t, "")
+	for _, tc := range []struct {
+		args []string
+		rc   int
+		want string
+	}{
+		{[]string{"-split", "./slow", "-parts", "3", "-timeout", "5m"}, 2, "usage:"},
+		{[]string{"-parts", "3", "-timeout", "5m", "./..."}, 2, "usage:"},
+		{[]string{"-split", "./slow", "-parts", "0", "-timeout", "5m", "./..."}, 2, "usage:"},
+		{[]string{"-split", "./slow", "-parts", "3", "./..."}, 2, "usage:"},
+		{[]string{"-split", "./slow", "-parts", "99", "-timeout", "5m", "./..."}, 1, "too few for 99 parts"},
+		{[]string{"-split", "./slow", "-parts", "3", "-timeout", "5m", "./other"}, 1, "fixture/slow is not one of the packages"},
+		{[]string{"-split", "./...", "-parts", "3", "-timeout", "5m", "./..."}, 1, "is 2 packages, want 1"},
+		{[]string{"-split", "./none", "-parts", "3", "-timeout", "5m", "./..."}, 1, "go list ./none"},
+	} {
+		var out bytes.Buffer
+		if rc := run(tc.args, &out, &out); rc != tc.rc || !strings.Contains(out.String(), tc.want) {
+			t.Errorf("%q: exit %d, want %d and an output with %q:\n%s", tc.args, rc, tc.rc, tc.want, out.String())
+		}
+	}
+}
+
+func TestCheckParts(t *testing.T) {
+	all := []string{"TestA", "TestB", "ExampleC"}
+	for _, tc := range []struct {
+		name  string
+		parts [][]string
+		want  string
+	}{
+		{"exact", [][]string{{"TestB"}, {"TestA", "ExampleC"}}, ""},
+		{"missing", [][]string{{"TestB"}, {"TestA"}}, "ExampleC is in 0 parts, want 1"},
+		{"in two parts", [][]string{{"TestB"}, {"TestA", "ExampleC", "TestB"}}, "TestB is in 2 parts, want 1"},
+		{"unknown", [][]string{{"TestB"}, {"TestA", "ExampleC", "TestZ"}}, "TestZ is in a part and not a test of the package"},
+		{"none", nil, "TestA is in 0 parts, want 1"},
+	} {
+		got := ""
+		if err := checkParts(all, tc.parts); err != nil {
+			got = err.Error()
+		}
+		if (tc.want == "") != (got == "") || !strings.Contains(got, tc.want) {
+			t.Errorf("%s: error %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
