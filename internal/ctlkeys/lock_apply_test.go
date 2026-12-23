@@ -3,6 +3,7 @@ package ctlkeys
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -31,6 +32,60 @@ func TestLockSaysWhetherAnApplyHoldsIt(t *testing.T) {
 		if !errors.Is(err, ErrLocked) || errors.Is(err, ErrApplyRunning) != c.apply {
 			t.Errorf("%s: %v", c.name, err)
 		}
+	}
+}
+
+// The lock file may be a symlink: neither Lock nor LockApply changes what it points to, unless that is exactly the
+// name a policy apply left behind.
+func TestLockKeepsWhatItDidNotWrite(t *testing.T) {
+	const other = "not mashctl's\n"
+	for _, c := range []struct {
+		name          string
+		apply         bool
+		content, want string
+	}{
+		{"lock", false, other, other},
+		{"apply lock", true, other, other},
+		{"lock, the name and more", false, applyHolder + other, applyHolder + other},
+		{"lock, a left name", false, applyHolder, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.Chmod(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			a, err := Open(dir, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			target := filepath.Join(t.TempDir(), "target")
+			if err := os.WriteFile(target, []byte(c.content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, filepath.Join(dir, lockName)); err != nil {
+				t.Fatal(err)
+			}
+			lock := a.Lock
+			if c.apply {
+				lock = a.LockApply
+			}
+			unlock, err := lock(time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer unlock()
+			// Without a name in the file, a second writer is told only that the lock is held.
+			if _, err := a.Lock(10 * time.Millisecond); !errors.Is(err, ErrLocked) || errors.Is(err, ErrApplyRunning) {
+				t.Errorf("second Lock: %v", err)
+			}
+			got, err := os.ReadFile(target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != c.want {
+				t.Errorf("target = %q, want %q", got, c.want)
+			}
+		})
 	}
 }
 

@@ -27,15 +27,23 @@ func (applyRunning) Error() string        { return "a policy apply is running" }
 func (applyRunning) Is(target error) bool { return target == ErrLocked }
 
 // applyHolder is what LockApply leaves in the lock file while it holds it, so a command that is refused can say why.
+// The lock file may be a symlink, so these are the only bytes mashctl ever erases from it.
 const applyHolder = "policy apply\n"
 
 // LockApply is Lock for a policy apply: while it holds the lock, another Lock that gives up returns ErrApplyRunning.
+// It writes its name only into an empty lock file. One with other content is left as it is, and the lock is held
+// without a name: another Lock that gives up then returns ErrLocked.
 func (a *Authority) LockApply(wait time.Duration) (unlock func(), err error) {
 	unlock, err = a.Lock(wait)
 	if err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(filepath.Join(a.dir, lockName), []byte(applyHolder), 0o600); err != nil {
+	path := filepath.Join(a.dir, lockName)
+	fi, err := os.Stat(path)
+	if err == nil && fi.Size() == 0 {
+		err = os.WriteFile(path, []byte(applyHolder), 0o600)
+	}
+	if err != nil {
 		unlock()
 		return nil, fmt.Errorf("mashctl: write the lock file: %w", err)
 	}
@@ -61,8 +69,12 @@ func (a *Authority) Lock(wait time.Duration) (unlock func(), err error) {
 	if err != nil {
 		return nil, err
 	}
-	// The holder before this one may have left its name behind.
-	if err := os.Truncate(path, 0); err != nil {
+	// The holder before this one may have left its name behind. Anything else in the file is not ours to erase.
+	holder, err := os.ReadFile(path)
+	if err == nil && string(holder) == applyHolder {
+		err = os.Truncate(path, 0)
+	}
+	if err != nil {
 		unlock()
 		return nil, fmt.Errorf("mashctl: write the lock file: %w", err)
 	}
