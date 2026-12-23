@@ -19,6 +19,7 @@ import (
 	"github.com/bogworks/mash/internal/kind"
 	"github.com/bogworks/mash/internal/render"
 	"github.com/bogworks/mash/internal/sap"
+	"github.com/bogworks/mash/internal/storedmsg"
 )
 
 // A credential delivery (ADR 0218) is a mail message on the endpoint's own subject with CredentialHeader set and a user
@@ -392,7 +393,7 @@ func (e *Endpoint) TakeCredentials(ctx context.Context) (reports []string, err e
 		raws := make([]*jetstream.RawStreamMsg, n)
 		errs := make([]error, n)
 		parallel(n, fetchConcurrency, func(i int) {
-			raws[i], errs[i] = s.GetMsg(ctx, seq+uint64(i), jetstream.WithGetMsgSubject(mailSubject))
+			raws[i], errs[i] = storedmsg.Get(ctx, e.nc, s, seq+uint64(i), mailSubject)
 		})
 		next := seq + uint64(n)
 		jump := uint64(0)
@@ -416,7 +417,7 @@ func (e *Endpoint) TakeCredentials(ctx context.Context) (reports []string, err e
 				}
 				continue
 			}
-			if raw.Subject != mailSubject || len(raw.Header.Values(CredentialHeader)) == 0 {
+			if !e.isMail(raw) || len(raw.Header.Values(CredentialHeader)) == 0 {
 				continue
 			}
 			if c := CredentialEntry(e.cfg.Creds, e.ident, raw.Header, raw.Data); c.Taken || c.Refused == "not newer" {
