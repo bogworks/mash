@@ -305,6 +305,13 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 		return retireResult{}, cliframe.Failf("%s", msg).WithWrapAt(68).WithHint(opts.again)
 	}
 	defer release()
+	// gen was read before the confirmation, and an apply may have stopped halfway since: under the lock it is read again
+	// before any key is cancelled. The engine checks the same for the write it makes.
+	if gen > 0 && len(lost) > 0 {
+		if err := policyDeleteStill(ctx, cfg, env, adm, addr, gen, opts.again); err != nil {
+			return retireResult{}, err
+		}
+	}
 	// The keys a server still accepts are cancelled first: nothing else is touched unless that succeeds.
 	if len(lost) > 0 {
 		var out proofBuffer
