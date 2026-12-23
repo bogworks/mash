@@ -176,15 +176,21 @@ func (r *responder) handle(req micro.Request) {
 	defer cancel()
 	// Every Agent-Sender value goes to the SDK's strict verifier (ADR 0173). It asks listed only for a key whose
 	// signature verified, and records the nonce only of a key that listed admits.
+	// A key of another owner's endpoint is not admitted either, so that it takes no place under the nonce cap.
 	var caller string
 	var resolveErr error
+	var outsider bool
 	listed := func(user, _ string) bool {
 		a, ok, err := r.opts.ResolveAddress(ctx, user)
 		if err != nil {
 			resolveErr = err
 			return false
 		}
-		if ok {
+		if ok && a != "" {
+			if parts := strings.Split(a, "."); len(parts) != 3 || parts[0] != r.opts.Owner {
+				outsider = true
+				return false
+			}
 			caller = a
 		}
 		return caller != ""
@@ -197,6 +203,10 @@ func (r *responder) handle(req micro.Request) {
 			refuse(req, "cannot resolve the sender: "+resolveErr.Error())
 			return
 		}
+		if outsider {
+			refuse(req, fmt.Sprintf("the sender is not an endpoint under owner %q", r.opts.Owner))
+			return
+		}
 		refuse(req, "the signing key names no endpoint")
 		return
 	case sapsdk.OverNonceCap:
@@ -204,10 +214,6 @@ func (r *responder) handle(req micro.Request) {
 		return
 	default:
 		refuse(req, ErrSignatureRequired)
-		return
-	}
-	if parts := strings.Split(caller, "."); len(parts) != 3 || parts[0] != r.opts.Owner {
-		refuse(req, fmt.Sprintf("the sender is not an endpoint under owner %q", r.opts.Owner))
 		return
 	}
 	var q Request

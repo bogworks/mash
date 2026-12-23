@@ -420,6 +420,10 @@ func TestOnlyAListedKeyUsesNonceCapacity(t *testing.T) {
 	if got := errorOf(r.do(t, r.signed(t, r.callers["r.o.c"], body))); got != "cannot resolve the sender: directory down" {
 		t.Fatalf("resolver error: %q", got)
 	}
+	// A listed key of another owner's endpoint takes no place under the cap either.
+	if got := errorOf(r.do(t, r.signed(t, r.callers["q.o.z"], body))); got != `the sender is not an endpoint under owner "r"` {
+		t.Fatalf("another owner: %q", got)
+	}
 	if set.Len() != 0 {
 		t.Fatalf("%d nonces recorded for refused requests", set.Len())
 	}

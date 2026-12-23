@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -61,8 +62,15 @@ func TestShapesTheSDKRefusesAreRefused(t *testing.T) {
 			m := nats.NewMsg(Subject("r"))
 			m.Data = body
 			m.Header[sap.HeaderName] = c.values
-			if got := errorOf(r.do(t, m)); got != c.want {
+			resp := r.do(t, m)
+			if got := errorOf(resp); got != c.want {
 				t.Fatalf("error %q, want %q", got, c.want)
+			}
+			if c.want == "" {
+				var v ShowReply
+				if err := json.Unmarshal(resp, &v); err != nil || v.Sender != "r.o.a" {
+					t.Fatalf("sender %q (%v), want r.o.a: %s", v.Sender, err, resp)
+				}
 			}
 		})
 	}
