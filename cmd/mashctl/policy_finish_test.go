@@ -214,6 +214,16 @@ func TestFinishServerReachesEngine(t *testing.T) {
 	}
 }
 
+// boundFixture is applyFixture with every endpoint bound, so a finish has no warning beside its answer.
+func boundFixture(t *testing.T) *planFixture {
+	t.Helper()
+	p := applyFixture(t)
+	for _, n := range strings.Fields(showEndpoints) {
+		issuedAs(t, p.showEnv, n, 1)
+	}
+	return p
+}
+
 func TestFinishRaceFull(t *testing.T) {
 	for _, c := range []struct {
 		name string
@@ -224,14 +234,14 @@ func TestFinishRaceFull(t *testing.T) {
 		{"expect", &policyapply.ExpectGenerationError{InForce: 3, Expected: 2}, 3, 2},
 		{"moved", &policyapply.GenerationMovedError{InForce: 3}, 3, 0},
 	} {
-		p := applyFixture(t)
+		p := boundFixture(t)
 		useEngine(t, &fakeEngine{err: c.err})
 		out, errb, code := p.run("policy", "apply", "--finish")
 		want := "not applied: generation 3 was finished by someone else; nothing was changed\nhint: see what is in force: mashctl policy show\n"
 		if code != 1 || out != "" || errb != want {
 			t.Errorf("%s: exit %d\n%q\n%q", c.name, code, out, errb)
 		}
-		p = applyFixture(t)
+		p = boundFixture(t)
 		useEngine(t, &fakeEngine{err: c.err})
 		out, _, code = p.run("--json", "policy", "apply", "--finish")
 		var j map[string]any
