@@ -416,9 +416,9 @@ func epPrint(w io.Writer, verb string, t epTarget, res epResult, detail, jsonOut
 	}
 	var rows []cliframe.Row
 	if t.join {
-		rows = append(rows, cliframe.Row{Label: "Join file", Value: t.outPath})
+		rows = append(rows, cliframe.Row{Label: "Join file", Value: t.outPath, Path: true})
 	} else if verb == "create" {
-		fmt.Fprintln(w, cliframe.Block(cliframe.Row{Label: "Credentials", Value: t.outPath}))
+		fmt.Fprintln(w, cliframe.Block(cliframe.Row{Label: "Credentials", Value: t.outPath, Path: true}))
 		// the creds are installed here: the second line is for a person who starts the session themselves, and that session
 		// finds the creds only in the folder they went to, so a folder other than the one mash uses by default is named; when
 		// something else starts sessions on this endpoint, nothing more is needed

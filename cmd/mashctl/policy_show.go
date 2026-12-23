@@ -12,11 +12,13 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	madmin "github.com/bogworks/mash/internal/admin"
+	"github.com/bogworks/mash/internal/cellwidth"
 	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/ctl"
@@ -868,16 +870,23 @@ func serverText(s policyShowServer, v policyShowJSON, shared bool) string {
 // leading indent. A word that does not fit is left whole, and the line breaks at the first space after it.
 func wrapLine(s string) string {
 	var out []string
-	for len(s) > showWidth {
+	for cellwidth.String(s) > showWidth {
+		limit := 0 // the bytes of s that fit in showWidth terminal cells
+		for n, r := range s {
+			if cellwidth.String(s[:n+utf8.RuneLen(r)]) > showWidth {
+				break
+			}
+			limit = n + utf8.RuneLen(r)
+		}
 		indent := len(s) - len(strings.TrimLeft(s, " "))
 		i := -1
-		if indent < showWidth {
-			if j := strings.LastIndex(s[indent:showWidth], " "); j >= 0 {
+		if indent < limit {
+			if j := strings.LastIndex(s[indent:limit], " "); j >= 0 {
 				i = indent + j
 			}
 		}
 		if i < 0 {
-			from := max(indent, showWidth)
+			from := max(indent, limit)
 			if j := strings.Index(s[from:], " "); j >= 0 {
 				i = from + j
 			}
