@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/bogworks/mash/internal/testenv"
 )
@@ -14,6 +15,11 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, "hermetic git:", err)
 		os.Exit(1)
 	}
+	// One date for every commit and tag of this run: fixtures with the same content then have the same commit, and
+	// memoBuild builds it once.
+	date := fmt.Sprintf("%d +0000", time.Now().Unix())
+	os.Setenv("GIT_AUTHOR_DATE", date)
+	os.Setenv("GIT_COMMITTER_DATE", date)
 	code := m.Run()
 	cleanup()
 	os.Exit(code)

@@ -85,7 +85,7 @@ func newSignedFrom(t *testing.T, signedFrom string, withRelease bool) *signedFro
 	for _, k := range []struct{ name, principal string }{{"new", "mash-release"}, {"old", "old@example"}} {
 		p := filepath.Join(dir, k.name)
 		if out, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", p).CombinedOutput(); err != nil {
-			t.Skipf("no ssh-keygen: %v\n%s", err, out)
+			noKeygen(t, err, out)
 		}
 		pub, _ := os.ReadFile(p + ".pub")
 		if k.name == "new" {
@@ -198,7 +198,7 @@ func TestReleaseSignersFile(t *testing.T) {
 		t.Helper()
 		p := filepath.Join(t.TempDir(), "k")
 		if out, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", p).CombinedOutput(); err != nil {
-			t.Skipf("no ssh-keygen: %v\n%s", err, out)
+			noKeygen(t, err, out)
 		}
 		pub, _ := os.ReadFile(p + ".pub")
 		return `mash-release namespaces="git" ` + strings.TrimSpace(string(pub))
@@ -243,6 +243,7 @@ func TestAssets_signedFrom(t *testing.T) {
 	}
 	t.Run("signed by the release key: passes and names its step", func(t *testing.T) {
 		s := newSignedFrom(t, "v0.1.0", true)
+		s.realBuilds()
 		s.tag(t, s.newKey)
 		out, err := gate(s)
 		if err != nil {
