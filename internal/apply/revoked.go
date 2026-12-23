@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/nats-io/jwt/v2"
 )
@@ -77,4 +78,22 @@ func KeyRevoked(ctx context.Context, p RevokeParams, pub string) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// Revocations is every revocation in any server's copy of the account JWT, with the latest time of each key. Like
+// KeyRevoked it fails unless it has seen every server.
+func Revocations(ctx context.Context, p RevokeParams) (map[string]time.Time, error) {
+	copies, err := accountClaims(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]time.Time{}
+	for _, c := range copies {
+		for key, at := range c.Revocations {
+			if t := time.Unix(at, 0); t.After(out[key]) {
+				out[key] = t
+			}
+		}
+	}
+	return out, nil
 }

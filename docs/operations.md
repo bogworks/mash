@@ -246,6 +246,27 @@ There is no policy file; see [mashctl.md](mashctl.md).
 - **Revoked keys.** `endpoint delete` and `endpoint reissue` set `revoked_at` on the key's entry after the revocation succeeds (best effort: a failure is a warning on stderr, and the revocation stands). A key that is recorded as revoked and still connected is reported as `1 revoked key is still connected` and `doctor` exits 1, because the revocation did not take effect: check that every server holds the account JWT with the revocation, and revoke the key again. `doctor` also fails the `keys` check when not every server answered, or when the issue record is missing; with no `system_creds` in the configuration it reads nothing, and that is a FAIL under `--audit-users` and a warning otherwise. A key revoked outside `mashctl` (nsc) is not marked, so it is not reported this way.
 - **After a finding.** The finding, which only `mashctl doctor --audit-users` reports, names the key. If the signer is a key that should not sign users, remove it from the account (with the tool that added it), replace the credentials of the endpoints it signed, and revoke the unknown key in the account JWT. A key that is yours but predates the record is recorded when its credential is next reissued (`mashctl endpoint reissue`).
 
+## Signed records
+
+The directory says which key belongs to an endpoint. `mashctl` signs every record it writes there with the account's key, and `mash` and `mashctl` use a record only if that signature is good. The signature covers the record's place as well as its content, so a record copied to another endpoint does not count. The entries of the issue record and of the retired names are signed the same way.
+
+A `mashctl` before 0.6.6 signed none of this. The script `signrecords` signs what it left, once ([how to run it](compatibility.md#upgrading-from-065-to-066)). It believes no record by itself. The key of an endpoint must come from one of these:
+
+- the signed issue record;
+- a credentials file: `<address>.creds` in the configuration folder, or one you name with `-creds FILE`;
+- a public key you give: `-key ADDRESS=KEY`;
+- the credential of a connected session, as the server reports it.
+
+A credential counts only if a key that `mashctl` holds signed it, it names that endpoint, and it is not cancelled. An endpoint that no source names is listed and not signed: start its session, or give its credentials file, and run the script again. Where a record names another key than its credential, or two sources disagree, the script stops and names both keys. It takes the note, role, host, labels, description and capabilities as they stand; nothing confirms them, so look at them with `mashctl endpoint show`.
+
+**A damaged record.** `mash status` and `mashctl doctor` name an endpoint whose record is damaged, and `mashctl` changes nothing on it. To write a new one:
+
+```sh
+go run github.com/bogworks/mash/scripts/signrecords@v0.6.6 -address acme.dev.design
+```
+
+The endpoint keeps its credentials, its mail and its state: a suspended one stays suspended. The note, role, host, labels, description and capabilities are empty afterwards; set them again with `mashctl endpoint set`.
+
 ## Removing an endpoint
 
 ```sh

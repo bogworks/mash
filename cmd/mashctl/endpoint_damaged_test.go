@@ -117,7 +117,6 @@ func testDamagedRecord(t *testing.T, hdr nats.Header) {
 
 // When no record is usable doctor names the one cause, with the server's version, and does not list the records.
 func TestStatusAndDoctorSayTheDirectoryIsUnusable(t *testing.T) {
-	const line = "the endpoint records are not signed yet; the administrator signs them once after the upgrade"
 	flat := func(s string) string { return strings.Join(strings.Fields(s), " ") }
 	h := newFleetEnv(t)
 	fakeRevoke(t, nil)
@@ -129,7 +128,7 @@ func TestStatusAndDoctorSayTheDirectoryIsUnusable(t *testing.T) {
 			t.Fatalf("create: %q", se)
 		}
 	}
-	version := "(server " + h.e.Conn(t, h.e.AdminCreds).ConnectedServerVersion() + ")"
+	line := "the endpoint records are not signed yet (server " + h.e.Conn(t, h.e.AdminCreds).ConnectedServerVersion() + "); after the upgrade the administrator runs this once: `go run github.com/bogworks/mash/scripts/signrecords@v0.6.6`"
 	h.restoreRecord(ad("one"), nil)
 	so, se, _ := h.run("doctor")
 	if got := flat(so + se); strings.Contains(got, line) || !strings.Contains(got, "1 endpoint record is unreadable") {
@@ -139,14 +138,14 @@ func TestStatusAndDoctorSayTheDirectoryIsUnusable(t *testing.T) {
 		t.Errorf("status, one of two: exit %d %q %q", code, so, se)
 	}
 	h.restoreRecord(ad("two"), nil)
-	if so, se, code := h.run("status"); code != 1 || strings.Count(flat(so), "not ok: "+line+" "+version) != 1 || !strings.Contains(se, "hint: mashctl doctor") {
+	if so, se, code := h.run("status"); code != 1 || strings.Count(flat(so), "not ok: "+line) != 1 || !strings.Contains(se, "hint: mashctl doctor") {
 		t.Errorf("status, both: exit %d\n%s%s", code, so, se)
 	}
 	if so, _, code := h.run("status", "--json"); code != 1 || !strings.Contains(so, `"ready":false`) || !strings.Contains(so, line) {
 		t.Errorf("status --json, both: exit %d %q", code, so)
 	}
 	so, se, code := h.run("doctor")
-	if got := flat(so + se); code == 0 || strings.Count(got, line+" "+version) != 1 || strings.Contains(got, "unreadable") || strings.Contains(got, "no endpoint record") {
+	if got := flat(so + se); code == 0 || strings.Count(got, line) != 1 || strings.Contains(got, "unreadable") || strings.Contains(got, "no endpoint record") {
 		t.Errorf("both: exit %d\n%s%s", code, so, se)
 	}
 }
