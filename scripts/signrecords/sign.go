@@ -126,7 +126,7 @@ func (s *signer) signAll(ctx context.Context) error {
 	for _, e := range entries {
 		addr, err := sap.AddressFromFlat(e.Key)
 		if err != nil {
-			missing = append(missing, fmt.Sprintf("%s: not the name of an endpoint", config.Clean(e.Key)))
+			missing = append(missing, fmt.Sprintf("%s: not the name of an endpoint\n  How to remove it: docs/operations.md, Signed records", config.Clean(e.Key)))
 			continue
 		}
 		known[addr.String()] = true

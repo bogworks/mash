@@ -13,6 +13,33 @@ import (
 	"github.com/bogworks/mash/internal/store"
 )
 
+// The server stores an entry under a name that no endpoint can have. The lists give it as a damaged one, beside the others.
+func TestDirectoryEntryWithAnOddName(t *testing.T) {
+	e, a, js := setup(t)
+	ctx := context.Background()
+	good := ep(t, "good")
+	_, user := e.Mint(t, good)
+	if _, err := a.Provision(ctx, good, user, e.Account, "", admin.Meta{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.Publish(ctx, "$KV."+store.DirectoryBucket+".a~b", []byte("{}")); err != nil {
+		t.Fatal(err)
+	}
+	const why = "not the name of an endpoint"
+	recs, bad, err := a.List(ctx)
+	if err != nil || len(recs) != 1 || len(bad) != 1 || bad[0].Key != "a~b" || bad[0].Error != why {
+		t.Errorf("List: %+v, bad %+v, %v", recs, bad, err)
+	}
+	snap, err := a.Audit(ctx)
+	if err != nil || len(snap.Records) != 1 || len(snap.BadRecords) != 1 || snap.BadRecords[0].Key != "a~b" || snap.BadRecords[0].Error != why {
+		t.Errorf("Audit: %+v, bad %+v, %v", snap.Records, snap.BadRecords, err)
+	}
+	stored, err := a.StoredRecords(ctx)
+	if err != nil || len(stored) != 2 || stored[0].Key != "a~b" || stored[0].Err == nil || stored[0].Signed || stored[1].Err != nil {
+		t.Errorf("StoredRecords: %+v %v", stored, err)
+	}
+}
+
 // Every function that uses the value of a directory entry treats one that is no record as damaged: it takes nothing
 // from it, changes nothing, and says so.
 func TestDamagedDirectoryEntry(t *testing.T) {

@@ -405,6 +405,20 @@ func TestEndpointDeleteAgainWithAFullHistory(t *testing.T) {
 	d.gone(d.key)
 }
 
+// An entry under a name that no endpoint can have is one unreadable entry: list and doctor go on with the others.
+func TestAnEntryWithAnOddNameDoesNotStopTheLists(t *testing.T) {
+	d := newDamageWorld(t)
+	d.put(store.DirectoryBucket, "a~b")
+	if r := d.run("endpoint", "list"); !strings.Contains(r.out, "acme.demo.bad") || !strings.Contains(strings.Join(strings.Fields(r.errs), " "), "skipping directory record a~b: not the name of an endpoint") {
+		t.Errorf("list: exit %d %q %q", r.code, r.out, r.errs)
+	}
+	r := d.run("doctor")
+	if got := strings.Join(strings.Fields(r.out), " "); r.code != 1 || !strings.Contains(got, "endpoints FAIL 1 endpoint record is unreadable: a~b") || strings.Contains(got, "invalid key") {
+		t.Errorf("doctor: exit %d %q", r.code, r.out)
+	}
+	t.Log("\n" + r.out)
+}
+
 // doctor says so when it cannot tell which keys are cancelled.
 func TestDoctorSaysThatCancelledKeysWereNotChecked(t *testing.T) {
 	d := newDamageWorld(t)
