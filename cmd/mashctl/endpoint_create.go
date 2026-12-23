@@ -96,14 +96,14 @@ func epErrOf(addr sap.Address, code, detail string) *cliframe.Error {
 	// A remedy that is a command goes to the hint line.
 	for _, sep := range []string{"; make a new key with: ", "; make one with: "} {
 		if i := strings.Index(detail, sep); i > 0 {
-			return pathHeadline(cliframe.Failf("%s", detail[:i])).WithHint(detail[i+len(sep):])
+			return cliframe.Failf("%s", detail[:i]).WithHint(detail[i+len(sep):])
 		}
 	}
 	switch code {
 	case enroll.CodeKeyRevoked, enroll.CodePublicKeyIssued:
 		return cliframe.Failf("%s", detail).WithHint("mash key create --out NAME.seed")
 	}
-	return pathHeadline(cliframe.Failf("%s", detail))
+	return cliframe.Failf("%s", detail)
 }
 
 func (r *epRefusal) err(addr sap.Address) error { return epErrOf(addr, r.Code, r.Detail) }
@@ -432,7 +432,7 @@ func runEndpointCreate(args []string, g cliframe.Global, env func(string) string
 	}
 	t, res, err := epCreate(&in, env, lookup, stderr)
 	if err != nil {
-		return epReport(stdout, stderr, err, in.json)
+		return epReport(stdout, stderr, headlined(err, t.outPath, in.values["--public-key"]), in.json)
 	}
 	epPrint(stdout, "create", t, res, false, in.json)
 	if !in.json {
@@ -477,7 +477,7 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 	}
 	// partial is an error after the endpoint was recorded: what is left is done by running the same command again.
 	partial := func(msg string) (epTarget, epResult, error) {
-		return t, epResult{}, pathHeadline(cliframe.Failf("%s", msg)).WithHint(t.again)
+		return t, epResult{}, cliframe.Failf("%s", msg).WithHint(t.again)
 	}
 
 	// A same-host run killed after it staged its key finds the pending file: it is the key to finish with.
