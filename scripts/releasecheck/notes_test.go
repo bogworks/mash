@@ -255,6 +255,7 @@ func TestPreviousRelease(t *testing.T) {
 
 // --assets judges the body of a release strictly above the cutover, through the same gate publish runs.
 func TestCheckAssets_releaseBodyScope(t *testing.T) {
+	noSigningKey(t)
 	setBody := func(t *testing.T, f *fixture, body string) {
 		t.Helper()
 		path := filepath.Join(f.ghDir(), "assets.json")
@@ -277,6 +278,7 @@ func TestCheckAssets_releaseBodyScope(t *testing.T) {
 	}
 	good := sec + "\nFull changes: [v0.0.9...v0.1.0](https://github.com/bogworks/mash/compare/v0.0.9...v0.1.0)\n"
 	t.Run("a body that is a commit list is refused above the cutover", func(t *testing.T) {
+		t.Parallel()
 		f := keylessFixture(t)
 		withChangelog(f)
 		f.makeKeyless(t, "v0.0.9") // v0.1.0 is strictly above it
@@ -289,6 +291,7 @@ func TestCheckAssets_releaseBodyScope(t *testing.T) {
 		}
 	})
 	t.Run("a good body passes above the cutover", func(t *testing.T) {
+		t.Parallel()
 		f := keylessFixture(t)
 		withChangelog(f)
 		f.makeKeyless(t, "v0.0.9")
@@ -299,6 +302,7 @@ func TestCheckAssets_releaseBodyScope(t *testing.T) {
 		}
 	})
 	t.Run("a body edited away from the change-log section is refused above the cutover", func(t *testing.T) {
+		t.Parallel()
 		f := keylessFixture(t)
 		withChangelog(f)
 		f.makeKeyless(t, "v0.0.9")
@@ -311,6 +315,7 @@ func TestCheckAssets_releaseBodyScope(t *testing.T) {
 		}
 	})
 	t.Run("the cutover release itself is not judged", func(t *testing.T) {
+		t.Parallel()
 		f := keylessFixture(t) // cutover v0.1.0, version 0.1.0
 		setBody(t, f, "# v0.1.0\n\n- raw subject (a1b2c3d)\n")
 		if err := checkAssets(context.Background(), f.o); err != nil {

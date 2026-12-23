@@ -231,6 +231,7 @@ func (h *consumerFixture) env(k string) string {
 func (h *consumerFixture) out() string { return h.o.Out.(*bytes.Buffer).String() }
 
 func TestCheck_consumerVerdict(t *testing.T) {
+	t.Parallel()
 	line := func(id, part, result, cand string) string {
 		return `{"id":"` + id + `","tier":"c","part":"` + part + `","result":"` + result + `","candidate_mash":"` + cand + `"}` + "\n"
 	}
@@ -262,6 +263,7 @@ func TestCheck_consumerVerdict(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			h := newConsumerFixture(t)
 			h.code, h.results, h.err = c.code, c.results, c.runErr
 			err := h.check()
@@ -288,6 +290,7 @@ func TestCheck_consumerVerdict(t *testing.T) {
 }
 
 func TestCheck_consumerIsPassedTheCandidateNotTheRunningCheckout(t *testing.T) {
+	t.Parallel()
 	h := newConsumerFixture(t)
 	if err := h.check(); err != nil {
 		t.Fatal(err)
@@ -368,6 +371,7 @@ func TestCheck_consumerEnvironmentKeepsOursAndDropsInheritedCopiesOfTheFive(t *t
 }
 
 func TestCheck_withoutTheFlagThereIsNoConsumerStep(t *testing.T) {
+	t.Parallel()
 	h := newConsumerFixture(t)
 	h.o.Consumer = ""
 	if err := h.check(); err != nil {
@@ -383,6 +387,7 @@ func TestCheck_withoutTheFlagThereIsNoConsumerStep(t *testing.T) {
 
 // The consumer step is the last one, after the latency step.
 func TestCheck_theConsumerStepComesLast(t *testing.T) {
+	t.Parallel()
 	h := newConsumerFixture(t)
 	if err := h.check(); err != nil {
 		t.Fatal(err)
@@ -442,6 +447,7 @@ func TestCheck_aLinuxBuildThatFailsIsNotRunAndNamesTheStep(t *testing.T) {
 }
 
 func TestCheck_consumerIsNotRunWithoutACandidateBuild(t *testing.T) {
+	t.Parallel()
 	h := newConsumerFixture(t)
 	h.o.candBinary = func(context.Context, string) (string, error) { return "", errors.New("build failed") }
 	err := h.check()
@@ -516,6 +522,7 @@ func TestRunConsumer_runsTheScriptInTheCheckoutAndStreamsItsOutput(t *testing.T)
 
 // Uncommitted changes in the checkout (the runner builds from the tree it runs in) must not reach the run.
 func TestCheck_consumerRunsFromACleanCloneNotTheDirtyCheckout(t *testing.T) {
+	t.Parallel()
 	h := newConsumerFixture(t)
 	write(t, h.dir, "a", "edited, uncommitted")
 	write(t, h.dir, consumerScript, "echo untracked script")
@@ -602,6 +609,7 @@ func TestCheck_consumerManifestIsHandedOver(t *testing.T) {
 }
 
 func TestCheck_aConsumerCheckoutWithoutAManifestIsFourAndNotRun(t *testing.T) {
+	t.Parallel()
 	h := newConsumerFixture(t)
 	gitT(t, h.dir, "rm", "-q", ".mash-consumer-check")
 	gitT(t, h.dir, "commit", "-q", "-m", "drop manifest")
@@ -612,6 +620,7 @@ func TestCheck_aConsumerCheckoutWithoutAManifestIsFourAndNotRun(t *testing.T) {
 }
 
 func TestCheck_aManifestNamingNoScriptIsFourAndNotRun(t *testing.T) {
+	t.Parallel()
 	h := newConsumerFixture(t)
 	gitT(t, h.dir, "rm", "-q", consumerScript)
 	gitT(t, h.dir, "commit", "-q", "-m", "drop script")

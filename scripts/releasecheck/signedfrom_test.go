@@ -141,6 +141,7 @@ func TestVerifyTag_signedFrom(t *testing.T) {
 		}
 	})
 	t.Run("a tag signed by the old key is refused though the file lists it", func(t *testing.T) {
+		t.Parallel()
 		s := newSignedFrom(t, "v0.1.0", true)
 		obj := s.tag(t, s.oldKey)
 		if err := verifyTag(s.o, "v0.1.0", obj, s.x, tagSignedFrom); err == nil || !strings.Contains(err.Error(), "only the mash-release key signs") {
@@ -151,12 +152,14 @@ func TestVerifyTag_signedFrom(t *testing.T) {
 		}
 	})
 	t.Run("an annotated unsigned tag is refused", func(t *testing.T) {
+		t.Parallel()
 		s := newSignedFrom(t, "v0.1.0", true)
 		if err := verifyTag(s.o, "v0.1.0", s.tag(t, ""), s.x, tagSignedFrom); err == nil || !strings.Contains(err.Error(), "not SSH-signed") {
 			t.Fatalf("err = %v", err)
 		}
 	})
 	t.Run("a signers file with no mash-release line fails closed", func(t *testing.T) {
+		t.Parallel()
 		s := newSignedFrom(t, "v0.1.0", false)
 		if err := verifyTag(s.o, "v0.1.0", s.tag(t, s.oldKey), s.x, tagSignedFrom); err == nil || !strings.Contains(err.Error(), "no mash-release line") {
 			t.Fatalf("err = %v", err)
