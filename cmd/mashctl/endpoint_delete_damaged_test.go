@@ -443,3 +443,35 @@ func TestDoctorSaysThatCancelledKeysWereNotChecked(t *testing.T) {
 		t.Errorf("an unusable issue record: %q %v", got, err)
 	}
 }
+
+// Before the script has run nothing is signed. doctor gives its command once.
+func TestDoctorGivesTheSigningCommandOnce(t *testing.T) {
+	d := newDamageWorld(t)
+	for _, bucket := range []string{store.IssuedBucket, store.DirectoryBucket} {
+		st, err := d.js.Stream(d.ctx, "KV_"+bucket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		in, err := st.Info(d.ctx, jetstream.WithSubjectFilter("$KV."+bucket+".>"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for subject := range in.State.Subjects {
+			m, err := st.GetLastMsgForSubject(d.ctx, subject)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for range store.IssuedHistory { // until no signed one is left
+				if _, err := d.js.Publish(d.ctx, subject, m.Data); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+	r := d.run("doctor")
+	got := strings.Join(strings.Fields(r.out+r.errs), " ")
+	if r.code != 1 || strings.Count(got, storedmsg.SignCommand) != 1 || !strings.Contains(got, "the endpoint records are not signed yet") || !strings.Contains(got, "keys FAIL the issue record is not signed yet") {
+		t.Errorf("exit %d\n%s%s", r.code, r.out, r.errs)
+	}
+	t.Log("\n" + r.out)
+}

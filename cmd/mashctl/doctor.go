@@ -932,7 +932,11 @@ func doctorKeysRow(rep *doctorReport, ctx context.Context, adm *admin.Admin, cfg
 		return
 	}
 	if len(recs) == 0 && unsigned > 0 { // the same: nothing in it says which users are mashctl's
-		rep.add("keys", stateFail, "the issue record is not signed yet\nafter the upgrade the administrator runs this once: `"+storedmsg.SignCommand+"`", "")
+		detail := "the issue record is not signed yet"
+		if !slices.ContainsFunc(rep.Checks, func(c doctorCheck) bool { return strings.Contains(c.Detail, storedmsg.SignCommand) }) {
+			detail += "\nafter the upgrade the administrator runs this once: `" + storedmsg.SignCommand + "`" // said once in the report
+		}
+		rep.add("keys", stateFail, detail, "")
 		return
 	}
 	nc, err := connectSys(cfg, "", env)
