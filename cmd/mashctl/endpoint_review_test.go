@@ -232,6 +232,11 @@ func TestEndpointDryRunRefusals(t *testing.T) {
 	refused("was already issued to another address", "endpoint", "create", ad("c").String(), "--out", filepath.Join(out, "c.join"), "--public-key", pubA)
 	refused("was already issued to another address", "endpoint", "reissue", ad("b").String(), "--out", filepath.Join(out, "c.join"), "--public-key", pubA)
 	refused("already exists", "endpoint", "create", ad("a").String(), "--out", filepath.Join(out, "c.join"), "--public-key", pubB)
+	_, pubC, _ := epKey(t, out, "c")
+	plantIssued(t, h, pubC)
+	refused("may have been used or revoked before", "endpoint", "create", ad("c").String(), "--out", filepath.Join(out, "c.join"), "--public-key", pubC)
+	refused("may have been used or revoked before", "endpoint", "reissue", ad("b").String(), "--out", filepath.Join(out, "c.join"), "--public-key", pubC)
+	plantIssued(t, h, pubA)
 	// the same key at its own address plans a rerun
 	if so, se, code := h.run("endpoint", "create", ad("a").String(), "--out", filepath.Join(out, "c.join"), "--public-key", pubA, "--dry-run"); code != 0 {
 		t.Errorf("own key: %d %q %q", code, so, se)

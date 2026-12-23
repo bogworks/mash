@@ -408,6 +408,59 @@ func TestCreateKeyRevokedTyped(t *testing.T) {
 	wantCode(t, err, enroll.CodeKeyRevoked)
 }
 
+// Unsigned entries can push out the record that says a key was revoked. A supplied key is then refused, in create and
+// reissue; the endpoint's own key is not, nor a key with fewer of them.
+func TestKeyWithAFullUnsignedHistory(t *testing.T) {
+	h := newEnv(t)
+	ctx := context.Background()
+	js, err := jetstream.New(h.adm.Conn())
+	if err != nil {
+		t.Fatal(err)
+	}
+	plant := func(key string, n int) {
+		t.Helper()
+		for range n {
+			if _, err := js.Publish(ctx, "$KV."+store.IssuedBucket+"."+key, []byte("{}")); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	a := addr("full")
+	_, old := newKey(t)
+	_, cur := newKey(t)
+	if _, err := enroll.Create(ctx, h.d, enroll.Request{Addr: a, PublicKey: old}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := enroll.Reissue(ctx, h.d, a, cur); err != nil {
+		t.Fatal(err)
+	}
+	plant(old, store.IssuedHistory)
+	_, err = enroll.Create(ctx, h.d, enroll.Request{Addr: addr("full2"), PublicKey: old})
+	wantCode(t, err, enroll.CodeKeyUnknown)
+	if _, _, err := h.adm.UserOf(ctx, addr("full2")); !errors.Is(err, admin.ErrNoRecord) {
+		t.Errorf("a refused create left a record: %v", err)
+	}
+	_, err = enroll.Reissue(ctx, h.d, a, old)
+	wantCode(t, err, enroll.CodeKeyUnknown)
+	if u, _, err := h.adm.UserOf(ctx, a); err != nil || u != cur {
+		t.Errorf("after the refusal the directory names %q %v", u, err)
+	}
+
+	plant(cur, store.IssuedHistory)
+	if _, err := enroll.Create(ctx, h.d, enroll.Request{Addr: a, PublicKey: cur}); err != nil {
+		t.Errorf("create again with its own key: %v", err)
+	}
+	plant(cur, store.IssuedHistory)
+	if _, err := enroll.Reissue(ctx, h.d, a, cur); err != nil {
+		t.Errorf("reissue with its own key: %v", err)
+	}
+	_, few := newKey(t)
+	plant(few, store.IssuedHistory-1)
+	if _, err := enroll.Create(ctx, h.d, enroll.Request{Addr: addr("few"), PublicKey: few}); err != nil {
+		t.Errorf("a key with fewer entries: %v", err)
+	}
+}
+
 func TestReissueRequiresRevoke(t *testing.T) {
 	h := newEnv(t)
 	ctx := context.Background()

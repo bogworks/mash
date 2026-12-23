@@ -49,7 +49,7 @@ type Deps struct {
 func IssuedLater(iat int64, after time.Time) bool { return after.IsZero() || iat > after.Unix() }
 
 // The refusal codes. When several apply, Create reports the first of: CodePublicKeyInvalid, CodeKeyRetired,
-// CodeAddressTaken, CodeClockBehind, CodePublicKeyIssued, CodeKeyRevoked.
+// CodeAddressTaken, CodeClockBehind, CodeKeyUnknown, CodePublicKeyIssued, CodeKeyRevoked.
 const (
 	CodePublicKeyInvalid = "public_key_invalid"
 	CodeKeyRetired       = "key_retired"
@@ -57,6 +57,7 @@ const (
 	CodePublicKeyIssued  = "public_key_issued"
 	CodeKeyRevoked       = "key_revoked"
 	CodeClockBehind      = "clock_behind"
+	CodeKeyUnknown       = "public_key_unknown" // nobody can tell whether it was used before
 )
 
 // AfterIssueHook is a test seam: Create calls it after the issue record is written and before the directory record
@@ -156,9 +157,15 @@ func key(publicKey string) (pub string, seed []byte, err error) {
 
 func short(k string) string { return fmt.Sprintf("%.8s", k) }
 
+// KeyUnknownMsg is the text of the refusal CodeKeyUnknown.
+func KeyUnknownMsg(publicKey string) string {
+	return fmt.Sprintf("the public key %s... may have been used or revoked before: its issue record is full of entries that are not signed; make a new key", short(publicKey))
+}
+
 // record writes the issue record of publicKey for addr and maps its refusals. tok is the JWT just signed for the key:
-// its iat is the issue time recorded, so that a revocation dated at it is never taken as older than the credential.
-func (d Deps) record(ctx context.Context, addr sap.Address, publicKey, purpose, tok string) error {
+// its iat is the issue time recorded, so that a revocation dated at it is never taken as older than the credential. own: it is the
+// endpoint's key already.
+func (d Deps) record(ctx context.Context, addr sap.Address, publicKey, purpose, tok string, own bool) error {
 	uc, err := jwt.DecodeUserClaims(tok)
 	if err != nil || uc.IssuedAt <= 0 {
 		return errors.New("enroll: the signed credential has no readable issue time; no issue record was written")
@@ -177,7 +184,11 @@ func (d Deps) record(ctx context.Context, addr sap.Address, publicKey, purpose, 
 	if d.Scoped == nil {
 		gen = 0 // not signed through a policy, so the credential carries no generation (#2524)
 	}
-	err = d.Admin.RecordIssuedChecked(ctx, store.Issued{PublicKey: publicKey, Address: addr.Flat(), Owner: addr.Owner,
+	write := d.Admin.RecordIssuedGiven
+	if own {
+		write = d.Admin.RecordIssuedChecked
+	}
+	err = write(ctx, store.Issued{PublicKey: publicKey, Address: addr.Flat(), Owner: addr.Owner,
 		Kind: store.IssuedEndpoint, Tags: []string{}, Generation: gen, Purpose: purpose,
 		IssuedAt: time.Unix(uc.IssuedAt, 0).UTC().Format(time.RFC3339)})
 	switch {
@@ -185,6 +196,8 @@ func (d Deps) record(ctx context.Context, addr sap.Address, publicKey, purpose, 
 		return nil
 	case errors.Is(err, store.ErrKeyBoundElsewhere):
 		return &Refusal{Code: CodePublicKeyIssued, Msg: fmt.Sprintf("the public key %s... was already issued to another address", short(publicKey))}
+	case errors.Is(err, store.ErrKeyHistoryFull):
+		return &Refusal{Code: CodeKeyUnknown, Msg: KeyUnknownMsg(publicKey)}
 	case errors.Is(err, store.ErrKeyRevoked):
 		return &Refusal{Code: CodeKeyRevoked, Msg: fmt.Sprintf("the public key %s... has been revoked; make a new key", short(publicKey))}
 	}
@@ -277,7 +290,7 @@ func Create(ctx context.Context, d Deps, r Request) (Result, error) {
 	if err != nil {
 		return fail(err)
 	}
-	if err := d.record(ctx, r.Addr, pub, store.PurposeIssue, tok); err != nil {
+	if err := d.record(ctx, r.Addr, pub, store.PurposeIssue, tok, exists); err != nil {
 		return fail(err)
 	}
 	if AfterIssueHook != nil {
@@ -347,7 +360,7 @@ func Reissue(ctx context.Context, d Deps, addr sap.Address, publicKey string) (R
 		if tok, err = d.sign(ctx, addr, pub); err != nil {
 			return err
 		}
-		if err := d.record(ctx, addr, pub, store.PurposeRotation, tok); err != nil {
+		if err := d.record(ctx, addr, pub, store.PurposeRotation, tok, old == pub); err != nil {
 			return err
 		}
 		// The old key is revoked before the directory record moves to the new one: a run killed between the two leaves
