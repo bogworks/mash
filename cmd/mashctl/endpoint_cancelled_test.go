@@ -512,8 +512,10 @@ func TestEndpointReissueTextAndCallsForLostKeys(t *testing.T) {
 	cur := w.key(againAlice)
 	fakeRevocations(t, lostOnly(old))
 	r := w.run("endpoint", "reissue", againAlice)
-	if r.code != 0 || !strings.Contains(strings.Join(strings.Fields(r.out), " "), reissueAgainLine+": a server still accepted it") {
-		t.Fatalf("%d %q %q", r.code, r.out, r.errs)
+	// what to do next stands directly after the success line; the line about the earlier key comes last
+	want := "Reissued credentials for acme.demo.alice\n" + reissueNext(againAlice) + reissueAgainLine + ": a server still accepted it\n"
+	if r.code != 0 || r.out != want {
+		t.Fatalf("%d %q %q, want %q", r.code, r.out, r.errs, want)
 	}
 	newest := w.key(againAlice)
 	if len(*calls) != 1 || !slices.Equal((*calls)[0].users, []string{cur, old}) || slices.Contains((*calls)[0].users, newest) {

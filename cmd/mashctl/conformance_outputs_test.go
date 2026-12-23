@@ -887,6 +887,11 @@ func init() {
 		inTmp(t)
 		return confOutRun{ran: w.run("endpoint", "reissue", "acme.demo.bob", "--out", "acme.demo.bob.join")}
 	})
+	reg("endpoint reissue Reissued, installed here", func(t *testing.T) confOutRun {
+		w := newConfWorld(t, true)
+		w.do("endpoint", "create", "acme.demo.bob")
+		return confOutRun{ran: w.run("endpoint", "reissue", "acme.demo.bob")}
+	})
 	reg("endpoint reissue With --detail", func(t *testing.T) confOutRun {
 		w := newConfWorld(t, true)
 		w.do("endpoint", "create", "acme.demo.bob")
