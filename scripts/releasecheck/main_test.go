@@ -94,6 +94,7 @@ func newFixture(t *testing.T) *fixture {
 	write(t, repo, "plugin/.claude-plugin/plugin.json", "{\"name\": \"mash\", \"version\": \"0.1.0\"}\n")
 	write(t, repo, release.PluginHooks, hardenedHooks)
 	write(t, repo, renderContractPath, "contract v1\n")
+	write(t, repo, pluginPins, "version=0.0.9\n") // the release the tests tag before the candidate
 	for _, n := range release.ScriptNamesFor(fixtureVersion) {
 		write(t, repo, "scripts/"+n, scriptBody(n))
 	}
@@ -356,7 +357,8 @@ func TestCheck_passesAndPrintsTheVersionAndCommit(t *testing.T) {
 		t.Fatalf("version line = %q, want %q", got, want)
 	}
 	for _, w := range []string{"compat", "pin"} {
-		if strings.Contains(strings.ToLower(out), w) {
+		// the plugin's own pins file is named; a downstream consumer's is not
+		if strings.Contains(strings.ReplaceAll(strings.ToLower(out), "mash.pins", ""), w) {
 			t.Fatalf("the output names %q:\n%s", w, out)
 		}
 	}
@@ -1882,5 +1884,80 @@ func TestPreviousPublishedPassesOverSkippedTags(t *testing.T) {
 	commitSkipped(t, f, "v0.0.8 a\nv0.0.9 b\n")
 	if _, ok, _ = previousPublished(f.o, f.o.X, tags); ok {
 		t.Fatal("every earlier tag skipped: want no previous release")
+	}
+}
+
+// The 0.6.4 case (#2680): the release before this one was never pinned, so the pins still name an older one.
+func TestPinsNamePrevious(t *testing.T) {
+	f := newFixture(t)
+	at := func(pins, skipped string) string {
+		t.Helper()
+		for path, body := range map[string]string{pluginPins: pins, skippedReleases: skipped} {
+			full := filepath.Join(f.repo, path)
+			if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			gitT(t, f.repo, "add", path)
+		}
+		gitT(t, f.repo, "commit", "-q", "--allow-empty", "-m", "pins")
+		return gitT(t, f.repo, "rev-parse", "HEAD")
+	}
+	withEarlierTags(t, f, "v0.6.2", "v0.6.3", "v0.6.4")
+	const skip = "v0.6.3 never published\n"
+	o := Options{Repo: f.repo, Remote: "origin", Version: "0.6.5"}
+
+	_, err := pinsNamePrevious(o, at("version=0.6.2\n", skip))
+	if err == nil {
+		t.Fatal("a pin two releases back passed")
+	}
+	for _, want := range []string{"names v0.6.2", "should name v0.6.4", "newest release tag before v0.6.5", "docs/release.md step 8"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("no %q in %v", want, err)
+		}
+	}
+	if prev, err := pinsNamePrevious(o, at("version=0.6.4\n", skip)); err != nil || prev != "v0.6.4" {
+		t.Errorf("the previous release pinned: %v", err)
+	}
+	if _, err := pinsNamePrevious(o, at("", skip)); err == nil || !strings.Contains(err.Error(), "names no release") {
+		t.Errorf("no pins: %v", err)
+	}
+	// only the line the launcher reads counts
+	for _, pins := range []string{" version=0.6.4\n", "version=0.6.4\r\n", "version=0.6.2\nversion=0.6.4\n"} {
+		if _, err := pinsNamePrevious(o, at(pins, skip)); err == nil {
+			t.Errorf("%q passed", pins)
+		}
+	}
+	// a tag this clone lacks is found on the remote
+	gitT(t, f.repo, "push", "-q", "origin", "v0.6.4")
+	stale := at("version=0.6.2\n", skip)
+	gitT(t, f.repo, "tag", "-d", "v0.6.4")
+	if _, err := pinsNamePrevious(o, stale); err == nil || !strings.Contains(err.Error(), "should name v0.6.4") {
+		t.Errorf("a tag only the remote has: %v", err)
+	}
+	gitT(t, f.repo, "tag", "v0.6.4", f.x)
+	// a remote that cannot be read is not passed over
+	gone := o
+	gone.Remote = filepath.Join(t.TempDir(), "gone.git")
+	if _, err := pinsNamePrevious(gone, at("version=0.6.4\n", skip)); !errors.As(err, new(opError)) { // the report counts this as undecided: exit 4
+		t.Errorf("an unreadable remote: %v", err)
+	}
+	// a skipped tag is not the previous release
+	o.Version = "0.6.4"
+	if _, err := pinsNamePrevious(o, at("version=0.6.2\n", skip)); err != nil {
+		t.Errorf("0.6.4 with 0.6.3 skipped: %v", err)
+	}
+}
+
+// The whole check refuses a stale pin: the step cannot be left out of check() unnoticed.
+func TestCheck_refusesAStalePin(t *testing.T) {
+	f := newFixture(t)
+	withPrevious(t, f, oldMash)
+	commitPlugin(t, f, pluginPins, "version=0.0.8\n")
+	err := f.check()
+	if err == nil || exitCode(err) != 3 || !strings.Contains(err.Error(), "names v0.0.8, and it should name v0.0.9") {
+		t.Fatalf("exit %d: %v", exitCode(err), err)
 	}
 }
