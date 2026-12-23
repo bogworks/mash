@@ -520,6 +520,11 @@ func (m *Migration) StepCredentials(ctx context.Context) error {
 			return refuse("", "the issue history of %s is at its cap and no entry in it carries the newest issue time, so a new "+
 				"credential could not be shown to be later than every old one; nothing was changed", e.Sender)
 		}
+		if t.NextUnprovable {
+			return refuse("", "the issue record of %s has no room for another entry: its bucket has no history marker, so with "+
+				"one more mashctl could not show that the history is complete, and could not cancel a credential of its key; "+
+				"nothing was changed", e.Sender)
+		}
 		floor := max(t.Max.Unix(), revokedAt(claims, e.Key))
 		if floor-m.Clock.Now().Unix() > int64(maxWait/time.Second) {
 			return refuse("", "%s has an issue or revocation time more than %s ahead of this clock; check the clock; nothing was changed", e.Sender, maxWait)
