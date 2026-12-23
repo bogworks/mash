@@ -10,7 +10,7 @@ import (
 
 func inboxCount(t *testing.T, w *world, as string) int {
 	t.Helper()
-	out, code := w.cli(t, as, "inbox", "--json") // the text says "about" without serve running (#958)
+	out, code := w.cli(t, as, "inbox", "--json") // the text says "(counts may be off)" without serve running (#958, #2649)
 	if code != 0 {
 		t.Fatalf("inbox: %d %s", code, out)
 	}
