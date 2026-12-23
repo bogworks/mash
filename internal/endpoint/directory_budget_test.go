@@ -39,7 +39,7 @@ func TestDirectoryWriteBudget(t *testing.T) {
 	for i := 0; i < budgetEndpoints; i++ {
 		eps[i], _ = f.run(t, fmt.Sprintf("n%02d", i))
 	}
-	waitLoaded(t, d)
+	waitLoaded(t, d, eps)
 	g0 := d.gets.Load()
 
 	f.add(t, "new")
@@ -65,11 +65,17 @@ func TestDirectoryWriteBudget(t *testing.T) {
 // waitLoaded waits until each endpoint has made both of its full loads, one when it opens and one at its first poll, and
 // has then polled twice without a get. The first poll can come late on a busy machine, whatever the others have polled by
 // then, so each endpoint is judged by its own requests: a load still to come would be counted as the cost of the write.
-func waitLoaded(t *testing.T, d *dirTraffic) {
+// Each must also hold every record: the counts alone would pass a load that fetched a record and lost it.
+func waitLoaded(t *testing.T, d *dirTraffic, eps []*Endpoint) {
 	t.Helper()
 	waitFor(t, "every endpoint to have loaded the directory twice and settled", 30*time.Second, func() bool {
 		return d.settled(2*budgetRecords) == budgetEndpoints
 	})
+	for i, ep := range eps {
+		if n := len(ep.Who()); n != budgetRecords {
+			t.Fatalf("endpoint %d holds %d records after its loads, want %d", i, n, budgetRecords)
+		}
+	}
 }
 
 // budgetRun starts budgetEndpoints running endpoints on a directory of budgetRecords records and waits until each has
@@ -84,7 +90,7 @@ func budgetRun(t *testing.T) ([]*Endpoint, *dirTraffic, jetstream.KeyValue) {
 	for i := range eps {
 		eps[i], _ = f.run(t, fmt.Sprintf("n%02d", i))
 	}
-	waitLoaded(t, d)
+	waitLoaded(t, d, eps)
 	js, err := jetstream.New(f.e.Conn(t, f.e.AdminCreds))
 	if err != nil {
 		t.Fatal(err)
