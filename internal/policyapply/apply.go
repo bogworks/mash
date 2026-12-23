@@ -140,8 +140,7 @@ type ApplyDeps struct {
 	RequiredPlainSigners []string
 	// ServerLimits are the servers' limits, for the plan and for Run's size check; nil means the defaults.
 	ServerLimits []listset.ServerLimits
-	// OpenWitnesses, if set, opens the witnesses for the run, after the plan is made and before the lock; it replaces
-	// Witnesses. prev is nil when nothing is in force. The caller closes what it opened.
+	// OpenWitnesses is RunInput.OpenWitnesses.
 	OpenWitnesses func(ctx context.Context, prev, target *listset.Compiled, exp Expect) (Witnesses, error)
 	// Provisioner, if set, provisions new addresses inside the run (RunOrdered); if nil, Run is used.
 	Provisioner Provisioner
@@ -168,7 +167,7 @@ type ApplyDeps struct {
 //     and rebased onto the new generation, ADR 0232), and otherwise wraps ErrPreviousMismatch (#2296).
 //  3. The plan (listset.DryRun) is made and given to req.OnPlan. A refused plan returns a refused Status and a
 //     *Refusals. With req.DryRun, Apply stops here with StateDryRun.
-//  4. Witnesses are opened (deps.OpenWitnesses) and Run, or RunOrdered with deps.Provisioner, is called.
+//  4. Run, or RunOrdered with deps.Provisioner, is called.
 //
 // If the generation in force changes between the read and Run's lock, nothing is pushed and the error is a
 // *GenerationMovedError (ErrGenerationMoved). A list set Run refuses (validate, check or sizes) comes back as the refused
@@ -178,9 +177,9 @@ type ApplyDeps struct {
 // error matching ErrPending.
 func Apply(ctx context.Context, req ApplyRequest, deps ApplyDeps) (Status, error) {
 	var (
-		prev        *listset.Compiled
-		prevLS      *listset.ListSet
-		revocations int
+		prev       *listset.Compiled
+		prevLS     *listset.ListSet
+		jwtInForce string
 	)
 	// The record and the list set are two reads, and they must be one generation: the list set must be the one the
 	// record describes (its Signed digest). They are not read again on a mismatch: a read that lands on a later
@@ -220,11 +219,10 @@ func Apply(ctx context.Context, req ApplyRequest, deps ApplyDeps) (Status, error
 			}
 			return Status{}, fmt.Errorf("%w: the stored list set does not digest to what generation %d signed", ErrPreviousMismatch, cur.Generation)
 		}
-		jwtInForce, err := dl.InForceJWT()
-		if err != nil {
+		if jwtInForce, err = dl.InForceJWT(); err != nil {
 			return Status{}, err
 		}
-		prev, prevLS, revocations = c, &pls, revocationCount(jwtInForce)
+		prev, prevLS = c, &pls
 	}
 	ls := req.ListSet
 	ls.Base = cur.Generation
@@ -240,7 +238,7 @@ func Apply(ctx context.Context, req ApplyRequest, deps ApplyDeps) (Status, error
 	if unchanged {
 		plan = listset.DryRunUnchanged(prevLS, ls)
 	} else {
-		plan = listset.DryRunRevoking(prevLS, ls, deps.ServerLimits, revocations)
+		plan = listset.DryRunRevoking(prevLS, ls, deps.ServerLimits, baseRevocations(ctx, deps.Signer, jwtInForce))
 	}
 	if req.OnPlan != nil {
 		req.OnPlan(plan)
@@ -303,22 +301,13 @@ func Apply(ctx context.Context, req ApplyRequest, deps ApplyDeps) (Status, error
 		st.Content, st.Signed = "", ""
 		return st, nil
 	}
-	// The issue record is read before anything is minted: a run that cannot read it ends here, with no witness to
-	// revoke and so no write of the account. Run reads it again under the locks and judges by that read.
+	// A run that cannot read the issue record ends here, before it takes a lock. Run reads it again under the locks,
+	// before it opens the witnesses, and judges by that read.
 	if _, err := ReadOwnKeys(ctx, deps.Issued); err != nil {
 		return Status{}, err
 	}
-	if deps.OpenWitnesses != nil {
-		exp, err := NewExpect(prev, target)
-		if err != nil {
-			return Status{}, err
-		}
-		if deps.Witnesses, err = deps.OpenWitnesses(ctx, prev, target, exp); err != nil {
-			return Status{}, fmt.Errorf("open witnesses: %w", err)
-		}
-	}
 	in := RunInput{
-		Cluster: deps.Cluster, Prober: deps.Prober, Witnesses: deps.Witnesses, Ledger: deps.Ledger,
+		Cluster: deps.Cluster, Prober: deps.Prober, Witnesses: deps.Witnesses, OpenWitnesses: deps.OpenWitnesses, Ledger: deps.Ledger,
 		Account: deps.Account, Inventory: deps.Inventory,
 		ListSet: ls, Received: req.Received, ExpectPending: req.ExpectPending,
 		Previous: prev, Signer: deps.Signer, Trust: deps.Trust,

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -220,6 +221,32 @@ func TestApplyRejectedByEveryServer(t *testing.T) {
 	out, _, code := p.run("policy", "apply", "policy.json", "--json")
 	if code != 1 || !strings.Contains(out, "do not restart a server before the repair") {
 		t.Errorf("exit %d: %s", code, out)
+	}
+}
+
+// The --json of a push no server applied tells what its proof found, not what the gate saw before it.
+func TestApplyRejectedJSONIsTheProof(t *testing.T) {
+	p := applyFixture(t)
+	st := partialStatus() // the gate: nats1 on generation 2, nats2 on 1 and failing
+	st.Proof = &policyapply.Proof{ByApplied: []string{"tls://nats1:4222"}}
+	const applies, stores = "applies another record (jti ABCDEFGH)", "has not loaded the account, and a stored record is not the pushed one"
+	st.Rejected = &policyapply.PartialWriteError{KeptPrevious: true, KeptGeneration: up(1), Took: []string{"tls://nats4:4222"},
+		NotTook: map[string]string{"tls://nats1:4222": applies, "tls://nats3:4222": stores}}
+	useEngine(t, &fakeEngine{st: st, err: fmt.Errorf("%w: x", engine.ErrPending)})
+	out, _, _ := p.run("policy", "apply", "policy.json", "--json")
+	var got policyApplyJSON
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	wantServers := []applyServerJSON{{Server: "tls://nats1:4222", Generation: up(1)}, {Server: "tls://nats3:4222"},
+		{Server: "tls://nats4:4222", Generation: up(2), Proved: true}}
+	if !reflect.DeepEqual(got.Servers, wantServers) {
+		t.Errorf("servers = %s", out)
+	}
+	wantFailing := []policyapply.Failure{{Server: "tls://nats1:4222", Check: policyapply.CheckProof, Detail: applies},
+		{Server: "tls://nats3:4222", Check: policyapply.CheckProof, Detail: stores}}
+	if !reflect.DeepEqual(got.Failing, wantFailing) {
+		t.Errorf("failing = %+v", got.Failing)
 	}
 }
 

@@ -85,7 +85,7 @@ func TestUnchangedReproofMissingRevocation(t *testing.T) {
 // stored-record fallback for a server that has not loaded the account.
 func TestUnchangedReproofKeepsTheWriteProof(t *testing.T) {
 	w, _, _, deps := reproofWorld(t)
-	delete(w.cluster.jwts, "s2")
+	w.cluster.notLoaded = map[string]bool{"s2": true}
 	st, err := reproof(deps)
 	if err != nil || st.State != StateUnchanged {
 		t.Fatalf("%+v %v", st, err)

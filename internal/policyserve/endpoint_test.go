@@ -31,6 +31,7 @@ type memCluster struct {
 	pushes    []string
 	applied   int
 	onApplied func(n int, c *memCluster)
+	unknown   string // the stored record of a server that only the claims lookup reaches; "": there is none
 }
 
 func newMemCluster(tok string, names ...string) *memCluster {
@@ -86,6 +87,9 @@ func (c *memCluster) LookupAll(context.Context, string, int) ([]string, error) {
 	var out []string
 	for _, n := range c.names {
 		out = append(out, c.jwts[n])
+	}
+	if c.unknown != "" {
+		out = append(out, c.unknown)
 	}
 	return out, nil
 }
@@ -446,6 +450,11 @@ func TestWriteEndpointRejectedByEveryServer(t *testing.T) {
 		{"one", []string{"s2"}, nil, false},
 		{"one refuses", []string{"s1"}, func(c *memCluster) { c.failPush = map[string]bool{"s2": true} }, false},
 		{"one does not answer", []string{"s1"}, func(c *memCluster) { c.noAck = map[string]bool{"s2": true} }, false},
+		{"one has not loaded the account", []string{"s1", "s2"}, func(c *memCluster) { c.notLoaded["s2"] = true }, true},
+		// A responder nobody knows holds a stored record: what it applies is not known.
+		{"one has not loaded the account, and an unknown server answers", []string{"s1", "s2"}, func(c *memCluster) {
+			c.notLoaded["s2"], c.unknown = true, w.start
+		}, false},
 	} {
 		cl := newMemCluster(w.start, "s1", "s2")
 		cl.reject = map[string]bool{}

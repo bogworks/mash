@@ -238,9 +238,30 @@ func TestRunSaysWhenNoServerAppliedThePush(t *testing.T) {
 			w.cluster.reject = map[string]bool{s1: true, s2: true}
 			w.cluster.notLoaded = map[string]bool{s2: true}
 		}, true},
+		// A responder nobody knows holds a stored record: what it applies is not known.
+		{"one has not loaded the account, and an unknown server answers", func(w *world, s1, s2, _ string) {
+			w.cluster.reject = map[string]bool{s1: true, s2: true}
+			w.cluster.notLoaded = map[string]bool{s2: true}
+			w.cluster.stored = map[string]string{s1: w.j1, s2: w.j1, "unknown": w.j1}
+		}, false},
 		{"one took it", func(w *world, _, s2, _ string) { w.cluster.reject = map[string]bool{s2: true} }, false},
-		// The reads before the push saw the old record; s2 applies the pushed one by the time of the proof.
-		{"one applies it late", func(w *world, s1, _, _ string) { w.cluster.reject = map[string]bool{s1: true} }, false},
+		// The gate saw the old record on both; s2 applies the pushed one by the time of the proof.
+		{"one applies it late", func(w *world, s1, s2, _ string) {
+			w.cluster.reject = map[string]bool{s1: true, s2: true}
+			w.cluster.onApplied = func(n int) {
+				if n == 1 { // the first read after the gate is the proof's
+					w.cluster.set(s2, w.cluster.pushes[0])
+				}
+			}
+		}, false},
+		// s2 took the push, answers no more, and another server, with the old record, stands in its place.
+		{"one that took it is replaced", func(w *world, s1, s2, _ string) {
+			w.cluster.reject = map[string]bool{s1: true, "s3": true}
+			w.cluster.afterPush = func() {
+				w.cluster.afterPush = nil
+				w.cluster.replace(s2, "s3", w.j1)
+			}
+		}, false},
 		// A pending generation: the base is its record, and AppliedNow answers it while another server holds the
 		// one in force.
 		{"the servers hold two records", func(w *world, s1, s2, other string) {
@@ -279,6 +300,9 @@ func TestRunSaysWhenNoServerAppliedThePush(t *testing.T) {
 		}
 		if c.want && st.Rejected != nil && (!st.Rejected.KeptPrevious || len(st.Rejected.NotTook)+len(st.Rejected.Took) != len(w.servers)) {
 			t.Errorf("%s: rejected = %+v", c.name, st.Rejected)
+		}
+		if c.want && st.Rejected != nil && (st.Rejected.KeptGeneration == nil || *st.Rejected.KeptGeneration != 1) {
+			t.Errorf("%s: kept generation = %v, want 1", c.name, st.Rejected.KeptGeneration)
 		}
 	}
 }

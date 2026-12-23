@@ -373,9 +373,9 @@ func (l *MemLedger) ClearPending() error {
 
 // converge gates the target and, when servers do not all hold it, finishes the push forward: it pushes targetJWT
 // again and gates again. It never pushes an older account record: no write re-pushes a previous generation, so a
-// server that still does not hold the target stays as it is and the status is partial. It records in acked each
-// server that acknowledged a push of the target with OK.
-func converge(ctx context.Context, in GateInput, targetJWT string, acked map[string]bool) (Status, error) {
+// server that still does not hold the target stays as it is and the status is partial. It notes its push
+// in log.
+func converge(ctx context.Context, in GateInput, targetJWT string, log *pushLog) (Status, error) {
 	st, err := Gate(ctx, in)
 	if err != nil || st.State == StateApplied || onTarget(st, in.Record.Generation) {
 		return st, err
@@ -383,7 +383,7 @@ func converge(ctx context.Context, in GateInput, targetJWT string, acked map[str
 	if ferr := CheckBeforeWrite(ctx, FencePush); ferr != nil {
 		return withFence(st, ferr), ferr
 	}
-	pushed(ctx, in, targetJWT, acked)
+	pushed(ctx, in, targetJWT, log)
 	return Gate(ctx, in)
 }
 
@@ -397,13 +397,21 @@ func onTarget(st Status, gen uint64) bool {
 	return len(st.Servers) > 0
 }
 
-// pushed sends tok to every server and reports whether the push was acknowledged by all of them without error. Each
-// server that answered OK is true in acked, when it is not nil; one the push went to that never did is false.
-func pushed(ctx context.Context, in GateInput, tok string, acked map[string]bool) bool {
+// pushLog is what the pushes of a run did.
+type pushLog struct {
+	to []apply.ServerRef // every server a push went to
+	// acked is true for each server name that answered a push with OK, and false for one a push went to that never did.
+	acked map[string]bool
+}
+
+// pushed sends tok to every server, notes it in log, and reports whether the push was acknowledged by all of them
+// without error.
+func pushed(ctx context.Context, in GateInput, tok string, log *pushLog) bool {
 	set, err := in.Cluster.Servers(ctx)
 	if err != nil {
 		return false
 	}
+	log.to = append(log.to, set.Servers...)
 	acks, err := in.Cluster.Push(ctx, tok, slices.Clone(set.Names))
 	if err != nil {
 		return false
@@ -416,14 +424,15 @@ func pushed(ctx context.Context, in GateInput, tok string, acked map[string]bool
 			continue
 		}
 		got[a.Server] = true
-		if acked != nil {
-			acked[a.Server] = true
-		}
 	}
-	if acked != nil {
-		for _, n := range set.Names {
-			acked[n] = acked[n] || got[n]
-		}
+	if log.acked == nil {
+		log.acked = map[string]bool{}
+	}
+	for n := range got {
+		log.acked[n] = true
+	}
+	for _, n := range set.Names {
+		log.acked[n] = log.acked[n] || got[n]
 	}
 	if !ok {
 		return false
@@ -450,9 +459,14 @@ type RunInput struct {
 	Cluster   Cluster
 	Prober    Prober
 	Witnesses Witnesses
-	Ledger    Ledger
-	Account   string
-	Inventory int
+	// OpenWitnesses, if set, opens the witnesses, which then replace Witnesses. It is called under the locks, after
+	// every check of the target that needs nothing pushed and right before the push: a run refused by one of them
+	// minted nothing, so it has nothing to revoke. prev is nil when nothing is in force. The caller closes what it
+	// opened. An error stops the run with nothing pushed.
+	OpenWitnesses func(ctx context.Context, prev, target *listset.Compiled, exp Expect) (Witnesses, error)
+	Ledger        Ledger
+	Account       string
+	Inventory     int
 
 	// ListSet and Received are the submission and the exact bytes it was decoded from.
 	ListSet  listset.ListSet
@@ -675,7 +689,7 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 		return Status{}, err
 	}
 
-	if ps := listset.SizeCheck(compiled, revocationCount(prevJWT), in.ServerLimits); len(ps) > 0 {
+	if ps := listset.SizeCheck(compiled, baseRevocations(ctx, in.Signer, prevJWT), in.ServerLimits); len(ps) > 0 {
 		st := newStatus(listset.Record{}, StateRefused, in.Now)
 		st.Refusals = refusals("size", ps)
 		return st, nil
@@ -794,6 +808,11 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 	if err := apply.CheckBeforePush(tok, in.Account, in.Trust); err != nil {
 		return Status{}, err // nothing was pushed
 	}
+	if in.OpenWitnesses != nil {
+		if in.Witnesses, err = in.OpenWitnesses(ctx, in.Previous, frozen, expect); err != nil {
+			return Status{}, fmt.Errorf("open witnesses: %w", err)
+		}
+	}
 	setPending := func(jwt string) error {
 		if pl, ok := in.Ledger.(PendingListSetLedger); ok {
 			if hasPend {
@@ -847,13 +866,13 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 			return Status{}, fmt.Errorf("record generation %d as pending before pushing it: %w", rec.Generation, err)
 		}
 	}
-	acked := map[string]bool{}
-	pushed(ctx, gi, tok, acked)
-	st, err := converge(ctx, gi, tok, acked)
+	var log pushLog
+	pushed(ctx, gi, tok, &log)
+	st, err := converge(ctx, gi, tok, &log)
 	if err == nil && st.State == StateApplied {
 		// Holding the target is not enough: every server must have acknowledged it.
 		for _, sv := range st.Servers {
-			if !acked[sv.Server] {
+			if !log.acked[sv.Server] {
 				st.Failing = append(st.Failing, Failure{Server: sv.Server, Check: CheckPush, Detail: "did not acknowledge the push of the target with OK"})
 			}
 		}
@@ -892,8 +911,12 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 		// The target was pushed. Unless every server is back on the previous generation it may be visible, so it is
 		// pending: only a resubmission of the same content may follow.
 		perr := setPending(tok)
-		if err == nil && hasBase && allAcked(acked) {
-			st.Rejected = rejected(ctx, in, tok, from)
+		if err == nil && hasBase && allAcked(log.acked) {
+			if st.Rejected = rejected(ctx, in, tok, from, log.to); st.Rejected != nil && gi.Previous != nil {
+				if g, ok := GenerationOf(from, []Candidate{*gi.Previous}); ok {
+					st.Rejected.KeptGeneration = &g
+				}
+			}
 		}
 		if err == nil {
 			err = perr
@@ -950,13 +973,14 @@ func allAcked(acked map[string]bool) bool {
 }
 
 // rejected is the per-server result of a push that no server applied (keptPrevious, from one proof); nil when that
-// proof does not show it or cannot be had.
-func rejected(ctx context.Context, in RunInput, tok, from string) *PartialWriteError {
+// proof does not show it or cannot be had. It judges the servers the push went to and those there are now: one that
+// took the push and is gone since does not answer, and is not made up for by another in its place.
+func rejected(ctx context.Context, in RunInput, tok, from string, to []apply.ServerRef) *PartialWriteError {
 	set, err := in.Cluster.Servers(ctx)
 	if err != nil || !set.Complete(in.Inventory) {
 		return nil
 	}
-	wp, err := ProveWrite(ctx, in.Cluster, in.Account, tok, set.Servers, in.Trust)
+	wp, err := ProveWrite(ctx, in.Cluster, in.Account, tok, append(slices.Clone(to), set.Servers...), in.Trust)
 	if err != nil || !keptPrevious(wp, from) {
 		return nil
 	}
@@ -1131,6 +1155,18 @@ func revocationCount(tok string) int {
 		return 0
 	}
 	return len(c.Revocations)
+}
+
+// baseRevocations is the number of revocations the target will carry: those of the record the servers apply now, from
+// which a BaseReader builds it. Another tenant may have changed its own since the commit (#2739). Where that record
+// cannot be read (the signer reads none, the servers do not agree) it is that of committed, the JWT in force.
+func baseRevocations(ctx context.Context, s Signer, committed string) int {
+	if br, ok := s.(BaseReader); ok {
+		if now, err := br.AppliedNow(ctx); err == nil && now != "" {
+			return revocationCount(now)
+		}
+	}
+	return revocationCount(committed)
 }
 
 // recordID names the account record of the signed token tok in a message: its short jti, never the token.

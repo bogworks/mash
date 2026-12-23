@@ -96,6 +96,9 @@ type PartialWriteError struct {
 	// has loaded the account still applies the record the write was built from: the key that signed is likely not the
 	// operator key (REQ-011).
 	KeptPrevious bool
+	// KeptGeneration, with KeptPrevious, is the generation of the record those servers still apply; nil when it is not
+	// known (Run sets it).
+	KeptGeneration *uint64
 }
 
 func (e *PartialWriteError) Error() string {
@@ -211,10 +214,11 @@ func allOK(names []string, acks []apply.ServerAck) bool {
 
 // keptPrevious reports whether the proof wp of a push shows that no server applied it: none applies the pushed record,
 // at least one has loaded the account, every one that has applies exactly from, the record the push was built from, and
-// every other one has not loaded it. It reads wp only, so the verdict is of one moment. The whole token is compared,
-// never the jti (see BaseReader).
+// every other one has not loaded it. An unidentified responder may apply the pushed record, so with one it shows
+// nothing. It reads wp only, so the verdict is of one moment. The whole token is compared, never the jti (see
+// BaseReader).
 func keptPrevious(wp apply.WriteProof, from string) bool {
-	if len(wp.ByApplied) > 0 || len(wp.AppliesOther) == 0 {
+	if len(wp.ByApplied) > 0 || len(wp.AppliesOther) == 0 || wp.Unidentified > 0 {
 		return false
 	}
 	for srv, why := range wp.NotProved {
