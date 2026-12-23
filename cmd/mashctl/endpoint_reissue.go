@@ -57,12 +57,27 @@ var epLockWait = 10 * time.Second
 // errEpOldLock is returned by epLock when a directory is at the lock path: a lock left or held by an older mash.
 var errEpOldLock = errors.New("lock is a directory")
 
-// epBusyDetail is the reissue_busy refusal text. The info line in the lock file is read for the message only.
-func epBusyDetail(addr sap.Address, lockPath string, oldDir bool) string {
-	if oldDir {
-		return fmt.Sprintf("another reissue of %s holds the lock, or an older mash left the directory %s; if no reissue is running, remove it once", addr, lockPath)
+// epLockPath is the lock of the output at outPath: the file beside the endpoint's creds path, else, with no config
+// directory, beside the output file.
+func epLockPath(cfg config.Config, addr sap.Address, outPath string) string {
+	if cp, err := credsFileFor(cfg, addr); err == nil {
+		return cp + ".lock"
 	}
-	head := fmt.Sprintf("another reissue of %s holds the lock", addr)
+	return outPath + ".lock"
+}
+
+// epBusyDetail is the reissue_busy refusal text of reissue.
+func epBusyDetail(addr sap.Address, lockPath string, oldDir bool) string {
+	return epHeldDetail("another reissue of "+addr.String(), "no reissue is running", lockPath, oldDir)
+}
+
+// epHeldDetail says that the lock is held: by names the holder, idle the condition for removing an older mash's
+// directory. The info line in the lock file is read for the message only.
+func epHeldDetail(by, idle, lockPath string, oldDir bool) string {
+	if oldDir {
+		return fmt.Sprintf("%s holds the lock, or an older mash left the directory %s; if %s, remove it once", by, lockPath, idle)
+	}
+	head := by + " holds the lock"
 	if b, err := os.ReadFile(lockPath); err == nil {
 		f := map[string]string{}
 		for _, kv := range strings.Fields(string(b)) {
@@ -348,10 +363,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 	// step, so two runs cannot rotate the server key twice or leave the output on a key that is already revoked. The
 	// lock is a file beside the endpoint's creds path (keyed by the address), held with flock; with no config
 	// directory it sits beside the output file.
-	lockPath := outPath + ".lock"
-	if cp, cerr := credsFileFor(r.cfg, addr); cerr == nil {
-		lockPath = cp + ".lock"
-	}
+	lockPath := epLockPath(r.cfg, addr, outPath)
 	if err := epPrepDir(filepath.Dir(lockPath)); err != nil {
 		return "", 0, &epFail{code: "write", detail: fmt.Sprintf("the directory for the lock is not usable: %v; nothing was changed", err)}
 	}
@@ -385,7 +397,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 			}
 			if unsure != epSure {
 				detail, hint := epStagedUnsure(r.cfg, addr, pending, unsure)
-				return "", 0, &epFail{refused: true, code: "staged_key_revoked", detail: detail, hint: hint}
+				return "", 0, &epFail{refused: true, code: "staged_key_revoked", detail: detail, hint: hint, wrap: unsure.noRoom()}
 			}
 			if revoked {
 				return "", 0, &epFail{refused: true, code: "staged_key_revoked", detail: fmt.Sprintf("the staged key %s was revoked", pending), hint: "rm " + pending}

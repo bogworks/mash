@@ -411,6 +411,9 @@ func runEndpointCreate(args []string, g cliframe.Global, env func(string) string
 	return 0
 }
 
+// epBeforeCreateLock is a test seam called before a create takes the lock of the creds file it is about to replace.
+var epBeforeCreateLock func()
+
 // epCreate makes the endpoint, or with --dry-run checks that it could be made.
 func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr io.Writer) (epTarget, epResult, error) {
 	addr, dry := in.addr, in.flags["--dry-run"]
@@ -526,7 +529,11 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 		}
 		if unsure != epSure {
 			detail, hint := epStagedUnsure(cfg, addr, pending, unsure)
-			return t, epResult{}, pathHeadline(cliframe.Failf("%s", detail)).WithHint(hint)
+			e := pathHeadline(cliframe.Failf("%s", detail)).WithHint(hint)
+			if unsure.noRoom() {
+				e = e.WithWrap()
+			}
+			return t, epResult{}, e
 		}
 		if revoked {
 			return t, epResult{}, cliframe.Failf("the staged key %s was revoked", pending).WithHint("rm " + pending)
@@ -545,6 +552,49 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 			os.Remove(pending)
 		}
 		return r
+	}
+	// The creds file is about to be replaced. reissue, renew and a delivery write it under its lock, so take that lock,
+	// keep it until this run returns, and read again what was read of the file, the staged key and the directory.
+	if replaceOut && !t.join && !dry {
+		if epBeforeCreateLock != nil {
+			epBeforeCreateLock()
+		}
+		lockPath := epLockPath(cfg, addr, outPath)
+		if err := epPrepDir(filepath.Dir(lockPath)); err != nil {
+			return fail("write", fmt.Sprintf("the directory for the lock is not usable: %v; nothing was changed", err))
+		}
+		unlock, lerr := epLock(lockPath)
+		if errors.Is(lerr, errEpBusy) || errors.Is(lerr, errEpOldLock) {
+			return fail("reissue_busy", epHeldDetail("another run that writes the credentials of "+addr.String(), "no such run is going", lockPath, errors.Is(lerr, errEpOldLock)))
+		}
+		if lerr != nil {
+			return fail("write", fmt.Sprintf("cannot take the lock %s: %v; nothing was changed", lockPath, lerr))
+		}
+		defer unlock()
+		burned, err := adm.IsBurned(ctx, addr)
+		if err != nil {
+			return fail("server", admin.RewordUnavailable(err.Error()))
+		}
+		if burned {
+			return refuse(&epRefusal{enroll.CodeKeyRetired, ""})
+		}
+		user, _, uerr := adm.UserOf(ctx, addr)
+		if uerr != nil && !errors.Is(uerr, admin.ErrNoRecord) {
+			return fail("server", admin.RewordUnavailable(uerr.Error()))
+		}
+		have, iat, cerr := epOutUser(outPath, addr, false)
+		ours := epStagedPub(pending) == pendingKey // the pending file may now be another run's: that one is never removed
+		switch {
+		case user == pendingKey && cerr == nil && have == pendingKey && enroll.IssuedLater(iat, cutoff):
+			if ours {
+				os.Remove(pending)
+			}
+			return t, epResult{userPub: pendingKey}, nil
+		case uerr == nil && user != pendingKey:
+			return refuse(&epRefusal{enroll.CodeAddressTaken, ""})
+		case uerr != nil || cerr != nil || have != pendingKey || !ours:
+			return refuse(&epRefusal{"creds_exists", fmt.Sprintf("%s already exists", echo.Path(outPath))})
+		}
 	}
 	// The output file holds the staged key: that proves the earlier run finished only when the directory record names
 	// the same key. This needs the server (accepted: a rerun that cannot reach it says so and changes nothing). No
@@ -927,9 +977,13 @@ func epKeyRevokedFail(ctx context.Context, adm *admin.Admin, cfg config.Config, 
 	}
 	if unsure != epSure {
 		f := &epFail{refused: true, code: enroll.CodeKeyRevoked, detail: epUnsureDetail(fmt.Sprintf("the public key %.8s...", pub), unsure)}
-		if unsure != epBadRecord {
+		switch unsure {
+		case epNoRecord, epNoRenewal:
 			f.hint = "mashctl endpoint reissue " + addr.String()
+		case epNoRoom:
+			f.hint = epInitHint
 		}
+		f.wrap = unsure.noRoom()
 		f.noHint = f.hint == ""
 		return time.Time{}, f
 	}

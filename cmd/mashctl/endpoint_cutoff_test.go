@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,9 +12,12 @@ import (
 	"time"
 
 	"github.com/nats-io/jwt/v2"
+	"github.com/nats-io/nats.go/jetstream"
+	"github.com/nats-io/nkeys"
 
 	"github.com/bogworks/mash/internal/apply"
 	"github.com/bogworks/mash/internal/sap"
+	"github.com/bogworks/mash/internal/store"
 )
 
 // issueRevision is the revision of the issue record entry of pub: it moves with every write.
@@ -294,6 +299,365 @@ func TestEndpointStagedRerunAtTheRevocationTime(t *testing.T) {
 					t.Errorf("iat %d is not later than the revocation %d", now, cutoff.Unix())
 				}
 			})
+		}
+	}
+}
+
+// replacingRun leaves a create that was stopped after it wrote the creds file, and a renewal of its key since: the
+// rerun has to replace the file. cutoff is the revocation.
+func replacingRun(t *testing.T, h *fleetEnv, name string) (a sap.Address, args []string, pub string, cutoff time.Time) {
+	t.Helper()
+	fakeKeyRevoked(t, func(string) (bool, error) { return false, nil })
+	a = ad(name)
+	args, out := stoppedRun(t, h, "create", a, false)
+	iat := outIat(t, out, a, false)
+	cutoff = time.Unix(iat, 0)
+	pub = userOf(t, h, a)
+	h.recordTaggedAt(a, pub, renewTag, time.Unix(iat+1, 0))
+	fakeKeyRevokedAt(t, pub, cutoff)
+	passSecond(iat)
+	return a, args, pub, cutoff
+}
+
+// beforeCreateLock runs f once, between a create's first read and its taking of the lock.
+func beforeCreateLock(t *testing.T, f func()) (ran *bool) {
+	t.Helper()
+	ran = new(bool)
+	epBeforeCreateLock = func() {
+		epBeforeCreateLock = nil
+		*ran = true
+		f()
+	}
+	t.Cleanup(func() { epBeforeCreateLock = nil })
+	return ran
+}
+
+func mustWrite(t *testing.T, p string, b []byte) {
+	t.Helper()
+	if err := os.WriteFile(p, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func mustMove(t *testing.T, from, to string) {
+	t.Helper()
+	if err := os.Rename(from, to); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Another run installed a good credential of the same key between the first read and the lock: the create is finished
+// and the file is left as that run wrote it.
+func TestEndpointCreateRereadsTheCredsUnderTheLock(t *testing.T) {
+	h := newFleetEnv(t)
+	fakeRevoke(t, nil)
+	for _, pendingLeft := range []bool{true, false} {
+		t.Run(fmt.Sprintf("pending-%v", pendingLeft), func(t *testing.T) {
+			a, args, pub, cutoff := replacingRun(t, h, fmt.Sprintf("lk-good-%v", pendingLeft))
+			out, pending := h.creds(a), h.creds(a)+".pending"
+			seed := credsSeed(t, out)
+			var newer []byte
+			ran := beforeCreateLock(t, func() {
+				uc := jwt.NewUserClaims(pub)
+				uc.Name = a.String()
+				kp, _, err := h.keys().Account()
+				if err != nil {
+					t.Fatal(err)
+				}
+				tok, err := uc.Encode(kp)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if newer, err = jwt.FormatUserConfig(tok, seed); err != nil {
+					t.Fatal(err)
+				}
+				mustWrite(t, out, newer)
+				if !pendingLeft {
+					mustMove(t, pending, filepath.Join(t.TempDir(), "kept"))
+				}
+			})
+			rev := h.issueRevision(pub)
+			so, se, code := h.run(args...)
+			if !*ran || code != 0 || !gone(t, pending) {
+				t.Fatalf("%v %d %q %q", *ran, code, so, se)
+			}
+			if outIat(t, out, a, false) <= cutoff.Unix() || !bytes.Equal(mustRead(t, out), newer) {
+				t.Error("the file is not the one the other run wrote")
+			}
+			if got := h.issueRevision(pub); got != rev {
+				t.Errorf("an issue record was written: %d, was %d", got, rev)
+			}
+		})
+	}
+}
+
+// What changed under a create before it had the lock is left alone, and nothing is written or deleted.
+func TestEndpointCreateChangedBeforeTheLock(t *testing.T) {
+	h := newFleetEnv(t)
+	fakeRevoke(t, nil)
+	otherSeed := func(t *testing.T) []byte {
+		kp, err := nkeys.CreateUser()
+		if err != nil {
+			t.Fatal(err)
+		}
+		seed, err := kp.Seed()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return seed
+	}
+	for _, name := range []string{"reissued", "pending-gone", "pending-other", "output-other", "output-gone", "output-unreadable"} {
+		t.Run(name, func(t *testing.T) {
+			a, args, pub, _ := replacingRun(t, h, "lk-"+name)
+			out, pending, kept := h.creds(a), h.creds(a)+".pending", t.TempDir()
+			var want, before string
+			var rev uint64
+			ran := beforeCreateLock(t, func() {
+				switch name {
+				case "reissued":
+					mustMove(t, pending, filepath.Join(kept, "ours"))
+					if so, se, code := h.run("endpoint", "reissue", a.String()); code != 0 {
+						t.Fatalf("reissue: %d %q %q", code, so, se)
+					}
+					if userOf(t, h, a) == pub {
+						t.Fatal("the reissue kept the key")
+					}
+					mustWrite(t, pending, otherSeed(t))
+					want = "error: " + a.String() + " already exists"
+				case "pending-gone":
+					mustMove(t, pending, filepath.Join(kept, "ours"))
+				case "pending-other":
+					mustWrite(t, pending, otherSeed(t))
+				case "output-other":
+					other := ad("lk-donor")
+					h.seedNoRecord(other)
+					mustWrite(t, out, mustRead(t, h.creds(other)))
+				case "output-gone":
+					mustMove(t, out, filepath.Join(kept, "creds"))
+				case "output-unreadable":
+					mustWrite(t, out, []byte("not creds\n"))
+				}
+				before, rev = epSnapshot(t, h, h.dir), h.issueRevision(pub)
+			})
+			so, se, code := h.run(args...)
+			// a long path is printed on its own line, so compare with all space taken out
+			squeeze := func(s string) string { return strings.Join(strings.Fields(s), "") }
+			said := squeeze(se)
+			ok := strings.Contains(said, squeeze(want))
+			if name != "reissued" { // a long path gets a headline, with the path below it
+				ok = strings.Contains(said, squeeze("the file already exists "+out)) || strings.Contains(said, squeeze(out+" already exists"))
+			}
+			if !*ran || code != 1 || so != "" || !ok {
+				t.Fatalf("%v %d %q %q", *ran, code, so, se)
+			}
+			if got := epSnapshot(t, h, h.dir); got != before {
+				t.Errorf("state changed:\n%s\nwas:\n%s", got, before)
+			}
+			if got := h.issueRevision(pub); got != rev {
+				t.Errorf("an issue record was written: %d, was %d", got, rev)
+			}
+		})
+	}
+}
+
+// While another run holds the lock of the creds file, a create that would replace it is refused; it finishes when run
+// again.
+func TestEndpointCreateLockBusy(t *testing.T) {
+	h := newFleetEnv(t)
+	fakeRevoke(t, nil)
+	keepFolds(t)
+	prev := epLockWait
+	epLockWait = 20 * time.Millisecond
+	t.Cleanup(func() { epLockWait = prev })
+	a, args, _, cutoff := replacingRun(t, h, "lk-busy")
+	unlock, err := epLock(h.creds(a) + ".lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := epSnapshot(t, h, h.dir)
+	for _, extra := range [][]string{nil, {"--json"}} {
+		so, se, code := h.run(append(args, extra...)...)
+		t.Logf("%v exit %d\nstdout: %s\nstderr: %s", extra, code, so, se)
+		if code != 1 || !strings.Contains(flat(so+se), "another run that writes the credentials of "+a.String()+" holds the lock") {
+			t.Fatalf("%d %q %q", code, so, se)
+		}
+		for _, l := range strings.Split(se, "\n") {
+			if len(l) > 80 {
+				t.Errorf("a line of %d columns: %q", len(l), l)
+			}
+		}
+	}
+	if got := epSnapshot(t, h, h.dir); got != before {
+		t.Errorf("state changed:\n%s\nwas:\n%s", got, before)
+	}
+	unlock()
+	if so, se, code := h.run(args...); code != 0 || !gone(t, h.creds(a)+".pending") {
+		t.Fatalf("after: %d %q %q", code, so, se)
+	}
+	if outIat(t, h.creds(a), a, false) <= cutoff.Unix() {
+		t.Error("the credential was not replaced")
+	}
+}
+
+// A create that replaces no creds file takes no lock and makes no lock file.
+func TestEndpointCreateWithoutReplacingMakesNoLock(t *testing.T) {
+	h := newFleetEnv(t)
+	fakeRevoke(t, nil)
+	fakeKeyRevoked(t, func(string) (bool, error) { return false, nil })
+	beforeCreateLock(t, func() { t.Error("the lock was asked for") })
+	for _, c := range []struct {
+		name string
+		join bool
+	}{{"lk-plain", false}, {"lk-plain-join", true}} {
+		t.Run(c.name, func(t *testing.T) {
+			a := ad(c.name)
+			args, out := stoppedRun(t, h, "create", a, c.join) // a normal create, then what a stopped one leaves
+			if so, se, code := h.run(args...); code != 0 || !gone(t, out+".pending") {
+				t.Fatalf("rerun: %d %q %q", code, so, se)
+			}
+			for _, p := range []string{h.creds(a) + ".lock", out + ".lock"} {
+				if !gone(t, p) {
+					t.Errorf("%s was made", p)
+				}
+			}
+		})
+	}
+}
+
+// keepFolds keeps the line breaks of what a run writes to stderr, for a test that reads the width of the lines.
+func keepFolds(t *testing.T) {
+	prev := rawStderr
+	rawStderr = true
+	t.Cleanup(func() { rawStderr = prev })
+}
+
+// oldIssuedStream makes the issue record bucket one of the first version: 8 entries of a key, and no history marker.
+func (h *fleetEnv) oldIssuedStream() {
+	h.t.Helper()
+	h.unmarkIssuedStream()
+	ctx := context.Background()
+	js, err := jetstream.New(h.e.Conn(h.t, h.e.AdminCreds))
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	s, err := js.Stream(ctx, store.IssuedStreamName)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	info, err := s.Info(ctx)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	sc := info.Config
+	sc.MaxMsgsPerSubject = store.IssuedMinHistory
+	if _, err := js.UpdateStream(ctx, sc); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+// A renewed key whose record could not take one more entry and still be provably complete is not signed again: after
+// that no command could revoke it. In a bucket of the first version the hint is mashctl init, and after what init does
+// to the bucket the same command succeeds. In a bucket that already keeps the most entries init changes nothing, and
+// there is no hint.
+func TestEndpointRenewedKeyWithNoRoomInItsRecord(t *testing.T) {
+	keepFolds(t)
+	for _, old := range []bool{true, false} {
+		for _, verb := range []string{"create", "reissue"} {
+			for _, mode := range []string{"creds-staged", "join-staged", "public-key"} {
+				t.Run(fmt.Sprintf("old-%v %s %s", old, verb, mode), func(t *testing.T) {
+					h := newFleetEnv(t)
+					fakeRevoke(t, nil)
+					a := ad("nr-" + verb + "-" + mode)
+					pub := h.seedNoRecord(a)
+					at := time.Now().Add(-time.Minute).Truncate(time.Second)
+					for i := range store.IssuedMinHistory - 2 {
+						h.recordAt(a, pub, at.Add(time.Duration(i-10)*time.Second))
+					}
+					h.recordTaggedAt(a, pub, renewTag, at.Add(time.Second))
+					if old {
+						h.oldIssuedStream()
+					} else {
+						h.unmarkIssuedStream()
+					}
+					fakeKeyRevokedAt(t, pub, at)
+					dir := t.TempDir()
+					out, pending := h.creds(a), h.creds(a)+".pending"
+					args := []string{"endpoint", verb, a.String()}
+					staged := credsSeed(t, h.creds(a))
+					if mode != "creds-staged" {
+						out = filepath.Join(dir, "x.join")
+						pending = out + ".pending"
+						args = append(args, "--out", out)
+					}
+					what := "the staged key " + pending
+					if mode == "public-key" {
+						args = append(args, "--public-key", pubFile(t, pub))
+						what = fmt.Sprintf("the public key %.8s...", pub)
+						if verb == "reissue" { // the marker of a stopped run
+							staged = epMarker(pub, a)
+						} else {
+							staged = nil
+						}
+					}
+					if staged != nil {
+						mustWrite(t, pending, staged)
+					}
+					rev := h.issueRevision(pub)
+					before := epSnapshot(t, h, h.dir, dir)
+					want := "the issue record of " + what + " has no room for another entry: its bucket has no history marker, so with one more entry mashctl could not show that the history is complete, and endpoint reissue and endpoint delete would then refuse the key; nothing was changed"
+					hint := ""
+					if old {
+						hint = "mashctl init --config <file>"
+					}
+					for _, extra := range [][]string{nil, {"--json"}} {
+						so, se, code := h.run(append(args, extra...)...)
+						t.Logf("%v exit %d\nstdout: %s\nstderr: %s", extra, code, so, se)
+						if extra == nil {
+							// a line may be broken at a path, so compare with all space taken out
+							squeeze := func(s string) string { return strings.Join(strings.Fields(s), "") }
+							if code != 1 || so != "" || !strings.Contains(squeeze(se), squeeze(want)) || !hinted(se, hint) {
+								t.Fatalf("%d %q %q", code, so, se)
+							}
+							for _, l := range strings.Split(se, "\n") {
+								if len(l) > 80 && !strings.Contains(l, "/") {
+									t.Errorf("a line of %d columns: %q", len(l), l)
+								}
+							}
+							continue
+						}
+						var got struct{ Error, Hint string }
+						if err := json.Unmarshal([]byte(so), &got); err != nil || code != 1 || got.Error != want || got.Hint != hint {
+							t.Fatalf("%d %v %q %q", code, err, so, se)
+						}
+					}
+					if got := h.issueRevision(pub); got != rev {
+						t.Errorf("an issue record was written: %d, was %d", got, rev)
+					}
+					if got := epSnapshot(t, h, h.dir, dir); got != before {
+						t.Errorf("state changed:\n%s\nwas:\n%s", got, before)
+					}
+					// what mashctl init does to the buckets
+					if err := h.adminOf().Init(context.Background()); err != nil {
+						t.Fatal(err)
+					}
+					so, se, code := h.run(args...)
+					if !old {
+						if code != 1 || !strings.Contains(flat(se), "has no room for another entry") {
+							t.Fatalf("after init: %d %q %q", code, so, se)
+						}
+						return
+					}
+					if code != 0 {
+						t.Fatalf("after init: %d %q %q", code, so, se)
+					}
+					if staged != nil && !gone(t, pending) {
+						t.Error("the pending file was left")
+					}
+					if _, err := os.Lstat(out); err != nil {
+						t.Error(err)
+					}
+				})
+			}
 		}
 	}
 }
