@@ -21,6 +21,7 @@ import (
 
 	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/echo"
 )
 
 var (
@@ -61,7 +62,7 @@ func asFrame(target any, f *cliframe.Error) bool {
 type SigningLostBothError struct{ Pub, Dir string }
 
 func (e *SigningLostBothError) frame() *cliframe.Error {
-	return signingFrame(fmt.Sprintf("signing.nk and signing.pub are missing from %s", e.Dir), "mashctl init --config <file>")
+	return signingFrame(fmt.Sprintf("signing.nk and signing.pub are missing from %s", e.Dir), "mashctl init --help")
 }
 func (e *SigningLostBothError) Error() string { return e.frame().Msg }
 
@@ -76,7 +77,7 @@ func (e *SigningLostBothError) As(target any) bool { return asFrame(target, e.fr
 type SigningPubMissingError struct{ Pub, Dir string }
 
 func (e *SigningPubMissingError) frame() *cliframe.Error {
-	return signingFrame(fmt.Sprintf("signing.pub is missing from %s", e.Dir), "mashctl init --config <file>")
+	return signingFrame(fmt.Sprintf("signing.pub is missing from %s", e.Dir), "mashctl init --help")
 }
 func (e *SigningPubMissingError) Error() string { return e.frame().Msg }
 
@@ -91,7 +92,7 @@ func (e *SigningPubMissingError) As(target any) bool { return asFrame(target, e.
 type SigningNkMissingError struct{ Recorded, Dir string }
 
 func (e *SigningNkMissingError) frame() *cliframe.Error {
-	return signingFrame(fmt.Sprintf("signing.nk is missing from %s", e.Dir), "mashctl init --config <file>")
+	return signingFrame(fmt.Sprintf("signing.nk is missing from %s", e.Dir), "mashctl init --help")
 }
 func (e *SigningNkMissingError) Error() string { return e.frame().Msg }
 
@@ -229,7 +230,7 @@ func Open(dir, expectSigningPub string) (*Authority, error) {
 		return nil, errors.New("mashctl: empty key directory")
 	}
 	if expectSigningPub != "" && !signingKind.valid(expectSigningPub) {
-		return nil, fmt.Errorf("mashctl: signing_key_pub in config.json (%q) is not an account public key: fix it or restore it", expectSigningPub)
+		return nil, fmt.Errorf("mashctl: signing_key_pub in config.json (%s) is not an account public key: fix it or restore it", echo.Quote(expectSigningPub))
 	}
 	a := &Authority{dir: filepath.Clean(dir), expectSigning: expectSigningPub}
 	if _, err := checkDir(a.dir); err != nil {

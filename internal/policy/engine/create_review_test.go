@@ -67,12 +67,13 @@ type lockedKeys struct {
 	err      error
 }
 
-func (k *lockedKeys) Lock(time.Duration) (func(), error) {
+func (k *lockedKeys) WriteAccount(_ time.Duration, write func() error) error {
 	if k.err != nil {
-		return nil, k.err
+		return k.err
 	}
 	k.held, k.outOrder = true, !k.ledger.locked
-	return func() { k.held = false }, nil
+	defer func() { k.held = false }()
+	return write()
 }
 
 type watchCluster struct {
@@ -130,10 +131,9 @@ func TestCreateEndpointHoldsTheKeyStoreLockAcrossTheWrite(t *testing.T) {
 	}
 }
 
-// An endpoint in force that the directory does not list keeps its template.
+// An endpoint in force keeps its template, whether or not the directory still lists it: a create reads no directory.
 func TestCreateEndpointKeepsAnUnlistedEndpointInForce(t *testing.T) {
 	w := newCreateWorldWith(t, true, []string{"acme.dev.a", "acme.dev.d", "acme.ops.b"}, "s1")
-	w.d.List = func(context.Context) ([]string, error) { return []string{"acme.dev.a", "acme.ops.b"}, nil }
 	if _, err := createEndpoint(context.Background(), w.d, "acme.dev.c", w.rec.Generation, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -204,5 +204,67 @@ func TestCreateEndpointSaysWhenTheWriteMayHaveReachedAServer(t *testing.T) {
 	_, err = createEndpoint(context.Background(), w.d, "acme.dev.c", w.rec.Generation+1, nil)
 	if errors.As(err, &me) {
 		t.Fatalf("nothing was pushed: %v", err)
+	}
+}
+
+// A create lowers no endpoint but the ones in force and the new one: one that only the directory lists (created with
+// the policy switch off) has no scoped key, so it must not be committed. The next apply of the file is what adds it.
+func TestCreateEndpointLeavesADirectoryOnlyEndpointToApply(t *testing.T) {
+	ctx := context.Background()
+	w := newCreateWorld(t, true)
+	listing := []string{"acme.dev.a", "acme.ops.b", "acme.dev.d"}
+	if _, err := createEndpoint(ctx, w.d, "acme.dev.c", w.rec.Generation, nil); err != nil {
+		t.Fatal(err)
+	}
+	gf, err := listset.DecodeGroups(w.rcv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls, err := listset.Lower(gf, append(slices.Clone(listing), "acme.dev.c"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The apply stops where it opens its witnesses: it has a change to push by then.
+	reached := errors.New("changed")
+	var added []string
+	st, err := policyapply.Apply(ctx, policyapply.ApplyRequest{ListSet: ls, Received: w.rcv}, policyapply.ApplyDeps{
+		Ledger: w.ledger, Cluster: w.cl, Account: w.acct, Trust: w.d.Trust,
+		OpenWitnesses: func(_ context.Context, prev, target *listset.Compiled, _ policyapply.Expect) (policyapply.Witnesses, error) {
+			for _, e := range target.Endpoints {
+				if !slices.ContainsFunc(prev.Endpoints, func(p listset.EndpointTemplate) bool { return p.Sender == e.Sender }) {
+					added = append(added, e.Sender)
+				}
+			}
+			return nil, reached
+		},
+	})
+	if !errors.Is(err, reached) || !slices.Equal(added, []string{"acme.dev.d"}) {
+		t.Fatalf("apply: state %q, err %v, added %v", st.State, err, added)
+	}
+}
+
+// The push is refused when the target and the directory no longer hold the same endpoints: one was deleted since the
+// endpoints were listed (the push would put its key back), or, before the first policy, one was created (#2530).
+func TestApplyRefusesAListingThatNoLongerHolds(t *testing.T) {
+	ctx := context.Background()
+	w := newCreateWorld(t, true)
+	now := []string{"acme.dev.a"} // acme.ops.b was deleted
+	list := func(context.Context) ([]string, error) { return now, nil }
+	var se *StaleListingError
+	err := listingFence(w.ledger, list, w.ls)(ctx, policyapply.FencePush)
+	if !errors.As(err, &se) || !slices.Equal(se.Deleted, []string{"acme.ops.b"}) || len(se.Endpoints) != 0 {
+		t.Errorf("a deleted endpoint in the target: %v", err)
+	} else if want := "acme.ops.b was deleted while this apply was being planned; nothing was changed"; err.Error() != want {
+		t.Errorf("message %q", err)
+	}
+	first := policyapply.NewMemLedger(listset.Record{})
+	now = []string{"acme.dev.a", "acme.ops.b", "acme.dev.c"} // created before the first apply pushed
+	err = listingFence(first, list, w.ls)(ctx, policyapply.FencePush)
+	if !errors.As(err, &se) || !slices.Equal(se.Endpoints, []string{"acme.dev.c"}) {
+		t.Errorf("a create before the first apply: %v", err)
+	}
+	now = now[:2]
+	if err := listingFence(first, list, w.ls)(ctx, policyapply.FencePush); err != nil {
+		t.Errorf("an unchanged directory: %v", err)
 	}
 }

@@ -24,6 +24,7 @@ import (
 	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/cmdcore/cmds"
 	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/echo"
 	"github.com/bogworks/mash/internal/joinfile"
 	"github.com/bogworks/mash/internal/sap"
 )
@@ -50,7 +51,7 @@ type joinSvc struct {
 
 // notJoinFile is the failure for a file that is not a join file this mash reads. It never carries any of the file.
 func notJoinFile(path string) *cliframe.Error {
-	return cliframe.Failf("%s is not a join file this mash can read", config.Clean(path))
+	return cliframe.Failf("%s is not a join file this mash can read", echo.Path(config.Clean(path)))
 }
 
 // wrongJWTName is the failure for a user JWT whose name is not the join file's address (a user signed outside mashctl,
@@ -246,7 +247,7 @@ func absPath(p string) string {
 }
 
 func (s joinSvc) shown(path string) string {
-	return config.TildeIn(path, strings.TrimRight(s.home, "/"))
+	return echo.Path(config.TildeIn(path, strings.TrimRight(s.home, "/")))
 }
 
 // certsIn parses a PEM text that must hold certificates and nothing else: every block a CERTIFICATE (no headers) that

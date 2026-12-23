@@ -253,7 +253,7 @@ func (e *Env) SigningKey(t *testing.T) nkeys.KeyPair {
 }
 
 // Reissue is a user JWT for userPub named name with the permissions of the creds file credsPath, signed by the
-// account's signing key as mint does and issued at iat (unix seconds): a same-key re-sign of that endpoint's credential.
+// account's signing key as mint does and issued at iat (unix seconds): a renewed credential of that endpoint.
 func (e *Env) Reissue(t *testing.T, credsPath, name string, iat int64) string {
 	t.Helper()
 	raw, err := os.ReadFile(credsPath)

@@ -45,6 +45,10 @@ func TestRemoveEndpointRemovesOneKeyAndRevokes(t *testing.T) {
 	if err != nil || done {
 		t.Fatalf("done = %v, err = %v", done, err)
 	}
+	// The compare before the push reads the record again: unmoved, it is the one the removal was built from.
+	if now, err := iss.AppliedNow(context.Background()); err != nil || now != start || iss.SignedFrom() != start {
+		t.Errorf("applied now %.16s (err %v), signed from %.16s, want the start record", now, err, iss.SignedFrom())
+	}
 	before, after := decode(t, start), decode(t, tok)
 	if len(after.SigningKeys.Keys()) != len(before.SigningKeys.Keys())-1 || after.SigningKeys.Contains(w.newKey) {
 		t.Fatalf("keys %v", after.SigningKeys.Keys())
@@ -120,7 +124,7 @@ func TestRemoveEndpointMixedRefusedAtDone(t *testing.T) {
 	cl := newMemCluster(start, "s1", "s2")
 	cl.jwts["s2"] = pend
 	iss := w.issuer(cl)
-	iss.Partial = &PartialState{InForce: decode(t, start).ID, Pending: decode(t, pend).ID}
+	iss.Partial = &PartialState{InForce: start, Pending: pend}
 	_, done, err := iss.RemoveEndpoint(context.Background(), newSender, user, at)
 	if err == nil || done || !strings.Contains(err.Error(), "the servers hold different records") {
 		t.Fatalf("done %v err %v", done, err)

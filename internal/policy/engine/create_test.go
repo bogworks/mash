@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -15,8 +16,10 @@ import (
 	"github.com/nats-io/nkeys"
 
 	"github.com/bogworks/mash/internal/apply"
+	"github.com/bogworks/mash/internal/ctlkeys"
 	"github.com/bogworks/mash/internal/listset"
 	"github.com/bogworks/mash/internal/policyapply"
+	"github.com/bogworks/mash/internal/store"
 )
 
 type fakeKeys struct{ made map[string]nkeys.KeyPair }
@@ -26,7 +29,7 @@ func (k *fakeKeys) EndpointKey(sender string, create bool) (nkeys.KeyPair, error
 		return fresh(kp), nil
 	}
 	if !create {
-		return nil, errors.New("no key")
+		return nil, fmt.Errorf("%w %q", ctlkeys.ErrNoEndpointKey, sender)
 	}
 	kp, _ := nkeys.CreateAccount()
 	if k.made == nil {
@@ -36,7 +39,7 @@ func (k *fakeKeys) EndpointKey(sender string, create bool) (nkeys.KeyPair, error
 	return fresh(kp), nil
 }
 
-func (k *fakeKeys) Lock(time.Duration) (func(), error) { return func() {}, nil }
+func (k *fakeKeys) WriteAccount(_ time.Duration, write func() error) error { return write() }
 
 // fresh is a copy of kp that the caller may wipe.
 func fresh(kp nkeys.KeyPair) nkeys.KeyPair {
@@ -46,15 +49,20 @@ func fresh(kp nkeys.KeyPair) nkeys.KeyPair {
 }
 
 // fakeAdder answers AddEndpoint with done (the account already carries the key, tok is the record the servers agree
-// on), or, when done is false, with a new signed record tok to push.
+// on), or, when done is false, with a new signed record tok to push, built from the record from.
 type fakeAdder struct {
-	calls int
-	tok   string
-	done  bool
+	calls     int
+	tok, from string
+	done      bool
 }
 
-func (f *fakeAdder) SignedFrom() string                         { return "" }
-func (f *fakeAdder) AppliedNow(context.Context) (string, error) { return "", nil }
+func (f *fakeAdder) SignedFrom() string {
+	if f.done {
+		return f.tok
+	}
+	return f.from
+}
+func (f *fakeAdder) AppliedNow(context.Context) (string, error) { return f.SignedFrom(), nil }
 func (f *fakeAdder) AddEndpoint(context.Context, listset.EndpointTemplate) (string, bool, error) {
 	f.calls++
 	return f.tok, f.done, nil
@@ -137,6 +145,15 @@ func (l *lockLedger) ReplaceInForce(ctx context.Context, gen uint64, rec listset
 	return l.ReceivedLedger.ReplaceInForce(ctx, gen, rec, d)
 }
 
+type fakeIssued struct {
+	recs []store.Issued
+	err  error
+}
+
+func (f *fakeIssued) Issued(context.Context) ([]store.Issued, bool, error) {
+	return f.recs, true, f.err
+}
+
 type createWorld struct {
 	ledger *lockLedger
 	rec    listset.Record
@@ -144,6 +161,7 @@ type createWorld struct {
 	rcv    []byte
 	adder  *fakeAdder
 	keys   *fakeKeys
+	issued *fakeIssued
 	cl     *fakeCluster
 	op     nkeys.KeyPair
 	acct   string
@@ -172,6 +190,34 @@ func (w *createWorld) accountToken(t *testing.T, revs int, pubs ...string) strin
 	return tok
 }
 
+// keyedToken is an account record carrying, for each sender, the scoped key the key store holds for it (made when
+// there is none), with the sender as its role.
+func (w *createWorld) keyedToken(t *testing.T, senders ...string) string {
+	t.Helper()
+	ac := jwt.NewAccountClaims(w.acct)
+	for _, s := range senders {
+		kp, err := w.keys.EndpointKey(s, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sc := jwt.NewUserScope()
+		sc.Key, _ = kp.PublicKey()
+		sc.Role = s
+		ac.SigningKeys.AddScopedSigner(sc)
+	}
+	tok, err := ac.Encode(w.op)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tok
+}
+
+// commit makes tok the account record the ledger holds for the generation in force.
+func (w *createWorld) commit(tok string) {
+	w.ledger = &lockLedger{ReceivedLedger: policyapply.NewMemLedgerWith(w.rec, policyapply.InForceDetail{JWT: tok, ListSet: &w.ls, Received: w.rcv})}
+	w.d.Ledger = w.ledger
+}
+
 func newCreateWorld(t *testing.T, withReceived bool) *createWorld {
 	t.Helper()
 	return newCreateWorldWith(t, withReceived, []string{"acme.dev.a", "acme.ops.b"}, "s1", "s2")
@@ -194,7 +240,7 @@ func newCreateWorldWith(t *testing.T, withReceived bool, endpoints []string, ser
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := policyapply.InForceDetail{JWT: "jwt-in-force", ListSet: &ls}
+	d := policyapply.InForceDetail{ListSet: &ls}
 	if withReceived {
 		d.Received = rcv
 	}
@@ -206,14 +252,14 @@ func newCreateWorldWith(t *testing.T, withReceived bool, endpoints []string, ser
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := &createWorld{ledger: &lockLedger{ReceivedLedger: policyapply.NewMemLedgerWith(rec, d)}, rec: rec, ls: ls, rcv: rcv,
-		keys: &fakeKeys{}, op: op, acct: acctPub}
+	w := &createWorld{rec: rec, ls: ls, rcv: rcv, keys: &fakeKeys{}, issued: &fakeIssued{}, op: op, acct: acctPub}
 	w.agreed = w.accountToken(t, 0)
-	w.adder = &fakeAdder{tok: w.agreed, done: true}
+	d.JWT = w.agreed
+	w.ledger = &lockLedger{ReceivedLedger: policyapply.NewMemLedgerWith(rec, d)}
+	w.adder = &fakeAdder{tok: w.agreed, from: w.agreed, done: true}
 	w.cl = newFakeCluster(w.agreed, servers...)
-	list := slices.Clone(endpoints)
-	w.d = createDeps{Ledger: w.ledger, Keys: w.keys, Adder: w.adder, Cluster: w.cl, Owner: "acme", Account: acctPub, Trust: trust,
-		Servers: len(servers), List: func(context.Context) ([]string, error) { return list, nil }}
+	w.d = createDeps{Ledger: w.ledger, Keys: w.keys, Issued: w.issued, Adder: w.adder, Cluster: w.cl, Owner: "acme", Account: acctPub, Trust: trust,
+		Servers: len(servers)}
 	return w
 }
 
@@ -255,6 +301,10 @@ func TestCreateEndpointRefusals(t *testing.T) {
 
 func TestCreateEndpointReplacesRecordAtSameGeneration(t *testing.T) {
 	w := newCreateWorld(t, true)
+	w.agreed = w.keyedToken(t, "acme.dev.c")
+	w.adder.tok = w.agreed
+	w.cl = newFakeCluster(w.agreed, "s1", "s2")
+	w.d.Cluster = w.cl
 	res, err := createEndpoint(context.Background(), w.d, "acme.dev.c", w.rec.Generation, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -366,14 +416,14 @@ func TestCreateEndpointRerunStoresTheAgreedJWT(t *testing.T) {
 	w.adder.tok = tok
 	w.cl = newFakeCluster(tok, "s1", "s2")
 	w.d.Cluster = w.cl
-	if old, _ := w.ledger.InForceJWT(); old != "jwt-in-force" {
+	if old, _ := w.ledger.InForceJWT(); old != w.agreed {
 		t.Fatalf("old JWT %q", old)
 	}
 	if _, err := createEndpoint(context.Background(), w.d, "acme.dev.c", w.rec.Generation, nil); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := w.ledger.InForceJWT()
-	if got == "jwt-in-force" || got != tok {
+	if got == w.agreed || got != tok {
 		t.Fatalf("the ledger kept %q, not the servers' record", got)
 	}
 	c, err := jwt.DecodeAccountClaims(got)
@@ -491,33 +541,6 @@ func TestCreateEndpointFinishRunsUnderTheLock(t *testing.T) {
 	})
 }
 
-// The endpoint is already in the list set in force, but the account lacks its key: the token that was pushed is what the
-// record in force keeps.
-func TestCreateEndpointReplacesRecordWhenTheKeyWasPushedForAnEndpointInForce(t *testing.T) {
-	w := newCreateWorldWith(t, true, []string{"acme.dev.a", "acme.dev.c", "acme.ops.b"}, "s1", "s2")
-	kp, _ := w.keys.EndpointKey("acme.dev.c", true)
-	pub, _ := kp.PublicKey()
-	kp.Wipe()
-	pushed := w.accountToken(t, 0, pub)
-	w.adder.tok, w.adder.done = pushed, false
-	res, err := createEndpoint(context.Background(), w.d, "acme.dev.c", w.rec.Generation, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.Done || w.cl.pushes != 1 || res.Proved != 2 {
-		t.Errorf("done %v, pushes %d, proved %d", res.Done, w.cl.pushes, res.Proved)
-	}
-	if w.ledger.replaced != 1 {
-		t.Fatalf("%d replacements", w.ledger.replaced)
-	}
-	if got, _ := w.ledger.InForceJWT(); got != pushed {
-		t.Errorf("the ledger kept %q, not the pushed record", got)
-	}
-	if rec, _ := w.ledger.InForce(); rec != w.rec {
-		t.Errorf("the record changed: %+v, was %+v", rec, w.rec)
-	}
-}
-
 // The 10% warning, with a real account JWT, real limits and a real compiled list set.
 func TestCreateWarningsAccountNearlyFull(t *testing.T) {
 	var eps []string
@@ -562,5 +585,165 @@ func TestCreateWarningsAccountNearlyFull(t *testing.T) {
 	// no limit given: the default
 	if got := createWarnings(gf, eps, "acme.dev.e00", next, acct, "acme", nil); len(got) != 0 {
 		t.Errorf("warnings with the default limit: %q", got)
+	}
+}
+
+// A rule for a group with no endpoint changes no template, so the apply that adds it is "unchanged". The create of the
+// group's first endpoint must still be lowered from that file, not from the one before it.
+func TestCreateEndpointLowersTheFileOfAnUnchangedApply(t *testing.T) {
+	ctx := context.Background()
+	endpoints := []string{"acme.dev.a", "acme.ops.b"}
+	w := newCreateWorld(t, true)
+	w.ledger.ReceivedLedger = policyapply.NewMemLedgerWith(w.rec, policyapply.InForceDetail{JWT: w.agreed, ListSet: &w.ls, Received: w.rcv})
+	a, err := listset.DecodeGroups(w.rcv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := a
+	// prod may mail every group but not ops.
+	b.Rules = append(slices.Clone(a.Rules),
+		listset.FileRule{Verbs: []listset.Verb{listset.Mail}, From: "prod", To: "*"},
+		listset.FileRule{Verbs: []listset.Verb{listset.Mail}, From: "prod", To: "ops", Effect: listset.Deny})
+	rcvB, err := json.Marshal(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lsB, err := listset.Lower(b, endpoints)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := policyapply.Apply(ctx, policyapply.ApplyRequest{ListSet: lsB, Received: rcvB},
+		policyapply.ApplyDeps{Ledger: w.ledger, Cluster: w.cl, Trust: w.d.Trust, Account: w.acct, Inventory: 2})
+	if err != nil || st.State != policyapply.StateUnchanged || w.cl.pushes != 0 {
+		t.Fatalf("apply of the second file: %+v, %v, %d pushes", st, err, w.cl.pushes)
+	}
+	if _, err := createEndpoint(ctx, w.d, "acme.prod.c", w.rec.Generation, nil); err != nil {
+		t.Fatal(err)
+	}
+	template := func(ls listset.ListSet) listset.EndpointTemplate {
+		t.Helper()
+		c, err := listset.Compile(ls)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range c.Endpoints {
+			if e.Sender == "acme.prod.c" {
+				return e
+			}
+		}
+		t.Fatal("no template for acme.prod.c")
+		return listset.EndpointTemplate{}
+	}
+	got, _, _ := w.ledger.InForceListSet()
+	want, err := listset.Lower(b, append(slices.Clone(endpoints), "acme.prod.c"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g, x := template(got), template(want); !reflect.DeepEqual(g, x) {
+		t.Errorf("template of acme.prod.c lacks the second file's rules:\n got %+v\nwant %+v", g, x)
+	}
+}
+
+// An endpoint in force has its key: a create never makes a second one beside the committed signer.
+func TestCreateEndpointInForceWantsItsCommittedKey(t *testing.T) {
+	const sender = "acme.dev.a"
+	for _, tc := range []struct {
+		name             string
+		local, refused   bool
+		missing, another bool
+	}{
+		{name: "missing", refused: true, missing: true},
+		{name: "another", local: true, refused: true, another: true},
+		{name: "committed", local: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newCreateWorld(t, true)
+			tok := w.keyedToken(t, sender, "acme.ops.b")
+			w.commit(tok)
+			w.adder.tok, w.cl = tok, newFakeCluster(tok, "s1", "s2")
+			w.d.Cluster = w.cl
+			if !tc.local {
+				delete(w.keys.made, sender)
+			}
+			if tc.another {
+				delete(w.keys.made, sender)
+				if _, err := w.keys.EndpointKey(sender, true); err != nil {
+					t.Fatal(err)
+				}
+			}
+			finished := 0
+			_, err := createEndpoint(context.Background(), w.d, sender, w.rec.Generation, func(context.Context, CreateEndpointResult) error {
+				finished++
+				return nil
+			})
+			if !tc.refused {
+				if err != nil || finished != 1 {
+					t.Fatalf("err = %v, finished %d", err, finished)
+				}
+				return
+			}
+			var ke *CreateKeyError
+			if !errors.As(err, &ke) || ke.Missing != tc.missing || ke.Sender != sender {
+				t.Fatalf("err = %v", err)
+			}
+			if finished != 0 || w.adder.calls != 0 || w.cl.pushes != 0 || w.ledger.replaced != 0 {
+				t.Errorf("finished %d, account reads %d, pushes %d, replaced %d", finished, w.adder.calls, w.cl.pushes, w.ledger.replaced)
+			}
+			if _, ok := w.keys.made[sender]; ok == tc.missing {
+				t.Error("a key was made")
+			}
+		})
+	}
+}
+
+// leaseLedger loses the lease at its lost-th check.
+type leaseLedger struct {
+	*lockLedger
+	lost, checks int
+}
+
+func (l *leaseLedger) CheckLease(context.Context) error {
+	l.checks++
+	if l.checks >= l.lost {
+		return policyapply.ErrLeaseLost
+	}
+	return nil
+}
+
+// The ledger lease is checked right before the account push and before the credential is issued, on a rerun too.
+func TestCreateEndpointChecksTheLease(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		done            bool
+		lost, pushes    int
+		mayBeWrittenYet bool
+	}{
+		{name: "before the push", lost: 1},
+		{name: "before the credential", lost: 2, pushes: 1, mayBeWrittenYet: true},
+		{name: "rerun", done: true, lost: 1, mayBeWrittenYet: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newCreateWorld(t, true)
+			tok := w.keyedToken(t, "acme.dev.c")
+			w.adder.tok, w.adder.done = tok, tc.done
+			if tc.done {
+				w.cl = newFakeCluster(tok, "s1", "s2")
+				w.d.Cluster = w.cl
+			}
+			l := &leaseLedger{lockLedger: w.ledger, lost: tc.lost}
+			w.d.Ledger = l
+			finished := 0
+			_, err := createEndpoint(context.Background(), w.d, "acme.dev.c", w.rec.Generation, func(context.Context, CreateEndpointResult) error {
+				finished++
+				return nil
+			})
+			var me *CreateMayBeWrittenError
+			if !errors.Is(err, policyapply.ErrLeaseLost) || errors.As(err, &me) != tc.mayBeWrittenYet {
+				t.Fatalf("err = %v", err)
+			}
+			if finished != 0 || w.cl.pushes != tc.pushes {
+				t.Errorf("finished %d, pushes %d, want 0 and %d", finished, w.cl.pushes, tc.pushes)
+			}
+		})
 	}
 }

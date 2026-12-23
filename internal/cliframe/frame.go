@@ -12,6 +12,8 @@ package cliframe
 import (
 	"fmt"
 	"strings"
+
+	"github.com/bogworks/mash/internal/echo"
 )
 
 // Spec is what one tool adds to the shared frame.
@@ -120,18 +122,27 @@ func flagValue(args []string, i *int, name, inline string, hasInline bool) (stri
 	}
 	next := args[*i+1]
 	if next != "-" && strings.HasPrefix(next, "-") {
-		shown, _, _ := strings.Cut(next, "=") // never echo what follows an '=': it may be a secret
-		if len(shown) > 32 {
-			shown = shown[:32]
-		}
-		hint := "VALUE"
-		if !strings.Contains(next, "=") && len(next) <= 32 {
-			hint = next
-		}
-		return "", fmt.Errorf("%s needs a value; %q looks like a flag (write %s=%s to use it as the value)", name, shown, name, hint)
+		return "", FlagLikeValue(name, next)
 	}
 	*i++
 	return next, nil
+}
+
+// FlagLikeValue is the error for the flag name followed by next, a word that looks like a flag. next is named only as
+// the one rule (echo.OK) allows, and never what follows its "=".
+func FlagLikeValue(name, next string) error {
+	shown, _, inline := strings.Cut(next, "=")
+	if !echo.OK(shown) || strings.Contains(shown, ":") && strings.Contains(next, "@") {
+		return fmt.Errorf("%s needs a value; the next word looks like a flag (write %s=VALUE to use it as the value)", name, name)
+	}
+	if len(shown) > 32 {
+		shown = shown[:32]
+	}
+	hint := "VALUE"
+	if !inline && len(next) <= 32 {
+		hint = next
+	}
+	return fmt.Errorf("%s needs a value; %q looks like a flag (write %s=%s to use it as the value)", name, shown, name, hint)
 }
 
 // splitList splits a comma list, trimming each item and dropping empty ones.

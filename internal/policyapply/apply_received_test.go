@@ -2,6 +2,8 @@ package policyapply
 
 import (
 	"context"
+	"crypto/sha256"
+	"errors"
 	"testing"
 
 	"github.com/bogworks/mash/internal/listset"
@@ -33,5 +35,60 @@ func TestApplyUnchangedStoresTheMissingFile(t *testing.T) {
 	now, _ := old.InForce()
 	if jwt, _ := old.InForceJWT(); now != rec || jwt != tok {
 		t.Errorf("record %+v, was %+v", now, rec)
+	}
+}
+
+// limitedLedger refuses a replacement whose policy file is over max, as a KVLedger refuses a value over its limit, and
+// counts the replacements.
+type limitedLedger struct {
+	*MemLedger
+	max, replaced int
+}
+
+func (l *limitedLedger) CheckReplaceSize(_ listset.Record, d InForceDetail) error {
+	if len(d.Received) > l.max {
+		return ErrValueTooLarge
+	}
+	return nil
+}
+
+func (l *limitedLedger) ReplaceInForce(ctx context.Context, gen uint64, rec listset.Record, d InForceDetail) error {
+	l.replaced++
+	return l.MemLedger.ReplaceInForce(ctx, gen, rec, d)
+}
+
+// An unchanged apply of another file stores it at the same generation, after the size check; the same file again
+// writes nothing.
+func TestApplyUnchangedStoresAChangedFileWithinTheLimit(t *testing.T) {
+	ctx := context.Background()
+	w, mem, deps := applyWorld(t)
+	deps.Signer = withSign(deps.Signer, func(_ listset.Record, c *listset.Compiled) (string, error) {
+		return w.k.build(t, c), nil
+	})
+	if st, err := Apply(ctx, applyReq(), deps); err != nil || st.State != StateApplied {
+		t.Fatalf("%+v %v", st, err)
+	}
+	l := &limitedLedger{MemLedger: mem, max: 10}
+	deps.Ledger = l
+	rec, _ := l.InForce()
+	req := applyReq()
+	req.Received = []byte("a file over the limit")
+	if _, err := Apply(ctx, req, deps); !errors.Is(err, ErrValueTooLarge) {
+		t.Fatalf("over the limit: %v", err)
+	}
+	if now, _ := l.InForce(); l.replaced != 0 || now != rec {
+		t.Errorf("replacements %d, record %+v, was %+v", l.replaced, now, rec)
+	}
+	l.max = 1 << 20
+	for range 2 {
+		if st, err := Apply(ctx, req, deps); err != nil || st.State != StateUnchanged || st.Generation != rec.Generation {
+			t.Fatalf("%+v %v", st, err)
+		}
+	}
+	if got, err := l.InForceReceived(); err != nil || string(got) != string(req.Received) {
+		t.Errorf("file in force %q, %v", got, err)
+	}
+	if now, _ := l.InForce(); l.replaced != 1 || now.Generation != rec.Generation || now.Received != sha256.Sum256(req.Received) || now.Signed != rec.Signed || now.Content != rec.Content {
+		t.Errorf("replacements %d, record %+v, was %+v", l.replaced, now, rec)
 	}
 }

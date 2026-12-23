@@ -136,11 +136,16 @@ func RevokeUsers(ctx context.Context, p RevokeParams, users []string) (RevokeRes
 	if wait <= 0 {
 		wait = defaultLockWait
 	}
-	unlock, err := p.Keys.Lock(wait)
-	if err != nil {
-		return res, err
-	}
-	defer unlock()
+	err := p.Keys.WriteAccount(wait, func() (err error) {
+		res, err = revokeHeld(ctx, p, users, now)
+		return err
+	})
+	return res, err
+}
+
+// revokeHeld is RevokeUsers after its checks, under the key directory lock.
+func revokeHeld(ctx context.Context, p RevokeParams, users []string, now func() time.Time) (RevokeResult, error) {
+	var res RevokeResult
 	trust, err := LoadTrust(p.Keys)
 	if err != nil {
 		return res, fmt.Errorf("revoke: refusing: %w (nothing was changed)", err)

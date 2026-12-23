@@ -9,6 +9,7 @@ import (
 	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/echo"
 	"github.com/bogworks/mash/internal/store"
 )
 
@@ -59,7 +60,7 @@ func metaKeyOK(k string) bool {
 // help lists label.<name> only. The key is shown only when it looks like a key name (letters, digits, . _ -, at most
 // 40 characters): anything else may be a value typed in the wrong place, so the line says only that it is not a key.
 func badMetaKey(k, verb string) *cliframe.Error {
-	if !plausibleKey(k) {
+	if !plausibleKey(k) || !echo.OK(k) {
 		return cliframe.Usagef("not a key you can %s", verb)
 	}
 	if strings.HasPrefix(k, "label.") {
@@ -131,7 +132,7 @@ func parseMetaKeys(args []string) ([]string, error) {
 }
 
 var endpointSetSpec = epSpec{
-	name: "set", usage: endpointSetUsage, flags: []string{"--dry-run"}, min: 2, max: -1, need: "the endpoint address and at least one key=value",
+	name: "set", writes: true, usage: endpointSetUsage, flags: []string{"--dry-run"}, min: 2, max: -1, need: "the endpoint address and at least one key=value",
 	check: func(in *epInput) error {
 		if err := checkAddress(in); err != nil {
 			return err
@@ -143,7 +144,7 @@ var endpointSetSpec = epSpec{
 }
 
 var endpointUnsetSpec = epSpec{
-	name: "unset", usage: endpointUnsetUsage, flags: []string{"--dry-run"}, min: 2, max: -1, need: "the endpoint address and at least one key",
+	name: "unset", writes: true, usage: endpointUnsetUsage, flags: []string{"--dry-run"}, min: 2, max: -1, need: "the endpoint address and at least one key",
 	check: func(in *epInput) error {
 		if err := checkAddress(in); err != nil {
 			return err

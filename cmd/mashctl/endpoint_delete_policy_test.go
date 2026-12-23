@@ -25,6 +25,21 @@ type fakeDeleteEngine struct {
 	users    []string
 	ats      []time.Time
 	closed   int
+	holds    int
+	lockErr  error                                 // returned by LockPolicy
+	lock     func(context.Context) (func(), error) // the lock LockPolicy takes, when set
+	onWrite  func()                                // called after a write that succeeds
+}
+
+func (f *fakeDeleteEngine) LockPolicy(ctx context.Context) (func(), error) {
+	f.holds++
+	if f.lockErr != nil {
+		return nil, f.lockErr
+	}
+	if f.lock != nil {
+		return f.lock(ctx)
+	}
+	return func() {}, nil
 }
 
 func (f *fakeDeleteEngine) DeleteEndpoint(ctx context.Context, addr string, gen uint64, run func(context.Context, engine.DeleteWriteFunc) error) (engine.DeleteEndpointResult, error) {
@@ -36,6 +51,9 @@ func (f *fakeDeleteEngine) DeleteEndpoint(ctx context.Context, addr string, gen 
 		f.users, f.ats = append(f.users, user), append(f.ats, at)
 		if f.writeErr != nil {
 			return engine.DeleteEndpointResult{}, f.writeErr
+		}
+		if f.onWrite != nil {
+			f.onWrite()
 		}
 		return engine.DeleteEndpointResult{Proved: 2, Servers: 2, Generation: int(gen)}, nil
 	}
@@ -276,11 +294,7 @@ func TestDeleteWithPolicySwitchOnAndBucketUnsetIsRefused(t *testing.T) {
 
 // The removal ran under a policy but pushed nothing (its key was already gone): no server count and no write claimed.
 func TestPolicyDeleteRunWithoutAWrite(t *testing.T) {
-	f := &fakeDeleteEngine{}
-	prev := policyDeleteConnect
-	policyDeleteConnect = func(context.Context, config.Config) (deleteEngine, error) { return f, nil }
-	t.Cleanup(func() { policyDeleteConnect = prev })
-	out, runErr, err := policyDeleteRun(context.Background(), config.Config{}, func(string) string { return "" }, ad("gone"), 3, "mashctl endpoint delete o.g.gone",
+	out, runErr, err := policyDeleteRun(context.Background(), &fakeDeleteEngine{}, ad("gone"), 3, "mashctl endpoint delete o.g.gone",
 		func(retirePush) error { return nil })
 	if err != nil || runErr != nil {
 		t.Fatalf("err %v, runErr %v", err, runErr)

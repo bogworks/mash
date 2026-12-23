@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nats-io/nats.go/jetstream"
+
 	"github.com/bogworks/mash/internal/listset"
 )
 
@@ -154,5 +156,58 @@ func TestReplaceInForceNeedsLease(t *testing.T) {
 	err := l.ReplaceInForce(context.Background(), 1, testRecord(1), InForceDetail{JWT: "j2"})
 	if !errors.Is(err, ErrLeaseLost) {
 		t.Fatalf("without the lock: %v", err)
+	}
+}
+
+// leaseThief loses the writer's lease between two tries of one compare-and-set: before the first update of key, another
+// writer takes the lease and writes key, so that update is lost and a retry follows.
+type leaseThief struct {
+	jetstream.KeyValue
+	t       *testing.T
+	key     string
+	updates int
+}
+
+func (k *leaseThief) Update(ctx context.Context, key string, value []byte, rev uint64) (uint64, error) {
+	if key == k.key {
+		k.updates++
+		if k.updates == 1 {
+			for _, other := range []string{LeaseKey(kvAccount), k.key} {
+				e, err := k.KeyValue.Get(ctx, other)
+				if err != nil {
+					k.t.Fatal(err)
+				}
+				if _, err := k.KeyValue.Update(ctx, other, e.Value(), e.Revision()); err != nil {
+					k.t.Fatal(err)
+				}
+			}
+		}
+	}
+	return k.KeyValue.Update(ctx, key, value, rev)
+}
+
+func TestReplaceInForceLeaseLostBetweenTries(t *testing.T) {
+	e := newKVEnv(t)
+	ctx := context.Background()
+	l := e.ledger(KVLedgerOptions{})
+	unlock, err := l.Lock(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	if err := l.CompareAndCommitDetail(0, testRecord(1), InForceDetail{JWT: "j", Received: []byte("f")}); err != nil {
+		t.Fatal(err)
+	}
+	thief := &leaseThief{KeyValue: l.kv, t: t, key: l.key}
+	l.kv = thief
+	err = l.ReplaceInForce(ctx, 1, testRecord(1), InForceDetail{JWT: "j2", Received: []byte("f2")})
+	if !errors.Is(err, ErrLeaseLost) {
+		t.Errorf("err = %v, want ErrLeaseLost", err)
+	}
+	if jwt, _ := l.InForceJWT(); jwt != "j" {
+		t.Errorf("written after the lease was lost: %q", jwt)
+	}
+	if thief.updates != 1 {
+		t.Errorf("%d updates, want 1", thief.updates)
 	}
 }

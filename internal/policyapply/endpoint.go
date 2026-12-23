@@ -42,10 +42,16 @@ type WriteEndpointInput struct {
 	Limits []listset.ServerLimits
 	// Servers is the declared server count (0 none given).
 	Servers int
+	// CheckBase, if set, is called with the account record the servers agree on, the one the write is built from, before
+	// anything is pushed, on a rerun too. An error stops the write with nothing pushed.
+	CheckBase func(base string) error
 	// BeforePush, if set, is called with the signed token after the account size check and before anything is checked
 	// against the servers or pushed. An error stops the write with nothing pushed (the engine uses it to refuse a
 	// record that the ledger could not store).
 	BeforePush func(tok string) error
+	// BeforeCompare, if set, is called once the servers are known and before the compare that precedes the push (the
+	// engine checks that it still holds the ledger lock). An error stops the write with nothing pushed.
+	BeforeCompare func(ctx context.Context) error
 }
 
 // EndpointSizeError is the refusal of a signed account record over a server's limit. Nothing was pushed.
@@ -98,12 +104,18 @@ func (e *PartialWriteError) Error() string {
 // account and stores an older record is not passed over. A partial result is a *PartialWriteError.
 func WriteEndpoint(ctx context.Context, in WriteEndpointInput) (EndpointWritten, error) {
 	tok, done, err := in.Issuer.AddEndpoint(ctx, in.Endpoint)
+	// Checked also when AddEndpoint refused the record it read, so that the refusal names what differs.
+	if base := in.Issuer.SignedFrom(); in.CheckBase != nil && (err == nil || base != "") {
+		if cerr := in.CheckBase(base); cerr != nil {
+			return EndpointWritten{}, cerr
+		}
+	}
 	if err != nil {
 		return EndpointWritten{}, err
 	}
 	return writeAccount(ctx, writeAccountInput{
 		Cluster: in.Cluster, Issuer: in.Issuer, Subject: in.Endpoint.Sender, Owner: in.Owner, Account: in.Account,
-		Trust: in.Trust, Limits: in.Limits, Servers: in.Servers, BeforePush: in.BeforePush,
+		Trust: in.Trust, Limits: in.Limits, Servers: in.Servers, BeforePush: in.BeforePush, BeforeCompare: in.BeforeCompare,
 	}, tok, done)
 }
 
@@ -132,8 +144,9 @@ type DeleteEndpointInput struct {
 	Limits []listset.ServerLimits
 	// Servers is the declared server count (0 none given).
 	Servers int
-	// BeforePush is as in WriteEndpointInput.
-	BeforePush func(tok string) error
+	// BeforePush and BeforeCompare are as in WriteEndpointInput.
+	BeforePush    func(tok string) error
+	BeforeCompare func(ctx context.Context) error
 }
 
 // DeleteEndpoint writes the account record of an endpoint delete exactly as WriteEndpoint writes that of a create:
@@ -146,7 +159,7 @@ func DeleteEndpoint(ctx context.Context, in DeleteEndpointInput) (EndpointWritte
 	}
 	return writeAccount(ctx, writeAccountInput{
 		Cluster: in.Cluster, Issuer: in.Issuer, Subject: in.Sender, Owner: in.Owner, Account: in.Account,
-		Trust: in.Trust, Limits: in.Limits, Servers: in.Servers, BeforePush: in.BeforePush,
+		Trust: in.Trust, Limits: in.Limits, Servers: in.Servers, BeforePush: in.BeforePush, BeforeCompare: in.BeforeCompare,
 	}, tok, done)
 }
 
@@ -160,6 +173,7 @@ type writeAccountInput struct {
 	Limits         []listset.ServerLimits
 	Servers        int
 	BeforePush     func(tok string) error
+	BeforeCompare  func(ctx context.Context) error
 }
 
 // writeAccount runs what follows the signing of an endpoint create or delete (see WriteEndpoint).
@@ -197,26 +211,33 @@ func writeAccount(ctx context.Context, in writeAccountInput, tok string, done bo
 	if err := apply.CheckBeforePush(tok, in.Account, in.Trust); err != nil {
 		return EndpointWritten{}, err
 	}
-	from := in.Issuer.SignedFrom()
-	now, err := in.Issuer.AppliedNow(ctx)
-	if err != nil {
-		return EndpointWritten{}, fmt.Errorf("read the account record again before the push: %w (nothing was pushed)", err)
-	}
-	if now != from {
-		msg := fmt.Sprintf("the account record changed after the plan was made (built from %s, the servers apply %s now)", apply.ShortJTI(from), apply.ShortJTI(now))
-		if cn, ok := in.Issuer.(ChangeNamer); ok {
-			if parts, err := cn.Changes(ctx); err == nil && len(parts) > 0 {
-				msg += ": " + strings.Join(parts, ", ") + " changed"
-			}
-		}
-		return EndpointWritten{}, fmt.Errorf("%s: nothing was pushed; run again", msg)
-	}
+	// Asking for the server set waits for replies, so it comes before the compare: nothing that waits is between the
+	// compare and the push (REQ-014).
 	set, err := in.Cluster.Servers(ctx)
 	if err != nil {
 		return EndpointWritten{}, fmt.Errorf("server set: %w (nothing was pushed)", err)
 	}
 	if !set.Complete(in.Servers) {
 		return EndpointWritten{}, fmt.Errorf("%s (nothing was pushed)", set.Why(in.Servers))
+	}
+	if in.BeforeCompare != nil {
+		if err := in.BeforeCompare(ctx); err != nil {
+			return EndpointWritten{}, fmt.Errorf("%w (nothing was pushed)", err)
+		}
+	}
+	from := in.Issuer.SignedFrom()
+	now, err := in.Issuer.AppliedNow(ctx)
+	if err != nil {
+		return EndpointWritten{}, fmt.Errorf("read the account record again before the push: %w (nothing was pushed)", err)
+	}
+	if now != from {
+		msg := fmt.Sprintf("the account record changed after the plan was made (built from %s, the servers apply %s now)", recordID(from), recordID(now))
+		if cn, ok := in.Issuer.(ChangeNamer); ok {
+			if parts, err := cn.Changes(ctx); err == nil && len(parts) > 0 {
+				msg += ": " + strings.Join(parts, ", ") + " changed"
+			}
+		}
+		return EndpointWritten{}, fmt.Errorf("%s: nothing was pushed; run again", msg)
 	}
 	if _, err := in.Cluster.Push(ctx, tok, set.Names); err != nil {
 		return EndpointWritten{Token: tok}, fmt.Errorf("push: %w", err)

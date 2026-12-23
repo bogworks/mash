@@ -33,8 +33,9 @@ JWT that every server must apply, so a create that adds a key makes every later 
 Chosen option: the first.
 
 * The in-force status value gains `in_force_received`, the exact bytes of the policy file the generation in force was applied from,
-  written at commit by apply and by finish. A value without it is refused by create with "apply the policy file again". It is a hard
-  cut: there is no migration.
+  written at commit by apply and by finish. An apply whose compiled content is already in force (a rule for a group with no
+  endpoint, say) replaces the file, and the record's digest of it, at the same generation when its bytes differ. A value
+  without it is refused by create with "apply the policy file again". It is a hard cut: there is no migration.
 * `ReplaceInForce(gen, record, detail)` replaces the record, the account JWT, the list set and the file at the same generation, under
   the ledger lock, only while that generation is in force and none is pending. Create calls it after the proof.
 * No new pending slot. A rerun finds its scoped key in the account the servers agree on, reads that record's JWT, updates the ledger
@@ -55,8 +56,8 @@ Chosen option: the first.
   account record reaches its fixed 1,024 KiB cap; within 10% of the cap it warns how many more endpoints fit, and at the cap it pushes
   nothing and exits 1 with "the account ... is full; nothing was changed". More endpoints than that need another account.
 * Bad, because a create takes longer the more endpoints the account holds: each create rewrites and pushes the whole account record.
-  Measured on a test deployment (one server, AT-003): 6.5 s per create at 10 endpoints, 6.7 s at 100, 8.1 s at 290 and 10.3 s at 450,
-  with the account record at 141 KB (103 keys) at 100 endpoints and 616 KB (453 keys) at the end. This is a known limit; no
+  Measured on a test deployment (one server, AT-003): 6.5 s per create at 13 endpoints, 6.7 s at 103, 8.1 s at 293 and 10.3 s at 453,
+  with the account record at 141 KB (103 keys) at 103 endpoints and 616 KB (453 keys) at the end. This is a known limit; no
   mechanism is added for it.
 
 ### Confirmation

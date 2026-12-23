@@ -40,9 +40,54 @@ func newDeleteWorld(t *testing.T, endpoints []string, servers ...string) *delete
 	w := newCreateWorldWith(t, true, endpoints, servers...)
 	rem := &fakeRemover{tok: w.accountToken(t, 0), done: false}
 	dw := &deleteWorld{createWorld: w, rem: rem}
-	dw.dd = deleteDeps{Ledger: w.d.Ledger, Keys: w.keys, List: w.d.List, Remover: rem, Cluster: w.cl, Owner: w.d.Owner, Account: w.d.Account,
+	dw.dd = deleteDeps{Ledger: w.d.Ledger, Keys: w.keys, List: listOf(endpoints), Remover: rem, Cluster: w.cl, Owner: w.d.Owner, Account: w.d.Account,
 		Trust: w.d.Trust, Limits: w.d.Limits, Servers: w.d.Servers, URLs: w.d.URLs}
 	return dw
+}
+
+// listOf is a directory that lists the endpoints.
+func listOf(endpoints []string) func(context.Context) ([]string, error) {
+	return func(context.Context) ([]string, error) { return slices.Clone(endpoints), nil }
+}
+
+// deleteHeld is deleteEndpoint as a delete calls it: with the ledger lock already held.
+func deleteHeld(ctx context.Context, d deleteDeps, sender string, gen uint64, run func(context.Context, DeleteWriteFunc) error) (DeleteEndpointResult, error) {
+	unlock, err := d.Ledger.Lock(ctx)
+	if err != nil {
+		return DeleteEndpointResult{}, err
+	}
+	defer unlock()
+	return deleteEndpoint(ctx, d, sender, gen, run)
+}
+
+// unheldLedger is a ledger that, as KVLedger does, refuses CheckLease while its lock is not held.
+type unheldLedger struct{ *lockLedger }
+
+func (l unheldLedger) CheckLease(context.Context) error {
+	if !l.locked {
+		return policyapply.ErrLeaseLost
+	}
+	return nil
+}
+
+// A delete takes the ledger lock once, by its caller: deleteEndpoint takes it no second time, and refuses without it.
+func TestDeleteEndpointRunsUnderTheCallersLock(t *testing.T) {
+	ctx := context.Background()
+	w := newDeleteWorld(t, threeEndpoints, "s1", "s2")
+	w.dd.Ledger = unheldLedger{w.ledger}
+	write := func(ctx context.Context, write DeleteWriteFunc) error {
+		_, err := write(ctx, "UUSER", time.Now())
+		return err
+	}
+	if _, err := deleteEndpoint(ctx, w.dd, "acme.dev.c", w.rec.Generation, write); !errors.Is(err, policyapply.ErrLeaseLost) || w.cl.pushes != 0 {
+		t.Fatalf("without the lock: err %v, pushes %d", err, w.cl.pushes)
+	}
+	if _, err := deleteHeld(ctx, w.dd, "acme.dev.c", w.rec.Generation, write); err != nil {
+		t.Fatal(err)
+	}
+	if w.ledger.locks != 1 {
+		t.Errorf("the ledger lock was taken %d times", w.ledger.locks)
+	}
 }
 
 var threeEndpoints = []string{"acme.dev.a", "acme.dev.c", "acme.ops.b"}
@@ -52,7 +97,7 @@ func TestDeleteEndpointRefusals(t *testing.T) {
 	never := func(context.Context, DeleteWriteFunc) error { t.Error("run was called"); return nil }
 	t.Run("generation moved", func(t *testing.T) {
 		w := newDeleteWorld(t, threeEndpoints, "s1", "s2")
-		_, err := deleteEndpoint(ctx, w.dd, "acme.dev.c", w.rec.Generation+1, never)
+		_, err := deleteHeld(ctx, w.dd, "acme.dev.c", w.rec.Generation+1, never)
 		var mv *CreateMovedError
 		if !errors.As(err, &mv) || mv.Now != w.rec.Generation {
 			t.Fatalf("err = %v", err)
@@ -63,7 +108,7 @@ func TestDeleteEndpointRefusals(t *testing.T) {
 		if err := w.ledger.SetPending(listset.Record{Generation: w.rec.Generation + 1}); err != nil {
 			t.Fatal(err)
 		}
-		_, err := deleteEndpoint(ctx, w.dd, "acme.dev.c", w.rec.Generation, never)
+		_, err := deleteHeld(ctx, w.dd, "acme.dev.c", w.rec.Generation, never)
 		var pe *CreatePendingError
 		if !errors.As(err, &pe) || pe.Generation != w.rec.Generation+1 {
 			t.Fatalf("err = %v", err)
@@ -72,15 +117,15 @@ func TestDeleteEndpointRefusals(t *testing.T) {
 	t.Run("no policy file in the ledger", func(t *testing.T) {
 		w := newCreateWorldWith(t, false, threeEndpoints, "s1", "s2")
 		dw := &deleteWorld{createWorld: w, rem: &fakeRemover{}}
-		dw.dd = deleteDeps{Ledger: w.d.Ledger, Keys: w.keys, List: w.d.List, Remover: dw.rem, Cluster: w.cl, Owner: "acme", Account: w.acct}
-		_, err := deleteEndpoint(ctx, dw.dd, "acme.dev.c", w.rec.Generation, never)
+		dw.dd = deleteDeps{Ledger: w.d.Ledger, Keys: w.keys, List: listOf(threeEndpoints), Remover: dw.rem, Cluster: w.cl, Owner: "acme", Account: w.acct}
+		_, err := deleteHeld(ctx, dw.dd, "acme.dev.c", w.rec.Generation, never)
 		if !errors.Is(err, policyapply.ErrNoReceivedInForce) {
 			t.Fatalf("err = %v", err)
 		}
 	})
 	t.Run("another owner", func(t *testing.T) {
 		w := newDeleteWorld(t, threeEndpoints, "s1", "s2")
-		if _, err := deleteEndpoint(ctx, w.dd, "other.dev.c", w.rec.Generation, never); err == nil {
+		if _, err := deleteHeld(ctx, w.dd, "other.dev.c", w.rec.Generation, never); err == nil {
 			t.Fatal("no error")
 		}
 	})
@@ -90,7 +135,7 @@ func TestDeleteEndpointWritesAndReplacesUnderTheLock(t *testing.T) {
 	w := newDeleteWorld(t, threeEndpoints, "s1", "s2")
 	calls, wrote := 0, 0
 	var inRun DeleteEndpointResult
-	res, err := deleteEndpoint(context.Background(), w.dd, "acme.dev.c", w.rec.Generation, func(ctx context.Context, write DeleteWriteFunc) error {
+	res, err := deleteHeld(context.Background(), w.dd, "acme.dev.c", w.rec.Generation, func(ctx context.Context, write DeleteWriteFunc) error {
 		calls++
 		if !w.ledger.locked {
 			t.Error("run without the ledger lock")
@@ -156,7 +201,7 @@ func TestDeleteEndpointPartialWriteLeavesTheLedger(t *testing.T) {
 	w.cl.stored["s3"] = "old-record"
 	w.dd.Cluster = w.cl
 	w.dd.URLs = map[string]string{"s1": "tls://s1:4222", "s3": "tls://s3:4222"}
-	res, err := deleteEndpoint(context.Background(), w.dd, "acme.dev.c", w.rec.Generation, func(ctx context.Context, write DeleteWriteFunc) error {
+	res, err := deleteHeld(context.Background(), w.dd, "acme.dev.c", w.rec.Generation, func(ctx context.Context, write DeleteWriteFunc) error {
 		_, err := write(ctx, "UUSER", time.Now())
 		return err
 	})
@@ -175,7 +220,7 @@ func TestDeleteEndpointPartialWriteLeavesTheLedger(t *testing.T) {
 	}
 	// Once the third server stores the record too, a rerun is proved on all three.
 	w.cl.stored["s3"] = w.rem.tok
-	res, err = deleteEndpoint(context.Background(), w.dd, "acme.dev.c", w.rec.Generation, func(ctx context.Context, write DeleteWriteFunc) error {
+	res, err = deleteHeld(context.Background(), w.dd, "acme.dev.c", w.rec.Generation, func(ctx context.Context, write DeleteWriteFunc) error {
 		_, err := write(ctx, "UUSER", time.Now())
 		return err
 	})
@@ -189,7 +234,7 @@ func TestDeleteEndpointPartialWriteLeavesTheLedger(t *testing.T) {
 func TestDeleteEndpointRerunKeyGoneLedgerStillHasIt(t *testing.T) {
 	w := newDeleteWorld(t, threeEndpoints, "s1", "s2")
 	w.rem.done = true
-	res, err := deleteEndpoint(context.Background(), w.dd, "acme.dev.c", w.rec.Generation, func(ctx context.Context, write DeleteWriteFunc) error {
+	res, err := deleteHeld(context.Background(), w.dd, "acme.dev.c", w.rec.Generation, func(ctx context.Context, write DeleteWriteFunc) error {
 		_, err := write(ctx, "UUSER", time.Now())
 		return err
 	})
@@ -213,7 +258,8 @@ func TestDeleteEndpointRerunAlreadyAbsentFromTheRecord(t *testing.T) {
 	w := newDeleteWorld(t, []string{"acme.dev.a", "acme.ops.b"}, "s1", "s2")
 	w.rem.done = true
 	before, _ := w.ledger.InForce()
-	res, err := deleteEndpoint(context.Background(), w.dd, "acme.dev.c", w.rec.Generation, func(ctx context.Context, write DeleteWriteFunc) error {
+	kept, _ := w.ledger.InForceJWT()
+	res, err := deleteHeld(context.Background(), w.dd, "acme.dev.c", w.rec.Generation, func(ctx context.Context, write DeleteWriteFunc) error {
 		_, err := write(ctx, "UUSER", time.Now())
 		return err
 	})
@@ -226,7 +272,7 @@ func TestDeleteEndpointRerunAlreadyAbsentFromTheRecord(t *testing.T) {
 	if after, _ := w.ledger.InForce(); after != before {
 		t.Error("the record changed")
 	}
-	if jwt, _ := w.ledger.InForceJWT(); jwt != "jwt-in-force" {
+	if jwt, _ := w.ledger.InForceJWT(); jwt != kept {
 		t.Errorf("JWT %q, want the one in force kept", jwt)
 	}
 }
@@ -234,7 +280,7 @@ func TestDeleteEndpointRerunAlreadyAbsentFromTheRecord(t *testing.T) {
 func TestDeleteEndpointSizeRefusalBeforeAnyPush(t *testing.T) {
 	w := newDeleteWorld(t, threeEndpoints, "s1", "s2")
 	w.dd.Limits = []listset.ServerLimits{{Server: "s1", MaxAccountJWT: 10}}
-	_, err := deleteEndpoint(context.Background(), w.dd, "acme.dev.c", w.rec.Generation, func(ctx context.Context, write DeleteWriteFunc) error {
+	_, err := deleteHeld(context.Background(), w.dd, "acme.dev.c", w.rec.Generation, func(ctx context.Context, write DeleteWriteFunc) error {
 		_, err := write(ctx, "UUSER", time.Now())
 		return err
 	})
@@ -251,7 +297,7 @@ func TestDeleteEndpointSizeRefusalBeforeAnyPush(t *testing.T) {
 func TestDeleteEndpointLedgerSizeRefusalBeforeAnyPush(t *testing.T) {
 	w := newDeleteWorld(t, threeEndpoints, "s1", "s2")
 	w.dd.Ledger = &sizedLedger{lockLedger: w.ledger, max: 10}
-	_, err := deleteEndpoint(context.Background(), w.dd, "acme.dev.c", w.rec.Generation, func(ctx context.Context, write DeleteWriteFunc) error {
+	_, err := deleteHeld(context.Background(), w.dd, "acme.dev.c", w.rec.Generation, func(ctx context.Context, write DeleteWriteFunc) error {
 		_, err := write(ctx, "UUSER", time.Now())
 		return err
 	})
@@ -285,7 +331,7 @@ func TestDeleteEndpointRefusesAChangedOtherTemplate(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.ledger.replaced = 0
-	_, err = deleteEndpoint(context.Background(), w.dd, "acme.dev.c", w.rec.Generation, func(context.Context, DeleteWriteFunc) error {
+	_, err = deleteHeld(context.Background(), w.dd, "acme.dev.c", w.rec.Generation, func(context.Context, DeleteWriteFunc) error {
 		t.Error("run was called")
 		return nil
 	})
@@ -301,7 +347,7 @@ func TestDeleteEndpointRefusesAChangedOtherTemplate(t *testing.T) {
 func TestDeleteEndpointRunErrorWithoutWrite(t *testing.T) {
 	w := newDeleteWorld(t, threeEndpoints, "s1", "s2")
 	boom := errors.New("boom")
-	res, err := deleteEndpoint(context.Background(), w.dd, "acme.dev.c", w.rec.Generation, func(context.Context, DeleteWriteFunc) error { return boom })
+	res, err := deleteHeld(context.Background(), w.dd, "acme.dev.c", w.rec.Generation, func(context.Context, DeleteWriteFunc) error { return boom })
 	if err != boom || res != (DeleteEndpointResult{}) {
 		t.Fatalf("err %v, result %+v", err, res)
 	}
@@ -309,7 +355,7 @@ func TestDeleteEndpointRunErrorWithoutWrite(t *testing.T) {
 		t.Errorf("removes %d, pushes %d, replacements %d, locked %v", w.rem.calls, w.cl.pushes, w.ledger.replaced, w.ledger.locked)
 	}
 	// A run that returns nil without writing gives a zero result and no error.
-	res, err = deleteEndpoint(context.Background(), w.dd, "acme.dev.c", w.rec.Generation, func(context.Context, DeleteWriteFunc) error { return nil })
+	res, err = deleteHeld(context.Background(), w.dd, "acme.dev.c", w.rec.Generation, func(context.Context, DeleteWriteFunc) error { return nil })
 	if err != nil || res != (DeleteEndpointResult{}) {
 		t.Fatalf("err %v, result %+v", err, res)
 	}
@@ -337,7 +383,7 @@ func TestDeleteEndpointHoldsTheKeyStoreLockAcrossTheWrite(t *testing.T) {
 	got := map[string]bool{}
 	seen := func(step string) { got[step] = got[step] || keys.held }
 	w.dd.Keys, w.dd.Remover, w.dd.Cluster = keys, watchRemover{w.rem, seen}, watchCluster{w.cl, seen}
-	if _, err := deleteEndpoint(ctx, w.dd, "acme.dev.c", w.rec.Generation, write); err != nil {
+	if _, err := deleteHeld(ctx, w.dd, "acme.dev.c", w.rec.Generation, write); err != nil {
 		t.Fatal(err)
 	}
 	for _, step := range []string{"read", "push", "proof"} {
@@ -352,7 +398,7 @@ func TestDeleteEndpointHoldsTheKeyStoreLockAcrossTheWrite(t *testing.T) {
 	w = newDeleteWorld(t, threeEndpoints, "s1", "s2")
 	busy := errors.New("busy")
 	w.dd.Keys = &lockedKeys{fakeKeys: w.keys, ledger: w.ledger, err: busy}
-	if _, err := deleteEndpoint(ctx, w.dd, "acme.dev.c", w.rec.Generation, write); !errors.Is(err, busy) || w.rem.calls != 0 || w.cl.pushes != 0 {
+	if _, err := deleteHeld(ctx, w.dd, "acme.dev.c", w.rec.Generation, write); !errors.Is(err, busy) || w.rem.calls != 0 || w.cl.pushes != 0 {
 		t.Errorf("lock held elsewhere: err %v, account read %d times, pushes %d", err, w.rem.calls, w.cl.pushes)
 	}
 }
@@ -361,7 +407,7 @@ func TestDeleteEndpointHoldsTheKeyStoreLockAcrossTheWrite(t *testing.T) {
 func TestDeleteEndpointKeepsAnUnlistedEndpointInForce(t *testing.T) {
 	w := newDeleteWorld(t, threeEndpoints, "s1", "s2")
 	w.dd.List = func(context.Context) ([]string, error) { return []string{"acme.dev.c", "acme.ops.b"}, nil }
-	if _, err := deleteEndpoint(context.Background(), w.dd, "acme.dev.c", w.rec.Generation, func(ctx context.Context, write DeleteWriteFunc) error {
+	if _, err := deleteHeld(context.Background(), w.dd, "acme.dev.c", w.rec.Generation, func(ctx context.Context, write DeleteWriteFunc) error {
 		_, err := write(ctx, "UUSER", time.Now())
 		return err
 	}); err != nil {

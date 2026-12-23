@@ -147,7 +147,7 @@ func openFailure(cfg config.Config, err error) error {
 	case endpoint.IsAuthFailure(err):
 		return framedIn(cfg, cfg.DisplayName(), err)
 	case transient(err) || strings.Contains(err.Error(), "no servers available"):
-		return cmdcore.ServerNotAnswering(config.RedactURL(cfg.URL))
+		return cmdcore.ServerNotAnswering(config.ShownURL(cfg.URL))
 	}
 	return err
 }

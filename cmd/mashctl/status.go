@@ -33,6 +33,19 @@ type statusRow struct {
 	kept string
 }
 
+// printStatusRows is status's text output: one line per server, folded by foldHead.
+func printStatusRows(w io.Writer, rows []statusRow) {
+	for _, r := range rows {
+		if r.OK {
+			fmt.Fprintln(w, foldHead(r.Server, fmt.Sprintf("ok, %s, %d online", count(*r.Endpoints, "endpoint"), *r.Online)))
+		} else if r.unset {
+			fmt.Fprintln(w, foldHead(r.Server, *r.Reason))
+		} else {
+			fmt.Fprintln(w, foldHead(r.Server, "not ok: "+*r.Reason))
+		}
+	}
+}
+
 // statusDeadline bounds the connection and the questions to one server.
 const statusDeadline = 3 * time.Second
 
@@ -156,6 +169,9 @@ func runStatus(args []string, g cliframe.Global, env func(string) string, lookup
 	if err != nil {
 		return cliframe.ReportFold(stdout, stderr, failErr(err), jsonOut)
 	}
+	if cfg.URL == "" { // not set up, or set up part way with no server: the words of every other verb
+		return cliframe.ReportFold(stdout, stderr, notSetUpErr(cfg, false), jsonOut)
+	}
 	var servers []string
 	for _, s := range strings.Split(cfg.URL, ",") {
 		if s = strings.TrimSpace(s); s != "" {
@@ -163,7 +179,7 @@ func runStatus(args []string, g cliframe.Global, env func(string) string, lookup
 		}
 	}
 	if len(servers) == 0 {
-		return cliframe.ReportFold(stdout, stderr, cliframe.Failf("no server is configured").WithHint(initFix), jsonOut)
+		return cliframe.ReportFold(stdout, stderr, cliframe.Failf("no server is configured").WithHint(setupFix), jsonOut)
 	}
 	// A plain URL without the override is a refusal, not a state of the server. The whole list, never one entry: a
 	// piece of a password with a comma in it would be named as a host.
@@ -196,15 +212,7 @@ func runStatus(args []string, g cliframe.Global, env func(string) string, lookup
 			Servers []statusRow `json:"servers"`
 		}{rows})
 	default:
-		for _, r := range rows {
-			if r.OK {
-				fmt.Fprintln(stdout, foldHead(r.Server, fmt.Sprintf("ok, %s, %d online", count(*r.Endpoints, "endpoint"), *r.Online)))
-			} else if r.unset {
-				fmt.Fprintln(stdout, foldHead(r.Server, *r.Reason))
-			} else {
-				fmt.Fprintln(stdout, foldHead(r.Server, "not ok: "+*r.Reason))
-			}
-		}
+		printStatusRows(stdout, rows)
 	}
 	if bad {
 		if !jsonOut && hint {

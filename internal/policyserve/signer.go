@@ -56,7 +56,7 @@ type Issuer struct {
 
 	mu      sync.Mutex
 	last    int64              // the issue time of the JWT this Issuer made last
-	from    string             // the jti of the applied record Sign built from last
+	from    string             // the token of the applied record Sign built from last
 	base    *jwt.AccountClaims // a copy of the applied record AddEndpoint built from last, to name a change (Changes)
 	mixed   bool               // the last base read took the partial-apply exception
 	baseTok string             // the raw token of the base the last current returned
@@ -237,7 +237,7 @@ func (s *Issuer) Sign(rec listset.Record, c *listset.Compiled) (string, error) {
 		return "", fmt.Errorf("read the account JWT: %w", err)
 	}
 	s.mu.Lock()
-	s.from = base.ID
+	s.from = s.baseTok
 	s.mu.Unlock()
 	_, mine, _, _, err := s.splitKeys(base)
 	if err != nil {
@@ -294,7 +294,7 @@ func (s *Issuer) AddEndpoint(ctx context.Context, ep listset.EndpointTemplate) (
 		return "", false, err
 	}
 	s.mu.Lock()
-	s.from, s.base = base.ID, snap
+	s.from, s.base = s.baseTok, snap
 	agreed := s.baseTok
 	s.mu.Unlock()
 	kp, err := s.Keys.EndpointKey(ep.Sender, false)
@@ -354,7 +354,7 @@ func (s *Issuer) RemoveEndpoint(ctx context.Context, sender, user string, at tim
 		return "", false, err
 	}
 	s.mu.Lock()
-	s.from, s.base = base.ID, snap
+	s.from, s.base = s.baseTok, snap
 	agreed := s.baseTok
 	s.mu.Unlock()
 	kp, err := s.Keys.EndpointKey(sender, false)
@@ -426,9 +426,6 @@ func (s *Issuer) Changes(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	if now.ID == old.ID {
-		return nil, nil
-	}
 	return apply.ChangedParts(old, now), nil
 }
 
@@ -497,7 +494,7 @@ func (g EndpointSigner) SignUser(sender string, uc *jwt.UserClaims) (string, err
 	return uc.Encode(kp)
 }
 
-// SignedFrom is the jti of the applied record the last Sign built from. It implements policyapply.BaseReader.
+// SignedFrom is the token of the applied record the last Sign built from. It implements policyapply.BaseReader.
 func (s *Issuer) SignedFrom() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -505,11 +502,12 @@ func (s *Issuer) SignedFrom() string {
 }
 
 // AppliedNow reads the applied record the servers report now, by the rule of the base of a write (current), and
-// returns its jti. It implements policyapply.BaseReader.
+// returns its token. It implements policyapply.BaseReader.
 func (s *Issuer) AppliedNow(ctx context.Context) (string, error) {
-	c, err := s.current(ctx)
-	if err != nil {
+	if _, err := s.current(ctx); err != nil {
 		return "", err
 	}
-	return c.ID, nil
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.baseTok, nil
 }
