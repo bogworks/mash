@@ -406,14 +406,14 @@ func runPolicyShow(args []string, g cliframe.Global, env func(string) string, lo
 		return cliframe.Failf("cannot read the policy state: %s", config.Clean(strings.TrimPrefix(err.Error(), "mashctl policy: ")))
 	})
 	if err != nil {
-		return cliframe.Report(stdout, stderr, err, jsonOut)
+		return cliframe.ReportFold(stdout, stderr, err, jsonOut)
 	}
 	defer st.close()
 	cfg, res, capt, jwts, probeErr := st.cfg, st.res, st.capt, st.jwts, st.probeErr
 	probed := st.probed
 	v, warns, err := buildPolicyShow(cfg, res, capt, probed, jwts, detail)
 	if err != nil {
-		return cliframe.Report(stdout, stderr, cliframe.Failf("cannot read the policy state: %s", config.Clean(err.Error())), jsonOut)
+		return cliframe.ReportFold(stdout, stderr, cliframe.Failf("cannot read the policy state: %s", config.Clean(err.Error())), jsonOut)
 	}
 	v.ServersFrom = serversSource(cfg)
 	if probed != nil && !probed.Complete {

@@ -429,7 +429,7 @@ func TestApplyEngineWontOpen(t *testing.T) {
 	f := &fakeEngine{connErr: errors.New("no system account credentials")}
 	useEngine(t, f)
 	_, errb, code := p.run("policy", "apply", "policy.json")
-	if code != 1 || !strings.Contains(errb, "error: cannot open the policy engine: no system account credentials; nothing was changed\n") {
+	if code != 1 || !strings.Contains(unfold(errb), "error: cannot open the policy engine: no system account credentials; nothing was changed\n") {
 		t.Errorf("exit %d %q", code, errb)
 	}
 }

@@ -86,7 +86,7 @@ func TestStatusAndDoctorWithCommaInPassword(t *testing.T) {
 			h.env["MASH_SERVER"] = url
 			h.env["MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION"] = skip
 			// the last piece has no scheme, so without the override the list is refused as plain
-			want := []string{"refusing a plain connection", "percent-encode a password", "MASH_CA"}
+			want := []string{"refusing a plain connection", "percent-encode a password", "tls://host:4222"}
 			if skip != "" {
 				// the list is refused before any server is tried, and no entry is named
 				want = []string{"an address in the server list is not a server address", "percent-encode the password"}
@@ -101,12 +101,13 @@ func TestStatusAndDoctorWithCommaInPassword(t *testing.T) {
 				if args[len(args)-1] == "--json" {
 					var servers []string
 					why, servers = jsonDiagnostic(t, so)
+					sentence, hint := jsonSentenceAndHint(t, args[0], so)
+					if skip != "" && (sentence != "an address in the server list is not a server address" ||
+						hint != "take the user and password out, or percent-encode the password; each address is tls://host:4222") {
+						t.Errorf("%s %v: %q, hint %q", url, args, sentence, hint)
+					}
+					why += "; " + hint
 					if skip != "" {
-						sentence, hint := jsonSentenceAndHint(t, args[0], so)
-						if sentence != "an address in the server list is not a server address" ||
-							hint != "take the user and password out, or percent-encode the password; each address is tls://host:4222" {
-							t.Errorf("%s %v: %q, hint %q", url, args, sentence, hint)
-						}
 						why = sentence + "; " + hint
 					}
 					for i, s := range servers {
