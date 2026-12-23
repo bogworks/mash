@@ -2,6 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
+	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/natsauth"
 	"net"
 	"os"
 	"path/filepath"
@@ -256,7 +259,7 @@ func TestServerDownUnreadableCredsHint(t *testing.T) {
 	h := downEnv(t)
 	missing := filepath.Join(t.TempDir(), "gone")
 	h.env["MASH_ADMIN_CREDS"] = missing
-	for _, args := range [][]string{{"endpoint", "list"}, {"endpoint", "show", "acme.demo.bob"}, {"endpoint", "create", "acme.demo.bob"}, {"endpoint", "reissue", "acme.demo.bob"}} {
+	for _, args := range [][]string{{"endpoint", "list"}, {"endpoint", "show", "acme.demo.bob"}, {"endpoint", "create", "acme.demo.bob"}, {"endpoint", "reissue", "acme.demo.bob"}, {"endpoint", "renew", "acme.demo.bob"}} {
 		out, errb, code := h.run(args...)
 		if code != 1 || out != "" || !strings.HasPrefix(errb, "error: cannot read "+missing) || !strings.HasSuffix(errb, "\nhint: mashctl doctor\n") {
 			t.Errorf("%v: %d %q %q", args, code, out, errb)
@@ -289,7 +292,8 @@ func TestServerDownLongListFits80Columns(t *testing.T) {
 	rawStderr = true // the helper unfolds stderr unless told not to
 	t.Cleanup(func() { rawStderr = false })
 	h := downEnv(t)
-	host := strings.Repeat("a-long-host-name.", 3) + "example.org"
+	// a long address that needs no name lookup: the loopback address written out in full
+	host := "[0000:0000:0000:0000:0000:ffff:127.0.0.1]"
 	one := "tls://" + host + ":1"
 	for _, url := range []string{one, one + ",tls://" + host + ":2," + "tls://" + host + ":3"} {
 		h.env["MASH_SERVER"] = url
@@ -354,5 +358,51 @@ func TestInitServerFailWords(t *testing.T) {
 	want = "error: the server refused the admin credentials; nothing was changed\nhint: mashctl doctor\n"
 	if out, errb, code := a.init(); code != 1 || out != "" || unfold(errb) != want {
 		t.Errorf("refused: %d %q %q, want %q", code, out, errb, want)
+	}
+}
+
+// renew says an unanswering server as create does, with the hint.
+func TestServerDownRenew(t *testing.T) {
+	h := downEnv(t)
+	want := "error: the server at " + downURL + " did not answer; nothing was changed\nhint: mashctl doctor\n"
+	if out, errb, code := h.run("endpoint", "renew", "acme.demo.bob"); code != 1 || out != "" || unfold(errb) != want {
+		t.Errorf("%d %q %q, want %q", code, out, errb, want)
+	}
+}
+
+// Unreadable system credentials read as unreadable admin credentials do.
+func TestRenewUnreadableSystemCreds(t *testing.T) {
+	w := newConfWorld(t, true)
+	w.do("endpoint", "create", "acme.demo.bob")
+	env := func(k string) string { return w.a.env[k] }
+	cfg, err := loadCtlConfig(env, config.LookupFromFunc(env), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(cfg.SysCreds); err != nil {
+		t.Fatal(err)
+	}
+	want := "error: cannot read " + cfg.SysCreds + "; nothing was changed\nhint: mashctl doctor\n"
+	r := w.run("endpoint", "renew", "acme.demo.bob")
+	// the line that names the server renew writes to comes first
+	if r.code != 1 || r.out != "" || !strings.HasSuffix(unfold(r.errs), want) {
+		t.Errorf("%d %q %q, want %q", r.code, r.out, r.errs, want)
+	}
+}
+
+// A server that stops answering during init, after its first checks, is said as everywhere else.
+func TestInitAdminConnectionSilent(t *testing.T) {
+	e := newApplyEnv(t)
+	a := newIniter(t, e)
+	raw, err := os.ReadFile(a.vals["admin_creds"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = askJetStream(config.Config{}, downURL, raw, 0)
+	if !errors.As(err, new(*natsauth.ServerSilentError)) {
+		t.Errorf("askJetStream: %v", err)
+	}
+	if err := connectAdmin(config.Config{}, downURL, raw); !errors.As(err, new(*natsauth.ServerSilentError)) {
+		t.Errorf("connectAdmin: %v", err)
 	}
 }
