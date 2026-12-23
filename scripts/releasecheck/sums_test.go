@@ -19,8 +19,14 @@ func newSumsKey(t *testing.T, dir, name string) sumsKey {
 	t.Helper()
 	k := filepath.Join(dir, name)
 	if out, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", k, "-C", name).CombinedOutput(); err != nil {
-		t.Skipf("no ssh-keygen to make a signing key: %v\n%s", err, out)
+		noKeygen(t, err, out)
 	}
+	return readSumsKey(t, k)
+}
+
+// readSumsKey is the key pair at k and k.pub.
+func readSumsKey(t *testing.T, k string) sumsKey {
+	t.Helper()
 	b, err := os.ReadFile(k + ".pub")
 	if err != nil {
 		t.Fatal(err)
@@ -772,6 +778,7 @@ func (f *fixture) replaceCIAsset(t *testing.T, name, body string) {
 func TestAssets_verifiesSBOMAndBuildProvenanceOfEveryBinary(t *testing.T) {
 	t.Run("a correct release passes and every check ran against the release repository", func(t *testing.T) {
 		f := signedFixture(t, nil)
+		f.realBuilds()
 		if err := checkAssets(context.Background(), f.o); err != nil {
 			t.Fatalf("a correct draft was refused: %v", err)
 		}

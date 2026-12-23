@@ -69,7 +69,8 @@ func newFixture(t *testing.T) *fixture {
 	repo, origin := filepath.Join(root, "repo"), filepath.Join(root, "origin.git")
 	gitT(t, root, "init", "-q", "--bare", origin)
 	gitT(t, root, "init", "-q", "-b", "main", repo)
-	sumsKey := newSumsKey(t, root, "sums-key")
+	fixtureKey(t, filepath.Join(root, "sums-key"), "sums-key")
+	sumsKey := readSumsKey(t, filepath.Join(root, "sums-key"))
 	write(t, repo, signersPath, "release "+sumsKey.pub+"\n")
 	write(t, repo, "go.mod", "module github.com/bogworks/mash\n\ngo 1.27\n")
 	write(t, repo, "internal/endpoint/v.go", "package endpoint\n\nvar Version = \"0.0.0-dev\"\n")
@@ -139,6 +140,7 @@ esac
 	f.setCI(release.RequiredChecks...)
 	f.setReleases(map[string]bool{"v0.0.9": false}) // the tag several tests add below the candidate: published
 	f.o.candBinary = candidateBinary(goodMash)
+	f.o.build = memoBuild
 	f.o.policyTests = func(context.Context, Options, string) error { return nil } // the policy tests have their own tests (policytests_test.go)
 	f.o.unlinked = func(context.Context, Options, string) error { return nil }    // and so has the unlinked step (unlinked_test.go)
 	// The fixture's binaries are shell scripts that cannot talk to NATS: a measurement that is fast and clean, by default.
@@ -182,9 +184,7 @@ func candidateBinary(body string) func(context.Context, string) (string, error) 
 func signingSetup(t *testing.T, repo, dir string) {
 	t.Helper()
 	key := filepath.Join(dir, "release-key")
-	if out, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key, "-C", "release").CombinedOutput(); err != nil {
-		t.Skipf("no ssh-keygen to make a signing key: %v\n%s", err, out)
-	}
+	fixtureKey(t, key, "release")
 	pub, _ := os.ReadFile(key + ".pub")
 	write(t, dir, "allowed_signers", "t@t "+strings.TrimSpace(string(pub))+"\n")
 	for k, v := range map[string]string{"gpg.format": "ssh", "user.signingkey": key + ".pub", "gpg.ssh.allowedSignersFile": filepath.Join(dir, "allowed_signers")} {
@@ -235,16 +235,22 @@ func (f *fixture) setCI(names ...string) {
 
 func (f *fixture) check() error { return check(context.Background(), f.o) }
 
-// ourBuilds is the hash of X built for each target, the way the gate builds it.
+// ourBuilds is the hash of X built for each target, the way the gate builds it (once per process: memoBuild).
 func (f *fixture) ourBuilds() map[release.Binary]string {
 	f.t.Helper()
 	h := map[release.Binary]string{}
 	for _, tg := range release.Binaries() {
-		src := filepath.Join(f.t.TempDir(), "src")
-		gitT(f.t, filepath.Dir(f.repo), "clone", "-q", f.repo, src)
-		sum, err := release.BuildCmd(context.Background(), src, filepath.Join(f.t.TempDir(), tg.Program), tg.GOOS, tg.GOARCH, f.o.Version, f.x, tg.Program)
+		out := filepath.Join(f.t.TempDir(), tg.Program)
+		sum, ok, err := cachedBuild(targetKey(out, tg.GOOS, tg.GOARCH, f.o.Version, f.x), out)
 		if err != nil {
 			f.t.Fatal(err)
+		}
+		if !ok {
+			src := filepath.Join(f.t.TempDir(), "src")
+			gitT(f.t, filepath.Dir(f.repo), "clone", "-q", f.repo, src)
+			if sum, err = memoBuild(context.Background(), src, out, tg.GOOS, tg.GOARCH, f.o.Version, f.x); err != nil {
+				f.t.Fatal(err)
+			}
 		}
 		h[tg] = sum
 	}
