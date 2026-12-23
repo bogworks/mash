@@ -55,3 +55,15 @@ func TestInitHelpExplainsTheSetupFile(t *testing.T) {
 		t.Errorf("the top-level help names setup fields:\n%s", top)
 	}
 }
+
+// `mashctl help init` is `mashctl init --help`, setup-file text included.
+func TestHelpInitIsInitHelp(t *testing.T) {
+	a := &initer{t: t, env: map[string]string{"HOME": t.TempDir()}}
+	want, _, _ := a.run("init", "--help")
+	for _, args := range [][]string{{"help", "init"}, {"--help", "init"}, {"-h", "init"}} {
+		out, errb, code := a.run(args...)
+		if code != 0 || errb != "" || out != want {
+			t.Errorf("%v: exit %d, stderr %q, stdout:\n%s", args, code, errb, out)
+		}
+	}
+}

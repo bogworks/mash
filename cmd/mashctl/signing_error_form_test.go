@@ -13,7 +13,7 @@ import (
 )
 
 // signingRefusalCases are the six signing refusals: how to bring the key store to each, the two lines mashctl prints
-// (DIR is the key folder) and the exit code. Every command that signs prints them the same way; endpoint create and reissue are run here.
+// (DIR is the key folder) and the exit code. Every command that signs prints them the same way; endpoint create and reissue are run here, with and without --dry-run.
 var signingRefusalCases = []struct {
 	name  string
 	setup func(t *testing.T, a *initer, keysDir string)
@@ -78,21 +78,20 @@ func TestSigningRefusalsPrintErrorAndHint(t *testing.T) {
 			before := mustRead(t, creds)
 			c.setup(t, a, keysDir)
 			msg := strings.ReplaceAll(c.msg, "DIR", keysDir)
-			for _, cmd := range [][]string{{"endpoint", "create", "alice.g.x"}, {"endpoint", "reissue", "alice.g.old"}} {
+			for _, cmd := range [][]string{{"endpoint", "create", "alice.g.x"}, {"endpoint", "reissue", "alice.g.old"},
+				{"endpoint", "create", "alice.g.x", "--dry-run"}, {"endpoint", "reissue", "alice.g.old", "--dry-run"}} {
 				out, errb, code := a.run(cmd...)
-				// reissue names the server it acts on before it looks at the keys
-				got := errb[max(strings.Index(errb, "error: "), 0):]
 				want := "error: " + msg + "\nhint: " + c.hint + "\n"
-				if code != 1 || out != "" || got != want {
+				if code != 1 || out != "" || errb != want {
 					t.Fatalf("%v: exit %d, stdout %q, stderr %q\nwant stderr %q", cmd, code, out, errb, want)
 				}
-				if longKey.MatchString(got) {
-					t.Errorf("%v: stderr holds a public key: %q", cmd, got)
+				if longKey.MatchString(errb) {
+					t.Errorf("%v: stderr holds a public key: %q", cmd, errb)
 				}
-				// --json: one object on stdout
+				// --json: one object on stdout, nothing on stderr
 				out, errb, code = a.run(append(cmd, "--json")...)
 				var o map[string]string
-				if code != 1 || json.Unmarshal([]byte(out), &o) != nil {
+				if code != 1 || errb != "" || json.Unmarshal([]byte(out), &o) != nil {
 					t.Fatalf("%v --json: exit %d, stdout %q, stderr %q", cmd, code, out, errb)
 				}
 				if o["error"] != msg || o["hint"] != c.hint || len(o) != 2 {
