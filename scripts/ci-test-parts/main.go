@@ -13,9 +13,9 @@
 //
 // Before anything runs, the binary is asked which tests each part's -test.run pattern selects, and the command fails
 // unless every test is selected by exactly one part. It also fails when a part exits with an error, is still running
-// after its timeout, or ends before each of its tests reported that it passed or was skipped. The parts run with
-// -test.v=test2json, as under go test -json: it marks the lines the testing package prints, so a test that prints such
-// a line itself does not count.
+// after its timeout, or ends before each of its tests reported that it passed or was skipped, and when a listing does not
+// end within the timeout. The parts run with -test.v=test2json, as under go test -json: it marks the lines the testing
+// package prints, so a test that prints such a line itself does not count.
 //
 // Exit 0: everything passed. Exit 1: a failure. Exit 2: usage.
 package main
@@ -38,8 +38,8 @@ import (
 	"time"
 )
 
-// grace is how long a part may go on after its -test.timeout, which should have ended it, and how long its output may
-// stay open after it exited (a process it left behind holds it). go test allows both too.
+// grace is how long a part may go on after its -test.timeout, which should have ended it, and how long its output, or a
+// listing's, may stay open after it exited (a process it left behind holds it). go test allows both too.
 var grace = time.Minute
 
 // assign divides the tests over n parts. It is a variable so that a test can put a wrong one in its place.
@@ -170,9 +170,15 @@ func (r *runner) goCmd(args ...string) *exec.Cmd {
 // plan divides the tests of the binary over the parts and has the binary confirm the division.
 func (r *runner) plan(bin, dir string) ([][]string, error) {
 	list := func(pattern string) ([]string, error) {
-		cmd := exec.Command(bin, "-test.list", pattern)
-		cmd.Dir, cmd.Stderr = dir, r.err
+		// -test.timeout does not cover a listing, which runs the package's init functions and TestMain.
+		ctx, cancel := context.WithTimeout(context.Background(), r.timeout)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, bin, "-test.list", pattern)
+		cmd.Dir, cmd.Stderr, cmd.WaitDelay = dir, r.err, grace
 		out, err := cmd.Output()
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("listing the tests of %s: killed, still running after %v: %w", r.split, r.timeout, errors.Join(ctx.Err(), err))
+		}
 		if err != nil {
 			return nil, fmt.Errorf("listing the tests of %s: %w", r.split, err)
 		}

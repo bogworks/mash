@@ -12,7 +12,7 @@ import (
 )
 
 // module is a small repository with one of each thing the rule looks at: a chain of imports (low, mid, top), an import from
-// a test only, one the policy build alone has, and tests that name paths in each of the ways the tests of this repository do.
+// a test only, one the policy build alone has and one the race build alone has, and tests that name paths in each of the ways the tests of this repository do.
 var module = map[string]string{
 	"go.mod": "module example.com/m\n\ngo 1.27\n",
 
@@ -26,6 +26,8 @@ var module = map[string]string{
 	"internal/usestest/usestest.go":     "package usestest\n\nimport _ \"example.com/m/internal/bytest\"\n",
 	"internal/tagged/tagged.go":         "package tagged\n",
 	"internal/alone/alone.go":           "package alone\n",
+	"internal/leaf/leaf.go":             "package leaf\n",
+	"internal/dot.test/dot.go":          "package dot\n\nimport _ \"example.com/m/internal/leaf\"\n",
 	"internal/features/features.go":     "package features\n",
 	"internal/policycheck/check.go":     "package policycheck\n\nimport _ \"example.com/m/internal/features\"\n",
 	"internal/embeds/embeds.go":         "package embeds\n\nimport _ \"embed\"\n\n//go:embed words.md\nvar Words string\n",
@@ -42,6 +44,16 @@ var module = map[string]string{
 	"scripts/tool/main.go":              "package main\n\nfunc main() {}\n",
 	"scripts/tool/main_test.go":         "package main\n\nconst words = \"words.txt\"\n",
 	"scripts/tool/words.txt":            "w\n",
+	"scripts/embedtest/main.go":         "package main\n\nfunc main() {}\n",
+	"scripts/embedtest/main_test.go":    "package main\n\nimport _ \"embed\"\n\n//go:embed only.txt\nvar only string\n",
+	"scripts/embedtest/only.txt":        "o\n",
+	"scripts/built/main.go":             "package main\n\nfunc main() {}\n",
+	"scripts/built/main_test.go":        "package main\n",
+	"internal/builds/builds.go":         "package builds\n",
+	"internal/builds/builds_test.go":    "package builds\n\nimport \"path/filepath\"\n\nfunc cmd(root string) string { return filepath.Join(root, \"scripts\", \"built\") }\n",
+	"internal/raceonly/raceonly.go":     "package raceonly\n",
+	"internal/raced/raced.go":           "package raced\n",
+	"internal/raced/raced_test.go":      "//go:build race\n\npackage raced\n\nimport _ \"example.com/m/internal/raceonly\"\n",
 	"scripts/skills_test.sh":            "cat \"$root/skills/setup/SKILL.md\" \"${root}/plugin/hooks.json\"\n",
 	"scripts/unnamed.sh":                "true\n",
 	"skills/setup/SKILL.md":             "s\n",
@@ -67,6 +79,7 @@ var module = map[string]string{
 	"cmd/mashctl/endpoint_test.go":      "package main\n\nimport \"testing\"\n\nfunc TestEndpointAdd(t *testing.T) {}\nfunc TestQuick(t *testing.T) {}\nfunc TestConformance(t *testing.T) {}\n",
 	"cmd/mashctl/strict_test.go":        "package main\n\nimport \"testing\"\n\nfunc TestStrictSpec(t *testing.T) {}\n",
 	"cmd/mashctl/policy.go":             "//go:build policy\n\npackage main\n\nimport _ \"example.com/m/internal/tagged\"\n",
+	"cmd/mashctl/policy_unix.go":        "//go:build policy && !windows\n\npackage main\n",
 	"cmd/mashctl/policy_test.go":        "//go:build policy\n\npackage main\n\nimport \"testing\"\n\nfunc TestEndpointPolicy(t *testing.T) {}\nfunc TestPolicyQuick(t *testing.T) {}\n",
 	"cmd/mashctl/policy_off.go":         "//go:build !policy\n\npackage main\n",
 	"cmd/mashctl/unix.go":               "//go:build unix\n\npackage main\n",
@@ -180,6 +193,11 @@ func TestChoose(t *testing.T) {
 			"internal/top: changed: internal/top/top.go",
 			"+ " + plainCmd + "./internal/bytest ./internal/low ./internal/mid ./internal/top",
 		}},
+		{"a package in a folder named like a test binary", touch("internal/leaf/leaf.go"), "", []string{
+			"internal/dot.test: imports internal/leaf",
+			"internal/leaf: changed: internal/leaf/leaf.go",
+			"+ " + plainCmd + "./internal/dot.test ./internal/leaf",
+		}},
 		{"a data file of a package", touch("internal/low/testdata/a.golden"), "", []string{
 			"internal/bytest: its tests import internal/mid",
 			"internal/low: changed: internal/low/testdata/a.golden",
@@ -190,6 +208,24 @@ func TestChoose(t *testing.T) {
 		{"an embedded file", touch("internal/embeds/words.md"), "", []string{
 			"internal/embeds: changed: internal/embeds/words.md",
 			"+ " + plainCmd + "./internal/embeds",
+		}},
+		{"a file only a test embeds", touch("scripts/embedtest/only.txt"), "", []string{
+			"scripts/embedtest: changed: scripts/embedtest/only.txt",
+			"+ " + plainCmd + "./scripts/embedtest",
+		}},
+		{"an import only the race build has", touch("internal/raceonly/raceonly.go"), "", []string{
+			"internal/raced: its tests import internal/raceonly",
+			"internal/raceonly: changed: internal/raceonly/raceonly.go",
+			"+ " + plainCmd + "./internal/raced ./internal/raceonly",
+		}},
+		{"a command the tests of another package build", touch("scripts/built/main.go"), "", []string{
+			"internal/builds: its tests name scripts/built",
+			"scripts/built: changed: scripts/built/main.go",
+			"+ " + plainCmd + "./internal/builds ./scripts/built",
+		}},
+		{"a test of a command the tests of another package build", touch("scripts/built/main_test.go"), "", []string{
+			"scripts/built: changed: scripts/built/main_test.go",
+			"+ " + plainCmd + "./scripts/built",
 		}},
 
 		{"mashctl through an import runs the quick tests", touch("cmd/mashctl/main.go"), "", []string{
@@ -229,6 +265,22 @@ func TestChoose(t *testing.T) {
 			"cmd/mashctl, policy tag: the change touches the policy build" + without,
 			"+ " + quick,
 			"+ " + quickTag,
+		}},
+		{"a file of the policy build with another condition", touch("cmd/mashctl/policy_unix.go"), "", []string{
+			"cmd/mashctl: changed: cmd/mashctl/policy_unix.go" + without,
+			"cmd/mashctl, policy tag: the change touches the policy build" + without,
+			"+ " + quick,
+			"+ " + quickTag,
+		}},
+		{"a test file both builds compile beside a policy-tagged file", touch("cmd/mashctl/policy.go", "cmd/mashctl/endpoint_test.go"), "", []string{
+			"cmd/mashctl: changed: cmd/mashctl/endpoint_test.go and 1 more" + without,
+			"cmd/mashctl, policy tag: the change touches the policy build" + without,
+			"cmd/mashctl, also TestConformance TestEndpointAdd: in a changed test file",
+			"cmd/mashctl, policy tag, also TestConformance TestEndpointAdd: in a changed test file",
+			"+ " + quick,
+			"+ " + plainCmd + "-run ^(TestConformance|TestEndpointAdd)$ ./cmd/mashctl",
+			"+ " + quickTag,
+			"+ " + tagCmd + "-run ^(TestConformance|TestEndpointAdd)$ ./cmd/mashctl",
 		}},
 		{"a deleted policy-tagged file", map[string]string{"cmd/mashctl/policy.go": ""}, "", []string{
 			"cmd/mashctl: changed: cmd/mashctl/policy.go" + without,

@@ -27,6 +27,7 @@ type step struct {
 	ContinueOnError  any               `yaml:"continue-on-error"`
 	Uses             string            `yaml:"uses"`
 	Run              string            `yaml:"run"`
+	Shell            string            `yaml:"shell"`
 	WorkingDirectory string            `yaml:"working-directory"`
 	Env              map[string]string `yaml:"env"`
 	With             map[string]any    `yaml:"with"`
@@ -417,6 +418,14 @@ func TestCI_requiredJobsKeepTheirCheckNames(t *testing.T) {
 				t.Errorf("the reproducible job must run under the heavy-job condition only, unmatrixed and strictly: %+v", j)
 			}
 		}
+	}
+}
+
+// A push to main or to a release branch runs ci.yml, so the commits of both have the required checks; no other push does.
+func TestCI_pushTrigger(t *testing.T) {
+	on, _ := load(t, "ci.yml").On.(map[string]any)
+	if got, want := fmt.Sprint(on["push"]), "map[branches:[main release/**]]"; got != want {
+		t.Errorf("ci.yml push trigger = %s, want %s", got, want)
 	}
 }
 
@@ -1773,8 +1782,8 @@ func TestCI_testChangedJob(t *testing.T) {
 		t.Errorf("test-changed needs the base revision: fetch-depth = %v", j.Steps[0].With["fetch-depth"])
 	}
 	last := j.Steps[len(j.Steps)-1]
-	if last.Uses != "./.github/actions/go-test" || last.If != "${{ steps.changed.outputs.full == 'true' }}" || last.With["part"] != "all" {
-		t.Errorf("the full suite runs through the go-test action, both parts, when the choice asks for it: %+v", last)
+	if last.Uses != "./.github/actions/go-test" || last.If != "${{ steps.changed.outputs.full == 'true' }}" || last.With["part"] != "all" || last.ContinueOnError != nil {
+		t.Errorf("the full suite runs through the go-test action, both parts, strictly, when the choice asks for it: %+v", last)
 	}
 }
 
