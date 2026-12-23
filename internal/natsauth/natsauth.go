@@ -468,7 +468,7 @@ func RequireTLSAsMash(url string, skipEncryption bool) (opts []nats.Option, plai
 }
 
 func requireTLS(url string, skipEncryption, strict bool) (opts []nats.Option, plain bool, err error) {
-	var secure bool
+	var secure, unread bool       // unread: an entry is not an address, and it may be a piece of a password
 	bad := MalformedUserinfo(url) // an entry may be a piece of a password: name no server
 	for _, e := range strings.Split(url, ",") {
 		if strings.TrimSpace(e) == "" {
@@ -480,6 +480,7 @@ func requireTLS(url string, skipEncryption, strict bool) (opts []nats.Option, pl
 			if !ok && strict && !bad { // a bad list is refused below, or its connection fails, with no part of it named
 				return nil, false, badServer(e, host)
 			}
+			unread = unread || (!ok && strict)
 		}
 		switch scheme {
 		case "tls", "wss":
@@ -502,6 +503,9 @@ func requireTLS(url string, skipEncryption, strict bool) (opts []nats.Option, pl
 			}
 			return nil, false, fmt.Errorf("mash: unsupported scheme %s for %q (use tls://, or wss://): the client would dial it as plain text; the fix is to use a tls:// URL with the server's certificate (MASH_CA or \"ca\" for a private CA)", quoteScheme(e, scheme), echo.Path(host))
 		}
+	}
+	if unread { // no Address: the entry may be a piece of a password
+		return nil, false, &BadServerError{msg: "mash: the server list holds an address that is not one (it is not named: the list holds a user or password): take the user and password out, or percent-encode the password; each address is tls://host:4222"}
 	}
 	opts = []nats.Option{nats.IgnoreDiscoveredServers()}
 	if plain {
