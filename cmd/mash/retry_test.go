@@ -110,16 +110,13 @@ func (s *session) exited(t *testing.T, d time.Duration) {
 	}
 }
 
-// onlineDeadline bounds awaitOnline.
-const onlineDeadline = 5 * time.Second
-
 // awaitOnline waits for the online notice and returns it, skipping any further held notice before it. A held notice
 // repeats by design when the holder read on a retry differs from the last one (serve.go, process): a lease freed
 // between a retry's create and its read of the holder is reported as held by "?" before the next attempt takes it.
 // Any other channel event is a failure.
 func (s *session) awaitOnline(t *testing.T) string {
 	t.Helper()
-	deadline := time.Now().Add(onlineDeadline)
+	deadline := time.Now().Add(testWait)
 	for {
 		ev := content(s.await(t, time.Until(deadline), isChannel))
 		switch {
@@ -149,7 +146,7 @@ func eventually(t *testing.T, d time.Duration, what string, ok func() bool) {
 func (s *session) call(t *testing.T, id int, tool, args string) map[string]any {
 	t.Helper()
 	s.send(t, `{"jsonrpc":"2.0","id":`+itoa(id)+`,"method":"tools/call","params":{"name":"`+tool+`","arguments":`+args+`}}`)
-	return s.await(t, 30*time.Second, idIs(float64(id)))["result"].(map[string]any)
+	return s.await(t, testWait, idIs(float64(id)))["result"].(map[string]any)
 }
 
 func itoa(n int) string { b, _ := json.Marshal(n); return string(b) }
@@ -168,7 +165,7 @@ func TestServeRetriesHeldLease(t *testing.T) {
 	if n := len(s.tools(t)); n != 8 {
 		t.Fatalf("waiting session exposes %d tools, want 8", n)
 	}
-	held := content(s.await(t, 5*time.Second, isChannel))
+	held := content(s.await(t, testWait, isChannel))
 	for _, want := range []string{"already in use", "deadhost", "4242", "retrying"} {
 		if !strings.Contains(held, want) {
 			t.Fatalf("held notice lacks %q: %s", want, held)
@@ -180,13 +177,13 @@ func TestServeRetriesHeldLease(t *testing.T) {
 	}
 	freeLease(t, kv, tAddr("a").Flat())
 	s.awaitOnline(t)
-	if ev := content(s.await(t, 5*time.Second, isChannel)); !strings.Contains(ev, "sent while held") {
+	if ev := content(s.await(t, testWait, isChannel)); !strings.Contains(ev, "sent while held") {
 		t.Fatalf("expected the queued mail after the online notice, got %s", ev)
 	}
 	if out, code := w.cli(t, "b", "send", tTo("a"), "hello after recovery"); code != 0 {
 		t.Fatalf("send: %d %s", code, out)
 	}
-	if ev := content(s.await(t, 5*time.Second, isChannel)); !strings.Contains(ev, "hello after recovery") {
+	if ev := content(s.await(t, testWait, isChannel)); !strings.Contains(ev, "hello after recovery") {
 		t.Fatalf("expected the mail, got %s", ev)
 	}
 	// The registered tools now work on the recovered endpoint, as endpoint a.
@@ -218,22 +215,22 @@ func TestServeAcquireBeforeInitialized(t *testing.T) {
 	holdLease(t, kv, tAddr("a").Flat())
 	s := startServe(t, w.env["a"])
 	attempts := acquireAttempts.Load()
-	eventually(t, 5*time.Second, "first Open found the lease held and a retry started", func() bool { return acquireAttempts.Load() > attempts })
+	eventually(t, testWait, "first Open found the lease held and a retry started", func() bool { return acquireAttempts.Load() > attempts })
 	before := acquiredCount.Load()
 	freeLease(t, kv, tAddr("a").Flat())
-	eventually(t, 5*time.Second, "waiter takes the lease before initialize", func() bool { return acquiredCount.Load() > before })
+	eventually(t, testWait, "waiter takes the lease before initialize", func() bool { return acquiredCount.Load() > before })
 	// Claude has not initialized: nothing may be pushed yet.
 	s.none(t, 400*time.Millisecond, isChannel)
 	s.initialize(t)
 	s.tools(t)
-	online := content(s.await(t, 5*time.Second, isChannel))
+	online := content(s.await(t, testWait, isChannel))
 	if !strings.Contains(online, "online") || strings.Contains(online, "retrying") {
 		t.Fatalf("expected exactly the online notice, got %s", online)
 	}
 	if out, code := w.cli(t, "b", "send", tTo("a"), "queued mail"); code != 0 {
 		t.Fatalf("send: %d %s", code, out)
 	}
-	if ev := content(s.await(t, 5*time.Second, isChannel)); !strings.Contains(ev, "queued mail") {
+	if ev := content(s.await(t, testWait, isChannel)); !strings.Contains(ev, "queued mail") {
 		t.Fatalf("expected the mail, got %s", ev)
 	}
 }
@@ -246,7 +243,7 @@ func TestServeDoesNotDisplaceRenewingHolder(t *testing.T) {
 	holder := startServe(t, w.env["a"])
 	holder.initialize(t)
 	holder.tools(t)
-	eventually(t, 5*time.Second, "holder online", func() bool { out, _ := w.cli(t, "a", "who"); return whoShows(out, tTo("a"), "online") })
+	eventually(t, testWait, "holder online", func() bool { out, _ := w.cli(t, "a", "who"); return whoShows(out, tTo("a"), "online") })
 	first, err := kv.Get(context.Background(), tAddr("a").Flat())
 	if err != nil {
 		t.Fatal(err)
@@ -255,8 +252,8 @@ func TestServeDoesNotDisplaceRenewingHolder(t *testing.T) {
 	waiter := startServe(t, w.env["a"])
 	waiter.initialize(t)
 	waiter.tools(t)
-	eventually(t, 10*time.Second, "10 retries while the holder renews", func() bool { return acquireAttempts.Load()-attempts0 >= 10 })
-	eventually(t, 10*time.Second, "5 holder refreshes", func() bool {
+	eventually(t, testWait, "10 retries while the holder renews", func() bool { return acquireAttempts.Load()-attempts0 >= 10 })
+	eventually(t, testWait, "5 holder refreshes", func() bool {
 		cur, err := kv.Get(context.Background(), tAddr("a").Flat())
 		return err == nil && cur.Revision() >= first.Revision()+5
 	})
@@ -264,7 +261,7 @@ func TestServeDoesNotDisplaceRenewingHolder(t *testing.T) {
 	if out, code := w.cli(t, "a", "send", tTo("a"), "to the holder"); code != 0 {
 		t.Fatalf("send: %d %s", code, out)
 	}
-	if ev := content(holder.await(t, 5*time.Second, isChannel)); !strings.Contains(ev, "to the holder") {
+	if ev := content(holder.await(t, testWait, isChannel)); !strings.Contains(ev, "to the holder") {
 		t.Fatalf("holder event %s", ev)
 	}
 	if acquiredCount.Load() != acquired0 {
@@ -272,7 +269,7 @@ func TestServeDoesNotDisplaceRenewingHolder(t *testing.T) {
 	}
 	// The holder goes away cleanly (releasing the lease): the waiter takes over, with no restart.
 	holder.in.Close()
-	eventually(t, 10*time.Second, "waiter takes the released lease", func() bool { return acquiredCount.Load() > acquired0 })
+	eventually(t, testWait, "waiter takes the released lease", func() bool { return acquiredCount.Load() > acquired0 })
 }
 
 func TestServeWaitingToolsAreSafe(t *testing.T) {
@@ -384,12 +381,6 @@ func TestServeUnreadablePolicyIsConfigError(t *testing.T) {
 	}
 }
 
-// cancelWait bounds the waits for the server's side of a cancel and for a cancel to take effect. It is a ceiling, not
-// a delay: a wait ends as soon as its condition holds. serve returns without waiting for the abandoned connect of a cancelled open (endpoint.connect
-// closes it from its own goroutine), and the server drops the client after that, so on a loaded runner the count
-// falls well after serve has returned (#1523).
-const cancelWait = 30 * time.Second
-
 // exitWait bounds serve returning after a cancel. It stays under an open's 20 s timeout, so a regression that makes
 // serve wait that timeout out still fails, but it is far above the milliseconds serve takes: 5 s was too tight for a
 // loaded runner, where the cancelled attempt's goroutines starve (#1490).
@@ -398,7 +389,7 @@ const exitWait = 15 * time.Second
 // stdin closing at any point of the wait must end serve and leave no connection or lease behind.
 func waitGone(t *testing.T, w *world, base int, name string, kv jetstream.KeyValue, planted bool) {
 	t.Helper()
-	eventually(t, cancelWait, "endpoint connections closed", func() bool { return w.e.Connections() <= base })
+	eventually(t, testWait, "endpoint connections closed", func() bool { return w.e.Connections() <= base })
 	if !planted {
 		return
 	}
@@ -417,7 +408,7 @@ func TestServeCancelDuringWait(t *testing.T) {
 	s.initialize(t)
 	s.tools(t)
 	attempts := acquireAttempts.Load()
-	eventually(t, cancelWait, "waiting", func() bool { return acquireAttempts.Load() > attempts+2 })
+	eventually(t, testWait, "waiting", func() bool { return acquireAttempts.Load() > attempts+2 })
 	s.in.Close()
 	s.exited(t, exitWait)
 	waitGone(t, w, base, tAddr("a").Flat(), kv, false)
@@ -443,7 +434,7 @@ func TestServeCancelRightAfterOpen(t *testing.T) {
 	freeLease(t, kv, tAddr("a").Flat())
 	select {
 	case <-reached:
-	case <-time.After(cancelWait):
+	case <-time.After(testWait):
 		t.Fatal("no successful Open")
 	}
 	cancel() // cancellation is in effect before the successful Open is published
@@ -476,8 +467,8 @@ func TestServeCancelBeforeAttemptAndParentCancel(t *testing.T) {
 	t.Cleanup(closeIO)
 	select {
 	case <-reached:
-	case <-time.After(cancelWait):
-		t.Fatalf("no attempt started within %v", cancelWait)
+	case <-time.After(testWait):
+		t.Fatalf("no attempt started within %v", testWait)
 	}
 	cancel()
 	letGo()
@@ -517,7 +508,7 @@ func TestServeHeldThenNonHeldErrorIsTerminal(t *testing.T) {
 	s := startServe(t, w.env["a"])
 	s.initialize(t)
 	s.tools(t)
-	s.await(t, 5*time.Second, isChannel) // the held notice
+	s.await(t, testWait, isChannel) // the held notice
 	adm, err := admin.New(w.e.Conn(t, w.e.AdminCreds), w.e.Owner, w.e.AccountKey())
 	if err != nil {
 		t.Fatal(err)
@@ -528,7 +519,7 @@ func TestServeHeldThenNonHeldErrorIsTerminal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if term := content(s.await(t, 5*time.Second, isChannel)); !strings.Contains(term, "could not start") {
+	if term := content(s.await(t, testWait, isChannel)); !strings.Contains(term, "could not start") {
 		t.Fatalf("terminal notice: %s", term)
 	}
 	n := acquireAttempts.Load()
@@ -552,7 +543,7 @@ func TestServeOrdinaryStartupHasNoNotice(t *testing.T) {
 	if out, code := w.cli(t, "b", "send", tTo("a"), "plain mail"); code != 0 {
 		t.Fatalf("send: %d %s", code, out)
 	}
-	if ev := content(s.await(t, 5*time.Second, isChannel)); !strings.Contains(ev, "plain mail") {
+	if ev := content(s.await(t, testWait, isChannel)); !strings.Contains(ev, "plain mail") {
 		t.Fatalf("first event should be the mail, got %s", ev)
 	}
 }
@@ -591,7 +582,7 @@ func TestServeFirstOpenUnresponsiveThenEOF(t *testing.T) {
 	inW.Close() // EOF while the first Open is in flight
 	select {
 	case <-done:
-	case <-time.After(15 * time.Second):
+	case <-time.After(testWait):
 		t.Fatal("serve did not exit after the first Open returned and stdin was closed")
 	}
 }
@@ -623,12 +614,12 @@ func TestServeWaitSurvivesTransientErrors(t *testing.T) {
 			s := startServe(t, w.env["a"])
 			s.initialize(t)
 			s.tools(t)
-			s.await(t, 5*time.Second, isChannel) // the held notice
+			s.await(t, testWait, isChannel) // the held notice
 			attempts := acquireAttempts.Load()
-			eventually(t, 5*time.Second, "the transient failures are retried", func() bool { return acquireAttempts.Load() >= attempts+5 })
+			eventually(t, testWait, "the transient failures are retried", func() bool { return acquireAttempts.Load() >= attempts+5 })
 			before := acquiredCount.Load()
 			freeLease(t, kv, tAddr("a").Flat())
-			eventually(t, 5*time.Second, "the waiter takes the freed name", func() bool { return acquiredCount.Load() > before })
+			eventually(t, testWait, "the waiter takes the freed name", func() bool { return acquiredCount.Load() > before })
 			s.awaitOnline(t)
 		})
 	}
@@ -649,7 +640,7 @@ func TestServeTransientErrorsEndAfterTheBudget(t *testing.T) {
 	// The budget may run out before Claude Code takes channel events, in which case the terminal notice is the
 	// first event and no held notice is sent.
 	isTerminal := func(m map[string]any) bool { return isChannel(m) && strings.Contains(content(m), "could not start") }
-	if term := content(s.await(t, 5*time.Second, isTerminal)); !strings.Contains(term, "no responders") {
+	if term := content(s.await(t, testWait, isTerminal)); !strings.Contains(term, "no responders") {
 		t.Fatalf("terminal notice: %s", term)
 	}
 	n := acquireAttempts.Load()
@@ -705,22 +696,22 @@ func TestServeFirstOpenTransientIsRetried(t *testing.T) {
 	s := startServe(t, w.env["a"])
 	s.initialize(t)
 	s.tools(t)
-	if ev := content(s.await(t, 5*time.Second, isChannel)); !strings.Contains(ev, "retrying") || !strings.Contains(ev, "no servers") {
+	if ev := content(s.await(t, testWait, isChannel)); !strings.Contains(ev, "retrying") || !strings.Contains(ev, "no servers") {
 		t.Fatalf("want the retrying notice, got %s", ev)
 	}
 	r := s.call(t, 40, "who", `{}`)
 	if r["isError"] != true || !strings.Contains(resultText(r), "retrying") {
 		t.Fatalf("tool while retrying: %v", r)
 	}
-	eventually(t, 5*time.Second, "the first Open's failure is retried", func() bool { return opens.Load() >= 3 })
+	eventually(t, testWait, "the first Open's failure is retried", func() bool { return opens.Load() >= 3 })
 	close(gate)
-	if ev := content(s.await(t, 5*time.Second, isChannel)); !strings.Contains(ev, "online") {
+	if ev := content(s.await(t, testWait, isChannel)); !strings.Contains(ev, "online") {
 		t.Fatalf("want the online notice, got %s", ev)
 	}
 	if out, code := w.cli(t, "b", "send", tTo("a"), "after the blip"); code != 0 {
 		t.Fatalf("send: %d %s", code, out)
 	}
-	if ev := content(s.await(t, 5*time.Second, isChannel)); !strings.Contains(ev, "after the blip") {
+	if ev := content(s.await(t, testWait, isChannel)); !strings.Contains(ev, "after the blip") {
 		t.Fatalf("want the mail, got %s", ev)
 	}
 }
@@ -737,7 +728,7 @@ func TestServeFirstOpenPermanentIsNotRetried(t *testing.T) {
 	s := startServe(t, w.env["a"])
 	s.initialize(t)
 	s.tools(t)
-	if ev := content(s.await(t, 5*time.Second, isChannel)); !strings.Contains(ev, "could not start") {
+	if ev := content(s.await(t, testWait, isChannel)); !strings.Contains(ev, "could not start") {
 		t.Fatalf("want the error notice, got %s", ev)
 	}
 	time.Sleep(200 * time.Millisecond)
@@ -766,13 +757,13 @@ func TestServeRecordsMCPSeenAndChannelsInTheLease(t *testing.T) {
 		_ = json.Unmarshal(en.Value(), &v)
 		return v
 	}
-	ping := s.await(t, 5*time.Second, func(m map[string]any) bool { return m["method"] == "ping" })
+	ping := s.await(t, testWait, func(m map[string]any) bool { return m["method"] == "ping" })
 	if lv := lease(); lv["mcp_seen"] != nil {
 		t.Fatalf("mcp_seen before any ping was answered: %v", lv)
 	}
 	id, _ := json.Marshal(ping["id"])
 	s.send(t, `{"jsonrpc":"2.0","id":`+string(id)+`,"result":{}}`)
-	eventually(t, 5*time.Second, "mcp_seen in the lease", func() bool {
+	eventually(t, testWait, "mcp_seen in the lease", func() bool {
 		lv := lease()
 		seen, _ := lv["mcp_seen"].(string)
 		at, err := time.Parse(time.RFC3339, seen)
@@ -794,13 +785,13 @@ func TestServeRecordsItselfWhileWaiting(t *testing.T) {
 	rec := filepath.Join(sp.Dir, ".waiting."+strconv.Itoa(os.Getppid()))
 	s := startServe(t, w.env["a"])
 	s.initialize(t)
-	eventually(t, 5*time.Second, "waiting record written", func() bool { _, err := os.Stat(rec); return err == nil })
+	eventually(t, testWait, "waiting record written", func() bool { _, err := os.Stat(rec); return err == nil })
 	if got := sp.Waiters(); len(got) != 1 || got[0].PID != os.Getppid() {
 		t.Fatalf("Waiters = %+v", got)
 	}
 	freeLease(t, kv, tAddr("a").Flat())
 	s.awaitOnline(t)
-	eventually(t, 10*time.Second, "waiting record removed once bound", func() bool { _, err := os.Stat(rec); return err != nil })
+	eventually(t, testWait, "waiting record removed once bound", func() bool { _, err := os.Stat(rec); return err != nil })
 }
 
 // lease_retry (MASH_LEASE_RETRY) reaches the wait: with the test knob at 10 s, the configured 50 ms is what the held
@@ -815,11 +806,17 @@ func TestServeLeaseRetryFromConfig(t *testing.T) {
 	s := startServe(t, env)
 	s.initialize(t)
 	s.tools(t)
-	if held := content(s.await(t, 5*time.Second, isChannel)); !strings.Contains(held, "retrying every 50ms") {
+	if held := content(s.await(t, testWait, isChannel)); !strings.Contains(held, "retrying every 50ms") {
 		t.Fatalf("held notice: %s", held)
 	}
 	freeLease(t, kv, tAddr("a").Flat())
+	freed := time.Now()
 	s.awaitOnline(t)
+	// The length is under test: a retry still on the 10 s knob would come later than this. 8 s is wide for a busy
+	// machine and still under the knob.
+	if took := time.Since(freed); took > 8*time.Second {
+		t.Fatalf("online %s after the lease was freed: the configured 50 ms did not retry it", took)
+	}
 }
 
 func TestApplyRetryTiming(t *testing.T) {

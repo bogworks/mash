@@ -93,7 +93,7 @@ func TestSessionStatusLostToANewerOne(t *testing.T) {
 	old.initialize(t)
 	old.tools(t)
 	waitStoredScan(t, w.env["a"])
-	eventually(t, 5*time.Second, "old online", func() bool { return runMash(w.env["a"], "status").out == tTo("a")+": ready, online\n" })
+	eventually(t, testWait, "old online", func() bool { return runMash(w.env["a"], "status").out == tTo("a")+": ready, online\n" })
 	if text, _ := toolObject(t, old, 9, "status"); text != tTo("a")+": ready, online" {
 		t.Fatalf("old serve while it holds: %q", text)
 	}
@@ -103,7 +103,7 @@ func TestSessionStatusLostToANewerOne(t *testing.T) {
 
 	want := tTo("a") + ": not ready: this session lost this endpoint to a newer one\nhint: mash doctor"
 	id := 20
-	eventually(t, 10*time.Second, "the old serve says it lost the endpoint", func() bool {
+	eventually(t, testWait, "the old serve says it lost the endpoint", func() bool {
 		id++
 		text, _ := toolObject(t, old, id, "status")
 		return text == want
@@ -116,7 +116,7 @@ func TestSessionStatusLostToANewerOne(t *testing.T) {
 	if !strings.Contains(text, "\ndelivery  FAIL  this session lost this endpoint to a newer one\n") || deliveryRow(t, sc)["detail"] != "this session lost this endpoint to a newer one" {
 		t.Fatalf("old doctor: %q", text)
 	}
-	eventually(t, 10*time.Second, "the new serve holds the endpoint", func() bool {
+	eventually(t, testWait, "the new serve holds the endpoint", func() bool {
 		id++
 		text, _ := toolObject(t, fresh, id, "status")
 		return text == tTo("a")+": ready, online"

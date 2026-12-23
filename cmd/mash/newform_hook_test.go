@@ -121,9 +121,9 @@ func TestHookNextToEndpointOfTheSameInstanceInAnotherGroup(t *testing.T) {
 	bs.tools(t)
 	for _, d := range []string{aSpool, bSpool} {
 		d := d
-		eventually(t, 5*time.Second, "serve made the spool "+d, func() bool { _, err := os.Stat(d); return err == nil })
+		eventually(t, testWait, "serve made the spool "+d, func() bool { _, err := os.Stat(d); return err == nil })
 	}
-	eventually(t, 5*time.Second, "both online", func() bool {
+	eventually(t, testWait, "both online", func() bool {
 		return whoShows(cliAsQuiet(aSender, "who"), "acme.team1.ops1", "online") && whoShows(cliAsQuiet(bSender, "who"), "acme.team2.ops1", "online")
 	})
 	// Nothing else lives under the spool root: exactly the two distinct directories.
@@ -142,10 +142,10 @@ func TestHookNextToEndpointOfTheSameInstanceInAnotherGroup(t *testing.T) {
 	cliAs(t, aSender, "send", "acme.team1.ops1", aMsg)
 	cliAs(t, bSender, "send", "acme.team2.ops1", bMsg)
 
-	if ev := content(as.await(t, 15*time.Second, isChannel)); ev != "1 message from acme.team1.asender (task)" {
+	if ev := content(as.await(t, testWait, isChannel)); ev != "1 message from acme.team1.asender (task)" {
 		t.Fatalf("team1 wake %q", ev)
 	}
-	if ev := content(bs.await(t, 15*time.Second, isChannel)); ev != "1 message from acme.team2.bsender (task)" {
+	if ev := content(bs.await(t, testWait, isChannel)); ev != "1 message from acme.team2.bsender (task)" {
 		t.Fatalf("team2 wake %q", ev)
 	}
 
@@ -169,8 +169,8 @@ func TestHookNextToEndpointOfTheSameInstanceInAnotherGroup(t *testing.T) {
 	}
 
 	// Each serve acks only what its own hook showed, and each stream held only its own message.
-	eventually(t, 5*time.Second, "team1 serve acks", func() bool { return pendingOf(t, e, aID.InboxStream()) == 0 })
-	eventually(t, 5*time.Second, "team2 serve acks", func() bool { return pendingOf(t, e, bID.InboxStream()) == 0 })
+	eventually(t, testWait, "team1 serve acks", func() bool { return pendingOf(t, e, aID.InboxStream()) == 0 })
+	eventually(t, testWait, "team2 serve acks", func() bool { return pendingOf(t, e, bID.InboxStream()) == 0 })
 	js, err := jetstream.New(e.Conn(t, e.AdminCreds))
 	if err != nil {
 		t.Fatal(err)

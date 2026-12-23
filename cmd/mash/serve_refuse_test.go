@@ -5,14 +5,13 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 // publishUnsigned stores a message with no sender header in a's inbox, as b's connection.
 func publishUnsigned(t *testing.T, w *world, to, from, body string) {
 	t.Helper()
 	nc := w.e.ConnAs(t, w.env[from]["MASH_CREDS"], tAddr(from).Flat())
-	if _, err := nc.Request(tAddr(to).MailSubject(), []byte(body), 5*time.Second); err != nil {
+	if _, err := nc.Request(tAddr(to).MailSubject(), []byte(body), testWait); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -25,10 +24,10 @@ func TestServeRefusesUnverifiedMailAndDoctorCountsIt(t *testing.T) {
 	s := startServe(t, w.env["a"])
 	s.initialize(t)
 	s.tools(t)
-	eventually(t, 5*time.Second, "a online", func() bool { out, _ := w.cli(t, "a", "who"); return whoShows(out, tTo("a"), "online") })
+	eventually(t, testWait, "a online", func() bool { out, _ := w.cli(t, "a", "who"); return whoShows(out, tTo("a"), "online") })
 	publishUnsigned(t, w, "a", "b", "unsigned body")
 	publishUnsigned(t, w, "a", "b", "unsigned again")
-	eventually(t, 10*time.Second, "doctor counts them", func() bool {
+	eventually(t, testWait, "doctor counts them", func() bool {
 		out, _ := w.cli(t, "a", "doctor")
 		return strings.Contains(out, "refused   ok    2 messages were refused\n                2 not verified\n")
 	})
@@ -40,7 +39,7 @@ func TestServeRefusesUnverifiedMailAndDoctorCountsIt(t *testing.T) {
 	if _, code := w.cli(t, "b", "send", tTo("a"), "signed body"); code != 0 {
 		t.Fatal("send failed")
 	}
-	if got := content(s.await(t, 10*time.Second, isChannel)); !strings.Contains(got, "signed body") || strings.Contains(got, "unsigned") {
+	if got := content(s.await(t, testWait, isChannel)); !strings.Contains(got, "signed body") || strings.Contains(got, "unsigned") {
 		t.Fatalf("channel event %q", got)
 	}
 	out, _ := w.cli(t, "a", "inbox")
@@ -84,9 +83,9 @@ func TestServeAcceptUnverifiedFlagDelivers(t *testing.T) {
 			s := startServeArgs(t, w.env["a"], args...)
 			s.initialize(t)
 			s.tools(t)
-			eventually(t, 5*time.Second, "a online", func() bool { out, _ := w.cli(t, "a", "who"); return whoShows(out, tTo("a"), "online") })
+			eventually(t, testWait, "a online", func() bool { out, _ := w.cli(t, "a", "who"); return whoShows(out, tTo("a"), "online") })
 			publishUnsigned(t, w, "a", "b", "unsigned body")
-			if got := content(s.await(t, 10*time.Second, isChannel)); !strings.Contains(got, "unsigned body") || !strings.Contains(got, "[absent]") {
+			if got := content(s.await(t, testWait, isChannel)); !strings.Contains(got, "unsigned body") || !strings.Contains(got, "[absent]") {
 				t.Fatalf("channel event %q", got)
 			}
 		})

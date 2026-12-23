@@ -91,16 +91,16 @@ func TestHookDeliveryEndToEnd(t *testing.T) {
 	s := startServe(t, w.env["a"])
 	s.initialize(t)
 	s.tools(t)
-	eventually(t, 5*time.Second, "a online", func() bool { out, _ := w.cli(t, "a", "who"); return whoShows(out, tTo("a"), "online") })
+	eventually(t, testWait, "a online", func() bool { out, _ := w.cli(t, "a", "who"); return whoShows(out, tTo("a"), "online") })
 	sp := spoolOf(w.env["a"])
-	eventually(t, 5*time.Second, "serve made the spool", func() bool { _, err := os.Stat(sp.Dir); return err == nil })
+	eventually(t, testWait, "serve made the spool", func() bool { _, err := os.Stat(sp.Dir); return err == nil })
 	if got := runHook(t, w.env["a"], "UserPromptSubmit"); got != "" {
 		t.Fatalf("an empty spool printed %q", got)
 	}
 	if _, code := w.cli(t, "b", "send", tTo("a"), "--kind", "question", "hello through the hook"); code != 0 {
 		t.Fatal("send failed")
 	}
-	if ev := content(s.await(t, 15*time.Second, isChannel)); ev != "1 message from o.dev.b (question)" {
+	if ev := content(s.await(t, testWait, isChannel)); ev != "1 message from o.dev.b (question)" {
 		t.Fatalf("the wake is the summary line alone, got %q", ev)
 	}
 	got := runHook(t, w.env["a"], "PostToolUse")
@@ -109,7 +109,7 @@ func TestHookDeliveryEndToEnd(t *testing.T) {
 			t.Fatalf("hook context lacks %q:\n%s", want, got)
 		}
 	}
-	eventually(t, 5*time.Second, "serve acks what the hook showed", func() bool { return unreadOf(t, w, "a") == 0 })
+	eventually(t, testWait, "serve acks what the hook showed", func() bool { return unreadOf(t, w, "a") == 0 })
 	if again := runHook(t, w.env["a"], "PostToolUse"); again != "" {
 		t.Fatalf("shown twice: %q", again)
 	}
@@ -125,17 +125,17 @@ func TestStateDirOverridePlacesTheSpool(t *testing.T) {
 	s.initialize(t)
 	s.tools(t)
 	want := filepath.Join(state, "spool", w.e.Owner, tAddr("a").Flat())
-	eventually(t, 10*time.Second, "serve made the spool under MASH_STATE_DIR", func() bool { _, err := os.Stat(want); return err == nil })
+	eventually(t, testWait, "serve made the spool under MASH_STATE_DIR", func() bool { _, err := os.Stat(want); return err == nil })
 	if _, err := os.Stat(filepath.Join(w.env["a"]["HOME"], ".local", "state", "mash")); err == nil {
 		t.Fatal("the default state directory was used too")
 	}
-	eventually(t, 5*time.Second, "a online", func() bool { out, _ := w.cli(t, "a", "who"); return whoShows(out, tTo("a"), "online") })
+	eventually(t, testWait, "a online", func() bool { out, _ := w.cli(t, "a", "who"); return whoShows(out, tTo("a"), "online") })
 	runHook(t, w.env["a"], "UserPromptSubmit") // the first hook switches the session to the spool
 	if _, code := w.cli(t, "b", "send", tTo("a"), "--kind", "question", "via the override"); code != 0 {
 		t.Fatal("send failed")
 	}
 	sp := spool.Spool{Dir: want}
-	eventually(t, 10*time.Second, "serve spooled the mail there", func() bool { e, _ := sp.Waiting(); return len(e) == 1 })
+	eventually(t, testWait, "serve spooled the mail there", func() bool { e, _ := sp.Waiting(); return len(e) == 1 })
 	if got := runHook(t, w.env["a"], "PostToolUse"); !strings.Contains(got, "via the override") {
 		t.Fatalf("the hook did not read the overridden spool:\n%s", got)
 	}
@@ -493,7 +493,7 @@ func TestHookWaitsForTheSpoolLock(t *testing.T) {
 		if !strings.Contains(got, "> hello") {
 			t.Fatalf("not shown:\n%s", got)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(testWait):
 		t.Fatal("hook did not run after unlock")
 	}
 }
@@ -504,11 +504,11 @@ func TestSendUrgentFromTheCLI(t *testing.T) {
 	s := startServe(t, w.env["a"])
 	s.initialize(t)
 	s.tools(t)
-	eventually(t, 5*time.Second, "a online", func() bool { out, _ := w.cli(t, "a", "who"); return whoShows(out, tTo("a"), "online") })
+	eventually(t, testWait, "a online", func() bool { out, _ := w.cli(t, "a", "who"); return whoShows(out, tTo("a"), "online") })
 	if out, code := w.cli(t, "b", "send", tTo("a"), "--urgent", "the build is red"); code != 0 {
 		t.Fatalf("send: %d %s", code, out)
 	}
-	ev := content(s.await(t, 5*time.Second, isChannel))
+	ev := content(s.await(t, testWait, isChannel))
 	if !strings.HasPrefix(ev, "urgent, 1 message from o.dev.b (task)\n") || !strings.Contains(ev, "urgent: yes\nkind: task\n> the build is red") {
 		t.Fatalf("event %q", ev)
 	}
@@ -643,7 +643,7 @@ func TestUnknownHostIsRefused(t *testing.T) {
 			if code != want || !strings.Contains(errb.String(), "nope") || out.Len() != 0 {
 				t.Fatalf("%s: exit %d, stderr %q, stdout %q", cmd, code, errb.String(), out.String())
 			}
-		case <-time.After(5 * time.Second):
+		case <-time.After(testWait):
 			t.Fatalf("%s did not refuse promptly", cmd)
 		}
 	}

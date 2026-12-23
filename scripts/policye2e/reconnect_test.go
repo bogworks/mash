@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -14,7 +15,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bogworks/mash/internal/apply"
 	"github.com/bogworks/mash/internal/listset"
+	"github.com/bogworks/mash/internal/sap"
+	"github.com/bogworks/mash/internal/sapsdk"
 )
 
 // connIDs records the connection ids of each address now.
@@ -113,14 +117,12 @@ type sendOutcome struct {
 	err   error
 }
 
-// sendAcrossClose watches for the server to close the connections old of addr, then has p, its serve, send args. The
-// result is that of a send which was still outstanding, with addr not yet reconnected, hold after its request was
-// written to p; otherwise the result carries an error. The limit of this: the request was written to p's stdin while addr
-// was disconnected, but nothing p reports says that the send had reached its publish by then. Call it before the change
-// that closes the connections.
+// sendAcrossClose watches for the server to close the connections old of addr, then has p, its serve, send args, and
+// gives the send's result. The result carries an error when addr had already reconnected when the close was seen. This
+// says only that the request was written to p's stdin after the close: that serve tried the publish while addr was still
+// disconnected is what triedDisconnected checks afterwards. Call it before the change that closes the connections.
 func sendAcrossClose(ctx context.Context, t *testing.T, d *deployment, p *serveProc, addr string, old []uint64, args map[string]any) <-chan sendOutcome {
 	t.Helper()
-	const hold = 250 * time.Millisecond // below the endpoint's 2 s reconnect wait
 	v := d.driver(ctx, t)
 	servers, err := v.res.Connz(ctx, v.account, nil, 0)
 	if err != nil {
@@ -178,36 +180,97 @@ func sendAcrossClose(ctx context.Context, t *testing.T, d *deployment, p *serveP
 		if err != nil {
 			return sendOutcome{err: fmt.Errorf("write the send to %s's serve: %w", addr, err)}
 		}
-		sent := make(chan sendOutcome, 1)
-		go func() {
-			out, isErr, err := wait(ctx)
-			sent <- sendOutcome{out, isErr, err}
-		}()
-		ended := func(r sendOutcome) sendOutcome {
-			return sendOutcome{err: fmt.Errorf("the send ended while %s was disconnected, so it was not in flight across the close: error=%v %q %v", addr, r.isErr, r.out, r.err)}
-		}
-		select {
-		case r := <-sent:
-			return ended(r)
-		case <-time.After(hold):
-		}
-		ids, err := open(ctx)
-		if err != nil {
-			return sendOutcome{err: err}
-		}
-		if len(ids) != 0 {
-			return sendOutcome{err: fmt.Errorf("%s had already reconnected (%v) %s after the send was written", addr, ids, hold)}
-		}
-		select { // still unanswered now that the connection has been seen absent
-		case r := <-sent:
-			return ended(r)
-		default:
-		}
-		return <-sent
+		out, isErr, err := wait(ctx)
+		return sendOutcome{out, isErr, err}
 	}
 	res := make(chan sendOutcome, 1)
 	go func() { res <- run() }()
 	return res
+}
+
+// triedDisconnected checks that the serve of from tried the publish of the message with this text while it had no
+// connection, after the close of its connections old. The sign is the copy in to's inbox: serve signs a message, with
+// the time, on the way into its publish. The send was written after old were seen closed, so it is enough that the
+// signed time is before the server accepted the new connection. The signed time is cut to the whole second, so a second
+// is added to it; the endpoint waits at least 2 s before it reconnects. On two hosts this compares the endpoint host's
+// clock with the server's. The signed time is taken before the publish call, so this shows the publish path was entered
+// while disconnected, not the call itself. It reports whether that was shown; a message missing from to's inbox is not a
+// failure here, since a send across the close may end in the timeout with nothing stored.
+func triedDisconnected(ctx context.Context, t *testing.T, d *deployment, from, to, text string, old []uint64) bool {
+	t.Helper()
+	v := d.driver(ctx, t)
+	var row *inboxRow
+	for _, m := range d.inbox(ctx, t, to) {
+		if m.From == from && strings.HasPrefix(m.Preview, text) {
+			row = &m
+		}
+	}
+	if row == nil {
+		step(t, "publish of %q while %s was disconnected not shown: %s's inbox does not hold it", text, from, to)
+		return false
+	}
+	s, err := v.js.Stream(ctx, sap.InboxStream(sap.KeyOf(to)))
+	if err != nil {
+		t.Fatalf("the inbox stream of %s: %v", to, err)
+	}
+	raw, err := s.GetMsg(ctx, uint64(row.Number))
+	if err != nil {
+		t.Fatalf("message #%d of %s: %v", row.Number, to, err)
+	}
+	h, trust := sapsdk.VerifyStored(raw.Header.Values(sap.HeaderName), raw.Subject, raw.Data)
+	signed, err := time.Parse(time.RFC3339Nano, h.TS)
+	if err != nil {
+		t.Fatalf("message #%d of %s (trust %v): signed time %q: %v", row.Number, to, trust, h.TS, err)
+	}
+	back := reconnectedAt(ctx, t, v, from, old)
+	if signed.Add(time.Second).After(back) {
+		t.Errorf("the publish of %q was not tried while %s was disconnected: signed at %s (whole seconds), new connection at %s", text, from, h.TS, back.UTC().Format(time.RFC3339Nano))
+		return false
+	}
+	step(t, "publish tried while %s was disconnected: signed at %s, new connection at %s", from, h.TS, back.UTC().Format(time.RFC3339Nano))
+	return true
+}
+
+// reconnectedAt is when the server accepted the first of addr's connections that is open now and not among old.
+func reconnectedAt(ctx context.Context, t *testing.T, v *driver, addr string, old []uint64) time.Time {
+	t.Helper()
+	servers, err := v.res.Connz(ctx, v.account, nil, 0)
+	if err != nil {
+		t.Fatalf("connz: %v", err)
+	}
+	var first time.Time
+	for _, s := range servers {
+		ids := cidsOf(s.Conns, addr)
+		// apply.ConnzConn does not carry a connection's start, so the server is asked again.
+		req, err := json.Marshal(map[string]any{"auth": true, "acc": v.account, "limit": apply.DefaultConnzPage})
+		if err != nil {
+			t.Fatal(err)
+		}
+		msg, err := v.sys.RequestWithContext(ctx, "$SYS.REQ.SERVER."+s.ID+".CONNZ", req)
+		if err != nil {
+			t.Fatalf("connz of server %s: %v", s.Name, err)
+		}
+		var r struct {
+			Data struct {
+				Conns []struct {
+					CID   uint64    `json:"cid"`
+					Start time.Time `json:"start"`
+				} `json:"connections"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(msg.Data, &r); err != nil {
+			t.Fatalf("connz of server %s: %v", s.Name, err)
+		}
+		for _, c := range r.Data.Conns {
+			if slices.Contains(ids, c.CID) && !slices.Contains(old, c.CID) && (first.IsZero() || c.Start.Before(first)) {
+				first = c.Start
+			}
+		}
+	}
+	if first.IsZero() {
+		t.Fatalf("%s: no new connection with a start time (before: %v)", addr, old)
+	}
+	return first
 }
 
 // AT-005: a rule change closes exactly the FROM group's connections, an exception change only its FROM endpoint, no
@@ -278,6 +341,7 @@ func TestE2EReconnectScope(t *testing.T) {
 		// dev -> dev mail is allowed in both policies; the prompt verb is toggled, which reconnects dev.
 		with := []listset.FileRule{rule("dev", "dev", "", listset.Mail, listset.Prompt), opsToDev}
 		without := []listset.FileRule{devMail, opsToDev}
+		shown := false // some round showed its publish tried while design was disconnected
 		for round := 1; round <= 3; round++ {
 			next := with
 			if round%2 == 0 {
@@ -294,11 +358,14 @@ func TestE2EReconnectScope(t *testing.T) {
 			if r.err != nil {
 				t.Fatalf("round %d: the send across the close: %v", round, r.err)
 			}
-			step(t, "round %d: id %s was outstanding with design disconnected; error=%v: %s", round, key, r.isErr, r.out)
+			step(t, "round %d: id %s was written with design disconnected; error=%v: %s", round, key, r.isErr, r.out)
 			if r.isErr && !reconnectTimeout(r.out, build, key) {
 				t.Errorf("round %d: the send across the close failed with something other than the timeout naming id %s: %q", round, key, r.out)
 			}
 			settle(ctx, t, d, before, design, build)
+			if triedDisconnected(ctx, t, d, design, build, text, before[design]) {
+				shown = true
+			}
 			held := d.countFrom(ctx, t, build, design, text) // before the retry
 			if !r.isErr && held != 1 {
 				t.Errorf("round %d: the send across the close succeeded and build's inbox holds %d copies (id %s); want exactly 1", round, held, key)
@@ -320,6 +387,9 @@ func TestE2EReconnectScope(t *testing.T) {
 			} else {
 				step(t, "round %d: id %s held exactly one message after the send across the close and a retry", round, key)
 			}
+		}
+		if !shown {
+			t.Errorf("no round showed a publish tried while %s was disconnected", design)
 		}
 	})
 

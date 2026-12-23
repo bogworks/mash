@@ -131,7 +131,7 @@ func TestStatusReadyOnlineWhileASessionHoldsTheEndpoint(t *testing.T) {
 	s.initialize(t)
 	s.tools(t)
 	waitStoredScan(t, w.env["a"])
-	eventually(t, 10*time.Second, "status says online", func() bool {
+	eventually(t, testWait, "status says online", func() bool {
 		return runMash(w.env["a"], "status").out == tTo("a")+": ready, online\n"
 	})
 	// the session's own tool says the same
@@ -456,7 +456,7 @@ func TestStatusAndDoctorDoorsAgree(t *testing.T) {
 				hookRan(t, w, s, "a")
 			}
 			if name == "ready" { // the shell reads the session, its channel wakes included, from what serve has recorded
-				eventually(t, 10*time.Second, "the shell reads the session's channel wakes", func() bool {
+				eventually(t, testWait, "the shell reads the session's channel wakes", func() bool {
 					return strings.Contains(runMash(env, "status", "--detail").out, "channel wakes sent: ")
 				})
 			}

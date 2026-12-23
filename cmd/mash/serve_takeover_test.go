@@ -38,9 +38,9 @@ func TestServeExitsWhenStdinReachesEOF(t *testing.T) {
 	s := startServe(t, w.env["a"])
 	s.initialize(t)
 	s.tools(t)
-	eventually(t, 5*time.Second, "a online", func() bool { out, _ := w.cli(t, "a", "who"); return whoShows(out, tTo("a"), "online") })
+	eventually(t, testWait, "a online", func() bool { out, _ := w.cli(t, "a", "who"); return whoShows(out, tTo("a"), "online") })
 	s.in.Close() // EOF on serve's stdin
-	s.exited(t, 5*time.Second)
+	s.exited(t, testWait)
 	code := <-s.done
 	s.done <- code
 	if code != 0 {
@@ -62,7 +62,7 @@ func TestServeSameSessionTakesOverAndSupersedesOld(t *testing.T) {
 	old := startServe(t, w.env["a"])
 	old.initialize(t)
 	old.tools(t)
-	eventually(t, 5*time.Second, "old online", func() bool { out, _ := w.cli(t, "a", "who"); return whoShows(out, tTo("a"), "online") })
+	eventually(t, testWait, "old online", func() bool { out, _ := w.cli(t, "a", "who"); return whoShows(out, tTo("a"), "online") })
 
 	attempts := acquireAttempts.Load()
 	fresh := startServe(t, w.env["a"])
@@ -71,7 +71,7 @@ func TestServeSameSessionTakesOverAndSupersedesOld(t *testing.T) {
 	// The old serve rewrites the lease every 100 ms, so a refresh can win the compare-and-set of the first attempt; the
 	// serve then retries after sameSessionRetry, by design. Wait for the takeover rather than expect it at once.
 	var txt string
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(testWait)
 	for id := 5; ; id++ {
 		if time.Now().After(deadline) {
 			t.Fatalf("the new serve did not take the lease; its last inbox answer: %s", txt)
@@ -90,7 +90,7 @@ func TestServeSameSessionTakesOverAndSupersedesOld(t *testing.T) {
 
 	// The old one steps down at its next refresh: tools say so and name the new holder.
 	pid := fmt.Sprint(os.Getpid())
-	eventually(t, 5*time.Second, "the old serve steps down", func() bool {
+	eventually(t, testWait, "the old serve steps down", func() bool {
 		return strings.Contains(resultText(old.call(t, 20, "inbox", `{}`)), "superseded by a newer mash serve")
 	})
 	if txt := resultText(old.call(t, 21, "inbox", `{}`)); !strings.Contains(txt, "pid "+pid) || !strings.Contains(txt, "inactive") {
@@ -101,7 +101,7 @@ func TestServeSameSessionTakesOverAndSupersedesOld(t *testing.T) {
 		!strings.Contains(txt, "pid "+pid) || !strings.Contains(txt, "handled there") {
 		t.Fatalf("the old serve's tool answer: %v", r)
 	}
-	if content(old.await(t, 5*time.Second, isChannel)) == "" { // told once, in the channel
+	if content(old.await(t, testWait, isChannel)) == "" { // told once, in the channel
 		t.Fatal("empty notice")
 	}
 
@@ -110,7 +110,7 @@ func TestServeSameSessionTakesOverAndSupersedesOld(t *testing.T) {
 		t.Fatalf("send: %d %s", code, out)
 	}
 	// After a retried takeover the first channel event may be the earlier "held" notice: wait for the mail itself.
-	fresh.await(t, 5*time.Second, func(m map[string]any) bool {
+	fresh.await(t, testWait, func(m map[string]any) bool {
 		return isChannel(m) && strings.Contains(content(m), "after the takeover")
 	})
 	old.none(t, 300*time.Millisecond, func(m map[string]any) bool {
@@ -119,7 +119,7 @@ func TestServeSameSessionTakesOverAndSupersedesOld(t *testing.T) {
 
 	// The superseded serve is still up; it exits when its stdin closes, with code 0, and leaves the new holder's lease.
 	old.in.Close()
-	old.exited(t, 5*time.Second)
+	old.exited(t, testWait)
 	if code := <-old.done; code != 0 {
 		t.Fatalf("superseded serve exit code %d", code)
 	}
@@ -143,11 +143,11 @@ func TestServeSupersededExitsWhenParentChanges(t *testing.T) {
 	old := startServe(t, w.env["a"])
 	old.initialize(t)
 	old.tools(t)
-	eventually(t, 5*time.Second, "old online", func() bool { out, _ := w.cli(t, "a", "who"); return whoShows(out, tTo("a"), "online") })
+	eventually(t, testWait, "old online", func() bool { out, _ := w.cli(t, "a", "who"); return whoShows(out, tTo("a"), "online") })
 	fresh := startServe(t, w.env["a"])
 	fresh.initialize(t)
 	fresh.tools(t)
-	eventually(t, 5*time.Second, "the old serve steps down", func() bool {
+	eventually(t, testWait, "the old serve steps down", func() bool {
 		return strings.Contains(resultText(old.call(t, 20, "inbox", `{}`)), "superseded by a newer mash serve")
 	})
 	old.none(t, 300*time.Millisecond, func(map[string]any) bool { return false })
@@ -157,7 +157,7 @@ func TestServeSupersededExitsWhenParentChanges(t *testing.T) {
 	default:
 	}
 	ppid.Store(1)
-	old.exited(t, 5*time.Second)
+	old.exited(t, testWait)
 }
 
 // A same-session holder that is not taken over (the compare-and-set lost) is retried after a short delay, a few times;
@@ -175,7 +175,7 @@ func TestServeSameSessionHeldIsRetriedShort(t *testing.T) {
 	w := newWorld(t, "a")
 	s := startServe(t, w.env["a"])
 	s.initialize(t)
-	eventually(t, 5*time.Second, "the short retries", func() bool { return calls.Load() >= 4 }) // the first Open and 3 retries
+	eventually(t, testWait, "the short retries", func() bool { return calls.Load() >= 4 }) // the first Open and 3 retries
 	time.Sleep(300 * time.Millisecond)
 	if n := calls.Load(); n != 4 {
 		t.Fatalf("%d attempts: the short retries are bounded, then leaseRetry (an hour) applies", n)
@@ -219,7 +219,7 @@ func TestServeHeldHolderRefreshedOnEveryRetry(t *testing.T) {
 	if txt := resultText(s.call(t, 5, "inbox", `{}`)); !strings.Contains(txt, "pid 1111") {
 		t.Fatalf("inbox answer: %s", txt)
 	}
-	if first := content(s.await(t, 30*time.Second, isChannel)); !strings.Contains(first, "pid 1111") {
+	if first := content(s.await(t, testWait, isChannel)); !strings.Contains(first, "pid 1111") {
 		t.Fatalf("first notice: %s", first)
 	}
 	sp := spoolOf(w.env["a"])
@@ -229,7 +229,7 @@ func TestServeHeldHolderRefreshedOnEveryRetry(t *testing.T) {
 	mu.Lock()
 	pid = "2222" // the holder changes between retries
 	mu.Unlock()
-	eventually(t, 30*time.Second, "the tools name the new holder", func() bool {
+	eventually(t, testWait, "the tools name the new holder", func() bool {
 		txt := resultText(s.call(t, 6, "inbox", `{}`))
 		return strings.Contains(txt, "pid 2222") && strings.Contains(txt, "host-2222") && !strings.Contains(txt, "pid 1111")
 	})
@@ -237,10 +237,10 @@ func TestServeHeldHolderRefreshedOnEveryRetry(t *testing.T) {
 	if txt := resultText(r); r["isError"] != true || !strings.Contains(txt, "host-2222 pid 2222 since since-2222") || strings.Contains(txt, "1111") {
 		t.Fatalf("tool answer: %s", txt)
 	}
-	if ev := content(s.await(t, 30*time.Second, isChannel)); !strings.Contains(ev, "pid 2222") {
+	if ev := content(s.await(t, testWait, isChannel)); !strings.Contains(ev, "pid 2222") {
 		t.Fatalf("the change was not told: %s", ev)
 	}
-	eventually(t, 30*time.Second, "wait state shows the new holder", func() bool {
+	eventually(t, testWait, "wait state shows the new holder", func() bool {
 		ws, ok := sp.LiveWaitState()
 		return ok && ws.HolderPID == "2222" && ws.HolderHost == "host-2222"
 	})
@@ -255,12 +255,12 @@ func TestServeWaitStateRecordedAndCleared(t *testing.T) {
 	holdLease(t, kv, tAddr("a").Flat())
 	s := startServe(t, w.env["a"])
 	sp := spoolOf(w.env["a"])
-	eventually(t, 5*time.Second, "the wait state is recorded", func() bool {
+	eventually(t, testWait, "the wait state is recorded", func() bool {
 		ws, ok := sp.LiveWaitState()
 		return ok && ws.HolderPID == "4242" && ws.HolderHost == "deadhost"
 	})
 	freeLease(t, kv, tAddr("a").Flat())
-	eventually(t, 5*time.Second, "the wait state is removed once the lease is taken", func() bool {
+	eventually(t, testWait, "the wait state is removed once the lease is taken", func() bool {
 		_, ok := sp.LiveWaitState()
 		return !ok
 	})
@@ -268,13 +268,13 @@ func TestServeWaitStateRecordedAndCleared(t *testing.T) {
 	s.tools(t)
 	// A second wait, ended by exit: held again by another session through a fresh serve whose first Open fails.
 	s.in.Close()
-	s.exited(t, 5*time.Second)
+	s.exited(t, testWait)
 
 	holdLease(t, kv, tAddr("a").Flat())
 	s2 := startServe(t, w.env["a"])
-	eventually(t, 5*time.Second, "the wait state is recorded again", func() bool { _, ok := sp.LiveWaitState(); return ok })
+	eventually(t, testWait, "the wait state is recorded again", func() bool { _, ok := sp.LiveWaitState(); return ok })
 	s2.in.Close()
-	s2.exited(t, 5*time.Second)
+	s2.exited(t, testWait)
 	if _, ok := sp.LiveWaitState(); ok {
 		t.Fatal("the wait state survived the serve's exit")
 	}
@@ -289,24 +289,24 @@ func TestServeWaitStateOfTwoWaitingServes(t *testing.T) {
 	sp := spoolOf(w.env["a"])
 	s1 := startServe(t, w.env["a"])
 	var first spool.WaitState
-	eventually(t, 5*time.Second, "the first serve's state", func() bool {
+	eventually(t, testWait, "the first serve's state", func() bool {
 		ws, ok := sp.LiveWaitState()
 		first = ws
 		return ok && ws.Instance != ""
 	})
 	s2 := startServe(t, w.env["a"])
-	eventually(t, 5*time.Second, "the second serve's state replaces it", func() bool {
+	eventually(t, testWait, "the second serve's state replaces it", func() bool {
 		ws, ok := sp.LiveWaitState()
 		return ok && ws.Instance != first.Instance
 	})
 	second, _ := sp.LiveWaitState()
 	s1.in.Close()
-	s1.exited(t, 5*time.Second)
+	s1.exited(t, testWait)
 	if ws, ok := sp.LiveWaitState(); !ok || ws.Instance != second.Instance {
 		t.Fatalf("the earlier serve's exit cleared or changed the later one's state: %+v %v", ws, ok)
 	}
 	s2.in.Close()
-	s2.exited(t, 5*time.Second)
+	s2.exited(t, testWait)
 	if _, ok := sp.LiveWaitState(); ok {
 		t.Fatal("the owner's exit did not clear its state")
 	}

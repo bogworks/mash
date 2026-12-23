@@ -4,7 +4,6 @@ import (
 	"context"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/bogworks/mash/internal/admin"
 )
@@ -71,7 +70,7 @@ func TestWhoWideAndMCPWhoShowMeta(t *testing.T) {
 	s := startServe(t, w.env["a"])
 	s.initialize(t)
 	s.tools(t)
-	eventually(t, 5*time.Second, "a online", func() bool { out, _ := w.cli(t, "b", "who"); return whoShows(out, tTo("a"), "online") })
+	eventually(t, testWait, "a online", func() bool { out, _ := w.cli(t, "b", "who"); return whoShows(out, tTo("a"), "online") })
 
 	out, _ := w.cli(t, "b", "who", "--wide")
 	if !whoShows(out, tTo("a"), "online") || whoCell(t, out, tTo("a"), "ROLE") != "chief" || whoCell(t, out, tTo("a"), "HOST") != "elsewhere-box" || strings.Contains(out, "team") {
