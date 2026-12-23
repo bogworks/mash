@@ -174,13 +174,16 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 			revokeAt := retireRevokeNow() // one reading: the check and the revocation use the same time
 			// The issue record is read first: a key whose recorded history is future-dated, or cannot be shown to be
 			// complete, refuses the removal in the same way.
-			targets := make([]ctl.RevokeTarget, len(keys))
-			for i, k := range keys {
-				targets[i] = ctl.RevokeTarget{Name: name, Key: k}
-			}
-			if err := ctl.CheckNotFutureIssued(ctx, recorder, targets, revokeAt, stderr); err != nil {
-				checkErr = err
-				return err
+			for _, k := range keys {
+				err := ctl.CheckNotFutureIssued(ctx, recorder, []ctl.RevokeTarget{{Name: name, Key: k}}, revokeAt, stderr)
+				var cut *ctl.HistoryCutError
+				if errors.As(err, &cut) && alreadyCancelled(ctx, cfg, env, servers, k, cut.Max) {
+					err = nil // by an earlier run, whose own entry filled the history
+				}
+				if err != nil {
+					checkErr = err
+					return err
+				}
 			}
 			if credsPath != "" {
 				for _, k := range keys {

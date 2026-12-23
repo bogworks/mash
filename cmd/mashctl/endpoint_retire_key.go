@@ -116,6 +116,26 @@ func removalKeys(ctx context.Context, cfg config.Config, env func(string) string
 	return nil, e.WithHint("give its public key to the script signrecords (docs/operations.md, Signed records), then delete it")
 }
 
+// alreadyCancelled reports whether the account cancels every credential of key issued up to until.
+func alreadyCancelled(ctx context.Context, cfg config.Config, env func(string) string, servers int, key string, until time.Time) bool {
+	canceled, err := accountRevocations(ctx, cfg, env, servers)
+	return err == nil && (&keysource.Sources{Canceled: canceled}).Cancelled(key, until.Unix()) != nil
+}
+
+// accountRevocations is every revocation in the account's JWT, on any server.
+func accountRevocations(ctx context.Context, cfg config.Config, env func(string) string, servers int) (map[string]time.Time, error) {
+	ks, err := openKeys(cfg, env)
+	if err != nil {
+		return nil, err
+	}
+	nc, err := connectSys(cfg, "", env)
+	if err != nil {
+		return nil, err
+	}
+	defer nc.Close()
+	return apply.Revocations(ctx, apply.RevokeParams{Keys: ks, Resolver: apply.NATS{Conn: nc, Inventory: servers}, Servers: servers})
+}
+
 // adminShare is a third of the time ctx has left.
 func adminShare(ctx context.Context) time.Duration {
 	if end, ok := ctx.Deadline(); ok {
