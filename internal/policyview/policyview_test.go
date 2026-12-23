@@ -381,6 +381,57 @@ func TestKeyWithNoAddressIsRefused(t *testing.T) {
 	}
 }
 
+// remount serves r again with nonces as the replay set.
+func (r *rig) remount(t *testing.T, nonces sapsdk.NonceSet, resolve func(ctx context.Context, pub string) (string, bool, error)) {
+	t.Helper()
+	if err := r.stop(); err != nil {
+		t.Fatal(err)
+	}
+	stop, err := Mount(r.nc, Options{Owner: "r", Store: r.store, Now: func() time.Time { return r.now }, Nonces: nonces, ResolveAddress: resolve})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = stop() })
+}
+
+// Only a listed key's nonce is recorded, and only a key whose signature verified is looked up in the directory.
+func TestOnlyAListedKeyUsesNonceCapacity(t *testing.T) {
+	r := newRig(t)
+	set := sapsdk.NewNonceSetCaps(0, 0, 1) // one nonce for one sender
+	var looked []string
+	r.remount(t, set, func(_ context.Context, pub string) (string, bool, error) {
+		looked = append(looked, pub)
+		if pub == r.callers["r.o.c"].id.User {
+			return "", false, errors.New("directory down")
+		}
+		a, ok := r.users[pub]
+		return a, ok, nil
+	})
+	body := []byte(`{"op":"show"}`)
+
+	forged := r.signed(t, r.callers["r.o.a"], body)
+	forged.Data = []byte(`{"op":"explain"}`)
+	if got := errorOf(r.do(t, forged)); got != ErrSignatureRequired || len(looked) != 0 {
+		t.Fatalf("forged: %q, looked up %d keys", got, len(looked))
+	}
+	if got := errorOf(r.do(t, r.signed(t, newCaller(t, "ACC", ""), body))); got != "the signing key names no endpoint" {
+		t.Fatalf("unlisted: %q", got)
+	}
+	if got := errorOf(r.do(t, r.signed(t, r.callers["r.o.c"], body))); got != "cannot resolve the sender: directory down" {
+		t.Fatalf("resolver error: %q", got)
+	}
+	if set.Len() != 0 {
+		t.Fatalf("%d nonces recorded for refused requests", set.Len())
+	}
+	if got := errorOf(r.do(t, r.signed(t, r.callers["r.o.a"], body))); got != "" || set.Len() != 1 {
+		t.Fatalf("listed: %q, %d nonces", got, set.Len())
+	}
+	// A listed sender past its cap signed correctly, so it is not told that a signature is required.
+	if got := errorOf(r.do(t, r.signed(t, r.callers["r.o.a"], body))); got != sapsdk.ReasonNonceCap {
+		t.Fatalf("past the cap: %q", got)
+	}
+}
+
 func TestNothingInForce(t *testing.T) {
 	r := newRig(t)
 	r.store.ls = nil
