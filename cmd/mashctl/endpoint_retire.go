@@ -420,7 +420,7 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 					return retireResult{}, cliframe.Failf("%s was not deleted: %v; nothing was changed", name, ctlkeys.ErrApplyRunning).WithWrapAt(68).WithHint(opts.again)
 				}
 				if gen > 0 && revokeErr != nil && errors.Is(err, revokeErr) && !errors.Is(revokeErr, ctlkeys.ErrSigningKeyLost) {
-					return retireResult{}, policyDeleteError(addr, revokeErr, opts.again)
+					return retireResult{}, policyDeleteError(addr, revokeErr, operatorKeyFile(cfg, env), opts.again)
 				}
 				if revokeErr != nil && errors.Is(err, revokeErr) {
 					return retireResult{}, notCancelled(err, revokeErr)

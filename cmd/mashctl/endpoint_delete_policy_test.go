@@ -280,6 +280,37 @@ func TestDeleteUnderPolicyPartialWrite(t *testing.T) {
 	}
 }
 
+// REQ-011: a delete whose record no server applied names the likely cause and the repair, and removes nothing.
+func TestDeleteUnderPolicyRejectedByEveryServer(t *testing.T) {
+	rawErr(t)
+	s := newShowEnv(t, true)
+	s.state(3, 0, policyapply.StateApplied)
+	s.seed(ad("rej"))
+	fake, _ := fakeDelete(t, s, true)
+	fake.writeErr = &policyapply.PartialWriteError{KeptPrevious: true,
+		NotTook: map[string]string{"n1": "applies another record (jti ABCDEFGH)"},
+		URLs:    map[string]string{"n1": "tls://a:1"}}
+	recs := s.records()
+	out, se, code := s.run("endpoint", "delete", "o.g.rej", "--yes")
+	if code != 1 || out != "" {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, se)
+	}
+	for _, want := range []string{
+		"error: " + rejectedHead + "\n",
+		"  o.g.rej: not deleted; its credential still works\n",
+		"  tls://a:1  still applies the record before this write\n",
+		"do not restart a server before the repair",
+		"operator.nk\n  with the operator key, then run the same command again:\n  mashctl endpoint delete o.g.rej --yes\n",
+	} {
+		if !strings.Contains(se, want) {
+			t.Errorf("stderr lacks %q:\n%s", want, se)
+		}
+	}
+	if got := s.records(); strings.Join(got, ",") != strings.Join(recs, ",") {
+		t.Errorf("records %v, were %v", got, recs)
+	}
+}
+
 func TestDeleteWithPolicySwitchOnAndBucketUnsetIsRefused(t *testing.T) {
 	s := newShowEnv(t, true)
 	s.state(3, 0, policyapply.StateApplied)
@@ -300,7 +331,7 @@ func TestDeleteWithPolicySwitchOnAndBucketUnsetIsRefused(t *testing.T) {
 
 // The removal ran under a policy but pushed nothing (its key was already gone): no server count and no write claimed.
 func TestPolicyDeleteRunWithoutAWrite(t *testing.T) {
-	out, runErr, err := policyDeleteRun(context.Background(), &fakeDeleteEngine{}, ad("gone"), 3, "mashctl endpoint delete o.g.gone",
+	out, runErr, err := policyDeleteRun(context.Background(), &fakeDeleteEngine{}, ad("gone"), 3, "", "mashctl endpoint delete o.g.gone",
 		func(retirePush) error { return nil })
 	if err != nil || runErr != nil {
 		t.Fatalf("err %v, runErr %v", err, runErr)
@@ -328,7 +359,7 @@ func TestPolicyDeleteRunWithoutAWrite(t *testing.T) {
 
 // A write that found the removal done pushed nothing: no write is claimed.
 func TestPolicyDeleteRunWithADoneWrite(t *testing.T) {
-	out, runErr, err := policyDeleteRun(context.Background(), &fakeDeleteEngine{done: true}, ad("gone"), 3, "mashctl endpoint delete o.g.gone",
+	out, runErr, err := policyDeleteRun(context.Background(), &fakeDeleteEngine{done: true}, ad("gone"), 3, "", "mashctl endpoint delete o.g.gone",
 		func(push retirePush) error { return push(context.Background(), "UUSER", time.Now()) })
 	if err != nil || runErr != nil {
 		t.Fatalf("err %v, runErr %v", err, runErr)
@@ -341,7 +372,7 @@ func TestPolicyDeleteRunWithADoneWrite(t *testing.T) {
 // A record that is not as mash left it stops the delete with the differences and the way to look.
 func TestPolicyDeleteRecordError(t *testing.T) {
 	differs := []string{"acme.dev.a: its scoped key is missing"}
-	rerr := policyDeleteError(ad("ref"), &engine.CreateRecordError{Differs: differs}, "mashctl endpoint delete o.g.ref")
+	rerr := policyDeleteError(ad("ref"), &engine.CreateRecordError{Differs: differs}, "", "mashctl endpoint delete o.g.ref")
 	rawErr(t)
 	var out, errb strings.Builder
 	if code := epReport(&out, &errb, rerr, false); code != 1 {
@@ -359,7 +390,7 @@ func TestPolicyDeleteHintsCarryYes(t *testing.T) {
 	again := "mashctl endpoint delete o.g.ref"
 	for _, err := range []error{&engine.CreateMovedError{Expected: 3, Now: 4}, os.ErrDeadlineExceeded} {
 		var b strings.Builder
-		rerr := policyDeleteError(ad("ref"), err, again)
+		rerr := policyDeleteError(ad("ref"), err, "", again)
 		rawErr(t)
 		epReport(&b, &b, rerr, false)
 		if !strings.Contains(b.String(), "hint: "+again+" --yes") {

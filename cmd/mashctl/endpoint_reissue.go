@@ -821,7 +821,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 			if policyReissueNothingPushed(writeErr) {
 				undoStaged()
 			}
-			return "", 0, nil, &epFail{bare: policyReissueError(addr, writeErr, r.again)}
+			return "", 0, nil, &epFail{bare: policyReissueError(addr, writeErr, operatorKeyFile(r.cfg, r.env), r.again)}
 		}
 		if ref, ok := epRefusalOf(err); ok {
 			if ref.Code == enroll.CodeClockBehind {

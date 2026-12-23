@@ -250,7 +250,8 @@ Applying is safe to run again:
   ones, so a narrowing is not account-wide yet. Run `mashctl policy apply
   --finish` when the server answers.
 - **A wrong key.** If the key in the key store is not the operator key, no
-  server applies the record, and `apply` says so. Replace the key with the
+  server applies the record, and `apply`, `endpoint create`, `delete` and
+  `reissue` say so. Replace the key with the
   operator key and run the same command again. Do not restart a server before
   you have: it would load the bad record and refuse every endpoint.
 

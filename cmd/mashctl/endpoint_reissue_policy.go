@@ -92,7 +92,7 @@ func policyReissueRun(ctx context.Context, cfg config.Config, env func(string) s
 	if derr == nil { // the engine did not call the rotation: nothing was reissued
 		return nil, nil, cliframe.Failf("%s: the account write did not finish; nothing was changed", name)
 	}
-	return nil, nil, policyReissueError(addr, derr, again)
+	return nil, nil, policyReissueError(addr, derr, operatorKeyFile(cfg, env), again)
 }
 
 // policyReissueNothingPushed is true for a write failure that pushed nothing to any server, so a rotation marker or a
@@ -111,7 +111,7 @@ func policyReissueNothingPushed(err error) bool {
 // policyReissueError words a failed account write of a reissue as 3b words the others: a stop that changed nothing
 // prints as "not applied:", a write that reached only some servers as an error that names them and says the old key
 // still works there.
-func policyReissueError(addr sap.Address, err error, again string) error {
+func policyReissueError(addr sap.Address, err error, keyFile, again string) error {
 	name := addr.String()
 	var (
 		pe *policyapply.PartialWriteError
@@ -131,6 +131,9 @@ func policyReissueError(addr sap.Address, err error, again string) error {
 			lines = append(lines, "  "+config.Clean(d))
 		}
 		return &epBare{lines: lines, hint: "undo that change with the tool that made it, check with\n  mashctl policy show, then run again:\n  " + again}
+	case errors.As(err, &pe) && pe.KeptPrevious:
+		lines := []string{"error: " + rejectedHead, "  " + name + ": not reissued; the old key still works"}
+		return rejectedStopped(lines, pe, keyFile, again)
 	case errors.As(err, &pe):
 		row := func(n string) string { // the server URL when known, else its name
 			if u := pe.URLs[n]; u != "" {

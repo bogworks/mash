@@ -322,6 +322,39 @@ func TestReissueUnderPolicyPartialWriteKeepsTheMarkerAndTheStagedKey(t *testing.
 	absent(t, newJoin+".pending")
 }
 
+// REQ-011: a reissue whose record no server applied names the likely cause and the repair, and the old key stays.
+func TestReissueUnderPolicyRejectedByEveryServer(t *testing.T) {
+	rawErr(t)
+	s := newShowEnv(t, true)
+	s.state(3, 0, policyapply.StateApplied)
+	dir, oldPub := createUnderPolicy(t, s, "rej")
+	fake, _ := fakeReissue(t, s, true)
+	a := ad("rej")
+	fake.writeErr = &policyapply.PartialWriteError{KeptPrevious: true,
+		NotTook: map[string]string{"n1": "applies another record (jti ABCDEFGH)"},
+		URLs:    map[string]string{"n1": "tls://a:1"}}
+	_, newFile, _ := epKey(t, dir, "new")
+	newJoin := filepath.Join(dir, "new.join")
+	out, se, code := s.run("endpoint", "reissue", a.String(), "--out", newJoin, "--public-key", newFile)
+	if code != 1 || out != "" {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, se)
+	}
+	for _, want := range []string{
+		"error: " + rejectedHead + "\n",
+		"  " + a.String() + ": not reissued; the old key still works\n",
+		"  tls://a:1  still applies the record before this write\n",
+		"do not restart a server before the repair",
+		"operator.nk\n  with the operator key, then run the same command again:\n  mashctl endpoint reissue ",
+	} {
+		if !strings.Contains(se, want) {
+			t.Errorf("stderr lacks %q:\n%s", want, se)
+		}
+	}
+	if rec, _ := s.record(a); rec.User != oldPub {
+		t.Errorf("the directory moved to %s", rec.User)
+	}
+}
+
 // A partial write with a key made here keeps the staged seed beside the creds file.
 func TestReissueUnderPolicyPartialWriteWithMadeKeyKeepsTheStagedKey(t *testing.T) {
 	rawErr(t)
