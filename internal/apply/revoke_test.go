@@ -172,6 +172,44 @@ func TestRevokeUsersNotAckedIsNotConfirmed(t *testing.T) {
 	}
 }
 
+// The caller's check runs once, after the last read and before the push. Its error stops the call with nothing pushed,
+// so it is not an ErrNotConfirmed. That holds too when every key is revoked already and the record is only sent again.
+func TestRevokeUsersCheckRightBeforeThePush(t *testing.T) {
+	lost := errors.New("the lock was lost")
+	for _, again := range []bool{false, true} {
+		ks, fk := setup(t)
+		fk.acks, fk.applyPush = []ServerAck{{Server: "s1", Code: 200}}, true
+		u := userKey(t)
+		p := RevokeParams{Keys: ks, Resolver: fk, Now: func() time.Time { return revokeAt }}
+		if again {
+			if _, err := RevokeUsers(context.Background(), p, []string{u}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		before, pushes := fk.token, fk.pushes
+		answer, calls, lookups := lost, 0, 0
+		p.Check = func(context.Context) error {
+			calls++
+			lookups = fk.lookups
+			if fk.pushes != pushes {
+				t.Errorf("already sent %v: the check ran after the push", again)
+			}
+			return answer
+		}
+		_, err := RevokeUsers(context.Background(), p, []string{u})
+		if !errors.Is(err, lost) || errors.Is(err, ErrNotConfirmed) || calls != 1 {
+			t.Errorf("already sent %v: %v, %d checks", again, err, calls)
+		}
+		if fk.pushes != pushes || fk.token != before || fk.lookups != lookups {
+			t.Errorf("already sent %v: %d pushes, %d lookups after the check", again, fk.pushes-pushes, fk.lookups-lookups)
+		}
+		answer = nil
+		if _, err := RevokeUsers(context.Background(), p, []string{u}); err != nil || fk.pushes != pushes+1 || !revokedIn(t, fk.token, u) {
+			t.Errorf("already sent %v: with the lock held: %v, %d pushes", again, err, fk.pushes-pushes)
+		}
+	}
+}
+
 // changing swaps the stored token once, on the second LookupAll, to model another writer.
 type changing struct {
 	*fake

@@ -1036,9 +1036,9 @@ func TestEndpointDeleteAgainLeavesACredsFileThatAppeared(t *testing.T) {
 	w, _, creds, calls := deletedAlice(t)
 	fakeRevocations(t, onOneServerOnly)
 	revoke := revokeUsers
-	revokeUsers = func(ctx context.Context, cfg config.Config, env func(string) string, n int, users []string, out io.Writer, now func() time.Time) (int, error) {
+	revokeUsers = func(ctx context.Context, cfg config.Config, env func(string) string, n int, users []string, out io.Writer, now func() time.Time, check func(context.Context) error) (int, error) {
 		w.restoreCreds(creds)
-		return revoke(ctx, cfg, env, n, users, out, now)
+		return revoke(ctx, cfg, env, n, users, out, now, check)
 	}
 	t.Cleanup(func() { revokeUsers = revoke })
 	r := w.run("endpoint", "delete", againAlice)

@@ -770,7 +770,7 @@ func (r *renewRun) revokeOldLocked(ctx context.Context, l admin.NameLock, res re
 		return 0, unread(err)
 	}
 	var out bytes.Buffer
-	n, err := revokeUsersAt(ctx, r.cfg, r.env, r.servers, map[string]time.Time{res.pub: at}, &out)
+	n, err := revokeUsersAt(ctx, r.cfg, r.env, r.servers, map[string]time.Time{res.pub: at}, &out, l.Check)
 	for _, l := range strings.Split(out.String(), "\n") {
 		if strings.HasPrefix(l, "warning: ") {
 			fmt.Fprintln(r.stderr, l)
@@ -781,6 +781,9 @@ func (r *renewRun) revokeOldLocked(ctx context.Context, l admin.NameLock, res re
 		// Running renew again cannot help: the server refuses the new credential too.
 		return 0, cliframe.Failf("%s uses the new credential, but a server holds a later revocation of its key, dated %s, so the new one is refused there; nothing was pushed", addr, later.Held.Format(time.RFC3339)).
 			WithHint(reissue).WithWrap()
+	}
+	if errors.Is(err, admin.ErrLockLost) { // checked right before the push: nothing was pushed
+		return 0, unread(err)
 	}
 	if err != nil {
 		return 0, cliframe.Failf("%s uses the new credential, but the old one was not cancelled on every server: %v; run the same command again", addr, config.Clean(err.Error())).

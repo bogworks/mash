@@ -218,8 +218,8 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 	if len(lost) > 0 {
 		var out proofBuffer
 		var checkErr, revokeErr error
-		lerr := adm.WithNameLock(ctx, addr, func(ctx context.Context, _ admin.NameLock) error {
-			checkErr, revokeErr = revokeChecked(ctx, adm, cfg, env, servers, name, credsPath, lost, &out, stderr)
+		lerr := adm.WithNameLock(ctx, addr, func(ctx context.Context, l admin.NameLock) error {
+			checkErr, revokeErr = revokeChecked(ctx, l, adm, cfg, env, servers, name, credsPath, lost, &out, stderr)
 			return errors.Join(checkErr, revokeErr)
 		})
 		switch {
@@ -248,12 +248,12 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 		// a failed revocation removes nothing, a refused removal revokes nothing.
 		var revokeErr, checkErr error
 		recorder := adm
-		adm = adm.WithRevoker(func(ctx context.Context, u string) error {
+		adm = adm.WithRevoker(func(ctx context.Context, l admin.NameLock, u string) error {
 			if beforeRetireRevoke != nil {
 				beforeRetireRevoke()
 			}
 			// Inside the guarded removal, under the name's lock, just before the revoke.
-			cerr, rerr := revokeChecked(ctx, recorder, cfg, env, servers, name, credsPath, []string{u}, &revokeOut, stderr)
+			cerr, rerr := revokeChecked(ctx, l, recorder, cfg, env, servers, name, credsPath, []string{u}, &revokeOut, stderr)
 			if cerr != nil {
 				checkErr = cerr
 				return cerr
@@ -274,6 +274,13 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 			return retireResult{}, fail("%v; %s", err, ctl.NotRevoked)
 		}
 		if err := deprovisionIfUser(adm, ctx, addr, user); err != nil {
+			if errors.Is(revokeErr, admin.ErrLockLost) { // checked right before the push: nothing was pushed
+				msg := revokeErr.Error() + "; " + ctl.NotRevoked
+				if !admin.IsRefusal(err) { // the pending marker could not be deleted without the lock
+					msg += "; the delete stays pending until it is run again"
+				}
+				return retireResult{}, fail("%s", msg).WithHint(opts.again)
+			}
 			if admin.IsRefusal(err) {
 				if checkErr != nil && errors.Is(err, checkErr) {
 					return retireResult{}, fail("%v", checkErr)

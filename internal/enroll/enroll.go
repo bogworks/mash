@@ -26,8 +26,9 @@ type Deps struct {
 	Keys    mint.Keys
 	Admin   *admin.Admin
 	Account string // account public key
-	// Revoke revokes one user key on every server. Reissue requires it.
-	Revoke func(ctx context.Context, userPub string) error
+	// Revoke revokes one user key on every server, under the address's name lock l, which it checks again right before
+	// the push (ADR 0058). Reissue requires it.
+	Revoke func(ctx context.Context, l admin.NameLock, userPub string) error
 	// Generation, when non-nil, returns the generation of the policy in force; it is stamped on every issue record
 	// this package writes. An error from it fails the issue before anything is recorded. Nil records generation 0.
 	// A caller that reads the generation once up front passes a closure over that value, so this package never reads
@@ -354,7 +355,7 @@ func Reissue(ctx context.Context, d Deps, addr sap.Address, publicKey string) (R
 		// the old key revoked and the record on it, and running the same command again moves the record (revoking again
 		// is safe). The other order would leave the old key valid with nothing that names it.
 		if old != pub {
-			if err := d.Revoke(ctx, old); err != nil {
+			if err := d.Revoke(ctx, l, old); err != nil {
 				return fmt.Errorf("enroll: the old key %s... was not revoked, nothing else was changed: %w", short(old), err)
 			}
 			if err := d.Admin.MarkRevoked(ctx, old, time.Now()); err != nil && !errors.Is(err, admin.ErrNotRecorded) {

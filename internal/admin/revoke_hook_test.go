@@ -27,7 +27,7 @@ type hookRec struct {
 }
 
 func (h *hookRec) hook(t *testing.T, js jetstream.JetStream, name string) admin.RevokeHook {
-	return func(ctx context.Context, user string) error {
+	return func(ctx context.Context, _ admin.NameLock, user string) error {
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		h.users = append(h.users, user)
@@ -337,8 +337,8 @@ func TestRecordChangedAfterTheHookIsPartialNotARefusal(t *testing.T) {
 	_, other := e.Mint(t, ep(t, "other"))
 	h := &hookRec{}
 	inner := h.hook(t, js, "w")
-	hook := func(ctx context.Context, u string) error {
-		if err := inner(ctx, u); err != nil {
+	hook := func(ctx context.Context, l admin.NameLock, u string) error {
+		if err := inner(ctx, l, u); err != nil {
 			return err
 		}
 		putUser(t, js, "w", other) // another admin replaces the record while the hook ran
@@ -363,8 +363,8 @@ func TestDrainedRecordChangedAfterTheHookIsPartial(t *testing.T) {
 	}
 	h := &hookRec{}
 	inner := h.hook(t, js, "w")
-	hook := func(ctx context.Context, u string) error {
-		if err := inner(ctx, u); err != nil {
+	hook := func(ctx context.Context, l admin.NameLock, u string) error {
+		if err := inner(ctx, l, u); err != nil {
 			return err
 		}
 		putUser(t, js, "w", user) // a new revision of the same record
@@ -380,7 +380,7 @@ func TestLockLostAfterTheHookIsPartial(t *testing.T) {
 	e, a, js := setup(t)
 	provisionFor(t, e, a, "w")
 	user := recordUserOf(t, js, "w")
-	hook := func(ctx context.Context, u string) error {
+	hook := func(ctx context.Context, _ admin.NameLock, u string) error {
 		putLock(t, js, "o_dev_w", time.Now().Add(time.Minute)) // another admin took the lock
 		return nil
 	}
@@ -400,7 +400,7 @@ func TestLockExpiringDuringTheHookIsPartial(t *testing.T) {
 	}
 	t.Cleanup(admin.SetLockTiming(expiryTTL, longWait, fastPoll))
 	t.Cleanup(admin.SetLockSafety(expirySafety))
-	hook := func(ctx context.Context, u string) error {
+	hook := func(ctx context.Context, _ admin.NameLock, u string) error {
 		time.Sleep(expiryStall)
 		return nil
 	}

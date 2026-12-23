@@ -171,7 +171,7 @@ func TestPendingMarkerIsWrittenBeforeRevocation(t *testing.T) {
 			id, user := provNewForm(t, e, a, "acme", "team1", "ops1")
 			var seen store.Retired
 			var calls int
-			rev := a.WithRevoker(func(context.Context, string) error {
+			rev := a.WithRevoker(func(context.Context, admin.NameLock, string) error {
 				calls++
 				seen, _ = readMarker(t, js, id.Flat())
 				return nil
@@ -234,7 +234,7 @@ func TestPendingMarkerForTheSameUserIsResumed(t *testing.T) {
 			id, user := provNewForm(t, e, a, "acme", "team1", "ops1")
 			putMarker(t, js, id, user, store.RetiredPending)
 			var revoked []string
-			rev := a.WithRevoker(func(_ context.Context, u string) error { revoked = append(revoked, u); return nil })
+			rev := a.WithRevoker(func(_ context.Context, _ admin.NameLock, u string) error { revoked = append(revoked, u); return nil })
 			if err := runPath(context.Background(), rev, path, id, user); err != nil {
 				t.Fatal(err)
 			}
@@ -258,7 +258,7 @@ func TestRefusalDeletesThePendingMarkerThisCallWrote(t *testing.T) {
 			ctx := context.Background()
 			id, user := provNewForm(t, e, a, "acme", "team1", "ops1")
 			boom := errors.New("resolver down")
-			rev := a.WithRevoker(func(context.Context, string) error { return boom })
+			rev := a.WithRevoker(func(context.Context, admin.NameLock, string) error { return boom })
 			err := runPath(ctx, rev, path, id, user)
 			if !errors.Is(err, boom) || !admin.IsRefusal(err) {
 				t.Fatalf("%v", err)
@@ -311,7 +311,7 @@ func TestFailedMarkerDeleteSurfaces(t *testing.T) {
 			e, a, _ := setup(t)
 			id, user := provNewForm(t, e, a, "acme", "team1", "ops1")
 			boom := errors.New("resolver down")
-			rev := a.WithRevoker(func(context.Context, string) error { a.Conn().Close(); return boom })
+			rev := a.WithRevoker(func(context.Context, admin.NameLock, string) error { a.Conn().Close(); return boom })
 			err := runPath(context.Background(), rev, path, id, user)
 			if !errors.Is(err, boom) || admin.IsRefusal(err) || !strings.Contains(err.Error(), "pending") || !strings.Contains(err.Error(), id.Flat()) {
 				t.Fatalf("want the refusal joined with the failed marker delete, got %v", err)
@@ -332,7 +332,7 @@ func TestFullRetiredBucketFailsBeforeAnyRevocation(t *testing.T) {
 			kv := recreateRetired(t, js, func(c *jetstream.KeyValueConfig) { c.MaxBytes = 2048 })
 			fillBucket(t, kv)
 			var calls int
-			rev := a.WithRevoker(func(context.Context, string) error { calls++; return nil })
+			rev := a.WithRevoker(func(context.Context, admin.NameLock, string) error { calls++; return nil })
 			err := runPath(context.Background(), rev, path, id, user)
 			if err == nil {
 				t.Fatal("a full bucket must fail the deprovision")
@@ -387,7 +387,7 @@ func TestRetiredBucketConfigFailsClosed(t *testing.T) {
 				t.Fatalf("ProvisionIdentity must refuse, got %v", err)
 			}
 			var calls int
-			rev := a.WithRevoker(func(context.Context, string) error { calls++; return nil })
+			rev := a.WithRevoker(func(context.Context, admin.NameLock, string) error { calls++; return nil })
 			for _, path := range bothPaths {
 				if err := runPath(ctx, rev, path, id, user); err == nil || !strings.Contains(err.Error(), store.RetiredBucket) {
 					t.Fatalf("%s must refuse, got %v", path, err)

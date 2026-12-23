@@ -634,7 +634,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 	}
 	acked := 0
 	deps := enroll.Deps{Keys: r.keys, Admin: r.adm, Account: r.acct, IssuedAfter: cutoff, Generation: func(context.Context) (int, error) { return 0, nil }, // none in force: see policyStop
-		Revoke: func(ctx context.Context, u string) error {
+		Revoke: func(ctx context.Context, l admin.NameLock, u string) error {
 			if epBeforeRevokeCheck != nil {
 				epBeforeRevokeCheck()
 			}
@@ -651,7 +651,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 				return &epFutureIssuedError{err}
 			}
 			var out proofBuffer
-			n, err := revokeUsers(ctx, r.cfg, r.env, r.servers, users, &out, func() time.Time { return revokeAt })
+			n, err := revokeUsers(ctx, r.cfg, r.env, r.servers, users, &out, func() time.Time { return revokeAt }, l.Check)
 			printWarnings(out.String(), r.stderr)
 			acked = n
 			*r.proof = out.proof

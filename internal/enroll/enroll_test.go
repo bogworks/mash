@@ -52,7 +52,7 @@ func newEnv(t *testing.T) *env {
 		t.Fatal(err)
 	}
 	h := &env{t: t, e: e, adm: adm}
-	h.d = enroll.Deps{Keys: ka, Admin: adm, Account: e.Account, Revoke: func(_ context.Context, u string) error {
+	h.d = enroll.Deps{Keys: ka, Admin: adm, Account: e.Account, Revoke: func(_ context.Context, _ admin.NameLock, u string) error {
 		h.revoked = append(h.revoked, u)
 		return nil
 	}}

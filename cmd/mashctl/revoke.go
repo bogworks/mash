@@ -26,23 +26,23 @@ var revokeUsers = revokeUserKeys
 
 // revokeUserKeys opens the key store (the operator and account keys), connects with the system account credentials and
 // revokes each user key with apply.RevokeUsers, printing one line per key. It never prints a seed. A non-nil now is the
-// revocation time; nil means the current time.
-func revokeUserKeys(ctx context.Context, cfg config.Config, env func(string) string, servers int, users []string, stdout io.Writer, now func() time.Time) (int, error) {
-	return revokeKeysAt(ctx, cfg, env, servers, users, nil, stdout, now)
+// revocation time; nil means the current time. check, when not nil, runs right before the push (apply.RevokeParams.Check).
+func revokeUserKeys(ctx context.Context, cfg config.Config, env func(string) string, servers int, users []string, stdout io.Writer, now func() time.Time, check func(context.Context) error) (int, error) {
+	return revokeKeysAt(ctx, cfg, env, servers, users, nil, stdout, now, check)
 }
 
 // revokeUsersAt revokes user keys, each at its own time (at, by public key); a test replaces it.
-var revokeUsersAt = func(ctx context.Context, cfg config.Config, env func(string) string, servers int, at map[string]time.Time, stdout io.Writer) (int, error) {
+var revokeUsersAt = func(ctx context.Context, cfg config.Config, env func(string) string, servers int, at map[string]time.Time, stdout io.Writer, check func(context.Context) error) (int, error) {
 	users := make([]string, 0, len(at))
 	for u := range at {
 		users = append(users, u)
 	}
-	return revokeKeysAt(ctx, cfg, env, servers, users, at, stdout, nil)
+	return revokeKeysAt(ctx, cfg, env, servers, users, at, stdout, nil, check)
 }
 
 // revokeKeysAt is revokeUserKeys with a revocation time per key (apply.RevokeParams.At); a key not in at is revoked at
 // now.
-func revokeKeysAt(ctx context.Context, cfg config.Config, env func(string) string, servers int, users []string, at map[string]time.Time, stdout io.Writer, now func() time.Time) (int, error) {
+func revokeKeysAt(ctx context.Context, cfg config.Config, env func(string) string, servers int, users []string, at map[string]time.Time, stdout io.Writer, now func() time.Time, check func(context.Context) error) (int, error) {
 	keyDir, err := ctlkeys.DirFor(cfg, env)
 	if err != nil {
 		return 0, err
@@ -61,7 +61,7 @@ func revokeKeysAt(ctx context.Context, cfg config.Config, env func(string) strin
 	defer nc.Close()
 	ctx, cancel := context.WithTimeout(ctx, applyDeadline)
 	defer cancel()
-	res, err := apply.RevokeUsers(ctx, apply.RevokeParams{Keys: ks, Resolver: apply.NATS{Conn: nc, Inventory: servers}, Servers: servers, Now: now, At: at}, users)
+	res, err := apply.RevokeUsers(ctx, apply.RevokeParams{Keys: ks, Resolver: apply.NATS{Conn: nc, Inventory: servers}, Servers: servers, Now: now, At: at, Check: check}, users)
 	if err != nil {
 		return 0, err
 	}
