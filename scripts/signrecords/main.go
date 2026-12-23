@@ -2,8 +2,8 @@
 // record only if the account's key signed it. Run it once, by the administrator, where mashctl and its keys are: after
 // mashctl is updated and before the sessions are. It is a script, never a mashctl verb or flag.
 //
-//	signrecords                       sign every record whose key is confirmed
-//	signrecords -address ADDRESS      write a new record for one endpoint whose record is damaged or gone
+//	(no option)          sign every record whose key is confirmed
+//	-address ADDRESS     write a new record for one endpoint whose record is damaged or gone
 //
 //	-creds FILE          the credentials of an endpoint (may be repeated)
 //	-key ADDRESS=KEY     the public key of an endpoint (may be repeated)
@@ -48,7 +48,8 @@ after mashctl is updated and before the sessions are.
   -creds FILE        the credentials of an endpoint (may be repeated)
   -key ADDRESS=KEY   the public key of an endpoint (may be repeated)
 
-It uses mashctl's configuration and keys. It can be run again.
+Put the options at the end of the line you ran. It uses mashctl's configuration
+and keys, and can be run again.
 `
 
 func main() {

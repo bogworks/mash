@@ -240,7 +240,7 @@ func (s *signer) signAll(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		repair := "To give it a new record: signrecords -address " + addr.String()
+		repair := "To give it a new record, run it again with -address " + addr.String()
 		switch {
 		case key == "":
 			line := fmt.Sprintf("%s: no source names its key", addr)
@@ -260,7 +260,7 @@ func (s *signer) signAll(ctx context.Context) error {
 	}
 	for _, a := range s.named() {
 		if !known[a] {
-			return stopf("If it should have one: signrecords -address "+a, "%s has no record; nothing was written", config.Clean(a))
+			return stopf("If it should have one, run it again with -address "+a, "%s has no record; nothing was written", config.Clean(a))
 		}
 	}
 
