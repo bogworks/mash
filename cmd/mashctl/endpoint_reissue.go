@@ -137,7 +137,7 @@ func epReissue(in *epInput, env func(string) string, lookup config.Lookup, stder
 		return refuse(&epRefusal{"no_account_key", err.Error()})
 	}
 	announceTarget(cfg, env, stderr, in.detail)
-	adm, ctx, closeAdmin, err := ctl.OpenAdmin("mashctl", cfg)
+	adm, ctx, closeAdmin, err := ctl.OpenAdmin("mashctl", cfg, env)
 	if err != nil {
 		if f := serverAddrNote(err, unchangedNote(dry)); f != nil {
 			return t, epResult{}, f

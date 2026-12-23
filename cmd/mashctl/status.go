@@ -84,7 +84,7 @@ const serverSilent = "the server did not answer"
 
 // serverStatus asks one server: the directory records it holds and how many of their endpoints hold a live lease. A
 // server it cannot ask is a row that is not ok, with the reason; it is never an error of the command.
-func serverStatus(cfg config.Config, server string) statusRow {
+func serverStatus(cfg config.Config, server string, env func(string) string) statusRow {
 	row := statusRow{Server: maskURL(server)}
 	notOK := func(why string) statusRow {
 		why = config.Clean(strings.TrimPrefix(strings.TrimPrefix(strings.SplitN(why, "\n", 2)[0], "mashctl: "), "mash: "))
@@ -104,7 +104,7 @@ func serverStatus(cfg config.Config, server string) statusRow {
 		row.unset = true
 		return own(noAdminCreds)
 	}
-	adm, ctx, closeAdmin, err := ctl.OpenAdminWith("mashctl", cfg, nats.NoReconnect(), nats.IgnoreDiscoveredServers(), nats.Timeout(statusDeadline))
+	adm, ctx, closeAdmin, err := ctl.OpenAdminWith("mashctl", cfg, env, nats.NoReconnect(), nats.IgnoreDiscoveredServers(), nats.Timeout(statusDeadline))
 	if err != nil {
 		var noCreds *ctl.NoAdminCredsError
 		if errors.As(err, &noCreds) {
@@ -224,7 +224,7 @@ func runStatus(args []string, g cliframe.Global, env func(string) string, lookup
 		}
 		return cliframe.ReportFold(stdout, stderr, cliframe.Failf("%s", strings.TrimPrefix(err.Error(), "mash: ")), jsonOut)
 	}
-	rows := statusRows(cfg, servers, serverStatus)
+	rows := statusRows(cfg, servers, func(c config.Config, s string) statusRow { return serverStatus(c, s, env) })
 	if natsauth.MalformedUserinfo(cfg.URL) { // a server or a reason may be a piece of a password
 		for i := range rows {
 			rows[i].Server = hiddenServer(cfg.URL, i, len(rows))

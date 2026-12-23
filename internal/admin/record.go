@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/nats-io/nkeys"
 
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/store"
@@ -31,6 +32,14 @@ func (e *DamagedError) Error() string {
 func (e *DamagedError) Unwrap() error        { return e.Err }
 func (e *DamagedError) Is(target error) bool { return target == ErrDamaged }
 
+// AccountKey is the account's identity key, which signs every directory entry. Public checks an entry and comes from the
+// administrator's own files, never from the server. Open gives the key pair; it is called for a write only, and the
+// caller wipes the pair.
+type AccountKey struct {
+	Public string
+	Open   func() (nkeys.KeyPair, error)
+}
+
 // directoryRecord is a directory record as it was read: the record, the JSON it was parsed from and its revision.
 type directoryRecord struct {
 	store.Record
@@ -38,49 +47,64 @@ type directoryRecord struct {
 	revision uint64
 }
 
-// readRecord reads the directory record under key. Everything in this package that uses the value of a directory entry
-// reads it here: a direct get shows the headers the entry was stored with, which the KV client does not, and the
-// revision is the server's. A missing or deleted key is jetstream.ErrKeyNotFound; an entry that is no record is a
+// readRecord reads the directory record under key: an entry signed by the account (storedmsg.ReadEntry). Everything in
+// this package that uses the value of a directory entry reads it here. A missing or deleted key is
+// jetstream.ErrKeyNotFound, with the revision that a new entry replaces; an entry that is no signed record is a
 // *DamagedError. Any other error is a failed read.
 func (a *Admin) readRecord(ctx context.Context, key string) (directoryRecord, error) {
-	v, rev, err := a.readEntry(ctx, key)
+	if !validKey.MatchString(key) {
+		return directoryRecord{}, jetstream.ErrInvalidKey
+	}
+	m, err := storedmsg.Request(ctx, a.nc, "$JS.API.DIRECT.GET.KV_"+store.DirectoryBucket+".$KV."+store.DirectoryBucket+"."+key, nil)
+	if err != nil {
+		return directoryRecord{}, err
+	}
+	e, err := storedmsg.ReadEntry(m, store.DirectoryBucket, key, a.key.Public)
 	if err != nil && !errors.Is(err, storedmsg.ErrNotEntry) {
 		return directoryRecord{}, err
+	}
+	if err == nil && e.Deleted {
+		return directoryRecord{revision: e.Revision}, jetstream.ErrKeyNotFound
 	}
 	var rec store.Record
 	if err != nil {
 		err = fmt.Errorf("directory %s: %w", key, err)
 	} else {
-		rec, err = store.ParseRecord(key, v)
+		rec, err = store.ParseRecord(key, e.Value)
 	}
 	if err != nil {
-		return directoryRecord{}, &DamagedError{Key: key, Revision: rev, Err: err}
+		return directoryRecord{}, &DamagedError{Key: key, Revision: e.Revision, Err: err}
 	}
-	return directoryRecord{Record: rec, value: v, revision: rev}, nil
+	return directoryRecord{Record: rec, value: e.Value, revision: e.Revision}, nil
 }
+
+// putRecord writes val as the signed entry key of the directory. It is the only writer of directory entries. rev is the
+// revision it replaces, as readRecord gave it; when the key moved since, the error is isRevisionConflict.
+func (a *Admin) putRecord(ctx context.Context, key string, val []byte, rev uint64) error {
+	if a.key.Open == nil {
+		return errNoAccountKey
+	}
+	kp, err := a.key.Open()
+	if err != nil {
+		return err
+	}
+	defer kp.Wipe()
+	if pub, err := kp.PublicKey(); err != nil {
+		return err
+	} else if pub != a.key.Public {
+		return errOtherAccount
+	}
+	_, err = storedmsg.PutEntry(ctx, a.js, kp, store.DirectoryBucket, key, val, rev)
+	return err
+}
+
+var (
+	errNoAccountKey = errors.New("mash: no account key to sign the directory record with")
+	errOtherAccount = errors.New("mash: the account key is of another account than the admin credentials; nothing was changed")
+)
 
 // validKey is the names a KV client accepts for a key: a key becomes part of a subject.
 var validKey = regexp.MustCompile(`^[-/_=.a-zA-Z0-9]+$`)
-
-// readEntry reads the newest value of key in the directory with a direct get. A missing or deleted key is
-// jetstream.ErrKeyNotFound, a message that is no entry storedmsg.ErrNotEntry with its revision.
-func (a *Admin) readEntry(ctx context.Context, key string) ([]byte, uint64, error) {
-	if !validKey.MatchString(key) {
-		return nil, 0, jetstream.ErrInvalidKey
-	}
-	m, err := storedmsg.Request(ctx, a.nc, "$JS.API.DIRECT.GET.KV_"+store.DirectoryBucket+".$KV."+store.DirectoryBucket+"."+key, nil)
-	if err != nil {
-		return nil, 0, err
-	}
-	v, _, rev, op, err := storedmsg.ParseKV(m)
-	if err != nil {
-		return nil, rev, err
-	}
-	if op == "DEL" || op == "PURGE" {
-		return nil, rev, jetstream.ErrKeyNotFound
-	}
-	return v, rev, nil
-}
 
 // entryKeys lists every key that has a message in the directory, sorted; a deleted key is one of them. The KV client's own
 // list leaves out a key whose newest message only looks like a delete marker.

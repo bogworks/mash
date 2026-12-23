@@ -19,7 +19,6 @@ import (
 	"github.com/bogworks/mash/internal/policyapply"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/sapsdk"
-	"github.com/bogworks/mash/internal/store"
 	"github.com/bogworks/mash/internal/testenv"
 )
 
@@ -483,7 +482,7 @@ func TestMountRefusesIncompleteOptions(t *testing.T) {
 func TestDirectoryResolver(t *testing.T) {
 	e := testenv.Start(t)
 	ctx := context.Background()
-	adm, err := admin.New(e.Conn(t, e.AdminCreds), e.Owner)
+	adm, err := admin.New(e.Conn(t, e.AdminCreds), e.Owner, e.AccountKey())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -498,15 +497,7 @@ func TestDirectoryResolver(t *testing.T) {
 	if _, err := adm.Provision(ctx, id, user, e.Account, "", admin.Meta{}); err != nil {
 		t.Fatal(err)
 	}
-	js, err := jetstream.New(e.Conn(t, e.AdminCreds))
-	if err != nil {
-		t.Fatal(err)
-	}
-	kv, err := js.KeyValue(ctx, store.DirectoryBucket)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resolve := DirectoryResolver(kv, 0)
+	resolve := DirectoryResolver(e.Conn(t, e.AdminCreds), e.Account, 0)
 	if a, ok, err := resolve(ctx, user); err != nil || !ok || a != "r.o.a" {
 		t.Fatalf("new form: %q %v %v", a, ok, err)
 	}
@@ -520,7 +511,7 @@ func TestDirectoryResolver(t *testing.T) {
 func TestDirectoryResolverWarnsOnBadRecord(t *testing.T) {
 	e := testenv.Start(t)
 	ctx := context.Background()
-	adm, err := admin.New(e.Conn(t, e.AdminCreds), e.Owner)
+	adm, err := admin.New(e.Conn(t, e.AdminCreds), e.Owner, e.AccountKey())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -539,7 +530,7 @@ func TestDirectoryResolverWarnsOnBadRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	kv, err := js.KeyValue(ctx, store.DirectoryBucket)
+	kv, err := testenv.Directory(ctx, js)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -550,7 +541,7 @@ func TestDirectoryResolverWarnsOnBadRecord(t *testing.T) {
 	old := warnOut
 	warnOut = &buf
 	t.Cleanup(func() { warnOut = old })
-	resolve := DirectoryResolver(kv, time.Nanosecond)
+	resolve := DirectoryResolver(e.Conn(t, e.AdminCreds), e.Account, time.Nanosecond)
 	for i := 0; i < 2; i++ {
 		if a, ok, err := resolve(ctx, user); err != nil || !ok || a != "r.o.a" {
 			t.Fatalf("good record: %q %v %v", a, ok, err)

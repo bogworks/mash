@@ -15,8 +15,8 @@ import (
 	"github.com/bogworks/mash/internal/store"
 )
 
-// damageRecord stores a message at a's directory key that is no entry: the current value with a server's header.
-func (h *fleetEnv) damageRecord(a sap.Address) {
+// restoreRecord stores a's current record again with the headers hdr and nothing else.
+func (h *fleetEnv) restoreRecord(a sap.Address, hdr nats.Header) {
 	h.t.Helper()
 	ctx := context.Background()
 	js, err := jetstream.New(h.e.Conn(h.t, h.e.AdminCreds))
@@ -32,7 +32,7 @@ func (h *fleetEnv) damageRecord(a sap.Address) {
 		h.t.Fatal(err)
 	}
 	if _, err := js.PublishMsg(ctx, &nats.Msg{Subject: "$KV." + store.DirectoryBucket + "." + a.Flat(),
-		Header: nats.Header{"Nats-Stream": {"s"}}, Data: rec.Value()}); err != nil {
+		Header: hdr, Data: rec.Value()}); err != nil {
 		h.t.Fatal(err)
 	}
 }
@@ -40,6 +40,12 @@ func (h *fleetEnv) damageRecord(a sap.Address) {
 // A damaged directory record is shown by endpoint list, and refused by the commands that act on the
 // endpoint's key: they say so and change nothing.
 func TestDamagedRecordIsShownAndRefused(t *testing.T) {
+	for name, hdr := range map[string]nats.Header{"a server's header": {"Nats-Stream": {"s"}}, "no signature": nil} {
+		t.Run(name, func(t *testing.T) { testDamagedRecord(t, hdr) })
+	}
+}
+
+func testDamagedRecord(t *testing.T, hdr nats.Header) {
 	h := newFleetEnv(t)
 	calls := fakeRevoke(t, nil)
 	setFakeAcked(t, 3)
@@ -56,7 +62,7 @@ func TestDamagedRecordIsShownAndRefused(t *testing.T) {
 	if _, err := h.adminOf().SetMeta(context.Background(), a, admin.MetaUpdate{Role: &role}); err != nil {
 		t.Fatal(err)
 	}
-	h.damageRecord(a)
+	h.restoreRecord(a, hdr)
 
 	so, se, code := h.run("endpoint", "list")
 	if code != 0 || !strings.Contains(se, "skipping directory record "+a.Flat()) {
@@ -91,6 +97,7 @@ func TestDamagedRecordIsShownAndRefused(t *testing.T) {
 	for _, args := range [][]string{
 		{"endpoint", "set", a.String(), "role=x"},
 		{"endpoint", "delete", a.String(), "--yes"},
+		{"endpoint", "suspend", a.String()},
 		{"endpoint", "reissue", a.String()},
 		{"endpoint", "reissue", a.String(), "--dry-run"},
 		{"endpoint", "reissue", a.String(), "--out", filepath.Join(out, "new.join"), "--public-key", newFile},
@@ -105,5 +112,32 @@ func TestDamagedRecordIsShownAndRefused(t *testing.T) {
 	}
 	if epSnapshot(t, h, out) != before {
 		t.Error("a refused command changed something")
+	}
+}
+
+// When no record is usable doctor names the one cause, with the server's version, and does not list the records.
+func TestDoctorSaysTheDirectoryIsUnusable(t *testing.T) {
+	const line = "the endpoint records are not signed yet; the administrator signs them once after the upgrade"
+	flat := func(s string) string { return strings.Join(strings.Fields(s), " ") }
+	h := newFleetEnv(t)
+	fakeRevoke(t, nil)
+	setFakeAcked(t, 3)
+	out := t.TempDir()
+	for _, n := range []string{"one", "two"} {
+		_, f, _ := epKey(t, out, n)
+		if _, se, code := h.run("endpoint", "create", ad(n).String(), "--out", filepath.Join(out, n+".join"), "--public-key", f); code != 0 {
+			t.Fatalf("create: %q", se)
+		}
+	}
+	version := "(server " + h.e.Conn(t, h.e.AdminCreds).ConnectedServerVersion() + ")"
+	h.restoreRecord(ad("one"), nil)
+	so, se, _ := h.run("doctor")
+	if got := flat(so + se); strings.Contains(got, line) || !strings.Contains(got, "1 endpoint record is unreadable") {
+		t.Errorf("one of two: %q", got)
+	}
+	h.restoreRecord(ad("two"), nil)
+	so, se, code := h.run("doctor")
+	if got := flat(so + se); code == 0 || strings.Count(got, line+" "+version) != 1 || strings.Contains(got, "unreadable") || strings.Contains(got, "no endpoint record") {
+		t.Errorf("both: exit %d\n%s%s", code, so, se)
 	}
 }

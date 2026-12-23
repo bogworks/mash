@@ -13,6 +13,7 @@ import (
 
 	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/store"
+	"github.com/bogworks/mash/internal/testenv"
 )
 
 func leasePresent(t *testing.T, js jetstream.JetStream, name string) bool {
@@ -125,7 +126,7 @@ func TestDeprovisionIfUserUserChangeBetweenReadAndPurgeRefused(t *testing.T) {
 	if _, err := a.Provision(ctx, ep(t, "alpha"), user, e.Account, "", admin.Meta{}); err != nil {
 		t.Fatal(err)
 	}
-	kv, _ := js.KeyValue(ctx, store.DirectoryBucket)
+	kv, _ := testenv.Directory(ctx, js)
 	done := false
 	prev := admin.SetAfterDeprovisionGet(func() {
 		if done {
@@ -198,7 +199,7 @@ func TestDeprovisionIfUserRecreatedByOtherLeavesIt(t *testing.T) {
 	if _, err := a.Provision(ctx, ep(t, "alpha"), user, e.Account, "", admin.Meta{}); err != nil {
 		t.Fatal(err)
 	}
-	kv, _ := js.KeyValue(ctx, store.DirectoryBucket)
+	kv, _ := testenv.Directory(ctx, js)
 	// Admins now serialise per name, so the replacement is written straight to the directory, as an admin without
 	// the lock would (an older mash, or a lock that expired).
 	prev := admin.SetAfterDeprovisionGet(func() {

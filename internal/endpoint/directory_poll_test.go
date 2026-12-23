@@ -14,6 +14,7 @@ import (
 
 	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/store"
+	"github.com/bogworks/mash/internal/testenv"
 )
 
 // dirTraffic counts the requests on the directory stream, seen by a core subscription of the test's admin connection.
@@ -155,7 +156,7 @@ func TestDirectoryPollSeesRecreatedStream(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	kv, err := js.KeyValue(ctx, store.DirectoryBucket)
+	kv, err := testenv.Directory(ctx, js)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,8 +176,10 @@ func TestDirectoryPollSeesRecreatedStream(t *testing.T) {
 	if err := js.DeleteKeyValue(ctx, store.DirectoryBucket); err != nil {
 		t.Fatal(err)
 	}
-	kv, err = js.CreateKeyValue(ctx, store.DirectoryConfig())
-	if err != nil {
+	if _, err = js.CreateKeyValue(ctx, store.DirectoryConfig()); err != nil {
+		t.Fatal(err)
+	}
+	if kv, err = testenv.Directory(ctx, js); err != nil {
 		t.Fatal(err)
 	}
 	// b is put back with a changed description, so that seeing it proves the recreated stream's records were
@@ -362,7 +365,7 @@ func TestUnparseableDirectoryRecordIsSkipped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	kv, err := js.KeyValue(context.Background(), store.DirectoryBucket)
+	kv, err := testenv.Directory(context.Background(), js)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -424,7 +427,7 @@ func TestDirectoryPollSkipsMessageThatIsNoEntry(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			kv, err := js.KeyValue(ctx, store.DirectoryBucket)
+			kv, err := testenv.Directory(ctx, js)
 			if err != nil {
 				t.Fatal(err)
 			}

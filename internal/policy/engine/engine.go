@@ -122,7 +122,7 @@ func (s *Session) open(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	adm, _, closeAdmin, err := ctl.OpenAdminWith("mashctl policy", c)
+	adm, _, closeAdmin, err := ctl.OpenAdminWith("mashctl policy", c, os.Getenv)
 	if err != nil {
 		return err
 	}

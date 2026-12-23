@@ -71,7 +71,7 @@ func TestInitRaisesInPlaceAndNeverLowers(t *testing.T) {
 			if got := bucketBytes(t, js, store.LeaseBucket); got != c.wantLease {
 				t.Fatalf("lease %d, want %d", got, c.wantLease)
 			}
-			kv, _ := js.KeyValue(ctx, store.DirectoryBucket)
+			kv, _ := testenv.Directory(ctx, js)
 			if _, err := kv.Get(ctx, "k"); err != nil {
 				t.Fatalf("key lost: %v", err)
 			}

@@ -417,7 +417,7 @@ func epRenew(in *epInput, env func(string) string, lookup config.Lookup, stderr 
 		return renewResult{}, epErrOf(addr, "no_account_key", err.Error())
 	}
 	announceTarget(cfg, env, stderr, in.detail)
-	adm, _, closeAdmin, err := ctl.OpenAdmin("mashctl", cfg)
+	adm, _, closeAdmin, err := ctl.OpenAdmin("mashctl", cfg, env)
 	if err != nil {
 		if f := serverAddrNote(err, unchangedNote(in.flags["--dry-run"])); f != nil {
 			return renewResult{}, f

@@ -240,7 +240,7 @@ func (h *fleetEnv) record(a sap.Address) (store.Record, bool) {
 // adminOf is an Admin on the fleetEnv server.
 func (h *fleetEnv) adminOf() *admin.Admin {
 	h.t.Helper()
-	a, err := admin.New(h.e.Conn(h.t, h.e.AdminCreds), h.e.Owner)
+	a, err := admin.New(h.e.Conn(h.t, h.e.AdminCreds), h.e.Owner, h.e.AccountKey())
 	if err != nil {
 		h.t.Fatal(err)
 	}

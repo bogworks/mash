@@ -26,7 +26,7 @@ func ctlRun(t *testing.T, e *testenv.Env, args ...string) (string, string, int) 
 func provisionAs(t *testing.T, e *testenv.Env, instance string, meta admin.Meta) string {
 	t.Helper()
 	_, u := e.Mint(t, ad(instance))
-	a, err := admin.New(e.Conn(t, e.AdminCreds), e.Owner)
+	a, err := admin.New(e.Conn(t, e.AdminCreds), e.Owner, e.AccountKey())
 	if err != nil {
 		t.Fatal(err)
 	}

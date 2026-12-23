@@ -62,7 +62,7 @@ func assertShows(t *testing.T, what, out string, want sap.Address) {
 func TestNaming21_TokensShownByteIdentical(t *testing.T) {
 	t.Parallel()
 	e := testenv.Start(t)
-	adm, err := admin.New(e.Conn(t, e.AdminCreds), e.Owner)
+	adm, err := admin.New(e.Conn(t, e.AdminCreds), e.Owner, e.AccountKey())
 	if err != nil {
 		t.Fatal(err)
 	}

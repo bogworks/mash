@@ -14,7 +14,7 @@ func strp(s string) *string { return &s }
 // provision creates the directory record of name for user u through the admin API the endpoint verbs use.
 func (w *world) provision(t *testing.T, name, u, note string, meta admin.Meta) error {
 	t.Helper()
-	adm, err := admin.New(w.e.Conn(t, w.e.AdminCreds), w.e.Owner)
+	adm, err := admin.New(w.e.Conn(t, w.e.AdminCreds), w.e.Owner, w.e.AccountKey())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -25,7 +25,7 @@ func (w *world) provision(t *testing.T, name, u, note string, meta admin.Meta) e
 // setMeta changes the metadata of name's directory record through the admin call `mashctl endpoint set` and `unset` use.
 func (w *world) setMeta(t *testing.T, name string, u admin.MetaUpdate) error {
 	t.Helper()
-	adm, err := admin.New(w.e.Conn(t, w.e.AdminCreds), w.e.Owner)
+	adm, err := admin.New(w.e.Conn(t, w.e.AdminCreds), w.e.Owner, w.e.AccountKey())
 	if err != nil {
 		t.Fatal(err)
 	}

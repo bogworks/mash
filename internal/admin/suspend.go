@@ -11,6 +11,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/bogworks/mash/internal/sap"
@@ -97,11 +98,16 @@ func (a *Admin) Suspend(ctx context.Context, addr sap.Address) (_ SuspendState, 
 	if slices.Equal(cfg.Subjects, []string{store.SuspendedSubject(name)}) {
 		return SuspendState{}, fmt.Errorf("mash: inbox of %s is parked but its saved subjects are missing, so suspend cannot tell what to restore; restore them by hand or deprovision", name)
 	}
-	// The record is read only to remember whose it was; a missing directory, or a missing or damaged record, leaves the
-	// user empty.
+	// The record is read only to remember whose it was. No record leaves the user empty; a damaged one refuses, because
+	// it does not say whose the endpoint is.
 	savedUser := ""
-	if rec, err := a.readRecord(ctx, name); err == nil {
+	switch rec, err := a.readRecord(ctx, name); {
+	case err == nil:
 		savedUser = rec.User
+	case errors.Is(err, ErrDamaged):
+		return SuspendState{}, fmt.Errorf("mash: suspend %s: %w; nothing was changed", name, err)
+	case !errors.Is(err, jetstream.ErrKeyNotFound) && !errors.Is(err, nats.ErrNoResponders): // no responders: no directory
+		return SuspendState{}, readFailed(name, err)
 	}
 	saved, _ := json.Marshal(cfg.Subjects)
 	meta := maps.Clone(cfg.Metadata)

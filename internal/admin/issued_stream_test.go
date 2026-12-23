@@ -69,7 +69,7 @@ func adminAt(t *testing.T, e *testenv.Env, url string) (*admin.Admin, *nats.Conn
 		t.Fatal(err)
 	}
 	t.Cleanup(nc.Close)
-	a, err := admin.New(nc, e.Owner)
+	a, err := admin.New(nc, e.Owner, e.AccountKey())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -27,7 +27,7 @@ import (
 // issued reads the issue record through the admin connection, by public key.
 func (h *fleetEnv) issued() map[string]store.Issued {
 	h.t.Helper()
-	adm, err := admin.New(h.e.Conn(h.t, h.e.AdminCreds), h.e.Owner)
+	adm, err := admin.New(h.e.Conn(h.t, h.e.AdminCreds), h.e.Owner, h.e.AccountKey())
 	if err != nil {
 		h.t.Fatal(err)
 	}

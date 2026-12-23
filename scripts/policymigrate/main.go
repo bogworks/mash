@@ -257,7 +257,7 @@ func openMigration(owner, state string) (*Migration, func(), error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("the operator trust: %w", err)
 	}
-	adm, _, closeAdmin, err := ctl.OpenAdminWith("policymigrate", cfg)
+	adm, _, closeAdmin, err := ctl.OpenAdminWith("policymigrate", cfg, env)
 	if err != nil {
 		return nil, nil, err
 	}

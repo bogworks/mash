@@ -147,7 +147,8 @@ func (e *Endpoint) apiRequest(ctx context.Context, subj string, body []byte) (*n
 	return e.nc.RequestWithContext(ctx, subj, body)
 }
 
-// directGetKV reads one key of a KV bucket with a direct get: one request, no bucket bind before it. It fails like a
+// directGetKV reads one key of a KV bucket, but not of the directory (directoryEntry), with a direct get: one request, no
+// bucket bind before it. It fails like a
 // KV Get does for a key that is absent (jetstream.ErrKeyNotFound) or deleted (jetstream.ErrKeyDeleted).
 func (e *Endpoint) directGetKV(ctx context.Context, bucket, key string) ([]byte, error) {
 	v, _, err := e.directGetKVAt(ctx, bucket, key)
@@ -167,8 +168,7 @@ func (e *Endpoint) directGetKVAt(ctx context.Context, bucket, key string) ([]byt
 		return nil, 0, err
 	}
 	data, _, rev, op, err := storedmsg.ParseKV(m)
-	if errors.Is(err, storedmsg.ErrNotEntry) && bucket != store.DirectoryBucket {
-		// Only the directory refuses such a message; the other buckets are read as before.
+	if errors.Is(err, storedmsg.ErrNotEntry) {
 		switch st := m.Header.Get("Status"); st {
 		case "":
 			rev, _ = strconv.ParseUint(m.Header.Get("Nats-Sequence"), 10, 64)
@@ -189,35 +189,64 @@ func (e *Endpoint) directGetKVAt(ctx context.Context, bucket, key string) ([]byt
 	return data, rev, nil
 }
 
-// getRecordChecked reads one directory record by a direct get, which shows the headers the entry was stored with; the KV
-// client does not.
-func (e *Endpoint) getRecordChecked(ctx context.Context, name string) (store.Record, error) {
-	v, _, err := e.directGetKVAt(ctx, store.DirectoryBucket, name)
-	if err != nil {
-		return store.Record{}, err
+// directoryEntry reads the directory entry key, or the directory's newest entry when key is "": an entry signed by the
+// account that the endpoint's own credentials name (storedmsg.ReadEntry). It is the only read of a directory value.
+func (e *Endpoint) directoryEntry(ctx context.Context, key string) (storedmsg.Entry, error) {
+	last := key
+	if key == "" {
+		last = ">"
 	}
-	return store.ParseRecord(name, v)
+	m, err := storedmsg.Request(ctx, e.nc, "$JS.API.DIRECT.GET.KV_"+store.DirectoryBucket+".$KV."+store.DirectoryBucket+"."+last, nil)
+	if err != nil {
+		return storedmsg.Entry{}, err
+	}
+	return storedmsg.ReadEntry(m, store.DirectoryBucket, key, e.id.Account)
 }
 
-// directGetNewest reads the newest message of a KV bucket with one last-by-subject direct get on the whole bucket (a
-// wildcard subject and an empty body). It returns the key, the message's sequence, its KV-Operation ("" for a put,
-// DEL or PURGE for a marker) and its value. It fails on an error status (a 404 is jetstream.ErrKeyNotFound), a request
-// error, or a reply whose subject is not a key of the bucket.
-// With storedmsg.ErrNotEntry the key and the sequence are set.
-func (e *Endpoint) directGetNewest(ctx context.Context, bucket string) (key string, seq uint64, op string, val []byte, err error) {
-	m, err := storedmsg.Request(ctx, e.nc, "$JS.API.DIRECT.GET.KV_"+bucket+".$KV."+bucket+".>", nil)
+// readRecord reads the directory record key and says what became of it.
+func (e *Endpoint) readRecord(ctx context.Context, key string) recordResult {
+	v, err := e.directoryEntry(ctx, key)
+	return recordOf(key, v, err)
+}
+
+// recordOf is the result of a read of key that gave v and err. An entry that is not the administrator's counts as a value
+// that is no usable record: it is skipped, and is no failed read that would make every poll read the whole directory again.
+func recordOf(key string, v storedmsg.Entry, err error) recordResult {
+	if err == nil && v.Deleted {
+		err = jetstream.ErrKeyDeleted
+	}
 	if err != nil {
-		return "", 0, "", nil, err
+		bad := errors.Is(err, storedmsg.ErrNotEntry)
+		return recordResult{err: fmt.Errorf("directory %s: %w", key, err), rev: v.Revision, bad: bad,
+			gone: bad || errors.Is(err, jetstream.ErrKeyNotFound) || errors.Is(err, jetstream.ErrKeyDeleted)}
 	}
-	data, subj, rev, op, err := storedmsg.ParseKV(m)
-	if err != nil && !errors.Is(err, storedmsg.ErrNotEntry) {
-		return "", 0, "", nil, err
+	rec, err := store.ParseRecord(key, v.Value)
+	return recordResult{rec: rec, err: err, gone: err != nil, bad: err != nil, rev: v.Revision}
+}
+
+// getRecordChecked reads one directory record.
+func (e *Endpoint) getRecordChecked(ctx context.Context, name string) (store.Record, error) {
+	r := e.readRecord(ctx, name)
+	return r.rec, r.err
+}
+
+// noneUsable reads the whole directory and is storedmsg.NoneUsable's line when it has entries and none is usable, else
+// "". It is asked only once the endpoint's own record is known to be unusable.
+func (e *Endpoint) noneUsable(ctx context.Context) string {
+	keys, _, _, err := e.directoryKeys(ctx)
+	if err != nil {
+		return ""
 	}
-	prefix := "$KV." + bucket + "."
-	if !strings.HasPrefix(subj, prefix) {
-		return "", 0, "", nil, fmt.Errorf("direct get %s: reply subject %q is not a key", bucket, subj)
+	var errs []error
+	for _, r := range e.fetchRecords(ctx, keys) {
+		switch {
+		case r.bad:
+			errs = append(errs, r.err)
+		case r.err == nil || !r.gone: // a usable record, or one that could not be read
+			return ""
+		}
 	}
-	return strings.TrimPrefix(subj, prefix), rev, op, data, err
+	return storedmsg.NoneUsable(errs, e.nc.ConnectedServerVersion())
 }
 
 // recordResult is one directory record as read: the record, or why there is none. gone is a key that is absent,
@@ -228,14 +257,6 @@ type recordResult struct {
 	gone bool
 	bad  bool   // the value is there but fails store.ParseRecord: skipped, with a warning naming the key
 	rev  uint64 // the KV revision the record was read at (the stream sequence of its message); 0 when unknown
-}
-
-// noRecord is the result of a read of key that gave no value. A message that is not an entry counts as a value that is
-// not a usable record: it is skipped, and is no failed read that would make every poll read the whole directory again.
-func noRecord(key string, rev uint64, err error) recordResult {
-	bad := errors.Is(err, storedmsg.ErrNotEntry)
-	return recordResult{err: fmt.Errorf("directory %s: %w", key, err), rev: rev, bad: bad,
-		gone: bad || errors.Is(err, jetstream.ErrKeyNotFound) || errors.Is(err, jetstream.ErrKeyDeleted)}
 }
 
 // fetchRecordHook, set only by tests, fails the read of a key before it is made.
@@ -251,13 +272,8 @@ func (e *Endpoint) fetchRecord(ctx context.Context, key string) recordResult {
 				gone: errors.Is(err, jetstream.ErrKeyNotFound) || errors.Is(err, jetstream.ErrKeyDeleted)}
 		}
 	}
-	v, rev, err := e.directGetKVAt(ctx, store.DirectoryBucket, key)
-	if err != nil { // rev is the delete marker's revision for a deleted key, 0 for one that is absent
-		return noRecord(key, rev, err)
-	}
-	rec, err := store.ParseRecord(key, v)
-	r := recordResult{rec: rec, err: err, gone: err != nil, bad: err != nil, rev: rev}
-	if hp := afterFetchRecordHook.Load(); hp != nil {
+	r := e.readRecord(ctx, key) // rev is the delete marker's revision for a deleted key, 0 for one that is absent
+	if hp := afterFetchRecordHook.Load(); hp != nil && (r.err == nil || r.bad) {
 		(*hp)(key)
 	}
 	return r
@@ -423,6 +439,12 @@ func (e *Endpoint) init(ctx context.Context, opts ClientOptions) error {
 		return fmt.Errorf("mash: directory: %w", kvErr)
 	}
 	selfRes := got[e.key]
+	if selfRes.bad {
+		if why := e.noneUsable(ctx); why != "" {
+			return &sentinelError{kind: ErrDirectoryUnusable, err: errors.New("mash: " + why)}
+		}
+		return &sentinelError{kind: ErrRecordDamaged, err: fmt.Errorf("mash: the directory record of %s is damaged; the administrator can repair it: %w", e.Display(), selfRes.err)}
+	}
 	if selfRes.err != nil {
 		return &sentinelError{kind: ErrNotProvisioned, err: fmt.Errorf("mash: endpoint %s is not provisioned: %w", e.Display(), selfRes.err)}
 	}
@@ -655,11 +677,14 @@ func validDirectoryKey(name string) bool {
 	return err == nil
 }
 
-// The two ways signing in finds the endpoint wrong once the server has accepted the connection, for errors.Is: the
-// endpoint's directory record is gone (absent, deleted or unusable), and the creds are another endpoint's.
+// The ways signing in finds the endpoint wrong once the server has accepted the connection, for errors.Is: its directory
+// record is gone (absent or deleted), its record is there and not usable, no record of the directory is usable, and the
+// creds are another endpoint's.
 var (
-	ErrNotProvisioned = errors.New("the endpoint has no directory record")
-	ErrCredsMismatch  = errors.New("the creds belong to another endpoint")
+	ErrNotProvisioned    = errors.New("the endpoint has no directory record")
+	ErrRecordDamaged     = errors.New("the endpoint's directory record is damaged")
+	ErrDirectoryUnusable = errors.New("no directory record is usable")
+	ErrCredsMismatch     = errors.New("the creds belong to another endpoint")
 )
 
 // sentinelError is err, which also is kind to errors.Is; its text is err's.
