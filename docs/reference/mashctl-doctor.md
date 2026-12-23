@@ -149,7 +149,7 @@ endpoints  ok    3 records, 3 inboxes
 keys       FAIL  the signing key is not in the key store
 
 1 problem.
-hint: mashctl init --config <file>
+hint: mashctl init --help
 ```
 
 ### The signing key is not listed in the account
@@ -173,7 +173,7 @@ keys       FAIL  the signing key is not listed in the account
 Stream: stdout. Exit code: 1.
 
 ```text
-config     FAIL  no server is configured
+config     FAIL  mash is not set up here
 server     skip  needs the config
 sign-in    skip  needs the server
 storage    skip  needs sign-in
@@ -181,6 +181,7 @@ endpoints  skip  needs the storage
 keys       skip  needs sign-in
 
 1 problem.
+hint: mashctl init --help
 ```
 
 ### --json, a row with nothing to say

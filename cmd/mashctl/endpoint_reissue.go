@@ -170,6 +170,9 @@ func epReissue(in *epInput, env func(string) string, lookup config.Lookup, stder
 	if err := checkServerSet(ctx, cfg, env, servers); err != nil {
 		return t, epResult{}, cliframe.Failf("%v", err).WithHint("mashctl doctor")
 	}
+	if serr := epSigningCheck(keys); serr != nil {
+		return t, epResult{}, serr
+	}
 	userPub, acked, f := run.reissue(addr, t.makeKey, pub, outPath, resume)
 	if f != nil {
 		return failed(f)
@@ -308,6 +311,15 @@ type epRun struct {
 	proof   *revokeProof // set by the revoke hook: the servers the revocation was proved on
 }
 
+// epKeyLockWait is how long a reissue waits for the key directory lock before it starts, as a revocation waits.
+const epKeyLockWait = 5 * time.Second
+
+// epApplyRunning is the answer of a reissue refused because a policy apply holds the key directory lock.
+func epApplyRunning() *epFail {
+	return &epFail{code: "apply_running", wrap: true, again: true,
+		detail: "not reissued: " + ctlkeys.ErrApplyRunning.Error() + "; nothing was changed"}
+}
+
 // epBeforeRevokeCheck is a test seam called inside the revoke hook, under the name's lock, before its future-issued check.
 var epBeforeRevokeCheck func()
 
@@ -424,6 +436,17 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 	if f := r.policyStop(); f != nil {
 		return "", 0, f
 	}
+	// The issue record of the new key is written before the revocation asks for the key directory lock: a policy apply
+	// that holds it refuses the reissue here, before anything is written.
+	if rotating {
+		unlock, err := r.keys.Lock(epKeyLockWait)
+		if errors.Is(err, ctlkeys.ErrApplyRunning) {
+			return "", 0, epApplyRunning()
+		}
+		if err == nil {
+			unlock() // the revocation takes it again, and reports any other trouble with it
+		}
+	}
 	marker := outPath + ".pending"
 	if !makeKey && !resume {
 		// The rotation is recorded before the directory moves, and removed only after the JWT is written: a run stopped
@@ -433,14 +456,50 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 			return "", 0, &epFail{code: "write", detail: fmt.Sprintf("cannot record the rotation in %s: %v; nothing was changed", marker, err)}
 		}
 	}
+	madePending := false // this call staged the key
 	if makeKey {
 		var err error
-		if pub, seed, _, err = epStageKey(pending); err != nil {
+		if pub, seed, madePending, err = epStageKey(pending); err != nil {
 			return "", 0, &epFail{code: "write", detail: fmt.Sprintf("cannot stage the new key in %s: %v; nothing was changed", pending, err)}
 		}
 		defer clear(seed)
 		if epAfterStage != nil {
 			epAfterStage()
+		}
+	}
+	// gen is 0 here. Under the policy lock, as a create with no policy issues, so that the first apply neither commits
+	// during the issue nor pushes without it (#2530).
+	release, herr := policyHoldNone(r.ctx, r.cfg, r.env, r.adm)
+	if herr != nil {
+		if madePending {
+			os.Remove(pending)
+		} else if !makeKey && !resume {
+			os.Remove(marker)
+		}
+		var pend *policyPendingError
+		if errors.As(herr, &pend) {
+			return "", 0, &epFail{code: "policy", wrap: true, detail: "not reissued: " + pend.Error() + "; nothing was changed", hint: "mashctl policy apply --finish"}
+		}
+		if errors.Is(herr, errPolicyAppeared) {
+			return "", 0, &epFail{code: "policy", wrap: true, again: true, detail: "not reissued: " + herr.Error()}
+		}
+		return "", 0, &epFail{code: "server", wrap: true, detail: "cannot read the policy in force: " + admin.RewordUnavailable(config.Clean(herr.Error())) + "; nothing was changed"}
+	}
+	defer release()
+	// Again under the policy lock: an apply may have taken the key directory lock since the check above, and no new one
+	// can while this lock is held. Refused here, before the issue record is written.
+	if rotating {
+		unlock, err := r.keys.Lock(0)
+		if errors.Is(err, ctlkeys.ErrApplyRunning) {
+			if madePending {
+				os.Remove(pending)
+			} else if !makeKey && !resume {
+				os.Remove(marker)
+			}
+			return "", 0, epApplyRunning()
+		}
+		if err == nil {
+			unlock()
 		}
 	}
 	acked := 0
@@ -484,6 +543,14 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 				os.Remove(marker)
 			}
 			return "", 0, &epFail{refused: true, code: ref.Code, detail: ref.Detail}
+		}
+		if errors.Is(err, ctlkeys.ErrApplyRunning) { // an apply that started after the check above: nothing was revoked
+			if madePending {
+				os.Remove(pending)
+			} else if !makeKey && !resume {
+				os.Remove(marker)
+			}
+			return "", 0, epApplyRunning()
 		}
 		return "", 0, &epFail{code: "server", detail: admin.RewordUnavailable(err.Error()) + "; the endpoint may be partly reissued", again: true}
 	}

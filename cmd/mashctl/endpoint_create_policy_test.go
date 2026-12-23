@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -611,6 +612,30 @@ func TestCreateUnderPolicyPartialHintFolds(t *testing.T) {
 	}
 }
 
+// A refusal over the account record names what differs and what to run, in lines under 80 columns.
+func TestCreateWriteErrorNamesWhatDiffers(t *testing.T) {
+	addr, err := sap.ParseAddress(testenvOwnerAddr("dev", "bob"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const again = "mashctl endpoint create again"
+	differs := []string{"acme.dev.a: its scoped key is missing", "user key UABCDEFG...: the revocation is gone or dated earlier"}
+	var out, errb bytes.Buffer
+	if code := epReport(&out, &errb, createWriteError(addr, &engine.CreateRecordError{Differs: differs}, again), false); code != 1 {
+		t.Fatalf("exit %d", code)
+	}
+	for _, want := range append(differs, "not applied: "+addr.String(), "nothing was changed", "mashctl policy show", "  "+again) {
+		if !strings.Contains(errb.String(), want) {
+			t.Errorf("no %q in:\n%s", want, errb.String())
+		}
+	}
+	for _, l := range strings.Split(errb.String(), "\n") {
+		if utf8.RuneCountInString(l) >= 80 {
+			t.Errorf("line of %d columns: %q", utf8.RuneCountInString(l), l)
+		}
+	}
+}
+
 // An endpoint in force without its committed key is refused in one sentence, with the step that mends it.
 func TestCreateWriteErrorNamesTheKeyStore(t *testing.T) {
 	addr, err := sap.ParseAddress(testenvOwnerAddr("dev", "bob"))
@@ -627,8 +652,15 @@ func TestCreateWriteErrorNamesTheKeyStore(t *testing.T) {
 			!strings.Contains(b.lines[0], want) || !strings.HasSuffix(b.lines[0], "; nothing was changed") {
 			t.Errorf("lines %q", b.lines)
 		}
-		if b.hint != "restore the endpoint's key file, then run again:\n  "+again {
-			t.Errorf("hint %q", b.hint)
+		for _, want := range []string{"\n  endpoints/" + addr.String() + ".nk\n", "\n  " + again + "\n", "does not repair this"} {
+			if !strings.Contains(b.hint, want) {
+				t.Errorf("no %q in hint %q", want, b.hint)
+			}
+		}
+		for _, l := range strings.Split("hint: "+b.hint, "\n") {
+			if utf8.RuneCountInString(l) >= 80 {
+				t.Errorf("line of %d columns: %q", utf8.RuneCountInString(l), l)
+			}
 		}
 	}
 }

@@ -398,6 +398,9 @@ func epRenew(in *epInput, env func(string) string, lookup config.Lookup, stderr 
 	if err != nil {
 		return renewResult{}, failErr(err)
 	}
+	if e := notSetUpErr(cfg, true); e != nil {
+		return renewResult{}, e
+	}
 	keys, acct, err := epAccountOf(cfg, env)
 	if err != nil {
 		return renewResult{}, epErrOf(addr, "no_account_key", err.Error())

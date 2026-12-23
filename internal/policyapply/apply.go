@@ -149,6 +149,8 @@ type ApplyDeps struct {
 	BeforeWrite func(ctx context.Context, what string) error
 	// Now is the clock for the Status; nil means time.Now.
 	Now func() time.Time
+	// LockAccount is RunInput.LockAccount.
+	LockAccount func() error
 }
 
 // Apply is Run for a caller that has a document: it takes what the document states and reads the rest from the ledger.
@@ -317,6 +319,7 @@ func Apply(ctx context.Context, req ApplyRequest, deps ApplyDeps) (Status, error
 		KeptSigners: deps.KeptSigners, ForeignSigners: deps.ForeignSigners, PlainSigners: deps.PlainSigners, RequiredPlainSigners: deps.RequiredPlainSigners,
 		ServerLimits: deps.ServerLimits,
 		BeforeWrite:  deps.BeforeWrite, Now: deps.Now,
+		LockAccount: deps.LockAccount,
 	}
 	var st Status
 	if deps.Provisioner != nil {

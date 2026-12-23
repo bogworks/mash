@@ -71,10 +71,10 @@ func headlined(err error, paths ...string) error {
 	return err
 }
 
-// foldHead is "head: body" folded at 80 columns. A head that is itself long (a server address) stands alone on the
-// first line, with the body folded below it, indented two spaces.
+// foldHead is "head: body" folded at 80 columns. A head that is itself long (a server address of 40 terminal cells or
+// more) stands alone on the first line, with the body folded below it, indented two spaces.
 func foldHead(head, body string) string {
-	if cellwidth.String(head) > 40 {
+	if cellwidth.String(head) >= 40 {
 		return head + ":\n" + cliframe.Fold("  "+body)
 	}
 	return cliframe.Fold(head + ": " + body)
