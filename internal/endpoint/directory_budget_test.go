@@ -86,7 +86,7 @@ func waitPolledAfter(t *testing.T, d *dirTraffic, before map[string]int) {
 		t.Fatalf("connections that made the full loads: %d, want %d", len(before), budgetEndpoints)
 	}
 	waitFor(t, "every endpoint to have polled twice after its get for the change", 30*time.Second, func() bool {
-		return d.polledAfter(before, 2) == budgetEndpoints
+		return d.polledAfter(before, 3) == budgetEndpoints // a third request says the second poll is done
 	})
 }
 
