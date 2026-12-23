@@ -72,8 +72,8 @@ tls://localhost:4222: admin credentials are not set: set MASH_ADMIN_CREDS, or
 Stream: stderr. Exit code: 1.
 
 ```text
-error: no server is configured
-hint: mashctl init --config <file>
+error: mash is not set up here
+hint: mashctl init --help
 ```
 
 ### --json

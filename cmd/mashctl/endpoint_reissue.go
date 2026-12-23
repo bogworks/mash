@@ -170,6 +170,9 @@ func epReissue(in *epInput, env func(string) string, lookup config.Lookup, stder
 	if err := checkServerSet(ctx, cfg, env, servers); err != nil {
 		return t, epResult{}, cliframe.Failf("%v", err).WithHint("mashctl doctor")
 	}
+	if serr := epSigningCheck(keys); serr != nil {
+		return t, epResult{}, serr
+	}
 	userPub, acked, f := run.reissue(addr, t.makeKey, pub, outPath, resume)
 	if f != nil {
 		return failed(f)
