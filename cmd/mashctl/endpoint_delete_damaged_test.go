@@ -25,6 +25,7 @@ import (
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/store"
 	"github.com/bogworks/mash/internal/storedmsg"
+	"github.com/bogworks/mash/internal/testenv"
 )
 
 // damageWorld is a mesh with the endpoint acme.demo.bad, whose record and issue record others write to.
@@ -332,6 +333,34 @@ func TestEndpointDeleteOfAKeyThatTheIssueRecordHides(t *testing.T) {
 	if out, code := d.signRecords("-address", "acme.demo.bad", "-key", "acme.demo.bad="+other); code != 1 || !strings.Contains(out, "is being or was removed") {
 		t.Errorf("exit %d: %s", code, out)
 	}
+}
+
+// An endpoint can fill the issue record with keys. When it can't be read in time, the refusal says so and names the
+// setting, and with more time the removal works.
+func TestEndpointDeleteWhenTheIssueRecordTakesTooLong(t *testing.T) {
+	d := newDamageWorld(t)
+	d.dropCreds()
+	for range 100 {
+		key := newUserKey(t)
+		for range store.IssuedHistory {
+			if _, err := d.js.PublishAsync("$KV."+store.IssuedBucket+"."+key, []byte("{}")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		<-d.js.PublishAsyncComplete()
+	}
+	d.damage()
+	d.a.env["MASH_SERVER"] = testenv.NewRTTProxy(t, d.url, 36*time.Millisecond).URL()
+	d.a.env["MASH_ADMIN_TIMEOUT"] = "8s"
+	if errs := d.refused("the issue record could not be read in time"); !strings.Contains(errs, "hint: run it again with a longer admin_timeout, such as MASH_ADMIN_TIMEOUT=30m") {
+		t.Errorf("no way out: %q", errs)
+	}
+	if out, code := d.signRecords("-address", "acme.demo.bad", "-timeout", "5s"); code != 1 || !strings.Contains(out, "The time ran out. Run it again with a longer -timeout.") {
+		t.Errorf("the script: exit %d: %s", code, out)
+	}
+	d.a.env["MASH_ADMIN_TIMEOUT"] = "30m"
+	d.do("endpoint", "delete", "acme.demo.bad", "--yes")
+	d.gone(d.key)
 }
 
 // An endpoint can fill the history of its own key, and then nothing says whether a credential of it is dated ahead. A key
