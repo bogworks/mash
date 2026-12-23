@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
 	"time"
@@ -220,6 +221,8 @@ func revokeHeld(ctx context.Context, p RevokeParams, users []string, now func() 
 
 	var claims *jwt.AccountClaims
 	var token string
+	// Every record read in this call, by both lookups of every try: what one of them revokes is kept (ADR 0282).
+	var read []*jwt.AccountClaims
 	for attempt := 0; ; attempt++ {
 		base, err := lookupBase(ctx, p.Resolver, acctPub, trust, expect, set.Servers, "look up the account JWT")
 		if err != nil {
@@ -276,8 +279,11 @@ func revokeHeld(ctx context.Context, p RevokeParams, users []string, now func() 
 		}
 		res.Revoked, res.Already, res.Raised = nil, nil, nil
 		stamp := now()
-		// The push replaces every other copy, so it keeps what each of them revokes (ADR 0282).
-		carried := CarryRevocations(claims, base.revoking())
+		// The push replaces every other copy, so it keeps what each of them revokes (ADR 0282). Which keys asked for are
+		// revoked already is told from the base as it was: another copy's revocation is not in force before the push.
+		before := maps.Clone(claims.Revocations)
+		read = append(read, base.revoking()...)
+		carried := CarryRevocations(claims, read)
 		if claims.Revocations == nil {
 			claims.Revocations = jwt.RevocationList{}
 		}
@@ -286,7 +292,7 @@ func revokeHeld(ctx context.Context, p RevokeParams, users []string, now func() 
 			if at, ok := p.At[u]; ok {
 				stamp = at
 			}
-			old, has := claims.Revocations[u]
+			old, has := before[u]
 			if has && old >= stamp.Unix() {
 				res.Already = append(res.Already, u)
 				continue
@@ -319,6 +325,7 @@ func revokeHeld(ctx context.Context, p RevokeParams, users []string, now func() 
 		if again.short != "" {
 			return res, fmt.Errorf("revoke: refusing: %s (nothing was pushed)", shortRefusal(again.short))
 		}
+		read = append(read, again.revoking()...)
 		// The read the push follows: a copy may have changed while the one built from did not.
 		if err := laterRevocation(again.revoking(), users, p.At); err != nil {
 			return res, err

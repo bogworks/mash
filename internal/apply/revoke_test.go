@@ -570,12 +570,15 @@ func TestRevokeUsersCarriesRevocationsOfOtherCopies(t *testing.T) {
 		foreign bool // signed by a key that is not an accepted issuer
 		account bool // the copy is for another account
 		already bool // the key asked for is revoked already in the base
+		theirs  bool // the other copy revokes the key asked for too: it is not revoked already
 	}{
 		{name: "older stored copy", where: "stored"},
 		{name: "older applied record", where: "applied"},
 		{name: "wrong-key stored copy", where: "stored", foreign: true},
 		{name: "only the read before the push", where: "reread"},
 		{name: "nothing new to revoke", where: "stored", already: true},
+		{name: "gone at the second try", where: "gone"},
+		{name: "only the other copy revokes the key asked for", where: "stored", theirs: true},
 		{name: "another account", where: "stored", foreign: true, account: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -603,6 +606,9 @@ func TestRevokeUsersCarriesRevocationsOfOtherCopies(t *testing.T) {
 			revoking.Name = "other"
 			revoking.Revocations = jwt.RevocationList{}
 			revoking.Revocations.Revoke(lost, held)
+			if c.theirs {
+				revoking.Revocations.Revoke(u, revokeAt)
+			}
 			other := tokenAt(t, signer, revoking, 1000)
 			base := jwt.NewAccountClaims(acct)
 			if c.already {
@@ -618,12 +624,21 @@ func TestRevokeUsersCarriesRevocationsOfOtherCopies(t *testing.T) {
 				fk.all = []string{plain, other}
 			case "applied":
 				fk.applied = map[string]Applied{"s1": {Name: "s1", JWT: other}, "s2": {Name: "s2", NotLoaded: true}}
+			case "gone":
+				// The record moves on before the push, and the second try no longer reads the copy.
+				moved := jwt.NewAccountClaims(acct)
+				moved.Name = "moved"
+				newer := tokenAt(t, op, moved, 3000)
+				r = &rereadFake{fake: fk, first: []string{plain, other}, then: []string{newer, newer}}
 			case "reread":
 				r = &rereadFake{fake: fk, first: []string{plain, plain}, then: []string{plain, other}}
 			}
 			p := RevokeParams{Keys: ks, Resolver: r, Servers: 2, VerifyTries: 1, VerifyWait: 1, Now: func() time.Time { return revokeAt }}
 			// The fake acknowledges nothing: the push happens and is not confirmed.
-			_, err := RevokeUsers(context.Background(), p, []string{u})
+			res, err := RevokeUsers(context.Background(), p, []string{u})
+			if (len(res.Already) == 1) != c.already || (len(res.Revoked) == 1) == c.already {
+				t.Fatalf("revoked %v, already %v", res.Revoked, res.Already)
+			}
 			if !errors.Is(err, ErrNotConfirmed) || fk.pushes != 1 {
 				t.Fatalf("got %v, %d pushes", err, fk.pushes)
 			}
@@ -635,7 +650,7 @@ func TestRevokeUsersCarriesRevocationsOfOtherCopies(t *testing.T) {
 			if c.account {
 				want = 0
 			}
-			if got.Revocations[lost] != want || got.Revocations[u] != revokeAt.Unix() || got.Name == "other" {
+			if got.Revocations[lost] != want || got.Revocations[u] != revokeAt.Unix() || got.Name == "other" || (c.where == "gone" && got.Name != "moved") {
 				t.Fatalf("revocations %v, name %q", got.Revocations, got.Name)
 			}
 		})
