@@ -3,6 +3,9 @@
 package policye2e
 
 import (
+	"crypto/sha256"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -59,5 +62,241 @@ chmod 700 "$2"
 				t.Errorf("built %v, E2E_CREATE_450=%q: want %q in\n%s", built, big, want, out)
 			}
 		}
+	}
+}
+
+// runShBinaries are the files run.sh digests, besides the test binary.
+var runShBinaries = []string{"mash", "mashctl", "mashctl-policy", "nats-server", "nats", "policymigrate"}
+
+// goStub is a go that builds every file it is asked for: a stub, or TEST_BIN for the test binary.
+const goStub = `#!/bin/sh
+echo "go $*" >>"$GO_LOG"
+if [ "$1" = install ]; then out=$GOBIN/nats; fi
+while [ $# -gt 0 ]; do if [ "$1" = -o ]; then out=$2; fi; shift; done
+case $out in *.test) cp "$TEST_BIN" "$out" ;; *) echo "#!/bin/sh" >"$out" ;; esac
+chmod 700 "$out"
+`
+
+func writeFile(t *testing.T, file, data string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte(data), 0o700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func readFile(t *testing.T, file string) string {
+	t.Helper()
+	b, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// runScript runs a script of this folder from a copy in dir/tree, so that nothing it does reaches this repository, with
+// dir as the working directory and dir/path first on PATH. It returns the output and the exit code.
+func runScript(t *testing.T, dir, script, arg string, env ...string) (string, int) {
+	t.Helper()
+	file := filepath.Join(dir, "tree/scripts/policye2e", script)
+	writeFile(t, file, readFile(t, script))
+	cmd := exec.Command("bash", file, arg)
+	cmd.Dir = dir
+	cmd.Env = append([]string{"PATH=" + filepath.Join(dir, "path") + ":" + os.Getenv("PATH"), "HOME=" + dir, "E2E_COMMIT=x",
+		"GO_LOG=" + filepath.Join(dir, "go.log"), "TEST_BIN=" + filepath.Join(dir, "test-bin")}, env...)
+	out, err := cmd.CombinedOutput()
+	var ee *exec.ExitError
+	if err != nil && !errors.As(err, &ee) {
+		t.Fatalf("%s: %v", script, err)
+	}
+	return string(out), cmd.ProcessState.ExitCode()
+}
+
+// runShDir makes a folder with the binaries (the test binary is the shell script testBin) in bin and goStub in path.
+func runShDir(t *testing.T, testBin string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for _, n := range runShBinaries {
+		writeFile(t, filepath.Join(dir, "bin", n), "#!/bin/sh\n# "+n+"\n")
+	}
+	writeFile(t, filepath.Join(dir, "bin/policye2e.test"), testBin)
+	writeFile(t, filepath.Join(dir, "test-bin"), testBin)
+	writeFile(t, filepath.Join(dir, "path/go"), goStub)
+	return dir
+}
+
+// field is the rest of the first line of out that starts with name and a space.
+func field(out, name string) string {
+	for _, l := range strings.Split(out, "\n") {
+		if v, ok := strings.CutPrefix(l, name+" "); ok {
+			return v
+		}
+	}
+	return ""
+}
+
+// A rebuild in E2E_BIN while the tests run changes neither the files they execute nor what the receipt says of them.
+func TestRunShRunsAndDigestsCopies(t *testing.T) {
+	dir := runShDir(t, `#!/bin/sh
+echo "SELF $0"
+echo "BIN $E2E_BIN"
+for f in "$HOME"/bin/*; do echo rebuilt >"$f.new"; chmod 700 "$f.new"; mv "$f.new" "$f"; done
+`)
+	out, rc := runScript(t, dir, "run.sh", "run", "E2E_BIN="+dir+"/bin", "E2E_WORK="+dir+"/work")
+	if rc != 0 {
+		t.Fatalf("exit %d\n%s", rc, out)
+	}
+	bin, receipt := field(out, "BIN"), readFile(t, dir+"/work/receipt.md")
+	if self := field(out, "SELF"); self != bin+"/policye2e.test" {
+		t.Errorf("the test binary run is %s, the binaries are in %s", self, bin)
+	}
+	for _, n := range append([]string{"policye2e.test"}, runShBinaries...) {
+		want := fmt.Sprintf("binary sha256: %x  %s\n", sha256.Sum256([]byte(readFile(t, filepath.Join(bin, n)))), n)
+		if !strings.Contains(receipt, want) {
+			t.Errorf("the receipt does not name the %s the tests had: want %q in\n%s", n, want, receipt)
+		}
+	}
+}
+
+// A run that stops before its tests leaves an earlier receipt as it was, and no empty one.
+func TestRunShStoppedRunLeavesTheReceipt(t *testing.T) {
+	for name, spoil := range map[string]func(dir string) error{
+		"the test binary does not compile": func(dir string) error {
+			return errors.Join(os.Remove(dir+"/bin/policye2e.test"), os.WriteFile(dir+"/path/go", []byte("#!/bin/sh\nexit 1\n"), 0o700))
+		},
+		"a binary is missing":        func(dir string) error { return os.Remove(dir + "/bin/nats") },
+		"a binary is not executable": func(dir string) error { return os.Chmod(dir+"/bin/nats", 0o600) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := runShDir(t, "#!/bin/sh\necho STARTED\n")
+			if err := spoil(dir); err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, dir+"/earlier.md", "earlier\n")
+			for i, receipt := range []string{dir + "/earlier.md", dir + "/none.md"} {
+				out, rc := runScript(t, dir, "run.sh", "run", "E2E_BIN="+dir+"/bin", fmt.Sprintf("E2E_WORK=%s/work%d", dir, i), "E2E_RECEIPT="+receipt)
+				if rc == 0 || strings.Contains(out, "STARTED") {
+					t.Fatalf("exit %d: want a run that stops before its tests\n%s", rc, out)
+				}
+			}
+			if got := readFile(t, dir+"/earlier.md"); got != "earlier\n" {
+				t.Errorf("the earlier receipt is now %q", got)
+			}
+			if _, err := os.Stat(dir + "/none.md"); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("a receipt was left (stat: %v)", err)
+			}
+		})
+	}
+}
+
+// run.sh all takes relative paths from the folder it is started in, before and after the build.
+func TestRunShAllWithRelativePaths(t *testing.T) {
+	for _, work := range []string{"work", "$PWD/work"} {
+		dir := runShDir(t, "#!/bin/sh\necho \"OLD $E2E_OLD_BIN\"\necho \"SETUP $E2E_SETUP_SCRIPT\"\n")
+		out, rc := runScript(t, dir, "run.sh", "all", "E2E_WORK="+strings.Replace(work, "$PWD", dir, 1), "E2E_BIN=work/tools",
+			"E2E_RECEIPT=receipt.md", "E2E_OLD_BIN=old", "E2E_SETUP_SCRIPT=setup.sh")
+		if rc != 0 {
+			t.Errorf("E2E_WORK=%s: exit %d\n%s", work, rc, out)
+			continue
+		}
+		if old, setup := field(out, "OLD"), field(out, "SETUP"); old != dir+"/old" || setup != dir+"/setup.sh" {
+			t.Errorf("E2E_WORK=%s: the tests got E2E_OLD_BIN=%s E2E_SETUP_SCRIPT=%s", work, old, setup)
+		}
+		for _, f := range []string{"work/tools/mash", "work/test.log", "receipt.md"} {
+			if _, err := os.Stat(filepath.Join(dir, f)); err != nil {
+				t.Errorf("E2E_WORK=%s: %v", work, err)
+			}
+		}
+	}
+}
+
+// Without sha256sum (exit 127 is the shell's "not found") the digests come from shasum -a 256.
+func TestRunShDigestsWithShasum(t *testing.T) {
+	dir := runShDir(t, "#!/bin/sh\n")
+	sum := strings.Repeat("ab", 32)
+	writeFile(t, dir+"/path/sha256sum", "#!/bin/sh\nexit 127\n")
+	writeFile(t, dir+"/path/shasum", "#!/bin/sh\n[ \"$*\" = \"-a 256\" ] && echo \""+sum+"  -\"\n")
+	out, rc := runScript(t, dir, "run.sh", "run", "E2E_BIN="+dir+"/bin", "E2E_WORK="+dir+"/work")
+	if rc != 0 {
+		t.Fatalf("exit %d\n%s", rc, out)
+	}
+	if receipt := readFile(t, dir+"/work/receipt.md"); !strings.Contains(receipt, "binary sha256: "+sum+"  mash\n") {
+		t.Errorf("no shasum digest in the receipt:\n%s", receipt)
+	}
+}
+
+// The check that a subtest ran cannot judge a filter with both '|' and '/', so such a filter is refused before anything
+// is built or emptied; either of them alone is accepted.
+func TestRunShRefusesAlternativesWithSubtests(t *testing.T) {
+	const testBin = "#!/bin/sh\necho '=== RUN   TestA/x'\necho 'PASS: TestA' >>\"$E2E_RECEIPT\"\n"
+	for filter, refused := range map[string]bool{"TestA/x|TestB/y": true, "TestA|TestB/nomatch": true, "TestA/x": false, "TestA|TestB": false} {
+		for _, mode := range []string{"run", "all"} {
+			dir := runShDir(t, testBin)
+			writeFile(t, dir+"/receipt.md", "earlier\n")
+			bin := dir + "/bin"
+			if mode == "all" {
+				bin = dir + "/new"
+			}
+			out, rc := runScript(t, dir, "run.sh", mode, "E2E_BIN="+bin, "E2E_WORK="+dir+"/work", "E2E_RECEIPT="+dir+"/receipt.md", "E2E_RUN="+filter)
+			if !refused {
+				if rc != 0 {
+					t.Errorf("%s with E2E_RUN=%s: exit %d\n%s", mode, filter, rc, out)
+				}
+				continue
+			}
+			if rc != 2 || !strings.Contains(out, "has both '|' and '/'") {
+				t.Errorf("%s with E2E_RUN=%s: exit %d, want 2 and the reason\n%s", mode, filter, rc, out)
+			}
+			if got := readFile(t, dir+"/receipt.md"); got != "earlier\n" {
+				t.Errorf("%s with E2E_RUN=%s: the receipt is now %q", mode, filter, got)
+			}
+			if _, err := os.Stat(dir + "/go.log"); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("%s with E2E_RUN=%s: go was called (stat: %v)", mode, filter, err)
+			}
+		}
+	}
+}
+
+// container.sh hands the released binaries of the upgrade test to the container, read-only. A full run without them stops
+// before the container starts; a filtered run does not need them.
+func TestContainerShOldBin(t *testing.T) {
+	for _, c := range []struct {
+		name, old, filter string
+		rc                int
+		mounted           bool
+	}{
+		{name: "full, given", old: "old", mounted: true},
+		{name: "full, not given", rc: 2},
+		{name: "full, without mashctl", old: "part", rc: 2},
+		{name: "filtered, given", old: "old", filter: "TestA", mounted: true},
+		{name: "filtered, not given", filter: "TestA"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for _, f := range []string{"old/mash", "old/mashctl", "part/mash"} {
+				writeFile(t, filepath.Join(dir, f), "#!/bin/sh\n")
+			}
+			writeFile(t, dir+"/path/podman", "#!/bin/sh\nif [ \"$1\" = run ]; then printf '%s\\n' \"$@\" >\"$HOME/podman.args\"; fi\n")
+			// a relative folder, as a caller may give it
+			out, rc := runScript(t, dir, "container.sh", "scratch", "E2E_OLD_BIN="+c.old, "E2E_RUN="+c.filter)
+			if rc != c.rc {
+				t.Fatalf("exit %d, want %d\n%s", rc, c.rc, out)
+			}
+			if c.rc != 0 {
+				if !strings.Contains(out, "a full run needs E2E_OLD_BIN") {
+					t.Errorf("the reason is not given:\n%s", out)
+				}
+				if _, err := os.Stat(dir + "/podman.args"); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("podman run was called (stat: %v)", err)
+				}
+				return
+			}
+			args := readFile(t, dir+"/podman.args")
+			if got := strings.Contains(args, "\n-v\n"+dir+"/old:/old-bin:ro\n") && strings.Contains(args, "\nE2E_OLD_BIN=/old-bin\n"); got != c.mounted {
+				t.Errorf("E2E_OLD_BIN handed over: %v, want %v\n%s", got, c.mounted, args)
+			}
+		})
 	}
 }

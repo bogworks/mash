@@ -4,8 +4,16 @@
 # the receipt (SCRATCH_DIR/out/receipt.md), the log and the container id (SCRATCH_DIR/cid) are left in SCRATCH_DIR;
 # nothing in the container touches a real host, port or mash configuration. Settings: WORK (the copy's place in the
 # container, default /home/t/src) E2E_WORK_IN (the run's work folder in the container, default /home/t/e2e), E2E_RUN (a test filter) and E2E_CREATE_450 (both passed on to run.sh).
+# E2E_OLD_BIN: a folder with the released v0.6.4 linux binaries, named mash and mashctl, for the upgrade test. A full run
+# (E2E_RUN empty) needs it; it is mounted read-only.
 set -eu
 S=${1:?usage: container.sh SCRATCH_DIR}
+OLD=${E2E_OLD_BIN:-}
+if [ -n "$OLD" ]; then OLD=$(cd "$OLD" && pwd); fi
+if [ -z "${E2E_RUN:-}" ] && ! { [ -n "$OLD" ] && [ -x "$OLD/mash" ] && [ -x "$OLD/mashctl" ]; }; then
+	echo "container.sh: a full run needs E2E_OLD_BIN, a folder with the released v0.6.4 linux binaries as executable files mash and mashctl; or set E2E_RUN to run other tests" >&2
+	exit 2
+fi
 mkdir -p "$S"
 S=$(cd "$S" && pwd)
 if [ -n "$(ls -A "$S")" ]; then
@@ -24,6 +32,7 @@ NAME=policye2e-$$
 OUT=/out
 SRC_RO=/src
 CTL=/ctl
+OLD_RO=/old-bin
 WORK=${WORK:-/home/t/src}
 E2E_WORK_IN=${E2E_WORK_IN:-/home/t/e2e}
 mkdir "$S/src" "$S/ctl" "$S/out"
@@ -35,10 +44,16 @@ apt-get update >/dev/null
 apt-get install -y iproute2 openssl >/dev/null
 useradd -m t
 cp -a "$SRC_RO" "$WORK" && chown -R t "$WORK"
+# a copy too: the user t may not be able to read the mounted folder
+if [ -n "$E2E_OLD_BIN" ]; then
+	cp -a "$E2E_OLD_BIN" /home/t/old-bin
+	chown -R t /home/t/old-bin
+	export E2E_OLD_BIN=/home/t/old-bin
+fi
 su t -c 'cd "$WORK" && E2E_RECEIPT=/out/receipt.md E2E_WORK="$E2E_WORK_IN" E2E_RUN="${E2E_RUN:-}" E2E_CREATE_450="${E2E_CREATE_450:-}" bash scripts/policye2e/run.sh all'
 INNER
 # $S stays 700 (set above): the bind mounts are resolved by podman as this user, so the container's user needs no access
-# to $S itself. ctl and src are read-only mounts. out is 1777 because the container user "t" is created inside the
+# to $S itself. ctl and src (and old-bin) are read-only mounts. out is 1777 because the container user "t" is created inside the
 # container with a uid not known here, and the rootless uid mapping (--userns=keep-id) was not verified; out holds
 # only the receipt.
 chmod 755 "$S/ctl"
@@ -54,6 +69,7 @@ trap cleanup EXIT
 # gives 124 and the trap's cleanup still removes the container.
 rc=0
 timeout "$DEADLINE" podman run --init --name "$NAME" --cidfile "$S/cid" -e SRC_RO="$SRC_RO" -e WORK="$WORK" -e E2E_WORK_IN="$E2E_WORK_IN" -e E2E_RUN="${E2E_RUN:-}" -e E2E_CREATE_450="${E2E_CREATE_450:-}" \
+	-e E2E_OLD_BIN="${OLD:+$OLD_RO}" ${OLD:+-v "$OLD:$OLD_RO:ro"} \
 	-v "$S/out:$OUT" -v "$S/ctl:$CTL:ro" -v "$S/src:$SRC_RO:ro" "$IMAGE" bash "$CTL/inner.sh" >"$S/container.log" 2>&1 || rc=$?
 if [ "$rc" = 124 ]; then
 	echo "container.sh: the run did not finish within E2E_DEADLINE ($DEADLINE); the container is removed" >&2
