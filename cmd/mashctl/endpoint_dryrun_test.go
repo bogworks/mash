@@ -221,3 +221,29 @@ func TestStagedKeyUnreadableSystemCreds(t *testing.T) {
 		}
 	}
 }
+
+// Two things stop this create: the clock, and a key that was issued to another address. The dry run names the one that
+// the real run meets first.
+func TestEndpointCreateDryRunAsksInTheOrderOfTheRealRun(t *testing.T) {
+	h := newFleetEnv(t)
+	fakeRevoke(t, nil)
+	dir := t.TempDir()
+	_, file, _ := epKey(t, dir, "one")
+	create := func(name string, extra ...string) (string, string, int) {
+		return h.run(append([]string{"endpoint", "create", ad(name).String(), "--out", filepath.Join(dir, name+".join"), "--public-key", file}, extra...)...)
+	}
+	if _, se, code := create("order-first"); code != 0 {
+		t.Fatal(se)
+	}
+	prev := keyRevokedAt
+	t.Cleanup(func() { keyRevokedAt = prev })
+	keyRevokedAt = func(context.Context, config.Config, func(string) string, int, string, revRead) (apply.KeyRevocationTimes, error) {
+		at := time.Now().Add(time.Hour) // the entry for every key: the key has none of its own
+		return apply.KeyRevocationTimes{Latest: at, Earliest: at, Any: true, All: true}, nil
+	}
+	_, real, code := create("order-second")
+	so, dry, dryCode := create("order-second", "--dry-run")
+	if code != 1 || dryCode != 1 || so != "" || dry != real || !strings.Contains(flat(real), "this machine's clock is behind") {
+		t.Errorf("real: %d %q\ndry: %d %q %q", code, real, dryCode, so, dry)
+	}
+}

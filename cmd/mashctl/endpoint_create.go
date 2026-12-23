@@ -593,7 +593,8 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 	var pendingKey string
 	if t.makeKey {
 		if _, lerr := os.Lstat(pending); lerr == nil {
-			k, _, _, kerr := epStageKey(pending)
+			k, seed, kerr := epReadStaged(pending) // only read: a file that is gone by now is not made again
+			clear(seed)
 			if kerr != nil {
 				return fail("write", fmt.Sprintf("cannot use the staged key %s: %v; nothing was changed", pending, kerr))
 			}
@@ -758,13 +759,6 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 		default:
 			finished = credsArePending
 		}
-		if pub != "" {
-			if ref, err := epIssuedRefusal(ctx, adm, addr, pub); err != nil {
-				return fail("server", admin.RewordUnavailable(err.Error()))
-			} else if ref != nil {
-				return refuse(ref)
-			}
-		}
 		if !finished {
 			if serr := epSigningCheck(keys); serr != nil { // the real run refuses here, so this one does too
 				return t, epResult{}, serr
@@ -774,6 +768,14 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 			}
 			if r := enroll.ClockBehind(pub, time.Now().Unix(), cutoff); r != nil {
 				return t, epResult{}, clockBehind(r.Code, r.Msg)
+			}
+		}
+		// Last, as enroll.Create asks it: after the clock.
+		if pub != "" {
+			if ref, err := epIssuedRefusal(ctx, adm, addr, pub); err != nil {
+				return fail("server", admin.RewordUnavailable(err.Error()))
+			} else if ref != nil {
+				return refuse(ref)
 			}
 		}
 		return t, epResult{planned: true}, nil
