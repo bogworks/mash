@@ -341,7 +341,7 @@ func TestReissueUnderPolicyRejectedByEveryServer(t *testing.T) {
 	}
 	for _, want := range []string{
 		"error: " + rejectedHead + "\n",
-		"  " + a.String() + ": not reissued; the old key still works\n",
+		"  " + a.String() + ": not reissued; this run changed nothing\n",
 		"  tls://a:1  still applies the record before this write\n",
 		"do not restart a server before the repair",
 		"operator.nk\n  with the operator key, then run the same command again:\n  mashctl endpoint reissue ",

@@ -297,7 +297,7 @@ func TestDeleteUnderPolicyRejectedByEveryServer(t *testing.T) {
 	}
 	for _, want := range []string{
 		"error: " + rejectedHead + "\n",
-		"  o.g.rej: not deleted; its credential still works\n",
+		"  o.g.rej: not deleted; this run changed nothing\n",
 		"  tls://a:1  still applies the record before this write\n",
 		"do not restart a server before the repair",
 		"operator.nk\n  with the operator key, then run the same command again:\n  mashctl endpoint delete o.g.rej --yes\n",

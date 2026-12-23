@@ -212,6 +212,9 @@ func epLoadTarget(verb string, in *epInput, g cliframe.Global, env func(string) 
 	if pk != "" {
 		words = append(words, flagWord("--public-key", pk, "PATH"))
 	}
+	if in.flags["--dry-run"] { // or running it would do what the person only asked to see
+		words = append(words, "--dry-run")
+	}
 	// The command to run again keeps the global flags the person gave: without them it may act on another server.
 	t.again = strings.Join(runAgain(g, in.json, words...), " ")
 	if pk != "" {

@@ -224,6 +224,24 @@ func TestEndpointDeleteRetryKeepsConfigDir(t *testing.T) {
 	}
 }
 
+// A dry run that runs out of time says to run a dry run again, not the real thing.
+func TestEndpointDryRunRetryIsADryRun(t *testing.T) {
+	h := newFleetEnv(t)
+	h.provisionDeclared("b")
+	h.env["MASH_ADMIN_TIMEOUT"] = "1ns"
+	for _, args := range [][]string{
+		{"endpoint", "delete", "o.g.b", "--dry-run"},
+		{"endpoint", "reissue", "o.g.b", "--dry-run"},
+	} {
+		out, errb, code := h.run(append(args, "--json")...)
+		var got struct{ Hint string }
+		want := "mashctl " + strings.Join(args, " ") + " --json"
+		if err := json.Unmarshal([]byte(out), &got); err != nil || code != 1 || !strings.HasSuffix(got.Hint, want) || strings.Contains(got.Hint, "--yes") {
+			t.Errorf("want a hint ending %q: %d %v %q %q", want, code, err, out, errb)
+		}
+	}
+}
+
 // A refusal of the guarded removal (here: the record's key changed meanwhile) is one error line, and nothing is deleted.
 func TestEndpointDeleteRefusalIsOneErrorLine(t *testing.T) {
 	h := newFleetEnv(t)
