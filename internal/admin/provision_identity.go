@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
@@ -194,6 +195,8 @@ type retireMark struct {
 	// unsigned: the entry is not signed by the administrator. It blocks the name like any other and says nothing else;
 	// m is what mash knows by itself.
 	unsigned bool
+	// full: the bucket had no room, so there is no marker. The endpoint's key is cancelled, and nothing is removed.
+	full error
 }
 
 // pendingMarkerError is a pending marker that could not be deleted after its removal was refused. It stays, and
@@ -211,6 +214,9 @@ func (p *pendingMarkerError) Unwrap() error { return p.err }
 // ErrMarkerFinalOtherUser: the name's retired marker is final (the name is burned, INV-002) yet a live record carries
 // another user key. Nothing is removed and the name stays refused.
 var ErrMarkerFinalOtherUser = errors.New("its name is already retired (INV-002) by a final retired marker for another user key (left as it is)")
+
+// ErrRetiredFull: the list of retired names has no room for a marker.
+var ErrRetiredFull = errors.New("the list of retired names is full")
 
 // errMarkerContested: entries nobody signed came first at every try.
 var errMarkerContested = errors.New("changed while it was being written; try again")
@@ -274,6 +280,9 @@ func (a *Admin) putMarker(ctx context.Context, lk *streamLock, kv jetstream.KeyV
 		if err == nil {
 			return &retireMark{kv: kv, key: key, rev: rev, m: m, wrote: true}, nil
 		}
+		if isStreamFull(err) {
+			return nil, fmt.Errorf("mash: retired marker %s: %w: %w", key, ErrRetiredFull, err)
+		}
 		if !isWrongLastSeq(err) {
 			return nil, fmt.Errorf("mash: retired marker %s: %w", key, err)
 		}
@@ -281,8 +290,21 @@ func (a *Admin) putMarker(ctx context.Context, lk *streamLock, kv jetstream.KeyV
 	return nil, fmt.Errorf("mash: retired marker %s: %w", key, errMarkerContested)
 }
 
+// isStreamFull reports whether err is a stream's refusal of a message because its bytes are used up. The server gives
+// one code to every message it could not store; only the text tells them apart.
+func isStreamFull(err error) bool {
+	var apiErr *jetstream.APIError
+	return errors.As(err, &apiErr) && apiErr.ErrorCode == jsStoreFailed && strings.Contains(apiErr.Description, "maximum bytes exceeded")
+}
+
+// jsStoreFailed is the server's JSStreamStoreFailedF.
+const jsStoreFailed jetstream.ErrorCode = 10077
+
 // beginRetire is the first phase of retiring an address: it writes the flat key's marker as pending, before anything is
-// revoked or purged, so a full or failing bucket fails the call before it changes anything. A signed marker already there
+// revoked or purged, so a failing bucket fails the call before it changes anything. A full one does not when the call
+// cancels the endpoint's key: any endpoint can fill the bucket, and must not keep its access by it. Then the mark says
+// full, and revokeLocked stops the removal once the key is cancelled: the record stays, and with it the name stays taken,
+// until the same call finds room for the marker. A signed marker already there
 // is resumed: pending for the same user (or no user on either side), or final for the same user (older markers have
 // no state). A live record exists whenever this is called, so a pending marker for another user key than user is
 // stale: the retirement of that old user was superseded (the record was re-keyed). It is replaced. So is an entry the
@@ -309,6 +331,9 @@ func (a *Admin) beginRetire(ctx context.Context, lk *streamLock, id sap.Address,
 	})
 	if errors.Is(err, errMarkerContested) {
 		return &retireMark{kv: kv, key: key, m: newMarker(id, user), unsigned: true}, nil
+	}
+	if errors.Is(err, ErrRetiredFull) && a.revoke != nil && user != "" {
+		return &retireMark{kv: kv, key: key, m: newMarker(id, user), unsigned: true, full: err}, nil
 	}
 	if err != nil && !errors.Is(err, ErrMarkerFinalOtherUser) {
 		return nil, fmt.Errorf("%w; nothing was changed", err)

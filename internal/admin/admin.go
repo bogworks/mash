@@ -96,13 +96,17 @@ func (a *Admin) WithRevoker(h RevokeHook) *Admin {
 // revokeLocked runs the revoke hook for user, if both are set, and re-checks the lock afterwards (the hook may take
 // seconds). A hook error is a refusal (nothing was removed), though the revocation may be in force on some servers
 // (apply.ErrNotConfirmed). done reports that the hook returned nil: from then on the user is revoked, and a failure of
-// the lock check, like every later failure of the call, is a partialError (see partialIf).
-func (a *Admin) revokeLocked(ctx context.Context, lk *streamLock, name, user string) (done bool, err error) {
+// the lock check, like every later failure of the call, is a partialError (see partialIf). So is a marker pm that had no
+// room: nothing may be removed without it.
+func (a *Admin) revokeLocked(ctx context.Context, lk *streamLock, pm *retireMark, name, user string) (done bool, err error) {
 	if a.revoke == nil || user == "" {
 		return false, nil
 	}
 	if err := a.revoke(ctx, user); err != nil {
 		return false, &refusedError{name: name, why: err, text: "could not confirm the revocation of " + shortKey(user) + ": " + err.Error() + "; it may already be in force on some servers; nothing was removed; run the same command again (revoking again is safe)"}
+	}
+	if pm != nil && pm.full != nil {
+		return true, partialIf(true, name, user, withCause(causeRetiredFull, pm.full))
 	}
 	return true, partialIf(true, name, user, lk.check(ctx))
 }
@@ -121,6 +125,7 @@ const (
 	causeNotClosed     = "its address was not closed"
 	causeInboxThere    = "its inbox is still there"
 	causeEarlierStuck  = "an earlier removal is stuck"
+	causeRetiredFull   = "the retired names are full"
 	causeUnknown       = "it could not be finished"
 
 	// For mashctl: the cause of the leftovers of an earlier removal, and the fallback.
@@ -1128,8 +1133,8 @@ func (a *Admin) deprovisionLocked(ctx context.Context, lk *streamLock, addr sap.
 	case !errors.Is(err, jetstream.ErrKeyNotFound):
 		return fmt.Errorf("mash: directory %s: %w; nothing was removed", name, err)
 	}
-	// First phase, before anything is revoked or purged: the address's marker is written pending (a full or
-	// failing bucket stops the call here). An address with no record is never burned, but a pending marker left by an
+	// First phase, before anything is revoked or purged: the address's marker is written pending (a failing bucket
+	// stops the call here, a full one after the revoke). An address with no record is never burned, but a pending marker left by an
 	// earlier run is picked up and finished.
 	var pm *retireMark
 	if have {
@@ -1143,7 +1148,7 @@ func (a *Admin) deprovisionLocked(ctx context.Context, lk *streamLock, addr sap.
 	var revoked, purgeTried bool
 	err = func() error {
 		if have && a.revoke != nil {
-			done, err := a.revokeLocked(ctx, lk, name, ruser)
+			done, err := a.revokeLocked(ctx, lk, pm, name, ruser)
 			revoked = done
 			if err != nil {
 				return err
@@ -1302,7 +1307,7 @@ func (a *Admin) DeprovisionDrained(ctx context.Context, addr sap.Address, id str
 	if err != nil {
 		return err
 	}
-	revoked, err := a.revokeLocked(ctx, lk, name, rec.User)
+	revoked, err := a.revokeLocked(ctx, lk, pm, name, rec.User)
 	if err != nil {
 		// Nothing was purged: the marker this call wrote goes.
 		return a.abortRetire(ctx, lk, pm, partialIf(revoked, name, rec.User, err), false)
@@ -1430,7 +1435,7 @@ func (a *Admin) DeprovisionIfUser(ctx context.Context, addr sap.Address, user st
 			}
 			if !revoked {
 				// rec.User == user here; once per call, since a retry only repeats for the same user.
-				done, err := a.revokeLocked(ctx, lk, name, rec.User)
+				done, err := a.revokeLocked(ctx, lk, pm, name, rec.User)
 				revoked = done
 				if err != nil {
 					return err

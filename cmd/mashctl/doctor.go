@@ -298,7 +298,7 @@ func doctorChecks(rep *doctorReport, env func(string) string, lookup config.Look
 
 	// 4. storage, then 5. endpoints (which read what storage found)
 	if snap, ok := doctorStorage(rep, ctx, adm, cfg); ok {
-		doctorEndpoints(rep, snap, adm.Conn().ConnectedServerVersion())
+		doctorEndpoints(rep, snap, adm.Conn().ConnectedServerVersion(), cancelledRecords(ctx, adm, cfg, env, snap.Records))
 	}
 
 	// 6. keys
@@ -511,9 +511,10 @@ func addFindings(rep *doctorReport, name, okDetail string, fails, warns []findin
 }
 
 // doctorEndpoints is the endpoints check: every directory record has an inbox and every inbox a record, no inbox lost
-// mail unread, no inbox is nearly full, and the retired-name bucket has room and no unfinished retirement. server is the
-// server's version, for the one line that says why no record is usable.
-func doctorEndpoints(rep *doctorReport, snap admin.AuditSnapshot, server string) {
+// mail unread, no inbox is nearly full, the retired-name bucket has room and no unfinished retirement, no record names a
+// cancelled key, and the issue record has room. server is the server's version, for the one line that says why no record
+// is usable; cancelled is what cancelledRecords found.
+func doctorEndpoints(rep *doctorReport, snap admin.AuditSnapshot, server string, cancelled []string) {
 	a := buildAudit(snap)
 	var fails, warns []finding
 
@@ -560,6 +561,12 @@ func doctorEndpoints(rep *doctorReport, snap admin.AuditSnapshot, server string)
 	if n := len(pending); n > 0 {
 		fails = append(fails, finding{fmt.Sprintf("%s not finished: %s", count(n, "retirement")+" "+plural(n, "is", "are"), names(pending)), "mashctl endpoint delete " + pending[0], false})
 	}
+	// A removal that found the list of retired names full, or a reissue that was stopped, leaves its record with a
+	// cancelled key. One with a pending marker is named above.
+	cancelled = slices.DeleteFunc(slices.Clone(cancelled), func(a string) bool { return slices.Contains(pending, a) })
+	if n := len(cancelled); n > 0 {
+		fails = append(fails, finding{fmt.Sprintf("the %s of %s cancelled: %s\nrun the stopped delete or reissue again", plural(n, "key", "keys"), count(n, "endpoint")+" "+plural(n, "is", "are"), names(cancelled)), "", true})
+	}
 	if n := len(otherRetired); n > 0 {
 		fails = append(fails, finding{fmt.Sprintf("retired-name bucket: %s", otherRetiredErr), "", false})
 	}
@@ -575,6 +582,9 @@ func doctorEndpoints(rep *doctorReport, snap admin.AuditSnapshot, server string)
 	if rt := a.Retired; rt != nil && rt.Alarm {
 		warns = append(warns, finding{fmt.Sprintf("the retired-name bucket is %.0f%% full", rt.PercentUsed), "", false})
 	}
+	if retiredAlarm(snap.IssuedBytes, snap.IssuedMaxBytes) {
+		warns = append(warns, finding{fmt.Sprintf("the issue record is %.0f%% full", float64(snap.IssuedBytes)*100/float64(snap.IssuedMaxBytes)), "", false})
+	}
 	if n := len(a.Orphans.Leases); n > 0 {
 		var keys []string
 		for _, l := range a.Orphans.Leases {
@@ -583,6 +593,39 @@ func doctorEndpoints(rep *doctorReport, snap admin.AuditSnapshot, server string)
 		warns = append(warns, finding{fmt.Sprintf("%s no endpoint record: %s", count(n, "lease")+" "+plural(n, "has", "have"), names(keys)), show(keys[0]), false})
 	}
 	addFindings(rep, "endpoints", fmt.Sprintf("%s, %s", count(len(a.Records), "record"), count(len(snap.Streams), "inbox")), fails, warns)
+}
+
+// cancelledRecords is the addresses of the records whose key the account's JWT cancels, on any server, and that were not
+// given a later credential for it. It is nil when the account cannot be read: the keys check says that.
+func cancelledRecords(ctx context.Context, adm *admin.Admin, cfg config.Config, env func(string) string, recs []store.Record) []string {
+	if cfg.SysCreds == "" || len(recs) == 0 {
+		return nil
+	}
+	ks, err := openKeys(cfg, env)
+	if err != nil {
+		return nil
+	}
+	copies, err := readAccountCopies(ctx, cfg, env, ks)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, r := range recs {
+		var at int64
+		for _, c := range copies {
+			at = max(at, c.Revocations[r.User])
+		}
+		if at == 0 {
+			continue
+		}
+		if is, found, err := adm.IssuedByKey(ctx, r.User); err == nil && found && is.RevokedAt == "" {
+			if t, err := time.Parse(time.RFC3339, is.IssuedAt); err == nil && t.Unix() > at {
+				continue
+			}
+		}
+		out = append(out, sap.Address{Owner: r.Owner, Group: r.Group, Instance: r.Instance}.String())
+	}
+	return out
 }
 
 // connScan is what every server's CONNZ said about the account's connections, and how much of the picture it is.
