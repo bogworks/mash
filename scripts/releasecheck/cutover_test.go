@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -241,9 +242,18 @@ func keylessFixture(t *testing.T) *fixture {
 	f := newFixture(t)
 	f.makeKeyless(t, "v0.1.0")
 	setAssets(t, f, nil)
-	// Nothing in a keyless release needs a signing key.
-	t.Setenv("RELEASE_SIGNING_KEY", filepath.Join(t.TempDir(), "no-such-key"))
+	// Nothing in a keyless release needs a signing key, so there must be none to use by mistake.
+	if _, err := os.Stat(os.Getenv("RELEASE_SIGNING_KEY")); err == nil {
+		t.Fatal("a signing key is set: the test must call noSigningKey first")
+	}
 	return f
+}
+
+// noSigningKey points RELEASE_SIGNING_KEY at no file until t and its subtests end. t itself cannot be parallel; its
+// subtests can.
+func noSigningKey(t *testing.T) {
+	t.Helper()
+	t.Setenv("RELEASE_SIGNING_KEY", filepath.Join(t.TempDir(), "no-such-key"))
 }
 
 func (f *fixture) sumsAttestationCalls() int {
@@ -257,7 +267,9 @@ func (f *fixture) sumsAttestationCalls() int {
 }
 
 func TestAssets_keylessSums(t *testing.T) {
+	noSigningKey(t)
 	t.Run("no signature, an attested SHA256SUMS: passes with no key, signers or upload", func(t *testing.T) {
+		t.Parallel()
 		f := keylessFixture(t)
 		if err := checkAssets(context.Background(), f.o); err != nil {
 			t.Fatalf("a correct keyless release was refused: %v", err)
@@ -276,6 +288,7 @@ func TestAssets_keylessSums(t *testing.T) {
 		}
 	})
 	t.Run("the SHA256SUMS attestation failing is refused naming SHA256SUMS", func(t *testing.T) {
+		t.Parallel()
 		f := keylessFixture(t)
 		f.markerFor(t, "noattest", "SHA256SUMS")
 		err := checkAssets(context.Background(), f.o)
@@ -284,6 +297,7 @@ func TestAssets_keylessSums(t *testing.T) {
 		}
 	})
 	t.Run("a sums line that differs from a fresh build is refused", func(t *testing.T) {
+		t.Parallel()
 		f := keylessFixture(t)
 		sums := string(sumsOfFixture(t, f))
 		first := strings.Split(sums, "\n")[0]
@@ -293,6 +307,7 @@ func TestAssets_keylessSums(t *testing.T) {
 		}
 	})
 	t.Run("a binary whose digest differs from our build is refused", func(t *testing.T) {
+		t.Parallel()
 		f := newFixture(t)
 		f.makeKeyless(t, "v0.1.0")
 		setAssets(t, f, func(m map[string]string) { m["mash-linux-amd64"] = "sha256:" + strings.Repeat("7", 64) })
@@ -301,6 +316,7 @@ func TestAssets_keylessSums(t *testing.T) {
 		}
 	})
 	t.Run("an attached SHA256SUMS.sig is refused", func(t *testing.T) {
+		t.Parallel()
 		f := keylessFixture(t)
 		f.attachSig(t, []byte("sig"), true)
 		err := checkAssets(context.Background(), f.o)
@@ -309,6 +325,7 @@ func TestAssets_keylessSums(t *testing.T) {
 		}
 	})
 	t.Run("sums that list the provenance, the old layout, are refused", func(t *testing.T) {
+		t.Parallel()
 		f := newFixture(t)
 		f.makeKeyless(t, "v0.1.0")
 		f.keyless = false // setAssets makes the pre-cutover sums
@@ -320,6 +337,7 @@ func TestAssets_keylessSums(t *testing.T) {
 }
 
 func TestPublish_keylessRealWorld(t *testing.T) {
+	noSigningKey(t)
 	gated := func(t *testing.T) *fixture {
 		f := keylessFixture(t)
 		f.gate = &gateRecord{}
@@ -329,6 +347,7 @@ func TestPublish_keylessRealWorld(t *testing.T) {
 		return f
 	}
 	t.Run("publishes with no key and no signature", func(t *testing.T) {
+		t.Parallel()
 		f := gated(t)
 		f.listLatest()
 		if err := f.publish(); err != nil {
@@ -342,6 +361,7 @@ func TestPublish_keylessRealWorld(t *testing.T) {
 		}
 	})
 	t.Run("the SHA256SUMS attestation failing after the gate stops the publish", func(t *testing.T) {
+		t.Parallel()
 		f := gated(t)
 		f.markerFor(t, "noattest", "SHA256SUMS")
 		err := f.publish()
@@ -350,6 +370,7 @@ func TestPublish_keylessRealWorld(t *testing.T) {
 		}
 	})
 	t.Run("a SHA256SUMS.sig attached after the gate stops the publish", func(t *testing.T) {
+		t.Parallel()
 		f := gated(t)
 		f.attachSig(t, []byte("sig"), true)
 		err := f.publish()
@@ -358,6 +379,7 @@ func TestPublish_keylessRealWorld(t *testing.T) {
 		}
 	})
 	t.Run("SHA256SUMS changed after the gate stops the publish", func(t *testing.T) {
+		t.Parallel()
 		f := gated(t)
 		f.setSums(t, string(sumsOfFixture(t, f))+"\n\n")
 		if err := f.publish(); err == nil || !strings.Contains(err.Error(), "not the one the --assets gate checked") {
