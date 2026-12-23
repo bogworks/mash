@@ -49,7 +49,7 @@ func (c *writeCluster) AppliedAll(context.Context, string) (map[string]apply.App
 		ids = writeNames
 	}
 	for i, n := range ids {
-		out[n] = apply.Applied{Name: n, JWT: c.held[i]}
+		out[n] = apply.Applied{Name: n, JWT: c.held[min(i, len(c.held)-1)]}
 	}
 	if c.notLoaded {
 		out[ids[len(ids)-1]] = apply.Applied{Name: ids[len(ids)-1], NotLoaded: true}
@@ -168,6 +168,35 @@ func TestRecordsNeedAStoredReplyFromEveryServer(t *testing.T) {
 			}
 			if len(c.asked) != 1 || c.asked[0] != apply.LookupFullWindow {
 				t.Fatalf("the lookup was asked with %v, not LookupFullWindow", c.asked)
+			}
+		})
+	}
+}
+
+// A further server that answered AppliedAll and was not discovered raises what the stored record lookup needs: its
+// stored record may be another one (#2709).
+func TestRecordsCountAServerThatAnsweredButWasNotDiscovered(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		servers int
+		replies int
+		ok      bool
+	}{
+		{"a reply from each", 2, 3, true},
+		{"the further server's missing", 2, 2, false},
+		{"the further server's missing, no declared count", 0, 2, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l, c, base, _, _ := writeRecords(t)
+			l.servers = tc.servers
+			c.answers = []string{"s1", "s2", "s3"}
+			c.notLoaded = true // s3
+			for range tc.replies {
+				c.stored = append(c.stored, base)
+			}
+			held, err := l.Tokens(context.Background())
+			if tc.ok != (err == nil) {
+				t.Fatalf("held = %d, err = %v, want ok = %v", len(held), err, tc.ok)
 			}
 		})
 	}
