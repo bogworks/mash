@@ -5,6 +5,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -225,9 +227,11 @@ func TestWorkflows_goCacheStepsCallCIGoCaches(t *testing.T) {
 	}
 }
 
-// The two Linux test jobs (test, test-eph) run their steps through the local action .github/actions/go-test, so the
+// The Linux test jobs (test, test-policy, test-eph) run their steps through the local action .github/actions/go-test, so the
 // race warm-up step lives in that action: the action runs ci-go-caches race, exactly as pinned, before its setup-go step,
-// and each job checks out first (a local action is read from the checkout) and calls the action.
+// and each job checks out first (a local action is read from the checkout) and calls the action with exactly the inputs
+// below: ci.yml's two jobs name one part each, and the nightly job names none, so it runs both. Only the untagged part reads the
+// forbidden words.
 func TestWorkflows_goCacheStepInTheSharedTestAction(t *testing.T) {
 	t.Parallel()
 	b, err := os.ReadFile("../../.github/actions/go-test/action.yml")
@@ -257,15 +261,107 @@ func TestWorkflows_goCacheStepInTheSharedTestAction(t *testing.T) {
 	if called < 0 || setupGo < 0 || called > setupGo {
 		t.Errorf("go-test action: ci-go-caches race must run before setup-go (step %d, setup-go %d)", called, setupGo)
 	}
-	for _, jn := range []string{"ci.yml/test", "nightly.yml/test-eph"} {
+	words := "${{ vars.MASH_FORBIDDEN_WORDS }}"
+	for jn, want := range map[string]map[string]any{
+		"ci.yml/test":          {"part": "untagged", "forbidden-words": words},
+		"ci.yml/test-policy":   {"part": "policy"},
+		"nightly.yml/test-eph": {"forbidden-words": words},
+	} {
 		f, j, _ := strings.Cut(jn, "/")
 		steps := load(t, f).Jobs[j].Steps
 		if len(steps) != 2 || !strings.HasPrefix(steps[0].Uses, "actions/checkout@") || steps[1].Uses != "./.github/actions/go-test" {
-			t.Errorf("ci.yml/%s: steps must be actions/checkout then ./.github/actions/go-test, got %+v", jn, steps)
+			t.Errorf("%s: steps must be actions/checkout then ./.github/actions/go-test, got %+v", jn, steps)
 			continue
 		}
-		if steps[1].With["forbidden-words"] != "${{ vars.MASH_FORBIDDEN_WORDS }}" {
-			t.Errorf("ci.yml/%s: the action must be given the forbidden words from vars: %v", jn, steps[1].With)
+		if !reflect.DeepEqual(steps[1].With, want) {
+			t.Errorf("%s: the action's inputs are %v, want %v", jn, steps[1].With, want)
 		}
+	}
+}
+
+// The parts of the go-test action split the suite: untagged and policy together run every go vet and go test that all runs, each
+// once, and neither runs one of the other's. The commands are read by running each part's steps with a stand-in go.
+func TestGoTestAction_thePartsSplitTheSuite(t *testing.T) {
+	b, err := os.ReadFile("../../.github/actions/go-test/action.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var a struct {
+		Inputs map[string]struct {
+			Default string `yaml:"default"`
+		} `yaml:"inputs"`
+		Runs struct {
+			Steps []step `yaml:"steps"`
+		} `yaml:"runs"`
+	}
+	if err := yaml.Unmarshal(b, &a); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.Inputs["part"].Default; got != "all" {
+		t.Errorf("part defaults to %q, want all (the nightly job names no part)", got)
+	}
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "go"), []byte("#!/bin/sh\necho \"go $*\" >>\"$GO_LOG\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// suite is the go vet and go test commands of one part, in order.
+	suite := func(part string) []string {
+		log := filepath.Join(t.TempDir(), "log")
+		for _, st := range a.Runs.Steps {
+			switch st.If {
+			case "":
+			case "${{ inputs.part != 'policy' }}":
+				if part == "policy" {
+					continue
+				}
+			case "${{ inputs.part != 'untagged' }}":
+				if part == "untagged" {
+					continue
+				}
+			default:
+				t.Fatalf("step %q has an if this test does not understand: %q", st.Name, st.If)
+			}
+			if st.ContinueOnError != nil {
+				t.Errorf("step %q must not set continue-on-error", st.Name)
+			}
+			if st.Run == "" {
+				continue
+			}
+			cmd := exec.Command("bash", "-e", "-o", "pipefail", "-c", st.Run)
+			cmd.Dir = t.TempDir()
+			cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "GO_LOG="+log)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("step %q: %v\n%s", st.Name, err, out)
+			}
+		}
+		got, err := os.ReadFile(log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, ln := range strings.Split(strings.TrimSpace(string(got)), "\n") {
+			if strings.HasPrefix(ln, "go vet ") || strings.HasPrefix(ln, "go test ") {
+				out = append(out, ln)
+			}
+		}
+		return out
+	}
+	untagged, policy, all := suite("untagged"), suite("policy"), suite("all")
+	for part, cmds := range map[string][]string{"untagged": untagged, "policy": policy} {
+		if len(cmds) != 2 || !strings.HasPrefix(cmds[0], "go vet ") || !strings.HasPrefix(cmds[1], "go test ") {
+			t.Errorf("part %s runs %q, want one go vet and one go test", part, cmds)
+		}
+		for _, c := range cmds {
+			if tagged := strings.Contains(c, " -tags policy "); tagged != (part == "policy") {
+				t.Errorf("part %s runs %q", part, c)
+			}
+		}
+	}
+	if both := slices.Concat(untagged, policy); !slices.Equal(both, all) {
+		t.Errorf("the parts run %q, all runs %q", both, all)
+	}
+	// A value that names no part drops nothing.
+	if got := suite("polcy"); !slices.Equal(got, all) {
+		t.Errorf("an unknown part runs %q, want everything: %q", got, all)
 	}
 }

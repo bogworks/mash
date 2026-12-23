@@ -70,7 +70,7 @@ func TestCITable_matchesTheWorkflows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkName := map[string]string{"test": "test (linux)", "test-macos": "test (macos)", "test-eph": "test (linux, eph)"}
+	checkName := map[string]string{"test": "test (linux)", "test-policy": "test (linux, policy)", "test-macos": "test (macos)", "test-eph": "test (linux, eph)"}
 	rows := 0
 	seen := map[string]bool{}
 	for _, ln := range strings.Split(string(b), "\n") {

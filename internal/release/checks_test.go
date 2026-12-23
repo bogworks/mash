@@ -2,6 +2,7 @@ package release
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -22,6 +23,11 @@ func runs(names ...string) []CheckRun {
 	return out
 }
 
+// without is RequiredChecks but for one name.
+func without(name string) []string {
+	return slices.DeleteFunc(slices.Clone(RequiredChecks), func(n string) bool { return n == name })
+}
+
 func TestCheckCI_needsEveryRequiredName(t *testing.T) {
 	if err := CheckCI(runs(RequiredChecks...), candidate); err != nil {
 		t.Fatal(err)
@@ -39,15 +45,18 @@ func TestCheckCI_needsEveryRequiredName(t *testing.T) {
 
 func TestCheckCI_failureNamesTheRun(t *testing.T) {
 	for _, bad := range []CheckRun{
+		{Name: "test (linux, policy)", Status: "completed", Conclusion: "failure"},
+		{Name: "test (linux, policy)", Status: "completed", Conclusion: "skipped"},
+		{Name: "test (linux, policy)", Status: "completed", Conclusion: "cancelled"},
 		{Name: "reproducible", Status: "completed", Conclusion: "failure"},
 		{Name: "reproducible", Status: "in_progress", Conclusion: ""},
 		{Name: "reproducible", Status: "completed", Conclusion: "skipped"},
 		{Name: "reproducible", Status: "completed", Conclusion: "cancelled"},
 	} {
-		rs := runs("test (linux)")
+		rs := runs(without(bad.Name)...)
 		bad.ID, bad.HeadSHA = 99, candidate
 		bad.App.Slug = CIApp
-		if err := CheckCI(append(rs, bad), candidate); err == nil || !strings.Contains(err.Error(), "reproducible") {
+		if err := CheckCI(append(rs, bad), candidate); err == nil || strings.Contains(err.Error(), "\n") || !strings.Contains(err.Error(), fmt.Sprintf("%q", bad.Name)) {
 			t.Errorf("%+v: %v", bad, err)
 		}
 	}
@@ -83,7 +92,7 @@ func TestCheckCI_conflictingDuplicatesOfOneIDAreRefusedWhateverTheOrder(t *testi
 	good := withApp(CheckRun{ID: 5, HeadSHA: candidate, Name: "reproducible", Status: "completed", Conclusion: "success"})
 	bad := good
 	bad.Conclusion = "failure"
-	rest := runs("test (linux)")
+	rest := runs(without("reproducible")...)
 	for _, rs := range [][]CheckRun{append(append([]CheckRun{}, rest...), good, bad), append(append([]CheckRun{}, rest...), bad, good)} {
 		if err := CheckCI(rs, candidate); err == nil || !strings.Contains(err.Error(), "reported twice") {
 			t.Fatalf("two results with one run id: %v", err)
@@ -237,7 +246,7 @@ func TestCheckCI_anotherAppsOwnCheckIsIgnored(t *testing.T) {
 
 // A check run written by another integration under a required name is refused, not counted.
 func TestCheckCI_aSpoofedNameFromAnotherAppIsRefused(t *testing.T) {
-	rs := runs("test (linux)")
+	rs := runs(without("reproducible")...)
 	spoof := CheckRun{ID: 90, HeadSHA: candidate, Name: "reproducible", Status: "completed", Conclusion: "success"}
 	spoof.App.Slug = "some-other-app"
 	if err := CheckCI(append(rs, spoof), candidate); err == nil || !strings.Contains(err.Error(), "some-other-app") {

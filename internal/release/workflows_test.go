@@ -393,11 +393,11 @@ var jobConditions = map[string]string{
 	"test-macos":     "${{ github.event_name == 'push' }}", // a tag push only: never the dry run (a queued Mac job would hold the next dry run)
 }
 
-// ci.yml's check names are the job names, except the test jobs' explicit test (linux) and test (macos): a name that differs from
+// ci.yml's check names are the job names, except the test jobs' explicit test (linux) and test (linux, policy): a name that differs from
 // the job id, a condition or a matrix on a required job would silently make the gate refuse every candidate.
 func TestCI_requiredJobsKeepTheirCheckNames(t *testing.T) {
 	for jn, j := range load(t, "ci.yml").Jobs {
-		if want, ok := map[string]string{"test": "test (linux)"}[jn]; ok {
+		if want, ok := map[string]string{"test": "test (linux)", "test-policy": "test (linux, policy)"}[jn]; ok {
 			// The check name differs from the job id on purpose, and no matrix may rename it.
 			if j.Name != want {
 				t.Errorf("the %s job is named %q, want exactly %s", jn, j.Name, want)
@@ -487,16 +487,16 @@ func TestWorkflows_noBareDoubleBracketUnderSetE(t *testing.T) {
 	}
 }
 
-// One OS failing must not hide the other's result: the two legs are separate jobs that do not need each other.
-func TestCI_osLegsAreIndependentJobs(t *testing.T) {
+// One part of the Linux suite failing must not hide the other's result: the two are separate jobs that do not need each other.
+func TestCI_testJobsAreIndependent(t *testing.T) {
 	w := load(t, "ci.yml")
-	for _, jn := range []string{"test"} {
+	for _, jn := range []string{"test", "test-policy"} {
 		j := w.Jobs[jn]
 		if len(j.Strategy.Matrix) != 0 {
 			t.Errorf("%s must not be matrixed", jn)
 		}
 		if n := fmt.Sprint(j.Needs); n != "changes" && n != "[changes]" {
-			t.Errorf("%s needs %v, want only changes (the legs must not cancel or skip each other)", jn, j.Needs)
+			t.Errorf("%s needs %v, want only changes (the test jobs must not cancel or skip each other)", jn, j.Needs)
 		}
 	}
 }
@@ -1476,8 +1476,8 @@ func TestCI_prCheckGatesOnEveryRequiredJob(t *testing.T) {
 		t.Fatalf("pr-check must be named pr-check, run always(), strictly and unmatrixed: %+v", j)
 	}
 	needs := fmt.Sprint(j.Needs)
-	for _, n := range []string{"changes", "test", "reproducible"} {
-		if !strings.Contains(needs, n) {
+	for _, n := range []string{"changes", "test", "test-policy", "reproducible"} {
+		if !slices.Contains(jobNeeds(j.Needs), n) {
 			t.Errorf("pr-check does not need %s: %v", n, j.Needs)
 		}
 	}
@@ -1509,13 +1509,15 @@ func TestCI_prCheckGatesOnEveryRequiredJob(t *testing.T) {
 	}
 	// A push to main skips the heavy jobs exactly when changes says its added paths are docs-only (code=false): the release gate
 	// (internal/release/checks.go, CheckCIWalk) judges such a head by the newest tested commit under it.
-	if tj := w.Jobs["test"]; strings.Contains(tj.If, "github.event_name") || !strings.Contains(tj.If, "needs.changes.outputs.code != 'false'") {
-		t.Errorf("the test job must skip only on the changes output (code=false), on a push as on a pull request: if %q", tj.If)
+	for _, jn := range []string{"test", "test-policy"} {
+		if tj := w.Jobs[jn]; strings.Contains(tj.If, "github.event_name") || !strings.Contains(tj.If, "needs.changes.outputs.code != 'false'") {
+			t.Errorf("the %s job must skip only on the changes output (code=false), on a push as on a pull request: if %q", jn, tj.If)
+		}
 	}
 }
 
 // docs-lint is the one check a docs-only change needs: pr-check fails when it did not succeed, whatever the classifier said,
-// and a docs-only change (both heavy jobs skipped) passes with it alone.
+// and a docs-only change (every heavy job skipped) passes with it alone.
 func TestCI_prCheckNeedsDocsLint(t *testing.T) {
 	var script string
 	for _, st := range load(t, "ci.yml").Jobs["pr-check"].Steps {
@@ -1528,7 +1530,7 @@ func TestCI_prCheckNeedsDocsLint(t *testing.T) {
 		ok   bool
 	}{{"success", true}, {"failure", false}, {"cancelled", false}, {"skipped", false}, {"", false}} {
 		cmd := exec.Command("bash", "-c", script)
-		cmd.Env = append(os.Environ(), "CHANGES=success", "CODE=false", "TEST=skipped", "REPRO=skipped", "ADR=success", "DOCS="+c.docs)
+		cmd.Env = append(os.Environ(), "CHANGES=success", "CODE=false", "TEST=skipped", "POLICY=skipped", "REPRO=skipped", "ADR=success", "DOCS="+c.docs)
 		if out, err := cmd.CombinedOutput(); (err == nil) != c.ok {
 			t.Errorf("docs-lint=%q: ok=%v, want %v (%s)", c.docs, err == nil, c.ok, out)
 		}
@@ -1539,7 +1541,8 @@ func TestCI_prCheckNeedsDocsLint(t *testing.T) {
 }
 
 // The pr-check verdict, run as written in ci.yml: success only when changes succeeded, adr-numbers passed, and test and
-// reproducible each passed or were skipped because the pull request touches no code (changes said code=false).
+// reproducible each passed or were skipped because the pull request touches no code (changes said code=false). test-policy, held
+// at its passing result here, has a table of its own (TestCI_prCheckPolicyVerdict).
 func TestCI_prCheckVerdict(t *testing.T) {
 	var script string
 	for _, st := range load(t, "ci.yml").Jobs["pr-check"].Steps {
@@ -1576,7 +1579,7 @@ func TestCI_prCheckVerdict(t *testing.T) {
 		{"true", "success", "success", "", false},
 	} {
 		cmd := exec.Command("bash", "-c", script)
-		cmd.Env = append(os.Environ(), "CHANGES=success", "CODE="+c.code, "TEST="+c.test, "REPRO="+c.repro, "ADR="+c.adr, "DOCS=success")
+		cmd.Env = append(os.Environ(), "CHANGES=success", "CODE="+c.code, "TEST="+c.test, "POLICY=success", "REPRO="+c.repro, "ADR="+c.adr, "DOCS=success")
 		out, err := cmd.CombinedOutput()
 		if (err == nil) != c.ok {
 			t.Errorf("code=%q test=%s reproducible=%s: ok=%v, want %v (%s)", c.code, c.test, c.repro, err == nil, c.ok, out)
@@ -1588,7 +1591,7 @@ func TestCI_prCheckVerdict(t *testing.T) {
 		ok           bool
 	}{{"pull_request", "false", true}, {"pull_request", "true", false}, {"push", "false", false}, {"merge_group", "false", false}, {"", "", false}} {
 		cmd := exec.Command("bash", "-c", script)
-		cmd.Env = append(os.Environ(), "CHANGES=success", "CODE=true", "TEST=success", "REPRO=skipped", "ADR=success", "DOCS=success", "EVENT="+c.event, "DRAFT="+c.draft)
+		cmd.Env = append(os.Environ(), "CHANGES=success", "CODE=true", "TEST=success", "POLICY=success", "REPRO=skipped", "ADR=success", "DOCS=success", "EVENT="+c.event, "DRAFT="+c.draft)
 		if out, err := cmd.CombinedOutput(); (err == nil) != c.ok {
 			t.Errorf("reproducible skipped, event=%q draft=%q: ok=%v, want %v (%s)", c.event, c.draft, err == nil, c.ok, out)
 		}
@@ -1596,9 +1599,63 @@ func TestCI_prCheckVerdict(t *testing.T) {
 	// A changes job that did not succeed is no answer, whatever the other jobs did.
 	for _, changes := range []string{"failure", "cancelled", "skipped", ""} {
 		cmd := exec.Command("bash", "-c", script)
-		cmd.Env = append(os.Environ(), "CHANGES="+changes, "CODE=false", "TEST=skipped", "REPRO=skipped", "ADR=success", "DOCS=success")
+		cmd.Env = append(os.Environ(), "CHANGES="+changes, "CODE=false", "TEST=skipped", "POLICY=skipped", "REPRO=skipped", "ADR=success", "DOCS=success")
 		if out, err := cmd.CombinedOutput(); err == nil {
 			t.Errorf("changes=%q passed pr-check (%s)", changes, out)
+		}
+	}
+}
+
+// pr-check waits for test (linux, policy) as it does for test (linux): run as written in ci.yml with every other job passing, it
+// passes only when that job succeeded, or was skipped because changes said code=false. A failure, a cancellation, a skip while
+// code changed and a skip with no answer from changes all fail it, on every event (reproducible's exception for an ordinary pull
+// request push is not test-policy's).
+func TestCI_prCheckPolicyVerdict(t *testing.T) {
+	var verdict step
+	for _, st := range load(t, "ci.yml").Jobs["pr-check"].Steps {
+		if st.Run != "" {
+			verdict = st
+		}
+	}
+	// The script judges the job it names: its variables come from that job's result and from the changes job.
+	for k, want := range map[string]string{
+		"CHANGES": "${{ needs.changes.result }}",
+		"CODE":    "${{ needs.changes.outputs.code }}",
+		"TEST":    "${{ needs.test.result }}",
+		"POLICY":  "${{ needs.test-policy.result }}",
+		"REPRO":   "${{ needs.reproducible.result }}",
+	} {
+		if verdict.Env[k] != want {
+			t.Errorf("pr-check env %s = %q, want %q", k, verdict.Env[k], want)
+		}
+	}
+	for _, c := range []struct {
+		name, changes, code, policy string
+		ok                          bool
+	}{
+		{"succeeded", "success", "true", "success", true},
+		{"succeeded on a docs-only change", "success", "false", "success", true},
+		{"skipped on a docs-only change", "success", "false", "skipped", true},
+		{"failed", "success", "true", "failure", false},
+		{"failed on a docs-only change", "success", "false", "failure", false},
+		{"cancelled", "success", "true", "cancelled", false},
+		{"cancelled on a docs-only change", "success", "false", "cancelled", false},
+		{"skipped while code changed", "success", "true", "skipped", false},
+		{"skipped with no answer from changes", "success", "", "skipped", false},
+		{"skipped after changes failed", "failure", "", "skipped", false},
+		{"skipped after changes was cancelled", "cancelled", "", "skipped", false},
+		{"no result", "success", "true", "", false},
+	} {
+		for _, ev := range []struct{ event, draft string }{{"pull_request", "false"}, {"pull_request", "true"}, {"push", "false"}, {"merge_group", "false"}} {
+			cmd := exec.Command("bash", "-c", verdict.Run)
+			cmd.Env = append(os.Environ(), "CHANGES="+c.changes, "CODE="+c.code, "TEST=success", "POLICY="+c.policy, "REPRO=success", "ADR=success", "DOCS=success", "EVENT="+ev.event, "DRAFT="+ev.draft)
+			out, err := cmd.CombinedOutput()
+			if (err == nil) != c.ok {
+				t.Errorf("test-policy %s, event=%s draft=%s: ok=%v, want %v (%s)", c.name, ev.event, ev.draft, err == nil, c.ok, out)
+			}
+			if err != nil && c.changes == "success" && !strings.Contains(string(out), "test-policy: "+c.policy+" (code changed:") {
+				t.Errorf("test-policy %s, event=%s draft=%s: the failure does not name the job: %s", c.name, ev.event, ev.draft, out)
+			}
 		}
 	}
 }
