@@ -700,6 +700,23 @@ func TestInspectInboxMalformedMessageHasNoKind(t *testing.T) {
 	}
 }
 
+// waitPending waits until the inbox consumer of a counts want messages as pending. The server updates that count a
+// moment after it has stored a message.
+func (f *auditFixture) waitPending(t *testing.T, a sap.Address, want uint64) {
+	t.Helper()
+	var got uint64
+	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		c, err := f.js.Consumer(context.Background(), a.InboxStream(), store.Consumer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got = c.CachedInfo().NumPending; got == want {
+			return
+		}
+	}
+	t.Fatalf("the consumer of %s counts %d pending messages, want %d", a, got, want)
+}
+
 // Past 1000 stored messages the header count is the newest 1000 and says so with a "+"; the JSON keeps refused as the
 // number and adds refused_capped. Under the cap neither changes.
 func TestEndpointInboxRefusedCap(t *testing.T) {
@@ -715,6 +732,7 @@ func TestEndpointInboxRefusedCap(t *testing.T) {
 	sendSigned(t, f.js, subject, []byte("old"), bad("old-1")) // sequence 1: outside the newest 1000 once 1001 are stored
 	f.publish(t, subject, 998)
 	sendSigned(t, f.js, subject, []byte("new"), bad("new-1")) // sequence 1000
+	f.waitPending(t, ad("box"), 1000)
 
 	out, _, code := ctlRun(t, f.e, "endpoint", "inbox", "o.g.box", "--limit", "1")
 	if code != 0 || !strings.Contains(out, "1000 messages for o.g.box, 1000 not delivered, 2 refused as malformed.") {
@@ -730,6 +748,7 @@ func TestEndpointInboxRefusedCap(t *testing.T) {
 	}
 
 	f.publish(t, subject, 1) // 1001 stored: sequence 1 is no longer counted
+	f.waitPending(t, ad("box"), 1001)
 	out, _, code = ctlRun(t, f.e, "endpoint", "inbox", "o.g.box", "--limit", "1")
 	if code != 0 || !strings.Contains(out, "1001 messages for o.g.box, 1001 not delivered, 1+ refused as malformed.") {
 		t.Fatalf("over the cap: exit %d\n%s", code, out)
