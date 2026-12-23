@@ -525,10 +525,19 @@ func TestEndpointRenewPendingRerunAtHistoryCap(t *testing.T) {
 		return []apply.ConnzConn{connOf(uc)}
 	})
 	h.fillHistory(a, pub)
+	// one more entry, so the first run's is the one that fills the history
+	rec := store.Issued{PublicKey: pub, Address: a.Flat(), Owner: a.Owner, Kind: store.IssuedEndpoint, Tags: []string{}, Purpose: store.PurposeIssue,
+		IssuedAt: time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)}
+	if err := h.adminOf().RecordIssuedChecked(context.Background(), rec); err != nil {
+		t.Fatal(err)
+	}
 	if _, _, code := h.run("endpoint", "renew", a.String(), "--wait", "0s"); code == 0 {
 		t.Fatal("first run proved")
 	}
 	_, first := h.theMessage(a)
+	if n := h.issuedHistory(pub); n != store.IssuedHistory {
+		t.Fatalf("history holds %d, want the cap", n)
+	}
 	connected.Lock()
 	connected.on = true
 	connected.Unlock()
@@ -1303,6 +1312,45 @@ func TestEndpointRenewRefusals(t *testing.T) {
 	if !strings.Contains(flat, "may have been dropped") || !strings.Contains(flat, "renew, reissue and delete all refuse this key") ||
 		!strings.Contains(flat, "docs/mashctl.md") || strings.Contains(flat, "hint:") {
 		t.Errorf("capped: %q", errb)
+	}
+
+	// one short of the cap with no entry covered: renew leaves the last one free, and reissue is hinted
+	n := ad("nearcap")
+	h.seed(n)
+	npub := userOf(t, h, n)
+	for i := 0; i < store.IssuedHistory-1; i++ {
+		h.putOldIssued(store.Issued{PublicKey: npub, Address: n.Flat(), Owner: n.Owner, Kind: store.IssuedEndpoint, Tags: []string{}, Purpose: store.PurposeIssue,
+			IssuedAt: base.Add(time.Duration(i) * time.Second).UTC().Format(time.RFC3339)})
+	}
+	// The entry seed wrote carries max_issued_at, which an older mashctl did not write. The stream refuses a purge, so
+	// drop it by keeping one revision fewer for a moment.
+	js, err := jetstream.New(h.e.Conn(t, h.e.AdminCreds))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := js.Stream(context.Background(), store.IssuedStreamName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc := stream.CachedInfo().Config
+	for _, keep := range []int64{store.IssuedHistory - 1, store.IssuedHistory} {
+		sc.MaxMsgsPerSubject = keep
+		if _, err := js.UpdateStream(context.Background(), sc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	times, _, err := h.adminOf().IssuedHistoryByKey(context.Background(), npub)
+	if err != nil || times.Revisions != store.IssuedHistory-1 || times.Covered || times.Truncated {
+		t.Fatalf("history %+v %v, want %d uncovered revisions", times, err, store.IssuedHistory-1)
+	}
+	refused("near cap", n, "is full for renew")
+	_, errb, _ = h.run("endpoint", "renew", n.String(), "--wait", "0s")
+	flat = strings.Join(strings.Fields(errb), " ")
+	if !strings.Contains(flat, "nothing was changed") || !strings.Contains(flat, "hint: mashctl endpoint reissue "+n.String()) {
+		t.Errorf("near cap: %q", errb)
+	}
+	if rec := h.issued()[npub]; rec.RevokedAt != "" || h.issuedHistory(npub) != store.IssuedHistory-1 {
+		t.Errorf("near cap: record changed: %+v", rec)
 	}
 }
 

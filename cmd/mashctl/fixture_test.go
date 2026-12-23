@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/jwt/v2"
 
 	"github.com/bogworks/mash/internal/admin"
+	"github.com/bogworks/mash/internal/apply"
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/ctlkeys"
 	"github.com/bogworks/mash/internal/mint"
@@ -62,7 +63,32 @@ func newFleetEnvAt(t *testing.T, dir string) *fleetEnv {
 	if _, _, err := ka.ImportAccount(e.AccountSeed); err != nil {
 		t.Fatal(err)
 	}
+	// This server has no system account to read revocations back from, and the package's revocation stub revokes
+	// nothing: with no system credentials it reads as an account that lost no cancellation. A test that configures
+	// them reads the account.
+	read, readAll := keyRevokedAt, keysRevokedAt
+	allKeysCancelled(t)
+	none, noneAll := keyRevokedAt, keysRevokedAt
+	keyRevokedAt = func(ctx context.Context, cfg config.Config, env func(string) string, n int, k string, how revRead) (apply.KeyRevocationTimes, error) {
+		if _, err := sysCredsPath("", env, cfg); err != nil {
+			return none(ctx, cfg, env, n, k, how)
+		}
+		return read(ctx, cfg, env, n, k, how)
+	}
+	keysRevokedAt = func(ctx context.Context, cfg config.Config, env func(string) string, n int, ks []string) (map[string]apply.KeyRevocationTimes, error) {
+		if _, err := sysCredsPath("", env, cfg); err != nil {
+			return noneAll(ctx, cfg, env, n, ks)
+		}
+		return readAll(ctx, cfg, env, n, ks)
+	}
 	return h
+}
+
+// allKeysCancelled makes every server cancel every key, from a time long after any credential, for the test.
+func allKeysCancelled(t *testing.T) {
+	fakeRevocations(t, func(string) (apply.KeyRevocationTimes, error) {
+		return revokedEverywhereAt(time.Now().Add(24 * time.Hour))
+	})
 }
 
 // writeConfig writes raw as the config.json of the test's config folder.
@@ -284,6 +310,9 @@ func fakeRevoke(t *testing.T, err error) *[]revokeCall {
 	}
 	t.Cleanup(func() { revokeUsers = prev })
 	fakeKeyRevoked(t, func(string) (bool, error) { return false, nil })
+	// The fake revokes nothing, so it stands for an account that lost no earlier cancellation: every server cancels
+	// every key from a time long after any credential.
+	allKeysCancelled(t)
 	return &calls
 }
 

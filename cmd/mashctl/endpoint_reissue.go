@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -140,7 +141,8 @@ func epReissue(in *epInput, env func(string) string, lookup config.Lookup, stder
 	defer closeAdmin()
 
 	proof := &revokeProof{}
-	run := epRun{proof: proof, ctx: ctx, adm: adm, cfg: cfg, env: env, servers: servers, keys: keys, acct: acct, stderr: stderr,
+	cancelled := new(int)
+	run := epRun{proof: proof, cancelled: cancelled, ctx: ctx, adm: adm, cfg: cfg, env: env, servers: servers, keys: keys, acct: acct, stderr: stderr,
 		base: t.base, join: t.join, again: t.again}
 	failed := func(f *epFail) (epTarget, epResult, error) {
 		e := f.err(addr)
@@ -195,7 +197,7 @@ func epReissue(in *epInput, env func(string) string, lookup config.Lookup, stder
 	if f != nil {
 		return failed(f)
 	}
-	return t, epResult{userPub: userPub, acked: acked, proof: *proof}, nil
+	return t, epResult{userPub: userPub, acked: acked, proof: *proof, cancelledAgain: *cancelled}, nil
 }
 
 // epMarker is what the rotation marker <out>.pending holds: the public key being rotated to and the address.
@@ -327,6 +329,8 @@ type epRun struct {
 	join    bool         // --out: the output is a join file and nothing is installed here
 	again   string       // the command that finishes a run that did part of its work
 	proof   *revokeProof // set by the revoke hook: the servers the revocation was proved on
+
+	cancelled *int // set by the revoke hook: the earlier keys that were cancelled again
 }
 
 // epKeyLockWait is how long a reissue waits for the key directory lock before it starts, as a revocation waits.
@@ -340,6 +344,11 @@ func epApplyRunning() *epFail {
 
 // epBeforeRevokeCheck is a test seam called inside the revoke hook, under the name's lock, before its future-issued check.
 var epBeforeRevokeCheck func()
+
+// epWithout is keys without any of drop.
+func epWithout(keys []string, drop ...string) []string {
+	return slices.DeleteFunc(slices.Clone(keys), func(k string) bool { return slices.Contains(drop, k) })
+}
 
 // epFutureIssuedError is the revoke hook's refusal of a key whose issue history is dated after the revocation time.
 type epFutureIssuedError struct{ err error }
@@ -455,6 +464,17 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 			return "", 0, &epFail{refused: true, code: "future_issued", detail: err.Error()}
 		}
 	}
+	// Another change to the account may have undone the cancellation of an earlier key of this address: those are
+	// cancelled with the old one. They are read here, before the name lock is taken, because the read takes seconds and
+	// the lock is short. A record that cannot be read (of any endpoint) must not block a reissue.
+	var lost []string
+	if rotating {
+		if keys, err := earlierKeys(r.ctx, r.adm, addr, nil, old, pub, epStagedPub(pending)); err != nil {
+			fmt.Fprintf(r.stderr, "warning: earlier keys of %s were not checked: %s\n", addr, config.Clean(plainMsg(err.Error())))
+		} else if lost, err = stillAccepted(r.ctx, r.cfg, r.env, r.servers, keys); err != nil {
+			return "", 0, &epFail{code: "server", detail: admin.RewordUnavailable(err.Error()) + "; nothing was changed", again: true}
+		}
+	}
 	// The generation of the policy in force is read once, before anything is written: no marker, no staged key.
 	if f := r.policyStop(); f != nil {
 		return "", 0, f
@@ -531,22 +551,31 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 			if epBeforeRevokeCheck != nil {
 				epBeforeRevokeCheck()
 			}
-			// Under the name's lock, for exactly the key about to be revoked: another reissue may have changed the key
+			// Another run may have changed the current key since the earlier keys were read.
+			again := epWithout(lost, u, pub, epStagedPub(pending))
+			users := append([]string{u}, again...)
+			// Under the name's lock, for exactly the keys about to be revoked: another reissue may have changed the key
 			// since the early look, so this is the check that counts. A refusal revokes nothing.
-			if err := ctl.CheckNotFutureIssued(ctx, r.adm, []ctl.RevokeTarget{{Name: addr.String(), Key: u}}, revokeAt, r.stderr); err != nil {
+			targets := make([]ctl.RevokeTarget, len(users))
+			for i, k := range users {
+				targets[i] = ctl.RevokeTarget{Name: addr.String(), Key: k}
+			}
+			if err := ctl.CheckNotFutureIssued(ctx, r.adm, targets, revokeAt, r.stderr); err != nil {
 				return &epFutureIssuedError{err}
 			}
 			var out proofBuffer
-			n, err := revokeUsers(ctx, r.cfg, r.env, r.servers, []string{u}, &out, func() time.Time { return revokeAt })
-			// A warning from the revocation is kept; the rest of its lines are the acknowledgement counts.
-			for _, l := range strings.Split(out.String(), "\n") {
-				if strings.HasPrefix(l, "warning: ") {
-					fmt.Fprintln(r.stderr, l)
-				}
-			}
+			n, err := revokeUsers(ctx, r.cfg, r.env, r.servers, users, &out, func() time.Time { return revokeAt })
+			printWarnings(out.String(), r.stderr)
 			acked = n
 			*r.proof = out.proof
-			return err
+			if err != nil {
+				return err
+			}
+			for _, k := range again { // enroll records the current key itself
+				ctl.MarkRevoked(ctx, r.adm, k, revokeAt, r.stderr)
+			}
+			*r.cancelled = len(again)
+			return nil
 		}}
 	res, err := enrollReissue(r.ctx, deps, addr, pub)
 	if err != nil {

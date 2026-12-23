@@ -309,3 +309,71 @@ func TestKeyRevocationQuickStopsAtTheExpectedReplies(t *testing.T) {
 		}
 	}
 }
+
+// lookupCounter counts the account lookups and the applied-record requests.
+type lookupCounter struct {
+	*fake
+	stored, applied int
+}
+
+func (c *lookupCounter) LookupAll(ctx context.Context, acct string, expect int) ([]string, error) {
+	c.stored++
+	return c.fake.LookupAll(ctx, acct, expect)
+}
+
+func (c *lookupCounter) AppliedAll(ctx context.Context, acct string) (map[string]Applied, error) {
+	c.applied++
+	return c.fake.AppliedAll(ctx, acct)
+}
+
+// KeyRevocations answers for each key what KeyRevocation does, from one read.
+func TestKeyRevocationsIsKeyRevocationFromOneRead(t *testing.T) {
+	ks, fk := setup(t)
+	op, _, _ := ks.Operator()
+	_, apub, _ := ks.Account()
+	both, one, later, missing := userKey(t), userKey(t), userKey(t), userKey(t)
+	at := func(entries map[string]int64) string {
+		ac := jwt.NewAccountClaims(apub)
+		ac.Revocations = jwt.RevocationList{}
+		for k, unix := range entries {
+			ac.Revocations.Revoke(k, time.Unix(unix, 0))
+		}
+		tok, err := ac.Encode(op)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tok
+	}
+	fk.servers = ServerSet{Names: []string{"s1", "s2"}, Expected: 2}
+	pubs := []string{both, one, later, missing}
+	for name, c := range map[string]struct {
+		stored  []string
+		applied map[string]Applied
+	}{
+		"differing copies":   {stored: []string{at(map[string]int64{both: 100, one: 200, later: 300}), at(map[string]int64{both: 150, later: 900})}},
+		"account-wide entry": {stored: []string{at(map[string]int64{jwt.All: 500, both: 100, later: 900}), at(map[string]int64{both: 700})}},
+		"applied differs": {stored: []string{at(map[string]int64{both: 100}), at(map[string]int64{both: 100})},
+			applied: map[string]Applied{"s1": {JWT: at(map[string]int64{later: 400})}, "s2": {NotLoaded: true}}},
+	} {
+		fk.all, fk.applied = c.stored, c.applied
+		r := &lookupCounter{fake: fk}
+		p := RevokeParams{Keys: ks, Resolver: r, Servers: 2}
+		got, err := KeyRevocations(context.Background(), p, pubs)
+		if err != nil || len(got) != len(pubs) || r.stored != 1 || r.applied != 1 {
+			t.Fatalf("%s: %+v %v, %d lookups, %d applied", name, got, err, r.stored, r.applied)
+		}
+		for _, k := range pubs {
+			if want, err := KeyRevocation(context.Background(), p, k); err != nil || got[k] != want {
+				t.Errorf("%s: %+v, want %+v (%v)", name, got[k], want, err)
+			}
+		}
+	}
+	// a silent server is named, and nothing is answered
+	fk.all, fk.applied = []string{fk.token}, map[string]Applied{"s1": {NotLoaded: true}}
+	p := RevokeParams{Keys: ks, Resolver: fk, Servers: 2}
+	got, err := KeyRevocations(context.Background(), p, pubs)
+	_, want := KeyRevocation(context.Background(), p, both)
+	if got != nil || err == nil || want == nil || err.Error() != want.Error() || !strings.Contains(err.Error(), "server s2 did not answer") {
+		t.Fatalf("silent: %+v %v, want %v", got, err, want)
+	}
+}

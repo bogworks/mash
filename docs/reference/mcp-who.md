@@ -81,7 +81,8 @@ answers_not_verified is how many discovery answers this call could not verify.
 An answer fails when its signature does not verify, when the address it names
 has no record in the directory, when it carries a different key or account
 than that record, or when its registration's owner is neither the owner nor
-the group of its address. An endpoint whose answer fails is listed as offline
-and counted here, although it may be running. The count is for this call,
-whatever the prefix. It is not an error: the endpoints listed are those with a
-valid answer.
+the group of its address. An answer that fails is counted here and does not
+make its endpoint online: with no other valid answer the endpoint is listed as
+offline, although it may be running. The count is for this call, whatever the
+prefix. It is not an error: the endpoints listed are those with a valid
+answer.

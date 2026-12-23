@@ -76,6 +76,17 @@ func TestVerify(t *testing.T) {
 	flipped.Metadata["id_sig"] = first + flipped.Metadata["id_sig"][1:]
 	otherOwner := reg(t, bob, "someone-else", subject)            // validly signed, owner differs from the record
 	otherAccount := reg(t, identity(t, "OTHER"), "acme", subject) // account is not the record's
+	// A base64 decoder skips CR and LF, so the signature's bytes are unchanged: only the text of id_sig differs.
+	broken := func(br string, atEnd bool) Registration {
+		r := reg(t, bob, "acme", subject)
+		sig := r.Metadata["id_sig"]
+		i := len(sig) / 2
+		if atEnd {
+			i = len(sig)
+		}
+		r.Metadata["id_sig"] = sig[:i] + br + sig[i:]
+		return r
+	}
 
 	for _, c := range []struct {
 		name string
@@ -84,6 +95,10 @@ func TestVerify(t *testing.T) {
 	}{
 		{"unsigned", unsigned, dir},
 		{"forged id_sig", flipped, dir},
+		{"a CR inside id_sig", broken("\r", false), dir},
+		{"an LF inside id_sig", broken("\n", false), dir},
+		{"a CR after id_sig", broken("\r", true), dir},
+		{"an LF after id_sig", broken("\n", true), dir},
 		{"wrong key (carol's key, answering for bob)", reg(t, carol, "acme", subject), Directory{User: bob.User, HasRecord: true, Owner: "acme", Account: "ACCT"}},
 		{"another subject than the one signed", Registration{Subject: "agents.prompt.acme.ops.carol", Metadata: good.Metadata}, dir},
 		{"owner differs from the record's", otherOwner, dir},
