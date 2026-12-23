@@ -37,6 +37,8 @@ type policyServer struct {
 	// JWT is the account JWT the server applies; "" when it answered without one (it has not loaded the account, or
 	// its record could not be taken), so its generation is not proved.
 	JWT string
+	// NotLoaded is true when the server answered that it does not have the account.
+	NotLoaded bool
 }
 
 // policyServerRecords is what the servers say about the account when they were asked: those that answer now, each
@@ -93,7 +95,7 @@ var policyServersAnswering = func(ctx context.Context, cfg config.Config, env fu
 		if r.Name != "" {
 			sv.Name = r.Name
 		}
-		sv.JWT = r.JWT
+		sv.JWT, sv.NotLoaded = r.JWT, r.NotLoaded
 	}
 	out := policyServerRecords{Complete: complete}
 	infos, lerr := policyserve.ReadServers(ctx, nc, max(serverCount(cfg), len(order), 1))
@@ -155,7 +157,9 @@ func accountzReplies(ctx context.Context, nc *nats.Conn, account string, want in
 					JWT string `json:"jwt"`
 				} `json:"account_detail"`
 			} `json:"data"`
-			Error *struct{} `json:"error"`
+			Error *struct {
+				Description string `json:"description"`
+			} `json:"error"`
 		}
 		if len(msg.Data) > 4*policy.AccountJWTLimit || json.Unmarshal(msg.Data, &r) != nil || r.Server.ID == "" || seen[r.Server.ID] {
 			continue
@@ -164,6 +168,9 @@ func accountzReplies(ctx context.Context, nc *nats.Conn, account string, want in
 		sv := policyServer{ID: r.Server.ID, Name: r.Server.Name}
 		if r.Error == nil && r.Data != nil && r.Data.Account != nil && len(r.Data.Account.JWT) <= policy.AccountJWTLimit {
 			sv.JWT = r.Data.Account.JWT
+		}
+		if r.Error != nil && r.Error.Description == "Account "+account+" does not exist" {
+			sv.NotLoaded = true
 		}
 		out = append(out, sv)
 	}

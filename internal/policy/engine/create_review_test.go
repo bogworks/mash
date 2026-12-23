@@ -224,19 +224,28 @@ func TestCreateEndpointLeavesADirectoryOnlyEndpointToApply(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The apply stops where it opens its witnesses: it has a change to push by then.
+	// The apply stops where it signs: it has a change to push by then.
 	reached := errors.New("changed")
 	var added []string
 	st, err := policyapply.Apply(ctx, policyapply.ApplyRequest{ListSet: ls, Received: w.rcv}, policyapply.ApplyDeps{
 		Ledger: w.ledger, Cluster: w.cl, Account: w.acct, Trust: w.d.Trust,
-		OpenWitnesses: func(_ context.Context, prev, target *listset.Compiled, _ policyapply.Expect) (policyapply.Witnesses, error) {
+		Signers: map[string]string{},
+		Signer: policyapply.SignerFuncs{SignFn: func(_ listset.Record, target *listset.Compiled) (string, error) {
+			held, _, err := w.ledger.InForceListSet()
+			if err != nil {
+				return "", err
+			}
+			prev, err := listset.Compile(held)
+			if err != nil {
+				return "", err
+			}
 			for _, e := range target.Endpoints {
 				if !slices.ContainsFunc(prev.Endpoints, func(p listset.EndpointTemplate) bool { return p.Sender == e.Sender }) {
 					added = append(added, e.Sender)
 				}
 			}
-			return nil, reached
-		},
+			return "", reached
+		}},
 	})
 	if !errors.Is(err, reached) || !slices.Equal(added, []string{"acme.dev.d"}) {
 		t.Fatalf("apply: state %q, err %v, added %v", st.State, err, added)

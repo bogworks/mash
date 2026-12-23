@@ -132,6 +132,33 @@ type applyRun struct {
 	loc         *entryLocator          // where the file's entries are, for the cutoff hints
 }
 
+// planBaseRecord is the account JWT apply would build on: the one the servers that have loaded the account agree on, or
+// after a partial apply the pending one. Another tenant may have changed its revocations since the ledger's was
+// committed (#2739). Where the servers were not all asked, one gave no answer about its record, or they do not agree,
+// it is the ledger's.
+func planBaseRecord(probed *policyServerRecords, jwts appliedJWTs) string {
+	if probed == nil || !probed.Complete {
+		return jwts.InForce
+	}
+	held := map[string]bool{}
+	for _, sv := range probed.Servers {
+		if sv.JWT != "" {
+			held[sv.JWT] = true
+		} else if !sv.NotLoaded {
+			return jwts.InForce
+		}
+	}
+	if len(held) == 1 {
+		for tok := range held {
+			return tok
+		}
+	}
+	if len(held) == 2 && held[jwts.InForce] && held[jwts.Pending] {
+		return jwts.Pending
+	}
+	return jwts.InForce
+}
+
 // openPlanState reads the state of the policy the way plan does: the generation in force, the pending one and the
 // servers' answers. `apply` reads it first when --expect-generation is given (ADR 0232), and plans from the same state.
 func openPlanState(file string, env func(string) string, lookup config.Lookup) (*policyState, error) {
@@ -208,8 +235,8 @@ func planServers(file string, res policycheck.Result, low *policycheck.Lowering,
 	acctLimit := accountLimit(limits)
 	// The revocations the account JWT carries now: apply counts them in its size check, so the plan does too.
 	revs := 0
-	if st.jwts.InForce != "" {
-		if c, err := jwt.DecodeAccountClaims(st.jwts.InForce); err == nil {
+	if base := planBaseRecord(st.probed, st.jwts); base != "" {
+		if c, err := jwt.DecodeAccountClaims(base); err == nil {
 			revs = len(c.Revocations)
 		}
 	}
