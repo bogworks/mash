@@ -113,6 +113,10 @@ func newLiveWorld(t *testing.T) *liveWorld {
 	s, err := Connect(ctx, cfg)
 	must(t, err)
 	t.Cleanup(s.Close)
+	// One local server answers at once, so a full read need not wait out its window on every write.
+	res := s.iss.Resolver.(apply.NATS)
+	res.ReadWait = 300 * time.Millisecond
+	s.iss.Resolver = res
 	other, err := ctlkeys.Open(keyDir, "")
 	must(t, err)
 	// As the migration does, before the first apply: each scoped key is in the account, with a wider template than the
