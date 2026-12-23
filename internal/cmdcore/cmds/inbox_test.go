@@ -638,11 +638,11 @@ func TestReadQuotesEveryLineWithASpace(t *testing.T) {
 	}
 }
 
-// #958, REQ-011: a count that is not exact says so in the count itself, "about", with no separate line. --detail gives the
+// #958, REQ-011: a count that is not exact says so once, at the end of the count line (#2649). --detail gives the
 // reason, --json carries "exact". An exact count prints what it always did.
 func TestInboxCountExactness(t *testing.T) {
 	const capped = "only the oldest 1000 messages were checked"
-	const noServe = "mash serve is not running, so unverified mail is counted"
+	const noServe = "mash serve is not running, so duplicate mail may be counted as new"
 	const outOfOrder = "mail read out of order may still be counted as urgent"
 	table := "\n\nNUMBER  FROM           SENT     STATE  URGENT  KIND      MESSAGE\n" +
 		"1       acme.demo.bob  10s ago  new    no      task      lunch at noon?\n" +
@@ -657,11 +657,11 @@ func TestInboxCountExactness(t *testing.T) {
 		detailExtra string
 	}{
 		{"exact", "", false, false, "2 messages for acme.demo.alice, 2 new, 1 urgent.", true, ""},
-		{"capped", capped, false, false, "About 2 messages for acme.demo.alice, about 2 new, about 1 urgent.", false, "exact: no (" + capped + ")"},
-		{"serve not running", "", true, false, "About 2 messages for acme.demo.alice, about 2 new, about 1 urgent.", false, "exact: no (" + noServe + ")"},
-		{"both, one line each, the cap first", capped, true, false, "About 2 messages for acme.demo.alice, about 2 new, about 1 urgent.", false, "exact: no (" + capped + ")\nexact: no (" + noServe + ")"},
-		{"read out of order", "", false, true, "About 2 messages for acme.demo.alice, about 2 new, about 1 urgent.", false, "exact: no (" + outOfOrder + ")"},
-		{"all three, one line each, in order", capped, true, true, "About 2 messages for acme.demo.alice, about 2 new, about 1 urgent.", false, "exact: no (" + capped + ")\nexact: no (" + noServe + ")\nexact: no (" + outOfOrder + ")"},
+		{"capped", capped, false, false, "2 messages for acme.demo.alice, 2 new, 1 urgent (counts may be off).", false, "exact: no (" + capped + ")"},
+		{"serve not running", "", true, false, "2 messages for acme.demo.alice, 2 new, 1 urgent (counts may be off).", false, "exact: no (" + noServe + ")"},
+		{"both, one line each, the cap first", capped, true, false, "2 messages for acme.demo.alice, 2 new, 1 urgent (counts may be off).", false, "exact: no (" + capped + ")\nexact: no (" + noServe + ")"},
+		{"read out of order", "", false, true, "2 messages for acme.demo.alice, 2 new, 1 urgent (counts may be off).", false, "exact: no (" + outOfOrder + ")"},
+		{"all three, one line each, in order", capped, true, true, "2 messages for acme.demo.alice, 2 new, 1 urgent (counts may be off).", false, "exact: no (" + capped + ")\nexact: no (" + noServe + ")\nexact: no (" + outOfOrder + ")"},
 	} {
 		b := specBox()
 		b.view.Capped, b.view.NoServe, b.view.OutOfOrder = c.capped, c.noServe, c.outOfOrder
@@ -698,6 +698,29 @@ func TestInboxCountExactness(t *testing.T) {
 	}
 	if _, out, _ := runInbox(b, cliframe.Global{JSON: true}); !strings.Contains(out, `"exact":true`) && !strings.Contains(out, `"exact": true`) {
 		t.Errorf("empty inbox json: %s", out)
+	}
+}
+
+// #2649: the doubt is said once, with the refused count too, and goes on a line of its own when the count line would
+// pass 79 columns with it.
+func TestInboxInexactCountLineFits(t *testing.T) {
+	line := func(endpoint string, refused int) string {
+		b := &fakeBox{view: cmds.InboxView{Endpoint: endpoint, Total: 1 + refused, Waiting: 1, Refused: refused, NoServe: true}}
+		_, out, _ := runInbox(b, cliframe.Global{})
+		return out
+	}
+	if got, want := line("acme.demo.alice", 0), "1 message for acme.demo.alice, 1 new, 0 urgent (counts may be off).\n"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	if got, want := line("acme.demo.alice", 1), "2 messages for acme.demo.alice, 1 new, 0 urgent, 1 refused (counts may be off).\n"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	fits := "acme.demo." + strings.Repeat("a", 17) // the line is 79 columns
+	if got, want := line(fits, 0), "1 message for "+fits+", 1 new, 0 urgent (counts may be off).\n"; got != want || len(got) != 80 {
+		t.Errorf("got %q (%d), want %q", got, len(got), want)
+	}
+	if got, want := line(fits+"a", 0), "1 message for "+fits+"a, 1 new, 0 urgent\n  (counts may be off).\n"; got != want {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }
 
