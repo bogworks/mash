@@ -89,24 +89,32 @@ func TestOfferWithdrawsABatchNobodyTakes(t *testing.T) {
 }
 
 func TestOfferedBatchTakenAfterWithdrawalIsRefusedOnce(t *testing.T) {
-	ch := make(chan mailmode.Batch)
-	got := make(chan mailmode.Batch, 1)
-	go func() { got <- <-ch }()
-	// The receiver holds the batch without Take; the wait runs out.
-	err := offer(context.Background(), ch, []mailmode.Header{{Number: 1}}, 30*time.Millisecond)
-	if err == nil {
-		t.Fatal("an untaken batch was reported as shown")
+	// The buffer is the receiver that holds the batch without Take: no
+	// goroutine has to be scheduled in time for the batch to be sent.
+	ch := make(chan mailmode.Batch, 1)
+	// On a loaded host the wait can run out before the send: offer again,
+	// for longer, until the batch is held.
+	for wait := 30 * time.Millisecond; wait < time.Minute; wait *= 2 {
+		if err := offer(context.Background(), ch, []mailmode.Header{{Number: 1}}, wait); err == nil {
+			t.Fatal("an untaken batch was reported as shown")
+		}
+		select {
+		case b := <-ch:
+			if b.Take() {
+				t.Error("a withdrawn batch was taken: it would be shown and acked twice")
+			}
+			return
+		default:
+		}
 	}
-	b := <-got
-	if b.Take() {
-		t.Error("a withdrawn batch was taken: it would be shown and acked twice")
-	}
+	t.Fatal("offer never sent the batch")
 }
 
 func TestOfferShownIsAckedOnceDoneIsCalled(t *testing.T) {
 	ch := make(chan mailmode.Batch)
 	go func() { b := <-ch; time.Sleep(10 * time.Millisecond); b.Take(); b.Done(nil) }()
-	if err := offer(context.Background(), ch, nil, time.Second); err != nil {
+	// offer returns as soon as Done is called; the long wait is only a bound.
+	if err := offer(context.Background(), ch, nil, time.Minute); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -161,7 +169,12 @@ func TestDeliverSkipsAGoneMessageAndOffersTheRest(t *testing.T) {
 	if err := b.deliver("", map[string]string{"seqs": "4,5,6"}); err != nil {
 		t.Fatal(err)
 	}
-	hs := <-got
+	var hs []mailmode.Header
+	select {
+	case hs = <-got:
+	case <-time.After(10 * time.Second):
+		t.Fatal("deliver returned without offering a batch")
+	}
 	if len(hs) != 2 || hs[0].Number != 4 || hs[1].Number != 6 || !b.arrived[4] || !b.arrived[6] || b.arrived[5] {
 		t.Fatalf("offered %+v, arrived %v: want 4 and 6 only", hs, b.arrived)
 	}
