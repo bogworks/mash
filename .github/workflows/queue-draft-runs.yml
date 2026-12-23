@@ -30,11 +30,21 @@ jobs:
           for id in $ids; do
             if err="$(gh api -X POST "repos/$REPO/actions/runs/$id/cancel" 2>&1)"; then
               echo "run $id: cancelled"
-            elif [ "$(gh api "repos/$REPO/actions/runs/$id" --jq .status)" = completed ]; then
-              echo "run $id: ended by itself"
-            else
-              echo "run $id: not cancelled: $err" >&2
-              failed=1
+              continue
             fi
+            # A run that is just ending refuses the cancel with a 409 before its status says completed: after a 409 the status is
+            # read every 5 seconds for about 30 seconds, after any other failure once.
+            reads=1
+            case "$err" in *"(HTTP 409)"*) reads=7 ;; esac
+            until [ "$(gh api "repos/$REPO/actions/runs/$id" --jq .status)" = completed ]; do
+              reads=$((reads - 1))
+              if [ "$reads" = 0 ]; then
+                echo "run $id: not cancelled: $err" >&2
+                failed=1
+                continue 2
+              fi
+              sleep 5
+            done
+            echo "run $id: ended by itself"
           done
           exit "$failed"

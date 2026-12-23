@@ -47,7 +47,8 @@ func TestQueueDraftRuns_workflow(t *testing.T) {
 }
 
 // ghRuns is a stand-in gh for the step: the listing answers two pages of runs (the second only with --paginate) through the step's
-// own --jq filter, a cancel is logged and fails for the ids in $CANCEL_FAILS, and a run's status is $STATUS_AFTER.
+// own --jq filter, a cancel is logged and fails for the ids in $CANCEL_FAILS with $CANCEL_ERR (a 409 unless set), and each read of a
+// run's status answers the next word of $STATUS_AFTER, the last word from then on.
 const ghRuns = `#!/bin/bash
 set -eu
 [ "$1" = api ] || exit 9
@@ -71,12 +72,24 @@ case "$method $path" in
   "POST repos/o/r/actions/runs/"*/cancel)
     id=${path#repos/o/r/actions/runs/}; id=${id%/cancel}
     echo "$id" >> "$DIR/cancels"
-    case " ${CANCEL_FAILS:-} " in *" $id "*) echo "HTTP 409 for $id" >&2; exit 1 ;; esac ;;
+    case " ${CANCEL_FAILS:-} " in *" $id "*)
+      echo "${CANCEL_ERR:-gh: Cannot cancel a workflow run that is not in progress. (HTTP 409)}" >&2
+      exit 1 ;;
+    esac ;;
   "GET repos/o/r/actions/runs/"*)
-    [ -n "${STATUS_AFTER:-}" ] || { echo "HTTP 500" >&2; exit 1; }
-    echo "{\"status\":\"$STATUS_AFTER\"}" | jq -r "$expr" ;;
+    echo "${path##*/}" >> "$DIR/reads"
+    read -ra states <<< "${STATUS_AFTER:-}"
+    [ "${#states[@]}" -gt 0 ] || { echo "HTTP 500" >&2; exit 1; }
+    n=$(wc -l < "$DIR/reads")
+    [ "$n" -le "${#states[@]}" ] || n=${#states[@]}
+    echo "{\"status\":\"${states[n-1]}\"}" | jq -r "$expr" ;;
   *) echo "unexpected call: $method $path" >&2; exit 1 ;;
 esac
+`
+
+// sleepLog is a stand-in sleep: it logs the seconds asked for and returns at once.
+const sleepLog = `#!/bin/bash
+echo "$*" >> "$DIR/sleeps"
 `
 
 func TestQueueDraftRuns_script(t *testing.T) {
@@ -98,23 +111,31 @@ func TestQueueDraftRuns_script(t *testing.T) {
 	}
 	page2 := []string{run(10, "in_progress", branch, "o/r")}
 	script := load(t, "queue-draft-runs.yml").Jobs["queue-draft-runs"].Steps[0].Run
+	const refused = "gh: Cannot cancel a workflow run that is not in progress. (HTTP 409)"
+	const forbidden = "gh: Resource not accessible by integration (HTTP 403)"
 	for _, c := range []struct {
 		name    string
 		env     []string
 		cancels string
 		ok      bool
 		out     string
+		reads   int // status reads after failed cancels
+		sleeps  int // waits of 5 seconds between them
 	}{
-		{"every unfinished run of the draft, and no other", nil, "1 2 3 4 10", true, "run 10: cancelled"},
-		{"a run that ended meanwhile is no error", []string{"CANCEL_FAILS=2", "STATUS_AFTER=completed"}, "1 2 3 4 10", true, "run 2: ended by itself"},
-		{"a refused cancel fails, after the others were tried", []string{"CANCEL_FAILS=2", "STATUS_AFTER=in_progress"}, "1 2 3 4 10", false, "run 2: not cancelled: HTTP 409 for 2"},
-		{"a refused cancel and an unreadable status fail", []string{"CANCEL_FAILS=10"}, "1 2 3 4 10", false, "run 10: not cancelled: HTTP 409 for 10"},
-		{"a failed listing fails", []string{"LIST_FAILS=1"}, "", false, "HTTP 502"},
+		{"every unfinished run of the draft, and no other", nil, "1 2 3 4 10", true, "run 10: cancelled", 0, 0},
+		{"a run that ended meanwhile is no error", []string{"CANCEL_FAILS=2", "STATUS_AFTER=completed"}, "1 2 3 4 10", true, "run 2: ended by itself", 1, 0},
+		{"a run still ending after a 409 is waited for", []string{"CANCEL_FAILS=2", "STATUS_AFTER=in_progress in_progress completed"}, "1 2 3 4 10", true, "run 2: ended by itself", 3, 2},
+		{"a run that completes at the last read is no error", []string{"CANCEL_FAILS=2", "STATUS_AFTER=in_progress in_progress in_progress in_progress in_progress in_progress completed"}, "1 2 3 4 10", true, "run 2: ended by itself", 7, 6},
+		{"a 409 that never completes fails, after the others were tried", []string{"CANCEL_FAILS=2", "STATUS_AFTER=in_progress"}, "1 2 3 4 10", false, "run 2: not cancelled: " + refused, 7, 6},
+		{"another refusal reads the status once", []string{"CANCEL_FAILS=2", "CANCEL_ERR=" + forbidden, "STATUS_AFTER=in_progress completed"}, "1 2 3 4 10", false, "run 2: not cancelled: " + forbidden, 1, 0},
+		{"a 409 and an unreadable status fail", []string{"CANCEL_FAILS=10"}, "1 2 3 4 10", false, "run 10: not cancelled: " + refused, 7, 6},
+		{"a failed listing fails", []string{"LIST_FAILS=1"}, "", false, "HTTP 502", 0, 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			dir := t.TempDir()
 			for name, body := range map[string]string{
 				"gh":         ghRuns,
+				"sleep":      sleepLog,
 				"page1.json": `{"workflow_runs":[` + strings.Join(page1, ",") + `]}`,
 				"page2.json": `{"workflow_runs":[` + strings.Join(page2, ",") + `]}`,
 			} {
@@ -132,6 +153,14 @@ func TestQueueDraftRuns_script(t *testing.T) {
 			got, _ := os.ReadFile(filepath.Join(dir, "cancels"))
 			if s := strings.Join(strings.Fields(string(got)), " "); s != c.cancels {
 				t.Errorf("cancelled %q, want %q", s, c.cancels)
+			}
+			reads, _ := os.ReadFile(filepath.Join(dir, "reads"))
+			if n := len(strings.Fields(string(reads))); n != c.reads {
+				t.Errorf("%d status reads, want %d", n, c.reads)
+			}
+			sleeps, _ := os.ReadFile(filepath.Join(dir, "sleeps"))
+			if got, want := string(sleeps), strings.Repeat("5\n", c.sleeps); got != want {
+				t.Errorf("sleeps %q, want %q", got, want)
 			}
 		})
 	}
