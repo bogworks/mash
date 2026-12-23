@@ -628,21 +628,28 @@ func (e *Endpoint) releaseOnQuit(h *held, batch []pending, queue <-chan pending)
 
 // dedupe drops signed mail already shown (acking it) or repeated within the batch. A delivery of a message still held
 // in the spool is never acked or shown (codex H1 on #21): no hook has shown it, so acking would break "acked only
-// once drained". It replaces the held handle, so the eventual ack and keep-alives use the newest delivery.
+// once drained". It replaces the held handle, so the eventual ack and keep-alives use the newest delivery. The same
+// goes for a second delivery of a message of this batch, which is on its way to be shown but has not been: when this
+// loop was held up for longer than the ack wait, both deliveries are gathered together.
 func (e *Endpoint) dedupe(batch []pending, seen *seenSet, h *held) []pending {
 	var show []pending
 	inBatch := newSeenSet(e.dupWindow())
+	at := map[spool.Ref]int{} // where in show each message is
 	for _, p := range batch {
 		if hp, ok := h.msgs[refOf(p.mail)]; ok {
 			hp.msg = p.msg
 			h.msgs[refOf(p.mail)] = hp
 			continue
 		}
+		if i, ok := at[refOf(p.mail)]; ok {
+			show[i].msg = p.msg
+			continue
+		}
 		if seen.dup(p) || inBatch.dup(p) {
 			if e.mayAck(p) {
 				// A copy at another sequence is recorded before it is acked, so a shell does not take it for mail kept. A
 				// redelivery of a sequence shown is not: that sequence was delivered.
-				if !seen.shownSeq(p) && !inBatch.shownSeq(p) && e.cfg.StateDir != "" {
+				if !seen.shownSeq(p) && e.cfg.StateDir != "" {
 					if err := e.recordDropped(p.mail.Seq); err != nil {
 						e.log.Printf("#%d: dropped duplicate not recorded, left unacknowledged: %v", p.mail.Seq, err)
 						e.waking.done(refOf(p.mail))
@@ -657,6 +664,7 @@ func (e *Endpoint) dedupe(batch []pending, seen *seenSet, h *held) []pending {
 			continue
 		}
 		inBatch.mark(p)
+		at[refOf(p.mail)] = len(show)
 		show = append(show, p)
 	}
 	return show
