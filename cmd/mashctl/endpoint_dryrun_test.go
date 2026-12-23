@@ -190,6 +190,9 @@ func TestEndpointReissueDryRunRefusesAsTheRealRunDoes(t *testing.T) {
 // The check whether a staged key is revoked needs the system credentials: when they cannot be read, create, reissue
 // and their dry runs say so.
 func TestStagedKeyUnreadableSystemCreds(t *testing.T) {
+	prev := checkServerSet
+	checkServerSet = checkServerSetLive // it needs the same credentials, and reissue asks it first
+	t.Cleanup(func() { checkServerSet = prev })
 	w := newConfWorld(t, true)
 	w.do("endpoint", "create", "acme.demo.bob")
 	env := func(k string) string { return w.a.env[k] }

@@ -208,6 +208,9 @@ func epReissue(in *epInput, env func(string) string, lookup config.Lookup, stder
 	}
 	if !run.noKey {
 		if err := checkServerSet(ctx, cfg, env, servers); err != nil {
+			if f := serverFailNote(err, "; nothing was changed"); f != nil {
+				return t, epResult{}, f
+			}
 			return t, epResult{}, cliframe.Failf("%v", err).WithHint("mashctl doctor")
 		}
 	}
