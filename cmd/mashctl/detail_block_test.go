@@ -64,7 +64,10 @@ func TestReissueSaysTheNextStep(t *testing.T) {
 // reissueNextOut is the line after a reissue with --out: nothing is installed here, so the step is on the machine
 // that uses the endpoint, and a plain mash join is refused there as already installed.
 func reissueNextOut(addr, file string) string {
-	return cliframe.Fold("The old credentials no longer work. Run mash join "+file+" --replace on the machine that uses "+addr+" and restart its sessions.") + "\n"
+	// the quoted file is one word to the fold, also when the temporary folder has a space in its name
+	word := strings.ReplaceAll(shellQuote(file), " ", "\ue000")
+	line := cliframe.Fold("The old credentials no longer work. Run mash join " + word + " --replace on the machine that uses " + addr + " and restart its sessions.")
+	return strings.ReplaceAll(line, "\ue000", " ") + "\n"
 }
 
 // With --out the next step is mash join FILE --replace on the other machine, and a fold never leaves a full stop on

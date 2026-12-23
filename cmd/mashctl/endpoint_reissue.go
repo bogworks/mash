@@ -456,13 +456,13 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		rotating = !staged
 		if staged {
 			// An earlier run moved the directory to the staged key. A reissue cancelled the old key first; a stopped
-			// create leaves the same files and cancelled nothing. The key's issue record tells them apart, and is read
-			// here because this run records the key again, as a rotation.
-			rec, found, err := r.adm.IssuedByKey(r.ctx, stagedPub)
+			// create leaves the same files and cancelled nothing. The key's first issue record tells them apart: a later
+			// run of either kind, or a renewal, records the same key again.
+			rec, found, err := r.adm.FirstIssuedByKey(r.ctx, stagedPub)
 			if err != nil {
 				return "", 0, &epFail{code: "server", detail: admin.RewordUnavailable(err.Error())}
 			}
-			*r.restored = !found || rec.EffectivePurpose() != store.PurposeRotation
+			*r.restored = !found || rec.Purpose != store.PurposeRotation
 		}
 	} else {
 		// A run that held the lock before this one may have written the file: check again under the lock, before the
