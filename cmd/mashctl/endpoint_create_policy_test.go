@@ -314,7 +314,6 @@ func TestDryRunUnderPolicyRefusesAsTheRealRunDoes(t *testing.T) {
 		}},
 		{"reissue, first apply pending", "reissue", func(_ *testing.T, s *showEnv) { s.state(0, 1, policyapply.StatePartial) }},
 		{"reissue, bucket unset", "reissue", func(_ *testing.T, s *showEnv) { delete(s.env, policyapply.PolicyBucketEnv) }},
-		{"reissue, policy in force", "reissue", func(*testing.T, *showEnv) {}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newShowEnv(t, true)
@@ -354,6 +353,8 @@ func TestCreateUnderPolicyStops(t *testing.T) {
 			[]string{"error: ", ": written to 1 of 2 servers; no credential issued, so it cannot connect yet", "\n  tls://nats1:4222  written\n",
 				"\n  tls://nats2:4222  write failed: timed out after 10s\n", "\n  its key takes room on nats1 until the create is finished or deleted\n",
 				"\nhint: when nats2 answers, finish it: mashctl endpoint create "}, true},
+		{"partial write, two servers missed", &policyapply.PartialWriteError{Took: []string{"nats1"}, NotTook: map[string]string{"nats2": "timed out", "nats3": "refused"}},
+			[]string{"\nhint: when nats2, nats3 answer, finish it: mashctl endpoint create "}, true},
 		{"no policy file kept", policyapply.ErrNoReceivedInForce,
 			[]string{"not applied: ", "the policy file in force is not kept; nothing was changed", "hint: apply the policy file again: mashctl policy apply FILE"}, false},
 		{"generation moved", &engine.CreateMovedError{Expected: 3, Now: 4},
@@ -457,39 +458,6 @@ func TestCreateWithSwitchOffIsUnchanged(t *testing.T) {
 	}
 	if uc := joinUserClaims(t, join); uc.HasEmptyPermissions() || len(uc.Pub.Allow) == 0 {
 		t.Errorf("the legacy credential carries its permissions: empty permissions %v, pub %v", uc.HasEmptyPermissions(), uc.Pub.Allow)
-	}
-}
-
-func TestReissueUnderPolicyIsRefused(t *testing.T) {
-	s := newShowEnv(t, true)
-	s.state(3, 0, policyapply.StateApplied)
-	useFakeCreate(t, s)
-	calls := fakeRevoke(t, nil)
-	out := t.TempDir()
-	oldPub, oldFile, _ := epKey(t, out, "old")
-	a := ad("rei")
-	if _, se, code := s.run("endpoint", "create", a.String(), "--out", filepath.Join(out, "old.join"), "--public-key", oldFile); code != 0 {
-		t.Fatalf("create: %q", se)
-	}
-	newPub, newFile, _ := epKey(t, out, "new")
-	newJoin := filepath.Join(out, "new.join")
-	_, se, code := s.run("endpoint", "reissue", a.String(), "--out", newJoin, "--public-key", newFile)
-	if code != 1 || se != "error: reissue under a policy is not built yet\n" {
-		t.Fatalf("exit %d, stderr %q", code, se)
-	}
-	if len(*calls) != 0 {
-		t.Errorf("a key was revoked: %v", *calls)
-	}
-	if _, found, _ := s.adminOf().IssuedByKey(context.Background(), newPub); found {
-		t.Error("an issue record of the new key")
-	}
-	if rec, found, err := s.adminOf().IssuedByKey(context.Background(), oldPub); err != nil || !found || rec.RevokedAt != "" {
-		t.Errorf("old record: found %v, err %v", found, err)
-	}
-	for _, f := range []string{newJoin, newJoin + ".pending"} {
-		if _, err := os.Lstat(f); err == nil {
-			t.Errorf("%s was left behind", f)
-		}
 	}
 }
 

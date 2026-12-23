@@ -11,9 +11,13 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	madmin "github.com/bogworks/mash/internal/admin"
+	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/features"
+	"github.com/bogworks/mash/internal/listset"
+	"github.com/bogworks/mash/internal/policy/engine"
 	"github.com/bogworks/mash/internal/policyapply"
+	"github.com/bogworks/mash/internal/sap"
 )
 
 // policyGenerationInForce returns the generation of the policy in force for the configured owner, over the open admin
@@ -81,24 +85,68 @@ func policyLedgerOf(ctx context.Context, cfg config.Config, env func(string) str
 	return ledger, nil
 }
 
-// policyHoldDelete takes the policy lock for a delete, with or without a policy in force, so that no apply lists the
-// directory or pushes between the revocation and the removal of the record. With no policy ledger there is nothing to
-// hold. Lock order: this one, then the name's lock, then the key directory lock.
-func policyHoldDelete(ctx context.Context, cfg config.Config, env func(string) string, adm *madmin.Admin) (release func(), err error) {
+// policyHoldDelete takes the policy lock for a delete under a policy, or for one finishing a killed delete (gen 0, no
+// record), so that no apply lists the directory or pushes between the revocation and the removal of the record. A
+// delete of a recorded endpoint that read no policy takes it with policyHoldNone instead.
+// With a generation in force (gen above 0) the lock is that of the engine that writes the account, and under runs the
+// removal on it (REQ-010); else under is nil. With no policy ledger there is nothing to hold. Lock order: this one,
+// then the name's lock, then the key directory lock.
+func policyHoldDelete(ctx context.Context, cfg config.Config, env func(string) string, adm *madmin.Admin, gen int) (under policyRemoval, release func(), err error) {
+	if gen > 0 {
+		eng, err := policyDeleteConnect(ctx, cfg)
+		if err != nil {
+			return nil, nil, err
+		}
+		unlock, err := eng.LockPolicy(ctx)
+		if err != nil {
+			eng.Close()
+			return nil, nil, fmt.Errorf("take the policy lock: %w", err)
+		}
+		under = func(ctx context.Context, addr sap.Address, again string, deprovision func(retirePush) error) (*policyDeleted, error, error) {
+			return policyDeleteRun(ctx, eng, addr, gen, again, deprovision)
+		}
+		return under, func() { unlock(); eng.Close() }, nil
+	}
 	ledger, err := policyLedgerOf(ctx, cfg, env, adm)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if ledger == nil {
-		return func() {}, nil
+		return nil, func() {}, nil
 	}
 	if release, err = ledger.Lock(ctx); err != nil {
-		return nil, fmt.Errorf("take the policy lock: %w", err)
+		return nil, nil, fmt.Errorf("take the policy lock: %w", err)
 	}
-	return release, nil
+	return nil, release, nil
 }
 
-// policyHoldNone takes the policy lock for a create that read no policy in force, and reads again under it: no apply
+// policyDeleteStill reads the policy again under the lock of policyHoldDelete: nil when generation gen is still in force
+// with none pending, else the delete's stop, worded as that of the account write.
+func policyDeleteStill(ctx context.Context, cfg config.Config, env func(string) string, adm *madmin.Admin, addr sap.Address, gen int, again string) error {
+	now, pending := 0, uint64(0)
+	ledger, err := policyLedgerOf(ctx, cfg, env, adm)
+	if err == nil && ledger != nil {
+		var rec listset.Record
+		if rec, err = ledger.InForce(); err == nil {
+			now = int(rec.Generation)
+			pend, ok, perr := ledger.Pending()
+			if err = perr; ok && pend.Generation > rec.Generation {
+				pending = pend.Generation
+			}
+		}
+	}
+	switch {
+	case err != nil:
+		return cliframe.Failf("%s: cannot read the policy in force: %s; nothing was changed", addr, madmin.RewordUnavailable(config.Clean(err.Error()))).WithWrap().WithHint(again + " --yes")
+	case now != gen:
+		return policyDeleteError(addr, &engine.CreateMovedError{Expected: uint64(gen), Now: uint64(now)}, again)
+	case pending != 0:
+		return policyDeleteError(addr, &engine.CreatePendingError{Generation: pending}, again)
+	}
+	return nil
+}
+
+// policyHoldNone takes the policy lock for a command that read no policy in force, and reads again under it: no apply
 // pushes or commits until release is called. It is errPolicyAppeared when a generation is in force by now, and a
 // *policyPendingError when one is pending. With no policy ledger there is nothing to hold.
 func policyHoldNone(ctx context.Context, cfg config.Config, env func(string) string, adm *madmin.Admin) (release func(), err error) {

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/bogworks/mash/internal/apply"
 	"github.com/bogworks/mash/internal/listset"
@@ -128,6 +129,129 @@ func WriteEndpoint(ctx context.Context, in WriteEndpointInput) (EndpointWritten,
 	if err != nil {
 		return EndpointWritten{}, err
 	}
+	return writeAccount(ctx, writeAccountInput{
+		Cluster: in.Cluster, Issuer: in.Issuer, Subject: in.Endpoint.Sender, Owner: in.Owner, Account: in.Account,
+		Trust: in.Trust, Limits: in.Limits, Servers: in.Servers, BeforePush: in.BeforePush, BeforeCompare: in.BeforeCompare,
+	}, tok, done)
+}
+
+// EndpointRemover builds the account record of an endpoint delete (policyserve.Issuer). It is also the BaseReader of
+// the record it built from, and optionally a ChangeNamer.
+type EndpointRemover interface {
+	BaseReader
+	// RemoveEndpoint returns the signed account record: the agreed one without the user's scoped key (the endpoint
+	// sender's), everything else unchanged. done is true, with tok the agreed record's token, when the agreed record
+	// already lacks that key: nothing is signed.
+	RemoveEndpoint(ctx context.Context, sender, user string, at time.Time) (tok string, done bool, err error)
+}
+
+// DeleteEndpointInput is what DeleteEndpoint needs: the fields of WriteEndpointInput, with the endpoint named by its
+// Sender and User and the time At of the removal in place of a template.
+type DeleteEndpointInput struct {
+	Cluster Cluster
+	Issuer  EndpointRemover
+	// Sender and User are the endpoint's address and its user key; At is the time of the removal.
+	Sender, User string
+	At           time.Time
+	// Owner and Account are the owner the account belongs to and the account's public key.
+	Owner, Account string
+	Trust          apply.Trust
+	// Limits are the account JWT limits of the servers (listset.CheckSignedAccountWrite).
+	Limits []listset.ServerLimits
+	// Servers is the declared server count (0 none given).
+	Servers int
+	// CheckBase, BeforePush and BeforeCompare are as in WriteEndpointInput.
+	CheckBase     func(base string) error
+	BeforePush    func(tok string) error
+	BeforeCompare func(ctx context.Context) error
+}
+
+// DeleteEndpoint writes the account record of an endpoint delete exactly as WriteEndpoint writes that of a create:
+// size check, local check, compare with the record it was built from, push to every server, proof on every server. A
+// rerun (the agreed record already lacks the key) pushes nothing and proves the agreed record on every server.
+func DeleteEndpoint(ctx context.Context, in DeleteEndpointInput) (EndpointWritten, error) {
+	tok, done, err := in.Issuer.RemoveEndpoint(ctx, in.Sender, in.User, in.At)
+	// Checked as in WriteEndpoint, also when RemoveEndpoint refused the record it read.
+	if base := in.Issuer.SignedFrom(); in.CheckBase != nil && (err == nil || base != "") {
+		if cerr := in.CheckBase(base); cerr != nil {
+			return EndpointWritten{}, cerr
+		}
+	}
+	if err != nil {
+		return EndpointWritten{}, err
+	}
+	return writeAccount(ctx, writeAccountInput{
+		Cluster: in.Cluster, Issuer: in.Issuer, Subject: in.Sender, Owner: in.Owner, Account: in.Account,
+		Trust: in.Trust, Limits: in.Limits, Servers: in.Servers, BeforePush: in.BeforePush, BeforeCompare: in.BeforeCompare,
+	}, tok, done)
+}
+
+// UserRevoker builds the account record that revokes a user key (policyserve.Issuer). It is also the BaseReader of
+// the record it built from, and optionally a ChangeNamer.
+type UserRevoker interface {
+	BaseReader
+	// RevokeUser returns the signed account record that revokes the user's key (the endpoint sender's), everything
+	// else unchanged. done is true, with tok the agreed record's token, when the agreed record already revokes it at
+	// or after at: nothing is signed. An older revocation (a migrated key carries one) is raised to at and pushed.
+	RevokeUser(ctx context.Context, sender, user string, at time.Time) (tok string, done bool, err error)
+}
+
+// RevokeUserInput is what RevokeEndpointUser needs: the fields of DeleteEndpointInput, with a UserRevoker.
+type RevokeUserInput struct {
+	Cluster Cluster
+	Issuer  UserRevoker
+	// Sender and User are the endpoint's address and its user key; At is the time of the revocation.
+	Sender, User string
+	At           time.Time
+	// Owner and Account are the owner the account belongs to and the account's public key.
+	Owner, Account string
+	Trust          apply.Trust
+	// Limits are the account JWT limits of the servers (listset.CheckSignedAccountWrite).
+	Limits []listset.ServerLimits
+	// Servers is the declared server count (0 none given).
+	Servers int
+	// CheckBase, BeforePush and BeforeCompare are as in WriteEndpointInput.
+	CheckBase     func(base string) error
+	BeforePush    func(tok string) error
+	BeforeCompare func(ctx context.Context) error
+}
+
+// RevokeEndpointUser writes the account record that revokes an endpoint's user key exactly as DeleteEndpoint writes
+// that of a delete: size check, local check, compare with the record it was built from, push to every server, proof
+// on every server. A rerun (the agreed record already revokes the key) pushes nothing and proves the agreed record on
+// every server.
+func RevokeEndpointUser(ctx context.Context, in RevokeUserInput) (EndpointWritten, error) {
+	tok, done, err := in.Issuer.RevokeUser(ctx, in.Sender, in.User, in.At)
+	// Checked as in WriteEndpoint, also when RevokeUser refused the record it read.
+	if base := in.Issuer.SignedFrom(); in.CheckBase != nil && (err == nil || base != "") {
+		if cerr := in.CheckBase(base); cerr != nil {
+			return EndpointWritten{}, cerr
+		}
+	}
+	if err != nil {
+		return EndpointWritten{}, err
+	}
+	return writeAccount(ctx, writeAccountInput{
+		Cluster: in.Cluster, Issuer: in.Issuer, Subject: in.Sender, Owner: in.Owner, Account: in.Account,
+		Trust: in.Trust, Limits: in.Limits, Servers: in.Servers, BeforePush: in.BeforePush, BeforeCompare: in.BeforeCompare,
+	}, tok, done)
+}
+
+// writeAccountInput is what writeAccount needs, the part the create and the delete share.
+type writeAccountInput struct {
+	Cluster        Cluster
+	Issuer         BaseReader
+	Subject        string
+	Owner, Account string
+	Trust          apply.Trust
+	Limits         []listset.ServerLimits
+	Servers        int
+	BeforePush     func(tok string) error
+	BeforeCompare  func(ctx context.Context) error
+}
+
+// writeAccount runs what follows the signing of an endpoint create or delete (see WriteEndpoint).
+func writeAccount(ctx context.Context, in writeAccountInput, tok string, done bool) (EndpointWritten, error) {
 	if done {
 		// A rerun: the servers that loaded the account agree on a record that carries the key. That is not the proof:
 		// a server that has not loaded the account may still store the old record. The agreed token is proved on every
@@ -152,7 +276,7 @@ func WriteEndpoint(ctx context.Context, in WriteEndpointInput) (EndpointWritten,
 	// The size is checked before anything decodes the token: the decoder refuses one over its own cap.
 	keys, revs := accountCounts(tok)
 	if ps := listset.CheckSignedAccountWrite(in.Owner, tok, keys, revs, in.Limits); len(ps) > 0 {
-		return EndpointWritten{}, &EndpointSizeError{Owner: in.Owner, Subject: in.Endpoint.Sender, Bytes: len(tok), Problems: ps}
+		return EndpointWritten{}, &EndpointSizeError{Owner: in.Owner, Subject: in.Subject, Bytes: len(tok), Problems: ps}
 	}
 	if in.BeforePush != nil {
 		if err := in.BeforePush(tok); err != nil {

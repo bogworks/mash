@@ -83,7 +83,8 @@ const (
 const (
 	// IssuedTagRenew marks a credential of `mashctl endpoint renew`.
 	IssuedTagRenew = "renew"
-	// IssuedTagResigned marks a credential signed again by scripts/policymigrate.
+	// IssuedTagResigned marks a credential signed again by scripts/policymigrate. A key issued before a policy that
+	// carries it is bound by that policy (REQ-010); the credential itself carries no tag.
 	IssuedTagResigned = "resigned"
 )
 

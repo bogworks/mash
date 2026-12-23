@@ -8,8 +8,10 @@
 #                         (needs go and network access; do this on a build host, then copy BINDIR to mash-a)
 #   run.sh run            copy the binaries in $E2E_BIN into a new folder in $E2E_WORK, run the tests with those copies and
 #                         write the receipt, which names their digests: the eight of the addendum, and
-#                         the extra TestExtraApplyKilledMidRun, TestE2EApplyStaleListing and TestE2ECreateUnderPolicy (create under a policy, AT-003;
-#                         E2E_CREATE_450=1 also grows the account to 450 endpoints)
+#                         the extra TestExtraApplyKilledMidRun, TestE2EApplyStaleListing, TestE2ECreateUnderPolicy (create under a policy, AT-003;
+#                         E2E_CREATE_450=1 also grows the account to 450 endpoints),
+#                         TestE2EDeleteUnderPolicy (delete under a policy, AT-020 and the delete half of AT-003) and
+#                         TestE2EReissueUnderPolicy (reissue under a policy, the last sentence of AT-018 and AT-012)
 #   run.sh all            build into $E2E_BIN, then run (one host, for container runs)
 #
 # Settings (environment; every one has a default; a relative path is taken from the folder run.sh is started in):
@@ -31,6 +33,7 @@
 #   E2E_OLD_VERSION    the version the released build reports in `mash version` (default v0.6.4); the old build must
 #                      report it and the build under test must not
 #   E2E_RUN            a go test -run pattern, to run some tests only (default: all); one with both '|' and '/' is refused
+#   E2E_TIMEOUT        the time limit of the tests, a go test -timeout value (default 40m, and 4h with E2E_CREATE_450=1)
 #   E2E_COMMIT         the commit under test (default: git rev-parse HEAD of this tree)
 #
 # On the VMs (the Debian nats-server.service on 4222 is left alone; the setup script picks a free port):
@@ -134,6 +137,7 @@ run() {
 	# the 450 endpoints of E2E_CREATE_450 take most of an hour more
 	local limit=40m
 	if [ "${E2E_CREATE_450:-}" = 1 ]; then limit=4h; fi
+	limit=${E2E_TIMEOUT:-$limit}
 	# the run hashes and executes its own copies, in a new folder, so a rebuild of $bin meanwhile changes nothing. A prebuilt
 	# test binary in $bin is used; else one is compiled into the new folder, so that a later run never picks up a stale one.
 	local copies n
