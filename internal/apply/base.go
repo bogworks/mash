@@ -189,8 +189,10 @@ func lookupBase(ctx context.Context, r Resolver, acct string, trust Trust, expec
 		return baseJWT{}, fmt.Errorf("%s: %w", what, err)
 	}
 	storedShort := ""
-	if expect > 0 && len(toks) < expect {
-		storedShort = fmt.Sprintf("only %d of %d servers answered the account lookup", len(toks), expect)
+	// A server that joined after the count was taken answers the applied request: its stored copy is expected too
+	// (#2906).
+	if want := max(expect, len(applied)); expect > 0 && len(toks) < want {
+		storedShort = fmt.Sprintf("only %d of %d servers answered the account lookup", len(toks), want)
 	}
 	// Only a stored copy that passes the local check can be a base. One that is not newer than the applied base cannot
 	// change it and is left out.

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nats-io/jwt/v2"
+	"github.com/nats-io/nkeys"
 
 	"github.com/bogworks/mash/internal/config"
 )
@@ -258,7 +259,7 @@ func revocationTimes(copies []*jwt.AccountClaims, pub string) KeyRevocationTimes
 	var out KeyRevocationTimes
 	named := 0
 	for _, c := range copies {
-		if _, own := c.Revocations[pub]; own {
+		if _, own := c.Revocations[revocationKey(pub)]; own {
 			out.Own = true
 		}
 		t, ok := revocationOf(c, pub)
@@ -282,10 +283,19 @@ func revocationTimes(copies []*jwt.AccountClaims, pub string) KeyRevocationTimes
 	return out
 }
 
+// revocationKey is the key a revocation list holds pub under: the library's canonical ID, which is the public key itself
+// except for a post-quantum key.
+func revocationKey(pub string) string {
+	if id, err := nkeys.IDFromPublicKey(pub); err == nil {
+		return id
+	}
+	return pub
+}
+
 // revocationOf is the time c revokes the user key pub at: the later of the key's own entry and the account-wide one.
 // false when c has neither.
 func revocationOf(c *jwt.AccountClaims, pub string) (int64, bool) {
-	t, ok := c.Revocations[pub]
+	t, ok := c.Revocations[revocationKey(pub)]
 	if all, has := c.Revocations[jwt.All]; has && (!ok || all > t) {
 		return all, true
 	}

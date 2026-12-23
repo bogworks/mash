@@ -447,10 +447,12 @@ func TestRevokeUsersBadAtRefusedBeforeAnyPush(t *testing.T) {
 	}
 }
 
-// rereadFake answers the first stored-copy lookup with first and every later one with then.
+// rereadFake answers the first stored-copy lookup with first and every later one with then; with after set, only the
+// second with then and those past it with after.
 type rereadFake struct {
 	*fake
 	first, then []string
+	after       []string
 	reads       int
 }
 
@@ -459,7 +461,25 @@ func (r *rereadFake) LookupAll(context.Context, string, int) ([]string, error) {
 	if r.reads == 1 {
 		return r.first, nil
 	}
+	if r.reads > 2 && r.after != nil {
+		return r.after, nil
+	}
 	return r.then, nil
+}
+
+// The library lists a post-quantum user key under its ID, so it is looked up there.
+func TestRevocationOfAPostQuantumKey(t *testing.T) {
+	kp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgMLDSA44)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, _ := kp.PublicKey()
+	c := &jwt.AccountClaims{}
+	c.Revocations = jwt.RevocationList{}
+	c.Revocations.Revoke(pub, revokeAt)
+	if got, ok := revocationOf(c, pub); !ok || got != revokeAt.Unix() {
+		t.Fatalf("got %d, %v", got, ok)
+	}
 }
 
 // A push is written from the newest copy, so a later revocation that only another copy holds would be lost: with a time
@@ -571,6 +591,7 @@ func TestRevokeUsersCarriesRevocationsOfOtherCopies(t *testing.T) {
 		account bool // the copy is for another account
 		already bool // the key asked for is revoked already in the base
 		theirs  bool // the other copy revokes the key asked for too: it is not revoked already
+		raised  bool // the base revokes it already and the other copy later: it is raised, not revoked already
 	}{
 		{name: "older stored copy", where: "stored"},
 		{name: "older applied record", where: "applied"},
@@ -580,6 +601,7 @@ func TestRevokeUsersCarriesRevocationsOfOtherCopies(t *testing.T) {
 		{name: "gone at the second try", where: "gone"},
 		{name: "only the other copy revokes the key asked for", where: "stored", theirs: true},
 		{name: "another account", where: "stored", foreign: true, account: true},
+		{name: "the other copy raises the revoked key", where: "stored", already: true, raised: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			ks, op, acct := baseEnv(t)
@@ -609,6 +631,9 @@ func TestRevokeUsersCarriesRevocationsOfOtherCopies(t *testing.T) {
 			if c.theirs {
 				revoking.Revocations.Revoke(u, revokeAt)
 			}
+			if c.raised {
+				revoking.Revocations.Revoke(u, revokeAt.Add(time.Hour))
+			}
 			other := tokenAt(t, signer, revoking, 1000)
 			base := jwt.NewAccountClaims(acct)
 			if c.already {
@@ -631,13 +656,17 @@ func TestRevokeUsersCarriesRevocationsOfOtherCopies(t *testing.T) {
 				newer := tokenAt(t, op, moved, 3000)
 				r = &rereadFake{fake: fk, first: []string{plain, other}, then: []string{newer, newer}}
 			case "reread":
-				r = &rereadFake{fake: fk, first: []string{plain, plain}, then: []string{plain, other}}
+				r = &rereadFake{fake: fk, first: []string{plain, plain}, then: []string{plain, other}, after: []string{plain, plain}}
 			}
 			p := RevokeParams{Keys: ks, Resolver: r, Servers: 2, VerifyTries: 1, VerifyWait: 1, Now: func() time.Time { return revokeAt }}
 			// The fake acknowledges nothing: the push happens and is not confirmed.
 			res, err := RevokeUsers(context.Background(), p, []string{u})
-			if (len(res.Already) == 1) != c.already || (len(res.Revoked) == 1) == c.already {
-				t.Fatalf("revoked %v, already %v", res.Revoked, res.Already)
+			already, mine := c.already && !c.raised, revokeAt.Unix()
+			if c.raised {
+				mine = revokeAt.Add(time.Hour).Unix()
+			}
+			if (len(res.Already) == 1) != already || (len(res.Revoked) == 1) == already || (len(res.Raised) == 1) != c.raised {
+				t.Fatalf("revoked %v, already %v, raised %v", res.Revoked, res.Already, res.Raised)
 			}
 			if !errors.Is(err, ErrNotConfirmed) || fk.pushes != 1 {
 				t.Fatalf("got %v, %d pushes", err, fk.pushes)
@@ -650,7 +679,7 @@ func TestRevokeUsersCarriesRevocationsOfOtherCopies(t *testing.T) {
 			if c.account {
 				want = 0
 			}
-			if got.Revocations[lost] != want || got.Revocations[u] != revokeAt.Unix() || got.Name == "other" || (c.where == "gone" && got.Name != "moved") {
+			if got.Revocations[lost] != want || got.Revocations[u] != mine || got.Name == "other" || (c.where == "gone" && got.Name != "moved") {
 				t.Fatalf("revocations %v, name %q", got.Revocations, got.Name)
 			}
 		})
