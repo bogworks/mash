@@ -263,6 +263,26 @@ func TestLookupBaseRefusesPartialRepliesWithError(t *testing.T) {
 	}
 }
 
+// A server that joined after the server count answers the applied request: its stored copy is expected too (#2906).
+func TestLookupBaseExpectsACopyOfEveryServerThatApplies(t *testing.T) {
+	ks, op, acct := baseEnv(t)
+	trust, err := LoadTrust(ks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok := tokenAt(t, op, jwt.NewAccountClaims(acct), 1000)
+	_, fk := setup(t)
+	fk.token, fk.all = tok, []string{tok, tok}
+	fk.applied = map[string]Applied{"s1": {Name: "s1", JWT: tok}, "s2": {Name: "s2", JWT: tok}, "s3": {Name: "s3", JWT: tok}}
+	b, err := lookupBase(context.Background(), fk, acct, trust, 2, nil, "read")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "only 2 of 3 servers answered the account lookup"; b.short != want {
+		t.Fatalf("short %q, want %q", b.short, want)
+	}
+}
+
 // A server that does not answer gives fewer replies and no error: that is a shortfall, not a refusal.
 func TestLookupBaseSilentServerIsOnlyAShortfall(t *testing.T) {
 	ks, op, acct := baseEnv(t)
