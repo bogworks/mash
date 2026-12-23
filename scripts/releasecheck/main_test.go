@@ -674,7 +674,7 @@ func TestAssets_theTagMustBeAnnotatedAndSignedByATrustedKey(t *testing.T) {
 		"signed by a key nobody trusts": func(f *fixture) {
 			other := t.TempDir()
 			if out, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", filepath.Join(other, "k")).CombinedOutput(); err != nil {
-				t.Skipf("%v %s", err, out)
+				noKeygen(t, err, out)
 			}
 			gitT(t, f.repo, "config", "user.signingkey", filepath.Join(other, "k.pub"))
 			retag(t, f, "-s", "v0.1.0", "-m", "release", f.x)
@@ -697,7 +697,7 @@ func TestAssets_theMachinesTrustedKeysDoNotCount(t *testing.T) {
 	setAssets(t, f, nil)
 	other := t.TempDir()
 	if out, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", filepath.Join(other, "k")).CombinedOutput(); err != nil {
-		t.Skipf("%v %s", err, out)
+		noKeygen(t, err, out)
 	}
 	pub, _ := os.ReadFile(filepath.Join(other, "k.pub"))
 	write(t, other, "signers", "x@x "+strings.TrimSpace(string(pub))+"\n")
