@@ -72,6 +72,7 @@ type deleteJSON struct {
 	Deleted         bool   `json:"deleted"`
 	MessagesDeleted uint64 `json:"messages_deleted"`
 	DryRun          bool   `json:"dry_run"` // false unless --dry-run
+	CancelledAgain  int    `json:"cancelled_again,omitempty"`
 }
 
 // deleteDetailJSON is the JSON of a delete with --detail: the proof arrays are here and only here, as in the text.
@@ -122,14 +123,20 @@ func runEndpointDelete(args []string, g cliframe.Global, env func(string) string
 	name := in.addr.String()
 	if res.planned {
 		if in.json {
-			writeJSON(stdout, deleteJSON{Address: name, Deleted: true, MessagesDeleted: res.messages, DryRun: true})
+			writeJSON(stdout, deleteJSON{Address: name, Deleted: true, MessagesDeleted: res.messages, DryRun: true, CancelledAgain: res.cancelledAgain})
+			return 0
+		}
+		if res.cancelledAgain > 0 {
+			fmt.Fprintln(stdout, res.againLine("Would cancel", name, "accepts"))
+		}
+		if res.cancelOnly {
 			return 0
 		}
 		fmt.Fprintln(stdout, headNameBody("Would delete endpoint", name, dryRunInbox(res)))
 		return 0
 	}
 	if in.json {
-		d := deleteJSON{Address: name, Deleted: true, MessagesDeleted: res.messages}
+		d := deleteJSON{Address: name, Deleted: true, MessagesDeleted: res.messages, CancelledAgain: res.cancelledAgain}
 		if g.Detail {
 			writeJSON(stdout, deleteDetailJSON{deleteJSON: d, ProvedByApplied: res.proof.Applied, ProvedByStored: res.proof.Stored})
 		} else {
@@ -137,7 +144,12 @@ func runEndpointDelete(args []string, g cliframe.Global, env func(string) string
 		}
 		return 0
 	}
-	fmt.Fprintln(stdout, headName("Deleted endpoint", name))
+	if res.cancelledAgain > 0 {
+		fmt.Fprintln(stdout, res.againLine("Cancelled", name, "accepted"))
+	}
+	if !res.cancelOnly {
+		fmt.Fprintln(stdout, headName("Deleted endpoint", name))
+	}
 	if g.Detail {
 		if len(res.proof.Applied) > 0 {
 			fmt.Fprint(stdout, proofLine("proved by applied record", res.proof.Applied))
@@ -150,6 +162,17 @@ func runEndpointDelete(args []string, g cliframe.Global, env func(string) string
 		fmt.Fprint(stdout, keptMarkerLine(res.renamedTo))
 	}
 	return 0
+}
+
+// againLine says which keys of name were, or would be, cancelled again: the earlier keys of an endpoint that still had
+// its record, all the keys of a deleted one.
+func (res retireResult) againLine(verb, name, accept string) string {
+	n := res.cancelledAgain
+	what := plural(n, "the key", "the keys")
+	if res.hadRecord {
+		what = plural(n, "an earlier key", "earlier keys")
+	}
+	return cliframe.Fold(fmt.Sprintf("%s %s of %s again: a server still %s %s", verb, what, name, accept, plural(n, "it", "them")))
 }
 
 // keptMarkerLine says where the deleted-marker was kept. On one line when it

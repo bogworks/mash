@@ -12,8 +12,8 @@ import (
 var checkServerSet = checkServerSetLive
 
 func checkServerSetLive(ctx context.Context, cfg config.Config, env func(string) string, servers int) error {
-	_, err := readAccount(ctx, cfg, env, servers, func(ctx context.Context, p apply.RevokeParams) (bool, error) {
-		return apply.KeyRevoked(ctx, p, "")
+	_, err := readAccountOf(ctx, cfg, env, servers, func(ctx context.Context, p apply.RevokeParams) (struct{}, error) {
+		return struct{}{}, apply.CheckServerSet(ctx, p)
 	})
 	return err
 }

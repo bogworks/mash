@@ -27,6 +27,9 @@ import (
 	"github.com/bogworks/mash/internal/testenv"
 )
 
+// realKeyRevokedAt is the read of one key that no test has replaced.
+var realKeyRevokedAt = keyRevokedAt
+
 // testenvOwnerAddr is the address of the endpoint inst in group of the test's owner.
 func testenvOwnerAddr(group, inst string) string { return testenv.Owner + "." + group + "." + inst }
 
@@ -252,6 +255,9 @@ func TestCreateUnderPolicyWithoutOperatorKeyStops(t *testing.T) {
 			prev := policyCreateConnect
 			policyCreateConnect = func(context.Context, config.Config) (createEngine, error) { return fake, nil }
 			t.Cleanup(func() { policyCreateConnect = prev })
+			read := keyRevokedAt
+			keyRevokedAt = realKeyRevokedAt
+			t.Cleanup(func() { keyRevokedAt = read })
 			out := t.TempDir()
 			pub, file, _ := epKey(t, out, "k")
 			join := filepath.Join(out, "k.join")

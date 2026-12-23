@@ -261,6 +261,61 @@ func TestCreateWithNoPolicyHoldsThePolicyLock(t *testing.T) {
 	}
 }
 
+// deletedWithALostKey is a deleted endpoint o.g.a whose key a server accepts again.
+func deletedWithALostKey(t *testing.T) *showEnv {
+	t.Helper()
+	s := newShowEnv(t, true)
+	s.seed(ad("a"))
+	s.writeConfig(`{"system_creds":"/x/sys.creds"}`)
+	lockingRevoke(t, s.fleetEnv)
+	if so, se, code := s.run("endpoint", "delete", "o.g.a", "--yes"); code != 0 {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, so, se)
+	}
+	fakeRevocations(t, onOneServerOnly)
+	return s
+}
+
+// A delete run again cancels a lost key under the policy lock.
+func TestEndpointDeleteAgainHoldsThePolicyLock(t *testing.T) {
+	s := deletedWithALostKey(t)
+	revoke := revokeUsers // lockingRevoke's cleanup restores the original
+	ran, free := false, false
+	revokeUsers = func(ctx context.Context, cfg config.Config, env func(string) string, n int, users []string, w io.Writer, at func() time.Time) (int, error) {
+		ran = true
+		lctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		defer cancel()
+		if unlock, err := s.ledger.Lock(lctx); err == nil {
+			free = true
+			unlock()
+		}
+		return revoke(ctx, cfg, env, n, users, w, at)
+	}
+	so, se, code := s.run("endpoint", "delete", "o.g.a")
+	if code != 0 || !ran || !strings.HasPrefix(so, "Cancelled the key of o.g.a again") {
+		t.Fatalf("exit %d, ran %v, stdout %q, stderr %q", code, ran, so, se)
+	}
+	if free {
+		t.Error("the policy lock was free while the key was cancelled")
+	}
+}
+
+// A delete run again that cannot take the policy lock does not say the endpoint was not deleted.
+func TestEndpointDeleteAgainWithNoPolicyLock(t *testing.T) {
+	s := deletedWithALostKey(t)
+	s.env[policyapply.PolicyBucketEnv] = "" // the lock cannot be taken, and fails at once
+	ran := false
+	revokeUsers = func(context.Context, config.Config, func(string) string, int, []string, io.Writer, func() time.Time) (int, error) {
+		ran = true
+		return fakeAcked, nil
+	}
+	so, se, code := s.run("endpoint", "delete", "o.g.a")
+	flat := strings.Join(strings.Fields(se), " ")
+	if code != 1 || ran || !strings.Contains(flat, "nothing was changed for o.g.a: ") || strings.Contains(flat, "not deleted") ||
+		!strings.Contains(flat, "hint: mashctl endpoint delete o.g.a") {
+		t.Fatalf("exit %d, ran %v, stdout %q, stderr %q", code, ran, so, se)
+	}
+}
+
 // An apply that cannot take the key directory lock says that nothing was changed and how to run it again.
 func TestApplyWhileTheKeyLockIsHeld(t *testing.T) {
 	p := applyFixture(t)

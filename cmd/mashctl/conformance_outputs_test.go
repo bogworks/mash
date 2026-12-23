@@ -784,6 +784,60 @@ func init() {
 		return confOutRun{ran: w.run("endpoint", "delete", "acme.demo.bob")}
 	})
 
+	// deletedBob is a world in which bob was created and deleted and one of two servers then lost the cancellation.
+	deletedBob := func(t *testing.T, push error) *confWorld {
+		w := newConfWorld(t, true)
+		fakeRevoke(t, nil)
+		w.do("endpoint", "create", "acme.demo.bob")
+		w.do("endpoint", "delete", "acme.demo.bob", "--yes")
+		fakeRevoke(t, push)
+		fakeRevocations(t, onOneServerOnly)
+		return w
+	}
+	reg("endpoint delete Run again: a server still accepts the deleted endpoint's key", func(t *testing.T) confOutRun {
+		return confOutRun{ran: deletedBob(t, nil).run("endpoint", "delete", "acme.demo.bob")}
+	})
+	reg("endpoint delete Run again, with --dry-run", func(t *testing.T) confOutRun {
+		return confOutRun{ran: deletedBob(t, nil).run("endpoint", "delete", "acme.demo.bob", "--dry-run")}
+	})
+	reg("endpoint delete Run again, and a server did not confirm the cancellation", func(t *testing.T) confOutRun {
+		w := deletedBob(t, &apply.ConfirmError{Confirmed: 1, Listed: 2, Msg: "revoke: not confirmed"})
+		return confOutRun{ran: w.run("endpoint", "delete", "acme.demo.bob")}
+	})
+	reg("endpoint delete Run again, with --json", func(t *testing.T) confOutRun {
+		w := deletedBob(t, nil)
+		return confOutRun{ran: confTerminal(t, func() confRan { return w.run("endpoint", "delete", "acme.demo.bob", "--json") })}
+	})
+
+	// lostEarlierKey is a world in which bob was reissued once and one of two servers then lost the cancellation of
+	// the replaced key; the run is the next reissue, or the delete.
+	lostEarlierKey := func(t *testing.T) *confWorld {
+		w := newConfWorld(t, true)
+		fakeRevoke(t, nil)
+		w.do("endpoint", "create", "acme.demo.bob")
+		old, _, err := w.adm.UserOf(w.ctx, againAddr(t, "acme.demo.bob"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.do("endpoint", "reissue", "acme.demo.bob")
+		fakeRevocations(t, lostOnly(old))
+		inTmp(t)
+		return w
+	}
+	reg("endpoint delete A server still accepts an earlier key", func(t *testing.T) confOutRun {
+		w := lostEarlierKey(t)
+		return confOutRun{ran: w.run("endpoint", "delete", "acme.demo.bob", "--yes"), subs: []string{"<config dir>", w.a.env["MASH_CONFIG_DIR"]}}
+	})
+	reg("endpoint reissue A server still accepts an earlier key", func(t *testing.T) confOutRun {
+		return confOutRun{ran: lostEarlierKey(t).run("endpoint", "reissue", "acme.demo.bob", "--out", "acme.demo.bob.join")}
+	})
+	reg("endpoint reissue A server still accepts an earlier key, with --json", func(t *testing.T) confOutRun {
+		w := lostEarlierKey(t)
+		return confOutRun{ran: confTerminal(t, func() confRan {
+			return w.run("endpoint", "reissue", "acme.demo.bob", "--out", "acme.demo.bob.join", "--json")
+		})}
+	})
+
 	reg("endpoint list Endpoints", func(t *testing.T) confOutRun {
 		w := newConfWorld(t, true)
 		w.pair()
