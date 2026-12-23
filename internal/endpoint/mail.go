@@ -354,7 +354,7 @@ type pending struct {
 // until SettleMS pass with no new one, pushes them as one event, then acks
 // them (a failed write naks them for redelivery). Being the only writer, the
 // worker keeps stream order and makes de-duplication exact. The returned
-// stop waits for the consumer to close and the worker to finish, each for a limited time.
+// stop waits for the consumer to close and the worker to finish.
 func (e *Endpoint) consume(ctx context.Context, deliver Deliverer) (func(), error) {
 	if !e.graceWait(ctx) { // a takeover from a live serve of this session: let it stop first
 		return func() {}, nil
@@ -504,12 +504,7 @@ func (e *Endpoint) consume(ctx context.Context, deliver Deliverer) (func(), erro
 		case <-time.After(5 * time.Second):
 		}
 		close(quit)
-		// The worker may be stuck in a log line or a write on a terminal that blocks: it is not waited for without
-		// limit, so that Close is reached. A worker left behind acks nothing that was not delivered.
-		select {
-		case <-workerDone:
-		case <-time.After(leaseStopWait):
-		}
+		<-workerDone
 	}, nil
 }
 
