@@ -24,7 +24,8 @@ endpoint was then missing from `policy show` while a later `endpoint create` in 
 
 ## Decision Outcome
 
-Chosen option: store the list set. The list set, the file and their digests change; the generation, its base and the
+Chosen option: store the list set. It and the file are replaced unless the ledger already holds both, so a ledger with
+the new file beside the old list set is put right by applying that file again. The list set, the file and their digests change; the generation, its base and the
 account record do not. The rest of ADR 0247 stands.
 
 ### Consequences

@@ -110,7 +110,9 @@ func TestApplyUnchangedStoresTheListSetOfTheFile(t *testing.T) {
 	req := applyReq()
 	req.ListSet.Rules = []listset.GroupRule{{From: "foo.new", To: "foo.c", Verbs: []listset.Verb{listset.Mail}, Effect: listset.Allow}}
 	req.Received = []byte("bytes-2 and a rule for new")
-	if st, err := Apply(ctx, req, deps); err != nil || st.State != StateUnchanged {
+	req.ListSet.Base = 0 // the stored base is kept
+	st, err := Apply(ctx, req, deps)
+	if err != nil || st.State != StateUnchanged {
 		t.Fatalf("%+v %v", st, err)
 	}
 	ls, ok, err := l.InForceListSet()
@@ -123,5 +125,23 @@ func TestApplyUnchangedStoresTheListSetOfTheFile(t *testing.T) {
 	}
 	if now, _ := l.InForceJWT(); now != tok {
 		t.Error("the account JWT in force was replaced")
+	}
+	if st.Content != want.Content.String() {
+		t.Errorf("status content %s, want %s", st.Content, want.Content)
+	}
+
+	// A ledger left with the new file beside the old list set (#2702) is put right by applying that file again.
+	stale := ls
+	stale.Rules = applyReq().ListSet.Rules
+	rec := want
+	rec.Content = listset.DigestListSet(stale)
+	if err := l.ReplaceInForce(ctx, rec.Generation, rec, InForceDetail{JWT: tok, ListSet: &stale, Received: req.Received}); err != nil {
+		t.Fatal(err)
+	}
+	if st, err = Apply(ctx, req, deps); err != nil || st.State != StateUnchanged || st.Content != want.Content.String() {
+		t.Fatalf("%+v %v", st, err)
+	}
+	if got, ok, err := l.InForceListSet(); err != nil || !ok || !reflect.DeepEqual(got.Rules, req.ListSet.Rules) {
+		t.Errorf("list set in force %+v, %v, %v; want the rules %+v", got, ok, err, req.ListSet.Rules)
 	}
 }
