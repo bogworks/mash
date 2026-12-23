@@ -69,6 +69,12 @@ Fix: do what the warning says (for example `chmod go-w ~/.config/mash/config.jso
 
 Fix: the message names every such folder, nearest first, and prints one `chmod go-w '<folder>' '<folder>'` command that fixes them all (each folder is in single quotes, so a path with a space pastes safely). Run that command and run the install line again. Or set `MASH_INSTALL_DIR` to a folder only you can write to.
 
+## `another install into ... is running` from `install.sh`
+
+Two installs into one folder take turns: the second prints `Another install into ~/.local/bin is running: waiting for it` and goes on when the first ends. After 30 seconds it stops with `error: another install into ~/.local/bin is running: nothing was installed`. If no other install is running, an earlier one was killed and left its lock, the empty folder `.mash-install.lock`, in the install folder.
+
+Fix: run the `rmdir` command the message prints, then install again.
+
 ## `mash is not installed`
 
 Full text: `mash is not installed: the mash plugin found no mash program. Install it: curl -fsSL https://github.com/bogworks/mash/releases/latest/download/install.sh | bash`. (That is the plugin's own text; do not pipe it. Download `install.sh` and `SHA256SUMS`, check, then `bash install.sh`, as the [install guide](install.md) shows.) The plugin's session-start hook prints it as one line on stdout, so the agent sees it and can tell you; the MCP launcher prints it on stderr after `mash launcher:` lines and exits 127, and the MCP server does not start. The line always names the project's own latest release, even when `MASH_RELEASE_BASE` is set.
