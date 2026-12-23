@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -43,5 +44,22 @@ func TestOverCapSizeMatchesTheRealEncoding(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "token size") {
 		t.Errorf("the library's words are lost: %v", err)
+	}
+}
+
+// One endpoint whose template alone is over the library's cap is measured, not refused by the encoding.
+func TestMeasureEndpointsOneTemplateOverTheCap(t *testing.T) {
+	deny := make(jwt.StringList, 40_000)
+	for i := range deny {
+		deny[i] = fmt.Sprintf("agents.mail.acme.dev.someone-%06d", i)
+	}
+	e := EndpointTemplate{Sender: "acme.dev.alice", Name: "alice"}
+	e.Permissions.Pub.Deny = deny
+	s, err := MeasureEndpoints(&Compiled{Owner: "acme", Endpoints: []EndpointTemplate{e}}, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.AccountBytes <= jwt.MaxTokenSize {
+		t.Errorf("account size %d, want over %d", s.AccountBytes, jwt.MaxTokenSize)
 	}
 }

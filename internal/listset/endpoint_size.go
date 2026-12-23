@@ -148,11 +148,11 @@ func measureEndpoints(c *Compiled, revocations int) (endpointMeasure, error) {
 				return m, err
 			}
 			addEndpointSigner(one, e, pub)
-			t, err := one.Encode(op)
+			n, err := accountLen(one, op) // one template alone can be over the cap
 			if err != nil {
 				return m, err
 			}
-			k = cost{bytes: len(t) - m.base, senderLen: jsonLen(e.Sender)}
+			k = cost{bytes: n - m.base, senderLen: jsonLen(e.Sender)}
 			cache[key] = k
 		}
 		n := k.bytes + jsonLen(e.Sender) - k.senderLen

@@ -390,7 +390,8 @@ func (m *Migration) stepKeys(ctx context.Context) error {
 	if !resumed {
 		token, base, err = m.Acct.Sign(ctx, c)
 		if over := (*listset.OverCapError)(nil); errors.As(err, &over) {
-			return tooBig(listset.CheckAccountSize(m.Owner, over.Bytes, len(eps), revs, limits))
+			// the record that did not sign has none of step 4's revocations yet
+			return tooBig(listset.CheckAccountSize(m.Owner, over.Bytes, len(eps), over.Revocations, limits))
 		}
 		if err != nil {
 			return fmt.Errorf("sign the account record: %w", err)
