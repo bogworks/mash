@@ -12,9 +12,12 @@ import (
 	"testing"
 	"time"
 
+	madmin "github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/policy/engine"
 	"github.com/bogworks/mash/internal/policyapply"
+	"github.com/bogworks/mash/internal/sap"
+	"github.com/bogworks/mash/internal/store"
 )
 
 // fakeDeleteEngine stands in for the account write of a delete: it calls the removal the way the engine does and
@@ -414,5 +417,33 @@ func TestDeleteAgainUnderPolicyDoesNotUseTheEngine(t *testing.T) {
 	}
 	if _, ok := s.record(ad("a")); ok {
 		t.Error("a directory record is back")
+	}
+}
+
+// Generation 2 is pending under the lock, as after an apply that stops halfway between the confirmation and the lock (the
+// first read reports generation 1): the earlier key is not cancelled.
+func TestDeleteUnderPolicyReadsAgainBeforeCancellingAKey(t *testing.T) {
+	rawErr(t)
+	s := newShowEnv(t, true)
+	s.state(1, 2, policyapply.StatePartial)
+	s.seed(ad("a"))
+	s.writeConfig(`{"system_creds":"/x/sys.creds"}`)
+	prev := retireEarlierKeys
+	t.Cleanup(func() { retireEarlierKeys = prev })
+	retireEarlierKeys = func(context.Context, *madmin.Admin, sap.Address, *store.Retired) (map[string]time.Time, []error, error) {
+		return map[string]time.Time{"UEARLIER": time.Now()}, nil, nil
+	}
+	fake, calls := fakeDelete(t, s, true)
+	fakeRevocations(t, onOneServerOnly)
+	out, se, code := s.run("endpoint", "delete", "o.g.a", "--yes")
+	want := "not applied: o.g.a: generation 2 is pending, not on every server;\n  nothing was changed\nhint: mashctl policy apply --finish\n"
+	if code != 1 || out != "" || se != want {
+		t.Fatalf("exit %d, stdout %q, stderr:\n%q\nwant:\n%q", code, out, se, want)
+	}
+	if len(fake.calls) != 0 || len(*calls) != 0 {
+		t.Errorf("something was called: engine %v, revoke %v", fake.calls, *calls)
+	}
+	if _, ok := s.record(ad("a")); !ok {
+		t.Error("the record was removed")
 	}
 }

@@ -11,8 +11,11 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	madmin "github.com/bogworks/mash/internal/admin"
+	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/features"
+	"github.com/bogworks/mash/internal/listset"
+	"github.com/bogworks/mash/internal/policy/engine"
 	"github.com/bogworks/mash/internal/policyapply"
 	"github.com/bogworks/mash/internal/sap"
 )
@@ -115,6 +118,32 @@ func policyHoldDelete(ctx context.Context, cfg config.Config, env func(string) s
 		return nil, nil, fmt.Errorf("take the policy lock: %w", err)
 	}
 	return nil, release, nil
+}
+
+// policyDeleteStill reads the policy again under the lock of policyHoldDelete: nil when generation gen is still in force
+// with none pending, else the delete's stop, worded as that of the account write.
+func policyDeleteStill(ctx context.Context, cfg config.Config, env func(string) string, adm *madmin.Admin, addr sap.Address, gen int, again string) error {
+	now, pending := 0, uint64(0)
+	ledger, err := policyLedgerOf(ctx, cfg, env, adm)
+	if err == nil && ledger != nil {
+		var rec listset.Record
+		if rec, err = ledger.InForce(); err == nil {
+			now = int(rec.Generation)
+			pend, ok, perr := ledger.Pending()
+			if err = perr; ok && pend.Generation > rec.Generation {
+				pending = pend.Generation
+			}
+		}
+	}
+	switch {
+	case err != nil:
+		return cliframe.Failf("%s: cannot read the policy in force: %s; nothing was changed", addr, madmin.RewordUnavailable(config.Clean(err.Error()))).WithWrap().WithHint(again + " --yes")
+	case now != gen:
+		return policyDeleteError(addr, &engine.CreateMovedError{Expected: uint64(gen), Now: uint64(now)}, again)
+	case pending != 0:
+		return policyDeleteError(addr, &engine.CreatePendingError{Generation: pending}, again)
+	}
+	return nil
 }
 
 // policyHoldNone takes the policy lock for a command that read no policy in force, and reads again under it: no apply
