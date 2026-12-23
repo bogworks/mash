@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -11,12 +12,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/nats-io/nkeys"
 
 	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/ctlkeys"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/store"
 	"github.com/bogworks/mash/internal/storedmsg"
@@ -400,4 +403,43 @@ func TestEndpointDeleteAgainWithAFullHistory(t *testing.T) {
 	}
 	d.do("endpoint", "delete", "acme.demo.bad", "--yes")
 	d.gone(d.key)
+}
+
+// doctor says so when it cannot tell which keys are cancelled.
+func TestDoctorSaysThatCancelledKeysWereNotChecked(t *testing.T) {
+	d := newDamageWorld(t)
+	doctor := func() string {
+		t.Helper()
+		r := d.run("doctor")
+		return strings.Join(strings.Fields(r.out), " ")
+	}
+	if got := doctor(); strings.Contains(got, "not checked") {
+		t.Fatalf("a healthy one: %q", got)
+	}
+	prev := readAccountCopies
+	readAccountCopies = func(context.Context, config.Config, func(string) string, *ctlkeys.Authority) ([]*jwt.AccountClaims, error) {
+		return nil, errors.New("1 of 2 servers did not answer")
+	}
+	got := doctor()
+	readAccountCopies = prev
+	if !strings.Contains(got, "endpoints FAIL cancelled keys were not checked: 1 of 2 servers did not answer") {
+		t.Errorf("no account: %q", got)
+	}
+	cfg, env := d.config()
+	if _, err := revokeUserKeys(d.ctx, cfg, env, serverCount(cfg), []string{d.key}, io.Discard, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := doctor(); !strings.Contains(got, "the key of 1 endpoint is cancelled: acme.demo.bad") {
+		t.Errorf("a cancelled key: %q", got)
+	}
+	if err := d.js.DeleteStream(d.ctx, "KV_"+store.IssuedBucket); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.js.CreateStream(d.ctx, jetstream.StreamConfig{Name: "KV_" + store.IssuedBucket}); err != nil { // not a bucket
+		t.Fatal(err)
+	}
+	rec := store.Record{Owner: d.addr.Owner, Group: d.addr.Group, Instance: d.addr.Instance, User: d.key}
+	if got, err := cancelledRecords(d.ctx, d.adm, cfg, env, []store.Record{rec}); err == nil || len(got) != 0 {
+		t.Errorf("an unusable issue record: %q %v", got, err)
+	}
 }
