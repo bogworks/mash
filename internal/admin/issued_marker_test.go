@@ -119,6 +119,26 @@ func TestIssuedHistoryByKeyMarkerStates(t *testing.T) {
 	}
 }
 
+// Unsigned entries that filled a history before it was raised may have pushed out signed ones too.
+func TestIssuedHistoryByKeyUnsignedBeforeTheRaise(t *testing.T) {
+	ctx := context.Background()
+	for unsigned, want := range map[int]bool{6: false, 7: true, 8: true} {
+		_, a, js := setup(t)
+		key := userKey(t)
+		setIssuedStream(t, js, 8, "")
+		recordN(t, a, key, 1)
+		for range unsigned {
+			if _, err := js.Publish(ctx, "$KV."+store.IssuedBucket+"."+key, []byte("{}")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		setIssuedStream(t, js, store.IssuedHistory, store.IssuedMarkerRaised(8, issuedLastSeq(t, js)))
+		if h, found, err := a.IssuedHistoryByKey(ctx, key); err != nil || found != (unsigned < 8) || h.PushedOut != want {
+			t.Errorf("%d unsigned: %+v %v %v", unsigned, h, found, err)
+		}
+	}
+}
+
 // Init writes raised:<N>:<S> when it raises a bucket with no marker, once, and keeps the hardening.
 func TestInitRaiseWritesTheRaisedMarkerOnce(t *testing.T) {
 	_, a, js := setup(t)

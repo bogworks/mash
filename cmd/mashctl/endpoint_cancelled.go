@@ -135,18 +135,20 @@ func stillAccepted(ctx context.Context, cfg config.Config, env func(string) stri
 // time covers it (the issue record, and the creds file at credsPath when there is one). One refusal refuses all, and
 // then checkErr is set and nothing was revoked. revokeErr is the revocation's own failure.
 func revokeChecked(ctx context.Context, adm *admin.Admin, cfg config.Config, env func(string) string, servers int, name, credsPath string, users []string, out *proofBuffer, stderr io.Writer) (checkErr, revokeErr error) {
+	times := make(map[string]time.Time, len(users))
 	at := retireRevokeNow() // one reading: the checks and the revocation use the same time
 	// The issue record is read first: a key whose recorded history is future-dated, or cannot be shown to be
 	// complete, refuses the removal.
 	for _, u := range users {
-		err := ctl.CheckNotFutureIssued(ctx, adm, []ctl.RevokeTarget{{Name: name, Key: u}}, at, stderr)
+		until, err := ctl.CheckNotFutureIssued(ctx, adm, []ctl.RevokeTarget{{Name: name, Key: u}}, at, stderr)
 		var cut *ctl.HistoryCutError
 		if errors.As(err, &cut) && alreadyCancelled(ctx, cfg, env, servers, u, cut.Max) {
-			err = nil // by an earlier run, whose own entry filled the history
+			until, err = map[string]time.Time{u: at}, nil // by an earlier run, whose own entry filled the history
 		}
 		if err != nil {
 			return err, nil
 		}
+		times[u] = until[u]
 	}
 	// The creds file is an optional source of a user's JWT. A JWT dated after the revocation time, or a creds file
 	// that exists but cannot be checked, refuses.
@@ -154,7 +156,7 @@ func revokeChecked(ctx context.Context, adm *admin.Admin, cfg config.Config, env
 		for _, u := range users {
 			claims, err := credsIssuedClaims(credsPath, u)
 			if err == nil {
-				err = refuseFutureIssued(name, claims, at)
+				err = refuseFutureIssued(name, claims, times[u])
 			} else {
 				err = fmt.Errorf("%w; nothing was changed", err)
 			}
@@ -163,7 +165,7 @@ func revokeChecked(ctx context.Context, adm *admin.Admin, cfg config.Config, env
 			}
 		}
 	}
-	if _, err := revokeUsers(ctx, cfg, env, servers, users, out, func() time.Time { return at }); err != nil {
+	if _, err := revokeUsers(ctx, cfg, env, servers, users, out, func(u string) time.Time { return times[u] }); err != nil {
 		return nil, err
 	}
 	for _, u := range users {

@@ -509,8 +509,8 @@ type IssuedTimes struct {
 	// (historyProvable), so that every later read of it would be an *IncompleteHistoryError.
 	NextUnprovable bool
 	// PushedOut is true when revisions nobody signed may have pushed out signed ones, and the signed ones alone do not
-	// say so (Truncated). Max may then not cover every credential, unless Covered. A revocation says so and goes on: such
-	// revisions must not stop an endpoint's removal.
+	// say so (Truncated). Max may then not cover every credential, unless Covered. It is also set when no signed one is
+	// left (found is false then). Such revisions must not stop an endpoint's removal.
 	PushedOut bool
 }
 
@@ -608,12 +608,12 @@ func (a *Admin) IssuedHistoryByKey(ctx context.Context, publicKey string) (t Iss
 	if h := int(info.Config.MaxMsgsPerSubject); h > 0 && h < limit {
 		limit = h // a bucket from before `mashctl init` raised it keeps fewer
 	}
-	marker, err := store.ParseIssuedMarker(info.Config.Metadata)
-	t.PushedOut = len(hist) < limit && (len(all) >= limit || err != nil || !historyProvable(marker, allSeqs))
+	marker, merr := store.ParseIssuedMarker(info.Config.Metadata)
+	t.PushedOut = len(hist) < limit && (len(all) >= limit || merr != nil || !historyProvable(marker, allSeqs))
 	if len(hist) == 0 {
 		return t, false, nil
 	}
-	if err != nil {
+	if merr != nil {
 		return IssuedTimes{}, false, &IncompleteHistoryError{Key: publicKey, Retained: len(hist)}
 	}
 	if !historyProvable(marker, seqs) {

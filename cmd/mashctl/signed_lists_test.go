@@ -9,6 +9,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/bogworks/mash/internal/admin"
+	"github.com/bogworks/mash/internal/ctl"
 	"github.com/bogworks/mash/internal/store"
 )
 
@@ -58,8 +59,8 @@ func TestEndpointDeleteIgnoresUnsignedEntries(t *testing.T) {
 		t.Fatalf("delete: %d %q %q calls %+v", code, out, errb, *calls)
 	}
 	noSecrets(t, out, errb)
-	if want := "warning: user key " + pub + " has no issue record"; !strings.Contains(unfold(errb), want) {
-		t.Errorf("stderr %q lacks %q", errb, want)
+	if at := (*calls)[0].at; !at.Equal(ctl.RevokedForAll) || strings.Contains(errb, "warning") {
+		t.Errorf("cancelled up to %s, stderr %q", at, errb)
 	}
 	if _, ok := h.record(ad("n")); ok {
 		t.Error("the directory record is still there")

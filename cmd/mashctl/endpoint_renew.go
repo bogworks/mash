@@ -782,7 +782,7 @@ func (r *renewRun) revokeOldLocked(ctx context.Context, l admin.NameLock, res re
 	at := time.Unix(res.iat-1, 0).UTC()
 	// The issue record must hold no credential of the key dated after the new one (ADR 0115): checked at the new
 	// credential's own time, since the record holds that credential too and the revocation time is one second before it.
-	if err := ctl.CheckNotFutureIssued(ctx, r.adm, []ctl.RevokeTarget{{Name: addr.String(), Key: res.pub}}, time.Unix(res.iat, 0), r.stderr); err != nil {
+	if _, err := ctl.CheckNotFutureIssued(ctx, r.adm, []ctl.RevokeTarget{{Name: addr.String(), Key: res.pub, Kept: true}}, time.Unix(res.iat, 0), r.stderr); err != nil {
 		return 0, cliframe.Failf("%v", err).WithHint(again).WithWrap()
 	}
 	if err := l.Check(ctx); err != nil {

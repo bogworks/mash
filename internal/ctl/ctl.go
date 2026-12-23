@@ -306,6 +306,7 @@ func MarkRevoked(ctx context.Context, a *madmin.Admin, user string, at time.Time
 // RevokeTarget is a user key about to be revoked and the name to show for it in messages ("" shows the short key).
 type RevokeTarget struct {
 	Name, Key string
+	Kept      bool // the endpoint keeps the key, so it can't be cancelled for every issue time
 }
 
 // HistoryCutError is CheckNotFutureIssued's refusal of a key whose oldest issue times may be gone. Max is the latest it
@@ -319,7 +320,14 @@ func (e *HistoryCutError) Error() string {
 	return fmt.Sprintf("%s: the key has been re-recorded %d times or more; its oldest issue times are no longer kept; cannot show that no earlier credential is dated in the future; run again once this machine's clock is known to be right and the revocation time is well past the newest recorded issue time (%s), or fix the clock; nothing was changed", e.who, store.IssuedHistory, e.Max.Format(time.RFC3339))
 }
 
-// CheckNotFutureIssued refuses a revocation at time at when the issue record shows a user's JWT issued after at: NATS
+// RevokedForAll is the time of a revocation that covers every credential of a key, whatever issue time it has. It is one
+// fixed time, so that a second run finds the key revoked.
+var RevokedForAll = time.Date(2126, 1, 1, 0, 0, 0, 0, time.UTC)
+
+// CheckNotFutureIssued gives the time to revoke each key at, when the keys are given up for good: at, or RevokedForAll
+// for a key whose signed issue times unsigned entries may have pushed out of the issue record.
+//
+// It refuses a revocation at time at when the issue record shows a user's JWT issued after at: NATS
 // honours a revocation only for JWTs issued at or before it, so that JWT would stay valid. It looks at every issue
 // time the record retains of the key, not only the latest: a reissue that keeps the key writes a new revision with a
 // new time, and after a clock rollback the newer revision can be the earlier time while an older, future-dated JWT is
@@ -332,40 +340,53 @@ func (e *HistoryCutError) Error() string {
 // gets one warning line on stderr and the revocation goes on. A record that exists but cannot be read, or whose
 // issued_at is missing or not a time in any retained revision, cannot be ruled out and refuses the whole command. Only
 // records the administrator signed count: an endpoint that has others stored under its key does not stop its own removal.
-func CheckNotFutureIssued(ctx context.Context, a *madmin.Admin, targets []RevokeTarget, at time.Time, stderr io.Writer) error {
+func CheckNotFutureIssued(ctx context.Context, a *madmin.Admin, targets []RevokeTarget, at time.Time, stderr io.Writer) (map[string]time.Time, error) {
+	times := make(map[string]time.Time, len(targets))
 	for _, t := range targets {
-		times, found, err := a.IssuedHistoryByKey(ctx, t.Key)
-		var bad *madmin.MalformedIssuedAtError
-		if errors.As(err, &bad) {
-			return fmt.Errorf("user key %s: its issue record has a missing or malformed issued_at (%q) in revision %d, so a future-dated credential cannot be ruled out; restore the record with `mashctl endpoint reissue <address> --out FILE --public-key FILE`, giving the endpoint's current public key file (the same key is recorded again) and run again; nothing was changed", config.Clean(t.Key), bad.Value, bad.Revision)
-		}
-		var incomplete *madmin.IncompleteHistoryError
-		if errors.As(err, &incomplete) {
-			return fmt.Errorf("user key %s: a future-dated credential cannot be ruled out: its issued history cannot be shown to be complete (%d revisions are kept and the record may have dropped older ones before its history limit was raised); revoke the key by hand in the account JWT, only after checking where it was issued; nothing was changed", config.Clean(t.Key), incomplete.Retained)
-		}
-		if err != nil {
-			return fmt.Errorf("user key %s: its issue record could not be read (%v), so a future-dated credential cannot be ruled out; retry, and if the record is damaged restore it with `mashctl endpoint reissue <address>` (the same key is recorded again); nothing was changed", config.Clean(t.Key), err)
-		}
-		if !found {
-			fmt.Fprintln(stderr, cliframe.Fold(fmt.Sprintf("warning: user key %s has no issue record, so a future-dated credential cannot be ruled out; revoking anyway", config.Clean(t.Key))))
-			continue
-		}
-		if times.PushedOut && !times.Covered {
-			fmt.Fprintln(stderr, cliframe.Fold(fmt.Sprintf("warning: the issue record of user key %s is full of entries the administrator did not sign, so an older record may be gone and a future-dated credential cannot be ruled out; revoking anyway", config.Clean(t.Key))))
-		}
-		who := t.Name
-		if who == "" {
-			who = config.Clean(t.Key)
-		}
-		if times.Max.After(at) {
-			if times.Max.Equal(times.Latest) {
-				return fmt.Errorf("%s's current creds JWT claims it was issued in the future (%s): the revocation would not cover it; fix this machine's clock (or the machine that minted it) and run again; nothing was changed", who, times.Max.Format(time.RFC3339))
-			}
-			return fmt.Errorf("%s: an earlier credential of this key was dated in the future (%s): the revocation would not cover it; wait until the revocation time is past that time, or fix this machine's clock (or the machine that minted it), and run again; nothing was changed", who, times.Max.Format(time.RFC3339))
-		}
-		if times.Truncated && !times.Covered {
-			return &HistoryCutError{who: who, Max: times.Max}
+		var err error
+		if times[t.Key], err = revokeTime(ctx, a, t, at, stderr); err != nil {
+			return nil, err
 		}
 	}
-	return nil
+	return times, nil
+}
+
+// revokeTime is CheckNotFutureIssued for one key.
+func revokeTime(ctx context.Context, a *madmin.Admin, t RevokeTarget, at time.Time, stderr io.Writer) (time.Time, error) {
+	times, found, err := a.IssuedHistoryByKey(ctx, t.Key)
+	var bad *madmin.MalformedIssuedAtError
+	if errors.As(err, &bad) {
+		return at, fmt.Errorf("user key %s: its issue record has a missing or malformed issued_at (%q) in revision %d, so a future-dated credential cannot be ruled out; restore the record with `mashctl endpoint reissue <address> --out FILE --public-key FILE`, giving the endpoint's current public key file (the same key is recorded again) and run again; nothing was changed", config.Clean(t.Key), bad.Value, bad.Revision)
+	}
+	var incomplete *madmin.IncompleteHistoryError
+	if errors.As(err, &incomplete) {
+		return at, fmt.Errorf("user key %s: a future-dated credential cannot be ruled out: its issued history cannot be shown to be complete (%d revisions are kept and the record may have dropped older ones before its history limit was raised); revoke the key by hand in the account JWT, only after checking where it was issued; nothing was changed", config.Clean(t.Key), incomplete.Retained)
+	}
+	if err != nil {
+		return at, fmt.Errorf("user key %s: its issue record could not be read (%v), so a future-dated credential cannot be ruled out; retry, and if the record is damaged restore it with `mashctl endpoint reissue <address>` (the same key is recorded again); nothing was changed", config.Clean(t.Key), err)
+	}
+	if times.PushedOut && !times.Covered && !t.Kept {
+		return RevokedForAll, nil
+	}
+	if !found {
+		fmt.Fprintln(stderr, cliframe.Fold(fmt.Sprintf("warning: user key %s has no issue record, so a future-dated credential cannot be ruled out; revoking anyway", config.Clean(t.Key))))
+		return at, nil
+	}
+	if times.PushedOut && !times.Covered {
+		fmt.Fprintln(stderr, cliframe.Fold(fmt.Sprintf("warning: the issue record of user key %s is full of entries the administrator did not sign, so an older record may be gone and a future-dated credential cannot be ruled out; revoking anyway", config.Clean(t.Key))))
+	}
+	who := t.Name
+	if who == "" {
+		who = config.Clean(t.Key)
+	}
+	if times.Max.After(at) {
+		if times.Max.Equal(times.Latest) {
+			return at, fmt.Errorf("%s's current creds JWT claims it was issued in the future (%s): the revocation would not cover it; fix this machine's clock (or the machine that minted it) and run again; nothing was changed", who, times.Max.Format(time.RFC3339))
+		}
+		return at, fmt.Errorf("%s: an earlier credential of this key was dated in the future (%s): the revocation would not cover it; wait until the revocation time is past that time, or fix this machine's clock (or the machine that minted it), and run again; nothing was changed", who, times.Max.Format(time.RFC3339))
+	}
+	if times.Truncated && !times.Covered {
+		return at, &HistoryCutError{who: who, Max: times.Max}
+	}
+	return at, nil
 }

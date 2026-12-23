@@ -86,7 +86,7 @@ func TestCheckNotFutureIssued(t *testing.T) {
 	targets := []ctl.RevokeTarget{{Name: "p", Key: pubs[0]}, {Name: "q", Key: pubs[1]}, {Name: "r", Key: pubs[2]}}
 
 	var errb strings.Builder
-	if err := ctl.CheckNotFutureIssued(ctx, adm, targets, now, &errb); err != nil || errb.String() != "" {
+	if _, err := ctl.CheckNotFutureIssued(ctx, adm, targets, now, &errb); err != nil || errb.String() != "" {
 		t.Fatalf("all in the past: %v %q", err, errb.String())
 	}
 
@@ -94,7 +94,7 @@ func TestCheckNotFutureIssued(t *testing.T) {
 	h.recordIssuedAt(pubs[1], now.Add(time.Hour))
 	unrecorded := testenvKey(t, h.e)
 	errb.Reset()
-	err = ctl.CheckNotFutureIssued(ctx, adm, append([]ctl.RevokeTarget{{Key: unrecorded}}, targets...), now, &errb)
+	_, err = ctl.CheckNotFutureIssued(ctx, adm, append([]ctl.RevokeTarget{{Key: unrecorded}}, targets...), now, &errb)
 	if err == nil || !strings.HasPrefix(err.Error(), "q's current creds JWT claims it was issued in the future (") || !strings.Contains(err.Error(), "nothing was changed") {
 		t.Fatalf("one future key: %v", err)
 	}
@@ -102,7 +102,7 @@ func TestCheckNotFutureIssued(t *testing.T) {
 		t.Fatalf("no warning for the unrecorded key: %q", errb.String())
 	}
 	// Without a name the short key is shown.
-	err = ctl.CheckNotFutureIssued(ctx, adm, []ctl.RevokeTarget{{Key: pubs[1]}}, now, &errb)
+	_, err = ctl.CheckNotFutureIssued(ctx, adm, []ctl.RevokeTarget{{Key: pubs[1]}}, now, &errb)
 	if err == nil || !strings.HasPrefix(err.Error(), pubs[1]+"'s current creds JWT") {
 		t.Fatalf("unnamed: %v", err)
 	}
@@ -116,7 +116,7 @@ func TestCheckNotFutureIssuedMissingBucketWarns(t *testing.T) {
 		t.Fatal(err)
 	}
 	var errb strings.Builder
-	if err := ctl.CheckNotFutureIssued(context.Background(), adm, []ctl.RevokeTarget{{Key: testenvKey(t, e)}}, time.Now(), &errb); err != nil || !strings.Contains(unfold(errb.String()), "has no issue record") {
+	if _, err := ctl.CheckNotFutureIssued(context.Background(), adm, []ctl.RevokeTarget{{Key: testenvKey(t, e)}}, time.Now(), &errb); err != nil || !strings.Contains(unfold(errb.String()), "has no issue record") {
 		t.Fatalf("missing bucket: %v %q", err, errb.String())
 	}
 }
@@ -132,7 +132,7 @@ func TestCheckNotFutureIssuedLookupErrorRefuses(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	var errb strings.Builder
-	err = ctl.CheckNotFutureIssued(ctx, adm, []ctl.RevokeTarget{{Key: key}}, time.Now(), &errb)
+	_, err = ctl.CheckNotFutureIssued(ctx, adm, []ctl.RevokeTarget{{Key: key}}, time.Now(), &errb)
 	if err == nil || !strings.Contains(err.Error(), "user key "+key+": its issue record could not be read") || !strings.Contains(err.Error(), "mashctl endpoint reissue <address>") || !strings.Contains(err.Error(), "nothing was changed") || errb.String() != "" {
 		t.Fatalf("failed lookup: %v %q", err, errb.String())
 	}
@@ -322,5 +322,44 @@ func TestEndpointDeleteRefusesAMalformedOlderRevision(t *testing.T) {
 	out, errb, code := h.run("endpoint", "delete", "o.g.n", "--yes")
 	if code != 1 || out != "" || !strings.Contains(errb, "missing or malformed issued_at") || !strings.Contains(errb, "nothing was changed") || len(*calls) != 0 {
 		t.Fatalf("%d %q %q", code, out, errb)
+	}
+}
+
+// Entries nobody signed may have pushed a key's signed ones out: a key that is given up is then cancelled for every issue
+// time. A key the endpoint keeps (renew) is not, nor one whose signed entry carries max_issued_at.
+func TestTheTimeOfARevocationWithAPushedOutHistory(t *testing.T) {
+	h := newFleetEnv(t)
+	ctx, now := context.Background(), time.Now().Add(time.Hour)
+	key := func(name string, covered bool) string {
+		h.seed(ad(name))
+		_, pub := h.credsClaims(ad(name))
+		rec := h.issued()[pub]
+		for range store.IssuedHistory - 1 {
+			h.putUnsignedIssued(pub)
+		}
+		if covered { // the first signed entry is still there, so this one can say what the latest time is
+			if err := h.adminOf().RecordIssued(ctx, rec); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			h.putOldIssued(rec)
+		}
+		return pub // the first signed entry is pushed out
+	}
+	open, covered := key("open", false), key("covered", true)
+	for _, c := range []struct {
+		target ctl.RevokeTarget
+		want   time.Time
+		warns  bool
+	}{
+		{ctl.RevokeTarget{Key: open}, ctl.RevokedForAll, false},
+		{ctl.RevokeTarget{Key: open, Kept: true}, now, true},
+		{ctl.RevokeTarget{Key: covered}, now, false},
+	} {
+		var errb strings.Builder
+		at, err := ctl.CheckNotFutureIssued(ctx, h.adminOf(), []ctl.RevokeTarget{c.target}, now, &errb)
+		if err != nil || !at[c.target.Key].Equal(c.want) || strings.Contains(unfold(errb.String()), "did not sign") != c.warns {
+			t.Errorf("%+v: %v %v %q", c.target, at, err, errb.String())
+		}
 	}
 }

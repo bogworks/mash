@@ -1120,9 +1120,9 @@ func countRevokes(t *testing.T) *[][]string {
 	t.Helper()
 	calls := new([][]string)
 	revoke := revokeUsers
-	revokeUsers = func(ctx context.Context, cfg config.Config, env func(string) string, n int, users []string, out io.Writer, now func() time.Time) (int, error) {
+	revokeUsers = func(ctx context.Context, cfg config.Config, env func(string) string, n int, users []string, out io.Writer, at func(string) time.Time) (int, error) {
 		*calls = append(*calls, slices.Clone(users))
-		return revoke(ctx, cfg, env, n, users, out, now)
+		return revoke(ctx, cfg, env, n, users, out, at)
 	}
 	t.Cleanup(func() { revokeUsers = revoke })
 	return calls
@@ -1245,7 +1245,7 @@ func TestEndpointDeleteFirstRefusals(t *testing.T) {
 			fakeRevocations(t, lostOnly(old))
 			prev, prevSet := revokeUsers, checkServerSet
 			t.Cleanup(func() { revokeUsers, checkServerSet = prev, prevSet })
-			revokeUsers = func(_ context.Context, _ config.Config, _ func(string) string, _ int, users []string, _ io.Writer, _ func() time.Time) (int, error) {
+			revokeUsers = func(_ context.Context, _ config.Config, _ func(string) string, _ int, users []string, _ io.Writer, _ func(string) time.Time) (int, error) {
 				if slices.Equal(users, []string{old}) {
 					return 1, tc.earlier
 				}
@@ -1292,7 +1292,7 @@ func TestEndpointDeleteStoppedRefusals(t *testing.T) {
 			fakeRevocations(t, lostOnly(old))
 			prev := revokeUsers
 			t.Cleanup(func() { revokeUsers = prev })
-			revokeUsers = func(_ context.Context, _ config.Config, _ func(string) string, _ int, users []string, _ io.Writer, _ func() time.Time) (int, error) {
+			revokeUsers = func(_ context.Context, _ config.Config, _ func(string) string, _ int, users []string, _ io.Writer, _ func(string) time.Time) (int, error) {
 				if slices.Equal(users, []string{old}) {
 					return 1, tc.earlier
 				}
@@ -1626,9 +1626,9 @@ func TestEndpointDeleteAgainLeavesACredsFileThatAppeared(t *testing.T) {
 	w, _, creds, calls := deletedAlice(t)
 	fakeRevocations(t, onOneServerOnly)
 	revoke := revokeUsers
-	revokeUsers = func(ctx context.Context, cfg config.Config, env func(string) string, n int, users []string, out io.Writer, now func() time.Time) (int, error) {
+	revokeUsers = func(ctx context.Context, cfg config.Config, env func(string) string, n int, users []string, out io.Writer, at func(string) time.Time) (int, error) {
 		w.restoreCreds(creds)
-		return revoke(ctx, cfg, env, n, users, out, now)
+		return revoke(ctx, cfg, env, n, users, out, at)
 	}
 	t.Cleanup(func() { revokeUsers = revoke })
 	r := w.run("endpoint", "delete", againAlice)

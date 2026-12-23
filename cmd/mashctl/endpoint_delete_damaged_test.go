@@ -20,10 +20,12 @@ import (
 
 	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/ctl"
 	"github.com/bogworks/mash/internal/ctlkeys"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/store"
 	"github.com/bogworks/mash/internal/storedmsg"
+	"github.com/bogworks/mash/internal/testenv"
 )
 
 // damageWorld is a mesh with the endpoint acme.demo.bad, whose record and issue record others write to.
@@ -330,6 +332,86 @@ func TestEndpointDeleteOfAKeyThatTheIssueRecordHides(t *testing.T) {
 	d.gone(d.key)
 	if out, code := d.signRecords("-address", "acme.demo.bad", "-key", "acme.demo.bad="+other); code != 1 || !strings.Contains(out, "is being or was removed") {
 		t.Errorf("exit %d: %s", code, out)
+	}
+}
+
+// An endpoint can fill the history of its own key, and then nothing says whether a credential of it is dated ahead. A key
+// that is given up is cancelled for every issue time, also when a run that stopped has cancelled it up to its own time.
+func TestAKeyWithAFullHistoryIsCancelledForEveryIssueTime(t *testing.T) {
+	before := func() time.Time { return time.Now().Add(-10 * time.Minute) }
+	prevRetire, prevReissue := retireRevokeNow, epRevokeNow
+	retireRevokeNow, epRevokeNow = before, before
+	t.Cleanup(func() { retireRevokeNow, epRevokeNow = prevRetire, prevReissue })
+	del := []string{"endpoint", "delete", "acme.demo.bad", "--yes"}
+	for name, c := range map[string]struct {
+		prepare func(d *damageWorld)
+		args    []string
+		signed  bool // a signed entry is left
+	}{
+		"delete": {func(d *damageWorld) { d.flood(d.key) }, del, false},
+		"delete, one signed entry left": {func(d *damageWorld) { // without max_issued_at, which would make the times known
+			d.flood(d.key)
+			b, err := json.Marshal(store.Issued{PublicKey: d.key, Address: d.addr.Flat(), Owner: d.addr.Owner, Kind: store.IssuedEndpoint,
+				Tags: []string{}, Purpose: store.PurposeIssue, IssuedAt: time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)})
+			if err != nil {
+				d.t.Fatal(err)
+			}
+			kv, err := testenv.SignedBy(d.ctx, d.js, store.IssuedBucket, keysAccountKey(d.t, d.a.src.ks))
+			if err != nil {
+				d.t.Fatal(err)
+			}
+			if _, err := kv.Put(d.ctx, d.key, b); err != nil {
+				d.t.Fatal(err)
+			}
+		}, del, true},
+		"delete after a run that stopped": {func(d *damageWorld) {
+			cfg, env := d.config()
+			if _, err := revokeUserKeys(d.ctx, cfg, env, serverCount(cfg), []string{d.key}, io.Discard, func(string) time.Time { return before() }); err != nil {
+				d.t.Fatal(err)
+			}
+			d.flood(d.key)
+		}, del, false},
+		"reissue": {func(d *damageWorld) { d.flood(d.key) }, []string{"endpoint", "reissue", "acme.demo.bad"}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := newDamageWorld(t)
+			c.prepare(d)
+			if !d.connects() {
+				t.Fatal("the credential does not connect before")
+			}
+			r := d.run(c.args...)
+			if r.code != 0 || strings.Contains(r.errs, "future") {
+				t.Fatalf("exit %d\n%s%s", r.code, r.out, r.errs)
+			}
+			if d.connects() {
+				t.Error("the credential still connects")
+			}
+			cfg, env := d.config()
+			at, err := accountRevocations(d.ctx, cfg, env, serverCount(cfg))
+			if err != nil || !at[d.key].Equal(ctl.RevokedForAll) {
+				t.Errorf("cancelled up to %s: %v", at[d.key], err)
+			}
+			rec, found, err := d.adm.IssuedByKey(d.ctx, d.key)
+			if err != nil || found != c.signed {
+				t.Fatalf("the issue record: %+v %v %v", rec, found, err)
+			}
+			if c.signed {
+				if got, err := time.Parse(time.RFC3339, rec.RevokedAt); err != nil || got.After(time.Now()) {
+					t.Errorf("revoked_at is not the real time: %q", rec.RevokedAt)
+				}
+			}
+			pub := filepath.Join(t.TempDir(), "key.pub")
+			if err := os.WriteFile(pub, []byte(d.key+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if r := d.run("endpoint", "create", "acme.demo.again", "--public-key", pub, "--out", filepath.Join(t.TempDir(), "again.join")); r.code != 1 {
+				t.Errorf("the key was given again: exit %d %s%s", r.code, r.out, r.errs)
+			}
+			r = d.run("doctor")
+			if strings.Contains(r.out, "cancelled") || strings.Contains(r.out, "2126") {
+				t.Errorf("doctor: %s", r.out)
+			}
+		})
 	}
 }
 
