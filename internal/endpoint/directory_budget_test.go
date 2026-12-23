@@ -62,20 +62,14 @@ func TestDirectoryWriteBudget(t *testing.T) {
 	t.Logf("direct gets for one write in a directory of %d: %d across %d endpoints", budgetRecords, gets, budgetEndpoints)
 }
 
-// waitLoaded waits until every endpoint has made both of its full loads, one when it opens and one at its first poll.
-// The first poll can come late on a busy machine, whatever the others have polled by then, so the wait is for the gets of
-// all these loads: a load still to come would be counted as the cost of the write.
+// waitLoaded waits until each endpoint has made both of its full loads, one when it opens and one at its first poll, and
+// has then polled twice without a get. The first poll can come late on a busy machine, whatever the others have polled by
+// then, so each endpoint is judged by its own requests: a load still to come would be counted as the cost of the write.
 func waitLoaded(t *testing.T, d *dirTraffic) {
 	t.Helper()
-	waitFor(t, "every endpoint to have loaded the directory twice", 30*time.Second, func() bool {
-		return d.gets.Load() >= 2*budgetRecords*budgetEndpoints
+	waitFor(t, "every endpoint to have loaded the directory twice and settled", 30*time.Second, func() bool {
+		return d.settled(2*budgetRecords) == budgetEndpoints
 	})
-	// Provisioning adds a few gets of its own, so the last of the loads may still be running: wait for polls without a get.
-	for quiet := false; !quiet; {
-		polls, gets := d.state.Load(), d.gets.Load()
-		waitFor(t, "the endpoints to settle", 30*time.Second, func() bool { return d.state.Load() >= polls+2*budgetEndpoints })
-		quiet = d.gets.Load() == gets
-	}
 }
 
 // budgetRun starts budgetEndpoints running endpoints on a directory of budgetRecords records and waits until each has
