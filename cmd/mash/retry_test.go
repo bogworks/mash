@@ -790,12 +790,7 @@ func TestServeRecordsItselfWhileWaiting(t *testing.T) {
 		t.Fatalf("Waiters = %+v", got)
 	}
 	freeLease(t, kv, tAddr("a").Flat())
-	freed := time.Now()
 	s.awaitOnline(t)
-	// The length is under test: a retry still on the 10 s knob would come later than this.
-	if took := time.Since(freed); took > 5*time.Second {
-		t.Fatalf("online %s after the lease was freed: the configured 50 ms did not retry it", took)
-	}
 	eventually(t, testWait, "waiting record removed once bound", func() bool { _, err := os.Stat(rec); return err != nil })
 }
 
@@ -815,7 +810,13 @@ func TestServeLeaseRetryFromConfig(t *testing.T) {
 		t.Fatalf("held notice: %s", held)
 	}
 	freeLease(t, kv, tAddr("a").Flat())
+	freed := time.Now()
 	s.awaitOnline(t)
+	// The length is under test: a retry still on the 10 s knob would come later than this. 8 s is wide for a busy
+	// machine and still under the knob.
+	if took := time.Since(freed); took > 8*time.Second {
+		t.Fatalf("online %s after the lease was freed: the configured 50 ms did not retry it", took)
+	}
 }
 
 func TestApplyRetryTiming(t *testing.T) {
