@@ -39,6 +39,13 @@ each step that runs one (step 3 downloads and checks them; step 4 runs
 `nats` blocks are a worked example and follow the same rule):
 
 - On Ubuntu, Debian or macOS: run the checked script, as written.
+- On an Intel Mac (`Darwin` and `x86_64` in step 1): stop. Intel Macs are
+  not supported from 0.6.5 and there is no download. Tell the person that
+  mash is built from source there, and point to "Verify what you
+  download" in `docs/install.md`, which says how. Download nothing and run
+  no script. A shell under Rosetta on Apple silicon reports x86_64: that
+  is not an Intel Mac; check `sysctl -n sysctl.proc_translated`, 1 means
+  Apple silicon, use arm64.
 - On anything else (step 1 shows it): (1) tell the person this platform is
   outside what the scripts are tested on; (2) try the script only if they
   agree; (3) if it fails, do the equivalent steps by hand, using the script

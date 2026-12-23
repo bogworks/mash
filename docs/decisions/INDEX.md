@@ -218,3 +218,5 @@
 | [0241](0241-both-merge-queues-require-the-changelog-notes-check-so-a-docs-only-release-prep-pull-request-is-held-to-the-release-notes.md) | Both merge queues require the changelog-notes check, so a docs-only release-prep pull request is held to the release notes | accepted | 2026-12-09 |
 | [0245](0245-a-red-test-macos-on-the-tags-run-holds-the-publish.md) | A red test (macos) on the tag's run holds the publish | accepted | 2026-12-10 |
 | [0246](0246-only-a-high-or-critical-finding-holds-a-merge-so-the-medium-dispositions-status-no-longer-gates-either-queue.md) | Only a High or Critical finding holds a merge, so the `medium-dispositions` status no longer gates either queue | accepted | 2026-12-10 |
+| [0251](0251-codeql-runs-on-push-to-main-in-the-merge-queue-and-weekly-not-on-pull-request-heads.md) | CodeQL runs on push to main, in the merge queue and weekly, not on pull request heads | accepted | 2026-12-10 |
+| [0256](0256-intel-macs-are-not-supported-no-darwin-amd64-build-test-or-download.md) | Intel Macs are not supported: no darwin-amd64 build, test or download | accepted | 2026-12-11 |

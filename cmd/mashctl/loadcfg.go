@@ -35,8 +35,10 @@ func loadConfig(env func(string) string, lookup config.Lookup) (config.Config, e
 	if errors.Is(err, config.ErrGroupMissing) || errors.Is(err, config.ErrSeveralEndpoints) {
 		err = nil // mashctl acts as no endpoint: several installed endpoints do not stop it
 	}
-	if errors.Is(err, config.ErrNoConfigDir) && cfg.URL != "" {
-		err = nil // only the endpoint's default creds path needed the directory, and mashctl uses no endpoint creds
+	if errors.Is(err, config.ErrNoConfigDir) && (cfg.URL != "" || cfg.File == "") {
+		// With a server, only the endpoint's default creds path needed the directory, and mashctl uses no endpoint
+		// creds. With neither a server nor a config.json, mash is not set up here, and the verbs say that.
+		err = nil
 	}
 	return cfg, err
 }

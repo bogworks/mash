@@ -3,9 +3,9 @@
 package features
 
 import (
+	"github.com/bogworks/mash/internal/echo"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 )
 
@@ -105,7 +105,7 @@ func Text(on []On) string {
 
 // Warning is the standard-error line for an unknown name.
 func Warning(name string) string {
-	return "warning: unknown feature " + strconv.Quote(name) + "; known: " + strings.Join(listed(), ", ")
+	return "warning: unknown feature " + echo.Quote(name) + "; known: " + strings.Join(listed(), ", ")
 }
 
 // listed is Known without Unlisted.

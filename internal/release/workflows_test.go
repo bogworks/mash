@@ -147,7 +147,13 @@ func TestWorkflows_everyJobHasATimeout(t *testing.T) {
 			if j.Uses != "" {
 				continue // a reusable-workflow caller job cannot set timeout-minutes; the called workflow does
 			}
-			if j.TimeoutMinutes <= 0 || j.TimeoutMinutes > 60 {
+			// The full Linux suite under -race takes over 30 minutes on a slow runner: ci.yml's test (linux) and its
+			// nightly twin (ADR 0123: same timeout) may take 75; every other job keeps 60.
+			limit := 60
+			if (name == "ci.yml" && jn == "test") || (name == "nightly.yml" && jn == "test-eph") {
+				limit = 75
+			}
+			if j.TimeoutMinutes <= 0 || j.TimeoutMinutes > limit {
 				t.Errorf("%s: job %s has timeout-minutes %d", name, jn, j.TimeoutMinutes)
 			}
 		}
@@ -420,7 +426,7 @@ func TestCI_reproducibleJobUsesTheSharedScriptForEveryTarget(t *testing.T) {
 	for _, st := range j.Steps {
 		run += st.Run + "\n"
 	}
-	for _, must := range []string{"scripts/build-twice", "linux/amd64", "linux/arm64", "darwin/amd64", "darwin/arm64", "$GITHUB_SHA", "version"} {
+	for _, must := range []string{"scripts/build-twice", "linux/amd64", "linux/arm64", "darwin/arm64", "$GITHUB_SHA", "version"} {
 		if !strings.Contains(run, must) {
 			t.Errorf("the reproducible job lacks %q:\n%s", must, run)
 		}
@@ -1092,11 +1098,11 @@ echo '[{"tagName":"v0.1.0","isDraft":false,"isPrerelease":false}]'
 var releaseScripts = []string{"install.sh", "mash-local-nats-setup.sh"}
 
 // releaseCIAssets are the SBOMs and the build provenance the draft job attaches besides the binaries.
-var releaseCIAssets = []string{"mash-darwin-amd64.cdx.json", "mash-darwin-arm64.cdx.json", "mash-linux-amd64.cdx.json", "mash-linux-arm64.cdx.json",
-	"mashctl-darwin-amd64.cdx.json", "mashctl-darwin-arm64.cdx.json", "mashctl-linux-amd64.cdx.json", "mashctl-linux-arm64.cdx.json",
-	"mash-mail-darwin-amd64.cdx.json", "mash-mail-darwin-arm64.cdx.json", "mash-mail-linux-amd64.cdx.json", "mash-mail-linux-arm64.cdx.json", "mash.intoto.jsonl"}
+var releaseCIAssets = []string{"mash-darwin-arm64.cdx.json", "mash-linux-amd64.cdx.json", "mash-linux-arm64.cdx.json",
+	"mashctl-darwin-arm64.cdx.json", "mashctl-linux-amd64.cdx.json", "mashctl-linux-arm64.cdx.json",
+	"mash-mail-darwin-arm64.cdx.json", "mash-mail-linux-amd64.cdx.json", "mash-mail-linux-arm64.cdx.json", "mash.intoto.jsonl"}
 
-// The attest job, and only it, holds the signing permissions (and no contents); it attests the twelve binaries.
+// The attest job, and only it, holds the signing permissions (and no contents); it attests the nine binaries.
 // jobNeeds normalises a job's `needs`, which YAML allows as a string or a list.
 func jobNeeds(v any) []string {
 	switch n := v.(type) {
@@ -1132,9 +1138,9 @@ func TestRelease_attestJobAttestsBuildProvenance(t *testing.T) {
 	for _, st := range j.Steps {
 		if attest.MatchString(st.Uses) {
 			found = true
-			// SHA256SUMS and the two scripts are subjects beside the twelve binaries; the provenance bundle (made by this step) cannot be one.
-			if got := strings.Fields(fmt.Sprint(st.With["subject-path"])); strings.Join(got, " ") != "dist/mash-linux-amd64 dist/mash-linux-arm64 dist/mash-darwin-amd64 dist/mash-darwin-arm64 dist/mashctl-linux-amd64 dist/mashctl-linux-arm64 dist/mashctl-darwin-amd64 dist/mashctl-darwin-arm64 dist/mash-mail-linux-amd64 dist/mash-mail-linux-arm64 dist/mash-mail-darwin-amd64 dist/mash-mail-darwin-arm64 dist/install.sh dist/mash-local-nats-setup.sh dist/SHA256SUMS" {
-				t.Errorf("attest subject-path = %q, want the twelve binaries and the two scripts by name and dist/SHA256SUMS", st.With["subject-path"])
+			// SHA256SUMS and the two scripts are subjects beside the nine binaries; the provenance bundle (made by this step) cannot be one.
+			if got := strings.Fields(fmt.Sprint(st.With["subject-path"])); strings.Join(got, " ") != "dist/mash-linux-amd64 dist/mash-linux-arm64 dist/mash-darwin-arm64 dist/mashctl-linux-amd64 dist/mashctl-linux-arm64 dist/mashctl-darwin-arm64 dist/mash-mail-linux-amd64 dist/mash-mail-linux-arm64 dist/mash-mail-darwin-arm64 dist/install.sh dist/mash-local-nats-setup.sh dist/SHA256SUMS" {
+				t.Errorf("attest subject-path = %q, want the nine binaries and the two scripts by name and dist/SHA256SUMS", st.With["subject-path"])
 			}
 			if strings.Contains(fmt.Sprint(st.With["subject-path"]), "*") {
 				t.Errorf("attest subject-path must not glob (a stale file in dist would be attested): %q", st.With["subject-path"])
@@ -1934,7 +1940,7 @@ func TestRelease_sbomJobMakesAPinnedCycloneDXSBOMPerBinary(t *testing.T) {
 		t.Errorf("sbom needs %v, want build", j.Needs)
 	}
 	if got := matrixTargets(t, j); strings.Join(got, ",") != strings.Join(allTargets(), ",") {
-		t.Errorf("sbom matrix %v, want the four targets", got)
+		t.Errorf("sbom matrix %v, want the three targets", got)
 	}
 	var run string
 	var uploads []string
@@ -2001,7 +2007,7 @@ func TestRelease_attestSBOMJobAttestsEachBinarysSBOM(t *testing.T) {
 		t.Errorf("attest-sbom needs %v, want sbom", j.Needs)
 	}
 	if got := matrixTargets(t, j); strings.Join(got, ",") != strings.Join(allTargets(), ",") {
-		t.Errorf("attest-sbom matrix %v, want the four targets", got)
+		t.Errorf("attest-sbom matrix %v, want the three targets", got)
 	}
 	pin := regexp.MustCompile(`^actions/attest-sbom@[0-9a-f]{40}$`)
 	found := 0
@@ -2024,8 +2030,8 @@ func TestRelease_attestSBOMJobAttestsEachBinarysSBOM(t *testing.T) {
 }
 
 // The provenance is made in-job on the self-hosted runner: the attest job downloads the build artifacts only (mash-<os>-*, mashctl-* and mash-mail-*, never
-// an SBOM or provenance artifact), attests the twelve binaries, and keeps the Sigstore bundle as mash.intoto.jsonl in a
-// `provenance` artifact the draft and dry-run jobs download. The keep step, run for real, refuses anything but twelve binaries.
+// an SBOM or provenance artifact), attests the nine binaries, and keeps the Sigstore bundle as mash.intoto.jsonl in a
+// `provenance` artifact the draft and dry-run jobs download. The keep step, run for real, refuses anything but nine binaries.
 func TestRelease_attestJobKeepsTheBundleAsTheProvenanceAsset(t *testing.T) {
 	w := load(t, "release.yml")
 	j := w.Jobs["attest"]
@@ -2086,8 +2092,8 @@ func TestRelease_attestJobKeepsTheBundleAsTheProvenanceAsset(t *testing.T) {
 	if err := os.WriteFile(bundle, []byte("{}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	for _, n := range []string{"mash-darwin-amd64", "mash-darwin-arm64", "mash-linux-amd64", "mashctl-darwin-amd64", "mashctl-darwin-arm64", "mashctl-linux-amd64", "mashctl-linux-arm64",
-		"mash-mail-darwin-amd64", "mash-mail-darwin-arm64", "mash-mail-linux-amd64", "mash-mail-linux-arm64", "SHA256SUMS", "install.sh", "mash-local-nats-setup.sh"} {
+	for _, n := range []string{"mash-darwin-arm64", "mash-linux-amd64", "mashctl-darwin-arm64", "mashctl-linux-amd64", "mashctl-linux-arm64",
+		"mash-mail-darwin-arm64", "mash-mail-linux-amd64", "mash-mail-linux-arm64", "SHA256SUMS", "install.sh", "mash-local-nats-setup.sh"} {
 		if err := os.WriteFile(filepath.Join(dir, "dist", n), []byte(n), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -2099,7 +2105,7 @@ func TestRelease_attestJobKeepsTheBundleAsTheProvenanceAsset(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := run(); err != nil {
-		t.Fatalf("twelve binaries, two scripts, SHA256SUMS and a bundle: %v", err)
+		t.Fatalf("nine binaries, two scripts, SHA256SUMS and a bundle: %v", err)
 	}
 	if b, err := os.ReadFile(filepath.Join(dir, "provenance", "mash.intoto.jsonl")); err != nil || string(b) != "{}\n" {
 		t.Errorf("provenance/mash.intoto.jsonl = %q, %v", b, err)
@@ -2120,7 +2126,7 @@ func TestRelease_attestJobKeepsTheBundleAsTheProvenanceAsset(t *testing.T) {
 	}
 	os.Remove(filepath.Join(dir, "dist", "SHA256SUMS"))
 	if run() == nil {
-		t.Error("twelve binaries without SHA256SUMS were attested")
+		t.Error("nine binaries without SHA256SUMS were attested")
 	}
 	if err := os.WriteFile(filepath.Join(dir, "dist", "SHA256SUMS"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
@@ -2171,9 +2177,9 @@ func TestRelease_draftCarriesAndSumsTheSBOMsAndProvenance(t *testing.T) {
 			t.Errorf("the draft step %q makes SHA256SUMS: it must attach the attested one unchanged", st.Name)
 		}
 	}
-	names := append([]string{"mash-darwin-amd64", "mash-darwin-arm64", "mash-linux-amd64", "mash-linux-arm64",
-		"mashctl-darwin-amd64", "mashctl-darwin-arm64", "mashctl-linux-amd64", "mashctl-linux-arm64",
-		"mash-mail-darwin-amd64", "mash-mail-darwin-arm64", "mash-mail-linux-amd64", "mash-mail-linux-arm64"}, releaseCIAssets...)
+	names := append([]string{"mash-darwin-arm64", "mash-linux-amd64", "mash-linux-arm64",
+		"mashctl-darwin-arm64", "mashctl-linux-amd64", "mashctl-linux-arm64",
+		"mash-mail-darwin-arm64", "mash-mail-linux-amd64", "mash-mail-linux-arm64"}, releaseCIAssets...)
 	for _, n := range names {
 		if !strings.Contains(create, "dist/"+n) {
 			t.Errorf("the draft does not attach %s:\n%s", n, create)
@@ -2199,7 +2205,7 @@ func TestRelease_draftCarriesAndSumsTheSBOMsAndProvenance(t *testing.T) {
 	}
 }
 
-// The sums job, run for real: it downloads the twelve binaries and the twelve SBOMs, writes
+// The sums job, run for real: it downloads the nine binaries and the nine SBOMs, writes
 // SHA256SUMS in the documented order without the provenance bundle, and uploads it as the `sums` artifact.
 func TestRelease_sumsJobListsEveryAssetButTheBundleAndUploadsIt(t *testing.T) {
 	w := load(t, "release.yml")
@@ -2243,9 +2249,9 @@ func TestRelease_sumsJobListsEveryAssetButTheBundleAndUploadsIt(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(dir, "dist"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	bins := []string{"mash-darwin-amd64", "mash-darwin-arm64", "mash-linux-amd64", "mash-linux-arm64",
-		"mashctl-darwin-amd64", "mashctl-darwin-arm64", "mashctl-linux-amd64", "mashctl-linux-arm64",
-		"mash-mail-darwin-amd64", "mash-mail-darwin-arm64", "mash-mail-linux-amd64", "mash-mail-linux-arm64"}
+	bins := []string{"mash-darwin-arm64", "mash-linux-amd64", "mash-linux-arm64",
+		"mashctl-darwin-arm64", "mashctl-linux-amd64", "mashctl-linux-arm64",
+		"mash-mail-darwin-arm64", "mash-mail-linux-amd64", "mash-mail-linux-arm64"}
 	for _, n := range append(append(append([]string{}, bins...), releaseScripts...), releaseCIAssets...) {
 		if err := os.WriteFile(filepath.Join(dir, "dist", n), []byte(n), 0o644); err != nil {
 			t.Fatal(err)
@@ -2271,7 +2277,7 @@ func TestRelease_sumsJobListsEveryAssetButTheBundleAndUploadsIt(t *testing.T) {
 	sums, _ := os.ReadFile(filepath.Join(dir, "dist", "SHA256SUMS"))
 	sl := strings.Split(strings.TrimSpace(string(sums)), "\n")
 	// The binaries, then the two scripts, then the SBOMs: the order release.ExpectedSums gives.
-	want := append(append(append([]string{}, bins...), releaseScripts...), releaseCIAssets[:12]...)
+	want := append(append(append([]string{}, bins...), releaseScripts...), releaseCIAssets[:9]...)
 	if len(sl) != len(want) {
 		t.Fatalf("SHA256SUMS:\n%s", sums)
 	}
@@ -2284,7 +2290,7 @@ func TestRelease_sumsJobListsEveryAssetButTheBundleAndUploadsIt(t *testing.T) {
 		t.Errorf("SHA256SUMS lists the provenance bundle:\n%s", sums)
 	}
 	// Whatever is missing, the sums are not made.
-	for _, missing := range []string{"mash-linux-arm64.cdx.json", "mashctl-linux-arm64.cdx.json", "mashctl-darwin-amd64", "mash-mail-linux-arm64.cdx.json", "mash-mail-darwin-amd64", "install.sh", "mash-local-nats-setup.sh"} {
+	for _, missing := range []string{"mash-linux-arm64.cdx.json", "mashctl-linux-arm64.cdx.json", "mash-mail-linux-arm64.cdx.json", "install.sh", "mash-local-nats-setup.sh"} {
 		if err := os.Remove(filepath.Join(dir, "dist", missing)); err != nil {
 			t.Fatal(err)
 		}
@@ -2356,7 +2362,7 @@ func TestRelease_dryRunVerifiesAndNeverReleases(t *testing.T) {
 		"--predicate-type https://cyclonedx.org/bom --format json",
 		"jq -S",
 		"for n in install.sh mash-local-nats-setup.sh; do",
-		"mash-linux-amd64 mash-linux-arm64 mash-darwin-amd64 mash-darwin-arm64 mashctl-linux-amd64 mashctl-linux-arm64 mashctl-darwin-amd64 mashctl-darwin-arm64 mash-mail-linux-amd64 mash-mail-linux-arm64 mash-mail-darwin-amd64 mash-mail-darwin-arm64",
+		"mash-linux-amd64 mash-linux-arm64 mash-darwin-arm64 mashctl-linux-amd64 mashctl-linux-arm64 mashctl-darwin-arm64 mash-mail-linux-amd64 mash-mail-linux-arm64 mash-mail-darwin-arm64",
 	} {
 		if !strings.Contains(run, must) {
 			t.Errorf("dry-run-verify lacks %q:\n%s", must, run)
@@ -2897,7 +2903,7 @@ func TestRelease_scriptsAreCarriedThroughEveryJob(t *testing.T) {
 	}
 	// The order in sums' sha256sum line is release.ExpectedSums's: binaries, scripts, SBOMs.
 	sums := text("sums")
-	i, j, k := strings.Index(sums, "mash-mail-linux-arm64 \\"), strings.Index(sums, "install.sh mash-local-nats-setup.sh \\"), strings.Index(sums, "mash-darwin-amd64.cdx.json")
+	i, j, k := strings.Index(sums, "mash-mail-linux-arm64 \\"), strings.Index(sums, "install.sh mash-local-nats-setup.sh \\"), strings.Index(sums, "mash-darwin-arm64.cdx.json")
 	if !(i >= 0 && i < j && j < k) {
 		t.Errorf("sha256sum line is not binaries, scripts, SBOMs:\n%s", sums)
 	}

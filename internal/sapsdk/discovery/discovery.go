@@ -24,8 +24,11 @@ type Directory struct {
 
 // Verify returns the address name the registration vouches for and whether it is verified. It is verified when
 // the id_sig verifies over the user_nkey, account, agent, owner and prompt subject; a record exists for the subject's
-// address and its verb is prompt; the user_nkey is the record's own User key; the record has an account and it is the registration's (a record with no account verifies nothing); and
-// metadata.owner is the record's owner. An agent that is not in the directory has no record and is not verified here.
+// address and its verb is prompt; the user_nkey is the record's own User key; the record has an account and it is the
+// registration's (a record with no account verifies nothing); and metadata.owner is the record's owner or the group in
+// the prompt subject. The group is accepted because the SAP SDK's host writes the fourth subject token in that field,
+// and in a mash address that token is the group (ADR 0260). An agent that is not in the directory has no record and is
+// not verified here.
 func Verify(reg Registration, d Directory) (name string, ok bool) {
 	a, verb, found := sap.AddressFromSubject(reg.Subject)
 	if !found {
@@ -45,7 +48,7 @@ func Verify(reg Registration, d Directory) (name string, ok bool) {
 	if d.Account == "" || md["account"] != d.Account {
 		return name, false
 	}
-	if md["owner"] != d.Owner {
+	if md["owner"] != d.Owner && md["owner"] != a.Group {
 		return name, false
 	}
 	return name, true

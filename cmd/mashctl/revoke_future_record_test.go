@@ -195,12 +195,31 @@ func (h *fleetEnv) recordRevisions(pub string, ats ...time.Time) {
 	}
 }
 
+// recordOldRevisions is recordRevisions as an older mashctl wrote them: no max_issued_at.
+func (h *fleetEnv) recordOldRevisions(pub string, ats ...time.Time) {
+	h.t.Helper()
+	rec := h.issued()[pub]
+	for _, at := range ats {
+		rec.IssuedAt = at.UTC().Format(time.RFC3339)
+		h.putOldIssued(rec)
+	}
+}
+
 func deleteAfterRevisions(t *testing.T, ats func() []time.Time) (h *fleetEnv, pub string, calls *[]revokeCall, out, errb string, code int) {
+	return deleteAfter(t, false, ats)
+}
+
+// deleteAfter is deleteAfterRevisions with the revisions written as an older mashctl did when old is set.
+func deleteAfter(t *testing.T, old bool, ats func() []time.Time) (h *fleetEnv, pub string, calls *[]revokeCall, out, errb string, code int) {
 	t.Helper()
 	h = newFleetEnv(t)
 	h.seedMeta(ad("n"), admin.Meta{Labels: map[string]string{"env": "green"}}, nil)
 	_, pub = h.credsClaims(ad("n"))
-	h.recordRevisions(pub, ats()...)
+	if old {
+		h.recordOldRevisions(pub, ats()...)
+	} else {
+		h.recordRevisions(pub, ats()...)
+	}
 	calls = fakeRevoke(t, nil)
 	out, errb, code = h.run("endpoint", "delete", "o.g.n", "--yes")
 	return
@@ -229,7 +248,26 @@ func TestEndpointDeleteRevokesWhenEveryRevisionIsPast(t *testing.T) {
 	}
 }
 
-// At the history cap the oldest revisions are gone: all retained past cannot show the older ones were not future-dated.
+// A key at the history cap whose entries carry max_issued_at is checked by the newest issue time they hold: all past,
+// the revocation goes on.
+func TestEndpointDeleteCoveredHistoryAtTheCap(t *testing.T) {
+	h, pub, calls, out, errb, code := deleteAfter(t, false, func() []time.Time {
+		var ats []time.Time
+		for i := 0; i < store.IssuedHistory+1; i++ {
+			ats = append(ats, time.Now().Add(-time.Hour))
+		}
+		return ats
+	})
+	if h.issuedHistory(pub) != store.IssuedHistory {
+		t.Fatalf("history holds %d, want the cap", h.issuedHistory(pub))
+	}
+	if code != 0 || len(*calls) != 1 || h.issued()[pub].RevokedAt == "" {
+		t.Fatalf("%d %q %q calls %+v", code, out, errb, *calls)
+	}
+}
+
+// At the history cap the oldest revisions are gone: all retained past cannot show the older ones were not future-dated,
+// when no entry carries max_issued_at.
 func TestEndpointDeleteRefusesAtTheHistoryCap(t *testing.T) {
 	past := func() []time.Time {
 		var ats []time.Time
@@ -238,7 +276,7 @@ func TestEndpointDeleteRefusesAtTheHistoryCap(t *testing.T) {
 		}
 		return ats
 	}
-	h, pub, calls, out, errb, code := deleteAfterRevisions(t, past)
+	h, pub, calls, out, errb, code := deleteAfter(t, true, past)
 	if h.issuedHistory(pub) != store.IssuedHistory {
 		t.Fatalf("history holds %d, want the cap", h.issuedHistory(pub))
 	}
@@ -250,7 +288,7 @@ func TestEndpointDeleteRefusesAtTheHistoryCap(t *testing.T) {
 	}
 
 	// With a retained future-dated revision the usual message is given instead.
-	_, _, _, out, errb, code = deleteAfterRevisions(t, func() []time.Time {
+	_, _, _, out, errb, code = deleteAfter(t, true, func() []time.Time {
 		ats := past()
 		ats[10] = time.Now().Add(clockBehind)
 		return ats

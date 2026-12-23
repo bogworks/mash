@@ -81,6 +81,8 @@ func (f *fakeKeys) EndpointKey(sender string, create bool) (nkeys.KeyPair, error
 	return kp, nil
 }
 
+func (f *fakeKeys) WriteAccount(_ time.Duration, write func() error) error { return write() }
+
 func (f *fakeKeys) EndpointPublics() (map[string]string, error) {
 	out := map[string]string{}
 	for s, seed := range f.seeds {
@@ -111,16 +113,25 @@ type fakeAccount struct {
 	keys    *fakeKeys
 	held    []string // when set, the record each server holds (a split state)
 	failAt  int      // a Write reaches server 1 only, and fails, while set
+
+	beforeSign func()   // runs before Sign reads the record
+	changed    bool     // Write finds the record changed
+	bases      []string // the signing base of each Write
 }
 
 func (f *fakeAccount) Limits(context.Context) ([]listset.ServerLimits, error) { return f.limits, nil }
 
-func (f *fakeAccount) Claims(context.Context) ([]*jwt.AccountClaims, error) {
-	var out []*jwt.AccountClaims
+func (f *fakeAccount) Tokens(context.Context) ([]string, error) {
 	toks := append([]string(nil), f.held...)
 	for len(toks) < f.servers {
 		toks = append(toks, f.token)
 	}
+	return toks, nil
+}
+
+func (f *fakeAccount) Claims(ctx context.Context) ([]*jwt.AccountClaims, error) {
+	var out []*jwt.AccountClaims
+	toks, _ := f.Tokens(ctx)
 	for _, t := range toks {
 		ac, err := jwt.DecodeAccountClaims(t)
 		if err != nil {
@@ -131,9 +142,12 @@ func (f *fakeAccount) Claims(context.Context) ([]*jwt.AccountClaims, error) {
 	return out, nil
 }
 
-func (f *fakeAccount) Sign(_ context.Context, c *listset.Compiled) (string, error) {
+func (f *fakeAccount) Sign(_ context.Context, c *listset.Compiled) (string, string, error) {
+	if f.beforeSign != nil {
+		f.beforeSign()
+	}
 	if len(f.held) > 1 && f.held[0] != f.held[1] {
-		return "", errors.New("the servers disagree on the applied account record")
+		return "", "", errors.New("the servers disagree on the applied account record")
 	}
 	ac, _ := jwt.DecodeAccountClaims(f.token)
 	for k := range ac.SigningKeys {
@@ -151,10 +165,15 @@ func (f *fakeAccount) Sign(_ context.Context, c *listset.Compiled) (string, erro
 		sc.Template.Permissions = e.Permissions
 		ac.SigningKeys.AddScopedSigner(sc)
 	}
-	return ac.Encode(f.op)
+	tok, err := ac.Encode(f.op)
+	return tok, f.token, err
 }
 
-func (f *fakeAccount) Write(_ context.Context, token string) error {
+func (f *fakeAccount) Write(_ context.Context, base, token string) error {
+	f.bases = append(f.bases, base)
+	if f.changed {
+		return errRecordChanged
+	}
 	f.writes++
 	if f.failAt > 0 {
 		f.held = []string{token, f.token}
@@ -558,7 +577,7 @@ func TestRevokeOnlyProvedKeysAtIatMinusOne(t *testing.T) {
 		t.Error("an unproved key was revoked")
 	}
 	o := f.out.String()
-	for _, w := range []string{phone, "not proved", "cannot connect until it does"} {
+	for _, w := range []string{phone, "not proved", "cannot connect until it does", "restart the"} {
 		if !strings.Contains(o+r.msg, w) {
 			t.Errorf("output lacks %q:\n%s%s", w, o, r.msg)
 		}
@@ -761,6 +780,41 @@ func TestKeysSplitNeitherBaseNorTargetIsRefused(t *testing.T) {
 	}
 }
 
+// A record signed in the same second as the base shares its claims ID. It is still another record: the kept record is
+// never pushed over it.
+func TestKeysSplitWithTheBaseIDIsRefused(t *testing.T) {
+	f := newFixture(t)
+	base, _ := jwt.DecodeAccountClaims(f.acct.token)
+	moved, _ := jwt.DecodeAccountClaims(f.acct.token)
+	u, _ := nkeys.CreateUser()
+	up, _ := u.PublicKey()
+	moved.Revoke(up)
+	var other string
+	for range 1000 {
+		a, _ := base.Encode(f.acct.op)
+		b, _ := moved.Encode(f.acct.op)
+		ca, _ := jwt.DecodeAccountClaims(a)
+		cb, _ := jwt.DecodeAccountClaims(b)
+		if ca.ID == cb.ID {
+			f.acct.token, other = a, b
+			break
+		}
+	}
+	if other == "" {
+		t.Fatal("two records never shared an ID")
+	}
+	f.acct.failAt = 1
+	_ = f.keyStep()
+	f.acct.held[1] = other
+	f.acct.failAt = 0
+	if err := f.keyStep(); err == nil {
+		t.Fatal("a record with the base's ID and another revocation must be refused")
+	}
+	if f.acct.writes != 1 {
+		t.Errorf("writes = %d, want 1 (nothing pushed on the refused retry)", f.acct.writes)
+	}
+}
+
 // A resumed run that fails again keeps the base record's ID in the kept file, so a third run still finishes.
 func TestKeysSecondPartialWriteStillResumes(t *testing.T) {
 	f := newFixture(t)
@@ -785,5 +839,33 @@ func TestKeysSecondPartialWriteStillResumes(t *testing.T) {
 	}
 	if f.acct.held != nil {
 		t.Fatal("the servers still disagree")
+	}
+}
+
+// The base a push is compared with is the record the new one was signed from, also on a resumed run, and a changed
+// record is answered as nothing pushed.
+func TestKeysWriteGetsTheSigningBase(t *testing.T) {
+	f := newFixture(t)
+	var moved string
+	f.acct.beforeSign = func() { // the record moves between the first read and the signing
+		ac, _ := jwt.DecodeAccountClaims(f.acct.token)
+		ac.Name = "renamed"
+		moved, _ = ac.Encode(f.acct.op)
+		f.acct.token = moved
+	}
+	f.acct.failAt = 1
+	if err := f.keyStep(); err == nil {
+		t.Fatal("a write that reached one server must fail")
+	}
+	f.acct.beforeSign = nil
+	f.acct.failAt = 0
+	f.acct.changed = true
+	err := f.keyStep()
+	var r *refusal
+	if !errors.As(err, &r) || r.changed || !strings.Contains(flat(r.msg), "nothing was pushed") {
+		t.Fatalf("err = %v, want a refusal that says nothing was pushed", err)
+	}
+	if len(f.acct.bases) != 2 || f.acct.bases[0] != moved || f.acct.bases[1] != moved {
+		t.Fatal("a write was not given the record the new one was signed from")
 	}
 }
