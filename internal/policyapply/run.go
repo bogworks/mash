@@ -874,8 +874,9 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 			return Status{}, fmt.Errorf("read the account record again before the push: %w (nothing was pushed)", err)
 		}
 		if now != from {
+			ids := RecordIDs(from, now)
 			return Status{}, fmt.Errorf("the account record changed after the plan was made (built from %s, the servers apply %s now): nothing was pushed; run again",
-				recordID(from), recordID(now))
+				ids[0], ids[1])
 		}
 	}
 	// The generation is pending from before the first push, so a crash at any later point leaves it pending with at
@@ -1191,12 +1192,4 @@ func baseRevocations(ctx context.Context, s Signer, committed string) int {
 		}
 	}
 	return revocationCount(committed)
-}
-
-// recordID names the account record of the signed token tok in a message: its short jti, never the token.
-func recordID(tok string) string {
-	if c, err := jwt.DecodeAccountClaims(tok); err == nil {
-		return apply.ShortJTI(c.ID)
-	}
-	return apply.ShortJTI(tok)
 }
