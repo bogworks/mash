@@ -339,6 +339,14 @@ func TestEndpointRenewNotProved(t *testing.T) {
 	if code != 1 || json.Unmarshal([]byte(out), &j) != nil || j["delivered"] != true || j["proved"] != false || j["revoked_at"] != nil {
 		t.Errorf("json: %d %q", code, out)
 	}
+	msgs := h.inboxMessages(a)
+	sent, err := jwt.DecodeUserClaims(string(msgs[len(msgs)-1].Data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j["key"] != pub || j["iat"] != float64(sent.IssuedAt) {
+		t.Errorf("key %v iat %v, want the delivered credential's %s %d", j["key"], j["iat"], pub, sent.IssuedAt)
+	}
 }
 
 func TestEndpointRenewRerunAfterConnect(t *testing.T) {
