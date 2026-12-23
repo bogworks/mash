@@ -51,8 +51,8 @@ func TestVerbHelpPrintsUsageAndChangesNothing(t *testing.T) {
 				var rc int
 				select {
 				case rc = <-done:
-				case <-time.After(5 * time.Second):
-					t.Fatal("help did not return in 5s (blocked)")
+				case <-time.After(testWait):
+					t.Fatal("help did not return (blocked)")
 				}
 				if rc != 0 {
 					t.Fatalf("rc = %d, want 0; stderr %q", rc, errb.String())

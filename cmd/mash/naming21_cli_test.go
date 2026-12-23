@@ -5,7 +5,6 @@ import (
 	"regexp"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/sap"
@@ -78,7 +77,7 @@ func TestNaming21_TokensShownByteIdentical(t *testing.T) {
 	ns := startServe(t, meEnv)
 	ns.initialize(t)
 	ns.tools(t)
-	eventually(t, 10*time.Second, "me online", func() bool {
+	eventually(t, testWait, "me online", func() bool {
 		// Readiness only, display-agnostic: the display assertions below pin the form.
 		out := cliAsQuiet(peerEnv, "who")
 		return whoShows(out, me.String(), "online")
@@ -100,7 +99,7 @@ func TestNaming21_TokensShownByteIdentical(t *testing.T) {
 	// send prints the recipient; the wake carries the sender.
 	sent := cliAs(t, peerEnv, "send", me.String(), "naming21 payload", "--detail") // -v names the recipient
 	assertShows(t, "send", sent, me)
-	wake := content(ns.await(t, 15*time.Second, isChannel))
+	wake := content(ns.await(t, testWait, isChannel))
 	if wake != "1 message from "+peer.String()+" (task)" {
 		t.Fatalf("wake %q", wake)
 	}

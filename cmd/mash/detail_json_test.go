@@ -5,7 +5,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 )
 
 // objectOf is the JSON object a command printed.
@@ -105,7 +104,7 @@ func TestStatusDetailJSONContainsTheUsualObject(t *testing.T) {
 	}
 	// a session's three labels are the keys of its object
 	w2, _ := hooklessWorld(t, 0)
-	eventually(t, 10*time.Second, "a session", func() bool { got, _ := shellSession(t, w2); return got != "null" })
+	eventually(t, testWait, "a session", func() bool { got, _ := shellSession(t, w2); return got != "null" })
 	text, _ := w2.cli(t, "a", "status", "--detail")
 	_, rest, _ := strings.Cut(text, "\n")
 	labels := labelsOf("", rest)

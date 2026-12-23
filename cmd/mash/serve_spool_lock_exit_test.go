@@ -30,7 +30,7 @@ func TestServeExitsWhileTheSpoolLockIsHeld(t *testing.T) {
 		t.Fatal(err)
 	}
 	lockPath := filepath.Join(dir, ".lock")
-	eventually(t, 5*time.Second, "serve has bound its spool", func() bool {
+	eventually(t, testWait, "serve has bound its spool", func() bool {
 		_, err := os.Stat(lockPath)
 		return err == nil
 	})
@@ -126,11 +126,11 @@ func TestServeWaiterRecordIsRetriedUntilWritten(t *testing.T) {
 		t.Fatalf("waiter record written while the lock was held: %v", n)
 	}
 	release()
-	eventually(t, 5*time.Second, "the waiter record is written while serve still waits", func() bool {
+	eventually(t, testWait, "the waiter record is written while serve still waits", func() bool {
 		return len(waiterRecords(dir)) == 1
 	})
 	s.in.Close()
-	s.exited(t, 5*time.Second)
+	s.exited(t, testWait)
 	if n := waiterRecords(dir); len(n) != 0 {
 		t.Fatalf("waiter record survived exit: %v", n)
 	}
@@ -148,7 +148,7 @@ func TestServeAcquiringClearsTheWaitStateWhenTheCleanupTimedOut(t *testing.T) {
 	holdLease(t, kv, tAddr("a").Flat())
 	sp := spoolOf(w.env["a"])
 	s := startServe(t, w.env["a"])
-	eventually(t, 5*time.Second, "the wait state is recorded", func() bool { _, ok := sp.LiveWaitState(); return ok })
+	eventually(t, testWait, "the wait state is recorded", func() bool { _, ok := sp.LiveWaitState(); return ok })
 	release := holdSpoolLock(t, sp.Dir)
 	freeLease(t, kv, tAddr("a").Flat())
 	time.Sleep(time.Second) // serve takes the lease, and its cleanup gives up on the held lock
@@ -158,7 +158,7 @@ func TestServeAcquiringClearsTheWaitStateWhenTheCleanupTimedOut(t *testing.T) {
 		t.Fatal("the wait state was removed without the lock")
 	}
 	release()
-	eventually(t, 5*time.Second, "the wait state is removed once serve binds the spool", func() bool {
+	eventually(t, testWait, "the wait state is removed once serve binds the spool", func() bool {
 		_, ok := sp.LiveWaitState()
 		return !ok
 	})

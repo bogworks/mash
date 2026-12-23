@@ -26,14 +26,14 @@ func TestStatusDetailShowsTheSessionsTraffic(t *testing.T) {
 
 	// the tool answers from the connection's counters, which the first sample already made readable
 	var tool string
-	eventually(t, 10*time.Second, "the tool shows traffic", func() bool {
+	eventually(t, testWait, "the tool shows traffic", func() bool {
 		tool = resultText(s.call(t, 40, "status", `{"detail":true}`))
 		return trafficRow.MatchString(tool)
 	})
 
 	// the shell reads what the serve recorded
 	var out string
-	eventually(t, 10*time.Second, "the shell shows traffic", func() bool {
+	eventually(t, testWait, "the shell shows traffic", func() bool {
 		out, _ = w.cli(t, "a", "status", "--detail")
 		return trafficRow.MatchString(out)
 	})
@@ -97,7 +97,7 @@ func TestStatusDetailTrafficRisesWithAMessage(t *testing.T) {
 
 	id := 50
 	var msgs0, kb0 int
-	eventually(t, 10*time.Second, "the tool shows traffic", func() bool {
+	eventually(t, testWait, "the tool shows traffic", func() bool {
 		id++
 		var ok bool
 		msgs0, kb0, ok = trafficNow(t, s, id)
@@ -105,7 +105,7 @@ func TestStatusDetailTrafficRisesWithAMessage(t *testing.T) {
 	})
 
 	var shellMsgs0, shellKB0 int
-	eventually(t, 10*time.Second, "the shell shows traffic", func() bool {
+	eventually(t, testWait, "the shell shows traffic", func() bool {
 		var ok bool
 		shellMsgs0, shellKB0, ok = trafficShell(t, w)
 		return ok
@@ -117,7 +117,7 @@ func TestStatusDetailTrafficRisesWithAMessage(t *testing.T) {
 		t.Fatalf("send: %d %s", code, out)
 	}
 	var msgs1, kb1 int
-	eventually(t, 10*time.Second, "the traffic row counts the message", func() bool {
+	eventually(t, testWait, "the traffic row counts the message", func() bool {
 		id++
 		var ok bool
 		msgs1, kb1, ok = trafficNow(t, s, id)

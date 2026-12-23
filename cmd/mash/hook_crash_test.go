@@ -93,7 +93,7 @@ func runMashHook(t *testing.T, env map[string]string, failpoint string) string {
 			cmd.Wait()
 			t.Fatalf("the hook ended without reaching failpoint %s (stdout %q)", failpoint, out.String())
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(testWait):
 		cmd.Process.Kill()
 		cmd.Wait()
 		t.Fatalf("failpoint %s not reached", failpoint)

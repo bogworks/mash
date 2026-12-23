@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"testing"
-	"time"
 )
 
 // maxServeStartWaves is what `mash serve` may spend, after it has connected, before it is running and ready: the
@@ -71,7 +70,7 @@ func measureServeStartWaves(t *testing.T, n int) (int, string) {
 	if got := len(s.tools(t)); got < 5 {
 		t.Fatalf("tools/list: %d tools", got)
 	}
-	eventually(t, 10*time.Second, "the inbox consumer pulling", func() bool {
+	eventually(t, testWait, "the inbox consumer pulling", func() bool {
 		_, ok := r.px.WavesThrough(consumerPull)
 		return ok
 	})

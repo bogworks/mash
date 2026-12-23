@@ -53,7 +53,7 @@ func TestStatusToolBeforeFirstConnectionIsServerUnreachable(t *testing.T) {
 		s := startServe(t, w.env["a"])
 		s.initialize(t)
 		s.tools(t)
-		s.await(t, 5*time.Second, isChannel) // the retrying notice: the first open has failed
+		s.await(t, testWait, isChannel) // the retrying notice: the first open has failed
 		check(t, s, 60, "this session could not take this endpoint")
 	})
 }

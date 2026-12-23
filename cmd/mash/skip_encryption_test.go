@@ -194,7 +194,7 @@ func TestSkipEncryptionHookAndServeKeepStdoutClean(t *testing.T) {
 		inW.Close()
 		select {
 		case <-done:
-		case <-time.After(10 * time.Second):
+		case <-time.After(testWait):
 			t.Fatalf("serve %s did not exit when stdin closed", url)
 		}
 		if n := strings.Count(serr.String(), skipWarning); n != 1 {

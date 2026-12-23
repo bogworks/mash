@@ -81,7 +81,7 @@ func startProcServe(t *testing.T, bin string, env []string) *procServe {
 		go func() { _ = cmd.Wait(); close(done) }()
 		select {
 		case <-done:
-		case <-time.After(10 * time.Second):
+		case <-time.After(testWait):
 			_ = cmd.Process.Kill()
 			<-done
 			t.Error("mash serve did not exit when stdin closed")
@@ -105,7 +105,7 @@ func (p *procServe) await(t *testing.T, pred func(map[string]any) bool) map[stri
 			return m
 		}
 	}
-	deadline := time.After(15 * time.Second)
+	deadline := time.After(testWait)
 	for {
 		select {
 		case m, ok := <-p.lines:
@@ -153,7 +153,7 @@ func channelOf(m map[string]any) (content string, meta map[string]any) {
 // waitOnline polls `mash who` until name is online.
 func waitOnline(t *testing.T, bin string, env []string, name string) {
 	t.Helper()
-	eventually(t, 15*time.Second, name+" online", func() bool {
+	eventually(t, testWait, name+" online", func() bool {
 		out, _ := mashRun(t, bin, env, "", "who")
 		return whoShows(out, tTo(name), "online")
 	})
@@ -219,7 +219,7 @@ func TestStandaloneLivePrompt(t *testing.T) {
 		if r.code != 0 || strings.TrimSpace(r.out) != "noon" {
 			t.Fatalf("prompt output: exit %d %q", r.code, r.out)
 		}
-	case <-time.After(15 * time.Second):
+	case <-time.After(testWait):
 		t.Fatal("prompt never answered")
 	}
 }
@@ -246,7 +246,7 @@ func TestStandaloneHookDelivery(t *testing.T) {
 	}
 	mustRun(t, bin, envs["alpha"], "send", tTo("beta"), "--kind", "question", "hello through the hook")
 	var got string
-	eventually(t, 15*time.Second, "the hook shows the mail", func() bool {
+	eventually(t, testWait, "the hook shows the mail", func() bool {
 		got = hook()
 		return strings.TrimSpace(got) != ""
 	})
@@ -265,5 +265,5 @@ func TestStandaloneHookDelivery(t *testing.T) {
 		}
 	}
 	// Serve acks what the hook showed, and nothing is shown twice.
-	eventually(t, 10*time.Second, "shown once", func() bool { return strings.TrimSpace(hook()) == "" })
+	eventually(t, testWait, "shown once", func() bool { return strings.TrimSpace(hook()) == "" })
 }

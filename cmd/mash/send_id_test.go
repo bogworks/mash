@@ -5,7 +5,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 )
 
 func inboxCount(t *testing.T, w *world, as string) int {
@@ -87,7 +86,7 @@ func TestServeSendToolID(t *testing.T) {
 	}
 	call := func(n float64, args string) (string, bool) {
 		s.send(t, `{"jsonrpc":"2.0","id":`+strconv.Itoa(int(n))+`,"method":"tools/call","params":{"name":"send","arguments":`+args+`}}`)
-		r := s.await(t, 5*time.Second, idIs(n))["result"].(map[string]any)
+		r := s.await(t, testWait, idIs(n))["result"].(map[string]any)
 		return r["content"].([]any)[0].(map[string]any)["text"].(string), r["isError"] == true
 	}
 	first, bad := call(10, `{"address":"o.dev.b","message":"hi","id":"mcp-1"}`)

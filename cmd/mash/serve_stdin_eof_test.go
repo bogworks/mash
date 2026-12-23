@@ -45,7 +45,7 @@ func TestServeStdinEOFWhileHoldingReleasesLeaseAndExits(t *testing.T) {
 	s.initialize(t)
 	s.tools(t)
 	var held string
-	eventually(t, 5*time.Second, "serve holds the lease", func() bool {
+	eventually(t, testWait, "serve holds the lease", func() bool {
 		id, ok := leaseInstance(t, w, tAddr("a").Flat())
 		held = id
 		return ok
@@ -71,7 +71,7 @@ func TestServeStdinEOFWhileHoldingReleasesLeaseAndExits(t *testing.T) {
 	b := startServe(t, w.env["a"])
 	b.initialize(t)
 	b.tools(t)
-	eventually(t, 5*time.Second, "the next serve takes the freed lease", func() bool {
+	eventually(t, testWait, "the next serve takes the freed lease", func() bool {
 		id, ok := leaseInstance(t, w, tAddr("a").Flat())
 		return ok && id != held
 	})
@@ -153,7 +153,7 @@ func TestServeSupersededNeverRefreshesThenEOFLeavesHolder(t *testing.T) {
 	old.initialize(t)
 	old.tools(t)
 	var oldID string
-	eventually(t, 5*time.Second, "the old serve holds the lease", func() bool {
+	eventually(t, testWait, "the old serve holds the lease", func() bool {
 		id, ok := leaseInstance(t, w, tAddr("a").Flat())
 		oldID = id
 		return ok
@@ -163,12 +163,12 @@ func TestServeSupersededNeverRefreshesThenEOFLeavesHolder(t *testing.T) {
 	fresh.initialize(t)
 	fresh.tools(t)
 	var newID string
-	eventually(t, 10*time.Second, "the new serve takes the lease", func() bool {
+	eventually(t, testWait, "the new serve takes the lease", func() bool {
 		id, ok := leaseInstance(t, w, tAddr("a").Flat())
 		newID = id
 		return ok && id != oldID
 	})
-	eventually(t, 5*time.Second, "the old serve steps down", func() bool {
+	eventually(t, testWait, "the old serve steps down", func() bool {
 		return strings.Contains(resultText(old.call(t, 20, "inbox", `{}`)), "superseded by a newer mash serve")
 	})
 

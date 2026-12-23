@@ -82,7 +82,7 @@ func TestInboxCountWithoutServeHoldsCopiesAndNoUnsignedMail(t *testing.T) {
 		t.Fatalf("unsigned and signed mail: %q", out)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testWait)
 	defer cancel()
 	admin, err := jetstream.New(w.e.Conn(t, w.e.AdminCreds))
 	if err != nil {

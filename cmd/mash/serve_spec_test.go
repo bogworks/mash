@@ -60,7 +60,7 @@ func TestServeMatchesSpec(t *testing.T) {
 				if _, err := io.WriteString(inW, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}`+"\n"); err != nil {
 					t.Fatal(err)
 				}
-				deadline := time.Now().Add(5 * time.Second)
+				deadline := time.Now().Add(testWait)
 				for !strings.Contains(get(&out), `"id":1`) && time.Now().Before(deadline) {
 					time.Sleep(10 * time.Millisecond)
 				}
@@ -73,7 +73,7 @@ func TestServeMatchesSpec(t *testing.T) {
 					if code != oc.Exit {
 						t.Errorf("exit %d, spec %d (stderr %q)", code, oc.Exit, get(&errb))
 					}
-				case <-time.After(5 * time.Second):
+				case <-time.After(testWait):
 					t.Fatal("serve did not exit when stdin closed")
 				}
 				if s := get(&errb); s != "" {
