@@ -231,7 +231,7 @@ func TestWorkflows_goCacheStepsCallCIGoCaches(t *testing.T) {
 // race warm-up step lives in that action: the action runs ci-go-caches race, exactly as pinned, before its setup-go step,
 // and each job checks out first (a local action is read from the checkout) and calls the action with exactly the inputs
 // below: ci.yml's two jobs name one part each, and the nightly job names none, so it runs both. Only the untagged part reads the
-// forbidden words.
+// forbidden words. Neither step has an if or a continue-on-error: with one, the job would pass without the tests.
 func TestWorkflows_goCacheStepInTheSharedTestAction(t *testing.T) {
 	t.Parallel()
 	b, err := os.ReadFile("../../.github/actions/go-test/action.yml")
@@ -276,11 +276,18 @@ func TestWorkflows_goCacheStepInTheSharedTestAction(t *testing.T) {
 		if !reflect.DeepEqual(steps[1].With, want) {
 			t.Errorf("%s: the action's inputs are %v, want %v", jn, steps[1].With, want)
 		}
+		for _, st := range steps {
+			if st.If != "" || st.ContinueOnError != nil {
+				t.Errorf("%s: step %s has if/continue-on-error: %q %v", jn, st.Uses, st.If, st.ContinueOnError)
+			}
+		}
 	}
 }
 
-// The parts of the go-test action split the suite: untagged and policy together run every go vet and go test that all runs, each
-// once, and neither runs one of the other's. The commands are read by running each part's steps with a stand-in go.
+// The parts of the go-test action split the suite: each part runs exactly the go vet and the test command stated here, with
+// these packages and flags, and all runs both parts. The commands are read by running each part's steps with a stand-in go,
+// and a part fails when any one of its commands does.
+// scripts/ci-test-parts adds -race and -count=1 itself; its own tests hold it to that.
 func TestGoTestAction_thePartsSplitTheSuite(t *testing.T) {
 	b, err := os.ReadFile("../../.github/actions/go-test/action.yml")
 	if err != nil {
@@ -301,11 +308,12 @@ func TestGoTestAction_thePartsSplitTheSuite(t *testing.T) {
 		t.Errorf("part defaults to %q, want all (the nightly job names no part)", got)
 	}
 	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "go"), []byte("#!/bin/sh\necho \"go $*\" >>\"$GO_LOG\"\n"), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(bin, "go"), []byte("#!/bin/sh\necho \"go $*\" >>\"$GO_LOG\"\n[ \"go $*\" != \"$GO_FAIL\" ]\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// suite is the go vet and go test commands of one part, in order.
-	suite := func(part string) []string {
+	// run runs the steps of one part up to the first that fails, with the command fail failing, and returns its go vet and
+	// test commands, in order.
+	run := func(part, fail string) ([]string, error) {
 		log := filepath.Join(t.TempDir(), "log")
 		for _, st := range a.Runs.Steps {
 			switch st.If {
@@ -329,9 +337,9 @@ func TestGoTestAction_thePartsSplitTheSuite(t *testing.T) {
 			}
 			cmd := exec.Command("bash", "-e", "-o", "pipefail", "-c", st.Run)
 			cmd.Dir = t.TempDir()
-			cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "GO_LOG="+log)
+			cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "GO_LOG="+log, "GO_FAIL="+fail)
 			if out, err := cmd.CombinedOutput(); err != nil {
-				t.Fatalf("step %q: %v\n%s", st.Name, err, out)
+				return nil, fmt.Errorf("step %q: %w\n%s", st.Name, err, out)
 			}
 		}
 		got, err := os.ReadFile(log)
@@ -340,20 +348,39 @@ func TestGoTestAction_thePartsSplitTheSuite(t *testing.T) {
 		}
 		var out []string
 		for _, ln := range strings.Split(strings.TrimSpace(string(got)), "\n") {
-			if strings.HasPrefix(ln, "go vet ") || strings.HasPrefix(ln, "go test ") {
+			if strings.HasPrefix(ln, "go vet ") || strings.HasPrefix(ln, "go test ") || strings.HasPrefix(ln, "go run ") {
 				out = append(out, ln)
 			}
 		}
-		return out
+		return out, nil
+	}
+	suite := func(part string) []string {
+		got, err := run(part, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
 	}
 	untagged, policy, all := suite("untagged"), suite("policy"), suite("all")
-	for part, cmds := range map[string][]string{"untagged": untagged, "policy": policy} {
-		if len(cmds) != 2 || !strings.HasPrefix(cmds[0], "go vet ") || !strings.HasPrefix(cmds[1], "go test ") {
-			t.Errorf("part %s runs %q, want one go vet and one go test", part, cmds)
+	for _, tc := range []struct {
+		part      string
+		got, want []string
+	}{
+		{"untagged", untagged, []string{
+			"go vet ./...",
+			"go run ./scripts/ci-test-parts -split ./cmd/mashctl/ -parts 4 -timeout 30m ./...",
+		}},
+		{"policy", policy, []string{
+			"go vet -tags policy ./cmd/mashctl/ ./internal/policycheck/ ./internal/features/",
+			"go run ./scripts/ci-test-parts -split ./cmd/mashctl/ -parts 4 -timeout 30m -tags policy ./cmd/mashctl/ ./internal/policycheck/ ./internal/features/",
+		}},
+	} {
+		if !slices.Equal(tc.got, tc.want) {
+			t.Errorf("part %s runs\n%s\nwant\n%s", tc.part, strings.Join(tc.got, "\n"), strings.Join(tc.want, "\n"))
 		}
-		for _, c := range cmds {
-			if tagged := strings.Contains(c, " -tags policy "); tagged != (part == "policy") {
-				t.Errorf("part %s runs %q", part, c)
+		for _, fail := range append(tc.want, "go mod verify") {
+			if _, err := run(tc.part, fail); err == nil {
+				t.Errorf("part %s passes although %q failed", tc.part, fail)
 			}
 		}
 	}
