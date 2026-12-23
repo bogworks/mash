@@ -29,8 +29,9 @@ func shortJTI(id string) string {
 	return id
 }
 
-// PartialState is what the ledger says about a partial apply: the jti of the account record of the generation in force
-// and that of the pending generation. After a partial apply each server holds one of the two.
+// PartialState is what the ledger says about a partial apply: the signed token of the account record of the generation
+// in force and that of the pending generation. After a partial apply each server holds one of the two. Records are told
+// apart by the whole token, never by the jti: two records signed in the same second share it.
 type PartialState struct {
 	InForce, Pending string
 }
@@ -47,6 +48,13 @@ func (s *Issuer) Mixed() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.mixed
+}
+
+// setBaseTok keeps the raw token of the base current last returned.
+func (s *Issuer) setBaseTok(t string) {
+	s.mu.Lock()
+	s.baseTok = t
+	s.mu.Unlock()
 }
 
 func (s *Issuer) setMixed(v bool) {
@@ -82,22 +90,22 @@ func (s *Issuer) perServerRows(ctx context.Context) ([]ServerRecord, []string, e
 		return nil, nil, fmt.Errorf("only %d of %d servers answered the applied-record request: nothing is written", len(applied), s.Servers)
 	}
 	out := make([]ServerRecord, 0, len(ids))
-	fulls := make([]string, 0, len(ids))
+	toks := make([]string, 0, len(ids))
 	for _, id := range ids {
 		a := applied[id]
 		r := ServerRecord{ID: id, Name: a.Name, Loaded: a.Loaded()}
-		full := ""
+		tok := ""
 		if r.Loaded {
 			c, err := jwt.DecodeAccountClaims(a.JWT)
 			if err != nil {
 				return nil, nil, fmt.Errorf("the record %s applies does not decode: nothing is written", serverLabel(id, a.Name))
 			}
-			r.JTI, full = apply.ShortJTI(c.ID), c.ID
+			r.JTI, tok = apply.ShortJTI(c.ID), a.JWT
 		}
 		out = append(out, r)
-		fulls = append(fulls, full)
+		toks = append(toks, tok)
 	}
-	return out, fulls, nil
+	return out, toks, nil
 }
 
 // ServerReport is a ServerRecord with what the ledger's partial state says of it: Holds is "in force" or "pending"
@@ -110,7 +118,7 @@ type ServerReport struct {
 
 // Report is PerServer with Holds, for plan and show to print.
 func (s *Issuer) Report(ctx context.Context) ([]ServerReport, error) {
-	rows, fulls, err := s.perServerRows(ctx)
+	rows, toks, err := s.perServerRows(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -121,7 +129,7 @@ func (s *Issuer) Report(ctx context.Context) ([]ServerReport, error) {
 		if p == nil || !r.Loaded {
 			continue
 		}
-		switch fulls[i] {
+		switch toks[i] {
 		case p.InForce:
 			out[i].Holds = "in force"
 		case p.Pending:
@@ -133,7 +141,7 @@ func (s *Issuer) Report(ctx context.Context) ([]ServerReport, error) {
 	return out, nil
 }
 
-// PartialFromLedger reads the partial state from the ledger: nil when no generation is pending; otherwise the jti of
+// PartialFromLedger reads the partial state from the ledger: nil when no generation is pending; otherwise the token of
 // the in-force JWT ("" when the ledger keeps none) and of the pending JWT. A pending generation whose JWT is not
 // stored is an error: its record is unknown, so the base cannot be named and nothing is guessed.
 func PartialFromLedger(l policyapply.Ledger) (*PartialState, error) {
@@ -155,22 +163,20 @@ func PartialFromLedger(l policyapply.Ledger) (*PartialState, error) {
 	if pt == "" {
 		return nil, fmt.Errorf("the pending generation's record is unknown (the ledger stores no JWT for it), so the base cannot be named: nothing is written")
 	}
-	pc, err := jwt.DecodeAccountClaims(pt)
-	if err != nil {
+	if _, err := jwt.DecodeAccountClaims(pt); err != nil {
 		return nil, fmt.Errorf("the pending generation's record does not decode: %w", err)
 	}
-	st := &PartialState{Pending: pc.ID}
+	st := &PartialState{Pending: pt}
 	if dl, ok := l.(policyapply.DetailLedger); ok {
 		it, err := dl.InForceJWT()
 		if err != nil {
 			return nil, fmt.Errorf("read the in-force record: %w", err)
 		}
 		if it != "" {
-			ic, err := jwt.DecodeAccountClaims(it)
-			if err != nil {
+			if _, err := jwt.DecodeAccountClaims(it); err != nil {
 				return nil, fmt.Errorf("the in-force record does not decode: %w", err)
 			}
-			st.InForce = ic.ID
+			st.InForce = it
 		}
 	}
 	return st, nil
@@ -191,7 +197,7 @@ func (s *Issuer) UsePartialFrom(l policyapply.Ledger) error {
 //
 //  1. Every server must answer the applied-record request (AppliedAll), when the server count is declared, and none
 //     may answer with an error.
-//  2. The servers that have loaded the account must all apply a record with the same jti. That record, verified
+//  2. The servers that have loaded the account must all apply the same signed token (the jti is not enough). It, verified
 //     against the operator keys, is the base. Servers that disagree are an error naming each with its short jti.
 //  3. If no server has loaded the account, the stored copies (LookupAll) are the base only when every reply is the
 //     same non-empty token and it passes the local check.
@@ -236,13 +242,13 @@ func (s *Issuer) current(ctx context.Context) (*jwt.AccountClaims, error) {
 	}
 	if len(loaded) > 0 {
 		for _, r := range loaded[1:] {
-			if r.jti == loaded[0].jti {
+			if r.token == loaded[0].token {
 				continue
 			}
 			if p := s.Partial; p != nil {
 				pendingToken := ""
 				for _, q := range loaded {
-					switch q.jti {
+					switch q.token {
 					case p.Pending:
 						pendingToken = q.token
 					case p.InForce:
@@ -256,6 +262,7 @@ func (s *Issuer) current(ctx context.Context) (*jwt.AccountClaims, error) {
 						return nil, fmt.Errorf("the pending account record fails the local check: %w", err)
 					}
 					s.setMixed(true)
+					s.setBaseTok(pendingToken)
 					return claims, nil
 				}
 			}
@@ -263,12 +270,13 @@ func (s *Issuer) current(ctx context.Context) (*jwt.AccountClaims, error) {
 			for _, r := range loaded {
 				parts = append(parts, fmt.Sprintf("%s applies record %s", serverLabel(r.id, applied[r.id].Name), shortJTI(r.jti)))
 			}
-			return nil, fmt.Errorf("the servers disagree on the applied account record (%s): nothing is written, and mash never picks one", strings.Join(parts, "; "))
+			return nil, fmt.Errorf("the servers disagree on the applied account record (%s): nothing is written, and mash never picks one; run the command again when the servers agree", strings.Join(parts, "; "))
 		}
 		claims, err := apply.VerifyAccountJWT(loaded[0].token, s.Account, s.Trust)
 		if err != nil {
 			return nil, fmt.Errorf("the applied account record fails the local check: %w", err)
 		}
+		s.setBaseTok(loaded[0].token)
 		return claims, nil
 	}
 
@@ -291,5 +299,6 @@ func (s *Issuer) current(ctx context.Context) (*jwt.AccountClaims, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the stored account record fails the local check: %w", err)
 	}
+	s.setBaseTok(toks[0])
 	return claims, nil
 }

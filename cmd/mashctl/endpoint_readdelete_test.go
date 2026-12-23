@@ -157,7 +157,7 @@ func TestEndpointVerbsUsage(t *testing.T) {
 			}
 		}
 		_, errb, code := h.run("endpoint", verb, "--bogus")
-		if code != 2 || errb != "error: unknown flag --bogus\n" {
+		if code != 2 || errb != "error: unknown flag --bogus\nhint: mashctl endpoint "+verb+" --help\n" {
 			t.Errorf("%s --bogus: %d %q", verb, code, errb)
 		}
 	}

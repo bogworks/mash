@@ -94,7 +94,7 @@ The same settings serve `mashctl`, `mash serve`, `mash hook` and the other `mash
 | Left out `ca` for a private CA | `x509: certificate signed by unknown authority (the server's certificate is not trusted: set "ca" or MASH_CA to the PEM file of the CA that signed it)`. `mash status` says `the server's certificate is not trusted`. |
 | Connected without a client certificate to a server with `verify: true` | `remote error: tls: certificate required (the server refused the client certificate or requires one: set tls_cert and tls_key, or MASH_TLS_CERT and MASH_TLS_KEY, to a certificate the server's CA signed)`. `mash status` says `the server refused the client certificate`. |
 | Set `tls_cert` without `tls_key` | `tls_cert and tls_key (MASH_TLS_CERT and MASH_TLS_KEY) must be set together` |
-| Named a host the certificate does not list | `x509: certificate is valid for nats.example.com, not other.example.com`. The message ends with: the name or address in the server setting must be one the server's certificate lists. Use a name it lists, or add the name to the certificate's SAN and sign again. |
+| Named a host the certificate does not list | `the server's certificate does not cover "127.0.0.1" (it covers nats.example.com): if this is the server you expect, dial a name it covers, or reissue the certificate to include "127.0.0.1"`. `mash status` and `mashctl status` say the same. Go checks the name before the CA, so this can appear even when the CA is not trusted either: the names listed are the server's own claim. If it is the server you expect, use a name it lists, or add the name to the certificate's SAN and sign again. |
 
 ### Plain text and `MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION`
 

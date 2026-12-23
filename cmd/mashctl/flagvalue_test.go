@@ -12,7 +12,8 @@ func TestFlagValueDash(t *testing.T) {
 		parse  func([]string) error
 		errHas string // empty: accepted
 	}{
-		{"endpoint inbox --after -3", []string{"x.y.z", "--after", "-3"}, func(a []string) error { _, err := parseEpInput(endpointInboxSpec, a); return err }, `looks like a flag`},
+		{"endpoint inbox --after -x", []string{"x.y.z", "--after", "-x"}, func(a []string) error { _, err := parseEpInput(endpointInboxSpec, a); return err }, `looks like a flag`},
+		{"endpoint inbox --after -3 (a number is a value, the flag says it is not valid)", []string{"x.y.z", "--after", "-3"}, func(a []string) error { _, err := parseEpInput(endpointInboxSpec, a); return err }, `--after must be a whole number`},
 		{"init --config --dry-run", []string{"--config", "--dry-run"}, func(a []string) error { _, err := parseEpInput(initSpec, a); return err }, `--config needs a value`},
 	}
 	for _, c := range cases {

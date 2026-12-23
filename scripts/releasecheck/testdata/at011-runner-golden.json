@@ -10,7 +10,7 @@
       "goarch": "amd64",
       "sha256": "01e3a8a93832704f4e7668d5184a9ec736f0381d522d7c89338dacead76482c0",
       "build": {
-        "toolchain": "go1.27.4",
+        "toolchain": "go1.27.5",
         "tags": [],
         "flags": [
           "-trimpath",
@@ -27,7 +27,7 @@
       "goarch": "amd64",
       "sha256": "5022e1a6ffad2ea289c92528db29be29a7f9d57bb632110c7e61584ea06a8c1d",
       "build": {
-        "toolchain": "go1.27.4",
+        "toolchain": "go1.27.5",
         "tags": [],
         "flags": [
           "-trimpath",
@@ -46,12 +46,6 @@
     {
       "name": "mash",
       "goos": "darwin",
-      "goarch": "amd64",
-      "sha256": "8b82c2aa1b7cc9a5c0aad7812f404e9a9cc7da547163d819c9eefedabed1803a"
-    },
-    {
-      "name": "mash",
-      "goos": "darwin",
       "goarch": "arm64",
       "sha256": "139b48afbbc7a2c3c8f7eccea75119577e349d9254623a7ae067c9461d6907a6"
     },
@@ -66,12 +60,6 @@
       "goos": "linux",
       "goarch": "arm64",
       "sha256": "861768b825f8eca891e610fed6ff0976bdd4ecfb779d0056ce7b99c3c9ce1c6b"
-    },
-    {
-      "name": "mashctl",
-      "goos": "darwin",
-      "goarch": "amd64",
-      "sha256": "074ab8a92707133d0407f013ecaf79517edab64db861d85ac46416571c2be994"
     },
     {
       "name": "mashctl",

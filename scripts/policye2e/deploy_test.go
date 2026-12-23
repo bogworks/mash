@@ -16,6 +16,9 @@ import (
 	"time"
 
 	"github.com/nats-io/jwt/v2"
+
+	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/ctlkeys"
 )
 
 // The setup of the addendum: owner acme with groups dev and ops, and a second owner globex in the same account.
@@ -41,6 +44,7 @@ type deployment struct {
 	url  string // the server URL as the endpoints use it
 	ca   string // the CA file on this host
 
+	bin     string // first on the admin PATH and the source of the endpoint host's mash (default cfg.Bin)
 	ep      host   // where the endpoints run
 	epDir   string // the endpoint host's directory for this deployment
 	epCA    string
@@ -58,7 +62,23 @@ type deployment struct {
 }
 
 func (d *deployment) adminEnv() []string {
-	return []string{"PATH=" + cfg.Bin + ":" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME"), "MASH_CONFIG_DIR=" + d.mash, "MASH_STATE_DIR=" + d.mash + "-state"}
+	return []string{"PATH=" + d.bin + ":" + cfg.Bin + ":" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME"), "MASH_CONFIG_DIR=" + d.mash, "MASH_STATE_DIR=" + d.mash + "-state"}
+}
+
+// keyDir is the key folder that the administrator's mashctl uses (c is loadConfig's).
+func (d *deployment) keyDir(c config.Config) (string, error) {
+	env := map[string]string{}
+	for _, kv := range d.adminEnv() {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			env[k] = v
+		}
+	}
+	return ctlkeys.DirFor(c, func(k string) string { // the child inherits this process's environment, the list overrides it
+		if v, ok := env[k]; ok {
+			return v
+		}
+		return os.Getenv(k)
+	})
 }
 
 // admin runs a command of the administrator on this host.
@@ -71,9 +91,15 @@ var portRE = regexp.MustCompile(`servers: \[(?:tls|nats)://[^:\]]+:(\d+)\]`)
 // newDeployment makes the server and the endpoints. t's cleanup stops what it started.
 func newDeployment(t *testing.T, name string, later func(func())) *deployment {
 	t.Helper()
+	return newDeploymentBin(t, name, later, cfg.Bin)
+}
+
+// newDeploymentBin is newDeployment with the mash and mashctl found in bin first (a released build, for the upgrade test).
+func newDeploymentBin(t *testing.T, name string, later func(func()), bin string) *deployment {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	d := &deployment{name: name, serves: map[string]*serveProc{}, later: later}
+	d := &deployment{name: name, bin: bin, serves: map[string]*serveProc{}, later: later}
 	d.dir = filepath.Join(cfg.Work, name)
 	d.nats = filepath.Join(d.dir, "nats")
 	d.mash = filepath.Join(d.dir, "mashcfg")
@@ -118,13 +144,13 @@ func newDeployment(t *testing.T, name string, later func(func())) *deployment {
 		t.Fatalf("mashctl init failed")
 	}
 	for _, a := range allEndpoints {
-		if r := d.admin(ctx, "mashctl", "endpoint", "create", a); r.RC != 0 || !strings.Contains(r.Out, "Created endpoint "+a) {
+		if r := d.admin(ctx, "mashctl", "endpoint", "create", a); r.RC != 0 || !strings.Contains(flat(r.Out), "Created endpoint "+a) {
 			t.Fatalf("mashctl endpoint create %s failed", a)
 		}
 	}
 
 	// The endpoint host: binaries, the CA, the credentials.
-	if err := d.ep.putFile(ctx, filepath.Join(cfg.Bin, "mash"), d.epMash, 0o755); err != nil {
+	if err := d.ep.putFile(ctx, filepath.Join(d.bin, "mash"), d.epMash, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := d.ep.putFile(ctx, filepath.Join(cfg.Bin, "policymigrate"), d.epPMig, 0o755); err != nil {
@@ -240,4 +266,18 @@ func credsClaims(raw []byte) (*jwt.UserClaims, error) {
 		return nil, err
 	}
 	return jwt.DecodeUserClaims(tok)
+}
+
+// The child inherits this process's environment, so a MASH_KEYS_DIR set here moves its key folder.
+func TestKeyDirFollowsAdminEnvironment(t *testing.T) {
+	want := t.TempDir()
+	t.Setenv("MASH_KEYS_DIR", want)
+	d := &deployment{mash: t.TempDir()}
+	c, err := d.loadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := d.keyDir(c); err != nil || got != want {
+		t.Fatalf("key folder %q, %v; want %q", got, err, want)
+	}
 }

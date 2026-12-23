@@ -1248,3 +1248,23 @@ func TestPlanRefusedSizeIsTwoShortLines(t *testing.T) {
 		t.Logf("\n%s", errb.String())
 	}
 }
+
+// Admin credentials that the server refuses, or that cannot be read, say what every other verb says, not that the
+// policy state cannot be read.
+func TestPlanServersAdminCredentials(t *testing.T) {
+	p := newPlanFixture(t)
+	p.file("policy.json", planSameFile)
+	foreign := filepath.Join(t.TempDir(), "foreign.creds")
+	writeForeignCreds(t, foreign)
+	missing := filepath.Join(t.TempDir(), "gone")
+	for creds, what := range map[string]string{foreign: "the server refused the admin credentials", missing: "cannot read " + missing} {
+		p.env["MASH_ADMIN_CREDS"] = creds
+		for _, verb := range []string{"plan", "apply"} {
+			out, errb, code := p.run("policy", verb, "policy.json")
+			want := "error: " + what + "\nhint: mashctl doctor\n"
+			if code != 1 || out != "" || unfold(errb) != want {
+				t.Errorf("%s: %d %q %q, want %q", verb, code, out, errb, want)
+			}
+		}
+	}
+}

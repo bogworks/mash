@@ -23,7 +23,7 @@ type Header struct {
 	Trust   string    // the trust label, as mash words it
 	Kind    string    // task, question, and so on
 	Urgent  bool      // the sender's signed urgent mark
-	New     bool      // undelivered, or arrived during this run
+	New     bool      // undelivered, or arrived during this run and not yet displayed
 	At      time.Time // when it was stored
 	Preview string    // the start of the message, safe to print
 }
@@ -34,6 +34,9 @@ type Message struct {
 	ReplyTo int    // the number the sender says this answers; 0 when none
 	Relay   string // "origin number" of a relayed message; empty when none
 	Body    string // the text, safe to print and not quoted
+	// Shown is called by the loop once it has written the message to the person. Read alone is not a display. A nil
+	// Shown does nothing.
+	Shown func()
 }
 
 // Receipt is what a send returns.

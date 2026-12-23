@@ -1,12 +1,15 @@
 $ mashctl add
-mashctl: add was removed. Use: mashctl endpoint create acme.demo.bob
+error: add was removed
+hint: mashctl endpoint create <address>
 exit 2
 
 $ mashctl reissue
-mashctl: reissue was removed. Use: mashctl endpoint reissue acme.demo.bob
+error: reissue was removed
+hint: mashctl endpoint reissue <address>
 exit 2
 
 $ mashctl retire
-mashctl: retire was removed. Use: mashctl endpoint delete acme.demo.bob
+error: retire was removed
+hint: mashctl endpoint delete <address>
 exit 2
 

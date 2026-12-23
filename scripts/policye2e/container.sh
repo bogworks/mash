@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# container.sh: run the end-to-end tests once in a throwaway podman container (golang:1.27, --init), as a non-root user,
+# container.sh: run the end-to-end tests once in a throwaway podman container (the pinned golang image, --init), as a non-root user,
 # on a copy of the repository, in the one-host mode. Usage: container.sh SCRATCH_DIR (a new or empty folder). The copy,
 # the receipt (SCRATCH_DIR/out/receipt.md), the log and the container id (SCRATCH_DIR/cid) are left in SCRATCH_DIR;
 # nothing in the container touches a real host, port or mash configuration. Settings: WORK (the copy's place in the
-# container, default /home/t/src) E2E_WORK_IN (the run's work folder in the container, default /home/t/e2e) and E2E_RUN (a test filter, passed on to run.sh).
+# container, default /home/t/src) E2E_WORK_IN (the run's work folder in the container, default /home/t/e2e), E2E_RUN (a test filter) and E2E_CREATE_450 (both passed on to run.sh).
 set -eu
 S=${1:?usage: container.sh SCRATCH_DIR}
 mkdir -p "$S"
@@ -15,9 +15,11 @@ fi
 chmod 700 "$S"
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 # E2E_GO_IMAGE: the golang image the container runs (default is the pinned one below).
-IMAGE=${E2E_GO_IMAGE:-docker.io/library/golang:1.27}
-# E2E_DEADLINE: overall limit for the container run, pull and start included (a timeout(1) duration); keep it above the tests' 40m go timeout.
-DEADLINE=${E2E_DEADLINE:-50m}
+IMAGE=${E2E_GO_IMAGE:-docker.io/library/golang:1.27.5@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a}
+# E2E_DEADLINE: overall limit for the container run, pull and start included (a timeout(1) duration); keep it above the tests'
+# go timeout in run.sh (40m, or 4h with E2E_CREATE_450=1).
+if [ "${E2E_CREATE_450:-}" = 1 ]; then DEFAULT_DEADLINE=250m; else DEFAULT_DEADLINE=50m; fi
+DEADLINE=${E2E_DEADLINE:-$DEFAULT_DEADLINE}
 NAME=policye2e-$$
 OUT=/out
 SRC_RO=/src
@@ -33,7 +35,7 @@ apt-get update >/dev/null
 apt-get install -y iproute2 openssl >/dev/null
 useradd -m t
 cp -a "$SRC_RO" "$WORK" && chown -R t "$WORK"
-su t -c 'cd "$WORK" && E2E_RECEIPT=/out/receipt.md E2E_WORK="$E2E_WORK_IN" E2E_RUN="${E2E_RUN:-}" bash scripts/policye2e/run.sh all'
+su t -c 'cd "$WORK" && E2E_RECEIPT=/out/receipt.md E2E_WORK="$E2E_WORK_IN" E2E_RUN="${E2E_RUN:-}" E2E_CREATE_450="${E2E_CREATE_450:-}" bash scripts/policye2e/run.sh all'
 INNER
 # $S stays 700 (set above): the bind mounts are resolved by podman as this user, so the container's user needs no access
 # to $S itself. ctl and src are read-only mounts. out is 1777 because the container user "t" is created inside the
@@ -51,7 +53,7 @@ trap cleanup EXIT
 # One attached command under the deadline, so a hung image pull or container start is covered too; on expiry timeout
 # gives 124 and the trap's cleanup still removes the container.
 rc=0
-timeout "$DEADLINE" podman run --init --name "$NAME" --cidfile "$S/cid" -e SRC_RO="$SRC_RO" -e WORK="$WORK" -e E2E_WORK_IN="$E2E_WORK_IN" -e E2E_RUN="${E2E_RUN:-}" \
+timeout "$DEADLINE" podman run --init --name "$NAME" --cidfile "$S/cid" -e SRC_RO="$SRC_RO" -e WORK="$WORK" -e E2E_WORK_IN="$E2E_WORK_IN" -e E2E_RUN="${E2E_RUN:-}" -e E2E_CREATE_450="${E2E_CREATE_450:-}" \
 	-v "$S/out:$OUT" -v "$S/ctl:$CTL:ro" -v "$S/src:$SRC_RO:ro" "$IMAGE" bash "$CTL/inner.sh" >"$S/container.log" 2>&1 || rc=$?
 if [ "$rc" = 124 ]; then
 	echo "container.sh: the run did not finish within E2E_DEADLINE ($DEADLINE); the container is removed" >&2

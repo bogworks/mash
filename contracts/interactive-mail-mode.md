@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Standard | contract@0.4.0 |
-| Contract id and revision | mash-mail-mode, revision 3 (r2 plus Randy's rulings of 9 Dec, lead mail #841) |
+| Contract id and revision | mash-mail-mode, revision 4 (r2 plus Randy's rulings of 9 Dec, lead mail #841, is r3; r3 plus the planner's call of 22 Dec on REQ-007's `N` is r4, listed for Randy with the 0.6.6 release) |
 | Status | Go given by Randy on 9 Dec 2026 without his review: "I don't need to review the contract. This is a quick hack and I'm sure it will be fine. Just roll with it." |
 | Herd | mash, lead `thebog.mash.lead` |
 | Board card | planner mail #2304, relayed as #833, #834, #835, #841 |
@@ -11,7 +11,7 @@
 | Critic | one Codex read (latest gpt-6 sol) after this revision; findings go on the pull request |
 | Ratified by | not ratified; see Status |
 | Charters and seam pages cited | `standing-orders/mash.md` (the lead's copy of 9 Dec), `docs/reference/mash-{inbox,read,send}.md` |
-| Date | 2026-12-09 |
+| Date | revision 3: 2026-12-09; revision 4: 2026-12-22 |
 
 ## 1. Intent
 
@@ -99,11 +99,14 @@ storage format. It will likely be thrown away.
 
 ### REQ-007: what is shown (mash's own facts, nothing renumbered)
 
-- MUST: a header line: mash's own number (gaps stay), `>` the current one, `N` if it is undelivered or arrived this run,
+- MUST: a header line: mash's own number (gaps stay), `>` the current one, `N` if it is undelivered, or arrived this run and not yet displayed,
   the sender (cut in the middle with `…` over 18 columns), the trust label as mash words it (never abbreviated, so an
   unverified sender cannot be missed), the kind (`!` after it when urgent), the time, the start of the message. A typed
   message adds the full sender, `Reply-to`, and the body quoted with `> `, as mash shows it. A refused entry and a
   credential delivery show what `mash inbox` shows, never a body.
+- Amended 22 Dec 2026 (revision 4), the planner's call, listed for Randy with the 0.6.6 release: `N` was "undelivered or
+  arrived this run", so a message stayed marked after it had been read (issue 2528). Only typing the message (`N`, `t`,
+  `n`) displays it; `r` and `R` do not.
 
 ### REQ-008: replying and sending
 
@@ -152,7 +155,7 @@ Failure: `acme.dev.alice is in use by another session (host h1, pid 4121)` (exit
 | `d` deletes | no delete: mash keeps mail until it ages out |
 | numbers run 1..n | mash's own number, gaps kept: it names mail everywhere |
 | Subject | none; the header shows the first words; `m` asks the kind |
-| N means unread | `N` means undelivered or arrived this run; delivered means announced |
+| N means unread | `N` means undelivered, or arrived this run and not yet displayed; delivered means announced |
 | new mail shows at the next command | it appears at once |
 | `q` saves to mbox, `x` does not | `q` = `x`: nothing is saved; both release the mailbox |
 | sender, date, size | full sender, trust label, kind, urgent, reply-to |
@@ -217,7 +220,7 @@ One local NATS and `mash-mail` alone, endpoint `acme.dev.alice`, nothing above m
 - Dates, work and waiting. Waiting: Randy's ratification of r3. Work: about two and a half days from ratification (r2 was
   two; the arrival path, the lease refusal and the longer E2E add half a day). Merged by Fri 11 Dec only if ratified by
   Thu 10 Dec midday, else Sat 12 Dec. The 0.6.4 candidate follows that evening or Saturday. It does not delay 0.6.3.
-- Mac, once merged: `go install github.com/bogworks/mash/cmd/mash-mail@main` (public repo; Go 1.27.4 per `go.mod`). It
+- Mac, once merged: `go install github.com/bogworks/mash/cmd/mash-mail@main` (public repo; Go 1.27.5 per `go.mod`). It
   needs no `mash` on the path, since it links the library, only the same config and credentials.
 - Accept if: AT-001 and E2E-001 pass and `mash` is unchanged. Reject if: it takes a live lease, or deletes, purges or
   acknowledges anything it has not announced.

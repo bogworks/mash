@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # AT-006 and AT-018: the stored-mail proof, in one throwaway container created for the run and destroyed at the end.
 #   scripts/storedmail/at006.sh
-# Inside the container (image golang:1.27): the release list is derived from the published releases, each release's
+# Inside the container (the pinned golang image): the release list is derived from the published releases, each release's
 # mash-linux-amd64 is downloaded and checked against its digest, each release's own `mash` writes stored mail, and this
 # tree's endpoint code and `mash inbox` read it (zero refusals, every message delivered once, X1 to X3 count 0); then the
 # duplicate cases of AT-018 run on a copy of the oracle base ($AT006_BASE, default origin/main) and on this tree, and their outcomes must be identical.
@@ -16,7 +16,7 @@
 set -uo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
-image=golang:1.27@sha256:5f1b98fa02fe396ebce2a0227a0e08309e11792915b9dd2e1f71053d7e7e6666
+image=golang:1.27.5@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a
 name=mash-at006-$$-$RANDOM
 rc=0
 

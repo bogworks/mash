@@ -17,6 +17,7 @@ import (
 	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/ctl"
+	"github.com/bogworks/mash/internal/echo"
 	"github.com/bogworks/mash/internal/listset"
 	"github.com/bogworks/mash/internal/policyapply"
 	"github.com/bogworks/mash/internal/policycheck"
@@ -160,7 +161,7 @@ func parseExplainArgs(args []string) (explainArgs, error) {
 		case name == "--verb" || name == "--file":
 			v, err := flagValue(args, &i, name, inline, hasInline)
 			if err != nil {
-				return a, cliframe.Usagef("%s", err).WithHint("mashctl policy explain --help")
+				return a, cliframe.Usagef("%s", err).WithHint(policyHint("explain"))
 			}
 			if name == "--verb" {
 				a.verb = v
@@ -168,13 +169,13 @@ func parseExplainArgs(args []string) (explainArgs, error) {
 				a.file = v
 			}
 		case strings.HasPrefix(args[i], "-") && args[i] != "-":
-			return a, unknownFlag(args[i])
+			return a, unknownFlag(args[i]).WithHint(policyHint("explain"))
 		default:
 			pos = append(pos, args[i])
 		}
 	}
 	if len(pos) != 2 {
-		return a, cliframe.Usagef("explain needs two endpoint addresses: mashctl policy explain FROM TO").WithHint("mashctl policy explain acme.ops.alice acme.dev.carol --verb mail")
+		return a, cliframe.Usagef("explain needs two endpoint addresses: mashctl policy explain FROM TO").WithHint(policyHint("explain"))
 	}
 	a.from, a.to = pos[0], pos[1]
 	return a, nil
@@ -185,7 +186,7 @@ func parseExplainArgs(args []string) (explainArgs, error) {
 // set); this only names the entries. Exit 0 for any answer, 1 when it cannot answer, 2 for a wrong command line.
 func runPolicyExplain(args []string, g cliframe.Global, env func(string) string, lookup config.Lookup, stdout, stderr io.Writer) int {
 	jsonOut := g.JSON
-	report := func(err error) int { return cliframe.Report(stdout, stderr, err, jsonOut) }
+	report := func(err error) int { return cliframe.ReportFold(stdout, stderr, err, jsonOut) }
 	if len(args) > 0 && (args[0] == "-h" || args[0] == "--help") {
 		fmt.Fprint(stdout, policyExplainUsage)
 		return 0
@@ -200,15 +201,15 @@ func runPolicyExplain(args []string, g cliframe.Global, env func(string) string,
 	} else if v := listset.Verb(a.verb); slices.Contains(listset.Verbs, v) {
 		verbs = []listset.Verb{v}
 	} else {
-		return report(cliframe.Usagef("%q is not a verb: use mail, prompt, status or heartbeat", config.Clean(a.verb)).WithHint("mashctl policy explain FROM TO --verb mail"))
+		return report(cliframe.Usagef("%s is not a verb: use mail, prompt, status or heartbeat", echo.Quote(a.verb)).WithHint(policyHint("explain")))
 	}
 	if a.file != "" && g.Set["--server"] {
-		return report(cliframe.Usagef("--file reads only the file and takes no --server").WithHint("mashctl policy explain FROM TO --file FILE"))
+		return report(cliframe.Usagef("--file reads only the file and takes no --server").WithHint(policyHint("explain")))
 	}
 	from, ferr := sap.ParseAddress(a.from)
 	to, terr := sap.ParseAddress(a.to)
 	if ferr != nil || terr != nil {
-		return report(cliframe.Usagef("not an endpoint address (the value is not shown): write owner.group.name, for example acme.dev.bob").WithHint("mashctl policy explain acme.ops.alice acme.dev.carol"))
+		return report(cliframe.Usagef("not an endpoint address (the value is not shown): write owner.group.name, for example acme.dev.bob").WithHint(policyHint("explain")))
 	}
 	if from.Owner != to.Owner {
 		return report(cliframe.Failf("%s and %s are of different owners; policy does not cross owners in this release", from, to))
@@ -222,7 +223,7 @@ func runPolicyExplain(args []string, g cliframe.Global, env func(string) string,
 	)
 	if a.file != "" {
 		ls, exp, rules, err = explainFile(a, from, to, env, lookup, stderr, jsonOut)
-		src = explainSource{kind: "file", file: a.file}
+		src = explainSource{kind: "file", file: echo.Path(a.file)}
 	} else {
 		ls, exp, rules, src, err = explainServers(g, from, to, env, lookup, stderr)
 	}
@@ -308,27 +309,27 @@ func explainFile(a explainArgs, from, to sap.Address, env func(string) string, l
 		if errors.As(err, &pe) {
 			err = pe.Err
 		}
-		return nil, none, nil, cliframe.Failf("cannot read %s: %s", config.Clean(a.file), err)
+		return nil, none, nil, cliframe.Failf("cannot read %s: %s", echo.Path(config.Clean(a.file)), echo.PathError(a.file, err))
 	}
 	cfg, err := loadConfig(env, lookup)
 	if err != nil {
 		return nil, none, nil, err
 	}
-	res := policycheck.Check(raw, policycheck.Options{File: a.file, Owner: cfg.Owner})
+	res := policycheck.Check(raw, policycheck.Options{File: echo.Path(a.file), Owner: cfg.Owner})
 	if !res.Valid() {
 		if !jsonOut {
 			for _, l := range res.Lines(false) {
 				fmt.Fprintln(stderr, l)
 			}
 		}
-		return nil, none, nil, cliframe.Failf("%s does not check, so nothing was judged", config.Clean(a.file)).WithHint("mashctl policy check " + config.Clean(a.file))
+		return nil, none, nil, cliframe.Failf("%s does not check, so nothing was judged", echo.Path(config.Clean(a.file))).WithHint("mashctl policy check " + echo.Path(config.Clean(a.file)))
 	}
 	gf, err := listset.DecodeGroups(raw)
 	if err != nil {
-		return nil, none, nil, cliframe.Failf("cannot read %s: %v", config.Clean(a.file), err)
+		return nil, none, nil, cliframe.Failf("cannot read %s: %s", echo.Path(config.Clean(a.file)), echo.PathError(a.file, err))
 	}
 	if gf.Owner != from.Owner {
-		return nil, none, nil, cliframe.Failf("%s is a policy for owner %s; %s is of owner %s", config.Clean(a.file), config.Clean(gf.Owner), from, config.Clean(from.Owner))
+		return nil, none, nil, cliframe.Failf("%s is a policy for owner %s; %s is of owner %s", echo.Path(config.Clean(a.file)), config.Clean(gf.Owner), from, config.Clean(from.Owner))
 	}
 	endpoints := []string{from.String(), to.String()}
 	for _, e := range gf.Exceptions {
@@ -338,11 +339,11 @@ func explainFile(a explainArgs, from, to sap.Address, env func(string) string, l
 	}
 	ls, err := listset.Lower(gf, endpoints)
 	if err != nil {
-		return nil, none, nil, cliframe.Failf("%s cannot be judged: %v", config.Clean(a.file), err)
+		return nil, none, nil, cliframe.Failf("%s cannot be judged: %v", echo.Path(config.Clean(a.file)), err)
 	}
 	c, err := listset.Compile(ls)
 	if err != nil {
-		return nil, none, nil, cliframe.Failf("%s cannot be judged: %v", config.Clean(a.file), err)
+		return nil, none, nil, cliframe.Failf("%s cannot be judged: %v", echo.Path(config.Clean(a.file)), err)
 	}
 	e, err := listset.Explain(ls, c, from.String(), to.String())
 	if err != nil {

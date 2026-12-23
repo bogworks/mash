@@ -13,9 +13,9 @@ import (
 	"github.com/nats-io/nkeys"
 )
 
-// writeForeignCreds writes a creds file for a user of an account the test server does not know: the server answers
-// and refuses it.
-func writeForeignCreds(t *testing.T, path string) {
+// writeForeignCreds writes a creds file for a user signed by an account key the test server does not know: the server
+// answers and refuses it. issuerAccount, when given, is the account the user claims to belong to.
+func writeForeignCreds(t *testing.T, path string, issuerAccount ...string) {
 	t.Helper()
 	if err := os.Chmod(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
@@ -23,7 +23,11 @@ func writeForeignCreds(t *testing.T, path string) {
 	akp, _ := nkeys.CreateAccount()
 	ukp, _ := nkeys.CreateUser()
 	upub, _ := ukp.PublicKey()
-	tok, err := jwt.NewUserClaims(upub).Encode(akp)
+	claims := jwt.NewUserClaims(upub)
+	if len(issuerAccount) > 0 {
+		claims.IssuerAccount = issuerAccount[0]
+	}
+	tok, err := claims.Encode(akp)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,12 +127,12 @@ func TestServerDownDoctor(t *testing.T) {
 	h := downEnv(t)
 	want := specNextText(t, "doctor", "Server not answering")
 	out, errb, code := h.run("doctor")
-	// the row's fix is printed on stderr; the rows and the count are the case
+	// no command of ours starts a server: the row has no hint (ADR 0168)
 	if code != 1 || strings.TrimRight(out, "\n") != want {
 		t.Fatalf("%d %q %q, want %q", code, out, errb, want)
 	}
-	if errb != "hint: mashctl status\n" {
-		t.Errorf("doctor wrote %q on stderr: want the row's fix only", errb)
+	if errb != "" {
+		t.Errorf("doctor wrote %q on stderr: want no hint", errb)
 	}
 }
 
@@ -179,7 +183,8 @@ func TestServerDownLinesFit80Columns(t *testing.T) {
 	}
 	for _, s := range all {
 		for _, l := range strings.Split(s, "\n") {
-			if n := utf8.RuneCountInString(l); n > 80 {
+			// a temporary path on a line of its own stays whole, however long it is
+			if n := utf8.RuneCountInString(l); n > 80 && strings.TrimSpace(l) != missing {
 				t.Errorf("%d columns: %q", n, l)
 			}
 		}
@@ -288,14 +293,66 @@ func TestServerDownLongListFits80Columns(t *testing.T) {
 	one := "tls://" + host + ":1"
 	for _, url := range []string{one, one + ",tls://" + host + ":2," + "tls://" + host + ":3"} {
 		h.env["MASH_SERVER"] = url
+		// what may stay whole: the address or the list alone on its line, or the address a status row starts with
+		whole := map[string]bool{url: true}
+		for _, s := range strings.Split(url, ",") {
+			whole[s], whole[s+":"] = true, true
+		}
 		for _, args := range [][]string{{"doctor"}, {"status"}, {"endpoint", "list"}} {
-			out, errb, _ := h.run(args...)
+			out, errb, code := h.run(args...)
+			if said := unfold(out + errb); code != 1 || !strings.Contains(said, "did not answer") && !strings.Contains(said, "answered") {
+				t.Errorf("%v: %d %q %q: want the failure", args, code, out, errb)
+			}
 			for _, l := range strings.Split(out+errb, "\n") {
-				// a command to paste or a bare address stays whole; a sentence is folded
-				if n := utf8.RuneCountInString(l); n > 80 && !strings.HasPrefix(strings.TrimSpace(l), "tls://") && !strings.HasPrefix(l, "hint: ") {
+				if n := utf8.RuneCountInString(l); n > 80 && !whole[strings.TrimSpace(l)] {
 					t.Errorf("%v: %d columns: %q", args, n, l)
 				}
 			}
 		}
+	}
+}
+
+// init says what every other verb says: a list none of which answers is named whole, and admin credentials that cannot
+// be read or are refused have the same sentence and hint.
+func TestInitServerFailWords(t *testing.T) {
+	e := newApplyEnv(t)
+	a := newIniter(t, e)
+	good := a.vals["servers"]
+	a.vals["servers"] = []string{"nats://127.0.0.1:1", "nats://127.0.0.1:2"}
+	want := "error: no server in nats://127.0.0.1:1,nats://127.0.0.1:2 answered\nhint: mashctl doctor\n"
+	if out, errb, code := a.init(); code != 1 || out != "" || unfold(errb) != want {
+		t.Errorf("several servers: %d %q %q, want %q", code, out, errb, want)
+	}
+	a.vals["servers"] = good
+
+	for _, key := range []string{"admin_creds", "system_creds"} {
+		saved, missing := a.vals[key], filepath.Join(t.TempDir(), "gone")
+		a.vals[key] = missing
+		want = "error: cannot read " + missing + "\nhint: mashctl doctor\n"
+		if out, errb, code := a.init(); code != 1 || out != "" || unfold(errb) != want {
+			t.Errorf("unreadable %s: %d %q %q, want %q", key, code, out, errb, want)
+		}
+		a.vals[key] = saved
+	}
+
+	// a user that names this account and is signed by a key the account does not list: the server refuses it
+	seed, err := os.ReadFile(a.acSeed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	account, err := nkeys.ParseDecoratedNKey(seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	accountPub, err := account.PublicKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := filepath.Join(t.TempDir(), "refused.creds")
+	writeForeignCreds(t, refused, accountPub)
+	a.vals["admin_creds"] = refused
+	want = "error: the server refused the admin credentials; nothing was changed\nhint: mashctl doctor\n"
+	if out, errb, code := a.init(); code != 1 || out != "" || unfold(errb) != want {
+		t.Errorf("refused: %d %q %q, want %q", code, out, errb, want)
 	}
 }
