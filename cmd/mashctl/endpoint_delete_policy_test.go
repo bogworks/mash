@@ -10,8 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nats-io/nkeys"
-
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/policy/engine"
 	"github.com/bogworks/mash/internal/policyapply"
@@ -22,11 +20,27 @@ import (
 type fakeDeleteEngine struct {
 	pre      error // returned before the removal runs (the engine's own refusals)
 	writeErr error // returned by the write
+	done     bool  // the write finds the removal done and pushes nothing
 	calls    []string
 	gens     []uint64
 	users    []string
 	ats      []time.Time
 	closed   int
+	holds    int
+	lockErr  error                                 // returned by LockPolicy
+	lock     func(context.Context) (func(), error) // the lock LockPolicy takes, when set
+	onWrite  func()                                // called after a write that succeeds
+}
+
+func (f *fakeDeleteEngine) LockPolicy(ctx context.Context) (func(), error) {
+	f.holds++
+	if f.lockErr != nil {
+		return nil, f.lockErr
+	}
+	if f.lock != nil {
+		return f.lock(ctx)
+	}
+	return func() {}, nil
 }
 
 func (f *fakeDeleteEngine) DeleteEndpoint(ctx context.Context, addr string, gen uint64, run func(context.Context, engine.DeleteWriteFunc) error) (engine.DeleteEndpointResult, error) {
@@ -39,36 +53,24 @@ func (f *fakeDeleteEngine) DeleteEndpoint(ctx context.Context, addr string, gen 
 		if f.writeErr != nil {
 			return engine.DeleteEndpointResult{}, f.writeErr
 		}
-		return engine.DeleteEndpointResult{Proved: 2, Servers: 2, Generation: int(gen)}, nil
+		if f.onWrite != nil {
+			f.onWrite()
+		}
+		return engine.DeleteEndpointResult{Proved: 2, Servers: 2, Done: f.done, Generation: int(gen)}, nil
 	}
 	return engine.DeleteEndpointResult{}, run(ctx, write)
 }
 
 func (f *fakeDeleteEngine) Close() { f.closed++ }
 
-// importOperator puts an operator key into the test key store.
-func importOperator(t *testing.T, s *showEnv) {
-	t.Helper()
-	seed, err := nkeys.CreateOperator()
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw, _ := seed.Seed()
-	file := filepath.Join(t.TempDir(), "operator.nk")
-	if err := os.WriteFile(file, raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := s.keys().ImportOperator(file); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// fakeDelete replaces the engine of a delete; withKey puts the operator key into the store. revokeUsers is faked too:
-// under a policy it must not be called.
+// fakeDelete replaces the engine of a delete; without withKey it removes the operator key newShowEnv put into the
+// store. revokeUsers is faked too: under a policy it must not be called.
 func fakeDelete(t *testing.T, s *showEnv, withKey bool) (*fakeDeleteEngine, *[]revokeCall) {
 	t.Helper()
-	if withKey {
-		importOperator(t, s)
+	if !withKey {
+		if err := os.Remove(filepath.Join(s.env["MASH_KEYS_DIR"], "operator.nk")); err != nil {
+			t.Fatal(err)
+		}
 	}
 	calls := fakeRevoke(t, nil)
 	f := &fakeDeleteEngine{}
@@ -293,11 +295,7 @@ func TestDeleteWithPolicySwitchOnAndBucketUnsetIsRefused(t *testing.T) {
 
 // The removal ran under a policy but pushed nothing (its key was already gone): no server count and no write claimed.
 func TestPolicyDeleteRunWithoutAWrite(t *testing.T) {
-	f := &fakeDeleteEngine{}
-	prev := policyDeleteConnect
-	policyDeleteConnect = func(context.Context, config.Config) (deleteEngine, error) { return f, nil }
-	t.Cleanup(func() { policyDeleteConnect = prev })
-	out, runErr, err := policyDeleteRun(context.Background(), config.Config{}, func(string) string { return "" }, ad("gone"), 3, "mashctl endpoint delete o.g.gone",
+	out, runErr, err := policyDeleteRun(context.Background(), &fakeDeleteEngine{}, ad("gone"), 3, "mashctl endpoint delete o.g.gone",
 		func(retirePush) error { return nil })
 	if err != nil || runErr != nil {
 		t.Fatalf("err %v, runErr %v", err, runErr)
@@ -323,6 +321,34 @@ func TestPolicyDeleteRunWithoutAWrite(t *testing.T) {
 	}
 }
 
+// A write that found the removal done pushed nothing: no write is claimed.
+func TestPolicyDeleteRunWithADoneWrite(t *testing.T) {
+	out, runErr, err := policyDeleteRun(context.Background(), &fakeDeleteEngine{done: true}, ad("gone"), 3, "mashctl endpoint delete o.g.gone",
+		func(push retirePush) error { return push(context.Background(), "UUSER", time.Now()) })
+	if err != nil || runErr != nil {
+		t.Fatalf("err %v, runErr %v", err, runErr)
+	}
+	if out == nil || out.wrote {
+		t.Fatalf("out %+v, want the policy path with no write", out)
+	}
+}
+
+// A record that is not as mash left it stops the delete with the differences and the way to look.
+func TestPolicyDeleteRecordError(t *testing.T) {
+	differs := []string{"acme.dev.a: its scoped key is missing"}
+	rerr := policyDeleteError(ad("ref"), &engine.CreateRecordError{Differs: differs}, "mashctl endpoint delete o.g.ref")
+	rawErr(t)
+	var out, errb strings.Builder
+	if code := epReport(&out, &errb, rerr, false); code != 1 {
+		t.Fatalf("exit %d", code)
+	}
+	for _, want := range []string{"not applied: o.g.ref", "nothing was changed", differs[0], "mashctl policy show", "mashctl endpoint delete o.g.ref --yes"} {
+		if !strings.Contains(errb.String(), want) {
+			t.Errorf("no %q in:\n%s", want, errb.String())
+		}
+	}
+}
+
 // The hint of a moved generation or a generic failure reruns without asking again.
 func TestPolicyDeleteHintsCarryYes(t *testing.T) {
 	again := "mashctl endpoint delete o.g.ref"
@@ -334,5 +360,25 @@ func TestPolicyDeleteHintsCarryYes(t *testing.T) {
 		if !strings.Contains(b.String(), "hint: "+again+" --yes") {
 			t.Errorf("%v: hint lacks --yes:\n%s", err, b.String())
 		}
+	}
+}
+
+// With the first apply pending no generation is in force: delete writes nothing and says to finish the apply.
+func TestDeleteRefusedWhileFirstApplyIsPending(t *testing.T) {
+	rawErr(t)
+	s := newShowEnv(t, true)
+	s.state(0, 1, policyapply.StatePartial)
+	s.seed(ad("early"))
+	fake, calls := fakeDelete(t, s, true)
+	out, se, code := s.run("endpoint", "delete", "o.g.early", "--yes")
+	want := "not applied: o.g.early: generation 1 is pending, not on every server;\n  nothing was changed\nhint: mashctl policy apply --finish\n"
+	if code != 1 || out != "" || se != want {
+		t.Fatalf("exit %d, stdout %q, stderr:\n%q\nwant:\n%q", code, out, se, want)
+	}
+	if len(fake.calls) != 0 || len(*calls) != 0 {
+		t.Errorf("something was called: engine %v, revoke %v", fake.calls, *calls)
+	}
+	if _, ok := s.record(ad("early")); !ok {
+		t.Error("the record was removed")
 	}
 }

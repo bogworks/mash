@@ -21,6 +21,8 @@ type EndpointState struct {
 	// Waiting is how many stored messages the deliver consumer has not yet delivered; with no consumer, every stored
 	// message. It is read only when asked for.
 	Waiting uint64
+	// NoInbox is true when the endpoint has no inbox stream.
+	NoInbox bool
 }
 
 // EndpointState reads addr's state. It reads the inbox stream (and its deliver consumer when withWaiting) and the lease
@@ -34,6 +36,7 @@ func (a *Admin) EndpointState(ctx context.Context, addr sap.Address, withWaiting
 	s, err := a.js.Stream(ctx, sap.InboxStream(name))
 	switch {
 	case errors.Is(err, jetstream.ErrStreamNotFound):
+		st.NoInbox = true
 	case err != nil:
 		return st, fmt.Errorf("mash: inbox stream of %s: %w", name, err)
 	default:
@@ -78,20 +81,26 @@ func (a *Admin) EndpointState(ctx context.Context, addr sap.Address, withWaiting
 
 // InboxMessages is how many messages addr's inbox stream holds; 0 when it has no inbox stream. It writes nothing.
 func (a *Admin) InboxMessages(ctx context.Context, addr sap.Address) (uint64, error) {
+	n, _, err := a.InboxCount(ctx, addr)
+	return n, err
+}
+
+// InboxCount is how many messages addr's inbox stream holds and whether the stream exists. It writes nothing.
+func (a *Admin) InboxCount(ctx context.Context, addr sap.Address) (uint64, bool, error) {
 	if err := addr.Validate(); err != nil {
-		return 0, fmt.Errorf("mash: inbox messages: %w", err)
+		return 0, false, fmt.Errorf("mash: inbox messages: %w", err)
 	}
 	name := addr.Flat()
 	s, err := a.js.Stream(ctx, sap.InboxStream(name))
 	switch {
 	case errors.Is(err, jetstream.ErrStreamNotFound):
-		return 0, nil
+		return 0, false, nil
 	case err != nil:
-		return 0, fmt.Errorf("mash: inbox stream of %s: %w", name, err)
+		return 0, false, fmt.Errorf("mash: inbox stream of %s: %w", name, err)
 	}
 	info, err := s.Info(ctx)
 	if err != nil {
-		return 0, fmt.Errorf("mash: inbox stream of %s: %w", name, err)
+		return 0, false, fmt.Errorf("mash: inbox stream of %s: %w", name, err)
 	}
-	return info.State.Msgs, nil
+	return info.State.Msgs, true, nil
 }

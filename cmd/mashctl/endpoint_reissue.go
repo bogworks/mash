@@ -20,6 +20,7 @@ import (
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/ctl"
 	"github.com/bogworks/mash/internal/ctlkeys"
+	"github.com/bogworks/mash/internal/echo"
 	"github.com/bogworks/mash/internal/enroll"
 	"github.com/bogworks/mash/internal/sap"
 )
@@ -84,7 +85,7 @@ func runEndpointReissue(args []string, g cliframe.Global, env func(string) strin
 	}
 	in, err := parseEpInput(endpointReissueSpec, args)
 	if err != nil {
-		return cliframe.ReportFold(stdout, stderr, err, jsonRequested(args, "--out", "--public-key"))
+		return cliframe.ReportFold(stdout, stderr, err, jsonRequested(args))
 	}
 	t, res, err := epReissue(&in, env, lookup, stderr)
 	if err != nil {
@@ -163,11 +164,24 @@ func epReissue(in *epInput, env func(string) string, lookup config.Lookup, stder
 				return refuse(ref)
 			}
 		}
+		if _, f := run.policyStop(); f != nil {
+			return failed(f)
+		}
 		return t, epResult{planned: true}, nil
 	}
 
+	// Under a policy the operator key writes the account, and the server-set check below reads the account with it: the
+	// stop comes first, so that nothing is read or changed without the key.
+	if gen, gerr := policyGenerationInForce(ctx, cfg, env, adm); gerr == nil && gen > 0 {
+		if err := policyReissueStop(cfg, env, keys); err != nil {
+			return t, epResult{}, err
+		}
+	}
 	if err := checkServerSet(ctx, cfg, env, servers); err != nil {
 		return t, epResult{}, cliframe.Failf("%v", err).WithHint("mashctl doctor")
+	}
+	if serr := epSigningCheck(keys); serr != nil {
+		return t, epResult{}, serr
 	}
 	userPub, acked, pol, f := run.reissue(addr, t.makeKey, pub, outPath, resume)
 	if f != nil {
@@ -325,6 +339,15 @@ type epRun struct {
 	proof   *revokeProof // set by the revoke hook: the servers the revocation was proved on
 }
 
+// epKeyLockWait is how long a reissue waits for the key directory lock before it starts, as a revocation waits.
+const epKeyLockWait = 5 * time.Second
+
+// epApplyRunning is the answer of a reissue refused because a policy apply holds the key directory lock.
+func epApplyRunning() *epFail {
+	return &epFail{code: "apply_running", wrap: true, again: true,
+		detail: "not reissued: " + ctlkeys.ErrApplyRunning.Error() + "; nothing was changed"}
+}
+
 // epBeforeRevokeCheck is a test seam called inside the revoke hook, under the name's lock, before its future-issued check.
 var epBeforeRevokeCheck func()
 
@@ -406,7 +429,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 			if _, serr := os.Lstat(outPath); serr == nil {
 				have, herr := epOutUser(outPath, addr, true)
 				if herr != nil || !staged || have != stagedPub {
-					return "", 0, nil, &epFail{refused: true, code: "file_exists", detail: fmt.Sprintf("%s already exists", outPath)}
+					return "", 0, nil, &epFail{refused: true, code: "file_exists", detail: fmt.Sprintf("%s already exists", echo.Path(outPath))}
 				}
 				written = true
 			}
@@ -418,7 +441,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		// A run that held the lock before this one may have written the file: check again under the lock, before the
 		// server key is rotated, so a refusal here changes nothing.
 		if _, serr := os.Lstat(outPath); serr == nil {
-			return "", 0, nil, &epFail{refused: true, code: "file_exists", detail: fmt.Sprintf("%s already exists", outPath)}
+			return "", 0, nil, &epFail{refused: true, code: "file_exists", detail: fmt.Sprintf("%s already exists", echo.Path(outPath))}
 		}
 		if resume {
 			if old != pub || !epMarkerMatches(outPath, pub, addr) {
@@ -429,6 +452,18 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 			rotating = old != pub
 		}
 	}
+	// The generation of the policy in force is read once, before anything is written: no marker, no staged key.
+	gen, stop := r.policyStop()
+	if stop != nil {
+		return "", 0, nil, stop
+	}
+	// Under a policy the operator key writes the account (the old user key is revoked in it) and its absence stops
+	// here, before a marker is written or a key is staged.
+	if gen > 0 {
+		if err := policyReissueStop(r.cfg, r.env, r.keys); err != nil {
+			return "", 0, nil, &epFail{bare: err}
+		}
+	}
 	revokeAt := epRevokeNow() // one reading: the future-issued check and the revocation use the same time
 	if rotating {
 		// The old key's issue record must not be dated after the revocation time, or the revocation would not cover
@@ -437,19 +472,15 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 			return "", 0, nil, &epFail{refused: true, code: "future_issued", detail: err.Error()}
 		}
 	}
-	// The generation of the policy in force is read once, before anything is written: no marker, no staged key.
-	gen, gerr := policyGenerationInForce(r.ctx, r.cfg, r.env, r.adm)
-	if errors.Is(gerr, errPolicyBucketUnset) {
-		return "", 0, nil, &epFail{code: "server", wrap: true, detail: gerr.Error()}
-	}
-	if gerr != nil {
-		return "", 0, nil, &epFail{code: "server", wrap: true, detail: "cannot read the policy in force: " + admin.RewordUnavailable(config.Clean(gerr.Error())) + "; nothing was changed"}
-	}
-	// Under a policy the operator key writes the account (the old user key is revoked in it) and its absence stops
-	// here, before a marker is written or a key is staged.
-	if gen > 0 {
-		if err := policyReissueStop(r.cfg, r.env, r.keys); err != nil {
-			return "", 0, nil, &epFail{bare: err}
+	// The issue record of the new key is written before the revocation asks for the key directory lock: a policy apply
+	// that holds it refuses the reissue here, before anything is written.
+	if rotating {
+		unlock, err := r.keys.Lock(epKeyLockWait)
+		if errors.Is(err, ctlkeys.ErrApplyRunning) {
+			return "", 0, nil, epApplyRunning()
+		}
+		if err == nil {
+			unlock() // the revocation takes it again, and reports any other trouble with it
 		}
 	}
 	marker := outPath + ".pending"
@@ -471,6 +502,34 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		if epAfterStage != nil {
 			epAfterStage()
 		}
+	}
+	// undoStaged removes what this run recorded or staged when nothing was changed: the rotation marker, or a staged key
+	// this run made (a key an earlier run staged may be the directory's key already and stays).
+	undoStaged := func() {
+		if makeKey {
+			if made {
+				os.Remove(pending)
+			}
+		} else if !resume {
+			os.Remove(marker)
+		}
+	}
+	if gen == 0 {
+		// Under the policy lock, as a create with no policy issues, so that the first apply neither commits during the
+		// issue nor pushes without it (#2530). Under a policy the engine takes this lock (policyReissueRun).
+		release, herr := policyHoldNone(r.ctx, r.cfg, r.env, r.adm)
+		if herr != nil {
+			undoStaged()
+			var pend *policyPendingError
+			if errors.As(herr, &pend) {
+				return "", 0, nil, &epFail{code: "policy", wrap: true, detail: "not reissued: " + pend.Error() + "; nothing was changed", hint: "mashctl policy apply --finish"}
+			}
+			if errors.Is(herr, errPolicyAppeared) {
+				return "", 0, nil, &epFail{code: "policy", wrap: true, again: true, detail: "not reissued: " + herr.Error()}
+			}
+			return "", 0, nil, &epFail{code: "server", wrap: true, detail: "cannot read the policy in force: " + admin.RewordUnavailable(config.Clean(herr.Error())) + "; nothing was changed"}
+		}
+		defer release()
 	}
 	acked := 0
 	// checkRevoke is the check before the old key is revoked, under the name's lock, for exactly the key about to be
@@ -508,16 +567,20 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		pol      *policyReissued
 		writeErr error // the error of the account write of a reissue under a policy
 	)
-	// undoStaged removes what this run recorded or staged when nothing was pushed: the rotation marker, or a staged key
-	// this run made (a key an earlier run staged may be the directory's key already and stays).
-	undoStaged := func() {
-		if makeKey {
-			if made {
-				os.Remove(pending)
+	issue := func() (err error) {
+		// Again under the policy lock: an apply may have taken the key directory lock since the check above, and no new
+		// one can while this lock is held. Refused here, before the issue record is written.
+		if rotating {
+			unlock, lerr := r.keys.Lock(0)
+			if errors.Is(lerr, ctlkeys.ErrApplyRunning) {
+				return lerr
 			}
-		} else if !resume {
-			os.Remove(marker)
+			if lerr == nil {
+				unlock()
+			}
 		}
+		res, err = enrollReissue(r.ctx, deps, addr, pub)
+		return err
 	}
 	if gen > 0 {
 		// The old key is revoked by one proved push of the operator-signed account record, and the credential is signed
@@ -533,9 +596,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 					writeErr = push(ctx, u, revokeAt)
 					return writeErr
 				}
-				var e error
-				res, e = enrollReissue(r.ctx, deps, addr, pub)
-				return e
+				return issue()
 			})
 		if perr != nil { // stopped before anything was signed or pushed
 			undoStaged()
@@ -546,7 +607,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 			acked = pol.proved
 		}
 	} else {
-		res, err = enrollReissue(r.ctx, deps, addr, pub)
+		err = issue()
 	}
 	if err != nil {
 		var fi *epFutureIssuedError
@@ -557,6 +618,10 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 				os.Remove(marker)
 			}
 			return "", 0, nil, &epFail{refused: true, code: "future_issued", detail: fi.err.Error()}
+		}
+		if errors.Is(err, ctlkeys.ErrApplyRunning) { // the lock was never taken: nothing was revoked
+			undoStaged()
+			return "", 0, nil, epApplyRunning()
 		}
 		if writeErr != nil && errors.Is(err, writeErr) {
 			// The account write failed: a write that pushed nothing leaves nothing to finish; one that may be on some
@@ -739,3 +804,20 @@ func epPublishStaged(jwtText string, seed []byte, path, pending string, replace,
 
 // epSyncDir syncs a directory; a test replaces it to record the order against the removal of the staged seed.
 var epSyncDir = syncDir
+
+// policyStop is the generation of the policy in force (0 with none), or the refusal of a reissue that cannot go on: one
+// while an apply is pending, and one that cannot read the policy.
+func (r epRun) policyStop() (int, *epFail) {
+	gen, gerr := policyGenerationInForce(r.ctx, r.cfg, r.env, r.adm)
+	var pend *policyPendingError
+	if errors.As(gerr, &pend) {
+		return 0, &epFail{code: "policy", detail: pend.Error(), hint: "mashctl policy apply --finish"}
+	}
+	if errors.Is(gerr, errPolicyBucketUnset) {
+		return 0, &epFail{code: "server", wrap: true, detail: gerr.Error()}
+	}
+	if gerr != nil {
+		return 0, &epFail{code: "server", wrap: true, detail: "cannot read the policy in force: " + admin.RewordUnavailable(config.Clean(gerr.Error())) + "; nothing was changed"}
+	}
+	return gen, nil
+}

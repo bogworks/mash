@@ -56,7 +56,7 @@ type Issuer struct {
 
 	mu      sync.Mutex
 	last    int64              // the issue time of the JWT this Issuer made last
-	from    string             // the jti of the applied record Sign built from last
+	from    string             // the token of the applied record Sign built from last
 	base    *jwt.AccountClaims // a copy of the applied record AddEndpoint built from last, to name a change (Changes)
 	mixed   bool               // the last base read took the partial-apply exception
 	baseTok string             // the raw token of the base the last current returned
@@ -237,7 +237,7 @@ func (s *Issuer) Sign(rec listset.Record, c *listset.Compiled) (string, error) {
 		return "", fmt.Errorf("read the account JWT: %w", err)
 	}
 	s.mu.Lock()
-	s.from = base.ID
+	s.from = s.baseTok
 	s.mu.Unlock()
 	_, mine, _, _, err := s.splitKeys(base)
 	if err != nil {
@@ -294,7 +294,7 @@ func (s *Issuer) AddEndpoint(ctx context.Context, ep listset.EndpointTemplate) (
 		return "", false, err
 	}
 	s.mu.Lock()
-	s.from, s.base = base.ID, snap
+	s.from, s.base = s.baseTok, snap
 	agreed := s.baseTok
 	s.mu.Unlock()
 	kp, err := s.Keys.EndpointKey(ep.Sender, false)
@@ -321,8 +321,6 @@ func (s *Issuer) AddEndpoint(ctx context.Context, ep listset.EndpointTemplate) (
 			return agreed, true, nil
 		case k == pub:
 			return "", false, fmt.Errorf("the account already carries the key of endpoint %s with another template", ep.Sender)
-		case ok && us.Role == ep.Sender:
-			return "", false, fmt.Errorf("the account already carries another key for endpoint %s", ep.Sender)
 		}
 	}
 	base.SigningKeys.AddScopedSigner(sc)
@@ -339,10 +337,11 @@ func (s *Issuer) AddEndpoint(ctx context.Context, ep listset.EndpointTemplate) (
 // raised: one already at a later time stays. Every other signing key, scope, claim, limit and revocation is carried
 // unchanged. It sets the applied record SignedFrom reports.
 //
-// done is true, and tok is the account JWT the servers agree on, when no signing key carries the role and user is
+// done is true, and tok is the account JWT the servers agree on, when the key store's key is not in it and user is
 // already revoked at any time: the removed signer already kills the credential, so a rerun after a write that was
 // proved, or one every server now agrees on, signs nothing. When the key is gone and no revocation exists, only the
-// revocation is added. A key of the same role under another public key is an error; it is never touched.
+// revocation is added. Another tool's key, whatever its role, is carried unchanged (ADR 0204). The key store's key
+// under another role or with no scope is an error: it would stay trusted.
 func (s *Issuer) RemoveEndpoint(ctx context.Context, sender, user string, at time.Time) (tok string, done bool, err error) {
 	if s.Owner == "" || !strings.HasPrefix(sender, s.Owner+".") {
 		return "", false, fmt.Errorf("endpoint %q is not an endpoint of owner %q", sender, s.Owner)
@@ -356,7 +355,7 @@ func (s *Issuer) RemoveEndpoint(ctx context.Context, sender, user string, at tim
 		return "", false, err
 	}
 	s.mu.Lock()
-	s.from, s.base = base.ID, snap
+	s.from, s.base = s.baseTok, snap
 	agreed := s.baseTok
 	s.mu.Unlock()
 	kp, err := s.Keys.EndpointKey(sender, false)
@@ -369,15 +368,11 @@ func (s *Issuer) RemoveEndpoint(ctx context.Context, sender, user string, at tim
 		return "", false, fmt.Errorf("endpoint %s: %w", sender, err)
 	}
 	found := false
-	for _, k := range base.SigningKeys.Keys() {
-		have, _ := base.SigningKeys.GetScope(k)
-		us, ok := have.(*jwt.UserScope)
-		switch {
-		case ok && us != nil && us.Role == sender && k == pub:
-			found = true
-		case ok && us != nil && us.Role == sender:
-			return "", false, fmt.Errorf("the account carries another key for endpoint %s, which is not this endpoint's: it is left as it is", sender)
+	if scope, ok := base.SigningKeys.GetScope(pub); ok {
+		if us, scoped := scope.(*jwt.UserScope); !scoped || us == nil || us.Role != sender {
+			return "", false, fmt.Errorf("the account carries the key of endpoint %s under another role or with no scope, so it would stay trusted: nothing was signed", sender)
 		}
+		found = true
 	}
 	old, revoked := base.Revocations[user]
 	if !found && revoked {
@@ -406,8 +401,9 @@ func (s *Issuer) RemoveEndpoint(ctx context.Context, sender, user string, at tim
 // the account record the servers agree on (current), it revokes user, the endpoint's old user public key, at time at,
 // and carries every other signing key, scope, claim, limit and revocation unchanged. The endpoint's scoped key (role =
 // sender and the public key the key store holds for it) must be in the account: an endpoint that was never migrated
-// has none, and its reissue is refused. A key of the same role under another public key is an error; it is never
-// touched. It sets the applied record SignedFrom reports.
+// has none, and its reissue is refused. So is one whose key is there under another role or with no scope: the new
+// credential would not have the endpoint's rights. Another tool's key, whatever its role, is carried unchanged (ADR
+// 0204). It sets the applied record SignedFrom reports.
 //
 // done is true, and tok is the account JWT the servers agree on, only when user is already revoked at a time at or
 // after at: a revocation covers only credentials issued up to its time, so an older one (a migrated key carries one)
@@ -426,7 +422,7 @@ func (s *Issuer) RevokeUser(ctx context.Context, sender, user string, at time.Ti
 		return "", false, err
 	}
 	s.mu.Lock()
-	s.from, s.base = base.ID, snap
+	s.from, s.base = s.baseTok, snap
 	agreed := s.baseTok
 	s.mu.Unlock()
 	kp, err := s.Keys.EndpointKey(sender, false)
@@ -438,19 +434,12 @@ func (s *Issuer) RevokeUser(ctx context.Context, sender, user string, at time.Ti
 	if err != nil {
 		return "", false, fmt.Errorf("endpoint %s: %w", sender, err)
 	}
-	found := false
-	for _, k := range base.SigningKeys.Keys() {
-		have, _ := base.SigningKeys.GetScope(k)
-		us, ok := have.(*jwt.UserScope)
-		switch {
-		case ok && us != nil && us.Role == sender && k == pub:
-			found = true
-		case ok && us != nil && us.Role == sender:
-			return "", false, fmt.Errorf("the account carries another key for endpoint %s, which is not this endpoint's: it is left as it is", sender)
-		}
-	}
-	if !found {
+	scope, ok := base.SigningKeys.GetScope(pub)
+	if !ok {
 		return "", false, fmt.Errorf("endpoint %s has no scoped key in the account", sender)
+	}
+	if us, scoped := scope.(*jwt.UserScope); !scoped || us == nil || us.Role != sender {
+		return "", false, fmt.Errorf("the account carries the key of endpoint %s under another role or with no scope: nothing was signed", sender)
 	}
 	if ts, revoked := base.Revocations[user]; revoked && ts >= at.Unix() {
 		if s.Mixed() {
@@ -494,9 +483,6 @@ func (s *Issuer) Changes(ctx context.Context) ([]string, error) {
 	now, err := s.current(ctx)
 	if err != nil {
 		return nil, err
-	}
-	if now.ID == old.ID {
-		return nil, nil
 	}
 	return apply.ChangedParts(old, now), nil
 }
@@ -566,7 +552,7 @@ func (g EndpointSigner) SignUser(sender string, uc *jwt.UserClaims) (string, err
 	return uc.Encode(kp)
 }
 
-// SignedFrom is the jti of the applied record the last Sign built from. It implements policyapply.BaseReader.
+// SignedFrom is the token of the applied record the last Sign built from. It implements policyapply.BaseReader.
 func (s *Issuer) SignedFrom() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -574,11 +560,12 @@ func (s *Issuer) SignedFrom() string {
 }
 
 // AppliedNow reads the applied record the servers report now, by the rule of the base of a write (current), and
-// returns its jti. It implements policyapply.BaseReader.
+// returns its token. It implements policyapply.BaseReader.
 func (s *Issuer) AppliedNow(ctx context.Context) (string, error) {
-	c, err := s.current(ctx)
-	if err != nil {
+	if _, err := s.current(ctx); err != nil {
 		return "", err
 	}
-	return c.ID, nil
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.baseTok, nil
 }

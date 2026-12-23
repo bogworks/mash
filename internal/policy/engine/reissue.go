@@ -76,6 +76,7 @@ type ReissueWriteFunc func(ctx context.Context, user string, at time.Time) (Reis
 type reissueDeps struct {
 	Ledger  policyapply.ReceivedLedger
 	Keys    createKeys
+	Issued  createIssued
 	Revoker policyapply.UserRevoker
 	Cluster policyapply.Cluster
 	Owner   string
@@ -92,8 +93,8 @@ type reissueDeps struct {
 // pair each call, which the caller wipes) and a write function. write revokes the old user key and replaces the record
 // in force at the same generation; the list set does not change. The ledger lock stays held until run returns. The
 // result is that of the last successful write (zero if run never called it); run's error comes back unwrapped. Errors:
-// *CreateMovedError, *CreatePendingError, policyapply.ErrNoReceivedInForce, *NotUnderPolicyError, *CreateSizeError,
-// *policyapply.PartialWriteError, *PushError (a failure after the push began) and *LedgerUpdateError (the push was
+// *CreateMovedError, *CreatePendingError, policyapply.ErrNoReceivedInForce, *NotUnderPolicyError, *CreateRecordError,
+// *CreateSizeError, *policyapply.PartialWriteError, *PushError (a failure after the push began) and *LedgerUpdateError (the push was
 // proved, the ledger update failed). Any other error from write came before the push: nothing was pushed.
 func (s *Session) ReissueEndpoint(ctx context.Context, addr string, gen uint64, run func(ctx context.Context, scoped func(context.Context) (nkeys.KeyPair, error), write ReissueWriteFunc) error) (ReissueEndpointResult, error) {
 	s.mu.Lock()
@@ -101,7 +102,7 @@ func (s *Session) ReissueEndpoint(ctx context.Context, addr string, gen uint64, 
 	s.iss.Ctx = ctx
 	return reissueEndpoint(ctx, reissueDeps{
 		Ledger: s.ledger, Keys: s.ks, Revoker: s.iss, Cluster: s.cl, Owner: s.cfg.Owner, Account: s.account,
-		Trust: s.trust, Limits: s.limits, Servers: s.servers, URLs: s.urls,
+		Trust: s.trust, Limits: s.limits, Servers: s.servers, URLs: s.urls, Issued: s.adm,
 	}, addr, gen, run)
 }
 
@@ -163,13 +164,24 @@ func reissueEndpoint(ctx context.Context, d reissueDeps, sender string, gen uint
 	scoped := func(context.Context) (nkeys.KeyPair, error) { return d.Keys.EndpointKey(sender, false) }
 	var last ReissueEndpointResult
 	write := func(ctx context.Context, user string, at time.Time) (ReissueWritten, error) {
-		w, err := policyapply.RevokeEndpointUser(ctx, policyapply.RevokeUserInput{
-			Cluster: d.Cluster, Issuer: d.Revoker, Sender: sender, User: user, At: at, Owner: d.Owner, Account: d.Account,
-			Trust: d.Trust, Limits: d.Limits, Servers: d.Servers,
-			// The record that follows the push must fit the ledger: refuse before the servers change.
-			BeforePush: func(tok string) error {
-				return d.Ledger.CheckReplaceSize(cur, policyapply.InForceDetail{JWT: tok, ListSet: &inLS, Received: rcv})
-			},
+		// The account is read, written and proved under the key-store lock, as a delete does it. Lock order: the ledger
+		// lock, then the name's lock, then this one.
+		var w policyapply.EndpointWritten
+		err := d.Keys.WriteAccount(keyLockWait, func() (err error) {
+			w, err = policyapply.RevokeEndpointUser(ctx, policyapply.RevokeUserInput{
+				Cluster: d.Cluster, Issuer: d.Revoker, Sender: sender, User: user, At: at, Owner: d.Owner, Account: d.Account,
+				Trust: d.Trust, Limits: d.Limits, Servers: d.Servers, BeforeCompare: d.Ledger.CheckLease,
+				// The record written becomes the one in force: nothing mash put in it may be missing from it. A reissue
+				// removes no key, so no endpoint is excepted.
+				CheckBase: func(base string) error {
+					return committedRecord(ctx, d.Ledger, d.Keys, d.Issued, inC, base, "", "")
+				},
+				// The record that follows the push must fit the ledger: refuse before the servers change.
+				BeforePush: func(tok string) error {
+					return d.Ledger.CheckReplaceSize(cur, policyapply.InForceDetail{JWT: tok, ListSet: &inLS, Received: rcv})
+				},
+			})
+			return err
 		})
 		if err != nil {
 			var se *policyapply.EndpointSizeError

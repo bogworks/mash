@@ -5,18 +5,20 @@ package policye2e
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/nats-io/jwt/v2"
+	"github.com/nats-io/nats.go"
 
 	"github.com/bogworks/mash/internal/ctlkeys"
+	"github.com/bogworks/mash/internal/natsauth"
 )
 
 // timedDelete runs `mashctl endpoint delete addr --yes` like timedCreate does (no receipt entry of its own; the caller
@@ -234,15 +236,20 @@ func TestE2EDeleteUnderPolicy(t *testing.T) {
 			note("the server no longer lists %s's connection; its serve process had exited by the time it was checked, so whether the server closed the connection or the process quit first is not asserted", gus)
 		}
 	}
-	// A fresh connect with the old creds (the copy on the endpoint host) is refused by the server: a send as gus gets the
-	// permission or authorization error (as expectMailRefused requires) and nothing arrives.
+	// A fresh connection with the old creds (the copy on the endpoint host: the archived marker keeps no key) is
+	// rejected at authentication; a send with them delivers nothing.
+	if err := d.connectAs(ctx, t, gus); !errors.Is(err, nats.ErrAuthorization) && !errors.Is(err, nats.ErrAuthRevoked) {
+		t.Errorf("a connect with %s's old credential was not rejected at authentication: %v", gus, err)
+	} else {
+		step(t, "a fresh connect with %s's old credential is rejected: %v", gus, err)
+	}
 	tok := token("mail")
-	if rr := d.mail(ctx, gus, design, tok); !refusedAtConnect(rr) {
-		t.Errorf("a connect with %s's old credential was not refused by the server: send exited %d with %q", gus, rr.RC, rr.Out)
+	if rr := d.mail(ctx, gus, design, tok); rr.RC == 0 {
+		t.Errorf("send with %s's old credential exited 0: %q", gus, rr.Out)
 	} else if ok, _ := d.delivered(ctx, t, design, gus, tok); ok {
 		t.Errorf("mail sent with %s's old credential reached design", gus)
 	} else {
-		step(t, "a fresh connect with %s's old credential is refused with the server's error (exit %d); nothing reached design", gus, rr.RC)
+		step(t, "send with %s's old credential fails (exit %d); nothing reached design", gus, rr.RC)
 		note("send with the old credential:\n```\n%s\n```", rr.Out)
 	}
 	time.Sleep(5 * time.Second) // a reconnect forced by the delete would show by now
@@ -308,15 +315,19 @@ func TestE2EDeleteUnderPolicy(t *testing.T) {
 	})
 }
 
-// refusedOnConnect is the strict form: the send failed with the server's authorization error on connect, not a permission
-// refusal of the send.
-func refusedOnConnect(r result) bool { return r.RC != 0 && authRefusedRE.MatchString(r.Out) }
-
-var authRefusedRE = regexp.MustCompile(`(?i)authori[sz]ation violation|authentication`)
-
-// refusedAtConnect says whether a send result is the server's refusal of the connection (an authorization violation) or
-// of the send (the permission error refused reports): a non-zero exit alone is not enough.
-// It also passes when the send is refused by permission (refused), so a caller must know the sender could send before.
-func refusedAtConnect(r result) bool {
-	return refused(r) || (r.RC != 0 && authRefusedRE.MatchString(r.Out))
+// connectAs opens a new NATS connection with addr's credentials, read from the endpoint host, closes it and returns
+// what the connect returned.
+func (d *deployment) connectAs(ctx context.Context, t *testing.T, addr string) error {
+	t.Helper()
+	raw, err := d.ep.get(ctx, d.epCreds(addr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := append(append([]nats.Option{}, natsauth.TLSOptions(d.driver(ctx, t).cfg.TLSCA, "", "")...),
+		natsauth.UserCredentialBytes(raw), nats.Name("policye2e-deleted"), nats.NoReconnect(), nats.Timeout(10*time.Second))
+	nc, err := nats.Connect(d.url, opts...)
+	if err == nil {
+		nc.Close()
+	}
+	return err
 }

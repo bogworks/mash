@@ -120,6 +120,12 @@ func TestApplyOutcomes(t *testing.T) {
 				"hint: see what changed: mashctl policy plan policy.json\n"}},
 		{name: "generation moved", err: &policyapply.GenerationMovedError{InForce: 3}, code: 1,
 			stderr: []string{"not applied: generation 3 was applied by another run; nothing was changed\n"}},
+		{name: "list set rewritten at the same generation", err: &policyapply.GenerationMovedError{InForce: 3, Rewritten: true}, code: 1,
+			stderr: []string{"not applied: generation 3 changed during this apply; nothing was changed\n",
+				"hint: mashctl policy apply policy.json\n"}},
+		{name: "endpoint created during the apply", err: &engine.StaleListingError{Endpoints: []string{"o.dev.c"}}, code: 1,
+			stderr: []string{"not applied: o.dev.c was created while this apply was being planned; nothing\n    was changed\n",
+				"hint: mashctl policy apply policy.json\n"}},
 		{name: "pending from another file", err: fmt.Errorf("%w: generation 2 is pending, not this content", policyapply.ErrPendingGeneration), code: 1,
 			stderr: []string{"not applied: a generation is pending from another file; nothing was changed\n", "hint: finish it first: mashctl policy apply --finish\n"}},
 		{name: "partial", st: partialStatus(), err: fmt.Errorf("%w: x", engine.ErrPending), code: 1,
@@ -356,9 +362,9 @@ func TestApplyUsage(t *testing.T) {
 			t.Errorf("%v: exit %d\n%s\n%s", c.args, code, out, errb)
 		}
 	}
-	// the command is listed
+	// an unknown command: the group's help is the hint
 	_, errb, code := p.run("policy", "nope")
-	if code != 2 || !strings.Contains(errb, "the commands are check, plan, apply, show") {
+	if code != 2 || errb != "error: unknown command \"nope\"\nhint: mashctl policy --help\n" {
 		t.Errorf("exit %d %q", code, errb)
 	}
 	out, _, code := p.run("policy", "--help")

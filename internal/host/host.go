@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/bogworks/mash/internal/echo"
 	"github.com/bogworks/mash/internal/spool"
 )
 
@@ -62,7 +63,7 @@ func Select(name string) (Adapter, error) {
 	case "", "claude":
 		return Claude{}, nil
 	}
-	return nil, fmt.Errorf("mash: unknown host %q (MASH_HOST); known hosts: %s", name, strings.Join(Known(), ", "))
+	return nil, fmt.Errorf("mash: unknown host %s (MASH_HOST); known hosts: %s", echo.Quote(name), strings.Join(Known(), ", "))
 }
 
 // Known lists the host names Select accepts.

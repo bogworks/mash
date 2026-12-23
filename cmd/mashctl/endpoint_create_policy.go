@@ -121,7 +121,8 @@ func policyCreateWrite(ctx context.Context, cfg config.Config, env func(string) 
 // key again.
 func createWriteKeep(err error) bool {
 	var pe *policyapply.PartialWriteError
-	return errors.As(err, &pe)
+	var me *engine.CreateMayBeWrittenError
+	return errors.As(err, &pe) || errors.As(err, &me)
 }
 
 // createWriteError words a failed write as 3b does: a stop that changed nothing prints as "not applied:", a write that
@@ -134,8 +135,22 @@ func createWriteError(addr sap.Address, err error, again string) error {
 		mv *engine.CreateMovedError
 		pd *engine.CreatePendingError
 		tc *listset.TemplateChangeError
+		ke *engine.CreateKeyError
+		re *engine.CreateRecordError
 	)
 	switch {
+	case errors.As(err, &re):
+		lines := []string{"not applied: " + name, "  the servers' account record is not as mash left it",
+			"  nothing was changed"}
+		for _, d := range re.Differs {
+			lines = append(lines, "  "+config.Clean(d))
+		}
+		return &epBare{lines: lines, hint: "undo that change with the tool that made it, check with\n  mashctl policy show, then run again:\n  " + again}
+	case errors.As(err, &ke):
+		// Restoring the file is the only repair: the address of a deleted endpoint cannot be used again.
+		return &epBare{lines: []string{"not applied: " + name + ": " + ke.Error() + "; nothing was changed"},
+			hint: "restore this file of the key store from your backup:\n  endpoints/" + name + ".nk\n  then run again:\n  " + again +
+				"\n  Deleting the endpoint does not repair this. With no backup of the file\n  no command does; endpoints with other names can still be created."}
 	case errors.As(err, &pe):
 		lines := []string{fmt.Sprintf("%s: %s; no credential issued, so it cannot connect yet", name, pe.Error())}
 		row := func(n string) string { // the server URL when known, else its name

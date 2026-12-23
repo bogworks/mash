@@ -20,7 +20,7 @@ eq() { [ "$1" = "$2" ]; }
 sha() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}'; else shasum -a 256 "$1" | awk '{print $1}'; fi; }
 
 VER=1.2.3
-ASSETS="mash-linux-amd64 mash-linux-arm64 mash-darwin-amd64 mash-darwin-arm64"
+ASSETS="mash-linux-amd64 mash-linux-arm64 mash-darwin-arm64"
 
 # Fake release dir: $1/v$2/<asset> for every asset, plus $1/SHA256SUMS.
 mkrelease() { # dir version
@@ -67,7 +67,7 @@ absent "$P/scripts/mash.pins" && ok "fresh plugin tree has no mash.pins"
 "$P/scripts/pin-plugin" "$VER" "$REL/SHA256SUMS" --unverified >/dev/null 2>&1
 check "pin-plugin writes mash.pins" test -f "$P/scripts/mash.pins"
 check "mash.pins has the version line" grep -q "^version=$VER\$" "$P/scripts/mash.pins"
-check "mash.pins has four sums" eq "$(grep -c '^[0-9a-f]\{64\}  mash-' "$P/scripts/mash.pins")" 4
+check "mash.pins has three sums" eq "$(grep -c '^[0-9a-f]\{64\}  mash-' "$P/scripts/mash.pins")" 3
 check "pin-plugin leaves scripts/mash byte-identical" cmp -s "$T/mash.orig" "$P/scripts/mash"
 check "pin-plugin bumps plugin.json to <version>-pin.1" grep -q "\"version\": \"$VER-pin.1\"" "$P/.claude-plugin/plugin.json"
 check "pin-plugin changes only the version line" eq "$(diff "$T/plugin.json.orig" "$P/.claude-plugin/plugin.json" | grep -c '^[<>]')" 2
@@ -589,7 +589,7 @@ check "pin-plugin --attested passes the repo" contains "$(head -n 1 "$T/ghlog")"
 check "pin-plugin --attested passes the signer workflow" contains "$(head -n 1 "$T/ghlog")" "--signer-workflow o/n/.github/workflows/release.yml"
 check "pin-plugin --attested passes the source ref" contains "$(head -n 1 "$T/ghlog")" "--source-ref refs/tags/v$VER"
 check "pin-plugin --attested passes the source digest" contains "$(head -n 1 "$T/ghlog")" "--source-digest $XSHA"
-check "pin-plugin --attested verifies all four binaries" eq "$(wc -l < "$T/ghlog" | tr -d ' ')" 4
+check "pin-plugin --attested verifies all three binaries" eq "$(wc -l < "$T/ghlog" | tr -d ' ')" 3
 check "pin-plugin --attested reads the peeled remote tag" contains "$(cat "$T/gitlog")" "https://github.com/o/n.git refs/tags/v$VER^{}"
 rm -f "$PINS"; cp "$T/plugin.json.orig" "$PP/.claude-plugin/plugin.json"
 attrefused() { # desc; env set by the caller; must exit 1 and write nothing
@@ -726,6 +726,44 @@ env -u MASH_PLUGIN_REQUIRE_VERIFIED CLAUDE_PLUGIN_DATA="$T/lf3" PATH="$PB:$BASEP
 check "launched-from: unpinned PATH mash is path" eq "$(cat "$T/out")" "from=path"
 env -u MASH_PLUGIN_REQUIRE_VERIFIED MASH_BIN="$PB/mash" CLAUDE_PLUGIN_DATA="$T/lf4" PATH="$BASEPATH" sh "$P6/scripts/mash" serve > "$T/out" 2>/dev/null
 check "launched-from: MASH_BIN is override" eq "$(cat "$T/out")" "from=override"
+
+# --- Intel Mac (ADR 0256): one plain line on stderr, non-zero, nothing downloaded
+FU="$T/fakeuname"; mkdir -p "$FU"
+printf '#!/bin/sh\ncase "$1" in -s) echo Darwin ;; -m) echo x86_64 ;; *) echo Darwin ;; esac\n' > "$FU/uname"
+chmod +x "$FU/uname"
+CLAUDE_PLUGIN_DATA="$T/intel" PATH="$FU:$BASEPATH" sh "$P/scripts/mash" hello > "$T/out" 2> "$T/err"; RC=$?
+check "intel mac: exits non-zero" test "$RC" != 0
+check "intel mac: one plain refusal line on stderr" eq "$(cat "$T/err")" "Intel Macs are not supported from 0.6.5. Build mash from source: https://github.com/bogworks/mash/blob/main/docs/install.md#verify-what-you-download"
+check "intel mac: nothing on stdout" empty_file "$T/out"
+check "intel mac: nothing downloaded" absent "$T/intel/bin"
+
+# Intel Mac with a populated managed cache: serve refuses with the one line, no cache check or log
+mkdir -p "$T/intelc"; cp -R "$T/sd3" "$T/intelc/data" 2>/dev/null
+CLAUDE_PLUGIN_DATA="$T/intelc/data" PATH="$FU:$BASEPATH" sh "$P/scripts/mash" serve > "$T/out" 2> "$T/err"; RC=$?
+check "intel mac, cache present, serve: exits non-zero" test "$RC" != 0
+check "intel mac, cache present, serve: exactly the refusal line" eq "$(cat "$T/err")" "Intel Macs are not supported from 0.6.5. Build mash from source: https://github.com/bogworks/mash/blob/main/docs/install.md#verify-what-you-download"
+check "intel mac, cache present, serve: no cache log" eq "$(grep -c 'cached' "$T/err")" 0
+
+# Intel Mac, SessionStart (__prefetch): the same line on stdout, with and without an older mash on PATH
+mkdir -p "$T/intelpath"; printf '#!/bin/sh\necho old\n' > "$T/intelpath/mash"; chmod +x "$T/intelpath/mash"
+CLAUDE_PLUGIN_DATA="$T/intels" PATH="$FU:$T/intelpath:$BASEPATH" sh "$P/scripts/mash" __prefetch > "$T/out" 2> "$T/err"; RC=$?
+check "intel mac, older mash on PATH, SessionStart: exits 0" eq "$RC" 0
+check "intel mac, older mash on PATH, SessionStart: the Intel line" eq "$(cat "$T/out")" "Intel Macs are not supported from 0.6.5. Build mash from source: https://github.com/bogworks/mash/blob/main/docs/install.md#verify-what-you-download"
+CLAUDE_PLUGIN_DATA="$T/intels" PATH="$FU:$BASEPATH" sh "$P/scripts/mash" __prefetch > "$T/out" 2> "$T/err"
+check "intel mac, no mash, SessionStart: not installed, with the Intel line" eq "$(cat "$T/out")" "mash is not installed: Intel Macs are not supported from 0.6.5. Build mash from source: https://github.com/bogworks/mash/blob/main/docs/install.md#verify-what-you-download"
+
+# Rosetta on Apple silicon: uname says x86_64 but sysctl.proc_translated is 1, so it is not refused
+printf '#!/bin/sh\necho 1\n' > "$FU/sysctl"; chmod +x "$FU/sysctl"
+CLAUDE_PLUGIN_DATA="$T/rosetta" PATH="$FU:$BASEPATH" MASH_RELEASE_BASE="$NOREL" sh "$P/scripts/mash" hello > "$T/out" 2> "$T/err"; RC=$?
+check "rosetta: not refused as an Intel Mac" eq "$(grep -c 'Intel Macs' "$T/err")" 0
+check "rosetta: asks for the darwin-arm64 asset" contains "$(cat "$T/err")" "darwin-arm64"
+# sysctl reports 0 or fails: an Intel Mac
+printf '#!/bin/sh\necho 0\n' > "$FU/sysctl"
+CLAUDE_PLUGIN_DATA="$T/rosetta0" PATH="$FU:$BASEPATH" sh "$P/scripts/mash" hello > "$T/out" 2> "$T/err"
+check "sysctl 0: refused as an Intel Mac" contains "$(cat "$T/err")" "Intel Macs are not supported"
+printf '#!/bin/sh\nexit 1\n' > "$FU/sysctl"
+CLAUDE_PLUGIN_DATA="$T/rosetta1" PATH="$FU:$BASEPATH" sh "$P/scripts/mash" hello > "$T/out" 2> "$T/err"
+check "sysctl fails: refused as an Intel Mac" contains "$(cat "$T/err")" "Intel Macs are not supported"
 
 echo
 echo "$PASS passed, $FAIL failed"

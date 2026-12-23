@@ -47,7 +47,7 @@ func TestIssueRecordCarriesGenerationInForce(t *testing.T) {
 	s := newShowEnv(t, true)
 	s.state(3, 0, policyapply.StateApplied)
 	useFakeCreate(t, s)
-	fakeReissue(t, s, false)
+	fakeReissue(t, s, true)
 	c, r := createThenReissue(t, s, "gen")
 	if c != 3 {
 		t.Errorf("generation on the create record = %d; want 3 (signed with the scoped key)", c)
@@ -77,7 +77,7 @@ func TestIssueRecordCarriesCommittedNotPendingGeneration(t *testing.T) {
 	s := newShowEnv(t, true)
 	s.state(3, 4, policyapply.StatePartial)
 	fake := useFakeCreate(t, s)
-	re, _ := fakeReissue(t, s, false)
+	re, _ := fakeReissue(t, s, true)
 	if c, r := createThenReissue(t, s, "pend"); c != 3 || r != 3 {
 		t.Errorf("generation = %d, %d; want 3, 3 (the pending 4 is not in force)", c, r)
 	}

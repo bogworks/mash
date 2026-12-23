@@ -11,6 +11,7 @@ import (
 
 	"github.com/bogworks/mash/internal/listset"
 	"github.com/bogworks/mash/internal/policyapply"
+	"github.com/bogworks/mash/internal/store"
 )
 
 // fakeUserRevoker answers RevokeUser with done (the account already revokes the key, tok is the record the servers agree
@@ -20,11 +21,17 @@ type fakeUserRevoker struct {
 	users   []string
 	senders []string
 	tok     string
+	from    string // the record a new one is built from
 	done    bool
 }
 
-func (f *fakeUserRevoker) SignedFrom() string                         { return "" }
-func (f *fakeUserRevoker) AppliedNow(context.Context) (string, error) { return "", nil }
+func (f *fakeUserRevoker) SignedFrom() string {
+	if f.done {
+		return f.tok
+	}
+	return f.from
+}
+func (f *fakeUserRevoker) AppliedNow(context.Context) (string, error) { return f.SignedFrom(), nil }
 func (f *fakeUserRevoker) RevokeUser(_ context.Context, sender, user string, _ time.Time) (string, bool, error) {
 	f.calls++
 	f.senders = append(f.senders, sender)
@@ -43,14 +50,14 @@ func newReissueWorld(t *testing.T, endpoints []string, servers ...string) *reiss
 	w := newCreateWorldWith(t, true, endpoints, servers...)
 	kp, _ := nkeys.CreateAccount()
 	w.keys.made = map[string]nkeys.KeyPair{"acme.dev.c": kp}
-	rev := &fakeUserRevoker{tok: w.accountToken(t, 1), done: false}
+	rev := &fakeUserRevoker{tok: w.accountToken(t, 1), from: w.agreed}
 	rw := &reissueWorld{createWorld: w, rev: rev}
 	rw.rd = reissueDeps{Ledger: w.d.Ledger, Keys: w.keys, Revoker: rev, Cluster: w.cl, Owner: w.d.Owner, Account: w.d.Account,
-		Trust: w.d.Trust, Limits: w.d.Limits, Servers: w.d.Servers, URLs: w.d.URLs}
+		Trust: w.d.Trust, Limits: w.d.Limits, Servers: w.d.Servers, URLs: w.d.URLs, Issued: w.issued}
 	return rw
 }
 
-func writeOnce(user string) func(context.Context, func(context.Context) (nkeys.KeyPair, error), ReissueWriteFunc) error {
+func reissueOnce(user string) func(context.Context, func(context.Context) (nkeys.KeyPair, error), ReissueWriteFunc) error {
 	return func(ctx context.Context, _ func(context.Context) (nkeys.KeyPair, error), write ReissueWriteFunc) error {
 		_, err := write(ctx, user, time.Unix(100, 0))
 		return err
@@ -194,7 +201,7 @@ func TestReissueEndpointRerunWithTheLedgerCurrentDoesNotReplace(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.ledger.replaced = 0
-	res, err := reissueEndpoint(context.Background(), w.rd, "acme.dev.c", w.rec.Generation, writeOnce("UUSER"))
+	res, err := reissueEndpoint(context.Background(), w.rd, "acme.dev.c", w.rec.Generation, reissueOnce("UUSER"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,7 +217,7 @@ func TestReissueEndpointRerunRepairsAStaleLedger(t *testing.T) {
 	w.rev.done = true
 	w.cl = newFakeCluster(w.rev.tok, "s1", "s2")
 	w.rd.Cluster = w.cl
-	res, err := reissueEndpoint(context.Background(), w.rd, "acme.dev.c", w.rec.Generation, writeOnce("UUSER"))
+	res, err := reissueEndpoint(context.Background(), w.rd, "acme.dev.c", w.rec.Generation, reissueOnce("UUSER"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -231,7 +238,7 @@ func TestReissueEndpointLedgerFailureAfterTheProofIsTyped(t *testing.T) {
 	w := newReissueWorld(t, threeEndpoints, "s1", "s2")
 	boom := errors.New("kv down")
 	w.ledger.replaceErr = boom
-	_, err := reissueEndpoint(context.Background(), w.rd, "acme.dev.c", w.rec.Generation, writeOnce("UUSER"))
+	_, err := reissueEndpoint(context.Background(), w.rd, "acme.dev.c", w.rec.Generation, reissueOnce("UUSER"))
 	var le *LedgerUpdateError
 	if !errors.As(err, &le) || !errors.Is(err, boom) || w.cl.pushes != 1 {
 		t.Fatalf("err = %v, pushes %d", err, w.cl.pushes)
@@ -243,7 +250,7 @@ func TestReissueEndpointLedgerFailureAfterTheProofIsTyped(t *testing.T) {
 	// the size error from the ledger after the push is a ledger failure too, never a refusal before it
 	w2 := newReissueWorld(t, threeEndpoints, "s1", "s2")
 	w2.ledger.replaceErr = policyapply.ErrValueTooLarge
-	_, err = reissueEndpoint(context.Background(), w2.rd, "acme.dev.c", w2.rec.Generation, writeOnce("UUSER"))
+	_, err = reissueEndpoint(context.Background(), w2.rd, "acme.dev.c", w2.rec.Generation, reissueOnce("UUSER"))
 	if !errors.As(err, &le) || !errors.Is(err, policyapply.ErrValueTooLarge) {
 		t.Fatalf("err = %v", err)
 	}
@@ -253,14 +260,14 @@ func TestReissueEndpointLedgerFailureAfterTheProofIsTyped(t *testing.T) {
 func TestReissueEndpointErrorsBeforeAndAfterThePush(t *testing.T) {
 	w := newReissueWorld(t, threeEndpoints, "s1", "s2")
 	w.cl.pushErr = errors.New("connection reset")
-	_, err := reissueEndpoint(context.Background(), w.rd, "acme.dev.c", w.rec.Generation, writeOnce("UUSER"))
+	_, err := reissueEndpoint(context.Background(), w.rd, "acme.dev.c", w.rec.Generation, reissueOnce("UUSER"))
 	var pu *PushError
 	if !errors.As(err, &pu) {
 		t.Fatalf("a push failure: %v", err)
 	}
 	w = newReissueWorld(t, threeEndpoints, "s1", "s2")
 	w.rd.Revoker = &refusingRevoker{}
-	_, err = reissueEndpoint(context.Background(), w.rd, "acme.dev.c", w.rec.Generation, writeOnce("UUSER"))
+	_, err = reissueEndpoint(context.Background(), w.rd, "acme.dev.c", w.rec.Generation, reissueOnce("UUSER"))
 	if err == nil || errors.As(err, &pu) || w.cl.pushes != 0 {
 		t.Fatalf("a refusal before the push: %v, pushes %d", err, w.cl.pushes)
 	}
@@ -275,7 +282,7 @@ func (*refusingRevoker) RevokeUser(context.Context, string, string, time.Time) (
 func TestReissueEndpointWriteErrorLeavesTheLedger(t *testing.T) {
 	w := newReissueWorld(t, threeEndpoints, "s1", "s2")
 	w.rd.Limits = []listset.ServerLimits{{Server: "s1", MaxAccountJWT: 10}}
-	res, err := reissueEndpoint(context.Background(), w.rd, "acme.dev.c", w.rec.Generation, writeOnce("UUSER"))
+	res, err := reissueEndpoint(context.Background(), w.rd, "acme.dev.c", w.rec.Generation, reissueOnce("UUSER"))
 	var se *CreateSizeError
 	if !errors.As(err, &se) || se.Limit != 10 {
 		t.Fatalf("err = %v", err)
@@ -283,7 +290,7 @@ func TestReissueEndpointWriteErrorLeavesTheLedger(t *testing.T) {
 	if res != (ReissueEndpointResult{}) || w.cl.pushes != 0 || w.ledger.replaced != 0 || w.ledger.locked {
 		t.Errorf("result %+v, pushes %d, replacements %d, locked %v", res, w.cl.pushes, w.ledger.replaced, w.ledger.locked)
 	}
-	if jwt, _ := w.ledger.InForceJWT(); jwt != "jwt-in-force" {
+	if jwt, _ := w.ledger.InForceJWT(); jwt != w.agreed {
 		t.Errorf("JWT %q", jwt)
 	}
 }
@@ -296,7 +303,7 @@ func TestReissueEndpointPartialWritePassesThrough(t *testing.T) {
 	w.rev.done = true
 	w.rd.Cluster = w.cl
 	w.rd.URLs = map[string]string{"s1": "tls://s1:4222", "s3": "tls://s3:4222"}
-	res, err := reissueEndpoint(context.Background(), w.rd, "acme.dev.c", w.rec.Generation, writeOnce("UUSER"))
+	res, err := reissueEndpoint(context.Background(), w.rd, "acme.dev.c", w.rec.Generation, reissueOnce("UUSER"))
 	var pe *policyapply.PartialWriteError
 	if !errors.As(err, &pe) || pe.NotTook["s3"] == "" {
 		t.Fatalf("err = %v, %+v", err, pe)
@@ -320,5 +327,61 @@ func TestReissueEndpointRunError(t *testing.T) {
 	}
 	if w.rev.calls != 0 || w.cl.pushes != 0 || w.ledger.replaced != 0 || w.ledger.locked {
 		t.Errorf("revokes %d, pushes %d, replacements %d, locked %v", w.rev.calls, w.cl.pushes, w.ledger.replaced, w.ledger.locked)
+	}
+}
+
+// A reissue makes the record it writes the new baseline, so it refuses, as a create and a delete do, a record that lost
+// an endpoint's scoped key or a revocation mash made, on a rerun too.
+func TestReissueEndpointRefusesARecordThatLostWhatMashPutThere(t *testing.T) {
+	const target = "acme.dev.c"
+	lostRevocation := func(t *testing.T, w *reissueWorld) {
+		u, _ := nkeys.CreateUser()
+		up, _ := u.PublicKey()
+		w.issued.recs = []store.Issued{{PublicKey: up, RevokedAt: "2026-01-01T00:00:00Z"}}
+	}
+	for _, tc := range []struct {
+		name string
+		held []string // the endpoints whose scoped keys the servers' record has
+		done bool     // a rerun: that record already revokes the old key
+		lose func(t *testing.T, w *reissueWorld)
+		want string // "" when the reissue goes on
+	}{
+		{"nothing lost", threeEndpoints, false, nil, ""},
+		{"nothing lost, on a rerun", threeEndpoints, true, nil, ""},
+		{"another endpoint's key", []string{"acme.dev.a", target}, false, nil, "acme.ops.b: its scoped key is missing"},
+		{"another endpoint's key, on a rerun", []string{"acme.dev.a", target}, true, nil, "acme.ops.b: its scoped key is missing"},
+		{"the target's key", []string{"acme.dev.a", "acme.ops.b"}, false, nil, "acme.dev.c: its scoped key is missing"},
+		{"a revocation", threeEndpoints, false, lostRevocation, "the revocation is gone or dated earlier"},
+		{"a revocation, on a rerun", threeEndpoints, true, lostRevocation, "the revocation is gone or dated earlier"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newReissueWorld(t, threeEndpoints, "s1", "s2")
+			w.commit(w.keyedToken(t, threeEndpoints...))
+			w.rd.Ledger = w.ledger
+			have := w.keyedToken(t, tc.held...)
+			w.cl = newFakeCluster(have, "s1", "s2")
+			w.rd.Cluster = w.cl
+			w.rev.from, w.rev.done = have, tc.done
+			if tc.done {
+				w.rev.tok = have
+			}
+			if tc.lose != nil {
+				tc.lose(t, w)
+			}
+			_, err := reissueEndpoint(context.Background(), w.rd, target, w.rec.Generation, reissueOnce("UUSER"))
+			if tc.want == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			var re *CreateRecordError
+			if !errors.As(err, &re) || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v", err)
+			}
+			if w.cl.pushes != 0 || w.ledger.replaced != 0 {
+				t.Errorf("pushes %d, replacements %d", w.cl.pushes, w.ledger.replaced)
+			}
+		})
 	}
 }

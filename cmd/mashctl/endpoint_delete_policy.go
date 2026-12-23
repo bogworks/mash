@@ -11,7 +11,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/listset"
@@ -22,6 +21,7 @@ import (
 
 // deleteEngine is the part of engine.Session that a delete under a policy uses; a test replaces policyDeleteConnect.
 type deleteEngine interface {
+	LockPolicy(ctx context.Context) (release func(), err error)
 	DeleteEndpoint(ctx context.Context, addr string, gen uint64, run func(ctx context.Context, write engine.DeleteWriteFunc) error) (engine.DeleteEndpointResult, error)
 	Close()
 }
@@ -45,21 +45,16 @@ func policyDeleteStop(cfg config.Config, env func(string) string) error {
 	return policyStop("delete", cfg, env, ks)
 }
 
-// policyDeleteRun removes the endpoint's keys from the account under the engine's ledger lock. deprovision is the
-// caller's guarded removal: it is handed the function that pushes the account record (the revoke hook of the removal
-// calls it) and returns the removal's own error. The lock is held until deprovision returns, so a policy apply cannot
-// put the key back before the directory record is gone.
+// policyDeleteRun removes the endpoint's keys from the account. eng holds the policy lock (policyHoldDelete), so a
+// policy apply cannot put the key back before the directory record is gone. deprovision is the caller's guarded
+// removal: it is handed the function that pushes the account record (the revoke hook of the removal calls it) and
+// returns the removal's own error.
 //
 // out is what the write did (nil when it never succeeded); runErr is deprovision's error (nil when it did not run or
 // succeeded); err is a failure that stopped before deprovision ran, already worded for the person.
-func policyDeleteRun(ctx context.Context, cfg config.Config, env func(string) string, addr sap.Address, gen int, again string,
+func policyDeleteRun(ctx context.Context, eng deleteEngine, addr sap.Address, gen int, again string,
 	deprovision func(retirePush) error) (out *policyDeleted, runErr, err error) {
 	name := addr.String()
-	eng, cerr := policyDeleteConnect(ctx, cfg)
-	if cerr != nil {
-		return nil, nil, cliframe.Failf("%s: %s; nothing was changed", name, admin.RewordUnavailable(config.Clean(cerr.Error()))).WithWrap()
-	}
-	defer eng.Close()
 	ran := false
 	_, derr := eng.DeleteEndpoint(ctx, name, uint64(gen), func(ctx context.Context, write engine.DeleteWriteFunc) error {
 		ran = true
@@ -68,7 +63,7 @@ func policyDeleteRun(ctx context.Context, cfg config.Config, env func(string) st
 			if err != nil {
 				return err
 			}
-			out = &policyDeleted{servers: r.Servers, wrote: true}
+			out = &policyDeleted{servers: r.Servers, wrote: !r.Done}
 			return nil
 		})
 		return runErr
@@ -95,8 +90,16 @@ func policyDeleteError(addr sap.Address, err error, again string) error {
 		mv *engine.CreateMovedError
 		pd *engine.CreatePendingError
 		tc *listset.TemplateChangeError
+		re *engine.CreateRecordError
 	)
 	switch {
+	case errors.As(err, &re):
+		lines := []string{"not applied: " + name, "  the servers' account record is not as mash left it",
+			"  nothing was changed"}
+		for _, d := range re.Differs {
+			lines = append(lines, "  "+config.Clean(d))
+		}
+		return &epBare{lines: lines, hint: "undo that change with the tool that made it, check with\n  mashctl policy show, then run again:\n  " + again + " --yes"}
 	case errors.As(err, &pe):
 		row := func(n string) string { // the server URL when known, else its name
 			if u := pe.URLs[n]; u != "" {
