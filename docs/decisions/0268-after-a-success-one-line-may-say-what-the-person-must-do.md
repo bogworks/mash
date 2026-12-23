@@ -49,6 +49,18 @@ replaces the rule of the same name. `spec/rules.json` keeps the earlier words un
 `cmd/mashctl/detail_block_test.go` (the line's text and where it is not printed) and
 `cmd/mashctl/endpoint_killed_test.go` (a stopped create or restore claims nothing).
 
+## Pros and Cons of the Options
+
+### A. One line, only for what the person must do
+
+* Good, because the person is told at the moment the duty arises.
+* Bad, because a success is now sometimes two lines, and each new case is a judgement.
+
+### B. No next step on success
+
+* Good, because a success is always one line and the rule needs no judgement.
+* Bad, because a signed-out session is found only when its mail stops.
+
 ## More Information
 
 Issue #2500; pull request #2501.

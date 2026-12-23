@@ -823,7 +823,7 @@ func TestEndpointReissuePublicKeyAfterARealRenew(t *testing.T) {
 		t.Fatalf("after renew: %d %q %q", r.code, r.out, r.errs)
 	}
 
-	if err := os.WriteFile(jf+".pending", epMarker(pub, addr), 0o600); err != nil {
+	if err := os.WriteFile(jf+".pending", epMarker(pub, addr, false), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if r := w.run(args...); r.code != 0 {
