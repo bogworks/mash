@@ -75,7 +75,7 @@ type s5Env struct {
 	NC        *nats.Conn             // the asker's own connection: production permissions, CustomInboxPrefix = Asker.InboxPrefix()
 	Asker     sap.Address            // the caller's own endpoint address
 	Creds     []byte                 // contents of the asker's creds file (the key that signs)
-	Identity  sap.Identity           // the same key as mash's own type, for a constructor that wants it
+	Identity  testID                 // the same key as mash's own type, for a constructor that wants it
 	Name      string                 // display name in Agent-Sender, as main passes it: the asker's flat key
 	Directory map[string]s5DirRecord // flat key -> directory record, every endpoint of the mesh
 	Inputs    s5Inputs

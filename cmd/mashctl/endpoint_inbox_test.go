@@ -21,6 +21,7 @@ import (
 	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/sap"
+	"github.com/bogworks/mash/internal/sapsdk"
 	"github.com/bogworks/mash/internal/store"
 	"github.com/bogworks/mash/internal/testenv"
 )
@@ -321,20 +322,20 @@ func sendSigned(t *testing.T, js jetstream.JetStream, subject string, payload []
 	}
 }
 
-func identityOf(t *testing.T, creds string) sap.Identity {
+func identityOf(t *testing.T, creds string) sapsdk.Identity {
 	t.Helper()
 	raw, err := os.ReadFile(creds)
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, err := sap.IdentityFromCredsAt(creds, raw)
+	id, err := sapsdk.IdentityFromCredsAt(creds, raw)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return id
 }
 
-func signedHdr(t *testing.T, id sap.Identity, subject string, payload []byte, name string, at time.Time, msgID, kind string) nats.Header {
+func signedHdr(t *testing.T, id sapsdk.Identity, subject string, payload []byte, name string, at time.Time, msgID, kind string) nats.Header {
 	t.Helper()
 	h, err := id.Sign(subject, payload, name, at, msgID)
 	if err != nil {
