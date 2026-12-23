@@ -18,6 +18,7 @@ import (
 	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/apply"
 	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/enroll"
 	"github.com/bogworks/mash/internal/mint"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/store"
@@ -278,6 +279,55 @@ func TestEndpointRevokedKeyWithFullCoveredHistory(t *testing.T) {
 	if so, se, code := h.run("endpoint", "create", a.String(), "--out", out, "--public-key", file); code != 0 {
 		t.Errorf("create: %d %q %q", code, so, se)
 	}
+}
+
+// An endpoint whose record was written in a later second than its JWT was signed: a revocation dated at the iat cancels
+// that JWT, so the key is revoked, and one second before it the key is live.
+func TestEndpointRevokedKeyAtTheIatOfASlowEnrollment(t *testing.T) {
+	h := newFleetEnv(t)
+	fakeRevoke(t, nil)
+	a := ad("iat")
+	pub, file, _ := epKey(t, t.TempDir(), "iat")
+	res, err := enroll.Create(context.Background(), enroll.Deps{Keys: h.keys(), Admin: h.adminOf(), Account: h.accountPub(),
+		Generation: func(context.Context) (int, error) { // called after signing, before recording
+			for start := time.Now().Unix(); time.Now().Unix() <= start; {
+				time.Sleep(10 * time.Millisecond)
+			}
+			return 0, nil
+		}}, enroll.Request{Addr: a, PublicKey: pub})
+	if err != nil {
+		t.Fatal(err)
+	}
+	uc, err := jwt.DecodeUserClaims(res.JWT)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Unix(uc.IssuedAt, 0)
+	env := func(k string) string { return h.env[k] }
+	cfg, err := loadCtlConfig(env, config.LookupFromFunc(env), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(rev time.Time, want bool) {
+		t.Helper()
+		fakeKeyRevokedAt(t, pub, rev)
+		if revoked, unsure, err := epRevokedFor(context.Background(), h.adminOf(), cfg, env, 0, a, pub); err != nil || revoked != want || unsure != epSure {
+			t.Errorf("%v: %v %v %v", rev.Sub(at), revoked, unsure, err)
+		}
+	}
+	out := filepath.Join(t.TempDir(), "x.join")
+	check(at, true)
+	before := epSnapshot(t, h, h.dir, filepath.Dir(out))
+	for _, verb := range []string{"reissue", "create"} {
+		so, se, code := h.run("endpoint", verb, a.String(), "--out", out, "--public-key", file)
+		if code != 1 || so != "" || !strings.Contains(flat(se), "was revoked hint: mash key create --out NAME.seed") {
+			t.Errorf("%s: %d %q %q", verb, code, so, se)
+		}
+	}
+	if got := epSnapshot(t, h, h.dir, filepath.Dir(out)); got != before {
+		t.Errorf("state changed:\n%s\nwas:\n%s", got, before)
+	}
+	check(at.Add(-time.Second), false)
 }
 
 // recordKinds are the ways an issue record gives no issue time to compare with, each with the text of the refusal.
