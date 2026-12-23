@@ -114,7 +114,12 @@ func policyCreateWrite(ctx context.Context, cfg config.Config, env func(string) 
 	if err == nil { // the engine did not call finish: nothing was issued
 		return nil, false, false, cliframe.Failf("%s: the account write did not finish; nothing was changed", name)
 	}
-	return nil, createWriteKeep(err), false, createWriteError(addr, err, again)
+	keep = createWriteKeep(err)
+	shown := createWriteError(addr, err, again)
+	if !keep { // nothing was pushed
+		shown = markIssuerStop(err, shown)
+	}
+	return nil, keep, false, shown
 }
 
 // proofRowsByServer is one row for each proved server, by name, saying how it was proved, in the words of policy

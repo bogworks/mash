@@ -75,6 +75,7 @@ type epFail struct {
 	wrap         bool   // the message is long prose: wrap it
 	again        bool   // the run did part of its work: the same command finishes it
 	hint         string // a command that helps, when there is one
+	cause        error  // the error behind detail, when a caller judges it
 	noHint       bool   // no command helps: drop the hint the code would get
 }
 
@@ -441,7 +442,11 @@ func runEndpointCreate(args []string, g cliframe.Global, env func(string) string
 	}
 	t, res, err := epCreate(&in, env, lookup, stderr)
 	if err != nil {
-		return epReport(stdout, stderr, headlined(err, t.outPath, in.values["--public-key"]), in.json)
+		paths := []string{t.outPath, in.values["--public-key"]}
+		if code, done := reportIssuerStop(err, &in, g, t.cfg, env, paths, stdout, stderr); done {
+			return code
+		}
+		return epReport(stdout, stderr, headlined(err, paths...), in.json)
 	}
 	epPrint(stdout, "create", t, res, false, in.json)
 	if !in.json {
@@ -570,7 +575,7 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 		after, f := epKeyRevokedFail(ctx, adm, cfg, env, servers, addr, pub)
 		if f != nil {
 			if f.code == "revocation_unknown" {
-				return t, epResult{}, lookupFailed(f.err(addr))
+				return t, epResult{}, markIssuerStop(f.cause, lookupFailed(f.err(addr)))
 			}
 			return t, epResult{}, f.err(addr)
 		}
@@ -580,7 +585,7 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 	if pendingKey != "" {
 		revoked, after, unsure, rerr := epRevokedFor(ctx, adm, cfg, env, servers, addr, pendingKey)
 		if rerr != nil {
-			return t, epResult{}, lookupFailed(epErrOf(addr, "revocation_unknown", fmt.Sprintf("cannot tell whether the staged key %s is revoked: %v; nothing was changed", pending, rerr)))
+			return t, epResult{}, markIssuerStop(rerr, lookupFailed(epErrOf(addr, "revocation_unknown", fmt.Sprintf("cannot tell whether the staged key %s is revoked: %v; nothing was changed", pending, rerr))))
 		}
 		if unsure != epSure {
 			detail, hint := epStagedUnsure(cfg, addr, pending, unsure)
@@ -1041,7 +1046,7 @@ func epIssuedRefusal(ctx context.Context, adm *admin.Admin, addr sap.Address, pu
 func epKeyRevokedFail(ctx context.Context, adm *admin.Admin, cfg config.Config, env func(string) string, servers int, addr sap.Address, pub string) (cutoff time.Time, fail *epFail) {
 	revoked, cutoff, unsure, err := epRevokedFor(ctx, adm, cfg, env, servers, addr, pub)
 	if err != nil {
-		return time.Time{}, &epFail{code: "revocation_unknown", detail: fmt.Sprintf("cannot tell whether the public key %.8s... is revoked: %v; nothing was changed", pub, err)}
+		return time.Time{}, &epFail{code: "revocation_unknown", detail: fmt.Sprintf("cannot tell whether the public key %.8s... is revoked: %v; nothing was changed", pub, err), cause: err}
 	}
 	if unsure != epSure {
 		f := &epFail{refused: true, code: enroll.CodeKeyRevoked, detail: epUnsureDetail(fmt.Sprintf("the public key %.8s...", pub), unsure)}

@@ -11,6 +11,15 @@ import (
 	"github.com/bogworks/mash/internal/ctlkeys"
 )
 
+// ErrIssuerNotAccepted is matched (errors.Is) by the error VerifyAccountJWT returns for an account JWT whose issuer the
+// trust does not accept.
+var ErrIssuerNotAccepted = errors.New("the account JWT issuer is not accepted")
+
+type issuerError struct{ text string }
+
+func (e *issuerError) Error() string        { return e.text }
+func (e *issuerError) Is(target error) bool { return target == ErrIssuerNotAccepted }
+
 // Trust is the set of public keys mashctl accepts as the issuer of the account JWT it fetches: its own operator key
 // and, when an operator JWT is known, the operator's identity key and declared signing keys.
 type Trust struct {
@@ -83,7 +92,7 @@ func VerifyAccountJWT(token string, accountPub string, trust Trust) (*jwt.Accoun
 		return nil, fmt.Errorf("the account JWT is for account %s, not %s", claims.Subject, accountPub)
 	}
 	if !trust.issuers[claims.Issuer] {
-		return nil, fmt.Errorf("the account JWT was issued by %s, which is not an accepted issuer (accepted: %s): mashctl signs the account JWT with the operator key, so it requires the JWT to come from that key or from a signing key the operator JWT declares (operator.jwt in the key directory names the operator's signing keys)", claims.Issuer, strings.Join(trust.Issuers(), ", "))
+		return nil, &issuerError{fmt.Sprintf("the account JWT was issued by %s, which is not an accepted issuer (accepted: %s): mashctl signs the account JWT with the operator key, so it requires the JWT to come from that key or from a signing key the operator JWT declares (operator.jwt in the key directory names the operator's signing keys)", claims.Issuer, strings.Join(trust.Issuers(), ", "))}
 	}
 	return claims, nil
 }

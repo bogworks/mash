@@ -4,12 +4,21 @@ package main
 
 import (
 	"context"
+	"io"
 
 	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/ctlkeys"
 	"github.com/bogworks/mash/internal/sap"
 )
+
+// markIssuerStop and reportIssuerStop add the repair of a policy build (policy_operator_stop.go); without the policy tag
+// nothing is added.
+func markIssuerStop(_, shown error) error { return shown }
+
+func reportIssuerStop(error, *epInput, cliframe.Global, config.Config, func(string) string, []string, io.Writer, io.Writer) (int, bool) {
+	return 0, false
+}
 
 // policyCreateStop is nil in a build without the policy tag: no generation above 0 is ever read there (ADR 0231), so
 // create never takes the policy path and needs no operator key.
