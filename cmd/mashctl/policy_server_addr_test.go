@@ -80,3 +80,34 @@ func TestPolicyNeverNamesAPieceOfAServerPassword(t *testing.T) {
 		}
 	}
 }
+
+// show and plan say the list error that names no entry in the same two parts, in text and in --json.
+func TestPolicyServerAddressBadEntryBesideAUser(t *testing.T) {
+	e := newShowEnv(t, true)
+	e.env["MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION"] = ""
+	e.env["MASH_SERVER"] = "tls://a.example.com:99999,tls://user:Zq7secret@b.example.com:4222"
+	file := filepath.Join(t.TempDir(), "policy.json")
+	body := `{ "schema": "mash.groups/1", "owner": "o", "rules": [ { "verbs": ["mail"], "from": "ops", "to": "dev" } ], "exceptions": [] }`
+	if err := os.WriteFile(file, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const why = "an address in the server list is not a server address"
+	const hint = "take the user and password out, or percent-encode the password; each address is tls://host:4222"
+	for _, args := range [][]string{{"policy", "show"}, {"policy", "plan", file}} {
+		out, errb, code := e.run(args...)
+		if code != 1 || out != "" || strings.Join(strings.Fields(errb), " ") != "error: "+why+" hint: "+hint || !strings.Contains(errb, "\nhint: ") {
+			t.Errorf("%v: exit %d, stdout %q\n%s", args, code, out, errb)
+		}
+		jout, jerr, jcode := e.run(append(args, "--json")...)
+		var obj struct{ Error, Hint string }
+		if err := json.Unmarshal([]byte(jout), &obj); err != nil || jcode != 1 {
+			t.Fatalf("%v --json: exit %d, stdout %q, stderr %q: %v", args, jcode, jout, jerr, err)
+		}
+		if obj.Error != why || obj.Hint != hint {
+			t.Errorf("%v --json: %+v", args, obj)
+		}
+		if strings.Contains(out+errb+jout+jerr, "Zq7secret") {
+			t.Errorf("%v: carries the password:\n%s%s%s%s", args, out, errb, jout, jerr)
+		}
+	}
+}

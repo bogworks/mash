@@ -230,8 +230,20 @@ func TestDoctorRefusesALaterUnsupportedScheme(t *testing.T) {
 // A list with a user in it is checked too: a bad port is refused, and no entry is named.
 func TestServerAddressBadEntryBesideAUser(t *testing.T) {
 	e := addrEnv(t, "tls://a.example.com:99999,tls://user:Zq7secret@b.example.com:4222")
-	_, errb, code := e.run("status")
-	if code != 1 || strings.Join(strings.Fields(errb), " ") != "error: an address in the server list is not a server address hint: take the user and password out, or percent-encode the password; each address is tls://host:4222" {
-		t.Errorf("exit %d\n%s", code, errb)
+	out, errb, code := e.run("status")
+	if code != 1 || out != "" || strings.Join(strings.Fields(errb), " ") != "error: an address in the server list is not a server address hint: take the user and password out, or percent-encode the password; each address is tls://host:4222" {
+		t.Errorf("exit %d, stdout %q\n%s", code, out, errb)
+	}
+}
+
+// A bad entry after the last @ cannot be a piece of a password: it is named, and the password is not shown.
+func TestServerAddressBadEntryAfterAUser(t *testing.T) {
+	e := addrEnv(t, "tls://user:Zq7secret@b.example.com:4222,tls://a.example.com:99999")
+	out, errb, code := e.run("status")
+	if code != 1 || out != "" || unfold(errb) != "error: tls://a.example.com:99999 is not a server address\nhint: use tls://host:4222\n" {
+		t.Errorf("exit %d, stdout %q\n%s", code, out, errb)
+	}
+	if strings.Contains(out+errb, "Zq7secret") {
+		t.Errorf("carries the password:\n%s%s", out, errb)
 	}
 }

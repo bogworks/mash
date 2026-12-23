@@ -467,7 +467,7 @@ func RequireTLSAsMash(url string, skipEncryption bool) (opts []nats.Option, plai
 }
 
 func requireTLS(url string, skipEncryption, strict bool) (opts []nats.Option, plain bool, err error) {
-	var secure, unread bool       // unread: an entry of a list with a user or password in it is not an address
+	var secure, unread bool       // unread: an entry is not an address, and it may be a piece of a password
 	bad := MalformedUserinfo(url) // an entry may be a piece of a password: name no server
 	for _, e := range strings.Split(url, ",") {
 		if strings.TrimSpace(e) == "" {
