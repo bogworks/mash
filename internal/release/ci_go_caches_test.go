@@ -179,6 +179,7 @@ const goCacheCall = "if [ -f scripts/ci-go-caches ]; then scripts/ci-go-caches %
 // platform CI tests, macOS included, and the script avoids GNU-only find options for that reason.
 var goCacheJobs = map[string]string{
 	"ci.yml/conformance":       "check",
+	"ci.yml/test-changed":      "race",
 	"lint.yml/lint":            "check",
 	"security.yml/govulncheck": "check",
 }

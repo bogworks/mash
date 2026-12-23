@@ -3,7 +3,7 @@ name: ci
 # a docs-only batch is one): the release gate (internal/release CheckCIWalk) judges such a head by the newest commit below
 # it whose tests ran, provided every commit between is docs-only. Every job runs on a
 # self-hosted runner picked by literal labels: [self-hosted, rh-linux] or [self-hosted, rh-gate] (ADR 0079). The required jobs pick [self-hosted, mash-queue] instead on Mergify's own merge-queue draft: head branch `mergify/merge-queue/` by github.head_ref, head repository this repository, author mergify[bot], the same guard as adr-lint.yml because a PR author controls the branch name, ADR 0222. The macOS leg runs in release.yml on tags, the eph pilot in nightly.yml; they never run per change, ADR 0160. A pull
-# request from a fork runs on them too; the repository holds an outside contributor's run for a person's approval. Every pull request runs, so it always gets the pr-check that its review waits for (scripts/review-pr); a docs-only one skips the heavy jobs (test, test-policy, reproducible, conformance) at job level, so every check name still reports, and runs the cheap ones (changes, adr-numbers, pr-check). The review watcher waits only on pr-check, so conformance, which gates nothing, is skipped on docs-only too. What counts as docs-only is in scripts/ci-changes; docs/branch-protection.md states the rule. Neither a macOS nor an eph job runs here (rule 21, ADR 0160): macOS runs on tagged releases in release.yml, the eph pilot nightly on main in nightly.yml; docs/ci-table.md is the table.
+# request from a fork runs on them too; the repository holds an outside contributor's run for a person's approval. Every pull request runs, so it always gets the pr-check that its review waits for (scripts/review-pr); a docs-only one skips the heavy jobs (test, test-policy, test-changed, reproducible, conformance) at job level, so every check name still reports, and runs the cheap ones (changes, adr-numbers, pr-check). The review watcher waits only on pr-check, so conformance, which gates nothing, is skipped on docs-only too. What counts as docs-only is in scripts/ci-changes; docs/branch-protection.md states the rule. Neither a macOS nor an eph job runs here (rule 21, ADR 0160): macOS runs on tagged releases in release.yml, the eph pilot nightly on main in nightly.yml; docs/ci-table.md is the table.
 on:
   push:
     branches: [main]
@@ -119,6 +119,63 @@ jobs:
       - uses: ./.github/actions/go-test
         with:
           part: policy
+  # The tests an ordinary pull request push can break, run on the push (ADR 0274): the changed packages, what imports them, and
+  # the packages whose tests name a changed file, with the race detector. scripts/ci-test-changed chooses and states the rule. It is
+  # built from the base revision, not the pull request's (hardening, as in changes); a base without it, a doubt of its own, and a
+  # change to .github/, the module files or scripts/ci-test-changed itself run the full suite, both parts, through the go-test action.
+  # The check answers early and is no gate: the name is its own, never a required check's (release.RequiredChecks), and the
+  # queue's full run stays what a merge needs (full-tier).
+  test-changed:
+    name: test (changed)
+    needs: changes
+    # Ordinary pull request pushes with code only: a queue draft and main run the full suite instead.
+    if: github.event_name == 'pull_request' && !startsWith(github.head_ref, 'mergify/') && needs.changes.outputs.code != 'false'
+    timeout-minutes: 75
+    runs-on: [self-hosted, rh-linux]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # The Go setup of the go-test action.
+      - name: Go caches
+        run: if [ -f scripts/ci-go-caches ]; then scripts/ci-go-caches race; fi
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Verify the module cache against go.sum
+        run: go mod verify
+      - id: changed
+        name: Choose the packages and test them
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          # As in the go-test action: the source scan in cmd/mash fails on any of these words.
+          MASH_FORBIDDEN_WORDS: ${{ vars.MASH_FORBIDDEN_WORDS }}
+        run: |
+          set -euo pipefail
+          full() {
+            echo "the full suite: $1"
+            echo "full=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          }
+          tool="$RUNNER_TEMP/ci-test-changed"
+          mkdir -p "$tool"
+          git show "$BASE:scripts/ci-test-changed/main.go" > "$tool/main.go" || full "the base revision has no scripts/ci-test-changed"
+          go build -o "$tool/tool" "$tool/main.go" || full "the base revision's scripts/ci-test-changed does not build"
+          code=0
+          "$tool/tool" "$BASE" || code=$?
+          case "$code" in
+            0) ;;
+            1) echo "a test failed" >&2; exit 1 ;;
+            *) full "scripts/ci-test-changed did not choose (exit $code)" ;;
+          esac
+      - name: The full suite
+        if: ${{ steps.changed.outputs.full == 'true' }}
+        uses: ./.github/actions/go-test
+        with:
+          part: all
+          forbidden-words: ${{ vars.MASH_FORBIDDEN_WORDS }}
   # The macOS and eph legs never run per change: test (macos) runs on tagged releases only (release.yml) and test (linux, eph) nightly on main
   # (nightly.yml); neither runs per change. docs/ci-table.md is the one table, pinned by internal/release/ci_table_test.go.
   # The release gate (scripts/release-check, release.RequiredChecks) requires a check run named exactly "reproducible"
@@ -292,10 +349,11 @@ jobs:
           [ "$REPRO" = success ] || { echo "reproducible: $REPRO" >&2; exit 1; }
   # The one check scripts/review-pr waits for before a Codex review: it passes only if every job above passed. A heavy job
   # (test, test-policy, reproducible) may be skipped only when changes succeeded and said code=false (a docs-only pull request), or,
-  # with code=true, on an ordinary pull request push (ADR 0273); any other skip, a failure and a cancellation all fail it. always(), so a failed or skipped job
-  # still gives a verdict.
+  # with code=true, on an ordinary pull request push (ADR 0273); test-changed is the other way round (ADR 0274): with code=true it
+  # must succeed on an ordinary push and is skipped everywhere else. Any other skip, a failure and a cancellation all fail it.
+  # always(), so a failed or skipped job still gives a verdict.
   pr-check:
-    needs: [changes, test, test-policy, reproducible, adr-numbers, docs-lint]
+    needs: [changes, test, test-policy, test-changed, reproducible, adr-numbers, docs-lint]
     if: always()
     timeout-minutes: 5
     runs-on: ${{ startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'mergify[bot]' && fromJSON('["self-hosted","mash-queue"]') || fromJSON('["self-hosted","rh-gate"]') }}
@@ -307,13 +365,14 @@ jobs:
           TEST: ${{ needs.test.result }}
           POLICY: ${{ needs.test-policy.result }}
           REPRO: ${{ needs.reproducible.result }}
+          CHANGED: ${{ needs.test-changed.result }}
           ADR: ${{ needs.adr-numbers.result }}
           DOCS: ${{ needs.docs-lint.result }}
           EVENT: ${{ github.event_name }}
           DRAFT: ${{ startsWith(github.head_ref, 'mergify/') }}
         run: |
           set -eu
-          echo "changes: $CHANGES, code=$CODE; test: $TEST; test-policy: $POLICY; reproducible: $REPRO; adr-numbers: $ADR; docs-lint: $DOCS"
+          echo "changes: $CHANGES, code=$CODE; test: $TEST; test-policy: $POLICY; test-changed: $CHANGED; reproducible: $REPRO; adr-numbers: $ADR; docs-lint: $DOCS"
           [ "$CHANGES" = success ] || { echo "changes: $CHANGES" >&2; exit 1; }
           [ "$ADR" = success ] || { echo "adr-numbers: $ADR" >&2; exit 1; }
           [ "$DOCS" = success ] || { echo "docs-lint: $DOCS" >&2; exit 1; }
@@ -326,3 +385,9 @@ jobs:
               *) echo "${job%%:*}: ${job#*:} (code changed: $CODE)" >&2; exit 1 ;;
             esac
           done
+          # test-changed runs on an ordinary pull request push with code, and there a skip is a failure.
+          case "$CODE/$CHANGED" in
+            */success | false/skipped) ;;
+            true/skipped) if [ "${EVENT:-}" = pull_request ] && [ "${DRAFT:-}" != true ]; then echo "test-changed: skipped (code changed: $CODE)" >&2; exit 1; fi ;;
+            *) echo "test-changed: $CHANGED (code changed: $CODE)" >&2; exit 1 ;;
+          esac
