@@ -235,6 +235,12 @@ A batch of more than 10 messages or 16 KiB is shown as a digest: one line per me
 - If the sender saw `Mail sent (number N in <recipient>'s inbox)` before a host crash of a self-hosted server, up to about 2 minutes may be lost without `sync_interval: always` ([operations.md](operations.md#durability-and-sync_interval)).
 - `mashctl limits show` prints the limits in force.
 
+## `mash status --detail` shows more traffic than mail
+
+The `traffic:` line, for example `traffic:        215 messages, 70 KB in the last 1 min`, does not count mail. It counts every NATS message in and out on this session's own connection to the server: mail, and also mash's own requests, the server's answers to them, and presence. So it is well above the number of mails, most of all in the first minutes of a session, and it keeps rising while no mail arrives: an idle session carries about 3,000 messages an hour. The size is that of the messages themselves; the network carries more.
+
+To see how many mails there are, run `mash inbox`.
+
 ## `mashctl limits apply` refuses
 
 `mash: inbox of X has max_bytes ..., above the configured ...; mash never lowers a limit, because that could discard stored mail; to lower it, run mashctl endpoint delete X and create an endpoint under a new name (a deleted address cannot be used again)`. Limits only go up. Deleting the endpoint removes the mail in that inbox, and its address cannot be used again. The same applies to `max_age` ([operations.md](operations.md#changing-limits-later)). Run `mashctl limits apply` from one admin at a time.
