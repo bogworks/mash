@@ -181,8 +181,22 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 	}
 	// The policy lock is held from here until the directory record is gone, and is taken before the name's lock and the
 	// key directory lock. A policy apply would otherwise restore an endpoint revoked but still listed.
-	under, release, herr := policyHoldDelete(ctx, cfg, env, adm, gen)
+	// A delete that read no policy in force reads again under the lock, as a create does: the plain revoke would leave
+	// the key in a policy applied meanwhile (#2530). With no record (user == "") nothing was read and no key is revoked.
+	var (
+		under   policyRemoval
+		release func()
+		herr    error
+	)
+	if gen == 0 && user != "" {
+		release, herr = policyHoldNone(ctx, cfg, env, adm)
+	} else {
+		under, release, herr = policyHoldDelete(ctx, cfg, env, adm, gen)
+	}
 	if herr != nil {
+		if r := policyMeanwhile(addr, herr, opts.again); r != nil {
+			return retireResult{}, r
+		}
 		cause := plainMsg(admin.RewordUnavailable(config.Clean(herr.Error())))
 		if errors.Is(herr, context.DeadlineExceeded) {
 			cause = "the policy lock was not free in time"

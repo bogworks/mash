@@ -17,6 +17,7 @@ import (
 	"github.com/bogworks/mash/internal/ctlkeys"
 	"github.com/bogworks/mash/internal/policyapply"
 	"github.com/bogworks/mash/internal/sap"
+	"github.com/bogworks/mash/internal/store"
 )
 
 // lockingRevoke is revokeUsers as far as the key directory lock goes: the real one takes it before it reads anything.
@@ -211,6 +212,82 @@ func TestReissueWhenTheFirstApplyCommitsMidway(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A delete that read "no policy" does not revoke and remove once the first apply is in force or pending: the plain
+// revoke would leave the endpoint's key in the policy (#2530). The apply lands while delete asks for the address,
+// after the read and before the hold.
+func TestDeleteWhenTheFirstApplyCommitsMidway(t *testing.T) {
+	for name, c := range map[string]struct {
+		inForce, pending uint64
+		state            policyapply.State
+		want, hint       string
+	}{
+		"in force": {1, 0, policyapply.StateApplied, "a policy was applied meanwhile", "hint: mashctl endpoint delete "},
+		"pending":  {0, 1, policyapply.StatePartial, "generation 1 is pending", "hint: mashctl policy apply --finish"},
+	} {
+		for _, address := range []string{"o.g.a", longAddress} {
+			t.Run(name+" "+address, func(t *testing.T) {
+				s := newShowEnv(t, true)
+				a, err := sap.ParseAddress(address)
+				if err != nil {
+					t.Fatal(err)
+				}
+				s.seed(a)
+				s.writeConfig(`{"system_creds":"/x/sys.creds"}`)
+				fake, calls := fakeDelete(t, s, true)
+				rec, ok := s.record(a)
+				creds, err := os.ReadFile(s.creds(a))
+				if !ok || err != nil {
+					t.Fatalf("seed: found %v, %v", ok, err)
+				}
+				applied := false
+				oldTerm, oldStdin := stdinIsTerminal, confirmStdin
+				t.Cleanup(func() { stdinIsTerminal, confirmStdin = oldTerm, oldStdin })
+				stdinIsTerminal = func() bool { return true }
+				confirmStdin = func() io.Reader {
+					applied = true
+					s.state(c.inForce, c.pending, c.state)
+					return strings.NewReader(address + "\n")
+				}
+				so, se, code := s.run("endpoint", "delete", address)
+				flat := strings.Join(strings.Fields(se), " ")
+				if code != 1 || !applied || !strings.Contains(flat, c.want) || !strings.Contains(flat, "nothing was changed") ||
+					!strings.Contains(flat, c.hint) {
+					t.Errorf("exit %d, applied %v, stdout %q, stderr %q", code, applied, so, se)
+				}
+				for _, l := range strings.Split(se, "\n") {
+					if utf8.RuneCountInString(l) >= 80 && !strings.HasPrefix(l, "hint: ") {
+						t.Errorf("line of %d columns: %q", utf8.RuneCountInString(l), l)
+					}
+				}
+				if len(*calls) != 0 || len(fake.calls) != 0 {
+					t.Errorf("something was written: revoke %v, engine %v", *calls, fake.calls)
+				}
+				if now, ok := s.record(a); !ok || now.User != rec.User {
+					t.Errorf("record: found %v, user changed %v", ok, now.User != rec.User)
+				}
+				if now, err := os.ReadFile(s.creds(a)); err != nil || string(now) != string(creds) {
+					t.Errorf("the creds file changed: %v", err)
+				}
+			})
+		}
+	}
+}
+
+// A delete that finishes a killed one has no record and so read no policy: a policy in force does not refuse it.
+func TestDeleteCleanupUnderAPolicyIsNotRefused(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.state(1, 0, policyapply.StateApplied)
+	s.seed(ad("a"))
+	s.writeConfig(`{"system_creds":"/x/sys.creds"}`)
+	fakeDelete(t, s, true)
+	s.killedDelete(ad("a"), store.RetiredPending)
+	so, se, code := s.run("endpoint", "delete", "o.g.a", "--yes")
+	if code != 0 {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, so, se)
+	}
+	s.assertCleaned(ad("a"))
 }
 
 // With no policy in force a reissue signs and records under the policy lock, so no first apply pushes in between.

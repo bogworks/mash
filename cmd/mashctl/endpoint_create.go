@@ -136,8 +136,25 @@ type epTarget struct {
 // set: without the bucket the policy in force cannot be read, and an issue must not guess that there is none.
 var errPolicyBucketUnset = errors.New("policy is on but MASH_POLICY_BUCKET is not set; nothing was changed")
 
-// errPolicyAppeared is a create that read no policy and found one in force when it came to issue.
+// errPolicyAppeared is a command that read no policy and found one in force when it came to write.
 var errPolicyAppeared = errors.New("a policy was applied meanwhile; nothing was changed")
+
+// policyMeanwhile words policyHoldNone's refusal of a command that read no policy in force and found one in force or
+// pending under the policy lock; again is the command to run again. It is nil for any other error.
+func policyMeanwhile(addr sap.Address, err error, again string) error {
+	var pend *policyPendingError
+	if errors.As(err, &pend) {
+		return &epBare{lines: []string{"not applied: " + addr.String() + ": " + pend.Error()}, hint: "mashctl policy apply --finish"}
+	}
+	if !errors.Is(err, errPolicyAppeared) {
+		return nil
+	}
+	lines := []string{"not applied: " + addr.String() + ": " + err.Error()}
+	if utf8.RuneCountInString(lines[0]) >= cliframe.FoldWidth { // a long address has a line of its own
+		lines = []string{"not applied: " + addr.String(), "  " + err.Error()}
+	}
+	return &epBare{lines: lines, hint: again}
+}
 
 // policyPendingError is policyGenerationInForce's error when no generation is in force and the first one is pending:
 // the servers may hold it already, so an issue must not go as if there were no policy.
@@ -719,16 +736,8 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 			if madePending {
 				os.Remove(pending)
 			}
-			var pend *policyPendingError
-			if errors.As(err, &pend) {
-				return t, epResult{}, &epBare{lines: []string{"not applied: " + addr.String() + ": " + pend.Error()}, hint: "mashctl policy apply --finish"}
-			}
-			if errors.Is(err, errPolicyAppeared) {
-				lines := []string{"not applied: " + addr.String() + ": " + err.Error()}
-				if utf8.RuneCountInString(lines[0]) >= cliframe.FoldWidth { // a long address has a line of its own
-					lines = []string{"not applied: " + addr.String(), "  " + err.Error()}
-				}
-				return t, epResult{}, &epBare{lines: lines, hint: t.again}
+			if r := policyMeanwhile(addr, err, t.again); r != nil {
+				return t, epResult{}, r
 			}
 			return t, epResult{}, epErrOf(addr, "server", "cannot read the policy in force: "+admin.RewordUnavailable(config.Clean(err.Error()))+"; nothing was changed").WithWrap()
 		}

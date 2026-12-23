@@ -82,8 +82,9 @@ func policyLedgerOf(ctx context.Context, cfg config.Config, env func(string) str
 	return ledger, nil
 }
 
-// policyHoldDelete takes the policy lock for a delete, with or without a policy in force, so that no apply lists the
-// directory or pushes between the revocation and the removal of the record. It is the only place a delete takes it.
+// policyHoldDelete takes the policy lock for a delete under a policy, or for one finishing a killed delete (gen 0, no
+// record), so that no apply lists the directory or pushes between the revocation and the removal of the record. A
+// delete of a recorded endpoint that read no policy takes it with policyHoldNone instead.
 // With a generation in force (gen above 0) the lock is that of the engine that writes the account, and under runs the
 // removal on it (REQ-010); else under is nil. With no policy ledger there is nothing to hold. Lock order: this one,
 // then the name's lock, then the key directory lock.
@@ -116,7 +117,7 @@ func policyHoldDelete(ctx context.Context, cfg config.Config, env func(string) s
 	return nil, release, nil
 }
 
-// policyHoldNone takes the policy lock for a create that read no policy in force, and reads again under it: no apply
+// policyHoldNone takes the policy lock for a command that read no policy in force, and reads again under it: no apply
 // pushes or commits until release is called. It is errPolicyAppeared when a generation is in force by now, and a
 // *policyPendingError when one is pending. With no policy ledger there is nothing to hold.
 func policyHoldNone(ctx context.Context, cfg config.Config, env func(string) string, adm *madmin.Admin) (release func(), err error) {
