@@ -214,7 +214,7 @@ func planServers(file string, res policycheck.Result, low *policycheck.Lowering,
 		}
 	}
 	for _, b := range bad {
-		warns = append(warns, fmt.Sprintf("skipping directory record %s: %s", config.Clean(b.Key), config.Clean(b.Error)))
+		warns = append(warns, badRecordText(b))
 	}
 	next, _, err := listset.LowerWithNotes(low.File, addrs)
 	if err != nil {
@@ -377,7 +377,7 @@ func planServers(file string, res policycheck.Result, low *policycheck.Lowering,
 	if w, ok := es.FullWarning(cfg.Owner); ok {
 		warns = append(warns, strings.TrimPrefix(w, "warning: "))
 	}
-	unbound, uerr := engine.Unbound(st.ctx, newUnboundSource(st), cfg.Owner)
+	unbound, _, uerr := engine.Unbound(st.ctx, newUnboundSource(st), cfg.Owner)
 	var unboundRows []string // the names and the hint: text only, JSON has the unbound field
 	if uerr != nil {
 		warns = append(warns, unboundCouldNot(uerr))
