@@ -12,12 +12,12 @@ import (
 	"strings"
 	"time"
 	"unicode"
-	"unicode/utf8"
 
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nkeys"
 
 	"github.com/bogworks/mash/internal/admin"
+	"github.com/bogworks/mash/internal/cellwidth"
 	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/ctl"
@@ -455,10 +455,10 @@ func withOwnerNote(one, broken string, t epTarget) string {
 		return broken
 	}
 	owner, def := "(owner "+t.addr.Owner+",", "not your default "+t.cfg.Owner+")"
-	if l := one + " " + owner + " " + def; utf8.RuneCountInString(l) <= cliframe.FoldWidth {
+	if l := one + " " + owner + " " + def; cellwidth.String(l) <= cliframe.FoldWidth {
 		return l
 	}
-	if note := "  " + owner + " " + def; utf8.RuneCountInString(note) <= cliframe.FoldWidth {
+	if note := "  " + owner + " " + def; cellwidth.String(note) <= cliframe.FoldWidth {
 		return broken + "\n" + note
 	}
 	return broken + "\n  " + owner + "\n  " + def
@@ -866,7 +866,7 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 			}
 			if errors.Is(err, errPolicyAppeared) {
 				lines := []string{"not applied: " + addr.String() + ": " + err.Error()}
-				if utf8.RuneCountInString(lines[0]) >= cliframe.FoldWidth { // a long address has a line of its own
+				if cellwidth.String(lines[0]) >= cliframe.FoldWidth { // a long address has a line of its own
 					lines = []string{"not applied: " + addr.String(), "  " + err.Error()}
 				}
 				return t, epResult{}, &epBare{lines: lines, hint: t.again}

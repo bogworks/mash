@@ -6,10 +6,10 @@ import (
 	"io"
 	"os"
 	"strings"
-	"unicode/utf8"
 
 	"golang.org/x/term"
 
+	"github.com/bogworks/mash/internal/cellwidth"
 	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/sap"
@@ -156,7 +156,7 @@ func runEndpointDelete(args []string, g cliframe.Global, env func(string) string
 // fits in 80 columns, else the path goes on its own indented line.
 func keptMarkerLine(path string) string {
 	one := fmt.Sprintf("Kept %s (no key), so mash can say this endpoint was deleted; you can remove it.", path)
-	if utf8.RuneCountInString(one) <= 80 {
+	if cellwidth.String(one) <= 80 {
 		return one + "\n"
 	}
 	return "Kept this file (no key), so mash can say this endpoint was deleted:\n  " + path + "\n"
@@ -170,7 +170,7 @@ func proofLine(label string, names []string) string {
 		clean[i] = config.Clean(n)
 	}
 	one := label + ": " + strings.Join(clean, ", ")
-	if utf8.RuneCountInString(one) <= 80 {
+	if cellwidth.String(one) <= 80 {
 		return one + "\n"
 	}
 	var b strings.Builder
@@ -180,7 +180,7 @@ func proofLine(label string, names []string) string {
 		if i < len(clean)-1 {
 			n += ","
 		}
-		if line != "  " && utf8.RuneCountInString(line+" "+n) > 80 {
+		if line != "  " && cellwidth.String(line+" "+n) > 80 {
 			b.WriteString(line + "\n")
 			line = "  " + n
 			continue
