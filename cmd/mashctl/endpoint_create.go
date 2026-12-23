@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nkeys"
@@ -150,10 +151,10 @@ func epLoadTarget(verb string, in *epInput, env func(string) string, lookup conf
 	t := epTarget{addr: in.addr}
 	cfg, err := loadCtlConfig(env, lookup, true)
 	if err != nil {
-		if errors.Is(err, config.ErrNoURL) {
-			return t, cliframe.Failf("no server is configured").WithHint("mashctl endpoint " + verb + " " + in.addr.String() + " --server URL")
-		}
 		return t, failErr(err)
+	}
+	if e := notSetUpErr(cfg, true); e != nil {
+		return t, e
 	}
 	t.cfg = cfg
 	t.nextEnvPrefix = nextEnvPrefix(cfg, env)
@@ -343,17 +344,17 @@ func epPrint(w io.Writer, verb string, t epTarget, res epResult, detail, jsonOut
 	}
 	switch {
 	case res.planned && verb == "create":
-		fmt.Fprintln(w, headName("Would create endpoint", name))
+		fmt.Fprintln(w, headNameOwner("Would create endpoint", t))
 		return
 	case res.planned:
-		fmt.Fprintln(w, headName("Would reissue credentials for", name))
+		fmt.Fprintln(w, headNameOwner("Would reissue credentials for", t))
 		return
 	case verb == "create" && res.policy != nil:
-		fmt.Fprintln(w, cliframe.Fold(res.policy.head))
+		fmt.Fprintln(w, withOwnerNote(res.policy.head, cliframe.Fold(res.policy.head), t))
 	case verb == "create":
-		fmt.Fprintln(w, headName("Created endpoint", name))
+		fmt.Fprintln(w, headNameOwner("Created endpoint", t))
 	default:
-		fmt.Fprintln(w, headName("Reissued credentials for", name))
+		fmt.Fprintln(w, headNameOwner("Reissued credentials for", t))
 	}
 	var rows []cliframe.Row
 	if t.join {
@@ -377,6 +378,32 @@ func epPrint(w io.Writer, verb string, t epTarget, res epResult, detail, jsonOut
 	if len(rows) > 0 {
 		fmt.Fprintln(w, cliframe.Block(rows...))
 	}
+}
+
+// headNameOwner is headName for the address of t, and when its owner is not the configured one, the line says so:
+// `Created endpoint other.demo.dave (owner other, not your default acme)`. When the whole would pass 80 columns the
+// name stays on the first line, as headName puts it (on the next only when it does not fit there), and the note is
+// the next line, indented two spaces and split after its comma when it is too long itself. An owner the same as the
+// configured one, or none configured, prints as headName does.
+func headNameOwner(head string, t epTarget) string {
+	name := t.addr.String()
+	return withOwnerNote(head+" "+name, headName(head, name), t)
+}
+
+// withOwnerNote adds headNameOwner's note on the owner to a head line: one is the head unbroken, broken the head as it
+// prints without the note.
+func withOwnerNote(one, broken string, t epTarget) string {
+	if t.cfg.Owner == "" || t.addr.Owner == t.cfg.Owner {
+		return broken
+	}
+	owner, def := "(owner "+t.addr.Owner+",", "not your default "+t.cfg.Owner+")"
+	if l := one + " " + owner + " " + def; utf8.RuneCountInString(l) <= cliframe.FoldWidth {
+		return l
+	}
+	if note := "  " + owner + " " + def; utf8.RuneCountInString(note) <= cliframe.FoldWidth {
+		return broken + "\n" + note
+	}
+	return broken + "\n  " + owner + "\n  " + def
 }
 
 // epPrintWarnings prints the warnings and hints of a create under a policy to stderr (REQ-006's rule: warning: and
@@ -413,6 +440,22 @@ func runEndpointCreate(args []string, g cliframe.Global, env func(string) string
 
 // epBeforeCreateLock is a test seam called before a create takes the lock of the creds file it is about to replace.
 var epBeforeCreateLock func()
+
+// epSigningCheck is the refusal when the key that would sign the user cannot be used; create and reissue run it before
+// they change anything. No signing key configured (ErrNoSigningKey) means the identity key signs.
+func epSigningCheck(keys *ctlkeys.Authority) error {
+	skp, _, err := keys.Signing()
+	switch {
+	case err == nil:
+		skp.Wipe()
+	case errors.Is(err, ctlkeys.ErrSigningKeyLost): // error: / hint: from the key store, exactly
+		return failErr(err)
+	case !errors.Is(err, ctlkeys.ErrNoSigningKey):
+		return cliframe.Failf("%s; nothing was changed", strings.TrimPrefix(err.Error(), "mashctl: ")).WithWrap().
+			WithHint(setupFix)
+	}
+	return nil
+}
 
 // epCreate makes the endpoint, or with --dry-run checks that it could be made.
 func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr io.Writer) (epTarget, epResult, error) {
@@ -654,18 +697,9 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 	}
 
 	// The signing key is checked before anything is staged or recorded: a lost signing.nk fails every create the
-	// same way, and the endpoint record enrollCreate writes first would be left without credentials. No signing key
-	// configured (ErrNoSigningKey) means the identity key signs, as before.
-	if skp, _, serr := keys.Signing(); serr != nil {
-		if !errors.Is(serr, ctlkeys.ErrNoSigningKey) {
-			if errors.Is(serr, ctlkeys.ErrSigningKeyLost) { // error: / hint: from the key store, exactly
-				return t, epResult{}, failErr(serr)
-			}
-			return t, epResult{}, cliframe.Failf("%s; nothing was changed", strings.TrimPrefix(serr.Error(), "mashctl: ")).WithWrap().
-				WithHint("mashctl init --config <file>")
-		}
-	} else {
-		skp.Wipe()
+	// same way, and the endpoint record enrollCreate writes first would be left without credentials.
+	if serr := epSigningCheck(keys); serr != nil {
+		return t, epResult{}, serr
 	}
 
 	// The generation of the policy in force is read once, before anything is staged or recorded.

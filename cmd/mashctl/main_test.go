@@ -84,7 +84,7 @@ func TestMashctlUsageAndErrors(t *testing.T) {
 	// config errors fail the verbs that need config
 	var out, errb bytes.Buffer
 	env := map[string]string{"HOME": t.TempDir(), "MASH_SERVER": e.URL} // no owner
-	if code := runEnv([]string{"endpoint", "suspend", "o.g.c"}, func(k string) string { return env[k] }, &out, &errb); code != 1 || !strings.HasPrefix(errb.String(), "error: no owner") {
+	if code := runEnv([]string{"endpoint", "suspend", "o.g.c"}, func(k string) string { return env[k] }, &out, &errb); code != 1 || errb.String() != "error: no owner is set: use --endpoint OWNER.GROUP.NAME, MASH_ENDPOINT, or\n       \"owner\" in config.json; nothing was changed\nhint: mashctl doctor\n" {
 		t.Fatalf("no owner: %d %q", code, errb.String())
 	}
 }
