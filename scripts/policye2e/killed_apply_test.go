@@ -64,6 +64,19 @@ func exitCode(err error) int {
 	return -1
 }
 
+// everyRecordRead says whether v holds the generation of every server of the cluster, each from the server's own record.
+func (v shownPolicy) everyRecordRead() bool {
+	if !v.ServersAsked || !v.ServersComplete || len(v.Servers) == 0 {
+		return false
+	}
+	for _, s := range v.Servers {
+		if s.Generation == nil {
+			return false
+		}
+	}
+	return true
+}
+
 // killedApply starts a real `mashctl-policy policy apply file`, kills it with SIGKILL (by its recorded pid) once the
 // pending record is written, and says whether the kill landed before the apply finished. mashctl prints nothing until the
 // end, so the pending record in the ledger (written before the first push) is the marker. The nats-server is frozen
@@ -130,14 +143,19 @@ func (d *deployment) killedApply(ctx context.Context, t *testing.T, file string,
 		// now), the kill is not a kill before the push and this attempt does not test what the cases claim. Give a push
 		// in flight a moment, then require that no server holds the pending generation (else the run says so and fails).
 		time.Sleep(time.Second)
-		// a view whose probe failed reports 0 servers on the generation, which would pass the check below: ask until it asked them all
+		// a view whose probe failed, or a server whose record was not read, reports 0 servers on the generation, which would
+		// pass the check below: ask until it has the generation of every server
 		v := d.shown(ctx, t)
-		for i := 1; i < 5 && !(v.ServersAsked && v.ServersComplete); i++ {
-			time.Sleep(2 * time.Second)
+		for i := 1; i < 5 && !v.everyRecordRead(); i++ {
+			select {
+			case <-time.After(2 * time.Second):
+			case <-ctx.Done():
+				t.Fatalf("the test timed out asking the servers for their records")
+			}
 			v = d.shown(ctx, t)
 		}
-		if !(v.ServersAsked && v.ServersComplete) {
-			t.Fatalf("the servers could not be asked after 5 tries, so this run cannot say whether the push was taken before the kill")
+		if !v.everyRecordRead() {
+			t.Fatalf("the record of every server could not be read in 5 tries, so this run cannot say whether the push was taken before the kill")
 		}
 		if v.PendingGeneration != nil && v.ServersOnTarget > 0 {
 			// a retry cannot follow: the pending record is now another file's, and the next apply would refuse it

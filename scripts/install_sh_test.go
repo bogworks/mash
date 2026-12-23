@@ -1589,6 +1589,16 @@ const installLock = ".mash-install.lock"
 func TestInstallSh_twoInstallsIntoOneFolderTakeTurns(t *testing.T) {
 	relA, _, _ := fakeRelease(t)
 	relB, _, _ := fakeReleaseVersions(t, "mash v0.5.7 (bbbbbbb)", "mashctl 0.5.7")
+	// The second release's mash-mail differs too, so a leftover of the first one shows.
+	mailB := fakeMailBody + "# v0.5.7\n"
+	mailName := "mash-mail-" + runtime.GOOS + "-" + runtime.GOARCH
+	sums, err := os.ReadFile(filepath.Join(relB, "SHA256SUMS"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldSum, newSum := sha256.Sum256([]byte(fakeMailBody)), sha256.Sum256([]byte(mailB))
+	writeFile(t, filepath.Join(relB, mailName), mailB)
+	writeFile(t, filepath.Join(relB, "SHA256SUMS"), strings.Replace(string(sums), hex.EncodeToString(oldSum[:]), hex.EncodeToString(newSum[:]), 1))
 	home := tempHome(t)
 	dest := filepath.Join(home, "bin")
 	realMv, err := exec.LookPath("mv")
@@ -1653,6 +1663,9 @@ func TestInstallSh_twoInstallsIntoOneFolderTakeTurns(t *testing.T) {
 	if !strings.Contains(string(m), "v0.5.7") || !strings.Contains(string(c), "0.5.7") {
 		t.Errorf("mash = %q, mashctl = %q: want both from the second install", m, c)
 	}
+	if mail, _ := os.ReadFile(filepath.Join(dest, "mash-mail")); string(mail) != mailB {
+		t.Errorf("mash-mail = %q: want the second install's", mail)
+	}
 	if entries, _ := os.ReadDir(dest); len(entries) != 3 {
 		t.Errorf("the folder holds %v, want exactly mash, mashctl and mash-mail", entries)
 	}
@@ -1677,8 +1690,12 @@ func TestInstallSh_aLeftoverLockNamesTheCommandThatRemovesIt(t *testing.T) {
 	if err := os.MkdirAll(lock, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	tools := installTools(t, map[string]string{"sleep": "exit 0\n"})
-	r := runInstallIn(t, rel, tools, home, dest, "install.sh")
+	sleeps := filepath.Join(t.TempDir(), "sleeps")
+	tools := installTools(t, map[string]string{"sleep": "echo \"$*\" >>\"$SLEEPS\"\n"})
+	r := runInstallIn(t, rel, tools, home, dest, "install.sh", "SLEEPS="+sleeps)
+	if got, _ := os.ReadFile(sleeps); string(got) != strings.Repeat("1\n", 30) {
+		t.Errorf("slept %q, want 30 waits of one second", got)
+	}
 	if r.err == nil {
 		t.Fatalf("installed past another install's lock:\n%s", r.out)
 	}
@@ -1698,7 +1715,7 @@ func TestInstallSh_aLeftoverLockNamesTheCommandThatRemovesIt(t *testing.T) {
 	if out, err := exec.Command("sh", "-c", cmd).CombinedOutput(); err != nil {
 		t.Fatalf("the printed command %q failed: %v\n%s", cmd, err, out)
 	}
-	if r = runInstallIn(t, rel, tools, home, dest, "install.sh"); r.err != nil {
+	if r = runInstallIn(t, rel, tools, home, dest, "install.sh", "SLEEPS="+sleeps); r.err != nil {
 		t.Errorf("the install after removing the lock failed: %v\n%s", r.err, r.out)
 	}
 	if _, err := os.Lstat(lock); err == nil {

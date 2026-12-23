@@ -314,6 +314,23 @@ func snapInbox(t *testing.T, js jetstream.JetStream, stream string) inboxSnap {
 		NumAckPending: ci.NumAckPending, NumRedelivered: ci.NumRedelivered, NumWaiting: ci.NumWaiting, NumPending: ci.NumPending, Consumers: si.State.Consumers}
 }
 
+// waitPending waits until the deliver consumer counts n messages as pending. The server acknowledges a publish before it
+// adds the message to the consumer's count, so an inbox read right after a burst can show fewer as not delivered.
+func waitPending(t *testing.T, js jetstream.JetStream, stream string, n uint64) {
+	t.Helper()
+	var got uint64
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		c, err := js.Consumer(context.Background(), stream, store.Consumer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got = c.CachedInfo().NumPending; got == n {
+			return
+		}
+	}
+	t.Fatalf("the consumer of %s counts %d pending, want %d", stream, got, n)
+}
+
 func sendSigned(t *testing.T, js jetstream.JetStream, subject string, payload []byte, hdr nats.Header) {
 	t.Helper()
 	m := &nats.Msg{Subject: subject, Data: payload, Header: hdr}
@@ -715,6 +732,7 @@ func TestEndpointInboxRefusedCap(t *testing.T) {
 	sendSigned(t, f.js, subject, []byte("old"), bad("old-1")) // sequence 1: outside the newest 1000 once 1001 are stored
 	f.publish(t, subject, 998)
 	sendSigned(t, f.js, subject, []byte("new"), bad("new-1")) // sequence 1000
+	waitPending(t, f.js, ad("box").InboxStream(), 1000)
 
 	out, _, code := ctlRun(t, f.e, "endpoint", "inbox", "o.g.box", "--limit", "1")
 	if code != 0 || !strings.Contains(out, "1000 messages for o.g.box, 1000 not delivered, 2 refused as malformed.") {
@@ -730,6 +748,7 @@ func TestEndpointInboxRefusedCap(t *testing.T) {
 	}
 
 	f.publish(t, subject, 1) // 1001 stored: sequence 1 is no longer counted
+	waitPending(t, f.js, ad("box").InboxStream(), 1001)
 	out, _, code = ctlRun(t, f.e, "endpoint", "inbox", "o.g.box", "--limit", "1")
 	if code != 0 || !strings.Contains(out, "1001 messages for o.g.box, 1001 not delivered, 1+ refused as malformed.") {
 		t.Fatalf("over the cap: exit %d\n%s", code, out)
