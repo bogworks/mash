@@ -22,12 +22,12 @@ func keyCmd(args []string, stdin io.Reader, stdout, stderr io.Writer, global cli
 		return cliframe.Report(stdout, stderr, cliframe.Usagef("mash key needs a command: create").WithHint("mash key --help"), global.JSON)
 	}
 	switch args[1] {
-	case "-h", "--help":
+	case "-h", "--help", "help":
 		fmt.Fprint(stdout, keyHelp())
 		return 0
 	case "create":
 		return newCommands(func(context.Context) (*cmdcore.Env, error) { return &cmdcore.Env{}, nil }).
 			RunCLI("key create", args[2:], stdin, stdout, stderr, global)
 	}
-	return cliframe.Report(stdout, stderr, keyUsage(args[1]), global.JSON)
+	return cliframe.Report(stdout, stderr, keyUsage(args[1]), global.JSON || cliframe.JSONRequested(args))
 }

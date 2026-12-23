@@ -106,6 +106,21 @@ func Extract(spec Spec, args []string) (Global, []string, error) {
 	return g, rest, nil
 }
 
+// JSONRequested reports whether args hold --json before a bare "--", bare or with a value. The flag takes no value, so
+// --json=true is an error that Extract leaves in the arguments, and that error is answered in JSON. It is for a command
+// line that is refused: in one that is accepted, --json=true was the value of another flag.
+func JSONRequested(args []string) bool {
+	for _, a := range args {
+		if a == "--" {
+			return false
+		}
+		if name, _, _ := strings.Cut(a, "="); name == "--json" {
+			return true
+		}
+	}
+	return false
+}
+
 // flagValue reads the value of the value-taking flag name at args[*i]. With the inline form (--flag=VALUE) the value is
 // taken as written. Otherwise the value is the next argument and *i moves onto it. The next argument may not start with
 // '-' (a bare "-" is allowed), so that a flag left without its value does not swallow the next flag. The rule is the same as in
