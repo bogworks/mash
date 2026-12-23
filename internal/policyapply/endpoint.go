@@ -182,7 +182,8 @@ func WriteEndpoint(ctx context.Context, in WriteEndpointInput) (EndpointWritten,
 		return EndpointWritten{}, fmt.Errorf("read the account record again before the push: %w (nothing was pushed)", err)
 	}
 	if now != from {
-		msg := fmt.Sprintf("the account record changed after the plan was made (built from %s, the servers apply %s now)", recordID(from), recordID(now))
+		ids := RecordIDs(from, now)
+		msg := fmt.Sprintf("the account record changed after the plan was made (built from %s, the servers apply %s now)", ids[0], ids[1])
 		if cn, ok := in.Issuer.(ChangeNamer); ok {
 			if parts, err := cn.Changes(ctx); err == nil && len(parts) > 0 {
 				msg += ": " + strings.Join(parts, ", ") + " changed"
