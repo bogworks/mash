@@ -68,7 +68,7 @@ func TestSysCredsModeIsChecked(t *testing.T) {
 
 	missing := filepath.Join(dir, "nope.creds")
 	all, code := drift(missing)
-	if code == 0 || !strings.Contains(all, "system account credentials") || !strings.Contains(all, "no such file") || strings.Contains(all, "chmod") {
+	if code == 0 || !strings.Contains(all, "cannot read "+missing) || strings.Contains(all, "chmod") {
 		t.Fatalf("missing: %d %q", code, all)
 	}
 }
