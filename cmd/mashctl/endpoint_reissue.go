@@ -143,6 +143,9 @@ func epReissue(in *epInput, env func(string) string, lookup config.Lookup, stder
 	announceTarget(cfg, env, stderr, in.detail)
 	adm, ctx, closeAdmin, err := ctl.OpenAdmin("mashctl", cfg)
 	if err != nil {
+		if f := serverAddrNote(err, unchangedNote(dry)); f != nil {
+			return t, epResult{}, f
+		}
 		if fail := serverFailNote(err, "; nothing was changed"); fail != nil {
 			return t, epResult{}, fail
 		}
@@ -504,7 +507,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 			rev, err := r.readToSign(addr, stagedPub)
 			revoked, after, unsure, rerr := epRevokedBy(r.ctx, r.adm, addr, stagedPub, rev, err)
 			if rerr != nil {
-				return "", 0, nil, &epFail{code: "revocation_unknown", detail: fmt.Sprintf("cannot tell whether the staged key %s is revoked: %v; nothing was changed", pending, rerr)}
+				return "", 0, nil, epStagedUnknown(pending, rerr)
 			}
 			if unsure != epSure {
 				detail, hint := epStagedUnsure(r.cfg, addr, pending, unsure)

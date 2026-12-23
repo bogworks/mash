@@ -126,6 +126,9 @@ func serverStatus(cfg config.Config, server string) statusRow {
 			}
 			var ce *ctl.ConnectError
 			if !errors.As(err, &ce) {
+				if serverAddrErr(err) != nil { // it names the entry, which may be a piece of a password
+					return notOK(msg)
+				}
 				return own(msg)
 			}
 			if ce.Local != nil {
@@ -137,13 +140,13 @@ func serverStatus(cfg config.Config, server string) statusRow {
 	defer closeAdmin()
 	recs, _, err := adm.List(ctx)
 	if err != nil {
-		return notOK(admin.RewordUnavailable(err.Error()))
+		return own(admin.RewordUnavailable(err.Error())) // mash's own words, after the sign-in
 	}
 	online := 0
 	for _, r := range recs {
 		st, err := adm.EndpointState(ctx, recordAddress(r), false)
 		if err != nil {
-			return notOK(admin.RewordUnavailable(err.Error()))
+			return own(admin.RewordUnavailable(err.Error())) // mash's own words, after the sign-in
 		}
 		if st.Online {
 			online++
@@ -216,6 +219,9 @@ func runStatus(args []string, g cliframe.Global, env func(string) string, lookup
 	// A plain URL without the override is a refusal, not a state of the server. The whole list, never one entry: a
 	// piece of a password with a comma in it would be named as a host.
 	if _, _, err := natsauth.RequireTLS(cfg.URL, cfg.SkipEncryption); err != nil {
+		if f := serverAddrErr(err); f != nil {
+			return cliframe.ReportFold(stdout, stderr, f, jsonOut)
+		}
 		return cliframe.ReportFold(stdout, stderr, cliframe.Failf("%s", strings.TrimPrefix(err.Error(), "mash: ")), jsonOut)
 	}
 	rows := statusRows(cfg, servers, serverStatus)

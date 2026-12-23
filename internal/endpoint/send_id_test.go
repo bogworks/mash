@@ -32,6 +32,7 @@ func (f *fixture) shortenWindow(t *testing.T, name string) {
 // A send --id repeated after the stream's duplicate window is a new message: the stream stores it, and the running
 // session shows it. A re-run inside the window still lands once.
 func TestSendIDRepeatedAfterTheWindowIsShownAgain(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, "a", "b")
 	f.dup = time.Second
 	f.shortenWindow(t, "a")

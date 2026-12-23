@@ -44,7 +44,11 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	if !slices.Contains(os.Args, "-test.list") {
+	if slices.Contains(os.Args, "-test.list") {
+		if os.Getenv("FIXTURE_MODE") == "stuck listing" {
+			time.Sleep(time.Hour)
+		}
+	} else {
 		switch os.Getenv("FIXTURE_MODE") {
 		case "silent":
 			os.Exit(0)
@@ -292,6 +296,7 @@ func TestRun_failures(t *testing.T) {
 		{"killed", "5m", "signal: killed"},
 		{"hang", "3s", "test timed out after 3s"},
 		{"stuck", "3s", "killed, still running 1s after its timeout"},
+		{"stuck listing", "3s", "listing the tests of ./slow: killed, still running after 3s"},
 		{"other fails", "5m", "the other package failed"},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {

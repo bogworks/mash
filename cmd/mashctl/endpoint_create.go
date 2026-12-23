@@ -78,7 +78,7 @@ type epFail struct {
 	again        bool   // the run did part of its work: the same command finishes it
 	hint         string // a command that helps, when there is one
 	bare         error  // a stop of a reissue under a policy, worded already (an *epBare or a *cliframe.Error): code and detail are not used
-	cause        error  // the error behind detail, when a caller judges it
+	cause        error  // the error behind detail, when a caller judges it; one every verb words the same way is shown so
 	noHint       bool   // no command helps: drop the hint the code would get
 }
 
@@ -112,6 +112,9 @@ func epErrOf(addr sap.Address, code, detail string) *cliframe.Error {
 
 func (r *epRefusal) err(addr sap.Address) error { return epErrOf(addr, r.Code, r.Detail) }
 func (f *epFail) err(addr sap.Address) *cliframe.Error {
+	if e := serverFailNote(f.cause, "; nothing was changed"); e != nil {
+		return e
+	}
 	e := epErrOf(addr, f.code, f.detail)
 	if f.hint != "" || f.noHint {
 		e = e.WithHint(f.hint)
@@ -443,9 +446,9 @@ func epPrint(w io.Writer, verb string, t epTarget, res epResult, detail, jsonOut
 	}
 	var rows []cliframe.Row
 	if t.join {
-		rows = append(rows, cliframe.Row{Label: "Join file", Value: t.outPath})
+		rows = append(rows, cliframe.Row{Label: "Join file", Value: t.outPath, Path: true})
 	} else if verb == "create" {
-		fmt.Fprintln(w, cliframe.Block(cliframe.Row{Label: "Credentials", Value: t.outPath}))
+		fmt.Fprintln(w, cliframe.Block(cliframe.Row{Label: "Credentials", Value: t.outPath, Path: true}))
 		// the creds are installed here: the second line is for a person who starts the session themselves, and that session
 		// finds the creds only in the folder they went to, so a folder other than the one mash uses by default is named; when
 		// something else starts sessions on this endpoint, nothing more is needed
@@ -610,6 +613,9 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 	announceTarget(cfg, env, stderr, in.detail)
 	adm, ctx, closeAdmin, err := ctl.OpenAdmin("mashctl", cfg)
 	if err != nil {
+		if f := serverAddrNote(err, unchangedNote(dry)); f != nil {
+			return t, epResult{}, f
+		}
 		if fail := serverFailNote(err, "; nothing was changed"); fail != nil {
 			return t, epResult{}, fail
 		}
@@ -670,7 +676,7 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 	if pendingKey != "" {
 		revoked, after, unsure, rerr := epRevokedFor(ctx, adm, cfg, env, servers, addr, pendingKey)
 		if rerr != nil {
-			return t, epResult{}, lookupFailed(rerr, epErrOf(addr, "revocation_unknown", fmt.Sprintf("cannot tell whether the staged key %s is revoked: %v; nothing was changed", pending, rerr)))
+			return t, epResult{}, lookupFailed(rerr, epStagedUnknown(pending, rerr).err(addr))
 		}
 		if unsure != epSure {
 			detail, hint := epStagedUnsure(cfg, addr, pending, unsure)
@@ -1145,6 +1151,11 @@ func epKeyRevokedFail(ctx context.Context, adm *admin.Admin, addr sap.Address, p
 		return time.Time{}, &epFail{refused: true, code: enroll.CodeKeyRevoked, detail: fmt.Sprintf("the public key %.8s... was revoked; make a new key with: mash key create --out NAME.seed", pub)}
 	}
 	return cutoff, nil
+}
+
+// epStagedUnknown is the failure when the check whether the staged key in the file pending is revoked cannot be made.
+func epStagedUnknown(pending string, err error) *epFail {
+	return &epFail{code: "revocation_unknown", detail: fmt.Sprintf("cannot tell whether the staged key %s is revoked: %v; nothing was changed", pending, err), cause: err}
 }
 
 // epCredsUser is the user public key a creds file names, once the file is shown to be usable: it holds a user JWT

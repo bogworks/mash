@@ -311,6 +311,25 @@ func TestDedupeNeverAcksAHeldMessage(t *testing.T) {
 	}
 }
 
+// Two deliveries of one message in one batch (the loop was held up for longer than the ack wait): the message is shown
+// once and neither delivery is acked, because nothing has shown it yet. The newest handle is the one kept.
+func TestDedupeNeverAcksASecondDeliveryInTheBatch(t *testing.T) {
+	for _, key := range []string{"k1", ""} { // signed, unsigned
+		e := &Endpoint{}
+		first, second := &ackCounter{}, &ackCounter{}
+		got := e.dedupe([]pending{
+			{mail: render.Mail{Seq: 5}, msg: first, key: key},
+			{mail: render.Mail{Seq: 5}, msg: second, key: key},
+		}, newSeenSet(0), &held{msgs: map[spool.Ref]pending{}})
+		if first.acks != 0 || second.acks != 0 {
+			t.Fatalf("key %q: acked before it was shown: first %d, second %d", key, first.acks, second.acks)
+		}
+		if len(got) != 1 || got[0].msg != jetstream.Msg(second) {
+			t.Fatalf("key %q: %d to show, want one with the newest handle", key, len(got))
+		}
+	}
+}
+
 // A nonce seen before is a new send when its stream sequence differs and it was stored more than a window after the
 // one shown; inside the window it is a replay; with the same sequence it is always a redelivery.
 func TestSeenSetWindowAndSequence(t *testing.T) {

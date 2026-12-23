@@ -24,6 +24,7 @@ const (
 var idleWindow = 40 * time.Second
 
 func TestIdleEndpointStaysWithinMessageBudget(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("takes about 50 s of real time")
 	}

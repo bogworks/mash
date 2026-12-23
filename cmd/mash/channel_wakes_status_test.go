@@ -102,9 +102,10 @@ func TestChannelNoteAtShell(t *testing.T) {
 	eventually(t, 10*time.Second, "serve records its state", func() bool {
 		b, ok := sp.HookState()
 		rec = nil // Unmarshal keeps a map's old keys
-		return ok && json.Unmarshal(b, &rec) == nil && rec["channel_writes"] != nil && rec["scanning"] == nil
+		return ok && json.Unmarshal(b, &rec) == nil && rec["channel_writes"] != nil && rec["scanning"] == nil && rec["traffic"] != nil
 	})
-	// serve rewrites the record only when what it records changes, and nothing does here
+	// serve rewrites the record only when what it records changes. Its first traffic sample is such a change and can come
+	// after the first record, so the wait above is for a record that has it; the next sample is a minute later.
 	rec["channel_writes"], rec["last_channel_write"] = 1, time.Now().Add(-2*endpoint.WakeGrace).UTC()
 	b, err := json.Marshal(rec)
 	if err != nil {
