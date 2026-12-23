@@ -18,7 +18,8 @@
 // It refuses a candidate that still has change-log fragments in changelog.d/ (other than README.md) or whose
 // docs/decisions/INDEX.md differs from what the records at X generate (internal/adrindex), both read from git at X.
 // It refuses to tag while an earlier vN.N.N tag has a release that is a draft or missing, unless docs/skipped-releases.txt
-// at X records it with a reason. It reports every problem, not the first. Exit 0 passed, 3 refused, 4 the gate could not decide, 2 usage.
+// at X records it with a reason, or while plugin/scripts/mash.pins at X does not name the newest release before it.
+// It reports every problem, not the first. Exit 0 passed, 3 refused, 4 the gate could not decide, 2 usage.
 // --compat is a deliberate exception: it exits 0 passed, 1 an unexpected error (a panic is recovered and exits 1, never
 // Go's 2), 2 usage, 3 refused (a message the reader did not deliver exactly once), 4 could not decide (a binary
 // could not be downloaded). It prints its results to stdout, and usage and could-not-decide to stderr (compat.go).
@@ -473,6 +474,15 @@ func check(ctx context.Context, o Options) error {
 
 	// No earlier release was left a draft or unreleased.
 	r.step("earlier releases are published or recorded as skipped", earlierReleases(o, x))
+	// The plugin download was pinned to the previous release (docs/release.md step 8).
+	pinned, perr := pinsNamePrevious(o, x)
+	if r.step("the plugin downloads the previous release", perr) {
+		if pinned == "" {
+			fmt.Fprintf(o.Out, "note  no release tag below v%s was found: %s was not compared\n", o.Version, pluginPins)
+		} else {
+			fmt.Fprintf(o.Out, "note  %s names %s, the newest release tag before v%s\n", pluginPins, pinned, o.Version)
+		}
+	}
 	// And this one is above the latest published release.
 	r.step("the version is above the latest published release", aboveLatestPublished(o))
 
@@ -1228,6 +1238,43 @@ func previousPublished(o Options, x string, tags []string) (string, bool, error)
 	}
 	prev, ok := release.PreviousTag(kept, o.Version)
 	return prev, ok, nil
+}
+
+// pluginPins is the file that names the release the plugin downloads; step 8 of docs/release.md writes it.
+const pluginPins = "plugin/scripts/mash.pins"
+
+// pinsVersion is the launcher's own reading of pluginPins (plugin/scripts/mash): the first line that is exactly
+// version=<N...>. A line it would not read pins nothing.
+var pinsVersion = regexp.MustCompile(`(?m)^version=([0-9][0-9A-Za-z.+-]*)$`)
+
+// pinsNamePrevious refuses a release unless pluginPins at x names the newest release before it (issue #2680: 0.6.4 was
+// published and never pinned). The tags are this clone's and the remote's together, so a clone that misses one does not
+// pass on an older one; a remote that cannot be read is an error. It returns that release, "" when it found none.
+func pinsNamePrevious(o Options, x string) (string, error) {
+	listing, err := git(o.Repo, "tag", "-l", "v*")
+	if err != nil {
+		return "", op(err)
+	}
+	remote, err := remoteTags(o)
+	if err != nil {
+		return "", err // never compare with the clone's tags alone: it may miss the newest
+	}
+	prev, ok, err := previousPublished(o, x, append(strings.Fields(listing), remote...))
+	if err != nil || !ok {
+		return "", err // no earlier release: nothing to pin
+	}
+	body, _, err := fileAt(o.Repo, x, pluginPins)
+	if err != nil {
+		return prev, err
+	}
+	named := "no release"
+	if found := pinsVersion.FindStringSubmatch(body); found != nil {
+		named = "v" + found[1]
+	}
+	if named != prev {
+		return prev, fmt.Errorf("%s names %s, and it should name %s, the newest release tag before v%s: run docs/release.md step 8 (pin the plugin) for %s", pluginPins, named, prev, o.Version, prev)
+	}
+	return prev, nil
 }
 
 // earlierReleases refuses a release while any earlier vN.N.N tag of the release repository has a release that is a

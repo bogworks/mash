@@ -297,6 +297,25 @@ func (f failingRecord) Issued(context.Context) ([]store.Issued, bool, error) {
 	return nil, false, f.err
 }
 
+// onceRecord is an issue record that is read once and then answers no more.
+type onceRecord struct {
+	policyapply.IssuedKeys
+	reads int
+	// locked says whether the caller's locks are held; underLock is its answer at each read.
+	locked    func() bool
+	underLock []bool
+}
+
+func (o *onceRecord) Issued(ctx context.Context) ([]store.Issued, bool, error) {
+	if o.locked != nil {
+		o.underLock = append(o.underLock, o.locked())
+	}
+	if o.reads++; o.reads > 1 {
+		return nil, false, errors.New("no second answer")
+	}
+	return o.IssuedKeys.Issued(ctx)
+}
+
 // recordingRevoker records every call to revoke and writes nothing.
 type recordingRevoker struct{ calls [][]string }
 
@@ -305,16 +324,21 @@ func (r *recordingRevoker) Revoke(_ context.Context, pubs []string) (string, err
 	return "", nil
 }
 
-// An issue record that cannot be read, or does not exist, refuses apply and apply --finish before the witnesses are
-// opened: nothing is minted, so there is nothing to revoke, and the account is not written at all.
+// An issue record that cannot be read, on the first read or under the locks, or does not exist, refuses apply and apply
+// --finish before the witnesses are opened: nothing is minted, so there is nothing to revoke, and the account is not written at all.
 func TestIssueRecordRefusesBeforeTheWitnesses(t *testing.T) {
 	for _, finish := range []bool{false, true} {
 		for name, tc := range map[string]struct {
-			record failingRecord
+			record func(policyapply.IssuedKeys) policyapply.IssuedKeys
 			want   string
 		}{
-			"cannot be read": {failingRecord{errors.New("no answer")}, "no answer"},
-			"does not exist": {failingRecord{}, "does not exist"},
+			"cannot be read": {func(policyapply.IssuedKeys) policyapply.IssuedKeys {
+				return failingRecord{errors.New("no answer")}
+			}, "no answer"},
+			"does not exist": {func(policyapply.IssuedKeys) policyapply.IssuedKeys { return failingRecord{} }, "does not exist"},
+			"is read once and then cannot be": {func(r policyapply.IssuedKeys) policyapply.IssuedKeys {
+				return &onceRecord{IssuedKeys: r}
+			}, "no second answer"},
 		} {
 			t.Run(map[bool]string{false: "apply ", true: "finish "}[finish]+name, func(t *testing.T) {
 				ctx := context.Background()
@@ -334,6 +358,7 @@ func TestIssueRecordRefusesBeforeTheWitnesses(t *testing.T) {
 
 				rv := &recordingRevoker{}
 				opened, pushes := 0, 0
+				var once *onceRecord
 				w.s.mu.Lock()
 				defer w.s.mu.Unlock()
 				_, err = w.s.run(ctx, ls, false, func(deps policyapply.ApplyDeps) (policyapply.Status, error) {
@@ -346,7 +371,19 @@ func TestIssueRecordRefusesBeforeTheWitnesses(t *testing.T) {
 						return wit, err
 					}
 					deps.Cluster = hookCluster{w.s.cl, func() error { pushes++; return nil }}
-					deps.Issued = tc.record
+					deps.Issued = tc.record(deps.Issued)
+					if o, ok := deps.Issued.(*onceRecord); ok {
+						once, o.locked = o, func() bool {
+							short, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+							defer cancel()
+							unlock, err := w.s.ledger.Lock(short)
+							if err == nil {
+								unlock()
+								return false
+							}
+							return w.keyLockHeld()
+						}
+					}
 					var st policyapply.Status
 					var err error
 					if finish {
@@ -359,6 +396,9 @@ func TestIssueRecordRefusesBeforeTheWitnesses(t *testing.T) {
 				})
 				if err == nil || !strings.Contains(err.Error(), "read the issue record") || !strings.Contains(err.Error(), tc.want) {
 					t.Errorf("err = %v", err)
+				}
+				if once != nil && !slices.Equal(once.underLock, []bool{false, true}) {
+					t.Errorf("both locks held at each read of the issue record: %v, want the second read under them", once.underLock)
 				}
 				if opened != 0 || len(rv.calls) != 0 || pushes != 0 {
 					t.Errorf("witnesses opened %d times, %d revoke calls, %d pushes", opened, len(rv.calls), pushes)

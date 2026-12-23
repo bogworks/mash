@@ -2151,7 +2151,14 @@
           "text": "{\n  \"address\": \"acme.demo.bob\",\n  \"key\": \"UDXU4RCSJNZOIQHZNWXHXORDPRTGNJAHAHFRGZNEEJCPQTT2M7NLCNF4\",\n  \"iat\": 1790000000,\n  \"signed\": true,\n  \"delivered\": true,\n  \"proved\": true,\n  \"revoked_at\": \"2026-12-02T10:00:00Z\",\n  \"dry_run\": false\n}",
           "stream": "stdout",
           "exit": 0,
-          "note": "--json is shown as it prints at a terminal (indented); piped it is one compact line. When the endpoint is not seen in time the same object prints with proved false and revoked_at null, and the exit code is 1.",
+          "note": "--json is shown as it prints at a terminal (indented); piped it is one compact line. When the endpoint is not seen in time, or the cancellation was sent and cannot be read back, the same object prints with revoked_at null, error (the reason) and, when there is a next step, hint, and the exit code is 1. Any other failure prints error and hint alone.",
+          "verbatim": true
+         },
+         {
+          "case": "--json, not in use in time",
+          "text": "{\n  \"address\": \"acme.demo.bob\",\n  \"key\": \"UDXU4RCSJNZOIQHZNWXHXORDPRTGNJAHAHFRGZNEEJCPQTT2M7NLCNF4\",\n  \"iat\": 1790000000,\n  \"signed\": true,\n  \"delivered\": true,\n  \"proved\": false,\n  \"revoked_at\": null,\n  \"dry_run\": false,\n  \"error\": \"acme.demo.bob has not been seen using the new credential in time: nothing was cancelled and the old credential still works; if the endpoint is offline it takes the new one when it next connects; if it cannot connect with the new one, mashctl endpoint reissue and a join file recover it\",\n  \"hint\": \"mashctl endpoint renew acme.demo.bob\"\n}",
+          "stream": "stdout",
+          "exit": 1,
           "verbatim": true
          }
         ]

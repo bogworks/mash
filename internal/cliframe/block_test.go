@@ -25,3 +25,13 @@ func TestBlockLongPathWithSpacesStaysWhole(t *testing.T) {
 		t.Errorf("Block = %q, want %q", got, want)
 	}
 }
+
+func TestBlockCountsCells(t *testing.T) {
+	v := strings.Repeat("東", 20) + " " + strings.Repeat("🙂", 20) // 41 characters, 81 cells
+	if got, want := Block(Row{"role", v}), "role:\n  "+strings.Repeat("東", 20)+"\n  "+strings.Repeat("🙂", 20); got != want {
+		t.Errorf("value: %q, want %q", got, want)
+	}
+	if got, want := Block(Row{"東京", "a"}, Row{"to", "b"}), "東京: a\nto:   b"; got != want {
+		t.Errorf("labels: %q, want %q", got, want)
+	}
+}

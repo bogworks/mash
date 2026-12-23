@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"slices"
 	"strings"
 
 	"github.com/bogworks/mash/internal/cliframe"
@@ -45,7 +44,7 @@ func runVerbs(args []string, env func(string) string, lookup config.Lookup, stdo
 	// invocation prints the warning on stderr, once.
 	config.WarnSkipEncryption(lookup, stderr)
 	if skipErr := config.CheckSkipEncryption(lookup, config.HomeDir(env)); skipErr != nil {
-		return cliframe.ReportFold(stdout, stderr, cliframe.Failf("%s", skipErr.Msg()).WithHint(skipErr.Hint()), slices.Contains(args, "--json"))
+		return cliframe.ReportFold(stdout, stderr, cliframe.Failf("%s", skipErr.Msg()).WithHint(skipErr.Hint()), jsonRequested(args))
 	}
 	if len(args) == 0 {
 		return cliframe.ReportFold(stdout, stderr, cliframe.Usagef("mashctl needs a verb").WithHint("mashctl --help"), false)
@@ -68,7 +67,7 @@ func runVerbs(args []string, env func(string) string, lookup config.Lookup, stdo
 	args = rest0
 	env, lookup = global.Shadow(spec, env, lookup)
 	if skipErr := config.CheckSkipEncryption(lookup, config.HomeDir(env)); skipErr != nil { // a --config-dir flag may point at a file with the removed key: refusal only, the warning is out
-		return cliframe.ReportFold(stdout, stderr, cliframe.Failf("%s", skipErr.Msg()).WithHint(skipErr.Hint()), jsonRequested(args[1:]) || global.JSON)
+		return cliframe.ReportFold(stdout, stderr, cliframe.Failf("%s", skipErr.Msg()).WithHint(skipErr.Hint()), jsonRequested(args) || global.JSON)
 	}
 	switch args[0] {
 	case "version":
@@ -121,7 +120,7 @@ func runVerbs(args []string, env func(string) string, lookup config.Lookup, stdo
 	default:
 		// Every usage error is `error: <what>` and the help of the verb the person was in (ADR 0242).
 		if strings.HasPrefix(args[0], "-") && args[0] != "-" { // a flag that does not exist: its name only, never a value after `=`
-			return cliframe.ReportFold(stdout, stderr, unknownFlag(args[0]).WithHint(verbHint(args)), jsonRequested(args[1:]) || global.JSON)
+			return cliframe.ReportFold(stdout, stderr, unknownFlag(args[0]).WithHint(verbHint(args)), jsonRequested(args) || global.JSON)
 		}
 		return cliframe.ReportFold(stdout, stderr, unknownCommand(args[0], "mashctl --help"), jsonRequested(args[1:]) || global.JSON)
 	}

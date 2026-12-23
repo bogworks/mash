@@ -310,7 +310,7 @@ func withRevocations(token string, keys []string) (string, error) {
 		return "", err
 	}
 	defer kp.Wipe()
-	return ac.Encode(kp)
+	return listset.SignAccount(ac, kp)
 }
 
 // StepKeys is step 1: one scoped key per endpoint, each with its 0.5.x permission set as its template, in one account
@@ -389,6 +389,10 @@ func (m *Migration) stepKeys(ctx context.Context) error {
 	resumed := token != ""
 	if !resumed {
 		token, base, err = m.Acct.Sign(ctx, c)
+		if over := (*listset.OverCapError)(nil); errors.As(err, &over) {
+			// the record that did not sign has none of step 4's revocations yet
+			return tooBig(listset.CheckAccountSize(m.Owner, over.Bytes, len(eps), over.Revocations, limits))
+		}
 		if err != nil {
 			return fmt.Errorf("sign the account record: %w", err)
 		}
@@ -398,6 +402,9 @@ func (m *Migration) stepKeys(ctx context.Context) error {
 		ukeys[i] = e.Key
 	}
 	final, err := withRevocations(token, ukeys)
+	if over := (*listset.OverCapError)(nil); errors.As(err, &over) {
+		return tooBig(listset.CheckAccountSize(m.Owner, over.Bytes, len(eps), revs, limits))
+	}
 	if err != nil {
 		return fmt.Errorf("measure the account record: %w", err)
 	}

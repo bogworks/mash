@@ -121,8 +121,8 @@ func TestHeartbeatSigned(t *testing.T) {
 		hb.Endpoints["prompt"].Metadata["min_sender_trust"] != "signed" {
 		t.Fatalf("heartbeat %s", m.Data)
 	}
-	if _, tr := sap.VerifyLive(m.Header.Get(sap.HeaderName), m.Subject, m.Data, time.Now(), sap.NewNonceSet(time.Minute)); tr != sap.TrustVerified {
-		t.Fatalf("heartbeat signature: %s", tr)
+	if res := sapsdk.VerifyLive(m.Header.Values(sap.HeaderName), m.Subject, m.Data, time.Now(), sapsdk.NewNonceSet(time.Minute), nil); res.Outcome != sapsdk.Admitted {
+		t.Fatalf("heartbeat signature: %s", res.Outcome)
 	}
 }
 

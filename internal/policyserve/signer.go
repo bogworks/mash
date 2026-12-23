@@ -100,7 +100,10 @@ func (s *Issuer) encode(ac *jwt.AccountClaims) (string, error) {
 		return "", fmt.Errorf("the operator key: %w", err)
 	}
 	defer kp.Wipe()
-	tok, err := ac.Encode(kp)
+	tok, err := listset.SignAccount(ac, kp)
+	if over := (*listset.OverCapError)(nil); errors.As(err, &over) {
+		return "", over
+	}
 	if err != nil {
 		return "", errors.New("cannot sign the account JWT")
 	}

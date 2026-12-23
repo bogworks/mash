@@ -8,7 +8,7 @@ name: policy-tests
 # Any other pull request gets the job as a skipped no-op: the check name still reports. A pull request from a fork
 # runs it too, as in ci.yml: the repository holds an outside contributor's run for a person's approval (a repository
 # setting), and the decision comes from the base revision's script. The job runs on a self-hosted runner picked by literal
-# labels (ADR 0079), and the live tests use an in-process nats-server: nothing here needs the network beyond the module
+# labels (ADR 0079), the queue's on a queue draft (ADR 0277), and the live tests use an in-process nats-server: nothing here needs the network beyond the module
 # cache. Making `policy-tests` a required status check is a repository setting a maintainer changes
 # (docs/branch-protection.md).
 on:
@@ -26,7 +26,7 @@ jobs:
   policy-tests:
     name: policy-tests
     timeout-minutes: 30
-    runs-on: [self-hosted, rh-linux]
+    runs-on: ${{ startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'mergify[bot]' && fromJSON('["self-hosted","mash-queue"]') || fromJSON('["self-hosted","rh-linux"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
