@@ -357,7 +357,8 @@ func TestCheck_passesAndPrintsTheVersionAndCommit(t *testing.T) {
 		t.Fatalf("version line = %q, want %q", got, want)
 	}
 	for _, w := range []string{"compat", "pin"} {
-		if strings.Contains(strings.ToLower(out), w) {
+		// the plugin's own pins file is named; a downstream consumer's is not
+		if strings.Contains(strings.ReplaceAll(strings.ToLower(out), "mash.pins", ""), w) {
 			t.Fatalf("the output names %q:\n%s", w, out)
 		}
 	}
@@ -1902,24 +1903,24 @@ func TestPinsNamePrevious(t *testing.T) {
 	const skip = "v0.6.3 never published\n"
 	o := Options{Repo: f.repo, Version: "0.6.5"}
 
-	err := pinsNamePrevious(o, at("version=0.6.2\n", skip))
+	_, err := pinsNamePrevious(o, at("version=0.6.2\n", skip))
 	if err == nil {
 		t.Fatal("a pin two releases back passed")
 	}
-	for _, want := range []string{"names v0.6.2", "should name v0.6.4", "docs/release.md step 8"} {
+	for _, want := range []string{"names v0.6.2", "should name v0.6.4", "newest release tag in this clone", "docs/release.md step 8"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("no %q in %v", want, err)
 		}
 	}
-	if err := pinsNamePrevious(o, at("version=0.6.4\n", skip)); err != nil {
+	if prev, err := pinsNamePrevious(o, at("version=0.6.4\n", skip)); err != nil || prev != "v0.6.4" {
 		t.Errorf("the previous release pinned: %v", err)
 	}
-	if err := pinsNamePrevious(o, at("", skip)); err == nil || !strings.Contains(err.Error(), "names no release") {
+	if _, err := pinsNamePrevious(o, at("", skip)); err == nil || !strings.Contains(err.Error(), "names no release") {
 		t.Errorf("no pins: %v", err)
 	}
 	// a skipped tag is not the previous release
 	o.Version = "0.6.4"
-	if err := pinsNamePrevious(o, at("version=0.6.2\n", skip)); err != nil {
+	if _, err := pinsNamePrevious(o, at("version=0.6.2\n", skip)); err != nil {
 		t.Errorf("0.6.4 with 0.6.3 skipped: %v", err)
 	}
 }

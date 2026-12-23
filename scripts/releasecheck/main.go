@@ -475,7 +475,10 @@ func check(ctx context.Context, o Options) error {
 	// No earlier release was left a draft or unreleased.
 	r.step("earlier releases are published or recorded as skipped", earlierReleases(o, x))
 	// The plugin download was pinned to the previous release (docs/release.md step 8).
-	r.step("the plugin downloads the previous release", pinsNamePrevious(o, x))
+	pinned, perr := pinsNamePrevious(o, x)
+	if r.step("the plugin downloads the previous release", perr) && pinned != "" {
+		fmt.Fprintf(o.Out, "note  %s names %s, the newest release tag in this clone\n", pluginPins, pinned)
+	}
 	// And this one is above the latest published release.
 	r.step("the version is above the latest published release", aboveLatestPublished(o))
 
@@ -1237,19 +1240,20 @@ func previousPublished(o Options, x string, tags []string) (string, bool, error)
 const pluginPins = "plugin/scripts/mash.pins"
 
 // pinsNamePrevious refuses a release unless pluginPins at x names the newest release before it (issue #2680: 0.6.4 was
-// published and never pinned). It reads this clone's tags and no network.
-func pinsNamePrevious(o Options, x string) error {
+// published and never pinned). It reads this clone's tags and no network, so it returns the release it compared with
+// ("" when there is none): a clone that misses a tag compares with an older one, and the person tagging can see that.
+func pinsNamePrevious(o Options, x string) (string, error) {
 	listing, err := git(o.Repo, "tag", "-l", "v*")
 	if err != nil {
-		return op(err)
+		return "", op(err)
 	}
 	prev, ok, err := previousPublished(o, x, strings.Fields(listing))
 	if err != nil || !ok {
-		return err // no earlier release: nothing to pin
+		return "", err // no earlier release: nothing to pin
 	}
 	body, _, err := fileAt(o.Repo, x, pluginPins)
 	if err != nil {
-		return err
+		return prev, err
 	}
 	named := "no release"
 	for _, line := range strings.Split(body, "\n") {
@@ -1258,9 +1262,9 @@ func pinsNamePrevious(o Options, x string) error {
 		}
 	}
 	if named != prev {
-		return fmt.Errorf("%s names %s, and it should name %s, the release before v%s: run docs/release.md step 8 (pin the plugin) for %s", pluginPins, named, prev, o.Version, prev)
+		return prev, fmt.Errorf("%s names %s, and it should name %s, the newest release tag in this clone before v%s: run docs/release.md step 8 (pin the plugin) for %s", pluginPins, named, prev, o.Version, prev)
 	}
-	return nil
+	return prev, nil
 }
 
 // earlierReleases refuses a release while any earlier vN.N.N tag of the release repository has a release that is a
