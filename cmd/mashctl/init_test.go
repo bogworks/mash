@@ -687,12 +687,12 @@ func TestInitUnreachableServer(t *testing.T) {
 	a.vals["servers"] = []string{"nats://127.0.0.1:1"}
 	before := tree(t, a.root)
 	out, errb, code := a.init()
-	if want := "error: cannot reach nats://127.0.0.1:1\nhint: mashctl doctor\n"; code != 1 || out != "" || errb != want {
+	if want := "error: the server at nats://127.0.0.1:1 did not answer\nhint: mashctl doctor\n"; code != 1 || out != "" || errb != want {
 		t.Fatalf("%d %q %q", code, out, errb)
 	}
 	sameTree(t, before, tree(t, a.root))
 	out, errb, code = a.init("--json")
-	if want := `{"error":"cannot reach nats://127.0.0.1:1","hint":"mashctl doctor"}` + "\n"; code != 1 || out != want || errb != "" {
+	if want := `{"error":"the server at nats://127.0.0.1:1 did not answer","hint":"mashctl doctor"}` + "\n"; code != 1 || out != want || errb != "" {
 		t.Fatalf("json: %d %q %q", code, out, errb)
 	}
 }
@@ -771,7 +771,7 @@ func TestInitStrictSigningKeyUsage(t *testing.T) {
 	if err := os.WriteFile(dead, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	a.refuses(1, []string{"admin_creds", "cannot connect", "nothing was changed"}, map[string]any{"admin_creds": dead})
+	a.refuses(1, []string{"the server refused the admin credentials", "nothing was changed"}, map[string]any{"admin_creds": dead})
 
 	// A user signed by the account signing key is accepted.
 	sc := filepath.Join(a.root, "in", "signer.creds")
@@ -1038,7 +1038,7 @@ func TestInitConnectionLostDuringLookup(t *testing.T) {
 	a.vals["servers"] = []string{url}
 	before := tree(t, a.root)
 	out, errb, code := a.init()
-	if want := "error: cannot reach " + url + "\nhint: mashctl doctor\n"; code != 1 || out != "" || errb != want {
+	if want := "error: the server at " + url + " did not answer" + "\nhint: mashctl doctor\n"; code != 1 || out != "" || errb != want {
 		t.Fatalf("%d %q %q", code, out, errb)
 	}
 	sameTree(t, before, tree(t, a.root))
