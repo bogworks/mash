@@ -144,7 +144,8 @@ func down(err error) bool {
 // box is an open endpoint as a mailbox.
 type box struct {
 	ep       *endpoint.Endpoint
-	read     func(context.Context, endpoint.MsgRef) (render.Mail, error) // ep.ReadRef; a seam for tests
+	read     func(context.Context, endpoint.MsgRef) (render.Mail, error)            // ep.ReadRef; a seam for tests
+	inbox    func(context.Context, endpoint.InboxQuery) (endpoint.InboxRead, error) // ep.ReadInbox; the same
 	owner    string
 	ctx      context.Context
 	cancel   context.CancelFunc
@@ -159,7 +160,7 @@ type box struct {
 
 func newBox(parent context.Context, ep *endpoint.Endpoint, owner string) *box {
 	ctx, cancel := context.WithCancel(parent)
-	b := &box{ep: ep, read: ep.ReadRef, owner: owner, ctx: ctx, cancel: cancel, arrivals: make(chan mailmode.Batch), failed: make(chan error, 1),
+	b := &box{ep: ep, read: ep.ReadRef, inbox: ep.ReadInbox, owner: owner, ctx: ctx, cancel: cancel, arrivals: make(chan mailmode.Batch), failed: make(chan error, 1),
 		ran: make(chan struct{}), arrived: map[int]bool{}}
 	go func() {
 		defer close(b.ran)
@@ -268,7 +269,7 @@ func (b *box) List(after int) ([]mailmode.Header, error) {
 	if after == mailmode.FromStart {
 		q.After = 1 // from number 2 up; number 1 is looked at below
 	}
-	r, err := b.ep.ReadInbox(b.ctx, q)
+	r, err := b.inbox(b.ctx, q)
 	if err != nil {
 		return nil, plain(err)
 	}
@@ -281,7 +282,7 @@ func (b *box) List(after int) ([]mailmode.Header, error) {
 	}
 	if after == mailmode.FromStart {
 		// ReadInbox lists above a number, so number 1 is read on its own.
-		if m, err := b.ep.ReadRef(b.ctx, endpoint.MsgRef{Seq: 1}); err == nil {
+		if m, err := b.read(b.ctx, endpoint.MsgRef{Seq: 1}); err == nil {
 			out = append([]mailmode.Header{b.header(m, b.arrived[1] || r.State.Waiting > 0 && r.State.AckFloor < 1)}, out...)
 		}
 		if len(out) > listLimit {
@@ -293,7 +294,7 @@ func (b *box) List(after int) ([]mailmode.Header, error) {
 
 // Read is one message in full.
 func (b *box) Read(n int) (mailmode.Message, error) {
-	m, err := b.ep.ReadRef(b.ctx, endpoint.MsgRef{Seq: uint64(n)})
+	m, err := b.read(b.ctx, endpoint.MsgRef{Seq: uint64(n)})
 	var nm *endpoint.NoMessageError
 	var rf *endpoint.RefusedMessageError
 	switch {
@@ -309,7 +310,16 @@ func (b *box) Read(n int) (mailmode.Message, error) {
 	b.mu.Unlock()
 	msg := mailmode.Message{Header: b.header(m, isNew), ReplyTo: toInt(m.ReplyTo), Body: render.Plain(m.Body)}
 	msg.Relay = relayDisplay(m.Via)
+	// Reading is not displaying: a reply reads the message only for its sender.
+	msg.Shown = func() { b.displayed(n) }
 	return msg, nil
+}
+
+// displayed takes the new mark off message n: once it has been shown, a later list does not mark it N (#2528).
+func (b *box) displayed(n int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	delete(b.arrived, n)
 }
 
 // toInt is a sequence number as an int, held at the largest int when it does not fit.
@@ -366,7 +376,7 @@ func (b *box) ValidKind(name string) error {
 
 // Waiting is whether mash holds mail it has not yet delivered to this session.
 func (b *box) Waiting() bool {
-	r, err := b.ep.ReadInbox(b.ctx, endpoint.InboxQuery{Limit: 1})
+	r, err := b.inbox(b.ctx, endpoint.InboxQuery{Limit: 1})
 	return err == nil && r.State.Waiting > 0
 }
 
