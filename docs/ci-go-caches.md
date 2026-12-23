@@ -15,7 +15,7 @@ Set `MASH_CI_WARM=1` in the runner's environment (its service environment or `.e
 
 | Kind | Jobs |
 |---|---|
-| `race` | `test (linux)` and `test (linux, policy)` in ci.yml, `test (linux, eph)` in nightly.yml |
+| `race` | `test (linux)`, `test (linux, policy)` and `test (changed)` in ci.yml, `test (linux, eph)` in nightly.yml |
 | `check` | `conformance` in ci.yml, `lint` in lint.yml, `govulncheck` in security.yml |
 
 The release jobs, `reproducible`, `adr-lint`, `publish-check`, `codeql` and `test (macos)` never call it.

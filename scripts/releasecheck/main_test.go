@@ -82,7 +82,7 @@ func newFixture(t *testing.T) *fixture {
 	gitT(t, root, "init", "-q", "--bare", origin)
 	gitT(t, root, "init", "-q", "-b", "main", repo)
 	if sharedSumsKeyErr != nil {
-		t.Skipf("no ssh-keygen to make a signing key: %v", sharedSumsKeyErr)
+		noKeygen(t, sharedSumsKeyErr, nil)
 	}
 	sumsKey := sharedSumsKey // TestMain set RELEASE_SIGNING_KEY to it: a t.Setenv here would bar t.Parallel
 	write(t, repo, signersPath, "release "+sumsKey.pub+"\n")
@@ -156,6 +156,7 @@ esac
 	f.setCI(release.RequiredChecks...)
 	f.setReleases(map[string]bool{"v0.0.9": false}) // the tag several tests add below the candidate: published
 	f.o.candBinary = candidateBinary(goodMash)
+	f.o.build = memoBuild
 	f.o.policyTests = func(context.Context, Options, string) error { return nil } // the policy tests have their own tests (policytests_test.go)
 	f.o.unlinked = func(context.Context, Options, string) error { return nil }    // and so has the unlinked step (unlinked_test.go)
 	// The fixture's binaries are shell scripts that cannot talk to NATS: a measurement that is fast and clean, by default.
@@ -199,9 +200,7 @@ func candidateBinary(body string) func(context.Context, string) (string, error) 
 func signingSetup(t *testing.T, repo, dir string) {
 	t.Helper()
 	key := filepath.Join(dir, "release-key")
-	if out, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key, "-C", "release").CombinedOutput(); err != nil {
-		t.Skipf("no ssh-keygen to make a signing key: %v\n%s", err, out)
-	}
+	fixtureKey(t, key, "release")
 	pub, _ := os.ReadFile(key + ".pub")
 	write(t, dir, "allowed_signers", "t@t "+strings.TrimSpace(string(pub))+"\n")
 	for k, v := range map[string]string{"gpg.format": "ssh", "user.signingkey": key + ".pub", "gpg.ssh.allowedSignersFile": filepath.Join(dir, "allowed_signers")} {
@@ -262,16 +261,22 @@ func (f *fixture) setCI(names ...string) {
 
 func (f *fixture) check() error { return check(context.Background(), f.o) }
 
-// ourBuilds is the hash of X built for each target, the way the gate builds it.
+// ourBuilds is the hash of X built for each target, the way the gate builds it (once per process: memoBuild).
 func (f *fixture) ourBuilds() map[release.Binary]string {
 	f.t.Helper()
 	h := map[release.Binary]string{}
 	for _, tg := range release.Binaries() {
-		src := filepath.Join(f.t.TempDir(), "src")
-		gitT(f.t, filepath.Dir(f.repo), "clone", "-q", f.repo, src)
-		sum, err := release.BuildCmd(context.Background(), src, filepath.Join(f.t.TempDir(), tg.Program), tg.GOOS, tg.GOARCH, f.o.Version, f.x, tg.Program)
+		out := filepath.Join(f.t.TempDir(), tg.Program)
+		sum, ok, err := cachedBuild(targetKey(out, tg.GOOS, tg.GOARCH, f.o.Version, f.x), out)
 		if err != nil {
 			f.t.Fatal(err)
+		}
+		if !ok {
+			src := filepath.Join(f.t.TempDir(), "src")
+			gitT(f.t, filepath.Dir(f.repo), "clone", "-q", f.repo, src)
+			if sum, err = memoBuild(context.Background(), src, out, tg.GOOS, tg.GOARCH, f.o.Version, f.x); err != nil {
+				f.t.Fatal(err)
+			}
 		}
 		h[tg] = sum
 	}
@@ -711,7 +716,7 @@ func TestAssets_theTagMustBeAnnotatedAndSignedByATrustedKey(t *testing.T) {
 		"signed by a key nobody trusts": func(f *fixture) {
 			other := t.TempDir()
 			if out, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", filepath.Join(other, "k")).CombinedOutput(); err != nil {
-				t.Skipf("%v %s", err, out)
+				noKeygen(t, err, out)
 			}
 			gitT(t, f.repo, "config", "user.signingkey", filepath.Join(other, "k.pub"))
 			retag(t, f, "-s", "v0.1.0", "-m", "release", f.x)
@@ -735,7 +740,7 @@ func TestAssets_theMachinesTrustedKeysDoNotCount(t *testing.T) {
 	setAssets(t, f, nil)
 	other := t.TempDir()
 	if out, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", filepath.Join(other, "k")).CombinedOutput(); err != nil {
-		t.Skipf("%v %s", err, out)
+		noKeygen(t, err, out)
 	}
 	pub, _ := os.ReadFile(filepath.Join(other, "k.pub"))
 	write(t, other, "signers", "x@x "+strings.TrimSpace(string(pub))+"\n")
