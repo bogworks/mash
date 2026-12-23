@@ -146,6 +146,8 @@ type box struct {
 	ep       *endpoint.Endpoint
 	read     func(context.Context, endpoint.MsgRef) (render.Mail, error)            // ep.ReadRef; a seam for tests
 	inbox    func(context.Context, endpoint.InboxQuery) (endpoint.InboxRead, error) // ep.ReadInbox; the same
+	lease    func(context.Context) (endpoint.LeaseInfo, bool)                       // ep.OwnLease; the same
+	release  func()                                                                 // ep.Close; the same
 	owner    string
 	ctx      context.Context
 	cancel   context.CancelFunc
@@ -154,13 +156,13 @@ type box struct {
 	ran      chan struct{} // closed when Run has returned
 
 	mu      sync.Mutex
-	arrived map[int]bool // numbers that came through Run in this run
+	arrived map[int]bool // by number: true came through Run and is not yet displayed, false has been displayed
 	closed  sync.Once
 }
 
 func newBox(parent context.Context, ep *endpoint.Endpoint, owner string) *box {
 	ctx, cancel := context.WithCancel(parent)
-	b := &box{ep: ep, read: ep.ReadRef, inbox: ep.ReadInbox, owner: owner, ctx: ctx, cancel: cancel, arrivals: make(chan mailmode.Batch), failed: make(chan error, 1),
+	b := &box{ep: ep, read: ep.ReadRef, inbox: ep.ReadInbox, lease: ep.OwnLease, release: ep.Close, owner: owner, ctx: ctx, cancel: cancel, arrivals: make(chan mailmode.Batch), failed: make(chan error, 1),
 		ran: make(chan struct{}), arrived: map[int]bool{}}
 	go func() {
 		defer close(b.ran)
@@ -172,6 +174,9 @@ func newBox(parent context.Context, ep *endpoint.Endpoint, owner string) *box {
 	}()
 	return b
 }
+
+// closeWait is how long Close waits for Run before it gives the mailbox back all the same.
+const closeWait = 3 * time.Second
 
 // deliver is the endpoint's Deliverer. It returns only after the terminal write
 // has been reported, so mash acks after display and a failed write is redelivered.
@@ -203,12 +208,23 @@ func (b *box) deliver(_ string, meta map[string]string) error {
 	if len(hs) == 0 {
 		return nil
 	}
+	b.markNew(hs)
+	// Marked again when the loop takes the batch: a message may be displayed while the batch waits.
+	return offer(b.ctx, b.arrivals, hs, holdWait, func() { b.markNew(hs) })
+}
+
+// markNew marks as new each of hs that has not been displayed in this run. One that has stays unmarked however often
+// it is delivered (#2730).
+func (b *box) markNew(hs []mailmode.Header) {
 	b.mu.Lock()
-	for _, h := range hs {
-		b.arrived[h.Number] = true
+	defer b.mu.Unlock()
+	for i := range hs {
+		n := hs[i].Number
+		if _, known := b.arrived[n]; !known {
+			b.arrived[n] = true
+		}
+		hs[i].New = b.arrived[n]
 	}
-	b.mu.Unlock()
-	return offer(b.ctx, b.arrivals, hs, holdWait)
 }
 
 // offer hands hs to the loop and waits for its terminal write to be reported.
@@ -216,17 +232,30 @@ func (b *box) deliver(_ string, meta map[string]string) error {
 // has not taken the batch, the batch is withdrawn (a loop that still holds it
 // drops it unseen) and the error makes mash nak it, so it comes again once the
 // person is back at the prompt. A batch the loop took is waited for: it is
-// being printed, and Done follows at once.
-func offer(ctx context.Context, to chan<- mailmode.Batch, hs []mailmode.Header, wait time.Duration) error {
+// being printed, and Done follows at once, unless the terminal blocks the
+// write; the end of ctx ends that wait too. onTake is called when the loop
+// takes the batch, before it reads the headers.
+func offer(ctx context.Context, to chan<- mailmode.Batch, hs []mailmode.Header, wait time.Duration, onTake func()) error {
 	done := make(chan error, 1)
 	var state atomic.Int32
 	batch := mailmode.Batch{Headers: hs, Done: func(err error) { done <- err },
-		Take: func() bool { return state.CompareAndSwap(pending, taken) }}
+		Take: func() bool {
+			if !state.CompareAndSwap(pending, taken) {
+				return false
+			}
+			onTake()
+			return true
+		}}
 	withdraw := func() error {
 		if state.CompareAndSwap(pending, withdrawn) {
 			return errors.New("not shown within the wait: offered again later")
 		}
-		return <-done
+		select {
+		case err := <-done:
+			return err
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 	t := time.NewTimer(wait)
 	defer t.Stop()
@@ -278,18 +307,27 @@ func (b *box) List(after int) ([]mailmode.Header, error) {
 	out := make([]mailmode.Header, 0, len(r.Mail))
 	for _, m := range r.Mail {
 		undelivered := r.State.Waiting > 0 && m.Seq > r.State.AckFloor
-		out = append(out, b.header(m, undelivered || b.arrived[toInt(m.Seq)]))
+		out = append(out, b.header(m, b.isNew(toInt(m.Seq), undelivered)))
 	}
 	if after == mailmode.FromStart {
 		// ReadInbox lists above a number, so number 1 is read on its own.
 		if m, err := b.read(b.ctx, endpoint.MsgRef{Seq: 1}); err == nil {
-			out = append([]mailmode.Header{b.header(m, b.arrived[1] || r.State.Waiting > 0 && r.State.AckFloor < 1)}, out...)
+			out = append([]mailmode.Header{b.header(m, b.isNew(1, r.State.Waiting > 0 && r.State.AckFloor < 1))}, out...)
 		}
 		if len(out) > listLimit {
 			out = out[:listLimit]
 		}
 	}
 	return out, nil
+}
+
+// isNew is the new mark of message n: what this run knows of it, else whether it is still undelivered. So a message
+// displayed in this run stays unmarked though it is not yet acknowledged. b.mu is held.
+func (b *box) isNew(n int, undelivered bool) bool {
+	if isNew, known := b.arrived[n]; known {
+		return isNew
+	}
+	return undelivered
 }
 
 // Read is one message in full.
@@ -315,11 +353,12 @@ func (b *box) Read(n int) (mailmode.Message, error) {
 	return msg, nil
 }
 
-// displayed takes the new mark off message n: once it has been shown, a later list does not mark it N (#2528).
+// displayed takes the new mark off message n: once it has been shown, neither a later list nor a
+// later delivery marks it N (#2528, #2730).
 func (b *box) displayed(n int) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	delete(b.arrived, n)
+	b.arrived[n] = false
 }
 
 // toInt is a sequence number as an int, held at the largest int when it does not fit.
@@ -342,7 +381,8 @@ func relayDisplay(via string) string {
 // Send mails text as the endpoint does for `mash send`: the same kind check,
 // the same retagging of a short reply to a question, the same receipt.
 func (b *box) Send(to, text, kindName string, replyTo int) (mailmode.Receipt, error) {
-	if _, ok := b.ep.OwnLease(b.ctx); !ok {
+	// A lease another process holds is not ours, though the name is the same.
+	if l, ok := b.lease(b.ctx); !ok || !l.Ours {
 		return mailmode.Receipt{}, &mailmode.GoneError{Reason: "this endpoint's lease is no longer held"}
 	}
 	k, err := kind.Parse(kindName)
@@ -390,8 +430,13 @@ func (b *box) Failed() <-chan error { return b.failed }
 func (b *box) Close() {
 	b.closed.Do(func() {
 		b.cancel()
-		<-b.ran
-		b.ep.Close()
+		// Run may be stuck in a log line on a terminal that blocks, so it is not waited for without limit: the
+		// mailbox is given back either way.
+		select {
+		case <-b.ran:
+		case <-time.After(closeWait):
+		}
+		b.release()
 	})
 }
 

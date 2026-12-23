@@ -567,7 +567,7 @@
        },
        {
         "case": "Counts include mail read out of order, with --detail",
-        "text": "About 2 messages for acme.demo.alice, about 1 new, about 1 urgent.\nexact: no (mail read out of order may still be counted as urgent)\n\nNUMBER  FROM           SENT     STATE  URGENT  KIND      MESSAGE\n1       acme.demo.bob  10s ago  new    no      task      lunch at noon?\n2       acme.demo.bob  8s ago   new    yes     question  ready?",
+        "text": "2 messages for acme.demo.alice, 1 new, 1 urgent (counts may be off).\nexact: no (mail read out of order may still be counted as urgent)\n\nNUMBER  FROM           SENT     STATE  URGENT  KIND      MESSAGE\n1       acme.demo.bob  10s ago  new    no      task      lunch at noon?\n2       acme.demo.bob  8s ago   new    yes     question  ready?",
         "stream": "stdout",
         "exit": 0,
         "issue": "#1399",
@@ -575,31 +575,31 @@
        },
        {
         "case": "Counts without serve running",
-        "text": "About 2 messages for acme.demo.alice, about 2 new, about 1 urgent.\n\nNUMBER  FROM           SENT     STATE  URGENT  KIND      MESSAGE\n1       acme.demo.bob  10s ago  new    no      task      lunch at noon?\n2       acme.demo.bob  8s ago   new    yes     question  ready?",
+        "text": "2 messages for acme.demo.alice, 2 new, 1 urgent (counts may be off).\n\nNUMBER  FROM           SENT     STATE  URGENT  KIND      MESSAGE\n1       acme.demo.bob  10s ago  new    no      task      lunch at noon?\n2       acme.demo.bob  8s ago   new    yes     question  ready?",
         "stream": "stdout",
         "exit": 0,
         "issue": "#958",
-        "note": "The word \"about\" before each count says the counts are not exact; there is no extra line (#958 shipped a line, \"Counts may include mail not yet checked\", which is removed). The shape and columns are the exact form's (\"2 messages for acme.demo.alice, 2 new, 1 urgent.\"). Printed whenever serve is not running. --json: \"exact\": false (true when serve is running; same field in the MCP structured result). --detail adds one line under the count line: \"exact: no (mash serve is not running, so unverified mail is counted)\". When this and the capped case both apply, there is one About line and --detail gives one line per reason, the capped one first (see \"Counts are capped and serve is not running, with --detail\"). The inbox x-json example gains \"exact\": true (and the structured example in spec/mash-mcp.json) in the change that moves these cases into x-output; x-json stays as released until then, because the conformance test holds it to the code."
+        "note": "\"(counts may be off)\" at the end of the count line says once that the counts are not exact (#2649); there is no extra line, except that it goes on a line of its own, indented by two spaces, when the count line would pass 79 columns with it (#958 shipped a line, \"Counts may include mail not yet checked\", which is removed). The shape and columns are the exact form's (\"2 messages for acme.demo.alice, 2 new, 1 urgent.\"). Printed whenever serve is not running. --json: \"exact\": false (true when serve is running; same field in the MCP structured result). --detail adds one line under the count line: \"exact: no (mash serve is not running, so duplicate mail may be counted as new)\". When this and the capped case both apply, there is one count line and --detail gives one line per reason, the capped one first (see \"Counts are capped and serve is not running, with --detail\"). The inbox x-json example gains \"exact\": true (and the structured example in spec/mash-mcp.json) in the change that moves these cases into x-output; x-json stays as released until then, because the conformance test holds it to the code."
        },
        {
         "case": "Counts are capped",
-        "text": "About 1000 messages for acme.demo.alice, about 90 new, about 4 urgent.",
+        "text": "1000 messages for acme.demo.alice, 90 new, 4 urgent (counts may be off).",
         "stream": "stdout",
         "exit": 0,
         "issue": "#955",
-        "note": "The count pass stopped at its cap, so the counts are not exact; the word \"about\" before each count says so, with no extra line (v0.5.8 printed none for this case either). Same shape as \"Counts without serve running\". --json: \"exact\": false. --detail adds one line under the count line: \"exact: no (only the oldest 1000 messages were checked)\"; for a cap on bytes the reason reads \"only the oldest N MiB of message text was checked\". The code caps messages and bytes. The values are examples."
+        "note": "The count pass stopped at its cap, so the counts are not exact; \"(counts may be off)\" at the end of the count line says so (#2649), with no extra line (v0.5.8 printed none for this case either). Same shape as \"Counts without serve running\". --json: \"exact\": false. --detail adds one line under the count line: \"exact: no (only the oldest 1000 messages were checked)\"; for a cap on bytes the reason reads \"only the oldest N MiB of message text was checked\". The code caps messages and bytes. The values are examples."
        },
        {
         "case": "Counts without serve running, with --detail",
-        "text": "About 2 messages for acme.demo.alice, about 2 new, about 1 urgent.\nexact: no (mash serve is not running, so unverified mail is counted)\n\nNUMBER  FROM           SENT     STATE  URGENT  KIND      MESSAGE\n1       acme.demo.bob  10s ago  new    no      task      lunch at noon?\n2       acme.demo.bob  8s ago   new    yes     question  ready?",
+        "text": "2 messages for acme.demo.alice, 2 new, 1 urgent (counts may be off).\nexact: no (mash serve is not running, so duplicate mail may be counted as new)\n\nNUMBER  FROM           SENT     STATE  URGENT  KIND      MESSAGE\n1       acme.demo.bob  10s ago  new    no      task      lunch at noon?\n2       acme.demo.bob  8s ago   new    yes     question  ready?",
         "stream": "stdout",
         "exit": 0,
         "issue": "#958",
-        "note": "--detail adds the line \"exact: no (<reason>)\" under the count line; the table follows as in \"Counts without serve running\". The reason is the exact wording for serve not running (#1395). The table shows two rows here; it lists the waiting messages as in \"Messages\" with --detail."
+        "note": "--detail adds the line \"exact: no (<reason>)\" under the count line; the table follows as in \"Counts without serve running\". The reason is the exact wording for serve not running (#1395, #2649): only serve drops a copy of a signed message, so without it the copy is counted as new. Mail that would be refused as not verified is not counted until serve has recorded the refusal. The table shows two rows here; it lists the waiting messages as in \"Messages\" with --detail."
        },
        {
         "case": "Counts are capped, with --detail",
-        "text": "About 1000 messages for acme.demo.alice, about 90 new, about 4 urgent.\nexact: no (only the oldest 1000 messages were checked)\n\nNUMBER  FROM           SENT     STATE  URGENT  KIND      MESSAGE\n1       acme.demo.bob  10s ago  new    no      task      lunch at noon?\n2       acme.demo.bob  8s ago   new    yes     question  ready?",
+        "text": "1000 messages for acme.demo.alice, 90 new, 4 urgent (counts may be off).\nexact: no (only the oldest 1000 messages were checked)\n\nNUMBER  FROM           SENT     STATE  URGENT  KIND      MESSAGE\n1       acme.demo.bob  10s ago  new    no      task      lunch at noon?\n2       acme.demo.bob  8s ago   new    yes     question  ready?",
         "stream": "stdout",
         "exit": 0,
         "issue": "#955",
@@ -607,11 +607,11 @@
        },
        {
         "case": "Counts are capped and serve is not running, with --detail",
-        "text": "About 1000 messages for acme.demo.alice, about 90 new, about 4 urgent.\nexact: no (only the oldest 1000 messages were checked)\nexact: no (mash serve is not running, so unverified mail is counted)\n\nNUMBER  FROM           SENT     STATE  URGENT  KIND      MESSAGE\n1       acme.demo.bob  10s ago  new    no      task      lunch at noon?\n2       acme.demo.bob  8s ago   new    yes     question  ready?",
+        "text": "1000 messages for acme.demo.alice, 90 new, 4 urgent (counts may be off).\nexact: no (only the oldest 1000 messages were checked)\nexact: no (mash serve is not running, so duplicate mail may be counted as new)\n\nNUMBER  FROM           SENT     STATE  URGENT  KIND      MESSAGE\n1       acme.demo.bob  10s ago  new    no      task      lunch at noon?\n2       acme.demo.bob  8s ago   new    yes     question  ready?",
         "stream": "stdout",
         "exit": 0,
         "issue": "#958",
-        "note": "Both reasons apply: one About line, then one \"exact: no (<reason>)\" line per reason, the capped one first, then the serve one, each under the count line and within 80 columns (#1395). The table shows two rows here; it lists the waiting messages as in \"Messages\" with --detail."
+        "note": "Both reasons apply: one count line, then one \"exact: no (<reason>)\" line per reason, the capped one first, then the serve one, each under the count line and within 80 columns (#1395). The table shows two rows here; it lists the waiting messages as in \"Messages\" with --detail."
        },
        {
         "case": "The class strings",
