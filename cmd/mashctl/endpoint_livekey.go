@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/config"
@@ -28,43 +29,49 @@ const (
 // that a revoked key is live: mashctl v0.6.5 and earlier recorded the time of the write, which can be later than the
 // JWT's iat. unsure is not epSure (and revoked is false) for the directory's key whose record is missing, damaged or
 // incomplete, or is full and may have dropped the renewal's entry. err means the question could not be answered.
-func epRevokedFor(ctx context.Context, adm *admin.Admin, cfg config.Config, env func(string) string, servers int, addr sap.Address, pub string) (revoked bool, unsure epUnsure, err error) {
+//
+// cutoff is the latest revocation of a key that is live although it has one: a credential of the key is good only when
+// it is issued later (enroll.IssuedLater). It is the zero time in every other case.
+func epRevokedFor(ctx context.Context, adm *admin.Admin, cfg config.Config, env func(string) string, servers int, addr sap.Address, pub string) (revoked bool, cutoff time.Time, unsure epUnsure, err error) {
 	if revoked, err = keyRevoked(ctx, cfg, env, servers, pub); err != nil || !revoked {
-		return false, epSure, err
+		return false, time.Time{}, epSure, err
 	}
-	failed := func(err error) (bool, epUnsure, error) {
-		return false, epSure, errors.New(admin.RewordUnavailable(err.Error()))
+	failed := func(err error) (bool, time.Time, epUnsure, error) {
+		return false, time.Time{}, epSure, errors.New(admin.RewordUnavailable(err.Error()))
+	}
+	answer := func(revoked bool, unsure epUnsure) (bool, time.Time, epUnsure, error) {
+		return revoked, time.Time{}, unsure, nil
 	}
 	cur, _, err := adm.UserOf(ctx, addr)
 	switch {
 	case errors.Is(err, admin.ErrNoRecord):
-		return true, epSure, nil
+		return answer(true, epSure)
 	case err != nil:
 		return failed(err)
 	case cur != pub:
-		return true, epSure, nil
+		return answer(true, epSure)
 	}
 	rec, found, err := adm.IssuedByKey(ctx, pub)
 	switch {
 	case err != nil:
 		return failed(err)
 	case !found:
-		return false, epNoRecord, nil
+		return answer(false, epNoRecord)
 	case rec.Address != addr.Flat() || rec.RevokedAt != "":
-		return true, epSure, nil
+		return answer(true, epSure)
 	}
 	times, found, err := adm.IssuedHistoryByKey(ctx, pub)
 	var bad *admin.MalformedIssuedAtError
 	var incomplete *admin.IncompleteHistoryError
 	switch {
 	case errors.As(err, &bad), errors.As(err, &incomplete):
-		return false, epBadRecord, nil
+		return answer(false, epBadRecord)
 	case err != nil:
 		return failed(err)
 	case !found:
-		return false, epNoRecord, nil
+		return answer(false, epNoRecord)
 	case times.Truncated && !times.Covered:
-		return false, epBadRecord, nil
+		return answer(false, epBadRecord)
 	}
 	rev, err := keyRevokedAt(ctx, cfg, env, servers, pub, revReadFull)
 	if err != nil {
@@ -72,13 +79,13 @@ func epRevokedFor(ctx context.Context, adm *admin.Admin, cfg config.Config, env 
 	}
 	switch {
 	case rev.Latest.Unix() >= times.Max.Unix():
-		return true, epSure, nil
+		return answer(true, epSure)
 	case !times.Renewed.IsZero() && times.Renewed.Unix() > rev.Latest.Unix():
-		return false, epSure, nil
+		return false, rev.Latest, epSure, nil
 	case times.Truncated && times.Renewed.IsZero():
-		return false, epNoRenewal, nil
+		return answer(false, epNoRenewal)
 	}
-	return true, epSure, nil
+	return answer(true, epSure)
 }
 
 // epUnsureDetail is the refusal for a key that epRevokedFor is unsure of; what names the key.

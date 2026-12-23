@@ -131,7 +131,7 @@ Creates an endpoint: it signs the endpoint's user key with the account signing k
 
 **The address** is `owner.group.name`: three tokens joined by dots. Other forms, such as `alice/dev/design` or a name alone, are a usage error. A group cannot be changed later: delete the endpoint and create a new one. The old address is never reused. Role, host, labels and the other directory fields are set after the endpoint exists, with `mashctl endpoint set`.
 
-**With no option** the key pair is made on this host and `<config dir>/<address>.creds` is written (mode 0600, never over an existing file). The endpoint can be used on this machine at once. The `mashctl` host holds the key while the command runs. The key is kept in `<creds file>.pending` until the creds file is written.
+**With no option** the key pair is made on this host and `<config dir>/<address>.creds` is written (mode 0600, never over an existing file, with one exception: see **A killed run** below). The endpoint can be used on this machine at once. The `mashctl` host holds the key while the command runs. The key is kept in `<creds file>.pending` until the creds file is written.
 
 **With `--out PATH`** the key pair is made, the user JWT is signed, and nothing is installed on this machine. The command writes a join file at `PATH` for another machine. Take that file to the endpoint's machine and run `mash join` there. The join file holds the seed: move it as you would a creds file.
 
@@ -139,7 +139,7 @@ Creates an endpoint: it signs the endpoint's user key with the account signing k
 
 A key is used at one address, once. A key that was issued before, or revoked, is refused.
 
-**The join file** is JSON, mode 0600, written to a temporary file in the same folder and then renamed. A path that exists is refused. A folder that other users can write in (or its group, unless it is sticky), or that another user owns, or that is a link, gets a warning with the fix and the file is written anyway (this holds for `--out` on every form, and for the `<PATH>.pending` file beside it). The CA file may hold certificates only: only its `CERTIFICATE` blocks are copied, and a file with a private key or any other block in it is refused with `error: FILE must hold only certificates`. It has these fields and no others:
+**The join file** is JSON, mode 0600, written to a temporary file in the same folder and then renamed. A path that exists is refused, except the file of a killed run that is replaced (see **A killed run** below). A folder that other users can write in (or its group, unless it is sticky), or that another user owns, or that is a link, gets a warning with the fix and the file is written anyway (this holds for `--out` on every form, and for the `<PATH>.pending` file beside it). The CA file may hold certificates only: only its `CERTIFICATE` blocks are copied, and a file with a private key or any other block in it is refused with `error: FILE must hold only certificates`. It has these fields and no others:
 
 | Field | Holds |
 | --- | --- |
@@ -182,7 +182,7 @@ error: --public-key needs --out, the join file to write
 hint: mashctl endpoint create --help
 ```
 
-**A killed run.** Run the same command again. The key waits in `<creds file>.pending` (or `<PATH>.pending` with `--out`), so the second run finishes with the same key and removes the file. With `--public-key` the second run signs again and writes the join file. A creds file or inbox left by a run that never completed shows in `mashctl doctor` as an inbox with no endpoint record.
+**A killed run.** Run the same command again. The key waits in `<creds file>.pending` (or `<PATH>.pending` with `--out`), so the second run finishes with the same key and removes the file. When the endpoint was renewed in between, the credential in an output file the first run wrote is cancelled, and the second run replaces that file with a new one. With `--public-key` the second run signs again and writes the join file. A creds file or inbox left by a run that never completed shows in `mashctl doctor` as an inbox with no endpoint record.
 
 ## mashctl endpoint reissue
 
@@ -204,7 +204,7 @@ Before it revokes, `reissue` refuses when the old key's issue record shows a JWT
 
 Two `mashctl` machines must not reissue the same endpoint at the same moment. The command checks the directory key after it writes and reports that another reissue changed the key if so; it cannot stop the race, and the older key stays revoked either way. On one host, a lock on the creds file's `.lock` file keeps two reissues of an address apart; the operating system releases it when the run ends or is killed. The lock works on a local filesystem, not across hosts or on a network filesystem that does not honour `flock`.
 
-**A killed run** is finished by running the same command again. The new key waits in `<creds file>.pending` (or `<PATH>.pending` with `--out`). A reissue that stopped after the new credentials were written, or could not read the directory record back to confirm them, is finished the same way: it keeps the new key, confirms it and removes the `.pending` file, and does not revoke the new key.
+**A killed run** is finished by running the same command again. The new key waits in `<creds file>.pending` (or `<PATH>.pending` with `--out`). A reissue that stopped after the new credentials were written, or could not read the directory record back to confirm them, is finished the same way: it keeps the new key, confirms it and removes the `.pending` file, and does not revoke the new key. A join file whose credential a renewal cancelled in between is replaced with a new one.
 
 ## mashctl endpoint renew
 
@@ -321,6 +321,7 @@ Every failure is `error: WHAT` on standard error and at most one `hint: COMMAND`
 | `the account has a revocation for ... the key has no issue record` | 1 | With no issue record, `mashctl endpoint reissue ADDRESS` gives a new key. For a staged key, remove the `.pending` file first when the hint says so. |
 | `the account has a revocation for ... its issue record is damaged or incomplete` | 1 | No mashctl command replaces the key, and `endpoint reissue` and `endpoint delete` refuse it too. Revoke it by hand in the account JWT (see [Revocation](#revocation)) and create an endpoint with another address. |
 | `the public key is already this endpoint's key` | 1 | reissue: nothing would be rotated. |
+| `this machine's clock is behind the revocation of the key ...` | 1 | The server would refuse a credential signed now, so none is written. Correct this machine's clock, then run the same command again. |
 | `the staged key ... was revoked` | 1 | The key staged in the `.pending` file was revoked: remove the file and run again. |
 | `another reissue of ADDRESS holds the lock` | 1 | The detail names its pid and host when readable. Run again later. A `.lock` directory made by an earlier mash is reported the same way; if no reissue is running, remove it once by hand. |
 | `the creds file ... is not this endpoint's current creds`, `... exists but ...` | 1 | reissue: the creds file here is not this endpoint's. Move it aside, as the hint says. |

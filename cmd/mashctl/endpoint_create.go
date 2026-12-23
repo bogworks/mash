@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nkeys"
@@ -444,13 +445,14 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 	}
 	// credsArePending is true when the output file already holds the staged key: the earlier run may have finished.
 	credsArePending := false
+	var outIat int64 // the issue time of the credential in that file
 	if pendingKey != "" {
 		if _, lerr := os.Lstat(outPath); lerr == nil {
-			have, cerr := epOutUser(outPath, addr, t.join)
+			have, iat, cerr := epOutUser(outPath, addr, t.join)
 			if cerr != nil || have != pendingKey {
 				return refuse(&epRefusal{"creds_exists", fmt.Sprintf("%s already exists", echo.Path(outPath))})
 			}
-			credsArePending = true
+			credsArePending, outIat = true, iat
 		}
 	} else if ref := epPathFree(outPath); ref != nil && t.join {
 		return refuse(ref)
@@ -505,17 +507,20 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 
 	// A supplied key that the account JWT revokes is never signed, whether or not an issue record says so (a JWT
 	// issued after the revocation time would authenticate). This runs in a dry run too.
+	var cutoff time.Time // a credential of the key signed now must be issued later than this (epRevokedFor)
 	if !t.makeKey {
-		if f := epKeyRevokedFail(ctx, adm, cfg, env, servers, addr, pub); f != nil {
+		after, f := epKeyRevokedFail(ctx, adm, cfg, env, servers, addr, pub)
+		if f != nil {
 			if f.code == "revocation_unknown" {
 				return t, epResult{}, lookupFailed(f.err(addr))
 			}
 			return t, epResult{}, f.err(addr)
 		}
+		cutoff = after
 	}
 	// A staged key that the account JWT has revoked can never be used again: refuse, nothing was changed.
 	if pendingKey != "" {
-		revoked, unsure, rerr := epRevokedFor(ctx, adm, cfg, env, servers, addr, pendingKey)
+		revoked, after, unsure, rerr := epRevokedFor(ctx, adm, cfg, env, servers, addr, pendingKey)
 		if rerr != nil {
 			return t, epResult{}, lookupFailed(epErrOf(addr, "revocation_unknown", fmt.Sprintf("cannot tell whether the staged key %s is revoked: %v; nothing was changed", pending, rerr)))
 		}
@@ -526,6 +531,13 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 		if revoked {
 			return t, epResult{}, cliframe.Failf("the staged key %s was revoked", pending).WithHint("rm " + pending)
 		}
+		cutoff = after
+	}
+	// A renewal since the output file was written cancelled its credential: that run is not finished, and the file, which
+	// holds the staged key, is replaced.
+	replaceOut := false
+	if credsArePending && !enroll.IssuedLater(outIat, cutoff) {
+		credsArePending, replaceOut = false, true
 	}
 	// dropPending removes the staged key this run read when the refusal says it can never be used for this address.
 	dropPending := func(r *epRefusal) *epRefusal {
@@ -612,7 +624,8 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 		return t, epResult{}, err
 	}
 
-	deps := enroll.Deps{Keys: keys, Admin: adm, Account: acct, Generation: func(context.Context) (int, error) { return gen, nil }}
+	deps := enroll.Deps{Keys: keys, Admin: adm, Account: acct, IssuedAfter: cutoff,
+		Generation: func(context.Context) (int, error) { return gen, nil }}
 	var seed []byte
 	madePending := false
 	if t.makeKey {
@@ -652,6 +665,10 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 		res, err := enrollCreate(ctx, deps, enroll.Request{Addr: addr, PublicKey: pub, Meta: admin.Meta{Labels: map[string]string{}}})
 		if err != nil {
 			if r, ok := epRefusalOf(err); ok {
+				if r.Code == enroll.CodeClockBehind {
+					// The staged key stays: it may be the only copy of the live key's seed.
+					return t, epResult{}, epErrOf(addr, r.Code, r.Detail).WithWrap().WithHint(t.again)
+				}
 				if madePending {
 					os.Remove(pending) // this call staged the key and the refusal is permanent
 				}
@@ -666,9 +683,9 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 			// The output already holds this key (a run killed before the directory was written): nothing to write.
 			os.Remove(pending)
 		case t.makeKey && t.join:
-			werr = epPublishStagedJoin(t.base, addr, res.JWT, seed, outPath, pending, true)
+			werr = epPublishStagedJoin(t.base, addr, res.JWT, seed, outPath, pending, replaceOut, true)
 		case t.makeKey:
-			werr = epPublishStaged(res.JWT, seed, outPath, pending, false, true)
+			werr = epPublishStaged(res.JWT, seed, outPath, pending, replaceOut, true)
 		default:
 			werr = writeJoinFile(outPath, t.base.withJWT(addr.String(), res.JWT))
 		}
@@ -705,23 +722,28 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 	return t, epResult{}, err
 }
 
-// epOutUser is the user public key of the credentials an earlier run wrote to path: the creds file, or with join the
-// creds in the join file.
-func epOutUser(path string, addr sap.Address, join bool) (string, error) {
-	if !join {
-		return epCredsUser(path, addr)
+// epOutUser is the user public key and the issue time of the credentials an earlier run wrote to path: the creds file,
+// or with join the creds in the join file.
+func epOutUser(path string, addr sap.Address, join bool) (user string, iat int64, err error) {
+	read := os.ReadFile
+	if join {
+		read = readJoinCreds
 	}
-	creds, err := readJoinCreds(path)
+	creds, err := read(path)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	defer clear(creds)
-	return epCredsUserOf(creds, path, addr)
+	uc, err := epCredsClaimsOf(creds, path, addr)
+	if err != nil {
+		return "", 0, err
+	}
+	return uc.Subject, uc.IssuedAt, nil
 }
 
 // epPublishStagedJoin writes the join file for jwtText and seed and then, with removePending, removes the pending file.
-// The join file is never written over an existing file.
-func epPublishStagedJoin(base joinBase, addr sap.Address, jwtText string, seed []byte, path, pending string, removePending bool) error {
+// With replace the file at path is replaced, else it is never written over an existing file.
+func epPublishStagedJoin(base joinBase, addr sap.Address, jwtText string, seed []byte, path, pending string, replace, removePending bool) error {
 	if epAfterEnroll != nil {
 		epAfterEnroll()
 	}
@@ -730,11 +752,34 @@ func epPublishStagedJoin(base joinBase, addr sap.Address, jwtText string, seed [
 		return errors.New("the creds could not be formatted")
 	}
 	defer clear(creds)
-	if err := writeJoinFile(path, base.withCreds(addr.String(), creds)); err != nil {
+	j := base.withCreds(addr.String(), creds)
+	if replace {
+		err = epReplaceJoin(j, path, pending)
+	} else {
+		err = writeJoinFile(path, j)
+	}
+	if err != nil {
 		return err
 	}
 	if removePending {
 		os.Remove(pending)
+	}
+	return nil
+}
+
+// epReplaceJoin replaces the join file at path with j, mode 0600, and syncs the folder, so that the new file is durable
+// before the staged seed goes.
+func epReplaceJoin(j joinFile, path, pending string) error {
+	data, err := j.Encode()
+	if err != nil {
+		return err
+	}
+	defer clear(data)
+	if err := epReplaceCreds(path, data); err != nil {
+		return err
+	}
+	if err := epSyncDir(filepath.Dir(path)); err != nil {
+		return fmt.Errorf("the join file %s was written but the directory could not be synced (%w); the staged key %s was kept", path, err, pending)
 	}
 	return nil
 }
@@ -816,7 +861,7 @@ func epWriteCredsNew(path string, creds []byte) error {
 	return nil
 }
 
-// epReplaceCreds replaces the creds file at path: a 0600 temp file in the same directory, then a rename.
+// epReplaceCreds replaces the creds or join file at path: a 0600 temp file in the same directory, then a rename.
 func epReplaceCreds(path string, creds []byte) error {
 	dir := filepath.Dir(path)
 	if err := epPrepDir(dir); err != nil {
@@ -873,11 +918,12 @@ func epIssuedRefusal(ctx context.Context, adm *admin.Admin, addr sap.Address, pu
 
 // epKeyRevokedFail is nil when the user key pub is not revoked for addr (see epRevokedFor). A revoked key is the
 // refusal key_revoked: a JWT issued for it after the revocation time could authenticate, so it is never signed. A check
-// that cannot be made is the error revocation_unknown.
-func epKeyRevokedFail(ctx context.Context, adm *admin.Admin, cfg config.Config, env func(string) string, servers int, addr sap.Address, pub string) *epFail {
-	revoked, unsure, err := epRevokedFor(ctx, adm, cfg, env, servers, addr, pub)
+// that cannot be made is the error revocation_unknown. cutoff is epRevokedFor's: zero unless the key is live although it
+// has a revocation.
+func epKeyRevokedFail(ctx context.Context, adm *admin.Admin, cfg config.Config, env func(string) string, servers int, addr sap.Address, pub string) (cutoff time.Time, fail *epFail) {
+	revoked, cutoff, unsure, err := epRevokedFor(ctx, adm, cfg, env, servers, addr, pub)
 	if err != nil {
-		return &epFail{code: "revocation_unknown", detail: fmt.Sprintf("cannot tell whether the public key %.8s... is revoked: %v; nothing was changed", pub, err)}
+		return time.Time{}, &epFail{code: "revocation_unknown", detail: fmt.Sprintf("cannot tell whether the public key %.8s... is revoked: %v; nothing was changed", pub, err)}
 	}
 	if unsure != epSure {
 		f := &epFail{refused: true, code: enroll.CodeKeyRevoked, detail: epUnsureDetail(fmt.Sprintf("the public key %.8s...", pub), unsure)}
@@ -885,12 +931,12 @@ func epKeyRevokedFail(ctx context.Context, adm *admin.Admin, cfg config.Config, 
 			f.hint = "mashctl endpoint reissue " + addr.String()
 		}
 		f.noHint = f.hint == ""
-		return f
+		return time.Time{}, f
 	}
 	if revoked {
-		return &epFail{refused: true, code: enroll.CodeKeyRevoked, detail: fmt.Sprintf("the public key %.8s... was revoked; make a new key with: mash key create --out NAME.seed", pub)}
+		return time.Time{}, &epFail{refused: true, code: enroll.CodeKeyRevoked, detail: fmt.Sprintf("the public key %.8s... was revoked; make a new key with: mash key create --out NAME.seed", pub)}
 	}
-	return nil
+	return cutoff, nil
 }
 
 // epCredsUser is the user public key a creds file names, once the file is shown to be usable: it holds a user JWT
@@ -907,27 +953,36 @@ func epCredsUser(path string, addr sap.Address) (string, error) {
 
 // epCredsUserOf is epCredsUser for creds text already read from path.
 func epCredsUserOf(raw []byte, path string, addr sap.Address) (string, error) {
-	tok, err := jwt.ParseDecoratedJWT(raw)
+	uc, err := epCredsClaimsOf(raw, path, addr)
 	if err != nil {
 		return "", err
+	}
+	return uc.Subject, nil
+}
+
+// epCredsClaimsOf is the claims of the user JWT in creds text read from path, once shown usable as epCredsUser says.
+func epCredsClaimsOf(raw []byte, path string, addr sap.Address) (*jwt.UserClaims, error) {
+	tok, err := jwt.ParseDecoratedJWT(raw)
+	if err != nil {
+		return nil, err
 	}
 	uc, err := jwt.DecodeUserClaims(tok)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	if uc.Name != addr.String() {
-		return "", fmt.Errorf("the JWT in %s is for %q, not %s", echo.Path(path), uc.Name, addr)
+		return nil, fmt.Errorf("the JWT in %s is for %q, not %s", echo.Path(path), uc.Name, addr)
 	}
 	kp, err := jwt.ParseDecoratedUserNKey(raw)
 	if err != nil {
-		return "", fmt.Errorf("%s holds no usable seed: %w", path, err)
+		return nil, fmt.Errorf("%s holds no usable seed: %w", path, err)
 	}
 	defer kp.Wipe()
 	pub, err := kp.PublicKey()
 	if err != nil || pub != uc.Subject {
-		return "", fmt.Errorf("the seed in %s is not the key of its JWT", path)
+		return nil, fmt.Errorf("the seed in %s is not the key of its JWT", path)
 	}
-	return uc.Subject, nil
+	return uc, nil
 }
 
 // enrollCreate and enrollReissue are the library calls the commands make. Tests replace them to inject a failure

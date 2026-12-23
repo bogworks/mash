@@ -274,7 +274,7 @@ func TestEndpointRevokedKeyWithFullCoveredHistory(t *testing.T) {
 	check := func(rev time.Time, want bool, wantUnsure epUnsure) {
 		t.Helper()
 		fakeKeyRevokedAt(t, pub, rev)
-		if revoked, unsure, err := epRevokedFor(context.Background(), h.adminOf(), cfg, env, 0, a, pub); err != nil || revoked != want || unsure != wantUnsure {
+		if revoked, _, unsure, err := epRevokedFor(context.Background(), h.adminOf(), cfg, env, 0, a, pub); err != nil || revoked != want || unsure != wantUnsure {
 			t.Errorf("%v: %v %v %v", rev.Sub(at), revoked, unsure, err)
 		}
 	}
@@ -360,7 +360,7 @@ func TestEndpointRevokedKeyAtTheIatOfASlowEnrollment(t *testing.T) {
 	check := func(rev time.Time, want bool) {
 		t.Helper()
 		fakeKeyRevokedAt(t, pub, rev)
-		if revoked, unsure, err := epRevokedFor(context.Background(), h.adminOf(), cfg, env, 0, a, pub); err != nil || revoked != want || unsure != epSure {
+		if revoked, _, unsure, err := epRevokedFor(context.Background(), h.adminOf(), cfg, env, 0, a, pub); err != nil || revoked != want || unsure != epSure {
 			t.Errorf("%v: %v %v %v", rev.Sub(at), revoked, unsure, err)
 		}
 	}
@@ -461,7 +461,7 @@ func TestEndpointRevokedKeyComparedWithTheRenewal(t *testing.T) {
 				want bool
 			}{{-time.Second, false}, {0, true}, {5 * time.Second, true}, {10 * time.Second, true}} {
 				fakeKeyRevokedAt(t, pub, at.Add(c.rev))
-				if revoked, unsure, err := epRevokedFor(context.Background(), h.adminOf(), cfg, env, 0, a, pub); err != nil || revoked != c.want || unsure != epSure {
+				if revoked, _, unsure, err := epRevokedFor(context.Background(), h.adminOf(), cfg, env, 0, a, pub); err != nil || revoked != c.want || unsure != epSure {
 					t.Errorf("%v: %v %v %v", c.rev, revoked, unsure, err)
 				}
 			}
@@ -679,7 +679,7 @@ func TestEndpointRevokedKeyReadFailures(t *testing.T) {
 
 	cancelled, cancel := context.WithCancel(context.Background())
 	cancel()
-	if revoked, unsure, err := epRevokedFor(cancelled, h.adminOf(), cfg, env, 0, a, pub); err == nil || revoked || unsure != epSure {
+	if revoked, _, unsure, err := epRevokedFor(cancelled, h.adminOf(), cfg, env, 0, a, pub); err == nil || revoked || unsure != epSure {
 		t.Errorf("directory read: %v %v %v", revoked, unsure, err)
 	}
 

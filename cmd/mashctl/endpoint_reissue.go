@@ -138,13 +138,16 @@ func epReissue(in *epInput, env func(string) string, lookup config.Lookup, stder
 		return failed(f)
 	}
 
-	resume := false // --public-key names the directory's key and a matching rotation marker is there
+	resume := false      // --public-key names the directory's key and a matching rotation marker is there
+	var cutoff time.Time // of the supplied key (epRevokedFor)
 	if !t.makeKey {
 		// The supplied key is never signed (or re-signed, in the resume and restore cases of epKeyUnchanged, where it
 		// is the directory's current key) while the account JWT revokes it. A refusal here leaves any marker as it is.
-		if f := epKeyRevokedFail(ctx, adm, cfg, env, servers, addr, pub); f != nil {
+		after, f := epKeyRevokedFail(ctx, adm, cfg, env, servers, addr, pub)
+		if f != nil {
 			return failed(f)
 		}
+		cutoff = after
 		ref, res, err := epKeyUnchanged(ctx, adm, addr, pub, outPath)
 		if err != nil {
 			return t, epResult{}, epErrOf(addr, "server", admin.RewordUnavailable(err.Error()))
@@ -170,7 +173,7 @@ func epReissue(in *epInput, env func(string) string, lookup config.Lookup, stder
 	if err := checkServerSet(ctx, cfg, env, servers); err != nil {
 		return t, epResult{}, cliframe.Failf("%v", err).WithHint("mashctl doctor")
 	}
-	userPub, acked, f := run.reissue(addr, t.makeKey, pub, outPath, resume)
+	userPub, acked, f := run.reissue(addr, t.makeKey, pub, outPath, resume, cutoff)
 	if f != nil {
 		return failed(f)
 	}
@@ -336,8 +339,9 @@ func (r epRun) preflight(addr sap.Address) *epFail {
 }
 
 // reissue gives addr a new key and writes the result: with makeKey the key is made on this host and replaces the creds
-// file at outPath, else pub is signed and the JWT is written new to outPath. It returns the new user public key.
-func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resume bool) (string, int, *epFail) {
+// file at outPath, else pub is signed and the JWT is written new to outPath. cutoff is epRevokedFor's for a supplied pub;
+// that of a staged key is read here. It returns the new user public key.
+func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resume bool, cutoff time.Time) (string, int, *epFail) {
 	var seed []byte
 	pending := outPath + ".pending"
 	// One reissue at a time per endpoint, in every key mode: enroll.Reissue and the write of the output file are one
@@ -368,13 +372,14 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 	}
 	rotating := true // the directory key will be revoked: false for a resume, which only writes the output
 	written := false // the join file already holds the staged key: an earlier run wrote it and was stopped
+	replace := false // it holds the staged key with a credential that a renewal cancelled since: it is written again
 	if makeKey {
 		// The creds file is checked under the lock, before anything is staged or revoked: a file that is not this
 		// endpoint's current creds is never overwritten.
 		stagedPub := epStagedPub(pending)
 		if stagedPub != "" {
 			// A staged key that the account JWT has revoked can never be used: refuse before anything changes.
-			revoked, unsure, rerr := epRevokedFor(r.ctx, r.adm, r.cfg, r.env, r.servers, addr, stagedPub)
+			revoked, after, unsure, rerr := epRevokedFor(r.ctx, r.adm, r.cfg, r.env, r.servers, addr, stagedPub)
 			if rerr != nil {
 				return "", 0, &epFail{code: "revocation_unknown", detail: fmt.Sprintf("cannot tell whether the staged key %s is revoked: %v; nothing was changed", pending, rerr)}
 			}
@@ -385,17 +390,19 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 			if revoked {
 				return "", 0, &epFail{refused: true, code: "staged_key_revoked", detail: fmt.Sprintf("the staged key %s was revoked", pending), hint: "rm " + pending}
 			}
+			cutoff = after
 		}
 		staged := stagedPub != "" && stagedPub == old
 		if r.join {
 			// Nothing is installed here: the join file is the output, and only the staged key of a killed run may
 			// have written it already.
 			if _, serr := os.Lstat(outPath); serr == nil {
-				have, herr := epOutUser(outPath, addr, true)
+				have, iat, herr := epOutUser(outPath, addr, true)
 				if herr != nil || !staged || have != stagedPub {
 					return "", 0, &epFail{refused: true, code: "file_exists", detail: fmt.Sprintf("%s already exists", echo.Path(outPath))}
 				}
-				written = true
+				written = enroll.IssuedLater(iat, cutoff)
+				replace = !written
 			}
 		} else if f := epCheckCreds(outPath, addr, old, dirAcct, staged); f != nil {
 			return "", 0, f
@@ -448,7 +455,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		}
 	}
 	acked := 0
-	deps := enroll.Deps{Keys: r.keys, Admin: r.adm, Account: r.acct, Generation: func(context.Context) (int, error) { return 0, nil }, // none in force: see policyStop
+	deps := enroll.Deps{Keys: r.keys, Admin: r.adm, Account: r.acct, IssuedAfter: cutoff, Generation: func(context.Context) (int, error) { return 0, nil }, // none in force: see policyStop
 		Revoke: func(ctx context.Context, u string) error {
 			if epBeforeRevokeCheck != nil {
 				epBeforeRevokeCheck()
@@ -482,6 +489,10 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 			return "", 0, &epFail{refused: true, code: "future_issued", detail: fi.err.Error()}
 		}
 		if ref, ok := epRefusalOf(err); ok {
+			if ref.Code == enroll.CodeClockBehind {
+				// The staged key may be the only copy of the live key's seed, and a resumed run needs its marker: both stay.
+				return "", 0, &epFail{refused: true, code: ref.Code, detail: ref.Detail, wrap: true, hint: r.again}
+			}
 			if makeKey {
 				os.Remove(pending) // a refusal changed nothing: the staged key is not needed
 			} else if !resume {
@@ -496,7 +507,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 	case makeKey && written:
 		// The join file already holds this key: nothing to write.
 	case makeKey && r.join:
-		werr = epPublishStagedJoin(r.base, addr, res.JWT, seed, outPath, pending, false)
+		werr = epPublishStagedJoin(r.base, addr, res.JWT, seed, outPath, pending, replace, false)
 	case makeKey:
 		werr = epPublishStaged(res.JWT, seed, outPath, pending, true, false)
 	default:
