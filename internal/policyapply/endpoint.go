@@ -194,7 +194,8 @@ type RevokeUserInput struct {
 	Limits []listset.ServerLimits
 	// Servers is the declared server count (0 none given).
 	Servers int
-	// BeforePush and BeforeCompare are as in WriteEndpointInput.
+	// CheckBase, BeforePush and BeforeCompare are as in WriteEndpointInput.
+	CheckBase     func(base string) error
 	BeforePush    func(tok string) error
 	BeforeCompare func(ctx context.Context) error
 }
@@ -205,6 +206,12 @@ type RevokeUserInput struct {
 // every server.
 func RevokeEndpointUser(ctx context.Context, in RevokeUserInput) (EndpointWritten, error) {
 	tok, done, err := in.Issuer.RevokeUser(ctx, in.Sender, in.User, in.At)
+	// Checked as in WriteEndpoint, also when RevokeUser refused the record it read.
+	if base := in.Issuer.SignedFrom(); in.CheckBase != nil && (err == nil || base != "") {
+		if cerr := in.CheckBase(base); cerr != nil {
+			return EndpointWritten{}, cerr
+		}
+	}
 	if err != nil {
 		return EndpointWritten{}, err
 	}

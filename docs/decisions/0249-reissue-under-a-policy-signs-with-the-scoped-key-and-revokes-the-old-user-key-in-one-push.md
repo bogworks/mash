@@ -34,7 +34,9 @@ Chosen option: the first.
 
 * `Issuer.RevokeUser` takes the record the servers agree on and adds the revocation of the old user key. Nothing else changes: the
   scoped key stays, no template changes, no other revocation is touched. It refuses an account that does not carry the endpoint's
-  scoped key, and a key of the same role that is not the one mash made.
+  scoped key, or carries it under another role or with no scope. Another tool's key is carried unchanged, whatever its role (ADR 0204).
+* The record written becomes the one in force, so the reissue refuses, as create and delete do, a record from which another tool
+  removed or changed an endpoint's scoped key, or removed a revocation mash made. It names what is missing and pushes nothing.
 * The push is compared, size-checked, written to every server and proved on every server, as for create and delete. The record in
   force is then replaced at the same generation, with the same list set and policy file and the pushed token as its JWT.
 * The engine takes the ledger lock and runs the reissue inside it. It refuses an endpoint that is not in the list set in force, or

@@ -11,6 +11,7 @@ import (
 
 	"github.com/bogworks/mash/internal/listset"
 	"github.com/bogworks/mash/internal/policyapply"
+	"github.com/bogworks/mash/internal/store"
 )
 
 // fakeUserRevoker answers RevokeUser with done (the account already revokes the key, tok is the record the servers agree
@@ -52,7 +53,7 @@ func newReissueWorld(t *testing.T, endpoints []string, servers ...string) *reiss
 	rev := &fakeUserRevoker{tok: w.accountToken(t, 1), from: w.agreed}
 	rw := &reissueWorld{createWorld: w, rev: rev}
 	rw.rd = reissueDeps{Ledger: w.d.Ledger, Keys: w.keys, Revoker: rev, Cluster: w.cl, Owner: w.d.Owner, Account: w.d.Account,
-		Trust: w.d.Trust, Limits: w.d.Limits, Servers: w.d.Servers, URLs: w.d.URLs}
+		Trust: w.d.Trust, Limits: w.d.Limits, Servers: w.d.Servers, URLs: w.d.URLs, Issued: w.issued}
 	return rw
 }
 
@@ -326,5 +327,61 @@ func TestReissueEndpointRunError(t *testing.T) {
 	}
 	if w.rev.calls != 0 || w.cl.pushes != 0 || w.ledger.replaced != 0 || w.ledger.locked {
 		t.Errorf("revokes %d, pushes %d, replacements %d, locked %v", w.rev.calls, w.cl.pushes, w.ledger.replaced, w.ledger.locked)
+	}
+}
+
+// A reissue makes the record it writes the new baseline, so it refuses, as a create and a delete do, a record that lost
+// an endpoint's scoped key or a revocation mash made, on a rerun too.
+func TestReissueEndpointRefusesARecordThatLostWhatMashPutThere(t *testing.T) {
+	const target = "acme.dev.c"
+	lostRevocation := func(t *testing.T, w *reissueWorld) {
+		u, _ := nkeys.CreateUser()
+		up, _ := u.PublicKey()
+		w.issued.recs = []store.Issued{{PublicKey: up, RevokedAt: "2026-01-01T00:00:00Z"}}
+	}
+	for _, tc := range []struct {
+		name string
+		held []string // the endpoints whose scoped keys the servers' record has
+		done bool     // a rerun: that record already revokes the old key
+		lose func(t *testing.T, w *reissueWorld)
+		want string // "" when the reissue goes on
+	}{
+		{"nothing lost", threeEndpoints, false, nil, ""},
+		{"nothing lost, on a rerun", threeEndpoints, true, nil, ""},
+		{"another endpoint's key", []string{"acme.dev.a", target}, false, nil, "acme.ops.b: its scoped key is missing"},
+		{"another endpoint's key, on a rerun", []string{"acme.dev.a", target}, true, nil, "acme.ops.b: its scoped key is missing"},
+		{"the target's key", []string{"acme.dev.a", "acme.ops.b"}, false, nil, "acme.dev.c: its scoped key is missing"},
+		{"a revocation", threeEndpoints, false, lostRevocation, "the revocation is gone or dated earlier"},
+		{"a revocation, on a rerun", threeEndpoints, true, lostRevocation, "the revocation is gone or dated earlier"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newReissueWorld(t, threeEndpoints, "s1", "s2")
+			w.commit(w.keyedToken(t, threeEndpoints...))
+			w.rd.Ledger = w.ledger
+			have := w.keyedToken(t, tc.held...)
+			w.cl = newFakeCluster(have, "s1", "s2")
+			w.rd.Cluster = w.cl
+			w.rev.from, w.rev.done = have, tc.done
+			if tc.done {
+				w.rev.tok = have
+			}
+			if tc.lose != nil {
+				tc.lose(t, w)
+			}
+			_, err := reissueEndpoint(context.Background(), w.rd, target, w.rec.Generation, reissueOnce("UUSER"))
+			if tc.want == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			var re *CreateRecordError
+			if !errors.As(err, &re) || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v", err)
+			}
+			if w.cl.pushes != 0 || w.ledger.replaced != 0 {
+				t.Errorf("pushes %d, replacements %d", w.cl.pushes, w.ledger.replaced)
+			}
+		})
 	}
 }

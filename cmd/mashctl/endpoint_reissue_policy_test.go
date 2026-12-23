@@ -369,6 +369,10 @@ func TestReissueUnderPolicyRefusalsLeaveNothingStaged(t *testing.T) {
 			"not applied: o.g.ref: the policy file in force is not kept; nothing was changed"},
 		{"size", func(f *fakeReissueEngine) { f.writeErr = policyapply.ErrValueTooLarge },
 			"not applied: o.g.ref: the policy record would be too large to store;"},
+		{"record lost what mash put there", func(f *fakeReissueEngine) {
+			f.writeErr = &engine.CreateRecordError{Differs: []string{"o.g.other: its scoped key is missing"}}
+		}, "not applied: o.g.ref\n  the servers' account record is not as mash left it\n  nothing was changed\n  o.g.other: its scoped key is missing\n" +
+			"hint: undo that change with the tool that made it, check with\n  mashctl policy show, then run again:\n  mashctl endpoint reissue o.g.ref"},
 	}
 	for _, mode := range []string{"public key", "made here"} {
 		for _, c := range cases {
@@ -543,7 +547,7 @@ func TestReissueUnderPolicyWriteFailuresBeforeAndAfterThePush(t *testing.T) {
 		kept bool
 	}{
 		{"servers disagree", errors.New("the servers hold different records: the key is not proved on every server, so nothing is written"), false},
-		{"another key", errors.New("the account carries another key for endpoint o.g.x, which is not this endpoint's: it is left as it is"), false},
+		{"key under another scope", errors.New("the account carries the key of endpoint o.g.x under another role or with no scope: nothing was signed"), false},
 		{"push failed", &engine.PushError{Err: errors.New("push: connection reset")}, true},
 	}
 	for _, c := range cases {
