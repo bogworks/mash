@@ -19,6 +19,7 @@ import (
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/apply"
@@ -54,6 +55,11 @@ func newAgainWorld(t *testing.T) againWorld {
 	revokeUsers = revokeUserKeys
 	t.Cleanup(func() { revokeUsers = prev })
 	return againWorld{confWorld: w, cfg: cfg, env: env}
+}
+
+// signed is a bucket whose entries mashctl signs, for writing one as mashctl does.
+func (w *confWorld) signed(bucket string) (jetstream.KeyValue, error) {
+	return testenv.SignedBy(w.ctx, w.js, bucket, keysAccountKey(w.t, w.a.src.ks))
 }
 
 func againAddr(t *testing.T, s string) sap.Address {
@@ -894,7 +900,7 @@ func (w againWorld) damage(key string) {
 // put writes the issue record entry of key as it is.
 func (w againWorld) put(key string, raw []byte) {
 	w.t.Helper()
-	kv, err := testenv.Signed(w.ctx, w.js, store.IssuedBucket)
+	kv, err := w.signed(store.IssuedBucket)
 	if err != nil {
 		w.t.Fatal(err)
 	}
@@ -906,7 +912,7 @@ func (w againWorld) put(key string, raw []byte) {
 // issuedRevisions is the latest revision of every entry of the issue record.
 func (w againWorld) issuedRevisions() map[string]uint64 {
 	w.t.Helper()
-	kv, err := testenv.Signed(w.ctx, w.js, store.IssuedBucket)
+	kv, err := w.signed(store.IssuedBucket)
 	if err != nil {
 		w.t.Fatal(err)
 	}
@@ -1048,7 +1054,7 @@ func TestDoctorRevokedKeyNamesTheAddressAndHint(t *testing.T) {
 // stopDelete leaves alice as a delete does that was stopped after it wrote the retirement marker.
 func (w againWorld) stopDelete() {
 	w.t.Helper()
-	kv, err := testenv.Signed(w.ctx, w.js, store.RetiredBucket)
+	kv, err := w.signed(store.RetiredBucket)
 	if err != nil {
 		w.t.Fatal(err)
 	}

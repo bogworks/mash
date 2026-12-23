@@ -22,6 +22,7 @@ import (
 	"github.com/bogworks/mash/internal/ctl"
 	"github.com/bogworks/mash/internal/ctlkeys"
 	"github.com/bogworks/mash/internal/sap"
+	"github.com/bogworks/mash/internal/store"
 )
 
 // credsFileFor is where the endpoint's creds live: an existing owner.group.instance.creds in the config directories.
@@ -344,6 +345,9 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 					return retireResult{}, notCancelled(err, revokeErr)
 				}
 				return retireResult{}, fail("%v: nothing was changed", err)
+			}
+			if admin.IsPartial(err) && errors.Is(err, admin.ErrRetiredFull) {
+				return retireResult{}, cliframe.Failf("%s is partly deleted: its key is cancelled, but the retired names are full; raise the max bytes of KV_%s and delete it again", name, store.RetiredBucket).WithWrapAt(68).WithHint(opts.again)
 			}
 			if admin.IsPartial(err) {
 				cause, _ := admin.PartialCause(err)

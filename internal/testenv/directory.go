@@ -10,6 +10,7 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/store"
 	"github.com/bogworks/mash/internal/storedmsg"
 )
@@ -29,17 +30,22 @@ func Signed(ctx context.Context, js jetstream.JetStream, bucket string) (jetstre
 	if !ok {
 		return nil, errors.New("testenv: no test server at " + js.Conn().ConnectedUrl())
 	}
+	return SignedBy(ctx, js, bucket, e.(*Env).AccountKey())
+}
+
+// SignedBy is Signed for a server that is no Env: key is its account's.
+func SignedBy(ctx context.Context, js jetstream.JetStream, bucket string, key admin.AccountKey) (jetstream.KeyValue, error) {
 	kv, err := js.KeyValue(ctx, bucket)
 	if err != nil {
 		return nil, err
 	}
-	return signedKV{kv, js, e.(*Env), bucket}, nil
+	return signedKV{kv, js, key, bucket}, nil
 }
 
 type signedKV struct {
 	jetstream.KeyValue
 	js     jetstream.JetStream
-	e      *Env
+	key    admin.AccountKey
 	bucket string
 }
 
@@ -64,7 +70,7 @@ func (k signedKV) Put(ctx context.Context, key string, val []byte) (uint64, erro
 }
 
 func (k signedKV) Update(ctx context.Context, key string, val []byte, rev uint64) (uint64, error) {
-	kp, err := k.e.AccountKey().Open()
+	kp, err := k.key.Open()
 	if err != nil {
 		return 0, err
 	}

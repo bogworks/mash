@@ -82,6 +82,9 @@ type AuditSnapshot struct {
 	Leases     []AuditLease  // every lease key except the admin locks, sorted by key
 	Retired    AuditRetired  // the retired-name bucket
 
+	IssuedBytes    uint64 // bytes the issue record's stream stores; 0 when there is none
+	IssuedMaxBytes int64  // its configured cap; 0 when it reports none
+
 	LeaseRollup bool   // the lease bucket exists and its stream still allows rollup writes (it has not been hardened)
 	LeaseError  string // the lease bucket exists and its stream configuration could not be read; empty otherwise
 }
@@ -151,6 +154,13 @@ func (a *Admin) Audit(ctx context.Context) (AuditSnapshot, error) {
 
 	if snap.Retired, err = a.auditRetired(ctx); err != nil {
 		return snap, err
+	}
+	switch s, err := a.js.Stream(ctx, store.IssuedStreamName); {
+	case err == nil:
+		i := s.CachedInfo()
+		snap.IssuedBytes, snap.IssuedMaxBytes = i.State.Bytes, max(i.Config.MaxBytes, 0)
+	case !errors.Is(err, jetstream.ErrStreamNotFound):
+		return snap, fmt.Errorf("mash: stream %s: %w", store.IssuedStreamName, err)
 	}
 
 	names := a.js.StreamNames(ctx)

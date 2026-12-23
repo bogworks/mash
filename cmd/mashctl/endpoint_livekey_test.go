@@ -868,7 +868,7 @@ func TestEndpointDamagedRecordKeyIsRevokedByHand(t *testing.T) {
 	}
 	t.Cleanup(open.Close)
 
-	kv, err := testenv.Signed(w.ctx, w.js, store.IssuedBucket)
+	kv, err := w.signed(store.IssuedBucket)
 	if err != nil {
 		t.Fatal(err)
 	}
