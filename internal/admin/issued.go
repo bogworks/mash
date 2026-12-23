@@ -100,11 +100,16 @@ func (a *Admin) issuedFull(ctx context.Context, kept int) (bool, error) {
 	if kept < store.IssuedMinHistory {
 		return false, nil
 	}
+	limit, err := a.issuedLimit(ctx)
+	return err == nil && kept >= limit, err
+}
+
+func (a *Admin) issuedLimit(ctx context.Context) (int, error) {
 	s, err := a.js.Stream(ctx, store.IssuedStreamName)
 	if err != nil {
-		return false, fmt.Errorf("mash: issue record bucket status: %w", err)
+		return 0, fmt.Errorf("mash: issue record bucket status: %w", err)
 	}
-	return int64(kept) >= s.CachedInfo().Config.MaxMsgsPerSubject, nil
+	return int(s.CachedInfo().Config.MaxMsgsPerSubject), nil
 }
 
 func (a *Admin) recordIssued(ctx context.Context, r store.Issued, checked, given bool) error {
@@ -338,8 +343,15 @@ func (a *Admin) IssuedUnsigned(ctx context.Context) (recs []store.Issued, unsign
 	return recs, len(keys), present, err
 }
 
+// UnsignedKey is a key of the issue record that has entries and none the administrator signed. Full: there are as many as
+// the record keeps, so signed ones may have been pushed out.
+type UnsignedKey struct {
+	Key  string
+	Full bool
+}
+
 // IssuedUnsignedKeys is Issued with the keys that have entries and none the administrator signed.
-func (a *Admin) IssuedUnsignedKeys(ctx context.Context) (recs []store.Issued, unsigned []string, present bool, err error) {
+func (a *Admin) IssuedUnsignedKeys(ctx context.Context) (recs []store.Issued, unsigned []UnsignedKey, present bool, err error) {
 	recs, unsigned, present, damaged, err := a.issuedAll(ctx)
 	if err == nil && len(damaged) > 0 {
 		return nil, nil, true, damaged[0]
@@ -357,7 +369,7 @@ func (a *Admin) IssuedReadable(ctx context.Context) (recs []store.Issued, presen
 
 // issuedAll reads the newest message of every key in one stream, so the number of requests does not grow with the number
 // of keys. Only a key whose newest message is not signed is read again, by itself, for its newest signed one.
-func (a *Admin) issuedAll(ctx context.Context) (recs []store.Issued, unsigned []string, present bool, damaged []error, err error) {
+func (a *Admin) issuedAll(ctx context.Context) (recs []store.Issued, unsigned []UnsignedKey, present bool, damaged []error, err error) {
 	if _, err := a.js.KeyValue(ctx, store.IssuedBucket); errors.Is(err, jetstream.ErrBucketNotFound) {
 		return nil, nil, false, nil, nil
 	} else if err != nil {
@@ -374,10 +386,15 @@ func (a *Admin) issuedAll(ctx context.Context) (recs []store.Issued, unsigned []
 			again = append(again, e.Key)
 		}
 	}
-	signed, errs := readEach(ctx, again, func(ctx context.Context, k string) (storedmsg.StoredEntry, error) {
-		e, _, _, err := a.newestSigned(ctx, k)
-		return e, err
+	type newest struct {
+		storedmsg.StoredEntry
+		kept int
+	}
+	signed, errs := readEach(ctx, again, func(ctx context.Context, k string) (newest, error) {
+		e, _, kept, err := a.newestSigned(ctx, k)
+		return newest{e, kept}, err
 	})
+	limit := 0
 	recs = make([]store.Issued, 0, len(entries))
 	n := 0
 	for _, e := range entries {
@@ -385,10 +402,16 @@ func (a *Admin) issuedAll(ctx context.Context) (recs []store.Issued, unsigned []
 			if errs[n] != nil {
 				return nil, nil, true, nil, errs[n]
 			}
-			e = signed[n]
+			key, kept := e.Key, signed[n].kept
+			e = signed[n].StoredEntry
 			n++
 			if e.Err != nil {
-				unsigned = append(unsigned, e.Key)
+				if kept >= store.IssuedMinHistory && limit == 0 { // asked once
+					if limit, err = a.issuedLimit(ctx); err != nil {
+						return nil, nil, true, nil, err
+					}
+				}
+				unsigned = append(unsigned, UnsignedKey{key, limit > 0 && kept >= limit})
 				continue
 			}
 		}
