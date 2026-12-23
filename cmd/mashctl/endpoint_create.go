@@ -558,12 +558,14 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 	}
 
 	// Under a policy the revocation lookups below need the operator key too: when one fails and that key is what is
-	// missing, the refusal that says what to do about it is given instead (REQ-010).
-	lookupFailed := func(other error) error {
+	// missing, the refusal that says what to do about it is given instead (REQ-010). The repair of a refused operator
+	// key (cause) is added only under a policy too: with none in force the output stays as it was (ADR 0214).
+	lookupFailed := func(cause, other error) error {
 		if gen, gerr := policyGenerationInForce(ctx, cfg, env, adm); gerr == nil && gen > 0 {
 			if err := policyCreateStop(cfg, env, keys); err != nil {
 				return err
 			}
+			return markIssuerStop(cause, other)
 		}
 		return other
 	}
@@ -575,7 +577,7 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 		after, f := epKeyRevokedFail(ctx, adm, cfg, env, servers, addr, pub)
 		if f != nil {
 			if f.code == "revocation_unknown" {
-				return t, epResult{}, markIssuerStop(f.cause, lookupFailed(f.err(addr)))
+				return t, epResult{}, lookupFailed(f.cause, f.err(addr))
 			}
 			return t, epResult{}, f.err(addr)
 		}
@@ -585,7 +587,7 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 	if pendingKey != "" {
 		revoked, after, unsure, rerr := epRevokedFor(ctx, adm, cfg, env, servers, addr, pendingKey)
 		if rerr != nil {
-			return t, epResult{}, markIssuerStop(rerr, lookupFailed(epErrOf(addr, "revocation_unknown", fmt.Sprintf("cannot tell whether the staged key %s is revoked: %v; nothing was changed", pending, rerr))))
+			return t, epResult{}, lookupFailed(rerr, epErrOf(addr, "revocation_unknown", fmt.Sprintf("cannot tell whether the staged key %s is revoked: %v; nothing was changed", pending, rerr)))
 		}
 		if unsure != epSure {
 			detail, hint := epStagedUnsure(cfg, addr, pending, unsure)

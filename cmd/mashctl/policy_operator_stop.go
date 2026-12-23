@@ -128,7 +128,7 @@ func rejectedRepair(keyFile string) string {
 // arguments, and the global flags the person gave follow. A value that must not be shown is a placeholder.
 func runAgain(g cliframe.Global, jsonOut bool, words ...string) []string {
 	add := func(flag, value, placeholder string) {
-		words = append(words, flag+" "+againWord(value, placeholder))
+		words = append(words, flagWord(flag, value, placeholder))
 	}
 	if g.Set["--config-dir"] {
 		add("--config-dir", g.ConfigDir, "PATH")
@@ -160,9 +160,19 @@ func runAgain(g cliframe.Global, jsonOut bool, words ...string) []string {
 	return words
 }
 
+// flagWord is flag and its value as one unit of the command. A value that begins with a dash is joined with "=": the
+// parser takes it in no other form.
+func flagWord(flag, value, placeholder string) string {
+	sep := " "
+	if strings.HasPrefix(value, "-") {
+		sep = "="
+	}
+	return flag + sep + againWord(value, placeholder)
+}
+
 // againWord is value as one word of a shell command, or placeholder when it is empty or must not be shown.
 func againWord(value, placeholder string) string {
-	v := config.Clean(value)
+	v := config.Escape(value) // not cut: the command is run again as printed
 	if v == "" || echo.Path(v) != v {
 		return placeholder
 	}
@@ -217,7 +227,7 @@ func reportIssuerStop(err error, in *epInput, g cliframe.Global, cfg config.Conf
 	words := []string{"mashctl endpoint create", in.addr.String()}
 	for _, f := range []string{"--out", "--public-key"} {
 		if v := in.values[f]; v != "" {
-			words = append(words, f+" "+againWord(v, "PATH"))
+			words = append(words, flagWord(f, v, "PATH"))
 		}
 	}
 	if in.flags["--dry-run"] {

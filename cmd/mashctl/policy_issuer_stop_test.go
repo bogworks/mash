@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/bogworks/mash/internal/apply"
 	"github.com/bogworks/mash/internal/cliframe"
+	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/policy/engine"
 	"github.com/bogworks/mash/internal/policyapply"
 )
@@ -227,5 +229,88 @@ func TestCreateAfterAPushHasNoIssuerRepair(t *testing.T) {
 	_, errb, code := s.run("endpoint", "create", testenvOwnerAddr("dev", "mb"))
 	if code != 1 || strings.Contains(errb, "operator.nk") {
 		t.Errorf("exit %d:\n%s", code, errb)
+	}
+}
+
+// With no policy in force the repair is not added: the output is what it was without one (ADR 0214).
+func TestCreateIssuerRefusalWithNoPolicyHasNoRepair(t *testing.T) {
+	for _, staged := range []bool{false, true} {
+		t.Run(map[bool]string{false: "public key", true: "staged key"}[staged], func(t *testing.T) {
+			rawErr(t)
+			s := newShowEnv(t, true)
+			useFakeCreate(t, s)
+			refusal := issuerErr(t)
+			fakeKeyRevoked(t, func(string) (bool, error) { return false, refusal })
+			out := t.TempDir()
+			join := filepath.Join(out, "k.join")
+			args := []string{"endpoint", "create", testenvOwnerAddr("dev", "np"), "--out", join}
+			want := "cannot tell whether the staged key"
+			if staged {
+				if _, _, _, err := epStageKey(join + ".pending"); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				_, file, _ := epKey(t, out, "k")
+				args = append(args, "--public-key", file, "--dry-run")
+				want = "cannot tell whether the public key"
+			}
+			so, errb, code := s.run(args...)
+			if code != 1 || !strings.Contains(flat80(errb), want) {
+				t.Fatalf("exit %d:\n%s", code, errb)
+			}
+			js, _, _ := s.run(append(args, "--json")...)
+			if all := so + errb + js; strings.Contains(all, "operator.nk") || strings.Contains(all, "replace the key") {
+				t.Errorf("a repair hint with no policy in force:\n%s\n%s", errb, js)
+			}
+		})
+	}
+}
+
+// A path longer than a message is cut at stays whole in the command to run again, and a user in it is still not shown.
+func TestRunAgainKeepsALongPath(t *testing.T) {
+	long := "/c/" + strings.Repeat("d", 2*config.CleanMax)
+	g := cliframe.Global{ConfigDir: long, Creds: long + "/tls://bob:hunter2@nats2:4222",
+		Set: map[string]bool{"--config-dir": true, "--creds": true}}
+	got := runAgain(g, false, "mashctl policy apply")
+	want := []string{"mashctl policy apply", "--config-dir " + long, "--creds PATH"}
+	if !slices.Equal(got, want) {
+		t.Errorf("got %q", got)
+	}
+}
+
+// A value that begins with a dash is taken only as --flag=value, and is given back in that form.
+func TestRunAgainKeepsADashValueJoined(t *testing.T) {
+	g := cliframe.Global{ConfigDir: "-my dir", CA: "-ca.pem", Set: map[string]bool{"--config-dir": true, "--ca": true}}
+	got := runAgain(g, false, "mashctl policy apply")
+	want := []string{"mashctl policy apply", "--config-dir='-my dir'", "--ca=-ca.pem"}
+	if !slices.Equal(got, want) {
+		t.Errorf("got %q", got)
+	}
+}
+
+func TestCreateIssuerRefusalKeepsADashValueJoined(t *testing.T) {
+	rawErr(t)
+	s := newShowEnv(t, true)
+	s.state(3, 0, policyapply.StateApplied)
+	fake := useFakeCreate(t, s)
+	fake.err = fmt.Errorf("read the account JWT: %w", issuerErr(t))
+	out := t.TempDir()
+	_, file, _ := epKey(t, out, "k")
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(out)
+	if err := os.WriteFile("-k.pub", raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	addr := testenvOwnerAddr("dev", "nd")
+	_, errb, code := s.run("endpoint", "create", addr, "--out=-k.join", "--public-key=-k.pub")
+	if code != 1 {
+		t.Fatalf("exit %d:\n%s", code, errb)
+	}
+	want := "mashctl endpoint create " + addr + " --out=-k.join --public-key=-k.pub"
+	if got := repairCommand(t, errb); got != want {
+		t.Errorf("command %q, want %q", got, want)
 	}
 }
