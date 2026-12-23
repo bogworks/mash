@@ -523,6 +523,10 @@ func (m *Migration) StepCredentials(ctx context.Context) error {
 		if !found {
 			return refuse("", "%s has no issue history; nothing was changed", e.Sender)
 		}
+		if t.PushedOut && !t.Covered {
+			return refuse("", "the issue record of %s holds entries the administrator did not sign, and older ones may be gone, so a new "+
+				"credential could not be shown to be later than every old one; give the endpoint a new key with mashctl endpoint reissue; nothing was changed", e.Sender)
+		}
 		if t.Truncated && !t.Covered {
 			return refuse("", "the issue history of %s is at its cap and no entry in it carries the newest issue time, so a new "+
 				"credential could not be shown to be later than every old one; nothing was changed", e.Sender)

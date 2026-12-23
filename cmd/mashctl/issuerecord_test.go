@@ -22,6 +22,7 @@ import (
 	"github.com/bogworks/mash/internal/natsfixture"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/store"
+	"github.com/bogworks/mash/internal/testenv"
 )
 
 // issued reads the issue record through the admin connection, by public key.
@@ -50,7 +51,7 @@ func (h *fleetEnv) putOldIssued(recs ...store.Issued) {
 	if err != nil {
 		h.t.Fatal(err)
 	}
-	kv, err := js.KeyValue(context.Background(), store.IssuedBucket)
+	kv, err := testenv.Signed(context.Background(), js, store.IssuedBucket)
 	if err != nil {
 		h.t.Fatal(err)
 	}
@@ -66,13 +67,25 @@ func (h *fleetEnv) putOldIssued(recs ...store.Issued) {
 	}
 }
 
+// putUnsignedIssued stores an entry nobody signed under pub in the issue record.
+func (h *fleetEnv) putUnsignedIssued(pub string) {
+	h.t.Helper()
+	js, err := jetstream.New(h.e.Conn(h.t, h.e.AdminCreds))
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	if _, err := js.Publish(context.Background(), "$KV."+store.IssuedBucket+"."+pub, []byte("junk")); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
 func (h *fleetEnv) issuedHistory(pub string) int {
 	h.t.Helper()
 	js, err := jetstream.New(h.e.Conn(h.t, h.e.AdminCreds))
 	if err != nil {
 		h.t.Fatal(err)
 	}
-	kv, err := js.KeyValue(context.Background(), store.IssuedBucket)
+	kv, err := testenv.Signed(context.Background(), js, store.IssuedBucket)
 	if err != nil {
 		h.t.Fatal(err)
 	}

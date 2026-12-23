@@ -125,8 +125,3 @@ func SetInspectReadHook(f func(seq uint64)) (restore func()) {
 	inspectReadHook = f
 	return func() { inspectReadHook = nil }
 }
-
-// IssuedEntries reads the latest entry of every key of kv.
-func IssuedEntries(ctx context.Context, kv jetstream.KeyValue) ([]jetstream.KeyValueEntry, error) {
-	return issuedEntries(ctx, kv)
-}

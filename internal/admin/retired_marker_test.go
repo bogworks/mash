@@ -14,13 +14,14 @@ import (
 	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/store"
+	"github.com/bogworks/mash/internal/testenv"
 )
 
 // The two-phase retired marker: pending before anything is revoked or purged, final once the record is gone.
 
 func readMarker(t *testing.T, js jetstream.JetStream, key string) (store.Retired, bool) {
 	t.Helper()
-	rk, err := js.KeyValue(context.Background(), store.RetiredBucket)
+	rk, err := testenv.Signed(context.Background(), js, store.RetiredBucket)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +50,7 @@ func wantMarker(t *testing.T, js jetstream.JetStream, key, state, user string) s
 
 func putMarker(t *testing.T, js jetstream.JetStream, id sap.Address, user, state string) {
 	t.Helper()
-	rk, _ := js.KeyValue(context.Background(), store.RetiredBucket)
+	rk, _ := testenv.Signed(context.Background(), js, store.RetiredBucket)
 	val, _ := json.Marshal(store.Retired{Owner: id.Owner, Group: id.Group, Instance: id.Instance, User: user,
 		RetiredAt: "2026-11-10T00:00:00Z", State: state})
 	if _, err := rk.Put(context.Background(), id.Flat(), val); err != nil {
@@ -377,7 +378,7 @@ func TestRetiredBucketConfigFailsClosed(t *testing.T) {
 			if err := a.Init(ctx); err == nil || !strings.Contains(err.Error(), store.RetiredBucket) {
 				t.Fatalf("Init must refuse, got %v", err)
 			}
-			kv, _ := js.KeyValue(ctx, store.RetiredBucket)
+			kv, _ := testenv.Signed(ctx, js, store.RetiredBucket)
 			st, _ := kv.Status(ctx)
 			if (name == "ttl" && st.TTL() != time.Hour) || (name == "history" && st.History() != 5) {
 				t.Fatal("mash modified the bucket")

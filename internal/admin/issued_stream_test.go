@@ -40,7 +40,7 @@ func putIssued(t *testing.T, kv jetstream.KeyValue, key, tag string) {
 
 func issuedBucket(t *testing.T, js jetstream.JetStream) jetstream.KeyValue {
 	t.Helper()
-	kv, err := js.KeyValue(context.Background(), store.IssuedBucket)
+	kv, err := testenv.Signed(context.Background(), js, store.IssuedBucket)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -412,101 +412,4 @@ func TestIssuedReadableWhileKeysAreWritten(t *testing.T) {
 	}
 	close(stop)
 	wg.Wait()
-}
-
-// fakeEntry, fakeWatcher and fakeKV give IssuedEntries a stream made by the test.
-type fakeEntry struct {
-	jetstream.KeyValueEntry
-	key        string
-	rev, delta uint64
-	op         jetstream.KeyValueOp
-}
-
-func (e fakeEntry) Key() string                     { return e.key }
-func (e fakeEntry) Revision() uint64                { return e.rev }
-func (e fakeEntry) Delta() uint64                   { return e.delta }
-func (e fakeEntry) Operation() jetstream.KeyValueOp { return e.op }
-
-type fakeWatcher struct {
-	updates chan jetstream.KeyValueEntry
-	stopped atomic.Bool
-}
-
-func (w *fakeWatcher) Updates() <-chan jetstream.KeyValueEntry { return w.updates }
-func (w *fakeWatcher) Stop() error                             { w.stopped.Store(true); return nil }
-
-type fakeKV struct {
-	jetstream.KeyValue
-	w *fakeWatcher
-}
-
-func (k fakeKV) WatchAll(context.Context, ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
-	return k.w, nil
-}
-
-func TestIssuedEntriesEndOfStream(t *testing.T) {
-	put := func(key string, rev, delta uint64) jetstream.KeyValueEntry {
-		return fakeEntry{key: key, rev: rev, delta: delta, op: jetstream.KeyValuePut}
-	}
-	del := func(key string, rev, delta uint64) jetstream.KeyValueEntry {
-		return fakeEntry{key: key, rev: rev, delta: delta, op: jetstream.KeyValueDelete}
-	}
-	for _, c := range []struct {
-		name   string
-		stream []jetstream.KeyValueEntry // nil is the end mark
-		closed bool                      // the stream closes after the last one; otherwise it goes silent
-		want   string                    // key:revision of each entry; "" with fail
-		fail   bool
-	}{
-		{"whole", []jetstream.KeyValueEntry{put("b", 1, 1), put("a", 2, 0), nil}, false, "a:2 b:1", false},
-		{"empty", []jetstream.KeyValueEntry{nil}, false, "", false},
-		{"closed at once", nil, true, "", true},
-		{"closed before the mark", []jetstream.KeyValueEntry{put("a", 1, 1), put("b", 2, 1)}, true, "", true},
-		{"closed after the last entry, before the mark", []jetstream.KeyValueEntry{put("a", 1, 0)}, true, "", true},
-		{"silent before the mark", []jetstream.KeyValueEntry{put("a", 1, 1)}, false, "", true},
-		{"updated meanwhile", []jetstream.KeyValueEntry{put("a", 1, 1), put("b", 2, 1), put("a", 3, 0), nil}, false, "a:3 b:2", false},
-		{"deleted meanwhile", []jetstream.KeyValueEntry{put("a", 1, 1), put("b", 2, 1), del("a", 3, 0), nil}, false, "b:2", false},
-		{"an older revision again", []jetstream.KeyValueEntry{put("a", 3, 1), put("a", 1, 0), nil}, false, "a:3", false},
-		{"mark too early", []jetstream.KeyValueEntry{put("a", 1, 2), nil, put("b", 2, 1), put("c", 3, 0)}, false, "a:1 b:2 c:3", false},
-		{"mark too early, then closed", []jetstream.KeyValueEntry{put("a", 1, 2), nil, put("b", 2, 1)}, true, "", true},
-		{"mark too early, then silent", []jetstream.KeyValueEntry{put("a", 1, 2), nil}, false, "", true},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			w := &fakeWatcher{updates: make(chan jetstream.KeyValueEntry, len(c.stream))}
-			for _, e := range c.stream {
-				w.updates <- e
-			}
-			if c.closed {
-				close(w.updates)
-			} else { // the read goes on taking entries until the channel closes
-				t.Cleanup(func() { close(w.updates) })
-			}
-			limit := 10 * time.Second
-			if c.fail && !c.closed {
-				limit = 100 * time.Millisecond
-			}
-			ctx, cancel := context.WithTimeout(context.Background(), limit)
-			defer cancel()
-			entries, err := admin.IssuedEntries(ctx, fakeKV{w: w})
-			if c.fail {
-				if err == nil || entries != nil {
-					t.Fatalf("%d entries, err %v", len(entries), err)
-				}
-				if c.closed == errors.Is(err, context.DeadlineExceeded) {
-					t.Errorf("err %v", err)
-				}
-				return
-			}
-			var got []string
-			for _, e := range entries {
-				got = append(got, fmt.Sprintf("%s:%d", e.Key(), e.Revision()))
-			}
-			if err != nil || strings.Join(got, " ") != c.want {
-				t.Errorf("%v, err %v, want %s", got, err, c.want)
-			}
-			if !w.stopped.Load() {
-				t.Error("the watcher was not stopped")
-			}
-		})
-	}
 }

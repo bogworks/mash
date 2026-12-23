@@ -27,6 +27,7 @@ import (
 	"github.com/bogworks/mash/internal/ctlkeys"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/store"
+	"github.com/bogworks/mash/internal/testenv"
 )
 
 const (
@@ -893,7 +894,7 @@ func (w againWorld) damage(key string) {
 // put writes the issue record entry of key as it is.
 func (w againWorld) put(key string, raw []byte) {
 	w.t.Helper()
-	kv, err := w.js.KeyValue(w.ctx, store.IssuedBucket)
+	kv, err := testenv.Signed(w.ctx, w.js, store.IssuedBucket)
 	if err != nil {
 		w.t.Fatal(err)
 	}
@@ -905,7 +906,7 @@ func (w againWorld) put(key string, raw []byte) {
 // issuedRevisions is the latest revision of every entry of the issue record.
 func (w againWorld) issuedRevisions() map[string]uint64 {
 	w.t.Helper()
-	kv, err := w.js.KeyValue(w.ctx, store.IssuedBucket)
+	kv, err := testenv.Signed(w.ctx, w.js, store.IssuedBucket)
 	if err != nil {
 		w.t.Fatal(err)
 	}
@@ -1047,7 +1048,7 @@ func TestDoctorRevokedKeyNamesTheAddressAndHint(t *testing.T) {
 // stopDelete leaves alice as a delete does that was stopped after it wrote the retirement marker.
 func (w againWorld) stopDelete() {
 	w.t.Helper()
-	kv, err := w.js.KeyValue(w.ctx, store.RetiredBucket)
+	kv, err := testenv.Signed(w.ctx, w.js, store.RetiredBucket)
 	if err != nil {
 		w.t.Fatal(err)
 	}

@@ -869,13 +869,17 @@ func doctorKeysRow(rep *doctorReport, ctx context.Context, adm *admin.Admin, cfg
 		failKeys(err.Error())
 		return
 	}
-	recs, present, err := adm.Issued(ctx)
+	recs, unsigned, present, err := adm.IssuedUnsigned(ctx)
 	if err != nil {
 		failKeys(err.Error())
 		return
 	}
 	if !present { // without the record every connected user would look foreign
 		rep.add("keys", stateFail, "no issue record; mashctl cannot tell its users from others", setupFix)
+		return
+	}
+	if len(recs) == 0 && unsigned > 0 { // the same: nothing in it says which users are mashctl's
+		rep.add("keys", stateFail, "the issue record is not signed yet\nthe administrator signs it once after the upgrade", "")
 		return
 	}
 	nc, err := connectSys(cfg, "", env)

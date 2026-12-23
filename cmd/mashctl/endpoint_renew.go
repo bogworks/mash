@@ -381,6 +381,9 @@ func (r *renewRun) look(ctx context.Context) (renewSeen, error) {
 	// reissue and delete too, so no command is hinted for it. A run that signs is also refused when its one entry would
 	// leave the history not provably complete (a bucket with no history marker), covered or not: the old credential could
 	// not then be cancelled. Reissue still takes the key as it is now, so it is hinted.
+	if s.pendingIat == 0 && !times.Covered && times.PushedOut {
+		return s, r.refuse("the issue record of %s holds entries the administrator did not sign, and older ones may be gone, so an earlier credential cannot be ruled out; a reissue gives the endpoint a new key", addr).WithHint("mashctl endpoint reissue " + addr.String())
+	}
 	if s.pendingIat == 0 && !times.Covered && times.Truncated {
 		return s, r.refuse("the issue record of %s is full: it keeps %d entries of one key, the oldest may have been dropped, and none of them carries the newest issue time (an older mashctl wrote them), so renew, reissue and delete all refuse this key (see docs/mashctl.md)", addr, times.Limit)
 	}

@@ -26,6 +26,7 @@ import (
 	"github.com/bogworks/mash/internal/natsauth"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/store"
+	"github.com/bogworks/mash/internal/testenv"
 )
 
 // doctorJSON runs `mashctl doctor --json` through ctlRun and returns the report by check name.
@@ -352,7 +353,7 @@ func TestDoctorNearFullInboxWarns(t *testing.T) {
 func TestDoctorRetiredNames(t *testing.T) {
 	f := newAuditEnv(t)
 	ctx := context.Background()
-	kv, err := f.js.KeyValue(ctx, store.RetiredBucket)
+	kv, err := testenv.Signed(ctx, f.js, store.RetiredBucket)
 	if err != nil {
 		t.Fatal(err)
 	}

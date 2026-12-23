@@ -63,7 +63,7 @@ func cancelBound(ctx context.Context, adm *admin.Admin, r store.Issued) time.Tim
 		return latestTime(r.IssuedAt, r.MaxIssuedAt)
 	}
 	t, found, err := adm.IssuedHistoryByKey(ctx, r.PublicKey)
-	if err != nil || !found || (t.Truncated && !t.Covered) {
+	if err != nil || !found || (t.Truncated || t.PushedOut) && !t.Covered {
 		return latestTime(r.IssuedAt, r.RevokedAt)
 	}
 	return t.Max

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"math"
 	"slices"
 	"time"
@@ -14,6 +13,7 @@ import (
 	"github.com/nats-io/nkeys"
 
 	"github.com/bogworks/mash/internal/store"
+	"github.com/bogworks/mash/internal/storedmsg"
 )
 
 // issuedKV returns the issue record's bucket. A deployment from before the record has no bucket until `mash admin
@@ -100,11 +100,10 @@ func (a *Admin) recordIssued(ctx context.Context, r store.Issued, checked bool) 
 		r.Tags = []string{}
 	}
 	r.Tags = slices.Clone(r.Tags)
-	kv, err := a.issuedKV(ctx)
-	if err != nil {
+	if _, err := a.issuedKV(ctx); err != nil {
 		return err
 	}
-	return a.casIssued(ctx, kv, r.PublicKey, func(cur *store.Issued) (store.Issued, bool, error) {
+	return a.casIssued(ctx, r.PublicKey, func(cur *store.Issued) (store.Issued, bool, error) {
 		if checked && cur != nil {
 			if cur.RevokedAt != "" {
 				return store.Issued{}, false, store.ErrKeyRevoked
@@ -132,15 +131,13 @@ func (a *Admin) MarkRevoked(ctx context.Context, publicKey string, at time.Time)
 	if !nkeys.IsValidPublicUserKey(publicKey) {
 		return fmt.Errorf("mash: issue record: %q is not a user public key", publicKey)
 	}
-	kv, err := a.js.KeyValue(ctx, store.IssuedBucket)
-	if errors.Is(err, jetstream.ErrBucketNotFound) {
+	if _, err := a.js.KeyValue(ctx, store.IssuedBucket); errors.Is(err, jetstream.ErrBucketNotFound) {
 		return ErrNotRecorded
-	}
-	if err != nil {
+	} else if err != nil {
 		return fmt.Errorf("mash: issue record bucket: %w", err)
 	}
 	stamp := at.UTC().Format(time.RFC3339)
-	return a.casIssued(ctx, kv, publicKey, func(cur *store.Issued) (store.Issued, bool, error) {
+	return a.casIssued(ctx, publicKey, func(cur *store.Issued) (store.Issued, bool, error) {
 		if cur == nil {
 			return store.Issued{}, false, ErrNotRecorded
 		}
@@ -153,26 +150,62 @@ func (a *Admin) MarkRevoked(ctx context.Context, publicKey string, at time.Time)
 	})
 }
 
-// casIssued is a read-modify-write of one record: change gets the current entry (nil when there is none) and returns
-// the entry to write and whether to write it. The write is Create or Update at the revision read, retried when
-// another writer got there first. The entry written carries MaxIssuedAt: the greater of its own issued_at and the
-// value carried from the entry it follows (see carriedMax), computed inside the attempt so the chain holds at the
-// revision the write is made at.
-func (a *Admin) casIssued(ctx context.Context, kv jetstream.KeyValue, key string, change func(cur *store.Issued) (store.Issued, bool, error)) error {
-	for range issuedCASTries {
-		var cur *store.Issued
-		var rev uint64
-		e, err := kv.Get(ctx, key)
-		switch {
-		case errors.Is(err, jetstream.ErrKeyNotFound):
-		case err != nil:
-			return fmt.Errorf("mash: issue record %s: %w", key, err)
-		default:
-			var c store.Issued
-			if err := json.Unmarshal(e.Value(), &c); err != nil {
-				return fmt.Errorf("mash: issue record %s: unreadable entry", key)
+// errNoSigned: a key has no message that the administrator signed.
+var errNoSigned = errors.New("no signed entry")
+
+// newestSigned reads what the issue record keeps of key and gives the newest message the administrator signed or that is
+// a delete marker; its Err is set when there is none. newest is the revision of the newest message of the key, whatever
+// that is, 0 for none: a write replaces it. The other messages are nobody's word: anyone who may ask the server for a
+// message can have one stored there.
+func (a *Admin) newestSigned(ctx context.Context, key string) (last storedmsg.StoredEntry, newest uint64, err error) {
+	r := a.stored(store.IssuedBucket)
+	last, err = r.Newest(ctx, key)
+	if errors.Is(err, jetstream.ErrKeyNotFound) {
+		return storedmsg.StoredEntry{Err: errNoSigned}, 0, nil
+	}
+	if err != nil {
+		return last, 0, fmt.Errorf("mash: issue record %s: %w", key, err)
+	}
+	newest = last.Revision
+	if last.Err != nil {
+		all, err := r.History(ctx, key)
+		if err != nil {
+			return last, 0, fmt.Errorf("mash: issue record %s: %w", key, err)
+		}
+		for _, e := range all {
+			newest = max(newest, e.Revision)
+			if e.Err == nil {
+				last = e
 			}
-			cur, rev = &c, e.Revision()
+		}
+	}
+	return last, newest, nil
+}
+
+// signedIssued is the newest record of key that the administrator signed, nil when there is none, with its revision, and
+// newest as newestSigned gives it.
+func (a *Admin) signedIssued(ctx context.Context, key string) (rec *store.Issued, at, newest uint64, err error) {
+	last, newest, err := a.newestSigned(ctx, key)
+	if err != nil || last.Err != nil || last.Deleted {
+		return nil, 0, newest, err
+	}
+	rec = &store.Issued{}
+	if err := json.Unmarshal(last.Value, rec); err != nil {
+		return nil, 0, 0, fmt.Errorf("mash: issue record %s: unreadable entry", key)
+	}
+	return rec, last.Revision, newest, nil
+}
+
+// casIssued is a read-modify-write of one record: change gets the current signed entry (nil when there is none) and
+// returns the entry to write and whether to write it. The write replaces the newest message read, and is tried again when
+// another writer got there first. The entry written carries MaxIssuedAt: the greater of its own issued_at and the value
+// carried from the entry it follows (see carriedMax), computed inside the attempt so the chain holds at the revision the
+// write is made at.
+func (a *Admin) casIssued(ctx context.Context, key string, change func(cur *store.Issued) (store.Issued, bool, error)) error {
+	for try, lost := 0, 0; try < signedTries && lost < issuedCASTries; try++ {
+		cur, at, rev, err := a.signedIssued(ctx, key)
+		if err != nil {
+			return err
 		}
 		next, write, err := change(cur)
 		if err != nil {
@@ -181,7 +214,7 @@ func (a *Admin) casIssued(ctx context.Context, kv jetstream.KeyValue, key string
 		if !write {
 			return nil
 		}
-		next.MaxIssuedAt, err = a.carriedMax(ctx, kv, key, cur, next.IssuedAt)
+		next.MaxIssuedAt, err = a.carriedMax(ctx, key, cur, rev, next.IssuedAt)
 		if err != nil {
 			return err
 		}
@@ -189,30 +222,27 @@ func (a *Admin) casIssued(ctx context.Context, kv jetstream.KeyValue, key string
 		if err != nil {
 			return err
 		}
-		if cur == nil {
-			_, err = kv.Create(ctx, key, b)
-		} else {
-			_, err = kv.Update(ctx, key, b, rev)
-		}
-		if err == nil {
+		if _, err = a.putSigned(ctx, store.IssuedBucket, key, b, rev); err == nil {
 			return nil
 		}
-		if errors.Is(err, jetstream.ErrKeyExists) || isWrongLastSeq(err) {
-			continue
+		if !isWrongLastSeq(err) {
+			return fmt.Errorf("mash: issue record: %w", err)
 		}
-		return fmt.Errorf("mash: issue record: %w", err)
+		if at == rev { // over an entry nobody signed only the number of tries counts
+			lost++
+		}
 	}
 	return fmt.Errorf("mash: issue record %s: changed by another writer too often; try again", key)
 }
 
-// carriedMax is the max_issued_at for an entry with issued_at issuedAt that follows cur (nil for the key's first
-// entry): the greatest issued_at over the key's entries up to and including it, as RFC 3339 UTC, or "" when that cannot
+// carriedMax is the max_issued_at for an entry with issued_at issuedAt that follows cur, the newest signed entry
+// (nil when there is none; newest is the revision of the key's newest message, signed or not, 0 for none): the greatest issued_at over the key's entries up to and including it, as RFC 3339 UTC, or "" when that cannot
 // be known. A first entry carries its own time; an entry after one that has a readable max_issued_at carries the
 // greater of the two. After an entry with none (written by an older mashctl, or a malformed value) the key's history
 // is read: when it is complete (not at the cap unless covered, no *IncompleteHistoryError, no *MalformedIssuedAtError) its Max starts
 // the chain; otherwise the chain is not started and the result is "", so that key keeps the limit of an uncovered
-// history. An issuedAt that is not a time also gives "": the write is not refused for it here.
-func (a *Admin) carriedMax(ctx context.Context, kv jetstream.KeyValue, key string, cur *store.Issued, issuedAt string) (string, error) {
+// history. A key with unsigned messages only is read too: they may have pushed signed ones out. An issuedAt that is not a time also gives "": the write is not refused for it here.
+func (a *Admin) carriedMax(ctx context.Context, key string, cur *store.Issued, newest uint64, issuedAt string) (string, error) {
 	at, err := time.Parse(time.RFC3339, issuedAt)
 	if err != nil {
 		return "", nil
@@ -225,15 +255,17 @@ func (a *Admin) carriedMax(ctx context.Context, kv jetstream.KeyValue, key strin
 			}
 			return at.Format(time.RFC3339), nil
 		}
-		t, found, err := a.issuedHistory(ctx, kv, key)
+	}
+	if newest > 0 {
+		t, found, err := a.IssuedHistoryByKey(ctx, key)
 		var bad *MalformedIssuedAtError
 		var incomplete *IncompleteHistoryError
 		switch {
-		case errors.As(err, &bad), errors.As(err, &incomplete):
+		case errors.As(err, &bad), errors.As(err, &incomplete), errors.Is(err, errNotPlain):
 			return "", nil
 		case err != nil:
 			return "", err
-		case !found || (t.Truncated && !t.Covered):
+		case found != (cur != nil) || (t.Truncated || t.PushedOut) && !t.Covered:
 			return "", nil
 		}
 		if t.Max.After(at) {
@@ -243,164 +275,131 @@ func (a *Admin) carriedMax(ctx context.Context, kv jetstream.KeyValue, key strin
 	return at.Format(time.RFC3339), nil
 }
 
+// errNotPlain: a delete marker in the history of a key of the issue record.
+var errNotPlain = errors.New("is not a plain write")
+
 // isWrongLastSeq reports whether err is the stream's refusal of a write made at a stale revision.
 func isWrongLastSeq(err error) bool {
 	var apiErr *jetstream.APIError
 	return errors.As(err, &apiErr) && apiErr.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequence
 }
 
-// Issued reads the issue record: the latest entry of each key, sorted by key; a record with no purpose reads as store.PurposeIssue. present is false when the bucket does
-// not exist (nothing was ever recorded). An entry that cannot be read or decoded is an error: a check must not pass
-// over a record it cannot read.
+// Issued reads the issue record: the latest signed entry of each key, sorted by key; a record with no purpose reads as
+// store.PurposeIssue. present is false when the bucket does not exist (nothing was ever recorded). A key without a signed
+// entry is left out (IssuedUnsigned counts them). A signed entry that cannot be decoded is an error: a check must not
+// pass over a record it cannot read.
 func (a *Admin) Issued(ctx context.Context) (recs []store.Issued, present bool, err error) {
-	recs, present, damaged, err := a.IssuedReadable(ctx)
-	if err == nil && len(damaged) > 0 {
-		return nil, true, damaged[0]
-	}
+	recs, _, present, err = a.IssuedUnsigned(ctx)
 	return recs, present, err
 }
 
+// IssuedUnsigned is Issued with the number of keys that have entries and none the administrator signed.
+func (a *Admin) IssuedUnsigned(ctx context.Context) (recs []store.Issued, unsigned int, present bool, err error) {
+	recs, unsigned, present, damaged, err := a.issuedAll(ctx)
+	if err == nil && len(damaged) > 0 {
+		return nil, 0, true, damaged[0]
+	}
+	return recs, unsigned, present, err
+}
+
 // IssuedReadable is Issued for a caller that can go on without a damaged entry: recs are the entries that can be read,
-// and damaged says, in key order, which cannot be decoded or name another key. A failed read of the bucket is still an
-// error, one that stops part of the way included.
+// and damaged says, in key order, which signed ones cannot be decoded or name another key. A failed read of the bucket is
+// still an error, one that stops part of the way included.
 func (a *Admin) IssuedReadable(ctx context.Context) (recs []store.Issued, present bool, damaged []error, err error) {
-	kv, err := a.js.KeyValue(ctx, store.IssuedBucket)
-	if errors.Is(err, jetstream.ErrBucketNotFound) {
-		return nil, false, nil, nil
+	recs, _, present, damaged, err = a.issuedAll(ctx)
+	return recs, present, damaged, err
+}
+
+// issuedAll reads the newest message of every key in one stream, so the number of requests does not grow with the number
+// of keys. Only a key whose newest message is not signed is read again, by itself, for its newest signed one.
+func (a *Admin) issuedAll(ctx context.Context) (recs []store.Issued, unsigned int, present bool, damaged []error, err error) {
+	if _, err := a.js.KeyValue(ctx, store.IssuedBucket); errors.Is(err, jetstream.ErrBucketNotFound) {
+		return nil, 0, false, nil, nil
+	} else if err != nil {
+		return nil, 0, false, nil, fmt.Errorf("mash: issue record bucket: %w", err)
 	}
+	entries, err := a.stored(store.IssuedBucket).All(ctx)
 	if err != nil {
-		return nil, false, nil, fmt.Errorf("mash: issue record bucket: %w", err)
-	}
-	entries, err := issuedEntries(ctx, kv)
-	if err != nil {
-		return nil, true, nil, fmt.Errorf("mash: issue record bucket: %w", err)
+		return nil, 0, true, nil, fmt.Errorf("mash: issue record bucket: %w", err)
 	}
 	recs = make([]store.Issued, 0, len(entries))
 	for _, e := range entries {
-		k := e.Key()
-		var r store.Issued
-		if err := json.Unmarshal(e.Value(), &r); err != nil {
-			damaged = append(damaged, fmt.Errorf("mash: issue record %s: unreadable entry", k))
+		if e.Err != nil {
+			if e, _, err = a.newestSigned(ctx, e.Key); err != nil {
+				return nil, 0, true, nil, err
+			}
+			if e.Err != nil {
+				unsigned++
+				continue
+			}
+		}
+		if e.Deleted {
 			continue
 		}
-		if r.PublicKey != k {
-			damaged = append(damaged, fmt.Errorf("mash: issue record %s: the entry names another key", k))
+		r, err := issuedOf(e)
+		if err != nil {
+			damaged = append(damaged, err)
 			continue
 		}
-		r.Purpose = r.EffectivePurpose() // a record from before the field is an ordinary issue
 		recs = append(recs, r)
 	}
-	return recs, true, damaged, nil
+	return recs, unsigned, true, damaged, nil
 }
 
-// issuedEntries reads the latest entry of every key of kv, sorted by key and without the deleted ones, in one stream:
-// the number of requests does not grow with the number of keys. A stream or a context that ends before the last entry
-// is an error, so what it returns is always the whole record.
-//
-// The watcher's nil mark alone does not prove that. When a delivery is lost, nats.go starts its ordered consumer again
-// from that place with every old revision, and it gives the mark after as many deliveries as there were keys, old
-// revisions counted. So the end is the mark together with a last delivery after which the server had nothing pending.
-// That delivery can be a delete, so deletes are asked for and left out here.
-func issuedEntries(ctx context.Context, kv jetstream.KeyValue) ([]jetstream.KeyValueEntry, error) {
-	w, err := kv.WatchAll(ctx)
-	if err != nil {
-		return nil, err
+// issuedOf is the record in the signed entry e as the readers give it.
+func issuedOf(e storedmsg.StoredEntry) (store.Issued, error) {
+	var r store.Issued
+	if err := json.Unmarshal(e.Value, &r); err != nil {
+		return store.Issued{}, fmt.Errorf("mash: issue record %s: unreadable entry", e.Key)
 	}
-	defer func() {
-		if ctx.Err() == nil { // the client stops the watcher itself when its context ends
-			_ = w.Stop()
-		}
-		// The client's delivery waits for room in the channel: take what is left until the client closes it.
-		go func() {
-			for range w.Updates() {
-			}
-		}()
-	}()
-	latest := map[string]jetstream.KeyValueEntry{}
-	var pending uint64 // what the server had left to send after the last delivery
-	for marked := false; !marked || pending > 0; {
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case e, open := <-w.Updates():
-			switch {
-			case !open && ctx.Err() != nil:
-				return nil, ctx.Err()
-			case !open:
-				return nil, errors.New("the read stopped before the last entry")
-			case e == nil:
-				marked = true
-			default:
-				pending = e.Delta()
-				if old, seen := latest[e.Key()]; !seen || e.Revision() > old.Revision() {
-					latest[e.Key()] = e
-				}
-			}
-		}
+	if r.PublicKey != e.Key {
+		return store.Issued{}, fmt.Errorf("mash: issue record %s: the entry names another key", e.Key)
 	}
-	entries := make([]jetstream.KeyValueEntry, 0, len(latest))
-	for _, k := range slices.Sorted(maps.Keys(latest)) {
-		if e := latest[k]; e.Operation() == jetstream.KeyValuePut {
-			entries = append(entries, e)
-		}
-	}
-	return entries, nil
+	r.Purpose = r.EffectivePurpose() // a record from before the field is an ordinary issue
+	return r, nil
 }
 
-// IssuedByKey returns the latest issue record of publicKey. found is false when the key is not recorded or the bucket
-// does not exist (nothing was ever recorded: jetstream.ErrBucketNotFound and ErrKeyNotFound, and only those, mean
-// absent); any other failure (network, permission, cancelled context, JetStream) and an entry that cannot be read or
-// decoded is an error.
+// signedRecord is the newest signed record of key as the readers give it.
+func (a *Admin) signedRecord(ctx context.Context, key string) (store.Issued, bool, error) {
+	e, _, err := a.newestSigned(ctx, key)
+	if err != nil || e.Err != nil || e.Deleted {
+		return store.Issued{}, false, err
+	}
+	r, err := issuedOf(e)
+	return r, err == nil, err
+}
+
+// IssuedByKey returns the latest signed issue record of publicKey. found is false when there is none or the bucket does
+// not exist; any failure (network, permission, cancelled context, JetStream) and a signed entry that cannot be decoded is
+// an error.
 func (a *Admin) IssuedByKey(ctx context.Context, publicKey string) (rec store.Issued, found bool, err error) {
-	kv, err := a.js.KeyValue(ctx, store.IssuedBucket)
-	if errors.Is(err, jetstream.ErrBucketNotFound) {
+	if _, err := a.js.KeyValue(ctx, store.IssuedBucket); errors.Is(err, jetstream.ErrBucketNotFound) {
 		return store.Issued{}, false, nil
-	}
-	if err != nil {
+	} else if err != nil {
 		return store.Issued{}, false, fmt.Errorf("mash: issue record bucket: %w", err)
 	}
-	e, err := kv.Get(ctx, publicKey)
-	if errors.Is(err, jetstream.ErrKeyNotFound) {
-		return store.Issued{}, false, nil
-	}
-	if err != nil {
-		return store.Issued{}, false, fmt.Errorf("mash: issue record %s: %w", publicKey, err)
-	}
-	if err := json.Unmarshal(e.Value(), &rec); err != nil {
-		return store.Issued{}, false, fmt.Errorf("mash: issue record %s: unreadable entry", publicKey)
-	}
-	if rec.PublicKey != publicKey {
-		return store.Issued{}, false, fmt.Errorf("mash: issue record %s: the entry names another key", publicKey)
-	}
-	rec.Purpose = rec.EffectivePurpose()
-	return rec, true, nil
+	return a.signedRecord(ctx, publicKey)
 }
 
-// FirstIssuedByKey returns the oldest retained issue record of publicKey: how the key came to be, which a later
+// FirstIssuedByKey returns the oldest signed issue record kept of publicKey: how the key came to be, which a later
 // record of the same key (a renewal) does not change. found is as in IssuedByKey.
 func (a *Admin) FirstIssuedByKey(ctx context.Context, publicKey string) (rec store.Issued, found bool, err error) {
-	kv, err := a.js.KeyValue(ctx, store.IssuedBucket)
-	if errors.Is(err, jetstream.ErrBucketNotFound) {
+	if _, err := a.js.KeyValue(ctx, store.IssuedBucket); errors.Is(err, jetstream.ErrBucketNotFound) {
 		return store.Issued{}, false, nil
-	}
-	if err != nil {
+	} else if err != nil {
 		return store.Issued{}, false, fmt.Errorf("mash: issue record bucket: %w", err)
 	}
-	hist, err := kv.History(ctx, publicKey)
-	if errors.Is(err, jetstream.ErrKeyNotFound) || err == nil && len(hist) == 0 {
-		return store.Issued{}, false, nil
-	}
+	hist, err := a.stored(store.IssuedBucket).History(ctx, publicKey)
 	if err != nil {
 		return store.Issued{}, false, fmt.Errorf("mash: issue record %s: %w", publicKey, err)
 	}
-	if err := json.Unmarshal(hist[0].Value(), &rec); err != nil {
-		return store.Issued{}, false, fmt.Errorf("mash: issue record %s: unreadable entry", publicKey)
+	for _, e := range hist {
+		if e.Err == nil {
+			rec, err := issuedOf(e)
+			return rec, err == nil, err
+		}
 	}
-	if rec.PublicKey != publicKey {
-		return store.Issued{}, false, fmt.Errorf("mash: issue record %s: the entry names another key", publicKey)
-	}
-	rec.Purpose = rec.EffectivePurpose()
-	return rec, true, nil
+	return store.Issued{}, false, nil
 }
 
 // IssuedTimes is every issue time the record keeps of one key.
@@ -412,10 +411,10 @@ type IssuedTimes struct {
 	// Renewed is the greatest issued_at over the retained revisions tagged store.IssuedTagRenew or
 	// store.IssuedTagResigned; zero when none is.
 	Renewed time.Time
-	// Revisions is how many revisions the bucket still holds of the key.
+	// Revisions is how many signed revisions the bucket still holds of the key.
 	Revisions int
 	// Truncated is true when the history is at the bucket's cap: the oldest revisions may have been dropped, so Max
-	// may not cover every credential ever recorded for the key, unless Covered.
+	// may not cover every credential ever recorded for the key, unless Covered. Only signed revisions count.
 	Truncated bool
 	// Covered is true when some retained revision carries a readable max_issued_at. Max also counts every retained
 	// revision's max_issued_at, and each entry's max_issued_at covers every entry before it, so by induction a dropped
@@ -427,6 +426,10 @@ type IssuedTimes struct {
 	// NextUnprovable is true when one more revision of the key would leave its history not provably complete
 	// (historyProvable), so that every later read of it would be an *IncompleteHistoryError.
 	NextUnprovable bool
+	// PushedOut is true when revisions nobody signed may have pushed out signed ones, and the signed ones alone do not
+	// say so (Truncated). Max may then not cover every credential, unless Covered. A revocation says so and goes on: such
+	// revisions must not stop an endpoint's removal.
+	PushedOut bool
 }
 
 // MalformedIssuedAtError is returned by IssuedHistoryByKey for a revision whose issued_at is missing or not an RFC 3339
@@ -477,35 +480,34 @@ var issuedStatusFault func() error
 // write.
 var issuedMarkerFault func() error
 
-// IssuedHistoryByKey reads every retained revision of publicKey's issue record (up to the bucket's history cap,
-// store.IssuedHistory) and returns the issue times they hold. found is false when the key is not recorded or the bucket
-// does not exist (jetstream.ErrBucketNotFound and ErrKeyNotFound, and only those, mean absent). Any other failure, a
-// revision that cannot be decoded or names another key, a revision that is not a plain write, and a revision whose
+// IssuedHistoryByKey reads every retained signed revision of publicKey's issue record (up to the bucket's history cap,
+// store.IssuedHistory) and returns the issue times they hold. A revision the administrator did not sign is left out: it
+// can neither refuse nor allow anything. found is false when the key has no signed revision (t then has PushedOut only)
+// or the bucket does not exist. Any failure, a signed revision that cannot be decoded or names another key, a revision that is not a plain write, and a revision whose
 // issued_at is missing or not a time (*MalformedIssuedAtError) is an error: a check must not pass over a revision it
 // cannot read. A key whose retained history cannot be shown complete from the bucket's marker (see
 // store.IssuedMarkerKey) is an *IncompleteHistoryError.
 func (a *Admin) IssuedHistoryByKey(ctx context.Context, publicKey string) (t IssuedTimes, found bool, err error) {
-	kv, err := a.js.KeyValue(ctx, store.IssuedBucket)
-	if errors.Is(err, jetstream.ErrBucketNotFound) {
+	if _, err := a.js.KeyValue(ctx, store.IssuedBucket); errors.Is(err, jetstream.ErrBucketNotFound) {
 		return IssuedTimes{}, false, nil
-	}
-	if err != nil {
+	} else if err != nil {
 		return IssuedTimes{}, false, fmt.Errorf("mash: issue record bucket: %w", err)
 	}
-	return a.issuedHistory(ctx, kv, publicKey)
-}
-
-// issuedHistory is IssuedHistoryByKey on an open bucket.
-func (a *Admin) issuedHistory(ctx context.Context, kv jetstream.KeyValue, publicKey string) (t IssuedTimes, found bool, err error) {
-	hist, err := kv.History(ctx, publicKey)
-	if errors.Is(err, jetstream.ErrKeyNotFound) {
-		return IssuedTimes{}, false, nil
-	}
+	all, err := a.stored(store.IssuedBucket).History(ctx, publicKey)
 	if err != nil {
 		return IssuedTimes{}, false, fmt.Errorf("mash: issue record %s: %w", publicKey, err)
 	}
-	if len(hist) == 0 {
+	if len(all) == 0 {
 		return IssuedTimes{}, false, nil
+	}
+	var hist []storedmsg.StoredEntry
+	var seqs, allSeqs []uint64
+	for _, e := range all {
+		allSeqs = append(allSeqs, e.Revision)
+		if e.Err == nil {
+			hist = append(hist, e)
+			seqs = append(seqs, e.Revision)
+		}
 	}
 	// The bucket's own history cap and marker decide whether the oldest revisions may have been dropped, so a status that
 	// cannot be read is an error: assuming the current cap could pass a key whose older, future-dated record was evicted.
@@ -520,27 +522,27 @@ func (a *Admin) issuedHistory(ctx context.Context, kv jetstream.KeyValue, public
 	if err != nil {
 		return IssuedTimes{}, false, fmt.Errorf("mash: issue record bucket status: %w", err)
 	}
-	marker, err := store.ParseIssuedMarker(info.Config.Metadata)
-	if err != nil {
-		return IssuedTimes{}, false, &IncompleteHistoryError{Key: publicKey, Retained: len(hist)}
-	}
 	limit := store.IssuedHistory
 	if h := int(info.Config.MaxMsgsPerSubject); h > 0 && h < limit {
 		limit = h // a bucket from before `mashctl init` raised it keeps fewer
 	}
-	seqs := make([]uint64, 0, len(hist))
-	for _, e := range hist {
-		seqs = append(seqs, e.Revision())
+	marker, err := store.ParseIssuedMarker(info.Config.Metadata)
+	t.PushedOut = len(hist) < limit && (len(all) >= limit || err != nil || !historyProvable(marker, allSeqs))
+	if len(hist) == 0 {
+		return t, false, nil
+	}
+	if err != nil {
+		return IssuedTimes{}, false, &IncompleteHistoryError{Key: publicKey, Retained: len(hist)}
 	}
 	if !historyProvable(marker, seqs) {
 		return IssuedTimes{}, false, &IncompleteHistoryError{Key: publicKey, Retained: len(hist)}
 	}
 	for i, e := range hist {
-		if e.Operation() != jetstream.KeyValuePut {
-			return IssuedTimes{}, false, fmt.Errorf("mash: issue record %s: revision %d is not a plain write", publicKey, e.Revision())
+		if e.Deleted {
+			return IssuedTimes{}, false, fmt.Errorf("mash: issue record %s: revision %d %w", publicKey, e.Revision, errNotPlain)
 		}
 		var rec store.Issued
-		if err := json.Unmarshal(e.Value(), &rec); err != nil {
+		if err := json.Unmarshal(e.Value, &rec); err != nil {
 			return IssuedTimes{}, false, fmt.Errorf("mash: issue record %s: unreadable entry", publicKey)
 		}
 		if rec.PublicKey != publicKey {
@@ -548,7 +550,7 @@ func (a *Admin) issuedHistory(ctx context.Context, kv jetstream.KeyValue, public
 		}
 		at, perr := time.Parse(time.RFC3339, rec.IssuedAt)
 		if perr != nil {
-			return IssuedTimes{}, false, &MalformedIssuedAtError{Key: publicKey, Value: rec.IssuedAt, Revision: e.Revision()}
+			return IssuedTimes{}, false, &MalformedIssuedAtError{Key: publicKey, Value: rec.IssuedAt, Revision: e.Revision}
 		}
 		at = at.UTC()
 		if at.After(t.Max) {

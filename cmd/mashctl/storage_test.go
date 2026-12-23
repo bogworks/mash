@@ -29,9 +29,9 @@ func keysAccountKey(t *testing.T, ks *ctlkeys.Authority) admin.AccountKey {
 
 // makeStorage makes mash's storage on the server nc is connected to, and records the admin user of adminCreds, as
 // `mashctl init` does: for tests that need the storage but are not about init.
-func makeStorage(t *testing.T, nc *nats.Conn, owner, adminCreds string) {
+func makeStorage(t *testing.T, nc *nats.Conn, owner, adminCreds string, key admin.AccountKey) {
 	t.Helper()
-	a, err := admin.New(nc, owner, admin.AccountKey{})
+	a, err := admin.New(nc, owner, key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,11 +52,11 @@ func makeStorage(t *testing.T, nc *nats.Conn, owner, adminCreds string) {
 // makeStorageFor is makeStorage on the server of e, as its admin.
 func makeStorageFor(t *testing.T, e *testenv.Env) {
 	t.Helper()
-	makeStorage(t, e.Conn(t, e.AdminCreds), e.Owner, e.AdminCreds)
+	makeStorage(t, e.Conn(t, e.AdminCreds), e.Owner, e.AdminCreds, e.AccountKey())
 }
 
 // makeStorage is makeStorage on the server of e, as the admin whose creds are given.
 func (e *applyEnv) makeStorage(creds string) {
 	e.t.Helper()
-	makeStorage(e.t, e.connect(natsauth.UserCredentials(creds)), "alice", creds)
+	makeStorage(e.t, e.connect(natsauth.UserCredentials(creds)), "alice", creds, keysAccountKey(e.t, e.ks))
 }

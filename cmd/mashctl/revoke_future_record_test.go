@@ -148,7 +148,7 @@ func TestEndpointDeleteRefusesAMalformedIssueTime(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		kv, err := js.KeyValue(context.Background(), store.IssuedBucket)
+		kv, err := testenv.Signed(context.Background(), js, store.IssuedBucket)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -307,7 +307,7 @@ func TestEndpointDeleteRefusesAMalformedOlderRevision(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	kv, err := js.KeyValue(context.Background(), store.IssuedBucket)
+	kv, err := testenv.Signed(context.Background(), js, store.IssuedBucket)
 	if err != nil {
 		t.Fatal(err)
 	}

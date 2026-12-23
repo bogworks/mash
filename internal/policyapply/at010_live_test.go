@@ -646,7 +646,10 @@ func (e *at010Env) entries() []IssueEntry {
 func newLiveIssueRecord(t *testing.T) *AdminIssueRecord {
 	t.Helper()
 	nc := newJetStreamConn(t)
-	a, err := admin.New(nc, "foo", admin.AccountKey{})
+	acct := at010Must(nkeys.CreateAccount())
+	seed := at010Must(acct.Seed())
+	a, err := admin.New(nc, "foo", admin.AccountKey{Public: at010Must(acct.PublicKey()),
+		Open: func() (nkeys.KeyPair, error) { return nkeys.FromSeed(slices.Clone(seed)) }})
 	if err != nil {
 		t.Fatal(err)
 	}

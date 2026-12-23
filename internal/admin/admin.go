@@ -1480,14 +1480,14 @@ func (a *Admin) DeprovisionIfUser(ctx context.Context, addr sap.Address, user st
 // written pending before anything is revoked or purged), so with no marker it refuses with ErrNoRecord and changes
 // nothing: a never-provisioned name, or a partial provision's inbox stream, is neither burned nor deleted. A pending
 // marker becomes final (it keeps its first time); a final one is left as it is; a marker for another user than the
-// caller's refuses. Then the lease is fenced and the inbox deleted. The caller holds name's lock.
+// caller's refuses, and one the administrator did not sign proves nothing. Then the lease is fenced and the inbox deleted. The caller holds name's lock.
 func (a *Admin) finishAfterPurge(ctx context.Context, lk *streamLock, lease jetstream.KeyValue, addr sap.Address, user string) error {
 	name := addr.Flat()
 	pm, err := a.loadRetire(ctx, addr)
 	if err != nil {
 		return err
 	}
-	if pm == nil {
+	if pm == nil || pm.unsigned {
 		return refusal(name, ErrNoRecord)
 	}
 	if pm.m.User != "" && pm.m.User != user {
@@ -1596,7 +1596,7 @@ func (a *Admin) List(ctx context.Context) ([]store.Record, []BadRecord, error) {
 	if _, err := a.dir(ctx); err != nil {
 		return nil, nil, err
 	}
-	keys, err := a.entryKeys(ctx)
+	keys, err := a.entryKeys(ctx, store.DirectoryBucket)
 	if err != nil {
 		return nil, nil, wordUnavailable(err)
 	}

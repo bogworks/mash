@@ -107,6 +107,8 @@ type AuditRetiredMarker struct {
 	Key    string
 	Marker store.Retired
 	Error  string // set when the value does not parse; Marker is then empty
+	// Unsigned: the administrator did not sign it, so Marker is empty. The name is blocked all the same.
+	Unsigned bool
 }
 
 // AuditRetired is the retired-name bucket as the server holds it. Present is false when there is no bucket (no
@@ -127,7 +129,7 @@ func (a *Admin) Audit(ctx context.Context) (AuditSnapshot, error) {
 	if _, err := a.dir(ctx); err != nil {
 		return snap, err
 	}
-	keys, err := a.entryKeys(ctx)
+	keys, err := a.entryKeys(ctx, store.DirectoryBucket)
 	if err != nil {
 		return snap, fmt.Errorf("mash: directory: %w", err)
 	}
@@ -286,25 +288,20 @@ func (a *Admin) auditRetired(ctx context.Context) (AuditRetired, error) {
 	if err := store.VerifyRetiredStatus(st); err != nil {
 		out.ConfigError = err.Error()
 	}
-	keys, err := kv.Keys(ctx)
-	if err != nil && !errors.Is(err, jetstream.ErrNoKeysFound) {
+	keys, err := a.entryKeys(ctx, store.RetiredBucket)
+	if err != nil {
 		return out, fmt.Errorf("mash: retired-name bucket %s: %w", store.RetiredBucket, err)
 	}
-	slices.Sort(keys)
 	for _, k := range keys {
-		e, err := kv.Get(ctx, k)
-		if errors.Is(err, jetstream.ErrKeyNotFound) {
-			continue
-		}
-		if err != nil {
-			return out, fmt.Errorf("mash: retired marker %s: %w", k, err)
-		}
-		m, err := parseMarker(k, e.Value())
-		if err != nil {
+		pm, _, err := a.readMarker(ctx, k)
+		switch {
+		case errors.Is(err, errMarkerValue):
 			out.Markers = append(out.Markers, AuditRetiredMarker{Key: k, Error: err.Error()})
-			continue
+		case err != nil:
+			return out, err
+		case pm != nil:
+			out.Markers = append(out.Markers, AuditRetiredMarker{Key: k, Marker: pm.m, Unsigned: pm.unsigned})
 		}
-		out.Markers = append(out.Markers, AuditRetiredMarker{Key: k, Marker: m})
 	}
 	return out, nil
 }

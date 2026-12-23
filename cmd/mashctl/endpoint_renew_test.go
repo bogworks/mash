@@ -29,6 +29,7 @@ import (
 	"github.com/bogworks/mash/internal/enroll"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/store"
+	"github.com/bogworks/mash/internal/testenv"
 )
 
 // renewFake holds what the fakes of renew saw. The seams are the system-account reads (connections, the account's
@@ -197,7 +198,7 @@ func TestEndpointRenewHappyPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	kv, err := js.KeyValue(context.Background(), store.IssuedBucket)
+	kv, err := testenv.Signed(context.Background(), js, store.IssuedBucket)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1314,6 +1315,17 @@ func TestEndpointRenewRefusals(t *testing.T) {
 		!strings.Contains(flat, "docs/mashctl.md") || strings.Contains(flat, "hint:") {
 		t.Errorf("capped: %q", errb)
 	}
+
+	// full of entries the administrator did not sign, and the signed one has no max_issued_at: an older one may be gone
+	u := ad("unsigned")
+	h.seed(u)
+	upub := userOf(t, h, u)
+	for range store.IssuedHistory { // the entry seed wrote carries max_issued_at: drop it
+		h.putUnsignedIssued(upub)
+	}
+	h.putOldIssued(store.Issued{PublicKey: upub, Address: u.Flat(), Owner: u.Owner, Kind: store.IssuedEndpoint, Tags: []string{}, Purpose: store.PurposeIssue,
+		IssuedAt: base.UTC().Format(time.RFC3339)})
+	refused("unsigned", u, "did not sign")
 
 	// one short of the cap with no entry covered: renew leaves the last one free, and reissue is hinted
 	n := ad("nearcap")

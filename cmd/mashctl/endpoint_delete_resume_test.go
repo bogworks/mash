@@ -15,6 +15,7 @@ import (
 
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/store"
+	"github.com/bogworks/mash/internal/testenv"
 )
 
 // killedDelete leaves what a delete killed after the directory purge leaves: no record, a retirement marker in the
@@ -30,7 +31,7 @@ func (h *fleetEnv) killedDelete(a sap.Address, state string) {
 		h.t.Fatal(err)
 	}
 	ctx := context.Background()
-	rk, err := js.KeyValue(ctx, store.RetiredBucket)
+	rk, err := testenv.Signed(ctx, js, store.RetiredBucket)
 	if err != nil {
 		h.t.Fatal(err)
 	}
@@ -130,9 +131,9 @@ func TestEndpointDeleteCleanupFailureIsAnError(t *testing.T) {
 	a := ad("cf")
 	h.seed(a)
 	h.killedDelete(a, store.RetiredPending)
-	// a marker the admin cannot read makes the cleanup fail; the creds file must be left alone
+	// a signed marker the admin cannot read makes the cleanup fail; the creds file must be left alone
 	js, _ := jetstream.New(h.e.Conn(t, h.e.AdminCreds))
-	rk, _ := js.KeyValue(context.Background(), store.RetiredBucket)
+	rk, _ := testenv.Signed(context.Background(), js, store.RetiredBucket)
 	if _, err := rk.Put(context.Background(), a.Flat(), []byte("not json")); err != nil {
 		t.Fatal(err)
 	}

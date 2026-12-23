@@ -190,7 +190,7 @@ func TestFinalizeRecreatesAMissingMarker(t *testing.T) {
 			ctx := context.Background()
 			id, user := provNewForm(t, e, a, "acme", "team1", "ops1")
 			prev := admin.SetAfterDeprovisionPurge(func() {
-				rk, _ := js.KeyValue(ctx, store.RetiredBucket)
+				rk, _ := testenv.Signed(ctx, js, store.RetiredBucket)
 				if err := rk.Purge(ctx, id.Flat()); err != nil {
 					t.Error(err)
 				}

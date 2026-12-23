@@ -103,7 +103,7 @@ func epRevokedBy(ctx context.Context, adm *admin.Admin, addr sap.Address, pub st
 			return answer(false, epNoRoom)
 		}
 		return answer(false, epNoRoomRaised)
-	case times.Truncated && times.Renewed.IsZero():
+	case (times.Truncated || times.PushedOut) && times.Renewed.IsZero():
 		return answer(false, epNoRenewal)
 	}
 	return answer(true, epSure)

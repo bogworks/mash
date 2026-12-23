@@ -60,19 +60,21 @@ func (a *Admin) Provision(ctx context.Context, addr sap.Address, user, account, 
 	defer end()
 	// INV-002: a retired address is never reassigned. The marker is durable (no TTL) and mash never deletes it.
 	// Checked with the flat key's lock held, before anything is written; an unreadable marker refuses (fail closed).
-	retired, rbs, err := a.openRetired(ctx)
+	_, rbs, err := a.openRetired(ctx)
 	if err != nil {
 		return store.Record{}, err
 	}
-	switch e, err := retired.Get(ctx, flat); {
-	case err == nil:
-		m, _ := parseMarker(flat, e.Value()) // an unreadable marker still blocks
-		if m.IsPending() {
-			return store.Record{}, fmt.Errorf("mash: endpoint %s has a retirement that is pending and unfinished (since %s) and its address is never reassigned (INV-002); run deprovision for it again to finish", addr, m.RetiredAt)
-		}
-		return store.Record{}, fmt.Errorf("mash: endpoint %s is retired (since %s) and its address is never reassigned (INV-002)", addr, m.RetiredAt)
-	case !errors.Is(err, jetstream.ErrKeyNotFound):
-		return store.Record{}, fmt.Errorf("mash: retired marker %s: %w", flat, err)
+	pm, _, err := a.readMarker(ctx, flat)
+	switch {
+	case err != nil:
+		return store.Record{}, err
+	case pm == nil:
+	case pm.unsigned:
+		return store.Record{}, fmt.Errorf("mash: endpoint %s is retired and its address is never reassigned (INV-002); the entry that says so is not signed by the administrator", addr)
+	case pm.m.IsPending():
+		return store.Record{}, fmt.Errorf("mash: endpoint %s has a retirement that is pending and unfinished (since %s) and its address is never reassigned (INV-002); run deprovision for it again to finish", addr, pm.m.RetiredAt)
+	default:
+		return store.Record{}, fmt.Errorf("mash: endpoint %s is retired (since %s) and its address is never reassigned (INV-002)", addr, pm.m.RetiredAt)
 	}
 	if err := retiredRoom(rbs); err != nil {
 		return store.Record{}, err
@@ -135,7 +137,7 @@ func (e *alreadyProvisionedError) Is(target error) bool { return target == ErrAl
 
 // retiredMarkerReserve is the room, in bytes, that provisioning wants free in the retired-name bucket: a marker is
 // written when the endpoint is deprovisioned, and a bucket without room would make that fail.
-const retiredMarkerReserve = 512
+const retiredMarkerReserve = 768
 
 // retiredKV returns the retired-name bucket, creating it if a deployment from before it existed has not been
 // re-initialised (`mashctl init` creates it). It fails closed on the bucket's configuration (a TTL would expire
@@ -189,6 +191,9 @@ type retireMark struct {
 	rev   uint64
 	m     store.Retired
 	wrote bool
+	// unsigned: the entry is not signed by the administrator. It blocks the name like any other and says nothing else;
+	// m is what mash knows by itself.
+	unsigned bool
 }
 
 // pendingMarkerError is a pending marker that could not be deleted after its removal was refused. It stays, and
@@ -207,90 +212,132 @@ func (p *pendingMarkerError) Unwrap() error { return p.err }
 // another user key. Nothing is removed and the name stays refused.
 var ErrMarkerFinalOtherUser = errors.New("its name is already retired (INV-002) by a final retired marker for another user key (left as it is)")
 
+// errMarkerContested: entries nobody signed came first at every try.
+var errMarkerContested = errors.New("changed while it was being written; try again")
+
+// errMarkerValue: a signed marker whose value is none.
+var errMarkerValue = errors.New("cannot be read")
+
 func parseMarker(key string, v []byte) (store.Retired, error) {
 	var m store.Retired
 	if err := json.Unmarshal(v, &m); err != nil {
-		return m, fmt.Errorf("mash: retired marker %s cannot be read: %w", key, err)
+		return m, fmt.Errorf("mash: retired marker %s %w: %w", key, errMarkerValue, err)
 	}
 	return m, nil
 }
 
-// beginRetire is the first phase of retiring an address: it Creates the flat key's marker as pending, before anything is
-// revoked or purged, so a full or failing bucket fails the call before it changes anything. A marker already there
+// readMarker reads the flat key's entry in the list of retired names: nil when it has none. rev is the
+// revision that a new entry replaces.
+func (a *Admin) readMarker(ctx context.Context, key string) (pm *retireMark, rev uint64, err error) {
+	e, err := a.stored(store.RetiredBucket).Newest(ctx, key)
+	switch {
+	case errors.Is(err, jetstream.ErrKeyNotFound):
+		return nil, 0, nil
+	case err != nil:
+		return nil, 0, fmt.Errorf("mash: retired marker %s: %w", key, err)
+	case e.Err != nil:
+		return &retireMark{key: key, rev: e.Revision, unsigned: true}, e.Revision, nil
+	case e.Deleted:
+		return nil, e.Revision, nil
+	}
+	m, err := parseMarker(key, e.Value)
+	if err != nil {
+		return nil, 0, err
+	}
+	return &retireMark{key: key, rev: e.Revision, m: m}, e.Revision, nil
+}
+
+// putMarker writes the signed marker m over whatever the key holds, unless that is a signed marker that keep wants kept:
+// then that one is given. The caller holds the flat key's lock, so what comes in between is an entry nobody signed.
+func (a *Admin) putMarker(ctx context.Context, lk *streamLock, kv jetstream.KeyValue, key string, m store.Retired, keep func(*retireMark) (bool, error)) (*retireMark, error) {
+	val, err := json.Marshal(m)
+	if err != nil {
+		return nil, err
+	}
+	for range signedTries {
+		cur, rev, err := a.readMarker(ctx, key)
+		if err != nil {
+			return nil, err
+		}
+		if cur != nil && !cur.unsigned {
+			if ok, err := keep(cur); err != nil {
+				return nil, err
+			} else if ok {
+				cur.kv = kv
+				return cur, nil
+			}
+		}
+		if err := lk.check(ctx); err != nil {
+			return nil, err
+		}
+		rev, err = a.putSigned(ctx, store.RetiredBucket, key, val, rev)
+		if err == nil {
+			return &retireMark{kv: kv, key: key, rev: rev, m: m, wrote: true}, nil
+		}
+		if !isWrongLastSeq(err) {
+			return nil, fmt.Errorf("mash: retired marker %s: %w", key, err)
+		}
+	}
+	return nil, fmt.Errorf("mash: retired marker %s: %w", key, errMarkerContested)
+}
+
+// beginRetire is the first phase of retiring an address: it writes the flat key's marker as pending, before anything is
+// revoked or purged, so a full or failing bucket fails the call before it changes anything. A signed marker already there
 // is resumed: pending for the same user (or no user on either side), or final for the same user (older markers have
 // no state). A live record exists whenever this is called, so a pending marker for another user key than user is
-// stale: the retirement of that old user was superseded (the record was re-keyed). It is deleted, revision-guarded,
-// and the call goes on as if there were no marker. A final marker for another user key is a burned address with a live
-// record: refused with ErrMarkerFinalOtherUser, nothing changed. The caller holds the flat key's lock.
+// stale: the retirement of that old user was superseded (the record was re-keyed). It is replaced. So is an entry the
+// administrator did not sign: an endpoint cannot stop its own removal with one. When it writes them so fast that the
+// marker does not get in, the removal goes on without: the name is blocked by what is there, and finalizeRetire signs the
+// marker once the endpoint's key is cancelled. A final marker for another user key is a
+// burned address with a live record: refused with ErrMarkerFinalOtherUser, nothing changed. The caller holds the flat
+// key's lock.
 func (a *Admin) beginRetire(ctx context.Context, lk *streamLock, id sap.Address, user string) (*retireMark, error) {
 	key := id.Flat()
 	kv, err := a.retiredKV(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if err := lk.check(ctx); err != nil {
-		return nil, err
+	pm, err := a.putMarker(ctx, lk, kv, key, newMarker(id, user), func(cur *retireMark) (bool, error) {
+		if cur.m.User == "" || user == "" || cur.m.User == user {
+			return true, nil
+		}
+		if cur.m.IsPending() {
+			return false, nil
+		}
+		return false, &refusedError{name: key, why: ErrMarkerFinalOtherUser,
+			text: fmt.Sprintf("endpoint %s is retired (since %s) and its name is never reassigned (INV-002): the final retired marker %s is for user key %s, not the record's %s; nothing was removed", id, cur.m.RetiredAt, key, shortKey(cur.m.User), shortKey(user))}
+	})
+	if errors.Is(err, errMarkerContested) {
+		return &retireMark{kv: kv, key: key, m: newMarker(id, user), unsigned: true}, nil
 	}
-	m := store.Retired{Owner: id.Owner, Group: id.Group, Instance: id.Instance, User: user,
-		RetiredAt: time.Now().UTC().Format(time.RFC3339), State: store.RetiredPending}
-	val, _ := json.Marshal(m)
-	for try := 0; try < 3; try++ {
-		rev, err := kv.Create(ctx, key, val)
-		if err == nil {
-			return &retireMark{kv: kv, key: key, rev: rev, m: m, wrote: true}, nil
-		}
-		if !errors.Is(err, jetstream.ErrKeyExists) {
-			return nil, fmt.Errorf("mash: retired marker %s: %w; nothing was changed", key, err)
-		}
-		e, gerr := kv.Get(ctx, key)
-		if errors.Is(gerr, jetstream.ErrKeyNotFound) {
-			continue // deleted between the two calls
-		}
-		if gerr != nil {
-			return nil, fmt.Errorf("mash: retired marker %s: %w", key, gerr)
-		}
-		cur, perr := parseMarker(key, e.Value())
-		if perr != nil {
-			return nil, perr
-		}
-		if cur.User != "" && user != "" && cur.User != user {
-			if !cur.IsPending() {
-				return nil, &refusedError{name: key, why: ErrMarkerFinalOtherUser,
-					text: fmt.Sprintf("endpoint %s is retired (since %s) and its name is never reassigned (INV-002): the final retired marker %s is for user key %s, not the record's %s; nothing was removed", id, cur.RetiredAt, key, shortKey(cur.User), shortKey(user))}
-			}
-			// Superseded: delete this stale pending marker only if it is still the revision read, then try again.
-			if err := lk.check(ctx); err != nil {
-				return nil, err
-			}
-			if err := kv.Purge(ctx, key, jetstream.LastRevision(e.Revision())); err != nil && !isRevisionConflict(err) && !errors.Is(err, jetstream.ErrKeyNotFound) {
-				return nil, fmt.Errorf("mash: retired marker %s: the stale pending marker for user key %s could not be removed: %w; nothing was changed", key, shortKey(cur.User), err)
-			}
-			continue
-		}
-		return &retireMark{kv: kv, key: key, rev: e.Revision(), m: cur}, nil
+	if err != nil && !errors.Is(err, ErrMarkerFinalOtherUser) {
+		return nil, fmt.Errorf("%w; nothing was changed", err)
 	}
-	return nil, fmt.Errorf("mash: retired marker %s changed while it was being read; try again", key)
+	return pm, err
 }
 
-// loadRetire reads the flat key's existing marker without creating one: nil when it has none.
+// newMarker is a pending marker of id made now.
+func newMarker(id sap.Address, user string) store.Retired {
+	return store.Retired{Owner: id.Owner, Group: id.Group, Instance: id.Instance, User: user,
+		RetiredAt: time.Now().UTC().Format(time.RFC3339), State: store.RetiredPending}
+}
+
+// loadRetire reads the flat key's existing marker without creating one: nil when it has none. One the administrator did
+// not sign has only the names the caller gave, and is pending until a removal that is run again signs it.
 func (a *Admin) loadRetire(ctx context.Context, id sap.Address) (*retireMark, error) {
-	key := id.Flat()
 	kv, err := a.retiredKV(ctx)
 	if err != nil {
 		return nil, err
 	}
-	e, err := kv.Get(ctx, key)
-	switch {
-	case errors.Is(err, jetstream.ErrKeyNotFound):
-		return nil, nil
-	case err != nil:
-		return nil, fmt.Errorf("mash: retired marker %s: %w", key, err)
-	}
-	m, err := parseMarker(key, e.Value())
-	if err != nil {
+	pm, _, err := a.readMarker(ctx, id.Flat())
+	if err != nil || pm == nil {
 		return nil, err
 	}
-	return &retireMark{kv: kv, key: key, rev: e.Revision(), m: m}, nil
+	pm.kv = kv
+	if pm.unsigned {
+		pm.m = newMarker(id, "")
+	}
+	return pm, nil
 }
 
 // finalize is the second phase: a pending marker becomes final, with a revision check, once the record is purged. A
@@ -308,30 +355,13 @@ func (a *Admin) finalizeRetire(ctx context.Context, lk *streamLock, pm *retireMa
 	if m.User == "" {
 		m.User = user
 	}
-	val, _ := json.Marshal(m)
-	rev, err := pm.kv.Update(ctx, pm.key, val, pm.rev)
+	// The record is already purged, so the name must end up burned: whatever took the marker's place is replaced, except a
+	// marker that is final already.
+	done, err := a.putMarker(ctx, lk, pm.kv, pm.key, m, func(cur *retireMark) (bool, error) { return !cur.m.IsPending(), nil })
 	if err != nil {
-		// The record is already purged, so the name must end up burned. If the marker is gone, write it final; if it
-		// is final already, there is nothing to do.
-		e, gerr := pm.kv.Get(ctx, pm.key)
-		switch {
-		case errors.Is(gerr, jetstream.ErrKeyNotFound):
-			if err := lk.check(ctx); err != nil {
-				return err
-			}
-			if rev, cerr := pm.kv.Create(ctx, pm.key, val); cerr == nil {
-				pm.rev, pm.m = rev, m
-				return nil
-			}
-		case gerr == nil:
-			if cur, perr := parseMarker(pm.key, e.Value()); perr == nil && !cur.IsPending() {
-				pm.rev, pm.m = e.Revision(), cur
-				return nil
-			}
-		}
 		return withCause(causeNameNotFreed, fmt.Errorf("mash: finalize retired marker %s: %w; it stays pending and blocks the name; run the same command again", pm.key, err))
 	}
-	pm.rev, pm.m = rev, m
+	*pm = *done
 	return nil
 }
 
@@ -340,11 +370,12 @@ func (a *Admin) finalizeRetire(ctx context.Context, lk *streamLock, pm *retireMa
 // call wrote, or, when superseded is set, a pending marker it resumed too (the retirement did not happen). It first
 // re-checks that this call still holds its name lock: a call that lost its
 // lock must not delete a marker another call may now be resuming, so it leaves it pending and says so. A failure
-// to delete is joined to err, never silent. A final marker is never deleted. Deleting after the old user was revoked is
+// to delete is joined to err, never silent. A final marker is never deleted, nor one the administrator did not
+// sign. Deleting after the old user was revoked is
 // deliberate: a definitive refusal means the record changed, so no retirement of this name happened and the live record
 // keeps its name; the revoked user stays revoked.
 func (a *Admin) abortRetire(ctx context.Context, lk *streamLock, pm *retireMark, err error, superseded bool) error {
-	if pm == nil || err == nil || !pm.m.IsPending() || !(pm.wrote || superseded) {
+	if pm == nil || err == nil || pm.unsigned || !pm.m.IsPending() || !(pm.wrote || superseded) {
 		return err
 	}
 	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), lockReleaseTimeout)
@@ -371,8 +402,12 @@ func (a *Admin) IsBurned(ctx context.Context, addr sap.Address) (bool, error) {
 	return pm != nil, nil
 }
 
-// RetiredMarker returns addr's retired marker; found is false when it has none. It reads the marker without taking
-// the name's lock.
+// RetireUnsigned is the state of a name whose entry in the list of retired names the administrator did not sign: the name
+// is blocked, and nothing says that its removal was finished.
+const RetireUnsigned = "unsigned"
+
+// RetiredMarker returns addr's retired marker; found is false when it has none. An entry the administrator did not sign
+// is a pending marker with no user key: nothing in it counts. It reads the marker without taking the name's lock.
 func (a *Admin) RetiredMarker(ctx context.Context, addr sap.Address) (m store.Retired, found bool, err error) {
 	if err := addr.Validate(); err != nil {
 		return store.Retired{}, false, fmt.Errorf("mash: retired marker: %w", err)
@@ -384,8 +419,8 @@ func (a *Admin) RetiredMarker(ctx context.Context, addr sap.Address) (m store.Re
 	return pm.m, true, nil
 }
 
-// RetireState reports the state of addr's retired marker: "" when it has none, else "pending" or "final". It reads the
-// marker without taking the name's lock.
+// RetireState reports the state of addr's retired marker: "" when it has none, else "pending", "final" or
+// RetireUnsigned. It reads the marker without taking the name's lock.
 func (a *Admin) RetireState(ctx context.Context, addr sap.Address) (string, error) {
 	if err := addr.Validate(); err != nil {
 		return "", fmt.Errorf("mash: retire state: %w", err)
@@ -393,6 +428,9 @@ func (a *Admin) RetireState(ctx context.Context, addr sap.Address) (string, erro
 	pm, err := a.loadRetire(ctx, addr)
 	if err != nil || pm == nil {
 		return "", err
+	}
+	if pm.unsigned {
+		return RetireUnsigned, nil
 	}
 	if pm.m.IsPending() {
 		return store.RetiredPending, nil

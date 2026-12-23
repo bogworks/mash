@@ -20,21 +20,27 @@ var envs sync.Map
 // Directory is the directory bucket of the test server js is connected to, whose Create, Put and Update sign the entry
 // as mashctl does. js.KeyValue gives the plain bucket, whose entries no reader takes.
 func Directory(ctx context.Context, js jetstream.JetStream) (jetstream.KeyValue, error) {
+	return Signed(ctx, js, store.DirectoryBucket)
+}
+
+// Signed is Directory for another bucket whose entries mashctl signs.
+func Signed(ctx context.Context, js jetstream.JetStream, bucket string) (jetstream.KeyValue, error) {
 	e, ok := envs.Load(js.Conn().ConnectedUrl())
 	if !ok {
 		return nil, errors.New("testenv: no test server at " + js.Conn().ConnectedUrl())
 	}
-	kv, err := js.KeyValue(ctx, store.DirectoryBucket)
+	kv, err := js.KeyValue(ctx, bucket)
 	if err != nil {
 		return nil, err
 	}
-	return signedKV{kv, js, e.(*Env)}, nil
+	return signedKV{kv, js, e.(*Env), bucket}, nil
 }
 
 type signedKV struct {
 	jetstream.KeyValue
-	js jetstream.JetStream
-	e  *Env
+	js     jetstream.JetStream
+	e      *Env
+	bucket string
 }
 
 // Create writes over a delete marker, as the KV client does.
@@ -63,17 +69,17 @@ func (k signedKV) Update(ctx context.Context, key string, val []byte, rev uint64
 		return 0, err
 	}
 	defer kp.Wipe()
-	return storedmsg.PutEntry(ctx, k.js, kp, store.DirectoryBucket, key, val, rev)
+	return storedmsg.PutEntry(ctx, k.js, kp, k.bucket, key, val, rev)
 }
 
 // last is the revision of the newest message of key, 0 when there is none. It asks the stream API, whose answer has the
 // server's number in its body: a direct get's answer shows a stored message's own headers in that place.
 func (k signedKV) last(ctx context.Context, key string) (rev uint64, deleted bool, err error) {
-	body, err := json.Marshal(map[string]string{"last_by_subj": "$KV." + store.DirectoryBucket + "." + key})
+	body, err := json.Marshal(map[string]string{"last_by_subj": "$KV." + k.bucket + "." + key})
 	if err != nil {
 		return 0, false, err
 	}
-	m, err := k.js.Conn().RequestWithContext(ctx, "$JS.API.STREAM.MSG.GET.KV_"+store.DirectoryBucket, body)
+	m, err := k.js.Conn().RequestWithContext(ctx, "$JS.API.STREAM.MSG.GET.KV_"+k.bucket, body)
 	if err != nil {
 		return 0, false, err
 	}

@@ -32,7 +32,8 @@ func (e *DamagedError) Error() string {
 func (e *DamagedError) Unwrap() error        { return e.Err }
 func (e *DamagedError) Is(target error) bool { return target == ErrDamaged }
 
-// AccountKey is the account's identity key, which signs every directory entry. Public checks an entry and comes from the
+// AccountKey is the account's identity key, which signs every entry of the directory, the issue record and the list of
+// retired names. Public checks an entry and comes from the
 // administrator's own files, never from the server. Open gives the key pair; it is called for a write only, and the
 // caller wipes the pair.
 type AccountKey struct {
@@ -81,39 +82,54 @@ func (a *Admin) readRecord(ctx context.Context, key string) (directoryRecord, er
 // putRecord writes val as the signed entry key of the directory. It is the only writer of directory entries. rev is the
 // revision it replaces, as readRecord gave it; when the key moved since, the error is isRevisionConflict.
 func (a *Admin) putRecord(ctx context.Context, key string, val []byte, rev uint64) error {
-	if a.key.Open == nil {
-		return errNoAccountKey
-	}
-	kp, err := a.key.Open()
-	if err != nil {
-		return err
-	}
-	defer kp.Wipe()
-	if pub, err := kp.PublicKey(); err != nil {
-		return err
-	} else if pub != a.key.Public {
-		return errOtherAccount
-	}
-	_, err = storedmsg.PutEntry(ctx, a.js, kp, store.DirectoryBucket, key, val, rev)
+	_, err := a.putSigned(ctx, store.DirectoryBucket, key, val, rev)
 	return err
 }
 
+// putSigned writes val as the signed entry key of bucket in place of the revision rev, and gives the new revision.
+func (a *Admin) putSigned(ctx context.Context, bucket, key string, val []byte, rev uint64) (uint64, error) {
+	if a.key.Open == nil {
+		return 0, errNoAccountKey
+	}
+	kp, err := a.key.Open()
+	if err != nil {
+		return 0, err
+	}
+	defer kp.Wipe()
+	if pub, err := kp.PublicKey(); err != nil {
+		return 0, err
+	} else if pub != a.key.Public {
+		return 0, errOtherAccount
+	}
+	return storedmsg.PutEntry(ctx, a.js, kp, bucket, key, val, rev)
+}
+
+// stored reads the signed entries of bucket: the issue record or the list of retired names.
+func (a *Admin) stored(bucket string) storedmsg.StoredReader {
+	return storedmsg.StoredReader{Conn: a.nc, Bucket: bucket, Account: a.key.Public}
+}
+
+// signedTries is how often a write is tried again when another entry came first. The lock keeps other administrators
+// away from a name; what comes first then is an entry nobody signed. A writer that does not stop wins every time, so a
+// removal does not depend on it before the endpoint's key is cancelled (beginRetire).
+const signedTries = 20
+
 var (
-	errNoAccountKey = errors.New("mash: no account key to sign the directory record with")
+	errNoAccountKey = errors.New("mash: no account key to sign the entry with")
 	errOtherAccount = errors.New("mash: the account key is of another account than the admin credentials; nothing was changed")
 )
 
 // validKey is the names a KV client accepts for a key: a key becomes part of a subject.
 var validKey = regexp.MustCompile(`^[-/_=.a-zA-Z0-9]+$`)
 
-// entryKeys lists every key that has a message in the directory, sorted; a deleted key is one of them. The KV client's own
+// entryKeys lists every key that has a message in bucket, sorted; a deleted key is one of them. The KV client's own
 // list leaves out a key whose newest message only looks like a delete marker.
-func (a *Admin) entryKeys(ctx context.Context) ([]string, error) {
-	s, err := a.js.Stream(ctx, "KV_"+store.DirectoryBucket)
+func (a *Admin) entryKeys(ctx context.Context, bucket string) ([]string, error) {
+	s, err := a.js.Stream(ctx, "KV_"+bucket)
 	if err != nil {
 		return nil, err
 	}
-	prefix := "$KV." + store.DirectoryBucket + "."
+	prefix := "$KV." + bucket + "."
 	info, err := s.Info(ctx, jetstream.WithSubjectFilter(prefix+">"))
 	if err != nil {
 		return nil, err

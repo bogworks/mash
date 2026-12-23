@@ -12,6 +12,7 @@ import (
 
 	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/store"
+	"github.com/bogworks/mash/internal/testenv"
 )
 
 // unmarkIssuedStream removes the history marker from the issue record's stream, so the bucket reads as one from before
@@ -72,7 +73,7 @@ func (h *fleetEnv) issuedHistory0(pub string) int {
 	if err != nil {
 		h.t.Fatal(err)
 	}
-	kv, err := js.KeyValue(context.Background(), store.IssuedBucket)
+	kv, err := testenv.Signed(context.Background(), js, store.IssuedBucket)
 	if err != nil {
 		return 0
 	}
