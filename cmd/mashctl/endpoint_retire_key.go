@@ -15,6 +15,7 @@ import (
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/keysource"
 	"github.com/bogworks/mash/internal/sap"
+	"github.com/bogworks/mash/internal/store"
 )
 
 // removalKeys is the user keys of an endpoint whose directory record is damaged, or that has none and only an unsigned
@@ -66,7 +67,7 @@ func removalKeys(ctx context.Context, cfg config.Config, env func(string) string
 	// An endpoint can add keys to the issue record. Its share of the time leaves enough for the removal.
 	sctx, cancel := context.WithTimeout(ctx, adminShare(ctx))
 	defer cancel()
-	var unsigned []string
+	var unsigned []admin.UnsignedKey
 	if src.Issued, unsigned, _, err = adm.IssuedUnsignedKeys(sctx); err != nil {
 		whole = false
 		notes = append(notes, "the issue record could not be read")
@@ -100,20 +101,61 @@ func removalKeys(ctx context.Context, cfg config.Config, env func(string) string
 	if marked != "" { // the removal that wrote it saw the record while it was good
 		return []string{marked}, nil
 	}
-	// Every key that is known is cancelled. A key in the issue record without a signed entry can be a newer one of this
-	// endpoint whose entries were pushed out.
-	hidden := slices.ContainsFunc(unsigned, func(k string) bool { return nkeys.IsValidPublicUserKey(k) && src.Cancelled(k, 0) == nil })
-	if old != nil && whole && !hidden {
-		return []string{old.Key}, nil
-	}
-	if old != nil && hidden {
-		notes = append(notes, "the keys known of it are cancelled, but it may have a newer one: the issue record holds keys that nothing signed names")
+	hint := "give its public key to the script signrecords (docs/operations.md, Signed records), then delete it"
+	if old != nil {
+		// Every key that is known is cancelled. A key whose signed entries may have been pushed out of the issue record can
+		// be a newer one of this endpoint.
+		hidden, unchecked := hiddenKeys(sctx, adm, src, unsigned, addr)
+		switch {
+		case len(hidden) == 0 && whole:
+			return []string{old.Key}, nil
+		case len(hidden) == 0:
+		case unchecked != "": // one of them may be another endpoint's: nobody is told to cancel it
+			notes = append(notes, "the keys known of it are cancelled, but it may have a newer one, and whose the unknown keys are could not be checked: "+unchecked)
+			hint = "run it again; if a record is unreadable, repair that one first (docs/operations.md, Signed records)"
+		default:
+			notes = append(notes, "the keys known of it are cancelled, but it may have a newer one: unsigned entries fill the issue record of "+count(len(hidden), "key"))
+			hint = "see docs/operations.md, A key that the issue record hides, for " + names(hidden)
+		}
 	}
 	e := refuse("no trusted source names its key")
 	if len(notes) > 0 {
 		e.Msg += " (" + strings.Join(notes, "; ") + ")"
 	}
-	return nil, e.WithHint("give its public key to the script signrecords (docs/operations.md, Signed records), then delete it")
+	return nil, e.WithHint(hint)
+}
+
+// hiddenKeys is the keys of unsigned that may be a key of addr which the issue record no longer shows: unsigned entries
+// fill its history, it is not cancelled, and no signed directory record gives it to another endpoint. unchecked says why
+// one of them may be another endpoint's all the same.
+func hiddenKeys(ctx context.Context, adm *admin.Admin, src keysource.Sources, unsigned []admin.UnsignedKey, addr sap.Address) (hidden []string, unchecked string) {
+	for _, k := range unsigned {
+		if k.Full && nkeys.IsValidPublicUserKey(k.Key) && src.Cancelled(k.Key, 0) == nil {
+			hidden = append(hidden, k.Key)
+		}
+	}
+	if len(hidden) == 0 {
+		return nil, ""
+	}
+	recs, bad, err := adm.List(ctx)
+	if err != nil {
+		return hidden, "the directory cannot be read"
+	}
+	hidden = slices.DeleteFunc(hidden, func(k string) bool {
+		return slices.ContainsFunc(recs, func(r store.Record) bool {
+			return r.User == k && (sap.Address{Owner: r.Owner, Group: r.Group, Instance: r.Instance}) != addr
+		})
+	})
+	var others []string
+	for _, b := range bad {
+		if a, err := sap.AddressFromFlat(b.Key); err == nil && a != addr {
+			others = append(others, a.String())
+		}
+	}
+	if len(others) > 0 {
+		return hidden, "unreadable: " + names(others)
+	}
+	return hidden, ""
 }
 
 // alreadyCancelled reports whether the account cancels every credential of key issued up to until.

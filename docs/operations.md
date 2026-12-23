@@ -293,11 +293,27 @@ mashctl endpoint delete alice.dev.design --dry-run   # say what would happen; ch
 
 `mashctl endpoint delete` revokes the endpoint's NATS user in the same command. It needs the operator and account keys in the key store and the system account credentials (`system_creds` in `config.json`; the servers are those listed under `servers`). The revocation is added to the account JWT by user key and time, signed with the operator key, pushed to every server, and proved on every server (by the record each applies, or by its stored record where the account is not loaded); a connected user is closed when the server takes the update. It happens before anything is removed, so a revocation that fails or cannot be confirmed (no key store, no system credentials, a server that did not acknowledge) refuses the command with the endpoint intact; running it again is safe. A revoked key stays revoked, so a name that comes back needs a new user key. The account JWT is replaced whole and the resolver has no compare-and-set, so account changes (`endpoint delete`, `endpoint reissue`) are serialised only per key directory: two operators with separate key directories must not run them at the same moment, or the later push can erase the earlier one's change (including a revocation). Run them from one operator at a time.
 
-A damaged record does not stop the command. The key to cancel then comes from the signed issue record, the endpoint's credentials file or its connected session, never from the record. When these name more than one key, all of them are cancelled first, and the result says how many. When none names a key, the command refuses and changes nothing. The same holds for an endpoint that has no record and whose entry in the retired names is not signed.
+A damaged record does not stop the command. The key to cancel then comes from the signed issue record, the endpoint's credentials file or its connected session, never from the record. When these name more than one key, all of them are cancelled first, and the result says how many. When none names a key, the command refuses and changes nothing. It also refuses when the keys they name are all cancelled and the endpoint may have a newer one ([below](#a-key-that-the-issue-record-hides)). The same holds for an endpoint that has no record and whose entry in the retired names is not signed.
 
 Deleting an endpoint fences the name, then removes the directory record and the inbox stream. The fence is a tombstone in the endpoint's lease key: a session still running under the name stops at its next lease refresh (within 30 seconds), and one starting up is refused, instead of either taking the name back. The tombstone expires with the lease TTL (90 seconds), and creating the name again clears it at once. Endpoint create and delete hold the name's lock ([ADR-0048](decisions/0048-limit-changes-take-a-per-stream-kv-lock-with-expiry.md), see [Limits](#limits)) for their whole run, so a second admin working on the same name waits for the first to finish (up to 20 s, then "try again") and cannot have its new endpoint fenced or its inbox deleted by it. Until the user is revoked, mail it sends still reaches the inbox, but is `[unknown-signer]` because its key is no longer in the directory: serve refuses and counts it unless `accept_unverified` is set. Mail serve had already judged and kept before the sender was deleted stays readable, labelled `[unknown-signer]`.
 
 `mashctl endpoint delete ADDRESS` replaces `NAME.creds` with a marker `NAME.creds.deleted` (`.deleted.1`, `.deleted.2` if that name is taken) so a creds file is never in the way of a new one and mash does not count it as installed; the marker keeps the endpoint's name and its JWT only, no key. A creation killed mid-run can leave a creds file or an inbox with no complete record; `mashctl doctor` shows an inbox with no record, and delete the creds file by hand. A killed `endpoint delete` finishes when you run the same command again; a killed `endpoint create` finishes the same way.
+
+### A key that the issue record hides
+
+The issue record keeps 64 entries for each key. Someone who holds an endpoint's credentials can fill those places with entries that nobody signed; the signed ones are gone then, and the record no longer says whose key it was. When the directory record of an endpoint is damaged too, and every key that is known of it is cancelled, such a key may be a newer one of this endpoint. `mashctl endpoint delete` then stops and names it. A key that the signed directory record of another endpoint names is not among them.
+
+Choose the key that the endpoint's credentials file or its owner names. If nothing names one, take any of them. Then:
+
+```sh
+KEY=U...    # the key you chose
+go run github.com/bogworks/mash/scripts/signrecords@v0.6.6 -address acme.dev.design -key acme.dev.design=$KEY
+mashctl endpoint delete acme.dev.design
+```
+
+The first command makes it the endpoint's key again, the second cancels it and removes the endpoint. A key that never belonged to anyone does no harm there.
+
+This works for one key: the name is retired afterwards, and the script refuses a retired name. **A key that was named and that you did not choose keeps working if it was ever a real one of this endpoint.** This takes all three together: the endpoint was reissued, its credentials file is not here, and it is not connected.
 
 ### Creating and deleting endpoints
 

@@ -99,11 +99,16 @@ func (a *Admin) issuedFull(ctx context.Context, kept int) (bool, error) {
 	if kept < store.IssuedMinHistory {
 		return false, nil
 	}
+	limit, err := a.issuedLimit(ctx)
+	return err == nil && kept >= limit, err
+}
+
+func (a *Admin) issuedLimit(ctx context.Context) (int, error) {
 	s, err := a.js.Stream(ctx, store.IssuedStreamName)
 	if err != nil {
-		return false, fmt.Errorf("mash: issue record bucket status: %w", err)
+		return 0, fmt.Errorf("mash: issue record bucket status: %w", err)
 	}
-	return int64(kept) >= s.CachedInfo().Config.MaxMsgsPerSubject, nil
+	return int(s.CachedInfo().Config.MaxMsgsPerSubject), nil
 }
 
 func (a *Admin) recordIssued(ctx context.Context, r store.Issued, checked, given bool) error {
@@ -278,8 +283,15 @@ func (a *Admin) IssuedUnsigned(ctx context.Context) (recs []store.Issued, unsign
 	return recs, len(keys), present, err
 }
 
+// UnsignedKey is a key of the issue record that has entries and none the administrator signed. Full: there are as many as
+// the record keeps, so signed ones may have been pushed out.
+type UnsignedKey struct {
+	Key  string
+	Full bool
+}
+
 // IssuedUnsignedKeys is Issued with the keys that have entries and none the administrator signed.
-func (a *Admin) IssuedUnsignedKeys(ctx context.Context) (recs []store.Issued, unsigned []string, present bool, err error) {
+func (a *Admin) IssuedUnsignedKeys(ctx context.Context) (recs []store.Issued, unsigned []UnsignedKey, present bool, err error) {
 	if _, err := a.js.KeyValue(ctx, store.IssuedBucket); errors.Is(err, jetstream.ErrBucketNotFound) {
 		return nil, nil, false, nil
 	} else if err != nil {
@@ -290,37 +302,47 @@ func (a *Admin) IssuedUnsignedKeys(ctx context.Context) (recs []store.Issued, un
 		return nil, nil, true, fmt.Errorf("mash: issue record bucket: %w", err)
 	}
 	recs = make([]store.Issued, 0, len(keys))
-	read, errs := readEach(ctx, keys, func(ctx context.Context, k string) (*store.Issued, error) {
-		r, found, err := a.signedRecord(ctx, k)
-		if err != nil || !found {
-			return nil, err
+	type entry struct {
+		rec  store.Issued
+		kept int // above 0: nothing signed
+	}
+	read, errs := readEach(ctx, keys, func(ctx context.Context, k string) (entry, error) {
+		r, found, kept, err := a.signedRecord(ctx, k)
+		if err != nil || found {
+			return entry{rec: r}, err
 		}
-		return &r, nil
+		return entry{kept: max(kept, 1)}, nil
 	})
+	limit := 0
 	for i, r := range read {
 		switch {
 		case errs[i] != nil:
 			return nil, nil, true, errs[i]
-		case r == nil:
-			unsigned = append(unsigned, keys[i])
+		case r.kept > 0:
+			if r.kept >= store.IssuedMinHistory && limit == 0 { // asked once
+				if limit, err = a.issuedLimit(ctx); err != nil {
+					return nil, nil, true, err
+				}
+			}
+			unsigned = append(unsigned, UnsignedKey{keys[i], limit > 0 && r.kept >= limit})
 		default:
-			recs = append(recs, *r)
+			recs = append(recs, r.rec)
 		}
 	}
 	return recs, unsigned, true, nil
 }
 
-// signedRecord is the newest signed record of key as the readers give it.
-func (a *Admin) signedRecord(ctx context.Context, key string) (store.Issued, bool, error) {
-	r, _, _, _, err := a.signedIssued(ctx, key)
+// signedRecord is the newest signed record of key as the readers give it, with kept as signedIssued gives it.
+func (a *Admin) signedRecord(ctx context.Context, key string) (store.Issued, bool, int, error) {
+	r, _, _, kept, err := a.signedIssued(ctx, key)
 	if err != nil || r == nil {
-		return store.Issued{}, false, err
+		return store.Issued{}, false, kept, err
 	}
 	if r.PublicKey != key {
-		return store.Issued{}, false, fmt.Errorf("mash: issue record %s: the entry names another key", key)
+		return store.Issued{}, false, 0, fmt.Errorf("mash: issue record %s: the entry names another key", key)
 	}
 	r.Purpose = r.EffectivePurpose() // a record from before the field is an ordinary issue
-	return *r, true, nil
+	return *r, true, kept, nil
 }
 
 // IssuedByKey returns the latest signed issue record of publicKey. found is false when there is none or the bucket does
@@ -332,7 +354,8 @@ func (a *Admin) IssuedByKey(ctx context.Context, publicKey string) (rec store.Is
 	} else if err != nil {
 		return store.Issued{}, false, fmt.Errorf("mash: issue record bucket: %w", err)
 	}
-	return a.signedRecord(ctx, publicKey)
+	rec, found, _, err = a.signedRecord(ctx, publicKey)
+	return rec, found, err
 }
 
 // IssuedTimes is every issue time the record keeps of one key.

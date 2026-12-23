@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -133,7 +134,7 @@ func (d *damageWorld) gone(keys ...string) {
 	}
 }
 
-func (d *damageWorld) refused(want string) {
+func (d *damageWorld) refused(want string) string {
 	d.t.Helper()
 	r := d.run("endpoint", "delete", "acme.demo.bad", "--yes")
 	if text := strings.Join(strings.Fields(r.errs), " "); r.code != 1 || !strings.Contains(text, want) || !strings.Contains(text, "nothing was changed") {
@@ -146,6 +147,7 @@ func (d *damageWorld) refused(want string) {
 	if _, err := d.js.Stream(d.ctx, d.addr.InboxStream()); err != nil {
 		d.t.Errorf("the inbox: %v", err)
 	}
+	return strings.Join(strings.Fields(r.errs), " ")
 }
 
 // An endpoint that damages its own record all the time, and fills its issue record, does not keep its access by it.
@@ -254,27 +256,118 @@ func revokedNow(d *damageWorld, key string) bool {
 	return is
 }
 
-// When the only key that is known is cancelled, a newer one may have been pushed out of the issue record.
+// The keys that are known of the endpoint are cancelled and the record of its newest one is pushed out: delete does not say
+// it is removed. It names the key, and the way of docs/operations.md finishes the removal.
 func TestEndpointDeleteOfADamagedRecordWithAHiddenKey(t *testing.T) {
 	d := newDamageWorld(t)
 	d.dropCreds()
+	d.cancelledKey()
+	const newer = "it may have a newer one"
+
+	d.do("endpoint", "create", "acme.demo.other")
+	other, err := sap.ParseAddress("acme.demo.other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherKey, _, err := d.adm.UserOf(d.ctx, other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.flood(d.key)
+	d.flood(otherKey)
+	d.damage()
+	errs := d.refused(newer)
+	if !strings.Contains(errs, "for "+d.key) || strings.Contains(errs, otherKey) {
+		t.Errorf("not its key, or the key of another endpoint: %q", errs)
+	}
+
+	// While the record of the other one is unreadable too, no key is named.
+	d.put(store.DirectoryBucket, other.Flat())
+	if errs := d.refused("could not be checked: unreadable: acme.demo.other"); strings.Contains(errs, d.key) || strings.Contains(errs, otherKey) || !strings.Contains(errs, "hint: run it again") {
+		t.Errorf("names a key: %q", errs)
+	}
+	if !d.connects() {
+		t.Error("the key was cancelled")
+	}
+}
+
+// signRecords runs the script signrecords with the configuration of the administrator.
+func (d *damageWorld) signRecords(args ...string) (string, int) {
+	d.t.Helper()
+	bin := filepath.Join(d.t.TempDir(), "signrecords")
+	if out, err := exec.Command("go", "build", "-o", bin, "../../scripts/signrecords").CombinedOutput(); err != nil {
+		d.t.Fatalf("go build: %v\n%s", err, out)
+	}
+	cmd := exec.Command(bin, args...)
+	for k, v := range d.a.env {
+		cmd.Env = append(cmd.Env, k+"="+v)
+	}
+	out, err := cmd.CombinedOutput()
+	if err != nil && cmd.ProcessState == nil {
+		d.t.Fatal(err)
+	}
+	d.t.Logf("signrecords %s\n%s", strings.Join(args, " "), out)
+	return strings.Join(strings.Fields(string(out)), " "), cmd.ProcessState.ExitCode()
+}
+
+// The way out of docs/operations.md, "A key that the issue record hides": the administrator gives the key to the script,
+// then the delete cancels it. That works for one key: afterwards the name is retired.
+func TestEndpointDeleteOfAKeyThatTheIssueRecordHides(t *testing.T) {
+	d := newDamageWorld(t)
+	d.dropCreds()
+	d.cancelledKey()
+	other := newUserKey(t)
+	d.flood(d.key)
+	d.flood(other)
+	d.damage()
+	if errs := d.refused("hint: see docs/operations.md, A key that the issue record hides, for "); !strings.Contains(errs, d.key) || !strings.Contains(errs, other) {
+		t.Errorf("does not name both keys: %q", errs)
+	}
+	if out, code := d.signRecords("-address", "acme.demo.bad", "-key", "acme.demo.bad="+d.key); code != 0 {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+	d.do("endpoint", "delete", "acme.demo.bad", "--yes")
+	d.gone(d.key)
+	if out, code := d.signRecords("-address", "acme.demo.bad", "-key", "acme.demo.bad="+other); code != 1 || !strings.Contains(out, "is being or was removed") {
+		t.Errorf("exit %d: %s", code, out)
+	}
+}
+
+// A few unsigned entries push nothing out, so they do not stop a removal.
+func TestEndpointDeleteWithAFewUnsignedKeys(t *testing.T) {
+	d := newDamageWorld(t)
+	d.dropCreds()
+	if err := d.adm.MarkRevoked(d.ctx, d.key, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		d.put(store.IssuedBucket, newUserKey(t))
+	}
+	d.damage()
+	d.do("endpoint", "delete", "acme.demo.bad", "--yes")
+}
+
+func newUserKey(t *testing.T) string {
+	t.Helper()
 	kp, err := nkeys.CreateUser()
 	if err != nil {
 		t.Fatal(err)
 	}
-	old, _ := kp.PublicKey()
+	pub, _ := kp.PublicKey()
+	return pub
+}
+
+// cancelledKey records an earlier key of the endpoint, cancelled.
+func (d *damageWorld) cancelledKey() string {
+	d.t.Helper()
+	old := newUserKey(d.t)
 	if err := d.adm.RecordIssued(d.ctx, store.Issued{PublicKey: old, Address: d.addr.Flat(), Kind: store.IssuedEndpoint}); err != nil {
-		t.Fatal(err)
+		d.t.Fatal(err)
 	}
 	if err := d.adm.MarkRevoked(d.ctx, old, time.Now()); err != nil {
-		t.Fatal(err)
+		d.t.Fatal(err)
 	}
-	d.flood(d.key)
-	d.damage()
-	d.refused("it may have a newer one")
-	if !d.connects() {
-		t.Error("the key was cancelled")
-	}
+	return old
 }
 
 // A removal that stopped after the key was cancelled is finished, also when another endpoint has overwritten the record.
