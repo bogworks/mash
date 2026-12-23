@@ -95,11 +95,11 @@ func TestDescribeLinked(t *testing.T) {
 		t.Errorf("clean: got %q", got)
 	}
 	got := describeLinked([]targetLinks{
-		{"darwin/amd64", []string{"internal/policyapply"}},
 		{"darwin/arm64", []string{"internal/listset", "internal/policyapply"}},
 		{"linux/amd64", nil},
+		{"linux/arm64", []string{"internal/policyapply"}},
 	})
-	want := "internal/listset (darwin/arm64), internal/policyapply (darwin/amd64, darwin/arm64)"
+	want := "internal/listset (darwin/arm64), internal/policyapply (darwin/arm64, linux/arm64)"
 	if got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
@@ -114,6 +114,7 @@ func TestPolicyUnlinkedStepSeam(t *testing.T) {
 }
 
 func TestPolicyUnlinkedStepGoList(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("go"); err != nil {
 		t.Skip("go is not on PATH")
 	}
@@ -151,7 +152,7 @@ func TestPolicyUnlinkedStepGoList(t *testing.T) {
 			}
 			repo := t.TempDir()
 			gitT(t, repo, "init", "-q")
-			write(t, repo, "go.mod", "module "+tc.mod+"\n\ngo 1.27.4\n")
+			write(t, repo, "go.mod", "module "+tc.mod+"\n\ngo 1.27.5\n")
 			write(t, repo, "cmd/mash/main.go", expand(tc.mash))
 			write(t, repo, "cmd/mashctl/main.go", expand(tc.mashct))
 			write(t, repo, "internal/policy/policy.go", "package policy\n")
@@ -214,5 +215,21 @@ func TestRefusalReasonsAndLabelByVersion(t *testing.T) {
 				t.Errorf("label %q: want under 80 columns and no version; the reasons carry the detail", unlinkedLabel)
 			}
 		})
+	}
+}
+
+// The refusal of the policy engine says when it may be lifted, in lines under 80 columns.
+func TestPolicyRefusalSaysWhenItMayBeLifted(t *testing.T) {
+	got := refusalReason("internal/policyapply")
+	flat := strings.Join(strings.Fields(got), " ")
+	want := "the policy engine is not part of a release; this refusal may be lifted only when no open issue has " +
+		"the label policy-switch-on-blocker"
+	if flat != want {
+		t.Errorf("got %q", got)
+	}
+	for _, l := range strings.Split(got, "\n") {
+		if len(l) >= 80 {
+			t.Errorf("line of %d columns: %q", len(l), l)
+		}
 	}
 }

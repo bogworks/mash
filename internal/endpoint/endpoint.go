@@ -55,6 +55,13 @@ type Endpoint struct {
 	traffic     trafficRing
 	trafficSnap atomic.Pointer[Traffic]
 
+	// chanSnap is how many mail wakes serve has written to its client and when the last was, as one snapshot
+	// (nil for none); chanKick wakes the recorder to write them into the hook record. recFailLogged is true while a failed
+	// record write has been logged and none has succeeded since.
+	chanSnap      atomic.Pointer[chanWrites]
+	chanKick      chan struct{}
+	recFailLogged atomic.Bool
+
 	// relay traces relay-by-asking from signed headers and timing only (relay.go).
 	relay *relayTracker
 
@@ -122,8 +129,16 @@ type Endpoint struct {
 	// failedLookups remembers, until the time it holds, a sender lookup (name, key) that found no matching record, so a
 	// flood of mail from one unknown signer costs one directory read per poll interval (reloadSender). Guarded by mu.
 	failedLookups map[string]time.Time
-	leaseGone     atomic.Bool
-	runCtx        atomic.Pointer[context.Context] // the Run in progress, see serveCtx
+	// learnedOutside holds the keys reloadSender or learn installed or changed in dir outside the poll, each with the
+	// generation markLearnedOutside gave it (learnGen, which every mark increments). loadDirectory snapshots the keys and
+	// generations before its fetch and, only when it fully succeeded (a load that errors or is partial clears nothing),
+	// deletes a key whose generation is still the snapshotted one; a key learned or marked again during the load keeps
+	// its newer generation and stays marked. The one-message poll (loadDirectoryNewest) does not take a held key in this
+	// set for a replaced message, since the poll never saw that key arrive; it asks for the full load. Guarded by mu.
+	learnedOutside map[string]uint64
+	learnGen       uint64
+	leaseGone      atomic.Bool
+	runCtx         atomic.Pointer[context.Context] // the Run in progress, see serveCtx
 	// loseOwn marks the own lease lost, as the watch or a failed refresh does (set by keepLease).
 	loseOwn func(error)
 	// live is the cache of the ack-time lease check (lease_fence.go).
@@ -351,11 +366,6 @@ func credsReadError(path string, err error) error {
 	return fmt.Errorf("mash: credentials: %w", err)
 }
 
-func readIdentity(path string) (sap.Identity, error) {
-	id, _, err := readIdentities(path)
-	return id, err
-}
-
 // readIdentities is the identity of the creds file at path in both forms: the legacy one and the SDK one.
 func readIdentities(path string) (sap.Identity, sapsdk.Identity, error) {
 	raw, err := os.ReadFile(path)
@@ -525,12 +535,12 @@ func OpenClientWith(ctx context.Context, cfg config.Config, opts ClientOptions) 
 		nats.ReconnectHandler(func(*nats.Conn) { call(nil) }),
 	)...)
 	if err != nil {
-		return nil, fmt.Errorf("mash: connect %s: %w", config.RedactURL(cfg.URL), config.RedactErr(natsauth.TLSHint(err), cfg.URL))
+		return nil, fmt.Errorf("mash: connect %s: %w", config.ShownURL(cfg.URL), config.RedactErr(natsauth.TLSHint(err), cfg.URL))
 	}
 	refs.flush = nc.FlushWithContext
 	refs.publish = func(_ context.Context, subject string) error { return nc.Publish(subject, nil) }
 	e := &Endpoint{cfg: cfg, ident: ident, key: key, nc: nc, id: id, sid: sid, subj: subj,
-		log: log.New(os.Stderr, "mash["+cfg.DisplayName()+"]: ", 0), instance: nuid.Next(), waking: newWakingTracker(), relay: newRelayTracker(cfg.RelayWindow), refusals: refs, connHook: hook,
+		log: log.New(os.Stderr, "mash["+cfg.DisplayName()+"]: ", 0), chanKick: make(chan struct{}, 1), instance: nuid.Next(), waking: newWakingTracker(), relay: newRelayTracker(cfg.RelayWindow), refusals: refs, connHook: hook,
 		failBeforeAck: failpointBeforeAck(os.Getenv("MASH_SERVE_FAILPOINT")), spoolReq: make(chan spoolBind),
 		dir: map[string]store.Record{}, byUser: map[string]string{}, lastSeen: map[string]time.Time{}}
 	if opts.Presence {

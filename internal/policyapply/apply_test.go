@@ -1,6 +1,7 @@
 package policyapply
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -50,6 +51,9 @@ func TestApplyApplied(t *testing.T) {
 	}
 	if ls, ok, _ := l.InForceListSet(); !ok || ls.Base != 1 {
 		t.Errorf("in-force list set = %+v %v", ls, ok)
+	}
+	if got, err := l.InForceReceived(); err != nil || !bytes.Equal(got, applyReq().Received) {
+		t.Errorf("in-force received = %q, %v; want the file applied", got, err)
 	}
 }
 
@@ -639,5 +643,44 @@ func TestApplyChangedStillRefusedByServerLimits(t *testing.T) {
 	var r *Refusals
 	if !errors.As(err, &r) || st.State != StateRefused || len(st.Refusals) == 0 || st.Refusals[0].Stage != listset.StageSize || len(w.cluster.pushes) != 0 {
 		t.Fatalf("want a size refusal, got %+v (err %v)", st, err)
+	}
+}
+
+// rewriteOnLockLedger replaces the record in force at the same generation when the lease is taken, as an endpoint
+// create that wins the race would.
+type rewriteOnLockLedger struct {
+	*MemLedger
+	rec listset.Record
+	d   InForceDetail
+}
+
+func (l *rewriteOnLockLedger) Lock(ctx context.Context) (func(), error) {
+	if err := l.MemLedger.ReplaceInForce(ctx, l.rec.Generation, l.rec, l.d); err != nil {
+		return nil, err
+	}
+	return l.MemLedger.Lock(ctx)
+}
+
+// A create changes the compiled list set in force and keeps the generation: an apply planned before it is a conflict,
+// never unchanged.
+func TestApplyUnchangedListSetRewrittenUnderLease(t *testing.T) {
+	w, l, deps := applyWorld(t)
+	deps.Signer = withSign(deps.Signer, func(_ listset.Record, c *listset.Compiled) (string, error) { return w.k.build(t, c), nil })
+	if st, err := Apply(context.Background(), applyReq(), deps); err != nil || st.State != StateApplied {
+		t.Fatalf("%+v %v", st, err)
+	}
+	pushes := len(w.cluster.pushes)
+	rec, _ := l.InForce()
+	rec.Content, rec.Signed = listset.Digest{9}, listset.Digest{9}
+	tok, _ := l.InForceJWT()
+	set := set1()
+	deps.Ledger = &rewriteOnLockLedger{MemLedger: l, rec: rec, d: InForceDetail{JWT: tok, ListSet: &set, Received: []byte("bytes-2")}}
+	st, err := Apply(context.Background(), applyReq(), deps)
+	var gm *GenerationMovedError
+	if !errors.Is(err, ErrGenerationMoved) || !errors.As(err, &gm) || gm.InForce != 2 || !gm.Rewritten {
+		t.Fatalf("err = %v, status %+v", err, st)
+	}
+	if st.State == StateUnchanged || st.Proof != nil || len(w.cluster.pushes) != pushes {
+		t.Errorf("status %+v, pushes %d -> %d", st, pushes, len(w.cluster.pushes))
 	}
 }

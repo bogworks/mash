@@ -344,7 +344,7 @@ func TestPolicyUnreachableWithoutSwitch(t *testing.T) {
 	for _, features := range []string{"", "events", "policyx", " "} {
 		p.env["MASH_FEATURES"] = features
 		out, errb, code := p.run("policy", "check", "p.json")
-		if code != 2 || out != "" || errb != "error: unknown command \"policy\"\n" || unknown != "" || ucode != code || strings.ReplaceAll(uerr, "frobnicate", "policy") != errb {
+		if code != 2 || out != "" || errb != "error: unknown command \"policy\"\nhint: mashctl --help\n" || unknown != "" || ucode != code || strings.ReplaceAll(uerr, "frobnicate", "policy") != errb {
 			t.Errorf("MASH_FEATURES=%q: exit %d stdout %q stderr %q (an unknown command gives %d %q)", features, code, out, errb, ucode, uerr)
 		}
 		for _, args := range [][]string{{"policy"}, {"policy", "check"}, {"policy", "show"}, {"policy", "--help"}} {

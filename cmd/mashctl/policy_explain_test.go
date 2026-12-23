@@ -266,7 +266,7 @@ func TestPolicyExplainUnreachableWithoutSwitch(t *testing.T) {
 	for _, features := range []string{"", "events", "policyx"} {
 		p.env["MASH_FEATURES"] = features
 		out, errb, code := p.run("policy", "explain", alice, carol, "--file", "p.json")
-		if code != 2 || out != "" || unknown != "" || ucode != code || errb != strings.ReplaceAll(uerr, "frobnicate", "policy") || errb != "error: unknown command \"policy\"\n" {
+		if code != 2 || out != "" || unknown != "" || ucode != code || errb != strings.ReplaceAll(uerr, "frobnicate", "policy") || errb != "error: unknown command \"policy\"\nhint: mashctl --help\n" {
 			t.Errorf("MASH_FEATURES=%q: exit %d %q %q", features, code, out, errb)
 		}
 		if _, errb, code := p.run("policy", "explain", "--help"); code != 2 || !strings.HasPrefix(errb, "error: unknown command \"policy\"") {

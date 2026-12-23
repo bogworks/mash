@@ -691,6 +691,43 @@ func TestGateTargetEqualToPreviousNeedsTheSignedToken(t *testing.T) {
 	}
 }
 
+// Two account records signed in the same second share a jti, whatever their account claims hold: only the whole
+// token tells the target from the record before it.
+func TestGateTargetSignedInTheSameSecond(t *testing.T) {
+	w := newWorld(t)
+	tagged := func(tag string) (string, *jwt.AccountClaims) {
+		c, err := jwt.DecodeAccountClaims(w.j1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.Tags.Add(tag)
+		tok, err := c.Encode(w.k.acct)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tok, c
+	}
+	var before, target string
+	for {
+		a, ac := tagged("before")
+		b, bc := tagged("target")
+		if ac.ID == bc.ID {
+			before, target = a, b
+			break
+		}
+	}
+	w.cluster.set("s1", target)
+	w.cluster.set("s2", before) // the push to s2 was dropped
+	in := w.gate()
+	in.Compiled = w.c1
+	in.Expect, _ = NewExpect(w.c1, w.c1)
+	in.TargetJWT = target
+	st, _ := Gate(context.Background(), in)
+	if st.State == StateApplied || gens(st)["s1"] != "2" || gens(st)["s2"] == "2" {
+		t.Fatalf("%+v", st)
+	}
+}
+
 func TestRunRefusesOversizedListSet(t *testing.T) {
 	w := newWorld(t)
 	l := NewMemLedgerWith(w.rec1(), InForceDetail{JWT: w.j1})

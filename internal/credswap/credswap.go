@@ -1,12 +1,13 @@
 // Package credswap checks and swaps in a new credential for the same endpoint key.
 //
-// A same-key re-sign gives an endpoint a new user JWT for the public key it already has (ADR 0218). The credential
+// A renewal (`mashctl endpoint renew`) gives an endpoint a new user JWT for the public key it already has (ADR 0218). The credential
 // carries no secret, so it can travel as mail. The endpoint keeps its seed. Before the endpoint replaces its creds file
 // it runs Check, and a failed check replaces nothing. Swap does both under one read of the file. Nothing here needs a
 // policy file or a server.
 package credswap
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -75,8 +76,9 @@ var clockSkew = 5 * time.Minute
 var lockWait = 10 * time.Second
 
 // lockFile takes an exclusive advisory lock on "<path>.lock", which is created 0600 if missing and never removed. It
-// polls without blocking, so a stuck holder costs lockWait and no more. The returned func releases the lock.
-func lockFile(path string) (func(), error) {
+// polls without blocking, so a stuck holder costs lockWait and no more, and less when ctx is done first: the wait ends
+// then with the same ErrLockTimeout, a transient failure. The returned func releases the lock.
+func lockFile(ctx context.Context, path string) (func(), error) {
 	f, err := os.OpenFile(path+".lock", os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("credswap: %w", err)
@@ -91,17 +93,20 @@ func lockFile(path string) (func(), error) {
 			f.Close()
 			return nil, fmt.Errorf("credswap: %w", err)
 		}
-		if time.Now().After(deadline) {
+		if time.Now().After(deadline) || ctx.Err() != nil {
 			f.Close()
 			return nil, fail(ErrLockTimeout, "%s.lock is held by another writer; nothing was written", path)
 		}
-		time.Sleep(10 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+		case <-time.After(10 * time.Millisecond):
+		}
 	}
 }
 
 // afterCheck runs between the check and the final read before the rename; tests use it to change the file there. The
 // final read is a best-effort check: it narrows, but cannot close, the window for a writer that takes no lock, because
-// the read and the rename are two operations. Swap and mashctl's reissue and resign take "<path>.lock"; "mash join"
+// the read and the rename are two operations. Swap and mashctl's reissue and renew take "<path>.lock"; "mash join"
 // does not, so this re-read is what narrows the window for it.
 var afterCheck = func() {}
 
@@ -132,7 +137,7 @@ func account(uc *jwt.UserClaims) string {
 	return uc.Issuer
 }
 
-// Check runs the receiver checks of a same-key re-sign. current is the endpoint's creds file and delivered is the
+// Check runs the receiver checks of a renewed credential. current is the endpoint's creds file and delivered is the
 // delivered user JWT. All of these must hold:
 //
 //   - the delivery is a JWT alone, with no seed;
@@ -226,16 +231,22 @@ func claimsOf(current []byte) (*jwt.UserClaims, error) {
 
 // Swap replaces the creds file at path with one that holds delivered and the seed already in the file. It reads the
 // file, runs Check on what it read, writes a 0600 temp file in the same directory, syncs it, and renames it over path
-// only if the file still holds the bytes Check judged. Swap and mashctl's reissue and resign take an exclusive lock on
+// only if the file still holds the bytes Check judged. Swap and mashctl's reissue and renew take an exclusive lock on
 // "<path>.lock". Swap holds it from the read to the rename, so two deliveries cannot cross: the one that waits re-reads
 // the file and is judged against the newer credential. "mash join" takes no lock; the re-read before the rename is a
 // best-effort check that narrows, but cannot close, the window for it, so such a writer can still be overwritten. If
 // path is a symlink, Swap resolves it once after taking the lock and replaces the file it points to, not the link; it
 // then also takes "<resolved>.lock", so every alias of one file contends on that file's lock. A failed check, a changed
-// file or a lock held too long replaces nothing. The file is read as the rest of mash reads creds
+// file or a lock held too long (lockWait, or ctx done first, in SwapContext) replaces nothing. The file is read as the rest of mash reads creds
 // (config.ReadCredsFile): a regular file, not readable by other users.
 func Swap(path, delivered string, want Want) error {
-	unlock, err := lockFile(path)
+	return SwapContext(context.Background(), path, delivered, want)
+}
+
+// SwapContext is Swap with a context: a wait for either lock (the supplied path's, then the resolved file's, both under
+// ctx) ends when ctx is done, as ErrLockTimeout, so a caller with a deadline is not held up for lockWait per lock.
+func SwapContext(ctx context.Context, path, delivered string, want Want) error {
+	unlock, err := lockFile(ctx, path)
 	if err != nil {
 		return err
 	}
@@ -248,7 +259,7 @@ func Swap(path, delivered string, want Want) error {
 	if path != supplied {
 		// The supplied path's lock first, then the resolved file's. A swap through the target alone takes only the
 		// resolved lock, so this order cannot deadlock.
-		unlockResolved, err := lockFile(path)
+		unlockResolved, err := lockFile(ctx, path)
 		if err != nil {
 			return err
 		}

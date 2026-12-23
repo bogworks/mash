@@ -46,7 +46,7 @@ func suspendedSubjects(name string, cfg jetstream.StreamConfig) ([]string, bool)
 func (a *Admin) inboxForSuspend(ctx context.Context, name string) (jetstream.Stream, error) {
 	s, err := a.js.Stream(ctx, sap.InboxStream(name))
 	if errors.Is(err, jetstream.ErrStreamNotFound) {
-		return nil, fmt.Errorf("mash: endpoint %s has no inbox stream", name)
+		return nil, fmt.Errorf("mash: endpoint %s has no inbox stream: %w", name, ErrNoInbox)
 	} else if err != nil {
 		return nil, fmt.Errorf("mash: inbox stream of %s: %w", name, err)
 	}

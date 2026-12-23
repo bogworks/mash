@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"github.com/bogworks/mash/internal/cliframe"
+
+	"github.com/bogworks/mash/internal/echo"
 )
 
 // NoSuchEndpoint is the failure for an address nothing answers to (exit 1).
@@ -34,7 +36,7 @@ func RecipientSuspended(addr string) *cliframe.Error {
 // NoCredentials is the failure for an endpoint whose creds file is not there (exit 1). path is shown as the person
 // knows it, with ~ for the home folder.
 func NoCredentials(addr, path string) *cliframe.Error {
-	return cliframe.Failf("%s has no credentials here: %s is missing", addr, path).WithHint("mash doctor")
+	return cliframe.Failf("%s has no credentials here: %s is missing", addr, echo.Path(path)).WithHint("mash doctor")
 }
 
 // ReasonEndpointDeleted is the one sentence for an endpoint that was deleted on this machine (mashctl endpoint delete

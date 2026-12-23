@@ -15,7 +15,7 @@ import (
 
 // ADR 0079: CI and release jobs run on self-hosted runners only, picked by four literal label lists (and, ADR 0222, one conditional form of two of them). This guard reads
 // every workflow file and fails on a job-level runs-on that is anything else than [self-hosted, rh-linux],
-// [self-hosted, rh-macos], [self-hosted, rh-gate] or [self-hosted, rh-linux-eph] (ADR 0086, ADR 0123) (a reusable-workflow caller job has none), on a runs-on with a fallback
+// [self-hosted, rh-macos, ARM64], [self-hosted, rh-gate] or [self-hosted, rh-linux-eph] (ADR 0086, ADR 0123) (a reusable-workflow caller job has none), on a runs-on with a fallback
 // (||), on a matrix-driven runs-on (${{ matrix.<key> }}) unless every value that matrix supplies is one of those lists, on a GitHub-hosted
 // label (ubuntu-*, macos-*, windows-*) anywhere outside a comment, on a host name, and on a job-level `uses:` of a reusable
 // workflow outside this repository (its jobs would run on runners this repository does not pick). A local
@@ -97,7 +97,7 @@ func queueLabels(s string) (normal string, ok bool) {
 // only by the ephemeral one-job runners, for the advisory shadow test job (TestEphJobUsesEphemeralRunners).
 const (
 	linuxLabels = "[self-hosted rh-linux]"
-	macosLabels = "[self-hosted rh-macos]"
+	macosLabels = "[self-hosted rh-macos ARM64]"
 	gateLabels  = "[self-hosted rh-gate]"
 	ephLabels   = "[self-hosted rh-linux-eph]"
 	// queueLabelList is the list ADR 0222 gives a queue job when its pull request head branch is a merge-queue branch.
@@ -398,7 +398,7 @@ func TestSelfHostedGuard_catchesEachViolation(t *testing.T) {
       matrix:
         include:
           - {os: linux, runs-on: [self-hosted, rh-linux]}
-          - {os: macos, runs-on: [self-hosted, rh-macos]}
+          - {os: macos, runs-on: [self-hosted, rh-macos, ARM64]}
   c:
     uses: ./.github/workflows/w.yml
   d:
@@ -436,7 +436,7 @@ func TestSelfHostedGuard_catchesEachViolation(t *testing.T) {
 		"a bare self-hosted":                      {"jobs:\n  a:\n    runs-on: self-hosted\n", "not a list"},
 		"a wrong list":                            {"jobs:\n  a:\n    runs-on: [self-hosted, linux]\n", "is not"},
 		"an extra label":                          {"jobs:\n  a:\n    runs-on: [self-hosted, rh-linux, gpu]\n", "is not"},
-		"the macOS OS label":                      {"jobs:\n  a:\n    runs-on: [self-hosted, macOS, rh-macos]\n", "is not"},
+		"the macOS OS label":                      {"jobs:\n  a:\n    runs-on: [self-hosted, macOS, rh-macos, ARM64]\n", "is not"},
 		"a reordered list":                        {"jobs:\n  a:\n    runs-on: [rh-linux, self-hosted]\n", "is not"},
 		"a gate list with rh-linux":               {"jobs:\n  a:\n    runs-on: [self-hosted, rh-gate, rh-linux]\n", "is not"},
 		"a reordered gate list":                   {"jobs:\n  a:\n    runs-on: [rh-gate, self-hosted]\n", "is not"},

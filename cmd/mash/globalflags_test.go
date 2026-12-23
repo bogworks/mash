@@ -55,9 +55,13 @@ func TestGlobalServerAndConfigDirFlags(t *testing.T) {
 
 func TestGlobalFlagErrorIsUsageExit2(t *testing.T) {
 	env := map[string]string{"HOME": t.TempDir()}
-	for _, args := range [][]string{{"status", "--endpoint"}, {"--server"}, {"who", "--ca"}} {
+	for _, c := range []struct {
+		args []string
+		hint string
+	}{{[]string{"status", "--endpoint"}, "mash status --help"}, {[]string{"--server"}, "mash --help"}, {[]string{"who", "--ca"}, "mash who --help"}} {
+		args := c.args
 		out, errb, code := statusOut(t, env, args...)
-		if code != 2 || out != "" || !strings.HasPrefix(errb, "error: --") || !strings.Contains(errb, "needs a value") || !strings.HasSuffix(errb, "hint: mash --help\n") {
+		if code != 2 || out != "" || !strings.HasPrefix(errb, "error: --") || !strings.Contains(errb, "needs a value") || !strings.HasSuffix(errb, "hint: "+c.hint+"\n") {
 			t.Errorf("%v: %d %q %q", args, code, out, errb)
 		}
 	}

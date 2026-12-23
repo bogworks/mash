@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nkeys"
 
 	"github.com/bogworks/mash/internal/admin"
@@ -27,16 +28,35 @@ type Deps struct {
 	Account string // account public key
 	// Revoke revokes one user key on every server. Reissue requires it.
 	Revoke func(ctx context.Context, userPub string) error
+	// Generation, when non-nil, returns the generation of the policy in force; it is stamped on every issue record
+	// this package writes. An error from it fails the issue before anything is recorded. Nil records generation 0.
+	// A caller that reads the generation once up front passes a closure over that value, so this package never reads
+	// the ledger. A rerun of a killed create stamps the generation in force at the rerun, not at the first run.
+	Generation func(ctx context.Context) (int, error)
+	// Scoped, when non-nil, returns the endpoint's scoped account-signing key; the user credential is then signed with
+	// it (mint.SignScopedUser, for Account) and not with the legacy signer. The caller owns the key and wipes it.
+	// A generation above 0 is stamped only on a credential signed this way: with Scoped nil the stamp is 0 whatever
+	// Generation returns (#2524).
+	Scoped func(ctx context.Context) (nkeys.KeyPair, error)
+	// IssuedAfter, when non-zero, is the time the signed credential must be issued later than (IssuedLater): the server
+	// refuses a user JWT issued at or before the revocation of its key. A credential that is not later is refused with
+	// CodeClockBehind before the issue record is written.
+	IssuedAfter time.Time
 }
 
+// IssuedLater reports whether a credential with the issue time iat is later than after, compared in unix seconds.
+// Every iat is later than the zero time.
+func IssuedLater(iat int64, after time.Time) bool { return after.IsZero() || iat > after.Unix() }
+
 // The refusal codes. When several apply, Create reports the first of: CodePublicKeyInvalid, CodeKeyRetired,
-// CodeAddressTaken, CodePublicKeyIssued, CodeKeyRevoked.
+// CodeAddressTaken, CodeClockBehind, CodePublicKeyIssued, CodeKeyRevoked.
 const (
 	CodePublicKeyInvalid = "public_key_invalid"
 	CodeKeyRetired       = "key_retired"
 	CodeAddressTaken     = "address_taken"
 	CodePublicKeyIssued  = "public_key_issued"
 	CodeKeyRevoked       = "key_revoked"
+	CodeClockBehind      = "clock_behind"
 )
 
 // AfterIssueHook is a test seam: Create calls it after the issue record is written and before the directory record
@@ -86,12 +106,20 @@ func (d Deps) SignUser(addr sap.Address, publicKey string) (string, error) {
 }
 
 // sign is SignUser that also checks the signing account is Deps.Account, before anything is written.
-func (d Deps) sign(addr sap.Address, publicKey string) (string, error) {
+// With Deps.Scoped set it signs a scoped user with that key instead.
+func (d Deps) sign(ctx context.Context, addr sap.Address, publicKey string) (string, error) {
 	if !nkeys.IsValidPublicUserKey(publicKey) {
 		return "", invalidKey()
 	}
 	if err := addr.Validate(); err != nil {
 		return "", fmt.Errorf("enroll: %w", err)
+	}
+	if d.Scoped != nil {
+		kp, err := d.Scoped(ctx)
+		if err != nil {
+			return "", fmt.Errorf("enroll: the scoped signing key: %w", err)
+		}
+		return mint.SignScopedUser(kp, d.Account, addr.String(), publicKey)
 	}
 	tok, acct, err := mint.SignUser(d.Keys, addr, publicKey)
 	if err != nil {
@@ -128,10 +156,30 @@ func key(publicKey string) (pub string, seed []byte, err error) {
 
 func short(k string) string { return fmt.Sprintf("%.8s", k) }
 
-// record writes the issue record of publicKey for addr and maps its refusals.
-func (d Deps) record(ctx context.Context, addr sap.Address, publicKey, purpose string) error {
-	err := d.Admin.RecordIssuedChecked(ctx, store.Issued{PublicKey: publicKey, Address: addr.Flat(), Owner: addr.Owner,
-		Kind: store.IssuedEndpoint, Tags: []string{}, Purpose: purpose})
+// record writes the issue record of publicKey for addr and maps its refusals. tok is the JWT just signed for the key:
+// its iat is the issue time recorded, so that a revocation dated at it is never taken as older than the credential.
+func (d Deps) record(ctx context.Context, addr sap.Address, publicKey, purpose, tok string) error {
+	uc, err := jwt.DecodeUserClaims(tok)
+	if err != nil || uc.IssuedAt <= 0 {
+		return errors.New("enroll: the signed credential has no readable issue time; no issue record was written")
+	}
+	if !IssuedLater(uc.IssuedAt, d.IssuedAfter) {
+		return &Refusal{Code: CodeClockBehind, Msg: fmt.Sprintf("this machine's clock is behind the revocation of the key %s..., so the server would refuse a credential signed now; correct the clock, then run the same command again", short(publicKey))}
+	}
+	gen := 0
+	if d.Generation != nil {
+		g, gerr := d.Generation(ctx)
+		if gerr != nil {
+			return fmt.Errorf("enroll: read the generation of the policy in force: %w", gerr)
+		}
+		gen = g
+	}
+	if d.Scoped == nil {
+		gen = 0 // not signed through a policy, so the credential carries no generation (#2524)
+	}
+	err = d.Admin.RecordIssuedChecked(ctx, store.Issued{PublicKey: publicKey, Address: addr.Flat(), Owner: addr.Owner,
+		Kind: store.IssuedEndpoint, Tags: []string{}, Generation: gen, Purpose: purpose,
+		IssuedAt: time.Unix(uc.IssuedAt, 0).UTC().Format(time.RFC3339)})
 	switch {
 	case err == nil:
 		return nil
@@ -161,6 +209,41 @@ func (d Deps) checkAddress(ctx context.Context, addr sap.Address, pub string) (e
 	return true, nil
 }
 
+// Precheck makes, without writing anything, the refusals Create makes before it signs: a retired address, an address
+// that names another key, then a public key that is revoked or issued to another address (in the order Create and the
+// issue record write give them). publicKey is the key the endpoint will use; it is required. A caller that must write
+// something else first (an account record) calls it before that write. It returns a *Refusal, or another error when a
+// read failed.
+func Precheck(ctx context.Context, d Deps, addr sap.Address, publicKey string) error {
+	if err := addr.Validate(); err != nil {
+		return fmt.Errorf("enroll: %w", err)
+	}
+	if !nkeys.IsValidPublicUserKey(publicKey) {
+		return invalidKey()
+	}
+	burned, err := d.Admin.IsBurned(ctx, addr)
+	if err != nil {
+		return err
+	}
+	if burned {
+		return &Refusal{Code: CodeKeyRetired, Msg: fmt.Sprintf("endpoint %s was retired and its address is never reassigned", addr)}
+	}
+	if _, err := d.checkAddress(ctx, addr, publicKey); err != nil {
+		return err
+	}
+	rec, found, err := d.Admin.IssuedByKey(ctx, publicKey)
+	if err != nil || !found {
+		return err
+	}
+	switch {
+	case rec.RevokedAt != "":
+		return &Refusal{Code: CodeKeyRevoked, Msg: fmt.Sprintf("the public key %s... has been revoked; make a new key", short(publicKey))}
+	case rec.Address != addr.Flat():
+		return &Refusal{Code: CodePublicKeyIssued, Msg: fmt.Sprintf("the public key %s... was already issued to another address", short(publicKey))}
+	}
+	return nil
+}
+
 // Create enrolls the endpoint at r.Addr. A run that stopped part-way is finished by running it again with the same
 // public key; the JWT is signed again. The same-host path makes a new key on every run, so a rerun after a kill leaves
 // the earlier key's issue record unused (and unrevoked until retire).
@@ -184,7 +267,7 @@ func Create(ctx context.Context, d Deps, r Request) (Result, error) {
 	if _, err := d.checkAddress(ctx, r.Addr, pub); err != nil {
 		return fail(err)
 	}
-	tok, err := d.sign(r.Addr, pub)
+	tok, err := d.sign(ctx, r.Addr, pub)
 	if err != nil {
 		return fail(err)
 	}
@@ -194,7 +277,7 @@ func Create(ctx context.Context, d Deps, r Request) (Result, error) {
 	if err != nil {
 		return fail(err)
 	}
-	if err := d.record(ctx, r.Addr, pub, store.PurposeIssue); err != nil {
+	if err := d.record(ctx, r.Addr, pub, store.PurposeIssue, tok); err != nil {
 		return fail(err)
 	}
 	if AfterIssueHook != nil {
@@ -261,10 +344,10 @@ func Reissue(ctx context.Context, d Deps, addr sap.Address, publicKey string) (R
 		if err != nil {
 			return err
 		}
-		if tok, err = d.sign(addr, pub); err != nil {
+		if tok, err = d.sign(ctx, addr, pub); err != nil {
 			return err
 		}
-		if err := d.record(ctx, addr, pub, store.PurposeRotation); err != nil {
+		if err := d.record(ctx, addr, pub, store.PurposeRotation, tok); err != nil {
 			return err
 		}
 		// The old key is revoked before the directory record moves to the new one: a run killed between the two leaves

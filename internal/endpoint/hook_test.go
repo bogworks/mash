@@ -21,6 +21,19 @@ import (
 // runSpooled is run with a spool set, as serve does.
 func (f *fixture) runSpooled(t *testing.T, name string) (*Endpoint, *events, spool.Spool) {
 	t.Helper()
+	return f.startSpooled(t, name, false)
+}
+
+// runSpooledHooked is runSpooled for a session whose hook has run before serve pulls its first message. A test with mail
+// already in the inbox needs it: a Touch made after runSpooled races the first delivery, which before any hook goes to
+// the channel and is acked, never spooled.
+func (f *fixture) runSpooledHooked(t *testing.T, name string) (*Endpoint, *events, spool.Spool) {
+	t.Helper()
+	return f.startSpooled(t, name, true)
+}
+
+func (f *fixture) startSpooled(t *testing.T, name string, hooked bool) (*Endpoint, *events, spool.Spool) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	ep, err := Open(ctx, f.cfg(name))
 	if err != nil {
@@ -29,6 +42,11 @@ func (f *fixture) runSpooled(t *testing.T, name string) (*Endpoint, *events, spo
 	sp := spool.Spool{Dir: t.TempDir() + "/spool"}
 	if err := ep.SetSpool(sp, ""); err != nil {
 		t.Fatal(err)
+	}
+	if hooked { // after SetSpool: a hook counts only if it ran since then
+		if err := sp.Touch(); err != nil {
+			t.Fatal(err)
+		}
 	}
 	ev := &events{}
 	done := make(chan struct{})
