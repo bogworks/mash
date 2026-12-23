@@ -451,6 +451,39 @@ func contains(xs []string, x string) bool {
 func (e *Endpoint) learn(got map[string]recordResult) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	e.learnLocked(got)
+}
+
+// fetchAndLearn reads keys and learns them on an open client. A batch during which the stream was found recreated may
+// be the old stream's: it is not installed, and the keys are read once more. When a record could not be read, nothing
+// is learned and that error is returned.
+func (e *Endpoint) fetchAndLearn(ctx context.Context, keys []string) error {
+	for range 2 {
+		e.mu.RLock()
+		epoch := e.dirEpoch
+		e.mu.RUnlock()
+		got := e.fetchRecords(ctx, keys)
+		var failed error
+		for _, r := range got {
+			if r.err != nil && !r.gone {
+				failed = r.err
+			}
+		}
+		e.mu.Lock()
+		moved := e.dirEpoch != epoch
+		if !moved && failed == nil {
+			e.learnLocked(got)
+		}
+		e.mu.Unlock()
+		if !moved {
+			return failed
+		}
+	}
+	return nil
+}
+
+// learnLocked is learn with e.mu held.
+func (e *Endpoint) learnLocked(got map[string]recordResult) {
 	for name, r := range got {
 		e.warnBad(name, r)
 		if r.err == nil {
@@ -514,13 +547,9 @@ func (e *Endpoint) loadSenders(ctx context.Context, raws []*jetstream.RawStreamM
 		}
 	}
 	e.mu.RUnlock()
-	got := e.fetchRecords(ctx, keys)
-	for _, r := range got {
-		if r.err != nil && !r.gone {
-			return fmt.Errorf("mash: reading the directory: %w", r.err)
-		}
+	if err := e.fetchAndLearn(ctx, keys); err != nil {
+		return fmt.Errorf("mash: reading the directory: %w", err)
 	}
-	e.learn(got)
 	return nil
 }
 

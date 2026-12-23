@@ -294,7 +294,8 @@ var rereadHook atomic.Pointer[func()]
 // A fresh read that fails is a failed read, as a failed fetch is: the cached record is kept and it counts in failed.
 //
 // epoch is the dirEpoch the load started from (nil: not checked). A load whose stream was found recreated since
-// (the epoch moved) is not installed and returns errDirectoryRetry.
+// (the epoch moved) is not installed and returns errDirectoryRetry, as is one that finds the recreate itself and a key
+// it read again installed since (installDirectoryAt).
 func (e *Endpoint) installLoaded(ctx context.Context, got map[string]recordResult, listed time.Time, st DirState, epoch *uint64) (failed int, err error) {
 	if !listed.IsZero() && !st.Created.IsZero() && !listed.Equal(st.Created) {
 		return 0, errDirectoryRetry
@@ -478,16 +479,18 @@ func (e *Endpoint) installDirectory(got map[string]recordResult) (failed int) {
 // (reread: the fresh result and the generation the key had when it was found refused, prev). The fresh result is
 // the stream's current value (History 1) and is installed even at a lower revision, but only while dirGen[key] still
 // equals prev, checked here under e.mu: when it changed, a concurrent read installed something since (at any revision,
-// a reused one included), and that stays, with its revision, also when this load finds the stream recreated.
+// a reused one included), and that stays, with its revision. When this load also finds the stream recreated, it cannot
+// tell which stream that install is from: nothing is installed or changed and stale is true.
 // A fresh read that failed keeps the cached record and counts in failed.
 //
 // created is the creation time of the stream as a state read made after the records were fetched saw it (zero: not
 // known). A creation time that differs from the one the revisions were read from means the stream was recreated: dirRev
-// is emptied, dirEpoch moves and the snapshot is installed as read (a key read again installs its fresh result).
+// is emptied, dirEpoch moves and the snapshot is installed as read (a key read again installs its fresh result). The
+// first creation time set moves dirEpoch too: a load or read that started before it may be of another stream.
 //
 // epoch, when not nil, is the dirEpoch the load started from. When it is not the current one the stream was recreated
 // since (by another load or by reloadSender), the records read may belong to the old stream, and nothing is installed:
-// stale is true.
+// stale is true. stale is also true for the recreate with an install since the read again, above.
 func (e *Endpoint) installDirectoryAt(got map[string]recordResult, reread map[string]rereadKey, created time.Time, epoch *uint64) (failed int, stale bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -495,9 +498,15 @@ func (e *Endpoint) installDirectoryAt(got map[string]recordResult, reread map[st
 		return 0, true
 	}
 	reset := !created.IsZero() && !e.dirCreated.IsZero() && !created.Equal(e.dirCreated)
-	held := e.dirRev // the revisions before a recreate empties them: an install made since the read again keeps its own
 	if reset {
+		for key, rr := range reread {
+			if e.dirGen[key] != rr.prev {
+				return 0, true // installed since the read again, from the old stream or the new: the next load decides
+			}
+		}
 		e.dirRev = nil
+	}
+	if reset || !created.IsZero() && e.dirCreated.IsZero() {
 		e.dirEpoch++
 	}
 	if !created.IsZero() {
@@ -520,9 +529,6 @@ func (e *Endpoint) installDirectoryAt(got map[string]recordResult, reread map[st
 			e.warnBad(key, r)
 			since := e.dirGen[key] != rr.prev // a concurrent read installed something since: it stays
 			heldRev := e.dirRev[key]
-			if since {
-				heldRev = held[key]
-			}
 			switch {
 			case r.err != nil && !r.gone:
 				failed++
@@ -634,7 +640,7 @@ func (e *Endpoint) reloadSender(h sap.SenderHeader) bool {
 }
 
 // readSender is one read of reloadSender's. recreated is true when the read was dropped because the stream was found
-// recreated while it was in flight.
+// recreated while it was in flight: a read that failed or saw another key is then not remembered as a failed lookup.
 func (e *Endpoint) readSender(ctx context.Context, h sap.SenderHeader, fail string) (changed, recreated bool) {
 	e.mu.RLock()
 	epoch := e.dirEpoch // the stream this read starts from: a recreate found since makes the read one of the old stream
@@ -642,11 +648,14 @@ func (e *Endpoint) readSender(ctx context.Context, h sap.SenderHeader, fail stri
 	r := e.fetchRecord(ctx, h.Name)
 	if r.err != nil || r.rec.User != h.User {
 		e.mu.Lock()
+		defer e.mu.Unlock()
+		if e.dirEpoch != epoch {
+			return false, true
+		}
 		if e.failedLookups == nil {
 			e.failedLookups = map[string]time.Time{}
 		}
 		e.failedLookups[fail] = time.Now().Add(DirectoryPoll)
-		e.mu.Unlock()
 		return false, false
 	}
 	e.mu.Lock()

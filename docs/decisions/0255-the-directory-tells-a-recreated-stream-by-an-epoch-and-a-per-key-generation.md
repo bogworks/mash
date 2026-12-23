@@ -32,13 +32,16 @@ older one when revisions can go back?
 ## Decision Outcome
 
 Chosen option: "an epoch and a per-key generation". `dirEpoch` counts the times the stream was found recreated (its
-creation time changed). A full load notes the epoch it starts from, and installs nothing if the epoch moved before the
+creation time changed, or was set for the first time). A full load notes the epoch it starts from, and installs nothing if the epoch moved before the
 install, so a load of the old stream cannot undo one of the new stream. `dirGen` gives each key the next value of one
 rising counter at every install of that key, and a re-read replaces a record only while the key still has the generation
-the load saw, so a reused revision cannot hide a concurrent install. A sender read that is below the cached revision asks
+the load saw, so a reused revision cannot hide a concurrent install. A load that finds the stream recreated, with a key
+it read again installed since, cannot tell which stream that install is from: it installs nothing and changes nothing,
+and the next poll decides. A sender read that is below the cached revision asks
 for the stream's creation time once: a time different from the one the cache was read under means a recreate, and the
 read is installed after the revisions are emptied and the epoch is moved; the same time keeps today's refusal.
-A sender read dropped because a recreate was found while it was in flight is made once more.
+A sender read dropped because a recreate was found while it was in flight is made once more, and is not remembered as a
+failed lookup. A record read by key on an open client is dropped and read once more in the same way.
 
 ### Consequences
 
