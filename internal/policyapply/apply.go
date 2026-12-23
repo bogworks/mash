@@ -303,6 +303,11 @@ func Apply(ctx context.Context, req ApplyRequest, deps ApplyDeps) (Status, error
 		st.Content, st.Signed = "", ""
 		return st, nil
 	}
+	// The issue record is read before anything is minted: a run that cannot read it ends here, with no witness to
+	// revoke and so no write of the account. Run reads it again under the locks and judges by that read.
+	if _, err := ReadOwnKeys(ctx, deps.Issued); err != nil {
+		return Status{}, err
+	}
 	if deps.OpenWitnesses != nil {
 		exp, err := NewExpect(prev, target)
 		if err != nil {
@@ -534,16 +539,17 @@ func proveHeld(ctx context.Context, deps ApplyDeps, tok string, set apply.Server
 	if err != nil {
 		return p, err
 	}
+	// Read also when every server applies tok itself: no apply succeeds without the issue record.
+	own, err := ReadOwnKeys(ctx, deps.Issued)
+	if err != nil {
+		return apply.WriteProof{}, err
+	}
 	if len(p.NotProved) == 0 {
 		return p, nil
 	}
 	jwts, err := deps.Cluster.AccountJWTs(ctx, deps.Account)
 	if err != nil {
 		return apply.WriteProof{}, fmt.Errorf("read account JWTs: %w", err)
-	}
-	own, err := ReadOwnKeys(ctx, deps.Issued)
-	if err != nil {
-		return apply.WriteProof{}, err
 	}
 	var idle []string // not proved and no record on the JWT read: did not answer, or has not loaded the account
 	for _, n := range set.Names {

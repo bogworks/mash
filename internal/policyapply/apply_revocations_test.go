@@ -101,8 +101,8 @@ func (r *revocationWorld) pushedKeeps() {
 	}
 }
 
-// mash is one tenant of the NATS account: another tenant removing its own revocation does not stop an apply, and the
-// apply does not put it back. mash's own revocations must still be there.
+// mash is one tenant of the NATS account: another tenant removing its own revocation, on every server, does not stop an
+// apply, and the apply does not put it back. mash's own revocations must still be there.
 func TestApplyChecksOnlyItsOwnRevocations(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -158,28 +158,42 @@ func TestApplyRefusesAnAbsentIssueRecord(t *testing.T) {
 	}
 }
 
-// A server that still holds another tenant's removed revocation does not stop an apply either; one that holds a
-// revocation of mash's which the target lacks does.
-func TestApplyLaggingServerRevocations(t *testing.T) {
-	for name, mine := range map[string]bool{"theirs": false, "mash's": true} {
+// A revocation of mash's that one server holds and the target lacks refuses the apply: an interrupted revocation, on
+// one server and not yet noted in the issue record. The fake signer builds on held whatever the servers hold, so the
+// run reaches its own check of their records. The signer mashctl uses refuses servers that differ before that, whoever's
+// revocation they differ by (policyserve, TestRunRefusesServersThatDifferByAnotherTenantsRevocation).
+func TestApplyServerHoldsARevocationOfMashs(t *testing.T) {
+	r := newRevocationWorld(t)
+	delete(r.held, r.theirs)
+	r.serve()
+	r.w.cluster.set("s1", r.w.k.buildAt(t, r.w.c1, map[string]int64{r.mine: 1000, r.since: 1000}))
+	_, err := Apply(context.Background(), applyReq(), r.deps)
+	r.wantRefused(err, r.since)
+}
+
+// The proof of an unchanged apply reads the issue record also when every server holds exactly the committed JWT.
+func TestUnchangedExactMatchWantsTheIssueRecord(t *testing.T) {
+	for name, tc := range map[string]struct {
+		edit func(r *ownRecord)
+		want string
+	}{
+		"cannot be read": {func(r *ownRecord) { r.err = errors.New("no answer") }, "no answer"},
+		"does not exist": {func(r *ownRecord) { r.absent = true }, "does not exist"},
+	} {
 		t.Run(name, func(t *testing.T) {
 			r := newRevocationWorld(t)
-			delete(r.held, r.theirs)
-			r.serve()
-			extra := r.theirs
-			if mine {
-				extra = r.since // an interrupted revocation: on one server, not yet noted in the issue record
+			for _, s := range r.w.servers {
+				r.w.cluster.set(s, r.committedJWT)
 			}
-			r.w.cluster.set("s1", r.w.k.buildAt(t, r.w.c1, map[string]int64{r.mine: 1000, extra: 1000}))
-			st, err := Apply(context.Background(), applyReq(), r.deps)
-			if mine {
-				r.wantRefused(err, r.since)
-				return
+			req := ApplyRequest{ListSet: set1(), Received: []byte("bytes-1")}
+			if st, err := Apply(context.Background(), req, r.deps); err != nil || st.State != StateUnchanged {
+				t.Fatalf("with the record: state %q, err = %v", st.State, err)
 			}
-			if err != nil || st.State != StateApplied {
+			tc.edit(r.issued)
+			st, err := Apply(context.Background(), req, r.deps)
+			if err == nil || st.State == StateUnchanged || !strings.Contains(err.Error(), "read the issue record") || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("state %q, err = %v", st.State, err)
 			}
-			r.pushedKeeps()
 		})
 	}
 }

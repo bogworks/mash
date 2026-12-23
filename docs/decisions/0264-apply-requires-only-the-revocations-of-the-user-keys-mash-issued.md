@@ -34,11 +34,17 @@ Chosen option: the first. `policyapply.OwnKeys` is the rule.
   server holds, at a time no earlier, and revokes each key the issue record says is revoked.
 * A server is on the committed generation (ADR 0234) when it keeps mash's committed revocations. Every other claim
   must still be equal.
-* An issue record that cannot be read refuses the command. Nothing is pushed.
+* An issue record that cannot be read refuses the command. Nothing is pushed. Apply and finish read it before they
+  mint the witness credentials, so that there are none to revoke either, and again under the locks.
+* The rule does not change which record a push is built on. Apply still refuses while the servers hold differing
+  account records, also when only another tenant's revocation differs: it never picks one and never merges them. The
+  exception of a pending generation (servers on the committed or the pending record) is unchanged. An unchanged apply
+  pushes nothing and judges each server on its own.
 
 ### Consequences
 
-* Good, because another tenant's change to its own revocations does not stop an apply.
+* Good, because another tenant's change to its own revocations, once every server holds it, does not stop an apply.
+* Bad, because apply still refuses while only some servers hold that change.
 * Bad, because a revocation of a user key that the issue record does not hold, made by hand for one of mash's
   endpoints, is no longer required.
 * Bad, because an account-wide revocation (`*`) is not in the issue record either, so apply does not notice when
@@ -53,7 +59,7 @@ Chosen option: the first. `policyapply.OwnKeys` is the rule.
 
 ### The revocations of the user keys in the issue record
 
-* Good, because another tenant's change to its own revocations does not stop an apply.
+* Good, because another tenant's change to its own revocations, once every server holds it, does not stop an apply.
 * Bad, because a revocation made by hand for a user key the issue record does not hold is not required.
 
 ### Every revocation
