@@ -1266,6 +1266,30 @@ func TestEndpointDeleteFirstRefusals(t *testing.T) {
 	}
 }
 
+// A current key with a credential dated in the future refuses the delete before an earlier key is cancelled again.
+func TestEndpointDeleteFutureCurrentKeyCancelsNothing(t *testing.T) {
+	w, old, calls := reissuedAlice(t)
+	cur := w.key(againAlice)
+	fakeRevocations(t, lostOnly(old))
+	rec, found, err := w.adm.IssuedByKey(w.ctx, cur)
+	if err != nil || !found {
+		t.Fatal(found, err)
+	}
+	rec.IssuedAt = time.Now().Add(48 * time.Hour).UTC().Format(time.RFC3339)
+	raw, err := json.Marshal(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.put(cur, raw)
+	r := w.run("endpoint", "delete", againAlice, "--yes")
+	if r.code != 1 || r.out != "" || !strings.Contains(flat(r.errs), "in the future") || strings.Contains(flat(r.errs), "was cancelled") {
+		t.Errorf("%d %q %q", r.code, r.out, r.errs)
+	}
+	if len(*calls) != 0 || w.key(againAlice) != cur {
+		t.Errorf("changed: %v", *calls)
+	}
+}
+
 // What a refused delete says of an endpoint whose delete was stopped: which of its keys, and what this run did.
 func TestEndpointDeleteStoppedRefusals(t *testing.T) {
 	short := &apply.ConfirmError{Confirmed: 1, Listed: 2, Msg: "revoke: not confirmed"}
