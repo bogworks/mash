@@ -38,7 +38,7 @@ func (h *fleetEnv) restoreRecord(a sap.Address, hdr nats.Header) {
 }
 
 // A damaged directory record is shown by endpoint list, and refused by the commands that act on the
-// endpoint's key: they say so and change nothing.
+// endpoint's key: they say so and change nothing. Only endpoint delete goes on (endpoint_delete_damaged_test.go).
 func TestDamagedRecordIsShownAndRefused(t *testing.T) {
 	for name, hdr := range map[string]nats.Header{"a server's header": {"Nats-Stream": {"s"}}, "no signature": nil} {
 		t.Run(name, func(t *testing.T) { testDamagedRecord(t, hdr) })
@@ -96,7 +96,6 @@ func testDamagedRecord(t *testing.T, hdr nats.Header) {
 	before := epSnapshot(t, h, out)
 	for _, args := range [][]string{
 		{"endpoint", "set", a.String(), "role=x"},
-		{"endpoint", "delete", a.String(), "--yes"},
 		{"endpoint", "suspend", a.String()},
 		{"endpoint", "reissue", a.String()},
 		{"endpoint", "reissue", a.String(), "--dry-run"},

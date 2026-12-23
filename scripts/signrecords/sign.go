@@ -5,18 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
-	"github.com/nats-io/jwt/v2"
-	"github.com/nats-io/nkeys"
-
 	"github.com/bogworks/mash/internal/admin"
-	"github.com/bogworks/mash/internal/apply"
 	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/keysource"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/store"
 )
@@ -25,33 +21,13 @@ import (
 // files, public keys the administrator gives and the credentials of connected sessions. What an entry itself says is
 // only compared with them.
 type signer struct {
-	adm      *admin.Admin
-	account  string               // the account's public key
-	held     map[string]bool      // the public keys mashctl signs credentials with
-	canceled map[string]time.Time // the account's revocations
-	dir      string               // the config directory, whose <address>.creds files are read
-	given    []credential         // -creds
-	keys     map[string]string    // -key: address to public key
-	live     []credential         // of connected sessions
-	now      time.Time
-	out      io.Writer
-
-	issued []store.Issued // the signed issue record
+	keysource.Sources
+	adm   *admin.Admin
+	given []keysource.Credential // -creds
+	keys  map[string]string      // -key: address to public key
+	out   io.Writer
 
 	recordAdmin func(context.Context) error // writes the issue record of the admin's own key, unless there is one
-}
-
-// credential is a user JWT and where it was found.
-type credential struct {
-	from   string
-	claims *jwt.UserClaims
-}
-
-// source is a key that a trusted source names for an endpoint.
-type source struct {
-	key  string
-	from string
-	at   int64 // when the credential was issued; 0 when the source does not say
 }
 
 // stop ends the run: what is wrong and what to do.
@@ -70,110 +46,41 @@ func (s *signer) say(format string, a ...any) {
 	fmt.Fprintln(s.out, cliframe.Fold(fmt.Sprintf(format, a...)))
 }
 
-// check says why c does not count for addr. Its signature was checked by its issuer key when it was decoded.
-func (s *signer) check(c credential, addr sap.Address) error {
-	uc := c.claims
-	account := uc.IssuerAccount
-	if account == "" {
-		account = uc.Issuer
-	}
-	switch {
-	case uc.Name != addr.String():
-		return fmt.Errorf("it names %s, not %s", config.Clean(uc.Name), addr)
-	case !nkeys.IsValidPublicUserKey(uc.Subject):
-		return errors.New("it is of no user key")
-	case account != s.account:
-		return errors.New("it is of another account")
-	case !s.held[uc.Issuer]:
-		return errors.New("no key that mashctl holds signed it")
-	case uc.Expires != 0 && uc.Expires <= s.now.Unix():
-		return errors.New("it has expired")
-	}
-	return s.cancelled(uc.Subject, uc.IssuedAt)
-}
-
-// cancelled says why the key key, in a credential issued at iat (0: not known), is cancelled.
-func (s *signer) cancelled(key string, iat int64) error {
-	for _, k := range []string{key, jwt.All} {
-		if at, ok := s.canceled[k]; ok && iat <= at.Unix() {
-			return errors.New("it is cancelled")
-		}
-	}
-	for _, r := range s.issued {
-		if r.PublicKey == key && r.RevokedAt != "" {
-			return errors.New("it is cancelled")
-		}
-	}
-	return nil
-}
-
 // sources is every key that a source names for addr. A source that was given and does not count stops the run; one that
 // was found and does not count is a note.
-func (s *signer) sources(addr sap.Address) (found []source, notes []string, err error) {
-	for _, r := range s.issued {
-		if r.Kind != store.IssuedEndpoint || r.Address != addr.Flat() || r.EffectivePurpose() == store.PurposeProbe {
-			continue
-		}
-		at, err := time.Parse(time.RFC3339, r.IssuedAt)
-		if err != nil {
-			return nil, nil, fmt.Errorf("the issue record of key %s: %w", r.PublicKey, err)
-		}
-		if s.cancelled(r.PublicKey, at.Unix()) == nil {
-			found = append(found, source{r.PublicKey, "the issue record", at.Unix()})
-		}
+func (s *signer) sources(addr sap.Address) (found []keysource.Source, notes []string, err error) {
+	issued, err := s.IssueRecord(addr)
+	if err != nil {
+		return nil, nil, err
 	}
 	for _, c := range s.given {
-		if c.claims.Name != addr.String() {
+		if c.Claims.Name != addr.String() {
 			continue
 		}
-		if err := s.check(c, addr); err != nil {
-			return nil, nil, stopf("", "%s does not count for %s: %v", c.from, addr, err)
+		if err := s.Check(c, addr); err != nil {
+			return nil, nil, stopf("", "%s does not count for %s: %v", c.From, addr, err)
 		}
-		found = append(found, source{c.claims.Subject, c.from, c.claims.IssuedAt})
+		found = append(found, keysource.Source{Key: c.Claims.Subject, From: c.From, At: c.Claims.IssuedAt})
 	}
 	if k := s.keys[addr.String()]; k != "" {
-		if s.cancelled(k, 0) != nil {
+		if s.Cancelled(k, 0) != nil {
 			return nil, nil, stopf("If a newer credential has the same key, give its file with -creds instead.", "the key given for %s is cancelled: %s", addr, k)
 		}
-		found = append(found, source{k, "the key you gave", 0})
+		found = append(found, keysource.Source{Key: k, From: "the key you gave"})
 	}
-	for _, a := range config.InstalledEndpoints(s.dir) {
-		if a != addr.String() {
-			continue
-		}
-		c, err := readCreds(filepath.Join(s.dir, a+".creds"))
-		if err == nil {
-			err = s.check(c, addr)
-		}
-		if err != nil {
-			notes = append(notes, fmt.Sprintf("not used: %s: %v", filepath.Join(s.dir, a+".creds"), err))
-			continue
-		}
-		found = append(found, source{c.claims.Subject, c.from, c.claims.IssuedAt})
-	}
-	for _, c := range s.live {
-		if c.claims.Name != addr.String() {
-			continue
-		}
-		if err := s.check(c, addr); err != nil {
-			if n := fmt.Sprintf("not used: %s: %v", c.from, err); !slices.Contains(notes, n) {
-				notes = append(notes, n)
-			}
-			continue
-		}
-		found = append(found, source{c.claims.Subject, c.from, c.claims.IssuedAt})
-	}
-	return found, notes, nil
+	creds, notes := s.Credentials(addr)
+	found = slices.Concat(issued, found, creds)
+	return slices.DeleteFunc(found, func(f keysource.Source) bool { return f.Err != nil }), notes, nil
 }
 
 // agree is the one key the sources name, with the latest issue time; key is "" when there is none. Two keys stop the run.
-func agree(addr sap.Address, found []source) (key string, at int64, err error) {
+func agree(addr sap.Address, found []keysource.Source) (key string, at int64, err error) {
 	for _, f := range found {
-		if f.key != found[0].key {
+		if f.Key != found[0].Key {
 			return "", 0, stopf("One of them must be cancelled or left out. Nothing here says which one is right.",
-				"two sources disagree about the key of %s; nothing was written for it:\n  %s\n    from %s\n  %s\n    from %s", addr, found[0].key, found[0].from, f.key, f.from)
+				"two sources disagree about the key of %s; nothing was written for it:\n  %s\n    from %s\n  %s\n    from %s", addr, found[0].Key, found[0].From, f.Key, f.From)
 		}
-		key, at = f.key, max(at, f.at)
+		key, at = f.Key, max(at, f.At)
 	}
 	return key, at, nil
 }
@@ -229,8 +136,8 @@ func (s *signer) signAll(ctx context.Context) error {
 		if e.Signed && e.Err == nil {
 			signed++
 			for _, f := range found { // the entry is the administrator's own word; only its issue record may be missing
-				if f.key == e.Record.User {
-					plan = append(plan, planned{addr, e, f.key, f.at})
+				if f.Key == e.Record.User {
+					plan = append(plan, planned{addr, e, f.Key, f.At})
 					break
 				}
 			}
@@ -252,8 +159,8 @@ func (s *signer) signAll(ctx context.Context) error {
 		case e.Err != nil:
 			return stopf(repair, "the record of %s is damaged; nothing was written", addr)
 		case e.Record.User != key:
-			return stopf(repair, "the record of %s names another key than its credential; nothing was written:\n  %s\n    in the record\n  %s\n    from %s", addr, config.Clean(e.Record.User), key, found[0].from)
-		case e.Record.Account != s.account:
+			return stopf(repair, "the record of %s names another key than its credential; nothing was written:\n  %s\n    in the record\n  %s\n    from %s", addr, config.Clean(e.Record.User), key, found[0].From)
+		case e.Record.Account != s.Account:
 			return stopf(repair, "the record of %s names another account; nothing was written", addr)
 		}
 		plan = append(plan, planned{addr, e, key, at})
@@ -313,7 +220,7 @@ func (s *signer) signAll(ctx context.Context) error {
 func (s *signer) named() []string {
 	var out []string
 	for _, c := range s.given {
-		out = append(out, c.claims.Name)
+		out = append(out, c.Claims.Name)
 	}
 	for a := range s.keys {
 		out = append(out, a)
@@ -344,8 +251,8 @@ func (s *signer) repair(ctx context.Context, addr sap.Address) error {
 		return stopf(howToName, "%s", strings.Join(append([]string{fmt.Sprintf("no source names the key of %s; nothing was written", addr)}, notes...), "\n  "))
 	}
 	fresh := store.Record{
-		Owner: addr.Owner, Group: addr.Group, Instance: addr.Instance, Agent: sap.AgentName, Account: s.account, User: key,
-		MailSubject: store.MailSubjectFor(addr), Created: s.now.UTC().Format(time.RFC3339),
+		Owner: addr.Owner, Group: addr.Group, Instance: addr.Instance, Agent: sap.AgentName, Account: s.Account, User: key,
+		MailSubject: store.MailSubjectFor(addr), Created: s.Now.UTC().Format(time.RFC3339),
 	}
 	intact := false
 	err = s.adm.WithNameLock(ctx, addr, func(ctx context.Context, l admin.NameLock) error {
@@ -358,12 +265,12 @@ func (s *signer) repair(ctx context.Context, addr sap.Address) error {
 				return err
 			}
 			if e.Signed && e.Err == nil {
-				if intact = e.Record.User == key && e.Record.Account == s.account; intact {
+				if intact = e.Record.User == key && e.Record.Account == s.Account; intact {
 					return s.record(ctx, addr, key, at)
 				}
-				if s.cancelled(e.Record.User, 0) == nil {
+				if s.Cancelled(e.Record.User, 0) == nil {
 					return stopf("One of them must be cancelled or left out. Nothing here says which one is right.",
-						"the signed record of %s names another key; nothing was written:\n  %s\n    in the record\n  %s\n    from %s", addr, e.Record.User, key, found[0].from)
+						"the signed record of %s names another key; nothing was written:\n  %s\n    in the record\n  %s\n    from %s", addr, e.Record.User, key, found[0].From)
 				}
 			}
 			if err := s.record(ctx, addr, key, at); err != nil {
@@ -385,40 +292,7 @@ func (s *signer) repair(ctx context.Context, addr sap.Address) error {
 		s.say("The record of %s is signed and names the right key: nothing to repair.", addr)
 		return nil
 	}
-	s.say("Repaired %s: a new signed record with key\n  %s\n    from %s", addr, key, found[0].from)
+	s.say("Repaired %s: a new signed record with key\n  %s\n    from %s", addr, key, found[0].From)
 	s.say("Its credentials stay as they are. Its note, role, host, labels, description and capabilities are empty now: set them again with mashctl endpoint set.")
 	return nil
-}
-
-// credsOf reads the credentials of connected sessions.
-func credsOf(servers []apply.ConnzServer) []credential {
-	var out []credential
-	for _, sv := range servers {
-		for _, c := range sv.Conns {
-			if c.Claims != nil && c.Claims.Subject == c.Key {
-				out = append(out, credential{"a connected session", c.Claims})
-			}
-		}
-	}
-	return out
-}
-
-// readCreds reads the creds file at path. The key in it must be its JWT's.
-func readCreds(path string) (credential, error) {
-	raw, err := config.ReadCredsFile(path)
-	if err != nil {
-		return credential{}, err
-	}
-	if _, err := sap.IdentityFromCredsAt(path, raw); err != nil {
-		return credential{}, err
-	}
-	tok, err := jwt.ParseDecoratedJWT(raw)
-	if err != nil {
-		return credential{}, errors.New("it holds no readable JWT")
-	}
-	uc, err := jwt.DecodeUserClaims(tok)
-	if err != nil {
-		return credential{}, errors.New("it holds no readable user JWT")
-	}
-	return credential{path, uc}, nil
 }

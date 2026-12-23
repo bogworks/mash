@@ -135,7 +135,11 @@ func runEndpointDelete(args []string, g cliframe.Global, env func(string) string
 		fmt.Fprintln(stdout, headNameBody("Would delete endpoint", name, dryRunInbox(res)))
 		return 0
 	}
+	several := fmt.Sprintf("%d keys of it were cancelled.", res.keys)
 	if in.json {
+		if res.keys > 1 {
+			fmt.Fprintln(stderr, several)
+		}
 		d := deleteJSON{Address: name, Deleted: true, MessagesDeleted: res.messages, CancelledAgain: res.cancelledAgain}
 		if g.Detail {
 			writeJSON(stdout, deleteDetailJSON{deleteJSON: d, ProvedByApplied: res.proof.Applied, ProvedByStored: res.proof.Stored})
@@ -149,6 +153,9 @@ func runEndpointDelete(args []string, g cliframe.Global, env func(string) string
 	}
 	if !res.cancelOnly {
 		fmt.Fprintln(stdout, headName("Deleted endpoint", name))
+	}
+	if res.keys > 1 {
+		fmt.Fprintln(stdout, several)
 	}
 	if g.Detail {
 		if len(res.proof.Applied) > 0 {

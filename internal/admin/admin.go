@@ -35,6 +35,8 @@ type Admin struct {
 	revoke RevokeHook     // nil: the removal methods revoke nothing (see WithRevoker)
 	rule   *namerule.Rule // nil: no name rule (see WithNameRule)
 
+	overDamaged bool // see WithDamagedRecord
+
 	accountWait time.Duration // 0: AccountLockWait (see WithAccountLockWait)
 
 	clock func() time.Time // nil: time.Now (see UseClock)
@@ -90,6 +92,15 @@ type RevokeHook func(ctx context.Context, user string) error
 func (a *Admin) WithRevoker(h RevokeHook) *Admin {
 	c := *a
 	c.revoke = h
+	return &c
+}
+
+// WithDamagedRecord returns a copy of a whose DeprovisionIfUser also removes a record that is damaged. The caller has the
+// user key from something the administrator can trust, never from the record: an endpoint that damages its own record
+// does not keep its access by it.
+func (a *Admin) WithDamagedRecord() *Admin {
+	c := *a
+	c.overDamaged = true
 	return &c
 }
 
@@ -1364,6 +1375,9 @@ var afterDeprovisionPurge func()
 // between the two steps leaves a record-less name with an inbox and no fence; re-running `deprovision` (without
 // --user) finishes it.
 //
+// A damaged record refuses too, unless user was revoked by this call before the record was damaged, or the caller vouches
+// for user (WithDamagedRecord).
+//
 // With no record nothing proves ownership, so it refuses even when the inbox stream exists (a provision that failed
 // before writing its record): remove that stream with a plain deprovision. The one exception is a key with a
 // retired marker, the remains of an interrupted removal, which it finishes; with no marker it changes nothing.
@@ -1408,10 +1422,14 @@ func (a *Admin) DeprovisionIfUser(ctx context.Context, addr sap.Address, user st
 				// ErrNoRecord, nothing changed).
 				return a.finishAfterPurge(ctx, lk, lease, addr, user)
 			}
-			if errors.Is(err, ErrDamaged) {
-				return partialIf(revoked, name, user, withCause(causeRecordRead, fmt.Errorf("mash: refusing to deprovision %s: its record cannot be read, so nothing proves the key owns it (left in place): %w", name, err)))
+			// Once user is revoked the removal does not depend on the record any more: whoever overwrites it does not stop it.
+			damaged := errors.Is(err, ErrDamaged)
+			if damaged && !a.overDamaged && !revoked {
+				return withCause(causeRecordRead, fmt.Errorf("mash: refusing to deprovision %s: its record cannot be read, so nothing proves the key owns it (left in place): %w", name, err))
 			}
-			if err != nil {
+			if damaged {
+				rec.User = user
+			} else if err != nil {
 				return partialIf(revoked, name, user, withCause(causeRecordRead, fmt.Errorf("mash: directory %s: %w", name, err)))
 			}
 			if rec.User != user {
@@ -1441,7 +1459,13 @@ func (a *Admin) DeprovisionIfUser(ctx context.Context, addr sap.Address, user st
 					return err
 				}
 			}
-			err = purgeDirectory(ctx, kv, name, jetstream.LastRevision(rec.revision))
+			// A damaged entry goes at whatever revision it is: the lock keeps other administrators away, and nobody else's
+			// entry is a record.
+			var guard []jetstream.KVDeleteOpt
+			if !damaged {
+				guard = append(guard, jetstream.LastRevision(rec.revision))
+			}
+			err = purgeDirectory(ctx, kv, name, guard...)
 			switch {
 			case err == nil:
 				purged = true

@@ -295,9 +295,15 @@ func (a *Admin) Issued(ctx context.Context) (recs []store.Issued, present bool, 
 
 // IssuedUnsigned is Issued with the number of keys that have entries and none the administrator signed.
 func (a *Admin) IssuedUnsigned(ctx context.Context) (recs []store.Issued, unsigned int, present bool, err error) {
+	recs, keys, present, err := a.IssuedUnsignedKeys(ctx)
+	return recs, len(keys), present, err
+}
+
+// IssuedUnsignedKeys is Issued with the keys that have entries and none the administrator signed.
+func (a *Admin) IssuedUnsignedKeys(ctx context.Context) (recs []store.Issued, unsigned []string, present bool, err error) {
 	recs, unsigned, present, damaged, err := a.issuedAll(ctx)
 	if err == nil && len(damaged) > 0 {
-		return nil, 0, true, damaged[0]
+		return nil, nil, true, damaged[0]
 	}
 	return recs, unsigned, present, err
 }
@@ -312,15 +318,15 @@ func (a *Admin) IssuedReadable(ctx context.Context) (recs []store.Issued, presen
 
 // issuedAll reads the newest message of every key in one stream, so the number of requests does not grow with the number
 // of keys. Only a key whose newest message is not signed is read again, by itself, for its newest signed one.
-func (a *Admin) issuedAll(ctx context.Context) (recs []store.Issued, unsigned int, present bool, damaged []error, err error) {
+func (a *Admin) issuedAll(ctx context.Context) (recs []store.Issued, unsigned []string, present bool, damaged []error, err error) {
 	if _, err := a.js.KeyValue(ctx, store.IssuedBucket); errors.Is(err, jetstream.ErrBucketNotFound) {
-		return nil, 0, false, nil, nil
+		return nil, nil, false, nil, nil
 	} else if err != nil {
-		return nil, 0, false, nil, fmt.Errorf("mash: issue record bucket: %w", err)
+		return nil, nil, false, nil, fmt.Errorf("mash: issue record bucket: %w", err)
 	}
 	entries, err := a.stored(store.IssuedBucket).All(ctx)
 	if err != nil {
-		return nil, 0, true, nil, fmt.Errorf("mash: issue record bucket: %w", err)
+		return nil, nil, true, nil, fmt.Errorf("mash: issue record bucket: %w", err)
 	}
 	// An endpoint can add keys whose newest message nobody signed: those are read again together.
 	var again []string
@@ -338,12 +344,12 @@ func (a *Admin) issuedAll(ctx context.Context) (recs []store.Issued, unsigned in
 	for _, e := range entries {
 		if e.Err != nil {
 			if errs[n] != nil {
-				return nil, 0, true, nil, errs[n]
+				return nil, nil, true, nil, errs[n]
 			}
 			e = signed[n]
 			n++
 			if e.Err != nil {
-				unsigned++
+				unsigned = append(unsigned, e.Key)
 				continue
 			}
 		}

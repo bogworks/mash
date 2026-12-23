@@ -1,0 +1,291 @@
+package main
+
+import (
+	"context"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nkeys"
+
+	"github.com/bogworks/mash/internal/sap"
+	"github.com/bogworks/mash/internal/store"
+)
+
+// damageWorld is a mesh with the endpoint acme.demo.bad, whose record and issue record others write to.
+type damageWorld struct {
+	*confWorld
+	addr sap.Address
+	key  string
+	kept string // a copy of its creds file
+}
+
+func newDamageWorld(t *testing.T) *damageWorld {
+	t.Helper()
+	prev := revokeUsers
+	revokeUsers = revokeUserKeys
+	t.Cleanup(func() { revokeUsers = prev })
+	d := &damageWorld{confWorld: newConfWorld(t, true)}
+	d.do("endpoint", "create", "acme.demo.bad")
+	var err error
+	if d.addr, err = sap.ParseAddress("acme.demo.bad"); err != nil {
+		t.Fatal(err)
+	}
+	if d.key, _, err = d.adm.UserOf(d.ctx, d.addr); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(d.creds())
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.kept = filepath.Join(t.TempDir(), "kept")
+	if err := os.WriteFile(d.kept, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+func (d *damageWorld) creds() string {
+	return filepath.Join(d.a.env["MASH_CONFIG_DIR"], "acme.demo.bad.creds")
+}
+
+func (d *damageWorld) put(bucket, key string) {
+	d.t.Helper()
+	if _, err := d.js.Publish(d.ctx, "$KV."+bucket+"."+key, []byte("{}")); err != nil {
+		d.t.Fatal(err)
+	}
+}
+
+func (d *damageWorld) damage() { d.put(store.DirectoryBucket, d.addr.Flat()) }
+
+// flood pushes every signed entry of key out of the issue record.
+func (d *damageWorld) flood(key string) {
+	for range store.IssuedHistory {
+		d.put(store.IssuedBucket, key)
+	}
+}
+
+func (d *damageWorld) dropCreds() {
+	d.t.Helper()
+	if err := os.Rename(d.creds(), d.creds()+".away"); err != nil {
+		d.t.Fatal(err)
+	}
+}
+
+// overwrite damages the record all the time until the returned function is called.
+func (d *damageWorld) overwrite() func() {
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					_, _ = d.js.Publish(d.ctx, "$KV."+store.DirectoryBucket+"."+d.addr.Flat(), []byte("{}"))
+				}
+			}
+		})
+	}
+	return sync.OnceFunc(func() { close(stop); wg.Wait() })
+}
+
+func (d *damageWorld) connects() bool {
+	nc, err := nats.Connect(d.url, nats.UserCredentials(d.kept), nats.NoReconnect(), nats.Timeout(5*time.Second))
+	if err == nil {
+		nc.Close()
+	}
+	return err == nil
+}
+
+func (d *damageWorld) gone(keys ...string) {
+	d.t.Helper()
+	if d.connects() {
+		d.t.Error("the credential still connects")
+	}
+	for _, k := range keys {
+		if r, found, err := d.adm.IssuedByKey(d.ctx, k); err != nil || found && r.RevokedAt == "" {
+			d.t.Errorf("the issue record of %.8s: %+v %v", k, r, err)
+		}
+	}
+	if s, err := d.adm.RetireState(d.ctx, d.addr); err != nil || s != store.RetiredFinal {
+		d.t.Errorf("the retired name: %q %v", s, err)
+	}
+	if _, err := d.js.Stream(d.ctx, d.addr.InboxStream()); err == nil {
+		d.t.Error("the inbox is still there")
+	}
+	if r := d.run("endpoint", "create", "acme.demo.bad"); r.code != 1 {
+		d.t.Errorf("the name was given again: %q", r.out)
+	}
+}
+
+func (d *damageWorld) refused(want string) {
+	d.t.Helper()
+	r := d.run("endpoint", "delete", "acme.demo.bad", "--yes")
+	if text := strings.Join(strings.Fields(r.errs), " "); r.code != 1 || !strings.Contains(text, want) || !strings.Contains(text, "nothing was changed") {
+		d.t.Errorf("exit %d %q lacks %q", r.code, r.errs, want)
+	}
+	d.t.Log(r.errs)
+	if s, err := d.adm.RetireState(d.ctx, d.addr); err != nil || s != "" {
+		d.t.Errorf("the retired name: %q %v", s, err)
+	}
+	if _, err := d.js.Stream(d.ctx, d.addr.InboxStream()); err != nil {
+		d.t.Errorf("the inbox: %v", err)
+	}
+}
+
+// An endpoint that damages its own record all the time, and fills its issue record, does not keep its access by it.
+func TestEndpointDeleteWithADamagedRecord(t *testing.T) {
+	for name, prepare := range map[string]func(d *damageWorld){
+		"issue record": func(d *damageWorld) { d.dropCreds() },
+		"creds file":   func(d *damageWorld) { d.flood(d.key) },
+		"session": func(d *damageWorld) {
+			d.dropCreds()
+			d.flood(d.key)
+			nc, err := nats.Connect(d.url, nats.UserCredentials(d.kept), nats.NoReconnect())
+			if err != nil {
+				d.t.Fatal(err)
+			}
+			d.t.Cleanup(nc.Close)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := newDamageWorld(t)
+			prepare(d)
+			d.damage()
+			stop := d.overwrite()
+			defer stop()
+			r := d.run("endpoint", "delete", "acme.demo.bad", "--yes")
+			stop()
+			if r.code != 0 || strings.Contains(r.out, "keys of it") {
+				t.Fatalf("exit %d %q %q", r.code, r.out, r.errs)
+			}
+			d.gone(d.key)
+			// What was written after the removal is cleaned up by the next run, or there is nothing left.
+			d.damage()
+			d.do("endpoint", "delete", "acme.demo.bad", "--yes")
+			d.gone(d.key)
+		})
+	}
+}
+
+// The record was good when delete read it, and is damaged before the removal holds the name's lock.
+func TestEndpointDeleteWhileItsRecordIsDamaged(t *testing.T) {
+	d := newDamageWorld(t)
+	n := 0
+	afterRetireRead = func() { n++; d.damage() }
+	t.Cleanup(func() { afterRetireRead = nil })
+	d.do("endpoint", "delete", "acme.demo.bad", "--yes")
+	if n != 1 {
+		t.Errorf("the seam ran %d times", n)
+	}
+	d.gone(d.key)
+}
+
+func TestEndpointDeleteOfADamagedRecordNeedsATrustedKey(t *testing.T) {
+	d := newDamageWorld(t)
+	d.dropCreds()
+	d.flood(d.key)
+	d.damage()
+	d.refused("no trusted source names its key")
+	if r := d.run("endpoint", "delete", "acme.demo.bad", "--dry-run"); r.code != 1 {
+		t.Errorf("the dry run: %d %q", r.code, r.out)
+	}
+	if !d.connects() {
+		t.Error("the key was cancelled")
+	}
+}
+
+// Every key that the administrator gave to the endpoint is cancelled.
+func TestEndpointDeleteOfADamagedRecordWithTwoKeys(t *testing.T) {
+	d := newDamageWorld(t)
+	kp, err := nkeys.CreateUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, _ := kp.PublicKey()
+	if err := d.adm.RecordIssued(d.ctx, store.Issued{PublicKey: second, Address: d.addr.Flat(), Kind: store.IssuedEndpoint}); err != nil {
+		t.Fatal(err)
+	}
+	d.damage()
+	r := d.run("endpoint", "delete", "acme.demo.bad", "--yes")
+	if r.code != 0 || !strings.Contains(r.out, "2 keys of it were cancelled.\n") {
+		t.Fatalf("exit %d %q %q", r.code, r.out, r.errs)
+	}
+	d.gone(d.key, second)
+	for _, k := range []string{d.key, second} {
+		if got := revokedNow(d, k); !got {
+			t.Errorf("the account does not cancel %.8s", k)
+		}
+	}
+}
+
+func revokedNow(d *damageWorld, key string) bool {
+	d.t.Helper()
+	env := func(k string) string { return d.a.env[k] }
+	cfg, err := loadCtlConfig(env, func(k string) (string, bool) { v, ok := d.a.env[k]; return v, ok }, true)
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	is, err := keyRevokedAt(d.ctx, cfg, env, serverCount(cfg), key, revReadFull)
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	return is.All
+}
+
+// When the only key that is known is cancelled, a newer one may have been pushed out of the issue record.
+func TestEndpointDeleteOfADamagedRecordWithAHiddenKey(t *testing.T) {
+	d := newDamageWorld(t)
+	d.dropCreds()
+	kp, err := nkeys.CreateUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, _ := kp.PublicKey()
+	if err := d.adm.RecordIssued(d.ctx, store.Issued{PublicKey: old, Address: d.addr.Flat(), Kind: store.IssuedEndpoint}); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.adm.MarkRevoked(d.ctx, old, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	d.flood(d.key)
+	d.damage()
+	d.refused("it may have a newer one")
+	if !d.connects() {
+		t.Error("the key was cancelled")
+	}
+}
+
+// A removal that stopped after the key was cancelled is finished, also when another endpoint has overwritten the record.
+func TestEndpointDeleteAgainAfterTheRecordWasDamaged(t *testing.T) {
+	d := newDamageWorld(t)
+	d.dropCreds()
+	env := func(k string) string { return d.a.env[k] }
+	cfg, err := loadCtlConfig(env, func(k string) (string, bool) { v, ok := d.a.env[k]; return v, ok }, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(d.ctx)
+	stopped := d.adm.WithRevoker(func(ctx context.Context, u string) error {
+		_, err := revokeUserKeys(ctx, cfg, env, serverCount(cfg), []string{u}, io.Discard, nil)
+		cancel()
+		return err
+	})
+	if err := stopped.DeprovisionIfUser(ctx, d.addr, d.key); err == nil {
+		t.Fatal("the removal did not stop")
+	}
+	if s, err := d.adm.RetireState(d.ctx, d.addr); err != nil || s != store.RetiredPending {
+		t.Fatalf("the retired name: %q %v", s, err)
+	}
+	d.flood(d.key)
+	d.damage()
+	d.do("endpoint", "delete", "acme.demo.bad", "--yes")
+	d.gone()
+}
