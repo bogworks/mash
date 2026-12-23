@@ -276,7 +276,7 @@ func revokeHeld(ctx context.Context, p RevokeParams, users []string, now func() 
 		}
 		res.Revoked, res.Already, res.Raised = nil, nil, nil
 		stamp := now()
-		// The push replaces every other copy, so it keeps what each of them revokes (ADR 0280).
+		// The push replaces every other copy, so it keeps what each of them revokes (ADR 0282).
 		carried := CarryRevocations(claims, base.revoking())
 		if claims.Revocations == nil {
 			claims.Revocations = jwt.RevocationList{}

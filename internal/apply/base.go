@@ -39,7 +39,7 @@ func (b baseJWT) revoking() []*jwt.AccountClaims {
 }
 
 // CarryRevocations adds to claims every revocation a record of records holds, each at the latest time any of them or
-// claims has, and reports whether claims changed (ADR 0280). Nothing else of a record is read.
+// claims has, and reports whether claims changed (ADR 0282). Nothing else of a record is read.
 func CarryRevocations(claims *jwt.AccountClaims, records []*jwt.AccountClaims) bool {
 	changed := false
 	for _, c := range records {
