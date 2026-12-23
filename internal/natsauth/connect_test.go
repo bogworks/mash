@@ -71,3 +71,24 @@ func TestConnectReturnsTheAnswerOfTheServerThatIsUp(t *testing.T) {
 		}
 	}
 }
+
+// A server that lets the caller in wins over one that refuses, wherever it is in the list: init's sign-in without
+// credentials must not take a refusal for the answer when another server lets anyone in. Then the first refusal counts.
+func TestBestAnswer(t *testing.T) {
+	refused, silent := nats.ErrAuthorization, nats.ErrNoServers
+	for _, c := range []struct {
+		name string
+		errs []error
+		want int
+	}{
+		{"refused, connected", []error{refused, nil}, 1},
+		{"connected, refused", []error{nil, refused}, 0},
+		{"silent, refused, connected", []error{silent, refused, nil}, 2},
+		{"silent, refused, refused", []error{silent, refused, refused}, 1},
+		{"silent, silent", []error{silent, silent}, -1},
+	} {
+		if got := bestAnswer(c.errs); got != c.want {
+			t.Errorf("%s: %d, want %d", c.name, got, c.want)
+		}
+	}
+}
