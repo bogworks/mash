@@ -515,6 +515,7 @@ func TestEndpointCreateChangedBeforeTheLock(t *testing.T) {
 			hint := "mashctl endpoint create " + a.String()
 			switch {
 			case c.json:
+				hint += " --json"
 				var got struct{ Error, Hint string }
 				if err := json.Unmarshal([]byte(so), &got); err != nil || !*ran || code != 1 || got.Error != changed || got.Hint != hint {
 					t.Fatalf("%v %d %v %q %q", *ran, code, err, so, se)

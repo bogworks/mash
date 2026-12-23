@@ -174,7 +174,7 @@ func (e *policyPendingError) Error() string {
 }
 
 // epLoadTarget reads the configuration and the options. Nothing is written and no server is asked.
-func epLoadTarget(verb string, in *epInput, env func(string) string, lookup config.Lookup) (epTarget, error) {
+func epLoadTarget(verb string, in *epInput, g cliframe.Global, env func(string) string, lookup config.Lookup) (epTarget, error) {
 	t := epTarget{addr: in.addr}
 	cfg, err := loadCtlConfig(env, lookup, true)
 	if err != nil {
@@ -196,9 +196,9 @@ func epLoadTarget(verb string, in *epInput, env func(string) string, lookup conf
 	t.join = out != ""
 	pk := in.values["--public-key"]
 	t.makeKey = pk == ""
-	t.again = "mashctl endpoint " + verb + " " + in.addr.String()
+	words := []string{"mashctl endpoint " + verb, in.addr.String()}
 	if t.join {
-		t.again += " --out " + out
+		words = append(words, flagWord("--out", out, "PATH"))
 		t.outPath = out
 		// The folder of a join file, and of its .pending staging file, is one only the user can swap files in. A
 		// folder that is missing is made later, 0700.
@@ -210,7 +210,11 @@ func epLoadTarget(verb string, in *epInput, env func(string) string, lookup conf
 		}
 	}
 	if pk != "" {
-		t.again += " --public-key " + pk
+		words = append(words, flagWord("--public-key", pk, "PATH"))
+	}
+	// The command to run again keeps the global flags the person gave: without them it may act on another server.
+	t.again = strings.Join(runAgain(g, in.json, words...), " ")
+	if pk != "" {
 		var ref *epRefusal
 		if t.pub, ref = epReadPublicKey(pk); ref != nil {
 			return t, ref.err(in.addr)
@@ -522,7 +526,7 @@ func runEndpointCreate(args []string, g cliframe.Global, env func(string) string
 	if err != nil {
 		return cliframe.ReportFold(stdout, stderr, err, jsonRequested(args))
 	}
-	t, res, err := epCreate(&in, env, lookup, stderr)
+	t, res, err := epCreate(&in, g, env, lookup, stderr)
 	if err != nil {
 		paths := []string{t.outPath, in.values["--public-key"]}
 		if code, done := reportIssuerStop(err, &in, g, t.cfg, env, paths, stdout, stderr); done {
@@ -557,9 +561,9 @@ func epSigningCheck(keys *ctlkeys.Authority) error {
 }
 
 // epCreate makes the endpoint, or with --dry-run checks that it could be made.
-func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr io.Writer) (epTarget, epResult, error) {
+func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup config.Lookup, stderr io.Writer) (epTarget, epResult, error) {
 	addr, dry := in.addr, in.flags["--dry-run"]
-	t, err := epLoadTarget("create", in, env, lookup)
+	t, err := epLoadTarget("create", in, g, env, lookup)
 	if err != nil {
 		return t, epResult{}, err
 	}

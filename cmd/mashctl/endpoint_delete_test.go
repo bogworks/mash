@@ -2,14 +2,18 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/bogworks/mash/internal/admin"
+	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/sap"
 )
 
@@ -191,6 +195,32 @@ func TestEndpointDeleteJSONUsageErrors(t *testing.T) {
 	so, se, code := h.run("endpoint", "delete", "Not A Valid!", "--json")
 	if code != 2 || se != "" || !strings.Contains(so, `"hint":"mashctl endpoint delete --help"`) {
 		t.Errorf("bad address: %d %q %q", code, so, se)
+	}
+}
+
+// The command a delete says to run again keeps the global flags the person gave.
+func TestEndpointDeleteRetryKeepsConfigDir(t *testing.T) {
+	h := newFleetEnv(t)
+	h.provisionDeclared("b")
+	fakeRevoke(t, nil)
+	// A folder put where the creds file was while the key is revoked, past the delete's checks: it stops partway.
+	revoke := revokeUsers
+	revokeUsers = func(ctx context.Context, cfg config.Config, env func(string) string, n int, users []string, out io.Writer, now func() time.Time) (int, error) {
+		if err := os.Remove(h.creds(ad("b"))); err != nil && !os.IsNotExist(err) {
+			t.Error(err)
+		}
+		if err := os.MkdirAll(h.creds(ad("b")), 0o700); err != nil {
+			t.Error(err)
+		}
+		return revoke(ctx, cfg, env, n, users, out, now)
+	}
+	out, errb, code := h.run("endpoint", "delete", "o.g.b", "--yes", "--config-dir", h.dir, "--json")
+	var got struct{ Hint string }
+	if err := json.Unmarshal([]byte(out), &got); err != nil || code != 1 {
+		t.Fatalf("%d %v %q %q", code, err, out, errb)
+	}
+	if want := "mashctl endpoint delete o.g.b --config-dir " + shellQuote(h.dir) + " --json"; got.Hint != want {
+		t.Errorf("hint %q, want %q (%s)", got.Hint, want, out)
 	}
 }
 

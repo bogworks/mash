@@ -350,6 +350,10 @@ func TestReissueUnderPolicyRejectedByEveryServer(t *testing.T) {
 			t.Errorf("stderr lacks %q:\n%s", want, se)
 		}
 	}
+	again := "mashctl endpoint reissue " + a.String() + " --out " + newJoin + " --public-key " + newFile
+	if !strings.HasSuffix(strings.Join(strings.Fields(se), " "), strings.Join(strings.Fields(again), " ")) {
+		t.Errorf("the hint does not end with %q:\n%s", again, se)
+	}
 	if rec, _ := s.record(a); rec.User != oldPub {
 		t.Errorf("the directory moved to %s", rec.User)
 	}
