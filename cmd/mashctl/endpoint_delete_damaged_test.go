@@ -551,6 +551,16 @@ func TestDoctorSaysThatCancelledKeysWereNotChecked(t *testing.T) {
 	}
 }
 
+// The issue record is signed, so the script has run: the only record is damaged, not waiting for the script.
+func TestDoctorNamesTheOnlyRecordWhenItIsDamaged(t *testing.T) {
+	d := newDamageWorld(t)
+	d.damage()
+	r := d.run("doctor")
+	if got := strings.Join(strings.Fields(r.out), " "); r.code != 1 || !strings.Contains(got, "1 endpoint record is unreadable: acme.demo.bad") || strings.Contains(got, storedmsg.SignCommand) {
+		t.Errorf("exit %d\n%s%s", r.code, r.out, r.errs)
+	}
+}
+
 // Before the script has run nothing is signed. doctor gives its command once.
 func TestDoctorGivesTheSigningCommandOnce(t *testing.T) {
 	d := newDamageWorld(t)
