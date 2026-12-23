@@ -123,6 +123,14 @@ func TestRunReturnsWithTheSessionRecordStuckInALogLine(t *testing.T) {
 					return os.Mkdir(p, 0o700) == nil
 				})
 			}, "session record:")
+			// The line is still stuck: the spool lock is free for another serve or a hook.
+			lctx, lcancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer lcancel()
+			unlock, err := sp.LockContext(lctx)
+			if err != nil {
+				t.Fatalf("the spool lock with the log line stuck: %v", err)
+			}
+			unlock()
 			closeReleases(t, f, ep)
 		})
 	}
