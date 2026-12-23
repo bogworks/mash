@@ -106,11 +106,14 @@ func TestEndpointDeleteWithFullLists(t *testing.T) {
 		refused("endpoint", "create", n)
 	}
 
-	// Another endpoint puts something else in the second one's place.
+	// Another endpoint puts something else in the second one's place, and an entry under a key of nobody in the issue record.
 	if _, err := w.js.Publish(ctx, "$KV."+store.DirectoryBucket+"."+addr(names[1]).Flat(), []byte("{}")); err != nil {
 		t.Fatal(err)
 	}
 	limit(false)
+	if _, err := w.js.Publish(ctx, "$KV."+store.IssuedBucket+"."+newUserKey(t), []byte("{}")); err != nil {
+		t.Fatal(err)
+	}
 	doctorSays("the key of 1 endpoint is cancelled: " + names[0])
 	doctorSays("1 endpoint record is unreadable: " + names[1])
 	for _, n := range names {
