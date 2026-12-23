@@ -24,7 +24,8 @@
 #   E2E_SETUP_SCRIPT   scripts/mash-local-nats-setup.sh (default: the one next to this tree)
 #   E2E_GO_BIN         a directory holding go, put on PATH when go is not already there (default /usr/local/go/bin);
 #                      build, all, and run without a prebuilt $E2E_BIN/policye2e.test need go, else run.sh exits 2
-#   E2E_OLD_BIN        the directory holding the released v0.6.4 mash and mashctl; the AT-008 upgrade test
+#   E2E_OLD_BIN        the directory holding the released v0.6.4 mash and mashctl, of which the run makes its own copies;
+#                      nothing else in it is used; the AT-008 upgrade test
 #                      (TestE2EUpgradeFromRelease) FAILS a full run (E2E_RUN empty
 #                      or selecting it) when it is empty, and skips only when E2E_RUN selects other tests
 #   E2E_OLD_VERSION    the version the released build reports in `mash version` (default v0.6.4); the old build must
@@ -47,8 +48,12 @@ MODE=${1:-}
 for v in E2E_BIN E2E_WORK E2E_RECEIPT E2E_OLD_BIN E2E_SETUP_SCRIPT E2E_GO_BIN E2E_ENDPOINT_DIR; do
 	if [ "$v" = E2E_ENDPOINT_DIR ] && [ -n "${E2E_ENDPOINT_SSH:-}" ]; then continue; fi
 	p=${!v:-}
-	while [[ $p == ./* ]]; do p=${p#./}; done
-	case $p in ''|/*) ;; *) export "$v=$PWD/$p" ;; esac
+	case $p in ''|/*) continue ;; esac
+	while [[ $p == ./* ]]; do
+		p=${p#./}
+		while [[ $p == /* ]]; do p=${p#/}; done
+	done
+	export "$v=$PWD${p:+/$p}" # nothing left (./): the folder itself
 done
 if ! command -v go >/dev/null 2>&1; then export PATH=${E2E_GO_BIN:-/usr/local/go/bin}:$PATH; fi
 
@@ -140,6 +145,13 @@ run() {
 		(cd "$SRC" && go test -c -tags e2e -o "$copies/policye2e.test" ./scripts/policye2e) || return
 	fi
 	export E2E_BIN=$copies # where the tests find them, and what they put first on PATH
+	# of the released build only these two: the upgrade test puts the folder first on PATH, where a nats-server or nats in it
+	# would hide the one the receipt names
+	if [ -n "$E2E_OLD_BIN" ]; then
+		local old
+		old=$(mktemp -d "$W/run-old-bin.XXXXXX") && cp "$E2E_OLD_BIN/mash" "$E2E_OLD_BIN/mashctl" "$old" || return
+		E2E_OLD_BIN=$old
+	fi
 	local rc sums
 	sums=$(digests "$copies") || return
 	# only now is an earlier receipt emptied: a run that cannot start leaves it as it was, or leaves none

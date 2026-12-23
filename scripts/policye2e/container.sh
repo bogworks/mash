@@ -46,8 +46,7 @@ apt-get update >/dev/null
 apt-get install -y iproute2 openssl >/dev/null
 useradd -m t
 cp -a "$SRC_RO" "$WORK" && chown -R t "$WORK"
-# a copy too, in a new folder: the user t may not be able to read the mounted one. Only these two: the upgrade test puts the
-# folder first on PATH, where a nats-server or nats would hide the one the receipt names.
+# a copy too, in a new folder: the user t may not be able to read the mounted one, and run.sh reads these two as t.
 if [ -n "$E2E_OLD_BIN" ]; then
 	old=$(mktemp -d)
 	cp "$E2E_OLD_BIN/mash" "$E2E_OLD_BIN/mashctl" "$old"

@@ -195,15 +195,17 @@ func TestRunShStoppedRunLeavesTheReceipt(t *testing.T) {
 // run.sh all takes relative paths from the folder it is started in, before and after the build.
 func TestRunShAllWithRelativePaths(t *testing.T) {
 	for _, work := range []string{"work", "./work", "$PWD/work"} {
-		dir := runShDir(t, "#!/bin/sh\necho \"OLD $E2E_OLD_BIN\"\necho \"SETUP $E2E_SETUP_SCRIPT\"\necho \"ENDPOINT $E2E_ENDPOINT_DIR\"\n")
+		dir := runShDir(t, "#!/bin/sh\necho \"OLD $(cat \"$E2E_OLD_BIN/mash\")\"\necho \"SETUP $E2E_SETUP_SCRIPT\"\necho \"ENDPOINT $E2E_ENDPOINT_DIR\"\n")
+		writeFile(t, dir+"/old/mash", "released mash")
+		writeFile(t, dir+"/old/mashctl", "released mashctl")
 		out, rc := runScript(t, dir, "run.sh", "all", "E2E_WORK="+strings.Replace(work, "$PWD", dir, 1), "E2E_BIN=work/tools",
 			"E2E_RECEIPT=receipt.md", "E2E_OLD_BIN=old", "E2E_SETUP_SCRIPT=setup.sh", "E2E_ENDPOINT_DIR=endpoint")
 		if rc != 0 {
 			t.Errorf("E2E_WORK=%s: exit %d\n%s", work, rc, out)
 			continue
 		}
-		if old, setup := field(out, "OLD"), field(out, "SETUP"); old != dir+"/old" || setup != dir+"/setup.sh" {
-			t.Errorf("E2E_WORK=%s: the tests got E2E_OLD_BIN=%s E2E_SETUP_SCRIPT=%s", work, old, setup)
+		if old, setup := field(out, "OLD"), field(out, "SETUP"); old != "released mash" || setup != dir+"/setup.sh" {
+			t.Errorf("E2E_WORK=%s: the tests got the old mash %q and E2E_SETUP_SCRIPT=%s", work, old, setup)
 		}
 		if got := field(out, "ENDPOINT"); got != dir+"/endpoint" {
 			t.Errorf("E2E_WORK=%s: the tests got E2E_ENDPOINT_DIR=%s", work, got)
@@ -213,6 +215,71 @@ func TestRunShAllWithRelativePaths(t *testing.T) {
 				t.Errorf("E2E_WORK=%s: %v", work, err)
 			}
 		}
+	}
+}
+
+// The upgrade test gets copies of the released mash and mashctl alone: a nats-server or nats beside them would come before
+// the recorded ones on its PATH. ./ is the folder run.sh is started in. A run that cannot copy them stops before its tests.
+func TestRunShOldBinHoldsOnlyTheReleasedBinaries(t *testing.T) {
+	for _, c := range []struct {
+		mode, old, want string
+		rc              int
+	}{
+		{mode: "run", old: "old", want: "mash mashctl"},
+		{mode: "run", old: "$PWD/old", want: "mash mashctl"},
+		{mode: "run", old: "./", want: "mash mashctl"},
+		{mode: "run", old: ".//old", want: "mash mashctl"},
+		{mode: "all", old: "./", want: "mash mashctl"}, // the build changes folder
+		{mode: "run", old: ""},
+		{mode: "run", old: "part", rc: 1},
+	} {
+		t.Run(c.mode+" E2E_OLD_BIN="+c.old, func(t *testing.T) {
+			dir := runShDir(t, "#!/bin/sh\necho STARTED\n[ -z \"$E2E_OLD_BIN\" ] || echo OLD $(ls \"$E2E_OLD_BIN\")\n")
+			for _, f := range []string{"mash", "mashctl", "nats-server", "nats"} {
+				writeFile(t, filepath.Join(dir, "old", f), "#!/bin/sh\n")
+				writeFile(t, filepath.Join(dir, f), "#!/bin/sh\n")
+			}
+			writeFile(t, dir+"/part/mash", "#!/bin/sh\n")
+			bin := map[string]string{"run": "bin", "all": "built"}[c.mode]
+			out, rc := runScript(t, dir, "run.sh", c.mode, "E2E_BIN="+bin, "E2E_WORK=work", "E2E_OLD_BIN="+strings.Replace(c.old, "$PWD", dir, 1))
+			if started := strings.Contains(out, "STARTED\n"); rc != c.rc || started != (c.rc == 0) {
+				t.Fatalf("exit %d, want %d; tests started: %v\n%s", rc, c.rc, started, out)
+			}
+			if got := field(out, "OLD"); got != c.want {
+				t.Errorf("the folder of the upgrade test holds %q, want %q\n%s", got, c.want, out)
+			}
+		})
+	}
+}
+
+// The script container.sh runs in the container gives run.sh copies of the two released binaries, which the container's user
+// can read. It runs here with stubs for what needs root.
+func TestContainerShInnerCopiesTheOldBin(t *testing.T) {
+	dir := t.TempDir()
+	for _, f := range []string{"mash", "mashctl"} {
+		writeFile(t, filepath.Join(dir, "old", f), "released "+f)
+	}
+	writeFile(t, dir+"/path/podman", "#!/bin/sh\n")
+	writeFile(t, dir+"/path/timeout", "#!/bin/sh\nshift\nexec \"$@\"\n") // macOS has none
+	if out, rc := runScript(t, dir, "container.sh", "scratch", "E2E_OLD_BIN=old"); rc != 0 {
+		t.Fatalf("container.sh: exit %d\n%s", rc, out)
+	}
+	for _, f := range []string{"apt-get", "useradd"} {
+		writeFile(t, filepath.Join(dir, "path", f), "#!/bin/sh\n")
+	}
+	writeFile(t, dir+"/path/chown", "#!/bin/sh\necho \"CHOWN $*\"\n")
+	writeFile(t, dir+"/path/su", "#!/bin/sh\necho \"OLD $E2E_OLD_BIN\"\ncat \"$E2E_OLD_BIN/mash\" \"$E2E_OLD_BIN/mashctl\"\n")
+	writeFile(t, dir+"/src/file", "")
+	cmd := exec.Command("bash", dir+"/scratch/ctl/inner.sh")
+	cmd.Env = []string{"PATH=" + dir + "/path:" + os.Getenv("PATH"), "TMPDIR=" + dir, "SRC_RO=" + dir + "/src", "WORK=" + dir + "/work", "E2E_OLD_BIN=" + dir + "/old"}
+	b, err := cmd.CombinedOutput()
+	out := string(b)
+	if err != nil {
+		t.Fatalf("inner.sh: %v\n%s", err, out)
+	}
+	old := field(out, "OLD")
+	if old == "" || old == dir+"/old" || !strings.Contains(out, "CHOWN -R t "+old+"\n") || !strings.Contains(out, "released mashreleased mashctl") {
+		t.Errorf("run.sh got E2E_OLD_BIN=%s, want a new folder with both binaries that belongs to t\n%s", old, out)
 	}
 }
 
