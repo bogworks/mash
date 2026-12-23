@@ -84,9 +84,6 @@ func newFleetEnvAt(t *testing.T, dir string) *fleetEnv {
 	return h
 }
 
-// realKeyRevokedAt is the read of one key that no test has replaced.
-var realKeyRevokedAt = keyRevokedAt
-
 // allKeysCancelled makes every server cancel every key, from a time long after any credential, for the test.
 func allKeysCancelled(t *testing.T) {
 	fakeRevocations(t, func(string) (apply.KeyRevocationTimes, error) {

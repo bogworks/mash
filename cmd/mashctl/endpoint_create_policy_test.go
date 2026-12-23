@@ -26,6 +26,9 @@ import (
 	"github.com/bogworks/mash/internal/testenv"
 )
 
+// realKeyRevokedAt is the read of one key that no test has replaced.
+var realKeyRevokedAt = keyRevokedAt
+
 // testenvOwnerAddr is the address of the endpoint inst in group of the test's owner.
 func testenvOwnerAddr(group, inst string) string { return testenv.Owner + "." + group + "." + inst }
 
