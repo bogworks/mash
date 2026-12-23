@@ -5,6 +5,9 @@ package main
 import (
 	"errors"
 	"io"
+	"maps"
+	"path/filepath"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -12,6 +15,7 @@ import (
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/ctlkeys"
 	"github.com/bogworks/mash/internal/echo"
+	"github.com/bogworks/mash/internal/policyapply"
 )
 
 // policyApplyStop is REQ-013: apply (and apply --finish) needs the operator key, and says so first, before the file is
@@ -71,4 +75,50 @@ func policyReadStop(cfg config.Config, env func(string) string) error {
 	}
 	head := foldNoOperatorHead("error: ", "", dir, "")
 	return cliframe.Failf("%s\n%s", head, strings.Join(noOperatorLines, "\n")).WithHint("mashctl init --config FILE")
+}
+
+// The words of a write whose record the servers did not apply (REQ-011; docs/policy-enforcement.md, "A wrong key").
+const rejectedHead = "no server applied the account record mashctl pushed; it is not in force"
+
+var rejectedCause = []string{
+	"  the likely cause: the key in the key store is not the operator key",
+	"  do not restart a server before the repair: it would load that record",
+	"  and refuse every endpoint of the account",
+}
+
+// rejectedLines is one row per server, then the likely cause and the warning. row names a server.
+func rejectedLines(pe *policyapply.PartialWriteError, row func(string) string) []string {
+	text := map[string]string{}
+	for _, n := range pe.Took { // proved by the stored record only: no loaded server applies the pushed one
+		text[n] = "has not loaded the account; it stores that record"
+	}
+	for n, why := range pe.NotTook {
+		if strings.HasPrefix(why, "applies another record") {
+			why = "still applies the record before this write"
+		}
+		text[n] = why
+	}
+	var lines []string
+	for _, n := range slices.Sorted(maps.Keys(text)) {
+		lines = append(lines, "  "+config.Clean(row(n))+"  "+config.Clean(text[n]))
+	}
+	return append(lines, rejectedCause...)
+}
+
+// operatorKeyFile is the operator key file of the key store, as shown to the person.
+func operatorKeyFile(cfg config.Config, env func(string) string) string {
+	dir, err := ctlkeys.DirFor(cfg, env)
+	if err != nil {
+		return "the key store"
+	}
+	return config.Clean(filepath.Join(dir, "operator.nk"))
+}
+
+// rejectedRepair is the way back, up to the command to run again.
+func rejectedRepair(keyFile string) string {
+	head := "replace the key in " + keyFile
+	if utf8.RuneCountInString("hint: "+head) > cliframe.FoldWidth {
+		head = "replace the key in\n  " + keyFile
+	}
+	return head + "\n  with the operator key, then run the same command again"
 }

@@ -25,6 +25,7 @@ type memCluster struct {
 	jwts      map[string]string
 	down      map[string]bool
 	notLoaded map[string]bool // servers that have not loaded the account: only their stored record answers
+	reject    map[string]bool // servers that answer OK to a push and keep the record they had
 	pushes    []string
 	applied   int
 	onApplied func(n int, c *memCluster)
@@ -98,7 +99,9 @@ func (c *memCluster) Push(_ context.Context, tok string, _ []string) ([]apply.Se
 		if c.down[n] {
 			continue
 		}
-		c.jwts[n] = tok
+		if !c.reject[n] {
+			c.jwts[n] = tok
+		}
 		acks = append(acks, apply.ServerAck{Server: n, Code: 200})
 	}
 	return acks, nil
@@ -420,5 +423,27 @@ func TestWriteEndpointRerunProvesTheServerThatHasNotLoadedTheAccount(t *testing.
 	got, err = policyapply.WriteEndpoint(context.Background(), in)
 	if err != nil || got.Proved != 3 {
 		t.Fatalf("err %v, proved %d", err, got.Proved)
+	}
+}
+
+// REQ-011: the push is answered OK and every server keeps the record before it: KeptPrevious. One server that took it,
+// or a rejection that leaves the servers apart, is a plain partial write.
+func TestWriteEndpointRejectedByEveryServer(t *testing.T) {
+	w := newEpWorld(t)
+	for _, c := range []struct {
+		name   string
+		reject []string
+		want   bool
+	}{{"all", []string{"s1", "s2"}, true}, {"one", []string{"s2"}, false}} {
+		cl := newMemCluster(w.start, "s1", "s2")
+		cl.reject = map[string]bool{}
+		for _, n := range c.reject {
+			cl.reject[n] = true
+		}
+		_, err := policyapply.WriteEndpoint(context.Background(), w.input(cl, w.issuer(cl)))
+		var pe *policyapply.PartialWriteError
+		if !errors.As(err, &pe) || pe.KeptPrevious != c.want {
+			t.Errorf("%s: err = %v, %+v", c.name, err, pe)
+		}
 	}
 }

@@ -89,6 +89,9 @@ type PartialWriteError struct {
 	Took    []string
 	NotTook map[string]string
 	URLs    map[string]string
+	// KeptPrevious says the push was answered with OK and every server that has loaded the account still applies the
+	// record the write was built from: the key that signed is likely not the operator key (REQ-011).
+	KeptPrevious bool
 }
 
 func (e *PartialWriteError) Error() string {
@@ -173,7 +176,8 @@ func WriteEndpoint(ctx context.Context, in WriteEndpointInput) (EndpointWritten,
 		}
 		return EndpointWritten{}, fmt.Errorf("%s: nothing was pushed; run again", msg)
 	}
-	if _, err := in.Cluster.Push(ctx, tok, set.Names); err != nil {
+	acks, err := in.Cluster.Push(ctx, tok, set.Names)
+	if err != nil {
 		return EndpointWritten{Token: tok}, fmt.Errorf("push: %w", err)
 	}
 	wp, err := ProveWrite(ctx, in.Cluster, in.Account, tok, set.Servers, in.Trust)
@@ -183,7 +187,20 @@ func WriteEndpoint(ctx context.Context, in WriteEndpointInput) (EndpointWritten,
 	if wp.All() {
 		return EndpointWritten{Token: tok, Proved: wp.Proved()}, nil
 	}
-	return EndpointWritten{Token: tok}, partialOf(wp)
+	pe := partialOf(wp)
+	pe.KeptPrevious = slices.ContainsFunc(acks, apply.ServerAck.OK) && keptPrevious(ctx, in.Issuer, tok, from)
+	return EndpointWritten{Token: tok}, pe
+}
+
+// keptPrevious reports whether, after pushed went out, the servers that have loaded the account all still apply from,
+// the record it was built from. The whole token is compared, never the jti (see BaseReader). A server that does not
+// answer, or servers that disagree, make it false.
+func keptPrevious(ctx context.Context, br BaseReader, pushed, from string) bool {
+	if pushed == from {
+		return false
+	}
+	now, err := br.AppliedNow(ctx)
+	return err == nil && now == from
 }
 
 // accountCounts is the number of signing keys and revocation entries of the account record tok, read from its payload

@@ -822,8 +822,10 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 	if err := CheckBeforeWrite(ctx, FencePush); err != nil {
 		return Status{}, err // nothing was pushed
 	}
-	if br, ok := in.Signer.(BaseReader); ok {
-		from := br.SignedFrom()
+	var from string // the applied record the target was built from
+	br, hasBase := in.Signer.(BaseReader)
+	if hasBase {
+		from = br.SignedFrom()
 		now, err := br.AppliedNow(ctx)
 		if err != nil {
 			return Status{}, fmt.Errorf("read the account record again before the push: %w (nothing was pushed)", err)
@@ -885,6 +887,9 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 		// The target was pushed. Unless every server is back on the previous generation it may be visible, so it is
 		// pending: only a resubmission of the same content may follow.
 		perr := setPending(tok)
+		if err == nil && hasBase && len(acked) > 0 && keptPrevious(ctx, br, tok, from) {
+			st.Rejected = rejected(ctx, in, tok)
+		}
 		if err == nil {
 			err = perr
 		}
@@ -927,6 +932,21 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 		return st, fmt.Errorf("clear pending after committing generation %d: %w", rec.Generation, err)
 	}
 	return st, nil
+}
+
+// rejected is the per-server result of a push that the loaded servers did not apply; nil when it cannot be had.
+func rejected(ctx context.Context, in RunInput, tok string) *PartialWriteError {
+	set, err := in.Cluster.Servers(ctx)
+	if err != nil {
+		return nil
+	}
+	wp, err := ProveWrite(ctx, in.Cluster, in.Account, tok, set.Servers, in.Trust)
+	if err != nil || wp.All() {
+		return nil
+	}
+	pe := partialOf(wp)
+	pe.KeptPrevious = true
+	return pe
 }
 
 // beforeCommitError is a failed BeforeCommit hook. pending is true only when the generation was recorded as pending.

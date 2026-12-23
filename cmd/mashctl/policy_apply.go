@@ -212,7 +212,7 @@ func runPolicyApply(args []string, g cliframe.Global, env func(string) string, l
 		return code
 	}
 	v := &applyView{file: file, clean: echo.Path(config.Clean(file)), jsonOut: jsonOut, was: ap.inForceGen, next: ap.next, loc: ap.loc, block: block,
-		warnings: ap.warnings, unchanged: !ap.different, stdout: stdout, stderr: stderr}
+		warnings: ap.warnings, unchanged: !ap.different, keyFile: operatorKeyFile(cfg, env), stdout: stdout, stderr: stderr}
 
 	// A run that finishes a pending generation does not stop on the cutoff again (REQ-008): the stop was met when the
 	// generation was made. When the pending one is another file's, the engine refuses it below.
@@ -259,6 +259,7 @@ type applyView struct {
 	unchanged   bool            // the file is what is in force
 	next        listset.ListSet // the file as lowered, for the hints
 	loc         *entryLocator   // where the file entries are, for the hints
+	keyFile     string          // the operator key file, for the repair hint
 	stdout      io.Writer
 	stderr      io.Writer
 }
@@ -563,8 +564,33 @@ func (v *applyView) nothingToApply(st policyapply.Status) int {
 	return 0
 }
 
+// rejected is a push no server applied (REQ-011): the repair, and no restart before it.
+func (v *applyView) rejected(st policyapply.Status) int {
+	hint := rejectedRepair(v.keyFile) + ":\n  " + v.applyCmd()
+	if v.jsonOut {
+		parts := []string{rejectedHead}
+		for _, l := range rejectedCause {
+			parts = append(parts, strings.TrimSpace(l))
+		}
+		parts = append(parts, strings.ReplaceAll(hint, "\n  ", " "))
+		j := v.base(outcomePartial, st.Generation, strings.Join(parts, " "))
+		j.Servers, j.Failing = v.serversJSON(st), append(j.Failing, st.Failing...)
+		writeJSON(v.stdout, j)
+		return 1
+	}
+	fmt.Fprintln(v.stderr, "error: "+rejectedHead)
+	for _, l := range rejectedLines(st.Rejected, func(n string) string { return n }) {
+		fmt.Fprintln(v.stderr, wrapLine(l))
+	}
+	fmt.Fprintln(v.stderr, "hint: "+hint)
+	return 1
+}
+
 // partial is a generation pushed and not proved on every server: pending, not failed, and said per server.
 func (v *applyView) partial(st policyapply.Status) int {
+	if st.Rejected != nil {
+		return v.rejected(st)
+	}
 	on, total := onServers(st, st.Generation)
 	head := fmt.Sprintf("generation %d reached %d of %d servers; it is pending", st.Generation, on, total)
 	reproof := !v.finish && v.unchanged && v.was != 0 && st.Generation == v.was
@@ -666,7 +692,7 @@ func runPolicyFinish(dry bool, g cliframe.Global, env func(string) string, looku
 			fmt.Fprint(stdout, policydoc.RenderPlan(policydoc.DiffPlan{Plan: p, SizeLimits: policydoc.SizeLimitsDefault}))
 		}
 	}})
-	v := &applyView{jsonOut: jsonOut, finish: true, warnings: []string{}, stdout: stdout, stderr: stderr}
+	v := &applyView{jsonOut: jsonOut, finish: true, warnings: []string{}, keyFile: operatorKeyFile(cfg, env), stdout: stdout, stderr: stderr}
 	if st.Generation > 0 {
 		// The engine finishes the pending generation as the successor of the one in force (it expects Generation-1).
 		v.was = st.Generation - 1

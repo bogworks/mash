@@ -81,7 +81,10 @@ type Status struct {
 	Failing    []Failure          `json:"failing"`
 	InForce    bool               `json:"in_force"`
 	Proof      *Proof             `json:"proof,omitempty"`
-	UpdatedAt  string             `json:"updated_at"`
+	// Rejected is set when the push of this run was answered with OK and every server that has loaded the account still
+	// applies the record before it (PartialWriteError.KeptPrevious). It is not stored.
+	Rejected  *PartialWriteError `json:"-"`
+	UpdatedAt string             `json:"updated_at"`
 }
 
 // MarshalJSON writes the stable form: nil slices become [] and the slices are sorted.

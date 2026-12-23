@@ -224,3 +224,45 @@ func TestRunMixedBaseOnlyFinishesPending(t *testing.T) {
 		t.Fatal("the pending generation was not pushed")
 	}
 }
+
+// REQ-011: a run whose push every server answers OK and none applies says so in Rejected; a run that one server took
+// does not.
+func TestRunSaysWhenNoServerAppliedThePush(t *testing.T) {
+	for _, all := range []bool{true, false} {
+		w := newWorld(t)
+		l := NewMemLedgerWith(w.rec1(), InForceDetail{JWT: w.j1})
+		in := w.run(l, set2(), "bytes-2")
+		now := w.j1
+		in.Signer = baseSigner{SignerFuncs: in.Signer.(SignerFuncs), from: w.j1, now: now}
+		w.cluster.reject = map[string]bool{}
+		for i, n := range w.servers {
+			w.cluster.reject[n] = all || i > 0
+		}
+		if !all { // the servers now differ, which AppliedNow reports as an error
+			in.Signer = &movingSigner{baseSigner: in.Signer.(baseSigner)}
+		}
+		st, err := Run(context.Background(), in)
+		if err != nil || st.State != StatePartial {
+			t.Fatalf("all %v: %v, %+v", all, err, st)
+		}
+		if got := st.Rejected != nil; got != all {
+			t.Fatalf("all %v: rejected = %+v", all, st.Rejected)
+		}
+		if all && (!st.Rejected.KeptPrevious || len(st.Rejected.NotTook) != len(w.servers)) {
+			t.Fatalf("rejected = %+v", st.Rejected)
+		}
+	}
+}
+
+// movingSigner's servers agree before the push and disagree after it.
+type movingSigner struct {
+	baseSigner
+	reads int
+}
+
+func (m *movingSigner) AppliedNow(context.Context) (string, error) {
+	if m.reads++; m.reads > 1 {
+		return "", errors.New("the servers disagree")
+	}
+	return m.now, nil
+}

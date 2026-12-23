@@ -193,6 +193,36 @@ func TestApplyOutcomes(t *testing.T) {
 	}
 }
 
+// REQ-011: an apply whose record no server applied names the likely cause, the repair and the order of it, and never
+// says a server enforces the new rules.
+func TestApplyRejectedByEveryServer(t *testing.T) {
+	p := applyFixture(t)
+	st := partialStatus()
+	st.Rejected = &policyapply.PartialWriteError{KeptPrevious: true, NotTook: map[string]string{
+		"tls://nats1:4222": "applies another record (jti ABCDEFGH)", "tls://nats2:4222": "applies another record (jti ABCDEFGH)"}}
+	useEngine(t, &fakeEngine{st: st, err: fmt.Errorf("%w: x", engine.ErrPending)})
+	_, errb, code := p.run("policy", "apply", "policy.json")
+	if code != 1 || strings.Contains(errb, "enforces the new rules") {
+		t.Fatalf("exit %d:\n%s", code, errb)
+	}
+	for _, want := range []string{
+		"error: no server applied the account record mashctl pushed; it is not in force\n",
+		"  tls://nats1:4222  still applies the record before this write\n",
+		"  tls://nats2:4222  still applies the record before this write\n",
+		"  the likely cause: the key in the key store is not the operator key\n",
+		"  do not restart a server before the repair: it would load that record\n  and refuse every endpoint of the account\n",
+		"operator.nk\n  with the operator key, then run the same command again:\n  mashctl policy apply policy.json\n",
+	} {
+		if !strings.Contains(errb, want) {
+			t.Errorf("stderr lacks %q:\n%s", want, errb)
+		}
+	}
+	out, _, code := p.run("policy", "apply", "policy.json", "--json")
+	if code != 1 || !strings.Contains(out, "do not restart a server before the repair") {
+		t.Errorf("exit %d: %s", code, out)
+	}
+}
+
 func TestApplyPassesTheFile(t *testing.T) {
 	p := applyFixture(t)
 	f := &fakeEngine{st: appliedStatus()}
