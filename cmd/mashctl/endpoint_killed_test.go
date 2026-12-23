@@ -71,7 +71,8 @@ func TestEndpointReissueSameKey(t *testing.T) {
 	if _, ok := h.issued()[pub]; ok {
 		t.Fatal("the dry-run recorded the key")
 	}
-	if so, se, code := h.run("endpoint", "reissue", a.String(), "--out", filepath.Join(out, "n.join"), "--public-key", file); code != 0 {
+	so, se, code := h.run("endpoint", "reissue", a.String(), "--out", filepath.Join(out, "n.join"), "--public-key", file)
+	if code != 0 || strings.Contains(so, "no longer work") {
 		t.Fatalf("restore: %d %q %q", code, so, se)
 	}
 	if rec, ok := h.issued()[pub]; !ok || rec.Address != a.Flat() {
@@ -333,4 +334,46 @@ func TestEndpointDeleteTakesOnlyTheDottedForm(t *testing.T) {
 	if _, ok := h.record(a); !ok {
 		t.Error("a refused delete removed the record")
 	}
+}
+
+// A reissue that finishes a stopped create cancels no key, so it does not say that old credentials stopped working.
+func TestEndpointReissueAfterKilledCreateClaimsNothing(t *testing.T) {
+	h := newFleetEnv(t)
+	calls := fakeRevoke(t, nil)
+	a := ad("kc")
+	if code := killAt(h, &epAfterEnroll, "endpoint", "create", a.String()); code != -1 {
+		t.Fatalf("not stopped: %d", code)
+	}
+	so, se, code := h.run("endpoint", "reissue", a.String())
+	if code != 0 || so != "Reissued credentials for "+a.String()+"\n" {
+		t.Errorf("reissue %d %q %q", code, so, se)
+	}
+	if len(*calls) != 0 {
+		t.Errorf("revoked %+v", *calls)
+	}
+}
+
+// A restore (the key is the endpoint's, its issue record is gone) that is stopped and run again still claims nothing.
+func TestEndpointReissueKilledRestoreClaimsNothing(t *testing.T) {
+	h := newFleetEnv(t)
+	calls := fakeRevoke(t, nil)
+	out := t.TempDir()
+	a := ad("kr")
+	pub, file, _ := epKey(t, out, "k0")
+	if _, se, code := h.run("endpoint", "create", a.String(), "--out", filepath.Join(out, "k0.join"), "--public-key", file); code != 0 {
+		t.Fatalf("create: %q", se)
+	}
+	h.deleteIssued(pub)
+	args := []string{"endpoint", "reissue", a.String(), "--out", filepath.Join(out, "new.join"), "--public-key", file}
+	if code := killAt(h, &epAfterEnroll, args...); code != -1 {
+		t.Fatalf("not stopped: %d", code)
+	}
+	so, se, code := h.run(args...)
+	if code != 0 || strings.Contains(so, "no longer work") {
+		t.Errorf("rerun %d %q %q", code, so, se)
+	}
+	if len(*calls) != 0 {
+		t.Errorf("revoked %+v", *calls)
+	}
+	noPending(t, h)
 }
