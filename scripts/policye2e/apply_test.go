@@ -35,6 +35,9 @@ type shownPolicy struct {
 	ServersOnTarget   int     `json:"servers_on_generation"` // servers whose own record holds the generation shown as the target
 	ServersAsked      bool    `json:"servers_asked"`
 	ServersComplete   bool    `json:"servers_complete"`
+	Servers           []struct {
+		Generation *uint64 `json:"generation"` // null when the server's own record was not read, or is not one the ledger knows
+	} `json:"servers"`
 }
 
 // shown runs `policy show --json` and decodes it. The info and warning lines of stderr come after the JSON.

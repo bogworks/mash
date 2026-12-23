@@ -1669,7 +1669,10 @@ func (e *Endpoint) deliverBatch(deliver Deliverer, show []pending, seen *seenSet
 	text := render.Batch(e.cfg.Name, e.cfg.Owner, mails, e.cfg.BatchMsgs, e.cfg.BatchBytes)
 	meta := map[string]string{"to": e.cfg.Name, "count": strconv.Itoa(len(show)), "seqs": strings.Join(seqs, ",")}
 	if err := deliver(text, meta); err != nil {
-		e.log.Printf("delivery failed, will redeliver: %v", err)
+		// Not logged when the program is ending: stderr may be the terminal that blocks, and ending waits for this.
+		if !errors.Is(err, context.Canceled) {
+			e.log.Printf("delivery failed, will redeliver: %v", err)
+		}
 		for _, p := range show {
 			_ = p.msg.NakWithDelay(500 * time.Millisecond)
 		}
