@@ -363,8 +363,13 @@ func (l *liveAccount) recordsOn(ctx context.Context, set apply.ServerSet) ([]str
 		// These replies carry no server identity, so a count is the best check there is. There is one per reply, and
 		// equal records are not merged.
 		// Every discovered server is in applied by now, so len(applied) counts them and any further server that answered.
-		if want := max(l.servers, len(set.Names), len(applied)); len(more) < want {
+		// More replies than that mean a server that is not known, so the count ties no reply to a known one (as apply.Prove).
+		want := max(l.servers, len(set.Names), len(applied))
+		if len(more) < want {
 			return nil, nil, fmt.Errorf("only %d of %d servers answered the stored record request", len(more), want)
+		}
+		if len(more) > want {
+			return nil, nil, fmt.Errorf("%d servers answered the stored record request but only %d are known", len(more), want)
 		}
 		toks = append(toks, more...)
 	}

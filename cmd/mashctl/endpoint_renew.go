@@ -326,6 +326,9 @@ func (r *renewRun) look(ctx context.Context) (renewSeen, error) {
 	}
 	rev, err := keyRevokedAt(ctx, r.cfg, r.env, r.servers, pub, revReadFull)
 	if err != nil {
+		if fail := serverFailNote(err, "; nothing was changed"); fail != nil {
+			return s, fail
+		}
 		return s, epErrOf(addr, "server", admin.RewordUnavailable(err.Error())+"; nothing was changed")
 	}
 	// A revocation at or after the newest recorded issue time (to the second) cancels every credential recorded for the
@@ -415,6 +418,9 @@ func epRenew(in *epInput, env func(string) string, lookup config.Lookup, stderr 
 		if f := serverAddrNote(err, unchangedNote(in.flags["--dry-run"])); f != nil {
 			return renewResult{}, f
 		}
+		if fail := serverFailNote(err, "; nothing was changed"); fail != nil {
+			return renewResult{}, fail
+		}
 		return renewResult{}, epErrOf(addr, "server", admin.RewordUnavailable(err.Error())+"; nothing was changed")
 	}
 	defer closeAdmin()
@@ -434,6 +440,9 @@ func epRenew(in *epInput, env func(string) string, lookup config.Lookup, stderr 
 	// anything is signed.
 	probe, closeProbe, err := renewOpenProbe(cfg, env)
 	if err != nil {
+		if fail := serverFailNote(err, "; nothing was changed"); fail != nil {
+			return renewResult{}, fail
+		}
 		return renewResult{}, epErrOf(addr, "server", admin.RewordUnavailable(err.Error())+"; nothing was changed")
 	}
 	defer closeProbe()
