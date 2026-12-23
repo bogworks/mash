@@ -199,6 +199,7 @@ func TestReceiptsGate_anExpectedThatIsEmptyFailsClosed(t *testing.T) {
 
 // The step is part of check(): a full gate run with --receipts, at the fixture's version.
 func TestReceiptsGate_checkRunsTheStep(t *testing.T) {
+	t.Parallel()
 	exp := receiptExpected()
 	f := newFixture(t)
 	f.o.Receipts = writeReceipts(t, validReceipts(exp, lineAT011))
@@ -288,6 +289,7 @@ func TestReceiptsGate_flags(t *testing.T) {
 
 // realExpected computes everything from the gate's own builds, the previous release and the repository at X.
 func TestReceiptsGate_realExpected(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	gitT(t, f.repo, "tag", "v0.0.9", f.x)
 	gitT(t, f.repo, "push", "-q", "origin", "v0.0.9")
@@ -309,6 +311,7 @@ func TestReceiptsGate_realExpected(t *testing.T) {
 	oldX := f.x
 	f.o.X, f.x = x, x
 	ours := f.ourBuilds()
+	f.realBuilds() // the gate makes its own builds to compare with ours
 	if err := f.o.defaults(); err != nil {
 		t.Fatal(err)
 	}
@@ -375,6 +378,7 @@ func TestReceiptsGate_publishTakesReceipts(t *testing.T) {
 // The pre-tag gate publish runs is check with the options publish was given: at the switch-on release it refuses
 // without the receipts, and with a --receipts directory it reads them instead of reporting none given.
 func TestReceiptsGate_publishPreTagGetsTheReceipts(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	f.o.Version = release.SwitchOnVersion
 	err := realWorld{ctx: context.Background(), o: f.o}.PreTag()

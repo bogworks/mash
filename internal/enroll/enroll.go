@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nkeys"
 
 	"github.com/bogworks/mash/internal/admin"
@@ -37,16 +38,25 @@ type Deps struct {
 	// A generation above 0 is stamped only on a credential signed this way: with Scoped nil the stamp is 0 whatever
 	// Generation returns (#2524).
 	Scoped func(ctx context.Context) (nkeys.KeyPair, error)
+	// IssuedAfter, when non-zero, is the time the signed credential must be issued later than (IssuedLater): the server
+	// refuses a user JWT issued at or before the revocation of its key. A credential that is not later is refused with
+	// CodeClockBehind before the issue record is written.
+	IssuedAfter time.Time
 }
 
+// IssuedLater reports whether a credential with the issue time iat is later than after, compared in unix seconds.
+// Every iat is later than the zero time.
+func IssuedLater(iat int64, after time.Time) bool { return after.IsZero() || iat > after.Unix() }
+
 // The refusal codes. When several apply, Create reports the first of: CodePublicKeyInvalid, CodeKeyRetired,
-// CodeAddressTaken, CodePublicKeyIssued, CodeKeyRevoked.
+// CodeAddressTaken, CodeClockBehind, CodePublicKeyIssued, CodeKeyRevoked.
 const (
 	CodePublicKeyInvalid = "public_key_invalid"
 	CodeKeyRetired       = "key_retired"
 	CodeAddressTaken     = "address_taken"
 	CodePublicKeyIssued  = "public_key_issued"
 	CodeKeyRevoked       = "key_revoked"
+	CodeClockBehind      = "clock_behind"
 )
 
 // AfterIssueHook is a test seam: Create calls it after the issue record is written and before the directory record
@@ -146,8 +156,16 @@ func key(publicKey string) (pub string, seed []byte, err error) {
 
 func short(k string) string { return fmt.Sprintf("%.8s", k) }
 
-// record writes the issue record of publicKey for addr and maps its refusals.
-func (d Deps) record(ctx context.Context, addr sap.Address, publicKey, purpose string) error {
+// record writes the issue record of publicKey for addr and maps its refusals. tok is the JWT just signed for the key:
+// its iat is the issue time recorded, so that a revocation dated at it is never taken as older than the credential.
+func (d Deps) record(ctx context.Context, addr sap.Address, publicKey, purpose, tok string) error {
+	uc, err := jwt.DecodeUserClaims(tok)
+	if err != nil || uc.IssuedAt <= 0 {
+		return errors.New("enroll: the signed credential has no readable issue time; no issue record was written")
+	}
+	if !IssuedLater(uc.IssuedAt, d.IssuedAfter) {
+		return &Refusal{Code: CodeClockBehind, Msg: fmt.Sprintf("this machine's clock is behind the revocation of the key %s..., so the server would refuse a credential signed now; correct the clock, then run the same command again", short(publicKey))}
+	}
 	gen := 0
 	if d.Generation != nil {
 		g, gerr := d.Generation(ctx)
@@ -159,8 +177,9 @@ func (d Deps) record(ctx context.Context, addr sap.Address, publicKey, purpose s
 	if d.Scoped == nil {
 		gen = 0 // not signed through a policy, so the credential carries no generation (#2524)
 	}
-	err := d.Admin.RecordIssuedChecked(ctx, store.Issued{PublicKey: publicKey, Address: addr.Flat(), Owner: addr.Owner,
-		Kind: store.IssuedEndpoint, Tags: []string{}, Generation: gen, Purpose: purpose})
+	err = d.Admin.RecordIssuedChecked(ctx, store.Issued{PublicKey: publicKey, Address: addr.Flat(), Owner: addr.Owner,
+		Kind: store.IssuedEndpoint, Tags: []string{}, Generation: gen, Purpose: purpose,
+		IssuedAt: time.Unix(uc.IssuedAt, 0).UTC().Format(time.RFC3339)})
 	switch {
 	case err == nil:
 		return nil
@@ -258,7 +277,7 @@ func Create(ctx context.Context, d Deps, r Request) (Result, error) {
 	if err != nil {
 		return fail(err)
 	}
-	if err := d.record(ctx, r.Addr, pub, store.PurposeIssue); err != nil {
+	if err := d.record(ctx, r.Addr, pub, store.PurposeIssue, tok); err != nil {
 		return fail(err)
 	}
 	if AfterIssueHook != nil {
@@ -328,7 +347,7 @@ func Reissue(ctx context.Context, d Deps, addr sap.Address, publicKey string) (R
 		if tok, err = d.sign(ctx, addr, pub); err != nil {
 			return err
 		}
-		if err := d.record(ctx, addr, pub, store.PurposeRotation); err != nil {
+		if err := d.record(ctx, addr, pub, store.PurposeRotation, tok); err != nil {
 			return err
 		}
 		// The old key is revoked before the directory record moves to the new one: a run killed between the two leaves

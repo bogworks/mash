@@ -198,9 +198,11 @@
        },
        {
         "case": "Cannot reach the server",
-        "text": "error: cannot reach tls://localhost:4222\nhint: mashctl doctor",
+        "text": "error: the server at tls://localhost:4222 did not answer\nhint: mashctl doctor",
         "stream": "stderr",
-        "exit": 1
+        "exit": 1,
+        "issue": "#1099",
+        "note": "The words every mashctl verb uses when nothing answers, with the same hint; with several servers listed, 'no server in <list> answered'. With --json the error object carries the same text and the hint."
        },
        {
         "case": "The account's limits are below what one endpoint needs",
@@ -389,6 +391,14 @@
         "stream": "stdout",
         "exit": 0,
         "verbatim": true
+       },
+       {
+        "case": "The creds file cannot be read",
+        "text": "tls://localhost:4222: not ok: cannot read /nonexistent\nhint: mashctl doctor",
+        "stream": "stdout",
+        "exit": 1,
+        "issue": "#1099",
+        "note": "The line is on stdout and the hint on stderr, as for a server that does not answer. The words are those of mashctl init for a file it cannot open; before, the line carried the operating system's text and wrapped at 80 columns. A server that answered and refused the credentials keeps 'not ok: the server refused the admin credentials'."
        }
       ]
      },
@@ -483,11 +493,11 @@
        },
        {
         "case": "A revoked key is connected and mashctl's users keep connecting and leaving",
-        "text": "config     ok\nserver     ok    tls://localhost:4222\nsign-in    ok\nstorage    ok\nendpoints  ok    3 records, 3 inboxes\nkeys       FAIL  1 revoked key is still connected\n                 mashctl's users kept connecting and leaving; read 3 times\n                 wait a minute and run it again\n\n1 problem.",
-        "stream": "stdout",
+        "text": "config     ok\nserver     ok    tls://localhost:4222\nsign-in    ok\nstorage    ok\nendpoints  ok    3 records, 3 inboxes\nkeys       FAIL  1 revoked key is still connected: acme.demo.alice\n                 mashctl's users kept connecting and leaving; read 3 times\n                 wait a minute and run it again\n\n1 problem.\nhint: mashctl endpoint reissue acme.demo.alice",
+        "stream": "stdout, then the hint on stderr",
         "exit": 1,
-        "issue": "#1361",
-        "note": "A warning or a failure with several lines has each on a line of its own, within 80 columns."
+        "issue": "#1361 / #2657",
+        "note": "A warning or a failure with several lines has each on a line of its own, within 80 columns. A revoked key's finding names its endpoint; the hint cancels the key again: reissue for an endpoint that exists, delete for a deleted one."
        },
        {
         "case": "--audit-users: two servers whose users keep changing",
@@ -528,6 +538,14 @@
         "exit": 0,
         "note": "--json is shown as it prints at a terminal (indented); piped it is one compact line (rule \"--json prints one object\"). A row with no detail has \"detail\": null, as mash doctor --json has. The row's own \"state\" (ok, warn, fail, skip) is a different fact from online and keeps its name.",
         "verbatim": true
+       },
+       {
+        "case": "Server not answering",
+        "text": "config     ok\nserver     FAIL  the server at tls://localhost:4222 did not answer\nsign-in    skip  needs the server\nstorage    skip  needs sign-in\nendpoints  skip  needs the storage\nkeys       skip  needs sign-in\n\n1 problem.",
+        "stream": "stdout",
+        "exit": 1,
+        "issue": "#1099",
+        "note": "Exit 1. The server row shows the address; the rule \"Both doctors work the same way\" says: \"A server row shows the address as configured.\" No hint: the one command that starts a local server is a script that is not on the PATH, and a hint is a command of ours (REQ-006). Wording as every mashctl verb says it: \"the server at <address> did not answer\" (mash doctor keeps its own words)."
        }
       ]
      },
@@ -594,14 +612,6 @@
      {
       "name": "x-output-next",
       "value": [
-       {
-        "case": "Server not answering",
-        "text": "config     ok\nserver     FAIL  the server did not answer: tls://localhost:4222\nsign-in    skip  needs the server\nstorage    skip  needs sign-in\nendpoints  skip  needs the storage\nkeys       skip  needs sign-in\n\n1 problem.",
-        "stream": "stdout",
-        "exit": 1,
-        "issue": "#1099",
-        "note": "Exit 1. The server row shows the address; the rule \"Both doctors work the same way\" says: \"A server row shows the address as configured.\" (today the row has no address). No hint: the one command that starts a local server is a script that is not on the PATH, and a hint is a command of ours (REQ-006). Wording as mash doctor's row. Exit code changes from 0 (v0.5.8) to 1: release notes and CHANGELOG say so under a heading for script authors."
-       },
        {
         "case": "--audit-users finds a user mashctl did not issue",
         "text": "config     ok\nserver     ok    tls://localhost:4222\nsign-in    ok\nstorage    ok\nendpoints  ok    3 records, 3 inboxes\nkeys       FAIL  1 connected user was not issued by mashctl:\n                 UDXU4RCSJNZOIQHZNWXHXORDPRTGNJAHAHFRGZNEEJCPQTT2M7NLCNF4\n\n1 problem.",
@@ -1184,6 +1194,46 @@
           "exit": 1,
           "issue": "#1100",
           "note": "See mashctl status, No server is configured."
+         },
+         {
+          "case": "A server still accepts an earlier key",
+          "text": "Cancelled an earlier key of acme.demo.bob again: a server still accepted it\nDeleted endpoint acme.demo.bob\nKept this file (no key), so mash can say this endpoint was deleted:\n  <config dir>/acme.demo.bob.creds.deleted",
+          "stream": "stdout",
+          "exit": 0,
+          "issue": "#2657",
+          "note": "The keys that reissues of the endpoint replaced are cancelled again where a server lost the cancellation, before the current key is cancelled. With several the line says 'earlier keys' and 'them'. With --dry-run it starts with 'Would cancel', and with --json the count is cancelled_again."
+         },
+         {
+          "case": "Run again: a server still accepts the deleted endpoint's key",
+          "text": "Cancelled the key of acme.demo.bob again: a server still accepted it",
+          "stream": "stdout",
+          "exit": 0,
+          "issue": "#2657",
+          "note": "A finished delete run again reads the revocations on every server and cancels the endpoint's recorded keys where one is missing. It asks nothing when this is all there is to do. With nothing missing and nothing else to finish it says there is no such endpoint. With several keys the line says 'keys' and 'them'."
+         },
+         {
+          "case": "Run again, with --dry-run",
+          "text": "Would cancel the key of acme.demo.bob again: a server still accepts it",
+          "stream": "stdout",
+          "exit": 0,
+          "issue": "#2657",
+          "note": "Nothing is changed."
+         },
+         {
+          "case": "Run again, and a server did not confirm the cancellation",
+          "text": "error: the key of acme.demo.bob is not cancelled yet: 1 of 2 servers\n       did not confirm it\nhint: mashctl endpoint delete acme.demo.bob",
+          "stream": "stderr",
+          "exit": 1,
+          "issue": "#2657",
+          "note": "The endpoint is deleted already, so the line speaks of its key only."
+         },
+         {
+          "case": "Run again, with --json",
+          "text": "{\n  \"address\": \"acme.demo.bob\",\n  \"deleted\": true,\n  \"messages_deleted\": 0,\n  \"dry_run\": false,\n  \"cancelled_again\": 1\n}",
+          "stream": "stdout",
+          "exit": 0,
+          "issue": "#2657",
+          "note": "cancelled_again is an integer, the number of keys cancelled again (with --dry-run, the number that would be). It is optional: left out when 0."
          }
         ]
        },
@@ -1323,6 +1373,14 @@
           "exit": 1,
           "issue": "#1100",
           "note": "The configuration exists but was set up half way: not the not-set-up message. Today the error wraps past 80 columns and has no hint."
+         },
+         {
+          "case": "Cannot reach the server",
+          "text": "error: the server at tls://localhost:4222 did not answer\nhint: mashctl doctor",
+          "stream": "stderr",
+          "exit": 1,
+          "issue": "#1099",
+          "note": "Every mashctl verb that needs the server says this when nothing answers: endpoint list, show, create, set and the rest. policy plan and apply keep their own refusal for a server that does not answer ('no server reachable for <owner>', with the --offline hint). With several servers listed, it says 'no server in <list> answered'. A server that answered and refused the credentials is 'error: the server refused the admin credentials', and a creds file that cannot be opened is 'error: cannot read <path>'; both carry the same hint. With --json the error object carries the same text and the hint."
          }
         ]
        },
@@ -1920,22 +1978,34 @@
         "value": [
          {
           "case": "Reissued",
-          "text": "Reissued credentials for acme.demo.bob\nJoin file: acme.demo.bob.join",
+          "text": "Reissued credentials for acme.demo.bob\nThe old credentials no longer work. Run mash join acme.demo.bob.join --replace\n  on the machine that uses acme.demo.bob and restart its sessions.\nJoin file: acme.demo.bob.join",
           "stream": "stdout",
-          "exit": 0
+          "exit": 0,
+          "issue": "#2500",
+          "note": "With --out, after the success line, on its own line, the next step: the old key is cancelled, so what holds it is signed out, and nothing is installed on this machine. On the machine that uses the endpoint the join file is installed with mash join FILE --replace (a plain mash join is refused there as already installed), and its sessions restart. When --public-key was used the join file holds no seed, so the line is mash join FILE --key <your seed file> --replace. A file path with a space or shell metacharacter is shown in single quotes. The line folds at a space past 80 columns, and a file path that does not fit goes whole on its own line. Not printed with --dry-run (nothing changed, so the line stays Would reissue credentials for ...), nor when the reissue fails, nor when --public-key named the key the endpoint already had or the run finished a stopped create (nothing was cancelled). --json is unchanged: the object has no field for it (the JSON conventions keep a result to what the command did)."
+         },
+         {
+          "case": "Reissued, installed here",
+          "text": "Reissued credentials for acme.demo.bob\nThe old credentials no longer work. Restart any session using acme.demo.bob now.",
+          "stream": "stdout",
+          "exit": 0,
+          "issue": "#2500",
+          "note": "Without --out the new credentials replace the old ones on this machine, so only the sessions that held the old ones restart. The address is never at the end of the sentence, so a fold cannot leave a full stop standing beside it."
          },
          {
           "case": "With --detail",
-          "text": "Reissued credentials for acme.demo.bob\nJoin file:            acme.demo.bob.join\nservers acknowledged: 2",
+          "text": "Reissued credentials for acme.demo.bob\nThe old credentials no longer work. Run mash join acme.demo.bob.join --replace\n  on the machine that uses acme.demo.bob and restart its sessions.\nJoin file:            acme.demo.bob.join\nservers acknowledged: 2",
           "stream": "stdout",
-          "exit": 0
+          "exit": 0,
+          "issue": "#2500"
          },
          {
           "case": "With proof lines",
-          "text": "Reissued credentials for acme.demo.bob\nJoin file:                acme.demo.bob.join\nservers acknowledged:     2\nproved by applied record: nats-1, nats-2\nproved by stored record:  nats-3",
+          "text": "Reissued credentials for acme.demo.bob\nThe old credentials no longer work. Run mash join acme.demo.bob.join --replace\n  on the machine that uses acme.demo.bob and restart its sessions.\nJoin file:                acme.demo.bob.join\nservers acknowledged:     2\nproved by applied record: nats-1, nats-2\nproved by stored record:  nats-3",
           "stream": "stdout",
           "exit": 0,
-          "note": "With --detail, the proved by lines say which servers were proved by the record they apply and which by their stored record; a line is left out when no server is in it, and so are the JSON fields proved_by_applied_record and proved_by_stored_record (arrays of server names), which --json carries only with --detail; without --detail neither the text nor the JSON has them."
+          "note": "With --detail, the proved by lines say which servers were proved by the record they apply and which by their stored record; a line is left out when no server is in it, and so are the JSON fields proved_by_applied_record and proved_by_stored_record (arrays of server names), which --json carries only with --detail; without --detail neither the text nor the JSON has them.",
+          "issue": "#2500"
          },
          {
           "case": "No such endpoint",
@@ -1950,6 +2020,22 @@
           "exit": 0,
           "note": "--json is shown as it prints at a terminal (indented); piped it is one compact line. dry_run is always present: false when nothing was asked to be a dry run, so a script reads one shape.",
           "verbatim": true
+         },
+         {
+          "case": "A server still accepts an earlier key",
+          "text": "Reissued credentials for acme.demo.bob\nThe old credentials no longer work. Run mash join acme.demo.bob.join --replace\n  on the machine that uses acme.demo.bob and restart its sessions.\nJoin file: acme.demo.bob.join\nCancelled an earlier key of acme.demo.bob again: a server still accepted it",
+          "stream": "stdout",
+          "exit": 0,
+          "issue": "#2657",
+          "note": "The keys that earlier reissues replaced are cancelled again where a server lost the cancellation. With several the line says how many earlier keys."
+         },
+         {
+          "case": "A server still accepts an earlier key, with --json",
+          "text": "{\n  \"address\": \"acme.demo.bob\",\n  \"join_file\": \"acme.demo.bob.join\",\n  \"dry_run\": false,\n  \"cancelled_again\": 1\n}",
+          "stream": "stdout",
+          "exit": 0,
+          "issue": "#2657",
+          "note": "cancelled_again is an integer, the number of earlier keys cancelled again. It is optional: left out when 0."
          }
         ]
        },

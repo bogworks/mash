@@ -17,7 +17,6 @@ import (
 	"github.com/bogworks/mash/internal/natsauth"
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nkeys"
-	"github.com/nats-io/nuid"
 )
 
 // HeaderName is the SAP §13.5 sender header.
@@ -131,45 +130,6 @@ func signedInput(account, user, subject, ts, nonce string, payload []byte) []byt
 		ts + "\n" + nonce + "\n" + hex.EncodeToString(sum[:]) + "\n")
 }
 
-// Sign produces a signed header for publishing payload to subject (§13.6).
-// An empty nonce gets a fresh NUID.
-func (id Identity) Sign(subject string, payload []byte, name string, now time.Time, nonce string) (SenderHeader, error) {
-	if id.kp == nil {
-		return SenderHeader{}, errors.New("sap: identity has no seed")
-	}
-	if nonce == "" {
-		nonce = nuid.Next()
-	}
-	ts := now.UTC().Format("2006-01-02T15:04:05Z")
-	sig, err := id.kp.Sign(signedInput(id.Account, id.User, subject, ts, nonce, payload))
-	if err != nil {
-		return SenderHeader{}, err
-	}
-	return SenderHeader{V: 1, Account: id.Account, User: id.User, Name: name, Sub: subject,
-		TS: ts, Nonce: nonce, Sig: base64.RawURLEncoding.EncodeToString(sig)}, nil
-}
-
-// IDSig signs the §13.10 registration identity.
-func (id Identity) IDSig(agent, owner, promptSubject string) (string, error) {
-	if id.kp == nil {
-		return "", errors.New("sap: identity has no seed")
-	}
-	sig, err := id.kp.Sign(idInput(id.User, id.Account, agent, owner, promptSubject))
-	if err != nil {
-		return "", err
-	}
-	return base64.RawURLEncoding.EncodeToString(sig), nil
-}
-
-func idInput(user, account, agent, owner, promptSubject string) []byte {
-	return []byte("AGENT-ID-V1\n" + user + "\n" + account + "\n" + agent + "\n" + owner + "\n" + promptSubject + "\n")
-}
-
-// VerifyIDSig checks a §13.10 id_sig.
-func VerifyIDSig(user, account, agent, owner, promptSubject, sig string) bool {
-	return verifySig(user, idInput(user, account, agent, owner, promptSubject), sig)
-}
-
 func verifySig(user string, input []byte, sig string) bool {
 	raw, err := base64.RawURLEncoding.DecodeString(sig)
 	if err != nil {
@@ -270,8 +230,8 @@ func parse(hdr string) (SenderHeader, Trust) {
 	return h, TrustVerified
 }
 
-// VerifyStored classifies a stored message (§13.8): signature and sub only.
-func VerifyStored(hdr, arrivalSubject string, payload []byte) (SenderHeader, Trust) {
+// verifyStored classifies a stored message (§13.8): signature and sub only. VerifyLive is its one caller.
+func verifyStored(hdr, arrivalSubject string, payload []byte) (SenderHeader, Trust) {
 	h, tr := parse(hdr)
 	if tr != TrustVerified {
 		return h, tr
@@ -288,7 +248,7 @@ const LiveSkew = 30 * time.Second
 
 // VerifyLive classifies a live request (§13.7): signature, sub, ts window, nonce.
 func VerifyLive(hdr, arrivalSubject string, payload []byte, now time.Time, seen NonceSet) (SenderHeader, Trust) {
-	h, tr := VerifyStored(hdr, arrivalSubject, payload)
+	h, tr := verifyStored(hdr, arrivalSubject, payload)
 	if tr != TrustVerified {
 		return h, tr
 	}

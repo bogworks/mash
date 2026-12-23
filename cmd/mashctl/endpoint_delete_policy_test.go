@@ -4,6 +4,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -380,5 +382,37 @@ func TestDeleteRefusedWhileFirstApplyIsPending(t *testing.T) {
 	}
 	if _, ok := s.record(ad("early")); !ok {
 		t.Error("the record was removed")
+	}
+}
+
+// A delete run again under a policy in force has no record to take out: the lost key is cancelled with the ordinary
+// revocation under the policy lock, and the engine writes nothing back.
+func TestDeleteAgainUnderPolicyDoesNotUseTheEngine(t *testing.T) {
+	s := deletedWithALostKey(t)
+	s.state(1, 0, policyapply.StateApplied)
+	prev := policyDeleteConnect
+	t.Cleanup(func() { policyDeleteConnect = prev })
+	policyDeleteConnect = func(context.Context, config.Config) (deleteEngine, error) {
+		t.Error("the engine was opened")
+		return nil, errors.New("no engine")
+	}
+	revoke := revokeUsers // lockingRevoke's cleanup restores the original
+	calls, free := 0, false
+	revokeUsers = func(ctx context.Context, cfg config.Config, env func(string) string, n int, users []string, w io.Writer, at func() time.Time) (int, error) {
+		calls++
+		lctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		defer cancel()
+		if unlock, err := s.ledger.Lock(lctx); err == nil {
+			free = true
+			unlock()
+		}
+		return revoke(ctx, cfg, env, n, users, w, at)
+	}
+	so, se, code := s.run("endpoint", "delete", "o.g.a")
+	if code != 0 || calls != 1 || free || !strings.HasPrefix(so, "Cancelled the key of o.g.a again") {
+		t.Fatalf("exit %d, %d revocations, lock free %v, stdout %q, stderr %q", code, calls, free, so, se)
+	}
+	if _, ok := s.record(ad("a")); ok {
+		t.Error("a directory record is back")
 	}
 }

@@ -2,10 +2,14 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/bogworks/mash/internal/cellwidth"
+	"github.com/bogworks/mash/internal/cliframe"
 )
 
 // Nothing a person reads passes 80 columns (standing order 18). These tests run the commands with an address of
@@ -176,5 +180,119 @@ func TestHeadNameBodyQualifierInHeadline(t *testing.T) {
 	}
 	if got := headNameBody("Would delete endpoint", "o.g.b", "and its empty inbox"); got != "Would delete endpoint o.g.b and its empty inbox" {
 		t.Errorf("a short address keeps one line: %q", got)
+	}
+}
+
+// spaced is a path with a space in it that is wide enough to pass 80 columns in a message.
+const spaced = "/tmp/alice files/bob and alice share this long folder name/far.join"
+
+func TestPathHeadlineSpacedPath(t *testing.T) {
+	for _, c := range []struct{ name, msg, want string }{
+		{"exists", spaced + " already exists",
+			"the file already exists\n  " + spaced},
+		{"appeared", spaced + " appeared while the command ran; endpoint acme.demo.bob is recorded but " + spaced + " was not written",
+			"a file appeared while the command ran\n  " + spaced + "\n  endpoint acme.demo.bob is recorded but the file was not written"},
+		{"reissued", spaced + " appeared while the command ran; endpoint acme.demo.alice was reissued but " + spaced + " was not written",
+			"a file appeared while the command ran\n  " + spaced + "\n  endpoint acme.demo.alice was reissued but the file was not written"},
+	} {
+		e := pathHeadline(cliframe.Failf("%s", c.msg), spaced)
+		if e.Msg != c.msg {
+			t.Errorf("%s: json message changed: %q", c.name, e.Msg)
+		}
+		if e.Text != c.want {
+			t.Errorf("%s: text %q, want %q", c.name, e.Text, c.want)
+		}
+	}
+	// the not-a-key message as the command makes it: the remedy goes to the hint, the rest is the message
+	msg := spaced + " does not hold a NATS user public key (U, then 55 base32 characters)"
+	e := pathHeadline(cliframe.Failf("%s", msg), spaced)
+	want := "the public key file does not hold a NATS user public key\n  " + spaced + "\n  (a public key is U, then 55 base32 characters)"
+	if e.Text != want || e.Msg != msg {
+		t.Errorf("not a key: text %q msg %q", e.Text, e.Msg)
+	}
+	// two different paths are not the appeared refusal
+	odd := spaced + " appeared while the command ran; endpoint acme.demo.bob is recorded but " + spaced + "x was not written"
+	if e := pathHeadline(cliframe.Failf("%s", odd), spaced); e.Text != "" {
+		t.Errorf("unequal paths got a headline: %q", e.Text)
+	}
+}
+
+// A relative path, and one that holds the words of the refusal itself, are the path the command was given: whole.
+func TestPathHeadlineGivenPath(t *testing.T) {
+	for _, p := range []string{
+		"alice files/bob and alice share this long folder name/and one more/far.join",
+		"/tmp/alice files/x does not hold a NATS user public key (old)/a long enough name.pub",
+	} {
+		msg := p + " does not hold a NATS user public key (U, then 55 base32 characters)"
+		e := pathHeadline(cliframe.Failf("%s", msg), "", p)
+		want := "the public key file does not hold a NATS user public key\n  " + p + "\n  (a public key is U, then 55 base32 characters)"
+		if e.Text != want || e.Msg != msg {
+			t.Errorf("text %q msg %q", e.Text, e.Msg)
+		}
+		var out, errb bytes.Buffer
+		cliframe.ReportFold(&out, &errb, e, false)
+		if got := errb.String(); got != "error: "+want+"\n" {
+			t.Errorf("folded: %q", got)
+		}
+	}
+}
+
+// --out and --public-key may be relative: the path is still whole, on a line of its own.
+func TestEndpointRefusalsRelativeSpacedPath(t *testing.T) {
+	h := newFleetEnv(t)
+	t.Chdir(t.TempDir())
+	dir := filepath.Join("alice files", "bob and alice share this long folder name for the test")
+	file := filepath.Join(dir, "far.join")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rawStderr = true
+	t.Cleanup(func() { rawStderr = false })
+	for _, verb := range []string{"create", "reissue"} {
+		_, se, code := h.run("endpoint", verb, ad("far").String(), "--out", file)
+		if code != 1 || se != "error: the file already exists\n  "+file+"\n" {
+			t.Errorf("%s --out: %d %q", verb, code, se)
+		}
+		_, se, code = h.run("endpoint", verb, ad("far").String(), "--public-key", file, "--out", "new.join")
+		want := "error: the public key file does not hold a NATS user public key\n  " + file + "\n"
+		if code != 1 || !strings.HasPrefix(se, want) {
+			t.Errorf("%s --public-key: %d %q", verb, code, se)
+		}
+	}
+}
+
+func TestEndpointCreateExistsSpacedPath(t *testing.T) {
+	h := newFleetEnv(t)
+	dir := filepath.Join(t.TempDir(), "alice files", "bob and alice share this long folder name for the test")
+	file := filepath.Join(dir, "far.join")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// the folds kept: what is asserted is where the lines break, which the unfolded text would hide
+	rawStderr = true
+	t.Cleanup(func() { rawStderr = false })
+	_, se, code := h.run("endpoint", "create", ad("far").String(), "--out", file)
+	if code != 1 || se != "error: the file already exists\n  "+file+"\n" {
+		t.Errorf("text: %d %q", code, se)
+	}
+	for _, l := range strings.Split(se, "\n") {
+		// only the path, alone on its line, may pass 80 columns
+		if cellwidth.String(l) > cliframe.FoldWidth && l != "  "+file {
+			t.Errorf("line of %d cells: %q", cellwidth.String(l), l)
+		}
+	}
+	so, se, code := h.run("endpoint", "create", ad("far2").String(), "--out", file, "--json")
+	var got map[string]string
+	if err := json.Unmarshal([]byte(so), &got); err != nil {
+		t.Fatalf("json: %v: %q", err, so)
+	}
+	if code != 1 || se != "" || len(got) != 1 || got["error"] != file+" already exists" {
+		t.Errorf("json: %d %q %q", code, so, se)
 	}
 }

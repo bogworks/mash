@@ -13,12 +13,10 @@ import (
 // level on the changes job's code output; no workflow-level paths filter exists, because a required check that never
 // reports stalls the merge queue. scripts/ci-changes is the classifier; docs/branch-protection.md states the rule.
 
-// heavyIf is the job-level condition of every heavy job in ci.yml that gates (test, reproducible): skipped only
-// when changes answered code=false, run when changes failed (an empty output), and never run after a cancellation.
-const heavyIf = "${{ !cancelled() && needs.changes.outputs.code != 'false' }}"
-
-// reproIf: heavyIf, and not on an ordinary pull request push: it runs on a queue draft and on a push.
-const reproIf = "${{ !cancelled() && needs.changes.outputs.code != 'false' && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'mergify/')) }}"
+// heavyIf is the job-level condition of every heavy job in ci.yml that gates (test, test-policy, reproducible): skipped when
+// changes answered code=false and on an ordinary pull request push (ADR 0273), run when changes failed (an empty output), and
+// never run after a cancellation. It runs on a queue draft and on a push.
+const heavyIf = "${{ !cancelled() && needs.changes.outputs.code != 'false' && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'mergify/')) }}"
 
 // Every workflow may filter by branch or tag, but none by path: the checks pr-check, adr-lint, label-reset, test (linux),
 // reproducible, lint, govulncheck and codeql all come from these files, and a check a path filter keeps from running never
@@ -43,7 +41,7 @@ func TestDocsOnly_noWorkflowLevelPathFilter(t *testing.T) {
 // Each heavy job needs changes and is skipped by the changes output; every cheap or required job is not.
 func TestDocsOnly_heavyJobsSkipOnTheChangesOutput(t *testing.T) {
 	heavy := map[string][]string{
-		"ci.yml":       {"test", "reproducible", "conformance"},
+		"ci.yml":       {"test", "test-policy", "test-changed", "reproducible", "conformance"},
 		"lint.yml":     {"lint"},
 		"security.yml": {"govulncheck", "codeql"},
 	}
@@ -68,11 +66,10 @@ func TestDocsOnly_heavyJobsSkipOnTheChangesOutput(t *testing.T) {
 			}
 		}
 	}
-	if got := load(t, "ci.yml").Jobs["test"].If; got != heavyIf {
-		t.Errorf("ci.yml/test if = %q, want %q", got, heavyIf)
-	}
-	if got := load(t, "ci.yml").Jobs["reproducible"].If; got != reproIf {
-		t.Errorf("ci.yml/reproducible if = %q, want %q", got, reproIf)
+	for _, jn := range []string{"test", "test-policy", "reproducible"} {
+		if got := load(t, "ci.yml").Jobs[jn].If; got != heavyIf {
+			t.Errorf("ci.yml/%s if = %q, want %q", jn, got, heavyIf)
+		}
 	}
 	// The macOS and eph legs never run per change; they live in release.yml (tag) and nightly.yml (schedule on main).
 	for _, jn := range []string{"test-eph", "test-macos"} {
@@ -84,7 +81,7 @@ func TestDocsOnly_heavyJobsSkipOnTheChangesOutput(t *testing.T) {
 	// label-reset on every pull request (including a queue draft's own rules), and pr-check always() and only reads it.
 	for f, w := range all(t) {
 		for jn, j := range w.Jobs {
-			if isHeavy[f+"/"+jn] || jn == "changes" || jn == "pr-check" {
+			if isHeavy[f+"/"+jn] || jn == "changes" || jn == "pr-check" || f == "ci.yml" && jn == "full-tier" { // full-tier only reads it (ADR 0273)
 				continue
 			}
 			if strings.Contains(j.If, "needs.changes") || strings.Contains(fmt.Sprint(j.Needs), "changes") {
@@ -395,7 +392,12 @@ func TestDocsOnly_pushOfAQueueTestedCommitRunsNothingAgain(t *testing.T) {
 		r.App.Slug = CIApp
 		return r
 	}
-	runs := []CheckRun{mk(1, "test (linux)", "success"), mk(2, "reproducible", "success"), mk(3, "test (linux)", "skipped"), mk(4, "reproducible", "skipped")}
+	var runs []CheckRun
+	for _, conclusion := range []string{"success", "skipped"} {
+		for _, n := range RequiredChecks {
+			runs = append(runs, mk(int64(len(runs)+1), n, conclusion))
+		}
+	}
 	if st, err := evaluate(runs, "x"); err != nil || st != ciPassed {
 		t.Errorf("a draft's passed runs behind a push's skipped runs: state %v, err %v; want passed", st, err)
 	}

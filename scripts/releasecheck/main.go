@@ -42,6 +42,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/bogworks/mash/internal/release"
@@ -1504,7 +1505,12 @@ func stageMash(work, dir, src string) (string, error) {
 		return "", op(err)
 	}
 	bin := filepath.Join(d, "mash")
-	if err := os.WriteFile(bin, b, 0o755); err != nil {
+	// No process is forked while bin is open for writing: a child would hold the descriptor until its own exec, and
+	// running bin would fail with "text file busy" (golang/go#22315).
+	syscall.ForkLock.RLock()
+	err = os.WriteFile(bin, b, 0o755)
+	syscall.ForkLock.RUnlock()
+	if err != nil {
 		return "", op(err)
 	}
 	return bin, nil

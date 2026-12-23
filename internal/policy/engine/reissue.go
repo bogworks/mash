@@ -76,7 +76,7 @@ type ReissueWriteFunc func(ctx context.Context, user string, at time.Time) (Reis
 type reissueDeps struct {
 	Ledger  policyapply.ReceivedLedger
 	Keys    createKeys
-	Issued  createIssued
+	Issued  policyapply.IssuedKeys
 	Revoker policyapply.UserRevoker
 	Cluster policyapply.Cluster
 	Owner   string

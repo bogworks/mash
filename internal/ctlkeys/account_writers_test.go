@@ -28,9 +28,9 @@ var accountHolders = []string{
 var accountCalls = map[string]string{
 	"cmd/mashctl.policyDeleteRun DeleteEndpoint":                "the engine's write function: deleteEndpoint",
 	"internal/policy/engine.deleteEndpoint DeleteEndpoint":      "deleteEndpoint",
-	"internal/policy/engine.reissueEndpoint RevokeEndpointUser": "reissueEndpoint",
 	"internal/apply.pushAndCheck Push":                          "its caller's",
 	"internal/apply.revokeHeld pushAndCheck":                    "RevokeUsers",
+	"internal/apply.RevokeUsers revokeHeld":                     "RevokeUsers",
 	"internal/enroll.Reissue Revoke":                            "a callback: RevokeUsers",
 	"internal/policy/engine.createEndpoint WriteEndpoint":       "createEndpoint",
 	"internal/policy/engine.Session.Apply policyapply.Apply":    "Session.run",
@@ -43,12 +43,14 @@ var accountCalls = map[string]string{
 	"internal/policyapply.writeAccount Push":                    "its caller's",
 	"internal/policyapply.WriteEndpoint writeAccount":           "its caller's",
 	"internal/policyapply.DeleteEndpoint writeAccount":          "its caller's",
-	"internal/policyapply.RevokeEndpointUser writeAccount":      "its caller's",
 	"internal/policyapply.NATSCluster.Push Push":                "its caller's",
 	"internal/policyapply.pushed Push":                          "run's LockAccount: Session.run",
 	"internal/policyserve.Issuer.Revoke Push":                   "its caller's",
 	"scripts/policymigrate.liveAccount.Write Push":              "its caller's",
 	"scripts/policymigrate.Migration.stepKeys Acct.Write":       "StepKeys",
+	"scripts/policymigrate.Migration.StepKeys stepKeys":         "StepKeys",
+	"internal/policy/engine.reissueEndpoint RevokeEndpointUser": "reissueEndpoint",
+	"internal/policyapply.RevokeEndpointUser writeAccount":      "its caller's",
 }
 
 // accountCall names a call that accountCalls must list, or "".
@@ -61,7 +63,8 @@ func accountCall(c *ast.CallExpr) string {
 		name, recv = f.Sel.Name, types.ExprString(f.X)
 	}
 	switch name {
-	case "Push", "pushAndCheck", "WriteEndpoint", "DeleteEndpoint", "RevokeEndpointUser", "RevokeProbes", "RevokeMinted", "revokeAfterGate", "writeAccount":
+	case "Push", "pushAndCheck", "WriteEndpoint", "DeleteEndpoint", "RevokeEndpointUser", "RevokeProbes", "RevokeMinted",
+		"revokeAfterGate", "revokeHeld", "stepKeys", "writeAccount":
 		return name
 	case "Apply", "Finish", "Run", "RunOrdered":
 		if recv == "policyapply" {
@@ -79,7 +82,8 @@ func accountCall(c *ast.CallExpr) string {
 	return ""
 }
 
-// No writer of the account record goes around the key directory lock. The test reads the source, every build tag.
+// No writer of the account record goes around the key directory lock, and a function that takes it with WriteAccount
+// writes only inside the callback. The test reads the source, every build tag.
 func TestAccountWritersAreListed(t *testing.T) {
 	found, holds := map[string]bool{}, map[string]bool{}
 	fset := token.NewFileSet()
@@ -103,6 +107,7 @@ func TestAccountWritersAreListed(t *testing.T) {
 					recv := strings.TrimPrefix(types.ExprString(fn.Recv.List[0].Type), "*")
 					name = dir + "." + recv + "." + fn.Name.Name
 				}
+				var writes, callbacks []ast.Expr
 				ast.Inspect(fn, func(n ast.Node) bool {
 					c, ok := n.(*ast.CallExpr)
 					if !ok {
@@ -110,12 +115,21 @@ func TestAccountWritersAreListed(t *testing.T) {
 					}
 					if s, ok := c.Fun.(*ast.SelectorExpr); ok && (s.Sel.Name == "WriteAccount" || s.Sel.Name == "ApplyHold") {
 						holds[name] = true
+						if s.Sel.Name == "WriteAccount" {
+							callbacks = append(callbacks, c.Args[len(c.Args)-1])
+						}
 					}
 					if call := accountCall(c); call != "" {
 						found[name+" "+call] = true
+						writes = append(writes, c)
 					}
 					return true
 				})
+				for _, w := range writes {
+					if len(callbacks) > 0 && !slices.ContainsFunc(callbacks, func(cb ast.Expr) bool { return cb.Pos() <= w.Pos() && w.End() <= cb.End() }) {
+						t.Errorf("%s: %s writes the account record outside its WriteAccount callback", fset.Position(w.Pos()), name)
+					}
+				}
 			}
 			return nil
 		})

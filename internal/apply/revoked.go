@@ -18,7 +18,7 @@ import (
 // expected server must answer the lookup, every server must hold a JWT, and every copy must verify against the
 // operator trust. A silent, unverifiable or incomplete set is an error.
 func accountClaims(ctx context.Context, p RevokeParams) ([]*jwt.AccountClaims, error) {
-	read, err := storedClaims(ctx, p)
+	read, err := storedClaims(ctx, p, false)
 	return read.claims, err
 }
 
@@ -32,8 +32,10 @@ type accountRead struct {
 	expect int
 }
 
-// storedClaims is accountClaims that also returns what it judged by.
-func storedClaims(ctx context.Context, p RevokeParams) (accountRead, error) {
+// storedClaims is accountClaims that also returns what it judged by. With full, the stored copies are collected over the
+// full window, so a fast extra reply cannot stand in for a slow server, and any lookup error is a refusal. Without it the
+// lookup stops at the expected number of replies.
+func storedClaims(ctx context.Context, p RevokeParams, full bool) (accountRead, error) {
 	var none accountRead
 	if p.Servers < 0 {
 		return none, fmt.Errorf("revoked: MASH_SERVERS must be a positive number, got %d", p.Servers)
@@ -59,8 +61,13 @@ func storedClaims(ctx context.Context, p RevokeParams) (accountRead, error) {
 		}
 		return none, fmt.Errorf("refusing: %s", notCompleteRefusal(why))
 	}
-	toks, err := p.Resolver.LookupAll(ctx, acctPub, expect)
-	if err != nil && len(toks) == 0 {
+	var toks []string
+	if full {
+		toks, err = lookupFull(ctx, p.Resolver, acctPub)
+	} else {
+		toks, err = p.Resolver.LookupAll(ctx, acctPub, expect)
+	}
+	if err != nil && (full || len(toks) == 0) {
 		return none, fmt.Errorf("revoked: look up the account JWT: %w", err)
 	}
 	if len(toks) < expect {
@@ -122,20 +129,12 @@ func listedName(l ServerRef) string {
 	return config.Clean(l.Name)
 }
 
-// KeyRevoked reports whether any server's copy of the account JWT revokes the user public key pub (at any time). It
-// refuses to answer "not revoked" unless it has seen every server (see accountClaims). Servers may hold different
-// copies, so one copy that lacks a revocation proves nothing; the key is revoked if any copy names it.
-func KeyRevoked(ctx context.Context, p RevokeParams, pub string) (bool, error) {
-	copies, err := accountClaims(ctx, p)
-	if err != nil {
-		return false, err
-	}
-	for _, c := range copies {
-		if _, ok := c.Revocations[pub]; ok {
-			return true, nil
-		}
-	}
-	return false, nil
+// CheckServerSet is an error unless every server is seen: the server set is complete and every expected server answers
+// the account lookup with a copy that verifies (accountClaims). It says nothing about any revocation, and it does not
+// wait for the full window.
+func CheckServerSet(ctx context.Context, p RevokeParams) error {
+	_, err := accountClaims(ctx, p)
+	return err
 }
 
 // appliedClaims returns each record a server applies now (AppliedAll) that is not among the stored copies of read,
@@ -184,7 +183,9 @@ func appliedClaims(ctx context.Context, p RevokeParams, read accountRead) ([]*jw
 	return out, nil
 }
 
-// KeyRevocationTimes is what the servers' copies of the account JWT say about the revocation of one user key.
+// KeyRevocationTimes is what the servers' copies of the account JWT say about the revocation of one user key. A copy
+// names the key when it has an entry for the key or an account-wide one (jwt.All), and revokes it at the later of the
+// two, as the server does.
 type KeyRevocationTimes struct {
 	// Latest is the latest time any copy revokes the key at; a user JWT of the key issued at or before it is refused by
 	// the server holding that copy. Zero when no copy names the key.
@@ -194,29 +195,73 @@ type KeyRevocationTimes struct {
 	Earliest time.Time
 	// Any is true when some copy names the key, All when every copy does.
 	Any, All bool
+	// Own is true when some copy has an entry for the key itself, not only the account-wide one.
+	Own bool
 }
 
 // KeyRevocation reports how the servers' copies of the account JWT, stored and applied, revoke the user public key pub.
-// It reads the stored copies as KeyRevoked does and the applied records as appliedClaims does, and refuses to answer
-// unless it has seen every server. A server may apply a record other than the one it stores.
+// It reads the stored copies over the full window (lookupFull) and the applied records as appliedClaims does, and
+// refuses to answer unless it has seen every server. A server may apply a record other than the one it stores. It
+// counts an account-wide entry, so the times must be compared with the issue time of the JWT in question.
 func KeyRevocation(ctx context.Context, p RevokeParams, pub string) (KeyRevocationTimes, error) {
-	read, err := storedClaims(ctx, p)
-	var short *shortLookupError
-	if errors.As(err, &short) {
-		return KeyRevocationTimes{}, nameSilent(ctx, p, short)
+	return keyRevocation(ctx, p, pub, true)
+}
+
+// KeyRevocationQuick is KeyRevocation whose stored-copy lookup stops at the expected number of replies, so a fast reply
+// from an unlisted server can stand in for a slow listed one and its copy is missed. It is for a caller short of time
+// whose next step reads every copy.
+func KeyRevocationQuick(ctx context.Context, p RevokeParams, pub string) (KeyRevocationTimes, error) {
+	return keyRevocation(ctx, p, pub, false)
+}
+
+// KeyRevocations is KeyRevocation for several keys, answered by key from one read of the servers' copies.
+func KeyRevocations(ctx context.Context, p RevokeParams, pubs []string) (map[string]KeyRevocationTimes, error) {
+	copies, err := revocationCopies(ctx, p, true)
+	if err != nil {
+		return nil, err
 	}
+	out := make(map[string]KeyRevocationTimes, len(pubs))
+	for _, pub := range pubs {
+		out[pub] = revocationTimes(copies, pub)
+	}
+	return out, nil
+}
+
+func keyRevocation(ctx context.Context, p RevokeParams, pub string, full bool) (KeyRevocationTimes, error) {
+	copies, err := revocationCopies(ctx, p, full)
 	if err != nil {
 		return KeyRevocationTimes{}, err
+	}
+	return revocationTimes(copies, pub), nil
+}
+
+// revocationCopies reads every copy of the account JWT that says how a key is revoked: the stored ones (over the full
+// window with full) and the applied ones. A silent server is a refusal that names it when it can.
+func revocationCopies(ctx context.Context, p RevokeParams, full bool) ([]*jwt.AccountClaims, error) {
+	read, err := storedClaims(ctx, p, full)
+	var short *shortLookupError
+	if errors.As(err, &short) {
+		return nil, nameSilent(ctx, p, short)
+	}
+	if err != nil {
+		return nil, err
 	}
 	applied, err := appliedClaims(ctx, p, read)
 	if err != nil {
-		return KeyRevocationTimes{}, err
+		return nil, err
 	}
-	copies := append(read.claims, applied...)
+	return append(read.claims, applied...), nil
+}
+
+// revocationTimes is what copies say about the revocation of the user key pub.
+func revocationTimes(copies []*jwt.AccountClaims, pub string) KeyRevocationTimes {
 	var out KeyRevocationTimes
 	named := 0
 	for _, c := range copies {
-		t, ok := c.Revocations[pub]
+		if _, own := c.Revocations[pub]; own {
+			out.Own = true
+		}
+		t, ok := revocationOf(c, pub)
 		if !ok {
 			continue
 		}
@@ -234,5 +279,15 @@ func KeyRevocation(ctx context.Context, p RevokeParams, pub string) (KeyRevocati
 	if !out.All {
 		out.Earliest = time.Time{}
 	}
-	return out, nil
+	return out
+}
+
+// revocationOf is the time c revokes the user key pub at: the later of the key's own entry and the account-wide one.
+// false when c has neither.
+func revocationOf(c *jwt.AccountClaims, pub string) (int64, bool) {
+	t, ok := c.Revocations[pub]
+	if all, has := c.Revocations[jwt.All]; has && (!ok || all > t) {
+		return all, true
+	}
+	return t, ok
 }

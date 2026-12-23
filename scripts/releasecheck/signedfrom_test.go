@@ -85,7 +85,7 @@ func newSignedFrom(t *testing.T, signedFrom string, withRelease bool) *signedFro
 	for _, k := range []struct{ name, principal string }{{"new", "mash-release"}, {"old", "old@example"}} {
 		p := filepath.Join(dir, k.name)
 		if out, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", p).CombinedOutput(); err != nil {
-			t.Skipf("no ssh-keygen: %v\n%s", err, out)
+			noKeygen(t, err, out)
 		}
 		pub, _ := os.ReadFile(p + ".pub")
 		if k.name == "new" {
@@ -165,6 +165,7 @@ func TestVerifyTag_signedFrom(t *testing.T) {
 }
 
 func TestVerifyTag_signedFromRefusesOtherSignatureKinds(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct{ name, block string }{
 		{"PGP", "-----BEGIN PGP SIGNATURE-----\n\nAAAA\n-----END PGP SIGNATURE-----\n"},
 		{"X.509", "-----BEGIN SIGNED MESSAGE-----\nAAAA\n-----END SIGNED MESSAGE-----\n"},
@@ -198,7 +199,7 @@ func TestReleaseSignersFile(t *testing.T) {
 		t.Helper()
 		p := filepath.Join(t.TempDir(), "k")
 		if out, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", p).CombinedOutput(); err != nil {
-			t.Skipf("no ssh-keygen: %v\n%s", err, out)
+			noKeygen(t, err, out)
 		}
 		pub, _ := os.ReadFile(p + ".pub")
 		return `mash-release namespaces="git" ` + strings.TrimSpace(string(pub))
@@ -237,12 +238,15 @@ func TestReleaseSignersFile(t *testing.T) {
 }
 
 func TestAssets_signedFrom(t *testing.T) {
+	t.Parallel()
 	gate := func(s *signedFromFixture) (string, error) {
 		err := checkAssets(context.Background(), s.o)
 		return s.o.Out.(*bytes.Buffer).String(), err
 	}
 	t.Run("signed by the release key: passes and names its step", func(t *testing.T) {
+		t.Parallel()
 		s := newSignedFrom(t, "v0.1.0", true)
+		s.realBuilds()
 		s.tag(t, s.newKey)
 		out, err := gate(s)
 		if err != nil {
@@ -253,6 +257,7 @@ func TestAssets_signedFrom(t *testing.T) {
 		}
 	})
 	t.Run("signed by the old key: refused", func(t *testing.T) {
+		t.Parallel()
 		s := newSignedFrom(t, "v0.1.0", true)
 		s.tag(t, s.oldKey)
 		if _, err := gate(s); err == nil || exitCode(err) != 3 {
@@ -260,6 +265,7 @@ func TestAssets_signedFrom(t *testing.T) {
 		}
 	})
 	t.Run("unsigned at signed-from: refused", func(t *testing.T) {
+		t.Parallel()
 		s := newSignedFrom(t, "v0.1.0", true)
 		s.tag(t, "")
 		if _, err := gate(s); err == nil || exitCode(err) != 3 {
@@ -267,6 +273,7 @@ func TestAssets_signedFrom(t *testing.T) {
 		}
 	})
 	t.Run("a record with no signed-from line: an unsigned tag still passes, as before ADR 0199", func(t *testing.T) {
+		t.Parallel()
 		s := newSignedFrom(t, "", true)
 		s.tag(t, "")
 		out, err := gate(s)
@@ -278,6 +285,7 @@ func TestAssets_signedFrom(t *testing.T) {
 		}
 	})
 	t.Run("unsigned between the cutover and signed-from: still passes", func(t *testing.T) {
+		t.Parallel()
 		s := newSignedFrom(t, "v0.2.0", true)
 		s.tag(t, "")
 		if out, err := gate(s); err != nil {
@@ -290,6 +298,7 @@ func TestAssets_signedFrom(t *testing.T) {
 		required bool
 	}{{"v0.6.10", true}, {"v0.10.0", true}, {"v0.6.1", true}, {"v0.6.0", false}} {
 		t.Run("version compare: unsigned "+c.tag+" against signed-from v0.6.1", func(t *testing.T) {
+			t.Parallel()
 			s := newSignedFrom(t, "v0.6.1", true)
 			s.tagAs(t, c.tag, "")
 			s.o.Version = strings.TrimPrefix(c.tag, "v")
@@ -304,6 +313,7 @@ func TestAssets_signedFrom(t *testing.T) {
 		})
 	}
 	t.Run("a malformed record fails the gate", func(t *testing.T) {
+		t.Parallel()
 		s := newSignedFrom(t, "v0.0.1", true) // below the cutover v0.1.0
 		s.tag(t, s.newKey)
 		if _, err := gate(s); err == nil || exitCode(err) != 3 {
@@ -311,6 +321,7 @@ func TestAssets_signedFrom(t *testing.T) {
 		}
 	})
 	t.Run("publish never makes the tag: a signed-from tag is keyless", func(t *testing.T) {
+		t.Parallel()
 		s := newSignedFrom(t, "v0.1.0", true)
 		if cv, kl, err := (realWorld{o: s.o}).Keyless("v0.1.0", s.x); err != nil || !kl || cv != "v0.1.0" {
 			t.Fatalf("Keyless = %q, %v, %v", cv, kl, err)

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/nats-io/nkeys"
 
+	"github.com/bogworks/mash/internal/apply"
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/ctlkeys"
 	"github.com/bogworks/mash/internal/policy/engine"
@@ -569,5 +571,39 @@ func TestReissueUnderPolicyWriteFailuresBeforeAndAfterThePush(t *testing.T) {
 				t.Errorf("marker kept %v, want %v", err == nil, c.kept)
 			}
 		})
+	}
+}
+
+// The account write of a reissue under a policy revokes only the key it replaces: an earlier key that a server still
+// accepts is cancelled after it, by itself, with the ordinary revocation.
+func TestReissueUnderPolicyCancelsALostEarlierKeyAfterTheWrite(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.state(3, 0, policyapply.StateApplied)
+	dir, firstPub := createUnderPolicy(t, s, "lost")
+	fake, _ := fakeReissue(t, s, true)
+	a := ad("lost")
+	_, secondFile, _ := epKey(t, dir, "second")
+	if out, se, code := s.run("endpoint", "reissue", a.String(), "--out", filepath.Join(dir, "second.join"), "--public-key", secondFile); code != 0 {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, se)
+	}
+	second := fake.users
+	calls := fakeRevoke(t, nil)
+	thirdPub, thirdFile, _ := epKey(t, dir, "third")
+	lost := lostOnly(firstPub)
+	fakeRevocations(t, func(p string) (apply.KeyRevocationTimes, error) {
+		if p == thirdPub {
+			return apply.KeyRevocationTimes{}, nil // the new key was never revoked
+		}
+		return lost(p)
+	})
+	out, se, code := s.run("endpoint", "reissue", a.String(), "--out", filepath.Join(dir, "third.join"), "--public-key", thirdFile)
+	if code != 0 || !strings.Contains(out, "Cancelled an earlier key of "+a.String()+" again") {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, se)
+	}
+	if len(fake.users) != len(second)+1 {
+		t.Errorf("write users %v", fake.users)
+	}
+	if len(*calls) != 1 || !slices.Equal((*calls)[0].users, []string{firstPub}) {
+		t.Errorf("ordinary revocations %+v, want the lost key %s alone", *calls, firstPub)
 	}
 }

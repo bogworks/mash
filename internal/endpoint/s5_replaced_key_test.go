@@ -20,14 +20,14 @@ import (
 
 const rkAccount = "ACCT"
 
-func rkIdentity(t *testing.T) sap.Identity {
+func rkIdentity(t *testing.T) testID {
 	t.Helper()
 	kp, err := nkeys.CreateUser()
 	if err != nil {
 		t.Fatal(err)
 	}
 	seed, _ := kp.Seed()
-	id, err := sap.NewIdentity(seed, rkAccount)
+	id, err := newTestID(seed, rkAccount)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,7 +44,7 @@ func rkRecord(user string) store.Record {
 }
 
 // rkAnswer is a $SRV.INFO answer for acme_ops_bob signed by id.
-func rkAnswer(t *testing.T, id sap.Identity) (data []byte, subject string) {
+func rkAnswer(t *testing.T, id testID) (data []byte, subject string) {
 	t.Helper()
 	subject = "agents.prompt.acme.ops.bob"
 	sig, err := id.IDSig(sap.AgentName, "acme", subject)
@@ -165,7 +165,7 @@ func TestS5PresenceRechecksAccountAfterVerify(t *testing.T) {
 
 // rkPromptRechecks changes bob's record mid-verify (replace builds the new one) and expects prompt discovery not to
 // vouch for the answer, and to count it.
-func rkPromptRechecks(t *testing.T, replace func(k1, k2 sap.Identity) store.Record) {
+func rkPromptRechecks(t *testing.T, replace func(k1, k2 testID) store.Record) {
 	t.Helper()
 	k1, k2 := rkIdentity(t), rkIdentity(t)
 	data, subject := rkAnswer(t, k1)
@@ -187,11 +187,11 @@ func rkPromptRechecks(t *testing.T, replace func(k1, k2 sap.Identity) store.Reco
 }
 
 func TestS5PromptDiscoveryRechecksTheRecordAfterVerify(t *testing.T) {
-	rkPromptRechecks(t, func(_, k2 sap.Identity) store.Record { return rkRecord(k2.User) })
+	rkPromptRechecks(t, func(_, k2 testID) store.Record { return rkRecord(k2.User) })
 }
 
 func TestS5PromptDiscoveryRechecksOwnerAfterVerify(t *testing.T) {
-	rkPromptRechecks(t, func(k1, _ sap.Identity) store.Record {
+	rkPromptRechecks(t, func(k1, _ testID) store.Record {
 		r := rkRecord(k1.User)
 		r.Owner = "mallory"
 		return r

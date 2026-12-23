@@ -777,3 +777,52 @@ func TestMarkRevokedKeepsTheIssuer(t *testing.T) {
 		t.Errorf("%+v %v %v", rec, found, err)
 	}
 }
+
+// Renewed is the greatest issued_at of the entries tagged as a renewal's: never an untagged entry's time and never
+// max_issued_at.
+func TestIssuedHistoryByKeyRenewed(t *testing.T) {
+	_, a, js := setup(t)
+	ctx := context.Background()
+	kv, err := js.KeyValue(ctx, store.IssuedBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	hour := func(n int) time.Time { return base.Add(time.Duration(n) * time.Hour) }
+	type entry struct {
+		tags    []string
+		at, max int // hours after base; max 0 is no max_issued_at
+	}
+	renew, resigned := []string{store.IssuedTagRenew}, []string{store.IssuedTagResigned}
+	for _, c := range []struct {
+		name    string
+		entries []entry
+		want    time.Time
+	}{
+		{"no tag", []entry{{nil, 1, 0}, {[]string{"other"}, 2, 0}}, time.Time{}},
+		{"renew", []entry{{renew, 1, 0}}, hour(1)},
+		{"resigned", []entry{{resigned, 1, 0}}, hour(1)},
+		{"several, the greatest not the newest", []entry{{renew, 1, 0}, {resigned, 3, 0}, {renew, 2, 0}}, hour(3)},
+		{"untagged newer", []entry{{renew, 1, 0}, {nil, 5, 0}}, hour(1)},
+		{"larger max_issued_at", []entry{{renew, 1, 9}}, hour(1)},
+	} {
+		key := userKey(t)
+		for _, e := range c.entries {
+			r := store.Issued{PublicKey: key, Address: "x", Kind: store.IssuedEndpoint, Tags: e.tags, IssuedAt: hour(e.at).Format(time.RFC3339)}
+			if e.max != 0 {
+				r.MaxIssuedAt = hour(e.max).Format(time.RFC3339)
+			}
+			b, err := json.Marshal(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := kv.Put(ctx, key, b); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got, found, err := a.IssuedHistoryByKey(ctx, key)
+		if err != nil || !found || !got.Renewed.Equal(c.want) {
+			t.Errorf("%s: %+v %v %v, want Renewed %v", c.name, got, found, err, c.want)
+		}
+	}
+}

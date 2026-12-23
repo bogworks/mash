@@ -92,7 +92,7 @@ func TestStockClientIsSigningOracle(t *testing.T) {
 		t.Fatal("no CONNECT")
 	}
 	h.Sig = sig
-	if _, tr := VerifyStored(h.Encode(), subject, body); tr != TrustVerified {
+	if _, tr := verifyStored(h.Encode(), subject, body); tr != TrustVerified {
 		t.Fatalf("expected the oracle to yield a verified mail, got %s", tr)
 	}
 }

@@ -2,10 +2,12 @@ package policyserve
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"testing"
 
 	"github.com/nats-io/jwt/v2"
+	"github.com/nats-io/nkeys"
 
 	"github.com/bogworks/mash/internal/apply"
 	"github.com/bogworks/mash/internal/listset"
@@ -91,6 +93,43 @@ func TestRunReadsSignerListsFromTheIssuer(t *testing.T) {
 	}
 	if in.KeptSigners != nil || in.ForeignSigners != nil || in.PlainSigners != nil {
 		t.Error("the caller's RunInput was modified")
+	}
+}
+
+// Servers whose account records differ only by another tenant's revocation are refused all the same: the Issuer never
+// picks one of several records, and nothing reconciles them.
+func TestRunRefusesServersThatDifferByAnotherTenantsRevocation(t *testing.T) {
+	w := newEpWorld(t)
+	other := decode(t, w.start)
+	u, err := nkeys.CreateUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	other.Revoke(pubOf(u)) // not a key of mash's
+	lagging, err := other.Encode(w.op)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cl := newMemCluster(w.start, "s1", "s2")
+	cl.jwts["s1"] = lagging
+	iss := w.issuer(cl)
+	in := policyapply.RunInput{
+		Cluster: cl, Prober: noProbe{}, Witnesses: noWitnesses{}, Ledger: policyapply.NewMemLedger(listset.Record{}),
+		Account: w.acct, Trust: w.trust, Received: []byte("one"), Now: iss.Now, Signer: iss,
+		Signers: map[string]string{"foo.c.x": w.ownKey},
+		ListSet: listset.ListSet{
+			Owner: "foo",
+			Switches: []listset.SwitchEntry{{Group: "foo.c", Verb: listset.Mail, Switch: listset.Closed}, {Group: "foo.c", Verb: listset.Prompt, Switch: listset.Closed},
+				{Group: "foo.c", Verb: listset.Status, Switch: listset.Closed}, {Group: "foo.c", Verb: listset.Heartbeat, Switch: listset.Closed}},
+			Senders: []listset.SenderLists{{Sender: "foo.c.x"}},
+		},
+	}
+	_, err = policyapply.Run(context.Background(), in)
+	if err == nil || !strings.Contains(err.Error(), "the servers disagree on the applied account record") {
+		t.Fatalf("err = %v", err)
+	}
+	if n := cl.pushed(); n != 0 {
+		t.Errorf("pushes = %d", n)
 	}
 }
 

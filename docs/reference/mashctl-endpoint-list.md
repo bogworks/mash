@@ -144,6 +144,15 @@ error: config.json has no "owner"
 hint: mashctl init --help
 ```
 
+### Cannot reach the server
+
+Stream: stderr. Exit code: 1.
+
+```text
+error: the server at tls://localhost:4222 did not answer
+hint: mashctl doctor
+```
+
 ## JSON
 
 With `--json` the result is this shape. The values are an example.
