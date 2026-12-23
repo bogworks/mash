@@ -402,8 +402,8 @@ type pushLog struct {
 	to []apply.ServerRef // every server a push went to
 	// acked is true for each server name that answered a push with OK, and false for one a push went to that never did.
 	acked map[string]bool
-	// unmatched is true when an OK came from a server that was not in the set the push went to: it is not among to,
-	// so a later proof may not ask it.
+	// unmatched is true when a push may have reached a server that is not among to, so a later proof may not ask it:
+	// an OK came from a server outside the set the push went to, or that set was incomplete.
 	unmatched bool
 }
 
@@ -415,6 +415,9 @@ func pushed(ctx context.Context, in GateInput, tok string, log *pushLog) bool {
 		return false
 	}
 	log.to = append(log.to, set.Servers...)
+	if !set.Complete(in.Inventory) {
+		log.unmatched = true
+	}
 	acks, err := in.Cluster.Push(ctx, tok, slices.Clone(set.Names))
 	if err != nil {
 		return false

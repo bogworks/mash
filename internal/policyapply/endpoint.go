@@ -200,11 +200,12 @@ func WriteEndpoint(ctx context.Context, in WriteEndpointInput) (EndpointWritten,
 	return EndpointWritten{Token: tok}, pe
 }
 
-// allOK reports whether every server of names answered the push with OK, and no responder answered otherwise.
+// allOK reports whether every server of names answered the push with OK, no responder answered otherwise, and none
+// outside names answered: a proof may not ask that one.
 func allOK(names []string, acks []apply.ServerAck) bool {
 	ok := map[string]bool{}
 	for _, a := range acks {
-		if !a.OK() {
+		if !a.OK() || !slices.Contains(names, a.Server) {
 			return false
 		}
 		ok[a.Server] = true

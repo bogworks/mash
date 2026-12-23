@@ -301,9 +301,15 @@ func (f failingRecord) Issued(context.Context) ([]store.Issued, bool, error) {
 type onceRecord struct {
 	policyapply.IssuedKeys
 	reads int
+	// locked says whether the caller's locks are held; underLock is its answer at each read.
+	locked    func() bool
+	underLock []bool
 }
 
 func (o *onceRecord) Issued(ctx context.Context) ([]store.Issued, bool, error) {
+	if o.locked != nil {
+		o.underLock = append(o.underLock, o.locked())
+	}
 	if o.reads++; o.reads > 1 {
 		return nil, false, errors.New("no second answer")
 	}
@@ -352,6 +358,7 @@ func TestIssueRecordRefusesBeforeTheWitnesses(t *testing.T) {
 
 				rv := &recordingRevoker{}
 				opened, pushes := 0, 0
+				var once *onceRecord
 				w.s.mu.Lock()
 				defer w.s.mu.Unlock()
 				_, err = w.s.run(ctx, ls, false, func(deps policyapply.ApplyDeps) (policyapply.Status, error) {
@@ -365,6 +372,18 @@ func TestIssueRecordRefusesBeforeTheWitnesses(t *testing.T) {
 					}
 					deps.Cluster = hookCluster{w.s.cl, func() error { pushes++; return nil }}
 					deps.Issued = tc.record(deps.Issued)
+					if o, ok := deps.Issued.(*onceRecord); ok {
+						once, o.locked = o, func() bool {
+							short, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+							defer cancel()
+							unlock, err := w.s.ledger.Lock(short)
+							if err == nil {
+								unlock()
+								return false
+							}
+							return w.keyLockHeld()
+						}
+					}
 					var st policyapply.Status
 					var err error
 					if finish {
@@ -377,6 +396,9 @@ func TestIssueRecordRefusesBeforeTheWitnesses(t *testing.T) {
 				})
 				if err == nil || !strings.Contains(err.Error(), "read the issue record") || !strings.Contains(err.Error(), tc.want) {
 					t.Errorf("err = %v", err)
+				}
+				if once != nil && !slices.Equal(once.underLock, []bool{false, true}) {
+					t.Errorf("both locks held at each read of the issue record: %v, want the second read under them", once.underLock)
 				}
 				if opened != 0 || len(rv.calls) != 0 || pushes != 0 {
 					t.Errorf("witnesses opened %d times, %d revoke calls, %d pushes", opened, len(rv.calls), pushes)

@@ -337,3 +337,22 @@ func TestRunSaysWhenNoServerAppliedThePush(t *testing.T) {
 		}
 	}
 }
+
+// A push to an incomplete set, and an OK from a server outside the set, leave servers a later proof may not ask.
+func TestAPushWithAnUnknownReach(t *testing.T) {
+	w := newWorld(t)
+	in := GateInput{Cluster: w.cluster, Inventory: len(w.servers)}
+	var whole pushLog
+	pushed(context.Background(), in, w.j1, &whole)
+	in.Inventory++
+	var short pushLog
+	pushed(context.Background(), in, w.j1, &short)
+	if whole.unmatched || !short.unmatched {
+		t.Errorf("unmatched: complete set %v, incomplete set %v", whole.unmatched, short.unmatched)
+	}
+	names := []string{"a"}
+	ok := []apply.ServerAck{{Server: "a", Code: 200}}
+	if !allOK(names, ok) || allOK(names, append(ok, apply.ServerAck{Server: "unlisted", Code: 200})) {
+		t.Error("allOK must hold for the listed servers alone, and not with an unlisted one answering")
+	}
+}
