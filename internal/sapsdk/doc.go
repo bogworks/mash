@@ -4,8 +4,8 @@
 // It depends on internal/sap for the types (sap.SenderHeader, sap.Trust) and never the other way round. The binaries
 // link it (mash since W1); the release check's linked-package guard no longer refuses this package
 // or the SDK identity package (it still refuses the SDK caller and host, which S5 owns). Mash's own header signing, id_sig
-// signing and id_sig and stored verifying are removed from internal/sap; what is left there is the live verify the
-// policy view still calls, and the signed Mash-* marks.
+// signing and id_sig and stored and live verifying are removed from internal/sap; what is left there is the
+// signed Mash-* marks.
 //
 // # What it does
 //
@@ -36,7 +36,7 @@
 //	empty sender header         the value is empty
 //	two sender headers          two Agent-Sender values
 //
-// The other malformed cases mash refuses today (internal/sap/sender.go, parse):
+// The other malformed cases, which mash's old parser refused too:
 //
 //	header is not a JSON object   the value is not JSON, or JSON that is not an object
 //	version missing               no v
@@ -78,9 +78,9 @@
 // GateOptions.PreAccept. The order is: parse; ts, sub and signature; the directory check; and only then the caller's
 // NonceSet, which records. A sender the directory does not list records no nonce, so it cannot use up nonce capacity
 // (REQ-020), and its replay is refused the same way as its first request. The NonceSet interface of this package says
-// fresh, seen or refused-full (the SDK caps are 100,000 entries in all and 10,000 for one sender), which sap.NonceSet's
-// bool cannot; a correctly signed sender past a cap is OverNonceCap with its own reason, ReasonNonceCap, and is never
-// told that a signed header is required.
+// fresh, seen or refused-full (the SDK caps are 100,000 entries in all and 10,000 for one sender); a
+// correctly signed sender past a cap is OverNonceCap with its own reason, ReasonNonceCap, and is never told that a
+// signed header is required.
 //
 // The set's window is at least 2*LiveSkew (60 s), not LiveSkew. A header verifies from ts-LiveSkew to ts+LiveSkew, and
 // the nonce is recorded at receipt, which can be as early as ts-LiveSkew; the pair must be held until the header can no

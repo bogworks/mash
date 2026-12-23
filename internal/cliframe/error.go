@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"strings"
+
+	"github.com/bogworks/mash/internal/cellwidth"
 )
 
 // Error is a command failure that carries what the user sees and the process exit code. Code is 1 for a failure and 2
@@ -90,7 +92,7 @@ func (e *Error) WithWrapAt(n int) *Error {
 	return &c
 }
 
-// wrapError lays out "error: MSG" in lines of at most width columns (WrapWidth when width is 0), a continuation indented by WrapIndent. A line
+// wrapError lays out "error: MSG" in lines of at most width terminal cells (WrapWidth when width is 0), a continuation indented by WrapIndent. A line
 // breaks at a space, after a semicolon when one lies within the width, else at the last space that fits; a word too
 // long for a line keeps one to itself.
 func wrapError(msg string, width int) string {
@@ -99,10 +101,13 @@ func wrapError(msg string, width int) string {
 	}
 	line := "error: " + msg
 	var out []string
-	for len([]rune(line)) > width {
+	for cellwidth.String(line) > width {
 		r := []rune(line)
 		cut, semi := -1, -1
-		for i := 1; i < len(r) && i <= width; i++ {
+		fit, cells := 0, cellwidth.Rune(r[0]) // r[:fit] is within the width
+		for i := 1; i < len(r) && cells <= width; i++ {
+			fit = i
+			cells += cellwidth.Rune(r[i])
 			if r[i] == ' ' && r[i-1] != ' ' {
 				cut = i
 				if r[i-1] == ';' {
@@ -114,7 +119,7 @@ func wrapError(msg string, width int) string {
 			cut = semi
 		}
 		if cut < 0 { // no space within the width: break at the first one after it
-			for i := width; i < len(r); i++ {
+			for i := fit; i < len(r); i++ {
 				if r[i] == ' ' {
 					cut = i
 					break

@@ -36,62 +36,6 @@ func b13Time() time.Time {
 	return ts
 }
 
-func TestVerifyStoredClasses(t *testing.T) {
-	payload := []byte(b13Payload)
-	if _, tr := verifyStored(b13Header, b13Subject, payload); tr != TrustVerified {
-		t.Fatalf("vector: %s", tr)
-	}
-	if h, _ := verifyStored(b13Header, b13Subject, payload); h.User != b13User || h.Name != "claude-code" {
-		t.Fatalf("parsed header %+v", h)
-	}
-	flipped := []byte(b13Payload)
-	flipped[3] ^= 1
-	if _, tr := verifyStored(b13Header, b13Subject, flipped); tr != TrustForged {
-		t.Fatalf("flipped payload: %s", tr)
-	}
-	if _, tr := verifyStored(b13Header, "agents.prompt.demo-agent.alice.other", payload); tr != TrustForged {
-		t.Fatalf("other subject: %s", tr)
-	}
-	claimed := `{"v":1,"account":"` + b13Account + `","user":"` + b13User + `","name":"x"}`
-	if _, tr := verifyStored(claimed, b13Subject, payload); tr != TrustClaimed {
-		t.Fatalf("no sig: %s", tr)
-	}
-	if _, tr := verifyStored("", b13Subject, payload); tr != TrustAbsent {
-		t.Fatalf("empty: %s", tr)
-	}
-	malformed := []string{
-		strings.Replace(b13Header, `"v":1`, `"v":"1"`, 1),
-		`not json`,
-		`{"v":1,"user":"` + b13User + `"}`,
-		`{"v":1,"account":"` + b13Account + `","user":"` + b13User + `","sig":"abc"}`,
-		`{"v":1,"account":"` + b13Account + `","user":"Unotakey"}`,
-		strings.Replace(b13Header, b13Nonce, "bad nonce!", 1),
-	}
-	for _, m := range malformed {
-		if _, tr := verifyStored(m, b13Subject, payload); tr != TrustMalformed {
-			t.Errorf("%s: %s, want malformed", m, tr)
-		}
-	}
-	unknownV := strings.Replace(b13Header, `"v":1`, `"v":2`, 1)
-	if _, tr := verifyStored(unknownV, b13Subject, payload); tr != TrustAbsent {
-		t.Fatalf("v=2: %s", tr)
-	}
-}
-
-func TestVerifyLiveReplayAndSkew(t *testing.T) {
-	payload := []byte(b13Payload)
-	seen := NewNonceSet(time.Minute)
-	if _, tr := VerifyLive(b13Header, b13Subject, payload, b13Time().Add(5*time.Second), seen); tr != TrustVerified {
-		t.Fatalf("first: %s", tr)
-	}
-	if _, tr := VerifyLive(b13Header, b13Subject, payload, b13Time().Add(6*time.Second), seen); tr != TrustForged {
-		t.Fatalf("replay: %s", tr)
-	}
-	if _, tr := VerifyLive(b13Header, b13Subject, payload, b13Time().Add(31*time.Second), NewNonceSet(time.Minute)); tr != TrustForged {
-		t.Fatalf("skew: %s", tr)
-	}
-}
-
 func TestSignVerifyRoundTripFreshKey(t *testing.T) {
 	kp, _ := nkeys.CreateUser()
 	seed, _ := kp.Seed()
@@ -106,7 +50,7 @@ func TestSignVerifyRoundTripFreshKey(t *testing.T) {
 	if h.Nonce == "" || len(h.Nonce) > 64 {
 		t.Fatalf("generated nonce %q", h.Nonce)
 	}
-	if _, tr := verifyStored(h.Encode(), "agents.mail.o.g.a", []byte("hi")); tr != TrustVerified {
+	if tr := sdkStored(t, h.Encode(), "agents.mail.o.g.a", []byte("hi")); tr != TrustVerified {
 		t.Fatalf("round trip: %s", tr)
 	}
 }

@@ -311,6 +311,7 @@ func keyOfFixture(t *testing.T, f *fixture) sumsKey {
 
 func TestAssets_signatureRefusals(t *testing.T) {
 	t.Run("an attached signature that does not verify is refused, not replaced", func(t *testing.T) {
+		t.Parallel()
 		f := signedFixture(t, nil)
 		k := keyOfFixture(t, f)
 		f.attachSig(t, mustSign(t, k, "some other bytes\n"), true)
@@ -370,6 +371,7 @@ func TestAssets_signatureRefusals(t *testing.T) {
 		}
 	})
 	t.Run("the signers file missing at X is refused", func(t *testing.T) {
+		t.Parallel()
 		f := newFixture(t)
 		setAssets(t, f, nil)
 		gitT(t, f.repo, "rm", "-q", signersPath)
@@ -384,6 +386,7 @@ func TestAssets_signatureRefusals(t *testing.T) {
 		}
 	})
 	t.Run("a sums file that differs from our builds is never signed", func(t *testing.T) {
+		t.Parallel()
 		f := signedFixture(t, nil)
 		f.o.build = func(ctx context.Context, src, out, goos, goarch, version, commit string) (string, error) {
 			return strings.Repeat("9", 64), nil // our rebuild gives other digests than the attached ones
@@ -661,6 +664,7 @@ func (f *fixture) noAttestation(t *testing.T, name string) {
 // Not parallel: --assets on a published release swaps internal/release's package variables (release.AsReleased).
 func TestAssets_verifiesAttestationOfEveryBinary(t *testing.T) {
 	t.Run("all nine binaries and the three scripts verify", func(t *testing.T) {
+		t.Parallel()
 		f := signedFixture(t, nil)
 		if err := checkAssets(context.Background(), f.o); err != nil {
 			t.Fatalf("a correct draft was refused: %v", err)
@@ -692,6 +696,7 @@ func TestAssets_verifiesAttestationOfEveryBinary(t *testing.T) {
 		}
 	})
 	t.Run("a mashctl binary without an attestation is refused naming it", func(t *testing.T) {
+		t.Parallel()
 		f := signedDraft(t)
 		f.noAttestation(t, "mashctl-linux-arm64")
 		err := f.publish()
@@ -703,6 +708,7 @@ func TestAssets_verifiesAttestationOfEveryBinary(t *testing.T) {
 		}
 	})
 	t.Run("one missing is refused naming it, and publishing does not happen", func(t *testing.T) {
+		t.Parallel()
 		f := signedDraft(t)
 		f.noAttestation(t, "mash-darwin-arm64")
 		err := f.publish()
@@ -723,6 +729,7 @@ func TestAssets_verifiesAttestationOfEveryBinary(t *testing.T) {
 		}
 	})
 	t.Run("not run when an earlier check refused", func(t *testing.T) {
+		t.Parallel()
 		f := signedFixture(t, func(h map[string]string) { h["mash-linux-amd64"] = "sha256:" + strings.Repeat("0", 64) })
 		if err := checkAssets(context.Background(), f.o); err == nil {
 			t.Fatal("a wrong binary passed")
@@ -1069,24 +1076,6 @@ func TestAssets_neverSignsWhatVerificationRejected(t *testing.T) {
 			f.replaceCIAsset(t, "mash.intoto.jsonl", "not a bundle")
 		},
 	}
-	for name, setup := range cases {
-		t.Run(name, func(t *testing.T) {
-			f := signedFixture(t, nil)
-			stubSigning := filepath.Join(t.TempDir(), "signing-stub-invoked")
-			t.Setenv("RELEASE_SIGNING_KEY", stubSigning) // a key path that is only ever read when signing is attempted
-			setup(t, f)
-			err := checkAssets(context.Background(), f.o)
-			if err == nil || exitCode(err) != 3 {
-				t.Fatalf("err = %v (exit %d), want a refusal", err, exitCode(err))
-			}
-			if strings.Contains(err.Error(), "signing") || strings.Contains(err.Error(), stubSigning) {
-				t.Errorf("signing was attempted: %v", err)
-			}
-			if f.uploaded() != "" || strings.Contains(f.ghLog(), "release upload") {
-				t.Errorf("a signature was uploaded over a rejected draft:\n%s", f.ghLog())
-			}
-		})
-	}
 	t.Run("the happy path still signs", func(t *testing.T) {
 		f := signedFixture(t, nil)
 		if err := checkAssets(context.Background(), f.o); err != nil {
@@ -1105,6 +1094,26 @@ func TestAssets_neverSignsWhatVerificationRejected(t *testing.T) {
 			t.Fatalf("err = %v (exit %d)", err, exitCode(err))
 		}
 	})
+	// Last, and set here: the two above sign with the real key, and a parallel subtest cannot set a variable.
+	stubSigning := filepath.Join(t.TempDir(), "signing-stub-invoked")
+	t.Setenv("RELEASE_SIGNING_KEY", stubSigning) // a key path that is only ever read when signing is attempted
+	for name, setup := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := signedFixture(t, nil)
+			setup(t, f)
+			err := checkAssets(context.Background(), f.o)
+			if err == nil || exitCode(err) != 3 {
+				t.Fatalf("err = %v (exit %d), want a refusal", err, exitCode(err))
+			}
+			if strings.Contains(err.Error(), "signing") || strings.Contains(err.Error(), stubSigning) {
+				t.Errorf("signing was attempted: %v", err)
+			}
+			if f.uploaded() != "" || strings.Contains(f.ghLog(), "release upload") {
+				t.Errorf("a signature was uploaded over a rejected draft:\n%s", f.ghLog())
+			}
+		})
+	}
 }
 
 // listLatest fakes `gh release list` after publishing: v0.1.0 is listed and marked Latest.

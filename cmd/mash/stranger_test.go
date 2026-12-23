@@ -136,6 +136,7 @@ func TestStrangerWrappedServeOwnsItsSpool(t *testing.T) {
 
 // S4: hooks disabled; the fake claude never runs one. Needs gate 3 (#200), the degradation to "hooks do not run".
 func TestStrangerHooksDisabled(t *testing.T) {
+	t.Parallel()
 	skipOnWindows(t)
 	w := newWorld(t, "a", "b")
 	env := strangerEnv(w, map[string]string{"MASH_SPOOL_FROM_START": "1"}) // the detector only runs on a session spooled from the start
@@ -166,6 +167,7 @@ func TestStrangerHooksDisabled(t *testing.T) {
 // The who tool inside serve asks who is online when called (ADR 0066): the serving endpoint answers, the one that is
 // not running does not, and nothing listens to heartbeats for it.
 func TestServeWhoToolAsksNow(t *testing.T) {
+	t.Parallel()
 	skipOnWindows(t)
 	w := newWorld(t, "a", "b")
 	c := startFakeClaude(t, strangerEnv(w, nil), true)

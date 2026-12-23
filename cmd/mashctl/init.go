@@ -449,7 +449,7 @@ func doInit(setupPath string, dry, jsonOut, detail bool, env func(string) string
 	defer nc.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), applyDeadline)
 	defer cancel()
-	res := apply.NATS{Conn: nc}
+	res := apply.NATS{Conn: nc, ReadWait: readWait}
 	set, err := res.Servers(ctx)
 	if err != nil {
 		return cliframe.Failf("ping the servers: %v (nothing was changed)", config.Clean(err.Error()))

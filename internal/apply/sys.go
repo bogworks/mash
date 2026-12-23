@@ -69,6 +69,21 @@ type NATS struct {
 	// AckWait overrides how long a known server has to acknowledge a push; 0 means ackWait. Tests on a loaded runner
 	// raise it; production leaves it zero.
 	AckWait time.Duration
+	// ReadWait ends the two full-window collections (AppliedAll, and LookupAll with LookupFullWindow) once at least one
+	// reply has arrived and ReadWait has passed since the request; with no reply yet they wait to the end of the window.
+	// 0 means the whole window. Tests with one local server set it; production leaves it zero.
+	ReadWait time.Duration
+}
+
+// readEnd is when a full-window collection that started at start and ends at end stops waiting, given whether a reply
+// has arrived (see NATS.ReadWait).
+func (n NATS) readEnd(start, end time.Time, replied bool) time.Time {
+	if n.ReadWait > 0 && replied {
+		if early := start.Add(n.ReadWait); early.Before(end) {
+			return early
+		}
+	}
+	return end
 }
 
 // Lookup asks the resolver for the account's JWT; an empty answer is "none".
@@ -131,9 +146,10 @@ func (n NATS) LookupAll(ctx context.Context, account string, expect int) ([]stri
 	}
 	var out []string
 	if expect < 0 {
-		end := time.Now().Add(lookupFullWindow)
+		start := time.Now()
+		end := start.Add(lookupFullWindow)
 		for ctx.Err() == nil {
-			left := time.Until(end)
+			left := time.Until(n.readEnd(start, end, len(out) > 0))
 			if left <= 0 {
 				break
 			}
@@ -219,11 +235,12 @@ func (n NATS) AppliedAll(ctx context.Context, account string) (map[string]Applie
 	if err := n.Conn.Flush(); err != nil {
 		return nil, err
 	}
-	deadline := time.Now().Add(appliedWindow)
+	start := time.Now()
+	deadline := start.Add(appliedWindow)
 	out := map[string]Applied{}
 	replies := 0
 	for ctx.Err() == nil {
-		wait := time.Until(deadline)
+		wait := time.Until(n.readEnd(start, deadline, len(out) > 0))
 		if wait <= 0 {
 			break
 		}

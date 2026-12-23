@@ -1,0 +1,50 @@
+name: queue-draft-runs
+# When Mergify closes a merge-queue draft, its unfinished runs are cancelled (ADR 0277): nothing reads them any more, and until they
+# end they hold runners that the next draft waits for. A merged draft's required checks have finished by then, a cancelled run keeps
+# the results of its finished jobs, and the push to main runs lint.yml, security.yml and policy-tests.yml itself.
+# The guard is the one of the mash-queue labels (ADR 0222): a pull request author controls the branch name, so the name alone is not
+# enough. On every other closed pull request the job is skipped and takes no runner.
+on:
+  pull_request:
+    types: [closed]
+permissions:
+  actions: write
+jobs:
+  queue-draft-runs:
+    if: ${{ startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'mergify[bot]' }}
+    runs-on: [self-hosted, rh-gate]
+    timeout-minutes: 5
+    steps:
+      - name: Cancel the closed draft's unfinished runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ github.head_ref }}
+          SELF: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          # Every status but completed is unfinished: queued, in_progress, waiting, pending, requested. The API's branch filter also
+          # lists a fork's runs on a branch of the same name, so the head repository is compared too.
+          ids="$(gh api --paginate -X GET "repos/$REPO/actions/runs" -f "branch=$BRANCH" -f per_page=100 --jq '.workflow_runs[] | select(.status != "completed" and .head_branch == env.BRANCH and .head_repository.full_name == env.REPO and (.id | tostring) != env.SELF) | .id')"
+          failed=0
+          for id in $ids; do
+            if err="$(gh api -X POST "repos/$REPO/actions/runs/$id/cancel" 2>&1)"; then
+              echo "run $id: cancelled"
+              continue
+            fi
+            # A run that is just ending refuses the cancel with a 409 before its status says completed: after a 409 the status is
+            # read every 5 seconds for about 30 seconds, after any other failure once.
+            reads=1
+            case "$err" in *"(HTTP 409)"*) reads=7 ;; esac
+            until [ "$(gh api "repos/$REPO/actions/runs/$id" --jq .status)" = completed ]; do
+              reads=$((reads - 1))
+              if [ "$reads" = 0 ]; then
+                echo "run $id: not cancelled: $err" >&2
+                failed=1
+                continue 2
+              fi
+              sleep 5
+            done
+            echo "run $id: ended by itself"
+          done
+          exit "$failed"

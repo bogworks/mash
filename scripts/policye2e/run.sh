@@ -6,15 +6,16 @@
 #   run.sh build BINDIR   build mash, mashctl, mashctl-policy (mashctl built with -tags policy, turned on by
 #                         MASH_FEATURES=policy), policymigrate, nats-server, nats and the test binary into BINDIR
 #                         (needs go and network access; do this on a build host, then copy BINDIR to mash-a)
-#   run.sh run            run the tests with the binaries in $E2E_BIN and write the receipt: the eight of the addendum, and
+#   run.sh run            copy the binaries in $E2E_BIN into a new folder in $E2E_WORK, run the tests with those copies and
+#                         write the receipt, which names their digests: the eight of the addendum, and
 #                         the extra TestExtraApplyKilledMidRun, TestE2EApplyStaleListing and TestE2ECreateUnderPolicy (create under a policy, AT-003;
 #                         E2E_CREATE_450=1 also grows the account to 450 endpoints)
 #   run.sh all            build into $E2E_BIN, then run (one host, for container runs)
 #
-# Settings (environment; every one has a default):
+# Settings (environment; every one has a default; a relative path is taken from the folder run.sh is started in):
 #   E2E_BIN            directory with the binaries (default $E2E_WORK/bin)
 #   E2E_WORK           where each deployment keeps its files (default $HOME/policye2e-STAMP; new directories only)
-#   E2E_RECEIPT        the receipt file (default $E2E_WORK/receipt.md)
+#   E2E_RECEIPT        the receipt file (default $E2E_WORK/receipt.md); emptied only when the tests are about to start
 #   E2E_ENDPOINT_SSH   user@host of the endpoint host (mash-b, e.g. randyb@10.77.0.2); empty runs the endpoints on this
 #                      host, which is the one-host mode used in containers
 #   E2E_ENDPOINT_PATH  PATH for commands on the endpoint host (default /usr/local/bin:/usr/bin:/bin)
@@ -23,12 +24,13 @@
 #   E2E_SETUP_SCRIPT   scripts/mash-local-nats-setup.sh (default: the one next to this tree)
 #   E2E_GO_BIN         a directory holding go, put on PATH when go is not already there (default /usr/local/go/bin);
 #                      build, all, and run without a prebuilt $E2E_BIN/policye2e.test need go, else run.sh exits 2
-#   E2E_OLD_BIN        the directory holding the released v0.6.4 mash and mashctl; the AT-008 upgrade test
+#   E2E_OLD_BIN        the directory holding the released v0.6.4 mash and mashctl, of which the run makes its own copies;
+#                      nothing else in it is used; the AT-008 upgrade test
 #                      (TestE2EUpgradeFromRelease) FAILS a full run (E2E_RUN empty
 #                      or selecting it) when it is empty, and skips only when E2E_RUN selects other tests
 #   E2E_OLD_VERSION    the version the released build reports in `mash version` (default v0.6.4); the old build must
 #                      report it and the build under test must not
-#   E2E_RUN            a go test -run pattern, to run some tests only (default: all)
+#   E2E_RUN            a go test -run pattern, to run some tests only (default: all); one with both '|' and '/' is refused
 #   E2E_COMMIT         the commit under test (default: git rev-parse HEAD of this tree)
 #
 # On the VMs (the Debian nats-server.service on 4222 is left alone; the setup script picks a free port):
@@ -40,8 +42,20 @@
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 SRC=$(cd "$HERE/../.." && pwd)
-if ! command -v go >/dev/null 2>&1; then export PATH=${E2E_GO_BIN:-/usr/local/go/bin}:$PATH; fi
 MODE=${1:-}
+# build changes to $SRC, so relative paths are made absolute first; a leading ./ goes, since fresh compares two of them.
+# With E2E_ENDPOINT_SSH the endpoint directory is on another host, so it stays as given.
+for v in E2E_BIN E2E_WORK E2E_RECEIPT E2E_OLD_BIN E2E_SETUP_SCRIPT E2E_GO_BIN E2E_ENDPOINT_DIR; do
+	if [ "$v" = E2E_ENDPOINT_DIR ] && [ -n "${E2E_ENDPOINT_SSH:-}" ]; then continue; fi
+	p=${!v:-}
+	case $p in ''|/*) continue ;; esac
+	while [[ $p == ./* ]]; do
+		p=${p#./}
+		while [[ $p == /* ]]; do p=${p#/}; done
+	done
+	export "$v=$PWD${p:+/$p}" # nothing left (./): the folder itself
+done
+if ! command -v go >/dev/null 2>&1; then export PATH=${E2E_GO_BIN:-/usr/local/go/bin}:$PATH; fi
 
 # need_go: exit 2 when go is not found (the modes that build or compile need it).
 need_go() {
@@ -51,15 +65,25 @@ need_go() {
 	fi
 }
 
-# digests BINDIR TESTBIN: one "binary sha256:" line for each file the run executes (the test binary TESTBIN, the rest from
-# BINDIR), in the form scripts/releasecheck/scenarioreport reads. Prints nothing and fails unless every file can be hashed.
+# check_filter: exit 2 when E2E_RUN cannot be used, before anything is built or emptied.
+check_filter() {
+	case ${E2E_RUN:-} in
+	# E2E_RUN goes into the receipt and a result line: one line, or a value could forge a PASS: line
+	*$'\n'*|*$'\r'*) echo "run.sh: E2E_RUN must be one line" >&2; exit 2 ;;
+	# the check that a subtest ran counts the '/' of one test name, so it cannot judge a choice of several
+	*'|'*/*|*/*'|'*) echo "run.sh: E2E_RUN=$E2E_RUN has both '|' and '/': run each subtest pattern on its own" >&2; exit 2 ;;
+	esac
+}
+
+# digests BINDIR: one "binary sha256:" line for each file the run executes, all of them in BINDIR, in the form
+# scripts/releasecheck/scenarioreport reads. Prints nothing and fails unless every file can be hashed.
 digests() {
 	local n f d out=
 	for n in policye2e.test mash mashctl mashctl-policy nats-server nats policymigrate; do
 		f=$1/$n
-		if [ "$n" = policye2e.test ]; then f=$2; fi
 		# -x too: the tests find these on PATH, which would pass over a file that cannot be executed
-		if ! { [ -f "$f" ] && [ -x "$f" ] && d=$(sha256sum <"$f"); }; then
+		# shasum: for a host without GNU coreutils (macOS)
+		if ! { [ -f "$f" ] && [ -x "$f" ] && d=$(sha256sum <"$f" 2>/dev/null || shasum -a 256 <"$f"); }; then
 			echo "run.sh: no digest of $f: it must be a readable, executable file" >&2
 			return 1
 		fi
@@ -97,8 +121,7 @@ run() {
 	W=${E2E_WORK:-$HOME/policye2e-$(date +%s)}
 	fresh "$W" # a new work directory only (a prebuilt $W/bin is allowed)
 	local bin=${E2E_BIN:-$W/bin}
-	case $bin in /*) ;; *) bin=$PWD/$bin ;; esac
-	export E2E_WORK=$W E2E_BIN=$bin
+	export E2E_WORK=$W
 	export E2E_OLD_BIN=${E2E_OLD_BIN:-}
 	export E2E_RECEIPT=${E2E_RECEIPT:-$W/receipt.md}
 	export E2E_SETUP_SCRIPT=${E2E_SETUP_SCRIPT:-$SRC/scripts/mash-local-nats-setup.sh}
@@ -108,28 +131,36 @@ run() {
 	unset MASH_ENDPOINT MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION
 	# a receipt folder made here is private (0700); one that already exists keeps its mode
 	(umask 077 && mkdir -p "$(dirname "$E2E_RECEIPT")") || return
-	: >"$E2E_RECEIPT"
-	# E2E_RUN goes into the receipt and a result line: one line, or a value could forge a PASS: line
-	case ${E2E_RUN:-} in *$'\n'*|*$'\r'*) echo "run.sh: E2E_RUN must be one line" >&2; return 2 ;; esac
 	# the 450 endpoints of E2E_CREATE_450 take most of an hour more
 	local limit=40m
 	if [ "${E2E_CREATE_450:-}" = 1 ]; then limit=4h; fi
-	# a prebuilt test binary in $bin is used; else one is compiled into a new folder of this run, so that a later run never
-	# picks up a stale one. It is never run from go test's temporary folder, so its digest is of the file run.
-	local testbin=$bin/policye2e.test tdir
-	if [ ! -x "$testbin" ]; then
-		tdir=$(mktemp -d "$W/testbin.XXXXXX") && tdir=$(cd "$tdir" && pwd) || return # absolute: go test runs in $SRC
-		testbin=$tdir/policye2e.test
-		(cd "$SRC" && go test -c -tags e2e -o "$testbin" ./scripts/policye2e) || return
+	# the run hashes and executes its own copies, in a new folder, so a rebuild of $bin meanwhile changes nothing. A prebuilt
+	# test binary in $bin is used; else one is compiled into the new folder, so that a later run never picks up a stale one.
+	local copies n
+	copies=$(mktemp -d "$W/run-bin.XXXXXX") || return
+	for n in mash mashctl mashctl-policy nats-server nats policymigrate; do cp "$bin/$n" "$copies/$n" || return; done
+	if [ -x "$bin/policye2e.test" ]; then
+		cp "$bin/policye2e.test" "$copies/policye2e.test" || return
+	else
+		(cd "$SRC" && go test -c -tags e2e -o "$copies/policye2e.test" ./scripts/policye2e) || return
+	fi
+	export E2E_BIN=$copies # where the tests find them, and what they put first on PATH
+	# of the released build only these two: the upgrade test puts the folder first on PATH, where a nats-server or nats in it
+	# would hide the one the receipt names
+	if [ -n "$E2E_OLD_BIN" ]; then
+		local old
+		old=$(mktemp -d "$W/run-old-bin.XXXXXX") && cp "$E2E_OLD_BIN/mash" "$E2E_OLD_BIN/mashctl" "$old" || return
+		E2E_OLD_BIN=$old
 	fi
 	local rc sums
-	sums=$(digests "$bin" "$testbin") || return
-	printf '%s\n' "$sums" >>"$E2E_RECEIPT" || return
+	sums=$(digests "$copies") || return
+	# only now is an earlier receipt emptied: a run that cannot start leaves it as it was, or leaves none
+	printf '%s\n' "$sums" >"$E2E_RECEIPT" || return
 	# a filtered run says so in the receipt before the tests start, so that an interrupted run cannot look like a full one;
 	# the scrub gate below reads the whole receipt, this line too
 	if [ -n "${E2E_RUN:-}" ]; then printf 'PARTIAL RUN: E2E_RUN=%s, not the full suite\n' "$E2E_RUN" >>"$E2E_RECEIPT" || return; fi
 	echo >>"$E2E_RECEIPT" || return
-	"$testbin" -test.v -test.timeout "$limit" ${E2E_RUN:+-test.run "$E2E_RUN"} 2>&1 | tee "$W/test.log"
+	"$copies/policye2e.test" -test.v -test.timeout "$limit" ${E2E_RUN:+-test.run "$E2E_RUN"} 2>&1 | tee "$W/test.log"
 	rc=${PIPESTATUS[0]}
 	# the receipt must hold no seed and no JWT
 	if grep -Eq 'S[OANUCX][A-Z2-7]{20,}|eyJ[A-Za-z0-9_.=-]{20,}' "$E2E_RECEIPT"; then
@@ -164,10 +195,12 @@ run() {
 case $MODE in
 build) need_go; build "${2:?usage: run.sh build BINDIR}" ;;
 run)
+	check_filter
 	if [ ! -x "${E2E_BIN:-${E2E_WORK:-.}/bin}/policye2e.test" ]; then need_go; fi
 	run
 	;;
 all)
+	check_filter
 	W=${E2E_WORK:-$HOME/policye2e-$(date +%s)}
 	export E2E_WORK=$W E2E_BIN=${E2E_BIN:-$W/bin}
 	need_go

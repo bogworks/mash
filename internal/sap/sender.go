@@ -2,16 +2,13 @@ package sap
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/bogworks/mash/internal/natsauth"
@@ -124,12 +121,6 @@ func (h SenderHeader) Encode() string {
 	return strings.TrimSuffix(b.String(), "\n")
 }
 
-func signedInput(account, user, subject, ts, nonce string, payload []byte) []byte {
-	sum := sha256.Sum256(payload)
-	return []byte("AGENT-SENDER-V1\n" + account + "\n" + user + "\n" + subject + "\n" +
-		ts + "\n" + nonce + "\n" + hex.EncodeToString(sum[:]) + "\n")
-}
-
 func verifySig(user string, input []byte, sig string) bool {
 	raw, err := base64.RawURLEncoding.DecodeString(sig)
 	if err != nil {
@@ -142,158 +133,10 @@ func verifySig(user string, input []byte, sig string) bool {
 	return pk.Verify(input, raw) == nil
 }
 
-var (
-	nonceRE   = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
-	accNameRE = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
-)
-
-func validAccount(a string) bool {
-	if strings.HasPrefix(a, "A") && len(a) == 56 && nkeys.IsValidPublicAccountKey(a) {
-		return true
-	}
-	if a == "$G" {
-		return true
-	}
-	// The name form also matches the NKEY shape; an NKEY-shaped name that
-	// fails the CRC is not a valid account (§13.3).
-	if strings.HasPrefix(a, "A") && len(a) == 56 {
-		return false
-	}
-	return accNameRE.MatchString(a)
-}
-
-// parse classifies the header's form (§13.5.1, §13.7 steps 1-2, 4).
-// It returns TrustVerified for a well-formed signed header (still to be checked).
-func parse(hdr string) (SenderHeader, Trust) {
-	if hdr == "" {
-		return SenderHeader{}, TrustAbsent
-	}
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(hdr), &raw); err != nil {
-		return SenderHeader{}, TrustMalformed
-	}
-	vRaw, ok := raw["v"]
-	if !ok {
-		return SenderHeader{}, TrustMalformed
-	}
-	dec := json.NewDecoder(bytes.NewReader(vRaw))
-	dec.UseNumber()
-	var vAny any
-	if err := dec.Decode(&vAny); err != nil {
-		return SenderHeader{}, TrustMalformed
-	}
-	v, isNum := vAny.(json.Number)
-	if !isNum {
-		return SenderHeader{}, TrustMalformed
-	}
-	if v.String() != "1" {
-		return SenderHeader{}, TrustAbsent
-	}
-	str := func(k string) (string, bool, bool) { // value, present, ok-shape
-		r, present := raw[k]
-		if !present {
-			return "", false, true
-		}
-		var s string
-		if err := json.Unmarshal(r, &s); err != nil {
-			return "", true, false
-		}
-		return s, true, true
-	}
-	var h SenderHeader
-	h.V = 1
-	fields := []struct {
-		key string
-		dst *string
-	}{{"account", &h.Account}, {"user", &h.User}, {"name", &h.Name}, {"sub", &h.Sub},
-		{"ts", &h.TS}, {"nonce", &h.Nonce}, {"sig", &h.Sig}}
-	present := map[string]bool{}
-	for _, f := range fields {
-		s, p, ok := str(f.key)
-		if !ok {
-			return SenderHeader{}, TrustMalformed
-		}
-		*f.dst, present[f.key] = s, p
-	}
-	if !present["account"] || !present["user"] || !validAccount(h.Account) || !nkeys.IsValidPublicUserKey(h.User) {
-		return SenderHeader{}, TrustMalformed
-	}
-	if !present["sig"] {
-		return h, TrustClaimed
-	}
-	if !present["sub"] || !present["ts"] || !present["nonce"] || h.Sub == "" || !nonceRE.MatchString(h.Nonce) {
-		return SenderHeader{}, TrustMalformed
-	}
-	if _, err := time.Parse(time.RFC3339Nano, h.TS); err != nil {
-		return SenderHeader{}, TrustMalformed
-	}
-	return h, TrustVerified
-}
-
-// verifyStored classifies a stored message (§13.8): signature and sub only. VerifyLive is its one caller.
-func verifyStored(hdr, arrivalSubject string, payload []byte) (SenderHeader, Trust) {
-	h, tr := parse(hdr)
-	if tr != TrustVerified {
-		return h, tr
-	}
-	if h.Sub != arrivalSubject ||
-		!verifySig(h.User, signedInput(h.Account, h.User, h.Sub, h.TS, h.Nonce, payload), h.Sig) {
-		return h, TrustForged
-	}
-	return h, TrustVerified
-}
+var nonceRE = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
 // LiveSkew is the §13.7 replay window.
 const LiveSkew = 30 * time.Second
-
-// VerifyLive classifies a live request (§13.7): signature, sub, ts window, nonce.
-func VerifyLive(hdr, arrivalSubject string, payload []byte, now time.Time, seen NonceSet) (SenderHeader, Trust) {
-	h, tr := verifyStored(hdr, arrivalSubject, payload)
-	if tr != TrustVerified {
-		return h, tr
-	}
-	ts, _ := time.Parse(time.RFC3339Nano, h.TS)
-	if d := now.Sub(ts); d > LiveSkew || d < -LiveSkew {
-		return h, TrustForged
-	}
-	if seen.Seen(h.User, h.Nonce, now) {
-		return h, TrustForged
-	}
-	return h, TrustVerified
-}
-
-// NonceSet remembers (user, nonce) pairs for a window.
-type NonceSet interface {
-	// Seen records the pair and reports whether it was already present.
-	Seen(user, nonce string, now time.Time) bool
-}
-
-type nonceSet struct {
-	mu     sync.Mutex
-	window time.Duration
-	at     map[string]time.Time
-}
-
-// NewNonceSet returns an in-memory NonceSet that forgets pairs after window.
-func NewNonceSet(window time.Duration) NonceSet {
-	return &nonceSet{window: window, at: map[string]time.Time{}}
-}
-
-func (s *nonceSet) Seen(user, nonce string, now time.Time) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for k, t := range s.at {
-		if now.Sub(t) > s.window {
-			delete(s.at, k)
-		}
-	}
-	k := user + "\x00" + nonce
-	if _, ok := s.at[k]; ok {
-		return true
-	}
-	s.at[k] = now
-	return false
-}
 
 // instanceInput is what a sender signs to bind its instance id to one message:
 // the message's own signed fields, so the binding cannot move to another one.

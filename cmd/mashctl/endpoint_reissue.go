@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -16,6 +18,7 @@ import (
 	"github.com/nats-io/nkeys"
 
 	"github.com/bogworks/mash/internal/admin"
+	"github.com/bogworks/mash/internal/apply"
 	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/ctl"
@@ -147,13 +150,15 @@ func epReissue(in *epInput, env func(string) string, lookup config.Lookup, stder
 	defer closeAdmin()
 
 	proof := &revokeProof{}
-	restored := new(bool)
-	run := epRun{proof: proof, restored: restored, ctx: ctx, adm: adm, cfg: cfg, env: env, servers: servers, keys: keys, acct: acct, stderr: stderr,
+	restored, cancelled := new(bool), new(int)
+	limit := &stepLimit{cfg: cfg, cur: ctx}
+	defer limit.close()
+	run := epRun{limit: limit, proof: proof, restored: restored, cancelled: cancelled, ctx: ctx, adm: adm, cfg: cfg, env: env, servers: servers, keys: keys, acct: acct, stderr: stderr,
 		base: t.base, join: t.join, again: t.again}
 	failed := func(f *epFail) (epTarget, epResult, error) {
 		e := f.err(addr)
-		if f.again && f.hint == "" {
-			e = e.WithHint(t.again)
+		if hint, slow := run.limit.hint(t.again); slow && !f.refused || f.again && f.hint == "" {
+			e = e.WithHint(hint)
 		}
 		return t, epResult{}, e
 	}
@@ -166,7 +171,8 @@ func epReissue(in *epInput, env func(string) string, lookup config.Lookup, stder
 	if !t.makeKey {
 		// The supplied key is never signed (or re-signed, in the resume and restore cases of epKeyUnchanged, where it
 		// is the directory's current key) while the account JWT revokes it. A refusal here leaves any marker as it is.
-		after, f := epKeyRevokedFail(ctx, adm, cfg, env, servers, addr, pub)
+		rev, rerr := run.readToSign(addr, pub)
+		after, f := epKeyRevokedFail(ctx, adm, addr, pub, rev, rerr)
 		if f != nil {
 			return failed(f)
 		}
@@ -207,7 +213,7 @@ func epReissue(in *epInput, env func(string) string, lookup config.Lookup, stder
 		return failed(f)
 	}
 	// The old key is cancelled, by this run or by the run it finishes, except where run.restored says none was.
-	return t, epResult{userPub: userPub, acked: acked, proof: *proof, rotated: !*restored}, nil
+	return t, epResult{userPub: userPub, acked: acked, proof: *proof, rotated: !*restored, cancelledAgain: *cancelled}, nil
 }
 
 // epMarker is what the rotation marker <out>.pending holds: the public key being rotated to and the address, and for
@@ -352,6 +358,39 @@ type epRun struct {
 	again    string       // the command that finishes a run that did part of its work
 	proof    *revokeProof // set by the revoke hook: the servers the revocation was proved on
 	restored *bool        // set when no key is cancelled: the supplied key was already the endpoint's, or a create was stopped
+
+	cancelled *int // set by the revoke hook: the earlier keys that were cancelled again
+
+	limit *stepLimit // the time of each step
+
+	listed  bool                                // list ran
+	earlier map[string]time.Time                // the earlier keys of the address (earlierKeys)
+	damaged []error                             // the entries of the issue record that could not be used
+	listErr error                               // why the earlier keys could not be listed
+	read    map[string]apply.KeyRevocationTimes // what readToSign read, by key
+}
+
+// epEarlierKeys lists the earlier keys for a reissue (earlierKeys); a test replaces it.
+var epEarlierKeys = earlierKeys
+
+// list lists the earlier keys of addr, once in a run.
+func (r *epRun) list(addr sap.Address) {
+	r.listed = true
+	r.earlier, r.damaged, r.listErr = epEarlierKeys(r.ctx, r.adm, addr, nil)
+}
+
+// readToSign reads how the account JWT revokes pub, the key to be signed. The same read asks about the earlier keys of
+// addr and keeps the answers on the run, so that a reissue reads once. When the earlier keys cannot be listed, pub is
+// read alone: reissue then says that they were not checked, and cancels none of them.
+func (r *epRun) readToSign(addr sap.Address, pub string) (apply.KeyRevocationTimes, error) {
+	r.list(addr)
+	earlier := slices.DeleteFunc(slices.Sorted(maps.Keys(r.earlier)), func(k string) bool { return k == pub })
+	read, err := signingRevokedAt(r.ctx, r.cfg, r.env, r.servers, pub, earlier)
+	if err != nil {
+		return apply.KeyRevocationTimes{}, err
+	}
+	r.read = read
+	return read[pub], nil
 }
 
 // epKeyLockWait is how long a reissue waits for the key directory lock before it starts, as a revocation waits.
@@ -365,6 +404,11 @@ func epApplyRunning() *epFail {
 
 // epBeforeRevokeCheck is a test seam called inside the revoke hook, under the name's lock, before its future-issued check.
 var epBeforeRevokeCheck func()
+
+// epWithout is keys without any of drop.
+func epWithout(keys []string, drop ...string) []string {
+	return slices.DeleteFunc(slices.Clone(keys), func(k string) bool { return slices.Contains(drop, k) })
+}
 
 // epFutureIssuedError is the revoke hook's refusal of a key whose issue history is dated after the revocation time.
 type epFutureIssuedError struct{ err error }
@@ -428,7 +472,8 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		stagedPub := epStagedPub(pending)
 		if stagedPub != "" {
 			// A staged key that the account JWT has revoked can never be used: refuse before anything changes.
-			revoked, after, unsure, rerr := epRevokedFor(r.ctx, r.adm, r.cfg, r.env, r.servers, addr, stagedPub)
+			rev, err := r.readToSign(addr, stagedPub)
+			revoked, after, unsure, rerr := epRevokedBy(r.ctx, r.adm, addr, stagedPub, rev, err)
 			if rerr != nil {
 				return "", 0, &epFail{code: "revocation_unknown", detail: fmt.Sprintf("cannot tell whether the staged key %s is revoked: %v; nothing was changed", pending, rerr)}
 			}
@@ -459,13 +504,13 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		rotating = !staged
 		if staged {
 			// An earlier run moved the directory to the staged key. A reissue cancelled the old key first; a stopped
-			// create leaves the same files and cancelled nothing. The key's issue record tells them apart, and is read
-			// here because this run records the key again, as a rotation.
-			rec, found, err := r.adm.IssuedByKey(r.ctx, stagedPub)
+			// create leaves the same files and cancelled nothing. The key's first issue record tells them apart: a later
+			// run of either kind, or a renewal, records the same key again.
+			rec, found, err := r.adm.FirstIssuedByKey(r.ctx, stagedPub)
 			if err != nil {
 				return "", 0, &epFail{code: "server", detail: admin.RewordUnavailable(err.Error())}
 			}
-			*r.restored = !found || rec.EffectivePurpose() != store.PurposeRotation
+			*r.restored = !found || rec.Purpose != store.PurposeRotation
 		}
 	} else {
 		// A run that held the lock before this one may have written the file: check again under the lock, before the
@@ -490,6 +535,37 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		// The old key's issue record must not be dated after the revocation time, or the revocation would not cover
 		// that credential. Refused here, nothing has been changed.
 		if err := ctl.CheckNotFutureIssued(r.ctx, r.adm, []ctl.RevokeTarget{{Name: addr.String(), Key: old}}, revokeAt, r.stderr); err != nil {
+			return "", 0, &epFail{refused: true, code: "future_issued", detail: err.Error()}
+		}
+	}
+	// Another change to the account may have undone the cancellation of an earlier key of this address: those are
+	// cancelled with the old one, or by themselves when there is no old one to cancel (an earlier run did that). They are
+	// listed and read once in a run, before the name lock is taken, because a read takes seconds and the lock is short:
+	// by readToSign when it ran, else here. One list is enough. A key that another command replaces after it was
+	// cancelled by that command, and the key to cancel now is read under the name lock. A record that cannot be read (of
+	// any endpoint) must not block a reissue. A future-dated one of these keys is refused here, before anything is
+	// written; revoke checks again.
+	var lost []string
+	if !r.listed {
+		r.list(addr)
+	}
+	if err := r.listErr; err != nil {
+		fmt.Fprintf(r.stderr, "warning: earlier keys of %s were not checked: %s\n", addr, config.Clean(plainMsg(err.Error())))
+	} else {
+		keys := maps.Clone(r.earlier)
+		for _, k := range []string{old, pub, epStagedPub(pending)} {
+			delete(keys, k)
+		}
+		warnDamaged(r.stderr, addr, r.damaged)
+		var err error
+		if lost, err = stillAccepted(r.ctx, r.cfg, r.env, r.servers, keys, r.read); err != nil {
+			return "", 0, &epFail{code: "server", detail: admin.RewordUnavailable(err.Error()) + "; nothing was changed", again: true}
+		}
+		targets := make([]ctl.RevokeTarget, len(lost))
+		for i, k := range lost {
+			targets[i] = ctl.RevokeTarget{Name: addr.String(), Key: k}
+		}
+		if err := ctl.CheckNotFutureIssued(r.ctx, r.adm, targets, revokeAt, r.stderr); err != nil {
 			return "", 0, &epFail{refused: true, code: "future_issued", detail: err.Error()}
 		}
 	}
@@ -530,6 +606,8 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 	}
 	// gen is 0 here. Under the policy lock, as a create with no policy issues, so that the first apply neither commits
 	// during the issue nor pushes without it (#2530).
+	// What was read so far takes seconds, more on a slow link: from here each step has the whole time.
+	r.ctx = r.limit.next()
 	release, herr := policyHoldNone(r.ctx, r.cfg, r.env, r.adm)
 	if herr != nil {
 		if madePending {
@@ -564,28 +642,69 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		}
 	}
 	acked := 0
+	// revoke cancels users in one call, under the name's lock; again are those of them that are earlier keys. The check
+	// is for exactly the keys about to be revoked: another reissue may have changed the key since the early look, so
+	// this is the check that counts. A refusal revokes nothing.
+	revoke := func(ctx context.Context, users, again []string) error {
+		targets := make([]ctl.RevokeTarget, len(users))
+		for i, k := range users {
+			targets[i] = ctl.RevokeTarget{Name: addr.String(), Key: k}
+		}
+		if err := ctl.CheckNotFutureIssued(ctx, r.adm, targets, revokeAt, r.stderr); err != nil {
+			return &epFutureIssuedError{err}
+		}
+		var out proofBuffer
+		n, err := revokeUsers(ctx, r.cfg, r.env, r.servers, users, &out, func() time.Time { return revokeAt })
+		printWarnings(out.String(), r.stderr)
+		acked = n
+		*r.proof = out.proof
+		if err != nil {
+			return err
+		}
+		for _, k := range again { // enroll records the current key itself
+			ctl.MarkRevoked(ctx, r.adm, k, revokeAt, r.stderr)
+		}
+		*r.cancelled = len(again)
+		return nil
+	}
+	if !rotating && len(lost) > 0 {
+		// The key in the directory is the one to sign, so enroll.Reissue revokes nothing: the lost ones are cancelled here.
+		r.ctx = r.limit.next()
+		err := r.adm.WithNameLock(r.ctx, addr, func(ctx context.Context, _ admin.NameLock) error {
+			cur, _, err := r.adm.UserOf(ctx, addr) // another run may have changed it since the earlier keys were read
+			if err != nil {
+				return err
+			}
+			users := epWithout(lost, cur, pub, epStagedPub(pending))
+			if len(users) == 0 {
+				return nil
+			}
+			return revoke(ctx, users, users)
+		})
+		var fi *epFutureIssuedError
+		if (errors.As(err, &fi) || errors.Is(err, ctlkeys.ErrApplyRunning)) && !makeKey && !resume {
+			os.Remove(marker)
+		}
+		switch {
+		case errors.As(err, &fi):
+			return "", 0, &epFail{refused: true, code: "future_issued", detail: fi.err.Error()}
+		case errors.Is(err, ctlkeys.ErrApplyRunning):
+			return "", 0, epApplyRunning()
+		case err != nil:
+			return "", 0, &epFail{code: "server", again: true, detail: fmt.Sprintf("%s of %s may not be cancelled: %s",
+				plural(len(lost), "an earlier key", "earlier keys"), addr, admin.RewordUnavailable(err.Error()))}
+		}
+	}
 	deps := enroll.Deps{Keys: r.keys, Admin: r.adm, Account: r.acct, IssuedAfter: cutoff, Generation: func(context.Context) (int, error) { return 0, nil }, // none in force: see policyStop
 		Revoke: func(ctx context.Context, u string) error {
 			if epBeforeRevokeCheck != nil {
 				epBeforeRevokeCheck()
 			}
-			// Under the name's lock, for exactly the key about to be revoked: another reissue may have changed the key
-			// since the early look, so this is the check that counts. A refusal revokes nothing.
-			if err := ctl.CheckNotFutureIssued(ctx, r.adm, []ctl.RevokeTarget{{Name: addr.String(), Key: u}}, revokeAt, r.stderr); err != nil {
-				return &epFutureIssuedError{err}
-			}
-			var out proofBuffer
-			n, err := revokeUsers(ctx, r.cfg, r.env, r.servers, []string{u}, &out, func() time.Time { return revokeAt })
-			// A warning from the revocation is kept; the rest of its lines are the acknowledgement counts.
-			for _, l := range strings.Split(out.String(), "\n") {
-				if strings.HasPrefix(l, "warning: ") {
-					fmt.Fprintln(r.stderr, l)
-				}
-			}
-			acked = n
-			*r.proof = out.proof
-			return err
+			// Another run may have changed the current key since the earlier keys were read.
+			again := epWithout(lost, u, pub, epStagedPub(pending))
+			return revoke(ctx, append([]string{u}, again...), again)
 		}}
+	r.ctx = r.limit.next()
 	res, err := enrollReissue(r.ctx, deps, addr, pub)
 	if err != nil {
 		var fi *epFutureIssuedError
@@ -600,6 +719,10 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		if ref, ok := epRefusalOf(err); ok {
 			if ref.Code == enroll.CodeClockBehind {
 				// The staged key may be the only copy of the live key's seed, and a resumed run needs its marker: both stay.
+				// The marker of a rotation that did not start is removed.
+				if !makeKey && !resume && rotating {
+					os.Remove(marker)
+				}
 				return "", 0, &epFail{refused: true, code: ref.Code, detail: ref.Detail, wrap: true, hint: r.again}
 			}
 			if makeKey {
@@ -661,6 +784,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		verr = epVerifyFail()
 	}
 	if verr == nil {
+		r.ctx = r.limit.next()
 		cur, _, verr = r.adm.UserOf(r.ctx, addr)
 	}
 	if verr != nil {

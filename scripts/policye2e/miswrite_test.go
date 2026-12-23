@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nkeys"
 
 	"github.com/bogworks/mash/internal/listset"
@@ -72,6 +73,8 @@ func wantRepairJSON(t *testing.T, what, out, keyFile, again string) {
 // run fails (exit 1, no "applied:" line, --json never reads "applied"), a rerun with the same key fails the same way,
 // and with the real key back a rerun repairs it and every endpoint connects after a server restart. The refusal of
 // policy apply and of endpoint create gives that repair.
+// A last run gets the wrong-key record to the server (an operator.jwt that declares both keys), which must not be
+// called applied. Repairing that case is not covered: it does not work yet (issue #2805).
 func TestE2EMisSignedWrite(t *testing.T) {
 	record(t)
 	d := newDeployment(t, "miswrite", t.Cleanup)
@@ -220,4 +223,90 @@ func TestE2EMisSignedWrite(t *testing.T) {
 	d.restartNats(ctx, t)
 	d.waitOnline(ctx, t, design, build)
 	d.expectMail(ctx, t, design, build)
+
+	// 5. past the issuer check: the wrong key again, with an operator.jwt signed by it that also declares the real
+	// operator key, so mashctl accepts both the record it fetches and the one it signs. The servers trust only the real
+	// key. Last, because the repair half is missing: the servers store the rejected record, and apply with the real key
+	// back then refuses (issue #2805).
+	if err := os.Rename(opKey, aside); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(opKey, append(seed, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stale := filepath.Join(keyDir, "operator.jwt")
+	real, err := os.ReadFile(aside)
+	if err != nil {
+		t.Fatal(err)
+	}
+	realKP, err := nkeys.ParseDecoratedNKey(real)
+	if err != nil {
+		t.Fatal(err)
+	}
+	realPub, err := realKP.PublicKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrongPub, err := op.PublicKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	oc := jwt.NewOperatorClaims(wrongPub)
+	oc.SigningKeys.Add(realPub)
+	crafted, err := oc.Encode(op)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jwtAside := stale + ".real"
+	if err := os.Rename(stale, jwtAside); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	restoreJWT := func() {
+		if _, err := os.Stat(jwtAside); err == nil {
+			_ = os.Rename(jwtAside, stale)
+		} else {
+			_ = os.Remove(stale) // there was none before the test
+		}
+	}
+	t.Cleanup(func() {
+		if tok, err := os.ReadFile(stale); err == nil && strings.TrimSpace(string(tok)) == crafted {
+			restoreJWT()
+		}
+	})
+	if err := os.WriteFile(stale, []byte(crafted+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	step(t, "operator.jwt now names both keys, so the wrong-key record passes mashctl's own issuer check")
+	pushed := d.policyCtl(ctx, nil, "apply", file1)
+	low := strings.ToLower(flat(pushed.Out))
+	if pushed.RC != 1 || appliedLine(pushed.Out) {
+		t.Errorf("push of a wrong-key record: exit %d (want 1), applied line %v; output:\n%s", pushed.RC, appliedLine(pushed.Out), pushed.Out)
+	}
+	if strings.Contains(low, "not an accepted issuer") || !strings.Contains(low, "no server applied") {
+		t.Errorf("push of a wrong-key record: want the servers' answer (\"no server applied\"), not mashctl's own refusal; output:\n%s", pushed.Out)
+	}
+	// the push reached the server: the record it stores is the one signed by the wrong key
+	if got, err := jwt.DecodeAccountClaims(accountToken()); err != nil || got.Issuer != wrongPub {
+		t.Errorf("after the rejected push: the stored account JWT is not signed by the wrong key (%v)", err)
+	}
+	d.wantShown(ctx, t, 2, 3) // generation 3 stays pending (ADR 0205)
+	// the same push again with --json: the rejection is in the answer too (AT-024)
+	j := d.policyCtl(ctx, nil, "apply", file1, "--json")
+	var answer struct {
+		Outcome string `json:"outcome"`
+		Message string `json:"message"`
+	}
+	if i := strings.Index(j.Out, "{"); i < 0 {
+		t.Errorf("push of a wrong-key record --json: no JSON object; output:\n%s", j.Out)
+	} else if err := json.NewDecoder(strings.NewReader(j.Out[i:])).Decode(&answer); err != nil {
+		t.Errorf("push of a wrong-key record --json: %v; output:\n%s", err, j.Out)
+	}
+	if j.RC != 1 || answer.Outcome == "" || answer.Outcome == "applied" || !strings.Contains(strings.ToLower(answer.Message), "no server applied") {
+		t.Errorf("push of a wrong-key record --json: exit %d, outcome %q; want exit 1, not \"applied\" and the servers' rejection; output:\n%s", j.RC, answer.Outcome, j.Out)
+	}
+	d.wantShown(ctx, t, 2, 3)
+	restoreJWT()
+	if err := os.Rename(aside, opKey); err != nil {
+		t.Fatal(err)
+	}
 }

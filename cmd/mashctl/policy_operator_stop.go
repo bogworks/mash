@@ -9,9 +9,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/bogworks/mash/internal/apply"
+	"github.com/bogworks/mash/internal/cellwidth"
 	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/ctlkeys"
@@ -57,9 +57,9 @@ func operatorKeyProbe(cfg config.Config, env func(string) string) (string, error
 // line when the line is too long, and a long tail (tail2) moves below it when the folder line is still too long.
 func foldNoOperatorHead(prefix, tail, d, tail2 string) string {
 	head := "no operator key in " + d + tail
-	if utf8.RuneCountInString(prefix+head) > cliframe.FoldWidth {
+	if cellwidth.String(prefix+head) > cliframe.FoldWidth {
 		head = "no operator key in\n  " + d + tail
-		if utf8.RuneCountInString("  "+d+tail) > cliframe.FoldWidth {
+		if cellwidth.String("  "+d+tail) > cliframe.FoldWidth {
 			head = "no operator key in\n  " + d + tail2
 		}
 	}
@@ -118,7 +118,7 @@ func operatorKeyFile(cfg config.Config, env func(string) string) string {
 // rejectedRepair is the way back, up to the command to run again.
 func rejectedRepair(keyFile string) string {
 	head := "replace the key in " + keyFile
-	if utf8.RuneCountInString("hint: "+head) > cliframe.FoldWidth {
+	if cellwidth.String("hint: "+head) > cliframe.FoldWidth {
 		head = "replace the key in\n  " + keyFile
 	}
 	return head + "\n  with the operator key, then run the same command again"
@@ -183,7 +183,7 @@ func againWord(value, placeholder string) string {
 func commandLines(units []string) string {
 	line, out := " ", ""
 	for _, u := range units {
-		if line != " " && utf8.RuneCountInString(line+" "+u+" \\") > cliframe.FoldWidth {
+		if line != " " && cellwidth.String(line+" "+u+" \\") > cliframe.FoldWidth {
 			out += line + " \\\n"
 			line = "   "
 		}

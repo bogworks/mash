@@ -682,30 +682,21 @@ func TestLiveAdmitsAndRefusesReplays(t *testing.T) {
 	if r.Outcome != NotVerified || r.Trust != sap.TrustForged || r.Status() != 401 || r.Reason() != ReasonSignedRequired || r.Class != "not verified" {
 		t.Fatalf("replay: %+v", r)
 	}
-	// The old code says the same of the same two deliveries.
-	oset := sap.NewNonceSet(60 * time.Second)
-	if _, tr := sap.VerifyLive(hdr, subj, pay, compatNow, oset); tr != sap.TrustVerified {
-		t.Fatal(tr)
-	}
-	if _, tr := sap.VerifyLive(hdr, subj, pay, compatNow, oset); tr != sap.TrustForged {
-		t.Fatal(tr)
-	}
 }
 
-// TestLiveSkew: the window is 30 s each side, inclusive, as the old code has it, and as the SDK.
+// TestLiveSkew: the window is 30 s each side, inclusive, as the SDK has it.
 func TestLiveSkew(t *testing.T) {
 	k := newCompatKit(t)
 	hdr, subj, pay := liveFixture(k, "n-skew")
 	for sec := -61; sec <= 61; sec++ {
 		now := compatNow.Add(time.Duration(sec) * time.Second)
 		r := VerifyLive([]string{hdr}, subj, pay, now, NewNonceSet(60*time.Second), nil)
-		_, old := sap.VerifyLive(hdr, subj, pay, now, sap.NewNonceSet(60*time.Second))
 		want := Outcome(NotVerified)
 		if sec >= -30 && sec <= 30 {
 			want = Admitted
 		}
-		if r.Outcome != want || (old == sap.TrustVerified) != (want == Admitted) {
-			t.Fatalf("skew %ds: adapter %s, old %s, want %s", sec, r.Outcome, old, want)
+		if r.Outcome != want {
+			t.Fatalf("skew %ds: %s, want %s", sec, r.Outcome, want)
 		}
 	}
 }
