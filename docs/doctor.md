@@ -113,8 +113,11 @@ changes an existing bucket, so recreate it with a larger cap and its markers cop
 It asks every server, through the system account (`system_creds` in `config.json`), which user public keys are
 connected in the mash account, and compares them with the issue record (the `mash-issued` bucket, which `mashctl` writes
 for every user JWT it issues). A key the record holds as revoked that is still connected means the revocation did not
-take effect (check that every server holds the account JWT with the revocation, and revoke the key again). Only public
-keys are used.
+take effect, or was lost when two administrators changed the account at the same moment. The row names the endpoint.
+Cancel the key again with the command it hints: `mashctl endpoint delete ADDRESS` for a deleted endpoint, or
+`mashctl endpoint reissue ADDRESS` for one that exists. A reissue also replaces the endpoint's current credential, so
+give the endpoint its new one. The row sees such a key only while it is connected, so a clean row does not prove that
+every cancellation holds. Only public keys are used.
 
 When `config.json` names a signing key (`signing_key_pub`), the row also fails if the key folder does not hold that key
 (`mashctl init --help` says how to restore it) or the account JWT on a server (every server's copy is checked) does not list it as a plain signing key,

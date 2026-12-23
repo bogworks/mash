@@ -371,6 +371,19 @@ func (a *Admin) IsBurned(ctx context.Context, addr sap.Address) (bool, error) {
 	return pm != nil, nil
 }
 
+// RetiredMarker returns addr's retired marker; found is false when it has none. It reads the marker without taking
+// the name's lock.
+func (a *Admin) RetiredMarker(ctx context.Context, addr sap.Address) (m store.Retired, found bool, err error) {
+	if err := addr.Validate(); err != nil {
+		return store.Retired{}, false, fmt.Errorf("mash: retired marker: %w", err)
+	}
+	pm, err := a.loadRetire(ctx, addr)
+	if err != nil || pm == nil {
+		return store.Retired{}, false, err
+	}
+	return pm.m, true, nil
+}
+
 // RetireState reports the state of addr's retired marker: "" when it has none, else "pending" or "final". It reads the
 // marker without taking the name's lock.
 func (a *Admin) RetireState(ctx context.Context, addr sap.Address) (string, error) {

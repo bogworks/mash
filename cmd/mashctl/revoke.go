@@ -156,6 +156,14 @@ var keyRevokedAt = func(ctx context.Context, cfg config.Config, env func(string)
 	})
 }
 
+// keysRevokedAt is keyRevokedAt over the full window for several keys from one read (apply.KeyRevocations). A test
+// replaces it.
+var keysRevokedAt = func(ctx context.Context, cfg config.Config, env func(string) string, servers int, pubs []string) (map[string]apply.KeyRevocationTimes, error) {
+	return readAccountOf(ctx, cfg, env, servers, func(ctx context.Context, p apply.RevokeParams) (map[string]apply.KeyRevocationTimes, error) {
+		return apply.KeyRevocations(ctx, p, pubs)
+	})
+}
+
 // readAccount opens the key store, connects with the system account credentials and runs read over every server.
 func readAccount(ctx context.Context, cfg config.Config, env func(string) string, servers int, read func(context.Context, apply.RevokeParams) (bool, error)) (bool, error) {
 	return readAccountOf(ctx, cfg, env, servers, read)

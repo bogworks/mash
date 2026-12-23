@@ -112,6 +112,31 @@ Stream: stdout. Exit code: 0.
 }
 ```
 
+### A server still accepts an earlier key
+
+Stream: stdout. Exit code: 0.
+
+```text
+Reissued credentials for acme.demo.bob
+The old credentials no longer work. Run mash join acme.demo.bob.join --replace
+  on the machine that uses acme.demo.bob and restart its sessions.
+Join file: acme.demo.bob.join
+Cancelled an earlier key of acme.demo.bob again: a server still accepted it
+```
+
+### A server still accepts an earlier key, with --json
+
+Stream: stdout. Exit code: 0.
+
+```text
+{
+  "address": "acme.demo.bob",
+  "join_file": "acme.demo.bob.join",
+  "dry_run": false,
+  "cancelled_again": 1
+}
+```
+
 ## JSON
 
 With `--json` the result is this shape. The values are an example.

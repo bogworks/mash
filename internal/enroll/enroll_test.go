@@ -764,4 +764,14 @@ func TestRecordedIssueTimeIsTheIat(t *testing.T) {
 	check("reissue with a public key", res, err)
 	res, err = enroll.Reissue(ctx, h.d, a, "")
 	check("reissue with a key made here", res, err)
+
+	h.d.Scoped = scopedKey(t)
+	kp, _ := h.d.Scoped(ctx)
+	spub, _ := kp.PublicKey()
+	_, third := newKey(t)
+	res, err = enroll.Create(ctx, h.d, enroll.Request{Addr: addr("iatscoped"), PublicKey: third})
+	check("create under a policy", res, err)
+	if uc, err := jwt.DecodeUserClaims(res.JWT); err != nil || uc.Issuer != spub {
+		t.Errorf("create under a policy: not signed with the scoped key %s (%v)", spub, err)
+	}
 }

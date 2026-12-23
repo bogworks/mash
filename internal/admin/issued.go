@@ -252,38 +252,51 @@ func isWrongLastSeq(err error) bool {
 // not exist (nothing was ever recorded). An entry that cannot be read or decoded is an error: a check must not pass
 // over a record it cannot read.
 func (a *Admin) Issued(ctx context.Context) (recs []store.Issued, present bool, err error) {
+	recs, present, damaged, err := a.IssuedReadable(ctx)
+	if err == nil && len(damaged) > 0 {
+		return nil, true, damaged[0]
+	}
+	return recs, present, err
+}
+
+// IssuedReadable is Issued for a caller that can go on without a damaged entry: recs are the entries that can be read,
+// and damaged says, in key order, which cannot be decoded or name another key. A failed read of the bucket or of an
+// entry is still an error.
+func (a *Admin) IssuedReadable(ctx context.Context) (recs []store.Issued, present bool, damaged []error, err error) {
 	kv, err := a.js.KeyValue(ctx, store.IssuedBucket)
 	if errors.Is(err, jetstream.ErrBucketNotFound) {
-		return nil, false, nil
+		return nil, false, nil, nil
 	}
 	if err != nil {
-		return nil, false, fmt.Errorf("mash: issue record bucket: %w", err)
+		return nil, false, nil, fmt.Errorf("mash: issue record bucket: %w", err)
 	}
 	keys, err := kv.Keys(ctx)
 	if errors.Is(err, jetstream.ErrNoKeysFound) {
-		return []store.Issued{}, true, nil
+		return []store.Issued{}, true, nil, nil
 	}
 	if err != nil {
-		return nil, true, fmt.Errorf("mash: issue record bucket: %w", err)
+		return nil, true, nil, fmt.Errorf("mash: issue record bucket: %w", err)
 	}
 	slices.Sort(keys)
 	recs = make([]store.Issued, 0, len(keys))
 	for _, k := range keys {
 		e, err := kv.Get(ctx, k)
 		if err != nil {
-			return nil, true, fmt.Errorf("mash: issue record %s: %w", k, err)
+			return nil, true, nil, fmt.Errorf("mash: issue record %s: %w", k, err)
 		}
 		var r store.Issued
 		if err := json.Unmarshal(e.Value(), &r); err != nil {
-			return nil, true, fmt.Errorf("mash: issue record %s: unreadable entry", k)
+			damaged = append(damaged, fmt.Errorf("mash: issue record %s: unreadable entry", k))
+			continue
 		}
 		if r.PublicKey != k {
-			return nil, true, fmt.Errorf("mash: issue record %s: the entry names another key", k)
+			damaged = append(damaged, fmt.Errorf("mash: issue record %s: the entry names another key", k))
+			continue
 		}
 		r.Purpose = r.EffectivePurpose() // a record from before the field is an ordinary issue
 		recs = append(recs, r)
 	}
-	return recs, true, nil
+	return recs, true, damaged, nil
 }
 
 // IssuedByKey returns the latest issue record of publicKey. found is false when the key is not recorded or the bucket

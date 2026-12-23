@@ -224,6 +224,8 @@ type epResult struct {
 	proof   revokeProof
 	rotated bool           // reissue: the old key was cancelled, so what held it is signed out
 	policy  *policyCreated // a create under a policy: the account write it made, and what to print about it
+
+	cancelledAgain int // reissue: the earlier keys that a server still accepted and that were cancelled again
 }
 
 // policyCreated is what a create under a policy did before the credential (endpoint_create_policy.go): the scoped key
@@ -309,6 +311,8 @@ type reissueJSON struct {
 	Address  string  `json:"address"`
 	JoinFile *string `json:"join_file"`
 	DryRun   bool    `json:"dry_run"`
+
+	CancelledAgain int `json:"cancelled_again,omitempty"`
 }
 
 // reissueDetailJSON is reissue's JSON with --detail. The proof arrays are here and only here, as in the text.
@@ -376,7 +380,7 @@ func epPrint(w io.Writer, verb string, t epTarget, res epResult, detail, jsonOut
 			}
 			writeJSON(w, cj)
 		} else {
-			r := reissueJSON{Address: name, JoinFile: join, DryRun: res.planned}
+			r := reissueJSON{Address: name, JoinFile: join, DryRun: res.planned, CancelledAgain: res.cancelledAgain}
 			if detail && !res.planned {
 				writeJSON(w, reissueDetailJSON{reissueJSON: r, ServersAcknowledged: res.acked, ProvedByApplied: res.proof.Applied, ProvedByStored: res.proof.Stored})
 			} else {
@@ -425,6 +429,13 @@ func epPrint(w io.Writer, verb string, t epTarget, res epResult, detail, jsonOut
 	}
 	if len(rows) > 0 {
 		fmt.Fprintln(w, cliframe.Block(rows...))
+	}
+	if n := res.cancelledAgain; n > 0 {
+		what, them := "an earlier key", "it"
+		if n > 1 {
+			what, them = fmt.Sprintf("%d earlier keys", n), "them"
+		}
+		fmt.Fprintln(w, cliframe.Fold(fmt.Sprintf("Cancelled %s of %s again: a server still accepted %s", what, name, them)))
 	}
 }
 
