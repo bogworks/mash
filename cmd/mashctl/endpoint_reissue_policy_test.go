@@ -60,12 +60,14 @@ func (f *fakeReissueEngine) ReissueEndpoint(ctx context.Context, addr string, ge
 
 func (f *fakeReissueEngine) Close() { f.closed++ }
 
-// fakeReissue replaces the engine of a reissue. The operator key and the revokeUsers fake come from useFakeCreate or
-// importOperator (withKey); revokeUsers is faked too, because under a policy it must not be called.
+// fakeReissue replaces the engine of a reissue; without withKey it removes the operator key newShowEnv put into the
+// store. revokeUsers is faked too: under a policy it must not be called.
 func fakeReissue(t *testing.T, s *showEnv, withKey bool) (*fakeReissueEngine, *[]revokeCall) {
 	t.Helper()
-	if withKey {
-		importOperator(t, s)
+	if !withKey {
+		if err := os.Remove(filepath.Join(s.env["MASH_KEYS_DIR"], "operator.nk")); err != nil {
+			t.Fatal(err)
+		}
 	}
 	calls := fakeRevoke(t, nil)
 	f := &fakeReissueEngine{ks: s.keys()}
@@ -163,7 +165,7 @@ func TestReissueUnderPolicyRevokesWithOneWrite(t *testing.T) {
 	s := newShowEnv(t, true)
 	s.state(3, 0, policyapply.StateApplied)
 	dir, oldPub := createUnderPolicy(t, s, "rei")
-	fake, calls := fakeReissue(t, s, false)
+	fake, calls := fakeReissue(t, s, true)
 	a := ad("rei")
 	newPub, newFile, _ := epKey(t, dir, "new")
 	newJoin := filepath.Join(dir, "new.join")
@@ -229,7 +231,7 @@ func TestReissueUnderPolicyInstallsCredsSignedByTheScopedKey(t *testing.T) {
 	}
 	creds := s.creds(a)
 	oldPub := credsClaims(t, creds).Subject
-	fake, calls := fakeReissue(t, s, false)
+	fake, calls := fakeReissue(t, s, true)
 	out, se, code := s.run("endpoint", "reissue", a.String())
 	if code != 0 || !strings.HasPrefix(out, "reissued "+a.String()+" on 2 of 2 servers; its old key no longer works\n") {
 		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, se)
@@ -259,7 +261,7 @@ func TestReissueUnderPolicyRerunOfAProvedPushSaysSo(t *testing.T) {
 	s := newShowEnv(t, true)
 	s.state(3, 0, policyapply.StateApplied)
 	dir, _ := createUnderPolicy(t, s, "again")
-	fake, _ := fakeReissue(t, s, false)
+	fake, _ := fakeReissue(t, s, true)
 	fake.done = true
 	_, newFile, _ := epKey(t, dir, "new")
 	out, se, code := s.run("endpoint", "reissue", ad("again").String(), "--out", filepath.Join(dir, "new.join"), "--public-key", newFile)
@@ -273,7 +275,7 @@ func TestReissueUnderPolicyPartialWriteKeepsTheMarkerAndTheStagedKey(t *testing.
 	s := newShowEnv(t, true)
 	s.state(3, 0, policyapply.StateApplied)
 	dir, oldPub := createUnderPolicy(t, s, "part")
-	fake, calls := fakeReissue(t, s, false)
+	fake, calls := fakeReissue(t, s, true)
 	a := ad("part")
 	fake.writeErr = &policyapply.PartialWriteError{
 		Took:    []string{"n1"},
@@ -324,7 +326,7 @@ func TestReissueUnderPolicyPartialWriteWithMadeKeyKeepsTheStagedKey(t *testing.T
 	s := newShowEnv(t, true)
 	s.state(3, 0, policyapply.StateApplied)
 	dir, oldPub := createUnderPolicy(t, s, "mk")
-	fake, _ := fakeReissue(t, s, false)
+	fake, _ := fakeReissue(t, s, true)
 	a := ad("mk")
 	fake.writeErr = &policyapply.PartialWriteError{Took: []string{"n1"}, NotTook: map[string]string{"n2": "timed out"}}
 	newJoin := filepath.Join(dir, "mk.join")
@@ -375,7 +377,7 @@ func TestReissueUnderPolicyRefusalsLeaveNothingStaged(t *testing.T) {
 				s := newShowEnv(t, true)
 				s.state(3, 0, policyapply.StateApplied)
 				dir, oldPub := createUnderPolicy(t, s, "ref")
-				fake, calls := fakeReissue(t, s, false)
+				fake, calls := fakeReissue(t, s, true)
 				c.setup(fake)
 				a := ad("ref")
 				newJoin := filepath.Join(dir, "new.join")
@@ -439,7 +441,7 @@ func TestReissueUnderPolicyWipesTheScopedKeys(t *testing.T) {
 	s := newShowEnv(t, true)
 	s.state(3, 0, policyapply.StateApplied)
 	dir, _ := createUnderPolicy(t, s, "wipe")
-	fake, _ := fakeReissue(t, s, false)
+	fake, _ := fakeReissue(t, s, true)
 	_, newFile, _ := epKey(t, dir, "new")
 	if out, se, code := s.run("endpoint", "reissue", ad("wipe").String(), "--out", filepath.Join(dir, "new.join"), "--public-key", newFile); code != 0 {
 		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, se)
@@ -466,7 +468,7 @@ func TestReissueUnderPolicyPartialWriteFoldsAt80Columns(t *testing.T) {
 	s := newShowEnv(t, true)
 	s.state(3, 0, policyapply.StateApplied)
 	dir, _ := createUnderPolicy(t, s, "wide")
-	fake, _ := fakeReissue(t, s, false)
+	fake, _ := fakeReissue(t, s, true)
 	a := ad("wide")
 	long := "tls://nats-server-with-a-very-long-host-name.east.example.internal:4222"
 	fake.writeErr = &policyapply.PartialWriteError{
@@ -504,7 +506,7 @@ func TestReissueUnderPolicyLedgerFailureKeepsWhatWasStaged(t *testing.T) {
 			s := newShowEnv(t, true)
 			s.state(3, 0, policyapply.StateApplied)
 			dir, oldPub := createUnderPolicy(t, s, "led")
-			fake, _ := fakeReissue(t, s, false)
+			fake, _ := fakeReissue(t, s, true)
 			a := ad("led")
 			fake.writeErr = &engine.LedgerUpdateError{Err: errors.New("kv down")}
 			newJoin := filepath.Join(dir, "new.join")
@@ -550,7 +552,7 @@ func TestReissueUnderPolicyWriteFailuresBeforeAndAfterThePush(t *testing.T) {
 			s := newShowEnv(t, true)
 			s.state(3, 0, policyapply.StateApplied)
 			dir, _ := createUnderPolicy(t, s, "bp")
-			fake, _ := fakeReissue(t, s, false)
+			fake, _ := fakeReissue(t, s, true)
 			fake.writeErr = c.err
 			newJoin := filepath.Join(dir, "new.join")
 			_, newFile, _ := epKey(t, dir, "new")

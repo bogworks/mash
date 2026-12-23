@@ -2,12 +2,12 @@ package policyapply
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
-
-	"github.com/nats-io/jwt/v2"
 
 	"github.com/bogworks/mash/internal/apply"
 	"github.com/bogworks/mash/internal/listset"
@@ -42,10 +42,16 @@ type WriteEndpointInput struct {
 	Limits []listset.ServerLimits
 	// Servers is the declared server count (0 none given).
 	Servers int
+	// CheckBase, if set, is called with the account record the servers agree on, the one the write is built from, before
+	// anything is pushed, on a rerun too. An error stops the write with nothing pushed.
+	CheckBase func(base string) error
 	// BeforePush, if set, is called with the signed token after the account size check and before anything is checked
 	// against the servers or pushed. An error stops the write with nothing pushed (the engine uses it to refuse a
 	// record that the ledger could not store).
 	BeforePush func(tok string) error
+	// BeforeCompare, if set, is called once the servers are known and before the compare that precedes the push (the
+	// engine checks that it still holds the ledger lock). An error stops the write with nothing pushed.
+	BeforeCompare func(ctx context.Context) error
 }
 
 // EndpointSizeError is the refusal of a signed account record over a server's limit. Nothing was pushed.
@@ -98,12 +104,18 @@ func (e *PartialWriteError) Error() string {
 // account and stores an older record is not passed over. A partial result is a *PartialWriteError.
 func WriteEndpoint(ctx context.Context, in WriteEndpointInput) (EndpointWritten, error) {
 	tok, done, err := in.Issuer.AddEndpoint(ctx, in.Endpoint)
+	// Checked also when AddEndpoint refused the record it read, so that the refusal names what differs.
+	if base := in.Issuer.SignedFrom(); in.CheckBase != nil && (err == nil || base != "") {
+		if cerr := in.CheckBase(base); cerr != nil {
+			return EndpointWritten{}, cerr
+		}
+	}
 	if err != nil {
 		return EndpointWritten{}, err
 	}
 	return writeAccount(ctx, writeAccountInput{
 		Cluster: in.Cluster, Issuer: in.Issuer, Subject: in.Endpoint.Sender, Owner: in.Owner, Account: in.Account,
-		Trust: in.Trust, Limits: in.Limits, Servers: in.Servers, BeforePush: in.BeforePush,
+		Trust: in.Trust, Limits: in.Limits, Servers: in.Servers, BeforePush: in.BeforePush, BeforeCompare: in.BeforeCompare,
 	}, tok, done)
 }
 
@@ -132,8 +144,10 @@ type DeleteEndpointInput struct {
 	Limits []listset.ServerLimits
 	// Servers is the declared server count (0 none given).
 	Servers int
-	// BeforePush is as in WriteEndpointInput.
-	BeforePush func(tok string) error
+	// CheckBase, BeforePush and BeforeCompare are as in WriteEndpointInput.
+	CheckBase     func(base string) error
+	BeforePush    func(tok string) error
+	BeforeCompare func(ctx context.Context) error
 }
 
 // DeleteEndpoint writes the account record of an endpoint delete exactly as WriteEndpoint writes that of a create:
@@ -141,12 +155,18 @@ type DeleteEndpointInput struct {
 // rerun (the agreed record already lacks the key) pushes nothing and proves the agreed record on every server.
 func DeleteEndpoint(ctx context.Context, in DeleteEndpointInput) (EndpointWritten, error) {
 	tok, done, err := in.Issuer.RemoveEndpoint(ctx, in.Sender, in.User, in.At)
+	// Checked as in WriteEndpoint, also when RemoveEndpoint refused the record it read.
+	if base := in.Issuer.SignedFrom(); in.CheckBase != nil && (err == nil || base != "") {
+		if cerr := in.CheckBase(base); cerr != nil {
+			return EndpointWritten{}, cerr
+		}
+	}
 	if err != nil {
 		return EndpointWritten{}, err
 	}
 	return writeAccount(ctx, writeAccountInput{
 		Cluster: in.Cluster, Issuer: in.Issuer, Subject: in.Sender, Owner: in.Owner, Account: in.Account,
-		Trust: in.Trust, Limits: in.Limits, Servers: in.Servers, BeforePush: in.BeforePush,
+		Trust: in.Trust, Limits: in.Limits, Servers: in.Servers, BeforePush: in.BeforePush, BeforeCompare: in.BeforeCompare,
 	}, tok, done)
 }
 
@@ -174,8 +194,9 @@ type RevokeUserInput struct {
 	Limits []listset.ServerLimits
 	// Servers is the declared server count (0 none given).
 	Servers int
-	// BeforePush is as in WriteEndpointInput.
-	BeforePush func(tok string) error
+	// BeforePush and BeforeCompare are as in WriteEndpointInput.
+	BeforePush    func(tok string) error
+	BeforeCompare func(ctx context.Context) error
 }
 
 // RevokeEndpointUser writes the account record that revokes an endpoint's user key exactly as DeleteEndpoint writes
@@ -189,7 +210,7 @@ func RevokeEndpointUser(ctx context.Context, in RevokeUserInput) (EndpointWritte
 	}
 	return writeAccount(ctx, writeAccountInput{
 		Cluster: in.Cluster, Issuer: in.Issuer, Subject: in.Sender, Owner: in.Owner, Account: in.Account,
-		Trust: in.Trust, Limits: in.Limits, Servers: in.Servers, BeforePush: in.BeforePush,
+		Trust: in.Trust, Limits: in.Limits, Servers: in.Servers, BeforePush: in.BeforePush, BeforeCompare: in.BeforeCompare,
 	}, tok, done)
 }
 
@@ -203,6 +224,7 @@ type writeAccountInput struct {
 	Limits         []listset.ServerLimits
 	Servers        int
 	BeforePush     func(tok string) error
+	BeforeCompare  func(ctx context.Context) error
 }
 
 // writeAccount runs what follows the signing of an endpoint create or delete (see WriteEndpoint).
@@ -227,11 +249,9 @@ func writeAccount(ctx context.Context, in writeAccountInput, tok string, done bo
 		}
 		return EndpointWritten{Token: tok, Done: true, Proved: wp.Proved()}, nil
 	}
-	claims, err := jwt.DecodeAccountClaims(tok)
-	if err != nil {
-		return EndpointWritten{}, fmt.Errorf("the signed account record does not decode: %w", err)
-	}
-	if ps := listset.CheckSignedAccountWrite(in.Owner, tok, len(claims.SigningKeys), len(claims.Revocations), in.Limits); len(ps) > 0 {
+	// The size is checked before anything decodes the token: the decoder refuses one over its own cap.
+	keys, revs := accountCounts(tok)
+	if ps := listset.CheckSignedAccountWrite(in.Owner, tok, keys, revs, in.Limits); len(ps) > 0 {
 		return EndpointWritten{}, &EndpointSizeError{Owner: in.Owner, Subject: in.Subject, Bytes: len(tok), Problems: ps}
 	}
 	if in.BeforePush != nil {
@@ -242,26 +262,33 @@ func writeAccount(ctx context.Context, in writeAccountInput, tok string, done bo
 	if err := apply.CheckBeforePush(tok, in.Account, in.Trust); err != nil {
 		return EndpointWritten{}, err
 	}
-	from := in.Issuer.SignedFrom()
-	now, err := in.Issuer.AppliedNow(ctx)
-	if err != nil {
-		return EndpointWritten{}, fmt.Errorf("read the account record again before the push: %w (nothing was pushed)", err)
-	}
-	if now != from {
-		msg := fmt.Sprintf("the account record changed after the plan was made (built from %s, the servers apply %s now)", apply.ShortJTI(from), apply.ShortJTI(now))
-		if cn, ok := in.Issuer.(ChangeNamer); ok {
-			if parts, err := cn.Changes(ctx); err == nil && len(parts) > 0 {
-				msg += ": " + strings.Join(parts, ", ") + " changed"
-			}
-		}
-		return EndpointWritten{}, fmt.Errorf("%s: nothing was pushed; run again", msg)
-	}
+	// Asking for the server set waits for replies, so it comes before the compare: nothing that waits is between the
+	// compare and the push (REQ-014).
 	set, err := in.Cluster.Servers(ctx)
 	if err != nil {
 		return EndpointWritten{}, fmt.Errorf("server set: %w (nothing was pushed)", err)
 	}
 	if !set.Complete(in.Servers) {
 		return EndpointWritten{}, fmt.Errorf("%s (nothing was pushed)", set.Why(in.Servers))
+	}
+	if in.BeforeCompare != nil {
+		if err := in.BeforeCompare(ctx); err != nil {
+			return EndpointWritten{}, fmt.Errorf("%w (nothing was pushed)", err)
+		}
+	}
+	from := in.Issuer.SignedFrom()
+	now, err := in.Issuer.AppliedNow(ctx)
+	if err != nil {
+		return EndpointWritten{}, fmt.Errorf("read the account record again before the push: %w (nothing was pushed)", err)
+	}
+	if now != from {
+		msg := fmt.Sprintf("the account record changed after the plan was made (built from %s, the servers apply %s now)", recordID(from), recordID(now))
+		if cn, ok := in.Issuer.(ChangeNamer); ok {
+			if parts, err := cn.Changes(ctx); err == nil && len(parts) > 0 {
+				msg += ": " + strings.Join(parts, ", ") + " changed"
+			}
+		}
+		return EndpointWritten{}, fmt.Errorf("%s: nothing was pushed; run again", msg)
 	}
 	if _, err := in.Cluster.Push(ctx, tok, set.Names); err != nil {
 		return EndpointWritten{Token: tok}, fmt.Errorf("push: %w", err)
@@ -274,6 +301,23 @@ func writeAccount(ctx context.Context, in writeAccountInput, tok string, done bo
 		return EndpointWritten{Token: tok, Proved: wp.Proved()}, nil
 	}
 	return EndpointWritten{Token: tok}, partialOf(wp)
+}
+
+// accountCounts is the number of signing keys and revocation entries of the account record tok, read from its payload
+// without the decoder's size cap. A token that cannot be read counts none: CheckBeforePush refuses it.
+func accountCounts(tok string) (keys, revocations int) {
+	var c struct {
+		Nats struct {
+			SigningKeys []json.RawMessage `json:"signing_keys"`
+			Revocations map[string]int64  `json:"revocations"`
+		} `json:"nats"`
+	}
+	if parts := strings.Split(tok, "."); len(parts) == 3 {
+		if b, err := base64.RawURLEncoding.DecodeString(parts[1]); err == nil && json.Unmarshal(b, &c) == nil {
+			return len(c.Nats.SigningKeys), len(c.Nats.Revocations)
+		}
+	}
+	return 0, 0
 }
 
 // partialOf is the *PartialWriteError of a proof that is not complete.

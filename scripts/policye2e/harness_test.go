@@ -27,6 +27,9 @@ import (
 type settings struct {
 	Bin         string // E2E_BIN: the directory with mash, mashctl, policymigrate, nats-server and nats
 	Work        string // E2E_WORK: where each deployment keeps its files (new directories only)
+	OldBin      string // E2E_OLD_BIN: the directory with the released v0.6.4 mash and mashctl (AT-008 fails a full run when empty)
+	OldVersion  string // E2E_OLD_VERSION: the version the released build reports (default v0.6.4)
+	Run         string // E2E_RUN: the go test -run pattern ("" is the full suite)
 	SetupScript string // E2E_SETUP_SCRIPT: scripts/mash-local-nats-setup.sh
 	EndpointSSH string // E2E_ENDPOINT_SSH: user@host of the endpoint host (mash-b); empty runs the endpoints on this host
 	EndpointDir string // E2E_ENDPOINT_DIR: a directory on the endpoint host that the run may fill (two-host default: under that host's own home, see endpointSetup)
@@ -51,6 +54,9 @@ func loadSettings() settings {
 	w := env("E2E_WORK", filepath.Join(home, "policye2e-"+stamp))
 	s := settings{
 		Bin:         env("E2E_BIN", filepath.Join(w, "bin")),
+		OldBin:      os.Getenv("E2E_OLD_BIN"),
+		OldVersion:  env("E2E_OLD_VERSION", "v0.6.4"),
+		Run:         os.Getenv("E2E_RUN"),
 		Work:        w,
 		Stamp:       stamp,
 		SetupScript: env("E2E_SETUP_SCRIPT", "../mash-local-nats-setup.sh"),

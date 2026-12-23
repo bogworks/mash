@@ -166,7 +166,7 @@ func TestRevokeUserMixedRefusedAtDone(t *testing.T) {
 	cl := newMemCluster(start, "s1", "s2")
 	cl.jwts["s2"] = pend
 	iss := w.issuer(cl)
-	iss.Partial = &PartialState{InForce: decode(t, start).ID, Pending: decode(t, pend).ID}
+	iss.Partial = &PartialState{InForce: start, Pending: pend}
 	_, done, err := iss.RevokeUser(context.Background(), newSender, user, at)
 	if err == nil || done || !strings.Contains(err.Error(), "the servers hold different records") {
 		t.Fatalf("done %v err %v", done, err)

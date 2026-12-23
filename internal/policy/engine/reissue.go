@@ -163,13 +163,19 @@ func reissueEndpoint(ctx context.Context, d reissueDeps, sender string, gen uint
 	scoped := func(context.Context) (nkeys.KeyPair, error) { return d.Keys.EndpointKey(sender, false) }
 	var last ReissueEndpointResult
 	write := func(ctx context.Context, user string, at time.Time) (ReissueWritten, error) {
-		w, err := policyapply.RevokeEndpointUser(ctx, policyapply.RevokeUserInput{
-			Cluster: d.Cluster, Issuer: d.Revoker, Sender: sender, User: user, At: at, Owner: d.Owner, Account: d.Account,
-			Trust: d.Trust, Limits: d.Limits, Servers: d.Servers,
-			// The record that follows the push must fit the ledger: refuse before the servers change.
-			BeforePush: func(tok string) error {
-				return d.Ledger.CheckReplaceSize(cur, policyapply.InForceDetail{JWT: tok, ListSet: &inLS, Received: rcv})
-			},
+		// The account is read, written and proved under the key-store lock, as a delete does it. Lock order: the ledger
+		// lock, then the name's lock, then this one.
+		var w policyapply.EndpointWritten
+		err := d.Keys.WriteAccount(keyLockWait, func() (err error) {
+			w, err = policyapply.RevokeEndpointUser(ctx, policyapply.RevokeUserInput{
+				Cluster: d.Cluster, Issuer: d.Revoker, Sender: sender, User: user, At: at, Owner: d.Owner, Account: d.Account,
+				Trust: d.Trust, Limits: d.Limits, Servers: d.Servers, BeforeCompare: d.Ledger.CheckLease,
+				// The record that follows the push must fit the ledger: refuse before the servers change.
+				BeforePush: func(tok string) error {
+					return d.Ledger.CheckReplaceSize(cur, policyapply.InForceDetail{JWT: tok, ListSet: &inLS, Received: rcv})
+				},
+			})
+			return err
 		})
 		if err != nil {
 			var se *policyapply.EndpointSizeError

@@ -54,6 +54,9 @@ func newShowEnv(t *testing.T, makeBucket bool) *showEnv {
 	h.env["MASH_FEATURES"] = "policy"
 	h.env[policyapply.PolicyBucketEnv] = showBucketPattern
 	s := &showEnv{fleetEnv: h}
+	if _, _, err := h.keys().InitOperator(); err != nil { // apply needs the operator key (REQ-013)
+		t.Fatal(err)
+	}
 	if !makeBucket {
 		return s
 	}

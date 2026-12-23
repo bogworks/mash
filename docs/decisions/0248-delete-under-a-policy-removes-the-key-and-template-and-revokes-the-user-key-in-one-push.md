@@ -36,12 +36,21 @@ Chosen option: the first.
 
 * `Issuer.RemoveEndpoint` takes the record the servers agree on, removes the endpoint's scoped key (the key whose role is the
   endpoint and which the key store holds), adds the revocation of its user key (raising a revocation time, never lowering it), and
-  signs one record. It refuses a key that is not the one mash made for that endpoint, so it never touches a foreign key.
+  signs one record. A foreign scoped key, whatever its role, is carried unchanged (ADR 0204). It refuses when the account
+  holds the endpoint's key under another role or with no scope, as the key would stay trusted.
+* As for create, delete refuses when the record the servers hold has lost a scoped key or a revocation mash put there,
+  since the record it writes becomes the one in force. The endpoint's own key may be missing once its user key is
+  revoked: an earlier run removed it.
 * The push is compared, size-checked, written to every server and proved on every server, as for create. The record in force is
   then replaced at the same generation with the list set minus the endpoint, and the policy file in force is kept.
-* The engine takes the ledger lock and runs the caller's guarded removal inside it: the pending marker, the push, the purge of the
-  directory record and the address burn all happen under the lock. This inverts create's shape (create calls back after the push).
-  The lock order is the same as create's: ledger, then the address's name lock.
+* The delete takes the ledger lock once, as every delete does (ADR 0265), here on the engine that writes the account, and
+  holds it until the directory record is gone. The engine does not take it again; it refuses when the lock is not held, and
+  checks it again before the push. The guarded removal runs inside the engine's write function: the pending marker, the push,
+  the purge of the directory record and the address burn all happen under the lock. This inverts create's shape (create calls
+  back after the push).
+* The account is read, written and proved under the key directory lock (ADR 0265), as create does it. The lock order is the
+  same as create's: ledger, then the address's name lock, then the key directory lock.
+* While a generation is pending, delete is refused and changes nothing, whether or not that generation names the endpoint.
 * A rerun finds the account the servers agree on as its state. If the key is gone and the user key is revoked (at any time), the
   push is done: the servers are proved again, the record in force is replaced if it still lists the endpoint, and the removal goes on.
   There is no new pending slot. A rerun after a push that reached only some servers stops with "the servers disagree" until they
@@ -65,7 +74,8 @@ Chosen option: the first.
 
 Tests in `internal/listset` (`EndpointLeave`: no other template changes), `internal/policyserve` (one key removed and one revocation
 added, every other key unchanged, foreign keys and other owners untouched), `internal/policyapply` (compare refuses a co-tenant write,
-partial writes, a rerun proves every server), `internal/policy/engine` (the callback runs under the lock, reruns) and `cmd/mashctl`.
+partial writes, a rerun proves every server), `internal/policy/engine` (the callback runs under the caller's lock, the
+key directory lock across the write, reruns) and `cmd/mashctl`.
 The live test `TestE2EDeleteUnderPolicy` covers AT-020. The release gate's unlinked-packages check confirms that no released binary
 links the policy code.
 

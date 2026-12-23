@@ -3,6 +3,8 @@ package main
 import (
 	"fmt"
 	"strings"
+
+	"github.com/bogworks/mash/internal/cliframe"
 )
 
 // flagValue reads the value of the value-taking flag name at args[*i]. With the inline form (--flag=VALUE, inline and
@@ -21,17 +23,24 @@ func flagValue(args []string, i *int, name, inline string, hasInline bool) (stri
 		return "", fmt.Errorf("%s needs a value", name)
 	}
 	next := args[*i+1]
-	if next != "-" && strings.HasPrefix(next, "-") {
-		shown, _, _ := strings.Cut(next, "=") // never echo what follows an '=': it may be a secret
-		if len(shown) > 32 {
-			shown = shown[:32]
-		}
-		hint := "VALUE"
-		if !strings.Contains(next, "=") && len(next) <= 32 {
-			hint = next
-		}
-		return "", fmt.Errorf("%s needs a value; %q looks like a flag (write %s=%s to use it as the value)", name, shown, name, hint)
+	if next != "-" && strings.HasPrefix(next, "-") && !negativeNumber(next) {
+		return "", cliframe.FlagLikeValue(name, next)
 	}
 	*i++
 	return next, nil
+}
+
+// negativeNumber reports whether s is a minus sign and digits: a value that is a number, not a flag, so that the
+// flag's own check says it is not valid (--limit -1) instead of "needs a value".
+func negativeNumber(s string) bool {
+	d := strings.TrimPrefix(s, "-")
+	if d == "" || d == s {
+		return false
+	}
+	for _, r := range d {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }

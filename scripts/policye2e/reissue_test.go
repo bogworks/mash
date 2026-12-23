@@ -5,6 +5,7 @@ package policye2e
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/nats-io/jwt/v2"
+	"github.com/nats-io/nats.go"
 
 	"github.com/bogworks/mash/internal/ctlkeys"
 )
@@ -240,15 +242,18 @@ func TestE2EReissueUnderPolicy(t *testing.T) {
 
 	// The old credential (still the copy on the endpoint host) is refused on connect; the new one works.
 	time.Sleep(5 * time.Second) // the server closes the old connection; a reconnect forced on others would show by now
+	if err := d.connectAs(ctx, t, gus); !errors.Is(err, nats.ErrAuthorization) && !errors.Is(err, nats.ErrAuthRevoked) {
+		t.Errorf("a connect with %s's old credential was not rejected at authentication: %v", gus, err)
+	} else {
+		step(t, "a fresh connect with %s's old credential is rejected: %v", gus, err)
+	}
 	tok := token("mail")
-	// refusedAtConnect also passes on a permission refusal of the send; gus could mail design before the reissue, so
-	// here a refusal can only be the old credential's.
-	if rr := d.mail(ctx, gus, design, tok); !refusedAtConnect(rr) {
-		t.Errorf("a connect with %s's old credential was not refused by the server: send exited %d with %q", gus, rr.RC, rr.Out)
+	if rr := d.mail(ctx, gus, design, tok); rr.RC == 0 {
+		t.Errorf("send with %s's old credential exited 0: %q", gus, rr.Out)
 	} else if ok, _ := d.delivered(ctx, t, design, gus, tok); ok {
 		t.Errorf("mail sent with %s's old credential reached design", gus)
 	} else {
-		step(t, "a fresh connect with %s's old credential is refused with the server's error (exit %d); nothing reached design", gus, rr.RC)
+		step(t, "send with %s's old credential fails (exit %d); nothing reached design", gus, rr.RC)
 		note("send with the old credential:\n```\n%s\n```", rr.Out)
 	}
 	d.stopServe(gus)
@@ -327,13 +332,18 @@ func TestE2EReissueUnderPolicy(t *testing.T) {
 		t.Errorf("the signing keys or their templates changed by the reissue of %s", design)
 	}
 	time.Sleep(5 * time.Second)
+	if err := d.connectAs(ctx, t, design); !errors.Is(err, nats.ErrAuthorization) && !errors.Is(err, nats.ErrAuthRevoked) {
+		t.Errorf("a connect with %s's pre-reissue (migrated) credential was not rejected at authentication: %v", design, err)
+	} else {
+		step(t, "a fresh connect with %s's pre-reissue credential is rejected: %v", design, err)
+	}
 	tok2 := token("mail")
-	if rr := d.mail(ctx, design, build, tok2); !refusedOnConnect(rr) {
-		t.Errorf("a connect with %s's pre-reissue (migrated) credential was not refused by the server: send exited %d with %q", design, rr.RC, rr.Out)
+	if rr := d.mail(ctx, design, build, tok2); rr.RC == 0 {
+		t.Errorf("send with %s's pre-reissue credential exited 0: %q", design, rr.Out)
 	} else if ok, _ := d.delivered(ctx, t, build, design, tok2); ok {
 		t.Errorf("mail sent with %s's migrated credential reached build", design)
 	} else {
-		step(t, "a fresh connect with %s's pre-reissue credential is refused with the server's error (exit %d); nothing reached build", design, rr.RC)
+		step(t, "send with %s's pre-reissue credential fails (exit %d); nothing reached build", design, rr.RC)
 		note("send with the pre-reissue credential:\n```\n%s\n```", rr.Out)
 	}
 	d.stopServe(design)

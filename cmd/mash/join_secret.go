@@ -8,6 +8,7 @@ import (
 
 	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/echo"
 )
 
 // secretFile is an opened file that may hold a seed, with what was found out about it from the opened file itself
@@ -83,5 +84,5 @@ func readFailure(path string, err error) error {
 	if errors.As(err, &pe) {
 		reason = pe.Err
 	}
-	return cliframe.Failf("cannot read %s: %v", config.Clean(path), reason)
+	return cliframe.Failf("cannot read %s: %v", echo.Path(config.Clean(path)), reason)
 }

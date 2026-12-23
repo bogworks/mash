@@ -49,6 +49,10 @@ var retireRevokeNow = time.Now
 // is the revocation of the user key; under one it is the engine's operator-signed write (REQ-010).
 type retirePush func(ctx context.Context, user string, at time.Time) error
 
+// policyRemoval runs deprovision, the guarded removal of addr, around the account write of a delete under a policy, on
+// the engine that holds the policy lock (policyHoldDelete). It returns as policyDeleteRun does.
+type policyRemoval func(ctx context.Context, addr sap.Address, again string, deprovision func(retirePush) error) (*policyDeleted, error, error)
+
 // policyDeleted is what the account write of a delete under a policy did.
 type policyDeleted struct {
 	servers int
@@ -67,6 +71,7 @@ type retireOpts struct {
 type retireResult struct {
 	planned   bool           // --dry-run: nothing was changed
 	messages  uint64         // the messages the inbox held when the removal began
+	hadInbox  bool           // whether the inbox stream existed when the removal began
 	renamedTo string         // where the creds file was put aside, when it was
 	proof     revokeProof    // the servers the key revocation was proved on
 	policy    *policyDeleted // set when the account write ran under a policy
@@ -92,6 +97,9 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 	cfg, err := loadCtlConfig(env, lookup, true)
 	if err != nil {
 		return retireResult{}, failErr(err)
+	}
+	if e := notSetUpErr(cfg, true); e != nil {
+		return retireResult{}, e
 	}
 	servers := serverCount(cfg)
 	credsPath, credsErr := credsFileFor(cfg, addr)
@@ -140,7 +148,7 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 		}
 	}
 	res := retireResult{}
-	if res.messages, err = adm.InboxMessages(ctx, addr); err != nil {
+	if res.messages, res.hadInbox, err = adm.InboxCount(ctx, addr); err != nil {
 		return retireResult{}, fail("%v", err)
 	}
 	if opts.dryRun {
@@ -152,7 +160,10 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 	gen := 0
 	if user != "" {
 		var gerr error
-		if gen, gerr = policyGenerationInForce(ctx, cfg, env, adm); errors.Is(gerr, errPolicyBucketUnset) {
+		var pend *policyPendingError
+		if gen, gerr = policyGenerationInForce(ctx, cfg, env, adm); errors.As(gerr, &pend) {
+			return retireResult{}, &epBare{lines: []string{"not applied: " + name + ": " + pend.Error()}, hint: "mashctl policy apply --finish"}
+		} else if errors.Is(gerr, errPolicyBucketUnset) {
 			return retireResult{}, epErrOf(addr, "server", gerr.Error()).WithWrap()
 		} else if gerr != nil {
 			return retireResult{}, epErrOf(addr, "server", "cannot read the policy in force: "+admin.RewordUnavailable(config.Clean(gerr.Error()))+"; nothing was changed").WithWrap()
@@ -168,6 +179,32 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 			return retireResult{}, err
 		}
 	}
+	// The policy lock is held from here until the directory record is gone, and is taken before the name's lock and the
+	// key directory lock. A policy apply would otherwise restore an endpoint revoked but still listed.
+	// A delete that read no policy in force reads again under the lock, as a create does: the plain revoke would leave
+	// the key in a policy applied meanwhile (#2530). With no record (user == "") nothing was read and no key is revoked.
+	var (
+		under   policyRemoval
+		release func()
+		herr    error
+	)
+	if gen == 0 && user != "" {
+		release, herr = policyHoldNone(ctx, cfg, env, adm)
+	} else {
+		under, release, herr = policyHoldDelete(ctx, cfg, env, adm, gen)
+	}
+	if herr != nil {
+		if r := policyMeanwhile(addr, herr, opts.again); r != nil {
+			return retireResult{}, r
+		}
+		cause := plainMsg(admin.RewordUnavailable(config.Clean(herr.Error())))
+		if errors.Is(herr, context.DeadlineExceeded) {
+			cause = "the policy lock was not free in time"
+		}
+		cause = strings.TrimSuffix(cause, "; nothing was changed")
+		return retireResult{}, cliframe.Failf("%s was not deleted: %s; nothing was changed", name, cause).WithWrapAt(68).WithHint(opts.again)
+	}
+	defer release()
 	if cleanup {
 		if derr := adm.Deprovision(ctx, addr); derr != nil {
 			return retireResult{}, partial(admin.CauseEarlierRemovalStuck)
@@ -228,9 +265,9 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 			return retireResult{}, fail("%v; %s", err, ctl.NotRevoked)
 		}
 		var derr error
-		if gen > 0 {
-			// The removal runs inside the engine's write, so the policy lock covers the purge.
-			pd, runErr, perr := policyDeleteRun(ctx, cfg, env, addr, gen, opts.again, func(p retirePush) error {
+		if under != nil {
+			// The removal runs inside the engine's write; the policy lock held above covers the purge.
+			pd, runErr, perr := under(ctx, addr, opts.again, func(p retirePush) error {
 				push = p
 				return deprovisionIfUser(adm, ctx, addr, user)
 			})
@@ -243,14 +280,17 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 		}
 		if err := derr; err != nil {
 			if admin.IsRefusal(err) {
-				if gen > 0 && revokeErr != nil && errors.Is(err, revokeErr) {
-					return retireResult{}, policyDeleteError(addr, revokeErr, opts.again)
-				}
 				if revokeErr != nil && errors.Is(err, revokeErr) && errors.Is(revokeErr, ctlkeys.ErrSigningKeyLost) {
 					return retireResult{}, failErr(revokeErr) // the key store's own error: / hint: lines
 				}
 				if checkErr != nil && errors.Is(err, checkErr) {
 					return retireResult{}, fail("%v", checkErr)
+				}
+				if errors.Is(revokeErr, ctlkeys.ErrApplyRunning) { // the lock was never taken: nothing was revoked
+					return retireResult{}, cliframe.Failf("%s was not deleted: %v; nothing was changed", name, ctlkeys.ErrApplyRunning).WithWrapAt(68).WithHint(opts.again)
+				}
+				if gen > 0 && revokeErr != nil && errors.Is(err, revokeErr) {
+					return retireResult{}, policyDeleteError(addr, revokeErr, opts.again)
 				}
 				if revokeErr != nil && errors.Is(err, revokeErr) {
 					if errors.Is(revokeErr, apply.ErrNotConfirmed) {

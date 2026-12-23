@@ -771,7 +771,16 @@ func TestCLIInboxAfter(t *testing.T) {
 		}
 		return ns
 	}
-	out, code := w.cli(t, "a", "inbox", "--after", "1", "--limit", "2")
+	// a given --after counts even at 0 (#2474): the first two, not the newest two
+	out, code := w.cli(t, "a", "inbox", "--after", "0", "--limit", "2")
+	if got := strings.Join(nums(out), ","); code != 0 || got != "NUMBER,1,2" {
+		t.Fatalf("inbox --after 0 --limit 2: %d %q", code, out)
+	}
+	out, code = w.cli(t, "a", "inbox", "--limit", "2")
+	if got := strings.Join(nums(out), ","); code != 0 || got != "NUMBER,3,4" {
+		t.Fatalf("inbox --limit 2: %d %q", code, out)
+	}
+	out, code = w.cli(t, "a", "inbox", "--after", "1", "--limit", "2")
 	if got := strings.Join(nums(out), ","); code != 0 || got != "NUMBER,2,3" {
 		t.Fatalf("inbox --after 1 --limit 2: %d %q", code, out)
 	}
