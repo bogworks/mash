@@ -123,7 +123,7 @@ type InboxParams struct {
 type InboxMessage struct {
 	Number  int    `json:"number"`
 	From    string `json:"from"`
-	Sent    string `json:"sent"` // RFC3339, UTC
+	Sent    string `json:"sent"` // RFC3339, UTC; "" for a refused message whose time is not known
 	State   string `json:"state"`
 	Urgent  bool   `json:"urgent"`
 	Kind    string `json:"kind"`
@@ -300,7 +300,7 @@ var Inbox = cmdcore.Command[InboxParams, InboxResult]{
 		}
 		for _, m := range v.Messages {
 			if m.Refused != "" { // no sender, no body, no preview: the class is the whole row (TO-1)
-				r.rows = append(r.rows, inboxRow{number: strconv.Itoa(m.Number), from: "?", when: render.RelTime(at, m.Sent), state: "refused",
+				r.rows = append(r.rows, inboxRow{number: strconv.Itoa(m.Number), from: "?", when: refusedWhen(at, m.Sent), state: "refused",
 					urgent: "-", kind: "-", trust: "refused", size: "-", line: m.Refused, refused: m.Refused})
 				continue
 			}
@@ -315,7 +315,7 @@ var Inbox = cmdcore.Command[InboxParams, InboxResult]{
 		for i, m := range v.Messages {
 			x := r.rows[i]
 			if x.refused != "" {
-				r.Messages = append(r.Messages, InboxMessage{Number: m.Number, From: "?", Sent: m.Sent.UTC().Format(time.RFC3339), State: "refused",
+				r.Messages = append(r.Messages, InboxMessage{Number: m.Number, From: "?", Sent: refusedSent(m.Sent), State: "refused",
 					Trust: "refused", Reason: x.refused})
 				continue
 			}
@@ -452,4 +452,19 @@ var Read = cmdcore.Command[ReadParams, ReadResult]{
 		}
 		return r, nil
 	},
+}
+
+// refusedWhen and refusedSent are the time of a refused message, which is not known when it hides headers.
+func refusedWhen(now, sent time.Time) string {
+	if sent.IsZero() {
+		return "-"
+	}
+	return render.RelTime(now, sent)
+}
+
+func refusedSent(sent time.Time) string {
+	if sent.IsZero() {
+		return ""
+	}
+	return sent.UTC().Format(time.RFC3339)
 }

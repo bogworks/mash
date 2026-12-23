@@ -420,6 +420,9 @@ func (e *Endpoint) TakeCredentials(ctx context.Context) (reports []string, err e
 		next := seq + uint64(n)
 		jump := uint64(0)
 		for i, raw := range raws {
+			if errors.Is(errs[i], storedmsg.ErrHidden) {
+				continue // at this sequence or after it, and no mail: the ones after it are asked for by themselves
+			}
 			if errs[i] != nil {
 				if errors.Is(errs[i], jetstream.ErrMsgNotFound) {
 					next = last + 1 // nothing more on the subject at or after this sequence
