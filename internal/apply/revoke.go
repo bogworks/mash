@@ -56,6 +56,40 @@ func notConfirmed(acks []ServerAck, set ServerSet, inventory int, format string,
 	return &ConfirmError{Confirmed: k, Listed: n, Msg: fmt.Sprintf(format, a...)}
 }
 
+// LaterRevocationError is RevokeUsers refusing, before any push, a key with a time in RevokeParams.At that a copy of
+// the account JWT it read revokes later than that time, by the key's own entry or the account-wide one.
+type LaterRevocationError struct {
+	Key string
+	// Held is the latest time a copy revokes the key at, Asked the time the call was given for it.
+	Held, Asked time.Time
+}
+
+func (e *LaterRevocationError) Error() string {
+	return fmt.Sprintf("revoke: refusing: a server holds a later revocation of key %s, dated %s, after the time asked for, %s; nothing was pushed",
+		e.Key, isoTime(e.Held.Unix()), isoTime(e.Asked.Unix()))
+}
+
+// laterRevocation is a LaterRevocationError for the first key of users with a time in at that a record revokes later
+// than that time, else nil.
+func laterRevocation(records []*jwt.AccountClaims, users []string, at map[string]time.Time) error {
+	for _, u := range dedupe(users) {
+		asked, ok := at[u]
+		if !ok {
+			continue
+		}
+		var held int64
+		for _, c := range records {
+			if t, ok := revocationOf(c, u); ok {
+				held = max(held, t)
+			}
+		}
+		if held > asked.Unix() {
+			return &LaterRevocationError{Key: u, Held: time.Unix(held, 0).UTC(), Asked: asked.UTC()}
+		}
+	}
+	return nil
+}
+
 // RevokeParams is one revocation of user keys in the account JWT.
 type RevokeParams struct {
 	Keys     *ctlkeys.Authority
@@ -98,8 +132,10 @@ type RevokeResult struct {
 
 // RevokeUsers adds a revocation for each user public key to the account JWT, re-signs it with the operator key and
 // pushes it to every known server. A key whose revocation is older than its time (p.At[key], else now) is raised to
-// it (a JWT issued after the old time would otherwise stay valid); one that already covers now is left as it is. A revocation is never lowered or
-// removed. Every key is validated before any I/O.
+// it (a JWT issued after the old time would otherwise stay valid); one that already covers now is left as it is. No
+// entry of the copy the push is written from is lowered or removed, but an entry that only an older copy holds is not
+// carried into the push. So for a key with a time in p.At the call is refused before any push (LaterRevocationError)
+// when a copy it read, stored or applied, revokes the key later than that time. Every key is validated before any I/O.
 func RevokeUsers(ctx context.Context, p RevokeParams, users []string) (RevokeResult, error) {
 	var res RevokeResult
 	if len(users) == 0 {
@@ -193,6 +229,9 @@ func revokeHeld(ctx context.Context, p RevokeParams, users []string, now func() 
 		if base.short != "" {
 			return res, fmt.Errorf("revoke: refusing: %s (nothing was changed)", shortRefusal(base.short))
 		}
+		if err := laterRevocation(base.records, users, p.At); err != nil {
+			return res, err
+		}
 		cur := base.token
 		claims = base.claims
 		res.Warning = base.warn
@@ -274,6 +313,10 @@ func revokeHeld(ctx context.Context, p RevokeParams, users []string, now func() 
 		}
 		if again.short != "" {
 			return res, fmt.Errorf("revoke: refusing: %s (nothing was pushed)", shortRefusal(again.short))
+		}
+		// The read the push follows: a copy may have changed while the one built from did not.
+		if err := laterRevocation(again.records, users, p.At); err != nil {
+			return res, err
 		}
 		if again.token == cur {
 			break
