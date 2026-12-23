@@ -368,7 +368,13 @@ record was 616,289 bytes at 453 keys, one for each endpoint. Create time grows
 with the count, because each create writes the whole record: 6.5 s per create
 at 13 endpoints, 10.3 s at 453.
 
-**Under a policy, a NATS account holds up to 400 endpoints.** That number is
+**Under a policy, a NATS account holds up to 400 endpoints with short names.**
+Long names leave room for fewer. Measured with files of 24 to 28 lines per
+endpoint, and owner, group and name each of the length given: with 16
+characters about 470 to 500 endpoints fit, and with 32 characters, the longest
+allowed, about 310 to 340. With the larger file of about 39 lines per endpoint
+and short names, 400 endpoints take 842 KiB of the 1,024, so names not much
+longer pass the cap before 400. That number is
 documented, not enforced; it leaves room under the recorded 696 (less with a
 larger file) for a broader file and for other tools' keys in the account. For
 more, run more accounts. More rules and exceptions lower the number.
@@ -391,7 +397,7 @@ reach, to make room.
   mashctl's per-endpoint keys. mash never checks whether the account is
   dedicated. In a shared account, another tool's signing key can mint a user
   the policy does not bind.
-- 400 endpoints per account, as above; the recorded ceiling is 740, and 696
+- 400 endpoints per account with short names, as above; the recorded ceiling is 740, and 696
   once migrated.
 - Under a policy, create and delete need the operator key and every server.
 - A rule change reconnects its `from` group once. A mail sent at that moment

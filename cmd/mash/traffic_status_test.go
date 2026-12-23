@@ -14,6 +14,7 @@ var trafficRow = regexp.MustCompile(`(?m)^traffic:        [0-9.]+[KMG]? messages
 // A session's status tool and mash status at its shell both show the traffic of the session's own connection, and a shell
 // with no session shows none.
 func TestStatusDetailShowsTheSessionsTraffic(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t, "a", "b")
 	if out, _ := w.cli(t, "a", "status", "--detail"); strings.Contains(out, "traffic") {
 		t.Fatalf("shell with no session: %s", out)
@@ -87,6 +88,7 @@ func trafficShell(t *testing.T, w *world) (msgs, kb int, ok bool) {
 // A message sent to the session raises the figures it shows: at least one more message, and at least the message's size
 // more bytes. Counters stuck at zero, or a row that never moves, fail this.
 func TestStatusDetailTrafficRisesWithAMessage(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t, "a", "b")
 	w.env["a"]["MASH_SPOOL_FROM_START"] = "1"
 	s := startServe(t, w.env["a"])

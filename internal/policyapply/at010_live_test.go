@@ -614,7 +614,7 @@ func at010HeldBack(t *testing.T) {
 		}
 	}
 
-	st, err = converge(ctx, gi, j2, map[string]bool{})
+	st, err = converge(ctx, gi, j2, &pushLog{})
 	if err != nil {
 		t.Fatal(err)
 	}

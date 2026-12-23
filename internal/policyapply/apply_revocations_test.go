@@ -255,3 +255,79 @@ func TestUnchangedReproofChecksOnlyItsOwnRevocations(t *testing.T) {
 		})
 	}
 }
+
+// The size counts the revocations of the record the servers hold, from which the write is built, not those of the
+// committed one: another tenant may have removed some since, or added some. Where that record cannot be read, the
+// committed one counts.
+func TestSizeCountsTheRevocationsTheServersHold(t *testing.T) {
+	const more = 200
+	for _, tc := range []struct {
+		name            string
+		committed, held int // other tenants' revocations
+		nowErr          error
+		stale           bool // the read for the count is older than the one the record is signed from
+		refused         bool
+	}{
+		{name: "removed since the commit", committed: more},
+		{name: "added since the commit", held: more, refused: true},
+		{name: "added between the count and the signing", held: more, stale: true, refused: true},
+		{name: "the servers do not agree", committed: more, nowErr: errors.New("the servers disagree"), refused: true},
+	} {
+		for _, how := range []string{"apply", "dry run", "run"} {
+			t.Run(tc.name+" "+how, func(t *testing.T) {
+				r := newRevocationWorld(t)
+				revs := func(n int) map[string]int64 {
+					out := map[string]int64{r.mine: 1000}
+					for range n {
+						out[freshUserPub(t)] = 1000
+					}
+					return out
+				}
+				set := set1()
+				r.l = NewMemLedgerWith(r.w.rec1(), InForceDetail{JWT: r.w.k.buildAt(t, r.w.c1, revs(tc.committed)), ListSet: &set})
+				r.held = revs(tc.held)
+				r.serve()
+				few, err := listset.MeasureEndpoints(r.w.c2, 1, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				many, err := listset.MeasureEndpoints(r.w.c2, 1+more, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				limits := []listset.ServerLimits{{Server: "tight", MaxAccountJWT: (few.AccountBytes + many.AccountBytes) / 2}}
+				tok := r.w.cluster.jwts["s1"]
+				if tc.stale {
+					if how == "dry run" {
+						t.Skip("a dry run signs nothing")
+					}
+					tok = r.w.k.buildAt(t, r.w.c1, revs(0))
+				}
+				signer := baseSigner{SignerFuncs: r.deps.Signer.(SignerFuncs), from: tok, now: tok, nowErr: tc.nowErr}
+				var st Status
+				want := StateApplied
+				if how == "run" {
+					in := r.w.run(r.l, set2(), "bytes-2")
+					in.Issued, in.Signer, in.ServerLimits = r.issued, signer, limits
+					st, err = Run(context.Background(), in)
+				} else {
+					r.deps.Ledger, r.deps.Signer, r.deps.ServerLimits = r.l, signer, limits
+					req := applyReq()
+					if how == "dry run" {
+						req.DryRun, want = true, StateDryRun
+					}
+					st, err = Apply(context.Background(), req, r.deps)
+				}
+				if tc.refused {
+					if st.State != StateRefused || len(st.Refusals) == 0 || st.Refusals[0].Stage != listset.StageSize || len(r.w.cluster.pushes) != 0 {
+						t.Fatalf("want a size refusal, got %+v (err %v)", st, err)
+					}
+					return
+				}
+				if err != nil || st.State != want {
+					t.Fatalf("state %q, refusals %+v, err = %v", st.State, st.Refusals, err)
+				}
+			})
+		}
+	}
+}

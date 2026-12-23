@@ -1017,6 +1017,21 @@ func init() {
 			"UDXU4RCSJNZOIQHZNWXHXORDPRTGNJAHAHFRGZNEEJCPQTT2M7NLCNF4", j.Key, "1790000000", strconv.FormatInt(j.IssuedAt, 10),
 			"2026-12-02T10:00:00Z", j.RevokedAt}}
 	})
+	reg("endpoint renew --json, not in use in time", func(t *testing.T) confOutRun {
+		w := newConfWorld(t, true)
+		w.do("endpoint", "create", "acme.demo.bob")
+		confFakeRenew(t, w, "acme.demo.bob", false)
+		ran := confTerminal(t, func() confRan { return w.run("endpoint", "renew", "acme.demo.bob", "--wait", "0s", "--json") })
+		var j struct {
+			Key      string `json:"key"`
+			IssuedAt int64  `json:"iat"`
+		}
+		if err := json.Unmarshal([]byte(ran.out), &j); err != nil {
+			t.Fatalf("renew --json: %v: %q", err, ran.out)
+		}
+		return confOutRun{ran: ran, subs: []string{
+			"UDXU4RCSJNZOIQHZNWXHXORDPRTGNJAHAHFRGZNEEJCPQTT2M7NLCNF4", j.Key, "1790000000", strconv.FormatInt(j.IssuedAt, 10)}}
+	})
 
 	reg("version Version", func(t *testing.T) confOutRun {
 		prevV, prevC, prevB := endpoint.CurrentVersion(), commit, readBuildInfo

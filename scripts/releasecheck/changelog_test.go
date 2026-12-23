@@ -23,6 +23,7 @@ func commitExtra(t *testing.T, f *fixture, files map[string]string) {
 }
 
 func TestCheck_changelogFragments(t *testing.T) {
+	t.Parallel()
 	cases := map[string]struct {
 		files map[string]string
 		want  string // "" passes
@@ -35,6 +36,7 @@ func TestCheck_changelogFragments(t *testing.T) {
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			f := newFixture(t)
 			if c.files != nil {
 				commitExtra(t, f, c.files)
@@ -118,6 +120,7 @@ func TestCheck_refusesUnassembledFragmentsAndAStaleIndex(t *testing.T) {
 }
 
 func TestCheck_passesWithAssembledChangelogAndFreshIndex(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	commitExtra(t, f, map[string]string{"changelog.d/README.md": "r\n", "docs/decisions/0001-use-one-way.md": testADR, "docs/decisions/INDEX.md": testIndex()})
 	if err := f.check(); err != nil {

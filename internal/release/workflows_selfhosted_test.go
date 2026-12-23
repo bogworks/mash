@@ -36,7 +36,7 @@ const (
 var scorecardSteps = []string{
 	"actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
 	"ossf/scorecard-action@23f22cd43608bae7a1f1fa2603d7314dee9538a5",
-	"github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934",
+	"github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3",
 }
 
 // scorecardStepWith is the exact with map of each step, by step index (ADR 0189).
@@ -68,28 +68,33 @@ func scorecardIfExpr(s string) string {
 // controls the branch name, so the name alone is not enough; the guard of adr-lint.yml), and otherwise one literal list (rh-linux or rh-gate), written exactly as
 // queueRunsOnForm. queueLabels reads it.
 
-// queueRunsOnForm is the one conditional runs-on ADR 0222 allows: two JSON arrays, the first the queue list, the second the
+// queueRunsOnForm is the one conditional runs-on ADR 0222 allows: two JSON arrays, the first a queue list, the second the
 // list the job has today.
 var queueRunsOnForm = regexp.MustCompile(`^\$\{\{ startsWith\(github\.head_ref, 'mergify/merge-queue/'\) && github\.event\.pull_request\.head\.repo\.full_name == github\.repository && github\.event\.pull_request\.user\.login == 'mergify\[bot\]' && fromJSON\('(\[[^'\]]*\])'\) \|\| fromJSON\('(\[[^'\]]*\])'\) \}\}$`)
 
-// queueLabels reads a runs-on string in the ADR 0222 form. ok is true only when the first array is exactly [self-hosted, mash-queue]
-// and the second is exactly the linux or the gate list; normal is that second list in fmt.Sprint form.
+// queueLabels reads a runs-on string in the ADR 0222 form, as queueForm does; normal is the list the job has off the queue.
 func queueLabels(s string) (normal string, ok bool) {
+	_, normal, ok = queueForm(s)
+	return normal, ok
+}
+
+// queueForm reads a runs-on string in the ADR 0222 form. ok is true only when the first array is exactly [self-hosted, mash-queue] or
+// [self-hosted, mash-queue-test] (ADR 0278; TestQueueTestRunners_onlyTheTwoLinuxTestJobs says which jobs may name it) and the second is
+// exactly the linux or the gate list; queue and normal are the two lists in fmt.Sprint form.
+func queueForm(s string) (queue, normal string, ok bool) {
 	m := queueRunsOnForm.FindStringSubmatch(strings.TrimSpace(s))
 	if m == nil {
-		return "", false
+		return "", "", false
 	}
 	var q, n []string
 	if json.Unmarshal([]byte(m[1]), &q) != nil || json.Unmarshal([]byte(m[2]), &n) != nil {
-		return "", false
+		return "", "", false
 	}
-	if fmt.Sprint(q) != queueLabelList {
-		return "", false
+	queue, normal = fmt.Sprint(q), fmt.Sprint(n)
+	if (queue != queueLabelList && queue != queueTestLabelList) || (normal != linuxLabels && normal != gateLabels) {
+		return "", "", false
 	}
-	if l := fmt.Sprint(n); l == linuxLabels || l == gateLabels {
-		return l, true
-	}
-	return "", false
+	return queue, normal, true
 }
 
 // linuxLabels, macosLabels, gateLabels and ephLabels are fmt.Sprint forms of the only allowed runs-on lists. rh-gate is carried only
@@ -102,6 +107,8 @@ const (
 	ephLabels   = "[self-hosted rh-linux-eph]"
 	// queueLabelList is the list ADR 0222 gives a queue job when its pull request head branch is a merge-queue branch.
 	queueLabelList = "[self-hosted mash-queue]"
+	// queueTestLabelList is the list ADR 0278 gives the two Linux test jobs there instead.
+	queueTestLabelList = "[self-hosted mash-queue-test]"
 )
 
 // hostedLabel finds a GitHub-hosted runner label (ubuntu-*, macos-*, windows-*) that does not continue a longer word,
@@ -490,7 +497,7 @@ jobs:
           results_format: sarif
           publish_results: true
           fail_on_publish_error: true
-      - uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+      - uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         if: always()
         with:
           sarif_file: results.sarif
@@ -535,7 +542,7 @@ jobs:
 		"an added run step":                       {"scorecard.yml", good + "      - run: make\n", "steps"},
 		"an unpinned action":                      {"scorecard.yml", swap("actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", "actions/checkout@v4"), "step 1"},
 		"a different action":                      {"scorecard.yml", swap("ossf/scorecard-action@", "evil/scorecard-action@"), "step 2"},
-		"a swapped sha":                           {"scorecard.yml", swap("upload-sarif@915412ff23e8b7659517e607487dbeae018f2934", "upload-sarif@0000000000000000000000000000000000000000"), "step 3"},
+		"a swapped sha":                           {"scorecard.yml", swap("upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3", "upload-sarif@0000000000000000000000000000000000000000"), "step 3"},
 		"publish_results false":                   {"scorecard.yml", swap("publish_results: true", "publish_results: false"), "publish_results"},
 		"no fail_on_publish_error":                {"scorecard.yml", swap("          fail_on_publish_error: true\n", ""), "fail_on_publish_error"},
 		"results_format json":                     {"scorecard.yml", swap("results_format: sarif", "results_format: json"), "step 2 with"},
@@ -546,7 +553,7 @@ jobs:
 		"an extra with key on upload":             {"scorecard.yml", swap("          sarif_file: results.sarif\n", "          sarif_file: results.sarif\n          category: x\n"), "step 3 with"},
 		"a removed results_format":                {"scorecard.yml", swap("          results_format: sarif\n", ""), "step 2 with"},
 		"checkout persisting credentials":         {"scorecard.yml", swap("persist-credentials: false", "persist-credentials: true"), "persist-credentials"},
-		"a missing step":                          {"scorecard.yml", swap("      - uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5\n        if: always()\n        with:\n          sarif_file: results.sarif\n", ""), "steps"},
+		"a missing step":                          {"scorecard.yml", swap("      - uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6\n        if: always()\n        with:\n          sarif_file: results.sarif\n", ""), "steps"},
 		"if false on the upload step":             {"scorecard.yml", swap("        if: always()\n", "        if: false\n"), "step 3 if"},
 		"no if on the upload step":                {"scorecard.yml", swap("        if: always()\n", ""), "step 3 if"},
 		"if always on the scorecard step":         {"scorecard.yml", swap("# v2.6.0\n", "# v2.6.0\n        if: always()\n"), "step 2 if"},
@@ -565,18 +572,19 @@ jobs:
 	}
 }
 
-// TestGateJobsUseGateRunners pins which jobs run on the small gate runners: exactly the gate jobs (adr-lint, label-reset and the changes, pr-check and full-tier jobs), and no other job in
+// TestGateJobsUseGateRunners pins which jobs run on the small gate runners: exactly the gate jobs (adr-lint, label-reset, queue-draft-runs and the changes, pr-check and full-tier jobs), and no other job in
 // any workflow, so a heavy test job can never occupy a gate runner.
 func TestGateJobsUseGateRunners(t *testing.T) {
 	want := map[string]bool{
-		"label-reset.yml/label-reset": true,
-		"adr-lint.yml/adr-lint":       true,
-		"ci.yml/changes":              true,
-		"ci.yml/docs-lint":            true,
-		"ci.yml/pr-check":             true,
-		"ci.yml/full-tier":            true,
-		"lint.yml/changes":            true,
-		"security.yml/changes":        true,
+		"label-reset.yml/label-reset":           true,
+		"adr-lint.yml/adr-lint":                 true,
+		"queue-draft-runs.yml/queue-draft-runs": true,
+		"ci.yml/changes":                        true,
+		"ci.yml/docs-lint":                      true,
+		"ci.yml/pr-check":                       true,
+		"ci.yml/full-tier":                      true,
+		"lint.yml/changes":                      true,
+		"security.yml/changes":                  true,
 	}
 	files, err := filepath.Glob("../../.github/workflows/*.yml")
 	if err != nil || len(files) == 0 {

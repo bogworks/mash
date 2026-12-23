@@ -560,3 +560,27 @@ func TestRevokeUsersAtAllowsAnEqualTimeAndKeysWithoutOne(t *testing.T) {
 		})
 	}
 }
+
+// A revocation that takes the account record over the library's cap is refused in the words the local check used
+// before the library refused to encode it (#2578).
+func TestRevokeUsersOverTheCapKeepsTheMessage(t *testing.T) {
+	ks, fk := setup(t)
+	op, _, _ := ks.Operator()
+	ac, err := jwt.DecodeAccountClaims(fk.token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Under the cap by less than one revocation entry.
+	ac.Description = strings.Repeat("d", (jwt.MaxTokenSize-len(fk.token))*3/4-30)
+	if fk.token, err = ac.Encode(op); err != nil {
+		t.Fatal(err)
+	}
+	if n := jwt.MaxTokenSize - len(fk.token); n > 60 {
+		t.Fatalf("%d bytes under the cap", n)
+	}
+	_, err = RevokeUsers(context.Background(), RevokeParams{Keys: ks, Resolver: fk}, []string{userKey(t)})
+	const before, after = "revoke: refusing: the account record to push fails the local check: the account JWT does not decode with a valid signature: token size ", " exceeds maximum of 1048576 bytes: token too large (nothing was pushed)"
+	if err == nil || !strings.HasPrefix(err.Error(), before) || !strings.HasSuffix(err.Error(), after) || fk.pushes != 0 {
+		t.Fatalf("pushes %d, err = %v", fk.pushes, err)
+	}
+}

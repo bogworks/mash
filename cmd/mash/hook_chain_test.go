@@ -92,6 +92,7 @@ func TestHookOwnershipThroughARealProcessChain(t *testing.T) {
 // A claude restart: the old claude and its serve die with mail spooled and unshown; the new claude's serve takes the
 // spool over (owner pid:<new>) and NATS redelivers the mail, which the new claude's hook shows once. Nothing is lost.
 func TestHookMailSurvivesAClaudeRestart(t *testing.T) {
+	t.Parallel()
 	skipOnWindows(t)
 	w := newWorld(t, "a", "b")
 	// A short AckWait, so the dead serve's unacked mail comes back in seconds, not half a minute.
@@ -137,6 +138,7 @@ func TestHookMailSurvivesAClaudeRestart(t *testing.T) {
 // before serve acked it loses nothing and shows nothing twice. The new serve (no failpoint) takes the lease the dead
 // one left behind, finds the redelivered message's tombstone and acks it instead of spooling it again.
 func TestHookShownOnceAcrossAServeKilledBeforeAck(t *testing.T) {
+	t.Parallel()
 	skipOnWindows(t)
 	w := newWorld(t, "a", "b")
 	js, err := jetstream.New(w.e.Conn(t, w.e.AdminCreds))
