@@ -494,6 +494,9 @@ func (e *Endpoint) loadSenders(ctx context.Context, raws []*jetstream.RawStreamM
 	}
 	need := map[string]bool{}
 	for _, raw := range raws {
+		if !e.isMail(raw) {
+			continue // refused, whoever it names
+		}
 		h, trust := sapsdk.VerifyStored(raw.Header.Values(sap.HeaderName), raw.Subject, raw.Data)
 		switch trust {
 		case sap.TrustForged, sap.TrustMalformed, sap.TrustAbsent, sap.TrustClaimed:

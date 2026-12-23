@@ -16,6 +16,7 @@ import (
 
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/sapsdk"
+	"github.com/bogworks/mash/internal/storedmsg"
 )
 
 // The malformed list (REQ-006): the inbox messages whose Agent-Sender header the SDK parser refuses as malformed. It is
@@ -354,7 +355,7 @@ func (e *Endpoint) scanStored(ctx context.Context) error {
 		n := int(to - from + 1)
 		raws := make([]*jetstream.RawStreamMsg, n)
 		errs := make([]error, n)
-		parallel(n, fetchConcurrency, func(i int) { raws[i], errs[i] = s.GetMsg(ctx, from+uint64(i)) })
+		parallel(n, fetchConcurrency, func(i int) { raws[i], errs[i] = storedmsg.Get(ctx, e.nc, s, from+uint64(i), "") })
 		for i := range raws {
 			seq := from + uint64(i)
 			if e.leaseGone.Load() { // a replacement serve may scan now: this one writes nothing more
@@ -373,6 +374,9 @@ func (e *Endpoint) scanStored(ctx context.Context) error {
 				return fmt.Errorf("mash: stored mail check: read #%d: %w", seq, errs[i])
 			}
 			trust, class := sapsdk.Classify(raws[i].Subject, raws[i].Header.Values(sap.HeaderName), raws[i].Data)
+			if !e.isMail(raws[i]) {
+				trust, class = sap.TrustMalformed, sapsdk.ClassNotVerified // as the serve path refuses it
+			}
 			if trust != sap.TrustMalformed {
 				continue
 			}

@@ -24,6 +24,7 @@ import (
 	"github.com/bogworks/mash/internal/sapsdk"
 	"github.com/bogworks/mash/internal/spool"
 	"github.com/bogworks/mash/internal/store"
+	"github.com/bogworks/mash/internal/storedmsg"
 )
 
 // Deliverer writes one channel event to the Claude session. A nil error
@@ -417,6 +418,12 @@ func (e *Endpoint) consume(ctx context.Context, deliver Deliverer) (func(), erro
 			return
 		}
 		defer e.waking.received(ref)
+		if !storedmsg.IsMail(e.ident.MailSubject(), m.Subject(), m.Headers()) {
+			// Not mail of this inbox: refused before the signature or a credential in it
+			// is looked at, with the one terminal disposition of a malformed message.
+			e.refuseMalformedMsg(m, ref.Seq, sapsdk.ClassNotVerified)
+			return
+		}
 		if len(m.Headers().Values(CredentialHeader)) > 0 {
 			// A credential delivery is mash's own, never mail for the session (ADR 0218): see handleCredential.
 			e.handleCredential(m)
@@ -914,12 +921,12 @@ func (e *Endpoint) viaOrigin(ctx context.Context, seq uint64) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	raw, err := s.GetMsg(ctx, seq)
+	raw, err := storedmsg.Get(ctx, e.nc, s, seq, "")
 	if err != nil {
 		return "", fmt.Errorf("mash: no message #%d in your inbox to relay", seq)
 	}
 	h, trust := sapsdk.VerifyStored(raw.Header.Values(sap.HeaderName), raw.Subject, raw.Data)
-	if trust == sap.TrustForged || trust == sap.TrustMalformed || trust == sap.TrustAbsent || !validDirectoryKey(h.Name) {
+	if !e.isMail(raw) || trust == sap.TrustForged || trust == sap.TrustMalformed || trust == sap.TrustAbsent || !validDirectoryKey(h.Name) {
 		return "", fmt.Errorf("mash: message #%d names no sender that can be declared as the origin of a relay", seq)
 	}
 	return h.Name, nil
@@ -1056,6 +1063,9 @@ func (e *Endpoint) inboxAckFloor(ctx context.Context) uint64 {
 
 // toMailWith is toMail with the refused-sequences file already read (refusedSnapshot), for a reader of many messages.
 func (e *Endpoint) toMailWith(raw *jetstream.RawStreamMsg, refused refusedSnap) (render.Mail, bool) {
+	if !e.isMail(raw) { // before anything in it is believed: not its signature, and not a credential
+		return render.Mail{Seq: raw.Sequence, From: "?", Trust: sap.TrustForged, At: raw.Time}, false
+	}
 	if len(raw.Header.Values(CredentialHeader)) > 0 {
 		// A credential delivery is mash's own entry, whatever its sender header says and never with its JWT body
 		// (ADR 0218): the sender's trust label is not an input, so it is not classified or refused on it.
@@ -1269,7 +1279,7 @@ func (e *Endpoint) readInbox(ctx context.Context, q InboxQuery) (InboxRead, erro
 			refused.floor = st.AckFloor
 			raws := make([]*jetstream.RawStreamMsg, len(batch))
 			errs := make([]error, len(batch))
-			parallel(len(batch), fetchConcurrency, func(i int) { raws[i], errs[i] = s.GetMsg(ctx, batch[i]) })
+			parallel(len(batch), fetchConcurrency, func(i int) { raws[i], errs[i] = storedmsg.Get(ctx, e.nc, s, batch[i], "") })
 			var read []*jetstream.RawStreamMsg
 			for i, n := range batch {
 				switch {
@@ -1372,7 +1382,7 @@ func (e *Endpoint) readInbox(ctx context.Context, q InboxQuery) (InboxRead, erro
 		}
 	}
 	if len(out.Mail) < q.Limit && listSeqs.remaining() > 0 { // gone or forged ones in the way: read on
-		more, gone, err := e.collectDropped(ctx, s.GetMsg, listSeqs, q.Limit-len(out.Mail), classes, q.OnlyNew, st.AckFloor)
+		more, gone, err := e.collectDropped(ctx, e.getFrom(s), listSeqs, q.Limit-len(out.Mail), classes, q.OnlyNew, st.AckFloor)
 		if err != nil {
 			return InboxRead{}, err
 		}
@@ -1419,7 +1429,7 @@ func (e *Endpoint) ReadRef(ctx context.Context, r MsgRef) (render.Mail, error) {
 	if class, ok := e.refusedClassOf(s.CachedInfo(), r.Seq); ok {
 		return render.Mail{}, &RefusedMessageError{Seq: r.Seq, Class: class} // refused mail is not there to read
 	}
-	raw, err := s.GetMsg(ctx, r.Seq)
+	raw, err := storedmsg.Get(ctx, e.nc, s, r.Seq, "")
 	if errors.Is(err, jetstream.ErrMsgNotFound) {
 		return render.Mail{}, &NoMessageError{Seq: r.Seq, Endpoint: e.Display()}
 	}
@@ -1455,7 +1465,7 @@ func (e *Endpoint) InboxAbove(ctx context.Context, floor uint64, limit int) ([]r
 		return nil, err
 	}
 	info := s.CachedInfo()
-	out, err := e.collect(ctx, s.GetMsg, seqsDown(info.State.LastSeq, max(info.State.FirstSeq, floor+1)), limit)
+	out, err := e.collect(ctx, e.getFrom(s), seqsDown(info.State.LastSeq, max(info.State.FirstSeq, floor+1)), limit)
 	sortMail(out)
 	if len(out) > limit {
 		out = out[len(out)-limit:]
@@ -1492,7 +1502,7 @@ func (e *Endpoint) InboxAfterRef(ctx context.Context, after MsgRef, limit int) (
 		return nil, err
 	}
 	info := s.CachedInfo()
-	return e.collect(ctx, s.GetMsg, seqsUp(max(after.Seq+1, info.State.FirstSeq), info.State.LastSeq), limit)
+	return e.collect(ctx, e.getFrom(s), seqsUp(max(after.Seq+1, info.State.FirstSeq), info.State.LastSeq), limit)
 }
 
 // eventsReadSpan bounds one events read (#2205): at most this many sequences are read, however many of them are gone
@@ -1510,7 +1520,7 @@ func (e *Endpoint) InboxAfterBounded(ctx context.Context, after uint64, limit in
 		return nil, 0, err
 	}
 	info := s.CachedInfo()
-	return e.afterBounded(ctx, s.GetMsg, max(after+1, info.State.FirstSeq), info.State.LastSeq, limit, eventsReadSpan)
+	return e.afterBounded(ctx, e.getFrom(s), max(after+1, info.State.FirstSeq), info.State.LastSeq, limit, eventsReadSpan)
 }
 
 // afterBounded reads sequences from..last, at most span of them, for up to limit mails.
@@ -1536,8 +1546,20 @@ func (e *Endpoint) afterBounded(ctx context.Context, get getMsg, from, last uint
 	return ms, reached, nil
 }
 
-// getMsg is jetstream.Stream.GetMsg, replaceable in tests.
-type getMsg func(ctx context.Context, seq uint64, opts ...jetstream.GetMsgOpt) (*jetstream.RawStreamMsg, error)
+// getMsg reads one stored message by its number, replaceable in tests.
+type getMsg func(ctx context.Context, seq uint64) (*jetstream.RawStreamMsg, error)
+
+// getFrom is the getMsg of the inbox stream s.
+func (e *Endpoint) getFrom(s jetstream.Stream) getMsg {
+	return func(ctx context.Context, seq uint64) (*jetstream.RawStreamMsg, error) {
+		return storedmsg.Get(ctx, e.nc, s, seq, "")
+	}
+}
+
+// isMail reports whether a message storedmsg.Get read is mail of this endpoint's inbox.
+func (e *Endpoint) isMail(raw *jetstream.RawStreamMsg) bool {
+	return storedmsg.IsMail(e.ident.MailSubject(), raw.Subject, raw.Header)
+}
 
 // collect reads seqs in the order given until it has limit messages. A seq
 // that is gone (expired or dropped by the stream's limits) is skipped, as is

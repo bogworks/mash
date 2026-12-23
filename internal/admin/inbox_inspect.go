@@ -17,6 +17,7 @@ import (
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/sapsdk"
 	"github.com/bogworks/mash/internal/store"
+	"github.com/bogworks/mash/internal/storedmsg"
 )
 
 // InspectSchema is the schema string of the JSON `mashctl endpoint inbox` used to print. It is a contract with the readers of
@@ -296,7 +297,7 @@ func (a *Admin) InspectInbox(ctx context.Context, addr sap.Address, opts Inspect
 				if inspectReadHook != nil {
 					inspectReadHook(batch[i])
 				}
-				raws[i], errs[i] = s.GetMsg(ctx, batch[i])
+				raws[i], errs[i] = storedmsg.Get(ctx, a.nc, s, batch[i], "")
 			}()
 		}
 		wg.Wait()
@@ -310,7 +311,7 @@ func (a *Admin) InspectInbox(ctx context.Context, addr sap.Address, opts Inspect
 		return raws, nil
 	}
 	judge := func(seq uint64, raw *jetstream.RawStreamMsg, counted bool) {
-		sender, trust, reason := a.inspectSender(ctx, senders, raw)
+		sender, trust, reason := a.inspectSender(ctx, senders, addr.MailSubject(), raw)
 		if reason != "" && counted {
 			out.Refused++
 			if trust == "malformed" {
@@ -404,7 +405,10 @@ type senderCache struct {
 // inspectSender names a message's sender and its trust label the way the receiving endpoint does, with the directory
 // asked by the signer's own name (one key read) instead of listing it. A signed name that is not a directory key, or
 // whose record holds another user key, is unknown-signer.
-func (a *Admin) inspectSender(ctx context.Context, cache *senderCache, raw *jetstream.RawStreamMsg) (sender, trust, reason string) {
+func (a *Admin) inspectSender(ctx context.Context, cache *senderCache, mailSubject string, raw *jetstream.RawStreamMsg) (sender, trust, reason string) {
+	if !storedmsg.IsMail(mailSubject, raw.Subject, raw.Header) { // refused as the endpoint refuses it
+		return "?", string(sap.TrustMalformed), sapsdk.ClassNotVerified
+	}
 	values := raw.Header.Values(sap.HeaderName)
 	h, t := sapsdk.VerifyStored(values, raw.Subject, raw.Data)
 	trust = string(t)

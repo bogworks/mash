@@ -1194,11 +1194,11 @@ func TestInboxListingSkipsOnlyMissingSeqs(t *testing.T) {
 	}
 	broken := errors.New("nats: connection closed")
 	get := func(fail map[uint64]error) getMsg {
-		return func(ctx context.Context, seq uint64, opts ...jetstream.GetMsgOpt) (*jetstream.RawStreamMsg, error) {
+		return func(ctx context.Context, seq uint64) (*jetstream.RawStreamMsg, error) {
 			if err := fail[seq]; err != nil {
 				return nil, err
 			}
-			return s.GetMsg(ctx, seq, opts...)
+			return a.getFrom(s)(ctx, seq)
 		}
 	}
 	seqs := func(ms []render.Mail) string {
