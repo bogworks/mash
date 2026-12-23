@@ -161,7 +161,7 @@ func runPolicyApply(args []string, g cliframe.Global, env func(string) string, l
 	var err error
 	ap := &applyRun{dry: dry}
 	if cfg, err = loadConfig(env, lookup); err != nil {
-		return cliframe.Report(stdout, stderr, err, jsonOut)
+		return cliframe.ReportFold(stdout, stderr, err, jsonOut)
 	}
 	// REQ-013: no operator key stops the run before the file is read, a plan is made or a server is asked.
 	if code := policyApplyStop(file, cfg, env, jsonOut, stdout, stderr); code != 0 {
@@ -169,7 +169,7 @@ func runPolicyApply(args []string, g cliframe.Global, env func(string) string, l
 	}
 	if expect == nil {
 		if src, err = readFile(); err != nil {
-			return cliframe.Report(stdout, stderr, err, jsonOut)
+			return cliframe.ReportFold(stdout, stderr, err, jsonOut)
 		}
 	}
 	if expect != nil {
@@ -177,7 +177,7 @@ func runPolicyApply(args []string, g cliframe.Global, env func(string) string, l
 		// even a file that cannot be read.
 		st, err := openPlanState(file, env, lookup)
 		if err != nil {
-			return cliframe.Report(stdout, stderr, err, jsonOut)
+			return cliframe.ReportFold(stdout, stderr, err, jsonOut)
 		}
 		defer st.close()
 		ap.state = st
@@ -186,7 +186,7 @@ func runPolicyApply(args []string, g cliframe.Global, env func(string) string, l
 			return v.outcome(policyapply.Status{}, &policyapply.ExpectGenerationError{Expected: *expect, InForce: inForce}, ap, expect, nil)
 		}
 		if src, err = readFile(); err != nil {
-			return cliframe.Report(stdout, stderr, err, jsonOut)
+			return cliframe.ReportFold(stdout, stderr, err, jsonOut)
 		}
 	}
 	res, low := policycheck.Lowered(src, policycheck.Options{File: echo.Path(file), Owner: cfg.Owner})
@@ -231,9 +231,9 @@ func runPolicyApply(args []string, g cliframe.Global, env func(string) string, l
 	eng, err := policyConnect(ctx, ap.cfg)
 	if err != nil {
 		if f := serverAddrNote(err, unchangedNote(dry)); f != nil {
-			return cliframe.Report(stdout, stderr, f, jsonOut)
+			return cliframe.ReportFold(stdout, stderr, f, jsonOut)
 		}
-		return cliframe.Report(stdout, stderr, cliframe.Failf("cannot open the policy engine: %s; nothing was changed", config.Clean(err.Error())), jsonOut)
+		return cliframe.ReportFold(stdout, stderr, cliframe.Failf("cannot open the policy engine: %s; nothing was changed", config.Clean(err.Error())), jsonOut)
 	}
 	defer eng.Close()
 	// The stops above were judged against the generation this run planned from. Without --expect-generation, a
@@ -514,7 +514,7 @@ func (v *applyView) outcome(st policyapply.Status, aerr error, ap *applyRun, exp
 	case errors.Is(aerr, apply.ErrIssuerNotAccepted): // the issuer check: nothing was pushed
 		return issuerRefused("apply failed: "+config.Clean(aerr.Error()), v.keyFile, v.againUnits(), v.jsonOut, v.stdout, v.stderr)
 	case aerr != nil:
-		return cliframe.Report(v.stdout, v.stderr, cliframe.Failf("apply failed: %s", config.Clean(aerr.Error())), v.jsonOut)
+		return cliframe.ReportFold(v.stdout, v.stderr, cliframe.Failf("apply failed: %s", config.Clean(aerr.Error())), v.jsonOut)
 	}
 	switch st.State {
 	case policyapply.StateDryRun:
@@ -537,7 +537,7 @@ func (v *applyView) outcome(st policyapply.Status, aerr error, ap *applyRun, exp
 	case policyapply.StateApplied:
 		return v.applied(st, cut)
 	}
-	return cliframe.Report(v.stdout, v.stderr, cliframe.Failf("apply ended in state %q; run: mashctl policy show", string(st.State)), v.jsonOut)
+	return cliframe.ReportFold(v.stdout, v.stderr, cliframe.Failf("apply ended in state %q; run: mashctl policy show", string(st.State)), v.jsonOut)
 }
 
 func (v *applyView) applied(st policyapply.Status, cut []policycutoff.Cut) int {
@@ -728,7 +728,7 @@ func runPolicyFinish(dry bool, g cliframe.Global, env func(string) string, looku
 	jsonOut := g.JSON
 	cfg, err := loadCtlConfig(env, lookup, true)
 	if err != nil {
-		return cliframe.Report(stdout, stderr, failErr(err), jsonOut)
+		return cliframe.ReportFold(stdout, stderr, failErr(err), jsonOut)
 	}
 	if code := policyApplyStop("", cfg, env, jsonOut, stdout, stderr); code != 0 {
 		return code
@@ -737,9 +737,9 @@ func runPolicyFinish(dry bool, g cliframe.Global, env func(string) string, looku
 	eng, err := policyConnect(ctx, cfg)
 	if err != nil {
 		if f := serverAddrNote(err, unchangedNote(dry)); f != nil {
-			return cliframe.Report(stdout, stderr, f, jsonOut)
+			return cliframe.ReportFold(stdout, stderr, f, jsonOut)
 		}
-		return cliframe.Report(stdout, stderr, cliframe.Failf("cannot open the policy engine: %s; nothing was changed", config.Clean(err.Error())), jsonOut)
+		return cliframe.ReportFold(stdout, stderr, cliframe.Failf("cannot open the policy engine: %s; nothing was changed", config.Clean(err.Error())), jsonOut)
 	}
 	defer eng.Close()
 	var plan *listset.Plan

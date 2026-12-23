@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/bogworks/mash/internal/cellwidth"
 )
 
 // policy show, explain, plan and apply say a bad or plain server address in the two lines every verb says, in text and in
@@ -38,6 +40,7 @@ func TestPolicyServerAddressSaysWhatIsWrong(t *testing.T) {
 				if code != 1 || out != "" {
 					t.Errorf("%v: exit %d, stdout %q\n%s", args, code, out, errb)
 				}
+				under80(t, args, errb)
 				if !strings.HasPrefix(unfold(errb), want+"\n"+tc.hint+"\n") || !strings.HasSuffix(errb, tc.hint+"\n") {
 					t.Errorf("%v: stderr\n%s\nwant %q then %q", args, errb, want, tc.hint)
 				}
@@ -74,6 +77,9 @@ func TestPolicyNeverNamesAPieceOfAServerPassword(t *testing.T) {
 			if code != 1 || strings.Contains(all, "FAKE") || strings.Contains(all, "PIECE") || strings.Contains(all, "PW") {
 				t.Errorf("%v: exit %d\n%s", a, code, all)
 			}
+			if a[len(a)-1] != "--json" {
+				under80(t, a, all)
+			}
 			if !strings.Contains(unfold(all), "percent-encode a password") {
 				t.Errorf("%v: does not say what to do\n%s", a, all)
 			}
@@ -81,33 +87,64 @@ func TestPolicyNeverNamesAPieceOfAServerPassword(t *testing.T) {
 	}
 }
 
-// show and plan say the list error that names no entry in the same two parts, in text and in --json.
-func TestPolicyServerAddressBadEntryBesideAUser(t *testing.T) {
-	e := newShowEnv(t, true)
-	e.env["MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION"] = ""
-	e.env["MASH_SERVER"] = "tls://a.example.com:99999,tls://user:Zq7secret@b.example.com:4222"
-	file := filepath.Join(t.TempDir(), "policy.json")
-	body := `{ "schema": "mash.groups/1", "owner": "o", "rules": [ { "verbs": ["mail"], "from": "ops", "to": "dev" } ], "exceptions": [] }`
-	if err := os.WriteFile(file, []byte(body), 0o600); err != nil {
-		t.Fatal(err)
+// show, plan and apply say the two list errors that name no entry (a bad address, and a plain one) in the same two
+// parts, in text under 80 columns and in --json.
+func TestPolicyServerListThatNamesNoEntry(t *testing.T) {
+	cases := []struct{ name, server, why, hint string }{
+		{
+			"bad address", "tls://a.example.com:99999,tls://user:Zq7secret@b.example.com:4222",
+			"an address in the server list is not a server address",
+			"take the user and password out, or percent-encode the password; each address is tls://host:4222",
+		},
+		{
+			"plain address", "nats://a.example.com:4222,tls://user:Zq7secret@b.example.com:4222",
+			"refusing a plain connection to an address in the server list",
+			"use tls:// (wss:// for WebSocket) for all; percent-encode a password",
+		},
+		{
+			"no scheme", "a.example.com:4222,tls://user:Zq7secret@b.example.com:4222",
+			"refusing a plain connection to an address in the server list",
+			"use tls:// (wss:// for WebSocket) for all; percent-encode a password",
+		},
 	}
-	const why = "an address in the server list is not a server address"
-	const hint = "take the user and password out, or percent-encode the password; each address is tls://host:4222"
-	for _, args := range [][]string{{"policy", "show"}, {"policy", "plan", file}} {
-		out, errb, code := e.run(args...)
-		if code != 1 || out != "" || strings.Join(strings.Fields(errb), " ") != "error: "+why+" hint: "+hint || !strings.Contains(errb, "\nhint: ") {
-			t.Errorf("%v: exit %d, stdout %q\n%s", args, code, out, errb)
-		}
-		jout, jerr, jcode := e.run(append(args, "--json")...)
-		var obj struct{ Error, Hint string }
-		if err := json.Unmarshal([]byte(jout), &obj); err != nil || jcode != 1 {
-			t.Fatalf("%v --json: exit %d, stdout %q, stderr %q: %v", args, jcode, jout, jerr, err)
-		}
-		if obj.Error != why || obj.Hint != hint {
-			t.Errorf("%v --json: %+v", args, obj)
-		}
-		if strings.Contains(out+errb+jout+jerr, "Zq7secret") {
-			t.Errorf("%v: carries the password:\n%s%s%s%s", args, out, errb, jout, jerr)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newShowEnv(t, true)
+			e.env["MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION"] = ""
+			e.env["MASH_SERVER"] = tc.server
+			file := filepath.Join(t.TempDir(), "policy.json")
+			body := `{ "schema": "mash.groups/1", "owner": "o", "rules": [ { "verbs": ["mail"], "from": "ops", "to": "dev" } ], "exceptions": [] }`
+			if err := os.WriteFile(file, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			for _, args := range [][]string{{"policy", "show"}, {"policy", "plan", file}, {"policy", "apply", file}} {
+				out, errb, code := e.run(args...)
+				under80(t, args, errb)
+				if code != 1 || out != "" || strings.Join(strings.Fields(errb), " ") != "error: "+tc.why+" hint: "+tc.hint || !strings.Contains(errb, "\nhint: ") {
+					t.Errorf("%v: exit %d, stdout %q\n%s", args, code, out, errb)
+				}
+				jout, jerr, jcode := e.run(append(args, "--json")...)
+				var obj struct{ Error, Hint string }
+				if err := json.Unmarshal([]byte(jout), &obj); err != nil || jcode != 1 {
+					t.Fatalf("%v --json: exit %d, stdout %q, stderr %q: %v", args, jcode, jout, jerr, err)
+				}
+				if obj.Error != tc.why || obj.Hint != tc.hint {
+					t.Errorf("%v --json: %+v", args, obj)
+				}
+				if strings.Contains(out+errb+jout+jerr, "Zq7secret") {
+					t.Errorf("%v: carries the password:\n%s%s%s%s", args, out, errb, jout, jerr)
+				}
+			}
+		})
+	}
+}
+
+// under80 fails for a line of the text output, as printed, that is not under 80 columns.
+func under80(t *testing.T, args []string, text string) {
+	t.Helper()
+	for _, l := range strings.Split(text, "\n") {
+		if n := cellwidth.String(l); n >= 80 {
+			t.Errorf("%v: %d columns: %s", args, n, l)
 		}
 	}
 }

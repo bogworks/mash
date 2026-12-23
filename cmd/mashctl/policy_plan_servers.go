@@ -190,7 +190,7 @@ func planServers(file string, res policycheck.Result, low *policycheck.Lowering,
 	} else {
 		var err error
 		if st, err = openPlanState(file, env, lookup); err != nil {
-			return cliframe.Report(stdout, stderr, err, jsonOut)
+			return cliframe.ReportFold(stdout, stderr, err, jsonOut)
 		}
 		defer st.close()
 	}
@@ -199,7 +199,7 @@ func planServers(file string, res policycheck.Result, low *policycheck.Lowering,
 	// The endpoints the account has, from its directory: the file is lowered against these, as apply will.
 	recs, bad, err := st.adm.List(st.ctx)
 	if err != nil {
-		return cliframe.Report(stdout, stderr, cliframe.Failf("cannot read the endpoints: %s", config.Clean(err.Error())), jsonOut)
+		return cliframe.ReportFold(stdout, stderr, cliframe.Failf("cannot read the endpoints: %s", config.Clean(err.Error())), jsonOut)
 	}
 	var warns []string // the text after "warning: ", in order
 	var addrs []string
@@ -218,12 +218,12 @@ func planServers(file string, res policycheck.Result, low *policycheck.Lowering,
 	}
 	next, _, err := listset.LowerWithNotes(low.File, addrs)
 	if err != nil {
-		return cliframe.Report(stdout, stderr, cliframe.Failf("%s does not fit the endpoints of owner %s: %s", echo.Path(config.Clean(file)), cfg.Owner, config.Clean(problemText(err))).
+		return cliframe.ReportFold(stdout, stderr, cliframe.Failf("%s does not fit the endpoints of owner %s: %s", echo.Path(config.Clean(file)), cfg.Owner, config.Clean(problemText(err))).
 			WithHint(offlineHint), jsonOut)
 	}
 	nextC, err := listset.Compile(next)
 	if err != nil {
-		return cliframe.Report(stdout, stderr, cliframe.Failf("cannot compile %s: %s", echo.Path(config.Clean(file)), config.Clean(err.Error())), jsonOut)
+		return cliframe.ReportFold(stdout, stderr, cliframe.Failf("cannot compile %s: %s", echo.Path(config.Clean(file)), config.Clean(err.Error())), jsonOut)
 	}
 
 	inForceGen := st.res.Header.InForceGeneration
@@ -246,7 +246,7 @@ func planServers(file string, res policycheck.Result, low *policycheck.Lowering,
 	var prevC *listset.Compiled
 	if inForce != nil {
 		if prevC, err = listset.Compile(*inForce); err != nil {
-			return cliframe.Report(stdout, stderr, cliframe.Failf("cannot read the policy in force: %s", config.Clean(err.Error())), jsonOut)
+			return cliframe.ReportFold(stdout, stderr, cliframe.Failf("cannot read the policy in force: %s", config.Clean(err.Error())), jsonOut)
 		}
 	}
 	// A file with the content in force is not a change: apply proves the generation again and writes no JWT
@@ -270,7 +270,7 @@ func planServers(file string, res policycheck.Result, low *policycheck.Lowering,
 		if !unchanged {
 			refs, err := policyserve.FailClosed(st.ctx, prevC, nextC, st.adm, true)
 			if err != nil {
-				return cliframe.Report(stdout, stderr, cliframe.Failf("%s", config.Clean(err.Error())), jsonOut)
+				return cliframe.ReportFold(stdout, stderr, cliframe.Failf("%s", config.Clean(err.Error())), jsonOut)
 			}
 			plan.Refusals = append(plan.Refusals, refs...)
 			plan.Refused = len(plan.Refusals) > 0
@@ -287,7 +287,7 @@ func planServers(file string, res policycheck.Result, low *policycheck.Lowering,
 	}
 	nv, err := listset.Show(next, nextC, inForceGen+1)
 	if err != nil {
-		return cliframe.Report(stdout, stderr, cliframe.Failf("cannot read the plan: %s", config.Clean(err.Error())), jsonOut)
+		return cliframe.ReportFold(stdout, stderr, cliframe.Failf("cannot read the plan: %s", config.Clean(err.Error())), jsonOut)
 	}
 	newRules, newExc := policyShowEntries(&nv)
 	changes := diffEntries(append(oldRules, oldExc...), append(newRules, newExc...))
@@ -298,7 +298,7 @@ func planServers(file string, res policycheck.Result, low *policycheck.Lowering,
 		// first policy only takes reach away, and the first apply changes every endpoint's template.
 		var err error
 		if lost, err = firstPolicyLost(nextC, addrs); err != nil {
-			return cliframe.Report(stdout, stderr, cliframe.Failf("cannot read the plan: %s", config.Clean(err.Error())), jsonOut)
+			return cliframe.ReportFold(stdout, stderr, cliframe.Failf("cannot read the plan: %s", config.Clean(err.Error())), jsonOut)
 		}
 		gained = []planReach{} // the file cannot grant more than open
 	}
@@ -306,14 +306,14 @@ func planServers(file string, res policycheck.Result, low *policycheck.Lowering,
 
 	v, _, err := buildPolicyShow(cfg, st.res, st.capt, st.probed, st.jwts, false)
 	if err != nil {
-		return cliframe.Report(stdout, stderr, cliframe.Failf("cannot read the policy state: %s", config.Clean(err.Error())), jsonOut)
+		return cliframe.ReportFold(stdout, stderr, cliframe.Failf("cannot read the policy state: %s", config.Clean(err.Error())), jsonOut)
 	}
 	v.ServersFrom = serversSource(cfg)
 
 	// The size of the account JWT the plan would write, with the revocations counted above.
 	es, err := listset.MeasureEndpoints(nextC, revs, acctLimit)
 	if err != nil {
-		return cliframe.Report(stdout, stderr, cliframe.Failf("cannot measure the account: %s", config.Clean(err.Error())), jsonOut)
+		return cliframe.ReportFold(stdout, stderr, cliframe.Failf("cannot measure the account: %s", config.Clean(err.Error())), jsonOut)
 	}
 
 	// Mail that would be cut off: the look-back reads the stored mail of the receivers.
@@ -323,9 +323,9 @@ func planServers(file string, res policycheck.Result, low *policycheck.Lowering,
 	if lerr != nil {
 		warns = append(warns, "look-back incomplete: "+config.Clean(lerr.Error()))
 	} else if cuts, err = policycutoff.Compute(next, nextC, look); err != nil {
-		return cliframe.Report(stdout, stderr, cliframe.Failf("cannot read the plan: %s", config.Clean(err.Error())), jsonOut)
+		return cliframe.ReportFold(stdout, stderr, cliframe.Failf("cannot read the plan: %s", config.Clean(err.Error())), jsonOut)
 	} else if cuts, err = cutsFromInForce(cuts, inForce); err != nil {
-		return cliframe.Report(stdout, stderr, cliframe.Failf("cannot read the policy in force: %s", config.Clean(err.Error())), jsonOut)
+		return cliframe.ReportFold(stdout, stderr, cliframe.Failf("cannot read the policy in force: %s", config.Clean(err.Error())), jsonOut)
 	}
 	for _, w := range policycutoff.IncompleteWarnings(look) {
 		warns = append(warns, config.Clean(strings.TrimPrefix(w, "warning: ")))
@@ -346,7 +346,7 @@ func planServers(file string, res policycheck.Result, low *policycheck.Lowering,
 	var inForceC *listset.Compiled
 	if inForce != nil {
 		if inForceC, err = listset.Compile(*inForce); err != nil {
-			return cliframe.Report(stdout, stderr, cliframe.Failf("cannot read the policy in force: %s", config.Clean(err.Error())), jsonOut)
+			return cliframe.ReportFold(stdout, stderr, cliframe.Failf("cannot read the policy in force: %s", config.Clean(err.Error())), jsonOut)
 		}
 	}
 	sameAsInForce := listset.DigestCompiled(inForceC) == listset.DigestCompiled(nextC)
@@ -585,10 +585,10 @@ func planRefused(file, owner string, plan listset.Plan, c *listset.Compiled, lim
 		fmt.Fprintln(stderr, l)
 	}
 	if more == "" {
-		return cliframe.Report(stdout, stderr, hint, false)
+		return cliframe.ReportFold(stdout, stderr, hint, false)
 	}
 	// the head, its second line, then the hint: Report would put the hint straight after the head.
-	code := cliframe.Report(stdout, stderr, err, false)
+	code := cliframe.ReportFold(stdout, stderr, err, false)
 	fmt.Fprintln(stderr, more)
 	if h := listset.StopHint("plan"); h != "" {
 		fmt.Fprintln(stderr, h)

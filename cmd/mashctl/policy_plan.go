@@ -72,11 +72,11 @@ func runPolicyPlan(args []string, g cliframe.Global, env func(string) string, lo
 		if errors.As(err, &pe) {
 			err = pe.Err
 		}
-		return cliframe.Report(stdout, stderr, cliframe.Failf("cannot read %s: %s", echo.Path(config.Clean(file)), echo.PathError(file, err)), jsonOut)
+		return cliframe.ReportFold(stdout, stderr, cliframe.Failf("cannot read %s: %s", echo.Path(config.Clean(file)), echo.PathError(file, err)), jsonOut)
 	}
 	cfg, err := loadConfig(env, lookup) // a configuration that does not load is refused, as check does
 	if err != nil {
-		return cliframe.Report(stdout, stderr, err, jsonOut)
+		return cliframe.ReportFold(stdout, stderr, err, jsonOut)
 	}
 	res, low := policycheck.Lowered(src, policycheck.Options{File: echo.Path(file), Owner: cfg.Owner})
 	if !res.Valid() || low == nil {
