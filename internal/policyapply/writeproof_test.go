@@ -225,6 +225,33 @@ func TestRunMixedBaseOnlyFinishesPending(t *testing.T) {
 	}
 }
 
+// A record that differs from the committed one in more than revocations has no generation, as show says of it.
+func TestRejectedNamesNoGenerationForAnotherRecord(t *testing.T) {
+	w := newWorld(t)
+	ac, err := jwt.DecodeAccountClaims(w.j1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ac.Name = "another"
+	other, err := ac.Encode(w.k.acct)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range w.servers {
+		w.cluster.set(s, other)
+	}
+	w.cluster.reject = map[string]bool{w.servers[0]: true, w.servers[1]: true}
+	in := w.run(NewMemLedgerWith(w.rec1(), InForceDetail{JWT: w.j1}), set2(), "bytes-2")
+	in.Signer = baseSigner{SignerFuncs: in.Signer.(SignerFuncs), from: other, now: other}
+	st, err := Run(context.Background(), in)
+	if err != nil || st.Rejected == nil {
+		t.Fatalf("%v, %+v", err, st)
+	}
+	if g := st.Rejected.KeptGeneration; g != nil {
+		t.Errorf("kept generation = %d, want none", *g)
+	}
+}
+
 // REQ-011: Rejected needs one proof that no server applied the push and every loaded one applies the record it was
 // built from, after every server answered the push with OK.
 func TestRunSaysWhenNoServerAppliedThePush(t *testing.T) {
@@ -245,6 +272,10 @@ func TestRunSaysWhenNoServerAppliedThePush(t *testing.T) {
 			w.cluster.stored = map[string]string{s1: w.j1, s2: w.j1, "unknown": w.j1}
 		}, false},
 		{"one took it", func(w *world, _, s2, _ string) { w.cluster.reject = map[string]bool{s2: true} }, false},
+		{"an unlisted server says OK", func(w *world, s1, s2, _ string) {
+			w.cluster.reject = map[string]bool{s1: true, s2: true}
+			w.cluster.extraAck = "unlisted"
+		}, false},
 		// The gate saw the old record on both; s2 applies the pushed one by the time of the proof.
 		{"one applies it late", func(w *world, s1, s2, _ string) {
 			w.cluster.reject = map[string]bool{s1: true, s2: true}

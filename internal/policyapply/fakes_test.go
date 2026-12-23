@@ -146,6 +146,7 @@ type fakeCluster struct {
 	jwts      map[string]string
 	dropN     map[string]int  // pushes to drop silently, per server
 	failPush  map[string]bool // servers that answer 500
+	extraAck  string          // a server outside the set that answers a push with OK
 	badAck    map[string]bool // servers that take the JWT but answer 500
 	reject    map[string]bool // servers that answer OK and keep the record they had
 	pushes    []string
@@ -252,6 +253,9 @@ func (f *fakeCluster) Push(_ context.Context, tok string, _ []string) ([]apply.S
 	defer f.mu.Unlock()
 	f.pushes = append(f.pushes, tok)
 	var acks []apply.ServerAck
+	if f.extraAck != "" {
+		acks = append(acks, apply.ServerAck{Server: f.extraAck, Code: 200})
+	}
 	for _, n := range f.names {
 		switch {
 		case f.dropN[n] > 0:

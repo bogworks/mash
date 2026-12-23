@@ -656,6 +656,8 @@ func TestPlanBaseRecord(t *testing.T) {
 		}
 		return r
 	}
+	unloaded := all("held", "")
+	unloaded.Servers[1].NotLoaded = true
 	silent := all("held", "held")
 	silent.Complete = false
 	jwts := appliedJWTs{InForce: "in force", Pending: "pending"}
@@ -666,7 +668,8 @@ func TestPlanBaseRecord(t *testing.T) {
 	}{
 		"not asked":              {nil, jwts, "in force"},
 		"agreed":                 {all("held", "held"), jwts, "held"},
-		"one has not loaded it":  {all("held", ""), jwts, "held"},
+		"one has not loaded it":  {unloaded, jwts, "held"},
+		"one gave no record":     {all("held", ""), jwts, "in force"},
 		"none has loaded it":     {all("", ""), jwts, "in force"},
 		"a server is missing":    {silent, jwts, "in force"},
 		"partial apply":          {all("in force", "pending"), jwts, "pending"},

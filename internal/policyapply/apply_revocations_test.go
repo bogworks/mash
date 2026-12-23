@@ -265,10 +265,12 @@ func TestSizeCountsTheRevocationsTheServersHold(t *testing.T) {
 		name            string
 		committed, held int // other tenants' revocations
 		nowErr          error
+		stale           bool // the read for the count is older than the one the record is signed from
 		refused         bool
 	}{
 		{name: "removed since the commit", committed: more},
 		{name: "added since the commit", held: more, refused: true},
+		{name: "added between the count and the signing", held: more, stale: true, refused: true},
 		{name: "the servers do not agree", committed: more, nowErr: errors.New("the servers disagree"), refused: true},
 	} {
 		for _, how := range []string{"apply", "dry run", "run"} {
@@ -295,6 +297,12 @@ func TestSizeCountsTheRevocationsTheServersHold(t *testing.T) {
 				}
 				limits := []listset.ServerLimits{{Server: "tight", MaxAccountJWT: (few.AccountBytes + many.AccountBytes) / 2}}
 				tok := r.w.cluster.jwts["s1"]
+				if tc.stale {
+					if how == "dry run" {
+						t.Skip("a dry run signs nothing")
+					}
+					tok = r.w.k.buildAt(t, r.w.c1, revs(0))
+				}
 				signer := baseSigner{SignerFuncs: r.deps.Signer.(SignerFuncs), from: tok, now: tok, nowErr: tc.nowErr}
 				var st Status
 				want := StateApplied

@@ -402,6 +402,9 @@ type pushLog struct {
 	to []apply.ServerRef // every server a push went to
 	// acked is true for each server name that answered a push with OK, and false for one a push went to that never did.
 	acked map[string]bool
+	// unmatched is true when an OK came from a server that was not in the set the push went to: it is not among to,
+	// so a later proof may not ask it.
+	unmatched bool
 }
 
 // pushed sends tok to every server, notes it in log, and reports whether the push was acknowledged by all of them
@@ -424,6 +427,9 @@ func pushed(ctx context.Context, in GateInput, tok string, log *pushLog) bool {
 			continue
 		}
 		got[a.Server] = true
+		if !slices.Contains(set.Names, a.Server) {
+			log.unmatched = true
+		}
 	}
 	if log.acked == nil {
 		log.acked = map[string]bool{}
@@ -737,6 +743,12 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 	if len(tok) > policy.AccountJWTLimit {
 		return Status{}, fmt.Errorf("%w: %d bytes, limit %d", ErrAccountJWTTooLarge, len(tok), policy.AccountJWTLimit)
 	}
+	// The size check above counted an earlier read of the record: the signed token is what the servers must take.
+	if ps := listset.CheckSignedAccountWrite(frozen.Owner, tok, len(frozen.Endpoints), revocationCount(tok), in.ServerLimits); len(ps) > 0 {
+		st := newStatus(listset.Record{}, StateRefused, in.Now)
+		st.Refusals = refusals("size", ps)
+		return st, nil
+	}
 	if listset.DigestCompiled(signCopy) != rec.Signed || listset.DigestCompiled(frozen) != rec.Signed {
 		return Status{}, ErrSignedMismatch
 	}
@@ -911,9 +923,14 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 		// The target was pushed. Unless every server is back on the previous generation it may be visible, so it is
 		// pending: only a resubmission of the same content may follow.
 		perr := setPending(tok)
-		if err == nil && hasBase && allAcked(log.acked) {
-			if st.Rejected = rejected(ctx, in, tok, from, log.to); st.Rejected != nil && gi.Previous != nil {
-				if g, ok := GenerationOf(from, []Candidate{*gi.Previous}); ok {
+		if err == nil && hasBase && allAcked(log.acked) && !log.unmatched {
+			if st.Rejected = rejected(ctx, in, tok, from, log.to); st.Rejected != nil {
+				// The committed generation as show judges it (HoldsCommitted), the pending one by its exact record.
+				if pendJWT != "" && from == pendJWT {
+					g := pend.Generation
+					st.Rejected.KeptGeneration = &g
+				} else if ok, _ := HoldsCommitted(from, prevJWT, own); ok && base.Generation > 0 {
+					g := base.Generation
 					st.Rejected.KeptGeneration = &g
 				}
 			}

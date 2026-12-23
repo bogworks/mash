@@ -133,7 +133,8 @@ type applyRun struct {
 
 // planBaseRecord is the account JWT apply would build on: the one the servers that have loaded the account agree on, or
 // after a partial apply the pending one. Another tenant may have changed its revocations since the ledger's was
-// committed (#2739). Where the servers were not all asked or do not agree, it is the ledger's.
+// committed (#2739). Where the servers were not all asked, one gave no answer about its record, or they do not agree,
+// it is the ledger's.
 func planBaseRecord(probed *policyServerRecords, jwts appliedJWTs) string {
 	if probed == nil || !probed.Complete {
 		return jwts.InForce
@@ -142,6 +143,8 @@ func planBaseRecord(probed *policyServerRecords, jwts appliedJWTs) string {
 	for _, sv := range probed.Servers {
 		if sv.JWT != "" {
 			held[sv.JWT] = true
+		} else if !sv.NotLoaded {
+			return jwts.InForce
 		}
 	}
 	if len(held) == 1 {
