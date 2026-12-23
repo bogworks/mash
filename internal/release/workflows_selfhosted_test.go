@@ -565,18 +565,19 @@ jobs:
 	}
 }
 
-// TestGateJobsUseGateRunners pins which jobs run on the small gate runners: exactly the gate jobs (adr-lint, label-reset and the changes, pr-check and full-tier jobs), and no other job in
+// TestGateJobsUseGateRunners pins which jobs run on the small gate runners: exactly the gate jobs (adr-lint, label-reset, queue-draft-runs and the changes, pr-check and full-tier jobs), and no other job in
 // any workflow, so a heavy test job can never occupy a gate runner.
 func TestGateJobsUseGateRunners(t *testing.T) {
 	want := map[string]bool{
-		"label-reset.yml/label-reset": true,
-		"adr-lint.yml/adr-lint":       true,
-		"ci.yml/changes":              true,
-		"ci.yml/docs-lint":            true,
-		"ci.yml/pr-check":             true,
-		"ci.yml/full-tier":            true,
-		"lint.yml/changes":            true,
-		"security.yml/changes":        true,
+		"label-reset.yml/label-reset":           true,
+		"adr-lint.yml/adr-lint":                 true,
+		"queue-draft-runs.yml/queue-draft-runs": true,
+		"ci.yml/changes":                        true,
+		"ci.yml/docs-lint":                      true,
+		"ci.yml/pr-check":                       true,
+		"ci.yml/full-tier":                      true,
+		"lint.yml/changes":                      true,
+		"security.yml/changes":                  true,
 	}
 	files, err := filepath.Glob("../../.github/workflows/*.yml")
 	if err != nil || len(files) == 0 {
