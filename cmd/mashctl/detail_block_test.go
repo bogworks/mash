@@ -137,3 +137,22 @@ func TestReissueOutPublicKeyLine(t *testing.T) {
 		t.Errorf("plain out, spaced path: %q", w.String())
 	}
 }
+
+// The file is one word of a command to paste: the fold neither splits it, trims it nor changes its white space, and a
+// name that starts with "-" is not read as a flag.
+func TestReissueOutFileSurvivesFold(t *testing.T) {
+	a, _ := sap.ParseAddress("acme.demo.bob")
+	long := "/home/alice/" + strings.Repeat("d", 70)
+	for file, want := range map[string]string{
+		long + "/bob.join,":       long + "/bob.join,",
+		long + "/bob.join:":       long + "/bob.join:",
+		"/home/alice/a\tb":        "'/home/alice/a\tb'",
+		"/home/alice/a\u00a0b":    "'/home/alice/a\u00a0b'",
+		"/home/alice/a\ue000 b":   "'/home/alice/a\ue000 b'",
+		"-bob.join":               "./-bob.join",
+	} {
+		if got := reissueNextLine(a.String(), true, false, file); !strings.Contains(got, want) {
+			t.Errorf("%q: %q", file, got)
+		}
+	}
+}

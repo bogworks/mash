@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"unicode"
 	"time"
 	"unicode/utf8"
 
@@ -325,14 +326,33 @@ type reissueDetailJSON struct {
 // one word, and Fold keeps it, and the seed file placeholder, whole.
 func reissueNextLine(addr string, join, noSeed bool, file string) string {
 	if join {
-		const hold = "\x00" // stands for a space inside a word that must not break
-		keep := func(s string) string { return strings.ReplaceAll(s, " ", hold) }
+		// Inside a word that Fold must print as it is, each rune Fold would split at, join at or trim is held as a
+		// private-use rune (the file's own private-use runes too) and put back afterwards.
+		const first, last = 0xE000, 0xF8FF
+		var held []rune
+		keep := func(s string) string {
+			return strings.Map(func(r rune) rune {
+				if !unicode.IsSpace(r) && !strings.ContainsRune(",:`", r) && (r < first || r > last) {
+					return r
+				}
+				held = append(held, r)
+				return rune(first + len(held) - 1)
+			}, s)
+		}
+		if strings.HasPrefix(file, "-") {
+			file = "./" + file // or mash join would read it as a flag
+		}
 		cmd := "mash join " + keep(shellQuote(file))
 		if noSeed {
 			cmd += " --key " + keep("<your seed file>")
 		}
 		line := cliframe.Fold("The old credentials no longer work. Run " + cmd + " --replace on the machine that uses " + addr + " and restart its sessions.")
-		return strings.ReplaceAll(line, hold, " ")
+		return strings.Map(func(r rune) rune {
+			if i := int(r) - first; i >= 0 && i < len(held) {
+				return held[i]
+			}
+			return r
+		}, line)
 	}
 	return cliframe.Fold("The old credentials no longer work. Restart any session using " + addr + " now.")
 }
