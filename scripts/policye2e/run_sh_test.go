@@ -266,11 +266,13 @@ func TestContainerShOldBin(t *testing.T) {
 		name, old, filter string
 		rc                int
 		mounted           bool
+		reason            string // of a refusal; empty is the one of a full run
 	}{
 		{name: "full, given", old: "old", mounted: true},
 		{name: "full, not given", rc: 2},
 		{name: "full, without mashctl", old: "part", rc: 2},
 		{name: "filtered, given", old: "old", filter: "TestA", mounted: true},
+		{name: "filtered, no such folder", old: "none", filter: "TestA", rc: 2, reason: "E2E_OLD_BIN=none is not a folder"},
 		{name: "filtered, not given", filter: "TestA"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -279,13 +281,17 @@ func TestContainerShOldBin(t *testing.T) {
 				writeFile(t, filepath.Join(dir, f), "#!/bin/sh\n")
 			}
 			writeFile(t, dir+"/path/podman", "#!/bin/sh\nif [ \"$1\" = run ]; then printf '%s\\n' \"$@\" >\"$HOME/podman.args\"; fi\n")
+			writeFile(t, dir+"/path/timeout", "#!/bin/sh\nshift\nexec \"$@\"\n") // macOS has none
 			// a relative folder, as a caller may give it
 			out, rc := runScript(t, dir, "container.sh", "scratch", "E2E_OLD_BIN="+c.old, "E2E_RUN="+c.filter)
 			if rc != c.rc {
 				t.Fatalf("exit %d, want %d\n%s", rc, c.rc, out)
 			}
 			if c.rc != 0 {
-				if !strings.Contains(out, "a full run needs E2E_OLD_BIN") {
+				if c.reason == "" {
+					c.reason = "a full run needs E2E_OLD_BIN"
+				}
+				if !strings.Contains(out, c.reason) {
 					t.Errorf("the reason is not given:\n%s", out)
 				}
 				if _, err := os.Stat(dir + "/podman.args"); !errors.Is(err, os.ErrNotExist) {

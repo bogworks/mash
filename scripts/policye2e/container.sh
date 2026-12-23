@@ -9,7 +9,9 @@
 set -eu
 S=${1:?usage: container.sh SCRATCH_DIR}
 OLD=${E2E_OLD_BIN:-}
-if [ -n "$OLD" ]; then OLD=$(cd "$OLD" && pwd); fi
+if [ -n "$OLD" ]; then
+	OLD=$(cd "$OLD" 2>/dev/null && pwd) || { echo "container.sh: E2E_OLD_BIN=$E2E_OLD_BIN is not a folder that can be opened" >&2; exit 2; }
+fi
 if [ -z "${E2E_RUN:-}" ] && ! { [ -n "$OLD" ] && [ -x "$OLD/mash" ] && [ -x "$OLD/mashctl" ]; }; then
 	echo "container.sh: a full run needs E2E_OLD_BIN, a folder with the released v0.6.4 linux binaries as executable files mash and mashctl; or set E2E_RUN to run other tests" >&2
 	exit 2
@@ -44,11 +46,13 @@ apt-get update >/dev/null
 apt-get install -y iproute2 openssl >/dev/null
 useradd -m t
 cp -a "$SRC_RO" "$WORK" && chown -R t "$WORK"
-# a copy too: the user t may not be able to read the mounted folder
+# a copy too, in a new folder: the user t may not be able to read the mounted one. Only these two: the upgrade test puts the
+# folder first on PATH, where a nats-server or nats would hide the one the receipt names.
 if [ -n "$E2E_OLD_BIN" ]; then
-	cp -a "$E2E_OLD_BIN" /home/t/old-bin
-	chown -R t /home/t/old-bin
-	export E2E_OLD_BIN=/home/t/old-bin
+	old=$(mktemp -d)
+	cp "$E2E_OLD_BIN/mash" "$E2E_OLD_BIN/mashctl" "$old"
+	chown -R t "$old"
+	export E2E_OLD_BIN=$old
 fi
 su t -c 'cd "$WORK" && E2E_RECEIPT=/out/receipt.md E2E_WORK="$E2E_WORK_IN" E2E_RUN="${E2E_RUN:-}" E2E_CREATE_450="${E2E_CREATE_450:-}" bash scripts/policye2e/run.sh all'
 INNER

@@ -41,12 +41,12 @@
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 SRC=$(cd "$HERE/../.." && pwd)
-if ! command -v go >/dev/null 2>&1; then export PATH=${E2E_GO_BIN:-/usr/local/go/bin}:$PATH; fi
 MODE=${1:-}
 # build changes to $SRC, so relative paths are made absolute first
-for v in E2E_BIN E2E_WORK E2E_RECEIPT E2E_OLD_BIN E2E_SETUP_SCRIPT; do
+for v in E2E_BIN E2E_WORK E2E_RECEIPT E2E_OLD_BIN E2E_SETUP_SCRIPT E2E_GO_BIN; do
 	case ${!v:-} in ''|/*) ;; *) export "$v=$PWD/${!v}" ;; esac
 done
+if ! command -v go >/dev/null 2>&1; then export PATH=${E2E_GO_BIN:-/usr/local/go/bin}:$PATH; fi
 
 # need_go: exit 2 when go is not found (the modes that build or compile need it).
 need_go() {
