@@ -88,6 +88,8 @@ type CreateEndpointResult struct {
 	Generation int
 	// Proved is the number of servers proved to apply the account record, and Servers the number of servers asked.
 	Proved, Servers int
+	// ByApplied and ByStored name the servers proved by the record they apply and by the record they store.
+	ByApplied, ByStored []string
 	// Done is true when the account already carried the endpoint's key (a rerun): nothing was pushed.
 	Done bool
 	// Warnings are the lines to print after the join-file lines, each as printed ("warning: ..." or "hint: ...").
@@ -294,6 +296,7 @@ func createEndpoint(ctx context.Context, d createDeps, sender string, gen uint64
 	res := CreateEndpointResult{
 		Scoped:     func(context.Context) (nkeys.KeyPair, error) { return d.Keys.EndpointKey(sender, false) },
 		Generation: int(gen), Proved: w.Proved, Servers: d.Servers, Done: w.Done,
+		ByApplied: w.ByApplied, ByStored: w.ByStored,
 		Warnings: createWarnings(gf, all, sender, next, acct, d.Owner, d.Limits),
 	}
 	if res.Servers == 0 {

@@ -230,7 +230,9 @@ type policyCreated struct {
 	scoped   func(context.Context) (nkeys.KeyPair, error)
 	head     string
 	warnings []string
-	release  func() // wipes the scoped keys that were loaded and closes what the write opened
+	rows     []string    // how each server was proved, under the headline
+	proof    revokeProof // the same, for the JSON
+	release  func()      // wipes the scoped keys that were loaded and closes what the write opened
 }
 
 // epBare is a stop that prints as lines of its own, with no "error: " in front: the "not applied:" stops of a create
@@ -300,6 +302,9 @@ type createJSON struct {
 	DryRun        bool    `json:"dry_run"`
 	// Warnings are the warnings of a create under a policy (an uncovered group, an account nearly full); absent otherwise.
 	Warnings []string `json:"warnings,omitempty"`
+	// The servers a create under a policy proved, by the record they apply and by the record they store.
+	ProvedByApplied []string `json:"proved_by_applied_record,omitempty"`
+	ProvedByStored  []string `json:"proved_by_stored_record,omitempty"`
 }
 
 // reissueJSON is the JSON of reissue.
@@ -333,6 +338,7 @@ func epPrint(w io.Writer, verb string, t epTarget, res epResult, detail, jsonOut
 			cj := createJSON{Address: name, InstalledHere: !t.join, Creds: creds, JoinFile: join, DryRun: res.planned}
 			if res.policy != nil {
 				cj.Warnings = res.policy.warnings
+				cj.ProvedByApplied, cj.ProvedByStored = res.policy.proof.Applied, res.policy.proof.Stored
 			}
 			writeJSON(w, cj)
 		} else {
@@ -354,6 +360,9 @@ func epPrint(w io.Writer, verb string, t epTarget, res epResult, detail, jsonOut
 		return
 	case verb == "create" && res.policy != nil:
 		fmt.Fprintln(w, withOwnerNote(res.policy.head, cliframe.Fold(res.policy.head), t))
+		for _, r := range res.policy.rows {
+			fmt.Fprintln(w, r)
+		}
 	case verb == "create":
 		fmt.Fprintln(w, headNameOwner("Created endpoint", t))
 	default:

@@ -75,11 +75,14 @@ func (e *EndpointSizeError) Error() string {
 // EndpointWritten is what WriteEndpoint did. Token is the signed account record that was pushed; when Done, the account
 // record the servers agree on, which already carries the key (nothing was signed). Done is true when the agreed record
 // already carried the endpoint's key and template. Proved is the number of servers proved to apply the record, on a
-// Done rerun too (the agreed record is proved on every server, stored copies included).
+// Done rerun too (the agreed record is proved on every server, stored copies included). ByApplied and ByStored name
+// those servers by how they were proved: by the record they apply or by the record they store (REQ-011).
 type EndpointWritten struct {
 	Token  string
 	Done   bool
 	Proved int
+
+	ByApplied, ByStored []string
 }
 
 // PartialWriteError says the write was proved on only some of the servers: Took are the servers proved to apply the
@@ -134,7 +137,8 @@ func WriteEndpoint(ctx context.Context, in WriteEndpointInput) (EndpointWritten,
 		if !wp.All() {
 			return EndpointWritten{Token: tok, Done: true}, partialOf(wp)
 		}
-		return EndpointWritten{Token: tok, Done: true, Proved: wp.Proved()}, nil
+		return EndpointWritten{Token: tok, Done: true, Proved: wp.Proved(),
+			ByApplied: wp.ByApplied, ByStored: wp.ByStored}, nil
 	}
 	// The size is checked before anything decodes the token: the decoder refuses one over its own cap.
 	keys, revs := accountCounts(tok)
@@ -186,7 +190,7 @@ func WriteEndpoint(ctx context.Context, in WriteEndpointInput) (EndpointWritten,
 		return EndpointWritten{Token: tok}, fmt.Errorf("the write could not be proved: %w", err)
 	}
 	if wp.All() {
-		return EndpointWritten{Token: tok, Proved: wp.Proved()}, nil
+		return EndpointWritten{Token: tok, Proved: wp.Proved(), ByApplied: wp.ByApplied, ByStored: wp.ByStored}, nil
 	}
 	pe := partialOf(wp)
 	pe.KeptPrevious = allOK(set.Names, acks) && keptPrevious(wp, from)

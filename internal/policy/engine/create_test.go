@@ -316,6 +316,9 @@ func TestCreateEndpointReplacesRecordAtSameGeneration(t *testing.T) {
 	if !res.Done || res.Generation != int(w.rec.Generation) || res.Proved != 2 || res.Servers != 2 {
 		t.Errorf("result %+v", res)
 	}
+	if n := len(res.ByApplied) + len(res.ByStored); n != res.Proved {
+		t.Fatalf("%d servers named by how they were proved, want %d", n, res.Proved)
+	}
 	rec, err := w.ledger.InForce()
 	if err != nil {
 		t.Fatal(err)
