@@ -37,12 +37,12 @@ Example:
 `
 
 var endpointSuspendSpec = epSpec{
-	name: "suspend", usage: endpointSuspendUsage, min: 1, max: 1,
+	name: "suspend", writes: true, usage: endpointSuspendUsage, min: 1, max: 1,
 	need: "the endpoint address (owner.group.name)", check: checkAddress,
 }
 
 var endpointResumeSpec = epSpec{
-	name: "resume", usage: endpointResumeUsage, min: 1, max: 1,
+	name: "resume", writes: true, usage: endpointResumeUsage, min: 1, max: 1,
 	need: "the endpoint address (owner.group.name)", check: checkAddress,
 }
 

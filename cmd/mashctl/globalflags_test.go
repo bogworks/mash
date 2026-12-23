@@ -50,7 +50,7 @@ func TestGlobalEndpointAndCredsFlagsSupplyOwnerAndAdminCreds(t *testing.T) {
 	admin := h.env["MASH_ADMIN_CREDS"]
 	delete(h.env, "MASH_ENDPOINT")
 	delete(h.env, "MASH_ADMIN_CREDS")
-	if _, errb, code := h.run("limits", "apply"); code == 0 || !strings.Contains(errb, "no owner") {
+	if _, errb, code := h.run("limits", "apply"); code == 0 || !strings.Contains(errb, "no owner is set") {
 		t.Fatalf("no owner: %d %q", code, errb)
 	}
 	_, errb, code := h.run("--detail", "--endpoint", h.e.Owner+".dev.x", "--creds", admin, "limits", "apply")
