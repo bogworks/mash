@@ -249,11 +249,7 @@ type renewRun struct {
 // ctx is a context for one step of the run. The deadline of the admin connection is for a short command; the wait for
 // proof is longer, so each step has its own.
 func (r *renewRun) ctx() (context.Context, context.CancelFunc) {
-	d := r.cfg.AdminTimeout
-	if d <= 0 {
-		d = config.DefaultAdminTimeout
-	}
-	return context.WithTimeout(context.Background(), d)
+	return context.WithTimeout(context.Background(), (&stepLimit{cfg: r.cfg}).timeout())
 }
 
 // renewSeen is what the run read about the endpoint before it changes anything.

@@ -27,7 +27,6 @@ import (
 // fakeKeyRevokedAt makes the account revoke pub at the time at, and no other key.
 func fakeKeyRevokedAt(t *testing.T, pub string, at time.Time) {
 	t.Helper()
-	fakeKeyRevoked(t, func(p string) (bool, error) { return p == pub, nil })
 	prev := keyRevokedAt
 	keyRevokedAt = func(_ context.Context, _ config.Config, _ func(string) string, _ int, p string, read revRead) (apply.KeyRevocationTimes, error) {
 		if read != revReadFull {
@@ -36,7 +35,7 @@ func fakeKeyRevokedAt(t *testing.T, pub string, at time.Time) {
 		if p != pub {
 			return apply.KeyRevocationTimes{}, nil
 		}
-		return apply.KeyRevocationTimes{Latest: at, Earliest: at, Any: true, All: true}, nil
+		return revokedEverywhereAt(at)
 	}
 	t.Cleanup(func() { keyRevokedAt = prev })
 }
@@ -780,8 +779,8 @@ func newRenewedWorld(t *testing.T) renewedWorld {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if revoked, err := keyRevoked(w.ctx, cfg, env, serverCount(cfg), pub); err != nil || !revoked {
-		t.Fatalf("the account has no revocation for the key after renew: %v %v", revoked, err)
+	if rev, err := keyRevokedAt(w.ctx, cfg, env, serverCount(cfg), pub, revReadFull); err != nil || !rev.Own {
+		t.Fatalf("the account has no revocation for the key after renew: %+v %v", rev, err)
 	}
 	return renewedWorld{w: w, cfg: cfg, env: env, addr: addr, pub: pub, mailed: mailed}
 }

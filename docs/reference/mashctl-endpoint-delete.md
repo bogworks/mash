@@ -219,6 +219,57 @@ error: mash is not set up here; nothing was changed
 hint: mashctl init --help
 ```
 
+### A server still accepts an earlier key
+
+Stream: stdout. Exit code: 0.
+
+```text
+Cancelled an earlier key of acme.demo.bob again: a server still accepted it
+Deleted endpoint acme.demo.bob
+Kept this file (no key), so mash can say this endpoint was deleted:
+  <config dir>/acme.demo.bob.creds.deleted
+```
+
+### Run again: a server still accepts the deleted endpoint's key
+
+Stream: stdout. Exit code: 0.
+
+```text
+Cancelled the key of acme.demo.bob again: a server still accepted it
+```
+
+### Run again, with --dry-run
+
+Stream: stdout. Exit code: 0.
+
+```text
+Would cancel the key of acme.demo.bob again: a server still accepts it
+```
+
+### Run again, and a server did not confirm the cancellation
+
+Stream: stderr. Exit code: 1.
+
+```text
+error: the key of acme.demo.bob is not cancelled yet: 1 of 2 servers
+       did not confirm it
+hint: mashctl endpoint delete acme.demo.bob
+```
+
+### Run again, with --json
+
+Stream: stdout. Exit code: 0.
+
+```text
+{
+  "address": "acme.demo.bob",
+  "deleted": true,
+  "messages_deleted": 0,
+  "dry_run": false,
+  "cancelled_again": 1
+}
+```
+
 ## JSON
 
 With `--json` the result is this shape. The values are an example.

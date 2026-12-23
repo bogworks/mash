@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nats-io/jwt/v2"
+	"github.com/nats-io/nats.go"
 
 	"github.com/bogworks/mash/internal/apply"
 	"github.com/bogworks/mash/internal/cliframe"
@@ -60,7 +61,7 @@ func revokeKeysAt(ctx context.Context, cfg config.Config, env func(string) strin
 	defer nc.Close()
 	ctx, cancel := context.WithTimeout(ctx, applyDeadline)
 	defer cancel()
-	res, err := apply.RevokeUsers(ctx, apply.RevokeParams{Keys: ks, Resolver: apply.NATS{Conn: nc, Inventory: servers}, Servers: servers, Now: now, At: at}, users)
+	res, err := apply.RevokeUsers(ctx, apply.RevokeParams{Keys: ks, Resolver: apply.NATS{Conn: nc, Inventory: servers, ReadWait: readWait}, Servers: servers, Now: now, At: at}, users)
 	if err != nil {
 		return 0, err
 	}
@@ -123,18 +124,9 @@ func (p revokeProof) rows() []cliframe.Row {
 	return rows
 }
 
-// keyRevoked reports whether the account JWT revokes the user key pub (at any time); a test replaces it.
-var keyRevoked = revokedInAccount
-
-// revokedInAccount opens the key store, connects with the system account credentials and reports, with
-// apply.KeyRevoked, whether the account JWT of any server revokes pub. It reads every server's copy, verifies each
-// against the operator trust and refuses on an incomplete server set or a silent server. Any failure to establish the
-// answer is an error, never "not revoked".
-func revokedInAccount(ctx context.Context, cfg config.Config, env func(string) string, servers int, pub string) (bool, error) {
-	return readAccount(ctx, cfg, env, servers, func(ctx context.Context, p apply.RevokeParams) (bool, error) {
-		return apply.KeyRevoked(ctx, p, pub)
-	})
-}
+// readWait is apply.NATS.ReadWait for every transport mashctl makes: zero, so every read takes its whole window. Only
+// the tests set it.
+var readWait time.Duration
 
 // revRead is how long keyRevokedAt collects the stored copies of the account JWT.
 type revRead int
@@ -156,12 +148,28 @@ var keyRevokedAt = func(ctx context.Context, cfg config.Config, env func(string)
 	})
 }
 
-// readAccount opens the key store, connects with the system account credentials and runs read over every server.
-func readAccount(ctx context.Context, cfg config.Config, env func(string) string, servers int, read func(context.Context, apply.RevokeParams) (bool, error)) (bool, error) {
-	return readAccountOf(ctx, cfg, env, servers, read)
+// keysRevokedAt is keyRevokedAt over the full window for several keys from one read (apply.KeyRevocations). A test
+// replaces it.
+var keysRevokedAt = func(ctx context.Context, cfg config.Config, env func(string) string, servers int, pubs []string) (map[string]apply.KeyRevocationTimes, error) {
+	return readAccountOf(ctx, cfg, env, servers, func(ctx context.Context, p apply.RevokeParams) (map[string]apply.KeyRevocationTimes, error) {
+		return apply.KeyRevocations(ctx, p, pubs)
+	})
 }
 
-// readAccountOf is readAccount for a read of any result type.
+// signingRevokedAt is keyRevokedAt over the full window for pub, a key to be signed, and for the earlier keys of its
+// address, all from one read (apply.KeyRevocations). A test replaces it.
+var signingRevokedAt = func(ctx context.Context, cfg config.Config, env func(string) string, servers int, pub string, earlier []string) (map[string]apply.KeyRevocationTimes, error) {
+	return readAccountOf(ctx, cfg, env, servers, func(ctx context.Context, p apply.RevokeParams) (map[string]apply.KeyRevocationTimes, error) {
+		return apply.KeyRevocations(ctx, p, append([]string{pub}, earlier...))
+	})
+}
+
+// readResolver is what readAccountOf reads through; a test replaces it.
+var readResolver = func(nc *nats.Conn, servers int) apply.Resolver {
+	return apply.NATS{Conn: nc, Inventory: servers, ReadWait: readWait}
+}
+
+// readAccountOf opens the key store, connects with the system account credentials and runs read over every server.
 func readAccountOf[T any](ctx context.Context, cfg config.Config, env func(string) string, servers int, read func(context.Context, apply.RevokeParams) (T, error)) (T, error) {
 	var zero T
 	keyDir, err := ctlkeys.DirFor(cfg, env)
@@ -182,7 +190,7 @@ func readAccountOf[T any](ctx context.Context, cfg config.Config, env func(strin
 	defer nc.Close()
 	ctx, cancel := context.WithTimeout(ctx, applyDeadline)
 	defer cancel()
-	return read(ctx, apply.RevokeParams{Keys: ks, Resolver: apply.NATS{Conn: nc, Inventory: servers}, Servers: servers})
+	return read(ctx, apply.RevokeParams{Keys: ks, Resolver: readResolver(nc, servers), Servers: servers})
 }
 
 // serverCount is the number of servers a revocation must be confirmed on: the servers in the configuration (the
