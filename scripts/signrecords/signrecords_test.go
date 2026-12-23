@@ -437,7 +437,20 @@ func TestTheTimeIsAnOption(t *testing.T) {
 	m := newMesh(t, true)
 	m.endpoint(x)
 	m.unchanged(func() { m.want(1, []string{"The time ran out", "longer -timeout"}, "-timeout", "1ns") })
-	m.unchanged(func() { m.want(1, []string{"The time ran out", "longer -timeout"}, "-timeout", "1ns", "-address", x) })
+	// With -address too, when it runs out after everything was read.
+	m.unchanged(func() {
+		ctx, cancel := context.WithCancel(m.ctx)
+		defer cancel()
+		s, finish, err := open(ctx, func(k string) (string, bool) { v, found := m.env[k]; return v, found })
+		ok(t, err)
+		defer finish()
+		cancel()
+		var out, errs bytes.Buffer
+		s.out, s.keys = &out, map[string]string{x: m.minted[x].UserPub}
+		if code := report(ctx, s.repair(ctx, address(t, x)), &errs); code != 1 || out.Len() > 0 || !strings.Contains(errs.String(), "The time ran out. Run it again with a longer -timeout.") {
+			t.Errorf("-address: exit %d %q %q", code, out.String(), errs.String())
+		}
+	})
 	m.want(1, []string{"Signed 0 now"}, "-timeout", "10m")
 }
 

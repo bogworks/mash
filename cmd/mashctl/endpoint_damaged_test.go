@@ -137,6 +137,11 @@ func TestStatusAndDoctorSayTheDirectoryIsUnusable(t *testing.T) {
 		t.Errorf("status, one of two: exit %d %q %q", code, so, se)
 	}
 	h.restoreRecord(ad("two"), nil)
+	// The issue record is signed, so these two were signed once.
+	so, se, _ = h.run("doctor")
+	if got := flat(so + se); strings.Contains(got, line) || !strings.Contains(got, "2 endpoint records are unreadable") {
+		t.Errorf("both, with a signed issue record: %q", got)
+	}
 	// An older mashctl did not sign the issue record either.
 	js, err := jetstream.New(h.e.Conn(t, h.e.AdminCreds))
 	if err != nil {
