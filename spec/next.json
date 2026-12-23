@@ -472,6 +472,10 @@
   {
    "rule": "An endpoint with no inbox reads the same everywhere",
    "detail": "When an endpoint has a record but its inbox stream is gone, mashctl doctor says 'acme.demo.alice has no inbox, so it cannot receive mail' (several: '2 endpoint records have no inbox, so they cannot receive mail: a, b'), and its fix is 'mashctl endpoint delete acme.demo.alice', in the text hint and in the JSON fix. mashctl endpoint show prints 'inbox: missing' in place of the waiting line, and with --json carries \"inbox\": \"missing\" (left out otherwise). mashctl endpoint inbox, suspend and resume say 'error: acme.demo.alice has no inbox' and 'hint: mashctl doctor', exit 1, with the dotted address, never the stored form. An address with no record at all reads 'error: no endpoint X' and 'hint: mashctl endpoint list' in every verb. mashctl endpoint delete --dry-run says 'Would delete endpoint acme.demo.alice (its inbox is already missing)'; with messages the wording does not change."
+  },
+  {
+   "rule": "A server address that cannot be used is said the same way everywhere",
+   "detail": "In mashctl, every verb that uses the server, in text and with --json, says 'error: <address> is not a server address' and 'hint: use tls://host:4222' for an address with no scheme (notaurl, 127.0.0.1:4222; without the override), no host, or a port that is not a number, and 'error: <address> is not encrypted' and 'hint: use tls://<host:port of the address>' for a plain nats:// address ('hint: use wss://<host:port of the address>' for ws://); exit 1, with the password of the address masked. With several servers listed, the error names the one that is wrong, and a verb that changes something (endpoint create, reissue, delete, set, unset, suspend, resume, limits apply, init; not with --dry-run) adds '; nothing was changed'. doctor says the same sentence on its server row. Neither message names MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION; with it set, a plain address is allowed as before. A tls:// or wss:// address is unchanged. In mash and mash-mail the words stay as they are, and a tls:// or wss:// address is accepted as it is given."
   }
  ]
 }

@@ -419,6 +419,9 @@ func epRenew(in *epInput, env func(string) string, lookup config.Lookup, stderr 
 	announceTarget(cfg, env, stderr, in.detail)
 	adm, _, closeAdmin, err := ctl.OpenAdmin("mashctl", cfg)
 	if err != nil {
+		if f := serverAddrNote(err, unchangedNote(in.flags["--dry-run"])); f != nil {
+			return renewResult{}, f
+		}
 		if fail := serverFailNote(err, "; nothing was changed"); fail != nil {
 			return renewResult{}, fail
 		}

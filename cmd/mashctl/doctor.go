@@ -277,12 +277,18 @@ func doctorChecks(rep *doctorReport, env func(string) string, lookup config.Look
 		}
 	}
 	bad := natsauth.MalformedUserinfo(cfg.URL) // the server or the reason may be a piece of a password
-	if bad {
-		// the refusal of the whole list names no server, so it is shown in full, and nothing is dialed
-		if _, _, err := natsauth.RequireTLS(cfg.URL, cfg.SkipEncryption); err != nil {
-			rep.add("server", stateFail, strings.TrimPrefix(err.Error(), "mash: "), "mashctl status")
-			return
+	// Every entry of the list is judged, and the whole list at once, never one entry: a piece of a password with a comma
+	// in it would be named as a host. Nothing is dialed after a refusal.
+	if _, _, err := natsauth.RequireTLS(cfg.URL, cfg.SkipEncryption); err != nil {
+		why, hint := serverAddrWords(err)
+		if why == "" {
+			why = strings.TrimPrefix(err.Error(), "mash: ") // in full
+			if bad {
+				hint = "mashctl status"
+			}
 		}
+		rep.add("server", stateFail, why, hint)
+		return
 	}
 	why, kept := probeServer(cfg, servers[0])
 	shown := maskURL(servers[0])
@@ -327,6 +333,9 @@ func probeServer(cfg config.Config, server string) (why, kept string) {
 	tlsReq, _, err := natsauth.RequireTLS(server, cfg.SkipEncryption)
 	if err != nil {
 		why = oneLine(err.Error())
+		if serverAddrErr(err) != nil { // it names the entry, which may be a piece of a password
+			return why, ""
+		}
 		return why, why
 	}
 	return probe(cfg, server, tlsReq)

@@ -239,3 +239,25 @@ func TestDoctorCommandPlainWarningOnStderr(t *testing.T) {
 		t.Errorf("plain, no override: stdout %q", out)
 	}
 }
+
+// A tls:// address with a bad port, a space in the host or no host is not refused as an address: mash keeps the words it
+// always had, so the server row says the server did not answer (mashctl says "not a server address" for these).
+func TestDoctorBadTLSAddressKeepsMashWords(t *testing.T) {
+	for _, url := range []string{"tls://h:99999", "tls://a b", "tls://"} {
+		env := plainEnv(t, url)
+		env["MASH_OPEN_TIMEOUT"] = "300ms"
+		var out, errb bytes.Buffer
+		run([]string{"doctor"}, envStrict(env), strings.NewReader(""), &out, &errb)
+		got := out.String()
+		if !strings.Contains(got, "server    FAIL  the server did not answer: "+url+"\n") ||
+			strings.Contains(got, "is not tls://") || strings.Contains(got, "not a server address") {
+			t.Errorf("%q: doctor %q", url, got)
+		}
+		out.Reset()
+		errb.Reset()
+		run([]string{"status"}, envStrict(env), strings.NewReader(""), &out, &errb)
+		if s := out.String() + errb.String(); strings.Contains(s, "is not tls://") || strings.Contains(s, "not a server address") {
+			t.Errorf("%q: status %q", url, s)
+		}
+	}
+}
