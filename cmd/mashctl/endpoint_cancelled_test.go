@@ -682,7 +682,12 @@ func TestEndpointReissueDoesNotCancelAStagedKey(t *testing.T) {
 		return onOneServerOnly(p)
 	})
 	*calls = nil
-	r := w.run("endpoint", "reissue", againAlice)
+	// the real run leaves the new key out once more just before it cancels, so only the dry run shows a key counted here
+	r := w.run("endpoint", "reissue", againAlice, "--dry-run")
+	if r.code != 0 || r.out != "Would reissue credentials for acme.demo.alice\n" || len(*calls) != 0 {
+		t.Fatalf("dry run: %d %q %q %v", r.code, r.out, r.errs, *calls)
+	}
+	r = w.run("endpoint", "reissue", againAlice)
 	if r.code != 0 || len(*calls) != 1 || !slices.Equal((*calls)[0].users, []string{cur}) || w.key(againAlice) != staged {
 		t.Fatalf("%d %q %q %v", r.code, r.out, r.errs, *calls)
 	}
