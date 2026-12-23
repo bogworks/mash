@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -46,17 +47,20 @@ func pingResponder(t *testing.T, reply string) *nats.Conn {
 
 func TestServersStopsAtTheContextDeadline(t *testing.T) {
 	const member = `{"server":{"name":"s1","id":"S1","cluster":"c"}}`
+	// max is what the ping takes at the least when its reads ignore the deadline. With one reply that is pingSettle, so
+	// that case's deadline is well under it: 100 ms for the reply to arrive and 200 ms for a busy machine.
 	for _, c := range []struct {
-		name, reply string
-		inventory   int
-		max         time.Duration // less than the ping would wait without the deadline
+		name, reply   string
+		inventory     int
+		deadline, max time.Duration
+		want          []string // the partial set returned with the error
 	}{
-		{"no reply", "", 1, pingFirst},
-		{"one of two servers", member, 2, pingTotal / 2},
+		{"no reply", "", 1, 200 * time.Millisecond, pingFirst, nil},
+		{"one of two servers", member, 2, 100 * time.Millisecond, pingSettle, []string{"s1"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			nc := pingResponder(t, c.reply)
-			ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+			ctx, cancel := context.WithTimeout(context.Background(), c.deadline)
 			defer cancel()
 			start := time.Now()
 			set, err := NATS{Conn: nc, Inventory: c.inventory}.Servers(ctx)
@@ -65,6 +69,9 @@ func TestServersStopsAtTheContextDeadline(t *testing.T) {
 			}
 			if took := time.Since(start); took >= c.max {
 				t.Fatalf("took %v, want less than %v", took, c.max)
+			}
+			if !slices.Equal(set.Names, c.want) {
+				t.Fatalf("set %v, want %v", set.Names, c.want)
 			}
 		})
 	}
@@ -87,14 +94,17 @@ func TestServersStopsWhenTheContextIsCancelled(t *testing.T) {
 // A set that is already complete is returned without an error, with or without a deadline.
 func TestServersReturnsACompleteSet(t *testing.T) {
 	nc := pingResponder(t, `{"server":{"name":"s1","id":"S1"}}`)
-	short, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond) // ends before the quiet wait does
-	defer cancel()
-	for name, ctx := range map[string]context.Context{"cut short": short, "no deadline": context.Background()} {
+	check := func(name string, ctx context.Context) {
+		t.Helper()
 		set, err := NATS{Conn: nc}.Servers(ctx)
 		if err != nil || len(set.Names) != 1 {
 			t.Fatalf("%s: set %v, error %v; want s1 and no error", name, set.Names, err)
 		}
 	}
+	short, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond) // ends before the quiet wait does
+	defer cancel()
+	check("cut short", short)
+	check("no deadline", context.Background())
 }
 
 // A server that stops answering after the connect leaves the flush waiting: the deadline ends it.

@@ -1212,14 +1212,21 @@ func TestEndpointRenewWaitBounds(t *testing.T) {
 		t.Errorf("poll: proved %v (%v) after %d reads", proved, err, reads)
 	}
 
-	// no read's deadline runs past the wait, which began before the read did
+	// no read's deadline runs past the wait, which began before the first read did, and no poll moves it later
 	const short = 50 * time.Millisecond
 	reads = 0
+	var first time.Time
 	_, _ = r.waitProof(func(ctx context.Context) (connScan, error) {
 		reads++
 		now := time.Now()
-		if dl, ok := ctx.Deadline(); !ok || dl.After(now.Add(short)) {
-			t.Errorf("a read may run past the wait: %v %v", dl.Sub(now), ok)
+		dl, ok := ctx.Deadline()
+		if reads == 1 {
+			first = dl
+			if !ok || dl.After(now.Add(short)) {
+				t.Errorf("a read may run past the wait: %v %v", dl.Sub(now), ok)
+			}
+		} else if !ok || dl.After(first) {
+			t.Errorf("read %d's deadline is %v after the first's: %v", reads, dl.Sub(first), ok)
 		}
 		return connScan{}, nil
 	}, "UKEY", "AISSUER", 100, short)
