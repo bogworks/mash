@@ -79,6 +79,7 @@ func TestEveryCommandWordsSeveralEndpointsInstalledTheSame(t *testing.T) {
 // In a session with MASH_SPOOL_REQUIRED and a spool that cannot be written mail is held, so status does not say ready;
 // a healthy session says ready. Doctor's delivery row fails with the folder.
 func TestStatusToolSaysNotReadyWhileTheRequiredSpoolFails(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t, "a")
 	w.env["a"]["MASH_SPOOL_REQUIRED"] = "1"
 	state := filepath.Join(t.TempDir(), "state")

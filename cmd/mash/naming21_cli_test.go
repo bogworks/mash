@@ -60,6 +60,7 @@ func assertShows(t *testing.T, what, out string, want sap.Address) {
 // (b) who, inbox, the message header and the trust line show the identity with its three tokens intact and [verified],
 // and mail wakes the serving session.
 func TestNaming21_TokensShownByteIdentical(t *testing.T) {
+	t.Parallel()
 	e := testenv.Start(t)
 	adm, err := admin.New(e.Conn(t, e.AdminCreds), e.Owner)
 	if err != nil {

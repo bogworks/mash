@@ -85,6 +85,7 @@ func unreadOf(t *testing.T, w *world, name string) uint64 {
 // Hook delivery end to end: serve, a hook run that switches the session to the spool, mail that wakes the idle session
 // with its summary line alone, and the next hook run that shows it, after which serve acks it.
 func TestHookDeliveryEndToEnd(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t, "a", "b")
 	w.env["a"]["MASH_IDLE_WAKE"] = "5s" // the config minimum
 	s := startServe(t, w.env["a"])

@@ -84,6 +84,7 @@ func TestWhoTextEscapesRecordFields(t *testing.T) {
 // The who command through the real binary's entry point: the table, --wide, a prefix, a full address that is not its
 // near miss, the dotted forms only, and the --json object.
 func TestWhoCLI(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t, "a", "b", "bb")
 	if err := w.setMeta(t, "a", admin.MetaUpdate{Role: strp("reviewer"), Host: strp("myserver"), Description: strp("reviews pull requests"), AddCaps: []string{"review"}, Labels: map[string]string{"team": "blue"}}); err != nil {
 		t.Fatalf("set-meta: %v", err)
@@ -218,6 +219,7 @@ func TestWhoCLI(t *testing.T) {
 // The who tool: the same parameters, the text is the CLI's stdout, the structured result is the object, and the old
 // parameters are refused.
 func TestWhoMCPTool(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t, "a", "b")
 	if err := w.setMeta(t, "a", admin.MetaUpdate{Role: strp("reviewer"), Host: strp("myserver"), Description: strp("reviews pull requests"), AddCaps: []string{"review"}, Labels: map[string]string{"team": "blue"}}); err != nil {
 		t.Fatalf("set-meta: %v", err)
