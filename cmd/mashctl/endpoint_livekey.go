@@ -118,9 +118,6 @@ func epUnsureDetail(what string, unsure epUnsure) string {
 // noRoom reports whether the key is good and only its issue record has no room.
 func (u epUnsure) noRoom() bool { return u == epNoRoom || u == epNoRoomRaised }
 
-// epInitHint is the hint for epNoRoom.
-const epInitHint = "mashctl init --config <file>"
-
 // epStagedUnsure is the detail and the hint for a staged key that epRevokedFor is unsure of. There is no hint with a
 // damaged or incomplete record, nor for epNoRoomRaised; the staged file of a key with no room is kept. A plain reissue
 // reads the pending file beside the endpoint's creds path and would refuse it again, so that file is removed first; a
@@ -131,7 +128,7 @@ func epStagedUnsure(cfg config.Config, addr sap.Address, pending string, unsure 
 	case epBadRecord, epNoRoomRaised:
 		return detail, ""
 	case epNoRoom:
-		return detail, epInitHint
+		return detail, setupFix
 	}
 	hint = "mashctl endpoint reissue " + addr.String()
 	if cp, err := credsFileFor(cfg, addr); err == nil && pending == cp+".pending" {

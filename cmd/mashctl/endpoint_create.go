@@ -599,49 +599,6 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 		}
 		return r
 	}
-	// The creds file is about to be replaced. reissue, renew and a delivery write it under its lock, so take that lock,
-	// keep it until this run returns, and read again what was read of the file, the staged key and the directory.
-	if replaceOut && !t.join && !dry {
-		if epBeforeCreateLock != nil {
-			epBeforeCreateLock()
-		}
-		lockPath := epLockPath(cfg, addr, outPath)
-		if err := epPrepDir(filepath.Dir(lockPath)); err != nil {
-			return fail("write", fmt.Sprintf("the directory for the lock is not usable: %v; nothing was changed", err))
-		}
-		unlock, lerr := epLock(lockPath)
-		if errors.Is(lerr, errEpBusy) || errors.Is(lerr, errEpOldLock) {
-			return fail("reissue_busy", epHeldDetail("another run that writes the credentials of "+addr.String(), "no such run is going", lockPath, errors.Is(lerr, errEpOldLock)))
-		}
-		if lerr != nil {
-			return fail("write", fmt.Sprintf("cannot take the lock %s: %v; nothing was changed", lockPath, lerr))
-		}
-		defer unlock()
-		burned, err := adm.IsBurned(ctx, addr)
-		if err != nil {
-			return fail("server", admin.RewordUnavailable(err.Error()))
-		}
-		if burned {
-			return refuse(&epRefusal{enroll.CodeKeyRetired, ""})
-		}
-		user, _, uerr := adm.UserOf(ctx, addr)
-		if uerr != nil && !errors.Is(uerr, admin.ErrNoRecord) {
-			return fail("server", admin.RewordUnavailable(uerr.Error()))
-		}
-		have, iat, cerr := epOutUser(outPath, addr, false)
-		ours := epStagedPub(pending) == pendingKey // the pending file may now be another run's: that one is never removed
-		switch {
-		case user == pendingKey && cerr == nil && have == pendingKey && enroll.IssuedLater(iat, cutoff):
-			if ours {
-				os.Remove(pending)
-			}
-			return t, epResult{userPub: pendingKey}, nil
-		case uerr == nil && user != pendingKey:
-			return refuse(&epRefusal{enroll.CodeAddressTaken, ""})
-		case uerr != nil || cerr != nil || have != pendingKey || !ours:
-			return refuse(&epRefusal{"creds_exists", fmt.Sprintf("%s already exists", echo.Path(outPath))})
-		}
-	}
 	// The output file holds the staged key: that proves the earlier run finished only when the directory record names
 	// the same key. This needs the server (accepted: a rerun that cannot reach it says so and changes nothing). No
 	// record means the run was killed before the directory was written: the normal path completes it.
@@ -703,6 +660,51 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 	// same way, and the endpoint record enrollCreate writes first would be left without credentials.
 	if serr := epSigningCheck(keys); serr != nil {
 		return t, epResult{}, serr
+	}
+
+	// The creds file is about to be replaced. reissue, renew and a delivery write it under its lock, so take that lock,
+	// keep it until this run returns, and read again what was read of the file, the staged key and the directory.
+	if replaceOut && !t.join {
+		if epBeforeCreateLock != nil {
+			epBeforeCreateLock()
+		}
+		lockPath := epLockPath(cfg, addr, outPath)
+		if err := epPrepDir(filepath.Dir(lockPath)); err != nil {
+			return fail("write", fmt.Sprintf("the directory for the lock is not usable: %v; nothing was changed", err))
+		}
+		unlock, lerr := epLock(lockPath)
+		if errors.Is(lerr, errEpBusy) || errors.Is(lerr, errEpOldLock) {
+			return fail("reissue_busy", epHeldDetail("another run that writes the credentials of "+addr.String(), "no such run is going", lockPath, errors.Is(lerr, errEpOldLock)))
+		}
+		if lerr != nil {
+			return fail("write", fmt.Sprintf("cannot take the lock %s: %v; nothing was changed", lockPath, lerr))
+		}
+		defer unlock()
+		burned, err := adm.IsBurned(ctx, addr)
+		if err != nil {
+			return fail("server", admin.RewordUnavailable(err.Error()))
+		}
+		if burned {
+			return refuse(&epRefusal{enroll.CodeKeyRetired, ""})
+		}
+		user, _, uerr := adm.UserOf(ctx, addr)
+		if uerr != nil && !errors.Is(uerr, admin.ErrNoRecord) {
+			return fail("server", admin.RewordUnavailable(uerr.Error()))
+		}
+		have, iat, cerr := epOutUser(outPath, addr, false)
+		ours := epStagedPub(pending) == pendingKey // the pending file may now be another run's: that one is never removed
+		switch {
+		case user == pendingKey && cerr == nil && have == pendingKey && enroll.IssuedLater(iat, cutoff):
+			if ours {
+				os.Remove(pending)
+			}
+			return t, epResult{userPub: pendingKey}, nil
+		case uerr == nil && user != pendingKey:
+			return refuse(&epRefusal{enroll.CodeAddressTaken, ""})
+		case uerr != nil || cerr != nil || have != pendingKey || !ours:
+			return t, epResult{}, epErrOf(addr, "creds_exists", fmt.Sprintf("another run changed %s or its .pending file; nothing was changed", echo.Path(outPath))).
+				WithWrap().WithHint(t.again)
+		}
 	}
 
 	// The generation of the policy in force is read once, before anything is staged or recorded.
@@ -1038,7 +1040,7 @@ func epKeyRevokedFail(ctx context.Context, adm *admin.Admin, cfg config.Config, 
 		case epNoRecord, epNoRenewal:
 			f.hint = "mashctl endpoint reissue " + addr.String()
 		case epNoRoom:
-			f.hint = epInitHint
+			f.hint = setupFix
 		}
 		f.wrap = unsure.noRoom()
 		f.noHint = f.hint == ""

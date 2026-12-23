@@ -406,9 +406,22 @@ func TestEndpointCreateChangedBeforeTheLock(t *testing.T) {
 		}
 		return seed
 	}
-	for _, name := range []string{"reissued", "pending-gone", "pending-other", "output-other", "output-gone", "output-unreadable"} {
-		t.Run(name, func(t *testing.T) {
-			a, args, pub, _ := replacingRun(t, h, "lk-"+name)
+	for _, c := range []struct {
+		name string
+		json bool
+	}{
+		{"reissued", false}, {"pending-gone", false}, {"pending-other", false}, {"output-other", false},
+		{"output-gone", false}, {"output-unreadable", false}, {"output-gone", true},
+	} {
+		name, sub := c.name, c.name
+		if c.json {
+			sub += "-json"
+		}
+		t.Run(sub, func(t *testing.T) {
+			a, args, pub, _ := replacingRun(t, h, "lk-"+sub)
+			if c.json {
+				args = append(args, "--json")
+			}
 			out, pending, kept := h.creds(a), h.creds(a)+".pending", t.TempDir()
 			var want, before string
 			var rev uint64
@@ -429,7 +442,7 @@ func TestEndpointCreateChangedBeforeTheLock(t *testing.T) {
 				case "pending-other":
 					mustWrite(t, pending, otherSeed(t))
 				case "output-other":
-					other := ad("lk-donor")
+					other := ad("lk-donor-" + sub)
 					h.seedNoRecord(other)
 					mustWrite(t, out, mustRead(t, h.creds(other)))
 				case "output-gone":
@@ -442,14 +455,29 @@ func TestEndpointCreateChangedBeforeTheLock(t *testing.T) {
 			so, se, code := h.run(args...)
 			// a long path is printed on its own line, so compare with all space taken out
 			squeeze := func(s string) string { return strings.Join(strings.Fields(s), "") }
-			said := squeeze(se)
-			ok := strings.Contains(said, squeeze(want))
-			if name != "reissued" { // a long path gets a headline, with the path below it
-				ok = strings.Contains(said, squeeze("the file already exists "+out)) || strings.Contains(said, squeeze(out+" already exists"))
+			changed := "another run changed " + out + " or its .pending file; nothing was changed"
+			hint := "mashctl endpoint create " + a.String()
+			switch {
+			case c.json:
+				var got struct{ Error, Hint string }
+				if err := json.Unmarshal([]byte(so), &got); err != nil || !*ran || code != 1 || got.Error != changed || got.Hint != hint {
+					t.Fatalf("%v %d %v %q %q", *ran, code, err, so, se)
+				}
+			case name == "reissued":
+				if !*ran || code != 1 || so != "" || !strings.Contains(squeeze(se), squeeze(want)) {
+					t.Fatalf("%v %d %q %q", *ran, code, so, se)
+				}
+			default:
+				if !*ran || code != 1 || so != "" || !strings.Contains(squeeze(se), squeeze("error: "+changed)) || !hinted(se, hint) {
+					t.Fatalf("%v %d %q %q", *ran, code, so, se)
+				}
+				for _, l := range strings.Split(se, "\n") {
+					if len(l) > 80 && !strings.Contains(l, "/") {
+						t.Errorf("a line of %d columns: %q", len(l), l)
+					}
+				}
 			}
-			if !*ran || code != 1 || so != "" || !ok {
-				t.Fatalf("%v %d %q %q", *ran, code, so, se)
-			}
+			t.Logf("exit %d\nstdout: %s\nstderr: %s", code, so, se)
 			if got := epSnapshot(t, h, h.dir); got != before {
 				t.Errorf("state changed:\n%s\nwas:\n%s", got, before)
 			}
@@ -457,6 +485,38 @@ func TestEndpointCreateChangedBeforeTheLock(t *testing.T) {
 				t.Errorf("an issue record was written: %d, was %d", got, rev)
 			}
 		})
+	}
+}
+
+// A lost signing key refuses a create that would replace the creds file before it takes, or makes, the lock.
+func TestEndpointCreateReplaceSigningKeyLost(t *testing.T) {
+	h := newFleetEnv(t)
+	fakeRevoke(t, nil)
+	a, args, _, _ := replacingRun(t, h, "lk-signing")
+	kp, err := nkeys.CreateAccount()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err := kp.PublicKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// the record of a signing key, with no signing.nk
+	mustWrite(t, filepath.Join(h.env["MASH_KEYS_DIR"], "signing.pub"), []byte(rec+"\n"))
+	ran := beforeCreateLock(t, func() {})
+	before := epSnapshot(t, h, h.dir)
+	so, se, code := h.run(args...)
+	if code != 1 || so != "" || !strings.Contains(unfold(se), "error: signing.nk is missing from ") || !hinted(se, setupFix) {
+		t.Fatalf("%d %q %q", code, so, se)
+	}
+	if *ran {
+		t.Error("the lock was reached")
+	}
+	if !gone(t, h.creds(a)+".lock") {
+		t.Error("a lock file was made")
+	}
+	if got := epSnapshot(t, h, h.dir); got != before {
+		t.Errorf("state changed:\n%s\nwas:\n%s", got, before)
 	}
 }
 
@@ -607,7 +667,7 @@ func TestEndpointRenewedKeyWithNoRoomInItsRecord(t *testing.T) {
 					want := "the issue record of " + what + " has no room for another entry: its bucket has no history marker, so with one more entry mashctl could not show that the history is complete, and endpoint reissue and endpoint delete would then refuse the key; nothing was changed"
 					hint := ""
 					if old {
-						hint = "mashctl init --config <file>"
+						hint = setupFix
 					}
 					for _, extra := range [][]string{nil, {"--json"}} {
 						so, se, code := h.run(append(args, extra...)...)

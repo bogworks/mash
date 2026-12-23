@@ -47,7 +47,8 @@ Chosen: A.
 * **Refused when it cannot tell.** The key has no issue record, or its record is damaged or incomplete, or is full and no
   longer holds a renewal's entry.
 * **Refused when there is no room.** One more record would leave the key's history not provably complete. After that no
-  command could show which credentials a revocation covers, so none could revoke the key.
+  command could show which credentials a revocation covers, so none could revoke the key. The hint is `mashctl init --help`
+  where `mashctl init` gives the bucket room.
 * **The new credential is later than the revocation.** The renewal's record shows that an earlier credential is good, not the
   one being signed. When this machine's clock is behind the latest revocation, `create` and `reissue` refuse before they
   write the issue record, and keep the staged key.
