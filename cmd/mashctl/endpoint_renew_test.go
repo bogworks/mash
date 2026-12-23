@@ -1953,27 +1953,28 @@ func TestEndpointRenewNotProvedSaysWhatIsRead(t *testing.T) {
 		name       string
 		during     func(h *fleetEnv, a sap.Address, f *renewFake, uc *jwt.UserClaims)
 		want, deny []string
+		hint       string // the command the hint names; empty: no hint
 	}{
 		{"nothing revoked", func(*fleetEnv, sap.Address, *renewFake, *jwt.UserClaims) {},
-			[]string{"has not been seen using the new credential", still}, nil},
+			[]string{"has not been seen using the new credential", still}, nil, "renew"},
 		{"one server cancelled already", func(_ *fleetEnv, _ sap.Address, f *renewFake, uc *jwt.UserClaims) {
 			f.revoked[uc.Subject], f.lagging[uc.Subject] = time.Unix(uc.IssuedAt-1, 0), true
 		}, []string{"has not been seen using the new credential", "at least one server has already cancelled the old credential", "run the same command again"},
-			[]string{"nothing was cancelled"}},
+			[]string{"nothing was cancelled"}, "renew"},
 		{"key changed", func(h *fleetEnv, a sap.Address, _ *renewFake, _ *jwt.UserClaims) {
 			if _, err := enroll.Reissue(context.Background(), enroll.Deps{Keys: h.keys(), Admin: h.adminOf(), Account: h.accountPub(),
 				Revoke: func(context.Context, string) error { return nil }}, a, ""); err != nil {
 				h.t.Error(err)
 			}
-		}, []string{"its key changed"}, []string{"still works", "nothing was cancelled"}},
+		}, []string{"its key changed"}, []string{"still works", "nothing was cancelled"}, ""},
 		{"key revoked", func(_ *fleetEnv, _ sap.Address, f *renewFake, uc *jwt.UserClaims) {
 			f.revoked[uc.Subject] = time.Unix(uc.IssuedAt+1, 0)
-		}, []string{"its key was revoked", "hint: mashctl endpoint reissue"}, []string{"still works", "nothing was cancelled"}},
+		}, []string{"its key was revoked", "hint: mashctl endpoint reissue"}, []string{"still works", "nothing was cancelled"}, "reissue"},
 		{"read failed", func(*fleetEnv, sap.Address, *renewFake, *jwt.UserClaims) {
 			keyRevokedAt = func(context.Context, config.Config, func(string) string, int, string, revRead) (apply.KeyRevocationTimes, error) {
 				return apply.KeyRevocationTimes{}, errors.New("a server did not answer")
 			}
-		}, []string{"not known whether the old credential still works everywhere", "a server did not answer"}, []string{"nothing was cancelled"}},
+		}, []string{"not known whether the old credential still works everywhere", "a server did not answer"}, []string{"nothing was cancelled"}, "renew"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := newFleetEnv(t)
@@ -2024,8 +2025,12 @@ func TestEndpointRenewNotProvedSaysWhatIsRead(t *testing.T) {
 					t.Errorf("%q in %q", w, out)
 				}
 			}
-			if _, ok := j["hint"]; ok == (c.name == "key changed") {
-				t.Errorf("hint present %v in %q", ok, out)
+			var hint any
+			if c.hint != "" {
+				hint = "mashctl endpoint " + c.hint + " " + a.String()
+			}
+			if j["hint"] != hint {
+				t.Errorf("hint %v, want %v", j["hint"], hint)
 			}
 		})
 	}

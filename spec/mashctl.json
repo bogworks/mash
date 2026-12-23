@@ -2077,7 +2077,7 @@
           "text": "{\n  \"address\": \"acme.demo.bob\",\n  \"key\": \"UDXU4RCSJNZOIQHZNWXHXORDPRTGNJAHAHFRGZNEEJCPQTT2M7NLCNF4\",\n  \"iat\": 1790000000,\n  \"signed\": true,\n  \"delivered\": true,\n  \"proved\": true,\n  \"revoked_at\": \"2026-12-02T10:00:00Z\",\n  \"dry_run\": false\n}",
           "stream": "stdout",
           "exit": 0,
-          "note": "--json is shown as it prints at a terminal (indented); piped it is one compact line. When the renewal is not finished, the same object prints with revoked_at null, error (the reason) and, when there is a next step, hint, and the exit code is 1.",
+          "note": "--json is shown as it prints at a terminal (indented); piped it is one compact line. When the endpoint is not seen in time, or the cancellation was sent and cannot be read back, the same object prints with revoked_at null, error (the reason) and, when there is a next step, hint, and the exit code is 1. Any other failure prints error and hint alone.",
           "verbatim": true
          },
          {
