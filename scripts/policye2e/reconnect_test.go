@@ -104,6 +104,9 @@ func reconnectTimeout(out, to, key string) bool {
 		!strings.Contains(out, "permission")
 }
 
+// duplicateReceipt is what send answers for an id the recipient's inbox already holds.
+const duplicateReceipt = "Mail already sent; nothing new stored"
+
 type sendOutcome struct {
 	out   string
 	isErr bool
@@ -111,8 +114,8 @@ type sendOutcome struct {
 }
 
 // sendAcrossClose watches for the server to close the connections old of addr, then has p, its serve, send args. The
-// result is that of a send which was still outstanding, with addr not yet reconnected, hold after it was issued;
-// otherwise the result carries an error. Call it before the change that closes the connections.
+// result is that of a send which was still outstanding, with addr not yet reconnected, hold after its request was
+// written to p; otherwise the result carries an error. Call it before the change that closes the connections.
 func sendAcrossClose(ctx context.Context, t *testing.T, d *deployment, p *serveProc, addr string, old []uint64, args map[string]any) <-chan sendOutcome {
 	t.Helper()
 	const hold = 250 * time.Millisecond // below the endpoint's 2 s reconnect wait
@@ -169,14 +172,21 @@ func sendAcrossClose(ctx context.Context, t *testing.T, d *deployment, p *serveP
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
+		wait, err := p.startCall("send", args)
+		if err != nil {
+			return sendOutcome{err: fmt.Errorf("write the send to %s's serve: %w", addr, err)}
+		}
 		sent := make(chan sendOutcome, 1)
 		go func() {
-			out, isErr, err := p.call(ctx, "send", args)
+			out, isErr, err := wait(ctx)
 			sent <- sendOutcome{out, isErr, err}
 		}()
+		ended := func(r sendOutcome) sendOutcome {
+			return sendOutcome{err: fmt.Errorf("the send ended while %s was disconnected, so it was not in flight across the close: error=%v %q %v", addr, r.isErr, r.out, r.err)}
+		}
 		select {
 		case r := <-sent:
-			return sendOutcome{err: fmt.Errorf("the send ended while %s was disconnected, so it was not in flight across the close: error=%v %q %v", addr, r.isErr, r.out, r.err)}
+			return ended(r)
 		case <-time.After(hold):
 		}
 		ids, err := open(ctx)
@@ -184,7 +194,12 @@ func sendAcrossClose(ctx context.Context, t *testing.T, d *deployment, p *serveP
 			return sendOutcome{err: err}
 		}
 		if len(ids) != 0 {
-			return sendOutcome{err: fmt.Errorf("%s had already reconnected (%v) %s after the send was issued", addr, ids, hold)}
+			return sendOutcome{err: fmt.Errorf("%s had already reconnected (%v) %s after the send was written", addr, ids, hold)}
+		}
+		select { // still unanswered now that the connection has been seen absent
+		case r := <-sent:
+			return ended(r)
+		default:
 		}
 		return <-sent
 	}
@@ -293,6 +308,10 @@ func TestE2EReconnectScope(t *testing.T) {
 			}
 			if isErr {
 				t.Fatalf("round %d: the retry with id %s on the new connection failed: %q", round, key, out)
+			}
+			// ADR 0031: after a send that succeeded, the same id stores nothing new and says so.
+			if !r.isErr && out != duplicateReceipt {
+				t.Errorf("round %d: the retry with id %s of a send that succeeded answered %q; want the duplicate receipt %q", round, key, out, duplicateReceipt)
 			}
 			if n := d.countFrom(ctx, t, build, design, text); n != 1 {
 				t.Errorf("round %d: build's inbox holds %d messages from design with text %q (id %s) after the retry; want exactly 1", round, n, text, key)
