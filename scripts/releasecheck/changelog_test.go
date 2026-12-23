@@ -100,6 +100,7 @@ func TestCheck_adrIndexIsReadAtTheCandidateNotTheCheckout(t *testing.T) {
 }
 
 func TestCheck_refusesUnassembledFragmentsAndAStaleIndex(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	commitExtra(t, f, map[string]string{"changelog.d/a.added.md": "x\n", "docs/decisions/0001-use-one-way.md": testADR})
 	err := f.check()
