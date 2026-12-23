@@ -40,6 +40,7 @@ ADR 0264: the revocations of mash's own keys.
 * Good, because a write no longer restores a key's access.
 * Bad, because a revocation another tenant removed comes back while a server still holds an older copy.
 * Bad, because a policy write needs every server to answer the lookup.
+* A revocation that reaches a stored copy after the write read it, and before its push, is still replaced (#2903).
 
 ### Cost
 

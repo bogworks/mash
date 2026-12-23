@@ -57,11 +57,23 @@ func CarryRevocations(claims *jwt.AccountClaims, records []*jwt.AccountClaims) b
 	return changed
 }
 
-// RevokingRecords reads the account record as a revocation does (lookupBase) and returns every record whose
-// revocations a write keeps (ADR 0282), for a writer outside this package. A lookup that fewer than expect servers
-// answered is refused, as RevokeUsers refuses it.
-func RevokingRecords(ctx context.Context, r Resolver, acct string, trust Trust, expect int, listed []ServerRef) ([]*jwt.AccountClaims, error) {
-	b, err := lookupBase(ctx, r, acct, trust, expect, listed, "read the account records")
+// RevokingRecords reads the account record as a revocation does and returns every record whose revocations a write
+// keeps (ADR 0282), for a writer outside this package. servers is the operator's server count, 0 when unknown. As
+// RevokeUsers does, it refuses a server set that is not complete, a listed server that does not answer and a lookup
+// that fewer servers answered than the set says.
+func RevokingRecords(ctx context.Context, r Resolver, acct string, trust Trust, servers int) ([]*jwt.AccountClaims, error) {
+	set, kerr := r.Servers(ctx)
+	if errors.Is(kerr, ErrServerSetRefused) {
+		return nil, fmt.Errorf("read the account records: %w", kerr)
+	}
+	if !set.Complete(servers) {
+		why := set.Why(servers)
+		if kerr != nil {
+			why = kerr.Error()
+		}
+		return nil, errors.New(notCompleteRefusal(why))
+	}
+	b, err := lookupBase(ctx, r, acct, trust, serverExpect(set, servers), set.Servers, "read the account records")
 	if err != nil {
 		return nil, err
 	}

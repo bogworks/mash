@@ -229,9 +229,10 @@ func (s *Issuer) Foreign(ctx context.Context) (map[string]string, error) {
 
 // carry adds to ac every revocation of the account that a copy the servers store or apply holds, by the rule and the
 // reads of apply.RevokeUsers (ADR 0282, ADR 0283): the write replaces those copies. A copy an unaccepted key signed
-// gives its revocations and nothing else. A read that fails, or that fewer than all the servers answered, is an error.
+// gives its revocations and nothing else. A read that fails, a server set
+// that is not complete, or an answer missing from any of its servers, is an error.
 func (s *Issuer) carry(ctx context.Context, ac *jwt.AccountClaims) error {
-	records, err := apply.RevokingRecords(ctx, s.Resolver, s.Account, s.Trust, s.Servers, nil)
+	records, err := apply.RevokingRecords(ctx, s.Resolver, s.Account, s.Trust, s.Servers)
 	if err != nil {
 		return err
 	}
