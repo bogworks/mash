@@ -91,10 +91,11 @@ jobs:
     # (release.RequiredChecks).
     name: test (linux)
     needs: changes
-    # A heavy job: skipped only when changes says docs-only (code=false). !cancelled() lets it run when changes itself
-    # failed (the output is then empty, not false), so a broken classifier runs the work rather than skipping it; pr-check
-    # fails on a changes job that did not succeed.
-    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    # A heavy job: skipped when changes says docs-only (code=false), and on an ordinary pull request push, where the full
+    # suite waits for the queue's draft (ADR 0273). !cancelled() lets it run when changes itself failed (the output is then
+    # empty, not false), so a broken classifier runs the work rather than skipping it; pr-check fails on a changes job that
+    # did not succeed.
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'mergify/')) }}
     timeout-minutes: 75
     runs-on: ${{ startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'mergify[bot]' && fromJSON('["self-hosted","mash-queue"]') || fromJSON('["self-hosted","rh-linux"]') }}
     steps:
@@ -109,8 +110,8 @@ jobs:
     # Named explicitly and not matrixed, as test is: the check name is exactly test (linux, policy), a required check.
     name: test (linux, policy)
     needs: changes
-    # A heavy job, skipped as test is: only when changes says docs-only (code=false).
-    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    # A heavy job, skipped as test is: on a docs-only change and on an ordinary pull request push.
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'mergify/')) }}
     timeout-minutes: 45
     runs-on: ${{ startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'mergify[bot]' && fromJSON('["self-hosted","mash-queue"]') || fromJSON('["self-hosted","rh-linux"]') }}
     steps:
@@ -258,9 +259,40 @@ jobs:
           else
             echo "the base revision has no scripts/repofiles (the pull request that adds it): nothing to run it with"
           fi
+  # The queue's own required check (ADR 0273). A pull request push does not run the two test jobs or reproducible, and its
+  # pr-check accepts that, yet Mergify can merge a pull request that is already on top of main from the front of an idle queue
+  # on the push's own checks, without a draft. This job runs on a queue draft only and passes when the three succeeded there,
+  # or the change is docs-only; the default queue's merge_conditions require it, and a skipped job is not a success, so the
+  # checks of a push cannot satisfy it.
+  full-tier:
+    needs: [changes, test, test-policy, reproducible]
+    if: ${{ always() && github.event_name == 'pull_request' && startsWith(github.head_ref, 'mergify/') }}
+    timeout-minutes: 5
+    runs-on: ${{ startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'mergify[bot]' && fromJSON('["self-hosted","mash-queue"]') || fromJSON('["self-hosted","rh-gate"]') }}
+    steps:
+      - name: The full run succeeded on this draft
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          CODE: ${{ needs.changes.outputs.code }}
+          TEST: ${{ needs.test.result }}
+          POLICY: ${{ needs.test-policy.result }}
+          REPRO: ${{ needs.reproducible.result }}
+        run: |
+          set -eu
+          echo "changes: $CHANGES, code=$CODE; test: $TEST; test-policy: $POLICY; reproducible: $REPRO"
+          [ "$CHANGES" = success ] || { echo "changes: $CHANGES" >&2; exit 1; }
+          if [ "$CODE" = false ]; then
+            for r in "$TEST" "$POLICY" "$REPRO"; do
+              case "$r" in success | skipped) ;; *) echo "a heavy job: $r" >&2; exit 1 ;; esac
+            done
+            exit 0
+          fi
+          [ "$TEST" = success ] || { echo "test: $TEST" >&2; exit 1; }
+          [ "$POLICY" = success ] || { echo "test-policy: $POLICY" >&2; exit 1; }
+          [ "$REPRO" = success ] || { echo "reproducible: $REPRO" >&2; exit 1; }
   # The one check scripts/review-pr waits for before a Codex review: it passes only if every job above passed. A heavy job
-  # (test, test-policy, reproducible) may be skipped only when changes succeeded and said code=false (a docs-only pull request); a
-  # skip with code=true or with no answer, a failure and a cancellation all fail it. always(), so a failed or skipped job
+  # (test, test-policy, reproducible) may be skipped only when changes succeeded and said code=false (a docs-only pull request), or,
+  # with code=true, on an ordinary pull request push (ADR 0273); any other skip, a failure and a cancellation all fail it. always(), so a failed or skipped job
   # still gives a verdict.
   pr-check:
     needs: [changes, test, test-policy, reproducible, adr-numbers, docs-lint]
@@ -289,8 +321,8 @@ jobs:
           for job in test:"$TEST" test-policy:"$POLICY" reproducible:"$REPRO"; do
             case "$CODE/${job#*:}" in
               */success | false/skipped) ;;
-              # reproducible runs on a queue draft and a push, not on an ordinary pull request push: skipped there is a pass.
-              true/skipped) if [ "${job%%:*}" = reproducible ] && [ "${EVENT:-}" = pull_request ] && [ "${DRAFT:-}" = false ]; then :; else echo "${job%%:*}: ${job#*:} (code changed: $CODE)" >&2; exit 1; fi ;;
+              # The heavy jobs run on a queue draft and a push, not on an ordinary pull request push: skipped there is a pass.
+              true/skipped) if [ "${EVENT:-}" = pull_request ] && [ "${DRAFT:-}" = false ]; then :; else echo "${job%%:*}: ${job#*:} (code changed: $CODE)" >&2; exit 1; fi ;;
               *) echo "${job%%:*}: ${job#*:} (code changed: $CODE)" >&2; exit 1 ;;
             esac
           done

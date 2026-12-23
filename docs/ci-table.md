@@ -7,12 +7,13 @@ Events: **pr** an ordinary pull request push; **draft** a Mergify merge-queue dr
 | File | Job (check name) | Events | Gates | Notes |
 |---|---|---|---|---|
 | ci.yml | changes | pr, draft, main | yes | the classifier (`scripts/ci-changes`) |
-| ci.yml | test (linux) | pr, draft, main | yes (required check) | heavy; skipped on a docs-only change; the tree without build tags |
-| ci.yml | test (linux, policy) | pr, draft, main | yes (required check) | heavy; skipped on a docs-only change; the packages built with the policy tag ([ADR 0270](decisions/0270-the-policy-tagged-tests-run-in-a-required-job-of-their-own.md)) |
+| ci.yml | test (linux) | draft, main | yes (required check) | heavy; skipped on a docs-only change; not on an ordinary pull request push ([ADR 0273](decisions/0273-the-full-linux-suite-does-not-run-on-a-pull-request-push.md)); the tree without build tags |
+| ci.yml | test (linux, policy) | draft, main | yes (required check) | heavy; skipped on a docs-only change; not on an ordinary pull request push; the packages built with the policy tag ([ADR 0270](decisions/0270-the-policy-tagged-tests-run-in-a-required-job-of-their-own.md)) |
 | ci.yml | reproducible | draft, main | yes (required check) | heavy; not on an ordinary pull request push |
 | ci.yml | conformance | pr | no | fast static slice; the review starts after it; never on a queue draft |
 | ci.yml | adr-numbers | pr, draft, main | yes | cheap |
 | ci.yml | docs-lint | pr, draft, main | yes | cheap; the only job a docs-only change needs |
+| ci.yml | full-tier | draft | yes (a merge condition of the default queue) | passes when the two test jobs and `reproducible` succeeded on the draft, or the change is docs-only |
 | ci.yml | pr-check | pr, draft, main | yes | the one verdict the queue and the review read |
 | release.yml | test (macos) | tag | holds the publish (ADR 0245) | macOS runs on tagged releases only, on Apple silicon, and darwin/amd64 is not built (ADR 0256) (a tag push, not the workflow_dispatch dry run); `release-check publish` refuses unless it succeeded on the tag's run, so a macOS runner outage holds the publish but not the tag or the draft |
 | nightly.yml | test (linux, eph) | nightly | no (advisory, ADR 0123) | the ephemeral-runner pilot, both parts of the Linux suite once a day on main; in no required check and no Mergify condition |
