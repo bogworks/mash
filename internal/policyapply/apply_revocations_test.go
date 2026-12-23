@@ -13,11 +13,17 @@ import (
 )
 
 type ownRecord struct {
-	recs []store.Issued
-	err  error
+	recs   []store.Issued
+	absent bool // the bucket does not exist
+	err    error
 }
 
-func (f ownRecord) Issued(context.Context) ([]store.Issued, bool, error) { return f.recs, true, f.err }
+func (f ownRecord) Issued(context.Context) ([]store.Issued, bool, error) {
+	if f.absent {
+		return nil, false, nil
+	}
+	return f.recs, true, f.err
+}
 
 // revocationWorld is generation 1 committed with a revocation of mash's key and one of another tenant's key, each
 // dated 1000, and apply deps whose signer builds on held, the revocations of the record the servers hold.
@@ -136,6 +142,18 @@ func TestApplyWantsTheIssueRecord(t *testing.T) {
 	r.issued.err = errors.New("no answer")
 	_, err := Apply(context.Background(), applyReq(), r.deps)
 	if err == nil || !strings.Contains(err.Error(), "read the issue record") || len(r.w.cluster.pushes) != r.pushesAtStart {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// An issue record that does not exist refuses the apply too: it would name no revocation as mash's.
+func TestApplyRefusesAnAbsentIssueRecord(t *testing.T) {
+	r := newRevocationWorld(t)
+	delete(r.held, r.mine)
+	r.serve()
+	r.issued.absent = true
+	_, err := Apply(context.Background(), applyReq(), r.deps)
+	if err == nil || !strings.Contains(err.Error(), "does not exist") || len(r.w.cluster.pushes) != r.pushesAtStart {
 		t.Fatalf("err = %v", err)
 	}
 }

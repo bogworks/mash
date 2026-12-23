@@ -20,14 +20,19 @@ type IssuedKeys interface {
 // its to require or to put back (#2658). A nil OwnKeys knows of no issue record: every revocation is then required.
 type OwnKeys map[string]bool
 
-// ReadOwnKeys reads the issue record. A nil record gives a nil OwnKeys.
+// ReadOwnKeys reads the issue record. A nil record gives a nil OwnKeys. A record that does not exist is an error, as
+// one that cannot be read is: it would name no key as mash's, so no revocation would be required. One that exists and
+// is empty is valid.
 func ReadOwnKeys(ctx context.Context, record IssuedKeys) (OwnKeys, error) {
 	if record == nil {
 		return nil, nil
 	}
-	recs, _, err := record.Issued(ctx)
+	recs, present, err := record.Issued(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("read the issue record: %w", err)
+	}
+	if !present {
+		return nil, fmt.Errorf("read the issue record: bucket %s does not exist", store.IssuedBucket)
 	}
 	own := OwnKeys{}
 	for _, r := range recs {

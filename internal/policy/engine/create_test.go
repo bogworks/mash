@@ -146,11 +146,15 @@ func (l *lockLedger) ReplaceInForce(ctx context.Context, gen uint64, rec listset
 }
 
 type fakeIssued struct {
-	recs []store.Issued
-	err  error
+	recs   []store.Issued
+	err    error
+	absent bool // the bucket does not exist
 }
 
 func (f *fakeIssued) Issued(context.Context) ([]store.Issued, bool, error) {
+	if f.absent {
+		return nil, false, nil
+	}
 	return f.recs, true, f.err
 }
 

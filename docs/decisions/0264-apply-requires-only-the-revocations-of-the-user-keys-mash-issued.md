@@ -41,6 +41,9 @@ Chosen option: the first. `policyapply.OwnKeys` is the rule.
 * Good, because another tenant's change to its own revocations does not stop an apply.
 * Bad, because a revocation of a user key that the issue record does not hold, made by hand for one of mash's
   endpoints, is no longer required.
+* Bad, because an account-wide revocation (`*`) is not in the issue record either, so apply does not notice when
+  someone removes it, although it also covers mash's keys.
+* An issue record that does not exist refuses the command, like one that cannot be read.
 
 ### Confirmation
 
