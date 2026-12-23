@@ -333,6 +333,7 @@ func (e *Env) SetIssuedAtBy(t *testing.T, signer nkeys.KeyPair, tok string, iat 
 
 // Shutdown stops the server without restarting it.
 func (e *Env) Shutdown() {
+	envs.CompareAndDelete(e.URL, e)
 	e.srv.Shutdown()
 	e.srv.WaitForShutdown()
 }
