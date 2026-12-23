@@ -46,9 +46,11 @@ merge_protections_settings:
 # https://docs.mergify.com/merge-protections/custom-rules ; a rule whose `if` is not met is inactive.
 merge_protections:
   - name: not held before merge
-    description: A pull request into main needs no hold label.
+    description: A pull request into main or a patch release line needs no hold label.
     if:
-      - base = main
+      - or:
+          - base = main
+          - base ~= ^release/[0-9]+\.[0-9]+$
       - or:
           - -head ~= ^mergify/merge-queue/
           - -author = mergify[bot]
@@ -71,7 +73,10 @@ merge_protections:
 queue_rules:
   - name: docs
     queue_conditions:
-      - base = main
+      # main and the patch release lines (release/X.Y, ADR 0280): the same text wherever both are meant; mergify_test.go fails if one differs.
+      - or:
+          - base = main
+          - base ~= ^release/[0-9]+\.[0-9]+$
       - -draft
       - -conflict
       - label != hold
@@ -80,7 +85,7 @@ queue_rules:
       - "#files < 300"
       - -files ~= ^(?!(.*\.md$|docs/))|^docs/(allowed_signers|review/policy\.json|skipped-releases\.txt|release-cutover|release-notes/.*\.requires)$
       # Exception paths (ADR 0182): a pull request touching one needs the `lead-approved` label (label-reset removes it on every
-      # push). EXCEPTION-PATHS regex: one source, written in the docs queue and the default queue; mergify_test.go fails if they differ.
+      # push). EXCEPTION-PATHS regex: one source, written in every queue; mergify_test.go fails if they differ.
       - or:
           - -files ~= ^(\.github/|\.mergify\.yml$|scripts/(ci-|gate|release|build-twice|buildrelease|adrlint|changelog|doclint|draft-guard|lead-approve|notes-base|publishcheck|repofiles|review)|scripts/(policye2e|mailmodee2e|liveat|ownerproof|replayproof|storedmail|upgradeproof)/|scripts/policymigrate/live/|internal/endpoint/stored_dup_oracle_test\.go$|internal/release/|spec/|docs/decisions/|contracts/|internal/policy|internal/listset(/|$))
           - label = lead-approved
@@ -122,7 +127,7 @@ queue_rules:
       - -conflict
       - label != hold
       # Exception paths (ADR 0182): a pull request touching one needs the `lead-approved` label (label-reset removes it on every
-      # push). EXCEPTION-PATHS regex: one source, written in the docs queue and the default queue; mergify_test.go fails if they differ.
+      # push). EXCEPTION-PATHS regex: one source, written in every queue; mergify_test.go fails if they differ.
       - or:
           - -files ~= ^(\.github/|\.mergify\.yml$|scripts/(ci-|gate|release|build-twice|buildrelease|adrlint|changelog|doclint|draft-guard|lead-approve|notes-base|publishcheck|repofiles|review)|scripts/(policye2e|mailmodee2e|liveat|ownerproof|replayproof|storedmail|upgradeproof)/|scripts/policymigrate/live/|internal/endpoint/stored_dup_oracle_test\.go$|internal/release/|spec/|docs/decisions/|contracts/|internal/policy|internal/listset(/|$))
           - label = lead-approved
@@ -166,6 +171,42 @@ queue_rules:
     # main moves to the queue branch's head, the exact commit the merge_conditions passed on, so main is always a
     # tested commit. Branch protection must let Mergify bypass the pull request requirement: it pushes main itself.
     merge_method: fast-forward
+  # The queue of the patch release lines, branches release/X.Y (ADR 0280). A docs-only pull request into one takes the
+  # docs queue above, so this one only sees code. queue_conditions are the default queue's (mergify_test.go compares them;
+  # the comments there say why). merge_conditions differ: a release line runs its own branch's workflows, which start as
+  # those of the released tag, and v0.6.5 has no full-tier check and no test (linux, policy) job, so a condition on either
+  # would wait for ever. The checks full-tier stands for there are named instead. reproducible runs on the queue's draft
+  # and not on a pull request push, which also keeps Mergify from merging without a draft.
+  - name: release-lines
+    queue_conditions:
+      - base ~= ^release/[0-9]+\.[0-9]+$
+      - -draft
+      - -conflict
+      - label != hold
+      - or:
+          - -files ~= ^(\.github/|\.mergify\.yml$|scripts/(ci-|gate|release|build-twice|buildrelease|adrlint|changelog|doclint|draft-guard|lead-approve|notes-base|publishcheck|repofiles|review)|scripts/(policye2e|mailmodee2e|liveat|ownerproof|replayproof|storedmail|upgradeproof)/|scripts/policymigrate/live/|internal/endpoint/stored_dup_oracle_test\.go$|internal/release/|spec/|docs/decisions/|contracts/|internal/policy|internal/listset(/|$))
+          - label = lead-approved
+      - or:
+          - "#files < 3000"
+          - label = lead-approved
+      - check-success = codex-review
+      - check-success = @github-actions/pr-check
+      - check-success = @github-actions/adr-lint
+      - check-success = @github-actions/label-reset
+      - check-success = @github-actions/lint
+      - check-success = @github-actions/changelog-notes
+    merge_conditions:
+      - check-success = @github-actions/pr-check
+      - check-success = @github-actions/lint
+      - check-success = @github-actions/changelog-notes
+      - check-success = @github-actions/test (linux)
+      - check-success = @github-actions/reproducible
+    batch_size:
+      min: 1
+      max: 5
+    max_checks_retries: 1
+    checks_timeout: 100 min
+    merge_method: fast-forward
 
 # First matching rule wins; an unmatched pull request gets medium (2000). docs-only > pipeline > critical > normal > docs label.
 priority_rules:
@@ -204,7 +245,9 @@ priority_rules:
 pull_request_rules:
   - name: dismiss approvals when an outside author pushes
     conditions:
-      - base = main
+      - or:
+          - base = main
+          - base ~= ^release/[0-9]+\.[0-9]+$
       - -author = randybias
     actions:
       dismiss_reviews:
@@ -214,7 +257,9 @@ pull_request_rules:
         message: "A new commit was pushed after this approval, so it is dismissed: a maintainer approves the new head."
   - name: docs label when every changed file is docs/** or *.md
     conditions:
-      - base = main
+      - or:
+          - base = main
+          - base ~= ^release/[0-9]+\.[0-9]+$
       - "#files >= 1"
       - -files ~= ^(?!docs/|.*\.md$)
     actions:
@@ -223,7 +268,9 @@ pull_request_rules:
           - docs
   - name: pipeline label when the pipeline changes
     conditions:
-      - base = main
+      - or:
+          - base = main
+          - base ~= ^release/[0-9]+\.[0-9]+$
       - files ~= ^(\.github/|\.mergify\.yml$|internal/release/|scripts/)
     actions:
       label:
@@ -231,7 +278,9 @@ pull_request_rules:
           - pipeline
   - name: label reverts critical
     conditions:
-      - base = main
+      - or:
+          - base = main
+          - base ~= ^release/[0-9]+\.[0-9]+$
       - title ~= (?i)^revert
     actions:
       label:
@@ -239,7 +288,9 @@ pull_request_rules:
           - critical
   - name: tell the author about a conflict
     conditions:
-      - base = main
+      - or:
+          - base = main
+          - base ~= ^release/[0-9]+\.[0-9]+$
       - conflict
       - -closed
     actions:
@@ -247,7 +298,7 @@ pull_request_rules:
         toggle:
           - conflict
       comment:
-        message: "@{{author}} this pull request conflicts with main: rebase it onto origin/main and push; the review watcher reviews the new head."
+        message: "@{{author}} this pull request conflicts with {{base}}: rebase it onto origin/{{base}} and push; the review watcher reviews the new head."
   - name: tell the author about an ejection
     conditions:
       - queue-dequeue-reason = checks-failed

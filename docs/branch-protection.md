@@ -16,6 +16,12 @@ There is no required pull-request rule and no required-reviews rule, and classic
 
 **No human approving review is required in the ruleset, by design.** The merge bypass is closed (only Mergify can update `main`), and the model is an independent automated review (`codex-review`) plus the required checks, with `hold` as a deliberate brake, so a required-reviews rule is not recommended. See [ADR 0078](decisions/0078-queue-entry-needs-an-approval-or-the-lead-approved-label-that-a-push-removes.md).
 
+## Patch release lines
+
+A patch release line is a branch `release/X.Y`. It is protected like `main`: changes arrive only by pull request through the merge queue, and creating or removing the branch is restricted to operations, which does it at a released tag. Two rulesets, `release-lines` and `release-lines-create`, carry this; they are settings, tracked outside this repository, and this page does not state their contents ([ADR 0280](decisions/0280-patch-release-lines-have-their-own-merge-queue-on-checks-the-released-tag-reports.md)).
+
+In `.mergify.yml` the `hold` rule, the label rules and the docs queue take `main` and `release/X.Y` alike. A code pull request into a release line takes the `release-lines` queue: the default queue's entry conditions, `hold` and `lead-approved` included, and merge conditions `pr-check`, `lint`, `changelog-notes`, `test (linux)` and `reproducible` on the queue's draft. It waits for no `full-tier` or `test (linux, policy)`: a release line runs the workflows of its own branch, which start as those of the released tag, and v0.6.5 has neither. When a line gains such a job, add it to the queue's conditions. Mergify reads `.mergify.yml` from `main`, not from the release line. A fast-forward moves the line to the commit the draft tested, so that commit carries the draft's checks; a push to a line runs only what that branch's own workflows run on it.
+
 ## Required status checks
 
 The ruleset requires only `pr-check`, `label-reset`, `adr-lint` and `Mergify Merge Protections` today (see "What is set"). The rest of this list is recommended, not applied: the release gate and the queue conditions already depend on several of these checks, but the ruleset does not require them. Recommended settings: require status checks to pass, with branches up to date, for:
@@ -71,7 +77,7 @@ On a `synchronize` run `adr-lint` runs the same `keep-label` verdict instead of 
 
 ### The `Mergify Merge Protections` check
 
-The ruleset requires `Mergify Merge Protections`. `.mergify.yml` defines one `merge_protections` rule, "not held before merge", whose one condition, the one Mergify evaluates on the pull request itself, is `label != hold`. It applies to pull requests into `main` and skips Mergify's own queue drafts, recognised by both their head ref (`mergify/merge-queue/<hash>`) and their author (`mergify[bot]`); a head ref alone is not enough, since any same-repository writer can name a branch that way.
+The ruleset requires `Mergify Merge Protections`. `.mergify.yml` defines one `merge_protections` rule, "not held before merge", whose one condition, the one Mergify evaluates on the pull request itself, is `label != hold`. It applies to pull requests into `main` and into patch release lines and skips Mergify's own queue drafts, recognised by both their head ref (`mergify/merge-queue/<hash>`) and their author (`mergify[bot]`); a head ref alone is not enough, since any same-repository writer can name a branch that way.
 
 **The rule holds no `check-success` condition, on purpose.** Mergify applies a rule's conditions to the queue draft's commit as merge conditions too, and `adr-lint` is skipped on a draft, so a rule that waited for `adr-lint` or `codex-review` made the queue refuse every pull request ("failing checks: adr-lint") and deadlocked it. `codex-review` and `adr-lint` are enforced by the queue's `queue_conditions` at entry and, for `adr-lint`, by the ruleset, and the `update` rule refuses any merge that is not Mergify's, so no gate is lost. `internal/release/mergify_test.go` compares the rule's label conditions with the queue conditions and fails if the rule gains a check condition.
 
