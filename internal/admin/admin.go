@@ -30,6 +30,7 @@ type Admin struct {
 	nc     *nats.Conn
 	js     jetstream.JetStream
 	owner  string
+	key    AccountKey // signs and checks the directory's entries
 	limits store.Limits
 	revoke RevokeHook     // nil: the removal methods revoke nothing (see WithRevoker)
 	rule   *namerule.Rule // nil: no name rule (see WithNameRule)
@@ -206,8 +207,9 @@ func (a *Admin) SetLimits(l store.Limits) error {
 	return nil
 }
 
-// New returns an Admin for owner, the owner token its issue records carry when they name none.
-func New(nc *nats.Conn, owner string) (*Admin, error) {
+// New returns an Admin for owner, the owner token its issue records carry when they name none. key is the account's
+// identity key: without its public half no directory record can be read, and without Open none can be written.
+func New(nc *nats.Conn, owner string, key AccountKey) (*Admin, error) {
 	if _, err := sap.NewAddress(owner, "g", "i"); err != nil {
 		return nil, errors.New("mash: the owner is not a valid owner token (lower-case letters, digits and single dashes, 1-32 characters; the value is not shown)")
 	}
@@ -215,7 +217,7 @@ func New(nc *nats.Conn, owner string) (*Admin, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Admin{nc: nc, js: js, owner: owner, limits: store.DefaultLimits()}, nil
+	return &Admin{nc: nc, js: js, owner: owner, key: key, limits: store.DefaultLimits()}, nil
 }
 
 // Conn is the connection the Admin was made with. The caller owns it.
@@ -816,8 +818,7 @@ func (a *Admin) SetMeta(ctx context.Context, addr sap.Address, u MetaUpdate) (st
 			return store.Record{}, err
 		}
 	}
-	kv, err := a.dir(ctx)
-	if err != nil {
+	if _, err := a.dir(ctx); err != nil {
 		return store.Record{}, err
 	}
 	for try := 0; try < setMetaTries; try++ {
@@ -907,7 +908,7 @@ func (a *Admin) SetMeta(ctx context.Context, addr sap.Address, u MetaUpdate) (st
 		if afterMetaGet != nil {
 			afterMetaGet()
 		}
-		if _, err := kv.Update(ctx, name, val, cur.revision); err != nil {
+		if err := a.putRecord(ctx, name, val, cur.revision); err != nil {
 			if isRevisionConflict(err) {
 				continue
 			}
@@ -1023,8 +1024,7 @@ func validSetUser(addr sap.Address, oldUser, user string) error {
 
 // setUser is SetUser's body, run with name's lock lk held.
 func (a *Admin) setUser(ctx context.Context, lk *streamLock, name, account, oldUser, user string) (store.Record, error) {
-	kv, err := a.dir(ctx)
-	if err != nil {
+	if _, err := a.dir(ctx); err != nil {
 		return store.Record{}, err
 	}
 	for try := 0; try < setMetaTries; try++ {
@@ -1058,7 +1058,7 @@ func (a *Admin) setUser(ctx context.Context, lk *streamLock, name, account, oldU
 		if err := lk.check(ctx); err != nil {
 			return store.Record{}, err
 		}
-		if _, err := kv.Update(ctx, name, val, cur.revision); err != nil {
+		if err := a.putRecord(ctx, name, val, cur.revision); err != nil {
 			if isRevisionConflict(err) {
 				continue
 			}

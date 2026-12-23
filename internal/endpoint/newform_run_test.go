@@ -15,6 +15,7 @@ import (
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/store"
+	"github.com/bogworks/mash/internal/testenv"
 )
 
 // addOpts says what addAt leaves out or breaks, for the fail-closed tests.
@@ -53,7 +54,7 @@ func (f *fixture) addAt(t *testing.T, group, name string, o addOpts) sap.Address
 		t.Fatal(err)
 	}
 	if !o.noRecord {
-		kv, err := js.KeyValue(ctx, store.DirectoryBucket)
+		kv, err := testenv.Directory(ctx, js)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -347,7 +348,7 @@ func TestOpenFailsClosed(t *testing.T) {
 		want string
 	}{
 		{"no record", noRec, "is not provisioned"},
-		{"unusable record", bad, "is not provisioned"},
+		{"unusable record", bad, "the directory record of " + bad.String() + " is damaged"},
 		{"credentials of another endpoint", wrong, "do not match endpoint " + wrong.String()},
 	} {
 		for opener, open := range map[string]func() error{

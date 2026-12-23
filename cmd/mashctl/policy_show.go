@@ -327,7 +327,7 @@ func openPolicyState(env func(string) string, lookup config.Lookup, openFail fun
 		return nil, cliframe.Failf("cannot read the policy state: %s", config.Clean(err.Error())).
 			WithHint("export " + policyapply.PolicyBucketEnv + "=<prefix>_{owner}_policy")
 	}
-	adm, ctx, closeAdmin, err := ctl.OpenAdminWith("mashctl policy", cfg, nats.NoReconnect(), nats.IgnoreDiscoveredServers(), nats.Timeout(statusDeadline))
+	adm, ctx, closeAdmin, err := ctl.OpenAdminWith("mashctl policy", cfg, env, nats.NoReconnect(), nats.IgnoreDiscoveredServers(), nats.Timeout(statusDeadline))
 	if err != nil {
 		return nil, openFail(cfg, err)
 	}

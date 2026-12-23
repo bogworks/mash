@@ -47,8 +47,7 @@ func (a *Admin) Provision(ctx context.Context, addr sap.Address, user, account, 
 	if err := meta.validate(); err != nil {
 		return store.Record{}, err
 	}
-	kv, err := a.dir(ctx)
-	if err != nil {
+	if _, err := a.dir(ctx); err != nil {
 		return store.Record{}, err
 	}
 	flat := addr.Flat()
@@ -78,7 +77,8 @@ func (a *Admin) Provision(ctx context.Context, addr sap.Address, user, account, 
 	if err := retiredRoom(rbs); err != nil {
 		return store.Record{}, err
 	}
-	if _, err := a.readRecord(ctx, flat); err == nil || errors.Is(err, ErrDamaged) {
+	old, err := a.readRecord(ctx, flat)
+	if err == nil || errors.Is(err, ErrDamaged) {
 		return store.Record{}, &alreadyProvisionedError{addr}
 	} else if !errors.Is(err, jetstream.ErrKeyNotFound) {
 		return store.Record{}, err
@@ -114,8 +114,8 @@ func (a *Admin) Provision(ctx context.Context, addr sap.Address, user, account, 
 	if err := lk.check(ctx); err != nil {
 		return store.Record{}, err
 	}
-	if _, err := kv.Create(ctx, flat, val); err != nil {
-		if errors.Is(err, jetstream.ErrKeyExists) {
+	if err := a.putRecord(ctx, flat, val, old.revision); err != nil {
+		if isRevisionConflict(err) {
 			return store.Record{}, &alreadyProvisionedError{addr}
 		}
 		return store.Record{}, fmt.Errorf("mash: directory record: %w", err)

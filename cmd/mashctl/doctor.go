@@ -284,7 +284,7 @@ func doctorChecks(rep *doctorReport, env func(string) string, lookup config.Look
 	rep.add("server", stateOK, maskURL(servers[0]), "")
 
 	// 3. sign-in: the admin credentials connect
-	adm, ctx, closeAdmin, err := ctl.OpenAdmin("mashctl", cfg)
+	adm, ctx, closeAdmin, err := ctl.OpenAdmin("mashctl", cfg, env)
 	if err != nil {
 		msg := oneLine(err.Error())
 		if strings.Contains(msg, "uthorization violation") {
@@ -298,7 +298,7 @@ func doctorChecks(rep *doctorReport, env func(string) string, lookup config.Look
 
 	// 4. storage, then 5. endpoints (which read what storage found)
 	if snap, ok := doctorStorage(rep, ctx, adm, cfg); ok {
-		doctorEndpoints(rep, snap)
+		doctorEndpoints(rep, snap, adm.Conn().ConnectedServerVersion())
 	}
 
 	// 6. keys
@@ -511,8 +511,9 @@ func addFindings(rep *doctorReport, name, okDetail string, fails, warns []findin
 }
 
 // doctorEndpoints is the endpoints check: every directory record has an inbox and every inbox a record, no inbox lost
-// mail unread, no inbox is nearly full, and the retired-name bucket has room and no unfinished retirement.
-func doctorEndpoints(rep *doctorReport, snap admin.AuditSnapshot) {
+// mail unread, no inbox is nearly full, and the retired-name bucket has room and no unfinished retirement. server is the
+// server's version, for the one line that says why no record is usable.
+func doctorEndpoints(rep *doctorReport, snap admin.AuditSnapshot, server string) {
 	a := buildAudit(snap)
 	var fails, warns []finding
 
@@ -542,7 +543,9 @@ func doctorEndpoints(rep *doctorReport, snap admin.AuditSnapshot) {
 		}
 	}
 	show := func(first string) string { return "mashctl endpoint show " + first }
-	if n := len(bad); n > 0 {
+	if why := snap.NoneUsable(server); why != "" {
+		fails = append(fails, finding{why, "", false})
+	} else if n := len(bad); n > 0 {
 		fails = append(fails, finding{fmt.Sprintf("%s unreadable: %s", count(n, "endpoint record")+" "+plural(n, "is", "are"), names(bad)), "mashctl endpoint list", false})
 	}
 	if n := len(orphan); n > 0 {

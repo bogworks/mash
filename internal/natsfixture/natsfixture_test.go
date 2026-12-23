@@ -136,7 +136,10 @@ func TestGeneratedServerWorks(t *testing.T) {
 		t.Fatalf("JetStream is not enabled for the MASH account: %v", err)
 	}
 
-	a, err := admin.New(nc, "alice")
+	a, err := admin.New(nc, "alice", admin.AccountKey{Public: s.pl.Account, Open: func() (nkeys.KeyPair, error) {
+		kp, _, err := s.ks.Account()
+		return kp, err
+	}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -309,7 +312,7 @@ func TestInitReportsJetStreamThatCouldNotBeEnabled(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer nc.Close()
-	a, err := admin.New(nc, "alice")
+	a, err := admin.New(nc, "alice", admin.AccountKey{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -13,10 +13,13 @@ import (
 	"github.com/bogworks/mash/internal/natsauth"
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nkeys"
 
 	madmin "github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/ctlkeys"
+	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/store"
 )
 
@@ -132,9 +135,10 @@ func endpointLines(line func(left, right string)) {
 
 // OpenAdmin connects to the server with the admin credentials and returns the admin handle, a context carrying the
 // command's deadline (admin_timeout, else 30 seconds) and a func that releases both. prog is the command prefix of
-// error text. The caller must call the func when done.
-func OpenAdmin(prog string, cfg config.Config) (*madmin.Admin, context.Context, func(), error) {
-	return OpenAdminWith(prog, cfg)
+// error text. env names the key folder (ctlkeys.DirFor), whose account key signs directory records. The caller must call
+// the func when done.
+func OpenAdmin(prog string, cfg config.Config, env func(string) string) (*madmin.Admin, context.Context, func(), error) {
+	return OpenAdminWith(prog, cfg, env)
 }
 
 // NoAdminCredsError is the refusal to open the admin connection because no admin credentials are configured. Nothing
@@ -146,7 +150,7 @@ func (e *NoAdminCredsError) Error() string {
 }
 
 // OpenAdminWith is OpenAdmin with extra connection options, applied after the standard ones.
-func OpenAdminWith(prog string, cfg config.Config, extra ...nats.Option) (*madmin.Admin, context.Context, func(), error) {
+func OpenAdminWith(prog string, cfg config.Config, env func(string) string, extra ...nats.Option) (*madmin.Admin, context.Context, func(), error) {
 	pfx, _, _ := strings.Cut(prog, " ")
 	if cfg.Limits == (store.Limits{}) { // a Config not made by Load
 		cfg.Limits = store.DefaultLimits()
@@ -160,13 +164,16 @@ func OpenAdminWith(prog string, cfg config.Config, extra ...nats.Option) (*madmi
 	if cfg.AdminCreds == "" {
 		return nil, nil, nil, &NoAdminCredsError{Prefix: pfx}
 	}
-	if raw, err := config.ReadCredsFile(cfg.AdminCreds); err != nil {
+	raw, err := config.ReadCredsFile(cfg.AdminCreds)
+	if err != nil {
 		var pe *fs.PathError
 		if !errors.As(err, &pe) {
 			return nil, nil, nil, err // a refusal of the file's type, mode or owner, in its own words
 		}
 		return nil, nil, nil, fmt.Errorf(pfx+": admin credentials: %w", err)
-	} else if err := natsauth.CheckCreds(cfg.AdminCreds, raw); err != nil {
+	}
+	key, err := accountKey(pfx, cfg, env, raw)
+	if err != nil {
 		return nil, nil, nil, err
 	}
 	tlsReq, _, err := natsauth.RequireTLS(cfg.URL, cfg.SkipEncryption)
@@ -177,7 +184,7 @@ func OpenAdminWith(prog string, cfg config.Config, extra ...nats.Option) (*madmi
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf(pfx+": connect %s: %w", config.RedactURL(cfg.URL), config.RedactErr(natsauth.NoServersHint(natsauth.TLSHint(err)), cfg.URL))
 	}
-	a, err := madmin.New(nc, cfg.Owner)
+	a, err := madmin.New(nc, cfg.Owner, key)
 	if err != nil {
 		nc.Close()
 		return nil, nil, nil, err
@@ -189,6 +196,39 @@ func OpenAdminWith(prog string, cfg config.Config, extra ...nats.Option) (*madmi
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), adminDeadline(cfg))
 	return a, ctx, func() { cancel(); nc.Close() }, nil
+}
+
+// accountKey is the key that checks and signs directory records. Its public half is the account the admin credentials raw
+// name; the key folder's account key signs, and must be the same account's. A folder without a usable account key is the
+// error of a write only: the commands that read need no key.
+func accountKey(pfx string, cfg config.Config, env func(string) string, raw []byte) (madmin.AccountKey, error) {
+	id, err := sap.IdentityFromCredsAt(cfg.AdminCreds, raw)
+	if err != nil {
+		return madmin.AccountKey{}, err
+	}
+	open := func() (nkeys.KeyPair, error) {
+		dir, err := ctlkeys.DirFor(cfg, env)
+		if err != nil {
+			return nil, err
+		}
+		ks, err := ctlkeys.Open(dir, cfg.SigningKeyPub)
+		if err != nil {
+			return nil, err
+		}
+		kp, _, err := ks.Account()
+		return kp, err
+	}
+	if kp, err := open(); err == nil {
+		pub, err := kp.PublicKey()
+		kp.Wipe()
+		if err != nil {
+			return madmin.AccountKey{}, err
+		}
+		if pub != id.Account {
+			return madmin.AccountKey{}, fmt.Errorf("%s: the admin credentials are for account %s, but the key folder holds the key of account %s; nothing was changed", pfx, id.Account, pub)
+		}
+	}
+	return madmin.AccountKey{Public: id.Account, Open: open}, nil
 }
 
 // adminDeadline is the total deadline of one admin command: admin_timeout, else 30 seconds.

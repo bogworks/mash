@@ -646,7 +646,7 @@ func (e *at010Env) entries() []IssueEntry {
 func newLiveIssueRecord(t *testing.T) *AdminIssueRecord {
 	t.Helper()
 	nc := newJetStreamConn(t)
-	a, err := admin.New(nc, "foo")
+	a, err := admin.New(nc, "foo", admin.AccountKey{})
 	if err != nil {
 		t.Fatal(err)
 	}

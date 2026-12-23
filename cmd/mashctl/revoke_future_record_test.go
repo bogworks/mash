@@ -17,7 +17,7 @@ import (
 // recordIssuedAt rewrites the issue record of pub so its issued_at is at.
 func (h *fleetEnv) recordIssuedAt(pub string, at time.Time) {
 	h.t.Helper()
-	adm, err := admin.New(h.e.Conn(h.t, h.e.AdminCreds), h.e.Owner)
+	adm, err := admin.New(h.e.Conn(h.t, h.e.AdminCreds), h.e.Owner, h.e.AccountKey())
 	if err != nil {
 		h.t.Fatal(err)
 	}
@@ -77,7 +77,7 @@ func TestCheckNotFutureIssued(t *testing.T) {
 		_, pub := h.credsClaims(ad(n))
 		pubs = append(pubs, pub)
 	}
-	adm, err := admin.New(h.e.Conn(h.t, h.e.AdminCreds), h.e.Owner)
+	adm, err := admin.New(h.e.Conn(h.t, h.e.AdminCreds), h.e.Owner, h.e.AccountKey())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +111,7 @@ func TestCheckNotFutureIssued(t *testing.T) {
 // A missing bucket is an absent record: warn and go on.
 func TestCheckNotFutureIssuedMissingBucketWarns(t *testing.T) {
 	e := testenv.Start(t) // no issue-record bucket at all
-	adm, err := admin.New(e.Conn(t, e.AdminCreds), e.Owner)
+	adm, err := admin.New(e.Conn(t, e.AdminCreds), e.Owner, e.AccountKey())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +124,7 @@ func TestCheckNotFutureIssuedMissingBucketWarns(t *testing.T) {
 // A lookup that fails for any other reason refuses.
 func TestCheckNotFutureIssuedLookupErrorRefuses(t *testing.T) {
 	e := testenv.Start(t)
-	adm, err := admin.New(e.Conn(t, e.AdminCreds), e.Owner)
+	adm, err := admin.New(e.Conn(t, e.AdminCreds), e.Owner, e.AccountKey())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +182,7 @@ func testenvKey(t *testing.T, e *testenv.Env) string {
 // recordRevisions writes one revision of pub's issue record per issued_at, in order, through the admin helper.
 func (h *fleetEnv) recordRevisions(pub string, ats ...time.Time) {
 	h.t.Helper()
-	adm, err := admin.New(h.e.Conn(h.t, h.e.AdminCreds), h.e.Owner)
+	adm, err := admin.New(h.e.Conn(h.t, h.e.AdminCreds), h.e.Owner, h.e.AccountKey())
 	if err != nil {
 		h.t.Fatal(err)
 	}

@@ -159,7 +159,7 @@ func runEp(s epSpec, g cliframe.Global, args []string, env func(string) string, 
 		return cliframe.ReportFold(stdout, stderr, failErr(err), in.json)
 	}
 	announceTarget(cfg, env, stderr, g.Detail)
-	adm, ctx, closeAdmin, err := ctl.OpenAdmin("mashctl", cfg)
+	adm, ctx, closeAdmin, err := ctl.OpenAdmin("mashctl", cfg, env)
 	if err != nil {
 		return cliframe.ReportFold(stdout, stderr, failErr(err), in.json)
 	}

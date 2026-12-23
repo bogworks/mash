@@ -92,7 +92,7 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 	// (1) the guarded server removal. The user key comes from the directory record, so a record someone replaced
 	// meanwhile is never deleted.
 	announceTarget(cfg, env, stderr, opts.detail)
-	adm, ctx, closeAdmin, err := ctl.OpenAdmin("mashctl", cfg)
+	adm, ctx, closeAdmin, err := ctl.OpenAdmin("mashctl", cfg, env)
 	if err != nil {
 		return retireResult{}, failErr(err)
 	}

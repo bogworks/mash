@@ -44,7 +44,7 @@ func newEnv(t *testing.T) *env {
 	if _, _, err := ka.ImportAccount(e.AccountSeed); err != nil {
 		t.Fatal(err)
 	}
-	adm, err := admin.New(e.Conn(t, e.AdminCreds), e.Owner)
+	adm, err := admin.New(e.Conn(t, e.AdminCreds), e.Owner, e.AccountKey())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -480,7 +480,7 @@ func TestWrongDepsAccount(t *testing.T) {
 // secondDeps is another admin on the same server with its own clock (offset from the real one) and its own Deps.
 func (h *env) secondDeps(skew time.Duration) enroll.Deps {
 	h.t.Helper()
-	adm, err := admin.New(h.e.Conn(h.t, h.e.AdminCreds), h.e.Owner)
+	adm, err := admin.New(h.e.Conn(h.t, h.e.AdminCreds), h.e.Owner, h.e.AccountKey())
 	if err != nil {
 		h.t.Fatal(err)
 	}

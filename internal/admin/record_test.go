@@ -114,12 +114,8 @@ func TestDamagedDirectoryEntry(t *testing.T) {
 				t.Errorf("Audit: records %+v, bad %+v", snap.Records, snap.BadRecords)
 			}
 
-			if st, err := a.Suspend(ctx, ad); err != nil {
-				t.Errorf("Suspend: %+v %v", st, err)
-			}
-			if err := a.Resume(ctx, ad); err != nil {
-				t.Errorf("Resume: %v", err)
-			}
+			_, err = a.Suspend(ctx, ad)
+			damaged("Suspend", err)
 			s, err := js.Stream(ctx, "KV_"+store.DirectoryBucket)
 			if err != nil {
 				t.Fatal(err)

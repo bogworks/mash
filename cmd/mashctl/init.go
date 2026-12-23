@@ -484,7 +484,7 @@ func doInit(setupPath string, dry, jsonOut, detail bool, env func(string) string
 		}
 	}
 
-	adm, actx, closeAdmin, err := ctl.OpenAdmin("mashctl", cfg)
+	adm, actx, closeAdmin, err := ctl.OpenAdmin("mashctl", cfg, env)
 	if err != nil {
 		printWarns()
 		return failErr(err)

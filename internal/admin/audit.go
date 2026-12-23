@@ -13,6 +13,7 @@ import (
 
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/store"
+	"github.com/bogworks/mash/internal/storedmsg"
 )
 
 // AuditConsumer is the drain state of an inbox stream's durable consumer (store.Consumer).
@@ -54,6 +55,20 @@ type AuditStream struct {
 type AuditBadRecord struct {
 	Key   string
 	Error string
+	Err   error // Error's error: why the entry is no record
+}
+
+// NoneUsable is the one line that says why the directory has entries and none is usable, "" when one is or it is empty.
+// server is the server's version.
+func (s AuditSnapshot) NoneUsable(server string) string {
+	if len(s.Records) > 0 {
+		return ""
+	}
+	errs := make([]error, len(s.BadRecords))
+	for i, b := range s.BadRecords {
+		errs[i] = b.Err
+	}
+	return storedmsg.NoneUsable(errs, server)
 }
 
 // AuditLease is one lease key. Tombstone is the fence a deprovision leaves until it expires.
@@ -110,7 +125,7 @@ func (a *Admin) Audit(ctx context.Context) (AuditSnapshot, error) {
 		}
 		var damaged *DamagedError
 		if errors.As(err, &damaged) {
-			snap.BadRecords = append(snap.BadRecords, AuditBadRecord{Key: k, Error: damaged.Err.Error()})
+			snap.BadRecords = append(snap.BadRecords, AuditBadRecord{Key: k, Error: damaged.Err.Error(), Err: damaged.Err})
 			continue
 		}
 		if err != nil {

@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/sapsdk"
@@ -297,12 +296,7 @@ func (e *Endpoint) readFresh(ctx context.Context, key string) recordResult {
 	if e.freshRead != nil {
 		return e.freshRead(ctx, key)
 	}
-	v, rev, err := e.directGetKVAt(ctx, store.DirectoryBucket, key)
-	if err != nil {
-		return noRecord(key, rev, err)
-	}
-	rec, err := store.ParseRecord(key, v)
-	return recordResult{rec: rec, err: err, gone: err != nil, bad: err != nil, rev: rev}
+	return e.readRecord(ctx, key)
 }
 
 // loadDirectoryNewest applies the one message the directory stream gained since the last load (ADR 0210): it reads the
@@ -316,11 +310,11 @@ func (e *Endpoint) readFresh(ctx context.Context, key string) recordResult {
 // critical section that installs the record. A new key can already be in e.dir (reloadSender installs a sender's
 // record outside the poll); that also returns an error, and the full reload is correct.
 func (e *Endpoint) loadDirectoryNewest(ctx context.Context, seq uint64, added bool) error {
-	key, got, op, val, err := e.directGetNewest(ctx, store.DirectoryBucket)
-	notEntry := errors.Is(err, storedmsg.ErrNotEntry)
-	if err != nil && !notEntry {
+	v, err := e.directoryEntry(ctx, "")
+	if err != nil && !errors.Is(err, storedmsg.ErrNotEntry) {
 		return err
 	}
+	key, got := v.Key, v.Revision // both are empty when the answer hides whose it is: then the full reload finds it
 	if got != seq {
 		return fmt.Errorf("directory: newest message is %d, want %d", got, seq)
 	}
@@ -332,21 +326,12 @@ func (e *Endpoint) loadDirectoryNewest(ctx context.Context, seq uint64, added bo
 			return err
 		}
 	}
-	var r recordResult
-	switch {
-	case notEntry:
-		r = noRecord(key, got, err)
-	case op == "DEL" || op == "PURGE":
-		r = recordResult{err: jetstream.ErrKeyDeleted, gone: true, rev: got}
-	default:
-		rec, perr := store.ParseRecord(key, val)
-		r = recordResult{rec: rec, err: perr, gone: perr != nil, bad: perr != nil, rev: got}
-	}
+	r := recordOf(key, v, err)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	old, had := e.dir[key]
 	if added {
-		if had || op == "DEL" || op == "PURGE" {
+		if had || v.Deleted {
 			return fmt.Errorf("directory: a new message does not add a new key")
 		}
 	} else if !had {
