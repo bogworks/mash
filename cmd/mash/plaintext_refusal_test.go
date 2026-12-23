@@ -244,7 +244,7 @@ func TestDoctorCommandPlainWarningOnStderr(t *testing.T) {
 // always had, so the server row says the server did not answer (mashctl says "not a server address" for these).
 func TestDoctorBadTLSAddressKeepsMashWords(t *testing.T) {
 	for _, url := range []string{"tls://h:99999", "tls://a b", "tls://"} {
-		env := plainEnv(t, url)
+		env := withRealCreds(t, plainEnv(t, url))
 		env["MASH_OPEN_TIMEOUT"] = "300ms"
 		var out, errb bytes.Buffer
 		run([]string{"doctor"}, envStrict(env), strings.NewReader(""), &out, &errb)
@@ -255,9 +255,9 @@ func TestDoctorBadTLSAddressKeepsMashWords(t *testing.T) {
 		}
 		out.Reset()
 		errb.Reset()
-		run([]string{"status"}, envStrict(env), strings.NewReader(""), &out, &errb)
-		if s := out.String() + errb.String(); strings.Contains(s, "is not tls://") || strings.Contains(s, "not a server address") {
-			t.Errorf("%q: status %q", url, s)
+		code := run([]string{"status"}, envStrict(env), strings.NewReader(""), &out, &errb)
+		if s := out.String() + errb.String(); code != 1 || !strings.Contains(s, "did not answer") || strings.Contains(s, "is not tls://") || strings.Contains(s, "not a server address") {
+			t.Errorf("%q: status exit %d %q", url, code, s)
 		}
 	}
 }

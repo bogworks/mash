@@ -113,11 +113,12 @@ func TestServerAddressFoldsAt80(t *testing.T) {
 			t.Fatalf("%v: exit %d", args, code)
 		}
 		for _, l := range strings.Split(strings.TrimRight(errb, "\n"), "\n") {
-			if utf8.RuneCountInString(l) > 80 && !strings.HasPrefix(l, "hint: ") && !strings.Contains(l, long) {
+			// only the hint, and the long address standing by itself, may pass 80
+			if utf8.RuneCountInString(l) > 80 && !strings.HasPrefix(l, "hint: ") && strings.TrimSpace(strings.TrimPrefix(l, "error: ")) != long {
 				t.Errorf("%v: line over 80 columns: %q", args, l)
 			}
 		}
-		if !strings.Contains(unfold(errb), long+" is not encrypted") {
+		if !strings.Contains(strings.Join(strings.Fields(errb), " "), long+" is not encrypted") {
 			t.Errorf("%v: %s", args, errb)
 		}
 	}
@@ -133,9 +134,25 @@ func TestServerAddressDoctorRow(t *testing.T) {
 			t.Errorf("%s: doctor exit %d\n%s\n%s\nwant row %q and %q", tc.name, code, out, errb, row, tc.hint)
 		}
 		noOverrideWords(t, "doctor "+tc.name, out+errb)
-		jout, _, _ := e.run("doctor", "--json")
-		if !strings.Contains(jout, strings.TrimPrefix(tc.errLine, "error: ")) || !strings.Contains(jout, strings.TrimPrefix(tc.hint, "hint: ")) {
-			t.Errorf("%s: doctor --json lacks the words:\n%s", tc.name, jout)
+		jout, _, jcode := e.run("doctor", "--json")
+		var rep struct {
+			Checks []struct{ Name, State, Detail, Fix string }
+		}
+		if err := json.Unmarshal([]byte(jout), &rep); err != nil || jcode != 1 {
+			t.Fatalf("%s: doctor --json exit %d: %v\n%s", tc.name, jcode, err, jout)
+		}
+		found := false
+		for _, c := range rep.Checks {
+			if c.Name != "server" {
+				continue
+			}
+			found = true
+			if c.State != "fail" || c.Detail != strings.TrimPrefix(tc.errLine, "error: ") || c.Fix != strings.TrimPrefix(tc.hint, "hint: ") {
+				t.Errorf("%s: doctor --json server row %+v", tc.name, c)
+			}
+		}
+		if !found {
+			t.Errorf("%s: no server row:\n%s", tc.name, jout)
 		}
 	}
 }
@@ -207,5 +224,14 @@ func TestDoctorRefusesALaterUnsupportedScheme(t *testing.T) {
 	out, errb, code := e.run("doctor")
 	if code != 1 || !strings.Contains(unfold(out), `server     FAIL  unsupported scheme "foo" for "h.example.com"`) {
 		t.Errorf("exit %d\n%s\n%s", code, out, errb)
+	}
+}
+
+// A list with a user in it is checked too: a bad port is refused, and no entry is named.
+func TestServerAddressBadEntryBesideAUser(t *testing.T) {
+	e := addrEnv(t, "tls://a.example.com:99999,tls://user:Zq7secret@b.example.com:4222")
+	_, errb, code := e.run("status")
+	if code != 1 || unfold(errb) != unfold("error: an address in the server list is not a server address\nhint: use tls://host:4222\n") {
+		t.Errorf("exit %d\n%s", code, errb)
 	}
 }
