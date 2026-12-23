@@ -170,7 +170,8 @@ func TestFullLoadRemovingAKeyMovesItsGeneration(t *testing.T) {
 }
 
 // A sender read that finds a recreated stream is read again before it is installed, since the first read may have
-// come from the old stream (codex High on #2565).
+// come from the old stream (codex High on #2565). The record is changed between the two reads: the signer only the
+// first read saw is refused, and the current one is installed by its own lookup.
 // NEEDS A NATS SERVER (testenv.Start, in process).
 func TestReloadSenderReadsAgainAfterFindingARecreate(t *testing.T) {
 	f := newFixture(t, "a")
@@ -191,15 +192,38 @@ func TestReloadSenderReadsAgainAfterFindingARecreate(t *testing.T) {
 	a.dirCreated = st.Created.Add(-time.Hour)
 	a.dirRev = map[string]uint64{c: 1 << 40}
 	a.mu.Unlock()
+	next := newFormIdentity(t).User
 	calls := 0
-	hook := func(string) error { calls++; return nil }
+	hook := func(string) error {
+		if calls++; calls == 2 { // the first read saw cur.User; the record changes before the second one
+			if _, err := f.adm.SetUser(ctx, taddr("c"), f.e.Account, cur.User, next); err != nil {
+				t.Error(err)
+			}
+		}
+		return nil
+	}
 	fetchRecordHook.Store(&hook)
 	defer fetchRecordHook.Store(nil)
-	if !a.reloadSender(h) {
-		t.Fatal("the sender was not installed after a recreate")
+	if a.reloadSender(h) {
+		t.Fatal("the obsolete signer of the first read was installed")
 	}
 	if calls != 2 {
 		t.Errorf("the sender was read %d times, want 2 (once, then again after the recreate was found)", calls)
+	}
+	a.mu.RLock()
+	_, held := a.dir[c]
+	_, byOld := a.byUser[cur.User]
+	a.mu.RUnlock()
+	if held || byOld {
+		t.Fatalf("the obsolete signer is in the directory (record %v, byUser %v)", held, byOld)
+	}
+	if !a.reloadSender(sap.SenderHeader{V: 1, User: next, Name: c}) {
+		t.Fatal("the current signer was not installed after a recreate")
+	}
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	if a.dir[c].User != next {
+		t.Errorf("c holds key %q, want %q", a.dir[c].User, next)
 	}
 }
 
