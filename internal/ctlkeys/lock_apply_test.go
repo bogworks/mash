@@ -92,11 +92,18 @@ func TestLockKeepsWhatItDidNotWrite(t *testing.T) {
 // The path may be swapped for a symlink once the lock is taken: what Lock and LockApply erase and write is in the file
 // they locked, not in the one the path names by then.
 func TestLockWritesTheFileItLocked(t *testing.T) {
+	const other = "not mashctl's\n"
 	for _, c := range []struct {
-		name  string
-		apply bool
-		want  string
-	}{{"lock", false, ""}, {"apply lock", true, applyHolder}} {
+		name          string
+		apply         bool
+		content, want string // of the locked file
+	}{
+		{"lock", false, applyHolder, ""},
+		{"apply lock", true, applyHolder, applyHolder},
+		// The symlink's target holds the name: it says nothing about the file that is locked.
+		{"lock, other bytes", false, other, other},
+		{"apply lock, other bytes", true, other, other},
+	} {
 		t.Run(c.name, func(t *testing.T) {
 			dir := t.TempDir()
 			if err := os.Chmod(dir, 0o700); err != nil {
@@ -109,8 +116,8 @@ func TestLockWritesTheFileItLocked(t *testing.T) {
 			path := filepath.Join(dir, lockName)
 			locked := filepath.Join(dir, "locked")
 			target := filepath.Join(t.TempDir(), "target")
-			for _, p := range []string{path, target} {
-				if err := os.WriteFile(p, []byte(applyHolder), 0o600); err != nil {
+			for p, content := range map[string]string{path: c.content, target: applyHolder} {
+				if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
 					t.Fatal(err)
 				}
 			}
