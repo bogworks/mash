@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -53,8 +52,9 @@ func (f *fixture) storeEntry(t *testing.T, name string, value []byte, h nats.Hea
 	}
 }
 
-// putBack has the server store value and sig at name's key as its answer to a request by the endpoint from.
-func (f *fixture) putBack(t *testing.T, from, name string, value []byte, sig string, noHdr bool) {
+// putBack has the server send value and sig to name's key as its answer to a request by the endpoint from: a direct get,
+// one without headers, or one for its consumer's next message.
+func (f *fixture) putBack(t *testing.T, from, name string, value []byte, sig, route string) {
 	t.Helper()
 	ctx, js := context.Background(), f.adminJS(t)
 	nc := f.e.ConnAs(t, f.creds[from], tkey(from))
@@ -78,9 +78,13 @@ func (f *fixture) putBack(t *testing.T, from, name string, value []byte, sig str
 		t.Fatal(err)
 	}
 	after(inbox, n)
-	body, _ := json.Marshal(map[string]any{"seq": seq(inbox), "no_hdr": noHdr})
+	api, ask := "$JS.API.DIRECT.GET."+inbox, map[string]any{"seq": seq(inbox), "no_hdr": route == "direct, no_hdr"}
+	if route == "consumer" {
+		api, ask = "$JS.API.CONSUMER.MSG.NEXT."+inbox+"."+store.Consumer, map[string]any{"batch": 1, "expires": 5 * time.Second}
+	}
+	body, _ := json.Marshal(ask)
 	n = seq("KV_" + store.DirectoryBucket)
-	if err := nc.PublishRequest("$JS.API.DIRECT.GET."+inbox, testDirSubject+tkey(name), body); err != nil {
+	if err := nc.PublishRequest(api, testDirSubject+tkey(name), body); err != nil {
 		t.Fatal(err)
 	}
 	after("KV_"+store.DirectoryBucket, n)
@@ -91,8 +95,8 @@ func (f *fixture) putBack(t *testing.T, from, name string, value []byte, sig str
 func TestOldEntryPutBackIsNotTaken(t *testing.T) {
 	setPoll(t, 100*time.Millisecond, time.Hour)
 	for _, change := range []string{"replaced", "removed"} {
-		for _, noHdr := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s, no_hdr %v", change, noHdr), func(t *testing.T) {
+		for _, route := range []string{"direct", "direct, no_hdr", "consumer"} {
+			t.Run(change+", "+route, func(t *testing.T) {
 				ctx := context.Background()
 				f := newFixture(t, "a", "b", "c")
 				_, ev := f.run(t, "a")
@@ -112,7 +116,7 @@ func TestOldEntryPutBackIsNotTaken(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				f.putBack(t, "c", "b", oldValue, oldSig, noHdr)
+				f.putBack(t, "c", "b", oldValue, oldSig, route)
 				time.Sleep(time.Second)
 				h, err := oldID.Sign(subj, []byte("old key"), tkey("b"), time.Now(), "")
 				if err != nil {
@@ -123,8 +127,9 @@ func TestOldEntryPutBackIsNotTaken(t *testing.T) {
 					t.Fatalf("the running session: %q", got)
 				}
 				c := f.leanClient(t, "a", ClientOptions{FullDirectory: true, Inbox: true})
-				if hasName(c.Who(), "b") {
-					t.Error("a new session lists the endpoint")
+				// the server stores a consumer's message at its own subject, so the entry is still the newest one there
+				if got, want := hasName(c.Who(), "b"), change == "replaced" && route == "consumer"; got != want {
+					t.Errorf("a new session lists the endpoint: %v, want %v", got, want)
 				}
 				r, err := c.ReadInbox(ctx, InboxQuery{Limit: 5})
 				if err != nil {
