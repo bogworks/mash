@@ -140,13 +140,13 @@ func serverStatus(cfg config.Config, server string) statusRow {
 	defer closeAdmin()
 	recs, _, err := adm.List(ctx)
 	if err != nil {
-		return notOK(admin.RewordUnavailable(err.Error()))
+		return own(admin.RewordUnavailable(err.Error())) // mash's own words, after the sign-in
 	}
 	online := 0
 	for _, r := range recs {
 		st, err := adm.EndpointState(ctx, recordAddress(r), false)
 		if err != nil {
-			return notOK(admin.RewordUnavailable(err.Error()))
+			return own(admin.RewordUnavailable(err.Error())) // mash's own words, after the sign-in
 		}
 		if st.Online {
 			online++

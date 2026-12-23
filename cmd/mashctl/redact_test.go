@@ -1,13 +1,17 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/natsauth"
+	"github.com/bogworks/mash/internal/store"
+	"github.com/nats-io/nats.go/jetstream"
 )
 
 // Every password here is fake.
@@ -193,5 +197,29 @@ func TestStatusAndDoctorKeepALocalFileError(t *testing.T) {
 		if code == 0 || strings.Contains(so+se, "FAKE") || !strings.Contains(why, "/nonexistent/ca.pem") {
 			t.Errorf("%v: %d %s%s", args, code, so, se)
 		}
+	}
+}
+
+// A storage error after the sign-in is mash's own: it is named although the addresses hold passwords.
+func TestStatusNamesAStorageErrorWithAServerListWithUsers(t *testing.T) {
+	h := newFleetEnv(t)
+	provisionAs(t, h.e, "x", admin.Meta{})
+	js, err := jetstream.New(h.e.Conn(t, h.e.AdminCreds))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := js.DeleteKeyValue(context.Background(), store.LeaseBucket); err != nil {
+		t.Fatal(err)
+	}
+	// a plain stream under the bucket's name: reading it as a bucket fails, after the sign-in
+	if _, err := js.CreateStream(context.Background(), jetstream.StreamConfig{Name: "KV_" + store.LeaseBucket, Subjects: []string{"x.>"}}); err != nil {
+		t.Fatal(err)
+	}
+	u := h.env["MASH_SERVER"]
+	h.env["MASH_SERVER"] = strings.Replace(u, "nats://", "nats://a:FAKEPW1@", 1) + "," + strings.Replace(u, "nats://", "nats://c:FAKEPW2@", 1)
+	out, errb, code := h.run("status")
+	if all := out + errb; code != 1 || !strings.Contains(all, "not ok: ") || strings.Contains(all, "FAKE") ||
+		strings.Contains(strings.Join(strings.Fields(all), " "), natsauth.HiddenReason) || !strings.Contains(all, "lease bucket") {
+		t.Fatalf("%d %s", code, all)
 	}
 }
