@@ -1581,6 +1581,7 @@ func readFailed(name string, err error) error {
 type BadRecord struct {
 	Key   string `json:"key"`
 	Error string `json:"error"`
+	Err   error  `json:"-"` // Error's error: why the entry is no record
 }
 
 // Warn writes the warning a reader owes for a skipped record: its key and why, on one line.
@@ -1608,7 +1609,7 @@ func (a *Admin) List(ctx context.Context) ([]store.Record, []BadRecord, error) {
 		}
 		var damaged *DamagedError
 		if errors.As(err, &damaged) {
-			bad = append(bad, BadRecord{Key: k, Error: damaged.Err.Error()})
+			bad = append(bad, BadRecord{Key: k, Error: damaged.Err.Error(), Err: damaged.Err})
 			continue
 		}
 		if err != nil {

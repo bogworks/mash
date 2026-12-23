@@ -72,9 +72,12 @@ func serverStatus(cfg config.Config, server string, env func(string) string) sta
 		}
 	}
 	defer closeAdmin()
-	recs, _, err := adm.List(ctx)
+	recs, bad, err := adm.List(ctx)
 	if err != nil {
 		return notOK(admin.RewordUnavailable(err.Error()))
+	}
+	if why := admin.NoneUsable(len(recs), bad, adm.Conn().ConnectedServerVersion()); why != "" {
+		return notOK(why)
 	}
 	online := 0
 	for _, r := range recs {
