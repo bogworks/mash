@@ -158,6 +158,7 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 	current := []string{user} // what the removal cancels: more than one only when the record is damaged
 	notFound := cliframe.Failf("no endpoint %s", name).WithHint("mashctl endpoint list")
 	cleanup := false  // the server holds the leftovers of an interrupted removal that this run finishes
+	vouched := false  // the keys are from what the administrator can trust, not from the record
 	var lost []string // the keys of a deleted endpoint, or the earlier keys of any other, that a server still accepts
 	// notCancelledAgain is what a failed cancellation of lost says.
 	notCancelledAgain := func(revokeErr error) error {
@@ -189,22 +190,27 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 	if user == "" {
 		// No record. A run killed after the record was purged leaves the retirement marker pending, and maybe the lease
 		// and the inbox stream. The same command finishes it (ADR 0088), with or without a creds file.
-		// A damaged record says nothing about the key that a removal has to revoke: that comes from elsewhere. Only for an
-		// address whose removal was finished is there none left, and the entry is what this run cleans up.
-		if badRecord && (!found || marker.IsPending()) {
-			if current, err = removalKeys(ctx, cfg, env, adm, servers, addr, marker.User); err != nil {
+		state, marked, serr := adm.RetireStateUser(ctx, addr)
+		if serr != nil {
+			return retireResult{}, fail("%v; nothing was revoked", serr).WithHint(opts.again)
+		}
+		if !badRecord && state == "" {
+			return retireResult{}, notFound
+		}
+		left, eerr := adm.Exists(ctx, addr)
+		if eerr != nil {
+			return retireResult{}, fail("%v", eerr)
+		}
+		switch {
+		case badRecord && state != store.RetiredFinal, state == admin.RetireUnsigned && (left || credsToMove(credsPath)):
+			// A damaged record says nothing about the key that a removal has to revoke, and an unsigned entry in the retired
+			// names proves no removal: the key comes from elsewhere.
+			if current, err = removalKeys(ctx, cfg, env, adm, servers, addr, marked, badRecord); err != nil {
 				return retireResult{}, err
 			}
-			user, stopped = current[0], true // it may be cancelled already
-		} else {
-			if !found {
-				return retireResult{}, notFound
-			}
-			left, eerr := adm.Exists(ctx, addr)
-			if eerr != nil {
-				return retireResult{}, fail("%v", eerr)
-			}
-			cleanup = marker.IsPending() || left
+			user, vouched, stopped = current[0], true, true // it may be cancelled already
+		default: // the key that a signed marker names is among the earlier keys
+			cleanup = state == store.RetiredPending || left
 		}
 	}
 	// Another change to the account may have undone the cancellation of a key of this address.
@@ -344,21 +350,21 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 		}
 		ctx = limit.next()
 		remover := adm
-		if badRecord {
-			remover = adm.WithDamagedRecord()
+		if vouched {
+			remover = adm.WithTrustedKey()
 		}
 		err := deprovisionIfUser(remover, ctx, addr, user)
-		if !badRecord && !revokedOK && errors.Is(err, admin.ErrDamaged) { // since the record was read above
+		if !vouched && !revokedOK && errors.Is(err, admin.ErrDamaged) { // since the record was read above
 			_, marked, serr := adm.RetireStateUser(ctx, addr)
 			if serr != nil {
 				return retireResult{}, fail("%v; %s", serr, ctl.NotRevoked)
 			}
-			if current, err = removalKeys(ctx, cfg, env, adm, servers, addr, marked); err != nil {
+			if current, err = removalKeys(ctx, cfg, env, adm, servers, addr, marked, true); err != nil {
 				return retireResult{}, err
 			}
 			user, stopped = current[0], true
 			ctx = limit.next()
-			err = deprovisionIfUser(adm.WithDamagedRecord(), ctx, addr, user)
+			err = deprovisionIfUser(adm.WithTrustedKey(), ctx, addr, user)
 		}
 		if err != nil {
 			if admin.IsRefusal(err) {

@@ -35,7 +35,7 @@ type Admin struct {
 	revoke RevokeHook     // nil: the removal methods revoke nothing (see WithRevoker)
 	rule   *namerule.Rule // nil: no name rule (see WithNameRule)
 
-	overDamaged bool // see WithDamagedRecord
+	trustedKey bool // see WithTrustedKey
 
 	accountWait time.Duration // 0: AccountLockWait (see WithAccountLockWait)
 
@@ -95,12 +95,12 @@ func (a *Admin) WithRevoker(h RevokeHook) *Admin {
 	return &c
 }
 
-// WithDamagedRecord returns a copy of a whose DeprovisionIfUser also removes a record that is damaged. The caller has the
-// user key from something the administrator can trust, never from the record: an endpoint that damages its own record
-// does not keep its access by it.
-func (a *Admin) WithDamagedRecord() *Admin {
+// WithTrustedKey returns a copy of a whose DeprovisionIfUser also removes a record that is damaged, and finishes a removal
+// whose retired marker the administrator did not sign. The caller has the user key from something the administrator can
+// trust, never from the record: an endpoint that damages its own record does not keep its access by it.
+func (a *Admin) WithTrustedKey() *Admin {
 	c := *a
-	c.overDamaged = true
+	c.trustedKey = true
 	return &c
 }
 
@@ -1376,7 +1376,7 @@ var afterDeprovisionPurge func()
 // --user) finishes it.
 //
 // A damaged record refuses too, unless user was revoked by this call before the record was damaged, or the caller vouches
-// for user (WithDamagedRecord).
+// for user (WithTrustedKey).
 //
 // With no record nothing proves ownership, so it refuses even when the inbox stream exists (a provision that failed
 // before writing its record): remove that stream with a plain deprovision. The one exception is a key with a
@@ -1424,7 +1424,7 @@ func (a *Admin) DeprovisionIfUser(ctx context.Context, addr sap.Address, user st
 			}
 			// Once user is revoked the removal does not depend on the record any more: whoever overwrites it does not stop it.
 			damaged := errors.Is(err, ErrDamaged)
-			if damaged && !a.overDamaged && !revoked {
+			if damaged && !a.trustedKey && !revoked {
 				return withCause(causeRecordRead, fmt.Errorf("mash: refusing to deprovision %s: its record cannot be read, so nothing proves the key owns it (left in place): %w", name, err))
 			}
 			if damaged {
@@ -1509,23 +1509,31 @@ func (a *Admin) DeprovisionIfUser(ctx context.Context, addr sap.Address, user st
 // written pending before anything is revoked or purged), so with no marker it refuses with ErrNoRecord and changes
 // nothing: a never-provisioned name, or a partial provision's inbox stream, is neither burned nor deleted. A pending
 // marker becomes final (it keeps its first time); a final one is left as it is; a marker for another user than the
-// caller's refuses, and one the administrator did not sign proves nothing. Then the lease is fenced and the inbox deleted. The caller holds name's lock.
+// caller's refuses, and one the administrator did not sign proves nothing (but see WithTrustedKey). A pending marker does
+// not prove that the key was cancelled, so the revoke hook runs first. Then the lease is fenced and the inbox deleted.
+// The caller holds name's lock.
 func (a *Admin) finishAfterPurge(ctx context.Context, lk *streamLock, lease jetstream.KeyValue, addr sap.Address, user string) error {
 	name := addr.Flat()
 	pm, err := a.loadRetire(ctx, addr)
 	if err != nil {
 		return err
 	}
-	if pm == nil || pm.unsigned {
+	if pm == nil || pm.unsigned && !a.trustedKey {
 		return refusal(name, ErrNoRecord)
 	}
 	if pm.m.User != "" && pm.m.User != user {
 		return refusal(name, ErrRecordOtherUser)
 	}
-	if err := a.finalizeRetire(ctx, lk, pm, user); err != nil {
-		return err
+	revoked := false
+	if pm.m.IsPending() {
+		if revoked, err = a.revokeLocked(ctx, lk, nil, name, user); err != nil {
+			return err
+		}
 	}
-	return a.fenceAndDeleteInbox(ctx, lk, lease, name)
+	if err := a.finalizeRetire(ctx, lk, pm, user); err != nil {
+		return partialIf(revoked, name, user, err)
+	}
+	return partialIf(revoked, name, user, a.fenceAndDeleteInbox(ctx, lk, lease, name))
 }
 
 // IsRefusal reports whether err is a refusal of DeprovisionIfUser: the call touched nothing. Any other error from it
