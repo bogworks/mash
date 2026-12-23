@@ -36,6 +36,7 @@ import (
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/ctl"
 	"github.com/bogworks/mash/internal/ctlkeys"
+	"github.com/bogworks/mash/internal/keysource"
 	"github.com/bogworks/mash/internal/natsauth"
 	"github.com/bogworks/mash/internal/sap"
 )
@@ -108,7 +109,7 @@ func run(args []string, lookup config.Lookup, stdout, stderr io.Writer) int {
 	defer finish()
 	s.keys, s.out = keys, stdout
 	for _, f := range files {
-		c, err := readCreds(f)
+		c, err := keysource.ReadCreds(f)
 		if err != nil {
 			return report(ctx, fmt.Errorf("%s: %w; nothing was written", f, err), stderr)
 		}
@@ -176,7 +177,7 @@ func open(ctx context.Context, lookup config.Lookup) (*signer, func(), error) {
 		return nil, nil, fmt.Errorf("the account key: %w", err)
 	}
 	kp.Wipe()
-	held, err := heldKeys(ks, account)
+	held, err := keysource.HeldKeys(ks, account)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -190,7 +191,7 @@ func open(ctx context.Context, lookup config.Lookup) (*signer, func(), error) {
 		return nil, nil, err
 	}
 	finish := func() { nc.Close(); closeAdmin() }
-	s := &signer{adm: adm, account: account, held: held, dir: cfg.Dir, now: time.Now()}
+	s := &signer{adm: adm, Sources: keysource.Sources{Account: account, Held: held, Dir: cfg.Dir, Now: time.Now()}}
 	if err := s.gather(ctx, cfg, ks, nc); err != nil {
 		finish()
 		return nil, nil, err
@@ -203,18 +204,18 @@ func (s *signer) gather(ctx context.Context, cfg config.Config, ks *ctlkeys.Auth
 	servers := serverCount(cfg)
 	res := apply.NATS{Conn: nc, Inventory: servers}
 	var err error
-	if s.canceled, err = apply.Revocations(ctx, apply.RevokeParams{Keys: ks, Resolver: res, Servers: servers}); err != nil {
+	if s.Canceled, err = apply.Revocations(ctx, apply.RevokeParams{Keys: ks, Resolver: res, Servers: servers}); err != nil {
 		return err
 	}
 	set, err := res.Servers(ctx)
 	if err != nil {
 		return err
 	}
-	conns, err := res.Connz(ctx, s.account, set.Names, 0)
+	conns, err := res.Connz(ctx, s.Account, set.Names, 0)
 	if err != nil {
 		return fmt.Errorf("the connected sessions: %w", err)
 	}
-	s.live = credsOf(conns)
+	s.Live = keysource.Sessions(conns)
 
 	raw, err := config.ReadCredsFile(cfg.AdminCreds)
 	if err != nil {
@@ -230,30 +231,8 @@ func (s *signer) gather(ctx context.Context, cfg config.Config, ks *ctlkeys.Auth
 		}
 		return ctl.RecordAdminCreds(ctx, s.adm, cfg.Owner, raw)
 	}
-	s.issued, _, err = s.adm.Issued(ctx)
+	s.Issued, _, err = s.adm.Issued(ctx)
 	return err
-}
-
-// heldKeys is the public half of every key that mashctl signs credentials with.
-func heldKeys(ks *ctlkeys.Authority, account string) (map[string]bool, error) {
-	held := map[string]bool{account: true}
-	switch kp, pub, err := ks.Signing(); {
-	case err == nil:
-		kp.Wipe()
-		held[pub] = true
-	case !errors.Is(err, ctlkeys.ErrNoSigningKey):
-		return nil, err
-	}
-	for _, list := range []func() (map[string]string, error){ks.GroupPublics, ks.EndpointPublics} {
-		pubs, err := list()
-		if err != nil {
-			return nil, err
-		}
-		for _, p := range pubs {
-			held[p] = true
-		}
-	}
-	return held, nil
 }
 
 // loadConfig is the configuration as mashctl reads it: the administrator's host may hold the creds files of several

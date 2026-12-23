@@ -434,18 +434,23 @@ const RetireUnsigned = "unsigned"
 // RetireState reports the state of addr's retired marker: "" when it has none, else "pending", "final" or
 // RetireUnsigned. It reads the marker without taking the name's lock.
 func (a *Admin) RetireState(ctx context.Context, addr sap.Address) (string, error) {
+	state, _, err := a.RetireStateUser(ctx, addr)
+	return state, err
+}
+
+// RetireStateUser is RetireState with the user key that a signed marker names: the one its removal cancels.
+func (a *Admin) RetireStateUser(ctx context.Context, addr sap.Address) (state, user string, err error) {
 	if err := addr.Validate(); err != nil {
-		return "", fmt.Errorf("mash: retire state: %w", err)
+		return "", "", fmt.Errorf("mash: retire state: %w", err)
 	}
 	pm, err := a.loadRetire(ctx, addr)
-	if err != nil || pm == nil {
-		return "", err
+	switch {
+	case err != nil || pm == nil:
+		return "", "", err
+	case pm.unsigned:
+		return RetireUnsigned, "", nil
+	case pm.m.IsPending():
+		return store.RetiredPending, pm.m.User, nil
 	}
-	if pm.unsigned {
-		return RetireUnsigned, nil
-	}
-	if pm.m.IsPending() {
-		return store.RetiredPending, nil
-	}
-	return store.RetiredFinal, nil
+	return store.RetiredFinal, pm.m.User, nil
 }

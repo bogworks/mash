@@ -20,7 +20,7 @@ import (
 
 // With the list of retired names, the issue record and the directory all full, a removal cancels the key and stops: it
 // says what is left, doctor names the endpoint, and its name stays taken, also when its record is overwritten meanwhile.
-// With room again the same command finishes it.
+// With room again the same command finishes both.
 func TestEndpointDeleteWithFullLists(t *testing.T) {
 	ctx := context.Background()
 	prevRevoke, prevRevoked := revokeUsers, keyRevoked
@@ -117,15 +117,17 @@ func TestEndpointDeleteWithFullLists(t *testing.T) {
 		refused("endpoint", "create", n)
 	}
 
-	w.do("endpoint", "delete", names[0], "--yes")
-	if s, err := w.adm.RetireState(ctx, addr(names[0])); err != nil || s != store.RetiredFinal {
-		t.Errorf("the retired name: %q %v", s, err)
+	for _, n := range names {
+		w.do("endpoint", "delete", n, "--yes")
+		if s, err := w.adm.RetireState(ctx, addr(n)); err != nil || s != store.RetiredFinal {
+			t.Errorf("the retired name of %s: %q %v", n, s, err)
+		}
+		if _, found, err := w.adm.Record(ctx, addr(n)); err != nil || found {
+			t.Errorf("the directory record of %s: %v %v", n, found, err)
+		}
+		refused("endpoint", "create", n)
 	}
-	if _, _, err := w.adm.UserOf(ctx, addr(names[0])); err == nil {
-		t.Error("the directory record is still there")
-	}
-	refused("endpoint", "create", names[0])
-	if r := w.run("doctor"); strings.Contains(r.out, "cancelled") {
+	if r := w.run("doctor"); strings.Contains(r.out, "cancelled") || strings.Contains(r.out, "unreadable") {
 		t.Errorf("doctor: %q", r.out)
 	}
 }

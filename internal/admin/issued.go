@@ -234,14 +234,20 @@ func (a *Admin) Issued(ctx context.Context) (recs []store.Issued, present bool, 
 
 // IssuedUnsigned is Issued with the number of keys that have entries and none the administrator signed.
 func (a *Admin) IssuedUnsigned(ctx context.Context) (recs []store.Issued, unsigned int, present bool, err error) {
+	recs, keys, present, err := a.IssuedUnsignedKeys(ctx)
+	return recs, len(keys), present, err
+}
+
+// IssuedUnsignedKeys is Issued with the keys that have entries and none the administrator signed.
+func (a *Admin) IssuedUnsignedKeys(ctx context.Context) (recs []store.Issued, unsigned []string, present bool, err error) {
 	if _, err := a.js.KeyValue(ctx, store.IssuedBucket); errors.Is(err, jetstream.ErrBucketNotFound) {
-		return nil, 0, false, nil
+		return nil, nil, false, nil
 	} else if err != nil {
-		return nil, 0, false, fmt.Errorf("mash: issue record bucket: %w", err)
+		return nil, nil, false, fmt.Errorf("mash: issue record bucket: %w", err)
 	}
 	keys, err := a.entryKeys(ctx, store.IssuedBucket)
 	if err != nil {
-		return nil, 0, true, fmt.Errorf("mash: issue record bucket: %w", err)
+		return nil, nil, true, fmt.Errorf("mash: issue record bucket: %w", err)
 	}
 	recs = make([]store.Issued, 0, len(keys))
 	read, errs := readEach(ctx, keys, func(ctx context.Context, k string) (*store.Issued, error) {
@@ -254,9 +260,9 @@ func (a *Admin) IssuedUnsigned(ctx context.Context) (recs []store.Issued, unsign
 	for i, r := range read {
 		switch {
 		case errs[i] != nil:
-			return nil, 0, true, errs[i]
+			return nil, nil, true, errs[i]
 		case r == nil:
-			unsigned++
+			unsigned = append(unsigned, keys[i])
 		default:
 			recs = append(recs, *r)
 		}
