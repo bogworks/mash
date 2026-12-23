@@ -15,6 +15,7 @@ import (
 
 	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/ctlkeys"
 	"github.com/bogworks/mash/internal/echo"
 	"github.com/bogworks/mash/internal/listset"
 	"github.com/bogworks/mash/internal/policy/engine"
@@ -454,6 +455,12 @@ func (v *applyView) outcome(st policyapply.Status, aerr error, ap *applyRun, exp
 	case errors.As(aerr, &gm):
 		j := v.base(outcomeConflict, gm.InForce, "")
 		return v.notApplied(j, fmt.Sprintf("generation %d was applied by another run; nothing was changed", gm.InForce), nil, []string{planHint})
+	case errors.Is(aerr, ctlkeys.ErrLocked): // the key directory lock was not taken: nothing was pushed
+		head := "another command is writing the account; nothing was changed"
+		if errors.Is(aerr, ctlkeys.ErrApplyRunning) {
+			head = ctlkeys.ErrApplyRunning.Error() + "; nothing was changed"
+		}
+		return v.notApplied(v.base(outcomeConflict, v.was, ""), head, nil, []string{v.applyCmd()})
 	case errors.As(aerr, &sl):
 		j := v.base(outcomeConflict, v.was, "")
 		head := config.Clean(sl.Error())

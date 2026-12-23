@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// lockName is the advisory lock file in the key directory that serializes the commands that write the account JWT (`mashctl endpoint delete`, a rotating `endpoint reissue`).
+// lockName is the advisory lock file in the key directory that serializes the writers of the account JWT (account.go).
 const lockName = "apply.lock"
 
 // ErrLocked is the error of Lock when another holder keeps the lock past the wait.
@@ -17,6 +17,38 @@ var ErrLocked = errors.New("another mashctl command that writes the account JWT 
 
 // ErrLockBusy is the error of LockFile when another holder keeps the lock past the wait.
 var ErrLockBusy = errors.New("another process holds the lock")
+
+// ErrApplyRunning is the error of Lock when the holder is a policy apply. errors.Is matches it to ErrLocked too.
+var ErrApplyRunning error = applyRunning{}
+
+type applyRunning struct{}
+
+func (applyRunning) Error() string        { return "a policy apply is running" }
+func (applyRunning) Is(target error) bool { return target == ErrLocked }
+
+// applyHolder is what LockApply leaves in the lock file while it holds it, so a command that is refused can say why.
+// The lock file may be a symlink, so these are the only bytes mashctl ever erases from it.
+const applyHolder = "policy apply\n"
+
+// LockApply is Lock for a policy apply: while it holds the lock, another Lock that gives up returns ErrApplyRunning.
+// It writes its name only into an empty lock file. One with other content is left as it is, and the lock is held
+// without a name: another Lock that gives up then returns ErrLocked.
+func (a *Authority) LockApply(wait time.Duration) (unlock func(), err error) {
+	unlock, err = a.Lock(wait)
+	if err != nil {
+		return nil, err
+	}
+	path := filepath.Join(a.dir, lockName)
+	fi, err := os.Stat(path)
+	if err == nil && fi.Size() == 0 {
+		err = os.WriteFile(path, []byte(applyHolder), 0o600)
+	}
+	if err != nil {
+		unlock()
+		return nil, fmt.Errorf("mashctl: write the lock file: %w", err)
+	}
+	return unlock, nil
+}
 
 // Lock takes an exclusive advisory lock on <keydir>/apply.lock (0600), waiting up to wait for another holder, and
 // returns the function that releases it. The lock covers appliers that share this key directory; it does nothing
@@ -28,9 +60,25 @@ func (a *Authority) Lock(wait time.Duration) (unlock func(), err error) {
 	path := filepath.Join(a.dir, lockName)
 	unlock, err = LockFile(path, wait)
 	if errors.Is(err, ErrLockBusy) {
-		return nil, fmt.Errorf("%w (%s): wait for it to finish and run the command again", ErrLocked, path)
+		busy := ErrLocked
+		if holder, rerr := os.ReadFile(path); rerr == nil && string(holder) == applyHolder {
+			busy = ErrApplyRunning
+		}
+		return nil, fmt.Errorf("%w (%s): wait for it to finish and run the command again", busy, path)
 	}
-	return unlock, err
+	if err != nil {
+		return nil, err
+	}
+	// The holder before this one may have left its name behind. Anything else in the file is not ours to erase.
+	holder, err := os.ReadFile(path)
+	if err == nil && string(holder) == applyHolder {
+		err = os.Truncate(path, 0)
+	}
+	if err != nil {
+		unlock()
+		return nil, fmt.Errorf("mashctl: write the lock file: %w", err)
+	}
+	return unlock, nil
 }
 
 // LockFile takes an exclusive advisory lock on the file at path, creating it 0600 if it is missing, waiting up to wait
