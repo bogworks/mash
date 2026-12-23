@@ -26,6 +26,8 @@ var module = map[string]string{
 	"internal/usestest/usestest.go":     "package usestest\n\nimport _ \"example.com/m/internal/bytest\"\n",
 	"internal/tagged/tagged.go":         "package tagged\n",
 	"internal/alone/alone.go":           "package alone\n",
+	"internal/leaf/leaf.go":             "package leaf\n",
+	"internal/dot.test/dot.go":          "package dot\n\nimport _ \"example.com/m/internal/leaf\"\n",
 	"internal/features/features.go":     "package features\n",
 	"internal/policycheck/check.go":     "package policycheck\n\nimport _ \"example.com/m/internal/features\"\n",
 	"internal/embeds/embeds.go":         "package embeds\n\nimport _ \"embed\"\n\n//go:embed words.md\nvar Words string\n",
@@ -190,6 +192,11 @@ func TestChoose(t *testing.T) {
 			"internal/mid: imports internal/low",
 			"internal/top: changed: internal/top/top.go",
 			"+ " + plainCmd + "./internal/bytest ./internal/low ./internal/mid ./internal/top",
+		}},
+		{"a package in a folder named like a test binary", touch("internal/leaf/leaf.go"), "", []string{
+			"internal/dot.test: imports internal/leaf",
+			"internal/leaf: changed: internal/leaf/leaf.go",
+			"+ " + plainCmd + "./internal/dot.test ./internal/leaf",
 		}},
 		{"a data file of a package", touch("internal/low/testdata/a.golden"), "", []string{
 			"internal/bytest: its tests import internal/mid",

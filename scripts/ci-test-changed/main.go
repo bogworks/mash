@@ -333,7 +333,7 @@ func list() (map[string]*pkg, error) {
 	}
 	pkgs := map[string]*pkg{}
 	for _, tags := range []string{"", "policy"} {
-		out, err := output("go", "list", "-race", "-test", "-tags", tags, "-json=ImportPath,ForTest,Imports,TestImports,XTestImports,TestGoFiles,XTestGoFiles,EmbedFiles,TestEmbedFiles,XTestEmbedFiles", "./...")
+		out, err := output("go", "list", "-race", "-test", "-tags", tags, "-json=ImportPath,ForTest,Match,Imports,TestImports,XTestImports,TestGoFiles,XTestGoFiles,EmbedFiles,TestEmbedFiles,XTestEmbedFiles", "./...")
 		if err != nil {
 			return nil, err
 		}
@@ -341,7 +341,7 @@ func list() (map[string]*pkg, error) {
 		for {
 			var l struct {
 				ImportPath, ForTest                         string
-				Imports, TestImports, XTestImports          []string
+				Match, Imports, TestImports, XTestImports   []string
 				TestGoFiles, XTestGoFiles                   []string
 				EmbedFiles, TestEmbedFiles, XTestEmbedFiles []string
 			}
@@ -350,8 +350,8 @@ func list() (map[string]*pkg, error) {
 			} else if err != nil {
 				return nil, fmt.Errorf("go list: %w", err)
 			}
-			if l.ForTest != "" || strings.HasSuffix(l.ImportPath, ".test") {
-				continue // what -test adds: the test binary, and the packages rebuilt for it
+			if l.ForTest != "" || len(l.Match) == 0 {
+				continue // what -test adds: packages rebuilt for a test, and the generated ones no pattern matched
 			}
 			d, ok := folder(l.ImportPath)
 			if !ok {
