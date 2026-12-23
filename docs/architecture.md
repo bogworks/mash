@@ -388,7 +388,7 @@ maps names to keys. Each name's lease. Each session's model turns, which cost mo
 
 | Threat | Control | Residual |
 |---|---|---|
-| Impersonating another endpoint | SAP §13 signature with the sender's own seed, plus the directory lookup. Forged and malformed mail is dropped, logged and counted ([ADR-0017][0017], [ADR-0019][0019]) | A stolen seed signs as its endpoint |
+| Impersonating another endpoint | SAP §13 signature with the sender's own seed, plus the directory lookup; a directory record counts only when the account's identity key signed it. Forged and malformed mail is dropped, logged and counted ([ADR-0017][0017], [ADR-0019][0019]) | A stolen seed signs as its endpoint |
 | Claiming another name with one's own valid key | The name is taken from the directory. A mismatch reads `unknown-signer` | None known |
 | Reading another endpoint's mail | One stream per endpoint. Fetch and ack only on one's own stream. A private reply prefix `_INBOX.<owner>.<flat key>`, subscribe only under it ([ADR-0009][0009], [ADR-0007][0007]) | The admin reads everything |
 | Deleting another inbox by answering a forged reply subject | No response permission. Replies may go only to `_INBOX.<owner>.>`, the reply inboxes of the endpoint's own owner ([ADR-0007][0007]), so another owner's endpoint can neither answer nor forge into a discovery or presence probe | None known |
@@ -687,7 +687,7 @@ idle wake.
 | Buckets, keys | `mash-directory` and `mash-leases`, keyed by the flat key `<owner>_<group>_<instance>` |
 | Reply prefix | `_INBOX.<owner>.<flat key>.` |
 | SAP service | name `agents`, metadata `agent: claude-code`, `owner`, `group`, `instance`, `session: <flat key>`, `protocol_version: "0.3"`, `user_nkey`, `account`, `id_sig`, `mail_subject` |
-| Directory labels | At most 64. Key `^[a-z][a-z0-9_.-]{0,31}$`. Values, role and host: at most 64 printable characters, no tab or newline. A grouping field from older records is read as a label. Labels are unsigned metadata: the record carries no signature, so anyone who can write the directory can set them, and nothing may make a security decision on a label. Authority comes from the signed user JWT. `mashctl label` and `unlabel` set and clear them on the directory record |
+| Directory labels | At most 64. Key `^[a-z][a-z0-9_.-]{0,31}$`. Values, role and host: at most 64 printable characters, no tab or newline. A grouping field from older records is read as a label. The signature on the record covers them, but it says only that an administrator set them, and nothing may make a security decision on a label. Authority comes from the signed user JWT. `mashctl label` and `unlabel` set and clear them on the directory record |
 | Idempotency key | 1-128 printable ASCII characters, no spaces |
 | Launch token | At most 128 of `A-Z a-z 0-9 . _ -` |
 | Headers | `Agent-Sender` (SAP), `Nats-Msg-Id` (NATS), `Mash-Sender-Instance`, `Mash-Urgent`, `Mash-Kind`, `Mash-In-Reply-To`, `Mash-Via` |

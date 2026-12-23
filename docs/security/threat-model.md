@@ -157,7 +157,7 @@ Subscribing to another address's inbox, prompt and status subjects, or to a wide
 | Threat | STRIDE | Today | Gap | Rating |
 |---|---|---|---|---|
 | Server or provider reads all mail | I | None at the mail layer. SAP leaves end-to-end encryption out of scope (`SAP:L17-L22`) and confidentiality to TLS and accounts (`SAP:L1058`). | Bodies are plaintext in streams for 30 days (`store.go:18`). On Synadia Cloud the provider can read them (inferred). JetStream encryption at rest protects disks, not a live operator ([NATS docs](https://docs.nats.io/running-a-nats-service/nats_admin/jetstream_admin/encryption_at_rest)). | M |
-| Server or provider forges `[verified]` mail | S | Out of scope by policy (`SECURITY.md:42,44`). | Four routes, any one enough: it holds or can mint users from the account signing key (on Synadia Cloud, the quickstart script creates users under a signing-key group whose seed Synadia holds, `scripts/quickstart-synadia.sh:216-218`, inferred); it can rewrite the directory (S2); it sets the store time that decides `[stale]` (`mail.go:91-94`); and it can obtain signatures through the connect nonce (`SAP:L1056`). The README's "verified senders" promise (`README.md:51`) silently depends on trusting the server. | H (if the server is not yours) |
+| Server or provider forges `[verified]` mail | S | Out of scope by policy (`SECURITY.md:42,44`). | Four routes, any one enough: it holds or can mint users from the account signing key (on Synadia Cloud, the quickstart script creates users under a signing-key group whose seed Synadia holds, `scripts/quickstart-synadia.sh:216-218`, inferred); it can rewrite the directory (S2), from 0.6.6 only with the account's identity key; it sets the store time that decides `[stale]` (`mail.go:91-94`); and it can obtain signatures through the connect nonce (`SAP:L1056`). The README's "verified senders" promise (`README.md:51`) silently depends on trusting the server. | H (if the server is not yours) |
 | Directory rewritten by an admin credential holder | S, E | Endpoints cannot write the directory (`permissions.go:35-36`). The quickstart script deletes its temporary admin user on every exit (`scripts/quickstart-synadia.sh:140-176,378`, `docs/synadia.md:10`). | The manual path tells operators to create a full-access admin user and keep its creds on disk (`docs/operations.md:17-23`). | M |
 | Deprovisioned or stolen user keeps access | E | Deprovision fences the name and removes record and stream (`internal/admin/admin.go:332-351`). | It does not revoke the user (`cmd/mash/admin.go:113`, `SECURITY.md:53`). The script creates users with no expiry and unlimited subs, data and payload (`scripts/quickstart-synadia.sh:270-271`). A revoked-later user can still publish to every peer (as `[unknown-signer]`) and, combined with 5.3's signing oracle, can deliver mail signed by someone else. | M |
 | Owners in one account are not isolated | I | Owners are separated by subject only (`permissions.go:22-24,46`). | All endpoints read every directory record, of every owner (`permissions.go:35-36`): names, user keys, notes. Two owners cannot both use a name (inferred from shared stream names, `internal/store/store.go:46`). | L |
@@ -202,7 +202,9 @@ stops the hop. Only `policy.md` text and each model's judgement stand in the way
 
 **6.2 Hostile server mints identity (T3).** A consumer points mash at a server they do not control, or the hosted
 account is compromised. The server operator writes a directory record mapping a new user to `ci-bot`, then publishes
-mail signed by that user to `release-agent`. The receiver sees `[verified]` from `ci-bot`. No key theft is needed.
+mail signed by that user to `release-agent`. Up to 0.6.5 the receiver sees `[verified]` from `ci-bot`, and no key theft is
+needed. From 0.6.6 the record counts only when the account's identity key signed it, so whoever runs the server needs that
+key too; a provider that holds the account's keys has it.
 SECURITY.md accepts this (`SECURITY.md:42,44`), but the quickstart sends new users to a hosted service first
 (`README.md:7-9`). Rating H for anyone whose server is run by someone else.
 
@@ -314,7 +316,8 @@ Custody rule: the account signing key, and every key above it, stay with the min
 - Held by: the operator host's user.
 - A holder can: sign a user with no permission limits (an admin user, such as `mashadmin`, or an endpoint with any
   subjects) unless the operator enforces strict signing key usage, which refuses users signed by the identity key. Mint
-  itself does not use it: it reads only the public half (`internal/mint/mint.go`).
+  itself does not use it: it reads only the public half (`internal/mint/mint.go`). It can also sign directory records,
+  issue record entries and retired names, and so say which user key belongs to an address.
 - If it leaks: every user it signed is as strong as the key. Replace the account (a new account key under the operator,
   re-issued users), and revoke the old account's users.
 
@@ -337,8 +340,9 @@ Custody rule: the account signing key, and every key above it, stay with the min
   with `--admin-creds` (a file from `nsc`).
 - Held by: the operator host's user.
 - A holder can: everything within the MASH account: publish and subscribe on every subject, read every inbox, write the
-  directory, create and delete streams and buckets, and write the issue record. The issue record's integrity therefore
-  rests on these creds as well as on the signing keys.
+  directory, create and delete streams and buckets, and write the issue record. An entry written without the account's
+  identity key is not signed and does not count, so these creds alone cannot give an address to another key. They can
+  overwrite and delete entries.
 - If it leaks: revoke the admin user's key in the account JWT (`nsc revocations add-user`, then push), issue a new
   admin user, and check the directory, the inbox streams and the issue record (`mashctl audit`, `mashctl issued list`).
 
@@ -363,8 +367,9 @@ Custody rule: the account signing key, and every key above it, stay with the min
 
 **The issue record** (`mash-issued` bucket)
 - What: one entry per user JWT `mashctl` issued: public key, address, kind, tags, generation, time, purpose (`issue`, `rotation` or `probe`) and, once mash
-  has revoked the key, the revocation time. Only the admin
-  connection `mashctl` holds writes it; endpoint users have no permission on it, and the stream refuses rollup, delete and
+  has revoked the key, the revocation time. `mashctl`
+  writes it on its admin connection and signs each entry with the account's identity key; an entry without that signature
+  does not count, whoever stored it. Endpoint users have no permission on it, and the stream refuses rollup, delete and
   purge. It holds no seed or JWT. It is written before the creds are handed out.
 - What it does not do: it does not stop a copy of the account signing key signing a user elsewhere; it makes that user visible.
   `mashctl issued check` compares the keys connected to every server with the record and reports any key mash did not
