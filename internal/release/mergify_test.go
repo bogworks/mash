@@ -150,8 +150,8 @@ func TestMergify_waitsOnlyForChecksThatExist(t *testing.T) {
 			t.Errorf("queue_conditions lack %q", want)
 		}
 	}
-	if strings.Join(q.MergeConditions, "|") != "check-success = "+actionsApp+"pr-check|check-success = "+actionsApp+"lint|check-success = "+actionsApp+"changelog-notes" {
-		t.Errorf("merge_conditions = %v, want @github-actions/pr-check, @github-actions/lint and @github-actions/changelog-notes on the queue branch's run", q.MergeConditions)
+	if strings.Join(q.MergeConditions, "|") != "check-success = "+actionsApp+"pr-check|check-success = "+actionsApp+"full-tier|check-success = "+actionsApp+"lint|check-success = "+actionsApp+"changelog-notes" {
+		t.Errorf("merge_conditions = %v, want @github-actions/pr-check, @github-actions/full-tier, @github-actions/lint and @github-actions/changelog-notes on the queue branch's run", q.MergeConditions)
 	}
 	if q.MergeMethod != "fast-forward" || m.MergeQueue.MaxParallelChecks != 1 {
 		t.Errorf("main must only move to a tested commit: merge_method %q, max_parallel_checks %d",

@@ -42,11 +42,14 @@ func eventsOf(t *testing.T, file, jobName string) []string {
 	const heavy = "${{ !cancelled() && needs.changes.outputs.code != 'false' }}"
 	const notOnPlainPR = "${{ !cancelled() && needs.changes.outputs.code != 'false' && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'mergify/')) }}"
 	const prOnly = "github.event_name == 'pull_request' && !startsWith(github.head_ref, 'mergify/') && needs.changes.outputs.code != 'false'"
+	const draftOnly = "${{ always() && github.event_name == 'pull_request' && startsWith(github.head_ref, 'mergify/') }}"
 	switch {
 	case cond == "" || cond == "always()" || cond == "${{ always() }}" || cond == heavy:
 		// every event the workflow triggers on
 	case cond == prOnly:
 		base = map[string]bool{"pr": base["pr"]}
+	case cond == draftOnly:
+		base = map[string]bool{"draft": base["draft"]}
 	case cond == notOnPlainPR:
 		delete(base, "pr")
 	case file == "release.yml" && cond == "${{ github.event_name == 'push' }}":
