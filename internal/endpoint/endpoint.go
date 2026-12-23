@@ -987,7 +987,12 @@ func (e *Endpoint) Close() {
 	}
 	if e.leaseCancel != nil {
 		e.leaseCancel()
-		<-e.leaseDone
+		// The lease's own goroutines may be stuck in a log line on a terminal that blocks: they are not waited for
+		// without limit, and the lease is released either way.
+		select {
+		case <-e.leaseDone:
+		case <-time.After(leaseStopWait):
+		}
 	}
 	// Always attempt the release (ADR 0013), so a brief disconnect that reconnects still frees the name. A connection
 	// that cannot come back costs at most disconnectedReleaseTimeout, then the lease expires.
@@ -998,12 +1003,24 @@ func (e *Endpoint) Close() {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), limit)
 		if err := e.releaseLease(ctx); err != nil {
-			e.log.Printf("lease release: %v; the next session waits up to %s for it to expire", err, store.LeaseTTL)
+			// The same terminal must not hold up the end of the program here.
+			said := make(chan struct{})
+			go func() {
+				e.log.Printf("lease release: %v; the next session waits up to %s for it to expire", err, store.LeaseTTL)
+				close(said)
+			}()
+			select {
+			case <-said:
+			case <-time.After(leaseStopWait):
+			}
 		}
 		cancel()
 	}
 	e.nc.Close()
 }
+
+// leaseStopWait bounds Close's waits on things that can stick in a log line.
+const leaseStopWait = 2 * time.Second
 
 // releaseTimeout bounds Close's lease release, retries included.
 var releaseTimeout = 3 * time.Second
