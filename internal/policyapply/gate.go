@@ -41,10 +41,10 @@ type GateInput struct {
 	PlainSigners []string
 	// RequiredPlainSigners must be present and unscoped in the account JWT (see Candidate.RequiredPlain).
 	RequiredPlainSigners []string
-	// TargetJWT is the signed target account JWT. When set, a server is on the target only if the JWT it holds has the
-	// same claims ID (jti, the hash of the encoded claims) as this token: a JWT that matches the target by content,
-	// as a previous generation with equal templates, signers and revocations does, is then read as the previous
-	// generation, not the target. When empty, the target is recognised by content alone.
+	// TargetJWT is the signed target account JWT. When set, a server is on the target only if the JWT it holds is this
+	// token, whole (not the claims ID, which two records signed in the same second share): a JWT that matches the
+	// target by content, as a previous generation with equal templates, signers and revocations does, is then read as
+	// the previous generation, not the target. When empty, the target is recognised by content alone.
 	TargetJWT string
 	// Now gives the time stamped on the Status; nil means time.Now.
 	Now func() time.Time
@@ -107,12 +107,9 @@ func Gate(ctx context.Context, in GateInput) (Status, error) {
 	if in.Previous != nil {
 		cands = append(cands, *in.Previous)
 	}
-	var targetID string
 	if in.TargetJWT != "" {
-		if tc, derr := jwt.DecodeAccountClaims(in.TargetJWT); derr != nil {
+		if _, derr := jwt.DecodeAccountClaims(in.TargetJWT); derr != nil {
 			add("", "", CheckGeneration, fmt.Sprintf("target JWT does not decode: %v", derr))
-		} else {
-			targetID = tc.ID
 		}
 	}
 	for _, n := range names {
@@ -120,7 +117,7 @@ func Gate(ctx context.Context, in GateInput) (Status, error) {
 		if tok := jwts[n]; tok != "" {
 			if c, derr := jwt.DecodeAccountClaims(tok); derr == nil {
 				use := cands
-				if in.TargetJWT != "" && c.ID != targetID {
+				if in.TargetJWT != "" && tok != in.TargetJWT {
 					use = cands[1:] // not the exact signed target: only the previous generation can match
 				}
 				if g, ok := generationOfClaims(c, use); ok {

@@ -138,6 +138,9 @@ type epTarget struct {
 // set: without the bucket the policy in force cannot be read, and an issue must not guess that there is none.
 var errPolicyBucketUnset = errors.New("policy is on but MASH_POLICY_BUCKET is not set; nothing was changed")
 
+// errPolicyAppeared is a create that read no policy and found one in force when it came to issue.
+var errPolicyAppeared = errors.New("a policy was applied meanwhile; nothing was changed")
+
 // policyPendingError is policyGenerationInForce's error when no generation is in force and the first one is pending:
 // the servers may hold it already, so an issue must not go as if there were no policy.
 type policyPendingError struct{ generation uint64 }
@@ -782,6 +785,26 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 		return t, epResult{userPub: res.PublicKey, policy: written}, nil
 	}
 	if gen == 0 {
+		// Under the policy lock, so that the first apply neither commits during the issue nor pushes without it (#2530).
+		release, err := policyHoldNone(ctx, cfg, env, adm)
+		if err != nil {
+			if madePending {
+				os.Remove(pending)
+			}
+			var pend *policyPendingError
+			if errors.As(err, &pend) {
+				return t, epResult{}, &epBare{lines: []string{"not applied: " + addr.String() + ": " + pend.Error()}, hint: "mashctl policy apply --finish"}
+			}
+			if errors.Is(err, errPolicyAppeared) {
+				lines := []string{"not applied: " + addr.String() + ": " + err.Error()}
+				if utf8.RuneCountInString(lines[0]) >= cliframe.FoldWidth { // a long address has a line of its own
+					lines = []string{"not applied: " + addr.String(), "  " + err.Error()}
+				}
+				return t, epResult{}, &epBare{lines: lines, hint: t.again}
+			}
+			return t, epResult{}, epErrOf(addr, "server", "cannot read the policy in force: "+admin.RewordUnavailable(config.Clean(err.Error()))+"; nothing was changed").WithWrap()
+		}
+		defer release()
 		return issue(ctx, nil)
 	}
 	// The endpoint's scoped key and template are written to the account, on every server, before the credential is
