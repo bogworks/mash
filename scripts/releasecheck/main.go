@@ -18,7 +18,8 @@
 // It refuses a candidate that still has change-log fragments in changelog.d/ (other than README.md) or whose
 // docs/decisions/INDEX.md differs from what the records at X generate (internal/adrindex), both read from git at X.
 // It refuses to tag while an earlier vN.N.N tag has a release that is a draft or missing, unless docs/skipped-releases.txt
-// at X records it with a reason. It reports every problem, not the first. Exit 0 passed, 3 refused, 4 the gate could not decide, 2 usage.
+// at X records it with a reason, or while plugin/scripts/mash.pins at X does not name the newest release before it.
+// It reports every problem, not the first. Exit 0 passed, 3 refused, 4 the gate could not decide, 2 usage.
 // --compat is a deliberate exception: it exits 0 passed, 1 an unexpected error (a panic is recovered and exits 1, never
 // Go's 2), 2 usage, 3 refused (a message the reader did not deliver exactly once), 4 could not decide (a binary
 // could not be downloaded). It prints its results to stdout, and usage and could-not-decide to stderr (compat.go).
@@ -473,6 +474,8 @@ func check(ctx context.Context, o Options) error {
 
 	// No earlier release was left a draft or unreleased.
 	r.step("earlier releases are published or recorded as skipped", earlierReleases(o, x))
+	// The plugin download was pinned to the previous release (docs/release.md step 8).
+	r.step("the plugin downloads the previous release", pinsNamePrevious(o, x))
 	// And this one is above the latest published release.
 	r.step("the version is above the latest published release", aboveLatestPublished(o))
 
@@ -1228,6 +1231,36 @@ func previousPublished(o Options, x string, tags []string) (string, bool, error)
 	}
 	prev, ok := release.PreviousTag(kept, o.Version)
 	return prev, ok, nil
+}
+
+// pluginPins is the file that names the release the plugin downloads; step 8 of docs/release.md writes it.
+const pluginPins = "plugin/scripts/mash.pins"
+
+// pinsNamePrevious refuses a release unless pluginPins at x names the newest release before it (issue #2680: 0.6.4 was
+// published and never pinned). It reads this clone's tags and no network.
+func pinsNamePrevious(o Options, x string) error {
+	listing, err := git(o.Repo, "tag", "-l", "v*")
+	if err != nil {
+		return op(err)
+	}
+	prev, ok, err := previousPublished(o, x, strings.Fields(listing))
+	if err != nil || !ok {
+		return err // no earlier release: nothing to pin
+	}
+	body, _, err := fileAt(o.Repo, x, pluginPins)
+	if err != nil {
+		return err
+	}
+	named := "no release"
+	for _, line := range strings.Split(body, "\n") {
+		if v, found := strings.CutPrefix(strings.TrimSpace(line), "version="); found {
+			named = "v" + v
+		}
+	}
+	if named != prev {
+		return fmt.Errorf("%s names %s, and it should name %s, the release before v%s: run docs/release.md step 8 (pin the plugin) for %s", pluginPins, named, prev, o.Version, prev)
+	}
+	return nil
 }
 
 // earlierReleases refuses a release while any earlier vN.N.N tag of the release repository has a release that is a
