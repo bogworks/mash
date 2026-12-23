@@ -1,7 +1,9 @@
 package sap
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -13,7 +15,7 @@ import (
 	"github.com/nats-io/nkeys"
 )
 
-// Compatibility gate: mash's sender-header classifier (sender.go) against the SAP Go SDK's (identity, v0.1.1), on every
+// Compatibility gate: what mash's old sender-header classifier (removed, ADR 0240) read, against the SAP Go SDK's (identity, v0.1.1), on every
 // header shape mash can have stored. Each case names the label each classifier gives today; a case where they differ
 // carries a `why`. The test fails if either classifier moves off its expectation, or if the two differ and no `why`
 // says so, so a later swap of the implementation cannot change a label unnoticed.
@@ -227,6 +229,20 @@ func sdkLabel(t *testing.T, s *identity.Sender, err error) Trust {
 	return Trust(identity.TrustOf(s))
 }
 
+// sdkStored is the SDK's label of a stored message with one Agent-Sender value.
+func sdkStored(t *testing.T, hdr, subject string, payload []byte) Trust {
+	t.Helper()
+	s, err := identity.VerifyStored(identity.Message{Subject: subject, Data: payload, Header: nats.Header{HeaderName: {hdr}}}, identity.StoredOptions{})
+	return sdkLabel(t, s, err)
+}
+
+// signedInput is what a SAP sender signs (§13.6), for headers the SDK's signer would not produce.
+func signedInput(account, user, subject, ts, nonce string, payload []byte) []byte {
+	sum := sha256.Sum256(payload)
+	return []byte("AGENT-SENDER-V1\n" + account + "\n" + user + "\n" + subject + "\n" +
+		ts + "\n" + nonce + "\n" + hex.EncodeToString(sum[:]) + "\n")
+}
+
 func compatMessage(c compatCase) (string, nats.Header) {
 	h := nats.Header{}
 	if !c.noHdr {
@@ -302,53 +318,6 @@ func TestCompatCorpusSDKVerdicts(t *testing.T) {
 	if len(seen) != len(compatTenShapes) {
 		t.Errorf("%d shapes differ, the contract names %d", len(seen), len(compatTenShapes))
 	}
-}
-
-// compatSDKNonces is a nonce set configured as the SDK defaults: ReplayWindow and the set's Window both left zero, so
-// both are identity.DefaultReplayWindow (30 s), the same skew as mash's LiveSkew. The SDK needs Window >= ReplayWindow.
-func compatSDKNonces(now time.Time) *identity.NonceSet {
-	return identity.NewNonceSet(identity.NonceSetOptions{Now: func() time.Time { return now }})
-}
-
-// Live: the same signed message through each classifier, at several clock offsets and with a replay.
-func TestCompatCorpusLive(t *testing.T) {
-	k := newCompatKit(t)
-	const subj, pay = "agents.mail.cc.o.n", `{"text":"hi"}`
-	hdr := k.signed(subj, pay, "live")
-	live := func(skew time.Duration) (Trust, Trust, error) { // fresh sets, so each skew is judged alone
-		now := compatNow.Add(skew)
-		_, m := VerifyLive(hdr, subj, []byte(pay), now, NewNonceSet(60*time.Second))
-		s, err := identity.VerifyLive(identity.Message{Subject: subj, Data: []byte(pay), Header: nats.Header{HeaderName: {hdr}}},
-			identity.LiveOptions{Nonces: compatSDKNonces(now), Now: func() time.Time { return now }})
-		return m, sdkLabel(t, s, err), err
-	}
-	for sec := -61; sec <= 61; sec++ {
-		skew := time.Duration(sec) * time.Second
-		t.Run(skew.String(), func(t *testing.T) {
-			m, s, err := live(skew)
-			want := TrustForged
-			if sec >= -30 && sec <= 30 { // mash LiveSkew is 30 s on each side, inclusive
-				want = TrustVerified
-			}
-			if m != want || s != want {
-				t.Fatalf("mash %s, SDK %s, want both %s, err %v", m, s, want, err)
-			}
-		})
-	}
-	t.Run("replayed nonce", func(t *testing.T) {
-		now := compatNow
-		mset := NewNonceSet(60 * time.Second)
-		sset := compatSDKNonces(now)
-		msg := identity.Message{Subject: subj, Data: []byte(pay), Header: nats.Header{HeaderName: {hdr}}}
-		opts := identity.LiveOptions{Nonces: sset, Now: func() time.Time { return now }}
-		for i, want := range []Trust{TrustVerified, TrustForged} {
-			_, m := VerifyLive(hdr, subj, []byte(pay), now, mset)
-			s, err := identity.VerifyLive(msg, opts)
-			if sd := sdkLabel(t, s, err); m != want || sd != want {
-				t.Fatalf("delivery %d: mash %s, SDK %s, want both %s", i+1, m, sd, want)
-			}
-		}
-	})
 }
 
 // badCRC changes one character in the body of an account key, always to a different one, so the checksum fails.
