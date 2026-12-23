@@ -112,7 +112,7 @@ type planned struct {
 const howToName = "Give its credentials with -creds FILE, or its public key with -key ADDRESS=KEY, or run this again while its session is connected."
 
 // signAll signs every entry of the directory that a source confirms. It looks at all of them first: a mismatch stops it
-// before anything is written.
+// before anything is written. A damaged one is named and left as it is.
 func (s *signer) signAll(ctx context.Context) error {
 	entries, err := s.adm.StoredRecords(ctx)
 	if err != nil {
@@ -120,6 +120,7 @@ func (s *signer) signAll(ctx context.Context) error {
 	}
 	var plan []planned
 	var missing []string
+	unnamed := false // one of them has no source
 	known := map[string]bool{}
 	signed := 0
 	for _, e := range entries {
@@ -143,11 +144,15 @@ func (s *signer) signAll(ctx context.Context) error {
 			}
 			continue
 		}
+		repair := "To give it a new record, run it again with -address " + addr.String()
+		if e.Err != nil { // whoever damages it does not hold up the others
+			missing = append(missing, fmt.Sprintf("%s: its record is damaged\n  %s", addr, repair))
+			continue
+		}
 		key, at, err := agree(addr, found)
 		if err != nil {
 			return err
 		}
-		repair := "To give it a new record, run it again with -address " + addr.String()
 		switch {
 		case key == "":
 			line := fmt.Sprintf("%s: no source names its key", addr)
@@ -155,9 +160,8 @@ func (s *signer) signAll(ctx context.Context) error {
 				line += "\n  " + n
 			}
 			missing = append(missing, line)
+			unnamed = true
 			continue
-		case e.Err != nil:
-			return stopf(repair, "the record of %s is damaged; nothing was written", addr)
 		case e.Record.User != key:
 			return stopf(repair, "the record of %s names another key than its credential; nothing was written:\n  %s\n    in the record\n  %s\n    from %s", addr, config.Clean(e.Record.User), key, found[0].From)
 		case e.Record.Account != s.Account:
@@ -212,7 +216,9 @@ func (s *signer) signAll(ctx context.Context) error {
 	for _, m := range missing {
 		s.say("  %s", m)
 	}
-	s.say("%s", howToName)
+	if unnamed {
+		s.say("%s", howToName)
+	}
 	return errNotAll
 }
 

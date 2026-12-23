@@ -306,13 +306,16 @@ func TestAMismatchStopsBeforeAnythingIsWritten(t *testing.T) {
 	})
 	m.put(store.DirectoryBucket, address(t, y).Flat(), []byte("{"))
 	m.unchanged(func() {
-		m.want(1, []string{"the record of " + y + " is damaged; nothing was written"}, "-creds", fx, "-creds", fy)
-	})
-	m.unchanged(func() {
 		m.want(1, []string{z + " has no record; nothing was written"}, "-key", z+"="+m.minted[x].UserPub)
 	})
-	// A damaged record that nothing vouches for does not stop the others.
-	m.want(1, []string{"signed " + x, y + ": no source names its key"}, "-creds", fx)
+	// A damaged record does not stop the others, whether something vouches for it or not. It is named and left as it is.
+	m.want(1, []string{"signed " + x, y + ": its record is damaged", "run it again with -address " + y}, "-creds", fx, "-creds", fy)
+	m.unchanged(func() {
+		m.want(1, []string{"Signed 0 now, 1 signed before.", y + ": its record is damaged"})
+	})
+	if got := m.raw(store.DirectoryBucket, address(t, y).Flat()); string(got) != "{" {
+		t.Errorf("the damaged record is now %q", got)
+	}
 	m.want(0, []string{"Repaired " + y}, "-address", y, "-creds", fy)
 	m.want(0, []string{"Signed 0 now, 2 signed before."})
 	m.signed(x)
