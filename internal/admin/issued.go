@@ -315,6 +315,33 @@ func (a *Admin) IssuedByKey(ctx context.Context, publicKey string) (rec store.Is
 	return rec, true, nil
 }
 
+// FirstIssuedByKey returns the oldest retained issue record of publicKey: how the key came to be, which a later
+// record of the same key (a renewal) does not change. found is as in IssuedByKey.
+func (a *Admin) FirstIssuedByKey(ctx context.Context, publicKey string) (rec store.Issued, found bool, err error) {
+	kv, err := a.js.KeyValue(ctx, store.IssuedBucket)
+	if errors.Is(err, jetstream.ErrBucketNotFound) {
+		return store.Issued{}, false, nil
+	}
+	if err != nil {
+		return store.Issued{}, false, fmt.Errorf("mash: issue record bucket: %w", err)
+	}
+	hist, err := kv.History(ctx, publicKey)
+	if errors.Is(err, jetstream.ErrKeyNotFound) || err == nil && len(hist) == 0 {
+		return store.Issued{}, false, nil
+	}
+	if err != nil {
+		return store.Issued{}, false, fmt.Errorf("mash: issue record %s: %w", publicKey, err)
+	}
+	if err := json.Unmarshal(hist[0].Value(), &rec); err != nil {
+		return store.Issued{}, false, fmt.Errorf("mash: issue record %s: unreadable entry", publicKey)
+	}
+	if rec.PublicKey != publicKey {
+		return store.Issued{}, false, fmt.Errorf("mash: issue record %s: the entry names another key", publicKey)
+	}
+	rec.Purpose = rec.EffectivePurpose()
+	return rec, true, nil
+}
+
 // IssuedTimes is every issue time the record keeps of one key.
 type IssuedTimes struct {
 	// Latest is the newest revision's issued_at; Max is the greatest issued_at over all retained revisions. They differ
