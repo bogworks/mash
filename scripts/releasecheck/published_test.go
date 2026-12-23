@@ -26,6 +26,7 @@ func declareRelease(t *testing.T, repo string, targets []release.Target) (build,
 
 // An X that declares another toolchain and asset set than this checkout (darwin amd64 too, as 0.6.4 does): its published
 // release is held to those, while the same assets as a draft, the candidate being made, are refused.
+// Not parallel: --assets on a published release swaps internal/release's package variables (release.AsReleased).
 func TestAssets_onlyAPublishedReleaseIsHeldToTheAssetSetOfX(t *testing.T) {
 	for _, draft := range []bool{false, true} {
 		f := newFixture(t)
@@ -85,6 +86,7 @@ func TestAssets_onlyAPublishedReleaseIsHeldToTheAssetSetOfX(t *testing.T) {
 
 // A published release whose commit declares nothing readable is not judged by this checkout's set instead.
 func TestAssets_aPublishedReleaseWithNoDeclarationsIsNotDecided(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	gitT(t, f.repo, "rm", "-q", "-r", "internal/release")
 	gitT(t, f.repo, "commit", "-q", "-m", "no declarations")
@@ -104,6 +106,7 @@ func TestAssets_aPublishedReleaseWithNoDeclarationsIsNotDecided(t *testing.T) {
 // The first read decides what to build with. If it fails or says nothing and the later read says published, x's
 // declarations were not used, so the gate does not decide.
 func TestAssets_aPublishedReleaseTheFirstReadMissedIsNotDecided(t *testing.T) {
+	t.Parallel()
 	for name, first := range map[string]string{"fails": "exit 1", "is malformed": "echo '{}'; exit 0"} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
@@ -124,6 +127,7 @@ func TestAssets_aPublishedReleaseTheFirstReadMissedIsNotDecided(t *testing.T) {
 }
 
 // The later read must say whether the release is published: an absent or null isDraft is not "published".
+// Not parallel: --assets on a published release swaps internal/release's package variables (release.AsReleased).
 func TestAssets_aLaterReadThatDoesNotSayWhetherItIsPublishedIsNotDecided(t *testing.T) {
 	for name, field := range map[string]string{"absent": ``, "null": `,"isDraft":null`} {
 		t.Run(name, func(t *testing.T) {

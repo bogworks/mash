@@ -114,6 +114,7 @@ func TestPolicyUnlinkedStepSeam(t *testing.T) {
 }
 
 func TestPolicyUnlinkedStepGoList(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("go"); err != nil {
 		t.Skip("go is not on PATH")
 	}
