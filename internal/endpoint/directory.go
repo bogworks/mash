@@ -146,6 +146,8 @@ type LeaseInfo struct {
 	Host, Version string
 	// Started is when the holding serve first took the lease; zero when the lease does not say.
 	Started time.Time
+	// Ours is whether the lease names this open endpoint's own instance, not another process that holds the same name.
+	Ours bool
 }
 
 // StartWindow is how long after it took its lease a serve may still be registering: the takeover grace it can wait
@@ -173,7 +175,7 @@ func (e *Endpoint) OwnLease(ctx context.Context) (LeaseInfo, bool) {
 	if lv.Machine != "" && lv.Machine == ourMachine() && holderGone(lv.PID, lv.Start) {
 		return LeaseInfo{}, false
 	}
-	info := LeaseInfo{Host: lv.Host, Version: lv.Version}
+	info := LeaseInfo{Host: lv.Host, Version: lv.Version, Ours: lv.Instance == e.instance}
 	if t, err := time.Parse(time.RFC3339Nano, lv.Started); err == nil {
 		info.Started = t
 	}
