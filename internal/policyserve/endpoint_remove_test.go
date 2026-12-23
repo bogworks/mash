@@ -138,18 +138,74 @@ func TestRemoveEndpointRefusals(t *testing.T) {
 	if _, _, err := w.issuer(newMemCluster(start, "s1")).RemoveEndpoint(ctx, "bar.d.y", user, at); err == nil || !strings.Contains(err.Error(), "not an endpoint of owner") {
 		t.Errorf("wrong owner: %v", err)
 	}
-	// another key carries the role: refused, nothing is touched
+}
+
+// reSign is start with edit applied, signed by the operator.
+func reSign(t *testing.T, w *epWorld, start string, edit func(*jwt.AccountClaims)) string {
+	t.Helper()
 	ac := decode(t, start)
-	sc := jwt.NewUserScope()
-	other, _ := nkeys.CreateAccount()
-	sc.Key, sc.Role = pubOf(other), newSender
-	ac.SigningKeys.AddScopedSigner(sc)
+	edit(ac)
 	tok, err := ac.Encode(w.op)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := w.issuer(newMemCluster(tok, "s1")).RemoveEndpoint(ctx, newSender, user, at); err == nil || !strings.Contains(err.Error(), "another key") {
-		t.Errorf("a second key with the role: %v", err)
+	return tok
+}
+
+// ADR 0204: a scoped key that is not in the key store is another tool's, whatever its role says. The delete removes
+// mash's key and carries the other, also when mash's key is already gone.
+func TestRemoveEndpointCarriesAForeignKeyNamedLikeTheEndpoint(t *testing.T) {
+	w, start, user := removeWorld(t)
+	other := pubOf(newEndpointKey())
+	foreign := func(ac *jwt.AccountClaims) {
+		sc := jwt.NewUserScope()
+		sc.Key, sc.Role = other, newSender
+		sc.Template.Pub.Allow.Add("theirs")
+		ac.SigningKeys.AddScopedSigner(sc)
+	}
+	at := time.Now().Add(time.Hour)
+	for name, from := range map[string]string{"with mash's key": start, "without it": w.start} {
+		from = reSign(t, w, from, foreign)
+		tok, done, err := w.issuer(newMemCluster(from, "s1")).RemoveEndpoint(context.Background(), newSender, user, at)
+		if err != nil || done {
+			t.Fatalf("%s: done %v, err %v", name, done, err)
+		}
+		after := decode(t, tok)
+		if after.SigningKeys.Contains(w.newKey) || !after.SigningKeys.Contains(other) {
+			t.Fatalf("%s: keys %v", name, after.SigningKeys.Keys())
+		}
+		sameScope(t, decode(t, from), after, other)
+	}
+}
+
+// Mash's key under another role, or with no scope, would stay trusted after the delete: an error, nothing signed,
+// whether or not the user key is revoked already.
+func TestRemoveEndpointRefusesItsKeyUnderAnotherScope(t *testing.T) {
+	w, start, user := removeWorld(t)
+	at := time.Now().Add(time.Hour)
+	for name, edit := range map[string]func(*jwt.AccountClaims){
+		"another role": func(ac *jwt.AccountClaims) {
+			sc := jwt.NewUserScope()
+			sc.Key, sc.Role = w.newKey, "someone.else"
+			ac.SigningKeys.AddScopedSigner(sc)
+		},
+		"no scope": func(ac *jwt.AccountClaims) {
+			delete(ac.SigningKeys, w.newKey)
+			ac.SigningKeys.Add(w.newKey)
+		},
+	} {
+		for _, revoked := range []bool{false, true} {
+			from := reSign(t, w, start, func(ac *jwt.AccountClaims) {
+				edit(ac)
+				if revoked {
+					ac.Revoke(user)
+				}
+			})
+			tok, done, err := w.issuer(newMemCluster(from, "s1")).RemoveEndpoint(context.Background(), newSender, user, at)
+			if err == nil || done || tok != "" || !strings.Contains(err.Error(), "under another role or with no scope") {
+				t.Errorf("%s, revoked %v: done %v, err %v", name, revoked, done, err)
+			}
+		}
 	}
 }
 

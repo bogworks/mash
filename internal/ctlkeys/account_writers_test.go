@@ -39,6 +39,8 @@ var accountCalls = map[string]string{
 	"internal/policyapply.RevokeMinted RevokeProbes":           "its caller's",
 	"internal/policyapply.RevokeProbes Revoke":                 "its caller's",
 	"internal/policyapply.writeAccount Push":                   "its caller's",
+	"internal/policyapply.WriteEndpoint writeAccount":          "its caller's",
+	"internal/policyapply.DeleteEndpoint writeAccount":         "its caller's",
 	"internal/policyapply.NATSCluster.Push Push":               "its caller's",
 	"internal/policyapply.pushed Push":                         "run's LockAccount: Session.run",
 	"internal/policyserve.Issuer.Revoke Push":                  "its caller's",
@@ -56,7 +58,7 @@ func accountCall(c *ast.CallExpr) string {
 		name, recv = f.Sel.Name, types.ExprString(f.X)
 	}
 	switch name {
-	case "Push", "pushAndCheck", "WriteEndpoint", "DeleteEndpoint", "RevokeProbes", "RevokeMinted", "revokeAfterGate":
+	case "Push", "pushAndCheck", "WriteEndpoint", "DeleteEndpoint", "RevokeProbes", "RevokeMinted", "revokeAfterGate", "writeAccount":
 		return name
 	case "Apply", "Finish", "Run", "RunOrdered":
 		if recv == "policyapply" {

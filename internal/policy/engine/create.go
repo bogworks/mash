@@ -264,7 +264,7 @@ func createEndpoint(ctx context.Context, d createDeps, sender string, gen uint64
 		w, err = policyapply.WriteEndpoint(ctx, policyapply.WriteEndpointInput{
 			Cluster: d.Cluster, Issuer: d.Adder, Endpoint: tpl, Owner: d.Owner, Account: d.Account, Trust: d.Trust,
 			Limits: d.Limits, Servers: d.Servers, BeforeCompare: d.Ledger.CheckLease,
-			CheckBase: func(base string) error { return committedRecord(ctx, d, inC, base) },
+			CheckBase: func(base string) error { return committedRecord(ctx, d.Ledger, d.Keys, d.Issued, inC, base, "", "") },
 			// The record that follows the push must fit the ledger: refuse before the servers hold the new key.
 			BeforePush: func(tok string) error {
 				return d.Ledger.CheckReplaceSize(newRec(), policyapply.InForceDetail{JWT: tok, ListSet: &nextLS, Received: rcv})
@@ -325,9 +325,11 @@ func createEndpoint(ctx context.Context, d createDeps, sender string, gen uint64
 // committedRecord is nil when base, the account record the servers hold, has the scoped key of every endpoint in force
 // with the settings of the committed record, and the revocations of the user keys mash issued. Only those are compared:
 // a key added since, another tenant's keys and revocations and the account's other settings are not mash's to check,
-// and the write carries them as the servers hold them.
-func committedRecord(ctx context.Context, d createDeps, inForce *listset.Compiled, base string) error {
-	tok, err := d.Ledger.InForceJWT()
+// and the write carries them as the servers hold them. A delete names its endpoint in removed and that endpoint's user
+// key in user: its scoped key may be missing once user is revoked, as an earlier run of the delete leaves it.
+func committedRecord(ctx context.Context, ledger policyapply.ReceivedLedger, keyStore createKeys, record createIssued,
+	inForce *listset.Compiled, base, removed, user string) error {
+	tok, err := ledger.InForceJWT()
 	if err != nil {
 		return err
 	}
@@ -349,7 +351,7 @@ func committedRecord(ctx context.Context, d createDeps, inForce *listset.Compile
 			}
 		}
 		// Where one of them is the key store's, it is mash's, and another under the same role is another tool's.
-		kp, err := d.Keys.EndpointKey(e.Sender, false)
+		kp, err := keyStore.EndpointKey(e.Sender, false)
 		switch {
 		case errors.Is(err, ctlkeys.ErrNoEndpointKey):
 		case err != nil:
@@ -368,6 +370,9 @@ func committedRecord(ctx context.Context, d createDeps, inForce *listset.Compile
 			committed, _ := want.SigningKeys.GetScope(k)
 			switch held, ok := have.SigningKeys.GetScope(k); {
 			case !ok:
+				if _, revoked := have.Revocations[user]; revoked && e.Sender == removed {
+					continue
+				}
 				differs = append(differs, e.Sender+": its scoped key is missing")
 			case policyapply.ScopeKey(held) != policyapply.ScopeKey(committed):
 				differs = append(differs, e.Sender+": its scoped key has other settings")
@@ -377,7 +382,7 @@ func committedRecord(ctx context.Context, d createDeps, inForce *listset.Compile
 	// A revocation is mash's when the issue record holds its user key. It must still be there, dated no earlier than in
 	// the committed record. One made since the commit is known by the issue record's revoked_at alone: only its presence
 	// is checked, as that time can be later than the one in the account.
-	issued, _, err := d.Issued.Issued(ctx)
+	issued, _, err := record.Issued(ctx)
 	if err != nil {
 		return fmt.Errorf("read the issue record: %w", err)
 	}

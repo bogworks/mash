@@ -20,6 +20,7 @@ import (
 type fakeDeleteEngine struct {
 	pre      error // returned before the removal runs (the engine's own refusals)
 	writeErr error // returned by the write
+	done     bool  // the write finds the removal done and pushes nothing
 	calls    []string
 	gens     []uint64
 	users    []string
@@ -55,7 +56,7 @@ func (f *fakeDeleteEngine) DeleteEndpoint(ctx context.Context, addr string, gen 
 		if f.onWrite != nil {
 			f.onWrite()
 		}
-		return engine.DeleteEndpointResult{Proved: 2, Servers: 2, Generation: int(gen)}, nil
+		return engine.DeleteEndpointResult{Proved: 2, Servers: 2, Done: f.done, Generation: int(gen)}, nil
 	}
 	return engine.DeleteEndpointResult{}, run(ctx, write)
 }
@@ -316,6 +317,34 @@ func TestPolicyDeleteRunWithoutAWrite(t *testing.T) {
 	for _, l := range strings.Split(got, "\n") {
 		if len(l) > 80 {
 			t.Errorf("line over 80 columns: %q", l)
+		}
+	}
+}
+
+// A write that found the removal done pushed nothing: no write is claimed.
+func TestPolicyDeleteRunWithADoneWrite(t *testing.T) {
+	out, runErr, err := policyDeleteRun(context.Background(), &fakeDeleteEngine{done: true}, ad("gone"), 3, "mashctl endpoint delete o.g.gone",
+		func(push retirePush) error { return push(context.Background(), "UUSER", time.Now()) })
+	if err != nil || runErr != nil {
+		t.Fatalf("err %v, runErr %v", err, runErr)
+	}
+	if out == nil || out.wrote {
+		t.Fatalf("out %+v, want the policy path with no write", out)
+	}
+}
+
+// A record that is not as mash left it stops the delete with the differences and the way to look.
+func TestPolicyDeleteRecordError(t *testing.T) {
+	differs := []string{"acme.dev.a: its scoped key is missing"}
+	rerr := policyDeleteError(ad("ref"), &engine.CreateRecordError{Differs: differs}, "mashctl endpoint delete o.g.ref")
+	rawErr(t)
+	var out, errb strings.Builder
+	if code := epReport(&out, &errb, rerr, false); code != 1 {
+		t.Fatalf("exit %d", code)
+	}
+	for _, want := range []string{"not applied: o.g.ref", "nothing was changed", differs[0], "mashctl policy show", "mashctl endpoint delete o.g.ref --yes"} {
+		if !strings.Contains(errb.String(), want) {
+			t.Errorf("no %q in:\n%s", want, errb.String())
 		}
 	}
 }

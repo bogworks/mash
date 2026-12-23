@@ -337,10 +337,11 @@ func (s *Issuer) AddEndpoint(ctx context.Context, ep listset.EndpointTemplate) (
 // raised: one already at a later time stays. Every other signing key, scope, claim, limit and revocation is carried
 // unchanged. It sets the applied record SignedFrom reports.
 //
-// done is true, and tok is the account JWT the servers agree on, when no signing key carries the role and user is
+// done is true, and tok is the account JWT the servers agree on, when the key store's key is not in it and user is
 // already revoked at any time: the removed signer already kills the credential, so a rerun after a write that was
 // proved, or one every server now agrees on, signs nothing. When the key is gone and no revocation exists, only the
-// revocation is added. A key of the same role under another public key is an error; it is never touched.
+// revocation is added. Another tool's key, whatever its role, is carried unchanged (ADR 0204). The key store's key
+// under another role or with no scope is an error: it would stay trusted.
 func (s *Issuer) RemoveEndpoint(ctx context.Context, sender, user string, at time.Time) (tok string, done bool, err error) {
 	if s.Owner == "" || !strings.HasPrefix(sender, s.Owner+".") {
 		return "", false, fmt.Errorf("endpoint %q is not an endpoint of owner %q", sender, s.Owner)
@@ -367,15 +368,11 @@ func (s *Issuer) RemoveEndpoint(ctx context.Context, sender, user string, at tim
 		return "", false, fmt.Errorf("endpoint %s: %w", sender, err)
 	}
 	found := false
-	for _, k := range base.SigningKeys.Keys() {
-		have, _ := base.SigningKeys.GetScope(k)
-		us, ok := have.(*jwt.UserScope)
-		switch {
-		case ok && us != nil && us.Role == sender && k == pub:
-			found = true
-		case ok && us != nil && us.Role == sender:
-			return "", false, fmt.Errorf("the account carries another key for endpoint %s, which is not this endpoint's: it is left as it is", sender)
+	if scope, ok := base.SigningKeys.GetScope(pub); ok {
+		if us, scoped := scope.(*jwt.UserScope); !scoped || us == nil || us.Role != sender {
+			return "", false, fmt.Errorf("the account carries the key of endpoint %s under another role or with no scope, so it would stay trusted: nothing was signed", sender)
 		}
+		found = true
 	}
 	old, revoked := base.Revocations[user]
 	if !found && revoked {

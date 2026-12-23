@@ -36,7 +36,11 @@ Chosen option: the first.
 
 * `Issuer.RemoveEndpoint` takes the record the servers agree on, removes the endpoint's scoped key (the key whose role is the
   endpoint and which the key store holds), adds the revocation of its user key (raising a revocation time, never lowering it), and
-  signs one record. It refuses a key that is not the one mash made for that endpoint, so it never touches a foreign key.
+  signs one record. A foreign scoped key, whatever its role, is carried unchanged (ADR 0204). It refuses when the account
+  holds the endpoint's key under another role or with no scope, as the key would stay trusted.
+* As for create, delete refuses when the record the servers hold has lost a scoped key or a revocation mash put there,
+  since the record it writes becomes the one in force. The endpoint's own key may be missing once its user key is
+  revoked: an earlier run removed it.
 * The push is compared, size-checked, written to every server and proved on every server, as for create. The record in force is
   then replaced at the same generation with the list set minus the endpoint, and the policy file in force is kept.
 * The delete takes the ledger lock once, as every delete does (ADR 0265), here on the engine that writes the account, and

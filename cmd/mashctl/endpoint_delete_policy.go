@@ -63,7 +63,7 @@ func policyDeleteRun(ctx context.Context, eng deleteEngine, addr sap.Address, ge
 			if err != nil {
 				return err
 			}
-			out = &policyDeleted{servers: r.Servers, wrote: true}
+			out = &policyDeleted{servers: r.Servers, wrote: !r.Done}
 			return nil
 		})
 		return runErr
@@ -90,8 +90,16 @@ func policyDeleteError(addr sap.Address, err error, again string) error {
 		mv *engine.CreateMovedError
 		pd *engine.CreatePendingError
 		tc *listset.TemplateChangeError
+		re *engine.CreateRecordError
 	)
 	switch {
+	case errors.As(err, &re):
+		lines := []string{"not applied: " + name, "  the servers' account record is not as mash left it",
+			"  nothing was changed"}
+		for _, d := range re.Differs {
+			lines = append(lines, "  "+config.Clean(d))
+		}
+		return &epBare{lines: lines, hint: "undo that change with the tool that made it, check with\n  mashctl policy show, then run again:\n  " + again + " --yes"}
 	case errors.As(err, &pe):
 		row := func(n string) string { // the server URL when known, else its name
 			if u := pe.URLs[n]; u != "" {

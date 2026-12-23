@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"slices"
 	"strings"
 	"time"
 
@@ -35,8 +34,8 @@ type DeleteWriteFunc func(ctx context.Context, user string, at time.Time) (Delet
 // deleteDeps are the parts deleteEndpoint needs, so that it runs without servers in a test.
 type deleteDeps struct {
 	Ledger  policyapply.ReceivedLedger
-	Keys    accountWriter
-	List    func(ctx context.Context) ([]string, error) // the owner's endpoint addresses, flat
+	Keys    createKeys
+	Issued  createIssued
 	Remover policyapply.EndpointRemover
 	Cluster policyapply.Cluster
 	Owner   string
@@ -58,16 +57,15 @@ func (s *Session) LockPolicy(ctx context.Context) (func(), error) { return s.led
 // done, so that a policy apply cannot put the key back first. write pushes the account record without the
 // endpoint's keys and replaces the record in force at the same generation. The result is that of the last successful
 // write (zero if run never called it); run's error comes back unwrapped. Errors: *CreateMovedError, *CreatePendingError,
-// policyapply.ErrNoReceivedInForce, *listset.TemplateChangeError, *CreateSizeError, *policyapply.PartialWriteError. The
-// key-store lock is taken after the ledger lock and held across the account write.
+// policyapply.ErrNoReceivedInForce, *listset.TemplateChangeError, *CreateRecordError, *CreateSizeError,
+// *policyapply.PartialWriteError. The key-store lock is taken after the ledger lock and held across the account write.
 func (s *Session) DeleteEndpoint(ctx context.Context, addr string, gen uint64, run func(ctx context.Context, write DeleteWriteFunc) error) (DeleteEndpointResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.iss.Ctx = ctx
 	return deleteEndpoint(ctx, deleteDeps{
 		Ledger: s.ledger, Keys: s.ks, Remover: s.iss, Cluster: s.cl, Owner: s.cfg.Owner, Account: s.account,
-		Trust: s.trust, Limits: s.limits, Servers: s.servers, URLs: s.urls,
-		List: s.listed,
+		Trust: s.trust, Limits: s.limits, Servers: s.servers, URLs: s.urls, Issued: s.adm,
 	}, addr, gen, run)
 }
 
@@ -110,32 +108,25 @@ func deleteEndpoint(ctx context.Context, d deleteDeps, sender string, gen uint64
 	if err != nil {
 		return DeleteEndpointResult{}, fmt.Errorf("compile the list set in force (generation %d): %w", gen, err)
 	}
-	listed, err := d.List(ctx)
-	if err != nil {
-		return DeleteEndpointResult{}, fmt.Errorf("cannot read the endpoints: %w", err)
-	}
 	if parts := strings.Split(sender, "."); len(parts) != 3 || parts[0] != d.Owner {
 		return DeleteEndpointResult{}, fmt.Errorf("endpoint %q is not an address of owner %q", sender, d.Owner)
 	}
 
-	// An endpoint in force that the directory does not list keeps its template: a delete removes only its own.
-	for _, e := range inC.Endpoints {
-		if !slices.Contains(listed, e.Sender) {
-			listed = append(listed, e.Sender)
-		}
-	}
-
 	// A rerun: the endpoint is already out of the list set in force (an earlier run replaced the record, and only the
 	// account key or the directory record may be left). Otherwise it leaves, and the record is replaced after the write.
+	// The endpoints in force less this one, and no other, as create lowers them: one that only the directory lists has
+	// no scoped key here, so it stays as it is until the next apply.
 	senderWasInForce := false
+	var endpoints []string
 	for _, e := range inC.Endpoints {
+		endpoints = append(endpoints, e.Sender)
 		if e.Sender == sender {
 			senderWasInForce = true
 		}
 	}
 	next, nextLS := inC, inLS
 	if senderWasInForce {
-		leave, err := listset.EndpointLeave(gf, listed, sender, inC)
+		leave, err := listset.EndpointLeave(gf, endpoints, sender, inC)
 		if err != nil {
 			return DeleteEndpointResult{}, err
 		}
@@ -159,6 +150,11 @@ func deleteEndpoint(ctx context.Context, d deleteDeps, sender string, gen uint64
 			w, err = policyapply.DeleteEndpoint(ctx, policyapply.DeleteEndpointInput{
 				Cluster: d.Cluster, Issuer: d.Remover, Sender: sender, User: user, At: at, Owner: d.Owner, Account: d.Account,
 				Trust: d.Trust, Limits: d.Limits, Servers: d.Servers, BeforeCompare: d.Ledger.CheckLease,
+				// The record written becomes the one in force: nothing mash put in it may be missing from it, but
+				// for this endpoint's own removal by an earlier run.
+				CheckBase: func(base string) error {
+					return committedRecord(ctx, d.Ledger, d.Keys, d.Issued, inC, base, sender, user)
+				},
 				// The record that follows the push must fit the ledger: refuse before the servers lose the key.
 				BeforePush: func(tok string) error {
 					return d.Ledger.CheckReplaceSize(newRec(), policyapply.InForceDetail{JWT: tok, ListSet: &nextLS, Received: rcv})

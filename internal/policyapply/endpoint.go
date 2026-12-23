@@ -144,7 +144,8 @@ type DeleteEndpointInput struct {
 	Limits []listset.ServerLimits
 	// Servers is the declared server count (0 none given).
 	Servers int
-	// BeforePush and BeforeCompare are as in WriteEndpointInput.
+	// CheckBase, BeforePush and BeforeCompare are as in WriteEndpointInput.
+	CheckBase     func(base string) error
 	BeforePush    func(tok string) error
 	BeforeCompare func(ctx context.Context) error
 }
@@ -154,6 +155,12 @@ type DeleteEndpointInput struct {
 // rerun (the agreed record already lacks the key) pushes nothing and proves the agreed record on every server.
 func DeleteEndpoint(ctx context.Context, in DeleteEndpointInput) (EndpointWritten, error) {
 	tok, done, err := in.Issuer.RemoveEndpoint(ctx, in.Sender, in.User, in.At)
+	// Checked as in WriteEndpoint, also when RemoveEndpoint refused the record it read.
+	if base := in.Issuer.SignedFrom(); in.CheckBase != nil && (err == nil || base != "") {
+		if cerr := in.CheckBase(base); cerr != nil {
+			return EndpointWritten{}, cerr
+		}
+	}
 	if err != nil {
 		return EndpointWritten{}, err
 	}
