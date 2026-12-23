@@ -138,6 +138,9 @@ func openPlanState(file string, env func(string) string, lookup config.Lookup) (
 	offlineHint := "to see what it compiles to: mashctl policy plan " + echo.Path(config.Clean(file)) + " --offline"
 	return openPolicyState(env, lookup, func(cfg config.Config, err error) error {
 		if !errors.As(err, new(*natsauth.ServerSilentError)) {
+			if f := serverFailErr(err); f != nil { // refused or unreadable admin credentials read as in every verb
+				return f
+			}
 			return cliframe.Failf("cannot read the policy state: %s", config.Clean(strings.TrimPrefix(err.Error(), "mashctl policy: ")))
 		}
 		return cliframe.Failf("no server reachable for %s: tried %s\n  servers from %s", cfg.Owner, triedServers(cfg), serversSource(cfg)).

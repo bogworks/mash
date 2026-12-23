@@ -387,9 +387,15 @@ func doInit(setupPath string, dry, jsonOut, detail bool, env func(string) string
 		}
 	}
 	if st.sysCredsRaw, err = readUserCreds(sf.systemCreds); err != nil {
+		if f := serverFailErr(err); f != nil {
+			return f
+		}
 		return cliframe.Failf("system_creds: %v", err)
 	}
 	if st.adminRaw, err = readUserCreds(sf.adminCreds); err != nil {
+		if f := serverFailErr(err); f != nil {
+			return f
+		}
 		return cliframe.Failf("admin_creds: %v", err)
 	}
 	// init installs no operator.jwt: the accepted issuer is the operator key given
@@ -420,7 +426,7 @@ func doInit(setupPath string, dry, jsonOut, detail bool, env func(string) string
 		return cliframe.Failf("%v (nothing was changed)", err)
 	}
 	unreachable := func() error {
-		return serverFailErr(&natsauth.ServerSilentError{URL: first})
+		return serverFailErr(&natsauth.ServerSilentError{URL: maskURL(cfg.URL)})
 	}
 	tlsOpts := natsauth.TLSOptions(cfg.TLSCA, cfg.TLSCert, cfg.TLSKey)
 	if c, aerr := nats.Connect(cfg.URL, append(slices.Clone(tlsOpts), nats.Name("mashctl-init-probe"), nats.Timeout(connectTimeout), nats.MaxReconnects(0))...); aerr == nil {
@@ -505,6 +511,9 @@ func doInit(setupPath string, dry, jsonOut, detail bool, env func(string) string
 	// (4) the admin creds must connect, and the server must answer for the account's JetStream, before anything is
 	// written.
 	if w, err := checkAdminCreds(cfg, cfg.URL, st); err != nil {
+		if re := natsauth.RefusedServer(err); re != nil {
+			return serverFailNote(re, "; nothing was changed")
+		}
 		return cliframe.Failf("admin_creds: %v (nothing was changed)", err)
 	} else if w != "" {
 		warns = append(warns, w)
@@ -1052,6 +1061,10 @@ func verifyAccount(claims *jwt.AccountClaims, acctPub string, now int64) (warns 
 func readUserCreds(path string) ([]byte, error) {
 	raw, err := ctlkeys.ReadOwnedFile(path, "creds file")
 	if err != nil {
+		var pe *fs.PathError
+		if errors.As(err, &pe) { // it cannot be opened: the words every verb uses, not the operating system's
+			return nil, &ctl.UnreadableCredsError{Path: config.Clean(pe.Path), Err: err}
+		}
 		return nil, err
 	}
 	if err := natsauth.CheckCreds(path, raw); err != nil {
@@ -1175,7 +1188,7 @@ func checkAdminCreds(cfg config.Config, url string, st *initState) (string, erro
 		return "", fmt.Errorf("admin_creds belong to another account (%s), not %s", uc.Issuer, st.acctPub)
 	}
 	if err := connectAdmin(cfg, url, st.adminRaw); err != nil {
-		return "", fmt.Errorf("the creds cannot connect to %s: %v", url, err)
+		return "", fmt.Errorf("the creds cannot connect to %s: %w", url, err)
 	}
 	return warn, nil
 }

@@ -771,7 +771,7 @@ func TestInitStrictSigningKeyUsage(t *testing.T) {
 	if err := os.WriteFile(dead, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	a.refuses(1, []string{"admin_creds", "cannot connect", "nothing was changed"}, map[string]any{"admin_creds": dead})
+	a.refuses(1, []string{"the server refused the admin credentials", "nothing was changed"}, map[string]any{"admin_creds": dead})
 
 	// A user signed by the account signing key is accepted.
 	sc := filepath.Join(a.root, "in", "signer.creds")

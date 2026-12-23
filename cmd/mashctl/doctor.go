@@ -296,7 +296,7 @@ func doctorChecks(rep *doctorReport, env func(string) string, lookup config.Look
 		}
 	}
 	if why != "" {
-		rep.add("server", stateFail, why, "mashctl status")
+		rep.add("server", stateFail, why, "")
 		return
 	}
 	rep.add("server", stateOK, shown, "")
