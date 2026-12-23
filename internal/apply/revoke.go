@@ -302,6 +302,10 @@ func revokeHeld(ctx context.Context, p RevokeParams, users []string, now func() 
 			token = cur
 		} else {
 			token, err = claims.Encode(opKP)
+			if errors.Is(err, jwt.ErrTokenTooLarge) {
+				// The words of the local check, which refused such a record before the library did.
+				return res, fmt.Errorf("revoke: refusing: the account record to push fails the local check: the account JWT does not decode with a valid signature: %w (nothing was pushed)", err)
+			}
 			if err != nil {
 				return res, fmt.Errorf("revoke: encode the account JWT: %w (nothing was changed)", err)
 			}
