@@ -412,7 +412,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 	if rotating {
 		// The old key's issue record must not be dated after the revocation time, or the revocation would not cover
 		// that credential. Refused here, nothing has been changed.
-		if err := ctl.CheckNotFutureIssued(r.ctx, r.adm, []ctl.RevokeTarget{{Name: addr.String(), Key: old}}, revokeAt, r.stderr); err != nil {
+		if _, err := ctl.CheckNotFutureIssued(r.ctx, r.adm, []ctl.RevokeTarget{{Name: addr.String(), Key: old}}, revokeAt, r.stderr); err != nil {
 			return "", 0, &epFail{refused: true, code: "future_issued", detail: err.Error()}
 		}
 	}
@@ -443,11 +443,12 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 			}
 			// Under the name's lock, for exactly the key about to be revoked: another reissue may have changed the key
 			// since the early look, so this is the check that counts. A refusal revokes nothing.
-			if err := ctl.CheckNotFutureIssued(ctx, r.adm, []ctl.RevokeTarget{{Name: addr.String(), Key: u}}, revokeAt, r.stderr); err != nil {
+			times, err := ctl.CheckNotFutureIssued(ctx, r.adm, []ctl.RevokeTarget{{Name: addr.String(), Key: u}}, revokeAt, r.stderr)
+			if err != nil {
 				return &epFutureIssuedError{err}
 			}
 			var out proofBuffer
-			n, err := revokeUsers(ctx, r.cfg, r.env, r.servers, []string{u}, &out, func() time.Time { return revokeAt })
+			n, err := revokeUsers(ctx, r.cfg, r.env, r.servers, []string{u}, &out, func(u string) time.Time { return times[u] })
 			// A warning from the revocation is kept; the rest of its lines are the acknowledgement counts.
 			for _, l := range strings.Split(out.String(), "\n") {
 				if strings.HasPrefix(l, "warning: ") {

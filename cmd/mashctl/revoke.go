@@ -24,9 +24,9 @@ import (
 var revokeUsers = revokeUserKeys
 
 // revokeUserKeys opens the key store (the operator and account keys), connects with the system account credentials and
-// revokes each user key with apply.RevokeUsers, printing one line per key. It never prints a seed. A non-nil now is the
-// revocation time; nil means the current time.
-func revokeUserKeys(ctx context.Context, cfg config.Config, env func(string) string, servers int, users []string, stdout io.Writer, now func() time.Time) (int, error) {
+// revokes each user key with apply.RevokeUsers, printing one line per key. It never prints a seed. A non-nil at gives
+// the revocation time of each key; nil means the current time.
+func revokeUserKeys(ctx context.Context, cfg config.Config, env func(string) string, servers int, users []string, stdout io.Writer, at func(user string) time.Time) (int, error) {
 	keyDir, err := ctlkeys.DirFor(cfg, env)
 	if err != nil {
 		return 0, err
@@ -45,7 +45,14 @@ func revokeUserKeys(ctx context.Context, cfg config.Config, env func(string) str
 	defer nc.Close()
 	ctx, cancel := context.WithTimeout(ctx, applyDeadline)
 	defer cancel()
-	res, err := apply.RevokeUsers(ctx, apply.RevokeParams{Keys: ks, Resolver: apply.NATS{Conn: nc, Inventory: servers}, Servers: servers, Now: now}, users)
+	params := apply.RevokeParams{Keys: ks, Resolver: apply.NATS{Conn: nc, Inventory: servers}, Servers: servers}
+	if at != nil {
+		params.At = make(map[string]time.Time, len(users))
+		for _, u := range users {
+			params.At[u] = at(u)
+		}
+	}
+	res, err := apply.RevokeUsers(ctx, params, users)
 	if err != nil {
 		return 0, err
 	}

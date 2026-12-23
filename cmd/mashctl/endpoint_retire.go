@@ -174,22 +174,24 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 			revokeAt := retireRevokeNow() // one reading: the check and the revocation use the same time
 			// The issue record is read first: a key whose recorded history is future-dated, or cannot be shown to be
 			// complete, refuses the removal in the same way.
+			times := map[string]time.Time{}
 			for _, k := range keys {
-				err := ctl.CheckNotFutureIssued(ctx, recorder, []ctl.RevokeTarget{{Name: name, Key: k}}, revokeAt, stderr)
+				at, err := ctl.CheckNotFutureIssued(ctx, recorder, []ctl.RevokeTarget{{Name: name, Key: k}}, revokeAt, stderr)
 				var cut *ctl.HistoryCutError
 				if errors.As(err, &cut) && alreadyCancelled(ctx, cfg, env, servers, k, cut.Max) {
-					err = nil // by an earlier run, whose own entry filled the history
+					at, err = map[string]time.Time{k: revokeAt}, nil // by an earlier run, whose own entry filled the history
 				}
 				if err != nil {
 					checkErr = err
 					return err
 				}
+				times[k] = at[k]
 			}
 			if credsPath != "" {
 				for _, k := range keys {
 					claims, err := credsIssuedClaims(credsPath, k)
 					if err == nil {
-						err = refuseFutureIssued(name, claims, revokeAt)
+						err = refuseFutureIssued(name, claims, times[k])
 					} else {
 						err = fmt.Errorf("%w; nothing was changed", err)
 					}
@@ -199,7 +201,7 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 					}
 				}
 			}
-			_, err := revokeUsers(ctx, cfg, env, servers, keys, &revokeOut, func() time.Time { return revokeAt })
+			_, err := revokeUsers(ctx, cfg, env, servers, keys, &revokeOut, func(u string) time.Time { return times[u] })
 			if err != nil {
 				revokeErr = err
 				return fmt.Errorf("user key %s...: %w", ctl.ShortKey(keys[0]), err)

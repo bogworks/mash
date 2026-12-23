@@ -369,8 +369,8 @@ type IssuedTimes struct {
 	// Truncated is true when the history is at the bucket's cap: the oldest revisions may have been dropped, so Max
 	// may not cover every credential ever recorded for the key. Only signed revisions count.
 	Truncated bool
-	// PushedOut is true when the key is at the cap only with revisions nobody signed: they may have pushed out signed
-	// ones. They prove nothing, so a caller says so and goes on.
+	// PushedOut is true when revisions that the administrator did not sign may have pushed out signed ones. It is also
+	// set when no signed one is left (found is false then).
 	PushedOut bool
 }
 
@@ -424,8 +424,8 @@ var issuedMarkerFault func() error
 
 // IssuedHistoryByKey reads every retained signed revision of publicKey's issue record (up to the bucket's history cap,
 // store.IssuedHistory) and returns the issue times they hold. A revision the administrator did not sign is left out: it
-// can neither refuse nor allow anything. found is false when the key has no signed revision or the bucket
-// does not exist. Any failure, a signed revision that cannot be decoded or names another key, a revision that is not a plain write, and a revision whose
+// can neither refuse nor allow anything. found is false when the key has no signed revision (t says only PushedOut then)
+// or the bucket does not exist. Any failure, a signed revision that cannot be decoded or names another key, a revision that is not a plain write, and a revision whose
 // issued_at is missing or not a time (*MalformedIssuedAtError) is an error: a check must not pass over a revision it
 // cannot read. A key whose retained history cannot be shown complete from the bucket's marker (see
 // store.IssuedMarkerKey) is an *IncompleteHistoryError.
@@ -445,7 +445,7 @@ func (a *Admin) IssuedHistoryByKey(ctx context.Context, publicKey string) (t Iss
 			hist = append(hist, e)
 		}
 	}
-	if len(hist) == 0 {
+	if len(all) == 0 {
 		return IssuedTimes{}, false, nil
 	}
 	// The bucket's own history cap and marker decide whether the oldest revisions may have been dropped, so a status that
@@ -469,11 +469,17 @@ func (a *Admin) IssuedHistoryByKey(ctx context.Context, publicKey string) (t Iss
 	if h := int(info.Config.MaxMsgsPerSubject); h > 0 && h < limit {
 		limit = h // a bucket from before `mashctl init` raised it keeps fewer
 	}
-	seqs := make([]uint64, 0, len(hist))
-	for _, e := range hist {
-		seqs = append(seqs, e.Revision)
+	seqs := func(es []storedmsg.StoredEntry) (out []uint64) {
+		for _, e := range es {
+			out = append(out, e.Revision)
+		}
+		return out
 	}
-	if !historyProvable(marker, seqs) {
+	pushedOut := len(hist) < limit && (len(all) >= limit || !historyProvable(marker, seqs(all)))
+	if len(hist) == 0 {
+		return IssuedTimes{PushedOut: pushedOut}, false, nil
+	}
+	if !historyProvable(marker, seqs(hist)) {
 		return IssuedTimes{}, false, &IncompleteHistoryError{Key: publicKey, Retained: len(hist)}
 	}
 	for i, e := range hist {
@@ -501,7 +507,7 @@ func (a *Admin) IssuedHistoryByKey(ctx context.Context, publicKey string) (t Iss
 	}
 	t.Revisions = len(hist)
 	t.Truncated = len(hist) >= limit
-	t.PushedOut = !t.Truncated && len(all) >= limit
+	t.PushedOut = pushedOut
 	return t, true, nil
 }
 

@@ -68,6 +68,9 @@ func TestIssuedIgnoresUnsignedEntries(t *testing.T) {
 	if _, found, err := a.IssuedByKey(ctx, alone); err != nil || found {
 		t.Errorf("a key with a false record only: %v %v", found, err)
 	}
+	if h, found, err := a.IssuedHistoryByKey(ctx, alone); err != nil || found || h.PushedOut {
+		t.Errorf("the history of a key with a false record only: %+v %v %v", h, found, err)
+	}
 	h, found, err := a.IssuedHistoryByKey(ctx, key)
 	if err != nil || !found || h.Revisions != 1 || h.Truncated || h.PushedOut || h.Max.Year() != 2026 {
 		t.Errorf("history: %+v %v %v", h, found, err)
@@ -91,8 +94,8 @@ func TestIssuedIgnoresUnsignedEntries(t *testing.T) {
 		t.Errorf("one signed record in a full history: %+v %v %v", h, found, err)
 	}
 	put(key, lie)
-	if _, found, err := a.IssuedHistoryByKey(ctx, key); err != nil || found {
-		t.Errorf("no signed record left: %v %v", found, err)
+	if h, found, err := a.IssuedHistoryByKey(ctx, key); err != nil || found || !h.PushedOut {
+		t.Errorf("no signed record left: %+v %v %v", h, found, err)
 	}
 
 	stop := flood(t, js, store.IssuedBucket, key, []byte(lie))

@@ -31,7 +31,7 @@ type revokeStub struct {
 	seen  [][]string
 }
 
-func (s *revokeStub) fn(_ context.Context, cfg config.Config, _ func(string) string, servers int, users []string, out io.Writer, _ func() time.Time) (int, error) {
+func (s *revokeStub) fn(_ context.Context, cfg config.Config, _ func(string) string, servers int, users []string, out io.Writer, _ func(string) time.Time) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.calls = append(s.calls, users...)

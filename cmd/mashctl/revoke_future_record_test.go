@@ -86,7 +86,7 @@ func TestCheckNotFutureIssued(t *testing.T) {
 	targets := []ctl.RevokeTarget{{Name: "p", Key: pubs[0]}, {Name: "q", Key: pubs[1]}, {Name: "r", Key: pubs[2]}}
 
 	var errb strings.Builder
-	if err := ctl.CheckNotFutureIssued(ctx, adm, targets, now, &errb); err != nil || errb.String() != "" {
+	if _, err := ctl.CheckNotFutureIssued(ctx, adm, targets, now, &errb); err != nil || errb.String() != "" {
 		t.Fatalf("all in the past: %v %q", err, errb.String())
 	}
 
@@ -94,7 +94,7 @@ func TestCheckNotFutureIssued(t *testing.T) {
 	h.recordIssuedAt(pubs[1], now.Add(time.Hour))
 	unrecorded := testenvKey(t, h.e)
 	errb.Reset()
-	err = ctl.CheckNotFutureIssued(ctx, adm, append([]ctl.RevokeTarget{{Key: unrecorded}}, targets...), now, &errb)
+	_, err = ctl.CheckNotFutureIssued(ctx, adm, append([]ctl.RevokeTarget{{Key: unrecorded}}, targets...), now, &errb)
 	if err == nil || !strings.HasPrefix(err.Error(), "q's current creds JWT claims it was issued in the future (") || !strings.Contains(err.Error(), "nothing was changed") {
 		t.Fatalf("one future key: %v", err)
 	}
@@ -102,7 +102,7 @@ func TestCheckNotFutureIssued(t *testing.T) {
 		t.Fatalf("no warning for the unrecorded key: %q", errb.String())
 	}
 	// Without a name the short key is shown.
-	err = ctl.CheckNotFutureIssued(ctx, adm, []ctl.RevokeTarget{{Key: pubs[1]}}, now, &errb)
+	_, err = ctl.CheckNotFutureIssued(ctx, adm, []ctl.RevokeTarget{{Key: pubs[1]}}, now, &errb)
 	if err == nil || !strings.HasPrefix(err.Error(), pubs[1]+"'s current creds JWT") {
 		t.Fatalf("unnamed: %v", err)
 	}
@@ -116,7 +116,7 @@ func TestCheckNotFutureIssuedMissingBucketWarns(t *testing.T) {
 		t.Fatal(err)
 	}
 	var errb strings.Builder
-	if err := ctl.CheckNotFutureIssued(context.Background(), adm, []ctl.RevokeTarget{{Key: testenvKey(t, e)}}, time.Now(), &errb); err != nil || !strings.Contains(unfold(errb.String()), "has no issue record") {
+	if _, err := ctl.CheckNotFutureIssued(context.Background(), adm, []ctl.RevokeTarget{{Key: testenvKey(t, e)}}, time.Now(), &errb); err != nil || !strings.Contains(unfold(errb.String()), "has no issue record") {
 		t.Fatalf("missing bucket: %v %q", err, errb.String())
 	}
 }
@@ -132,7 +132,7 @@ func TestCheckNotFutureIssuedLookupErrorRefuses(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	var errb strings.Builder
-	err = ctl.CheckNotFutureIssued(ctx, adm, []ctl.RevokeTarget{{Key: key}}, time.Now(), &errb)
+	_, err = ctl.CheckNotFutureIssued(ctx, adm, []ctl.RevokeTarget{{Key: key}}, time.Now(), &errb)
 	if err == nil || !strings.Contains(err.Error(), "user key "+key+": its issue record could not be read") || !strings.Contains(err.Error(), "mashctl endpoint reissue <address>") || !strings.Contains(err.Error(), "nothing was changed") || errb.String() != "" {
 		t.Fatalf("failed lookup: %v %q", err, errb.String())
 	}

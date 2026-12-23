@@ -271,10 +271,10 @@ func fakeRevoke(t *testing.T, err error) *[]revokeCall {
 	t.Helper()
 	var calls []revokeCall
 	prev := revokeUsers
-	revokeUsers = func(_ context.Context, _ config.Config, _ func(string) string, _ int, users []string, _ io.Writer, now func() time.Time) (int, error) {
+	revokeUsers = func(_ context.Context, _ config.Config, _ func(string) string, _ int, users []string, _ io.Writer, now func(string) time.Time) (int, error) {
 		c := revokeCall{users: slices.Clone(users)}
 		if now != nil {
-			c.at = now()
+			c.at = now(users[0])
 		}
 		calls = append(calls, c)
 		if err != nil {
