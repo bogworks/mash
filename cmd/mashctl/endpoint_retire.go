@@ -21,6 +21,7 @@ import (
 	"github.com/bogworks/mash/internal/ctl"
 	"github.com/bogworks/mash/internal/ctlkeys"
 	"github.com/bogworks/mash/internal/sap"
+	"github.com/bogworks/mash/internal/store"
 )
 
 // credsFileFor is where the endpoint's creds live: an existing owner.group.instance.creds in the config directories.
@@ -115,6 +116,13 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 		state, serr := adm.RetireState(ctx, addr)
 		if serr != nil {
 			return retireResult{}, fail("%v", serr)
+		}
+		// A damaged record hides the key that a removal has to revoke. Only for an address whose removal was finished
+		// is there none left, and the entry is what this run cleans up.
+		if state != store.RetiredFinal {
+			if derr := damagedIn(bad, addr); derr != nil {
+				return retireResult{}, derr
+			}
 		}
 		if state == "" {
 			return retireResult{}, notFound

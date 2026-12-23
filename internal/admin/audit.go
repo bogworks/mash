@@ -50,11 +50,10 @@ type AuditStream struct {
 	Deliver   *AuditConsumer // nil when the stream has no deliver consumer
 }
 
-// AuditBadRecord is a directory key whose value does not parse as a record.
+// AuditBadRecord is a directory key whose entry is no record.
 type AuditBadRecord struct {
 	Key   string
 	Error string
-	User  string // the raw value's "user" field if it still yields one; used only to claim the creds, never trusted
 }
 
 // AuditLease is one lease key. Tombstone is the fence a deprovision leaves until it expires.
@@ -97,33 +96,27 @@ type AuditRetired struct {
 // disappears while it is read is skipped.
 func (a *Admin) Audit(ctx context.Context) (AuditSnapshot, error) {
 	var snap AuditSnapshot
-	kv, err := a.dir(ctx)
-	if err != nil {
+	if _, err := a.dir(ctx); err != nil {
 		return snap, err
 	}
-	keys, err := kv.Keys(ctx)
-	if err != nil && !errors.Is(err, jetstream.ErrNoKeysFound) {
+	keys, err := a.entryKeys(ctx)
+	if err != nil {
 		return snap, fmt.Errorf("mash: directory: %w", err)
 	}
-	slices.Sort(keys)
 	for _, k := range keys {
-		e, err := kv.Get(ctx, k)
+		r, err := a.readRecord(ctx, k)
 		if errors.Is(err, jetstream.ErrKeyNotFound) {
+			continue
+		}
+		var damaged *DamagedError
+		if errors.As(err, &damaged) {
+			snap.BadRecords = append(snap.BadRecords, AuditBadRecord{Key: k, Error: damaged.Err.Error()})
 			continue
 		}
 		if err != nil {
 			return snap, fmt.Errorf("mash: directory %s: %w", k, err)
 		}
-		r, err := store.ParseRecord(k, e.Value())
-		if err != nil {
-			var raw struct {
-				User string `json:"user"`
-			}
-			_ = json.Unmarshal(e.Value(), &raw)
-			snap.BadRecords = append(snap.BadRecords, AuditBadRecord{Key: k, Error: err.Error(), User: raw.User})
-			continue
-		}
-		snap.Records = append(snap.Records, r)
+		snap.Records = append(snap.Records, r.Record)
 	}
 
 	if snap.Retired, err = a.auditRetired(ctx); err != nil {

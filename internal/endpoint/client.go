@@ -18,6 +18,7 @@ import (
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/sapsdk"
 	"github.com/bogworks/mash/internal/store"
+	"github.com/bogworks/mash/internal/storedmsg"
 )
 
 // fetchConcurrency bounds the requests a client has in flight at once when it reads many records or messages. Over a
@@ -161,49 +162,62 @@ func (e *Endpoint) directGetKVRev(ctx context.Context, bucket, key string) (uint
 }
 
 func (e *Endpoint) directGetKVAt(ctx context.Context, bucket, key string) ([]byte, uint64, error) {
-	m, err := e.apiRequest(ctx, "$JS.API.DIRECT.GET.KV_"+bucket+".$KV."+bucket+"."+key, nil)
+	m, err := storedmsg.Request(ctx, e.nc, "$JS.API.DIRECT.GET.KV_"+bucket+".$KV."+bucket+"."+key, nil)
 	if err != nil {
 		return nil, 0, err
 	}
-	if st := m.Header.Get("Status"); st != "" {
-		if st == "404" {
-			return nil, 0, jetstream.ErrKeyNotFound
+	data, _, rev, op, err := storedmsg.ParseKV(m)
+	if errors.Is(err, storedmsg.ErrNotEntry) && bucket != store.DirectoryBucket {
+		// Only the directory refuses such a message; the other buckets are read as before.
+		switch st := m.Header.Get("Status"); st {
+		case "":
+			rev, _ = strconv.ParseUint(m.Header.Get("Nats-Sequence"), 10, 64)
+			data, op, err = m.Data, m.Header.Get("KV-Operation"), nil
+		case "404":
+			rev, err = 0, jetstream.ErrKeyNotFound
+		default:
+			rev, err = 0, fmt.Errorf("direct get %s: status %s %s", key, st, m.Header.Get("Description"))
 		}
-		return nil, 0, fmt.Errorf("direct get %s: status %s %s", key, st, m.Header.Get("Description"))
 	}
-	rev, _ := strconv.ParseUint(m.Header.Get("Nats-Sequence"), 10, 64)
-	switch m.Header.Get("KV-Operation") {
+	if err != nil {
+		return nil, rev, err
+	}
+	switch op {
 	case "DEL", "PURGE":
 		return nil, rev, jetstream.ErrKeyDeleted
 	}
-	return m.Data, rev, nil
+	return data, rev, nil
+}
+
+// getRecordChecked reads one directory record by a direct get, which shows the headers the entry was stored with; the KV
+// client does not.
+func (e *Endpoint) getRecordChecked(ctx context.Context, name string) (store.Record, error) {
+	v, _, err := e.directGetKVAt(ctx, store.DirectoryBucket, name)
+	if err != nil {
+		return store.Record{}, err
+	}
+	return store.ParseRecord(name, v)
 }
 
 // directGetNewest reads the newest message of a KV bucket with one last-by-subject direct get on the whole bucket (a
 // wildcard subject and an empty body). It returns the key, the message's sequence, its KV-Operation ("" for a put,
 // DEL or PURGE for a marker) and its value. It fails on an error status (a 404 is jetstream.ErrKeyNotFound), a request
 // error, or a reply whose subject is not a key of the bucket.
+// With storedmsg.ErrNotEntry the key and the sequence are set.
 func (e *Endpoint) directGetNewest(ctx context.Context, bucket string) (key string, seq uint64, op string, val []byte, err error) {
-	m, err := e.apiRequest(ctx, "$JS.API.DIRECT.GET.KV_"+bucket+".$KV."+bucket+".>", nil)
+	m, err := storedmsg.Request(ctx, e.nc, "$JS.API.DIRECT.GET.KV_"+bucket+".$KV."+bucket+".>", nil)
 	if err != nil {
 		return "", 0, "", nil, err
 	}
-	if st := m.Header.Get("Status"); st != "" {
-		if st == "404" {
-			return "", 0, "", nil, jetstream.ErrKeyNotFound
-		}
-		return "", 0, "", nil, fmt.Errorf("direct get %s: status %s %s", bucket, st, m.Header.Get("Description"))
+	data, subj, rev, op, err := storedmsg.ParseKV(m)
+	if err != nil && !errors.Is(err, storedmsg.ErrNotEntry) {
+		return "", 0, "", nil, err
 	}
 	prefix := "$KV." + bucket + "."
-	subj := m.Header.Get("Nats-Subject")
 	if !strings.HasPrefix(subj, prefix) {
 		return "", 0, "", nil, fmt.Errorf("direct get %s: reply subject %q is not a key", bucket, subj)
 	}
-	seq, err = strconv.ParseUint(m.Header.Get("Nats-Sequence"), 10, 64)
-	if err != nil {
-		return "", 0, "", nil, fmt.Errorf("direct get %s: no sequence in the reply", bucket)
-	}
-	return strings.TrimPrefix(subj, prefix), seq, m.Header.Get("KV-Operation"), m.Data, nil
+	return strings.TrimPrefix(subj, prefix), rev, op, data, err
 }
 
 // recordResult is one directory record as read: the record, or why there is none. gone is a key that is absent,
@@ -214,6 +228,14 @@ type recordResult struct {
 	gone bool
 	bad  bool   // the value is there but fails store.ParseRecord: skipped, with a warning naming the key
 	rev  uint64 // the KV revision the record was read at (the stream sequence of its message); 0 when unknown
+}
+
+// noRecord is the result of a read of key that gave no value. A message that is not an entry counts as a value that is
+// not a usable record: it is skipped, and is no failed read that would make every poll read the whole directory again.
+func noRecord(key string, rev uint64, err error) recordResult {
+	bad := errors.Is(err, storedmsg.ErrNotEntry)
+	return recordResult{err: fmt.Errorf("directory %s: %w", key, err), rev: rev, bad: bad,
+		gone: bad || errors.Is(err, jetstream.ErrKeyNotFound) || errors.Is(err, jetstream.ErrKeyDeleted)}
 }
 
 // fetchRecordHook, set only by tests, fails the read of a key before it is made.
@@ -231,8 +253,7 @@ func (e *Endpoint) fetchRecord(ctx context.Context, key string) recordResult {
 	}
 	v, rev, err := e.directGetKVAt(ctx, store.DirectoryBucket, key)
 	if err != nil { // rev is the delete marker's revision for a deleted key, 0 for one that is absent
-		return recordResult{err: fmt.Errorf("directory %s: %w", key, err), rev: rev,
-			gone: errors.Is(err, jetstream.ErrKeyNotFound) || errors.Is(err, jetstream.ErrKeyDeleted)}
+		return noRecord(key, rev, err)
 	}
 	rec, err := store.ParseRecord(key, v)
 	r := recordResult{rec: rec, err: err, gone: err != nil, bad: err != nil, rev: rev}

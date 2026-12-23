@@ -214,6 +214,16 @@ func notFound(a sap.Address) error {
 	return pathFail("no endpoint %s", "no endpoint", a.String()).WithHint("mashctl endpoint list")
 }
 
+// damagedIn is the failure of an address whose directory entry is among bad, the entries that are no record, or nil.
+func damagedIn(bad []admin.BadRecord, a sap.Address) error {
+	for _, b := range bad {
+		if b.Key == a.Flat() {
+			return cliframe.Failf("the directory record of %s is damaged; nothing was changed", a)
+		}
+	}
+	return nil
+}
+
 // loadRecord is the directory record of a, with the warnings of the records that could not be read.
 func (rt *epRuntime) loadRecord(a sap.Address) (store.Record, error) {
 	recs, bad, err := rt.adm.List(rt.ctx)
@@ -225,6 +235,9 @@ func (rt *epRuntime) loadRecord(a sap.Address) (store.Record, error) {
 	}
 	r, ok := findRecord(recs, a)
 	if !ok {
+		if err := damagedIn(bad, a); err != nil {
+			return store.Record{}, err
+		}
 		return store.Record{}, notFound(a)
 	}
 	return r, nil

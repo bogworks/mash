@@ -967,9 +967,9 @@ func (e *Endpoint) lookup(ctx context.Context, name string) (store.Record, error
 	if ok {
 		return rec, nil
 	}
-	rec, err := store.GetRecord(ctx, e.dirKV, name)
+	rec, err := e.getRecordChecked(ctx, name)
 	if err != nil {
-		if errors.Is(err, jetstream.ErrKeyNotFound) {
+		if errors.Is(err, jetstream.ErrKeyNotFound) || errors.Is(err, jetstream.ErrKeyDeleted) {
 			return store.Record{}, &NoEndpointError{Name: sap.Display(name)}
 		}
 		return store.Record{}, fmt.Errorf("mash: looking up %q: %w", sap.Display(name), err)
