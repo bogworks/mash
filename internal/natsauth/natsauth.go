@@ -16,8 +16,10 @@ import (
 	"net"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 
@@ -113,6 +115,55 @@ func UserCredentials(file string) nats.Option {
 func UserCredentialBytes(creds []byte) nats.Option {
 	read := func() ([]byte, error) { return append([]byte(nil), creds...), nil } // a copy: Wipe zeroes the parsed seed, which aliases its input
 	return nats.UserJWT(jwtFor("", read), sigFor("", read))
+}
+
+// Connect is nats.Connect for a list of servers of which some may be down. The client tries them in random order and
+// returns the error of the last one only, so what a server answered (a refusal, a certificate problem) is lost when one
+// that is down is tried after it. When the list fails with the error of a server that did not answer, each server is
+// therefore tried once more by itself, all at the same time. The first connection in the order of the list is returned,
+// and only when there is none the first error of a server that did answer: as in the client's own list, a server that
+// lets the caller in wins over one that refuses. When none answers, the client's own error stands. A connection made this
+// way knows only its own server, not the rest of the list; it comes about only when a server comes back between the two
+// tries, and the commands that use it end within seconds.
+func Connect(url string, opts ...nats.Option) (*nats.Conn, error) {
+	nc, err := nats.Connect(url, opts...)
+	if err == nil || !Unreachable(err) {
+		return nc, err
+	}
+	var servers []string
+	for _, s := range strings.Split(url, ",") { // as the client splits it
+		if s = strings.TrimSpace(s); s != "" {
+			servers = append(servers, s)
+		}
+	}
+	if len(servers) < 2 {
+		return nil, err
+	}
+	conns, errs := make([]*nats.Conn, len(servers)), make([]error, len(servers))
+	var wg sync.WaitGroup
+	for i, s := range servers {
+		wg.Go(func() { conns[i], errs[i] = nats.Connect(s, opts...) })
+	}
+	wg.Wait()
+	answer := bestAnswer(errs)
+	for i, c := range conns {
+		if c != nil && i != answer {
+			c.Close()
+		}
+	}
+	if answer < 0 {
+		return nil, err
+	}
+	return conns[answer], errs[answer]
+}
+
+// bestAnswer is the index of the first server that let the caller in (a nil error), else of the first that answered with
+// an error, else -1.
+func bestAnswer(errs []error) int {
+	if i := slices.Index(errs, nil); i >= 0 {
+		return i
+	}
+	return slices.IndexFunc(errs, func(e error) bool { return !Unreachable(e) })
 }
 
 // TLSOptions are the client options for mash's TLS settings: ca is a PEM file of root CAs that replaces the system
