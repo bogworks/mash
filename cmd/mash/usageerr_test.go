@@ -84,7 +84,7 @@ func TestMashJSONWithValueIsRefusedInJSON(t *testing.T) {
 			t.Errorf("%v: exit %d, stdout %q, stderr %q; want exit 2, stdout %q", args, r.code, r.out, r.errs, want)
 		}
 	}
-	const unknown = "unknown flag --json"
+	const unknown = "--json takes no value"
 	check([]string{"--json=true"}, unknown, "mash --help")
 	check([]string{"help", "--json=true"}, unknown, "mash --help")
 	check([]string{"key", "--json=true"}, unknown, "mash key --help")
