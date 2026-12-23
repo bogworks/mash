@@ -193,8 +193,10 @@ func sendAcrossClose(ctx context.Context, t *testing.T, d *deployment, p *serveP
 // the time, on the way into its publish. The send was written after old were seen closed, so it is enough that the
 // signed time is before the server accepted the new connection. The signed time is cut to the whole second, so a second
 // is added to it; the endpoint waits at least 2 s before it reconnects. On two hosts this compares the endpoint host's
-// clock with the server's.
-func triedDisconnected(ctx context.Context, t *testing.T, d *deployment, from, to, text string, old []uint64) {
+// clock with the server's. The signed time is taken before the publish call, so this shows the publish path was entered
+// while disconnected, not the call itself. It reports whether that was shown; a message missing from to's inbox is not a
+// failure here, since a send across the close may end in the timeout with nothing stored.
+func triedDisconnected(ctx context.Context, t *testing.T, d *deployment, from, to, text string, old []uint64) bool {
 	t.Helper()
 	v := d.driver(ctx, t)
 	var row *inboxRow
@@ -204,8 +206,8 @@ func triedDisconnected(ctx context.Context, t *testing.T, d *deployment, from, t
 		}
 	}
 	if row == nil {
-		t.Errorf("no sign that the publish of %q was tried: %s's inbox does not hold it", text, to)
-		return
+		step(t, "publish of %q while %s was disconnected not shown: %s's inbox does not hold it", text, from, to)
+		return false
 	}
 	s, err := v.js.Stream(ctx, sap.InboxStream(sap.KeyOf(to)))
 	if err != nil {
@@ -223,9 +225,10 @@ func triedDisconnected(ctx context.Context, t *testing.T, d *deployment, from, t
 	back := reconnectedAt(ctx, t, v, from, old)
 	if signed.Add(time.Second).After(back) {
 		t.Errorf("the publish of %q was not tried while %s was disconnected: signed at %s (whole seconds), new connection at %s", text, from, h.TS, back.UTC().Format(time.RFC3339Nano))
-		return
+		return false
 	}
 	step(t, "publish tried while %s was disconnected: signed at %s, new connection at %s", from, h.TS, back.UTC().Format(time.RFC3339Nano))
+	return true
 }
 
 // reconnectedAt is when the server accepted the first of addr's connections that is open now and not among old.
@@ -338,6 +341,7 @@ func TestE2EReconnectScope(t *testing.T) {
 		// dev -> dev mail is allowed in both policies; the prompt verb is toggled, which reconnects dev.
 		with := []listset.FileRule{rule("dev", "dev", "", listset.Mail, listset.Prompt), opsToDev}
 		without := []listset.FileRule{devMail, opsToDev}
+		shown := false // some round showed its publish tried while design was disconnected
 		for round := 1; round <= 3; round++ {
 			next := with
 			if round%2 == 0 {
@@ -359,7 +363,9 @@ func TestE2EReconnectScope(t *testing.T) {
 				t.Errorf("round %d: the send across the close failed with something other than the timeout naming id %s: %q", round, key, r.out)
 			}
 			settle(ctx, t, d, before, design, build)
-			triedDisconnected(ctx, t, d, design, build, text, before[design])
+			if triedDisconnected(ctx, t, d, design, build, text, before[design]) {
+				shown = true
+			}
 			held := d.countFrom(ctx, t, build, design, text) // before the retry
 			if !r.isErr && held != 1 {
 				t.Errorf("round %d: the send across the close succeeded and build's inbox holds %d copies (id %s); want exactly 1", round, held, key)
@@ -381,6 +387,9 @@ func TestE2EReconnectScope(t *testing.T) {
 			} else {
 				step(t, "round %d: id %s held exactly one message after the send across the close and a retry", round, key)
 			}
+		}
+		if !shown {
+			t.Errorf("no round showed a publish tried while %s was disconnected", design)
 		}
 	})
 
