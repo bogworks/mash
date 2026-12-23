@@ -30,10 +30,10 @@ func (a *Admin) StoredRecords(ctx context.Context) ([]StoredRecord, error) {
 		return nil, fmt.Errorf("mash: directory: %w", err)
 	}
 	out := make([]StoredRecord, 0, len(keys))
-	for _, k := range keys {
-		r, err := a.StoredRecord(ctx, k)
-		if err != nil {
-			return nil, err
+	read, errs := readEach(ctx, keys, a.StoredRecord)
+	for i, r := range read {
+		if errs[i] != nil {
+			return nil, errs[i]
 		}
 		if !r.Missing {
 			out = append(out, r)

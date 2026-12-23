@@ -1607,8 +1607,9 @@ func (a *Admin) List(ctx context.Context) ([]store.Record, []BadRecord, error) {
 	}
 	var out []store.Record
 	var bad []BadRecord
-	for _, k := range keys {
-		r, err := a.readRecord(ctx, k)
+	read, errs := readEach(ctx, keys, a.readRecord)
+	for i, k := range keys {
+		r, err := read[i], errs[i]
 		if errors.Is(err, jetstream.ErrKeyNotFound) {
 			continue // deleted
 		}

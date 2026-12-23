@@ -168,7 +168,7 @@ func (a *Admin) newestSigned(ctx context.Context, key string) (last storedmsg.St
 	}
 	newest = last.Revision
 	if last.Err != nil {
-		all, err := r.History(ctx, key)
+		all, err := r.HistoryTo(ctx, last)
 		if err != nil {
 			return last, 0, fmt.Errorf("mash: issue record %s: %w", key, err)
 		}
@@ -322,12 +322,26 @@ func (a *Admin) issuedAll(ctx context.Context) (recs []store.Issued, unsigned in
 	if err != nil {
 		return nil, 0, true, nil, fmt.Errorf("mash: issue record bucket: %w", err)
 	}
-	recs = make([]store.Issued, 0, len(entries))
+	// An endpoint can add keys whose newest message nobody signed: those are read again together.
+	var again []string
 	for _, e := range entries {
 		if e.Err != nil {
-			if e, _, err = a.newestSigned(ctx, e.Key); err != nil {
-				return nil, 0, true, nil, err
+			again = append(again, e.Key)
+		}
+	}
+	signed, errs := readEach(ctx, again, func(ctx context.Context, k string) (storedmsg.StoredEntry, error) {
+		e, _, err := a.newestSigned(ctx, k)
+		return e, err
+	})
+	recs = make([]store.Issued, 0, len(entries))
+	n := 0
+	for _, e := range entries {
+		if e.Err != nil {
+			if errs[n] != nil {
+				return nil, 0, true, nil, errs[n]
 			}
+			e = signed[n]
+			n++
 			if e.Err != nil {
 				unsigned++
 				continue

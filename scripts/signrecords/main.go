@@ -7,6 +7,7 @@
 //
 //	-creds FILE          the credentials of an endpoint (may be repeated)
 //	-key ADDRESS=KEY     the public key of an endpoint (may be repeated)
+//	-timeout DURATION    how long a run may take (default 5m)
 //
 // It believes no record by itself. The key of an endpoint comes from the signed issue record, a creds file (-creds, or
 // <address>.creds in the config directory), a key you give, or the credential of a connected session. A credential counts
@@ -40,6 +41,7 @@ import (
 )
 
 const usage = `usage: signrecords [-address ADDRESS] [-creds FILE]... [-key ADDRESS=KEY]...
+                   [-timeout DURATION]
 
 Signs the endpoint records that a mashctl before 0.6.6 wrote. Run it once,
 after mashctl is updated and before the sessions are.
@@ -47,17 +49,19 @@ after mashctl is updated and before the sessions are.
   -address ADDRESS   write a new record for this endpoint only
   -creds FILE        the credentials of an endpoint (may be repeated)
   -key ADDRESS=KEY   the public key of an endpoint (may be repeated)
+  -timeout DURATION  how long a run may take (default 5m); give more when the
+                     records are many or the server is far away
 
 Put the options at the end of the line you ran. It uses mashctl's configuration
 and keys, and can be run again.
 `
 
+// defaultTimeout is the time the script has without -timeout.
+const defaultTimeout = 5 * time.Minute
+
 func main() {
 	os.Exit(run(os.Args[1:], os.LookupEnv, os.Stdout, os.Stderr))
 }
-
-// deadline bounds one run.
-const deadline = 5 * time.Minute
 
 func run(args []string, lookup config.Lookup, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("signrecords", flag.ContinueOnError)
@@ -67,6 +71,7 @@ func run(args []string, lookup config.Lookup, stdout, stderr io.Writer) int {
 	address := fs.String("address", "", "")
 	fs.Func("creds", "", func(v string) error { files = append(files, v); return nil })
 	fs.Func("key", "", func(v string) error { given = append(given, v); return nil })
+	timeout := fs.Duration("timeout", defaultTimeout, "")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -75,6 +80,10 @@ func run(args []string, lookup config.Lookup, stdout, stderr io.Writer) int {
 	}
 	if fs.NArg() > 0 {
 		fmt.Fprintf(stderr, "signrecords: unexpected argument %q\n", fs.Arg(0))
+		return 2
+	}
+	if *timeout <= 0 {
+		fmt.Fprintln(stderr, "signrecords: -timeout wants a time above 0, such as 30m")
 		return 2
 	}
 	keys, err := publicKeys(given)
@@ -90,25 +99,25 @@ func run(args []string, lookup config.Lookup, stdout, stderr io.Writer) int {
 		}
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), deadline)
+	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
 	s, finish, err := open(ctx, lookup)
 	if err != nil {
-		return report(err, stderr)
+		return report(ctx, err, stderr)
 	}
 	defer finish()
 	s.keys, s.out = keys, stdout
 	for _, f := range files {
 		c, err := readCreds(f)
 		if err != nil {
-			return report(fmt.Errorf("%s: %w; nothing was written", f, err), stderr)
+			return report(ctx, fmt.Errorf("%s: %w; nothing was written", f, err), stderr)
 		}
 		s.given = append(s.given, c)
 	}
 	if *address != "" {
-		return report(s.repair(ctx, addr), stderr)
+		return report(ctx, s.repair(ctx, addr), stderr)
 	}
-	return report(s.signAll(ctx), stderr)
+	return report(ctx, s.signAll(ctx), stderr)
 }
 
 // publicKeys is the map of the -key values. An error does not show the value, which may be a seed; the flag package would.
@@ -129,9 +138,12 @@ func publicKeys(given []string) (map[string]string, error) {
 }
 
 // report prints err as the script's answer and returns the exit code.
-func report(err error, stderr io.Writer) int {
+func report(ctx context.Context, err error, stderr io.Writer) int {
 	if err == nil {
 		return 0
+	}
+	if ctx.Err() != nil { // whatever failed, this is why
+		defer fmt.Fprintln(stderr, "The time ran out. Run it again with a longer -timeout.")
 	}
 	if errors.Is(err, errNotAll) {
 		return 1

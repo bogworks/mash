@@ -136,8 +136,9 @@ func (a *Admin) Audit(ctx context.Context) (AuditSnapshot, error) {
 	if err != nil {
 		return snap, fmt.Errorf("mash: directory: %w", err)
 	}
-	for _, k := range keys {
-		r, err := a.readRecord(ctx, k)
+	read, errs := readEach(ctx, keys, a.readRecord)
+	for i, k := range keys {
+		r, err := read[i], errs[i]
 		if errors.Is(err, jetstream.ErrKeyNotFound) {
 			continue
 		}
@@ -302,8 +303,12 @@ func (a *Admin) auditRetired(ctx context.Context) (AuditRetired, error) {
 	if err != nil {
 		return out, fmt.Errorf("mash: retired-name bucket %s: %w", store.RetiredBucket, err)
 	}
-	for _, k := range keys {
+	read, errs := readEach(ctx, keys, func(ctx context.Context, k string) (*retireMark, error) {
 		pm, _, err := a.readMarker(ctx, k)
+		return pm, err
+	})
+	for i, k := range keys {
+		pm, err := read[i], errs[i]
 		switch {
 		case errors.Is(err, errMarkerValue):
 			out.Markers = append(out.Markers, AuditRetiredMarker{Key: k, Error: err.Error()})

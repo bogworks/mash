@@ -419,9 +419,16 @@ func TestARemovedNameGetsNoRecord(t *testing.T) {
 	m.unchanged(func() { m.want(1, []string{"nothing was written"}, "-address", x, "-key", x+"="+m.minted[x].UserPub) })
 }
 
+func TestTheTimeIsAnOption(t *testing.T) {
+	m := newMesh(t, true)
+	m.endpoint(x)
+	m.unchanged(func() { m.want(1, []string{"The time ran out", "longer -timeout"}, "-timeout", "1ns") })
+	m.want(1, []string{"Signed 0 now"}, "-timeout", "10m")
+}
+
 func TestArguments(t *testing.T) {
 	none := func(string) (string, bool) { return "", false }
-	for _, args := range [][]string{{"extra"}, {"-address", "x"}, {"-key", x + "=SUAAAAAAAAAAAAAAAAAAAAAAAAAA"}, {"-key", "x=U"}, {"-nope"}} {
+	for _, args := range [][]string{{"extra"}, {"-address", "x"}, {"-key", x + "=SUAAAAAAAAAAAAAAAAAAAAAAAAAA"}, {"-key", "x=U"}, {"-nope"}, {"-timeout", "0s"}, {"-timeout", "x"}} {
 		var out, errs bytes.Buffer
 		if code := run(args, none, &out, &errs); code != 2 || secret.MatchString(errs.String()) {
 			t.Errorf("%v: exit %d, %s", args, code, errs.String())

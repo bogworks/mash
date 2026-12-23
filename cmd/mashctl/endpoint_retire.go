@@ -131,12 +131,10 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 			outErr = e.WithHint(hint)
 		}
 	}()
-	recs, bad, err := adm.List(ctx)
-	if err != nil {
+	rec, _, err := adm.Record(ctx, addr) // this one alone: other entries, however many, do not hold a removal up
+	badRecord := errors.Is(err, admin.ErrDamaged)
+	if err != nil && !badRecord {
 		return retireResult{}, fail("%v; %s", err, ctl.NotRevoked)
-	}
-	for _, b := range bad {
-		b.Warn(stderr, "mashctl")
 	}
 	// notCancelled is what a removal says when the key revocation failed.
 	// err is the failure as the removal reports it, revokeErr the revocation's own error inside it.
@@ -155,10 +153,7 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 		}
 		return fail("%v; %s", err, ctl.NotRevoked)
 	}
-	var user string
-	if r, ok := findRecord(recs, addr); ok {
-		user = r.User
-	}
+	user := rec.User
 	notFound := cliframe.Failf("no endpoint %s", name).WithHint("mashctl endpoint list")
 	cleanup := false  // the server holds the leftovers of an interrupted removal that this run finishes
 	var lost []string // the keys of a deleted endpoint, or the earlier keys of any other, that a server still accepts
@@ -194,10 +189,8 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 		// and the inbox stream. The same command finishes it (ADR 0088), with or without a creds file.
 		// A damaged record hides the key that a removal has to revoke. Only for an address whose removal was finished
 		// is there none left, and the entry is what this run cleans up.
-		if !found || marker.IsPending() {
-			if derr := damagedIn(bad, addr); derr != nil {
-				return retireResult{}, derr
-			}
+		if badRecord && (!found || marker.IsPending()) {
+			return retireResult{}, damagedRecord(addr)
 		}
 		if !found {
 			return retireResult{}, notFound
