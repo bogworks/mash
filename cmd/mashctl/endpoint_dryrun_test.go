@@ -132,6 +132,45 @@ func TestEndpointReissueDryRunRefusesAsTheRealRunDoes(t *testing.T) {
 			}
 			fakeRevocations(t, lostOnly())
 		}},
+		{"a staged file that is no seed", "does not hold a seed", func(t *testing.T, w againWorld, _ string) {
+			if err := os.WriteFile(w.credsPath(againAlice)+".pending", []byte("UABC\nacme.demo.alice\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"a staged seed that others can read", "exposes the seed", func(t *testing.T, w againWorld, _ string) {
+			pending := w.credsPath(againAlice) + ".pending"
+			if _, seed, _, err := epStageKey(pending); err != nil {
+				t.Fatal(err)
+			} else {
+				clear(seed)
+			}
+			if err := os.Chmod(pending, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"a staged key that only the issue record calls revoked", "has been revoked", func(t *testing.T, w againWorld, old string) {
+			staged, seed, _, err := epStageKey(w.credsPath(againAlice) + ".pending")
+			if err != nil {
+				t.Fatal(err)
+			}
+			clear(seed)
+			rec, found, err := w.adm.IssuedByKey(w.ctx, old)
+			if err != nil || !found {
+				t.Fatal(found, err)
+			}
+			rec.PublicKey, rec.RevokedAt = staged, time.Now().UTC().Format(time.RFC3339)
+			raw, err := json.Marshal(rec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			w.put(staged, raw)
+			fakeRevocations(t, func(p string) (apply.KeyRevocationTimes, error) {
+				if p == staged {
+					return apply.KeyRevocationTimes{}, nil
+				}
+				return lostOnly()(p)
+			})
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w, old, calls := reissuedAlice(t)

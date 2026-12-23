@@ -2072,7 +2072,7 @@
           "stream": "stdout",
           "exit": 0,
           "issue": "#2657",
-          "note": "cancelled_again is an integer, the number of earlier keys cancelled again, or that would be with --dry-run. It is optional: left out when 0."
+          "note": "cancelled_again is an integer, the number of earlier keys cancelled again, or that would be with --dry-run. It is optional: left out when 0, and when a dry run under a policy has no operator key, which prints a warning that the keys were not checked."
          }
         ]
        },

@@ -161,23 +161,93 @@ func TestReissueUnderPolicyDryRunNeedsNoKey(t *testing.T) {
 	absent(t, s.creds(ad("dry"))+".pending")
 }
 
-// Without the operator key a dry run cannot read whether an earlier key is still accepted: it says so.
+// noAccountRead makes every read of the account fail, as it does without the operator key.
+func noAccountRead(t *testing.T) {
+	t.Helper()
+	prevKey, prevKeys, prevSign, prevSet := keyRevokedAt, keysRevokedAt, signingRevokedAt, checkServerSet
+	t.Cleanup(func() {
+		keyRevokedAt, keysRevokedAt, signingRevokedAt, checkServerSet = prevKey, prevKeys, prevSign, prevSet
+	})
+	keyRevokedAt = func(context.Context, config.Config, func(string) string, int, string, revRead) (apply.KeyRevocationTimes, error) {
+		return apply.KeyRevocationTimes{}, ctlkeys.ErrNoOperatorKey
+	}
+	keysRevokedAt = func(context.Context, config.Config, func(string) string, int, []string) (map[string]apply.KeyRevocationTimes, error) {
+		return nil, ctlkeys.ErrNoOperatorKey
+	}
+	signingRevokedAt = func(context.Context, config.Config, func(string) string, int, string, []string) (map[string]apply.KeyRevocationTimes, error) {
+		return nil, ctlkeys.ErrNoOperatorKey
+	}
+	checkServerSet = func(context.Context, config.Config, func(string) string, int) error { return ctlkeys.ErrNoOperatorKey }
+}
+
+// Without the operator key a dry run cannot read the account: it says so, for a key made here, a staged key and a
+// supplied one, and the real run stops with what the key is needed for.
 func TestReissueUnderPolicyDryRunWithoutKeySaysWhatWasNotChecked(t *testing.T) {
 	s := newShowEnv(t, true)
 	s.state(3, 0, policyapply.StateApplied)
-	dir, _ := createUnderPolicy(t, s, "unread")
-	fakeReissue(t, s, true)
-	a := ad("unread").String()
-	_, second, _ := epKey(t, dir, "second")
-	if _, se, code := s.run("endpoint", "reissue", a, "--out", filepath.Join(dir, "second.join"), "--public-key", second); code != 0 {
-		t.Fatalf("exit %d, stderr %q", code, se)
-	}
+	s.seed(ad("unread"))
 	fakeReissue(t, s, false)
-	_, third, _ := epKey(t, dir, "third")
-	out, se, code := s.run("endpoint", "reissue", a, "--out", filepath.Join(dir, "third.join"), "--public-key", third, "--dry-run")
-	if code != 0 || !strings.HasPrefix(out, "Would reissue credentials for "+a) || !strings.Contains(flat(se), "warning: the keys of "+a+" were not checked") {
-		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, se)
+	noAccountRead(t)
+	a := ad("unread").String()
+	dir := t.TempDir()
+	_, file, _ := epKey(t, dir, "new")
+	for _, mode := range []string{"new key", "staged key", "public key"} {
+		args := []string{"endpoint", "reissue", a}
+		switch mode {
+		case "staged key":
+			if _, seed, _, err := epStageKey(s.creds(ad("unread")) + ".pending"); err != nil {
+				t.Fatal(err)
+			} else {
+				clear(seed)
+			}
+		case "public key":
+			args = append(args, "--out", filepath.Join(dir, "new.join"), "--public-key", file)
+		}
+		out, se, code := s.run(append(args, "--dry-run")...)
+		if code != 0 || !strings.HasPrefix(out, "Would reissue credentials for "+a) || !strings.Contains(flat(se), "warning: the servers and the keys of "+a+" were not checked") {
+			t.Errorf("%s: exit %d, stdout %q, stderr %q", mode, code, out, se)
+		}
+		if out, se, code := s.run(args...); code != 1 || out != "" || !strings.Contains(flat(se), "reissue needs the operator key") {
+			t.Errorf("%s, real: exit %d, stdout %q, stderr %q", mode, code, out, se)
+		}
 	}
+}
+
+// The checks that need no operator key are made without it, and an operator key that cannot be read is not a missing one.
+func TestReissueUnderPolicyDryRunWithoutKeyStillChecks(t *testing.T) {
+	t.Run("creds of another key", func(t *testing.T) {
+		s := newShowEnv(t, true)
+		s.state(3, 0, policyapply.StateApplied)
+		s.seed(ad("mine"))
+		s.seed(ad("other"))
+		fakeReissue(t, s, false)
+		noAccountRead(t)
+		raw, err := os.ReadFile(s.creds(ad("other")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(s.creds(ad("mine")), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out, se, code := s.run("endpoint", "reissue", "o.g.mine", "--dry-run")
+		if code != 1 || out != "" || !strings.Contains(flat(se), "is not this endpoint's current creds") {
+			t.Errorf("exit %d, stdout %q, stderr %q", code, out, se)
+		}
+	})
+	t.Run("damaged operator key", func(t *testing.T) {
+		s := newShowEnv(t, true)
+		s.state(3, 0, policyapply.StateApplied)
+		s.seed(ad("damaged"))
+		fakeReissue(t, s, true)
+		if err := os.WriteFile(filepath.Join(s.env["MASH_KEYS_DIR"], "operator.nk"), []byte("no key\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, real, _ := s.run("endpoint", "reissue", "o.g.damaged")
+		out, se, code := s.run("endpoint", "reissue", "o.g.damaged", "--dry-run")
+		if code != 1 || out != "" || se != real || !strings.Contains(flat(se), "cannot read the operator key") {
+			t.Errorf("exit %d, stdout %q, stderr %q, real %q", code, out, se, real)
+		}
+	})
 }
 
 // A clock behind the revocation of the staged key stops create and reissue under a policy, and their dry runs, alike.
@@ -189,6 +259,11 @@ func TestClockBehindUnderPolicyDryRun(t *testing.T) {
 			useFakeCreate(t, s)
 			fakeReissue(t, s, true)
 			a := ad("clock-" + verb)
+			if kp, err := s.keys().EndpointKey(a.String(), true); err != nil {
+				t.Fatal(err)
+			} else {
+				kp.Wipe()
+			}
 			ahead := time.Now().Add(time.Hour).Truncate(time.Second)
 			pub := s.seedNoRecord(a)
 			s.recordTaggedAt(a, pub, renewTag, ahead.Add(time.Second))
@@ -196,9 +271,11 @@ func TestClockBehindUnderPolicyDryRun(t *testing.T) {
 			if err := os.WriteFile(s.creds(a)+".pending", credsSeed(t, s.creds(a)), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			so, se, code := s.run("endpoint", verb, a.String(), "--dry-run")
-			if code != 1 || so != "" || !strings.Contains(flat(se), "this machine's clock is behind the revocation of the key "+pub[:8]) {
-				t.Errorf("dry: exit %d, stdout %q, stderr %q", code, so, se)
+			for _, extra := range [][]string{{"--dry-run"}, nil} {
+				so, se, code := s.run(append([]string{"endpoint", verb, a.String()}, extra...)...)
+				if code != 1 || so != "" || !strings.Contains(flat(se), "this machine's clock is behind the revocation of the key "+pub[:8]) {
+					t.Errorf("%v: exit %d, stdout %q, stderr %q", extra, code, so, se)
+				}
 			}
 		})
 	}

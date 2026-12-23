@@ -173,17 +173,31 @@ func epReissue(in *epInput, env func(string) string, lookup config.Lookup, stder
 		return failed(f)
 	}
 
+	// Under a policy the operator key writes the account, and the reads of the account below need it: the stop comes
+	// first, so that nothing is read or changed without the key. A dry run needs no key (ADR 0249): it makes the checks
+	// that do without, and says what it did not check. A key that is there and cannot be read stops both.
+	if gen, gerr := policyGenerationInForce(ctx, cfg, env, adm); gerr == nil && gen > 0 {
+		if err := policyReissueStop(cfg, env, keys); err != nil {
+			if _, _, kerr := keys.Operator(); !dry || !errors.Is(kerr, ctlkeys.ErrNoOperatorKey) {
+				return t, epResult{}, err
+			}
+			run.noKey = true
+		}
+	}
+
 	resume := false      // --public-key names the directory's key and a matching rotation marker is there
 	var cutoff time.Time // of the supplied key (epRevokedFor)
 	if !t.makeKey {
 		// The supplied key is never signed (or re-signed, in the resume and restore cases of epKeyUnchanged, where it
 		// is the directory's current key) while the account JWT revokes it. A refusal here leaves any marker as it is.
-		rev, rerr := run.readToSign(addr, pub)
-		after, f := epKeyRevokedFail(ctx, adm, addr, pub, rev, rerr)
-		if f != nil {
-			return failed(f)
+		if !run.noKey {
+			rev, rerr := run.readToSign(addr, pub)
+			after, f := epKeyRevokedFail(ctx, adm, addr, pub, rev, rerr)
+			if f != nil {
+				return failed(f)
+			}
+			cutoff = after
 		}
-		cutoff = after
 		ref, res, err := epKeyUnchanged(ctx, adm, addr, pub, outPath)
 		if err != nil {
 			return t, epResult{}, epErrOf(addr, "server", admin.RewordUnavailable(err.Error()))
@@ -192,19 +206,7 @@ func epReissue(in *epInput, env func(string) string, lookup config.Lookup, stder
 		}
 		resume = res
 	}
-	// Under a policy the operator key writes the account, and the reads of the account below need it: the stop comes
-	// first, so that nothing is read or changed without the key. A dry run needs no key (ADR 0249): it goes on, and says
-	// what it could not look at.
-	noKey := false
-	if gen, gerr := policyGenerationInForce(ctx, cfg, env, adm); gerr == nil && gen > 0 {
-		if err := policyReissueStop(cfg, env, keys); err != nil {
-			if !dry {
-				return t, epResult{}, err
-			}
-			noKey = true
-		}
-	}
-	if !noKey {
+	if !run.noKey {
 		if err := checkServerSet(ctx, cfg, env, servers); err != nil {
 			return t, epResult{}, cliframe.Failf("%v", err).WithHint("mashctl doctor")
 		}
@@ -213,22 +215,12 @@ func epReissue(in *epInput, env func(string) string, lookup config.Lookup, stder
 		return t, epResult{}, serr
 	}
 	if dry {
-		if !t.makeKey {
-			if ref, err := epIssuedRefusal(ctx, adm, addr, pub); err != nil {
-				return t, epResult{}, epErrOf(addr, "server", admin.RewordUnavailable(err.Error()))
-			} else if ref != nil {
-				return refuse(ref)
-			}
-		}
-		if noKey {
-			if run.list(addr); run.listErr != nil || len(run.earlier) > 0 || t.makeKey && epStagedPub(outPath+".pending") != "" {
-				fmt.Fprintln(stderr, cliframe.Fold("warning: the keys of "+addr.String()+" were not checked: under a policy that needs the operator key"))
-			}
-			return t, epResult{planned: true}, nil
-		}
 		again, f := run.plan(addr, t.makeKey, pub, outPath, resume, cutoff)
 		if f != nil {
 			return failed(f)
+		}
+		if run.noKey {
+			fmt.Fprintln(stderr, cliframe.Fold("warning: the servers and the keys of "+addr.String()+" were not checked: under a policy that needs the operator key"))
 		}
 		return t, epResult{planned: true, cancelledAgain: again}, nil
 	}
@@ -399,6 +391,7 @@ type epRun struct {
 	base     joinBase     // the servers and CA of a join file
 	join     bool         // --out: the output is a join file and nothing is installed here
 	again    string       // the command that finishes a run that did part of its work
+	noKey    bool         // a dry run under a policy without the operator key: the account is not read
 	proof    *revokeProof // set by the revoke hook: the servers the revocation was proved on
 	restored *bool        // set when no key is cancelled: the supplied key was already the endpoint's, or a create was stopped
 
@@ -509,7 +502,7 @@ func (r *epRun) look(addr sap.Address, makeKey bool, pub, outPath string, resume
 		// The creds file is checked under the lock, before anything is staged or revoked: a file that is not this
 		// endpoint's current creds is never overwritten.
 		stagedPub := epStagedPub(pending)
-		if stagedPub != "" {
+		if stagedPub != "" && !r.noKey {
 			// A staged key that the account JWT has revoked can never be used: refuse before anything changes.
 			rev, err := r.readToSign(addr, stagedPub)
 			revoked, after, unsure, rerr := epRevokedBy(r.ctx, r.adm, addr, stagedPub, rev, err)
@@ -576,7 +569,7 @@ func (r *epRun) look(addr sap.Address, makeKey bool, pub, outPath string, resume
 	}
 	// Under a policy the operator key writes the account (the old user key is revoked in it) and its absence stops
 	// here, before a marker is written or a key is staged.
-	if k.gen > 0 {
+	if k.gen > 0 && !r.noKey {
 		if err := policyReissueStop(r.cfg, r.env, r.keys); err != nil {
 			return k, &epFail{bare: err}
 		}
@@ -596,6 +589,9 @@ func (r *epRun) look(addr sap.Address, makeKey bool, pub, outPath string, resume
 	// cancelled by that command, and the key to cancel now is read under the name lock. A record that cannot be read (of
 	// any endpoint) must not block a reissue. A future-dated one of these keys is refused here, before anything is
 	// written; revoke checks again.
+	if r.noKey {
+		return k, nil
+	}
 	if !r.listed {
 		r.list(addr)
 	}
@@ -623,17 +619,32 @@ func (r *epRun) look(addr sap.Address, makeKey bool, pub, outPath string, resume
 }
 
 // plan is look for a dry run: the number of earlier keys that would be cancelled again, or the refusal of the real run.
-// Nothing is signed, so the clock is asked here what enroll.Reissue asks of the credential.
+// Nothing is staged or signed, so a key staged earlier is read here as epStageKey reads it, and what enroll.Reissue asks
+// before it records the credential is asked here: the clock, then the issue record of the key.
 func (r *epRun) plan(addr sap.Address, makeKey bool, pub, outPath string, resume bool, cutoff time.Time) (again int, f *epFail) {
 	k, f := r.look(addr, makeKey, pub, outPath, resume, cutoff, true)
 	if f != nil {
 		return 0, f
 	}
 	if makeKey {
-		pub = epStagedPub(outPath + ".pending")
+		pending := outPath + ".pending"
+		staged, seed, err := epReadStaged(pending)
+		clear(seed)
+		if errors.Is(err, fs.ErrNotExist) {
+			return len(k.lost), nil // the real run makes a new key
+		}
+		if err != nil {
+			return 0, epStageFail(pending, err)
+		}
+		pub = staged
 	}
 	if ref := enroll.ClockBehind(pub, time.Now().Unix(), k.cutoff); ref != nil {
 		return 0, r.clockBehind(ref.Code, ref.Msg)
+	}
+	if ref, err := epIssuedRefusal(r.ctx, r.adm, addr, pub); err != nil {
+		return 0, &epFail{code: "server", detail: admin.RewordUnavailable(err.Error())}
+	} else if ref != nil {
+		return 0, &epFail{refused: true, code: ref.Code, detail: ref.Detail}
 	}
 	return len(k.lost), nil
 }
@@ -695,7 +706,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 	if makeKey {
 		var err error
 		if pub, seed, made, err = epStageKey(pending); err != nil {
-			return "", 0, nil, &epFail{code: "write", detail: fmt.Sprintf("cannot stage the new key in %s: %v; nothing was changed", pending, err)}
+			return "", 0, nil, epStageFail(pending, err)
 		}
 		defer clear(seed)
 		if epAfterStage != nil {
@@ -987,38 +998,50 @@ var (
 	epVerifyFail func() error
 )
 
+// epStageFail is the failure of a reissue whose staged key cannot be used or written.
+func epStageFail(pending string, err error) *epFail {
+	return &epFail{code: "write", detail: fmt.Sprintf("cannot stage the new key in %s: %v; nothing was changed", pending, err)}
+}
+
+// epReadStaged reads the key an earlier run left in the pending file at path. The error is fs.ErrNotExist when there is
+// no file, and says what is wrong with one that cannot be used.
+func epReadStaged(path string) (pub string, seed []byte, err error) {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return "", nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return "", nil, fmt.Errorf("%s is not a regular file; remove it", path)
+	}
+	if !epOwnedByCaller(fi) {
+		return "", nil, fmt.Errorf("%s is owned by another user; remove it and run the command again", path)
+	}
+	if fi.Mode().Perm()&0o077 != 0 {
+		// A staged seed that others can read is not a secret: never revoke a working key for it.
+		return "", nil, fmt.Errorf("%s has mode %04o and exposes the seed; remove it and run the command again", path, fi.Mode().Perm())
+	}
+	b, err := ctlkeys.ReadOwnedFile(path, "staged seed")
+	if err != nil {
+		return "", nil, err
+	}
+	seed = bytes.TrimSpace(b)
+	kp, err := nkeys.FromSeed(seed)
+	if err != nil {
+		clear(b)
+		return "", nil, fmt.Errorf("%s does not hold a seed; remove it", path)
+	}
+	defer kp.Wipe()
+	pub, err = kp.PublicKey()
+	return pub, seed, err
+}
+
 // epStageKey returns the key a --make-key run uses, kept in the pending file at path so a run killed at any later
 // point finds the same key when it runs again. An existing pending file is read and its key reused; otherwise a new
 // key is made and written (mode 0600, never over an existing file). made is true when this call wrote the file.
 func epStageKey(path string) (pub string, seed []byte, made bool, err error) {
 	for try := 0; try < 2; try++ {
-		fi, lerr := os.Lstat(path)
-		switch {
-		case lerr == nil:
-			if !fi.Mode().IsRegular() {
-				return "", nil, false, fmt.Errorf("%s is not a regular file; remove it", path)
-			}
-			if !epOwnedByCaller(fi) {
-				return "", nil, false, fmt.Errorf("%s is owned by another user; remove it and run the command again", path)
-			}
-			if fi.Mode().Perm()&0o077 != 0 {
-				// A staged seed that others can read is not a secret: never revoke a working key for it.
-				return "", nil, false, fmt.Errorf("%s has mode %04o and exposes the seed; remove it and run the command again", path, fi.Mode().Perm())
-			}
-			b, rerr := ctlkeys.ReadOwnedFile(path, "staged seed")
-			if rerr != nil {
-				return "", nil, false, rerr
-			}
-			seed = bytes.TrimSpace(b)
-			kp, kerr := nkeys.FromSeed(seed)
-			if kerr != nil {
-				return "", nil, false, fmt.Errorf("%s does not hold a seed; remove it", path)
-			}
-			defer kp.Wipe()
-			pub, err = kp.PublicKey()
+		if pub, seed, err = epReadStaged(path); !errors.Is(err, fs.ErrNotExist) {
 			return pub, seed, false, err
-		case !errors.Is(lerr, fs.ErrNotExist):
-			return "", nil, false, lerr
 		}
 		kp, kerr := nkeys.CreateUser()
 		if kerr != nil {
