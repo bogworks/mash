@@ -2,6 +2,7 @@ package policyserve
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/nats-io/jwt/v2"
@@ -61,5 +62,35 @@ func TestWritesCarryRevocationsOfAWrongKeyCopy(t *testing.T) {
 				t.Error("the wrong-key copy's signing key was taken")
 			}
 		})
+	}
+}
+
+// A lookup that not every server answered stops each write: the silent one may hold a revocation (#2805).
+func TestWritesRefuseAShortStoredRead(t *testing.T) {
+	w := newEpWorld(t)
+	cl := newMemCluster(w.start, "s1")
+	iss := w.issuer(cl)
+	iss.Servers = 2
+	if _, _, err := iss.AddEndpoint(context.Background(), w.template); err == nil || !strings.Contains(err.Error(), "of 2 servers answered") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// Revoke pushes nothing when the applied record changes between its read and its push.
+func TestRevokeRefusesARecordThatChanged(t *testing.T) {
+	w := newEpWorld(t)
+	_, moved := w.revokedTwin(t)
+	cl := newMemCluster(w.start, "s1")
+	cl.onApplied = func(n int, c *memCluster) {
+		if n == 3 { // the first two reads are the base and the revocations
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			c.jwts["s1"] = moved
+		}
+	}
+	u, _ := nkeys.CreateUser()
+	_, err := w.issuer(cl).Revoke(context.Background(), []string{pubOf(u)})
+	if err == nil || !strings.Contains(err.Error(), "changed after it was read") || cl.pushed() != 0 {
+		t.Fatalf("err = %v, %d pushes", err, cl.pushed())
 	}
 }

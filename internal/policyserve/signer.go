@@ -227,29 +227,13 @@ func (s *Issuer) Foreign(ctx context.Context) (map[string]string, error) {
 	return out, nil
 }
 
-// carry adds to ac every revocation of the account that a copy the servers store or report holds, the same rule as
-// apply.RevokeUsers (ADR 0282): the write replaces those copies. A copy an unaccepted key signed gives its revocations
-// and nothing else; one that does not decode with a valid signature, or is for another account, gives nothing. A read
-// that fails is an error.
+// carry adds to ac every revocation of the account that a copy the servers store or apply holds, by the rule and the
+// reads of apply.RevokeUsers (ADR 0282, ADR 0283): the write replaces those copies. A copy an unaccepted key signed
+// gives its revocations and nothing else. A read that fails, or that fewer than all the servers answered, is an error.
 func (s *Issuer) carry(ctx context.Context, ac *jwt.AccountClaims) error {
-	toks, err := s.Resolver.LookupAll(ctx, s.Account, apply.LookupFullWindow)
+	records, err := apply.RevokingRecords(ctx, s.Resolver, s.Account, s.Trust, s.Servers, nil)
 	if err != nil {
-		return fmt.Errorf("read the stored account records: %w", err)
-	}
-	if s.Cluster != nil {
-		reported, err := s.Cluster.AccountJWTs(ctx, s.Account)
-		if err != nil {
-			return fmt.Errorf("read the servers' account records: %w", err)
-		}
-		for _, t := range reported {
-			toks = append(toks, t)
-		}
-	}
-	var records []*jwt.AccountClaims
-	for _, t := range toks {
-		if c, err := jwt.DecodeAccountClaims(t); err == nil && c.Subject == s.Account {
-			records = append(records, c)
-		}
+		return err
 	}
 	apply.CarryRevocations(ac, records)
 	return nil
@@ -410,6 +394,9 @@ func (s *Issuer) Revoke(ctx context.Context, pubs []string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("revoke: read the account JWT: %w", err)
 	}
+	s.mu.Lock()
+	from := s.baseTok
+	s.mu.Unlock()
 	for _, p := range pubs {
 		base.Revoke(p)
 	}
@@ -429,6 +416,14 @@ func (s *Issuer) Revoke(ctx context.Context, pubs []string) (string, error) {
 	}
 	if !set.Complete(s.Servers) {
 		return "", fmt.Errorf("revoke: %s", set.Why(s.Servers))
+	}
+	// The push replaces the whole record: one that changed since it was read is not overwritten.
+	now, err := s.AppliedNow(ctx)
+	if err != nil {
+		return "", fmt.Errorf("revoke: read the account record again before the push: %w (nothing was pushed)", err)
+	}
+	if now != from {
+		return "", errors.New("revoke: the account record changed after it was read: nothing was pushed; run again")
 	}
 	acks, err := s.Cluster.Push(ctx, tok, set.Names)
 	if err != nil {
