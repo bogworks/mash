@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nats-io/jwt/v2"
+	"github.com/nats-io/nats.go"
 
 	"github.com/bogworks/mash/internal/apply"
 	"github.com/bogworks/mash/internal/cliframe"
@@ -159,6 +160,9 @@ var signingRevokedAt = func(ctx context.Context, cfg config.Config, env func(str
 	})
 }
 
+// readResolver is what readAccountOf reads through; a test replaces it.
+var readResolver = func(nc *nats.Conn, servers int) apply.Resolver { return apply.NATS{Conn: nc, Inventory: servers} }
+
 // readAccountOf opens the key store, connects with the system account credentials and runs read over every server.
 func readAccountOf[T any](ctx context.Context, cfg config.Config, env func(string) string, servers int, read func(context.Context, apply.RevokeParams) (T, error)) (T, error) {
 	var zero T
@@ -180,7 +184,7 @@ func readAccountOf[T any](ctx context.Context, cfg config.Config, env func(strin
 	defer nc.Close()
 	ctx, cancel := context.WithTimeout(ctx, applyDeadline)
 	defer cancel()
-	return read(ctx, apply.RevokeParams{Keys: ks, Resolver: apply.NATS{Conn: nc, Inventory: servers}, Servers: servers})
+	return read(ctx, apply.RevokeParams{Keys: ks, Resolver: readResolver(nc, servers), Servers: servers})
 }
 
 // serverCount is the number of servers a revocation must be confirmed on: the servers in the configuration (the

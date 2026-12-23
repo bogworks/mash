@@ -350,15 +350,23 @@ type epRun struct {
 
 	cancelled *int // set by the revoke hook: the earlier keys that were cancelled again
 
-	read map[string]apply.KeyRevocationTimes // what readToSign read, by key
+	read    map[string]apply.KeyRevocationTimes // what readToSign read, by key
+	listErr error                               // why readToSign could not list the earlier keys
 }
 
+// epEarlierKeys lists the earlier keys for a reissue (earlierKeys); a test replaces it.
+var epEarlierKeys = earlierKeys
+
 // readToSign reads how the account JWT revokes pub, the key to be signed. The same read asks about the earlier keys of
-// addr and keeps the answers on the run, so that a reissue reads once. When the earlier keys cannot be listed, pub is
-// read alone; reissue lists them again and says so.
+// addr and keeps the answers on the run, so that a reissue reads once: there is no time for a second read before the
+// revocation. When the earlier keys cannot be listed, pub is read alone and the error is kept: reissue then says that
+// they were not checked, and cancels none of them.
 func (r *epRun) readToSign(addr sap.Address, pub string) (apply.KeyRevocationTimes, error) {
 	var earlier []string
-	if keys, _, err := earlierKeys(r.ctx, r.adm, addr, nil, pub); err == nil {
+	keys, _, err := epEarlierKeys(r.ctx, r.adm, addr, nil, pub)
+	if err != nil {
+		r.listErr = err
+	} else {
 		earlier = slices.Sorted(maps.Keys(keys))
 	}
 	read, err := signingRevokedAt(r.ctx, r.cfg, r.env, r.servers, pub, earlier)
@@ -515,15 +523,32 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		}
 	}
 	// Another change to the account may have undone the cancellation of an earlier key of this address: those are
-	// cancelled with the old one. They are listed here, before the name lock is taken, and what readToSign has not read
-	// about them is read here too, because a read takes seconds and the lock is short. A record that cannot be read (of
-	// any endpoint) must not block a reissue. A future-dated one of these keys is refused here, before anything is
-	// written; the revoke hook checks again.
+	// cancelled with the old one. They are listed here, before the name lock is taken, and what the servers say about
+	// them is known here too, because a read takes seconds and the lock is short. After readToSign nothing is read
+	// again: two reads and the revocation do not fit in the command's time, and the run could stop with the old key
+	// cancelled. So a key that readToSign did not read, which another command has made an earlier one since, refuses the
+	// reissue before anything is written, and when readToSign could not list the keys none is checked. A record that
+	// cannot be read (of any endpoint) must not block a reissue. A future-dated one of these keys is refused here, before
+	// anything is written; the revoke hook checks again.
 	var lost []string
 	if rotating {
-		if keys, damaged, err := earlierKeys(r.ctx, r.adm, addr, nil, old, pub, epStagedPub(pending)); err != nil {
+		var keys map[string]time.Time
+		var damaged []error
+		err := r.listErr
+		if err == nil {
+			keys, damaged, err = epEarlierKeys(r.ctx, r.adm, addr, nil, old, pub, epStagedPub(pending))
+		}
+		if err != nil {
 			fmt.Fprintf(r.stderr, "warning: earlier keys of %s were not checked: %s\n", addr, config.Clean(plainMsg(err.Error())))
 		} else {
+			if r.read != nil {
+				for k := range keys {
+					if _, ok := r.read[k]; !ok {
+						return "", 0, &epFail{refused: true, code: "keys_changed", again: true,
+							detail: "another command changed the keys of this endpoint meanwhile; nothing was changed"}
+					}
+				}
+			}
 			warnDamaged(r.stderr, addr, damaged)
 			if lost, err = stillAccepted(r.ctx, r.cfg, r.env, r.servers, keys, r.read); err != nil {
 				return "", 0, &epFail{code: "server", detail: admin.RewordUnavailable(err.Error()) + "; nothing was changed", again: true}

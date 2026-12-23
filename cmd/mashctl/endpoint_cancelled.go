@@ -93,25 +93,16 @@ func latestTime(values ...string) time.Time {
 
 // stillAccepted are the keys, sorted, that some server still accepts: not every server's account JWT revokes them as
 // of their time or later (an older revocation, as a renewal leaves, does not count). A server that does not answer is
-// an error. read holds the answers of a read already made, or is nil. The keys it does not cover are answered by one
-// read; with no such key nothing is read.
+// an error. read holds the answers of a read already made, which must cover every key; with a nil read the keys are
+// read here, all at once, and with no keys nothing is read.
 func stillAccepted(ctx context.Context, cfg config.Config, env func(string) string, servers int, keys map[string]time.Time, read map[string]apply.KeyRevocationTimes) ([]string, error) {
 	sorted := slices.Sorted(maps.Keys(keys))
-	revs := map[string]apply.KeyRevocationTimes{}
-	var missing []string
-	for _, k := range sorted {
-		if rev, ok := read[k]; ok {
-			revs[k] = rev
-		} else {
-			missing = append(missing, k)
-		}
-	}
-	if len(missing) > 0 {
-		more, err := keysRevokedAt(ctx, cfg, env, servers, missing)
-		if err != nil {
+	revs := read
+	if revs == nil && len(sorted) > 0 {
+		var err error
+		if revs, err = keysRevokedAt(ctx, cfg, env, servers, sorted); err != nil {
 			return nil, err
 		}
-		maps.Copy(revs, more)
 	}
 	var out []string
 	for _, k := range sorted {
