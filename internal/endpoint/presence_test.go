@@ -399,6 +399,7 @@ func TestWhoFreshIgnoresForgedRegistrations(t *testing.T) {
 // A probe nothing verified answers (here: nobody is running; at start-up: the service is not registered yet) is not
 // kept for the cache time: it is retried after the retry gap and is not an error.
 func TestWhoFreshUnansweredProbeRetriesAfterTheGap(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, "a", "b")
 	a := f.leanClient(t, "a", ClientOptions{FullDirectory: true})
 	n := f.infoCounter(t)

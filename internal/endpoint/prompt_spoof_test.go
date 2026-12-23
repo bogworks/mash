@@ -33,6 +33,7 @@ func nextNUIDs(tok string, from, to int) []string {
 // TestPeerCannotSpoofPromptAnswer: endpoint c, same owner, sees b's discovery request and its reply subject on $SRV.>,
 // and may publish to _INBOX.<owner>.>; with NUID inboxes it guesses b's prompt reply inbox and answers in a's place.
 func TestPeerCannotSpoofPromptAnswer(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, "a", "b", "c")
 	release := make(chan struct{})
 	f.serve(t, "a", func(ep *Endpoint, p PromptEvent) {

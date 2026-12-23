@@ -34,6 +34,7 @@ import (
 // The attacker needs the captured bytes and permission to publish to the recipient's mail subject (any peer that
 // may send to it); a replay needs no private key.
 func TestReplayWithinSignatureAgeIsLabelledVerified(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, "a", "b")
 	f.dup = time.Second
 	f.shortenWindow(t, "a")

@@ -355,6 +355,7 @@ func (o dupObs) require(t *testing.T, body string, n int) {
 }
 
 func TestStoredDuplicateOracle(t *testing.T) {
+	t.Parallel()
 	results := map[string]dupObs{}
 	var mu sync.Mutex
 	record := func(name string, o dupObs) { mu.Lock(); results[name] = o; mu.Unlock() }

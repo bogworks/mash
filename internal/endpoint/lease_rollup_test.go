@@ -58,6 +58,7 @@ func TestLeaseRollupIsSilentOnAHardenedBucket(t *testing.T) {
 
 // An endpoint that may not read the stream info says nothing, and quickly.
 func TestLeaseRollupIsSilentWhenInfoIsNotPermitted(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, "a")
 	f.allowLeaseRollup(t)
 	ep := f.client(t, "a")
