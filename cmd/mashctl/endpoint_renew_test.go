@@ -339,10 +339,17 @@ func TestEndpointRenewNotProved(t *testing.T) {
 	if code != 1 || json.Unmarshal([]byte(out), &j) != nil || j["delivered"] != true || j["proved"] != false || j["revoked_at"] != nil {
 		t.Errorf("json: %d %q", code, out)
 	}
+	// --again sent a second, newer credential: the facts are that one's
 	msgs := h.inboxMessages(a)
-	sent, err := jwt.DecodeUserClaims(string(msgs[len(msgs)-1].Data))
+	if len(msgs) != 2 {
+		t.Fatalf("inbox holds %d messages, want 2", len(msgs))
+	}
+	sent, err := jwt.DecodeUserClaims(string(msgs[1].Data))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if sent.Subject != pub || sent.IssuedAt <= uc.IssuedAt {
+		t.Errorf("sent %s %d, want key %s and an iat after %d", sent.Subject, sent.IssuedAt, pub, uc.IssuedAt)
 	}
 	if j["key"] != pub || j["iat"] != float64(sent.IssuedAt) {
 		t.Errorf("key %v iat %v, want the delivered credential's %s %d", j["key"], j["iat"], pub, sent.IssuedAt)
