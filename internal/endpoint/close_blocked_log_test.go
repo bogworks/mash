@@ -14,10 +14,14 @@ import (
 type stuckWriter struct {
 	once         sync.Once
 	wrote, letGo chan struct{}
+	first        string // the line that stuck; read it after wrote
 }
 
 func (w *stuckWriter) Write(p []byte) (int, error) {
-	w.once.Do(func() { close(w.wrote) })
+	w.once.Do(func() {
+		w.first = string(p)
+		close(w.wrote)
+	})
 	<-w.letGo
 	return len(p), nil
 }
