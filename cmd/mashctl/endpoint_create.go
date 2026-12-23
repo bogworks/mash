@@ -649,6 +649,9 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 			}
 		}
 		if !finished {
+			if serr := epSigningCheck(keys); serr != nil { // the real run refuses here, so this one does too
+				return t, epResult{}, serr
+			}
 			if _, err := epCreatePolicy(ctx, cfg, env, adm, addr, keys); err != nil {
 				return t, epResult{}, err
 			}

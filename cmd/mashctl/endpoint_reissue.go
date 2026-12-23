@@ -179,6 +179,9 @@ func epReissue(in *epInput, env func(string) string, lookup config.Lookup, stder
 				return refuse(ref)
 			}
 		}
+		if serr := epSigningCheck(keys); serr != nil { // the real run refuses here, so this one does too
+			return t, epResult{}, serr
+		}
 		if f := run.policyStop(); f != nil {
 			return failed(f)
 		}
