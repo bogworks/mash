@@ -150,8 +150,15 @@ func TestMergify_waitsOnlyForChecksThatExist(t *testing.T) {
 			t.Errorf("queue_conditions lack %q", want)
 		}
 	}
-	if strings.Join(q.MergeConditions, "|") != "check-success = "+actionsApp+"pr-check|check-success = "+actionsApp+"lint|check-success = "+actionsApp+"changelog-notes" {
-		t.Errorf("merge_conditions = %v, want @github-actions/pr-check, @github-actions/lint and @github-actions/changelog-notes on the queue branch's run", q.MergeConditions)
+	if strings.Join(q.MergeConditions, "|") != "check-success = "+actionsApp+"pr-check|check-success = "+actionsApp+"full-tier|check-success = "+actionsApp+"lint|check-success = "+actionsApp+"changelog-notes" {
+		t.Errorf("merge_conditions = %v, want @github-actions/pr-check, @github-actions/full-tier, @github-actions/lint and @github-actions/changelog-notes on the queue branch's run", q.MergeConditions)
+	}
+	// full-tier runs on a queue draft only: as an entry condition it could never be met, and it would no longer set the merge
+	// conditions apart from the entry conditions (ADR 0273).
+	for _, r := range m.QueueRules {
+		if strings.Contains(fmt.Sprint(r.QueueConditions), "full-tier") {
+			t.Errorf("queue %s has full-tier in queue_conditions", r.Name)
+		}
 	}
 	if q.MergeMethod != "fast-forward" || m.MergeQueue.MaxParallelChecks != 1 {
 		t.Errorf("main must only move to a tested commit: merge_method %q, max_parallel_checks %d",

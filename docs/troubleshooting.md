@@ -237,7 +237,7 @@ A batch of more than 10 messages or 16 KiB is shown as a digest: one line per me
 
 ## `mash status --detail` shows more traffic than mail
 
-The `traffic:` line, for example `traffic:        215 messages, 70 KB in the last 1 min`, does not count mail. It counts every NATS message in and out on this session's own connection to the server: mail, and also mash's own requests, the server's answers to them, and presence. So it is well above the number of mails, most of all in the first minutes of a session, and it keeps rising while no mail arrives: an idle session carries about 3,000 messages an hour. The size is that of the messages themselves; the network carries more.
+The `traffic:` line, for example `traffic:        215 messages, 70 KB in the last 1 min`, does not count mail. It counts every NATS message in and out on this session's own connection to the server: mail, and also mash's own requests, the server's answers to them, and presence. So it is well above the number of mails, most of all in the first minutes of a session, and traffic goes on even while no mail arrives: an idle session carries about 3,000 messages an hour. The size is that of the messages themselves; the network carries more.
 
 To see how many mails there are, run `mash inbox`.
 
