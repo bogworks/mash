@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"os"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -143,7 +142,7 @@ func TestBuiltBinaryWhoCountsForgedDiscoveryAnswers(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := nc.FlushTimeout(5 * time.Second); err != nil {
+		if err := nc.FlushTimeout(testWait); err != nil {
 			t.Fatal(err)
 		}
 		return func() { _ = sub.Unsubscribe() }

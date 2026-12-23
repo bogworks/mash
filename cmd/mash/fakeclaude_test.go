@@ -110,7 +110,7 @@ func fakeClaudeMain() {
 			msg, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": callID, "method": "tools/call",
 				"params": map[string]any{"name": tool, "arguments": json.RawMessage(args)}})
 			io.WriteString(serveIn, string(msg)+"\n")
-			timeout := time.After(15 * time.Second)
+			timeout := time.After(testWait)
 		wait:
 			for {
 				select {
@@ -240,7 +240,7 @@ func (f *fakeClaude) hookRaw(t *testing.T, session string) (stdout, stderr strin
 			t.Fatalf("hook reply %q (%v)", l, err)
 		}
 		return r.Stdout, r.Stderr
-	case <-time.After(20 * time.Second):
+	case <-time.After(testWait):
 		t.Fatal("no hook reply")
 	}
 	return "", ""
@@ -259,7 +259,7 @@ func (f *fakeClaude) stop() {
 	go func() { f.cmd.Wait(); close(done) }()
 	select {
 	case <-done:
-	case <-time.After(10 * time.Second):
+	case <-time.After(testWait):
 		// the group, not just the fake claude: a serve that did not end on EOF would be left running with parent 1
 		_ = syscall.Kill(-f.pid, syscall.SIGKILL)
 		<-done
@@ -304,7 +304,7 @@ func (f *fakeClaude) reply(t *testing.T) string {
 			t.Fatal("the fake claude exited")
 		}
 		return l
-	case <-time.After(30 * time.Second):
+	case <-time.After(testWait):
 		t.Fatal("no reply from the fake claude")
 	}
 	return ""

@@ -8,7 +8,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/cliframe"
@@ -237,7 +236,7 @@ func TestWhoMCPTool(t *testing.T) {
 		t.Fatalf("who schema: %v", props)
 	}
 	var cliOut string
-	eventually(t, 5*time.Second, "b online", func() bool {
+	eventually(t, testWait, "b online", func() bool {
 		cliOut, _ = w.cli(t, "a", "who")
 		return whoShows(cliOut, tTo("b"), "online")
 	})

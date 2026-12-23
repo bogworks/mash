@@ -33,20 +33,20 @@ func strangerEnv(w *world, extra map[string]string) map[string]string {
 // and that serve acks them (unread 0).
 func strangerDelivery(t *testing.T, w *world, c *fakeClaude, sp spool.Spool, session string) {
 	t.Helper()
-	eventually(t, 20*time.Second, "serve owns the spool", func() bool { return sp.Owner() != "" })
+	eventually(t, testWait, "serve owns the spool", func() bool { return sp.Owner() != "" })
 	for _, body := range []string{"first task", "second task"} {
 		if out, code := w.cli(t, "b", "send", tTo("a"), "--kind", "task", body); code != 0 {
 			t.Fatalf("send: %s", out)
 		}
 	}
-	eventually(t, 10*time.Second, "serve spooled both", func() bool { e, _ := sp.Waiting(); return len(e) == 2 })
+	eventually(t, testWait, "serve spooled both", func() bool { e, _ := sp.Waiting(); return len(e) == 2 })
 	got := c.hook(t, session)
 	for _, want := range []string{"2 messages from o.dev.b", "> first task", "> second task"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("the first hook lacks %q:\n%s", want, got)
 		}
 	}
-	eventually(t, 5*time.Second, "serve acks what the hook showed", func() bool { return unreadOf(t, w, "a") == 0 })
+	eventually(t, testWait, "serve acks what the hook showed", func() bool { return unreadOf(t, w, "a") == 0 })
 	if again := c.hook(t, session); again != "" {
 		t.Fatalf("shown twice: %q", again)
 	}
@@ -114,7 +114,7 @@ func TestStrangerWrappedServeOwnsItsSpool(t *testing.T) {
 	env := strangerEnv(w, map[string]string{"CLAUDE_CODE_SESSION_ID": "s1", "MASH_SPOOL_FROM_START": "1"})
 	sp := spoolOf(env)
 	c := startFakeClaudeMode(t, env, "wrapper")
-	eventually(t, 20*time.Second, "serve owns the spool", func() bool { return sp.Owner() != "" })
+	eventually(t, testWait, "serve owns the spool", func() bool { return sp.Owner() != "" })
 	if ownedByPID(sp, c.pid) {
 		t.Fatalf("serve's parent is claude %d: the wrapper did not interpose (owner %s)", c.pid, sp.Owner())
 	}
@@ -131,7 +131,7 @@ func TestStrangerWrappedServeOwnsItsSpool(t *testing.T) {
 	if got := c.hook(t, "s1"); !strings.Contains(got, "> through the wrapper") {
 		t.Fatalf("the owner's hook showed %q", got)
 	}
-	eventually(t, 5*time.Second, "serve acks what was shown", func() bool { return unreadOf(t, w, "a") == 0 })
+	eventually(t, testWait, "serve acks what was shown", func() bool { return unreadOf(t, w, "a") == 0 })
 }
 
 // S4: hooks disabled; the fake claude never runs one. Needs gate 3 (#200), the degradation to "hooks do not run".
@@ -142,7 +142,7 @@ func TestStrangerHooksDisabled(t *testing.T) {
 	idle := 5 * time.Second
 	c := startFakeClaude(t, env, true)
 	sp := spoolOf(env)
-	eventually(t, 20*time.Second, "serve owns the spool", func() bool { return sp.Owner() != "" })
+	eventually(t, testWait, "serve owns the spool", func() bool { return sp.Owner() != "" })
 	if out, code := w.cli(t, "b", "send", tTo("a"), "--kind", "task", "hooks are off"); code != 0 {
 		t.Fatalf("send: %s", out)
 	}
@@ -160,7 +160,7 @@ func TestStrangerHooksDisabled(t *testing.T) {
 	if got := c.call(t, "read", `{"number":1}`); !strings.Contains(got, "\n\n> hooks are off") {
 		t.Fatalf("read:\n%s", got)
 	}
-	eventually(t, 5*time.Second, "read acked the message", func() bool { return unreadOf(t, w, "a") == 0 })
+	eventually(t, testWait, "read acked the message", func() bool { return unreadOf(t, w, "a") == 0 })
 }
 
 // The who tool inside serve asks who is online when called (ADR 0066): the serving endpoint answers, the one that is
@@ -169,7 +169,7 @@ func TestServeWhoToolAsksNow(t *testing.T) {
 	skipOnWindows(t)
 	w := newWorld(t, "a", "b")
 	c := startFakeClaude(t, strangerEnv(w, nil), true)
-	eventually(t, 20*time.Second, "who shows a online", func() bool {
+	eventually(t, testWait, "who shows a online", func() bool {
 		out := c.call(t, "who", `{}`)
 		return whoShows(out, tTo("a"), "online") && whoShows(out, tTo("b"), "offline")
 	})

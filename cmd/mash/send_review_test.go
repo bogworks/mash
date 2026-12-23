@@ -5,7 +5,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 )
 
 func runStdin(w *world, as, stdin string, args ...string) (out, errb string, code int) {
@@ -55,14 +54,14 @@ func TestSendBlankMessageRefused(t *testing.T) {
 	s := startServe(t, w.env["b"])
 	s.initialize(t)
 	s.send(t, `{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"send","arguments":{"address":"o.dev.a","message":"   "}}}`)
-	r := s.await(t, 5*time.Second, idIs(20))["result"].(map[string]any)
+	r := s.await(t, testWait, idIs(20))["result"].(map[string]any)
 	txt := r["content"].([]any)[0].(map[string]any)["text"].(string)
 	if r["isError"] != true || !strings.Contains(txt, "message is required") {
 		t.Fatalf("mcp blank: %q %v", txt, r["isError"])
 	}
 	// the old argument names are reported as unknown, with the valid ones listed
 	s.send(t, `{"jsonrpc":"2.0","id":`+strconv.Itoa(21)+`,"method":"tools/call","params":{"name":"send","arguments":{"to":"o.dev.a","text":"hi"}}}`)
-	r = s.await(t, 5*time.Second, idIs(21))["result"].(map[string]any)
+	r = s.await(t, testWait, idIs(21))["result"].(map[string]any)
 	txt = r["content"].([]any)[0].(map[string]any)["text"].(string)
 	if r["isError"] != true || !strings.Contains(txt, "unknown argument text") && !strings.Contains(txt, "unknown argument to") ||
 		!strings.Contains(txt, "the arguments are address, message, kind, urgent, reply_to, relay, id") {

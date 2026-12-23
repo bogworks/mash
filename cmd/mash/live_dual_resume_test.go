@@ -433,7 +433,7 @@ func liveDualResume(t *testing.T, id string, tokens bool) {
 	a.kill()
 	select {
 	case <-a.exited():
-	case <-time.After(20 * time.Second):
+	case <-time.After(testWait):
 	}
 	time.Sleep(5 * time.Second)
 	ls.info(t, id, "after killing A: B alive", "%v; spool %s", !b.isExited(), spoolState())
@@ -465,7 +465,7 @@ func liveDualResume(t *testing.T, id string, tokens bool) {
 	b.closeStdin()
 	select {
 	case <-b.exited():
-	case <-time.After(20 * time.Second):
+	case <-time.After(testWait):
 		b.kill()
 		<-b.exited()
 	}

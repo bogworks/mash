@@ -39,7 +39,7 @@ func TestHookOwnershipThroughARealProcessChain(t *testing.T) {
 	w := newWorld(t, "a", "b")
 	sp := spoolOf(w.env["a"])
 	owner := startFakeClaude(t, w.env["a"], true)
-	eventually(t, 20*time.Second, "serve owns the spool as its claude", func() bool { return ownedByPID(sp, owner.pid) })
+	eventually(t, testWait, "serve owns the spool as its claude", func() bool { return ownedByPID(sp, owner.pid) })
 	other := startFakeClaude(t, w.env["a"], false) // same endpoint, another claude process, no serve
 
 	hooked := filepath.Join(sp.Dir, ".hooked")
@@ -61,7 +61,7 @@ func TestHookOwnershipThroughARealProcessChain(t *testing.T) {
 		if out, code := w.cli(t, "b", "send", tTo("a"), body); code != 0 {
 			t.Fatalf("send: %s", out)
 		}
-		eventually(t, 10*time.Second, "serve spooled "+body, func() bool { e, _ := sp.Waiting(); return len(e) == 1 })
+		eventually(t, testWait, "serve spooled "+body, func() bool { e, _ := sp.Waiting(); return len(e) == 1 })
 	}
 	send("hello through the chain")
 	if got := other.hook(t, "S1"); got != "" {
@@ -76,7 +76,7 @@ func TestHookOwnershipThroughARealProcessChain(t *testing.T) {
 	if e, _ := sp.Waiting(); len(e) != 0 {
 		t.Fatalf("left waiting: %+v", e)
 	}
-	eventually(t, 5*time.Second, "serve acks what was shown", func() bool { return unreadOf(t, w, "a") == 0 })
+	eventually(t, testWait, "serve acks what was shown", func() bool { return unreadOf(t, w, "a") == 0 })
 
 	// /clear: the hook has a new session_id, the claude process and its serve are the same.
 	send("after the clear")
@@ -86,7 +86,7 @@ func TestHookOwnershipThroughARealProcessChain(t *testing.T) {
 	if e, _ := sp.Waiting(); len(e) != 0 {
 		t.Fatalf("left waiting after /clear: %+v", e)
 	}
-	eventually(t, 5*time.Second, "serve acks what was shown", func() bool { return unreadOf(t, w, "a") == 0 })
+	eventually(t, testWait, "serve acks what was shown", func() bool { return unreadOf(t, w, "a") == 0 })
 }
 
 // A claude restart: the old claude and its serve die with mail spooled and unshown; the new claude's serve takes the
@@ -106,12 +106,12 @@ func TestHookMailSurvivesAClaudeRestart(t *testing.T) {
 	}
 	sp := spoolOf(w.env["a"])
 	old := startFakeClaude(t, w.env["a"], true)
-	eventually(t, 20*time.Second, "serve owns the spool", func() bool { return ownedByPID(sp, old.pid) })
+	eventually(t, testWait, "serve owns the spool", func() bool { return ownedByPID(sp, old.pid) })
 	old.hook(t, "S1") // the session is on the spool from now on
 	if out, code := w.cli(t, "b", "send", tTo("a"), "survives the restart"); code != 0 {
 		t.Fatalf("send: %s", out)
 	}
-	eventually(t, 10*time.Second, "serve spooled it", func() bool { e, _ := sp.Waiting(); return len(e) == 1 })
+	eventually(t, testWait, "serve spooled it", func() bool { e, _ := sp.Waiting(); return len(e) == 1 })
 	old.kill() // before any hook showed it
 
 	fresh := startFakeClaude(t, w.env["a"], true)
@@ -127,7 +127,7 @@ func TestHookMailSurvivesAClaudeRestart(t *testing.T) {
 	if shown != 1 {
 		t.Fatalf("the old mail was shown %d times by the new claude", shown)
 	}
-	eventually(t, 5*time.Second, "serve acks it", func() bool { return unreadOf(t, w, "a") == 0 })
+	eventually(t, testWait, "serve acks it", func() bool { return unreadOf(t, w, "a") == 0 })
 	if got := fresh.hook(t, "S-new"); got != "" {
 		t.Fatalf("shown again: %q", got)
 	}
@@ -155,16 +155,16 @@ func TestHookShownOnceAcrossAServeKilledBeforeAck(t *testing.T) {
 		env[k] = v
 	}
 	old := startFakeClaude(t, env, true)
-	eventually(t, 20*time.Second, "serve owns the spool", func() bool { return ownedByPID(sp, old.pid) })
+	eventually(t, testWait, "serve owns the spool", func() bool { return ownedByPID(sp, old.pid) })
 	old.hook(t, "S1") // the session is on the spool from now on
 	if out, code := w.cli(t, "b", "send", tTo("a"), "shown once"); code != 0 {
 		t.Fatalf("send: %s", out)
 	}
-	eventually(t, 10*time.Second, "serve spooled it", func() bool { e, _ := sp.Waiting(); return len(e) == 1 })
+	eventually(t, testWait, "serve spooled it", func() bool { e, _ := sp.Waiting(); return len(e) == 1 })
 	if got := old.hook(t, "S1"); !strings.Contains(got, "> shown once") {
 		t.Fatalf("the hook showed %q", got)
 	}
-	eventually(t, 10*time.Second, "serve reached the failpoint", func() bool {
+	eventually(t, testWait, "serve reached the failpoint", func() bool {
 		b, _ := os.ReadFile(serveLog)
 		return strings.Count(string(b), "mash serve: failpoint before-ack #") == 1
 	})
@@ -228,7 +228,7 @@ func sendAndSpool(t *testing.T, w *world, sp spool.Spool, body string) {
 	if out, code := w.cli(t, "b", "send", tTo("a"), body); code != 0 {
 		t.Fatalf("send: %s", out)
 	}
-	eventually(t, 10*time.Second, "serve spooled "+body, func() bool { e, _ := sp.Waiting(); return len(e) == 1 })
+	eventually(t, testWait, "serve spooled "+body, func() bool { e, _ := sp.Waiting(); return len(e) == 1 })
 }
 
 // Serve started through a shell that does not exec it: serve's parent is the shell, not claude, so the process rule
@@ -239,7 +239,7 @@ func TestHookOwnershipThroughANonExecWrapper(t *testing.T) {
 	w := newWorld(t, "a", "b")
 	sp := spoolOf(w.env["a"])
 	c := startFakeClaudeMode(t, withEnv(w.env["a"], map[string]string{"CLAUDE_CODE_SESSION_ID": "S-wrap"}), "wrapper")
-	eventually(t, 20*time.Second, "serve owns the spool", func() bool { return sp.Owner() != "" })
+	eventually(t, testWait, "serve owns the spool", func() bool { return sp.Owner() != "" })
 	if ownedByPID(sp, c.pid) {
 		t.Fatalf("serve's parent is claude %d: the wrapper did not interpose (owner %s)", c.pid, sp.Owner())
 	}
@@ -251,7 +251,7 @@ func TestHookOwnershipThroughANonExecWrapper(t *testing.T) {
 	if e, _ := sp.Waiting(); len(e) != 0 {
 		t.Fatalf("left waiting: %+v", e)
 	}
-	eventually(t, 5*time.Second, "serve acks what was shown", func() bool { return unreadOf(t, w, "a") == 0 })
+	eventually(t, testWait, "serve acks what was shown", func() bool { return unreadOf(t, w, "a") == 0 })
 }
 
 // A second claude with the same endpoint name, another session id and no launch token matches no rule: it prints
@@ -261,7 +261,7 @@ func TestHookUnderAnotherClaudeIsRefusedAndRecorded(t *testing.T) {
 	w := newWorld(t, "a", "b")
 	sp := spoolOf(w.env["a"])
 	owner := startFakeClaude(t, withEnv(w.env["a"], map[string]string{"CLAUDE_CODE_SESSION_ID": "S-owner", "MASH_SPOOL_FROM_START": "1"}), true)
-	eventually(t, 20*time.Second, "serve owns the spool", func() bool { return ownedByPID(sp, owner.pid) })
+	eventually(t, testWait, "serve owns the spool", func() bool { return ownedByPID(sp, owner.pid) })
 	other := startFakeClaude(t, withEnv(w.env["a"], map[string]string{"CLAUDE_CODE_SESSION_ID": "S-other"}), false)
 	sendAndSpool(t, w, sp, "not for the other claude")
 
@@ -293,7 +293,7 @@ func TestHookAfterClearWithLaunchToken(t *testing.T) {
 	w := newWorld(t, "a", "b")
 	sp := spoolOf(w.env["a"])
 	startFakeClaude(t, withEnv(w.env["a"], map[string]string{"CLAUDE_CODE_SESSION_ID": "S-old", "MASH_LAUNCH_TOKEN": "launch-1"}), true)
-	eventually(t, 20*time.Second, "serve owns the spool", func() bool { return sp.Owner() != "" })
+	eventually(t, testWait, "serve owns the spool", func() bool { return sp.Owner() != "" })
 	cleared := startFakeClaude(t, withEnv(w.env["a"], map[string]string{"CLAUDE_CODE_SESSION_ID": "S-new", "MASH_LAUNCH_TOKEN": "launch-1"}), false)
 	cleared.hook(t, "S-new")
 	sendAndSpool(t, w, sp, "after the clear, by token")
@@ -303,7 +303,7 @@ func TestHookAfterClearWithLaunchToken(t *testing.T) {
 	if e, _ := sp.Waiting(); len(e) != 0 {
 		t.Fatalf("left waiting: %+v", e)
 	}
-	eventually(t, 5*time.Second, "serve acks what was shown", func() bool { return unreadOf(t, w, "a") == 0 })
+	eventually(t, testWait, "serve acks what was shown", func() bool { return unreadOf(t, w, "a") == 0 })
 }
 
 // The hook's session id is the one on its stdin; CLAUDE_CODE_SESSION_ID only fills in when stdin has none. With both set
@@ -313,7 +313,7 @@ func TestHookStdinSessionIDBeatsTheEnvironment(t *testing.T) {
 	w := newWorld(t, "a", "b")
 	sp := spoolOf(w.env["a"])
 	owner := startFakeClaude(t, withEnv(w.env["a"], map[string]string{"CLAUDE_CODE_SESSION_ID": "S-owner", "MASH_SPOOL_FROM_START": "1"}), true)
-	eventually(t, 20*time.Second, "serve owns the spool", func() bool { return ownedByPID(sp, owner.pid) })
+	eventually(t, testWait, "serve owns the spool", func() bool { return ownedByPID(sp, owner.pid) })
 	// Another claude whose environment claims the owner's session id, while its stdin says otherwise: refused.
 	liar := startFakeClaude(t, withEnv(w.env["a"], map[string]string{"CLAUDE_CODE_SESSION_ID": "S-owner"}), false)
 	sendAndSpool(t, w, sp, "stdin decides")
@@ -340,7 +340,7 @@ func TestHookOtherLaunchOfTheSameSessionIsRefusedAndToldOnce(t *testing.T) {
 		return withEnv(w.env["a"], map[string]string{"CLAUDE_CODE_SESSION_ID": "S-one", "MASH_LAUNCH_TOKEN": tok, "MASH_SPOOL_FROM_START": "1"})
 	}
 	owner := startFakeClaude(t, envFor("tok-holder"), true)
-	eventually(t, 20*time.Second, "serve owns the spool", func() bool { return ownedByPID(sp, owner.pid) })
+	eventually(t, testWait, "serve owns the spool", func() bool { return ownedByPID(sp, owner.pid) })
 	copy1 := startFakeClaude(t, envFor("tok-copy1"), false)
 	copy2 := startFakeClaude(t, envFor("tok-copy2"), false)
 	hooked := filepath.Join(sp.Dir, ".hooked")
@@ -405,7 +405,7 @@ func TestHookWaiterWithEmptyTokensIsRefusedAndToldOnce(t *testing.T) {
 		return withEnv(w.env["a"], map[string]string{"CLAUDE_CODE_SESSION_ID": "S-two", "MASH_LAUNCH_TOKEN": "", "MASH_SPOOL_FROM_START": "1"})
 	}
 	owner := startFakeClaude(t, envFor(), true)
-	eventually(t, 20*time.Second, "serve owns the spool", func() bool { return ownedByPID(sp, owner.pid) })
+	eventually(t, testWait, "serve owns the spool", func() bool { return ownedByPID(sp, owner.pid) })
 	cp := startFakeClaude(t, envFor(), false)
 	sendAndSpool(t, w, sp, "for the holder only")
 

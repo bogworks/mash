@@ -60,10 +60,10 @@ func TestStatusDetailChannelWritesInSessionAndAtShell(t *testing.T) {
 	if _, code := w.cli(t, "b", "send", tTo("a"), "wake me"); code != 0 {
 		t.Fatal("send failed")
 	}
-	s.await(t, 15*time.Second, isChannel)
+	s.await(t, testWait, isChannel)
 	var tool string
 	id := 41
-	eventually(t, 10*time.Second, "the tool counts the write", func() bool {
+	eventually(t, testWait, "the tool counts the write", func() bool {
 		id++
 		tool = resultText(s.call(t, id, "status", `{"detail":true}`))
 		return !strings.Contains(tool, none)
@@ -72,7 +72,7 @@ func TestStatusDetailChannelWritesInSessionAndAtShell(t *testing.T) {
 		t.Errorf("tool: %s", tool)
 	}
 	var out string
-	eventually(t, 10*time.Second, "the shell reads the write from the record", func() bool {
+	eventually(t, testWait, "the shell reads the write from the record", func() bool {
 		out, _ = w.cli(t, "a", "status", "--detail")
 		return !strings.Contains(out, none)
 	})
@@ -97,7 +97,7 @@ func TestChannelNoteAtShell(t *testing.T) {
 	w, s := hooklessWorld(t, time.Hour)
 	sp := spoolFor(w, "a")
 	var rec map[string]any
-	eventually(t, 10*time.Second, "serve records its state", func() bool {
+	eventually(t, testWait, "serve records its state", func() bool {
 		b, ok := sp.HookState()
 		rec = nil // Unmarshal keeps a map's old keys
 		return ok && json.Unmarshal(b, &rec) == nil && rec["channel_writes"] != nil && rec["scanning"] == nil

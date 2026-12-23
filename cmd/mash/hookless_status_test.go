@@ -35,7 +35,7 @@ func sendAndWaitSpooled(t *testing.T, w *world, body string) spool.Entry {
 		t.Fatalf("send: %s", out)
 	}
 	var e []spool.Entry
-	eventually(t, 10*time.Second, "serve spooled "+body, func() bool { e, _ = sp.Waiting(); return len(e) == 1 })
+	eventually(t, testWait, "serve spooled "+body, func() bool { e, _ = sp.Waiting(); return len(e) == 1 })
 	return e[0]
 }
 
@@ -65,7 +65,7 @@ func TestReadToolAcksOnlyWhenProvenHookless(t *testing.T) {
 	if out := resultText(s.call(t, 22, "read", seqArg)); !strings.Contains(out, "the body") {
 		t.Fatalf("read: %s", out)
 	}
-	eventually(t, 10*time.Second, "read acked the message", func() bool {
+	eventually(t, testWait, "read acked the message", func() bool {
 		ws, _ := sp.Waiting()
 		return len(ws) == 0 && unreadOf(t, w, "a") == 0
 	})
@@ -112,7 +112,7 @@ func TestReadToolDoesNotDrainWhenResultWriteFails(t *testing.T) {
 		inW.Close()
 		select {
 		case <-s.done:
-		case <-time.After(5 * time.Second):
+		case <-time.After(testWait):
 			t.Error("serve did not exit when stdin closed")
 		}
 	})
@@ -133,7 +133,7 @@ func TestReadToolDoesNotDrainWhenResultWriteFails(t *testing.T) {
 	if out := resultText(s.call(t, 33, "read", seqArg)); !strings.Contains(out, "the body") {
 		t.Fatalf("read: %s", out)
 	}
-	eventually(t, 10*time.Second, "a written read acked the message", func() bool {
+	eventually(t, testWait, "a written read acked the message", func() bool {
 		ws, _ := sp.Waiting()
 		return len(ws) == 0 && unreadOf(t, w, "a") == 0
 	})
