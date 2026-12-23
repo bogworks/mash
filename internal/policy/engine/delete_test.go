@@ -33,7 +33,7 @@ func (f *fakeRemover) SignedFrom() string {
 	return f.from
 }
 func (f *fakeRemover) AppliedNow(context.Context) (string, error) { return f.SignedFrom(), nil }
-func (f *fakeRemover) RemoveEndpoint(_ context.Context, _, user string, _ time.Time) (string, bool, error) {
+func (f *fakeRemover) RemoveEndpoint(_ context.Context, _, user string, _ time.Time, _ []string) (string, bool, error) {
 	f.calls++
 	f.users = append(f.users, user)
 	return f.tok, f.done, nil
@@ -372,9 +372,9 @@ type watchRemover struct {
 	seen func(string)
 }
 
-func (r watchRemover) RemoveEndpoint(ctx context.Context, sender, user string, at time.Time) (string, bool, error) {
+func (r watchRemover) RemoveEndpoint(ctx context.Context, sender, user string, at time.Time, committed []string) (string, bool, error) {
 	r.seen("read")
-	return r.fakeRemover.RemoveEndpoint(ctx, sender, user, at)
+	return r.fakeRemover.RemoveEndpoint(ctx, sender, user, at, committed)
 }
 
 // The account write of a delete is made under the key-store lock that revoke takes, inside the ledger lock.

@@ -41,7 +41,7 @@ func TestRemoveEndpointRemovesOneKeyAndRevokes(t *testing.T) {
 	time.Sleep(1100 * time.Millisecond) // the record id hashes the issue second: the removal must not share the start's
 	iss := w.issuer(newMemCluster(start, "s1"))
 	at := time.Now().Add(time.Hour).Truncate(time.Second)
-	tok, done, err := iss.RemoveEndpoint(context.Background(), newSender, user, at)
+	tok, done, err := iss.RemoveEndpoint(context.Background(), newSender, user, at, nil)
 	if err != nil || done {
 		t.Fatalf("done = %v, err = %v", done, err)
 	}
@@ -85,11 +85,11 @@ func TestRemoveEndpointRemovesOneKeyAndRevokes(t *testing.T) {
 func TestRemoveEndpointRerunIsDone(t *testing.T) {
 	w, start, user := removeWorld(t)
 	at := time.Now().Add(time.Hour)
-	tok, _, err := w.issuer(newMemCluster(start, "s1")).RemoveEndpoint(context.Background(), newSender, user, at)
+	tok, _, err := w.issuer(newMemCluster(start, "s1")).RemoveEndpoint(context.Background(), newSender, user, at, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tok2, done, err := w.issuer(newMemCluster(tok, "s1")).RemoveEndpoint(context.Background(), newSender, user, at.Add(time.Hour))
+	tok2, done, err := w.issuer(newMemCluster(tok, "s1")).RemoveEndpoint(context.Background(), newSender, user, at.Add(time.Hour), nil)
 	if err != nil || !done || tok2 != tok {
 		t.Fatalf("done %v err %v same %v", done, err, tok2 == tok)
 	}
@@ -99,7 +99,7 @@ func TestRemoveEndpointOnlyRevocation(t *testing.T) {
 	w, _, user := removeWorld(t)
 	at := time.Now().Add(time.Hour).Truncate(time.Second)
 	// w.start never carried the new endpoint's key
-	tok, done, err := w.issuer(newMemCluster(w.start, "s1")).RemoveEndpoint(context.Background(), newSender, user, at)
+	tok, done, err := w.issuer(newMemCluster(w.start, "s1")).RemoveEndpoint(context.Background(), newSender, user, at, nil)
 	if err != nil || done {
 		t.Fatalf("done %v err %v", done, err)
 	}
@@ -117,7 +117,7 @@ func TestRemoveEndpointMixedRefusedAtDone(t *testing.T) {
 	w, start, user := removeWorld(t)
 	at := time.Now().Add(time.Hour)
 	time.Sleep(1100 * time.Millisecond) // distinct record ids need distinct issue seconds
-	pend, _, err := w.issuer(newMemCluster(start, "s1")).RemoveEndpoint(context.Background(), newSender, user, at)
+	pend, _, err := w.issuer(newMemCluster(start, "s1")).RemoveEndpoint(context.Background(), newSender, user, at, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +125,7 @@ func TestRemoveEndpointMixedRefusedAtDone(t *testing.T) {
 	cl.jwts["s2"] = pend
 	iss := w.issuer(cl)
 	iss.Partial = &PartialState{InForce: start, Pending: pend}
-	_, done, err := iss.RemoveEndpoint(context.Background(), newSender, user, at)
+	_, done, err := iss.RemoveEndpoint(context.Background(), newSender, user, at, nil)
 	if err == nil || done || !strings.Contains(err.Error(), "the servers hold different records") {
 		t.Fatalf("done %v err %v", done, err)
 	}
@@ -135,7 +135,7 @@ func TestRemoveEndpointRefusals(t *testing.T) {
 	w, start, user := removeWorld(t)
 	ctx := context.Background()
 	at := time.Now().Add(time.Hour)
-	if _, _, err := w.issuer(newMemCluster(start, "s1")).RemoveEndpoint(ctx, "bar.d.y", user, at); err == nil || !strings.Contains(err.Error(), "not an endpoint of owner") {
+	if _, _, err := w.issuer(newMemCluster(start, "s1")).RemoveEndpoint(ctx, "bar.d.y", user, at, nil); err == nil || !strings.Contains(err.Error(), "not an endpoint of owner") {
 		t.Errorf("wrong owner: %v", err)
 	}
 }
@@ -166,7 +166,7 @@ func TestRemoveEndpointCarriesAForeignKeyNamedLikeTheEndpoint(t *testing.T) {
 	at := time.Now().Add(time.Hour)
 	for name, from := range map[string]string{"with mash's key": start, "without it": w.start} {
 		from = reSign(t, w, from, foreign)
-		tok, done, err := w.issuer(newMemCluster(from, "s1")).RemoveEndpoint(context.Background(), newSender, user, at)
+		tok, done, err := w.issuer(newMemCluster(from, "s1")).RemoveEndpoint(context.Background(), newSender, user, at, nil)
 		if err != nil || done {
 			t.Fatalf("%s: done %v, err %v", name, done, err)
 		}
@@ -201,7 +201,7 @@ func TestRemoveEndpointRefusesItsKeyUnderAnotherScope(t *testing.T) {
 					ac.Revoke(user)
 				}
 			})
-			tok, done, err := w.issuer(newMemCluster(from, "s1")).RemoveEndpoint(context.Background(), newSender, user, at)
+			tok, done, err := w.issuer(newMemCluster(from, "s1")).RemoveEndpoint(context.Background(), newSender, user, at, nil)
 			if err == nil || done || tok != "" || !strings.Contains(err.Error(), "under another role or with no scope") {
 				t.Errorf("%s, revoked %v: done %v, err %v", name, revoked, done, err)
 			}
@@ -218,7 +218,7 @@ func TestRemoveEndpointNeverLowersARevocation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, done, err := w.issuer(newMemCluster(tok, "s1")).RemoveEndpoint(context.Background(), newSender, user, late.Add(-2*time.Hour))
+	out, done, err := w.issuer(newMemCluster(tok, "s1")).RemoveEndpoint(context.Background(), newSender, user, late.Add(-2*time.Hour), nil)
 	if err != nil || done {
 		t.Fatalf("done %v err %v", done, err)
 	}

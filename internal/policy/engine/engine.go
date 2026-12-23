@@ -259,7 +259,7 @@ func (s *Session) run(ctx context.Context, lset listset.ListSet, dryRun bool, do
 		for _, e := range c.Endpoints {
 			pub, ok := signers[e.Sender]
 			if !ok {
-				return policyapply.Status{}, fmt.Errorf("no per-endpoint key for %s: run the migration first", e.Sender)
+				return policyapply.Status{}, fmt.Errorf("no key file for %s (endpoints/%s.nk in the key store): restore the file, or delete the endpoint, whose address cannot then be used again; one that never had a key needs the migration first", e.Sender, e.Sender)
 			}
 			want[e.Sender] = pub
 		}

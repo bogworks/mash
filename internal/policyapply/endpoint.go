@@ -142,7 +142,7 @@ type EndpointRemover interface {
 	// RemoveEndpoint returns the signed account record: the agreed one without the user's scoped key (the endpoint
 	// sender's), everything else unchanged. done is true, with tok the agreed record's token, when the agreed record
 	// already lacks that key: nothing is signed.
-	RemoveEndpoint(ctx context.Context, sender, user string, at time.Time) (tok string, done bool, err error)
+	RemoveEndpoint(ctx context.Context, sender, user string, at time.Time, committed []string) (tok string, done bool, err error)
 }
 
 // DeleteEndpointInput is what DeleteEndpoint needs: the fields of WriteEndpointInput, with the endpoint named by its
@@ -153,6 +153,9 @@ type DeleteEndpointInput struct {
 	// Sender and User are the endpoint's address and its user key; At is the time of the removal.
 	Sender, User string
 	At           time.Time
+	// Committed are the endpoint's scoped keys that the record in force names: what is removed when the key store's key
+	// is missing or is another one.
+	Committed []string
 	// Owner and Account are the owner the account belongs to and the account's public key.
 	Owner, Account string
 	Trust          apply.Trust
@@ -170,7 +173,7 @@ type DeleteEndpointInput struct {
 // size check, local check, compare with the record it was built from, push to every server, proof on every server. A
 // rerun (the agreed record already lacks the key) pushes nothing and proves the agreed record on every server.
 func DeleteEndpoint(ctx context.Context, in DeleteEndpointInput) (EndpointWritten, error) {
-	tok, done, err := in.Issuer.RemoveEndpoint(ctx, in.Sender, in.User, in.At)
+	tok, done, err := in.Issuer.RemoveEndpoint(ctx, in.Sender, in.User, in.At, in.Committed)
 	// Checked as in WriteEndpoint, also when RemoveEndpoint refused the record it read.
 	if base := in.Issuer.SignedFrom(); in.CheckBase != nil && (err == nil || base != "") {
 		if cerr := in.CheckBase(base); cerr != nil {

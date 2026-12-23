@@ -5,8 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
+
+	"github.com/nats-io/jwt/v2"
 
 	"github.com/bogworks/mash/internal/apply"
 	"github.com/bogworks/mash/internal/listset"
@@ -147,8 +150,12 @@ func deleteEndpoint(ctx context.Context, d deleteDeps, sender string, gen uint64
 		// under it takes it again.
 		var w policyapply.EndpointWritten
 		err := d.Keys.WriteAccount(keyLockWait, func() (err error) {
+			committed, err := committedKeys(d.Ledger, inC, sender)
+			if err != nil {
+				return err
+			}
 			w, err = policyapply.DeleteEndpoint(ctx, policyapply.DeleteEndpointInput{
-				Cluster: d.Cluster, Issuer: d.Remover, Sender: sender, User: user, At: at, Owner: d.Owner, Account: d.Account,
+				Cluster: d.Cluster, Issuer: d.Remover, Sender: sender, User: user, At: at, Committed: committed, Owner: d.Owner, Account: d.Account,
 				Trust: d.Trust, Limits: d.Limits, Servers: d.Servers, BeforeCompare: d.Ledger.CheckLease,
 				// The record written becomes the one in force: nothing mash put in it may be missing from it, but
 				// for this endpoint's own removal by an earlier run.
@@ -189,4 +196,31 @@ func deleteEndpoint(ctx context.Context, d deleteDeps, sender string, gen uint64
 	}
 	err = run(ctx, write)
 	return last, err
+}
+
+// committedKeys are the scoped keys the account record in force names for sender with the template the list set in force
+// gives it, which is how mash writes its own. A key of the same role with another template is another tool's. An
+// endpoint that is not in that list set has none.
+func committedKeys(ledger policyapply.ReceivedLedger, inForce *listset.Compiled, sender string) ([]string, error) {
+	i := slices.IndexFunc(inForce.Endpoints, func(e listset.EndpointTemplate) bool { return e.Sender == sender })
+	if i < 0 {
+		return nil, nil
+	}
+	tok, err := ledger.InForceJWT()
+	if err != nil {
+		return nil, err
+	}
+	ac, err := jwt.DecodeAccountClaims(tok)
+	if err != nil {
+		return nil, fmt.Errorf("the account record in force does not decode: %w", err)
+	}
+	var keys []string
+	for _, k := range ac.SigningKeys.Keys() {
+		want := jwt.NewUserScope()
+		want.Key, want.Role, want.Template.Permissions = k, sender, inForce.Endpoints[i].Permissions
+		if sc, _ := ac.SigningKeys.GetScope(k); policyapply.ScopeKey(sc) == policyapply.ScopeKey(want) {
+			keys = append(keys, k)
+		}
+	}
+	return keys, nil
 }
