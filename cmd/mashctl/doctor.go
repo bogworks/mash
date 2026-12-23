@@ -300,7 +300,7 @@ func doctorChecks(rep *doctorReport, env func(string) string, lookup config.Look
 	// 4. storage, then 5. endpoints (which read what storage found)
 	if snap, ok := doctorStorage(rep, ctx, adm, cfg); ok {
 		cancelled, err := cancelledRecords(ctx, adm, cfg, env, snap.Records)
-		doctorEndpoints(rep, snap, adm.Conn().ConnectedServerVersion(), cancelled, err)
+		doctorEndpoints(rep, snap, noneUsable(ctx, adm, snap), cancelled, err)
 	}
 
 	// 6. keys
@@ -512,11 +512,25 @@ func addFindings(rep *doctorReport, name, okDetail string, fails, warns []findin
 	rep.add(name, state, detail.String(), fix)
 }
 
+// noneUsable is why no record of snap is usable, "" when one is, or when the issue record has a signed entry of an
+// endpoint: then the records were signed, and those that are bad now are damaged.
+func noneUsable(ctx context.Context, adm *admin.Admin, snap admin.AuditSnapshot) string {
+	why := snap.NoneUsable(adm.Conn().ConnectedServerVersion())
+	if why == "" {
+		return ""
+	}
+	recs, _, err := adm.Issued(ctx)
+	if err == nil && slices.ContainsFunc(recs, func(r store.Issued) bool { return r.Kind == store.IssuedEndpoint }) {
+		return ""
+	}
+	return why
+}
+
 // doctorEndpoints is the endpoints check: every directory record has an inbox and every inbox a record, no inbox lost
 // mail unread, no inbox is nearly full, the retired-name bucket has room and no unfinished retirement, no record names a
-// cancelled key, and the issue record has room. server is the server's version, for the one line that says why no record
-// is usable; cancelled is what cancelledRecords found and unchecked why it could not look at all of them.
-func doctorEndpoints(rep *doctorReport, snap admin.AuditSnapshot, server string, cancelled []string, unchecked error) {
+// cancelled key, and the issue record has room. unusable is the one line that says why no record is usable, "" to name the
+// bad ones; cancelled is what cancelledRecords found and unchecked why it could not look at all of them.
+func doctorEndpoints(rep *doctorReport, snap admin.AuditSnapshot, unusable string, cancelled []string, unchecked error) {
 	a := buildAudit(snap)
 	var fails, warns []finding
 
@@ -546,8 +560,8 @@ func doctorEndpoints(rep *doctorReport, snap admin.AuditSnapshot, server string,
 		}
 	}
 	show := func(first string) string { return "mashctl endpoint show " + first }
-	if why := snap.NoneUsable(server); why != "" {
-		fails = append(fails, finding{why, "", false})
+	if unusable != "" {
+		fails = append(fails, finding{unusable, "", false})
 	} else if n := len(bad); n > 0 {
 		fails = append(fails, finding{fmt.Sprintf("%s unreadable: %s", count(n, "endpoint record")+" "+plural(n, "is", "are"), names(bad)), "mashctl endpoint list", false})
 	}

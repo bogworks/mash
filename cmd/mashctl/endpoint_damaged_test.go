@@ -137,6 +137,18 @@ func TestStatusAndDoctorSayTheDirectoryIsUnusable(t *testing.T) {
 		t.Errorf("status, one of two: exit %d %q %q", code, so, se)
 	}
 	h.restoreRecord(ad("two"), nil)
+	// An older mashctl did not sign the issue record either.
+	js, err := jetstream.New(h.e.Conn(t, h.e.AdminCreds))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for pub := range h.issued() {
+		for range store.IssuedHistory {
+			if _, err := js.Publish(context.Background(), "$KV."+store.IssuedBucket+"."+pub, []byte("{}")); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	if so, se, code := h.run("status"); code != 1 || strings.Count(flat(so), "not ok: "+line) != 1 || !strings.Contains(se, "hint: mashctl doctor") {
 		t.Errorf("status, both: exit %d\n%s%s", code, so, se)
 	}
