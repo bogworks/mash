@@ -1274,6 +1274,12 @@ func pinsNamePrevious(o Options, x string) (string, error) {
 	if named != prev {
 		return prev, fmt.Errorf("%s names %s, and it should name %s, the newest release tag before v%s: run docs/release.md step 8 (pin the plugin) for %s", pluginPins, named, prev, o.Version, prev)
 	}
+	for _, t := range release.Targets { // the launcher refuses to download an asset it has no checksum for
+		asset := "mash-" + t.GOOS + "-" + t.GOARCH
+		if !regexp.MustCompile(`(?m)^[0-9a-f]{64}  ` + asset + `$`).MatchString(body) {
+			return prev, fmt.Errorf("%s has no checksum for %s of %s: run docs/release.md step 8 (pin the plugin) for %s", pluginPins, asset, prev, prev)
+		}
+	}
 	return prev, nil
 }
 
