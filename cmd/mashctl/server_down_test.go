@@ -390,6 +390,50 @@ func TestRenewUnreadableSystemCreds(t *testing.T) {
 	}
 }
 
+// The check whether a supplied key is revoked needs the system credentials: when they cannot be read, create and
+// reissue say so as renew does.
+func TestPublicKeyUnreadableSystemCreds(t *testing.T) {
+	w := newConfWorld(t, true)
+	w.do("endpoint", "create", "acme.demo.bob")
+	env := func(k string) string { return w.a.env[k] }
+	cfg, err := loadCtlConfig(env, config.LookupFromFunc(env), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(cfg.SysCreds); err != nil {
+		t.Fatal(err)
+	}
+	ukp, _ := nkeys.CreateUser()
+	upub, _ := ukp.PublicKey()
+	pub, join := filepath.Join(t.TempDir(), "k.pub"), filepath.Join(t.TempDir(), "k.join")
+	if err := os.WriteFile(pub, []byte(upub+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	want := "error: cannot read " + cfg.SysCreds + "; nothing was changed\nhint: mashctl doctor\n"
+	for _, args := range [][]string{{"create", "acme.demo.alice"}, {"reissue", "acme.demo.bob"}} {
+		r := w.run("endpoint", args[0], args[1], "--public-key", pub, "--out", join)
+		if r.code != 1 || r.out != "" || !strings.HasSuffix(unfold(r.errs), want) {
+			t.Errorf("%s: %d %q %q, want %q", args[0], r.code, r.out, r.errs, want)
+		}
+	}
+}
+
+// A server that refuses the admin credentials on init's later connections says so in the words of every verb.
+func TestInitAdminConnectionRefused(t *testing.T) {
+	h := newFleetEnv(t)
+	foreign := filepath.Join(t.TempDir(), "foreign.creds")
+	writeForeignCreds(t, foreign)
+	raw, err := os.ReadFile(foreign)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Config{SkipEncryption: true}
+	_, err = askJetStream(cfg, h.env["MASH_SERVER"], raw, 0)
+	if fail := serverFailErr(err); fail == nil || fail.Error() != "the server refused the admin credentials" {
+		t.Errorf("askJetStream: %v", err)
+	}
+}
+
 // A server that stops answering during init, after its first checks, is said as everywhere else.
 func TestInitAdminConnectionSilent(t *testing.T) {
 	e := newApplyEnv(t)

@@ -4,6 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"os"
+	"syscall"
 	"testing"
 
 	"github.com/nats-io/nats.go"
@@ -27,6 +30,8 @@ func TestUnreachableEndOfFile(t *testing.T) {
 		"wrapped eof": fmt.Errorf("read: %w", io.EOF),
 		"unexpected":  io.ErrUnexpectedEOF,
 		"i/o timeout": errors.New("read tcp 127.0.0.1:1: i/o timeout"),
+		"no network":  &net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", syscall.ENETUNREACH)},
+		"no route":    &net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", syscall.EHOSTUNREACH)},
 	} {
 		if !Unreachable(err) {
 			t.Errorf("%s: not silent", name)

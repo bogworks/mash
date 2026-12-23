@@ -475,7 +475,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 			rev, err := r.readToSign(addr, stagedPub)
 			revoked, after, unsure, rerr := epRevokedBy(r.ctx, r.adm, addr, stagedPub, rev, err)
 			if rerr != nil {
-				return "", 0, &epFail{code: "revocation_unknown", detail: fmt.Sprintf("cannot tell whether the staged key %s is revoked: %v; nothing was changed", pending, rerr)}
+				return "", 0, epStagedUnknown(pending, rerr)
 			}
 			if unsure != epSure {
 				detail, hint := epStagedUnsure(r.cfg, addr, pending, unsure)
