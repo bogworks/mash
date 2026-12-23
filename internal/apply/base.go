@@ -28,6 +28,33 @@ type baseJWT struct {
 	// records is every verified record the lookup read, the base among them: the applied ones and the stored copies,
 	// older ones too.
 	records []*jwt.AccountClaims
+	// others is every stored copy for this account that is validly signed by a key that is not an accepted issuer.
+	// Only its revocations are read (CarryRevocations).
+	others []*jwt.AccountClaims
+}
+
+// revoking is every record whose revocations a write from the base keeps.
+func (b baseJWT) revoking() []*jwt.AccountClaims {
+	return append(slices.Clip(b.records), b.others...)
+}
+
+// CarryRevocations adds to claims every revocation a record of records holds, each at the latest time any of them or
+// claims has, and reports whether claims changed (ADR 0280). Nothing else of a record is read.
+func CarryRevocations(claims *jwt.AccountClaims, records []*jwt.AccountClaims) bool {
+	changed := false
+	for _, c := range records {
+		for k, at := range c.Revocations {
+			if got, ok := claims.Revocations[k]; ok && got >= at {
+				continue
+			}
+			if claims.Revocations == nil {
+				claims.Revocations = jwt.RevocationList{}
+			}
+			claims.Revocations[k] = at
+			changed = true
+		}
+	}
+	return changed
 }
 
 // serverExpect is the number of servers a lookup should wait for: what the ping and the inventory say, or 0 (unknown,
@@ -143,6 +170,7 @@ func lookupBase(ctx context.Context, r Resolver, acct string, trust Trust, expec
 	// change it and is left out.
 	var cands []string
 	var skipped error
+	var others []*jwt.AccountClaims
 	seen := map[string]bool{}
 	for _, t := range toks {
 		if t == "" {
@@ -157,6 +185,10 @@ func lookupBase(ctx context.Context, r Resolver, acct string, trust Trust, expec
 		seen[t] = true
 		c, verr := VerifyAccountJWT(t, acct, trust)
 		if verr != nil {
+			// DecodeAccountClaims checks the signature against the record's own issuer.
+			if o, derr := jwt.DecodeAccountClaims(t); derr == nil && o.Subject == acct {
+				others = append(others, o)
+			}
 			if skipped == nil {
 				skipped = fmt.Errorf("refusing the resolver's account JWT: %w", verr)
 			}
@@ -188,7 +220,7 @@ func lookupBase(ctx context.Context, r Resolver, acct string, trust Trust, expec
 			return b, err
 		}
 		b.short = firstNonEmpty(appliedShort, storedShort)
-		b.records = records
+		b.records, b.others = records, others
 		return b, nil
 	}
 	b, err := chooseBase(cands, acct, trust, 0)
@@ -204,7 +236,7 @@ func lookupBase(ctx context.Context, r Resolver, acct string, trust Trust, expec
 		b.warn = fmt.Sprintf("the base is a stored copy newer than any record a server applies (iat %s)", isoTime(b.claims.IssuedAt))
 	}
 	b.short = firstNonEmpty(appliedShort, storedShort)
-	b.records = records
+	b.records, b.others = records, others
 	return b, nil
 }
 
