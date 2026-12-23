@@ -20,3 +20,5 @@ Events: **pr** an ordinary pull request push; **draft** a Mergify merge-queue dr
 | nightly.yml | test (linux, eph) | nightly | no (advisory, ADR 0123) | the ephemeral-runner pilot, both parts of the Linux suite once a day on main; in no required check and no Mergify condition |
 
 Not in the table, by rule: no macOS and no eph job runs on a pull request, a queue draft or a push to main.
+
+On a queue draft `test (linux)` and `test (linux, policy)` run on the runners labelled `mash-queue-test`, and no other job does; the other required jobs run on `mash-queue` ([ADR 0278](decisions/0278-the-queue-s-two-linux-test-jobs-run-on-runners-of-their-own.md)). When no runner carries `mash-queue-test`, both tests wait until one gets the label. They never move to another runner, so `full-tier` and `pr-check` wait too and no code change merges; the queue stops waiting for a batch after its `checks_timeout` (`.mergify.yml`).
