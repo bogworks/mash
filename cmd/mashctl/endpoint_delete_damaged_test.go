@@ -736,3 +736,22 @@ func TestEndpointDeleteSaysThatTheKnownKeysAreCancelled(t *testing.T) {
 		t.Errorf("says both: %q", errs)
 	}
 }
+
+// Without the issue record doctor cannot tell a damaged record from one that was never signed, so it names the record.
+func TestDoctorDoesNotSayNotSignedWithoutTheIssueRecord(t *testing.T) {
+	d := newDamageWorld(t)
+	d.flood(d.key)
+	d.damage()
+	snap, err := d.adm.Audit(d.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if why := noneUsable(d.ctx, d.adm, snap); !strings.Contains(why, storedmsg.SignCommand) {
+		t.Errorf("the issue record has no signed entry of an endpoint: %q", why)
+	}
+	ctx, cancel := context.WithCancel(d.ctx)
+	cancel()
+	if why := noneUsable(ctx, d.adm, snap); why != "" {
+		t.Errorf("the issue record cannot be read: %q", why)
+	}
+}

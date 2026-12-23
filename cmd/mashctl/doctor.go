@@ -543,14 +543,15 @@ func addFindings(rep *doctorReport, name, okDetail string, fails, warns []findin
 }
 
 // noneUsable is why no record of snap is usable, "" when one is, or when the issue record has a signed entry of an
-// endpoint: then the records were signed, and those that are bad now are damaged.
+// endpoint: then the records were signed, and those that are bad now are damaged. It is "" too when the issue record
+// cannot be read: the bad records are named, and nothing says that they were never signed.
 func noneUsable(ctx context.Context, adm *admin.Admin, snap admin.AuditSnapshot) string {
 	why := snap.NoneUsable(adm.Conn().ConnectedServerVersion())
 	if why == "" {
 		return ""
 	}
 	recs, _, err := adm.Issued(ctx)
-	if err == nil && slices.ContainsFunc(recs, func(r store.Issued) bool { return r.Kind == store.IssuedEndpoint }) {
+	if err != nil || slices.ContainsFunc(recs, func(r store.Issued) bool { return r.Kind == store.IssuedEndpoint }) {
 		return ""
 	}
 	return why
