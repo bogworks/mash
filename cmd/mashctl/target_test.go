@@ -14,8 +14,24 @@ import (
 	"github.com/bogworks/mash/internal/config"
 )
 
-// TestMain sets the umask the folder check needs.
+// testReadWait is readWait for the tests: their one local server answers in milliseconds, and each full-window read
+// would otherwise wait its whole window (2 s applied, 5 s stored).
+const testReadWait = 300 * time.Millisecond
+
+// realWindows gives the test the production read windows until it ends, or until it calls the returned func. It is for
+// a test about the window itself, a slow copy, a late server or more than one real server.
+func realWindows(t *testing.T) (restore func()) {
+	t.Helper()
+	old := readWait
+	readWait = 0
+	restore = func() { readWait = old }
+	t.Cleanup(restore)
+	return restore
+}
+
+// TestMain sets the umask the folder check needs, and the short read wait.
 func TestMain(m *testing.M) {
+	readWait = testReadWait
 	syscall.Umask(0o022) // the folder check refuses a group-writable folder; a 002 umask would make every test folder one
 	os.Exit(m.Run())
 }

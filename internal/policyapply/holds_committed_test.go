@@ -75,7 +75,7 @@ func TestHoldsCommitted(t *testing.T) {
 		"empty committed":                 {committed, "", false, "no committed JWT"},
 		"a garbage held token":            {"not-a-jwt", committed, false, "does not decode"},
 	} {
-		got, reason := HoldsCommitted(tc.held, tc.committed)
+		got, reason := HoldsCommitted(tc.held, tc.committed, nil)
 		if got != tc.want || (tc.want && reason != "") || (!tc.want && !strings.Contains(reason, tc.reason)) {
 			t.Errorf("%s: HoldsCommitted = %v, %q; want %v, %q", name, got, reason, tc.want, tc.reason)
 		}

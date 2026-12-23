@@ -6,11 +6,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -96,9 +96,122 @@ func (d *deployment) countFrom(ctx context.Context, t *testing.T, to, from, text
 	return n
 }
 
+// reconnectTimeout says whether out is the one failure AT-005 allows a send caught by the close: the timeout of a send
+// to to that names the id key. Any other error, a permission refusal included, is not; nor is the timeout that reports
+// a permission violation seen on the subject.
+func reconnectTimeout(out, to, key string) bool {
+	return strings.Contains(out, "send to "+to+" timed out; the message may or may not have been delivered. Retry with --id "+key+" ") &&
+		!strings.Contains(out, "permission")
+}
+
+// duplicateReceipt is what send answers for an id the recipient's inbox already holds.
+const duplicateReceipt = "Mail already sent; nothing new stored"
+
+type sendOutcome struct {
+	out   string
+	isErr bool
+	err   error
+}
+
+// sendAcrossClose watches for the server to close the connections old of addr, then has p, its serve, send args. The
+// result is that of a send which was still outstanding, with addr not yet reconnected, hold after its request was
+// written to p; otherwise the result carries an error. Call it before the change that closes the connections.
+func sendAcrossClose(ctx context.Context, t *testing.T, d *deployment, p *serveProc, addr string, old []uint64, args map[string]any) <-chan sendOutcome {
+	t.Helper()
+	const hold = 250 * time.Millisecond // below the endpoint's 2 s reconnect wait
+	v := d.driver(ctx, t)
+	servers, err := v.res.Connz(ctx, v.account, nil, 0)
+	if err != nil {
+		t.Fatalf("connz: %v", err)
+	}
+	var names []string // the servers to hear from, so that a poll does not wait for more
+	name := ""         // the connection name of addr's serve: the apply's witnesses sign in under the same user name
+	for _, s := range servers {
+		names = append(names, s.Name)
+		for _, c := range s.Conns {
+			if slices.Contains(old, c.CID) {
+				name = c.Name
+			}
+		}
+	}
+	if name == "" {
+		t.Fatalf("%s: none of its connections %v is open before the change", addr, old)
+	}
+	// open is the ids of the serve's connections now.
+	open := func(ctx context.Context) ([]uint64, error) {
+		servers, err := v.res.Connz(ctx, v.account, names, 0)
+		if err != nil {
+			return nil, err
+		}
+		if len(servers) != len(names) {
+			return nil, fmt.Errorf("connz: %d of %d servers answered", len(servers), len(names))
+		}
+		var ids []uint64
+		for _, s := range servers {
+			for _, c := range s.Conns {
+				if c.UserName == addr && c.Name == name {
+					ids = append(ids, c.CID)
+				}
+			}
+		}
+		return ids, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+	t.Cleanup(cancel)
+	run := func() sendOutcome {
+		for {
+			ids, err := open(ctx)
+			if err != nil {
+				return sendOutcome{err: err}
+			}
+			if !slices.ContainsFunc(ids, func(id uint64) bool { return slices.Contains(old, id) }) {
+				if len(ids) != 0 {
+					return sendOutcome{err: fmt.Errorf("%s had already reconnected (%v) when its close was seen", addr, ids)}
+				}
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		wait, err := p.startCall("send", args)
+		if err != nil {
+			return sendOutcome{err: fmt.Errorf("write the send to %s's serve: %w", addr, err)}
+		}
+		sent := make(chan sendOutcome, 1)
+		go func() {
+			out, isErr, err := wait(ctx)
+			sent <- sendOutcome{out, isErr, err}
+		}()
+		ended := func(r sendOutcome) sendOutcome {
+			return sendOutcome{err: fmt.Errorf("the send ended while %s was disconnected, so it was not in flight across the close: error=%v %q %v", addr, r.isErr, r.out, r.err)}
+		}
+		select {
+		case r := <-sent:
+			return ended(r)
+		case <-time.After(hold):
+		}
+		ids, err := open(ctx)
+		if err != nil {
+			return sendOutcome{err: err}
+		}
+		if len(ids) != 0 {
+			return sendOutcome{err: fmt.Errorf("%s had already reconnected (%v) %s after the send was written", addr, ids, hold)}
+		}
+		select { // still unanswered now that the connection has been seen absent
+		case r := <-sent:
+			return ended(r)
+		default:
+		}
+		return <-sent
+	}
+	res := make(chan sendOutcome, 1)
+	go func() { res <- run() }()
+	return res
+}
+
 // AT-005: a rule change closes exactly the FROM group's connections, an exception change only its FROM endpoint, no
-// credential changes, a send with a fixed id during the close arrives once, stored mail is unchanged, and plan --detail
-// prints the in-flight line of REQ-003 where plain plan does not.
+// credential changes, a send with a fixed id during the close arrives once (or times out naming the id) and its retry
+// delivers it once, stored mail is unchanged, and plan --detail prints the in-flight line of REQ-003 where plain plan
+// does not.
 func TestE2EReconnectScope(t *testing.T) {
 	record(t)
 	d := sharedDeployment(t)
@@ -170,59 +283,40 @@ func TestE2EReconnectScope(t *testing.T) {
 			}
 			key := token("fixed-id")
 			text := token("inflight")
+			args := map[string]any{"address": build, "message": text, "id": key}
 			before := connIDs(ctx, t, d, all...)
-			done := make(chan struct{})
-			var wg sync.WaitGroup
-			var mu sync.Mutex
-			var bad []string
-			sends := 0
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				for {
-					out, isErr, err := sd.call(ctx, "send", map[string]any{"address": build, "message": text, "id": key})
-					mu.Lock()
-					sends++
-					switch {
-					case err != nil:
-						bad = append(bad, "serve call: "+err.Error())
-					case isErr && !strings.Contains(out, key):
-						bad = append(bad, "error without the id "+key+": "+out)
-					}
-					mu.Unlock()
-					select {
-					case <-done:
-						return
-					case <-time.After(100 * time.Millisecond):
-					}
-				}
-			}()
+			// One send, issued while design's connection is closed, so that it cannot have been stored before the close.
+			sent := sendAcrossClose(ctx, t, d, sd, design, before[design], args)
 			d.ensure(ctx, t, next, nil)
-			close(done)
-			wg.Wait()
-			for _, b := range bad {
-				t.Errorf("round %d: %s", round, b)
+			r := <-sent
+			if r.err != nil {
+				t.Fatalf("round %d: the send across the close: %v", round, r.err)
+			}
+			step(t, "round %d: id %s was outstanding with design disconnected; error=%v: %s", round, key, r.isErr, r.out)
+			if r.isErr && !reconnectTimeout(r.out, build, key) {
+				t.Errorf("round %d: the send across the close failed with something other than the timeout naming id %s: %q", round, key, r.out)
 			}
 			settle(ctx, t, d, before, design, build)
-			var last string
-			ok := false
-			for try := 1; try <= 5 && !ok; try++ {
-				out, isErr, err := sd.call(ctx, "send", map[string]any{"address": build, "message": text, "id": key})
-				if err != nil {
-					t.Fatalf("round %d: design's serve: %v", round, err)
-				}
-				ok, last = !isErr, out
-				if !ok {
-					time.Sleep(2 * time.Second)
+			if !r.isErr {
+				if n := d.countFrom(ctx, t, build, design, text); n != 1 {
+					t.Errorf("round %d: the send across the close succeeded and build's inbox holds %d copies (id %s); want exactly 1", round, n, key)
 				}
 			}
-			if !ok {
-				t.Fatalf("round %d: the retry with id %s did not succeed in 5 tries: %q", round, key, last)
+			out, isErr, err := sd.call(ctx, "send", args)
+			if err != nil {
+				t.Fatalf("round %d: design's serve: %v", round, err)
+			}
+			if isErr {
+				t.Fatalf("round %d: the retry with id %s on the new connection failed: %q", round, key, out)
+			}
+			// ADR 0031: after a send that succeeded, the same id stores nothing new and says so.
+			if !r.isErr && out != duplicateReceipt {
+				t.Errorf("round %d: the retry with id %s of a send that succeeded answered %q; want the duplicate receipt %q", round, key, out, duplicateReceipt)
 			}
 			if n := d.countFrom(ctx, t, build, design, text); n != 1 {
-				t.Errorf("round %d: build's inbox holds %d messages from design with text %q (id %s, %d sends during the change); want exactly 1", round, n, text, key, sends)
+				t.Errorf("round %d: build's inbox holds %d messages from design with text %q (id %s) after the retry; want exactly 1", round, n, text, key)
 			} else {
-				step(t, "round %d: id %s held exactly one message after %d sends and a retry", round, key, sends)
+				step(t, "round %d: id %s held exactly one message after the send across the close and a retry", round, key)
 			}
 		}
 	})

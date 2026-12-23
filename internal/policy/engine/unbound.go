@@ -24,7 +24,7 @@ type EndpointSource interface {
 //   - K revoked at or after R.IssuedAt, or R marked revoked: the credential is dead (a delete or retire killed it), so
 //     the endpoint is not counted.
 //   - No record for K: unbound.
-//   - Generation 0 and no store.TagResigned tag: unbound, issued before any policy.
+//   - Generation 0 and no store.IssuedTagResigned tag: unbound, issued before any policy.
 //   - The tag and no revocation of K at all: unbound. The migration tags at step 2, but the old credential works until
 //     step 4 revokes K.
 //   - Generation above 0, or the tag with K revoked before R.IssuedAt (the finished migration): bound.
@@ -84,7 +84,7 @@ func unboundEndpoint(byKey map[string]store.Issued, revs map[string]int64, k str
 	switch {
 	case i.Generation > 0:
 		return false
-	case slices.Contains(i.Tags, store.TagResigned):
+	case slices.Contains(i.Tags, store.IssuedTagResigned):
 		return !revoked
 	}
 	return true

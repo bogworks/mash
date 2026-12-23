@@ -13,6 +13,7 @@ import (
 	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/render"
 	"github.com/bogworks/mash/internal/sap"
+	"github.com/bogworks/mash/internal/sapsdk"
 	"github.com/bogworks/mash/internal/store"
 )
 
@@ -182,7 +183,7 @@ func TestAddressEndToEnd(t *testing.T) {
 	if hm.Subject != hbSubj || len(strings.Split(hm.Subject, ".")) != 5 {
 		t.Fatalf("heartbeat subject %q", hm.Subject)
 	}
-	h, tr := sap.VerifyStored(hm.Header.Get(sap.HeaderName), hm.Subject, hm.Data)
+	h, tr := sapsdk.VerifyStored(hm.Header.Values(sap.HeaderName), hm.Subject, hm.Data)
 	if tr != sap.TrustVerified {
 		t.Fatalf("heartbeat trust %v, want %v (header %+v)", tr, sap.TrustVerified, h)
 	}

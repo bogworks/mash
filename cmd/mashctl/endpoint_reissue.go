@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -16,6 +18,7 @@ import (
 	"github.com/nats-io/nkeys"
 
 	"github.com/bogworks/mash/internal/admin"
+	"github.com/bogworks/mash/internal/apply"
 	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/ctl"
@@ -23,6 +26,7 @@ import (
 	"github.com/bogworks/mash/internal/echo"
 	"github.com/bogworks/mash/internal/enroll"
 	"github.com/bogworks/mash/internal/sap"
+	"github.com/bogworks/mash/internal/store"
 )
 
 const endpointReissueUsage = `Usage: mashctl endpoint reissue <address> [--out PATH] [--public-key PATH]
@@ -57,12 +61,27 @@ var epLockWait = 10 * time.Second
 // errEpOldLock is returned by epLock when a directory is at the lock path: a lock left or held by an older mash.
 var errEpOldLock = errors.New("lock is a directory")
 
-// epBusyDetail is the reissue_busy refusal text. The info line in the lock file is read for the message only.
-func epBusyDetail(addr sap.Address, lockPath string, oldDir bool) string {
-	if oldDir {
-		return fmt.Sprintf("another reissue of %s holds the lock, or an older mash left the directory %s; if no reissue is running, remove it once", addr, lockPath)
+// epLockPath is the lock of the output at outPath: the file beside the endpoint's creds path, else, with no config
+// directory, beside the output file.
+func epLockPath(cfg config.Config, addr sap.Address, outPath string) string {
+	if cp, err := credsFileFor(cfg, addr); err == nil {
+		return cp + ".lock"
 	}
-	head := fmt.Sprintf("another reissue of %s holds the lock", addr)
+	return outPath + ".lock"
+}
+
+// epBusyDetail is the reissue_busy refusal text of reissue.
+func epBusyDetail(addr sap.Address, lockPath string, oldDir bool) string {
+	return epHeldDetail("another reissue of "+addr.String(), "no reissue is running", lockPath, oldDir)
+}
+
+// epHeldDetail says that the lock is held: by names the holder, idle the condition for removing an older mash's
+// directory. The info line in the lock file is read for the message only.
+func epHeldDetail(by, idle, lockPath string, oldDir bool) string {
+	if oldDir {
+		return fmt.Sprintf("%s holds the lock, or an older mash left the directory %s; if %s, remove it once", by, lockPath, idle)
+	}
+	head := by + " holds the lock"
 	if b, err := os.ReadFile(lockPath); err == nil {
 		f := map[string]string{}
 		for _, kv := range strings.Fields(string(b)) {
@@ -89,7 +108,11 @@ func runEndpointReissue(args []string, g cliframe.Global, env func(string) strin
 	}
 	t, res, err := epReissue(&in, env, lookup, stderr)
 	if err != nil {
-		return epReport(stdout, stderr, err, in.json)
+		var bare *epBare
+		if errors.As(err, &bare) {
+			return epReport(stdout, stderr, err, in.json)
+		}
+		return cliframe.ReportFold(stdout, stderr, headlined(err, t.outPath, in.values["--public-key"]), in.json)
 	}
 	epPrint(stdout, "reissue", t, res, g.Detail, in.json)
 	return 0
@@ -120,20 +143,26 @@ func epReissue(in *epInput, env func(string) string, lookup config.Lookup, stder
 	announceTarget(cfg, env, stderr, in.detail)
 	adm, ctx, closeAdmin, err := ctl.OpenAdmin("mashctl", cfg)
 	if err != nil {
+		if fail := serverFailNote(err, "; nothing was changed"); fail != nil {
+			return t, epResult{}, fail
+		}
 		return t, epResult{}, epErrOf(addr, "server", admin.RewordUnavailable(err.Error())+"; nothing was changed")
 	}
 	defer closeAdmin()
 
 	proof := &revokeProof{}
-	run := epRun{proof: proof, ctx: ctx, adm: adm, cfg: cfg, env: env, servers: servers, keys: keys, acct: acct, stderr: stderr,
+	restored, cancelled := new(bool), new(int)
+	limit := &stepLimit{cfg: cfg, cur: ctx}
+	defer limit.close()
+	run := epRun{limit: limit, proof: proof, restored: restored, cancelled: cancelled, ctx: ctx, adm: adm, cfg: cfg, env: env, servers: servers, keys: keys, acct: acct, stderr: stderr,
 		base: t.base, join: t.join, again: t.again}
 	failed := func(f *epFail) (epTarget, epResult, error) {
 		if f.bare != nil {
 			return t, epResult{}, f.bare
 		}
 		e := f.err(addr)
-		if f.again && f.hint == "" {
-			e = e.WithHint(t.again)
+		if hint, slow := run.limit.hint(t.again); slow && !f.refused || f.again && f.hint == "" {
+			e = e.WithHint(hint)
 		}
 		return t, epResult{}, e
 	}
@@ -141,13 +170,17 @@ func epReissue(in *epInput, env func(string) string, lookup config.Lookup, stder
 		return failed(f)
 	}
 
-	resume := false // --public-key names the directory's key and a matching rotation marker is there
+	resume := false      // --public-key names the directory's key and a matching rotation marker is there
+	var cutoff time.Time // of the supplied key (epRevokedFor)
 	if !t.makeKey {
 		// The supplied key is never signed (or re-signed, in the resume and restore cases of epKeyUnchanged, where it
 		// is the directory's current key) while the account JWT revokes it. A refusal here leaves any marker as it is.
-		if f := epKeyRevokedFail(ctx, cfg, env, servers, pub); f != nil {
+		rev, rerr := run.readToSign(addr, pub)
+		after, f := epKeyRevokedFail(ctx, adm, addr, pub, rev, rerr)
+		if f != nil {
 			return failed(f)
 		}
+		cutoff = after
 		ref, res, err := epKeyUnchanged(ctx, adm, addr, pub, outPath)
 		if err != nil {
 			return t, epResult{}, epErrOf(addr, "server", admin.RewordUnavailable(err.Error()))
@@ -163,6 +196,9 @@ func epReissue(in *epInput, env func(string) string, lookup config.Lookup, stder
 			} else if ref != nil {
 				return refuse(ref)
 			}
+		}
+		if serr := epSigningCheck(keys); serr != nil { // the real run refuses here, so this one does too
+			return t, epResult{}, serr
 		}
 		if _, f := run.policyStop(); f != nil {
 			return failed(f)
@@ -183,11 +219,12 @@ func epReissue(in *epInput, env func(string) string, lookup config.Lookup, stder
 	if serr := epSigningCheck(keys); serr != nil {
 		return t, epResult{}, serr
 	}
-	userPub, acked, pol, f := run.reissue(addr, t.makeKey, pub, outPath, resume)
+	userPub, acked, pol, f := run.reissue(addr, t.makeKey, pub, outPath, resume, cutoff)
 	if f != nil {
 		return failed(f)
 	}
-	return t, epResult{userPub: userPub, acked: acked, proof: *proof, reissued: pol}, nil
+	// The old key is cancelled, by this run or by the run it finishes, except where run.restored says none was.
+	return t, epResult{userPub: userPub, acked: acked, proof: *proof, rotated: !*restored, cancelledAgain: *cancelled, reissued: pol}, nil
 }
 
 // reissuePush revokes the old user key of a reissue under a policy in the account, on every server, at the time at.
@@ -208,17 +245,29 @@ func policyReissuedLine(name string, pr *policyReissued) string {
 	return cliframe.Fold(fmt.Sprintf("reissued %s on %d of %d servers; its old key no longer works", name, pr.servers, pr.servers))
 }
 
-// epMarker is what the rotation marker <out>.pending holds: the public key being rotated to and the address.
-func epMarker(pub string, addr sap.Address) []byte { return []byte(pub + "\n" + addr.String() + "\n") }
+// epMarker is what the rotation marker <out>.pending holds: the public key being rotated to and the address, and for
+// the restore case (the directory already named the key) a third line, so that the rerun of a stopped run knows that
+// nothing was cancelled.
+func epMarker(pub string, addr sap.Address, restore bool) []byte {
+	m := pub + "\n" + addr.String() + "\n"
+	if restore {
+		m += "restore\n"
+	}
+	return []byte(m)
+}
 
-// epMarkerMatches reports whether the marker file for outPath names pub and addr.
-func epMarkerMatches(outPath, pub string, addr sap.Address) bool {
+// epMarkerMatches reports whether the marker file for outPath names pub and addr, and whether it marks a restore.
+func epMarkerMatches(outPath, pub string, addr sap.Address) (ok, restore bool) {
 	fi, err := os.Lstat(outPath + ".pending")
 	if err != nil || !fi.Mode().IsRegular() {
-		return false
+		return false, false
 	}
 	b, err := os.ReadFile(outPath + ".pending")
-	return err == nil && bytes.Equal(b, epMarker(pub, addr))
+	if err != nil {
+		return false, false
+	}
+	restore = bytes.Equal(b, epMarker(pub, addr, true))
+	return restore || bytes.Equal(b, epMarker(pub, addr, false)), restore
 }
 
 // epKeyUnchanged is the refusal key_unchanged when pub is the key the directory already names for addr: enroll.Reissue
@@ -231,7 +280,7 @@ func epKeyUnchanged(ctx context.Context, adm *admin.Admin, addr sap.Address, pub
 	if err != nil || cur != pub {
 		return nil, false, err
 	}
-	if epMarkerMatches(outPath, pub, addr) {
+	if ok, _ := epMarkerMatches(outPath, pub, addr); ok {
 		return nil, true, nil
 	}
 	if _, found, err := adm.IssuedByKey(ctx, pub); err != nil || !found {
@@ -325,18 +374,52 @@ func epCheckCreds(path string, addr sap.Address, dirUser, dirAcct string, staged
 
 // epRun is what one reissue needs: the open admin connection, the keys and the server settings.
 type epRun struct {
-	ctx     context.Context
-	adm     *admin.Admin
-	cfg     config.Config
-	env     func(string) string
-	servers int
-	keys    *ctlkeys.Authority
-	acct    string
-	stderr  io.Writer
-	base    joinBase     // the servers and CA of a join file
-	join    bool         // --out: the output is a join file and nothing is installed here
-	again   string       // the command that finishes a run that did part of its work
-	proof   *revokeProof // set by the revoke hook: the servers the revocation was proved on
+	ctx      context.Context
+	adm      *admin.Admin
+	cfg      config.Config
+	env      func(string) string
+	servers  int
+	keys     *ctlkeys.Authority
+	acct     string
+	stderr   io.Writer
+	base     joinBase     // the servers and CA of a join file
+	join     bool         // --out: the output is a join file and nothing is installed here
+	again    string       // the command that finishes a run that did part of its work
+	proof    *revokeProof // set by the revoke hook: the servers the revocation was proved on
+	restored *bool        // set when no key is cancelled: the supplied key was already the endpoint's, or a create was stopped
+
+	cancelled *int // set by the revoke hook: the earlier keys that were cancelled again
+
+	limit *stepLimit // the time of each step
+
+	listed  bool                                // list ran
+	earlier map[string]time.Time                // the earlier keys of the address (earlierKeys)
+	damaged []error                             // the entries of the issue record that could not be used
+	listErr error                               // why the earlier keys could not be listed
+	read    map[string]apply.KeyRevocationTimes // what readToSign read, by key
+}
+
+// epEarlierKeys lists the earlier keys for a reissue (earlierKeys); a test replaces it.
+var epEarlierKeys = earlierKeys
+
+// list lists the earlier keys of addr, once in a run.
+func (r *epRun) list(addr sap.Address) {
+	r.listed = true
+	r.earlier, r.damaged, r.listErr = epEarlierKeys(r.ctx, r.adm, addr, nil)
+}
+
+// readToSign reads how the account JWT revokes pub, the key to be signed. The same read asks about the earlier keys of
+// addr and keeps the answers on the run, so that a reissue reads once. When the earlier keys cannot be listed, pub is
+// read alone: reissue then says that they were not checked, and cancels none of them.
+func (r *epRun) readToSign(addr sap.Address, pub string) (apply.KeyRevocationTimes, error) {
+	r.list(addr)
+	earlier := slices.DeleteFunc(slices.Sorted(maps.Keys(r.earlier)), func(k string) bool { return k == pub })
+	read, err := signingRevokedAt(r.ctx, r.cfg, r.env, r.servers, pub, earlier)
+	if err != nil {
+		return apply.KeyRevocationTimes{}, err
+	}
+	r.read = read
+	return read[pub], nil
 }
 
 // epKeyLockWait is how long a reissue waits for the key directory lock before it starts, as a revocation waits.
@@ -350,6 +433,11 @@ func epApplyRunning() *epFail {
 
 // epBeforeRevokeCheck is a test seam called inside the revoke hook, under the name's lock, before its future-issued check.
 var epBeforeRevokeCheck func()
+
+// epWithout is keys without any of drop.
+func epWithout(keys []string, drop ...string) []string {
+	return slices.DeleteFunc(slices.Clone(keys), func(k string) bool { return slices.Contains(drop, k) })
+}
 
 // epFutureIssuedError is the revoke hook's refusal of a key whose issue history is dated after the revocation time.
 type epFutureIssuedError struct{ err error }
@@ -376,18 +464,16 @@ func (r epRun) preflight(addr sap.Address) *epFail {
 }
 
 // reissue gives addr a new key and writes the result: with makeKey the key is made on this host and replaces the creds
-// file at outPath, else pub is signed and the JWT is written new to outPath. It returns the new user public key.
-func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resume bool) (string, int, *policyReissued, *epFail) {
+// file at outPath, else pub is signed and the JWT is written new to outPath. cutoff is epRevokedFor's for a supplied pub;
+// that of a staged key is read here. It returns the new user public key.
+func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resume bool, cutoff time.Time) (string, int, *policyReissued, *epFail) {
 	var seed []byte
 	pending := outPath + ".pending"
 	// One reissue at a time per endpoint, in every key mode: enroll.Reissue and the write of the output file are one
 	// step, so two runs cannot rotate the server key twice or leave the output on a key that is already revoked. The
 	// lock is a file beside the endpoint's creds path (keyed by the address), held with flock; with no config
 	// directory it sits beside the output file.
-	lockPath := outPath + ".lock"
-	if cp, cerr := credsFileFor(r.cfg, addr); cerr == nil {
-		lockPath = cp + ".lock"
-	}
+	lockPath := epLockPath(r.cfg, addr, outPath)
 	if err := epPrepDir(filepath.Dir(lockPath)); err != nil {
 		return "", 0, nil, &epFail{code: "write", detail: fmt.Sprintf("the directory for the lock is not usable: %v; nothing was changed", err)}
 	}
@@ -408,35 +494,53 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 	}
 	rotating := true // the directory key will be revoked: false for a resume, which only writes the output
 	written := false // the join file already holds the staged key: an earlier run wrote it and was stopped
+	replace := false // it holds the staged key with a credential that a renewal cancelled since: it is written again
 	if makeKey {
 		// The creds file is checked under the lock, before anything is staged or revoked: a file that is not this
 		// endpoint's current creds is never overwritten.
 		stagedPub := epStagedPub(pending)
 		if stagedPub != "" {
 			// A staged key that the account JWT has revoked can never be used: refuse before anything changes.
-			revoked, rerr := keyRevoked(r.ctx, r.cfg, r.env, r.servers, stagedPub)
+			rev, err := r.readToSign(addr, stagedPub)
+			revoked, after, unsure, rerr := epRevokedBy(r.ctx, r.adm, addr, stagedPub, rev, err)
 			if rerr != nil {
 				return "", 0, nil, &epFail{code: "revocation_unknown", detail: fmt.Sprintf("cannot tell whether the staged key %s is revoked: %v; nothing was changed", pending, rerr)}
+			}
+			if unsure != epSure {
+				detail, hint := epStagedUnsure(r.cfg, addr, pending, unsure)
+				return "", 0, nil, &epFail{refused: true, code: "staged_key_revoked", detail: detail, hint: hint, wrap: unsure.noRoom()}
 			}
 			if revoked {
 				return "", 0, nil, &epFail{refused: true, code: "staged_key_revoked", detail: fmt.Sprintf("the staged key %s was revoked", pending), hint: "rm " + pending}
 			}
+			cutoff = after
 		}
 		staged := stagedPub != "" && stagedPub == old
 		if r.join {
 			// Nothing is installed here: the join file is the output, and only the staged key of a killed run may
 			// have written it already.
 			if _, serr := os.Lstat(outPath); serr == nil {
-				have, herr := epOutUser(outPath, addr, true)
+				have, iat, herr := epOutUser(outPath, addr, true)
 				if herr != nil || !staged || have != stagedPub {
 					return "", 0, nil, &epFail{refused: true, code: "file_exists", detail: fmt.Sprintf("%s already exists", echo.Path(outPath))}
 				}
-				written = true
+				written = enroll.IssuedLater(iat, cutoff)
+				replace = !written
 			}
 		} else if f := epCheckCreds(outPath, addr, old, dirAcct, staged); f != nil {
 			return "", 0, nil, f
 		}
 		rotating = !staged
+		if staged {
+			// An earlier run moved the directory to the staged key. A reissue cancelled the old key first; a stopped
+			// create leaves the same files and cancelled nothing. The key's issue record tells them apart, and is read
+			// here because this run records the key again, as a rotation.
+			rec, found, err := r.adm.IssuedByKey(r.ctx, stagedPub)
+			if err != nil {
+				return "", 0, nil, &epFail{code: "server", detail: admin.RewordUnavailable(err.Error())}
+			}
+			*r.restored = !found || rec.EffectivePurpose() != store.PurposeRotation
+		}
 	} else {
 		// A run that held the lock before this one may have written the file: check again under the lock, before the
 		// server key is rotated, so a refusal here changes nothing.
@@ -444,12 +548,15 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 			return "", 0, nil, &epFail{refused: true, code: "file_exists", detail: fmt.Sprintf("%s already exists", echo.Path(outPath))}
 		}
 		if resume {
-			if old != pub || !epMarkerMatches(outPath, pub, addr) {
+			ok, restore := epMarkerMatches(outPath, pub, addr)
+			if old != pub || !ok {
 				return "", 0, nil, &epFail{refused: true, code: "key_unchanged", detail: "the public key is already this endpoint's key, so nothing would be rotated; make a new key with: mash key create --out NAME.seed"}
 			}
 			rotating = false
+			*r.restored = restore
 		} else {
 			rotating = old != pub
+			*r.restored = !rotating
 		}
 	}
 	// The generation of the policy in force is read once, before anything is written: no marker, no staged key.
@@ -472,6 +579,37 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 			return "", 0, nil, &epFail{refused: true, code: "future_issued", detail: err.Error()}
 		}
 	}
+	// Another change to the account may have undone the cancellation of an earlier key of this address: those are
+	// cancelled with the old one, or by themselves when there is no old one to cancel (an earlier run did that). They are
+	// listed and read once in a run, before the name lock is taken, because a read takes seconds and the lock is short:
+	// by readToSign when it ran, else here. One list is enough. A key that another command replaces after it was
+	// cancelled by that command, and the key to cancel now is read under the name lock. A record that cannot be read (of
+	// any endpoint) must not block a reissue. A future-dated one of these keys is refused here, before anything is
+	// written; revoke checks again.
+	var lost []string
+	if !r.listed {
+		r.list(addr)
+	}
+	if err := r.listErr; err != nil {
+		fmt.Fprintf(r.stderr, "warning: earlier keys of %s were not checked: %s\n", addr, config.Clean(plainMsg(err.Error())))
+	} else {
+		keys := maps.Clone(r.earlier)
+		for _, k := range []string{old, pub, epStagedPub(pending)} {
+			delete(keys, k)
+		}
+		warnDamaged(r.stderr, addr, r.damaged)
+		var err error
+		if lost, err = stillAccepted(r.ctx, r.cfg, r.env, r.servers, keys, r.read); err != nil {
+			return "", 0, nil, &epFail{code: "server", detail: admin.RewordUnavailable(err.Error()) + "; nothing was changed", again: true}
+		}
+		targets := make([]ctl.RevokeTarget, len(lost))
+		for i, k := range lost {
+			targets[i] = ctl.RevokeTarget{Name: addr.String(), Key: k}
+		}
+		if err := ctl.CheckNotFutureIssued(r.ctx, r.adm, targets, revokeAt, r.stderr); err != nil {
+			return "", 0, nil, &epFail{refused: true, code: "future_issued", detail: err.Error()}
+		}
+	}
 	// The issue record of the new key is written before the revocation asks for the key directory lock: a policy apply
 	// that holds it refuses the reissue here, before anything is written.
 	if rotating {
@@ -488,7 +626,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		// The rotation is recorded before the directory moves, and removed only after the JWT is written: a run stopped
 		// in between is finished by the same command, which finds the marker.
 		os.Remove(marker)
-		if err := epWriteNew(marker, epMarker(pub, addr)); err != nil {
+		if err := epWriteNew(marker, epMarker(pub, addr, *r.restored)); err != nil {
 			return "", 0, nil, &epFail{code: "write", detail: fmt.Sprintf("cannot record the rotation in %s: %v; nothing was changed", marker, err)}
 		}
 	}
@@ -532,34 +670,81 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		defer release()
 	}
 	acked := 0
-	// checkRevoke is the check before the old key is revoked, under the name's lock, for exactly the key about to be
-	// revoked: another reissue may have changed the key since the early look, so this is the check that counts. A
-	// refusal revokes nothing.
-	checkRevoke := func(ctx context.Context, u string) error {
-		if epBeforeRevokeCheck != nil {
-			epBeforeRevokeCheck()
+	// revoke cancels users in one call, under the name's lock; again are those of them that are earlier keys. The check
+	// is for exactly the keys about to be revoked: another reissue may have changed the key since the early look, so
+	// this is the check that counts. A refusal revokes nothing.
+	checkRevoke := func(ctx context.Context, users []string) error {
+		targets := make([]ctl.RevokeTarget, len(users))
+		for i, k := range users {
+			targets[i] = ctl.RevokeTarget{Name: addr.String(), Key: k}
 		}
-		if err := ctl.CheckNotFutureIssued(ctx, r.adm, []ctl.RevokeTarget{{Name: addr.String(), Key: u}}, revokeAt, r.stderr); err != nil {
+		if err := ctl.CheckNotFutureIssued(ctx, r.adm, targets, revokeAt, r.stderr); err != nil {
 			return &epFutureIssuedError{err}
 		}
 		return nil
 	}
-	deps := enroll.Deps{Keys: r.keys, Admin: r.adm, Account: r.acct, Generation: func(context.Context) (int, error) { return gen, nil },
-		Revoke: func(ctx context.Context, u string) error {
-			if err := checkRevoke(ctx, u); err != nil {
+	revoke := func(ctx context.Context, users, again []string) error {
+		if err := checkRevoke(ctx, users); err != nil {
+			return err
+		}
+		var out proofBuffer
+		n, err := revokeUsers(ctx, r.cfg, r.env, r.servers, users, &out, func() time.Time { return revokeAt })
+		printWarnings(out.String(), r.stderr)
+		acked = n
+		*r.proof = out.proof
+		if err != nil {
+			return err
+		}
+		for _, k := range again { // enroll records the current key itself
+			ctl.MarkRevoked(ctx, r.adm, k, revokeAt, r.stderr)
+		}
+		*r.cancelled = len(again)
+		return nil
+	}
+	// cancelLost cancels, by themselves, those earlier keys that are neither the current key nor the new one.
+	cancelLost := func() error {
+		r.ctx = r.limit.next()
+		return r.adm.WithNameLock(r.ctx, addr, func(ctx context.Context, _ admin.NameLock) error {
+			cur, _, err := r.adm.UserOf(ctx, addr) // another run may have changed it since the earlier keys were read
+			if err != nil {
 				return err
 			}
-			var out proofBuffer
-			n, err := revokeUsers(ctx, r.cfg, r.env, r.servers, []string{u}, &out, func() time.Time { return revokeAt })
-			// A warning from the revocation is kept; the rest of its lines are the acknowledgement counts.
-			for _, l := range strings.Split(out.String(), "\n") {
-				if strings.HasPrefix(l, "warning: ") {
-					fmt.Fprintln(r.stderr, l)
-				}
+			users := epWithout(lost, cur, pub, epStagedPub(pending))
+			if len(users) == 0 {
+				return nil
 			}
-			acked = n
-			*r.proof = out.proof
-			return err
+			return revoke(ctx, users, users)
+		})
+	}
+	lostFail := func(err error) *epFail {
+		return &epFail{code: "server", again: true, detail: fmt.Sprintf("%s of %s may not be cancelled: %s",
+			plural(len(lost), "an earlier key", "earlier keys"), addr, admin.RewordUnavailable(err.Error()))}
+	}
+	// With no policy, a key in the directory that is the one to sign is not revoked by enroll.Reissue, so the lost ones
+	// are cancelled here. Under a policy they are cancelled after the account write, below.
+	if gen == 0 && !rotating && len(lost) > 0 {
+		err := cancelLost()
+		var fi *epFutureIssuedError
+		if (errors.As(err, &fi) || errors.Is(err, ctlkeys.ErrApplyRunning)) && !makeKey && !resume {
+			os.Remove(marker)
+		}
+		switch {
+		case errors.As(err, &fi):
+			return "", 0, nil, &epFail{refused: true, code: "future_issued", detail: fi.err.Error()}
+		case errors.Is(err, ctlkeys.ErrApplyRunning):
+			return "", 0, nil, epApplyRunning()
+		case err != nil:
+			return "", 0, nil, lostFail(err)
+		}
+	}
+	deps := enroll.Deps{Keys: r.keys, Admin: r.adm, Account: r.acct, IssuedAfter: cutoff, Generation: func(context.Context) (int, error) { return gen, nil },
+		Revoke: func(ctx context.Context, u string) error {
+			if epBeforeRevokeCheck != nil {
+				epBeforeRevokeCheck()
+			}
+			// Another run may have changed the current key since the earlier keys were read.
+			again := epWithout(lost, u, pub, epStagedPub(pending))
+			return revoke(ctx, append([]string{u}, again...), again)
 		}}
 	var (
 		res      enroll.Result
@@ -567,6 +752,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		pol      *policyReissued
 		writeErr error // the error of the account write of a reissue under a policy
 	)
+	r.ctx = r.limit.next()
 	issue := func() (err error) {
 		// Again under the policy lock: an apply may have taken the key directory lock since the check above, and no new
 		// one can while this lock is held. Refused here, before the issue record is written.
@@ -590,7 +776,10 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 			func(scoped func(context.Context) (nkeys.KeyPair, error), push reissuePush) error {
 				deps.Scoped = scoped
 				deps.Revoke = func(ctx context.Context, u string) error {
-					if err := checkRevoke(ctx, u); err != nil {
+					if epBeforeRevokeCheck != nil {
+						epBeforeRevokeCheck()
+					}
+					if err := checkRevoke(ctx, []string{u}); err != nil {
 						return err
 					}
 					writeErr = push(ctx, u, revokeAt)
@@ -632,6 +821,14 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 			return "", 0, nil, &epFail{bare: policyReissueError(addr, writeErr, r.again)}
 		}
 		if ref, ok := epRefusalOf(err); ok {
+			if ref.Code == enroll.CodeClockBehind {
+				// The staged key may be the only copy of the live key's seed, and a resumed run needs its marker: both stay.
+				// The marker of a rotation that did not start is removed.
+				if !makeKey && !resume && rotating {
+					os.Remove(marker)
+				}
+				return "", 0, nil, &epFail{refused: true, code: ref.Code, detail: ref.Detail, wrap: true, hint: r.again}
+			}
 			if makeKey {
 				os.Remove(pending) // a refusal changed nothing: the staged key is not needed
 			} else if !resume {
@@ -646,7 +843,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 	case makeKey && written:
 		// The join file already holds this key: nothing to write.
 	case makeKey && r.join:
-		werr = epPublishStagedJoin(r.base, addr, res.JWT, seed, outPath, pending, false)
+		werr = epPublishStagedJoin(r.base, addr, res.JWT, seed, outPath, pending, replace, false)
 	case makeKey:
 		werr = epPublishStaged(res.JWT, seed, outPath, pending, true, false)
 	default:
@@ -683,6 +880,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		verr = epVerifyFail()
 	}
 	if verr == nil {
+		r.ctx = r.limit.next()
 		cur, _, verr = r.adm.UserOf(r.ctx, addr)
 	}
 	if verr != nil {
@@ -704,6 +902,15 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		// The readback confirmed the key: the staged seed is not needed any more. Removed only now, so a run stopped
 		// before this point finds the staged key and finishes without revoking the key it installed.
 		os.Remove(pending)
+	}
+	if gen > 0 && len(lost) > 0 {
+		// The account write of a policy revokes only the key it replaces. The earlier ones are cancelled once the new
+		// credential is written, with the ordinary revocation.
+		written := acked
+		if err := cancelLost(); err != nil {
+			return "", 0, nil, lostFail(err)
+		}
+		acked = written
 	}
 	return res.PublicKey, acked, pol, nil
 }

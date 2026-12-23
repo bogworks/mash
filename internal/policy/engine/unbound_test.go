@@ -61,8 +61,8 @@ func TestUnbound(t *testing.T) {
 			ep("x", "other", "Uo"),     // another owner
 		},
 		issued: []store.Issued{
-			{PublicKey: "Um", IssuedAt: issuedAt, Tags: []string{store.TagResigned}},
-			{PublicKey: "Ud", IssuedAt: issuedAt, Tags: []string{store.TagResigned}},
+			{PublicKey: "Um", IssuedAt: issuedAt, Tags: []string{store.IssuedTagResigned}},
+			{PublicKey: "Ud", IssuedAt: issuedAt, Tags: []string{store.IssuedTagResigned}},
 			{PublicKey: "Up", IssuedAt: issuedAt, Generation: 3},
 			{PublicKey: "Ua", IssuedAt: issuedAt, Tags: []string{"other"}},
 			{PublicKey: "Ur", IssuedAt: issuedAt},
@@ -96,7 +96,7 @@ func TestUnbound(t *testing.T) {
 
 func TestUnboundTaggedNotYetRevokedIsNamed(t *testing.T) {
 	f := &fakeEndpoints{recs: []store.Record{ep("o", "a", "Ua")},
-		issued: []store.Issued{{PublicKey: "Ua", IssuedAt: issuedAt, Tags: []string{store.TagResigned}}}}
+		issued: []store.Issued{{PublicKey: "Ua", IssuedAt: issuedAt, Tags: []string{store.IssuedTagResigned}}}}
 	got, err := Unbound(context.Background(), f, "o")
 	if err != nil || !reflect.DeepEqual(got, []string{"o.g.a"}) {
 		t.Fatalf("got %v, %v; want o.g.a", got, err)
@@ -105,7 +105,7 @@ func TestUnboundTaggedNotYetRevokedIsNamed(t *testing.T) {
 
 func TestUnboundTaggedAfterStep4IsBound(t *testing.T) {
 	f := &fakeEndpoints{recs: []store.Record{ep("o", "a", "Ua")},
-		issued: []store.Issued{{PublicKey: "Ua", IssuedAt: issuedAt, Tags: []string{store.TagResigned}}},
+		issued: []store.Issued{{PublicKey: "Ua", IssuedAt: issuedAt, Tags: []string{store.IssuedTagResigned}}},
 		revs:   map[string]int64{"Ua": issuedUnix - 1}}
 	got, err := Unbound(context.Background(), f, "o")
 	if err != nil || len(got) != 0 {
@@ -123,7 +123,7 @@ func TestUnboundRevocationError(t *testing.T) {
 func TestUnboundNoneWhenAllBound(t *testing.T) {
 	f := &fakeEndpoints{
 		recs:   []store.Record{ep("o", "a", "Ua"), ep("o", "b", "Ub")},
-		issued: []store.Issued{{PublicKey: "Ua", Generation: 1}, {PublicKey: "Ub", IssuedAt: issuedAt, Tags: []string{store.TagResigned}}},
+		issued: []store.Issued{{PublicKey: "Ua", Generation: 1}, {PublicKey: "Ub", IssuedAt: issuedAt, Tags: []string{store.IssuedTagResigned}}},
 		revs:   map[string]int64{"Ub": issuedUnix - 1},
 	}
 	got, err := Unbound(context.Background(), f, "o")

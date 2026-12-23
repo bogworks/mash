@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,16 +18,30 @@ type sumsKey struct{ priv, pub string } // pub is the allowed_signers key part: 
 // newSumsKey makes a throwaway ed25519 key in dir; the tests never touch a real key.
 func newSumsKey(t *testing.T, dir, name string) sumsKey {
 	t.Helper()
+	k, err := makeSumsKey(dir, name)
+	if err != nil {
+		noKeygen(t, err, nil)
+	}
+	return k
+}
+
+// sharedSumsKey is the sums key of every fixture, made once by TestMain.
+var (
+	sharedSumsKey    sumsKey
+	sharedSumsKeyErr error
+)
+
+func makeSumsKey(dir, name string) (sumsKey, error) {
 	k := filepath.Join(dir, name)
 	if out, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", k, "-C", name).CombinedOutput(); err != nil {
-		t.Skipf("no ssh-keygen to make a signing key: %v\n%s", err, out)
+		return sumsKey{}, fmt.Errorf("ssh-keygen: %w\n%s", err, out)
 	}
 	b, err := os.ReadFile(k + ".pub")
 	if err != nil {
-		t.Fatal(err)
+		return sumsKey{}, err
 	}
 	f := strings.Fields(string(b))
-	return sumsKey{priv: k, pub: f[0] + " " + f[1]}
+	return sumsKey{priv: k, pub: f[0] + " " + f[1]}, nil
 }
 
 func signersFor(k sumsKey) []byte { return []byte("release " + k.pub + "\n") }
@@ -249,6 +264,7 @@ func sumsOfFixture(t *testing.T, f *fixture) []byte {
 }
 
 func TestAssets_aDraftIsSignedVerifiedAndUploaded(t *testing.T) {
+	t.Parallel()
 	f := signedFixture(t, nil)
 	if err := checkAssets(context.Background(), f.o); err != nil {
 		t.Fatalf("a correct draft was refused: %v", err)
@@ -383,6 +399,7 @@ func TestAssets_signatureRefusals(t *testing.T) {
 
 // Publishing refuses a release that has no SHA256SUMS.sig that verifies, whatever the gate before it said.
 func TestPublish_realWorldRefusesWithoutAVerifyingSignature(t *testing.T) {
+	t.Parallel()
 	f := signedFixture(t, nil)
 	f.listLatest()
 	w := realWorld{ctx: context.Background(), o: f.o}
@@ -487,6 +504,7 @@ func (f *fixture) editAssets(t *testing.T, edit func(s string) string) {
 }
 
 func TestPublish_signedDraftIsPublished(t *testing.T) {
+	t.Parallel()
 	f := signedDraft(t)
 	f.listLatest()
 	if err := f.publish(); err != nil {
@@ -498,6 +516,7 @@ func TestPublish_signedDraftIsPublished(t *testing.T) {
 }
 
 func TestPublish_assetChangedAfterTheGateIsRefused(t *testing.T) {
+	t.Parallel()
 	f := signedDraft(t)
 	name := release.Binaries()[0].AssetName()
 	f.editAssets(t, func(s string) string {
@@ -526,6 +545,7 @@ func TestPublish_assetChangedAfterTheGateIsRefused(t *testing.T) {
 }
 
 func TestPublish_signedAssetRemovedOrExtraAssetAddedIsRefused(t *testing.T) {
+	t.Parallel()
 	cases := map[string]struct {
 		edit func(s string) string
 		want string
@@ -557,6 +577,7 @@ func TestPublish_signedAssetRemovedOrExtraAssetAddedIsRefused(t *testing.T) {
 
 // H2: the final listing must still carry SHA256SUMS and SHA256SUMS.sig, with the digests of the bytes just verified.
 func TestPublish_sumsOrSignatureMissingOrChangedInTheFinalListingIsRefused(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{release.SumsSigName, release.SumsName} {
 		t.Run("removed "+name, func(t *testing.T) {
 			f := signedDraft(t)
@@ -588,6 +609,7 @@ func TestPublish_sumsOrSignatureMissingOrChangedInTheFinalListingIsRefused(t *te
 // H1: the whole asset set (binaries, SHA256SUMS and a valid signature) is swapped for another validly signed release's
 // after the --assets gate. Publishing is bound to the gate's fresh builds of X, so it is refused.
 func TestPublish_wholeAssetSetReplacedAfterTheGateIsRefused(t *testing.T) {
+	t.Parallel()
 	f := signedDraft(t)
 	other := map[release.Binary]string{}
 	var assets []map[string]string
@@ -617,6 +639,7 @@ func TestPublish_wholeAssetSetReplacedAfterTheGateIsRefused(t *testing.T) {
 
 // With no gate result from this process, Publish runs the gate itself rather than trust anything else.
 func TestPublish_withoutAGateResultTheGateRunsFirst(t *testing.T) {
+	t.Parallel()
 	f := signedDraft(t)
 	f.listLatest()
 	f.gate = nil
@@ -635,6 +658,7 @@ func (f *fixture) noAttestation(t *testing.T, name string) {
 }
 
 // The gate verifies build provenance of every binary with gh attestation verify, against the release repository.
+// Not parallel: --assets on a published release swaps internal/release's package variables (release.AsReleased).
 func TestAssets_verifiesAttestationOfEveryBinary(t *testing.T) {
 	t.Run("all nine binaries and the three scripts verify", func(t *testing.T) {
 		f := signedFixture(t, nil)
@@ -770,8 +794,11 @@ func (f *fixture) replaceCIAsset(t *testing.T, name, body string) {
 }
 
 func TestAssets_verifiesSBOMAndBuildProvenanceOfEveryBinary(t *testing.T) {
+	t.Parallel()
 	t.Run("a correct release passes and every check ran against the release repository", func(t *testing.T) {
+		t.Parallel()
 		f := signedFixture(t, nil)
+		f.realBuilds()
 		if err := checkAssets(context.Background(), f.o); err != nil {
 			t.Fatalf("a correct draft was refused: %v", err)
 		}
@@ -793,6 +820,7 @@ func TestAssets_verifiesSBOMAndBuildProvenanceOfEveryBinary(t *testing.T) {
 		}
 	})
 	t.Run("the repository follows the release repository", func(t *testing.T) {
+		t.Parallel()
 		f := signedFixture(t, nil)
 		f.o.GHRepo = "someone/else"
 		_ = checkAssets(context.Background(), f.o) // the fake serves any repository; only the arguments matter
@@ -808,6 +836,7 @@ func TestAssets_verifiesSBOMAndBuildProvenanceOfEveryBinary(t *testing.T) {
 		}
 	}
 	t.Run("an attestation made on a self-hosted runner passes and the flag is never passed", func(t *testing.T) {
+		t.Parallel()
 		f := signedFixture(t, nil) // the fake gh refuses --deny-self-hosted-runners, as the real one does for this runner
 		if err := checkAssets(context.Background(), f.o); err != nil {
 			t.Fatalf("a self-hosted attestation was refused: %v", err)
@@ -820,6 +849,7 @@ func TestAssets_verifiesSBOMAndBuildProvenanceOfEveryBinary(t *testing.T) {
 		}
 	})
 	t.Run("a wrong signer workflow is refused and named", func(t *testing.T) {
+		t.Parallel()
 		f := signedFixture(t, nil)
 		write(t, f.ghDir(), "signer", "bogworks/mash/.github/workflows/release.yml") // the only signer the fake accepts
 		f.o.GHRepo = "someone/else"                                                  // so the check passes another repository's workflow
@@ -829,14 +859,17 @@ func TestAssets_verifiesSBOMAndBuildProvenanceOfEveryBinary(t *testing.T) {
 		}
 	})
 	t.Run("a missing SBOM", func(t *testing.T) {
+		t.Parallel()
 		f := signedFixture(t, func(h map[string]string) { delete(h, "mash-linux-arm64.cdx.json") })
 		refused(t, f, "mash-linux-arm64.cdx.json")
 	})
 	t.Run("a missing provenance", func(t *testing.T) {
+		t.Parallel()
 		f := signedFixture(t, func(h map[string]string) { delete(h, release.ProvenanceName) })
 		refused(t, f, "mash.intoto.jsonl")
 	})
 	t.Run("an SBOM attached but not listed in SHA256SUMS", func(t *testing.T) {
+		t.Parallel()
 		f := signedFixture(t, nil)
 		var out []string
 		for _, ln := range strings.Split(strings.TrimSpace(string(sumsOfFixture(t, f))), "\n") {
@@ -848,6 +881,7 @@ func TestAssets_verifiesSBOMAndBuildProvenanceOfEveryBinary(t *testing.T) {
 		refused(t, f, "SHA256SUMS") // the sums are held to exactly what the attached files hash to
 	})
 	t.Run("an SBOM whose bytes do not match SHA256SUMS", func(t *testing.T) {
+		t.Parallel()
 		f := signedFixture(t, nil)
 		f.editAssets(t, func(s string) string {
 			return strings.Replace(s, "sha256:"+shaOf(goodCIAsset("mash-linux-amd64.cdx.json")), "sha256:"+strings.Repeat("0", 64), 1)
@@ -855,6 +889,7 @@ func TestAssets_verifiesSBOMAndBuildProvenanceOfEveryBinary(t *testing.T) {
 		refused(t, f, "SHA256SUMS")
 	})
 	t.Run("an SBOM that is not CycloneDX", func(t *testing.T) {
+		t.Parallel()
 		for name, body := range map[string]string{
 			"not json":          "<xml/>",
 			"another format":    `{"bomFormat":"SPDX","specVersion":"1.5","components":[{"name":"x"}],"metadata":{"component":{"name":"m"}}}`,
@@ -868,16 +903,19 @@ func TestAssets_verifiesSBOMAndBuildProvenanceOfEveryBinary(t *testing.T) {
 		}
 	})
 	t.Run("an SBOM attestation that fails", func(t *testing.T) {
+		t.Parallel()
 		f := signedFixture(t, nil)
 		f.markerFor(t, "noattest-sbom", "mash-darwin-arm64")
 		refused(t, f, "mash-darwin-arm64")
 	})
 	t.Run("an SBOM attestation whose subject is not the binary", func(t *testing.T) {
+		t.Parallel()
 		f := signedFixture(t, nil)
 		f.markerFor(t, "badsubject", "mash-linux-amd64")
 		refused(t, f, "mash-linux-amd64")
 	})
 	t.Run("an SBOM attestation whose predicate is a different SBOM", func(t *testing.T) {
+		t.Parallel()
 		f := signedFixture(t, nil)
 		write(t, filepath.Join(f.ghDir(), "predicate"), "mash-linux-amd64", `{"bomFormat":"CycloneDX","specVersion":"1.5","metadata":{"component":{"name":"other"}},"components":[{"type":"library","name":"y"}]}`)
 		err := checkAssets(context.Background(), f.o)
@@ -886,6 +924,7 @@ func TestAssets_verifiesSBOMAndBuildProvenanceOfEveryBinary(t *testing.T) {
 		}
 	})
 	t.Run("an SBOM attestation whose predicate differs only in key order and whitespace", func(t *testing.T) {
+		t.Parallel()
 		f := signedFixture(t, nil)
 		write(t, filepath.Join(f.ghDir(), "predicate"), "mash-linux-amd64", "{ \"components\": [ {\"name\":\"x\", \"type\":\"library\"} ],\n \"metadata\":{\"component\":{\"name\":\"mash-linux-amd64.cdx.json\"}}, \"specVersion\":\"1.5\", \"bomFormat\":\"CycloneDX\" }")
 		if err := checkAssets(context.Background(), f.o); err != nil {
@@ -893,6 +932,7 @@ func TestAssets_verifiesSBOMAndBuildProvenanceOfEveryBinary(t *testing.T) {
 		}
 	})
 	t.Run("a provenance whose workflow entry point is not release.yml, or is missing, or is correct", func(t *testing.T) {
+		t.Parallel()
 		for name, tc := range map[string]struct{ body, want string }{
 			"wrong v0.2":      {dsseLine(`{"predicate":{"invocation":{"configSource":{"entryPoint":".github/workflows/other.yml"}}}}`), "other.yml"},
 			"wrong v1":        {dsseLine(`{"predicate":{"buildDefinition":{"externalParameters":{"workflow":{"path":".github/workflows/other.yml"}}}}}`), "other.yml"},
@@ -925,6 +965,7 @@ func TestAssets_verifiesSBOMAndBuildProvenanceOfEveryBinary(t *testing.T) {
 		}
 	})
 	t.Run("an SBOM with a duplicate key at any level", func(t *testing.T) {
+		t.Parallel()
 		for name, body := range map[string]string{
 			"top":    `{"bomFormat":"CycloneDX","specVersion":"1.5","specVersion":"1.5","components":[{"name":"x"}],"metadata":{"component":{"name":"m"}}}`,
 			"nested": `{"bomFormat":"CycloneDX","specVersion":"1.5","components":[{"name":"x","name":"y"}],"metadata":{"component":{"name":"m"}}}`,
@@ -935,6 +976,7 @@ func TestAssets_verifiesSBOMAndBuildProvenanceOfEveryBinary(t *testing.T) {
 		}
 	})
 	t.Run("a provenance bundle that does not verify for a binary", func(t *testing.T) {
+		t.Parallel()
 		f := signedFixture(t, nil)
 		f.markerFor(t, "noprov", "mash-linux-arm64")
 		refused(t, f, "mash-linux-arm64")
@@ -943,25 +985,30 @@ func TestAssets_verifiesSBOMAndBuildProvenanceOfEveryBinary(t *testing.T) {
 	for _, script := range release.ScriptNamesFor(fixtureVersion) {
 		script := script
 		t.Run("a missing "+script, func(t *testing.T) {
+			t.Parallel()
 			f := signedFixture(t, func(h map[string]string) { delete(h, script) })
 			refused(t, f, script)
 		})
 		t.Run(script+" that is not the repository's file at X", func(t *testing.T) {
+			t.Parallel()
 			f := signedFixture(t, nil)
 			f.replaceCIAsset(t, script, "#!/bin/sh\necho changed after the build\n")
 			refused(t, f, "script "+script+" has digest")
 		})
 		t.Run(script+" with no verifying provenance", func(t *testing.T) {
+			t.Parallel()
 			f := signedFixture(t, nil)
 			f.markerFor(t, "noprov", script)
 			refused(t, f, script)
 		})
 		t.Run(script+" with no verifying attestation of its own", func(t *testing.T) {
+			t.Parallel()
 			f := signedFixture(t, nil)
 			f.markerFor(t, "noattest", script)
 			refused(t, f, script)
 		})
 		t.Run(script+" attached but not listed in SHA256SUMS", func(t *testing.T) {
+			t.Parallel()
 			f := signedFixture(t, nil)
 			var out []string
 			for _, ln := range strings.Split(strings.TrimSpace(string(sumsOfFixture(t, f))), "\n") {
@@ -974,6 +1021,7 @@ func TestAssets_verifiesSBOMAndBuildProvenanceOfEveryBinary(t *testing.T) {
 		})
 	}
 	t.Run("the scripts are listed after the binaries and before the SBOMs", func(t *testing.T) {
+		t.Parallel()
 		f := signedFixture(t, nil)
 		lines := strings.Split(strings.TrimSpace(string(sumsOfFixture(t, f))), "\n")
 		if !strings.HasSuffix(lines[9], "  install.sh") || !strings.HasSuffix(lines[10], "  mash-local-nats-setup.sh") || !strings.HasSuffix(lines[11], "  mash-migrate-0.5.5.sh") || !strings.HasSuffix(lines[12], ".cdx.json") {
@@ -985,6 +1033,7 @@ func TestAssets_verifiesSBOMAndBuildProvenanceOfEveryBinary(t *testing.T) {
 		refused(t, f, "SHA256SUMS")
 	})
 	t.Run("publish refuses the same way and does not publish", func(t *testing.T) {
+		t.Parallel()
 		f := signedDraft(t)
 		f.markerFor(t, "noprov", "mash-darwin-arm64")
 		err := f.publish()
@@ -996,6 +1045,7 @@ func TestAssets_verifiesSBOMAndBuildProvenanceOfEveryBinary(t *testing.T) {
 		}
 	})
 	t.Run("not run when an earlier check refused", func(t *testing.T) {
+		t.Parallel()
 		f := signedFixture(t, func(h map[string]string) { h["mash-linux-amd64"] = "sha256:" + strings.Repeat("0", 64) })
 		if err := checkAssets(context.Background(), f.o); err == nil {
 			t.Fatal("a wrong binary passed")

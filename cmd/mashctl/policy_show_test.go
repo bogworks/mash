@@ -20,6 +20,7 @@ import (
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/listset"
 	"github.com/bogworks/mash/internal/policyapply"
+	"github.com/bogworks/mash/internal/store"
 	"github.com/bogworks/mash/internal/testenv"
 )
 
@@ -652,11 +653,11 @@ func TestShowExitCodes(t *testing.T) {
 	s.env[policyapply.PolicyBucketEnv] = showBucketPattern
 	s.env["MASH_SERVER"] = "nats://127.0.0.1:1"
 	out, errb, code = s.run("policy", "show")
-	if code != 1 || out != "" || !strings.HasPrefix(errb, "error: cannot read the policy state: ") {
+	if code != 1 || out != "" || errb != "error: the server at nats://127.0.0.1:1 did not answer\nhint: mashctl doctor\n" {
 		t.Errorf("no server: exit %d\n%s\n%s", code, out, errb)
 	}
 	jout, _, code := s.run("policy", "show", "--json")
-	if code != 1 || !strings.Contains(jout, "cannot read the policy state") {
+	if code != 1 || !strings.Contains(jout, "the server at nats://127.0.0.1:1 did not answer") || !strings.Contains(jout, "mashctl doctor") {
 		t.Errorf("--json no server: exit %d\n%s", code, jout)
 	}
 }
@@ -850,6 +851,15 @@ func showFixedKey() string {
 	return pub
 }
 
+// showIssued puts key in the issue record, so that its revocation is mash's.
+func showIssued(t *testing.T, s *showEnv, key string) {
+	t.Helper()
+	rec := store.Issued{PublicKey: key, Address: "o.ops.alice", Owner: testenv.Owner, Kind: store.IssuedEndpoint, Tags: []string{}, Purpose: store.PurposeIssue}
+	if err := s.adminOf().RecordIssued(context.Background(), rec); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // showNotOnGeneration checks that nats1 holds good and nats2 holds bad: nats2 is unknown and nothing is in force.
 func showNotOnGeneration(t *testing.T, s *showEnv, good, bad string) {
 	t.Helper()
@@ -868,7 +878,9 @@ func showNotOnGeneration(t *testing.T, s *showEnv, good, bad string) {
 // holds the same JWT re-signed without it: it lost a revocation, so it is not on the generation.
 func TestShowServerJWTMissingACommittedRevocationIsNotTheGeneration(t *testing.T) {
 	s := newShowEnv(t, true)
-	s.inForceEdit = showRevokeKeyAt(showFixedKey(), 1700000000)
+	key := showFixedKey()
+	showIssued(t, s, key)
+	s.inForceEdit = showRevokeKeyAt(key, 1700000000)
 	s.state(2, 0, policyapply.StateApplied, showServer{"nats1", gp(2)}, showServer{"nats2", gp(2)})
 	committed := s.jwtFor(2)
 	lost := showResigned(t, committed, func(c *jwt.AccountClaims) { c.Revocations = nil })
@@ -879,11 +891,28 @@ func TestShowServerJWTMissingACommittedRevocationIsNotTheGeneration(t *testing.T
 func TestShowServerJWTWithAnEarlierRevocationIsNotTheGeneration(t *testing.T) {
 	s := newShowEnv(t, true)
 	key := showFixedKey()
+	showIssued(t, s, key)
 	s.inForceEdit = showRevokeKeyAt(key, 1700000000)
 	s.state(2, 0, policyapply.StateApplied, showServer{"nats1", gp(2)}, showServer{"nats2", gp(2)})
 	committed := s.jwtFor(2)
 	earlier := showResigned(t, committed, showRevokeKeyAt(key, 1600000000))
 	showNotOnGeneration(t, s, committed, earlier)
+}
+
+// TestShowAnotherTenantRemovedItsRevocation: a committed revocation of a key mash did not issue is not mash's to
+// require: a server without it is on the generation.
+func TestShowAnotherTenantRemovedItsRevocation(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.inForceEdit = showRevokeKeyAt(showFixedKey(), 1700000000)
+	s.state(2, 0, policyapply.StateApplied, showServer{"nats1", gp(2)}, showServer{"nats2", gp(2)})
+	committed := s.jwtFor(2)
+	removed := showResigned(t, committed, func(c *jwt.AccountClaims) { c.Revocations = nil })
+	s.showSetServerJWTs(map[string]string{"nats1": committed, "nats2": removed})
+	jout, _, _ := s.run("policy", "show", "--json")
+	var v policyShowJSON
+	if err := json.Unmarshal([]byte(jout), &v); err != nil || !v.InForce || v.ServersOnTarget != 2 {
+		t.Errorf("%v %+v", err, v)
+	}
 }
 
 // TestShowOtherAccountLimitIsNotTheGeneration: the committed JWT re-signed with another account limit (and a

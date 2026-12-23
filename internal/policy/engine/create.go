@@ -16,7 +16,6 @@ import (
 	"github.com/bogworks/mash/internal/ctlkeys"
 	"github.com/bogworks/mash/internal/listset"
 	"github.com/bogworks/mash/internal/policyapply"
-	"github.com/bogworks/mash/internal/store"
 )
 
 // CreateMovedError: the generation in force is not the one the caller read before it started (another apply ran in
@@ -89,6 +88,8 @@ type CreateEndpointResult struct {
 	Generation int
 	// Proved is the number of servers proved to apply the account record, and Servers the number of servers asked.
 	Proved, Servers int
+	// ByApplied and ByStored name the servers proved by the record they apply and by the record they store.
+	ByApplied, ByStored []string
 	// Done is true when the account already carried the endpoint's key (a rerun): nothing was pushed.
 	Done bool
 	// Warnings are the lines to print after the join-file lines, each as printed ("warning: ..." or "hint: ...").
@@ -110,16 +111,11 @@ type accountWriter interface {
 // keyLockWait is how long a create or a delete waits for the key-store lock, as long as a revocation waits for it.
 const keyLockWait = 5 * time.Second
 
-// createIssued reads the issue record (admin.Admin.Issued): every user key mash issued, deleted endpoints' too.
-type createIssued interface {
-	Issued(ctx context.Context) ([]store.Issued, bool, error)
-}
-
 // createDeps are the parts createEndpoint needs, so that it runs without servers in a test.
 type createDeps struct {
 	Ledger  policyapply.ReceivedLedger
 	Keys    createKeys
-	Issued  createIssued
+	Issued  policyapply.IssuedKeys
 	Adder   policyapply.EndpointAdder
 	Cluster policyapply.Cluster
 	Owner   string
@@ -305,6 +301,7 @@ func createEndpoint(ctx context.Context, d createDeps, sender string, gen uint64
 	res := CreateEndpointResult{
 		Scoped:     func(context.Context) (nkeys.KeyPair, error) { return d.Keys.EndpointKey(sender, false) },
 		Generation: int(gen), Proved: w.Proved, Servers: d.Servers, Done: w.Done,
+		ByApplied: w.ByApplied, ByStored: w.ByStored,
 		Warnings: createWarnings(gf, all, sender, next, acct, d.Owner, d.Limits),
 	}
 	if res.Servers == 0 {
@@ -327,7 +324,7 @@ func createEndpoint(ctx context.Context, d createDeps, sender string, gen uint64
 // a key added since, another tenant's keys and revocations and the account's other settings are not mash's to check,
 // and the write carries them as the servers hold them. A delete names its endpoint in removed and that endpoint's user
 // key in user: its scoped key may be missing once user is revoked, as an earlier run of the delete leaves it.
-func committedRecord(ctx context.Context, ledger policyapply.ReceivedLedger, keyStore createKeys, record createIssued,
+func committedRecord(ctx context.Context, ledger policyapply.ReceivedLedger, keyStore createKeys, record policyapply.IssuedKeys,
 	inForce *listset.Compiled, base, removed, user string) error {
 	tok, err := ledger.InForceJWT()
 	if err != nil {
@@ -379,19 +376,15 @@ func committedRecord(ctx context.Context, ledger policyapply.ReceivedLedger, key
 			}
 		}
 	}
-	// A revocation is mash's when the issue record holds its user key. It must still be there, dated no earlier than in
-	// the committed record. One made since the commit is known by the issue record's revoked_at alone: only its presence
-	// is checked, as that time can be later than the one in the account.
-	issued, _, err := record.Issued(ctx)
+	// The revocations of the user keys mash issued, by the rule apply uses too.
+	own, err := policyapply.ReadOwnKeys(ctx, record)
 	if err != nil {
-		return fmt.Errorf("read the issue record: %w", err)
+		return err
 	}
-	for _, r := range issued {
-		at, held := have.Revocations[r.PublicKey]
-		committed, was := want.Revocations[r.PublicKey]
-		if (was && (!held || at < committed)) || (!held && r.RevokedAt != "") {
-			differs = append(differs, fmt.Sprintf("user key %.8s...: the revocation is gone or dated earlier", r.PublicKey))
-		}
+	lost := append(own.Lost(have, want), own.Unrevoked(have)...)
+	slices.Sort(lost)
+	for _, k := range slices.Compact(lost) {
+		differs = append(differs, fmt.Sprintf("user key %.8s...: the revocation is gone or dated earlier", k))
 	}
 	if len(differs) > 0 {
 		return &CreateRecordError{Differs: differs}

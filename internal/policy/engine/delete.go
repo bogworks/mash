@@ -35,7 +35,7 @@ type DeleteWriteFunc func(ctx context.Context, user string, at time.Time) (Delet
 type deleteDeps struct {
 	Ledger  policyapply.ReceivedLedger
 	Keys    createKeys
-	Issued  createIssued
+	Issued  policyapply.IssuedKeys
 	Remover policyapply.EndpointRemover
 	Cluster policyapply.Cluster
 	Owner   string

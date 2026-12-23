@@ -18,6 +18,7 @@ import (
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/echo"
 	"github.com/bogworks/mash/internal/listset"
+	"github.com/bogworks/mash/internal/natsauth"
 	"github.com/bogworks/mash/internal/policy/engine"
 	"github.com/bogworks/mash/internal/policycheck"
 	"github.com/bogworks/mash/internal/policycutoff"
@@ -139,7 +140,10 @@ type applyRun struct {
 func openPlanState(file string, env func(string) string, lookup config.Lookup) (*policyState, error) {
 	offlineHint := "to see what it compiles to: mashctl policy plan " + echo.Path(config.Clean(file)) + " --offline"
 	return openPolicyState(env, lookup, func(cfg config.Config, err error) error {
-		if !strings.HasPrefix(err.Error(), "mashctl: connect ") {
+		if !errors.As(err, new(*natsauth.ServerSilentError)) {
+			if f := serverFailErr(err); f != nil { // refused or unreadable admin credentials read as in every verb
+				return f
+			}
 			return cliframe.Failf("cannot read the policy state: %s", config.Clean(strings.TrimPrefix(err.Error(), "mashctl policy: ")))
 		}
 		return cliframe.Failf("no server reachable for %s: tried %s\n  servers from %s", cfg.Owner, triedServers(cfg), serversSource(cfg)).

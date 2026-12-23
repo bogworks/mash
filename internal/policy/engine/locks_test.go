@@ -6,6 +6,7 @@ import (
 	"errors"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -286,6 +287,92 @@ func TestFinishHoldsTheKeyLock(t *testing.T) {
 	must(t, err)
 	if st.State != policyapply.StateApplied || len(held) == 0 || !held[0] {
 		t.Errorf("state %q, lock held at each push: %v", st.State, held)
+	}
+}
+
+// failingRecord is an issue record that answers with err, or whose bucket does not exist when err is nil.
+type failingRecord struct{ err error }
+
+func (f failingRecord) Issued(context.Context) ([]store.Issued, bool, error) {
+	return nil, false, f.err
+}
+
+// recordingRevoker records every call to revoke and writes nothing.
+type recordingRevoker struct{ calls [][]string }
+
+func (r *recordingRevoker) Revoke(_ context.Context, pubs []string) (string, error) {
+	r.calls = append(r.calls, pubs)
+	return "", nil
+}
+
+// An issue record that cannot be read, or does not exist, refuses apply and apply --finish before the witnesses are
+// opened: nothing is minted, so there is nothing to revoke, and the account is not written at all.
+func TestIssueRecordRefusesBeforeTheWitnesses(t *testing.T) {
+	for _, finish := range []bool{false, true} {
+		for name, tc := range map[string]struct {
+			record failingRecord
+			want   string
+		}{
+			"cannot be read": {failingRecord{errors.New("no answer")}, "no answer"},
+			"does not exist": {failingRecord{}, "does not exist"},
+		} {
+			t.Run(map[bool]string{false: "apply ", true: "finish "}[finish]+name, func(t *testing.T) {
+				ctx := context.Background()
+				w := newLiveWorld(t)
+				ls, pend := w.ls, listset.Record{}
+				if finish {
+					if _, err := w.applyHooked(func() error { return errors.New("stopped here") }); err == nil {
+						t.Fatal("the first apply did not fail")
+					}
+					var err error
+					ls, _, pend, err = policyapply.LoadPending(w.s.ledger)
+					must(t, err)
+				}
+				before := w.accountToken(t)
+				issuedBefore, _, err := w.s.adm.Issued(ctx)
+				must(t, err)
+
+				rv := &recordingRevoker{}
+				opened, pushes := 0, 0
+				w.s.mu.Lock()
+				defer w.s.mu.Unlock()
+				_, err = w.s.run(ctx, ls, false, func(deps policyapply.ApplyDeps) (policyapply.Status, error) {
+					var minted policyapply.MintedSource
+					open := deps.OpenWitnesses
+					deps.OpenWitnesses = func(ctx context.Context, prev, target *listset.Compiled, exp policyapply.Expect) (policyapply.Witnesses, error) {
+						opened++
+						wit, err := open(ctx, prev, target, exp)
+						minted, _ = wit.(policyapply.MintedSource)
+						return wit, err
+					}
+					deps.Cluster = hookCluster{w.s.cl, func() error { pushes++; return nil }}
+					deps.Issued = tc.record
+					var st policyapply.Status
+					var err error
+					if finish {
+						st, err = policyapply.Finish(ctx, policyapply.FinishRequest{Pending: &pend}, deps)
+					} else {
+						st, err = policyapply.Apply(ctx, policyapply.ApplyRequest{ListSet: ls, Received: w.rcv}, deps)
+					}
+					// As Session.run does after it, with a revoker that records.
+					return st, revokeAfterGate(ctx, rv, w.s.rec, err, minted)
+				})
+				if err == nil || !strings.Contains(err.Error(), "read the issue record") || !strings.Contains(err.Error(), tc.want) {
+					t.Errorf("err = %v", err)
+				}
+				if opened != 0 || len(rv.calls) != 0 || pushes != 0 {
+					t.Errorf("witnesses opened %d times, %d revoke calls, %d pushes", opened, len(rv.calls), pushes)
+				}
+				if after := w.accountToken(t); after != before {
+					t.Error("the account was written")
+				}
+				issued, _, err := w.s.adm.Issued(ctx)
+				must(t, err)
+				if len(issued) != len(issuedBefore) {
+					t.Errorf("minted %d credentials", len(issued)-len(issuedBefore))
+				}
+			})
+		}
 	}
 }
 

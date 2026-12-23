@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bogworks/mash/internal/admin"
 )
@@ -97,7 +98,7 @@ func TestEndpointReissueNeverResignsRevokedCurrentKey(t *testing.T) {
 	}
 	marker := jwtOut + ".pending"
 	before, _ := os.ReadFile(marker)
-	fakeKeyRevoked(t, func(p string) (bool, error) { return p == pub1, nil })
+	fakeKeyRevokedAt(t, pub1, time.Now()) // at or after the newest issue time: the key itself is revoked
 	so, se, code := h.run(args...)
 	if code != 1 || !strings.Contains(se, "was revoked") {
 		t.Fatalf("resume revoked: %d %q %q", code, so, se)
@@ -134,7 +135,7 @@ func TestEndpointReissueNeverResignsRevokedCurrentKey(t *testing.T) {
 	rargs := []string{"endpoint", "reissue", b.String(), "--out", rj, "--public-key", curFile}
 	fakeKeyRevoked(t, func(p string) (bool, error) { return p == cur, nil })
 	so, se, code = h.run(rargs...)
-	if code != 1 || !strings.Contains(se, "was revoked") {
+	if code != 1 || !strings.Contains(strings.Join(strings.Fields(se), " "), "cannot tell whether the key is still good") {
 		t.Fatalf("restore revoked: %d %q %q", code, so, se)
 	}
 	fakeKeyRevoked(t, func(string) (bool, error) { return false, errors.New("no answer") })

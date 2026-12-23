@@ -2,6 +2,8 @@ package endpoint
 
 import (
 	"context"
+	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -24,7 +26,8 @@ func newRestartRig(t *testing.T) *restartRig {
 	return &restartRig{t: t, f: newFixture(t, "a", "b"), sp: spool.Spool{Dir: t.TempDir() + "/spool"}}
 }
 
-// start opens a serve and returns it with its stop. The first call also shortens the consumer's AckWait, so mail the
+// start opens a serve and returns it with its stop. The stop may be called twice, and runs at the end of the test in any
+// case: a serve left running after a failed wait would disturb the next test (#2800). The first call also shortens the consumer's AckWait, so mail the
 // stopped serve left unacked is redelivered to the next one at once.
 func (r *restartRig) start(first bool) (*Endpoint, *events, func()) {
 	r.t.Helper()
@@ -41,6 +44,8 @@ func (r *restartRig) start(first bool) (*Endpoint, *events, func()) {
 	ev := &events{}
 	done := make(chan struct{})
 	go func() { _ = ep.Run(ctx, ev.deliver); close(done) }()
+	stop := sync.OnceFunc(func() { cancel(); <-done; ep.Close() })
+	r.t.Cleanup(stop)
 	if first {
 		cc := store.ConsumerConfig()
 		cc.AckWait = time.Second
@@ -52,7 +57,17 @@ func (r *restartRig) start(first bool) (*Endpoint, *events, func()) {
 			r.t.Fatal(err)
 		}
 	}
-	return ep, ev, func() { cancel(); <-done; ep.Close() }
+	return ep, ev, stop
+}
+
+// untilUnread waits until n messages are unread. A timeout says where the mail stands and whether serve could confirm its
+// lease, without which it acks nothing.
+func (r *restartRig) untilUnread(ep *Endpoint, what string, n uint64) {
+	r.t.Helper()
+	untilWithin(r.t, waitBound, what, func() bool { return unread(r.t, ep) == n }, func() string {
+		return fmt.Sprintf("%d unread, want %d; %d waiting, %d held, lease confirmed %v", unread(r.t, ep), n,
+			len(waiting(r.t, r.sp)), ep.heldN.Load(), ep.verdict() == verdictHeld)
+	})
 }
 
 // #816: mail that was shown and then read is not offered again after a restart. One message is shown in full by a hook
@@ -74,15 +89,14 @@ func TestMailShownOrReadIsNotOfferedAgainAfterARestart(t *testing.T) {
 	if err := r.sp.Listed(spool.Ref{Seq: listed}); err != nil { // a digest listed the other
 		t.Fatal(err)
 	}
-	until(t, "the shown message is acked", func() bool { return unread(t, a1) == 1 })
+	r.untilUnread(a1, "the shown message is acked", 1)
 	if !a1.MarkRead(MsgRef{Seq: listed}) { // the read tool
 		t.Fatal("MarkRead did not drain a listed message")
 	}
-	until(t, "the read message is acked", func() bool { return unread(t, a1) == 0 })
+	r.untilUnread(a1, "the read message is acked", 0)
 	stop1()
 
-	a2, ev2, stop2 := r.start(false)
-	t.Cleanup(stop2)
+	a2, ev2, _ := r.start(false)
 	time.Sleep(2*time.Second + 3*IdleWake) // past AckWait and several idle wakes: a redelivery would have come
 	if got := waiting(t, r.sp); len(got) != 0 {
 		t.Fatalf("a restart offered mail again that was shown or read: %+v", got)
@@ -114,7 +128,7 @@ func TestListedUnreadMailIsOfferedOnceAgainAfterARestartAndReadMailIsNot(t *test
 	if !a1.MarkRead(MsgRef{Seq: read}) {
 		t.Fatal("MarkRead did not drain a listed message")
 	}
-	until(t, "one acked, two unread", func() bool { return unread(t, a1) == 2 })
+	r.untilUnread(a1, "one acked, two unread", 2)
 	stop1()
 
 	// First restart: the two unread are offered again, as new (unlisted) mail, and the read one is not.
@@ -136,12 +150,11 @@ func TestListedUnreadMailIsOfferedOnceAgainAfterARestartAndReadMailIsNot(t *test
 	if !a2.MarkRead(MsgRef{Seq: unreadSeqs[0]}) {
 		t.Fatal("MarkRead did not drain a re-listed message")
 	}
-	until(t, "one unread left", func() bool { return unread(t, a2) == 1 })
+	r.untilUnread(a2, "one unread left", 1)
 	stop2()
 
 	// Second restart: only the one still unread comes back.
-	_, _, stop3 := r.start(false)
-	t.Cleanup(stop3)
+	r.start(false)
 	until(t, "the one unread is respooled", func() bool { return len(waiting(t, r.sp)) == 1 })
 	time.Sleep(2*time.Second + IdleWake)
 	got := waiting(t, r.sp)

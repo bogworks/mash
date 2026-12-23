@@ -18,6 +18,7 @@ import (
 	"github.com/bogworks/mash/internal/listset"
 	"github.com/bogworks/mash/internal/policyapply"
 	"github.com/bogworks/mash/internal/sap"
+	"github.com/bogworks/mash/internal/sapsdk"
 	"github.com/bogworks/mash/internal/store"
 	"github.com/bogworks/mash/internal/testenv"
 )
@@ -79,7 +80,7 @@ func (f *fakeStore) LatestStatus(context.Context) (policyapply.Status, bool, err
 }
 
 type caller struct {
-	id   sap.Identity
+	id   sapsdk.Identity
 	addr string
 }
 
@@ -99,7 +100,7 @@ func newCaller(t *testing.T, account, addr string) caller {
 		t.Fatal(err)
 	}
 	seed, _ := kp.Seed()
-	id, err := sap.NewIdentity(seed, account)
+	id, err := sapsdk.NewIdentity(seed, account)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -49,7 +49,8 @@ func TestWarningsNeverStop(t *testing.T) {
 			if !strings.HasPrefix(l, "warning:") {
 				continue
 			}
-			known := false
+			// The pre-policy warning (REQ-010) is allowed, not required: check reads the file alone.
+			known := strings.Contains(l, "issued before this policy")
 			for _, w := range warningsWant {
 				known = known || strings.Contains(l, w)
 			}

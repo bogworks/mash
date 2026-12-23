@@ -18,10 +18,6 @@ const IssuedStreamName = "KV_" + IssuedBucket
 // sees; the cap is still a cap: a 65th revision of one key evicts the oldest, and the record holds the last 64.
 const IssuedHistory = 64
 
-// TagResigned is the tag on the issue record revision of a credential the policy migration re-signed. A key issued
-// before a policy that carries it is bound by that policy (REQ-010); the credential itself carries no tag.
-const TagResigned = "resigned"
-
 // IssuedMinHistory is the smallest per-key history verification accepts. The first version of the record kept 8
 // revisions of a key; such a bucket is accepted and `mashctl init` raises it to IssuedHistory (a raise loses
 // nothing).
@@ -80,6 +76,16 @@ const (
 	IssuedEndpoint = "endpoint"
 	// IssuedAdmin is the admin user mash or the operator uses to administer the account.
 	IssuedAdmin = "admin"
+)
+
+// The tags of an entry whose issued_at is the JWT's exact iat and whose older credentials are revoked at one second
+// before it.
+const (
+	// IssuedTagRenew marks a credential of `mashctl endpoint renew`.
+	IssuedTagRenew = "renew"
+	// IssuedTagResigned marks a credential signed again by scripts/policymigrate. A key issued before a policy that
+	// carries it is bound by that policy (REQ-010); the credential itself carries no tag.
+	IssuedTagResigned = "resigned"
 )
 
 // The purposes of an issued user: why mash issued the credential. The set is closed; an unknown purpose is refused on

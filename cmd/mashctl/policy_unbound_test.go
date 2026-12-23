@@ -104,7 +104,7 @@ func unboundShowEnv(t *testing.T) *showEnv {
 		a, _ := sap.ParseAddress(n)
 		s.seed(a)
 	}
-	issuedAs(t, s, "o.dev.carol", 0, store.TagResigned)
+	issuedAs(t, s, "o.dev.carol", 0, store.IssuedTagResigned)
 	issuedAs(t, s, "o.dev.dave", 3)
 	revokeBeforeIssue(t, s, "o.dev.carol")
 	s.state(3, 0, policyapply.StateApplied)
@@ -136,7 +136,7 @@ func TestShowNamesMigratedEndpointUntilStep4(t *testing.T) {
 	s := newShowEnv(t, true)
 	a, _ := sap.ParseAddress("o.dev.carol")
 	s.seed(a)
-	issuedAs(t, s, "o.dev.carol", 0, store.TagResigned)
+	issuedAs(t, s, "o.dev.carol", 0, store.IssuedTagResigned)
 	s.state(3, 0, policyapply.StateApplied)
 	s.answering()
 	_, errb, code := s.run("policy", "show")
@@ -190,7 +190,7 @@ func TestShowNoUnboundWarningWithoutPolicy(t *testing.T) {
 func TestPlanAndApplyDryRunWarnOfUnboundEndpoints(t *testing.T) {
 	p := newPlanFixture(t) // five endpoints seeded as issued before any policy
 	issuedAs(t, p.showEnv, "o.ops.alice", 2)
-	issuedAs(t, p.showEnv, "o.ops.dave", 0, store.TagResigned)
+	issuedAs(t, p.showEnv, "o.ops.dave", 0, store.IssuedTagResigned)
 	p.state(0, 0, "")
 	p.answering("nats1", "nats2")
 	p.file("policy.json", planSameFile)

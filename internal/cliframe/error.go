@@ -19,6 +19,9 @@ type Error struct {
 	// Text, when set, is what the text rendering prints after "error: " in place of Msg: the short headline, and a path
 	// or name that would not fit on its own line below it, indented. The JSON message stays Msg.
 	Text string
+	// Whole, when set, is a path on a line of its own in Text (indented two spaces) that is never folded. A relative
+	// path with spaces does not look like a path to Fold.
+	Whole string
 }
 
 // WithText returns a copy of e whose text rendering is text (lines after the first start with spaces).
@@ -26,6 +29,24 @@ func (e *Error) WithText(text string) *Error {
 	c := *e
 	c.Text = text
 	return &c
+}
+
+// WithPathText is WithText for a text that holds path on a line of its own: that line is never folded.
+func (e *Error) WithPathText(text, path string) *Error {
+	c := e.WithText(text)
+	c.Whole = path
+	return c
+}
+
+// foldText folds text line by line, leaving the line that holds whole alone.
+func foldText(text, whole string) string {
+	lines := strings.Split(text, "\n")
+	for i, l := range lines {
+		if whole == "" || l != foldIndent+whole {
+			lines[i] = Fold(l)
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 // Error returns the message.
@@ -131,11 +152,11 @@ func report(stdout, stderr io.Writer, err error, jsonOut, fold bool) int {
 		return 0
 	}
 	msg, hint, code, wrap, width := err.Error(), "", 1, false, 0
-	text := ""
+	text, whole := "", ""
 	var e *Error
 	if errors.As(err, &e) && e != nil {
 		wrap, width = e.Wrap, e.WrapAt
-		msg, hint, text = e.Msg, e.Hint, e.Text
+		msg, hint, text, whole = e.Msg, e.Hint, e.Text, e.Whole
 		if e.Code == 2 {
 			code = 2
 		}
@@ -153,7 +174,7 @@ func report(stdout, stderr io.Writer, err error, jsonOut, fold bool) int {
 	case wrap:
 		fmt.Fprintf(stderr, "%s\n", wrapError(msg, width))
 	case fold && text != "":
-		fmt.Fprintf(stderr, "%s\n", Fold("error: "+strings.TrimPrefix(text, "error: ")))
+		fmt.Fprintf(stderr, "%s\n", foldText("error: "+strings.TrimPrefix(text, "error: "), whole))
 	case fold:
 		fmt.Fprintf(stderr, "%s\n", Fold("error: "+msg))
 	default:
