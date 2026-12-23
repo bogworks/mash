@@ -1,7 +1,7 @@
 ---
-status: proposed
+status: accepted
 date: 2026-12-22
-decision-makers: Randy Bias (mash maintainer)
+decision-makers: the mash coordinator (mash-lead)
 ---
 
 # A finished delete, run again, may cancel the endpoint's keys again
@@ -72,5 +72,6 @@ command; the current, new and staged keys are never revoked as earlier ones.
 
 ## More Information
 
-Issues #2657 and #199. Operator view: `docs/operations.md`, "One administrator at a time". The check of a key's issue
-times is [ADR 0115](0115-a-revocation-needs-the-issue-record-to-show-a-keys-whole-history-and-the-bucket-says-so-in-its-stream-metadata.md).
+Issues #2657 and #199. The planner decided on 2026-12-22, in #2657, that `mashctl` gets this repair. Operator view:
+`docs/operations.md`, "One administrator at a time". The check of a key's issue times is
+[ADR 0115](0115-a-revocation-needs-the-issue-record-to-show-a-keys-whole-history-and-the-bucket-says-so-in-its-stream-metadata.md).
