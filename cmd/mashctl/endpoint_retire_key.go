@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -64,13 +65,19 @@ func removalKeys(ctx context.Context, cfg config.Config, env func(string) string
 	if !whole {
 		notes = append(notes, "not every connected session could be seen")
 	}
-	// An endpoint can add keys to the issue record. Its share of the time leaves enough for the removal.
+	// This reads the whole issue record, to which an endpoint can add keys. Its share of the time leaves enough for the
+	// removal; a record that does not fit in it needs a longer admin_timeout.
 	sctx, cancel := context.WithTimeout(ctx, adminShare(ctx))
 	defer cancel()
+	late := func() bool { return errors.Is(sctx.Err(), context.DeadlineExceeded) }
 	var unsigned []admin.UnsignedKey
 	if src.Issued, unsigned, _, err = adm.IssuedUnsignedKeys(sctx); err != nil {
 		whole = false
-		notes = append(notes, "the issue record could not be read")
+		if late() {
+			notes = append(notes, "the issue record could not be read in time")
+		} else {
+			notes = append(notes, "the issue record could not be read: "+admin.RewordUnavailable(err.Error()))
+		}
 	}
 	found, err := src.IssueRecord(addr)
 	if err != nil {
@@ -118,6 +125,9 @@ func removalKeys(ctx context.Context, cfg config.Config, env func(string) string
 			hint = "see docs/operations.md, A key that the issue record hides, for " + names(hidden)
 		}
 	}
+	if late() {
+		hint = "run it again with a longer admin_timeout, such as MASH_ADMIN_TIMEOUT=30m"
+	}
 	e := refuse("no trusted source names its key")
 	if len(notes) > 0 {
 		e.Msg += " (" + strings.Join(notes, "; ") + ")"
@@ -139,6 +149,9 @@ func hiddenKeys(ctx context.Context, adm *admin.Admin, src keysource.Sources, un
 	}
 	recs, bad, err := adm.List(ctx)
 	if err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return hidden, "the directory could not be read in time"
+		}
 		return hidden, "the directory cannot be read"
 	}
 	hidden = slices.DeleteFunc(hidden, func(k string) bool {

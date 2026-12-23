@@ -437,6 +437,7 @@ func TestTheTimeIsAnOption(t *testing.T) {
 	m := newMesh(t, true)
 	m.endpoint(x)
 	m.unchanged(func() { m.want(1, []string{"The time ran out", "longer -timeout"}, "-timeout", "1ns") })
+	m.unchanged(func() { m.want(1, []string{"The time ran out", "longer -timeout"}, "-timeout", "1ns", "-address", x) })
 	m.want(1, []string{"Signed 0 now"}, "-timeout", "10m")
 }
 

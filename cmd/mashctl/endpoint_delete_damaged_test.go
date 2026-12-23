@@ -335,6 +335,34 @@ func TestEndpointDeleteOfAKeyThatTheIssueRecordHides(t *testing.T) {
 	}
 }
 
+// An endpoint can fill the issue record with keys. When it can't be read in time, the refusal says so and names the
+// setting, and with more time the removal works.
+func TestEndpointDeleteWhenTheIssueRecordTakesTooLong(t *testing.T) {
+	d := newDamageWorld(t)
+	d.dropCreds()
+	for range 400 {
+		key := newUserKey(t)
+		for range store.IssuedHistory {
+			if _, err := d.js.PublishAsync("$KV."+store.IssuedBucket+"."+key, []byte("{}")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		<-d.js.PublishAsyncComplete()
+	}
+	d.damage()
+	d.a.env["MASH_SERVER"] = testenv.NewRTTProxy(t, d.url, 36*time.Millisecond).URL()
+	d.a.env["MASH_ADMIN_TIMEOUT"] = "24s" // reading the account takes several seconds of it
+	if errs := d.refused("the issue record could not be read in time"); !strings.Contains(errs, "hint: run it again with a longer admin_timeout, such as MASH_ADMIN_TIMEOUT=30m") {
+		t.Errorf("no way out: %q", errs)
+	}
+	if out, code := d.signRecords("-address", "acme.demo.bad", "-timeout", "5s"); code != 1 || !strings.Contains(out, "The time ran out. Run it again with a longer -timeout.") {
+		t.Errorf("the script: exit %d: %s", code, out)
+	}
+	d.a.env["MASH_ADMIN_TIMEOUT"] = "30m"
+	d.do("endpoint", "delete", "acme.demo.bad", "--yes")
+	d.gone(d.key)
+}
+
 // An endpoint can fill the history of its own key, and then nothing says whether a credential of it is dated ahead. A key
 // that is given up is cancelled for every issue time, also when a run that stopped has cancelled it up to its own time.
 func TestAKeyWithAFullHistoryIsCancelledForEveryIssueTime(t *testing.T) {
