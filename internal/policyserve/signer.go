@@ -227,6 +227,34 @@ func (s *Issuer) Foreign(ctx context.Context) (map[string]string, error) {
 	return out, nil
 }
 
+// carry adds to ac every revocation of the account that a copy the servers store or report holds, the same rule as
+// apply.RevokeUsers (ADR 0282): the write replaces those copies. A copy an unaccepted key signed gives its revocations
+// and nothing else; one that does not decode with a valid signature, or is for another account, gives nothing. A read
+// that fails is an error.
+func (s *Issuer) carry(ctx context.Context, ac *jwt.AccountClaims) error {
+	toks, err := s.Resolver.LookupAll(ctx, s.Account, apply.LookupFullWindow)
+	if err != nil {
+		return fmt.Errorf("read the stored account records: %w", err)
+	}
+	if s.Cluster != nil {
+		reported, err := s.Cluster.AccountJWTs(ctx, s.Account)
+		if err != nil {
+			return fmt.Errorf("read the servers' account records: %w", err)
+		}
+		for _, t := range reported {
+			toks = append(toks, t)
+		}
+	}
+	var records []*jwt.AccountClaims
+	for _, t := range toks {
+		if c, err := jwt.DecodeAccountClaims(t); err == nil && c.Subject == s.Account {
+			records = append(records, c)
+		}
+	}
+	apply.CarryRevocations(ac, records)
+	return nil
+}
+
 // Sign builds the account JWT of a generation: the account JWT the servers hold now, with the scoped signing keys
 // replaced by one per endpoint of c (the endpoint's key from the key store, role = sender, its whole template).
 // The other owners' signing keys it carries are kept (see Kept). Everything else in it (limits, exports, revocations,
@@ -267,6 +295,9 @@ func (s *Issuer) Sign(rec listset.Record, c *listset.Compiled) (string, error) {
 		sc.Role = ep.Sender
 		sc.Template.Permissions = ep.Permissions
 		base.SigningKeys.AddScopedSigner(sc)
+	}
+	if err := s.carry(s.Ctx, base); err != nil {
+		return "", err
 	}
 	if err := s.waitAfter(s.Ctx, base.IssuedAt); err != nil {
 		return "", err
@@ -327,6 +358,9 @@ func (s *Issuer) AddEndpoint(ctx context.Context, ep listset.EndpointTemplate) (
 		}
 	}
 	base.SigningKeys.AddScopedSigner(sc)
+	if err := s.carry(ctx, base); err != nil {
+		return "", false, err
+	}
 	if err := s.waitAfter(ctx, base.IssuedAt); err != nil {
 		return "", false, err
 	}
@@ -378,6 +412,9 @@ func (s *Issuer) Revoke(ctx context.Context, pubs []string) (string, error) {
 	}
 	for _, p := range pubs {
 		base.Revoke(p)
+	}
+	if err := s.carry(ctx, base); err != nil {
+		return "", fmt.Errorf("revoke: %w", err)
 	}
 	if err := s.waitAfter(ctx, base.IssuedAt); err != nil {
 		return "", err
