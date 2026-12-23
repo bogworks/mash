@@ -73,8 +73,8 @@ func wantRepairJSON(t *testing.T, what, out, keyFile, again string) {
 // run fails (exit 1, no "applied:" line, --json never reads "applied"), a rerun with the same key fails the same way,
 // and with the real key back a rerun repairs it and every endpoint connects after a server restart. The refusal of
 // policy apply and of endpoint create gives that repair.
-// A last run gets the wrong-key record to the server (an operator.jwt that declares both keys), which must not be
-// called applied. Repairing that case is not covered: it does not work yet (issue #2805).
+// A last run gets the wrong-key record to the server (an operator.jwt that declares both keys), which --json must
+// call partial. Repairing that case is not covered: it does not work yet (issue #2805).
 func TestE2EMisSignedWrite(t *testing.T) {
 	record(t)
 	d := newDeployment(t, "miswrite", t.Cleanup)
@@ -258,21 +258,32 @@ func TestE2EMisSignedWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	jwtAside := stale + ".real"
-	if err := os.Rename(stale, jwtAside); err != nil && !os.IsNotExist(err) {
+	had := true
+	if err := os.Rename(stale, jwtAside); os.IsNotExist(err) {
+		had = false
+	} else if err != nil {
 		t.Fatal(err)
 	}
+	// restoreJWT puts back what was there, whatever operator.jwt holds now (a failed write can leave half a token).
+	restored := false
 	restoreJWT := func() {
-		if _, err := os.Stat(jwtAside); err == nil {
-			_ = os.Rename(jwtAside, stale)
-		} else {
-			_ = os.Remove(stale) // there was none before the test
+		t.Helper()
+		if restored {
+			return
 		}
+		var err error
+		if had {
+			err = os.Rename(jwtAside, stale)
+		} else if err = os.Remove(stale); os.IsNotExist(err) { // there was none before the test
+			err = nil
+		}
+		if err != nil {
+			t.Errorf("restore operator.jwt: %v", err)
+			return
+		}
+		restored = true
 	}
-	t.Cleanup(func() {
-		if tok, err := os.ReadFile(stale); err == nil && strings.TrimSpace(string(tok)) == crafted {
-			restoreJWT()
-		}
-	})
+	t.Cleanup(restoreJWT)
 	if err := os.WriteFile(stale, []byte(crafted+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -301,8 +312,8 @@ func TestE2EMisSignedWrite(t *testing.T) {
 	} else if err := json.NewDecoder(strings.NewReader(j.Out[i:])).Decode(&answer); err != nil {
 		t.Errorf("push of a wrong-key record --json: %v; output:\n%s", err, j.Out)
 	}
-	if j.RC != 1 || answer.Outcome == "" || answer.Outcome == "applied" || !strings.Contains(strings.ToLower(answer.Message), "no server applied") {
-		t.Errorf("push of a wrong-key record --json: exit %d, outcome %q; want exit 1, not \"applied\" and the servers' rejection; output:\n%s", j.RC, answer.Outcome, j.Out)
+	if j.RC != 1 || answer.Outcome != "partial" || !strings.Contains(strings.ToLower(answer.Message), "no server applied") {
+		t.Errorf("push of a wrong-key record --json: exit %d, outcome %q; want exit 1, \"partial\" and the servers' rejection; output:\n%s", j.RC, answer.Outcome, j.Out)
 	}
 	d.wantShown(ctx, t, 2, 3)
 	restoreJWT()
