@@ -90,6 +90,15 @@ Stream: stdout. Exit code: 0.
 }
 ```
 
+### The creds file cannot be read
+
+Stream: stdout. Exit code: 1.
+
+```text
+tls://localhost:4222: not ok: cannot read /nonexistent
+hint: mashctl doctor
+```
+
 ## JSON
 
 With `--json` the result is this shape. The values are an example.

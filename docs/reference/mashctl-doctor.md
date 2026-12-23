@@ -233,6 +233,21 @@ Stream: stdout. Exit code: 0.
 }
 ```
 
+### Server not answering
+
+Stream: stdout. Exit code: 1.
+
+```text
+config     ok
+server     FAIL  the server at tls://localhost:4222 did not answer
+sign-in    skip  needs the server
+storage    skip  needs sign-in
+endpoints  skip  needs the storage
+keys       skip  needs sign-in
+
+1 problem.
+```
+
 ## JSON
 
 With `--json` the result is this shape. The values are an example.

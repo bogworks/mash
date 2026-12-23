@@ -69,7 +69,7 @@ hint: mashctl init --config <file> --config-dir <a new folder>
 Stream: stderr. Exit code: 1.
 
 ```text
-error: cannot reach tls://localhost:4222
+error: the server at tls://localhost:4222 did not answer
 hint: mashctl doctor
 ```
 

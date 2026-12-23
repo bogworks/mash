@@ -134,11 +134,24 @@ The rules every mash command and tool follows.
    for reading; a case marked stdout means its lines other than the hint. In
    an MCP tool's text block the hint is the last line.
 
-18. The server not answering reads the same everywhere. 'error: the server did
-   not answer: tls://host:4222' and 'hint: mash doctor' (or mashctl doctor),
-   exit 1. Two more server failures have fixed words: 'the server's
-   certificate is not trusted: &lt;address&gt;' and 'the server did not offer
-   TLS: &lt;address&gt;'.
+18. The server not answering reads the same everywhere. In mashctl, every verb
+   that needs the server and gets no answer says 'error: the server at
+   tls://host:4222 did not answer' and 'hint: mashctl doctor', exit 1, with
+   the password of the address masked (policy plan and apply keep their own
+   refusal, 'no server reachable for &lt;owner&gt;', with the --offline hint);
+   the server row of doctor says 'the server at tls://host:4222 did not
+   answer'; a status line says 'not ok: the server did not answer' (the line
+   starts with the address). A server that answered and refused the
+   credentials is a different fact: every mashctl verb says 'error: the server
+   refused the admin credentials' with the same hint, and status and doctor
+   use the same words. In mash, the words stay 'error: the server did not
+   answer: tls://host:4222' and 'hint: mash doctor', exit 1. With several
+   servers listed, the sentence is 'no server in &lt;list&gt; answered'. A
+   creds file that cannot be opened is 'cannot read &lt;path&gt;', with the
+   same hint, in every mashctl verb. A certificate problem keeps the words it
+   has. Two more server failures have fixed words: 'the server's certificate
+   is not trusted: &lt;address&gt;' and 'the server did not offer TLS:
+   &lt;address&gt;'.
 
 19. Missing credentials read the same in every everyday command. When the
    chosen endpoint's creds file is not where the configuration says: 'error:

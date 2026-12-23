@@ -493,6 +493,26 @@ func init() {
 		return confOutRun{ran: w.run("status"), subs: []string{"tls://localhost:4222", dead}}
 	})
 
+	reg("status The creds file cannot be read", func(t *testing.T) confOutRun {
+		w := newConfWorld(t, true)
+		// a short relative name that is not there: the line stays unfolded, and nothing outside the test is assumed
+		t.Chdir(t.TempDir())
+		w.a.env["MASH_ADMIN_CREDS"] = "gone"
+		return confOutRun{ran: w.run("status"), subs: []string{"tls://localhost:4222", w.url, "/nonexistent", "gone"}}
+	})
+
+	reg("endpoint list Cannot reach the server", func(t *testing.T) confOutRun {
+		w := newConfWorld(t, true)
+		w.a.env["MASH_SERVER"] = dead
+		return confOutRun{ran: w.run("endpoint", "list"), subs: []string{"tls://localhost:4222", dead}}
+	})
+
+	reg("doctor Server not answering", func(t *testing.T) confOutRun {
+		w := newConfWorld(t, true)
+		w.a.env["MASH_SERVER"] = dead
+		return confOutRun{ran: w.run("doctor"), subs: []string{"tls://localhost:4222", dead}}
+	})
+
 	reg("status No admin credentials", func(t *testing.T) confOutRun {
 		w := newConfWorld(t, false)
 		w.a.env["MASH_SERVER"] = w.url
