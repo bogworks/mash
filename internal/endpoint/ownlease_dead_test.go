@@ -78,3 +78,20 @@ func TestOwnLeaseReusedPID(t *testing.T) {
 		})
 	}
 }
+
+// #2468: a live lease says whether the holder is this open endpoint or another process with the same name.
+func TestOwnLeaseSaysWhoseItIs(t *testing.T) {
+	f := newFixture(t, "a")
+	ep, err := Open(context.Background(), f.cfg("a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ep.Close()
+	if l, up := ep.OwnLease(context.Background()); !up || !l.Ours {
+		t.Errorf("our own lease: up = %v, ours = %v, want both true", up, l.Ours)
+	}
+	putLease(t, f, tkey("a"), leaseValue{Instance: "another", Host: "h", Version: "v", Machine: "other-machine", PID: "1", Since: "x"})
+	if l, up := ep.OwnLease(context.Background()); !up || l.Ours {
+		t.Errorf("another holder's lease: up = %v, ours = %v, want true and false", up, l.Ours)
+	}
+}
