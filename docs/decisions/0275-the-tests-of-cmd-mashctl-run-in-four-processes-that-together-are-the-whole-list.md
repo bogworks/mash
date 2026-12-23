@@ -62,7 +62,7 @@ The jobs, their names and the required checks do not change. The macOS job of `r
 
 In `scripts/ci-test-parts`: `TestRun_whatGoTestRuns` compares, on a small module, what the command ran with what
 `go test -count=1 -race` ran, before and after a test is added; `TestRun_failures` has a process or another package go wrong in
-eight ways; `TestRun_refusesWrongParts` and `TestCheckParts` have a test in no part, in two, or unknown. In `internal/release`:
+nine ways; `TestRun_refusesWrongParts` and `TestCheckParts` have a test in no part, in two, or unknown. In `internal/release`:
 `TestGoTestAction_thePartsSplitTheSuite` states the commands of each part with their packages and flags, and
 `TestWorkflows_goCacheStepInTheSharedTestAction` refuses an `if` or a `continue-on-error` on the steps that call the action.
 

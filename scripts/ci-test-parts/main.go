@@ -148,8 +148,9 @@ func (r *runner) packages(patterns []string) (pkg, dir string, rest []string, er
 	return pkg, dir, slices.DeleteFunc(all, func(p string) bool { return p == pkg }), nil
 }
 
+// goList lists packages as go test -race sees them: without -race, one built only under the race detector is left out.
 func (r *runner) goList(format string, patterns ...string) ([]string, error) {
-	cmd := r.goCmd(append([]string{"list", "-tags", r.tags, "-f", format}, patterns...)...)
+	cmd := r.goCmd(append([]string{"list", "-race", "-tags", r.tags, "-f", format}, patterns...)...)
 	cmd.Stdout = nil
 	out, err := cmd.Output()
 	if err != nil {
@@ -249,8 +250,8 @@ func runPart(bin, dir, tmp, pattern string, timeout time.Duration) ([]byte, erro
 		return out, fmt.Errorf("killed, still running %v after its timeout: %w", grace, errors.Join(ctx.Err(), err))
 	case err != nil:
 		return out, err
-	case !bytes.Contains(out, []byte("PASS\n")):
-		return out, errors.New("exited 0 without the PASS line, so its tests did not all run")
+	case string(out) != "PASS\n" && !bytes.HasSuffix(out, []byte("\nPASS\n")):
+		return out, errors.New("exited 0 without the PASS line at the end, so its tests did not all run")
 	}
 	return out, nil
 }

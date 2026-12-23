@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"cmp"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -14,12 +16,21 @@ import (
 	"time"
 )
 
-// The fixture is a module with two packages. Each test writes its name, folder, build and flags (how) and temporary folder to
+// The fixture is a module with three packages, one of them built only under the race detector. Each test writes a rec to
 // $FIXTURE_LOG, and $FIXTURE_MODE makes the package slow, whose tests run in parts, go wrong in one way.
 var fixture = map[string]string{
 	"go.mod":            "module fixture\n\ngo 1.27\n",
-	"slow/how_test.go":  "package slow\n" + how,
-	"other/how_test.go": "package other\n" + how,
+	"slow/rec_test.go":  "package slow\n" + recorder,
+	"other/rec_test.go": "package other\n" + recorder,
+	"raced/rec_test.go": "//go:build race\n\npackage raced\n" + recorder,
+	"raced/raced_test.go": `//go:build race
+
+package raced
+
+import "testing"
+
+func TestRaced(t *testing.T) { record(t.Name()) }
+`,
 	"slow/a_test.go": `package slow
 
 import (
@@ -45,16 +56,6 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-func record(name string) {
-	f, err := os.OpenFile(os.Getenv("FIXTURE_LOG"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
-	if err != nil {
-		panic(err)
-	}
-	defer f.Close()
-	dir, _ := os.Getwd()
-	fmt.Fprintf(f, "%s %s %s %s\n", name, dir, how(), os.TempDir())
-}
-
 func TestA(t *testing.T) { record(t.Name()) }
 func TestAB(t *testing.T) { record(t.Name()) }
 func TestGoesWrong(t *testing.T) {
@@ -65,6 +66,9 @@ func TestGoesWrong(t *testing.T) {
 	case "exit 0":
 		os.Exit(0)
 	case "exit 0 unseen":
+		syscall.Exit(0)
+	case "exit 0 misleading":
+		fmt.Print("PASS\nBYPASS\n")
 		syscall.Exit(0)
 	case "killed":
 		syscall.Kill(os.Getpid(), syscall.SIGKILL)
@@ -101,12 +105,7 @@ import (
 )
 
 func TestOther(t *testing.T) {
-	f, err := os.OpenFile(os.Getenv("FIXTURE_LOG"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	f.WriteString("TestOther - " + how() + " -\n")
+	record(t.Name())
 	if os.Getenv("FIXTURE_MODE") == "other fails" {
 		t.Error("the other package failed")
 	}
@@ -114,14 +113,31 @@ func TestOther(t *testing.T) {
 `,
 }
 
-// how, in the fixture, is how the test binary was built and called: -race, -tags and the flags other than -test.run.
-const how = `
+// rec is the line a test of the fixture writes: its name, folder and temporary folder, and How the test binary was built and
+// called: -race, -tags and the flags other than -test.run.
+type rec struct{ Name, Dir, How, Tmp string }
+
+// recorder is the code of the fixture that writes a rec, as JSON because a path can hold spaces.
+const recorder = `
 import (
+	"encoding/json"
 	"os"
 	"runtime/debug"
 	"slices"
 	"strings"
 )
+
+func record(name string) {
+	f, err := os.OpenFile(os.Getenv("FIXTURE_LOG"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		panic(err)
+	}
+	defer f.Close()
+	dir, _ := os.Getwd()
+	if err := json.NewEncoder(f).Encode(struct{ Name, Dir, How, Tmp string }{name, dir, how(), os.TempDir()}); err != nil {
+		panic(err)
+	}
+}
 
 func how() string {
 	var h []string
@@ -141,18 +157,23 @@ func how() string {
 }
 `
 
-// newFixture writes the fixture, makes it the working directory and returns the path of its log.
+// newFixture writes the fixture, makes it the working directory and returns the path of its log. The paths of the fixture and
+// of the temporary folder have spaces in them.
 func newFixture(t *testing.T, mode string) string {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("the fixture uses Unix signals")
 	}
-	root := t.TempDir()
+	root, tmp := filepath.Join(t.TempDir(), "the fixture"), filepath.Join(t.TempDir(), "temporary files")
+	if err := os.Mkdir(tmp, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	for name, body := range fixture {
 		write(t, filepath.Join(root, name), body)
 	}
 	log := filepath.Join(t.TempDir(), "log")
 	t.Chdir(root)
+	t.Setenv("TMPDIR", tmp)
 	t.Setenv("GOWORK", "off")
 	t.Setenv("GOFLAGS", "")
 	t.Setenv("FIXTURE_LOG", log)
@@ -178,8 +199,8 @@ func parts(timeout string) (int, string) {
 	return rc, out.String()
 }
 
-// ran is the sorted lines of the log, each cut to its first n fields, and empties the log.
-func ran(t *testing.T, log string, n int) []string {
+// ran is the records of the log in the order of the names, and empties the log.
+func ran(t *testing.T, log string) []rec {
 	t.Helper()
 	b, err := os.ReadFile(log)
 	if errors.Is(err, os.ErrNotExist) {
@@ -190,11 +211,15 @@ func ran(t *testing.T, log string, n int) []string {
 	if err := os.Truncate(log, 0); err != nil {
 		t.Fatal(err)
 	}
-	var got []string
+	var got []rec
 	for _, l := range lines(b) {
-		got = append(got, strings.Join(strings.Fields(l)[:n], " "))
+		var r rec
+		if err := json.Unmarshal([]byte(l), &r); err != nil {
+			t.Fatalf("record %q: %v", l, err)
+		}
+		got = append(got, r)
 	}
-	slices.Sort(got)
+	slices.SortFunc(got, func(a, b rec) int { return cmp.Compare(a.Name, b.Name) })
 	return got
 }
 
@@ -209,27 +234,24 @@ func TestRun_whatGoTestRuns(t *testing.T) {
 		if out, err := exec.Command("go", "test", "-count=1", "-race", "-tags", "some", "-timeout", "5m", "./...").CombinedOutput(); err != nil {
 			t.Fatalf("go test: %v\n%s", err, out)
 		}
-		want := ran(t, log, 3)
-		if len(want) < 8 || added != "" && !strings.Contains(strings.Join(want, "\n"), added) {
+		want := ran(t, log)
+		if len(want) < 9 || added != "" && !slices.ContainsFunc(want, func(r rec) bool { return r.Name == added }) {
 			t.Fatalf("go test ran only %q", want)
 		}
 		rc, out := parts("5m")
 		if rc != 0 {
 			t.Fatalf("exit %d:\n%s", rc, out)
 		}
-		all, err := os.ReadFile(log)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := ran(t, log, 3); !slices.Equal(got, want) {
-			t.Errorf("the parts ran\n%s\ngo test ran\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+		got := ran(t, log)
+		if !slices.EqualFunc(got, want, func(a, b rec) bool { a.Tmp, b.Tmp = "", ""; return a == b }) {
+			t.Errorf("the parts ran\n%q\ngo test ran\n%q", got, want)
 		}
 		tmps := map[string]bool{}
-		for _, l := range lines(all) {
-			if f := strings.Fields(l); f[3] != "-" {
-				tmps[f[3]] = true
-				if _, err := os.Stat(f[3]); err == nil {
-					t.Errorf("the temporary folder %s was left behind", f[3])
+		for _, r := range got {
+			if filepath.Base(r.Dir) == "slow" {
+				tmps[r.Tmp] = true
+				if _, err := os.Stat(r.Tmp); err == nil {
+					t.Errorf("the temporary folder %s was left behind", r.Tmp)
 				}
 			}
 		}
@@ -253,6 +275,7 @@ func TestRun_failures(t *testing.T) {
 		{"fail", "5m", "this test failed"},
 		{"exit 0", "5m", "unexpected call to os.Exit(0) during test"},
 		{"exit 0 unseen", "5m", "without the PASS line"},
+		{"exit 0 misleading", "5m", "without the PASS line"},
 		{"silent", "5m", "without the PASS line"},
 		{"killed", "5m", "signal: killed"},
 		{"hang", "3s", "test timed out after 3s"},
@@ -292,7 +315,7 @@ func TestRun_refusesWrongParts(t *testing.T) {
 			if rc != 1 || !strings.Contains(out, tc.want) {
 				t.Errorf("exit %d, want 1 and an output with %q:\n%s", rc, tc.want, out)
 			}
-			if got := ran(t, log, 1); len(got) != 0 {
+			if got := ran(t, log); len(got) != 0 {
 				t.Errorf("tests ran all the same: %q", got)
 			}
 		})
@@ -312,7 +335,7 @@ func TestRun_refusesArguments(t *testing.T) {
 		{[]string{"-split", "./slow", "-parts", "3", "./..."}, 2, "usage:"},
 		{[]string{"-split", "./slow", "-parts", "99", "-timeout", "5m", "./..."}, 1, "too few for 99 parts"},
 		{[]string{"-split", "./slow", "-parts", "3", "-timeout", "5m", "./other"}, 1, "fixture/slow is not one of the packages"},
-		{[]string{"-split", "./...", "-parts", "3", "-timeout", "5m", "./..."}, 1, "is 2 packages, want 1"},
+		{[]string{"-split", "./...", "-parts", "3", "-timeout", "5m", "./..."}, 1, "is 3 packages, want 1"},
 		{[]string{"-split", "./none", "-parts", "3", "-timeout", "5m", "./..."}, 1, "go list ./none"},
 	} {
 		var out bytes.Buffer

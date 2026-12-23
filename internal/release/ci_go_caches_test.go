@@ -285,7 +285,8 @@ func TestWorkflows_goCacheStepInTheSharedTestAction(t *testing.T) {
 }
 
 // The parts of the go-test action split the suite: each part runs exactly the go vet and the test command stated here, with
-// these packages and flags, and all runs both parts. The commands are read by running each part's steps with a stand-in go.
+// these packages and flags, and all runs both parts. The commands are read by running each part's steps with a stand-in go,
+// and a part fails when any one of its commands does.
 // scripts/ci-test-parts adds -race and -count=1 itself; its own tests hold it to that.
 func TestGoTestAction_thePartsSplitTheSuite(t *testing.T) {
 	b, err := os.ReadFile("../../.github/actions/go-test/action.yml")
@@ -307,11 +308,12 @@ func TestGoTestAction_thePartsSplitTheSuite(t *testing.T) {
 		t.Errorf("part defaults to %q, want all (the nightly job names no part)", got)
 	}
 	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "go"), []byte("#!/bin/sh\necho \"go $*\" >>\"$GO_LOG\"\n"), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(bin, "go"), []byte("#!/bin/sh\necho \"go $*\" >>\"$GO_LOG\"\n[ \"go $*\" != \"$GO_FAIL\" ]\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// suite is the go vet and test commands of one part, in order.
-	suite := func(part string) []string {
+	// run runs the steps of one part up to the first that fails, with the command fail failing, and returns its go vet and
+	// test commands, in order.
+	run := func(part, fail string) ([]string, error) {
 		log := filepath.Join(t.TempDir(), "log")
 		for _, st := range a.Runs.Steps {
 			switch st.If {
@@ -335,9 +337,9 @@ func TestGoTestAction_thePartsSplitTheSuite(t *testing.T) {
 			}
 			cmd := exec.Command("bash", "-e", "-o", "pipefail", "-c", st.Run)
 			cmd.Dir = t.TempDir()
-			cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "GO_LOG="+log)
+			cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "GO_LOG="+log, "GO_FAIL="+fail)
 			if out, err := cmd.CombinedOutput(); err != nil {
-				t.Fatalf("step %q: %v\n%s", st.Name, err, out)
+				return nil, fmt.Errorf("step %q: %w\n%s", st.Name, err, out)
 			}
 		}
 		got, err := os.ReadFile(log)
@@ -350,7 +352,14 @@ func TestGoTestAction_thePartsSplitTheSuite(t *testing.T) {
 				out = append(out, ln)
 			}
 		}
-		return out
+		return out, nil
+	}
+	suite := func(part string) []string {
+		got, err := run(part, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
 	}
 	untagged, policy, all := suite("untagged"), suite("policy"), suite("all")
 	for _, tc := range []struct {
@@ -368,6 +377,11 @@ func TestGoTestAction_thePartsSplitTheSuite(t *testing.T) {
 	} {
 		if !slices.Equal(tc.got, tc.want) {
 			t.Errorf("part %s runs\n%s\nwant\n%s", tc.part, strings.Join(tc.got, "\n"), strings.Join(tc.want, "\n"))
+		}
+		for _, fail := range append(tc.want, "go mod verify") {
+			if _, err := run(tc.part, fail); err == nil {
+				t.Errorf("part %s passes although %q failed", tc.part, fail)
+			}
 		}
 	}
 	if both := slices.Concat(untagged, policy); !slices.Equal(both, all) {
