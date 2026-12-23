@@ -89,6 +89,7 @@ func cliAsQuiet(env map[string]string, args ...string) string {
 // Two live endpoints with the same instance in different groups share one state directory: each spools to its own
 // directory, each hook drains and shows only its own endpoint's mail, and each serve acks only its own.
 func TestHookNextToEndpointOfTheSameInstanceInAnotherGroup(t *testing.T) {
+	t.Parallel()
 	e := testenv.Start(t)
 	adm, err := admin.New(e.Conn(t, e.AdminCreds), e.Owner)
 	if err != nil {

@@ -78,6 +78,7 @@ const revokedExitBound = 5 * time.Second
 // (the user key revoked at the server, the creds file renamed to .deleted); inbox, read and send then answer with the
 // spec's sentence as a tool error. who is not an error: the answer is whatever the server still gives.
 func TestServeToolsSayDeletedAfterTheEndpointIsDeletedDuringTheSession(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t, "a", "b")
 	env := strictEnv(w, "a", map[string]string{"MASH_CALL_TIMEOUT": "1s"})
 	creds := env["MASH_CREDS"]
