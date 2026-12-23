@@ -46,6 +46,8 @@ type WriteProof struct {
 	ByApplied []string
 	ByStored  []string
 	NotProved map[string]string // server -> reason
+	// AppliesOther is, for each server of NotProved that applies a record other than the pushed one, that record.
+	AppliesOther map[string]string // server -> token
 }
 
 // All reports whether every server of the write is proved. A proof of no server is not a proof.
@@ -232,6 +234,10 @@ func decideProof(pushed, account string, listed []ServerRef, applied map[string]
 				p.NotProved[n] = "answered with a record that does not decode"
 			case a.JWT != pushed:
 				p.NotProved[n] = "applies another record (jti " + ShortJTI(got.ID) + ")"
+				if p.AppliesOther == nil {
+					p.AppliesOther = map[string]string{}
+				}
+				p.AppliesOther[n] = a.JWT
 			default:
 				p.ByApplied = append(p.ByApplied, n)
 			}

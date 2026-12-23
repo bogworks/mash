@@ -25,6 +25,9 @@ type memCluster struct {
 	jwts      map[string]string
 	down      map[string]bool
 	notLoaded map[string]bool // servers that have not loaded the account: only their stored record answers
+	reject    map[string]bool // servers that answer OK to a push and keep the record they had
+	failPush  map[string]bool // servers that refuse a push
+	noAck     map[string]bool // servers that never answer a push
 	pushes    []string
 	applied   int
 	onApplied func(n int, c *memCluster)
@@ -95,10 +98,16 @@ func (c *memCluster) Push(_ context.Context, tok string, _ []string) ([]apply.Se
 	c.pushes = append(c.pushes, tok)
 	var acks []apply.ServerAck
 	for _, n := range c.names {
-		if c.down[n] {
+		if c.down[n] || c.noAck[n] {
 			continue
 		}
-		c.jwts[n] = tok
+		if c.failPush[n] {
+			acks = append(acks, apply.ServerAck{Server: n, Code: 500, Message: "refused"})
+			continue
+		}
+		if !c.reject[n] {
+			c.jwts[n] = tok
+		}
 		acks = append(acks, apply.ServerAck{Server: n, Code: 200})
 	}
 	return acks, nil
@@ -420,5 +429,36 @@ func TestWriteEndpointRerunProvesTheServerThatHasNotLoadedTheAccount(t *testing.
 	got, err = policyapply.WriteEndpoint(context.Background(), in)
 	if err != nil || got.Proved != 3 {
 		t.Fatalf("err %v, proved %d", err, got.Proved)
+	}
+}
+
+// REQ-011: the push is answered OK and every server keeps the record before it: KeptPrevious. One server that took it,
+// or one that refused or did not answer the push, is a plain partial write.
+func TestWriteEndpointRejectedByEveryServer(t *testing.T) {
+	w := newEpWorld(t)
+	for _, c := range []struct {
+		name   string
+		reject []string
+		setup  func(*memCluster)
+		want   bool
+	}{
+		{"all", []string{"s1", "s2"}, nil, true},
+		{"one", []string{"s2"}, nil, false},
+		{"one refuses", []string{"s1"}, func(c *memCluster) { c.failPush = map[string]bool{"s2": true} }, false},
+		{"one does not answer", []string{"s1"}, func(c *memCluster) { c.noAck = map[string]bool{"s2": true} }, false},
+	} {
+		cl := newMemCluster(w.start, "s1", "s2")
+		cl.reject = map[string]bool{}
+		for _, n := range c.reject {
+			cl.reject[n] = true
+		}
+		if c.setup != nil {
+			c.setup(cl)
+		}
+		_, err := policyapply.WriteEndpoint(context.Background(), w.input(cl, w.issuer(cl)))
+		var pe *policyapply.PartialWriteError
+		if !errors.As(err, &pe) || pe.KeptPrevious != c.want {
+			t.Errorf("%s: err = %v, %+v", c.name, err, pe)
+		}
 	}
 }
