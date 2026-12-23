@@ -57,6 +57,32 @@ func CarryRevocations(claims *jwt.AccountClaims, records []*jwt.AccountClaims) b
 	return changed
 }
 
+// RevokingRecords reads the account record as a revocation does and returns every record whose revocations a write
+// keeps (ADR 0282), for a writer outside this package. servers is the operator's server count, 0 when unknown. As
+// RevokeUsers does, it refuses a server set that is not complete, a listed server that does not answer and a lookup
+// that fewer servers answered than the set says.
+func RevokingRecords(ctx context.Context, r Resolver, acct string, trust Trust, servers int) ([]*jwt.AccountClaims, error) {
+	set, kerr := r.Servers(ctx)
+	if errors.Is(kerr, ErrServerSetRefused) {
+		return nil, fmt.Errorf("read the account records: %w", kerr)
+	}
+	if !set.Complete(servers) {
+		why := set.Why(servers)
+		if kerr != nil {
+			why = kerr.Error()
+		}
+		return nil, errors.New(notCompleteRefusal(why))
+	}
+	b, err := lookupBase(ctx, r, acct, trust, serverExpect(set, servers), set.Servers, "read the account records")
+	if err != nil {
+		return nil, err
+	}
+	if b.short != "" {
+		return nil, errors.New(shortRefusal(b.short))
+	}
+	return b.revoking(), nil
+}
+
 // serverExpect is the number of servers a lookup should wait for: what the ping and the inventory say, or 0 (unknown,
 // so the lookup ends when no new reply arrived for a settle period).
 func serverExpect(set ServerSet, inventory int) int {
