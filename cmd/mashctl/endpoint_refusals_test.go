@@ -13,9 +13,12 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nats-io/nats.go/jetstream"
+
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/enroll"
 	"github.com/bogworks/mash/internal/sap"
+	"github.com/bogworks/mash/internal/store"
 )
 
 var updateEndpointRefusals = flag.Bool("update-endpoint-refusals", false, "rewrite cmd/mashctl/testdata/endpoint_refusals.golden.txt")
@@ -209,6 +212,9 @@ var refusalCases = []refCase{
 	{"create_enroll_server", []string{"endpoint", "create", "o.g.a", "--public-key", "{PUB}", "--out", "{AUX}/out.join"}, enrollFails, "the server stopped answering", 1},
 	{"create_address_exists", []string{"endpoint", "create", "o.g.a", "--public-key", "{PUB}", "--out", "{AUX}/out.join"}, seeded("a"), "o.g.a already exists", 1},
 	{"create_deleted", []string{"endpoint", "create", "o.g.a", "--public-key", "{PUB2}", "--out", "{AUX}/out.join"}, burned("a"), "o.g.a was deleted and its address cannot be used again", 1},
+	{"create_key_unknown", []string{"endpoint", "create", "o.g.c", "--public-key", "{PUB}", "--out", "{AUX}/out.join"}, func(t *testing.T, r *refEnv) {
+		plantIssued(t, r.h, r.pub)
+	}, "may have been used or revoked before", 1},
 	{"create_public_key_issued", []string{"endpoint", "create", "o.g.c", "--public-key", "{PUB}", "--out", "{AUX}/out.join"}, func(t *testing.T, r *refEnv) {
 		r.must(t, "endpoint", "create", "o.g.a", "--out", filepath.Join(r.aux, "first.join"), "--public-key", r.pub)
 	}, "was already issued to another address", 1},
@@ -258,6 +264,10 @@ var refusalCases = []refCase{
 		r.must(t, "endpoint", "create", "o.g.a", "--out", filepath.Join(r.aux, "first.join"), "--public-key", r.pub)
 		r.h.seed(ad("b"))
 	}, "was already issued to another address", 1},
+	{"reissue_key_unknown", []string{"endpoint", "reissue", "o.g.b", "--public-key", "{PUB}", "--out", "{AUX}/out.join"}, func(t *testing.T, r *refEnv) {
+		r.h.seed(ad("b"))
+		plantIssued(t, r.h, r.pub)
+	}, "may have been used or revoked before", 1},
 	{"reissue_key_unchanged", []string{"endpoint", "reissue", "o.g.a", "--public-key", "{PUB}", "--out", "{AUX}/out.join"}, func(t *testing.T, r *refEnv) {
 		r.must(t, "endpoint", "create", "o.g.a", "--out", filepath.Join(r.aux, "first.join"), "--public-key", r.pub)
 	}, "the public key is already this endpoint's key", 1},
@@ -265,6 +275,24 @@ var refusalCases = []refCase{
 	{"reissue_creds_mismatch", []string{"endpoint", "reissue", "o.g.a"}, otherCreds, "is not this endpoint's current creds", 1},
 	{"reissue_creds_unreadable", []string{"endpoint", "reissue", "o.g.a"}, junkCreds, "exists but", 1},
 	{"reissue_servers_short", []string{"endpoint", "reissue", "o.g.a"}, seq(seeded("a"), shortServerSet), "only 2 of 3 servers answered", 1},
+}
+
+// plantIssued fills the issue record of the key in the file pub with entries that nobody signed.
+func plantIssued(t *testing.T, h *fleetEnv, pub string) {
+	t.Helper()
+	key, err := os.ReadFile(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	js, err := jetstream.New(h.e.Conn(t, h.e.AdminCreds))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range store.IssuedHistory {
+		if _, err := js.Publish(context.Background(), "$KV."+store.IssuedBucket+"."+strings.TrimSpace(string(key)), []byte("{}")); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 var (

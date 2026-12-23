@@ -94,7 +94,7 @@ func epErrOf(addr sap.Address, code, detail string) *cliframe.Error {
 		}
 	}
 	switch code {
-	case enroll.CodeKeyRevoked, enroll.CodePublicKeyIssued:
+	case enroll.CodeKeyRevoked, enroll.CodePublicKeyIssued, enroll.CodeKeyUnknown:
 		return cliframe.Failf("%s", detail).WithHint("mash key create --out NAME.seed")
 	}
 	return pathHeadline(cliframe.Failf("%s", detail))
@@ -665,11 +665,25 @@ func epRefusalOf(err error) (*epRefusal, bool) {
 }
 
 // epIssuedRefusal is the refusal enroll.Create would make for publicKey from the issue record, or nil. It is the same
-// read and the same order as the issue record write: a revoked key, then a key bound to another address.
+// read and the same order as the issue record write: a key whose record may be hidden, unless addr has it already, a
+// revoked key, then a key bound to another address.
 func epIssuedRefusal(ctx context.Context, adm *admin.Admin, addr sap.Address, publicKey string) (*epRefusal, error) {
 	rec, found, err := adm.IssuedByKey(ctx, publicKey)
-	if err != nil || !found {
+	if err != nil {
 		return nil, err
+	}
+	if !found {
+		full, err := adm.IssuedHistoryFull(ctx, publicKey)
+		if err != nil || !full {
+			return nil, err
+		}
+		switch user, _, err := adm.UserOf(ctx, addr); {
+		case err != nil && !errors.Is(err, admin.ErrNoRecord):
+			return nil, err
+		case user == publicKey:
+			return nil, nil
+		}
+		return &epRefusal{enroll.CodeKeyUnknown, enroll.KeyUnknownMsg(publicKey)}, nil
 	}
 	switch {
 	case rec.RevokedAt != "":

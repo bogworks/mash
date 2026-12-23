@@ -287,6 +287,7 @@ Every failure is `error: WHAT` on standard error and at most one `hint: COMMAND`
 | `no config folder to write the credentials file in` | 1 | Set `MASH_CONFIG_DIR`, or use `--out`. |
 | `no account signing key` | 1 | Run `mashctl init --config FILE` first. |
 | `the public key ... was already issued to another address`, `... was revoked` | 1 | A key is used at one address, once: make a new key with `mash key create`. A supplied key is checked before it is signed. |
+| `the public key ... may have been used or revoked before` | 1 | Entries that nobody signed fill the key's issue record, so `mashctl` cannot check the key: make a new key with `mash key create`. |
 | `the public key is already this endpoint's key` | 1 | reissue: nothing would be rotated. |
 | `the staged key ... was revoked` | 1 | The key staged in the `.pending` file was revoked: remove the file and run again. |
 | `another reissue of ADDRESS holds the lock` | 1 | The detail names its pid and host when readable. Run again later. A `.lock` directory made by an earlier mash is reported the same way; if no reissue is running, remove it once by hand. |

@@ -45,11 +45,13 @@ func (a *Admin) issuedKV(ctx context.Context) (jetstream.KeyValue, error) {
 // record's bucket does not exist). A caller that revokes a key mash may not have issued treats it as no finding.
 var ErrNotRecorded = errors.New("mash: issue record: key not recorded")
 
-// ErrKeyRevoked, ErrKeyBoundElsewhere and ErrKeyPurposeChanged are the refusals of RecordIssuedChecked.
+// ErrKeyRevoked, ErrKeyBoundElsewhere and ErrKeyPurposeChanged are the refusals of RecordIssuedChecked, and
+// ErrKeyHistoryFull is one more of RecordIssuedGiven.
 var (
 	ErrKeyRevoked        = store.ErrKeyRevoked
 	ErrKeyBoundElsewhere = store.ErrKeyBoundElsewhere
 	ErrKeyPurposeChanged = store.ErrKeyPurposeChanged
+	ErrKeyHistoryFull    = store.ErrKeyHistoryFull
 )
 
 // issuedCASTries is how many times a read-modify-write of one record retries after losing a race.
@@ -62,7 +64,7 @@ const issuedCASTries = 8
 // set. Callers record before they hand the creds out, so a user that can connect is always in the record; an error
 // means the user must not be issued.
 func (a *Admin) RecordIssued(ctx context.Context, r store.Issued) error {
-	return a.recordIssued(ctx, r, false)
+	return a.recordIssued(ctx, r, false, false)
 }
 
 // RecordIssuedChecked is RecordIssued with the issuing conditions made part of every compare-and-set attempt:
@@ -73,10 +75,38 @@ func (a *Admin) RecordIssued(ctx context.Context, r store.Issued) error {
 // a caller's earlier lookup and this write is seen, not overwritten. A caller hands a credential out only after this
 // returns nil.
 func (a *Admin) RecordIssuedChecked(ctx context.Context, r store.Issued) error {
-	return a.recordIssued(ctx, r, true)
+	return a.recordIssued(ctx, r, true, false)
 }
 
-func (a *Admin) recordIssued(ctx context.Context, r store.Issued, checked bool) error {
+// RecordIssuedGiven is RecordIssuedChecked for a public key that somebody supplied and that the endpoint does not have
+// yet. It also fails, with store.ErrKeyHistoryFull, when unsigned entries may hide what the record said of the key.
+func (a *Admin) RecordIssuedGiven(ctx context.Context, r store.Issued) error {
+	return a.recordIssued(ctx, r, true, true)
+}
+
+// IssuedHistoryFull reports whether RecordIssuedGiven refuses publicKey with store.ErrKeyHistoryFull.
+func (a *Admin) IssuedHistoryFull(ctx context.Context, publicKey string) (bool, error) {
+	rec, _, _, kept, err := a.signedIssued(ctx, publicKey)
+	if err != nil || rec != nil {
+		return false, err
+	}
+	return a.issuedFull(ctx, kept)
+}
+
+// issuedFull reports whether kept entries are all that the issue record keeps of one key. A bucket from before
+// `mashctl init` raised its history keeps fewer than store.IssuedHistory.
+func (a *Admin) issuedFull(ctx context.Context, kept int) (bool, error) {
+	if kept < store.IssuedMinHistory {
+		return false, nil
+	}
+	s, err := a.js.Stream(ctx, store.IssuedStreamName)
+	if err != nil {
+		return false, fmt.Errorf("mash: issue record bucket status: %w", err)
+	}
+	return int64(kept) >= s.CachedInfo().Config.MaxMsgsPerSubject, nil
+}
+
+func (a *Admin) recordIssued(ctx context.Context, r store.Issued, checked, given bool) error {
 	if !nkeys.IsValidPublicUserKey(r.PublicKey) {
 		return fmt.Errorf("mash: issue record: %q is not a user public key", r.PublicKey)
 	}
@@ -102,7 +132,15 @@ func (a *Admin) recordIssued(ctx context.Context, r store.Issued, checked bool) 
 	if _, err := a.issuedKV(ctx); err != nil {
 		return err
 	}
-	return a.casIssued(ctx, r.PublicKey, func(cur *store.Issued) (store.Issued, bool, error) {
+	return a.casIssued(ctx, r.PublicKey, func(cur *store.Issued, kept int) (store.Issued, bool, error) {
+		if given && cur == nil {
+			switch full, err := a.issuedFull(ctx, kept); {
+			case err != nil:
+				return store.Issued{}, false, err
+			case full:
+				return store.Issued{}, false, store.ErrKeyHistoryFull
+			}
+		}
 		if checked && cur != nil {
 			if cur.RevokedAt != "" {
 				return store.Issued{}, false, store.ErrKeyRevoked
@@ -136,7 +174,7 @@ func (a *Admin) MarkRevoked(ctx context.Context, publicKey string, at time.Time)
 		return fmt.Errorf("mash: issue record bucket: %w", err)
 	}
 	stamp := at.UTC().Format(time.RFC3339)
-	return a.casIssued(ctx, publicKey, func(cur *store.Issued) (store.Issued, bool, error) {
+	return a.casIssued(ctx, publicKey, func(cur *store.Issued, _ int) (store.Issued, bool, error) {
 		if cur == nil {
 			return store.Issued{}, false, ErrNotRecorded
 		}
@@ -151,22 +189,24 @@ func (a *Admin) MarkRevoked(ctx context.Context, publicKey string, at time.Time)
 
 // signedIssued reads what the issue record keeps of key and gives the newest record the administrator signed, nil when
 // there is none, with its revision, and the revision of the newest message of the key, whatever that is: a write replaces
-// it. The other messages are nobody's word: anyone who may ask the server for a message can have one stored there.
-func (a *Admin) signedIssued(ctx context.Context, key string) (rec *store.Issued, at, newest uint64, err error) {
+// it. The other messages are nobody's word: anyone who may ask the server for a message can have one stored there. kept is
+// how many messages there are of the key when the newest is not signed, else 0.
+func (a *Admin) signedIssued(ctx context.Context, key string) (rec *store.Issued, at, newest uint64, kept int, err error) {
 	r := a.stored(store.IssuedBucket)
 	last, err := r.Newest(ctx, key)
 	if errors.Is(err, jetstream.ErrKeyNotFound) {
-		return nil, 0, 0, nil
+		return nil, 0, 0, 0, nil
 	}
 	if err != nil {
-		return nil, 0, 0, fmt.Errorf("mash: issue record %s: %w", key, err)
+		return nil, 0, 0, 0, fmt.Errorf("mash: issue record %s: %w", key, err)
 	}
 	newest = last.Revision
 	if last.Err != nil {
 		all, err := r.HistoryTo(ctx, last)
 		if err != nil {
-			return nil, 0, 0, fmt.Errorf("mash: issue record %s: %w", key, err)
+			return nil, 0, 0, 0, fmt.Errorf("mash: issue record %s: %w", key, err)
 		}
+		kept = len(all)
 		for _, e := range all {
 			newest = max(newest, e.Revision)
 			if e.Err == nil {
@@ -175,25 +215,25 @@ func (a *Admin) signedIssued(ctx context.Context, key string) (rec *store.Issued
 		}
 	}
 	if last.Err != nil || last.Deleted {
-		return nil, 0, newest, nil
+		return nil, 0, newest, kept, nil
 	}
 	rec = &store.Issued{}
 	if err := json.Unmarshal(last.Value, rec); err != nil {
-		return nil, 0, 0, fmt.Errorf("mash: issue record %s: unreadable entry", key)
+		return nil, 0, 0, 0, fmt.Errorf("mash: issue record %s: unreadable entry", key)
 	}
-	return rec, last.Revision, newest, nil
+	return rec, last.Revision, newest, kept, nil
 }
 
-// casIssued is a read-modify-write of one record: change gets the current signed entry (nil when there is none) and
-// returns the entry to write and whether to write it. The write replaces the newest message read, and is tried again when
+// casIssued is a read-modify-write of one record: change gets the current signed entry (nil when there is none, and
+// kept as signedIssued gives it) and returns the entry to write and whether to write it. The write replaces the newest message read, and is tried again when
 // another writer got there first.
-func (a *Admin) casIssued(ctx context.Context, key string, change func(cur *store.Issued) (store.Issued, bool, error)) error {
+func (a *Admin) casIssued(ctx context.Context, key string, change func(cur *store.Issued, kept int) (store.Issued, bool, error)) error {
 	for try, lost := 0, 0; try < signedTries && lost < issuedCASTries; try++ {
-		cur, at, rev, err := a.signedIssued(ctx, key)
+		cur, at, rev, kept, err := a.signedIssued(ctx, key)
 		if err != nil {
 			return err
 		}
-		next, write, err := change(cur)
+		next, write, err := change(cur, kept)
 		if err != nil {
 			return err
 		}
@@ -272,7 +312,7 @@ func (a *Admin) IssuedUnsignedKeys(ctx context.Context) (recs []store.Issued, un
 
 // signedRecord is the newest signed record of key as the readers give it.
 func (a *Admin) signedRecord(ctx context.Context, key string) (store.Issued, bool, error) {
-	r, _, _, err := a.signedIssued(ctx, key)
+	r, _, _, _, err := a.signedIssued(ctx, key)
 	if err != nil || r == nil {
 		return store.Issued{}, false, err
 	}
