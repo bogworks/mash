@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -866,17 +865,28 @@ func serverText(s policyShowServer, v policyShowJSON, shared bool) string {
 	return fmt.Sprintf("%s  generation %d", name, *s.Gen)
 }
 
+// wider reports whether s takes more than n terminal cells; it reads no further than it must.
+func wider(s string, n int) bool {
+	cells := 0
+	for _, r := range s {
+		if cells += cellwidth.Rune(r); cells > n {
+			return true
+		}
+	}
+	return false
+}
+
 // wrapLine breaks a line longer than showWidth at a space, the rest indented under it. It never breaks inside the
 // leading indent. A word that does not fit is left whole, and the line breaks at the first space after it.
 func wrapLine(s string) string {
 	var out []string
-	for cellwidth.String(s) > showWidth {
-		limit := 0 // the bytes of s that fit in showWidth terminal cells
+	for wider(s, showWidth) {
+		limit, cells := len(s), 0 // limit: the bytes of s that fit in showWidth terminal cells
 		for n, r := range s {
-			if cellwidth.String(s[:n+utf8.RuneLen(r)]) > showWidth {
+			if cells += cellwidth.Rune(r); cells > showWidth {
+				limit = n
 				break
 			}
-			limit = n + utf8.RuneLen(r)
 		}
 		indent := len(s) - len(strings.TrimLeft(s, " "))
 		i := -1

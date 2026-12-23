@@ -20,3 +20,17 @@ func TestPolicyWrapLineCountsCells(t *testing.T) {
 		}
 	}
 }
+
+// Wide letters take two cells each, and a byte that is no letter takes its one byte.
+func TestPolicyWrapLineWideAndInvalid(t *testing.T) {
+	word := strings.Repeat("東", 10) // 20 cells
+	got := wrapLine("  " + strings.Join([]string{word, word, word, word, word}, " "))
+	want := "  " + word + " " + word + " " + word + "\n    " + word + " " + word
+	if got != want {
+		t.Errorf("wide: %q, want %q", got, want)
+	}
+	bad := strings.Repeat("a ", 39) + "b\xff\xfe"
+	if got := wrapLine(bad); strings.ReplaceAll(got, "\n    ", " ") != bad {
+		t.Errorf("invalid bytes: %q", got)
+	}
+}
