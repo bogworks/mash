@@ -1907,7 +1907,7 @@ func TestPinsNamePrevious(t *testing.T) {
 	if err == nil {
 		t.Fatal("a pin two releases back passed")
 	}
-	for _, want := range []string{"names v0.6.2", "should name v0.6.4", "newest release tag in this clone", "docs/release.md step 8"} {
+	for _, want := range []string{"names v0.6.2", "should name v0.6.4", "newest release tag before v0.6.5", "docs/release.md step 8"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("no %q in %v", want, err)
 		}
@@ -1918,6 +1918,22 @@ func TestPinsNamePrevious(t *testing.T) {
 	if _, err := pinsNamePrevious(o, at("", skip)); err == nil || !strings.Contains(err.Error(), "names no release") {
 		t.Errorf("no pins: %v", err)
 	}
+	// only the line the launcher reads counts
+	for _, pins := range []string{" version=0.6.4\n", "version=0.6.4\r\n", "version=0.6.2\nversion=0.6.4\n"} {
+		if _, err := pinsNamePrevious(o, at(pins, skip)); err == nil {
+			t.Errorf("%q passed", pins)
+		}
+	}
+	// a tag this clone lacks is found on the remote
+	gitT(t, f.repo, "push", "-q", "origin", "v0.6.4")
+	stale := at("version=0.6.2\n", skip)
+	gitT(t, f.repo, "tag", "-d", "v0.6.4")
+	far := o
+	far.Remote = "origin"
+	if _, err := pinsNamePrevious(far, stale); err == nil || !strings.Contains(err.Error(), "should name v0.6.4") {
+		t.Errorf("a tag only the remote has: %v", err)
+	}
+	gitT(t, f.repo, "tag", "v0.6.4", f.x)
 	// a skipped tag is not the previous release
 	o.Version = "0.6.4"
 	if _, err := pinsNamePrevious(o, at("version=0.6.2\n", skip)); err != nil {

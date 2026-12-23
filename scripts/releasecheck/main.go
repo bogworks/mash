@@ -476,8 +476,12 @@ func check(ctx context.Context, o Options) error {
 	r.step("earlier releases are published or recorded as skipped", earlierReleases(o, x))
 	// The plugin download was pinned to the previous release (docs/release.md step 8).
 	pinned, perr := pinsNamePrevious(o, x)
-	if r.step("the plugin downloads the previous release", perr) && pinned != "" {
-		fmt.Fprintf(o.Out, "note  %s names %s, the newest release tag in this clone\n", pluginPins, pinned)
+	if r.step("the plugin downloads the previous release", perr) {
+		if pinned == "" {
+			fmt.Fprintf(o.Out, "note  no release tag below v%s was found: %s was not compared\n", o.Version, pluginPins)
+		} else {
+			fmt.Fprintf(o.Out, "note  %s names %s, the newest release tag before v%s\n", pluginPins, pinned, o.Version)
+		}
 	}
 	// And this one is above the latest published release.
 	r.step("the version is above the latest published release", aboveLatestPublished(o))
@@ -1239,15 +1243,24 @@ func previousPublished(o Options, x string, tags []string) (string, bool, error)
 // pluginPins is the file that names the release the plugin downloads; step 8 of docs/release.md writes it.
 const pluginPins = "plugin/scripts/mash.pins"
 
+// pinsVersion is the launcher's own reading of pluginPins (plugin/scripts/mash): the first line that is exactly
+// version=<N...>. A line it would not read pins nothing.
+var pinsVersion = regexp.MustCompile(`(?m)^version=([0-9][0-9A-Za-z.+-]*)$`)
+
 // pinsNamePrevious refuses a release unless pluginPins at x names the newest release before it (issue #2680: 0.6.4 was
-// published and never pinned). It reads this clone's tags and no network, so it returns the release it compared with
-// ("" when there is none): a clone that misses a tag compares with an older one, and the person tagging can see that.
+// published and never pinned). The tags are this clone's and the remote's together, so a clone that misses one does not
+// pass on an older one; with the remote out of reach it compares with the clone's alone. It returns that release, ""
+// when it found none.
 func pinsNamePrevious(o Options, x string) (string, error) {
 	listing, err := git(o.Repo, "tag", "-l", "v*")
 	if err != nil {
 		return "", op(err)
 	}
-	prev, ok, err := previousPublished(o, x, strings.Fields(listing))
+	tags := strings.Fields(listing)
+	if remote, err := remoteTags(o); err == nil { // earlierReleases reports a remote that cannot be read
+		tags = append(tags, remote...)
+	}
+	prev, ok, err := previousPublished(o, x, tags)
 	if err != nil || !ok {
 		return "", err // no earlier release: nothing to pin
 	}
@@ -1256,13 +1269,11 @@ func pinsNamePrevious(o Options, x string) (string, error) {
 		return prev, err
 	}
 	named := "no release"
-	for _, line := range strings.Split(body, "\n") {
-		if v, found := strings.CutPrefix(strings.TrimSpace(line), "version="); found {
-			named = "v" + v
-		}
+	if found := pinsVersion.FindStringSubmatch(body); found != nil {
+		named = "v" + found[1]
 	}
 	if named != prev {
-		return prev, fmt.Errorf("%s names %s, and it should name %s, the newest release tag in this clone before v%s: run docs/release.md step 8 (pin the plugin) for %s", pluginPins, named, prev, o.Version, prev)
+		return prev, fmt.Errorf("%s names %s, and it should name %s, the newest release tag before v%s: run docs/release.md step 8 (pin the plugin) for %s", pluginPins, named, prev, o.Version, prev)
 	}
 	return prev, nil
 }
