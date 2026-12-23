@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nats-io/jwt/v2"
+	"github.com/nats-io/nats.go"
 
 	"github.com/bogworks/mash/internal/apply"
 	"github.com/bogworks/mash/internal/cliframe"
@@ -22,6 +23,11 @@ import (
 
 // revokeUsers revokes user keys in the account JWT and returns how many servers took the update; a test replaces it.
 var revokeUsers = revokeUserKeys
+
+// accountResolver is the resolver over a system account connection; a test replaces it.
+var accountResolver = func(nc *nats.Conn, servers int) apply.Resolver {
+	return apply.NATS{Conn: nc, Inventory: servers}
+}
 
 // revokeUserKeys opens the key store (the operator and account keys), connects with the system account credentials and
 // revokes each user key with apply.RevokeUsers, printing one line per key. It never prints a seed. A non-nil now is the
@@ -60,7 +66,7 @@ func revokeKeysAt(ctx context.Context, cfg config.Config, env func(string) strin
 	defer nc.Close()
 	ctx, cancel := context.WithTimeout(ctx, applyDeadline)
 	defer cancel()
-	res, err := apply.RevokeUsers(ctx, apply.RevokeParams{Keys: ks, Resolver: apply.NATS{Conn: nc, Inventory: servers}, Servers: servers, Now: now, At: at}, users)
+	res, err := apply.RevokeUsers(ctx, apply.RevokeParams{Keys: ks, Resolver: accountResolver(nc, servers), Servers: servers, Now: now, At: at}, users)
 	if err != nil {
 		return 0, err
 	}
@@ -182,7 +188,7 @@ func readAccountOf[T any](ctx context.Context, cfg config.Config, env func(strin
 	defer nc.Close()
 	ctx, cancel := context.WithTimeout(ctx, applyDeadline)
 	defer cancel()
-	return read(ctx, apply.RevokeParams{Keys: ks, Resolver: apply.NATS{Conn: nc, Inventory: servers}, Servers: servers})
+	return read(ctx, apply.RevokeParams{Keys: ks, Resolver: accountResolver(nc, servers), Servers: servers})
 }
 
 // serverCount is the number of servers a revocation must be confirmed on: the servers in the configuration (the
