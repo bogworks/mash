@@ -170,7 +170,7 @@ func hooksRecord(t *testing.T, sp spool.Spool, host, pid, hooks string) {
 func TestStatusSessionAtShellWithTheServerDown(t *testing.T) {
 	w, s := hooklessWorld(t, time.Hour)
 	const notRun = `{"holds_endpoint":true,"hooks":"not_run","storage":"ok"}`
-	eventually(t, 10*time.Second, "shell sees the session", func() bool { got, _ := shellSession(t, w); return got == notRun })
+	eventually(t, testWait, "shell sees the session", func() bool { got, _ := shellSession(t, w); return got == notRun })
 	if got := toolSession(t, s, 50); got != notRun {
 		t.Fatalf("tool: %s", got)
 	}
@@ -187,7 +187,7 @@ func TestStatusSessionRefusedAndSuspectedAtShellAndTool(t *testing.T) {
 	t.Run("refused", func(t *testing.T) {
 		w, s := hooklessWorld(t, time.Hour)
 		sp := spoolFor(w, "a")
-		eventually(t, 10*time.Second, "shell sees the session", func() bool { got, _ := shellSession(t, w); return strings.Contains(got, "not_run") })
+		eventually(t, testWait, "shell sees the session", func() bool { got, _ := shellSession(t, w); return strings.Contains(got, "not_run") })
 		if err := sp.NoteRefused(spool.Refusal{Time: time.Now().Add(time.Second), Why: "another session's"}); err != nil {
 			t.Fatal(err)
 		}
@@ -195,12 +195,12 @@ func TestStatusSessionRefusedAndSuspectedAtShellAndTool(t *testing.T) {
 		// Wait on the state itself, not on the refusal being seen by the first look: under load the shell and the serve
 		// take their view of the spool a moment after the file is written.
 		var got string
-		eventually(t, 30*time.Second, "shell sees refused", func() bool { got, _ = shellSession(t, w); return got == refused })
+		eventually(t, testWait, "shell sees refused", func() bool { got, _ = shellSession(t, w); return got == refused })
 		if got != refused {
 			t.Errorf("shell: %s", got)
 		}
 		id := 160 // each poll is a new tool call, so a new request id
-		eventually(t, 30*time.Second, "tool says refused", func() bool { id++; got = toolSession(t, s, id); return got == refused })
+		eventually(t, testWait, "tool says refused", func() bool { id++; got = toolSession(t, s, id); return got == refused })
 		if got != refused {
 			t.Errorf("tool: %s", got)
 		}
@@ -210,7 +210,7 @@ func TestStatusSessionRefusedAndSuspectedAtShellAndTool(t *testing.T) {
 		w2, s2 := hooklessWorld(t, time.Hour)
 		sendAndWaitSpooled(t, w2, "wake me")
 		const suspected = `{"holds_endpoint":true,"hooks":"suspected","storage":"ok"}`
-		eventually(t, 15*time.Second, "shell sees suspected", func() bool { got, _ := shellSession(t, w2); return got == suspected })
+		eventually(t, testWait, "shell sees suspected", func() bool { got, _ := shellSession(t, w2); return got == suspected })
 		if got := toolSession(t, s2, 61); got != suspected {
 			t.Errorf("tool: %s", got)
 		}
@@ -221,14 +221,14 @@ func TestStatusSessionRefusedAndSuspectedAtShellAndTool(t *testing.T) {
 // never happened.
 func TestStatusSessionNotDegradedByOneCall(t *testing.T) {
 	w, s := hooklessWorld(t, 400*time.Millisecond)
-	eventually(t, 10*time.Second, "shell sees the session", func() bool { got, _ := shellSession(t, w); return strings.Contains(got, "not_run") })
+	eventually(t, testWait, "shell sees the session", func() bool { got, _ := shellSession(t, w); return strings.Contains(got, "not_run") })
 	toolSession(t, s, 70) // the one call
 	time.Sleep(1500 * time.Millisecond)
 	if got, _ := shellSession(t, w); strings.Contains(got, "degraded") {
 		t.Errorf("shell after one call and the grace: %s", got)
 	}
 	toolSession(t, s, 71) // a second, well after the first
-	eventually(t, 10*time.Second, "degraded after two calls", func() bool { got, _ := shellSession(t, w); return strings.Contains(got, "degraded") })
+	eventually(t, testWait, "degraded after two calls", func() bool { got, _ := shellSession(t, w); return strings.Contains(got, "degraded") })
 }
 
 // A record whose serve is gone is no session: the serve's process does not exist, or it is another machine's, or the serve
@@ -260,9 +260,9 @@ func TestStatusSessionGoneWhenServeStops(t *testing.T) {
 	w.env["a"]["MASH_SPOOL_FROM_START"] = "1"
 	s := startServe(t, w.env["a"])
 	s.initialize(t)
-	eventually(t, 10*time.Second, "shell sees the session", func() bool { got, _ := shellSession(t, w); return got != "null" })
+	eventually(t, testWait, "shell sees the session", func() bool { got, _ := shellSession(t, w); return got != "null" })
 	s.in.Close()
-	eventually(t, cancelWait, "the record is gone after serve stopped", func() bool { got, _ := shellSession(t, w); return got == "null" })
+	eventually(t, testWait, "the record is gone after serve stopped", func() bool { got, _ := shellSession(t, w); return got == "null" })
 }
 
 // A serve that no longer holds the endpoint takes its record away: the shell then names no session.
@@ -274,20 +274,20 @@ func TestStatusSessionGoneWhenTheLeaseIsLost(t *testing.T) {
 	s := startServe(t, w.env["a"])
 	s.initialize(t)
 	s.tools(t)
-	eventually(t, 10*time.Second, "shell sees the session", func() bool { got, _ := shellSession(t, w); return got != "null" })
+	eventually(t, testWait, "shell sees the session", func() bool { got, _ := shellSession(t, w); return got != "null" })
 	kv := leaseKV(t, w)
 	// another session takes the name: a Put overwrites the lease
 	if _, err := kv.Put(context.Background(), tAddr("a").Flat(), []byte(`{"instance_id":"someone-else","host":"h","pid":"1"}`)); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, 10*time.Second, "the record is gone", func() bool { got, _ := shellSession(t, w); return got == "null" })
+	eventually(t, testWait, "the record is gone", func() bool { got, _ := shellSession(t, w); return got == "null" })
 }
 
 // The storage is decided by the shell trying the folder: a read-only spool directory is failing, and the mail is held.
 func TestStatusSessionStorageFailingAtShell(t *testing.T) {
 	w, _ := hooklessWorld(t, time.Hour)
 	sp := spoolFor(w, "a")
-	eventually(t, 10*time.Second, "shell sees the session", func() bool { got, _ := shellSession(t, w); return strings.Contains(got, `"storage":"ok"`) })
+	eventually(t, testWait, "shell sees the session", func() bool { got, _ := shellSession(t, w); return strings.Contains(got, `"storage":"ok"`) })
 	if err := os.Chmod(sp.Dir, 0o500); err != nil {
 		t.Fatal(err)
 	}

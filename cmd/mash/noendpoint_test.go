@@ -92,7 +92,7 @@ func TestStatusToolSaysNotReadyWhileTheRequiredSpoolFails(t *testing.T) {
 	s.tools(t)
 	want := tTo("a") + ": not ready: mail is held: its folder cannot be written\nhint: mash doctor"
 	id := 10
-	eventually(t, 15*time.Second, "status says mail is held", func() bool {
+	eventually(t, testWait, "status says mail is held", func() bool {
 		id++
 		return reportText(t, s, id, "status") == want
 	})
@@ -129,7 +129,7 @@ func TestStatusToolSaysNotReadyWhileTheFromStartSpoolFails(t *testing.T) {
 	s.tools(t)
 	want := tTo("a") + ": not ready: mail is held: its folder cannot be written\nhint: mash doctor"
 	id := 10
-	eventually(t, 15*time.Second, "status says mail is held", func() bool {
+	eventually(t, testWait, "status says mail is held", func() bool {
 		id++
 		return reportText(t, s, id, "status") == want
 	})
@@ -173,7 +173,7 @@ func TestStatusToolReadyWithAHealthySpool(t *testing.T) {
 		}
 	}()
 	id := 10
-	eventually(t, 30*time.Second, "status says ready", func() bool {
+	eventually(t, testWait, "status says ready", func() bool {
 		id++
 		r := s.call(t, id, "status", `{}`)
 		got = resultText(r)

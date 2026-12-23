@@ -62,10 +62,10 @@ func TestStatusDetailChannelWritesInSessionAndAtShell(t *testing.T) {
 	if _, code := w.cli(t, "b", "send", tTo("a"), "wake me"); code != 0 {
 		t.Fatal("send failed")
 	}
-	s.await(t, 15*time.Second, isChannel)
+	s.await(t, testWait, isChannel)
 	var tool string
 	id := 41
-	eventually(t, 10*time.Second, "the tool counts the write", func() bool {
+	eventually(t, testWait, "the tool counts the write", func() bool {
 		id++
 		tool = resultText(s.call(t, id, "status", `{"detail":true}`))
 		return !strings.Contains(tool, none)
@@ -74,7 +74,7 @@ func TestStatusDetailChannelWritesInSessionAndAtShell(t *testing.T) {
 		t.Errorf("tool: %s", tool)
 	}
 	var out string
-	eventually(t, 10*time.Second, "the shell reads the write from the record", func() bool {
+	eventually(t, testWait, "the shell reads the write from the record", func() bool {
 		out, _ = w.cli(t, "a", "status", "--detail")
 		return !strings.Contains(out, none)
 	})
@@ -99,7 +99,7 @@ func TestChannelNoteAtShell(t *testing.T) {
 	w, s := hooklessWorld(t, time.Hour)
 	sp := spoolFor(w, "a")
 	var rec map[string]any
-	eventually(t, 10*time.Second, "serve records its state", func() bool {
+	eventually(t, testWait, "serve records its state", func() bool {
 		b, ok := sp.HookState()
 		rec = nil // Unmarshal keeps a map's old keys
 		return ok && json.Unmarshal(b, &rec) == nil && rec["channel_writes"] != nil && rec["scanning"] == nil && rec["traffic"] != nil
@@ -143,28 +143,28 @@ func TestChannelWakesLeaveOutNoticesWhileHeld(t *testing.T) {
 	s := startServe(t, w.env["a"])
 	s.initialize(t)
 	s.tools(t)
-	s.await(t, 5*time.Second, isChannel) // the held notice
+	s.await(t, testWait, isChannel) // the held notice
 	freeLease(t, kv, tAddr("a").Flat())
 	s.awaitOnline(t)
 	const none = "channel wakes sent: none since this session started"
 	if out := resultText(s.call(t, 40, "status", `{"detail":true}`)); !strings.Contains(out, none) {
 		t.Errorf("tool after notices: %s", out)
 	}
-	eventually(t, 10*time.Second, "the shell reads no wake", func() bool {
+	eventually(t, testWait, "the shell reads no wake", func() bool {
 		out, _ := w.cli(t, "a", "status", "--detail")
 		return strings.Contains(out, none)
 	})
 	if _, code := w.cli(t, "b", "send", tTo("a"), "wake me"); code != 0 {
 		t.Fatal("send failed")
 	}
-	s.await(t, 15*time.Second, isChannel)
+	s.await(t, testWait, isChannel)
 	const one = "channel wakes sent: 1, last "
 	id := 41
-	eventually(t, 10*time.Second, "the tool counts the wake", func() bool {
+	eventually(t, testWait, "the tool counts the wake", func() bool {
 		id++
 		return strings.Contains(resultText(s.call(t, id, "status", `{"detail":true}`)), one)
 	})
-	eventually(t, 10*time.Second, "the shell reads the wake", func() bool {
+	eventually(t, testWait, "the shell reads the wake", func() bool {
 		out, _ := w.cli(t, "a", "status", "--detail")
 		return strings.Contains(out, one)
 	})

@@ -45,6 +45,11 @@ func envFrom(m map[string]string) func(string) string {
 // envStrict is envFrom with no default: a test about the TLS requirement sees exactly the variables it names.
 func envStrict(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
 
+// testWait is the limit of a wait whose length is only an upper bound: it ends as soon as its condition holds, so a
+// long limit costs a passing test nothing, and a short one fails on a busy machine (#2901). A limit that is itself
+// under test has its own name or number.
+const testWait = 30 * time.Second
+
 // session runs `mash serve` over pipes and speaks MCP to it.
 type session struct {
 	in      *io.PipeWriter
@@ -98,7 +103,7 @@ func startServeArgs(t *testing.T, env map[string]string, args ...string) *sessio
 		inW.Close()
 		select {
 		case <-s.done:
-		case <-time.After(5 * time.Second):
+		case <-time.After(testWait):
 			t.Error("serve did not exit when stdin closed")
 		}
 	})
@@ -147,14 +152,14 @@ func isChannel(m map[string]any) bool { return m["method"] == "notifications/cla
 
 func (s *session) initialize(t *testing.T) map[string]any {
 	s.send(t, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`)
-	r := s.await(t, 5*time.Second, idIs(1))
+	r := s.await(t, testWait, idIs(1))
 	s.send(t, `{"jsonrpc":"2.0","method":"notifications/initialized"}`)
 	return r
 }
 
 func (s *session) tools(t *testing.T) []any {
 	s.send(t, `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)
-	return s.await(t, 5*time.Second, idIs(2))["result"].(map[string]any)["tools"].([]any)
+	return s.await(t, testWait, idIs(2))["result"].(map[string]any)["tools"].([]any)
 }
 
 func TestServeInertWithoutName(t *testing.T) {
@@ -234,7 +239,7 @@ func (w *world) held(t *testing.T, as string, n uint64) render.Mail {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testWait)
 	defer cancel()
 	ep, err := endpoint.OpenClientWith(ctx, cfg, endpoint.ClientOptions{Inbox: true})
 	if err != nil {
@@ -285,13 +290,13 @@ func TestServeEndToEnd(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "Mail sent (number ") {
 		t.Fatalf("cli send: %d %s", code, out)
 	}
-	ev := s.await(t, 5*time.Second, isChannel)
+	ev := s.await(t, testWait, isChannel)
 	content := ev["params"].(map[string]any)["content"].(string)
 	if !strings.Contains(content, "from o.dev.b [verified]") || !strings.Contains(content, "hi from the cli") {
 		t.Fatalf("channel event: %s", content)
 	}
 	s.send(t, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"send","arguments":{"address":"o.dev.b","message":"thanks b"}}}`)
-	r := s.await(t, 5*time.Second, idIs(3))["result"].(map[string]any)
+	r := s.await(t, testWait, idIs(3))["result"].(map[string]any)
 	if txt := r["content"].([]any)[0].(map[string]any)["text"].(string); !isReceipt(txt, "Mail sent") || r["isError"] == true {
 		t.Fatalf("tool send: %v", r)
 	}
@@ -319,7 +324,7 @@ func TestServeLivePromptViaCLI(t *testing.T) {
 		code int
 	}
 	// Prompt once a is registered (its SAP service starts when the channel is ready).
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(testWait)
 	for {
 		if out, _ := w.cli(t, "b", "who"); whoShows(out, tTo("a"), "online") {
 			break
@@ -331,20 +336,20 @@ func TestServeLivePromptViaCLI(t *testing.T) {
 	}
 	done := make(chan res, 1)
 	go func() { o, c := w.cli(t, "b", "prompt", tTo("a"), "what", "time?"); done <- res{o, c} }()
-	ev := s.await(t, 5*time.Second, isChannel)
+	ev := s.await(t, testWait, isChannel)
 	p := ev["params"].(map[string]any)
 	meta := p["meta"].(map[string]any)
 	if !strings.Contains(p["content"].(string), "what time?") || meta["request_id"] == "" || meta["from"] != "o_dev_b" {
 		t.Fatalf("prompt event %v", p)
 	}
 	s.send(t, `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"reply","arguments":{"request_id":"`+meta["request_id"].(string)+`","text":"noon"}}}`)
-	s.await(t, 5*time.Second, idIs(4))
+	s.await(t, testWait, idIs(4))
 	select {
 	case r := <-done:
 		if r.code != 0 || strings.TrimSpace(r.out) != "noon" {
 			t.Fatalf("prompt output %d %q", r.code, r.out)
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(testWait):
 		t.Fatal("prompt never finished")
 	}
 }
@@ -365,7 +370,7 @@ func TestServeLeaseConflict(t *testing.T) {
 	if n := len(second.tools(t)); n != 8 {
 		t.Fatalf("a waiting session exposes %d tools, want 8", n)
 	}
-	ev := second.await(t, 5*time.Second, isChannel)
+	ev := second.await(t, testWait, isChannel)
 	if !strings.Contains(ev["params"].(map[string]any)["content"].(string), "already in use") {
 		t.Fatalf("event %v", ev)
 	}
@@ -373,7 +378,7 @@ func TestServeLeaseConflict(t *testing.T) {
 	if out, code := w.cli(t, "b", "send", tTo("a"), "still yours"); code != 0 {
 		t.Fatalf("send: %d %s", code, out)
 	}
-	if got := content(first.await(t, 5*time.Second, isChannel)); !strings.Contains(got, "still yours") {
+	if got := content(first.await(t, testWait, isChannel)); !strings.Contains(got, "still yours") {
 		t.Fatalf("holder event %s", got)
 	}
 }
@@ -408,7 +413,7 @@ func TestServeExitsWhenLeaseLost(t *testing.T) {
 	s := startServe(t, w.env["a"])
 	s.initialize(t)
 	s.tools(t)
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(testWait)
 	for {
 		if out, _ := w.cli(t, "a", "who"); whoShows(out, tTo("a"), "online") {
 			break
@@ -435,7 +440,7 @@ func TestServeExitsWhenLeaseLost(t *testing.T) {
 		if code == 0 {
 			t.Fatal("serve exited 0 after losing its lease")
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(testWait):
 		t.Fatal("serve kept running after losing its lease (it would split prompts with the new holder)")
 	}
 	// Its SAP registration is gone with it.
@@ -464,7 +469,7 @@ func TestServeLeaseLossDoesNotHangOnStdout(t *testing.T) {
 	io.WriteString(inW, `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`+"\n")
 	sc.Scan()
 	// From here on nobody reads stdout.
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(testWait)
 	for {
 		if out, _ := w.cli(t, "a", "who"); whoShows(out, tTo("a"), "online") {
 			break
@@ -486,7 +491,7 @@ func TestServeLeaseLossDoesNotHangOnStdout(t *testing.T) {
 		if code == 0 {
 			t.Fatal("exit 0 after losing the lease")
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(testWait):
 		t.Fatal("serve hung on a blocked stdout after losing its lease")
 	}
 	if _, err := w.e.Conn(t, w.e.AdminCreds).Request(mustSubj(tAddr("a")).Status, nil, time.Second); err == nil {
@@ -618,7 +623,7 @@ func TestCLISendAdoptsTheLaunchInstance(t *testing.T) {
 	js, _ := jetstream.New(w.e.Conn(t, w.e.AdminCreds))
 	kv, _ := js.KeyValue(context.Background(), store.LeaseBucket)
 	var lease string
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(testWait)
 	for lease == "" {
 		if en, err := kv.Get(context.Background(), tAddr("a").Flat()); err == nil {
 			var lv struct {
@@ -646,7 +651,7 @@ func waitLeaseInstance(t *testing.T, w *world) string {
 	t.Helper()
 	js, _ := jetstream.New(w.e.Conn(t, w.e.AdminCreds))
 	kv, _ := js.KeyValue(context.Background(), store.LeaseBucket)
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(testWait)
 	for {
 		if en, err := kv.Get(context.Background(), tAddr("a").Flat()); err == nil {
 			var lv struct {

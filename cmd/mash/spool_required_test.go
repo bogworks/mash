@@ -26,11 +26,11 @@ func TestServeSpoolRequiredHoldsMailAndBindsWhenTheSpoolRecovers(t *testing.T) {
 	s := startServe(t, w.env["a"])
 	s.initialize(t)
 	s.tools(t)
-	eventually(t, 5*time.Second, "a online", func() bool { out, _ := w.cli(t, "a", "who"); return whoShows(out, tTo("a"), "online") })
+	eventually(t, testWait, "a online", func() bool { out, _ := w.cli(t, "a", "who"); return whoShows(out, tTo("a"), "online") })
 	if _, code := w.cli(t, "b", "send", tTo("a"), "must stay unacked"); code != 0 {
 		t.Fatal("send failed")
 	}
-	notice := content(s.await(t, 15*time.Second, isChannel))
+	notice := content(s.await(t, testWait, isChannel))
 	if strings.Contains(notice, "must stay unacked") || !strings.Contains(notice, "held unacked in the inbox because the spool is failing") || !strings.Contains(notice, "inbox and read tools") {
 		t.Fatalf("channel event %q, want the notice and no body", notice)
 	}
@@ -57,5 +57,5 @@ func TestServeSpoolRequiredHoldsMailAndBindsWhenTheSpoolRecovers(t *testing.T) {
 	if !strings.Contains(got, "> must stay unacked") {
 		t.Fatalf("hook context lacks the body:\n%s", got)
 	}
-	eventually(t, 5*time.Second, "serve acks what the hook showed", func() bool { return unreadOf(t, w, "a") == 0 })
+	eventually(t, testWait, "serve acks what the hook showed", func() bool { return unreadOf(t, w, "a") == 0 })
 }
