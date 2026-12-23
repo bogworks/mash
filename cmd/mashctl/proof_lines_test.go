@@ -138,7 +138,7 @@ func TestReissueShowsProofLines(t *testing.T) {
 	}
 	proofStub(t, proofApplied, proofStored)
 	out, se, code = h.run("endpoint", "reissue", a.String(), "--detail")
-	want := "Reissued credentials for " + a.String() + "\n" +
+	want := "Reissued credentials for " + a.String() + "\n" + reissueNext(a.String()) +
 		"servers acknowledged:     " + strconv.Itoa(fakeAcked) + "\n" +
 		"proved by applied record: nats-1, nats-2\nproved by stored record:  nats-3\n"
 	if code != 0 || out != want {
@@ -179,7 +179,7 @@ func TestReissueWithoutProofLinesPrintsNothingExtra(t *testing.T) {
 	}
 	proofStub(t, "revoked user key UAAAAAAA...: 3 server(s) acknowledged")
 	out, _, code := h.run("endpoint", "reissue", a.String())
-	if code != 0 || out != "Reissued credentials for "+a.String()+"\n" {
+	if code != 0 || out != "Reissued credentials for "+a.String()+"\n"+reissueNext(a.String()) {
 		t.Fatalf("%d %q", code, out)
 	}
 	out, _, code = h.run("endpoint", "reissue", a.String(), "--json")

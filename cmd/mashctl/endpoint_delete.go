@@ -36,7 +36,7 @@ var stdinIsTerminal = func() bool {
 var confirmStdin = func() io.Reader { return os.Stdin }
 
 var endpointDeleteSpec = epSpec{
-	changes: true, name: "delete", usage: endpointDeleteUsage, flags: []string{"--yes", "--dry-run"}, min: 1, max: 1,
+	name: "delete", usage: endpointDeleteUsage, flags: []string{"--yes", "--dry-run"}, min: 1, max: 1,
 	need:  "the endpoint address (owner.group.name)",
 	check: checkAddress,
 }
@@ -55,6 +55,15 @@ func inboxWords(n uint64) string {
 		return "the 1 message in its inbox"
 	}
 	return fmt.Sprintf("the %d messages in its inbox", n)
+}
+
+// dryRunInbox is what the dry run says about the inbox: "and its empty inbox", or, when the inbox stream is already
+// gone, "(its inbox is already missing)".
+func dryRunInbox(res retireResult) string {
+	if !res.hadInbox {
+		return "(its inbox is already missing)"
+	}
+	return "and " + inboxWords(res.messages)
 }
 
 // deleteJSON is the JSON of a delete.
@@ -116,7 +125,7 @@ func runEndpointDelete(args []string, g cliframe.Global, env func(string) string
 			writeJSON(stdout, deleteJSON{Address: name, Deleted: true, MessagesDeleted: res.messages, DryRun: true})
 			return 0
 		}
-		fmt.Fprintln(stdout, headNameBody("Would delete endpoint", name, "and "+inboxWords(res.messages)))
+		fmt.Fprintln(stdout, headNameBody("Would delete endpoint", name, dryRunInbox(res)))
 		return 0
 	}
 	if in.json {

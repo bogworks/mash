@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bogworks/synadia-agents.go/identity"
 	"github.com/nats-io/nkeys"
 )
 
@@ -35,48 +36,27 @@ func b13Time() time.Time {
 	return ts
 }
 
-func TestSignKnownAnswerB13(t *testing.T) {
-	id := b13Identity(t)
-	if id.User != b13User || id.Account != b13Account {
-		t.Fatalf("identity %s.%s", id.Account, id.User)
-	}
-	h, err := id.Sign(b13Subject, []byte(b13Payload), "claude-code", b13Time(), b13Nonce)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if h.Sig != b13Sig {
-		t.Fatalf("sig\n got %s\nwant %s", h.Sig, b13Sig)
-	}
-	enc := h.Encode()
-	if enc != b13Header {
-		t.Fatalf("header\n got %s\nwant %s", enc, b13Header)
-	}
-	if len(enc) != 373 {
-		t.Fatalf("header length %d, want 373", len(enc))
-	}
-}
-
 func TestVerifyStoredClasses(t *testing.T) {
 	payload := []byte(b13Payload)
-	if _, tr := VerifyStored(b13Header, b13Subject, payload); tr != TrustVerified {
+	if _, tr := verifyStored(b13Header, b13Subject, payload); tr != TrustVerified {
 		t.Fatalf("vector: %s", tr)
 	}
-	if h, _ := VerifyStored(b13Header, b13Subject, payload); h.User != b13User || h.Name != "claude-code" {
+	if h, _ := verifyStored(b13Header, b13Subject, payload); h.User != b13User || h.Name != "claude-code" {
 		t.Fatalf("parsed header %+v", h)
 	}
 	flipped := []byte(b13Payload)
 	flipped[3] ^= 1
-	if _, tr := VerifyStored(b13Header, b13Subject, flipped); tr != TrustForged {
+	if _, tr := verifyStored(b13Header, b13Subject, flipped); tr != TrustForged {
 		t.Fatalf("flipped payload: %s", tr)
 	}
-	if _, tr := VerifyStored(b13Header, "agents.prompt.demo-agent.alice.other", payload); tr != TrustForged {
+	if _, tr := verifyStored(b13Header, "agents.prompt.demo-agent.alice.other", payload); tr != TrustForged {
 		t.Fatalf("other subject: %s", tr)
 	}
 	claimed := `{"v":1,"account":"` + b13Account + `","user":"` + b13User + `","name":"x"}`
-	if _, tr := VerifyStored(claimed, b13Subject, payload); tr != TrustClaimed {
+	if _, tr := verifyStored(claimed, b13Subject, payload); tr != TrustClaimed {
 		t.Fatalf("no sig: %s", tr)
 	}
-	if _, tr := VerifyStored("", b13Subject, payload); tr != TrustAbsent {
+	if _, tr := verifyStored("", b13Subject, payload); tr != TrustAbsent {
 		t.Fatalf("empty: %s", tr)
 	}
 	malformed := []string{
@@ -88,12 +68,12 @@ func TestVerifyStoredClasses(t *testing.T) {
 		strings.Replace(b13Header, b13Nonce, "bad nonce!", 1),
 	}
 	for _, m := range malformed {
-		if _, tr := VerifyStored(m, b13Subject, payload); tr != TrustMalformed {
+		if _, tr := verifyStored(m, b13Subject, payload); tr != TrustMalformed {
 			t.Errorf("%s: %s, want malformed", m, tr)
 		}
 	}
 	unknownV := strings.Replace(b13Header, `"v":1`, `"v":2`, 1)
-	if _, tr := VerifyStored(unknownV, b13Subject, payload); tr != TrustAbsent {
+	if _, tr := verifyStored(unknownV, b13Subject, payload); tr != TrustAbsent {
 		t.Fatalf("v=2: %s", tr)
 	}
 }
@@ -119,35 +99,21 @@ func TestSignVerifyRoundTripFreshKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err := id.Sign("agents.mail.o.g.a", []byte("hi"), "b", time.Now(), "")
+	h, err := sdkSign(id, "agents.mail.o.g.a", []byte("hi"), "b", time.Now(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if h.Nonce == "" || len(h.Nonce) > 64 {
 		t.Fatalf("generated nonce %q", h.Nonce)
 	}
-	if _, tr := VerifyStored(h.Encode(), "agents.mail.o.g.a", []byte("hi")); tr != TrustVerified {
+	if _, tr := verifyStored(h.Encode(), "agents.mail.o.g.a", []byte("hi")); tr != TrustVerified {
 		t.Fatalf("round trip: %s", tr)
-	}
-}
-
-func TestIDSigRoundTrip(t *testing.T) {
-	id := b13Identity(t)
-	sig, err := id.IDSig("claude-code", "alice", b13Subject)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !VerifyIDSig(b13User, b13Account, "claude-code", "alice", b13Subject, sig) {
-		t.Fatal("id_sig does not verify")
-	}
-	if VerifyIDSig(b13User, b13Account, "claude-code", "bob", b13Subject, sig) {
-		t.Fatal("id_sig verified over the wrong owner")
 	}
 }
 
 func TestInstanceBindingRoundTrip(t *testing.T) {
 	id := b13Identity(t)
-	h, err := id.Sign(b13Subject, []byte("x"), "n", time.Now(), "")
+	h, err := sdkSign(id, b13Subject, []byte("x"), "n", time.Now(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +125,7 @@ func TestInstanceBindingRoundTrip(t *testing.T) {
 		t.Fatalf("verify: %q %v", got, ok)
 	}
 	// a different message (nonce) must not accept the same binding
-	h2, _ := id.Sign(b13Subject, []byte("x"), "n", time.Now(), "")
+	h2, _ := sdkSign(id, b13Subject, []byte("x"), "n", time.Now(), "")
 	if _, ok := VerifyInstance(v, h2); ok {
 		t.Fatal("binding replayed onto another message")
 	}
@@ -193,7 +159,7 @@ func freshIdentityForTest(t *testing.T) Identity {
 
 func TestUrgentMarkRoundTrip(t *testing.T) {
 	id := b13Identity(t)
-	h, err := id.Sign(b13Subject, []byte("x"), "n", time.Now(), "")
+	h, err := sdkSign(id, b13Subject, []byte("x"), "n", time.Now(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +170,7 @@ func TestUrgentMarkRoundTrip(t *testing.T) {
 	if !VerifyUrgent(v, h) {
 		t.Fatal("own mark rejected")
 	}
-	h2, _ := id.Sign(b13Subject, []byte("x"), "n", time.Now(), "")
+	h2, _ := sdkSign(id, b13Subject, []byte("x"), "n", time.Now(), "")
 	if VerifyUrgent(v, h2) {
 		t.Fatal("mark replayed onto another message")
 	}
@@ -224,7 +190,7 @@ func TestUrgentMarkRoundTrip(t *testing.T) {
 func marksFixture(t *testing.T) (Identity, SenderHeader) {
 	t.Helper()
 	id := b13Identity(t)
-	h, err := id.Sign(b13Subject, []byte("x"), "n", time.Now(), "")
+	h, err := sdkSign(id, b13Subject, []byte("x"), "n", time.Now(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +211,7 @@ func TestInReplyToRoundTripAndForgery(t *testing.T) {
 	}
 	sig := v[3:]
 	// moved to another message: another nonce, ts, subject
-	other, _ := id.Sign(b13Subject, []byte("x"), "n", time.Now(), "")
+	other, _ := sdkSign(id, b13Subject, []byte("x"), "n", time.Now(), "")
 	moved := []SenderHeader{other, func() SenderHeader { o := h; o.TS = "2020-01-01T00:00:00Z"; return o }(),
 		func() SenderHeader { o := h; o.Sub = "agents.mail.x.y.z"; return o }()}
 	for i, m := range moved {
@@ -292,7 +258,7 @@ func TestViaRoundTripAndForgery(t *testing.T) {
 		t.Fatalf("verify: %q %d %v", o, seq, ok)
 	}
 	sig := v[len("o_g_a#7."):]
-	other, _ := id.Sign(b13Subject, []byte("x"), "n", time.Now(), "")
+	other, _ := sdkSign(id, b13Subject, []byte("x"), "n", time.Now(), "")
 	for i, m := range []SenderHeader{other, func() SenderHeader { o := h; o.TS = "2020-01-01T00:00:00Z"; return o }(),
 		func() SenderHeader { o := h; o.Sub = "agents.mail.x.y.z"; return o }()} {
 		if _, _, ok := VerifyVia(m, v); ok {
@@ -333,4 +299,26 @@ func tamperSig(sig string) string {
 		tail = "BB"
 	}
 	return sig[:len(sig)-2] + tail
+}
+
+// sdkSign is a signed header from the SAP Go SDK, for the key of id: the signing mash no longer has of its own.
+func sdkSign(id Identity, subject string, payload []byte, name string, now time.Time, nonce string) (SenderHeader, error) {
+	seed, err := id.kp.Seed()
+	if err != nil {
+		return SenderHeader{}, err
+	}
+	signer, err := identity.SignerFromSeed(seed)
+	if err != nil {
+		return SenderHeader{}, err
+	}
+	aid, err := identity.NewAgentID(id.Account, id.User)
+	if err != nil {
+		return SenderHeader{}, err
+	}
+	h, err := identity.SignHeader(identity.SignOptions{Signer: signer, ID: aid, Name: name, Subject: subject,
+		Payload: payload, Now: func() time.Time { return now }, Nonce: nonce})
+	if err != nil {
+		return SenderHeader{}, err
+	}
+	return SenderHeader{V: h.V, Account: h.Account, User: h.User, Name: h.Name, Sub: h.Sub, TS: h.TS, Nonce: h.Nonce, Sig: h.Sig}, nil
 }

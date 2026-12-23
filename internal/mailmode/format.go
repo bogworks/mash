@@ -109,7 +109,7 @@ func numCols(hs []Header) int {
 }
 
 // HeaderLine is one header line: > for the current message, N when it is
-// undelivered or arrived this run, mash's number, the sender, the trust label,
+// undelivered, or arrived this run and not yet displayed, mash's number, the sender, the trust label,
 // the kind (with ! when urgent), the time and the start of the message. The
 // line never passes Width columns; only the sender and the start are cut.
 func HeaderLine(h Header, current bool, numW int) string {

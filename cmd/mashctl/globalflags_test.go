@@ -50,7 +50,7 @@ func TestGlobalEndpointAndCredsFlagsSupplyOwnerAndAdminCreds(t *testing.T) {
 	admin := h.env["MASH_ADMIN_CREDS"]
 	delete(h.env, "MASH_ENDPOINT")
 	delete(h.env, "MASH_ADMIN_CREDS")
-	if _, errb, code := h.run("limits", "apply"); code == 0 || !strings.Contains(errb, "no owner") {
+	if _, errb, code := h.run("limits", "apply"); code == 0 || !strings.Contains(errb, "no owner is set") {
 		t.Fatalf("no owner: %d %q", code, errb)
 	}
 	_, errb, code := h.run("--detail", "--endpoint", h.e.Owner+".dev.x", "--creds", admin, "limits", "apply")
@@ -76,9 +76,12 @@ func TestGlobalConfigDirFlag(t *testing.T) {
 
 func TestGlobalFlagErrorsAreUsageExit2(t *testing.T) {
 	h := newFleetEnv(t)
-	for _, args := range [][]string{{"limits", "apply", "--server"}, {"--endpoint", "--json", "limits", "apply"}} {
+	if outb, errb, code := h.run("--endpoint", "--json", "limits", "apply"); code != 2 || errb != "" || !strings.HasPrefix(outb, `{"error":"--endpoint needs a value`) || !strings.HasSuffix(outb, `"hint":"mashctl limits apply --help"}`+"\n") { // --json is not the value: the answer is JSON
+		t.Errorf("--endpoint --json: %d %q %q", code, outb, errb)
+	}
+	for _, args := range [][]string{{"limits", "apply", "--server"}} {
 		_, errb, code := h.run(args...)
-		if code != 2 || !strings.HasPrefix(errb, "mashctl: --") || !strings.Contains(errb, "needs a value") {
+		if code != 2 || !strings.HasPrefix(errb, "error: --") || !strings.Contains(errb, "needs a value") || !strings.Contains(errb, "\nhint: mashctl limits apply --help\n") {
 			t.Errorf("%v: %d %q", args, code, errb)
 		}
 	}
@@ -90,7 +93,7 @@ func TestGlobalFlagsLeaveTheVerbsOwnFlagsAlone(t *testing.T) {
 	if so, _, code := h.run("endpoint", "show", "--bogus", "--json"); code != 2 || !strings.HasPrefix(so, `{"error":"unknown flag --bogus"`) {
 		t.Errorf("endpoint --json: %d %q", code, so)
 	}
-	if so, _, _ := h.run("endpoint", "create", "o.g.x", "--out", "--json", "--bogus"); so != "" {
-		t.Errorf("--json taken as a value printed %q", so)
+	if so, _, _ := h.run("endpoint", "create", "o.g.x", "--out", "--json", "--bogus"); !strings.HasPrefix(so, `{"error":"--out needs a value`) {
+		t.Errorf("--json after a flag without its value: %q", so)
 	}
 }

@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-// policy show, plan and apply say a bad or plain server address in the two lines every verb says, in text and in
+// policy show, explain, plan and apply say a bad or plain server address in the two lines every verb says, in text and in
 // --json, with the exit code of the other verbs, and never in the words of the override.
 func TestPolicyServerAddressSaysWhatIsWrong(t *testing.T) {
 	cases := []addrCase{
@@ -29,8 +29,11 @@ func TestPolicyServerAddressSaysWhatIsWrong(t *testing.T) {
 			if err := os.WriteFile(file, []byte(body), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			for _, args := range [][]string{{"policy", "show"}, {"policy", "plan", file}, {"policy", "apply", file}, {"policy", "apply", file, "--dry-run"}, {"policy", "apply", file, "--expect-generation", "1"}} {
+			for _, args := range [][]string{{"policy", "show"}, {"policy", "plan", file}, {"policy", "apply", file}, {"policy", "apply", file, "--dry-run"}, {"policy", "apply", file, "--expect-generation", "1"}, {"policy", "explain", "o.dev.x", "o.dev.y"}, {"policy", "apply", "--finish"}, {"policy", "apply", "--finish", "--dry-run"}} {
 				want := tc.errLine // the state is read before anything is changed, so no note
+				if args[len(args)-1] == "--finish" {
+					want += "; nothing was changed"
+				}
 				out, errb, code := e.run(args...)
 				if code != 1 || out != "" {
 					t.Errorf("%v: exit %d, stdout %q\n%s", args, code, out, errb)
@@ -50,5 +53,30 @@ func TestPolicyServerAddressSaysWhatIsWrong(t *testing.T) {
 				noOverrideWords(t, "json "+strings.Join(args, " "), jout+jerr)
 			}
 		})
+	}
+}
+
+// A password that is not percent-encoded and holds a comma cuts the list inside the password: no policy verb names a
+// piece of it.
+func TestPolicyNeverNamesAPieceOfAServerPassword(t *testing.T) {
+	e := newShowEnv(t, true)
+	e.env["MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION"] = ""
+	e.env["MASH_SERVER"] = "tls://alice:FAKE,PIECE:x,PW@h.example.com:4222"
+	file := filepath.Join(t.TempDir(), "policy.json")
+	body := `{ "schema": "mash.groups/1", "owner": "o", "rules": [ { "verbs": ["mail"], "from": "ops", "to": "dev" } ], "exceptions": [] }`
+	if err := os.WriteFile(file, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"policy", "show"}, {"policy", "plan", file}, {"policy", "apply", file}, {"policy", "explain", "o.dev.x", "o.dev.y"}, {"policy", "apply", "--finish"}} {
+		for _, a := range [][]string{args, append(args[:len(args):len(args)], "--json")} {
+			out, errb, code := e.run(a...)
+			all := out + errb
+			if code != 1 || strings.Contains(all, "FAKE") || strings.Contains(all, "PIECE") || strings.Contains(all, "PW") {
+				t.Errorf("%v: exit %d\n%s", a, code, all)
+			}
+			if !strings.Contains(unfold(all), "percent-encode a password") {
+				t.Errorf("%v: does not say what to do\n%s", a, all)
+			}
+		}
 	}
 }

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -28,6 +27,7 @@ import (
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/ctl"
 	"github.com/bogworks/mash/internal/ctlkeys"
+	"github.com/bogworks/mash/internal/echo"
 	"github.com/bogworks/mash/internal/natsauth"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/store"
@@ -94,6 +94,43 @@ var (
 	setupOptional = map[string]bool{"ca": true, "signing_key": true}
 )
 
+// setupAbout says what each setup key holds, for `mashctl init --help`.
+var setupAbout = map[string]string{
+	"servers":      "the server addresses, as a list",
+	"ca":           "the certificate authority's certificate file",
+	"owner":        "the first owner's name",
+	"admin_creds":  "the administrator's creds file",
+	"system_creds": "the system account's creds file",
+	"operator_key": "the operator key file that signs the account",
+	"account_key":  "the account's identity seed file",
+	"signing_key":  "one of the account's signing seed files",
+}
+
+// setupHelp is what `mashctl init --help` says about the setup file (ADR 0263).
+func setupHelp() string {
+	var b strings.Builder
+	b.WriteString("\nThe setup file is YAML. It holds paths and addresses, never keys. A relative\n" +
+		"path is read from the file's folder. The key files are mode 0600.\n")
+	for _, k := range setupKeys {
+		about := setupAbout[k]
+		if setupOptional[k] {
+			about = "(optional) " + about
+		}
+		fmt.Fprintf(&b, "  %-14s %s\n", k, about)
+	}
+	b.WriteString(`Example setup file:
+  servers:
+    - tls://localhost:4222
+  ca: ca.pem
+  owner: acme
+  admin_creds: admin.creds
+  system_creds: system.creds
+  operator_key: operator.seed
+  account_key: account.seed
+`)
+	return b.String()
+}
+
 // setupFile is the setup file `mashctl init --config` reads: paths and addresses, never secrets. Every path in it is
 // absolute here: a relative one was resolved against the folder of the file.
 type setupFile struct {
@@ -118,9 +155,9 @@ func loadSetup(path, home string) (setupFile, error) {
 	var sf setupFile
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return sf, pathFail("cannot read %s", "cannot read the setup file", config.Clean(path))
+		return sf, pathFail("cannot read %s", "cannot read the setup file", echo.Path(config.Clean(path)))
 	}
-	shown := config.Clean(path)
+	shown := echo.Path(config.Clean(path))
 	var doc map[string]any
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
 		return sf, setupFailf(shown, "not a YAML file of keys: %s", config.Clean(strings.TrimPrefix(err.Error(), "yaml: ")))
@@ -260,9 +297,7 @@ type initResult struct {
 
 // isUnreachable reports whether err is a server that did not answer, as opposed to one that answered and refused.
 func isUnreachable(err error) bool {
-	var ne net.Error
-	return errors.Is(err, nats.ErrNoServers) || errors.Is(err, nats.ErrTimeout) || errors.Is(err, nats.ErrConnectionClosed) || errors.Is(err, nats.ErrDisconnected) ||
-		(errors.As(err, &ne) && ne.Timeout()) || strings.Contains(err.Error(), "connection refused") || strings.Contains(err.Error(), "no such host")
+	return natsauth.Unreachable(err) || errors.As(err, new(*natsauth.ServerSilentError))
 }
 
 // connectionLost reports whether err on nc shows the connection itself went away, as opposed to a request that got
@@ -278,7 +313,7 @@ func connectionLost(nc *nats.Conn, err error) bool {
 func runInit(args []string, g cliframe.Global, env func(string) string, lookup config.Lookup, stdout, stderr io.Writer) int {
 	in, err := parseEpInput(initSpec, args)
 	if err != nil {
-		return cliframe.ReportFold(stdout, stderr, err, jsonRequested(args, "--config"))
+		return cliframe.ReportFold(stdout, stderr, err, jsonRequested(args))
 	}
 	jsonOut := in.json || g.JSON
 	return cliframe.ReportFold(stdout, stderr, doInit(in.values["--config"], in.flags["--dry-run"], jsonOut, g.Detail, env, lookup, stdout, stderr), jsonOut)
@@ -302,7 +337,7 @@ func doInit(setupPath string, dry, jsonOut, detail bool, env func(string) string
 	cfg.URL, cfg.Owner, cfg.AdminCreds = strings.Join(sf.servers, ","), sf.owner, sf.adminCreds
 	if sf.ca != "" {
 		if _, err := os.Stat(sf.ca); err != nil {
-			return cliframe.Failf("ca: cannot read %s", config.Clean(sf.ca))
+			return cliframe.Failf("ca: cannot read %s", echo.Path(config.Clean(sf.ca)))
 		}
 		cfg.TLSCA = sf.ca
 	}
@@ -352,9 +387,15 @@ func doInit(setupPath string, dry, jsonOut, detail bool, env func(string) string
 		}
 	}
 	if st.sysCredsRaw, err = readUserCreds(sf.systemCreds); err != nil {
+		if f := serverFailErr(err); f != nil {
+			return f
+		}
 		return cliframe.Failf("system_creds: %v", err)
 	}
 	if st.adminRaw, err = readUserCreds(sf.adminCreds); err != nil {
+		if f := serverFailErr(err); f != nil {
+			return f
+		}
 		return cliframe.Failf("admin_creds: %v", err)
 	}
 	// init installs no operator.jwt: the accepted issuer is the operator key given
@@ -365,7 +406,7 @@ func doInit(setupPath string, dry, jsonOut, detail bool, env func(string) string
 	// The key store, the destination files and config.json must not conflict: checked now so nothing is written on a
 	// refusal.
 	if cfg.SigningKeyPub != "" && !nkeys.IsValidPublicAccountKey(cfg.SigningKeyPub) {
-		return cliframe.Failf("signing_key_pub in %s is not an account public key (%q): fix or restore it, or move config.json aside (nothing was changed)", st.cfgPath, cfg.SigningKeyPub)
+		return cliframe.Failf("signing_key_pub in %s is not an account public key (%s): fix or restore it, or move config.json aside (nothing was changed)", st.cfgPath, echo.Quote(cfg.SigningKeyPub))
 	}
 	st.cfgSignPub = cfg.SigningKeyPub
 	if err := checkStore(ks, st); err != nil {
@@ -382,13 +423,13 @@ func doInit(setupPath string, dry, jsonOut, detail bool, env func(string) string
 	// that is refused for that is refused before any connection is made.
 	tlsReq, _, err := natsauth.RequireTLS(cfg.URL, cfg.SkipEncryption)
 	if err != nil {
-		if f := serverAddrNote(err, "; nothing was changed"); f != nil {
+		if f := serverAddrNote(err, unchangedNote(dry)); f != nil {
 			return f
 		}
 		return cliframe.Failf("%v (nothing was changed)", err)
 	}
 	unreachable := func() error {
-		return cliframe.Failf("cannot reach %s", first).WithHint("mashctl doctor")
+		return serverFailErr(&natsauth.ServerSilentError{URL: maskURL(cfg.URL)})
 	}
 	tlsOpts := natsauth.TLSOptions(cfg.TLSCA, cfg.TLSCert, cfg.TLSKey)
 	if c, aerr := nats.Connect(cfg.URL, append(slices.Clone(tlsOpts), nats.Name("mashctl-init-probe"), nats.Timeout(connectTimeout), nats.MaxReconnects(0))...); aerr == nil {
@@ -473,6 +514,9 @@ func doInit(setupPath string, dry, jsonOut, detail bool, env func(string) string
 	// (4) the admin creds must connect, and the server must answer for the account's JetStream, before anything is
 	// written.
 	if w, err := checkAdminCreds(cfg, cfg.URL, st); err != nil {
+		if re := natsauth.RefusedServer(err); re != nil {
+			return serverFailNote(re, "; nothing was changed")
+		}
 		return cliframe.Failf("admin_creds: %v (nothing was changed)", err)
 	} else if w != "" {
 		warns = append(warns, w)
@@ -678,7 +722,8 @@ func differentSigningKey(st *initState, recorded string) error {
 }
 
 // shownSigningRefusal is a signing refusal of the key store as init prints it: the error:/hint: form, the key folder
-// written with ~ for the home directory.
+// written with ~ for the home directory. init has read a setup file, so where the fix is init the hint names it, not
+// init's help (ADR 0263 does not cover these).
 func shownSigningRefusal(err error, st *initState) error {
 	var ce *cliframe.Error
 	if !errors.As(err, &ce) || ce == nil {
@@ -686,6 +731,9 @@ func shownSigningRefusal(err error, st *initState) error {
 	}
 	c := *ce
 	c.Msg = strings.Replace(c.Msg, st.keyDir, st.keyFolder, 1)
+	if c.Hint == setupFix {
+		c.Hint = "mashctl init --config <file>"
+	}
 	return &c
 }
 
@@ -1016,6 +1064,10 @@ func verifyAccount(claims *jwt.AccountClaims, acctPub string, now int64) (warns 
 func readUserCreds(path string) ([]byte, error) {
 	raw, err := ctlkeys.ReadOwnedFile(path, "creds file")
 	if err != nil {
+		var pe *fs.PathError
+		if errors.As(err, &pe) { // it cannot be opened: the words every verb uses, not the operating system's
+			return nil, &ctl.UnreadableCredsError{Path: config.Clean(pe.Path), Err: err}
+		}
 		return nil, err
 	}
 	if err := natsauth.CheckCreds(path, raw); err != nil {
@@ -1083,7 +1135,7 @@ func checkStore(ks *ctlkeys.Authority, st *initState) error {
 			if rec == "" {
 				// signing.nk without its record and no signing_key to restore it: recording the key in config.json
 				// would make every later command refuse, so init refuses now, before any write.
-				return &ctlkeys.SigningPubMissingError{Pub: pub, Dir: st.keyFolder}
+				return shownSigningRefusal(&ctlkeys.SigningPubMissingError{Pub: pub, Dir: st.keyFolder}, st)
 			}
 			if cfgPub != "" && pub != cfgPub {
 				return cliframe.Failf("the key folder %s holds signing key %s but config.json records signing_key_pub %s; nothing was changed: give the seed of the recorded key as signing_key, or use a new key folder (set MASH_KEYS_DIR)", st.keyFolder, pub, cfgPub).WithWrap().
@@ -1139,7 +1191,7 @@ func checkAdminCreds(cfg config.Config, url string, st *initState) (string, erro
 		return "", fmt.Errorf("admin_creds belong to another account (%s), not %s", uc.Issuer, st.acctPub)
 	}
 	if err := connectAdmin(cfg, url, st.adminRaw); err != nil {
-		return "", fmt.Errorf("the creds cannot connect to %s: %v", url, err)
+		return "", fmt.Errorf("the creds cannot connect to %s: %w", url, err)
 	}
 	return warn, nil
 }

@@ -7,6 +7,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/bogworks/mash/internal/ctlkeys"
 	"github.com/bogworks/mash/internal/policyapply"
 )
 
@@ -31,6 +32,23 @@ type ProbesNotRevokedError struct {
 func (e *ProbesNotRevokedError) Error() string { return "revoke the probes: " + e.Err.Error() }
 
 func (e *ProbesNotRevokedError) Unwrap() error { return e.Err }
+
+// probeLockWait is how long the revocation of the probes waits for the key directory lock when the run did not take it.
+var probeLockWait = 30 * time.Second
+
+// heldRevoker revokes under the key directory lock. A run that stopped before it took the lock has witnesses to revoke
+// all the same, so it is taken here; without it nothing is written and they are reported as not revoked.
+type heldRevoker struct {
+	hold *ctlkeys.AccountHold
+	rv   policyapply.Revoker
+}
+
+func (r heldRevoker) Revoke(ctx context.Context, pubs []string) (string, error) {
+	if err := r.hold.Take(probeLockWait); err != nil {
+		return "", err
+	}
+	return r.rv.Revoke(ctx, pubs)
+}
 
 // revokeAfterGate revokes what the sources minted and folds a failure into aerr as a *ProbesNotRevokedError: alone when
 // aerr is nil, else joined onto it.

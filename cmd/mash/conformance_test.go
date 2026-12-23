@@ -322,7 +322,7 @@ func confRules(t *testing.T, spec confSpec) {
 				confFail(t, "width "+name, p)
 			})
 
-			t.Run("bad option", func(t *testing.T) { // (b) and (d): exit 2, an error line, no hint
+			t.Run("bad option", func(t *testing.T) { // (b) and (d): exit 2, an error line and the help of the command as its hint
 				r := runMash(env, append(append([]string{}, words...), append(pos, "--x")...)...)
 				var p []string
 				lines := strings.Split(strings.TrimSuffix(r.errs, "\n"), "\n")
@@ -332,20 +332,20 @@ func confRules(t *testing.T, spec confSpec) {
 				if r.out != "" {
 					p = append(p, fmt.Sprintf("stdout: want nothing (nothing is attempted), got %q", r.out))
 				}
-				if len(lines) != 1 || lines[0] != "error: unknown flag --x" { // no hint (ADR 0168)
-					p = append(p, fmt.Sprintf("stderr: want %q, got %q", "error: unknown flag --x\n", r.errs))
+				if len(lines) != 2 || lines[0] != "error: unknown flag --x" || lines[1] != "hint: mash "+name+" --help" { // ADR 0250
+					p = append(p, fmt.Sprintf("stderr: want %q, got %q", "error: unknown flag --x\nhint: mash "+name+" --help\n", r.errs))
 				}
 				confFail(t, "bad-option "+name, p)
 			})
 
-			t.Run("bad option as json", func(t *testing.T) { // (c): {error} on stdout, nothing on stderr, the same exit code
+			t.Run("bad option as json", func(t *testing.T) { // (c): {error, hint} on stdout, nothing on stderr, the same exit code
 				r := runMash(env, append(append([]string{}, words...), append(pos, "--x", "--json")...)...)
 				var p []string
 				var obj map[string]any
 				if err := json.Unmarshal([]byte(r.out), &obj); err != nil {
 					p = append(p, fmt.Sprintf("stdout: want one JSON object, got %q", r.out))
-				} else if len(obj) != 1 || obj["error"] != "unknown flag --x" {
-					p = append(p, fmt.Sprintf("stdout: want {error:%q}, got %q", "unknown flag --x", r.out))
+				} else if len(obj) != 2 || obj["error"] != "unknown flag --x" || obj["hint"] != "mash "+name+" --help" {
+					p = append(p, fmt.Sprintf("stdout: want {error:%q, hint:%q}, got %q", "unknown flag --x", "mash "+name+" --help", r.out))
 				}
 				if r.errs != "" {
 					p = append(p, fmt.Sprintf("stderr: want nothing with --json, got %q", r.errs))

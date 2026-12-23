@@ -22,6 +22,9 @@ var addrCases = []addrCase{
 	{"plain ws, no port", "ws://ws.example.com", "error: ws://ws.example.com is not encrypted", "hint: use wss://ws.example.com:4222"},
 	{"plain nats, no port", "nats://nats.example.com", "error: nats://nats.example.com is not encrypted", "hint: use tls://nats.example.com:4222"},
 	{"plain nats, password", "nats://alice:s3cret@127.0.0.1:4222", "error: nats://***@127.0.0.1:4222 is not encrypted", "hint: use tls://127.0.0.1:4222"},
+	{"a key as the host", "SUAFAKESEEDAAAAAAAAAAAAAAAA", "error: (value not shown) is not a server address", "hint: use tls://host:4222"},
+	{"plain nats, a key as the host", "nats://SUAFAKESEEDAAAAAAAAAAAAAAAA:4222", "error: (value not shown) is not encrypted", "hint: use tls://host:4222"},
+	{"plain ws, a key as the host", "ws://SUAFAKESEEDAAAAAAAAAAAAAAAA", "error: (value not shown) is not encrypted", "hint: use wss://host:4222"},
 	{"list names the bad one", "tls://a.example.com:4222,notaurl", "error: notaurl is not a server address", "hint: use tls://host:4222"},
 	{"list names the plain one", "tls://a.example.com:4222,nats://b.example.com:4222", "error: nats://b.example.com:4222 is not encrypted", "hint: use tls://b.example.com:4222"},
 }
@@ -41,7 +44,7 @@ func noOverrideWords(t *testing.T, label, all string) {
 			t.Errorf("%s: carries %q:\n%s", label, bad, all)
 		}
 	}
-	if strings.Contains(all, "s3cret") {
+	if strings.Contains(all, "s3cret") || strings.Contains(all, "FAKESEED") {
 		t.Errorf("%s: carries the password:\n%s", label, all)
 	}
 }
@@ -57,7 +60,7 @@ func changesSomething(args []string) bool {
 		return false
 	}
 	switch args[0] + " " + args[1] {
-	case "endpoint create", "endpoint reissue", "endpoint delete", "endpoint set", "endpoint unset", "endpoint suspend", "endpoint resume", "limits apply":
+	case "endpoint create", "endpoint reissue", "endpoint renew", "endpoint delete", "endpoint set", "endpoint unset", "endpoint suspend", "endpoint resume", "limits apply":
 		return true
 	}
 	return false
@@ -69,7 +72,7 @@ func TestServerAddressSaysWhatIsWrong(t *testing.T) {
 	for _, tc := range addrCases {
 		t.Run(tc.name, func(t *testing.T) {
 			e := addrEnv(t, tc.server)
-			for _, args := range [][]string{{"status"}, {"endpoint", "list"}, {"endpoint", "show", "alice.dev.x"}, {"endpoint", "create", "alice.dev.bob"}, {"endpoint", "reissue", "alice.dev.x"}, {"limits", "apply"}, {"limits", "apply", "--dry-run"}, {"endpoint", "delete", "alice.dev.x", "--yes"}, {"endpoint", "delete", "alice.dev.x", "--dry-run"}, {"endpoint", "set", "alice.dev.x", "role=writer"}, {"endpoint", "set", "alice.dev.x", "role=writer", "--dry-run"}, {"endpoint", "unset", "alice.dev.x", "role"}, {"endpoint", "suspend", "alice.dev.x"}, {"endpoint", "resume", "alice.dev.x"}} {
+			for _, args := range [][]string{{"status"}, {"endpoint", "list"}, {"endpoint", "show", "alice.dev.x"}, {"endpoint", "create", "alice.dev.bob"}, {"endpoint", "reissue", "alice.dev.x"}, {"endpoint", "renew", "alice.dev.x"}, {"endpoint", "create", "alice.dev.bob", "--dry-run"}, {"endpoint", "reissue", "alice.dev.x", "--dry-run"}, {"endpoint", "renew", "alice.dev.x", "--dry-run"}, {"limits", "apply"}, {"limits", "apply", "--dry-run"}, {"endpoint", "delete", "alice.dev.x", "--yes"}, {"endpoint", "delete", "alice.dev.x", "--dry-run"}, {"endpoint", "set", "alice.dev.x", "role=writer"}, {"endpoint", "set", "alice.dev.x", "role=writer", "--dry-run"}, {"endpoint", "unset", "alice.dev.x", "role"}, {"endpoint", "suspend", "alice.dev.x"}, {"endpoint", "resume", "alice.dev.x"}} {
 				out, errb, code := e.run(args...)
 				want := tc.errLine
 				if changesSomething(args) {
@@ -152,4 +155,54 @@ func TestServerAddressInit(t *testing.T) {
 	a.env["MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION"] = ""
 	a.refuses(1, []string{"error: notaurl is not a server address; nothing was changed", "hint: use tls://host:4222"}, map[string]any{"servers": []string{"notaurl"}})
 	a.refuses(1, []string{"error: nats://192.0.2.1:4222 is not encrypted; nothing was changed", "hint: use tls://192.0.2.1:4222"}, map[string]any{"servers": []string{"nats://192.0.2.1:4222"}})
+}
+
+// With --dry-run init changes nothing in any case, so the note is not added.
+func TestServerAddressInitDryRun(t *testing.T) {
+	a := newIniter(t, newApplyEnv(t))
+	a.env["MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION"] = ""
+	a.vals["servers"] = []string{"notaurl"}
+	_, errb, code := a.init("--dry-run")
+	if code != 1 || errb != "error: notaurl is not a server address\nhint: use tls://host:4222\n" {
+		t.Errorf("exit %d\n%s", code, errb)
+	}
+}
+
+// A password that is not percent-encoded and holds a comma cuts the list inside the password: no verb names a piece.
+func TestServerAddressNeverNamesAPieceOfAPassword(t *testing.T) {
+	for _, server := range []string{
+		"nats://alice:FAKE,PW@h.example.com:4222",
+		"tls://alice:FAKE,PW@h.example.com:4222",
+		"tls://alice:FAKE,nats://PW@h.example.com:4222",
+		"tls://alice:FAKE,PIECE:x,PW@h.example.com:4222",
+		"tls://alice:FAKE,foo://PIECE,PW@h.example.com:4222",
+	} {
+		e := addrEnv(t, server)
+		for _, args := range [][]string{{"status"}, {"doctor"}, {"endpoint", "list"}, {"endpoint", "show", "alice.dev.x"}, {"endpoint", "create", "alice.dev.bob"}, {"endpoint", "reissue", "alice.dev.x"}, {"endpoint", "renew", "alice.dev.x"}, {"endpoint", "delete", "alice.dev.x", "--yes"}, {"endpoint", "set", "alice.dev.x", "role=writer"}, {"endpoint", "suspend", "alice.dev.x"}, {"limits", "apply"}} {
+			for _, js := range []bool{false, true} {
+				if js {
+					args = append(args, "--json")
+				}
+				out, errb, code := e.run(args...)
+				all := out + errb
+				if code != 1 || strings.Contains(all, "FAKE") || strings.Contains(all, "PIECE") || strings.Contains(all, "PW") {
+					t.Errorf("%s %v: exit %d\n%s", server, args, code, all)
+				}
+				if !strings.Contains(unfold(all), "percent-encode a password") {
+					t.Errorf("%s %v: does not say what to do\n%s", server, args, all)
+				}
+			}
+		}
+	}
+}
+
+// doctor judges every server of the list, not only those before the first good one.
+func TestDoctorRefusesALaterUnsupportedScheme(t *testing.T) {
+	e := addrEnv(t, "")
+	e.env["MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION"] = "1"
+	e.env["MASH_SERVER"] = e.srv.ClientURL() + ",foo://h.example.com:4222"
+	out, errb, code := e.run("doctor")
+	if code != 1 || !strings.Contains(unfold(out), `server     FAIL  unsupported scheme "foo" for "h.example.com"`) {
+		t.Errorf("exit %d\n%s\n%s", code, out, errb)
+	}
 }

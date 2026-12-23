@@ -543,23 +543,28 @@ func TestForeignListsAnotherToolsScopedKey(t *testing.T) {
 	}
 }
 
-// Issuer.SignedFrom is the jti of the record Sign built from, and AppliedNow reads the same record again.
-func TestIssuerSignedFromIsTheBaseJTI(t *testing.T) {
+// Issuer.SignedFrom is the signed token of the record Sign built from, and AppliedNow reads the same record again. A
+// record signed in the same second has the same claims ID and is still another record (apply's compare before a push).
+func TestIssuerSignedFromIsTheBaseToken(t *testing.T) {
 	w := newSignerWorld(t)
-	tok := tokOf(t, w, false)
+	base := decode(t, tokOf(t, w, false))
+	moved := decode(t, tokOf(t, w, false))
+	u, _ := nkeys.CreateUser()
+	moved.Revoke(pubOf(u))
+	tok, other := sameID(t, base, moved, w.keys.op)
 	w.iss.Resolver = oneJWT{tok}
-	base, err := jwt.DecodeAccountClaims(tok)
-	if err != nil {
-		t.Fatal(err)
-	}
 	if _, err := w.iss.Sign(listset.Record{Generation: 1}, w.compiled); err != nil {
 		t.Fatal(err)
 	}
-	if got := w.iss.SignedFrom(); got == "" || got != base.ID {
-		t.Fatalf("SignedFrom = %q, want %q", got, base.ID)
+	if got := w.iss.SignedFrom(); got != tok {
+		t.Fatalf("SignedFrom = %q, want the token", got)
 	}
 	now, err := w.iss.AppliedNow(context.Background())
-	if err != nil || now != base.ID {
+	if err != nil || now != tok {
 		t.Fatalf("AppliedNow = %q, %v", now, err)
+	}
+	w.iss.Resolver = oneJWT{other}
+	if now, err = w.iss.AppliedNow(context.Background()); err != nil || now == w.iss.SignedFrom() {
+		t.Fatalf("a record with the same ID and another revocation reads as unmoved (err %v)", err)
 	}
 }

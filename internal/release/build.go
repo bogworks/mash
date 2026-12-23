@@ -16,7 +16,7 @@ import (
 )
 
 // Toolchain is the Go toolchain every release is built with; go.mod's go directive and the workflows pin the same value.
-const Toolchain = "go1.27.4"
+const Toolchain = "go1.27.5"
 
 // keepGo are the Go variables that locate caches and modules; they cannot change what the compiler emits.
 var keepGo = map[string]bool{
@@ -40,7 +40,7 @@ func buildEnv(base []string, goos, goarch string) []string {
 		}
 		out = append(out, kv)
 	}
-	out = append(out, "GOTOOLCHAIN="+Toolchain, "GOENV=off", "GOWORK=off", "GOFLAGS=", "CGO_ENABLED=0")
+	out = append(out, "GOTOOLCHAIN="+buildToolchain, "GOENV=off", "GOWORK=off", "GOFLAGS=", "CGO_ENABLED=0")
 	if goos != "" {
 		out = append(out, "GOOS="+goos)
 	}

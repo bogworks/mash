@@ -2,6 +2,7 @@ package policyserve
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -53,17 +54,21 @@ type Issuer struct {
 	// Now gives the time; nil means time.Now.
 	Now func() time.Time
 
-	mu    sync.Mutex
-	last  int64  // the issue time of the JWT this Issuer made last
-	from  string // the jti of the applied record Sign built from last
-	mixed bool   // the last base read took the partial-apply exception
+	mu      sync.Mutex
+	last    int64              // the issue time of the JWT this Issuer made last
+	from    string             // the token of the applied record Sign built from last
+	base    *jwt.AccountClaims // a copy of the applied record AddEndpoint built from last, to name a change (Changes)
+	mixed   bool               // the last base read took the partial-apply exception
+	baseTok string             // the raw token of the base the last current returned
 }
 
 var (
-	_ policyapply.Signer     = (*Issuer)(nil)
-	_ policyapply.Revoker    = (*Issuer)(nil)
-	_ policyapply.BaseReader = (*Issuer)(nil)
-	_ policyapply.MixedBase  = (*Issuer)(nil)
+	_ policyapply.Signer        = (*Issuer)(nil)
+	_ policyapply.Revoker       = (*Issuer)(nil)
+	_ policyapply.BaseReader    = (*Issuer)(nil)
+	_ policyapply.MixedBase     = (*Issuer)(nil)
+	_ policyapply.EndpointAdder = (*Issuer)(nil)
+	_ policyapply.ChangeNamer   = (*Issuer)(nil)
 )
 
 func (s *Issuer) now() time.Time {
@@ -232,7 +237,7 @@ func (s *Issuer) Sign(rec listset.Record, c *listset.Compiled) (string, error) {
 		return "", fmt.Errorf("read the account JWT: %w", err)
 	}
 	s.mu.Lock()
-	s.from = base.ID
+	s.from = s.baseTok
 	s.mu.Unlock()
 	_, mine, _, _, err := s.splitKeys(base)
 	if err != nil {
@@ -264,6 +269,95 @@ func (s *Issuer) Sign(rec listset.Record, c *listset.Compiled) (string, error) {
 		return "", err
 	}
 	return s.encode(base)
+}
+
+// AddEndpoint builds the account JWT of an endpoint create: the account record the servers agree on (current), with
+// one scoped signing key added for ep (the endpoint's key from the key store, role = ep.Sender, its template). Every
+// other key and claim is carried unchanged: plain keys, another tool's scoped keys, this and other owners' endpoint
+// keys and the revocations. It never rebuilds another endpoint's key. It sets the applied record SignedFrom reports.
+//
+// done is true, and tok is the account JWT the servers agree on (it carries the key), when that record already
+// carries this exact key with this template: a rerun after a write that was proved, or one that every server now
+// agrees on. Nothing is signed and no second key is made. The
+// key store must already hold the endpoint's key. A key of the same role under another public key, or this key under
+// another template, is an error. It implements policyapply.EndpointAdder.
+func (s *Issuer) AddEndpoint(ctx context.Context, ep listset.EndpointTemplate) (tok string, done bool, err error) {
+	if s.Owner == "" || !strings.HasPrefix(ep.Sender, s.Owner+".") {
+		return "", false, fmt.Errorf("endpoint %q is not an endpoint of owner %q", ep.Sender, s.Owner)
+	}
+	base, err := s.current(ctx)
+	if err != nil {
+		return "", false, fmt.Errorf("read the account JWT: %w", err)
+	}
+	snap, err := cloneClaims(base)
+	if err != nil {
+		return "", false, err
+	}
+	s.mu.Lock()
+	s.from, s.base = s.baseTok, snap
+	agreed := s.baseTok
+	s.mu.Unlock()
+	kp, err := s.Keys.EndpointKey(ep.Sender, false)
+	if err != nil {
+		return "", false, fmt.Errorf("endpoint %s: %w", ep.Sender, err)
+	}
+	pub, err := kp.PublicKey()
+	kp.Wipe()
+	if err != nil {
+		return "", false, fmt.Errorf("endpoint %s: %w", ep.Sender, err)
+	}
+	sc := jwt.NewUserScope()
+	sc.Key = pub
+	sc.Role = ep.Sender
+	sc.Template.Permissions = ep.Permissions
+	for _, k := range base.SigningKeys.Keys() {
+		have, _ := base.SigningKeys.GetScope(k)
+		us, ok := have.(*jwt.UserScope)
+		switch {
+		case k == pub && ok && policyapply.ScopeKey(us) == policyapply.ScopeKey(sc):
+			if s.Mixed() {
+				return "", false, errors.New("the servers hold different records: the key is not proved on every server, so nothing is written")
+			}
+			return agreed, true, nil
+		case k == pub:
+			return "", false, fmt.Errorf("the account already carries the key of endpoint %s with another template", ep.Sender)
+		}
+	}
+	base.SigningKeys.AddScopedSigner(sc)
+	if err := s.waitAfter(ctx, base.IssuedAt); err != nil {
+		return "", false, err
+	}
+	tok, err = s.encode(base)
+	return tok, false, err
+}
+
+// cloneClaims copies ac through its JSON form.
+func cloneClaims(ac *jwt.AccountClaims) (*jwt.AccountClaims, error) {
+	b, err := json.Marshal(ac)
+	if err != nil {
+		return nil, fmt.Errorf("copy the account record: %w", err)
+	}
+	out := &jwt.AccountClaims{}
+	if err := json.Unmarshal(b, out); err != nil {
+		return nil, fmt.Errorf("copy the account record: %w", err)
+	}
+	return out, nil
+}
+
+// Changes names the parts of the account record that differ between the one AddEndpoint built from and the one the
+// servers apply now (apply.ChangedParts), nil when they are the same record. It implements policyapply.ChangeNamer.
+func (s *Issuer) Changes(ctx context.Context) ([]string, error) {
+	s.mu.Lock()
+	old := s.base
+	s.mu.Unlock()
+	if old == nil {
+		return nil, errors.New("no account record was read")
+	}
+	now, err := s.current(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return apply.ChangedParts(old, now), nil
 }
 
 // Revoke adds the user keys to the revocation list of the account JWT the servers hold, signs it with the operator
@@ -331,7 +425,7 @@ func (g EndpointSigner) SignUser(sender string, uc *jwt.UserClaims) (string, err
 	return uc.Encode(kp)
 }
 
-// SignedFrom is the jti of the applied record the last Sign built from. It implements policyapply.BaseReader.
+// SignedFrom is the token of the applied record the last Sign built from. It implements policyapply.BaseReader.
 func (s *Issuer) SignedFrom() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -339,11 +433,12 @@ func (s *Issuer) SignedFrom() string {
 }
 
 // AppliedNow reads the applied record the servers report now, by the rule of the base of a write (current), and
-// returns its jti. It implements policyapply.BaseReader.
+// returns its token. It implements policyapply.BaseReader.
 func (s *Issuer) AppliedNow(ctx context.Context) (string, error) {
-	c, err := s.current(ctx)
-	if err != nil {
+	if _, err := s.current(ctx); err != nil {
 		return "", err
 	}
-	return c.ID, nil
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.baseTok, nil
 }

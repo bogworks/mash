@@ -8,17 +8,24 @@
 package natsauth
 
 import (
+	"context"
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"os"
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
+
+	"github.com/bogworks/mash/internal/echo"
 )
 
 // ErrNotJWTCreds marks a creds file that does not hold a user JWT and its seed.
@@ -29,7 +36,7 @@ var ErrNotJWTCreds = errors.New("not operator-mode JWT credentials")
 func CredsError(path string, cause error) error {
 	what := "the creds file"
 	if path != "" {
-		what = path
+		what = echo.Path(path)
 	}
 	return fmt.Errorf("mash: %s is not operator-mode JWT credentials (a .creds file with a user JWT and its seed, from `nsc` or Synadia Cloud); token, user/password and plain-nkey servers are not supported: %w: %w", what, ErrNotJWTCreds, cause)
 }
@@ -121,6 +128,18 @@ func TLSOptions(ca, cert, key string) []nats.Option {
 	return opts
 }
 
+// CheckTLSFiles loads the files TLSOptions names, as the client would, and returns why it cannot. The error is about a
+// local file: it holds no part of a server address.
+func CheckTLSFiles(ca, cert, key string) error {
+	var o nats.Options
+	for _, opt := range TLSOptions(ca, cert, key) {
+		if err := opt(&o); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // TLSHint appends the setting to change to a connect error that is a TLS failure: a server certificate the client
 // does not trust points at "ca" (MASH_CA), a certificate that does not list the server's name at the server setting, a server that refuses the client's certificate (or wants one) at tls_cert and tls_key.
 // Any other error is returned unchanged.
@@ -132,15 +151,173 @@ func TLSHint(err error) error {
 	var host x509.HostnameError
 	msg := err.Error()
 	switch {
-	case errors.As(err, &host), strings.Contains(msg, "x509: certificate is valid for"), strings.Contains(msg, "x509: certificate is not valid for any names"):
-		// the CA is trusted; the name in the server setting is not one the certificate lists, so "ca" would not help
+	case errors.As(err, &host), strings.Contains(msg, "x509: certificate is valid for"), strings.Contains(msg, "x509: certificate is not valid for any names"),
+		strings.Contains(msg, "x509: cannot validate certificate for"):
+		// Go checks the name before the chain, so the CA may be trusted or not: the advice is conditional on this being the server expected
+		if h, covered, ok := certName(err); ok {
+			return &CertNameError{Host: h, Covered: covered, Err: err, noIPs: len(covered) == 0 && !errors.As(err, &host) && strings.Contains(msg, "any IP SANs")}
+		}
 		return fmt.Errorf("%w (the name or address in the server setting must be one the server's certificate lists: use that name, or give the server a certificate that lists this one)", err)
-	case errors.As(err, &unknown), strings.Contains(msg, "unknown authority"):
+	case errors.As(err, &unknown), strings.Contains(msg, "unknown authority"),
+		// On macOS Go verifies through the platform, which returns an untyped error, not UnknownAuthorityError:
+		// crypto/x509/root_darwin.go wraps the OS text as fmt.Errorf("x509: %s", err), and the OS says
+		// `“127.0.0.1” certificate is not trusted` for a chain that ends in a CA it does not trust.
+		strings.Contains(msg, "x509:") && strings.Contains(msg, "certificate is not trusted"):
 		return fmt.Errorf("%w (the server's certificate is not trusted: set \"ca\" or MASH_CA to the PEM file of the CA that signed it)", err)
 	case strings.Contains(msg, "remote error: tls:"), strings.Contains(msg, "closed by remote after TLS handshake"):
 		return fmt.Errorf("%w (the server refused the client certificate or requires one: set tls_cert and tls_key, or MASH_TLS_CERT and MASH_TLS_KEY, to a certificate the server's CA signed)", err)
 	}
 	return err
+}
+
+// ServerSilentError is a server that did not answer: nothing listened, or nothing replied in time. URL is the address
+// as it may be shown (password masked by the caller). Its text is the one sentence every mashctl verb says.
+type ServerSilentError struct {
+	URL string
+	Err error // what the connection reported; never shown
+}
+
+// With several servers (a comma-separated list) none of them answered, and the sentence says so.
+func (e *ServerSilentError) Error() string {
+	if strings.Contains(e.URL, ",") {
+		return "no server in " + e.URL + " answered"
+	}
+	return "the server at " + e.URL + " did not answer"
+}
+func (e *ServerSilentError) Unwrap() error { return e.Err }
+
+// ServerRefusedError is a server that answered and refused the admin credentials.
+type ServerRefusedError struct {
+	Err error // what the connection reported; never shown
+}
+
+func (e *ServerRefusedError) Error() string { return "the server refused the admin credentials" }
+func (e *ServerRefusedError) Unwrap() error { return e.Err }
+
+// Refused reports whether err is a server's refusal of the credentials.
+func Refused(err error) bool {
+	return err != nil && (errors.Is(err, nats.ErrAuthorization) || errors.Is(err, nats.ErrAuthExpired) ||
+		strings.Contains(strings.ToLower(err.Error()), "authorization violation"))
+}
+
+// RefusedServer is a *ServerRefusedError when err is a refusal of the credentials, else nil.
+func RefusedServer(err error) error {
+	if Refused(err) {
+		return &ServerRefusedError{Err: err}
+	}
+	return nil
+}
+
+// Unreachable reports whether err is a server that did not answer, as opposed to one that answered and refused. A
+// certificate problem is not: TLSHint words it. A listener that accepted and closed at once (end of file) is silent.
+func Unreachable(err error) bool {
+	if err == nil || TLSHint(err).Error() != err.Error() {
+		return false
+	}
+	var ne net.Error
+	return errors.Is(err, nats.ErrNoServers) || errors.Is(err, nats.ErrTimeout) || errors.Is(err, nats.ErrConnectionClosed) ||
+		errors.Is(err, nats.ErrDisconnected) || (errors.As(err, &ne) && ne.Timeout()) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, os.ErrDeadlineExceeded) || strings.Contains(err.Error(), "i/o timeout") ||
+		strings.Contains(err.Error(), "connection refused") || strings.Contains(err.Error(), "no such host") ||
+		strings.Contains(err.Error(), "no servers available")
+}
+
+// SilentServer is a *ServerSilentError for url when err is a server that did not answer, else nil. url is shown, so
+// the caller passes it password-masked.
+func SilentServer(err error, url string) error {
+	if Unreachable(err) {
+		return &ServerSilentError{URL: url, Err: err}
+	}
+	return nil
+}
+
+// CertNameError is a connect failure because the server's certificate does not cover the name the client dialed (the
+// CA may or may not be trusted: Go checks the name first). Its text is one short sentence that says what the certificate covers and what to do; Err, the
+// error from the TLS library, stays reachable with errors.Unwrap.
+type CertNameError struct {
+	Host    string   // the name or address the client dialed
+	Covered []string // the names and addresses the certificate lists; none when it lists none or the error did not say
+	Err     error
+	noIPs   bool // the certificate has no IP address at all (Go's third text says no more)
+}
+
+func (e *CertNameError) Unwrap() error { return e.Err }
+
+func (e *CertNameError) Error() string {
+	var has string
+	switch {
+	case len(e.Covered) == 0 && e.noIPs:
+		has = "it lists no IP addresses"
+	case len(e.Covered) == 0:
+		has = "it lists no names"
+	default:
+		list := make([]string, len(e.Covered))
+		for i, c := range e.Covered {
+			list[i] = printable(c) // a server chose these names: no control character reaches a terminal
+		}
+		more := ""
+		if len(list) > 4 {
+			more, list = fmt.Sprintf(", and %d more", len(list)-4), list[:4]
+		}
+		has = "it covers " + strings.Join(list, ", ") + more
+	}
+	host := echo.Path(e.Host) // %q below escapes it
+	return fmt.Sprintf("the server's certificate does not cover %q (%s): if this is the server you expect, dial a name it covers, or reissue the certificate to include %q", host, has, host)
+}
+
+// printable is s with every control character and invalid byte shown as a visible escape (\x1b, \u0085).
+func printable(s string) string {
+	var b strings.Builder
+	for i, r := range s {
+		switch {
+		case r == utf8.RuneError && !utf8.ValidString(s[i:i+1]):
+			fmt.Fprintf(&b, "\\x%02x", s[i])
+		case unicode.IsControl(r):
+			fmt.Fprintf(&b, "\\u%04x", r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// certName finds the dialed name and the names the certificate lists in a name-mismatch error: from the
+// x509.HostnameError when there is one, else from the text of Go's three messages. ok is false when the error is none
+// of them or names no host.
+func certName(err error) (host string, covered []string, ok bool) {
+	var he x509.HostnameError
+	if errors.As(err, &he) && he.Host != "" && he.Certificate != nil {
+		covered = append(covered, he.Certificate.DNSNames...)
+		for _, ip := range he.Certificate.IPAddresses {
+			covered = append(covered, ip.String())
+		}
+		return he.Host, covered, true
+	}
+	msg := err.Error()
+	word := func(s string) string { // the name is the first word, up to a space or a closing parenthesis
+		if i := strings.IndexAny(s, " )"); i >= 0 {
+			s = s[:i]
+		}
+		return s
+	}
+	if _, rest, found := strings.Cut(msg, "x509: certificate is valid for "); found {
+		list, tail, found := strings.Cut(rest, ", not ")
+		if h := word(tail); found && h != "" {
+			return h, strings.Split(list, ", "), true
+		}
+	}
+	if _, rest, found := strings.Cut(msg, "x509: certificate is not valid for any names, but wanted to match "); found {
+		if h := word(rest); h != "" {
+			return h, nil, true
+		}
+	}
+	if _, rest, found := strings.Cut(msg, "x509: cannot validate certificate for "); found {
+		if h := word(rest); h != "" && strings.Contains(rest, "doesn't contain any IP SANs") {
+			return h, nil, true
+		}
+	}
+	return "", nil, false
 }
 
 const noServersHint = "(check MASH_SERVER and that at least one listed server is up)"
@@ -157,22 +334,13 @@ func NoServersHint(err error) error {
 	return err
 }
 
-// maskEntry hides the userinfo of one server entry, as config.RedactURL does (natsauth cannot import config): anything
-// before the last "@" of the authority is replaced by "***".
-func maskEntry(entry string) string {
-	e := strings.TrimSpace(entry)
-	prefix, rest := "", e
-	if i := strings.Index(e, "://"); i >= 0 {
-		prefix, rest = e[:i+3], e[i+3:]
+// quoteScheme is the scheme of entry as a message names it. The echo rule reads it as typed: entryHost lowers it,
+// and a key's shape is in its capitals.
+func quoteScheme(entry, scheme string) string {
+	if typed, _, ok := strings.Cut(strings.TrimSpace(entry), "://"); ok && !echo.OK(typed) {
+		return echo.Hidden
 	}
-	end := len(rest)
-	if j := strings.IndexAny(rest, "/?#"); j >= 0 {
-		end = j
-	}
-	if at := strings.LastIndex(rest[:end], "@"); at >= 0 {
-		return prefix + "***@" + rest[at+1:]
-	}
-	return e
+	return strconv.Quote(scheme)
 }
 
 // plainHint is the tail of every refusal of a plain connection: the setting that allows it and the fix.
@@ -181,11 +349,11 @@ const plainHint = "set MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION=1 to allow plain te
 // plainRefusal is the error for a plain scheme (every one but tls and wss) to host, with no override. It names the
 // scheme and the host, never userinfo. Its words are those of mash; mashctl renders NotEncryptedError in its own.
 func plainRefusal(scheme, host, entry string) *NotEncryptedError {
-	return &NotEncryptedError{Address: maskEntry(entry), Scheme: scheme, msg: fmt.Sprintf("mash: refusing a plain %s:// connection to %q: every mash connection requires TLS, to any host (loopback included); %s", scheme, host, plainHint)}
+	return &NotEncryptedError{Address: ShownURL(strings.TrimSpace(entry)), Scheme: scheme, msg: fmt.Sprintf("mash: refusing a plain %s:// connection to %q: every mash connection requires TLS, to any host (loopback included); %s", scheme, echo.Path(host), plainHint)}
 }
 
 // NotEncryptedError is RequireTLS's refusal of a plain entry (nats:// or ws://) when the override is not set. Address
-// is the entry as it was given, with the password masked. It is a configuration error: a command that reports it
+// is the entry as ShownURL names it (the password masked, a key not shown). It is a configuration error: a command that reports it
 // exits 1 like any failure, found with errors.As, never by matching its text. Error() is mash's sentence.
 type NotEncryptedError struct {
 	Address string
@@ -196,8 +364,8 @@ type NotEncryptedError struct {
 func (e *NotEncryptedError) Error() string { return e.msg }
 
 // BadServerError is RequireTLS's refusal of an entry that is not a server address: it has no scheme (and no override
-// is set), no host, a port that is not a number, or text that cannot be an address. Address is the entry as it was
-// given, with the password masked. Error() is mash's sentence.
+// is set), no host, a port that is not a number, or text that cannot be an address. Address is the entry as ShownURL
+// names it. Error() is mash's sentence.
 type BadServerError struct {
 	Address string
 	msg     string
@@ -206,9 +374,15 @@ type BadServerError struct {
 func (e *BadServerError) Error() string { return e.msg }
 
 func badServer(entry, host string) error {
-	addr := maskEntry(entry)
-	return &BadServerError{Address: addr, msg: fmt.Sprintf("mash: %q is not a server address (host %q): use tls://host:4222", addr, host)}
+	addr := ShownURL(strings.TrimSpace(entry))
+	return &BadServerError{Address: addr, msg: fmt.Sprintf("mash: %q is not a server address (host %q): use tls://host:4222", addr, echo.Path(host))}
 }
+
+// PlainRefusalError is RequireTLS's refusal of a plain entry when MalformedUserinfo(url): it names no server, because
+// the entry may be a piece of a password. mash and mashctl both say its sentence.
+type PlainRefusalError struct{ msg string }
+
+func (e *PlainRefusalError) Error() string { return e.msg }
 
 // entryHost reads one server entry (the scheme is optional): its lower-case scheme, whether it had one, its host and
 // its port ("" when there is none), and whether the rest is an address at all: a host that is not empty and has no
@@ -255,8 +429,11 @@ func entryHost(entry string) (scheme string, hasScheme bool, host, port string, 
 }
 
 // HostPort is the host:port of a server address, for the hint that says what to write: the port is 4222 when the
-// address has none, and an IPv6 host is in brackets.
+// address has none, and an IPv6 host is in brackets. For an address that is not shown it is the example host:4222.
 func HostPort(address string) string {
+	if address == echo.Hidden {
+		return "host:4222"
+	}
 	_, _, host, port, _ := entryHost(address)
 	if port == "" {
 		port = "4222"
@@ -271,7 +448,8 @@ func HostPort(address string) string {
 // comma-separated server list) before anything is connected. Every entry must be tls:// or wss://, to any host
 // (loopback included). An entry whose scheme is not nats, tls, ws or wss is refused as unsupported in every case (the
 // client would dial it as plain TCP). A plain entry (nats://, ws://, or no scheme) is refused unless skipEncryption
-// (MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION=1) is set. The errors name the scheme and the host, never the URL's userinfo.
+// (MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION=1) is set. The errors name the scheme and the host, never the URL's userinfo;
+// when MalformedUserinfo(url) (a list with users is one) they name no server. Pass the whole list, never one entry.
 //
 // With skipEncryption set, a plain entry is allowed to any host: no TLS is forced (a list may mix plain and TLS
 // entries, and each works as its scheme says), and plain says an entry was plain. Nothing is printed here: every
@@ -290,6 +468,7 @@ func RequireTLSAsMash(url string, skipEncryption bool) (opts []nats.Option, plai
 
 func requireTLS(url string, skipEncryption, strict bool) (opts []nats.Option, plain bool, err error) {
 	var secure bool
+	bad := MalformedUserinfo(url) // an entry may be a piece of a password: name no server
 	for _, e := range strings.Split(url, ",") {
 		if strings.TrimSpace(e) == "" {
 			continue
@@ -297,7 +476,7 @@ func requireTLS(url string, skipEncryption, strict bool) (opts []nats.Option, pl
 		scheme, hasScheme, host, _, ok := entryHost(e)
 		switch scheme {
 		case "tls", "wss", "nats", "ws":
-			if !ok && strict {
+			if !ok && strict && !bad { // a bad list is refused below, or its connection fails, with no part of it named
 				return nil, false, badServer(e, host)
 			}
 		}
@@ -306,6 +485,9 @@ func requireTLS(url string, skipEncryption, strict bool) (opts []nats.Option, pl
 			secure = true
 		case "nats", "ws":
 			if !skipEncryption {
+				if bad {
+					return nil, false, &PlainRefusalError{msg: "mash: refusing a plain connection: every mash connection requires TLS (the server is not named: the address holds a user or password); percent-encode a password; " + plainHint}
+				}
 				refusal := plainRefusal(scheme, host, e)
 				if !hasScheme { // no scheme: not a server address (mash keeps the sentence it had)
 					return nil, false, &BadServerError{Address: refusal.Address, msg: refusal.msg}
@@ -314,7 +496,10 @@ func requireTLS(url string, skipEncryption, strict bool) (opts []nats.Option, pl
 			}
 			plain = true
 		default:
-			return nil, false, fmt.Errorf("mash: unsupported scheme %q for %q (use tls://, or wss://): the client would dial it as plain text; the fix is to use a tls:// URL with the server's certificate (MASH_CA or \"ca\" for a private CA)", scheme, host)
+			if bad {
+				return nil, false, errors.New("mash: unsupported scheme in the server address (use tls://, or wss://, and percent-encode a password); the server is not named: the address holds a user or password; the fix is to use a tls:// URL with the server's certificate (MASH_CA or \"ca\" for a private CA)")
+			}
+			return nil, false, fmt.Errorf("mash: unsupported scheme %s for %q (use tls://, or wss://): the client would dial it as plain text; the fix is to use a tls:// URL with the server's certificate (MASH_CA or \"ca\" for a private CA)", quoteScheme(e, scheme), echo.Path(host))
 		}
 	}
 	opts = []nats.Option{nats.IgnoreDiscoveredServers()}

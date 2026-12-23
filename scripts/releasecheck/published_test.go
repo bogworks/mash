@@ -1,0 +1,156 @@
+package main
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/bogworks/mash/internal/release"
+)
+
+// declareRelease writes what a release's commit declares about itself, which re-verifying it once published reads.
+func declareRelease(t *testing.T, repo string, targets []release.Target) (build, checks string) {
+	t.Helper()
+	build = "package release\n\nconst Toolchain = \"" + release.Toolchain + "\"\n\nvar Programs = []string{\"mash\", \"mashctl\", \"mash-mail\"}\n"
+	checks = "package release\n\nvar Targets = []Target{"
+	for _, tg := range targets {
+		checks += "{\"" + tg.GOOS + "\", \"" + tg.GOARCH + "\"}, "
+	}
+	checks += "}\n"
+	write(t, repo, "internal/release/build.go", build)
+	write(t, repo, "internal/release/checks.go", checks)
+	return build, checks
+}
+
+// An X that declares another toolchain and asset set than this checkout (darwin amd64 too, as 0.6.4 does): its published
+// release is held to those, while the same assets as a draft, the candidate being made, are refused.
+// Not parallel: --assets on a published release swaps internal/release's package variables (release.AsReleased).
+func TestAssets_onlyAPublishedReleaseIsHeldToTheAssetSetOfX(t *testing.T) {
+	for _, draft := range []bool{false, true} {
+		f := newFixture(t)
+		build, checks := declareRelease(t, f.repo, append([]release.Target{{GOOS: "darwin", GOARCH: "amd64"}}, release.Targets...))
+		const theirs = "go1.20.1"
+		write(t, f.repo, "internal/release/build.go", strings.Replace(build, release.Toolchain, theirs, 1))
+		gitT(t, f.repo, "add", "internal/release")
+		gitT(t, f.repo, "commit", "-q", "-m", "four platforms")
+		gitT(t, f.repo, "push", "-q", "origin", "main")
+		f.x = gitT(t, f.repo, "rev-parse", "HEAD")
+		gitT(t, f.repo, "tag", "-f", "-s", "v0.1.0", "-m", "release", f.x)
+		gitT(t, f.repo, "push", "-q", "-f", "origin", "v0.1.0")
+		write(t, filepath.Dir(f.o.GH), "x", f.x)
+		f.o.X = f.x
+
+		restore, err := release.AsReleased([]byte(build), []byte(checks))
+		if err != nil {
+			t.Fatal(err)
+		}
+		setAssets(t, f, nil)
+		f.attachSig(t, mustSign(t, keyOfFixture(t, f), string(sumsOfFixture(t, f))), draft)
+		hashes := f.ourBuilds()
+		restore()
+		ours := len(release.Binaries())
+
+		// The assets were built above with the checkout's Go; the hook answers with those hashes and records which Go the
+		// gate asked for, so theirs is never downloaded.
+		asked := map[string]bool{}
+		f.o.build = func(_ context.Context, _, out, goos, goarch, _, _ string) (string, error) {
+			for _, kv := range release.BuildEnv(nil, goos, goarch) {
+				if v, ok := strings.CutPrefix(kv, "GOTOOLCHAIN="); ok {
+					asked[v] = true
+				}
+			}
+			return hashes[release.Binary{Program: filepath.Base(out), Target: release.Target{GOOS: goos, GOARCH: goarch}}], nil
+		}
+		want := theirs
+		if draft {
+			want = release.Toolchain
+		}
+
+		err = checkAssets(context.Background(), f.o)
+		if len(asked) != 1 || !asked[want] {
+			t.Errorf("draft=%v: built with %v, want only %s", draft, asked, want)
+		}
+		switch {
+		case !draft && err != nil:
+			t.Errorf("published: %v", err)
+		case draft && (exitCode(err) != 3 || !strings.Contains(err.Error(), "mash-darwin-amd64")):
+			t.Errorf("draft: want a refusal naming mash-darwin-amd64, got %v", err)
+		}
+		if len(release.Binaries()) != ours {
+			t.Error("the checkout's asset set was not restored")
+		}
+	}
+}
+
+// A published release whose commit declares nothing readable is not judged by this checkout's set instead.
+func TestAssets_aPublishedReleaseWithNoDeclarationsIsNotDecided(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	gitT(t, f.repo, "rm", "-q", "-r", "internal/release")
+	gitT(t, f.repo, "commit", "-q", "-m", "no declarations")
+	gitT(t, f.repo, "push", "-q", "origin", "main")
+	f.x = gitT(t, f.repo, "rev-parse", "HEAD")
+	gitT(t, f.repo, "tag", "-f", "-s", "v0.1.0", "-m", "release", f.x)
+	gitT(t, f.repo, "push", "-q", "-f", "origin", "v0.1.0")
+	write(t, filepath.Dir(f.o.GH), "x", f.x)
+	f.o.X = f.x
+	setAssets(t, f, nil)
+	f.editAssets(t, func(s string) string { return strings.Replace(s, `"isDraft":true`, `"isDraft":false`, 1) })
+	if err := checkAssets(context.Background(), f.o); exitCode(err) != 4 {
+		t.Errorf("want exit 4, got %d: %v", exitCode(err), err)
+	}
+}
+
+// The first read decides what to build with. If it fails or says nothing and the later read says published, x's
+// declarations were not used, so the gate does not decide.
+func TestAssets_aPublishedReleaseTheFirstReadMissedIsNotDecided(t *testing.T) {
+	t.Parallel()
+	for name, first := range map[string]string{"fails": "exit 1", "is malformed": "echo '{}'; exit 0"} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			setAssets(t, f, nil)
+			f.attachSig(t, mustSign(t, keyOfFixture(t, f), string(sumsOfFixture(t, f))), false)
+			dir := filepath.Dir(f.o.GH)
+			write(t, dir, "gh-first", "#!/bin/sh\ncase \"$*\" in *\"--json isDraft\") "+first+" ;; esac\nexec \""+f.o.GH+"\" \"$@\"\n")
+			f.o.GH = filepath.Join(dir, "gh-first")
+			if err := os.Chmod(f.o.GH, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			err := checkAssets(context.Background(), f.o)
+			if exitCode(err) != 4 || !strings.Contains(err.Error(), "run it again") {
+				t.Errorf("want exit 4, got %d: %v", exitCode(err), err)
+			}
+		})
+	}
+}
+
+// The later read must say whether the release is published: an absent or null isDraft is not "published".
+// Not parallel: --assets on a published release swaps internal/release's package variables (release.AsReleased).
+func TestAssets_aLaterReadThatDoesNotSayWhetherItIsPublishedIsNotDecided(t *testing.T) {
+	for name, field := range map[string]string{"absent": ``, "null": `,"isDraft":null`} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			setAssets(t, f, nil)
+			f.attachSig(t, mustSign(t, keyOfFixture(t, f), string(sumsOfFixture(t, f))), false)
+			f.editAssets(t, func(s string) string {
+				out := strings.Replace(s, `,"isDraft":false`, field, 1)
+				if out == s {
+					t.Fatalf("isDraft was not edited: %s", s)
+				}
+				return out
+			})
+			dir := filepath.Dir(f.o.GH)
+			write(t, dir, "gh-first", "#!/bin/sh\ncase \"$*\" in *\"--json isDraft\") echo '{\"isDraft\":false}'; exit 0 ;; esac\nexec \""+f.o.GH+"\" \"$@\"\n")
+			f.o.GH = filepath.Join(dir, "gh-first")
+			if err := os.Chmod(f.o.GH, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			err := checkAssets(context.Background(), f.o)
+			if exitCode(err) != 4 || !strings.Contains(err.Error(), "could not decide") || !strings.Contains(err.Error(), "isDraft is absent or null") {
+				t.Errorf("want exit 4, got %d: %v", exitCode(err), err)
+			}
+		})
+	}
+}
