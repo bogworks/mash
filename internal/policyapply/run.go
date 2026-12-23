@@ -489,6 +489,10 @@ type RunInput struct {
 	// post-push failure, and the Status is partial, not in force, with a CheckFence failure naming the step. The
 	// status write is not gated: the ledger lease fences it. nil means no hook.
 	BeforeWrite func(ctx context.Context, what string) error
+	// LockAccount, if set, takes the lock that the other writers of the account JWT hold (the key directory lock). It is
+	// called under the ledger lock, before the account is read; lock order is the ledger lock, then this one. The
+	// caller releases it, after its own last write of the account. An error stops the run with nothing pushed.
+	LockAccount func() error
 	// OnStatus, if set, receives the applying status before the push.
 	OnStatus func(Status)
 	// BeforeCommit, if set, runs after the gate reports applied (and so with no sender not connected) and before the generation is committed, still under
@@ -544,6 +548,11 @@ func run(ctx context.Context, in RunInput, acc *Accepted, adjust func(Status, er
 		return Status{}, err
 	}
 	defer unlock()
+	if in.LockAccount != nil {
+		if err := in.LockAccount(); err != nil {
+			return Status{}, err
+		}
+	}
 	st, err := runLocked(ctx, in, acc)
 	if adjust != nil {
 		st = adjust(st, err)

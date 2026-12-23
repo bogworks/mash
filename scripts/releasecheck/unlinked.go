@@ -23,7 +23,9 @@ import (
 // package is always allowed.
 
 // policyPrefix: every package whose path starts with it and is longer than it is refused (internal/policydoc,
-// internal/policyfoo, internal/policy/sub). internal/policy itself is allowed.
+// internal/policyfoo, internal/policy/sub). internal/policy itself is allowed. The refusal of the policy engine may be
+// lifted only when no open issue has the label policy-switch-on-blocker; the step asks no one, so that is for whoever
+// lifts it to check.
 const policyPrefix = "internal/policy"
 
 // policyNamedElsewhere lists the engine packages whose names do not start with internal/policy. A new engine package
@@ -116,7 +118,8 @@ func refusalReason(pkg string) string {
 	if matchesAny(pkg, sdkRefused) {
 		return "mash does not link the SDK caller and host packages"
 	}
-	return "the policy engine is not part of a release"
+	return "the policy engine is not part of a release; this refusal may be lifted\n" +
+		"only when no open issue has the label policy-switch-on-blocker"
 }
 
 func isPolicyPackage(rel string) bool {

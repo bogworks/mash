@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -37,9 +38,20 @@ func write(t *testing.T, dir, name, body string) {
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	syscall.ForkLock.RLock() // see writeExec: a fixture script is written here and made executable afterwards
+	defer syscall.ForkLock.RUnlock()
 	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// writeExec writes a file that is then executed. No process is forked while it is open for writing: a child that
+// another parallel test forks would hold the descriptor until its own exec, and running the file would fail with
+// "text file busy" (golang/go#22315).
+func writeExec(path string, body []byte) error {
+	syscall.ForkLock.RLock()
+	defer syscall.ForkLock.RUnlock()
+	return os.WriteFile(path, body, 0o755)
 }
 
 type fixture struct {
@@ -69,8 +81,10 @@ func newFixture(t *testing.T) *fixture {
 	repo, origin := filepath.Join(root, "repo"), filepath.Join(root, "origin.git")
 	gitT(t, root, "init", "-q", "--bare", origin)
 	gitT(t, root, "init", "-q", "-b", "main", repo)
-	fixtureKey(t, filepath.Join(root, "sums-key"), "sums-key")
-	sumsKey := readSumsKey(t, filepath.Join(root, "sums-key"))
+	if sharedSumsKeyErr != nil {
+		noKeygen(t, sharedSumsKeyErr, nil)
+	}
+	sumsKey := sharedSumsKey // TestMain set RELEASE_SIGNING_KEY to it: a t.Setenv here would bar t.Parallel
 	write(t, repo, signersPath, "release "+sumsKey.pub+"\n")
 	write(t, repo, "go.mod", "module github.com/bogworks/mash\n\ngo 1.27\n")
 	write(t, repo, "internal/endpoint/v.go", "package endpoint\n\nvar Version = \"0.0.0-dev\"\n")
@@ -139,7 +153,6 @@ esac
 	write(t, root, "jobs.json", `{"jobs":[{"name":"test (macos)","status":"completed","conclusion":"success"}]}`)
 	f.o = Options{Repo: repo, X: x, Version: fixtureVersion, GH: gh, GHRepo: "bogworks/mash", Remote: origin, Out: &bytes.Buffer{},
 		Signers: filepath.Join(root, "allowed_signers")}
-	t.Setenv("RELEASE_SIGNING_KEY", sumsKey.priv)
 	f.setCI(release.RequiredChecks...)
 	f.setReleases(map[string]bool{"v0.0.9": false}) // the tag several tests add below the candidate: published
 	f.o.candBinary = candidateBinary(goodMash)
@@ -180,7 +193,7 @@ const serveReply = `read l; echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVer
 func candidateBinary(body string) func(context.Context, string) (string, error) {
 	return func(_ context.Context, dir string) (string, error) {
 		p := filepath.Join(dir, "cand")
-		return p, os.WriteFile(p, []byte(body), 0o755)
+		return p, writeExec(p, []byte(body))
 	}
 }
 
@@ -364,6 +377,7 @@ func TestCheck_printsTheAcceptedRunForEachRequiredCheck(t *testing.T) {
 }
 
 func TestCheck_refusals(t *testing.T) {
+	t.Parallel()
 	cases := map[string]func(f *fixture){
 		"a commit that is not on main of the release repository": func(f *fixture) {
 			write(t, f.repo, "extra.txt", "x")
@@ -395,7 +409,7 @@ func TestCheck_refusals(t *testing.T) {
 				if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
 					return "", err
 				}
-				if err := os.WriteFile(out, []byte("#!/bin/sh\necho x\n"), 0o755); err != nil { // a real file, so the failure is the comparison
+				if err := writeExec(out, []byte("#!/bin/sh\necho x\n")); err != nil { // a real file, so the failure is the comparison
 					return "", err
 				}
 				return fmt.Sprintf("%064d", n), nil
@@ -427,6 +441,7 @@ func TestCheck_refusals(t *testing.T) {
 }
 
 func TestCheck_aPluginManifestAtAnotherVersionIsRefused(t *testing.T) {
+	t.Parallel()
 	for name, body := range map[string]string{
 		"stale version": "{\"version\": \"0.0.9\"}\n",
 		"bad json":      "{nope",
@@ -484,6 +499,7 @@ func TestCheck_ghAndRemoteFailuresAreFourNotARefusal(t *testing.T) {
 }
 
 func TestCheck_aTruncatedOrMalformedCIResponseCannotPass(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	dir := filepath.Dir(f.o.GH)
 	write(t, dir, "ci-1.json", `{"check_runs": []}`) // no total_count
@@ -513,6 +529,7 @@ func TestRun_usageAndExitCodes(t *testing.T) {
 }
 
 func TestWrapper_preservesTheExitCodes(t *testing.T) {
+	t.Parallel()
 	run := func(args ...string) int {
 		err := exec.Command("../release-check", args...).Run()
 		if err == nil {
@@ -533,6 +550,7 @@ func TestWrapper_preservesTheExitCodes(t *testing.T) {
 }
 
 func TestAssets_passWithOurBuildsAndASignedTagAtX(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	setAssets(t, f, nil)
 	if err := checkAssets(context.Background(), f.o); err != nil {
@@ -560,6 +578,7 @@ func fixtureAt0510(t *testing.T) *fixture {
 }
 
 func TestAssets_from0510TheReleaseCarriesTwoScripts(t *testing.T) {
+	t.Parallel()
 	f := fixtureAt0510(t)
 	setAssets(t, f, nil)
 	if err := checkAssets(context.Background(), f.o); err != nil {
@@ -568,6 +587,7 @@ func TestAssets_from0510TheReleaseCarriesTwoScripts(t *testing.T) {
 }
 
 func TestAssets_from0510TheMigrationScriptIsRefused(t *testing.T) {
+	t.Parallel()
 	f := fixtureAt0510(t)
 	body := scriptBody(release.MigrationScriptName)
 	setAssets(t, f, func(m map[string]string) { m[release.MigrationScriptName] = "sha256:" + shaOf(body) })
@@ -578,6 +598,7 @@ func TestAssets_from0510TheMigrationScriptIsRefused(t *testing.T) {
 }
 
 func TestAssets_everyWrongAssetSetIsRefused(t *testing.T) {
+	t.Parallel()
 	cases := map[string]func(m map[string]string){
 		"missing binary":     func(m map[string]string) { delete(m, "mash-linux-arm64") },
 		"missing sums":       func(m map[string]string) { delete(m, release.SumsName) },
@@ -604,6 +625,7 @@ func TestAssets_everyWrongAssetSetIsRefused(t *testing.T) {
 // GitHub can return an empty digest for a draft asset. The gate still refuses (exit 3), but says the digest was not
 // available, by asset name, and does not compare the empty value (#1377).
 func TestAssets_anEmptyDigestIsReportedAsNotAvailable(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	setAssets(t, f, func(m map[string]string) { m["mash-linux-arm64"] = "" })
 	err := checkAssets(context.Background(), f.o)
@@ -648,6 +670,7 @@ func retag(t *testing.T, f *fixture, args ...string) {
 }
 
 func TestAssets_theTagMustPointAtTheCandidate(t *testing.T) {
+	t.Parallel()
 	for _, annotated := range []bool{true, false} {
 		f := newFixture(t)
 		setAssets(t, f, nil)
@@ -665,6 +688,7 @@ func TestAssets_theTagMustPointAtTheCandidate(t *testing.T) {
 }
 
 func TestAssets_theTagMustBeAnnotatedAndSignedByATrustedKey(t *testing.T) {
+	t.Parallel()
 	cases := map[string]func(f *fixture){
 		"lightweight": func(f *fixture) { retag(t, f, "v0.1.0", f.x) },
 		"annotated but unsigned": func(f *fixture) {
@@ -696,6 +720,7 @@ func TestAssets_theTagMustBeAnnotatedAndSignedByATrustedKey(t *testing.T) {
 // The gate trusts only its allowed_signers file (docs/allowed_signers by default), never the machine's git config: a
 // tag signed by a key the machine trusts, but the file does not name, is refused.
 func TestAssets_theMachinesTrustedKeysDoNotCount(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	setAssets(t, f, nil)
 	other := t.TempDir()
@@ -740,6 +765,7 @@ func TestAssets_aPGPSignedTagIsRefused(t *testing.T) {
 }
 
 func TestAssets_aTagMovedWhileTheGateRunsIsCaught(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	setAssets(t, f, nil)
 	f.o.afterTagList = func() { tagAt(t, f, true) } // swapped between listing and fetching
@@ -758,6 +784,7 @@ func TestAssets_aTagMovedWhileTheGateRunsIsCaught(t *testing.T) {
 }
 
 func TestAssets_aMissingReleaseIsFourNotARefusal(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	f.o.GH = filepath.Join(t.TempDir(), "no-such-gh")
 	if got := exitCode(checkAssets(context.Background(), f.o)); got != 4 {
@@ -771,6 +798,7 @@ func shaOf(s string) string {
 }
 
 func TestCheck_exitCodesOfEmptyAndUnreadableResponses(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	write(t, filepath.Dir(f.o.GH), "ci-1.json", `{"total_count": 0, "check_runs": []}`)
 	if got := exitCode(f.check()); got != 3 { // CI demonstrably has not run: refused, not "could not decide"
@@ -792,7 +820,7 @@ func TestCheck_versionLineMustBeExact(t *testing.T) {
 			return "", err
 		}
 		line := "mash v" + version + " (" + shortCommit(commit) + ")"
-		if err := os.WriteFile(out, []byte("#!/bin/sh\nprintf '\\n  "+line+"\\n\\n'\n"), 0o755); err != nil {
+		if err := writeExec(out, []byte("#!/bin/sh\nprintf '\\n  "+line+"\\n\\n'\n")); err != nil {
 			return "", err
 		}
 		return strings.Repeat("a", 64), nil
@@ -831,7 +859,7 @@ func stubBuild(f *fixture, body []byte) {
 			if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
 				return "", err
 			}
-			if err := os.WriteFile(out, body, 0o755); err != nil {
+			if err := writeExec(out, body); err != nil {
 				return "", err
 			}
 		}
@@ -938,7 +966,7 @@ func withPrevious(t *testing.T, f *fixture, body string) {
 			t.Errorf("downloaded %s, want v0.0.9", tag)
 		}
 		p := filepath.Join(dir, "prev")
-		return p, os.WriteFile(p, []byte(body), 0o755)
+		return p, writeExec(p, []byte(body))
 	}
 }
 
@@ -1002,6 +1030,7 @@ func TestCheck_noPreviousReleasePassesWithANote(t *testing.T) {
 }
 
 func TestCheck_pluginCompatRefusals(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name, hooks, mash, want string
 	}{
@@ -1043,6 +1072,7 @@ func TestCheck_pluginCompatRefusals(t *testing.T) {
 // The hook command always exits 0, so a candidate whose `mash hook` or `serve` is broken is only caught by what it
 // leaves in the hook log and on its own streams.
 func TestCheck_pluginRunsAgainstTheCandidateToo(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct{ name, body, want string }{
 		{"usage on stderr and exit 2", "#!/bin/sh\necho 'usage: mash <command>' >&2; exit 2\n", "candidate"},
 		{"stdout from the hook", "#!/bin/sh\ncase \"$1\" in serve) " + serveReply + " ;; *) echo CTX ;; esac\n", "candidate"},
@@ -1125,7 +1155,7 @@ func TestCheck_previousReleaseHookLog(t *testing.T) {
 		gitT(t, f.repo, "push", "-q", "origin", c.tag)
 		f.o.prevBinary = func(_ context.Context, _, dir string) (string, error) {
 			p := filepath.Join(dir, "prev")
-			return p, os.WriteFile(p, []byte(c.body), 0o755)
+			return p, writeExec(p, []byte(c.body))
 		}
 		commitPlugin(t, f, release.PluginHooks, loggingHooks)
 		err := pluginCompat(context.Background(), f.o, f.o.X, &binaries{})
@@ -1140,6 +1170,7 @@ func TestCheck_previousReleaseHookLog(t *testing.T) {
 
 // serve must speak MCP for both binaries, not merely exist.
 func TestCheck_serveMustAnswerInitialize(t *testing.T) {
+	t.Parallel()
 	silent := "#!/bin/sh\nexit 0\n"
 	errReply := "#!/bin/sh\ncase \"$1\" in serve) read l; echo '{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32600,\"message\":\"no\"}}' ;; esac\n"
 	for _, c := range []struct {
@@ -1171,7 +1202,7 @@ func TestCheck_serveMustAnswerInitialize(t *testing.T) {
 func withPreviousBody(f *fixture, body string) {
 	f.o.prevBinary = func(_ context.Context, _, dir string) (string, error) {
 		p := filepath.Join(dir, "prev")
-		return p, os.WriteFile(p, []byte(body), 0o755)
+		return p, writeExec(p, []byte(body))
 	}
 }
 
@@ -1230,6 +1261,7 @@ func TestCheck_latencyStepMeasuresTheCandidateUnderBothPluginsSpecs(t *testing.T
 }
 
 func TestCheck_aCandidateSlowUnderThePreviousReleasesPluginIsRefused(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name string
 		l    latencies
@@ -1392,7 +1424,7 @@ func TestCheck_renderContractStep(t *testing.T) {
 			gitT(t, f.repo, "push", "-q", "origin", "main", "v0.0.9")
 			f.o.prevBinary = func(ctx context.Context, tag, dir string) (string, error) {
 				p := filepath.Join(dir, "prev")
-				return p, os.WriteFile(p, []byte(oldMash), 0o755)
+				return p, writeExec(p, []byte(oldMash))
 			}
 			commitContract(t, f, "contract v1\n", "add the contract")
 		}, "", "first"},
@@ -1462,6 +1494,7 @@ func mcpWith(args, env string) string {
 
 // The common real case: an older installed plugin runs against a newer binary.
 func TestCheck_thePreviousReleasesPluginRunsAgainstTheCandidate(t *testing.T) {
+	t.Parallel()
 	// The previous release's .mcp.json passes an arg the candidate rejects.
 	f := newFixture(t)
 	f.o.candBinary = candidateBinary("#!/bin/sh\ncase \"$1\" in serve) case \"$2\" in --old) echo 'mash: unknown flag --old' >&2; exit 2 ;; esac; " + serveReply + " ;; esac\nexit 0\n")
@@ -1485,6 +1518,7 @@ func TestCheck_thePreviousReleasesPluginRunsAgainstTheCandidate(t *testing.T) {
 
 // The plugin launches serve with the .mcp.json's env block, so the handshake must too, for both plugins.
 func TestCheck_theEnvBlockReachesServe(t *testing.T) {
+	t.Parallel()
 	envMash := "#!/bin/sh\ncase \"$1\" in serve) [ \"$MASH_SPOOL_FROM_START\" = 1 ] || exit 1; " + serveReply + " ;; esac\nexit 0\n"
 	withEnv := mcpWith(`["serve"]`, `{"MASH_SPOOL_FROM_START": "1"}`)
 	without := mcpWith(`["serve"]`, `{}`)
@@ -1514,6 +1548,7 @@ func TestCheck_theEnvBlockReachesServe(t *testing.T) {
 // A release before hooks has no hooks.json: only its .mcp.json is run. A previous plugin that cannot be read is a
 // note: a shipped plugin cannot be fixed.
 func TestCheck_aPreviousPluginThatCannotBeRunIsANote(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name  string
 		files map[string]*string
@@ -1583,6 +1618,7 @@ func commitSkipped(t *testing.T, f *fixture, body string) {
 }
 
 func TestCheck_earlierReleasesMustBePublishedOrRecordedAsSkipped(t *testing.T) {
+	t.Parallel()
 	cases := map[string]struct {
 		tags     []string
 		releases map[string]bool
@@ -1747,6 +1783,7 @@ func TestGHRepoDefaults(t *testing.T) {
 // A docs-only candidate has its heavy jobs skipped: the gate walks back to the newest commit whose required checks passed and
 // accepts the candidate only if everything above it is docs-only (release.CheckCIWalk). A code commit with skipped checks is refused.
 func TestCheck_docsOnlyCandidateOverATestedCommit(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name string
 		path string

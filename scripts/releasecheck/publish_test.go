@@ -634,7 +634,7 @@ func ghLog(t *testing.T, list string) (Options, string) {
 	script := "#!/bin/sh\necho \"$*\" >> " + log + "\n" +
 		"case \"$2\" in list) echo '" + list + "' ;; esac\n"
 	gh := filepath.Join(dir, "gh")
-	if err := os.WriteFile(gh, []byte(script), 0o755); err != nil {
+	if err := writeExec(gh, []byte(script)); err != nil {
 		t.Fatal(err)
 	}
 	return Options{GH: gh, GHRepo: "bogworks/mash"}, log
@@ -663,7 +663,7 @@ func ghSeq(t *testing.T, lists ...string) (Options, string) {
 	}
 	script += "esac ;; esac\n"
 	gh := filepath.Join(dir, "gh")
-	if err := os.WriteFile(gh, []byte(script), 0o755); err != nil {
+	if err := writeExec(gh, []byte(script)); err != nil {
 		t.Fatal(err)
 	}
 	return Options{GH: gh, GHRepo: "bogworks/mash"}, log
@@ -974,7 +974,7 @@ case "$1 $2" in
 esac
 `
 	gh := filepath.Join(dir, "gh")
-	if err := os.WriteFile(gh, []byte(script), 0o755); err != nil {
+	if err := writeExec(gh, []byte(script)); err != nil {
 		t.Fatal(err)
 	}
 	r := realWorld{ctx: context.Background(), o: Options{GH: gh, GHRepo: "bogworks/mash"}}
@@ -985,6 +985,7 @@ esac
 
 // test (macos) may turn red while the publish checks run (a rerun): Publish reads it last, just before the release edit.
 func TestPublish_realWorldReadsMacOSAfterTheAttestationsJustBeforePublishing(t *testing.T) {
+	t.Parallel()
 	f := signedDraft(t)
 	f.listLatest()
 	write(t, f.ghDir(), "jobs.json", `{"jobs":[{"name":"test (macos)","status":"completed","conclusion":"failure"}]}`)

@@ -1,12 +1,14 @@
 package main
 
-// What every fixture would otherwise make again for itself: the two key pairs and the release target builds. They are
-// made once per test process; each test gets its own copy of the bytes, so what one test changes no other test sees.
+// What every fixture would otherwise make again for itself: the tag signing key pair and the release target builds.
+// They are made once per test process; each test gets its own copy of the bytes, so what one test changes no other
+// test sees.
 
 import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,14 +20,15 @@ import (
 	"github.com/bogworks/mash/internal/release"
 )
 
-// noKeygen ends a test that could not make a key: a developer's machine without ssh-keygen skips it, and CI (CI is
-// set) fails, so the signature tests cannot silently stop running there.
+// noKeygen ends a test that could not make a key with ssh-keygen. A developer's machine (CI is not set) skips it only
+// when there is no ssh-keygen at all. Every other failure, and any failure in CI, fails the test, so the signature
+// tests cannot silently stop running.
 func noKeygen(t *testing.T, err error, out []byte) {
 	t.Helper()
-	if os.Getenv("CI") == "" {
+	if os.Getenv("CI") == "" && errors.Is(err, exec.ErrNotFound) {
 		t.Skipf("no ssh-keygen to make a signing key: %v\n%s", err, out)
 	}
-	t.Fatalf("no ssh-keygen to make a signing key, and CI must have it: %v\n%s", err, out)
+	t.Fatalf("ssh-keygen could not make a signing key: %v\n%s", err, out)
 }
 
 type keyBytes struct{ priv, pub []byte }
@@ -73,6 +76,10 @@ var (
 	builds   = map[buildKey][]byte{}
 )
 
+// buildLocks holds a mutex for each buildKey: of the parallel tests that want one build, one makes it and the others
+// wait for it.
+var buildLocks sync.Map
+
 func targetKey(out, goos, goarch, version, commit string) buildKey {
 	k := buildKey{commit: commit, goos: goos, goarch: goarch, version: version, program: filepath.Base(out)}
 	env := release.BuildEnv(nil, goos, goarch)
@@ -92,7 +99,7 @@ func cachedBuild(k buildKey, out string) (string, bool, error) {
 	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
 		return "", false, err
 	}
-	if err := os.WriteFile(out, b, 0o755); err != nil {
+	if err := writeExec(out, b); err != nil {
 		return "", false, err
 	}
 	h := sha256.Sum256(b)
@@ -106,6 +113,10 @@ func memoBuild(ctx context.Context, src, out, goos, goarch, version, commit stri
 	host := goos == "" && goarch == ""
 	k := targetKey(out, goos, goarch, version, commit)
 	if !host {
+		l, _ := buildLocks.LoadOrStore(k, &sync.Mutex{})
+		mu := l.(*sync.Mutex)
+		mu.Lock()
+		defer mu.Unlock() // a build that failed is not cached: the next to hold the lock builds for itself
 		if sum, ok, err := cachedBuild(k, out); ok || err != nil {
 			return sum, err
 		}

@@ -20,7 +20,17 @@ func TestMain(m *testing.M) {
 	date := fmt.Sprintf("%d +0000", time.Now().Unix())
 	os.Setenv("GIT_AUTHOR_DATE", date)
 	os.Setenv("GIT_COMMITTER_DATE", date)
+	keyDir, err := os.MkdirTemp("", "releasecheck-sums-key-")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "sums key:", err)
+		cleanup()
+		os.Exit(1)
+	}
+	if sharedSumsKey, sharedSumsKeyErr = makeSumsKey(keyDir, "sums-key"); sharedSumsKeyErr == nil {
+		os.Setenv("RELEASE_SIGNING_KEY", sharedSumsKey.priv)
+	}
 	code := m.Run()
+	os.RemoveAll(keyDir)
 	cleanup()
 	os.Exit(code)
 }

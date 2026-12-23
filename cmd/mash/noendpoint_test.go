@@ -174,8 +174,9 @@ func TestStatusToolReadyWithAHealthySpool(t *testing.T) {
 	id := 10
 	eventually(t, 30*time.Second, "status says ready", func() bool {
 		id++
-		got = reportText(t, s, id, "status")
-		return strings.HasPrefix(got, tTo("a")+": ready")
+		r := s.call(t, id, "status", `{}`)
+		got = resultText(r)
+		return r["isError"] != true && strings.HasPrefix(got, tTo("a")+": ready")
 	})
 }
 
