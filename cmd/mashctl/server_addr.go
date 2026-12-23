@@ -25,7 +25,7 @@ func serverAddrNote(err error, note string) *cliframe.Error {
 	var unnamed *natsauth.PlainRefusalError
 	switch {
 	case errors.As(err, &unnamed):
-		return cliframe.Failf("refusing a plain connection to an address in the server list%s", note).WithHint("use tls://host:4222 for every address; percent-encode a password").WithWrap()
+		return cliframe.Failf("refusing a plain connection to an address in the server list%s", note).WithHint("use tls:// (wss:// for WebSocket) for all; percent-encode a password").WithWrap()
 	case errors.As(err, &bad) && bad.Address == "": // one of a list that holds a password: none is named
 		return cliframe.Failf("an address in the server list is not a server address%s", note).WithHint("take the user and password out, or percent-encode the password; each address is tls://host:4222").WithWrap()
 	case errors.As(err, &bad):

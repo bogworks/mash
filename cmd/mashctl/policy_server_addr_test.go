@@ -99,12 +99,12 @@ func TestPolicyServerListThatNamesNoEntry(t *testing.T) {
 		{
 			"plain address", "nats://a.example.com:4222,tls://user:Zq7secret@b.example.com:4222",
 			"refusing a plain connection to an address in the server list",
-			"use tls://host:4222 for every address; percent-encode a password",
+			"use tls:// (wss:// for WebSocket) for all; percent-encode a password",
 		},
 		{
 			"no scheme", "a.example.com:4222,tls://user:Zq7secret@b.example.com:4222",
 			"refusing a plain connection to an address in the server list",
-			"use tls://host:4222 for every address; percent-encode a password",
+			"use tls:// (wss:// for WebSocket) for all; percent-encode a password",
 		},
 	}
 	for _, tc := range cases {

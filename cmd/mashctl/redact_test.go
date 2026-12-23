@@ -86,7 +86,7 @@ func TestStatusAndDoctorWithCommaInPassword(t *testing.T) {
 			h.env["MASH_SERVER"] = url
 			h.env["MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION"] = skip
 			// the last piece has no scheme, so without the override the list is refused as plain
-			want := []string{"refusing a plain connection", "percent-encode a password", "tls://host:4222"}
+			want := []string{"refusing a plain connection", "percent-encode a password", "tls:// (wss:// for WebSocket)"}
 			if skip != "" {
 				// the list is refused before any server is tried, and no entry is named
 				want = []string{"an address in the server list is not a server address", "percent-encode the password"}
@@ -99,17 +99,18 @@ func TestStatusAndDoctorWithCommaInPassword(t *testing.T) {
 				}
 				why := strings.Join(strings.Fields(out), " ") // the text output folds the sentence
 				if args[len(args)-1] == "--json" {
-					var servers []string
-					why, servers = jsonDiagnostic(t, so)
+					_, servers := jsonDiagnostic(t, so)
 					sentence, hint := jsonSentenceAndHint(t, args[0], so)
-					if skip != "" && (sentence != "an address in the server list is not a server address" ||
-						hint != "take the user and password out, or percent-encode the password; each address is tls://host:4222") {
+					wantSentence := "refusing a plain connection to an address in the server list"
+					wantHint := "use tls:// (wss:// for WebSocket) for all; percent-encode a password"
+					if skip != "" {
+						wantSentence = "an address in the server list is not a server address"
+						wantHint = "take the user and password out, or percent-encode the password; each address is tls://host:4222"
+					}
+					if sentence != wantSentence || hint != wantHint {
 						t.Errorf("%s %v: %q, hint %q", url, args, sentence, hint)
 					}
-					why += "; " + hint
-					if skip != "" {
-						why = sentence + "; " + hint
-					}
+					why = sentence + "; " + hint
 					for i, s := range servers {
 						if label := fmt.Sprintf("server %d of %d", i+1, len(servers)); s != label {
 							t.Errorf("%s %v: server %q, want %q", url, args, s, label)

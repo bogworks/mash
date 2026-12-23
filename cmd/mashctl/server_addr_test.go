@@ -236,6 +236,23 @@ func TestServerAddressBadEntryBesideAUser(t *testing.T) {
 	}
 }
 
+// A mixed WebSocket list with a user: the unnamed plain refusal says wss:// too, and no entry is named.
+func TestServerAddressPlainWebSocketBesideAUser(t *testing.T) {
+	e := addrEnv(t, "ws://a.example.com:8080,wss://user:Zq7secret@b.example.com:443")
+	out, errb, code := e.run("status")
+	if code != 1 || out != "" || strings.Join(strings.Fields(errb), " ") != "error: refusing a plain connection to an address in the server list hint: use tls:// (wss:// for WebSocket) for all; percent-encode a password" {
+		t.Errorf("exit %d, stdout %q\n%s", code, out, errb)
+	}
+	for _, line := range strings.Split(errb, "\n") {
+		if len(line) >= 80 {
+			t.Errorf("%d columns: %s", len(line), line)
+		}
+	}
+	if strings.Contains(out+errb, "Zq7secret") {
+		t.Errorf("carries the password:\n%s%s", out, errb)
+	}
+}
+
 // A bad entry after the last @ cannot be a piece of a password: it is named, and the password is not shown.
 func TestServerAddressBadEntryAfterAUser(t *testing.T) {
 	e := addrEnv(t, "tls://user:Zq7secret@b.example.com:4222,tls://a.example.com:99999")
