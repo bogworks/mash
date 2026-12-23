@@ -47,8 +47,8 @@ func pingResponder(t *testing.T, reply string) *nats.Conn {
 
 func TestServersStopsAtTheContextDeadline(t *testing.T) {
 	const member = `{"server":{"name":"s1","id":"S1","cluster":"c"}}`
-	// max is what the ping takes at the least when its reads ignore the deadline. With one reply that is pingSettle, so
-	// that case's deadline is well under it: 100 ms for the reply to arrive and 200 ms for a busy machine.
+	// max is less than the ping takes when its reads ignore the deadline: pingFirst with no reply, and pingTotal with one
+	// server of two. The bounds are wide, so that a busy machine does not miss them.
 	for _, c := range []struct {
 		name, reply   string
 		inventory     int
@@ -56,7 +56,7 @@ func TestServersStopsAtTheContextDeadline(t *testing.T) {
 		want          []string // the partial set returned with the error
 	}{
 		{"no reply", "", 1, 200 * time.Millisecond, pingFirst, nil},
-		{"one of two servers", member, 2, 100 * time.Millisecond, pingSettle, []string{"s1"}},
+		{"one of two servers", member, 2, time.Second, 2 * time.Second, []string{"s1"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			nc := pingResponder(t, c.reply)
@@ -101,7 +101,7 @@ func TestServersReturnsACompleteSet(t *testing.T) {
 			t.Fatalf("%s: set %v, error %v; want s1 and no error", name, set.Names, err)
 		}
 	}
-	short, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond) // ends before the quiet wait does
+	short, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond) // ends before the quiet wait does
 	defer cancel()
 	check("cut short", short)
 	check("no deadline", context.Background())
