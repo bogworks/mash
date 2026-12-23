@@ -273,7 +273,7 @@ func TestADisplayedMessageIsNotMarkedNewByADelivery(t *testing.T) {
 	b := &box{ctx: context.Background(), owner: "acme", arrivals: arrivals, arrived: map[int]bool{},
 		read: func(context.Context, endpoint.MsgRef) (render.Mail, error) { return mail, nil },
 		inbox: func(context.Context, endpoint.InboxQuery) (endpoint.InboxRead, error) {
-			return endpoint.InboxRead{State: endpoint.InboxState{Total: 1, AckFloor: 1}, Mail: []render.Mail{mail}}, nil
+			return endpoint.InboxRead{State: endpoint.InboxState{Total: 1, Waiting: 1}, Mail: []render.Mail{mail}}, nil
 		}}
 	deliver := func() (mailmode.Batch, chan error) {
 		ended := make(chan error, 1)

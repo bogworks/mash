@@ -147,6 +147,7 @@ type box struct {
 	read     func(context.Context, endpoint.MsgRef) (render.Mail, error)            // ep.ReadRef; a seam for tests
 	inbox    func(context.Context, endpoint.InboxQuery) (endpoint.InboxRead, error) // ep.ReadInbox; the same
 	lease    func(context.Context) (endpoint.LeaseInfo, bool)                       // ep.OwnLease; the same
+	release  func()                                                                 // ep.Close; the same
 	owner    string
 	ctx      context.Context
 	cancel   context.CancelFunc
@@ -161,7 +162,7 @@ type box struct {
 
 func newBox(parent context.Context, ep *endpoint.Endpoint, owner string) *box {
 	ctx, cancel := context.WithCancel(parent)
-	b := &box{ep: ep, read: ep.ReadRef, inbox: ep.ReadInbox, lease: ep.OwnLease, owner: owner, ctx: ctx, cancel: cancel, arrivals: make(chan mailmode.Batch), failed: make(chan error, 1),
+	b := &box{ep: ep, read: ep.ReadRef, inbox: ep.ReadInbox, lease: ep.OwnLease, release: ep.Close, owner: owner, ctx: ctx, cancel: cancel, arrivals: make(chan mailmode.Batch), failed: make(chan error, 1),
 		ran: make(chan struct{}), arrived: map[int]bool{}}
 	go func() {
 		defer close(b.ran)
@@ -173,6 +174,9 @@ func newBox(parent context.Context, ep *endpoint.Endpoint, owner string) *box {
 	}()
 	return b
 }
+
+// closeWait is how long Close waits for Run before it gives the mailbox back all the same.
+const closeWait = 3 * time.Second
 
 // deliver is the endpoint's Deliverer. It returns only after the terminal write
 // has been reported, so mash acks after display and a failed write is redelivered.
@@ -303,18 +307,27 @@ func (b *box) List(after int) ([]mailmode.Header, error) {
 	out := make([]mailmode.Header, 0, len(r.Mail))
 	for _, m := range r.Mail {
 		undelivered := r.State.Waiting > 0 && m.Seq > r.State.AckFloor
-		out = append(out, b.header(m, undelivered || b.arrived[toInt(m.Seq)]))
+		out = append(out, b.header(m, b.isNew(toInt(m.Seq), undelivered)))
 	}
 	if after == mailmode.FromStart {
 		// ReadInbox lists above a number, so number 1 is read on its own.
 		if m, err := b.read(b.ctx, endpoint.MsgRef{Seq: 1}); err == nil {
-			out = append([]mailmode.Header{b.header(m, b.arrived[1] || r.State.Waiting > 0 && r.State.AckFloor < 1)}, out...)
+			out = append([]mailmode.Header{b.header(m, b.isNew(1, r.State.Waiting > 0 && r.State.AckFloor < 1))}, out...)
 		}
 		if len(out) > listLimit {
 			out = out[:listLimit]
 		}
 	}
 	return out, nil
+}
+
+// isNew is the new mark of message n: what this run knows of it, else whether it is still undelivered. So a message
+// displayed in this run stays unmarked though it is not yet acknowledged. b.mu is held.
+func (b *box) isNew(n int, undelivered bool) bool {
+	if isNew, known := b.arrived[n]; known {
+		return isNew
+	}
+	return undelivered
 }
 
 // Read is one message in full.
@@ -417,8 +430,13 @@ func (b *box) Failed() <-chan error { return b.failed }
 func (b *box) Close() {
 	b.closed.Do(func() {
 		b.cancel()
-		<-b.ran
-		b.ep.Close()
+		// Run may be stuck in a log line on a terminal that blocks, so it is not waited for without limit: the
+		// mailbox is given back either way.
+		select {
+		case <-b.ran:
+		case <-time.After(closeWait):
+		}
+		b.release()
 	})
 }
 
