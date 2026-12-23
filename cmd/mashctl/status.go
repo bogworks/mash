@@ -28,6 +28,22 @@ type statusRow struct {
 	Reason    *string `json:"reason"`
 
 	unset bool // the reason is a missing setting: nothing was tried, so doctor cannot help
+	// kept is the reason to show when the address may hold a password: mash's own text or a local file's, set where
+	// the reason is made. Empty when the reason is the NATS client's, which may quote the address.
+	kept string
+}
+
+// printStatusRows is status's text output: one line per server, folded by foldHead.
+func printStatusRows(w io.Writer, rows []statusRow) {
+	for _, r := range rows {
+		if r.OK {
+			fmt.Fprintln(w, foldHead(r.Server, fmt.Sprintf("ok, %s, %d online", count(*r.Endpoints, "endpoint"), *r.Online)))
+		} else if r.unset {
+			fmt.Fprintln(w, foldHead(r.Server, *r.Reason))
+		} else {
+			fmt.Fprintln(w, foldHead(r.Server, "not ok: "+*r.Reason))
+		}
+	}
 }
 
 // statusDeadline bounds the connection and the questions to one server.
@@ -44,26 +60,45 @@ func serverStatus(cfg config.Config, server string) statusRow {
 		row.Reason = &why
 		return row
 	}
+	own := func(why string) statusRow { // a reason that holds no part of the address
+		row = notOK(why)
+		row.kept = *row.Reason
+		return row
+	}
+	const noAdminCreds = "admin credentials are not set: set MASH_ADMIN_CREDS, or \"admin_creds\" in config.json"
 	cfg.URL = server
 	cfg.AdminTimeout = statusDeadline // one silent server must not hold the others' rows
 	// OpenAdminWith checks the owner first; a missing credential is reported either way.
 	if cfg.AdminCreds == "" {
 		row.unset = true
-		return notOK("admin credentials are not set: set MASH_ADMIN_CREDS, or \"admin_creds\" in config.json")
+		return own(noAdminCreds)
 	}
 	adm, ctx, closeAdmin, err := ctl.OpenAdminWith("mashctl", cfg, nats.NoReconnect(), nats.IgnoreDiscoveredServers(), nats.Timeout(statusDeadline))
 	if err != nil {
 		var noCreds *ctl.NoAdminCredsError
 		if errors.As(err, &noCreds) {
 			row.unset = true
-			return notOK("admin credentials are not set: set MASH_ADMIN_CREDS, or \"admin_creds\" in config.json")
+			return own(noAdminCreds)
 		}
 		switch msg := err.Error(); {
 		case isUnreachable(err), strings.Contains(msg, "no servers available"):
-			return notOK(serverSilent)
-		case strings.Contains(msg, "Authorization Violation"), strings.Contains(msg, "authorization violation"):
-			return notOK("the server refused the admin credentials")
+			return own(serverSilent)
+		case errors.Is(err, nats.ErrAuthorization), strings.Contains(msg, "Authorization Violation"), strings.Contains(msg, "authorization violation"):
+			return own("the server refused the admin credentials")
 		default:
+			var ne *natsauth.CertNameError
+			if errors.As(err, &ne) { // the sentence alone, escaped and not cut: its advice is at the end
+				why := config.Escape(ne.Error())
+				row.Reason = &why
+				return row
+			}
+			var ce *ctl.ConnectError
+			if !errors.As(err, &ce) {
+				return own(msg)
+			}
+			if ce.Local != nil {
+				row.kept = config.Clean(ce.Local.Error())
+			}
 			return notOK(msg)
 		}
 	}
@@ -98,6 +133,15 @@ func count(n int, noun string) string {
 	return fmt.Sprintf("%d %ss", n, noun)
 }
 
+// hiddenServer names server i of n when natsauth.MalformedUserinfo(url), so that no address can be shown: by its
+// place in the list, or as the whole value masked when there is only one.
+func hiddenServer(url string, i, n int) string {
+	if n > 1 {
+		return fmt.Sprintf("server %d of %d", i+1, n)
+	}
+	return maskURL(url)
+}
+
 // statusRows asks every server at the same time and returns the rows in the order of servers.
 func statusRows(cfg config.Config, servers []string, ask func(config.Config, string) statusRow) []statusRow {
 	rows := make([]statusRow, len(servers))
@@ -125,6 +169,9 @@ func runStatus(args []string, g cliframe.Global, env func(string) string, lookup
 	if err != nil {
 		return cliframe.ReportFold(stdout, stderr, failErr(err), jsonOut)
 	}
+	if cfg.URL == "" { // not set up, or set up part way with no server: the words of every other verb
+		return cliframe.ReportFold(stdout, stderr, notSetUpErr(cfg, false), jsonOut)
+	}
 	var servers []string
 	for _, s := range strings.Split(cfg.URL, ",") {
 		if s = strings.TrimSpace(s); s != "" {
@@ -132,14 +179,26 @@ func runStatus(args []string, g cliframe.Global, env func(string) string, lookup
 		}
 	}
 	if len(servers) == 0 {
-		return cliframe.ReportFold(stdout, stderr, cliframe.Failf("no server is configured").WithHint(initFix), jsonOut)
+		return cliframe.ReportFold(stdout, stderr, cliframe.Failf("no server is configured").WithHint(setupFix), jsonOut)
 	}
-	for _, s := range servers { // a plain URL without the override is a refusal, not a state of the server
-		if _, _, err := natsauth.RequireTLS(s, cfg.SkipEncryption); err != nil {
-			return cliframe.ReportFold(stdout, stderr, cliframe.Failf("%s", strings.TrimPrefix(err.Error(), "mash: ")), jsonOut)
-		}
+	// A plain URL without the override is a refusal, not a state of the server. The whole list, never one entry: a
+	// piece of a password with a comma in it would be named as a host.
+	if _, _, err := natsauth.RequireTLS(cfg.URL, cfg.SkipEncryption); err != nil {
+		return cliframe.ReportFold(stdout, stderr, cliframe.Failf("%s", strings.TrimPrefix(err.Error(), "mash: ")), jsonOut)
 	}
 	rows := statusRows(cfg, servers, serverStatus)
+	if natsauth.MalformedUserinfo(cfg.URL) { // a server or a reason may be a piece of a password
+		for i := range rows {
+			rows[i].Server = hiddenServer(cfg.URL, i, len(rows))
+			if rows[i].Reason != nil {
+				why := rows[i].kept
+				if why == "" {
+					why = natsauth.HiddenReason
+				}
+				rows[i].Reason = &why
+			}
+		}
+	}
 	bad, hint := false, false
 	for _, r := range rows {
 		bad = bad || !r.OK
@@ -153,15 +212,7 @@ func runStatus(args []string, g cliframe.Global, env func(string) string, lookup
 			Servers []statusRow `json:"servers"`
 		}{rows})
 	default:
-		for _, r := range rows {
-			if r.OK {
-				fmt.Fprintln(stdout, foldHead(r.Server, fmt.Sprintf("ok, %s, %d online", count(*r.Endpoints, "endpoint"), *r.Online)))
-			} else if r.unset {
-				fmt.Fprintln(stdout, foldHead(r.Server, *r.Reason))
-			} else {
-				fmt.Fprintln(stdout, foldHead(r.Server, "not ok: "+*r.Reason))
-			}
-		}
+		printStatusRows(stdout, rows)
 	}
 	if bad {
 		if !jsonOut && hint {

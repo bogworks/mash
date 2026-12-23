@@ -233,6 +233,11 @@ func (r *Runner) Run(name string, args []string, env []string, stdin string) Res
 
 // RunIn is Run in directory dir.
 func (r *Runner) RunIn(dir, name string, args []string, env []string, stdin string) Result {
+	return r.RunWithin(r.Timeout, dir, name, args, env, stdin)
+}
+
+// RunWithin is RunIn with limit in place of the runner's Timeout; 0 means 60 s.
+func (r *Runner) RunWithin(limit time.Duration, dir, name string, args []string, env []string, stdin string) Result {
 	seq, base := r.next(name)
 	r.recordArgv(base, args)
 	res := Result{Code: -1, Seq: seq}
@@ -243,7 +248,7 @@ func (r *Runner) RunIn(dir, name string, args []string, env []string, stdin stri
 		}
 		return res
 	}
-	timeout := r.Timeout
+	timeout := limit
 	if timeout <= 0 {
 		timeout = 60 * time.Second
 	}

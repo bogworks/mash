@@ -7,7 +7,7 @@
    "id": "signing-lost-both",
    "where": "mashctl endpoint create / reissue (strict signing)",
    "case": "signing.nk and signing.pub are both missing",
-   "text": "error: signing.nk and signing.pub are missing from <dir>\nhint: mashctl init --config <file>",
+   "text": "error: signing.nk and signing.pub are missing from <dir>\nhint: mashctl init --help",
    "stream": "stderr",
    "exit": 1,
    "issue": "#1390",
@@ -17,7 +17,7 @@
    "id": "signing-pub-missing",
    "where": "mashctl endpoint create / reissue (strict signing)",
    "case": "signing.pub is missing, signing.nk is there",
-   "text": "error: signing.pub is missing from <dir>\nhint: mashctl init --config <file>",
+   "text": "error: signing.pub is missing from <dir>\nhint: mashctl init --help",
    "stream": "stderr",
    "exit": 1,
    "issue": "#1390",
@@ -47,7 +47,7 @@
    "id": "signing-nk-missing",
    "where": "mashctl endpoint create / reissue (strict signing)",
    "case": "signing.nk is missing, signing.pub is there",
-   "text": "error: signing.nk is missing from <dir>\nhint: mashctl init --config <file>",
+   "text": "error: signing.nk is missing from <dir>\nhint: mashctl init --help",
    "stream": "stderr",
    "exit": 1,
    "issue": "#1390",
@@ -165,7 +165,7 @@
    "id": "wide-file-appeared-reissue",
    "where": "mashctl endpoint reissue",
    "case": "A file appeared while the command ran, its path is long",
-   "text": "error: a file appeared while the command ran\n  <path>\n  endpoint acme.demo.bob was reissued but the file was not written\nhint: mashctl endpoint reissue acme.demo.bob",
+   "text": "error: a file appeared while the command ran\n  <path>\n  endpoint acme.demo.bob was reissued but the file was not written\nhint: mashctl endpoint reissue acme.demo.bob --out <path> --public-key <pub>",
    "stream": "stderr",
    "exit": 1,
    "issue": "#2425",
@@ -209,7 +209,7 @@
    "id": "wide-reissue-done",
    "where": "mashctl endpoint reissue",
    "case": "Reissued, the address is 64 characters",
-   "text": "Reissued credentials for\n  <address>",
+   "text": "Reissued credentials for\n  <address>\nThe old credentials no longer work. Restart any session using\n  <address> now.",
    "stream": "stdout",
    "exit": 0,
    "issue": "#2425",
@@ -407,26 +407,35 @@
    "id": "wide-removed-command",
    "where": "mashctl add / reissue / retire",
    "case": "A removed command",
-   "text": "mashctl: add was removed. Use: mashctl endpoint create acme.demo.bob",
+   "text": "error: add was removed\nhint: mashctl endpoint create <address>",
    "stream": "stderr",
    "exit": 2,
    "issue": "#2421",
-   "note": "The line was \"... acme.demo.bob   (see: mashctl endpoint create --help)\", 100 columns. The tail is gone: the command named is the one to run, and its --help is one command away. Reissue and retire print the same line with their new commands.",
+   "note": "The line was \"... acme.demo.bob   (see: mashctl endpoint create --help)\", 100 columns, then \"mashctl: add was removed. Use: ...\" with no hint and nothing on standard output under --json (ADR 0242). Now it is the usage error every wrong command line is: the hint is the command to run, and --json gives the object. Reissue and retire print the same two lines with their new commands.",
    "verbatim": true
   },
   {
    "id": "wide-flag-value",
    "where": "mashctl (any verb)",
    "case": "A global option takes a flag as its value",
-   "text": "mashctl: --endpoint needs a value; \"--json\" looks like a flag (write\n  --endpoint=--json to use it as the value)",
+   "text": "error: --endpoint needs a value; \"--detail\" looks like a flag (write\n  --endpoint=--detail to use it as the value)\nhint: mashctl status --help",
    "stream": "stderr",
    "exit": 2,
    "issue": "#2421",
-   "note": "Standing order 18: nothing a person reads passes 80 columns. The text breaks at a space, at most 80 columns, and the lines after the first are indented two spaces; no word is cut and none is left out. The wording is the one the line had. The JSON is unchanged.",
+   "note": "Standing order 18: nothing a person reads passes 80 columns. The text breaks at a space, at most 80 columns, and the lines after the first are indented two spaces; no word is cut and none is left out. It is the usage error every wrong command line is (ADR 0242): the hint is the help of the verb, and --json gives the object, which is also the answer when --json is the word that looks like a flag.",
    "verbatim": true
   }
  ],
  "rules_next": [
+ {
+  "rule": "An error is one line on stderr, and at most one hint",
+  "detail": "'error: <what failed>', then 'hint: <a command to run>' when there is one. No hint on success. After a success, one line may say what the person must do because of what the command just did (see \"A next step is its own line\"); nothing else is added on success.",
+  "replaces": "An error is one line on stderr, and at most one hint"
+ },
+ {
+  "rule": "A next step is its own line",
+  "detail": "When what a command did leaves the person with something to do, the line after the success line says it, in one plain sentence with a full stop: 'The old credentials no longer work. Restart any session using acme.demo.bob now.' after 'Reissued credentials for acme.demo.bob' (with --out, nothing is installed here, so it names the step on the other machine: 'Run mash join FILE --replace on the machine that uses acme.demo.bob and restart its sessions.'; with --public-key the join file holds no seed, so it is mash join FILE --key <your seed file> --replace). The address is never the last word, so a fold cannot leave a full stop beside it. It is not printed when nothing was cancelled. It is printed only when something changed (not with --dry-run, not on a failure), it folds at a space past 80 columns, and the JSON does not carry it."
+ },
  {
   "rule": "A list is a plain table",
   "detail": "A header row in capitals, two spaces between columns, no borders. Every cell is printed on every row, so a line stands on its own and can be grepped or cut: a repeated owner or group is not left blank. A sender or an endpoint is always its full address. --wide adds columns, and may show the address in place of NAME where both would not fit in 80 (the address carries the name). When an address is long, a line may be longer than 80 columns: nothing is truncated or wrapped, so every line stays one record that grep and cut can use. The 80-column limit applies to the demo's example addresses. Example, at the 64-character maximum: Bob's address northwindtraders.platformengineering.nightlypullrequestreviewers (owner.group.name, 64 characters) is printed whole in the address column of mash inbox and of mashctl endpoint list, and those lines pass 80 columns with nothing cut. An empty list is one sentence.",
@@ -434,7 +443,7 @@
  },
  {
   "rule": "An action prints one line",
-  "detail": "One line when it fits 80 columns, and folded when it would pass 80 (see \"A line is at most 80 columns\"). Past tense, naming the thing, with a capital first letter and no full stop, in both tools: 'Created endpoint acme.demo.bob', 'Deleted endpoint acme.demo.bob', \"Mail sent (number 42 in acme.demo.alice's inbox)\". It does not print what another command already shows; it does print an identifier the person can get nowhere else, and the location of a file it wrote ('Credentials: <path>').",
+  "detail": "One line when it fits 80 columns, and folded when it would pass 80 (see \"A line is at most 80 columns\"). Past tense, naming the thing, with a capital first letter and no full stop, in both tools: 'Created endpoint acme.demo.bob', 'Deleted endpoint acme.demo.bob', \"Mail sent (number 42 in acme.demo.alice's inbox)\". It does not print what another command already shows; it does print an identifier the person can get nowhere else, and the location of a file it wrote ('Credentials: <path>'). What the person must do next is not part of this line: it is its own line after it (see \"A next step is its own line\").",
   "replaces": "An action prints one line"
  },
  {
@@ -444,7 +453,7 @@
  },
  {
   "rule": "A wrong command line gets one error line in a fixed form, and one hint",
-  "detail": "A missing argument: 'error: mash send needs <address>'. A bad value: 'error: --kind must be one of blocker, question, task, result, fyi' or 'error: --reply-to must be a whole number'. Two things that cannot go together: 'error: mash send takes the message text or --file, not both'. A command that does not exist: 'error: unknown command \"nope\"', in both tools. A flag that does not exist: 'error: unknown flag --x', in both tools, wherever it stands, with no hint (ADR 0168: a hint is a command that fixes the problem, or there is none). Where there is a hint it is a command that fixes the problem, not a pointer to --help. Exit 2, and nothing is attempted. The error line is one line when it fits 80 columns, and folds when it would pass 80 (see \"A line is at most 80 columns\").",
+  "detail": "A missing argument: 'error: mash send needs <address>'. A bad value: 'error: --kind must be one of blocker, question, task, result, fyi' or 'error: --reply-to must be a whole number'. Two things that cannot go together: 'error: mash send takes the message text or --file, not both'. A command that does not exist: 'error: unknown command \"nope\"', in both tools. A flag that does not exist: 'error: unknown flag --x', in both tools, wherever it stands. Both tools hint the help of the verb the person was in, as for every other wrong command line: 'hint: mash status --help', 'hint: mashctl status --help', 'hint: mash --help' or 'hint: mashctl --help' when there is no verb (ADR 0242, ADR 0250). In mashctl a wrong command line is always 'error: <what>' and that hint: a flag without its value is 'error: --server needs a value', an argument the command does not take is 'error: unknown argument \"extra\"', a word that is not a verb is 'error: unknown command \"frob\"', a group with no verb is 'error: limits needs a verb', an address given as a flag is 'error: the address is an argument, not a flag' with the person's own command written right as its hint (their flags kept by name, --dry-run always, their keys as KEY=VALUE, never a value, never more than they typed), a flag that takes no value and is given one is 'error: --detail takes no value', '--' is 'error: -- is not supported', a removed verb is 'error: add was removed' with the verb that replaces it as the hint, a word that is long or shaped like a secret is not repeated ('error: unknown argument'), and a flag that lost its value is answered in JSON when --json stands anywhere, and a key set cannot take is 'error: bogus is not a key you can set' ('error: not a key you can set' when what was typed is not shaped like a key name). Elsewhere, where there is a hint it is a command that fixes the problem. Exit 2, and nothing is attempted. The error line is one line when it fits 80 columns, and folds when it would pass 80 (see \"A line is at most 80 columns\").",
   "replaces": "A wrong command line gets one error line in a fixed form, and one hint"
  },
  {
@@ -459,6 +468,10 @@
   {
    "rule": "A line is at most 80 columns",
    "detail": "Nothing a person reads passes 80 columns, in text, on stdout and on stderr: an error, a warning, a hint line, an ordinary line. A message is reworded, or it is folded at a space with the next lines indented two spaces; a word is never cut and the sign … is never used to shorten. When the one line would pass 80 columns, the sentence is folded at a space and a path goes on a line of its own, indented two spaces, whole, even when it alone passes the width; a line that fits stays one line. A command to paste (a hint, or the line that starts a session) stays on one line. A list is a plain table and is not folded: its lines keep one record each, as the rule \"A list is a plain table\" says. The JSON does not change: an error keeps its one-line message."
+  },
+  {
+   "rule": "An endpoint with no inbox reads the same everywhere",
+   "detail": "When an endpoint has a record but its inbox stream is gone, mashctl doctor says 'acme.demo.alice has no inbox, so it cannot receive mail' (several: '2 endpoint records have no inbox, so they cannot receive mail: a, b'), and its fix is 'mashctl endpoint delete acme.demo.alice', in the text hint and in the JSON fix. mashctl endpoint show prints 'inbox: missing' in place of the waiting line, and with --json carries \"inbox\": \"missing\" (left out otherwise). mashctl endpoint inbox, suspend and resume say 'error: acme.demo.alice has no inbox' and 'hint: mashctl doctor', exit 1, with the dotted address, never the stored form. An address with no record at all reads 'error: no endpoint X' and 'hint: mashctl endpoint list' in every verb. mashctl endpoint delete --dry-run says 'Would delete endpoint acme.demo.alice (its inbox is already missing)'; with messages the wording does not change."
   }
  ]
 }

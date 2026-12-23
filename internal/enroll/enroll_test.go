@@ -655,3 +655,113 @@ func TestCreateKilledAfterTheIssueRecordCompletesOnRerun(t *testing.T) {
 		t.Fatalf("%d directory records (err %v), want 1", len(recs), err)
 	}
 }
+
+// Precheck refuses exactly what Create refuses, with the same code and text, writes nothing, and lets a rerun of the
+// same address and key through.
+func TestPrecheckMatchesCreateRefusals(t *testing.T) {
+	h := newEnv(t)
+	ctx := context.Background()
+	gone := addr("pgone")
+	_, k1 := newKey(t)
+	if _, err := enroll.Create(ctx, h.d, enroll.Request{Addr: gone, PublicKey: k1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.adm.Deprovision(ctx, gone); err != nil {
+		t.Fatal(err)
+	}
+	a, b := addr("pa"), addr("pb")
+	_, k2 := newKey(t)
+	_, k3 := newKey(t)
+	for ad, k := range map[sap.Address]string{a: k2, b: k3} {
+		if _, err := enroll.Create(ctx, h.d, enroll.Request{Addr: ad, PublicKey: k}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, old := newKey(t)
+	rv := addr("prv")
+	if _, err := enroll.Create(ctx, h.d, enroll.Request{Addr: rv, PublicKey: old}); err != nil {
+		t.Fatal(err)
+	}
+	_, nw := newKey(t)
+	if _, err := enroll.Reissue(ctx, h.d, rv, nw); err != nil {
+		t.Fatal(err)
+	}
+	_, fresh := newKey(t)
+	cases := []struct {
+		name string
+		a    sap.Address
+		key  string
+		code string
+	}{
+		{"retired", gone, fresh, enroll.CodeKeyRetired},
+		{"taken", a, k3, enroll.CodeAddressTaken},
+		{"issued elsewhere", addr("pc"), k2, enroll.CodePublicKeyIssued},
+		{"revoked", addr("pd"), old, enroll.CodeKeyRevoked},
+		{"invalid", addr("pe"), "UABC", enroll.CodePublicKeyInvalid},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			pre := enroll.Precheck(ctx, h.d, c.a, c.key)
+			wantCode(t, pre, c.code)
+			_, cre := enroll.Create(ctx, h.d, enroll.Request{Addr: c.a, PublicKey: c.key})
+			if cre == nil || pre.Error() != cre.Error() {
+				t.Errorf("precheck %q, create %v", pre, cre)
+			}
+		})
+	}
+	// nothing written; a rerun of the same address and key, and a new address and key, pass
+	if ok, _ := h.adm.Exists(ctx, addr("pc")); ok {
+		t.Error("a record was written")
+	}
+	if err := enroll.Precheck(ctx, h.d, a, k2); err != nil {
+		t.Errorf("rerun: %v", err)
+	}
+	if err := enroll.Precheck(ctx, h.d, addr("pnew"), fresh); err != nil {
+		t.Errorf("new: %v", err)
+	}
+	if _, found, _ := h.adm.IssuedByKey(ctx, fresh); found {
+		t.Error("precheck recorded the key")
+	}
+}
+
+// The recorded issue time is the JWT's iat, not the time of the write: a revocation dated at the iat cancels the JWT,
+// so a later recorded time would pass the key off as live. Generation runs between signing and recording.
+func TestRecordedIssueTimeIsTheIat(t *testing.T) {
+	h := newEnv(t)
+	ctx := context.Background()
+	var recording int64 // the second in which the record was about to be written
+	h.d.Generation = func(context.Context) (int, error) {
+		for start := time.Now().Unix(); time.Now().Unix() <= start; {
+			time.Sleep(10 * time.Millisecond)
+		}
+		recording = time.Now().Unix()
+		return 0, nil
+	}
+	check := func(name string, res enroll.Result, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		uc, err := jwt.DecodeUserClaims(res.JWT)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if recording <= uc.IssuedAt {
+			t.Fatalf("%s: recorded in second %d, not after the iat %d", name, recording, uc.IssuedAt)
+		}
+		want := time.Unix(uc.IssuedAt, 0).UTC().Format(time.RFC3339)
+		rec, found, err := h.adm.IssuedByKey(ctx, res.PublicKey)
+		if err != nil || !found || rec.IssuedAt != want {
+			t.Errorf("%s: issued_at %q, want %q (%v %v)", name, rec.IssuedAt, want, found, err)
+		}
+	}
+	a := addr("iat")
+	_, first := newKey(t)
+	res, err := enroll.Create(ctx, h.d, enroll.Request{Addr: a, PublicKey: first})
+	check("create", res, err)
+	_, second := newKey(t)
+	res, err = enroll.Reissue(ctx, h.d, a, second)
+	check("reissue with a public key", res, err)
+	res, err = enroll.Reissue(ctx, h.d, a, "")
+	check("reissue with a key made here", res, err)
+}

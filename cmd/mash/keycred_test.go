@@ -130,7 +130,7 @@ func TestKeyCreateHasOnlyTheSpecifiedOptions(t *testing.T) {
 	chdirTemp(t)
 	for _, flag := range []string{"--pub-out", "--dry-run", "--force"} {
 		rc, out, errb := kcRun(t, "key", "create", flag, "x")
-		if rc != 2 || out != "" || !strings.HasPrefix(errb, "error: unknown flag "+flag) || errb != "error: unknown flag "+flag+"\n" {
+		if rc != 2 || out != "" || !strings.HasPrefix(errb, "error: unknown flag "+flag) || errb != "error: unknown flag "+flag+"\nhint: mash key create --help\n" {
 			t.Errorf("%s: rc %d, stdout %q, stderr %q", flag, rc, out, errb)
 		}
 	}
@@ -170,7 +170,7 @@ func TestKeyNeedsACommand(t *testing.T) {
 		t.Errorf("rc %d, stdout %q, stderr %q", rc, out, errb)
 	}
 	rc, out, errb = kcRun(t, "key", "new")
-	if rc != 2 || out != "" || errb != "error: mash key has no command new\nhint: mash key --help\n" {
+	if rc != 2 || out != "" || errb != "error: unknown command \"new\"\nhint: mash key --help\n" {
 		t.Errorf("rc %d, stdout %q, stderr %q", rc, out, errb)
 	}
 }
@@ -178,7 +178,7 @@ func TestKeyNeedsACommand(t *testing.T) {
 // mash credential is gone: it is an unknown command, with no alias.
 func TestCredentialIsRemoved(t *testing.T) {
 	rc, out, errb := kcRun(t, "credential", "create", "--seed", "a", "--jwt", "b")
-	if rc != 2 || out != "" || errb != "error: unknown command \"credential\"\n" {
+	if rc != 2 || out != "" || errb != "error: unknown command \"credential\"\nhint: mash --help\n" {
 		t.Errorf("rc %d, stdout %q, stderr %q", rc, out, errb)
 	}
 	if strings.Contains(usage, "mash credential") {

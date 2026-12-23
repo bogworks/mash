@@ -11,6 +11,7 @@ import (
 	"github.com/bogworks/mash/internal/cmdcore"
 	"github.com/bogworks/mash/internal/cmdcore/render"
 	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/echo"
 )
 
 // WhoEntry is one endpoint of the directory as the service knows it. Role, Host and Description are empty when nothing
@@ -137,7 +138,7 @@ func parseLabelFilters(specs []string) ([]labelFilter, error) {
 	for _, s := range specs {
 		name, value, hasValue := strings.Cut(s, "=")
 		if name == "" || hasValue && value == "" {
-			return nil, cliframe.Usagef("--label %q is not name or name=value", s).WithHint("mash who --help")
+			return nil, cliframe.Usagef("--label %s is not name or name=value", echo.Quote(s)).WithHint("mash who --help")
 		}
 		out = append(out, labelFilter{name, value, hasValue})
 	}

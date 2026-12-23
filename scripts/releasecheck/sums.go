@@ -475,7 +475,7 @@ func keylessSums(o Options, tag, x string, have map[string]string, hashes map[re
 	return nil
 }
 
-// verifyAttestations downloads each of the twelve binaries (mash, mashctl and mash-mail) and the two scripts from the release into a temporary directory and runs
+// verifyAttestations downloads each of the nine binaries (mash, mashctl and mash-mail) and the two scripts from the release into a temporary directory and runs
 // `gh attestation verify <file>` on it, pinned to the release repository o.GHRepo, its release.yml and the tag (attestFlags: the repository, the workflow, the tag and the commit x). A binary
 // with no attestation, or one that does not verify, is refused naming it (exit 3); a download that fails is the
 // gate's (could not decide). It keeps a draft that release.yml's attest job never saw (an older one, or one made by

@@ -5,6 +5,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/config"
 )
@@ -27,6 +28,7 @@ type showJSON struct {
 	Suspended    bool              `json:"suspended"`
 	Created      string            `json:"created"`
 	Waiting      uint64            `json:"waiting"`
+	Inbox        string            `json:"inbox,omitempty"` // "missing" when the endpoint has no inbox; left out otherwise
 	Role         *string           `json:"role"`
 	Host         *string           `json:"host"`
 	Description  *string           `json:"description"`
@@ -56,7 +58,7 @@ func runEndpointShow(args []string, g cliframe.Global, env func(string) string, 
 			if caps == nil {
 				caps = []string{}
 			}
-			writeJSON(stdout, showJSON{Address: rt.in.addr.String(), Online: st.Online, Suspended: st.Suspended, Created: utcRFC3339(rec.Created), Waiting: st.Waiting,
+			writeJSON(stdout, showJSON{Address: rt.in.addr.String(), Online: st.Online, Suspended: st.Suspended, Created: utcRFC3339(rec.Created), Waiting: st.Waiting, Inbox: inboxWord(st),
 				Role: nullIfEmpty(rec.Role), Host: nullIfEmpty(rec.Host), Description: nullIfEmpty(rec.Description), Capabilities: caps, Note: nullIfEmpty(rec.Note),
 				Labels: labels, PublicKey: rec.User})
 			return nil
@@ -68,6 +70,9 @@ func runEndpointShow(args []string, g cliframe.Global, env func(string) string, 
 			created = utcMinute(rec.Created) + " UTC"
 		}
 		rows = append(rows, cliframe.Row{Label: "created", Value: created}, cliframe.Row{Label: "waiting", Value: messages(st.Waiting)})
+		if st.NoInbox {
+			rows[len(rows)-1] = cliframe.Row{Label: "inbox", Value: "missing"}
+		}
 		for _, f := range []struct{ name, value string }{{"role", rec.Role}, {"host", rec.Host}, {"description", rec.Description},
 			{"capability", strings.Join(rec.Caps, ",")}, {"note", rec.Note}} {
 			if f.value != "" {
@@ -86,4 +91,12 @@ func nullIfEmpty(s string) *string {
 		return nil
 	}
 	return &s
+}
+
+// inboxWord is the "inbox" field of the JSON: "missing" when the inbox stream is gone, else "" (left out).
+func inboxWord(st admin.EndpointState) string {
+	if st.NoInbox {
+		return "missing"
+	}
+	return ""
 }

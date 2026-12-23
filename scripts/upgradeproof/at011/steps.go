@@ -87,7 +87,7 @@ func (r *runner) prereq(s *stepCtx) bool {
 	if !okAll {
 		return false
 	}
-	// The candidate: source, the twelve builds, the sums.
+	// The candidate: source, the nine builds, the sums.
 	r.src = filepath.Join(r.work, "src")
 	err = r.checkoutSource(r.src)
 	need(err == nil, "check out the candidate "+r.cfg.commit, "%v", err)
@@ -95,7 +95,7 @@ func (r *runner) prereq(s *stepCtx) bool {
 		return false
 	}
 	r.cand, err = r.buildCandidate(r.src, filepath.Join(r.work, "mirror", "v"+r.cfg.version))
-	need(err == nil, "build the twelve binaries with buildrelease and make the SHA256SUMS", "%v", err)
+	need(err == nil, "build the nine binaries with buildrelease and make the SHA256SUMS", "%v", err)
 	if !okAll {
 		return false
 	}

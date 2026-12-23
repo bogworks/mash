@@ -155,7 +155,7 @@ func connectTo(ctx context.Context, server, url string, creds []byte, timeout ti
 	opts = append(opts, extra...)
 	nc, err := nats.Connect(url, opts...)
 	if err != nil {
-		return nil, fmt.Errorf("connect to %s: %w", server, err)
+		return nil, fmt.Errorf("connect to %s: %w", server, config.RedactErr(err, url))
 	}
 	if got := nc.ConnectedServerName(); got != server {
 		nc.Close()

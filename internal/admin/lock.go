@@ -100,11 +100,16 @@ type streamLock struct {
 	done chan struct{} // closed when the refresh goroutine has ended
 }
 
+// ErrNameLockHeld matches (errors.Is) the error of a lock that another admin still held when the wait for it ended.
+var ErrNameLockHeld = errors.New("the lock is held by another admin")
+
 // lockBusyError is the error of a lock that stayed held by another until the wait ran out.
 type lockBusyError struct {
 	name  string
 	until time.Time
 }
+
+func (e *lockBusyError) Is(target error) bool { return target == ErrNameLockHeld }
 
 func (e *lockBusyError) Error() string {
 	return fmt.Sprintf("mash: another admin is changing the limits of %s (lock held until %s); try again",

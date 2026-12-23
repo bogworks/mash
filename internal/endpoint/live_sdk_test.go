@@ -128,7 +128,7 @@ func TestLivePromptUnlistedReplay403ListedReplayRefused(t *testing.T) {
 
 	xcreds, _ := f.e.Mint(t, taddr("x")) // a valid user with its own key, never provisioned
 	xnc := f.e.ConnAs(t, xcreds, tkey("x"))
-	xid, err := readIdentity(xcreds)
+	xid, err := testIDFromCreds(xcreds)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,7 +247,7 @@ func TestStatusProbeSameAnswerAndNoNonceForUnlisted(t *testing.T) {
 	}
 	xcreds, _ := f.e.Mint(t, taddr("x"))
 	xnc := f.e.ConnAs(t, xcreds, tkey("x"))
-	xid, err := readIdentity(xcreds)
+	xid, err := testIDFromCreds(xcreds)
 	if err != nil {
 		t.Fatal(err)
 	}

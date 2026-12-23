@@ -12,6 +12,7 @@ import (
 
 	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/echo"
 	"github.com/bogworks/mash/internal/listset"
 	"github.com/bogworks/mash/internal/policycheck"
 )
@@ -50,19 +51,19 @@ func runPolicyPlan(args []string, g cliframe.Global, env func(string) string, lo
 		case a == "--offline":
 			offline = true
 		case strings.HasPrefix(a, "-") && a != "-":
-			return cliframe.Report(stdout, stderr, unknownFlag(a), jsonOut)
+			return cliframe.ReportFold(stdout, stderr, unknownFlag(a).WithHint(policyHint("plan")), jsonOut)
 		default:
 			files = append(files, a)
 		}
 	}
 	switch {
 	case offline && g.Set["--server"]:
-		return cliframe.Report(stdout, stderr, cliframe.Usagef("plan --offline asks no server, so it takes no --server").WithHint("mashctl policy plan FILE --server URL"), jsonOut)
+		return cliframe.ReportFold(stdout, stderr, cliframe.Usagef("plan --offline asks no server, so it takes no --server").WithHint(policyHint("plan")), jsonOut)
 	case len(files) == 0:
 		c0, _ := loadConfig(env, lookup) // only the owner, for the example
-		return cliframe.Report(stdout, stderr, cliframe.Usagef("plan needs a policy file: mashctl policy plan FILE").WithHint(policyMinimalFile(c0.Owner)), jsonOut)
+		return cliframe.ReportFold(stdout, stderr, cliframe.Usagef("plan needs a policy file: mashctl policy plan FILE").WithHint(policyMinimalFile(c0.Owner)), jsonOut)
 	case len(files) > 1:
-		return cliframe.Report(stdout, stderr, cliframe.Usagef("plan takes one file").WithHint("mashctl policy plan FILE"), jsonOut)
+		return cliframe.ReportFold(stdout, stderr, cliframe.Usagef("plan takes one file").WithHint(policyHint("plan")), jsonOut)
 	}
 	file := files[0]
 	src, err := os.ReadFile(file)
@@ -71,17 +72,17 @@ func runPolicyPlan(args []string, g cliframe.Global, env func(string) string, lo
 		if errors.As(err, &pe) {
 			err = pe.Err
 		}
-		return cliframe.Report(stdout, stderr, cliframe.Failf("cannot read %s: %s", config.Clean(file), err), jsonOut)
+		return cliframe.Report(stdout, stderr, cliframe.Failf("cannot read %s: %s", echo.Path(config.Clean(file)), echo.PathError(file, err)), jsonOut)
 	}
 	cfg, err := loadConfig(env, lookup) // a configuration that does not load is refused, as check does
 	if err != nil {
 		return cliframe.Report(stdout, stderr, err, jsonOut)
 	}
-	res, low := policycheck.Lowered(src, policycheck.Options{File: file, Owner: cfg.Owner})
+	res, low := policycheck.Lowered(src, policycheck.Options{File: echo.Path(file), Owner: cfg.Owner})
 	if !res.Valid() || low == nil {
 		// No plan: the diagnostics are check's, in its form.
 		if jsonOut {
-			out := policyCheckJSON{File: file, Errors: res.Errors, Warnings: res.Warnings, Diagnostics: []policycheck.Diag{}}
+			out := policyCheckJSON{File: echo.Path(file), Errors: res.Errors, Warnings: res.Warnings, Diagnostics: []policycheck.Diag{}}
 			for _, d := range res.Diags {
 				if d.Severity != policycheck.Info || detail {
 					out.Diagnostics = append(out.Diagnostics, d)
@@ -102,7 +103,7 @@ func runPolicyPlan(args []string, g cliframe.Global, env func(string) string, lo
 	}
 
 	if jsonOut {
-		out := policyPlanJSON{File: file, Valid: true, Offline: true, Warnings: []string{},
+		out := policyPlanJSON{File: echo.Path(file), Valid: true, Offline: true, Warnings: []string{},
 			Groups: low.Groups, Endpoints: low.Endpoints}
 		for _, d := range res.Diags {
 			if d.Severity == policycheck.Warning || (detail && d.Severity == policycheck.Info) {
@@ -123,7 +124,7 @@ func runPolicyPlan(args []string, g cliframe.Global, env func(string) string, lo
 	for _, l := range uncoveredLines(low.Uncovered, detail) {
 		fmt.Fprintln(stderr, l)
 	}
-	fmt.Fprintf(stdout, "%s compiles to these NATS lines, besides each endpoint's fixed ones:\n", config.Clean(file))
+	fmt.Fprintf(stdout, "%s compiles to these NATS lines, besides each endpoint's fixed ones:\n", echo.Path(config.Clean(file)))
 	for _, l := range planTextLines(low) {
 		fmt.Fprintln(stdout, l)
 	}

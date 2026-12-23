@@ -8,7 +8,7 @@
 # --release-repo is the GitHub repository whose releases hold the oracle (default bogworks/mash).
 # --container-tmp is the container's scratch directory, passed as its TMPDIR (default: the image's TMPDIR, or /tmp). Everything the
 # container writes (HOME, caches, source, tree, work, output, the built runner) goes in a directory under it.
-# Inside the container (image golang:1.27, a non-root user, no bind mount of the checkout): everything it gets arrives as
+# Inside the container (the pinned golang image, a non-root user, no bind mount of the checkout): everything it gets arrives as
 # one tar archive on stdin: the git objects of the commit (git pack-objects, staged as commit.pack in DIR) and the runner's
 # tree (go.mod, go.sum, cmd, internal and the scripts the runner imports). The runner's unit tests run; a clean clone of the candidate
 # commit is rebuilt from the git objects; the runner (from this working tree) downloads the oracle
@@ -20,7 +20,7 @@
 set -uo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
-image=golang:1.27@sha256:5f1b98fa02fe396ebce2a0227a0e08309e11792915b9dd2e1f71053d7e7e6666
+image=golang:1.27.5@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a
 name=mash-at023-$$-$RANDOM
 version=0.6.0
 oracle=0.5.10

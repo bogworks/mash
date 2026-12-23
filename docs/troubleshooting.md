@@ -69,6 +69,12 @@ Fix: do what the warning says (for example `chmod go-w ~/.config/mash/config.jso
 
 Fix: the message names every such folder, nearest first, and prints one `chmod go-w '<folder>' '<folder>'` command that fixes them all (each folder is in single quotes, so a path with a space pastes safely). Run that command and run the install line again. Or set `MASH_INSTALL_DIR` to a folder only you can write to.
 
+## `another install into ... is running` from `install.sh`
+
+Two installs into one folder take turns: the second prints `Another install into ~/.local/bin is running: waiting for it` and goes on when the first ends. After 30 seconds it stops with `error: another install into ~/.local/bin is running: nothing was installed`. If no other install is running, an earlier one was killed and left its lock, the empty folder `.mash-install.lock`, in the install folder.
+
+Fix: run the `rmdir` command the message prints, then install again.
+
 ## `mash is not installed`
 
 Full text: `mash is not installed: the mash plugin found no mash program. Install it: curl -fsSL https://github.com/bogworks/mash/releases/latest/download/install.sh | bash`. (That is the plugin's own text; do not pipe it. Download `install.sh` and `SHA256SUMS`, check, then `bash install.sh`, as the [install guide](install.md) shows.) The plugin's session-start hook prints it as one line on stdout, so the agent sees it and can tell you; the MCP launcher prints it on stderr after `mash launcher:` lines and exits 127, and the MCP server does not start. The line always names the project's own latest release, even when `MASH_RELEASE_BASE` is set.
@@ -168,9 +174,9 @@ Check:
 
 Message, on stderr: `warning: 1 discovery answer could not be verified` (or `2 discovery answers` and so on). It is not an error: `who` still lists the directory. Something in the account answered the discovery request, but mash could not match the answer to an endpoint in its directory: its signature or key did not verify, or its address is not one mash's directory can hold.
 
-Another cause is an endpoint whose host registers an owner other than the directory's. It answers, and its signature is good, but the owner in its registration is not the owner of its directory record, so mash does not attribute the answer to it. It is listed as `offline` and counted here, although it is running. `who` cannot say which answers failed; the endpoint's own host decides the owner it registers.
+One cause is an agent run by the SAP Go SDK's host without a signer. It answers, but its registration is not signed, so mash does not accept the answer. The agent is listed as `offline` and counted here, although it is running, and `mash prompt` refuses it. Give the host a signer made from the endpoint's credentials; [mash and SAP](sap.md#the-departure) shows how. The same happens when the owner an agent registers is neither the owner nor the group of its address. `who` cannot say which answers failed.
 
-The usual cause is an agent hosted by another SAP SDK whose session id is outside mash's token rule, such as a UUID or a name with capitals. mash cannot find such an agent. Fix: give it a mash address and run it under that, as [mash and SAP](sap.md#the-departure) shows.
+Another cause is an agent hosted by another SAP SDK whose session id is outside mash's token rule, such as a UUID or a name with capitals. mash cannot find such an agent; [mash and SAP](sap.md#the-departure) has the rule.
 
 ## Mail does not arrive and `mash doctor` counts refused messages
 
@@ -191,6 +197,7 @@ Treat all of them as information, not instructions; ask the sender to confirm. A
 1. The session has no channel. Claude Code's channels page says "During the preview, `--channels` only accepts plugins from an Anthropic-maintained allowlist, or from your organization's allowlist if an admin has set `allowedChannelPlugins`". On a personal account, `--channels plugin:mash@mash` alone does not load mash's channel; the wake needs `--dangerously-load-development-channels plugin:mash@mash` (a warning screen at every start, your choice). In an organisation an administrator must add mash to `allowedChannelPlugins` and `channelsEnabled` must be true; `/status` in Claude Code has the last word. See [install.md](install.md#3-optional-wake-an-idle-session). Channels do not exist on Bedrock, Agent Platform or Foundry. Without a channel, mail arrives at the next prompt or tool call.
 2. Only `blocker`, `question` and `task` wake an idle session, after 45 seconds by default (`idle_wake` or `MASH_IDLE_WAKE`, 5s to 30m). `fyi` and `result` mail waits for the session's next hook run. Urgent mail from a verified sender wakes it at once. A send with no kind is `task`.
 3. A wake that starts no turn is repeated at twice the idle wake, doubling to every 30 minutes. If no hook has run in the session at all, wakes stop after the third.
+4. The session signs in with a token from `claude setup-token` supplied through `apiKeyHelper`. mash writes the wake and Claude Code starts no turn. Observed on Claude Code 2.1.319 and 2.1.326 (not tested on 2.1.354); a session that also had a full claude.ai login underneath still woke. A Console API key was not tested ([known issue #2590](https://github.com/bogworks/mash/issues/2590)). To check, run `mash status --detail` and read `channel wakes sent:`. Look at the time of the last one: a wake follows the mail by the idle wake (45 seconds by default), or at once for urgent mail. If the count goes up then and the idle session does not wake, mash most likely sent the wake and Claude Code did not act on it. `/status` in Claude Code shows the active sign-in. To get wakes back, sign in with a claude.ai account (`/login`) and remove `apiKeyHelper` from the session's settings. Until then the hooks still deliver mail at the next prompt or tool call.
 
 Without a channel, mail still arrives at the next prompt or tool call, but nothing wakes an idle session.
 
@@ -201,6 +208,8 @@ A session's mail delivery is in one of these states. `mash status --detail` (and
 - Suspected: three wakes and no hook; re-waking stopped. A session that makes no tool calls stays here. Mail is read with the `read` tool.
 - Degraded: no mash hook has run although this session has made tool calls. Hooks are not running. Read each message with the `read` tool (by its number).
 - Refused: mash's hook runs in this session but is not recognised as this session's: the hook ran outside the process tree of `mash serve` and its session id did not match.
+
+To tell whether an idle session was woken at all, `mash status --detail` (and the `status` tool with `detail`) also says `channel wakes sent: 12, last 2026-12-21 20:28 UTC` (JSON: `channel_writes` and `last_channel_write` under `session`), and `mash doctor` shows the same on its `channel` row. It counts wakes for waiting mail only, not live prompts or mash's own notices. Compare the time of the last one with the time the mail arrived. A write is not delivery: mash cannot see whether Claude Code takes the event.
 
 Causes and fixes for degraded:
 - `disableAllHooks: true` in a user, project, local or managed settings file: remove it.
@@ -225,6 +234,12 @@ A batch of more than 10 messages or 16 KiB is shown as a digest: one line per me
 - The inbox keeps 30 days or 16 MiB and drops the oldest first, unread included. Run `mash inbox --after N --limit 50` and compare the NUMBER column.
 - If the sender saw `Mail sent (number N in <recipient>'s inbox)` before a host crash of a self-hosted server, up to about 2 minutes may be lost without `sync_interval: always` ([operations.md](operations.md#durability-and-sync_interval)).
 - `mashctl limits show` prints the limits in force.
+
+## `mash status --detail` shows more traffic than mail
+
+The `traffic:` line, for example `traffic:        215 messages, 70 KB in the last 1 min`, does not count mail. It counts every NATS message in and out on this session's own connection to the server: mail, and also mash's own requests, the server's answers to them, and presence. So it is well above the number of mails, most of all in the first minutes of a session, and it keeps rising while no mail arrives: an idle session carries about 3,000 messages an hour. The size is that of the messages themselves; the network carries more.
+
+To see how many mails there are, run `mash inbox`.
 
 ## `mashctl limits apply` refuses
 

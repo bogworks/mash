@@ -2,7 +2,7 @@ name: security
 # A docs-only pull request skips the work at job level (the changes job, scripts/ci-changes), so govulncheck and codeql
 # still report, as skipped (codeql runs on a pull request only in the merge queue); no workflow-level paths filter, since a
 # required check that never reports stalls the merge queue. A push and the weekly schedule always run, because new advisories appear without any change here. No
-# third-party actions: govulncheck runs through `go run` at a pinned version, CodeQL is GitHub's own.
+# third-party actions: govulncheck is the runners' pinned copy (scripts/ci-tool, never fetched), CodeQL is GitHub's own.
 on:
   push:
     branches: [main]
@@ -12,7 +12,7 @@ on:
 permissions:
   contents: read
 env:
-  GOTOOLCHAIN: go1.27.4
+  GOTOOLCHAIN: go1.27.5
 concurrency:
   group: security-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -77,7 +77,7 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
+      - run: scripts/ci-tool govulncheck golang.org/x/vuln@v1.9.0 ./...
   codeql:
     # Code scanning is free on public repositories only; on a private one the upload fails ("Code scanning is not enabled").
     # Skipped only when changes says docs-only; !cancelled() runs it when changes itself failed (fail closed).

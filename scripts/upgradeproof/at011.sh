@@ -13,7 +13,7 @@
 #
 # Environment: AT011_REPO (the repository to read the candidate from, default the repository this script is in),
 # AT011_GH_REPO (the GitHub repository owner/name the previous release is read from; default the owner/name of AT011_REPO
-# when that is a github.com URL, or of its origin remote when it is a checkout; the script stops if neither names one), AT011_IMAGE (default golang:1.27), AT011_ARCH (amd64 or arm64,
+# when that is a github.com URL, or of its origin remote when it is a checkout; the script stops if neither names one), AT011_IMAGE (default the pinned golang image), AT011_ARCH (amd64 or arm64,
 # default amd64).
 #
 # The previous release's SHA256SUMS comes from the same place as the files it vouches for, so it is verified here, on
@@ -31,7 +31,7 @@ COMMIT=${1:-}
 OUT=${2:-}
 VERSION=${3:-}
 PREV=${4:-}
-IMAGE=${AT011_IMAGE:-golang:1.27@sha256:5f1b98fa02fe396ebce2a0227a0e08309e11792915b9dd2e1f71053d7e7e6666}
+IMAGE=${AT011_IMAGE:-golang:1.27.5@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a}
 ARCH=${AT011_ARCH:-amd64}
 HERE=$(cd "$(dirname "$0")" && pwd)
 REPO=${AT011_REPO:-$HERE/../..}

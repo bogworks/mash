@@ -81,6 +81,11 @@ func (d *deployment) wantShown(ctx context.Context, t *testing.T, gen, pending u
 	step(t, "policy show agrees: generation %d, pending %d, in force %v", v.Generation, p, v.InForce)
 }
 
+// flat is s with every run of white space made one space: mashctl folds long lines, so words are matched without
+// regard to where the folds fall.
+func flat(s string) string { return strings.Join(strings.Fields(s), " ") }
+
+// wantOut requires the exit code and, with white space collapsed on both sides, each of parts in the output.
 func wantOut(t *testing.T, what string, r result, rc int, parts ...string) {
 	t.Helper()
 	if r.RC != rc {
@@ -88,7 +93,7 @@ func wantOut(t *testing.T, what string, r result, rc int, parts ...string) {
 		return
 	}
 	for _, p := range parts {
-		if !strings.Contains(r.Out, p) {
+		if !strings.Contains(flat(r.Out), flat(p)) {
 			t.Errorf("%s: the output does not say %q; output:\n%s", what, p, r.Out)
 			return
 		}
@@ -124,7 +129,7 @@ func TestE2EApplyCommands(t *testing.T) {
 	r := d.policyCtl(ctx, nil, "apply", file1, "--dry-run")
 	wantOut(t, "apply --dry-run", r, 0, "nothing in force; this would be generation 1", "nothing was changed")
 	d.wantShown(ctx, t, 0, 0)
-	if r := d.policyCtl(ctx, nil, "show"); !strings.Contains(r.Out, "no policy in force") {
+	if r := d.policyCtl(ctx, nil, "show"); !strings.Contains(flat(r.Out), "no policy in force") {
 		t.Errorf("show after the dry run does not say no policy is in force")
 	}
 	// with nothing in force every pair is open. design -> build is the mail file1 allows, so it is no cutoff later.

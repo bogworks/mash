@@ -30,6 +30,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -44,6 +45,7 @@ import (
 	"github.com/bogworks/mash/internal/ctlkeys"
 	"github.com/bogworks/mash/internal/endpoint"
 	"github.com/bogworks/mash/internal/sap"
+	"github.com/bogworks/mash/internal/sapsdk"
 	"github.com/bogworks/mash/internal/store"
 )
 
@@ -214,7 +216,7 @@ func confInboxRun(t *testing.T, refused bool, args ...string) confOutRun {
 	if err != nil {
 		t.Fatal(err)
 	}
-	alice, err := sap.IdentityFromCredsAt("alice.creds", raw)
+	alice, err := sapsdk.IdentityFromCredsAt("alice.creds", raw)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -290,7 +292,7 @@ func confInboxManyRunWith(t *testing.T, none bool) confOutRun {
 	if err != nil {
 		t.Fatal(err)
 	}
-	alice, err := sap.IdentityFromCredsAt("alice.creds", raw)
+	alice, err := sapsdk.IdentityFromCredsAt("alice.creds", raw)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -658,6 +660,35 @@ func init() {
 	reg("endpoint create With --dry-run", func(t *testing.T) confOutRun {
 		return confOutRun{ran: newConfWorld(t, true).run("endpoint", "create", "acme.demo.bob", "--dry-run")}
 	})
+	// a machine where mash is not set up: no config.json and no server
+	for _, c := range []struct {
+		verb string
+		args []string
+	}{
+		{"endpoint create", []string{"endpoint", "create", "acme.demo.bob"}},
+		{"endpoint delete", []string{"endpoint", "delete", "acme.demo.bob", "--yes"}},
+		{"endpoint list", []string{"endpoint", "list"}},
+		{"endpoint suspend", []string{"endpoint", "suspend", "acme.demo.bob"}},
+	} {
+		reg(c.verb+" Mash is not set up here", func(t *testing.T) confOutRun {
+			return confOutRun{ran: newConfWorld(t, false).run(c.args...)}
+		})
+	}
+	reg("endpoint list config.json has no owner", func(t *testing.T) confOutRun {
+		w := newConfWorld(t, false)
+		cfg := filepath.Join(w.a.env["MASH_CONFIG_DIR"], "config.json")
+		if err := os.MkdirAll(filepath.Dir(cfg), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(cfg, []byte(`{"servers":["`+w.url+`"]}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return confOutRun{ran: w.run("endpoint", "list")}
+	})
+	reg("endpoint create Created for an owner other than the configured one", func(t *testing.T) confOutRun {
+		w := newConfWorld(t, true)
+		return confOutRun{ran: w.run("endpoint", "create", "other.demo.dave"), subs: []string{"<config dir>", w.a.env["MASH_CONFIG_DIR"]}}
+	})
 	reg("endpoint create --public-key without --out", func(t *testing.T) confOutRun {
 		return confOutRun{ran: newConfWorld(t, true).run("endpoint", "create", "acme.demo.bob", "--public-key", "bob.pub")}
 	})
@@ -806,6 +837,11 @@ func init() {
 		inTmp(t)
 		return confOutRun{ran: w.run("endpoint", "reissue", "acme.demo.bob", "--out", "acme.demo.bob.join")}
 	})
+	reg("endpoint reissue Reissued, installed here", func(t *testing.T) confOutRun {
+		w := newConfWorld(t, true)
+		w.do("endpoint", "create", "acme.demo.bob")
+		return confOutRun{ran: w.run("endpoint", "reissue", "acme.demo.bob")}
+	})
 	reg("endpoint reissue With --detail", func(t *testing.T) confOutRun {
 		w := newConfWorld(t, true)
 		w.do("endpoint", "create", "acme.demo.bob")
@@ -872,6 +908,40 @@ func init() {
 		return confOutRun{ran: confTerminal(t, func() confRan {
 			return w.run("endpoint", "reissue", "acme.demo.bob", "--out", "acme.demo.bob.join", "--json")
 		})}
+	})
+	reg("endpoint renew Renewed", func(t *testing.T) confOutRun {
+		w := newConfWorld(t, true)
+		w.do("endpoint", "create", "acme.demo.bob")
+		confFakeRenew(t, w, "acme.demo.bob", true)
+		return confOutRun{ran: w.run("endpoint", "renew", "acme.demo.bob")}
+	})
+	reg("endpoint renew Not in use in time", func(t *testing.T) confOutRun {
+		w := newConfWorld(t, true)
+		w.do("endpoint", "create", "acme.demo.bob")
+		confFakeRenew(t, w, "acme.demo.bob", false)
+		return confOutRun{ran: w.run("endpoint", "renew", "acme.demo.bob", "--wait", "0s")}
+	})
+	reg("endpoint renew No such endpoint", func(t *testing.T) confOutRun {
+		w := newConfWorld(t, true)
+		confFakeRenew(t, w, "acme.demo.dave", false)
+		return confOutRun{ran: w.run("endpoint", "renew", "acme.demo.dave")}
+	})
+	reg("endpoint renew --json", func(t *testing.T) confOutRun {
+		w := newConfWorld(t, true)
+		w.do("endpoint", "create", "acme.demo.bob")
+		confFakeRenew(t, w, "acme.demo.bob", true)
+		ran := confTerminal(t, func() confRan { return w.run("endpoint", "renew", "acme.demo.bob", "--json") })
+		var j struct {
+			Key       string `json:"key"`
+			IssuedAt  int64  `json:"iat"`
+			RevokedAt string `json:"revoked_at"`
+		}
+		if err := json.Unmarshal([]byte(ran.out), &j); err != nil {
+			t.Fatalf("renew --json: %v: %q", err, ran.out)
+		}
+		return confOutRun{ran: ran, subs: []string{
+			"UDXU4RCSJNZOIQHZNWXHXORDPRTGNJAHAHFRGZNEEJCPQTT2M7NLCNF4", j.Key, "1790000000", strconv.FormatInt(j.IssuedAt, 10),
+			"2026-12-02T10:00:00Z", j.RevokedAt}}
 	})
 
 	reg("version Version", func(t *testing.T) confOutRun {
@@ -978,9 +1048,6 @@ func confPattern(text string) string {
 // confOutputProblems compares a case's run with the specification: exact text on its stream, and on the other stream
 // only what the rules above allow, and the exit code.
 func confOutputProblems(path string, oc confOutCase, r confOutRun) []string {
-	if folded, ok := confFolded[path+"|"+oc.Case]; ok {
-		oc.Text = folded
-	}
 	text := strings.NewReplacer(r.subs...).Replace(oc.Text)
 	if len(r.subs) == 0 {
 		text = oc.Text
@@ -1097,17 +1164,9 @@ var (
 func confJoinFolds(s string) string {
 	s = confDoctorCont.ReplaceAllString(s, " $1")
 	s = confBlockValue.ReplaceAllString(s, "$1: ")
-	// A status line that starts with a server address is not joined: its fold is the one the specification shows
-	// (see confFolded), and a fold of a long temporary folder is in an error or a warning.
+	// A status line that starts with a server address is not joined: its fold is the one the specification shows, and a
+	// fold of a long temporary folder is in an error or a warning.
 	return unfoldFrom(s, false)
-}
-
-// confFolded holds the cases of the released specification whose text changed under standing order 18: the code
-// prints the folded form, and spec/mashctl.json carries it in an x-output-next entry with `replaces` naming the case
-// (ADR 0164). The released case stays in x-output until the release marker moves it; this is the one place the test
-// compares the folded text in its stead. Keyed by the command path, then the case.
-var confFolded = map[string]string{
-	"status|No admin credentials": "tls://localhost:4222: admin credentials are not set: set MASH_ADMIN_CREDS, or\n  \"admin_creds\" in config.json",
 }
 
 // confNeededFold reports whether undoing the folds of got (giving joined) leaves a line wider than 80 columns, which

@@ -98,6 +98,14 @@
       "note": "One line on stderr; nothing is installed."
      },
      {
+      "case": "Intel Mac",
+      "text": "error: Intel Macs are not supported from 0.6.5. Build mash from source: https://github.com/bogworks/mash/blob/main/docs/install.md#verify-what-you-download",
+      "stream": "stderr",
+      "exit": 1,
+      "issue": "#2583",
+      "note": "One line on stderr; nothing is downloaded or installed (ADR 0256). The repo (MASH_REPO) varies. A shell under Rosetta on Apple silicon is not refused."
+     },
+     {
       "case": "The tag's commit cannot be read",
       "text": "error: could not read the commit of bogworks/mash v0.5.9; nothing was installed\nhint: gh auth login, then run the install again",
       "stream": "stderr",

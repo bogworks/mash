@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/bogworks/mash/internal/echo"
 	"github.com/bogworks/mash/internal/render"
 	"github.com/bogworks/mash/internal/spool"
 )
@@ -25,11 +26,11 @@ func FormatMsgRef(r MsgRef) string { return render.Num(r.Stream, r.Seq) }
 func ParseMsgRef(s string) (MsgRef, error) {
 	t := strings.TrimPrefix(strings.TrimSpace(s), "#")
 	if t == "" || strings.Trim(t, "0123456789") != "" {
-		return MsgRef{}, fmt.Errorf("mash: %q is not a message number (a number like 5)", s)
+		return MsgRef{}, fmt.Errorf("mash: %s is not a message number (a number like 5)", echo.Quote(s))
 	}
 	seq, err := strconv.ParseUint(t, 10, 64)
 	if err != nil || seq == 0 {
-		return MsgRef{}, fmt.Errorf("mash: %q is not a message number (a number like 5)", s)
+		return MsgRef{}, fmt.Errorf("mash: %s is not a message number (a number like 5)", echo.Quote(s))
 	}
 	return MsgRef{Seq: seq}, nil
 }

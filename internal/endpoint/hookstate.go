@@ -45,6 +45,46 @@ type HookRecord struct {
 	At       time.Time `json:"at"`
 	// Traffic is the connection's last hour as of the serve's last sample (traffic.go); a shell shows it as the session's.
 	Traffic *Traffic `json:"traffic,omitempty"`
+	// ChannelWrites is how many mail wakes this serve has written to its client since it started, and
+	// LastChannelWrite when the last was (nil for none). A write is not delivery: mash cannot see whether the client takes it.
+	// ChannelWrites is nil in a record from a serve that did not count them; this serve always writes it, 0 included.
+	ChannelWrites    *int64     `json:"channel_writes,omitempty"`
+	LastChannelWrite *time.Time `json:"last_channel_write,omitempty"`
+}
+
+// NoteChannelWrites tells the endpoint that serve has written its n-th mail wake, at at. It records them in
+// the hook record, at most once per wake, from the recorder's own goroutine: it never waits for the spool.
+func (e *Endpoint) NoteChannelWrites(n int64, at time.Time) {
+	next := &chanWrites{n: n, at: at}
+	for {
+		cur := e.chanSnap.Load()
+		if cur != nil && cur.n >= n { // a later call with a lower count came out of order: keep the larger
+			break
+		}
+		if e.chanSnap.CompareAndSwap(cur, next) {
+			break
+		}
+	}
+	select {
+	case e.chanKick <- struct{}{}:
+	default: // a record is already due
+	}
+}
+
+// ChannelWrites is how many mail wakes serve has written since it started, and when the last was (zero if none).
+func (e *Endpoint) ChannelWrites() (int64, time.Time) {
+	c := e.chanSnap.Load()
+	if c == nil || c.n == 0 {
+		return 0, time.Time{}
+	}
+	return c.n, c.at.UTC()
+}
+
+// chanWrites is the count of mail wakes and the time of the last, kept as one value so that they are read
+// together.
+type chanWrites struct {
+	n  int64
+	at time.Time
 }
 
 // hookStateOf is the hook state from the spool's own files and the detector's verdict. A hook run since the bind (the
@@ -162,6 +202,11 @@ func (e *Endpoint) recordHookState(ctx context.Context) {
 		cp := *tr
 		rec.Traffic = &cp
 	}
+	n, at := e.ChannelWrites()
+	rec.ChannelWrites = &n // always, 0 included: a record without it is from a serve that did not count
+	if n > 0 {
+		rec.LastChannelWrite = &at
+	}
 	// The detector's state as it stands: no call is ending now, so none is supplied (a synthetic call time would make one
 	// real call followed by HookGrace look like a second call that never happened).
 	switch e.hl.state(time.Time{}) {
@@ -176,10 +221,18 @@ func (e *Endpoint) recordHookState(ctx context.Context) {
 	}
 	rec.At = time.Now().UTC()
 	b, err := json.Marshal(rec)
-	if err == nil && sp.NoteHookState(b) == nil {
-		key := string(kb)
-		e.hookRecorded.Store(&key)
+	if err != nil {
+		return
 	}
+	if err = sp.NoteHookState(b); err != nil {
+		if e.log != nil && e.recFailLogged.CompareAndSwap(false, true) {
+			e.log.Printf("session record: %v (a status at a shell cannot show this session's state)", err)
+		}
+		return
+	}
+	e.recFailLogged.Store(false)
+	key := string(kb)
+	e.hookRecorded.Store(&key)
 }
 
 // holdsLease is true while this serve holds the endpoint: always without a lease (tests, no-lease mode), otherwise until
@@ -219,6 +272,7 @@ func (e *Endpoint) recordHookStates(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+		case <-e.chanKick:
 		}
 	}
 }
@@ -252,15 +306,56 @@ func (e *Endpoint) clearHookState() {
 	e.hookRecorded.Store(nil)
 }
 
+// WakeGrace is how long after a mail wake the lack of a hook run says nothing: a turn needs a moment to start, and
+// its first hook a moment more.
+const WakeGrace = 30 * time.Second
+
+// noHookSinceWake is whether a mail wake was written, long enough ago, and no hook has run since: neither the main
+// session's nor a subagent's. It says nothing when the hooks are degraded or refused: they are then the known problem.
+// The session and a shell both decide with it, so that they agree.
+func noHookSinceWake(sp spool.Spool, hooks string, writes int64, last, now time.Time) bool {
+	if hooks == HookDegraded || hooks == HookRefused || writes <= 0 || last.IsZero() || now.Sub(last) < WakeGrace {
+		return false
+	}
+	return !sp.HookedSince(last) && !sp.AliveSince(last)
+}
+
+// NoHookSinceWake is noHookSinceWake for this session, whose serve has written writes mail wakes, the last at
+// last. Before the spool is bound it is false: there is no record of hook runs to read.
+func (e *Endpoint) NoHookSinceWake(writes int64, last time.Time) bool {
+	e.hl.mu.Lock()
+	sp, bound := e.hl.sp, e.hl.bound
+	e.hl.mu.Unlock()
+	return bound && noHookSinceWake(sp, e.HookState(), writes, last, time.Now())
+}
+
+// DiskSession is what a shell knows about the session on this machine, all from one read of its serve's record.
+type DiskSession struct {
+	Hooks, Storage string
+	// MainHook is true when a hook of the main session itself has run since the record's Since (what
+	// Endpoint.MainHookRan says in the session).
+	MainHook bool
+	// Scanning is true while serve checks the stored mail before it delivers any (StoredScanRunning).
+	Scanning bool
+	// Traffic is the last hour as of serve's last sample (up to a minute old); nil before there are figures.
+	Traffic *Traffic
+	// ChannelWrites is how many mail wakes serve recorded as written, and LastChannelWrite when the last was
+	// (zero if none). nil when the record has no count (a serve from before it was kept): nothing is known then, which is
+	// not the same as none.
+	ChannelWrites    *int64
+	LastChannelWrite time.Time
+	// NoHookSinceWake is what Endpoint.NoHookSinceWake says in the session.
+	NoHookSinceWake bool
+}
+
 // SessionOnDisk is what mash status at a shell says about the session on this machine whose serve recorded its state in
-// the spool: the hook state and the storage word, which is decided here, by trying the folder. ok is false when no live
-// serve of this machine recorded one (no session, or one that no longer holds the endpoint). The serve's process must
-// still exist: a killed serve leaves its file behind. mainHook is true when a hook of the main session itself has run
-// since the record's Since (what Endpoint.MainHookRan says in the session).
-func SessionOnDisk(sp spool.Spool) (hooks, storage string, mainHook, ok bool) {
+// the spool. The storage word is decided here, by trying the folder. ok is false when no live serve of this machine
+// recorded one (no session, or one that no longer holds the endpoint). The serve's process must still exist: a killed
+// serve leaves its file behind.
+func SessionOnDisk(sp spool.Spool) (DiskSession, bool) {
 	rec, ok := liveRecord(sp)
 	if !ok {
-		return "", "", false, false
+		return DiskSession{}, false
 	}
 	det := HooklessNone
 	switch rec.Hooks {
@@ -269,28 +364,16 @@ func SessionOnDisk(sp spool.Spool) (hooks, storage string, mainHook, ok bool) {
 	case HookSuspected:
 		det = HooklessSuspected
 	}
-	st := StorageOK
+	d := DiskSession{Hooks: hookStateOf(sp, rec.Since, det), Storage: StorageOK, MainHook: sp.HookedSince(rec.Since),
+		Scanning: rec.Scanning, Traffic: rec.Traffic, ChannelWrites: rec.ChannelWrites}
 	if !sp.Writable() {
-		st = StorageFailing
+		d.Storage = StorageFailing
 	}
-	return hookStateOf(sp, rec.Since, det), st, sp.HookedSince(rec.Since), true
-}
-
-// TrafficOnDisk is, at a shell, the traffic of the last hour that the live serve of this machine's session recorded at its
-// last sample (up to a minute old). ok is false when there is no such serve or it has no figures yet.
-func TrafficOnDisk(sp spool.Spool) (Traffic, bool) {
-	rec, ok := liveRecord(sp)
-	if !ok || rec.Traffic == nil {
-		return Traffic{}, false
+	if rec.ChannelWrites != nil && rec.LastChannelWrite != nil {
+		d.LastChannelWrite = rec.LastChannelWrite.UTC()
+		d.NoHookSinceWake = noHookSinceWake(sp, d.Hooks, *rec.ChannelWrites, d.LastChannelWrite, time.Now())
 	}
-	return *rec.Traffic, true
-}
-
-// ScanOnDisk is true at a shell when the live serve of this machine's session says it is checking the stored mail
-// (StoredScanRunning), from what it recorded in the spool.
-func ScanOnDisk(sp spool.Spool) bool {
-	rec, ok := liveRecord(sp)
-	return ok && rec.Scanning
+	return d, true
 }
 
 // DirAccessible is whether this process can write to dir and search it (a directory it cannot search cannot take a new entry), by asking the system without writing anything (the hook record

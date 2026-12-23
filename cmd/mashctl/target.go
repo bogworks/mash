@@ -18,7 +18,7 @@ import (
 )
 
 // maskURL hides the userinfo of a server URL, so it is never printed.
-func maskURL(u string) string { return config.RedactURL(u) }
+func maskURL(u string) string { return config.ShownURL(u) }
 
 // getsid is the session id of this process; a test replaces it. Where it fails, the warnings print every time.
 var getsid = sysGetsid

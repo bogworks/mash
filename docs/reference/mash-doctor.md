@@ -692,10 +692,21 @@ classes are in refused_by_class only, and the refused entry of checks has no
 more than the usual four keys. While the first start's check of the stored
 mail is skipped because the state directory cannot be written, and only then,
 a row named `stored mail` with state skip follows the delivery row; it changes
-neither the problem count nor the exit status. The launcher row, which says
-which mash the plugin's launcher started, reports how the mash it runs in was
-launched: it shows in a session's own doctor (the MCP tool), and a mash doctor
-typed in a shell has no launcher row.
+neither the problem count nor the exit status. When the session's state is
+known (inside it, or at a shell on its machine while its serve runs), a row
+named `channel` follows the delivery row and says how many wakes for waiting
+mail serve has written to Claude Code and when the last was (live prompts and
+mash's own notices are not counted); it is always ok and never a warning or a
+problem, and a write is not delivery: mash cannot see whether Claude Code
+takes the event. When a wake was written at least 30 seconds ago and no hook
+has run since, and hooks are not degraded or refused, the row says so on more
+lines, 'no hook has run since;', 'check the channel flag and the sign-in in
+/status' and 'see "An idle session is not woken" in docs/troubleshooting.md'
+(in --json, channel_note after a '; ' in the row's detail); the row stays ok
+and the exit status does not change. The launcher row, which says which mash
+the plugin's launcher started, reports how the mash it runs in was launched:
+it shows in a session's own doctor (the MCP tool), and a mash doctor typed in
+a shell has no launcher row.
 
 ## What it replaces
 

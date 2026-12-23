@@ -332,3 +332,33 @@ func TestCredentialScanWritesNoCursorWithoutAStateDir(t *testing.T) {
 		t.Fatalf("scan: %v, cursor %q", err, cur)
 	}
 }
+
+func TestCredentialScanBudgetEndsTheWaitForAHeldCredsLock(t *testing.T) {
+	w := newWorld(t, "a")
+	_, iat0 := credFileOf(t, w, "a")
+	w.mailCredential(t, "a", w.e.Reissue(t, w.env["a"]["MASH_CREDS"], tAddr("a").String(), iat0+5), "1")
+	lock, err := os.OpenFile(w.env["a"]["MASH_CREDS"]+".lock", os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	defer credswap.SetLockWaitForTest(time.Minute)()
+	defer endpoint.SetCredentialScanBudgetForTest(300 * time.Millisecond)()
+	start := time.Now()
+	reports, _, err := w.scanOnce(t, "a", false)
+	if el := time.Since(start); el > 5*time.Second {
+		t.Fatalf("the scan took %v, its budget was 300ms", el)
+	}
+	if err != nil && !errors.Is(err, endpoint.ErrCredentialScanIncomplete) {
+		t.Fatalf("scan: %v", err)
+	}
+	if err == nil && (len(reports) != 1 || !strings.Contains(reports[0], "locked by another writer")) {
+		t.Fatalf("reports %q", reports)
+	}
+	if _, iat := credFileOf(t, w, "a"); iat != iat0 {
+		t.Fatalf("iat %d, the failed swap must write nothing", iat)
+	}
+}

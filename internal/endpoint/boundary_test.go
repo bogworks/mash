@@ -354,10 +354,9 @@ func TestBoundaryFyiBytesAtTheWakeThreshold(t *testing.T) {
 			f := newFixture(t, "a", "b")
 			f.idle = 300 * time.Millisecond
 			if c.wakes > 0 {
-				// The re-wake comes 2x idle after the first, so counting one idle after the first wake leaves one idle of slack:
-				// a loaded runner that stalls the test that long sees the legitimate second wake (#2294). Fyi mail never
-				// idle-wakes, so only the byte threshold wakes here, and a long idle leaves seconds of slack.
-				f.idle = 3 * time.Second
+				// Fyi mail never idle-wakes, so only the byte threshold wakes here. An idle wake far past the waits below
+				// keeps it so, and keeps the re-wake (2x idle after the first) out of a loaded runner's reach (#2294).
+				f.idle = time.Minute
 			}
 			b := f.client(t, "b")
 			ctx := context.Background()
@@ -370,14 +369,11 @@ func TestBoundaryFyiBytesAtTheWakeThreshold(t *testing.T) {
 			old := SpoolWakeBytes
 			SpoolWakeBytes = held + c.extra // before serve starts: it reads the variable on every check
 			t.Cleanup(func() { SpoolWakeBytes = old })
-			_, ev, sp := f.runSpooled(t, "a")
-			if err := sp.Touch(); err != nil {
-				t.Fatal(err)
-			}
-			until(t, "2 spooled", func() bool { return len(waiting(t, sp)) == 2 })
+			_, ev, sp := f.runSpooledHooked(t, "a") // the mail is already sent, so the hook must precede serve's first pull
+			waitSpooledProgress(t, sp, 2)
 			if c.wakes > 0 {
-				ev.waitFor(t, 1, 2*time.Second) // before the 3 s idle: the byte threshold wakes at once
-				time.Sleep(time.Second)         // the re-wake is 2x the idle wake (6 s) after the first
+				ev.waitFor(t, 1, 30*time.Second) // before the 1 min idle: the byte threshold wakes
+				time.Sleep(time.Second)          // a second wake for the same bytes would show by now
 			} else {
 				time.Sleep(5 * f.idle) // past the idle wake and the first re-wake
 			}

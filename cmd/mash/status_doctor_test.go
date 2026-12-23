@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -435,9 +436,10 @@ func TestStatusAndDoctorDoorsAgree(t *testing.T) {
 	other := testenv.Start(t)
 	badCreds, _ := other.Mint(t, tAddr("a"))
 	cases := map[string]map[string]string{
-		"ready":     strictEnv(w, "a", nil),
-		"refused":   strictEnv(w, "a", map[string]string{"MASH_CREDS": badCreds}),
-		"no server": strictEnv(w, "a", map[string]string{"MASH_SERVER": "tls://127.0.0.1:1", "MASH_OPEN_TIMEOUT": "2s"}),
+		"ready": strictEnv(w, "a", nil),
+		// a state directory each, so that no shell of these two reads the record of the ready case's serve
+		"refused":   strictEnv(w, "a", map[string]string{"MASH_CREDS": badCreds, "MASH_STATE_DIR": t.TempDir()}),
+		"no server": strictEnv(w, "a", map[string]string{"MASH_SERVER": "tls://127.0.0.1:1", "MASH_OPEN_TIMEOUT": "2s", "MASH_STATE_DIR": t.TempDir()}),
 	}
 	writeRefused(t, cases["refused"], 2)
 	id := 100
@@ -451,6 +453,11 @@ func TestStatusAndDoctorDoorsAgree(t *testing.T) {
 			id++
 			if name == "ready" { // the stored-mail scan is over, and a hook has run in the session, so its delivery row is ok (the shell skips it, see below)
 				hookRan(t, w, s, "a")
+			}
+			if name == "ready" { // the shell reads the session, its channel wakes included, from what serve has recorded
+				eventually(t, 10*time.Second, "the shell reads the session's channel wakes", func() bool {
+					return strings.Contains(runMash(env, "status", "--detail").out, "channel wakes sent: ")
+				})
 			}
 			cli := runMash(env, tool)
 			cj := runMash(env, tool, "--json")
@@ -468,7 +475,18 @@ func TestStatusAndDoctorDoorsAgree(t *testing.T) {
 				wantText = strings.Replace(wantText, "delivery  skip  checked only inside a Claude Code session", "delivery  ok", 1)
 				wantText = strings.Replace(wantText, "2 checks were skipped.", "1 check was skipped.", 1)
 			}
-			if got := resultText(r); got != wantText {
+			// a session also knows its own channel wakes, which a shell reads only from a serve that bound its spool: only
+			// the ready case has one, so only the others drop the session's row
+			chanRow := regexp.MustCompile(`(?m)^channel +ok +wakes sent: [^\n]*\n`)
+			dropChan := name != "ready"
+			got := resultText(r)
+			if tool == "doctor" && chanRow.MatchString(wantText) == dropChan {
+				t.Errorf("%s: the shell's channel row, wanted %v: %q", name, !dropChan, wantText)
+			}
+			if dropChan {
+				got = chanRow.ReplaceAllString(got, "")
+			}
+			if got != wantText {
 				t.Errorf("%s/%s: MCP text %q, CLI %q", name, tool, got, wantText)
 			}
 			var cliObj map[string]any
@@ -487,6 +505,15 @@ func TestStatusAndDoctorDoorsAgree(t *testing.T) {
 						m["state"], m["detail"] = "ok", nil
 					}
 				}
+			}
+			if rows, _ := sc["checks"].([]any); dropChan && tool == "doctor" {
+				var keep []any
+				for _, row := range rows {
+					if row.(map[string]any)["name"] != "channel" {
+						keep = append(keep, row)
+					}
+				}
+				sc["checks"] = keep
 			}
 			if !reflect.DeepEqual(cliObj, sc) {
 				t.Errorf("%s/%s: structured %v, CLI --json %v", name, tool, sc, cliObj)
@@ -524,7 +551,7 @@ func TestDegradedServeAnswersStatusAndDoctor(t *testing.T) {
 	r = s.call(t, 13, "doctor", `{}`)
 	sc, _ := r["structuredContent"].(map[string]any)
 	rows, _ := sc["checks"].([]any)
-	if sc == nil || sc["endpoint"] != nil || sc["problems"] != float64(1) || sc["warnings"] != float64(0) || len(rows) != 7 {
+	if sc == nil || sc["endpoint"] != nil || sc["problems"] != float64(1) || sc["warnings"] != float64(0) || len(rows) != 8 { // the channel row too: the session's own state is known
 		t.Fatalf("structured %v", r)
 	}
 	if rows[2].(map[string]any)["state"] != "skip" || rows[2].(map[string]any)["detail"] != "needs the config" {
@@ -578,6 +605,27 @@ func TestStatusAndDoctorUntrustedCertificate(t *testing.T) {
 	dj := runMash(env, "doctor", "--json")
 	if !strings.Contains(dj.out, `{"name":"server","state":"fail","detail":"`+text+`","fix":null}`) || !strings.Contains(dj.out, `"hint":null`) {
 		t.Fatalf("doctor --json: %+v", dj)
+	}
+}
+
+// A certificate from a CA the client trusts that does not cover the dialed name is not "not trusted": status and doctor
+// say the name, what the certificate covers and the way out, and the reason code stays server_untrusted.
+func TestStatusAndDoctorCertificateNameMismatch(t *testing.T) {
+	w := tlsWorld(t, "a")
+	url, ca := testenv.SANMissServer(t, "nats.test")
+	env := strictEnv(w, "a", map[string]string{"MASH_SERVER": url, "MASH_CA": ca, "MASH_OPEN_TIMEOUT": "5s"})
+	text := `the server's certificate does not cover "127.0.0.1" (it covers nats.test): ` +
+		`if this is the server you expect, dial a name it covers, or reissue the certificate to include "127.0.0.1"`
+	r := runMash(env, "status")
+	if r.code != 1 || r.out != tTo("a")+": not ready: "+text+"\n" || r.errs != "hint: mash doctor\n" {
+		t.Fatalf("status: %+v", r)
+	}
+	if code, rc, _, _ := detailOf(t, env); code != 1 || rc != "server_untrusted" {
+		t.Errorf("reason code %q, want server_untrusted", rc)
+	}
+	d := runMash(env, "doctor")
+	if d.code != 1 || !strings.Contains(d.out, "server    FAIL  "+text+"\n") {
+		t.Fatalf("doctor:\n%+v", d)
 	}
 }
 
@@ -683,8 +731,8 @@ func TestJSONPolicyByDestination(t *testing.T) {
 		tty  bool
 		want string
 	}{
-		{"non-terminal", false, `{"error":"unknown command \"nope\""}` + "\n"},
-		{"terminal", true, "{\n  \"error\": \"unknown command \\\"nope\\\"\"\n}\n"},
+		{"non-terminal", false, `{"error":"unknown command \"nope\"","hint":"mash --help"}` + "\n"},
+		{"terminal", true, "{\n  \"error\": \"unknown command \\\"nope\\\"\",\n  \"hint\": \"mash --help\"\n}\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cliframe.IsTerminal = func(io.Writer) bool { return tc.tty }

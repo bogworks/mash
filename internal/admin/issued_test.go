@@ -2,6 +2,7 @@ package admin_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -422,6 +423,145 @@ func TestRecordIssuedKeepsRevisionsUpToTheCap(t *testing.T) {
 	}
 }
 
+// issuedMaxAt reads the max_issued_at of each retained revision of key, oldest first.
+func issuedMaxAt(t *testing.T, js jetstream.JetStream, key string) []string {
+	t.Helper()
+	kv, err := js.KeyValue(context.Background(), store.IssuedBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := kv.History(context.Background(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, e := range h {
+		var r store.Issued
+		if err := json.Unmarshal(e.Value(), &r); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, r.MaxIssuedAt)
+	}
+	return out
+}
+
+// putOldIssued writes a record as an older mashctl did: straight to the bucket, with no max_issued_at.
+func putOldIssued(t *testing.T, js jetstream.JetStream, key string, at time.Time) {
+	t.Helper()
+	kv, err := js.KeyValue(context.Background(), store.IssuedBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := []byte(`{"public_key":"` + key + `","address":"x","kind":"endpoint","tags":[],"generation":0,"issued_at":"` + at.UTC().Format(time.RFC3339) + `"}`)
+	if _, err := kv.Put(context.Background(), key, b); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Every write carries max_issued_at, the greatest issued_at so far; past the cap the history is truncated but covered,
+// and Max is still the greatest time ever written, one written early with a later time included.
+func TestRecordIssuedCarriesTheMaxPastTheCap(t *testing.T) {
+	_, a, js := setup(t)
+	ctx := context.Background()
+	key := userKey(t)
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	future := base.Add(1000 * time.Hour)
+	for i := 0; i < store.IssuedHistory+6; i++ {
+		at := base.Add(time.Duration(i) * time.Minute)
+		if i == 1 {
+			at = future // an early write dated far ahead of the rest
+		}
+		if err := a.RecordIssued(ctx, store.Issued{PublicKey: key, Address: "x", Kind: store.IssuedEndpoint, IssuedAt: at.Format(time.RFC3339)}); err != nil {
+			t.Fatalf("record %d: %v", i, err)
+		}
+	}
+	got := issuedMaxAt(t, js, key)
+	if len(got) != store.IssuedHistory {
+		t.Fatalf("history holds %d, want %d", len(got), store.IssuedHistory)
+	}
+	for i, m := range got {
+		if m == "" {
+			t.Fatalf("retained revision %d has no max_issued_at", i)
+		}
+	}
+	times, found, err := a.IssuedHistoryByKey(ctx, key)
+	if err != nil || !found {
+		t.Fatalf("%v %v", found, err)
+	}
+	if !times.Truncated || !times.Covered || !times.Max.Equal(future) {
+		t.Errorf("Truncated %v Covered %v Max %v, want true true %v", times.Truncated, times.Covered, times.Max, future)
+	}
+	if times.Latest.Equal(future) || !times.Latest.Equal(base.Add(time.Duration(store.IssuedHistory+5)*time.Minute)) {
+		t.Errorf("Latest %v", times.Latest)
+	}
+}
+
+// An old-format record followed by a write starts the chain from its complete history; an old-format key already at the
+// cap gets no carried max and stays uncovered; a first entry carries its own time; MarkRevoked carries the max.
+func TestRecordIssuedStartsTheMaxChain(t *testing.T) {
+	_, a, js := setup(t)
+	ctx := context.Background()
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	rec := func(key string, at time.Time) store.Issued {
+		return store.Issued{PublicKey: key, Address: "x", Kind: store.IssuedEndpoint, IssuedAt: at.Format(time.RFC3339)}
+	}
+
+	first := userKey(t)
+	if err := a.RecordIssued(ctx, rec(first, base)); err != nil {
+		t.Fatal(err)
+	}
+	if got := issuedMaxAt(t, js, first); len(got) != 1 || got[0] != base.Format(time.RFC3339) {
+		t.Errorf("first entry: %v", got)
+	}
+
+	// old entries, one dated ahead, then a new write dated earlier than it
+	old := userKey(t)
+	putOldIssued(t, js, old, base)
+	putOldIssued(t, js, old, base.Add(500*time.Hour))
+	putOldIssued(t, js, old, base.Add(time.Hour))
+	if err := a.RecordIssued(ctx, rec(old, base.Add(2*time.Hour))); err != nil {
+		t.Fatal(err)
+	}
+	got := issuedMaxAt(t, js, old)
+	if want := base.Add(500 * time.Hour).Format(time.RFC3339); len(got) != 4 || got[3] != want {
+		t.Errorf("after an old-format history: %v, want the last to be %s", got, want)
+	}
+	if err := a.MarkRevoked(ctx, old, base.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if got := issuedMaxAt(t, js, old); len(got) != 5 || got[4] != got[3] {
+		t.Errorf("MarkRevoked: %v", got)
+	}
+	if tm, _, err := a.IssuedHistoryByKey(ctx, old); err != nil || !tm.Covered || !tm.Max.Equal(base.Add(500*time.Hour)) {
+		t.Errorf("%+v %v", tm, err)
+	}
+
+	// an old-format key already at the cap: the chain cannot start
+	full := userKey(t)
+	for i := 0; i < store.IssuedHistory; i++ {
+		putOldIssued(t, js, full, base.Add(time.Duration(i)*time.Minute))
+	}
+	if err := a.RecordIssued(ctx, rec(full, base.Add(time.Hour))); err != nil {
+		t.Fatal(err)
+	}
+	for i, m := range issuedMaxAt(t, js, full) {
+		if m != "" {
+			t.Fatalf("revision %d of an uncovered key carries %q", i, m)
+		}
+	}
+	tm, _, err := a.IssuedHistoryByKey(ctx, full)
+	if err != nil || tm.Covered || !tm.Truncated {
+		t.Errorf("uncovered key: %+v %v", tm, err)
+	}
+	// and a later write does not start it either
+	if err := a.RecordIssued(ctx, rec(full, base.Add(2*time.Hour))); err != nil {
+		t.Fatal(err)
+	}
+	if tm, _, err := a.IssuedHistoryByKey(ctx, full); err != nil || tm.Covered {
+		t.Errorf("uncovered key after a second write: %+v %v", tm, err)
+	}
+}
+
 // A bucket from the first version (history 8) is accepted, and Init raises it to the cap without losing a record.
 func TestInitRaisesAnOldIssuedBucketHistory(t *testing.T) {
 	e := testenv.Start(t)
@@ -533,7 +673,7 @@ func TestRecordIssuedCheckedRacingAddressesExactlyOneWins(t *testing.T) {
 }
 
 // IssuedHistoryByKey reports the maximum issued_at over every retained revision, not only the latest, and marks a
-// history at the cap as truncated.
+// history at the cap as truncated and covered.
 func TestIssuedHistoryByKey(t *testing.T) {
 	_, a, _ := setup(t)
 	ctx := context.Background()
@@ -560,7 +700,7 @@ func TestIssuedHistoryByKey(t *testing.T) {
 		rec("2026-01-01T00:00:00Z")
 	}
 	got, _, err = a.IssuedHistoryByKey(ctx, key)
-	if err != nil || got.Revisions != store.IssuedHistory || !got.Truncated || got.Max.Year() != 2026 {
+	if err != nil || got.Revisions != store.IssuedHistory || !got.Truncated || !got.Covered || got.Max.Year() != 2030 { // the 2030 revision was evicted; its max_issued_at lives on
 		t.Fatalf("at the cap: %+v err=%v", got, err)
 	}
 }
@@ -618,5 +758,71 @@ func TestRecordIssuedCheckedRefusesPurposeClassChange(t *testing.T) {
 	}
 	if h, err := kv.History(ctx, key); err != nil || len(h) != 2 {
 		t.Fatalf("history %d %v", len(h), err)
+	}
+}
+
+// MarkRevoked keeps the issuer of the entry it marks.
+func TestMarkRevokedKeepsTheIssuer(t *testing.T) {
+	_, a, _ := setup(t)
+	ctx := context.Background()
+	key := userKey(t)
+	if err := a.RecordIssued(ctx, store.Issued{PublicKey: key, Address: "x", Kind: store.IssuedEndpoint, Issuer: "AISSUER"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.MarkRevoked(ctx, key, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	rec, found, err := a.IssuedByKey(ctx, key)
+	if err != nil || !found || rec.RevokedAt == "" || rec.Issuer != "AISSUER" {
+		t.Errorf("%+v %v %v", rec, found, err)
+	}
+}
+
+// Renewed is the greatest issued_at of the entries tagged as a renewal's: never an untagged entry's time and never
+// max_issued_at.
+func TestIssuedHistoryByKeyRenewed(t *testing.T) {
+	_, a, js := setup(t)
+	ctx := context.Background()
+	kv, err := js.KeyValue(ctx, store.IssuedBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	hour := func(n int) time.Time { return base.Add(time.Duration(n) * time.Hour) }
+	type entry struct {
+		tags    []string
+		at, max int // hours after base; max 0 is no max_issued_at
+	}
+	renew, resigned := []string{store.IssuedTagRenew}, []string{store.IssuedTagResigned}
+	for _, c := range []struct {
+		name    string
+		entries []entry
+		want    time.Time
+	}{
+		{"no tag", []entry{{nil, 1, 0}, {[]string{"other"}, 2, 0}}, time.Time{}},
+		{"renew", []entry{{renew, 1, 0}}, hour(1)},
+		{"resigned", []entry{{resigned, 1, 0}}, hour(1)},
+		{"several, the greatest not the newest", []entry{{renew, 1, 0}, {resigned, 3, 0}, {renew, 2, 0}}, hour(3)},
+		{"untagged newer", []entry{{renew, 1, 0}, {nil, 5, 0}}, hour(1)},
+		{"larger max_issued_at", []entry{{renew, 1, 9}}, hour(1)},
+	} {
+		key := userKey(t)
+		for _, e := range c.entries {
+			r := store.Issued{PublicKey: key, Address: "x", Kind: store.IssuedEndpoint, Tags: e.tags, IssuedAt: hour(e.at).Format(time.RFC3339)}
+			if e.max != 0 {
+				r.MaxIssuedAt = hour(e.max).Format(time.RFC3339)
+			}
+			b, err := json.Marshal(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := kv.Put(ctx, key, b); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got, found, err := a.IssuedHistoryByKey(ctx, key)
+		if err != nil || !found || !got.Renewed.Equal(c.want) {
+			t.Errorf("%s: %+v %v %v, want Renewed %v", c.name, got, found, err, c.want)
+		}
 	}
 }

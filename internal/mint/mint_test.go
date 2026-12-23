@@ -316,3 +316,35 @@ func TestMintRefusesWhenTheSigningKeyIsLost(t *testing.T) {
 		t.Fatalf("SignUser after loss: %v", err)
 	}
 }
+
+func TestSignScopedUser(t *testing.T) {
+	acct, _ := nkeys.CreateAccount()
+	apub, _ := acct.PublicKey()
+	skp, _ := nkeys.CreateAccount()
+	spub, _ := skp.PublicKey()
+	ukp, _ := nkeys.CreateUser()
+	upub, _ := ukp.PublicKey()
+	tok, err := SignScopedUser(skp, apub, testAddr.String(), upub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uc, err := jwt.DecodeUserClaims(tok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if uc.Issuer != spub || uc.IssuerAccount != apub || uc.Subject != upub || uc.Name != testAddr.String() {
+		t.Errorf("claims: issuer %s issuer_account %s subject %s name %s", uc.Issuer, uc.IssuerAccount, uc.Subject, uc.Name)
+	}
+	if !uc.HasEmptyPermissions() {
+		t.Error("the user is not scoped")
+	}
+	if len(uc.Pub.Allow)+len(uc.Pub.Deny)+len(uc.Sub.Allow)+len(uc.Sub.Deny) != 0 {
+		t.Errorf("a scoped user carries permissions: pub %+v sub %+v", uc.Pub, uc.Sub)
+	}
+	if uc.Expires != 0 {
+		t.Error("user has an expiry")
+	}
+	if _, err := SignScopedUser(skp, apub, testAddr.String(), apub); err == nil {
+		t.Error("an account key was accepted as the user key")
+	}
+}

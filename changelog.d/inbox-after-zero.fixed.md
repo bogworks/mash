@@ -1,0 +1,1 @@
+**`mash inbox --after 0` now starts at the oldest message.** It used to list the newest messages, as if you had not given `--after`, so a program paging a long inbox from 0 skipped the oldest unread. ([#2474](https://github.com/bogworks/mash/issues/2474))

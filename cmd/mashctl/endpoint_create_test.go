@@ -110,12 +110,6 @@ func wantUsage(t *testing.T, so, se string, code int, verb, msg string) {
 		t.Fatalf("exit %d, stdout %q, stderr %q", code, so, se)
 	}
 	lines := strings.Split(strings.TrimRight(se, "\n"), "\n")
-	if strings.HasPrefix(msg, "unknown flag") { // no hint (ADR 0168)
-		if len(lines) != 1 || !strings.HasPrefix(lines[0], "error: "+msg) {
-			t.Errorf("stderr %q, want %q and no hint", se, "error: "+msg)
-		}
-		return
-	}
 	if len(lines) != 2 || !strings.HasPrefix(lines[0], "error: ") || !strings.Contains(lines[0], msg) || lines[1] != "hint: mashctl endpoint "+verb+" --help" {
 		t.Errorf("stderr %q, want error containing %q and the help hint", se, msg)
 	}
@@ -464,7 +458,7 @@ func TestEndpointCreateRefusals(t *testing.T) {
 	jf := filepath.Join(out, "n.join")
 	for _, args := range [][]string{{}, {"--out", jf}} {
 		so, se, code = h.run(append([]string{"endpoint", "create", ad("noserver").String()}, args...)...)
-		if code != 1 || so != "" || !strings.HasPrefix(se, "error: no server is configured\nhint: mashctl endpoint create ") {
+		if code != 1 || so != "" || se != "error: mash is not set up here; nothing was changed\nhint: mashctl init --help\n" {
 			t.Errorf("no server %v: %d %q %q", args, code, so, se)
 		}
 	}

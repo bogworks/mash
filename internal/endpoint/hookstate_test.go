@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -38,56 +39,56 @@ func TestSessionOnDisk(t *testing.T) {
 	sp := spool.Spool{Dir: t.TempDir()}
 	host, _ := os.Hostname()
 	since := time.Now().Add(-time.Minute)
-	if _, _, _, ok := SessionOnDisk(sp); ok {
+	if _, ok := SessionOnDisk(sp); ok {
 		t.Fatal("a session with no record")
 	}
 	self := HookRecord{Hooks: HookSuspected, Since: since, Host: host, PID: strconv.Itoa(os.Getpid())}
 	self.Start, _ = procStart(os.Getpid())
 	recordTo(t, sp, self)
-	if h, st, _, ok := SessionOnDisk(sp); !ok || h != HookSuspected || st != StorageOK {
-		t.Errorf("suspected: %q %q %v", h, st, ok)
+	if d, ok := SessionOnDisk(sp); !ok || d.Hooks != HookSuspected || d.Storage != StorageOK {
+		t.Errorf("suspected: %q %q %v", d.Hooks, d.Storage, ok)
 	}
 	self.Hooks = ""
 	recordTo(t, sp, self)
-	if h, _, _, ok := SessionOnDisk(sp); !ok || h != HookNotRun {
-		t.Errorf("not run: %q %v", h, ok)
+	if d, ok := SessionOnDisk(sp); !ok || d.Hooks != HookNotRun {
+		t.Errorf("not run: %q %v", d.Hooks, ok)
 	}
 	self.Hooks = HookDegraded
 	recordTo(t, sp, self)
-	if h, _, _, _ := SessionOnDisk(sp); h != HookDegraded {
-		t.Errorf("degraded: %q", h)
+	if d, _ := SessionOnDisk(sp); d.Hooks != HookDegraded {
+		t.Errorf("degraded: %q", d.Hooks)
 	}
 	if err := sp.NoteRefused(spool.Refusal{Time: time.Now(), Why: "x"}); err != nil {
 		t.Fatal(err)
 	}
-	if h, _, _, _ := SessionOnDisk(sp); h != HookDegraded {
-		t.Errorf("degraded outranks a refusal: %q", h)
+	if d, _ := SessionOnDisk(sp); d.Hooks != HookDegraded {
+		t.Errorf("degraded outranks a refusal: %q", d.Hooks)
 	}
 	self.Hooks = ""
 	recordTo(t, sp, self)
-	if h, _, _, _ := SessionOnDisk(sp); h != HookRefused {
-		t.Errorf("refused: %q", h)
+	if d, _ := SessionOnDisk(sp); d.Hooks != HookRefused {
+		t.Errorf("refused: %q", d.Hooks)
 	}
-	if _, _, main, _ := SessionOnDisk(sp); main {
+	if d, _ := SessionOnDisk(sp); d.MainHook {
 		t.Error("main hook with no hook run")
 	}
 	if err := sp.Touch(); err != nil {
 		t.Fatal(err)
 	}
-	if h, _, main, _ := SessionOnDisk(sp); h != HookRan || !main {
-		t.Errorf("ran: %q, main hook %v", h, main)
+	if d, _ := SessionOnDisk(sp); d.Hooks != HookRan || !d.MainHook {
+		t.Errorf("ran: %q, main hook %v", d.Hooks, d.MainHook)
 	}
 	other := self
 	other.Host = host + "-elsewhere"
 	recordTo(t, sp, other)
-	if _, _, _, ok := SessionOnDisk(sp); ok {
+	if _, ok := SessionOnDisk(sp); ok {
 		t.Error("a record of another machine")
 	}
 	gone := self
 	gone.PID = "2147483646" // no such process
 	gone.Start = ""
 	recordTo(t, sp, gone)
-	if _, _, _, ok := SessionOnDisk(sp); ok {
+	if _, ok := SessionOnDisk(sp); ok {
 		t.Error("a record of a serve that is gone")
 	}
 	// Own starts the next holder clean
@@ -113,8 +114,8 @@ func TestSessionOnDiskStorageIsTriedByTheReader(t *testing.T) {
 	if !readOnly(t, dir) {
 		t.Skip("a read-only folder is still writable here")
 	}
-	if _, st, _, ok := SessionOnDisk(sp); !ok || st != StorageFailing {
-		t.Errorf("read-only folder: %q %v", st, ok)
+	if d, ok := SessionOnDisk(sp); !ok || d.Storage != StorageFailing {
+		t.Errorf("read-only folder: %q %v", d.Storage, ok)
 	}
 	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
 		t.Errorf("the try left files behind: %v", entries)
@@ -239,8 +240,8 @@ func TestHookStateAgreesWithTheRecord(t *testing.T) {
 		t.Errorf("one real call shown as %q", h)
 	}
 	e.RecordHookState()
-	if h, _, _, ok := SessionOnDisk(sp); !ok || h != e.HookState() {
-		t.Errorf("recorded %q, shown %q (%v)", h, e.HookState(), ok)
+	if d, ok := SessionOnDisk(sp); !ok || d.Hooks != e.HookState() {
+		t.Errorf("recorded %q, shown %q (%v)", d.Hooks, e.HookState(), ok)
 	}
 }
 
@@ -280,5 +281,123 @@ func TestStorageFailsWhileSpoolUnbound(t *testing.T) {
 	e.hl.bind(spool.Spool{Dir: t.TempDir()}, time.Now())
 	if got := e.StorageState(); got != StorageOK {
 		t.Fatalf("after a bind: %s, want %s", got, StorageOK)
+	}
+}
+
+// serve records the mail wakes it wrote, and a shell reads them: none yet, then the count and the last time.
+func TestRecordHookStateCarriesChannelWrites(t *testing.T) {
+	e, sp := boundEndpoint(t, time.Now().Add(-time.Minute))
+	e.RecordHookState()
+	if n, last, ok := channelWritesOnDisk(sp); !ok || n != 0 || !last.IsZero() {
+		t.Errorf("none written: %d %v %v", n, last, ok)
+	}
+	at := time.Now().Add(-time.Second).UTC().Truncate(time.Millisecond)
+	e.NoteChannelWrites(3, at)
+	e.RecordHookState()
+	if n, last, ok := channelWritesOnDisk(sp); !ok || n != 3 || !last.Equal(at) {
+		t.Errorf("three written: %d %v %v", n, last, ok)
+	}
+}
+
+// A record from a serve that did not count channel writes (no channel_writes) says nothing about them; a record with 0 says
+// none. A lower count that arrives after a higher one (concurrent notifications run out of order) is ignored.
+func TestChannelWritesPresenceAndOrder(t *testing.T) {
+	e, sp := boundEndpoint(t, time.Now().Add(-time.Minute))
+	e.RecordHookState()
+	b, _ := sp.HookState()
+	var m map[string]json.RawMessage
+	if json.Unmarshal(b, &m) != nil || string(m["channel_writes"]) != "0" {
+		t.Fatalf("a record with no writes: %s", b)
+	}
+	if _, ok := m["last_channel_write"]; ok {
+		t.Errorf("last_channel_write with none: %s", b)
+	}
+	delete(m, "channel_writes")
+	old, _ := json.Marshal(m)
+	if err := sp.NoteHookState(old); err != nil {
+		t.Fatal(err)
+	}
+	if n, last, ok := channelWritesOnDisk(sp); ok {
+		t.Errorf("an old record is known: %d %v", n, last)
+	}
+	at := time.Now().UTC().Truncate(time.Millisecond)
+	e.NoteChannelWrites(5, at)
+	e.NoteChannelWrites(4, at.Add(-time.Second))
+	if n, got := e.ChannelWrites(); n != 5 || !got.Equal(at) {
+		t.Errorf("out of order: %d %v", n, got)
+	}
+}
+
+// channelWritesOnDisk is the channel count and last write a shell reads; ok is false when they are not known.
+func channelWritesOnDisk(sp spool.Spool) (int64, time.Time, bool) {
+	d, ok := SessionOnDisk(sp)
+	if !ok || d.ChannelWrites == nil {
+		return 0, time.Time{}, false
+	}
+	return *d.ChannelWrites, d.LastChannelWrite, true
+}
+
+// No hook since the last wake is said only after WakeGrace, with a wake, and with hooks that are not the known problem;
+// a hook of the main session or of a subagent at or after the wake ends it.
+func TestNoHookSinceWake(t *testing.T) {
+	now := time.Now()
+	wake := now.Add(-2 * WakeGrace)
+	sp := spool.Spool{Dir: t.TempDir()}
+	for _, c := range []struct {
+		name   string
+		hooks  string
+		writes int64
+		last   time.Time
+		want   bool
+	}{
+		{"not run", HookNotRun, 1, wake, true},
+		{"ran before", HookRan, 2, wake, true},
+		{"suspected", HookSuspected, 1, wake, true},
+		{"degraded", HookDegraded, 1, wake, false},
+		{"refused", HookRefused, 1, wake, false},
+		{"no wakes", HookRan, 0, time.Time{}, false},
+		// the grace is 30 seconds: written out, so that a change of WakeGrace shows here
+		{"within the grace", HookRan, 1, now.Add(-29 * time.Second), false},
+		{"at the grace", HookRan, 1, now.Add(-30 * time.Second), true},
+	} {
+		if got := noHookSinceWake(sp, c.hooks, c.writes, c.last, now); got != c.want {
+			t.Errorf("%s: %v", c.name, got)
+		}
+	}
+	for file, run := range map[string]func(spool.Spool) error{".hooked": spool.Spool.Touch, ".alive": spool.Spool.Alive} {
+		sp.Dir = t.TempDir()
+		if err := run(sp); err != nil {
+			t.Fatal(err)
+		}
+		set := func(at time.Time) {
+			if err := os.Chtimes(filepath.Join(sp.Dir, file), at, at); err != nil {
+				t.Fatal(err)
+			}
+		}
+		set(wake.Add(-time.Second))
+		if !noHookSinceWake(sp, HookRan, 1, wake, now) {
+			t.Errorf("%s before the wake: not said", file)
+		}
+		set(wake.Add(time.Second))
+		if noHookSinceWake(sp, HookRan, 1, wake, now) {
+			t.Errorf("%s after the wake: said", file)
+		}
+	}
+}
+
+// The session and a shell say the same about a wake with no hook after it.
+func TestNoHookSinceWakeInSessionAndOnDisk(t *testing.T) {
+	e, sp := boundEndpoint(t, time.Now().Add(-time.Hour))
+	at := time.Now().Add(-2 * WakeGrace)
+	e.NoteChannelWrites(1, at)
+	e.RecordHookState()
+	if d, ok := SessionOnDisk(sp); !ok || !d.NoHookSinceWake || !e.NoHookSinceWake(1, at) {
+		t.Errorf("no hook: disk %v %v, session %v", d.NoHookSinceWake, ok, e.NoHookSinceWake(1, at))
+	}
+	if err := sp.Touch(); err != nil {
+		t.Fatal(err)
+	}
+	if d, ok := SessionOnDisk(sp); !ok || d.NoHookSinceWake || e.NoHookSinceWake(1, at) {
+		t.Errorf("after a hook: disk %v %v, session %v", d.NoHookSinceWake, ok, e.NoHookSinceWake(1, at))
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/bogworks/mash/internal/echo"
 	"github.com/bogworks/mash/internal/namerule"
 	"github.com/bogworks/mash/internal/sap"
 )
@@ -43,7 +44,7 @@ func parseRecipient(arg string) (sap.Address, error) {
 		a, err = sap.AddressFromFlat(arg)
 	}
 	if err != nil {
-		return sap.Address{}, fmt.Errorf("mash: %q is not an endpoint address: give the full address owner.group.name as who shows it (the flat owner_group_name is accepted too)", arg)
+		return sap.Address{}, fmt.Errorf("mash: %s is not an endpoint address: give the full address owner.group.name as who shows it (the flat owner_group_name is accepted too)", echo.Quote(arg))
 	}
 	return a, nil
 }

@@ -263,6 +263,7 @@ func serve(parent context.Context, cfg config.Config, cfgErr error, adapter host
 	reportSettings(src, stderr)
 	degraded := func(instr string, notify bool) int {
 		srv := mcp.New(stdin, stdout, "mash", endpoint.CurrentVersion(), instr, infoTools(src))
+		src.woken = srv.Woken
 		if notify {
 			go func() {
 				select {
@@ -340,6 +341,14 @@ func serve(parent context.Context, cfg config.Config, cfgErr error, adapter host
 	}
 	src.state = &state
 	srv := mcp.New(stdin, stdout, "mash", endpoint.CurrentVersion(), instr, tools(&state, src))
+	src.woken = srv.Woken
+	// Each mail wake written is recorded for a status at a shell (the recorder's goroutine does the writing, not this one).
+	// Wakes come only from ep.Run below, which starts after state holds the endpoint, so none is missed.
+	srv.OnWake = func(n int64, at time.Time) {
+		if st := state.Load(); st != nil && st.ep != nil {
+			st.ep.NoteChannelWrites(n, at)
+		}
+	}
 	srv.EventsEnabled = cfg.Features.Has("events")
 	srv.Events = func() (mcp.EventSource, error) {
 		ep, err := state.Load().usable(cfg.DisplayName())
@@ -490,7 +499,7 @@ func serve(parent context.Context, cfg config.Config, cfgErr error, adapter host
 			close(svcDone)
 			startSvc()
 		}
-		if err := ep.Run(ctx, adapter.Waker(srv.Notify)); err != nil && ctx.Err() == nil {
+		if err := ep.Run(ctx, adapter.Waker(srv.Wake)); err != nil && ctx.Err() == nil {
 			var lostTo *endpoint.LeaseLostError
 			if errors.As(err, &lostTo) && lostTo.SameSession {
 				// A newer serve of this same session holds the lease (ADR 0092): this one has stopped consuming and

@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/bogworks/mash/internal/cmdcore"
 	"github.com/bogworks/mash/internal/cmdcore/cmds"
@@ -26,6 +27,8 @@ type statusSource struct {
 	cfgErr     error
 	pluginRoot string
 	state      *atomic.Pointer[sessionState]
+	// woken is how many mail wakes this serve's MCP server has written, and when the last was (nil before there is one).
+	woken func() (int64, time.Time)
 }
 
 // mailHeld is whether the session holds mail because its mail folder cannot be written now: the spool it requires
@@ -103,7 +106,7 @@ func leaseCause(cfg config.Config, err error) string {
 	case endpoint.IsAuthFailure(err):
 		return cmds.CauseCredsRefused
 	case transient(err) || strings.Contains(msg, "no servers available"):
-		return cmds.CauseServerSilent + ": " + config.RedactURL(cfg.URL)
+		return cmds.CauseServerSilent + ": " + config.ShownURL(cfg.URL)
 	default:
 		return redactText(strings.TrimPrefix(msg, "mash: "))
 	}
@@ -134,6 +137,12 @@ func (s sessionSvc) LauncherCheck() (cmds.HealthCheck, bool) { return launcherCh
 // sessionNow is what status --detail says about this session: whether it holds its endpoint, whether the agent host's hooks have delivered mail in it, and whether its mail folder works.
 func (s *statusSource) sessionNow(noLease bool) *cmds.SessionState {
 	st := &cmds.SessionState{HoldsEndpoint: false, Hooks: cmds.HooksNotRun, Storage: cmds.StorageOK}
+	var wakes int64 // read once: the count, the time and the note must be of the same wake
+	var lastWake time.Time
+	if s.woken != nil {
+		wakes, lastWake = s.woken()
+		st.ChannelWrites, st.LastChannelWrite = channelWrites(wakes, lastWake)
+	}
 	if s.state == nil {
 		return st
 	}
@@ -144,6 +153,10 @@ func (s *statusSource) sessionNow(noLease bool) *cmds.SessionState {
 	st.HoldsEndpoint = noLease
 	st.Hooks = cur.ep.HookState()
 	st.MainHook = cur.ep.MainHookRan()
+	// only the holder: a shell has no record of a session that lost the endpoint, and the two must agree
+	if noLease {
+		st.ChannelNote = channelNote(cur.ep.NoHookSinceWake(wakes, lastWake))
+	}
 	if tr, ok := cur.ep.Traffic(); ok {
 		st.Traffic = trafficState(tr)
 	}
@@ -151,6 +164,27 @@ func (s *statusSource) sessionNow(noLease bool) *cmds.SessionState {
 		st.Storage = cmds.StorageFailing
 	}
 	return st
+}
+
+// channelWrites is a count of mail wakes and the time of the last as status says them: the time is RFC 3339
+// in UTC, and absent when none was written (the count is then 0, not absent: absent means not known).
+func channelWrites(n int64, at time.Time) (*int, *string) {
+	if n <= 0 || at.IsZero() {
+		zero := 0
+		return &zero, nil
+	}
+	s := at.UTC().Format(time.RFC3339)
+	c := int(n)
+	return &c, &s
+}
+
+// channelNote is status's channel_note: the note when no hook has run since the last channel wake, else nil.
+func channelNote(noHook bool) *string {
+	if !noHook {
+		return nil
+	}
+	s := cmds.ChannelNoteNoHook
+	return &s
 }
 
 // trafficState is the endpoint's last-hour figures as status says them.

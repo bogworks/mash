@@ -292,7 +292,7 @@ The admin commands also read `MASH_ADMIN_CREDS`.
 - Apache-2.0.
 - Layout: `cmd/mash`, `internal/...`, `plugin/`, `.claude-plugin/`, `docs/`.
 - CI: `go vet`, `go test ./...` and `go test -race`.
-- Releases: tagged builds for linux/amd64, linux/arm64, darwin/arm64 and darwin/amd64.
+- Releases: tagged builds for linux/amd64, linux/arm64, darwin/arm64 and darwin/amd64. (Note, 2026-12: darwin/amd64 stopped in 0.6.5, ADR 0256.)
 
 ## 12. Testing
 

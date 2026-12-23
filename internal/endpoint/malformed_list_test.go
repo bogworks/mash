@@ -229,27 +229,33 @@ func TestMalformedTakesPrecedenceOverUnverified(t *testing.T) {
 	}
 }
 
+// scanOnDisk is whether a shell reads from the serve's record that the stored mail is being checked.
+func scanOnDisk(sp spool.Spool) bool {
+	d, _ := SessionOnDisk(sp)
+	return d.Scanning
+}
+
 // A shell reads "checking stored mail" from the serve's record, only while that serve exists.
 func TestScanOnDiskReadsTheServesRecord(t *testing.T) {
 	sp := spool.Spool{Dir: t.TempDir()}
-	if ScanOnDisk(sp) {
+	if scanOnDisk(sp) {
 		t.Fatal("no record, yet scanning")
 	}
 	host, _ := os.Hostname()
 	rec := HookRecord{Since: time.Now(), Host: host, PID: strconv.Itoa(os.Getpid()), Scanning: true}
 	rec.Start, _ = procStart(os.Getpid())
 	recordTo(t, sp, rec)
-	if !ScanOnDisk(sp) {
+	if !scanOnDisk(sp) {
 		t.Fatal("the record says scanning")
 	}
 	rec.Scanning = false
 	recordTo(t, sp, rec)
-	if ScanOnDisk(sp) {
+	if scanOnDisk(sp) {
 		t.Fatal("the record says the scan is over")
 	}
 	rec.Scanning, rec.PID = true, "999999999"
 	recordTo(t, sp, rec)
-	if ScanOnDisk(sp) {
+	if scanOnDisk(sp) {
 		t.Fatal("a serve that is gone is not scanning")
 	}
 }

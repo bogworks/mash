@@ -105,8 +105,6 @@ type doctorReport struct {
 	Checks   []doctorCheck `json:"checks"`
 }
 
-const initFix = "mashctl init --config <file>"
-
 func (r *doctorReport) add(name, state, detail, fix string) {
 	c := doctorCheck{Name: name, State: state, Detail: detail}
 	if fix != "" {
@@ -252,17 +250,18 @@ func doctorChecks(rep *doctorReport, env func(string) string, lookup config.Look
 	// 1. config
 	cfg, err := loadCtlConfig(env, lookup, true)
 	why := ""
-	fix := initFix
+	fix := setupFix
 	switch {
 	case err != nil:
 		why = oneLine(err.Error())
+	case notSetUp(cfg):
+		why = "mash is not set up here"
 	case cfg.URL == "":
 		why = "no server is configured"
-		fix = "" // the setup file does not exist yet for a newcomer, and what makes it depends: no one command to print
-	case cfg.AdminCreds == "":
-		why = "no admin_creds in the configuration"
 	case cfg.Owner == "":
 		why = "no owner in the configuration"
+	case cfg.AdminCreds == "":
+		why = "no admin_creds in the configuration"
 	}
 	if why != "" {
 		rep.add("config", stateFail, why, fix)
@@ -277,20 +276,39 @@ func doctorChecks(rep *doctorReport, env func(string) string, lookup config.Look
 			servers = append(servers, s)
 		}
 	}
-	if why := probeServer(cfg, servers[0]); why != "" {
+	bad := natsauth.MalformedUserinfo(cfg.URL) // the server or the reason may be a piece of a password
+	if bad {
+		// the refusal of the whole list names no server, so it is shown in full, and nothing is dialed
+		if _, _, err := natsauth.RequireTLS(cfg.URL, cfg.SkipEncryption); err != nil {
+			rep.add("server", stateFail, strings.TrimPrefix(err.Error(), "mash: "), "mashctl status")
+			return
+		}
+	}
+	why, kept := probeServer(cfg, servers[0])
+	shown := maskURL(servers[0])
+	if bad {
+		shown = hiddenServer(cfg.URL, 0, len(servers))
+		if why != "" {
+			why = natsauth.HiddenReason
+			if kept != "" {
+				why = kept
+			}
+		}
+	}
+	if why != "" {
 		rep.add("server", stateFail, why, "mashctl status")
 		return
 	}
-	rep.add("server", stateOK, maskURL(servers[0]), "")
+	rep.add("server", stateOK, shown, "")
 
 	// 3. sign-in: the admin credentials connect
 	adm, ctx, closeAdmin, err := ctl.OpenAdmin("mashctl", cfg)
 	if err != nil {
 		msg := oneLine(err.Error())
-		if strings.Contains(msg, "uthorization violation") {
+		if errors.Is(err, nats.ErrAuthorization) || strings.Contains(msg, "uthorization violation") {
 			msg = "the server refused the admin credentials"
 		}
-		rep.add("sign-in", stateFail, msg, initFix)
+		rep.add("sign-in", stateFail, msg, setupFix)
 		return
 	}
 	defer closeAdmin()
@@ -306,34 +324,36 @@ func doctorChecks(rep *doctorReport, env func(string) string, lookup config.Look
 }
 
 // probeServer connects to one server, with the TLS settings of the configuration and no credentials. A server that
-// answers, or that refuses the connection for want of credentials, is up; the reason a server is not is returned.
-func probeServer(cfg config.Config, server string) string {
+// answers, or that refuses the connection for want of credentials, is up; the reason a server is not is returned, and
+// again as kept when it is mash's own text or a local file's, which hold no part of the address.
+func probeServer(cfg config.Config, server string) (why, kept string) {
 	tlsReq, _, err := natsauth.RequireTLS(server, cfg.SkipEncryption)
 	if err != nil {
-		return oneLine(err.Error())
+		why = oneLine(err.Error())
+		return why, why
 	}
-	if why := probe(cfg, server, tlsReq); why != "" {
-		return why
-	}
-	return ""
+	return probe(cfg, server, tlsReq)
 }
 
-func probe(cfg config.Config, server string, tlsReq []nats.Option) string {
+func probe(cfg config.Config, server string, tlsReq []nats.Option) (why, kept string) {
 	opts := append(append(natsauth.TLSOptions(cfg.TLSCA, cfg.TLSCert, cfg.TLSKey), tlsReq...),
 		nats.Name("mashctl-doctor"), nats.NoReconnect(), nats.IgnoreDiscoveredServers(), nats.Timeout(statusDeadline))
 	nc, err := nats.Connect(server, opts...)
 	if err == nil {
 		nc.Close()
-		return ""
+		return "", ""
 	}
 	if errors.Is(err, nats.ErrAuthorization) || errors.Is(err, nats.ErrAuthExpired) ||
 		strings.Contains(strings.ToLower(err.Error()), "authorization violation") {
-		return ""
+		return "", ""
 	}
 	if isUnreachable(err) || strings.Contains(err.Error(), "no servers available") {
-		return serverSilent
+		return serverSilent, serverSilent
 	}
-	return oneLine(config.RedactErr(natsauth.NoServersHint(natsauth.TLSHint(err)), server).Error())
+	if ferr := natsauth.CheckTLSFiles(cfg.TLSCA, cfg.TLSCert, cfg.TLSKey); ferr != nil {
+		kept = oneLine(ferr.Error())
+	}
+	return oneLine(config.RedactErr(natsauth.NoServersHint(natsauth.TLSHint(err)), server).Error()), kept
 }
 
 // bucketStatus is the byte cap and use of one bucket.
@@ -357,7 +377,7 @@ func bucketStatus(ctx context.Context, js jetstream.JetStream, name string) (cap
 // check reads, and false when there is none.
 func doctorStorage(rep *doctorReport, ctx context.Context, adm *admin.Admin, cfg config.Config) (admin.AuditSnapshot, bool) {
 	fail := func(detail string) (admin.AuditSnapshot, bool) {
-		rep.add("storage", stateFail, detail, initFix)
+		rep.add("storage", stateFail, detail, setupFix)
 		return admin.AuditSnapshot{}, false
 	}
 	var fails, warns []string
@@ -408,9 +428,9 @@ func doctorStorage(rep *doctorReport, ctx context.Context, adm *admin.Admin, cfg
 	}
 	switch {
 	case len(fails) > 0:
-		rep.add("storage", stateFail, strings.Join(append(fails, warns...), "; "), initFix)
+		rep.add("storage", stateFail, strings.Join(append(fails, warns...), "; "), setupFix)
 	case len(warns) > 0:
-		rep.add("storage", stateWarn, strings.Join(warns, "; "), initFix)
+		rep.add("storage", stateWarn, strings.Join(warns, "; "), setupFix)
 	default:
 		rep.add("storage", stateOK, "", "")
 	}
@@ -549,7 +569,11 @@ func doctorEndpoints(rep *doctorReport, snap admin.AuditSnapshot) {
 		fails = append(fails, finding{fmt.Sprintf("%s no endpoint record: %s", count(n, "inbox")+" "+plural(n, "has", "have"), names(orphan)), show(orphan[0]), false})
 	}
 	if n := len(noInbox); n > 0 {
-		fails = append(fails, finding{fmt.Sprintf("%s no inbox: %s", count(n, "endpoint record")+" "+plural(n, "has", "have"), names(noInbox)), show(noInbox[0]), false})
+		what := noInbox[0] + " has no inbox, so it cannot receive mail"
+		if n > 1 {
+			what = fmt.Sprintf("%s have no inbox, so they cannot receive mail: %s", count(n, "endpoint record"), names(noInbox))
+		}
+		fails = append(fails, finding{what, "mashctl endpoint delete " + noInbox[0], false})
 	}
 	if n := len(lost); n > 0 {
 		fails = append(fails, finding{fmt.Sprintf("%s lost mail unread: %s", count(n, "inbox")+" "+plural(n, "has", "have"), names(lost)), "mashctl endpoint inbox " + lost[0], false})
@@ -732,15 +756,15 @@ func signingKeyFinding(ctx context.Context, cfg config.Config, env func(string) 
 	const noStore = "the signing key is not in the key store"
 	ks, err := openKeys(cfg, env)
 	if err != nil {
-		return say(noStore, initFix)
+		return say(noStore, setupFix)
 	}
 	kp, pub, err := ks.Signing()
 	if err != nil {
-		return say(noStore, initFix)
+		return say(noStore, setupFix)
 	}
 	kp.Wipe()
 	if pub != cfg.SigningKeyPub {
-		return say(noStore, initFix)
+		return say(noStore, setupFix)
 	}
 	if cfg.SysCreds == "" { // the account cannot be read without system_creds; the row says so itself
 		return finding{}
@@ -791,15 +815,15 @@ func doctorAccountClaims(ctx context.Context, cfg config.Config, env func(string
 
 func doctorKeysRow(rep *doctorReport, ctx context.Context, adm *admin.Admin, cfg config.Config, env func(string) string, auditUsers bool) {
 	if cfg.SysCreds == "" && auditUsers {
-		rep.add("keys", stateFail, "no system_creds: connected users cannot be audited", initFix)
+		rep.add("keys", stateFail, "no system_creds: connected users cannot be audited", setupFix)
 		return
 	}
 	if cfg.SysCreds == "" {
-		rep.add("keys", stateWarn, "no system_creds in the configuration; connected keys were not checked", initFix)
+		rep.add("keys", stateWarn, "no system_creds in the configuration; connected keys were not checked", setupFix)
 		return
 	}
 	failKeys := func(detail string) {
-		rep.add("keys", stateFail, oneLine(admin.RewordUnavailable(detail)), initFix)
+		rep.add("keys", stateFail, oneLine(admin.RewordUnavailable(detail)), setupFix)
 	}
 	account, err := credsAccountKey(cfg.AdminCreds)
 	if err != nil {
@@ -812,7 +836,7 @@ func doctorKeysRow(rep *doctorReport, ctx context.Context, adm *admin.Admin, cfg
 		return
 	}
 	if !present { // without the record every connected user would look foreign
-		rep.add("keys", stateFail, "no issue record; mashctl cannot tell its users from others", initFix)
+		rep.add("keys", stateFail, "no issue record; mashctl cannot tell its users from others", setupFix)
 		return
 	}
 	nc, err := connectSys(cfg, "", env)
@@ -902,7 +926,7 @@ func doctorKeysRow(rep *doctorReport, ctx context.Context, adm *admin.Admin, cfg
 		fails = append(fails, finding{text: fmt.Sprintf("%s still connected", count(n, "revoked key")+" "+plural(n, "is", "are")), fix: fix})
 	}
 	if scan.Incomplete != "" {
-		f := finding{incompleteLines(scan.Incomplete), initFix, true} // wrapped or not, it is lines of its own
+		f := finding{incompleteLines(scan.Incomplete), setupFix, true} // wrapped or not, it is lines of its own
 		if churn && len(fails) == 0 && len(unrecorded)+keyless == 0 {
 			f = finding{incompleteLines(scan.Incomplete + "; wait a minute and run it again"), "", true} // rerunning is not a fix, so no hint
 		}

@@ -7,6 +7,7 @@ import (
 
 	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/cmdcore"
+	"github.com/bogworks/mash/internal/echo"
 	"github.com/bogworks/mash/internal/keycred"
 )
 
@@ -22,7 +23,7 @@ type KeyCreateParams struct {
 }
 
 // KeyCreateResult is the two files made: Seed is the seed file's path and PublicKey the public key file's path, as
-// given. Neither holds the key itself.
+// given (echo.Path: a key typed as a path is not named). Neither holds the key itself.
 type KeyCreateResult struct {
 	Seed      string `json:"seed"`
 	PublicKey string `json:"public_key"`
@@ -52,15 +53,15 @@ var KeyCreate = cmdcore.Command[KeyCreateParams, KeyCreateResult]{
 		pub := keycred.PublicPathFor(out)
 		res, err := keycred.CreateKey(keycred.KeyOptions{Out: out, PubOut: pub})
 		if res.Outcome == keycred.Refused {
-			return KeyCreateResult{}, cliframe.Failf("%s already exists; nothing was written", res.Existing)
+			return KeyCreateResult{}, cliframe.Failf("%s already exists; nothing was written", echo.Path(res.Existing))
 		}
 		if err != nil {
 			var pe *fs.PathError
 			if errors.As(err, &pe) {
-				return KeyCreateResult{}, cliframe.Failf("cannot write %s: %v", pe.Path, pe.Err)
+				return KeyCreateResult{}, cliframe.Failf("cannot write %s: %v", echo.Path(pe.Path), pe.Err)
 			}
-			return KeyCreateResult{}, cliframe.Failf("cannot write %s: %v", out, err)
+			return KeyCreateResult{}, cliframe.Failf("cannot write %s: %s", echo.Path(out), echo.PathError(out, err))
 		}
-		return KeyCreateResult{Seed: out, PublicKey: pub}, nil
+		return KeyCreateResult{Seed: echo.Path(out), PublicKey: echo.Path(pub)}, nil
 	},
 }

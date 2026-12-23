@@ -23,7 +23,7 @@ created it. Exit 0 published and verified, 2 usage, 3 refused, 4 the command fai
 out (rerun to resume). The reasoning is in [decision 0001](decisions/0001-publishing-is-one-resumable-command.md).
 Run one publish of a release at a time: nothing stops a second `release-check publish` of the same release while the first runs (it reads empty draft digests and refuses, which is safe, but it is not a guard). Wait for the first to exit, then rerun it to resume.
 `scripts/release-check --compat [--candidate <mash>] [--evidence <file>] [--commit <sha>] [--environment <text>] <older> <newer>` (two versions, N.N.N) downloads each version's `mash` for this host, checks it against the `SHA256SUMS` of its release before running it (a mismatch or a missing digest is `could not decide`, exit 4: `<version> failed its checksum`), and runs a fixed corpus of mail both ways: the newer binary writes and the older reads, then the reverse. `--candidate` runs the given binary as the newer side instead of downloading it (the switch-on candidate is not yet published when its AT-012 receipt is needed; the version arguments stay as labels), and `--evidence` writes an AT-012 receipt (`kind` `at-012`, in the gate's own receipt schema) without changing standard output: the older and newer versions, the sha256 of the older and newer `mash` it ran, the corpus's sha256, `goos` and `goarch`, `result` (`passed`, else `failed`) and `exit_status` (3 refused, 4 could not decide, 1 error). `--commit <sha>` and `--environment <text>` fill the receipt's `commit` and `environment`. The run drives `mash` only, so the `mashctl` digests are left empty, and so are the commit and the environment when the flags are absent: the proof wrapper fills the `mashctl` digests, the commit and the environment before the file is given to the gate, which refuses a receipt with any empty field. The download repository is `$RELEASE_CHECK_REPO`, else the checkout's origin on github.com, else `bogworks/mash`. Each message must be delivered exactly once, seen both in the reader's stored inbox and in what the reader's `mash hook` shows the session (the message blocks in its `additionalContext`, counted per message; `serve` keeps running to spool the mail, and its channel notifications, which only wake an idle session, are not counted; a version without `mash hook` is judged by the stored inbox alone); a second hook run must show nothing new, and every hook run must exit 0 (a non-zero exit is an unexpected error, exit 1, not a pass). The content must come through too: the body the reader stored, and the body its hook showed in a full message block, must equal the body sent line for line (a digest shows only a first line and a size, so for it the size must match and the full body is compared in the stored copy). A failure names the first failing message and one reason (`missing`: not in the stored inbox; `delivered twice`: stored more than once, or shown to the session more than once, on one hook run or across two; `not delivered`: not stored by the writer, or stored but never shown by the hook; `corrupted`: stored or shown with the marker but not the body that was sent; or `refused: <class>`) and the corpus's sha256 is what a receipt records. Results go to standard output. It keeps its own exit codes, unlike the other release-check modes: 0 passed, 1 an unexpected error (a panic included), 2 usage, 3 refused, 4 could not decide (a version could not be downloaded).
-`scripts/release-check [--receipts <dir>] <X> <version>` holds the upgrade-proof receipts (AT-011 and, for AT-012, one per platform; one JSON file each in `<dir>`) to the candidate: the gate builds all twelve binaries itself and a receipt must match its digests, build configuration, `install.sh`, `SHA256SUMS`, the previous release's digests, the upgrade page's git blob id and the mail corpus's sha256; a receipt that passes but differs, or covers fewer executables or platforms than the release ships, counts as missing. From 0.6.0 (the switch-on release) the receipts are required: with no `--receipts` the gate refuses (`receipts: none given: the proofs of AT-011 and AT-012 are required from 0.6.0`), and both AT-011 and AT-012 receipts are checked. Below 0.6.0 the check runs only when `--receipts` is given, and holds the AT-011 receipts alone; without the flag the gate is unchanged. `--receipts` goes with the plain and `--consumer` forms and with `publish` (its pre-tag gate, which from 0.6.0 refuses without it, is held to the same directory); not with `--assets`. The wrapper makes a relative `--receipts` directory absolute from the directory you run it in, so it may be a relative path. Every problem is listed, a refusal exits 3, and a failure to build or read what the receipts are held to exits 4.
+`scripts/release-check [--receipts <dir>] <X> <version>` holds the upgrade-proof receipts (AT-011 and, for AT-012, one per platform; one JSON file each in `<dir>`) to the candidate: the gate builds all nine binaries itself (twelve before 0.6.5) and a receipt must match its digests, build configuration, `install.sh`, `SHA256SUMS`, the previous release's digests, the upgrade page's git blob id and the mail corpus's sha256; a receipt that passes but differs, or covers fewer executables or platforms than the release ships, counts as missing. From 0.6.0 (the switch-on release) the receipts are required: with no `--receipts` the gate refuses (`receipts: none given: the proofs of AT-011 and AT-012 are required from 0.6.0`), and both AT-011 and AT-012 receipts are checked. Below 0.6.0 the check runs only when `--receipts` is given, and holds the AT-011 receipts alone; without the flag the gate is unchanged. `--receipts` goes with the plain and `--consumer` forms and with `publish` (its pre-tag gate, which from 0.6.0 refuses without it, is held to the same directory); not with `--assets`. The wrapper makes a relative `--receipts` directory absolute from the directory you run it in, so it may be a relative path. Every problem is listed, a refusal exits 3, and a failure to build or read what the receipts are held to exits 4.
 
 Then do step 7 (record the version and commit, optional).
 
@@ -38,7 +38,7 @@ The tag is annotated and unsigned. It is pushed by the minting service with a de
 refuses, and the maintainer asks for the tag. There is no `SHA256SUMS.sig` and no SSH tag signature. `SHA256SUMS` is an
 attested subject instead. Every attestation check pins four facts: `-R <repo>`, `--signer-workflow
 <repo>/.github/workflows/release.yml`, `--source-ref refs/tags/v<version>` and `--source-digest <X>` (X is the release
-commit). `release-check --assets` verifies the twelve binaries (`mash`, `mashctl` and `mash-mail`, see [ADR 0148](decisions/0148-releases-build-mashctl-beside-mash-with-the-same-supply-chain-checks.md)) and `SHA256SUMS` that way and rebuilds the binaries. After
+commit). `release-check --assets` verifies the nine binaries (twelve before 0.6.5) (`mash`, `mashctl` and `mash-mail`, see [ADR 0148](decisions/0148-releases-build-mashctl-beside-mash-with-the-same-supply-chain-checks.md)) and `SHA256SUMS` that way and rebuilds the binaries. After
 `--assets` passes, publication is `scripts/release-check publish <version> <X>` (for 0.5.6 and later: no `--not-latest`, see below): once the service's tag exists at X it
 runs the pre-tag gate, `--assets` and the final checks (the sums and every attestation again) immediately before
 the publish edit (`--draft=false --latest`), so the publish step is bound to what was just verified. It makes no tag and
@@ -116,9 +116,9 @@ release -n mash-release -s SHA256SUMS.sig < SHA256SUMS`. The reasoning is in
 
 The numbered steps are what the command does in each state, and the manual path when it cannot run.
 
-1. **Candidate.** X is a commit on `main` of the release repository with CI green: `test (linux)`
-   and `reproducible` (both from GitHub Actions, run on the maintainers' self-hosted runners) on X itself. A docs-only
-   X, whose heavy jobs are skipped, is judged by the newest commit below it on `main`'s first parent whose required checks
+1. **Candidate.** X is a commit on `main` of the release repository with CI green: `test (linux)`,
+   `test (linux, policy)` and `reproducible` (all from GitHub Actions, run on the maintainers' self-hosted runners) on X
+   itself. A docs-only X, whose heavy jobs are skipped, is judged by the newest commit below it on `main`'s first parent whose required checks
    ran and passed, and only when every commit between that commit and X changes documentation alone (the same definition as
    `scripts/ci-changes`; at most 50 commits back; a failed, cancelled or spoofed run, or a code commit without passing
    checks, is refused). `scripts/release-check` prints the run it accepted for each required check (name, check-run id, URL
@@ -126,7 +126,7 @@ The numbered steps are what the command does in each state, and the manual path 
    cites those lines. The record is normally the queue run (the merge queue's test on the commit `main` fast-forwards to); the gate does not check which workflow event produced a run, so read the URL and cite a queue run, never a
    nightly or a hand-started run, since the nightly gates nothing ([ADR 0160](decisions/0160-macos-runs-on-tagged-releases-only-and-the-ephemeral-pilot-runs-nightly.md);
    [ADR 0180](decisions/0180-release-check-cites-the-run-it-accepted-for-each-required-check.md)). `test (macos)` runs
-   on every `v*` tag (release.yml; macOS runs on tagged releases only, ADR 0160) but it is not a pre-tag check and the gate does not read it: `release-check publish` refuses (exit 3) to publish unless `test (macos)` succeeded on the tag's run, which must be the run on the candidate commit (ADR 0245, amending ADR 0079). A Mac runner outage holds the publish; the tag and the draft are still made, and a rerun of `publish` after the job finishes goes on.
+   on every `v*` tag (release.yml; macOS runs on tagged releases only, ADR 0160) but it is not a pre-tag check and the gate does not read it: `release-check publish` refuses (exit 3) to publish unless `test (macos)` succeeded on the tag's run (its tag-push run; a manual dispatch run is not read), which must be the run on the candidate commit (ADR 0245, amending ADR 0079). The job runs on Apple silicon (`ARM64`) and proves darwin arm64; darwin amd64 is not built, tested or published from 0.6.5 ([ADR 0256](decisions/0256-intel-macs-are-not-supported-no-darwin-amd64-build-test-or-download.md)). A Mac runner outage holds the publish; the tag and the draft are still made, and a rerun of `publish` after the job finishes goes on.
 2. **Prepare the release commit** (a pull request like any other, before the gate). Release preparation is where the
    shared files are written ([ADR 0068](decisions/0068-a-change-log-entry-is-a-fragment-file-and-the-adr-index-is-generated.md)):
    ```sh
@@ -189,12 +189,11 @@ The numbered steps are what the command does in each state, and the manual path 
    the version is at or above it; below it, or with no cutover record, nothing is judged.
    It also refuses while any earlier `vN.N.N` tag has a release that is a draft or missing, unless `docs/skipped-releases.txt` at X lists that tag with a reason (a bare tag line without one does not count; publish it with `scripts/release-check publish <version> <X>` for that release, never with `gh release edit --draft=false`, which skips its gates); pre-release tags are ignored.
 4. **Tag** (state: no tag). Below the cutover: `git tag -s v<version> X && git push origin v<version>` (annotated and signed; the maintainer's key). At or above the cutover and below `signed-from`: the maintainer asks the minting service to push the annotated, unsigned tag at X with its deploy key; nobody signs it. At or above `signed-from` (v0.6.2): release operations make the tag on the release host with `git tag -s v<version> X`, using the `mash-release` key (`gpg.format` ssh, `user.signingkey` set to that key), and the deploy key pushes it. In both keyless cases `release-check publish` refuses when no tag exists.
-5. **CI** (state: tag at X, no release): `release.yml` guards the tag (name `vN.N.N`, annotated, X on main, and below the cutover or at or above `signed-from` an SSH signature present), builds the four
-   targets of all three programs (`mash-{linux,darwin}-{amd64,arm64}`, `mashctl-{linux,darwin}-{amd64,arm64}` and `mash-mail-{linux,darwin}-{amd64,arm64}`; `mash-mail` is a basic diagnostic mail program, and `install.sh` installs all three) twice each in
+5. **CI** (state: tag at X, no release): `release.yml` guards the tag (name `vN.N.N`, annotated, X on main, and below the cutover or at or above `signed-from` an SSH signature present), builds all three programs for three platforms (linux/amd64, linux/arm64 and darwin/arm64; darwin/amd64 stopped in 0.6.5, [ADR 0256](decisions/0256-intel-macs-are-not-supported-no-darwin-amd64-build-test-or-download.md)), named `<program>-<os>-<arch>`, so `mash-linux-amd64`, `mash-linux-arm64` and `mash-darwin-arm64`, and the same for `mashctl` and `mash-mail`; `mash-mail` is a basic diagnostic mail program, and `install.sh` installs all three) twice each in
    fresh clones and fails on any mismatch, and an `attest` job
-   attests build provenance for the twelve binaries (see "Build provenance"). From 0.3.2 the workflow also generates a
+   attests build provenance for the nine binaries (see "Build provenance"). From 0.3.2 the workflow also generates a
    CycloneDX SBOM per binary and attests it, and keeps the Sigstore bundle of its build provenance attestation as `mash.intoto.jsonl` (see "SBOM and
-   build provenance"). Only after all of these succeed does it create a **draft** release with the twelve binaries, the twelve
+   build provenance"). Only after all of these succeed does it create a **draft** release with the nine binaries, the nine
    `<program>-<os>-<arch>.cdx.json` SBOMs, the two scripts `install.sh` and `mash-local-nats-setup.sh` (the tagged `scripts/` files, copied unchanged by the
    `sums` job; no SBOM), `mash.intoto.jsonl`,
    `SHA256SUMS` (which lists the binaries, the two scripts and the SBOMs, in that order) and the release notes. For 0.5.6 and
@@ -207,12 +206,13 @@ The numbered steps are what the command does in each state, and the manual path 
    A failed attestation leaves no draft; fix the cause and rerun the workflow.
 6. **Gate, before publishing** (states: draft, then published, where it only verifies): `scripts/release-check --assets <version> <X>`: the remote tag exists, is annotated,
    verifies against `docs/allowed_signers` (the release key; never this machine's own git config), peels to X and is still that object after the assets were read; the release
-   carries the binaries of the three programs, the two scripts `install.sh` and `mash-local-nats-setup.sh`, the twelve `<program>-<os>-<arch>.cdx.json` SBOMs, `mash.intoto.jsonl` and `SHA256SUMS`: each binary equal to a fresh build of X made here, each script byte-equal to `scripts/<name>` at X (`git show X:scripts/<name>`), and `SHA256SUMS` listing the binaries, the scripts and the SBOMs (the order the `sums` job writes: binaries, scripts, SBOMs); and, for each of the twelve binaries and the three scripts, `gh attestation verify <binary> -R bogworks/mash --signer-workflow bogworks/mash/.github/workflows/release.yml --source-ref refs/tags/v<version>` (build provenance) and the same with `--predicate-type https://cyclonedx.org/bom` (SBOM; the attached `<binary>.cdx.json` must equal the attested predicate) pass on the files downloaded from the release, (the SBOM check applies to the binaries only: the scripts have no SBOM) and the same with `--bundle mash.intoto.jsonl` passes on each binary and each script (and `mash.intoto.jsonl` must name `.github/workflows/release.yml` as its workflow entry point) (a missing or failing check is refused, exit 3, naming the file; there is no skip flag; this covers an older or hand-made draft that the workflow never saw, and runs only after the tag, asset and build checks passed); the release body must also pass the same opening test (a Summary and an Upgrading section, as above), hold a link containing `compare/v<previous>...v<version>` (the previous release is the highest earlier published `vN.N.N`; with none, any `/compare/v` link ending `...v<version>`), have no line ending in a parenthesized commit hash of 7 to 40 hex digits, and not contain `REPLACE THIS`. The body is judged only for a version strictly above the cutover: the cutover release itself (v0.4.0) was published before this rule and is not re-judged, and earlier ones never are. Only when all of these pass is `SHA256SUMS.sig` made, verified and uploaded (see Signing), so a draft that fails any of them is never signed. Publish only with `scripts/release-check publish`; a bare `gh release edit` is not used.
+   carries the binaries of the three programs, the two scripts `install.sh` and `mash-local-nats-setup.sh`, the nine `<program>-<os>-<arch>.cdx.json` SBOMs, `mash.intoto.jsonl` and `SHA256SUMS`: each binary equal to a fresh build of X made here, each script byte-equal to `scripts/<name>` at X (`git show X:scripts/<name>`), and `SHA256SUMS` listing the binaries, the scripts and the SBOMs (the order the `sums` job writes: binaries, scripts, SBOMs); and, for each of the nine binaries and the three scripts, `gh attestation verify <binary> -R bogworks/mash --signer-workflow bogworks/mash/.github/workflows/release.yml --source-ref refs/tags/v<version>` (build provenance) and the same with `--predicate-type https://cyclonedx.org/bom` (SBOM; the attached `<binary>.cdx.json` must equal the attested predicate) pass on the files downloaded from the release, (the SBOM check applies to the binaries only: the scripts have no SBOM) and the same with `--bundle mash.intoto.jsonl` passes on each binary and each script (and `mash.intoto.jsonl` must name `.github/workflows/release.yml` as its workflow entry point) (a missing or failing check is refused, exit 3, naming the file; there is no skip flag; this covers an older or hand-made draft that the workflow never saw, and runs only after the tag, asset and build checks passed); the release body must also pass the same opening test (a Summary and an Upgrading section, as above), hold a link containing `compare/v<previous>...v<version>` (the previous release is the highest earlier published `vN.N.N`; with none, any `/compare/v` link ending `...v<version>`), have no line ending in a parenthesized commit hash of 7 to 40 hex digits, and not contain `REPLACE THIS`. The body is judged only for a version strictly above the cutover: the cutover release itself (v0.4.0) was published before this rule and is not re-judged, and earlier ones never are. Only when all of these pass is `SHA256SUMS.sig` made, verified and uploaded (see Signing), so a draft that fails any of them is never signed. Publish only with `scripts/release-check publish`; a bare `gh release edit` is not used.
    Anyone can check a tag below the cutover the same way: `git -c gpg.ssh.allowedSignersFile=docs/allowed_signers verify-tag v<version>`.
-   At or above the cutover (keyless), the checks are the remote tag (annotated, peels to X, unchanged after the assets were read) and, for the twelve binaries, the two scripts **and** `SHA256SUMS`, `gh attestation verify <file> -R bogworks/mash --signer-workflow bogworks/mash/.github/workflows/release.yml --source-ref refs/tags/v<version> --source-digest <X>`; no `SHA256SUMS.sig` is made. Then the maintainer or the lead publishes the draft with `scripts/release-check publish`; a bare `gh release edit` is not used.
+   A release that is already published is re-verified with the Go toolchain and the set of binaries that `internal/release` declares at X, not the checkout's, so an older release (0.6.4, with darwin/amd64) still verifies; a draft is always held to the checkout's.
+   At or above the cutover (keyless), the checks are the remote tag (annotated, peels to X, unchanged after the assets were read) and, for the nine binaries, the two scripts **and** `SHA256SUMS`, `gh attestation verify <file> -R bogworks/mash --signer-workflow bogworks/mash/.github/workflows/release.yml --source-ref refs/tags/v<version> --source-digest <X>`; no `SHA256SUMS.sig` is made. Then the maintainer or the lead publishes the draft with `scripts/release-check publish`; a bare `gh release edit` is not used.
 7. **Record the version and commit (optional):** anyone who tracks mash releases can copy the `version: <version> commit: <X>` line the gate printed into their own records; mash prescribes no format.
    AT-13 (latest-download identity): after the latest marker, `scripts/release-check publish` fetches each `https://github.com/bogworks/mash/releases/latest/download/<asset>` of the release and compares its digest with the same asset of the tagged release. For a keyless release it also runs `gh attestation verify` on the downloaded `SHA256SUMS` with the downloaded `mash.intoto.jsonl`, pinned to the release workflow, the tag and the tag's commit. Any mismatch fails with exit 4, naming the asset and both digests. `--not-latest` skips it. Owner: the operator who ran publish. Receipt: the `latest-download: N assets of v<version> match by digest; attestation pinned to <commit> verified` line it printed, copied into the release's Gate 7 record.
-8. **Pin the plugin (after publishing; required, not optional).** Run `plugin/scripts/pin-plugin <version> --attested <dir>` on the four published `mash-<os>-<arch>` binaries (see "Pinning the plugin after a release"), commit `plugin/scripts/mash.pins` and the `<version>-pin.1` bump of `plugin/.claude-plugin/plugin.json` by pull request, and put a row for this step in the release record.
+8. **Pin the plugin (after publishing; required, not optional).** Run `plugin/scripts/pin-plugin <version> --attested <dir>` on the three published `mash-<os>-<arch>` binaries (four before 0.6.5) (see "Pinning the plugin after a release"), commit `plugin/scripts/mash.pins` and the `<version>-pin.1` bump of `plugin/.claude-plugin/plugin.json` by pull request, and put a row for this step in the release record.
    After each pin pull request merges, release operations create a signed tag `plugin-v<version>-pin.<n>` on the pin commit (for example `plugin-v0.6.1-pin.1`), with the same release signing key. `release.yml` does not start on it: its trigger is `tags: ['v*']`, which does not match a tag that begins `plugin-v`. This starts from 0.6.1's pin; no such tag exists before it.
 
 ### Two documents for a release
@@ -364,7 +364,7 @@ The gate's mechanical checks (above) do not change.
 The launcher `plugin/scripts/mash` downloads a binary only when `plugin/scripts/mash.pins` names a version and the
 sha256 of each platform binary. After the release is published:
 
-For a keyless release (at or above the cutover), `--attested` is the documented path: download the four `mash` binaries (the launcher pins only `mash`; the `mashctl` binaries are not pinned) into
+For a keyless release (at or above the cutover), `--attested` is the documented path: download the three `mash` binaries (four before 0.6.5) (the launcher pins only `mash`; the `mashctl` binaries are not pinned) into
 one directory and run `plugin/scripts/pin-plugin <version> --attested <dir> [--repo owner/name --remote <url>]`. It reads X from
 `git ls-remote <origin URL> refs/tags/v<version>^{}` (the configured origin itself, or `--remote <url>`; `--repo` requires
 `--remote`, since the name alone does not say where the tag lives) and refuses (exit 1, nothing written) when the
@@ -376,7 +376,7 @@ with `-R`, `--signer-workflow <repo>/.github/workflows/release.yml`, `--source-r
    `ssh-keygen -Y sign -f <key> -n mash-release SHA256SUMS`).
 2. Run `plugin/scripts/pin-plugin <version> <SHA256SUMS> --sig <SHA256SUMS.sig>`. It verifies the signature
    (`ssh-keygen -Y verify`, principal `release`, namespace `mash-release`) against `ci/release.allowed_signers` (override with
-   `--signers`), validates the four assets and 64-hex sums, and writes `plugin/scripts/mash.pins` and also bumps `plugin/.claude-plugin/plugin.json`'s `version` to `<version>-pin.1`
+   `--signers`), validates the three assets (four before 0.6.5) and 64-hex sums, and writes `plugin/scripts/mash.pins` and also bumps `plugin/.claude-plugin/plugin.json`'s `version` to `<version>-pin.1`
    (nothing else in the manifest changes), so installed plugins update and receive the pin (Claude Code updates a plugin only when
    its version changes, ADR 0033). The next release's gate requires plugin.json to be the new tag's version again, which the
    normal pre-tag edit sets. It is idempotent.
@@ -398,7 +398,7 @@ pins file is unpinned and uses `mash` from PATH.
 ## What makes the build reproducible
 
 `scripts/buildrelease -src <clone> -out <file> -version <N.N.N> -commit <X>` (also used by CI) builds `./cmd/mash` with
-`GOTOOLCHAIN=go1.27.4 GOENV=off GOWORK=off GOFLAGS= CGO_ENABLED=0`, every other `GO*`/`CGO_*` variable removed, `-trimpath
+`GOTOOLCHAIN=go1.27.5 GOENV=off GOWORK=off GOFLAGS= CGO_ENABLED=0`, every other `GO*`/`CGO_*` variable removed, `-trimpath
 -buildvcs=false -mod=readonly` and `-ldflags "-X …/internal/endpoint.Version=<N.N.N> -X main.commit=<X>"`. It refuses a
 source tree whose HEAD is not X, that holds any untracked or ignored file, or that contains the output, and runs
 `go mod download` + `go mod verify` first, so the module cache is what `go.sum` names.
@@ -407,7 +407,7 @@ The plugin launcher's own install hint uses `REPO_URL` in `plugin/scripts/mash`,
 
 ## Build provenance
 
-The `attest` job attests each of the twelve `dist/` binaries with `actions/attest-build-provenance` (pinned to a commit; the job,
+The `attest` job attests each of the nine `dist/` binaries with `actions/attest-build-provenance` (pinned to a commit; the job,
 and only that job, holds `id-token: write` and `attestations: write`). Consumers verify a downloaded binary with:
 
     gh attestation verify mash-linux-amd64 -R bogworks/mash --signer-workflow bogworks/mash/.github/workflows/release.yml \
@@ -420,17 +420,17 @@ or outlive a failed attestation, and a failed attestation leaves no draft (rerun
 ## SBOM and build provenance
 
 From 0.3.2 each release adds, beside build provenance, a CycloneDX 1.5 SBOM per binary and the provenance bundle. The SBOM
-(`<program>-<os>-<arch>.cdx.json`, one for each of the twelve binaries) is generated from the built binary by `cyclonedx-gomod bin`, which reads the module build
+(`<program>-<os>-<arch>.cdx.json`, one for each of the nine binaries) is generated from the built binary by `cyclonedx-gomod bin`, which reads the module build
 information embedded in the binary, so it lists what is inside the artifact. It is attached, listed in the signed
 `SHA256SUMS`, and attested with `actions/attest-sbom` (predicate type `https://cyclonedx.org/bom`). The provenance
 (`mash.intoto.jsonl`) is the Sigstore bundle of the one `actions/attest-build-provenance` attestation the `attest` job
-makes in-job, on the self-hosted runner, with the twelve binaries and the two scripts as its subjects (and `SHA256SUMS`); the job uploads it as the `provenance`
+makes in-job, on the self-hosted runner, with the nine binaries and the two scripts as its subjects (and `SHA256SUMS`); the job uploads it as the `provenance`
 artifact and the draft job attaches it. No reusable workflow of another repository runs: a test fails on any job-level
 `uses:` outside this repository, because such a job would run on a runner this repository does not pick
 ([ADR 0079](decisions/0079-ci-and-release-jobs-run-on-self-hosted-runners-only.md)). mash meets SLSA v1.0 Build L2, not L3: the
 attestation is made by a step inside mash's own workflow, with the signer identity of `release.yml`. The `attest` job holds
 `id-token: write`, `attestations: write` and `contents: read`, and no other job but `attest-sbom` holds the signing
-permissions. The release assets from 0.3.2 are the four binaries, the four `.cdx.json` files (from the release that adds `mashctl`: eight and eight, ADR 0148; from the release that adds `mash-mail`, a basic diagnostic mail program that `install.sh` installs with the other two: twelve and twelve; from the release that adds the two scripts, also `install.sh` and `mash-local-nats-setup.sh`, [ADR 0150](decisions/0150-releases-carry-install-and-local-nats-setup-scripts-as-attested-assets.md); from the release that adds the migration script, also `mash-migrate-0.5.5.sh` (releases 0.5.8 and 0.5.9 only; 0.5.10 and later do not carry it), [ADR 0152](decisions/0152-the-release-carries-a-one-time-0-5-5-migration-script.md), removed again by [ADR 0181](decisions/0181-the-0-5-5-migration-script-and-the-refusal-of-a-0-5-5-configuration-folder-are-removed-in-0-5-10.md)), `mash.intoto.jsonl`,
+permissions. The release assets from 0.3.2 are the four binaries, the four `.cdx.json` files (from the release that adds `mashctl`: eight and eight, ADR 0148; from the release that adds `mash-mail`, a basic diagnostic mail program that `install.sh` installs with the other two: twelve and twelve, nine and nine from 0.6.5; from the release that adds the two scripts, also `install.sh` and `mash-local-nats-setup.sh`, [ADR 0150](decisions/0150-releases-carry-install-and-local-nats-setup-scripts-as-attested-assets.md); from the release that adds the migration script, also `mash-migrate-0.5.5.sh` (releases 0.5.8 and 0.5.9 only; 0.5.10 and later do not carry it), [ADR 0152](decisions/0152-the-release-carries-a-one-time-0-5-5-migration-script.md), removed again by [ADR 0181](decisions/0181-the-0-5-5-migration-script-and-the-refusal-of-a-0-5-5-configuration-folder-are-removed-in-0-5-10.md)), `mash.intoto.jsonl`,
 `SHA256SUMS` and `SHA256SUMS.sig`. The reasoning, and what is not yet true, is in
 [decision 0051](decisions/0051-releases-carry-an-sbom-per-binary-and-slsa-provenance.md) (whose isolated generator ADR 0079 replaces
 with the in-job attestation).
@@ -444,6 +444,8 @@ setting it turns back on). They need no network: the live tests start an in-proc
 In v0.5.0 these tests check the internal policy engine; no command line for it ships in this release ([ADR 0129](decisions/0129-the-policy-commands-are-not-part-of-v0-5-0-and-the-engine-stays-internal-until-it-works-standalone.md)).
 
 The list is `scripts/releasecheck/policytests.txt`, one row per test: an AT id (`AT-NNN`, required in the first field), package, test name, `required` or `pending`. The table below keeps a short label beside each id.
+
+`go run ./scripts/releasecheck/scenarioreport` reports, from this list and `scripts/releasecheck/scenariotests.txt` (the end-to-end scenarios of the contracts), which ids have no test, no receipt for the commit or are waiting. It knows only the ids in those two files: a contract id that is missing from them is not reported. It blocks no release, and it judges policy-tag builds, not released mash.
 
 | Label | AT id | What | Status |
 | --- | --- | --- | --- |
@@ -486,7 +488,7 @@ The SBOM and attestation jobs only run for a real release, so a change to the pi
     gh workflow run release.yml --ref main
     gh run watch
 
-A `workflow_dispatch` run on `main` builds the twelve binaries twice and compares them, makes the SBOMs, attests the binaries and
+A `workflow_dispatch` run on `main` builds the nine binaries twice and compares them, makes the SBOMs, attests the binaries and
 the SBOMs, and keeps the provenance bundle, with version `0.0.0-dryrun` at the dispatched HEAD. The `dry-run-verify` job then runs
 a check that the provenance's workflow entry point is `release.yml`, `gh attestation verify` (with
 `--signer-workflow` and `--source-ref refs/heads/main`) for the attached bundle (`--bundle mash.intoto.jsonl`), for build provenance and for the CycloneDX SBOM, and checks that the attested SBOM predicate equals the `.cdx.json`, as
@@ -597,9 +599,11 @@ Public publication is `release-check publish` (or its steps by hand) and follows
 ## Daily publish check
 
 `.github/workflows/publish-check.yml` runs every day and on demand. It audits the repository with its own `github.token`
-(no secret) through `scripts/publishcheck`: every `v*` tag has a release (an rc tag with none is exempt), published
-non-rc releases went out in version order, and no draft is older than 2 hours. A violation opens or updates an issue and
-ends the run red. Fix it by publishing the release or deleting the stale draft.
+(no secret) through `scripts/publishcheck`: every `v*` tag has a release (an rc tag with none is exempt, and so is a tag
+that `docs/skipped-releases.txt` lists with a reason as never published), a tag listed there has no published release
+(even if the tag is gone), published non-rc releases went out in version order, and no draft is older than 2 hours. A
+violation opens or updates an issue and ends the run red. Fix a missing release or a stale draft by publishing the release
+or deleting the draft; fix a listed tag that has a published release by correcting the list or the release.
 
 ## New repository setup
 
@@ -618,7 +622,7 @@ and tick it off in the repository's setup issue.
       read-only.
 - [ ] Ruleset for `main`, as specified in [branch-protection.md](branch-protection.md) (follow that file; the points
       that are easy to miss): require a pull request, with the Mergify app as the bypass actor for its tested
-      fast-forward merges; require the status checks `test (linux)`, `reproducible`,
+      fast-forward merges; require the status checks `test (linux)`, `test (linux, policy)`, `reproducible`,
       `lint`, `govulncheck`, `codeql` and `Mergify Merge Protections` (Merge Protections is only enforced once the
       ruleset requires that check), plus code scanning results; block deletion and force pushes; linear history.
       Do **not** require signed commits: contributors' and automation's commits are not all signed. (Releases below the cutover are

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -39,6 +40,30 @@ func (h *fleetEnv) issued() map[string]store.Issued {
 		out[r.PublicKey] = r
 	}
 	return out
+}
+
+// putOldIssued writes each rec to the issue record of its key as an older mashctl did: straight to the bucket, with no
+// max_issued_at.
+func (h *fleetEnv) putOldIssued(recs ...store.Issued) {
+	h.t.Helper()
+	js, err := jetstream.New(h.e.Conn(h.t, h.e.AdminCreds))
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	kv, err := js.KeyValue(context.Background(), store.IssuedBucket)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	for _, r := range recs {
+		r.MaxIssuedAt = ""
+		b, err := json.Marshal(r)
+		if err != nil {
+			h.t.Fatal(err)
+		}
+		if _, err := kv.Put(context.Background(), r.PublicKey, b); err != nil {
+			h.t.Fatal(err)
+		}
+	}
 }
 
 func (h *fleetEnv) issuedHistory(pub string) int {

@@ -23,7 +23,7 @@ func TestNonceWindowCoversTheWholeValidSpan(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			k := newCompatKit(t)
-			h, err := k.old.Sign(subj, pay, "alice", compatNow.Add(tc.tsOff), "n-w")
+			h, err := k.id.Sign(subj, pay, "alice", compatNow.Add(tc.tsOff), "n-w")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -48,7 +48,7 @@ func TestNonceForgottenOnlyWhenHeaderCannotVerify(t *testing.T) {
 	const subj = "agents.prompt.cc.o.n"
 	pay := []byte(`{"prompt":"hi"}`)
 	k := newCompatKit(t)
-	h, err := k.old.Sign(subj, pay, "alice", compatNow.Add(29*time.Second), "n-f")
+	h, err := k.id.Sign(subj, pay, "alice", compatNow.Add(29*time.Second), "n-f")
 	if err != nil {
 		t.Fatal(err)
 	}

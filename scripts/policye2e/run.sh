@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 # run.sh: the end-to-end tests of the 0.6.0 policy addendum (contracts/0.6.0-security-policy-e2e-addendum.md).
-# They are never run in CI: every Go file here carries the build tag e2e.
+# They are never run in CI: every Go file that runs them carries the build tag e2e (run_sh_test.go, which checks this
+# script with stubs, does not).
 #
 #   run.sh build BINDIR   build mash, mashctl, mashctl-policy (mashctl built with -tags policy, turned on by
 #                         MASH_FEATURES=policy), policymigrate, nats-server, nats and the test binary into BINDIR
 #                         (needs go and network access; do this on a build host, then copy BINDIR to mash-a)
-#   run.sh run            run the eight tests with the binaries in $E2E_BIN and write the receipt
+#   run.sh run            run the tests with the binaries in $E2E_BIN and write the receipt: the eight of the addendum, and
+#                         the extra TestExtraApplyKilledMidRun, TestE2EApplyStaleListing and TestE2ECreateUnderPolicy (create under a policy, AT-003;
+#                         E2E_CREATE_450=1 also grows the account to 450 endpoints)
 #   run.sh all            build into $E2E_BIN, then run (one host, for container runs)
 #
 # Settings (environment; every one has a default):
@@ -20,6 +23,11 @@
 #   E2E_SETUP_SCRIPT   scripts/mash-local-nats-setup.sh (default: the one next to this tree)
 #   E2E_GO_BIN         a directory holding go, put on PATH when go is not already there (default /usr/local/go/bin);
 #                      build, all, and run without a prebuilt $E2E_BIN/policye2e.test need go, else run.sh exits 2
+#   E2E_OLD_BIN        the directory holding the released v0.6.4 mash and mashctl; the AT-008 upgrade test
+#                      (TestE2EUpgradeFromRelease) FAILS a full run (E2E_RUN empty
+#                      or selecting it) when it is empty, and skips only when E2E_RUN selects other tests
+#   E2E_OLD_VERSION    the version the released build reports in `mash version` (default v0.6.4); the old build must
+#                      report it and the build under test must not
 #   E2E_RUN            a go test -run pattern, to run some tests only (default: all)
 #   E2E_COMMIT         the commit under test (default: git rev-parse HEAD of this tree)
 #
@@ -41,6 +49,23 @@ need_go() {
 		echo "run.sh: go not found: put it on PATH or set E2E_GO_BIN to its directory" >&2
 		exit 2
 	fi
+}
+
+# digests BINDIR TESTBIN: one "binary sha256:" line for each file the run executes (the test binary TESTBIN, the rest from
+# BINDIR), in the form scripts/releasecheck/scenarioreport reads. Prints nothing and fails unless every file can be hashed.
+digests() {
+	local n f d out=
+	for n in policye2e.test mash mashctl mashctl-policy nats-server nats policymigrate; do
+		f=$1/$n
+		if [ "$n" = policye2e.test ]; then f=$2; fi
+		# -x too: the tests find these on PATH, which would pass over a file that cannot be executed
+		if ! { [ -f "$f" ] && [ -x "$f" ] && d=$(sha256sum <"$f"); }; then
+			echo "run.sh: no digest of $f: it must be a readable, executable file" >&2
+			return 1
+		fi
+		out+="binary sha256: ${d%% *}  $n"$'\n'
+	done
+	printf '%s' "$out"
 }
 
 # fresh DIR [strict]: refuse (exit 2) a work directory that holds anything but the directory with the binaries: bin, or the
@@ -72,26 +97,40 @@ run() {
 	W=${E2E_WORK:-$HOME/policye2e-$(date +%s)}
 	fresh "$W" # a new work directory only (a prebuilt $W/bin is allowed)
 	local bin=${E2E_BIN:-$W/bin}
+	case $bin in /*) ;; *) bin=$PWD/$bin ;; esac
 	export E2E_WORK=$W E2E_BIN=$bin
+	export E2E_OLD_BIN=${E2E_OLD_BIN:-}
 	export E2E_RECEIPT=${E2E_RECEIPT:-$W/receipt.md}
 	export E2E_SETUP_SCRIPT=${E2E_SETUP_SCRIPT:-$SRC/scripts/mash-local-nats-setup.sh}
 	export E2E_COMMIT=${E2E_COMMIT:-$(git -C "$SRC" rev-parse HEAD 2>/dev/null || echo unknown)}
 	mkdir -p "$W"
 	chmod 700 "$W"
 	unset MASH_ENDPOINT MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION
+	# a receipt folder made here is private (0700); one that already exists keeps its mode
+	(umask 077 && mkdir -p "$(dirname "$E2E_RECEIPT")") || return
 	: >"$E2E_RECEIPT"
 	# E2E_RUN goes into the receipt and a result line: one line, or a value could forge a PASS: line
 	case ${E2E_RUN:-} in *$'\n'*|*$'\r'*) echo "run.sh: E2E_RUN must be one line" >&2; return 2 ;; esac
-	local rc
-	if [ -x "$bin/policye2e.test" ]; then
-		"$bin/policye2e.test" -test.v -test.timeout 40m ${E2E_RUN:+-test.run "$E2E_RUN"} 2>&1 | tee "$W/test.log"
-		rc=${PIPESTATUS[0]}
-	else
-		(set -o pipefail; cd "$SRC" && go test -tags e2e -count=1 -v -timeout 40m ${E2E_RUN:+-run "$E2E_RUN"} ./scripts/policye2e 2>&1 | tee "$W/test.log")
-		rc=$?
+	# the 450 endpoints of E2E_CREATE_450 take most of an hour more
+	local limit=40m
+	if [ "${E2E_CREATE_450:-}" = 1 ]; then limit=4h; fi
+	# a prebuilt test binary in $bin is used; else one is compiled into a new folder of this run, so that a later run never
+	# picks up a stale one. It is never run from go test's temporary folder, so its digest is of the file run.
+	local testbin=$bin/policye2e.test tdir
+	if [ ! -x "$testbin" ]; then
+		tdir=$(mktemp -d "$W/testbin.XXXXXX") && tdir=$(cd "$tdir" && pwd) || return # absolute: go test runs in $SRC
+		testbin=$tdir/policye2e.test
+		(cd "$SRC" && go test -c -tags e2e -o "$testbin" ./scripts/policye2e) || return
 	fi
-	# a filtered run says so in the receipt; written before the scrub gate, so E2E_RUN is scrubbed like every other byte
-	if [ -n "${E2E_RUN:-}" ]; then echo "PARTIAL RUN: E2E_RUN=$E2E_RUN, not the full suite" >>"$E2E_RECEIPT"; fi
+	local rc sums
+	sums=$(digests "$bin" "$testbin") || return
+	printf '%s\n' "$sums" >>"$E2E_RECEIPT" || return
+	# a filtered run says so in the receipt before the tests start, so that an interrupted run cannot look like a full one;
+	# the scrub gate below reads the whole receipt, this line too
+	if [ -n "${E2E_RUN:-}" ]; then printf 'PARTIAL RUN: E2E_RUN=%s, not the full suite\n' "$E2E_RUN" >>"$E2E_RECEIPT" || return; fi
+	echo >>"$E2E_RECEIPT" || return
+	"$testbin" -test.v -test.timeout "$limit" ${E2E_RUN:+-test.run "$E2E_RUN"} 2>&1 | tee "$W/test.log"
+	rc=${PIPESTATUS[0]}
 	# the receipt must hold no seed and no JWT
 	if grep -Eq 'S[OANUCX][A-Z2-7]{20,}|eyJ[A-Za-z0-9_.=-]{20,}' "$E2E_RECEIPT"; then
 		echo "FAIL: the receipt holds a seed or a JWT" >&2

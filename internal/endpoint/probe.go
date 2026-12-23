@@ -45,7 +45,7 @@ func CheckServer(ctx context.Context, cfg config.Config) error {
 	if isAuthFailure(err) {
 		return nil
 	}
-	werr := fmt.Errorf("mash: connect %s: %w", config.RedactURL(cfg.URL), config.RedactErr(natsauth.TLSHint(err), cfg.URL))
+	werr := fmt.Errorf("mash: connect %s: %w", config.ShownURL(cfg.URL), config.RedactErr(natsauth.TLSHint(err), cfg.URL))
 	if kind := classifyServerError(err); kind != nil {
 		return &ServerError{Kind: kind, Err: werr}
 	}
@@ -58,12 +58,18 @@ var (
 	// ErrServerCertUntrusted: the server answered a TLS handshake with a certificate the client does not trust (a
 	// self-signed or unknown CA, an expired certificate, a name that does not match).
 	ErrServerCertUntrusted = errors.New("the server's certificate is not trusted")
+	// ErrServerCertName: the certificate is from a CA the client trusts but does not cover the name the client dialed.
+	// It is a kind of ErrServerCertUntrusted: a CheckServer failure that is this one is that one too.
+	ErrServerCertName = errors.New("the server's certificate does not cover the name the client dialed")
 	// ErrServerNotTLS: the address is tls:// but what answered does not speak TLS (a plain server, or not a NATS
 	// server at all).
 	ErrServerNotTLS = errors.New("the server does not speak TLS")
 	// ErrServerRefusedClientCert: the server refused the client certificate, or requires one and got none.
 	ErrServerRefusedClientCert = errors.New("the server refused the client certificate")
 )
+
+// certNameKind is the Kind of a name mismatch: it is both ErrServerCertName and ErrServerCertUntrusted.
+var certNameKind = errors.Join(ErrServerCertName, ErrServerCertUntrusted)
 
 // ServerError is CheckServer's failure when it is one of the kinds above: Kind is the sentinel, Err the full error.
 type ServerError struct {
@@ -82,7 +88,10 @@ func classifyServerError(err error) error {
 	var rec tls.RecordHeaderError
 	msg := err.Error()
 	switch {
-	case errors.As(err, &unknown), errors.As(err, &invalid), errors.As(err, &host), strings.Contains(msg, "x509:"):
+	case errors.As(err, &host), strings.Contains(msg, "x509: certificate is valid for"),
+		strings.Contains(msg, "x509: certificate is not valid for any names"), strings.Contains(msg, "x509: cannot validate certificate for"):
+		return certNameKind
+	case errors.As(err, &unknown), errors.As(err, &invalid), strings.Contains(msg, "x509:"):
 		return ErrServerCertUntrusted
 	case errors.As(err, &rec), errors.Is(err, nats.ErrSecureConnWanted), strings.Contains(msg, "first record does not look like a TLS handshake"),
 		strings.Contains(msg, "secure connection not available"):

@@ -14,8 +14,8 @@ package endpoint
 //     nonce and sig from byte equality only, checks ts and the nonce for form, verifies the signature over the
 //     captured bytes, and compares everything else byte for byte (amendment 5, N8);
 //   - main's discovery verification (REQ-016): a registration is accepted only when its id_sig verifies and its
-//     prompt subject, address, account, user_nkey and owner agree with env.Directory's record, through the S5 switch
-//     (s5Switch, atomic; set by newS5Main for the test and restored with t.Cleanup);
+//     prompt subject, address, account, user_nkey and owner (or group, ADR 0260) agree with env.Directory's record,
+//     through the S5 switch (s5Switch, atomic; set by newS5Main for the test and restored with t.Cleanup);
 //   - the presence window of main (PresenceQuiet, PresenceCap), which env.Window does not shorten.
 //
 // The random tokens are not injected: the tests swap the token seam of main's own secretInbox
@@ -75,7 +75,7 @@ type s5Env struct {
 	NC        *nats.Conn             // the asker's own connection: production permissions, CustomInboxPrefix = Asker.InboxPrefix()
 	Asker     sap.Address            // the caller's own endpoint address
 	Creds     []byte                 // contents of the asker's creds file (the key that signs)
-	Identity  sap.Identity           // the same key as mash's own type, for a constructor that wants it
+	Identity  testID                 // the same key as mash's own type, for a constructor that wants it
 	Name      string                 // display name in Agent-Sender, as main passes it: the asker's flat key
 	Directory map[string]s5DirRecord // flat key -> directory record, every endpoint of the mesh
 	Inputs    s5Inputs
@@ -495,7 +495,7 @@ type s5Answer struct {
 //	forged-sig     id_sig with a flipped byte
 //	wrong-key      validly signed, by carol's key, for bob's address
 //	subject        validly signed by bob's key but the prompt subject is carol's (differs from bob's record)
-//	owner          validly signed by bob's key but metadata owner is another owner
+//	owner          validly signed by bob's key but metadata owner is another owner, not bob's owner or group
 //	account        validly signed by bob's key but metadata account is another account
 //	user-nkey      validly signed by a key that is nobody's in the directory, in the user_nkey field
 func (z *s5Fix) forgeries(t *testing.T, genuine []byte) []s5Answer {

@@ -63,7 +63,7 @@ trap cleanup EXIT
 say "# policymigrate live run"
 say ""
 say "date: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-say "container image: ${IMAGE:-docker.io/library/golang:1.27} ($(go version))"
+say "container image: ${IMAGE:-none} ($(go version))"
 say "tree: $(git -C "$SRC" rev-parse --short HEAD 2>/dev/null || echo unknown), working directory $W"
 say "server: nats-server in operator mode, full resolver, system user, JetStream, TLS from a throwaway CA (mash-local-nats-setup.sh)"
 

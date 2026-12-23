@@ -28,6 +28,7 @@ import (
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/ctl"
 	"github.com/bogworks/mash/internal/ctlkeys"
+	"github.com/bogworks/mash/internal/echo"
 	"github.com/bogworks/mash/internal/natsauth"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/store"
@@ -94,6 +95,43 @@ var (
 	setupOptional = map[string]bool{"ca": true, "signing_key": true}
 )
 
+// setupAbout says what each setup key holds, for `mashctl init --help`.
+var setupAbout = map[string]string{
+	"servers":      "the server addresses, as a list",
+	"ca":           "the certificate authority's certificate file",
+	"owner":        "the first owner's name",
+	"admin_creds":  "the administrator's creds file",
+	"system_creds": "the system account's creds file",
+	"operator_key": "the operator key file that signs the account",
+	"account_key":  "the account's identity seed file",
+	"signing_key":  "one of the account's signing seed files",
+}
+
+// setupHelp is what `mashctl init --help` says about the setup file (ADR 0263).
+func setupHelp() string {
+	var b strings.Builder
+	b.WriteString("\nThe setup file is YAML. It holds paths and addresses, never keys. A relative\n" +
+		"path is read from the file's folder. The key files are mode 0600.\n")
+	for _, k := range setupKeys {
+		about := setupAbout[k]
+		if setupOptional[k] {
+			about = "(optional) " + about
+		}
+		fmt.Fprintf(&b, "  %-14s %s\n", k, about)
+	}
+	b.WriteString(`Example setup file:
+  servers:
+    - tls://localhost:4222
+  ca: ca.pem
+  owner: acme
+  admin_creds: admin.creds
+  system_creds: system.creds
+  operator_key: operator.seed
+  account_key: account.seed
+`)
+	return b.String()
+}
+
 // setupFile is the setup file `mashctl init --config` reads: paths and addresses, never secrets. Every path in it is
 // absolute here: a relative one was resolved against the folder of the file.
 type setupFile struct {
@@ -118,9 +156,9 @@ func loadSetup(path, home string) (setupFile, error) {
 	var sf setupFile
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return sf, pathFail("cannot read %s", "cannot read the setup file", config.Clean(path))
+		return sf, pathFail("cannot read %s", "cannot read the setup file", echo.Path(config.Clean(path)))
 	}
-	shown := config.Clean(path)
+	shown := echo.Path(config.Clean(path))
 	var doc map[string]any
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
 		return sf, setupFailf(shown, "not a YAML file of keys: %s", config.Clean(strings.TrimPrefix(err.Error(), "yaml: ")))
@@ -278,7 +316,7 @@ func connectionLost(nc *nats.Conn, err error) bool {
 func runInit(args []string, g cliframe.Global, env func(string) string, lookup config.Lookup, stdout, stderr io.Writer) int {
 	in, err := parseEpInput(initSpec, args)
 	if err != nil {
-		return cliframe.ReportFold(stdout, stderr, err, jsonRequested(args, "--config"))
+		return cliframe.ReportFold(stdout, stderr, err, jsonRequested(args))
 	}
 	jsonOut := in.json || g.JSON
 	return cliframe.ReportFold(stdout, stderr, doInit(in.values["--config"], in.flags["--dry-run"], jsonOut, g.Detail, env, lookup, stdout, stderr), jsonOut)
@@ -302,7 +340,7 @@ func doInit(setupPath string, dry, jsonOut, detail bool, env func(string) string
 	cfg.URL, cfg.Owner, cfg.AdminCreds = strings.Join(sf.servers, ","), sf.owner, sf.adminCreds
 	if sf.ca != "" {
 		if _, err := os.Stat(sf.ca); err != nil {
-			return cliframe.Failf("ca: cannot read %s", config.Clean(sf.ca))
+			return cliframe.Failf("ca: cannot read %s", echo.Path(config.Clean(sf.ca)))
 		}
 		cfg.TLSCA = sf.ca
 	}
@@ -365,7 +403,7 @@ func doInit(setupPath string, dry, jsonOut, detail bool, env func(string) string
 	// The key store, the destination files and config.json must not conflict: checked now so nothing is written on a
 	// refusal.
 	if cfg.SigningKeyPub != "" && !nkeys.IsValidPublicAccountKey(cfg.SigningKeyPub) {
-		return cliframe.Failf("signing_key_pub in %s is not an account public key (%q): fix or restore it, or move config.json aside (nothing was changed)", st.cfgPath, cfg.SigningKeyPub)
+		return cliframe.Failf("signing_key_pub in %s is not an account public key (%s): fix or restore it, or move config.json aside (nothing was changed)", st.cfgPath, echo.Quote(cfg.SigningKeyPub))
 	}
 	st.cfgSignPub = cfg.SigningKeyPub
 	if err := checkStore(ks, st); err != nil {
@@ -675,7 +713,8 @@ func differentSigningKey(st *initState, recorded string) error {
 }
 
 // shownSigningRefusal is a signing refusal of the key store as init prints it: the error:/hint: form, the key folder
-// written with ~ for the home directory.
+// written with ~ for the home directory. init has read a setup file, so where the fix is init the hint names it, not
+// init's help (ADR 0263 does not cover these).
 func shownSigningRefusal(err error, st *initState) error {
 	var ce *cliframe.Error
 	if !errors.As(err, &ce) || ce == nil {
@@ -683,6 +722,9 @@ func shownSigningRefusal(err error, st *initState) error {
 	}
 	c := *ce
 	c.Msg = strings.Replace(c.Msg, st.keyDir, st.keyFolder, 1)
+	if c.Hint == setupFix {
+		c.Hint = "mashctl init --config <file>"
+	}
 	return &c
 }
 
@@ -1080,7 +1122,7 @@ func checkStore(ks *ctlkeys.Authority, st *initState) error {
 			if rec == "" {
 				// signing.nk without its record and no signing_key to restore it: recording the key in config.json
 				// would make every later command refuse, so init refuses now, before any write.
-				return &ctlkeys.SigningPubMissingError{Pub: pub, Dir: st.keyFolder}
+				return shownSigningRefusal(&ctlkeys.SigningPubMissingError{Pub: pub, Dir: st.keyFolder}, st)
 			}
 			if cfgPub != "" && pub != cfgPub {
 				return cliframe.Failf("the key folder %s holds signing key %s but config.json records signing_key_pub %s; nothing was changed: give the seed of the recorded key as signing_key, or use a new key folder (set MASH_KEYS_DIR)", st.keyFolder, pub, cfgPub).WithWrap().

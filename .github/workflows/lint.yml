@@ -8,7 +8,7 @@ on:
 permissions:
   contents: read
 env:
-  GOTOOLCHAIN: go1.27.4
+  GOTOOLCHAIN: go1.27.5
 concurrency:
   group: lint-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -82,9 +82,9 @@ jobs:
       - name: change-log fragments are well formed
         run: go run ./scripts/changelog check
       - name: staticcheck
-        run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+        run: scripts/ci-tool staticcheck honnef.co/go/tools@v0.8.2 ./...
       - name: staticcheck, policy tag
-        run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 -tags policy ./cmd/mashctl/ ./internal/policycheck/ ./internal/features/
+        run: scripts/ci-tool staticcheck honnef.co/go/tools@v0.8.2 -tags policy ./cmd/mashctl/ ./internal/policycheck/ ./internal/features/
   # The release-notes path of release.yml's draft job (release-page, check-entry, check-notes), on every released section, so
   # a bad change log entry fails its pull request and not the tag push. Not behind the changes job: a release-prep PR is
   # docs-only, and lint skips those. It always reports (a skip is a success), so a required check never stalls. A pull request

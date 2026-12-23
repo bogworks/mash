@@ -120,6 +120,12 @@ func TestApplyOutcomes(t *testing.T) {
 				"hint: see what changed: mashctl policy plan policy.json\n"}},
 		{name: "generation moved", err: &policyapply.GenerationMovedError{InForce: 3}, code: 1,
 			stderr: []string{"not applied: generation 3 was applied by another run; nothing was changed\n"}},
+		{name: "list set rewritten at the same generation", err: &policyapply.GenerationMovedError{InForce: 3, Rewritten: true}, code: 1,
+			stderr: []string{"not applied: generation 3 changed during this apply; nothing was changed\n",
+				"hint: mashctl policy apply policy.json\n"}},
+		{name: "endpoint created during the apply", err: &engine.StaleListingError{Endpoints: []string{"o.dev.c"}}, code: 1,
+			stderr: []string{"not applied: o.dev.c was created while this apply was being planned; nothing\n    was changed\n",
+				"hint: mashctl policy apply policy.json\n"}},
 		{name: "pending from another file", err: fmt.Errorf("%w: generation 2 is pending, not this content", policyapply.ErrPendingGeneration), code: 1,
 			stderr: []string{"not applied: a generation is pending from another file; nothing was changed\n", "hint: finish it first: mashctl policy apply --finish\n"}},
 		{name: "partial", st: partialStatus(), err: fmt.Errorf("%w: x", engine.ErrPending), code: 1,
@@ -184,6 +190,70 @@ func TestApplyOutcomes(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// REQ-011: an apply whose record no server applied names the likely cause, the repair and the order of it, and never
+// says a server enforces the new rules.
+func TestApplyRejectedByEveryServer(t *testing.T) {
+	p := applyFixture(t)
+	st := partialStatus()
+	st.Rejected = &policyapply.PartialWriteError{KeptPrevious: true, NotTook: map[string]string{
+		"tls://nats1:4222": "applies another record (jti ABCDEFGH)", "tls://nats2:4222": "applies another record (jti ABCDEFGH)"}}
+	useEngine(t, &fakeEngine{st: st, err: fmt.Errorf("%w: x", engine.ErrPending)})
+	_, errb, code := p.run("policy", "apply", "policy.json")
+	if code != 1 || strings.Contains(errb, "enforces the new rules") {
+		t.Fatalf("exit %d:\n%s", code, errb)
+	}
+	for _, want := range []string{
+		"error: no server applied the account record mashctl pushed; it is not in force\n",
+		"  tls://nats1:4222  still applies the record before this write\n",
+		"  tls://nats2:4222  still applies the record before this write\n",
+		"  the likely cause: the key in the key store is not the operator key\n",
+		"  do not restart a server before the repair: it would load that record\n  and refuse every endpoint of the account\n",
+		"operator.nk\n  with the operator key, then run the same command again:\n  mashctl policy apply policy.json\n",
+	} {
+		if !strings.Contains(errb, want) {
+			t.Errorf("stderr lacks %q:\n%s", want, errb)
+		}
+	}
+	out, _, code := p.run("policy", "apply", "policy.json", "--json")
+	if code != 1 || !strings.Contains(out, "do not restart a server before the repair") {
+		t.Errorf("exit %d: %s", code, out)
+	}
+}
+
+// The command to run again keeps the --expect-generation the person gave, so the retry refuses what the first run
+// would have; one the person did not give is not added.
+func TestApplyRetryKeepsExpectGeneration(t *testing.T) {
+	rejected := partialStatus()
+	rejected.Rejected = &policyapply.PartialWriteError{KeptPrevious: true, NotTook: map[string]string{
+		"tls://nats1:4222": "applies another record (jti ABCDEFGH)"}}
+	const cmd = "mashctl policy apply policy.json"
+	for _, c := range []struct {
+		name string
+		st   policyapply.Status
+		json bool
+	}{{"rejected", rejected, false}, {"rejected", rejected, true}, {"partial", partialStatus(), false}} {
+		for _, given := range []bool{true, false} {
+			p := applyFixture(t)
+			useEngine(t, &fakeEngine{st: c.st, err: fmt.Errorf("%w: x", engine.ErrPending)})
+			args := []string{"policy", "apply", "policy.json"}
+			if given {
+				args = append(args, "--expect-generation=1")
+			}
+			if c.json {
+				args = append(args, "--json")
+			}
+			out, errb, code := p.run(args...)
+			got := errb
+			if c.json {
+				got = out
+			}
+			if code != 1 || !strings.Contains(got, cmd) || strings.Contains(got, cmd+" --expect-generation 1") != given {
+				t.Errorf("%s json %v given %v: exit %d:\n%s", c.name, c.json, given, code, got)
+			}
+		}
 	}
 }
 
@@ -356,9 +426,9 @@ func TestApplyUsage(t *testing.T) {
 			t.Errorf("%v: exit %d\n%s\n%s", c.args, code, out, errb)
 		}
 	}
-	// the command is listed
+	// an unknown command: the group's help is the hint
 	_, errb, code := p.run("policy", "nope")
-	if code != 2 || !strings.Contains(errb, "the commands are check, plan, apply, show") {
+	if code != 2 || errb != "error: unknown command \"nope\"\nhint: mashctl policy --help\n" {
 		t.Errorf("exit %d %q", code, errb)
 	}
 	out, _, code := p.run("policy", "--help")

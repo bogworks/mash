@@ -71,7 +71,7 @@ fi
 work=$(mktemp -d "${TMPDIR:-/tmp}/pin-plugin.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 out="$work/pins"
-ASSETS="mash-linux-amd64 mash-linux-arm64 mash-darwin-amd64 mash-darwin-arm64"
+ASSETS="mash-linux-amd64 mash-linux-arm64 mash-darwin-arm64"
 
 sha() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}'; else shasum -a 256 "$1" | awk '{print $1}'; fi; }
 

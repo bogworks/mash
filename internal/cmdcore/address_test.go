@@ -21,6 +21,10 @@ func TestParseAddress(t *testing.T) {
 		{"a..c", "", "a..c is not an address; write it as owner.group.name"},
 		{"", "", " is not an address; write it as owner.group.name"},
 		{"acme.demo.*", "", "acme.demo.* is not an address; write it as owner.group.name"},
+		// A value Echo refuses is not quoted, and no correction is made from it (#2665). All fake.
+		{"eyJfake_not_real", "", "that value is not an address; write it as owner.group.name"},
+		{"acme_demonstration-group_a-fake-long-instance", "", "that value is not an address; write it as owner.group.name"},
+		{"user:FAKE-not-a-real-password@host:4222", "", "that value is not an address; write it as owner.group.name"},
 	} {
 		got, err := cmdcore.ParseAddress(tc.in, "mash send --help")
 		if tc.want == "" {

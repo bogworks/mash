@@ -14,7 +14,17 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, "hermetic git:", err)
 		os.Exit(1)
 	}
+	keys, err := os.MkdirTemp("", "releasecheck-sums-key-")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "sums key:", err)
+		cleanup()
+		os.Exit(1)
+	}
+	if sharedSumsKey, sharedSumsKeyErr = makeSumsKey(keys, "sums-key"); sharedSumsKeyErr == nil {
+		os.Setenv("RELEASE_SIGNING_KEY", sharedSumsKey.priv)
+	}
 	code := m.Run()
+	os.RemoveAll(keys)
 	cleanup()
 	os.Exit(code)
 }

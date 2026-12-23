@@ -40,6 +40,10 @@ func shortCommit(rev string) string {
 // runVersion is `mashctl version`.
 func runVersion(args []string, stdout, stderr io.Writer) int {
 	asJSON := false
+	if helpAsked(args) { // it takes no value: help is asked wherever it stands
+		fmt.Fprint(stdout, versionUsage)
+		return 0
+	}
 	for _, a := range args {
 		switch {
 		case a == "-h" || a == "--help":
@@ -49,9 +53,9 @@ func runVersion(args []string, stdout, stderr io.Writer) int {
 			asJSON = true
 		default:
 			if strings.HasPrefix(a, "-") && a != "-" {
-				return cliframe.ReportFold(stdout, stderr, unknownFlag(a), jsonRequested(args))
+				return cliframe.ReportFold(stdout, stderr, unknownFlag(a).WithHint("mashctl version --help"), jsonRequested(args))
 			}
-			return cliframe.ReportFold(stdout, stderr, cliframe.Usagef("unknown argument").WithHint("mashctl version --help"), jsonRequested(args))
+			return cliframe.ReportFold(stdout, stderr, unknownArgument(a).WithHint("mashctl version --help"), jsonRequested(args))
 		}
 	}
 	bi, _ := readBuildInfo()

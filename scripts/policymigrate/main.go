@@ -192,7 +192,7 @@ func connectSys(cfg config.Config) (*nats.Conn, error) {
 	}
 	tlsReq, _, err := natsauth.RequireTLS(cfg.URL, cfg.SkipEncryption)
 	if err != nil {
-		return nil, fmt.Errorf("connect %s: %v", config.RedactURL(cfg.URL), config.RedactErr(err, cfg.URL))
+		return nil, err // it names no userinfo
 	}
 	opts := append(append(natsauth.TLSOptions(cfg.TLSCA, cfg.TLSCert, cfg.TLSKey), tlsReq...),
 		natsauth.UserCredentialBytes(raw), nats.Name("policymigrate"), nats.Timeout(5*time.Second), nats.MaxReconnects(0))
@@ -284,7 +284,7 @@ func openMigration(owner, state string) (*Migration, func(), error) {
 // liveAccount is Account and Conns over the system account connection.
 type liveAccount struct {
 	nc      *nats.Conn
-	cl      policyapply.NATSCluster
+	cl      policyapply.Cluster
 	res     apply.NATS
 	issuer  *policyserve.Issuer
 	account string
@@ -309,23 +309,46 @@ func (l *liveAccount) Limits(ctx context.Context) ([]listset.ServerLimits, error
 // Claims are the distinct records every server holds: the applied record of each server that has loaded the account,
 // and, when some server has not, the stored records. Every one is verified against the operator trust.
 func (l *liveAccount) Claims(ctx context.Context) ([]*jwt.AccountClaims, error) {
-	applied, err := l.res.AppliedAll(ctx, l.account)
-	if err != nil {
-		return nil, err
-	}
+	_, claims, err := l.records(ctx)
+	return claims, err
+}
+
+// Tokens are the signed tokens of Claims.
+func (l *liveAccount) Tokens(ctx context.Context) ([]string, error) {
+	toks, _, err := l.records(ctx)
+	return toks, err
+}
+
+// records are the distinct signed records the servers hold, told apart by the whole token, and their claims.
+func (l *liveAccount) records(ctx context.Context) ([]string, []*jwt.AccountClaims, error) {
 	set, err := l.cl.Servers(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	return l.recordsOn(ctx, set)
+}
+
+// recordsOn is records for servers already discovered: it does no discovery of its own.
+func (l *liveAccount) recordsOn(ctx context.Context, set apply.ServerSet) ([]string, []*jwt.AccountClaims, error) {
+	applied, err := l.cl.AppliedAll(ctx, l.account)
+	if err != nil {
+		return nil, nil, err
 	}
 	if !set.Complete(l.servers) || len(applied) < max(l.servers, len(set.Names)) {
-		return nil, fmt.Errorf("only %d servers answered the account record request; %s", len(applied), set.Why(l.servers))
+		return nil, nil, fmt.Errorf("only %d servers answered the account record request; %s", len(applied), set.Why(l.servers))
+	}
+	// As many replies as servers is not enough: each discovered server has to be one of them.
+	for _, s := range set.Servers {
+		if _, ok := applied[s.ID]; !ok {
+			return nil, nil, fmt.Errorf("server %.64s did not answer the account record request", config.Clean(s.Name))
+		}
 	}
 	var toks []string
 	stored := false
 	for _, a := range applied {
 		switch {
 		case a.Err != "":
-			return nil, fmt.Errorf("a server answered the account record request with an error (%s)", config.Clean(a.Err))
+			return nil, nil, fmt.Errorf("a server answered the account record request with an error (%s)", config.Clean(a.Err))
 		case a.NotLoaded:
 			stored = true
 		default:
@@ -333,36 +356,51 @@ func (l *liveAccount) Claims(ctx context.Context) ([]*jwt.AccountClaims, error) 
 		}
 	}
 	if stored {
-		more, err := l.res.LookupAll(ctx, l.account, max(l.servers, len(set.Names)))
+		more, err := l.cl.LookupAll(ctx, l.account, apply.LookupFullWindow)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
+		}
+		// These replies carry no server identity, so a count is the best check there is. There is one per reply, and
+		// equal records are not merged.
+		// Every discovered server is in applied by now, so len(applied) counts them and any further server that answered.
+		// More replies than that mean a server that is not known, so the count ties no reply to a known one (as apply.Prove).
+		want := max(l.servers, len(set.Names), len(applied))
+		if len(more) < want {
+			return nil, nil, fmt.Errorf("only %d of %d servers answered the stored record request", len(more), want)
+		}
+		if len(more) > want {
+			return nil, nil, fmt.Errorf("%d servers answered the stored record request but only %d are known", len(more), want)
 		}
 		toks = append(toks, more...)
 	}
 	seen := map[string]bool{}
-	var out []*jwt.AccountClaims
+	var (
+		held []string
+		out  []*jwt.AccountClaims
+	)
 	for _, t := range toks {
 		if t == "" {
-			return nil, errors.New("a server holds no account record")
+			return nil, nil, errors.New("a server holds no account record")
 		}
 		ac, err := apply.VerifyAccountJWT(t, l.account, l.trust)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		if !seen[ac.ID] {
-			seen[ac.ID] = true
-			out = append(out, ac)
+		if !seen[t] {
+			seen[t] = true
+			held, out = append(held, t), append(out, ac)
 		}
 	}
-	return out, nil
+	return held, out, nil
 }
 
-func (l *liveAccount) Sign(ctx context.Context, c *listset.Compiled) (string, error) {
+func (l *liveAccount) Sign(ctx context.Context, c *listset.Compiled) (string, string, error) {
 	l.issuer.Ctx = ctx
-	return l.issuer.Sign(listset.Record{}, c)
+	tok, err := l.issuer.Sign(listset.Record{}, c)
+	return tok, l.issuer.SignedFrom(), err
 }
 
-func (l *liveAccount) Write(ctx context.Context, token string) error {
+func (l *liveAccount) Write(ctx context.Context, base, token string) error {
 	if err := apply.CheckBeforePush(token, l.account, l.trust); err != nil {
 		return err
 	}
@@ -372,6 +410,17 @@ func (l *liveAccount) Write(ctx context.Context, token string) error {
 	}
 	if !set.Complete(l.servers) {
 		return errors.New(set.Why(l.servers))
+	}
+	// The token was signed earlier, from base. The servers are discovered already, so only this read is between the
+	// compare and the push. token itself is what an earlier run of this step may have left on some servers.
+	held, _, err := l.recordsOn(ctx, set)
+	if err != nil {
+		return fmt.Errorf("read the account record again before the push: %w", err)
+	}
+	for _, t := range held {
+		if t != base && t != token {
+			return errRecordChanged
+		}
 	}
 	acks, err := l.cl.Push(ctx, token, set.Names)
 	if err != nil {

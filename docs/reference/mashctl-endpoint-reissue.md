@@ -51,7 +51,18 @@ Stream: stdout. Exit code: 0.
 
 ```text
 Reissued credentials for acme.demo.bob
+The old credentials no longer work. Run mash join acme.demo.bob.join --replace
+  on the machine that uses acme.demo.bob and restart its sessions.
 Join file: acme.demo.bob.join
+```
+
+### Reissued, installed here
+
+Stream: stdout. Exit code: 0.
+
+```text
+Reissued credentials for acme.demo.bob
+The old credentials no longer work. Restart any session using acme.demo.bob now.
 ```
 
 ### With --detail
@@ -60,6 +71,8 @@ Stream: stdout. Exit code: 0.
 
 ```text
 Reissued credentials for acme.demo.bob
+The old credentials no longer work. Run mash join acme.demo.bob.join --replace
+  on the machine that uses acme.demo.bob and restart its sessions.
 Join file:            acme.demo.bob.join
 servers acknowledged: 2
 ```
@@ -70,6 +83,8 @@ Stream: stdout. Exit code: 0.
 
 ```text
 Reissued credentials for acme.demo.bob
+The old credentials no longer work. Run mash join acme.demo.bob.join --replace
+  on the machine that uses acme.demo.bob and restart its sessions.
 Join file:                acme.demo.bob.join
 servers acknowledged:     2
 proved by applied record: nats-1, nats-2

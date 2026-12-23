@@ -37,12 +37,12 @@ Example:
 `
 
 var endpointSuspendSpec = epSpec{
-	name: "suspend", usage: endpointSuspendUsage, min: 1, max: 1,
+	name: "suspend", writes: true, usage: endpointSuspendUsage, min: 1, max: 1,
 	need: "the endpoint address (owner.group.name)", check: checkAddress,
 }
 
 var endpointResumeSpec = epSpec{
-	name: "resume", usage: endpointResumeUsage, min: 1, max: 1,
+	name: "resume", writes: true, usage: endpointResumeUsage, min: 1, max: 1,
 	need: "the endpoint address (owner.group.name)", check: checkAddress,
 }
 
@@ -79,12 +79,15 @@ func changeSuspension(rt *epRuntime, suspend bool) error {
 	if !suspend {
 		done = "Resumed"
 	}
+	if _, err := rt.loadRecord(addr); err != nil {
+		return err
+	}
 	if suspend {
 		if _, err := rt.adm.Suspend(rt.ctx, addr); err != nil {
-			return failErr(err)
+			return inboxFail(addr, err)
 		}
 	} else if err := rt.adm.Resume(rt.ctx, addr); err != nil {
-		return failErr(err)
+		return inboxFail(addr, err)
 	}
 	st, err := rt.adm.EndpointState(rt.ctx, addr, false)
 	if err != nil {

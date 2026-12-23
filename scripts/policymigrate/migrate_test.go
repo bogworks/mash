@@ -50,6 +50,12 @@ func (f *fakeIssues) IssuedHistoryByKey(_ context.Context, k string) (admin.Issu
 			t.Max = at
 		}
 		t.Latest = at
+		if at, err := time.Parse(time.RFC3339, r.MaxIssuedAt); err == nil {
+			t.Covered = true
+			if at.After(t.Max) {
+				t.Max = at
+			}
+		}
 	}
 	t.Revisions, t.Truncated = len(h), f.truncated
 	return t, true, nil
@@ -64,6 +70,7 @@ func (f *fakeIssues) RecordIssuedChecked(_ context.Context, r store.Issued) erro
 type fakeKeys struct {
 	seeds   map[string][]byte
 	created int
+	before  func() // runs before the lock is given, as the command that held it
 }
 
 // EndpointKey returns a fresh key pair read from the stored seed, as the key store reads its file: the caller wipes it.
@@ -79,6 +86,13 @@ func (f *fakeKeys) EndpointKey(sender string, create bool) (nkeys.KeyPair, error
 	f.seeds[sender] = slices.Clone(seed) // Wipe zeroes the buffer Seed returns
 	f.created++
 	return kp, nil
+}
+
+func (f *fakeKeys) WriteAccount(_ time.Duration, write func() error) error {
+	if f.before != nil {
+		f.before()
+	}
+	return write()
 }
 
 func (f *fakeKeys) EndpointPublics() (map[string]string, error) {
@@ -111,16 +125,25 @@ type fakeAccount struct {
 	keys    *fakeKeys
 	held    []string // when set, the record each server holds (a split state)
 	failAt  int      // a Write reaches server 1 only, and fails, while set
+
+	beforeSign func()   // runs before Sign reads the record
+	changed    bool     // Write finds the record changed
+	bases      []string // the signing base of each Write
 }
 
 func (f *fakeAccount) Limits(context.Context) ([]listset.ServerLimits, error) { return f.limits, nil }
 
-func (f *fakeAccount) Claims(context.Context) ([]*jwt.AccountClaims, error) {
-	var out []*jwt.AccountClaims
+func (f *fakeAccount) Tokens(context.Context) ([]string, error) {
 	toks := append([]string(nil), f.held...)
 	for len(toks) < f.servers {
 		toks = append(toks, f.token)
 	}
+	return toks, nil
+}
+
+func (f *fakeAccount) Claims(ctx context.Context) ([]*jwt.AccountClaims, error) {
+	var out []*jwt.AccountClaims
+	toks, _ := f.Tokens(ctx)
 	for _, t := range toks {
 		ac, err := jwt.DecodeAccountClaims(t)
 		if err != nil {
@@ -131,9 +154,12 @@ func (f *fakeAccount) Claims(context.Context) ([]*jwt.AccountClaims, error) {
 	return out, nil
 }
 
-func (f *fakeAccount) Sign(_ context.Context, c *listset.Compiled) (string, error) {
+func (f *fakeAccount) Sign(_ context.Context, c *listset.Compiled) (string, string, error) {
+	if f.beforeSign != nil {
+		f.beforeSign()
+	}
 	if len(f.held) > 1 && f.held[0] != f.held[1] {
-		return "", errors.New("the servers disagree on the applied account record")
+		return "", "", errors.New("the servers disagree on the applied account record")
 	}
 	ac, _ := jwt.DecodeAccountClaims(f.token)
 	for k := range ac.SigningKeys {
@@ -151,10 +177,15 @@ func (f *fakeAccount) Sign(_ context.Context, c *listset.Compiled) (string, erro
 		sc.Template.Permissions = e.Permissions
 		ac.SigningKeys.AddScopedSigner(sc)
 	}
-	return ac.Encode(f.op)
+	tok, err := ac.Encode(f.op)
+	return tok, f.token, err
 }
 
-func (f *fakeAccount) Write(_ context.Context, token string) error {
+func (f *fakeAccount) Write(_ context.Context, base, token string) error {
+	f.bases = append(f.bases, base)
+	if f.changed {
+		return errRecordChanged
+	}
 	f.writes++
 	if f.failAt > 0 {
 		f.held = []string{token, f.token}
@@ -369,6 +400,51 @@ func TestKeysRerunWritesNothing(t *testing.T) {
 	}
 }
 
+// A delete or reissue that held the lock before this run is in the list the run signs (#2726).
+func TestKeysReadsTheEndpointsUnderTheLock(t *testing.T) {
+	gone := addrs[1]
+	revoke := func(f *fixture) {
+		k, now := f.oldKey(gone), time.Now()
+		rec := f.issues.recs[k][0]
+		rec.RevokedAt = now.UTC().Format(time.RFC3339)
+		f.issues.recs[k] = append(f.issues.recs[k], rec)
+		f.acct.revoke(map[string]time.Time{k: now})
+	}
+	t.Run("delete", func(t *testing.T) {
+		f := newFixture(t)
+		f.keys.before = func() { revoke(f) }
+		if err := f.keyStep(); err != nil {
+			t.Fatal(err)
+		}
+		ac, _ := jwt.DecodeAccountClaims(f.acct.token)
+		for k := range ac.SigningKeys {
+			if sc, _ := ac.SigningKeys.GetScope(k); sc != nil && sc.(*jwt.UserScope).Role == gone {
+				t.Errorf("the deleted endpoint %s got a key", gone)
+			}
+		}
+		if f.keys.created != 1 || f.pub(gone) != "" {
+			t.Errorf("%d endpoint keys were made, want 1", f.keys.created)
+		}
+	})
+	t.Run("reissue", func(t *testing.T) {
+		f := newFixture(t)
+		f.keys.before = func() {
+			rec := f.issues.recs[f.oldKey(gone)][0]
+			revoke(f)
+			kp, _ := nkeys.CreateUser()
+			rec.PublicKey, _ = kp.PublicKey()
+			f.issues.recs[rec.PublicKey] = []store.Issued{rec}
+		}
+		if err := f.keyStep(); err != nil {
+			t.Fatal(err)
+		}
+		// step 4 revokes the two current keys, and the replaced key's revocation stays
+		if !strings.Contains(f.out.String(), "with the 3 revocations of step 4 counted") {
+			t.Errorf("the new key was not counted:\n%s", f.out)
+		}
+	})
+}
+
 // ---- step 2 ----
 
 func TestCredentialsIssuedAfterCurrentAndAfterRevocation(t *testing.T) {
@@ -461,6 +537,28 @@ func TestCredentialsRefuseTruncatedHistoryAndMissingKeys(t *testing.T) {
 	}
 	if es, _ := os.ReadDir(f.state); len(es) > 0 {
 		t.Error("a credential file was made before the checks passed")
+	}
+}
+
+// A full history whose newest entry carries the key's newest issue time is not refused, and the new credential is later
+// than that time, also when the entry that had it was dropped (#2714).
+func TestCredentialsFullCoveredHistory(t *testing.T) {
+	f := newFixture(t)
+	if err := f.keyStep(); err != nil {
+		t.Fatal(err)
+	}
+	f.issues.truncated = true
+	newest := time.Now().Add(2 * time.Second).Truncate(time.Second)
+	for _, a := range addrs {
+		f.issues.recs[f.oldKey(a)][0].MaxIssuedAt = newest.UTC().Format(time.RFC3339)
+	}
+	if err := f.credStep(); err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range addrs {
+		if got := f.newIat(a); got <= newest.Unix() {
+			t.Errorf("%s: iat %d not later than the newest issue time %d", a, got, newest.Unix())
+		}
 	}
 }
 
@@ -558,7 +656,7 @@ func TestRevokeOnlyProvedKeysAtIatMinusOne(t *testing.T) {
 		t.Error("an unproved key was revoked")
 	}
 	o := f.out.String()
-	for _, w := range []string{phone, "not proved", "cannot connect until it does"} {
+	for _, w := range []string{phone, "not proved", "cannot connect until it does", "restart the"} {
 		if !strings.Contains(o+r.msg, w) {
 			t.Errorf("output lacks %q:\n%s%s", w, o, r.msg)
 		}
@@ -761,6 +859,41 @@ func TestKeysSplitNeitherBaseNorTargetIsRefused(t *testing.T) {
 	}
 }
 
+// A record signed in the same second as the base shares its claims ID. It is still another record: the kept record is
+// never pushed over it.
+func TestKeysSplitWithTheBaseIDIsRefused(t *testing.T) {
+	f := newFixture(t)
+	base, _ := jwt.DecodeAccountClaims(f.acct.token)
+	moved, _ := jwt.DecodeAccountClaims(f.acct.token)
+	u, _ := nkeys.CreateUser()
+	up, _ := u.PublicKey()
+	moved.Revoke(up)
+	var other string
+	for range 1000 {
+		a, _ := base.Encode(f.acct.op)
+		b, _ := moved.Encode(f.acct.op)
+		ca, _ := jwt.DecodeAccountClaims(a)
+		cb, _ := jwt.DecodeAccountClaims(b)
+		if ca.ID == cb.ID {
+			f.acct.token, other = a, b
+			break
+		}
+	}
+	if other == "" {
+		t.Fatal("two records never shared an ID")
+	}
+	f.acct.failAt = 1
+	_ = f.keyStep()
+	f.acct.held[1] = other
+	f.acct.failAt = 0
+	if err := f.keyStep(); err == nil {
+		t.Fatal("a record with the base's ID and another revocation must be refused")
+	}
+	if f.acct.writes != 1 {
+		t.Errorf("writes = %d, want 1 (nothing pushed on the refused retry)", f.acct.writes)
+	}
+}
+
 // A resumed run that fails again keeps the base record's ID in the kept file, so a third run still finishes.
 func TestKeysSecondPartialWriteStillResumes(t *testing.T) {
 	f := newFixture(t)
@@ -785,5 +918,33 @@ func TestKeysSecondPartialWriteStillResumes(t *testing.T) {
 	}
 	if f.acct.held != nil {
 		t.Fatal("the servers still disagree")
+	}
+}
+
+// The base a push is compared with is the record the new one was signed from, also on a resumed run, and a changed
+// record is answered as nothing pushed.
+func TestKeysWriteGetsTheSigningBase(t *testing.T) {
+	f := newFixture(t)
+	var moved string
+	f.acct.beforeSign = func() { // the record moves between the first read and the signing
+		ac, _ := jwt.DecodeAccountClaims(f.acct.token)
+		ac.Name = "renamed"
+		moved, _ = ac.Encode(f.acct.op)
+		f.acct.token = moved
+	}
+	f.acct.failAt = 1
+	if err := f.keyStep(); err == nil {
+		t.Fatal("a write that reached one server must fail")
+	}
+	f.acct.beforeSign = nil
+	f.acct.failAt = 0
+	f.acct.changed = true
+	err := f.keyStep()
+	var r *refusal
+	if !errors.As(err, &r) || r.changed || !strings.Contains(flat(r.msg), "nothing was pushed") {
+		t.Fatalf("err = %v, want a refusal that says nothing was pushed", err)
+	}
+	if len(f.acct.bases) != 2 || f.acct.bases[0] != moved || f.acct.bases[1] != moved {
+		t.Fatal("a write was not given the record the new one was signed from")
 	}
 }

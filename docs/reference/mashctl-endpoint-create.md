@@ -150,6 +150,26 @@ Stream: stdout. Exit code: 0.
 }
 ```
 
+### Mash is not set up here
+
+Stream: stderr. Exit code: 1.
+
+```text
+error: mash is not set up here; nothing was changed
+hint: mashctl init --help
+```
+
+### Created for an owner other than the configured one
+
+Stream: stdout. Exit code: 0.
+
+```text
+Created endpoint other.demo.dave (owner other, not your default acme)
+Credentials: <config dir>/other.demo.dave.creds
+To use it from a session you start yourself:
+  MASH_ENDPOINT=other.demo.dave claude
+```
+
 ## JSON
 
 With `--json` the result is this shape. The values are an example.

@@ -217,18 +217,24 @@ func DigestCompiled(c *Compiled) Digest {
 
 	es := make([]string, len(c.Endpoints))
 	for i, ep := range c.Endpoints {
-		s := enc1(ep.Sender, ep.Name) +
-			encSorted(ep.Permissions.Pub.Allow) + encSorted(ep.Permissions.Pub.Deny) +
-			encSorted(ep.Permissions.Sub.Allow) + encSorted(ep.Permissions.Sub.Deny)
-		if r := ep.Permissions.Resp; r != nil {
-			s += "\x01" + be64(uint64(int64(r.MaxMsgs))) + be64(uint64(r.Expires))
-		} else {
-			s += "\x00"
-		}
-		es[i] = s
+		es[i] = encEndpoint(ep)
 	}
 	e.sortedRaw(es)
 	return e.sum()
+}
+
+// encEndpoint is the canonical encoding of one endpoint's template, as DigestCompiled folds it. Two templates are the
+// same for the server exactly when their encodings are equal.
+func encEndpoint(ep EndpointTemplate) string {
+	s := enc1(ep.Sender, ep.Name) +
+		encSorted(ep.Permissions.Pub.Allow) + encSorted(ep.Permissions.Pub.Deny) +
+		encSorted(ep.Permissions.Sub.Allow) + encSorted(ep.Permissions.Sub.Deny)
+	if r := ep.Permissions.Resp; r != nil {
+		s += "\x01" + be64(uint64(int64(r.MaxMsgs))) + be64(uint64(r.Expires))
+	} else {
+		s += "\x00"
+	}
+	return s
 }
 
 type enc struct{ b []byte }

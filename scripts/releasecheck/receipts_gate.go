@@ -78,8 +78,8 @@ func (r *report) fail(name string, problems []string) {
 	r.refused += len(problems)
 }
 
-// realExpected computes what a receipt must say from the gate's own builds of x: the twelve executables (mash,
-// mashctl and mash-mail on each of the four platforms), install.sh and the SHA256SUMS the gate would make from those builds, the
+// realExpected computes what a receipt must say from the gate's own builds of x: the nine executables (mash,
+// mashctl and mash-mail on each of the three release platforms), install.sh and the SHA256SUMS the gate would make from those builds, the
 // previous published release and each of its binaries, the upgrade page's blob id at x, and the mail corpus.
 func realExpected(ctx context.Context, o Options, x string) (Expected, error) {
 	exp := Expected{Commit: x, NewerVersion: o.Version, CorpusSHA: compatCorpusDigest()}

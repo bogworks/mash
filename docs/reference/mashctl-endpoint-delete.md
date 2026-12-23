@@ -210,6 +210,15 @@ Stream: stdout. Exit code: 0.
 }
 ```
 
+### Mash is not set up here
+
+Stream: stderr. Exit code: 1.
+
+```text
+error: mash is not set up here; nothing was changed
+hint: mashctl init --help
+```
+
 ## JSON
 
 With `--json` the result is this shape. The values are an example.

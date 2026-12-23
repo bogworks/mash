@@ -9,7 +9,7 @@ import (
 
 func viaHeaderFor(t *testing.T, id Identity, nonce string) SenderHeader {
 	t.Helper()
-	h, err := id.Sign(b13Subject, []byte(b13Payload), "n", b13Time(), nonce)
+	h, err := sdkSign(id, b13Subject, []byte(b13Payload), "n", b13Time(), nonce)
 	if err != nil {
 		t.Fatal(err)
 	}

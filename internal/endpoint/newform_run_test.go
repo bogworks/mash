@@ -14,6 +14,7 @@ import (
 	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/sap"
+	"github.com/bogworks/mash/internal/sapsdk"
 	"github.com/bogworks/mash/internal/store"
 )
 
@@ -212,7 +213,7 @@ func TestAddressMailBothWays(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if h, tr := sap.VerifyStored(hm.Header.Get(sap.HeaderName), hm.Subject, hm.Data); h.Name != ida.Flat() || tr == sap.TrustForged || tr == sap.TrustMalformed {
+	if h, tr := sapsdk.VerifyStored(hm.Header.Values(sap.HeaderName), hm.Subject, hm.Data); h.Name != ida.Flat() || tr == sap.TrustForged || tr == sap.TrustMalformed {
 		t.Fatalf("heartbeat header %+v %v", h, tr)
 	}
 }

@@ -377,11 +377,11 @@
        },
        {
         "case": "No server is configured",
-        "text": "error: no server is configured\nhint: mashctl init --config <file>",
+        "text": "error: mash is not set up here\nhint: mashctl init --help",
         "stream": "stderr",
         "exit": 1,
         "issue": "#1097",
-        "note": "With --json: {\"error\":\"no server is configured\",\"hint\":\"mashctl init --config <file>\"} on stdout, exit 1."
+        "note": "The same words in every verb that needs configuration: status, doctor, endpoint list, show, create, reissue, renew, delete, set, unset, suspend, resume, inbox and limits apply (init does not need it). The hint is `mashctl init --help`: it names no setup file, as none may exist yet. A verb that changes something adds \"; nothing was changed\". With --json: {\"error\":\"mash is not set up here\",\"hint\":\"mashctl init --help\"} on stdout, exit 1. A config.json that exists but names no owner is a different case (error: config.json has no \"owner\", the same hint); so is a server with no owner and no config.json (error: no owner is set: use --endpoint OWNER.GROUP.NAME, MASH_ENDPOINT, or \"owner\" in config.json; hint: mashctl doctor), and a config.json with no server (error: no server is configured: set MASH_SERVER, or \"servers\" in config.json; hint: mashctl doctor). \"Not set up here\" means there is no server and no config.json at all."
        },
        {
         "case": "--json",
@@ -499,7 +499,7 @@
        },
        {
         "case": "The signing key is not in the key store",
-        "text": "config     ok\nserver     ok    tls://localhost:4222\nsign-in    ok\nstorage    ok\nendpoints  ok    3 records, 3 inboxes\nkeys       FAIL  the signing key is not in the key store\n\n1 problem.\nhint: mashctl init --config <file>",
+        "text": "config     ok\nserver     ok    tls://localhost:4222\nsign-in    ok\nstorage    ok\nendpoints  ok    3 records, 3 inboxes\nkeys       FAIL  the signing key is not in the key store\n\n1 problem.\nhint: mashctl init --help",
         "stream": "stdout, then the hint on stderr",
         "exit": 1,
         "issue": "#1288",
@@ -515,12 +515,11 @@
        },
        {
         "case": "No server is configured",
-        "text": "config     FAIL  no server is configured\nserver     skip  needs the config\nsign-in    skip  needs the server\nstorage    skip  needs sign-in\nendpoints  skip  needs the storage\nkeys       skip  needs sign-in\n\n1 problem.",
+        "text": "config     FAIL  mash is not set up here\nserver     skip  needs the config\nsign-in    skip  needs the server\nstorage    skip  needs sign-in\nendpoints  skip  needs the storage\nkeys       skip  needs sign-in\n\n1 problem.\nhint: mashctl init --help",
         "stream": "stdout",
         "exit": 1,
         "issue": "#1100",
-        "note": "The hint goes. Today: the same rows and 1 problem., then hint: mashctl init --config <file> on stderr. The setup file does not exist yet for a person who has not made one, and what makes it depends: mash-local-nats-setup.sh writes mash-setup.yaml for a server on this machine and prints the init command with the real path (mash-setup/skills/setup/SKILL.md, step 3; docs/guide/by-hand.md step 3); with a server you already run the person writes the file by hand (docs/operations.md, Setting mash up); and docs/mashctl.md's error table names a third fix for this very row, a server given with --server or MASH_SERVER. Three first steps, none a single command to print, so no hint. mashctl init --config <file> is the command once the file exists; if a placeholder hint is allowed (as for the signing refusals), keep today's.",
-        "verbatim": true
+        "note": "The config row says the same as status and every other verb, and carries the fix: the hint on stderr and \"fix\" in --json are mashctl init --help (they were absent). The later rows stay skip."
        },
        {
         "case": "--json, a row with nothing to say",
@@ -611,6 +610,14 @@
         "issue": "#1393",
         "note": "ADR 0168 (REQ-006, Gate 1 ruling): a hint is a command that fixes the problem, or there is no hint. mashctl has no command that revokes a user it did not issue, so there is no hint; the keys FAIL row says what is wrong. v0.5.8 printed 'hint: revoke it with the tool that issued it (mashctl revokes only its own)' on stderr.",
         "replaces": "--audit-users finds a user mashctl did not issue"
+       },
+       {
+        "case": "An endpoint has no inbox",
+        "text": "config     ok\nserver     ok    tls://localhost:4222\nsign-in    ok\nstorage    ok\nendpoints  FAIL  acme.demo.alice has no inbox, so it cannot receive mail\nkeys       ok    every connected user was issued by mashctl\n\n1 problem.",
+        "stream": "stdout",
+        "exit": 1,
+        "issue": "#1099",
+        "note": "The fix is the hint: mashctl endpoint delete acme.demo.alice (--json: the same text in the endpoints check's fix). With several, the row reads '2 endpoint records have no inbox, so they cannot receive mail: a, b'. Before: '1 endpoint record has no inbox: acme.demo.alice' with the hint 'mashctl endpoint show acme.demo.alice', which fixes nothing."
        }
       ]
      }
@@ -954,6 +961,22 @@
           "exit": 0,
           "note": "--json is shown as it prints at a terminal (indented); piped it is one compact line. dry_run is always present: false when nothing was asked to be a dry run, so a script reads one shape.",
           "verbatim": true
+         },
+         {
+          "case": "Mash is not set up here",
+          "text": "error: mash is not set up here; nothing was changed\nhint: mashctl init --help",
+          "stream": "stderr",
+          "exit": 1,
+          "issue": "#1100",
+          "note": "See mashctl status, No server is configured."
+         },
+         {
+          "case": "Created for an owner other than the configured one",
+          "text": "Created endpoint other.demo.dave (owner other, not your default acme)\nCredentials: <config dir>/other.demo.dave.creds\nTo use it from a session you start yourself:\n  MASH_ENDPOINT=other.demo.dave claude",
+          "stream": "stdout",
+          "exit": 0,
+          "issue": "#1100",
+          "note": "A create for another owner is allowed (mash supports several owners); the first line says whose it is. For the configured owner the line is as before. endpoint reissue prints the same note after the address."
          }
         ]
        },
@@ -1153,6 +1176,27 @@
           "exit": 0,
           "note": "--json is shown as it prints at a terminal (indented); piped it is one compact line. dry_run is always present: false when nothing was asked to be a dry run, so a script reads one shape.",
           "verbatim": true
+         },
+         {
+          "case": "Mash is not set up here",
+          "text": "error: mash is not set up here; nothing was changed\nhint: mashctl init --help",
+          "stream": "stderr",
+          "exit": 1,
+          "issue": "#1100",
+          "note": "See mashctl status, No server is configured."
+         }
+        ]
+       },
+       {
+        "name": "x-output-next",
+        "value": [
+         {
+          "case": "--dry-run, the inbox is already missing",
+          "text": "Would delete endpoint acme.demo.alice (its inbox is already missing)",
+          "stream": "stdout",
+          "exit": 0,
+          "issue": "#1099",
+          "note": "The endpoint has a record but its inbox stream is gone (mashctl doctor says so). Before: 'Would delete endpoint acme.demo.alice and its empty inbox', which said an inbox existed. With messages, the wording does not change. Rule \"An endpoint with no inbox reads the same everywhere\"."
          }
         ]
        },
@@ -1263,6 +1307,22 @@
           "stream": "stdout",
           "exit": 0,
           "verbatim": true
+         },
+         {
+          "case": "Mash is not set up here",
+          "text": "error: mash is not set up here\nhint: mashctl init --help",
+          "stream": "stderr",
+          "exit": 1,
+          "issue": "#1100",
+          "note": "See mashctl status, No server is configured."
+         },
+         {
+          "case": "config.json has no owner",
+          "text": "error: config.json has no \"owner\"\nhint: mashctl init --help",
+          "stream": "stderr",
+          "exit": 1,
+          "issue": "#1100",
+          "note": "The configuration exists but was set up half way: not the not-set-up message. Today the error wraps past 80 columns and has no hint."
          }
         ]
        },
@@ -1369,6 +1429,19 @@
           "issue": "#1100",
           "note": "Only usage: becomes Usage: (the same as mash). show already writes <address> in its own help; ADDRESS survives only in mashctl --help's verb lines (item help-mashctl-top-usage-footer), in the --wide text of endpoint list --help (show ADDRESS in place of NAME, which becomes show the address in place of NAME) and in one hint, mashctl endpoint unset ADDRESS key (cmd/mashctl/endpoint_meta.go:74), which becomes mashctl endpoint unset <address> key. The ADDRESS column header of endpoint list --wide stays: it is a column name. The rest of this help is not laid out to the rule (no description line, Examples: or Arguments:); that comes with the generated help in the build PR. Same Usage: change in mashctl endpoint --help and every mashctl command's help.",
           "verbatim": true
+         }
+        ]
+       },
+       {
+        "name": "x-output-next",
+        "value": [
+         {
+          "case": "The endpoint has no inbox",
+          "text": "address:    acme.demo.alice\nstate:      offline\ncreated:    2026-11-19 09:40 UTC\ninbox:      missing\nlabels:     -\npublic key: UDXU4RCSV3GJRXWQ4PNDKYEL7ZBSMSGGTJYNDQGHFM4QWHBRD3ZTQ4LX",
+          "stream": "stdout",
+          "exit": 0,
+          "issue": "#1099",
+          "note": "The inbox line stands in place of the waiting line. Before, the output said 'waiting: 0 messages' and looked healthy. With --json the object carries \"inbox\": \"missing\" (the field is left out otherwise) and waiting is 0."
          }
         ]
        },
@@ -1656,6 +1729,14 @@
           "exit": 0,
           "note": "--json is shown as it prints at a terminal (indented). online and suspended are the same two booleans as in endpoint show and endpoint list.",
           "verbatim": true
+         },
+         {
+          "case": "Mash is not set up here",
+          "text": "error: mash is not set up here; nothing was changed\nhint: mashctl init --help",
+          "stream": "stderr",
+          "exit": 1,
+          "issue": "#1100",
+          "note": "See mashctl status, No server is configured."
          }
         ]
        },
@@ -1839,22 +1920,34 @@
         "value": [
          {
           "case": "Reissued",
-          "text": "Reissued credentials for acme.demo.bob\nJoin file: acme.demo.bob.join",
+          "text": "Reissued credentials for acme.demo.bob\nThe old credentials no longer work. Run mash join acme.demo.bob.join --replace\n  on the machine that uses acme.demo.bob and restart its sessions.\nJoin file: acme.demo.bob.join",
           "stream": "stdout",
-          "exit": 0
+          "exit": 0,
+          "issue": "#2500",
+          "note": "With --out, after the success line, on its own line, the next step: the old key is cancelled, so what holds it is signed out, and nothing is installed on this machine. On the machine that uses the endpoint the join file is installed with mash join FILE --replace (a plain mash join is refused there as already installed), and its sessions restart. When --public-key was used the join file holds no seed, so the line is mash join FILE --key <your seed file> --replace. A file path with a space or shell metacharacter is shown in single quotes. The line folds at a space past 80 columns, and a file path that does not fit goes whole on its own line. Not printed with --dry-run (nothing changed, so the line stays Would reissue credentials for ...), nor when the reissue fails, nor when --public-key named the key the endpoint already had or the run finished a stopped create (nothing was cancelled). --json is unchanged: the object has no field for it (the JSON conventions keep a result to what the command did)."
+         },
+         {
+          "case": "Reissued, installed here",
+          "text": "Reissued credentials for acme.demo.bob\nThe old credentials no longer work. Restart any session using acme.demo.bob now.",
+          "stream": "stdout",
+          "exit": 0,
+          "issue": "#2500",
+          "note": "Without --out the new credentials replace the old ones on this machine, so only the sessions that held the old ones restart. The address is never at the end of the sentence, so a fold cannot leave a full stop standing beside it."
          },
          {
           "case": "With --detail",
-          "text": "Reissued credentials for acme.demo.bob\nJoin file:            acme.demo.bob.join\nservers acknowledged: 2",
+          "text": "Reissued credentials for acme.demo.bob\nThe old credentials no longer work. Run mash join acme.demo.bob.join --replace\n  on the machine that uses acme.demo.bob and restart its sessions.\nJoin file:            acme.demo.bob.join\nservers acknowledged: 2",
           "stream": "stdout",
-          "exit": 0
+          "exit": 0,
+          "issue": "#2500"
          },
          {
           "case": "With proof lines",
-          "text": "Reissued credentials for acme.demo.bob\nJoin file:                acme.demo.bob.join\nservers acknowledged:     2\nproved by applied record: nats-1, nats-2\nproved by stored record:  nats-3",
+          "text": "Reissued credentials for acme.demo.bob\nThe old credentials no longer work. Run mash join acme.demo.bob.join --replace\n  on the machine that uses acme.demo.bob and restart its sessions.\nJoin file:                acme.demo.bob.join\nservers acknowledged:     2\nproved by applied record: nats-1, nats-2\nproved by stored record:  nats-3",
           "stream": "stdout",
           "exit": 0,
-          "note": "With --detail, the proved by lines say which servers were proved by the record they apply and which by their stored record; a line is left out when no server is in it, and so are the JSON fields proved_by_applied_record and proved_by_stored_record (arrays of server names), which --json carries only with --detail; without --detail neither the text nor the JSON has them."
+          "note": "With --detail, the proved by lines say which servers were proved by the record they apply and which by their stored record; a line is left out when no server is in it, and so are the JSON fields proved_by_applied_record and proved_by_stored_record (arrays of server names), which --json carries only with --detail; without --detail neither the text nor the JSON has them.",
+          "issue": "#2500"
          },
          {
           "case": "No such endpoint",
@@ -1890,6 +1983,128 @@
        {
         "name": "x-today",
         "value": "In 0.5.5, reissue already existed. In 0.5.6 it takes the same options as create."
+       }
+      ]
+     },
+     {
+      "name": "renew",
+      "description": "Give an endpoint a new credential for the key it has, and cancel the old one once it is in use.",
+      "arguments": [
+       {
+        "name": "address",
+        "required": true,
+        "description": "The endpoint, as owner.group.name.",
+        "arity": {
+         "minimum": 1,
+         "maximum": 1
+        }
+       }
+      ],
+      "options": [
+       {
+        "name": "--wait",
+        "description": "How long to wait for the endpoint to use it. Default 60s.",
+        "arguments": [
+         {
+          "name": "time",
+          "required": true,
+          "arity": {
+           "minimum": 1,
+           "maximum": 1
+          }
+         }
+        ]
+       },
+       {
+        "name": "--again",
+        "description": "Sign a new credential even when one was sent and is not yet in use."
+       },
+       {
+        "name": "--dry-run",
+        "description": "Print what would change, and change nothing."
+       }
+      ],
+      "examples": [
+       "mashctl endpoint renew acme.demo.bob"
+      ],
+      "exitCodes": [
+       {
+        "code": 0,
+        "description": "It worked."
+       },
+       {
+        "code": 1,
+        "description": "It failed; one line on stderr says why."
+       },
+       {
+        "code": 2,
+        "description": "The command line was wrong; nothing was attempted."
+       }
+      ],
+      "metadata": [
+       {
+        "name": "x-group",
+        "value": "Endpoints"
+       },
+       {
+        "name": "x-release",
+        "value": "0.6.1"
+       },
+       {
+        "name": "x-output",
+        "value": [
+         {
+          "case": "Renewed",
+          "text": "Renewed acme.demo.bob; the old credential no longer works",
+          "stream": "stdout",
+          "exit": 0
+         },
+         {
+          "case": "Not in use in time",
+          "text": "error: acme.demo.bob has not been seen using the new credential in time: nothing\n       was cancelled and the old credential still works;\n       if the endpoint is offline it takes the new one when it next connects;\n       if it cannot connect with the new one, mashctl endpoint reissue and a\n       join file recover it\nhint: mashctl endpoint renew acme.demo.bob",
+          "stream": "stderr",
+          "exit": 1,
+          "note": "Running the same command again finishes it: the credential already sent is waited for, not signed again."
+         },
+         {
+          "case": "No such endpoint",
+          "text": "error: no endpoint acme.demo.dave\nhint: mashctl endpoint list",
+          "stream": "stderr",
+          "exit": 1
+         },
+         {
+          "case": "--json",
+          "text": "{\n  \"address\": \"acme.demo.bob\",\n  \"key\": \"UDXU4RCSJNZOIQHZNWXHXORDPRTGNJAHAHFRGZNEEJCPQTT2M7NLCNF4\",\n  \"iat\": 1790000000,\n  \"signed\": true,\n  \"delivered\": true,\n  \"proved\": true,\n  \"revoked_at\": \"2026-12-02T10:00:00Z\",\n  \"dry_run\": false\n}",
+          "stream": "stdout",
+          "exit": 0,
+          "note": "--json is shown as it prints at a terminal (indented); piped it is one compact line. When the endpoint is not seen in time the same object prints with proved false and revoked_at null, and the exit code is 1.",
+          "verbatim": true
+         }
+        ]
+       },
+       {
+        "name": "x-json",
+        "value": {
+         "address": "acme.demo.bob",
+         "key": "UDXU4RCSJNZOIQHZNWXHXORDPRTGNJAHAHFRGZNEEJCPQTT2M7NLCNF4",
+         "iat": 1790000000,
+         "signed": true,
+         "delivered": true,
+         "proved": true,
+         "revoked_at": "2026-12-02T10:00:00Z",
+         "dry_run": false
+        }
+       },
+       {
+        "name": "x-mcp",
+        "value": {
+         "tool": null,
+         "why": "Administration. There are no MCP tools for mashctl."
+        }
+       },
+       {
+        "name": "x-today",
+        "value": "A new command; nothing like it existed before."
        }
       ]
      },
@@ -2013,6 +2228,19 @@
           "stream": "stdout",
           "exit": 0,
           "note": "The line for an empty inbox wraps by the same rule: the address on its own indented line when the line does not fit in 79 columns."
+         }
+        ]
+       },
+       {
+        "name": "x-output-next",
+        "value": [
+         {
+          "case": "The endpoint has no inbox",
+          "text": "error: acme.demo.alice has no inbox\nhint: mashctl doctor",
+          "stream": "stderr",
+          "exit": 1,
+          "issue": "#1099",
+          "note": "Suspend and resume say the same. Before: 'error: no inbox stream inbox-acme_demo_alice' (inbox) and 'error: endpoint acme_demo_alice has no inbox stream' (suspend, resume). With --json the error object carries the same text and the hint. An address with no record at all is 'error: no endpoint X' with 'hint: mashctl endpoint list' in every verb; inbox said 'no endpoint X in the directory' before."
          }
         ]
        },
@@ -2186,7 +2414,7 @@
       "value": [
        {
         "case": "mashctl endpoint --help",
-        "text": "Usage: mashctl endpoint <command> [args]\ncommands:\n  list [prefix] [--wide]      list the endpoints\n  show <address>              show one endpoint\n  create <address> ...        make an endpoint and its credentials\n  reissue <address> ...       give an endpoint new credentials\n  delete <address> ...        remove an endpoint\n  set <address> key=value...  set role, description, host, capability, labels\n  unset <address> key...      remove those values\n  suspend <address>           refuse new mail to an endpoint\n  resume <address>            take new mail again, undoing suspend\n  inbox <address>             list what is in an inbox, without the text\n  permissions <address>       print the NATS permissions an endpoint needs\nRun mashctl endpoint <command> --help for a command's options.",
+        "text": "Usage: mashctl endpoint <command> [args]\ncommands:\n  list [prefix] [--wide]      list the endpoints\n  show <address>              show one endpoint\n  create <address> ...        make an endpoint and its credentials\n  reissue <address> ...       give an endpoint new credentials\n  renew <address> ...         new credential for an endpoint's key\n  delete <address> ...        remove an endpoint\n  set <address> key=value...  set role, description, host, capability, labels\n  unset <address> key...      remove those values\n  suspend <address>           refuse new mail to an endpoint\n  resume <address>            take new mail again, undoing suspend\n  inbox <address>             list what is in an inbox, without the text\n  permissions <address>       print the NATS permissions an endpoint needs\nRun mashctl endpoint <command> --help for a command's options.",
         "stream": "stdout",
         "exit": 0,
         "issue": "#1100",
@@ -2367,13 +2595,90 @@
     "value": [
      {
       "case": "mashctl --help",
-      "text": "Usage: mashctl <verb> [args]\n\nAn endpoint is one agent's mailbox, addressed owner.group.name; the owner, the\nfirst part, is the account that holds it. SAP is the Synadia Agent Protocol,\nNATS is the message server mash talks to, creds are the file that signs an\nendpoint in to it, and a trust label ([verified] and the others) says whether a\nmessage's sender is proven.\n\n  mashctl init --config path [--dry-run] [--json]\n      set mash up on a NATS server you already have, from a setup file; safe to\n      run again\n  mashctl status [--json]\n      one line per server: whether it works, how many endpoints it has, how many\n      are online\n  mashctl limits show [--json]\n      print the limits in force\n  mashctl doctor [--strict] [--json]\n      check the server, mash's storage on it and every endpoint's records, and\n      say how to fix what is wrong; changes nothing\n  mashctl limits apply [prefix] [--dry-run] [--json]\n      raise existing inboxes to the configured limits (never lowers); prefix is\n      an owner, owner.group or one address\n  mashctl endpoint list [prefix] [--wide] [--json]\n      the endpoints in the directory\n  mashctl endpoint show <address> [--json]\n      one endpoint: its state, labels and public key\n  mashctl endpoint create <address> [--out PATH] [--public-key PATH] [--dry-run]\n          [--json]\n      make an endpoint and its credentials, for example acme.demo.bob\n  mashctl endpoint reissue <address> [--out PATH] [--public-key PATH]\n          [--dry-run] [--json]\n      give an endpoint new credentials and cancel the old ones\n  mashctl endpoint delete <address> [--yes] [--dry-run] [--json]\n      revoke the endpoint's user key, remove its record and inbox, burn the\n      address, rename its creds file\n  mashctl endpoint set <address> key=value... [--dry-run] [--json]\n      set role, description, host, capability or label.NAME\n  mashctl endpoint unset <address> key... [--dry-run] [--json]\n      remove those values\n  mashctl endpoint suspend <address> [--json]\n      refuse new mail to an endpoint; its stored mail and credentials stay\n  mashctl endpoint resume <address> [--json]\n      take new mail again, undoing suspend\n  mashctl endpoint inbox <address> [--after number] [--limit n] [--json]\n      what is in an endpoint's inbox, without any message text\n  mashctl endpoint permissions <address> [--json]\n      the NATS permissions an endpoint's user needs\n  mashctl version [--json]\n      print the version and the commit\n\nGlobal options (before or after the verb):\n  --server <url>       The server address. May be given more than once.\n  --creds <path>       The administrator's creds file.\n  --ca <path>          The certificate authority's certificate, when the server\n                       uses its own.\n  --config-dir <path>  The configuration folder. Default: ~/.config/mash.\n  --detail             Print the fuller answer: after the usual line, more as\n                       'label: value' lines; with --json, the fuller object.\n  --json               Print the result as JSON.\n  --no-color           Never use color.\n  -h, --help           Show help for the command.\n\nRun mashctl <command> --help for a command's options.",
+      "text": "Usage: mashctl <verb> [args]\n\nAn endpoint is one agent's mailbox, addressed owner.group.name; the owner, the\nfirst part, is the account that holds it. SAP is the Synadia Agent Protocol,\nNATS is the message server mash talks to, creds are the file that signs an\nendpoint in to it, and a trust label ([verified] and the others) says whether a\nmessage's sender is proven.\n\n  mashctl init --config path [--dry-run] [--json]\n      set mash up on a NATS server you already have, from a setup file; safe to\n      run again\n  mashctl status [--json]\n      one line per server: whether it works, how many endpoints it has, how many\n      are online\n  mashctl limits show [--json]\n      print the limits in force\n  mashctl doctor [--strict] [--json]\n      check the server, mash's storage on it and every endpoint's records, and\n      say how to fix what is wrong; changes nothing\n  mashctl limits apply [prefix] [--dry-run] [--json]\n      raise existing inboxes to the configured limits (never lowers); prefix is\n      an owner, owner.group or one address\n  mashctl endpoint list [prefix] [--wide] [--json]\n      the endpoints in the directory\n  mashctl endpoint show <address> [--json]\n      one endpoint: its state, labels and public key\n  mashctl endpoint create <address> [--out PATH] [--public-key PATH] [--dry-run]\n          [--json]\n      make an endpoint and its credentials, for example acme.demo.bob\n  mashctl endpoint reissue <address> [--out PATH] [--public-key PATH]\n          [--dry-run] [--json]\n      give an endpoint new credentials and cancel the old ones\n  mashctl endpoint renew <address> [--wait TIME] [--again] [--dry-run] [--json]\n      new credential for the key an endpoint has\n  mashctl endpoint delete <address> [--yes] [--dry-run] [--json]\n      revoke the endpoint's user key, remove its record and inbox, burn the\n      address, rename its creds file\n  mashctl endpoint set <address> key=value... [--dry-run] [--json]\n      set role, description, host, capability or label.NAME\n  mashctl endpoint unset <address> key... [--dry-run] [--json]\n      remove those values\n  mashctl endpoint suspend <address> [--json]\n      refuse new mail to an endpoint; its stored mail and credentials stay\n  mashctl endpoint resume <address> [--json]\n      take new mail again, undoing suspend\n  mashctl endpoint inbox <address> [--after number] [--limit n] [--json]\n      what is in an endpoint's inbox, without any message text\n  mashctl endpoint permissions <address> [--json]\n      the NATS permissions an endpoint's user needs\n  mashctl version [--json]\n      print the version and the commit\n\nGlobal options (before or after the verb):\n  --server <url>       The server address. May be given more than once.\n  --creds <path>       The administrator's creds file.\n  --ca <path>          The certificate authority's certificate, when the server\n                       uses its own.\n  --config-dir <path>  The configuration folder. Default: ~/.config/mash.\n  --detail             Print the fuller answer: after the usual line, more as\n                       'label: value' lines; with --json, the fuller object.\n  --json               Print the result as JSON.\n  --no-color           Never use color.\n  -h, --help           Show help for the command.\n\nRun mashctl <command> --help for a command's options.",
       "stream": "stdout",
       "exit": 0,
       "issue": "#1048 / #1100",
       "note": "help-mashctl-top's planned text with three changes and nothing else. (1) usage: becomes Usage: (capital U, as mash). (2) ADDRESS becomes <address> in every verb line, as mash writes it; the create and reissue synopses are the 80-column wrap with the longer word (create still fits on one line, reissue wraps the same way). (3) One footer as the last line after a blank line: Run mashctl <command> --help for a command's options. Today: usage: mashctl <verb> [args], ADDRESS, no footer. Other placeholders (prefix, path, number, n) are not changed here. help-mashctl-top-usage-footer with the same glossary sentence as mash --help (the rule says the sentence is one, in the top-level help of both tools). \"mash talks to\" is as in mash's text: mashctl's own server is the same NATS server.",
       "verbatim": true
      }
+    ]
+   },
+   {
+    "name": "x-output-next",
+    "value": [
+       {
+        "case": "An unknown flag",
+        "text": "error: unknown flag --bogus\nhint: mashctl status --help",
+        "stream": "stderr",
+        "exit": 2,
+        "issue": "UX review M15 / L6",
+        "note": "Every mashctl usage error is 'error: <what>' and a hint, 'mashctl <verb> --help' for the verb the person was in ('mashctl endpoint show --help', 'mashctl --help' when there is no verb), in text and with --json (the object carries the same two things). An unknown flag is the same before or after the verb, with a value or without; only its name is shown, never a value after '=', and a name longer than 40 characters, shaped like a key or holding an '@' is not shown at all ('error: unknown flag'). ADR 0242 departs from the rule that an unknown flag has no hint, and ADR 0250 brings mash to the same shape. Before: no hint line."
+       },
+       {
+        "case": "A flag without its value",
+        "text": "error: --server needs a value\nhint: mashctl status --help",
+        "stream": "stderr",
+        "exit": 2,
+        "issue": "UX review M15 / L6",
+        "note": "The global flags --server, --creds, --ca, --config-dir and --endpoint. When the next word looks like a flag the error says so: 'error: --server needs a value; \"--json\" looks like a flag (write --server=--json to use it as the value)', folded under 80 columns. With --json anywhere in the arguments the error is the JSON object ('--json' is not taken as the value). A negative number is a value: 'endpoint inbox ADDRESS --limit -1' says '--limit needs a whole number of 1 or more'. Before: 'mashctl: --server needs a value' with no hint, and text under --json."
+       },
+       {
+        "case": "-- and a flag that takes no value",
+        "text": "error: -- is not supported\nhint: mashctl status --help",
+        "stream": "stderr",
+        "exit": 2,
+        "issue": "UX review, second read (L1, L3)",
+        "note": "'--' does not end the options: it is refused. A flag that takes no value, given one ('--detail=x', '--no-color=1', '--json=true', 'doctor --strict=yes', 'endpoint delete ADDRESS --yes=no') is 'error: --detail takes no value' with the same hint; '--json=true' is answered in JSON. -h and --help are help wherever they stand for status, doctor and version. Before: 'error: unknown flag --' and 'error: unknown flag --detail'."
+       },
+       {
+        "case": "A removed verb",
+        "text": "error: add was removed\nhint: mashctl endpoint create <address>",
+        "stream": "stderr",
+        "exit": 2,
+        "issue": "UX review, second read (M1)",
+        "note": "mashctl add, reissue and retire, with whatever follows. The hint is the command that replaces it (mashctl endpoint reissue <address>, mashctl endpoint delete <address>). With --json the object carries the same two things. Before: 'mashctl: add was removed. Use: mashctl endpoint create acme.demo.bob' and nothing on standard output under --json."
+       },
+       {
+        "case": "An argument the command does not take",
+        "text": "error: unknown argument \"extra\"\nhint: mashctl version --help",
+        "stream": "stderr",
+        "exit": 2,
+        "issue": "UX review M15 / L6",
+        "note": "mashctl version, status, doctor, init and limits show take no argument. The argument is named, quoted as in 'unknown command' (through config.Clean); a word longer than 40 characters, or shaped like a seed, a JWT or a URL with a user, is not repeated ('error: unknown argument'). '-' is an unknown argument for every command, 'mashctl -' included. Before: 'error: unknown argument' for version, and 'error: too many arguments' for the others."
+       },
+       {
+        "case": "A word that is not a verb",
+        "text": "error: unknown command \"frob\"\nhint: mashctl --help",
+        "stream": "stderr",
+        "exit": 2,
+        "issue": "UX review M15 / L6",
+        "note": "Inside a group the hint is the group's help: 'error: unknown command \"frob\"' and 'hint: mashctl endpoint --help' (or 'mashctl limits --help'). Before: no hint at the top, and 'mashctl limits takes show or apply' for limits."
+       },
+       {
+        "case": "A verb group with no verb",
+        "text": "error: limits needs a verb\nhint: mashctl limits --help",
+        "stream": "stderr",
+        "exit": 2,
+        "issue": "UX review M15 / L6",
+        "note": "The same for 'mashctl endpoint' ('error: endpoint needs a verb') and for 'mashctl' alone ('error: mashctl needs a verb', 'hint: mashctl --help'). Before: limits and mashctl alone printed a usage block on stderr, and endpoint said 'error: missing command'. 'mashctl endpoint help' and 'mashctl limits help' print the group's help, as --help does, with exit 0."
+       },
+       {
+        "case": "The address is given as a flag",
+        "text": "error: the address is an argument, not a flag\nhint: mashctl endpoint show acme.demo.bob",
+        "stream": "stderr",
+        "exit": 2,
+        "issue": "UX review M15 / L6",
+        "note": "For every command that takes an endpoint address (create, reissue, delete, show, set, unset, suspend, resume, inbox, permissions) given --address, --addr or --name in its place. The global --endpoint (the owner selector) is not an address flag: with no address, 'mashctl --endpoint=acme.demo.me endpoint delete' says 'error: missing the endpoint address (owner.group.name)', as before. The hint is the person's own command and never more than they typed: the address they gave, only when it is an endpoint address (else, or when the value is missing or is a flag such as --dry-run, the hint is the help of the verb, e.g. mashctl endpoint delete --help, never an example address), the flags they typed by name (--dry-run always; a flag that takes a value shows VALUE), and for set and unset their keys ('host=VALUE', 'host'; KEY=VALUE or KEY for a word that is not a key), never a value; --json is left out and an argument the command does not know is dropped. A malformed address keeps 'error: not an endpoint address (the value is not shown): write owner.group.name, for example acme.demo.bob' only in the positional form; given as a flag, the error is the one above with the help of the verb as hint. Before: 'error: unknown flag --address' for the three."
+       },
+       {
+        "case": "A key that set cannot take",
+        "text": "error: bogus is not a key you can set\nhint: mashctl endpoint set --help",
+        "stream": "stderr",
+        "exit": 2,
+        "issue": "UX review M15 / L6",
+        "note": "endpoint set --help lists the keys: role, description, host, note, capability and label.NAME. unset says the same with 'unset'. A label key whose name is not valid says what a label name is: 'error: label.9x is not a key you can set: a label name is a letter, then up to 31 of a-z 0-9 _ . -'. A key that is not shaped like a key name (letters, digits, . _ -, at most 40) is not shown: 'error: not a key you can set'. Before: 'error: argument 2 has a key that cannot be set (the key is not shown): the keys are role, description, host, note, capability, label.<name>; a label name is a letter, then up to 31 of a-z 0-9 _ . -' over three lines, with the same hint."
+       }
     ]
    }
   ]

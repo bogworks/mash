@@ -20,6 +20,7 @@ import (
 	"github.com/nats-io/nats.go/micro"
 	"github.com/nats-io/nuid"
 
+	"github.com/bogworks/mash/internal/echo"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/sapsdk"
 )
@@ -464,7 +465,7 @@ func (e *Endpoint) Reply(requestID, text string, done bool) error {
 		}
 	}
 	if !ok || !e.send(p, chunk("response", text), done, "", "") {
-		return fmt.Errorf("mash: no open prompt %q (already answered or timed out)", requestID)
+		return fmt.Errorf("mash: no open prompt %s (already answered or timed out)", echo.Quote(requestID))
 	}
 	if done {
 		svc.forget(requestID)

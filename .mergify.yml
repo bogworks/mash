@@ -18,10 +18,9 @@ commands_restrictions:
           - sender-permission >= write
           - sender = miremanager[bot]
 
-# One ordered queue, one queue run at a time: fast-forward allows only serial mode
-# (https://docs.mergify.com/merge-queue/queue-modes/).
+# One ordered queue, one queue run at a time. Serial is the default mode and fast-forward allows only serial, so no mode
+# is set and no scopes are configured (https://docs.mergify.com/merge-queue/queue-modes/).
 merge_queue:
-  mode: serial
   max_parallel_checks: 1
 
 # A pull request is queued by itself once it is not a draft and not held; queue_conditions still make it wait for
@@ -83,7 +82,7 @@ queue_rules:
       # Exception paths (ADR 0182): a pull request touching one needs the `lead-approved` label (label-reset removes it on every
       # push). EXCEPTION-PATHS regex: one source, written in the docs queue and the default queue; mergify_test.go fails if they differ.
       - or:
-          - -files ~= ^(\.github/|\.mergify\.yml$|scripts/(ci-|gate|release|build-twice|buildrelease|adrlint|changelog|doclint|draft-guard|lead-approve|notes-base|publishcheck|repofiles|review)|internal/release/|spec/|docs/decisions/|contracts/|internal/policy|internal/listset(/|$))
+          - -files ~= ^(\.github/|\.mergify\.yml$|scripts/(ci-|gate|release|build-twice|buildrelease|adrlint|changelog|doclint|draft-guard|lead-approve|notes-base|publishcheck|repofiles|review)|scripts/(policye2e|mailmodee2e|liveat|ownerproof|replayproof|storedmail|upgradeproof)/|scripts/policymigrate/live/|internal/endpoint/stored_dup_oracle_test\.go$|internal/release/|spec/|docs/decisions/|contracts/|internal/policy|internal/listset(/|$))
           - label = lead-approved
       - check-success = @github-actions/pr-check
       - check-success = @github-actions/adr-lint
@@ -125,7 +124,7 @@ queue_rules:
       # Exception paths (ADR 0182): a pull request touching one needs the `lead-approved` label (label-reset removes it on every
       # push). EXCEPTION-PATHS regex: one source, written in the docs queue and the default queue; mergify_test.go fails if they differ.
       - or:
-          - -files ~= ^(\.github/|\.mergify\.yml$|scripts/(ci-|gate|release|build-twice|buildrelease|adrlint|changelog|doclint|draft-guard|lead-approve|notes-base|publishcheck|repofiles|review)|internal/release/|spec/|docs/decisions/|contracts/|internal/policy|internal/listset(/|$))
+          - -files ~= ^(\.github/|\.mergify\.yml$|scripts/(ci-|gate|release|build-twice|buildrelease|adrlint|changelog|doclint|draft-guard|lead-approve|notes-base|publishcheck|repofiles|review)|scripts/(policye2e|mailmodee2e|liveat|ownerproof|replayproof|storedmail|upgradeproof)/|scripts/policymigrate/live/|internal/endpoint/stored_dup_oracle_test\.go$|internal/release/|spec/|docs/decisions/|contracts/|internal/policy|internal/listset(/|$))
           - label = lead-approved
       # GitHub lists at most 3000 files of a pull request and Mergify cannot see past that: a pull request that large could hide an
       # exception path, so it too needs the label.
@@ -158,8 +157,8 @@ queue_rules:
     # A failed batch is run once more before it is bisected: a flaky check (mash#6) costs a rerun, not an innocent
     # ejection. Allowed because max_parallel_checks is 1.
     max_checks_retries: 1
-    # test and reproducible are allowed 30 minutes each, and the macOS runner may be busy with another job first.
-    checks_timeout: 60 min
+    # test (linux) is allowed 75 minutes and reproducible 30; the rest is room for the runners to be busy first.
+    checks_timeout: 100 min
     # main moves to the queue branch's head, the exact commit the merge_conditions passed on, so main is always a
     # tested commit. Branch protection must let Mergify bypass the pull request requirement: it pushes main itself.
     merge_method: fast-forward

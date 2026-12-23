@@ -10,7 +10,7 @@ import (
 )
 
 // endpointVerbs are the verbs of `mashctl endpoint`.
-const endpointVerbs = "create, reissue, delete, list, show, set, unset, suspend, resume, inbox, permissions"
+const endpointVerbs = "create, reissue, renew, delete, list, show, set, unset, suspend, resume, inbox, permissions"
 
 // endpointVerbTable is every verb of `mashctl endpoint`, in the order endpointVerbs lists them. runEndpoint dispatches
 // through it and the command-tree test walks it, so a verb added here is dispatched and tested from one entry.
@@ -24,6 +24,7 @@ var endpointVerbTable = []struct {
 }{
 	{name: "create", run: runEndpointCreate, changes: true},
 	{name: "reissue", run: runEndpointReissue, changes: true},
+	{name: "renew", run: runEndpointRenew, changes: true},
 	{name: "delete", run: runEndpointDelete, changes: true},
 	{name: "list", run: runEndpointList, read: true},
 	{name: "show", run: runEndpointShow, read: true},
@@ -42,6 +43,7 @@ commands:
   show <address>              show one endpoint
   create <address> ...        make an endpoint and its credentials
   reissue <address> ...       give an endpoint new credentials
+  renew <address> ...         new credential for an endpoint's key
   delete <address> ...        remove an endpoint
   set <address> key=value...  set role, description, host, capability, labels
   unset <address> key...      remove those values
@@ -54,10 +56,11 @@ Run mashctl endpoint <command> --help for a command's options.
 
 // runEndpoint is `mashctl endpoint <verb>`. Each verb has the signature of the run functions of this package.
 func runEndpoint(args []string, g cliframe.Global, env func(string) string, lookup config.Lookup, stdout, stderr io.Writer) int {
+	args, g = groupArgs(args, g)
 	if len(args) == 0 {
-		return cliframe.ReportFold(stdout, stderr, cliframe.Usagef("missing command").WithHint("mashctl endpoint --help"), false)
+		return cliframe.ReportFold(stdout, stderr, needsVerb("endpoint"), g.JSON)
 	}
-	if args[0] == "-h" || args[0] == "--help" {
+	if args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
 		fmt.Fprint(stdout, endpointHelp)
 		return 0
 	}
@@ -68,7 +71,7 @@ func runEndpoint(args []string, g cliframe.Global, env func(string) string, look
 		}
 	}
 	if args[0] != "-" && strings.HasPrefix(args[0], "-") { // an option the parent does not have is not a sub-command name
-		return cliframe.ReportFold(stdout, stderr, unknownFlag(args[0]), jsonRequested(args))
+		return cliframe.ReportFold(stdout, stderr, unknownFlag(args[0]).WithHint("mashctl endpoint --help"), jsonRequested(args))
 	}
-	return cliframe.ReportFold(stdout, stderr, cliframe.Usagef("unknown command %q", config.Clean(args[0])).WithHint("mashctl endpoint --help"), jsonRequested(rest))
+	return cliframe.ReportFold(stdout, stderr, unknownCommand(args[0], "mashctl endpoint --help"), jsonRequested(rest))
 }

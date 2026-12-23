@@ -532,7 +532,7 @@ func TestMaskURLHidesPasswordsWithTheLetterS(t *testing.T) {
 	for in, want := range map[string]string{
 		"tls://sam:secret@host":                "tls://***@host",
 		"tls://sam:secret@host:4222":           "tls://***@host:4222",
-		"nats://a:b@h1:4222,tls://sam:ssss@h2": "nats://***@h1:4222,tls://***@h2",
+		"nats://a:b@h1:4222,tls://sam:ssss@h2": "nats://***@h2",
 		"tls://h:4222":                         "tls://h:4222",
 		"tls://user@h:4222":                    "tls://***@h:4222",
 	} {

@@ -111,6 +111,7 @@ func (r Receive) Run() error {
 		return fmt.Errorf("write the creds file: %w", err)
 	}
 	fmt.Fprintf(r.Out, "receive: %s replaced; same key, issued at %d (was %d)\n", r.CredsFile, uc.IssuedAt, cur.IssuedAt)
-	fmt.Fprintf(r.Out, "A running mash picks it up at its next connect.\n")
+	fmt.Fprintf(r.Out, "A running mash serve keeps its connection and uses the new credential only at its\n")
+	fmt.Fprintf(r.Out, "next connect: restart it before you run revoke.\n")
 	return nil
 }

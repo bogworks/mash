@@ -827,7 +827,7 @@ func TestAT5DestroyLocalIsTrivial(t *testing.T) {
 func natsRepo(t *testing.T, ver string) *Run {
 	t.Helper()
 	d := t.TempDir()
-	gm := "module x\n\ngo 1.27.4\n\nrequire (\n\tgithub.com/other/thing v1.0.0\n\tgithub.com/nats-io/nats-server/v2 " + ver + "\n)\n"
+	gm := "module x\n\ngo 1.27.5\n\nrequire (\n\tgithub.com/other/thing v1.0.0\n\tgithub.com/nats-io/nats-server/v2 " + ver + "\n)\n"
 	if err := os.WriteFile(filepath.Join(d, "go.mod"), []byte(gm), 0o600); err != nil {
 		t.Fatal(err)
 	}

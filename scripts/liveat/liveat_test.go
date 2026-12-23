@@ -178,7 +178,7 @@ func TestChecks(t *testing.T) {
 func TestRecordHasNoSecretsAndShowsEverything(t *testing.T) {
 	rec := Record{
 		RunID: "20261117T000000Z-abcd1234", Revision: "deadbeef (clean)", AT: "at001", Scenario: "the scenario",
-		Env: []string{"linux/amd64", "go: go1.27.4", "nats-server: nats-server: v2.15.1"},
+		Env: []string{"linux/amd64", "go: go1.27.5", "nats-server: nats-server: v2.15.1"},
 		Observed: []Assertion{
 			{Name: "a holds", Pass: true, Detail: "exit 0"},
 			{Name: "b refuses", Pass: false, Detail: "exit 2, refusal group_missing, saw " + fakeSeed + " and " + fakeJWT},

@@ -16,6 +16,7 @@ import (
 
 	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/echo"
 	"github.com/bogworks/mash/internal/listset"
 	"github.com/bogworks/mash/internal/policycheck"
 	"github.com/bogworks/mash/internal/policycutoff"
@@ -133,7 +134,7 @@ type applyRun struct {
 // openPlanState reads the state of the policy the way plan does: the generation in force, the pending one and the
 // servers' answers. `apply` reads it first when --expect-generation is given (ADR 0232), and plans from the same state.
 func openPlanState(file string, env func(string) string, lookup config.Lookup) (*policyState, error) {
-	offlineHint := "to see what it compiles to: mashctl policy plan " + config.Clean(file) + " --offline"
+	offlineHint := "to see what it compiles to: mashctl policy plan " + echo.Path(config.Clean(file)) + " --offline"
 	return openPolicyState(env, lookup, func(cfg config.Config, err error) error {
 		if !strings.HasPrefix(err.Error(), "mashctl: connect ") {
 			return cliframe.Failf("cannot read the policy state: %s", config.Clean(strings.TrimPrefix(err.Error(), "mashctl policy: ")))
@@ -148,7 +149,7 @@ func openPlanState(file string, env func(string) string, lookup config.Lookup) (
 // A plan that is refused is printed as plan prints it, with its exit code: apply stops there.
 func planServers(file string, res policycheck.Result, low *policycheck.Lowering, g cliframe.Global, env func(string) string, lookup config.Lookup, stdout, stderr io.Writer, ap *applyRun) int {
 	jsonOut, detail := g.JSON, g.Detail
-	offlineHint := "to see what it compiles to: mashctl policy plan " + config.Clean(file) + " --offline"
+	offlineHint := "to see what it compiles to: mashctl policy plan " + echo.Path(config.Clean(file)) + " --offline"
 	var st *policyState
 	if ap != nil && ap.state != nil {
 		st = ap.state // apply read the ledger first, for --expect-generation; it closes it
@@ -183,12 +184,12 @@ func planServers(file string, res policycheck.Result, low *policycheck.Lowering,
 	}
 	next, _, err := listset.LowerWithNotes(low.File, addrs)
 	if err != nil {
-		return cliframe.Report(stdout, stderr, cliframe.Failf("%s does not fit the endpoints of owner %s: %s", config.Clean(file), cfg.Owner, config.Clean(problemText(err))).
+		return cliframe.Report(stdout, stderr, cliframe.Failf("%s does not fit the endpoints of owner %s: %s", echo.Path(config.Clean(file)), cfg.Owner, config.Clean(problemText(err))).
 			WithHint(offlineHint), jsonOut)
 	}
 	nextC, err := listset.Compile(next)
 	if err != nil {
-		return cliframe.Report(stdout, stderr, cliframe.Failf("cannot compile %s: %s", config.Clean(file), config.Clean(err.Error())), jsonOut)
+		return cliframe.Report(stdout, stderr, cliframe.Failf("cannot compile %s: %s", echo.Path(config.Clean(file)), config.Clean(err.Error())), jsonOut)
 	}
 
 	inForceGen := st.res.Header.InForceGeneration
@@ -296,7 +297,7 @@ func planServers(file string, res policycheck.Result, low *policycheck.Lowering,
 		warns = append(warns, config.Clean(strings.TrimPrefix(w, "warning: ")))
 	}
 	incomplete := lerr != nil || len(look.Unreadable) > 0 || look.Capped
-	cleanFile := config.Clean(file)
+	cleanFile := echo.Path(config.Clean(file))
 	var cutHints []string
 	if len(cuts) > 0 {
 		n := count(len(cuts), "pair")
@@ -373,7 +374,7 @@ func planServers(file string, res policycheck.Result, low *policycheck.Lowering,
 	}
 
 	if jsonOut {
-		out := policyPlanServersJSON{File: file, Valid: true, Compared: true, Owner: cfg.Owner,
+		out := policyPlanServersJSON{File: echo.Path(file), Valid: true, Compared: true, Owner: cfg.Owner,
 			GenerationInForce: inForceGen, GenerationNext: inForceGen + 1, ServersFrom: v.ServersFrom, ServersAsked: v.ServersAsked,
 			ServersInForce: v.InForce, Servers: v.Servers, Different: different, Changes: changes, ReachGained: gained,
 			ReachLost: lost, Cutoffs: []planCutoff{}, ApplyWillStop: len(cuts) > 0 || pendingOther, Reconnects: reconnects,
@@ -492,11 +493,11 @@ func planRefused(file, owner string, plan listset.Plan, c *listset.Compiled, lim
 	if sized {
 		if es, err := listset.MeasureEndpoints(c, revs, limit); err == nil && es.AccountBytes > es.Limit {
 			// StopMessage is two lines: the head, then an indented line that goes on from it.
-			head, more, _ = strings.Cut(strings.TrimPrefix(listset.StopMessage(owner, es.AccountBytes, es.Limit, config.Clean(file)), "not applied: "), "\n")
+			head, more, _ = strings.Cut(strings.TrimPrefix(listset.StopMessage(owner, es.AccountBytes, es.Limit, echo.Path(config.Clean(file))), "not applied: "), "\n")
 		}
 	}
 	if head == "" {
-		head = fmt.Sprintf("%s is refused; nothing was changed", config.Clean(file))
+		head = fmt.Sprintf("%s is refused; nothing was changed", echo.Path(config.Clean(file)))
 	}
 	err := cliframe.Failf("%s", head)
 	// The hint is the size stop's advice (fewer exceptions or endpoints); another refusal, such as an inbox, says its own fix.
@@ -557,9 +558,9 @@ func triedServers(cfg config.Config) string {
 
 func serverURLs(cfg config.Config) []string {
 	var out []string
-	for _, u := range strings.Split(cfg.URL, ",") {
+	for _, u := range strings.Split(maskURL(cfg.URL), ",") { // mask, then split: a password may hold a comma
 		if u = strings.TrimSpace(u); u != "" {
-			out = append(out, maskURL(u))
+			out = append(out, u)
 		}
 	}
 	return out

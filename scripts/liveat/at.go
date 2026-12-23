@@ -81,6 +81,11 @@ func (a *AT) Ctl(label string, h Home, extra []string, args ...string) Result {
 	return a.R.Runner.RunIn(h.Dir, label, append([]string{a.R.Mashctl}, args...), a.Env(h, extra...), "")
 }
 
+// CtlWithin is Ctl with a limit of its own for this one command.
+func (a *AT) CtlWithin(limit time.Duration, label string, h Home, extra []string, args ...string) Result {
+	return a.R.Runner.RunWithin(limit, h.Dir, label, append([]string{a.R.Mashctl}, args...), a.Env(h, extra...), "")
+}
+
 // Mash runs the mash command line in home h.
 func (a *AT) Mash(label string, h Home, extra []string, args ...string) Result {
 	return a.R.Runner.RunIn(h.Dir, label, append([]string{a.R.Mash}, args...), a.Env(h, extra...), "")

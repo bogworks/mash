@@ -10,6 +10,7 @@ import (
 
 	"github.com/bogworks/mash/internal/cmdcore/cmds"
 	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/echo"
 	"github.com/bogworks/mash/internal/endpoint"
 	"github.com/bogworks/mash/internal/natsauth"
 	"github.com/bogworks/mash/internal/spool"
@@ -128,25 +129,26 @@ func (h *healthSvc) credsCheck() cmds.HealthCheck {
 		return c
 	}
 	raw, err := config.ReadCredsFile(p)
+	shown := echo.Path(p)
 	switch {
 	case errors.Is(err, fs.ErrNotExist) && setAsideDeleted(p):
 		// mashctl endpoint delete set the file aside: the endpoint is gone, and a new creds file would not bring it back
 		c.Detail, c.Fix, c.Code = cmds.ReasonEndpointDeleted, cmds.JoinFix, cmds.CodeEndpointDeleted
 	case errors.Is(err, fs.ErrNotExist):
 		// the row names the file with ~; status keeps its longer sentence
-		c.Detail, c.Fix = config.Tilde(p)+" is missing", h.joinFix(cmds.JoinFix)
-		c.Reason = "the creds file is missing: " + p
+		c.Detail, c.Fix = config.Tilde(shown)+" is missing", h.joinFix(cmds.JoinFix)
+		c.Reason = "the creds file is missing: " + shown
 	case err != nil && strings.Contains(err.Error(), "readable by other users"):
-		c.Detail = config.Tilde(p) + " can be read by others"
-		c.Reason = "the creds file can be read by other users: " + p
+		c.Detail = config.Tilde(shown) + " can be read by others"
+		c.Reason = "the creds file can be read by other users: " + shown
 	case err != nil && strings.Contains(err.Error(), "not a regular file"):
-		c.Detail = "the creds file is not a regular file: " + p
+		c.Detail = "the creds file is not a regular file: " + shown
 	case err != nil:
-		c.Detail = "the creds file cannot be read: " + p
+		c.Detail = "the creds file cannot be read: " + shown
 	default:
 		if cerr := natsauth.CheckCreds(p, raw); cerr != nil {
-			c.Detail = config.Tilde(p) + " is not a creds file"
-			c.Reason = "the creds file is not a creds file: " + p
+			c.Detail = config.Tilde(shown) + " is not a creds file"
+			c.Reason = "the creds file is not a creds file: " + shown
 			c.Fix = h.joinFix(cmds.JoinReplaceFix)
 		} else {
 			c.State, c.Code = cmds.CheckOK, ""
@@ -161,7 +163,7 @@ func (h *healthSvc) credsCheck() cmds.HealthCheck {
 // serverCheck is the server row: the address is allowed (tls, or plain with MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION=1) and a server answers.
 func (h *healthSvc) serverCheck(ctx context.Context) cmds.HealthCheck {
 	c := cmds.HealthCheck{Name: cmds.CheckServer, State: cmds.CheckFail}
-	url := config.RedactURL(h.cfg.URL)
+	url := config.ShownURL(h.cfg.URL)
 	if _, err := endpoint.EndpointTLS(h.cfg); err != nil {
 		// the row is one short line; status keeps the whole refusal as its reason
 		c.Detail = "the server address is not tls://: " + url
@@ -174,6 +176,15 @@ func (h *healthSvc) serverCheck(ctx context.Context) cmds.HealthCheck {
 	if err := endpoint.CheckServer(octx, h.cfg); err != nil {
 		c.Detail, c.Code = "the server did not answer: "+url, cmds.CodeServerUnreachable
 		switch {
+		case errors.Is(err, endpoint.ErrServerCertName):
+			// the name is wrong; the CA is not known to be trusted (Go checks the name first): say what the certificate covers, conditionally
+			var ne *natsauth.CertNameError
+			if errors.As(err, &ne) {
+				c.Detail = ne.Error()
+			} else {
+				c.Detail = "the server's certificate does not cover the name in the server setting: " + url
+			}
+			c.Code = cmds.CodeServerUntrusted
 		case errors.Is(err, endpoint.ErrServerCertUntrusted):
 			c.Detail = "the server's certificate is not trusted: " + url
 			// no hint: join cannot change the CA of a folder that has an endpoint
@@ -213,13 +224,13 @@ func (h *healthSvc) signInCheck(ctx context.Context) (c cmds.HealthCheck, online
 			c.Detail, c.Reason = "the server refused these credentials", "the server refused its credentials"
 			c.Fix, c.Code = h.joinFix(cmds.JoinReplaceFix), cmds.CodeCredsRefused
 		case transient(err) || strings.Contains(msg, "no servers available"):
-			c.Detail = "the server did not answer: " + config.RedactURL(h.cfg.URL)
+			c.Detail = "the server did not answer: " + config.ShownURL(h.cfg.URL)
 			c.Reason, c.Code = c.Detail, cmds.CodeServerUnreachable
 		case errors.Is(err, endpoint.ErrCredsMismatch):
 			c.Detail = "the creds file belongs to another endpoint than " + h.cfg.DisplayName()
 			c.Fix, c.Code = h.joinFix(cmds.JoinReplaceFix), cmds.CodeCredsRefused
 		case strings.Contains(msg, "the server refused the client certificate"):
-			c.Detail = "the server refused the client certificate: " + config.RedactURL(h.cfg.URL)
+			c.Detail = "the server refused the client certificate: " + config.ShownURL(h.cfg.URL)
 			c.Code = cmds.CodeCredsRefused
 		case errors.Is(err, endpoint.ErrNotProvisioned):
 			c.Detail, c.Fix, c.Code = cmds.ReasonEndpointDeleted, cmds.JoinFix, cmds.CodeEndpointDeleted
@@ -313,21 +324,26 @@ func (h *healthSvc) deliveryCheck() cmds.HealthCheck {
 }
 
 // sessionOnDisk is what status says at a shell about the session on this machine, from what its serve recorded in the
-// spool: nil when there is none (no session, or its serve is gone).
-func (h *healthSvc) sessionOnDisk() *cmds.SessionState {
+// spool, and whether that serve is checking the stored mail: nil and false when there is none (no session, or its serve
+// is gone).
+func (h *healthSvc) sessionOnDisk() (*cmds.SessionState, bool) {
 	dir, err := endpoint.SpoolDir(h.cfg)
 	if err != nil {
-		return nil
+		return nil, false
 	}
-	hooks, storage, mainHook, ok := endpoint.SessionOnDisk(spool.Spool{Dir: dir})
+	d, ok := endpoint.SessionOnDisk(spool.Spool{Dir: dir})
 	if !ok {
-		return nil
+		return nil, false
 	}
-	st := &cmds.SessionState{HoldsEndpoint: true, Hooks: hooks, Storage: storage, MainHook: mainHook}
-	if tr, ok := endpoint.TrafficOnDisk(spool.Spool{Dir: dir}); ok {
-		st.Traffic = trafficState(tr)
+	st := &cmds.SessionState{HoldsEndpoint: true, Hooks: d.Hooks, Storage: d.Storage, MainHook: d.MainHook}
+	if d.Traffic != nil {
+		st.Traffic = trafficState(*d.Traffic)
 	}
-	return st
+	if d.ChannelWrites != nil {
+		st.ChannelWrites, st.LastChannelWrite = channelWrites(*d.ChannelWrites, d.LastChannelWrite)
+		st.ChannelNote = channelNote(d.NoHookSinceWake)
+	}
+	return st, d.Scanning
 }
 
 // Health runs the checks in order: config, creds, server, sign-in, delivery, refused, and always returns all six rows. A
@@ -407,13 +423,14 @@ func (h *healthSvc) Health(ctx context.Context) (cmds.HealthReport, error) {
 		rep.StoredSkipDir = config.Tilde(h.scanSkipped())
 	}
 	if !h.session { // a shell on the session's machine reads what its serve recorded, as the tool would say it, whatever the sign-in said
-		if rep.Session = h.sessionOnDisk(); rep.Session != nil && rep.Session.Storage == cmds.StorageFailing {
+		var scanning bool
+		if rep.Session, scanning = h.sessionOnDisk(); rep.Session != nil && rep.Session.Storage == cmds.StorageFailing {
 			rep.MailHeld = true
 		}
 		if folderBroken {
 			rep.MailHeld = true
 		}
-		if dir, err := endpoint.SpoolDir(h.cfg); err == nil && endpoint.ScanOnDisk(spool.Spool{Dir: dir}) {
+		if scanning {
 			rep.StoredScan = true
 		}
 		if dir, err := endpoint.SpoolDir(h.cfg); err == nil {

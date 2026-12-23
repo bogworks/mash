@@ -13,7 +13,7 @@ Amends: ADR-0218
 An endpoint that never runs `mash serve` takes a same-key re-sign ([ADR 0218](0218-a-same-key-re-sign-is-a-standing-mashctl-operation-delivered-to-the-endpoints-inbox.md))
 when `mash inbox` or `mash read` scans its retained mail for a delivery. The scan starts at the first retained sequence on
 every run and has a budget of half the command's deadline. When the inbox keeps more ordinary mail ahead of a delivery
-than the scan can read in that time, each run stops at the same place and never reaches it. `mashctl endpoint resign`
+than the scan can read in that time, each run stops at the same place and never reaches it. `mashctl endpoint renew`
 then reports not proved and cancels nothing, so nothing is lost, but the delivery stays untaken (issue #2135).
 
 The coordinating reviewer ruled earlier (#2121 H1) that no cursor is built, and #2135 recorded the limit. The limit is still there: a

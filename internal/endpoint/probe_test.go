@@ -18,6 +18,8 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/natsauth"
+	"github.com/bogworks/mash/internal/testenv"
 )
 
 func refusedCfg(t *testing.T) (config.Config, string) {
@@ -85,7 +87,9 @@ func TestClassifyServerError(t *testing.T) {
 	}{
 		{"unknown authority", x509.UnknownAuthorityError{}, ErrServerCertUntrusted},
 		{"wrapped unknown authority", fmt.Errorf("tls: failed to verify certificate: %w", x509.UnknownAuthorityError{}), ErrServerCertUntrusted},
-		{"hostname", x509.HostnameError{Certificate: &x509.Certificate{}, Host: "h"}, ErrServerCertUntrusted},
+		{"hostname", x509.HostnameError{Certificate: &x509.Certificate{}, Host: "h"}, certNameKind},
+		{"hostname text", errors.New("x509: certificate is valid for a.test, not h"), certNameKind},
+		{"no IP SANs text", errors.New("x509: cannot validate certificate for 127.0.0.1 because it doesn't contain any IP SANs"), certNameKind},
 		{"expired", x509.CertificateInvalidError{Reason: x509.Expired}, ErrServerCertUntrusted},
 		{"x509 text", errors.New("x509: certificate has expired"), ErrServerCertUntrusted},
 		{"record header", tls.RecordHeaderError{Msg: "first record does not look like a TLS handshake"}, ErrServerNotTLS},
@@ -122,6 +126,56 @@ func TestCheckServer(t *testing.T) {
 	cfg.URL = "nats://" + addr
 	if err := CheckServer(ctx, cfg); err == nil || !strings.Contains(err.Error(), "MASH_DANGEROUSLY_SKIP_NATS_ENCRYPTION") {
 		t.Fatalf("a plain URL with no override: %v", err)
+	}
+}
+
+// A certificate from a trusted CA that lacks the dialed name is its own kind, still an untrusted-certificate failure
+// for every caller that tests that, and its text is the one sentence with the name and what the certificate covers.
+func TestCheckServerNameMismatch(t *testing.T) {
+	for _, tc := range []struct {
+		dns    []string
+		covers string
+	}{
+		{[]string{"nats.test"}, "(it covers nats.test)"},
+		{nil, "(it lists no names)"},
+	} {
+		url, ca := testenv.SANMissServer(t, tc.dns...)
+		cfg := config.Config{URL: url, TLSCA: ca, Name: "bob", Owner: "acme", Group: "demo"}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		err := CheckServer(ctx, cfg)
+		cancel()
+		if !errors.Is(err, ErrServerCertName) || !errors.Is(err, ErrServerCertUntrusted) {
+			t.Fatalf("%v: err = %v, want both name and untrusted kinds", tc.dns, err)
+		}
+		want := `the server's certificate does not cover "127.0.0.1" ` + tc.covers +
+			`: if this is the server you expect, dial a name it covers, or reissue the certificate to include "127.0.0.1"`
+		if !strings.HasSuffix(err.Error(), want) || strings.Count(err.Error(), "x509") != 0 {
+			t.Errorf("%v: err = %q, want it to end with %q and carry no raw x509 text", tc.dns, err, want)
+		}
+		var ne *natsauth.CertNameError
+		if !errors.As(err, &ne) || ne.Host != "127.0.0.1" {
+			t.Errorf("%v: no CertNameError for the host in %v", tc.dns, err)
+		}
+	}
+}
+
+// Go checks the name before the chain, so a server with an untrusted CA and a wrong name reports the name. The text
+// must not call the certificate trusted, and its advice stays conditional on this being the expected server.
+func TestCheckServerWrongCAAndWrongName(t *testing.T) {
+	url, _ := testenv.SANMissServer(t, "evil.test")
+	_, otherCA := testenv.SANMissServer(t, "other.test") // a CA that did not sign the server's certificate
+	cfg := config.Config{URL: url, TLSCA: otherCA, Name: "bob", Owner: "acme", Group: "demo"}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	err := CheckServer(ctx, cfg)
+	if err == nil {
+		t.Fatal("want a failure")
+	}
+	if strings.Contains(err.Error(), "is trusted") || strings.Contains(err.Error(), "CA is trusted") {
+		t.Errorf("the text claims trust: %q", err)
+	}
+	if !strings.Contains(err.Error(), "if this is the server you expect") {
+		t.Errorf("the advice is not conditional: %q", err)
 	}
 }
 

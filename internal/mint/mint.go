@@ -136,6 +136,42 @@ func SignUser(keys Keys, addr sap.Address, userPub string) (token, acctPub strin
 	return token, sg.acctPub, err
 }
 
+// SignScopedUser signs the user credential of the endpoint addr under a policy: a scoped user (it carries no
+// permissions of its own; the endpoint's scoped signing key in the account names them) issued by kp for the account.
+// kp is the endpoint's scoped account-signing key and account is the account's identity public key. The token is
+// decoded again and its issuer and issuer_account checked before it is returned.
+func SignScopedUser(kp nkeys.KeyPair, account, addr, userPub string) (string, error) {
+	if kp == nil {
+		return "", errors.New("mint: no scoped signing key")
+	}
+	if !nkeys.IsValidPublicUserKey(userPub) {
+		return "", errors.New("mint: not a user public key")
+	}
+	if !nkeys.IsValidPublicAccountKey(account) {
+		return "", errors.New("mint: the account is not an account key")
+	}
+	kpub, err := kp.PublicKey()
+	if err != nil {
+		return "", fmt.Errorf("mint: scoped key: %w", err)
+	}
+	uc := jwt.NewUserClaims(userPub)
+	uc.SetScoped(true)
+	uc.Name = addr
+	uc.IssuerAccount = account
+	token, err := uc.Encode(kp)
+	if err != nil {
+		return "", fmt.Errorf("mint: sign: %w", err)
+	}
+	got, err := jwt.DecodeUserClaims(token)
+	if err != nil {
+		return "", fmt.Errorf("mint: the scoped credential does not decode: %w", err)
+	}
+	if got.Issuer != kpub || got.IssuerAccount != account || got.Subject != userPub {
+		return "", errors.New("mint: the scoped credential names the wrong issuer, account or key")
+	}
+	return token, nil
+}
+
 func signUser(sg signer, addr sap.Address, userPub string) (string, error) {
 	uc := jwt.NewUserClaims(userPub)
 	uc.Name = addr.String()

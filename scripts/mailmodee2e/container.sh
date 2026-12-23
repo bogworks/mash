@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# container.sh: run the end-to-end tests once in a throwaway podman container (golang:1.27, --init), as a non-root user,
+# container.sh: run the end-to-end tests once in a throwaway podman container (the pinned golang image, --init), as a non-root user,
 # on a copy of the repository, in the one-host mode. Usage: container.sh SCRATCH_DIR (a new or empty folder). The copy,
 # the receipt (SCRATCH_DIR/out/receipt.md), the log and the container id (SCRATCH_DIR/cid) are left in SCRATCH_DIR;
 # nothing in the container touches a real host, port or mash configuration. Settings: WORK (the copy's place in the
@@ -15,7 +15,7 @@ fi
 chmod 700 "$S"
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 # E2E_GO_IMAGE: the golang image the container runs (default is the pinned one below).
-IMAGE=${E2E_GO_IMAGE:-docker.io/library/golang:1.27}
+IMAGE=${E2E_GO_IMAGE:-docker.io/library/golang:1.27.5@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a}
 # E2E_DEADLINE: overall limit for the container run, pull and start included (a timeout(1) duration); keep it above the tests' go timeout (10m, set in run.sh).
 DEADLINE=${E2E_DEADLINE:-20m}
 NAME=mailmodee2e-$$

@@ -23,11 +23,14 @@ import (
 )
 
 // resignedTag marks the issue record revision of a migrated credential. The credential itself carries no tag.
-const resignedTag = "resigned"
+const resignedTag = store.IssuedTagResigned
 
 // maxWait is the longest the script waits for the clock to pass the floor of a new credential. A floor further in the
 // future than this means the issue record or a revocation is dated ahead of the clock, which is refused, not waited out.
 const maxWait = 2 * time.Minute
+
+// keyLockWait is how long the keys step waits for the key-store lock, as long as a revocation waits for it.
+const keyLockWait = 5 * time.Second
 
 // Issues is the issue record (internal/admin.Admin).
 type Issues interface {
@@ -40,6 +43,8 @@ type Issues interface {
 type Keys interface {
 	EndpointKey(sender string, create bool) (nkeys.KeyPair, error)
 	EndpointPublics() (map[string]string, error)
+	// WriteAccount runs a write of the account JWT under the key-store lock.
+	WriteAccount(wait time.Duration, write func() error) error
 }
 
 // Signer signs a user JWT with the scoped key of one endpoint (policyserve.EndpointSigner).
@@ -53,12 +58,20 @@ type Account interface {
 	Limits(ctx context.Context) ([]listset.ServerLimits, error)
 	// Claims are the distinct account records the servers hold now. It is an error unless every server answered.
 	Claims(ctx context.Context) ([]*jwt.AccountClaims, error)
+	// Tokens are the signed tokens of those records, in the order of Claims. Records are compared by these before a
+	// push: two records signed in the same second share a claims ID.
+	Tokens(ctx context.Context) ([]string, error)
 	// Sign builds the account JWT of c from the record the servers hold, keeping every key that is not this owner's.
-	Sign(ctx context.Context, c *listset.Compiled) (string, error)
+	// base is the signed token of the record it was built from.
+	Sign(ctx context.Context, c *listset.Compiled) (token, base string, err error)
 	// Write checks the token locally, pushes it to every server and proves it on every server. It is an error
-	// unless all are proved.
-	Write(ctx context.Context, token string) error
+	// unless all are proved. It is errRecordChanged, with nothing pushed, when a server holds a record that is
+	// neither base nor token right before the push.
+	Write(ctx context.Context, base, token string) error
 }
+
+// errRecordChanged: a server holds another account record than the one the new one was signed from.
+var errRecordChanged = errors.New("the account record changed after the new one was signed")
 
 // Conns lists the connections of the account on every server.
 type Conns interface {
@@ -303,6 +316,12 @@ func withRevocations(token string, keys []string) (string, error) {
 // StepKeys is step 1: one scoped key per endpoint, each with its 0.5.x permission set as its template, in one account
 // write that is proved on every server. The size is checked first with room for the revocations of step 4.
 func (m *Migration) StepKeys(ctx context.Context) error {
+	return m.Keys.WriteAccount(keyLockWait, func() error { return m.stepKeys(ctx) })
+}
+
+// stepKeys is StepKeys under the key-store lock. The endpoints are read under it too: a delete or reissue that held the
+// lock before this run is then in the list that is signed.
+func (m *Migration) stepKeys(ctx context.Context) error {
 	eps, err := m.endpoints(ctx)
 	if err != nil {
 		return err
@@ -362,10 +381,14 @@ func (m *Migration) StepKeys(ctx context.Context) error {
 		}
 		kp.Wipe()
 	}
-	token := m.resumeKeys(eps, pubs, c, claims)
+	held, err := m.Acct.Tokens(ctx)
+	if err != nil {
+		return fmt.Errorf("read the account record: %w", err)
+	}
+	base, token := m.resumeKeys(eps, pubs, c, held)
 	resumed := token != ""
 	if !resumed {
-		token, err = m.Acct.Sign(ctx, c)
+		token, base, err = m.Acct.Sign(ctx, c)
 		if err != nil {
 			return fmt.Errorf("sign the account record: %w", err)
 		}
@@ -382,16 +405,19 @@ func (m *Migration) StepKeys(ctx context.Context) error {
 		return tooBig(ps)
 	}
 	// The signed record is kept before it is pushed, so a retry after a partial write pushes this same record.
-	// A resumed run keeps the file as it is: it already holds the base record's ID, which claims[0] may no longer be.
+	// A resumed run keeps the file as it is: it already holds the base record, which held[0] may no longer be.
 	if !resumed {
 		if err := os.MkdirAll(m.State, 0o700); err != nil {
 			return err
 		}
-		if err := writePrivate(m.keysPath(), []byte(claims[0].ID+"\n"+token+"\n")); err != nil {
+		if err := writePrivate(m.keysPath(), []byte(base+"\n"+token+"\n")); err != nil {
 			return fmt.Errorf("keep the signed account record: %w", err)
 		}
 	}
-	if err := m.Acct.Write(ctx, token); err != nil {
+	if err := m.Acct.Write(ctx, base, token); err != nil {
+		if errors.Is(err, errRecordChanged) {
+			return refuse("policymigrate keys", "%v; nothing was pushed", err)
+		}
 		r := refuse("policymigrate keys", "the account write was not proved on every server: %v\nRun the same command again to finish it.", err)
 		r.changed = true
 		return r
@@ -407,16 +433,16 @@ func (m *Migration) keysPath() string { return filepath.Join(m.State, "keys-targ
 
 // resumeKeys returns the signed record kept by an earlier partial run of step 1 when the servers hold only the base
 // record and that record (some server has each), or "" when there is nothing to resume. A split that is anything else
-// returns "", and Sign refuses it.
-func (m *Migration) resumeKeys(eps []endpoint, pubs map[string]string, c *listset.Compiled, claims []*jwt.AccountClaims) string {
+// returns "", and Sign refuses it. base is the record the kept one was signed from.
+func (m *Migration) resumeKeys(eps []endpoint, pubs map[string]string, c *listset.Compiled, held []string) (base, token string) {
 	b, err := os.ReadFile(m.keysPath())
 	if err != nil {
-		return ""
+		return "", ""
 	}
-	baseID, token, _ := strings.Cut(strings.TrimSpace(string(b)), "\n")
+	base, token, _ = strings.Cut(strings.TrimSpace(string(b)), "\n")
 	tc, err := jwt.DecodeAccountClaims(token)
 	if err != nil || tc.Subject != m.Account {
-		return ""
+		return "", ""
 	}
 	inPlace := func(ac *jwt.AccountClaims) bool {
 		for i, e := range eps {
@@ -427,14 +453,14 @@ func (m *Migration) resumeKeys(eps []endpoint, pubs map[string]string, c *listse
 		return true
 	}
 	if !inPlace(tc) {
-		return ""
+		return "", ""
 	}
-	for _, ac := range claims {
-		if ac.ID != tc.ID && ac.ID != baseID {
-			return ""
+	for _, t := range held {
+		if t != token && t != base {
+			return "", ""
 		}
 	}
-	return token
+	return base, token
 }
 
 func (m *Migration) requireKeys(ctx context.Context, eps []endpoint) (map[string]string, []*jwt.AccountClaims, error) {
@@ -490,8 +516,8 @@ func (m *Migration) StepCredentials(ctx context.Context) error {
 		if !found {
 			return refuse("", "%s has no issue history; nothing was changed", e.Sender)
 		}
-		if t.Truncated {
-			return refuse("", "the issue history of %s is at its cap, so its latest issue time may be unknown, and a new "+
+		if t.Truncated && !t.Covered {
+			return refuse("", "the issue history of %s is at its cap and no entry in it carries the newest issue time, so a new "+
 				"credential could not be shown to be later than every old one; nothing was changed", e.Sender)
 		}
 		floor := max(t.Max.Unix(), revokedAt(claims, e.Key))
@@ -733,6 +759,10 @@ func (m *Migration) StepRevoke(ctx context.Context, unproved []string) error {
 	}
 	for _, a := range left {
 		m.printf("  %-28s not proved: a cutoff, left as it is\n", a)
+	}
+	if len(left) > 0 {
+		m.printf("A running mash serve uses its new credential only at its next connect: restart the\n")
+		m.printf("serve of each endpoint not proved, then run revoke again.\n")
 	}
 	if len(at) > 0 {
 		m.printf("A key revoked before its new credential arrived cannot connect until it does.\n")

@@ -2,6 +2,7 @@ package natsauth_test
 
 import (
 	"bufio"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -60,8 +61,6 @@ func TestTLSOptions(t *testing.T) {
 func TestTLSHint(t *testing.T) {
 	for _, c := range []struct{ err, want string }{
 		{"tls: failed to verify certificate: x509: certificate signed by unknown authority", `"ca"`},
-		{"tls: failed to verify certificate: x509: certificate is valid for nats.example.com, not other.example.com", "name or address in the server setting"},
-		{"x509: certificate is not valid for any names, but wanted to match 127.0.0.1", "name or address in the server setting"},
 		// macOS: Go verifies through the platform, whose error is untyped text (crypto/x509/root_darwin.go)
 		{"nats: tls error: tls: failed to verify certificate: x509: \u201c127.0.0.1\u201d certificate is not trusted", `"ca"`},
 		{"remote error: tls: bad certificate", "tls_cert and tls_key"},
@@ -71,12 +70,54 @@ func TestTLSHint(t *testing.T) {
 			t.Errorf("natsauth.TLSHint(%q) = %q, want it to name %q", c.err, got, c.want)
 		}
 	}
-	if got := natsauth.TLSHint(errors.New("x509: certificate is valid for a.example.com, not b.example.com")).Error(); strings.Contains(got, `"ca"`) {
-		t.Errorf("a name mismatch must not advise setting ca: %q", got)
-	}
 	plain := errors.New("connection refused")
 	if natsauth.TLSHint(plain) != plain {
 		t.Error("a non-TLS error must pass through unchanged")
+	}
+}
+
+const sanAdvice = `: if this is the server you expect, dial a name it covers, or reissue the certificate to include `
+
+// A certificate that does not cover the dialed name: the sentence names the host and what the certificate covers,
+// from each of Go's three texts and from the real error; "ca" is never advised.
+func TestTLSHintNameMismatch(t *testing.T) {
+	cert := &x509.Certificate{DNSNames: []string{"nats.test", "b.test"}, IPAddresses: []net.IP{net.ParseIP("10.0.0.1")}}
+	for _, c := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"valid for", errors.New("tls: failed to verify certificate: x509: certificate is valid for nats.test, b.test, not 127.0.0.1"),
+			`"127.0.0.1" (it covers nats.test, b.test)`},
+		{"no names", errors.New("x509: certificate is not valid for any names, but wanted to match 127.0.0.1"),
+			`"127.0.0.1" (it lists no names)`},
+		{"no IP SANs", errors.New("x509: cannot validate certificate for 127.0.0.1 because it doesn't contain any IP SANs"),
+			`"127.0.0.1" (it lists no IP addresses)`},
+		{"real error", fmt.Errorf("tls: failed to verify certificate: %w", x509.HostnameError{Certificate: cert, Host: "127.0.0.1"}),
+			`"127.0.0.1" (it covers nats.test, b.test, 10.0.0.1)`},
+		{"real error, no names", x509.HostnameError{Certificate: &x509.Certificate{}, Host: "h.test"},
+			`"h.test" (it lists no names)`},
+	} {
+		got := natsauth.TLSHint(c.err)
+		var ne *natsauth.CertNameError
+		if !errors.As(got, &ne) {
+			t.Errorf("%s: %T %q, want a CertNameError", c.name, got, got)
+			continue
+		}
+		host := ne.Host
+		want := "the server's certificate does not cover " + c.want + sanAdvice + `"` + host + `"`
+		if got.Error() != want || errors.Unwrap(got) != c.err || strings.Contains(got.Error(), `"ca"`) {
+			t.Errorf("%s:\n got  %q\n want %q", c.name, got, want)
+		}
+	}
+	long := &natsauth.CertNameError{Host: "h", Covered: []string{"a", "b", "c", "d", "e", "f"}}
+	if !strings.Contains(long.Error(), "it covers a, b, c, d, and 2 more)") {
+		t.Errorf("a long list is cut: %q", long)
+	}
+	// a name-mismatch text with no host in it keeps the generic hint
+	odd := errors.New("x509: certificate is valid for a.test")
+	if got := natsauth.TLSHint(odd).Error(); !strings.Contains(got, "name or address in the server setting") {
+		t.Errorf("unparsed text: %q", got)
 	}
 }
 
@@ -271,5 +312,18 @@ func TestNoServersHint(t *testing.T) {
 	plain := errors.New("connection refused")
 	if natsauth.NoServersHint(plain) != plain || natsauth.NoServersHint(nil) != nil {
 		t.Error("another error must pass through unchanged")
+	}
+}
+
+func TestCertNameErrorEscapesControlCharacters(t *testing.T) {
+	e := &natsauth.CertNameError{Host: "h\x1b[2J", Covered: []string{"a\x1b]0;pwn\x07.test", "b\x85.test"}, Err: errors.New("x509")}
+	got := e.Error()
+	for _, r := range got {
+		if r < 0x20 || (r >= 0x7f && r < 0xa0) {
+			t.Fatalf("control character %U reached the text: %q", r, got)
+		}
+	}
+	if !strings.Contains(got, `a\u001b]0;pwn\u0007.test`) {
+		t.Errorf("covered name not escaped visibly: %q", got)
 	}
 }

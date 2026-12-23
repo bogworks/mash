@@ -3,9 +3,15 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/bogworks/mash/internal/natsauth"
+
+	"github.com/bogworks/mash/internal/echo"
 )
 
 // CleanMax is the longest string Clean returns, in runes before the trailing "...".
@@ -68,53 +74,28 @@ func clean(s string, max int) string {
 	return b.String()
 }
 
-// RedactURL hides the userinfo of a server URL: "nats://user:pass@host" becomes "nats://***@host". A comma-separated
-// list is redacted entry by entry. An entry without "://" is read the way the NATS client reads it (it prepends
-// nats://), so "user:pass@host:4222" becomes "***@host:4222". An entry with no userinfo is returned unchanged. It is
-// safe on input that is not a valid URL: anything before the last "@" in the authority (up to the next "/", "?" or
-// "#") is replaced.
-func RedactURL(s string) string {
-	if strings.Contains(s, ",") {
-		parts := strings.Split(s, ",")
-		for i, p := range parts {
-			parts[i] = redactOne(p)
-		}
-		return strings.Join(parts, ",")
-	}
-	return redactOne(s)
-}
-
-func redactOne(s string) string {
-	prefix := ""
-	rest := s
-	if i := strings.Index(s, "://"); i >= 0 {
-		prefix, rest = s[:i+3], s[i+3:]
-	} else {
-		trimmed := strings.TrimLeft(s, " \t")
-		prefix, rest = s[:len(s)-len(trimmed)], trimmed
-	}
-	end := len(rest)
-	if j := strings.IndexAny(rest, "/?#"); j >= 0 {
-		end = j
-	}
-	at := strings.LastIndex(rest[:end], "@")
-	if at < 0 {
-		return s
-	}
-	return prefix + "***@" + rest[at+1:]
-}
+// RedactURL is natsauth.RedactURL: the userinfo of a server URL, hidden.
+func RedactURL(s string) string { return natsauth.RedactURL(s) }
 
 // RedactErr returns err with every occurrence of the server URL u (or, for a list, of any one of its entries that
 // carries credentials) in its text replaced by the redacted form. An error whose text does not carry the URL, or a
-// URL without credentials, comes back as it was.
+// URL without credentials, comes back as it was. When natsauth.MalformedUserinfo(u) (a malformed URL, or a list with
+// users), or url.Parse rejected it, the whole text is replaced by natsauth.HiddenReason: it may quote a part of the
+// password that is not the URL itself. That error still answers errors.Is, and errors.As for net.Error, as err does.
 func RedactErr(err error, u string) error {
 	if err == nil || RedactURL(u) == u {
 		return err
 	}
+	// url.Parse quotes pieces of what it rejected (`invalid port ":pa" after host`), and a dial of a misread URL names
+	// them ("lookup pa: no such host").
+	var pe *url.Error
+	if natsauth.MalformedUserinfo(u) || errors.As(err, &pe) && pe.Op == "parse" {
+		return &hiddenError{func() error { return err }}
+	}
 	msg := err.Error()
 	out := strings.ReplaceAll(msg, u, RedactURL(u))
 	for _, p := range strings.Split(u, ",") {
-		if r := redactOne(p); r != p && strings.TrimSpace(p) != "" {
+		if r := RedactURL(p); r != p && strings.TrimSpace(p) != "" {
 			out = strings.ReplaceAll(out, strings.TrimSpace(p), strings.TrimSpace(r))
 		}
 	}
@@ -122,6 +103,34 @@ func RedactErr(err error, u string) error {
 		return err
 	}
 	return errors.New(out)
+}
+
+// hiddenError is natsauth.HiddenReason in place of an error's text, keeping what callers classify it by. It has no
+// Unwrap, and holds the error in a func so that no format verb prints it.
+type hiddenError struct{ cause func() error }
+
+func (e *hiddenError) Error() string { return natsauth.HiddenReason }
+
+func (e *hiddenError) Is(target error) bool { return errors.Is(e.cause(), target) }
+
+// As answers for net.Error only, with a stand-in that says whether it timed out: the original quotes the address.
+func (e *hiddenError) As(target any) bool {
+	t, ok := target.(*net.Error)
+	var ne net.Error
+	if !ok || !errors.As(e.cause(), &ne) {
+		return false
+	}
+	*t = &net.DNSError{Err: natsauth.HiddenReason, IsTimeout: ne.Timeout()}
+	return true
+}
+
+// ShownURL is a server URL as a message names it: RedactURL, and not at all when it is shaped like a key (echo.Path).
+func ShownURL(s string) string {
+	r := RedactURL(s)
+	if echo.Path(strings.ReplaceAll(r, "***@", "")) == echo.Hidden {
+		return echo.Hidden
+	}
+	return r
 }
 
 // HasUserinfo reports whether a server URL carries credentials ("user@" or "user:pass@" before the host).

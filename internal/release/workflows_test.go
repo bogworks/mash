@@ -147,7 +147,13 @@ func TestWorkflows_everyJobHasATimeout(t *testing.T) {
 			if j.Uses != "" {
 				continue // a reusable-workflow caller job cannot set timeout-minutes; the called workflow does
 			}
-			if j.TimeoutMinutes <= 0 || j.TimeoutMinutes > 60 {
+			// The full Linux suite under -race takes over 30 minutes on a slow runner: ci.yml's test (linux) and its
+			// nightly twin (ADR 0123: same timeout) may take 75; every other job keeps 60.
+			limit := 60
+			if (name == "ci.yml" && jn == "test") || (name == "nightly.yml" && jn == "test-eph") {
+				limit = 75
+			}
+			if j.TimeoutMinutes <= 0 || j.TimeoutMinutes > limit {
 				t.Errorf("%s: job %s has timeout-minutes %d", name, jn, j.TimeoutMinutes)
 			}
 		}
@@ -387,11 +393,11 @@ var jobConditions = map[string]string{
 	"test-macos":     "${{ github.event_name == 'push' }}", // a tag push only: never the dry run (a queued Mac job would hold the next dry run)
 }
 
-// ci.yml's check names are the job names, except the test jobs' explicit test (linux) and test (macos): a name that differs from
+// ci.yml's check names are the job names, except the test jobs' explicit test (linux) and test (linux, policy): a name that differs from
 // the job id, a condition or a matrix on a required job would silently make the gate refuse every candidate.
 func TestCI_requiredJobsKeepTheirCheckNames(t *testing.T) {
 	for jn, j := range load(t, "ci.yml").Jobs {
-		if want, ok := map[string]string{"test": "test (linux)"}[jn]; ok {
+		if want, ok := map[string]string{"test": "test (linux)", "test-policy": "test (linux, policy)"}[jn]; ok {
 			// The check name differs from the job id on purpose, and no matrix may rename it.
 			if j.Name != want {
 				t.Errorf("the %s job is named %q, want exactly %s", jn, j.Name, want)
@@ -420,7 +426,7 @@ func TestCI_reproducibleJobUsesTheSharedScriptForEveryTarget(t *testing.T) {
 	for _, st := range j.Steps {
 		run += st.Run + "\n"
 	}
-	for _, must := range []string{"scripts/build-twice", "linux/amd64", "linux/arm64", "darwin/amd64", "darwin/arm64", "$GITHUB_SHA", "version"} {
+	for _, must := range []string{"scripts/build-twice", "linux/amd64", "linux/arm64", "darwin/arm64", "$GITHUB_SHA", "version"} {
 		if !strings.Contains(run, must) {
 			t.Errorf("the reproducible job lacks %q:\n%s", must, run)
 		}
@@ -481,16 +487,16 @@ func TestWorkflows_noBareDoubleBracketUnderSetE(t *testing.T) {
 	}
 }
 
-// One OS failing must not hide the other's result: the two legs are separate jobs that do not need each other.
-func TestCI_osLegsAreIndependentJobs(t *testing.T) {
+// One part of the Linux suite failing must not hide the other's result: the two are separate jobs that do not need each other.
+func TestCI_testJobsAreIndependent(t *testing.T) {
 	w := load(t, "ci.yml")
-	for _, jn := range []string{"test"} {
+	for _, jn := range []string{"test", "test-policy"} {
 		j := w.Jobs[jn]
 		if len(j.Strategy.Matrix) != 0 {
 			t.Errorf("%s must not be matrixed", jn)
 		}
 		if n := fmt.Sprint(j.Needs); n != "changes" && n != "[changes]" {
-			t.Errorf("%s needs %v, want only changes (the legs must not cancel or skip each other)", jn, j.Needs)
+			t.Errorf("%s needs %v, want only changes (the test jobs must not cancel or skip each other)", jn, j.Needs)
 		}
 	}
 }
@@ -1092,11 +1098,11 @@ echo '[{"tagName":"v0.1.0","isDraft":false,"isPrerelease":false}]'
 var releaseScripts = []string{"install.sh", "mash-local-nats-setup.sh"}
 
 // releaseCIAssets are the SBOMs and the build provenance the draft job attaches besides the binaries.
-var releaseCIAssets = []string{"mash-darwin-amd64.cdx.json", "mash-darwin-arm64.cdx.json", "mash-linux-amd64.cdx.json", "mash-linux-arm64.cdx.json",
-	"mashctl-darwin-amd64.cdx.json", "mashctl-darwin-arm64.cdx.json", "mashctl-linux-amd64.cdx.json", "mashctl-linux-arm64.cdx.json",
-	"mash-mail-darwin-amd64.cdx.json", "mash-mail-darwin-arm64.cdx.json", "mash-mail-linux-amd64.cdx.json", "mash-mail-linux-arm64.cdx.json", "mash.intoto.jsonl"}
+var releaseCIAssets = []string{"mash-darwin-arm64.cdx.json", "mash-linux-amd64.cdx.json", "mash-linux-arm64.cdx.json",
+	"mashctl-darwin-arm64.cdx.json", "mashctl-linux-amd64.cdx.json", "mashctl-linux-arm64.cdx.json",
+	"mash-mail-darwin-arm64.cdx.json", "mash-mail-linux-amd64.cdx.json", "mash-mail-linux-arm64.cdx.json", "mash.intoto.jsonl"}
 
-// The attest job, and only it, holds the signing permissions (and no contents); it attests the twelve binaries.
+// The attest job, and only it, holds the signing permissions (and no contents); it attests the nine binaries.
 // jobNeeds normalises a job's `needs`, which YAML allows as a string or a list.
 func jobNeeds(v any) []string {
 	switch n := v.(type) {
@@ -1132,9 +1138,9 @@ func TestRelease_attestJobAttestsBuildProvenance(t *testing.T) {
 	for _, st := range j.Steps {
 		if attest.MatchString(st.Uses) {
 			found = true
-			// SHA256SUMS and the two scripts are subjects beside the twelve binaries; the provenance bundle (made by this step) cannot be one.
-			if got := strings.Fields(fmt.Sprint(st.With["subject-path"])); strings.Join(got, " ") != "dist/mash-linux-amd64 dist/mash-linux-arm64 dist/mash-darwin-amd64 dist/mash-darwin-arm64 dist/mashctl-linux-amd64 dist/mashctl-linux-arm64 dist/mashctl-darwin-amd64 dist/mashctl-darwin-arm64 dist/mash-mail-linux-amd64 dist/mash-mail-linux-arm64 dist/mash-mail-darwin-amd64 dist/mash-mail-darwin-arm64 dist/install.sh dist/mash-local-nats-setup.sh dist/SHA256SUMS" {
-				t.Errorf("attest subject-path = %q, want the twelve binaries and the two scripts by name and dist/SHA256SUMS", st.With["subject-path"])
+			// SHA256SUMS and the two scripts are subjects beside the nine binaries; the provenance bundle (made by this step) cannot be one.
+			if got := strings.Fields(fmt.Sprint(st.With["subject-path"])); strings.Join(got, " ") != "dist/mash-linux-amd64 dist/mash-linux-arm64 dist/mash-darwin-arm64 dist/mashctl-linux-amd64 dist/mashctl-linux-arm64 dist/mashctl-darwin-arm64 dist/mash-mail-linux-amd64 dist/mash-mail-linux-arm64 dist/mash-mail-darwin-arm64 dist/install.sh dist/mash-local-nats-setup.sh dist/SHA256SUMS" {
+				t.Errorf("attest subject-path = %q, want the nine binaries and the two scripts by name and dist/SHA256SUMS", st.With["subject-path"])
 			}
 			if strings.Contains(fmt.Sprint(st.With["subject-path"]), "*") {
 				t.Errorf("attest subject-path must not glob (a stale file in dist would be attested): %q", st.With["subject-path"])
@@ -1470,8 +1476,8 @@ func TestCI_prCheckGatesOnEveryRequiredJob(t *testing.T) {
 		t.Fatalf("pr-check must be named pr-check, run always(), strictly and unmatrixed: %+v", j)
 	}
 	needs := fmt.Sprint(j.Needs)
-	for _, n := range []string{"changes", "test", "reproducible"} {
-		if !strings.Contains(needs, n) {
+	for _, n := range []string{"changes", "test", "test-policy", "reproducible"} {
+		if !slices.Contains(jobNeeds(j.Needs), n) {
 			t.Errorf("pr-check does not need %s: %v", n, j.Needs)
 		}
 	}
@@ -1503,13 +1509,15 @@ func TestCI_prCheckGatesOnEveryRequiredJob(t *testing.T) {
 	}
 	// A push to main skips the heavy jobs exactly when changes says its added paths are docs-only (code=false): the release gate
 	// (internal/release/checks.go, CheckCIWalk) judges such a head by the newest tested commit under it.
-	if tj := w.Jobs["test"]; strings.Contains(tj.If, "github.event_name") || !strings.Contains(tj.If, "needs.changes.outputs.code != 'false'") {
-		t.Errorf("the test job must skip only on the changes output (code=false), on a push as on a pull request: if %q", tj.If)
+	for _, jn := range []string{"test", "test-policy"} {
+		if tj := w.Jobs[jn]; strings.Contains(tj.If, "github.event_name") || !strings.Contains(tj.If, "needs.changes.outputs.code != 'false'") {
+			t.Errorf("the %s job must skip only on the changes output (code=false), on a push as on a pull request: if %q", jn, tj.If)
+		}
 	}
 }
 
 // docs-lint is the one check a docs-only change needs: pr-check fails when it did not succeed, whatever the classifier said,
-// and a docs-only change (both heavy jobs skipped) passes with it alone.
+// and a docs-only change (every heavy job skipped) passes with it alone.
 func TestCI_prCheckNeedsDocsLint(t *testing.T) {
 	var script string
 	for _, st := range load(t, "ci.yml").Jobs["pr-check"].Steps {
@@ -1522,7 +1530,7 @@ func TestCI_prCheckNeedsDocsLint(t *testing.T) {
 		ok   bool
 	}{{"success", true}, {"failure", false}, {"cancelled", false}, {"skipped", false}, {"", false}} {
 		cmd := exec.Command("bash", "-c", script)
-		cmd.Env = append(os.Environ(), "CHANGES=success", "CODE=false", "TEST=skipped", "REPRO=skipped", "ADR=success", "DOCS="+c.docs)
+		cmd.Env = append(os.Environ(), "CHANGES=success", "CODE=false", "TEST=skipped", "POLICY=skipped", "REPRO=skipped", "ADR=success", "DOCS="+c.docs)
 		if out, err := cmd.CombinedOutput(); (err == nil) != c.ok {
 			t.Errorf("docs-lint=%q: ok=%v, want %v (%s)", c.docs, err == nil, c.ok, out)
 		}
@@ -1533,7 +1541,8 @@ func TestCI_prCheckNeedsDocsLint(t *testing.T) {
 }
 
 // The pr-check verdict, run as written in ci.yml: success only when changes succeeded, adr-numbers passed, and test and
-// reproducible each passed or were skipped because the pull request touches no code (changes said code=false).
+// reproducible each passed or were skipped because the pull request touches no code (changes said code=false). test-policy, held
+// at its passing result here, has a table of its own (TestCI_prCheckPolicyVerdict).
 func TestCI_prCheckVerdict(t *testing.T) {
 	var script string
 	for _, st := range load(t, "ci.yml").Jobs["pr-check"].Steps {
@@ -1570,7 +1579,7 @@ func TestCI_prCheckVerdict(t *testing.T) {
 		{"true", "success", "success", "", false},
 	} {
 		cmd := exec.Command("bash", "-c", script)
-		cmd.Env = append(os.Environ(), "CHANGES=success", "CODE="+c.code, "TEST="+c.test, "REPRO="+c.repro, "ADR="+c.adr, "DOCS=success")
+		cmd.Env = append(os.Environ(), "CHANGES=success", "CODE="+c.code, "TEST="+c.test, "POLICY=success", "REPRO="+c.repro, "ADR="+c.adr, "DOCS=success")
 		out, err := cmd.CombinedOutput()
 		if (err == nil) != c.ok {
 			t.Errorf("code=%q test=%s reproducible=%s: ok=%v, want %v (%s)", c.code, c.test, c.repro, err == nil, c.ok, out)
@@ -1582,7 +1591,7 @@ func TestCI_prCheckVerdict(t *testing.T) {
 		ok           bool
 	}{{"pull_request", "false", true}, {"pull_request", "true", false}, {"push", "false", false}, {"merge_group", "false", false}, {"", "", false}} {
 		cmd := exec.Command("bash", "-c", script)
-		cmd.Env = append(os.Environ(), "CHANGES=success", "CODE=true", "TEST=success", "REPRO=skipped", "ADR=success", "DOCS=success", "EVENT="+c.event, "DRAFT="+c.draft)
+		cmd.Env = append(os.Environ(), "CHANGES=success", "CODE=true", "TEST=success", "POLICY=success", "REPRO=skipped", "ADR=success", "DOCS=success", "EVENT="+c.event, "DRAFT="+c.draft)
 		if out, err := cmd.CombinedOutput(); (err == nil) != c.ok {
 			t.Errorf("reproducible skipped, event=%q draft=%q: ok=%v, want %v (%s)", c.event, c.draft, err == nil, c.ok, out)
 		}
@@ -1590,9 +1599,63 @@ func TestCI_prCheckVerdict(t *testing.T) {
 	// A changes job that did not succeed is no answer, whatever the other jobs did.
 	for _, changes := range []string{"failure", "cancelled", "skipped", ""} {
 		cmd := exec.Command("bash", "-c", script)
-		cmd.Env = append(os.Environ(), "CHANGES="+changes, "CODE=false", "TEST=skipped", "REPRO=skipped", "ADR=success", "DOCS=success")
+		cmd.Env = append(os.Environ(), "CHANGES="+changes, "CODE=false", "TEST=skipped", "POLICY=skipped", "REPRO=skipped", "ADR=success", "DOCS=success")
 		if out, err := cmd.CombinedOutput(); err == nil {
 			t.Errorf("changes=%q passed pr-check (%s)", changes, out)
+		}
+	}
+}
+
+// pr-check waits for test (linux, policy) as it does for test (linux): run as written in ci.yml with every other job passing, it
+// passes only when that job succeeded, or was skipped because changes said code=false. A failure, a cancellation, a skip while
+// code changed and a skip with no answer from changes all fail it, on every event (reproducible's exception for an ordinary pull
+// request push is not test-policy's).
+func TestCI_prCheckPolicyVerdict(t *testing.T) {
+	var verdict step
+	for _, st := range load(t, "ci.yml").Jobs["pr-check"].Steps {
+		if st.Run != "" {
+			verdict = st
+		}
+	}
+	// The script judges the job it names: its variables come from that job's result and from the changes job.
+	for k, want := range map[string]string{
+		"CHANGES": "${{ needs.changes.result }}",
+		"CODE":    "${{ needs.changes.outputs.code }}",
+		"TEST":    "${{ needs.test.result }}",
+		"POLICY":  "${{ needs.test-policy.result }}",
+		"REPRO":   "${{ needs.reproducible.result }}",
+	} {
+		if verdict.Env[k] != want {
+			t.Errorf("pr-check env %s = %q, want %q", k, verdict.Env[k], want)
+		}
+	}
+	for _, c := range []struct {
+		name, changes, code, policy string
+		ok                          bool
+	}{
+		{"succeeded", "success", "true", "success", true},
+		{"succeeded on a docs-only change", "success", "false", "success", true},
+		{"skipped on a docs-only change", "success", "false", "skipped", true},
+		{"failed", "success", "true", "failure", false},
+		{"failed on a docs-only change", "success", "false", "failure", false},
+		{"cancelled", "success", "true", "cancelled", false},
+		{"cancelled on a docs-only change", "success", "false", "cancelled", false},
+		{"skipped while code changed", "success", "true", "skipped", false},
+		{"skipped with no answer from changes", "success", "", "skipped", false},
+		{"skipped after changes failed", "failure", "", "skipped", false},
+		{"skipped after changes was cancelled", "cancelled", "", "skipped", false},
+		{"no result", "success", "true", "", false},
+	} {
+		for _, ev := range []struct{ event, draft string }{{"pull_request", "false"}, {"pull_request", "true"}, {"push", "false"}, {"merge_group", "false"}} {
+			cmd := exec.Command("bash", "-c", verdict.Run)
+			cmd.Env = append(os.Environ(), "CHANGES="+c.changes, "CODE="+c.code, "TEST=success", "POLICY="+c.policy, "REPRO=success", "ADR=success", "DOCS=success", "EVENT="+ev.event, "DRAFT="+ev.draft)
+			out, err := cmd.CombinedOutput()
+			if (err == nil) != c.ok {
+				t.Errorf("test-policy %s, event=%s draft=%s: ok=%v, want %v (%s)", c.name, ev.event, ev.draft, err == nil, c.ok, out)
+			}
+			if err != nil && c.changes == "success" && !strings.Contains(string(out), "test-policy: "+c.policy+" (code changed:") {
+				t.Errorf("test-policy %s, event=%s draft=%s: the failure does not name the job: %s", c.name, ev.event, ev.draft, out)
+			}
 		}
 	}
 }
@@ -1934,7 +1997,7 @@ func TestRelease_sbomJobMakesAPinnedCycloneDXSBOMPerBinary(t *testing.T) {
 		t.Errorf("sbom needs %v, want build", j.Needs)
 	}
 	if got := matrixTargets(t, j); strings.Join(got, ",") != strings.Join(allTargets(), ",") {
-		t.Errorf("sbom matrix %v, want the four targets", got)
+		t.Errorf("sbom matrix %v, want the three targets", got)
 	}
 	var run string
 	var uploads []string
@@ -2001,7 +2064,7 @@ func TestRelease_attestSBOMJobAttestsEachBinarysSBOM(t *testing.T) {
 		t.Errorf("attest-sbom needs %v, want sbom", j.Needs)
 	}
 	if got := matrixTargets(t, j); strings.Join(got, ",") != strings.Join(allTargets(), ",") {
-		t.Errorf("attest-sbom matrix %v, want the four targets", got)
+		t.Errorf("attest-sbom matrix %v, want the three targets", got)
 	}
 	pin := regexp.MustCompile(`^actions/attest-sbom@[0-9a-f]{40}$`)
 	found := 0
@@ -2024,8 +2087,8 @@ func TestRelease_attestSBOMJobAttestsEachBinarysSBOM(t *testing.T) {
 }
 
 // The provenance is made in-job on the self-hosted runner: the attest job downloads the build artifacts only (mash-<os>-*, mashctl-* and mash-mail-*, never
-// an SBOM or provenance artifact), attests the twelve binaries, and keeps the Sigstore bundle as mash.intoto.jsonl in a
-// `provenance` artifact the draft and dry-run jobs download. The keep step, run for real, refuses anything but twelve binaries.
+// an SBOM or provenance artifact), attests the nine binaries, and keeps the Sigstore bundle as mash.intoto.jsonl in a
+// `provenance` artifact the draft and dry-run jobs download. The keep step, run for real, refuses anything but nine binaries.
 func TestRelease_attestJobKeepsTheBundleAsTheProvenanceAsset(t *testing.T) {
 	w := load(t, "release.yml")
 	j := w.Jobs["attest"]
@@ -2086,8 +2149,8 @@ func TestRelease_attestJobKeepsTheBundleAsTheProvenanceAsset(t *testing.T) {
 	if err := os.WriteFile(bundle, []byte("{}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	for _, n := range []string{"mash-darwin-amd64", "mash-darwin-arm64", "mash-linux-amd64", "mashctl-darwin-amd64", "mashctl-darwin-arm64", "mashctl-linux-amd64", "mashctl-linux-arm64",
-		"mash-mail-darwin-amd64", "mash-mail-darwin-arm64", "mash-mail-linux-amd64", "mash-mail-linux-arm64", "SHA256SUMS", "install.sh", "mash-local-nats-setup.sh"} {
+	for _, n := range []string{"mash-darwin-arm64", "mash-linux-amd64", "mashctl-darwin-arm64", "mashctl-linux-amd64", "mashctl-linux-arm64",
+		"mash-mail-darwin-arm64", "mash-mail-linux-amd64", "mash-mail-linux-arm64", "SHA256SUMS", "install.sh", "mash-local-nats-setup.sh"} {
 		if err := os.WriteFile(filepath.Join(dir, "dist", n), []byte(n), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -2099,7 +2162,7 @@ func TestRelease_attestJobKeepsTheBundleAsTheProvenanceAsset(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := run(); err != nil {
-		t.Fatalf("twelve binaries, two scripts, SHA256SUMS and a bundle: %v", err)
+		t.Fatalf("nine binaries, two scripts, SHA256SUMS and a bundle: %v", err)
 	}
 	if b, err := os.ReadFile(filepath.Join(dir, "provenance", "mash.intoto.jsonl")); err != nil || string(b) != "{}\n" {
 		t.Errorf("provenance/mash.intoto.jsonl = %q, %v", b, err)
@@ -2120,7 +2183,7 @@ func TestRelease_attestJobKeepsTheBundleAsTheProvenanceAsset(t *testing.T) {
 	}
 	os.Remove(filepath.Join(dir, "dist", "SHA256SUMS"))
 	if run() == nil {
-		t.Error("twelve binaries without SHA256SUMS were attested")
+		t.Error("nine binaries without SHA256SUMS were attested")
 	}
 	if err := os.WriteFile(filepath.Join(dir, "dist", "SHA256SUMS"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
@@ -2171,9 +2234,9 @@ func TestRelease_draftCarriesAndSumsTheSBOMsAndProvenance(t *testing.T) {
 			t.Errorf("the draft step %q makes SHA256SUMS: it must attach the attested one unchanged", st.Name)
 		}
 	}
-	names := append([]string{"mash-darwin-amd64", "mash-darwin-arm64", "mash-linux-amd64", "mash-linux-arm64",
-		"mashctl-darwin-amd64", "mashctl-darwin-arm64", "mashctl-linux-amd64", "mashctl-linux-arm64",
-		"mash-mail-darwin-amd64", "mash-mail-darwin-arm64", "mash-mail-linux-amd64", "mash-mail-linux-arm64"}, releaseCIAssets...)
+	names := append([]string{"mash-darwin-arm64", "mash-linux-amd64", "mash-linux-arm64",
+		"mashctl-darwin-arm64", "mashctl-linux-amd64", "mashctl-linux-arm64",
+		"mash-mail-darwin-arm64", "mash-mail-linux-amd64", "mash-mail-linux-arm64"}, releaseCIAssets...)
 	for _, n := range names {
 		if !strings.Contains(create, "dist/"+n) {
 			t.Errorf("the draft does not attach %s:\n%s", n, create)
@@ -2199,7 +2262,7 @@ func TestRelease_draftCarriesAndSumsTheSBOMsAndProvenance(t *testing.T) {
 	}
 }
 
-// The sums job, run for real: it downloads the twelve binaries and the twelve SBOMs, writes
+// The sums job, run for real: it downloads the nine binaries and the nine SBOMs, writes
 // SHA256SUMS in the documented order without the provenance bundle, and uploads it as the `sums` artifact.
 func TestRelease_sumsJobListsEveryAssetButTheBundleAndUploadsIt(t *testing.T) {
 	w := load(t, "release.yml")
@@ -2243,9 +2306,9 @@ func TestRelease_sumsJobListsEveryAssetButTheBundleAndUploadsIt(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(dir, "dist"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	bins := []string{"mash-darwin-amd64", "mash-darwin-arm64", "mash-linux-amd64", "mash-linux-arm64",
-		"mashctl-darwin-amd64", "mashctl-darwin-arm64", "mashctl-linux-amd64", "mashctl-linux-arm64",
-		"mash-mail-darwin-amd64", "mash-mail-darwin-arm64", "mash-mail-linux-amd64", "mash-mail-linux-arm64"}
+	bins := []string{"mash-darwin-arm64", "mash-linux-amd64", "mash-linux-arm64",
+		"mashctl-darwin-arm64", "mashctl-linux-amd64", "mashctl-linux-arm64",
+		"mash-mail-darwin-arm64", "mash-mail-linux-amd64", "mash-mail-linux-arm64"}
 	for _, n := range append(append(append([]string{}, bins...), releaseScripts...), releaseCIAssets...) {
 		if err := os.WriteFile(filepath.Join(dir, "dist", n), []byte(n), 0o644); err != nil {
 			t.Fatal(err)
@@ -2271,7 +2334,7 @@ func TestRelease_sumsJobListsEveryAssetButTheBundleAndUploadsIt(t *testing.T) {
 	sums, _ := os.ReadFile(filepath.Join(dir, "dist", "SHA256SUMS"))
 	sl := strings.Split(strings.TrimSpace(string(sums)), "\n")
 	// The binaries, then the two scripts, then the SBOMs: the order release.ExpectedSums gives.
-	want := append(append(append([]string{}, bins...), releaseScripts...), releaseCIAssets[:12]...)
+	want := append(append(append([]string{}, bins...), releaseScripts...), releaseCIAssets[:9]...)
 	if len(sl) != len(want) {
 		t.Fatalf("SHA256SUMS:\n%s", sums)
 	}
@@ -2284,7 +2347,7 @@ func TestRelease_sumsJobListsEveryAssetButTheBundleAndUploadsIt(t *testing.T) {
 		t.Errorf("SHA256SUMS lists the provenance bundle:\n%s", sums)
 	}
 	// Whatever is missing, the sums are not made.
-	for _, missing := range []string{"mash-linux-arm64.cdx.json", "mashctl-linux-arm64.cdx.json", "mashctl-darwin-amd64", "mash-mail-linux-arm64.cdx.json", "mash-mail-darwin-amd64", "install.sh", "mash-local-nats-setup.sh"} {
+	for _, missing := range []string{"mash-linux-arm64.cdx.json", "mashctl-linux-arm64.cdx.json", "mash-mail-linux-arm64.cdx.json", "install.sh", "mash-local-nats-setup.sh"} {
 		if err := os.Remove(filepath.Join(dir, "dist", missing)); err != nil {
 			t.Fatal(err)
 		}
@@ -2356,7 +2419,7 @@ func TestRelease_dryRunVerifiesAndNeverReleases(t *testing.T) {
 		"--predicate-type https://cyclonedx.org/bom --format json",
 		"jq -S",
 		"for n in install.sh mash-local-nats-setup.sh; do",
-		"mash-linux-amd64 mash-linux-arm64 mash-darwin-amd64 mash-darwin-arm64 mashctl-linux-amd64 mashctl-linux-arm64 mashctl-darwin-amd64 mashctl-darwin-arm64 mash-mail-linux-amd64 mash-mail-linux-arm64 mash-mail-darwin-amd64 mash-mail-darwin-arm64",
+		"mash-linux-amd64 mash-linux-arm64 mash-darwin-arm64 mashctl-linux-amd64 mashctl-linux-arm64 mashctl-darwin-arm64 mash-mail-linux-amd64 mash-mail-linux-arm64 mash-mail-darwin-arm64",
 	} {
 		if !strings.Contains(run, must) {
 			t.Errorf("dry-run-verify lacks %q:\n%s", must, run)
@@ -2897,7 +2960,7 @@ func TestRelease_scriptsAreCarriedThroughEveryJob(t *testing.T) {
 	}
 	// The order in sums' sha256sum line is release.ExpectedSums's: binaries, scripts, SBOMs.
 	sums := text("sums")
-	i, j, k := strings.Index(sums, "mash-mail-linux-arm64 \\"), strings.Index(sums, "install.sh mash-local-nats-setup.sh \\"), strings.Index(sums, "mash-darwin-amd64.cdx.json")
+	i, j, k := strings.Index(sums, "mash-mail-linux-arm64 \\"), strings.Index(sums, "install.sh mash-local-nats-setup.sh \\"), strings.Index(sums, "mash-darwin-arm64.cdx.json")
 	if !(i >= 0 && i < j && j < k) {
 		t.Errorf("sha256sum line is not binaries, scripts, SBOMs:\n%s", sums)
 	}

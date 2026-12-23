@@ -1,0 +1,103 @@
+package release
+
+import (
+	"errors"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"regexp"
+	"strconv"
+)
+
+// A published release is re-verified with the toolchain and asset set it was made with, which its own commit declares:
+// Toolchain and Programs in build.go and Targets in checks.go, as this package's sources are at that commit.
+
+// buildToolchain is the toolchain builds use: Toolchain, except inside AsReleased's span.
+var buildToolchain = Toolchain
+
+var toolchainRE = regexp.MustCompile(`^go1\.[0-9]+(\.[0-9]+)?$`)
+
+// plainNameRE is what a program, GOOS or GOARCH read from a release's commit may be: they become parts of output paths.
+var plainNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
+
+// AsReleased makes builds and Binaries follow what buildGo and checksGo (internal/release/build.go and checks.go at a
+// release's commit) declare, until restore is called. It reads the sources and runs nothing from them. A declaration
+// it cannot read is an error, and then nothing changes. It is not safe for concurrent use: only the gate calls it.
+func AsReleased(buildGo, checksGo []byte) (restore func(), err error) {
+	decl := map[string]ast.Expr{}
+	for _, src := range [][]byte{buildGo, checksGo} {
+		f, err := parser.ParseFile(token.NewFileSet(), "", src, 0)
+		if err != nil {
+			return nil, err
+		}
+		for _, d := range f.Decls {
+			g, ok := d.(*ast.GenDecl)
+			if !ok {
+				continue
+			}
+			for _, s := range g.Specs {
+				if v, ok := s.(*ast.ValueSpec); ok && len(v.Names) == 1 && len(v.Values) == 1 {
+					decl[v.Names[0].Name] = v.Values[0]
+				}
+			}
+		}
+	}
+	tc, err := stringLit(decl["Toolchain"])
+	if err != nil || !toolchainRE.MatchString(tc) {
+		return nil, fmt.Errorf("no readable Toolchain (got %q)", tc)
+	}
+	programs, err := stringList(decl["Programs"])
+	if err != nil {
+		return nil, fmt.Errorf("no readable Programs: %w", err)
+	}
+	for _, p := range programs {
+		if !plainNameRE.MatchString(p) {
+			return nil, fmt.Errorf("no readable Programs: %q is not a plain name", p)
+		}
+	}
+	list, ok := decl["Targets"].(*ast.CompositeLit)
+	if !ok || len(list.Elts) == 0 {
+		return nil, errors.New("no readable Targets")
+	}
+	var targets []Target
+	for _, e := range list.Elts {
+		pair, err := stringList(e)
+		if err != nil || len(pair) != 2 {
+			return nil, errors.New("no readable Targets: each must be {GOOS, GOARCH}")
+		}
+		if !plainNameRE.MatchString(pair[0]) || !plainNameRE.MatchString(pair[1]) {
+			return nil, fmt.Errorf("no readable Targets: {%q, %q} are not plain names", pair[0], pair[1])
+		}
+		targets = append(targets, Target{pair[0], pair[1]})
+	}
+	oldTC, oldPrograms, oldTargets := buildToolchain, Programs, Targets
+	buildToolchain, Programs, Targets = tc, programs, targets
+	return func() { buildToolchain, Programs, Targets = oldTC, oldPrograms, oldTargets }, nil
+}
+
+// stringLit is the value of a string literal.
+func stringLit(e ast.Expr) (string, error) {
+	l, ok := e.(*ast.BasicLit)
+	if !ok || l.Kind != token.STRING {
+		return "", errors.New("not a string literal")
+	}
+	return strconv.Unquote(l.Value)
+}
+
+// stringList is the values of a composite literal of string literals, at least one.
+func stringList(e ast.Expr) ([]string, error) {
+	c, ok := e.(*ast.CompositeLit)
+	if !ok || len(c.Elts) == 0 {
+		return nil, errors.New("not a list of strings")
+	}
+	var out []string
+	for _, el := range c.Elts {
+		s, err := stringLit(el)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, nil
+}

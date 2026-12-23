@@ -246,6 +246,8 @@ type ledgerCapture struct {
 	ls         listset.ListSet
 	pending    listset.Record
 	hasPending bool
+	// own says which revocations are mash's (policyapply.HoldsCommitted).
+	own policyapply.OwnKeys
 }
 
 // appliedJWTs are the account JWTs the ledger holds for the generation in force and for the pending one, each "" when
@@ -319,6 +321,9 @@ func openPolicyState(env func(string) string, lookup config.Lookup, openFail fun
 	if err != nil {
 		return nil, failErr(err)
 	}
+	if err := policyReadStop(cfg, env); err != nil {
+		return nil, err
+	}
 	cant := func(err error) error {
 		return cliframe.Failf("cannot read the policy state: %s", config.Clean(err.Error()))
 	}
@@ -357,6 +362,9 @@ func openPolicyState(env func(string) string, lookup config.Lookup, openFail fun
 	if err != nil {
 		return fail(cant(err))
 	}
+	if capt.own, err = policyapply.ReadOwnKeys(ctx, adm); err != nil {
+		return fail(cant(err))
+	}
 	st := &policyState{cfg: cfg, adm: adm, ctx: ctx, close: closeAdmin, account: account, ledger: ledger, capt: capt, res: res, jwts: jwts, probeErr: probeErr}
 	if probeErr == nil {
 		st.probed = &recs
@@ -375,9 +383,9 @@ func runPolicyShow(args []string, g cliframe.Global, env func(string) string, lo
 			fmt.Fprint(stdout, policyUsage)
 			return 0
 		case strings.HasPrefix(a, "-") && a != "-":
-			return cliframe.Report(stdout, stderr, unknownFlag(a), jsonOut)
+			return cliframe.ReportFold(stdout, stderr, unknownFlag(a).WithHint(policyHint("show")), jsonOut)
 		default:
-			return cliframe.Report(stdout, stderr, cliframe.Usagef("show takes no arguments").WithHint("mashctl policy show"), jsonOut)
+			return cliframe.ReportFold(stdout, stderr, unknownArgument(a).WithHint(policyHint("show")), jsonOut)
 		}
 	}
 	st, err := openPolicyState(env, lookup, func(_ config.Config, err error) error {
@@ -464,7 +472,7 @@ func buildPolicyShow(cfg config.Config, res policydoc.ShowResult, c *ledgerCaptu
 			v.Servers = append(v.Servers, policyShowServer{Server: s.Server, Gen: s.Generation})
 		}
 	} else {
-		recGen := serverGenerations(recs, h.InForceGeneration, applied.InForce, v.PendingGeneration, applied.Pending)
+		recGen := serverGenerations(recs, h.InForceGeneration, applied.InForce, v.PendingGeneration, applied.Pending, c.own)
 		up := true
 		answering := map[string]int{}
 		for _, sv := range recs.Servers {
@@ -548,11 +556,11 @@ func buildPolicyShow(cfg config.Config, res policydoc.ShowResult, c *ledgerCaptu
 // generation in force when policyapply.HoldsCommitted(its JWT, the committed JWT) is true: it holds the committed
 // JWT, or the committed JWT with revocations added since (the apply gate's probe revocations re-sign the account JWT
 // after the commit). That is every claim equal but the claims ID, the issued-at time and the revocations, with every
-// committed revocation kept at no earlier time; extra revocations are allowed, any other changed claim (a limit, a
-// signing key, its scope or permissions) is not the generation (ADR 0234, amending ADR 0117). The pending generation
+// committed revocation of mash's (own) kept at no earlier time; extra revocations are allowed, any other changed claim
+// (a limit, a signing key, its scope or permissions) is not the generation (ADR 0234, amending ADR 0117). The pending generation
 // is matched exactly: the server's JWT is the pushed one, whole. A server whose JWT is neither, or that holds none or
 // one that does not decode, is absent: its generation is not proved.
-func serverGenerations(recs *policyServerRecords, inForceGen uint64, inForceJWT string, pending *uint64, pendingJWT string) map[string]*uint64 {
+func serverGenerations(recs *policyServerRecords, inForceGen uint64, inForceJWT string, pending *uint64, pendingJWT string, own policyapply.OwnKeys) map[string]*uint64 {
 	out := map[string]*uint64{}
 	for _, sv := range recs.Servers {
 		if sv.JWT == "" {
@@ -563,7 +571,7 @@ func serverGenerations(recs *policyServerRecords, inForceGen uint64, inForceJWT 
 		case pending != nil && pendingJWT != "" && sv.JWT == pendingJWT:
 			g = *pending
 		default:
-			if ok, _ := policyapply.HoldsCommitted(sv.JWT, inForceJWT); !ok {
+			if ok, _ := policyapply.HoldsCommitted(sv.JWT, inForceJWT, own); !ok {
 				continue
 			}
 			g = inForceGen
@@ -846,16 +854,33 @@ func serverText(s policyShowServer, v policyShowJSON, shared bool) string {
 	return fmt.Sprintf("%s  generation %d", name, *s.Gen)
 }
 
-// wrapLine breaks a line longer than showWidth at a space, the rest indented under it.
+// wrapLine breaks a line longer than showWidth at a space, the rest indented under it. It never breaks inside the
+// leading indent. A word that does not fit is left whole, and the line breaks at the first space after it.
 func wrapLine(s string) string {
 	var out []string
 	for len(s) > showWidth {
-		i := strings.LastIndex(s[:showWidth], " ")
-		if i <= 0 {
+		indent := len(s) - len(strings.TrimLeft(s, " "))
+		i := -1
+		if indent < showWidth {
+			if j := strings.LastIndex(s[indent:showWidth], " "); j >= 0 {
+				i = indent + j
+			}
+		}
+		if i < 0 {
+			from := max(indent, showWidth)
+			if j := strings.Index(s[from:], " "); j >= 0 {
+				i = from + j
+			}
+		}
+		if i < 0 {
+			break
+		}
+		rest := strings.TrimLeft(s[i:], " ")
+		if rest == "" {
 			break
 		}
 		out = append(out, s[:i])
-		s = "    " + strings.TrimLeft(s[i:], " ")
+		s = "    " + rest
 	}
 	return strings.Join(append(out, s), "\n")
 }
