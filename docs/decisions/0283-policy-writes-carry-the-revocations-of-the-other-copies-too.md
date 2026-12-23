@@ -41,6 +41,14 @@ ADR 0264: the revocations of mash's own keys.
 * Bad, because a revocation another tenant removed comes back while a server still holds an older copy.
 * Bad, because a policy write needs every server to answer the lookup.
 
+### Cost
+
+A policy write reads every stored copy once more, over the full window. On the machine of the person running it,
+each write takes about 7 seconds longer (the 2 second read of what servers apply and the 5 second read of what they
+store). A create measured at 6.5 to 10.3 seconds (ADR 0247) becomes about 14 to 17. AT-003 of the policy contract
+records the time of a create and sets no limit. Running the two full reads at the same time would win some of it back
+and is left to a later change.
+
 ## Pros and Cons of the Options
 
 ### Carry
