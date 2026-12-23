@@ -276,6 +276,10 @@ func TestRunSaysWhenNoServerAppliedThePush(t *testing.T) {
 			w.cluster.reject = map[string]bool{s1: true, s2: true}
 			w.cluster.extraAck = "unlisted"
 		}, false},
+		{"an unlisted server refuses", func(w *world, s1, s2, _ string) {
+			w.cluster.reject = map[string]bool{s1: true, s2: true}
+			w.cluster.extraAck, w.cluster.extraCode = "unlisted", 500
+		}, false},
 		// The gate saw the old record on both; s2 applies the pushed one by the time of the proof.
 		{"one applies it late", func(w *world, s1, s2, _ string) {
 			w.cluster.reject = map[string]bool{s1: true, s2: true}
@@ -335,6 +339,81 @@ func TestRunSaysWhenNoServerAppliedThePush(t *testing.T) {
 		if c.want && st.Rejected != nil && (st.Rejected.KeptGeneration == nil || *st.Rejected.KeptGeneration != 1) {
 			t.Errorf("%s: kept generation = %v, want 1", c.name, st.Rejected.KeptGeneration)
 		}
+	}
+}
+
+// REQ-011: the generation is committed only when every server that took the push is proved, those there no more included.
+func TestRunProvesEveryServerThatTookThePush(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		setup     func(w *world, s1, s2 string)
+		notProved string // "" when the generation is applied
+	}{
+		{"none left", func(*world, string, string) {}, ""},
+		// The gate has passed (its server set is the first after the push) when another server, which holds the
+		// target, takes the place of s2.
+		{"one is replaced after the gate", func(w *world, _, s2 string) {
+			w.cluster.onServers = func(n int) {
+				if n == 2 {
+					w.cluster.replace(s2, "s3", w.cluster.pushes[0])
+				}
+			}
+		}, "s2"},
+		{"an unlisted one answered and is gone", func(w *world, _, _ string) { w.cluster.extraAck = "s3" }, "s3"},
+		{"an unlisted one refused and is gone", func(w *world, _, _ string) {
+			w.cluster.extraAck, w.cluster.extraCode = "s3", 500
+		}, "s3"},
+		{"an unlisted one is there and holds the target", func(w *world, _, _ string) {
+			w.cluster.extraAck = "s3"
+			w.cluster.onServers = func(n int) {
+				if n == 2 {
+					w.cluster.names = append(w.cluster.names, "s3")
+					w.cluster.set("s3", w.cluster.pushes[0])
+				}
+			}
+		}, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newWorld(t)
+			l := NewMemLedgerWith(w.rec1(), InForceDetail{JWT: w.j1})
+			c.setup(w, w.servers[0], w.servers[1])
+			st, err := Run(context.Background(), w.run(l, set2(), "bytes-2"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec, _ := l.InForce()
+			_, pending, _ := l.Pending()
+			if c.notProved == "" {
+				if st.State != StateApplied || rec.Generation != 2 || pending {
+					t.Fatalf("%+v, generation %d in force, pending %v", st, rec.Generation, pending)
+				}
+				return
+			}
+			if st.State != StatePartial || st.InForce || rec.Generation != 1 || !pending {
+				t.Fatalf("%+v, generation %d in force, pending %v", st, rec.Generation, pending)
+			}
+			if len(st.Failing) != 1 || !hasFailure(st, c.notProved, "", CheckProof) {
+				t.Errorf("failing = %+v, want the proof of %s", st.Failing, c.notProved)
+			}
+		})
+	}
+}
+
+// Fewer servers than the operator lists answer when the proof is made: the generation is not committed.
+func TestRunProofNeedsTheWholeServerSet(t *testing.T) {
+	w := newWorld(t)
+	l := NewMemLedgerWith(w.rec1(), InForceDetail{JWT: w.j1})
+	w.cluster.onServers = func(n int) {
+		if n == 2 {
+			w.cluster.names = w.cluster.names[:1]
+		}
+	}
+	st, err := Run(context.Background(), w.run(l, set2(), "bytes-2"))
+	if err != nil || st.State != StatePartial || !hasFailure(st, "", "", CheckProof) {
+		t.Fatalf("%v, %+v", err, st)
+	}
+	if rec, _ := l.InForce(); rec.Generation != 1 {
+		t.Fatalf("generation %d in force", rec.Generation)
 	}
 }
 
