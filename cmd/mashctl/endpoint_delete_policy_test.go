@@ -3,9 +3,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -19,6 +21,7 @@ import (
 	"github.com/bogworks/mash/internal/policyapply"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/store"
+	"github.com/bogworks/mash/internal/testenv"
 	"github.com/nats-io/jwt/v2"
 )
 
@@ -40,6 +43,8 @@ type fakeDeleteEngine struct {
 	lockErr    error                                 // returned by LockPolicy
 	lock       func(context.Context) (func(), error) // the lock LockPolicy takes, when set
 	onWrite    func()                                // called after a write that succeeds
+	writes     [][]string                            // the keys of each write of a delete
+	putBack    int                                   // the revocations each write puts back
 }
 
 func (f *fakeDeleteEngine) LockPolicy(ctx context.Context) (func(), error) {
@@ -58,8 +63,9 @@ func (f *fakeDeleteEngine) DeleteEndpoint(ctx context.Context, addr string, gen 
 	if f.pre != nil {
 		return engine.DeleteEndpointResult{}, f.pre
 	}
-	write := func(_ context.Context, user string, at time.Time) (engine.DeleteEndpointResult, error) {
-		f.users, f.ats = append(f.users, user), append(f.ats, at)
+	write := func(_ context.Context, users []string, at time.Time) (engine.DeleteEndpointResult, error) {
+		f.users, f.ats = append(f.users, users...), append(f.ats, at)
+		f.writes = append(f.writes, users)
 		if f.writeErr != nil {
 			return engine.DeleteEndpointResult{}, f.writeErr
 		}
@@ -67,7 +73,7 @@ func (f *fakeDeleteEngine) DeleteEndpoint(ctx context.Context, addr string, gen 
 			f.onWrite()
 		}
 		return engine.DeleteEndpointResult{Proved: 2, Servers: 2, Done: f.done, Generation: int(gen),
-			ByApplied: []string{"nats-2"}, ByStored: []string{"nats-10"}}, nil
+			ByApplied: []string{"nats-2"}, ByStored: []string{"nats-10"}, PutBack: f.putBack}, nil
 	}
 	return engine.DeleteEndpointResult{}, run(ctx, write)
 }
@@ -77,7 +83,7 @@ func (f *fakeDeleteEngine) CancelKeys(_ context.Context, addr string, gen uint64
 	if f.cancelErr != nil {
 		return engine.ReissueWritten{}, f.cancelErr
 	}
-	return engine.ReissueWritten{Proved: 2, Servers: 2, ByApplied: []string{"nats-1"}, ByStored: []string{"nats-3"}}, nil
+	return engine.ReissueWritten{Proved: 2, Servers: 2, ByApplied: []string{"nats-1"}, ByStored: []string{"nats-3"}, PutBack: f.putBack}, nil
 }
 
 func (f *fakeDeleteEngine) Close() { f.closed++ }
@@ -374,7 +380,7 @@ func TestPolicyDeleteRunWithoutAWrite(t *testing.T) {
 // A write that found the removal done pushed nothing: no write is claimed.
 func TestPolicyDeleteRunWithADoneWrite(t *testing.T) {
 	out, runErr, err := policyDeleteRun(context.Background(), &fakeDeleteEngine{done: true}, ad("gone"), 3, "", "mashctl endpoint delete o.g.gone",
-		func(push retirePush) error { return push(context.Background(), "UUSER", time.Now()) })
+		func(push retirePush) error { return push(context.Background(), []string{"UUSER"}, time.Now()) })
 	if err != nil || runErr != nil {
 		t.Fatalf("err %v, runErr %v", err, runErr)
 	}
@@ -386,7 +392,7 @@ func TestPolicyDeleteRunWithADoneWrite(t *testing.T) {
 // A record that is not as mash left it stops the delete with the differences and the way to look.
 func TestPolicyDeleteRecordError(t *testing.T) {
 	differs := []string{"acme.dev.a: its scoped key is missing"}
-	rerr := policyDeleteError(ad("ref"), &engine.CreateRecordError{Differs: differs}, "", "mashctl endpoint delete o.g.ref")
+	rerr := policyDeleteError(ad("ref"), &engine.CreateRecordError{Differs: differs}, 0, "", "mashctl endpoint delete o.g.ref")
 	rawErr(t)
 	var out, errb strings.Builder
 	if code := epReport(&out, &errb, rerr, false); code != 1 {
@@ -404,7 +410,7 @@ func TestPolicyDeleteHintsCarryYes(t *testing.T) {
 	again := "mashctl endpoint delete o.g.ref"
 	for _, err := range []error{&engine.CreateMovedError{Expected: 3, Now: 4}, os.ErrDeadlineExceeded} {
 		var b strings.Builder
-		rerr := policyDeleteError(ad("ref"), err, "", again)
+		rerr := policyDeleteError(ad("ref"), err, 0, "", again)
 		rawErr(t)
 		epReport(&b, &b, rerr, false)
 		if !strings.Contains(b.String(), "hint: "+again+" --yes") {
@@ -518,7 +524,7 @@ func TestDeleteAgainCancelErrors(t *testing.T) {
 }
 
 // Generation 2 is pending under the lock, as after an apply that stops halfway between the confirmation and the lock (the
-// first read reports generation 1): the earlier key is not cancelled.
+// first read reports generation 1): neither key is revoked.
 func TestDeleteUnderPolicyReadsAgainBeforeCancellingAKey(t *testing.T) {
 	rawErr(t)
 	s := newShowEnv(t, true)
@@ -531,58 +537,192 @@ func TestDeleteUnderPolicyReadsAgainBeforeCancellingAKey(t *testing.T) {
 		return map[string]time.Time{"UEARLIER": time.Now()}, nil, nil
 	}
 	fake, calls := fakeDelete(t, s, true)
-	fake.cancelErr = &engine.CreatePendingError{Generation: 2} // the engine's read under the lock
+	fake.pre = &engine.CreatePendingError{Generation: 2} // the engine's read under the lock
 	fakeRevocations(t, onOneServerOnly)
 	out, se, code := s.run("endpoint", "delete", "o.g.a", "--yes")
 	want := "not applied: o.g.a: generation 2 is pending, not on every server;\n  nothing was changed\nhint: mashctl policy apply --finish\n"
 	if code != 1 || out != "" || !strings.HasSuffix(se, want) {
 		t.Fatalf("exit %d, stdout %q, stderr:\n%q\nwant:\n%q", code, out, se, want)
 	}
-	if len(fake.calls) != 0 || len(*calls) != 0 {
-		t.Errorf("something was called: engine %v, revoke %v", fake.calls, *calls)
+	if len(fake.writes) != 0 || len(fake.cancels) != 0 || len(*calls) != 0 {
+		t.Errorf("something was written: writes %v, cancels %v, revoke %v", fake.writes, fake.cancels, *calls)
 	}
 	if _, ok := s.record(ad("a")); !ok {
 		t.Error("the record was removed")
 	}
 }
 
-// After this run cancelled an earlier key again, the rejected delete says so.
-func TestDeleteRejectedAfterAnEarlierKeyWasCancelled(t *testing.T) {
-	rawErr(t)
-	s := newShowEnv(t, true)
+// deleteWithAnEarlierKey is an endpoint under the policy with a key it had before, which a server accepts again.
+func deleteWithAnEarlierKey(t *testing.T) (s *showEnv, fake *fakeDeleteEngine, current, earlier string) {
+	t.Helper()
+	s = newShowEnv(t, true)
 	s.state(3, 0, policyapply.StateApplied)
-	_, oldPub := createUnderPolicy(t, s, "ek")
-	a := ad("ek")
-	// The endpoint's current key and one it had before, which a server accepts again.
-	earlier, _, _ := epKey(t, t.TempDir(), "earlier")
+	_, current = createUnderPolicy(t, s, "ek")
+	earlier, _, _ = epKey(t, t.TempDir(), "earlier")
 	list := retireEarlierKeys
 	retireEarlierKeys = func(context.Context, *admin.Admin, sap.Address, *store.Retired) (map[string]time.Time, []error, error) {
-		return map[string]time.Time{oldPub: {}, earlier: {}}, nil, nil
+		return map[string]time.Time{current: {}, earlier: {}}, nil, nil
 	}
 	t.Cleanup(func() { retireEarlierKeys = list })
 	fakeRevocations(t, lostOnly(earlier))
+	fake, calls := fakeDelete(t, s, true)
+	t.Cleanup(func() {
+		if len(*calls) != 0 || len(fake.cancels) != 0 {
+			t.Errorf("a write besides the delete's: ordinary %+v, cancellations %v", *calls, fake.cancels)
+		}
+	})
+	return s, fake, current, earlier
+}
+
+// The earlier keys go into the delete's one push, and the issue record marks them revoked after it (#3029).
+func TestDeleteUnderPolicyRevokesEarlierKeysInItsOnePush(t *testing.T) {
+	s, fake, current, earlier := deleteWithAnEarlierKey(t)
+	a := ad("ek")
+	if err := s.adminOf().RecordIssuedChecked(context.Background(), store.Issued{PublicKey: earlier, Address: a.Flat(), Owner: testenv.Owner,
+		Kind: store.IssuedEndpoint, Tags: []string{}, Purpose: store.PurposeIssue}); err != nil {
+		t.Fatal(err)
+	}
+	out, se, code := s.run("endpoint", "delete", a.String(), "--yes")
+	if code != 0 || !strings.Contains(out, "Cancelled an earlier key of "+a.String()+" again") || strings.Contains(out, "Put back") {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, se)
+	}
+	if len(fake.writes) != 1 || !slices.Equal(fake.writes[0], []string{current, earlier}) {
+		t.Errorf("writes %v, want one of %s and %s", fake.writes, current, earlier)
+	}
+	recs, _, err := s.adminOf().Issued(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	marked := false
+	for _, r := range recs {
+		marked = marked || r.PublicKey == earlier && r.RevokedAt != ""
+	}
+	if !marked {
+		t.Errorf("the earlier key is not marked revoked: %+v", recs)
+	}
+}
+
+// An earlier key that the issue record gives to another endpoint after the delete listed it is left out of the push.
+func TestDeleteUnderPolicyLeavesAKeyGivenAwayAlone(t *testing.T) {
+	s, fake, current, _ := deleteWithAnEarlierKey(t)
+	list, reads := retireEarlierKeys, 0
+	retireEarlierKeys = func(ctx context.Context, a *admin.Admin, addr sap.Address, m *store.Retired) (map[string]time.Time, []error, error) {
+		if reads++; reads > 1 { // under the name's lock
+			return map[string]time.Time{current: {}}, nil, nil
+		}
+		return list(ctx, a, addr, m)
+	}
+	out, se, code := s.run("endpoint", "delete", ad("ek").String(), "--yes")
+	if code != 0 || strings.Contains(out, "again") || reads != 2 || len(fake.writes) != 1 || !slices.Equal(fake.writes[0], []string{current}) {
+		t.Fatalf("exit %d, %d reads, writes %v, want one of %s; stdout %q, stderr %q", code, reads, fake.writes, current, out, se)
+	}
+}
+
+// The count of cancelled keys and of revocations put back are in the text and the JSON.
+func TestDeleteUnderPolicySaysWhatItPutBack(t *testing.T) {
+	for n, line := range map[int]string{1: "Put back 1 lost revocation of another key.", 2: "Put back 2 lost revocations of other keys."} {
+		for _, asJSON := range []bool{false, true} {
+			s, fake, _, _ := deleteWithAnEarlierKey(t)
+			fake.putBack = n
+			args := []string{"endpoint", "delete", ad("ek").String(), "--yes"}
+			if asJSON {
+				args = append(args, "--json")
+			}
+			out, se, code := s.run(args...)
+			want := []string{line + "\n"}
+			if asJSON {
+				want = []string{`"cancelled_again":1`, fmt.Sprintf(`"revocations_put_back":%d`, n)}
+			}
+			for _, w := range want {
+				if code != 0 || !strings.Contains(out, w) {
+					t.Errorf("exit %d, no %q in %q (stderr %q)", code, w, out, se)
+				}
+			}
+		}
+	}
+}
+
+// A refused or partial push speaks for every key it carried.
+func TestDeleteUnderPolicyFailureWithAnEarlierKey(t *testing.T) {
+	rawErr(t)
+	a := ad("ek")
+	for _, tc := range []struct {
+		name string
+		err  *policyapply.PartialWriteError
+		want []string
+	}{
+		{"rejected", &policyapply.PartialWriteError{KeptPrevious: true, NotTook: map[string]string{"n1": "applies another record"}},
+			[]string{a.String() + ": not deleted\n  " + recordKept + "\n"}},
+		{"partial", &policyapply.PartialWriteError{Took: []string{"n1"}, NotTook: map[string]string{"n2": "no answer"}},
+			[]string{"its key and an earlier one still work on 1 of 2 servers"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, fake, _, _ := deleteWithAnEarlierKey(t)
+			fake.writeErr = tc.err
+			_, se, code := s.run("endpoint", "delete", a.String(), "--yes")
+			text := se
+			if tc.name == "partial" {
+				text = strings.Join(strings.Fields(se), " ")
+			}
+			for _, w := range tc.want {
+				if code != 1 || !strings.Contains(text, w) || strings.Contains(se, "earlier key was cancelled") {
+					t.Errorf("exit %d, want %q in:\n%s", code, w, se)
+				}
+			}
+			// In JSON the lines are parts of the one error string, which holds no newline.
+			so, _, code := s.run("endpoint", "delete", a.String(), "--yes", "--json")
+			var got struct{ Error string }
+			if err := json.Unmarshal([]byte(so), &got); err != nil || code != 1 || got.Error == "" || strings.Contains(got.Error, "\n") {
+				t.Errorf("exit %d, %v, a newline or nothing in %q", code, err, got.Error)
+			}
+			for _, l := range strings.Split(se, "\n") {
+				if len(l) > 80 && !strings.HasSuffix(l, "operator.nk") { // a path is not broken
+					t.Errorf("%d columns: %q", len(l), l)
+				}
+			}
+		})
+	}
+}
+
+// A partial write of a long address is folded as text, and one line in JSON.
+func TestPartialWriteHeadlineIsOneLineInJSON(t *testing.T) {
+	addr := ad("a-rather-long-instance-name-for-an-endpoint")
+	pe := &policyapply.PartialWriteError{Took: []string{"n1"}, NotTook: map[string]string{"n2": "no answer"}}
+	for name, err := range map[string]error{
+		"delete":  policyDeleteError(addr, pe, 1, "operator.nk", "again"),
+		"reissue": policyReissueError(addr, pe, 0, 1, "operator.nk", "again"),
+	} {
+		var out, errb bytes.Buffer
+		epReport(&out, &errb, err, true)
+		var got struct{ Error string }
+		if e := json.Unmarshal(out.Bytes(), &got); e != nil || got.Error == "" || strings.Contains(got.Error, "\n") {
+			t.Errorf("%s: %v, a newline or nothing in %q", name, e, got.Error)
+		}
+		epReport(&out, &errb, err, false)
+		for _, l := range strings.Split(errb.String(), "\n") {
+			if len(l) > 80 {
+				t.Errorf("%s: %d columns: %q", name, len(l), l)
+			}
+		}
+	}
+}
+
+// The cancellation for a deleted endpoint says what it put back.
+func TestDeleteAgainUnderPolicySaysWhatItPutBack(t *testing.T) {
+	s := deletedWithALostKey(t)
+	s.state(1, 0, policyapply.StateApplied)
 	fake, _ := fakeDelete(t, s, true)
-	fake.writeErr = &policyapply.PartialWriteError{KeptPrevious: true, NotTook: map[string]string{"n1": "applies another record"}}
-	_, se, code := s.run("endpoint", "delete", a.String(), "--yes")
-	want := a.String() + ": not deleted\n  only an earlier key was cancelled\n  " + recordKept + "\n"
-	if code != 1 || !strings.Contains(se, want) || strings.Contains(se, "nothing was changed") {
-		t.Errorf("exit %d, want %q in:\n%s", code, want, se)
-	}
-	// In JSON the two lines are two parts of the one error string, which holds no newline.
-	so, _, code := s.run("endpoint", "delete", a.String(), "--yes", "--json")
-	var got struct{ Error string }
-	if err := json.Unmarshal([]byte(so), &got); err != nil {
-		t.Fatalf("%v in %q", err, so)
-	}
-	want = a.String() + ": not deleted; only an earlier key was cancelled; " + recordKept + "; "
-	if code != 1 || !strings.Contains(got.Error, want) || strings.Contains(got.Error, "\n") {
-		t.Errorf("exit %d, want %q in: %q", code, want, got.Error)
+	fakeRevocations(t, onOneServerOnly) // fakeDelete's revoke sets another
+	fake.putBack = 2
+	so, se, code := s.run("endpoint", "delete", "o.g.a")
+	if code != 0 || !strings.Contains(so, "Put back 2 lost revocations of other keys.\n") {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, so, se)
 	}
 }
 
 // An endpoint in force whose scoped key is lost: the stop names the file to restore and the command to run again.
 func TestPolicyDeleteErrorNamesTheKeyStore(t *testing.T) {
-	rerr := policyDeleteError(ad("ref"), &engine.CreateKeyError{Sender: "o.g.ref", Missing: true}, "operator.nk", "mashctl endpoint delete o.g.ref")
+	rerr := policyDeleteError(ad("ref"), &engine.CreateKeyError{Sender: "o.g.ref", Missing: true}, 0, "operator.nk", "mashctl endpoint delete o.g.ref")
 	rawErr(t)
 	var out, errb strings.Builder
 	if code := epReport(&out, &errb, rerr, false); code != 1 {

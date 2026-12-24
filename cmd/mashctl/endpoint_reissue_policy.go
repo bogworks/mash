@@ -78,8 +78,12 @@ func policyReissueRun(ctx context.Context, cfg config.Config, env func(string) s
 			if err != nil {
 				return err
 			}
+			putBack := w.PutBack
+			if out != nil { // a second write of this run
+				putBack += out.putBack
+			}
 			out = &policyReissued{proved: w.Proved, servers: w.Servers, wrote: !w.Done,
-				proof: revokeProof{Applied: w.ByApplied, Stored: w.ByStored}}
+				proof: revokeProof{Applied: w.ByApplied, Stored: w.ByStored}, putBack: putBack}
 			return nil
 		})
 		return runErr
@@ -93,7 +97,7 @@ func policyReissueRun(ctx context.Context, cfg config.Config, env func(string) s
 	if derr == nil { // the engine did not call the rotation: nothing was reissued
 		return nil, nil, cliframe.Failf("%s: the account write did not finish; nothing was changed", name)
 	}
-	return nil, nil, policyReissueError(addr, derr, 0, operatorKeyFile(cfg, env), again)
+	return nil, nil, policyReissueError(addr, derr, 0, 0, operatorKeyFile(cfg, env), again)
 }
 
 // policyReissueNothingPushed is true for a write failure that pushed nothing to any server, so a rotation marker or a
@@ -111,8 +115,9 @@ func policyReissueNothingPushed(err error) bool {
 
 // policyReissueError words a failed account write of a reissue as 3b words the others: a stop that changed nothing
 // prints as "not applied:", a write that reached only some servers as an error that names them and says the old key
-// still works there. earlier is the number of earlier keys the write was for, 0 when it was for the old key of a rotation.
-func policyReissueError(addr sap.Address, err error, earlier int, keyFile, again string) error {
+// still works there. earlier is the number of earlier keys the write was for, 0 when it was for the old key of a rotation;
+// also is then the number of earlier keys it was to cancel with that one.
+func policyReissueError(addr sap.Address, err error, earlier, also int, keyFile, again string) error {
 	name := addr.String()
 	what, works, kept := "old key", "it still works", "not reissued; the endpoint keeps the key it had"
 	if earlier > 0 {
@@ -155,6 +160,10 @@ func policyReissueError(addr sap.Address, err error, earlier int, keyFile, again
 		slices.Sort(missed)
 		// The headline is one line of at most 80 columns whatever the URLs are; the servers are in the rows.
 		lines := []string{fmt.Sprintf("error: %s: %s revoked on %d of %d servers; %s on the others", name, what, len(pe.Took), len(pe.Took)+len(pe.NotTook), works)}
+		if also > 0 {
+			lines[0] = fmt.Sprintf("error: %s: old key and %s still work on %d of %d servers",
+				name, plural(also, "an earlier one", "earlier ones"), len(pe.NotTook), len(pe.Took)+len(pe.NotTook))
+		}
 		for _, n := range pe.Took {
 			lines = append(lines, "  "+row(n)+"  revoked")
 		}

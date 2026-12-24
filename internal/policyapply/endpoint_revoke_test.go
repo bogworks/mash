@@ -31,7 +31,7 @@ func (f *fakeUserRevoker) LostRevocation(context.Context, string) (string, error
 	return f.lost.next(), nil
 }
 func (f *fakeUserRevoker) Changes(context.Context) ([]string, error) { return f.changes, nil }
-func (f *fakeUserRevoker) RevokeUsers(_ context.Context, sender string, users []string, at time.Time, _ bool) (string, bool, error) {
+func (f *fakeUserRevoker) RevokeUsers(_ context.Context, sender string, users []string, at time.Time, _ bool, _ OwedRevocations) (string, bool, error) {
 	f.gotSender, f.gotUser, f.gotAt = sender, strings.Join(users, ","), at
 	return f.tok, f.done, f.err
 }

@@ -155,8 +155,9 @@ type EndpointRemover interface {
 	BaseReader
 	// RemoveEndpoint returns the signed account record: the agreed one without the user's scoped key (the endpoint
 	// sender's), everything else unchanged. done is true, with tok the agreed record's token, when the agreed record
-	// already lacks that key: nothing is signed.
-	RemoveEndpoint(ctx context.Context, sender, user string, at time.Time, committed []string, gone bool, kept []string) (tok string, done bool, err error)
+	// already lacks that key and no server's record lacks a revocation owed: nothing is signed. The record signed
+	// also has every revocation of owed.
+	RemoveEndpoint(ctx context.Context, sender, user string, at time.Time, committed []string, gone bool, kept []string, owed OwedRevocations) (tok string, done bool, err error)
 }
 
 // DeleteEndpointInput is what DeleteEndpoint needs: the fields of WriteEndpointInput, with the endpoint named by its
@@ -185,6 +186,8 @@ type DeleteEndpointInput struct {
 	CheckBase     func(base string) error
 	BeforePush    func(tok string) error
 	BeforeCompare func(ctx context.Context) error
+	// Owed is the revocations the write puts back (ReadOwedRevocations).
+	Owed OwedRevocations
 }
 
 // DeleteEndpoint writes the account record of an endpoint delete exactly as WriteEndpoint writes that of a create:
@@ -195,7 +198,7 @@ func DeleteEndpoint(ctx context.Context, in DeleteEndpointInput) (EndpointWritte
 }
 
 func deleteEndpointOnce(ctx context.Context, in DeleteEndpointInput) (EndpointWritten, error) {
-	tok, done, err := in.Issuer.RemoveEndpoint(ctx, in.Sender, in.User, in.At, in.Committed, in.Gone, in.Kept)
+	tok, done, err := in.Issuer.RemoveEndpoint(ctx, in.Sender, in.User, in.At, in.Committed, in.Gone, in.Kept, in.Owed)
 	// Checked as in WriteEndpoint, also when RemoveEndpoint refused the record it read.
 	if base := in.Issuer.SignedFrom(); in.CheckBase != nil && (err == nil || base != "") {
 		if cerr := in.CheckBase(base); cerr != nil {
@@ -217,9 +220,10 @@ type UserRevoker interface {
 	BaseReader
 	// RevokeUsers returns the signed account record that revokes the user keys users of the endpoint sender, everything
 	// else unchanged. done is true, with tok the agreed record's token, when the agreed record already revokes them all
-	// at or after at: nothing is signed. An older revocation (a migrated key carries one) is raised to at and pushed.
+	// at or after at and no server's record lacks a revocation owed: nothing is signed. An older revocation (a
+	// migrated key carries one) is raised to at and pushed. The record signed also has every revocation of owed.
 	// The endpoint must have its scoped key in the account, except with keysOnly.
-	RevokeUsers(ctx context.Context, sender string, users []string, at time.Time, keysOnly bool) (tok string, done bool, err error)
+	RevokeUsers(ctx context.Context, sender string, users []string, at time.Time, keysOnly bool, owed OwedRevocations) (tok string, done bool, err error)
 }
 
 // RevokeUsersInput is what RevokeEndpointUsers needs: the fields of DeleteEndpointInput, with a UserRevoker.
@@ -243,6 +247,8 @@ type RevokeUsersInput struct {
 	CheckBase     func(base string) error
 	BeforePush    func(tok string) error
 	BeforeCompare func(ctx context.Context) error
+	// Owed is the revocations the write puts back (ReadOwedRevocations).
+	Owed OwedRevocations
 }
 
 // RevokeEndpointUsers writes the account record that revokes user keys of an endpoint exactly as DeleteEndpoint writes
@@ -254,7 +260,7 @@ func RevokeEndpointUsers(ctx context.Context, in RevokeUsersInput) (EndpointWrit
 }
 
 func revokeEndpointUsersOnce(ctx context.Context, in RevokeUsersInput) (EndpointWritten, error) {
-	tok, done, err := in.Issuer.RevokeUsers(ctx, in.Sender, in.Users, in.At, in.KeysOnly)
+	tok, done, err := in.Issuer.RevokeUsers(ctx, in.Sender, in.Users, in.At, in.KeysOnly, in.Owed)
 	// Checked as in WriteEndpoint, also when RevokeUsers refused the record it read.
 	if base := in.Issuer.SignedFrom(); in.CheckBase != nil && (err == nil || base != "") {
 		if cerr := in.CheckBase(base); cerr != nil {

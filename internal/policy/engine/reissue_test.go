@@ -29,8 +29,11 @@ type fakeUserRevoker struct {
 	tok      string
 	from     string // the record a new one is built from
 	done     bool
-	lose     string        // the key the first read before a push says it would lose
-	signer   nkeys.KeyPair // when set, a write gets from with its users revoked, not tok
+	lose     string // the key the first read before a push says it would lose
+	// signer, when set, makes each write build its record from from, not answer tok: the users revoked at the time given
+	// and what is owed put back. made is the record it built.
+	signer nkeys.KeyPair
+	made   string
 }
 
 func (f *fakeUserRevoker) SignedFrom() string {
@@ -46,7 +49,8 @@ func (f *fakeUserRevoker) ReadBeforePush(context.Context, string) (string, strin
 	return f.SignedFrom(), lose, nil
 }
 func (f *fakeUserRevoker) LostRevocation(context.Context, string) (string, error) { return "", nil }
-func (f *fakeUserRevoker) RevokeUsers(_ context.Context, sender string, users []string, at time.Time, keysOnly bool) (string, bool, error) {
+func (f *fakeUserRevoker) RevokeUsers(_ context.Context, sender string, users []string, at time.Time, keysOnly bool,
+	owed policyapply.OwedRevocations) (string, bool, error) {
 	f.calls++
 	f.senders = append(f.senders, sender)
 	f.users = append(f.users, users...)
@@ -59,8 +63,9 @@ func (f *fakeUserRevoker) RevokeUsers(_ context.Context, sender string, users []
 		for _, u := range users {
 			ac.RevokeAt(u, at)
 		}
-		tok, err := ac.Encode(f.signer)
-		return tok, false, err
+		owed.AddTo(ac)
+		f.made, err = ac.Encode(f.signer)
+		return f.made, false, err
 	}
 	return f.tok, f.done, nil
 }
@@ -310,7 +315,7 @@ func TestReissueEndpointErrorsBeforeAndAfterThePush(t *testing.T) {
 
 type refusingRevoker struct{ fakeUserRevoker }
 
-func (*refusingRevoker) RevokeUsers(context.Context, string, []string, time.Time, bool) (string, bool, error) {
+func (*refusingRevoker) RevokeUsers(context.Context, string, []string, time.Time, bool, policyapply.OwedRevocations) (string, bool, error) {
 	return "", false, errors.New("the servers hold different records")
 }
 
@@ -366,28 +371,20 @@ func TestReissueEndpointRunError(t *testing.T) {
 }
 
 // A reissue makes the record it writes the new baseline, so it refuses, as a create and a delete do, a record that lost
-// an endpoint's scoped key or a revocation mash made, on a rerun too.
+// an endpoint's scoped key, on a rerun too.
 func TestReissueEndpointRefusesARecordThatLostWhatMashPutThere(t *testing.T) {
 	const target = "acme.dev.c"
-	lostRevocation := func(t *testing.T, w *reissueWorld) {
-		u, _ := nkeys.CreateUser()
-		up, _ := u.PublicKey()
-		w.issued.recs = []store.Issued{{PublicKey: up, RevokedAt: "2026-01-01T00:00:00Z"}}
-	}
 	for _, tc := range []struct {
 		name string
 		held []string // the endpoints whose scoped keys the servers' record has
 		done bool     // a rerun: that record already revokes the old key
-		lose func(t *testing.T, w *reissueWorld)
-		want string // "" when the reissue goes on
+		want string   // "" when the reissue goes on
 	}{
-		{"nothing lost", threeEndpoints, false, nil, ""},
-		{"nothing lost, on a rerun", threeEndpoints, true, nil, ""},
-		{"another endpoint's key", []string{"acme.dev.a", target}, false, nil, "acme.ops.b: its scoped key is missing"},
-		{"another endpoint's key, on a rerun", []string{"acme.dev.a", target}, true, nil, "acme.ops.b: its scoped key is missing"},
-		{"the target's key", []string{"acme.dev.a", "acme.ops.b"}, false, nil, "acme.dev.c: its scoped key is missing"},
-		{"a revocation", threeEndpoints, false, lostRevocation, "the revocation is gone or dated earlier"},
-		{"a revocation, on a rerun", threeEndpoints, true, lostRevocation, "the revocation is gone or dated earlier"},
+		{"nothing lost", threeEndpoints, false, ""},
+		{"nothing lost, on a rerun", threeEndpoints, true, ""},
+		{"another endpoint's key", []string{"acme.dev.a", target}, false, "acme.ops.b: its scoped key is missing"},
+		{"another endpoint's key, on a rerun", []string{"acme.dev.a", target}, true, "acme.ops.b: its scoped key is missing"},
+		{"the target's key", []string{"acme.dev.a", "acme.ops.b"}, false, "acme.dev.c: its scoped key is missing"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := newReissueWorld(t, threeEndpoints, "s1", "s2")
@@ -399,9 +396,6 @@ func TestReissueEndpointRefusesARecordThatLostWhatMashPutThere(t *testing.T) {
 			w.rev.from, w.rev.done = have, tc.done
 			if tc.done {
 				w.rev.tok = have
-			}
-			if tc.lose != nil {
-				tc.lose(t, w)
 			}
 			records := 0
 			_, err := reissueEndpoint(context.Background(), w.rd, target, w.rec.Generation, reissueCounting("UUSER", &records))
@@ -486,8 +480,8 @@ func TestReissueRecordsAgainWhenTheWriteIsTriedAgain(t *testing.T) {
 	}
 }
 
-// The write revokes earlier keys whose revocation the servers lost, so their loss does not refuse it. Any other lost
-// revocation still does, and so does one of them that mash dated after this write (#2880).
+// The write revokes earlier keys whose revocation the servers lost, and puts back any other lost one at its date: none
+// refuses it, and none is dated earlier than the record in force dates it (#2880, #3029).
 func TestReissueWriteAcceptsTheLossItRepairs(t *testing.T) {
 	const target = "acme.dev.c"
 	key := func() string { u, _ := nkeys.CreateUser(); p, _ := u.PublicKey(); return p }
@@ -507,15 +501,16 @@ func TestReissueWriteAcceptsTheLossItRepairs(t *testing.T) {
 		by    string // when the issue record says it was revoked
 		users []string
 		at    time.Time
-		want  bool
+		want  int64 // the date of the lost key's revocation in the record written
+		back  int   // the revocations put back
 	}{
-		{"the lost key", mine, marked, []string{current, mine}, time.Unix(200, 0), true},
-		{"another lost key", mine, marked, []string{current, other}, time.Unix(200, 0), false},
-		{"dated after the write", mine, marked, []string{current, mine}, time.Unix(50, 0), false},
-		{"the lost post-quantum key", long, marked, []string{current, long}, time.Unix(200, 0), true},
-		{"another lost post-quantum key", long, marked, []string{current, other}, time.Unix(200, 0), false},
-		{"post-quantum, dated after the write", long, marked, []string{current, long}, time.Unix(50, 0), false},
-		{"dated after the write, not marked in the issue record", long, "", []string{current, long}, time.Unix(50, 0), false},
+		{"the lost key", mine, marked, []string{current, mine}, time.Unix(200, 0), 200, 0},
+		{"another lost key", mine, marked, []string{current, other}, time.Unix(200, 0), 100, 1},
+		{"dated after the write", mine, marked, []string{current, mine}, time.Unix(50, 0), 100, 0},
+		{"the lost post-quantum key", long, marked, []string{current, long}, time.Unix(200, 0), 200, 0},
+		{"another lost post-quantum key", long, marked, []string{current, other}, time.Unix(200, 0), 100, 1},
+		{"post-quantum, dated after the write", long, marked, []string{current, long}, time.Unix(50, 0), 100, 0},
+		{"dated after the write, not marked in the issue record", long, "", []string{current, long}, time.Unix(50, 0), 100, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := newReissueWorld(t, threeEndpoints, "s1", "s2")
@@ -535,35 +530,39 @@ func TestReissueWriteAcceptsTheLossItRepairs(t *testing.T) {
 			w.cl = newFakeCluster(have, "s1", "s2")
 			w.rd.Cluster = w.cl
 			w.rev.from, w.rev.signer = have, w.op
-			_, err = reissueEndpoint(context.Background(), w.rd, target, w.rec.Generation,
-				func(ctx context.Context, _ func(context.Context) (nkeys.KeyPair, error), write ReissueWriteFunc) error {
-					_, err := write(ctx, tc.users, tc.at, func(context.Context) error { return nil })
+			var wrote ReissueWritten
+			res, err := reissueEndpoint(context.Background(), w.rd, target, w.rec.Generation,
+				func(ctx context.Context, _ func(context.Context) (nkeys.KeyPair, error), write ReissueWriteFunc) (err error) {
+					wrote, err = write(ctx, tc.users, tc.at, func(context.Context) error { return nil })
 					return err
 				})
-			var re *CreateRecordError
-			if tc.want {
-				if err != nil || w.cl.pushes != 1 || w.ledger.replaced != 1 {
-					t.Fatalf("err %v, pushes %d, replacements %d", err, w.cl.pushes, w.ledger.replaced)
-				}
-				inForce, err := w.ledger.InForceJWT()
+			if err != nil || w.cl.pushes != 1 || w.ledger.replaced != 1 {
+				t.Fatalf("err %v, pushes %d, replacements %d", err, w.cl.pushes, w.ledger.replaced)
+			}
+			if res.PutBack != tc.back || wrote.PutBack != tc.back {
+				t.Errorf("put back %d and %d, want %d", res.PutBack, wrote.PutBack, tc.back)
+			}
+			inForce, err := w.ledger.InForceJWT()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for where, tok := range map[string]string{"the servers": w.cl.applied["s1"], "the ledger": inForce} {
+				got, err := jwt.DecodeAccountClaims(tok)
 				if err != nil {
 					t.Fatal(err)
 				}
-				for where, tok := range map[string]string{"the servers": w.cl.applied["s1"], "the ledger": inForce} {
-					got, err := jwt.DecodeAccountClaims(tok)
-					if err != nil {
-						t.Fatal(err)
+				for _, u := range tc.users {
+					want := tc.at.Unix()
+					if u == tc.lost {
+						want = tc.want
 					}
-					for _, u := range tc.users {
-						if at := got.Revocations[apply.RevocationKey(u)]; at != tc.at.Unix() {
-							t.Errorf("%s revoke %.8s at %d, want %d", where, u, at, tc.at.Unix())
-						}
+					if at := got.Revocations[apply.RevocationKey(u)]; at != want {
+						t.Errorf("%s revoke %.8s at %d, want %d", where, u, at, want)
 					}
 				}
-				return
-			}
-			if !errors.As(err, &re) || w.cl.pushes != 0 || w.ledger.replaced != 0 {
-				t.Fatalf("err %v, pushes %d, replacements %d", err, w.cl.pushes, w.ledger.replaced)
+				if at := got.Revocations[apply.RevocationKey(tc.lost)]; at != tc.want {
+					t.Errorf("%s revoke the lost key at %d, want %d", where, at, tc.want)
+				}
 			}
 		})
 	}
@@ -649,8 +648,9 @@ func TestCancelKeys(t *testing.T) {
 	})
 }
 
-// A damaged entry of the issue record does not stop the cancellation of another key (ADR 0269), but a committed
-// revocation of the damaged entry's key that the servers lost still does. A reissue stops on any damaged entry.
+// A damaged entry of the issue record does not stop the cancellation of another key (ADR 0269), and a committed
+// revocation of the damaged entry's key that the servers lost is put back like any other. A reissue stops on any damaged
+// entry.
 func TestCancelKeysWithADamagedIssueRecord(t *testing.T) {
 	ctx := context.Background()
 	key := func() string { u, _ := nkeys.CreateUser(); p, _ := u.PublicKey(); return p }
@@ -662,7 +662,7 @@ func TestCancelKeysWithADamagedIssueRecord(t *testing.T) {
 		want    bool
 	}{
 		{name: "another key's entry", want: true},
-		{name: "its revocation is lost", badLost: true},
+		{name: "its revocation is lost", badLost: true, want: true},
 		{name: "a reissue", reissue: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -694,7 +694,7 @@ func TestCancelKeysWithADamagedIssueRecord(t *testing.T) {
 			w.rd.Ledger = w.ledger
 			w.cl = newFakeCluster(have, "s1", "s2")
 			w.rd.Cluster = w.cl
-			w.rev.from = have
+			w.rev.from, w.rev.signer = have, w.op
 			w.issued.recs = []store.Issued{{PublicKey: lost, RevokedAt: "2026-01-01T00:00:00Z"}}
 			w.issued.damaged = []error{&admin.DamagedEntryError{Key: bad, Reason: "unreadable entry"}}
 			at := time.Unix(200, 0)
@@ -711,6 +711,13 @@ func TestCancelKeysWithADamagedIssueRecord(t *testing.T) {
 			if tc.want {
 				if err != nil || w.cl.pushes != 1 || w.ledger.replaced != 1 {
 					t.Fatalf("err %v, pushes %d, replacements %d", err, w.cl.pushes, w.ledger.replaced)
+				}
+				got, err := jwt.DecodeAccountClaims(w.cl.applied["s1"])
+				if err != nil {
+					t.Fatal(err)
+				}
+				if at := got.Revocations[bad]; at != 100 {
+					t.Errorf("the damaged entry's key is revoked at %d, want 100", at)
 				}
 				return
 			}
@@ -733,20 +740,11 @@ func TestChangeAfterACancellationTheLedgerMissed(t *testing.T) {
 	committed := w.keyedToken(t, threeEndpoints...)
 	w.commit(committed)
 	w.rd.Ledger = w.ledger
-	ac, err := jwt.DecodeAccountClaims(committed)
-	if err != nil {
-		t.Fatal(err)
-	}
 	u, _ := nkeys.CreateUser()
 	lost, _ := u.PublicKey()
-	ac.RevokeAt(lost, time.Unix(100, 0))
-	have, err := ac.Encode(w.op)
-	if err != nil {
-		t.Fatal(err)
-	}
 	w.cl = newFakeCluster(committed, "s1", "s2")
 	w.rd.Cluster = w.cl
-	w.rev.from, w.rev.tok = committed, have
+	w.rev.from, w.rev.signer = committed, w.op
 	w.ledger.replaceErr = errors.New("no answer")
 	unlock, err := w.ledger.Lock(ctx)
 	if err != nil {
@@ -758,22 +756,26 @@ func TestChangeAfterACancellationTheLedgerMissed(t *testing.T) {
 	if !errors.As(err, &le) || w.cl.pushes != 1 {
 		t.Fatalf("err %v, pushes %d", err, w.cl.pushes)
 	}
+	have := w.rev.made
 	if ok, why := policyapply.HoldsCommitted(have, committed, nil); !ok {
 		t.Errorf("the servers' record does not count as the one in force: %s", why)
 	}
 	w.ledger.replaceErr = nil
 	cur, _ := nkeys.CreateUser()
 	old, _ := cur.PublicKey()
-	ac.RevokeAt(old, time.Unix(200, 0))
-	next, err := ac.Encode(w.op)
-	if err != nil {
-		t.Fatal(err)
-	}
-	w.rev.from, w.rev.tok = have, next
+	w.rev.from = have
 	if _, err := reissueEndpoint(ctx, w.rd, "acme.dev.c", w.rec.Generation, reissueOnce(old)); err != nil {
 		t.Fatalf("the next change: %v", err)
 	}
-	if tok, err := w.ledger.InForceJWT(); err != nil || tok != next {
-		t.Errorf("the record in force is not the one written: %v", err)
+	tok, err := w.ledger.InForceJWT()
+	if err != nil || tok != w.rev.made {
+		t.Fatalf("the record in force is not the one written: %v", err)
+	}
+	got, err := jwt.DecodeAccountClaims(tok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Revocations[lost] != 200 || got.Revocations[old] != 100 {
+		t.Errorf("revocations %v, want %.8s at 200 and %.8s at 100", got.Revocations, lost, old)
 	}
 }
