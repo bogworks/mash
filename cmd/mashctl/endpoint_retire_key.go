@@ -22,7 +22,8 @@ import (
 // moreKeys is why an endpoint may have a key that removalKeys did not find, and what to do about it ("" to run the command
 // again). The keys that are known are cancelled then and nothing is removed: a removal retires the name, and after that
 // no command cancels a key that was missed. With retired the name is in the signed retired names already, where the script
-// signrecords refuses it: the removal is finished then, and says so.
+// signrecords refuses it: the removal is finished then, and says so. It is not set while it could not be checked whose the
+// unknown keys are, because a later run can still find that out.
 type moreKeys struct {
 	why, hint string
 	retired   bool
@@ -133,7 +134,7 @@ func removalKeys(ctx context.Context, cfg config.Config, env func(string) string
 				if late() {
 					hint = hintLonger
 				}
-				more = &moreKeys{why: note, hint: hint, retired: retiring}
+				more = &moreKeys{why: note, hint: hint, retired: retiring && unchecked == ""}
 			}
 		}
 		return use, more, nil
