@@ -114,14 +114,15 @@ func policyReissueNothingPushed(err error) bool {
 }
 
 // policyReissueError words a failed account write of a reissue as 3b words the others: a stop that changed nothing
-// prints as "not applied:", a write that reached only some servers as an error that names them and says it is not
-// confirmed there. earlier is the number of earlier keys the write was for, 0 when it was for the old key of a rotation;
+// prints as "not applied:", a write that reached only some servers as an error that names them and says the key may
+// still work there. earlier is the number of earlier keys the write was for, 0 when it was for the old key of a rotation;
 // also is then the number of earlier keys it was to cancel with that one.
 func policyReissueError(addr sap.Address, err error, earlier, also int, keyFile, again string) error {
 	name := addr.String()
-	what, kept := "old key", "not reissued; the endpoint keeps the key it had"
+	what, it, kept := "old key", "it", "not reissued; the endpoint keeps the key it had"
 	if earlier > 0 {
 		what = plural(earlier, "earlier key", "earlier keys")
+		it = plural(earlier, "it", "they")
 		kept = what + " not cancelled; the endpoint keeps its key"
 	}
 	var (
@@ -157,10 +158,10 @@ func policyReissueError(addr sap.Address, err error, earlier, also int, keyFile,
 			missed = append(missed, n)
 		}
 		slices.Sort(missed)
-		// The headline is one line of at most 80 columns whatever the URLs are; the servers are in the rows.
-		lines := []string{fmt.Sprintf("error: %s: %s revoked on %d of %d servers; not confirmed on the others", name, what, len(pe.Took), len(pe.Took)+len(pe.NotTook))}
+		// The servers are in the rows, so that the headline stays short whatever the URLs are.
+		lines := []string{fmt.Sprintf("error: %s: %s revoked on %d of %d servers; %s may still work on the others", name, what, len(pe.Took), len(pe.Took)+len(pe.NotTook), it)}
 		if also > 0 {
-			lines[0] = fmt.Sprintf("error: %s: cancelling the old key and %s is not confirmed on %d of %d servers",
+			lines[0] = fmt.Sprintf("error: %s: old key and %s may still work on %d of %d servers",
 				name, plural(also, "an earlier one", "earlier ones"), len(pe.NotTook), len(pe.Took)+len(pe.NotTook))
 		}
 		for _, n := range pe.Took {
