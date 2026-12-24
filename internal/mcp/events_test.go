@@ -255,12 +255,17 @@ func TestPollAndStreamTakeAHugeMaxEvents(t *testing.T) {
 			t.Errorf("maxEvents %s: %+v, %v", n, p, err)
 		}
 	}
-	h := eventsServer(t, &fakeSrc{created: 100, first: 1, last: 4, at: time.Now()})
-	for i, method := range []string{"events/poll", "events/stream"} {
-		r := call(t, h, i+1, method, `{"name":"mail.received","cursor":null,"maxEvents":99999999999999999999999999}`)
-		if e, ok := r["error"]; ok {
-			t.Errorf("%s: %v", method, e)
-		}
+	h := eventsServer(t, &fakeSrc{created: 100, first: 1, last: 500, at: time.Now()})
+	const params = `{"name":"mail.received","cursor":"s1:100:0","maxEvents":99999999999999999999999999}`
+	polled := call(t, h, 1, "events/poll", params)
+	r, ok := polled["result"].(map[string]any)
+	if !ok || len(r["events"].([]any)) != 200 || r["cursor"] != "s1:100:200" || r["hasMore"] != true {
+		t.Errorf("events/poll: %v", polled)
+	}
+	opened := call(t, h, 2, "events/stream", params)
+	p, ok := opened["params"].(map[string]any)
+	if !ok || opened["method"] != "notifications/events/active" || p["cursor"] != "s1:100:0" {
+		t.Errorf("events/stream: %v", opened)
 	}
 }
 
