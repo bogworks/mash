@@ -120,14 +120,14 @@ func (s *signer) signAll(ctx context.Context) error {
 		return err
 	}
 	var plan []planned
-	var missing, wildcards []string
+	var missing, noNames []string
 	unnamed := false // one of them has no source
 	known := map[string]bool{}
 	signed := 0
 	for _, e := range entries {
 		addr, err := sap.AddressFromFlat(e.Key)
-		if err != nil && storedmsg.Wildcard(e.Key) {
-			wildcards = append(wildcards, config.Clean(e.Key))
+		if err != nil && !storedmsg.Name(e.Key) {
+			noNames = append(noNames, config.Clean(e.Key))
 			continue
 		}
 		if err != nil {
@@ -213,8 +213,8 @@ func (s *signer) signAll(ctx context.Context) error {
 	if wrote > 0 {
 		s.say("Notes, roles, hosts, labels, descriptions and capabilities were kept as they stood. Nothing confirms them: look at them with mashctl endpoint show.")
 	}
-	if len(wildcards) > 0 {
-		s.say("Names with * or > in them are no endpoint's. They do no harm and cannot be removed one by one. Leave them: %s", strings.Join(wildcards, ", "))
+	if len(noNames) > 0 {
+		s.say("Entries whose names no endpoint can have. They do no harm. Leave them: %s", strings.Join(noNames, ", "))
 	}
 	if len(missing) == 0 {
 		return nil

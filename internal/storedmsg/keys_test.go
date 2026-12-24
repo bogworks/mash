@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/nats-io/nats.go"
@@ -15,8 +16,25 @@ import (
 	"github.com/bogworks/mash/internal/testenv"
 )
 
-// bucket makes the bucket b on a server and gives the administrator's connection.
-func bucket(t *testing.T) *nats.Conn {
+// notNames are keys that a server may hold and that are never asked for.
+var notNames = []string{"", "*", ">", "a.*", "a.>", "a*b", ".a", "a.", "a..b", ".", "a~b", "$KV", "\u00e9", "\xff", "a\xffb", "a\x01b", "a\x00b", "a b",
+	`\u002a`, `x","filter":"$KV.b.>`, "a'b", strings.Repeat("x", 256), strings.Repeat("x", 4035)}
+
+func TestName(t *testing.T) {
+	for _, key := range []string{"a", "acme_demo_bad", "a.b", "a/b", "=", "-", "limits-lock.acme_demo_bad", strings.Repeat("x", 255)} {
+		if !storedmsg.Name(key) {
+			t.Errorf("%q is refused", key)
+		}
+	}
+	for _, key := range notNames {
+		if storedmsg.Name(key) {
+			t.Errorf("%q is accepted", key)
+		}
+	}
+}
+
+// bucket makes the bucket b on a server and gives the administrator's connection and the reader of b.
+func bucket(t *testing.T) (*nats.Conn, storedmsg.StoredReader) {
 	t.Helper()
 	e := testenv.Start(t)
 	nc := e.Conn(t, e.AdminCreds)
@@ -27,13 +45,29 @@ func bucket(t *testing.T) *nats.Conn {
 	if _, err := js.CreateKeyValue(context.Background(), jetstream.KeyValueConfig{Bucket: "b"}); err != nil {
 		t.Fatal(err)
 	}
-	return nc
+	return nc, storedmsg.StoredReader{Conn: nc, Bucket: "b", Account: e.Account}
+}
+
+func TestStoredReaderAsksForNamesOnly(t *testing.T) {
+	ctx := context.Background()
+	_, r := bucket(t)
+	for _, key := range notNames {
+		if _, err := r.Newest(ctx, key); !errors.Is(err, storedmsg.ErrNotName) {
+			t.Errorf("Newest(%q): %v", key, err)
+		}
+		if _, err := r.History(ctx, key); !errors.Is(err, storedmsg.ErrNotName) {
+			t.Errorf("History(%q): %v", key, err)
+		}
+	}
+	if _, err := r.Newest(ctx, "a"); !errors.Is(err, jetstream.ErrKeyNotFound) {
+		t.Errorf("Newest(a): %v", err)
+	}
 }
 
 // Names that differ only in bytes that are no UTF-8 arrive as one name. The list still takes one request.
 func TestListWithNamesThatArriveAsOne(t *testing.T) {
 	ctx := context.Background()
-	nc := bucket(t)
+	nc, _ := bucket(t)
 	const same = 2000
 	for i := range same {
 		if err := nc.Publish("$KV.b."+string([]byte{0x80 + byte(i/64), 0x80 + byte(i%64)}), []byte("x")); err != nil {
@@ -92,7 +126,7 @@ func TestListPages(t *testing.T) {
 }
 
 func TestListOfNoBucket(t *testing.T) {
-	nc := bucket(t)
+	nc, _ := bucket(t)
 	ask := func(ctx context.Context, subj string, body []byte) (*nats.Msg, error) {
 		return storedmsg.Request(ctx, nc, subj, body)
 	}

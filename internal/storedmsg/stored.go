@@ -74,13 +74,6 @@ func (r StoredReader) HistoryTo(ctx context.Context, last StoredEntry) ([]Stored
 	return append(all, last), nil
 }
 
-// ErrWildcard is the error of a read of a key that Wildcard reports.
-var ErrWildcard = errors.New("a name with * or > in it stands for others and is not read")
-
-// Wildcard reports whether key has a * or > in it. The server can hold an entry under such a name, but a request that names
-// it means every entry it matches. No key of mash has one.
-func Wildcard(key string) bool { return strings.ContainsAny(key, "*>") }
-
 func (r StoredReader) subject(key string) string { return "$KV." + r.Bucket + "." + key }
 
 // errNoMessage is the server's error code for a message that is not there.
@@ -124,8 +117,8 @@ func askStored(ctx context.Context, nc *nats.Conn, stream string, ask map[string
 }
 
 func (r StoredReader) get(ctx context.Context, key string, ask map[string]any) (StoredEntry, error) {
-	if Wildcard(key) {
-		return StoredEntry{}, ErrWildcard
+	if !Name(key) {
+		return StoredEntry{}, ErrNotName
 	}
 	m, err := askStored(ctx, r.Conn, "KV_"+r.Bucket, ask)
 	switch {

@@ -352,7 +352,7 @@ func (e *Endpoint) loadDirectoryNewest(ctx context.Context, seq uint64, added bo
 	if got != seq {
 		return fmt.Errorf("directory: newest message is %d, want %d", got, seq)
 	}
-	if !recordKey(key) {
+	if !storedmsg.Name(key) {
 		return fmt.Errorf("directory: newest message has no usable key")
 	}
 	if hp := fetchRecordHook.Load(); hp != nil { // tests: a read that fails before it is made, as in fetchRecord
@@ -529,7 +529,7 @@ const maxFailedLookups = 1024
 // reloadSender reads the directory record of the endpoint a message's sender header names, bypassing the cached
 // directory, and installs it when it is the record of the header's key. It reports whether the cache changed.
 func (e *Endpoint) reloadSender(h sap.SenderHeader) bool {
-	if h.Name == "" || h.User == "" || !recordKey(h.Name) {
+	if h.Name == "" || h.User == "" || !storedmsg.Name(h.Name) {
 		return false
 	}
 	// A lookup that found nothing for this (name, key) is not repeated for one directory poll interval, and the memory
