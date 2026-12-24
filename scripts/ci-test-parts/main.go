@@ -1,18 +1,20 @@
 // Command ci-test-parts is the go test step of .github/actions/go-test: go test -count=1 -race over the packages given,
-// with the tests of one slow package run in several processes side by side (ADR 0275).
+// with the tests of each slow package named by -split run in several processes side by side (ADR 0275, ADR 0285).
 //
-//	ci-test-parts -split <package> -parts <n> -timeout <d> [-tags <tags>] <packages>
+//	ci-test-parts -split <package>... -parts <n> -timeout <d> [-tags <tags>] [-skip <pattern>] <packages>
 //
-// The packages other than the split one run in one go test command, beside the parts. The test binary of the split
+// The packages other than the split ones run in one go test command, beside the parts. The test binary of each split
 // package is built once and run once per part, as go test runs it: in the package's directory, with the environment and
-// the timeout given. Each part has a temporary folder of its own (TMPDIR).
+// the timeout given. Each part has a temporary folder of its own (TMPDIR). -skip leaves out what go test -skip leaves
+// out, for a pattern without a slash.
 //
 // No list of tests is kept anywhere: the binary lists its tests (tests, examples and fuzz targets, whose seeds run as
 // tests), and test number i goes to part i modulo n. That order is the order of the source files, so slow tests that
 // stand together are spread over the parts, and a new test lands in one of them.
 //
-// Before anything runs, the binary is asked which tests each part's -test.run pattern selects, and the command fails
-// unless every test is selected by exactly one part. It also fails when a part exits with an error, is still running
+// Before anything runs, each binary is asked which tests each part's -test.run pattern selects, and the command fails
+// unless every test of its package that -skip leaves in is selected by exactly one part. It also fails when a part exits
+// with an error, is still running
 // after its timeout, or ends before each of its tests reported that it passed or was skipped, and when a listing does not
 // end within the timeout. The parts run with -test.v=test2json, as under go test -json: it marks the lines the testing
 // package prints, so a test that prints such a line itself does not count.
@@ -50,19 +52,28 @@ func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 func run(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("ci-test-parts", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	split := fs.String("split", "", "the package whose tests run in parts")
-	n := fs.Int("parts", 0, "the number of parts")
+	var split []string
+	fs.Func("split", "a package whose tests run in parts; may be given more than once", func(s string) error {
+		split = append(split, s)
+		return nil
+	})
+	n := fs.Int("parts", 0, "the number of parts of each split package")
 	timeout := fs.Duration("timeout", 0, "the timeout of one package, and of one part")
 	tags := fs.String("tags", "", "build tags")
+	skip := fs.String("skip", "", "leave out the tests this pattern matches, as go test -skip does; no slash")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	if *split == "" || *n < 1 || *timeout <= 0 || fs.NArg() == 0 {
-		fmt.Fprintln(stderr, "usage: ci-test-parts -split <package> -parts <n> -timeout <d> [-tags <tags>] <packages>")
+	skipped, err := regexp.Compile(*skip)
+	if len(split) == 0 || slices.Contains(split, "") || *n < 1 || *timeout <= 0 || fs.NArg() == 0 || err != nil || strings.Contains(*skip, "/") {
+		fmt.Fprintln(stderr, "usage: ci-test-parts -split <package>... -parts <n> -timeout <d> [-tags <tags>] [-skip <pattern>] <packages>")
 		return 2
 	}
-	r := &runner{split: *split, n: *n, timeout: *timeout, tags: *tags, out: &lockedWriter{w: stdout}, err: &lockedWriter{w: stderr}}
-	if err := r.run(fs.Args()); err != nil {
+	r := &runner{n: *n, timeout: *timeout, tags: *tags, out: &lockedWriter{w: stdout}, err: &lockedWriter{w: stderr}}
+	if *skip != "" {
+		r.skip = skipped
+	}
+	if err := r.run(split, fs.Args()); err != nil {
 		fmt.Fprintln(r.err, "ci-test-parts:", err)
 		return 1
 	}
@@ -70,15 +81,21 @@ func run(args []string, stdout, stderr io.Writer) int {
 }
 
 type runner struct {
-	split    string
 	n        int
 	timeout  time.Duration
 	tags     string
+	skip     *regexp.Regexp // nil: nothing is left out
 	out, err io.Writer
 }
 
-func (r *runner) run(patterns []string) error {
-	pkg, dir, rest, err := r.packages(patterns)
+// splitPkg is a package whose tests run in parts: its test binary and the tests of each part.
+type splitPkg struct {
+	path, dir, bin string
+	parts          [][]string
+}
+
+func (r *runner) run(split, patterns []string) error {
+	pkgs, rest, err := r.packages(split, patterns)
 	if err != nil {
 		return err
 	}
@@ -88,66 +105,81 @@ func (r *runner) run(patterns []string) error {
 	}
 	defer os.RemoveAll(tmp)
 
-	bin := filepath.Join(tmp, "split.test")
-	if err := r.goCmd("test", "-c", "-race", "-tags", r.tags, "-o", bin, pkg).Run(); err != nil {
-		return fmt.Errorf("go test -c %s: %w", pkg, err)
-	}
-	parts, err := r.plan(bin, dir)
-	if err != nil {
-		return err
+	// Every package is built and its division checked before a test of any of them runs.
+	for i := range pkgs {
+		p := &pkgs[i]
+		p.bin = filepath.Join(tmp, fmt.Sprintf("split%d.test", i+1))
+		if err := r.goCmd("test", "-c", "-race", "-tags", r.tags, "-o", p.bin, p.path).Run(); err != nil {
+			return fmt.Errorf("go test -c %s: %w", p.path, err)
+		}
+		if p.parts, err = r.plan(*p); err != nil {
+			return err
+		}
 	}
 
-	errs := make([]error, len(parts)+1)
+	errs := make([]error, len(pkgs)*r.n+1)
 	var wg sync.WaitGroup
 	if len(rest) > 0 {
 		wg.Go(func() {
 			args := []string{"test", "-count=1", "-race", "-timeout", r.timeout.String(), "-tags", r.tags}
+			if r.skip != nil {
+				args = append(args, "-skip", r.skip.String())
+			}
 			if err := r.goCmd(append(args, rest...)...).Run(); err != nil {
-				errs[len(parts)] = fmt.Errorf("go test of the other packages: %w", err)
+				errs[len(errs)-1] = fmt.Errorf("go test of the other packages: %w", err)
 			}
 		})
 	}
-	for i, tests := range parts {
-		wg.Go(func() {
-			name := fmt.Sprintf("%s (part %d of %d, %d tests)", pkg, i+1, len(parts), len(tests))
-			partTmp := filepath.Join(tmp, fmt.Sprint(i+1))
-			if err := os.Mkdir(partTmp, 0o700); err != nil {
-				errs[i] = err
-				return
-			}
-			start := time.Now()
-			out, err := runPart(bin, dir, partTmp, tests, r.timeout)
-			took := time.Since(start).Seconds()
-			if err != nil {
-				errs[i] = fmt.Errorf("%s: %w", name, err)
-				fmt.Fprintf(r.out, "%s\n%v\nFAIL\t%s\t%.3fs\n", progress.ReplaceAll(out, nil), err, name, took)
-				return
-			}
-			fmt.Fprintf(r.out, "ok  \t%s\t%.3fs\n", name, took)
-		})
+	for k, p := range pkgs {
+		for i, tests := range p.parts {
+			wg.Go(func() {
+				slot := k*r.n + i
+				name := fmt.Sprintf("%s (part %d of %d, %d tests)", p.path, i+1, len(p.parts), len(tests))
+				partTmp := filepath.Join(tmp, fmt.Sprintf("%d-%d", k+1, i+1))
+				if err := os.Mkdir(partTmp, 0o700); err != nil {
+					errs[slot] = err
+					return
+				}
+				start := time.Now()
+				out, err := runPart(p.bin, p.dir, partTmp, tests, r.timeout)
+				took := time.Since(start).Seconds()
+				if err != nil {
+					errs[slot] = fmt.Errorf("%s: %w", name, err)
+					fmt.Fprintf(r.out, "%s\n%v\nFAIL\t%s\t%.3fs\n", progress.ReplaceAll(out, nil), err, name, took)
+					return
+				}
+				fmt.Fprintf(r.out, "ok  \t%s\t%.3fs\n", name, took)
+			})
+		}
 	}
 	wg.Wait()
 	return errors.Join(errs...)
 }
 
-// packages expands patterns to the packages to test and takes the split one, which must be among them, out of the list.
-func (r *runner) packages(patterns []string) (pkg, dir string, rest []string, err error) {
-	one, err := r.goList("{{.ImportPath}}\t{{.Dir}}", r.split)
+// packages expands patterns to the packages to test and takes the split ones, which must be among them, each once,
+// out of the list.
+func (r *runner) packages(split, patterns []string) (pkgs []splitPkg, rest []string, err error) {
+	rest, err = r.goList("{{.ImportPath}}", patterns...)
 	if err != nil {
-		return "", "", nil, err
+		return nil, nil, err
 	}
-	if len(one) != 1 {
-		return "", "", nil, fmt.Errorf("-split %s is %d packages, want 1", r.split, len(one))
+	for _, s := range split {
+		one, err := r.goList("{{.ImportPath}}\t{{.Dir}}", s)
+		if err != nil {
+			return nil, nil, err
+		}
+		if len(one) != 1 {
+			return nil, nil, fmt.Errorf("-split %s is %d packages, want 1", s, len(one))
+		}
+		path, dir, _ := strings.Cut(one[0], "\t")
+		i := slices.Index(rest, path)
+		if i < 0 {
+			return nil, nil, fmt.Errorf("%s is not one of the packages %s, or is split twice", path, strings.Join(patterns, " "))
+		}
+		rest = slices.Delete(rest, i, i+1)
+		pkgs = append(pkgs, splitPkg{path: path, dir: dir})
 	}
-	pkg, dir, _ = strings.Cut(one[0], "\t")
-	all, err := r.goList("{{.ImportPath}}", patterns...)
-	if err != nil {
-		return "", "", nil, err
-	}
-	if !slices.Contains(all, pkg) {
-		return "", "", nil, fmt.Errorf("%s is not one of the packages %s", pkg, strings.Join(patterns, " "))
-	}
-	return pkg, dir, slices.DeleteFunc(all, func(p string) bool { return p == pkg }), nil
+	return pkgs, rest, nil
 }
 
 // goList lists packages as go test -race sees them: without -race, one built only under the race detector is left out.
@@ -167,20 +199,20 @@ func (r *runner) goCmd(args ...string) *exec.Cmd {
 	return cmd
 }
 
-// plan divides the tests of the binary over the parts and has the binary confirm the division.
-func (r *runner) plan(bin, dir string) ([][]string, error) {
+// plan divides the tests of the package's binary over the parts and has the binary confirm the division.
+func (r *runner) plan(p splitPkg) ([][]string, error) {
 	list := func(pattern string) ([]string, error) {
 		// -test.timeout does not cover a listing, which runs the package's init functions and TestMain.
 		ctx, cancel := context.WithTimeout(context.Background(), r.timeout)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, bin, "-test.list", pattern)
-		cmd.Dir, cmd.Stderr, cmd.WaitDelay = dir, r.err, grace
+		cmd := exec.CommandContext(ctx, p.bin, "-test.list", pattern)
+		cmd.Dir, cmd.Stderr, cmd.WaitDelay = p.dir, r.err, grace
 		out, err := cmd.Output()
 		if ctx.Err() != nil {
-			return nil, fmt.Errorf("listing the tests of %s: killed, still running after %v: %w", r.split, r.timeout, errors.Join(ctx.Err(), err))
+			return nil, fmt.Errorf("listing the tests of %s: killed, still running after %v: %w", p.path, r.timeout, errors.Join(ctx.Err(), err))
 		}
 		if err != nil {
-			return nil, fmt.Errorf("listing the tests of %s: %w", r.split, err)
+			return nil, fmt.Errorf("listing the tests of %s: %w", p.path, err)
 		}
 		return lines(out), nil
 	}
@@ -188,8 +220,11 @@ func (r *runner) plan(bin, dir string) ([][]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	if r.skip != nil {
+		all = slices.DeleteFunc(all, r.skip.MatchString)
+	}
 	if len(all) < r.n {
-		return nil, fmt.Errorf("%s has %d tests, too few for %d parts", r.split, len(all), r.n)
+		return nil, fmt.Errorf("%s has %d tests, too few for %d parts", p.path, len(all), r.n)
 	}
 	parts := assign(all, r.n)
 	selected := make([][]string, len(parts))

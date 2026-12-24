@@ -87,11 +87,15 @@ var module = map[string]string{
 	"scripts/e2e/e2e_test.go":           "//go:build e2e\n\npackage e2e\n",
 	"internal/low/README.md":            "r\n",
 	"internal/orphan/testdata/x.golden": "x\n",
+	"internal/endpoint/endpoint.go":     "package endpoint\n",
+	"internal/endpoint/a_test.go":       "package endpoint\n\nimport \"testing\"\n\nfunc TestEndpointA(t *testing.T) {}\nfunc TestStrictB(t *testing.T) {}\nfunc TestC(t *testing.T) {}\nfunc TestD(t *testing.T) {}\n",
 }
 
 const (
-	quick    = "go test -count=1 -race -timeout 30m -skip ^(TestEndpoint|TestStrict|TestConformance$) ./cmd/mashctl"
-	quickTag = "go test -count=1 -race -timeout 30m -tags policy -skip ^(TestEndpoint|TestStrict|TestConformance$) ./cmd/mashctl"
+	parts    = "go run ./scripts/ci-test-parts -split ./"
+	inFour   = " -parts 4 -timeout 30m "
+	quick    = parts + "cmd/mashctl" + inFour + "-skip ^(TestEndpoint|TestStrict|TestConformance$) ./cmd/mashctl"
+	quickTag = parts + "cmd/mashctl" + inFour + "-tags policy -skip ^(TestEndpoint|TestStrict|TestConformance$) ./cmd/mashctl"
 	plainCmd = "go test -count=1 -race -timeout 30m "
 	tagCmd   = "go test -count=1 -race -timeout 30m -tags policy "
 	without  = " (without ^(TestEndpoint|TestStrict|TestConformance$))"
@@ -226,6 +230,19 @@ func TestChoose(t *testing.T) {
 		{"a test of a command the tests of another package build", touch("scripts/built/main_test.go"), "", []string{
 			"scripts/built: changed: scripts/built/main_test.go",
 			"+ " + plainCmd + "./scripts/built",
+		}},
+
+		{"internal/endpoint runs in parts, with the other packages", touch("internal/endpoint/endpoint.go", "internal/alone/alone.go"), "", []string{
+			"cmd/mash: imports internal/alone",
+			"internal/alone: changed: internal/alone/alone.go",
+			"internal/endpoint: changed: internal/endpoint/endpoint.go",
+			"+ " + parts + "internal/endpoint" + inFour + "./cmd/mash ./internal/alone ./internal/endpoint",
+		}},
+		{"internal/endpoint and mashctl", touch("internal/endpoint/endpoint.go", "cmd/mashctl/unix.go"), "", []string{
+			"cmd/mashctl: changed: cmd/mashctl/unix.go" + without,
+			"internal/endpoint: changed: internal/endpoint/endpoint.go",
+			"+ " + parts + "internal/endpoint" + inFour + "./internal/endpoint",
+			"+ " + quick,
 		}},
 
 		{"mashctl through an import runs the quick tests", touch("cmd/mashctl/main.go"), "", []string{
@@ -388,14 +405,43 @@ func TestRunDoubtIsTheFullSuite(t *testing.T) {
 
 // Without -n the tests run: exit 0 when they pass, 1 when one fails, and a failure does not keep the later commands from running.
 func TestRunTests(t *testing.T) {
-	base := change(t, touch("internal/low/low.go", "cmd/mashctl/main.go"))
-	var out, errs bytes.Buffer
-	if code := run([]string{base}, &out, &errs); code != 0 || !strings.Contains(out.String(), "ok  \texample.com/m/internal/low") {
-		t.Fatalf("exit %d: %s%s", code, &out, &errs)
+	// The command runs ci-test-parts of the checkout: the fixture gets this repository's, and mashctl enough quick tests.
+	src, err := os.ReadFile("../ci-test-parts/main.go")
+	if err != nil {
+		t.Fatal(err)
 	}
+	install := func() {
+		t.Helper()
+		for f, body := range map[string]string{
+			"scripts/ci-test-parts/main.go": string(src),
+			"cmd/mashctl/more_test.go":      "package main\n\nimport \"testing\"\n\nfunc TestE(t *testing.T) {}\nfunc TestF(t *testing.T) {}\nfunc TestG(t *testing.T) {}\n",
+		} {
+			if err := os.MkdirAll(filepath.Dir(f), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(f, []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	here, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := change(t, touch("internal/low/low.go", "cmd/mashctl/main.go", "internal/endpoint/endpoint.go"))
+	install()
+	var out, errs bytes.Buffer
+	code := run([]string{base}, &out, &errs)
+	for _, want := range []string{"ok  \texample.com/m/internal/low", "ok  \texample.com/m/internal/endpoint (part 4 of 4, 1 tests)", "ok  \texample.com/m/cmd/mashctl (part 4 of 4, 1 tests)"} {
+		if code != 0 || !strings.Contains(out.String(), want) {
+			t.Fatalf("exit %d, want %q: %s%s", code, want, &out, &errs)
+		}
+	}
+	t.Chdir(here)
 	broken := touch("cmd/mashctl/main.go")
 	broken["internal/low/low.go"] = "package low\n\nconst X = 2\n"
 	base = change(t, broken)
+	install()
 	out.Reset()
 	if code := run([]string{base}, &out, &errs); code != 1 || !strings.Contains(out.String(), "--- FAIL: TestLow") || !strings.Contains(out.String(), "ok  \texample.com/m/cmd/mashctl") {
 		t.Fatalf("exit %d: %s%s", code, &out, &errs)
