@@ -91,10 +91,12 @@ jobs:
     # (release.RequiredChecks).
     name: test (linux)
     needs: changes
-    # A heavy job: skipped only when changes says docs-only (code=false). !cancelled() lets it run when changes itself
-    # failed (the output is then empty, not false), so a broken classifier runs the work rather than skipping it; pr-check
-    # fails on a changes job that did not succeed.
-    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    # A heavy job: skipped when changes says docs-only (code=false), and on an ordinary pull request push, where the full
+    # suite waits for the queue's draft (ADR 0273, on main). !cancelled() lets it run when changes itself failed (the output is
+    # then empty, not false), so a broken classifier runs the work rather than skipping it; pr-check fails on a changes job that
+    # did not succeed. The queue lands a commit only when test (linux) and reproducible succeeded on it, and a skipped job is
+    # not a success there.
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'mergify/')) }}
     timeout-minutes: 75
     runs-on: ${{ startsWith(github.head_ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'mergify[bot]' && fromJSON('["self-hosted","mash-queue-test"]') || fromJSON('["self-hosted","rh-linux"]') }}
     steps:
@@ -269,8 +271,8 @@ jobs:
           for job in test:"$TEST" reproducible:"$REPRO"; do
             case "$CODE/${job#*:}" in
               */success | false/skipped) ;;
-              # reproducible runs on a queue draft and a push, not on an ordinary pull request push: skipped there is a pass.
-              true/skipped) if [ "${job%%:*}" = reproducible ] && [ "${EVENT:-}" = pull_request ] && [ "${DRAFT:-}" = false ]; then :; else echo "${job%%:*}: ${job#*:} (code changed: $CODE)" >&2; exit 1; fi ;;
+              # The heavy jobs run on a queue draft and a push, not on an ordinary pull request push: skipped there is a pass.
+              true/skipped) if [ "${EVENT:-}" = pull_request ] && [ "${DRAFT:-}" = false ]; then :; else echo "${job%%:*}: ${job#*:} (code changed: $CODE)" >&2; exit 1; fi ;;
               *) echo "${job%%:*}: ${job#*:} (code changed: $CODE)" >&2; exit 1 ;;
             esac
           done

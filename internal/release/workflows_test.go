@@ -411,7 +411,7 @@ func TestCI_requiredJobsKeepTheirCheckNames(t *testing.T) {
 			}
 			// The only condition is the heavy-job one: a push always runs it (the candidate is a commit on main) and only a
 			// docs-only pull request skips it.
-			if j.If != reproIf || len(j.Strategy.Matrix) != 0 || j.ContinueOnError != nil {
+			if j.If != heavyIf || len(j.Strategy.Matrix) != 0 || j.ContinueOnError != nil {
 				t.Errorf("the reproducible job must run under the heavy-job condition only, unmatrixed and strictly: %+v", j)
 			}
 		}
@@ -1519,8 +1519,8 @@ func TestCI_prCheckGatesOnEveryRequiredJob(t *testing.T) {
 	}
 	// A push to main skips the heavy jobs exactly when changes says its added paths are docs-only (code=false): the release gate
 	// (internal/release/checks.go, CheckCIWalk) judges such a head by the newest tested commit under it.
-	if tj := w.Jobs["test"]; strings.Contains(tj.If, "github.event_name") || !strings.Contains(tj.If, "needs.changes.outputs.code != 'false'") {
-		t.Errorf("the test job must skip only on the changes output (code=false), on a push as on a pull request: if %q", tj.If)
+	if tj := w.Jobs["test"]; tj.If != heavyIf {
+		t.Errorf("the test job must skip only on the changes output (code=false) and on an ordinary pull request push, never on a push to main: if %q", tj.If)
 	}
 }
 
@@ -1567,7 +1567,7 @@ func TestCI_prCheckVerdict(t *testing.T) {
 		{"true", "success", "success", "success", true},
 		{"false", "skipped", "skipped", "success", true}, // docs-only: both heavy jobs skipped
 		{"false", "success", "skipped", "success", true},
-		{"true", "success", "skipped", "success", false}, // code changed but reproducible did not run
+		{"true", "success", "skipped", "success", false}, // code changed but reproducible did not run (no event: not a pull request push)
 		{"", "success", "skipped", "success", false},
 		{"false", "skipped", "cancelled", "success", false},
 		{"false", "cancelled", "skipped", "success", false},
@@ -1592,15 +1592,17 @@ func TestCI_prCheckVerdict(t *testing.T) {
 			t.Errorf("code=%q test=%s reproducible=%s: ok=%v, want %v (%s)", c.code, c.test, c.repro, err == nil, c.ok, out)
 		}
 	}
-	// reproducible runs on a queue draft and a push only: skipped on an ordinary pull request push passes, anywhere else it fails.
+	// The heavy jobs run on a queue draft and a push only: skipped on an ordinary pull request push passes, anywhere else it fails.
 	for _, c := range []struct {
 		event, draft string
 		ok           bool
 	}{{"pull_request", "false", true}, {"pull_request", "true", false}, {"push", "false", false}, {"merge_group", "false", false}, {"", "", false}} {
-		cmd := exec.Command("bash", "-c", script)
-		cmd.Env = append(os.Environ(), "CHANGES=success", "CODE=true", "TEST=success", "REPRO=skipped", "ADR=success", "DOCS=success", "EVENT="+c.event, "DRAFT="+c.draft)
-		if out, err := cmd.CombinedOutput(); (err == nil) != c.ok {
-			t.Errorf("reproducible skipped, event=%q draft=%q: ok=%v, want %v (%s)", c.event, c.draft, err == nil, c.ok, out)
+		for _, skipped := range []string{"TEST", "REPRO"} {
+			cmd := exec.Command("bash", "-c", script)
+			cmd.Env = append(os.Environ(), "CHANGES=success", "CODE=true", "TEST=success", "REPRO=success", "ADR=success", "DOCS=success", "EVENT="+c.event, "DRAFT="+c.draft, skipped+"=skipped")
+			if out, err := cmd.CombinedOutput(); (err == nil) != c.ok {
+				t.Errorf("%s skipped, event=%q draft=%q: ok=%v, want %v (%s)", skipped, c.event, c.draft, err == nil, c.ok, out)
+			}
 		}
 	}
 	// A changes job that did not succeed is no answer, whatever the other jobs did.
