@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/nats-io/nkeys"
 
 	"github.com/bogworks/mash/internal/admin"
+	"github.com/bogworks/mash/internal/apply"
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/ctl"
 	"github.com/bogworks/mash/internal/ctlkeys"
@@ -978,4 +980,72 @@ func TestDoctorGivesTheSigningCommandOnce(t *testing.T) {
 		t.Errorf("exit %d\n%s%s", r.code, r.out, r.errs)
 	}
 	t.Log("\n" + r.out)
+}
+
+// cancelledOnOneServer cancels the key up to at in the account, and lets a second server answer with the copy from before
+// it until the next change of the account.
+func (d *damageWorld) cancelledOnOneServer(key string, at time.Time) {
+	d.t.Helper()
+	cfg, env := d.config()
+	ks, err := openKeys(cfg, env)
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	kp, account, err := ks.Account()
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	kp.Wipe()
+	nc, err := connectSys(cfg, "", env)
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	d.t.Cleanup(nc.Close)
+	before, err := apply.NATS{Conn: nc, Inventory: 1}.LookupAll(d.ctx, account, 1)
+	if err != nil || len(before) != 1 {
+		d.t.Fatalf("%d copies: %v", len(before), err)
+	}
+	time.Sleep(1100 * time.Millisecond) // the copies differ in their issue time, which is in seconds
+	if _, err := revokeUserKeys(d.ctx, cfg, env, serverCount(cfg), []string{key}, io.Discard, func(string) time.Time { return at }); err != nil {
+		d.t.Fatal(err)
+	}
+	var changed atomic.Bool
+	if _, err := nc.Subscribe("$SYS.REQ.CLAIMS.UPDATE", func(*nats.Msg) { changed.Store(true) }); err != nil {
+		d.t.Fatal(err)
+	}
+	if _, err := nc.Subscribe("$SYS.REQ.ACCOUNT."+account+".CLAIMS.LOOKUP", func(m *nats.Msg) {
+		time.Sleep(200 * time.Millisecond) // after the real one
+		if !changed.Load() {
+			_ = m.Respond([]byte(before[0]))
+		}
+	}); err != nil {
+		d.t.Fatal(err)
+	}
+	if err := nc.Flush(); err != nil {
+		d.t.Fatal(err)
+	}
+}
+
+// A key that one server's copy of the account does not cancel still works there, so delete cancels it again.
+func TestEndpointDeleteOfADamagedRecordWithAKeyCancelledOnOneServer(t *testing.T) {
+	d := newDamageWorld(t)
+	older := d.olderKey()
+	d.cancelledOnOneServer(older, time.Now().Add(time.Minute))
+	d.damage()
+	r := d.run("endpoint", "delete", "acme.demo.bad", "--yes")
+	if r.code != 0 || !strings.Contains(r.out, "2 keys of it were cancelled.\n") {
+		t.Fatalf("exit %d %q %q", r.code, r.out, r.errs)
+	}
+	d.gone(d.key, older)
+}
+
+// The same key with a full history of unsigned entries is one of the hidden keys, also when the other copy cancels it for
+// every issue time.
+func TestEndpointDeleteStopsWhenAHiddenKeyIsCancelledOnOneServer(t *testing.T) {
+	d := newDamageWorld(t)
+	older := d.olderKey()
+	d.cancelledOnOneServer(older, ctl.RevokedForAll)
+	d.flood(older)
+	d.damage()
+	d.stopped("unsigned entries fill the issue record of 1 key", "see docs/operations.md, A key that the issue record hides, for "+older, d.key)
 }

@@ -75,7 +75,8 @@ func removalKeys(ctx context.Context, cfg config.Config, env func(string) string
 	}
 	defer nc.Close()
 	params := apply.RevokeParams{Keys: ks, Resolver: apply.NATS{Conn: nc, Inventory: servers}, Servers: servers}
-	if src.Canceled, err = apply.Revocations(ctx, params); err != nil {
+	// A key that one server still accepts is not cancelled.
+	if src.Canceled, err = apply.RevocationsInEveryCopy(ctx, params); err != nil {
 		return nil, nil, failed("the account cannot be read", err)
 	}
 
