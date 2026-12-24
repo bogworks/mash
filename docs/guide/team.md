@@ -43,6 +43,9 @@ receiver's next turn, so a note that ends "please reply" belongs in a
 mash send acme.demo.alice --kind question "Which cases should the tests cover?"
 ```
 
+If your session will be idle until the answer comes, ask for the answer as kind
+`task`: a `result` does not wake it.
+
 `--urgent` is for what cannot wait. With a channel, it wakes the receiver at
 once when the sender is verified.
 
