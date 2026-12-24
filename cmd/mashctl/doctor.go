@@ -219,7 +219,7 @@ func (r doctorReport) writeText(w, hintW io.Writer) {
 	fmt.Fprintf(w, "\n%s\n", r.summary())
 	if h := r.hint(); h != "" {
 		line := "hint: " + h
-		if strings.Contains(h, "; ") { // prose folds; a command to paste stays on one line, as in cliframe.Report
+		if cliframe.ProseHint(h) { // prose folds; a command to paste stays on one line, as in cliframe.Report
 			line = cliframe.Fold(line)
 		}
 		fmt.Fprintln(hintW, line)

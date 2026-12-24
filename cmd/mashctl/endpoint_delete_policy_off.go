@@ -3,12 +3,18 @@
 package main
 
 import (
+	"context"
+	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/sap"
 )
 
 // policyDeleteStop is nil in a build without the policy tag: no generation above 0 is ever read there (ADR 0231), so
 // delete never takes the policy path and needs no operator key.
+func policyDeleteHalfCreated(context.Context, config.Config, func(string) string, *admin.Admin, sap.Address, string) error {
+	return nil
+}
+
 func policyDeleteStop(config.Config, func(string) string) error { return nil }
 
 // policyDeleteError words a failed account write of a delete; never reached without the policy tag.

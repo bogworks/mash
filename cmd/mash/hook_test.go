@@ -65,9 +65,9 @@ func endpointPart(env map[string]string, i int) string {
 	return strings.Split(env["MASH_ENDPOINT"], ".")[i]
 }
 
-// shownAckBound is how long serve may take to ack mail a hook showed. A lost ack is made good by the redelivery, which
-// acks from the hook's tombstone, so the bound stays below it: the consumer's AckWait (30 s) less the keep-alive serve
-// sends for held mail (endpoint.SpoolKeepAlive, 10 s).
+// shownAckBound is how long serve may take to ack mail a hook or the read tool showed. A lost ack is made good by the
+// redelivery, which serve acks too, so the bound stays below it: the consumer's AckWait (30 s) less the keep-alive
+// serve sends for held mail (endpoint.SpoolKeepAlive, 10 s).
 const shownAckBound = 15 * time.Second
 
 func unreadOf(t *testing.T, w *world, name string) uint64 {
