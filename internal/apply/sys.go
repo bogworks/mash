@@ -121,13 +121,13 @@ const lookupFullWindow = max(appliedWindow, lookupTimeout)
 //
 //   - defaultLockWait: p.Keys.Lock in RevokeUsers.
 //   - pingTotal: NATS.Servers, the system account ping (the longest it waits for the rest of a cluster).
-//   - 2 attempts x 2 lookupBase (the read, then the read before the push), each AppliedAll (appliedWindow) then
-//     LookupAll with LookupFullWindow (lookupFullWindow).
+//   - 2 attempts x 2 lookupBase (the read, then the read before the push), each AppliedAll and LookupAll with
+//     LookupFullWindow at the same time, so lookupFullWindow (never shorter than appliedWindow).
 //   - ackWait: NATS.Push through pushAndCheck, with a known server set.
 //   - defaultVerifyTries x Prove in readBack (verifyRevoked), each AppliedAll then LookupAll with LookupFullWindow,
 //     and defaultVerifyWait between the tries (one fewer than the tries).
 const RevokeWorstCase = defaultLockWait + pingTotal +
-	2*2*(appliedWindow+lookupFullWindow) +
+	2*2*lookupFullWindow +
 	ackWait +
 	time.Duration(defaultVerifyTries)*(appliedWindow+lookupFullWindow) + time.Duration(defaultVerifyTries-1)*defaultVerifyWait
 

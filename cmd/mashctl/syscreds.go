@@ -19,7 +19,7 @@ import (
 // connectTimeout bounds the connection to the server; applyDeadline bounds a whole apply.
 const connectTimeout = 5 * time.Second
 
-// applyDeadline is a variable so tests can shorten it. It is above apply.RevokeWorstCase (76.8 s: the lock wait,
+// applyDeadline is a variable so tests can shorten it. It is above apply.RevokeWorstCase (68.8 s: the lock wait,
 // the server ping, four base lookups, the push and five read-back tries), the longest a revocation can take.
 var applyDeadline = 90 * time.Second
 
