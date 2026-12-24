@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/bogworks/mash/internal/admin"
-	madmin "github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/policy/engine"
 	"github.com/bogworks/mash/internal/policyapply"
@@ -462,7 +461,7 @@ func TestDeleteUnderPolicyReadsAgainBeforeCancellingAKey(t *testing.T) {
 	s.writeConfig(`{"system_creds":"/x/sys.creds"}`)
 	prev := retireEarlierKeys
 	t.Cleanup(func() { retireEarlierKeys = prev })
-	retireEarlierKeys = func(context.Context, *madmin.Admin, sap.Address, *store.Retired) (map[string]time.Time, []error, error) {
+	retireEarlierKeys = func(context.Context, *admin.Admin, sap.Address, *store.Retired) (map[string]time.Time, []error, error) {
 		return map[string]time.Time{"UEARLIER": time.Now()}, nil, nil
 	}
 	fake, calls := fakeDelete(t, s, true)
