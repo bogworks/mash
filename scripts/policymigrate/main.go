@@ -14,6 +14,9 @@
 //
 // Every subcommand can be run again. Each prints a short table and the next command to type. Nothing prints a secret.
 //
+// Once a policy of the owner is in force or pending, or when its ledger cannot be read, step 1 refuses: it would put
+// the 0.5.x permissions back. Set MASH_POLICY_BUCKET as for mashctl policy.
+//
 // Step 1 gives each endpoint a template that is exactly its 0.5.x permission set, so no reach changes, and refuses
 // before any write if the account (with room for step 4's revocations) is over the servers' limit. Step 2 signs the
 // credentials and records them in the issue record. Step 3 either route: `deliver` writes the files, `receive` is
@@ -276,7 +279,7 @@ func openMigration(owner, state string) (*Migration, func(), error) {
 	return &Migration{
 		Owner: cfg.Owner, Account: acct, State: state,
 		Issues: adm, Keys: ks, Signer: policyserve.EndpointSigner{Keys: ks},
-		Acct: live, Conns: live, Revoker: liveRevoker{keys: ks, res: res, servers: servers},
+		Acct: live, Policy: livePolicy(cfg, env, adm.Conn(), acct), Conns: live, Revoker: liveRevoker{keys: ks, res: res, servers: servers},
 		Clock: realClock{},
 	}, closeFn, nil
 }

@@ -112,6 +112,7 @@ type Migration struct {
 	Keys    Keys
 	Signer  Signer
 	Acct    Account
+	Policy  PolicyState // nil: no policy
 	Conns   Conns
 	Revoker Revoker
 	Clock   Clock
@@ -322,6 +323,10 @@ func (m *Migration) StepKeys(ctx context.Context) error {
 // stepKeys is StepKeys under the key-store lock. The endpoints are read under it too: a delete or reissue that held the
 // lock before this run is then in the list that is signed.
 func (m *Migration) stepKeys(ctx context.Context) error {
+	// Step 1 rebuilds every key of the owner with its 0.5.x permissions, which would widen a policy.
+	if _, no := m.policy(ctx); no != nil {
+		return no
+	}
 	eps, err := m.endpoints(ctx)
 	if err != nil {
 		return err
@@ -411,6 +416,12 @@ func (m *Migration) stepKeys(ctx context.Context) error {
 	if ps := listset.CheckSignedAccountWrite(m.Owner, final, len(eps), revs, limits); len(ps) > 0 {
 		return tooBig(ps)
 	}
+	// Read the policy again: there is no ledger lock, and the record this write is built on was read after the first
+	// check. Apply records its generation as pending before its first push, so a record that it narrowed cannot have
+	// been read without this check seeing the generation.
+	if _, no := m.policy(ctx); no != nil {
+		return no
+	}
 	// The signed record is kept before it is pushed, so a retry after a partial write pushes this same record.
 	// A resumed run keeps the file as it is: it already holds the base record, which held[0] may no longer be.
 	if !resumed {
@@ -484,12 +495,19 @@ func (m *Migration) requireKeys(ctx context.Context, eps []endpoint) (map[string
 		return nil, nil, fmt.Errorf("read the endpoint keys: %w", err)
 	}
 	var missing []string
+	var without []endpoint
 	for i, e := range eps {
 		if !keyInPlace(claims, pubs[e.Sender], e.Sender, c.Endpoints[i].Permissions) {
 			missing = append(missing, e.Sender)
+			without = append(without, e)
 		}
 	}
 	if len(missing) > 0 {
+		if gen, no := m.policy(ctx); gen > 0 {
+			return nil, nil, m.credentialsUnderPolicy(gen, without, pubs, claims)
+		} else if no != nil {
+			return nil, nil, no // pending, or unreadable
+		}
 		return nil, nil, refuse("policymigrate keys", "step 1 is not done on every server for: %s; nothing was changed", strings.Join(missing, ", "))
 	}
 	return pubs, claims, nil
@@ -885,6 +903,12 @@ func (m *Migration) StepStatus(ctx context.Context) error {
 	for _, e := range []error{perr, cerr, zerr} {
 		if e != nil {
 			m.printf("? could not be read: %s\n", wrap("", e.Error(), "  "))
+		}
+	}
+	// step 1 refuses under a policy, so it is not named as the next step there
+	if nextStep == "policymigrate keys" {
+		if _, no := m.policy(ctx); no != nil {
+			nextStep = no.next
 		}
 	}
 	if nextStep != "" {
