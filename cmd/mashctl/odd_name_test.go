@@ -84,7 +84,6 @@ func (d *damageWorld) opens(name string) {
 func TestEntriesUnderOddNamesStopNothing(t *testing.T) {
 	for _, bucket := range []string{store.DirectoryBucket, store.IssuedBucket, store.RetiredBucket, store.LeaseBucket} {
 		t.Run(bucket, func(t *testing.T) {
-			t.Parallel()
 			d := newDamageWorld(t)
 			d.do("endpoint", "create", "acme.demo.good")
 			d.do("endpoint", "create", "acme.demo.old")
