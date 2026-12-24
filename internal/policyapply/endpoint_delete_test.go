@@ -26,7 +26,7 @@ type fakeRemover struct {
 func (f *fakeRemover) SignedFrom() string                         { return f.from }
 func (f *fakeRemover) AppliedNow(context.Context) (string, error) { return f.now, f.nowErr }
 func (f *fakeRemover) Changes(context.Context) ([]string, error)  { return f.changes, nil }
-func (f *fakeRemover) RemoveEndpoint(_ context.Context, sender, user string, at time.Time, _ []string) (string, bool, error) {
+func (f *fakeRemover) RemoveEndpoint(_ context.Context, sender, user string, at time.Time, _ []string, _ bool) (string, bool, error) {
 	f.gotSender, f.gotUser, f.gotAt = sender, user, at
 	return f.tok, f.done, f.err
 }

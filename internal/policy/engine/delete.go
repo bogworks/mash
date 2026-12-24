@@ -155,7 +155,7 @@ func deleteEndpoint(ctx context.Context, d deleteDeps, sender string, gen uint64
 				return err
 			}
 			w, err = policyapply.DeleteEndpoint(ctx, policyapply.DeleteEndpointInput{
-				Cluster: d.Cluster, Issuer: d.Remover, Sender: sender, User: user, At: at, Committed: committed, Owner: d.Owner, Account: d.Account,
+				Cluster: d.Cluster, Issuer: d.Remover, Sender: sender, User: user, At: at, Committed: committed, Gone: !senderWasInForce, Owner: d.Owner, Account: d.Account,
 				Trust: d.Trust, Limits: d.Limits, Servers: d.Servers, BeforeCompare: d.Ledger.CheckLease,
 				// The record written becomes the one in force: nothing mash put in it may be missing from it, but
 				// for this endpoint's own removal by an earlier run.

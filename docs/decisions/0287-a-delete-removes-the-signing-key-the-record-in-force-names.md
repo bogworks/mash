@@ -58,4 +58,5 @@ key file holds another key, and apply afterwards.
 
 ## More Information
 
-[Issue 2706](https://github.com/bogworks/mash/issues/2706).
+[Issue 2706](https://github.com/bogworks/mash/issues/2706). Amends ADR 0265: restoring the key file is no longer the
+only repair of a lost key file.
