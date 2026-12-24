@@ -15,6 +15,7 @@ import (
 	"github.com/bogworks/mash/internal/keysource"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/store"
+	"github.com/bogworks/mash/internal/storedmsg"
 )
 
 // signer signs directory entries whose key a trusted source confirms. The sources are the signed issue record, creds
@@ -119,12 +120,16 @@ func (s *signer) signAll(ctx context.Context) error {
 		return err
 	}
 	var plan []planned
-	var missing []string
+	var missing, wildcards []string
 	unnamed := false // one of them has no source
 	known := map[string]bool{}
 	signed := 0
 	for _, e := range entries {
 		addr, err := sap.AddressFromFlat(e.Key)
+		if err != nil && storedmsg.Wildcard(e.Key) {
+			wildcards = append(wildcards, config.Clean(e.Key))
+			continue
+		}
 		if err != nil {
 			missing = append(missing, fmt.Sprintf("%s: not the name of an endpoint\n  How to remove it: docs/operations.md, Signed records", config.Clean(e.Key)))
 			continue
@@ -207,6 +212,9 @@ func (s *signer) signAll(ctx context.Context) error {
 	s.say("Signed %d now, %d signed before.", wrote, signed)
 	if wrote > 0 {
 		s.say("Notes, roles, hosts, labels, descriptions and capabilities were kept as they stood. Nothing confirms them: look at them with mashctl endpoint show.")
+	}
+	if len(wildcards) > 0 {
+		s.say("Names with * or > in them are no endpoint's. They do no harm and cannot be removed one by one. Leave them: %s", strings.Join(wildcards, ", "))
 	}
 	if len(missing) == 0 {
 		return nil

@@ -102,6 +102,7 @@ func noneUsable(records int, errs []error, server string) string {
 	if records > 0 {
 		return ""
 	}
+	errs = slices.DeleteFunc(errs, func(err error) bool { return errors.Is(err, errWildcardName) })
 	return storedmsg.NoneUsable(errs, server)
 }
 

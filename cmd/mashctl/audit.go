@@ -10,6 +10,7 @@ import (
 	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/store"
+	"github.com/bogworks/mash/internal/storedmsg"
 )
 
 // This file sorts the server snapshot into what `mashctl doctor` judges: the directory records against the inbox
@@ -259,6 +260,7 @@ type auditReport struct {
 	Retired     *auditRetired
 	Problems    []auditProblem
 	Notes       []string // sorted; inboxes near full
+	Wildcards   int      // entries of the directory whose name means others: they are harmless and stay
 }
 
 // buildAudit sorts the server snapshot into records with their inboxes, orphans, retired-name findings and problems.
@@ -278,6 +280,10 @@ func buildAudit(snap admin.AuditSnapshot) auditReport {
 	claimedStream, claimedLease := map[string]bool{}, map[string]bool{}
 
 	for _, b := range snap.BadRecords {
+		if storedmsg.Wildcard(b.Key) {
+			rep.Wildcards++
+			continue
+		}
 		rep.Problems = append(rep.Problems, auditProblem{What: "record", Item: b.Key, Error: b.Error})
 		// the entry still exists: what it names is not an orphan, though the entry itself is not trusted
 		claimedStream[sap.InboxStream(b.Key)], claimedLease[b.Key] = true, true
