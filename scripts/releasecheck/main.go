@@ -972,8 +972,8 @@ func checkAssetsRecord(ctx context.Context, o Options, rec *gateRecord) error {
 		return gateError{fmt.Errorf("could not decide release %s assets: the two reads of whether it is published do not agree (the first failed, or it changed during the gate); run it again", tag)}
 	}
 	// The notes: prose first, a compare link, no commit list, no placeholder; judged only above the cutover (notes.go).
-	// From 0.5.7 the body is docs/release-notes/<version>.md at X.
-	r.step(releaseBodyStepName(o.Version), releaseBodyReads(o, x, tag))
+	// From 0.5.7 a draft's body is docs/release-notes/<version>.md at X.
+	r.step(releaseBodyStepName(o.Version, *resp.IsDraft), releaseBodyReads(o, x, tag, *resp.IsDraft))
 	have := map[string]string{}
 	for _, a := range resp.Assets {
 		have[a.Name] = a.Digest

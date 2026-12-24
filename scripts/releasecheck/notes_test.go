@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/bogworks/mash/internal/release"
 )
 
 func proseWords(n int) string { return strings.TrimSpace(strings.Repeat("word ", n)) + "." }
@@ -189,7 +191,7 @@ func TestReleaseBodyReads(t *testing.T) {
 			version := strings.TrimPrefix(tag, "v")
 			o, x := notesRepo(t, cutover, changelogWith([2]string{version, csec}))
 			o.GH, o.GHRepo, o.Version = fakeNotesGH(t, body, published), "bogworks/mash", version
-			err := releaseBodyReads(o, x, tag)
+			err := releaseBodyReads(o, x, tag, true)
 			if c.want == "" {
 				if err != nil {
 					t.Fatal(err)
@@ -207,14 +209,14 @@ func TestReleaseBodyReads(t *testing.T) {
 	t.Run("with no earlier release only a compare link is required", func(t *testing.T) {
 		o, x := notesRepo(t, "v0.4.0", changelogWith([2]string{"0.4.1", sec}))
 		o.GH, o.GHRepo, o.Version = fakeNotesGH(t, sec+"\n"+link, nil), "bogworks/mash", "0.4.1"
-		if err := releaseBodyReads(o, x, "v0.4.1"); err != nil {
+		if err := releaseBodyReads(o, x, "v0.4.1", true); err != nil {
 			t.Fatal(err)
 		}
 	})
 	t.Run("a CHANGELOG.md at X with no section for the version is refused", func(t *testing.T) {
 		o, x := notesRepo(t, "v0.4.0", changelogWith([2]string{"0.4.0", sec}))
 		o.GH, o.GHRepo, o.Version = fakeNotesGH(t, sec+"\n"+link, published), "bogworks/mash", "0.4.1"
-		if err := releaseBodyReads(o, x, "v0.4.1"); err == nil || !strings.Contains(err.Error(), "has no section") {
+		if err := releaseBodyReads(o, x, "v0.4.1", true); err == nil || !strings.Contains(err.Error(), "has no section") {
 			t.Fatalf("got %v", err)
 		}
 	})
@@ -222,7 +224,7 @@ func TestReleaseBodyReads(t *testing.T) {
 		o, x := notesRepo(t, "v0.4.0", changelogWith([2]string{"0.4.1", sec}))
 		o.GH, o.GHRepo, o.Version = "/nonexistent/gh", "bogworks/mash", "0.4.1"
 		var oe opError
-		if err := releaseBodyReads(o, x, "v0.4.1"); err == nil || !asOp(err, &oe) {
+		if err := releaseBodyReads(o, x, "v0.4.1", true); err == nil || !asOp(err, &oe) {
 			t.Fatalf("got %v", err)
 		}
 	})
@@ -324,6 +326,62 @@ func TestCheckAssets_releaseBodyScope(t *testing.T) {
 	})
 }
 
+// A published release's page may be corrected afterwards; a draft's may not differ from the notes, and everything else
+// is still checked once published.
+// Not parallel: --assets on a published release swaps internal/release's package variables (release.AsReleased).
+func TestCheckAssets_publishedPageText(t *testing.T) {
+	noSigningKey(t)
+	sec := goodSection()
+	link := "\nFull changes: [v0.0.9...v0.1.0](https://github.com/bogworks/mash/compare/v0.0.9...v0.1.0)\n"
+	corrected := strings.Replace(sec, proseWords(45), "other "+proseWords(44), 1) + link
+	cases := []struct {
+		name  string
+		draft bool
+		body  string
+		asset bool   // a release asset's digest is not our build's
+		want  string // "" passes
+	}{
+		{name: "published, corrected page", body: corrected},
+		{name: "draft, differing text", draft: true, body: corrected, want: "same text"},
+		{name: "published, a commit list for a page", body: "- raw subject (a1b2c3d)\n", want: "commit hash"},
+		{name: "published, no compare link", body: sec, want: "no link to the full changes"},
+		{name: "published, another asset", body: corrected, asset: true, want: release.Binaries()[0].AssetName()},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := keylessFixture(t)
+			declareRelease(t, f.repo, release.Targets)
+			write(t, f.repo, "CHANGELOG.md", changelogWith([2]string{"0.1.0", sec}))
+			f.makeKeyless(t, "v0.0.9")
+			setAssets(t, f, func(have map[string]string) {
+				if c.asset {
+					have[release.Binaries()[0].AssetName()] = "sha256:" + shaOf("another")
+				}
+			})
+			f.editAssets(t, func(s string) string {
+				var m map[string]any
+				if err := json.Unmarshal([]byte(s), &m); err != nil {
+					t.Fatal(err)
+				}
+				m["body"], m["isDraft"] = c.body, c.draft
+				b, _ := json.Marshal(m)
+				return string(b)
+			})
+			err := checkAssets(context.Background(), f.o)
+			out := f.o.Out.(interface{ String() string }).String()
+			if c.want == "" {
+				if err != nil {
+					t.Fatalf("%v\n%s", err, out)
+				}
+				return
+			}
+			if exitCode(err) != 3 || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("err = %v, want %q\n%s", err, c.want, out)
+			}
+		})
+	}
+}
+
 // notesEntry is a change-log entry body that passes releasenotes.ChangelogEntry for 0.5.7.
 func notesEntry() string {
 	return "### Summary\n\n" + proseWords(45) + "\n\n### Upgrading\n\nNothing to do.\n\n### Added\n\n- One thing. [#1](https://github.com/bogworks/mash/pull/1)\n\n" +
@@ -402,7 +460,10 @@ func TestChangelogSectionOpens_notesFile(t *testing.T) {
 		if got := changelogStepName("0.5.6"); !strings.Contains(got, "opens with a Summary") {
 			t.Error(got)
 		}
-		if got := releaseBodyStepName("0.5.7"); !strings.Contains(got, "docs/release-notes/0.5.7.md") {
+		if got := releaseBodyStepName("0.5.7", true); !strings.Contains(got, "docs/release-notes/0.5.7.md") {
+			t.Error(got)
+		}
+		if got := releaseBodyStepName("0.5.7", false); strings.Contains(got, "docs/release-notes/") {
 			t.Error(got)
 		}
 	})
@@ -433,7 +494,7 @@ func TestReleaseBodyReads_notesFile(t *testing.T) {
 			}
 			o, x := notesRepo23(t, changelogWith([2]string{"0.5.7", notesEntry()}), file)
 			o.GH, o.GHRepo = fakeNotesGH(t, c.body, published), "bogworks/mash"
-			err := releaseBodyReads(o, x, "v0.5.7")
+			err := releaseBodyReads(o, x, "v0.5.7", true)
 			if c.want == "" {
 				if err != nil {
 					t.Fatal(err)
@@ -445,10 +506,17 @@ func TestReleaseBodyReads_notesFile(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a corrected published page passes", func(t *testing.T) {
+		o, x := notesRepo23(t, changelogWith([2]string{"0.5.7", notesEntry()}), notes)
+		o.GH, o.GHRepo = fakeNotesGH(t, strings.Replace(notes, "Because.", "Corrected.", 1)+"\n"+link, published), "bogworks/mash"
+		if err := releaseBodyReads(o, x, "v0.5.7", false); err != nil {
+			t.Fatal(err)
+		}
+	})
 	t.Run("a missing notes file is refused", func(t *testing.T) {
 		o, x := notesRepo23(t, changelogWith([2]string{"0.5.7", notesEntry()}), "")
 		o.GH, o.GHRepo = fakeNotesGH(t, notes+"\n"+link, published), "bogworks/mash"
-		if err := releaseBodyReads(o, x, "v0.5.7"); err == nil || !strings.Contains(err.Error(), "is missing") {
+		if err := releaseBodyReads(o, x, "v0.5.7", true); err == nil || !strings.Contains(err.Error(), "is missing") {
 			t.Fatalf("got %v", err)
 		}
 	})
@@ -456,7 +524,7 @@ func TestReleaseBodyReads_notesFile(t *testing.T) {
 		o, x := notesRepo23(t, changelogWith([2]string{"0.5.6", goodSection()}), "")
 		o.Version = "0.5.6"
 		o.GH, o.GHRepo = fakeNotesGH(t, goodSection()+"\nFull changes: [v0.5.5...v0.5.6](https://github.com/bogworks/mash/compare/v0.5.5...v0.5.6)\n", []releaseRow{{TagName: "v0.5.5"}}), "bogworks/mash"
-		if err := releaseBodyReads(o, x, "v0.5.6"); err != nil {
+		if err := releaseBodyReads(o, x, "v0.5.6", true); err != nil {
 			t.Fatal(err)
 		}
 	})

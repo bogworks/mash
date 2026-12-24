@@ -46,7 +46,8 @@ signs nothing. Publish only with `scripts/release-check publish`; a bare `gh rel
 
 **Releases are published as Latest: no `--not-latest`.** `install.sh` and the one-line install
 commands download from `releases/latest/download`, so a release that is not Latest is not what they install. `release-check publish` passes `--latest` and checks the read-back itself; rerunning it re-verifies. A tag never moves: once the release is published, its page text may still be corrected with `gh release edit`, but the tag and the
-assets are not changed.
+assets are not changed. `--assets` compares the page with the notes at X for a draft only; a published page is still
+held to the other body checks ([ADR 0290](decisions/0290-a-published-releases-page-may-differ-from-the-notes-at-its-commit.md)).
 
 ### What a keyless release does not prove
 
