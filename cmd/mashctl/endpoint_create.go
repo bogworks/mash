@@ -637,11 +637,10 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 		return epErrOf(addr, code, detail).WithWrap().WithHint(t.again)
 	}
 
-	// The lock of the output is held from before anything at its path is looked at until the command ends, so what is
-	// read below stays so. For the creds file of the config folder it is the lock that reissue and renew take. A dry run
-	// takes none.
+	// The locks of the output are held from before anything at its path is looked at until the command ends, so what is
+	// read below stays so. One is the lock that reissue and renew of the address take. A dry run takes none.
 	if !dry {
-		unlock, lerr := epLockOutputs("", outPath)
+		unlock, lerr := epLockOutputs(cfg, addr, outPath)
 		if lerr != nil {
 			return t, epResult{}, lerr
 		}
@@ -803,7 +802,7 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 		case user != pendingKey:
 			return refuse(&epRefusal{enroll.CodeAddressTaken, ""})
 		default:
-			epDonePending(outPath, addr, t.join, pendingKey)
+			epRemovePending(outPath, addr, t.join, pendingKey, false)
 			return t, epResult{userPub: pendingKey}, nil
 		}
 	}
@@ -886,10 +885,17 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 			epAfterStage()
 		}
 	}
+	// undoMade removes the staged key this run made, when a refusal leaves nothing to finish.
+	undoMade := func() {
+		if madePending {
+			epRemovePending(outPath, addr, t.join, pub, true)
+		}
+	}
 	// Under a policy the address is checked first, with the refusals enroll.Create would make, so that nothing is
-	// written to the account for a create that would be refused afterwards.
+	// written to the account for a create that would be refused afterwards. A key this run staged is removed.
 	if gen > 0 {
 		if perr := enroll.Precheck(ctx, deps, addr, pub); perr != nil {
+			undoMade()
 			if r, ok := epRefusalOf(perr); ok {
 				return refuse(r)
 			}
@@ -915,6 +921,7 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 					// The staged key stays: it may be the only copy of the live key's seed.
 					return t, epResult{}, clockBehind(r.Code, r.Detail)
 				}
+				undoMade() // the refusal is permanent
 				return refuse(r)
 			}
 			return partial(fmt.Sprintf("endpoint %s may be recorded but its credentials were not written: %s", addr, admin.RewordUnavailable(err.Error())))
@@ -945,7 +952,7 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 			return partial(fmt.Sprintf("endpoint %s is recorded but %s was not written: %v%s", addr, outPath, werr, oldFileNote(bak)))
 		}
 		if t.makeKey {
-			epDonePending(outPath, addr, t.join, res.PublicKey)
+			epRemovePending(outPath, addr, t.join, res.PublicKey, false)
 		}
 		if bak != "" {
 			noteBackup(stderr, outPath, bak) // only now: a command that failed has named it in its error
@@ -956,6 +963,7 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 		// Under the policy lock, so that the first apply neither commits during the issue nor pushes without it (#2530).
 		release, err := policyHoldNone(ctx, cfg, env, adm)
 		if err != nil {
+			undoMade()
 			if r := policyMeanwhile(addr, err, t.again); r != nil {
 				return t, epResult{}, r
 			}
@@ -965,8 +973,8 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 		return issue(ctx, nil)
 	}
 	// The endpoint's scoped key and template are written to the account, on every server, before the credential is
-	// signed with that key. A write that failed returns the error to print; a staged key stays, and a rerun finishes
-	// with it.
+	// signed with that key. A write that failed returns the error to print; a key this run staged is removed when
+	// nothing was changed, and kept (a rerun finishes with it) when the write may be on some servers.
 	var (
 		outT   epTarget
 		outRes epResult
@@ -974,13 +982,16 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 	)
 	_, _, noRecord := adm.UserOf(ctx, addr)
 	way := lostKeyWay{recorded: noRecord == nil, delete: in.cmd("mashctl endpoint delete " + addr.String()), apply: in.cmd("mashctl policy apply FILE")}
-	written, finished, err := policyCreateWrite(ctx, cfg, env, addr, gen, t.again, way, func(ctx context.Context, pc *policyCreated) error {
+	written, keep, finished, err := policyCreateWrite(ctx, cfg, env, addr, gen, t.again, way, func(ctx context.Context, pc *policyCreated) error {
 		outT, outRes, outErr = issue(ctx, pc)
 		return outErr
 	})
 	if finished {
 		defer written.release()
 		return outT, outRes, outErr
+	}
+	if !keep {
+		undoMade()
 	}
 	return t, epResult{}, err
 }

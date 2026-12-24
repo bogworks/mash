@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -63,8 +65,8 @@ var epLockWait = 10 * time.Second
 // errEpOldLock is returned by epLock when a directory is at the lock path: a lock left or held by an older mash.
 var errEpOldLock = errors.New("lock is a directory")
 
-// epLockPath is the lock of the output at outPath: the file beside the endpoint's creds path, else, with no config
-// directory, beside the output file.
+// epLockPath is the lock of the creds file of addr, which renew takes too; with no config directory it is the file
+// beside the output.
 func epLockPath(cfg config.Config, addr sap.Address, outPath string) string {
 	if cp, err := credsFileFor(cfg, addr); err == nil {
 		return cp + ".lock"
@@ -72,10 +74,40 @@ func epLockPath(cfg config.Config, addr sap.Address, outPath string) string {
 	return outPath + ".lock"
 }
 
-// epLockOutputs takes the locks of a run that writes outPath: credsLock, the lock of the creds file of the address (""
-// when the run takes none beside its output's own), then <outPath>.lock. One file is locked once: two locks of one file
-// block each other. Nothing is written into a lock file. The order is these two, then the name and key locks.
-func epLockOutputs(credsLock, outPath string) (unlock func(), err error) {
+// epOutLockPath is the lock of the output at outPath: a file in the locks folder of the config directory, named by a
+// hash of the output's absolute path with the symlinks of its folder resolved, so that no file is made beside the
+// output and two spellings of one path share a lock. With no config directory it is <outPath>.lock.
+func epOutLockPath(cfg config.Config, outPath string) string {
+	if cfg.Dir == "" {
+		return outPath + ".lock"
+	}
+	dir, base := filepath.Split(outPath)
+	if !filepath.IsAbs(dir) {
+		if wd, err := os.Getwd(); err == nil {
+			dir = wd + string(filepath.Separator) + dir // not Join: ".." after a symlink is resolved, not cut
+		}
+	}
+	sum := sha256.Sum256([]byte(filepath.Join(epRealDir(dir), base)))
+	return filepath.Join(cfg.Dir, "locks", hex.EncodeToString(sum[:])+".lock")
+}
+
+// epRealDir is dir with its symlinks resolved. The part of it that does not exist yet is kept as written.
+func epRealDir(dir string) string {
+	if real, err := filepath.EvalSymlinks(dir); err == nil {
+		return real
+	}
+	parent, name := filepath.Split(strings.TrimRight(dir, string(filepath.Separator)))
+	if parent == "" || parent == dir {
+		return filepath.Clean(dir)
+	}
+	return filepath.Join(epRealDir(parent), name)
+}
+
+// epLockOutputs takes the locks of a run that writes outPath for addr: the lock of the creds file of the address, then
+// the lock of the output. Every run that writes an output takes both, so two runs on one file meet on one lock. One
+// file is locked once: two locks of one file block each other. Nothing is written into a lock file. The order is these
+// two, then the name and key locks.
+func epLockOutputs(cfg config.Config, addr sap.Address, outPath string) (unlock func(), err error) {
 	var held []func()
 	unlock = func() {
 		for _, u := range slices.Backward(held) {
@@ -83,10 +115,7 @@ func epLockOutputs(credsLock, outPath string) (unlock func(), err error) {
 		}
 	}
 	var first os.FileInfo
-	for _, p := range []string{credsLock, outPath + ".lock"} {
-		if p == "" {
-			continue
-		}
+	for _, p := range []string{epLockPath(cfg, addr, outPath), epOutLockPath(cfg, outPath)} {
 		if fi, err := os.Stat(p); err == nil && first != nil && os.SameFile(first, fi) {
 			continue
 		}
@@ -123,15 +152,16 @@ func epStagedRevoked(pending string) error {
 		"the staged key was revoked; it was kept: move it aside and run again:", pending)
 }
 
-// epDonePending removes <outPath>.pending, the staged seed or rotation marker of this run, once the output, read back,
-// holds its key pub for addr. It is the only removal of that file, and nothing renames over it: a run that is refused or
-// fails keeps it. Call it only for a run that made the file or resumes it.
-func epDonePending(outPath string, addr sap.Address, join bool, pub string) {
+// epRemovePending removes <outPath>.pending, the staged seed or rotation marker, and only while the file holds the key
+// pub for addr. It is the only removal of that file, and nothing renames over it. Call it under the output's lock, in
+// two cases: refused is true when this run made the file and was refused (ADR 0297); else the run made or resumes the
+// file, and it goes once the output, read back, holds the key. Every other run keeps it.
+func epRemovePending(outPath string, addr sap.Address, join bool, pub string, refused bool) {
 	pending := outPath + ".pending"
 	if marker, _ := epMarkerMatches(outPath, pub, addr); !marker && epStagedPub(pending) != pub {
 		return
 	}
-	if epOutHolds(outPath, addr, join, pub) {
+	if refused || epOutHolds(outPath, addr, join, pub) {
 		os.Remove(pending)
 	}
 }
@@ -784,7 +814,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 	if epBeforeReissueLock != nil {
 		epBeforeReissueLock()
 	}
-	unlock, lerr := epLockOutputs(epLockPath(r.cfg, addr, outPath), outPath)
+	unlock, lerr := epLockOutputs(r.cfg, addr, outPath)
 	if lerr != nil {
 		return "", 0, nil, &epFail{bare: lerr}
 	}
@@ -818,6 +848,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		}
 	}
 	marker := outPath + ".pending"
+	made := false // this run wrote the .pending file: the marker, or the staged key
 	if !makeKey && !resume {
 		// The rotation is recorded before the directory moves, and removed only after the JWT is written: a run stopped
 		// in between is finished by the same command, which finds the marker.
@@ -830,9 +861,9 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 			if err := epWriteNew(marker, epMarker(pub, addr, *r.restored)); err != nil {
 				return "", 0, nil, &epFail{code: "write", detail: fmt.Sprintf("cannot record the rotation in %s: %v; nothing was changed", marker, err)}
 			}
+			made = true
 		}
 	}
-	made := false // this run wrote the staged key
 	if makeKey {
 		var err error
 		if epBeforeStage != nil {
@@ -850,13 +881,20 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 			epAfterStage()
 		}
 	}
-	// keyRecorded says this run wrote the issue record of the new key under a policy.
+	// keyRecorded says this run wrote the issue record of the new key under a policy: a staged key then stays.
 	keyRecorded := false
+	// undoMade removes the .pending file this run made, when a refusal leaves nothing to finish.
+	undoMade := func() {
+		if made && !(makeKey && keyRecorded) {
+			epRemovePending(outPath, addr, r.join, pub, true)
+		}
+	}
 	if gen == 0 {
 		// Under the policy lock, as a create with no policy issues, so that the first apply neither commits during the
 		// issue nor pushes without it (#2530). Under a policy the engine takes this lock (policyReissueRun).
 		release, herr := policyHoldNone(r.ctx, r.cfg, r.env, r.adm)
 		if herr != nil {
+			undoMade()
 			var pend *policyPendingError
 			if errors.As(herr, &pend) {
 				return "", 0, nil, &epFail{code: "policy", wrap: true, detail: "not reissued: " + pend.Error() + "; nothing was changed", hint: "mashctl policy apply --finish"}
@@ -929,6 +967,9 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		r.ctx = r.limit.next()
 		err := cancelLost(revoke)
 		var fi *epFutureIssuedError
+		if errors.As(err, &fi) || errors.Is(err, ctlkeys.ErrApplyRunning) {
+			undoMade() // nothing was revoked
+		}
 		switch {
 		case errors.As(err, &fi):
 			return "", 0, nil, &epFail{refused: true, code: "future_issued", detail: fi.err.Error()}
@@ -1028,6 +1069,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 				return issue()
 			})
 		if perr != nil { // stopped before anything was signed or pushed
+			undoMade()
 			return "", 0, nil, &epFail{bare: perr}
 		}
 		err = runErr
@@ -1041,13 +1083,19 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 	if err != nil {
 		var fi *epFutureIssuedError
 		if errors.As(err, &fi) {
+			undoMade()
 			return "", 0, nil, &epFail{refused: true, code: "future_issued", detail: fi.err.Error()}
 		}
 		if errors.Is(err, ctlkeys.ErrApplyRunning) { // the lock was never taken: nothing was revoked
+			undoMade()
 			return "", 0, nil, epApplyRunning()
 		}
 		if writeErr != nil && errors.Is(err, writeErr) {
-			// The account write failed. The marker or the staged key stays, and the rerun finds it.
+			// The account write failed. One that may be on some servers keeps the marker or the staged key, and the rerun
+			// finds it.
+			if policyReissueNothingPushed(writeErr) {
+				undoMade()
+			}
 			earlier, also := 0, together
 			if !rotating { // the write was for the earlier keys alone
 				earlier, also = len(lost), 0
@@ -1060,8 +1108,14 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		}
 		if ref, ok := epRefusalOf(err); ok {
 			if ref.Code == enroll.CodeClockBehind {
+				// A staged key stays: it may be the only copy of the live key's seed. The marker of a rotation that did not
+				// start goes.
+				if !makeKey && rotating {
+					undoMade()
+				}
 				return "", 0, nil, r.clockBehind(ref.Code, ref.Detail)
 			}
+			undoMade()
 			return "", 0, nil, &epFail{refused: true, code: ref.Code, detail: ref.Detail}
 		}
 		if apply.Unapplied(err) {
@@ -1144,7 +1198,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 	}
 	// The readback confirmed the key: the staged seed or marker is not needed any more. Removed only now, so a run
 	// stopped before this point finds it and finishes without revoking the key it installed.
-	epDonePending(outPath, addr, r.join, res.PublicKey)
+	epRemovePending(outPath, addr, r.join, res.PublicKey, false)
 	if bak != "" {
 		noteBackup(r.stderr, outPath, bak) // only now: a command that failed has named it in its error
 	}

@@ -305,8 +305,7 @@ func init() {
 		w := wideWorld(t, "")
 		w.do("endpoint", "create", confLongAddr)
 		w.do("endpoint", "delete", confLongAddr, "--yes")
-		pending := filepath.Join(w.a.env["MASH_CONFIG_DIR"], confLongAddr+".creds")
-		return wideRan{ran: w.run("endpoint", "create", confLongAddr), subs: append(addrSub(confLongAddr), "<path>", pending)}
+		return wideRan{ran: w.run("endpoint", "create", confLongAddr), subs: addrSub(confLongAddr)}
 	})
 	reg("wide-file-exists", func(t *testing.T) wideRan {
 		w := wideWorld(t, "")

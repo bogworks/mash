@@ -195,7 +195,7 @@ func TestEndpointPublishStagedSyncsAndKeepsPending(t *testing.T) {
 	if !synced {
 		t.Error("the directory was not synced")
 	}
-	// publishing never removes the pending file; epDonePending does that, after it has read the output back
+	// publishing never removes the pending file; epRemovePending does that, after it has read the output back
 	if _, err := os.Lstat(pending); err != nil {
 		t.Error("pending file removed")
 	}

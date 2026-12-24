@@ -349,7 +349,7 @@ func TestEndpointCreateOverAFileTakesTheLock(t *testing.T) {
 	a := ad("lk-nobody")
 	out := h.creds(a)
 	mustWrite(t, out, []byte("an old file\n"))
-	holdLock(t, out+".lock")
+	holdLock(t, out+".lock") // the creds lock: out is the creds file
 	prev := epLockWait
 	epLockWait = 20 * time.Millisecond
 	t.Cleanup(func() { epLockWait = prev })

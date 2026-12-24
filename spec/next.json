@@ -132,7 +132,7 @@
    "id": "wide-address-deleted",
    "where": "mashctl endpoint create",
    "case": "The address was deleted before, the address is 64 characters",
-   "text": "error: the endpoint was deleted and its address cannot be used again\n  <address>\n  the .pending file was kept:\n  <path>.pending",
+   "text": "error: the endpoint was deleted and its address cannot be used again\n  <address>",
    "stream": "stderr",
    "exit": 1,
    "issue": "#2425",

@@ -4,7 +4,7 @@ date: 2026-12-24
 decision-makers: the mash maintainers
 ---
 
-# An output is locked, and a pending file is removed only when the output holds its key
+# An output is locked, and a pending file that may be needed is kept
 
 ## Context and Problem Statement
 
@@ -28,11 +28,14 @@ can be the only copy of the seed of a live key.
 
 Chosen: lock the output for the whole run, and remove a pending file in one place only.
 
-1. A run holds `PATH.lock`, and `reissue` also the lock of the address's creds file, before it looks at `PATH`. Nothing
-   is written into a lock file. When another run holds one, the command is refused with
-   `another run is writing PATH; run this again later`.
-2. `PATH.pending` is removed only by the run that made or resumes it, after `PATH`, read back, holds its key. A run that
-   is refused or fails keeps it and names it.
+1. Before it looks at `PATH`, `create` and `reissue` take the lock of the address's creds file (`<creds file>.lock`,
+   which `renew` takes too) and then the lock of the output. The output's lock is a file in the `locks` folder (mode
+   0700) of the config folder, named by a hash of the absolute path of `PATH` with the symlinks of its folder resolved,
+   so that no file is made beside `PATH`; with no config folder it is `PATH.lock`. Nothing is written into a lock file.
+   When another run holds one, the command is refused with `another run is writing PATH; run this again later`.
+2. One function removes `PATH.pending`, under the lock and only while the file holds the run's key, in two cases: the
+   run made or resumes it and `PATH`, read back, holds its key; or this very run made it and is refused before anything
+   was recorded or sent. A file of an earlier run is kept and named, and so is one after an unclear failure.
 3. A rotation that finds a `PATH.pending` that is not its own marker refuses before anything changes.
 
 A dry run takes no lock. `renew` takes the creds lock as before.
@@ -40,10 +43,12 @@ A dry run takes no lock. `renew` takes the creds lock as before.
 ### Consequences
 
 * Good, because a run cannot remove a seed that another run, or its own rerun, needs.
-* Bad, because pending files of refused runs stay until the person moves them.
-* Bad, because after a refused `--public-key` rotation, another key at the same `PATH` is refused until the person
-  moves the kept marker.
-* Bad, because lock files stay beside the output.
+* Good, because a refused run leaves no private key behind, and a refused `--public-key` rotation does not block the
+  next key at its path.
+* Bad, because pending files of earlier runs and of unclear failures stay until the person moves them.
+* Bad, because lock files collect in the config folder, one for each output path.
+* Bad, because two config folders, or two spellings that differ only in case on a filesystem that ignores case, give one
+  output two locks.
 * Bad, because a staged seed names no address: a seed that another address staged and never recorded is not told apart.
 
 ### Confirmation
@@ -60,7 +65,7 @@ Tests in `cmd/mashctl` cover each of the three rules.
 ### Lock and one removal
 
 * Good, because there is one place to get right.
-* Bad, because a `.lock` file is made beside the output.
+* Bad, because a lock file is made for each output path.
 
 ## More Information
 

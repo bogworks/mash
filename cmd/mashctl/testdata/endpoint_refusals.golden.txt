@@ -251,7 +251,7 @@ stdout:
 == reissue_public_key_issued
 exit 1
 stderr:
-error: the public key <KEY> was already issued to another address the .pending file was kept: <TMP>/out.join.pending
+error: the public key <KEY> was already issued to another address
 hint: mash key create --out NAME.seed
 stdout:
 == reissue_key_unchanged

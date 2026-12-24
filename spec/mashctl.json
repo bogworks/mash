@@ -989,24 +989,23 @@
          },
          {
           "case": "The address was deleted before",
-          "text": "error: acme.demo.bob was deleted and its address cannot be used again\n  the .pending file was kept:\n  <config dir>/acme.demo.bob.creds.pending",
+          "text": "error: acme.demo.bob was deleted and its address cannot be used again",
           "stream": "stderr",
-          "exit": 1,
-          "note": "The key this run staged is kept."
+          "exit": 1
          },
          {
-          "case": "The address exists and a .pending file is beside the output",
+          "case": "The address exists and an earlier run's .pending file is beside the output",
           "text": "error: acme.demo.bob already exists\n  the .pending file was kept:\n  acme.demo.bob.join.pending",
           "stream": "stderr",
           "exit": 1,
-          "note": "A refused or failed run keeps PATH.pending, which may be the only copy of a seed, and names it; no remedy is given. When the whole fits in 80 columns it is one line: <error>; the .pending file <path> was kept."
+          "note": "PATH.pending is removed only by the run that made it, when it is refused before anything was recorded or sent. A file of an earlier run, or one kept after an unclear failure, may be the only copy of a seed: it is kept and named, and no remedy is given. When the whole fits in 80 columns it is one line: <error>; the .pending file <path> was kept."
          },
          {
           "case": "--out, and another run is writing the same path",
           "text": "error: another run is writing acme.demo.bob.join; run this again later",
           "stream": "stderr",
           "exit": 1,
-          "note": "Nothing was changed. The run waits up to 10 seconds first. The lock is the file <out>.lock, into which nothing is written; it stays beside the output, and a dry run takes none."
+          "note": "Nothing was changed. The run waits up to 10 seconds first. The lock is a file in the locks folder of the config folder, one for each output path, into which nothing is written; with no config folder it is <out>.lock. A dry run takes none."
          },
          {
           "case": "A file was at the output path: it is backed up",
@@ -2077,7 +2076,7 @@
           "text": "error: another run is writing acme.demo.bob.join; run this again later",
           "stream": "stderr",
           "exit": 1,
-          "note": "Nothing was changed. The run waits up to 10 seconds first. The lock is the file <out>.lock, into which nothing is written; it stays beside the output, and a dry run takes none."
+          "note": "Nothing was changed. The run waits up to 10 seconds first. The lock is a file in the locks folder of the config folder, one for each output path, into which nothing is written; with no config folder it is <out>.lock. A dry run takes none."
          },
          {
           "case": "--public-key, and the .pending file is not this rotation's marker",

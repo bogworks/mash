@@ -394,7 +394,7 @@ func TestCreateUnderPolicyStops(t *testing.T) {
 	}
 }
 
-// Without --public-key the key is staged: it is kept after a refused run and after a partial write.
+// Without --public-key the key is staged: it is removed when nothing was changed and kept for the rerun after a partial write.
 func TestCreateUnderPolicyStagedKey(t *testing.T) {
 	for _, partial := range []bool{false, true} {
 		s := newShowEnv(t, true)
@@ -409,8 +409,8 @@ func TestCreateUnderPolicyStagedKey(t *testing.T) {
 			t.Fatalf("exit %d, stderr %q", code, se)
 		}
 		_, err := os.Lstat(join + ".pending")
-		if err != nil {
-			t.Errorf("partial %v: the staged key was not kept: %v", partial, err)
+		if partial != (err == nil) {
+			t.Errorf("partial %v: staged key present = %v", partial, err == nil)
 		}
 		if _, err := os.Lstat(join); err == nil {
 			t.Error("a join file was written")
@@ -521,8 +521,8 @@ func TestCreateUnderPolicyRefusesBeforeTheWrite(t *testing.T) {
 	}
 }
 
-// A refused create keeps the key it staged: no refusal removes a .pending file.
-func TestCreateUnderPolicyRefusalKeepsStagedKey(t *testing.T) {
+// A refused create leaves no staged key behind (nothing was written to a server, so no rerun needs it).
+func TestCreateUnderPolicyRefusalRemovesStagedKey(t *testing.T) {
 	s := newShowEnv(t, true)
 	s.state(3, 0, policyapply.StateApplied)
 	fake := useFakeCreate(t, s)
@@ -536,13 +536,13 @@ func TestCreateUnderPolicyRefusalKeepsStagedKey(t *testing.T) {
 	if len(fake.calls) != 0 {
 		t.Error("the account write ran")
 	}
-	if _, err := os.Lstat(join + ".pending"); err != nil {
-		t.Errorf("the staged key was not kept: %v", err)
+	if _, err := os.Lstat(join + ".pending"); err == nil {
+		t.Error("the staged key was left as .pending after a permanent refusal")
 	}
 }
 
-// A refusal that comes after the account write (a race for the address) keeps the staged key too.
-func TestCreateUnderPolicyLateRefusalKeepsStagedKey(t *testing.T) {
+// A refusal that comes after the account write (a race for the address) is permanent too: the staged key goes.
+func TestCreateUnderPolicyLateRefusalRemovesStagedKey(t *testing.T) {
 	s := newShowEnv(t, true)
 	s.state(3, 0, policyapply.StateApplied)
 	useFakeCreate(t, s)
@@ -555,8 +555,8 @@ func TestCreateUnderPolicyLateRefusalKeepsStagedKey(t *testing.T) {
 	if _, se, code := s.run("endpoint", "create", testenvOwnerAddr("dev", "late"), "--out", join); code != 1 {
 		t.Fatalf("exit %d, stderr %q", code, se)
 	}
-	if _, err := os.Lstat(join + ".pending"); err != nil {
-		t.Errorf("the staged key was not kept: %v", err)
+	if _, err := os.Lstat(join + ".pending"); err == nil {
+		t.Error("the staged key was left as .pending")
 	}
 }
 

@@ -120,11 +120,9 @@ Stream: stderr. Exit code: 1.
 
 ```text
 error: acme.demo.bob was deleted and its address cannot be used again
-  the .pending file was kept:
-  <config dir>/acme.demo.bob.creds.pending
 ```
 
-### The address exists and a .pending file is beside the output
+### The address exists and an earlier run's .pending file is beside the output
 
 Stream: stderr. Exit code: 1.
 

@@ -75,13 +75,14 @@ func policyStop(verb string, cfg config.Config, env func(string) string, ks *ctl
 // what to print. The engine holds the policy lock until finish returns, so the credential and the directory record
 // exist before a policy apply can run. A returned error is what the command prints. finished is true when finish was called: its
 // error, if any, is then finish's own (the caller already holds it), and the *policyCreated is returned so that the
-// caller calls release on it. When finish was not called, the *policyCreated is nil.
+// caller calls release on it. When finish was not called, the *policyCreated is nil, and keep says that the write may be
+// on some servers.
 func policyCreateWrite(ctx context.Context, cfg config.Config, env func(string) string, addr sap.Address, gen int, again string, way lostKeyWay,
-	finish func(context.Context, *policyCreated) error) (pc *policyCreated, finished bool, err error) {
+	finish func(context.Context, *policyCreated) error) (pc *policyCreated, keep, finished bool, err error) {
 	name := addr.String()
 	eng, err := policyCreateConnect(ctx, cfg)
 	if err != nil {
-		return nil, false, epErrOf(addr, "server", admin.RewordUnavailable(config.Clean(err.Error()))+"; nothing was changed").WithWrap()
+		return nil, false, false, epErrOf(addr, "server", admin.RewordUnavailable(config.Clean(err.Error()))+"; nothing was changed").WithWrap()
 	}
 	var loaded []nkeys.KeyPair
 	_, err = eng.CreateEndpoint(ctx, name, uint64(gen), func(ctx context.Context, res engine.CreateEndpointResult) error {
@@ -109,21 +110,22 @@ func policyCreateWrite(ctx context.Context, cfg config.Config, env func(string) 
 		return finish(ctx, pc)
 	})
 	if finished {
-		return pc, true, err
+		return pc, false, true, err
 	}
 	eng.Close()
 	var pe *policyapply.PartialWriteError
 	if errors.As(err, &pe) && pe.KeptPrevious {
-		return nil, false, createRejected(addr, pe, operatorKeyFile(cfg, env), again)
+		return nil, true, false, createRejected(addr, pe, operatorKeyFile(cfg, env), again)
 	}
 	if err == nil { // the engine did not call finish: nothing was issued
-		return nil, false, cliframe.Failf("%s: the account write did not finish; nothing was changed", name)
+		return nil, false, false, cliframe.Failf("%s: the account write did not finish; nothing was changed", name)
 	}
 	shown := createWriteError(addr, err, again, way)
-	if !createWriteMayHaveWritten(err) { // nothing was pushed
+	keep = createWriteMayHaveWritten(err)
+	if !keep { // nothing was pushed
 		shown = markIssuerStop(err, shown)
 	}
-	return nil, false, shown
+	return nil, keep, false, shown
 }
 
 // proofRowsByServer is one row for each proved server, by name, saying how it was proved, in the words of policy
