@@ -45,7 +45,7 @@ func joinBaseOf(cfg config.Config) (joinBase, error) {
 	if cfg.TLSCA != "" {
 		raw, err := os.ReadFile(cfg.TLSCA)
 		if err != nil {
-			return b, fmt.Errorf("cannot read the CA file %s: %v", echo.Path(cfg.TLSCA), errors.Unwrap(err))
+			return b, fmt.Errorf("cannot read the CA file %s: %w", echo.Path(cfg.TLSCA), errors.Unwrap(err))
 		}
 		defer clear(raw)
 		certs, ok := onlyCertificates(raw)
