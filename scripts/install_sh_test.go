@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -1729,7 +1730,7 @@ func TestInstallSh_aSignalWhileStagingReleasesTheLock(t *testing.T) {
 	if err != nil {
 		t.Skip("no cp")
 	}
-	for _, sig := range []string{"INT", "TERM", "HUP"} {
+	for sig, status := range map[string]int{"INT": 130, "TERM": 143, "HUP": 129} {
 		t.Run(sig, func(t *testing.T) {
 			rel, _, _ := fakeRelease(t)
 			home := tempHome(t)
@@ -1738,11 +1739,40 @@ func TestInstallSh_aSignalWhileStagingReleasesTheLock(t *testing.T) {
 			stub := "[ -d \"$LOCKDIR\" ] && echo >\"$SEEN\"\nkill -s " + sig + " -- \"-$PPID\"\nexec \"$REAL_CP\" \"$@\"\n"
 			tools := installTools(t, map[string]string{"cp": stub})
 			r := runInstallGroup(t, true, rel, tools, home, dest, "install.sh", "REAL_CP="+realCp, "SEEN="+seen, "LOCKDIR="+filepath.Join(dest, installLock))
-			if r.err == nil {
-				t.Fatalf("want the install stopped by SIG%s:\n%s", sig, r.out)
+			// The script exits on the signal from its own trap: a shell that the signal kills can die inside cleanup.
+			var exit *exec.ExitError
+			if !errors.As(r.err, &exit) || exit.ExitCode() != status {
+				t.Fatalf("SIG%s: err = %v, want exit status %d:\n%s", sig, r.err, status, r.out)
 			}
 			if _, err := os.Stat(seen); err != nil {
 				t.Error("the lock was not held while staging")
+			}
+			assertNothingInstalled(t, dest)
+		})
+	}
+}
+
+// A second signal while the exit cleanup runs (Ctrl-C twice, a closing terminal) does not cut it short.
+func TestInstallSh_aSignalDuringCleanupDoesNotCutItShort(t *testing.T) {
+	realRm, err := exec.LookPath("rm")
+	if err != nil {
+		t.Skip("no rm")
+	}
+	for _, sig := range []string{"INT", "TERM", "HUP"} {
+		t.Run(sig, func(t *testing.T) {
+			rel, _, _ := fakeRelease(t)
+			home := tempHome(t)
+			dest := filepath.Join(home, "bin")
+			seen := filepath.Join(t.TempDir(), "seen")
+			// cp fails, so the install gives up; the signal arrives at the cleanup's first rm.
+			stub := "[ -e \"$SEEN\" ] || { echo >\"$SEEN\"; kill -s " + sig + " -- \"-$PPID\"; }\nexec \"$REAL_RM\" \"$@\"\n"
+			tools := installTools(t, map[string]string{"cp": "exit 1\n", "rm": stub})
+			r := runInstallGroup(t, true, rel, tools, home, dest, "install.sh", "REAL_RM="+realRm, "SEEN="+seen)
+			if r.err == nil {
+				t.Fatalf("want the install to fail:\n%s", r.out)
+			}
+			if _, err := os.Stat(seen); err != nil {
+				t.Error("no signal was sent during the cleanup")
 			}
 			assertNothingInstalled(t, dest)
 		})

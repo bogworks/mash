@@ -240,13 +240,16 @@ func epReissue(in *epInput, g cliframe.Global, env func(string) string, lookup c
 	return t, epResult{userPub: userPub, acked: acked, proof: *proof, rotated: !*restored, cancelledAgain: *cancelled, reissued: pol}, nil
 }
 
-// reissuePush calls record as the last step before its push, and revokes the old user key of a reissue under a policy in the account, on every server, at the time at.
-type reissuePush = func(ctx context.Context, user string, at time.Time, record func(context.Context) error) error
+// reissuePush revokes users, the old user key of a reissue under a policy and the earlier ones a server accepts again, in
+// one write of the account, on every server, at the time at. It calls record as the last step before its push.
+type reissuePush = func(ctx context.Context, users []string, at time.Time, record func(context.Context) error) error
 
 // policyReissued is what the account write of a reissue under a policy did.
 type policyReissued struct {
 	proved, servers int  // the servers proved to apply the account record, and the servers asked
 	wrote           bool // a push happened (false: the old key was already revoked, or the rotation needed none)
+	proof           revokeProof
+	putBack         int // the lost revocations of other keys the writes put back
 }
 
 // policyReissuedLine is the success line of a reissue under a policy: the write's server count when a write happened,
@@ -869,9 +872,9 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		*r.cancelled = len(again)
 		return nil
 	}
-	// cancelLost cancels, by themselves, those earlier keys that are neither the current key nor the new one.
-	cancelLost := func() error {
-		r.ctx = r.limit.next()
+	// cancelLost cancels, by themselves and with revoke, those earlier keys that are neither the current key nor the new
+	// one. A reissue with an old key to cancel cancels them with that one instead.
+	cancelLost := func(revoke func(ctx context.Context, users, again []string) error) error {
 		return r.adm.WithNameLock(r.ctx, addr, func(ctx context.Context, _ admin.NameLock) error {
 			cur, _, err := r.adm.UserOf(ctx, addr) // another run may have changed it since the earlier keys were read
 			if err != nil {
@@ -892,10 +895,11 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		return &epFail{code: "server", again: true, detail: fmt.Sprintf("%s of %s may not be cancelled: %s",
 			plural(len(lost), "an earlier key", "earlier keys"), addr, admin.RewordUnavailable(err.Error()))}
 	}
-	// With no policy, a key in the directory that is the one to sign is not revoked by enroll.Reissue, so the lost ones
-	// are cancelled here. Under a policy they are cancelled after the account write, below.
+	// A key in the directory that is the one to sign is not revoked by enroll.Reissue, so the lost ones are cancelled
+	// here, or, under a policy, below in the engine's write.
 	if gen == 0 && !rotating && len(lost) > 0 {
-		err := cancelLost()
+		r.ctx = r.limit.next()
+		err := cancelLost(revoke)
 		var fi *epFutureIssuedError
 		if (errors.As(err, &fi) || errors.Is(err, ctlkeys.ErrApplyRunning)) && !makeKey && !resume {
 			epDropMarker(outPath, pub, addr)
@@ -923,6 +927,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		err      error
 		pol      *policyReissued
 		writeErr error // the error of the account write of a reissue under a policy
+		together int   // the earlier keys that write was for
 	)
 	r.ctx = r.limit.next()
 	issue := func() (err error) {
@@ -947,24 +952,53 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		pol, runErr, perr = policyReissueRun(r.ctx, r.cfg, r.env, addr, gen, r.again,
 			func(scoped func(context.Context) (nkeys.KeyPair, error), push reissuePush) error {
 				deps.Scoped = scoped
-				deps.RevokeRecording = func(ctx context.Context, u string, record func(context.Context) error) error {
-					if epBeforeRevokeCheck != nil {
-						epBeforeRevokeCheck()
-					}
-					if err := checkRevoke(ctx, []string{u}); err != nil {
+				// The old key and the lost ones go in one write, before the credential is published: a failure leaves the
+				// staged key or the marker, and the same command does the write again.
+				write := func(ctx context.Context, users, again []string, record func(context.Context) error) error {
+					if err := checkRevoke(ctx, users); err != nil {
 						return err
 					}
+					together = len(again)
 					var recorded error
-					err := push(ctx, u, revokeAt, func(ctx context.Context) error {
+					err := push(ctx, users, revokeAt, func(ctx context.Context) error {
 						recorded = record(ctx)
-						keyRecorded = keyRecorded || recorded == nil
 						return recorded
 					})
 					// A refusal of the record is worded as a refusal, not as a failed write.
 					if _, refused := epRefusalOf(recorded); !refused {
 						writeErr = err
 					}
-					return err
+					if err != nil {
+						return err
+					}
+					for _, k := range again { // enroll records the current key itself
+						ctl.MarkRevoked(ctx, r.adm, k, revokeAt, r.stderr)
+					}
+					*r.cancelled = len(again)
+					return nil
+				}
+				deps.RevokeRecording = func(ctx context.Context, u string, record func(context.Context) error) error {
+					if epBeforeRevokeCheck != nil {
+						epBeforeRevokeCheck()
+					}
+					// Another run may have changed the current key since the earlier keys were read.
+					again := epWithout(lost, u, pub, epStagedPub(pending))
+					return write(ctx, append([]string{u}, again...), again, func(ctx context.Context) error {
+						err := record(ctx)
+						keyRecorded = keyRecorded || err == nil
+						return err
+					})
+				}
+				if !rotating && len(lost) > 0 {
+					err := cancelLost(func(ctx context.Context, users, again []string) error {
+						if epBeforeRevokeCheck != nil {
+							epBeforeRevokeCheck()
+						}
+						return write(ctx, users, again, func(context.Context) error { return nil })
+					})
+					if err != nil {
+						return err
+					}
 				}
 				return issue()
 			})
@@ -975,6 +1009,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		err = runErr
 		if err == nil && pol != nil {
 			acked = pol.proved
+			*r.proof = pol.proof
 		}
 	} else {
 		err = issue()
@@ -995,7 +1030,11 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 			if policyReissueNothingPushed(writeErr) {
 				undoStaged()
 			}
-			shown := policyReissueError(addr, writeErr, operatorKeyFile(r.cfg, r.env), r.again)
+			earlier, also := 0, together
+			if !rotating { // the write was for the earlier keys alone
+				earlier, also = len(lost), 0
+			}
+			shown := policyReissueError(addr, writeErr, earlier, also, operatorKeyFile(r.cfg, r.env), r.again)
 			if keyRecorded && policyReissueNothingPushed(writeErr) {
 				shown = noteRecorded(shown)
 			}
@@ -1093,15 +1132,6 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		// The readback confirmed the key: the staged seed is not needed any more. Removed only now, so a run stopped
 		// before this point finds the staged key and finishes without revoking the key it installed.
 		epDropStaged(pending, res.PublicKey)
-	}
-	if gen > 0 && len(lost) > 0 {
-		// The account write of a policy revokes only the key it replaces. The earlier ones are cancelled once the new
-		// credential is written, with the ordinary revocation.
-		written := acked
-		if err := cancelLost(); err != nil {
-			return "", 0, nil, lostFail(err)
-		}
-		acked = written
 	}
 	return res.PublicKey, acked, pol, nil
 }

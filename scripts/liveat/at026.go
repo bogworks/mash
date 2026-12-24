@@ -13,7 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -176,6 +175,12 @@ func sameKeyNewer(before, after credsState) bool {
 	return after.Key == before.Key && after.Seed == before.Seed && after.Key == after.Seed && after.Name == before.Name && after.Iat > before.Iat
 }
 
+// installedFirstRuns says whether after is before renewed with the credential issued at iat, the first run's, and not
+// with one signed later.
+func installedFirstRuns(before, after credsState, iat int64) bool {
+	return sameKeyNewer(before, after) && after.Iat == iat
+}
+
 // policyFiles lists, relative to root, every regular file or directory whose name has "policy" in it. An error means
 // the tree was not all read, so an empty list proves nothing.
 func policyFiles(root string) ([]string, error) {
@@ -230,7 +235,48 @@ func finishedFirst(out string, iat int64) bool {
 		return false
 	}
 	at, err := time.Parse(time.RFC3339, *j.RevokedAt)
-	return err == nil && at.Unix() == iat-1
+	return err == nil && at.Equal(time.Unix(iat-1, 0))
+}
+
+// unprovedRun says whether out, the --json answer of a run of renew, proved and cancelled nothing and signed a
+// credential or not as signed says, and returns the issue time of the credential it waited for.
+func unprovedRun(out string, signed bool) (int64, bool) {
+	var j struct {
+		Iat       *int64          `json:"iat"`
+		Signed    *bool           `json:"signed"`
+		Proved    *bool           `json:"proved"`
+		RevokedAt json.RawMessage `json:"revoked_at"`
+	}
+	if json.Unmarshal([]byte(out), &j) != nil || j.Iat == nil || j.Signed == nil || *j.Signed != signed || j.Proved == nil || *j.Proved || string(j.RevokedAt) != "null" {
+		return 0, false
+	}
+	return *j.Iat, true
+}
+
+// span is the time one command ran.
+type span struct{ start, end time.Time }
+
+// overlapping is how many of the spans overlap the time between from and to. A time not seen (zero) counts nothing.
+func overlapping(spans []span, from, to time.Time) (n int) {
+	if from.IsZero() || to.IsZero() {
+		return 0
+	}
+	for _, s := range spans {
+		if s.start.Before(to) && s.end.After(from) {
+			n++
+		}
+	}
+	return n
+}
+
+// firstAfter is the first of times later than t, or zero; also zero when t is.
+func firstAfter(times []time.Time, t time.Time) time.Time {
+	for _, x := range times {
+		if !t.IsZero() && x.After(t) {
+			return x
+		}
+	}
+	return time.Time{}
 }
 
 // isAuthViolation says whether err is the server refusing the credentials, not a failure to reach it.
@@ -247,12 +293,14 @@ func channelText(stdout string) string {
 	var out []string
 	for _, l := range strings.Split(stdout, "\n") {
 		var m struct {
-			Method string `json:"method"`
-			Params struct {
+			JSONRPC string          `json:"jsonrpc"`
+			ID      json.RawMessage `json:"id"`
+			Method  string          `json:"method"`
+			Params  struct {
 				Content string `json:"content"`
 			} `json:"params"`
 		}
-		if json.Unmarshal([]byte(l), &m) == nil && m.Method == "notifications/claude/channel" {
+		if json.Unmarshal([]byte(l), &m) == nil && m.JSONRPC == "2.0" && m.ID == nil && m.Method == "notifications/claude/channel" {
 			out = append(out, m.Params.Content)
 		}
 	}
@@ -402,6 +450,58 @@ func (s *at26) reportsAll(where, text string, fc []forgedCredential) {
 func (s *at26) sessionRefusals(p *Proc, n int) string {
 	p.WaitFor(40*time.Second, func(o, _ string) bool { return refusalReports(channelText(o)) >= n })
 	return channelText(p.Stdout())
+}
+
+// watchProofWait notes, until stop is called, when renew waits for proof for the endpoint addr, as the server sees it.
+// The wait starts with renew's first read of the connections (a CONNZ request of the system account). It ends with the
+// next write of the endpoint's name lock, which the revocation takes; a run that signs nothing takes it for nothing
+// else. Each time is zero when it was not seen.
+func (s *at26) watchProofWait(addr string) (stop func() (from, to time.Time), err error) {
+	a := s.a
+	who, err := sap.ParseAddress(addr)
+	if err != nil {
+		return nil, err
+	}
+	var mu sync.Mutex
+	var reads, locks []time.Time
+	var conns []*nats.Conn
+	closeAll := func() {
+		for _, nc := range conns {
+			nc.Close()
+		}
+	}
+	watch := func(creds, subject string, to *[]time.Time) error {
+		nc, err := nats.Connect(a.tlsURL(), nats.RootCAs(a.caPath()), nats.UserCredentials(creds), nats.MaxReconnects(0), nats.Timeout(5*time.Second))
+		if err != nil {
+			return err
+		}
+		conns = append(conns, nc)
+		if _, err := nc.Subscribe(subject, func(*nats.Msg) {
+			mu.Lock()
+			defer mu.Unlock()
+			*to = append(*to, time.Now())
+		}); err != nil {
+			return err
+		}
+		return nc.Flush()
+	}
+	err = watch(filepath.Join(a.srvDir, fileSysCreds), "$SYS.REQ.SERVER.PING.CONNZ", &reads)
+	if err == nil {
+		err = watch(s.adminCreds, "$KV.mash-leases.limits-lock."+who.Flat(), &locks)
+	}
+	if err != nil {
+		closeAll()
+		return nil, err
+	}
+	return func() (from, to time.Time) {
+		closeAll()
+		mu.Lock()
+		defer mu.Unlock()
+		if len(reads) > 0 {
+			from = reads[0]
+		}
+		return from, firstAfter(locks, from)
+	}, nil
 }
 
 // renew runs mashctl endpoint renew for who from the mashctl host, with a command limit above its --wait.
@@ -681,10 +781,16 @@ func (s *at26) inboxOnly(eps map[string]ep, dave, other credTarget) {
 		s.reportsAll("inbox", r.Text(), fc)
 		s.replacedNothing(path, "inbox", before, old)
 	}
-	rr := s.renew("renew-dave-short", "alice.dev.dave", 3*time.Second)
+	rr := s.renew("renew-dave-short", "alice.dev.dave", 3*time.Second, "--json")
 	s.renewNotProved("inbox only", rr)
+	iat, ok := unprovedRun(rr.Stdout, true)
+	a.C.Check("inbox only: --json: signed, proved=false, revoked_at=null", ok, snip(rr.Stdout))
 	// dave has run nothing since: a second run resumes the first and must stay unproved
-	s.renewNotProved("inbox only, run again before dave connects", s.renew("renew-dave-resume", "alice.dev.dave", 3*time.Second))
+	rr = s.renew("renew-dave-resume", "alice.dev.dave", 3*time.Second, "--json")
+	s.renewNotProved("inbox only, run again before dave connects", rr)
+	resumed, ok := unprovedRun(rr.Stdout, false)
+	a.C.Check("inbox only, run again before dave connects: --json: signed=false, the first run's iat, proved=false, revoked_at=null",
+		ok && resumed == iat, fmt.Sprintf("first iat %d; ", iat)+snip(rr.Stdout))
 	st, err := readCredsState(path)
 	a.C.Check("inbox: dave's creds file is unchanged until he runs a command", err == nil && st.Sum == before.Sum, errDetail(err))
 	a.C.Check("order: not proved, the old credential is still accepted", s.connect(old) == nil, "")
@@ -693,13 +799,17 @@ func (s *at26) inboxOnly(eps map[string]ep, dave, other credTarget) {
 	a.C.Check("inbox: mash inbox exits 0", r.Code == 0, exitDetail(r))
 	a.C.Check("inbox: mash inbox takes the credential and says so", strings.Contains(r.Text(), tookText), snip(grepLine(r.Text(), "credential")))
 	after, err := readCredsState(path)
-	a.C.Check("inbox: dave's creds file holds a JWT for the same key with a newer iat", err == nil && sameKeyNewer(before, after), fmt.Sprintf("iat %d -> %d, err %s", before.Iat, after.Iat, errDetail(err)))
+	a.C.Check("inbox: dave's creds file holds a JWT for the same key with a newer iat, the first run's", err == nil && installedFirstRuns(before, after, iat), fmt.Sprintf("iat %d -> %d, first run's iat %d, err %s", before.Iat, after.Iat, iat, errDetail(err)))
 	a.C.Check("order: taken, not proved yet: the old credential is still accepted", s.connect(old) == nil, "")
 
 	// An endpoint that runs only mash inbox is seen when a command of it is connected: the commands run back to back
 	// while renew waits.
+	proofWait, err := s.watchProofWait("alice.dev.dave")
+	if !a.C.Check("inbox: the harness watches for renew's wait for proof", err == nil, errDetail(err)) {
+		return
+	}
 	stop := make(chan struct{})
-	var succeeded atomic.Int32
+	var succeeded []span // the goroutine's until wg.Wait returns
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
@@ -710,16 +820,19 @@ func (s *at26) inboxOnly(eps map[string]ep, dave, other credTarget) {
 				return
 			default:
 			}
+			start := time.Now()
 			if a.Mash("dave-inbox-loop", s.he, env, "inbox").Code == 0 {
-				succeeded.Add(1)
+				succeeded = append(succeeded, span{start, time.Now()})
 			}
 		}
 	}()
 	rr = s.renew("renew-dave-again", "alice.dev.dave", 90*time.Second, "--json")
-	during := succeeded.Load() // before the loop is stopped: a command that ends later does not count
 	close(stop)
 	wg.Wait()
-	a.C.Check("inbox: at least one mash inbox of dave's succeeds while renew waits", during > 0, strconv.Itoa(int(during))+" succeeded")
+	from, to := proofWait()
+	during := overlapping(succeeded, from, to)
+	a.C.Check("inbox: at least one mash inbox of dave's succeeds while renew waits for proof (not only before or after)", during > 0,
+		fmt.Sprintf("%d of %d successes overlap the wait; wait seen to start %t, to end %t", during, len(succeeded), !from.IsZero(), !to.IsZero()))
 	s.renewFinished("inbox only, second run", rr, path, after)
 	refused, d := s.refusedWithin(old, 30*time.Second)
 	a.C.Check("order: after the proof, the old credential is refused", refused, d)

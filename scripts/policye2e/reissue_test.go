@@ -41,6 +41,38 @@ func (d *deployment) readRevocationTimes(ctx context.Context, t *testing.T) map[
 	return m
 }
 
+// loseRevocation writes the account as another tool would that worked from an older copy of it: as the servers hold it,
+// without the revocation of user.
+func (d *deployment) loseRevocation(ctx context.Context, t *testing.T, user string) {
+	t.Helper()
+	v := d.driver(ctx, t)
+	tok, err := v.res.Lookup(ctx, v.account)
+	if err != nil {
+		t.Fatalf("read the account JWT: %v", err)
+	}
+	ac, err := jwt.DecodeAccountClaims(tok)
+	if err != nil {
+		t.Fatalf("decode the account JWT: %v", err)
+	}
+	if _, had := ac.Revocations[user]; !had {
+		t.Fatalf("the user key %s is not revoked", user)
+	}
+	delete(ac.Revocations, user)
+	op, _, err := v.ks.Operator()
+	if err != nil {
+		t.Fatalf("the operator key: %v", err)
+	}
+	defer op.Wipe()
+	if tok, err = ac.Encode(op); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.cl.Push(ctx, tok, nil); err != nil {
+		t.Fatalf("push the account JWT: %v", err)
+	}
+	time.Sleep(2 * time.Second) // the server applies it
+	step(t, "another writer pushed the account without the revocation of %s", user)
+}
+
 // sameRevocations reports every revocation of before that after lacks or has at another time.
 func sameRevocations(t *testing.T, before, after map[string]int64, what string) {
 	t.Helper()
@@ -366,7 +398,57 @@ func TestE2EReissueUnderPolicy(t *testing.T) {
 		t.Errorf("build was reconnected by the reissue of %s: %v -> %v", design, cidsB[build], got[build])
 	}
 
-	// 6. one server down.
+	// 6. another writer of the account undoes the revocation of gus's first key, and its credential works again. The
+	// reissue cancels it in its own write, and so does a delete, of an endpoint in place and of a deleted one (#2876,
+	// #2880). Each write leaves the account and the ledger alike: the next policy command goes on.
+	lose := func() {
+		t.Helper()
+		d.loseRevocation(ctx, t, oldUser)
+		if err := d.connectWith(ctx, t, oldRaw); err != nil {
+			t.Fatalf("%s's first credential does not work with its revocation gone: %v", gus, err)
+		}
+	}
+	cancelled := func(what string) {
+		t.Helper()
+		if d.readRevocationTimes(ctx, t)[oldUser] == 0 {
+			t.Errorf("%s left %s's first key %s accepted", what, gus, oldUser)
+		}
+		if err := d.connectWith(ctx, t, oldRaw); err == nil || !authRefused(err) {
+			t.Errorf("a connect with %s's first credential after %s: %v, want it refused", gus, what, err)
+		} else {
+			step(t, "after %s, a connect with %s's first credential is refused: %v", what, gus, err)
+		}
+		d.wantShown(ctx, t, 1, 0)
+		v := d.driver(ctx, t)
+		held, err := v.res.Lookup(ctx, v.account)
+		if err != nil {
+			t.Fatalf("read the account JWT: %v", err)
+		}
+		if inForce, err := v.ledger.InForceJWT(); err != nil || inForce != held {
+			t.Errorf("after %s the record in force is not the one the servers hold (%v)", what, err)
+		} else {
+			step(t, "after %s the record in force is the one the servers hold", what)
+		}
+	}
+	lose()
+	r, _ = d.timedReissue(ctx, gus)
+	recordCommand(d.policyShow("endpoint reissue "+gus), r.Out, r.RC)
+	wantOut(t, "reissue "+gus+" with a lost revocation", r, 0, "Cancelled an earlier key of "+gus+" again")
+	cancelled("the reissue")
+	lose()
+	r = d.policyCtlRaw(ctx, "endpoint", "delete", gus, "--yes")
+	wantOut(t, "delete "+gus+" with a lost revocation", r, 0, "Cancelled an earlier key of "+gus+" again")
+	cancelled("the delete")
+	d.loseRevocation(ctx, t, oldUser) // gus's scoped key is gone, so the credential is refused already; the key is not
+	r = d.policyCtlRaw(ctx, "endpoint", "delete", gus)
+	wantOut(t, "delete "+gus+" again with a lost revocation", r, 0, "Cancelled the key of "+gus+" again")
+	cancelled("the second delete")
+	d.stopServe(gus)
+	// Under a policy a create refuses to write from an account record that is not the one in force.
+	const next = "acme.dev.next"
+	wantOut(t, "create "+next+" after them", d.policyCtlRaw(ctx, "endpoint", "create", next), 0, "created "+next+" on")
+
+	// 7. one server down.
 	t.Run("one server down", func(t *testing.T) {
 		reason := fmt.Sprintf("the deployment has %d NATS server(s) and the harness records the pid of one only: no second server to stop", servers)
 		step(t, "SKIPPED: one server down: %s", reason)

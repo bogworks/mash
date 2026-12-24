@@ -513,6 +513,13 @@ func (v *applyView) outcome(st policyapply.Status, aerr error, ap *applyRun, exp
 		return v.refusals(rf.List, st)
 	case errors.Is(aerr, apply.ErrIssuerNotAccepted): // the issuer check: nothing was pushed
 		return issuerRefused("apply failed: "+config.Clean(aerr.Error()), v.keyFile, v.againUnits(), v.jsonOut, v.stdout, v.stderr)
+	case errors.Is(aerr, policyapply.ErrRevocationsLost):
+		f := cliframe.Failf("apply failed: %s", config.Clean(aerr.Error()))
+		// A reissue and a delete put them back only under a policy in force, and refuse while a generation is pending (#3041).
+		if !v.finish && ap.inForceGen > 0 && ap.pendingGen == 0 {
+			f = f.WithHint(putBackHint(v.applyCmd()))
+		}
+		return cliframe.ReportFold(v.stdout, v.stderr, f, v.jsonOut)
 	case aerr != nil:
 		return cliframe.ReportFold(v.stdout, v.stderr, cliframe.Failf("apply failed: %s", config.Clean(aerr.Error())), v.jsonOut)
 	}

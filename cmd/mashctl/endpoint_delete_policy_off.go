@@ -19,8 +19,13 @@ func policyDeleteHalfCreated(context.Context, config.Config, func(string) string
 	return nil
 }
 
+// policyCancelError words a failed cancellation of earlier keys; never reached without the policy tag.
+func policyCancelError(_ sap.Address, err error, _ string, _ int, _ bool, _, _ string) error {
+	return err
+}
+
 // policyDeleteError words a failed account write of a delete; never reached without the policy tag.
-func policyDeleteError(_ sap.Address, err error, _, _ string) error { return err }
+func policyDeleteError(_ sap.Address, err error, _ int, _, _ string) error { return err }
 
 // operatorKeyFile is only shown by the policy path's errors; never reached without the policy tag.
 func operatorKeyFile(config.Config, func(string) string) string { return "" }

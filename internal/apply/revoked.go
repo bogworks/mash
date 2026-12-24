@@ -259,7 +259,7 @@ func revocationTimes(copies []*jwt.AccountClaims, pub string) KeyRevocationTimes
 	var out KeyRevocationTimes
 	named := 0
 	for _, c := range copies {
-		if _, own := c.Revocations[revocationKey(pub)]; own {
+		if _, own := c.Revocations[RevocationKey(pub)]; own {
 			out.Own = true
 		}
 		t, ok := revocationOf(c, pub)
@@ -283,9 +283,9 @@ func revocationTimes(copies []*jwt.AccountClaims, pub string) KeyRevocationTimes
 	return out
 }
 
-// revocationKey is the key a revocation list holds pub under: the library's canonical ID, which is the public key itself
+// RevocationKey is the key a revocation list holds pub under: the library's canonical ID, which is the public key itself
 // except for a post-quantum key.
-func revocationKey(pub string) string {
+func RevocationKey(pub string) string {
 	if id, err := nkeys.IDFromPublicKey(pub); err == nil {
 		return id
 	}
@@ -295,7 +295,7 @@ func revocationKey(pub string) string {
 // revocationOf is the time c revokes the user key pub at: the later of the key's own entry and the account-wide one.
 // false when c has neither.
 func revocationOf(c *jwt.AccountClaims, pub string) (int64, bool) {
-	t, ok := c.Revocations[revocationKey(pub)]
+	t, ok := c.Revocations[RevocationKey(pub)]
 	if all, has := c.Revocations[jwt.All]; has && (!ok || all > t) {
 		return all, true
 	}

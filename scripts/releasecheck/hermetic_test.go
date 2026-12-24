@@ -10,6 +10,12 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	// First: every temp folder below, the kept ones too (consumer results, a failed previous-release check), is under it.
+	removeTemp, err := testenv.TempRoot()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "temp root:", err)
+		os.Exit(1)
+	}
 	cleanup, err := testenv.HermeticGit()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "hermetic git:", err)
@@ -32,6 +38,10 @@ func TestMain(m *testing.M) {
 	code := m.Run()
 	os.RemoveAll(keyDir)
 	cleanup()
+	if err := removeTemp(); err != nil {
+		fmt.Fprintln(os.Stderr, "temp root:", err)
+		code = 1
+	}
 	os.Exit(code)
 }
 

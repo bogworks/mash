@@ -24,6 +24,7 @@ import (
 type deleteEngine interface {
 	LockPolicy(ctx context.Context) (release func(), err error)
 	DeleteEndpoint(ctx context.Context, addr string, gen uint64, run func(ctx context.Context, write engine.DeleteWriteFunc) error) (engine.DeleteEndpointResult, error)
+	CancelKeys(ctx context.Context, addr string, gen uint64, users []string, at time.Time) (engine.ReissueWritten, error)
 	Close()
 }
 
@@ -84,12 +85,12 @@ func policyDeleteRun(ctx context.Context, eng deleteEngine, addr sap.Address, ge
 	ran := false
 	_, derr := eng.DeleteEndpoint(ctx, name, uint64(gen), func(ctx context.Context, write engine.DeleteWriteFunc) error {
 		ran = true
-		runErr = deprovision(func(ctx context.Context, user string, at time.Time) error {
-			r, err := write(ctx, user, at)
+		runErr = deprovision(func(ctx context.Context, users []string, at time.Time) error {
+			r, err := write(ctx, users, at)
 			if err != nil {
 				return err
 			}
-			out = &policyDeleted{servers: r.Servers, wrote: !r.Done}
+			out = &policyDeleted{servers: r.Servers, wrote: !r.Done, proof: revokeProof{Applied: r.ByApplied, Stored: r.ByStored}, putBack: r.PutBack}
 			return nil
 		})
 		return runErr
@@ -103,12 +104,42 @@ func policyDeleteRun(ctx context.Context, eng deleteEngine, addr sap.Address, ge
 	if derr == nil { // the engine did not call the removal: nothing was removed
 		return nil, nil, cliframe.Failf("%s: the account write did not finish; nothing was changed", name)
 	}
-	return nil, nil, policyDeleteError(addr, derr, keyFile, again)
+	return nil, nil, policyDeleteError(addr, derr, 0, keyFile, again)
 }
 
+// policyCancelError words a failed write of a delete that cancels n keys of addr again: what names them. Nothing was
+// deleted by it. A stop that changed nothing is worded as that of the delete's own write. only says that the cancellation
+// was all this run had to do: once every server has it, the same command finds nothing more, and none is named.
+func policyCancelError(addr sap.Address, err error, what string, n int, only bool, keyFile, again string) error {
+	what += " of " + addr.String()
+	var (
+		pe *policyapply.PartialWriteError
+		le *engine.LedgerUpdateError
+	)
+	switch {
+	case errors.As(err, &pe) && pe.KeptPrevious:
+		lines := []string{"error: " + rejectedHead, "  " + what + " " + plural(n, "was", "were") + " not cancelled; nothing was changed"}
+		return rejectedStopped(lines, pe, keyFile, again+" --yes")
+	case errors.As(err, &pe):
+		return cliframe.Failf("%s %s not cancelled yet: %d of %d servers did not confirm %s", what, plural(n, "is", "are"),
+			len(pe.NotTook), len(pe.Took)+len(pe.NotTook), plural(n, "it", "them")).WithWrapAt(68).WithHint(again + " --yes")
+	case errors.As(err, &le) && only:
+		// The servers hold one revocation more than the record in force, which every policy command accepts (ADR 0234).
+		return cliframe.Failf("%s %s cancelled on every server but the policy record was not updated; the next change under the policy updates it",
+			what, plural(n, "was", "were")).WithWrapAt(68)
+	case errors.As(err, &le):
+		return cliframe.Failf("%s %s cancelled on every server but the policy record was not updated", what, plural(n, "was", "were")).WithWrapAt(68).WithHint(again + " --yes")
+	}
+	return policyDeleteError(addr, err, 0, keyFile, again)
+}
+
+// recordKept is what a delete whose push no server applied says is left.
+const recordKept = "the record before this write is still in force"
+
 // policyDeleteError words a failed account write of a delete as 3b does: a stop that changed nothing prints as "not
-// applied:", a write that reached only some servers as an error that names them and says the credential still works.
-func policyDeleteError(addr sap.Address, err error, keyFile, again string) error {
+// applied:", a write that reached only some servers as an error that names them and says the delete is not confirmed there.
+// earlier is the number of earlier keys the write was to cancel with it.
+func policyDeleteError(addr sap.Address, err error, earlier int, keyFile, again string) error {
 	name := addr.String()
 	var (
 		pe *policyapply.PartialWriteError
@@ -145,12 +176,16 @@ func policyDeleteError(addr sap.Address, err error, keyFile, again string) error
 			missed = append(missed, n)
 		}
 		slices.Sort(missed)
-		still := make([]string, len(missed))
+		unproved := make([]string, len(missed))
 		for i, n := range missed {
-			still[i] = row(n)
+			unproved[i] = row(n)
 		}
-		lines := []string{fmt.Sprintf("error: %s: deleted on %d of %d servers; its credential still works on %s",
-			name, len(pe.Took), len(pe.Took)+len(pe.NotTook), strings.Join(still, ", "))}
+		lines := []string{fmt.Sprintf("error: %s: deleted on %d of %d servers; not confirmed on %s",
+			name, len(pe.Took), len(pe.Took)+len(pe.NotTook), strings.Join(unproved, ", "))}
+		if earlier > 0 { // the servers are in the rows, so that the headline stays short
+			lines[0] = fmt.Sprintf("error: %s: cancelling its key and %s is not confirmed on %d of %d servers",
+				name, plural(earlier, "an earlier one", "earlier ones"), len(pe.NotTook), len(pe.Took)+len(pe.NotTook))
+		}
 		for _, n := range pe.Took {
 			lines = append(lines, "  "+row(n)+"  deleted")
 		}

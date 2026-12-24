@@ -145,7 +145,7 @@ func newUnboundSource(st *policyState) unboundSource {
 	return u
 }
 
-// Revocations is the user public key to revocation time of the revocations every one of the JWTs holds.
+// Revocations is the revocation time, by the ID a revocation list names a user key by, of the revocations every one of the JWTs holds.
 func (u unboundSource) Revocations(context.Context) (map[string]int64, error) {
 	if u.gap != nil {
 		return nil, u.gap

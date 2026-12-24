@@ -38,6 +38,7 @@ VHOME=""   # the empty home the staged version checks run in, inside WORKDIR
 LOCK=""    # the lock folder in the install folder, while this install holds it
 
 cleanup() {
+    trap '' INT TERM HUP # a second Ctrl-C or a closing terminal must not cut this short
     local f
     for f in "${STAGED[@]+"${STAGED[@]}"}"; do
         [ -n "$f" ] && rm -f -- "$f"
@@ -300,6 +301,11 @@ main() {
     chmod 0700 "$WORKDIR"
     VHOME="$WORKDIR/home"
     trap cleanup EXIT
+    # Exit on a signal from a trap. Left to bash, a signal can end the shell
+    # inside cleanup, which leaves the lock and the staged files behind.
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
 
     sumsname=SHA256SUMS
     fetch "$sumsname"

@@ -901,6 +901,60 @@ func TestApplyHintAndRevokeWarning(t *testing.T) {
 	}
 }
 
+// With no policy in force no reissue or delete puts anything back, so a first apply names neither.
+func TestFirstApplyOverLostRevocationsNamesNoWayOut(t *testing.T) {
+	p := newPlanFixture(t)
+	p.answering("nats1", "nats2")
+	p.file("policy.json", planNewFile)
+	f := &fakeEngine{err: fmt.Errorf("%w: user key UABCDEFG...", policyapply.ErrRevocationsLost)}
+	useEngine(t, f)
+	_, errb, code := p.run("policy", "apply", "policy.json")
+	if code != 1 || f.calls != 1 || !strings.Contains(errb, "UABCDEFG") || strings.Contains(errb, "reissue") {
+		t.Errorf("exit %d, calls %d\n%s", code, f.calls, errb)
+	}
+}
+
+// While a generation is pending a reissue and a delete refuse too, so neither is named as the way out (#3041).
+func TestLostRevocationsWhilePendingNameNoWayOut(t *testing.T) {
+	lost := fmt.Errorf("%w: user key UABCDEFG...", policyapply.ErrRevocationsLost)
+	for name, args := range map[string][]string{
+		"finish":      {"policy", "apply", "--finish"},
+		"with a file": {"policy", "apply", "policy.json"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := applyFixture(t)
+			if name != "finish" {
+				p = newPlanFixture(t)
+				p.state(1, 2, "")
+				p.answering("nats1", "nats2")
+				p.file("policy.json", planCutFile)
+			}
+			f := &fakeEngine{err: lost}
+			useEngine(t, f)
+			_, errb, code := p.run(args...)
+			if code != 1 || !strings.Contains(errb, "UABCDEFG") || strings.Contains(errb, "reissue") {
+				t.Errorf("exit %d\n%s", code, errb)
+			}
+		})
+	}
+}
+
+// Apply refuses a record that lost revocations and names the way out (#3029).
+func TestApplyOverLostRevocationsNamesTheWayOut(t *testing.T) {
+	p := applyFixture(t)
+	useEngine(t, &fakeEngine{err: fmt.Errorf("%w: user key UABCDEFG...", policyapply.ErrRevocationsLost)})
+	_, errb, code := p.run("policy", "apply", "policy.json")
+	for _, want := range []string{"apply failed: ", "UABCDEFG", "a reissue or delete of any endpoint under the policy puts them back",
+		"mashctl endpoint reissue ADDRESS", "then run again:", "mashctl policy apply "} {
+		if !strings.Contains(strings.Join(strings.Fields(errb), " "), want) {
+			t.Errorf("no %q in:\n%s", want, errb)
+		}
+	}
+	if code != 1 {
+		t.Errorf("exit %d", code)
+	}
+}
+
 // The engine joins the probes error onto any apply error: the live credentials are named whatever the state.
 func TestApplyProbesNotRevokedAnyState(t *testing.T) {
 	pe := &engine.ProbesNotRevokedError{Credentials: []string{"UPUBONE", "UPUBTWO"}, Err: errors.New("timed out")}

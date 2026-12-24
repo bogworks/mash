@@ -155,8 +155,9 @@ type EndpointRemover interface {
 	BaseReader
 	// RemoveEndpoint returns the signed account record: the agreed one without the user's scoped key (the endpoint
 	// sender's), everything else unchanged. done is true, with tok the agreed record's token, when the agreed record
-	// already lacks that key: nothing is signed.
-	RemoveEndpoint(ctx context.Context, sender, user string, at time.Time, committed []string, gone bool, kept []string) (tok string, done bool, err error)
+	// already lacks that key and no server's record lacks a revocation owed: nothing is signed. The record signed
+	// also has every revocation of owed.
+	RemoveEndpoint(ctx context.Context, sender, user string, at time.Time, committed []string, gone bool, kept []string, owed OwedRevocations) (tok string, done bool, err error)
 }
 
 // DeleteEndpointInput is what DeleteEndpoint needs: the fields of WriteEndpointInput, with the endpoint named by its
@@ -185,6 +186,8 @@ type DeleteEndpointInput struct {
 	CheckBase     func(base string) error
 	BeforePush    func(tok string) error
 	BeforeCompare func(ctx context.Context) error
+	// Owed is the revocations the write puts back (ReadOwedRevocations).
+	Owed OwedRevocations
 }
 
 // DeleteEndpoint writes the account record of an endpoint delete exactly as WriteEndpoint writes that of a create:
@@ -195,7 +198,7 @@ func DeleteEndpoint(ctx context.Context, in DeleteEndpointInput) (EndpointWritte
 }
 
 func deleteEndpointOnce(ctx context.Context, in DeleteEndpointInput) (EndpointWritten, error) {
-	tok, done, err := in.Issuer.RemoveEndpoint(ctx, in.Sender, in.User, in.At, in.Committed, in.Gone, in.Kept)
+	tok, done, err := in.Issuer.RemoveEndpoint(ctx, in.Sender, in.User, in.At, in.Committed, in.Gone, in.Kept, in.Owed)
 	// Checked as in WriteEndpoint, also when RemoveEndpoint refused the record it read.
 	if base := in.Issuer.SignedFrom(); in.CheckBase != nil && (err == nil || base != "") {
 		if cerr := in.CheckBase(base); cerr != nil {
@@ -211,23 +214,28 @@ func deleteEndpointOnce(ctx context.Context, in DeleteEndpointInput) (EndpointWr
 	}, tok, done)
 }
 
-// UserRevoker builds the account record that revokes a user key (policyserve.Issuer). It is also the BaseReader of
+// UserRevoker builds the account record that revokes user keys (policyserve.Issuer). It is also the BaseReader of
 // the record it built from, and optionally a ChangeNamer.
 type UserRevoker interface {
 	BaseReader
-	// RevokeUser returns the signed account record that revokes the user's key (the endpoint sender's), everything
-	// else unchanged. done is true, with tok the agreed record's token, when the agreed record already revokes it at
-	// or after at: nothing is signed. An older revocation (a migrated key carries one) is raised to at and pushed.
-	RevokeUser(ctx context.Context, sender, user string, at time.Time) (tok string, done bool, err error)
+	// RevokeUsers returns the signed account record that revokes the user keys users of the endpoint sender, everything
+	// else unchanged. done is true, with tok the agreed record's token, when the agreed record already revokes them all
+	// at or after at and no server's record lacks a revocation owed: nothing is signed. An older revocation (a
+	// migrated key carries one) is raised to at and pushed. The record signed also has every revocation of owed.
+	// The endpoint must have its scoped key in the account, except with keysOnly.
+	RevokeUsers(ctx context.Context, sender string, users []string, at time.Time, keysOnly bool, owed OwedRevocations) (tok string, done bool, err error)
 }
 
-// RevokeUserInput is what RevokeEndpointUser needs: the fields of DeleteEndpointInput, with a UserRevoker.
-type RevokeUserInput struct {
+// RevokeUsersInput is what RevokeEndpointUsers needs: the fields of DeleteEndpointInput, with a UserRevoker.
+type RevokeUsersInput struct {
 	Cluster Cluster
 	Issuer  UserRevoker
-	// Sender and User are the endpoint's address and its user key; At is the time of the revocation.
-	Sender, User string
-	At           time.Time
+	// Sender and Users are the endpoint's address and the user keys of it to revoke; At is the time of the revocation.
+	Sender string
+	Users  []string
+	At     time.Time
+	// KeysOnly is a write that no credential follows: the endpoint need not have a scoped key in the account.
+	KeysOnly bool
 	// Owner and Account are the owner the account belongs to and the account's public key.
 	Owner, Account string
 	Trust          apply.Trust
@@ -239,19 +247,21 @@ type RevokeUserInput struct {
 	CheckBase     func(base string) error
 	BeforePush    func(tok string) error
 	BeforeCompare func(ctx context.Context) error
+	// Owed is the revocations the write puts back (ReadOwedRevocations).
+	Owed OwedRevocations
 }
 
-// RevokeEndpointUser writes the account record that revokes an endpoint's user key exactly as DeleteEndpoint writes
+// RevokeEndpointUsers writes the account record that revokes user keys of an endpoint exactly as DeleteEndpoint writes
 // that of a delete: size check, local check, compare with the record it was built from, push to every server, proof
-// on every server. A rerun (the agreed record already revokes the key) pushes nothing and proves the agreed record on
+// on every server. A rerun (the agreed record already revokes the keys) pushes nothing and proves the agreed record on
 // every server.
-func RevokeEndpointUser(ctx context.Context, in RevokeUserInput) (EndpointWritten, error) {
-	return keepingRevocations(func() (EndpointWritten, error) { return revokeEndpointUserOnce(ctx, in) })
+func RevokeEndpointUsers(ctx context.Context, in RevokeUsersInput) (EndpointWritten, error) {
+	return keepingRevocations(func() (EndpointWritten, error) { return revokeEndpointUsersOnce(ctx, in) })
 }
 
-func revokeEndpointUserOnce(ctx context.Context, in RevokeUserInput) (EndpointWritten, error) {
-	tok, done, err := in.Issuer.RevokeUser(ctx, in.Sender, in.User, in.At)
-	// Checked as in WriteEndpoint, also when RevokeUser refused the record it read.
+func revokeEndpointUsersOnce(ctx context.Context, in RevokeUsersInput) (EndpointWritten, error) {
+	tok, done, err := in.Issuer.RevokeUsers(ctx, in.Sender, in.Users, in.At, in.KeysOnly, in.Owed)
+	// Checked as in WriteEndpoint, also when RevokeUsers refused the record it read.
 	if base := in.Issuer.SignedFrom(); in.CheckBase != nil && (err == nil || base != "") {
 		if cerr := in.CheckBase(base); cerr != nil {
 			return EndpointWritten{}, cerr

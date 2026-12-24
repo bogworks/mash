@@ -380,6 +380,8 @@ type reissueJSON struct {
 	DryRun   bool    `json:"dry_run"`
 
 	CancelledAgain int `json:"cancelled_again,omitempty"`
+	// RevocationsPutBack is as in deleteJSON.
+	RevocationsPutBack int `json:"revocations_put_back,omitempty"`
 }
 
 // reissueDetailJSON is reissue's JSON with --detail. The proof arrays are here and only here, as in the text.
@@ -449,6 +451,9 @@ func epPrint(w io.Writer, verb string, t epTarget, res epResult, detail, jsonOut
 			writeJSON(w, cj)
 		} else {
 			r := reissueJSON{Address: name, JoinFile: join, DryRun: res.planned, CancelledAgain: res.cancelledAgain}
+			if res.reissued != nil {
+				r.RevocationsPutBack = res.reissued.putBack
+			}
 			if detail && !res.planned {
 				writeJSON(w, reissueDetailJSON{reissueJSON: r, ServersAcknowledged: res.acked, ProvedByApplied: res.proof.Applied, ProvedByStored: res.proof.Stored})
 			} else {
@@ -508,6 +513,9 @@ func epPrint(w io.Writer, verb string, t epTarget, res epResult, detail, jsonOut
 	}
 	if res.cancelledAgain > 0 {
 		fmt.Fprintln(w, reissueAgain("Cancelled", res.cancelledAgain, name, "accepted"))
+	}
+	if res.reissued != nil && res.reissued.putBack > 0 {
+		fmt.Fprintln(w, putBackLine(res.reissued.putBack))
 	}
 }
 

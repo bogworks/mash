@@ -180,8 +180,8 @@ func TestWritesKeepARevocationThatCameAfterTheFirstRead(t *testing.T) {
 			return err
 		}},
 		{"reissue", 1, func(w *epWorld, cl *memCluster, iss *Issuer) error {
-			_, err := policyapply.RevokeEndpointUser(ctx, policyapply.RevokeUserInput{Cluster: cl, Issuer: iss, Sender: "foo.c.x",
-				User: user, At: at, Owner: "foo", Account: w.acct, Trust: w.trust, Servers: 2})
+			_, err := policyapply.RevokeEndpointUsers(ctx, policyapply.RevokeUsersInput{Cluster: cl, Issuer: iss, Sender: "foo.c.x",
+				Users: []string{user}, At: at, Owner: "foo", Account: w.acct, Trust: w.trust, Servers: 2})
 			return err
 		}},
 		{"revoke", 2, func(_ *epWorld, cl *memCluster, iss *Issuer) error {

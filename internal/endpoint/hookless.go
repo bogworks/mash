@@ -163,7 +163,9 @@ func (e *Endpoint) MarkRead(seq MsgRef) bool {
 	}
 	// A cheap look before the lock: most reads are of a message that is neither listed nor held.
 	listed := sp.IsListed(seq)
-	if !listed && e.hl.state(time.Now()) != HooklessProven {
+	// No extra time: the call that is reading has been recorded (ToolCalled), and the time its result took to write
+	// is not a second call.
+	if !listed && e.hl.state(time.Time{}) != HooklessProven {
 		return false
 	}
 	// Under the spool lock, as a hook's drain is: the message is either waiting or already drained.
