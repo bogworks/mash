@@ -505,7 +505,7 @@ func TestDeleteAgainCancelErrors(t *testing.T) {
 				t.Fatalf("exit %d, stdout %q, stderr %q", code, so, se)
 			}
 			for _, l := range strings.Split(se, "\n") {
-				if len(l) > 80 {
+				if len(l) > 80 && strings.TrimSpace(l) != filepath.Join(s.env["MASH_KEYS_DIR"], "operator.nk") { // a path is not broken
 					t.Errorf("%d columns: %q", len(l), l)
 				}
 			}
