@@ -362,7 +362,7 @@ func revokeHeld(ctx context.Context, p RevokeParams, users []string, now func() 
 	res.ByApplied, res.ByStored = proof.ByApplied, proof.ByStored
 	// Every server answered OK and still applies the record from before the push: running again changes nothing. That is
 	// not always cur: on a rerun cur is the stored copy an earlier push left, which no server applies.
-	if msg != "" && len(acks) == len(set.Names) && KeptPrevious(proof, applied) {
+	if msg != "" && len(acks) == len(set.Names) && (KeptPrevious(proof, applied) || KeptPrevious(proof, cur)) {
 		err := notConfirmed(acks, set, p.Servers, "revoke: %s: no server applied it, they still apply the record from before. The likely cause: the operator key in the key directory is not one the server trusts. Do not restart a server before the repair: it would load that record and refuse every endpoint of the account. Put the server's operator key back in the key directory, then run again", ErrNotConfirmed)
 		var ce *ConfirmError
 		if errors.As(err, &ce) {

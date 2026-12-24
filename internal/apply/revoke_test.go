@@ -202,6 +202,44 @@ func TestRevokeUsersNoServerAppliedNamesTheKey(t *testing.T) {
 	}
 }
 
+// Servers that applied different records at the read and all apply the base by the read-back still say that none
+// applied the push.
+func TestRevokeUsersServersThatConvergeOnTheBaseAreDiagnosed(t *testing.T) {
+	ks, fk := setup(t)
+	fk.servers = ServerSet{Names: []string{"s1", "s2"}, Servers: []ServerRef{{ID: "s1", Name: "s1"}, {ID: "s2", Name: "s2"}}}
+	fk.acks = []ServerAck{{Server: "s1", Code: 200}, {Server: "s2", Code: 200}}
+	older := fk.token
+	time.Sleep(1100 * time.Millisecond) // a record's time is in whole seconds
+	fk.applyPush, fk.storePush = false, true
+	fk.applied = map[string]Applied{"s1": {Name: "s1", JWT: older}, "s2": {Name: "s2", JWT: older}}
+	if _, err := RevokeUsers(context.Background(), RevokeParams{Keys: ks, Resolver: fk, VerifyTries: 1, VerifyWait: 1}, []string{userKey(t)}); err == nil {
+		t.Fatal("the fixture's first push was applied")
+	}
+	r := &converging{fake: fk, older: older, base: fk.token, pushes: fk.pushes}
+	time.Sleep(1100 * time.Millisecond)
+	_, err := RevokeUsers(context.Background(), RevokeParams{Keys: ks, Resolver: r, VerifyTries: 2, VerifyWait: 1}, []string{userKey(t)})
+	if !errors.Is(err, ErrNotConfirmed) || !Unapplied(err) || strings.Contains(err.Error(), "safe") {
+		t.Fatalf("%v", err)
+	}
+}
+
+// converging has s1 apply base and s2 older until the next push, then both apply base.
+type converging struct {
+	*fake
+	older, base string
+	pushes      int
+}
+
+func (c *converging) AppliedAll(context.Context, string) (map[string]Applied, error) {
+	c.fake.mu.Lock()
+	defer c.fake.mu.Unlock()
+	s2 := c.older
+	if c.fake.pushes > c.pushes {
+		s2 = c.base
+	}
+	return map[string]Applied{"s1": {Name: "s1", JWT: c.base}, "s2": {Name: "s2", JWT: s2}}, nil
+}
+
 // A last read that fails says nothing of what the servers apply now: the diagnosis of an earlier try is not given.
 func TestRevokeUsersFailedReadBackIsNotDiagnosed(t *testing.T) {
 	ks, fk := setup(t)
