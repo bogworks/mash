@@ -582,7 +582,7 @@ func TestServeFirstOpenUnresponsiveThenEOF(t *testing.T) {
 	inW.Close() // EOF while the first Open is in flight
 	select {
 	case <-done:
-	case <-time.After(testWait):
+	case <-time.After(exitWait):
 		t.Fatal("serve did not exit after the first Open returned and stdin was closed")
 	}
 }
@@ -794,10 +794,10 @@ func TestServeRecordsItselfWhileWaiting(t *testing.T) {
 	eventually(t, testWait, "waiting record removed once bound", func() bool { _, err := os.Stat(rec); return err != nil })
 }
 
-// lease_retry (MASH_LEASE_RETRY) reaches the wait: with the test knob at 10 s, the configured 50 ms is what the held
-// notice names and what retries the lease.
+// lease_retry (MASH_LEASE_RETRY) reaches the wait: with the test knob at an hour, the configured 50 ms is what the held
+// notice names and what retries the lease (a retry on the knob never comes within testWait).
 func TestServeLeaseRetryFromConfig(t *testing.T) {
-	setTiming(t, 10*time.Second, 20*time.Second)
+	setTiming(t, time.Hour, 20*time.Second)
 	w := newWorld(t, "a")
 	kv := leaseKV(t, w)
 	holdLease(t, kv, tAddr("a").Flat())
@@ -810,13 +810,7 @@ func TestServeLeaseRetryFromConfig(t *testing.T) {
 		t.Fatalf("held notice: %s", held)
 	}
 	freeLease(t, kv, tAddr("a").Flat())
-	freed := time.Now()
 	s.awaitOnline(t)
-	// The length is under test: a retry still on the 10 s knob would come later than this. 8 s is wide for a busy
-	// machine and still under the knob.
-	if took := time.Since(freed); took > 8*time.Second {
-		t.Fatalf("online %s after the lease was freed: the configured 50 ms did not retry it", took)
-	}
 }
 
 func TestApplyRetryTiming(t *testing.T) {

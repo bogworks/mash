@@ -3,9 +3,9 @@
  "opencli": "0.1",
  "info": {
   "title": "mash",
-  "version": "0.6.1-spec.0",
+  "version": "0.6.7-spec.0",
   "description": "Speaks as one endpoint: send and read mail, see who is there, check itself.",
-  "x-source": "v0.6.1 (e3a6e8e)"
+  "x-source": "v0.6.5 (c898d9d)"
  },
  "command": {
   "name": "mash",
@@ -280,7 +280,7 @@
      },
      {
       "name": "x-release",
-      "value": "0.6.1"
+      "value": "0.6.7"
      },
      {
       "name": "x-output",
@@ -477,7 +477,7 @@
      },
      {
       "name": "x-release",
-      "value": "0.6.1"
+      "value": "0.6.7"
      },
      {
       "name": "x-output",
@@ -706,7 +706,7 @@
      },
      {
       "name": "x-release",
-      "value": "0.6.1"
+      "value": "0.6.7"
      },
      {
       "name": "x-output",
@@ -885,7 +885,7 @@
      },
      {
       "name": "x-release",
-      "value": "0.6.1"
+      "value": "0.6.7"
      },
      {
       "name": "x-output",
@@ -1028,7 +1028,7 @@
      },
      {
       "name": "x-release",
-      "value": "0.6.1"
+      "value": "0.6.7"
      },
      {
       "name": "x-output",
@@ -1268,7 +1268,7 @@
      },
      {
       "name": "x-release",
-      "value": "0.6.1"
+      "value": "0.6.7"
      },
      {
       "name": "x-output",
@@ -1662,7 +1662,7 @@
      },
      {
       "name": "x-release",
-      "value": "0.6.1"
+      "value": "0.6.7"
      },
      {
       "name": "x-output",
@@ -1785,7 +1785,7 @@
      },
      {
       "name": "x-release",
-      "value": "0.6.1"
+      "value": "0.6.7"
      },
      {
       "name": "x-output",
@@ -1961,7 +1961,7 @@
        },
        {
         "name": "x-release",
-        "value": "0.6.1"
+        "value": "0.6.7"
        },
        {
         "name": "x-output",
@@ -2035,7 +2035,7 @@
      },
      {
       "name": "x-release",
-      "value": "0.6.1"
+      "value": "0.6.7"
      }
     ]
    },
@@ -2135,7 +2135,7 @@
      },
      {
       "name": "x-release",
-      "value": "0.6.1"
+      "value": "0.6.7"
      },
      {
       "name": "x-output",
@@ -2200,7 +2200,7 @@
      },
      {
       "name": "x-release",
-      "value": "0.6.1"
+      "value": "0.6.7"
      },
      {
       "name": "x-output",
@@ -2293,7 +2293,7 @@
      },
      {
       "name": "x-release",
-      "value": "0.6.1"
+      "value": "0.6.7"
      },
      {
       "name": "x-output",

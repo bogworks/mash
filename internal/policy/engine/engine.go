@@ -255,11 +255,24 @@ func (s *Session) run(ctx context.Context, lset listset.ListSet, dryRun bool, do
 		if err != nil {
 			return policyapply.Status{}, err
 		}
+		// A delete is refused while a newer generation is pending, so it is not advised then.
+		cur, err := s.ledger.InForce()
+		if err != nil {
+			return policyapply.Status{}, err
+		}
+		pend, isPending, err := s.ledger.Pending()
+		if err != nil {
+			return policyapply.Status{}, err
+		}
+		repair := "restore the file, or delete the endpoint, whose address cannot then be used again"
+		if isPending && pend.Generation > cur.Generation {
+			repair = "restore the file"
+		}
 		want = map[string]string{}
 		for _, e := range c.Endpoints {
 			pub, ok := signers[e.Sender]
 			if !ok {
-				return policyapply.Status{}, fmt.Errorf("no per-endpoint key for %s: run the migration first", e.Sender)
+				return policyapply.Status{}, fmt.Errorf("no key file for %s (endpoints/%s.nk in the key store): %s; one that never had a key needs the migration first", e.Sender, e.Sender, repair)
 			}
 			want[e.Sender] = pub
 		}

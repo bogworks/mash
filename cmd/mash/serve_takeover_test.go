@@ -40,7 +40,7 @@ func TestServeExitsWhenStdinReachesEOF(t *testing.T) {
 	s.tools(t)
 	eventually(t, testWait, "a online", func() bool { out, _ := w.cli(t, "a", "who"); return whoShows(out, tTo("a"), "online") })
 	s.in.Close() // EOF on serve's stdin
-	s.exited(t, testWait)
+	s.exited(t, stdinEOFExitBound)
 	code := <-s.done
 	s.done <- code
 	if code != 0 {
@@ -119,7 +119,7 @@ func TestServeSameSessionTakesOverAndSupersedesOld(t *testing.T) {
 
 	// The superseded serve is still up; it exits when its stdin closes, with code 0, and leaves the new holder's lease.
 	old.in.Close()
-	old.exited(t, testWait)
+	old.exited(t, stdinEOFExitBound)
 	if code := <-old.done; code != 0 {
 		t.Fatalf("superseded serve exit code %d", code)
 	}
@@ -268,13 +268,13 @@ func TestServeWaitStateRecordedAndCleared(t *testing.T) {
 	s.tools(t)
 	// A second wait, ended by exit: held again by another session through a fresh serve whose first Open fails.
 	s.in.Close()
-	s.exited(t, testWait)
+	s.exited(t, stdinEOFExitBound)
 
 	holdLease(t, kv, tAddr("a").Flat())
 	s2 := startServe(t, w.env["a"])
 	eventually(t, testWait, "the wait state is recorded again", func() bool { _, ok := sp.LiveWaitState(); return ok })
 	s2.in.Close()
-	s2.exited(t, testWait)
+	s2.exited(t, stdinEOFExitBound)
 	if _, ok := sp.LiveWaitState(); ok {
 		t.Fatal("the wait state survived the serve's exit")
 	}
@@ -301,12 +301,12 @@ func TestServeWaitStateOfTwoWaitingServes(t *testing.T) {
 	})
 	second, _ := sp.LiveWaitState()
 	s1.in.Close()
-	s1.exited(t, testWait)
+	s1.exited(t, stdinEOFExitBound)
 	if ws, ok := sp.LiveWaitState(); !ok || ws.Instance != second.Instance {
 		t.Fatalf("the earlier serve's exit cleared or changed the later one's state: %+v %v", ws, ok)
 	}
 	s2.in.Close()
-	s2.exited(t, testWait)
+	s2.exited(t, stdinEOFExitBound)
 	if _, ok := sp.LiveWaitState(); ok {
 		t.Fatal("the owner's exit did not clear its state")
 	}

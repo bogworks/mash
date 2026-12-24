@@ -185,7 +185,7 @@ func runEndpointRenew(args []string, g cliframe.Global, env func(string) string,
 		fmt.Fprint(stdout, endpointRenewUsage)
 		return 0
 	}
-	in, err := parseEpInput(endpointRenewSpec, args)
+	in, err := parseEpInput(endpointRenewSpec, args, g)
 	if err != nil {
 		return cliframe.ReportFold(stdout, stderr, err, jsonRequested(args))
 	}
@@ -252,6 +252,13 @@ type renewRun struct {
 	addr    sap.Address
 	again   bool
 	stderr  io.Writer
+	global  cliframe.Global // the flags the commands a hint names must keep
+}
+
+// hint is the endpoint command of verb for this endpoint, with more of its own words and then the global flags.
+func (r *renewRun) hint(verb string, more ...string) string {
+	words := append([]string{"mashctl endpoint " + verb, r.addr.String()}, more...)
+	return strings.Join(runAgain(r.global, false, words...), " ")
 }
 
 // ctx is a context for one step of the run. The deadline of the admin connection is for a short command; the wait for
@@ -286,7 +293,8 @@ func (r *renewRun) look(ctx context.Context) (renewSeen, error) {
 	}
 	pub, acct, err := r.adm.UserOf(ctx, addr)
 	if errors.Is(err, admin.ErrNoRecord) {
-		return s, epErrOf(addr, "endpoint_missing", "")
+		return s, epErrOf(addr, "endpoint_missing", "").
+			WithHint(strings.Join(runAgain(r.global, false, "mashctl endpoint list"), " "))
 	}
 	if err != nil {
 		return s, epErrOf(addr, "server", admin.RewordUnavailable(err.Error()))
@@ -300,10 +308,10 @@ func (r *renewRun) look(ctx context.Context) (renewSeen, error) {
 		return s, epErrOf(addr, "server", admin.RewordUnavailable(err.Error()))
 	}
 	if st.Suspended {
-		return s, r.refuse("%s is suspended and takes no mail", addr).WithHint("mashctl endpoint resume " + addr.String())
+		return s, r.refuse("%s is suspended and takes no mail", addr).WithHint(r.hint("resume"))
 	}
 	if st.NoInbox {
-		return s, noInboxFail(addr)
+		return s, noInboxFail(addr, strings.Join(runAgain(r.global, false, "mashctl doctor"), " "))
 	}
 	rec, found, err := r.adm.IssuedByKey(ctx, pub)
 	if err != nil {
@@ -315,7 +323,7 @@ func (r *renewRun) look(ctx context.Context) (renewSeen, error) {
 	case rec.Address != addr.Flat():
 		return s, r.refuse("the key of %s is recorded for another address", addr)
 	case rec.RevokedAt != "":
-		return s, r.refuse("the key of %s was revoked", addr).WithHint("mashctl endpoint reissue " + addr.String())
+		return s, r.refuse("the key of %s was revoked", addr).WithHint(r.hint("reissue"))
 	}
 	times, _, err := r.adm.IssuedHistoryByKey(ctx, pub)
 	var bad *admin.MalformedIssuedAtError
@@ -340,7 +348,7 @@ func (r *renewRun) look(ctx context.Context) (renewSeen, error) {
 	// revokes at one second before its credential and passes.
 	if rev.Any && rev.Latest.Unix() >= times.Max.Unix() {
 		return s, r.refuse("the key of %s has a revocation dated %s, at or after its newest recorded credential, so the key was revoked", addr, rev.Latest.UTC().Format(time.RFC3339)).
-			WithHint("mashctl endpoint reissue " + addr.String())
+			WithHint(r.hint("reissue"))
 	}
 	s.floor = times.Max.Unix()
 	// A credential sent by an earlier run and not yet used: the newest entry is a renewal nothing newer follows, it names
@@ -385,10 +393,10 @@ func (r *renewRun) look(ctx context.Context) (renewSeen, error) {
 		return s, r.refuse("the issue record of %s is full: it keeps %d entries of one key, the oldest may have been dropped, and none of them carries the newest issue time (an older mashctl wrote them), so renew, reissue and delete all refuse this key (see docs/mashctl.md)", addr, times.Limit)
 	}
 	if s.pendingIat == 0 && !times.Covered && times.Limit > 0 && times.Revisions+1 >= times.Limit {
-		return s, r.refuse("the issue record of %s is full for renew: it keeps %d entries of one key, renew leaves the last one free, and none of them carries the newest issue time (an older mashctl wrote them); a reissue gives the endpoint a new key", addr, times.Limit).WithHint("mashctl endpoint reissue " + addr.String())
+		return s, r.refuse("the issue record of %s is full for renew: it keeps %d entries of one key, renew leaves the last one free, and none of them carries the newest issue time (an older mashctl wrote them); a reissue gives the endpoint a new key", addr, times.Limit).WithHint(r.hint("reissue"))
 	}
 	if s.pendingIat == 0 && times.NextUnprovable {
-		return s, r.refuse("the issue record of %s has no room for a renewal: its bucket has no history marker, so with one more entry mashctl could not show that the history is complete, and could not cancel the old credential; a reissue gives the endpoint a new key", addr).WithHint("mashctl endpoint reissue " + addr.String())
+		return s, r.refuse("the issue record of %s has no room for a renewal: its bucket has no history marker, so with one more entry mashctl could not show that the history is complete, and could not cancel the old credential; a reissue gives the endpoint a new key", addr).WithHint(r.hint("reissue"))
 	}
 	return s, nil
 }
@@ -429,7 +437,7 @@ func epRenew(in *epInput, env func(string) string, lookup config.Lookup, stderr 
 	}
 	defer closeAdmin()
 	r := &renewRun{cfg: cfg, env: env, servers: serverCount(cfg), keys: keys, acct: acct, adm: adm, addr: addr,
-		again: in.flags["--again"], stderr: stderr}
+		again: in.flags["--again"], stderr: stderr, global: in.global}
 
 	ctx, cancel := r.ctx()
 	seen, err := r.look(ctx)
@@ -557,14 +565,14 @@ func (r *renewRun) signAndSend(pub string) (*jwt.UserClaims, error) {
 		if _, err := r.adm.PublishMail(ctx, addr, hdr, []byte(tok)); err != nil {
 			if errors.Is(err, admin.ErrDuplicateMail) {
 				return cliframe.Failf("another message in the inbox of %s already used the id of this credential, so it was not sent and nothing was cancelled; run the command with --again", addr).
-					WithHint("mashctl endpoint renew " + addr.String() + " --again").WithWrap()
+					WithHint(r.hint("renew", "--again")).WithWrap()
 			}
 			if errors.Is(err, admin.ErrInboxTakesNoMail) {
 				return cliframe.Failf("the inbox of %s takes no mail now; the credential was not sent and the old one still works", addr)
 			}
 			// An error does not prove the server did not store the mail.
 			return cliframe.Failf("the credential may not have been sent to %s: %s; the old one still works; run the same command again", addr, config.Clean(admin.RewordUnavailable(err.Error()))).
-				WithHint("mashctl endpoint renew " + addr.String()).WithWrap()
+				WithHint(r.hint("renew")).WithWrap()
 		}
 		return nil
 	})
@@ -665,7 +673,7 @@ func (r *renewRun) notProved(res renewResult, connErr error) *cliframe.Error {
 	if connErr != nil {
 		tail = "; the connections could not be read: " + config.Clean(connErr.Error())
 	}
-	again := "mashctl endpoint renew " + addr.String()
+	again := r.hint("renew")
 	unknown := func(err error) *cliframe.Error {
 		return cliframe.Failf("%s has not been seen using the new credential in time, and it is not known whether the old credential still works everywhere: %s; run the same command again%s", addr, config.Clean(admin.RewordUnavailable(err.Error())), tail).
 			WithHint(again).WithWrap()
@@ -686,7 +694,7 @@ func (r *renewRun) notProved(res renewResult, connErr error) *cliframe.Error {
 	if err != nil {
 		return unknown(err)
 	}
-	reissue := "mashctl endpoint reissue " + addr.String()
+	reissue := r.hint("reissue")
 	if rec.RevokedAt != "" {
 		return changed("its key was revoked").WithHint(reissue)
 	}
@@ -726,7 +734,7 @@ func (r *renewRun) revokeOld(res renewResult) (renewResult, error) {
 			why = "another command holds the lock of " + addr.String()
 		}
 		return res, cliframe.Failf("%s; the new credential is in use and the old one is not cancelled; run the same command again", why).
-			WithHint("mashctl endpoint renew " + addr.String()).WithWrap()
+			WithHint(r.hint("renew")).WithWrap()
 	}
 	if err != nil {
 		return res, err
@@ -738,8 +746,8 @@ func (r *renewRun) revokeOld(res renewResult) (renewResult, error) {
 // at or before that is refused and the new one is not. ctx is the lock's. It returns how many servers took the update.
 func (r *renewRun) revokeOldLocked(ctx context.Context, l admin.NameLock, res renewResult) (int, error) {
 	addr := r.addr
-	again := "mashctl endpoint renew " + addr.String()
-	reissue := "mashctl endpoint reissue " + addr.String()
+	again := r.hint("renew")
+	reissue := r.hint("reissue")
 	unread := func(err error) error {
 		return cliframe.Failf("%s uses the new credential, but the old one is not cancelled: %s; run the same command again", addr, config.Clean(admin.RewordUnavailable(err.Error()))).
 			WithHint(again).WithWrap()
@@ -800,7 +808,7 @@ func (r *renewRun) revokeOldLocked(ctx context.Context, l admin.NameLock, res re
 	}
 	if err != nil {
 		return 0, cliframe.Failf("%s uses the new credential, but the old one was not cancelled on every server: %v; run the same command again", addr, config.Clean(err.Error())).
-			WithHint("mashctl endpoint renew " + addr.String()).WithWrap()
+			WithHint(r.hint("renew")).WithWrap()
 	}
 	return n, nil
 }
@@ -810,8 +818,8 @@ func (r *renewRun) revokeOldLocked(ctx context.Context, l admin.NameLock, res re
 // in since the push shows as a revocation at or after the new iat, which fails the run.
 func (r *renewRun) confirmRevoked(res renewResult, acked int) (renewResult, error) {
 	addr := r.addr
-	again := "mashctl endpoint renew " + addr.String()
-	reissue := "mashctl endpoint reissue " + addr.String()
+	again := r.hint("renew")
+	reissue := r.hint("reissue")
 	ctx, cancel := context.WithTimeout(context.Background(), applyDeadline)
 	defer cancel()
 	// A server that holds a revocation of the key dated at or after the new credential's iat refuses that credential.

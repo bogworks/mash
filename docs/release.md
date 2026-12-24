@@ -46,7 +46,8 @@ signs nothing. Publish only with `scripts/release-check publish`; a bare `gh rel
 
 **Releases are published as Latest: no `--not-latest`.** `install.sh` and the one-line install
 commands download from `releases/latest/download`, so a release that is not Latest is not what they install. `release-check publish` passes `--latest` and checks the read-back itself; rerunning it re-verifies. A tag never moves: once the release is published, its page text may still be corrected with `gh release edit`, but the tag and the
-assets are not changed.
+assets are not changed. `--assets` compares the page with the notes at X for a draft only; a published page is still
+held to the other body checks ([ADR 0290](decisions/0290-a-published-releases-page-may-differ-from-the-notes-at-its-commit.md)).
 
 ### What a keyless release does not prove
 
@@ -134,6 +135,8 @@ The numbered steps are what the command does in each state, and the manual path 
    go run ./scripts/adrlint index --write                                    # docs/decisions/INDEX.md
    ```
    and set the `version` of `plugin/.claude-plugin/plugin.json` to `X.Y.Z`, and the supported version named in `SECURITY.md` ("currently vX.Y.Z") and its `known-` label link in "Known limits" to the same `X.Y.Z`. `assemble --dry-run` prints the section first.
+   Set the release markers of the specification (`x-release` and the MCP `release` fields in `spec/`) and its `info.version` to the release's number, and regenerate the reference (`go run ./scripts/refgen`); the conformance tests in `cmd/mash` and `cmd/mashctl` name the release they hold the build to, so change that number too.
+   Also add to `docs/compatibility.md` the section `## Upgrading from <previous> to X.Y.Z`, with numbered steps and the statement that an open session keeps its old version until it restarts.
    **Then replace the two placeholders.** (0.5.6 and earlier: a release's notes and its change-log section are the same text, and it opens
    with prose before any list; from 0.5.7 see "Two documents for a release" below.) ([ADR 0105](decisions/0105-a-releases-notes-are-its-change-log-section-and-open-with-a-summary-and-an-upgrading-section-and-the-release-gate-refuses-one-that-does-not.md)).
    `assemble` writes, directly under the new `## [X.Y.Z] - date` heading, a `### Summary` whose paragraph starts
@@ -246,7 +249,7 @@ The gate refuses a version that is not strictly above the latest published relea
 Every fix on the line must be on `main` too: only the release text and the version may be on the line alone. Operations' tag tool, which is not in this repository, checks this and names each commit that is missing from `main`.
 
 1. **Ask operations for the line.** They create `release/X.Y` at that tag; creating or removing the branch is restricted to them.
-   The line has the tests and the CI settings of its release, not those of `main`, so its first commits bring the settings `main` has needed since: that `ci.yml` also runs on a push to a release branch ([ADR 0279](decisions/0279-a-push-to-a-release-branch-runs-what-a-push-to-main-runs.md)), the time limit of `test (linux)` and the runners its queue run uses. Compare `.github/workflows/ci.yml` and the packages' test times at the tag and on `main`: an older time limit can cut `test (linux)` off.
+   The line has the tests and the CI settings of its release, not those of `main`, so its first commits bring the settings `main` has needed since: the time limit of `test (linux)` and the runners its queue run uses. Compare `.github/workflows/ci.yml` and the packages' test times at the tag and on `main`: an older time limit can cut `test (linux)` off. Do not add a push trigger for release branches to `ci.yml`: the release check takes the checks of the merge queue's run on the commit that lands ([ADR 0289](decisions/0289-a-push-to-a-release-line-does-not-run-ci-yml.md)).
 2. **Put the fix on `main` and on the line.** Both go by pull request, and both can be open at the same time. The one for the line has the base `release/X.Y` and the same queue entry conditions as one for `main`. Its checks are those of the line's own workflows.
    - Pick every commit of the fix, in order, with `git cherry-pick -x <commit>`, and keep the "(cherry picked from commit ...)" line. Then look for later corrections: `git log origin/main -- <the changed files>`.
    - A pick that applies cleanly can still need another commit. Before you push, run on the line the tests of the packages you changed, `go run ./scripts/doclint --root .` and `go run ./scripts/adrlint docs --root . --base origin/release/X.Y`. A decision record that links to records the line does not have stays on `main`; write "ADR NNNN, on main" without a link.

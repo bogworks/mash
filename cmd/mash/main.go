@@ -234,7 +234,7 @@ func runLookup(ctx context.Context, args []string, env func(string) string, look
 			fmt.Fprintf(stderr, "mash hook: %s\n", skipErr.Msg())
 			return 0
 		}
-		return cliframe.Report(stdout, stderr, cliframe.Failf("%s", skipErr.Msg()).WithHint(skipErr.Hint()), cliframe.JSONRequested(args))
+		return cliframe.Report(stdout, stderr, cliframe.Failf("%s", skipErr.Msg()).WithHint(skipErr.Hint()), refusalInJSON(args))
 	}
 	// An error before a command runs is one framed error (cliframe.Report): "error: MSG" and a hint on stderr, or with
 	// --json {"error","hint"} on stdout and nothing on stderr. The code is the error's own (1 failure, 2 usage).
@@ -244,7 +244,7 @@ func runLookup(ctx context.Context, args []string, env func(string) string, look
 	// The global options (--endpoint, --creds, --server, --ca, --config-dir, --detail, --json, --no-color) are taken out
 	// of the arguments wherever they stand, before any verb runs; a flag shadows its environment variable.
 	rawArgs := args
-	global, args, gerr := cliframe.ExtractOwning(cliframe.Spec{Tool: "mash", CredsEnv: "MASH_CREDS", CredsKey: "creds"}, args, nil)
+	global, args, gerr := cliframe.ExtractOwning(frameSpec, args, nil)
 	if gerr != nil {
 		// The options did not parse, so --json is looked for by hand.
 		return cliframe.Report(stdout, stderr, cliframe.Usagef("%s", strings.TrimPrefix(gerr.Error(), "mash: ")).WithHint(verbHint(rawArgs)), cliframe.JSONRequested(rawArgs))
@@ -252,13 +252,11 @@ func runLookup(ctx context.Context, args []string, env func(string) string, look
 	if len(args) == 0 {
 		return cliframe.Report(stdout, stderr, cliframe.Usagef("mash needs a command").WithHint("mash --help"), global.JSON)
 	}
-	// Every error is in JSON with --json, also with --json=true, which is itself an error (the flag takes no value, ADR
-	// 0242). In the words of a prompt it is text.
-	jsonOut := global.JSON || args[0] != "prompt" && cliframe.JSONRequested(args)
+	jsonOut := errorsInJSON(global, args)
 	if args[0] == "--version" { // `mash --version` is `mash version`
 		args = append([]string{"version"}, args[1:]...)
 	}
-	env, lookup = global.Shadow(cliframe.Spec{Tool: "mash", CredsEnv: "MASH_CREDS", CredsKey: "creds"}, env, lookup)
+	env, lookup = global.Shadow(frameSpec, env, lookup)
 	home := config.HomeDir(env)
 	// The refusal of the removed encryption override (the variable, a bad value, the removed config.json key) was made
 	// (and the warning printed) before the arguments were read; a --config-dir flag can point at a file with the removed
@@ -309,6 +307,10 @@ func runLookup(ctx context.Context, args []string, env func(string) string, look
 	if global.JSON && noJSONForm[args[0]] { // nothing is attempted
 		// With --json every error is {"error","hint"} on stdout and nothing on stderr (rules.json).
 		return cliframe.Report(stdout, stderr, cliframe.Usagef("mash %s has no --json form", args[0]).WithHint("mash "+args[0]+" --help"), true)
+	}
+	if args[0] == "hook" && cliframe.JSONRequested(args) { // --json=VALUE: the hook does not run; it never blocks a session, so exit 0
+		fmt.Fprintln(stderr, "mash hook: --json takes no value")
+		return 0
 	}
 	if args[0] == "serve" && stdinIsTerminal(stdin) { // run by hand: nothing is attempted, no config, no connection
 		return cliframe.Report(stdout, stderr, cliframe.Usagef("mash serve is started by an agent host, not by hand").WithHint("mash serve --help"), jsonOut)
@@ -454,6 +456,26 @@ func runLookup(ctx context.Context, args []string, env func(string) string, look
 		return cli(cfg, args, stdin, stdout, stderr)
 	}
 	return cliframe.Report(stdout, stderr, unknownTop(args), jsonOut)
+}
+
+// frameSpec is what mash adds to the shared frame of global options.
+var frameSpec = cliframe.Spec{Tool: "mash", CredsEnv: "MASH_CREDS", CredsKey: "creds"}
+
+// errorsInJSON reports whether an error found before a command runs is answered in JSON: with --json, and also with
+// --json=true, which is itself an error (the flag takes no value, ADR 0242). In the words of a prompt it is text. args
+// are what is left once the global options are taken out.
+func errorsInJSON(global cliframe.Global, args []string) bool {
+	return global.JSON || len(args) > 0 && args[0] != "prompt" && cliframe.JSONRequested(args)
+}
+
+// refusalInJSON is errorsInJSON for the refusal made before the arguments are read. Where the global options do not
+// parse, --json is looked for by hand.
+func refusalInJSON(args []string) bool {
+	global, rest, err := cliframe.ExtractOwning(frameSpec, args, nil)
+	if err != nil {
+		return cliframe.JSONRequested(args)
+	}
+	return errorsInJSON(global, rest)
 }
 
 // stdinIsTerminal reports whether r is a terminal: a file whose mode is a character device. An agent host gives serve

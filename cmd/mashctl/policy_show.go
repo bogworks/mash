@@ -439,7 +439,7 @@ func runPolicyShow(args []string, g cliframe.Global, env func(string) string, lo
 			warns = append(warns, unboundCouldNotLine(unboundCouldNot(uerr)))
 		} else {
 			v.Unbound = ub
-			warns = append(warns, unboundWarning(ub, detail, true, true)...)
+			warns = append(warns, unboundWarning(ub, detail, true, true, runAgain(g, false)...)...)
 		}
 	}
 	if jsonOut {

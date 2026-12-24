@@ -23,3 +23,10 @@ func TestRunAgainHidesASplitPassword(t *testing.T) {
 		}
 	}
 }
+
+// A value that escaping changes would name something else when the command is run.
+func TestAgainWordDoesNotPrintAChangedValue(t *testing.T) {
+	if got := againWord("a\tb.join", "PATH"); got != "PATH" {
+		t.Errorf("got %q", got)
+	}
+}
