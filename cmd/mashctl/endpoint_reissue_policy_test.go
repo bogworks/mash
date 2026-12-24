@@ -844,7 +844,7 @@ func TestReissueUnderPolicySaysWhatItPutBackAndWhatStillWorks(t *testing.T) {
 	})
 	fake.writeErr = &policyapply.PartialWriteError{Took: []string{"n1"}, NotTook: map[string]string{"n2": "no answer"}}
 	_, se, code = s.run("endpoint", "reissue", a.String(), "--out", filepath.Join(dir, "fifth.join"), "--public-key", file)
-	if code != 1 || !strings.Contains(strings.Join(strings.Fields(se), " "), "old key and an earlier one still work on 1 of 2 servers") {
+	if code != 1 || !strings.Contains(strings.Join(strings.Fields(se), " "), "cancelling the old key and an earlier one is not confirmed on 1 of 2 servers") {
 		t.Fatalf("exit %d, stderr %q", code, se)
 	}
 	for _, l := range strings.Split(se, "\n") {

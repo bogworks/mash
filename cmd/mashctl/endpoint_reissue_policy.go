@@ -161,7 +161,7 @@ func policyReissueError(addr sap.Address, err error, earlier, also int, keyFile,
 		// The headline is one line of at most 80 columns whatever the URLs are; the servers are in the rows.
 		lines := []string{fmt.Sprintf("error: %s: %s revoked on %d of %d servers; %s on the others", name, what, len(pe.Took), len(pe.Took)+len(pe.NotTook), works)}
 		if also > 0 {
-			lines[0] = fmt.Sprintf("error: %s: old key and %s still work on %d of %d servers",
+			lines[0] = fmt.Sprintf("error: %s: cancelling the old key and %s is not confirmed on %d of %d servers",
 				name, plural(also, "an earlier one", "earlier ones"), len(pe.NotTook), len(pe.Took)+len(pe.NotTook))
 		}
 		for _, n := range pe.Took {

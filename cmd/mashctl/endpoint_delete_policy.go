@@ -183,7 +183,7 @@ func policyDeleteError(addr sap.Address, err error, earlier int, keyFile, again 
 		lines := []string{fmt.Sprintf("error: %s: deleted on %d of %d servers; its credential still works on %s",
 			name, len(pe.Took), len(pe.Took)+len(pe.NotTook), strings.Join(still, ", "))}
 		if earlier > 0 { // the servers are in the rows, so that the headline stays short
-			lines[0] = fmt.Sprintf("error: %s: its key and %s still work on %d of %d servers",
+			lines[0] = fmt.Sprintf("error: %s: cancelling its key and %s is not confirmed on %d of %d servers",
 				name, plural(earlier, "an earlier one", "earlier ones"), len(pe.NotTook), len(pe.Took)+len(pe.NotTook))
 		}
 		for _, n := range pe.Took {

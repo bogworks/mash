@@ -654,7 +654,7 @@ func TestDeleteUnderPolicyFailureWithAnEarlierKey(t *testing.T) {
 		{"rejected", &policyapply.PartialWriteError{KeptPrevious: true, NotTook: map[string]string{"n1": "applies another record"}},
 			[]string{a.String() + ": not deleted\n  " + recordKept + "\n"}},
 		{"partial", &policyapply.PartialWriteError{Took: []string{"n1"}, NotTook: map[string]string{"n2": "no answer"}},
-			[]string{"its key and an earlier one still work on 1 of 2 servers"}},
+			[]string{"cancelling its key and an earlier one is not confirmed on 1 of 2 servers"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, fake, _, _ := deleteWithAnEarlierKey(t)
