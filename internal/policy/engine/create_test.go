@@ -64,6 +64,10 @@ func (f *fakeAdder) SignedFrom() string {
 	return f.from
 }
 func (f *fakeAdder) AppliedNow(context.Context) (string, error) { return f.SignedFrom(), nil }
+func (f *fakeAdder) ReadBeforePush(context.Context, string) (string, string, error) {
+	return f.SignedFrom(), "", nil
+}
+func (f *fakeAdder) LostRevocation(context.Context, string) (string, error) { return "", nil }
 func (f *fakeAdder) AddEndpoint(context.Context, listset.EndpointTemplate) (string, bool, error) {
 	f.calls++
 	return f.tok, f.done, f.err
@@ -120,7 +124,7 @@ func (c *fakeCluster) Push(_ context.Context, tok string, _ []string) ([]apply.S
 	var acks []apply.ServerAck
 	for _, n := range c.names {
 		c.applied[n], c.stored[n] = tok, tok
-		acks = append(acks, apply.ServerAck{Server: n, Code: 200})
+		acks = append(acks, apply.ServerAck{Server: n, ID: n, Code: 200})
 	}
 	return acks, nil
 }

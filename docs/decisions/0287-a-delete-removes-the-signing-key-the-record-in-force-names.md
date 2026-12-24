@@ -29,7 +29,8 @@ for good.
 
 When the key store has no key for the endpoint, or one the record in force does not name, the delete removes the keys
 that record holds under the endpoint's address with the permissions mash gave it. A key of the same name with other
-permissions is another tool's and stays (ADR 0204). When the key store's key is the one named, only that key is removed,
+permissions is another tool's and stays (ADR 0204), unless mash's own key store holds it: what is in the store under
+the endpoint's name is taken to be mash's. When the key store's key is the one named, only that key is removed,
 as before.
 
 ### Consequences

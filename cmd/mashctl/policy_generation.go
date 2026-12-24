@@ -103,7 +103,7 @@ func policyHoldDelete(ctx context.Context, cfg config.Config, env func(string) s
 			return nil, nil, fmt.Errorf("take the policy lock: %w", err)
 		}
 		under = func(ctx context.Context, addr sap.Address, again string, deprovision func(retirePush) error) (*policyDeleted, error, error) {
-			return policyDeleteRun(ctx, eng, addr, gen, again, deprovision)
+			return policyDeleteRun(ctx, eng, addr, gen, operatorKeyFile(cfg, env), again, deprovision)
 		}
 		return under, func() { unlock(); eng.Close() }, nil
 	}
@@ -139,9 +139,9 @@ func policyDeleteStill(ctx context.Context, cfg config.Config, env func(string) 
 	case err != nil:
 		return cliframe.Failf("%s: cannot read the policy in force: %s; nothing was changed", addr, madmin.RewordUnavailable(config.Clean(err.Error()))).WithWrap().WithHint(again + " --yes")
 	case now != gen:
-		return policyDeleteError(addr, &engine.CreateMovedError{Expected: uint64(gen), Now: uint64(now)}, again)
+		return policyDeleteError(addr, &engine.CreateMovedError{Expected: uint64(gen), Now: uint64(now)}, "", again)
 	case pending != 0:
-		return policyDeleteError(addr, &engine.CreatePendingError{Generation: pending}, again)
+		return policyDeleteError(addr, &engine.CreatePendingError{Generation: pending}, "", again)
 	}
 	return nil
 }

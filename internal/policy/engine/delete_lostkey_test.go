@@ -4,10 +4,12 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -76,11 +78,129 @@ func TestDeleteEndpointLostKey(t *testing.T) {
 					t.Errorf("key %s changed", k)
 				}
 			}
-			// The deleted endpoint is no longer in the directory, so no longer in the list set.
-			w.ls.Senders = slices.DeleteFunc(w.ls.Senders, func(sl listset.SenderLists) bool { return sl.Sender == "acme.ops.b" })
-			w.ls.Base = cur.Generation + 1
-			_, err = w.applyHooked(func() error { return nil })
+			// The deleted endpoint is no longer in the list set, and the survivor's permissions change: the next
+			// generation is signed and pushed.
+			gf := listset.GroupFile{Schema: listset.GroupsSchema, Owner: "acme",
+				Rules: []listset.FileRule{{Verbs: []listset.Verb{listset.Mail}, From: "dev", To: "dev"}}, Exceptions: []listset.FileException{}}
+			w.rcv, err = json.Marshal(gf)
 			must(t, err)
+			w.ls, err = listset.Lower(gf, []string{"acme.dev.a"})
+			must(t, err)
+			w.ls.Base = cur.Generation
+			st, err := w.applyHooked(func() error { return nil })
+			must(t, err)
+			after := w.account(t).SigningKeys
+			committed, err := w.s.ledger.InForce()
+			must(t, err)
+			if committed.Generation != cur.Generation+1 {
+				t.Fatalf("generation %d in force, was %d: %+v", committed.Generation, cur.Generation, st)
+			}
+			got, want := after.Keys(), now.Keys()
+			slices.Sort(got)
+			slices.Sort(want)
+			if !slices.Equal(got, want) {
+				t.Errorf("keys %v, want %v", got, want)
+			}
+			changed := 0
+			for _, k := range want {
+				was, _ := now.GetScope(k)
+				if is, ok := after.GetScope(k); ok && policyapply.ScopeKey(is) != policyapply.ScopeKey(was) {
+					changed++
+				}
+			}
+			if changed != 1 {
+				t.Errorf("%d scoped keys changed, want the survivor's", changed)
+			}
 		})
+	}
+}
+
+// With the key file missing, a delete removes the recorded key with the permissions mash gave it, and keeps one of the
+// same name with other permissions.
+func TestDeleteEndpointKeepsAnotherScopeWithTheSameName(t *testing.T) {
+	w := newLiveWorld(t)
+	ctx := context.Background()
+	keys := os.Getenv("MASH_KEYS_DIR")
+	file := filepath.Join(keys, "endpoints", "acme.ops.b.nk")
+	public := func() string {
+		kp, err := w.keys.EndpointKey("acme.ops.b", false)
+		must(t, err)
+		defer kp.Wipe()
+		pub, err := kp.PublicKey()
+		must(t, err)
+		return pub
+	}
+	// The key in the account now, with its wider permissions, becomes another tool's: its file goes, and mash makes a
+	// new one.
+	other := public()
+	must(t, os.Rename(file, filepath.Join(t.TempDir(), "other")))
+	_, err := w.keys.EndpointKey("acme.ops.b", true)
+	must(t, err)
+	mine := public()
+	c, err := listset.Compile(w.ls)
+	must(t, err)
+	for _, ep := range c.Endpoints {
+		if ep.Sender != "acme.ops.b" {
+			continue
+		}
+		_, err := policyapply.WriteEndpoint(ctx, policyapply.WriteEndpointInput{Cluster: w.s.cl, Issuer: w.s.iss, Endpoint: ep,
+			Owner: "acme", Account: w.s.account, Trust: w.s.trust, Servers: 1})
+		must(t, err)
+	}
+	_, err = w.applyHooked(func() error { return nil })
+	must(t, err)
+	before := w.account(t).SigningKeys
+	if !before.Contains(other) || !before.Contains(mine) {
+		t.Fatalf("keys %v, want %s and %s", before.Keys(), other, mine)
+	}
+	must(t, os.Rename(file, filepath.Join(t.TempDir(), "mine")))
+	u, err := nkeys.CreateUser()
+	must(t, err)
+	user, err := u.PublicKey()
+	must(t, err)
+	cur, err := w.s.ledger.InForce()
+	must(t, err)
+	unlock, err := w.s.LockPolicy(ctx)
+	must(t, err)
+	defer unlock()
+	_, err = w.s.DeleteEndpoint(ctx, "acme.ops.b", cur.Generation, func(ctx context.Context, write DeleteWriteFunc) error {
+		_, err := write(ctx, user, time.Now())
+		return err
+	})
+	must(t, err)
+	now := w.account(t).SigningKeys
+	was, _ := before.GetScope(other)
+	is, ok := now.GetScope(other)
+	if now.Contains(mine) || !ok || policyapply.ScopeKey(is) != policyapply.ScopeKey(was) {
+		t.Errorf("keys %v, want %s unchanged and not %s", now.Keys(), other, mine)
+	}
+}
+
+// The advice to delete an endpoint with no key file is left out while a newer generation is pending.
+func TestApplyMissingKeyAdvice(t *testing.T) {
+	w := newLiveWorld(t)
+	file := filepath.Join(os.Getenv("MASH_KEYS_DIR"), "endpoints", "acme.ops.b.nk")
+	kept := filepath.Join(t.TempDir(), "kept")
+	advice := func() string {
+		t.Helper()
+		must(t, os.Rename(file, kept))
+		_, err := w.applyHooked(func() error { return nil })
+		must(t, os.Rename(kept, file))
+		if err == nil || !strings.Contains(err.Error(), "restore the file") {
+			t.Fatalf("err = %v", err)
+		}
+		return err.Error()
+	}
+	if got := advice(); !strings.Contains(got, "delete the endpoint") {
+		t.Errorf("nothing pending: %s", got)
+	}
+	if _, err := w.applyHooked(func() error { return errors.New("stopped") }); err == nil {
+		t.Fatal("the push was not stopped")
+	}
+	if _, ok, err := w.s.ledger.Pending(); err != nil || !ok {
+		t.Fatalf("pending = %v, %v", ok, err)
+	}
+	if got := advice(); strings.Contains(got, "delete the endpoint") {
+		t.Errorf("pending: %s", got)
 	}
 }

@@ -136,6 +136,9 @@ type service struct {
 	startedAt time.Time     // a prompt signed before this cannot have been seen by this service's nonce set (#1829)
 	quit      chan struct{} // closed by stop: ends the heartbeat
 	stopOnce  sync.Once
+	// PromptKeepalive and PromptTimeout as they were when StartService ran: the goroutine of a prompt reads these, so a
+	// test that changes the variables does not race with one an earlier test left behind.
+	keepalive, promptTimeout time.Duration
 }
 
 // stop deregisters the SAP service and ends the heartbeat. Idempotent.
@@ -262,7 +265,7 @@ func (e *Endpoint) StartService(ctx context.Context, onPrompt func(PromptEvent))
 	if err != nil {
 		return err
 	}
-	s := &service{prompts: map[string]*openPrompt{}, nonces: sapsdk.NewNonceSet(2 * sapsdk.LiveSkew), startedAt: time.Now(), quit: make(chan struct{})}
+	s := &service{prompts: map[string]*openPrompt{}, nonces: sapsdk.NewNonceSet(2 * sapsdk.LiveSkew), startedAt: time.Now(), quit: make(chan struct{}), keepalive: PromptKeepalive, promptTimeout: PromptTimeout}
 	svc, err := micro.AddService(e.nc, micro.Config{
 		Name:        sap.ServiceName,
 		Version:     CurrentVersion(),
@@ -418,9 +421,9 @@ func (e *Endpoint) handlePrompt(r micro.Request, s *service, onPrompt func(Promp
 	s.prompts[id] = p
 	s.mu.Unlock()
 	go func() {
-		keep := time.NewTicker(PromptKeepalive)
+		keep := time.NewTicker(s.keepalive)
 		defer keep.Stop()
-		timeout := time.NewTimer(PromptTimeout)
+		timeout := time.NewTimer(s.promptTimeout)
 		defer timeout.Stop()
 		for {
 			select {

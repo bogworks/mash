@@ -7,6 +7,8 @@
 // It runs in the root of a checkout and compares HEAD with <base revision>. It
 // prints one line for each package it chose and why, then runs their tests
 // with the race detector (-n: it prints the commands and runs nothing).
+// cmd/mashctl and internal/endpoint run through scripts/ci-test-parts of the
+// checkout, in four processes each (ADR 0285).
 //
 // Exit status: 0 the tests passed (or there are none to run), 1 a test failed,
 // 3 the change needs the full suite, which the caller runs. Every doubt is a 3.
@@ -54,8 +56,9 @@ import (
 )
 
 const (
-	self    = "scripts/ci-test-changed/"
-	mashctl = "cmd/mashctl"
+	self     = "scripts/ci-test-changed/"
+	mashctl  = "cmd/mashctl"
+	endpoint = "internal/endpoint"
 	// slowTests are the tests of cmd/mashctl a push skips. It is a list of
 	// what to skip, so a new test runs unless its name matches.
 	slowTests = `^(TestEndpoint|TestStrict|TestConformance$)`
@@ -246,7 +249,14 @@ func choose(base string) (plan, error) {
 	goTest := func(args ...string) {
 		pl.commands = append(pl.commands, append([]string{"go", "test", "-count=1", "-race", "-timeout", "30m"}, args...))
 	}
-	if len(plain) > 0 {
+	// inParts is goTest with the tests of one package of args in four processes.
+	inParts := func(split string, args ...string) {
+		pl.commands = append(pl.commands, append([]string{"go", "run", "./scripts/ci-test-parts", "-split", "./" + split, "-parts", "4", "-timeout", "30m"}, args...))
+	}
+	switch {
+	case slices.Contains(plain, "./"+endpoint):
+		inParts(endpoint, plain...)
+	case len(plain) > 0:
 		goTest(plain...)
 	}
 	if why[mashctl] != "" {
@@ -254,13 +264,13 @@ func choose(base string) (plan, error) {
 		if err != nil {
 			return plan{}, err
 		}
-		goTest("-skip", slowTests, "./"+mashctl)
+		inParts(mashctl, "-skip", slowTests, "./"+mashctl)
 		if len(slowPlain) > 0 {
 			pl.lines = append(pl.lines, mashctl+", also "+strings.Join(slowPlain, " ")+": in a changed test file")
 			goTest("-run", "^("+strings.Join(slowPlain, "|")+")$", "./"+mashctl)
 		}
 		if policy {
-			goTest("-tags", "policy", "-skip", slowTests, "./"+mashctl)
+			inParts(mashctl, "-tags", "policy", "-skip", slowTests, "./"+mashctl)
 			if len(slowTagged) > 0 {
 				pl.lines = append(pl.lines, mashctl+", policy tag, also "+strings.Join(slowTagged, " ")+": in a changed test file")
 				goTest("-tags", "policy", "-run", "^("+strings.Join(slowTagged, "|")+")$", "./"+mashctl)

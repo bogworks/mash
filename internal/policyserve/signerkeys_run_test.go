@@ -48,7 +48,7 @@ func (c *pushCluster) Push(_ context.Context, tok string, _ []string) ([]apply.S
 	defer c.mu.Unlock()
 	c.pushes = append(c.pushes, tok)
 	c.jwt = tok
-	return []apply.ServerAck{{Server: "s1", Code: 200}}, nil
+	return []apply.ServerAck{{Server: "s1", ID: "s1", Code: 200}}, nil
 }
 
 // An apply over an account carrying another owner's group key and another tool's scoped key succeeds with the real

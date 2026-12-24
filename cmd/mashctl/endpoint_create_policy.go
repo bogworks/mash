@@ -149,6 +149,12 @@ func proofRowsByServer(applied, stored []string) []string {
 // it. No credential was issued; the rerun finds the staged key.
 func createRejected(addr sap.Address, pe *policyapply.PartialWriteError, keyFile, again string) error {
 	lines := []string{"error: " + rejectedHead, "  " + addr.String() + ": no credential issued"}
+	return rejectedStopped(lines, pe, keyFile, again)
+}
+
+// rejectedStopped adds to lines (the headline and what did not happen) the server rows and the cause, and gives the
+// repair with the command to run again. A server is named by its URL when known.
+func rejectedStopped(lines []string, pe *policyapply.PartialWriteError, keyFile, again string) error {
 	lines = append(lines, rejectedLines(pe, func(n string) string {
 		if u := pe.URLs[n]; u != "" {
 			return u

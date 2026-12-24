@@ -110,7 +110,11 @@ func runEndpointDelete(args []string, g cliframe.Global, env func(string) string
 	if err != nil {
 		return cliframe.ReportFold(stdout, stderr, err, jsonRequested(args))
 	}
-	opts := retireOpts{detail: g.Detail, dryRun: in.flags["--dry-run"], yes: in.flags["--yes"], again: "mashctl endpoint delete " + in.addr.String()}
+	words := []string{"mashctl endpoint delete", in.addr.String()}
+	if in.flags["--dry-run"] { // or running it would do what the person only asked to see
+		words = append(words, "--dry-run")
+	}
+	opts := retireOpts{detail: g.Detail, dryRun: in.flags["--dry-run"], yes: in.flags["--yes"], again: strings.Join(runAgain(g, in.json, words...), " ")}
 	prompt := stdout
 	if in.json {
 		prompt = stderr

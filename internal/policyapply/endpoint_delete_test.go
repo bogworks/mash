@@ -14,6 +14,7 @@ import (
 
 // fakeRemover is an EndpointRemover (and ChangeNamer) that signs nothing: it returns the record it was given.
 type fakeRemover struct {
+	lost           *lostKeys
 	tok, from, now string
 	done           bool
 	err, nowErr    error
@@ -25,7 +26,13 @@ type fakeRemover struct {
 
 func (f *fakeRemover) SignedFrom() string                         { return f.from }
 func (f *fakeRemover) AppliedNow(context.Context) (string, error) { return f.now, f.nowErr }
-func (f *fakeRemover) Changes(context.Context) ([]string, error)  { return f.changes, nil }
+func (f *fakeRemover) ReadBeforePush(context.Context, string) (string, string, error) {
+	return f.now, f.lost.next(), f.nowErr
+}
+func (f *fakeRemover) LostRevocation(context.Context, string) (string, error) {
+	return f.lost.next(), nil
+}
+func (f *fakeRemover) Changes(context.Context) ([]string, error) { return f.changes, nil }
 func (f *fakeRemover) RemoveEndpoint(_ context.Context, sender, user string, at time.Time, _ []string, _ bool, _ []string) (string, bool, error) {
 	f.gotSender, f.gotUser, f.gotAt = sender, user, at
 	return f.tok, f.done, f.err

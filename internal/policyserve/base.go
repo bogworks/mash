@@ -208,8 +208,13 @@ func (s *Issuer) UsePartialFrom(l policyapply.Ledger) error {
 // pending record, and nothing else, are not a disagreement. The base is then the pending record, at least one server
 // must hold it, and Mixed reports true.
 func (s *Issuer) current(ctx context.Context) (*jwt.AccountClaims, error) {
+	return s.currentOf(ctx, s.Resolver)
+}
+
+// currentOf is current with the records r reads.
+func (s *Issuer) currentOf(ctx context.Context, r apply.Resolver) (*jwt.AccountClaims, error) {
 	s.setMixed(false)
-	applied, err := s.Resolver.AppliedAll(ctx, s.Account)
+	applied, err := r.AppliedAll(ctx, s.Account)
 	if err != nil {
 		return nil, fmt.Errorf("read the applied account record: %w", err)
 	}
@@ -284,7 +289,7 @@ func (s *Issuer) current(ctx context.Context) (*jwt.AccountClaims, error) {
 		return claims, nil
 	}
 
-	toks, err := s.Resolver.LookupAll(ctx, s.Account, s.Servers)
+	toks, err := r.LookupAll(ctx, s.Account, s.Servers)
 	if err != nil {
 		return nil, fmt.Errorf("read the stored account record: %w", err)
 	}
