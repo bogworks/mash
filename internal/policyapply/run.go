@@ -402,8 +402,10 @@ type pushLog struct {
 	to []apply.ServerRef // every server a push went to
 	// acked is true for each server name that answered a push with OK, and false for one a push went to that never did.
 	acked map[string]bool
+	// unlisted is the servers that answered a push, OK or not, and were not in the set it went to (unlistedAcks).
+	unlisted []string
 	// unmatched is true when a push may have reached a server that is not among to, so a later proof may not ask it:
-	// an OK came from a server outside the set the push went to, or that set was incomplete.
+	// a server outside the set the push went to answered, or that set was incomplete.
 	unmatched bool
 }
 
@@ -422,6 +424,10 @@ func pushed(ctx context.Context, in GateInput, tok string, log *pushLog) bool {
 	if err != nil {
 		return false
 	}
+	if un := unlistedAcks(set.Names, acks); len(un) > 0 {
+		log.unlisted = append(log.unlisted, un...)
+		log.unmatched = true
+	}
 	got := map[string]bool{}
 	ok := true
 	for _, a := range acks {
@@ -430,9 +436,6 @@ func pushed(ctx context.Context, in GateInput, tok string, log *pushLog) bool {
 			continue
 		}
 		got[a.Server] = true
-		if !slices.Contains(set.Names, a.Server) {
-			log.unmatched = true
-		}
 	}
 	if log.acked == nil {
 		log.acked = map[string]bool{}
@@ -903,11 +906,14 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 	}
 	if err == nil && st.State == StateApplied {
 		// Every server acknowledged and the gate passed. The push reply proves nothing: ask each server which
-		// account record it applies (REQ-011).
+		// account record it applies (REQ-011), those that took a push and are gone since included.
 		set, serr := in.Cluster.Servers(ctx)
+		if serr == nil && !set.Complete(in.Inventory) {
+			serr = errors.New(set.Why(in.Inventory))
+		}
 		var wp WriteProof
 		if serr == nil {
-			wp, serr = ProveWrite(ctx, in.Cluster, in.Account, tok, set.Servers, in.Trust)
+			wp, serr = ProveWrite(ctx, in.Cluster, in.Account, tok, toProve(log.to, set.Servers, log.unlisted), in.Trust)
 		}
 		if serr == nil {
 			st.Proof = &Proof{ByApplied: slices.Clone(wp.ByApplied), ByStored: slices.Clone(wp.ByStored)}
@@ -1005,7 +1011,7 @@ func rejected(ctx context.Context, in RunInput, tok, from string, to []apply.Ser
 	if err != nil || !set.Complete(in.Inventory) {
 		return nil
 	}
-	wp, err := ProveWrite(ctx, in.Cluster, in.Account, tok, append(slices.Clone(to), set.Servers...), in.Trust)
+	wp, err := ProveWrite(ctx, in.Cluster, in.Account, tok, toProve(to, set.Servers, nil), in.Trust)
 	if err != nil || !keptPrevious(wp, from) {
 		return nil
 	}

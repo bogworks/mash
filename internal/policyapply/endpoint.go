@@ -319,7 +319,16 @@ func writeAccount(ctx context.Context, in writeAccountInput, tok string, done bo
 	if err != nil {
 		return EndpointWritten{Token: tok}, fmt.Errorf("push: %w", err)
 	}
-	wp, err := ProveWrite(ctx, in.Cluster, in.Account, tok, set.Servers, in.Trust)
+	judged := set.Servers
+	if un := unlistedAcks(set.Names, acks); len(un) > 0 {
+		// A server that joined since took the push too: it is asked, and one that is gone again is not proved.
+		now, err := in.Cluster.Servers(ctx)
+		if err != nil {
+			return EndpointWritten{Token: tok}, fmt.Errorf("the write could not be proved: server set: %w", err)
+		}
+		judged = toProve(set.Servers, now.Servers, un)
+	}
+	wp, err := ProveWrite(ctx, in.Cluster, in.Account, tok, judged, in.Trust)
 	if err != nil {
 		return EndpointWritten{Token: tok}, fmt.Errorf("the write could not be proved: %w", err)
 	}
