@@ -902,6 +902,11 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 			}
 			return fail("server", admin.RewordUnavailable(perr.Error()))
 		}
+		// A credential signed now would be refused: say so before the account write. The staged key stays; enroll.Create
+		// still asks it of the signed credential.
+		if r := enroll.ClockBehind(pub, time.Now().Unix(), cutoff); r != nil {
+			return t, epResult{}, clockBehind(r.Code, r.Msg)
+		}
 	}
 	// issue signs the credential, records the endpoint and writes the join or creds file. Under a policy it runs as
 	// the finish of the account write, under the policy lock, so that the directory record exists before the lock is
