@@ -28,7 +28,7 @@ func (w *world) mailCredential(t *testing.T, to, body, version string) {
 	m.Data = []byte(body)
 	m.Header.Set("Mash-Credential", version)
 	m.Header.Set("Mash-Kind", "fyi")
-	if _, err := w.e.Conn(t, w.e.AdminCreds).RequestMsg(m, 15*time.Second); err != nil {
+	if _, err := w.e.Conn(t, w.e.AdminCreds).RequestMsg(m, testWait); err != nil {
 		t.Fatalf("publish: %v", err)
 	}
 }
@@ -228,7 +228,7 @@ func TestMCPInboxAndReadNeverShowACredentialJWT(t *testing.T) {
 	_, iat0 := credFileOf(t, w, "a")
 	tok := w.e.Reissue(t, w.env["a"]["MASH_CREDS"], tAddr("a").String(), iat0+5)
 	w.mailCredential(t, "a", tok, "1")
-	eventually(t, 20*time.Second, "serve took the credential", func() bool {
+	eventually(t, testWait, "serve took the credential", func() bool {
 		_, iat := credFileOf(t, w, "a")
 		return iat == iat0+5
 	})
@@ -236,7 +236,7 @@ func TestMCPInboxAndReadNeverShowACredentialJWT(t *testing.T) {
 	for _, call := range []struct{ tool, args string }{{"inbox", `{}`}, {"inbox", `{"wide":true}`}, {"read", `{"number":1}`}} {
 		// serve reconnects after it swaps the creds file, so a call may land while it is disconnected
 		var r map[string]any
-		eventually(t, 20*time.Second, "serve reconnected", func() bool {
+		eventually(t, testWait, "serve reconnected", func() bool {
 			id++
 			r = s.call(t, id, call.tool, call.args)
 			return !strings.Contains(resultText(r), "disconnected")
@@ -262,7 +262,7 @@ func TestInboxTakesACredentialBeneathManyOrdinaryMessages(t *testing.T) {
 		m := nats.NewMsg(tAddr("a").MailSubject())
 		m.Data = []byte("ordinary")
 		m.Header.Set("Mash-Kind", "fyi")
-		if _, err := nc.RequestMsg(m, 15*time.Second); err != nil {
+		if _, err := nc.RequestMsg(m, testWait); err != nil {
 			t.Fatalf("publish: %v", err)
 		}
 	}
@@ -285,7 +285,7 @@ func TestTakeCredentialsFailsWhenTheScanFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testWait)
 	defer cancel()
 	ep, err := endpoint.OpenClientWith(ctx, cfg, endpoint.ClientOptions{Inbox: true})
 	if err != nil {
@@ -328,7 +328,7 @@ func TestTakeCredentialsAsksForTheMailSubjectOnly(t *testing.T) {
 		m := nats.NewMsg(tAddr("a").MailSubject())
 		m.Data = []byte("ordinary")
 		m.Header.Set("Mash-Kind", "fyi")
-		if _, err := admin.RequestMsg(m, 15*time.Second); err != nil {
+		if _, err := admin.RequestMsg(m, testWait); err != nil {
 			t.Fatalf("publish: %v", err)
 		}
 	}
@@ -337,7 +337,7 @@ func TestTakeCredentialsAsksForTheMailSubjectOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testWait)
 	defer cancel()
 	ep, err := endpoint.OpenClientWith(ctx, cfg, endpoint.ClientOptions{Inbox: true})
 	if err != nil {

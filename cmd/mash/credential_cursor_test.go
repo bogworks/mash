@@ -27,7 +27,7 @@ func (w *world) floodOrdinary(t *testing.T, to string, n int) {
 		m := nats.NewMsg(tAddr(to).MailSubject())
 		m.Data = []byte("ordinary")
 		m.Header.Set("Mash-Kind", "fyi")
-		if _, err := nc.RequestMsg(m, 15*time.Second); err != nil {
+		if _, err := nc.RequestMsg(m, testWait); err != nil {
 			t.Fatalf("publish: %v", err)
 		}
 	}
@@ -49,7 +49,7 @@ func (w *world) scanOnce(t *testing.T, name string, noState bool) (reports []str
 	if noState {
 		cfg.StateDir = ""
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testWait)
 	defer cancel()
 	ep, oerr := endpoint.OpenClientWith(ctx, cfg, endpoint.ClientOptions{Inbox: true})
 	if oerr != nil {

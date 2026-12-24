@@ -26,8 +26,8 @@ func TestStatusOnlineOnlyOnceRegistered(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, 15*time.Second, "serve holds the lease", func() bool {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	eventually(t, testWait, "serve holds the lease", func() bool {
+		ctx, cancel := context.WithTimeout(context.Background(), testWait)
 		defer cancel()
 		ep, err := endpoint.OpenClientWith(ctx, cfg, endpoint.ClientOptions{Lease: true})
 		if err != nil {
@@ -55,7 +55,7 @@ func TestStatusOnlineOnlyOnceRegistered(t *testing.T) {
 	s.initialize(t)
 	s.tools(t)
 	want = tTo("a") + ": ready, online\n"
-	eventually(t, 15*time.Second, "status online after the handshake", func() bool {
+	eventually(t, testWait, "status online after the handshake", func() bool {
 		r := runMash(env, "status")
 		return r.out == want && r.code == 0
 	})
@@ -78,8 +78,8 @@ func TestStatusOfflineAfterStartWindow(t *testing.T) {
 	}
 	// Open the client once, so each read is cheap and the window cannot pass during an open (#2240).
 	var ep *endpoint.Endpoint
-	eventually(t, 15*time.Second, "client opens", func() bool {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	eventually(t, testWait, "client opens", func() bool {
+		ctx, cancel := context.WithTimeout(context.Background(), testWait)
 		defer cancel()
 		var err error
 		ep, err = endpoint.OpenClientWith(ctx, cfg, endpoint.ClientOptions{Lease: true})
@@ -89,8 +89,8 @@ func TestStatusOfflineAfterStartWindow(t *testing.T) {
 	// Read the lease in-process, as often as it takes, so the window cannot pass unseen: the first read that finds the
 	// lease must find it starting, and a later one must find the window gone.
 	sawStarting, sawHeld := false, false
-	eventually(t, 15*time.Second, "lease starting, then past its window", func() bool {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	eventually(t, testWait, "lease starting, then past its window", func() bool {
+		ctx, cancel := context.WithTimeout(context.Background(), testWait)
 		defer cancel()
 		info, held := ep.OwnLease(ctx)
 		if !held {
@@ -105,7 +105,7 @@ func TestStatusOfflineAfterStartWindow(t *testing.T) {
 		t.Fatal("the first read of the held lease was not starting: the test would pass without the window")
 	}
 	want := tTo("a") + ": ready, offline\n"
-	eventually(t, 15*time.Second, "status offline once the window has passed", func() bool {
+	eventually(t, testWait, "status offline once the window has passed", func() bool {
 		r := runMash(env, "status")
 		return r.out == want && r.code == 0
 	})
@@ -122,7 +122,7 @@ func TestDoctorSendsNoPresenceProbe(t *testing.T) {
 	s.initialize(t)
 	s.tools(t)
 	// the lease is held and the endpoint registered: the case where status probes
-	eventually(t, 15*time.Second, "status online", func() bool {
+	eventually(t, testWait, "status online", func() bool {
 		r := runMash(env, "status")
 		return r.out == tTo("a")+": ready, online\n" && r.code == 0
 	})
@@ -149,5 +149,5 @@ func TestDoctorSendsNoPresenceProbe(t *testing.T) {
 	if r := runMash(env, "status"); r.code != 0 {
 		t.Fatalf("status: %+v", r)
 	}
-	eventually(t, 5*time.Second, "status sends a presence probe", func() bool { return probes.Load() > 0 })
+	eventually(t, testWait, "status sends a presence probe", func() bool { return probes.Load() > 0 })
 }

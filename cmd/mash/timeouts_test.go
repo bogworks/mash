@@ -48,7 +48,7 @@ func TestConfiguredTimeoutsApply(t *testing.T) {
 	t.Run("serve call", func(t *testing.T) {
 		s := startServe(t, envFor("peer1", map[string]string{"MASH_CALL_TIMEOUT": "10ms"}))
 		s.initialize(t)
-		eventually(t, 10*time.Second, "serve holding the endpoint", func() bool {
+		eventually(t, testWait, "serve holding the endpoint", func() bool {
 			_, ok := r.px.WavesThrough(consumerPull)
 			return ok
 		})

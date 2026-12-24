@@ -12,9 +12,6 @@ import (
 	"github.com/bogworks/mash/internal/endpoint"
 )
 
-// storedScanDeadline bounds waitStoredScan.
-const storedScanDeadline = 10 * time.Second
-
 // waitStoredScan waits, after a test started a serve that takes the endpoint, until the one-time scan of the stored mail
 // has finished: the scanned line is in the malformed list of the endpoint's spool (it is written whole when the scan
 // ends, an empty stream included). Until then status says "not ready: mail is waiting while stored mail is checked" (TO-14),
@@ -30,7 +27,7 @@ func waitStoredScan(t *testing.T, env map[string]string) {
 		t.Fatal(err)
 	}
 	list := filepath.Join(d, "refused-malformed.seqs")
-	eventually(t, storedScanDeadline, "the stored-mail scan finished (no scanned line in "+list+")", func() bool {
+	eventually(t, testWait, "the stored-mail scan finished (no scanned line in "+list+")", func() bool {
 		b, err := os.ReadFile(list)
 		return err == nil && strings.Contains("\n"+string(b), "\nscanned ")
 	})
@@ -86,7 +83,7 @@ func TestStatusDetailHookStatesAgreeAtShellAndInSession(t *testing.T) {
 	w, s := hooklessWorld(t, 150*time.Millisecond)
 	sp := spoolFor(w, "a")
 	const notRun = `{"holds_endpoint":true,"hooks":"not_run","storage":"ok"}`
-	eventually(t, 10*time.Second, "shell sees the session", func() bool { got, _ := shellSession(t, w); return got == notRun })
+	eventually(t, testWait, "shell sees the session", func() bool { got, _ := shellSession(t, w); return got == notRun })
 	if got := toolSession(t, s, 30); got != notRun {
 		t.Errorf("tool: %s", got)
 	}
@@ -99,7 +96,7 @@ func TestStatusDetailHookStatesAgreeAtShellAndInSession(t *testing.T) {
 	if got := toolSession(t, s, 33); got != degraded {
 		t.Errorf("tool: %s", got)
 	}
-	eventually(t, 10*time.Second, "shell sees degraded", func() bool { got, _ := shellSession(t, w); return got == degraded })
+	eventually(t, testWait, "shell sees degraded", func() bool { got, _ := shellSession(t, w); return got == degraded })
 	if out := resultText(s.call(t, 34, "doctor", `{}`)); !strings.Contains(out, "delivery  FAIL  hooks are not delivering mail to this session;\n                restart the session after reinstalling\n") {
 		t.Errorf("doctor: %s", out)
 	}
@@ -130,7 +127,7 @@ var hookRanID = 9000
 func hookRan(t *testing.T, w *world, s *session, name string) {
 	t.Helper()
 	sp := spoolFor(w, name)
-	eventually(t, 10*time.Second, "the session sees a hook run", func() bool {
+	eventually(t, testWait, "the session sees a hook run", func() bool {
 		if sp.Touch() != nil {
 			return false
 		}
@@ -144,10 +141,10 @@ func hookRan(t *testing.T, w *world, s *session, name string) {
 func TestDoctorDeliveryRowHookTexts(t *testing.T) {
 	// The grace is long enough that the calls of the first phase, on a loaded machine, are not two calls "well apart".
 	w, s := hooklessWorld(t, time.Second)
-	eventually(t, 10*time.Second, "shell sees the session", func() bool { got, _ := shellSession(t, w); return strings.Contains(got, "not_run") })
+	eventually(t, testWait, "shell sees the session", func() bool { got, _ := shellSession(t, w); return strings.Contains(got, "not_run") })
 	// The first start of the switched-on build checks the stored mail once (CHG-16) and the record shows from its start:
 	// the texts below are of the session once that is over.
-	eventually(t, 10*time.Second, "stored mail checked", func() bool {
+	eventually(t, testWait, "stored mail checked", func() bool {
 		return !strings.Contains(resultText(s.call(t, 79, "doctor", `{}`)), "stored mail is checked")
 	})
 	const warn = "delivery  warn  hooks have not run in this session yet; they run with\n                the first prompt or tool call\n"
@@ -179,12 +176,12 @@ func TestDoctorDeliveryRowHookTexts(t *testing.T) {
 // line the tool says (ADR 0230); before that it says no mail line.
 func TestStatusShellMailLineFollowsTheMainHook(t *testing.T) {
 	w, s := hooklessWorld(t, time.Hour)
-	eventually(t, 10*time.Second, "shell sees the session", func() bool { got, _ := shellSession(t, w); return strings.Contains(got, "not_run") })
+	eventually(t, testWait, "shell sees the session", func() bool { got, _ := shellSession(t, w); return strings.Contains(got, "not_run") })
 	if out, _ := w.cli(t, "a", "status"); strings.Contains(out, "mail:") {
 		t.Errorf("no main hook yet, shell says %q", out)
 	}
 	hookRan(t, w, s, "a")
-	eventually(t, 10*time.Second, "shell shows the mail line", func() bool {
+	eventually(t, testWait, "shell shows the mail line", func() bool {
 		out, _ := w.cli(t, "a", "status")
 		return strings.Contains(out, cmds.MailArrives)
 	})

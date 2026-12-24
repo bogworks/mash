@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/bogworks/mash/internal/admin"
 )
@@ -53,7 +52,7 @@ func TestSendToSuspendedMatchesSpec(t *testing.T) {
 		t.Fatal("spec/mash.json no longer has the send case \"The recipient is suspended\"")
 	}
 	w := tlsWorld(t, "a", "b")
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testWait)
 	defer cancel()
 	if _, err := adminOf(t, w).Suspend(ctx, tAddr("b")); err != nil {
 		t.Fatal(err)
@@ -114,7 +113,7 @@ func TestDoctorDeletedEndpointMatchesSpec(t *testing.T) {
 		t.Fatalf("spec/mash.json no longer has the doctor case %q", name)
 	}
 	w := tlsWorld(t, "a")
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testWait)
 	defer cancel()
 	if err := adminOf(t, w).Deprovision(ctx, tAddr("a")); err != nil {
 		t.Fatal(err)
@@ -143,7 +142,7 @@ func TestDoctorDeletedOnThisMachineMatchesSpec(t *testing.T) {
 		t.Fatalf("spec/mash.json no longer has the doctor case %q", name)
 	}
 	w := tlsWorld(t, "a")
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testWait)
 	defer cancel()
 	if err := adminOf(t, w).Deprovision(ctx, tAddr("a")); err != nil {
 		t.Fatal(err)
@@ -177,7 +176,7 @@ func TestInboxIgnoresMailFromADeletedSender(t *testing.T) {
 	if r := runMash(strictEnv(w, "b", nil), "send", tTo("a"), "hello"); r.code != 0 {
 		t.Fatalf("send: %+v", r)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testWait)
 	defer cancel()
 	if err := adminOf(t, w).Deprovision(ctx, tAddr("b")); err != nil {
 		t.Fatal(err)
@@ -201,7 +200,7 @@ func TestStatusDeletedEndpointMatchesSpec(t *testing.T) {
 		t.Fatalf("spec/mash.json no longer has the status case %q", name)
 	}
 	w := tlsWorld(t, "a")
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testWait)
 	defer cancel()
 	if err := adminOf(t, w).Deprovision(ctx, tAddr("a")); err != nil {
 		t.Fatal(err)

@@ -97,7 +97,7 @@ func TestInboxAndReadDoorsOnARealEndpoint(t *testing.T) {
 	}
 	time.Sleep(endpoint.HookGrace + 100*time.Millisecond)
 	s.call(t, 23, "read", `{"number":`+num+`}`)
-	eventually(t, 10*time.Second, "the read tool acknowledged it", func() bool { return unreadOf(t, w, "a") == 0 })
+	eventually(t, testWait, "the read tool acknowledged it", func() bool { return unreadOf(t, w, "a") == 0 })
 	out, _ := w.cli(t, "a", "inbox")
 	if !strings.HasPrefix(out, "1 message for o.dev.a, 0 new, 0 urgent.\n\n") || !strings.Contains(out, " read   no      task  the body\n") {
 		t.Errorf("inbox after the read tool: %q", out)

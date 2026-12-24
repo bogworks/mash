@@ -53,7 +53,7 @@ func TestServeReleasesLeaseOnSignal(t *testing.T) {
 				_, err := kv.Get(context.Background(), tAddr("a").Flat())
 				return err == nil
 			}
-			deadline := time.Now().Add(10 * time.Second)
+			deadline := time.Now().Add(testWait)
 			for !held() {
 				if time.Now().After(deadline) {
 					t.Fatal("serve never took the lease")
@@ -71,7 +71,7 @@ func TestServeReleasesLeaseOnSignal(t *testing.T) {
 			}()
 			select {
 			case <-replied:
-			case <-time.After(10 * time.Second):
+			case <-time.After(testWait):
 				_ = cmd.Process.Kill()
 				t.Fatal("serve never answered initialize")
 			}
@@ -82,7 +82,7 @@ func TestServeReleasesLeaseOnSignal(t *testing.T) {
 			go func() { done <- cmd.Wait() }()
 			select {
 			case <-done:
-			case <-time.After(5 * time.Second):
+			case <-time.After(testWait):
 				_ = cmd.Process.Kill()
 				t.Fatal("serve did not exit on signal")
 			}
