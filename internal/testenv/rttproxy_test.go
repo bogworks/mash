@@ -1,6 +1,8 @@
 package testenv
 
 import (
+	"bufio"
+	"net"
 	"strings"
 	"testing"
 	"time"
@@ -158,5 +160,65 @@ func TestFlushAfterSubsIsAWave(t *testing.T) {
 	p.note(frame{verb: "PUB", subject: "a"}, true)
 	if got := p.Waves(); got != 3 || !strings.Contains(p.Describe(), "after PONG): PING\n") {
 		t.Fatalf("%d waves, want 3 (connect, flush, a)\n%s", got, p.Describe())
+	}
+}
+
+// Under HoldUntilQuiet, requests that wait for no answer are one wave however far apart they are sent, and a request
+// sent on reading an answer is the next (#1854).
+func TestHoldUntilQuietSharesAWaveBetweenIndependentRequests(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() { // a server that answers every PUB at once
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		r := bufio.NewReader(c)
+		for {
+			line, err := r.ReadString('\n')
+			if err != nil {
+				return
+			}
+			if strings.HasPrefix(line, "PUB ") {
+				_, _ = c.Write([]byte("MSG _INBOX.x 1 0\r\n\r\n"))
+			}
+		}
+	}()
+	p := NewRTTProxy(t, "nats://"+ln.Addr().String(), time.Millisecond)
+	p.HoldUntilQuiet(500 * time.Millisecond)
+	c, err := net.Dial("tcp", p.ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	if err := c.SetDeadline(time.Now().Add(30 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	send := func(subj string) {
+		if _, err := c.Write([]byte("PUB " + subj + " 0\r\n\r\n")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	answers := bufio.NewReader(c)
+	await := func() {
+		for range 2 { // the MSG line and its empty payload
+			if _, err := answers.ReadString('\n'); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	send("a")
+	time.Sleep(50 * time.Millisecond) // far longer than the round trip: without the hold, a's answer is in by now
+	send("b")
+	await()
+	send("c")
+	await()
+	await()
+	if got := p.Waves(); got != 2 {
+		t.Fatalf("%d waves, want 2 (a-b, c)\n%s", got, p.Describe())
 	}
 }
