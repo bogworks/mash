@@ -416,7 +416,7 @@ func TestEndpointRevokedKeyOfAnUntaggedLaterRecord(t *testing.T) {
 					if err := os.WriteFile(pending, credsSeed(t, h.creds(a)), 0o600); err != nil {
 						t.Fatal(err)
 					}
-					want, hint = "the staged key "+pending+" was revoked", "rm "+pending
+					want, hint = "the staged key was revoked; it was kept: move it aside and run again: "+pending, ""
 					extras = [][]string{nil}
 				} else {
 					args = append(args, "--out", out, "--public-key", pubFile(t, pub))
@@ -614,10 +614,7 @@ func TestEndpointStagedRevokedKeyWithDamagedRecord(t *testing.T) {
 					}
 					hint := ""
 					if k.plain() {
-						hint = "rm " + pending
-						if join {
-							hint = "mashctl endpoint reissue " + a.String()
-						}
+						hint = "mashctl endpoint reissue " + a.String()
 					}
 					want := "the account has a revocation for the staged key " + pending + ", " + k.text
 					before := epSnapshot(t, h, h.dir)

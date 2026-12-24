@@ -989,9 +989,24 @@
          },
          {
           "case": "The address was deleted before",
-          "text": "error: acme.demo.bob was deleted and its address cannot be used again",
+          "text": "error: acme.demo.bob was deleted and its address cannot be used again\n  the .pending file was kept:\n  <config dir>/acme.demo.bob.creds.pending",
           "stream": "stderr",
-          "exit": 1
+          "exit": 1,
+          "note": "The key this run staged is kept."
+         },
+         {
+          "case": "The address exists and a .pending file is beside the output",
+          "text": "error: acme.demo.bob already exists\n  the .pending file was kept:\n  acme.demo.bob.join.pending",
+          "stream": "stderr",
+          "exit": 1,
+          "note": "A refused or failed run keeps PATH.pending, which may be the only copy of a seed, and names it; no remedy is given. When the whole fits in 80 columns it is one line: <error>; the .pending file <path> was kept."
+         },
+         {
+          "case": "--out, and another run is writing the same path",
+          "text": "error: another run is writing acme.demo.bob.join; run this again later",
+          "stream": "stderr",
+          "exit": 1,
+          "note": "Nothing was changed. The run waits up to 10 seconds first. The lock is the file <out>.lock, into which nothing is written; it stays beside the output, and a dry run takes none."
          },
          {
           "case": "A file was at the output path: it is backed up",
@@ -2056,6 +2071,20 @@
           "text": "error: no endpoint acme.demo.dave\nhint: mashctl endpoint list",
           "stream": "stderr",
           "exit": 1
+         },
+         {
+          "case": "--out, and another run is writing the same path",
+          "text": "error: another run is writing acme.demo.bob.join; run this again later",
+          "stream": "stderr",
+          "exit": 1,
+          "note": "Nothing was changed. The run waits up to 10 seconds first. The lock is the file <out>.lock, into which nothing is written; it stays beside the output, and a dry run takes none."
+         },
+         {
+          "case": "--public-key, and the .pending file is not this rotation's marker",
+          "text": "error: another run's staged file: it was kept and nothing was changed\n  acme.demo.bob.join.pending",
+          "stream": "stderr",
+          "exit": 1,
+          "note": "When the line fits in 80 columns it is: error: <path> is another run's staged key or marker; it was kept and nothing was changed."
          },
          {
           "case": "A file was at the output path: it is backed up",

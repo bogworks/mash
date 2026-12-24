@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -286,55 +285,6 @@ func TestEndpointStoppedBetweenBackupAndWrite(t *testing.T) {
 	}
 }
 
-// Two runs on one output path: the second runs while the first is between its look and its write. Nothing is lost: the
-// first either moves the second's file aside too, or, having found no file, leaves it and says that it appeared.
-func TestEndpointTwoRunsOnOnePath(t *testing.T) {
-	h := newFleetEnv(t)
-	fakeRevoke(t, nil)
-	dir := t.TempDir()
-	for _, existed := range []bool{true, false} {
-		t.Run(fmt.Sprintf("file there %v", existed), func(t *testing.T) {
-			sub := filepath.Join(dir, fmt.Sprintf("%v", existed))
-			mustMkdir(t, sub)
-			p := filepath.Join(sub, "one.join")
-			const old = "an old file\n"
-			if existed {
-				mustWrite(t, p, []byte(old))
-			}
-			first, firstKey, _ := epKey(t, sub, "first")
-			_, secondKey, _ := epKey(t, sub, "second")
-			var second []byte
-			fakeKeyRevoked(t, func(pub string) (bool, error) {
-				if pub == first && second == nil {
-					_, se, code := h.run("endpoint", "create", ad(fmt.Sprintf("second-%v", existed)).String(), "--public-key", secondKey, "--out", p)
-					if code != 0 {
-						t.Errorf("second: %d %q", code, se)
-					}
-					second = mustRead(t, p)
-				}
-				return false, nil
-			})
-			so, se, code := h.run("endpoint", "create", ad(fmt.Sprintf("first-%v", existed)).String(), "--public-key", firstKey, "--out", p)
-			var kept []string
-			for _, b := range bakFiles(t, p) {
-				kept = append(kept, string(mustRead(t, b)))
-			}
-			if !existed {
-				if code != 1 || so != "" || !strings.Contains(flat(se), "appeared while the command ran") || !bytes.Equal(mustRead(t, p), second) || len(kept) != 0 {
-					t.Errorf("%d %q %q %v", code, so, se, kept)
-				}
-				return
-			}
-			slices.Sort(kept)
-			want := []string{old, string(second)}
-			slices.Sort(want)
-			if code != 0 || bytes.Equal(mustRead(t, p), second) || !slices.Equal(kept, want) {
-				t.Errorf("%d %q %q: %d backups", code, so, se, len(kept))
-			}
-		})
-	}
-}
-
 // A write that fails after the old file was moved names the backup.
 func TestEndpointFailedWriteNamesTheBackup(t *testing.T) {
 	h := newFleetEnv(t)
@@ -405,7 +355,7 @@ func TestEndpointCreateOverAFileTakesTheLock(t *testing.T) {
 	t.Cleanup(func() { epLockWait = prev })
 	records, issued := len(h.records()), len(h.issued())
 	so, se, code := h.run("endpoint", "create", a.String())
-	if code != 1 || so != "" || !strings.Contains(flat(se), "holds the lock") {
+	if code != 1 || so != "" || !strings.Contains(flat(se), "another run is writing ") {
 		t.Errorf("%d %q %q", code, so, se)
 	}
 	if string(mustRead(t, out)) != "an old file\n" || len(bakFiles(t, out)) != 0 || !gone(t, out+".pending") || len(h.records()) != records || len(h.issued()) != issued {
@@ -491,7 +441,7 @@ func TestEndpointOutputBesidePendingIsRefused(t *testing.T) {
 				mustWrite(t, p+".pending", pending)
 				state, issued := epSnapshot(t, h, h.dir), len(h.issued())
 				so, se, code := h.run(append(args, "--out", p)...)
-				if code != 1 || so != "" || flat(se) != flat(existsErr(p)) {
+				if code != 1 || so != "" || !keptAfterExists(se, p) {
 					t.Errorf("%d %q %q", code, so, se)
 				}
 				if string(mustRead(t, p)) != "an old file\n" || len(bakFiles(t, p)) != 0 || !bytes.Equal(mustRead(t, p+".pending"), pending) {
@@ -565,11 +515,16 @@ func TestEndpointCreateOverAStoppedReissueRefuses(t *testing.T) {
 		out, pending := h.creds(a), h.creds(a)+".pending"
 		creds, staged := mustRead(t, out), mustRead(t, pending)
 		so, se, code := h.run("endpoint", "create", a.String())
-		if code != 1 || so != "" || flat(se) != flat(existsErr(out)) {
+		if code != 1 || so != "" || !keptAfterExists(se, out) {
 			t.Errorf("%s: %d %q %q", name, code, so, se)
 		}
 		if !bytes.Equal(mustRead(t, out), creds) || !bytes.Equal(mustRead(t, pending), staged) || len(bakFiles(t, out)) != 0 {
 			t.Errorf("%s: a file changed", name)
 		}
 	}
+}
+
+// keptAfterExists reports whether se says that the output exists and names the .pending file that was kept.
+func keptAfterExists(se, out string) bool {
+	return flat(unkept(se)) == flat(existsErr(out)) && strings.Contains(strings.Join(strings.Fields(se), ""), strings.Join(strings.Fields(out+".pending"), ""))
 }

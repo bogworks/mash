@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -321,7 +320,7 @@ func TestEndpointReissueBusy(t *testing.T) {
 	epLockWait = 150 * time.Millisecond
 	t.Cleanup(func() { epLockWait = prev })
 	so, se, code := h.run("endpoint", "reissue", a.String())
-	if code != 1 || !strings.Contains(se, "another reissue of "+a.String()+" holds the lock") || !strings.Contains(se, fmt.Sprintf("pid %d", os.Getpid())) {
+	if code != 1 || squeezed(se) != squeezed("error: another run is writing this file; run this again later: "+h.creds(a)) {
 		t.Fatalf("%d %q %q", code, so, se)
 	}
 	if after, _ := os.ReadFile(h.creds(a)); string(after) != string(before) {

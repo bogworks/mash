@@ -183,8 +183,8 @@ func TestEndpointReissueSupersededRemovesOutput(t *testing.T) {
 			if _, err := os.Lstat(target); !os.IsNotExist(err) {
 				t.Errorf("the output file was kept: %v", err)
 			}
-			if _, err := os.Lstat(target + ".pending"); !os.IsNotExist(err) {
-				t.Errorf("a pending file was left: %v", err)
+			if _, err := os.Lstat(target + ".pending"); err != nil {
+				t.Errorf("the pending file was not kept: %v", err)
 			}
 		})
 	}

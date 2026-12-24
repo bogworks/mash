@@ -165,7 +165,7 @@ func TestEndpointReissueFutureIssuedCheckedUnderTheLock(t *testing.T) {
 	}
 }
 
-func TestEndpointPublishStagedSyncsBeforeRemovingPending(t *testing.T) {
+func TestEndpointPublishStagedSyncsAndKeepsPending(t *testing.T) {
 	acct, _ := nkeys.CreateAccount()
 	user, _ := nkeys.CreateUser()
 	upub, _ := user.PublicKey()
@@ -183,28 +183,25 @@ func TestEndpointPublishStagedSyncsBeforeRemovingPending(t *testing.T) {
 	if err := os.WriteFile(pending, []byte("seed"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	var pendingAtSync bool
+	synced := false
 	epSyncDir = func(string) error {
-		_, err := os.Lstat(pending)
-		pendingAtSync = err == nil
+		synced = true
 		return nil
 	}
 	t.Cleanup(func() { epSyncDir = syncDir })
-	if err := epPublishStaged(tok, useed, creds, pending, true, true); err != nil {
+	if err := epPublishStaged(tok, useed, creds, pending, true); err != nil {
 		t.Fatal(err)
 	}
-	if !pendingAtSync {
-		t.Error("the pending file was gone before the directory sync")
+	if !synced {
+		t.Error("the directory was not synced")
 	}
-	if _, err := os.Lstat(pending); !os.IsNotExist(err) {
-		t.Error("pending file left")
+	// publishing never removes the pending file; epDonePending does that, after it has read the output back
+	if _, err := os.Lstat(pending); err != nil {
+		t.Error("pending file removed")
 	}
-	// a sync error is an error and keeps the pending file
-	if err := os.WriteFile(pending, []byte("seed"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	// a sync error is an error
 	epSyncDir = func(string) error { return os.ErrInvalid }
-	if err := epPublishStaged(tok, useed, creds, pending, true, true); err == nil {
+	if err := epPublishStaged(tok, useed, creds, pending, true); err == nil {
 		t.Fatal("sync error ignored")
 	}
 	if _, err := os.Lstat(pending); err != nil {

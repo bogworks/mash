@@ -128,8 +128,8 @@ func epUnsureDetail(what string, unsure epUnsure) string {
 func (u epUnsure) noRoom() bool { return u == epNoRoom || u == epNoRoomRaised }
 
 // epStagedUnsure is the detail and the hint for a staged key that epRevokedFor is unsure of. There is no hint with a
-// damaged or incomplete record, nor for epNoRoomRaised; the staged file of a key with no room is kept. A plain reissue
-// reads the pending file beside the endpoint's creds path and would refuse it again, so that file is removed first; a
+// damaged or incomplete record, nor for epNoRoomRaised; the staged file is kept. A plain reissue
+// reads the pending file beside the endpoint's creds path and would refuse it again, so the person moves that file first; a
 // pending file beside a join file is not read by it.
 func epStagedUnsure(cfg config.Config, addr sap.Address, pending string, unsure epUnsure, reissue string) (detail, hint string) {
 	detail = epUnsureDetail("the staged key "+pending, unsure)
@@ -141,8 +141,7 @@ func epStagedUnsure(cfg config.Config, addr sap.Address, pending string, unsure 
 	}
 	hint = reissue
 	if cp, err := credsFileFor(cfg, addr); err == nil && pending == cp+".pending" {
-		detail += fmt.Sprintf("; remove that file, then get a new key with %s", hint)
-		hint = "rm " + pending
+		detail += "; that file was kept: move it aside, then get a new key"
 	}
 	return detail, hint
 }

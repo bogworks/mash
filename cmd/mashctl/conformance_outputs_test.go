@@ -745,11 +745,46 @@ func init() {
 	reg("endpoint reissue A file was at the output path: it is backed up", func(t *testing.T) confOutRun {
 		return backedUp(t, "reissue", "Reissued credentials for acme.demo.bob\n")
 	})
+	reg("endpoint create The address exists and a .pending file is beside the output", func(t *testing.T) confOutRun {
+		keepFolds(t) // the kept file is named on a line of its own
+		inTmp(t)
+		w := newConfWorld(t, true)
+		w.do("endpoint", "create", "acme.demo.bob")
+		beside(t, "acme.demo.bob.join.pending", aSeed)
+		return confOutRun{ran: w.run("endpoint", "create", "acme.demo.bob", "--out", "acme.demo.bob.join")}
+	})
+	reg("endpoint reissue --public-key, and the .pending file is not this rotation's marker", func(t *testing.T) confOutRun {
+		inTmp(t)
+		keepFolds(t) // the path stands on a line of its own
+		w := newConfWorld(t, true)
+		w.do("endpoint", "create", "acme.demo.bob")
+		_, pub, _ := epKey(t, t.TempDir(), "bob")
+		beside(t, "acme.demo.bob.join.pending", aSeed)
+		return confOutRun{ran: w.run("endpoint", "reissue", "acme.demo.bob", "--public-key", pub, "--out", "acme.demo.bob.join")}
+	})
+	outLocked := func(t *testing.T, verb string) confOutRun {
+		t.Helper()
+		inTmp(t)
+		shortLockWait(t, 20*time.Millisecond)
+		w := newConfWorld(t, true)
+		if verb == "reissue" {
+			w.do("endpoint", "create", "acme.demo.bob")
+		}
+		holdLock(t, "acme.demo.bob.join.lock")
+		return confOutRun{ran: w.run("endpoint", verb, "acme.demo.bob", "--out", "acme.demo.bob.join")}
+	}
+	reg("endpoint create --out, and another run is writing the same path", func(t *testing.T) confOutRun {
+		return outLocked(t, "create")
+	})
+	reg("endpoint reissue --out, and another run is writing the same path", func(t *testing.T) confOutRun {
+		return outLocked(t, "reissue")
+	})
 	reg("endpoint create The address was deleted before", func(t *testing.T) confOutRun {
+		keepFolds(t) // the kept file is named on a line of its own
 		w := newConfWorld(t, true)
 		w.do("endpoint", "create", "acme.demo.bob")
 		w.do("endpoint", "delete", "acme.demo.bob", "--yes")
-		return confOutRun{ran: w.run("endpoint", "create", "acme.demo.bob")}
+		return confOutRun{ran: w.run("endpoint", "create", "acme.demo.bob"), subs: []string{"<config dir>", w.a.env["MASH_CONFIG_DIR"]}}
 	})
 
 	// the terminal: the prompt is on stdout, the typed text and its newline are the terminal's echo

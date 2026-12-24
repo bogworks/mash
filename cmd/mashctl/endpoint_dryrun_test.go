@@ -234,7 +234,7 @@ func TestStagedKeyUnreadableSystemCreds(t *testing.T) {
 				if args[0] == "reissue" && asked == live {
 					t.Errorf("%v %v, live server set check %v: the staged key was checked: %v, want %v", args, extra, live, asked, !live)
 				}
-				if r.code != 1 || r.out != "" || !strings.HasSuffix(unfold(r.errs), want) {
+				if r.code != 1 || r.out != "" || !strings.HasSuffix(unkept(unfold(r.errs)), want) {
 					t.Errorf("%v %v, live server set check %v: %d %q %q, want %q", args, extra, live, r.code, r.out, r.errs, want)
 				}
 			}

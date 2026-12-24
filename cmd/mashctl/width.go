@@ -1,8 +1,11 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
+	"os"
+	"slices"
 	"strings"
 
 	"github.com/bogworks/mash/internal/cellwidth"
@@ -25,6 +28,37 @@ func pathFail(msgFormat, headline, path string) *cliframe.Error {
 		return e.WithPathText(headline+"\n  "+path, path)
 	}
 	return e
+}
+
+// epNoteKept adds to a refusal or failure that the file at pending is still there, when it is and the message does not
+// name it already. No remedy is given: the file may be the only copy of a seed.
+func epNoteKept(err error, pending string) error {
+	if _, lerr := os.Lstat(pending); lerr != nil {
+		return err
+	}
+	var b *epBare
+	if errors.As(err, &b) {
+		if strings.Contains(strings.Join(b.lines, "\n"), pending) {
+			return err
+		}
+		c := *b
+		c.lines = append(slices.Clone(b.lines), "  the .pending file was kept:", "  "+pending)
+		return &c
+	}
+	var e *cliframe.Error
+	if !errors.As(err, &e) || strings.Contains(e.Msg, pending) || strings.HasPrefix(e.Msg, "another run is writing") {
+		return err
+	}
+	c := *e
+	c.Msg = e.Msg + "; the .pending file " + pending + " was kept"
+	if wide(c.Msg) {
+		head := e.Text
+		if head == "" {
+			head = e.Msg
+		}
+		return c.WithPathText(head+"\n  the .pending file was kept:\n  "+pending, pending)
+	}
+	return &c
 }
 
 // setupFailf is an error about the setup file at shown: "<file>: <msg>" on one line, or, when that passes 80 columns,

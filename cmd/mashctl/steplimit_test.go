@@ -122,7 +122,7 @@ func TestEndpointStepLimitHint(t *testing.T) {
 	w.a.env["MASH_ADMIN_TIMEOUT"] = "2s"
 	slowSteps(t, 0, time.Minute)
 	r := w.run("endpoint", "reissue", againAlice)
-	if r.code != 1 || !strings.Contains(flat(r.errs), "may be partly reissued "+more+"reissue "+againAlice) {
+	if r.code != 1 || !strings.Contains(unkept(flat(r.errs)), "may be partly reissued "+more+"reissue "+againAlice) {
 		t.Errorf("reissue: %d %q %q", r.code, r.out, r.errs)
 	}
 	r = w.run("endpoint", "delete", againAlice, "--yes")

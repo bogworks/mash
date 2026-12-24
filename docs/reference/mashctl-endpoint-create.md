@@ -120,6 +120,26 @@ Stream: stderr. Exit code: 1.
 
 ```text
 error: acme.demo.bob was deleted and its address cannot be used again
+  the .pending file was kept:
+  <config dir>/acme.demo.bob.creds.pending
+```
+
+### The address exists and a .pending file is beside the output
+
+Stream: stderr. Exit code: 1.
+
+```text
+error: acme.demo.bob already exists
+  the .pending file was kept:
+  acme.demo.bob.join.pending
+```
+
+### --out, and another run is writing the same path
+
+Stream: stderr. Exit code: 1.
+
+```text
+error: another run is writing acme.demo.bob.join; run this again later
 ```
 
 ### A file was at the output path: it is backed up

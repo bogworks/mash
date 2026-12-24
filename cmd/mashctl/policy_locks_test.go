@@ -38,7 +38,9 @@ func lockingRevoke(t *testing.T, h *fleetEnv) {
 
 // refusedForApply checks the answer of a command refused because a policy apply holds the key directory lock, and that
 // the endpoint and its files are as they were.
-func refusedForApply(t *testing.T, h *fleetEnv, user string, creds []byte, so, se string, code int) {
+// refusedForApply checks the refusal of a reissue for a running apply; staged says that the run had staged its key, which
+// is then kept.
+func refusedForApply(t *testing.T, h *fleetEnv, user string, creds []byte, so, se string, code int, staged bool) {
 	t.Helper()
 	if code != 1 {
 		t.Errorf("exit %d, stdout %q, stderr %q", code, so, se)
@@ -50,7 +52,7 @@ func refusedForApply(t *testing.T, h *fleetEnv, user string, creds []byte, so, s
 		}
 	}
 	for _, l := range strings.Split(se, "\n") {
-		if utf8.RuneCountInString(l) >= 80 {
+		if utf8.RuneCountInString(l) >= 80 && !strings.Contains(l, h.creds(ad("a"))) {
 			t.Errorf("line of %d columns: %q", utf8.RuneCountInString(l), l)
 		}
 	}
@@ -60,8 +62,8 @@ func refusedForApply(t *testing.T, h *fleetEnv, user string, creds []byte, so, s
 	if now, err := os.ReadFile(h.creds(ad("a"))); err != nil || string(now) != string(creds) {
 		t.Errorf("the creds file changed: %v", err)
 	}
-	if left, _ := filepath.Glob(h.creds(ad("a")) + ".pending"); len(left) != 0 {
-		t.Errorf("left behind: %v", left)
+	if _, err := os.Lstat(h.creds(ad("a")) + ".pending"); (err == nil) != staged {
+		t.Errorf("staged key present = %v, want %v", err == nil, staged)
 	}
 }
 
@@ -87,7 +89,7 @@ func TestDeleteWhileAPolicyApplyRuns(t *testing.T) {
 	}
 	defer unlock()
 	so, se, code := h.run("endpoint", "delete", "o.g.a", "--yes")
-	refusedForApply(t, h, user, creds, so, se, code)
+	refusedForApply(t, h, user, creds, so, se, code, false)
 }
 
 // An apply that already holds the lock stops a reissue before anything is written, the issue record included.
@@ -101,7 +103,7 @@ func TestReissueWhileAPolicyApplyRuns(t *testing.T) {
 	}
 	defer unlock()
 	so, se, code := h.run("endpoint", "reissue", "o.g.a")
-	refusedForApply(t, h, user, creds, so, se, code)
+	refusedForApply(t, h, user, creds, so, se, code, false)
 	if n := len(h.issued()); n != issued {
 		t.Errorf("%d issue records, was %d", n, issued)
 	}
@@ -125,7 +127,7 @@ func TestReissueWhenAPolicyApplyStartsMidway(t *testing.T) {
 		}
 	})
 	so, se, code := h.run("endpoint", "reissue", "o.g.a")
-	refusedForApply(t, h, user, creds, so, se, code)
+	refusedForApply(t, h, user, creds, so, se, code, true)
 }
 
 // A create that read "no policy" does not issue a credential once the first apply is in force or pending (#2530).
@@ -157,10 +159,11 @@ func TestCreateWhenTheFirstApplyCommitsMidway(t *testing.T) {
 				if _, ok := s.record(a); ok {
 					t.Error("the endpoint was recorded")
 				}
-				for _, f := range []string{out, out + ".pending"} {
-					if _, err := os.Lstat(f); err == nil {
-						t.Errorf("%s was left behind", f)
-					}
+				if _, err := os.Lstat(out); err == nil {
+					t.Errorf("%s was left behind", out)
+				}
+				if _, err := os.Lstat(out + ".pending"); err != nil {
+					t.Errorf("the staged key was not kept: %v", err)
 				}
 			})
 		}
@@ -205,8 +208,8 @@ func TestReissueWhenTheFirstApplyCommitsMidway(t *testing.T) {
 			if now, err := os.ReadFile(s.creds(ad("a"))); err != nil || string(now) != string(creds) {
 				t.Errorf("the creds file changed: %v", err)
 			}
-			if _, err := os.Lstat(s.creds(ad("a")) + ".pending"); err == nil {
-				t.Error("the staged key was left behind")
+			if _, err := os.Lstat(s.creds(ad("a")) + ".pending"); err != nil {
+				t.Errorf("the staged key was not kept: %v", err)
 			}
 			if n := len(s.issued()); n != issued {
 				t.Errorf("%d issue records, was %d", n, issued)
@@ -526,7 +529,7 @@ func TestReissueWhenAPolicyApplyTakesTheKeyLockBeforeTheIssue(t *testing.T) {
 	if unlock == nil {
 		t.Fatal("the apply never started")
 	}
-	refusedForApply(t, h, user, creds, so, se, code)
+	refusedForApply(t, h, user, creds, so, se, code, true)
 	if n := len(h.issued()); n != issued {
 		t.Errorf("%d issue records, was %d", n, issued)
 	}

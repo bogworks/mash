@@ -464,12 +464,12 @@ func TestEndpointCreateRefusals(t *testing.T) {
 	}
 	for _, args := range [][]string{{}, {"--out", filepath.Join(out, "d.join")}} {
 		so, se, code = h.run(append([]string{"endpoint", "create", ad("deleted").String()}, args...)...)
-		if code != 1 || so != "" || se != "error: "+ad("deleted").String()+" was deleted and its address cannot be used again\n" {
+		if code != 1 || so != "" || unkept(se) != "error: "+ad("deleted").String()+" was deleted and its address cannot be used again\n" {
 			t.Errorf("deleted %v: %d %q %q", args, code, so, se)
 		}
 	}
-	if !gone(t, filepath.Join(out, "d.join")) || !gone(t, h.creds(ad("deleted"))+".pending") {
-		t.Error("a refused create left a file")
+	if !gone(t, filepath.Join(out, "d.join")) || gone(t, h.creds(ad("deleted"))+".pending") {
+		t.Error("a refused create wrote the join file or removed its staged key")
 	}
 	// no server configured: nothing is written
 	delete(h.env, "MASH_SERVER")

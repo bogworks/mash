@@ -432,7 +432,7 @@ func TestReissueUnderPolicyPartialWriteKeepsTheMarkerAndTheStagedKey(t *testing.
 	if !strings.HasPrefix(se, "error: "+a.String()+": old key revoked on 1 of 3 servers;\n  it may still work on the others\n  tls://a:1  revoked") {
 		t.Errorf("headline: %q", se)
 	}
-	if !strings.Contains(se, "\n  tls://a:1  revoked\n  tls://b:2  write failed: timed out\n  n3  write failed: refused\nhint: when n2, n3 answer, finish it:") {
+	if !strings.Contains(unkept(se), "\n  tls://a:1  revoked\n  tls://b:2  write failed: timed out\n  n3  write failed: refused\nhint: when n2, n3 answer, finish it:") {
 		t.Errorf("rows or hint not as written:\n%s", se)
 	}
 	if !strings.Contains(strings.Join(strings.Fields(se), " "), strings.Join(strings.Fields(again), " ")) || strings.Contains(se, "--yes") {
@@ -484,7 +484,7 @@ func TestReissueUnderPolicyRejectedByEveryServer(t *testing.T) {
 		"do not restart a server before the repair",
 		"operator.nk\n  with the operator key\nhint: mashctl endpoint reissue ",
 	} {
-		if !strings.Contains(se, want) {
+		if !strings.Contains(unkept(se), want) {
 			t.Errorf("stderr lacks %q:\n%s", want, se)
 		}
 	}
@@ -528,8 +528,8 @@ func TestReissueUnderPolicyPartialWriteWithMadeKeyKeepsTheStagedKey(t *testing.T
 	absent(t, newJoin+".pending")
 }
 
-// A stop before the rotation runs, or a write that pushed nothing, leaves nothing staged, and the old key works.
-func TestReissueUnderPolicyRefusalsLeaveNothingStaged(t *testing.T) {
+// A stop before the rotation runs, or a write that pushed nothing, keeps what was staged, and the old key works.
+func TestReissueUnderPolicyRefusalsKeepWhatWasStaged(t *testing.T) {
 	cases := []struct {
 		name  string
 		setup func(f *fakeReissueEngine)
@@ -582,13 +582,16 @@ func TestReissueUnderPolicyRefusalsLeaveNothingStaged(t *testing.T) {
 						t.Errorf("issue record of the new key: found=%v err=%v, want none", found, err)
 					}
 				}
-				if code != 1 || out != "" || !strings.Contains(strings.Join(strings.Fields(se), " "), strings.Join(strings.Fields(c.want), " ")) {
+				if code != 1 || out != "" || !strings.Contains(strings.Join(strings.Fields(unkept(se)), " "), strings.Join(strings.Fields(c.want), " ")) {
 					t.Fatalf("exit %d, stdout %q, stderr:\n%q\nwant it to contain:\n%q", code, out, se, c.want)
 				}
 				if len(*calls) != 0 {
 					t.Errorf("revokeUsers was called: %+v", *calls)
 				}
-				absent(t, newJoin, newJoin+".pending")
+				absent(t, newJoin)
+				if _, err := os.Lstat(newJoin + ".pending"); err != nil {
+					t.Errorf("the staged key or marker was not kept: %v", err)
+				}
 				if rec, _ := s.record(a); rec.User != oldPub {
 					t.Errorf("the directory moved to %s", rec.User)
 				}
@@ -602,8 +605,9 @@ func TestReissueUnderPolicyRefusalsLeaveNothingStaged(t *testing.T) {
 	}
 }
 
-// The engine refuses an endpoint that has no scoped key before the rotation runs: nothing is signed or recorded.
-func TestReissueUnderPolicyOfAnEndpointNotInTheListSetStagesNothing(t *testing.T) {
+// The engine refuses an endpoint that has no scoped key before the rotation runs: nothing is signed or recorded, and
+// the staged key is kept.
+func TestReissueUnderPolicyOfAnEndpointNotInTheListSetKeepsTheStagedKey(t *testing.T) {
 	rawErr(t)
 	s := newShowEnv(t, true)
 	s.state(3, 0, policyapply.StateApplied)
@@ -614,13 +618,15 @@ func TestReissueUnderPolicyOfAnEndpointNotInTheListSetStagesNothing(t *testing.T
 	before, _ := os.ReadFile(creds)
 	recs := s.records()
 	out, se, code := s.run("endpoint", "reissue", "o.g.legacy")
-	if code != 1 || out != "" || strings.Join(strings.Fields(se), " ") != "not applied: o.g.legacy is not under the policy in force: it has no scoped key; nothing was changed hint: mashctl policy show" {
+	if code != 1 || out != "" || strings.Join(strings.Fields(unkept(se)), " ") != "not applied: o.g.legacy is not under the policy in force: it has no scoped key; nothing was changed hint: mashctl policy show" {
 		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, se)
 	}
 	if len(*calls) != 0 {
 		t.Errorf("revokeUsers was called: %+v", *calls)
 	}
-	absent(t, creds+".pending")
+	if _, err := os.Lstat(creds + ".pending"); err != nil {
+		t.Errorf("the staged key was not kept: %v", err)
+	}
 	if after, _ := os.ReadFile(creds); string(after) != string(before) {
 		t.Error("the creds file changed")
 	}
@@ -680,7 +686,7 @@ func TestReissueUnderPolicyPartialWriteFoldsAt80Columns(t *testing.T) {
 		t.Errorf("want the headline %q in:\n%s", want, se)
 	}
 	for _, l := range lines {
-		if strings.HasPrefix(l, "  mashctl ") { // the command to type stands whole on a line of its own
+		if strings.HasPrefix(l, "  mashctl ") || strings.HasSuffix(l, ".pending") { // a command and a path stand whole
 			continue
 		}
 		if n := utf8.RuneCountInString(l); n > 80 {
@@ -693,7 +699,7 @@ func TestReissueUnderPolicyPartialWriteFoldsAt80Columns(t *testing.T) {
 }
 
 // A failure of the policy record update after a proved push keeps the marker and says the old key is revoked everywhere;
-// a failure of the write before the push removes what this run staged. The rerun finishes either.
+// a failure of the write before the push keeps what this run staged too. The rerun finishes either.
 func TestReissueUnderPolicyLedgerFailureKeepsWhatWasStaged(t *testing.T) {
 	for _, mode := range []string{"public key", "made here"} {
 		t.Run(mode, func(t *testing.T) {
@@ -729,17 +735,16 @@ func TestReissueUnderPolicyLedgerFailureKeepsWhatWasStaged(t *testing.T) {
 	}
 }
 
-// Failures of the write that came before the push (a refusal of the issuer, servers that disagree) remove the marker or
-// the staged key; a PushError (the push began) keeps it.
+// A failed write keeps the marker or the staged key, whether it came before the push (a refusal of the issuer, servers
+// that disagree) or after (a PushError).
 func TestReissueUnderPolicyWriteFailuresBeforeAndAfterThePush(t *testing.T) {
 	cases := []struct {
 		name string
 		err  error
-		kept bool
 	}{
-		{"servers disagree", errors.New("the servers hold different records: the key is not proved on every server, so nothing is written"), false},
-		{"key under another scope", errors.New("the account carries the key of endpoint o.g.x under another role or with no scope: nothing was signed"), false},
-		{"push failed", &engine.PushError{Err: errors.New("push: connection reset")}, true},
+		{"servers disagree", errors.New("the servers hold different records: the key is not proved on every server, so nothing is written")},
+		{"key under another scope", errors.New("the account carries the key of endpoint o.g.x under another role or with no scope: nothing was signed")},
+		{"push failed", &engine.PushError{Err: errors.New("push: connection reset")}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -756,8 +761,8 @@ func TestReissueUnderPolicyWriteFailuresBeforeAndAfterThePush(t *testing.T) {
 				t.Fatalf("exit %d, stderr %q", code, se)
 			}
 			_, err := os.Lstat(newJoin + ".pending")
-			if c.kept != (err == nil) {
-				t.Errorf("marker kept %v, want %v", err == nil, c.kept)
+			if err != nil {
+				t.Errorf("the marker was not kept: %v", err)
 			}
 		})
 	}
