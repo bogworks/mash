@@ -5,6 +5,7 @@ package storedmsg
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -181,7 +182,7 @@ func Request(ctx context.Context, nc *nats.Conn, subj string, body []byte) (*nat
 
 // requestRaw is a request whose answer is not looked at by the client library.
 func requestRaw(ctx context.Context, nc *nats.Conn, subj string, body []byte) (*nats.Msg, error) {
-	inbox := nc.NewInbox()
+	inbox := Inbox(nc, rand.Reader)
 	ch := make(chan *nats.Msg, 1)
 	sub, err := nc.ChanSubscribe(inbox, ch)
 	if err != nil {

@@ -2,6 +2,7 @@ package storedmsg_test
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"reflect"
@@ -100,6 +101,33 @@ func TestGet(t *testing.T) {
 			if err != nil || got.Header.Get("Status") != st || got.Sequence != uint64(i+1) {
 				t.Errorf("status %s: %+v %v", st, got, err)
 			}
+		}
+	})
+	t.Run("the second read is answered on a random subject", func(t *testing.T) {
+		s, err := js.CreateStream(ctx, jetstream.StreamConfig{Name: "GETRANDOM", Subjects: []string{"getrandom"}, AllowDirect: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := js.PublishMsg(ctx, &nats.Msg{Subject: "getrandom", Header: nats.Header{"Status": {"503"}}}); err != nil {
+			t.Fatal(err)
+		}
+		asked, err := nc.SubscribeSync("$JS.API.DIRECT.GET.GETRANDOM")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = asked.Unsubscribe() }()
+		if _, err := storedmsg.Get(ctx, nc, s, 1, ""); err != nil {
+			t.Fatal(err)
+		}
+		var m *nats.Msg
+		for range 2 { // the library's request, then the one without it
+			if m, err = asked.NextMsgWithContext(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+		tok := m.Reply[strings.LastIndex(m.Reply, ".")+1:]
+		if raw, err := hex.DecodeString(tok); err != nil || len(raw) != 16 {
+			t.Errorf("the last token of %q is not 16 random bytes", m.Reply)
 		}
 	})
 	t.Run("no stream", func(t *testing.T) {
