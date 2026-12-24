@@ -137,7 +137,7 @@ func policyCancelError(addr sap.Address, err error, what string, n int, only boo
 const recordKept = "the record before this write is still in force"
 
 // policyDeleteError words a failed account write of a delete as 3b does: a stop that changed nothing prints as "not
-// applied:", a write that reached only some servers as an error that names them and says the credential still works.
+// applied:", a write that reached only some servers as an error that names them and says the delete is not confirmed there.
 // earlier is the number of earlier keys the write was to cancel with it.
 func policyDeleteError(addr sap.Address, err error, earlier int, keyFile, again string) error {
 	name := addr.String()
@@ -176,12 +176,12 @@ func policyDeleteError(addr sap.Address, err error, earlier int, keyFile, again 
 			missed = append(missed, n)
 		}
 		slices.Sort(missed)
-		still := make([]string, len(missed))
+		unproved := make([]string, len(missed))
 		for i, n := range missed {
-			still[i] = row(n)
+			unproved[i] = row(n)
 		}
-		lines := []string{fmt.Sprintf("error: %s: deleted on %d of %d servers; its credential still works on %s",
-			name, len(pe.Took), len(pe.Took)+len(pe.NotTook), strings.Join(still, ", "))}
+		lines := []string{fmt.Sprintf("error: %s: deleted on %d of %d servers; not confirmed on %s",
+			name, len(pe.Took), len(pe.Took)+len(pe.NotTook), strings.Join(unproved, ", "))}
 		if earlier > 0 { // the servers are in the rows, so that the headline stays short
 			lines[0] = fmt.Sprintf("error: %s: cancelling its key and %s is not confirmed on %d of %d servers",
 				name, plural(earlier, "an earlier one", "earlier ones"), len(pe.NotTook), len(pe.Took)+len(pe.NotTook))

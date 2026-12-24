@@ -114,15 +114,14 @@ func policyReissueNothingPushed(err error) bool {
 }
 
 // policyReissueError words a failed account write of a reissue as 3b words the others: a stop that changed nothing
-// prints as "not applied:", a write that reached only some servers as an error that names them and says the old key
-// still works there. earlier is the number of earlier keys the write was for, 0 when it was for the old key of a rotation;
+// prints as "not applied:", a write that reached only some servers as an error that names them and says it is not
+// confirmed there. earlier is the number of earlier keys the write was for, 0 when it was for the old key of a rotation;
 // also is then the number of earlier keys it was to cancel with that one.
 func policyReissueError(addr sap.Address, err error, earlier, also int, keyFile, again string) error {
 	name := addr.String()
-	what, works, kept := "old key", "it still works", "not reissued; the endpoint keeps the key it had"
+	what, kept := "old key", "not reissued; the endpoint keeps the key it had"
 	if earlier > 0 {
 		what = plural(earlier, "earlier key", "earlier keys")
-		works = plural(earlier, "it still works", "they still work")
 		kept = what + " not cancelled; the endpoint keeps its key"
 	}
 	var (
@@ -159,7 +158,7 @@ func policyReissueError(addr sap.Address, err error, earlier, also int, keyFile,
 		}
 		slices.Sort(missed)
 		// The headline is one line of at most 80 columns whatever the URLs are; the servers are in the rows.
-		lines := []string{fmt.Sprintf("error: %s: %s revoked on %d of %d servers; %s on the others", name, what, len(pe.Took), len(pe.Took)+len(pe.NotTook), works)}
+		lines := []string{fmt.Sprintf("error: %s: %s revoked on %d of %d servers; not confirmed on the others", name, what, len(pe.Took), len(pe.Took)+len(pe.NotTook))}
 		if also > 0 {
 			lines[0] = fmt.Sprintf("error: %s: cancelling the old key and %s is not confirmed on %d of %d servers",
 				name, plural(also, "an earlier one", "earlier ones"), len(pe.NotTook), len(pe.Took)+len(pe.NotTook))

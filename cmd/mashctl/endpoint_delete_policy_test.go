@@ -271,7 +271,7 @@ func TestDeleteUnderPolicyPartialWrite(t *testing.T) {
 	}
 	recs := s.records()
 	out, se, code := s.run("endpoint", "delete", "o.g.part", "--yes")
-	want := "error: o.g.part: deleted on 1 of 3 servers; its credential still works on\n" +
+	want := "error: o.g.part: deleted on 1 of 3 servers; not confirmed on\n" +
 		"  tls://b:2, n3\n" +
 		"  tls://a:1  deleted\n" +
 		"  tls://b:2  write failed: timed out\n" +
@@ -286,7 +286,7 @@ func TestDeleteUnderPolicyPartialWrite(t *testing.T) {
 	if !strings.Contains(se, "\n  tls://a:1  deleted\n  tls://b:2  write failed: timed out\n  n3  write failed: refused\nhint: when n2, n3 answer, finish it: mashctl endpoint delete o.g.part --yes\n") {
 		t.Errorf("the rows or the hint are not as written:\n%s", se)
 	}
-	if !strings.HasPrefix(se, "error: o.g.part: deleted on 1 of 3 servers; its credential still works on") {
+	if !strings.HasPrefix(se, "error: o.g.part: deleted on 1 of 3 servers; not confirmed on") {
 		t.Errorf("headline: %q", se)
 	}
 	if len(*calls) != 0 {
