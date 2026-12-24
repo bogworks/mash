@@ -647,10 +647,11 @@ func doctorEndpoints(rep *doctorReport, snap admin.AuditSnapshot, unusable strin
 		warns = append(warns, finding{fmt.Sprintf("%s no endpoint record: %s", count(n, "lease")+" "+plural(n, "has", "have"), names(keys)), show(keys[0]), false})
 	}
 	okDetail := fmt.Sprintf("%s, %s", count(len(a.Records), "record"), count(len(snap.Streams), "inbox"))
-	if n := a.NoNames; n > 0 {
-		okDetail += fmt.Sprintf("; %d %s with a name that no endpoint can have %s no harm", n, plural(n, "entry", "entries"), plural(n, "does", "do"))
-	}
 	addFindings(rep, "endpoints", okDetail, fails, warns)
+	if n := a.NoNames; n > 0 { // no finding: nobody can do anything about them
+		c := &rep.Checks[len(rep.Checks)-1]
+		c.Detail += fmt.Sprintf("; %d %s with a name that no endpoint can have %s no harm", n, plural(n, "entry", "entries"), plural(n, "does", "do"))
+	}
 }
 
 // cancelledRecords is the addresses of the records whose key the account's JWT cancels, on any server, and that were not
