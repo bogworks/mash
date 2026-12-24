@@ -97,7 +97,7 @@ func (f *fake) Push(_ context.Context, tok string, _ []string) ([]ServerAck, err
 	defer f.mu.Unlock()
 	f.pushes++
 	f.lastPush = tok
-	if (f.applyPush || f.storePush) {
+	if f.applyPush || f.storePush {
 		f.token = tok
 	}
 	return f.acks, f.pushErr
