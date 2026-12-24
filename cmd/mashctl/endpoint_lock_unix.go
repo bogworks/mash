@@ -10,6 +10,9 @@ import (
 	"time"
 )
 
+// epCannotLock is why epLock cannot lock on this platform: nil here.
+func epCannotLock() error { return nil }
+
 // epLock takes an advisory lock (flock) on the file at path, creating it when needed. The kernel releases the lock when
 // the process ends, so a killed run leaves nothing to remove. The file is never deleted: removing a flock file races.
 // A lock that is held is retried every 50 ms for epLockWait, then errEpBusy. A directory at path is a lock of an older

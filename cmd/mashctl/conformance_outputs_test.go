@@ -761,6 +761,28 @@ func init() {
 		beside(t, "acme.demo.bob.join.pending", aSeed)
 		return confOutRun{ran: w.run("endpoint", "reissue", "acme.demo.bob", "--public-key", pub, "--out", "acme.demo.bob.join")}
 	})
+	outLocked := func(t *testing.T, verb string) confOutRun {
+		t.Helper()
+		inTmp(t)
+		shortLockWait(t, 20*time.Millisecond)
+		w := newConfWorld(t, true)
+		if verb == "reissue" {
+			w.do("endpoint", "create", "acme.demo.bob")
+		}
+		holdLock(t, "acme.demo.bob.join.lock")
+		host, err := os.Hostname()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return confOutRun{ran: w.run("endpoint", verb, "acme.demo.bob", "--out", "acme.demo.bob.join"),
+			subs: []string{"pid 4242 on host1", fmt.Sprintf("pid %d on %s", os.Getpid(), host)}}
+	}
+	reg("endpoint create --out, and another run is writing the same path", func(t *testing.T) confOutRun {
+		return outLocked(t, "create")
+	})
+	reg("endpoint reissue --out, and another run is writing the same path", func(t *testing.T) confOutRun {
+		return outLocked(t, "reissue")
+	})
 	reg("endpoint create The address was deleted before", func(t *testing.T) confOutRun {
 		w := newConfWorld(t, true)
 		w.do("endpoint", "create", "acme.demo.bob")

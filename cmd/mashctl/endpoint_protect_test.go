@@ -358,11 +358,12 @@ func TestEndpointStoppedBetweenBackupAndWrite(t *testing.T) {
 	}
 }
 
-// Two runs on one output path: the second runs while the first is between its look and its write. Nothing is lost: the
-// first either moves the second's file aside too, or, having found no file, leaves it and says that it appeared.
+// Two runs on one output path: the second runs while the first is between its look and its write, and is refused at the
+// lock of the output. The first writes, and backs up the file that was there.
 func TestEndpointTwoRunsOnOnePath(t *testing.T) {
 	h := newFleetEnv(t)
 	fakeRevoke(t, nil)
+	shortLockWait(t, 20*time.Millisecond)
 	dir := t.TempDir()
 	for _, existed := range []bool{true, false} {
 		t.Run(fmt.Sprintf("file there %v", existed), func(t *testing.T) {
@@ -375,14 +376,14 @@ func TestEndpointTwoRunsOnOnePath(t *testing.T) {
 			}
 			first, firstKey, _ := epKey(t, sub, "first")
 			_, secondKey, _ := epKey(t, sub, "second")
-			var second []byte
+			ran := false
 			fakeKeyRevoked(t, func(pub string) (bool, error) {
-				if pub == first && second == nil {
+				if pub == first && !ran {
+					ran = true
 					_, se, code := h.run("endpoint", "create", ad(fmt.Sprintf("second-%v", existed)).String(), "--public-key", secondKey, "--out", p)
-					if code != 0 {
+					if code != 1 || !strings.Contains(flat(se), "holds the lock") {
 						t.Errorf("second: %d %q", code, se)
 					}
-					second = mustRead(t, p)
 				}
 				return false, nil
 			})
@@ -391,17 +392,12 @@ func TestEndpointTwoRunsOnOnePath(t *testing.T) {
 			for _, b := range bakFiles(t, p) {
 				kept = append(kept, string(mustRead(t, b)))
 			}
-			if !existed {
-				if code != 1 || so != "" || !strings.Contains(flat(se), "appeared while the command ran") || !bytes.Equal(mustRead(t, p), second) || len(kept) != 0 {
-					t.Errorf("%d %q %q %v", code, so, se, kept)
-				}
-				return
+			var want []string
+			if existed {
+				want = []string{old}
 			}
-			slices.Sort(kept)
-			want := []string{old, string(second)}
-			slices.Sort(want)
-			if code != 0 || bytes.Equal(mustRead(t, p), second) || !slices.Equal(kept, want) {
-				t.Errorf("%d %q %q: %d backups", code, so, se, len(kept))
+			if !ran || code != 0 || !slices.Equal(kept, want) {
+				t.Errorf("%v %d %q %q: backups %q", ran, code, so, se, kept)
 			}
 		})
 	}

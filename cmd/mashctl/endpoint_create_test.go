@@ -299,8 +299,15 @@ func TestEndpointCreateOut(t *testing.T) {
 	if b, _ := os.ReadFile(baks[0]); !bytes.Equal(b, oldJoin) {
 		t.Error("the backup does not hold the old join file")
 	}
-	if b, _ := os.ReadFile(jf); bytes.Equal(b, oldJoin) {
-		t.Error("the join file was not replaced")
+	if b, err := os.ReadFile(jf); err != nil || bytes.Equal(b, oldJoin) {
+		t.Fatalf("the join file was not replaced: %v", err)
+	}
+	// the new file is the new endpoint's: its address, and the creds of the key the directory names
+	if nj, _ := readJoin(t, jf); nj.Address != ad("far2").String() {
+		t.Errorf("the new join file is for %q", nj.Address)
+	}
+	if have, _, err := epOutUser(jf, ad("far2"), true); err != nil || have != userOf(t, h, ad("far2")) {
+		t.Errorf("the creds in the new join file: %q %v", have, err)
 	}
 	if fi, err := os.Stat(baks[0]); err != nil || fi.Mode().Perm() != 0o600 {
 		t.Errorf("backup mode: %v %v", fi, err)

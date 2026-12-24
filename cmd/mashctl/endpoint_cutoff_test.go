@@ -322,7 +322,8 @@ func replacingRun(t *testing.T, h *fleetEnv, name string) (a sap.Address, args [
 	return a, args, pub, cutoff
 }
 
-// beforeCreateLock runs f once, between a create's first read and its taking of the lock.
+// beforeCreateLock runs f once, between a create's first read of a creds file it is to replace and its second. The
+// create holds the lock, so what f changes is what a writer that takes no lock changes.
 func beforeCreateLock(t *testing.T, f func()) (ran *bool) {
 	t.Helper()
 	ran = new(bool)
@@ -455,7 +456,7 @@ func TestEndpointCreateRereadsTheCredsUnderTheLock(t *testing.T) {
 	}
 }
 
-// What changed under a create before it had the lock is left alone, and nothing is written or deleted.
+// What changed under a create between its two reads is left alone, and nothing is written or deleted.
 func TestEndpointCreateChangedBeforeTheLock(t *testing.T) {
 	h := newFleetEnv(t)
 	fakeRevoke(t, nil)
@@ -493,11 +494,11 @@ func TestEndpointCreateChangedBeforeTheLock(t *testing.T) {
 				switch name {
 				case "reissued":
 					mustMove(t, pending, filepath.Join(kept, "ours"))
-					if so, se, code := h.run("endpoint", "reissue", a.String()); code != 0 {
-						t.Fatalf("reissue: %d %q %q", code, so, se)
-					}
-					if userOf(t, h, a) == pub {
-						t.Fatal("the reissue kept the key")
+					// a reissue on another host: it takes no lock here, and the directory names another key
+					rec, _ := h.record(a)
+					_, moved := h.e.Mint(t, ad("lk-moved"))
+					if _, err := h.adminOf().SetUser(context.Background(), a, h.e.Account, rec.User, moved); err != nil {
+						t.Fatal(err)
 					}
 					mustWrite(t, pending, otherSeed(t))
 					want = "error: " + a.String() + " already exists"
@@ -553,11 +554,11 @@ func TestEndpointCreateChangedBeforeTheLock(t *testing.T) {
 	}
 }
 
-// A lost signing key refuses a create that would replace the creds file before it takes, or makes, the lock.
+// A lost signing key refuses a create that would replace the creds file before it reads it again.
 func TestEndpointCreateReplaceSigningKeyLost(t *testing.T) {
 	h := newFleetEnv(t)
 	fakeRevoke(t, nil)
-	a, args, _, _ := replacingRun(t, h, "lk-signing")
+	_, args, _, _ := replacingRun(t, h, "lk-signing")
 	kp, err := nkeys.CreateAccount()
 	if err != nil {
 		t.Fatal(err)
@@ -575,10 +576,7 @@ func TestEndpointCreateReplaceSigningKeyLost(t *testing.T) {
 		t.Fatalf("%d %q %q", code, so, se)
 	}
 	if *ran {
-		t.Error("the lock was reached")
-	}
-	if !gone(t, h.creds(a)+".lock") {
-		t.Error("a lock file was made")
+		t.Error("the second read was reached")
 	}
 	if got := epSnapshot(t, h, h.dir); got != before {
 		t.Errorf("state changed:\n%s\nwas:\n%s", got, before)
@@ -624,12 +622,12 @@ func TestEndpointCreateLockBusy(t *testing.T) {
 	}
 }
 
-// A create that replaces no creds file takes no lock and makes no lock file.
-func TestEndpointCreateWithoutReplacingMakesNoLock(t *testing.T) {
+// A create that replaces no creds file reads it once. It takes the lock of its output, one file, which stays.
+func TestEndpointCreateWithoutReplacingLocksItsOutput(t *testing.T) {
 	h := newFleetEnv(t)
 	fakeRevoke(t, nil)
 	fakeKeyRevoked(t, func(string) (bool, error) { return false, nil })
-	beforeCreateLock(t, func() { t.Error("the lock was asked for") })
+	beforeCreateLock(t, func() { t.Error("the creds file was read again") })
 	for _, c := range []struct {
 		name string
 		join bool
@@ -640,10 +638,11 @@ func TestEndpointCreateWithoutReplacingMakesNoLock(t *testing.T) {
 			if so, se, code := h.run(args...); code != 0 || !gone(t, out+".pending") {
 				t.Fatalf("rerun: %d %q %q", code, so, se)
 			}
-			for _, p := range []string{h.creds(a) + ".lock", out + ".lock"} {
-				if !gone(t, p) {
-					t.Errorf("%s was made", p)
-				}
+			if gone(t, out+".lock") {
+				t.Errorf("no lock at %s", out+".lock")
+			}
+			if c.join && !gone(t, h.creds(a)+".lock") {
+				t.Error("a join file create made the lock of the creds file")
 			}
 		})
 	}

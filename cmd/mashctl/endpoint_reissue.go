@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -68,6 +69,66 @@ func epLockPath(cfg config.Config, addr sap.Address, outPath string) string {
 		return cp + ".lock"
 	}
 	return outPath + ".lock"
+}
+
+// epLockOutput takes the one lock of the output at outPath, <outPath>.lock. A run that writes a join or creds file
+// holds it from before it looks at <outPath>.pending until it returns, so that no two runs stage, publish or remove at
+// one path. held is the lock the run has already, or "": when that is the same file it is not taken again, because two
+// flocks of one file in one process block each other. The order everywhere is the lock of the creds path
+// (epLockPath), then this one, then the name lock and the key directory lock. Where epLock cannot lock, no lock is
+// taken and nothing is refused: create worked there without one.
+func epLockOutput(outPath, held string) (unlock func(), lockPath string, err error) {
+	lockPath = outPath + ".lock"
+	if epCannotLock() != nil || held != "" && epSameFile(held, lockPath) {
+		return func() {}, lockPath, nil
+	}
+	if err := epPrepDir(filepath.Dir(lockPath)); err != nil {
+		return nil, lockPath, fmt.Errorf("the folder is not usable: %w", err)
+	}
+	unlock, err = epLock(lockPath)
+	return unlock, lockPath, err
+}
+
+// epSameFile reports whether a and b are one file, by name or, for two that exist, by identity.
+func epSameFile(a, b string) bool {
+	if a == b {
+		return true
+	}
+	ai, aerr := os.Stat(a)
+	bi, berr := os.Stat(b)
+	return aerr == nil && berr == nil && os.SameFile(ai, bi)
+}
+
+// epOutputBusy is the reissue_busy refusal text for the lock of an output: of the join file at outPath, else of the
+// creds file of addr.
+func epOutputBusy(addr sap.Address, outPath string, join bool, lockPath string, oldDir bool) string {
+	what := "the credentials of " + addr.String()
+	if join {
+		what = echo.Path(outPath)
+	}
+	return epHeldDetail("another run that writes "+what, "no such run is going", lockPath, oldDir)
+}
+
+// epOutHolds reports whether the file at path holds a credential of the key pub for addr: the creds file, or with join
+// the creds or the user JWT in the join file.
+func epOutHolds(path string, addr sap.Address, join bool, pub string) bool {
+	if have, _, err := epOutUser(path, addr, join); err == nil {
+		return have == pub
+	}
+	if !join {
+		return false
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	defer clear(raw)
+	var j joinFile
+	if json.Unmarshal(raw, &j) != nil {
+		return false
+	}
+	uc, err := jwt.DecodeUserClaims(j.UserJWT)
+	return err == nil && uc.Subject == pub && uc.Name == addr.String()
 }
 
 // epBusyDetail is the reissue_busy refusal text of reissue.
@@ -756,6 +817,9 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 	// lock is a file beside the endpoint's creds path (keyed by the address), held with flock; with no config
 	// directory it sits beside the output file.
 	lockPath := epLockPath(r.cfg, addr, outPath)
+	if epBeforeReissueLock != nil {
+		epBeforeReissueLock()
+	}
 	if err := epPrepDir(filepath.Dir(lockPath)); err != nil {
 		return "", 0, nil, &epFail{code: "write", detail: fmt.Sprintf("the directory for the lock is not usable: %v; nothing was changed", err)}
 	}
@@ -767,6 +831,26 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		return "", 0, nil, &epFail{code: "write", detail: fmt.Sprintf("cannot take the lock %s: %v; nothing was changed", lockPath, lerr)}
 	}
 	defer unlock()
+	unlockOut, outLock, lerr := epLockOutput(outPath, lockPath)
+	if errors.Is(lerr, errEpBusy) || errors.Is(lerr, errEpOldLock) {
+		return "", 0, nil, &epFail{refused: true, code: "reissue_busy", detail: epOutputBusy(addr, outPath, r.join, outLock, errors.Is(lerr, errEpOldLock))}
+	}
+	if lerr != nil {
+		return "", 0, nil, &epFail{code: "write", detail: fmt.Sprintf("cannot take the lock %s: %v; nothing was changed", outLock, lerr)}
+	}
+	defer unlockOut()
+	if !makeKey {
+		// Asked again under the locks: a run that held them may have made pub the endpoint's key, or finished the
+		// rotation whose marker was seen.
+		ref, res, err := epKeyUnchanged(r.ctx, r.adm, addr, pub, outPath)
+		if err != nil {
+			return "", 0, nil, &epFail{code: "server", detail: admin.RewordUnavailable(err.Error()) + "; nothing was changed"}
+		}
+		if ref != nil {
+			return "", 0, nil, &epFail{refused: true, code: ref.Code, detail: ref.Detail}
+		}
+		resume = res
+	}
 	k, f := r.look(addr, makeKey, pub, outPath, resume, cutoff, false)
 	if f != nil {
 		return "", 0, nil, f
@@ -796,7 +880,14 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 			epBeforeMarkerWrite()
 		}
 		if there {
-			os.Remove(marker) // only a marker that was seen: with none, a file that appeared since stays
+			// Only what is still a marker is removed: something that takes no lock may have put a seed there.
+			still, f := epForeignPending(outPath)
+			if f != nil {
+				return "", 0, nil, f
+			}
+			if still { // with none seen, a file that appeared since stays
+				os.Remove(marker)
+			}
 		}
 		if err := epWriteNew(marker, epMarker(pub, addr, *r.restored)); err != nil {
 			return "", 0, nil, &epFail{code: "write", detail: fmt.Sprintf("cannot record the rotation in %s: %v; nothing was changed", marker, err)}
@@ -1072,6 +1163,13 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 	// after epCheckCreds.
 	// The file to replace in place is read again here: one that no longer holds this run's key is any other file.
 	other := k.existed
+	// An output that was found written is read again here too: one that no longer holds this run's key, with a
+	// credential that stands, is any other file, and the new credential is written.
+	if written {
+		if have, iat, cerr := epOutUser(outPath, addr, true); cerr != nil || have != pub || !enroll.IssuedLater(iat, cutoff) {
+			written, other = false, true
+		}
+	}
 	if replace {
 		if have, _, cerr := epOutUser(outPath, addr, true); cerr != nil || have != pub {
 			replace, other = false, true
@@ -1137,14 +1235,20 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		return "", 0, nil, &epFail{code: "server", detail: fmt.Sprintf("endpoint %s was reissued and %s was written%s, but the result could not be confirmed (%s) and the file was kept: run %s and compare its key with the one in the file.%s", addr, outPath, old, admin.RewordUnavailable(verr.Error()), r.show, kept), again: true}
 	}
 	if cur != res.PublicKey {
-		os.Remove(outPath)
+		// Only an output that holds this run's key is removed: another run may have written the path since.
+		gone := "they were removed"
+		if epOutHolds(outPath, addr, r.join, res.PublicKey) {
+			os.Remove(outPath)
+		} else {
+			gone = fmt.Sprintf("%s no longer holds them and was left as it is", outPath)
+		}
 		// Not finished: only what this run made goes.
 		if !makeKey && !resume {
 			epDropMarker(outPath, pub, addr)
 		} else if made {
 			epDropStaged(pending, pub)
 		}
-		return "", 0, nil, &epFail{code: "superseded", detail: fmt.Sprintf("another reissue changed %s's key while this one ran, so the credentials this run wrote are for a key that is no longer the endpoint's; they were removed%s", addr, oldFileNote(bak)), again: true}
+		return "", 0, nil, &epFail{code: "superseded", detail: fmt.Sprintf("another reissue changed %s's key while this one ran, so the credentials this run wrote are for a key that is no longer the endpoint's; %s%s", addr, gone, oldFileNote(bak)), again: true}
 	}
 	if makeKey {
 		// The readback confirmed the key: the staged seed is not needed any more. Removed only now, so a run stopped
@@ -1156,6 +1260,9 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 	}
 	return res.PublicKey, acked, pol, nil
 }
+
+// epBeforeReissueLock is a test seam called after a reissue's first look and before it takes its locks.
+var epBeforeReissueLock func()
 
 // epBeforeMarkerWrite is a test seam called between the check of <out>.pending and the write of the rotation marker.
 var epBeforeMarkerWrite func()

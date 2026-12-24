@@ -590,7 +590,7 @@ func runEndpointCreate(args []string, g cliframe.Global, env func(string) string
 	return 0
 }
 
-// epBeforeCreateLock is a test seam called before a create takes the lock of the creds file it is about to replace.
+// epBeforeCreateLock is a test seam called before a create reads again the creds file it is about to replace.
 var epBeforeCreateLock func()
 
 // epSigningCheck is the refusal when the key that would sign the user cannot be used; create and reissue run it before
@@ -641,6 +641,22 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 
 	clockBehind := func(code, detail string) error {
 		return epErrOf(addr, code, detail).WithWrap().WithHint(t.again)
+	}
+
+	// The lock of the output is taken before the pending file is looked at and held until this run returns, so that
+	// everything read below is read under it. A dry run changes nothing and takes none.
+	if !dry {
+		unlock, lockPath, lerr := epLockOutput(outPath, "")
+		if errors.Is(lerr, errEpBusy) || errors.Is(lerr, errEpOldLock) {
+			return fail("reissue_busy", epOutputBusy(addr, outPath, t.join, lockPath, errors.Is(lerr, errEpOldLock)))
+		}
+		if lerr != nil {
+			if ref := epOutFree(outPath); ref != nil { // a path that is never replaced says that
+				return refuse(ref)
+			}
+			return fail("write", fmt.Sprintf("cannot take the lock %s: %v; nothing was changed", lockPath, lerr))
+		}
+		defer unlock()
 	}
 
 	// A same-host run killed after it staged its key finds the pending file: it is the key to finish with.
@@ -846,25 +862,16 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 		return t, epResult{}, serr
 	}
 
-	// A creds file in the config folder is about to be replaced. reissue, renew and a delivery write it under its lock,
-	// so take that lock, keep it until this run returns, and read again what was read of the file, the staged key and
-	// the directory.
+	// A creds file in the config folder is about to be replaced. reissue, renew and a delivery write it under the lock
+	// this run holds; what was read of the file, the staged key and the directory is read again, since the reads of the
+	// server took time and not everything that writes takes the lock.
 	if outExisted && !credsArePending && !t.join {
 		if epBeforeCreateLock != nil {
 			epBeforeCreateLock()
 		}
-		lockPath := epLockPath(cfg, addr, outPath)
-		if err := epPrepDir(filepath.Dir(lockPath)); err != nil {
-			return fail("write", fmt.Sprintf("the directory for the lock is not usable: %v; nothing was changed", err))
+		if lerr := epCannotLock(); lerr != nil {
+			return fail("write", fmt.Sprintf("cannot take the lock %s: %v; nothing was changed", epLockPath(cfg, addr, outPath), lerr))
 		}
-		unlock, lerr := epLock(lockPath)
-		if errors.Is(lerr, errEpBusy) || errors.Is(lerr, errEpOldLock) {
-			return fail("reissue_busy", epHeldDetail("another run that writes the credentials of "+addr.String(), "no such run is going", lockPath, errors.Is(lerr, errEpOldLock)))
-		}
-		if lerr != nil {
-			return fail("write", fmt.Sprintf("cannot take the lock %s: %v; nothing was changed", lockPath, lerr))
-		}
-		defer unlock()
 		burned, err := adm.IsBurned(ctx, addr)
 		if err != nil {
 			return fail("server", admin.RewordUnavailable(err.Error()))
@@ -974,6 +981,13 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 		if replaceOut {
 			if have, _, cerr := epOutUser(outPath, addr, t.join); cerr != nil || have != pub {
 				replaceOut = false
+			}
+		}
+		// An output that was found written is read again here too: one that no longer holds this run's key, with a
+		// credential that stands, is any other file, and the new credential is written.
+		if credsArePending {
+			if have, iat, cerr := epOutUser(outPath, addr, t.join); cerr != nil || have != pub || !enroll.IssuedLater(iat, cutoff) {
+				credsArePending = false
 			}
 		}
 		if !credsArePending && !replaceOut && outExisted {

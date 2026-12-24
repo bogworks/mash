@@ -1001,6 +1001,13 @@
           "note": "The file may be the only copy of another endpoint's seed, so no remedy is given. The same line follows 'was deleted and its address cannot be used again'. When the whole fits in 80 columns it is one line: <error>; the staged key file <path> was kept."
          },
          {
+          "case": "--out, and another run is writing the same path",
+          "text": "error: another run that writes acme.demo.bob.join holds the lock (pid 4242 on host1); the lock is released when that run ends or is killed; run this again later",
+          "stream": "stderr",
+          "exit": 1,
+          "note": "Nothing was changed. The run waits up to 10 seconds first. The lock is the file <out>.lock, which stays beside the output after the run; a dry run takes none. A long line is folded."
+         },
+         {
           "case": "A file was at the output path: it is backed up",
           "text": "backed up acme.demo.bob.join to acme.demo.bob.join.bak.20261224T120000Z",
           "stream": "stderr",
@@ -2070,6 +2077,13 @@
           "stream": "stderr",
           "exit": 1,
           "note": "The file may be another endpoint's staged seed. When the line fits in 80 columns it is: error: <path> is not a rotation marker; it was kept and nothing was changed."
+         },
+         {
+          "case": "--out, and another run is writing the same path",
+          "text": "error: another run that writes acme.demo.bob.join holds the lock (pid 4242 on host1); the lock is released when that run ends or is killed; run this again later",
+          "stream": "stderr",
+          "exit": 1,
+          "note": "Nothing was changed. The run waits up to 10 seconds first. The lock is the file <out>.lock, which stays beside the output after the run; a dry run takes none. A long line is folded."
          },
          {
           "case": "A file was at the output path: it is backed up",

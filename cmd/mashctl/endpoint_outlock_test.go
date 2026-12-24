@@ -1,0 +1,265 @@
+//go:build unix
+
+package main
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nats-io/jwt/v2"
+
+	"github.com/bogworks/mash/internal/enroll"
+	"github.com/bogworks/mash/internal/sap"
+)
+
+// While another run holds the lock of an output, create and reissue --out change nothing; a dry run takes no lock.
+func TestEndpointOutputLockBusy(t *testing.T) {
+	h := newFleetEnv(t)
+	calls := fakeRevoke(t, nil)
+	shortLockWait(t, 20*time.Millisecond)
+	a := ad("held")
+	h.seed(a)
+	dir := t.TempDir()
+	p := filepath.Join(dir, "h.join")
+	holdLock(t, p+".lock")
+	before := epSnapshot(t, h, h.dir, dir)
+	for _, args := range [][]string{
+		{"endpoint", "create", ad("held2").String(), "--out", p},
+		{"endpoint", "reissue", a.String(), "--out", p},
+	} {
+		so, se, code := h.run(args...)
+		if code != 1 || so != "" || !strings.Contains(flat(se), "another run that writes") || !strings.Contains(flat(se), "holds the lock") {
+			t.Errorf("%v: %d %q %q", args, code, so, se)
+		}
+		if so, se, code := h.run(append(args, "--dry-run")...); code != 0 {
+			t.Errorf("%v dry run: %d %q %q", args, code, so, se)
+		}
+	}
+	if got := epSnapshot(t, h, h.dir, dir); got != before || len(*calls) != 0 {
+		t.Errorf("state changed:\n%s\nwas:\n%s", got, before)
+	}
+}
+
+// --out may name the creds path of the address, by any name of its folder: that lock file is taken once.
+func TestEndpointReissueOutAtTheCredsPathTakesOneLock(t *testing.T) {
+	h := newFleetEnv(t)
+	fakeRevoke(t, nil)
+	shortLockWait(t, 20*time.Millisecond)
+	a := ad("one-lock")
+	h.seed(a)
+	if err := epPrepDir(filepath.Dir(h.creds(a))); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(t.TempDir(), "alias")
+	mustLink(t, filepath.Dir(h.creds(a)), alias)
+	for _, out := range []string{h.creds(a), filepath.Join(alias, filepath.Base(h.creds(a)))} {
+		if so, se, code := h.run("endpoint", "reissue", a.String(), "--out", out); code != 0 {
+			t.Errorf("%s: %d %q %q", out, code, so, se)
+		}
+	}
+}
+
+// A second create at the same --out, while the first has staged its key, is refused: it cannot adopt that seed, so the
+// first run's refusals and cleanup cannot remove a seed another endpoint lives on (#3059).
+func TestEndpointConcurrentCreateDoesNotAdoptTheStagedSeed(t *testing.T) {
+	h := newFleetEnv(t)
+	fakeRevoke(t, nil)
+	shortLockWait(t, 20*time.Millisecond)
+	p := filepath.Join(t.TempDir(), "c.join")
+	var so2, se2 string
+	code2 := 0
+	epAfterStage = func() {
+		epAfterStage = nil
+		// Stopped after the directory moved: its seed would be only in <out>.pending.
+		epAfterEnroll = func() { panic("killed") }
+		defer func() {
+			epAfterEnroll = nil
+			if recover() != nil {
+				code2 = -1
+			}
+		}()
+		so2, se2, code2 = h.run("endpoint", "create", ad("second").String(), "--out", p)
+	}
+	t.Cleanup(func() { epAfterStage, epAfterEnroll = nil, nil })
+	so, se, code := h.run("endpoint", "create", ad("first").String(), "--out", p)
+	if code2 != 1 || !strings.Contains(flat(se2), "holds the lock") {
+		t.Errorf("second: %d %q %q", code2, so2, se2)
+	}
+	if code != 0 {
+		t.Fatalf("first: %d %q %q", code, so, se)
+	}
+	if _, ok := h.record(ad("second")); ok {
+		t.Error("the second endpoint was recorded")
+	}
+	if have, _, err := epOutUser(p, ad("first"), true); err != nil || have != userOf(t, h, ad("first")) {
+		t.Errorf("the output: %q %v", have, err)
+	}
+}
+
+// A rotation that saw a marker at <out>.pending removes it only while it is still a marker: a seed put there since
+// stays. Another command cannot put one there, since it is refused at the lock.
+func TestEndpointSeedReplacesTheMarkerBeforeItIsRemoved(t *testing.T) {
+	h := newFleetEnv(t)
+	calls := fakeRevoke(t, nil)
+	shortLockWait(t, 20*time.Millisecond)
+	a := ad("old-marker")
+	h.seed(a)
+	dir := t.TempDir()
+	pub, pubFile, _ := epKey(t, dir, "k")
+	p := filepath.Join(dir, "m.join")
+	mustWrite(t, p+".pending", epMarker(pub, a, false))
+	var other string
+	epBeforeMarkerWrite = func() {
+		_, se, _ := h.run("endpoint", "create", ad("marker-other").String(), "--out", p)
+		other = flat(se)
+		mustWrite(t, p+".pending", []byte(aSeed)) // by something that takes no lock
+	}
+	t.Cleanup(func() { epBeforeMarkerWrite = nil })
+	rec, _ := h.record(a)
+	so, se, code := h.run("endpoint", "reissue", a.String(), "--public-key", pubFile, "--out", p)
+	if !strings.Contains(other, "holds the lock") {
+		t.Errorf("the other command: %q", other)
+	}
+	if code != 1 || so != "" || !strings.Contains(flat(se), "not a rotation marker") {
+		t.Errorf("%d %q %q", code, so, se)
+	}
+	if got, err := os.ReadFile(p + ".pending"); err != nil || string(got) != aSeed {
+		t.Errorf("the seed was removed or changed: %v", err)
+	}
+	if now, _ := h.record(a); now.User != rec.User || len(*calls) != 0 || !gone(t, p) {
+		t.Error("something changed")
+	}
+}
+
+// A superseded reissue removes its output only while that holds this run's key.
+func TestEndpointReissueSupersededKeepsANewerOutput(t *testing.T) {
+	for _, mode := range []string{"public-key", "installed-here", "out"} {
+		t.Run(mode, func(t *testing.T) {
+			h := newFleetEnv(t)
+			fakeRevoke(t, nil)
+			a := ad("sup-newer")
+			h.seed(a)
+			dir := t.TempDir()
+			target := filepath.Join(dir, "new.join")
+			args := []string{"endpoint", "reissue", a.String()}
+			switch mode {
+			case "installed-here":
+				target = h.creds(a)
+			case "out":
+				args = append(args, "--out", target)
+			default:
+				_, pubFile, _ := epKey(t, dir, "k")
+				args = append(args, "--out", target, "--public-key", pubFile)
+			}
+			const newer = "a newer file\n"
+			epBeforeVerify = func() {
+				rec, _ := h.record(a)
+				_, other := h.e.Mint(t, ad("sup-newer2"))
+				if _, err := h.adminOf().SetUser(context.Background(), a, h.e.Account, rec.User, other); err != nil {
+					t.Error(err)
+				}
+				mustWrite(t, target, []byte(newer))
+			}
+			t.Cleanup(func() { epBeforeVerify = nil })
+			_, se, code := h.run(args...)
+			if code != 1 || !strings.Contains(flat(se), "another reissue changed") || !strings.Contains(flat(se), "was left as it is") {
+				t.Fatalf("%d %q", code, se)
+			}
+			if got, err := os.ReadFile(target); err != nil || string(got) != newer {
+				t.Errorf("the newer output was removed or changed: %v", err)
+			}
+		})
+	}
+}
+
+// An output that was found written is read again before it is left as it is: one that changed since is backed up and
+// the new credential is written.
+func TestEndpointWrittenOutputIsReadAgain(t *testing.T) {
+	h := newFleetEnv(t)
+	fakeRevoke(t, nil)
+	fakeKeyRevoked(t, func(string) (bool, error) { return false, nil })
+	const other = "another writer's file\n"
+	prevCreate, prevReissue := enrollCreate, enrollReissue
+	t.Cleanup(func() { enrollCreate, enrollReissue = prevCreate, prevReissue })
+	check := func(t *testing.T, a sap.Address, out, pub string, join bool, args []string) {
+		t.Helper()
+		so, se, code := h.run(args...)
+		baks := bakFiles(t, out)
+		if code != 0 || len(baks) != 1 || string(mustRead(t, baks[0])) != other {
+			t.Fatalf("%d %q %q %v", code, so, se, baks)
+		}
+		if got, _, err := epOutUser(out, a, join); err != nil || got != pub || !gone(t, out+".pending") {
+			t.Errorf("the output holds %q, want %q (%v)", got, pub, err)
+		}
+	}
+	t.Run("create", func(t *testing.T) {
+		// The creds file holds the staged key and there is no record: a create stopped before the directory had it.
+		a := ad("written-create")
+		out := h.creds(a)
+		if err := epPrepDir(filepath.Dir(out)); err != nil {
+			t.Fatal(err)
+		}
+		pub, seed, _, err := epStageKey(out + ".pending")
+		if err != nil {
+			t.Fatal(err)
+		}
+		kp, _, err := h.keys().Account()
+		if err != nil {
+			t.Fatal(err)
+		}
+		uc := jwt.NewUserClaims(pub)
+		uc.Name = a.String()
+		tok, err := uc.Encode(kp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		creds, err := jwt.FormatUserConfig(tok, seed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mustWrite(t, out, creds)
+		enrollCreate = func(ctx context.Context, d enroll.Deps, r enroll.Request) (enroll.Result, error) {
+			mustWrite(t, out, []byte(other))
+			return prevCreate(ctx, d, r)
+		}
+		check(t, a, out, pub, false, []string{"endpoint", "create", a.String()})
+	})
+	t.Run("reissue", func(t *testing.T) {
+		a := ad("written-reissue")
+		args, out := stoppedRun(t, h, "reissue", a, true)
+		pub := userOf(t, h, a)
+		enrollReissue = func(ctx context.Context, d enroll.Deps, addr sap.Address, key string) (enroll.Result, error) {
+			mustWrite(t, out, []byte(other))
+			return prevReissue(ctx, d, addr, key)
+		}
+		check(t, a, out, pub, true, args)
+	})
+}
+
+// Two reissues with one public key both pass the first look: the second asks again under the lock and is refused.
+func TestEndpointSecondReissueOfOnePublicKeyIsRefused(t *testing.T) {
+	h := newFleetEnv(t)
+	calls := fakeRevoke(t, nil)
+	a := ad("twice")
+	h.seed(a)
+	dir := t.TempDir()
+	_, pubFile, _ := epKey(t, dir, "k")
+	p1, p2 := filepath.Join(dir, "1.join"), filepath.Join(dir, "2.join")
+	first := -2
+	epBeforeReissueLock = func() {
+		epBeforeReissueLock = nil
+		_, _, first = h.run("endpoint", "reissue", a.String(), "--public-key", pubFile, "--out", p1)
+	}
+	t.Cleanup(func() { epBeforeReissueLock = nil })
+	so, se, code := h.run("endpoint", "reissue", a.String(), "--public-key", pubFile, "--out", p2)
+	if first != 0 || code != 1 || so != "" || !strings.Contains(flat(se), "already this endpoint's key") {
+		t.Errorf("%d: %d %q %q", first, code, so, se)
+	}
+	if !gone(t, p2) || len(*calls) != 1 {
+		t.Errorf("the second run changed something: %d revocations", len(*calls))
+	}
+}

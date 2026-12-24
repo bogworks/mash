@@ -109,6 +109,14 @@ error: not a rotation marker: the file was kept and nothing was changed
   acme.demo.bob.join.pending
 ```
 
+### --out, and another run is writing the same path
+
+Stream: stderr. Exit code: 1.
+
+```text
+error: another run that writes acme.demo.bob.join holds the lock (pid 4242 on host1); the lock is released when that run ends or is killed; run this again later
+```
+
 ### A file was at the output path: it is backed up
 
 Stream: stderr. Exit code: 0.
