@@ -910,7 +910,11 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 			if policyReissueNothingPushed(writeErr) {
 				undoStaged()
 			}
-			return "", 0, nil, &epFail{bare: policyReissueError(addr, writeErr, operatorKeyFile(r.cfg, r.env), r.again)}
+			shown := policyReissueError(addr, writeErr, operatorKeyFile(r.cfg, r.env), r.again)
+			if keyRecorded && policyReissueNothingPushed(writeErr) {
+				shown = noteRecorded(shown)
+			}
+			return "", 0, nil, &epFail{bare: shown}
 		}
 		if ref, ok := epRefusalOf(err); ok {
 			if ref.Code == enroll.CodeClockBehind {
@@ -1019,6 +1023,24 @@ var (
 	// epVerifyFail, when set, returns the error the readback of the directory record fails with.
 	epVerifyFail func() error
 )
+
+// noteRecorded adds to the stop of a write that pushed nothing that an earlier try of this run wrote the issue record.
+func noteRecorded(err error) error {
+	const note = "the issue record of the new key remains; the same command uses that key"
+	var b *epBare
+	if errors.As(err, &b) {
+		c := *b
+		c.lines = append(slices.Clone(b.lines), "  "+note)
+		return &c
+	}
+	var e *cliframe.Error
+	if errors.As(err, &e) {
+		c := *e
+		c.Msg += "; " + note
+		return &c
+	}
+	return err
+}
 
 // epStageFail is the failure of a reissue whose staged key cannot be used or written.
 func epStageFail(pending string, err error) *epFail {

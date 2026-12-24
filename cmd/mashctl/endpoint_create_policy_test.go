@@ -631,7 +631,7 @@ func TestCreateWriteErrorNamesWhatDiffers(t *testing.T) {
 	const again = "mashctl endpoint create again"
 	differs := []string{"acme.dev.a: its scoped key is missing", "user key UABCDEFG...: the revocation is gone or dated earlier"}
 	var out, errb bytes.Buffer
-	if code := epReport(&out, &errb, createWriteError(addr, &engine.CreateRecordError{Differs: differs}, again), false); code != 1 {
+	if code := epReport(&out, &errb, createWriteError(addr, &engine.CreateRecordError{Differs: differs}, again, lostKeyWay{}), false); code != 1 {
 		t.Fatalf("exit %d", code)
 	}
 	for _, want := range append(differs, "not applied: "+addr.String(), "nothing was changed", "mashctl policy show", "  "+again) {
@@ -655,7 +655,8 @@ func TestCreateWriteErrorNamesTheKeyStore(t *testing.T) {
 	const again = "mashctl endpoint create again"
 	for missing, want := range map[bool]string{true: "is not in the key store", false: "is not the one the policy in force names"} {
 		var b *epBare
-		if !errors.As(createWriteError(addr, &engine.CreateKeyError{Missing: missing}, again), &b) {
+		if !errors.As(createWriteError(addr, &engine.CreateKeyError{Missing: missing}, again,
+			lostKeyWay{recorded: true, delete: "mashctl endpoint delete " + addr.String(), apply: "mashctl policy apply FILE"}), &b) {
 			t.Fatal("not an epBare")
 		}
 		if len(b.lines) != 1 || !strings.HasPrefix(b.lines[0], "not applied: "+addr.String()+": ") ||
@@ -673,6 +674,22 @@ func TestCreateWriteErrorNamesTheKeyStore(t *testing.T) {
 				t.Errorf("line of %d columns: %q", utf8.RuneCountInString(l), l)
 			}
 		}
+	}
+}
+
+// With no directory record there is nothing to delete: the repair without a backup is an apply, then the create.
+func TestCreateWriteErrorLostKeyWithNoRecord(t *testing.T) {
+	addr, err := sap.ParseAddress(testenvOwnerAddr("dev", "bob"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b *epBare
+	way := lostKeyWay{delete: "mashctl endpoint delete x", apply: "mashctl policy apply FILE --config-dir d"}
+	if !errors.As(createWriteError(addr, &engine.CreateKeyError{Missing: true}, "mashctl endpoint create again", way), &b) {
+		t.Fatal("not an epBare")
+	}
+	if strings.Contains(b.hint, "endpoint delete") || !strings.HasSuffix(b.hint, "\n  "+way.apply+"\n  mashctl endpoint create again") {
+		t.Errorf("hint %q", b.hint)
 	}
 }
 
@@ -704,7 +721,7 @@ func TestCreateUnderPolicyStopsCountCells(t *testing.T) {
 	server := strings.Repeat("東", 20)
 	wideOnly(t, "hint: when "+server+" answers, finish it: "+again)
 	bare = nil
-	if err := createWriteError(addr, &policyapply.PartialWriteError{NotTook: map[string]string{server: "timed out"}}, again); !errors.As(err, &bare) {
+	if err := createWriteError(addr, &policyapply.PartialWriteError{NotTook: map[string]string{server: "timed out"}}, again, lostKeyWay{}); !errors.As(err, &bare) {
 		t.Fatalf("createWriteError: %v", err)
 	}
 	if want := "when " + server + " answers, finish it:\n  " + again; bare.hint != want {
