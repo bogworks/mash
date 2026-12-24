@@ -145,7 +145,7 @@ func (r *runner) run(split, patterns []string) error {
 				took := time.Since(start).Seconds()
 				if err != nil {
 					errs[slot] = fmt.Errorf("%s: %w", name, err)
-					fmt.Fprintf(r.out, "%s\n%v\nFAIL\t%s\t%.3fs\n", progress.ReplaceAll(out, nil), err, name, took)
+					fmt.Fprintf(r.out, "%s\n%v\nFAIL\t%s\t%.3fs\n", failureOutput(out), err, name, took)
 					return
 				}
 				fmt.Fprintf(r.out, "ok  \t%s\t%.3fs\n", name, took)
@@ -284,16 +284,50 @@ const mark = "\x16"
 var (
 	// result is a line that says a test passed or was skipped. It follows directly on what the test printed last.
 	result = regexp.MustCompile(mark + `--- (?:PASS|SKIP): (\S+) \(`)
-	// progress is a line that go test without -v leaves out: a test started, went on, passed or was skipped.
-	progress = regexp.MustCompile(mark + `(?:=== |--- PASS: |--- SKIP: ).*\n|` + mark)
+	// progress is a line that go test without -v leaves out (a test started, went on, passed or was skipped), or a marker
+	// byte: the one above, and the two that Go 1.27 puts around an error.
+	progress = regexp.MustCompile(mark + `(?:=== |--- PASS: |--- SKIP: ).*\n|[` + mark + `\x0e\x0f]`)
+	// turn is a line after which the output is that of the test named, or, with no name, of no known test.
+	turn = regexp.MustCompile(mark + `(?:=== (?:RUN|CONT|NAME) +(\S*)|=== |--- )`)
+	// logged is the first line of what t.Log or t.Skip wrote. An error starts with a marker byte and does not match.
+	logged = regexp.MustCompile(`^    [^\s:]+\.go:\d+: `)
 )
 
-// missing is the tests that out has no result of. A benchmark is listed with the tests and does not run.
-func missing(tests []string, out []byte) []string {
+// passed is the tests and subtests that out says passed or were skipped.
+func passed(out []byte) map[string]bool {
 	done := map[string]bool{}
 	for _, m := range result.FindAllSubmatch(out, -1) {
 		done[string(m[1])] = true
 	}
+	return done
+}
+
+// failureOutput is the output of a failed part as it is printed. As under go test without -v, what a test that passed or
+// was skipped logged is left out, but only where the log is plain to see: all other output stays, as do the logs of a test
+// with no such result and of its subtests.
+func failureOutput(out []byte) []byte {
+	done := passed(out)
+	var kept []byte
+	test, inLog := "", false
+	for line := range bytes.Lines(out) {
+		if m := turn.FindAllSubmatch(line, -1); m != nil {
+			test, inLog = string(m[len(m)-1][1]), false
+		} else {
+			top, _, _ := strings.Cut(test, "/")
+			// A log goes on in lines indented further.
+			inLog = done[top] && (logged.Match(line) || inLog && bytes.HasPrefix(line, []byte("        ")))
+			if inLog {
+				continue
+			}
+		}
+		kept = append(kept, line...)
+	}
+	return progress.ReplaceAll(kept, nil)
+}
+
+// missing is the tests that out has no result of. A benchmark is listed with the tests and does not run.
+func missing(tests []string, out []byte) []string {
+	done := passed(out)
 	return slices.DeleteFunc(slices.Clone(tests), func(t string) bool { return done[t] || strings.HasPrefix(t, "Benchmark") })
 }
 
