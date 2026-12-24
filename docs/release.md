@@ -237,6 +237,38 @@ line with a count and a link; (11) security changes are under Security; (12) it 
 and the verify instructions; (13) no internal words. The release check judges nine of them by machine (1, 2, 4, 6, 7, 8,
 9, 10 and 12) and refuses on a no; 3, 5, 11 and 13 are a reader's call in the review of the release notes.
 
+## Patch release lines
+
+A patch release line is a branch `release/X.Y`, for a fix to a released version when `main` holds work that is not ready to ship. Otherwise release from `main` as above. The line starts at the last released tag of X.Y and is protected like `main`; its merge queue and rulesets are in [branch-protection.md](branch-protection.md#patch-release-lines).
+
+The gate refuses a version that is not strictly above the latest published release (see [Publishing: one command](#publishing-one-command)). So a line can release only while no higher version is published.
+
+Every fix on the line must be on `main` too: only the release text and the version may be on the line alone. Operations' tag tool, which is not in this repository, checks this and names each commit that is missing from `main`.
+
+1. **Ask operations for the line.** They create `release/X.Y` at that tag; creating or removing the branch is restricted to them.
+   The line has the tests and the CI settings of its release, not those of `main`, so its first commits bring the settings `main` has needed since: that `ci.yml` also runs on a push to a release branch ([ADR 0279](decisions/0279-a-push-to-a-release-branch-runs-what-a-push-to-main-runs.md)), the time limit of `test (linux)` and the runners its queue run uses. Compare `.github/workflows/ci.yml` and the packages' test times at the tag and on `main`: an older time limit can cut `test (linux)` off.
+2. **Put the fix on `main` and on the line.** Both go by pull request, and both can be open at the same time. The one for the line has the base `release/X.Y` and the same queue entry conditions as one for `main`. Its checks are those of the line's own workflows.
+   - Pick every commit of the fix, in order, with `git cherry-pick -x <commit>`, and keep the "(cherry picked from commit ...)" line. Then look for later corrections: `git log origin/main -- <the changed files>`.
+   - A pick that applies cleanly can still need another commit. Before you push, run on the line the tests of the packages you changed, `go run ./scripts/doclint --root .` and `go run ./scripts/adrlint docs --root . --base origin/release/X.Y`. A decision record that links to records the line does not have stays on `main`; write "ADR NNNN, on main" without a link.
+   - Ask for the labels as soon as the pull request is open; they do not carry over from the one for `main`. "Decision: none" on a change to a protected path needs `decision-confirmed`, and a change to an exception path of `.mergify.yml` needs `lead-approved`. A push removes `lead-approved`, and also `decision-confirmed` unless the pull request's own change is unchanged.
+   - Reviewers read the picked fix again. If they find something that is wrong on `main` too, file it, name the issue in the answer, and decide whether the release can wait for it.
+   - If the fix had to be changed to fit the line, say so in the pull request. A second person compares it with the original, and the request for the tag names the commit as adapted.
+3. **Prepare the release** in the line's last commit, as in step 2 of [Procedure by state](#procedure-by-state): change log, release notes, ADR index, and the version in `plugin/.claude-plugin/plugin.json` and `SECURITY.md`. Also add to `docs/compatibility.md` the section `## Upgrading from <previous release> to X.Y.Z`, with numbered steps and the statement that an open session keeps its old version until it restarts: the upgrade proof reads it at X. It can be in the same pull request as the fix. First `git cherry-pick -x` the commit on `main` that pinned the previous release ([Pinning the plugin after a release](#pinning-the-plugin-after-a-release)): the line starts at a tag, which is older than its own pin. The commit the queue lands on the line is X. The queue has already run `test (linux)` and `reproducible` on that commit.
+4. **Merge the line back into `main`** by a pull request from a branch of its own: `git switch -c <branch> origin/main`, then `git merge --no-ff <X>`. Never merge `main` into the line. Do not squash or rebase: X itself must end up in `main`'s history. `main` has moved on, so conflicts are normal:
+   - code, tests and workflows: keep `main`'s side (`git checkout --ours <file>`);
+   - the version in `plugin/.claude-plugin/plugin.json`: keep the higher one;
+   - `CHANGELOG.md`, the release notes and the upgrade sections of `docs/compatibility.md`: keep both sides;
+   - `docs/decisions/INDEX.md`: generate it again with `go run ./scripts/adrlint index --write`.
+
+   A `changelog.d/` fragment that `main` got with the fix survives this merge without a conflict, although the line has assembled it. Delete it in the merge, or the next release from `main` lists the fix again.
+
+   Then `git diff origin/main` must show nothing but the release text, the deleted fragments and the version. Anything else is old code from the line that came back, or a fix that `main` does not have.
+5. **Run the release check on X**, from a checkout of X and not of `main`: `scripts/release-check --receipts <dir> X X.Y.Z` (receipts are required from 0.6.0). The script of each version knows the checks that version has. Before step 4 has landed it refuses with "the candidate is not an ancestor of main".
+6. **Ask for the tag** `vX.Y.Z`, the new version, at X. It needs the maintainer's word. The request names the line, X and any adapted commits. The release workflow refuses a tag that is not on `main`.
+7. **Publish** as for any release ([Publishing: one command](#publishing-one-command)). The line stays for the next patch.
+
+In a trial on 24 December 2026, with one pull request into the line, the times from the push were: labels, short checks and reviews 6 minutes; answers to the review findings 4 minutes; `test (linux)` on the pull request 41 minutes, alongside those; the queue run on the line 25 minutes. The line's queue run did not wait behind `main`'s. Merging back takes one more pull request with its own checks and queue run, and the release check on X comes after that.
+
 ## Optional: check a downstream consumer
 
 This step is for mash's maintainers who have a checkout of a downstream consumer of mash (a project that runs its own
