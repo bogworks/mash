@@ -704,7 +704,8 @@ func TestDoctorGivesTheSigningCommandOnce(t *testing.T) {
 	t.Log("\n" + r.out)
 }
 
-// Another source names a key while the issue record cannot be read: the delete goes on, and says what it could not see.
+// Another source names a key while the issue record cannot be read: the delete goes on, says what it could not see, and
+// ends with an error, because an earlier key may still work.
 func TestEndpointDeleteSaysThatTheIssueRecordWasNotRead(t *testing.T) {
 	const warning = "warning: the issue record could not be read in time; acme.demo.bad may have other keys, and those were not cancelled"
 	for name, unread := range map[string]bool{"unread": true, "read": false} {
@@ -716,7 +717,7 @@ func TestEndpointDeleteSaysThatTheIssueRecordWasNotRead(t *testing.T) {
 				t.Cleanup(func() { issueShare = adminShare })
 			}
 			r := d.run("endpoint", "delete", "acme.demo.bad", "--yes")
-			if text := strings.Join(strings.Fields(r.errs), " "); r.code != 0 || strings.Contains(text, warning) != unread {
+			if text := strings.Join(strings.Fields(r.errs), " "); (r.code == 1) != unread || r.code > 1 || strings.Contains(text, warning) != unread || strings.Contains(text, "not every earlier key of acme.demo.bad could be checked in time") != unread {
 				t.Errorf("exit %d\n%s%s", r.code, r.out, r.errs)
 			}
 			if d.connects() {
