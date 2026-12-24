@@ -508,11 +508,18 @@ func TestReissueUnderPolicyRefusalsLeaveNothingStaged(t *testing.T) {
 				a := ad("ref")
 				newJoin := filepath.Join(dir, "new.join")
 				args := []string{"endpoint", "reissue", a.String(), "--out", newJoin}
+				newPub := ""
 				if mode == "public key" {
-					_, newFile, _ := epKey(t, dir, "new")
+					pub, newFile, _ := epKey(t, dir, "new")
+					newPub = pub
 					args = append(args, "--public-key", newFile)
 				}
 				out, se, code := s.run(args...)
+				if newPub != "" { // a refused reissue leaves no issue record of the new key (#2877)
+					if _, found, err := s.adminOf().IssuedByKey(context.Background(), newPub); err != nil || found {
+						t.Errorf("issue record of the new key: found=%v err=%v, want none", found, err)
+					}
+				}
 				if code != 1 || out != "" || !strings.Contains(strings.Join(strings.Fields(se), " "), strings.Join(strings.Fields(c.want), " ")) {
 					t.Fatalf("exit %d, stdout %q, stderr:\n%q\nwant it to contain:\n%q", code, out, se, c.want)
 				}

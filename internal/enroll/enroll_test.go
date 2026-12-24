@@ -775,3 +775,41 @@ func TestRecordedIssueTimeIsTheIat(t *testing.T) {
 		t.Errorf("create under a policy: not signed with the scoped key %s (%v)", spub, err)
 	}
 }
+
+// With RecordAfterRevoke a refused reissue leaves no issue record of the new key, and a proved one does (#2877).
+func TestReissueRecordsAfterARevocationThatCanRefuse(t *testing.T) {
+	h := newEnv(t)
+	ctx := context.Background()
+	a := addr("late")
+	_, old := newKey(t)
+	if _, err := enroll.Create(ctx, h.d, enroll.Request{Addr: a, PublicKey: old}); err != nil {
+		t.Fatal(err)
+	}
+	_, nw := newKey(t)
+	d := h.d
+	d.RecordAfterRevoke = true
+	d.Revoke = func(context.Context, string) error { return errors.New("refused") }
+	if _, err := enroll.Reissue(ctx, d, a, nw); err == nil {
+		t.Fatal("a refused revocation succeeded")
+	}
+	if _, found, err := h.adm.IssuedByKey(ctx, nw); err != nil || found {
+		t.Fatalf("after a refusal: found=%v err=%v, want no issue record", found, err)
+	}
+	// A key the record would refuse is refused before anything is revoked.
+	_, other := newKey(t)
+	if _, err := enroll.Create(ctx, h.d, enroll.Request{Addr: addr("else"), PublicKey: other}); err != nil {
+		t.Fatal(err)
+	}
+	d.Revoke = func(context.Context, string) error { t.Error("revoked for a key of another address"); return nil }
+	var ref *enroll.Refusal
+	if _, err := enroll.Reissue(ctx, d, a, other); !errors.As(err, &ref) || ref.Code != enroll.CodePublicKeyIssued {
+		t.Fatalf("another address's key: %v", err)
+	}
+	d.Revoke = h.d.Revoke
+	if _, err := enroll.Reissue(ctx, d, a, nw); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, err := h.adm.IssuedByKey(ctx, nw); err != nil || !found {
+		t.Fatalf("after the reissue: found=%v err=%v", found, err)
+	}
+}

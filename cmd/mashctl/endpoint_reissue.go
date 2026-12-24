@@ -850,6 +850,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		pol, runErr, perr = policyReissueRun(r.ctx, r.cfg, r.env, addr, gen, r.again,
 			func(scoped func(context.Context) (nkeys.KeyPair, error), push reissuePush) error {
 				deps.Scoped = scoped
+				deps.RecordAfterRevoke = true // the push can refuse before it changes anything
 				deps.Revoke = func(ctx context.Context, u string) error {
 					if epBeforeRevokeCheck != nil {
 						epBeforeRevokeCheck()
