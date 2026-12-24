@@ -21,6 +21,7 @@ import (
 	"github.com/bogworks/mash/internal/ctlkeys"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/store"
+	"github.com/bogworks/mash/internal/storedmsg"
 )
 
 // NotRevoked is the line printed when a command stopped before it revoked anything.
@@ -192,7 +193,7 @@ func OpenAdminWith(prog string, cfg config.Config, env func(string) string, extr
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("%s: %w", pfx, err)
 	}
-	nc, err := natsauth.Connect(cfg.URL, append(append(append(natsauth.TLSOptions(cfg.TLSCA, cfg.TLSCert, cfg.TLSKey), tlsReq...), natsauth.UserCredentials(cfg.AdminCreds), nats.Name(prog)), extra...)...)
+	nc, err := natsauth.Connect(cfg.URL, append(append(append(natsauth.TLSOptions(cfg.TLSCA, cfg.TLSCert, cfg.TLSKey), tlsReq...), natsauth.UserCredentials(cfg.AdminCreds), nats.Name(prog), storedmsg.PrivateInboxes("_INBOX")), extra...)...)
 	if err != nil {
 		if se := natsauth.SilentServer(err, config.ShownURL(cfg.URL)); se != nil {
 			return nil, nil, nil, se
