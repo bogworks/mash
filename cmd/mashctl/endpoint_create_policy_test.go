@@ -677,18 +677,18 @@ func TestCreateWriteErrorNamesTheKeyStore(t *testing.T) {
 	}
 }
 
-// With no directory record there is nothing to delete: the repair without a backup is an apply, then the create.
+// With no directory record the only repair named is the restore.
 func TestCreateWriteErrorLostKeyWithNoRecord(t *testing.T) {
 	addr, err := sap.ParseAddress(testenvOwnerAddr("dev", "bob"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	var b *epBare
-	way := lostKeyWay{delete: "mashctl endpoint delete x", apply: "mashctl policy apply FILE --config-dir d"}
+	way := lostKeyWay{delete: "mashctl endpoint delete x", apply: "mashctl policy apply FILE"}
 	if !errors.As(createWriteError(addr, &engine.CreateKeyError{Missing: true}, "mashctl endpoint create again", way), &b) {
 		t.Fatal("not an epBare")
 	}
-	if strings.Contains(b.hint, "endpoint delete") || !strings.HasSuffix(b.hint, "\n  "+way.apply+"\n  mashctl endpoint create again") {
+	if strings.Contains(b.hint, "endpoint delete") || strings.Contains(b.hint, "policy apply") || !strings.HasSuffix(b.hint, "\n  mashctl endpoint create again") {
 		t.Errorf("hint %q", b.hint)
 	}
 }

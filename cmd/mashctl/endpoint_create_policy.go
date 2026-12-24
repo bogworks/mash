@@ -195,8 +195,9 @@ func createWriteError(addr sap.Address, err error, again string, way lostKeyWay)
 		return &epBare{lines: lines, hint: "undo that change with the tool that made it, check with\n  mashctl policy show, then run again:\n  " + again}
 	case errors.As(err, &ke):
 		// Restoring the file keeps the address: that of a deleted endpoint cannot be used again.
-		// Without the directory record there is nothing to delete, and an apply drops the endpoint from the policy.
-		repair := "\n  With no backup, apply the policy file, then run again:\n  " + way.apply + "\n  " + again
+		// Without the directory record nothing repairs a lost key but the restore: delete answers "no endpoint", and
+		// an apply cannot probe an endpoint of the record in force without its key.
+		repair := ""
 		if way.recorded {
 			repair = "\n  With no backup, delete it (its name cannot be used again), then apply:\n  " + way.delete +
 				"\n  " + way.apply

@@ -125,15 +125,16 @@ func (f *epFail) err(addr sap.Address) *cliframe.Error {
 	return e
 }
 
-// epTarget is what create and reissue work out from the command line and the configuration before anything is read
-// from the server or written.
 // lostKeyWay is what a create under a policy needs to word the repair of a lost scoped key: whether the directory has
 // the endpoint's record (delete answers "no endpoint" without it), and the commands, with the flags of this run.
+// recorded is false when the directory could not be read, too: then only the restore is named.
 type lostKeyWay struct {
 	recorded      bool
 	delete, apply string
 }
 
+// epTarget is what create and reissue work out from the command line and the configuration before anything is read
+// from the server or written.
 type epTarget struct {
 	reissue string // the reissue command a refusal of a key names
 	addr    sap.Address
