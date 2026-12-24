@@ -273,8 +273,9 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 		return retireResult{}, fail("%v", err)
 	}
 	unchanged := false // the run stopped before it cancelled the known keys
-	// notAll ends a run that has cancelled every known key when there may be others, and a dry run that would.
-	notAll := func() *cliframe.Error {
+	// notAll ends a run that has cancelled every known key when there may be others, and a dry run that would. With stuck
+	// the entry that the removal began is still there: it blocks the name, and the next run goes on from it.
+	notAll := func(stuck bool) *cliframe.Error {
 		if more.retired {
 			return cliframe.Failf("%s %s deleted and its known %s cancelled, but %s, so it may have other keys, which no command can cancel now", name,
 				map[bool]string{false: "is", true: "would be"}[opts.dryRun], plural(len(current), "key", "keys"), plainMsg(more.why)).WithWrapAt(68).WithHint(more.hint)
@@ -283,10 +284,20 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 		if hint == "" {
 			hint = opts.again
 		}
+		const left = ". The entry in the retired names that this removal wrote could not be taken away"
+		if stuck && hint != hintLonger {
+			hint = opts.again
+		}
+		if unchanged && stuck {
+			return cliframe.Failf("%s was not deleted: %s, so it may have other keys; no key was cancelled%s", name, plainMsg(more.why), left).WithWrapAt(68).WithHint(hint)
+		}
 		if unchanged {
 			return cliframe.Failf("%s was not deleted: %s, so it may have other keys; nothing was changed", name, plainMsg(more.why)).WithWrapAt(68).WithHint(hint)
 		}
 		format := "%s was not deleted: %s, so it may have other keys; the known %s cancelled and nothing else was changed: %s"
+		if stuck {
+			format = "%s was not deleted: %s, so it may have other keys; the known %s cancelled: %s" + left
+		}
 		keysAre := plural(len(current), "key is", "keys are")
 		if opts.dryRun {
 			format = "%s would not be deleted: %s, so it may have other keys; only the known %s be cancelled: %s"
@@ -295,7 +306,7 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 		return cliframe.Failf(format, name, plainMsg(more.why), keysAre, strings.Join(current, ", ")).WithWrapAt(68).WithHint(hint)
 	}
 	if opts.dryRun && more != nil {
-		return retireResult{}, notAll()
+		return retireResult{}, notAll(false)
 	}
 	if opts.dryRun {
 		res.planned = true
@@ -518,7 +529,8 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 			return retireResult{}, stop
 		}
 		if errors.Is(err, errMoreKeys) {
-			return retireResult{}, notAll()
+			printWarnings(revokeOut.String(), stderr)
+			return retireResult{}, notAll(!admin.IsRefusal(err))
 		}
 		if err != nil {
 			if admin.IsRefusal(err) {
@@ -583,7 +595,10 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 		return retireResult{}, notFound
 	}
 	if more != nil {
-		return retireResult{}, notAll()
+		if res.renamedTo != "" {
+			fmt.Fprint(stderr, keptMarkerLine(res.renamedTo))
+		}
+		return retireResult{}, notAll(false)
 	}
 	return res, nil
 }
