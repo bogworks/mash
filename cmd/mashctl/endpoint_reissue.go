@@ -891,6 +891,9 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 				}
 				if !rotating && len(lost) > 0 {
 					err := cancelLost(func(ctx context.Context, users, again []string) error {
+						if epBeforeRevokeCheck != nil {
+							epBeforeRevokeCheck()
+						}
 						return write(ctx, users, again, func(context.Context) error { return nil })
 					})
 					if err != nil {
@@ -913,9 +916,11 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 	if err != nil {
 		var fi *epFutureIssuedError
 		if errors.As(err, &fi) {
-			if makeKey {
+			switch {
+			case makeKey && rotating:
 				os.Remove(pending) // a refusal changed nothing: the staged key is not needed
-			} else if !resume {
+			case makeKey: // the staged key is the endpoint's key already, and this may be the only copy of its seed
+			case !resume:
 				os.Remove(marker)
 			}
 			return "", 0, nil, &epFail{refused: true, code: "future_issued", detail: fi.err.Error()}
@@ -930,7 +935,11 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 			if policyReissueNothingPushed(writeErr) {
 				undoStaged()
 			}
-			return "", 0, nil, &epFail{bare: policyReissueError(addr, writeErr, operatorKeyFile(r.cfg, r.env), r.again)}
+			earlier := 0
+			if !rotating { // the write was for the earlier keys alone
+				earlier = len(lost)
+			}
+			return "", 0, nil, &epFail{bare: policyReissueError(addr, writeErr, earlier, operatorKeyFile(r.cfg, r.env), r.again)}
 		}
 		if ref, ok := epRefusalOf(err); ok {
 			if ref.Code == enroll.CodeClockBehind {

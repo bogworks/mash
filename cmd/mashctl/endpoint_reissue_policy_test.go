@@ -917,3 +917,66 @@ func TestReissueUnderPolicyRejectedKeepsTheStagedKey(t *testing.T) {
 		t.Errorf("the directory has %s, the staged key was %s", rec.User, staged)
 	}
 }
+
+// A staged key that the directory names already is the endpoint's live key, and the pending file may be the only copy of
+// its seed: a refusal of the write for an earlier key leaves it.
+func TestReissueUnderPolicyWithoutRotationRefusedKeepsTheStagedKey(t *testing.T) {
+	rawErr(t)
+	s := newShowEnv(t, true)
+	s.state(3, 0, policyapply.StateApplied)
+	dir, firstPub := createUnderPolicy(t, s, "keep")
+	fake, _ := fakeReissue(t, s, true)
+	a := ad("keep")
+	join := filepath.Join(dir, "keep2.join")
+	args := []string{"endpoint", "reissue", a.String(), "--out", join}
+	// The first run is stopped after the directory moved to the new key, and its join file is lost.
+	epVerifyFail = func() error { return errors.New("stopped") }
+	t.Cleanup(func() { epVerifyFail = nil })
+	if out, _, code := s.run(args...); code != 1 {
+		t.Fatalf("the stopped run: exit %d, stdout %q", code, out)
+	}
+	epVerifyFail = nil
+	if err := os.Rename(join, join+".done"); err != nil {
+		t.Fatal(err)
+	}
+	staged := epStagedPub(join + ".pending")
+	if rec, _ := s.record(a); staged == "" || rec.User != staged {
+		t.Fatalf("the directory has %q, the staged key is %q", rec.User, staged)
+	}
+	lost := lostOnly(firstPub)
+	fakeRevocations(t, func(p string) (apply.KeyRevocationTimes, error) {
+		if p == staged {
+			return apply.KeyRevocationTimes{}, nil
+		}
+		return lost(p)
+	})
+	for name, tc := range map[string]struct {
+		err  error
+		want string
+	}{
+		"rejected": {&policyapply.PartialWriteError{KeptPrevious: true, NotTook: map[string]string{"n1": "applies another record"}},
+			"earlier key not cancelled; the endpoint keeps its key"},
+		"partial": {&policyapply.PartialWriteError{Took: []string{"n1"}, NotTook: map[string]string{"n2": "no answer"}},
+			"earlier key revoked on 1 of 2 servers; it still works on the others"},
+		"ledger": {&engine.LedgerUpdateError{Err: errors.New("no answer")}, "the earlier key is revoked on every server"},
+	} {
+		fake.writeErr = tc.err
+		if _, se, code := s.run(args...); code != 1 || !strings.Contains(strings.Join(strings.Fields(se), " "), tc.want) {
+			t.Errorf("%s: exit %d, stderr %q, want %q", name, code, se, tc.want)
+		}
+		if epStagedPub(join+".pending") != staged {
+			t.Fatalf("%s: the staged key is gone", name)
+		}
+	}
+	// Dated in the future only at the check under the engine's lock.
+	fake.writes, fake.writeErr = nil, nil
+	epBeforeRevokeCheck = func() { s.recordIssuedAt(firstPub, time.Now().Add(time.Hour)) }
+	t.Cleanup(func() { epBeforeRevokeCheck = nil })
+	out, se, code := s.run(args...)
+	if code != 1 || out != "" || !strings.Contains(se, "issued") || len(fake.writes) != 0 {
+		t.Fatalf("exit %d, stdout %q, stderr %q, writes %v", code, out, se, fake.writes)
+	}
+	if epStagedPub(join+".pending") != staged {
+		t.Error("the refusal removed the only copy of the live key's seed")
+	}
+}
