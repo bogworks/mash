@@ -20,3 +20,11 @@ func TestDuplicateJSONNamePanics(t *testing.T) {
 	}()
 	paramFields(typ)
 }
+
+// An empty argument is not the short name of a flag that has none, so the word after it is not taken as a value.
+func TestJSONAsOptionAfterEmptyArgument(t *testing.T) {
+	fields := []field{{flag: "--role", typ: reflect.TypeOf("")}}
+	if !jsonAsOption(fields, []string{"", "--json=true"}) {
+		t.Error(`jsonAsOption("", "--json=true") = false, want true`)
+	}
+}

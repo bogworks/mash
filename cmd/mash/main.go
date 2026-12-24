@@ -308,8 +308,9 @@ func runLookup(ctx context.Context, args []string, env func(string) string, look
 		// With --json every error is {"error","hint"} on stdout and nothing on stderr (rules.json).
 		return cliframe.Report(stdout, stderr, cliframe.Usagef("mash %s has no --json form", args[0]).WithHint("mash "+args[0]+" --help"), true)
 	}
-	if args[0] == "hook" && cliframe.JSONRequested(args) { // --json=VALUE: refused as --json is, and the hook does not run
-		return cliframe.Report(stdout, stderr, cliframe.Usagef("--json takes no value").WithHint("mash hook --help"), true)
+	if args[0] == "hook" && cliframe.JSONRequested(args) { // --json=VALUE: the hook does not run; it never blocks a session, so exit 0
+		fmt.Fprintln(stderr, "mash hook: --json takes no value")
+		return 0
 	}
 	if args[0] == "serve" && stdinIsTerminal(stdin) { // run by hand: nothing is attempted, no config, no connection
 		return cliframe.Report(stdout, stderr, cliframe.Usagef("mash serve is started by an agent host, not by hand").WithHint("mash serve --help"), jsonOut)

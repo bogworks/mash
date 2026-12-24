@@ -108,7 +108,7 @@ func jsonAsOption(fields []field, args []string) bool {
 			return true
 		}
 		for _, f := range fields {
-			if f.flag != "" && (f.flag == a || f.short == a) && f.typ.Kind() != reflect.Bool {
+			if f.flag != "" && (f.flag == a || f.short != "" && f.short == a) && f.typ.Kind() != reflect.Bool {
 				i++ // its value
 				break
 			}

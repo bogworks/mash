@@ -92,8 +92,10 @@ func TestMashJSONWithValueIsRefusedInJSON(t *testing.T) {
 	check([]string{"key", "--json=true"}, unknown, "mash key --help")
 	check([]string{"key", "--json=true", "create"}, unknown, "mash key --help")
 	check([]string{"serve", "--json=true"}, unknown, "mash serve --help")
-	// hook does not run
-	check([]string{"hook", "--json=true"}, unknown, "mash hook --help")
+	// hook does not run, and exits 0 so that it never blocks a session
+	if r := usageRun(t, []string{"hook", "--json=true"}); r.code != 0 || r.out != "" || r.errs != "mash hook: "+unknown+"\n" {
+		t.Errorf("hook: exit %d, stdout %q, stderr %q", r.code, r.out, r.errs)
+	}
 	for _, v := range []string{"send", "inbox", "read", "who", "status", "doctor", "version", "join", "key create"} {
 		words, hint := strings.Fields(v), "mash "+v+" --help"
 		check(append([]string{"--json=true"}, words...), unknown, hint)
