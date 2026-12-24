@@ -35,17 +35,20 @@ Chosen: back the file up and say so once, as a note (decision 330, group 3). The
 its error instead. This is row R21 only: the other rows of ADR 0213 stay warnings, and private keys are still never
 overwritten.
 
-One run at a time writes an output path: `create` and `reissue` hold a lock on `PATH.lock`, so that a file is backed up,
-written and cleaned up by one run.
+Where `PATH.pending` exists (the staged seed or rotation marker of a run that did not finish), an existing file at `PATH`
+is not backed up: it is refused as it was before this decision, unless it is the file that run wrote. So the backup opens
+no new way to a staged key or a marker.
 
 ### Consequences
 
 * Good, because a rerun or a new `--out` to a used path goes ahead and the old file is still there.
-* Bad, because backups and `.lock` files stay beside the output until the person removes them.
+* Bad, because backups stay beside the output until the person removes them.
+* Bad, because a run that was stopped after it staged its key and before it moved the old file aside is not finished by
+  the same command: the person moves the old file first.
 
 ### Confirmation
 
-Tests in `cmd/mashctl` cover the note, the backup and the lock.
+Tests in `cmd/mashctl` cover the note, the backup and the refusal beside `PATH.pending`.
 
 ## Pros and Cons of the Options
 

@@ -180,7 +180,7 @@ func TestEndpointPublishStagedSyncsBeforeRemovingPending(t *testing.T) {
 	if err := os.WriteFile(creds, []byte("old"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(pending, useed, 0o600); err != nil {
+	if err := os.WriteFile(pending, []byte("seed"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	var pendingAtSync bool
@@ -200,7 +200,7 @@ func TestEndpointPublishStagedSyncsBeforeRemovingPending(t *testing.T) {
 		t.Error("pending file left")
 	}
 	// a sync error is an error and keeps the pending file
-	if err := os.WriteFile(pending, useed, 0o600); err != nil {
+	if err := os.WriteFile(pending, []byte("seed"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	epSyncDir = func(string) error { return os.ErrInvalid }

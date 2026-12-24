@@ -194,7 +194,7 @@ var refusalCases = []refCase{
 		if code := killAt(r.h, &epAfterStage, "endpoint", "create", "o.g.a"); code != -1 {
 			t.Fatalf("not stopped: %d", code)
 		}
-		if err := os.WriteFile(r.h.creds(ad("a")), []byte(aSeed), 0o600); err != nil {
+		if err := os.WriteFile(r.h.creds(ad("a")), []byte("another key\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}, "the file already exists", 1},
@@ -431,6 +431,15 @@ func credLine(path string) string {
 		return "Credentials:\n  " + path
 	}
 	return "Credentials: " + path
+}
+
+// existsErr is the error of a file that is there already, as a test reads it (the folds joined): the short headline
+// and then the path when the one line passes 80 columns.
+func existsErr(path string) string {
+	if wide(path + " already exists") {
+		return "error: the file already exists " + path + "\n"
+	}
+	return "error: " + path + " already exists\n"
 }
 
 // joinLine is the Join file line of a create or reissue, with its newline: one line, or the path on its own line when

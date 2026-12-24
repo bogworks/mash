@@ -717,7 +717,7 @@ func init() {
 		w.do("endpoint", "create", "acme.demo.bob")
 		return confOutRun{ran: w.run("endpoint", "create", "acme.demo.bob")}
 	})
-	// a file, and a staged seed, beside the join file path the specification names
+	// a file at the join file path the specification names
 	beside := func(t *testing.T, name, content string) {
 		t.Helper()
 		if err := os.WriteFile(name, []byte(content), 0o600); err != nil {
@@ -744,44 +744,6 @@ func init() {
 	})
 	reg("endpoint reissue A file was at the output path: it is backed up", func(t *testing.T) confOutRun {
 		return backedUp(t, "reissue", "Reissued credentials for acme.demo.bob\n")
-	})
-	reg("endpoint create The address exists and a staged key file is beside the output", func(t *testing.T) confOutRun {
-		inTmp(t)
-		w := newConfWorld(t, true)
-		w.do("endpoint", "create", "acme.demo.bob")
-		beside(t, "acme.demo.bob.join.pending", aSeed)
-		return confOutRun{ran: w.run("endpoint", "create", "acme.demo.bob", "--out", "acme.demo.bob.join")}
-	})
-	reg("endpoint reissue --public-key, and the .pending file is not a rotation marker", func(t *testing.T) confOutRun {
-		inTmp(t)
-		keepFolds(t) // the path stands on a line of its own
-		w := newConfWorld(t, true)
-		w.do("endpoint", "create", "acme.demo.bob")
-		_, pub, _ := epKey(t, t.TempDir(), "bob")
-		beside(t, "acme.demo.bob.join.pending", aSeed)
-		return confOutRun{ran: w.run("endpoint", "reissue", "acme.demo.bob", "--public-key", pub, "--out", "acme.demo.bob.join")}
-	})
-	outLocked := func(t *testing.T, verb string) confOutRun {
-		t.Helper()
-		inTmp(t)
-		shortLockWait(t, 20*time.Millisecond)
-		w := newConfWorld(t, true)
-		if verb == "reissue" {
-			w.do("endpoint", "create", "acme.demo.bob")
-		}
-		holdLock(t, "acme.demo.bob.join.lock")
-		host, err := os.Hostname()
-		if err != nil {
-			t.Fatal(err)
-		}
-		return confOutRun{ran: w.run("endpoint", verb, "acme.demo.bob", "--out", "acme.demo.bob.join"),
-			subs: []string{"pid 4242 on host1", fmt.Sprintf("pid %d on %s", os.Getpid(), host)}}
-	}
-	reg("endpoint create --out, and another run is writing the same path", func(t *testing.T) confOutRun {
-		return outLocked(t, "create")
-	})
-	reg("endpoint reissue --out, and another run is writing the same path", func(t *testing.T) confOutRun {
-		return outLocked(t, "reissue")
 	})
 	reg("endpoint create The address was deleted before", func(t *testing.T) confOutRun {
 		w := newConfWorld(t, true)

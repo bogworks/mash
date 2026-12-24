@@ -95,11 +95,6 @@ func killAt(h *fleetEnv, hook *func(), args ...string) (code int) {
 	return code
 }
 
-// keptErr is the text of a refusal that names the staged key file it kept (a temporary path: it has its own line).
-func keptErr(msg, pending string) string {
-	return "error: " + msg + "\nthe staged key file was kept:\n  " + pending + "\n"
-}
-
 // issuedFor is how many issue records name a.
 func issuedFor(h *fleetEnv, a sap.Address) int {
 	n := 0
@@ -233,26 +228,18 @@ func TestEndpointCreateCredsExist(t *testing.T) {
 		t.Fatalf("same key: %d %q %q", code, so, se)
 	}
 	noPending(t, h)
-	if baks := bakFiles(t, h.creds(a)); len(baks) != 0 || strings.Contains(se, "backed up") {
-		t.Errorf("the creds file already held the staged key, yet a backup was made: %v %q", baks, se)
-	}
-	// a pending file for another key: the address is taken by the creds file's key, so the directory refuses it (the
-	// refusal is the directory's, not the creds file's): the creds file is untouched and no backup is made
+	// a pending file for another key: refused, nothing changed
 	_, _, other := epKey(t, t.TempDir(), "o")
 	if err := os.WriteFile(pending, other, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	oldCreds, _ := os.ReadFile(h.creds(a))
+	before := epSnapshot(t, h, h.dir)
 	so, se, code = h.run(args...)
-	if code != 1 || so != "" || se != keptErr(a.String()+" already exists", pending) {
+	if code != 1 || so != "" || se != existsErr(h.creds(a)) {
 		t.Fatalf("other key: %d %q %q", code, so, se)
 	}
-	if b, _ := os.ReadFile(h.creds(a)); string(b) != string(oldCreds) || len(bakFiles(t, h.creds(a))) != 0 {
-		t.Error("a refusal changed the creds file")
-	}
-	// the creds file did not hold the staged key, which may be the only copy of a live seed: it is kept
-	if b, err := os.ReadFile(pending); err != nil || string(b) != string(other) {
-		t.Errorf("the staged key was removed or changed: %v", err)
+	if epSnapshot(t, h, h.dir) != before {
+		t.Error("a refusal changed state")
 	}
 }
 

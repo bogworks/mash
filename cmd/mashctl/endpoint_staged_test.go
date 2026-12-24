@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"errors"
 	"os"
 	"strings"
@@ -72,11 +71,11 @@ func TestEndpointCreateMakeKeyShortcutNeedsMatchingRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	so, se, code = h.run(args(b)...)
-	if code != 1 || so != "" || se != keptErr(b.String()+" already exists", h.creds(b)+".pending") {
+	if code != 1 || so != "" || se != "error: "+b.String()+" already exists\n" {
 		t.Fatalf("reissued record: %d %q %q", code, so, se)
 	}
-	if gone(t, h.creds(b)+".pending") {
-		t.Error("the staged key of an unfinished run was removed")
+	if !gone(t, h.creds(b)+".pending") {
+		t.Error("pending file left after the address was found taken")
 	}
 
 	// deleted since: the address is burned
@@ -96,11 +95,11 @@ func TestEndpointCreateMakeKeyShortcutNeedsMatchingRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	so, se, code = h.run(args(c)...)
-	if code != 1 || so != "" || se != keptErr(c.String()+" was deleted and its address cannot be used again", h.creds(c)+".pending") {
+	if code != 1 || so != "" || se != "error: "+c.String()+" was deleted and its address cannot be used again\n" {
 		t.Fatalf("burned: %d %q %q", code, so, se)
 	}
-	if gone(t, h.creds(c)+".pending") {
-		t.Error("the staged key of an unfinished run was removed")
+	if !gone(t, h.creds(c)+".pending") {
+		t.Error("pending file left after the address was found deleted")
 	}
 }
 
@@ -157,9 +156,8 @@ func TestEndpointReissueStagedKeyRevoked(t *testing.T) {
 	}
 }
 
-// A staged key left by an earlier run stays when the address is refused, and the refusal names the file: it may be the
-// only copy of another endpoint's seed.
-func TestEndpointCreateRefusalKeepsEarlierPending(t *testing.T) {
+// A staged key that enroll refuses for the address can never be used for it: the pending file is removed.
+func TestEndpointCreateRefusalRemovesPending(t *testing.T) {
 	h := newFleetEnv(t)
 	fakeRevoke(t, nil)
 	args := func(a sap.Address) []string {
@@ -176,7 +174,7 @@ func TestEndpointCreateRefusalKeepsEarlierPending(t *testing.T) {
 		t.Fatal(err)
 	}
 	so, se, code := h.run(args(taken)...)
-	if code != 1 || se != keptErr(taken.String()+" already exists", h.creds(taken)+".pending") || gone(t, h.creds(taken)+".pending") {
+	if code != 1 || se != "error: "+taken.String()+" already exists\n" || !gone(t, h.creds(taken)+".pending") {
 		t.Fatalf("taken: %d %q %q", code, so, se)
 	}
 
@@ -189,7 +187,7 @@ func TestEndpointCreateRefusalKeepsEarlierPending(t *testing.T) {
 		t.Fatal(err)
 	}
 	so, se, code = h.run(args(burned)...)
-	if code != 1 || se != keptErr(burned.String()+" was deleted and its address cannot be used again", h.creds(burned)+".pending") || gone(t, h.creds(burned)+".pending") {
+	if code != 1 || se != "error: "+burned.String()+" was deleted and its address cannot be used again\n" || !gone(t, h.creds(burned)+".pending") {
 		t.Fatalf("burned: %d %q %q", code, so, se)
 	}
 }
@@ -268,14 +266,10 @@ func TestEndpointShortcutNeedsASeedInTheCreds(t *testing.T) {
 		t.Fatal(err)
 	}
 	so, se, code := h.run("endpoint", "create", a.String())
-	baks := bakFiles(t, h.creds(a))
-	if code != 0 || len(baks) != 1 || se != "backed up "+h.creds(a)+" to "+baks[0]+"\n" {
-		t.Fatalf("%d %q %q %v", code, so, se, baks)
+	if code != 1 || so != "" || se != existsErr(h.creds(a)) {
+		t.Fatalf("%d %q %q", code, so, se)
 	}
-	if b, _ := os.ReadFile(baks[0]); string(b) != tok+"\n" {
-		t.Errorf("the backup holds %q", b)
-	}
-	if got := credsSeed(t, h.creds(a)); !bytes.Equal(got, seed) {
-		t.Error("the new creds do not hold the staged seed")
+	if _, err := os.Stat(pending); err != nil {
+		t.Errorf("the staged seed was removed: %v", err)
 	}
 }
