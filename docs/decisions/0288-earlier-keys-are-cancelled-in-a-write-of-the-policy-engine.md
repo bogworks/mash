@@ -46,6 +46,9 @@ Chosen option: a write of the engine.
   the operator key then. While a generation is pending it is refused and changes nothing.
 * The engine refuses to write from a record that lost a revocation mash made. A revocation that this write makes again
   is excepted, unless the record in force dates it later than this write does.
+* A delete that cancels earlier keys goes on when an entry of the issue record is damaged
+  ([ADR 0269](0269-a-finished-delete-run-again-may-cancel-the-endpoints-keys-again.md)), but still refuses when the servers lost a
+  revocation of that entry's key. A reissue and the delete's own write stop on a damaged entry.
 
 Without a policy both commands cancel these keys as before.
 
@@ -53,7 +56,8 @@ Without a policy both commands cancel these keys as before.
 
 `TestReissueUnderPolicyCancelsALostEarlierKeyInTheSameWrite`,
 `TestReissueUnderPolicyWithoutRotationCancelsALostEarlierKey`, `TestDeleteAgainUnderPolicyCancelsThroughTheEngine`,
-`TestDeleteAgainWithAPendingGenerationWritesNothing`, `TestReissueWriteAcceptsTheLossItRepairs` and `TestCancelKeys`.
+`TestDeleteAgainWithAPendingGenerationWritesNothing`, `TestReissueWriteAcceptsTheLossItRepairs`,
+`TestCancelKeys` and `TestCancelKeysWithADamagedIssueRecord`.
 
 ### Consequences
 

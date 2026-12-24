@@ -74,7 +74,7 @@ func (f *fakeDeleteEngine) CancelKeys(_ context.Context, addr string, gen uint64
 	if f.cancelErr != nil {
 		return engine.ReissueWritten{}, f.cancelErr
 	}
-	return engine.ReissueWritten{Proved: 2, Servers: 2}, nil
+	return engine.ReissueWritten{Proved: 2, Servers: 2, ByApplied: []string{"nats-1"}, ByStored: []string{"nats-3"}}, nil
 }
 
 func (f *fakeDeleteEngine) Close() { f.closed++ }
@@ -437,9 +437,12 @@ func TestDeleteAgainUnderPolicyCancelsThroughTheEngine(t *testing.T) {
 	s.state(1, 0, policyapply.StateApplied)
 	fake, calls := fakeDelete(t, s, true)
 	fakeRevocations(t, onOneServerOnly) // fakeDelete's revoke sets another
-	so, se, code := s.run("endpoint", "delete", "o.g.a")
+	so, se, code := s.run("endpoint", "delete", "o.g.a", "--detail")
 	if code != 0 || !strings.HasPrefix(so, "Cancelled the key of o.g.a again") {
 		t.Fatalf("exit %d, stdout %q, stderr %q", code, so, se)
+	}
+	if flat := strings.Join(strings.Fields(so), " "); !strings.Contains(flat, "proved by applied record: nats-1") || !strings.Contains(flat, "proved by stored record: nats-3") {
+		t.Errorf("--detail does not name the servers: %q", so)
 	}
 	if len(fake.cancels) != 1 || len(fake.cancels[0]) != 1 || !slices.Equal(fake.cancelGens, []uint64{1}) || len(fake.calls) != 0 || len(*calls) != 0 {
 		t.Errorf("cancels %v in %v, deletes %v, ordinary revocations %v", fake.cancels, fake.cancelGens, fake.calls, *calls)
@@ -487,7 +490,7 @@ func TestDeleteAgainCancelErrors(t *testing.T) {
 		{"rejected", &policyapply.PartialWriteError{KeptPrevious: true, NotTook: map[string]string{"n1": "applies another record"}},
 			"the key of o.g.a was not cancelled; nothing was changed"},
 		{"ledger", &engine.LedgerUpdateError{Err: errors.New("x")},
-			"the key of o.g.a was cancelled on every server but the policy record was not updated"},
+			"the key of o.g.a was cancelled on every server but the policy record was not updated; the next change under the policy updates it"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s := deletedWithALostKey(t)
@@ -497,7 +500,8 @@ func TestDeleteAgainCancelErrors(t *testing.T) {
 			fake.cancelErr = c.err
 			so, se, code := s.run("endpoint", "delete", "o.g.a")
 			flat := strings.Join(strings.Fields(se), " ")
-			if code != 1 || so != "" || !strings.Contains(flat, c.want) || strings.Contains(flat, "not deleted") || !strings.Contains(flat, "mashctl endpoint delete o.g.a --yes") {
+			if code != 1 || so != "" || !strings.Contains(flat, c.want) || strings.Contains(flat, "not deleted") ||
+				strings.Contains(flat, "mashctl endpoint delete o.g.a --yes") == (c.name == "ledger") { // with every server done a rerun finds nothing
 				t.Fatalf("exit %d, stdout %q, stderr %q", code, so, se)
 			}
 			for _, l := range strings.Split(se, "\n") {

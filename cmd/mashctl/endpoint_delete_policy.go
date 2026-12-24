@@ -82,8 +82,9 @@ func policyDeleteRun(ctx context.Context, eng deleteEngine, addr sap.Address, ge
 }
 
 // policyCancelError words a failed write of a delete that cancels n keys of addr again: what names them. Nothing was
-// deleted by it. A stop that changed nothing is worded as that of the delete's own write.
-func policyCancelError(addr sap.Address, err error, what string, n int, keyFile, again string) error {
+// deleted by it. A stop that changed nothing is worded as that of the delete's own write. only says that the cancellation
+// was all this run had to do: once every server has it, the same command finds nothing more, and none is named.
+func policyCancelError(addr sap.Address, err error, what string, n int, only bool, keyFile, again string) error {
 	what += " of " + addr.String()
 	var (
 		pe *policyapply.PartialWriteError
@@ -96,6 +97,10 @@ func policyCancelError(addr sap.Address, err error, what string, n int, keyFile,
 	case errors.As(err, &pe):
 		return cliframe.Failf("%s %s not cancelled yet: %d of %d servers did not confirm %s", what, plural(n, "is", "are"),
 			len(pe.NotTook), len(pe.Took)+len(pe.NotTook), plural(n, "it", "them")).WithWrapAt(68).WithHint(again + " --yes")
+	case errors.As(err, &le) && only:
+		// The servers hold one revocation more than the record in force, which every policy command accepts (ADR 0234).
+		return cliframe.Failf("%s %s cancelled on every server but the policy record was not updated; the next change under the policy updates it",
+			what, plural(n, "was", "were")).WithWrapAt(68)
 	case errors.As(err, &le):
 		return cliframe.Failf("%s %s cancelled on every server but the policy record was not updated", what, plural(n, "was", "were")).WithWrapAt(68).WithHint(again + " --yes")
 	}

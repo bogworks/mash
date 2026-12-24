@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nkeys"
 
+	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/listset"
 	"github.com/bogworks/mash/internal/policyapply"
 	"github.com/bogworks/mash/internal/store"
@@ -171,7 +173,7 @@ func TestReissueEndpointWritesAndReplacesUnderTheLock(t *testing.T) {
 	if calls != 1 || wrote != 1 || w.cl.pushes != 1 || w.rev.calls != 1 || w.rev.users[0] != "UUSER" || w.rev.senders[0] != "acme.dev.c" {
 		t.Errorf("calls %d, writes %d, pushes %d, revokes %d %v", calls, wrote, w.cl.pushes, w.rev.calls, w.rev.users)
 	}
-	if inRun != (ReissueWritten{Proved: 2, Servers: 2}) || res != (ReissueEndpointResult{Proved: 2, Servers: 2, Generation: int(w.rec.Generation)}) {
+	if !reflect.DeepEqual(inRun, ReissueWritten{Proved: 2, Servers: 2, ByApplied: []string{"s1", "s2"}}) || res != (ReissueEndpointResult{Proved: 2, Servers: 2, Generation: int(w.rec.Generation)}) {
 		t.Errorf("result %+v (in run %+v)", res, inRun)
 	}
 	if w.ledger.locked {
@@ -579,7 +581,7 @@ func TestCancelKeys(t *testing.T) {
 		}
 		defer unlock()
 		got, err := cancelKeys(ctx, w.rd, "acme.dev.gone", w.rec.Generation, []string{"U1", "U2"}, at)
-		if err != nil || got.Proved != 2 || got.Servers != 2 || got.Done {
+		if err != nil || got.Proved != 2 || got.Servers != 2 || got.Done || !slices.Equal(got.ByApplied, []string{"s1", "s2"}) {
 			t.Fatalf("%+v, %v", got, err)
 		}
 		if !slices.Equal(w.rev.users, []string{"U1", "U2"}) || !slices.Equal(w.rev.keysOnly, []bool{true}) || w.cl.pushes != 1 || w.ledger.replaced != 1 {
@@ -589,4 +591,133 @@ func TestCancelKeys(t *testing.T) {
 			t.Errorf("the record in force is not the one written: %v", err)
 		}
 	})
+}
+
+// A damaged entry of the issue record does not stop the cancellation of another key (ADR 0269), but a committed
+// revocation of the damaged entry's key that the servers lost still does. A reissue stops on any damaged entry.
+func TestCancelKeysWithADamagedIssueRecord(t *testing.T) {
+	ctx := context.Background()
+	key := func() string { u, _ := nkeys.CreateUser(); p, _ := u.PublicKey(); return p }
+	lost, bad := key(), key()
+	for _, tc := range []struct {
+		name    string
+		badLost bool // the servers lost the revocation of the damaged entry's key too
+		reissue bool
+		want    bool
+	}{
+		{name: "another key's entry", want: true},
+		{name: "its revocation is lost", badLost: true},
+		{name: "a reissue", reissue: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newReissueWorld(t, threeEndpoints, "s1", "s2")
+			ac, err := jwt.DecodeAccountClaims(w.keyedToken(t, threeEndpoints...))
+			if err != nil {
+				t.Fatal(err)
+			}
+			ac.RevokeAt(bad, time.Unix(100, 0))
+			have := ""
+			if !tc.badLost {
+				if have, err = ac.Encode(w.op); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ac.RevokeAt(lost, time.Unix(100, 0))
+			committed, err := ac.Encode(w.op)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.badLost {
+				delete(ac.Revocations, bad)
+				delete(ac.Revocations, lost)
+				if have, err = ac.Encode(w.op); err != nil {
+					t.Fatal(err)
+				}
+			}
+			w.commit(committed)
+			w.rd.Ledger = w.ledger
+			w.cl = newFakeCluster(have, "s1", "s2")
+			w.rd.Cluster = w.cl
+			w.rev.from = have
+			w.issued.recs = []store.Issued{{PublicKey: lost, RevokedAt: "2026-01-01T00:00:00Z"}}
+			w.issued.damaged = []error{&admin.DamagedEntryError{Key: bad, Reason: "unreadable entry"}}
+			at := time.Unix(200, 0)
+			if tc.reissue {
+				_, err = reissueEndpoint(ctx, w.rd, "acme.dev.c", w.rec.Generation, reissueOnce(lost))
+			} else {
+				unlock, lerr := w.ledger.Lock(ctx)
+				if lerr != nil {
+					t.Fatal(lerr)
+				}
+				defer unlock()
+				_, err = cancelKeys(ctx, w.rd, "acme.dev.gone", w.rec.Generation, []string{lost}, at)
+			}
+			if tc.want {
+				if err != nil || w.cl.pushes != 1 || w.ledger.replaced != 1 {
+					t.Fatalf("err %v, pushes %d, replacements %d", err, w.cl.pushes, w.ledger.replaced)
+				}
+				return
+			}
+			var re *CreateRecordError
+			if err == nil || errors.As(err, &re) != tc.badLost || w.cl.pushes != 0 || w.ledger.replaced != 0 {
+				t.Fatalf("err %v, pushes %d, replacements %d", err, w.cl.pushes, w.ledger.replaced)
+			}
+			if tc.badLost && (len(re.Differs) != 1 || !strings.Contains(re.Differs[0], bad[:8])) {
+				t.Errorf("differs %q, want the damaged entry's key", re.Differs)
+			}
+		})
+	}
+}
+
+// A cancellation that reached every server but not the ledger leaves the servers one revocation ahead of the record in
+// force. The next change accepts that and records it (ADR 0234).
+func TestChangeAfterACancellationTheLedgerMissed(t *testing.T) {
+	ctx := context.Background()
+	w := newReissueWorld(t, threeEndpoints, "s1", "s2")
+	committed := w.keyedToken(t, threeEndpoints...)
+	w.commit(committed)
+	w.rd.Ledger = w.ledger
+	ac, err := jwt.DecodeAccountClaims(committed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, _ := nkeys.CreateUser()
+	lost, _ := u.PublicKey()
+	ac.RevokeAt(lost, time.Unix(100, 0))
+	have, err := ac.Encode(w.op)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.cl = newFakeCluster(committed, "s1", "s2")
+	w.rd.Cluster = w.cl
+	w.rev.from, w.rev.tok = committed, have
+	w.ledger.replaceErr = errors.New("no answer")
+	unlock, err := w.ledger.Lock(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var le *LedgerUpdateError
+	_, err = cancelKeys(ctx, w.rd, "acme.dev.gone", w.rec.Generation, []string{lost}, time.Unix(200, 0))
+	unlock()
+	if !errors.As(err, &le) || w.cl.pushes != 1 {
+		t.Fatalf("err %v, pushes %d", err, w.cl.pushes)
+	}
+	if ok, why := policyapply.HoldsCommitted(have, committed, nil); !ok {
+		t.Errorf("the servers' record does not count as the one in force: %s", why)
+	}
+	w.ledger.replaceErr = nil
+	cur, _ := nkeys.CreateUser()
+	old, _ := cur.PublicKey()
+	ac.RevokeAt(old, time.Unix(200, 0))
+	next, err := ac.Encode(w.op)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.rev.from, w.rev.tok = have, next
+	if _, err := reissueEndpoint(ctx, w.rd, "acme.dev.c", w.rec.Generation, reissueOnce(old)); err != nil {
+		t.Fatalf("the next change: %v", err)
+	}
+	if tok, err := w.ledger.InForceJWT(); err != nil || tok != next {
+		t.Errorf("the record in force is not the one written: %v", err)
+	}
 }

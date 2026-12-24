@@ -169,11 +169,20 @@ type fakeIssued struct {
 	recs   []store.Issued
 	err    error
 	absent bool // the bucket does not exist
+	// damaged are the entries that cannot be used.
+	damaged []error
+}
+
+func (f *fakeIssued) IssuedReadable(context.Context) ([]store.Issued, bool, []error, error) {
+	return f.recs, !f.absent, f.damaged, f.err
 }
 
 func (f *fakeIssued) Issued(context.Context) ([]store.Issued, bool, error) {
 	if f.absent {
 		return nil, false, nil
+	}
+	if len(f.damaged) > 0 {
+		return nil, true, f.damaged[0]
 	}
 	return f.recs, true, f.err
 }

@@ -12,7 +12,9 @@ import (
 func policyDeleteStop(config.Config, func(string) string) error { return nil }
 
 // policyCancelError words a failed cancellation of earlier keys; never reached without the policy tag.
-func policyCancelError(_ sap.Address, err error, _ string, _ int, _, _ string) error { return err }
+func policyCancelError(_ sap.Address, err error, _ string, _ int, _ bool, _, _ string) error {
+	return err
+}
 
 // policyDeleteError words a failed account write of a delete; never reached without the policy tag.
 func policyDeleteError(_ sap.Address, err error, _, _ string) error { return err }

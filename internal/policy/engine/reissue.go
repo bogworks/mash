@@ -10,10 +10,12 @@ import (
 
 	"github.com/nats-io/nkeys"
 
+	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/apply"
 	"github.com/bogworks/mash/internal/listset"
 	"github.com/bogworks/mash/internal/policyapply"
 	"github.com/bogworks/mash/internal/policyserve"
+	"github.com/bogworks/mash/internal/store"
 )
 
 var _ policyapply.UserRevoker = (*policyserve.Issuer)(nil)
@@ -63,8 +65,9 @@ type ReissueEndpointResult struct {
 
 // ReissueWritten is what one call of a ReissueWriteFunc did.
 type ReissueWritten struct {
-	Proved, Servers int
-	Done            bool
+	Proved, Servers     int
+	ByApplied, ByStored []string // the servers proved by the record they apply, and by the record they store
+	Done                bool
 }
 
 // ReissueWriteFunc revokes user keys of the endpoint in the account of the policy in force, in one operator-signed push
@@ -73,11 +76,36 @@ type ReissueWritten struct {
 // last step before the push, may call it again if it tries the write again, and pushes nothing when record fails.
 type ReissueWriteFunc func(ctx context.Context, users []string, at time.Time, record func(context.Context) error) (ReissueWritten, error)
 
+// issueRecord is the issue record (admin.Admin), read whole or without its damaged entries.
+type issueRecord interface {
+	policyapply.IssuedKeys
+	IssuedReadable(ctx context.Context) (recs []store.Issued, present bool, damaged []error, err error)
+}
+
+// damagedToo is an issue record whose damaged entries stop no read: the key of one still counts as mash's, so that a
+// committed revocation of it is required like any other.
+type damagedToo struct{ issueRecord }
+
+func (d damagedToo) Issued(ctx context.Context) ([]store.Issued, bool, error) {
+	recs, present, damaged, err := d.IssuedReadable(ctx)
+	if err != nil {
+		return nil, present, err
+	}
+	for _, e := range damaged {
+		var de *admin.DamagedEntryError
+		if !errors.As(e, &de) {
+			return nil, present, e
+		}
+		recs = append(recs, store.Issued{PublicKey: de.Key})
+	}
+	return recs, present, nil
+}
+
 // reissueDeps are the parts reissueEndpoint needs, so that it runs without servers in a test.
 type reissueDeps struct {
 	Ledger  policyapply.ReceivedLedger
 	Keys    createKeys
-	Issued  policyapply.IssuedKeys
+	Issued  issueRecord
 	Revoker policyapply.UserRevoker
 	Cluster policyapply.Cluster
 	Owner   string
@@ -123,6 +151,7 @@ func cancelKeys(ctx context.Context, d reissueDeps, addr string, gen uint64, use
 	if err != nil {
 		return ReissueWritten{}, err
 	}
+	d.Issued = damagedToo{d.Issued} // a damaged entry of another key does not stop the repair (ADR 0269)
 	return revokeWrite(ctx, d, in, addr, users, at, true, func(context.Context) error { return nil })
 }
 
@@ -284,7 +313,7 @@ func revokeWrite(ctx context.Context, d reissueDeps, in inForceState, sender str
 			return ReissueWritten{}, &LedgerUpdateError{Err: err}
 		}
 	}
-	out := ReissueWritten{Proved: w.Proved, Servers: d.Servers, Done: w.Done}
+	out := ReissueWritten{Proved: w.Proved, Servers: d.Servers, Done: w.Done, ByApplied: w.ByApplied, ByStored: w.ByStored}
 	if out.Servers == 0 {
 		out.Proved = out.Servers
 	}

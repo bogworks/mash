@@ -419,6 +419,16 @@ func TestE2EReissueUnderPolicy(t *testing.T) {
 			step(t, "after %s, a connect with %s's first credential is refused: %v", what, gus, err)
 		}
 		d.wantShown(ctx, t, 1, 0)
+		v := d.driver(ctx, t)
+		held, err := v.res.Lookup(ctx, v.account)
+		if err != nil {
+			t.Fatalf("read the account JWT: %v", err)
+		}
+		if inForce, err := v.ledger.InForceJWT(); err != nil || inForce != held {
+			t.Errorf("after %s the record in force is not the one the servers hold (%v)", what, err)
+		} else {
+			step(t, "after %s the record in force is the one the servers hold", what)
+		}
 	}
 	lose()
 	r, _ = d.timedReissue(ctx, gus)

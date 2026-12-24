@@ -61,7 +61,7 @@ type policyRemoval func(ctx context.Context, addr sap.Address, again string, dep
 type policyAccount struct {
 	remove policyRemoval
 	// cancel revokes earlier keys of addr in one proved write.
-	cancel func(ctx context.Context, addr sap.Address, users []string, at time.Time) error
+	cancel func(ctx context.Context, addr sap.Address, users []string, at time.Time) (revokeProof, error)
 }
 
 // policyDeleted is what the account write of a delete under a policy did.
@@ -343,7 +343,11 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 			}
 			var cancel func(context.Context, time.Time) error // nil: the ordinary revocation
 			if under != nil {
-				cancel = func(ctx context.Context, at time.Time) error { return under.cancel(ctx, addr, lost, at) }
+				cancel = func(ctx context.Context, at time.Time) error {
+					p, err := under.cancel(ctx, addr, lost, at)
+					out.SetProof(p)
+					return err
+				}
 			}
 			checkErr, revokeErr = revokeChecked(ctx, adm, cfg, env, servers, name, credsPath, lost, &out, stderr, cancel)
 			return errors.Join(checkErr, revokeErr)
@@ -356,7 +360,7 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 			if user != "" {
 				what = plural(len(lost), "an earlier key", "earlier keys")
 			}
-			return retireResult{}, policyCancelError(addr, revokeErr, what, len(lost), operatorKeyFile(cfg, env), opts.again)
+			return retireResult{}, policyCancelError(addr, revokeErr, what, len(lost), res.cancelOnly, operatorKeyFile(cfg, env), opts.again)
 		case revokeErr != nil:
 			return retireResult{}, notCancelledAgain(revokeErr)
 		case lerr != nil:
