@@ -236,7 +236,7 @@ func createEndpoint(ctx context.Context, d createDeps, sender string, gen uint64
 	all := append(slices.Clone(others), sender)
 
 	if inForce {
-		if err := committedKey(d, sender); err != nil {
+		if err := CommittedKey(d.Ledger, d.Keys, sender); err != nil {
 			return CreateEndpointResult{}, err
 		}
 	} else {
@@ -392,9 +392,12 @@ func committedRecord(ctx context.Context, ledger policyapply.ReceivedLedger, key
 	return nil
 }
 
-// committedKey is nil when the key store holds the scoped key of sender that the account record in force names.
-func committedKey(d createDeps, sender string) error {
-	kp, err := d.Keys.EndpointKey(sender, false)
+// CommittedKey is nil when the key store holds the scoped key of sender that the account record in force names, and a
+// *CreateKeyError when it holds none or another.
+func CommittedKey(ledger policyapply.ReceivedLedger, keys interface {
+	EndpointKey(sender string, create bool) (nkeys.KeyPair, error)
+}, sender string) error {
+	kp, err := keys.EndpointKey(sender, false)
 	if errors.Is(err, ctlkeys.ErrNoEndpointKey) {
 		return &CreateKeyError{Sender: sender, Missing: true}
 	}
@@ -406,7 +409,7 @@ func committedKey(d createDeps, sender string) error {
 	if err != nil {
 		return fmt.Errorf("the scoped key of %s: %w", sender, err)
 	}
-	tok, err := d.Ledger.InForceJWT()
+	tok, err := ledger.InForceJWT()
 	if err != nil {
 		return err
 	}
