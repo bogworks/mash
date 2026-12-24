@@ -13,8 +13,8 @@ import (
 )
 
 // signedEndpointAccount signs the real account JWT of c the way the issue path would: one scoped key per endpoint, plus
-// revocations revoked user keys. It returns the token and the signing key of each sender. An account over the library's
-// cap has no token: a filler of the size it would have stands for it.
+// revocations revoked user keys. It returns the token and the signing key of each sender. An account the
+// library refuses as too large has no token: a filler just over the cap, whatever its size, stands for it.
 func signedEndpointAccount(t *testing.T, c *Compiled, revocations int) (string, string, map[string]nkeys.KeyPair) {
 	t.Helper()
 	op, claims, apub, err := newAccountClaims()
@@ -41,9 +41,9 @@ func signedEndpointAccount(t *testing.T, c *Compiled, revocations int) (string, 
 		}
 		claims.Revocations.Revoke(pub, time.Now())
 	}
-	tok, err := SignAccount(claims, op)
-	if over := (*OverCapError)(nil); errors.As(err, &over) {
-		return strings.Repeat("x", over.Bytes), apub, signers
+	tok, err := claims.Encode(op)
+	if errors.Is(err, jwt.ErrTokenTooLarge) {
+		return strings.Repeat("x", jwt.MaxTokenSize+1), apub, signers
 	}
 	if err != nil {
 		t.Fatal(err)
