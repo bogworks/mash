@@ -190,9 +190,8 @@ func TestEndpointReissueDryRunRefusesAsTheRealRunDoes(t *testing.T) {
 // The check whether a staged key is revoked needs the system credentials: when they cannot be read, create, reissue
 // and their dry runs say so.
 func TestStagedKeyUnreadableSystemCreds(t *testing.T) {
-	prev := checkServerSet
-	checkServerSet = checkServerSetLive // it needs the same credentials, and reissue asks it first
-	t.Cleanup(func() { checkServerSet = prev })
+	stub := checkServerSet
+	t.Cleanup(func() { checkServerSet = stub })
 	w := newConfWorld(t, true)
 	w.do("endpoint", "create", "acme.demo.bob")
 	env := func(k string) string { return w.a.env[k] }
@@ -216,10 +215,18 @@ func TestStagedKeyUnreadableSystemCreds(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(w.a.env["MASH_CONFIG_DIR"], args[1]+".creds.pending"), append(seed, '\n'), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		for _, extra := range [][]string{nil, {"--dry-run"}} {
-			r := w.run(append([]string{"endpoint", args[0], args[1]}, extra...)...)
-			if r.code != 1 || r.out != "" || !strings.HasSuffix(unfold(r.errs), want) {
-				t.Errorf("%v %v: %d %q %q, want %q", args, extra, r.code, r.out, r.errs, want)
+		// The check of the server set needs the same credentials, and reissue asks it first: with it stubbed out, the
+		// check of the staged key is what meets them.
+		for _, live := range []bool{false, true} {
+			checkServerSet = stub
+			if live {
+				checkServerSet = checkServerSetLive
+			}
+			for _, extra := range [][]string{nil, {"--dry-run"}} {
+				r := w.run(append([]string{"endpoint", args[0], args[1]}, extra...)...)
+				if r.code != 1 || r.out != "" || !strings.HasSuffix(unfold(r.errs), want) {
+					t.Errorf("%v %v, live server set check %v: %d %q %q, want %q", args, extra, live, r.code, r.out, r.errs, want)
+				}
 			}
 		}
 	}
