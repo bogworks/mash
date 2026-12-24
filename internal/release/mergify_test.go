@@ -394,6 +394,74 @@ func TestMergify_outsiderApprovalsDieOnPush(t *testing.T) {
 	}
 }
 
+// docs/branch-protection.md lists each queue's entry conditions, one bullet per condition and an `or:` group on one bullet. The
+// two long regexes are written there as names; every other condition is the file's text.
+func TestMergify_branchProtectionDocListsEntryConditions(t *testing.T) {
+	m := loadMergify(t)
+	// The regexes the names stand for: <code-paths> from merge_protections, <exception-paths> from the default queue.
+	regexOf := func(conds []any, prefix string) string {
+		for _, c := range allConditions(t, conds) {
+			if re, ok := strings.CutPrefix(c, prefix); ok {
+				return re
+			}
+		}
+		t.Fatalf("no %q condition in %v", prefix, conds)
+		return ""
+	}
+	if len(m.MergeProtections) != 1 {
+		t.Fatalf("want exactly one merge_protections rule, got %d", len(m.MergeProtections))
+	}
+	code := regexOf(m.MergeProtections[0].If, "files ~= ")
+	exception := regexOf(queueRule(t, m, "default").QueueConditions, "-files ~= ")
+	name := strings.NewReplacer("-files ~= "+code, "-files ~= <code-paths>", "-files ~= "+exception, "-files ~= <exception-paths>")
+
+	var want []string
+	for _, q := range m.QueueRules {
+		want = append(want, "Queue `"+q.Name+"`")
+		for _, c := range q.QueueConditions {
+			var members []string
+			for _, s := range allConditions(t, []any{c}) {
+				members = append(members, "`"+name.Replace(s)+"`")
+			}
+			want = append(want, "- "+strings.Join(members, " or "))
+		}
+	}
+
+	doc, err := os.ReadFile("../../docs/branch-protection.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, section, found := strings.Cut(string(doc), "\n**Entry conditions.**")
+	section, _, ended := strings.Cut(section, "\n**What the conditions mean.**")
+	if !found || !ended {
+		t.Fatal("docs/branch-protection.md lacks the Entry conditions section or the paragraph that ends it")
+	}
+	// After the introduction every line is a queue heading or a condition, so nothing can be added beside the lists unseen.
+	heading := regexp.MustCompile("^(Queue `[^`]+`) \\(.*\\):$")
+	var got []string
+	for _, l := range strings.Split(section, "\n") {
+		h := heading.FindStringSubmatch(l)
+		switch {
+		case h != nil:
+			got = append(got, h[1])
+		case len(got) > 0 && l != "":
+			got = append(got, l)
+		}
+	}
+	for i := range max(len(got), len(want)) {
+		g, w := "(nothing)", "(nothing)"
+		if i < len(got) {
+			g = got[i]
+		}
+		if i < len(want) {
+			w = want[i]
+		}
+		if g != w {
+			t.Fatalf("docs/branch-protection.md Entry conditions differ from .mergify.yml at entry %d:\n  doc:  %s\n  file: %s", i+1, g, w)
+		}
+	}
+}
+
 // The ruleset requires `Mergify Merge Protections`, which is neutral unless a merge_protections rule exists. The rule
 // carries only `label != hold` (ADR 0177), the same text as queue_conditions, and must not apply to queue drafts.
 func TestMergify_mergeProtectionsMirrorsQueueEntry(t *testing.T) {
