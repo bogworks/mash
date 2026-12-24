@@ -19,6 +19,7 @@ import (
 	"github.com/bogworks/mash/internal/policyapply"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/store"
+	"github.com/nats-io/jwt/v2"
 )
 
 // fakeDeleteEngine stands in for the account write of a delete: it calls the removal the way the engine does and
@@ -532,36 +533,54 @@ func TestPolicyDeleteErrorNamesTheKeyStore(t *testing.T) {
 
 // A delete of an address that only the policy record names says so and names the create that finishes it.
 func TestDeleteUnderPolicyOfAHalfCreatedEndpoint(t *testing.T) {
-	s := newShowEnv(t, true)
-	s.state(3, 0, policyapply.StateApplied)
 	name := strings.Fields(showEndpoints)[0]
-	said := func() string {
+	said := func(s *showEnv) string {
 		t.Helper()
 		out, se, code := s.run("endpoint", "delete", name, "--yes")
 		if code != 1 || out != "" {
 			t.Fatalf("exit %d, stdout %q, stderr %q", code, out, se)
 		}
-		return strings.Join(strings.Fields(se), " ")
-	}
-	want := []string{"the policy record names it", "hint: mashctl endpoint create " + name}
-	got := said()
-	for _, w := range append(want, "from your backup") {
-		if !strings.Contains(got, w) {
-			t.Errorf("no key: %q not in %q", w, got)
+		got := strings.Join(strings.Fields(se), " ")
+		for _, w := range []string{"the policy record names it", "hint: mashctl endpoint create " + name} {
+			if !strings.Contains(got, w) {
+				t.Errorf("%q not in %q", w, got)
+			}
 		}
+		return got
 	}
-	kp, err := s.keys().EndpointKey(name, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	kp.Wipe()
-	got = said()
-	for _, w := range want {
-		if !strings.Contains(got, w) {
-			t.Errorf("with the key: %q not in %q", w, got)
+	key := func(s *showEnv) string {
+		t.Helper()
+		kp, err := s.keys().EndpointKey(name, true)
+		if err != nil {
+			t.Fatal(err)
 		}
+		defer kp.Wipe()
+		pub, err := kp.PublicKey()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pub
 	}
-	if strings.Contains(got, "backup") {
-		t.Errorf("with the key: %q", got)
+
+	s := newShowEnv(t, true)
+	s.state(3, 0, policyapply.StateApplied)
+	if got := said(s); !strings.Contains(got, "from your backup") {
+		t.Errorf("no key: %q", got)
+	}
+	key(s) // not the one the record names
+	if got := said(s); !strings.Contains(got, "from your backup") {
+		t.Errorf("another key: %q", got)
+	}
+
+	s = newShowEnv(t, true)
+	pub := key(s)
+	s.inForceEdit = func(ac *jwt.AccountClaims) {
+		sc := jwt.NewUserScope()
+		sc.Key, sc.Role = pub, name
+		ac.SigningKeys.AddScopedSigner(sc)
+	}
+	s.state(3, 0, policyapply.StateApplied)
+	if got := said(s); strings.Contains(got, "backup") {
+		t.Errorf("the recorded key: %q", got)
 	}
 }

@@ -63,11 +63,9 @@ func policyDeleteHalfCreated(ctx context.Context, cfg config.Config, env func(st
 	}
 	msg := fmt.Sprintf("no endpoint %s: the policy record names it, so a create stopped before it finished", addr)
 	if ks, err := openKeys(cfg, env); err == nil {
-		kp, err := ks.EndpointKey(addr.String(), false)
-		if err != nil { // the create cannot finish without its key
+		var wrong *engine.CreateKeyError // the create cannot finish without the key the record names
+		if errors.As(engine.CommittedKey(ledger, ks, addr.String()), &wrong) {
 			msg += fmt.Sprintf("; restore endpoints/%s.nk of the key store from your backup first", addr)
-		} else {
-			kp.Wipe()
 		}
 	}
 	return cliframe.Failf("%s", msg).WithWrapAt(68).WithHint(create)
