@@ -56,7 +56,8 @@ func (f *fakeReissueEngine) ReissueEndpoint(ctx context.Context, addr string, ge
 		// A failure of the push or after it comes after the record; any other write error is a check before it.
 		var partial *policyapply.PartialWriteError
 		var ledger *engine.LedgerUpdateError
-		if f.writeErr != nil && !errors.As(f.writeErr, &partial) && !errors.As(f.writeErr, &ledger) {
+		var pushErr *engine.PushError
+		if f.writeErr != nil && !errors.As(f.writeErr, &partial) && !errors.As(f.writeErr, &ledger) && !errors.As(f.writeErr, &pushErr) {
 			return engine.ReissueWritten{}, f.writeErr
 		}
 		if !f.done { // as the engine does: the record is written last before a push
@@ -824,7 +825,8 @@ func TestReissueUnderPolicyRefusedAfterTheRecordCanBeRunAgain(t *testing.T) {
 			t.Cleanup(func() { epAfterStage = prev })
 			out, se, code := s.run(args...)
 			epAfterStage = prev
-			if code != 1 || out != "" || !strings.Contains(strings.Join(strings.Fields(se), " "), "nothing was pushed") {
+			said := strings.Join(strings.Fields(se), " ")
+			if code != 1 || out != "" || !strings.Contains(said, "nothing was pushed") || !strings.Contains(said, "issue record of the new key remains") {
 				t.Fatalf("exit %d, stdout %q, stderr %q", code, out, se)
 			}
 			if _, found, err := s.adminOf().IssuedByKey(context.Background(), newPub); err != nil || !found {

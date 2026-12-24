@@ -173,26 +173,71 @@ func TestRevokeUsersNotAckedIsNotConfirmed(t *testing.T) {
 }
 
 // Every server says OK and goes on applying the record from before: the message names the likely cause, the repair
-// and the restart not to do, and does not call a rerun safe (#2917).
+// and the restart not to do, and does not call a rerun safe (#2917). The servers keep the pushed record stored, so
+// the reruns, for the same key and for another, are built from it and say the same.
 func TestRevokeUsersNoServerAppliedNamesTheKey(t *testing.T) {
 	ks, fk := setup(t)
 	fk.acks = []ServerAck{{Server: "s1", Code: 200}}
 	fk.applied = map[string]Applied{"s1": {Name: "s1", JWT: fk.token}}
-	_, err := RevokeUsers(context.Background(), RevokeParams{Keys: ks, Resolver: fk, VerifyTries: 2, VerifyWait: 1}, []string{userKey(t)})
-	if !errors.Is(err, ErrNotConfirmed) {
-		t.Fatal(err)
-	}
-	if !Unapplied(err) {
-		t.Error("not marked")
-	}
-	for _, want := range []string{"no server applied it", "operator key", "Do not restart a server", "then run again"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("%q not in %v", want, err)
+	fk.storePush = true
+	// The stored copy must be newer than the applied one, and a record's time is in whole seconds.
+	time.Sleep(1100 * time.Millisecond)
+	first := userKey(t)
+	for i, user := range []string{first, first, userKey(t)} {
+		_, err := RevokeUsers(context.Background(), RevokeParams{Keys: ks, Resolver: fk, VerifyTries: 2, VerifyWait: 1}, []string{user})
+		if !errors.Is(err, ErrNotConfirmed) {
+			t.Fatal(i, err)
+		}
+		if !Unapplied(err) {
+			t.Error(i, "not marked")
+		}
+		for _, want := range []string{"no server applied it", "operator key", "Do not restart a server", "then run again"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("run %d: %q not in %v", i, want, err)
+			}
+		}
+		if strings.Contains(err.Error(), "safe") {
+			t.Error(i, err)
 		}
 	}
-	if strings.Contains(err.Error(), "safe") {
-		t.Errorf("%v", err)
+}
+
+// Servers that applied different records at the read and all apply the base by the read-back still say that none
+// applied the push.
+func TestRevokeUsersServersThatConvergeOnTheBaseAreDiagnosed(t *testing.T) {
+	ks, fk := setup(t)
+	fk.servers = ServerSet{Names: []string{"s1", "s2"}, Servers: []ServerRef{{ID: "s1", Name: "s1"}, {ID: "s2", Name: "s2"}}}
+	fk.acks = []ServerAck{{Server: "s1", Code: 200}, {Server: "s2", Code: 200}}
+	older := fk.token
+	time.Sleep(1100 * time.Millisecond) // a record's time is in whole seconds
+	fk.applyPush, fk.storePush = false, true
+	fk.applied = map[string]Applied{"s1": {Name: "s1", JWT: older}, "s2": {Name: "s2", JWT: older}}
+	if _, err := RevokeUsers(context.Background(), RevokeParams{Keys: ks, Resolver: fk, VerifyTries: 1, VerifyWait: 1}, []string{userKey(t)}); err == nil {
+		t.Fatal("the fixture's first push was applied")
 	}
+	r := &converging{fake: fk, older: older, base: fk.token, pushes: fk.pushes}
+	time.Sleep(1100 * time.Millisecond)
+	_, err := RevokeUsers(context.Background(), RevokeParams{Keys: ks, Resolver: r, VerifyTries: 2, VerifyWait: 1}, []string{userKey(t)})
+	if !errors.Is(err, ErrNotConfirmed) || !Unapplied(err) || strings.Contains(err.Error(), "safe") {
+		t.Fatalf("%v", err)
+	}
+}
+
+// converging has s1 apply base and s2 older until the next push, then both apply base.
+type converging struct {
+	*fake
+	older, base string
+	pushes      int
+}
+
+func (c *converging) AppliedAll(context.Context, string) (map[string]Applied, error) {
+	c.fake.mu.Lock()
+	defer c.fake.mu.Unlock()
+	s2 := c.older
+	if c.fake.pushes > c.pushes {
+		s2 = c.base
+	}
+	return map[string]Applied{"s1": {Name: "s1", JWT: c.base}, "s2": {Name: "s2", JWT: s2}}, nil
 }
 
 // A last read that fails says nothing of what the servers apply now: the diagnosis of an earlier try is not given.
@@ -532,6 +577,27 @@ func TestRevocationOfAPostQuantumKey(t *testing.T) {
 	c.Revocations.Revoke(pub, revokeAt)
 	if got, ok := revocationOf(c, pub); !ok || got != revokeAt.Unix() {
 		t.Fatalf("got %d, %v", got, ok)
+	}
+	if got := revocationTimes([]*jwt.AccountClaims{c}, pub); !got.Any || !got.Own {
+		t.Errorf("times %+v", got)
+	}
+	// A revoke finds the existing entry: at the same time the key is revoked already, at a later one it is raised.
+	ks, fk := setup(t)
+	fk.acks, fk.applyPush = []ServerAck{{Server: "s1", Code: 200}}, true
+	now := revokeAt
+	p := RevokeParams{Keys: ks, Resolver: fk, Now: func() time.Time { return now }}
+	if _, err := RevokeUsers(context.Background(), p, []string{pub}); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []struct {
+		later           time.Duration
+		already, raised int
+	}{{0, 1, 0}, {time.Minute, 0, 1}} {
+		now = revokeAt.Add(want.later)
+		res, err := RevokeUsers(context.Background(), p, []string{pub})
+		if err != nil || len(res.Already) != want.already || len(res.Raised) != want.raised {
+			t.Errorf("%v later: %+v, %v", want.later, res, err)
+		}
 	}
 }
 
