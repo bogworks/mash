@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -129,8 +130,8 @@ func TestE2EReissueUnderPolicy(t *testing.T) {
 		t.Fatalf("decode the creds: %v", err)
 	}
 	oldUser := oc.Subject
-	revBefore := d.readRevocations(ctx, t)
-	if revBefore[oldUser] {
+	revBefore := d.readRevocationTimes(ctx, t)
+	if revBefore[oldUser] != 0 {
 		t.Fatalf("the user key %s is revoked before the reissue", oldUser)
 	}
 	step(t, "before the reissue: %d signing keys, %d revocation(s), jti %s; %s's scoped key %s, its user key %s", len(withGus.keys), len(revBefore), withGus.jti, gus, scoped, oldUser)
@@ -174,7 +175,7 @@ func TestE2EReissueUnderPolicy(t *testing.T) {
 		t.Errorf("a marker or staged key file was left by the refused reissue: %s.pending", credsFile)
 	}
 	a := d.readAccount(ctx, t)
-	if a.jti != withGus.jti || !equalKeys(withGus.keys, a.keys) || len(d.readRevocations(ctx, t)) != len(revBefore) {
+	if a.jti != withGus.jti || !equalKeys(withGus.keys, a.keys) || !maps.Equal(d.readRevocationTimes(ctx, t), revBefore) {
 		t.Errorf("the account changed although the reissue was refused: jti %s -> %s", withGus.jti, a.jti)
 	} else {
 		step(t, "nothing changed on the account: jti %s, %d signing keys, %d revocations", a.jti, len(a.keys), len(revBefore))
@@ -218,15 +219,15 @@ func TestE2EReissueUnderPolicy(t *testing.T) {
 	} else {
 		step(t, "the account's signing keys and scoped templates are identical (%d keys)", len(after.keys))
 	}
-	revAfter := d.readRevocations(ctx, t)
+	revAfter := d.readRevocationTimes(ctx, t)
 	var gained []string
 	for k := range revAfter {
-		if !revBefore[k] {
+		if revBefore[k] == 0 {
 			gained = append(gained, k)
 		}
 	}
 	for k := range revBefore {
-		if !revAfter[k] {
+		if revAfter[k] == 0 {
 			t.Errorf("revocation %s was removed by the reissue", k)
 		}
 	}
@@ -235,7 +236,7 @@ func TestE2EReissueUnderPolicy(t *testing.T) {
 	} else {
 		step(t, "exactly one revocation was added, %s's old user key %s (%d -> %d); the new key %s is not revoked", gus, oldUser, len(revBefore), len(revAfter), nc.Subject)
 	}
-	if revAfter[nc.Subject] {
+	if revAfter[nc.Subject] != 0 {
 		t.Errorf("the new user key %s is revoked", nc.Subject)
 	}
 	d.wantShown(ctx, t, 1, 0)
@@ -290,7 +291,7 @@ func TestE2EReissueUnderPolicy(t *testing.T) {
 		t.Errorf("a join file was written by the refused reissue: %s", outFile)
 	}
 	last := d.readAccount(ctx, t)
-	if last.jti != after.jti || !equalKeys(after.keys, last.keys) || len(d.readRevocations(ctx, t)) != len(revAfter) {
+	if last.jti != after.jti || !equalKeys(after.keys, last.keys) || !maps.Equal(d.readRevocationTimes(ctx, t), revAfter) {
 		t.Errorf("the refused key_unchanged reissue changed the account: jti %s -> %s", after.jti, last.jti)
 	} else {
 		step(t, "the key_unchanged refusal changed nothing: jti %s, %d signing keys, %d revocations", last.jti, len(last.keys), len(revAfter))

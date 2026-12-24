@@ -203,6 +203,12 @@ func TestStagedKeyUnreadableSystemCreds(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := "error: cannot read " + cfg.SysCreds + "; nothing was changed\nhint: mashctl doctor\n"
+	asked, read := false, signingRevokedAt
+	t.Cleanup(func() { signingRevokedAt = read })
+	signingRevokedAt = func(ctx context.Context, cfg config.Config, env func(string) string, servers int, pub string, earlier []string) (map[string]apply.KeyRevocationTimes, error) {
+		asked = true
+		return read(ctx, cfg, env, servers, pub, earlier)
+	}
 	for _, args := range [][]string{{"create", "acme.demo.alice"}, {"reissue", "acme.demo.bob"}} {
 		kp, err := nkeys.CreateUser()
 		if err != nil {
@@ -223,7 +229,11 @@ func TestStagedKeyUnreadableSystemCreds(t *testing.T) {
 				checkServerSet = checkServerSetLive
 			}
 			for _, extra := range [][]string{nil, {"--dry-run"}} {
+				asked = false
 				r := w.run(append([]string{"endpoint", args[0], args[1]}, extra...)...)
+				if args[0] == "reissue" && asked == live {
+					t.Errorf("%v %v, live server set check %v: the staged key was checked: %v, want %v", args, extra, live, asked, !live)
+				}
 				if r.code != 1 || r.out != "" || !strings.HasSuffix(unfold(r.errs), want) {
 					t.Errorf("%v %v, live server set check %v: %d %q %q, want %q", args, extra, live, r.code, r.out, r.errs, want)
 				}
