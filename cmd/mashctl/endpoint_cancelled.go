@@ -110,13 +110,9 @@ func stillAccepted(ctx context.Context, cfg config.Config, env func(string) stri
 	return out, nil
 }
 
-// revokeChecked cancels users in one call, all at one time, after checking for each of them that a revocation at that
-// time covers it (the issue record, and the creds file at credsPath when there is one). One refusal refuses all, and
-// then checkErr is set and nothing was revoked. revokeErr is the revocation's own failure. push, when not nil, revokes in
-// place of revokeUsers.
-func revokeChecked(ctx context.Context, adm *admin.Admin, cfg config.Config, env func(string) string, servers int, name, credsPath string, users []string, out *proofBuffer, stderr io.Writer,
-	push func(context.Context, time.Time) error) (checkErr, revokeErr error) {
-	at := retireRevokeNow() // one reading: the checks and the revocation use the same time
+// revocationCovers checks for each of users that a revocation at the time at covers it: the issue record, and the creds
+// file at credsPath when there is one. It changes nothing.
+func revocationCovers(ctx context.Context, adm *admin.Admin, name, credsPath string, users []string, at time.Time, stderr io.Writer) error {
 	// The issue record is read first: a key whose recorded history is future-dated, or cannot be shown to be
 	// complete, refuses the removal.
 	targets := make([]ctl.RevokeTarget, len(users))
@@ -124,22 +120,32 @@ func revokeChecked(ctx context.Context, adm *admin.Admin, cfg config.Config, env
 		targets[i] = ctl.RevokeTarget{Name: name, Key: u}
 	}
 	if err := ctl.CheckNotFutureIssued(ctx, adm, targets, at, stderr); err != nil {
-		return err, nil
+		return err
 	}
 	// The creds file is an optional source of a user's JWT. A JWT dated after the revocation time, or a creds file
 	// that exists but cannot be checked, refuses.
 	if credsPath != "" {
 		for _, u := range users {
 			claims, err := credsIssuedClaims(credsPath, u)
-			if err == nil {
-				err = refuseFutureIssued(name, claims, at)
-			} else {
-				err = fmt.Errorf("%w; nothing was changed", err)
-			}
 			if err != nil {
-				return err, nil
+				return fmt.Errorf("%w; nothing was changed", err)
+			}
+			if err := refuseFutureIssued(name, claims, at); err != nil {
+				return err
 			}
 		}
+	}
+	return nil
+}
+
+// revokeChecked cancels users in one call, all at one time, after revocationCovers has passed them. One refusal refuses
+// all, and then checkErr is set and nothing was revoked. revokeErr is the revocation's own failure. push, when not nil,
+// revokes in place of revokeUsers.
+func revokeChecked(ctx context.Context, adm *admin.Admin, cfg config.Config, env func(string) string, servers int, name, credsPath string, users []string, out *proofBuffer, stderr io.Writer,
+	push func(context.Context, time.Time) error) (checkErr, revokeErr error) {
+	at := retireRevokeNow() // one reading: the checks and the revocation use the same time
+	if err := revocationCovers(ctx, adm, name, credsPath, users, at, stderr); err != nil {
+		return err, nil
 	}
 	if push == nil {
 		push = func(ctx context.Context, at time.Time) error {

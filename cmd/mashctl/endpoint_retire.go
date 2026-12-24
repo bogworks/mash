@@ -331,6 +331,13 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 			if len(lost) == 0 {
 				return nil
 			}
+			// A current key that would be refused below refuses here, before an earlier key is cancelled. Its warnings
+			// come with the check that counts.
+			if user != "" {
+				if checkErr = revocationCovers(ctx, adm, name, credsPath, []string{user}, retireRevokeNow(), io.Discard); checkErr != nil {
+					return checkErr
+				}
+			}
 			checkErr, revokeErr = revokeChecked(ctx, adm, cfg, env, servers, name, credsPath, lost, &out, stderr, nil)
 			return errors.Join(checkErr, revokeErr)
 		})
