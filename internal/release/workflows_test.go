@@ -427,6 +427,10 @@ func TestCI_pushTrigger(t *testing.T) {
 	if got, want := fmt.Sprint(on["push"]), "map[branches:[main]]"; got != want {
 		t.Errorf("ci.yml push trigger = %s, want %s", got, want)
 	}
+	// A filter here would leave the pull requests of a release line, and their queue drafts, without checks.
+	if pr, ok := on["pull_request"]; !ok || pr != nil {
+		t.Errorf("ci.yml pull_request trigger = %v (present %v), want present and unfiltered", pr, ok)
+	}
 }
 
 // ci.yml's reproducible job builds all four release targets through the same script the release workflow uses, and
