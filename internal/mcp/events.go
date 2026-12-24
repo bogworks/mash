@@ -95,7 +95,8 @@ func parseArgs(raw json.RawMessage) (evArgs, error) {
 		default:
 			return a, fmt.Errorf("unknown argument %s", echo.Quote(k))
 		}
-		if err != nil {
+		// null decodes without an error and leaves the filter off, which nobody asked for.
+		if err != nil || string(v) == "null" {
 			return a, fmt.Errorf("argument %q has the wrong type", k)
 		}
 	}
