@@ -519,7 +519,14 @@ func TestReissueUnderPolicyRefusalsLeaveNothingStaged(t *testing.T) {
 					newPub = pub
 					args = append(args, "--public-key", newFile)
 				}
+				prev := epAfterStage
+				epAfterStage = func() { newPub = epStagedPub(newJoin + ".pending") } // the key made here
+				t.Cleanup(func() { epAfterStage = prev })
 				out, se, code := s.run(args...)
+				epAfterStage = prev
+				if newPub == "" && c.setup != nil && fake.pre == nil {
+					t.Error("no new key was seen")
+				}
 				if newPub != "" { // a refused reissue leaves no issue record of the new key (#2877)
 					if _, found, err := s.adminOf().IssuedByKey(context.Background(), newPub); err != nil || found {
 						t.Errorf("issue record of the new key: found=%v err=%v, want none", found, err)
