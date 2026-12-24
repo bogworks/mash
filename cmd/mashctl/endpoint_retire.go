@@ -50,8 +50,9 @@ var retireEarlierKeys = earlierKeys
 var retireRevokeNow = time.Now
 
 // retirePush pushes the account record that drops the endpoint's user key at the revocation time at. Without a policy it
-// is the revocation of the user key; under one it is the engine's operator-signed write (REQ-010).
-type retirePush func(ctx context.Context, user string, at time.Time) error
+// is the revocation of the user key; under one it is the engine's operator-signed write (REQ-010), and users is the
+// current key, first, and the earlier ones to cancel with it.
+type retirePush func(ctx context.Context, users []string, at time.Time) error
 
 // policyRemoval runs deprovision, the guarded removal of addr, around the account write of a delete under a policy, on
 // the engine that holds the policy lock (policyHoldDelete). It returns as policyDeleteRun does.
@@ -60,8 +61,9 @@ type policyRemoval func(ctx context.Context, addr sap.Address, again string, dep
 // policyAccount is how a delete writes the account of the policy in force, on the engine that holds the policy lock.
 type policyAccount struct {
 	remove policyRemoval
-	// cancel revokes earlier keys of addr in one proved write.
-	cancel func(ctx context.Context, addr sap.Address, users []string, at time.Time) (revokeProof, error)
+	// cancel revokes keys of the deleted endpoint addr in one proved write, and says how many lost revocations of
+	// other keys that write put back.
+	cancel func(ctx context.Context, addr sap.Address, users []string, at time.Time) (revokeProof, int, error)
 }
 
 // policyDeleted is what the account write of a delete under a policy did.
@@ -69,6 +71,7 @@ type policyDeleted struct {
 	servers int
 	wrote   bool // false when the removal ran but pushed nothing (the key was already gone)
 	proof   revokeProof
+	putBack int // the lost revocations of other keys the write put back
 }
 
 // retireOpts are the choices of one removal.
@@ -92,6 +95,7 @@ type retireResult struct {
 	cancelledAgain int  // the lost keys: a server still accepted them, and they were cancelled again
 	hadRecord      bool // the endpoint had a directory record: the lost keys are earlier keys of it
 	cancelOnly     bool // cancelling those keys was all there was to do
+	putBack        int  // the lost revocations of other keys that the write under a policy put back
 
 	policy *policyDeleted // set when the account write ran under a policy
 }
@@ -143,16 +147,6 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 	stopped := false // an earlier delete wrote the retirement marker and stopped before the record was gone
 	cancelled := 0   // how many of the earlier keys this run has cancelled
 	defer func() {
-		// A stop of the policy write is made true in the same way.
-		var b *epBare
-		if cancelled > 0 && errors.As(outErr, &b) {
-			c := *b
-			c.lines = nil
-			for _, l := range b.lines { // one that became two is two, so the JSON joins them like any others
-				c.lines = append(c.lines, strings.Split(trueKeysMsg(l, stopped, cancelled), "\n")...)
-			}
-			outErr = &c
-		}
 		var e *cliframe.Error
 		if !errors.As(outErr, &e) {
 			return
@@ -333,8 +327,10 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 	defer release()
 	// The keys a server still accepts are cancelled first: nothing else is touched unless that succeeds. gen was read
 	// before the confirmation, and an apply may have stopped halfway since: the engine reads it again under the lock
-	// before it writes.
-	if len(lost) > 0 {
+	// before it writes. Under a policy the earlier keys of an endpoint that still has its record are not cancelled
+	// here: they go into the guarded removal's own push, as a write before it would be refused where that push has
+	// still to repair the account (#3029).
+	if len(lost) > 0 && (under == nil || user == "") {
 		var out proofBuffer
 		var checkErr, revokeErr error
 		ctx = limit.next()
@@ -358,8 +354,9 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 			var cancel func(context.Context, time.Time) error // nil: the ordinary revocation
 			if under != nil {
 				cancel = func(ctx context.Context, at time.Time) error {
-					p, err := under.cancel(ctx, addr, lost, at)
+					p, n, err := under.cancel(ctx, addr, lost, at)
 					out.SetProof(p)
+					res.putBack = n
 					return err
 				}
 			}
@@ -370,10 +367,7 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 		case checkErr != nil:
 			return retireResult{}, fail("%v", checkErr)
 		case revokeErr != nil && under != nil && !errors.Is(revokeErr, ctlkeys.ErrApplyRunning):
-			what := plural(len(lost), "the key", "the keys")
-			if user != "" {
-				what = plural(len(lost), "an earlier key", "earlier keys")
-			}
+			what := plural(len(lost), "the key", "the keys") // under a policy only a deleted endpoint's are cancelled here
 			return retireResult{}, policyCancelError(addr, revokeErr, what, len(lost), res.cancelOnly, operatorKeyFile(cfg, env), opts.again)
 		case revokeErr != nil:
 			return retireResult{}, notCancelledAgain(revokeErr)
@@ -403,18 +397,30 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 		// a failed revocation removes nothing, a refused removal revokes nothing.
 		var revokeErr, checkErr error
 		// push drops the user key at the revocation time. Under a policy the engine's write replaces it.
-		push := retirePush(func(ctx context.Context, u string, at time.Time) error {
-			_, err := revokeUsers(ctx, cfg, env, servers, []string{u}, &revokeOut, func() time.Time { return at })
+		push := retirePush(func(ctx context.Context, users []string, at time.Time) error {
+			_, err := revokeUsers(ctx, cfg, env, servers, users, &revokeOut, func() time.Time { return at })
 			return err
 		})
 		recorder := adm
+		var listErr error // the earlier keys could not be read again under the name's lock
 		adm = adm.WithRevoker(func(ctx context.Context, u string) error {
 			if beforeRetireRevoke != nil {
 				beforeRetireRevoke()
 			}
 			// Inside the guarded removal, under the name's lock, just before the revoke.
-			cerr, rerr := revokeChecked(ctx, recorder, cfg, env, servers, name, credsPath, []string{u}, &revokeOut, stderr,
-				func(ctx context.Context, at time.Time) error { return push(ctx, u, at) })
+			users := []string{u}
+			if under != nil && len(lost) > 0 {
+				// The issue record may have given a key to another endpoint since lost was made: that key is left alone.
+				keys, _, err := retireEarlierKeys(ctx, recorder, addr, &marker)
+				if err != nil {
+					listErr = err
+					return err
+				}
+				lost = slices.DeleteFunc(lost, func(k string) bool { _, ours := keys[k]; return !ours })
+				users = append(users, lost...)
+			}
+			cerr, rerr := revokeChecked(ctx, recorder, cfg, env, servers, name, credsPath, users, &revokeOut, stderr,
+				func(ctx context.Context, at time.Time) error { return push(ctx, users, at) })
 			if cerr != nil {
 				checkErr = cerr
 				return cerr
@@ -454,6 +460,9 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 		}
 		if err := derr; err != nil {
 			if admin.IsRefusal(err) {
+				if listErr != nil && errors.Is(err, listErr) {
+					return retireResult{}, fail("%v: nothing was changed", listErr).WithWrap().WithHint(opts.again)
+				}
 				if checkErr != nil && errors.Is(err, checkErr) {
 					return retireResult{}, fail("%v", checkErr)
 				}
@@ -461,7 +470,7 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 					return retireResult{}, cliframe.Failf("%s was not deleted: %v; nothing was changed", name, ctlkeys.ErrApplyRunning).WithWrapAt(68).WithHint(opts.again)
 				}
 				if gen > 0 && revokeErr != nil && errors.Is(err, revokeErr) && !errors.Is(revokeErr, ctlkeys.ErrSigningKeyLost) {
-					return retireResult{}, policyDeleteError(addr, revokeErr, operatorKeyFile(cfg, env), opts.again)
+					return retireResult{}, policyDeleteError(addr, revokeErr, len(lost), operatorKeyFile(cfg, env), opts.again)
 				}
 				if revokeErr != nil && errors.Is(err, revokeErr) {
 					return retireResult{}, notCancelled(err, revokeErr)
@@ -478,6 +487,12 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 			return retireResult{}, partial(admin.CauseUnknown)
 		}
 		res.proof = revokeOut.proof
+		if under != nil {
+			res.cancelledAgain = len(lost) // less any the issue record has given to another endpoint meanwhile
+			if res.policy != nil {
+				res.putBack = res.policy.putBack
+			}
+		}
 		printWarnings(revokeOut.String(), stderr)
 	}
 
@@ -531,8 +546,7 @@ func trueKeysMsg(msg string, stopped bool, cancelled int) string {
 	if !stopped {
 		keys += "; the current key is still valid"
 	}
-	return strings.NewReplacer(ctl.NotRevoked, keys, "nothing was changed", only, "nothing was revoked", only, "nothing was pushed", only,
-		recordKept, only+"\n  "+recordKept).Replace(msg)
+	return strings.NewReplacer(ctl.NotRevoked, keys, "nothing was changed", only, "nothing was revoked", only, "nothing was pushed", only).Replace(msg)
 }
 
 // credsToMove says whether delete has a creds file to set aside (or to refuse) at path, or the staged copy of one.

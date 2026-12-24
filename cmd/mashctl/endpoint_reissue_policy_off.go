@@ -27,4 +27,4 @@ func policyReissueRun(context.Context, config.Config, func(string) string, sap.A
 // policyReissueNothingPushed and policyReissueError are never reached without the policy tag.
 func policyReissueNothingPushed(error) bool { return false }
 
-func policyReissueError(_ sap.Address, err error, _ int, _, _ string) error { return err }
+func policyReissueError(_ sap.Address, err error, _, _ int, _, _ string) error { return err }

@@ -63,6 +63,8 @@ type ReissueEndpointResult struct {
 	Done bool
 	// Generation is the generation in force; a reissue changes the record at the same generation.
 	Generation int
+	// PutBack is how many lost revocations of other keys the write put back; 0 when Done.
+	PutBack int
 }
 
 // ReissueWritten is what one call of a ReissueWriteFunc did.
@@ -70,6 +72,7 @@ type ReissueWritten struct {
 	Proved, Servers     int
 	ByApplied, ByStored []string // the servers proved by the record they apply, and by the record they store
 	Done                bool
+	PutBack             int // as in ReissueEndpointResult
 }
 
 // ReissueWriteFunc revokes user keys of the endpoint in the account of the policy in force, in one operator-signed push
@@ -199,7 +202,7 @@ func reissueEndpoint(ctx context.Context, d reissueDeps, sender string, gen uint
 		out, err := revokeWrite(ctx, d, in, sender, users, at, false, record)
 		if err == nil {
 			last = ReissueEndpointResult{Proved: out.Proved, Servers: out.Servers, Done: out.Done, Generation: int(gen),
-				ByApplied: out.ByApplied, ByStored: out.ByStored}
+				ByApplied: out.ByApplied, ByStored: out.ByStored, PutBack: out.PutBack}
 		}
 		return out, err
 	}
@@ -253,15 +256,25 @@ func readInForce(ledger policyapply.ReceivedLedger, gen uint64) (inForceState, e
 
 // revokeWrite revokes users, keys of the endpoint sender, at time at in one account write, proved on every server, and
 // replaces the record in force at the same generation. The caller holds the ledger lock. record is called as the last
-// step before the push. keysOnly is as in policyapply.RevokeUsersInput. The errors are those of ReissueEndpoint's write.
+// step before the push. The same write puts back every revocation mash made that the account lost. keysOnly is as in
+// policyapply.RevokeUsersInput. The errors are those of ReissueEndpoint's write.
 func revokeWrite(ctx context.Context, d reissueDeps, in inForceState, sender string, users []string, at time.Time, keysOnly bool,
 	record func(context.Context) error) (ReissueWritten, error) {
 	// The account is read, written and proved under the key-store lock, as a delete does it. Lock order: the ledger
 	// lock, then the name's lock, then this one.
 	var w policyapply.EndpointWritten
+	putBack := 0
 	err := d.Keys.WriteAccount(keyLockWait, func() (err error) {
+		inJWT, err := d.Ledger.InForceJWT()
+		if err != nil {
+			return err
+		}
+		owed, err := policyapply.ReadOwedRevocations(ctx, inJWT, d.Issued, users, at)
+		if err != nil {
+			return err
+		}
 		w, err = policyapply.RevokeEndpointUsers(ctx, policyapply.RevokeUsersInput{
-			Cluster: d.Cluster, Issuer: d.Revoker, Sender: sender, Users: users, At: at, KeysOnly: keysOnly, Owner: d.Owner, Account: d.Account,
+			Cluster: d.Cluster, Issuer: d.Revoker, Sender: sender, Users: users, At: at, KeysOnly: keysOnly, Owed: owed, Owner: d.Owner, Account: d.Account,
 			Trust: d.Trust, Limits: d.Limits, Servers: d.Servers,
 			// record is the caller's last step before the push: after every check that can refuse with nothing
 			// changed but the compare, which nothing that waits may follow. The lease is asked before it, so that a
@@ -278,7 +291,12 @@ func revokeWrite(ctx context.Context, d reissueDeps, in inForceState, sender str
 			// The record written becomes the one in force: nothing mash put in it may be missing from it. A reissue
 			// removes no key, so no endpoint is excepted.
 			CheckBase: func(base string) error {
-				return committedRecordRevoking(ctx, d.Ledger, d.Keys, d.Issued, in.compiled, base, "", "", users, at)
+				if err := committedScopedKeys(d.Ledger, d.Keys, in.compiled, base, "", ""); err != nil {
+					return err
+				}
+				var err error
+				putBack, err = putBackCount(base, owed, users)
+				return err
 			},
 			// The record that follows the push must fit the ledger: refuse before the servers change.
 			BeforePush: func(tok string) error {
@@ -317,6 +335,9 @@ func revokeWrite(ctx context.Context, d reissueDeps, in inForceState, sender str
 		}
 	}
 	out := ReissueWritten{Proved: w.Proved, Servers: d.Servers, Done: w.Done, ByApplied: w.ByApplied, ByStored: w.ByStored}
+	if !w.Done {
+		out.PutBack = putBack
+	}
 	if out.Servers == 0 {
 		out.Proved = out.Servers
 	}

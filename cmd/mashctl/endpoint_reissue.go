@@ -249,6 +249,7 @@ type policyReissued struct {
 	proved, servers int  // the servers proved to apply the account record, and the servers asked
 	wrote           bool // a push happened (false: the old key was already revoked, or the rotation needed none)
 	proof           revokeProof
+	putBack         int // the lost revocations of other keys the writes put back
 }
 
 // policyReissuedLine is the success line of a reissue under a policy: the write's server count when a write happened,
@@ -841,6 +842,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		err      error
 		pol      *policyReissued
 		writeErr error // the error of the account write of a reissue under a policy
+		together int   // the earlier keys that write was for
 	)
 	r.ctx = r.limit.next()
 	issue := func() (err error) {
@@ -871,6 +873,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 					if err := checkRevoke(ctx, users); err != nil {
 						return err
 					}
+					together = len(again)
 					var recorded error
 					err := push(ctx, users, revokeAt, func(ctx context.Context) error {
 						recorded = record(ctx)
@@ -948,11 +951,11 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 			if policyReissueNothingPushed(writeErr) {
 				undoStaged()
 			}
-			earlier := 0
+			earlier, also := 0, together
 			if !rotating { // the write was for the earlier keys alone
-				earlier = len(lost)
+				earlier, also = len(lost), 0
 			}
-			shown := policyReissueError(addr, writeErr, earlier, operatorKeyFile(r.cfg, r.env), r.again)
+			shown := policyReissueError(addr, writeErr, earlier, also, operatorKeyFile(r.cfg, r.env), r.again)
 			if keyRecorded && policyReissueNothingPushed(writeErr) {
 				shown = noteRecorded(shown)
 			}

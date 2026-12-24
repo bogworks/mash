@@ -30,18 +30,22 @@ type DeleteEndpointResult struct {
 	Done bool
 	// Generation is the generation in force; a delete changes the record at the same generation.
 	Generation int
+	// PutBack is how many lost revocations of other keys the write put back; 0 when Done.
+	PutBack int
 }
 
 // DeleteWriteFunc removes the endpoint's scoped key and user key from the account of the policy in force, in one
-// operator-signed push proved on every server, and replaces the record in force at the same generation. user is the
-// endpoint's user key and at the time of the removal. Errors are those of DeleteEndpoint.
-type DeleteWriteFunc func(ctx context.Context, user string, at time.Time) (DeleteEndpointResult, error)
+// operator-signed push proved on every server, and replaces the record in force at the same generation. users are the
+// endpoint's user key, first, and the earlier ones a server accepts again, all revoked in that push, and at is the time
+// of the removal. The push also puts back every revocation mash made that the account lost. Errors are those of
+// DeleteEndpoint.
+type DeleteWriteFunc func(ctx context.Context, users []string, at time.Time) (DeleteEndpointResult, error)
 
 // deleteDeps are the parts deleteEndpoint needs, so that it runs without servers in a test.
 type deleteDeps struct {
 	Ledger  policyapply.ReceivedLedger
 	Keys    createKeys
-	Issued  policyapply.IssuedKeys
+	Issued  issueRecord
 	Remover policyapply.EndpointRemover
 	Cluster policyapply.Cluster
 	Owner   string
@@ -76,18 +80,18 @@ func (s *Session) DeleteEndpoint(ctx context.Context, addr string, gen uint64, r
 	}, addr, gen, run)
 }
 
-// deleteRecord is committedRecord for a delete. With the endpoint's key file missing, the keys compared for it are the
+// deleteRecord is committedScopedKeys for a delete. With the endpoint's key file missing, the keys compared for it are the
 // ones the removal takes (committed): another tool's key under its name stays in the account, whatever became of it.
-func deleteRecord(ctx context.Context, d deleteDeps, inForce *listset.Compiled, committed []string, base, sender, user string) error {
+func deleteRecord(d deleteDeps, inForce *listset.Compiled, committed []string, base, sender, user string) error {
 	var missing *CreateKeyError
 	if len(committed) == 0 || !errors.As(storedKey(d.Keys, sender), &missing) {
-		return committedRecord(ctx, d.Ledger, d.Keys, d.Issued, inForce, base, sender, user)
+		return committedScopedKeys(d.Ledger, d.Keys, inForce, base, sender, user)
 	}
 	others := *inForce
 	others.Endpoints = slices.DeleteFunc(slices.Clone(inForce.Endpoints), func(e listset.EndpointTemplate) bool { return e.Sender == sender })
 	var differs []string
 	var re *CreateRecordError
-	if err := committedRecord(ctx, d.Ledger, d.Keys, d.Issued, &others, base, sender, user); errors.As(err, &re) {
+	if err := committedScopedKeys(d.Ledger, d.Keys, &others, base, sender, user); errors.As(err, &re) {
 		differs = re.Differs
 	} else if err != nil {
 		return err
@@ -104,7 +108,7 @@ func deleteRecord(ctx context.Context, d deleteDeps, inForce *listset.Compiled, 
 	if err != nil {
 		return fmt.Errorf("the account record the servers hold does not decode: %w", err)
 	}
-	_, revoked := have.Revocations[user]
+	_, revoked := have.Revocations[apply.RevocationKey(user)]
 	for _, k := range committed {
 		committedScope, _ := want.SigningKeys.GetScope(k)
 		switch held, ok := have.SigningKeys.GetScope(k); {
@@ -208,11 +212,18 @@ func deleteEndpoint(ctx context.Context, d deleteDeps, sender string, gen uint64
 		return rec
 	}
 	var last DeleteEndpointResult
-	write := func(ctx context.Context, user string, at time.Time) (DeleteEndpointResult, error) {
+	// The write may cancel earlier keys, so a damaged entry of another key does not stop it, as in cancelKeys.
+	var record policyapply.IssuedKeys
+	if d.Issued != nil {
+		record = damagedToo{d.Issued}
+	}
+	write := func(ctx context.Context, users []string, at time.Time) (DeleteEndpointResult, error) {
+		user := users[0]
 		// The account is read, written and proved under the key-store lock, as a create does it. Lock order: the ledger
 		// lock, then the name's lock, then this one. The removal calls this write in place of revokeUsers, so nothing
 		// under it takes it again.
 		var w policyapply.EndpointWritten
+		putBack := 0
 		err := d.Keys.WriteAccount(keyLockWait, func() (err error) {
 			committed, err := committedKeys(d.Ledger, inC, sender)
 			if err != nil {
@@ -224,13 +235,25 @@ func deleteEndpoint(ctx context.Context, d deleteDeps, sender string, gen uint64
 					return err
 				}
 			}
+			inJWT, err := d.Ledger.InForceJWT()
+			if err != nil {
+				return err
+			}
+			owed, err := policyapply.ReadOwedRevocations(ctx, inJWT, record, users, at)
+			if err != nil {
+				return err
+			}
 			w, err = policyapply.DeleteEndpoint(ctx, policyapply.DeleteEndpointInput{
-				Cluster: d.Cluster, Issuer: d.Remover, Sender: sender, User: user, At: at, Committed: committed, Gone: !senderWasInForce, Kept: kept, Owner: d.Owner, Account: d.Account,
+				Cluster: d.Cluster, Issuer: d.Remover, Sender: sender, User: user, At: at, Committed: committed, Gone: !senderWasInForce, Kept: kept, Owed: owed, Owner: d.Owner, Account: d.Account,
 				Trust: d.Trust, Limits: d.Limits, Servers: d.Servers, BeforeCompare: d.Ledger.CheckLease,
 				// The record written becomes the one in force: nothing mash put in it may be missing from it, but
 				// for this endpoint's own removal by an earlier run.
 				CheckBase: func(base string) error {
-					if err := deleteRecord(ctx, d, inC, committed, base, sender, user); err != nil {
+					if err := deleteRecord(d, inC, committed, base, sender, user); err != nil {
+						return err
+					}
+					var err error
+					if putBack, err = putBackCount(base, owed, users); err != nil {
 						return err
 					}
 					if !senderWasInForce || len(committed) > 0 {
@@ -265,6 +288,9 @@ func deleteEndpoint(ctx context.Context, d deleteDeps, sender string, gen uint64
 		}
 		res := DeleteEndpointResult{Proved: w.Proved, Servers: d.Servers, Done: w.Done, Generation: int(gen),
 			ByApplied: w.ByApplied, ByStored: w.ByStored}
+		if !w.Done {
+			res.PutBack = putBack
+		}
 		if res.Servers == 0 {
 			res.Proved = res.Servers
 		}

@@ -901,6 +901,22 @@ func TestApplyHintAndRevokeWarning(t *testing.T) {
 	}
 }
 
+// Apply refuses a record that lost revocations and names the way out (#3029).
+func TestApplyOverLostRevocationsNamesTheWayOut(t *testing.T) {
+	p := applyFixture(t)
+	useEngine(t, &fakeEngine{err: fmt.Errorf("%w: user key UABCDEFG...", policyapply.ErrRevocationsLost)})
+	_, errb, code := p.run("policy", "apply", "policy.json")
+	for _, want := range []string{"apply failed: ", "UABCDEFG", "a reissue or delete of any endpoint under the policy puts them back",
+		"mashctl endpoint reissue ADDRESS", "then run again:", "mashctl policy apply "} {
+		if !strings.Contains(strings.Join(strings.Fields(errb), " "), want) {
+			t.Errorf("no %q in:\n%s", want, errb)
+		}
+	}
+	if code != 1 {
+		t.Errorf("exit %d", code)
+	}
+}
+
 // The engine joins the probes error onto any apply error: the live credentials are named whatever the state.
 func TestApplyProbesNotRevokedAnyState(t *testing.T) {
 	pe := &engine.ProbesNotRevokedError{Credentials: []string{"UPUBONE", "UPUBTWO"}, Err: errors.New("timed out")}

@@ -421,10 +421,12 @@ func (s *Issuer) AddEndpoint(ctx context.Context, ep listset.EndpointTemplate) (
 //
 // done is true, and tok is the account JWT the servers agree on, when none of those keys is in it and user is already
 // revoked at any time: the removed signer already kills the credential, so a rerun after a write that was proved, or
-// one every server now agrees on, signs nothing. When the keys are gone and no revocation exists, only the revocation is
-// added. Another tool's key, whatever its role, is carried unchanged (ADR 0204). A key to be removed that is there under
-// another role or with no scope is an error: it would stay trusted.
-func (s *Issuer) RemoveEndpoint(ctx context.Context, sender, user string, at time.Time, committed []string, gone bool, kept []string) (tok string, done bool, err error) {
+// one every server now agrees on, signs nothing. It is not done while that record, or one a server applies or stores,
+// lacks a revocation of owed, and every one of owed is in the record it signs. When the keys are gone and no revocation
+// exists, only the revocation is added. Another tool's key, whatever its role, is carried unchanged (ADR 0204). A key to
+// be removed that is there under another role or with no scope is an error: it would stay trusted.
+func (s *Issuer) RemoveEndpoint(ctx context.Context, sender, user string, at time.Time, committed []string, gone bool, kept []string,
+	owed policyapply.OwedRevocations) (tok string, done bool, err error) {
 	if s.Owner == "" || !strings.HasPrefix(sender, s.Owner+".") {
 		return "", false, fmt.Errorf("endpoint %q is not an endpoint of owner %q", sender, s.Owner)
 	}
@@ -444,7 +446,8 @@ func (s *Issuer) RemoveEndpoint(ctx context.Context, sender, user string, at tim
 	// or not, is another tool's. When it does not, or the key file is missing, the keys the record names are removed. With
 	// neither, as for an endpoint made while the policy switch was off or a rerun of a finished delete, none is removed.
 	var pub string // the key store's key, "" when it has none
-	_, userRevoked := base.Revocations[user]
+	id := apply.RevocationKey(user)
+	_, userRevoked := base.Revocations[id]
 	kp, err := s.Keys.EndpointKey(sender, false)
 	switch {
 	case errors.Is(err, ctlkeys.ErrNoEndpointKey):
@@ -477,12 +480,27 @@ func (s *Issuer) RemoveEndpoint(ctx context.Context, sender, user string, at tim
 		}
 		found = append(found, k)
 	}
-	old, revoked := base.Revocations[user]
+	old, revoked := base.Revocations[id]
 	if len(found) == 0 && revoked {
 		if s.Mixed() {
 			return "", false, errors.New("the servers hold different records: the key is not proved on every server, so nothing is written")
 		}
-		return agreed, true, nil
+		// user counts as revoked at any time; the other revocations owed are asked for as RevokeUsers asks.
+		lacks := func(c *jwt.AccountClaims) bool {
+			missing := owed.Missing(c)
+			if _, has := c.Revocations[id]; has {
+				delete(missing, id)
+			}
+			return len(missing) > 0
+		}
+		// A server may store another record than the one it applies, and loads the stored one when it restarts.
+		records, err := apply.RevokingRecords(ctx, apply.AtOnce(s.Resolver), s.Account, s.Trust, s.Servers)
+		if err != nil {
+			return "", false, fmt.Errorf("read the account JWT every server stores: %w", err)
+		}
+		if !lacks(base) && !slices.ContainsFunc(records, lacks) {
+			return agreed, true, nil
+		}
 	}
 	for _, k := range found {
 		delete(base.SigningKeys, k)
@@ -494,6 +512,7 @@ func (s *Issuer) RemoveEndpoint(ctx context.Context, sender, user string, at tim
 		base.Revocations.Revoke(user, at)
 	}
 	s.carryFound(base)
+	owed.AddTo(base)
 	if err := s.waitAfter(ctx, base.IssuedAt); err != nil {
 		return "", false, err
 	}
@@ -511,11 +530,12 @@ func (s *Issuer) RemoveEndpoint(ctx context.Context, sender, user string, at tim
 // applied record SignedFrom reports.
 //
 // done is true, and tok is the account JWT the servers agree on, only when every one of users is already revoked at a
-// time at or after at, in that record and in every copy the servers store: a revocation covers only credentials issued
-// up to its time, so an older one (a migrated key carries one) is raised to at and pushed, and a later one is never
-// lowered. A rerun after a proved push has a later at, so it pushes the raised revocation again: the same key entry, no
-// growth.
-func (s *Issuer) RevokeUsers(ctx context.Context, sender string, users []string, at time.Time, keysOnly bool) (tok string, done bool, err error) {
+// time at or after at, in that record and in every copy the servers store, and none of them lacks a revocation of
+// owed: a revocation covers only credentials issued up to its time, so an older one (a migrated key carries one) is
+// raised to at and pushed, and a later one is never lowered. Every one of owed is in the record it signs. A rerun after
+// a proved push has a later at, so it pushes the raised revocation again: the same key entry, no growth.
+func (s *Issuer) RevokeUsers(ctx context.Context, sender string, users []string, at time.Time, keysOnly bool,
+	owed policyapply.OwedRevocations) (tok string, done bool, err error) {
 	if s.Owner == "" || !strings.HasPrefix(sender, s.Owner+".") {
 		return "", false, fmt.Errorf("endpoint %q is not an endpoint of owner %q", sender, s.Owner)
 	}
@@ -536,7 +556,8 @@ func (s *Issuer) RevokeUsers(ctx context.Context, sender string, users []string,
 			return "", false, err
 		}
 	}
-	if revokesAll(base, users, at) {
+	lacks := func(c *jwt.AccountClaims) bool { return !revokesAll(c, users, at) || len(owed.Missing(c)) > 0 }
+	if !lacks(base) {
 		if s.Mixed() {
 			return "", false, errors.New("the servers hold different records: the key is not proved on every server, so nothing is written")
 		}
@@ -545,7 +566,7 @@ func (s *Issuer) RevokeUsers(ctx context.Context, sender string, users []string,
 		if err != nil {
 			return "", false, fmt.Errorf("read the account JWT every server stores: %w", err)
 		}
-		if !slices.ContainsFunc(records, func(c *jwt.AccountClaims) bool { return !revokesAll(c, users, at) }) {
+		if !slices.ContainsFunc(records, lacks) {
 			return agreed, true, nil
 		}
 	}
@@ -556,6 +577,7 @@ func (s *Issuer) RevokeUsers(ctx context.Context, sender string, users []string,
 		base.Revocations.Revoke(u, at) // never lowers a later one
 	}
 	s.carryFound(base)
+	owed.AddTo(base)
 	if err := s.waitAfter(ctx, base.IssuedAt); err != nil {
 		return "", false, err
 	}

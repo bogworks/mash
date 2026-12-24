@@ -513,6 +513,9 @@ func (v *applyView) outcome(st policyapply.Status, aerr error, ap *applyRun, exp
 		return v.refusals(rf.List, st)
 	case errors.Is(aerr, apply.ErrIssuerNotAccepted): // the issuer check: nothing was pushed
 		return issuerRefused("apply failed: "+config.Clean(aerr.Error()), v.keyFile, v.againUnits(), v.jsonOut, v.stdout, v.stderr)
+	case errors.Is(aerr, policyapply.ErrRevocationsLost):
+		return cliframe.ReportFold(v.stdout, v.stderr,
+			cliframe.Failf("apply failed: %s", config.Clean(aerr.Error())).WithHint(putBackHint(v.applyCmd())), v.jsonOut)
 	case aerr != nil:
 		return cliframe.ReportFold(v.stdout, v.stderr, cliframe.Failf("apply failed: %s", config.Clean(aerr.Error())), v.jsonOut)
 	}

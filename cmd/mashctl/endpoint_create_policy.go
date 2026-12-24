@@ -172,6 +172,13 @@ func createWriteKeep(err error) bool {
 	return errors.As(err, &pe) || errors.As(err, &me)
 }
 
+// putBackHint is the way out when all an account record lost is revocations: a create and an apply write on top of it,
+// so they refuse, and a reissue or a delete puts them back (#3029). again is the refused command.
+func putBackHint(again string) string {
+	return "a reissue or delete of any endpoint under the policy puts them back, e.g.\n" +
+		"  mashctl endpoint reissue ADDRESS\n  then run again:\n  " + again
+}
+
 // createWriteError words a failed write as 3b does: a stop that changed nothing prints as "not applied:", a write that
 // reached only some servers as an error that names them and says no credential was issued.
 func createWriteError(addr sap.Address, err error, again string, way lostKeyWay) error {
@@ -191,6 +198,9 @@ func createWriteError(addr sap.Address, err error, again string, way lostKeyWay)
 			"  nothing was changed"}
 		for _, d := range re.Differs {
 			lines = append(lines, "  "+config.Clean(d))
+		}
+		if re.OnlyRevocations {
+			return &epBare{lines: lines, hint: putBackHint(again)}
 		}
 		return &epBare{lines: lines, hint: "undo that change with the tool that made it, check with\n  mashctl policy show, then run again:\n  " + again}
 	case errors.As(err, &ke):

@@ -50,7 +50,7 @@ func TestDeleteEndpointLostKey(t *testing.T) {
 			must(t, err)
 			run := func(after error) error {
 				_, err := w.s.DeleteEndpoint(ctx, "acme.ops.b", cur.Generation, func(ctx context.Context, write DeleteWriteFunc) error {
-					if _, err := write(ctx, user, time.Now()); err != nil {
+					if _, err := write(ctx, []string{user}, time.Now()); err != nil {
 						return err
 					}
 					return after
@@ -168,7 +168,7 @@ func TestDeleteEndpointKeepsAnotherScopeWithTheSameName(t *testing.T) {
 	must(t, err)
 	defer unlock()
 	_, err = w.s.DeleteEndpoint(ctx, "acme.ops.b", cur.Generation, func(ctx context.Context, write DeleteWriteFunc) error {
-		_, err := write(ctx, user, time.Now())
+		_, err := write(ctx, []string{user}, time.Now())
 		return err
 	})
 	must(t, err)

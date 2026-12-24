@@ -33,7 +33,7 @@ func (f *fakeRemover) LostRevocation(context.Context, string) (string, error) {
 	return f.lost.next(), nil
 }
 func (f *fakeRemover) Changes(context.Context) ([]string, error) { return f.changes, nil }
-func (f *fakeRemover) RemoveEndpoint(_ context.Context, sender, user string, at time.Time, _ []string, _ bool, _ []string) (string, bool, error) {
+func (f *fakeRemover) RemoveEndpoint(_ context.Context, sender, user string, at time.Time, _ []string, _ bool, _ []string, _ OwedRevocations) (string, bool, error) {
 	f.gotSender, f.gotUser, f.gotAt = sender, user, at
 	return f.tok, f.done, f.err
 }

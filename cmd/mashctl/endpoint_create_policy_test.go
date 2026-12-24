@@ -646,6 +646,30 @@ func TestCreateWriteErrorNamesWhatDiffers(t *testing.T) {
 	}
 }
 
+// Lost revocations alone have a way out, which the stop names (#3029); with another difference they do not.
+func TestCreateWriteErrorOverLostRevocations(t *testing.T) {
+	addr, err := sap.ParseAddress(testenvOwnerAddr("dev", "bob"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const again = "mashctl endpoint create again"
+	differs := []string{"user key UABCDEFG...: the revocation is gone or dated earlier"}
+	for _, only := range []bool{true, false} {
+		var out, errb bytes.Buffer
+		if code := epReport(&out, &errb, createWriteError(addr, &engine.CreateRecordError{Differs: differs, OnlyRevocations: only}, again, lostKeyWay{}), false); code != 1 {
+			t.Fatalf("exit %d", code)
+		}
+		if got := strings.Contains(errb.String(), "mashctl endpoint reissue ADDRESS"); got != only {
+			t.Errorf("only revocations %v:\n%s", only, errb.String())
+		}
+		for _, l := range strings.Split(errb.String(), "\n") {
+			if utf8.RuneCountInString(l) >= 80 {
+				t.Errorf("line of %d columns: %q", utf8.RuneCountInString(l), l)
+			}
+		}
+	}
+}
+
 // An endpoint in force without its committed key is refused in one sentence, with the step that mends it.
 func TestCreateWriteErrorNamesTheKeyStore(t *testing.T) {
 	addr, err := sap.ParseAddress(testenvOwnerAddr("dev", "bob"))

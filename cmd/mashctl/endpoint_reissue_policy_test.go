@@ -37,6 +37,7 @@ type fakeReissueEngine struct {
 	ats      []time.Time
 	loaded   []nkeys.KeyPair
 	closed   int
+	putBack  int // the revocations each write puts back
 }
 
 func (f *fakeReissueEngine) ReissueEndpoint(ctx context.Context, addr string, gen uint64,
@@ -72,7 +73,7 @@ func (f *fakeReissueEngine) ReissueEndpoint(ctx context.Context, addr string, ge
 		if f.afterErr != nil {
 			return engine.ReissueWritten{}, f.afterErr
 		}
-		return engine.ReissueWritten{Proved: 2, Servers: 2, Done: f.done, ByApplied: []string{"nats-2"}, ByStored: []string{"nats-10"}}, nil
+		return engine.ReissueWritten{Proved: 2, Servers: 2, Done: f.done, ByApplied: []string{"nats-2"}, ByStored: []string{"nats-10"}, PutBack: f.putBack}, nil
 	}
 	return engine.ReissueEndpointResult{}, run(ctx, scoped, write)
 }
@@ -802,6 +803,54 @@ func TestReissueUnderPolicyCancelsALostEarlierKeyInTheSameWrite(t *testing.T) {
 	}
 	if len(*calls) != 0 {
 		t.Errorf("ordinary revocations %+v", *calls)
+	}
+}
+
+// The reissue says what its write put back, and a partial write of the old key and an earlier one speaks for both.
+func TestReissueUnderPolicySaysWhatItPutBackAndWhatStillWorks(t *testing.T) {
+	rawErr(t)
+	s := newShowEnv(t, true)
+	s.state(3, 0, policyapply.StateApplied)
+	dir, firstPub := createUnderPolicy(t, s, "lost")
+	fake, _ := fakeReissue(t, s, true)
+	a := ad("lost")
+	reissue := func(name string, more ...string) (string, string, int) {
+		t.Helper()
+		_, file, _ := epKey(t, dir, name)
+		return s.run(append([]string{"endpoint", "reissue", a.String(), "--out", filepath.Join(dir, name+".join"), "--public-key", file}, more...)...)
+	}
+	fake.putBack = 1
+	out, se, code := reissue("second")
+	if code != 0 || !strings.Contains(out, "Put back 1 lost revocation of another key.\n") {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, se)
+	}
+	fake.putBack = 2
+	out, se, code = reissue("third", "--json")
+	if code != 0 || !strings.Contains(out, `"revocations_put_back":2`) {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, se)
+	}
+	fake.putBack = 0
+	out, se, code = reissue("fourth", "--json")
+	if code != 0 || strings.Contains(out, "revocations_put_back") {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, se)
+	}
+	fifth, file, _ := epKey(t, dir, "fifth")
+	lost := lostOnly(firstPub)
+	fakeRevocations(t, func(p string) (apply.KeyRevocationTimes, error) {
+		if p == fifth {
+			return apply.KeyRevocationTimes{}, nil // the new key was never revoked
+		}
+		return lost(p)
+	})
+	fake.writeErr = &policyapply.PartialWriteError{Took: []string{"n1"}, NotTook: map[string]string{"n2": "no answer"}}
+	_, se, code = s.run("endpoint", "reissue", a.String(), "--out", filepath.Join(dir, "fifth.join"), "--public-key", file)
+	if code != 1 || !strings.Contains(strings.Join(strings.Fields(se), " "), "old key and an earlier one still work on 1 of 2 servers") {
+		t.Fatalf("exit %d, stderr %q", code, se)
+	}
+	for _, l := range strings.Split(se, "\n") {
+		if len(l) > 80 && !strings.Contains(l, dir) {
+			t.Errorf("%d columns: %q", len(l), l)
+		}
 	}
 }
 

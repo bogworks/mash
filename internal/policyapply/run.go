@@ -20,6 +20,10 @@ import (
 // JWT does not carry it. Nothing is pushed.
 var ErrSignedMismatch = errors.New("what was signed is not the compiled output that was accepted")
 
+// ErrRevocationsLost is the ErrSignedMismatch of a JWT that lacks or lowers revocations of mash's, and no more: a
+// reissue or a delete puts them back.
+var ErrRevocationsLost = fmt.Errorf("%w: the account JWT does not keep the revocations in force (missing or lowered)", ErrSignedMismatch)
+
 // ErrPendingGeneration is returned by Run when a generation is pending and the submission is not that same content.
 // A pending generation is one whose JWT was pushed but did not pass the gate, so it may still
 // be visible on servers. The operator resolves it by resubmitting the same list set: Run pushes and gates again and,
@@ -840,7 +844,7 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 			return fmt.Errorf("%w: the account JWT does not decode: %w", ErrSignedMismatch, err)
 		}
 		if lost := own.Unrevoked(tc); len(lost) > 0 {
-			return fmt.Errorf("%w: the account JWT does not keep the revocations in force (missing or lowered): %s", ErrSignedMismatch, strings.Join(lost, ", "))
+			return fmt.Errorf("%w: %s", ErrRevocationsLost, strings.Join(lost, ", "))
 		}
 		return nil
 	}
@@ -1120,7 +1124,7 @@ func KeepsRevocations(prev string, tracked bool, target string, own OwnKeys) err
 	}
 	missing := own.Lost(tc, pc)
 	if len(missing) > 0 {
-		return fmt.Errorf("%w: the account JWT does not keep the revocations in force (missing or lowered): %s", ErrSignedMismatch, strings.Join(missing, ", "))
+		return fmt.Errorf("%w: %s", ErrRevocationsLost, strings.Join(missing, ", "))
 	}
 	return nil
 }
