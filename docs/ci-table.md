@@ -7,7 +7,7 @@ Events: **pr** an ordinary pull request push; **draft** a Mergify merge-queue dr
 | File | Job (check name) | Events | Gates | Notes |
 |---|---|---|---|---|
 | ci.yml | changes | pr, draft, main | yes | the classifier (`scripts/ci-changes`) |
-| ci.yml | test (linux) | pr, draft, main | yes (required check) | heavy; skipped on a docs-only change |
+| ci.yml | test (linux) | draft, main | yes (required check) | heavy; skipped on a docs-only change; not on an ordinary pull request push (ADR 0273, on main) |
 | ci.yml | reproducible | draft, main | yes (required check) | heavy; not on an ordinary pull request push |
 | ci.yml | conformance | pr | no | fast static slice; the review starts after it; never on a queue draft |
 | ci.yml | adr-numbers | pr, draft, main | yes | cheap |
@@ -17,3 +17,5 @@ Events: **pr** an ordinary pull request push; **draft** a Mergify merge-queue dr
 | nightly.yml | test (linux, eph) | nightly | no (advisory, ADR 0123) | the ephemeral-runner pilot, once a day on main; in no required check and no Mergify condition |
 
 Not in the table, by rule: no macOS and no eph job runs on a pull request, a queue draft or a push to main.
+
+On a queue draft `test (linux)` runs on the runners labelled `mash-queue-test`, and no other job does; the other required jobs run on `mash-queue` (ADR 0278, on main). When no runner carries `mash-queue-test`, the test waits until one gets the label. It never moves to another runner, so `pr-check` waits too and no code change merges; the queue stops waiting for a batch after its `checks_timeout` (`.mergify.yml`).

@@ -147,7 +147,13 @@ func TestWorkflows_everyJobHasATimeout(t *testing.T) {
 			if j.Uses != "" {
 				continue // a reusable-workflow caller job cannot set timeout-minutes; the called workflow does
 			}
-			if j.TimeoutMinutes <= 0 || j.TimeoutMinutes > 60 {
+			// The full Linux suite under -race takes over 30 minutes on a slow runner: ci.yml's test (linux) and its
+			// nightly twin (ADR 0123: same timeout) may take 75; every other job keeps 60.
+			limit := 60
+			if (name == "ci.yml" && jn == "test") || (name == "nightly.yml" && jn == "test-eph") {
+				limit = 75
+			}
+			if j.TimeoutMinutes <= 0 || j.TimeoutMinutes > limit {
 				t.Errorf("%s: job %s has timeout-minutes %d", name, jn, j.TimeoutMinutes)
 			}
 		}
@@ -405,7 +411,7 @@ func TestCI_requiredJobsKeepTheirCheckNames(t *testing.T) {
 			}
 			// The only condition is the heavy-job one: a push always runs it (the candidate is a commit on main) and only a
 			// docs-only pull request skips it.
-			if j.If != reproIf || len(j.Strategy.Matrix) != 0 || j.ContinueOnError != nil {
+			if j.If != heavyIf || len(j.Strategy.Matrix) != 0 || j.ContinueOnError != nil {
 				t.Errorf("the reproducible job must run under the heavy-job condition only, unmatrixed and strictly: %+v", j)
 			}
 		}
@@ -495,6 +501,16 @@ func TestCI_osLegsAreIndependentJobs(t *testing.T) {
 	}
 }
 
+// noKeygen ends a test that could not make a key: a developer's machine without ssh-keygen skips it, and CI (CI is
+// set) fails, so the test cannot silently stop running there.
+func noKeygen(t *testing.T, err error, out []byte) {
+	t.Helper()
+	if os.Getenv("CI") == "" {
+		t.Skipf("no ssh-keygen: %v\n%s", err, out)
+	}
+	t.Fatalf("no ssh-keygen, and CI must have it: %v\n%s", err, out)
+}
+
 // guardRepo makes a repository whose origin/main holds X, signing with a throwaway SSH key.
 func guardRepo(t *testing.T) (dir, x string) {
 	t.Helper()
@@ -517,7 +533,7 @@ func guardRepo(t *testing.T) (dir, x string) {
 	g("fetch", "-q", "origin")
 	key := filepath.Join(root, "k")
 	if out, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key).CombinedOutput(); err != nil {
-		t.Skipf("no ssh-keygen: %v\n%s", err, out)
+		noKeygen(t, err, out)
 	}
 	pub, _ := os.ReadFile(key + ".pub")
 	if err := os.WriteFile(filepath.Join(root, "signers"), []byte("t@t "+string(pub)), 0o644); err != nil {
@@ -1503,8 +1519,8 @@ func TestCI_prCheckGatesOnEveryRequiredJob(t *testing.T) {
 	}
 	// A push to main skips the heavy jobs exactly when changes says its added paths are docs-only (code=false): the release gate
 	// (internal/release/checks.go, CheckCIWalk) judges such a head by the newest tested commit under it.
-	if tj := w.Jobs["test"]; strings.Contains(tj.If, "github.event_name") || !strings.Contains(tj.If, "needs.changes.outputs.code != 'false'") {
-		t.Errorf("the test job must skip only on the changes output (code=false), on a push as on a pull request: if %q", tj.If)
+	if tj := w.Jobs["test"]; tj.If != heavyIf {
+		t.Errorf("the test job must skip only on the changes output (code=false) and on an ordinary pull request push, never on a push to main: if %q", tj.If)
 	}
 }
 
@@ -1551,7 +1567,7 @@ func TestCI_prCheckVerdict(t *testing.T) {
 		{"true", "success", "success", "success", true},
 		{"false", "skipped", "skipped", "success", true}, // docs-only: both heavy jobs skipped
 		{"false", "success", "skipped", "success", true},
-		{"true", "success", "skipped", "success", false}, // code changed but reproducible did not run
+		{"true", "success", "skipped", "success", false}, // code changed but reproducible did not run (no event: not a pull request push)
 		{"", "success", "skipped", "success", false},
 		{"false", "skipped", "cancelled", "success", false},
 		{"false", "cancelled", "skipped", "success", false},
@@ -1576,15 +1592,17 @@ func TestCI_prCheckVerdict(t *testing.T) {
 			t.Errorf("code=%q test=%s reproducible=%s: ok=%v, want %v (%s)", c.code, c.test, c.repro, err == nil, c.ok, out)
 		}
 	}
-	// reproducible runs on a queue draft and a push only: skipped on an ordinary pull request push passes, anywhere else it fails.
+	// The heavy jobs run on a queue draft and a push only: skipped on an ordinary pull request push passes, anywhere else it fails.
 	for _, c := range []struct {
 		event, draft string
 		ok           bool
 	}{{"pull_request", "false", true}, {"pull_request", "true", false}, {"push", "false", false}, {"merge_group", "false", false}, {"", "", false}} {
-		cmd := exec.Command("bash", "-c", script)
-		cmd.Env = append(os.Environ(), "CHANGES=success", "CODE=true", "TEST=success", "REPRO=skipped", "ADR=success", "DOCS=success", "EVENT="+c.event, "DRAFT="+c.draft)
-		if out, err := cmd.CombinedOutput(); (err == nil) != c.ok {
-			t.Errorf("reproducible skipped, event=%q draft=%q: ok=%v, want %v (%s)", c.event, c.draft, err == nil, c.ok, out)
+		for _, skipped := range []string{"TEST", "REPRO"} {
+			cmd := exec.Command("bash", "-c", script)
+			cmd.Env = append(os.Environ(), "CHANGES=success", "CODE=true", "TEST=success", "REPRO=success", "ADR=success", "DOCS=success", "EVENT="+c.event, "DRAFT="+c.draft, skipped+"=skipped")
+			if out, err := cmd.CombinedOutput(); (err == nil) != c.ok {
+				t.Errorf("%s skipped, event=%q draft=%q: ok=%v, want %v (%s)", skipped, c.event, c.draft, err == nil, c.ok, out)
+			}
 		}
 	}
 	// A changes job that did not succeed is no answer, whatever the other jobs did.
