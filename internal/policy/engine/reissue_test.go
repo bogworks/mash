@@ -23,6 +23,7 @@ type fakeUserRevoker struct {
 	tok     string
 	from    string // the record a new one is built from
 	done    bool
+	lose    string // the key the first read before a push says it would lose
 }
 
 func (f *fakeUserRevoker) SignedFrom() string {
@@ -33,7 +34,9 @@ func (f *fakeUserRevoker) SignedFrom() string {
 }
 func (f *fakeUserRevoker) AppliedNow(context.Context) (string, error) { return f.SignedFrom(), nil }
 func (f *fakeUserRevoker) ReadBeforePush(context.Context, string) (string, string, error) {
-	return f.SignedFrom(), "", nil
+	lose := f.lose
+	f.lose = ""
+	return f.SignedFrom(), lose, nil
 }
 func (f *fakeUserRevoker) LostRevocation(context.Context, string) (string, error) { return "", nil }
 func (f *fakeUserRevoker) RevokeUser(_ context.Context, sender, user string, _ time.Time) (string, bool, error) {
@@ -63,7 +66,7 @@ func newReissueWorld(t *testing.T, endpoints []string, servers ...string) *reiss
 
 func reissueOnce(user string) func(context.Context, func(context.Context) (nkeys.KeyPair, error), ReissueWriteFunc) error {
 	return func(ctx context.Context, _ func(context.Context) (nkeys.KeyPair, error), write ReissueWriteFunc) error {
-		_, err := write(ctx, user, time.Unix(100, 0))
+		_, err := write(ctx, user, time.Unix(100, 0), func(context.Context) error { return nil })
 		return err
 	}
 }
@@ -150,7 +153,7 @@ func TestReissueEndpointWritesAndReplacesUnderTheLock(t *testing.T) {
 		if _, err := b.PublicKey(); err != nil {
 			t.Errorf("a second pair was wiped with the first: %v", err)
 		}
-		r, err := write(ctx, "UUSER", time.Unix(100, 0))
+		r, err := write(ctx, "UUSER", time.Unix(100, 0), func(context.Context) error { return nil })
 		wrote++
 		inRun = r
 		if !w.ledger.locked {
@@ -387,5 +390,66 @@ func TestReissueEndpointRefusesARecordThatLostWhatMashPutThere(t *testing.T) {
 				t.Errorf("pushes %d, replacements %d", w.cl.pushes, w.ledger.replaced)
 			}
 		})
+	}
+}
+
+// A record step that fails stops the write with nothing pushed (#2877).
+func TestReissueRecordFailurePushesNothing(t *testing.T) {
+	w := newReissueWorld(t, threeEndpoints, "s1", "s2")
+	stop := errors.New("not recorded")
+	_, err := reissueEndpoint(context.Background(), w.rd, "acme.dev.c", w.rec.Generation,
+		func(ctx context.Context, _ func(context.Context) (nkeys.KeyPair, error), write ReissueWriteFunc) error {
+			_, err := write(ctx, "UUSER", time.Unix(100, 0), func(context.Context) error { return stop })
+			return err
+		})
+	var pe *PushError
+	if !errors.Is(err, stop) || errors.As(err, &pe) {
+		t.Fatalf("err = %v, want the record's, with nothing pushed", err)
+	}
+	if w.cl.pushes != 0 || w.ledger.replaced != 0 {
+		t.Errorf("pushes %d, replacements %d", w.cl.pushes, w.ledger.replaced)
+	}
+}
+
+// losableLedger refuses CheckLease once lost is set.
+type losableLedger struct {
+	*lockLedger
+	lost *bool
+}
+
+func (l losableLedger) CheckLease(context.Context) error {
+	if *l.lost {
+		return policyapply.ErrLeaseLost
+	}
+	return nil
+}
+
+// A lease lost while the record was written stops the write with nothing pushed.
+func TestReissueLeaseLostDuringTheRecordPushesNothing(t *testing.T) {
+	w := newReissueWorld(t, threeEndpoints, "s1", "s2")
+	lost := false
+	w.rd.Ledger = losableLedger{w.ledger, &lost}
+	_, err := reissueEndpoint(context.Background(), w.rd, "acme.dev.c", w.rec.Generation,
+		func(ctx context.Context, _ func(context.Context) (nkeys.KeyPair, error), write ReissueWriteFunc) error {
+			_, err := write(ctx, "UUSER", time.Unix(100, 0), func(context.Context) error { lost = true; return nil })
+			return err
+		})
+	if !errors.Is(err, policyapply.ErrLeaseLost) || w.cl.pushes != 0 || w.ledger.replaced != 0 {
+		t.Fatalf("err = %v, pushes %d, replacements %d", err, w.cl.pushes, w.ledger.replaced)
+	}
+}
+
+// A write tried again after a revocation it would have lost asks for the record again and then pushes once.
+func TestReissueRecordsAgainWhenTheWriteIsTriedAgain(t *testing.T) {
+	w := newReissueWorld(t, threeEndpoints, "s1", "s2")
+	w.rev.lose = "ULOST"
+	records := 0
+	_, err := reissueEndpoint(context.Background(), w.rd, "acme.dev.c", w.rec.Generation,
+		func(ctx context.Context, _ func(context.Context) (nkeys.KeyPair, error), write ReissueWriteFunc) error {
+			_, err := write(ctx, "UUSER", time.Unix(100, 0), func(context.Context) error { records++; return nil })
+			return err
+		})
+	if err != nil || records != 2 || w.cl.pushes != 1 || w.ledger.replaced != 1 {
+		t.Fatalf("err = %v, records %d, pushes %d, replacements %d", err, records, w.cl.pushes, w.ledger.replaced)
 	}
 }
