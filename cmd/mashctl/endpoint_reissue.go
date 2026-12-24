@@ -716,11 +716,14 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 			epAfterStage()
 		}
 	}
+	// keyRecorded says this run wrote the issue record of the new key under a policy: a staged key then stays, for the
+	// rerun to use.
+	keyRecorded := false
 	// undoStaged removes what this run recorded or staged when nothing was changed: the rotation marker, or a staged key
-	// this run made (a key an earlier run staged may be the directory's key already and stays).
+	// this run made and did not record (a key an earlier run staged may be the directory's key already and stays).
 	undoStaged := func() {
 		if makeKey {
-			if made {
+			if made && !keyRecorded {
 				os.Remove(pending)
 			}
 		} else if !resume {
@@ -860,6 +863,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 					var recorded error
 					err := push(ctx, u, revokeAt, func(ctx context.Context) error {
 						recorded = record(ctx)
+						keyRecorded = keyRecorded || recorded == nil
 						return recorded
 					})
 					// A refusal of the record is worded as a refusal, not as a failed write.
@@ -913,7 +917,9 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 				return "", 0, nil, r.clockBehind(ref.Code, ref.Detail)
 			}
 			if makeKey {
-				os.Remove(pending) // a refusal changed nothing: the staged key is not needed
+				if !keyRecorded {
+					os.Remove(pending) // a refusal changed nothing: the staged key is not needed
+				}
 			} else if !resume {
 				os.Remove(marker)
 			}

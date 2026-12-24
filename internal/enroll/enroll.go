@@ -363,6 +363,9 @@ func Reissue(ctx context.Context, d Deps, addr sap.Address, publicKey string) (R
 		}
 		recorded := false
 		record := func(ctx context.Context) error {
+			if recorded { // a write tried again: one record a run
+				return nil
+			}
 			err := d.record(ctx, addr, pub, store.PurposeRotation, tok)
 			recorded = err == nil
 			return err
