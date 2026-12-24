@@ -220,7 +220,7 @@ func (a *Admin) Audit(ctx context.Context) (AuditSnapshot, error) {
 		snap.Streams = append(snap.Streams, st)
 	}
 
-	lease, err := a.js.KeyValue(ctx, store.LeaseBucket)
+	_, err = a.js.KeyValue(ctx, store.LeaseBucket)
 	if errors.Is(err, jetstream.ErrBucketNotFound) {
 		return snap, nil
 	}
@@ -234,26 +234,26 @@ func (a *Admin) Audit(ctx context.Context) (AuditSnapshot, error) {
 	default:
 		snap.LeaseError = verr.Error()
 	}
-	lkeys, err := lease.Keys(ctx)
-	if err != nil && !errors.Is(err, jetstream.ErrNoKeysFound) {
+	lkeys, err := a.entryKeys(ctx, store.LeaseBucket)
+	if err != nil {
 		return snap, fmt.Errorf("mash: lease bucket: %w", err)
 	}
-	slices.Sort(lkeys)
-	for _, k := range lkeys {
-		if strings.HasPrefix(k, lockKeyPrefix) { // an admin operation's lock, not an endpoint's lease
+	// Neither an administrator's lock nor a key that is no name is an endpoint's lease. Both expire.
+	lkeys = slices.DeleteFunc(lkeys, func(k string) bool {
+		return strings.HasPrefix(k, lockKeyPrefix) || !validKey.MatchString(k)
+	})
+	values, errs := readEach(ctx, lkeys, a.readLease)
+	for i, k := range lkeys {
+		if errors.Is(errs[i], jetstream.ErrKeyNotFound) {
 			continue
 		}
-		e, err := lease.Get(ctx, k)
-		if errors.Is(err, jetstream.ErrKeyNotFound) {
-			continue
-		}
-		if err != nil {
-			return snap, fmt.Errorf("mash: lease %s: %w", k, err)
+		if errs[i] != nil {
+			return snap, fmt.Errorf("mash: lease %s: %w", k, errs[i])
 		}
 		var lv struct {
 			Deprovisioned bool `json:"deprovisioned"`
 		}
-		_ = json.Unmarshal(e.Value(), &lv)
+		_ = json.Unmarshal(values[i], &lv)
 		snap.Leases = append(snap.Leases, AuditLease{Key: k, Tombstone: lv.Deprovisioned})
 	}
 	return snap, nil

@@ -86,15 +86,14 @@ func (a *Admin) Provision(ctx context.Context, addr sap.Address, user, account, 
 	} else if !errors.Is(err, jetstream.ErrKeyNotFound) {
 		return store.Record{}, err
 	}
-	lease, err := a.leaseKV(ctx)
-	if err != nil {
+	if _, err := a.leaseKV(ctx); err != nil {
 		return store.Record{}, err
 	}
-	switch e, err := lease.Get(ctx, flat); {
+	switch lease, err := a.readLease(ctx, flat); {
 	case err == nil:
 		// Belt and braces: the durable fence is the retired marker above. A tombstone written before markers existed
 		// still refuses here while it lives.
-		if isTombstone(e.Value()) {
+		if isTombstone(lease) {
 			return store.Record{}, fmt.Errorf("mash: endpoint %s was deprovisioned and its address is retired: a retired address is not reassigned", addr)
 		}
 	case !errors.Is(err, jetstream.ErrKeyNotFound):

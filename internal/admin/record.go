@@ -160,6 +160,22 @@ func (a *Admin) entryKeys(ctx context.Context, bucket string) ([]string, error) 
 	return keys, nil
 }
 
+// readLease is the newest value in the lease key name. The session that holds the lease wrote it, unsigned, so whatever
+// stands there counts, also a message that the KV client cannot read. Without one, or when the newest message deletes the
+// key, it is jetstream.ErrKeyNotFound.
+func (a *Admin) readLease(ctx context.Context, name string) ([]byte, error) {
+	e, err := a.stored(store.LeaseBucket).Newest(ctx, name)
+	switch {
+	case err != nil:
+		return nil, err
+	case e.Deleted:
+		return nil, jetstream.ErrKeyNotFound
+	case e.Err != nil:
+		return e.Unproven, nil
+	}
+	return e.Value, nil
+}
+
 // readConcurrency bounds the requests in flight when a whole bucket is read. An endpoint can add keys, so one request
 // after the other could take longer than a command has.
 const readConcurrency = 64
