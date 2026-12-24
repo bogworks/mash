@@ -127,6 +127,11 @@ func epReissue(in *epInput, g cliframe.Global, env func(string) string, lookup c
 	cfg, outPath, pub := t.cfg, t.outPath, t.pub
 	servers := serverCount(cfg)
 	refuse := func(r *epRefusal) (epTarget, epResult, error) { return t, epResult{}, r.err(addr) }
+	if t.join {
+		if ref := epOutFree(outPath); ref != nil {
+			return refuse(ref)
+		}
+	}
 	keys, acct, err := epAccountOf(cfg, env)
 	if err != nil {
 		return refuse(&epRefusal{"no_account_key", err.Error()})
@@ -497,6 +502,13 @@ func (r *epRun) look(addr sap.Address, makeKey bool, pub, outPath string, resume
 		return k, &epFail{code: "server", detail: admin.RewordUnavailable(uerr.Error())}
 	}
 	k.rotating = true
+	// A run that held the lock before this one, or another program, may have put a file at the join file's path: check
+	// again under the lock, before anything changes. (The creds file in the config folder has epCheckCreds.)
+	if r.join {
+		if ref := epOutFree(outPath); ref != nil {
+			return k, &epFail{refused: true, code: ref.Code, detail: ref.Detail}
+		}
+	}
 	if makeKey {
 		// The creds file is checked under the lock, before anything is staged or revoked: a file that is not this
 		// endpoint's current creds is never overwritten.
@@ -932,6 +944,9 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		return "", 0, nil, &epFail{code: "server", detail: admin.RewordUnavailable(err.Error()) + "; the endpoint may be partly reissued", again: true}
 	}
 	var werr error
+	if epAfterEnroll != nil && !(makeKey && written) {
+		epAfterEnroll()
+	}
 	if !written && (r.join || !makeKey) {
 		// A file at the output path that is not this endpoint's own creds in the config folder (those are replaced in
 		// place, after epCheckCreds) is backed up first, right before it is replaced.
@@ -946,13 +961,13 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 	case makeKey:
 		werr = epPublishStaged(res.JWT, seed, outPath, pending, false)
 	default:
-		if epAfterEnroll != nil {
-			epAfterEnroll()
-		}
 		werr = writeJoinFile(outPath, r.base.withJWT(addr.String(), res.JWT))
 		if werr == nil {
 			os.Remove(marker)
 		}
+	}
+	if errors.Is(werr, fs.ErrExist) {
+		return "", 0, nil, &epFail{refused: true, code: "file_exists", detail: fmt.Sprintf("%s appeared while the command ran; endpoint %s was reissued but %s was not written", outPath, addr, outPath), again: true}
 	}
 	if werr != nil {
 		joinHint := ""
@@ -1117,9 +1132,6 @@ func epStageKey(path string) (pub string, seed []byte, made bool, err error) {
 // epPublishStaged writes the creds file for jwtText and seed, replacing the file at path, and then, with removePending,
 // removes the pending file.
 func epPublishStaged(jwtText string, seed []byte, path, pending string, removePending bool) error {
-	if epAfterEnroll != nil {
-		epAfterEnroll()
-	}
 	creds, err := jwt.FormatUserConfig(jwtText, seed)
 	if err != nil {
 		return errors.New("the creds could not be formatted")

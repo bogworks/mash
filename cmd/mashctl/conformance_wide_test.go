@@ -307,6 +307,32 @@ func init() {
 		w.do("endpoint", "delete", confLongAddr, "--yes")
 		return wideRan{ran: w.run("endpoint", "create", confLongAddr), subs: addrSub(confLongAddr)}
 	})
+	reg("wide-file-exists", func(t *testing.T) wideRan {
+		w := wideWorld(t, "")
+		p := filepath.Join(longDir(t, 100), "join.json")
+		if err := os.WriteFile(p, []byte(aSeed), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return wideRan{ran: w.run("endpoint", "create", "acme.demo.bob", "--out", p), subs: []string{"<path>", p}}
+	})
+	reg("wide-file-appeared", func(t *testing.T) wideRan {
+		d := longDir(t, 100)
+		w := wideWorld(t, d)
+		p := filepath.Join(d, "acme.demo.bob.creds")
+		epAfterEnroll = func() { os.WriteFile(p, []byte(aSeed), 0o600) }
+		t.Cleanup(func() { epAfterEnroll = nil })
+		return wideRan{ran: w.run("endpoint", "create", "acme.demo.bob"), subs: []string{"<path>", p}}
+	})
+	reg("wide-file-appeared-reissue", func(t *testing.T) wideRan {
+		w := wideWorld(t, "")
+		w.do("endpoint", "create", "acme.demo.bob")
+		aux := longDir(t, 100)
+		_, pub, _ := epKey(t, aux, "bob")
+		p := filepath.Join(aux, "join.json")
+		epAfterEnroll = func() { os.WriteFile(p, []byte(aSeed), 0o600) }
+		t.Cleanup(func() { epAfterEnroll = nil })
+		return wideRan{ran: w.run("endpoint", "reissue", "acme.demo.bob", "--public-key", pub, "--out", p), subs: []string{"<path>", p, "<pub>", pub}}
+	})
 	reg("wide-public-key-invalid", func(t *testing.T) wideRan {
 		w := wideWorld(t, "")
 		aux := longDir(t, 100)

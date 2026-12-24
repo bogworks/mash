@@ -50,6 +50,14 @@ func pathHeadline(e *cliframe.Error, paths ...string) *cliframe.Error {
 		if path == "" || !ok {
 			continue
 		}
+		if rest == "already exists" {
+			return e.WithPathText("the file already exists\n  "+path, path)
+		}
+		if done, ok := strings.CutPrefix(rest, "appeared while the command ran; "); ok {
+			if done, ok = strings.CutSuffix(done, " but "+path+" was not written"); ok {
+				return e.WithPathText("a file appeared while the command ran\n  "+path+"\n  "+done+" but the file was not written", path)
+			}
+		}
 		const notKey = "a NATS user public key"
 		if form, ok := strings.CutPrefix(rest, "does not hold "+notKey+" ("); ok && strings.HasSuffix(form, ")") {
 			return e.WithPathText("the public key file does not hold "+notKey+"\n  "+path+"\n  (a public key is "+form, path)
