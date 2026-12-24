@@ -300,7 +300,7 @@ func TestDeleteUnderPolicyRejectedByEveryServer(t *testing.T) {
 		"  o.g.rej: not deleted\n  the record before this write is still in force\n",
 		"  tls://a:1  still applies the record before this write\n",
 		"do not restart a server before the repair",
-		"operator.nk\n  with the operator key, then run the same command again:\n  mashctl endpoint delete o.g.rej --yes\n",
+		"operator.nk\n  with the operator key\nhint: mashctl endpoint delete o.g.rej --yes\n",
 	} {
 		if !strings.Contains(se, want) {
 			t.Errorf("stderr lacks %q:\n%s", want, se)

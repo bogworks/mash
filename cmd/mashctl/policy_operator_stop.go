@@ -4,6 +4,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"path/filepath"
@@ -115,13 +116,18 @@ func operatorKeyFile(cfg config.Config, env func(string) string) string {
 	return config.Clean(filepath.Join(dir, "operator.nk"))
 }
 
-// rejectedRepair is the way back, up to the command to run again.
-func rejectedRepair(keyFile string) string {
-	head := "replace the key in " + keyFile
-	if cellwidth.String("hint: "+head) > cliframe.FoldWidth {
-		head = "replace the key in\n  " + keyFile
+// rejectedRepair is the way back, as lines of the error: the hint beside it holds only the command to run (ADR 0168).
+func rejectedRepair(keyFile string) []string {
+	head := []string{"  repair: replace the key in " + keyFile}
+	if cellwidth.String(head[0]) > cliframe.FoldWidth {
+		head = []string{"  repair: replace the key in", "    " + keyFile}
 	}
-	return head + "\n  with the operator key, then run the same command again"
+	return append(head, "  with the operator key")
+}
+
+// repairSentence is rejectedRepair in one line, for a --json message.
+func repairSentence(keyFile string) string {
+	return "repair: replace the key in " + keyFile + " with the operator key"
 }
 
 // commandLines lays units out as a command in lines of 80 columns, each but the last ending in a backslash.
@@ -140,11 +146,18 @@ func commandLines(units []string) string {
 // issuerRefused prints mashctl's refusal of an account record whose issuer it does not accept
 // (apply.ErrIssuerNotAccepted), made before anything was pushed: msg, and the repair with the command to run again.
 func issuerRefused(msg, keyFile string, again []string, jsonOut bool, stdout, stderr io.Writer) int {
-	hint := rejectedRepair(keyFile) + ":\n" + commandLines(again)
+	stop := cliframe.Failf("%s", msg).WithWrap()
 	if jsonOut {
-		hint = strings.ReplaceAll(rejectedRepair(keyFile), "\n  ", " ") + ": " + strings.Join(again, " ")
+		stop.Msg += "; " + repairSentence(keyFile)
+		return cliframe.Report(stdout, stderr, stop.WithHint(strings.Join(again, " ")), jsonOut)
 	}
-	return cliframe.Report(stdout, stderr, cliframe.Failf("%s", msg).WithWrap().WithHint(hint), jsonOut)
+	// "hint:" is laid out with the command so the first line leaves room for it.
+	hint := strings.TrimPrefix(commandLines(append([]string{"hint:"}, again...)), "  hint: ")
+	var out strings.Builder
+	code := cliframe.Report(stdout, &out, stop.WithHint(hint), jsonOut)
+	before, after, _ := strings.Cut(out.String(), "\nhint: ")
+	fmt.Fprintf(stderr, "%s\n%s\nhint: %s", before, strings.Join(rejectedRepair(keyFile), "\n"), after)
+	return code
 }
 
 // issuerStop marks the error of a create that the issuer check stopped before anything was pushed.

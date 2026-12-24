@@ -620,13 +620,12 @@ func rejectedJSON(st policyapply.Status) ([]applyServerJSON, []policyapply.Failu
 
 // rejected is a push no server applied (REQ-011): the repair, and no restart before it.
 func (v *applyView) rejected(st policyapply.Status) int {
-	hint := rejectedRepair(v.keyFile) + ":\n  " + v.applyCmd()
 	if v.jsonOut {
 		parts := []string{rejectedHead}
 		for _, l := range rejectedCause {
 			parts = append(parts, strings.TrimSpace(l))
 		}
-		parts = append(parts, strings.ReplaceAll(hint, "\n  ", " "))
+		parts = append(parts, repairSentence(v.keyFile)+", then run the same command again: "+v.applyCmd())
 		j := v.base(outcomePartial, st.Generation, strings.Join(parts, " "))
 		j.Servers, j.Failing = rejectedJSON(st)
 		writeJSON(v.stdout, j)
@@ -636,7 +635,10 @@ func (v *applyView) rejected(st policyapply.Status) int {
 	for _, l := range rejectedLines(st.Rejected, func(n string) string { return n }) {
 		fmt.Fprintln(v.stderr, wrapLine(l))
 	}
-	fmt.Fprintln(v.stderr, "hint: "+hint)
+	for _, l := range rejectedRepair(v.keyFile) {
+		fmt.Fprintln(v.stderr, l)
+	}
+	fmt.Fprintln(v.stderr, "hint: "+v.applyCmd())
 	return 1
 }
 
