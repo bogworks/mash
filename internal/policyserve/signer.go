@@ -416,6 +416,8 @@ func (s *Issuer) AddEndpoint(ctx context.Context, ep listset.EndpointTemplate) (
 // When committed names keys and the key store's key is one of them, that one is removed; else those of committed are:
 // they are what the record in force names for the endpoint. kept are the keys under the endpoint's role that the record
 // in force holds when gone: a finished removal left them. gone says the list set in force no longer has the endpoint.
+// With neither a stored key nor a committed one only the revocation is added: the caller refuses that for an endpoint
+// in force.
 //
 // done is true, and tok is the account JWT the servers agree on, when none of those keys is in it and user is already
 // revoked at any time: the removed signer already kills the credential, so a rerun after a write that was proved, or
@@ -439,13 +441,13 @@ func (s *Issuer) RemoveEndpoint(ctx context.Context, sender, user string, at tim
 	agreed := s.baseTok
 	s.mu.Unlock()
 	// The key store's key, when the record in force names it, is the only one removed: another key under the name, alike
-	// or not, is another tool's. When it does not, or the key file is missing, the keys the record names are removed. A
-	// rerun of a delete that replaced the record but did not finish (gone) needs no key file once the user is revoked.
+	// or not, is another tool's. When it does not, or the key file is missing, the keys the record names are removed. With
+	// neither, as for an endpoint made while the policy switch was off or a rerun of a finished delete, none is removed.
 	var pub string // the key store's key, "" when it has none
 	_, userRevoked := base.Revocations[user]
 	kp, err := s.Keys.EndpointKey(sender, false)
 	switch {
-	case errors.Is(err, ctlkeys.ErrNoEndpointKey) && (len(committed) > 0 || gone && userRevoked):
+	case errors.Is(err, ctlkeys.ErrNoEndpointKey):
 	case err != nil:
 		return "", false, fmt.Errorf("endpoint %s: %w", sender, err)
 	default:

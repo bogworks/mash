@@ -247,12 +247,14 @@ func TestProvenHooklessNoticeCoversResultAndFyiMail(t *testing.T) {
 	hooklessKnobs(t)
 	IdleWake = 100 * time.Millisecond
 	f := newFixture(t, "a", "b")
-	a, ev, _ := f.runSpooledClaudeFromStart(t, "a")
+	a, ev, sp := f.runSpooledClaudeFromStart(t, "a")
 	for _, k := range []kind.Kind{kind.Result, kind.FYI} {
 		if _, err := f.client(t, "b").SendWith(context.Background(), tdot("a"), "held "+string(k), SendOptions{Kind: k}); err != nil {
 			t.Fatal(err)
 		}
 	}
+	// The notice counts what the spool holds, so both messages must be there before the tool calls.
+	untilWithin(t, 15*time.Second, "both messages spooled", func() bool { return len(waiting(t, sp)) == 2 }, nil)
 	time.Sleep(10 * IdleWake)
 	if got := ev.all(); len(got) != 0 {
 		t.Fatalf("wakes %q before proven, want none", got)

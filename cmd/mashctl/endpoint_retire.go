@@ -76,6 +76,7 @@ type retireOpts struct {
 	dryRun, yes bool
 	detail      bool                        // --detail: the target warnings always print
 	again       string                      // the command that finishes a partial removal
+	create      string                      // the create of the same address, which finishes one that was cut off
 	confirm     func(messages uint64) error // asks the person; called when neither --yes nor --dry-run was given
 }
 
@@ -177,6 +178,9 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 		if errors.Is(revokeErr, ctlkeys.ErrSigningKeyLost) {
 			return failErr(revokeErr) // the key store's own error: / hint: lines
 		}
+		if apply.Unapplied(revokeErr) {
+			return unappliedRevocation(name+" was not deleted:", opts.again)
+		}
 		if errors.Is(revokeErr, apply.ErrNotConfirmed) {
 			if k, n, ok := apply.ConfirmCounts(revokeErr); ok {
 				if miss := n - k; miss > 0 {
@@ -192,7 +196,13 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 	if r, ok := findRecord(recs, addr); ok {
 		user = r.User
 	}
-	notFound := cliframe.Failf("no endpoint %s", name).WithHint(opts.list)
+	// notFound is asked for only where there is nothing to remove: it reads the policy record.
+	notFound := func() error {
+		if err := policyDeleteHalfCreated(ctx, cfg, env, adm, addr, opts.create); err != nil {
+			return err
+		}
+		return cliframe.Failf("no endpoint %s", name).WithHint(opts.list)
+	}
 	cleanup := false  // the server holds the leftovers of an interrupted removal that this run finishes
 	var lost []string // the keys of a deleted endpoint, or the earlier keys of any other, that a server still accepts
 	// notCancelledAgain is what a failed cancellation of lost says.
@@ -208,6 +218,9 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 			what := plural(len(lost), "the key", "the keys") + " of " + name
 			if user != "" { // its current key is not among them
 				what = plural(len(lost), "an earlier key", "earlier keys") + " of " + name
+			}
+			if apply.Unapplied(revokeErr) {
+				return unappliedRevocation(what+" "+plural(len(lost), "is", "are")+" not cancelled:", opts.again)
 			}
 			msg := fmt.Sprintf("%s may not be cancelled: %d servers took the cancellation but it could not be read back", what, n)
 			if miss := n - k; miss > 0 {
@@ -226,7 +239,7 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 		// No record. A run killed after the record was purged leaves the retirement marker pending, and maybe the lease
 		// and the inbox stream. The same command finishes it (ADR 0088), with or without a creds file.
 		if !found {
-			return retireResult{}, notFound
+			return retireResult{}, notFound()
 		}
 		left, eerr := adm.Exists(ctx, addr)
 		if eerr != nil {
@@ -248,7 +261,7 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 		return retireResult{}, fail("%v: nothing was changed", kerr).WithWrap().WithHint(opts.again)
 	}
 	if user == "" && !cleanup && !credsToMove(credsPath) && len(lost) == 0 {
-		return retireResult{}, notFound
+		return retireResult{}, notFound()
 	}
 	res := retireResult{cancelledAgain: len(lost), hadRecord: user != ""}
 	res.cancelOnly = user == "" && len(lost) > 0 && !cleanup && !credsToMove(credsPath)
@@ -366,7 +379,7 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 		case lerr != nil:
 			return retireResult{}, fail("%v: nothing was changed", lerr).WithWrap().WithHint(opts.again)
 		case res.cancelOnly && len(lost) == 0:
-			return retireResult{}, notFound
+			return retireResult{}, notFound()
 		}
 		cancelled = len(lost)
 		res.cancelledAgain, res.proof = cancelled, out.proof
@@ -492,7 +505,7 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 		}
 	}
 	if user == "" && !cleanup && res.renamedTo == "" && res.cancelledAgain == 0 {
-		return retireResult{}, notFound
+		return retireResult{}, notFound()
 	}
 	return res, nil
 }

@@ -77,6 +77,14 @@ func reissueOnce(user string) func(context.Context, func(context.Context) (nkeys
 	}
 }
 
+// reissueCounting is reissueOnce that counts the calls that record the new key.
+func reissueCounting(user string, records *int) func(context.Context, func(context.Context) (nkeys.KeyPair, error), ReissueWriteFunc) error {
+	return func(ctx context.Context, _ func(context.Context) (nkeys.KeyPair, error), write ReissueWriteFunc) error {
+		_, err := write(ctx, []string{user}, time.Unix(100, 0), func(context.Context) error { *records++; return nil })
+		return err
+	}
+}
+
 func TestReissueEndpointRefusals(t *testing.T) {
 	ctx := context.Background()
 	never := func(context.Context, func(context.Context) (nkeys.KeyPair, error), ReissueWriteFunc) error {
@@ -381,7 +389,11 @@ func TestReissueEndpointRefusesARecordThatLostWhatMashPutThere(t *testing.T) {
 			if tc.lose != nil {
 				tc.lose(t, w)
 			}
-			_, err := reissueEndpoint(context.Background(), w.rd, target, w.rec.Generation, reissueOnce("UUSER"))
+			records := 0
+			_, err := reissueEndpoint(context.Background(), w.rd, target, w.rec.Generation, reissueCounting("UUSER", &records))
+			if tc.want != "" && records != 0 {
+				t.Errorf("the key was recorded %d times before a refusal", records)
+			}
 			if tc.want == "" {
 				if err != nil {
 					t.Fatal(err)

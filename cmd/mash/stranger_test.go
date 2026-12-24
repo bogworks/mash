@@ -161,7 +161,7 @@ func TestStrangerHooksDisabled(t *testing.T) {
 	if got := c.call(t, "read", `{"number":1}`); !strings.Contains(got, "\n\n> hooks are off") {
 		t.Fatalf("read:\n%s", got)
 	}
-	eventually(t, testWait, "read acked the message", func() bool { return unreadOf(t, w, "a") == 0 })
+	eventually(t, shownAckBound, "read acked the message", func() bool { return unreadOf(t, w, "a") == 0 })
 }
 
 // The who tool inside serve asks who is online when called (ADR 0066): the serving endpoint answers, the one that is

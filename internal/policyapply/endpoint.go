@@ -375,7 +375,7 @@ func writeAccount(ctx context.Context, in writeAccountInput, tok string, done bo
 		return EndpointWritten{Token: tok, Proved: wp.Proved(), ByApplied: wp.ByApplied, ByStored: wp.ByStored}, nil
 	}
 	pe := partialOf(wp)
-	pe.KeptPrevious = allOK(set, acks) && keptPrevious(wp, from)
+	pe.KeptPrevious = allOK(set, acks) && apply.KeptPrevious(wp, from)
 	return EndpointWritten{Token: tok}, pe
 }
 
@@ -393,27 +393,6 @@ func allOK(set apply.ServerSet, acks []apply.ServerAck) bool {
 		ok[a.ID] = true
 	}
 	return len(set.Servers) > 0 && !slices.ContainsFunc(set.Servers, func(r apply.ServerRef) bool { return !ok[r.ID] })
-}
-
-// keptPrevious reports whether the proof wp of a push shows that no server applied it: none applies the pushed record,
-// at least one has loaded the account, every one that has applies exactly from, the record the push was built from, and
-// every other one has not loaded it. An unidentified responder may apply the pushed record, so with one it shows
-// nothing. It reads wp only, so the verdict is of one moment. The whole token is compared, never the jti (see
-// BaseReader).
-func keptPrevious(wp apply.WriteProof, from string) bool {
-	if len(wp.ByApplied) > 0 || len(wp.AppliesOther) == 0 || wp.Unidentified > 0 {
-		return false
-	}
-	for srv, why := range wp.NotProved {
-		if tok, loaded := wp.AppliesOther[srv]; loaded {
-			if tok != from {
-				return false
-			}
-		} else if !strings.HasPrefix(why, "has not loaded the account") {
-			return false
-		}
-	}
-	return true
 }
 
 // accountCounts is the number of signing keys and revocation entries of the account record tok, read from its payload

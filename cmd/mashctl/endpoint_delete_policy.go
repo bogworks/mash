@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/cellwidth"
 	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/config"
@@ -44,6 +45,33 @@ func policyDeleteStop(cfg config.Config, env func(string) string) error {
 		return cliframe.Failf("cannot read the operator key: %s; nothing was changed", config.Clean(strings.TrimPrefix(err.Error(), "mashctl: "))).WithWrap()
 	}
 	return policyStop("delete", cfg, env, ks)
+}
+
+// policyDeleteHalfCreated is the stop of a delete that found nothing to remove while the policy record in force names
+// the address: a create stopped before it wrote the directory record. nil otherwise, and when that cannot be read.
+func policyDeleteHalfCreated(ctx context.Context, cfg config.Config, env func(string) string, adm *admin.Admin, addr sap.Address, create string) error {
+	ledger, err := policyLedgerOf(ctx, cfg, env, adm)
+	if err != nil || ledger == nil {
+		return nil
+	}
+	ls, ok, err := ledger.InForceListSet()
+	if err != nil || !ok {
+		return nil
+	}
+	compiled, err := listset.Compile(ls)
+	if err != nil || !slices.ContainsFunc(compiled.Endpoints, func(e listset.EndpointTemplate) bool { return e.Sender == addr.String() }) {
+		return nil
+	}
+	msg := fmt.Sprintf("no endpoint %s: the policy record names it, so a create stopped before it finished", addr)
+	if ks, err := openKeys(cfg, env); err == nil {
+		kp, err := ks.EndpointKey(addr.String(), false)
+		if err != nil { // the create cannot finish without its key
+			msg += fmt.Sprintf("; restore endpoints/%s.nk of the key store from your backup first", addr)
+		} else {
+			kp.Wipe()
+		}
+	}
+	return cliframe.Failf("%s", msg).WithWrapAt(68).WithHint(create)
 }
 
 // policyDeleteRun removes the endpoint's keys from the account. eng holds the policy lock (policyHoldDelete), so a
@@ -117,6 +145,7 @@ func policyDeleteError(addr sap.Address, err error, keyFile, again string) error
 		mv *engine.CreateMovedError
 		pd *engine.CreatePendingError
 		tc *listset.TemplateChangeError
+		ke *engine.CreateKeyError
 		re *engine.CreateRecordError
 	)
 	switch {
@@ -130,6 +159,9 @@ func policyDeleteError(addr sap.Address, err error, keyFile, again string) error
 	case errors.As(err, &pe) && pe.KeptPrevious:
 		lines := []string{"error: " + rejectedHead, "  " + name + ": not deleted", "  " + recordKept}
 		return rejectedStopped(lines, pe, keyFile, again+" --yes")
+	case errors.As(err, &ke):
+		return &epBare{lines: []string{"not applied: " + name + ": " + ke.Error() + "; nothing was changed"},
+			hint: "restore this file of the key store from your backup:\n  endpoints/" + name + ".nk\n  then run again:\n  " + again + " --yes"}
 	case errors.As(err, &pe):
 		row := func(n string) string { // the server URL when known, else its name
 			if u := pe.URLs[n]; u != "" {

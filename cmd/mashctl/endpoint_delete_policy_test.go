@@ -565,3 +565,55 @@ func TestDeleteRejectedAfterAnEarlierKeyWasCancelled(t *testing.T) {
 		t.Errorf("exit %d, want %q in:\n%s", code, want, se)
 	}
 }
+
+// An endpoint in force whose scoped key is lost: the stop names the file to restore and the command to run again.
+func TestPolicyDeleteErrorNamesTheKeyStore(t *testing.T) {
+	rerr := policyDeleteError(ad("ref"), &engine.CreateKeyError{Sender: "o.g.ref", Missing: true}, "operator.nk", "mashctl endpoint delete o.g.ref")
+	rawErr(t)
+	var out, errb strings.Builder
+	if code := epReport(&out, &errb, rerr, false); code != 1 {
+		t.Fatalf("exit %d", code)
+	}
+	for _, want := range []string{"not applied: o.g.ref: its scoped key is not in the key store;\n  nothing was changed\n",
+		"\n  endpoints/o.g.ref.nk\n", "\n  mashctl endpoint delete o.g.ref --yes"} {
+		if !strings.Contains(errb.String(), want) {
+			t.Errorf("no %q in:\n%s", want, errb.String())
+		}
+	}
+}
+
+// A delete of an address that only the policy record names says so and names the create that finishes it.
+func TestDeleteUnderPolicyOfAHalfCreatedEndpoint(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.state(3, 0, policyapply.StateApplied)
+	name := strings.Fields(showEndpoints)[0]
+	said := func() string {
+		t.Helper()
+		out, se, code := s.run("endpoint", "delete", name, "--yes")
+		if code != 1 || out != "" {
+			t.Fatalf("exit %d, stdout %q, stderr %q", code, out, se)
+		}
+		return strings.Join(strings.Fields(se), " ")
+	}
+	want := []string{"the policy record names it", "hint: mashctl endpoint create " + name}
+	got := said()
+	for _, w := range append(want, "from your backup") {
+		if !strings.Contains(got, w) {
+			t.Errorf("no key: %q not in %q", w, got)
+		}
+	}
+	kp, err := s.keys().EndpointKey(name, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kp.Wipe()
+	got = said()
+	for _, w := range want {
+		if !strings.Contains(got, w) {
+			t.Errorf("with the key: %q not in %q", w, got)
+		}
+	}
+	if strings.Contains(got, "backup") {
+		t.Errorf("with the key: %q", got)
+	}
+}
