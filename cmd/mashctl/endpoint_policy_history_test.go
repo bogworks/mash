@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -53,8 +54,8 @@ func (d *damageWorld) policyInForce() {
 	}
 }
 
-// Under a policy the engine's one write takes one key; the others that a damaged record left are revoked too. The key
-// whose history is full is cancelled for every issue time, whichever way it goes.
+// Under a policy the engine's one write takes every key that a damaged record left, at the latest of their times: the
+// history of one is full, so that is every issue time.
 func TestDeleteUnderPolicyOfADamagedRecordCancelsEveryKey(t *testing.T) {
 	d := newDamageWorld(t)
 	second := newUserKey(t)
@@ -73,23 +74,22 @@ func TestDeleteUnderPolicyOfADamagedRecordCancelsEveryKey(t *testing.T) {
 	if r.code != 0 {
 		t.Fatalf("exit %d\n%s%s", r.code, r.out, r.errs)
 	}
-	if len(fake.users) != 1 || len(fake.gens) != 1 || fake.gens[0] != 1 {
-		t.Fatalf("the engine wrote %v at generation %v", fake.users, fake.gens)
+	if len(fake.writes) != 1 || len(fake.gens) != 1 || fake.gens[0] != 1 {
+		t.Fatalf("the engine wrote %v at generation %v", fake.writes, fake.gens)
+	}
+	if len(fake.users) != 2 || !slices.Contains(fake.users, d.key) || !slices.Contains(fake.users, second) {
+		t.Errorf("the engine wrote %v, not %s and %s", fake.users, d.key, second)
+	}
+	if !fake.ats[0].Equal(ctl.RevokedForAll) {
+		t.Errorf("the keys are cancelled up to %s", fake.ats[0])
 	}
 	cfg, env := d.config()
 	at, err := accountRevocations(d.ctx, cfg, env, serverCount(cfg))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(at) != 1 {
+	if len(at) != 0 {
 		t.Errorf("revoked besides the engine's write: %v", at)
-	}
-	at[fake.users[0]] = fake.ats[0]
-	if !at[d.key].Equal(ctl.RevokedForAll) {
-		t.Errorf("the key with the full history is cancelled up to %s", at[d.key])
-	}
-	if got := at[second]; got.IsZero() || got.After(time.Now().Add(time.Hour)) {
-		t.Errorf("the second key is cancelled up to %s", got)
 	}
 	if s, err := d.adm.RetireState(d.ctx, d.addr); err != nil || s != store.RetiredFinal {
 		t.Errorf("the retired name: %q %v", s, err)
