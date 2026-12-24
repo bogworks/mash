@@ -185,10 +185,10 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 	user := rec.User
 	current := []string{user} // what the removal cancels: more than one only when the record is damaged
 	notFound := cliframe.Failf("no endpoint %s", name).WithHint("mashctl endpoint list")
-	cleanup := false  // the server holds the leftovers of an interrupted removal that this run finishes
-	vouched := false  // the keys are from what the administrator can trust, not from the record
-	unread := ""      // why the issue record, one of those sources, could not be read
-	var lost []string // the keys of a deleted endpoint, or the earlier keys of any other, that a server still accepts
+	cleanup := false   // the server holds the leftovers of an interrupted removal that this run finishes
+	vouched := false   // the keys are from what the administrator can trust, not from the record
+	var more *moreKeys // why there may be other keys than those
+	var lost []string  // the keys of a deleted endpoint, or the earlier keys of any other, that a server still accepts
 	// notCancelledAgain is what a failed cancellation of lost says.
 	notCancelledAgain := func(revokeErr error) error {
 		if errors.Is(revokeErr, ctlkeys.ErrSigningKeyLost) {
@@ -234,7 +234,7 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 		case badRecord && state != store.RetiredFinal, state == admin.RetireUnsigned && (left || credsToMove(credsPath)):
 			// A damaged record says nothing about the key that a removal has to revoke, and an unsigned entry in the retired
 			// names proves no removal: the key comes from elsewhere.
-			if current, unread, err = removalKeys(ctx, cfg, env, adm, servers, addr, marked, badRecord); err != nil {
+			if current, more, err = removalKeys(ctx, cfg, env, adm, servers, addr, badRecord, marked); err != nil {
 				return retireResult{}, err
 			}
 			user, vouched, stopped = current[0], true, true // it may be cancelled already
@@ -271,6 +271,27 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 	res.cancelOnly = user == "" && len(lost) > 0 && !cleanup && !credsToMove(credsPath)
 	if res.messages, res.hadInbox, err = adm.InboxCount(ctx, addr); err != nil {
 		return retireResult{}, fail("%v", err)
+	}
+	unchanged := false // the run stopped before it cancelled the known keys
+	// notDeleted ends a run that has cancelled every known key when there may be others, and a dry run that would.
+	notDeleted := func() *cliframe.Error {
+		hint := more.hint
+		if hint == "" {
+			hint = opts.again
+		}
+		if unchanged {
+			return cliframe.Failf("%s was not deleted: %s, so it may have other keys; nothing was changed", name, plainMsg(more.why)).WithWrapAt(68).WithHint(hint)
+		}
+		format := "%s was not deleted: %s, so it may have other keys; the known %s cancelled and nothing else was changed: %s"
+		keysAre := plural(len(current), "key is", "keys are")
+		if opts.dryRun {
+			format = "%s would not be deleted: %s, so it may have other keys; only the known %s be cancelled: %s"
+			keysAre = plural(len(current), "key would", "keys would")
+		}
+		return cliframe.Failf(format, name, plainMsg(more.why), keysAre, strings.Join(current, ", ")).WithWrapAt(68).WithHint(hint)
+	}
+	if opts.dryRun && more != nil {
+		return retireResult{}, notDeleted()
 	}
 	if opts.dryRun {
 		res.planned = true
@@ -420,6 +441,11 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 			if beforeRetireRevoke != nil {
 				beforeRetireRevoke()
 			}
+			if push != nil && more != nil {
+				// A stop after the engine's write would leave the policy without an endpoint that still exists.
+				unchanged = true
+				return errMoreKeys
+			}
 			// Inside the guarded removal, under the name's lock, just before the revoke.
 			cerr, rerr := revokeChecked(ctx, recorder, cfg, env, servers, name, credsPath, current, &revokeOut, stderr, revokeAll)
 			if cerr != nil {
@@ -431,8 +457,8 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 				return fmt.Errorf("user key %s...: %w", ctl.ShortKey(current[0]), rerr)
 			}
 			revokedOK = true
-			if unread != "" {
-				fmt.Fprintln(stderr, cliframe.Fold(fmt.Sprintf("warning: %s; %s may have other keys, and those were not cancelled", unread, name)))
+			if more != nil {
+				return errMoreKeys // before anything is removed
 			}
 			return nil
 		})
@@ -462,7 +488,7 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 				stop = fail("%v; %s", serr, ctl.NotRevoked)
 				return stop
 			}
-			if current, unread, err = removalKeys(ctx, cfg, env, adm, servers, addr, marked, true); err != nil {
+			if current, more, err = removalKeys(ctx, cfg, env, adm, servers, addr, true, user, marked); err != nil {
 				stop = err
 				return stop
 			}
@@ -486,6 +512,9 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 		}
 		if stop != nil {
 			return retireResult{}, stop
+		}
+		if errors.Is(err, errMoreKeys) {
+			return retireResult{}, notDeleted()
 		}
 		if err != nil {
 			if admin.IsRefusal(err) {

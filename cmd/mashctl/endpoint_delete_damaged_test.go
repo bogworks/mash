@@ -200,6 +200,112 @@ func TestEndpointDeleteWhileItsRecordIsDamaged(t *testing.T) {
 	d.gone(d.key)
 }
 
+// The key in the signed record that delete read is cancelled too when that record is damaged afterwards and the issue
+// record does not name the key any more, beside every other key that it names.
+func TestEndpointDeleteKeepsTheKeyOfTheSignedRecord(t *testing.T) {
+	for name, older := range map[string]bool{"alone": false, "beside an older key": true} {
+		t.Run(name, func(t *testing.T) {
+			d := newDamageWorld(t)
+			d.dropCreds()
+			keys := []string{d.key}
+			if older {
+				keys = append(keys, d.olderKey())
+			}
+			afterRetireRead = func() { d.flood(d.key); d.damage() }
+			t.Cleanup(func() { afterRetireRead = nil })
+			r := d.run("endpoint", "delete", "acme.demo.bad", "--yes")
+			if r.code != 0 {
+				t.Fatalf("exit %d %q %q", r.code, r.out, r.errs)
+			}
+			if d.connects() {
+				t.Error("the credential still connects")
+			}
+			for _, k := range keys {
+				if !revokedNow(d, k) {
+					t.Errorf("the account does not cancel %.8s", k)
+				}
+			}
+		})
+	}
+}
+
+// stopped checks that delete ended with exit 1 after it cancelled the keys, says so with their names, and left the record,
+// the inbox and the name as they were.
+func (d *damageWorld) stopped(why, hint string, keys ...string) {
+	d.t.Helper()
+	r := d.run("endpoint", "delete", "acme.demo.bad", "--yes")
+	d.t.Log(r.errs)
+	text := strings.Join(strings.Fields(r.errs), " ")
+	for _, want := range append([]string{"acme.demo.bad was not deleted: " + why, "cancelled and nothing else was changed", "hint: " + hint}, keys...) {
+		if !strings.Contains(text, want) {
+			d.t.Errorf("lacks %q", want)
+		}
+	}
+	if r.code != 1 || strings.Contains(r.out, "Deleted endpoint") || strings.Contains(text, "nothing was changed") {
+		d.t.Errorf("exit %d %q", r.code, r.out)
+	}
+	for _, k := range keys {
+		if !revokedNow(d, k) {
+			d.t.Errorf("the account does not cancel %.8s", k)
+		}
+	}
+	if s, err := d.adm.RetireState(d.ctx, d.addr); err != nil || s != "" {
+		d.t.Errorf("the retired name: %q %v", s, err)
+	}
+	if _, err := d.js.Stream(d.ctx, d.addr.InboxStream()); err != nil {
+		d.t.Errorf("the inbox: %v", err)
+	}
+	if ok, err := d.adm.Exists(d.ctx, d.addr); err != nil || !ok {
+		d.t.Errorf("the record: %v %v", ok, err)
+	}
+	if _, err := os.Stat(d.creds()); err != nil {
+		d.t.Errorf("the creds file: %v", err)
+	}
+}
+
+// olderKey is another key that the issue record gives to the endpoint, not cancelled.
+func (d *damageWorld) olderKey() string {
+	d.t.Helper()
+	k := newUserKey(d.t)
+	if err := d.adm.RecordIssued(d.ctx, store.Issued{PublicKey: k, Address: d.addr.Flat(), Kind: store.IssuedEndpoint}); err != nil {
+		d.t.Fatal(err)
+	}
+	return k
+}
+
+// When the issue record cannot be read in time, delete cancels the keys that it knows and removes nothing. With more time
+// it cancels the others too and removes the endpoint. It does not matter when the directory record was damaged.
+func TestEndpointDeleteStopsWhenTheIssueRecordWasNotRead(t *testing.T) {
+	for name, before := range map[string]bool{"damaged before": true, "damaged while the prompt is open": false} {
+		t.Run(name, func(t *testing.T) {
+			d := newDamageWorld(t)
+			older := d.olderKey()
+			unread := func() { issueShare = func(context.Context) time.Duration { return 0 } }
+			t.Cleanup(func() { issueShare, afterRetireRead = adminShare, nil })
+			if before {
+				d.damage()
+				unread()
+				r := d.run("endpoint", "delete", "acme.demo.bad", "--dry-run")
+				if text := strings.Join(strings.Fields(r.errs), " "); r.code != 1 || !strings.Contains(text, "would not be deleted: the issue record could not be read in time") || !strings.Contains(text, "only the known key would be cancelled: "+d.key) || revokedNow(d, d.key) {
+					t.Errorf("the dry run: exit %d %q", r.code, r.errs)
+				}
+			} else {
+				afterRetireRead = func() { d.damage(); unread() }
+			}
+			d.stopped("the issue record could not be read in time", "run it again with a longer admin_timeout", d.key)
+			if revokedNow(d, older) {
+				t.Error("the other key was cancelled, so the rest of this test shows nothing")
+			}
+			issueShare, afterRetireRead = adminShare, nil
+			d.do("endpoint", "delete", "acme.demo.bad", "--yes")
+			d.gone(d.key, older)
+			if !revokedNow(d, older) {
+				t.Error("the other key still works")
+			}
+		})
+	}
+}
+
 func TestEndpointDeleteOfADamagedRecordNeedsATrustedKey(t *testing.T) {
 	d := newDamageWorld(t)
 	d.dropCreds()
@@ -702,29 +808,6 @@ func TestDoctorGivesTheSigningCommandOnce(t *testing.T) {
 		t.Errorf("exit %d\n%s%s", r.code, r.out, r.errs)
 	}
 	t.Log("\n" + r.out)
-}
-
-// Another source names a key while the issue record cannot be read: the delete goes on, says what it could not see, and
-// ends with an error, because an earlier key may still work.
-func TestEndpointDeleteSaysThatTheIssueRecordWasNotRead(t *testing.T) {
-	const warning = "warning: the issue record could not be read in time; acme.demo.bad may have other keys, and those were not cancelled"
-	for name, unread := range map[string]bool{"unread": true, "read": false} {
-		t.Run(name, func(t *testing.T) {
-			d := newDamageWorld(t)
-			d.damage()
-			if unread {
-				issueShare = func(context.Context) time.Duration { return 0 }
-				t.Cleanup(func() { issueShare = adminShare })
-			}
-			r := d.run("endpoint", "delete", "acme.demo.bad", "--yes")
-			if text := strings.Join(strings.Fields(r.errs), " "); (r.code == 1) != unread || r.code > 1 || strings.Contains(text, warning) != unread || strings.Contains(text, "not every earlier key of acme.demo.bad could be checked in time") != unread {
-				t.Errorf("exit %d\n%s%s", r.code, r.out, r.errs)
-			}
-			if d.connects() {
-				t.Error("the credential still connects")
-			}
-		})
-	}
 }
 
 // The refusal does not say that no source names a key when one does, and the key is cancelled.

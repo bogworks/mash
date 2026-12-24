@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -95,7 +96,32 @@ func TestDeleteUnderPolicyOfADamagedRecordCancelsEveryKey(t *testing.T) {
 	}
 }
 
-// The record is damaged after it was read, and nothing else names the key: the refusal is the one without a policy.
+// Under a policy delete stops before the engine's write when the endpoint may have other keys: a stop after it would leave
+// the policy without an endpoint that still exists.
+func TestDeleteUnderPolicyStopsBeforeTheWrite(t *testing.T) {
+	d := newDamageWorld(t)
+	d.policyInForce()
+	d.damage()
+	fake := &fakeDeleteEngine{}
+	prev := policyDeleteConnect
+	policyDeleteConnect = func(context.Context, config.Config) (deleteEngine, error) { return fake, nil }
+	issueShare = func(context.Context) time.Duration { return 0 }
+	t.Cleanup(func() { policyDeleteConnect, issueShare = prev, adminShare })
+	errs := d.refused("acme.demo.bad was not deleted: the issue record could not be read in time, so it may have other keys")
+	if !strings.Contains(errs, "hint: run it again with a longer admin_timeout") {
+		t.Errorf("no way out: %q", errs)
+	}
+	if len(fake.gens) != 1 || len(fake.users) != 0 || revokedNow(d, d.key) {
+		t.Errorf("the engine ran at %v and wrote %v", fake.gens, fake.users)
+	}
+	issueShare = adminShare
+	d.do("endpoint", "delete", "acme.demo.bad", "--yes")
+	if len(fake.users) != 1 || fake.users[0] != d.key {
+		t.Errorf("the engine wrote %v", fake.users)
+	}
+}
+
+// The record is damaged after it was read, and nothing else names the key: the engine writes the key of the signed record.
 func TestDeleteUnderPolicyWhileItsRecordIsDamaged(t *testing.T) {
 	d := newDamageWorld(t)
 	d.dropCreds()
@@ -106,8 +132,8 @@ func TestDeleteUnderPolicyWhileItsRecordIsDamaged(t *testing.T) {
 	policyDeleteConnect = func(context.Context, config.Config) (deleteEngine, error) { return fake, nil }
 	afterRetireRead = d.damage
 	t.Cleanup(func() { policyDeleteConnect, afterRetireRead = prev, nil })
-	d.refused("no trusted source names its key")
-	if len(fake.gens) != 1 || len(fake.users) != 0 {
+	d.do("endpoint", "delete", "acme.demo.bad", "--yes")
+	if len(fake.gens) != 1 || len(fake.users) != 1 || fake.users[0] != d.key {
 		t.Errorf("the engine ran at %v and wrote %v", fake.gens, fake.users)
 	}
 }
