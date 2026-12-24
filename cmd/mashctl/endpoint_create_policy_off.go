@@ -26,7 +26,7 @@ func policyCreateStop(config.Config, func(string) string, *ctlkeys.Authority) er
 
 // policyCreateWrite is never reached without the policy tag (the generation in force is always 0). It refuses, rather
 // than issue a credential that the account does not know, if it ever were.
-func policyCreateWrite(context.Context, config.Config, func(string) string, sap.Address, int, string,
+func policyCreateWrite(context.Context, config.Config, func(string) string, sap.Address, int, string, lostKeyWay,
 	func(context.Context, *policyCreated) error) (*policyCreated, bool, bool, error) {
 	return nil, false, false, cliframe.Failf("create under a policy is not built into this mashctl; nothing was changed")
 }

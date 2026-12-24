@@ -77,7 +77,7 @@ func policyStop(verb string, cfg config.Config, env func(string) string, ks *ctl
 // call is kept for the rerun. A returned error is what the command prints. finished is true when finish was called: its
 // error, if any, is then finish's own (the caller already holds it), and the *policyCreated is returned so that the
 // caller calls release on it. When finish was not called, the *policyCreated is nil.
-func policyCreateWrite(ctx context.Context, cfg config.Config, env func(string) string, addr sap.Address, gen int, again string,
+func policyCreateWrite(ctx context.Context, cfg config.Config, env func(string) string, addr sap.Address, gen int, again string, way lostKeyWay,
 	finish func(context.Context, *policyCreated) error) (pc *policyCreated, keep, finished bool, err error) {
 	name := addr.String()
 	eng, err := policyCreateConnect(ctx, cfg)
@@ -121,7 +121,7 @@ func policyCreateWrite(ctx context.Context, cfg config.Config, env func(string) 
 		return nil, false, false, cliframe.Failf("%s: the account write did not finish; nothing was changed", name)
 	}
 	keep = createWriteKeep(err)
-	shown := createWriteError(addr, err, again)
+	shown := createWriteError(addr, err, again, way)
 	if !keep { // nothing was pushed
 		shown = markIssuerStop(err, shown)
 	}
@@ -174,7 +174,7 @@ func createWriteKeep(err error) bool {
 
 // createWriteError words a failed write as 3b does: a stop that changed nothing prints as "not applied:", a write that
 // reached only some servers as an error that names them and says no credential was issued.
-func createWriteError(addr sap.Address, err error, again string) error {
+func createWriteError(addr sap.Address, err error, again string, way lostKeyWay) error {
 	name := addr.String()
 	var (
 		pe *policyapply.PartialWriteError
@@ -195,10 +195,15 @@ func createWriteError(addr sap.Address, err error, again string) error {
 		return &epBare{lines: lines, hint: "undo that change with the tool that made it, check with\n  mashctl policy show, then run again:\n  " + again}
 	case errors.As(err, &ke):
 		// Restoring the file keeps the address: that of a deleted endpoint cannot be used again.
+		// Without the directory record nothing repairs a lost key but the restore: delete answers "no endpoint", and
+		// an apply cannot probe an endpoint of the record in force without its key.
+		repair := ""
+		if way.recorded {
+			repair = "\n  With no backup, delete it (its name cannot be used again), then apply:\n  " + way.delete +
+				"\n  " + way.apply
+		}
 		return &epBare{lines: []string{"not applied: " + name + ": " + ke.Error() + "; nothing was changed"},
-			hint: "restore this file of the key store from your backup:\n  endpoints/" + name + ".nk\n  then run again:\n  " + again +
-				"\n  With no backup, delete it (its name cannot be used again), then apply:\n  mashctl endpoint delete " + name +
-				"\n  mashctl policy apply FILE"}
+			hint: "restore this file of the key store from your backup:\n  endpoints/" + name + ".nk\n  then run again:\n  " + again + repair}
 	case errors.As(err, &pe):
 		lines := []string{fmt.Sprintf("%s: %s; no credential issued, so it cannot connect yet", name, pe.Error())}
 		row := func(n string) string { // the server URL when known, else its name
