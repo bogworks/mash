@@ -220,6 +220,7 @@ func TestE2EDeleteUnderPolicy(t *testing.T) {
 		step(t, "the account's signing keys lost exactly %s's scoped key (%d -> %d); every other key and template is identical", gus, len(withGus.keys), len(gone.keys))
 	}
 	revAfter := d.readRevocationTimes(ctx, t)
+	sameRevocations(t, revBefore, revAfter, "the delete")
 	if revAfter[userKey] == 0 {
 		t.Errorf("%s's user key %s is not in the account's revocations", gus, userKey)
 	} else {

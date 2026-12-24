@@ -449,12 +449,12 @@ func pushed(ctx context.Context, in GateInput, tok string, log *pushLog) bool {
 		log.unmatched = true
 	}
 	acks, err := in.Cluster.Push(ctx, tok, slices.Clone(set.Names))
-	if err != nil {
-		return false
-	}
-	if un := unlistedAcks(set, acks); len(un) > 0 {
+	if un := unlistedAcks(set, acks); len(un) > 0 { // also those that came before an error
 		log.unlisted = append(log.unlisted, un...)
 		log.unmatched = true
+	}
+	if err != nil {
+		return false
 	}
 	got := map[string]bool{}
 	ok := true

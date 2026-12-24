@@ -41,6 +41,16 @@ func (d *deployment) readRevocationTimes(ctx context.Context, t *testing.T) map[
 	return m
 }
 
+// sameRevocations reports every revocation of before that after lacks or has at another time.
+func sameRevocations(t *testing.T, before, after map[string]int64, what string) {
+	t.Helper()
+	for k, ts := range before {
+		if got, ok := after[k]; !ok || got != ts {
+			t.Errorf("the revocation of %s was removed or changed by %s: time %d -> %d", k, what, ts, got)
+		}
+	}
+}
+
 // timedReissue runs `mashctl endpoint reissue addr args...` like timedDelete does (no receipt entry of its own; the
 // caller records the ones it chooses) and says how long it took.
 func (d *deployment) timedReissue(ctx context.Context, addr string, args ...string) (result, time.Duration) {
@@ -226,11 +236,7 @@ func TestE2EReissueUnderPolicy(t *testing.T) {
 			gained = append(gained, k)
 		}
 	}
-	for k := range revBefore {
-		if revAfter[k] == 0 {
-			t.Errorf("revocation %s was removed by the reissue", k)
-		}
-	}
+	sameRevocations(t, revBefore, revAfter, "the reissue")
 	if len(gained) != 1 || gained[0] != oldUser {
 		t.Errorf("the reissue added revocations %v, want exactly %s's old user key %s", gained, gus, oldUser)
 	} else {

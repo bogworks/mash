@@ -2,6 +2,7 @@ package apply
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -55,5 +56,33 @@ func TestPushCollectsALateAnswer(t *testing.T) {
 		if took < c.late || took > 10*time.Second {
 			t.Errorf("%s: took %s", c.name, took)
 		}
+	}
+}
+
+// A connection that fails while Push collects is an error, with the answers that came before it: the list may be short.
+func TestPushReturnsAConnectionFailure(t *testing.T) {
+	srv, err := server.NewServer(&server.Options{Host: "127.0.0.1", Port: -1, NoLog: true, NoSigs: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	go srv.Start()
+	t.Cleanup(srv.Shutdown)
+	if !srv.ReadyForConnections(10 * time.Second) {
+		t.Fatal("nats-server did not start")
+	}
+	nc, err := nats.Connect(srv.ClientURL(), nats.NoReconnect())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(nc.Close)
+	if _, err := nc.Subscribe(updateSubject, func(m *nats.Msg) {
+		_ = m.Respond([]byte(`{"server":{"id":"ID1","name":"s1"},"data":{"code":200}}`))
+		time.AfterFunc(300*time.Millisecond, nc.Close)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	acks, err := NATS{Conn: nc, Late: 20 * time.Second, AckWait: 20 * time.Second}.Push(context.Background(), "tok", []string{"s1"})
+	if err == nil || errors.Is(err, nats.ErrTimeout) || len(acks) != 1 || acks[0].ID != "ID1" {
+		t.Fatalf("answers %+v, err %v", acks, err)
 	}
 }

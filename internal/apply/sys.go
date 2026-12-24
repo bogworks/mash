@@ -411,8 +411,11 @@ func (n NATS) Push(ctx context.Context, token string, expect []string) ([]Server
 				break
 			}
 			msg, err := sub.NextMsg(left)
-			if err != nil {
+			if errors.Is(err, nats.ErrTimeout) {
 				break
+			}
+			if err != nil {
+				return acks, err // not the end of the wait: more servers may have answered
 			}
 			a := parseAck(msg.Data)
 			acks = append(acks, a)
