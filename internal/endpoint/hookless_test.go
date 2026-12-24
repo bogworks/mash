@@ -166,6 +166,25 @@ func TestReadAcksOnlyWhenProvenHookless(t *testing.T) {
 	}
 }
 
+// One tool call is not two, however long its result takes to write: MarkRead runs after the write, HookGrace or more
+// after the call was recorded, and must not count that moment as a second call (ADR 0041).
+func TestReadOfOneSlowCallDoesNotProveHookless(t *testing.T) {
+	hooklessKnobs(t)
+	f := newFixture(t, "a", "b")
+	a, _, sp := f.runSpooledClaudeFromStart(t, "a")
+	sendTask(t, f, "the body")
+	until(t, "spooled", func() bool { return len(waiting(t, sp)) == 1 })
+	seq := waiting(t, sp)[0].Seq
+	a.ToolCalled(time.Now())                    // the read call ends
+	time.Sleep(HookGrace + 50*time.Millisecond) // its result is written
+	if a.MarkRead(MsgRef{Seq: seq}) {
+		t.Fatal("MarkRead drained after one tool call")
+	}
+	if n := unread(t, a); n != 1 || len(waiting(t, sp)) != 1 {
+		t.Fatalf("unread %d, waiting %d, want 1 and 1", n, len(waiting(t, sp)))
+	}
+}
+
 // A hook run ends the hookless states: delivery is normal again, the backoff resumes, and the read tool no longer
 // acks.
 func TestAHookRunEndsHooklessMode(t *testing.T) {

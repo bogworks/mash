@@ -1,8 +1,7 @@
 package main
 
 import (
-	"bufio"
-	"encoding/json"
+	"bytes"
 	"io"
 	"strings"
 	"sync/atomic"
@@ -39,8 +38,27 @@ func sendAndWaitSpooled(t *testing.T, w *world, body string) spool.Entry {
 	return e[0]
 }
 
+// readAcks reports each time the read tool's AfterWrite has finished. Call it before serve starts.
+func readAcks(t *testing.T) <-chan struct{} {
+	t.Helper()
+	c := make(chan struct{}, 16)
+	readAckDone = func() { c <- struct{}{} }
+	t.Cleanup(func() { readAckDone = nil }) // runs after serve's cleanup, registered later
+	return c
+}
+
+func waitFor(t *testing.T, c <-chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-c:
+	case <-time.After(testWait):
+		t.Fatal("timed out waiting for " + what)
+	}
+}
+
 // The read tool acks a held message only once the session is proven hookless; the inbox tool never does.
 func TestReadToolAcksOnlyWhenProvenHookless(t *testing.T) {
+	acked := readAcks(t)
 	w, s := hooklessWorld(t, 150*time.Millisecond)
 	sp := spoolFor(w, "a")
 	e := sendAndWaitSpooled(t, w, "the body")
@@ -55,6 +73,7 @@ func TestReadToolAcksOnlyWhenProvenHookless(t *testing.T) {
 	if out := resultText(s.call(t, 20, "read", seqArg)); !strings.Contains(out, "the body") {
 		t.Fatalf("read: %s", out)
 	}
+	waitFor(t, acked, "the first read's AfterWrite")
 	held("first read")
 	time.Sleep(endpoint.HookGrace + 100*time.Millisecond)
 	// Proven by now, but inbox never acks.
@@ -71,14 +90,20 @@ func TestReadToolAcksOnlyWhenProvenHookless(t *testing.T) {
 	})
 }
 
-// gatedWriter fails every write while down is set: a client that stopped reading.
+// gatedWriter fails every write while down is set: a client that stopped reading. A failed write of the answer to
+// request id is reported on failed.
 type gatedWriter struct {
-	w    io.Writer
-	down atomic.Bool
+	w      io.Writer
+	down   atomic.Bool
+	id     string
+	failed chan struct{}
 }
 
 func (g *gatedWriter) Write(p []byte) (int, error) {
 	if g.down.Load() {
+		if bytes.Contains(p, []byte(g.id)) {
+			g.failed <- struct{}{}
+		}
 		return 0, io.ErrClosedPipe
 	}
 	return g.w.Write(p)
@@ -92,30 +117,8 @@ func TestReadToolDoesNotDrainWhenResultWriteFails(t *testing.T) {
 	t.Cleanup(func() { endpoint.HookGrace, endpoint.HooklessWakes = og, ow })
 	w := newWorld(t, "a", "b")
 	w.env["a"]["MASH_SPOOL_FROM_START"] = "1"
-	inR, inW := io.Pipe()
-	outR, outW := io.Pipe()
-	gw := &gatedWriter{w: outW}
-	s := &session{in: inW, lines: make(chan map[string]any, 100), done: make(chan int, 1)}
-	go func() { s.done <- run([]string{"serve"}, envFrom(w.env["a"]), inR, gw, &s.errs); outW.Close() }()
-	go func() {
-		sc := bufio.NewScanner(outR)
-		sc.Buffer(make([]byte, 1<<20), 1<<24)
-		for sc.Scan() {
-			var m map[string]any
-			if json.Unmarshal(sc.Bytes(), &m) == nil {
-				s.lines <- m
-			}
-		}
-		close(s.lines)
-	}()
-	t.Cleanup(func() {
-		inW.Close()
-		select {
-		case <-s.done:
-		case <-time.After(testWait):
-			t.Error("serve did not exit when stdin closed")
-		}
-	})
+	gw := &gatedWriter{id: `"id":32`, failed: make(chan struct{}, 1)}
+	s := startServeOut(t, w.env["a"], func(out io.Writer) io.Writer { gw.w = out; return gw }, "serve")
 	s.initialize(t)
 	sp := spoolFor(w, "a")
 	e := sendAndWaitSpooled(t, w, "the body")
@@ -125,7 +128,7 @@ func TestReadToolDoesNotDrainWhenResultWriteFails(t *testing.T) {
 	s.call(t, 31, "inbox", `{}`) // the second call, far enough after the first: proven hookless
 	gw.down.Store(true)
 	s.send(t, `{"jsonrpc":"2.0","id":32,"method":"tools/call","params":{"name":"read","arguments":`+seqArg+`}}`)
-	time.Sleep(500 * time.Millisecond) // the call ran and its write failed
+	waitFor(t, gw.failed, "the failed write of the read's result") // no AfterWrite follows a failed write
 	gw.down.Store(false)
 	if ws, _ := sp.Waiting(); len(ws) != 1 || unreadOf(t, w, "a") != 1 {
 		t.Fatalf("after a failed write: waiting %d, unread %d, want the message still held and unacked", len(ws), unreadOf(t, w, "a"))
@@ -137,4 +140,43 @@ func TestReadToolDoesNotDrainWhenResultWriteFails(t *testing.T) {
 		ws, _ := sp.Waiting()
 		return len(ws) == 0 && unreadOf(t, w, "a") == 0
 	})
+}
+
+// stallWriter holds the write of the answer to request id for wait: a client slow to read.
+type stallWriter struct {
+	w    io.Writer
+	id   string
+	wait time.Duration
+}
+
+func (g *stallWriter) Write(p []byte) (int, error) {
+	if bytes.Contains(p, []byte(g.id)) {
+		time.Sleep(g.wait)
+	}
+	return g.w.Write(p)
+}
+
+// One read call whose result takes longer than HookGrace to write is still one call: it does not prove the session
+// hookless, so the message stays held (ADR 0041). The stall only has to be longer than the grace; a slower machine
+// makes it longer still.
+func TestOneSlowReadDoesNotAck(t *testing.T) {
+	og, ow := endpoint.HookGrace, endpoint.HooklessWakes
+	endpoint.HookGrace, endpoint.HooklessWakes = 150*time.Millisecond, 1
+	t.Cleanup(func() { endpoint.HookGrace, endpoint.HooklessWakes = og, ow })
+	acked := readAcks(t)
+	w := newWorld(t, "a", "b")
+	w.env["a"]["MASH_SPOOL_FROM_START"] = "1"
+	gw := &stallWriter{id: `"id":20`, wait: endpoint.HookGrace + 100*time.Millisecond}
+	s := startServeOut(t, w.env["a"], func(out io.Writer) io.Writer { gw.w = out; return gw }, "serve")
+	s.initialize(t)
+	waitStoredScan(t, w.env["a"])
+	sp := spoolFor(w, "a")
+	e := sendAndWaitSpooled(t, w, "the body")
+	if out := resultText(s.call(t, 20, "read", `{"number":`+itoa(int(e.Seq))+`}`)); !strings.Contains(out, "the body") {
+		t.Fatalf("read: %s", out)
+	}
+	waitFor(t, acked, "the read's AfterWrite")
+	if ws, _ := sp.Waiting(); len(ws) != 1 || sp.IsDrained(e.Ref()) {
+		t.Fatalf("after one slow read: waiting %d, drained %v, want the message held", len(ws), sp.IsDrained(e.Ref()))
+	}
 }

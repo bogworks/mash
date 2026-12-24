@@ -84,10 +84,16 @@ func startServe(t *testing.T, env map[string]string) *session {
 
 func startServeArgs(t *testing.T, env map[string]string, args ...string) *session {
 	t.Helper()
+	return startServeOut(t, env, func(w io.Writer) io.Writer { return w }, args...)
+}
+
+// startServeOut is startServeArgs with serve's standard output passed through wrap.
+func startServeOut(t *testing.T, env map[string]string, wrap func(io.Writer) io.Writer, args ...string) *session {
+	t.Helper()
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
 	s := &session{in: inW, lines: make(chan map[string]any, 100), done: make(chan int, 1)}
-	go func() { s.done <- run(args, envFrom(env), inR, outW, &s.errs); outW.Close() }()
+	go func() { s.done <- run(args, envFrom(env), inR, wrap(outW), &s.errs); outW.Close() }()
 	go func() {
 		sc := bufio.NewScanner(outR)
 		sc.Buffer(make([]byte, 1<<20), 1<<24)
