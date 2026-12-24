@@ -135,6 +135,7 @@ The numbered steps are what the command does in each state, and the manual path 
    go run ./scripts/adrlint index --write                                    # docs/decisions/INDEX.md
    ```
    and set the `version` of `plugin/.claude-plugin/plugin.json` to `X.Y.Z`, and the supported version named in `SECURITY.md` ("currently vX.Y.Z") and its `known-` label link in "Known limits" to the same `X.Y.Z`. `assemble --dry-run` prints the section first.
+   Set the release markers of the specification (`x-release` and the MCP `release` fields in `spec/`) and its `info.version` to the release's number, and regenerate the reference (`go run ./scripts/refgen`); the conformance tests in `cmd/mash` and `cmd/mashctl` name the release they hold the build to, so change that number too.
    Also add to `docs/compatibility.md` the section `## Upgrading from <previous> to X.Y.Z`, with numbered steps and the statement that an open session keeps its old version until it restarts.
    **Then replace the two placeholders.** (0.5.6 and earlier: a release's notes and its change-log section are the same text, and it opens
    with prose before any list; from 0.5.7 see "Two documents for a release" below.) ([ADR 0105](decisions/0105-a-releases-notes-are-its-change-log-section-and-open-with-a-summary-and-an-upgrading-section-and-the-release-gate-refuses-one-that-does-not.md)).

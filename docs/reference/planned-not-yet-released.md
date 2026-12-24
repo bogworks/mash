@@ -2,7 +2,7 @@ Generated from spec/*.json by go run ./scripts/refgen. Do not edit.
 
 # Planned, not yet released
 
-What is planned and not yet released. None of it is in 0.6.1.
+What is planned and not yet released. None of it is in 0.6.7.
 
 ## Changes
 
