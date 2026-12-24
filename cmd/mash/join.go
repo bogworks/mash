@@ -45,8 +45,9 @@ var (
 )
 
 type joinSvc struct {
-	env  func(string) string
-	home string
+	env    func(string) string
+	home   string
+	stderr io.Writer // where a backup of an overwritten file is said
 }
 
 // notJoinFile is the failure for a file that is not a join file this mash reads. It never carries any of the file.
@@ -316,7 +317,8 @@ func (s joinSvc) folderCA(dir string, cfg map[string]json.RawMessage, wantCA boo
 // Join installs the join file into the configuration folder. Everything is checked before anything is written, under a
 // lock on the folder; the files are written whole to temporary files and renamed or linked into place, the creds file
 // first, then ca.pem, then config.json, so a run whose creds step fails has installed nothing, and a run that fails
-// later removes what it made.
+// later removes what it made. A config.json or creds file it overwrites is first saved beside it as <name>.bak.<time>
+// (decision 330) and said on stderr; a run that fails removes the backups it made and says nothing of them.
 func (s joinSvc) Join(_ context.Context, req cmds.JoinRequest) (cmds.JoinOutcome, error) {
 	j, err := readJoinFile(req.File)
 	if err != nil {
@@ -450,6 +452,9 @@ func (s joinSvc) Join(_ context.Context, req cmds.JoinRequest) (cmds.JoinOutcome
 		writeCfg = halfDone
 	}
 
+	// --replace with the creds that are already installed changes nothing in them: no write, and no backup.
+	keepCreds := finishing || req.Replace && ownCreds && readableCredsEqual(credsPath, creds)
+
 	if req.DryRun {
 		return out, nil
 	}
@@ -505,8 +510,42 @@ func (s joinSvc) Join(_ context.Context, req cmds.JoinRequest) (cmds.JoinOutcome
 		}
 	}
 	var credsTmp string
-	if !finishing {
+	if !keepCreds {
 		if credsTmp, err = stage(creds, 0o600); err != nil {
+			return fail(err)
+		}
+	}
+
+	// What is about to be overwritten is saved first (decision 330). Unless the run succeeds its backups go again: the
+	// files are then as they were, or, when a rollback failed, the old creds are where the error says.
+	var saved [][2]string // a file and its backup
+	installed := false
+	defer func() {
+		if installed {
+			return
+		}
+		for _, b := range saved {
+			os.Remove(b[1]) // the backups this run made, by their recorded names
+		}
+	}()
+	save := func(path string) error {
+		// nothing there, or not a file or a link to one: there are no bytes to keep
+		if fi, err := os.Stat(path); err != nil || !fi.Mode().IsRegular() {
+			return nil
+		}
+		bak, err := config.BackupCopy(path)
+		if bak != "" {
+			saved = append(saved, [2]string{path, bak})
+		}
+		return err
+	}
+	if cfgTmp != "" {
+		if err := save(cfgPath); err != nil {
+			return fail(err)
+		}
+	}
+	if !keepCreds && replaceCreds {
+		if err := save(credsPath); err != nil {
 			return fail(err)
 		}
 	}
@@ -514,7 +553,7 @@ func (s joinSvc) Join(_ context.Context, req cmds.JoinRequest) (cmds.JoinOutcome
 	// The creds first. A replaced creds file is kept under a temporary name until the run is whole, so a later failure
 	// can put it back.
 	var backup string
-	if finishing {
+	if keepCreds {
 		// the creds stay as they are
 	} else if replaceCreds {
 		backup = filepath.Join(dir, ".join-backup-"+filepath.Base(credsTmp))
@@ -531,12 +570,12 @@ func (s joinSvc) Join(_ context.Context, req cmds.JoinRequest) (cmds.JoinOutcome
 	}
 	var made []string // what this run created, by exact path, removed if a later step fails
 	var wrote *joinWrote
-	if !finishing {
+	if !keepCreds {
 		wrote = recordJoinWrote(credsPath, creds)
 	}
 	// undo puts the folder back as it was and returns what it could not: the exact paths a rollback step failed on.
 	undo := func() (left []string, kept string) {
-		if finishing {
+		if keepCreds {
 			// the creds were there before this run: only what this run wrote is removed
 			return joinRemoveAll(made), ""
 		}
@@ -564,6 +603,10 @@ func (s joinSvc) Join(_ context.Context, req cmds.JoinRequest) (cmds.JoinOutcome
 		if err := joinRename(cfgTmp, cfgPath); err != nil {
 			return rollback(err)
 		}
+	}
+	installed = true
+	for _, b := range saved {
+		cliframe.NoteBackup(s.stderr, b[0], b[1])
 	}
 	return out, nil
 }

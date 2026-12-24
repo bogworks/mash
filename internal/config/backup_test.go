@@ -118,3 +118,50 @@ func TestBackupAsideRefusesWhatIsNotAFile(t *testing.T) {
 		t.Errorf("a reservation was left: %v", left)
 	}
 }
+
+// BackupCopy leaves the original where it is, never overwrites a backup, and reads through a link.
+func TestBackupCopy(t *testing.T) {
+	fixedClock(t, time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
+	dir := t.TempDir()
+	target := filepath.Join(dir, "target")
+	link := filepath.Join(dir, "link")
+	if err := os.WriteFile(target, []byte("old bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Skip(err)
+	}
+	for i, p := range []string{target, target, link} {
+		bak, err := BackupCopy(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := p + ".bak.20261201T000000Z"
+		if i == 1 {
+			want += ".1"
+		}
+		if bak != want {
+			t.Errorf("name %q, want %q", bak, want)
+		}
+		if fi, err := os.Lstat(bak); err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm() != 0o600 {
+			t.Errorf("%s: %v %v", bak, fi, err)
+		}
+		if b, _ := os.ReadFile(bak); string(b) != "old bytes" {
+			t.Errorf("%s holds %q", bak, b)
+		}
+	}
+	if fi, err := os.Lstat(target); err != nil || fi.Mode().Perm() != 0o644 {
+		t.Errorf("the original: %v %v", fi, err)
+	}
+	if b, _ := os.ReadFile(target); string(b) != "old bytes" {
+		t.Errorf("the original holds %q", b)
+	}
+	if got, err := os.Readlink(link); err != nil || got != target {
+		t.Errorf("the link changed: %q %v", got, err)
+	}
+	for _, p := range []string{dir, filepath.Join(dir, "missing")} {
+		if _, err := BackupCopy(p); err == nil {
+			t.Errorf("%s was backed up", p)
+		}
+	}
+}

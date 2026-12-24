@@ -1014,7 +1014,7 @@ func TestJoinReplaceChangesOnlyTheCreds(t *testing.T) {
 	if got, _ := os.ReadFile(filepath.Join(w.cfg, "config.json")); !bytes.Equal(got, cfgBefore) {
 		t.Error("config.json changed")
 	}
-	if ents, _ := os.ReadDir(w.cfg); len(ents) != 3 { // creds, ca.pem, config.json: no temporary or backup left
+	if ents, _ := os.ReadDir(w.cfg); len(ents) != 4 { // creds, its backup, ca.pem, config.json: no temporary left
 		t.Errorf("folder: %v", ents)
 	}
 }
