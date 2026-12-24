@@ -18,12 +18,14 @@ import (
 
 // runUntilStuck runs a new session of "a" up to its first delivery, then blocks its log, breaks something with fault,
 // waits for the line that sticks, which has to hold want, and ends the run. Run has to return all the same.
-func runUntilStuck(t *testing.T, sp *spool.Spool, fault func(*fixture), want string) (*fixture, *Endpoint) {
+func runUntilStuck(t *testing.T, sp *spool.Spool, stateDir string, fault func(*fixture, *Endpoint), want string) (*fixture, *Endpoint) {
 	t.Helper()
 	f := newFixture(t, "a", "b")
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	ep, err := Open(ctx, f.cfg("a"))
+	cfg := f.cfg("a")
+	cfg.StateDir = stateDir
+	ep, err := Open(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +44,7 @@ func runUntilStuck(t *testing.T, sp *spool.Spool, fault func(*fixture), want str
 		t.Fatal(err)
 	}
 	ev.waitFor(t, 1, 30*time.Second)
-	fault(f)
+	fault(f, ep)
 	select {
 	case <-w.wrote:
 	case <-time.After(30 * time.Second):
@@ -95,7 +97,7 @@ func TestRunReturnsWithTheDirectoryPollStuckInALogLine(t *testing.T) {
 	oldPoll, oldRefresh := DirectoryPoll, LeaseRefresh
 	DirectoryPoll, LeaseRefresh = 100*time.Millisecond, time.Hour // the poll is the one to log
 	t.Cleanup(func() { DirectoryPoll, LeaseRefresh = oldPoll, oldRefresh })
-	f, ep := runUntilStuck(t, nil, func(f *fixture) { f.e.Shutdown() }, "directory")
+	f, ep := runUntilStuck(t, nil, "", func(f *fixture, _ *Endpoint) { f.e.Shutdown() }, "directory")
 	f.e.Restart(t) // the server is back, so the release can be seen
 	until(t, "reconnected", ep.nc.IsConnected)
 	closeReleases(t, f, ep)
@@ -115,7 +117,7 @@ func TestRunReturnsWithTheSessionRecordStuckInALogLine(t *testing.T) {
 			trafficEvery, recordEvery = c.traffic, c.record
 			t.Cleanup(func() { trafficEvery, recordEvery = oldTraffic, oldRecord })
 			sp := spool.Spool{Dir: t.TempDir() + "/spool"}
-			f, ep := runUntilStuck(t, &sp, func(*fixture) {
+			f, ep := runUntilStuck(t, &sp, "", func(*fixture, *Endpoint) {
 				// A folder where the record's file belongs: no write of the record succeeds.
 				p := filepath.Join(sp.Dir, ".hookstate")
 				until(t, "the record replaced by a folder", func() bool {
@@ -134,4 +136,17 @@ func TestRunReturnsWithTheSessionRecordStuckInALogLine(t *testing.T) {
 			closeReleases(t, f, ep)
 		})
 	}
+}
+
+// The same for the relay counters: their writer is stuck in a log line, so the stop gives up on it and says so on the
+// same terminal (#2924).
+func TestRunReturnsWithTheRelayCountersStuckInALogLine(t *testing.T) {
+	f, ep := runUntilStuck(t, nil, t.TempDir(), func(_ *fixture, ep *Endpoint) {
+		// A folder where the counters file belongs: no write of the counters succeeds.
+		if err := os.MkdirAll(ep.relayCountersPath(), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		ep.relay.inbound(99, tdot("b"), true) // a change to write, with no log line of its own
+	}, "relay counters not written")
+	closeReleases(t, f, ep)
 }
