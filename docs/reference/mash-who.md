@@ -4,7 +4,7 @@ Generated from spec/*.json by go run ./scripts/refgen. Do not edit.
 
 List the endpoints you can see, and which are online.
 
-Release: 0.6.6. Group: Everyday.
+Release: 0.6.7. Group: Everyday.
 
 ## Usage
 

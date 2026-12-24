@@ -5,7 +5,7 @@ Generated from spec/*.json by go run ./scripts/refgen. Do not edit.
 Give an endpoint a new credential for the key it has, and cancel the old one
 once it is in use.
 
-Release: 0.6.6. Group: Endpoints.
+Release: 0.6.7. Group: Endpoints.
 
 ## Usage
 

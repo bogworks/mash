@@ -4,7 +4,7 @@ Generated from spec/*.json by go run ./scripts/refgen. Do not edit.
 
 Give an endpoint new credentials and cancel the old ones.
 
-Release: 0.6.6. Group: Endpoints.
+Release: 0.6.7. Group: Endpoints.
 
 ## Usage
 

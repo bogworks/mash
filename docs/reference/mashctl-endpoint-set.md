@@ -4,7 +4,7 @@ Generated from spec/*.json by go run ./scripts/refgen. Do not edit.
 
 Set a value on an endpoint's record.
 
-Release: 0.6.6. Group: Endpoints.
+Release: 0.6.7. Group: Endpoints.
 
 ## Usage
 
