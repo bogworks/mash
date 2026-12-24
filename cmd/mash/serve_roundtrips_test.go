@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"testing"
+	"time"
 )
 
 // maxServeStartWaves is what `mash serve` may spend, after it has connected, before it is running and ready: the
@@ -15,37 +16,23 @@ const maxServeStartWaves = 8
 // consumerPull is the subject of the inbox consumer's first pull request: the last thing startup does.
 const consumerPull = "$JS.API.CONSUMER.MSG.NEXT."
 
-// maxServeStartAttempts bounds how often one directory size is measured. See #1854.
-const maxServeStartAttempts = 3
+// serveStartQuiet is how long the proxy waits for serve to stop sending before it answers (testenv.HoldUntilQuiet): the
+// longest gap between two independent requests of the start that does not count as a round trip. Serve's spool work
+// comes between two of them (#1854). It is well under the shortest timeout on the start, the 2 s of the lease bucket
+// warning, so a start that waited for that read would still be answered, and counted.
+const serveStartQuiet = time.Second
 
-// Serve's startup costs a bounded number of dependent round trips that does not grow with the directory.
-//
-// The RTT proxy counts a wave as the requests sent between server responses, so a request from a concurrent goroutine
-// (a second KV stream info, say) that lands just after a response was delivered splits one wave in two (#1854).
-// That adds a wave only occasionally, about one run in fifty under -race, while a real regression adds a wave on every
-// run. So each size is measured up to maxServeStartAttempts times, stopping at the first attempt within the limit, and
-// the minimum count seen is the one compared across sizes.
+// Serve's startup costs a bounded number of dependent round trips that does not grow with the directory. A wave is
+// what serve sends before it needs another answer, not what it happens to send before one arrives.
 func TestServeStartupRoundTrips(t *testing.T) {
 	waves := map[int]int{}
 	for _, n := range []int{10, 40} {
 		t.Run(fmt.Sprintf("N=%d", n), func(t *testing.T) {
-			best, last := 0, ""
-			attempts := 0
-			for attempts < maxServeStartAttempts {
-				attempts++
-				w, desc := measureServeStartWaves(t, n)
-				t.Logf("attempt %d: serve startup over %d directory records: %d waves after connect\n%s", attempts, n, w-1, desc)
-				if attempts == 1 || w < best {
-					best = w
-				}
-				last = desc
-				if w-1 <= maxServeStartWaves {
-					break
-				}
-			}
-			waves[n] = best
-			if best-1 > maxServeStartWaves {
-				t.Errorf("serve startup took %d waves after connect in each of %d attempts (fewest seen), want at most %d\n%s", best-1, attempts, maxServeStartWaves, last)
+			w, desc := measureServeStartWaves(t, n)
+			waves[n] = w
+			t.Logf("serve startup over %d directory records: %d waves after connect\n%s", n, w-1, desc)
+			if w-1 > maxServeStartWaves {
+				t.Errorf("serve startup took %d waves after connect, want at most %d\n%s", w-1, maxServeStartWaves, desc)
 			}
 		})
 	}
@@ -64,6 +51,7 @@ func measureServeStartWaves(t *testing.T, n int) (int, string) {
 		env[k] = v
 	}
 	env["MASH_SERVER"] = r.px.URL()
+	r.px.HoldUntilQuiet(serveStartQuiet)
 	r.px.Reset()
 	s := startServe(t, env)
 	s.initialize(t)
