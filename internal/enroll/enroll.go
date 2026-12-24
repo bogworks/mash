@@ -379,11 +379,13 @@ func Reissue(ctx context.Context, d Deps, addr sap.Address, publicKey string) (R
 		// the old key revoked and the record on it, and running the same command again moves the record (revoking again
 		// is safe). The other order would leave the old key valid with nothing that names it.
 		if old != pub {
-			revoke := d.Revoke
+			var err error
 			if d.RevokeRecording != nil {
-				revoke = func(ctx context.Context, u string) error { return d.RevokeRecording(ctx, u, record) }
+				err = d.RevokeRecording(ctx, old, record)
+			} else {
+				err = d.Revoke(ctx, old)
 			}
-			if err := revoke(ctx, old); err != nil {
+			if err != nil {
 				return fmt.Errorf("enroll: the old key %s... was not revoked, nothing else was changed: %w", short(old), err)
 			}
 			if err := d.Admin.MarkRevoked(ctx, old, time.Now()); err != nil && !errors.Is(err, admin.ErrNotRecorded) {
