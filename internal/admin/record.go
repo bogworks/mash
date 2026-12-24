@@ -5,9 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
-	"slices"
-	"strings"
 	"sync"
+	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/nats-io/nkeys"
@@ -143,21 +142,13 @@ func nameError(key string) error {
 // entryKeys lists every key that has a message in bucket, sorted; a deleted key is one of them. The KV client's own
 // list leaves out a key whose newest message only looks like a delete marker.
 func (a *Admin) entryKeys(ctx context.Context, bucket string) ([]string, error) {
-	s, err := a.js.Stream(ctx, "KV_"+bucket)
-	if err != nil {
-		return nil, err
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 5*time.Second) // the JetStream API's default
+		defer cancel()
 	}
-	prefix := "$KV." + bucket + "."
-	info, err := s.Info(ctx, jetstream.WithSubjectFilter(prefix+">"))
-	if err != nil {
-		return nil, err
-	}
-	keys := make([]string, 0, len(info.State.Subjects))
-	for subj := range info.State.Subjects {
-		keys = append(keys, strings.TrimPrefix(subj, prefix))
-	}
-	slices.Sort(keys)
-	return keys, nil
+	l, err := storedmsg.List(ctx, bucket, a.nc.RequestWithContext)
+	return l.Keys, err
 }
 
 // readLease is the newest value in the lease key name. The session that holds the lease wrote it, unsigned, so whatever

@@ -2,7 +2,6 @@ package endpoint
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -321,47 +320,13 @@ func (e *Endpoint) fetchRecords(ctx context.Context, keys []string) map[string]r
 	return got
 }
 
-// directoryKeys lists the directory's keys: the subjects of a filtered stream info (a consumer or a multi-subject
-// get would be denied to an endpoint). It also returns the stream's last sequence and creation time as that info saw
-// them: the revisions of the records are sequences of that stream, and installDirectoryAt tells from these whether the
-// stream is the one they were read from.
+// directoryKeys lists the directory's keys with a stream info (a consumer or a multi-subject get would be denied to an
+// endpoint). It also returns the stream's last sequence and creation time as that info saw them: the revisions of the
+// records are sequences of that stream, and installDirectoryAt tells from these whether the stream is the one they were
+// read from.
 func (e *Endpoint) directoryKeys(ctx context.Context) ([]string, uint64, time.Time, error) {
-	prefix := "$KV." + store.DirectoryBucket + "."
-	subj := "$JS.API.STREAM.INFO.KV_" + store.DirectoryBucket
-	var keys []string
-	var lastSeq uint64
-	var created time.Time
-	for {
-		body, _ := json.Marshal(map[string]any{"offset": len(keys), "subjects_filter": prefix + ">"})
-		m, err := e.apiRequest(ctx, subj, body)
-		if err != nil {
-			return nil, 0, time.Time{}, err
-		}
-		var resp struct {
-			Error *struct {
-				Description string `json:"description"`
-			} `json:"error"`
-			Created time.Time `json:"created"`
-			Total   int       `json:"total"`
-			State   struct {
-				LastSeq  uint64            `json:"last_seq"`
-				Subjects map[string]uint64 `json:"subjects"`
-			} `json:"state"`
-		}
-		if err := json.Unmarshal(m.Data, &resp); err != nil {
-			return nil, 0, time.Time{}, err
-		}
-		if resp.Error != nil {
-			return nil, 0, time.Time{}, errors.New(resp.Error.Description)
-		}
-		lastSeq, created = resp.State.LastSeq, resp.Created
-		for s := range resp.State.Subjects {
-			keys = append(keys, strings.TrimPrefix(s, prefix))
-		}
-		if len(resp.State.Subjects) == 0 || len(keys) >= resp.Total {
-			return keys, lastSeq, created, nil
-		}
-	}
+	l, err := storedmsg.List(ctx, store.DirectoryBucket, e.apiRequest)
+	return l.Keys, l.LastSeq, l.Created, err
 }
 
 // directoryState reads the directory stream's state with an unfiltered stream info: a few hundred bytes whatever the
