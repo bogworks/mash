@@ -1067,28 +1067,43 @@ func TestMergify_releaseLinesQueue(t *testing.T) {
 	}
 }
 
-// The hold rule and the label rules act on a release line's pull request as on one into main.
+// The hold rule and the label rules act on a release line's pull request as on one into main. The rules are named, so
+// that one removed or renamed fails here, and all of a rule's base conditions are judged together.
 func TestMergify_releaseLinesGetTheRules(t *testing.T) {
 	m := loadMergify(t)
 	baseOf := func(conds []any) []any {
+		var base []any
 		for _, c := range conds {
-			if mm, ok := c.(map[string]any); ok && strings.Contains(fmt.Sprint(mm), "base ") {
-				return []any{c}
+			if strings.Contains(fmt.Sprint(c), "base ") {
+				base = append(base, c)
 			}
 		}
-		return nil
+		return base
 	}
-	rules := map[string][]any{m.MergeProtections[0].Name: m.MergeProtections[0].If}
+	rules := map[string][]any{}
+	for _, r := range m.MergeProtections {
+		rules[r.Name] = r.If
+	}
 	for _, r := range m.PullRequestRules {
-		// the ejection notice has no base condition
-		if r.Name != "tell the author about an ejection" {
-			rules[r.Name] = r.Conditions
-		}
+		rules[r.Name] = r.Conditions
 	}
-	for name, conds := range rules {
+	for _, name := range []string{
+		"not held before merge",
+		"dismiss approvals when an outside author pushes",
+		"docs label when every changed file is docs/** or *.md",
+		"pipeline label when the pipeline changes",
+		"label reverts critical",
+		"tell the author about a conflict",
+	} {
+		conds, ok := rules[name]
+		if !ok {
+			t.Errorf("rule %q is missing", name)
+			continue
+		}
+		delete(rules, name)
 		b := baseOf(conds)
 		if b == nil {
-			t.Errorf("rule %q has no base group", name)
+			t.Errorf("rule %q has no base condition", name)
 			continue
 		}
 		for base, want := range map[string]bool{"main": true, "release/0.6": true, "release/0.6.6": false, "pr/x/y": false} {
@@ -1096,5 +1111,10 @@ func TestMergify_releaseLinesGetTheRules(t *testing.T) {
 				t.Errorf("rule %q, base %q: applies = %v, want %v", name, base, got, want)
 			}
 		}
+	}
+	// The ejection notice has no base condition. Any other rule belongs in the list above.
+	delete(rules, "tell the author about an ejection")
+	for name := range rules {
+		t.Errorf("rule %q is not in this test's list", name)
 	}
 }
