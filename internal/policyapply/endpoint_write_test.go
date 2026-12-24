@@ -119,3 +119,43 @@ func TestWriteAccountLocalCheckFailureStopsBeforeThePush(t *testing.T) {
 		}
 	})
 }
+
+// REQ-011: every server that took the push is proved, or the write is partial and names it: one that another server,
+// which holds the record, has replaced since, and one that answered without being listed.
+func TestWriteAccountProvesEveryServerThatTookThePush(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		shape     func(w *deleteWorld)
+		notProved string // "" when the write is proved
+	}{
+		{"one is replaced", func(w *deleteWorld) {
+			w.cluster.afterPush = func() { w.cluster.replace("s2", "s3", w.new) }
+		}, "s2"},
+		{"an unlisted one answered and is gone", func(w *deleteWorld) { w.cluster.extraAck = "s3" }, "s3"},
+		{"an unlisted one refused and is gone", func(w *deleteWorld) {
+			w.cluster.extraAck, w.cluster.extraCode = "s3", 500
+		}, "s3"},
+		{"an unlisted one is there and holds the record", func(w *deleteWorld) {
+			w.cluster.extraAck = "s3"
+			w.cluster.afterPush = func() {
+				w.cluster.names = append(w.cluster.names, "s3")
+				w.cluster.set("s3", w.new)
+			}
+		}, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			runBoth(t, false, c.shape, func(t *testing.T, w *deleteWorld, got EndpointWritten, err error) {
+				if c.notProved == "" {
+					if err != nil || got.Proved != 3 {
+						t.Fatalf("err = %v, got %+v", err, got)
+					}
+					return
+				}
+				var pe *PartialWriteError
+				if !errors.As(err, &pe) || len(pe.NotTook) != 1 || pe.NotTook[c.notProved] == "" || pe.KeptPrevious {
+					t.Fatalf("err = %v (%+v), want %s not proved", err, pe, c.notProved)
+				}
+			})
+		})
+	}
+}

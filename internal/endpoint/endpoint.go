@@ -954,18 +954,28 @@ func (e *Endpoint) Run(ctx context.Context, deliver Deliverer) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	e.runCtx.Store(&ctx)
-	// The poller is joined before Run returns, and its interval read here: a poller outliving Run raced a test that
-	// changes DirectoryPoll after it (TestDirectoryLiveUpdate under -race).
+	// The three goroutines below are joined before Run returns. The poller's interval is read here: a poller outliving
+	// Run raced a test that changes DirectoryPoll after it (TestDirectoryLiveUpdate under -race).
 	polled := make(chan struct{})
 	every := DirectoryPoll
 	go func() { e.pollDirectory(ctx, every); close(polled) }()
-	defer func() { cancel(); <-polled }()
 	sampled := make(chan struct{})
 	go func() { e.sampleTraffic(ctx); close(sampled) }()
-	defer func() { cancel(); <-sampled }()
 	recorded := make(chan struct{})
 	go func() { e.recordHookStates(ctx); close(recorded) }()
-	defer func() { cancel(); <-recorded }()
+	// Each of the three may be stuck in a log line on a terminal that blocks: they are not waited for without limit,
+	// and one limit covers all three, so that Close is reached and releases the lease.
+	defer func() {
+		cancel()
+		late := time.After(leaseStopWait)
+		for _, done := range []chan struct{}{recorded, sampled, polled} {
+			select {
+			case <-done:
+			case <-late:
+				return
+			}
+		}
+	}()
 	stop, err := e.consume(ctx, deliver)
 	if err != nil {
 		return err
@@ -1019,7 +1029,7 @@ func (e *Endpoint) Close() {
 	e.nc.Close()
 }
 
-// leaseStopWait bounds Close's waits on things that can stick in a log line.
+// leaseStopWait bounds Run's and Close's waits on things that can stick in a log line.
 const leaseStopWait = 2 * time.Second
 
 // releaseTimeout bounds Close's lease release, retries included.

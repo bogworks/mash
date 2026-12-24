@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -97,8 +98,15 @@ func TestEndpointClockBehindTheRevocation(t *testing.T) {
 				}
 				rev := h.issueRevision(pub)
 				before := epSnapshot(t, h, h.dir, dir)
-				for _, extra := range [][]string{nil, {"--json"}} {
+				real := map[bool]string{} // the answer of the real run, by --json
+				for _, extra := range [][]string{nil, {"--json"}, {"--dry-run"}, {"--json", "--dry-run"}} {
 					so, se, code := h.run(append(args, extra...)...)
+					asJSON := slices.Contains(extra, "--json")
+					if !slices.Contains(extra, "--dry-run") {
+						real[asJSON] = so + se
+					} else if so+se != real[asJSON] {
+						t.Errorf("%v: %q, want the answer of the real run %q", extra, so+se, real[asJSON])
+					}
 					t.Logf("%v exit %d\nstdout: %s\nstderr: %s", extra, code, so, se)
 					all := flat(so + se)
 					if code != 1 || !strings.Contains(all, "this machine's clock is behind the revocation of the key "+pub[:8]+"...") ||

@@ -41,6 +41,32 @@ func (d *dirTraffic) settled(gets int) (n int) {
 	return n
 }
 
+// endpointGets is the direct gets so far of each connection that has made at least least of them.
+func (d *dirTraffic) endpointGets(least int) map[string]int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	out := map[string]int{}
+	for src, s := range d.bySource {
+		if s.gets >= least {
+			out[src] = s.gets
+		}
+	}
+	return out
+}
+
+// polledAfter is how many connections in before have made a direct get since, and then at least polls state requests
+// without one.
+func (d *dirTraffic) polledAfter(before map[string]int, polls int) (n int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for src, gets := range before {
+		if s := d.bySource[src]; s != nil && s.gets > gets && s.idle >= polls {
+			n++
+		}
+	}
+	return n
+}
+
 func (d *dirTraffic) note(reply string, get bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
