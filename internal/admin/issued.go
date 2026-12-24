@@ -260,9 +260,16 @@ func (a *Admin) Issued(ctx context.Context) (recs []store.Issued, present bool, 
 	return recs, present, err
 }
 
+// DamagedEntryError is an entry of the issue record that cannot be used. Key is the user key it is kept under.
+type DamagedEntryError struct{ Key, Reason string }
+
+func (e *DamagedEntryError) Error() string {
+	return fmt.Sprintf("mash: issue record %s: %s", e.Key, e.Reason)
+}
+
 // IssuedReadable is Issued for a caller that can go on without a damaged entry: recs are the entries that can be read,
-// and damaged says, in key order, which cannot be decoded or name another key. A failed read of the bucket is still an
-// error, one that stops part of the way included.
+// and damaged says, in key order, which cannot be decoded or name another key, each a *DamagedEntryError. A failed
+// read of the bucket is still an error, one that stops part of the way included.
 func (a *Admin) IssuedReadable(ctx context.Context) (recs []store.Issued, present bool, damaged []error, err error) {
 	kv, err := a.js.KeyValue(ctx, store.IssuedBucket)
 	if errors.Is(err, jetstream.ErrBucketNotFound) {
@@ -280,11 +287,11 @@ func (a *Admin) IssuedReadable(ctx context.Context) (recs []store.Issued, presen
 		k := e.Key()
 		var r store.Issued
 		if err := json.Unmarshal(e.Value(), &r); err != nil {
-			damaged = append(damaged, fmt.Errorf("mash: issue record %s: unreadable entry", k))
+			damaged = append(damaged, &DamagedEntryError{Key: k, Reason: "unreadable entry"})
 			continue
 		}
 		if r.PublicKey != k {
-			damaged = append(damaged, fmt.Errorf("mash: issue record %s: the entry names another key", k))
+			damaged = append(damaged, &DamagedEntryError{Key: k, Reason: "the entry names another key"})
 			continue
 		}
 		r.Purpose = r.EffectivePurpose() // a record from before the field is an ordinary issue

@@ -6,9 +6,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -25,18 +25,21 @@ import (
 // fakeDeleteEngine stands in for the account write of a delete: it calls the removal the way the engine does and
 // records what the write was asked, and writes nothing to any server.
 type fakeDeleteEngine struct {
-	pre      error // returned before the removal runs (the engine's own refusals)
-	writeErr error // returned by the write
-	done     bool  // the write finds the removal done and pushes nothing
-	calls    []string
-	gens     []uint64
-	users    []string
-	ats      []time.Time
-	closed   int
-	holds    int
-	lockErr  error                                 // returned by LockPolicy
-	lock     func(context.Context) (func(), error) // the lock LockPolicy takes, when set
-	onWrite  func()                                // called after a write that succeeds
+	pre        error // returned before the removal runs (the engine's own refusals)
+	writeErr   error // returned by the write
+	done       bool  // the write finds the removal done and pushes nothing
+	calls      []string
+	gens       []uint64
+	users      []string
+	ats        []time.Time
+	closed     int
+	cancels    [][]string // the keys of each CancelKeys
+	cancelErr  error
+	cancelGens []uint64
+	holds      int
+	lockErr    error                                 // returned by LockPolicy
+	lock       func(context.Context) (func(), error) // the lock LockPolicy takes, when set
+	onWrite    func()                                // called after a write that succeeds
 }
 
 func (f *fakeDeleteEngine) LockPolicy(ctx context.Context) (func(), error) {
@@ -63,9 +66,18 @@ func (f *fakeDeleteEngine) DeleteEndpoint(ctx context.Context, addr string, gen 
 		if f.onWrite != nil {
 			f.onWrite()
 		}
-		return engine.DeleteEndpointResult{Proved: 2, Servers: 2, Done: f.done, Generation: int(gen)}, nil
+		return engine.DeleteEndpointResult{Proved: 2, Servers: 2, Done: f.done, Generation: int(gen),
+			ByApplied: []string{"nats-2"}, ByStored: []string{"nats-10"}}, nil
 	}
 	return engine.DeleteEndpointResult{}, run(ctx, write)
+}
+
+func (f *fakeDeleteEngine) CancelKeys(_ context.Context, addr string, gen uint64, users []string, _ time.Time) (engine.ReissueWritten, error) {
+	f.cancels, f.cancelGens = append(f.cancels, users), append(f.cancelGens, gen)
+	if f.cancelErr != nil {
+		return engine.ReissueWritten{}, f.cancelErr
+	}
+	return engine.ReissueWritten{Proved: 2, Servers: 2, ByApplied: []string{"nats-1"}, ByStored: []string{"nats-3"}}, nil
 }
 
 func (f *fakeDeleteEngine) Close() { f.closed++ }
@@ -421,35 +433,87 @@ func TestDeleteRefusedWhileFirstApplyIsPending(t *testing.T) {
 	}
 }
 
-// A delete run again under a policy in force has no record to take out: the lost key is cancelled with the ordinary
-// revocation under the policy lock, and the engine writes nothing back.
-func TestDeleteAgainUnderPolicyDoesNotUseTheEngine(t *testing.T) {
+// The earlier keys of a deleted endpoint are cancelled under a policy by the engine, in the generation in force: never
+// with the ordinary revocation, and with nothing deleted again.
+func TestDeleteAgainUnderPolicyCancelsThroughTheEngine(t *testing.T) {
 	s := deletedWithALostKey(t)
 	s.state(1, 0, policyapply.StateApplied)
-	prev := policyDeleteConnect
-	t.Cleanup(func() { policyDeleteConnect = prev })
-	policyDeleteConnect = func(context.Context, config.Config) (deleteEngine, error) {
-		t.Error("the engine was opened")
-		return nil, errors.New("no engine")
+	fake, calls := fakeDelete(t, s, true)
+	fakeRevocations(t, onOneServerOnly) // fakeDelete's revoke sets another
+	so, se, code := s.run("endpoint", "delete", "o.g.a", "--detail")
+	if code != 0 || !strings.HasPrefix(so, "Cancelled the key of o.g.a again") {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, so, se)
 	}
-	revoke := revokeUsers // lockingRevoke's cleanup restores the original
-	calls, free := 0, false
-	revokeUsers = func(ctx context.Context, cfg config.Config, env func(string) string, n int, users []string, w io.Writer, at func() time.Time) (int, error) {
-		calls++
-		lctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-		defer cancel()
-		if unlock, err := s.ledger.Lock(lctx); err == nil {
-			free = true
-			unlock()
-		}
-		return revoke(ctx, cfg, env, n, users, w, at)
+	if flat := strings.Join(strings.Fields(so), " "); !strings.Contains(flat, "proved by applied record: nats-1") || !strings.Contains(flat, "proved by stored record: nats-3") {
+		t.Errorf("--detail does not name the servers: %q", so)
 	}
-	so, se, code := s.run("endpoint", "delete", "o.g.a")
-	if code != 0 || calls != 1 || free || !strings.HasPrefix(so, "Cancelled the key of o.g.a again") {
-		t.Fatalf("exit %d, %d revocations, lock free %v, stdout %q, stderr %q", code, calls, free, so, se)
+	if len(fake.cancels) != 1 || len(fake.cancels[0]) != 1 || !slices.Equal(fake.cancelGens, []uint64{1}) || len(fake.calls) != 0 || len(*calls) != 0 {
+		t.Errorf("cancels %v in %v, deletes %v, ordinary revocations %v", fake.cancels, fake.cancelGens, fake.calls, *calls)
+	}
+	if fake.holds != 1 || fake.closed != 1 {
+		t.Errorf("%d locks, closed %d times", fake.holds, fake.closed)
 	}
 	if _, ok := s.record(ad("a")); ok {
 		t.Error("a directory record is back")
+	}
+}
+
+// A pending generation stops the cancellation of a deleted endpoint's key: nothing is written.
+func TestDeleteAgainWithAPendingGenerationWritesNothing(t *testing.T) {
+	rawErr(t)
+	for name, inForce := range map[string]uint64{"one in force": 1, "none in force": 0} {
+		t.Run(name, func(t *testing.T) {
+			asked := int(inForce) // with one in force the engine refuses; with none it is not asked
+			s := deletedWithALostKey(t)
+			s.state(inForce, 2, policyapply.StatePartial)
+			fake, calls := fakeDelete(t, s, true)
+			fakeRevocations(t, onOneServerOnly) // fakeDelete's revoke sets another
+			fake.cancelErr = &engine.CreatePendingError{Generation: 2}
+			so, se, code := s.run("endpoint", "delete", "o.g.a")
+			flat := strings.Join(strings.Fields(se), " ")
+			if code != 1 || so != "" || !strings.Contains(flat, "generation 2 is pending") || !strings.Contains(flat, "nothing was changed") || strings.Contains(flat, "not deleted") {
+				t.Fatalf("exit %d, stdout %q, stderr %q", code, so, se)
+			}
+			if len(fake.cancels) != asked || len(*calls) != 0 || len(fake.calls) != 0 {
+				t.Errorf("engine cancellations %v, want %d; ordinary revocations %v, deletes %v", fake.cancels, asked, *calls, fake.calls)
+			}
+		})
+	}
+}
+
+// A failed cancellation of an earlier key says what happened to that key, never that the endpoint was not deleted.
+func TestDeleteAgainCancelErrors(t *testing.T) {
+	rawErr(t)
+	for _, c := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"some servers", &policyapply.PartialWriteError{Took: []string{"n1"}, NotTook: map[string]string{"n2": "no answer"}},
+			"the key of o.g.a is not cancelled yet: 1 of 2 servers did not confirm it"},
+		{"rejected", &policyapply.PartialWriteError{KeptPrevious: true, NotTook: map[string]string{"n1": "applies another record"}},
+			"the key of o.g.a was not cancelled; nothing was changed"},
+		{"ledger", &engine.LedgerUpdateError{Err: errors.New("x")},
+			"the key of o.g.a was cancelled on every server but the policy record was not updated; the next change under the policy updates it"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := deletedWithALostKey(t)
+			s.state(1, 0, policyapply.StateApplied)
+			fake, _ := fakeDelete(t, s, true)
+			fakeRevocations(t, onOneServerOnly) // fakeDelete's revoke sets another
+			fake.cancelErr = c.err
+			so, se, code := s.run("endpoint", "delete", "o.g.a")
+			flat := strings.Join(strings.Fields(se), " ")
+			if code != 1 || so != "" || !strings.Contains(flat, c.want) || strings.Contains(flat, "not deleted") ||
+				strings.Contains(flat, "mashctl endpoint delete o.g.a --yes") == (c.name == "ledger") { // with every server done a rerun finds nothing
+				t.Fatalf("exit %d, stdout %q, stderr %q", code, so, se)
+			}
+			for _, l := range strings.Split(se, "\n") {
+				if len(l) > 80 && strings.TrimSpace(l) != filepath.Join(s.env["MASH_KEYS_DIR"], "operator.nk") { // a path is not broken
+					t.Errorf("%d columns: %q", len(l), l)
+				}
+			}
+		})
 	}
 }
 
@@ -467,10 +531,11 @@ func TestDeleteUnderPolicyReadsAgainBeforeCancellingAKey(t *testing.T) {
 		return map[string]time.Time{"UEARLIER": time.Now()}, nil, nil
 	}
 	fake, calls := fakeDelete(t, s, true)
+	fake.cancelErr = &engine.CreatePendingError{Generation: 2} // the engine's read under the lock
 	fakeRevocations(t, onOneServerOnly)
 	out, se, code := s.run("endpoint", "delete", "o.g.a", "--yes")
 	want := "not applied: o.g.a: generation 2 is pending, not on every server;\n  nothing was changed\nhint: mashctl policy apply --finish\n"
-	if code != 1 || out != "" || se != want {
+	if code != 1 || out != "" || !strings.HasSuffix(se, want) {
 		t.Fatalf("exit %d, stdout %q, stderr:\n%q\nwant:\n%q", code, out, se, want)
 	}
 	if len(fake.calls) != 0 || len(*calls) != 0 {
