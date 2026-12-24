@@ -506,21 +506,15 @@ func buildPolicyShow(cfg config.Config, res policydoc.ShowResult, c *ledgerCaptu
 	} else {
 		recGen := serverGenerations(recs, h.InForceGeneration, applied.InForce, v.PendingGeneration, applied.Pending, c.own)
 		up := true
-		answering := map[string]int{}
 		for _, sv := range recs.Servers {
 			name := sv.Name
 			if name == "" {
 				name = sv.ID
 			}
-			answering[name]++
 			v.Servers = append(v.Servers, policyShowServer{Server: name, ID: sv.ID, Reachable: &up, Gen: recGen[sv.ID]})
 		}
 		down := false
-		for _, s := range h.Servers {
-			if answering[s.Server] > 0 {
-				answering[s.Server]--
-				continue
-			}
+		for _, s := range unansweredServers(h.Servers, recs) {
 			v.Servers = append(v.Servers, policyShowServer{Server: s.Server, Reachable: &down, LastSeen: s.Generation})
 		}
 		for _, s := range v.Servers {
@@ -582,6 +576,29 @@ func buildPolicyShow(cfg config.Config, res policydoc.ShowResult, c *ledgerCaptu
 		v.Endpoints = groups
 	}
 	return v, warns, nil
+}
+
+// unansweredServers are the servers the status records that are not among those that answered. The status records
+// names only, so a recorded server answered when its name matches an answering one's name (its ID when it has none),
+// one for one, in the status's order.
+func unansweredServers(recorded []policyapply.ServerGeneration, recs *policyServerRecords) []policyapply.ServerGeneration {
+	answering := map[string]int{}
+	for _, sv := range recs.Servers {
+		name := sv.Name
+		if name == "" {
+			name = sv.ID
+		}
+		answering[name]++
+	}
+	var out []policyapply.ServerGeneration
+	for _, s := range recorded {
+		if answering[s.Server] > 0 {
+			answering[s.Server]--
+			continue
+		}
+		out = append(out, s)
+	}
+	return out
 }
 
 // serverGenerations maps the account JWT each server applies to a generation, by server ID. A server is on the
