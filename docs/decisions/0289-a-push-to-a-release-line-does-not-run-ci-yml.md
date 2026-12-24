@@ -34,12 +34,16 @@ run would only replace a green result. `policy-tests.yml` still runs on a push t
 ### Consequences
 
 * Good, because a change to a line costs one full run less.
-* Bad, because no run on the push supplies a required check that the queue did not wait for. A line whose `ci.yml` has a further
-  required job, such as `test (linux, policy)`, needs it in the merge conditions of the `release-lines` queue.
+* Bad, because no run on the push supplies a required check that the queue did not wait for. So the merge conditions of the
+  `release-lines` queue also require `full-tier`, which includes `test (linux, policy)`, on every line but `release/0.6`, whose
+  `ci.yml` has no such job.
+* Bad, because a required job that a line's `ci.yml` has and `full-tier` does not cover, or one that `release/0.6` gains, has to
+  be added to those conditions.
 
 ### Confirmation
 
-The workflow tests in `internal/release` pin that only a push to `main` triggers `ci.yml`.
+The workflow tests in `internal/release` pin that only a push to `main` triggers `ci.yml`, and `mergify_test.go` that only
+`release/0.6` merges without `full-tier`.
 
 ## Pros and Cons of the Options
 

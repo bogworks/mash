@@ -18,10 +18,10 @@ import (
 
 type mergify struct {
 	QueueRules []struct {
-		Name            string   `yaml:"name"`
-		QueueConditions []any    `yaml:"queue_conditions"`
-		MergeConditions []string `yaml:"merge_conditions"`
-		MergeMethod     string   `yaml:"merge_method"`
+		Name            string `yaml:"name"`
+		QueueConditions []any  `yaml:"queue_conditions"`
+		MergeConditions []any  `yaml:"merge_conditions"`
+		MergeMethod     string `yaml:"merge_method"`
 	} `yaml:"queue_rules"`
 	PriorityRules []struct {
 		Name       string `yaml:"name"`
@@ -75,12 +75,32 @@ func splitConditions(t *testing.T, conds []any) (plain []string, ors [][]string)
 	return
 }
 
+// plainConditions returns conditions that must hold one by one: an `or:` group among them fails the test.
+func plainConditions(t *testing.T, conds []any) []string {
+	t.Helper()
+	plain, ors := splitConditions(t, conds)
+	if len(ors) != 0 {
+		t.Fatalf("unexpected or groups %v", ors)
+	}
+	return plain
+}
+
+// allConditions returns every condition named, the members of `or:` groups included.
+func allConditions(t *testing.T, conds []any) []string {
+	t.Helper()
+	plain, ors := splitConditions(t, conds)
+	for _, g := range ors {
+		plain = append(plain, g...)
+	}
+	return plain
+}
+
 // queueRule returns the queue rule of that name (in order: docs, default, release-lines).
 func queueRule(t *testing.T, m mergify, name string) (q struct {
-	Name            string   `yaml:"name"`
-	QueueConditions []any    `yaml:"queue_conditions"`
-	MergeConditions []string `yaml:"merge_conditions"`
-	MergeMethod     string   `yaml:"merge_method"`
+	Name            string `yaml:"name"`
+	QueueConditions []any  `yaml:"queue_conditions"`
+	MergeConditions []any  `yaml:"merge_conditions"`
+	MergeMethod     string `yaml:"merge_method"`
 }) {
 	t.Helper()
 	for _, r := range m.QueueRules {
@@ -130,7 +150,7 @@ func TestMergify_waitsOnlyForChecksThatExist(t *testing.T) {
 	}
 	q := queueRule(t, m, "default")
 	queuePlain, _ := splitConditions(t, q.QueueConditions)
-	for _, c := range append(append([]string{}, queuePlain...), q.MergeConditions...) {
+	for _, c := range append(append([]string{}, queuePlain...), plainConditions(t, q.MergeConditions)...) {
 		mm := check.FindStringSubmatch(c)
 		// codex-review and lead-review are commit statuses posted outside the workflows (scripts/review-pr,
 		// scripts/lead-approve), so no job carries their name.
@@ -152,7 +172,7 @@ func TestMergify_waitsOnlyForChecksThatExist(t *testing.T) {
 			t.Errorf("queue_conditions lack %q", want)
 		}
 	}
-	if strings.Join(q.MergeConditions, "|") != "check-success = "+actionsApp+"pr-check|check-success = "+actionsApp+"full-tier|check-success = "+actionsApp+"lint|check-success = "+actionsApp+"changelog-notes" {
+	if strings.Join(plainConditions(t, q.MergeConditions), "|") != "check-success = "+actionsApp+"pr-check|check-success = "+actionsApp+"full-tier|check-success = "+actionsApp+"lint|check-success = "+actionsApp+"changelog-notes" {
 		t.Errorf("merge_conditions = %v, want @github-actions/pr-check, @github-actions/full-tier, @github-actions/lint and @github-actions/changelog-notes on the queue branch's run", q.MergeConditions)
 	}
 	// full-tier runs on a queue draft only: as an entry condition it could never be met, and it would no longer set the merge
@@ -452,6 +472,9 @@ func evalCondition(t *testing.T, c any, attrs map[string]string) bool {
 			res = regexp.MustCompile(m[4]).MatchString(attrs[m[2]])
 		case "=":
 			res = attrs[m[2]] == m[4]
+			if m[2] == "check-success" { // a list attribute, like files: true when any successful check has that name
+				res = slices.Contains(strings.Split(attrs[m[2]], "\n"), m[4])
+			}
 		case "!=":
 			res = attrs[m[2]] != m[4]
 		}
@@ -532,7 +555,7 @@ func TestMergify_actionsChecksAreAppQualified(t *testing.T) {
 	var all []string
 	for _, q := range loadMergify(t).QueueRules {
 		plain, _ := splitConditions(t, q.QueueConditions)
-		all = append(append(all, plain...), q.MergeConditions...)
+		all = append(append(all, plain...), allConditions(t, q.MergeConditions)...)
 	}
 	check := regexp.MustCompile(`^check-success = (.+)$`)
 	seen := map[string]bool{}
@@ -561,9 +584,7 @@ func TestMergifyMediumDispositionsDoesNotGate(t *testing.T) {
 	m := loadMergify(t)
 	for _, qr := range m.QueueRules {
 		all := append([]any{}, qr.QueueConditions...)
-		for _, c := range qr.MergeConditions {
-			all = append(all, c)
-		}
+		all = append(all, qr.MergeConditions...)
 		for _, c := range all {
 			if strings.Contains(fmt.Sprint(c), "medium-dispositions") {
 				t.Errorf("medium-dispositions no longer gates a queue (ADR 0246): queue %q has %v", qr.Name, c)
@@ -631,7 +652,7 @@ func TestMergify_docsQueue(t *testing.T) {
 	}
 	wantLint(t, ors, 1, "docs")
 	wantNotes(t, plain, "docs")
-	if !strings.Contains(strings.Join(d.MergeConditions, "|"), "check-success = "+actionsApp+"changelog-notes") {
+	if !strings.Contains(strings.Join(plainConditions(t, d.MergeConditions), "|"), "check-success = "+actionsApp+"changelog-notes") {
 		t.Errorf("the docs queue merge_conditions %v lack changelog-notes", d.MergeConditions)
 	}
 	re := docsQueueRegex(t, m)
@@ -652,7 +673,7 @@ func TestMergify_docsQueue(t *testing.T) {
 	}
 	def := queueRule(t, m, "default")
 	// the docs queue merges on pr-check and changelog-notes: a docs-only batch skips lint, which the default queue also requires on the combined commit
-	if strings.Join(d.MergeConditions, "|") != "check-success = "+actionsApp+"pr-check|check-success = "+actionsApp+"changelog-notes" || d.MergeMethod != "fast-forward" {
+	if strings.Join(plainConditions(t, d.MergeConditions), "|") != "check-success = "+actionsApp+"pr-check|check-success = "+actionsApp+"changelog-notes" || d.MergeMethod != "fast-forward" {
 		t.Errorf("docs queue merge: conditions %v method %q, want pr-check and changelog-notes only and fast-forward (the default queue has %v)", d.MergeConditions, d.MergeMethod, def.MergeConditions)
 	}
 	// One source: the merge_protections rule's `if` carries the same regex text as the docs queue.
@@ -1056,16 +1077,41 @@ func TestMergify_releaseLinesQueue(t *testing.T) {
 	if got := fmt.Sprint(rel.QueueConditions); got != want {
 		t.Errorf("release-lines queue_conditions:\n%s\nwant the default queue's, for a release line:\n%s", got, want)
 	}
-	var merge []string
+	var merge []any
 	for _, n := range []string{"pr-check", "lint", "changelog-notes", "test (linux)", "reproducible"} {
 		merge = append(merge, "check-success = "+actionsApp+n)
 	}
-	// full-tier and test (linux, policy) are not jobs of v0.6.5's ci.yml: naming one would wait for ever.
+	// full-tier is not a job of v0.6.5's ci.yml, so release/0.6 alone is excused from it (ADR 0289).
+	merge = append(merge, map[string]any{"or": []any{"base = release/0.6", "check-success = " + actionsApp + "full-tier"}})
 	if !reflect.DeepEqual(rel.MergeConditions, merge) {
 		t.Errorf("release-lines merge_conditions = %v, want %v", rel.MergeConditions, merge)
 	}
 	if rel.MergeMethod != "fast-forward" {
 		t.Errorf("release-lines merge_method = %q, want fast-forward", rel.MergeMethod)
+	}
+}
+
+// No push run follows the queue's on a release line (ADR 0289), so every line after 0.6 waits for full-tier, which
+// covers test (linux, policy).
+func TestMergify_laterReleaseLinesWaitForFullTier(t *testing.T) {
+	rel := queueRule(t, loadMergify(t), "release-lines")
+	var checks []string
+	for _, n := range []string{"pr-check", "lint", "changelog-notes", "test (linux)", "reproducible"} {
+		checks = append(checks, actionsApp+n)
+	}
+	without := strings.Join(checks, "\n")
+	with := without + "\n" + actionsApp + "full-tier"
+	for _, c := range []struct {
+		base, checks string
+		want         bool
+	}{
+		{"release/0.6", without, true},
+		{"release/0.7", without, false},
+		{"release/0.7", with, true},
+	} {
+		if got := evalCondition(t, rel.MergeConditions, map[string]string{"base": c.base, "check-success": c.checks}); got != c.want {
+			t.Errorf("base %q checks %q: merges %v, want %v", c.base, c.checks, got, c.want)
+		}
 	}
 }
 

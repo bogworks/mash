@@ -174,9 +174,9 @@ queue_rules:
   # The queue of the patch release lines, branches release/X.Y (ADR 0280). A docs-only pull request into one takes the
   # docs queue above, so this one only sees code. queue_conditions are the default queue's (mergify_test.go compares them;
   # the comments there say why). merge_conditions differ: a release line runs its own branch's workflows, which start as
-  # those of the released tag, and v0.6.5 has no full-tier check and no test (linux, policy) job, so a condition on either
-  # would wait for ever. The checks full-tier stands for there are named instead. reproducible runs on the queue's draft
-  # and not on a pull request push, which also keeps Mergify from merging without a draft.
+  # those of the released tag, and v0.6.5 has no full-tier check and no test (linux, policy) job, so only release/0.6 is
+  # excused from full-tier (ADR 0289); every later line waits for it, and with it for test (linux, policy). reproducible
+  # runs on the queue's draft and not on a pull request push, which also keeps Mergify from merging without a draft.
   - name: release-lines
     queue_conditions:
       - base ~= ^release/[0-9]+\.[0-9]+$
@@ -201,6 +201,10 @@ queue_rules:
       - check-success = @github-actions/changelog-notes
       - check-success = @github-actions/test (linux)
       - check-success = @github-actions/reproducible
+      # No push run follows the queue's (ADR 0289), so a later line waits for full-tier here; v0.6.5's ci.yml has no such job.
+      - or:
+          - base = release/0.6
+          - check-success = @github-actions/full-tier
     batch_size:
       min: 1
       max: 5

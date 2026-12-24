@@ -14,7 +14,7 @@ Events: **pr** an ordinary pull request push; **draft** a Mergify merge-queue dr
 | ci.yml | conformance | pr | no | fast static slice; the review starts after it; never on a queue draft |
 | ci.yml | adr-numbers | pr, draft, main | yes | cheap |
 | ci.yml | docs-lint | pr, draft, main | yes | cheap; the only job a docs-only change needs |
-| ci.yml | full-tier | draft | yes (a merge condition of the default queue) | passes when the two test jobs and `reproducible` succeeded on the draft, or the change is docs-only |
+| ci.yml | full-tier | draft | yes (a merge condition of the default queue, and of `release-lines` except on `release/0.6`) | passes when the two test jobs and `reproducible` succeeded on the draft, or the change is docs-only |
 | ci.yml | pr-check | pr, draft, main | yes | the one verdict the queue and the review read |
 | release.yml | test (macos) | tag | holds the publish (ADR 0245) | macOS runs on tagged releases only, on Apple silicon, and darwin/amd64 is not built (ADR 0256) (a tag push, not the workflow_dispatch dry run); `release-check publish` refuses unless it succeeded on the tag's run, so a macOS runner outage holds the publish but not the tag or the draft |
 | nightly.yml | test (linux, eph) | nightly | no (advisory, ADR 0123) | the ephemeral-runner pilot, both parts of the Linux suite once a day on main; in no required check and no Mergify condition |
