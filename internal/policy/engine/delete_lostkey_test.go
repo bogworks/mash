@@ -143,12 +143,16 @@ func TestDeleteEndpointKeepsAnotherScopeWithTheSameName(t *testing.T) {
 		if ep.Sender != "acme.ops.b" {
 			continue
 		}
+		// Wider than the policy's, as the world's own keys are, so that the apply has something to narrow.
+		ep.Permissions.Pub.Allow = append(slices.Clone(ep.Permissions.Pub.Allow), "old.reach")
 		_, err := policyapply.WriteEndpoint(ctx, policyapply.WriteEndpointInput{Cluster: w.s.cl, Issuer: w.s.iss, Endpoint: ep,
 			Owner: "acme", Account: w.s.account, Trust: w.s.trust, Servers: 1})
 		must(t, err)
 	}
-	_, err = w.applyHooked(func() error { return nil })
-	must(t, err)
+	st, err := w.applyHooked(func() error { return nil })
+	if err != nil {
+		t.Fatalf("%v: %+v", err, st)
+	}
 	before := w.account(t).SigningKeys
 	if !before.Contains(other) || !before.Contains(mine) {
 		t.Fatalf("keys %v, want %s and %s", before.Keys(), other, mine)
