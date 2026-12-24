@@ -18,7 +18,7 @@ import (
 )
 
 // memCluster is a stateful cluster: each server holds one account JWT, a push replaces it on every server that is not
-// down, and onApplied runs at the start of each applied-record read.
+// down, and onServers runs at the start of each read of the server set, which a read of the records follows.
 type memCluster struct {
 	mu        sync.Mutex
 	names     []string
@@ -29,8 +29,8 @@ type memCluster struct {
 	failPush  map[string]bool // servers that refuse a push
 	noAck     map[string]bool // servers that never answer a push
 	pushes    []string
-	applied   int
-	onApplied func(n int, c *memCluster)
+	asked     int
+	onServers func(n int, c *memCluster)
 	unknown   string // the stored record of a server that only the claims lookup reaches; "": there is none
 }
 
@@ -43,6 +43,13 @@ func newMemCluster(tok string, names ...string) *memCluster {
 }
 
 func (c *memCluster) Servers(context.Context) (apply.ServerSet, error) {
+	c.mu.Lock()
+	c.asked++
+	n, hook := c.asked, c.onServers
+	c.mu.Unlock()
+	if hook != nil {
+		hook(n, c)
+	}
 	set := apply.ServerSet{Names: slices.Clone(c.names), Expected: len(c.names)}
 	for _, n := range c.names {
 		set.Servers = append(set.Servers, apply.ServerRef{ID: n, Name: n})
@@ -61,13 +68,6 @@ func (c *memCluster) AccountJWTs(context.Context, string) (map[string]string, er
 }
 
 func (c *memCluster) AppliedAll(context.Context, string) (map[string]apply.Applied, error) {
-	c.mu.Lock()
-	c.applied++
-	n, hook := c.applied, c.onApplied
-	c.mu.Unlock()
-	if hook != nil {
-		hook(n, c)
-	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	out := map[string]apply.Applied{}
@@ -312,8 +312,8 @@ func TestWriteEndpointAccountMovedPushesNothing(t *testing.T) {
 	w := newEpWorld(t)
 	start, moved := w.revokedTwin(t)
 	cl := newMemCluster(start, "s1")
-	cl.onApplied = func(n int, c *memCluster) {
-		if n == 2 { // 1 is AddEndpoint's read, 2 the compare before the push
+	cl.onServers = func(n int, c *memCluster) {
+		if n == 3 { // 1 is AddEndpoint's read, 2 the set to push to, 3 the read before the push
 			c.mu.Lock()
 			c.jwts["s1"] = moved
 			c.mu.Unlock()

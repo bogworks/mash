@@ -64,6 +64,10 @@ func (f *fakeAdder) SignedFrom() string {
 	return f.from
 }
 func (f *fakeAdder) AppliedNow(context.Context) (string, error) { return f.SignedFrom(), nil }
+func (f *fakeAdder) ReadBeforePush(context.Context, string) (string, string, error) {
+	return f.SignedFrom(), "", nil
+}
+func (f *fakeAdder) LostRevocation(context.Context, string) (string, error) { return "", nil }
 func (f *fakeAdder) AddEndpoint(context.Context, listset.EndpointTemplate) (string, bool, error) {
 	f.calls++
 	return f.tok, f.done, f.err

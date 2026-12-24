@@ -75,6 +75,9 @@ type NATS struct {
 	// reply has arrived and ReadWait has passed since the request; with no reply yet they wait to the end of the window.
 	// 0 means the whole window. Tests with one local server set it; production leaves it zero.
 	ReadWait time.Duration
+	// Late is how much longer Push collects once every server of a known set has answered, so that the answer of a
+	// server outside the set is seen too. 0 ends the collection there.
+	Late time.Duration
 }
 
 // readEnd is when a full-window collection that started at start and ends at end stops waiting, given whether a reply
@@ -376,8 +379,8 @@ func (n NATS) Servers(ctx context.Context) (ServerSet, error) {
 }
 
 // Push sends the claims update and collects the answers. With a known server set it waits until every one of them
-// has answered or ackWait has passed; with none it takes the first answer within pushTimeout and then every one that
-// follows within settleTimeout of the last.
+// has answered, and Late longer, or until ackWait has passed; with none it takes the first answer within pushTimeout
+// and then every one that follows within settleTimeout of the last.
 func (n NATS) Push(ctx context.Context, token string, expect []string) ([]ServerAck, error) {
 	inbox := n.Conn.NewRespInbox()
 	sub, err := n.Conn.SubscribeSync(inbox)
@@ -402,7 +405,7 @@ func (n NATS) Push(ctx context.Context, token string, expect []string) ([]Server
 			wait = n.AckWait
 		}
 		deadline := time.Now().Add(wait)
-		for len(pending) > 0 && ctx.Err() == nil {
+		for (len(pending) > 0 || n.Late > 0) && ctx.Err() == nil {
 			left := time.Until(deadline)
 			if left <= 0 {
 				break
@@ -413,7 +416,11 @@ func (n NATS) Push(ctx context.Context, token string, expect []string) ([]Server
 			}
 			a := parseAck(msg.Data)
 			acks = append(acks, a)
-			delete(pending, a.Server)
+			if len(pending) > 0 {
+				if delete(pending, a.Server); len(pending) == 0 {
+					deadline = time.Now().Add(n.Late)
+				}
+			}
 			if len(acks) >= maxReplies {
 				return acks, errTooManyReplies
 			}
@@ -468,13 +475,17 @@ func parseAck(b []byte) ServerAck {
 	if len(name) > maxNameBytes {
 		name = "" // never cut: an over-long name matches no known server, so the push stays unconfirmed
 	}
+	id := r.Server.ID
+	if len(id) > maxNameBytes {
+		id = ""
+	}
 	switch {
 	case r.Error != nil:
-		return ServerAck{Server: name, Code: r.Error.Code, Message: config.Clean(r.Error.Description)}
+		return ServerAck{Server: name, ID: id, Code: r.Error.Code, Message: config.Clean(r.Error.Description)}
 	case r.Data != nil:
-		return ServerAck{Server: name, Code: r.Data.Code, Message: config.Clean(r.Data.Message)}
+		return ServerAck{Server: name, ID: id, Code: r.Data.Code, Message: config.Clean(r.Data.Message)}
 	}
-	return ServerAck{Server: name, Message: "empty answer"}
+	return ServerAck{Server: name, ID: id, Message: "empty answer"}
 }
 
 func hintNoAnswer(err error) error {

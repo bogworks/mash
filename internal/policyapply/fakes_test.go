@@ -359,3 +359,22 @@ func witnessesFor(servers []string, senders ...string) fakeWitnesses {
 }
 
 func fixedNow() time.Time { return time.Date(2026, 11, 12, 10, 0, 0, 0, time.UTC) }
+
+// lostKeys is what a fake BaseReader says a push would lose: one answer for each read, then nothing. nil: nothing.
+type lostKeys struct {
+	keys  []string
+	reads int
+}
+
+func (l *lostKeys) next() string {
+	if l == nil {
+		return ""
+	}
+	l.reads++
+	if len(l.keys) == 0 {
+		return ""
+	}
+	k := l.keys[0]
+	l.keys = l.keys[1:]
+	return k
+}

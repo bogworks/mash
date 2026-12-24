@@ -331,7 +331,7 @@ func revokeHeld(ctx context.Context, p RevokeParams, users []string, now func() 
 		if err := laterRevocation(again.revoking(), users, p.At); err != nil {
 			return res, err
 		}
-		if again.token == cur && missingRevocation(claims, again.revoking()) == "" {
+		if again.token == cur && MissingRevocation(claims, again.revoking()) == "" {
 			break
 		}
 		if attempt == 1 {

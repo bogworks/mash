@@ -24,25 +24,38 @@ func ProveWrite(ctx context.Context, cl Cluster, account, pushed string, servers
 }
 
 // toProve is the servers a push is proved on: those it went to, those there are now, and each server that answered it
-// without being listed (unlisted, by name). One that took the push and is gone since does not answer, so it is not
-// proved, and is not made up for by another in its place. An unlisted one that is not there now is known by name only.
-func toProve(to, now []apply.ServerRef, unlisted []string) []apply.ServerRef {
+// without being listed (unlisted). One that took the push and is gone since does not answer, so it is not proved, and
+// is not made up for by another in its place, one of the same name included. An answer without an ID is known by name
+// only: it counts as the server of that name.
+func toProve(to, now, unlisted []apply.ServerRef) []apply.ServerRef {
 	out := append(slices.Clone(to), now...)
-	for _, n := range unlisted {
-		if n == "" || !slices.ContainsFunc(out, func(r apply.ServerRef) bool { return r.Name == n }) {
-			out = append(out, apply.ServerRef{Name: n})
+	for _, u := range unlisted {
+		if !slices.ContainsFunc(out, func(r apply.ServerRef) bool {
+			if u.ID != "" {
+				return r.ID == u.ID
+			}
+			return u.Name != "" && r.Name == u.Name
+		}) {
+			out = append(out, u)
 		}
 	}
 	return out
 }
 
-// unlistedAcks is the names of the servers that answered a push, whatever they answered, and are not in names. An
-// answer that names no server is one of them ("").
-func unlistedAcks(names []string, acks []apply.ServerAck) []string {
-	var out []string
+// unlistedAcks is the servers that answered a push, whatever they answered, and are not in set, the one it went to.
+// They are told apart by ID, and by name where the answer or the set has no ID. An answer that names no server is one
+// of them.
+func unlistedAcks(set apply.ServerSet, acks []apply.ServerAck) []apply.ServerRef {
+	var out []apply.ServerRef
 	for _, a := range acks {
-		if !slices.Contains(names, a.Server) && !slices.Contains(out, a.Server) {
-			out = append(out, a.Server)
+		listed := slices.Contains(set.Names, a.Server)
+		if a.ID != "" {
+			listed = slices.ContainsFunc(set.Servers, func(r apply.ServerRef) bool {
+				return r.ID == a.ID || r.ID == "" && r.Name == a.Server
+			})
+		}
+		if ref := (apply.ServerRef{ID: a.ID, Name: a.Server}); !listed && !slices.Contains(out, ref) {
+			out = append(out, ref)
 		}
 	}
 	return out

@@ -12,6 +12,7 @@ import (
 
 // fakeUserRevoker is a UserRevoker (and ChangeNamer) that signs nothing: it returns the record it was given.
 type fakeUserRevoker struct {
+	lost           *lostKeys
 	tok, from, now string
 	done           bool
 	err, nowErr    error
@@ -23,7 +24,13 @@ type fakeUserRevoker struct {
 
 func (f *fakeUserRevoker) SignedFrom() string                         { return f.from }
 func (f *fakeUserRevoker) AppliedNow(context.Context) (string, error) { return f.now, f.nowErr }
-func (f *fakeUserRevoker) Changes(context.Context) ([]string, error)  { return f.changes, nil }
+func (f *fakeUserRevoker) ReadBeforePush(context.Context, string) (string, string, error) {
+	return f.now, f.lost.next(), f.nowErr
+}
+func (f *fakeUserRevoker) LostRevocation(context.Context, string) (string, error) {
+	return f.lost.next(), nil
+}
+func (f *fakeUserRevoker) Changes(context.Context) ([]string, error) { return f.changes, nil }
 func (f *fakeUserRevoker) RevokeUser(_ context.Context, sender, user string, at time.Time) (string, bool, error) {
 	f.gotSender, f.gotUser, f.gotAt = sender, user, at
 	return f.tok, f.done, f.err
