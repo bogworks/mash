@@ -11,6 +11,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -53,8 +54,8 @@ var endpointReissueSpec = epSpec{
 	min: 1, max: 1, need: "the endpoint address (owner.group.name)", check: checkIssueArgs,
 }
 
-// epLockInfo starts the line epLock writes into a lock file; content that starts otherwise is not mash's.
-const epLockInfo = "pid="
+// epLockLine matches the whole content of a lock file that epLock wrote; any other content is not mash's.
+var epLockLine = regexp.MustCompile(`^pid=[0-9]+ host=[^ \n]* start=[0-9]+\n$`)
 
 // errEpBusy is returned by epLock when the lock stayed held for epLockWait.
 var errEpBusy = errors.New("lock busy")
@@ -146,7 +147,7 @@ func epHeldDetail(by, idle, lockPath string, oldDir bool) string {
 		return fmt.Sprintf("%s holds the lock, or an older mash left the directory %s; if %s, remove it once", by, lockPath, idle)
 	}
 	head := by + " holds the lock"
-	if b, err := os.ReadFile(lockPath); err == nil && strings.HasPrefix(string(b), epLockInfo) {
+	if b, err := os.ReadFile(lockPath); err == nil && epLockLine.Match(b) {
 		f := map[string]string{}
 		for _, kv := range strings.Fields(string(b)) {
 			if k, v, ok := strings.Cut(kv, "="); ok {
@@ -1160,7 +1161,8 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		return "", 0, nil, &epFail{code: "server", detail: admin.RewordUnavailable(err.Error()) + "; the endpoint may be partly reissued", again: true}
 	}
 	var werr error
-	bak := "" // where the file that was at the output path went
+	bak := ""             // where the file that was at the output path went
+	backupFailed := false // it could not be moved aside
 	// The join file of a killed run (written, replace) is that run's own; any other file there is moved aside first, and
 	// the new file is then written only where there is none. The creds file of the config folder is replaced in place,
 	// after epCheckCreds.
@@ -1180,6 +1182,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 	}
 	if !written && !replace && other {
 		bak, werr = epBackupExisting(outPath)
+		backupFailed = werr != nil
 	}
 	switch {
 	case werr != nil:
@@ -1203,7 +1206,9 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 	}
 	if werr != nil {
 		joinHint := ""
-		if r.join {
+		// A rotation to a supplied key left its marker at <outPath>.pending: only the same command, with the same --out,
+		// finishes it. No hint of its own gives that command.
+		if r.join && (makeKey || !backupFailed) {
 			joinHint = fmt.Sprintf("remove %s or choose another --out", outPath)
 		}
 		kept := ""
@@ -1255,7 +1260,11 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 	}
 	if makeKey {
 		// The readback confirmed the key: the staged seed is not needed any more. Removed only now, so a run stopped
-		// before this point finds the staged key and finishes without revoking the key it installed.
+		// before this point finds the staged key and finishes without revoking the key it installed. The output is read
+		// again: one that no longer holds the key leaves the staged seed as the only copy.
+		if !epOutHolds(outPath, addr, r.join, res.PublicKey) {
+			return "", 0, nil, &epFail{code: "write", wrap: true, again: true, detail: fmt.Sprintf("endpoint %s was reissued, but %s no longer holds its new credentials; the new key is kept in %s%s", addr, outPath, pending, oldFileNote(bak))}
+		}
 		epDropStaged(pending, res.PublicKey)
 	}
 	if bak != "" {

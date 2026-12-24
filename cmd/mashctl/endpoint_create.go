@@ -810,6 +810,11 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 		case user != pendingKey:
 			return refuse(&epRefusal{enroll.CodeAddressTaken, ""})
 		default:
+			// The output is read again: one that no longer holds the key leaves the staged seed as the only copy.
+			if !epOutHolds(outPath, addr, t.join, pendingKey) {
+				return t, epResult{}, epErrOf(addr, "write", fmt.Sprintf("%s no longer holds the credentials of the staged key; nothing was changed; the staged key is kept in %s", outPath, pending)).
+					WithWrap().WithHint(t.again)
+			}
 			epDropStaged(pending, pendingKey) // finished: the output holds the key and the directory names it
 			return t, epResult{userPub: pendingKey}, nil
 		}

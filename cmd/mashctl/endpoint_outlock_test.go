@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -79,6 +80,113 @@ func TestEndpointLeavesAForeignLockFile(t *testing.T) {
 				t.Errorf("held: %d %q", code, se)
 			}
 		})
+	}
+}
+
+// A file that only begins like the line mash writes is the person's: it stays as it is, also behind a link, and is not
+// read as the holder. A file that is that one line is mash's and is rewritten.
+func TestEndpointLockFileRewrittenOnlyWhenItIsMashsLine(t *testing.T) {
+	const line = "pid=1 host=old-host start=2\n"
+	for _, content := range []string{"pid=1 and my notes", "pid=1 host=h start=2", line + "my notes\n", line + strings.Repeat("x", 600)} {
+		for _, linked := range []bool{false, true} {
+			dir := t.TempDir()
+			lock := filepath.Join(dir, "x.lock")
+			held := lock
+			if linked {
+				held = filepath.Join(dir, "other")
+				mustLink(t, held, lock)
+			}
+			mustWrite(t, held, []byte(content))
+			unlock := holdLock(t, lock)
+			if got := string(mustRead(t, held)); got != content {
+				t.Errorf("linked %v: changed %q to %q", linked, content, got)
+			}
+			if got := epHeldDetail("x", "y", lock, false); strings.Contains(got, "pid") {
+				t.Errorf("read as a holder: %q", got)
+			}
+			unlock()
+		}
+	}
+	lock := filepath.Join(t.TempDir(), "x.lock")
+	mustWrite(t, lock, []byte(line))
+	defer holdLock(t, lock)()
+	if got := string(mustRead(t, lock)); got == line || !epLockLine.MatchString(got) {
+		t.Errorf("mash's own line was not rewritten: %q", got)
+	}
+}
+
+// The staged seed goes only while the output holds its key: an output that changed during the run leaves the seed, and
+// the error says where it is.
+func TestEndpointKeepsTheStagedSeedWhenTheOutputChanged(t *testing.T) {
+	const newer = "a newer file\n"
+	for _, verb := range []string{"create", "reissue"} {
+		for _, join := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s join=%v", verb, join), func(t *testing.T) {
+				h := newFleetEnv(t)
+				fakeRevoke(t, nil)
+				fakeKeyRevoked(t, func(string) (bool, error) { return false, nil })
+				a := ad("seed-kept")
+				var args []string
+				var out string
+				if verb == "create" {
+					// A run stopped after its output was written: the rerun finds it finished, until the file changes.
+					args, out = stoppedRun(t, h, verb, a, join)
+					fakeKeyRevoked(t, func(string) (bool, error) {
+						mustWrite(t, out, []byte(newer))
+						return false, nil
+					})
+				} else {
+					args, out = []string{"endpoint", verb, a.String()}, h.creds(a)
+					if join {
+						out = filepath.Join(t.TempDir(), "x.join")
+						args = append(args, "--out", out)
+					}
+					h.seed(a)
+					epBeforeVerify = func() { mustWrite(t, out, []byte(newer)) }
+					t.Cleanup(func() { epBeforeVerify = nil })
+				}
+				so, se, code := h.run(args...)
+				if code != 1 || so != "" || !strings.Contains(flat(se), "no longer holds") || !strings.Contains(se, ".pending") || strings.Contains(se, "rm ") {
+					t.Fatalf("%d %q %q", code, so, se)
+				}
+				if gone(t, out+".pending") || string(mustRead(t, out)) != newer {
+					t.Error("the staged seed was removed or the file changed")
+				}
+			})
+		}
+	}
+}
+
+// A --public-key rotation whose backup of the output fails says to run the same command again: its marker is beside
+// that --out.
+func TestEndpointPublicKeyBackupFailureHintsTheSameCommand(t *testing.T) {
+	h := newFleetEnv(t)
+	fakeRevoke(t, nil)
+	a := ad("backup-fail")
+	h.seed(a)
+	dir := t.TempDir()
+	_, pubFile, _ := epKey(t, t.TempDir(), "k")
+	out := filepath.Join(dir, "x.join")
+	mustWrite(t, out, []byte("an older file\n"))
+	prev := enrollReissue
+	t.Cleanup(func() {
+		enrollReissue = prev
+		os.Chmod(dir, 0o700)
+	})
+	enrollReissue = func(ctx context.Context, d enroll.Deps, addr sap.Address, key string) (enroll.Result, error) {
+		res, err := prev(ctx, d, addr, key)
+		if cerr := os.Chmod(dir, 0o500); cerr != nil {
+			t.Error(cerr)
+		}
+		return res, err
+	}
+	_, se, code := h.run("endpoint", "reissue", a.String(), "--public-key", pubFile, "--out", out)
+	got := flat(se)
+	if code != 1 || !strings.Contains(got, "was not written") || strings.Contains(got, "another --out") || !strings.Contains(got, "hint: mashctl") {
+		t.Fatalf("%d %q", code, se)
+	}
+	if gone(t, out+".pending") {
+		t.Error("the rotation marker is gone")
 	}
 }
 

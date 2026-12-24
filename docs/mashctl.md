@@ -332,6 +332,7 @@ Every failure is `error: WHAT` on standard error and at most one `hint: COMMAND`
 | `... is not a rotation marker; it was kept and nothing was changed` | 1 | `reissue --public-key`: `PATH.pending` holds something else, such as another endpoint's staged seed. Use another `--out` path, or first finish the run that left the file. |
 | `another run that writes the credentials of ADDRESS holds the lock` | 1 | create: another create, a reissue, a renewal or a delivery is writing the creds file. Run again later. A `.lock` directory is handled as above. |
 | `another run that writes PATH holds the lock` | 1 | create or reissue `--out`: another run is writing that join file. Nothing was changed. Run again later. A `.lock` directory is handled as above. |
+| `... no longer holds ...` | 1 | create or reissue: the output file changed while the command ran, so the new key stays in `PATH.pending`. Run the command again. |
 | `another run changed ... or its .pending file` | 1 | create, when a creds file was already in the config folder: the files changed while the command ran. Nothing was changed. Run the command again. |
 | `the creds file ... is not this endpoint's current creds`, `... exists but ...` | 1 | reissue: the creds file here is not this endpoint's. Move it aside, as the hint says. |
 | `another reissue changed ADDRESS's key while this one ran` | 1 | The file this run wrote was removed; a file that no longer holds this run's key is left as it is, and the error says so. Run the command again. |
