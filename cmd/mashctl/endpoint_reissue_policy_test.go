@@ -429,7 +429,7 @@ func TestReissueUnderPolicyPartialWriteKeepsTheMarkerAndTheStagedKey(t *testing.
 	if code != 1 || out != "" {
 		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, se)
 	}
-	if !strings.HasPrefix(se, "error: "+a.String()+": old key revoked on 1 of 3 servers; it still works on the others\n  tls://a:1  revoked") {
+	if !strings.HasPrefix(se, "error: "+a.String()+": old key revoked on 1 of 3 servers; not confirmed on the others\n  tls://a:1  revoked") {
 		t.Errorf("headline: %q", se)
 	}
 	if !strings.Contains(se, "\n  tls://a:1  revoked\n  tls://b:2  write failed: timed out\n  n3  write failed: refused\nhint: when n2, n3 answer, finish it:") {
@@ -508,7 +508,7 @@ func TestReissueUnderPolicyPartialWriteWithMadeKeyKeepsTheStagedKey(t *testing.T
 	fake.writeErr = &policyapply.PartialWriteError{Took: []string{"n1"}, NotTook: map[string]string{"n2": "timed out"}}
 	newJoin := filepath.Join(dir, "mk.join")
 	out, se, code := s.run("endpoint", "reissue", a.String(), "--out", newJoin)
-	if code != 1 || out != "" || !strings.Contains(se, "old key revoked on 1 of 2 servers; it still works on the others") {
+	if code != 1 || out != "" || !strings.Contains(se, "old key revoked on 1 of 2 servers; not confirmed on the others") {
 		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, se)
 	}
 	if _, err := os.Lstat(newJoin + ".pending"); err != nil {
@@ -676,7 +676,7 @@ func TestReissueUnderPolicyPartialWriteFoldsAt80Columns(t *testing.T) {
 		t.Fatalf("exit %d, stderr %q", code, se)
 	}
 	lines := strings.Split(strings.TrimRight(se, "\n"), "\n")
-	if want := "error: " + a.String() + ": old key revoked on 1 of 3 servers; it still works on the others"; lines[0] != want || len(want) > 80 {
+	if want := "error: " + a.String() + ": old key revoked on 1 of 3 servers; not confirmed on the others"; lines[0] != want || len(want) > 80 {
 		t.Errorf("headline %q (%d columns)", lines[0], len(lines[0]))
 	}
 	for _, l := range lines {
@@ -844,7 +844,7 @@ func TestReissueUnderPolicySaysWhatItPutBackAndWhatStillWorks(t *testing.T) {
 	})
 	fake.writeErr = &policyapply.PartialWriteError{Took: []string{"n1"}, NotTook: map[string]string{"n2": "no answer"}}
 	_, se, code = s.run("endpoint", "reissue", a.String(), "--out", filepath.Join(dir, "fifth.join"), "--public-key", file)
-	if code != 1 || !strings.Contains(strings.Join(strings.Fields(se), " "), "old key and an earlier one still work on 1 of 2 servers") {
+	if code != 1 || !strings.Contains(strings.Join(strings.Fields(se), " "), "cancelling the old key and an earlier one is not confirmed on 1 of 2 servers") {
 		t.Fatalf("exit %d, stderr %q", code, se)
 	}
 	for _, l := range strings.Split(se, "\n") {
@@ -1020,7 +1020,7 @@ func TestReissueUnderPolicyWithoutRotationRefusedKeepsTheStagedKey(t *testing.T)
 		"rejected": {&policyapply.PartialWriteError{KeptPrevious: true, NotTook: map[string]string{"n1": "applies another record"}},
 			"earlier key not cancelled; the endpoint keeps its key"},
 		"partial": {&policyapply.PartialWriteError{Took: []string{"n1"}, NotTook: map[string]string{"n2": "no answer"}},
-			"earlier key revoked on 1 of 2 servers; it still works on the others"},
+			"earlier key revoked on 1 of 2 servers; not confirmed on the others"},
 		"ledger": {&engine.LedgerUpdateError{Err: errors.New("no answer")}, "the earlier key is revoked on every server"},
 	} {
 		fake.writeErr = tc.err

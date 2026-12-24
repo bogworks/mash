@@ -7,6 +7,7 @@ import (
 
 	"github.com/nats-io/jwt/v2"
 
+	"github.com/bogworks/mash/internal/apply"
 	"github.com/bogworks/mash/internal/listset"
 	"github.com/bogworks/mash/internal/policyapply"
 )
@@ -131,7 +132,7 @@ func revokedEverywhere(sender string, claims []*jwt.AccountClaims, issued []poli
 			return false
 		}
 		for _, c := range claims {
-			at, ok := c.Revocations[e.PublicKey]
+			at, ok := c.Revocations[apply.RevocationKey(e.PublicKey)]
 			if !ok || at < e.IssuedAt.Unix() {
 				return false
 			}
