@@ -46,7 +46,7 @@ the recipient:
 - **A busy session** sees new mail with its next tool result, inside the turn it is already taking.
 - **An idle session** is woken for a `blocker`, `question` or `task` (after 45 seconds by default), and at once
   for urgent mail.
-- **A `result` or `fyi`** never wakes anyone. It waits for the session's next turn.
+- **A `result` or `fyi`** waits for the session's next turn, except a verified `result` that answers a question, task or blocker the session sent: that wakes it.
 
 For example, an idle agent receives five `fyi` messages, which wait, then a `blocker`, which wakes it. All six
 arrive together in that one turn. Five turns are skipped; with 500K tokens in the context window, each would
