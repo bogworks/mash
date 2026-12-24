@@ -212,7 +212,7 @@ func TestApplyRejectedByEveryServer(t *testing.T) {
 		"  tls://nats2:4222  still applies the record before this write\n",
 		"  the likely cause: the key in the key store is not the operator key\n",
 		"  do not restart a server before the repair: it would load that record\n  and refuse every endpoint of the account\n",
-		"operator.nk\n  with the operator key, then run the same command again:\n  mashctl policy apply policy.json\n",
+		"operator.nk\n  with the operator key\nhint: mashctl policy apply policy.json\n",
 	} {
 		if !strings.Contains(errb, want) {
 			t.Errorf("stderr lacks %q:\n%s", want, errb)

@@ -473,7 +473,7 @@ func TestReissueUnderPolicyRejectedByEveryServer(t *testing.T) {
 		"  " + a.String() + ": not reissued; the endpoint keeps the key it had\n",
 		"  tls://a:1  still applies the record before this write\n",
 		"do not restart a server before the repair",
-		"operator.nk\n  with the operator key, then run the same command again:\n  mashctl endpoint reissue ",
+		"operator.nk\n  with the operator key\nhint: mashctl endpoint reissue ",
 	} {
 		if !strings.Contains(se, want) {
 			t.Errorf("stderr lacks %q:\n%s", want, se)
