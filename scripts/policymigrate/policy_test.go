@@ -115,6 +115,43 @@ func TestCredentialsUnderPolicyDoesNotPointToKeys(t *testing.T) {
 	}
 }
 
+func TestStatusUnderPolicyDoesNotPointToKeys(t *testing.T) {
+	next := func(t *testing.T, f *fixture) string {
+		t.Helper()
+		f.out.Reset()
+		if err := f.m.StepStatus(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		_, n, _ := strings.Cut(f.out.String(), "\nNext: ")
+		return strings.TrimSpace(n)
+	}
+	for _, c := range policyStates {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			if err := f.keyStep(); err != nil {
+				t.Fatal(err)
+			}
+			f.narrow()
+			// with no policy, a key that is not as step 1 left it is step 1's to do
+			f.m.Policy = policyIs(0, 0, nil)
+			if got := next(t, f); got != "policymigrate keys" {
+				t.Errorf("no policy: next = %q", got)
+			}
+			f.m.Policy = c.state
+			if got := next(t, f); got != "mashctl policy show" {
+				t.Errorf("next = %q", got)
+			}
+		})
+		t.Run(c.name+", no keys yet", func(t *testing.T) {
+			f := newFixture(t)
+			f.m.Policy = c.state
+			if got := next(t, f); got != "mashctl policy show" {
+				t.Errorf("next = %q", got)
+			}
+		})
+	}
+}
+
 // With a generation in force, a reissue is named for the endpoints that have a scoped key, and only for them.
 func TestCredentialsUnderPolicyNamesReissue(t *testing.T) {
 	f := newFixture(t)

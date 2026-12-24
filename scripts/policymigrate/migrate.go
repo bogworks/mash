@@ -888,6 +888,12 @@ func (m *Migration) StepStatus(ctx context.Context) error {
 			m.printf("? could not be read: %s\n", wrap("", e.Error(), "  "))
 		}
 	}
+	// step 1 refuses under a policy, so it is not named as the next step there
+	if nextStep == "policymigrate keys" {
+		if _, no := m.policy(ctx); no != nil {
+			nextStep = no.next
+		}
+	}
 	if nextStep != "" {
 		m.printf("Next: %s\n", nextStep)
 	} else {
