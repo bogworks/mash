@@ -133,6 +133,9 @@ func policyCancelError(addr sap.Address, err error, what string, n int, only boo
 	return policyDeleteError(addr, err, 0, keyFile, again)
 }
 
+// recordKept is what a delete whose push no server applied says is left.
+const recordKept = "the record before this write is still in force"
+
 // policyDeleteError words a failed account write of a delete as 3b does: a stop that changed nothing prints as "not
 // applied:", a write that reached only some servers as an error that names them and says the credential still works.
 // earlier is the number of earlier keys the write was to cancel with it.

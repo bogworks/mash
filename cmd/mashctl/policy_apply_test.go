@@ -901,6 +901,31 @@ func TestApplyHintAndRevokeWarning(t *testing.T) {
 	}
 }
 
+// While a generation is pending a reissue and a delete refuse too, so neither is named as the way out (#3041).
+func TestLostRevocationsWhilePendingNameNoWayOut(t *testing.T) {
+	lost := fmt.Errorf("%w: user key UABCDEFG...", policyapply.ErrRevocationsLost)
+	for name, args := range map[string][]string{
+		"finish":      {"policy", "apply", "--finish"},
+		"with a file": {"policy", "apply", "policy.json"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := applyFixture(t)
+			if name != "finish" {
+				p = newPlanFixture(t)
+				p.state(1, 2, "")
+				p.answering("nats1", "nats2")
+				p.file("policy.json", planCutFile)
+			}
+			f := &fakeEngine{err: lost}
+			useEngine(t, f)
+			_, errb, code := p.run(args...)
+			if code != 1 || !strings.Contains(errb, "UABCDEFG") || strings.Contains(errb, "reissue") {
+				t.Errorf("exit %d\n%s", code, errb)
+			}
+		})
+	}
+}
+
 // Apply refuses a record that lost revocations and names the way out (#3029).
 func TestApplyOverLostRevocationsNamesTheWayOut(t *testing.T) {
 	p := applyFixture(t)

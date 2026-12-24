@@ -7,7 +7,9 @@ import (
 	"testing"
 
 	"github.com/nats-io/jwt/v2"
+	"github.com/nats-io/nkeys"
 
+	"github.com/bogworks/mash/internal/apply"
 	"github.com/bogworks/mash/internal/listset"
 	"github.com/bogworks/mash/internal/store"
 )
@@ -110,6 +112,19 @@ func TestApplyChecksOnlyItsOwnRevocations(t *testing.T) {
 		lost func(r *revocationWorld) string // the key the refusal names; nil when the apply goes through
 	}{
 		{name: "another tenant removes its own", edit: func(r *revocationWorld) { delete(r.held, r.theirs) }},
+		{name: "mash's of a post-quantum key, listed by its ID, is there", edit: func(r *revocationWorld) {
+			kp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgMLDSA44)
+			if err != nil {
+				r.w.t.Fatal(err)
+			}
+			pub, err := kp.PublicKey()
+			if err != nil {
+				r.w.t.Fatal(err)
+			}
+			r.issued.recs = append(r.issued.recs, store.Issued{PublicKey: pub, RevokedAt: "1970-01-01T00:16:40Z"})
+			r.held[apply.RevocationKey(pub)] = 1000
+			delete(r.held, r.theirs) // as pushedKeeps wants it
+		}},
 		{name: "mash's is gone", edit: func(r *revocationWorld) { delete(r.held, r.mine) },
 			lost: func(r *revocationWorld) string { return r.mine }},
 		{name: "mash's is dated earlier", edit: func(r *revocationWorld) { r.held[r.mine] = 999 },

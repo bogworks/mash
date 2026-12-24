@@ -514,8 +514,11 @@ func (v *applyView) outcome(st policyapply.Status, aerr error, ap *applyRun, exp
 	case errors.Is(aerr, apply.ErrIssuerNotAccepted): // the issuer check: nothing was pushed
 		return issuerRefused("apply failed: "+config.Clean(aerr.Error()), v.keyFile, v.againUnits(), v.jsonOut, v.stdout, v.stderr)
 	case errors.Is(aerr, policyapply.ErrRevocationsLost):
-		return cliframe.ReportFold(v.stdout, v.stderr,
-			cliframe.Failf("apply failed: %s", config.Clean(aerr.Error())).WithHint(putBackHint(v.applyCmd())), v.jsonOut)
+		f := cliframe.Failf("apply failed: %s", config.Clean(aerr.Error()))
+		if !v.finish && ap.pendingGen == 0 { // a reissue and a delete refuse while a generation is pending (#3041)
+			f = f.WithHint(putBackHint(v.applyCmd()))
+		}
+		return cliframe.ReportFold(v.stdout, v.stderr, f, v.jsonOut)
 	case aerr != nil:
 		return cliframe.ReportFold(v.stdout, v.stderr, cliframe.Failf("apply failed: %s", config.Clean(aerr.Error())), v.jsonOut)
 	}

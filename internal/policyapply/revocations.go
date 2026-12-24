@@ -20,7 +20,8 @@ type IssuedKeys interface {
 
 // OwnKeys is the user keys whose revocations are mash's: those the issue record holds. The value is true when the
 // record says the key was revoked. mash is one tenant of the NATS account, so a revocation of any other key is not
-// its to require or to put back (#2658). A nil OwnKeys knows of no issue record: every revocation is then required.
+// its to require or to put back (#2658). Keys are held by the ID a revocation list names them by. A nil OwnKeys knows
+// of no issue record: every revocation is then required.
 type OwnKeys map[string]bool
 
 // ReadOwnKeys reads the issue record. A nil record gives a nil OwnKeys. A record that does not exist is an error, as
@@ -39,7 +40,8 @@ func ReadOwnKeys(ctx context.Context, record IssuedKeys) (OwnKeys, error) {
 	}
 	own := OwnKeys{}
 	for _, r := range recs {
-		own[r.PublicKey] = own[r.PublicKey] || r.RevokedAt != ""
+		id := apply.RevocationKey(r.PublicKey)
+		own[id] = own[id] || r.RevokedAt != ""
 	}
 	return own, nil
 }

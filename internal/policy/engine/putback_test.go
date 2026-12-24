@@ -171,6 +171,40 @@ func TestCreateRefusesLostRevocations(t *testing.T) {
 	}
 }
 
+// A revocation list names a post-quantum key by its ID: a create refuses a record that lost its revocation, and goes
+// through once the revocation is back.
+func TestCreateFindsAPostQuantumKeysRevocation(t *testing.T) {
+	kp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgMLDSA44)
+	must(t, err)
+	pub, err := kp.PublicKey()
+	must(t, err)
+	w := newCreateWorld(t, true)
+	ac, err := jwt.DecodeAccountClaims(w.keyedToken(t, "acme.dev.a", "acme.ops.b"))
+	must(t, err)
+	lost, err := ac.Encode(w.op)
+	must(t, err)
+	ac.RevokeAt(pub, time.Unix(100, 0))
+	repaired, err := ac.Encode(w.op)
+	must(t, err)
+	w.commit(repaired)
+	w.issued.recs = []store.Issued{{PublicKey: pub, RevokedAt: "1970-01-01T00:01:40Z"}}
+	next := w.keyedToken(t, threeEndpoints...)
+	create := func(have string) error {
+		w.adder.from, w.adder.tok, w.adder.done = have, next, false
+		w.cl = newFakeCluster(have, "s1", "s2")
+		w.d.Cluster = w.cl
+		_, err := createEndpoint(context.Background(), w.d, "acme.dev.c", w.rec.Generation, nil)
+		return err
+	}
+	var re *CreateRecordError
+	if err := create(lost); !errors.As(err, &re) || !re.OnlyRevocations || w.cl.pushes != 0 {
+		t.Fatalf("lost: err %v, pushes %d", err, w.cl.pushes)
+	}
+	if err := create(repaired); err != nil || w.cl.pushes != 1 {
+		t.Fatalf("repaired: err %v, pushes %d", err, w.cl.pushes)
+	}
+}
+
 // #3029: a delete stopped after its push and before the ledger was updated, with an earlier key's revocation lost
 // since. The rerun finishes: the scoped key being gone is the removal itself.
 func TestStoppedDeleteWithALostEarlierKeyFinishes(t *testing.T) {
