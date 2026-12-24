@@ -593,10 +593,16 @@ func (s *mcpSvc) Message(ctx context.Context, number int) (cmds.ReadView, error)
 	return v, s.frame(ep, err)
 }
 
+// readAckDone, when a test sets it (before serve starts), runs as readAck returns.
+var readAckDone func()
+
 // readAck is the read tool's AfterWrite: only after the result is written to the client does the model have the body,
 // and that counts as seen, so serve acks the message, for one a hook listed in a digest (any mode, ADR 0046) and for one
 // waiting in a session proven hookless (no hook will show it). Everywhere else the message stays held for a hook.
 func (s *mcpSvc) readAck(raw json.RawMessage) {
+	if readAckDone != nil {
+		defer readAckDone()
+	}
 	var a struct {
 		Number int `json:"number"`
 	}

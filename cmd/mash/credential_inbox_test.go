@@ -369,7 +369,8 @@ func TestTakeCredentialsAsksForTheMailSubjectOnly(t *testing.T) {
 	if err != nil || len(reports) != 1 || !strings.Contains(reports[0], "mash took a new credential") {
 		t.Fatalf("TakeCredentials: %v %q", err, reports)
 	}
-	time.Sleep(300 * time.Millisecond)
+	eventually(t, testWait, "a get is observed", func() bool { return gets.Load() > 0 })
+	time.Sleep(300 * time.Millisecond) // any further get arrives
 	if gets.Load() == 0 || plain.Load() != 0 {
 		t.Fatalf("%d gets, %d of them without next_by_subj on the mail subject", gets.Load(), plain.Load())
 	}
