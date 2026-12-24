@@ -214,10 +214,14 @@ type fakeRevoker struct {
 	acct  *fakeAccount
 	calls []map[string]time.Time
 	fail  bool
+	err   error // answered instead of revoking
 }
 
 func (f *fakeRevoker) RevokeAt(_ context.Context, at map[string]time.Time) error {
 	f.calls = append(f.calls, at)
+	if f.err != nil {
+		return f.err
+	}
 	if f.fail {
 		return errors.New("a server did not answer")
 	}
@@ -744,6 +748,42 @@ func TestRevokeRefusals(t *testing.T) {
 	var r *refusal
 	if !errors.As(err, &r) || !r.changed || r.next != "policymigrate revoke" {
 		t.Fatalf("failed revoke: %v", err)
+	}
+}
+
+// A later revocation answers the same on every run, so the next step is a reissue of the endpoint that holds the key.
+func TestRevokeLaterRevocationNamesReissue(t *testing.T) {
+	f := newFixture(t)
+	if err := f.keyStep(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.credStep(); err != nil {
+		t.Fatal(err)
+	}
+	phone := addrs[1]
+	f.acct.conns = []apply.ConnzServer{{Name: "s1", Conns: []apply.ConnzConn{
+		f.connect(addrs[0], f.newIat(addrs[0])), f.connect(phone, f.newIat(phone))}}}
+	asked := time.Unix(f.newIat(phone)-1, 0).UTC()
+	f.rev.err = &apply.LaterRevocationError{Key: f.oldKey(phone), Held: asked.Add(time.Hour), Asked: asked}
+	err := f.m.StepRevoke(context.Background(), nil)
+	var r *refusal
+	if !errors.As(err, &r) {
+		t.Fatalf("want a refusal, got %v", err)
+	}
+	if r.changed {
+		t.Error("marked changed, but nothing was pushed")
+	}
+	if want := "mashctl endpoint reissue " + phone; r.next != want {
+		t.Errorf("next step = %q, want %q", r.next, want)
+	}
+	msg := flat(r.msg)
+	if strings.Contains(msg, "Run the same command again") {
+		t.Errorf("offers a rerun: %s", msg)
+	}
+	for _, w := range []string{"later revocation of key " + f.oldKey(phone), "nothing was pushed", "--out", "policymigrate credentials"} {
+		if !strings.Contains(msg, w) {
+			t.Errorf("message lacks %q: %s", w, msg)
+		}
 	}
 }
 

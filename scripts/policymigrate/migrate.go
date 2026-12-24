@@ -779,6 +779,17 @@ func (m *Migration) StepRevoke(ctx context.Context, unproved []string) error {
 	if len(at) > 0 {
 		m.printf("A key revoked before its new credential arrived cannot connect until it does.\n")
 		if err := m.Revoker.RevokeAt(ctx, at); err != nil {
+			var later *apply.LaterRevocationError
+			if errors.As(err, &later) {
+				// Nothing was pushed, and every rerun is refused the same way (#2691).
+				for _, e := range eps {
+					if e.Key == later.Key {
+						return refuse("mashctl endpoint reissue "+e.Sender, "the revocation was not completed: %v\n"+
+							"Running this again gives the same answer. Reissue %s (add --out PATH if it runs on another machine), "+
+							"then run policymigrate credentials, deliver and revoke again.", err, e.Sender)
+					}
+				}
+			}
 			r := refuse("policymigrate revoke", "the revocation was not completed: %v\nRun the same command again to finish it.", err)
 			r.changed = true
 			return r
