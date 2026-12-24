@@ -268,7 +268,7 @@ type epResult struct {
 	// reissued is a reissue under a policy: the account write that revoked the old key, and what to print about it.
 	reissued *policyReissued
 
-	cancelledAgain int // reissue: the earlier keys that a server still accepted and that were cancelled again
+	cancelledAgain int // reissue: the earlier keys that a server still accepted and that were cancelled again (planned: would be)
 }
 
 // policyCreated is what a create under a policy did before the credential (endpoint_create_policy.go): the scoped key
@@ -444,6 +444,9 @@ func epPrint(w io.Writer, verb string, t epTarget, res epResult, detail, jsonOut
 		return
 	case res.planned:
 		fmt.Fprintln(w, headNameOwner("Would reissue credentials for", t))
+		if res.cancelledAgain > 0 {
+			fmt.Fprintln(w, reissueAgain("Would cancel", res.cancelledAgain, name, "accepts"))
+		}
 		return
 	case verb == "create" && res.policy != nil:
 		fmt.Fprintln(w, withOwnerNote(res.policy.head, cliframe.Fold(res.policy.head), t))
@@ -484,13 +487,18 @@ func epPrint(w io.Writer, verb string, t epTarget, res epResult, detail, jsonOut
 	if len(rows) > 0 {
 		fmt.Fprintln(w, cliframe.Block(rows...))
 	}
-	if n := res.cancelledAgain; n > 0 {
-		what, them := "an earlier key", "it"
-		if n > 1 {
-			what, them = fmt.Sprintf("%d earlier keys", n), "them"
-		}
-		fmt.Fprintln(w, cliframe.Fold(fmt.Sprintf("Cancelled %s of %s again: a server still accepted %s", what, name, them)))
+	if res.cancelledAgain > 0 {
+		fmt.Fprintln(w, reissueAgain("Cancelled", res.cancelledAgain, name, "accepted"))
 	}
+}
+
+// reissueAgain is the line of a reissue about the n earlier keys of name that are cancelled again.
+func reissueAgain(verb string, n int, name, accept string) string {
+	what, them := "an earlier key", "it"
+	if n > 1 {
+		what, them = fmt.Sprintf("%d earlier keys", n), "them"
+	}
+	return cliframe.Fold(fmt.Sprintf("%s %s of %s again: a server still %s %s", verb, what, name, accept, them))
 }
 
 // headNameOwner is headName for the address of t, and when its owner is not the configured one, the line says so:
@@ -594,12 +602,17 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 		return t, epResult{}, cliframe.Failf("%s", msg).WithHint(t.again)
 	}
 
+	clockBehind := func(code, detail string) error {
+		return epErrOf(addr, code, detail).WithWrap().WithHint(t.again)
+	}
+
 	// A same-host run killed after it staged its key finds the pending file: it is the key to finish with.
 	pending := outPath + ".pending"
 	var pendingKey string
 	if t.makeKey {
 		if _, lerr := os.Lstat(pending); lerr == nil {
-			k, _, _, kerr := epStageKey(pending)
+			k, seed, kerr := epReadStaged(pending) // only read: a file that is gone by now is not made again
+			clear(seed)
 			if kerr != nil {
 				return fail("write", fmt.Sprintf("cannot use the staged key %s: %v; nothing was changed", pending, kerr))
 			}
@@ -764,19 +777,23 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 		default:
 			finished = credsArePending
 		}
-		if pub != "" {
-			if ref, err := epIssuedRefusal(ctx, adm, addr, pub); err != nil {
-				return fail("server", admin.RewordUnavailable(err.Error()))
-			} else if ref != nil {
-				return refuse(ref)
-			}
-		}
 		if !finished {
 			if serr := epSigningCheck(keys); serr != nil { // the real run refuses here, so this one does too
 				return t, epResult{}, serr
 			}
 			if _, err := epCreatePolicy(ctx, cfg, env, adm, addr, keys); err != nil {
 				return t, epResult{}, err
+			}
+			if r := enroll.ClockBehind(pub, time.Now().Unix(), cutoff); r != nil {
+				return t, epResult{}, clockBehind(r.Code, r.Msg)
+			}
+		}
+		// Last, as enroll.Create asks it: after the clock.
+		if pub != "" {
+			if ref, err := epIssuedRefusal(ctx, adm, addr, pub); err != nil {
+				return fail("server", admin.RewordUnavailable(err.Error()))
+			} else if ref != nil {
+				return refuse(ref)
 			}
 		}
 		return t, epResult{planned: true}, nil
@@ -882,7 +899,7 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 			if r, ok := epRefusalOf(err); ok {
 				if r.Code == enroll.CodeClockBehind {
 					// The staged key stays: it may be the only copy of the live key's seed.
-					return t, epResult{}, epErrOf(addr, r.Code, r.Detail).WithWrap().WithHint(t.again)
+					return t, epResult{}, clockBehind(r.Code, r.Detail)
 				}
 				if madePending {
 					os.Remove(pending) // this call staged the key and the refusal is permanent

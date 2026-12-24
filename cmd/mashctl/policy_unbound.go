@@ -106,9 +106,10 @@ func unboundCouldNotLine(text string) string { return cliframe.Fold("warning: " 
 
 // unboundSource is what engine.Unbound reads: the admin's directory and issue records, and the revocations the
 // account record holds, which are those the show and the plan read already: the account JWTs the servers apply when
-// they were asked, else the JWT the ledger holds for the generation in force. A key counts as revoked only when every
-// JWT revokes it, at the earliest of those times. When the servers were asked and one did not answer, or answered
-// without an account record, gap says so and the revocations are not read: they cannot be compared.
+// they were asked, else (no system account credentials are set) the JWT the ledger holds for the generation in force. A
+// key counts as revoked only when every JWT revokes it, at the earliest of those times. When asking the servers failed,
+// or one did not answer (one the ledger records included), or answered without an account record, gap says so and the
+// revocations are not read: they cannot be compared.
 type unboundSource struct {
 	*madmin.Admin
 	tokens []string
@@ -132,6 +133,11 @@ func newUnboundSource(st *policyState) unboundSource {
 		if u.gap == nil && !st.probed.Complete {
 			u.gap = errors.New("not every server answered")
 		}
+		if silent := unansweredServers(st.res.Header.Servers, st.probed); u.gap == nil && len(silent) > 0 {
+			u.gap = fmt.Errorf("server %s did not answer", silent[0].Server)
+		}
+	} else if st.cfg.SysCreds != "" {
+		u.gap = fmt.Errorf("the servers could not be asked: %w", st.probeErr)
 	}
 	if len(u.tokens) == 0 && st.jwts.InForce != "" {
 		u.tokens = []string{st.jwts.InForce}

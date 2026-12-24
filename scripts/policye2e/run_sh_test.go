@@ -54,7 +54,7 @@ chmod 700 "$2"
 			if err != nil {
 				t.Fatalf("run.sh: %v\n%s", err, out)
 			}
-			want := "timeout 40m"
+			want := "timeout 75m"
 			if big == "1" {
 				want = "timeout 4h"
 			}

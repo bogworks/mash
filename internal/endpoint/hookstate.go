@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -173,6 +174,7 @@ func (e *Endpoint) recordHookState(ctx context.Context) {
 	if err != nil {
 		return
 	}
+	unlock = sync.OnceFunc(unlock) // released early before the log line below
 	defer unlock()
 	// Serve's shutdown clear (clearHookState, run from recordHookStates once Run's context is cancelled) removes the
 	// record under this lock. LockContext can still succeed on a cancelled context when the lock is free, so a late
@@ -225,6 +227,7 @@ func (e *Endpoint) recordHookState(ctx context.Context) {
 		return
 	}
 	if err = sp.NoteHookState(b); err != nil {
+		unlock() // a print to a blocked terminal does not return: it must not keep the spool locked
 		if e.log != nil && e.recFailLogged.CompareAndSwap(false, true) {
 			e.log.Printf("session record: %v (a status at a shell cannot show this session's state)", err)
 		}

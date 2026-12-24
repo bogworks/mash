@@ -2064,7 +2064,7 @@
           "stream": "stdout",
           "exit": 0,
           "issue": "#2657",
-          "note": "The keys that earlier reissues replaced are cancelled again where a server lost the cancellation. With several the line says how many earlier keys."
+          "note": "The keys that earlier reissues replaced are cancelled again where a server lost the cancellation. With several the line says how many earlier keys. With --dry-run the line is: Would cancel an earlier key of acme.demo.bob again: a server still accepts it."
          },
          {
           "case": "A server still accepts an earlier key, with --json",
@@ -2072,7 +2072,7 @@
           "stream": "stdout",
           "exit": 0,
           "issue": "#2657",
-          "note": "cancelled_again is an integer, the number of earlier keys cancelled again. It is optional: left out when 0."
+          "note": "cancelled_again is an integer, the number of earlier keys cancelled again, or that would be with --dry-run. It is optional: left out when 0, and when a dry run under a policy has no operator key, which prints a warning that the keys were not checked."
          }
         ]
        },

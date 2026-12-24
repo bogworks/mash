@@ -318,8 +318,8 @@ func (in *epInput) notFound(a sap.Address) error {
 
 // noInboxFail is the failure of an endpoint whose record exists but whose inbox stream is gone. The fix is the one doctor
 // names.
-func noInboxFail(a sap.Address) error {
-	return pathFail("%s has no inbox", "no inbox:", a.String()).WithHint("mashctl doctor")
+func noInboxFail(a sap.Address, hint string) error {
+	return pathFail("%s has no inbox", "no inbox:", a.String()).WithHint(hint)
 }
 
 // inboxFail words an error of a verb that reads or changes the inbox of a: a missing record and a missing inbox read the
@@ -329,7 +329,7 @@ func (in *epInput) inboxFail(a sap.Address, err error) error {
 	case errors.Is(err, admin.ErrNoEndpoint):
 		return in.notFound(a)
 	case errors.Is(err, admin.ErrNoInbox):
-		return noInboxFail(a)
+		return noInboxFail(a, in.cmd("mashctl doctor"))
 	}
 	return failErr(err)
 }

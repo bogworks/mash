@@ -311,7 +311,7 @@ func (r *renewRun) look(ctx context.Context) (renewSeen, error) {
 		return s, r.refuse("%s is suspended and takes no mail", addr).WithHint(r.hint("resume"))
 	}
 	if st.NoInbox {
-		return s, noInboxFail(addr)
+		return s, noInboxFail(addr, strings.Join(runAgain(r.global, false, "mashctl doctor"), " "))
 	}
 	rec, found, err := r.adm.IssuedByKey(ctx, pub)
 	if err != nil {
