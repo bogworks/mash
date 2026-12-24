@@ -16,11 +16,14 @@ All notable user-facing changes to mash are recorded here. The format follows [K
 
 ### Fixed
 
-- **A malformed message in a mailbox could stop the delivery of the mail behind it, also after a restart.** mash now refuses such a message and goes on. ([#GAP](https://github.com/bogworks/mash/pull/GAP))
-- **An entry in mash's storage under a name that no endpoint can have could keep sessions from starting and stop `mashctl` commands.** mash now passes over such entries, and `mashctl doctor` counts them. ([#GAP](https://github.com/bogworks/mash/pull/GAP))
 - **Mail that nobody had seen could be marked as read when a session's mailbox stood still for longer than 30 seconds.** mash now keeps such a message until it is shown. ([#2853](https://github.com/bogworks/mash/issues/2853))
 
-Known issues: GAP known issues, listed in the [release notes](https://github.com/bogworks/mash/blob/v0.6.6/docs/release-notes/0.6.6.md#known-issues)
+### Security
+
+- **A malformed message in a mailbox could stop the delivery of the mail behind it, also after a restart.** mash now refuses such a message and goes on. ([#GAP](https://github.com/bogworks/mash/pull/GAP))
+- **An entry in mash's storage under a name that no endpoint can have could keep sessions from starting and stop `mashctl` commands.** mash now passes over such entries, and `mashctl doctor` counts them. ([#GAP](https://github.com/bogworks/mash/pull/GAP))
+
+Known issues: 19 known issues, listed in the [release notes](https://github.com/bogworks/mash/blob/v0.6.6/docs/release-notes/0.6.6.md#known-issues)
 Links: [Release notes](https://github.com/bogworks/mash/blob/v0.6.6/docs/release-notes/0.6.6.md), [full changes](https://github.com/bogworks/mash/compare/v0.6.5...v0.6.6), [verify your download](https://github.com/bogworks/mash/blob/v0.6.6/docs/install.md#verify-what-you-download)
 
 ## [0.6.5] - 2026-12-22
