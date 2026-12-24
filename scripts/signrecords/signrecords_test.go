@@ -310,12 +310,12 @@ func TestAMismatchStopsBeforeAnythingIsWritten(t *testing.T) {
 	})
 	// A damaged record does not stop the others, whether something vouches for it or not. It is named and left as it is.
 	// Nor does an entry under a name that no endpoint can have.
-	odd := []string{"a~b", "acme_demo_a~b"}
+	odd := []string{"a/b", "acme_demo_a/b"}
 	for _, k := range odd {
 		_, err := m.js.Publish(m.ctx, "$KV."+store.DirectoryBucket+"."+k, []byte("{}"))
 		ok(t, err)
 	}
-	m.want(1, []string{"signed " + x, y + ": its record is damaged", "run it again with -address " + y, "a~b: not the name of an endpoint", "acme_demo_a~b: not the name of an endpoint", "(3):"}, "-creds", fx, "-creds", fy)
+	m.want(1, []string{"signed " + x, y + ": its record is damaged", "run it again with -address " + y, "a/b: not the name of an endpoint", "acme_demo_a/b: not the name of an endpoint", "(3):"}, "-creds", fx, "-creds", fy)
 	m.unchanged(func() {
 		m.want(1, []string{"Signed 0 now, 1 signed before.", y + ": its record is damaged"})
 	})
@@ -323,7 +323,7 @@ func TestAMismatchStopsBeforeAnythingIsWritten(t *testing.T) {
 		t.Errorf("the damaged record is now %q", got)
 	}
 	m.want(0, []string{"Repaired " + y}, "-address", y, "-creds", fy)
-	m.want(1, []string{"Signed 0 now, 2 signed before.", "(2): acme_demo_a~b: not the name of an endpoint"})
+	m.want(1, []string{"Signed 0 now, 2 signed before.", "(2): a/b: not the name of an endpoint"})
 	for _, k := range odd { // as docs/operations.md says
 		_, err := m.js.Conn().RequestWithContext(m.ctx, "$JS.API.STREAM.PURGE.KV_"+store.DirectoryBucket, []byte(`{"filter":"$KV.`+store.DirectoryBucket+"."+k+`"}`))
 		ok(t, err)

@@ -25,7 +25,7 @@ func TestDirectoryEntryWithAnOddName(t *testing.T) {
 	if _, err := js.Publish(ctx, "$KV."+store.DirectoryBucket+".a~b", []byte("{}")); err != nil {
 		t.Fatal(err)
 	}
-	const why = "not the name of an endpoint"
+	const why = "not the name of an endpoint; it does no harm: leave it"
 	recs, bad, err := a.List(ctx)
 	if err != nil || len(recs) != 1 || len(bad) != 1 || bad[0].Key != "a~b" || bad[0].Error != why {
 		t.Errorf("List: %+v, bad %+v, %v", recs, bad, err)

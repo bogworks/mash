@@ -3,6 +3,7 @@ package storedmsg
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -11,6 +12,31 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 )
+
+// ErrNotName is the error of a read of a key that is no Name.
+var ErrNotName = errors.New("the name of no entry that mash writes; it is not read")
+
+// maxName is the most bytes a Name has. A server closes the connection of a client that sends it a line over 4,096 bytes,
+// and the name is a part of one.
+const maxName = 255
+
+// Name reports whether key can be the name of an entry that mash writes: 1 to 255 bytes, all of them letters, digits or
+// one of - / _ = . and no empty part between dots. The server stores entries under other names too, and anyone who may
+// store a message there chooses them. Such a name is never put into a request, nor into a command to copy: * and > stand
+// for other entries, and a long one or one with an empty part gets no answer.
+func Name(key string) bool {
+	if key == "" || len(key) > maxName || key[0] == '.' || key[len(key)-1] == '.' || strings.Contains(key, "..") {
+		return false
+	}
+	for i := range len(key) {
+		switch c := key[i]; {
+		case 'a' <= c && c <= 'z', 'A' <= c && c <= 'Z', '0' <= c && c <= '9', strings.IndexByte("-/_=.", c) >= 0:
+		default:
+			return false
+		}
+	}
+	return true
+}
 
 // Listing is the keys that have a message in a bucket, sorted, deleted ones too. LastSeq and Created are the stream's, as
 // the last answer gave them.

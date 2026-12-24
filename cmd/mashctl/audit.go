@@ -260,7 +260,7 @@ type auditReport struct {
 	Retired     *auditRetired
 	Problems    []auditProblem
 	Notes       []string // sorted; inboxes near full
-	Wildcards   int      // entries of the directory whose name means others: they are harmless and stay
+	NoNames     int      // entries of the directory whose name no endpoint can have: they are harmless and stay
 }
 
 // buildAudit sorts the server snapshot into records with their inboxes, orphans, retired-name findings and problems.
@@ -280,8 +280,8 @@ func buildAudit(snap admin.AuditSnapshot) auditReport {
 	claimedStream, claimedLease := map[string]bool{}, map[string]bool{}
 
 	for _, b := range snap.BadRecords {
-		if storedmsg.Wildcard(b.Key) {
-			rep.Wildcards++
+		if !storedmsg.Name(b.Key) {
+			rep.NoNames++
 			continue
 		}
 		rep.Problems = append(rep.Problems, auditProblem{What: "record", Item: b.Key, Error: b.Error})

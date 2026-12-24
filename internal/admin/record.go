@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"regexp"
 	"sync"
 	"time"
 
@@ -54,8 +53,8 @@ type directoryRecord struct {
 // jetstream.ErrKeyNotFound, with the revision that a new entry replaces; an entry that is no signed record is a
 // *DamagedError. Any other error is a failed read.
 func (a *Admin) readRecord(ctx context.Context, key string) (directoryRecord, error) {
-	if !validKey.MatchString(key) {
-		return directoryRecord{}, &DamagedError{Key: key, Err: nameError(key)}
+	if !storedmsg.Name(key) {
+		return directoryRecord{}, &DamagedError{Key: key, Err: errNoName}
 	}
 	m, err := storedmsg.Request(ctx, a.nc, "$JS.API.DIRECT.GET.KV_"+store.DirectoryBucket+".$KV."+store.DirectoryBucket+"."+key, nil)
 	if err != nil {
@@ -120,24 +119,10 @@ var (
 	errOtherAccount = errors.New("mash: the account key is of another account than the admin credentials; nothing was changed")
 )
 
-// validKey is the names a KV client accepts for a key: a key becomes part of a subject. The server stores entries under
-// other names too. Such an entry is a damaged one, so that it does not hold up the others.
-var validKey = regexp.MustCompile(`^[-/_=.a-zA-Z0-9]+$`)
-
-var (
-	errNoName = errors.New("not the name of an endpoint")
-	// errWildcardName: a purge of such a name would take out every entry it matches, and single messages of a bucket
-	// cannot be deleted. So nobody is told to remove it, and it is no fault that a check reports.
-	errWildcardName = errors.New("not the name of an endpoint; it does no harm and cannot be removed by itself: leave it")
-)
-
-// nameError is why key, which validKey does not match, is no name.
-func nameError(key string) error {
-	if storedmsg.Wildcard(key) {
-		return errWildcardName
-	}
-	return errNoName
-}
+// errNoName is why a key that is no storedmsg.Name is no record. A purge of such a name can take out other entries or
+// none, and single messages of a bucket cannot be deleted. So nobody is told to remove it, and it is no fault that a check
+// reports.
+var errNoName = errors.New("not the name of an endpoint; it does no harm: leave it")
 
 // entryKeys lists every key that has a message in bucket, sorted; a deleted key is one of them. The KV client's own
 // list leaves out a key whose newest message only looks like a delete marker.

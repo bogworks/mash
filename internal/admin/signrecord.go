@@ -10,6 +10,7 @@ import (
 
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/store"
+	"github.com/bogworks/mash/internal/storedmsg"
 )
 
 // StoredRecord is a directory entry as it is stored, signed or not. Only scripts/signrecords reads entries this way: what
@@ -45,8 +46,8 @@ func (a *Admin) StoredRecords(ctx context.Context) ([]StoredRecord, error) {
 // StoredRecord reads the entry under key. An error is a failed read; an entry that is no record has Err set.
 func (a *Admin) StoredRecord(ctx context.Context, key string) (StoredRecord, error) {
 	r := StoredRecord{Key: key}
-	if !validKey.MatchString(key) {
-		r.Err = nameError(key)
+	if !storedmsg.Name(key) {
+		r.Err = errNoName
 		return r, nil
 	}
 	e, err := a.stored(store.DirectoryBucket).Newest(ctx, key)

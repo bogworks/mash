@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -297,17 +296,11 @@ func (e *Endpoint) warnBad(key string, r recordResult) {
 	}
 }
 
-// recordKey reports whether key is safe to put in a subject: a directory key is an endpoint name, but the keys of a
-// stream's subjects are whatever was written.
-func recordKey(key string) bool {
-	return key != "" && !strings.ContainsAny(key, " \t\r\n*>")
-}
-
 // fetchRecords reads the records for keys, many at a time.
 func (e *Endpoint) fetchRecords(ctx context.Context, keys []string) map[string]recordResult {
 	out := make([]recordResult, len(keys))
 	parallel(len(keys), fetchConcurrency, func(i int) {
-		if !recordKey(keys[i]) {
+		if !storedmsg.Name(keys[i]) {
 			out[i] = recordResult{err: errors.New("not a directory key"), gone: true}
 			return
 		}

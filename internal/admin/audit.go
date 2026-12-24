@@ -102,7 +102,7 @@ func noneUsable(records int, errs []error, server string) string {
 	if records > 0 {
 		return ""
 	}
-	errs = slices.DeleteFunc(errs, func(err error) bool { return errors.Is(err, errWildcardName) })
+	errs = slices.DeleteFunc(errs, func(err error) bool { return errors.Is(err, errNoName) })
 	return storedmsg.NoneUsable(errs, server)
 }
 
@@ -240,7 +240,7 @@ func (a *Admin) Audit(ctx context.Context) (AuditSnapshot, error) {
 	}
 	// Neither an administrator's lock nor a key that is no name is an endpoint's lease. Both expire.
 	lkeys = slices.DeleteFunc(lkeys, func(k string) bool {
-		return strings.HasPrefix(k, lockKeyPrefix) || !validKey.MatchString(k)
+		return strings.HasPrefix(k, lockKeyPrefix) || !storedmsg.Name(k)
 	})
 	values, errs := readEach(ctx, lkeys, a.readLease)
 	for i, k := range lkeys {
@@ -305,7 +305,7 @@ func (a *Admin) auditRetired(ctx context.Context) (AuditRetired, error) {
 		return out, fmt.Errorf("mash: retired-name bucket %s: %w", store.RetiredBucket, err)
 	}
 	read, errs := readEach(ctx, keys, func(ctx context.Context, k string) (*retireMark, error) {
-		if storedmsg.Wildcard(k) { // no endpoint's name, so it blocks none
+		if !storedmsg.Name(k) { // no endpoint's name, so it blocks none
 			return &retireMark{key: k, unsigned: true}, nil
 		}
 		pm, _, err := a.readMarker(ctx, k)
