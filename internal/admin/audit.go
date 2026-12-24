@@ -304,6 +304,9 @@ func (a *Admin) auditRetired(ctx context.Context) (AuditRetired, error) {
 		return out, fmt.Errorf("mash: retired-name bucket %s: %w", store.RetiredBucket, err)
 	}
 	read, errs := readEach(ctx, keys, func(ctx context.Context, k string) (*retireMark, error) {
+		if storedmsg.Wildcard(k) { // no endpoint's name, so it blocks none
+			return &retireMark{key: k, unsigned: true}, nil
+		}
 		pm, _, err := a.readMarker(ctx, k)
 		return pm, err
 	})

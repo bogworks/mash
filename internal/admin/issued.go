@@ -307,6 +307,9 @@ func (a *Admin) IssuedUnsignedKeys(ctx context.Context) (recs []store.Issued, un
 		kept int // above 0: nothing signed
 	}
 	read, errs := readEach(ctx, keys, func(ctx context.Context, k string) (entry, error) {
+		if !nkeys.IsValidPublicUserKey(k) { // the administrator records keys only
+			return entry{kept: 1}, nil
+		}
 		r, found, kept, err := a.signedRecord(ctx, k)
 		if err != nil || found {
 			return entry{rec: r}, err
