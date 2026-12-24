@@ -110,8 +110,9 @@ func isoTime(unix int64) string { return time.Unix(unix, 0).UTC().Format("2006-0
 // names the step in a transport error. A stored-copy reply that was dropped (refused, malformed or oversized, or cut by a
 // transport error) refuses the write, even when other replies came; a server that does not answer is only a shortfall.
 func lookupBase(ctx context.Context, r Resolver, acct string, trust Trust, expect int, listed []ServerRef, what string) (baseJWT, error) {
-	// The stored copies are read while the applied records are: each read waits out its whole window. A return before
-	// the stored copies are used cancels their read.
+	// The stored copies are read while the applied records are: each read waits out its whole window. On a return before
+	// the stored copies are used, the context is cancelled but their read does not stop at once: NextMsg waits out its
+	// window in the background (up to 5 s), and the result is dropped.
 	storedCtx, stopStored := context.WithCancel(ctx)
 	defer stopStored()
 	type storedRead struct {
