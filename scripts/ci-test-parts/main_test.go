@@ -296,7 +296,7 @@ func TestRun_failures(t *testing.T) {
 		{"killed", "5m", "signal: killed"},
 		{"hang", "3s", "test timed out after 3s"},
 		{"stuck", "3s", "killed, still running 1s after its timeout"},
-		{"stuck listing", "3s", "listing the tests of ./slow: killed, still running after 3s"},
+		{"stuck listing", "3s", "listing the tests of fixture/slow: killed, still running after 3s"},
 		{"other fails", "5m", "the other package failed"},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
@@ -332,6 +332,84 @@ func TestRun_failureOutput(t *testing.T) {
 		if strings.Contains(out, not) {
 			t.Errorf("the output has %q:\n%s", not, out)
 		}
+	}
+}
+
+// splitTwo gives the other package of the fixture enough tests for parts of its own, and returns the arguments that
+// split both packages.
+func splitTwo(t *testing.T, more ...string) []string {
+	write(t, "other/more_test.go", "package other\n\nimport \"testing\"\n\nfunc TestOtherB(t *testing.T) { record(t.Name()) }\nfunc TestOtherC(t *testing.T) { record(t.Name()) }\n")
+	return slices.Concat([]string{"-split", "./slow", "-split", "./other", "-parts", "3", "-timeout", "5m", "-tags", "some"}, more, []string{"./..."})
+}
+
+// With two packages split, each is in parts of its own, the command still runs what go test runs, and a failure in the
+// second fails it.
+func TestRun_twoSplitPackages(t *testing.T) {
+	for _, skip := range []string{"", "^(TestA|TestRaced)"} {
+		t.Run("skip "+skip, func(t *testing.T) {
+			log := newFixture(t, "")
+			var more []string
+			goArgs := []string{"test", "-count=1", "-race", "-tags", "some", "-timeout", "5m"}
+			if skip != "" {
+				more, goArgs = []string{"-skip", skip}, append(goArgs, "-skip", skip)
+			}
+			args := splitTwo(t, more...)
+			if out, err := exec.Command("go", append(goArgs, "./...")...).CombinedOutput(); err != nil {
+				t.Fatalf("go test: %v\n%s", err, out)
+			}
+			want := ran(t, log)
+			var out bytes.Buffer
+			w := &lockedWriter{w: &out}
+			if rc := run(args, w, w); rc != 0 {
+				t.Fatalf("exit %d:\n%s", rc, out.String())
+			}
+			names := func(rs []rec) (n []string) {
+				for _, r := range rs {
+					n = append(n, r.Name)
+				}
+				return n
+			}
+			if got := ran(t, log); !slices.Equal(names(got), names(want)) {
+				t.Errorf("the parts ran\n%q\ngo test ran\n%q", names(got), names(want))
+			}
+			for _, p := range []string{"slow", "other"} {
+				for i := 1; i <= 3; i++ {
+					if line := fmt.Sprintf("ok  \tfixture/%s (part %d of 3, ", p, i); !strings.Contains(out.String(), line) {
+						t.Errorf("the output lacks %q:\n%s", line, out.String())
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestRun_twoSplitPackagesFailure(t *testing.T) {
+	for _, mode := range []string{"fail", "other fails"} {
+		t.Run(mode, func(t *testing.T) {
+			newFixture(t, mode)
+			var out bytes.Buffer
+			w := &lockedWriter{w: &out}
+			if rc := run(splitTwo(t), w, w); rc != 1 || !strings.Contains(out.String(), "failed") {
+				t.Errorf("exit %d, want 1:\n%s", rc, out.String())
+			}
+		})
+	}
+}
+
+// A wrong division of the second package stops the first one too, before any test runs.
+func TestRun_refusesWrongPartsOfTheSecond(t *testing.T) {
+	t.Cleanup(func() { assign = roundRobin })
+	log := newFixture(t, "")
+	assign = func(all []string, n int) [][]string {
+		return roundRobin(append(slices.DeleteFunc(slices.Clone(all), func(s string) bool { return s == "TestOtherB" }), "TestOther"), n)
+	}
+	var out bytes.Buffer
+	w := &lockedWriter{w: &out}
+	if rc := run(splitTwo(t), w, w); rc != 1 || !strings.Contains(out.String(), "TestOtherB is in 0 parts, want 1") {
+		t.Errorf("exit %d:\n%s", rc, out.String())
+	}
+	if got := ran(t, log); len(got) != 0 {
+		t.Errorf("tests ran all the same: %q", got)
 	}
 }
 
@@ -380,6 +458,10 @@ func TestRun_refusesArguments(t *testing.T) {
 		{[]string{"-split", "./slow", "-parts", "3", "-timeout", "5m", "./other"}, 1, "fixture/slow is not one of the packages"},
 		{[]string{"-split", "./...", "-parts", "3", "-timeout", "5m", "./..."}, 1, "is 3 packages, want 1"},
 		{[]string{"-split", "./none", "-parts", "3", "-timeout", "5m", "./..."}, 1, "go list ./none"},
+		{[]string{"-split", "./slow", "-split", "./slow", "-parts", "3", "-timeout", "5m", "./..."}, 1, "or is split twice"},
+		{[]string{"-split", "./slow", "-split", "", "-parts", "3", "-timeout", "5m", "./..."}, 2, "usage:"},
+		{[]string{"-split", "./slow", "-parts", "3", "-timeout", "5m", "-skip", "(", "./..."}, 2, "usage:"},
+		{[]string{"-split", "./slow", "-parts", "3", "-timeout", "5m", "-skip", "TestA/x", "./..."}, 2, "usage:"},
 	} {
 		var out bytes.Buffer
 		if rc := run(tc.args, &out, &out); rc != tc.rc || !strings.Contains(out.String(), tc.want) {
