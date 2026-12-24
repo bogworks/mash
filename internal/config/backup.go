@@ -2,7 +2,6 @@ package config
 
 import (
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"time"
@@ -14,24 +13,13 @@ const BackupTimeFormat = "20060102T150405Z"
 // backupNow is the clock BackupAside names a backup by; a test replaces it.
 var backupNow = time.Now
 
-// BackupAside copies the file at path to <path>.bak.<UTC time> in the same folder (mode 0600) and returns the
-// backup's path. It is how a file that is about to be replaced is kept (decision 330): never for a private key,
-// which is never replaced. An existing backup is never overwritten: a name taken in the same second gets a numeric
-// suffix (.1, .2, ...). A symbolic link is read through, so the backup holds the bytes of its target, and the
-// backup is named after the link's own path. The backup is synced to disk and so is its folder.
+// BackupAside renames the file at path to <path>.bak.<UTC time> in the same folder and returns the backup's path. It
+// is how a file that is about to be replaced is kept (decision 330): never for a private key, which is never replaced.
+// Nothing is left at path, so the caller writes the new file only where there is none. An existing backup is never
+// overwritten: the name is reserved first, and one taken in the same second gets a numeric suffix (.1, .2, ...). A
+// regular file is set to mode 0600; a symbolic link is moved as a link. The folder is synced to disk. An error after
+// the rename comes with the backup's path, and names it.
 func BackupAside(path string) (string, error) {
-	src, err := os.Open(path)
-	if err != nil {
-		return "", fmt.Errorf("back up %s: %w", path, err)
-	}
-	defer src.Close()
-	fi, err := src.Stat()
-	if err != nil {
-		return "", fmt.Errorf("back up %s: %w", path, err)
-	}
-	if !fi.Mode().IsRegular() {
-		return "", fmt.Errorf("back up %s: not a regular file", path)
-	}
 	base := path + ".bak." + backupNow().UTC().Format(BackupTimeFormat)
 	for i := 0; i < 10000; i++ {
 		name := base
@@ -45,59 +33,31 @@ func BackupAside(path string) (string, error) {
 			}
 			return "", fmt.Errorf("back up %s: %w", path, err)
 		}
-		_, werr := io.Copy(dst, src)
-		if werr == nil {
-			werr = dst.Chmod(0o600)
+		err = dst.Close()
+		if err == nil {
+			err = os.Rename(path, name)
 		}
-		if werr == nil {
-			werr = dst.Sync()
+		if err != nil {
+			_ = os.Remove(name) // the empty reservation this call made
+			return "", fmt.Errorf("back up %s: %w", path, err)
 		}
-		if cerr := dst.Close(); werr == nil {
-			werr = cerr
+		fi, err := os.Lstat(name)
+		if err == nil && fi.Mode().IsRegular() {
+			err = os.Chmod(name, 0o600)
 		}
-		if werr != nil {
-			_ = os.Remove(name) // the partial copy this call made
-			return "", fmt.Errorf("back up %s: %w", path, werr)
+		if err == nil {
+			err = syncFolder(filepath.Dir(name))
 		}
-		if err := SyncFolder(filepath.Dir(name)); err != nil {
-			return name, fmt.Errorf("back up %s: sync %s: %w", path, filepath.Dir(name), err)
+		if err != nil {
+			return name, fmt.Errorf("back up %s to %s: %w", path, name, err)
 		}
 		return name, nil
 	}
 	return "", fmt.Errorf("back up %s: every backup name for this second is taken", path)
 }
 
-// WriteReplacing writes data to path with mode 0600, replacing what is there: a temp file in the same folder, synced,
-// renamed over path (a rename replaces a symbolic link itself, never its target), and the folder synced. The caller
-// backs the old file up first (BackupAside). The folder must exist.
-func WriteReplacing(path string, data []byte) error {
-	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	err = f.Chmod(0o600)
-	if err == nil {
-		_, err = f.Write(data)
-	}
-	if err == nil {
-		err = f.Sync()
-	}
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = os.Rename(tmp, path)
-	}
-	if err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return SyncFolder(filepath.Dir(path))
-}
-
-// SyncFolder fsyncs the folder at path so a new or renamed entry in it survives power loss.
-func SyncFolder(path string) error {
+// syncFolder fsyncs the folder at path so a renamed entry in it survives power loss.
+func syncFolder(path string) error {
 	d, err := os.Open(path)
 	if err != nil {
 		return err

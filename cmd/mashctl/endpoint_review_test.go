@@ -380,15 +380,16 @@ func TestEndpointReissueConcurrentPublicKey(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	// The name's lock serialises the runs: each that succeeds rotates the key once and saves the join file the other
-	// one wrote as a backup; the last writer's key is the directory's and the join file's.
+	// The name's lock serialises the runs: each that succeeds rotates the key once; the last writer's key is the
+	// directory's and the join file's. A run that looked before another wrote the join file refuses it; one that looked
+	// after saves it as a backup.
 	ok := 0
 	for i, c := range codes {
 		switch c {
 		case 0:
 			ok++
 		case 1:
-			if !strings.Contains(errs[i], "was revoked") {
+			if !strings.Contains(errs[i], "already exists") && !strings.Contains(errs[i], "was revoked") {
 				t.Errorf("run %d: exit 1 without a refusal: %s", i, errs[i])
 			}
 		default:

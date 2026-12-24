@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/bogworks/mash/internal/config"
@@ -108,25 +107,6 @@ func writeJoinFile(path string, j joinFile) error {
 		return fmt.Errorf("%w: %w", errJoinExists, fs.ErrExist)
 	}
 	return epWriteNew(path, data)
-}
-
-// replaceJoinFile writes j to path, mode 0600, replacing the file that was there (the caller backs it up first): a temp
-// file in the same folder, synced, then a rename over path.
-func replaceJoinFile(path string, j joinFile) error {
-	data, err := j.Encode()
-	if err != nil {
-		return err
-	}
-	defer clear(data)
-	tmp, err := epTemp(filepath.Dir(path), filepath.Base(path), data)
-	if err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	return syncDir(filepath.Dir(path))
 }
 
 // readJoinCreds is the creds text a join file at path holds.

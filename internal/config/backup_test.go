@@ -40,8 +40,8 @@ func TestBackupAsideNameModeAndBytes(t *testing.T) {
 	if b, _ := os.ReadFile(bak); string(b) != "old bytes" {
 		t.Errorf("backup holds %q", b)
 	}
-	if b, _ := os.ReadFile(p); string(b) != "old bytes" {
-		t.Errorf("the original changed: %q", b)
+	if _, err := os.Lstat(p); !os.IsNotExist(err) {
+		t.Errorf("the original is still there: %v", err)
 	}
 }
 
@@ -71,15 +71,19 @@ func TestBackupAsideNeverOverwritesABackup(t *testing.T) {
 	}
 }
 
-func TestBackupAsideReadsThroughALinkAndNamesTheLink(t *testing.T) {
+func TestBackupAsideMovesALinkAsALink(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(dir, "target")
 	link := filepath.Join(dir, "link")
-	if err := os.WriteFile(target, []byte("the target"), 0o600); err != nil {
+	if err := os.WriteFile(target, []byte("the target"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(target, link); err != nil {
 		t.Skip(err)
+	}
+	was, err := os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
 	}
 	bak, err := BackupAside(link)
 	if err != nil {
@@ -88,11 +92,14 @@ func TestBackupAsideReadsThroughALinkAndNamesTheLink(t *testing.T) {
 	if !strings.HasPrefix(bak, link+".bak.") {
 		t.Errorf("backup %q is not named after the link", bak)
 	}
-	if fi, _ := os.Lstat(bak); fi.Mode()&os.ModeSymlink != 0 {
-		t.Error("the backup is a link")
+	if got, err := os.Readlink(bak); err != nil || got != target {
+		t.Errorf("the backup is not the link: %q %v", got, err)
 	}
-	if b, _ := os.ReadFile(bak); string(b) != "the target" {
-		t.Errorf("backup holds %q", b)
+	if _, err := os.Lstat(link); !os.IsNotExist(err) {
+		t.Errorf("the link is still there: %v", err)
+	}
+	if fi, err := os.Stat(target); err != nil || fi.Mode() != was.Mode() {
+		t.Errorf("the target changed: %v %v", fi, err)
 	}
 }
 
@@ -104,25 +111,10 @@ func TestBackupAsideRefusesWhatIsNotAFile(t *testing.T) {
 	if _, err := BackupAside(filepath.Join(dir, "missing")); err == nil {
 		t.Error("a missing file was backed up")
 	}
-}
-
-func TestWriteReplacing(t *testing.T) {
-	dir := t.TempDir()
-	p := filepath.Join(dir, "f")
-	if err := os.WriteFile(p, []byte("old"), 0o644); err != nil {
-		t.Fatal(err)
+	if left, _ := filepath.Glob(dir + "*.bak.*"); len(left) != 0 {
+		t.Errorf("a reservation was left: %v", left)
 	}
-	if err := WriteReplacing(p, []byte("new")); err != nil {
-		t.Fatal(err)
-	}
-	fi, err := os.Stat(p)
-	if err != nil || fi.Mode().Perm() != 0o600 {
-		t.Fatalf("%v %v", fi, err)
-	}
-	if b, _ := os.ReadFile(p); string(b) != "new" {
-		t.Errorf("holds %q", b)
-	}
-	if es, _ := os.ReadDir(dir); len(es) != 1 {
-		t.Errorf("a temp file was left: %v", es)
+	if left, _ := filepath.Glob(filepath.Join(dir, "*.bak.*")); len(left) != 0 {
+		t.Errorf("a reservation was left: %v", left)
 	}
 }

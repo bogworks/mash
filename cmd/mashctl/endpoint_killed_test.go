@@ -245,9 +245,9 @@ func TestEndpointCreateCredsExist(t *testing.T) {
 	if b, _ := os.ReadFile(h.creds(a)); string(b) != string(oldCreds) || len(bakFiles(t, h.creds(a))) != 0 {
 		t.Error("a refusal changed the creds file")
 	}
-	// the staged key can never be used for a taken address: it is dropped, as it always was
-	if _, err := os.Stat(pending); !os.IsNotExist(err) {
-		t.Errorf("the staged key of another endpoint's address was kept: %v", err)
+	// the creds file did not hold the staged key, which may be the only copy of a live seed: it is kept
+	if b, err := os.ReadFile(pending); err != nil || string(b) != string(other) {
+		t.Errorf("the staged key was removed or changed: %v", err)
 	}
 }
 

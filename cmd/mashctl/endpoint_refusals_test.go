@@ -433,15 +433,6 @@ func credLine(path string) string {
 	return "Credentials: " + path
 }
 
-// existsErr is the error of a file that is there already, as a test reads it (the folds joined): the short headline
-// and then the path when the one line passes 80 columns.
-func existsErr(path string) string {
-	if wide(path + " already exists") {
-		return "error: the file already exists " + path + "\n"
-	}
-	return "error: " + path + " already exists\n"
-}
-
 // joinLine is the Join file line of a create or reissue, with its newline: one line, or the path on its own line when
 // that passes 80 columns (a long temp path, as on macOS, folds it; #2472).
 func joinLine(path string) string {

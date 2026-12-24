@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -284,5 +285,174 @@ func TestEndpointCreateOverOtherCredsTakesTheLock(t *testing.T) {
 				t.Errorf("backups: %v", baks)
 			}
 		})
+	}
+}
+
+// Endpoint A, stopped after enrolment, leaves <out>.pending beside an old join file: that is A's only copy of its live
+// seed. A create of the taken address B with the same --out is refused and does not remove it.
+func TestEndpointKeepsAnotherEndpointsStagedSeed(t *testing.T) {
+	h := newFleetEnv(t)
+	fakeRevoke(t, nil)
+	a, b := ad("seed-a"), ad("seed-b")
+	h.seed(b)
+	p := filepath.Join(t.TempDir(), "shared.join")
+	if code := killAt(h, &epAfterEnroll, "endpoint", "create", a.String(), "--out", p); code != -1 {
+		t.Fatalf("not stopped: %d", code)
+	}
+	mustWrite(t, p, []byte("an old join file\n"))
+	staged := mustRead(t, p+".pending")
+	so, se, code := h.run("endpoint", "create", b.String(), "--out", p)
+	if code != 1 || so != "" || !strings.Contains(flat(se), b.String()+" already exists") {
+		t.Fatalf("%d %q %q", code, so, se)
+	}
+	if got, err := os.ReadFile(p + ".pending"); err != nil || !bytes.Equal(got, staged) {
+		t.Errorf("A's staged seed was removed or changed: %v", err)
+	}
+}
+
+// A run stopped between the move of the old file and the write of the new one leaves the backup and <out>.pending, and
+// the same command completes it.
+func TestEndpointStoppedBetweenBackupAndWrite(t *testing.T) {
+	h := newFleetEnv(t)
+	fakeRevoke(t, nil)
+	dir := t.TempDir()
+	again := ad("cut-reissue")
+	if _, se, code := h.run("endpoint", "create", again.String(), "--out", filepath.Join(dir, "first.join")); code != 0 {
+		t.Fatalf("create: %d %q", code, se)
+	}
+	for name, c := range map[string]struct {
+		out  string
+		args []string
+	}{
+		"create join":  {filepath.Join(dir, "c.join"), []string{"endpoint", "create", ad("cut-join").String(), "--out", filepath.Join(dir, "c.join")}},
+		"create here":  {h.creds(ad("cut-here")), []string{"endpoint", "create", ad("cut-here").String()}},
+		"reissue join": {filepath.Join(dir, "r.join"), []string{"endpoint", "reissue", again.String(), "--out", filepath.Join(dir, "r.join")}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			const old = "an old file\n"
+			if err := os.MkdirAll(filepath.Dir(c.out), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			mustWrite(t, c.out, []byte(old))
+			if code := killAt(h, &epAfterEnroll, c.args...); code != -1 {
+				t.Fatalf("not stopped: %d", code)
+			}
+			baks := bakFiles(t, c.out)
+			if len(baks) != 1 || string(mustRead(t, baks[0])) != old || !gone(t, c.out) || gone(t, c.out+".pending") {
+				t.Fatalf("after the kill: %v", baks)
+			}
+			so, se, code := h.run(c.args...)
+			if code != 0 || gone(t, c.out) || !gone(t, c.out+".pending") {
+				t.Fatalf("rerun: %d %q %q", code, so, se)
+			}
+			if got := bakFiles(t, c.out); len(got) != 1 || string(mustRead(t, got[0])) != old {
+				t.Errorf("the backup after the rerun: %v", got)
+			}
+		})
+	}
+}
+
+// Two runs on one output path: the second runs while the first is between its look and its write. Nothing is lost: the
+// first either moves the second's file aside too, or, having found no file, leaves it and says that it appeared.
+func TestEndpointTwoRunsOnOnePath(t *testing.T) {
+	h := newFleetEnv(t)
+	fakeRevoke(t, nil)
+	dir := t.TempDir()
+	for _, existed := range []bool{true, false} {
+		t.Run(fmt.Sprintf("file there %v", existed), func(t *testing.T) {
+			sub := filepath.Join(dir, fmt.Sprintf("%v", existed))
+			mustMkdir(t, sub)
+			p := filepath.Join(sub, "one.join")
+			const old = "an old file\n"
+			if existed {
+				mustWrite(t, p, []byte(old))
+			}
+			first, firstKey, _ := epKey(t, sub, "first")
+			_, secondKey, _ := epKey(t, sub, "second")
+			var second []byte
+			fakeKeyRevoked(t, func(pub string) (bool, error) {
+				if pub == first && second == nil {
+					_, se, code := h.run("endpoint", "create", ad(fmt.Sprintf("second-%v", existed)).String(), "--public-key", secondKey, "--out", p)
+					if code != 0 {
+						t.Errorf("second: %d %q", code, se)
+					}
+					second = mustRead(t, p)
+				}
+				return false, nil
+			})
+			so, se, code := h.run("endpoint", "create", ad(fmt.Sprintf("first-%v", existed)).String(), "--public-key", firstKey, "--out", p)
+			var kept []string
+			for _, b := range bakFiles(t, p) {
+				kept = append(kept, string(mustRead(t, b)))
+			}
+			if !existed {
+				if code != 1 || so != "" || !strings.Contains(flat(se), "appeared while the command ran") || !bytes.Equal(mustRead(t, p), second) || len(kept) != 0 {
+					t.Errorf("%d %q %q %v", code, so, se, kept)
+				}
+				return
+			}
+			slices.Sort(kept)
+			want := []string{old, string(second)}
+			slices.Sort(want)
+			if code != 0 || bytes.Equal(mustRead(t, p), second) || !slices.Equal(kept, want) {
+				t.Errorf("%d %q %q: %d backups", code, so, se, len(kept))
+			}
+		})
+	}
+}
+
+// A write that fails after the old file was moved names the backup.
+func TestEndpointFailedWriteNamesTheBackup(t *testing.T) {
+	h := newFleetEnv(t)
+	fakeRevoke(t, nil)
+	dir := t.TempDir()
+	a := ad("named")
+	h.seed(a)
+	_, pubFile, _ := epKey(t, dir, "k")
+	for name, args := range map[string][]string{
+		"create":         {"endpoint", "create", ad("named2").String()},
+		"reissue":        {"endpoint", "reissue", a.String()},
+		"reissue public": {"endpoint", "reissue", a.String(), "--public-key", pubFile},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := filepath.Join(dir, strings.ReplaceAll(name, " ", "-")+".join")
+			mustWrite(t, p, []byte("old\n"))
+			epAfterEnroll = func() { mustWrite(t, p, []byte("newer\n")) }
+			t.Cleanup(func() { epAfterEnroll = nil })
+			so, se, code := h.run(append(args, "--out", p)...)
+			baks := bakFiles(t, p)
+			if code != 1 || so != "" || len(baks) != 1 || !strings.Contains(flat(se), "appeared while the command ran") || !strings.Contains(flat(se), flat("the old file is "+baks[0])) {
+				t.Fatalf("%d %q %q %v", code, so, se, baks)
+			}
+			if string(mustRead(t, p)) != "newer\n" || string(mustRead(t, baks[0])) != "old\n" {
+				t.Error("a file was lost")
+			}
+		})
+	}
+}
+
+// An ordinary file put at the output path of a reissue after the command looked is left alone.
+func TestEndpointReissueFileThatAppears(t *testing.T) {
+	h := newFleetEnv(t)
+	calls := fakeRevoke(t, nil)
+	a := ad("ordinary")
+	h.seed(a)
+	dir := t.TempDir()
+	_, pubFile, _ := epKey(t, dir, "k")
+	p := filepath.Join(dir, "late.join")
+	const text = "somebody's notes\n"
+	ran := false
+	fakeKeyRevoked(t, func(string) (bool, error) {
+		ran = true
+		mustWrite(t, p, []byte(text))
+		return false, nil
+	})
+	issued := len(h.issued())
+	so, se, code := h.run("endpoint", "reissue", a.String(), "--public-key", pubFile, "--out", p)
+	if !ran || code != 1 || so != "" || flat(se) != flat(refusedPath(p)) || len(h.issued()) != issued || len(*calls) != 0 || !gone(t, p+".pending") {
+		t.Errorf("%v %d %q %q", ran, code, so, se)
+	}
+	if string(mustRead(t, p)) != text || len(bakFiles(t, p)) != 0 {
+		t.Error("the file was moved or changed")
 	}
 }

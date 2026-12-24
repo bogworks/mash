@@ -274,7 +274,6 @@ type initState struct {
 	haveCfg          bool   // config.json already holds these settings
 	cfgNeedSignPub   bool   // config.json exists and lacks signing_key_pub: init completes it
 	cfgSignPub       string // signing_key_pub of the existing config.json ("" when none)
-	cfgReplace       bool   // config.json exists but cannot be used (not JSON, or a setting of the wrong type): init backs it up and writes a new one
 }
 
 // recordPub is the signing key's public key config.json records: the setup file's signing_key, else the key the key
@@ -329,14 +328,6 @@ func doInit(setupPath string, dry, jsonOut, detail bool, env func(string) string
 		return err
 	}
 	cfg, err := loadConfig(env, lookup)
-	// A config.json that is not JSON, or has a setting of the wrong type, is not refused: init backs it up and writes a
-	// new one (decision 330). The other settings then are the defaults and the environment's, and the setup file's.
-	brokenCfg, notJSON, signingPub := unusableConfig(cfg.Dir, err)
-	if brokenCfg {
-		// The load stopped at the file, before it applied the environment: load again without the file.
-		cfg, err = loadConfigWith(config.LoadWithoutFile, env, lookup)
-		cfg.SigningKeyPub = signingPub // the file's own record of the signing key is kept (ADR 0163)
-	}
 	if err != nil && !errors.Is(err, config.ErrNoConfigDir) {
 		return failErr(err)
 	}
@@ -365,7 +356,6 @@ func doInit(setupPath string, dry, jsonOut, detail bool, env func(string) string
 	st.folder = shownFolder(cfg.Dir, env("HOME"))
 	st.keyFolder = shownFolder(keyDir, env("HOME"))
 	st.keyDir = keyDir
-	st.cfgReplace = brokenCfg
 	st.sysDst = filepath.Join(st.serverDir, sysCredsFile)
 	cfg.SysCreds = st.sysDst
 	defer func() {
@@ -422,18 +412,11 @@ func doInit(setupPath string, dry, jsonOut, detail bool, env func(string) string
 	if err := checkStore(ks, st); err != nil {
 		return failErr(err)
 	}
-	// A file that is not JSON may be the only record that a signing key was configured: replacing it with no signing key
-	// in sight would have the identity key sign from then on (ADR 0163).
-	if notJSON && st.recordPub() == "" {
-		return cliframe.Failf("%s is not JSON, so it may name a signing key, and neither the key folder nor the setup file has one: fix or restore it, or move config.json aside (nothing was changed)", st.cfgPath)
-	}
 	if err := checkDestinations(st); err != nil {
 		return failErr(err)
 	}
-	if !st.cfgReplace {
-		if err := checkConfigFile(st, cfg, sf); err != nil {
-			return err
-		}
+	if err := checkConfigFile(st, cfg, sf); err != nil {
+		return err
 	}
 
 	// (2) the server: operator mode, system creds, the resolver. Admin and system connections require TLS, so a URL
@@ -624,19 +607,7 @@ func doInit(setupPath string, dry, jsonOut, detail bool, env func(string) string
 			if err := ensureDir(filepath.Dir(st.cfgPath)); err != nil {
 				return err
 			}
-			data := configJSON(initSettings(cfg, sf, st))
-			if st.cfgReplace {
-				bak, err := config.BackupAside(st.cfgPath)
-				if err != nil {
-					return err
-				}
-				if err := config.WriteReplacing(st.cfgPath, data); err != nil {
-					return err
-				}
-				noteBackup(stderr, st.cfgPath, bak)
-				return nil
-			}
-			_, err := ctlkeys.InstallFile(st.cfgPath, data)
+			_, err := ctlkeys.InstallFile(st.cfgPath, configJSON(initSettings(cfg, sf, st)))
 			return err
 		}
 		if st.cfgNeedSignPub {
@@ -845,33 +816,8 @@ func configJSON(m map[string]any) []byte {
 	return b.Bytes()
 }
 
-// unusableConfig reports whether loadErr, what loading the configuration of dir returned, is from a config.json that
-// init replaces (decision 330): one that is not JSON (notJSON), or one with a setting of the wrong type. signingPub is
-// then the signing_key_pub the file holds, read on its own; a signing_key_pub that is not a string is not replaced.
-func unusableConfig(dir string, loadErr error) (broken, notJSON bool, signingPub string) {
-	var syntax *json.SyntaxError
-	var jsonType *json.UnmarshalTypeError
-	var setting *config.SettingTypeError
-	isType := errors.As(loadErr, &jsonType)
-	if dir == "" || !(isType || errors.As(loadErr, &syntax) || errors.As(loadErr, &setting)) {
-		return false, false, ""
-	}
-	raw, err := os.ReadFile(filepath.Join(dir, "config.json"))
-	if err != nil {
-		return false, false, ""
-	}
-	var have map[string]json.RawMessage
-	if json.Unmarshal(raw, &have) != nil {
-		return true, true, ""
-	}
-	if v, ok := have["signing_key_pub"]; ok && json.Unmarshal(v, &signingPub) != nil {
-		return false, false, ""
-	}
-	return true, false, signingPub
-}
-
 // checkConfigFile sets st.haveCfg when config.json already holds the settings of the setup file, and refuses when it
-// holds different ones: init replaces only a config.json it cannot use (unusableConfig).
+// holds different ones: init never replaces a config.json.
 func checkConfigFile(st *initState, cfg config.Config, sf setupFile) error {
 	raw, err := os.ReadFile(st.cfgPath)
 	if errors.Is(err, fs.ErrNotExist) {

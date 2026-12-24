@@ -761,9 +761,10 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 	if credsArePending && !enroll.IssuedLater(outIat, cutoff) {
 		credsArePending, replaceOut = false, true
 	}
-	// dropPending removes the staged key this run read when the refusal says it can never be used for this address.
+	// dropPending removes the staged key this run read when the refusal says it can never be used for this address. With
+	// otherOut the output file does not hold that key: it may be another endpoint's staged seed, and is never removed.
 	dropPending := func(r *epRefusal) *epRefusal {
-		if pendingKey != "" && !dry && (r.Code == enroll.CodeAddressTaken || r.Code == enroll.CodeKeyRetired) {
+		if pendingKey != "" && !dry && !otherOut && (r.Code == enroll.CodeAddressTaken || r.Code == enroll.CodeKeyRetired) {
 			os.Remove(pending)
 		}
 		return r
@@ -879,11 +880,7 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 			}
 			return t, epResult{userPub: pendingKey}, nil
 		case uerr == nil && user != pendingKey:
-			taken := &epRefusal{enroll.CodeAddressTaken, ""}
-			if otherOut && ours {
-				taken = dropPending(taken) // the staged key can never be used for a taken address
-			}
-			return refuse(taken)
+			return refuse(&epRefusal{enroll.CodeAddressTaken, ""})
 		case !ours || replaceOut && (cerr != nil || have != pendingKey):
 			return t, epResult{}, epErrOf(addr, "creds_exists", fmt.Sprintf("another run changed %s or its .pending file; nothing was changed", echo.Path(outPath))).
 				WithWrap().WithHint(t.again)
@@ -955,13 +952,11 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 		}
 
 		var werr error
-		if !credsArePending {
-			if epAfterEnroll != nil {
-				epAfterEnroll()
-			}
-			if outExisted {
-				werr = epBackupExisting(outPath, stderr)
-			}
+		bak := "" // where the file that was at the output path went
+		// The output of a killed run (replaceOut) is replaced in place; any other file there is moved aside first, and
+		// the new file is then written only where there is none.
+		if !credsArePending && !replaceOut && outExisted {
+			bak, werr = epBackupExisting(outPath, stderr)
 		}
 		switch {
 		case werr != nil:
@@ -969,21 +964,17 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 			// The output already holds this key (a run killed before the directory was written): nothing to write.
 			os.Remove(pending)
 		case t.makeKey && t.join:
-			werr = epPublishStagedJoin(t.base, addr, res.JWT, seed, outPath, pending, replaceOut, outExisted, true)
+			werr = epPublishStagedJoin(t.base, addr, res.JWT, seed, outPath, pending, replaceOut, true)
 		case t.makeKey:
-			werr = epPublishStaged(res.JWT, seed, outPath, pending, replaceOut || outExisted, true)
+			werr = epPublishStaged(res.JWT, seed, outPath, pending, replaceOut, true)
 		default:
-			if outExisted {
-				werr = replaceJoinFile(outPath, t.base.withJWT(addr.String(), res.JWT))
-			} else {
-				werr = writeJoinFile(outPath, t.base.withJWT(addr.String(), res.JWT))
-			}
+			werr = writeJoinFile(outPath, t.base.withJWT(addr.String(), res.JWT))
 		}
 		if errors.Is(werr, fs.ErrExist) {
-			return partial(fmt.Sprintf("%s appeared while the command ran; endpoint %s is recorded but %s was not written", outPath, addr, outPath))
+			return partial(fmt.Sprintf("%s appeared while the command ran; endpoint %s is recorded but %s was not written%s", outPath, addr, outPath, oldFileNote(bak)))
 		}
 		if werr != nil {
-			return partial(fmt.Sprintf("endpoint %s is recorded but %s was not written: %v", addr, outPath, werr))
+			return partial(fmt.Sprintf("endpoint %s is recorded but %s was not written: %v%s", addr, outPath, werr, oldFileNote(bak)))
 		}
 		return t, epResult{userPub: res.PublicKey, policy: written}, nil
 	}
@@ -1046,21 +1037,20 @@ func epOutUser(path string, addr sap.Address, join bool) (user string, iat int64
 }
 
 // epPublishStagedJoin writes the join file for jwtText and seed and then, with removePending, removes the pending file.
-// With replace (the staged key of a killed run is in the file) the file is replaced and synced as a creds file is; else
-// with existed (the caller backed the file up) it is replaced; else it is never written over an existing file.
-func epPublishStagedJoin(base joinBase, addr sap.Address, jwtText string, seed []byte, path, pending string, replace, existed, removePending bool) error {
+// With replace the file at path is replaced, else it is never written over an existing file.
+func epPublishStagedJoin(base joinBase, addr sap.Address, jwtText string, seed []byte, path, pending string, replace, removePending bool) error {
+	if epAfterEnroll != nil {
+		epAfterEnroll()
+	}
 	creds, err := jwt.FormatUserConfig(jwtText, seed)
 	if err != nil {
 		return errors.New("the creds could not be formatted")
 	}
 	defer clear(creds)
 	j := base.withCreds(addr.String(), creds)
-	switch {
-	case replace:
+	if replace {
 		err = epReplaceJoin(j, path, pending)
-	case existed:
-		err = replaceJoinFile(path, j)
-	default:
+	} else {
 		err = writeJoinFile(path, j)
 	}
 	if err != nil {
@@ -1146,23 +1136,34 @@ func isCredsOrJoin(raw []byte) bool {
 	return true
 }
 
-// epBackupExisting saves a file that is about to be replaced as <path>.bak.<time> and says so on stderr (decision 330):
-// the creds and join files an endpoint command writes are replaced, never refused. A path with nothing at it is not an
-// error and makes no backup. What epOutFree refuses, put there since the command looked, is left alone: the error is
-// then fs.ErrExist.
-func epBackupExisting(path string, stderr io.Writer) error {
+// epBackupExisting moves a file that is about to be replaced to <path>.bak.<time> and says so on stderr (decision 330):
+// the creds and join files an endpoint command writes are replaced, never refused. The caller then writes path only if
+// nothing is there. bak is where the file went, "" when it was not moved; it is set beside an error too when the file
+// was moved and a later step failed. A path with nothing at it is not an error. What epOutFree refuses, put there since
+// the command looked, is left alone: the error is then fs.ErrExist.
+func epBackupExisting(path string, stderr io.Writer) (bak string, err error) {
 	if _, err := os.Lstat(path); err != nil {
-		return nil
+		return "", nil
 	}
 	if ref := epOutFree(path); ref != nil {
-		return fmt.Errorf("%s: %w", ref.Detail, fs.ErrExist)
+		return "", fmt.Errorf("%s: %w", ref.Detail, fs.ErrExist)
 	}
-	bak, err := config.BackupAside(path)
-	if err != nil {
-		return err
+	bak, err = config.BackupAside(path)
+	if bak == "" && errors.Is(err, fs.ErrNotExist) {
+		return "", nil // another run moved it first: there is nothing to back up
 	}
-	noteBackup(stderr, path, bak)
-	return nil
+	if bak != "" {
+		noteBackup(stderr, path, bak)
+	}
+	return bak, err
+}
+
+// oldFileNote ends the error of a write that failed after the old file was moved to bak.
+func oldFileNote(bak string) string {
+	if bak == "" {
+		return ""
+	}
+	return "; the old file is " + echo.Path(bak)
 }
 
 // epTemp writes data to a new 0600 temp file in dir, named after base, and returns its path. On any failure the temp

@@ -23,6 +23,7 @@ import (
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/ctl"
 	"github.com/bogworks/mash/internal/ctlkeys"
+	"github.com/bogworks/mash/internal/echo"
 	"github.com/bogworks/mash/internal/enroll"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/store"
@@ -127,6 +128,9 @@ func epReissue(in *epInput, g cliframe.Global, env func(string) string, lookup c
 	cfg, outPath, pub := t.cfg, t.outPath, t.pub
 	servers := serverCount(cfg)
 	refuse := func(r *epRefusal) (epTarget, epResult, error) { return t, epResult{}, r.err(addr) }
+	// Whether a file is at the output path is noted here, before the lock: one that appears since is left alone.
+	_, atOut := os.Lstat(outPath)
+	outExisted := atOut == nil
 	if t.join {
 		if ref := epOutFree(outPath); ref != nil {
 			return refuse(ref)
@@ -154,7 +158,7 @@ func epReissue(in *epInput, g cliframe.Global, env func(string) string, lookup c
 	limit := &stepLimit{cfg: cfg, cur: ctx}
 	defer limit.close()
 	run := epRun{limit: limit, proof: proof, restored: restored, cancelled: cancelled, ctx: ctx, adm: adm, cfg: cfg, env: env, servers: servers, keys: keys, acct: acct, stderr: stderr,
-		base: t.base, join: t.join, again: t.again,
+		base: t.base, join: t.join, outExisted: outExisted, again: t.again,
 		reissueCmd: t.reissue, show: in.cmd("mashctl endpoint show", addr.String())}
 	failed := func(f *epFail) (epTarget, epResult, error) {
 		if f.bare != nil {
@@ -394,6 +398,7 @@ type epRun struct {
 	stderr           io.Writer
 	base             joinBase     // the servers and CA of a join file
 	join             bool         // --out: the output is a join file and nothing is installed here
+	outExisted       bool         // a file was at the output path when the command looked, before the lock
 	again            string       // the command that finishes a run that did part of its work
 	noKey            bool         // a dry run under a policy without the operator key: the account is not read
 	proof            *revokeProof // set by the revoke hook: the servers the revocation was proved on
@@ -479,7 +484,7 @@ type epLooked struct {
 	gen      int       // the generation of the policy in force, 0 with none
 	rotating bool      // the directory key will be revoked: false for a resume, which only writes the output
 	written  bool      // the join file already holds the staged key: an earlier run wrote it and was stopped
-	existed  bool      // a file was at the join file's path: it is backed up and replaced, else none is written over
+	existed  bool      // a file was at the join file's path before the lock: it is backed up, then the new one written
 	replace  bool      // it holds the staged key with a credential that a renewal cancelled since: it is written again
 	cutoff   time.Time // of the key to sign (epRevokedFor)
 	revokeAt time.Time // the time of the revocation
@@ -505,9 +510,11 @@ func (r *epRun) look(addr sap.Address, makeKey bool, pub, outPath string, resume
 	k.rotating = true
 	// A run that held the lock before this one, or another program, may have put a file at the join file's path: check
 	// again under the lock, before anything changes. (The creds file in the config folder has epCheckCreds.)
+	there, appeared := false, false
 	if r.join {
 		_, serr := os.Lstat(outPath)
-		k.existed = serr == nil
+		there = serr == nil
+		k.existed, appeared = r.outExisted, there && !r.outExisted
 		if ref := epOutFree(outPath); ref != nil {
 			return k, &epFail{refused: true, code: ref.Code, detail: ref.Detail}
 		}
@@ -536,13 +543,16 @@ func (r *epRun) look(addr sap.Address, makeKey bool, pub, outPath string, resume
 		if r.join {
 			// Nothing is installed here: the join file is the output, and only the staged key of a killed run may
 			// have written it already.
-			if k.existed {
+			if there {
 				have, iat, herr := epOutUser(outPath, addr, true)
-				// Only the staged key of a killed run is already the output; any other file is backed up and
-				// replaced when the join file is written.
-				if herr == nil && staged && have == stagedPub {
+				// Only the staged key of a killed run is already the output. Any other file is backed up when the
+				// join file is written, and one that appeared since the command looked is left alone.
+				switch {
+				case herr == nil && staged && have == stagedPub:
 					k.written = enroll.IssuedLater(iat, k.cutoff)
 					k.replace = !k.written
+				case appeared:
+					return k, appearedFail(outPath)
 				}
 			}
 		} else if f := epCheckCreds(outPath, addr, old, dirAcct, staged); f != nil {
@@ -560,6 +570,9 @@ func (r *epRun) look(addr sap.Address, makeKey bool, pub, outPath string, resume
 			*r.restored = !found || rec.Purpose != store.PurposeRotation
 		}
 	} else {
+		if appeared {
+			return k, appearedFail(outPath)
+		}
 		if resume {
 			ok, restore := epMarkerMatches(outPath, pub, addr)
 			if old != pub || !ok {
@@ -626,6 +639,11 @@ func (r *epRun) look(addr sap.Address, makeKey bool, pub, outPath string, resume
 		}
 	}
 	return k, nil
+}
+
+// appearedFail refuses, before anything changes, a file put at the output path since the command looked.
+func appearedFail(outPath string) *epFail {
+	return &epFail{refused: true, code: "file_exists", detail: fmt.Sprintf("%s already exists", echo.Path(outPath))}
 }
 
 // plan is look for a dry run: the number of earlier keys that would be cancelled again, or the refusal of the real run.
@@ -947,34 +965,32 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		return "", 0, nil, &epFail{code: "server", detail: admin.RewordUnavailable(err.Error()) + "; the endpoint may be partly reissued", again: true}
 	}
 	var werr error
-	if epAfterEnroll != nil && !(makeKey && written) {
-		epAfterEnroll()
-	}
-	if !written && k.existed {
-		// A file at the output path that is not this endpoint's own creds in the config folder (those are replaced in
-		// place, after epCheckCreds) is backed up first, right before it is replaced.
-		werr = epBackupExisting(outPath, r.stderr)
+	bak := "" // where the file that was at the output path went
+	// The join file of a killed run (written, replace) is that run's own; any other file there is moved aside first, and
+	// the new file is then written only where there is none. The creds file of the config folder is replaced in place,
+	// after epCheckCreds.
+	if !written && !replace && k.existed {
+		bak, werr = epBackupExisting(outPath, r.stderr)
 	}
 	switch {
 	case werr != nil:
 	case makeKey && written:
 		// The join file already holds this key: nothing to write.
 	case makeKey && r.join:
-		werr = epPublishStagedJoin(r.base, addr, res.JWT, seed, outPath, pending, replace, k.existed, false)
+		werr = epPublishStagedJoin(r.base, addr, res.JWT, seed, outPath, pending, replace, false)
 	case makeKey:
 		werr = epPublishStaged(res.JWT, seed, outPath, pending, true, false)
 	default:
-		if k.existed {
-			werr = replaceJoinFile(outPath, r.base.withJWT(addr.String(), res.JWT))
-		} else {
-			werr = writeJoinFile(outPath, r.base.withJWT(addr.String(), res.JWT))
+		if epAfterEnroll != nil {
+			epAfterEnroll()
 		}
+		werr = writeJoinFile(outPath, r.base.withJWT(addr.String(), res.JWT))
 		if werr == nil {
 			os.Remove(marker)
 		}
 	}
 	if errors.Is(werr, fs.ErrExist) {
-		return "", 0, nil, &epFail{refused: true, code: "file_exists", detail: fmt.Sprintf("%s appeared while the command ran; endpoint %s was reissued but %s was not written", outPath, addr, outPath), again: true}
+		return "", 0, nil, &epFail{refused: true, code: "file_exists", detail: fmt.Sprintf("%s appeared while the command ran; endpoint %s was reissued but %s was not written%s", outPath, addr, outPath, oldFileNote(bak)), again: true}
 	}
 	if werr != nil {
 		joinHint := ""
@@ -985,7 +1001,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		if makeKey {
 			kept = fmt.Sprintf("; the new key is kept in %s", pending)
 		}
-		return "", 0, nil, &epFail{code: "write", detail: fmt.Sprintf("endpoint %s was reissued but %s was not written (%v)%s", addr, outPath, werr, kept), again: true, hint: joinHint}
+		return "", 0, nil, &epFail{code: "write", detail: fmt.Sprintf("endpoint %s was reissued but %s was not written (%v)%s%s", addr, outPath, werr, kept, oldFileNote(bak)), again: true, hint: joinHint}
 	}
 	// enroll.Reissue released the server's name lock before the file was written, and the lock above is local to this
 	// host: a run on another host may have changed the key since. Read the record again and compare.
@@ -1139,6 +1155,9 @@ func epStageKey(path string) (pub string, seed []byte, made bool, err error) {
 // epPublishStaged writes the creds file for jwtText and seed and then, with removePending, removes the pending file.
 // With replace the file at path is replaced, else it is never overwritten.
 func epPublishStaged(jwtText string, seed []byte, path, pending string, replace, removePending bool) error {
+	if epAfterEnroll != nil {
+		epAfterEnroll()
+	}
 	creds, err := jwt.FormatUserConfig(jwtText, seed)
 	if err != nil {
 		return errors.New("the creds could not be formatted")
