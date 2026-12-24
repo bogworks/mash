@@ -1024,19 +1024,28 @@ var (
 	epVerifyFail func() error
 )
 
-// noteRecorded adds to the stop of a write that pushed nothing that an earlier try of this run wrote the issue record.
+func nothingPushed(s string) string {
+	return strings.ReplaceAll(s, "nothing was changed", "nothing was pushed")
+}
+
+// noteRecorded adds to the stop of a write that pushed nothing that an earlier try of this run wrote the issue record;
+// "nothing was changed" would then be false.
 func noteRecorded(err error) error {
 	const note = "the issue record of the new key remains; the same command uses that key"
 	var b *epBare
 	if errors.As(err, &b) {
 		c := *b
-		c.lines = append(slices.Clone(b.lines), "  "+note)
+		c.lines = nil
+		for _, l := range b.lines {
+			c.lines = append(c.lines, nothingPushed(l))
+		}
+		c.lines = append(c.lines, "  "+note)
 		return &c
 	}
 	var e *cliframe.Error
 	if errors.As(err, &e) {
 		c := *e
-		c.Msg += "; " + note
+		c.Msg = nothingPushed(c.Msg) + "; " + note
 		return &c
 	}
 	return err

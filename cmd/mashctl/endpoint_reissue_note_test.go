@@ -16,7 +16,11 @@ func TestNoteRecorded(t *testing.T) {
 	if !strings.Contains(strings.Join(got.lines, "\n"), want) || got.hint != "h" || !slices.Equal(bare.lines, []string{"not applied: x; nothing was changed"}) {
 		t.Errorf("%q %q", got.lines, bare.lines)
 	}
-	if e := noteRecorded(cliframe.Failf("x: refused").WithHint("h")); !strings.Contains(e.Error(), want) {
+	if got.lines[0] != "not applied: x; nothing was pushed" {
+		t.Errorf("%q", got.lines)
+	}
+	e := noteRecorded(cliframe.Failf("x: refused; nothing was changed").WithHint("h"))
+	if !strings.Contains(e.Error(), want) || strings.Contains(e.Error(), "nothing was changed") {
 		t.Errorf("%v", e)
 	}
 }
