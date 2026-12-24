@@ -177,7 +177,7 @@ func TestEndpointReissueDryRunRefusesAsTheRealRunDoes(t *testing.T) {
 			tc.setup(t, w, old)
 			dry := w.run("endpoint", "reissue", againAlice, "--dry-run")
 			real := w.run("endpoint", "reissue", againAlice)
-			if real.code != 1 || dry.code != 1 || dry.out != "" || dry.errs != real.errs || !strings.Contains(flat(dry.errs), tc.want) {
+			if real.code != 1 || dry.code != 1 || dry.out != "" || !sameButDryRun(dry.errs, real.errs) || !strings.Contains(flat(dry.errs), tc.want) {
 				t.Errorf("real: %d %q\ndry: %d %q %q", real.code, real.errs, dry.code, dry.out, dry.errs)
 			}
 			if len(*calls) != 0 {
@@ -203,6 +203,12 @@ func TestStagedKeyUnreadableSystemCreds(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := "error: cannot read " + cfg.SysCreds + "; nothing was changed\nhint: mashctl doctor\n"
+	asked, read := false, signingRevokedAt
+	t.Cleanup(func() { signingRevokedAt = read })
+	signingRevokedAt = func(ctx context.Context, cfg config.Config, env func(string) string, servers int, pub string, earlier []string) (map[string]apply.KeyRevocationTimes, error) {
+		asked = true
+		return read(ctx, cfg, env, servers, pub, earlier)
+	}
 	for _, args := range [][]string{{"create", "acme.demo.alice"}, {"reissue", "acme.demo.bob"}} {
 		kp, err := nkeys.CreateUser()
 		if err != nil {
@@ -223,7 +229,11 @@ func TestStagedKeyUnreadableSystemCreds(t *testing.T) {
 				checkServerSet = checkServerSetLive
 			}
 			for _, extra := range [][]string{nil, {"--dry-run"}} {
+				asked = false
 				r := w.run(append([]string{"endpoint", args[0], args[1]}, extra...)...)
+				if args[0] == "reissue" && asked == live {
+					t.Errorf("%v %v, live server set check %v: the staged key was checked: %v, want %v", args, extra, live, asked, !live)
+				}
 				if r.code != 1 || r.out != "" || !strings.HasSuffix(unfold(r.errs), want) {
 					t.Errorf("%v %v, live server set check %v: %d %q %q, want %q", args, extra, live, r.code, r.out, r.errs, want)
 				}
@@ -253,7 +263,16 @@ func TestEndpointCreateDryRunAsksInTheOrderOfTheRealRun(t *testing.T) {
 	}
 	_, real, code := create("order-second")
 	so, dry, dryCode := create("order-second", "--dry-run")
-	if code != 1 || dryCode != 1 || so != "" || dry != real || !strings.Contains(flat(real), "this machine's clock is behind") {
+	if code != 1 || dryCode != 1 || so != "" || !sameButDryRun(dry, real) || !strings.Contains(flat(real), "this machine's clock is behind") {
 		t.Errorf("real: %d %q\ndry: %d %q %q", code, real, dryCode, so, dry)
 	}
+}
+
+// sameButDryRun says whether a dry run answered as the real run did. A command to run again keeps --dry-run, so where
+// the real answer names an endpoint command the dry one has that flag in it, and differs in nothing else.
+func sameButDryRun(dry, real string) bool {
+	if !strings.Contains(real, "mashctl endpoint ") {
+		return dry == real
+	}
+	return strings.Count(dry, " --dry-run") == 1 && strings.Replace(dry, " --dry-run", "", 1) == real
 }

@@ -52,6 +52,22 @@ type BaseReader interface {
 	// AppliedNow is the token of the applied record the servers report now. An error (the servers disagree, one does
 	// not answer) stops the run before any push.
 	AppliedNow(ctx context.Context) (string, error)
+	// ReadBeforePush is AppliedNow and LostRevocation in one read: it reads the applied record and every stored copy at
+	// the same time.
+	ReadBeforePush(ctx context.Context, tok string) (now, lost string, err error)
+	// LostRevocation reads every copy of the account record and names a user key that one of them revokes and tok does
+	// not, or revokes earlier; "" when there is none. A push of tok replaces those copies, so it would lose that
+	// revocation (ADR 0283). A copy that could not be read is an error.
+	LostRevocation(ctx context.Context, tok string) (string, error)
+}
+
+// LostRevocationError is the refusal of a push that would lose the revocation of Key, a user public key. Nothing was
+// pushed.
+type LostRevocationError struct{ Key string }
+
+func (e *LostRevocationError) Error() string {
+	return "a server's copy of the account record revokes user key " + e.Key +
+		", and the record to push does not: nothing was pushed; run again"
 }
 
 // MixedBase is a Signer that reports whether the base of its last Sign was a partial apply: the servers hold the
@@ -374,11 +390,23 @@ func (l *MemLedger) ClearPending() error {
 // converge gates the target and, when servers do not all hold it, finishes the push forward: it pushes targetJWT
 // again and gates again. It never pushes an older account record: no write re-pushes a previous generation, so a
 // server that still does not hold the target stays as it is and the status is partial. It notes its push
-// in log.
-func converge(ctx context.Context, in GateInput, targetJWT string, log *pushLog) (Status, error) {
+// in log. br, when not nil, is asked before the push whether a copy has gained a revocation that the target lacks: the
+// target is then not pushed again.
+func converge(ctx context.Context, in GateInput, targetJWT string, log *pushLog, br BaseReader) (Status, error) {
 	st, err := Gate(ctx, in)
 	if err != nil || st.State == StateApplied || onTarget(st, in.Record.Generation) {
 		return st, err
+	}
+	if br != nil {
+		lost, lerr := br.LostRevocation(ctx, targetJWT)
+		if lerr == nil && lost != "" {
+			lerr = &LostRevocationError{Key: lost}
+		}
+		if lerr != nil {
+			st.Failing = append(st.Failing, Failure{Check: CheckPush, Detail: "the target was not pushed again: " + lerr.Error()})
+			sortFailures(st.Failing)
+			return st, nil
+		}
 	}
 	if ferr := CheckBeforeWrite(ctx, FencePush); ferr != nil {
 		return withFence(st, ferr), ferr
@@ -403,7 +431,7 @@ type pushLog struct {
 	// acked is true for each server name that answered a push with OK, and false for one a push went to that never did.
 	acked map[string]bool
 	// unlisted is the servers that answered a push, OK or not, and were not in the set it went to (unlistedAcks).
-	unlisted []string
+	unlisted []apply.ServerRef
 	// unmatched is true when a push may have reached a server that is not among to, so a later proof may not ask it:
 	// a server outside the set the push went to answered, or that set was incomplete.
 	unmatched bool
@@ -421,12 +449,12 @@ func pushed(ctx context.Context, in GateInput, tok string, log *pushLog) bool {
 		log.unmatched = true
 	}
 	acks, err := in.Cluster.Push(ctx, tok, slices.Clone(set.Names))
-	if err != nil {
-		return false
-	}
-	if un := unlistedAcks(set.Names, acks); len(un) > 0 {
+	if un := unlistedAcks(set, acks); len(un) > 0 { // also those that came before an error
 		log.unlisted = append(log.unlisted, un...)
 		log.unmatched = true
+	}
+	if err != nil {
+		return false
 	}
 	got := map[string]bool{}
 	ok := true
@@ -872,7 +900,7 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 	br, hasBase := in.Signer.(BaseReader)
 	if hasBase {
 		from = br.SignedFrom()
-		now, err := br.AppliedNow(ctx)
+		now, lost, err := br.ReadBeforePush(ctx, tok)
 		if err != nil {
 			return Status{}, fmt.Errorf("read the account record again before the push: %w (nothing was pushed)", err)
 		}
@@ -880,6 +908,9 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 			ids := RecordIDs(from, now)
 			return Status{}, fmt.Errorf("the account record changed after the plan was made (built from %s, the servers apply %s now): nothing was pushed; run again",
 				ids[0], ids[1])
+		}
+		if lost != "" {
+			return Status{}, &LostRevocationError{Key: lost}
 		}
 	}
 	// The generation is pending from before the first push, so a crash at any later point leaves it pending with at
@@ -891,7 +922,7 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 	}
 	var log pushLog
 	pushed(ctx, gi, tok, &log)
-	st, err := converge(ctx, gi, tok, &log)
+	st, err := converge(ctx, gi, tok, &log, br)
 	if err == nil && st.State == StateApplied {
 		// Holding the target is not enough: every server must have acknowledged it.
 		for _, sv := range st.Servers {

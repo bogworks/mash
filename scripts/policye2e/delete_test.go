@@ -15,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
@@ -44,25 +43,6 @@ func (d *deployment) timedDelete(ctx context.Context, addr string) (result, time
 		}
 	}
 	return result{Out: buf.String(), RC: rc}, took
-}
-
-// readRevocations reads the account JWT from the resolver and returns the public keys it revokes.
-func (d *deployment) readRevocations(ctx context.Context, t *testing.T) map[string]bool {
-	t.Helper()
-	v := d.driver(ctx, t)
-	tok, err := v.res.Lookup(ctx, v.account)
-	if err != nil {
-		t.Fatalf("read the account JWT: %v", err)
-	}
-	ac, err := jwt.DecodeAccountClaims(tok)
-	if err != nil {
-		t.Fatalf("decode the account JWT: %v", err)
-	}
-	m := map[string]bool{}
-	for k := range ac.Revocations {
-		m[k] = true
-	}
-	return m
 }
 
 // Extra coverage for AT-020 and the delete half of AT-003 and REQ-010 (not a counted scenario): an endpoint deleted
@@ -127,8 +107,8 @@ func TestE2EDeleteUnderPolicy(t *testing.T) {
 	}
 	userKey := uc.Subject
 	step(t, "the account JWT before the delete: %d signing keys, jti %s; %s's scoped key %s, its user key %s", len(withGus.keys), withGus.jti, gus, scoped, userKey)
-	revBefore := d.readRevocations(ctx, t)
-	if revBefore[userKey] {
+	revBefore := d.readRevocationTimes(ctx, t)
+	if revBefore[userKey] != 0 {
 		t.Fatalf("the user key %s is revoked before the delete", userKey)
 	}
 	step(t, "the account holds %d revocation(s) before the delete", len(revBefore))
@@ -157,7 +137,7 @@ func TestE2EDeleteUnderPolicy(t *testing.T) {
 	unchanged := func(what string) {
 		t.Helper()
 		a := d.readAccount(ctx, t)
-		r := d.readRevocations(ctx, t)
+		r := d.readRevocationTimes(ctx, t)
 		if a.jti != withGus.jti || !equalKeys(withGus.keys, a.keys) || !maps.Equal(r, revBefore) {
 			t.Errorf("the account changed although %s: jti %s -> %s, %d -> %d keys, %d -> %d revocations", what, withGus.jti, a.jti, len(withGus.keys), len(a.keys), len(revBefore), len(r))
 		} else {
@@ -239,8 +219,9 @@ func TestE2EDeleteUnderPolicy(t *testing.T) {
 	} else {
 		step(t, "the account's signing keys lost exactly %s's scoped key (%d -> %d); every other key and template is identical", gus, len(withGus.keys), len(gone.keys))
 	}
-	revAfter := d.readRevocations(ctx, t)
-	if !revAfter[userKey] {
+	revAfter := d.readRevocationTimes(ctx, t)
+	sameRevocations(t, revBefore, revAfter, "the delete")
+	if revAfter[userKey] == 0 {
 		t.Errorf("%s's user key %s is not in the account's revocations", gus, userKey)
 	} else {
 		step(t, "%s's user key %s is in the account's revocations (%d -> %d)", gus, userKey, len(revBefore), len(revAfter))
@@ -321,7 +302,7 @@ func TestE2EDeleteUnderPolicy(t *testing.T) {
 	r = d.policyCtlRaw(ctx, "endpoint", "delete", gus, "--yes")
 	wantOut(t, "delete "+gus+" again", r, 1, "no endpoint "+gus)
 	again := d.readAccount(ctx, t)
-	if again.jti != gone.jti || !equalKeys(gone.keys, again.keys) || !maps.Equal(d.readRevocations(ctx, t), revAfter) {
+	if again.jti != gone.jti || !equalKeys(gone.keys, again.keys) || !maps.Equal(d.readRevocationTimes(ctx, t), revAfter) {
 		t.Errorf("the second delete changed the account: jti %s -> %s", gone.jti, again.jti)
 	} else {
 		step(t, "the second delete changed nothing: jti %s, %d signing keys, %d revocations", again.jti, len(again.keys), len(revAfter))

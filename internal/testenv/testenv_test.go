@@ -2,6 +2,7 @@ package testenv
 
 import (
 	"context"
+	"net"
 	"strings"
 	"testing"
 	"time"
@@ -73,5 +74,45 @@ func TestRestartKeepsStore(t *testing.T) {
 	js2, _ := jetstream.New(e.Conn(t, e.AdminCreds))
 	if _, err := js2.Stream(ctx, "s"); err != nil {
 		t.Fatalf("stream lost across restart: %v", err)
+	}
+}
+
+// latePing holds back the PING that nats.go writes right after CONNECT, as a stalled machine holds back the server's
+// reading of it.
+type latePing struct {
+	net.Conn
+	held *bool
+}
+
+func (c latePing) Write(p []byte) (int, error) {
+	if !*c.held && string(p) == "PING\r\n" {
+		*c.held = true
+		time.Sleep(3 * time.Second) // past nats-server's short first ping, 2 s plus up to 20%
+	}
+	return c.Conn.Write(p)
+}
+
+type latePingDialer struct{ held bool }
+
+func (d *latePingDialer) Dial(network, address string) (net.Conn, error) {
+	c, err := net.Dial(network, address)
+	if err != nil {
+		return nil, err
+	}
+	return latePing{c, &d.held}, nil
+}
+
+// The server must not PING a client before it has answered the client's own first PING: nats.go fails the connect
+// with "expected 'PONG', got 'PING'" (#2951).
+func TestNoServerPingBeforeTheFirstPong(t *testing.T) {
+	e := Start(t)
+	d := &latePingDialer{}
+	nc, err := nats.Connect(e.URL, natsauth.UserCredentials(e.AdminCreds), nats.SetCustomDialer(d), nats.Timeout(connectTimeout))
+	if err != nil {
+		t.Fatal(err)
+	}
+	nc.Close()
+	if !d.held {
+		t.Fatal("the client's first PING was not held back: the test forced nothing")
 	}
 }

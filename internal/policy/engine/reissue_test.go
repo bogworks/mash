@@ -23,6 +23,7 @@ type fakeUserRevoker struct {
 	tok     string
 	from    string // the record a new one is built from
 	done    bool
+	lose    string // the key the first read before a push says it would lose
 }
 
 func (f *fakeUserRevoker) SignedFrom() string {
@@ -32,6 +33,12 @@ func (f *fakeUserRevoker) SignedFrom() string {
 	return f.from
 }
 func (f *fakeUserRevoker) AppliedNow(context.Context) (string, error) { return f.SignedFrom(), nil }
+func (f *fakeUserRevoker) ReadBeforePush(context.Context, string) (string, string, error) {
+	lose := f.lose
+	f.lose = ""
+	return f.SignedFrom(), lose, nil
+}
+func (f *fakeUserRevoker) LostRevocation(context.Context, string) (string, error) { return "", nil }
 func (f *fakeUserRevoker) RevokeUser(_ context.Context, sender, user string, _ time.Time) (string, bool, error) {
 	f.calls++
 	f.senders = append(f.senders, sender)
@@ -429,5 +436,20 @@ func TestReissueLeaseLostDuringTheRecordPushesNothing(t *testing.T) {
 		})
 	if !errors.Is(err, policyapply.ErrLeaseLost) || w.cl.pushes != 0 || w.ledger.replaced != 0 {
 		t.Fatalf("err = %v, pushes %d, replacements %d", err, w.cl.pushes, w.ledger.replaced)
+	}
+}
+
+// A write tried again after a revocation it would have lost asks for the record again and then pushes once.
+func TestReissueRecordsAgainWhenTheWriteIsTriedAgain(t *testing.T) {
+	w := newReissueWorld(t, threeEndpoints, "s1", "s2")
+	w.rev.lose = "ULOST"
+	records := 0
+	_, err := reissueEndpoint(context.Background(), w.rd, "acme.dev.c", w.rec.Generation,
+		func(ctx context.Context, _ func(context.Context) (nkeys.KeyPair, error), write ReissueWriteFunc) error {
+			_, err := write(ctx, "UUSER", time.Unix(100, 0), func(context.Context) error { records++; return nil })
+			return err
+		})
+	if err != nil || records != 2 || w.cl.pushes != 1 || w.ledger.replaced != 1 {
+		t.Fatalf("err = %v, records %d, pushes %d, replacements %d", err, records, w.cl.pushes, w.ledger.replaced)
 	}
 }

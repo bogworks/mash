@@ -107,6 +107,7 @@ func (s ServerSet) Why(inventory int) string {
 // ServerAck is one server's answer to a claims update.
 type ServerAck struct {
 	Server  string
+	ID      string // the server's ID; "" when the answer has none
 	Code    int
 	Message string
 }
