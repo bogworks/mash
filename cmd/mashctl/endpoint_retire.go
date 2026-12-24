@@ -106,8 +106,9 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 	user := rec.User
 	keys := []string{user} // what the removal cancels: more than one only when the record is damaged
 	notFound := cliframe.Failf("no endpoint %s", name).WithHint("mashctl endpoint list")
-	vouched := false // the keys are from what the administrator can trust, not from the record
-	cleanup := false // the server holds the leftovers of an interrupted removal that this run finishes
+	var more *moreKeys // why there may be other keys than those
+	vouched := false   // the keys are from what the administrator can trust, not from the record
+	cleanup := false   // the server holds the leftovers of an interrupted removal that this run finishes
 	if user == "" {
 		// No record. A run killed after the record was purged leaves the retirement marker pending, and maybe the lease
 		// and the inbox stream. The same command finishes it (ADR 0088), with or without a creds file.
@@ -131,7 +132,7 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 		case damaged && state != store.RetiredFinal, state == admin.RetireUnsigned:
 			// A damaged record says nothing about the key that a removal has to revoke, and an unsigned entry in the retired
 			// names proves no removal: the key comes from elsewhere.
-			if keys, err = removalKeys(ctx, cfg, env, adm, servers, addr, marked, damaged); err != nil {
+			if keys, more, err = removalKeys(ctx, cfg, env, adm, servers, addr, damaged, marked); err != nil {
 				return retireResult{}, err
 			}
 			user, vouched = keys[0], true
@@ -142,6 +143,23 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 	res := retireResult{}
 	if res.messages, err = adm.InboxMessages(ctx, addr); err != nil {
 		return retireResult{}, fail("%v", err)
+	}
+	// notDeleted ends a run that has cancelled every known key when there may be others, and a dry run that would.
+	notDeleted := func() *cliframe.Error {
+		hint := more.hint
+		if hint == "" {
+			hint = opts.again
+		}
+		format := "%s was not deleted: %s, so it may have other keys; the known %s cancelled and nothing else was changed: %s"
+		keysAre := plural(len(keys), "key is", "keys are")
+		if opts.dryRun {
+			format = "%s would not be deleted: %s, so it may have other keys; only the known %s be cancelled: %s"
+			keysAre = plural(len(keys), "key would", "keys would")
+		}
+		return cliframe.Failf(format, name, plainMsg(more.why), keysAre, strings.Join(keys, ", ")).WithWrapAt(68).WithHint(hint)
+	}
+	if opts.dryRun && more != nil {
+		return retireResult{}, notDeleted()
 	}
 	if opts.dryRun {
 		res.planned = true
@@ -210,6 +228,9 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 			for _, k := range keys {
 				ctl.MarkRevoked(ctx, recorder, k, revokeAt, stderr)
 			}
+			if more != nil {
+				return errMoreKeys // before anything is removed
+			}
 			return nil
 		})
 		if afterRetireRead != nil {
@@ -230,11 +251,14 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 			if serr != nil {
 				return retireResult{}, fail("%v; %s", serr, ctl.NotRevoked)
 			}
-			if keys, err = removalKeys(ctx, cfg, env, adm, servers, addr, marked, true); err != nil {
+			if keys, more, err = removalKeys(ctx, cfg, env, adm, servers, addr, true, user, marked); err != nil {
 				return retireResult{}, err
 			}
 			user = keys[0]
 			err = deprovisionIfUser(adm.WithTrustedKey(), ctx, addr, user)
+		}
+		if errors.Is(err, errMoreKeys) {
+			return retireResult{}, notDeleted()
 		}
 		if err != nil {
 			if admin.IsRefusal(err) {
