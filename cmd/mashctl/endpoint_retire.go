@@ -170,6 +170,9 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 		if errors.Is(revokeErr, ctlkeys.ErrSigningKeyLost) {
 			return failErr(revokeErr) // the key store's own error: / hint: lines
 		}
+		if apply.Unapplied(revokeErr) {
+			return unappliedRevocation(name+" was not deleted:", opts.again)
+		}
 		if errors.Is(revokeErr, apply.ErrNotConfirmed) {
 			if k, n, ok := apply.ConfirmCounts(revokeErr); ok {
 				if miss := n - k; miss > 0 {
@@ -201,6 +204,9 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 			what := plural(len(lost), "the key", "the keys") + " of " + name
 			if user != "" { // its current key is not among them
 				what = plural(len(lost), "an earlier key", "earlier keys") + " of " + name
+			}
+			if apply.Unapplied(revokeErr) {
+				return unappliedRevocation(what+" "+plural(len(lost), "is", "are")+" not cancelled:", opts.again)
 			}
 			msg := fmt.Sprintf("%s may not be cancelled: %d servers took the cancellation but it could not be read back", what, n)
 			if miss := n - k; miss > 0 {

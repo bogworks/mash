@@ -797,6 +797,10 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		})
 	}
 	lostFail := func(err error) *epFail {
+		if apply.Unapplied(err) {
+			head := fmt.Sprintf("%s of %s may not be cancelled:", plural(len(lost), "an earlier key", "earlier keys"), addr)
+			return &epFail{bare: unappliedRevocation(head, r.again)}
+		}
 		return &epFail{code: "server", again: true, detail: fmt.Sprintf("%s of %s may not be cancelled: %s",
 			plural(len(lost), "an earlier key", "earlier keys"), addr, admin.RewordUnavailable(err.Error()))}
 	}
@@ -923,6 +927,10 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 				os.Remove(marker)
 			}
 			return "", 0, nil, &epFail{refused: true, code: ref.Code, detail: ref.Detail}
+		}
+		if apply.Unapplied(err) {
+			head := fmt.Sprintf("endpoint %s may be partly reissued:", addr)
+			return "", 0, nil, &epFail{bare: unappliedRevocation(head, r.again)}
 		}
 		return "", 0, nil, &epFail{code: "server", detail: admin.RewordUnavailable(err.Error()) + "; the endpoint may be partly reissued", again: true}
 	}
