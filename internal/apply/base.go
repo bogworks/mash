@@ -110,6 +110,19 @@ func isoTime(unix int64) string { return time.Unix(unix, 0).UTC().Format("2006-0
 // names the step in a transport error. A stored-copy reply that was dropped (refused, malformed or oversized, or cut by a
 // transport error) refuses the write, even when other replies came; a server that does not answer is only a shortfall.
 func lookupBase(ctx context.Context, r Resolver, acct string, trust Trust, expect int, listed []ServerRef, what string) (baseJWT, error) {
+	// The stored copies are read while the applied records are: each read waits out its whole window. A return before
+	// the stored copies are used cancels their read.
+	storedCtx, stopStored := context.WithCancel(ctx)
+	defer stopStored()
+	type storedRead struct {
+		toks []string
+		err  error
+	}
+	storedCh := make(chan storedRead, 1)
+	go func() {
+		toks, err := lookupFull(storedCtx, r, acct)
+		storedCh <- storedRead{toks, err}
+	}()
 	applied, err := r.AppliedAll(ctx, acct)
 	if err != nil {
 		return baseJWT{}, fmt.Errorf("%s: asking the servers for the account record they apply: %w", what, err)
@@ -184,7 +197,8 @@ func lookupBase(ctx context.Context, r Resolver, acct string, trust Trust, expec
 	for _, t := range loaded {
 		loadedSet[t] = true
 	}
-	toks, err := lookupFull(ctx, r, acct)
+	stored := <-storedCh
+	toks, err := stored.toks, stored.err
 	if err != nil {
 		return baseJWT{}, fmt.Errorf("%s: %w", what, err)
 	}
