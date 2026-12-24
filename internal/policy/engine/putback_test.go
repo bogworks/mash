@@ -10,6 +10,7 @@ import (
 	"github.com/nats-io/nkeys"
 
 	"github.com/bogworks/mash/internal/admin"
+	"github.com/bogworks/mash/internal/apply"
 	"github.com/bogworks/mash/internal/listset"
 	"github.com/bogworks/mash/internal/store"
 )
@@ -123,18 +124,36 @@ func TestOneWritePutsBackEveryLostRevocation(t *testing.T) {
 
 // A record that no longer fits with the revocations put back is refused before the servers change.
 func TestPutBackOverTheSizeLimitPushesNothing(t *testing.T) {
-	w := newReissueWorld(t, threeEndpoints, "s1", "s2")
-	committed, have, _, _ := lostTwo(t, w.createWorld)
-	w.rd.Ledger = w.ledger
-	w.cl = newFakeCluster(have, "s1", "s2")
-	w.rd.Cluster = w.cl
-	w.rev.from, w.rev.signer = have, w.op
-	// Room for one more revocation than the servers' record has, not for three.
-	w.rd.Limits = []listset.ServerLimits{{Server: "s1", MaxAccountJWT: (len(have) + len(committed)) / 2}}
-	_, err := reissueEndpoint(context.Background(), w.rd, "acme.dev.c", w.rec.Generation, reissueOnce(userPub()))
-	var se *CreateSizeError
-	if !errors.As(err, &se) || w.cl.pushes != 0 || w.ledger.replaced != 0 {
-		t.Fatalf("err %v, pushes %d, replacements %d", err, w.cl.pushes, w.ledger.replaced)
+	for _, lost := range []bool{false, true} {
+		w := newReissueWorld(t, threeEndpoints, "s1", "s2")
+		_, have, _, _ := lostTwo(t, w.createWorld)
+		if !lost {
+			w.commit(have)
+			w.issued.recs = nil
+		}
+		w.rd.Ledger = w.ledger
+		w.cl = newFakeCluster(have, "s1", "s2")
+		w.rd.Cluster = w.cl
+		w.rev.from, w.rev.signer = have, w.op
+		// Room for the reissue's own revocation and no other.
+		user := userPub()
+		ac, err := jwt.DecodeAccountClaims(have)
+		must(t, err)
+		ac.RevokeAt(user, time.Unix(100, 0))
+		own, err := ac.Encode(w.op)
+		must(t, err)
+		w.rd.Limits = []listset.ServerLimits{{Server: "s1", MaxAccountJWT: len(own)}}
+		_, err = reissueEndpoint(context.Background(), w.rd, "acme.dev.c", w.rec.Generation, reissueOnce(user))
+		if !lost {
+			if err != nil || w.cl.pushes != 1 {
+				t.Fatalf("nothing lost: err %v, pushes %d", err, w.cl.pushes)
+			}
+			continue
+		}
+		var se *CreateSizeError
+		if !errors.As(err, &se) || w.cl.pushes != 0 || w.ledger.replaced != 0 {
+			t.Fatalf("err %v, pushes %d, replacements %d", err, w.cl.pushes, w.ledger.replaced)
+		}
 	}
 }
 
@@ -188,7 +207,12 @@ func TestCreateFindsAPostQuantumKeysRevocation(t *testing.T) {
 	must(t, err)
 	w.commit(repaired)
 	w.issued.recs = []store.Issued{{PublicKey: pub, RevokedAt: "1970-01-01T00:01:40Z"}}
-	next := w.keyedToken(t, threeEndpoints...)
+	// What the signer makes of the repaired record: the new endpoint's key added, the rest carried.
+	added, err := jwt.DecodeAccountClaims(w.keyedToken(t, threeEndpoints...))
+	must(t, err)
+	ac.SigningKeys = added.SigningKeys
+	next, err := ac.Encode(w.op)
+	must(t, err)
 	create := func(have string) error {
 		w.adder.from, w.adder.tok, w.adder.done = have, next, false
 		w.cl = newFakeCluster(have, "s1", "s2")
@@ -202,6 +226,11 @@ func TestCreateFindsAPostQuantumKeysRevocation(t *testing.T) {
 	}
 	if err := create(repaired); err != nil || w.cl.pushes != 1 {
 		t.Fatalf("repaired: err %v, pushes %d", err, w.cl.pushes)
+	}
+	inForce, err := w.ledger.InForceJWT()
+	must(t, err)
+	for _, tok := range []string{w.cl.applied["s1"], w.cl.applied["s2"], inForce} {
+		revokes(t, tok, map[string]int64{apply.RevocationKey(pub): 100})
 	}
 }
 

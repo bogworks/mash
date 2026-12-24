@@ -420,7 +420,7 @@ func (s *Issuer) AddEndpoint(ctx context.Context, ep listset.EndpointTemplate) (
 // in force.
 //
 // done is true, and tok is the account JWT the servers agree on, when none of those keys is in it and user is already
-// revoked at any time: the removed signer already kills the credential, so a rerun after a write that was proved, or
+// revoked, no earlier than the record in force has it: the removed signer already kills the credential, so a rerun after a write that was proved, or
 // one every server now agrees on, signs nothing. It is not done while that record, or one a server applies or stores,
 // lacks a revocation of owed, and every one of owed is in the record it signs. When the keys are gone and no revocation
 // exists, only the revocation is added. Another tool's key, whatever its role, is carried unchanged (ADR 0204). A key to
@@ -485,14 +485,7 @@ func (s *Issuer) RemoveEndpoint(ctx context.Context, sender, user string, at tim
 		if s.Mixed() {
 			return "", false, errors.New("the servers hold different records: the key is not proved on every server, so nothing is written")
 		}
-		// user counts as revoked at any time; the other revocations owed are asked for as RevokeUsers asks.
-		lacks := func(c *jwt.AccountClaims) bool {
-			missing := owed.Missing(c)
-			if _, has := c.Revocations[id]; has {
-				delete(missing, id)
-			}
-			return len(missing) > 0
-		}
+		lacks := func(c *jwt.AccountClaims) bool { return len(owed.MissingOnRerun(c, user)) > 0 }
 		// A server may store another record than the one it applies, and loads the stored one when it restarts.
 		records, err := apply.RevokingRecords(ctx, apply.AtOnce(s.Resolver), s.Account, s.Trust, s.Servers)
 		if err != nil {

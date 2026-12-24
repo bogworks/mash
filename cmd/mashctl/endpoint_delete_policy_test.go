@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -680,6 +681,29 @@ func TestDeleteUnderPolicyFailureWithAnEarlierKey(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A partial write of a long address is folded as text, and one line in JSON.
+func TestPartialWriteHeadlineIsOneLineInJSON(t *testing.T) {
+	addr := ad("a-rather-long-instance-name-for-an-endpoint")
+	pe := &policyapply.PartialWriteError{Took: []string{"n1"}, NotTook: map[string]string{"n2": "no answer"}}
+	for name, err := range map[string]error{
+		"delete":  policyDeleteError(addr, pe, 1, "operator.nk", "again"),
+		"reissue": policyReissueError(addr, pe, 0, 1, "operator.nk", "again"),
+	} {
+		var out, errb bytes.Buffer
+		epReport(&out, &errb, err, true)
+		var got struct{ Error string }
+		if e := json.Unmarshal(out.Bytes(), &got); e != nil || got.Error == "" || strings.Contains(got.Error, "\n") {
+			t.Errorf("%s: %v, a newline or nothing in %q", name, e, got.Error)
+		}
+		epReport(&out, &errb, err, false)
+		for _, l := range strings.Split(errb.String(), "\n") {
+			if len(l) > 80 {
+				t.Errorf("%s: %d columns: %q", name, len(l), l)
+			}
+		}
 	}
 }
 

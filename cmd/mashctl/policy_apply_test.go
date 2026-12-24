@@ -901,6 +901,19 @@ func TestApplyHintAndRevokeWarning(t *testing.T) {
 	}
 }
 
+// With no policy in force no reissue or delete puts anything back, so a first apply names neither.
+func TestFirstApplyOverLostRevocationsNamesNoWayOut(t *testing.T) {
+	p := newPlanFixture(t)
+	p.answering("nats1", "nats2")
+	p.file("policy.json", planNewFile)
+	f := &fakeEngine{err: fmt.Errorf("%w: user key UABCDEFG...", policyapply.ErrRevocationsLost)}
+	useEngine(t, f)
+	_, errb, code := p.run("policy", "apply", "policy.json")
+	if code != 1 || f.calls != 1 || !strings.Contains(errb, "UABCDEFG") || strings.Contains(errb, "reissue") {
+		t.Errorf("exit %d, calls %d\n%s", code, f.calls, errb)
+	}
+}
+
 // While a generation is pending a reissue and a delete refuse too, so neither is named as the way out (#3041).
 func TestLostRevocationsWhilePendingNameNoWayOut(t *testing.T) {
 	lost := fmt.Errorf("%w: user key UABCDEFG...", policyapply.ErrRevocationsLost)

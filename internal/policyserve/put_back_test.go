@@ -66,6 +66,47 @@ func TestRevokingWritesPutBackLostRevocations(t *testing.T) {
 	}
 }
 
+// #3029: a rerun of a finished delete asks nothing of the current key's date but that it is no earlier than the record in
+// force has it. A server that applies or stores an earlier one gets that date back.
+func TestRemoveEndpointRerunPutsBackALoweredDate(t *testing.T) {
+	w, start, user := removeWorld(t)
+	at := time.Now().Add(2 * time.Hour).Truncate(time.Second)
+	remove := func(cl *memCluster, at time.Time, owed policyapply.OwedRevocations) (string, bool, error) {
+		return w.issuer(cl).RemoveEndpoint(context.Background(), newSender, user, at, nil, false, nil, owed)
+	}
+	finished, _, err := remove(newMemCluster(start, "s1"), at, policyapply.OwedRevocations{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lowered := reSign(t, w, finished, func(ac *jwt.AccountClaims) { ac.Revocations[user] = at.Unix() - 3600 })
+	time.Sleep(1100 * time.Millisecond) // the lowered copy is older than the record applied
+	finished = reSign(t, w, finished, func(*jwt.AccountClaims) {})
+	stored := newMemCluster(finished, "s1")
+	stored.unknown = lowered
+	for name, tc := range map[string]struct {
+		cl   *memCluster
+		done bool
+	}{
+		"nothing lowered":      {newMemCluster(finished, "s1"), true},
+		"applied lowered":      {newMemCluster(lowered, "s1"), false},
+		"a stored one lowered": {stored, false},
+	} {
+		for run, when := range map[string]time.Time{"a later run": at.Add(time.Hour), "a run dated earlier": at.Add(-90 * time.Minute)} {
+			owed, err := policyapply.ReadOwedRevocations(context.Background(), finished, nil, []string{user}, when)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tok, done, err := remove(tc.cl, when, owed)
+			if err != nil || done != tc.done {
+				t.Fatalf("%s, %s: done %v, err %v", name, run, done, err)
+			}
+			if got := decode(t, tok).Revocations[user]; got < at.Unix() {
+				t.Errorf("%s, %s: revoked at %d, before %d", name, run, got, at.Unix())
+			}
+		}
+	}
+}
+
 // A post-quantum user key is listed by an ID: a delete finds its revocation by that, so its rerun is done and a later
 // revocation of it is not lowered.
 func TestRemoveEndpointFindsAPostQuantumKeysRevocation(t *testing.T) {

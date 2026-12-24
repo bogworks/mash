@@ -45,6 +45,9 @@ endpoint's keys.
 * **How.** In the same push as the command's own change, so it is compared, size-checked and proved with it. A record
   that no longer fits is refused before the push.
 * **Nothing to do** is the answer only when no copy of the account record, applied or stored, lacks one of them.
+* **A reissue that has no key to cancel** makes no account write and repairs nothing: one whose `--public-key` names the
+  key in use, or a resumed rotation whose write was already made. A plain reissue always makes a new key, so it writes
+  and repairs. The hints name that form.
 * **A delete makes one write.** It revokes the endpoint's earlier keys that a server accepts again together with the
   current one. A damaged entry of the issue record does not stop it ([ADR 0269](0269-a-finished-delete-run-again-may-cancel-the-endpoints-keys-again.md));
   that entry's key is put back when the record in force revokes it.
@@ -74,7 +77,7 @@ cases above on a real server.
 
 ### Consequences
 
-* Good, because any one reissue or delete repairs every lost revocation.
+* Good, because any one plain reissue or delete repairs every lost revocation. A reissue with no key to cancel does not.
 * Good, because a stopped delete can be finished when an earlier key was lost too.
 * Bad, because a revocation that someone removed on purpose comes back with the next reissue or delete.
 * Bad, because a create or an apply still needs a reissue or a delete first.

@@ -85,6 +85,8 @@ type OwedRevocations struct {
 	// present is the date to give a key that only has to be revoked, at any time: one the issue record calls revoked
 	// and the record in force does not, whose time there can be later than the one in the account.
 	present map[string]int64
+	// inForce is the date the record in force gives each key the write itself revokes, when it gives one.
+	inForce map[string]int64
 }
 
 // ReadOwedRevocations is what a write that revokes users at time at owes: the revocations of inForceJWT, the account
@@ -105,7 +107,7 @@ func ReadOwedRevocations(ctx context.Context, inForceJWT string, record IssuedKe
 			return OwedRevocations{}, fmt.Errorf("read the issue record: bucket %s does not exist", store.IssuedBucket)
 		}
 	}
-	o := OwedRevocations{since: map[string]int64{}, present: map[string]int64{}}
+	o := OwedRevocations{since: map[string]int64{}, present: map[string]int64{}, inForce: map[string]int64{}}
 	own := map[string]bool{}
 	for _, r := range recs {
 		id := apply.RevocationKey(r.PublicKey)
@@ -127,6 +129,9 @@ func ReadOwedRevocations(ctx context.Context, inForceJWT string, record IssuedKe
 	for _, u := range users {
 		id := apply.RevocationKey(u)
 		o.since[id] = max(at.Unix(), want.Revocations[id])
+		if t, in := want.Revocations[id]; in {
+			o.inForce[id] = t
+		}
 		delete(o.present, id)
 	}
 	return o, nil
@@ -145,6 +150,16 @@ func (o OwedRevocations) Missing(ac *jwt.AccountClaims) jwt.RevocationList {
 		if _, has := ac.Revocations[id]; !has {
 			out[id] = t
 		}
+	}
+	return out
+}
+
+// MissingOnRerun is Missing for a run that may follow a finished one: user, a key the write revokes, need not be revoked
+// as late as this run's time, only no earlier than the record in force has it.
+func (o OwedRevocations) MissingOnRerun(ac *jwt.AccountClaims, user string) jwt.RevocationList {
+	out, id := o.Missing(ac), apply.RevocationKey(user)
+	if got, has := ac.Revocations[id]; has && got >= o.inForce[id] {
+		delete(out, id)
 	}
 	return out
 }

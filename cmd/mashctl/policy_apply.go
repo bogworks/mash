@@ -515,7 +515,8 @@ func (v *applyView) outcome(st policyapply.Status, aerr error, ap *applyRun, exp
 		return issuerRefused("apply failed: "+config.Clean(aerr.Error()), v.keyFile, v.againUnits(), v.jsonOut, v.stdout, v.stderr)
 	case errors.Is(aerr, policyapply.ErrRevocationsLost):
 		f := cliframe.Failf("apply failed: %s", config.Clean(aerr.Error()))
-		if !v.finish && ap.pendingGen == 0 { // a reissue and a delete refuse while a generation is pending (#3041)
+		// A reissue and a delete put them back only under a policy in force, and refuse while a generation is pending (#3041).
+		if !v.finish && ap.inForceGen > 0 && ap.pendingGen == 0 {
 			f = f.WithHint(putBackHint(v.applyCmd()))
 		}
 		return cliframe.ReportFold(v.stdout, v.stderr, f, v.jsonOut)
