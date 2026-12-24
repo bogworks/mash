@@ -64,7 +64,11 @@ func (f *fakeReissueEngine) ReissueEndpoint(ctx context.Context, addr string, ge
 				return engine.ReissueWritten{}, err
 			}
 		}
-		if f.writeErr != nil {
+		var pushErr *engine.PushError // a push is reached only after the record
+		if f.writeErr != nil && !errors.As(f.writeErr, &pushErr) {
+			return engine.ReissueWritten{}, f.writeErr
+		}
+		if pushErr != nil {
 			return engine.ReissueWritten{}, f.writeErr
 		}
 		if f.afterErr != nil {
@@ -824,7 +828,8 @@ func TestReissueUnderPolicyRefusedAfterTheRecordCanBeRunAgain(t *testing.T) {
 			t.Cleanup(func() { epAfterStage = prev })
 			out, se, code := s.run(args...)
 			epAfterStage = prev
-			if code != 1 || out != "" || !strings.Contains(strings.Join(strings.Fields(se), " "), "nothing was pushed") {
+			said := strings.Join(strings.Fields(se), " ")
+			if code != 1 || out != "" || !strings.Contains(said, "nothing was pushed") || !strings.Contains(said, "issue record of the new key remains") {
 				t.Fatalf("exit %d, stdout %q, stderr %q", code, out, se)
 			}
 			if _, found, err := s.adminOf().IssuedByKey(context.Background(), newPub); err != nil || !found {

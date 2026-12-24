@@ -540,6 +540,27 @@ func TestRevocationOfAPostQuantumKey(t *testing.T) {
 	if got, ok := revocationOf(c, pub); !ok || got != revokeAt.Unix() {
 		t.Fatalf("got %d, %v", got, ok)
 	}
+	if got := revocationTimes([]*jwt.AccountClaims{c}, pub); !got.Any || !got.Own {
+		t.Errorf("times %+v", got)
+	}
+	// A revoke finds the existing entry: at the same time the key is revoked already, at a later one it is raised.
+	ks, fk := setup(t)
+	fk.acks, fk.applyPush = []ServerAck{{Server: "s1", Code: 200}}, true
+	now := revokeAt
+	p := RevokeParams{Keys: ks, Resolver: fk, Now: func() time.Time { return now }}
+	if _, err := RevokeUsers(context.Background(), p, []string{pub}); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []struct {
+		later           time.Duration
+		already, raised int
+	}{{0, 1, 0}, {time.Minute, 0, 1}} {
+		now = revokeAt.Add(want.later)
+		res, err := RevokeUsers(context.Background(), p, []string{pub})
+		if err != nil || len(res.Already) != want.already || len(res.Raised) != want.raised {
+			t.Errorf("%v later: %+v, %v", want.later, res, err)
+		}
+	}
 }
 
 // A push is written from the newest copy, so a later revocation that only another copy holds would be lost: with a time
