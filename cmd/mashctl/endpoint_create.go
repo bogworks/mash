@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -10,7 +9,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -1318,45 +1316,10 @@ func epOutFree(path string) *epRefusal {
 		return taken
 	}
 	defer clear(raw)
-	if (holdsSeed(raw) || pemPrivateKey.Match(raw)) && !isCredsOrJoin(raw) {
+	if joinfile.BarePrivateKey(raw) {
 		return taken
 	}
 	return nil
-}
-
-// pemPrivateKey is the first line of a PEM private key: a CA's or a server's, say.
-var pemPrivateKey = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY( BLOCK)?-----`)
-
-// holdsSeed reports whether a word of raw is an nkey seed, of any kind.
-func holdsSeed(raw []byte) bool {
-	notBase32 := func(r rune) bool { return (r < 'A' || r > 'Z') && (r < '2' || r > '7') }
-	for _, w := range bytes.FieldsFunc(raw, notBase32) {
-		if _, _, seed, err := nkeys.DecodeSeedWithAlg(w); err == nil { // DecodeSeed refuses a post-quantum seed
-			clear(seed)
-			return true
-		}
-	}
-	return false
-}
-
-// isCredsOrJoin reports whether raw is a join file, or a creds file: a user JWT and a user seed.
-func isCredsOrJoin(raw []byte) bool {
-	if _, err := joinfile.Parse(raw); err == nil {
-		return true
-	}
-	tok, err := jwt.ParseDecoratedJWT(raw)
-	if err != nil {
-		return false
-	}
-	if _, err := jwt.DecodeUserClaims(tok); err != nil {
-		return false
-	}
-	kp, err := jwt.ParseDecoratedUserNKey(raw)
-	if err != nil {
-		return false
-	}
-	kp.Wipe()
-	return true
 }
 
 // epBackupExisting moves a file that is about to be replaced to <path>.bak.<time> (decision 330): the creds and join
