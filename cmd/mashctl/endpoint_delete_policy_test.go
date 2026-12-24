@@ -297,7 +297,7 @@ func TestDeleteUnderPolicyRejectedByEveryServer(t *testing.T) {
 	}
 	for _, want := range []string{
 		"error: " + rejectedHead + "\n",
-		"  o.g.rej: not deleted; this run changed nothing\n",
+		"  o.g.rej: not deleted; nothing was changed\n",
 		"  tls://a:1  still applies the record before this write\n",
 		"do not restart a server before the repair",
 		"operator.nk\n  with the operator key, then run the same command again:\n  mashctl endpoint delete o.g.rej --yes\n",
@@ -476,5 +476,21 @@ func TestDeleteUnderPolicyReadsAgainBeforeCancellingAKey(t *testing.T) {
 	}
 	if _, ok := s.record(ad("a")); !ok {
 		t.Error("the record was removed")
+	}
+}
+
+// After an earlier key was cancelled again, the rejected delete does not say that nothing was changed.
+func TestDeleteRejectedAfterAnEarlierKeyWasCancelled(t *testing.T) {
+	pe := &policyapply.PartialWriteError{KeptPrevious: true, NotTook: map[string]string{"n1": "applies another record"}}
+	var b *epBare
+	if !errors.As(policyDeleteError(ad("rej"), pe, "operator.nk", "mashctl endpoint delete o.g.rej"), &b) {
+		t.Fatal("not a bare error")
+	}
+	var got []string
+	for _, l := range b.lines {
+		got = append(got, trueKeysMsg(l, false, 1))
+	}
+	if all := strings.Join(got, "\n"); !strings.Contains(all, "o.g.rej: not deleted; only an earlier key was cancelled") || strings.Contains(all, "nothing was changed") {
+		t.Errorf("%s", all)
 	}
 }

@@ -136,11 +136,11 @@ func TestApplyIssuerRefusalGivesTheRepair(t *testing.T) {
 // The global flags the person gave stay; a server URL with a user before the host, and a key, are not shown.
 func TestRunAgainKeepsGlobalFlags(t *testing.T) {
 	g := cliframe.Global{ConfigDir: "/c/my dir", Creds: "/c/admin.creds", CA: "/c/ca.pem", Endpoint: "o.dev.a", Detail: true,
-		Servers: []string{"tls://nats1:4222", "tls://bob:hunter2@nats2:4222"},
+		Servers: []string{"tls://bob:hunter2@nats2:4222", "tls://nats1:4222"},
 		Set:     map[string]bool{"--config-dir": true, "--server": true, "--creds": true, "--ca": true, "--endpoint": true, "--no-color": true}}
 	got := runAgain(g, true, "mashctl policy apply", "policy.json")
-	want := []string{"mashctl policy apply", "policy.json", "--config-dir '/c/my dir'", "--server tls://nats1:4222",
-		"--server URL", "--creds /c/admin.creds", "--ca /c/ca.pem", "--endpoint o.dev.a", "--detail", "--json", "--no-color"}
+	want := []string{"mashctl policy apply", "policy.json", "--config-dir '/c/my dir'", "--server URL",
+		"--server tls://nats1:4222", "--creds /c/admin.creds", "--ca /c/ca.pem", "--endpoint o.dev.a", "--detail", "--json", "--no-color"}
 	if !slices.Equal(got, want) {
 		t.Errorf("got %q", got)
 	}

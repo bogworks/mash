@@ -6,6 +6,7 @@ import (
 	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/echo"
+	"github.com/bogworks/mash/internal/natsauth"
 )
 
 // runAgain is the command the person ran, as units that are not split over lines: words are the command and its own
@@ -17,7 +18,12 @@ func runAgain(g cliframe.Global, jsonOut bool, words ...string) []string {
 	if g.Set["--config-dir"] {
 		add("--config-dir", g.ConfigDir, "PATH")
 	}
-	for _, s := range g.Servers {
+	servers := g.Servers
+	// A password with a comma is split into entries, some without "@": nothing in such a list is safe to show.
+	if natsauth.MalformedUserinfo(strings.Join(servers, ",")) {
+		servers = []string{""}
+	}
+	for _, s := range servers {
 		if strings.Contains(s, "@") { // a user, and maybe a password, before the host
 			s = ""
 		}

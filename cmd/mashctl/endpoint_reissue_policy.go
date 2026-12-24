@@ -132,7 +132,7 @@ func policyReissueError(addr sap.Address, err error, keyFile, again string) erro
 		}
 		return &epBare{lines: lines, hint: "undo that change with the tool that made it, check with\n  mashctl policy show, then run again:\n  " + again}
 	case errors.As(err, &pe) && pe.KeptPrevious:
-		lines := []string{"error: " + rejectedHead, "  " + name + ": not reissued; this run changed nothing"}
+		lines := []string{"error: " + rejectedHead, "  " + name + ": not reissued; the endpoint keeps the key it had"}
 		return rejectedStopped(lines, pe, keyFile, again)
 	case errors.As(err, &pe):
 		row := func(n string) string { // the server URL when known, else its name

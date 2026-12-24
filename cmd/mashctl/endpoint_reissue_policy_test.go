@@ -341,7 +341,7 @@ func TestReissueUnderPolicyRejectedByEveryServer(t *testing.T) {
 	}
 	for _, want := range []string{
 		"error: " + rejectedHead + "\n",
-		"  " + a.String() + ": not reissued; this run changed nothing\n",
+		"  " + a.String() + ": not reissued; the endpoint keeps the key it had\n",
 		"  tls://a:1  still applies the record before this write\n",
 		"do not restart a server before the repair",
 		"operator.nk\n  with the operator key, then run the same command again:\n  mashctl endpoint reissue ",
@@ -642,5 +642,27 @@ func TestReissueUnderPolicyCancelsALostEarlierKeyAfterTheWrite(t *testing.T) {
 	}
 	if len(*calls) != 1 || !slices.Equal((*calls)[0].users, []string{firstPub}) {
 		t.Errorf("ordinary revocations %+v, want the lost key %s alone", *calls, firstPub)
+	}
+}
+
+// A rejected reissue keeps the key it made, so the same command finishes the job.
+func TestReissueUnderPolicyRejectedKeepsTheStagedKey(t *testing.T) {
+	rawErr(t)
+	s := newShowEnv(t, true)
+	s.state(3, 0, policyapply.StateApplied)
+	dir, oldPub := createUnderPolicy(t, s, "rk")
+	fake, _ := fakeReissue(t, s, true)
+	a := ad("rk")
+	fake.writeErr = &policyapply.PartialWriteError{KeptPrevious: true, NotTook: map[string]string{"n1": "applies another record"}}
+	join := filepath.Join(dir, "rk.join")
+	out, se, code := s.run("endpoint", "reissue", a.String(), "--out", join)
+	if code != 1 || out != "" || !strings.Contains(se, "not reissued; the endpoint keeps the key it had") {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, se)
+	}
+	if rec, _ := s.record(a); rec.User != oldPub {
+		t.Errorf("the directory moved to %s", rec.User)
+	}
+	if _, err := os.Lstat(join + ".pending"); err != nil {
+		t.Errorf("the staged key is gone: %v", err)
 	}
 }

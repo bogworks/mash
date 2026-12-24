@@ -101,7 +101,7 @@ func policyDeleteError(addr sap.Address, err error, keyFile, again string) error
 		}
 		return &epBare{lines: lines, hint: "undo that change with the tool that made it, check with\n  mashctl policy show, then run again:\n  " + again + " --yes"}
 	case errors.As(err, &pe) && pe.KeptPrevious:
-		lines := []string{"error: " + rejectedHead, "  " + name + ": not deleted; this run changed nothing"}
+		lines := []string{"error: " + rejectedHead, "  " + name + ": not deleted; nothing was changed"}
 		return rejectedStopped(lines, pe, keyFile, again+" --yes")
 	case errors.As(err, &pe):
 		row := func(n string) string { // the server URL when known, else its name
