@@ -1,0 +1,118 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/nats-io/jwt/v2"
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/policyapply"
+)
+
+// PolicyState is the generation of the owner's policy that is in force and the one that is pending, each 0 when there
+// is none.
+type PolicyState func(ctx context.Context) (inForce, pending uint64, err error)
+
+// livePolicy reads the policy ledger over the administrator connection. The bucket is the one MASH_POLICY_BUCKET names,
+// whether the policy switch is on or not: the account may hold a policy that another shell applied. With no name the
+// ledger cannot be read, which is an error with the switch on and no policy with it off, as for mashctl.
+func livePolicy(cfg config.Config, env func(string) string, nc *nats.Conn, account string) PolicyState {
+	return func(ctx context.Context) (uint64, uint64, error) {
+		pattern := env(policyapply.PolicyBucketEnv)
+		if pattern == "" {
+			if cfg.Features.Has("policy") {
+				return 0, 0, fmt.Errorf("policy is on but %s is not set", policyapply.PolicyBucketEnv)
+			}
+			return 0, 0, nil
+		}
+		bucket, err := policyapply.PolicyBucket(pattern, cfg.Owner)
+		if err != nil {
+			return 0, 0, err
+		}
+		js, err := jetstream.New(nc)
+		if err != nil {
+			return 0, 0, err
+		}
+		ledger, err := policyapply.NewKVLedger(ctx, js, account, policyapply.KVLedgerOptions{Bucket: bucket})
+		if errors.Is(err, policyapply.ErrNoPolicyBucket) {
+			return 0, 0, nil
+		}
+		if err != nil {
+			return 0, 0, err
+		}
+		rec, err := ledger.InForce()
+		if err != nil {
+			return 0, 0, err
+		}
+		pend, ok, err := ledger.Pending()
+		if err != nil || !ok || pend.Generation <= rec.Generation {
+			return rec.Generation, 0, err
+		}
+		return rec.Generation, pend.Generation, nil
+	}
+}
+
+// policy reads the policy state for a step that would need, or put back, the 0.5.x templates of step 1. no is the
+// refusal when the owner has a policy in force or pending, or when that cannot be read; it is nil when there is none.
+// gen is the generation in force when it is the only reason to refuse, else 0.
+func (m *Migration) policy(ctx context.Context) (gen uint64, no *refusal) {
+	if m.Policy == nil {
+		return 0, nil
+	}
+	gen, pending, err := m.Policy(ctx)
+	switch {
+	case err != nil:
+		return 0, refuse("mashctl policy show", "cannot read the policy state of owner %s: %s; nothing was changed", m.Owner, config.Clean(err.Error()))
+	case pending > 0:
+		return 0, refuse("mashctl policy show", "generation %d of the policy of owner %s is pending; step 1 would put the 0.5.x permissions back; nothing was changed", pending, m.Owner)
+	case gen > 0:
+		return gen, refuse("mashctl policy show", "a policy is in force for owner %s (generation %d); step 1 would put the 0.5.x permissions back; nothing was changed", m.Owner, gen)
+	}
+	return 0, nil
+}
+
+// credentialsUnderPolicy is the answer of step 2 when a generation is in force and some endpoints do not have their
+// step 1 template, so that step 1 cannot run: an endpoint that has a scoped key gets its credential with a reissue,
+// one without cannot.
+func (m *Migration) credentialsUnderPolicy(gen uint64, missing []endpoint, pubs map[string]string, claims []*jwt.AccountClaims) *refusal {
+	var keyed, bare []string
+	for _, e := range missing {
+		if hasScopedKey(claims, pubs[e.Sender], e.Sender) {
+			keyed = append(keyed, e.Sender)
+		} else {
+			bare = append(bare, e.Sender)
+		}
+	}
+	msg := fmt.Sprintf("a policy is in force for owner %s (generation %d), so step 2 cannot run; nothing was changed.", m.Owner, gen)
+	next := "mashctl policy show"
+	if len(keyed) > 0 {
+		msg += fmt.Sprintf("\nA reissue gives a credential under the policy to: %s. Run it with the policy switch on, as for "+
+			"mashctl policy apply, once for each that was not reissued since the policy was applied. For one on another "+
+			"machine add --out PATH, which writes a join file.", strings.Join(keyed, ", "))
+		next = "mashctl endpoint reissue <address>"
+	}
+	if len(bare) > 0 {
+		msg += fmt.Sprintf("\nA reissue refuses these, which have no scoped key under the policy: %s. See mashctl policy show.", strings.Join(bare, ", "))
+	}
+	return refuse(next, "%s", msg)
+}
+
+// hasScopedKey reports whether every record holds the scoped key pub with role sender, whatever its template.
+func hasScopedKey(claims []*jwt.AccountClaims, pub, sender string) bool {
+	if len(claims) == 0 {
+		return false
+	}
+	for _, ac := range claims {
+		sc, ok := ac.SigningKeys.GetScope(pub)
+		us, isUser := sc.(*jwt.UserScope)
+		if !ok || !isUser || us.Role != sender {
+			return false
+		}
+	}
+	return true
+}

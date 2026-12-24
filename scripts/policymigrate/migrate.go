@@ -112,6 +112,7 @@ type Migration struct {
 	Keys    Keys
 	Signer  Signer
 	Acct    Account
+	Policy  PolicyState // nil: no policy
 	Conns   Conns
 	Revoker Revoker
 	Clock   Clock
@@ -322,6 +323,10 @@ func (m *Migration) StepKeys(ctx context.Context) error {
 // stepKeys is StepKeys under the key-store lock. The endpoints are read under it too: a delete or reissue that held the
 // lock before this run is then in the list that is signed.
 func (m *Migration) stepKeys(ctx context.Context) error {
+	// Step 1 rebuilds every key of the owner with its 0.5.x permissions, which would widen a policy.
+	if _, no := m.policy(ctx); no != nil {
+		return no
+	}
 	eps, err := m.endpoints(ctx)
 	if err != nil {
 		return err
@@ -484,12 +489,19 @@ func (m *Migration) requireKeys(ctx context.Context, eps []endpoint) (map[string
 		return nil, nil, fmt.Errorf("read the endpoint keys: %w", err)
 	}
 	var missing []string
+	var without []endpoint
 	for i, e := range eps {
 		if !keyInPlace(claims, pubs[e.Sender], e.Sender, c.Endpoints[i].Permissions) {
 			missing = append(missing, e.Sender)
+			without = append(without, e)
 		}
 	}
 	if len(missing) > 0 {
+		if gen, no := m.policy(ctx); gen > 0 {
+			return nil, nil, m.credentialsUnderPolicy(gen, without, pubs, claims)
+		} else if no != nil {
+			return nil, nil, no // pending, or unreadable
+		}
 		return nil, nil, refuse("policymigrate keys", "step 1 is not done on every server for: %s; nothing was changed", strings.Join(missing, ", "))
 	}
 	return pubs, claims, nil
