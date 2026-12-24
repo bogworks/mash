@@ -4,7 +4,7 @@ Generated from spec/*.json by go run ./scripts/refgen. Do not edit.
 
 Create, change and remove endpoints.
 
-Release: 0.6.1. Group: Endpoints.
+Release: 0.6.6. Group: Endpoints.
 
 ## Usage
 
