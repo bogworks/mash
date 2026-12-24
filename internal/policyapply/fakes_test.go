@@ -270,22 +270,22 @@ func (f *fakeCluster) Push(_ context.Context, tok string, _ []string) ([]apply.S
 		if code == 0 {
 			code = 200
 		}
-		acks = append(acks, apply.ServerAck{Server: f.extraAck, Code: code})
+		acks = append(acks, apply.ServerAck{Server: f.extraAck, ID: f.extraAck, Code: code})
 	}
 	for _, n := range f.names {
 		switch {
 		case f.dropN[n] > 0:
 			f.dropN[n]--
 		case f.reject[n]:
-			acks = append(acks, apply.ServerAck{Server: n, Code: 200})
+			acks = append(acks, apply.ServerAck{Server: n, ID: n, Code: 200})
 		case f.failPush[n]:
-			acks = append(acks, apply.ServerAck{Server: n, Code: 500, Message: "refused"})
+			acks = append(acks, apply.ServerAck{Server: n, ID: n, Code: 500, Message: "refused"})
 		case f.badAck[n]:
 			f.jwts[n] = tok
-			acks = append(acks, apply.ServerAck{Server: n, Code: 500, Message: "late"})
+			acks = append(acks, apply.ServerAck{Server: n, ID: n, Code: 500, Message: "late"})
 		default:
 			f.jwts[n] = tok
-			acks = append(acks, apply.ServerAck{Server: n, Code: 200})
+			acks = append(acks, apply.ServerAck{Server: n, ID: n, Code: 200})
 		}
 	}
 	return acks, nil

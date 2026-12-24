@@ -124,7 +124,7 @@ func (c *fakeCluster) Push(_ context.Context, tok string, _ []string) ([]apply.S
 	var acks []apply.ServerAck
 	for _, n := range c.names {
 		c.applied[n], c.stored[n] = tok, tok
-		acks = append(acks, apply.ServerAck{Server: n, Code: 200})
+		acks = append(acks, apply.ServerAck{Server: n, ID: n, Code: 200})
 	}
 	return acks, nil
 }

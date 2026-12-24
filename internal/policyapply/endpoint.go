@@ -379,9 +379,9 @@ func allOK(set apply.ServerSet, acks []apply.ServerAck) bool {
 		if !a.OK() {
 			return false
 		}
-		ok[a.Server] = true
+		ok[a.ID] = true
 	}
-	return len(set.Names) > 0 && !slices.ContainsFunc(set.Names, func(n string) bool { return !ok[n] })
+	return len(set.Servers) > 0 && !slices.ContainsFunc(set.Servers, func(r apply.ServerRef) bool { return !ok[r.ID] })
 }
 
 // keptPrevious reports whether the proof wp of a push shows that no server applied it: none applies the pushed record,

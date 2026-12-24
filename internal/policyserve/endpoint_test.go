@@ -109,13 +109,13 @@ func (c *memCluster) Push(_ context.Context, tok string, _ []string) ([]apply.Se
 			continue
 		}
 		if c.failPush[n] {
-			acks = append(acks, apply.ServerAck{Server: n, Code: 500, Message: "refused"})
+			acks = append(acks, apply.ServerAck{Server: n, ID: n, Code: 500, Message: "refused"})
 			continue
 		}
 		if !c.reject[n] {
 			c.jwts[n] = tok
 		}
-		acks = append(acks, apply.ServerAck{Server: n, Code: 200})
+		acks = append(acks, apply.ServerAck{Server: n, ID: n, Code: 200})
 	}
 	return acks, nil
 }

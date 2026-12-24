@@ -439,8 +439,8 @@ func TestAPushWithAnUnknownReach(t *testing.T) {
 		t.Errorf("unmatched: complete set %v, incomplete set %v", whole.unmatched, short.unmatched)
 	}
 	set := apply.ServerSet{Names: []string{"a"}, Servers: []apply.ServerRef{{ID: "a", Name: "a"}}}
-	ok := []apply.ServerAck{{Server: "a", Code: 200}}
-	if !allOK(set, ok) || allOK(set, append(ok, apply.ServerAck{Server: "unlisted", Code: 200})) {
+	ok := []apply.ServerAck{{Server: "a", ID: "a", Code: 200}}
+	if !allOK(set, ok) || allOK(set, append(ok, apply.ServerAck{Server: "unlisted", ID: "unlisted", Code: 200})) {
 		t.Error("allOK must hold for the listed servers alone, and not with an unlisted one answering")
 	}
 }
@@ -500,8 +500,10 @@ func TestUnlistedServersAreToldApartByID(t *testing.T) {
 	if got := toProve(set.Servers, set.Servers, un); !slices.Contains(got, twin) {
 		t.Errorf("it is not proved: %+v", got)
 	}
-	// Without an ID the name decides.
-	if un := unlistedAcks(set, []apply.ServerAck{{Server: "a", Code: 200}}); len(un) != 0 {
+	// An answer without an ID can be any server's: it is not the listed server of its name, and is never proved.
+	noID := apply.ServerRef{Name: "a"}
+	un = unlistedAcks(set, []apply.ServerAck{{Server: "a", Code: 200}})
+	if !slices.Equal(un, []apply.ServerRef{noID}) || !slices.Contains(toProve(set.Servers, set.Servers, un), noID) {
 		t.Errorf("an answer without an ID: %+v", un)
 	}
 }

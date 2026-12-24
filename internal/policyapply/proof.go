@@ -25,17 +25,12 @@ func ProveWrite(ctx context.Context, cl Cluster, account, pushed string, servers
 
 // toProve is the servers a push is proved on: those it went to, those there are now, and each server that answered it
 // without being listed (unlisted). One that took the push and is gone since does not answer, so it is not proved, and
-// is not made up for by another in its place, one of the same name included. An answer without an ID is known by name
-// only: it counts as the server of that name.
+// is not made up for by another in its place, one of the same name included. An answer without an ID can be any
+// server's, so it is never proved.
 func toProve(to, now, unlisted []apply.ServerRef) []apply.ServerRef {
 	out := append(slices.Clone(to), now...)
 	for _, u := range unlisted {
-		if !slices.ContainsFunc(out, func(r apply.ServerRef) bool {
-			if u.ID != "" {
-				return r.ID == u.ID
-			}
-			return u.Name != "" && r.Name == u.Name
-		}) {
+		if u.ID == "" || !slices.ContainsFunc(out, func(r apply.ServerRef) bool { return r.ID == u.ID }) {
 			out = append(out, u)
 		}
 	}
@@ -43,17 +38,11 @@ func toProve(to, now, unlisted []apply.ServerRef) []apply.ServerRef {
 }
 
 // unlistedAcks is the servers that answered a push, whatever they answered, and are not in set, the one it went to.
-// They are told apart by ID, and by name where the answer or the set has no ID. An answer that names no server is one
-// of them.
+// They are told apart by ID. An answer without one, which no NATS server sends, is one of them.
 func unlistedAcks(set apply.ServerSet, acks []apply.ServerAck) []apply.ServerRef {
 	var out []apply.ServerRef
 	for _, a := range acks {
-		listed := slices.Contains(set.Names, a.Server)
-		if a.ID != "" {
-			listed = slices.ContainsFunc(set.Servers, func(r apply.ServerRef) bool {
-				return r.ID == a.ID || r.ID == "" && r.Name == a.Server
-			})
-		}
+		listed := a.ID != "" && slices.ContainsFunc(set.Servers, func(r apply.ServerRef) bool { return r.ID == a.ID })
 		if ref := (apply.ServerRef{ID: a.ID, Name: a.Server}); !listed && !slices.Contains(out, ref) {
 			out = append(out, ref)
 		}
