@@ -416,6 +416,12 @@ func (m *Migration) stepKeys(ctx context.Context) error {
 	if ps := listset.CheckSignedAccountWrite(m.Owner, final, len(eps), revs, limits); len(ps) > 0 {
 		return tooBig(ps)
 	}
+	// Read the policy again: there is no ledger lock, and the record this write is built on was read after the first
+	// check. Apply records its generation as pending before its first push, so a record that it narrowed cannot have
+	// been read without this check seeing the generation.
+	if _, no := m.policy(ctx); no != nil {
+		return no
+	}
 	// The signed record is kept before it is pushed, so a retry after a partial write pushes this same record.
 	// A resumed run keeps the file as it is: it already holds the base record, which held[0] may no longer be.
 	if !resumed {

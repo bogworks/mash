@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -70,7 +71,7 @@ func TestKeysRefusesUnderPolicy(t *testing.T) {
 				t.Fatalf("want a refusal, got %v", err)
 			}
 			msg := flat(r.msg)
-			if r.changed || r.next != "mashctl policy show" || !strings.Contains(msg, c.want) || !strings.Contains(msg, "nothing was changed") {
+			if r.changed || r.next != showPolicy || !strings.Contains(msg, c.want) || !strings.Contains(msg, "nothing was changed") {
 				t.Errorf("refusal (changed %v, next %q): %s", r.changed, r.next, msg)
 			}
 			if f.acct.writes != writes || f.acct.token != before {
@@ -138,14 +139,14 @@ func TestStatusUnderPolicyDoesNotPointToKeys(t *testing.T) {
 				t.Errorf("no policy: next = %q", got)
 			}
 			f.m.Policy = c.state
-			if got := next(t, f); got != "mashctl policy show" {
+			if got := next(t, f); got != showPolicy {
 				t.Errorf("next = %q", got)
 			}
 		})
 		t.Run(c.name+", no keys yet", func(t *testing.T) {
 			f := newFixture(t)
 			f.m.Policy = c.state
-			if got := next(t, f); got != "mashctl policy show" {
+			if got := next(t, f); got != showPolicy {
 				t.Errorf("next = %q", got)
 			}
 		})
@@ -191,8 +192,62 @@ func TestCredentialsUnderPolicyNamesReissue(t *testing.T) {
 	if err := f.credStep(); !errors.As(err, &r) {
 		t.Fatalf("want a refusal, got %v", err)
 	}
-	if r.next != "mashctl policy show" || strings.Contains(r.msg, "A reissue gives") {
+	if r.next != showPolicy || strings.Contains(r.msg, "A reissue gives") {
 		t.Errorf("next %q: %s", r.next, r.msg)
+	}
+}
+
+// A policy that goes pending while step 1 signs is seen by the second read: nothing is pushed or kept.
+func TestKeysReadsThePolicyAgainBeforeThePush(t *testing.T) {
+	f := newFixture(t)
+	signed, reads := false, 0
+	f.acct.beforeSign = func() { signed = true }
+	f.m.Policy = func(context.Context) (uint64, uint64, error) {
+		reads++
+		if reads == 1 {
+			return 0, 0, nil
+		}
+		if !signed {
+			t.Error("the second read came before the account record was read")
+		}
+		return 0, 1, nil
+	}
+	before := f.acct.token
+	err := f.keyStep()
+	var r *refusal
+	if !errors.As(err, &r) || !strings.Contains(flat(r.msg), "generation 1 of the policy of owner alice is pending") {
+		t.Fatalf("want a refusal, got %v", err)
+	}
+	if reads != 2 || f.acct.writes != 0 || f.acct.token != before {
+		t.Errorf("reads %d, account writes %d, changed %v", reads, f.acct.writes, f.acct.token != before)
+	}
+	if _, err := os.Stat(f.m.keysPath()); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a signed record was kept: %v", err)
+	}
+}
+
+// committing is a ledger with generation 1 pending that commits it right after the first read.
+type committing struct{ reads int }
+
+func (c *committing) Pending() (listset.Record, bool, error) {
+	c.reads++
+	if c.reads > 1 {
+		return listset.Record{}, false, nil
+	}
+	return listset.Record{Generation: 1}, true, nil
+}
+
+func (c *committing) InForce() (listset.Record, error) {
+	c.reads++
+	if c.reads > 1 {
+		return listset.Record{Generation: 1}, nil
+	}
+	return listset.Record{}, nil
+}
+
+func TestGenerationsReadsPendingFirst(t *testing.T) {
+	if gen, pend, err := generations(&committing{}); gen == 0 && pend == 0 || err != nil {
+		t.Errorf("a commit between the two reads: %d, %d, %v", gen, pend, err)
 	}
 }
 
@@ -227,17 +282,12 @@ func TestLivePolicyReadsTheLedger(t *testing.T) {
 	}
 
 	none("switch off, no bucket named")
-	t.Run("switch on, no bucket named", func(t *testing.T) {
-		on := features.Resolve(nil, "policy", nil)
-		if !on.Has("policy") {
-			t.Skip("this build does not know the policy feature")
-		}
-		cfg.Features = on
-		defer func() { cfg.Features = features.Set{} }()
-		if _, _, err := read(); err == nil || !strings.Contains(err.Error(), "MASH_POLICY_BUCKET") {
-			t.Errorf("err = %v", err)
-		}
-	})
+	// Asked for, the switch refuses in both builds: one without the policy tag keeps the name in Unknown.
+	cfg.Features = features.Resolve(nil, "policy", nil)
+	if _, _, err := read(); err == nil || !strings.Contains(err.Error(), "MASH_POLICY_BUCKET") {
+		t.Errorf("switch asked for, no bucket named: err = %v", err)
+	}
+	cfg.Features = features.Set{}
 	env[policyapply.PolicyBucketEnv] = "test_{owner}_policy"
 	none("no bucket")
 
