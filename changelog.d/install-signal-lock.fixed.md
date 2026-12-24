@@ -1,0 +1,1 @@
+Ctrl-C, a closing terminal or `kill` during `install.sh` no longer now and then leaves `.mash-install.lock` and staged files in the install folder. If an earlier install left the lock, the next one prints the `rmdir` command that removes it.
