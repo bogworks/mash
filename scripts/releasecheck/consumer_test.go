@@ -270,6 +270,18 @@ func TestCheck_consumerVerdict(t *testing.T) {
 			if got := exitCode(err); got != c.want {
 				t.Fatalf("exit %d, want %d: %v\n%s", got, c.want, err, h.out())
 			}
+			// The previous-release check's work folder: on linux the consumer is handed <work>/cand-bin/mash.
+			if runtime.GOOS == "linux" {
+				work := filepath.Dir(filepath.Dir(h.env("MASH_CONSUMER_BIN")))
+				_, serr := os.Stat(work)
+				kept := strings.Contains(h.out(), "work folder is kept: "+work+"\n")
+				if c.want == 0 && (!os.IsNotExist(serr) || kept) {
+					t.Fatalf("a passing check must remove its work folder %s (stat: %v):\n%s", work, serr, h.out())
+				}
+				if c.want != 0 && (serr != nil || !kept) {
+					t.Fatalf("a failed check must keep its work folder %s and print it (stat: %v):\n%s", work, serr, h.out())
+				}
+			}
 			if c.want == 0 {
 				if !strings.Contains(h.out(), "ok    "+consumerStepName) {
 					t.Fatalf("no ok line for the step:\n%s", h.out())

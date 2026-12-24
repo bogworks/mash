@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -15,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/bogworks/mash/internal/testenv"
 )
 
 // fakeRT records every command and answers from a table, so the Podman host is tested without podman.
@@ -88,13 +91,24 @@ func staticElf(t *testing.T) string {
 const testRunID = "20261117T010203Z-0a1b2c3d"
 
 // TestMain stands in for the download of the nats command: the pinned asset of this architecture is replaced by a
-// small zip made here, so no unit test touches the network.
+// small zip made here, so no unit test touches the network. It also removes the temp folders of the run: staticElf's,
+// which outlives the test that made it, and those of the runs the tests make.
 func TestMain(m *testing.M) {
+	removeTemp, err := testenv.TempRoot()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "temp root:", err)
+		os.Exit(1)
+	}
 	zb := fakeNatsZip()
 	sum := sha256.Sum256(zb)
 	natsCLIAssets[runtime.GOARCH] = natsCLIAsset{URL: "https://example.invalid/nats.zip", SHA256: hex.EncodeToString(sum[:])}
 	httpFetchDefault = func(url string) ([]byte, error) { return zb, nil }
-	os.Exit(m.Run())
+	code := m.Run()
+	if err := removeTemp(); err != nil {
+		fmt.Fprintln(os.Stderr, "temp root:", err)
+		code = 1
+	}
+	os.Exit(code)
 }
 
 func fakeNatsZip() []byte {
