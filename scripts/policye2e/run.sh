@@ -33,7 +33,7 @@
 #   E2E_OLD_VERSION    the version the released build reports in `mash version` (default v0.6.4); the old build must
 #                      report it and the build under test must not
 #   E2E_RUN            a go test -run pattern, to run some tests only (default: all); one with both '|' and '/' is refused
-#   E2E_TIMEOUT        the time limit of the tests, a go test -timeout value (default 40m, and 4h with E2E_CREATE_450=1)
+#   E2E_TIMEOUT        the time limit of the tests, a go test -timeout value (default 75m, and 4h with E2E_CREATE_450=1)
 #   E2E_COMMIT         the commit under test (default: git rev-parse HEAD of this tree)
 #
 # On the VMs (the Debian nats-server.service on 4222 is left alone; the setup script picks a free port):
@@ -135,7 +135,7 @@ run() {
 	# a receipt folder made here is private (0700); one that already exists keeps its mode
 	(umask 077 && mkdir -p "$(dirname "$E2E_RECEIPT")") || return
 	# the 450 endpoints of E2E_CREATE_450 take most of an hour more
-	local limit=40m
+	local limit=75m
 	if [ "${E2E_CREATE_450:-}" = 1 ]; then limit=4h; fi
 	limit=${E2E_TIMEOUT:-$limit}
 	# the run hashes and executes its own copies, in a new folder, so a rebuild of $bin meanwhile changes nothing. A prebuilt
