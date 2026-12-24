@@ -147,7 +147,13 @@ func TestWorkflows_everyJobHasATimeout(t *testing.T) {
 			if j.Uses != "" {
 				continue // a reusable-workflow caller job cannot set timeout-minutes; the called workflow does
 			}
-			if j.TimeoutMinutes <= 0 || j.TimeoutMinutes > 60 {
+			// The full Linux suite under -race takes over 30 minutes on a slow runner: ci.yml's test (linux) and its
+			// nightly twin (ADR 0123: same timeout) may take 75; every other job keeps 60.
+			limit := 60
+			if (name == "ci.yml" && jn == "test") || (name == "nightly.yml" && jn == "test-eph") {
+				limit = 75
+			}
+			if j.TimeoutMinutes <= 0 || j.TimeoutMinutes > limit {
 				t.Errorf("%s: job %s has timeout-minutes %d", name, jn, j.TimeoutMinutes)
 			}
 		}
@@ -495,6 +501,16 @@ func TestCI_osLegsAreIndependentJobs(t *testing.T) {
 	}
 }
 
+// noKeygen ends a test that could not make a key: a developer's machine without ssh-keygen skips it, and CI (CI is
+// set) fails, so the test cannot silently stop running there.
+func noKeygen(t *testing.T, err error, out []byte) {
+	t.Helper()
+	if os.Getenv("CI") == "" {
+		t.Skipf("no ssh-keygen: %v\n%s", err, out)
+	}
+	t.Fatalf("no ssh-keygen, and CI must have it: %v\n%s", err, out)
+}
+
 // guardRepo makes a repository whose origin/main holds X, signing with a throwaway SSH key.
 func guardRepo(t *testing.T) (dir, x string) {
 	t.Helper()
@@ -517,7 +533,7 @@ func guardRepo(t *testing.T) (dir, x string) {
 	g("fetch", "-q", "origin")
 	key := filepath.Join(root, "k")
 	if out, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key).CombinedOutput(); err != nil {
-		t.Skipf("no ssh-keygen: %v\n%s", err, out)
+		noKeygen(t, err, out)
 	}
 	pub, _ := os.ReadFile(key + ".pub")
 	if err := os.WriteFile(filepath.Join(root, "signers"), []byte("t@t "+string(pub)), 0o644); err != nil {
