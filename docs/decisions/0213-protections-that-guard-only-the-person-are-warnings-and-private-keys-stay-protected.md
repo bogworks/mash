@@ -88,6 +88,7 @@ a creds folder others can write.
 ## More Information
 
 * Decision 330 (Randy Bias, 1 December 2026). Rows covered by this ADR: R2, R5, R6, R7, R21 and W9; R21 and W9 are
-  implemented by later pull requests.
+  implemented by later pull requests. R21 (back up the old file, then write the new one; private keys never) is
+  implemented by the pull request that adds `changelog.d/protect-backup.changed.md`.
 * Narrows [ADR 0052](0052-mashctl-mints-nats-users-and-holds-the-account-signing-key.md) (folder checks only).
 * Standing order 19: the same-user risk is accepted, including following a link on seed and lock files.

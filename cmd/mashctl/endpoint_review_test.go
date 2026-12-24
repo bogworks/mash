@@ -380,21 +380,26 @@ func TestEndpointReissueConcurrentPublicKey(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+	// The name's lock serialises the runs: each that succeeds rotates the key once and saves the join file the other
+	// one wrote as a backup; the last writer's key is the directory's and the join file's.
 	ok := 0
 	for i, c := range codes {
 		switch c {
 		case 0:
 			ok++
 		case 1:
-			if !strings.Contains(errs[i], "already exists") && !strings.Contains(errs[i], "was revoked") {
-				t.Errorf("run %d: exit 1 without a refusal for the taken path: %s", i, errs[i])
+			if !strings.Contains(errs[i], "was revoked") {
+				t.Errorf("run %d: exit 1 without a refusal: %s", i, errs[i])
 			}
 		default:
 			t.Errorf("run %d: exit %d: %s", i, c, errs[i])
 		}
 	}
-	if ok != 1 || rotations != 1 {
-		t.Fatalf("%d runs succeeded, the server key rotated %d times; want 1 and 1 (%v)", ok, rotations, errs)
+	if ok < 1 || rotations != ok {
+		t.Fatalf("%d runs succeeded, the server key rotated %d times; want the same number (%v)", ok, rotations, errs)
+	}
+	if baks := bakFiles(t, jwtOut); len(baks) != ok-1 {
+		t.Errorf("%d backups of the join file, want %d: %v", len(baks), ok-1, baks)
 	}
 	j, _ := readJoin(t, jwtOut)
 	uc, err := jwt.DecodeUserClaims(j.UserJWT)

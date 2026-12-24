@@ -23,7 +23,6 @@ import (
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/ctl"
 	"github.com/bogworks/mash/internal/ctlkeys"
-	"github.com/bogworks/mash/internal/echo"
 	"github.com/bogworks/mash/internal/enroll"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/store"
@@ -128,14 +127,6 @@ func epReissue(in *epInput, g cliframe.Global, env func(string) string, lookup c
 	cfg, outPath, pub := t.cfg, t.outPath, t.pub
 	servers := serverCount(cfg)
 	refuse := func(r *epRefusal) (epTarget, epResult, error) { return t, epResult{}, r.err(addr) }
-	if t.join {
-		// A join file is never written over a file. The one exception is the staged key of a killed run (below).
-		if _, perr := os.Lstat(outPath + ".pending"); !t.makeKey || perr != nil {
-			if ref := epPathFree(outPath); ref != nil {
-				return refuse(ref)
-			}
-		}
-	}
 	keys, acct, err := epAccountOf(cfg, env)
 	if err != nil {
 		return refuse(&epRefusal{"no_account_key", err.Error()})
@@ -532,11 +523,12 @@ func (r *epRun) look(addr sap.Address, makeKey bool, pub, outPath string, resume
 			// have written it already.
 			if _, serr := os.Lstat(outPath); serr == nil {
 				have, iat, herr := epOutUser(outPath, addr, true)
-				if herr != nil || !staged || have != stagedPub {
-					return k, &epFail{refused: true, code: "file_exists", detail: fmt.Sprintf("%s already exists", echo.Path(outPath))}
+				// Only the staged key of a killed run is already the output; any other file is backed up and
+				// replaced when the join file is written.
+				if herr == nil && staged && have == stagedPub {
+					k.written = enroll.IssuedLater(iat, k.cutoff)
+					k.replace = !k.written
 				}
-				k.written = enroll.IssuedLater(iat, k.cutoff)
-				k.replace = !k.written
 			}
 		} else if f := epCheckCreds(outPath, addr, old, dirAcct, staged); f != nil {
 			return k, f
@@ -553,11 +545,6 @@ func (r *epRun) look(addr sap.Address, makeKey bool, pub, outPath string, resume
 			*r.restored = !found || rec.Purpose != store.PurposeRotation
 		}
 	} else {
-		// A run that held the lock before this one may have written the file: check again under the lock, before the
-		// server key is rotated, so a refusal here changes nothing.
-		if _, serr := os.Lstat(outPath); serr == nil {
-			return k, &epFail{refused: true, code: "file_exists", detail: fmt.Sprintf("%s already exists", echo.Path(outPath))}
-		}
 		if resume {
 			ok, restore := epMarkerMatches(outPath, pub, addr)
 			if old != pub || !ok {
@@ -945,13 +932,19 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		return "", 0, nil, &epFail{code: "server", detail: admin.RewordUnavailable(err.Error()) + "; the endpoint may be partly reissued", again: true}
 	}
 	var werr error
+	if !written && (r.join || !makeKey) {
+		// A file at the output path that is not this endpoint's own creds in the config folder (those are replaced in
+		// place, after epCheckCreds) is backed up first, right before it is replaced.
+		werr = epBackupExisting(outPath, r.stderr)
+	}
 	switch {
+	case werr != nil:
 	case makeKey && written:
 		// The join file already holds this key: nothing to write.
 	case makeKey && r.join:
 		werr = epPublishStagedJoin(r.base, addr, res.JWT, seed, outPath, pending, replace, false)
 	case makeKey:
-		werr = epPublishStaged(res.JWT, seed, outPath, pending, true, false)
+		werr = epPublishStaged(res.JWT, seed, outPath, pending, false)
 	default:
 		if epAfterEnroll != nil {
 			epAfterEnroll()
@@ -960,9 +953,6 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		if werr == nil {
 			os.Remove(marker)
 		}
-	}
-	if errors.Is(werr, fs.ErrExist) {
-		return "", 0, nil, &epFail{refused: true, code: "file_exists", detail: fmt.Sprintf("%s appeared while the command ran; endpoint %s was reissued but %s was not written", outPath, addr, outPath), again: true}
 	}
 	if werr != nil {
 		joinHint := ""
@@ -1124,9 +1114,9 @@ func epStageKey(path string) (pub string, seed []byte, made bool, err error) {
 	return "", nil, false, fmt.Errorf("%s keeps appearing; remove it and run again", path)
 }
 
-// epPublishStaged writes the creds file for jwtText and seed and then, with removePending, removes the pending file.
-// With replace the file at path is replaced, else it is never overwritten.
-func epPublishStaged(jwtText string, seed []byte, path, pending string, replace, removePending bool) error {
+// epPublishStaged writes the creds file for jwtText and seed, replacing the file at path, and then, with removePending,
+// removes the pending file.
+func epPublishStaged(jwtText string, seed []byte, path, pending string, removePending bool) error {
 	if epAfterEnroll != nil {
 		epAfterEnroll()
 	}
@@ -1135,12 +1125,7 @@ func epPublishStaged(jwtText string, seed []byte, path, pending string, replace,
 		return errors.New("the creds could not be formatted")
 	}
 	defer clear(creds)
-	if replace {
-		err = epReplaceCreds(path, creds)
-	} else {
-		err = epWriteCredsNew(path, creds)
-	}
-	if err != nil {
+	if err = epReplaceCreds(path, creds); err != nil {
 		return err
 	}
 	// The new creds must be durable before the staged seed goes: a crash after the removal must not leave the old file

@@ -140,39 +140,6 @@
    "verbatim": true
   },
   {
-   "id": "wide-file-exists",
-   "where": "mashctl endpoint create / reissue",
-   "case": "The file to write exists, its path is long",
-   "text": "error: the file already exists\n  <path>",
-   "stream": "stderr",
-   "exit": 1,
-   "issue": "#2425",
-   "note": "Standing order 18: nothing a person reads passes 80 columns. The headline keeps a short form without the path or the name, and the full path or name goes on its own line below it, indented two spaces, whole and never cut. A path or name that fits on the one line keeps the one-line form (as in the specification's cases for a short path). <address> is a 64-character address, <dir> a long folder. The JSON is unchanged. The same for --out and for the creds file.",
-   "verbatim": true
-  },
-  {
-   "id": "wide-file-appeared",
-   "where": "mashctl endpoint create",
-   "case": "A file appeared while the command ran, its path is long",
-   "text": "error: a file appeared while the command ran\n  <path>\n  endpoint acme.demo.bob is recorded but the file was not written\nhint: mashctl endpoint create acme.demo.bob",
-   "stream": "stderr",
-   "exit": 1,
-   "issue": "#2425",
-   "note": "Standing order 18: nothing a person reads passes 80 columns. The headline keeps a short form without the path or the name, and the full path or name goes on its own line below it, indented two spaces, whole and never cut. A path or name that fits on the one line keeps the one-line form (as in the specification's cases for a short path). <address> is a 64-character address, <dir> a long folder. The JSON is unchanged.",
-   "verbatim": true
-  },
-  {
-   "id": "wide-file-appeared-reissue",
-   "where": "mashctl endpoint reissue",
-   "case": "A file appeared while the command ran, its path is long",
-   "text": "error: a file appeared while the command ran\n  <path>\n  endpoint acme.demo.bob was reissued but the file was not written\nhint: mashctl endpoint reissue acme.demo.bob --out <path> --public-key <pub>",
-   "stream": "stderr",
-   "exit": 1,
-   "issue": "#2425",
-   "note": "Standing order 18: nothing a person reads passes 80 columns. The headline keeps a short form without the path or the name, and the full path or name goes on its own line below it, indented two spaces, whole and never cut. A path or name that fits on the one line keeps the one-line form (as in the specification's cases for a short path). <address> is a 64-character address, <dir> a long folder. The JSON is unchanged.",
-   "verbatim": true
-  },
-  {
    "id": "wide-public-key-invalid",
    "where": "mashctl endpoint create",
    "case": "--public-key holds no public key, its path is long",

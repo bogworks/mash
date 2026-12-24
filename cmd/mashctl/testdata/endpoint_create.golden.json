@@ -23,9 +23,13 @@
   "error": "not an endpoint address (the value is not shown): write owner.group.name, for example acme.demo.bob",
   "hint": "mashctl endpoint create --help"
 }
-# path_taken exit 1
+# path_taken exit 0
 {
-  "error": "OUT/design.join already exists"
+  "address": "o.g.two",
+  "installed_here": false,
+  "creds": null,
+  "join_file": "OUT/design.join",
+  "dry_run": false
 }
 # installed_here exit 0
 {
