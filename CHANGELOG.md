@@ -4,6 +4,20 @@ All notable user-facing changes to mash are recorded here. The format follows [K
 
 ## [Unreleased]
 
+## [0.0.1] - 2026-12-23
+
+### Summary
+
+This is a trial of how a release is cut from a branch. It is not a release: nobody should install it, no tag is made, and no binaries are built for download. It takes version 0.6.5 and adds one small fix that is already on main. The branch is deleted when the trial is over.
+
+### Upgrading
+
+Nothing to do.
+
+### Fixed
+
+- A trial of the release branch, not a release: `mash` closes even though a log line is stuck on a blocked terminal (#2468).
+
 ## [0.6.5] - 2026-12-22
 
 ### Summary

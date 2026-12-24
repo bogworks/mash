@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -17,7 +18,45 @@ import (
 )
 
 // dirTraffic counts the requests on the directory stream, seen by a core subscription of the test's admin connection.
-type dirTraffic struct{ state, filtered, gets atomic.Int64 }
+type dirTraffic struct {
+	state, filtered, gets atomic.Int64
+
+	mu       sync.Mutex
+	bySource map[string]*sourceTraffic // by the reply inbox of the asking connection
+}
+
+// sourceTraffic is what one connection asked: its direct gets, and its state requests since the last of them.
+type sourceTraffic struct{ gets, idle int }
+
+// settled is how many connections have made at least gets direct gets and then three state requests without one: the
+// one that ends a full load, and two polls.
+func (d *dirTraffic) settled(gets int) (n int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, s := range d.bySource {
+		if s.gets >= gets && s.idle >= 3 {
+			n++
+		}
+	}
+	return n
+}
+
+func (d *dirTraffic) note(reply string, get bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	src := reply[:max(strings.LastIndex(reply, "."), 0)]
+	s := d.bySource[src]
+	if s == nil {
+		s = &sourceTraffic{}
+		d.bySource[src] = s
+	}
+	if get {
+		s.gets++
+		s.idle = 0
+		return
+	}
+	s.idle++
+}
 
 func (d *dirTraffic) snap() [3]int64 {
 	return [3]int64{d.state.Load(), d.filtered.Load(), d.gets.Load()}
@@ -26,17 +65,22 @@ func (d *dirTraffic) snap() [3]int64 {
 func (f *fixture) watchDirTraffic(t *testing.T) *dirTraffic {
 	t.Helper()
 	nc := f.e.Conn(t, f.e.AdminCreds)
-	d := &dirTraffic{}
-	if _, err := nc.Subscribe("$JS.API.STREAM.INFO.KV_"+store.DirectoryBucket, func(m *nats.Msg) {
-		if strings.Contains(string(m.Data), "subjects_filter") {
+	d := &dirTraffic{bySource: map[string]*sourceTraffic{}}
+	info, get := "$JS.API.STREAM.INFO.KV_"+store.DirectoryBucket, "$JS.API.DIRECT.GET.KV_"+store.DirectoryBucket+"."
+	// one subscription, so that one connection's requests are counted in the order it made them
+	if _, err := nc.Subscribe("$JS.API.>", func(m *nats.Msg) {
+		switch {
+		case strings.HasPrefix(m.Subject, get):
+			d.gets.Add(1)
+			d.note(m.Reply, true)
+		case m.Subject != info:
+		case strings.Contains(string(m.Data), "subjects_filter"):
 			d.filtered.Add(1)
-		} else {
+		default:
 			d.state.Add(1)
+			d.note(m.Reply, false)
 		}
 	}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := nc.Subscribe("$JS.API.DIRECT.GET.KV_"+store.DirectoryBucket+".>", func(*nats.Msg) { d.gets.Add(1) }); err != nil {
 		t.Fatal(err)
 	}
 	if err := nc.Flush(); err != nil {
