@@ -52,7 +52,7 @@ func policyDeleteStop(cfg config.Config, env func(string) string) error {
 //
 // out is what the write did (nil when it never succeeded); runErr is deprovision's error (nil when it did not run or
 // succeeded); err is a failure that stopped before deprovision ran, already worded for the person.
-func policyDeleteRun(ctx context.Context, eng deleteEngine, addr sap.Address, gen int, again string,
+func policyDeleteRun(ctx context.Context, eng deleteEngine, addr sap.Address, gen int, keyFile, again string,
 	deprovision func(retirePush) error) (out *policyDeleted, runErr, err error) {
 	name := addr.String()
 	ran := false
@@ -77,12 +77,12 @@ func policyDeleteRun(ctx context.Context, eng deleteEngine, addr sap.Address, ge
 	if derr == nil { // the engine did not call the removal: nothing was removed
 		return nil, nil, cliframe.Failf("%s: the account write did not finish; nothing was changed", name)
 	}
-	return nil, nil, policyDeleteError(addr, derr, again)
+	return nil, nil, policyDeleteError(addr, derr, keyFile, again)
 }
 
 // policyDeleteError words a failed account write of a delete as 3b does: a stop that changed nothing prints as "not
 // applied:", a write that reached only some servers as an error that names them and says the credential still works.
-func policyDeleteError(addr sap.Address, err error, again string) error {
+func policyDeleteError(addr sap.Address, err error, keyFile, again string) error {
 	name := addr.String()
 	var (
 		pe *policyapply.PartialWriteError
@@ -100,6 +100,9 @@ func policyDeleteError(addr sap.Address, err error, again string) error {
 			lines = append(lines, "  "+config.Clean(d))
 		}
 		return &epBare{lines: lines, hint: "undo that change with the tool that made it, check with\n  mashctl policy show, then run again:\n  " + again + " --yes"}
+	case errors.As(err, &pe) && pe.KeptPrevious:
+		lines := []string{"error: " + rejectedHead, "  " + name + ": not deleted; nothing was changed"}
+		return rejectedStopped(lines, pe, keyFile, again+" --yes")
 	case errors.As(err, &pe):
 		row := func(n string) string { // the server URL when known, else its name
 			if u := pe.URLs[n]; u != "" {

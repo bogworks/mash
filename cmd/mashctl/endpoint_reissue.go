@@ -106,7 +106,7 @@ func runEndpointReissue(args []string, g cliframe.Global, env func(string) strin
 	if err != nil {
 		return cliframe.ReportFold(stdout, stderr, err, jsonRequested(args))
 	}
-	t, res, err := epReissue(&in, env, lookup, stderr)
+	t, res, err := epReissue(&in, g, env, lookup, stderr)
 	if err != nil {
 		var bare *epBare
 		if errors.As(err, &bare) {
@@ -119,9 +119,9 @@ func runEndpointReissue(args []string, g cliframe.Global, env func(string) strin
 }
 
 // epReissue gives the endpoint new credentials, or with --dry-run checks that it could.
-func epReissue(in *epInput, env func(string) string, lookup config.Lookup, stderr io.Writer) (epTarget, epResult, error) {
+func epReissue(in *epInput, g cliframe.Global, env func(string) string, lookup config.Lookup, stderr io.Writer) (epTarget, epResult, error) {
 	addr, dry := in.addr, in.flags["--dry-run"]
-	t, err := epLoadTarget("reissue", in, env, lookup)
+	t, err := epLoadTarget("reissue", in, g, env, lookup)
 	if err != nil {
 		return t, epResult{}, err
 	}
@@ -893,7 +893,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 			if policyReissueNothingPushed(writeErr) {
 				undoStaged()
 			}
-			return "", 0, nil, &epFail{bare: policyReissueError(addr, writeErr, r.again)}
+			return "", 0, nil, &epFail{bare: policyReissueError(addr, writeErr, operatorKeyFile(r.cfg, r.env), r.again)}
 		}
 		if ref, ok := epRefusalOf(err); ok {
 			if ref.Code == enroll.CodeClockBehind {
