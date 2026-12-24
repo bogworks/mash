@@ -104,7 +104,7 @@ func TestEndpointClockBehindTheRevocation(t *testing.T) {
 					asJSON := slices.Contains(extra, "--json")
 					if !slices.Contains(extra, "--dry-run") {
 						real[asJSON] = so + se
-					} else if so+se != real[asJSON] {
+					} else if !sameButDryRun(so+se, real[asJSON]) {
 						t.Errorf("%v: %q, want the answer of the real run %q", extra, so+se, real[asJSON])
 					}
 					t.Logf("%v exit %d\nstdout: %s\nstderr: %s", extra, code, so, se)

@@ -177,7 +177,7 @@ func TestEndpointReissueDryRunRefusesAsTheRealRunDoes(t *testing.T) {
 			tc.setup(t, w, old)
 			dry := w.run("endpoint", "reissue", againAlice, "--dry-run")
 			real := w.run("endpoint", "reissue", againAlice)
-			if real.code != 1 || dry.code != 1 || dry.out != "" || dry.errs != real.errs || !strings.Contains(flat(dry.errs), tc.want) {
+			if real.code != 1 || dry.code != 1 || dry.out != "" || !sameButDryRun(dry.errs, real.errs) || !strings.Contains(flat(dry.errs), tc.want) {
 				t.Errorf("real: %d %q\ndry: %d %q %q", real.code, real.errs, dry.code, dry.out, dry.errs)
 			}
 			if len(*calls) != 0 {
@@ -246,7 +246,16 @@ func TestEndpointCreateDryRunAsksInTheOrderOfTheRealRun(t *testing.T) {
 	}
 	_, real, code := create("order-second")
 	so, dry, dryCode := create("order-second", "--dry-run")
-	if code != 1 || dryCode != 1 || so != "" || dry != real || !strings.Contains(flat(real), "this machine's clock is behind") {
+	if code != 1 || dryCode != 1 || so != "" || !sameButDryRun(dry, real) || !strings.Contains(flat(real), "this machine's clock is behind") {
 		t.Errorf("real: %d %q\ndry: %d %q %q", code, real, dryCode, so, dry)
 	}
+}
+
+// sameButDryRun says whether a dry run answered as the real run did. A command to run again keeps --dry-run, so where
+// the real answer names an endpoint command the dry one has that flag in it, and differs in nothing else.
+func sameButDryRun(dry, real string) bool {
+	if !strings.Contains(real, "mashctl endpoint ") {
+		return dry == real
+	}
+	return strings.Count(dry, " --dry-run") == 1 && strings.Replace(dry, " --dry-run", "", 1) == real
 }
