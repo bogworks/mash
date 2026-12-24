@@ -31,6 +31,9 @@ type baseJWT struct {
 	// others is every stored copy for this account that is validly signed by a key that is not an accepted issuer.
 	// Only its revocations are read (CarryRevocations).
 	others []*jwt.AccountClaims
+	// applied is the record that every server which has loaded the account applies, "" when none has or they differ. It
+	// is not the base when a stored copy is newer, as after a push no server applied.
+	applied string
 }
 
 // revoking is every record whose revocations a write from the base keeps.
@@ -110,6 +113,20 @@ func isoTime(unix int64) string { return time.Unix(unix, 0).UTC().Format("2006-0
 // names the step in a transport error. A stored-copy reply that was dropped (refused, malformed or oversized, or cut by a
 // transport error) refuses the write, even when other replies came; a server that does not answer is only a shortfall.
 func lookupBase(ctx context.Context, r Resolver, acct string, trust Trust, expect int, listed []ServerRef, what string) (baseJWT, error) {
+	// The stored copies are read while the applied records are: each read waits out its whole window. On a return before
+	// the stored copies are used, the context is cancelled but their read does not stop at once: NextMsg waits out its
+	// window in the background (up to 5 s), and the result is dropped.
+	storedCtx, stopStored := context.WithCancel(ctx)
+	defer stopStored()
+	type storedRead struct {
+		toks []string
+		err  error
+	}
+	storedCh := make(chan storedRead, 1)
+	go func() {
+		toks, err := lookupFull(storedCtx, r, acct)
+		storedCh <- storedRead{toks, err}
+	}()
 	applied, err := r.AppliedAll(ctx, acct)
 	if err != nil {
 		return baseJWT{}, fmt.Errorf("%s: asking the servers for the account record they apply: %w", what, err)
@@ -184,7 +201,8 @@ func lookupBase(ctx context.Context, r Resolver, acct string, trust Trust, expec
 	for _, t := range loaded {
 		loadedSet[t] = true
 	}
-	toks, err := lookupFull(ctx, r, acct)
+	stored := <-storedCh
+	toks, err := stored.toks, stored.err
 	if err != nil {
 		return baseJWT{}, fmt.Errorf("%s: %w", what, err)
 	}
@@ -258,13 +276,16 @@ func lookupBase(ctx context.Context, r Resolver, acct string, trust Trust, expec
 	if ab.token != "" && b.token == ab.token {
 		b = ab
 	} else {
-		if key := missingRevocation(b.claims, allRecords); key != "" {
+		if key := MissingRevocation(b.claims, allRecords); key != "" {
 			return baseJWT{}, fmt.Errorf("%s: the stored account record (iat %s) does not keep the revocation of key %s that a server applies; refusing to write from it", what, isoTime(b.claims.IssuedAt), config.Clean(key))
 		}
 		b.warn = fmt.Sprintf("the base is a stored copy newer than any record a server applies (iat %s)", isoTime(b.claims.IssuedAt))
 	}
 	b.short = firstNonEmpty(appliedShort, storedShort)
 	b.records, b.others = records, others
+	if len(loadedSet) == 1 {
+		b.applied = loaded[0]
+	}
 	return b, nil
 }
 
@@ -277,9 +298,9 @@ func lookupFull(ctx context.Context, r Resolver, acct string) ([]string, error) 
 	return toks, err
 }
 
-// missingRevocation returns the first public key (in sorted order) that a record of records revokes and base does not
+// MissingRevocation returns the first public key (in sorted order) that a record of records revokes and base does not
 // revoke at the same or a later time, or "" when base keeps every revocation (ADR 0114, ADR 0229).
-func missingRevocation(base *jwt.AccountClaims, records []*jwt.AccountClaims) string {
+func MissingRevocation(base *jwt.AccountClaims, records []*jwt.AccountClaims) string {
 	var missing []string
 	for _, c := range records {
 		for k, at := range c.Revocations {
@@ -409,13 +430,14 @@ func readBack(ctx context.Context, r Resolver, acct string, trust Trust, servers
 		if i > 0 {
 			select {
 			case <-ctx.Done():
-				return proof, "the check was interrupted: " + ctx.Err().Error()
+				return WriteProof{}, "the check was interrupted: " + ctx.Err().Error()
 			case <-time.After(wait):
 			}
 		}
 		p, err := Prove(ctx, r, acct, want, servers, trust)
 		if err != nil {
-			last = "could not be read back: " + err.Error()
+			// A failed read says nothing of what the servers apply now: the proof of an earlier try is dropped.
+			last, proof = "could not be read back: "+err.Error(), WriteProof{}
 			continue
 		}
 		proof = p

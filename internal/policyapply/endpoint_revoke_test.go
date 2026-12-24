@@ -12,6 +12,7 @@ import (
 
 // fakeUserRevoker is a UserRevoker (and ChangeNamer) that signs nothing: it returns the record it was given.
 type fakeUserRevoker struct {
+	lost           *lostKeys
 	tok, from, now string
 	done           bool
 	err, nowErr    error
@@ -23,9 +24,15 @@ type fakeUserRevoker struct {
 
 func (f *fakeUserRevoker) SignedFrom() string                         { return f.from }
 func (f *fakeUserRevoker) AppliedNow(context.Context) (string, error) { return f.now, f.nowErr }
-func (f *fakeUserRevoker) Changes(context.Context) ([]string, error)  { return f.changes, nil }
-func (f *fakeUserRevoker) RevokeUser(_ context.Context, sender, user string, at time.Time) (string, bool, error) {
-	f.gotSender, f.gotUser, f.gotAt = sender, user, at
+func (f *fakeUserRevoker) ReadBeforePush(context.Context, string) (string, string, error) {
+	return f.now, f.lost.next(), f.nowErr
+}
+func (f *fakeUserRevoker) LostRevocation(context.Context, string) (string, error) {
+	return f.lost.next(), nil
+}
+func (f *fakeUserRevoker) Changes(context.Context) ([]string, error) { return f.changes, nil }
+func (f *fakeUserRevoker) RevokeUsers(_ context.Context, sender string, users []string, at time.Time, _ bool, _ OwedRevocations) (string, bool, error) {
+	f.gotSender, f.gotUser, f.gotAt = sender, strings.Join(users, ","), at
 	return f.tok, f.done, f.err
 }
 
@@ -35,7 +42,7 @@ type revokeWorld struct {
 	old, new string
 	cluster  *fakeCluster
 	rv       *fakeUserRevoker
-	in       RevokeUserInput
+	in       RevokeUsersInput
 }
 
 func newRevokeWorld(t *testing.T) *revokeWorld {
@@ -44,8 +51,8 @@ func newRevokeWorld(t *testing.T) *revokeWorld {
 	w := &revokeWorld{old: accountTok(t, k, "old"), new: accountTok(t, k, "new")}
 	w.cluster = newCluster(w.old, "s1", "s2")
 	w.rv = &fakeUserRevoker{tok: w.new, from: "AAAAAAAA1111", now: "AAAAAAAA1111"}
-	w.in = RevokeUserInput{
-		Cluster: w.cluster, Issuer: w.rv, Sender: "foo.c.core", User: "alice", At: fixedNow(),
+	w.in = RevokeUsersInput{
+		Cluster: w.cluster, Issuer: w.rv, Sender: "foo.c.core", Users: []string{"alice"}, At: fixedNow(),
 		Owner: "foo", Account: k.acctPub, Trust: k.trust(t), Servers: 2,
 	}
 	return w
@@ -53,7 +60,7 @@ func newRevokeWorld(t *testing.T) *revokeWorld {
 
 func TestRevokeEndpointUserWritesOnceAndProvesEveryServer(t *testing.T) {
 	w := newRevokeWorld(t)
-	got, err := RevokeEndpointUser(context.Background(), w.in)
+	got, err := RevokeEndpointUsers(context.Background(), w.in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +78,7 @@ func TestRevokeEndpointUserWritesOnceAndProvesEveryServer(t *testing.T) {
 func TestRevokeEndpointUserIssuerError(t *testing.T) {
 	w := newRevokeWorld(t)
 	w.rv.err = errors.New("no such user")
-	_, err := RevokeEndpointUser(context.Background(), w.in)
+	_, err := RevokeEndpointUsers(context.Background(), w.in)
 	if err == nil || !strings.Contains(err.Error(), "no such user") || len(w.cluster.pushes) != 0 {
 		t.Fatalf("err = %v pushes = %d", err, len(w.cluster.pushes))
 	}
@@ -82,7 +89,7 @@ func TestRevokeEndpointUserRefusesACoTenantWrite(t *testing.T) {
 	w := newRevokeWorld(t)
 	w.rv.now = "BBBBBBBB2222"
 	w.rv.changes = []string{"signing keys"}
-	_, err := RevokeEndpointUser(context.Background(), w.in)
+	_, err := RevokeEndpointUsers(context.Background(), w.in)
 	if err == nil {
 		t.Fatal("no error")
 	}
@@ -99,7 +106,7 @@ func TestRevokeEndpointUserRefusesACoTenantWrite(t *testing.T) {
 func TestRevokeEndpointUserPartialWrite(t *testing.T) {
 	w := newRevokeWorld(t)
 	w.cluster.failPush["s2"] = true
-	got, err := RevokeEndpointUser(context.Background(), w.in)
+	got, err := RevokeEndpointUsers(context.Background(), w.in)
 	var pe *PartialWriteError
 	if !errors.As(err, &pe) {
 		t.Fatalf("err = %v", err)
@@ -120,7 +127,7 @@ func TestRevokeEndpointUserRerunProvesEveryServer(t *testing.T) {
 	w.cluster.jwts["s2"] = ""
 	w.cluster.stored = map[string]string{"s1": w.new, "s2": w.new}
 	w.rv.done = true
-	got, err := RevokeEndpointUser(context.Background(), w.in)
+	got, err := RevokeEndpointUsers(context.Background(), w.in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +139,7 @@ func TestRevokeEndpointUserRerunProvesEveryServer(t *testing.T) {
 func TestRevokeEndpointUserSizeRefusalPushesNothing(t *testing.T) {
 	w := newRevokeWorld(t)
 	w.in.Limits = []listset.ServerLimits{{Server: "s1", MaxAccountJWT: 10}}
-	_, err := RevokeEndpointUser(context.Background(), w.in)
+	_, err := RevokeEndpointUsers(context.Background(), w.in)
 	var se *EndpointSizeError
 	if !errors.As(err, &se) || se.Owner != "foo" || se.Subject != "foo.c.core" || len(se.Problems) == 0 {
 		t.Fatalf("err = %v", err)

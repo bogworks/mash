@@ -92,9 +92,10 @@ func prefixed(what string, err error) error {
 
 // releaseBodyReads refuses a release whose body is not the prose the standard asks for: the opening test, a link to
 // compare/v<previous>...v<version>, no line ending in a parenthesized commit hash and no placeholder. It judges only a
-// version strictly above the cutover recorded at x (see above). A failure to read the body or the release list is the
+// version strictly above the cutover recorded at x (see above). Only a draft's body must also be the text at x: a
+// published page may be corrected (docs/release.md, ADR 0290). A failure to read the body or the release list is the
 // gate's, not the candidate's.
-func releaseBodyReads(o Options, x, tag string) error {
+func releaseBodyReads(o Options, x, tag string, draft bool) error {
 	cutover, ok, err := cutoverAt(o, x)
 	if err != nil {
 		return err
@@ -148,6 +149,9 @@ func releaseBodyReads(o Options, x, tag string) error {
 		}
 		sameErr = bodyIsSection(body, section)
 	}
+	if !draft {
+		sameErr = nil // a published page may have been corrected
+	}
 	return errors.Join(
 		sameErr,
 		releasenotes.NoPlaceholder(body),
@@ -197,8 +201,8 @@ func bodyIsText(body, section, msg string) error {
 }
 
 // releaseBodyStepName names the step that judges the release page's body.
-func releaseBodyStepName(version string) string {
-	if releasenotes.AtLeast(version, releasenotes.NotesFileFrom) {
+func releaseBodyStepName(version string, draft bool) string {
+	if draft && releasenotes.AtLeast(version, releasenotes.NotesFileFrom) {
 		return "the release notes are " + notesFilePath(version) + " at X, open with a Summary and an Upgrading section, link the full changes, and are not a commit list"
 	}
 	return "the release notes open with a Summary and an Upgrading section, link the full changes, and are not a commit list"

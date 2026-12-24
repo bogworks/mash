@@ -77,7 +77,7 @@ func policyStop(verb string, cfg config.Config, env func(string) string, ks *ctl
 // call is kept for the rerun. A returned error is what the command prints. finished is true when finish was called: its
 // error, if any, is then finish's own (the caller already holds it), and the *policyCreated is returned so that the
 // caller calls release on it. When finish was not called, the *policyCreated is nil.
-func policyCreateWrite(ctx context.Context, cfg config.Config, env func(string) string, addr sap.Address, gen int, again string,
+func policyCreateWrite(ctx context.Context, cfg config.Config, env func(string) string, addr sap.Address, gen int, again string, way lostKeyWay,
 	finish func(context.Context, *policyCreated) error) (pc *policyCreated, keep, finished bool, err error) {
 	name := addr.String()
 	eng, err := policyCreateConnect(ctx, cfg)
@@ -121,7 +121,7 @@ func policyCreateWrite(ctx context.Context, cfg config.Config, env func(string) 
 		return nil, false, false, cliframe.Failf("%s: the account write did not finish; nothing was changed", name)
 	}
 	keep = createWriteKeep(err)
-	shown := createWriteError(addr, err, again)
+	shown := createWriteError(addr, err, again, way)
 	if !keep { // nothing was pushed
 		shown = markIssuerStop(err, shown)
 	}
@@ -149,13 +149,19 @@ func proofRowsByServer(applied, stored []string) []string {
 // it. No credential was issued; the rerun finds the staged key.
 func createRejected(addr sap.Address, pe *policyapply.PartialWriteError, keyFile, again string) error {
 	lines := []string{"error: " + rejectedHead, "  " + addr.String() + ": no credential issued"}
+	return rejectedStopped(lines, pe, keyFile, again)
+}
+
+// rejectedStopped adds to lines (the headline and what did not happen) the server rows and the cause, and gives the
+// repair with the command to run again. A server is named by its URL when known.
+func rejectedStopped(lines []string, pe *policyapply.PartialWriteError, keyFile, again string) error {
 	lines = append(lines, rejectedLines(pe, func(n string) string {
 		if u := pe.URLs[n]; u != "" {
 			return u
 		}
 		return n
 	})...)
-	return &epBare{lines: lines, hint: rejectedRepair(keyFile) + ":\n  " + again}
+	return &epBare{lines: append(lines, rejectedRepair(keyFile)...), hint: again}
 }
 
 // createWriteKeep is true for an error that may leave the key on some servers: the rerun must find the staged user
@@ -166,9 +172,16 @@ func createWriteKeep(err error) bool {
 	return errors.As(err, &pe) || errors.As(err, &me)
 }
 
+// putBackHint is the way out when all an account record lost is revocations: a create and an apply write on top of it,
+// so they refuse, and a reissue or a delete puts them back (#3029). again is the refused command.
+func putBackHint(again string) string {
+	return "a reissue or delete of any endpoint under the policy puts them back, e.g.\n" +
+		"  mashctl endpoint reissue ADDRESS\n  then run again:\n  " + again
+}
+
 // createWriteError words a failed write as 3b does: a stop that changed nothing prints as "not applied:", a write that
 // reached only some servers as an error that names them and says no credential was issued.
-func createWriteError(addr sap.Address, err error, again string) error {
+func createWriteError(addr sap.Address, err error, again string, way lostKeyWay) error {
 	name := addr.String()
 	var (
 		pe *policyapply.PartialWriteError
@@ -186,12 +199,21 @@ func createWriteError(addr sap.Address, err error, again string) error {
 		for _, d := range re.Differs {
 			lines = append(lines, "  "+config.Clean(d))
 		}
+		if re.OnlyRevocations {
+			return &epBare{lines: lines, hint: putBackHint(again)}
+		}
 		return &epBare{lines: lines, hint: "undo that change with the tool that made it, check with\n  mashctl policy show, then run again:\n  " + again}
 	case errors.As(err, &ke):
-		// Restoring the file is the only repair: the address of a deleted endpoint cannot be used again.
+		// Restoring the file keeps the address: that of a deleted endpoint cannot be used again.
+		// Without the directory record nothing repairs a lost key but the restore: delete answers "no endpoint", and
+		// an apply cannot probe an endpoint of the record in force without its key.
+		repair := ""
+		if way.recorded {
+			repair = "\n  With no backup, delete it (its name cannot be used again), then apply:\n  " + way.delete +
+				"\n  " + way.apply
+		}
 		return &epBare{lines: []string{"not applied: " + name + ": " + ke.Error() + "; nothing was changed"},
-			hint: "restore this file of the key store from your backup:\n  endpoints/" + name + ".nk\n  then run again:\n  " + again +
-				"\n  Deleting the endpoint does not repair this. With no backup of the file\n  no command does; endpoints with other names can still be created."}
+			hint: "restore this file of the key store from your backup:\n  endpoints/" + name + ".nk\n  then run again:\n  " + again + repair}
 	case errors.As(err, &pe):
 		lines := []string{fmt.Sprintf("%s: %s; no credential issued, so it cannot connect yet", name, pe.Error())}
 		row := func(n string) string { // the server URL when known, else its name

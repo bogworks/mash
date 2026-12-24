@@ -3,9 +3,9 @@
  "opencli": "0.1",
  "info": {
   "title": "mashctl",
-  "version": "0.6.1-spec.0",
+  "version": "0.6.7-spec.0",
   "description": "Speaks for the mesh, through a server: set it up, check it, make and remove endpoints.",
-  "x-source": "v0.6.1 (e3a6e8e)"
+  "x-source": "v0.6.5 (c898d9d)"
  },
  "command": {
   "name": "mashctl",
@@ -173,7 +173,7 @@
      },
      {
       "name": "x-release",
-      "value": "0.6.1"
+      "value": "0.6.7"
      },
      {
       "name": "x-output",
@@ -348,7 +348,7 @@
      },
      {
       "name": "x-release",
-      "value": "0.6.1"
+      "value": "0.6.7"
      },
      {
       "name": "x-output",
@@ -491,7 +491,7 @@
      },
      {
       "name": "x-release",
-      "value": "0.6.1"
+      "value": "0.6.7"
      },
      {
       "name": "x-output",
@@ -701,7 +701,7 @@
        },
        {
         "name": "x-release",
-        "value": "0.6.1"
+        "value": "0.6.7"
        },
        {
         "name": "x-output",
@@ -783,7 +783,7 @@
        },
        {
         "name": "x-release",
-        "value": "0.6.1"
+        "value": "0.6.7"
        },
        {
         "name": "x-output",
@@ -848,7 +848,7 @@
      },
      {
       "name": "x-release",
-      "value": "0.6.1"
+      "value": "0.6.7"
      },
      {
       "name": "x-mcp",
@@ -937,7 +937,7 @@
        },
        {
         "name": "x-release",
-        "value": "0.6.1"
+        "value": "0.6.7"
        },
        {
         "name": "x-output",
@@ -1102,7 +1102,7 @@
        },
        {
         "name": "x-release",
-        "value": "0.6.1"
+        "value": "0.6.7"
        },
        {
         "name": "x-output",
@@ -1238,7 +1238,7 @@
           "stream": "stdout",
           "exit": 0,
           "issue": "#2657",
-          "note": "The keys that reissues of the endpoint replaced are cancelled again where a server lost the cancellation, before the current key is cancelled. With several the line says 'earlier keys' and 'them'. With --dry-run it starts with 'Would cancel', and with --json the count is cancelled_again."
+          "note": "The keys that reissues of the endpoint replaced are cancelled again where a server lost the cancellation, before the current key is cancelled. Under a policy they are cancelled in the same write as the current key. With several the line says 'earlier keys' and 'them'. With --dry-run it starts with 'Would cancel', and with --json the count is cancelled_again."
          },
          {
           "case": "Run again: a server still accepts the deleted endpoint's key",
@@ -1270,7 +1270,7 @@
           "stream": "stdout",
           "exit": 0,
           "issue": "#2657",
-          "note": "cancelled_again is an integer, the number of keys cancelled again (with --dry-run, the number that would be). It is optional: left out when 0."
+          "note": "cancelled_again is an integer, the number of keys cancelled again (with --dry-run, the number that would be). It is optional: left out when 0. revocations_put_back is an integer, the number of lost revocations of other keys that the write put back under a policy. It is optional: left out when 0."
          }
         ]
        },
@@ -1358,7 +1358,7 @@
        },
        {
         "name": "x-release",
-        "value": "0.6.1"
+        "value": "0.6.7"
        },
        {
         "name": "x-output",
@@ -1491,7 +1491,7 @@
        },
        {
         "name": "x-release",
-        "value": "0.6.1"
+        "value": "0.6.7"
        },
        {
         "name": "x-output",
@@ -1628,7 +1628,7 @@
        },
        {
         "name": "x-release",
-        "value": "0.6.1"
+        "value": "0.6.7"
        },
        {
         "name": "x-output",
@@ -1724,7 +1724,7 @@
        },
        {
         "name": "x-release",
-        "value": "0.6.1"
+        "value": "0.6.7"
        },
        {
         "name": "x-output",
@@ -1806,7 +1806,7 @@
        },
        {
         "name": "x-release",
-        "value": "0.6.1"
+        "value": "0.6.7"
        },
        {
         "name": "x-output",
@@ -1894,7 +1894,7 @@
        },
        {
         "name": "x-release",
-        "value": "0.6.1"
+        "value": "0.6.7"
        },
        {
         "name": "x-output",
@@ -2008,7 +2008,7 @@
        },
        {
         "name": "x-release",
-        "value": "0.6.1"
+        "value": "0.6.7"
        },
        {
         "name": "x-output",
@@ -2064,7 +2064,7 @@
           "stream": "stdout",
           "exit": 0,
           "issue": "#2657",
-          "note": "The keys that earlier reissues replaced are cancelled again where a server lost the cancellation. With several the line says how many earlier keys."
+          "note": "The keys that earlier reissues replaced are cancelled again where a server lost the cancellation. With several the line says how many earlier keys. With --dry-run the line is: Would cancel an earlier key of acme.demo.bob again: a server still accepts it."
          },
          {
           "case": "A server still accepts an earlier key, with --json",
@@ -2072,7 +2072,7 @@
           "stream": "stdout",
           "exit": 0,
           "issue": "#2657",
-          "note": "cancelled_again is an integer, the number of earlier keys cancelled again. It is optional: left out when 0."
+          "note": "cancelled_again is an integer, the number of earlier keys cancelled again, or that would be with --dry-run. It is optional: left out when 0, and when a dry run under a policy has no operator key, which prints a warning that the keys were not checked. revocations_put_back is an integer, the number of lost revocations of other keys that the write put back under a policy. It is optional: left out when 0."
          }
         ]
        },
@@ -2159,7 +2159,7 @@
        },
        {
         "name": "x-release",
-        "value": "0.6.1"
+        "value": "0.6.7"
        },
        {
         "name": "x-output",
@@ -2294,7 +2294,7 @@
        },
        {
         "name": "x-release",
-        "value": "0.6.1"
+        "value": "0.6.7"
        },
        {
         "name": "x-output",
@@ -2448,7 +2448,7 @@
        },
        {
         "name": "x-release",
-        "value": "0.6.1"
+        "value": "0.6.7"
        },
        {
         "name": "x-output",
@@ -2518,7 +2518,7 @@
      },
      {
       "name": "x-release",
-      "value": "0.6.1"
+      "value": "0.6.7"
      },
      {
       "name": "x-mcp",
@@ -2621,7 +2621,7 @@
      },
      {
       "name": "x-release",
-      "value": "0.6.1"
+      "value": "0.6.7"
      },
      {
       "name": "x-output",

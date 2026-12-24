@@ -73,6 +73,8 @@ type deleteJSON struct {
 	MessagesDeleted uint64 `json:"messages_deleted"`
 	DryRun          bool   `json:"dry_run"` // false unless --dry-run
 	CancelledAgain  int    `json:"cancelled_again,omitempty"`
+	// RevocationsPutBack is the lost revocations of other keys that the write under a policy put back.
+	RevocationsPutBack int `json:"revocations_put_back,omitempty"`
 }
 
 // deleteDetailJSON is the JSON of a delete with --detail: the proof arrays are here and only here, as in the text.
@@ -106,11 +108,16 @@ func runEndpointDelete(args []string, g cliframe.Global, env func(string) string
 		fmt.Fprint(stdout, endpointDeleteUsage)
 		return 0
 	}
-	in, err := parseEpInput(endpointDeleteSpec, args)
+	in, err := parseEpInput(endpointDeleteSpec, args, g)
 	if err != nil {
 		return cliframe.ReportFold(stdout, stderr, err, jsonRequested(args))
 	}
-	opts := retireOpts{detail: g.Detail, dryRun: in.flags["--dry-run"], yes: in.flags["--yes"], again: "mashctl endpoint delete " + in.addr.String()}
+	words := []string{"mashctl endpoint delete", in.addr.String()}
+	if in.flags["--dry-run"] { // or running it would do what the person only asked to see
+		words = append(words, "--dry-run")
+	}
+	opts := retireOpts{list: in.cmd("mashctl endpoint list"), detail: g.Detail, dryRun: in.flags["--dry-run"], yes: in.flags["--yes"], again: strings.Join(runAgain(g, in.json, words...), " "),
+		create: strings.Join(runAgain(g, in.json, "mashctl endpoint create", in.addr.String()), " ")}
 	prompt := stdout
 	if in.json {
 		prompt = stderr
@@ -143,7 +150,8 @@ func runEndpointDelete(args []string, g cliframe.Global, env func(string) string
 		if res.keys > 1 {
 			fmt.Fprintln(stderr, several)
 		}
-		d := deleteJSON{Address: name, Deleted: true, MessagesDeleted: res.messages, CancelledAgain: res.cancelledAgain}
+		d := deleteJSON{Address: name, Deleted: true, MessagesDeleted: res.messages, CancelledAgain: res.cancelledAgain,
+			RevocationsPutBack: res.putBack}
 		if g.Detail {
 			writeJSON(stdout, deleteDetailJSON{deleteJSON: d, ProvedByApplied: res.proof.Applied, ProvedByStored: res.proof.Stored})
 		} else {
@@ -161,6 +169,9 @@ func runEndpointDelete(args []string, g cliframe.Global, env func(string) string
 	}
 	if res.keys > 1 {
 		fmt.Fprintln(stdout, several)
+	}
+	if res.putBack > 0 {
+		fmt.Fprintln(stdout, putBackLine(res.putBack))
 	}
 	if g.Detail {
 		if len(res.proof.Applied) > 0 {
@@ -183,6 +194,11 @@ func policyDeletedLine(name string, pd *policyDeleted) string {
 		return cliframe.Fold(fmt.Sprintf("deleted %s; its credential no longer works", name))
 	}
 	return cliframe.Fold(fmt.Sprintf("deleted %s on %d of %d servers; its credential no longer works", name, pd.servers, pd.servers))
+}
+
+// putBackLine says that a write under a policy put back n revocations of other keys that the account had lost.
+func putBackLine(n int) string {
+	return fmt.Sprintf("Put back %d lost %s.", n, plural(n, "revocation of another key", "revocations of other keys"))
 }
 
 // againLine says which keys of name were, or would be, cancelled again: the earlier keys of an endpoint that still had

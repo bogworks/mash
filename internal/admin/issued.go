@@ -337,6 +337,13 @@ func (a *Admin) Issued(ctx context.Context) (recs []store.Issued, present bool, 
 	return recs, present, err
 }
 
+// DamagedEntryError is an entry of the issue record that cannot be used. Key is the user key it is kept under.
+type DamagedEntryError struct{ Key, Reason string }
+
+func (e *DamagedEntryError) Error() string {
+	return fmt.Sprintf("mash: issue record %s: %s", e.Key, e.Reason)
+}
+
 // IssuedUnsigned is Issued with the number of keys that have entries and none the administrator signed.
 func (a *Admin) IssuedUnsigned(ctx context.Context) (recs []store.Issued, unsigned int, present bool, err error) {
 	recs, keys, present, err := a.IssuedUnsignedKeys(ctx)
@@ -360,7 +367,7 @@ func (a *Admin) IssuedUnsignedKeys(ctx context.Context) (recs []store.Issued, un
 }
 
 // IssuedReadable is Issued for a caller that can go on without a damaged entry: recs are the entries that can be read,
-// and damaged says, in key order, which signed ones cannot be decoded or name another key. A failed read of the bucket is
+// and damaged says, in key order, which signed ones cannot be decoded or name another key, each a *DamagedEntryError. A failed read of the bucket is
 // still an error, one that stops part of the way included.
 func (a *Admin) IssuedReadable(ctx context.Context) (recs []store.Issued, present bool, damaged []error, err error) {
 	recs, _, present, damaged, err = a.issuedAll(ctx)
@@ -421,10 +428,10 @@ func (a *Admin) issuedAll(ctx context.Context) (recs []store.Issued, unsigned []
 func issuedOf(e storedmsg.StoredEntry) (store.Issued, error) {
 	var r store.Issued
 	if err := json.Unmarshal(e.Value, &r); err != nil {
-		return store.Issued{}, fmt.Errorf("mash: issue record %s: unreadable entry", e.Key)
+		return store.Issued{}, &DamagedEntryError{Key: e.Key, Reason: "unreadable entry"}
 	}
 	if r.PublicKey != e.Key {
-		return store.Issued{}, fmt.Errorf("mash: issue record %s: the entry names another key", e.Key)
+		return store.Issued{}, &DamagedEntryError{Key: e.Key, Reason: "the entry names another key"}
 	}
 	r.Purpose = r.EffectivePurpose() // a record from before the field is an ordinary issue
 	return r, nil

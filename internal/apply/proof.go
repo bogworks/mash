@@ -249,6 +249,26 @@ func decideProof(pushed, account string, listed []ServerRef, applied map[string]
 	return p, nil
 }
 
+// KeptPrevious reports whether the proof wp of a push shows that no server applied it: none applies the pushed record,
+// at least one has loaded the account, every one that has applies exactly from, the record the push was built from, and
+// every other one has not loaded it. An unidentified responder may apply the pushed record, so with one it shows
+// nothing. It reads wp only, so the verdict is of one moment. The whole token is compared, never the jti.
+func KeptPrevious(wp WriteProof, from string) bool {
+	if len(wp.ByApplied) > 0 || len(wp.AppliesOther) == 0 || wp.Unidentified > 0 {
+		return false
+	}
+	for srv, why := range wp.NotProved {
+		if tok, loaded := wp.AppliesOther[srv]; loaded {
+			if tok != from {
+				return false
+			}
+		} else if !strings.HasPrefix(why, "has not loaded the account") {
+			return false
+		}
+	}
+	return true
+}
+
 // ShortJTI is the first characters of a record ID, enough to tell two records apart in a message.
 func ShortJTI(id string) string {
 	if len(id) > 8 {

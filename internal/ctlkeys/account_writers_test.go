@@ -18,7 +18,7 @@ var accountHolders = []string{
 	"internal/apply.RevokeUsers",               // delete, reissue, revoke
 	"internal/policy/engine.createEndpoint",    // endpoint create under a policy
 	"internal/policy/engine.deleteEndpoint",    // endpoint delete under a policy
-	"internal/policy/engine.reissueEndpoint",   // endpoint reissue under a policy
+	"internal/policy/engine.revokeWrite",       // endpoint reissue under a policy, and the earlier keys of a delete
 	"internal/policy/engine.Session.run",       // apply, apply --finish, and the revocation of their probes
 	"scripts/policymigrate.Migration.StepKeys", // the migration's write of the scoped keys
 }
@@ -26,31 +26,35 @@ var accountHolders = []string{
 // accountCalls is every call that pushes the account record, or reaches a push, as "function call", with where the
 // lock is held. A call that is not listed here is a new writer: put it under one of accountHolders, then list it.
 var accountCalls = map[string]string{
-	"cmd/mashctl.policyDeleteRun DeleteEndpoint":                "the engine's write function: deleteEndpoint",
-	"internal/policy/engine.deleteEndpoint DeleteEndpoint":      "deleteEndpoint",
-	"internal/apply.pushAndCheck Push":                          "its caller's",
-	"internal/apply.revokeHeld pushAndCheck":                    "RevokeUsers",
-	"internal/apply.RevokeUsers revokeHeld":                     "RevokeUsers",
-	"internal/enroll.Reissue Revoke":                            "a callback: RevokeUsers",
-	"internal/policy/engine.createEndpoint WriteEndpoint":       "createEndpoint",
-	"internal/policy/engine.Session.Apply policyapply.Apply":    "Session.run",
-	"internal/policy/engine.Session.Finish policyapply.Finish":  "Session.run",
-	"internal/policy/engine.Session.run revokeAfterGate":        "Session.run",
-	"internal/policy/engine.revokeAfterGate RevokeMinted":       "Session.run",
-	"internal/policy/engine.heldRevoker.Revoke Revoke":          "Session.run",
-	"internal/policyapply.RevokeMinted RevokeProbes":            "its caller's",
-	"internal/policyapply.RevokeProbes Revoke":                  "its caller's",
-	"internal/policyapply.writeAccount Push":                    "its caller's",
-	"internal/policyapply.WriteEndpoint writeAccount":           "its caller's",
-	"internal/policyapply.DeleteEndpoint writeAccount":          "its caller's",
-	"internal/policyapply.NATSCluster.Push Push":                "its caller's",
-	"internal/policyapply.pushed Push":                          "run's LockAccount: Session.run",
-	"internal/policyserve.Issuer.Revoke Push":                   "its caller's",
-	"scripts/policymigrate.liveAccount.Write Push":              "its caller's",
-	"scripts/policymigrate.Migration.stepKeys Acct.Write":       "StepKeys",
-	"scripts/policymigrate.Migration.StepKeys stepKeys":         "StepKeys",
-	"internal/policy/engine.reissueEndpoint RevokeEndpointUser": "reissueEndpoint",
-	"internal/policyapply.RevokeEndpointUser writeAccount":      "its caller's",
+	"cmd/mashctl.policyDeleteRun DeleteEndpoint":                       "the engine's write function: deleteEndpoint",
+	"internal/policy/engine.deleteEndpoint DeleteEndpoint":             "deleteEndpoint",
+	"internal/apply.pushAndCheck Push":                                 "its caller's",
+	"internal/apply.revokeHeld pushAndCheck":                           "RevokeUsers",
+	"internal/apply.RevokeUsers revokeHeld":                            "RevokeUsers",
+	"internal/enroll.Reissue Revoke":                                   "a callback: RevokeUsers",
+	"internal/enroll.Reissue RevokeRecording":                          "a callback: revokeWrite",
+	"internal/policy/engine.createEndpoint WriteEndpoint":              "createEndpoint",
+	"internal/policy/engine.Session.Apply policyapply.Apply":           "Session.run",
+	"internal/policy/engine.Session.Finish policyapply.Finish":         "Session.run",
+	"internal/policy/engine.Session.run revokeAfterGate":               "Session.run",
+	"internal/policy/engine.revokeAfterGate RevokeMinted":              "Session.run",
+	"internal/policy/engine.heldRevoker.Revoke Revoke":                 "Session.run",
+	"internal/policyapply.RevokeMinted RevokeProbes":                   "its caller's",
+	"internal/policyapply.RevokeProbes Revoke":                         "its caller's",
+	"internal/policyapply.writeAccount Push":                           "its caller's",
+	"internal/policyapply.WriteEndpoint writeEndpointOnce":             "its caller's",
+	"internal/policyapply.writeEndpointOnce writeAccount":              "its caller's",
+	"internal/policyapply.DeleteEndpoint deleteEndpointOnce":           "its caller's",
+	"internal/policyapply.deleteEndpointOnce writeAccount":             "its caller's",
+	"internal/policyapply.NATSCluster.Push Push":                       "its caller's",
+	"internal/policyapply.pushed Push":                                 "run's LockAccount: Session.run",
+	"internal/policyserve.Issuer.Revoke Push":                          "its caller's",
+	"scripts/policymigrate.liveAccount.Write Push":                     "its caller's",
+	"scripts/policymigrate.Migration.stepKeys Acct.Write":              "StepKeys",
+	"scripts/policymigrate.Migration.StepKeys stepKeys":                "StepKeys",
+	"internal/policy/engine.revokeWrite RevokeEndpointUsers":           "revokeWrite",
+	"internal/policyapply.RevokeEndpointUsers revokeEndpointUsersOnce": "its caller's",
+	"internal/policyapply.revokeEndpointUsersOnce writeAccount":        "its caller's",
 }
 
 // accountCall names a call that accountCalls must list, or "".
@@ -63,8 +67,9 @@ func accountCall(c *ast.CallExpr) string {
 		name, recv = f.Sel.Name, types.ExprString(f.X)
 	}
 	switch name {
-	case "Push", "pushAndCheck", "WriteEndpoint", "DeleteEndpoint", "RevokeEndpointUser", "RevokeProbes", "RevokeMinted",
-		"revokeAfterGate", "revokeHeld", "stepKeys", "writeAccount":
+	case "Push", "pushAndCheck", "WriteEndpoint", "DeleteEndpoint", "RevokeEndpointUsers", "RevokeProbes", "RevokeMinted",
+		"revokeAfterGate", "revokeHeld", "stepKeys", "writeAccount", "writeEndpointOnce", "deleteEndpointOnce",
+		"revokeEndpointUsersOnce", "RevokeRecording":
 		return name
 	case "Apply", "Finish", "Run", "RunOrdered":
 		if recv == "policyapply" {

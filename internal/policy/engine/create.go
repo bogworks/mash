@@ -66,7 +66,11 @@ func (e *CreateKeyError) Error() string {
 
 // CreateRecordError: the account record the servers hold no longer has what mash put in it: the scopes of the endpoints
 // in force, or the revocations of user keys mash issued. Differs has a line for each. Nothing was written.
-type CreateRecordError struct{ Differs []string }
+type CreateRecordError struct {
+	Differs []string
+	// OnlyRevocations says that every difference is a lost revocation, which a reissue or a delete puts back.
+	OnlyRevocations bool
+}
 
 func (e *CreateRecordError) Error() string {
 	return "the servers' account record is not as mash left it: " + strings.Join(e.Differs, "; ")
@@ -236,7 +240,7 @@ func createEndpoint(ctx context.Context, d createDeps, sender string, gen uint64
 	all := append(slices.Clone(others), sender)
 
 	if inForce {
-		if err := committedKey(d, sender); err != nil {
+		if err := CommittedKey(d.Ledger, d.Keys, sender); err != nil {
 			return CreateEndpointResult{}, err
 		}
 	} else {
@@ -260,7 +264,7 @@ func createEndpoint(ctx context.Context, d createDeps, sender string, gen uint64
 		w, err = policyapply.WriteEndpoint(ctx, policyapply.WriteEndpointInput{
 			Cluster: d.Cluster, Issuer: d.Adder, Endpoint: tpl, Owner: d.Owner, Account: d.Account, Trust: d.Trust,
 			Limits: d.Limits, Servers: d.Servers, BeforeCompare: d.Ledger.CheckLease,
-			CheckBase: func(base string) error { return committedRecord(ctx, d.Ledger, d.Keys, d.Issued, inC, base, "", "") },
+			CheckBase: func(base string) error { return committedRecord(ctx, d.Ledger, d.Keys, d.Issued, inC, base) },
 			// The record that follows the push must fit the ledger: refuse before the servers hold the new key.
 			BeforePush: func(tok string) error {
 				return d.Ledger.CheckReplaceSize(newRec(), policyapply.InForceDetail{JWT: tok, ListSet: &nextLS, Received: rcv})
@@ -320,23 +324,58 @@ func createEndpoint(ctx context.Context, d createDeps, sender string, gen uint64
 }
 
 // committedRecord is nil when base, the account record the servers hold, has the scoped key of every endpoint in force
-// with the settings of the committed record, and the revocations of the user keys mash issued. Only those are compared:
-// a key added since, another tenant's keys and revocations and the account's other settings are not mash's to check,
-// and the write carries them as the servers hold them. A delete names its endpoint in removed and that endpoint's user
-// key in user: its scoped key may be missing once user is revoked, as an earlier run of the delete leaves it.
+// with the settings the record in force gives it, and every revocation mash made. A create writes on top of base, so it
+// refuses one that lost any of them.
 func committedRecord(ctx context.Context, ledger policyapply.ReceivedLedger, keyStore createKeys, record policyapply.IssuedKeys,
-	inForce *listset.Compiled, base, removed, user string) error {
-	tok, err := ledger.InForceJWT()
+	inForce *listset.Compiled, base string) error {
+	want, have, differs, err := scopedKeyChanges(ledger, keyStore, inForce, base, "", "")
 	if err != nil {
 		return err
 	}
+	// The revocations of the user keys mash issued, by the rule apply uses too.
+	own, err := policyapply.ReadOwnKeys(ctx, record)
+	if err != nil {
+		return err
+	}
+	lost := append(own.Lost(have, want), own.Unrevoked(have)...)
+	slices.Sort(lost)
+	only := len(differs) == 0
+	for _, k := range slices.Compact(lost) {
+		differs = append(differs, fmt.Sprintf("user key %.8s...: the revocation is gone or dated earlier", k))
+	}
+	if len(differs) > 0 {
+		return &CreateRecordError{Differs: differs, OnlyRevocations: only}
+	}
+	return nil
+}
+
+// committedScopedKeys is committedRecord for a reissue and a delete, which look at the scoped keys alone: a lost
+// revocation is put back by their own write. removed is the endpoint a delete removes and user its user key: its scoped
+// key may be gone when that key is revoked, as an earlier run of the delete leaves it.
+func committedScopedKeys(ledger policyapply.ReceivedLedger, keyStore createKeys, inForce *listset.Compiled,
+	base, removed, user string) error {
+	_, _, differs, err := scopedKeyChanges(ledger, keyStore, inForce, base, removed, user)
+	if err == nil && len(differs) > 0 {
+		return &CreateRecordError{Differs: differs}
+	}
+	return err
+}
+
+// scopedKeyChanges decodes the record in force (want) and base (have) and names the scoped keys of the endpoints in
+// force that base lost or changed.
+func scopedKeyChanges(ledger policyapply.ReceivedLedger, keyStore createKeys, inForce *listset.Compiled,
+	base, removed, user string) (*jwt.AccountClaims, *jwt.AccountClaims, []string, error) {
+	tok, err := ledger.InForceJWT()
+	if err != nil {
+		return nil, nil, nil, err
+	}
 	want, err := jwt.DecodeAccountClaims(tok)
 	if err != nil {
-		return fmt.Errorf("the account record in force does not decode: %w", err)
+		return nil, nil, nil, fmt.Errorf("the account record in force does not decode: %w", err)
 	}
 	have, err := jwt.DecodeAccountClaims(base)
 	if err != nil {
-		return fmt.Errorf("the account record the servers hold does not decode: %w", err)
+		return nil, nil, nil, fmt.Errorf("the account record the servers hold does not decode: %w", err)
 	}
 	var differs []string
 	for _, e := range inForce.Endpoints {
@@ -352,12 +391,12 @@ func committedRecord(ctx context.Context, ledger policyapply.ReceivedLedger, key
 		switch {
 		case errors.Is(err, ctlkeys.ErrNoEndpointKey):
 		case err != nil:
-			return fmt.Errorf("the scoped key of %s: %w", e.Sender, err)
+			return nil, nil, nil, fmt.Errorf("the scoped key of %s: %w", e.Sender, err)
 		default:
 			pub, err := kp.PublicKey()
 			kp.Wipe()
 			if err != nil {
-				return fmt.Errorf("the scoped key of %s: %w", e.Sender, err)
+				return nil, nil, nil, fmt.Errorf("the scoped key of %s: %w", e.Sender, err)
 			}
 			if slices.Contains(keys, pub) {
 				keys = []string{pub}
@@ -367,7 +406,7 @@ func committedRecord(ctx context.Context, ledger policyapply.ReceivedLedger, key
 			committed, _ := want.SigningKeys.GetScope(k)
 			switch held, ok := have.SigningKeys.GetScope(k); {
 			case !ok:
-				if _, revoked := have.Revocations[user]; revoked && e.Sender == removed {
+				if _, revoked := have.Revocations[apply.RevocationKey(user)]; revoked && e.Sender == removed {
 					continue
 				}
 				differs = append(differs, e.Sender+": its scoped key is missing")
@@ -376,25 +415,29 @@ func committedRecord(ctx context.Context, ledger policyapply.ReceivedLedger, key
 			}
 		}
 	}
-	// The revocations of the user keys mash issued, by the rule apply uses too.
-	own, err := policyapply.ReadOwnKeys(ctx, record)
-	if err != nil {
-		return err
-	}
-	lost := append(own.Lost(have, want), own.Unrevoked(have)...)
-	slices.Sort(lost)
-	for _, k := range slices.Compact(lost) {
-		differs = append(differs, fmt.Sprintf("user key %.8s...: the revocation is gone or dated earlier", k))
-	}
-	if len(differs) > 0 {
-		return &CreateRecordError{Differs: differs}
-	}
-	return nil
+	return want, have, differs, nil
 }
 
-// committedKey is nil when the key store holds the scoped key of sender that the account record in force names.
-func committedKey(d createDeps, sender string) error {
-	kp, err := d.Keys.EndpointKey(sender, false)
+// putBackCount is how many revocations the write adds or raises in signedFrom, the agreed record, besides those of
+// users, the keys the write revokes.
+func putBackCount(signedFrom string, owed policyapply.OwedRevocations, users []string) (int, error) {
+	ac, err := jwt.DecodeAccountClaims(signedFrom)
+	if err != nil {
+		return 0, fmt.Errorf("the account record the servers hold does not decode: %w", err)
+	}
+	missing := owed.Missing(ac)
+	for _, u := range users {
+		delete(missing, apply.RevocationKey(u))
+	}
+	return len(missing), nil
+}
+
+// CommittedKey is nil when the key store holds the scoped key of sender that the account record in force names, and a
+// *CreateKeyError when it holds none or another.
+func CommittedKey(ledger policyapply.ReceivedLedger, keys interface {
+	EndpointKey(sender string, create bool) (nkeys.KeyPair, error)
+}, sender string) error {
+	kp, err := keys.EndpointKey(sender, false)
 	if errors.Is(err, ctlkeys.ErrNoEndpointKey) {
 		return &CreateKeyError{Sender: sender, Missing: true}
 	}
@@ -406,7 +449,7 @@ func committedKey(d createDeps, sender string) error {
 	if err != nil {
 		return fmt.Errorf("the scoped key of %s: %w", sender, err)
 	}
-	tok, err := d.Ledger.InForceJWT()
+	tok, err := ledger.InForceJWT()
 	if err != nil {
 		return err
 	}

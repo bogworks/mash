@@ -421,11 +421,15 @@ func TestCI_requiredJobsKeepTheirCheckNames(t *testing.T) {
 	}
 }
 
-// A push to main or to a release branch runs ci.yml, so the commits of both have the required checks; no other push does.
+// Only a push to main runs ci.yml: a commit on a release line has the checks of the queue's run (ADR 0289).
 func TestCI_pushTrigger(t *testing.T) {
 	on, _ := load(t, "ci.yml").On.(map[string]any)
-	if got, want := fmt.Sprint(on["push"]), "map[branches:[main release/**]]"; got != want {
+	if got, want := fmt.Sprint(on["push"]), "map[branches:[main]]"; got != want {
 		t.Errorf("ci.yml push trigger = %s, want %s", got, want)
+	}
+	// A filter here would leave the pull requests of a release line, and their queue drafts, without checks.
+	if pr, ok := on["pull_request"]; !ok || pr != nil {
+		t.Errorf("ci.yml pull_request trigger = %v (present %v), want present and unfiltered", pr, ok)
 	}
 }
 

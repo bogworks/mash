@@ -179,6 +179,10 @@ func (e *Env) start() error {
 		NoSigs:           true,
 		MaxPayload:       e.maxPay,
 		AuthTimeout:      30, // seconds; the default 2 s drops a CONNECT that a loaded runner is slow to send
+		// By default the server's first PING is due 2 s after it reads CONNECT, whether or not it has answered the
+		// client's own PING. A loaded runner that takes longer to get there sends PING before PONG, and nats.go fails
+		// the connect (#2951). This puts the first PING a PingInterval (2 minutes) out.
+		DisableShortFirstPing: true,
 	}
 	if e.tls {
 		tc, err := server.GenTLSConfig(&server.TLSConfigOpts{CertFile: e.serverCert, KeyFile: e.serverKey, CaFile: e.CAFile, Verify: e.verify, Timeout: 5})

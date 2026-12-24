@@ -517,14 +517,14 @@ func check(ctx context.Context, o Options) error {
 	// The candidate and the previous release's binaries are built and downloaded once, by the plugin step, and the
 	// latency step reuses them.
 	bins := &binaries{}
-	defer bins.close()
-	r.step("the plugin runs against the candidate and the previous release, and the previous plugin against the candidate", pluginCompat(ctx, o, x, bins))
+	defer bins.close(o.Out)
+	bins.used(r.step("the plugin runs against the candidate and the previous release, and the previous plugin against the candidate", pluginCompat(ctx, o, x, bins)))
 	r.step("the render contract is unchanged since the previous release, or the change is called out", renderContract(o, x))
-	r.step("fresh-session mail arrives no slower than the previous release", latencyStep(ctx, o, bins))
+	bins.used(r.step("fresh-session mail arrives no slower than the previous release", latencyStep(ctx, o, bins)))
 	r.step("the policy tests pass (REQ-020)", policyTestsStep(ctx, o, x))
 	r.step(unlinkedLabel, policyUnlinkedStep(ctx, o, x))
 	if o.Consumer != "" { // opt-in: it takes 30+ minutes,
-		r.step("the consumer's check passes against the candidate", consumerStep(ctx, o, x, bins))
+		bins.used(r.step("the consumer's check passes against the candidate", consumerStep(ctx, o, x, bins)))
 	}
 	// From 0.6.0 the upgrade proofs are required; below it they are checked when --receipts is given (REQ-019).
 	receiptsStep(ctx, o, x, r)
@@ -972,8 +972,8 @@ func checkAssetsRecord(ctx context.Context, o Options, rec *gateRecord) error {
 		return gateError{fmt.Errorf("could not decide release %s assets: the two reads of whether it is published do not agree (the first failed, or it changed during the gate); run it again", tag)}
 	}
 	// The notes: prose first, a compare link, no commit list, no placeholder; judged only above the cutover (notes.go).
-	// From 0.5.7 the body is docs/release-notes/<version>.md at X.
-	r.step(releaseBodyStepName(o.Version), releaseBodyReads(o, x, tag))
+	// From 0.5.7 a draft's body is docs/release-notes/<version>.md at X.
+	r.step(releaseBodyStepName(o.Version, *resp.IsDraft), releaseBodyReads(o, x, tag, *resp.IsDraft))
 	have := map[string]string{}
 	for _, a := range resp.Assets {
 		have[a.Name] = a.Digest
@@ -1527,7 +1527,8 @@ func previousPluginAgainst(ctx context.Context, o Options, work, prev, cbin stri
 // binaries are the staged mash binaries (named mash in their own directories) the plugin step builds and downloads, and
 // what the latency step reads from the plugin's .mcp.json; both steps share them so neither is built twice.
 type binaries struct {
-	work    string // removed by close
+	work    string // removed by close, unless a step that used it failed
+	failed  bool
 	cand    string // the candidate's binary; empty until built
 	prev    string // the previous release's binary; empty when there is none or it was not fetched
 	prevTag string
@@ -1541,9 +1542,20 @@ type binaries struct {
 	prevSpec *serveSpec
 }
 
-func (b *binaries) close() {
-	if b.work != "" {
-		os.RemoveAll(b.work)
+// used records the outcome of a step that used the work folder.
+func (b *binaries) used(ok bool) { b.failed = b.failed || !ok }
+
+// close removes the work folder when every step that used it passed. After a failure it is kept, to be looked at, and
+// its path is printed.
+func (b *binaries) close(out io.Writer) {
+	switch {
+	case b.work == "":
+	case b.failed:
+		fmt.Fprintf(out, "note  the previous-release check's work folder is kept: %s\n", b.work)
+	default:
+		if err := os.RemoveAll(b.work); err != nil {
+			fmt.Fprintf(out, "note  the previous-release check's work folder %s could not be removed: %v\n", b.work, err)
+		}
 	}
 }
 

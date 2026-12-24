@@ -27,8 +27,8 @@ REPO=$(cd "$(dirname "$0")/../.." && pwd)
 # E2E_GO_IMAGE: the golang image the container runs (default is the pinned one below).
 IMAGE=${E2E_GO_IMAGE:-docker.io/library/golang:1.27.5@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a}
 # E2E_DEADLINE: overall limit for the container run, pull and start included (a timeout(1) duration); keep it above the tests'
-# go timeout in run.sh (40m, or 4h with E2E_CREATE_450=1).
-if [ "${E2E_CREATE_450:-}" = 1 ]; then DEFAULT_DEADLINE=250m; else DEFAULT_DEADLINE=50m; fi
+# go timeout in run.sh (75m, or 4h with E2E_CREATE_450=1).
+if [ "${E2E_CREATE_450:-}" = 1 ]; then DEFAULT_DEADLINE=250m; else DEFAULT_DEADLINE=90m; fi
 DEADLINE=${E2E_DEADLINE:-$DEFAULT_DEADLINE}
 NAME=policye2e-$$
 OUT=/out

@@ -41,16 +41,15 @@ func TestDirectoryWriteBudget(t *testing.T) {
 		eps[i], _ = f.run(t, fmt.Sprintf("n%02d", i))
 	}
 	waitLoaded(t, d, eps)
-	g0 := d.gets.Load()
+	g0, before := d.gets.Load(), d.endpointGets(2*budgetRecords)
 
 	f.add(t, "new")
 	for i := 0; i < budgetEndpoints; i++ {
 		ep := eps[i]
 		waitFor(t, fmt.Sprintf("endpoint %d to see the new record", i), 30*time.Second, func() bool { return hasName(ep.Who(), "new") })
 	}
-	// a few more polls, so a second reload for the same write would be counted too
-	s := d.state.Load()
-	waitFor(t, "polls after the write", 30*time.Second, func() bool { return d.state.Load() >= s+2*budgetEndpoints })
+	// two more polls by each endpoint, so a second reload for the same write would be counted too
+	waitPolledAfter(t, d, before)
 
 	gets := d.gets.Load() - g0
 	if gets < budgetEndpoints { // the counter works: each endpoint made at least one get
@@ -77,6 +76,19 @@ func waitLoaded(t *testing.T, d *dirTraffic, eps []*Endpoint) {
 			t.Fatalf("endpoint %d holds %d records after its loads, want %d", i, n, budgetRecords)
 		}
 	}
+}
+
+// waitPolledAfter waits until each endpoint in before (its direct gets before a change) has made a get since, and then
+// polled twice without one. Each is judged by its own requests: polls of all of them together can all come from two fast
+// endpoints, and a second reload by the third would then come after the gets are read.
+func waitPolledAfter(t *testing.T, d *dirTraffic, before map[string]int) {
+	t.Helper()
+	if len(before) != budgetEndpoints {
+		t.Fatalf("connections that made the full loads: %d, want %d", len(before), budgetEndpoints)
+	}
+	waitFor(t, "every endpoint to have polled twice after its get for the change", 30*time.Second, func() bool {
+		return d.polledAfter(before, 3) == budgetEndpoints // a third request says the second poll is done
+	})
 }
 
 // budgetRun starts budgetEndpoints running endpoints on a directory of budgetRecords records and waits until each has
@@ -107,7 +119,7 @@ func budgetRun(t *testing.T) ([]*Endpoint, *dirTraffic, jetstream.KeyValue) {
 // every endpoint's directory.
 func TestDirectoryDeleteBudget(t *testing.T) {
 	eps, d, kv := budgetRun(t)
-	g0 := d.gets.Load()
+	g0, before := d.gets.Load(), d.endpointGets(2*budgetRecords)
 	if err := kv.Delete(context.Background(), tkey("filler00")); err != nil {
 		t.Fatal(err)
 	}
@@ -116,8 +128,7 @@ func TestDirectoryDeleteBudget(t *testing.T) {
 			return len(ep.Who()) == budgetRecords-1 && !hasName(ep.Who(), "filler00")
 		})
 	}
-	s := d.state.Load()
-	waitFor(t, "polls after the delete", 30*time.Second, func() bool { return d.state.Load() >= s+2*budgetEndpoints })
+	waitPolledAfter(t, d, before)
 	gets := d.gets.Load() - g0
 	if gets < budgetEndpoints || gets > int64(budgetEndpoints*writeReloadBudget()) {
 		t.Fatalf("direct gets for one delete: %d across %d endpoints, want %d each", gets, budgetEndpoints, writeReloadBudget())

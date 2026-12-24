@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,11 +15,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/bogworks/mash/internal/ctlkeys"
 	"github.com/bogworks/mash/internal/natsauth"
+	"github.com/bogworks/mash/internal/sap"
 )
 
 // timedDelete runs `mashctl endpoint delete addr --yes` like timedCreate does (no receipt entry of its own; the caller
@@ -41,25 +43,6 @@ func (d *deployment) timedDelete(ctx context.Context, addr string) (result, time
 		}
 	}
 	return result{Out: buf.String(), RC: rc}, took
-}
-
-// readRevocations reads the account JWT from the resolver and returns the public keys it revokes.
-func (d *deployment) readRevocations(ctx context.Context, t *testing.T) map[string]bool {
-	t.Helper()
-	v := d.driver(ctx, t)
-	tok, err := v.res.Lookup(ctx, v.account)
-	if err != nil {
-		t.Fatalf("read the account JWT: %v", err)
-	}
-	ac, err := jwt.DecodeAccountClaims(tok)
-	if err != nil {
-		t.Fatalf("decode the account JWT: %v", err)
-	}
-	m := map[string]bool{}
-	for k := range ac.Revocations {
-		m[k] = true
-	}
-	return m
 }
 
 // Extra coverage for AT-020 and the delete half of AT-003 and REQ-010 (not a counted scenario): an endpoint deleted
@@ -124,8 +107,8 @@ func TestE2EDeleteUnderPolicy(t *testing.T) {
 	}
 	userKey := uc.Subject
 	step(t, "the account JWT before the delete: %d signing keys, jti %s; %s's scoped key %s, its user key %s", len(withGus.keys), withGus.jti, gus, scoped, userKey)
-	revBefore := d.readRevocations(ctx, t)
-	if revBefore[userKey] {
+	revBefore := d.readRevocationTimes(ctx, t)
+	if revBefore[userKey] != 0 {
 		t.Fatalf("the user key %s is revoked before the delete", userKey)
 	}
 	step(t, "the account holds %d revocation(s) before the delete", len(revBefore))
@@ -154,14 +137,14 @@ func TestE2EDeleteUnderPolicy(t *testing.T) {
 	unchanged := func(what string) {
 		t.Helper()
 		a := d.readAccount(ctx, t)
-		r := d.readRevocations(ctx, t)
-		if a.jti != withGus.jti || !equalKeys(withGus.keys, a.keys) || len(r) != len(revBefore) {
+		r := d.readRevocationTimes(ctx, t)
+		if a.jti != withGus.jti || !equalKeys(withGus.keys, a.keys) || !maps.Equal(r, revBefore) {
 			t.Errorf("the account changed although %s: jti %s -> %s, %d -> %d keys, %d -> %d revocations", what, withGus.jti, a.jti, len(withGus.keys), len(a.keys), len(revBefore), len(r))
 		} else {
 			step(t, "nothing changed on the account after %s: jti %s, %d signing keys, %d revocations", what, a.jti, len(a.keys), len(r))
 		}
-		if _, err := os.Stat(credsFile); err != nil {
-			t.Errorf("the creds file is gone after %s: %v", what, err)
+		if got, err := os.ReadFile(credsFile); err != nil || !bytes.Equal(got, raw) {
+			t.Errorf("the creds file changed or is gone after %s (err %v)", what, err)
 		}
 		if got := cidsOf(d.connz(ctx, t), gus); !slices.Equal(got, cids[gus]) {
 			t.Errorf("%s's connection changed after %s: %v -> %v", gus, what, cids[gus], got)
@@ -185,7 +168,29 @@ func TestE2EDeleteUnderPolicy(t *testing.T) {
 	wantOut(t, "delete --dry-run without the operator key", r, 0)
 	unchanged("the dry run")
 
-	// 4. with the key.
+	// 4. with the key. This process holds a connection of its own with gus's credential across the delete: it never closes
+	// it, so if it ends, the server ended it, whatever gus's serve process does.
+	revoked := make(chan struct{}, 1) // the server said that it closes held because the user is revoked
+	held, err := d.dialAs(ctx, t, gus, nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
+		if errors.Is(err, nats.ErrAuthRevoked) {
+			select {
+			case revoked <- struct{}{}:
+			default:
+			}
+		}
+	}))
+	if err != nil {
+		t.Fatalf("connect with %s's credential before the delete: %v", gus, err)
+	}
+	defer held.Close()
+	gusAddr, err := sap.ParseAddress(gus)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inbox := gusAddr.InboxStream()
+	if _, err := v.js.Stream(ctx, inbox); err != nil {
+		t.Fatalf("%s's inbox stream %s before the delete: %v", gus, inbox, err)
+	}
 	r, took := d.timedDelete(ctx, gus)
 	recordCommand(d.policyShow("endpoint delete "+gus+" --yes"), r.Out, r.RC)
 	step(t, "delete of %s took %s", gus, took.Round(time.Millisecond))
@@ -214,8 +219,9 @@ func TestE2EDeleteUnderPolicy(t *testing.T) {
 	} else {
 		step(t, "the account's signing keys lost exactly %s's scoped key (%d -> %d); every other key and template is identical", gus, len(withGus.keys), len(gone.keys))
 	}
-	revAfter := d.readRevocations(ctx, t)
-	if !revAfter[userKey] {
+	revAfter := d.readRevocationTimes(ctx, t)
+	sameRevocations(t, revBefore, revAfter, "the delete")
+	if revAfter[userKey] == 0 {
 		t.Errorf("%s's user key %s is not in the account's revocations", gus, userKey)
 	} else {
 		step(t, "%s's user key %s is in the account's revocations (%d -> %d)", gus, userKey, len(revBefore), len(revAfter))
@@ -230,10 +236,18 @@ func TestE2EDeleteUnderPolicy(t *testing.T) {
 		t.Errorf("%s still has connections %v after the delete", gus, got)
 	} else {
 		step(t, "%s's connection (ids %v) is gone from the server", gus, cids[gus])
-		if sp := d.serves[gus]; sp != nil && sp.alive() {
-			step(t, "%s's serve process is still running: the server closed the connection, the process did not quit", gus)
-		} else {
-			note("the server no longer lists %s's connection; its serve process had exited by the time it was checked, so whether the server closed the connection or the process quit first is not asserted", gus)
+	}
+	for !held.IsClosed() && time.Now().Before(deadline) {
+		time.Sleep(100 * time.Millisecond)
+	}
+	if !held.IsClosed() {
+		t.Errorf("a connection this test held with %s's credential is still open after the delete", gus)
+	} else {
+		select {
+		case <-revoked:
+			step(t, "the server closed the connection this test held with %s's credential: %v", gus, nats.ErrAuthRevoked)
+		case <-time.After(5 * time.Second):
+			t.Errorf("the connection this test held with %s's credential closed, but not because the user is revoked: %v", gus, held.LastError())
 		}
 	}
 	// A fresh connection with the old creds (the copy on the endpoint host: the archived marker keeps no key) is
@@ -262,11 +276,17 @@ func TestE2EDeleteUnderPolicy(t *testing.T) {
 		}
 	}
 	d.expectMail(ctx, t, design, build) // dev -> dev still works
-	if rr := d.mail(ctx, design, gus, token("mail")); rr.RC == 0 {
+	rr := d.mail(ctx, design, gus, token("mail"))
+	if rr.RC == 0 {
 		t.Errorf("mail design -> %s exited 0 after the delete, want it not delivered", gus)
 	} else {
 		step(t, "mail design -> %s is not deliverable (exit %d)", gus, rr.RC)
 		note("send to the deleted address:\n```\n%s\n```", rr.Out)
+	}
+	if _, err := v.js.Stream(ctx, inbox); !errors.Is(err, jetstream.ErrStreamNotFound) {
+		t.Errorf("%s's inbox stream %s after the delete and that send: got %v, want none", gus, inbox, err)
+	} else {
+		step(t, "%s's inbox stream %s is gone, so that mail was stored nowhere", gus, inbox)
 	}
 	if _, err := os.Stat(credsFile); err == nil {
 		t.Errorf("the creds file %s is still in place after the delete", credsFile)
@@ -282,11 +302,45 @@ func TestE2EDeleteUnderPolicy(t *testing.T) {
 	r = d.policyCtlRaw(ctx, "endpoint", "delete", gus, "--yes")
 	wantOut(t, "delete "+gus+" again", r, 1, "no endpoint "+gus)
 	again := d.readAccount(ctx, t)
-	if again.jti != gone.jti || !equalKeys(gone.keys, again.keys) || len(d.readRevocations(ctx, t)) != len(revAfter) {
+	if again.jti != gone.jti || !equalKeys(gone.keys, again.keys) || !maps.Equal(d.readRevocationTimes(ctx, t), revAfter) {
 		t.Errorf("the second delete changed the account: jti %s -> %s", gone.jti, again.jti)
 	} else {
 		step(t, "the second delete changed nothing: jti %s, %d signing keys, %d revocations", again.jti, len(again.keys), len(revAfter))
 	}
+
+	// 5a. an endpoint made while the policy switch was off: in the directory, not in force, no scoped key. Its delete
+	// revokes its credential and leaves every signing key.
+	t.Run("made with the switch off", func(t *testing.T) {
+		const off = "acme.dev.off"
+		wantOut(t, "create "+off+" without the switch", d.admin(ctx, "mashctl", "endpoint", "create", off), 0, "Created endpoint "+off)
+		if _, err := os.Stat(filepath.Join(keyDir, "endpoints", off+".nk")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s has a scoped key in the key store (err %v); this step needs one without", off, err)
+		}
+		offCreds, err := os.ReadFile(filepath.Join(d.mash, off+".creds"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := d.ep.putFile(ctx, filepath.Join(d.mash, off+".creds"), d.epCreds(off), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		offClaims, err := credsClaims(offCreds)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := d.connectAs(ctx, t, off); err != nil {
+			t.Fatalf("connect with %s's credential before the delete: %v", off, err)
+		}
+		before := d.readAccount(ctx, t)
+		wantOut(t, "delete "+off, d.policyCtlRaw(ctx, "endpoint", "delete", off, "--yes"), 0, "deleted "+off)
+		after := d.readAccount(ctx, t)
+		if !equalKeys(before.keys, after.keys) || d.readRevocationTimes(ctx, t)[offClaims.Subject] == 0 {
+			t.Errorf("after the delete: %d -> %d signing keys, user key revoked: %v", len(before.keys), len(after.keys), d.readRevocationTimes(ctx, t)[offClaims.Subject] != 0)
+		}
+		if err := d.connectAs(ctx, t, off); !errors.Is(err, nats.ErrAuthorization) && !errors.Is(err, nats.ErrAuthRevoked) {
+			t.Errorf("a connect with %s's old credential was not rejected at authentication: %v", off, err)
+		}
+		d.wantShown(ctx, t, 1, 0)
+	})
 
 	// 6. timing: ten more, each created and then deleted.
 	t.Run("timing", func(t *testing.T) {
@@ -315,9 +369,9 @@ func TestE2EDeleteUnderPolicy(t *testing.T) {
 	})
 }
 
-// connectAs opens a new NATS connection with addr's credentials, read from the endpoint host, closes it and returns
-// what the connect returned.
-func (d *deployment) connectAs(ctx context.Context, t *testing.T, addr string) error {
+// dialAs opens a new NATS connection with addr's credentials, read from the endpoint host. It does not reconnect: once
+// the server closes it, it stays closed.
+func (d *deployment) dialAs(ctx context.Context, t *testing.T, addr string, extra ...nats.Option) (*nats.Conn, error) {
 	t.Helper()
 	raw, err := d.ep.get(ctx, d.epCreds(addr))
 	if err != nil {
@@ -325,7 +379,13 @@ func (d *deployment) connectAs(ctx context.Context, t *testing.T, addr string) e
 	}
 	opts := append(append([]nats.Option{}, natsauth.TLSOptions(d.driver(ctx, t).cfg.TLSCA, "", "")...),
 		natsauth.UserCredentialBytes(raw), nats.Name("policye2e-deleted"), nats.NoReconnect(), nats.Timeout(10*time.Second))
-	nc, err := nats.Connect(d.url, opts...)
+	return nats.Connect(d.url, append(opts, extra...)...)
+}
+
+// connectAs opens such a connection, closes it and returns what the connect returned.
+func (d *deployment) connectAs(ctx context.Context, t *testing.T, addr string) error {
+	t.Helper()
+	nc, err := d.dialAs(ctx, t, addr)
 	if err == nil {
 		nc.Close()
 	}

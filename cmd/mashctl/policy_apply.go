@@ -161,7 +161,7 @@ func runPolicyApply(args []string, g cliframe.Global, env func(string) string, l
 	var err error
 	ap := &applyRun{dry: dry}
 	if cfg, err = loadConfig(env, lookup); err != nil {
-		return cliframe.Report(stdout, stderr, err, jsonOut)
+		return cliframe.ReportFold(stdout, stderr, err, jsonOut)
 	}
 	// REQ-013: no operator key stops the run before the file is read, a plan is made or a server is asked.
 	if code := policyApplyStop(file, cfg, env, jsonOut, stdout, stderr); code != 0 {
@@ -169,7 +169,7 @@ func runPolicyApply(args []string, g cliframe.Global, env func(string) string, l
 	}
 	if expect == nil {
 		if src, err = readFile(); err != nil {
-			return cliframe.Report(stdout, stderr, err, jsonOut)
+			return cliframe.ReportFold(stdout, stderr, err, jsonOut)
 		}
 	}
 	if expect != nil {
@@ -177,7 +177,7 @@ func runPolicyApply(args []string, g cliframe.Global, env func(string) string, l
 		// even a file that cannot be read.
 		st, err := openPlanState(file, env, lookup)
 		if err != nil {
-			return cliframe.Report(stdout, stderr, err, jsonOut)
+			return cliframe.ReportFold(stdout, stderr, err, jsonOut)
 		}
 		defer st.close()
 		ap.state = st
@@ -186,7 +186,7 @@ func runPolicyApply(args []string, g cliframe.Global, env func(string) string, l
 			return v.outcome(policyapply.Status{}, &policyapply.ExpectGenerationError{Expected: *expect, InForce: inForce}, ap, expect, nil)
 		}
 		if src, err = readFile(); err != nil {
-			return cliframe.Report(stdout, stderr, err, jsonOut)
+			return cliframe.ReportFold(stdout, stderr, err, jsonOut)
 		}
 	}
 	res, low := policycheck.Lowered(src, policycheck.Options{File: echo.Path(file), Owner: cfg.Owner})
@@ -231,9 +231,9 @@ func runPolicyApply(args []string, g cliframe.Global, env func(string) string, l
 	eng, err := policyConnect(ctx, ap.cfg)
 	if err != nil {
 		if f := serverAddrNote(err, unchangedNote(dry)); f != nil {
-			return cliframe.Report(stdout, stderr, f, jsonOut)
+			return cliframe.ReportFold(stdout, stderr, f, jsonOut)
 		}
-		return cliframe.Report(stdout, stderr, cliframe.Failf("cannot open the policy engine: %s; nothing was changed", config.Clean(err.Error())), jsonOut)
+		return cliframe.ReportFold(stdout, stderr, cliframe.Failf("cannot open the policy engine: %s; nothing was changed", config.Clean(err.Error())), jsonOut)
 	}
 	defer eng.Close()
 	// The stops above were judged against the generation this run planned from. Without --expect-generation, a
@@ -513,8 +513,15 @@ func (v *applyView) outcome(st policyapply.Status, aerr error, ap *applyRun, exp
 		return v.refusals(rf.List, st)
 	case errors.Is(aerr, apply.ErrIssuerNotAccepted): // the issuer check: nothing was pushed
 		return issuerRefused("apply failed: "+config.Clean(aerr.Error()), v.keyFile, v.againUnits(), v.jsonOut, v.stdout, v.stderr)
+	case errors.Is(aerr, policyapply.ErrRevocationsLost):
+		f := cliframe.Failf("apply failed: %s", config.Clean(aerr.Error()))
+		// A reissue and a delete put them back only under a policy in force, and refuse while a generation is pending (#3041).
+		if !v.finish && ap.inForceGen > 0 && ap.pendingGen == 0 {
+			f = f.WithHint(putBackHint(v.applyCmd()))
+		}
+		return cliframe.ReportFold(v.stdout, v.stderr, f, v.jsonOut)
 	case aerr != nil:
-		return cliframe.Report(v.stdout, v.stderr, cliframe.Failf("apply failed: %s", config.Clean(aerr.Error())), v.jsonOut)
+		return cliframe.ReportFold(v.stdout, v.stderr, cliframe.Failf("apply failed: %s", config.Clean(aerr.Error())), v.jsonOut)
 	}
 	switch st.State {
 	case policyapply.StateDryRun:
@@ -537,7 +544,7 @@ func (v *applyView) outcome(st policyapply.Status, aerr error, ap *applyRun, exp
 	case policyapply.StateApplied:
 		return v.applied(st, cut)
 	}
-	return cliframe.Report(v.stdout, v.stderr, cliframe.Failf("apply ended in state %q; run: mashctl policy show", string(st.State)), v.jsonOut)
+	return cliframe.ReportFold(v.stdout, v.stderr, cliframe.Failf("apply ended in state %q; run: mashctl policy show", string(st.State)), v.jsonOut)
 }
 
 func (v *applyView) applied(st policyapply.Status, cut []policycutoff.Cut) int {
@@ -620,13 +627,12 @@ func rejectedJSON(st policyapply.Status) ([]applyServerJSON, []policyapply.Failu
 
 // rejected is a push no server applied (REQ-011): the repair, and no restart before it.
 func (v *applyView) rejected(st policyapply.Status) int {
-	hint := rejectedRepair(v.keyFile) + ":\n  " + v.applyCmd()
 	if v.jsonOut {
 		parts := []string{rejectedHead}
 		for _, l := range rejectedCause {
 			parts = append(parts, strings.TrimSpace(l))
 		}
-		parts = append(parts, strings.ReplaceAll(hint, "\n  ", " "))
+		parts = append(parts, repairSentence(v.keyFile)+", then run the same command again: "+strings.Join(v.againUnits(), " "))
 		j := v.base(outcomePartial, st.Generation, strings.Join(parts, " "))
 		j.Servers, j.Failing = rejectedJSON(st)
 		writeJSON(v.stdout, j)
@@ -636,7 +642,11 @@ func (v *applyView) rejected(st policyapply.Status) int {
 	for _, l := range rejectedLines(st.Rejected, func(n string) string { return n }) {
 		fmt.Fprintln(v.stderr, wrapLine(l))
 	}
-	fmt.Fprintln(v.stderr, "hint: "+hint)
+	for _, l := range rejectedRepair(v.keyFile) {
+		fmt.Fprintln(v.stderr, l)
+	}
+	// "hint:" is laid out with the command so the first line leaves room for it.
+	fmt.Fprintln(v.stderr, "hint: "+strings.TrimPrefix(commandLines(append([]string{"hint:"}, v.againUnits()...)), "  hint: "))
 	return 1
 }
 
@@ -714,10 +724,12 @@ func (v *applyView) finishedElsewhere(inForce uint64) int {
 
 // finishJSON is the --json answer of apply --finish --dry-run: the plan the engine gave, and nothing was pushed.
 type finishJSON struct {
-	Outcome string        `json:"outcome"`
-	DryRun  bool          `json:"dry_run"`
-	Changed bool          `json:"changed"`
-	Plan    *listset.Plan `json:"plan"`
+	Outcome  string        `json:"outcome"`
+	DryRun   bool          `json:"dry_run"`
+	Changed  bool          `json:"changed"`
+	Plan     *listset.Plan `json:"plan"`
+	Warnings []string      `json:"warnings"`
+	Unbound  []string      `json:"unbound,omitempty"`
 }
 
 // runPolicyFinish is `mashctl policy apply --finish [--dry-run]`: it has the engine finish the pending generation
@@ -728,7 +740,7 @@ func runPolicyFinish(dry bool, g cliframe.Global, env func(string) string, looku
 	jsonOut := g.JSON
 	cfg, err := loadCtlConfig(env, lookup, true)
 	if err != nil {
-		return cliframe.Report(stdout, stderr, failErr(err), jsonOut)
+		return cliframe.ReportFold(stdout, stderr, failErr(err), jsonOut)
 	}
 	if code := policyApplyStop("", cfg, env, jsonOut, stdout, stderr); code != 0 {
 		return code
@@ -737,9 +749,9 @@ func runPolicyFinish(dry bool, g cliframe.Global, env func(string) string, looku
 	eng, err := policyConnect(ctx, cfg)
 	if err != nil {
 		if f := serverAddrNote(err, unchangedNote(dry)); f != nil {
-			return cliframe.Report(stdout, stderr, f, jsonOut)
+			return cliframe.ReportFold(stdout, stderr, f, jsonOut)
 		}
-		return cliframe.Report(stdout, stderr, cliframe.Failf("cannot open the policy engine: %s; nothing was changed", config.Clean(err.Error())), jsonOut)
+		return cliframe.ReportFold(stdout, stderr, cliframe.Failf("cannot open the policy engine: %s; nothing was changed", config.Clean(err.Error())), jsonOut)
 	}
 	defer eng.Close()
 	var plan *listset.Plan
@@ -749,7 +761,12 @@ func runPolicyFinish(dry bool, g cliframe.Global, env func(string) string, looku
 			fmt.Fprint(stdout, policydoc.RenderPlan(policydoc.DiffPlan{Plan: p, SizeLimits: policydoc.SizeLimitsDefault}))
 		}
 	}})
-	v := &applyView{jsonOut: jsonOut, finish: true, warnings: []string{}, keyFile: operatorKeyFile(cfg, env), global: g, dry: dry, stdout: stdout, stderr: stderr}
+	// Read after the engine: a finished generation is then on every server.
+	warnLines, warnings, unbound := finishUnbound(env, lookup, g.Detail)
+	for _, l := range warnLines {
+		fmt.Fprintln(stderr, l)
+	}
+	v := &applyView{jsonOut: jsonOut, finish: true, warnings: append([]string{}, warnings...), unbound: unbound, keyFile: operatorKeyFile(cfg, env), global: g, dry: dry, stdout: stdout, stderr: stderr}
 	if st.Generation > 0 {
 		// The engine finishes the pending generation as the successor of the one in force (it expects Generation-1).
 		v.was = st.Generation - 1
@@ -764,7 +781,7 @@ func runPolicyFinish(dry bool, g cliframe.Global, env func(string) string, looku
 			[]string{"apply the file that made it: mashctl policy apply FILE"})
 	}
 	if ferr == nil && st.State == policyapply.StateDryRun && jsonOut {
-		writeJSON(stdout, finishJSON{Outcome: outcomeDryRun, DryRun: true, Plan: plan})
+		writeJSON(stdout, finishJSON{Outcome: outcomeDryRun, DryRun: true, Plan: plan, Warnings: v.warnings, Unbound: v.unbound})
 		return 0
 	}
 	return v.outcome(st, ferr, &applyRun{}, nil, nil)

@@ -24,10 +24,18 @@ var ErrNotConfirmed = errors.New("the revocation was pushed but not confirmed")
 type ConfirmError struct {
 	Confirmed, Listed int
 	Msg               string
+	// Unapplied says that every server answered OK and none applies the pushed record (KeptPrevious).
+	Unapplied bool
 }
 
 func (e *ConfirmError) Error() string        { return e.Msg }
 func (e *ConfirmError) Is(target error) bool { return target == ErrNotConfirmed }
+
+// Unapplied reports whether err's chain holds a ConfirmError of a push that no server applied.
+func Unapplied(err error) bool {
+	var ce *ConfirmError
+	return errors.As(err, &ce) && ce.Unapplied
+}
 
 // ConfirmCounts returns the counts of a ConfirmError in err's chain.
 func ConfirmCounts(err error) (confirmed, listed int, ok bool) {
@@ -220,7 +228,8 @@ func revokeHeld(ctx context.Context, p RevokeParams, users []string, now func() 
 	}
 
 	var claims *jwt.AccountClaims
-	var token string
+	var token, cur string // cur is the record token was built from
+	var applied string    // the record the servers applied just before the push (baseJWT.applied)
 	// Every record read in this call, by both lookups of every try: what one of them revokes is kept (ADR 0282).
 	var read []*jwt.AccountClaims
 	for attempt := 0; ; attempt++ {
@@ -234,7 +243,7 @@ func revokeHeld(ctx context.Context, p RevokeParams, users []string, now func() 
 		if err := laterRevocation(base.revoking(), users, p.At); err != nil {
 			return res, err
 		}
-		cur := base.token
+		cur = base.token
 		claims = base.claims
 		res.Warning = base.warn
 		if cur == "" {
@@ -292,9 +301,9 @@ func revokeHeld(ctx context.Context, p RevokeParams, users []string, now func() 
 			if at, ok := p.At[u]; ok {
 				stamp = at
 			}
-			old, has := before[revocationKey(u)]
+			old, has := before[RevocationKey(u)]
 			// Already only when the record to sign says what the base said: another copy's later time raises it.
-			if has && old >= stamp.Unix() && claims.Revocations[revocationKey(u)] == old {
+			if has && old >= stamp.Unix() && claims.Revocations[RevocationKey(u)] == old {
 				res.Already = append(res.Already, u)
 				continue
 			}
@@ -331,7 +340,8 @@ func revokeHeld(ctx context.Context, p RevokeParams, users []string, now func() 
 		if err := laterRevocation(again.revoking(), users, p.At); err != nil {
 			return res, err
 		}
-		if again.token == cur && missingRevocation(claims, again.revoking()) == "" {
+		applied = again.applied
+		if again.token == cur && MissingRevocation(claims, again.revoking()) == "" {
 			break
 		}
 		if attempt == 1 {
@@ -350,6 +360,16 @@ func revokeHeld(ctx context.Context, p RevokeParams, users []string, now func() 
 	}
 	proof, msg := verifyRevoked(ctx, p, acctPub, trust, token, set.Servers)
 	res.ByApplied, res.ByStored = proof.ByApplied, proof.ByStored
+	// Every server answered OK and still applies the record from before the push: running again changes nothing. That is
+	// not always cur: on a rerun cur is the stored copy an earlier push left, which no server applies.
+	if msg != "" && len(acks) == len(set.Names) && (KeptPrevious(proof, applied) || KeptPrevious(proof, cur)) {
+		err := notConfirmed(acks, set, p.Servers, "revoke: %s: no server applied it, they still apply the record from before. The likely cause: the operator key in the key directory is not one the server trusts. Do not restart a server before the repair: it would load that record and refuse every endpoint of the account. Put the server's operator key back in the key directory, then run again", ErrNotConfirmed)
+		var ce *ConfirmError
+		if errors.As(err, &ce) {
+			ce.Unapplied = true
+		}
+		return res, err
+	}
 	if msg != "" {
 		return res, notConfirmed(acks, set, p.Servers, "revoke: %s: %d server(s) acknowledged the update but the read-back %s; running the revoke again is safe", ErrNotConfirmed, len(acks), msg)
 	}

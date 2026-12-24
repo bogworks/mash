@@ -373,7 +373,7 @@ func TestGoTestAction_thePartsSplitTheSuite(t *testing.T) {
 	}{
 		{"untagged", untagged, []string{
 			"go vet ./...",
-			"go run ./scripts/ci-test-parts -split ./cmd/mashctl/ -parts 4 -timeout 30m ./...",
+			"go run ./scripts/ci-test-parts -split ./cmd/mashctl/ -split ./internal/endpoint/ -parts 4 -timeout 30m ./...",
 		}},
 		{"policy", policy, []string{
 			"go vet -tags policy ./cmd/mashctl/ ./internal/policycheck/ ./internal/features/",

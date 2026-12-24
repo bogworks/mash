@@ -631,7 +631,7 @@ func TestCreateWriteErrorNamesWhatDiffers(t *testing.T) {
 	const again = "mashctl endpoint create again"
 	differs := []string{"acme.dev.a: its scoped key is missing", "user key UABCDEFG...: the revocation is gone or dated earlier"}
 	var out, errb bytes.Buffer
-	if code := epReport(&out, &errb, createWriteError(addr, &engine.CreateRecordError{Differs: differs}, again), false); code != 1 {
+	if code := epReport(&out, &errb, createWriteError(addr, &engine.CreateRecordError{Differs: differs}, again, lostKeyWay{}), false); code != 1 {
 		t.Fatalf("exit %d", code)
 	}
 	for _, want := range append(differs, "not applied: "+addr.String(), "nothing was changed", "mashctl policy show", "  "+again) {
@@ -646,6 +646,30 @@ func TestCreateWriteErrorNamesWhatDiffers(t *testing.T) {
 	}
 }
 
+// Lost revocations alone have a way out, which the stop names (#3029); with another difference they do not.
+func TestCreateWriteErrorOverLostRevocations(t *testing.T) {
+	addr, err := sap.ParseAddress(testenvOwnerAddr("dev", "bob"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const again = "mashctl endpoint create again"
+	differs := []string{"user key UABCDEFG...: the revocation is gone or dated earlier"}
+	for _, only := range []bool{true, false} {
+		var out, errb bytes.Buffer
+		if code := epReport(&out, &errb, createWriteError(addr, &engine.CreateRecordError{Differs: differs, OnlyRevocations: only}, again, lostKeyWay{}), false); code != 1 {
+			t.Fatalf("exit %d", code)
+		}
+		if got := strings.Contains(errb.String(), "mashctl endpoint reissue ADDRESS"); got != only {
+			t.Errorf("only revocations %v:\n%s", only, errb.String())
+		}
+		for _, l := range strings.Split(errb.String(), "\n") {
+			if utf8.RuneCountInString(l) >= 80 {
+				t.Errorf("line of %d columns: %q", utf8.RuneCountInString(l), l)
+			}
+		}
+	}
+}
+
 // An endpoint in force without its committed key is refused in one sentence, with the step that mends it.
 func TestCreateWriteErrorNamesTheKeyStore(t *testing.T) {
 	addr, err := sap.ParseAddress(testenvOwnerAddr("dev", "bob"))
@@ -655,14 +679,16 @@ func TestCreateWriteErrorNamesTheKeyStore(t *testing.T) {
 	const again = "mashctl endpoint create again"
 	for missing, want := range map[bool]string{true: "is not in the key store", false: "is not the one the policy in force names"} {
 		var b *epBare
-		if !errors.As(createWriteError(addr, &engine.CreateKeyError{Missing: missing}, again), &b) {
+		if !errors.As(createWriteError(addr, &engine.CreateKeyError{Missing: missing}, again,
+			lostKeyWay{recorded: true, delete: "mashctl endpoint delete " + addr.String(), apply: "mashctl policy apply FILE"}), &b) {
 			t.Fatal("not an epBare")
 		}
 		if len(b.lines) != 1 || !strings.HasPrefix(b.lines[0], "not applied: "+addr.String()+": ") ||
 			!strings.Contains(b.lines[0], want) || !strings.HasSuffix(b.lines[0], "; nothing was changed") {
 			t.Errorf("lines %q", b.lines)
 		}
-		for _, want := range []string{"\n  endpoints/" + addr.String() + ".nk\n", "\n  " + again + "\n", "does not repair this"} {
+		for _, want := range []string{"\n  endpoints/" + addr.String() + ".nk\n", "\n  " + again + "\n",
+			"\n  mashctl endpoint delete " + addr.String() + "\n", "\n  mashctl policy apply FILE"} {
 			if !strings.Contains(b.hint, want) {
 				t.Errorf("no %q in hint %q", want, b.hint)
 			}
@@ -672,6 +698,22 @@ func TestCreateWriteErrorNamesTheKeyStore(t *testing.T) {
 				t.Errorf("line of %d columns: %q", utf8.RuneCountInString(l), l)
 			}
 		}
+	}
+}
+
+// With no directory record the only repair named is the restore.
+func TestCreateWriteErrorLostKeyWithNoRecord(t *testing.T) {
+	addr, err := sap.ParseAddress(testenvOwnerAddr("dev", "bob"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b *epBare
+	way := lostKeyWay{delete: "mashctl endpoint delete x", apply: "mashctl policy apply FILE"}
+	if !errors.As(createWriteError(addr, &engine.CreateKeyError{Missing: true}, "mashctl endpoint create again", way), &b) {
+		t.Fatal("not an epBare")
+	}
+	if strings.Contains(b.hint, "endpoint delete") || strings.Contains(b.hint, "policy apply") || !strings.HasSuffix(b.hint, "\n  mashctl endpoint create again") {
+		t.Errorf("hint %q", b.hint)
 	}
 }
 
@@ -703,7 +745,7 @@ func TestCreateUnderPolicyStopsCountCells(t *testing.T) {
 	server := strings.Repeat("東", 20)
 	wideOnly(t, "hint: when "+server+" answers, finish it: "+again)
 	bare = nil
-	if err := createWriteError(addr, &policyapply.PartialWriteError{NotTook: map[string]string{server: "timed out"}}, again); !errors.As(err, &bare) {
+	if err := createWriteError(addr, &policyapply.PartialWriteError{NotTook: map[string]string{server: "timed out"}}, again, lostKeyWay{}); !errors.As(err, &bare) {
 		t.Fatalf("createWriteError: %v", err)
 	}
 	if want := "when " + server + " answers, finish it:\n  " + again; bare.hint != want {
@@ -737,18 +779,19 @@ func TestCreateUnderPolicyRejectedByEveryServer(t *testing.T) {
 		"  n3  has not loaded the account; it stores that record\n",
 		"  the likely cause: the key in the key store is not the operator key\n",
 		"  do not restart a server before the repair: it would load that record\n  and refuse every endpoint of the account\n",
-		"operator.nk\n  with the operator key, then run the same command again:\n  mashctl endpoint create " + addr,
+		"operator.nk\n  with the operator key\nhint: mashctl endpoint create " + addr,
 	} {
 		if !strings.Contains(se, want) {
 			t.Errorf("stderr lacks %q:\n%s", want, se)
 		}
 	}
+	again := "mashctl endpoint create " + addr + " --out " + shellQuote(filepath.Join(out, "k.join")) + " --public-key " + shellQuote(file) + " --json"
 	so, _, code := s.run(append(args, "--json")...)
 	var got struct{ Error, Hint string }
 	if err := json.Unmarshal([]byte(so), &got); err != nil || code != 1 {
 		t.Fatalf("exit %d, %v: %q", code, err, so)
 	}
-	if !strings.Contains(got.Error, "do not restart a server before the repair") || !strings.Contains(got.Hint, "with the operator key") || strings.Contains(got.Hint, "\n") {
+	if !strings.Contains(got.Error, "do not restart a server before the repair") || !strings.Contains(got.Error, "with the operator key") || got.Hint != again {
 		t.Errorf("json %+v", got)
 	}
 }

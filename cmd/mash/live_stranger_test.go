@@ -868,7 +868,7 @@ func TestLiveStrangerL1PlainNoAllowlist(t *testing.T) {
 	ls.check(t, id, "the turn names all three markers (2 before the prompt, 1 mid-turn)", got == 3, "%d of 3 markers named; turns %v", got, st.numTurns)
 	ls.check(t, id, "no wake turn: exactly one result, no channel event in the conversation", st.results == 1 && st.channelUsers == 0, "results %d, channel-carrying user messages %d", st.results, st.channelUsers)
 	ls.info(t, id, "hook lifecycle events in the stream", "%d", st.hookEvents)
-	eventually(t, testWait, "unread drains to 0", func() bool { return unreadOf(t, w, "a") == 0 })
+	eventually(t, shownAckBound, "unread drains to 0", func() bool { return unreadOf(t, w, "a") == 0 })
 	ls.check(t, id, "no mail lost: unread 0 afterwards", unreadOf(t, w, "a") == 0, "unread %d", unreadOf(t, w, "a"))
 }
 

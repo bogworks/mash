@@ -250,7 +250,8 @@ Applying is safe to run again:
   ones, so a narrowing is not account-wide yet. Run `mashctl policy apply
   --finish` when the server answers.
 - **A wrong key.** If the key in the key store is not the operator key, no
-  server applies the record, and `apply` says so. Replace the key with the
+  server applies the record, and `apply`, `endpoint create`, `delete` and
+  `reissue` say so. Replace the key with the
   operator key and run the same command again. Do not restart a server before
   you have: it would load the bad record and refuse every endpoint.
 
@@ -265,7 +266,7 @@ Endpoints under a policy:
 - `endpoint delete` removes the key and template and revokes the user key in
   one push proved on every server. The credential stops working at once, and
   the server closes the endpoint's connection. If a server missed it, the
-  output says the credential still works there; run the same command again.
+  output says the credential may still work there; run the same command again.
 - `endpoint reissue` after a lost user seed signs the new credential with the
   same scoped key and revokes the old user key. A leaked scoped key mints
   credentials with that endpoint's reach, so delete the endpoint and create a

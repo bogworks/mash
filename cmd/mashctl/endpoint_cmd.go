@@ -36,6 +36,7 @@ type epSpec struct {
 
 // epInput is what the command line of an endpoint command holds.
 type epInput struct {
+	global cliframe.Global // the global flags, for the commands a hint names
 	pos    []string
 	flags  map[string]bool
 	values map[string]string
@@ -63,8 +64,11 @@ type epRuntime struct {
 
 // parseEpInput reads args by the spec. -h and --help are handled before this. A positional argument is never echoed in
 // an error: a mistyped one may be a secret.
-func parseEpInput(s epSpec, args []string) (epInput, error) {
+func parseEpInput(s epSpec, args []string, g ...cliframe.Global) (epInput, error) {
 	in := epInput{flags: map[string]bool{}, values: map[string]string{}}
+	if len(g) > 0 {
+		in.global = g[0]
+	}
 	isFlag := map[string]bool{}
 	for _, f := range s.flags {
 		isFlag[f] = true
@@ -95,7 +99,7 @@ func parseEpInput(s epSpec, args []string) (epInput, error) {
 			return in, noValueFlag(name).WithHint(hint)
 		case a != "-" && strings.HasPrefix(a, "-"):
 			if s.takesAddress() && addressFlags[name] && len(in.pos) == 0 {
-				return in, addressIsArgument(s, args, i)
+				return in, addressIsArgument(s, args, i, in.global)
 			}
 			return in, unknownFlag(a).WithHint(hint)
 		default:
@@ -135,7 +139,7 @@ var addressFlags = map[string]bool{"--address": true, "--addr": true, "--name": 
 // argument the command does not know is left out. When the value is missing or is not an address, the hint is the help
 // of the verb: never an example address, never a command that acts. A word that starts with - is never the value of
 // the address option (it is the next flag, and stays where it is). at is where the option stands in args.
-func addressIsArgument(s epSpec, args []string, at int) error {
+func addressIsArgument(s epSpec, args []string, at int, g cliframe.Global) error {
 	helpHint := "mashctl endpoint " + s.name + " --help"
 	if s.verb != "" {
 		helpHint = "mashctl " + s.verb + " --help"
@@ -197,7 +201,7 @@ func addressIsArgument(s epSpec, args []string, at int) error {
 		}
 	}
 	hint := append([]string{"mashctl endpoint " + s.name, addr}, keys...)
-	return cliframe.Usagef("%s", msg).WithHint(strings.Join(append(hint, opts...), " "))
+	return cliframe.Usagef("%s", msg).WithHint(strings.Join(runAgain(g, false, append(hint, opts...)...), " "))
 }
 
 // jsonRequested reports whether args hold --json (bare, or with a value: the flag takes none, and that is the error
@@ -227,7 +231,7 @@ func runEp(s epSpec, g cliframe.Global, args []string, env func(string) string, 
 		fmt.Fprint(stdout, s.usage)
 		return 0
 	}
-	in, err := parseEpInput(s, args)
+	in, err := parseEpInput(s, args, g)
 	if err != nil {
 		return cliframe.ReportFold(stdout, stderr, err, jsonRequested(args))
 	}
@@ -308,24 +312,24 @@ func checkAddress(in *epInput) error {
 }
 
 // notFound is the failure of an address with no directory record.
-func notFound(a sap.Address) error {
-	return pathFail("no endpoint %s", "no endpoint", a.String()).WithHint("mashctl endpoint list")
+func (in *epInput) notFound(a sap.Address) error {
+	return pathFail("no endpoint %s", "no endpoint", a.String()).WithHint(in.cmd("mashctl endpoint list"))
 }
 
 // noInboxFail is the failure of an endpoint whose record exists but whose inbox stream is gone. The fix is the one doctor
 // names.
-func noInboxFail(a sap.Address) error {
-	return pathFail("%s has no inbox", "no inbox:", a.String()).WithHint("mashctl doctor")
+func noInboxFail(a sap.Address, hint string) error {
+	return pathFail("%s has no inbox", "no inbox:", a.String()).WithHint(hint)
 }
 
 // inboxFail words an error of a verb that reads or changes the inbox of a: a missing record and a missing inbox read the
 // same in every verb, with the dotted address; any other error is failErr's.
-func inboxFail(a sap.Address, err error) error {
+func (in *epInput) inboxFail(a sap.Address, err error) error {
 	switch {
 	case errors.Is(err, admin.ErrNoEndpoint):
-		return notFound(a)
+		return in.notFound(a)
 	case errors.Is(err, admin.ErrNoInbox):
-		return noInboxFail(a)
+		return noInboxFail(a, in.cmd("mashctl doctor"))
 	}
 	return failErr(err)
 }
@@ -358,7 +362,7 @@ func (rt *epRuntime) loadRecord(a sap.Address) (store.Record, error) {
 		if err := damagedIn(bad, a); err != nil {
 			return store.Record{}, err
 		}
-		return store.Record{}, notFound(a)
+		return store.Record{}, rt.in.notFound(a)
 	}
 	return r, nil
 }

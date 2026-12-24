@@ -42,11 +42,25 @@ type Deps struct {
 	// refuses a user JWT issued at or before the revocation of its key. A credential that is not later is refused with
 	// CodeClockBehind before the issue record is written.
 	IssuedAfter time.Time
+	// RevokeRecording, when non-nil, is what Reissue calls in place of Revoke, for a revocation that can refuse before
+	// it changes anything. It calls record as its last step before the change and changes nothing when record fails,
+	// so that a refusal leaves no issue record (#2877) and a key that cannot be recorded revokes nothing. When it has
+	// nothing to change it need not call record.
+	RevokeRecording func(ctx context.Context, userPub string, record func(context.Context) error) error
 }
 
 // IssuedLater reports whether a credential with the issue time iat is later than after, compared in unix seconds.
 // Every iat is later than the zero time.
 func IssuedLater(iat int64, after time.Time) bool { return after.IsZero() || iat > after.Unix() }
+
+// ClockBehind is the refusal of a credential of publicKey with the issue time iat that is not later than after, the
+// latest revocation of the key, or nil. A dry run asks it with the time now, as nothing is signed.
+func ClockBehind(publicKey string, iat int64, after time.Time) *Refusal {
+	if IssuedLater(iat, after) {
+		return nil
+	}
+	return &Refusal{Code: CodeClockBehind, Msg: fmt.Sprintf("this machine's clock is behind the revocation of the key %s..., so the server would refuse a credential signed now; correct the clock, then run the same command again", short(publicKey))}
+}
 
 // The refusal codes. When several apply, Create reports the first of: CodePublicKeyInvalid, CodeKeyRetired,
 // CodeAddressTaken, CodeClockBehind, CodeKeyUnknown, CodePublicKeyIssued, CodeKeyRevoked.
@@ -170,8 +184,8 @@ func (d Deps) record(ctx context.Context, addr sap.Address, publicKey, purpose, 
 	if err != nil || uc.IssuedAt <= 0 {
 		return errors.New("enroll: the signed credential has no readable issue time; no issue record was written")
 	}
-	if !IssuedLater(uc.IssuedAt, d.IssuedAfter) {
-		return &Refusal{Code: CodeClockBehind, Msg: fmt.Sprintf("this machine's clock is behind the revocation of the key %s..., so the server would refuse a credential signed now; correct the clock, then run the same command again", short(publicKey))}
+	if r := ClockBehind(publicKey, uc.IssuedAt, d.IssuedAfter); r != nil {
+		return r
 	}
 	gen := 0
 	if d.Generation != nil {
@@ -360,17 +374,39 @@ func Reissue(ctx context.Context, d Deps, addr sap.Address, publicKey string) (R
 		if tok, err = d.sign(ctx, addr, pub); err != nil {
 			return err
 		}
-		if err := d.record(ctx, addr, pub, store.PurposeRotation, tok, old == pub); err != nil {
+		recorded := false
+		record := func(ctx context.Context) error {
+			if recorded { // a write tried again: one record a run
+				return nil
+			}
+			err := d.record(ctx, addr, pub, store.PurposeRotation, tok, old == pub)
+			recorded = err == nil
 			return err
+		}
+		if d.RevokeRecording == nil {
+			if err := record(ctx); err != nil {
+				return err
+			}
 		}
 		// The old key is revoked before the directory record moves to the new one: a run killed between the two leaves
 		// the old key revoked and the record on it, and running the same command again moves the record (revoking again
 		// is safe). The other order would leave the old key valid with nothing that names it.
 		if old != pub {
-			if err := d.Revoke(ctx, old); err != nil {
+			var err error
+			if d.RevokeRecording != nil {
+				err = d.RevokeRecording(ctx, old, record)
+			} else {
+				err = d.Revoke(ctx, old)
+			}
+			if err != nil {
 				return fmt.Errorf("enroll: the old key %s... was not revoked, nothing else was changed: %w", short(old), err)
 			}
 			if err := d.Admin.MarkRevoked(ctx, old, time.Now()); err != nil && !errors.Is(err, admin.ErrNotRecorded) {
+				return err
+			}
+		}
+		if !recorded { // nothing had to be revoked
+			if err := record(ctx); err != nil {
 				return err
 			}
 		}

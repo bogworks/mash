@@ -131,7 +131,7 @@ func (u epUnsure) noRoom() bool { return u == epNoRoom || u == epNoRoomRaised }
 // damaged or incomplete record, nor for epNoRoomRaised; the staged file of a key with no room is kept. A plain reissue
 // reads the pending file beside the endpoint's creds path and would refuse it again, so that file is removed first; a
 // pending file beside a join file is not read by it.
-func epStagedUnsure(cfg config.Config, addr sap.Address, pending string, unsure epUnsure) (detail, hint string) {
+func epStagedUnsure(cfg config.Config, addr sap.Address, pending string, unsure epUnsure, reissue string) (detail, hint string) {
 	detail = epUnsureDetail("the staged key "+pending, unsure)
 	switch unsure {
 	case epBadRecord, epNoRoomRaised:
@@ -139,7 +139,7 @@ func epStagedUnsure(cfg config.Config, addr sap.Address, pending string, unsure 
 	case epNoRoom:
 		return detail, setupFix
 	}
-	hint = "mashctl endpoint reissue " + addr.String()
+	hint = reissue
 	if cp, err := credsFileFor(cfg, addr); err == nil && pending == cp+".pending" {
 		detail += fmt.Sprintf("; remove that file, then get a new key with %s", hint)
 		hint = "rm " + pending

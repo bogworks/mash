@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -379,7 +380,10 @@ func TestEndpointDeleteAgainHoldsThePolicyLock(t *testing.T) {
 // A delete run again that cannot take the policy lock does not say the endpoint was not deleted.
 func TestEndpointDeleteAgainWithNoPolicyLock(t *testing.T) {
 	s := deletedWithALostKey(t)
-	s.env[policyapply.PolicyBucketEnv] = "" // the lock cannot be taken, and fails at once
+	s.state(1, 0, policyapply.StateApplied)
+	fake, _ := fakeDelete(t, s, true)
+	fake.lockErr = errors.New("no answer")
+	fakeRevocations(t, onOneServerOnly)
 	ran := false
 	revokeUsers = func(context.Context, config.Config, func(string) string, int, []string, io.Writer, func(string) time.Time) (int, error) {
 		ran = true

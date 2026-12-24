@@ -411,14 +411,14 @@ func runPolicyShow(args []string, g cliframe.Global, env func(string) string, lo
 		return cliframe.Failf("cannot read the policy state: %s", config.Clean(strings.TrimPrefix(err.Error(), "mashctl policy: ")))
 	})
 	if err != nil {
-		return cliframe.Report(stdout, stderr, err, jsonOut)
+		return cliframe.ReportFold(stdout, stderr, err, jsonOut)
 	}
 	defer st.close()
 	cfg, res, capt, jwts, probeErr := st.cfg, st.res, st.capt, st.jwts, st.probeErr
 	probed := st.probed
 	v, warns, err := buildPolicyShow(cfg, res, capt, probed, jwts, detail)
 	if err != nil {
-		return cliframe.Report(stdout, stderr, cliframe.Failf("cannot read the policy state: %s", config.Clean(err.Error())), jsonOut)
+		return cliframe.ReportFold(stdout, stderr, cliframe.Failf("cannot read the policy state: %s", config.Clean(err.Error())), jsonOut)
 	}
 	v.ServersFrom = serversSource(cfg)
 	if probed != nil && !probed.Complete {
@@ -430,13 +430,16 @@ func runPolicyShow(args []string, g cliframe.Global, env func(string) string, lo
 		warns = append(warns, "warning: the servers were not asked and the ledger records no server generations, so none are shown; this does not say the policy is not in force")
 	}
 	if h := res.Header.InForceGeneration; h > 0 {
-		ub, uerr := engine.Unbound(st.ctx, newUnboundSource(st), cfg.Owner)
+		ub, bad, uerr := engine.Unbound(st.ctx, newUnboundSource(st), cfg.Owner)
+		for _, b := range bad {
+			warns = append(warns, cliframe.Fold("warning: "+badRecordText(b)))
+		}
 		if uerr != nil {
 			v.UnboundError = config.Clean(uerr.Error())
 			warns = append(warns, unboundCouldNotLine(unboundCouldNot(uerr)))
 		} else {
 			v.Unbound = ub
-			warns = append(warns, unboundWarning(ub, detail, true, true)...)
+			warns = append(warns, unboundWarning(ub, detail, true, true, runAgain(g, false)...)...)
 		}
 	}
 	if jsonOut {
@@ -503,21 +506,15 @@ func buildPolicyShow(cfg config.Config, res policydoc.ShowResult, c *ledgerCaptu
 	} else {
 		recGen := serverGenerations(recs, h.InForceGeneration, applied.InForce, v.PendingGeneration, applied.Pending, c.own)
 		up := true
-		answering := map[string]int{}
 		for _, sv := range recs.Servers {
 			name := sv.Name
 			if name == "" {
 				name = sv.ID
 			}
-			answering[name]++
 			v.Servers = append(v.Servers, policyShowServer{Server: name, ID: sv.ID, Reachable: &up, Gen: recGen[sv.ID]})
 		}
 		down := false
-		for _, s := range h.Servers {
-			if answering[s.Server] > 0 {
-				answering[s.Server]--
-				continue
-			}
+		for _, s := range unansweredServers(h.Servers, recs) {
 			v.Servers = append(v.Servers, policyShowServer{Server: s.Server, Reachable: &down, LastSeen: s.Generation})
 		}
 		for _, s := range v.Servers {
@@ -579,6 +576,29 @@ func buildPolicyShow(cfg config.Config, res policydoc.ShowResult, c *ledgerCaptu
 		v.Endpoints = groups
 	}
 	return v, warns, nil
+}
+
+// unansweredServers are the servers the status records that are not among those that answered. The status records
+// names only, so a recorded server answered when its name matches an answering one's name (its ID when it has none),
+// one for one, in the status's order.
+func unansweredServers(recorded []policyapply.ServerGeneration, recs *policyServerRecords) []policyapply.ServerGeneration {
+	answering := map[string]int{}
+	for _, sv := range recs.Servers {
+		name := sv.Name
+		if name == "" {
+			name = sv.ID
+		}
+		answering[name]++
+	}
+	var out []policyapply.ServerGeneration
+	for _, s := range recorded {
+		if answering[s.Server] > 0 {
+			answering[s.Server]--
+			continue
+		}
+		out = append(out, s)
+	}
+	return out
 }
 
 // serverGenerations maps the account JWT each server applies to a generation, by server ID. A server is on the

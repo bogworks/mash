@@ -828,3 +828,85 @@ func TestRecordedIssueTimeIsTheIat(t *testing.T) {
 		t.Errorf("create under a policy: not signed with the scoped key %s (%v)", spub, err)
 	}
 }
+
+// With RevokeRecording the issue record is the revocation's last step: a refusal leaves none (#2877), and a record
+// that cannot be written revokes nothing.
+func TestReissueRecordsAsTheLastStepBeforeTheChange(t *testing.T) {
+	h := newEnv(t)
+	ctx := context.Background()
+	a := addr("late")
+	_, old := newKey(t)
+	if _, err := enroll.Create(ctx, h.d, enroll.Request{Addr: a, PublicKey: old}); err != nil {
+		t.Fatal(err)
+	}
+	_, other := newKey(t)
+	if _, err := enroll.Create(ctx, h.d, enroll.Request{Addr: addr("else"), PublicKey: other}); err != nil {
+		t.Fatal(err)
+	}
+	_, nw := newKey(t)
+	changed := false
+	d := h.d
+	d.RevokeRecording = func(ctx context.Context, _ string, record func(context.Context) error) error {
+		if err := record(ctx); err != nil {
+			return err
+		}
+		// A write tried again asks again: the key is recorded once a run, so a dead context changes nothing.
+		dead, cancel := context.WithCancel(ctx)
+		cancel()
+		if err := record(dead); err != nil {
+			return err
+		}
+		changed = true
+		return nil
+	}
+	notRecorded := func(when string) {
+		t.Helper()
+		if _, found, err := h.adm.IssuedByKey(ctx, nw); err != nil || found {
+			t.Fatalf("%s: found=%v err=%v, want no issue record", when, found, err)
+		}
+		if u, _, _ := h.adm.UserOf(ctx, a); changed || u != old {
+			t.Fatalf("%s: changed=%v, the directory names %s", when, changed, u)
+		}
+	}
+
+	refusing := d
+	refusing.RevokeRecording = func(context.Context, string, func(context.Context) error) error { return errors.New("refused") }
+	if _, err := enroll.Reissue(ctx, refusing, a, nw); err == nil {
+		t.Fatal("a refused revocation succeeded")
+	}
+	notRecorded("refused")
+
+	var ref *enroll.Refusal
+	if _, err := enroll.Reissue(ctx, d, a, other); !errors.As(err, &ref) || ref.Code != enroll.CodePublicKeyIssued || changed {
+		t.Fatalf("another address's key: %v, changed=%v", err, changed)
+	}
+
+	js, err := jetstream.New(h.e.Conn(t, h.e.AdminCreds))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := js.Stream(ctx, "KV_"+store.IssuedBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info := stream.CachedInfo()
+	full, was := info.Config, info.Config
+	full.MaxMsgs = int64(info.State.Msgs)
+	if _, err := js.UpdateStream(ctx, full); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := enroll.Reissue(ctx, d, a, nw); err == nil {
+		t.Fatal("a reissue with a full issue bucket succeeded")
+	}
+	notRecorded("full bucket")
+	if _, err := js.UpdateStream(ctx, was); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := enroll.Reissue(ctx, d, a, nw); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, err := h.adm.IssuedByKey(ctx, nw); err != nil || !found || !changed {
+		t.Fatalf("after the reissue: found=%v changed=%v err=%v", found, changed, err)
+	}
+}

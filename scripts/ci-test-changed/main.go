@@ -7,6 +7,8 @@
 // It runs in the root of a checkout and compares HEAD with <base revision>. It
 // prints one line for each package it chose and why, then runs their tests
 // with the race detector (-n: it prints the commands and runs nothing).
+// cmd/mashctl and internal/endpoint run through scripts/ci-test-parts of the
+// checkout, in four processes each (ADR 0285).
 //
 // Exit status: 0 the tests passed (or there are none to run), 1 a test failed,
 // 3 the change needs the full suite, which the caller runs. Every doubt is a 3.
@@ -22,6 +24,10 @@
 //   - A Markdown file, or a file under one of knownTops: the packages whose
 //     tests name the path or a folder above it.
 //   - Anything else: the full suite.
+//
+// A Go file under cmd/, internal/ or scripts/ that is no test also runs
+// treeTests, which read the whole tree and so import nothing of what they check
+// (ADR 0291).
 //
 // cmd/mashctl runs without the tests slowTests matches, except those defined in
 // a test file the change touches. The policy build is tested only when a
@@ -54,8 +60,9 @@ import (
 )
 
 const (
-	self    = "scripts/ci-test-changed/"
-	mashctl = "cmd/mashctl"
+	self     = "scripts/ci-test-changed/"
+	mashctl  = "cmd/mashctl"
+	endpoint = "internal/endpoint"
 	// slowTests are the tests of cmd/mashctl a push skips. It is a list of
 	// what to skip, so a new test runs unless its name matches.
 	slowTests = `^(TestEndpoint|TestStrict|TestConformance$)`
@@ -69,7 +76,20 @@ var (
 	// policyPackages are the ones the full suite tests with the policy tag
 	// (.github/actions/go-test).
 	policyPackages = []string{mashctl, "internal/policycheck", "internal/features"}
+	// treeTests are the tests that read the source files of the whole tree. A
+	// new one is added here; main_test.go checks that each is there.
+	treeTests = []treeTest{
+		{"cmd/mash", "TestNoForeignToolInSource"},
+		{"internal/ctlkeys", "TestAccountWritersAreListed"},
+		{endpoint, "TestS5AT010_ImportBansAndConstructionCount"},
+		{"internal/natsfixture", "TestNoReleaseCodeImportsFixture"},
+		{"internal/portable", "TestPortableCode"},
+		{"internal/release", "TestAT018NoZoneTokensOutsideTheAllowList"},
+	}
 )
+
+// treeTest is one test and the folder of its package.
+type treeTest struct{ pkg, test string }
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
@@ -246,7 +266,14 @@ func choose(base string) (plan, error) {
 	goTest := func(args ...string) {
 		pl.commands = append(pl.commands, append([]string{"go", "test", "-count=1", "-race", "-timeout", "30m"}, args...))
 	}
-	if len(plain) > 0 {
+	// inParts is goTest with the tests of one package of args in four processes.
+	inParts := func(split string, args ...string) {
+		pl.commands = append(pl.commands, append([]string{"go", "run", "./scripts/ci-test-parts", "-split", "./" + split, "-parts", "4", "-timeout", "30m"}, args...))
+	}
+	switch {
+	case slices.Contains(plain, "./"+endpoint):
+		inParts(endpoint, plain...)
+	case len(plain) > 0:
 		goTest(plain...)
 	}
 	if why[mashctl] != "" {
@@ -254,13 +281,13 @@ func choose(base string) (plan, error) {
 		if err != nil {
 			return plan{}, err
 		}
-		goTest("-skip", slowTests, "./"+mashctl)
+		inParts(mashctl, "-skip", slowTests, "./"+mashctl)
 		if len(slowPlain) > 0 {
 			pl.lines = append(pl.lines, mashctl+", also "+strings.Join(slowPlain, " ")+": in a changed test file")
 			goTest("-run", "^("+strings.Join(slowPlain, "|")+")$", "./"+mashctl)
 		}
 		if policy {
-			goTest("-tags", "policy", "-skip", slowTests, "./"+mashctl)
+			inParts(mashctl, "-tags", "policy", "-skip", slowTests, "./"+mashctl)
 			if len(slowTagged) > 0 {
 				pl.lines = append(pl.lines, mashctl+", policy tag, also "+strings.Join(slowTagged, " ")+": in a changed test file")
 				goTest("-tags", "policy", "-run", "^("+strings.Join(slowTagged, "|")+")$", "./"+mashctl)
@@ -270,7 +297,26 @@ func choose(base string) (plan, error) {
 	if len(tagged) > 0 {
 		goTest(append([]string{"-tags", "policy"}, tagged...)...)
 	}
+	if slices.ContainsFunc(paths, treeSource) {
+		var names, dirs []string
+		for _, tt := range treeTests {
+			// A chosen package runs all its tests already.
+			if why[tt.pkg] == "" && pkgs[tt.pkg] != nil {
+				pl.lines = append(pl.lines, tt.pkg+", "+tt.test+": reads the whole tree")
+				names, dirs = append(names, tt.test), append(dirs, "./"+tt.pkg)
+			}
+		}
+		if len(dirs) > 0 {
+			goTest(append([]string{"-run", "^(" + strings.Join(names, "|") + ")$"}, dirs...)...)
+		}
+	}
 	return pl, nil
+}
+
+// treeSource says whether treeTests read the changed path p.
+func treeSource(p string) bool {
+	return slices.ContainsFunc([]string{"cmd/", "internal/", "scripts/"}, func(t string) bool { return strings.HasPrefix(p, t) }) &&
+		strings.HasSuffix(p, ".go") && !strings.HasSuffix(p, "_test.go")
 }
 
 // classify says which packages a changed path is part of, and whether tests

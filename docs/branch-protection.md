@@ -20,7 +20,7 @@ There is no required pull-request rule and no required-reviews rule, and classic
 
 A patch release line is a branch `release/X.Y`. It is protected like `main`: changes arrive only by pull request through the merge queue, and creating or removing the branch is restricted to operations, which does it at a released tag. Two rulesets, `release-lines` and `release-lines-create`, carry this; they are settings, tracked outside this repository, and this page does not state their contents ([ADR 0280](decisions/0280-patch-release-lines-have-their-own-merge-queue-on-checks-the-released-tag-reports.md)).
 
-In `.mergify.yml` the `hold` rule, the label rules and the docs queue take `main` and `release/X.Y` alike. A code pull request into a release line takes the `release-lines` queue: the default queue's entry conditions, `hold` and `lead-approved` included, and merge conditions `pr-check`, `lint`, `changelog-notes`, `test (linux)` and `reproducible` on the queue's draft. It waits for no `full-tier` or `test (linux, policy)`: a release line runs the workflows of its own branch, which start as those of the released tag, and v0.6.5 has neither. When a line gains such a job, add it to the queue's conditions. Mergify reads `.mergify.yml` from `main`, not from the release line. A fast-forward moves the line to the commit the draft tested, so that commit carries the draft's checks; a push to a line runs only what that branch's own workflows run on it.
+In `.mergify.yml` the `hold` rule, the label rules and the docs queue take `main` and `release/X.Y` alike. A code pull request into a release line takes the `release-lines` queue: the default queue's entry conditions, `hold` and `lead-approved` included, and merge conditions `pr-check`, `lint`, `changelog-notes`, `test (linux)`, `reproducible` and, on every line but `release/0.6`, `full-tier` on the queue's draft. `full-tier` covers `test (linux, policy)`. A release line runs the workflows of its own branch, which start as those of the released tag, and v0.6.5 has neither job, so `release/0.6` waits for neither ([ADR 0289](decisions/0289-a-push-to-a-release-line-does-not-run-ci-yml.md)). When that line gains such a job, or any line gains a required job that `full-tier` does not cover, add it to the queue's conditions. Mergify reads `.mergify.yml` from `main`, not from the release line. A fast-forward moves the line to the commit the draft tested, so that commit carries the draft's checks; a push to a line runs only what that branch's own workflows run on it.
 
 ## Required status checks
 
@@ -30,7 +30,6 @@ The ruleset requires only `pr-check`, `label-reset`, `adr-lint` and `Mergify Mer
 - `pr-check` (from `ci.yml`), the aggregate of every required job. Required today, pinned to GitHub Actions.
 - `lint` (from `lint.yml`: gofmt, vet, change-log fragments, staticcheck). A condition of both Mergify queues: `check-success` in the default queue; the docs queue (docs-only pull requests, which skip the job, and Mergify's `check-success` does not accept a skipped check) also accepts `check-skipped` and does not repeat it in its merge conditions. The default queue also requires it on the queue branch's combined commit. Not in the ruleset's required list today (mash#1782).
 - `changelog-notes` (from `lint.yml`): the release-notes check. A queue condition and a merge condition of both Mergify queues (ADR 0241 amends ADR 0157), because a release-prep pull request is docs-only and takes the docs queue. The job has no `needs`, so it always reports; it passes at once when the diff touches none of its paths. Only `check-success` is accepted, as a plain condition: the job never skips, so a cancelled run cannot satisfy it. It has no draft skip, so it reports on the queue's draft too (a draft-skipped check as a merge condition deadlocked the queue, #424). Not in the ruleset's required list today (mash#1782).
-- `changelog-notes` (from `lint.yml`): the release-notes check. A queue condition and a merge condition of both Mergify queues (ADR 0241 amends ADR 0157), because a release-prep pull request is docs-only and takes the docs queue. The job has no `needs`, so it always reports; it passes at once when the diff touches none of its paths. Both queues accept `check-success`, `check-neutral` or `check-skipped` (a cancelled run skips the job). It is not a merge condition: the batch commit already holds every pull request's notes. Not in the ruleset's required list today.
 - `adr-lint` (from `adr-lint.yml`). It checks the ADRs and the `Decision:` line in the pull request body, and is also a Mergify queue condition. Required today, pinned to GitHub Actions.
 - `label-reset` (from `label-reset.yml`). It is also a Mergify queue condition. Required today, pinned to GitHub Actions.
 - `govulncheck` and `codeql` (from `security.yml`). `codeql` runs on public repositories only, since code scanning is not available on a private one.
@@ -55,11 +54,60 @@ Docs-only means every changed path is a `*.md` file (anywhere, whatever its name
 
 mash queues with Mergify (`.mergify.yml`), which tests a queued pull request on its own branch and pull request, so the required workflows' `pull_request` trigger already runs on queued merges. If GitHub's native merge queue is ever enabled instead, first add a `merge_group` trigger to every required workflow, or queued merges will wait for checks that never start.
 
-**Entry conditions.** A pull request enters the queue only when all of these hold (`.mergify.yml`):
+**Entry conditions.** A pull request enters a queue only when all of that queue's `queue_conditions` in `.mergify.yml` hold, and Mergify takes the first queue whose conditions it meets. Each list below is one queue's conditions, in the file's order; `or` joins the members of an `or` group. `<code-paths>` stands for the regex of what is not documentation and `<exception-paths>` for the regex of the exception paths, both written in `.mergify.yml`. `internal/release/mergify_test.go` fails when these lists and the file differ.
 
-- it is not a draft, has no conflict and does not carry the `hold` label. `hold` is the brake: while it is set, the pull request is neither auto-queued nor allowed into the queue;
-- `codex-review`, `pr-check`, `adr-lint` and `label-reset` are successful on the head. The `medium-dispositions` status is still posted and shown, but nothing waits on it: only a High or Critical finding holds a merge ([ADR 0246](decisions/0246-only-a-high-or-critical-finding-holds-a-merge-so-the-medium-dispositions-status-no-longer-gates-either-queue.md), which supersedes 0186). The last three are written `@github-actions/<name>`, which binds them to checks posted by GitHub Actions, so a forged commit status of that name does not satisfy them. `codex-review` is a commit status and stays plain;
-- nothing else: no lead approval is needed, except on exception paths. A pull request enters the queue by itself when `codex-review`, `pr-check`, `adr-lint` and `label-reset` pass and it is not held. A pull request that changes a file on an exception path (CI and queue configuration, release tooling, the end-to-end tests that judge a change and their run scripts (`scripts/policye2e/`, `scripts/mailmodee2e/`, `scripts/liveat/`, `scripts/ownerproof/`, `scripts/replayproof/`, `scripts/storedmail/`, `scripts/upgradeproof/`, `scripts/policymigrate/live/`, `internal/endpoint/stored_dup_oracle_test.go`), `spec/`, `docs/decisions/`, `contracts/` and the order-16 policy packages; the regex is in `.mergify.yml`) also needs the `lead-approved` label, which `label-reset` removes on every push ([ADR 0182](decisions/0182-pull-requests-on-exception-paths-need-the-lead-approved-label-to-queue.md), extended by [ADR 0261](decisions/0261-the-end-to-end-tests-that-judge-a-change-are-exception-paths.md)). The label is a convention, not authentication: all lanes share one GitHub account and the approver is an agent. `hold` is a deliberate brake with its reason written on the pull request; it is kept for contract requirements, ADRs that change one, spec files, CI and queue configuration, and order-16 code ([ADR 0177](decisions/0177-a-pull-request-enters-the-queue-by-itself-when-its-checks-and-codex-are-clean.md)).
+Queue `docs` (docs-only pull requests into `main` or a release line):
+
+- `base = main` or `base ~= ^release/[0-9]+\.[0-9]+$`
+- `-draft`
+- `-conflict`
+- `label != hold`
+- `#files >= 1`
+- `#files < 300`
+- `-files ~= <code-paths>`
+- `-files ~= <exception-paths>` or `label = lead-approved`
+- `check-success = @github-actions/pr-check`
+- `check-success = @github-actions/adr-lint`
+- `check-success = @github-actions/label-reset`
+- `check-success = @github-actions/lint` or `check-skipped = @github-actions/lint`
+- `check-success = @github-actions/changelog-notes`
+
+Queue `default` (other pull requests into `main`):
+
+- `base = main`
+- `-draft`
+- `-conflict`
+- `label != hold`
+- `-files ~= <exception-paths>` or `label = lead-approved`
+- `#files < 3000` or `label = lead-approved`
+- `check-success = codex-review`
+- `check-success = @github-actions/pr-check`
+- `check-success = @github-actions/adr-lint`
+- `check-success = @github-actions/label-reset`
+- `check-success = @github-actions/lint`
+- `check-success = @github-actions/changelog-notes`
+
+Queue `release-lines` (other pull requests into a release line):
+
+- `base ~= ^release/[0-9]+\.[0-9]+$`
+- `-draft`
+- `-conflict`
+- `label != hold`
+- `-files ~= <exception-paths>` or `label = lead-approved`
+- `#files < 3000` or `label = lead-approved`
+- `check-success = codex-review`
+- `check-success = @github-actions/pr-check`
+- `check-success = @github-actions/adr-lint`
+- `check-success = @github-actions/label-reset`
+- `check-success = @github-actions/lint`
+- `check-success = @github-actions/changelog-notes`
+
+**What the conditions mean.**
+
+- `hold` is the brake: while it is set, the pull request is neither auto-queued nor allowed into a queue.
+- The `medium-dispositions` status is still posted and shown, but nothing waits on it: only a High or Critical finding holds a merge ([ADR 0246](decisions/0246-only-a-high-or-critical-finding-holds-a-merge-so-the-medium-dispositions-status-no-longer-gates-either-queue.md), which supersedes 0186).
+- A check written `@github-actions/<name>` is bound to the check posted by GitHub Actions, so a forged commit status of that name does not satisfy it. `codex-review` is a commit status and stays plain. The `docs` queue does not require it.
+- No lead approval is needed, except on exception paths: a pull request is queued by itself once it is not a draft and not held, and waits there for its queue's conditions. A pull request that changes a file on an exception path (CI and queue configuration, release tooling, the end-to-end tests that judge a change and their run scripts (`scripts/policye2e/`, `scripts/mailmodee2e/`, `scripts/liveat/`, `scripts/ownerproof/`, `scripts/replayproof/`, `scripts/storedmail/`, `scripts/upgradeproof/`, `scripts/policymigrate/live/`, `internal/endpoint/stored_dup_oracle_test.go`), `spec/`, `docs/decisions/`, `contracts/` and the order-16 policy packages; the regex is in `.mergify.yml`) also needs the `lead-approved` label, which `label-reset` removes on every push ([ADR 0182](decisions/0182-pull-requests-on-exception-paths-need-the-lead-approved-label-to-queue.md), extended by [ADR 0261](decisions/0261-the-end-to-end-tests-that-judge-a-change-are-exception-paths.md)). The label is a convention, not authentication: all lanes share one GitHub account and the approver is an agent. `hold` is a deliberate brake with its reason written on the pull request; it is kept for contract requirements, ADRs that change one, spec files, CI and queue configuration, and order-16 code ([ADR 0177](decisions/0177-a-pull-request-enters-the-queue-by-itself-when-its-checks-and-codex-are-clean.md)).
 
 Create the `lead-approved`, `decision-confirmed` and `hold` labels (Settings > Labels).
 

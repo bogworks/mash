@@ -146,7 +146,8 @@ type fakeCluster struct {
 	jwts      map[string]string
 	dropN     map[string]int  // pushes to drop silently, per server
 	failPush  map[string]bool // servers that answer 500
-	extraAck  string          // a server outside the set that answers a push with OK
+	extraAck  string          // a server outside the set that answers a push
+	extraCode int             // the code extraAck answers with; 0: 200
 	badAck    map[string]bool // servers that take the JWT but answer 500
 	reject    map[string]bool // servers that answer OK and keep the record they had
 	pushes    []string
@@ -155,7 +156,9 @@ type fakeCluster struct {
 	stored    map[string]string // the stored records the claims lookup returns; nil: the same as jwts
 	onApplied func(n int)       // runs before the nth answer of AppliedAll (from 1)
 	applied   int
-	afterPush func() // runs after each push
+	afterPush func()      // runs after each push
+	onServers func(n int) // runs before the nth answer of Servers after the first push (from 1)
+	asked     int
 }
 
 func newCluster(tok string, names ...string) *fakeCluster {
@@ -167,6 +170,15 @@ func newCluster(tok string, names ...string) *fakeCluster {
 }
 
 func (f *fakeCluster) Servers(context.Context) (apply.ServerSet, error) {
+	f.mu.Lock()
+	if len(f.pushes) > 0 {
+		f.asked++
+	}
+	n, hook := f.asked, f.onServers
+	f.mu.Unlock()
+	if hook != nil && n > 0 {
+		hook(n)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	set := apply.ServerSet{Names: slices.Clone(f.names), Expected: f.expected}
@@ -254,22 +266,26 @@ func (f *fakeCluster) Push(_ context.Context, tok string, _ []string) ([]apply.S
 	f.pushes = append(f.pushes, tok)
 	var acks []apply.ServerAck
 	if f.extraAck != "" {
-		acks = append(acks, apply.ServerAck{Server: f.extraAck, Code: 200})
+		code := f.extraCode
+		if code == 0 {
+			code = 200
+		}
+		acks = append(acks, apply.ServerAck{Server: f.extraAck, ID: f.extraAck, Code: code})
 	}
 	for _, n := range f.names {
 		switch {
 		case f.dropN[n] > 0:
 			f.dropN[n]--
 		case f.reject[n]:
-			acks = append(acks, apply.ServerAck{Server: n, Code: 200})
+			acks = append(acks, apply.ServerAck{Server: n, ID: n, Code: 200})
 		case f.failPush[n]:
-			acks = append(acks, apply.ServerAck{Server: n, Code: 500, Message: "refused"})
+			acks = append(acks, apply.ServerAck{Server: n, ID: n, Code: 500, Message: "refused"})
 		case f.badAck[n]:
 			f.jwts[n] = tok
-			acks = append(acks, apply.ServerAck{Server: n, Code: 500, Message: "late"})
+			acks = append(acks, apply.ServerAck{Server: n, ID: n, Code: 500, Message: "late"})
 		default:
 			f.jwts[n] = tok
-			acks = append(acks, apply.ServerAck{Server: n, Code: 200})
+			acks = append(acks, apply.ServerAck{Server: n, ID: n, Code: 200})
 		}
 	}
 	return acks, nil
@@ -343,3 +359,22 @@ func witnessesFor(servers []string, senders ...string) fakeWitnesses {
 }
 
 func fixedNow() time.Time { return time.Date(2026, 11, 12, 10, 0, 0, 0, time.UTC) }
+
+// lostKeys is what a fake BaseReader says a push would lose: one answer for each read, then nothing. nil: nothing.
+type lostKeys struct {
+	keys  []string
+	reads int
+}
+
+func (l *lostKeys) next() string {
+	if l == nil {
+		return ""
+	}
+	l.reads++
+	if len(l.keys) == 0 {
+		return ""
+	}
+	k := l.keys[0]
+	l.keys = l.keys[1:]
+	return k
+}

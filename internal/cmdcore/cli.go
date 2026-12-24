@@ -40,7 +40,7 @@ func CLIWith[P any, R Result](c Command[P, R], env EnvFunc, frame Frame) CLIFunc
 		}
 		var p P
 		if err := parseArgs(c.Name, fields, args, reflect.ValueOf(&p).Elem()); err != nil {
-			return cliframe.Report(stdout, stderr, err, g.JSON || cliframe.JSONRequested(args))
+			return cliframe.Report(stdout, stderr, err, g.JSON || jsonAsOption(fields, args))
 		}
 		ctx := context.Background()
 		if env == nil {
@@ -94,6 +94,27 @@ func CLIWith[P any, R Result](c Command[P, R], env EnvFunc, frame Frame) CLIFunc
 		}
 		return code
 	}
+}
+
+// jsonAsOption is cliframe.JSONRequested for a command whose flags are known: the word after a flag that takes a value
+// is that value, so --json=true there does not ask for JSON.
+func jsonAsOption(fields []field, args []string) bool {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			return false
+		}
+		if name, _, _ := strings.Cut(a, "="); name == "--json" {
+			return true
+		}
+		for _, f := range fields {
+			if f.flag != "" && (f.flag == a || f.short != "" && f.short == a) && f.typ.Kind() != reflect.Bool {
+				i++ // its value
+				break
+			}
+		}
+	}
+	return false
 }
 
 func isTTY(w io.Writer) bool {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -51,12 +52,20 @@ func TestRunChecksTheRecordBeforePush(t *testing.T) {
 
 type baseSigner struct {
 	SignerFuncs
-	from, now string
-	nowErr    error
+	from, now       string
+	nowErr          error
+	lost, lostAgain *lostKeys // before the first push, and before the target is pushed again
+	againErr        error
 }
 
 func (b baseSigner) SignedFrom() string                         { return b.from }
 func (b baseSigner) AppliedNow(context.Context) (string, error) { return b.now, b.nowErr }
+func (b baseSigner) ReadBeforePush(context.Context, string) (string, string, error) {
+	return b.now, b.lost.next(), b.nowErr
+}
+func (b baseSigner) LostRevocation(context.Context, string) (string, error) {
+	return b.lostAgain.next(), b.againErr
+}
 
 func TestRunComparesTheBaseBeforePush(t *testing.T) {
 	const a, b = "AAAAAAAA1111", "BBBBBBBB2222"
@@ -276,6 +285,10 @@ func TestRunSaysWhenNoServerAppliedThePush(t *testing.T) {
 			w.cluster.reject = map[string]bool{s1: true, s2: true}
 			w.cluster.extraAck = "unlisted"
 		}, false},
+		{"an unlisted server refuses", func(w *world, s1, s2, _ string) {
+			w.cluster.reject = map[string]bool{s1: true, s2: true}
+			w.cluster.extraAck, w.cluster.extraCode = "unlisted", 500
+		}, false},
 		// The gate saw the old record on both; s2 applies the pushed one by the time of the proof.
 		{"one applies it late", func(w *world, s1, s2, _ string) {
 			w.cluster.reject = map[string]bool{s1: true, s2: true}
@@ -338,6 +351,81 @@ func TestRunSaysWhenNoServerAppliedThePush(t *testing.T) {
 	}
 }
 
+// REQ-011: the generation is committed only when every server that took the push is proved, those there no more included.
+func TestRunProvesEveryServerThatTookThePush(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		setup     func(w *world, s1, s2 string)
+		notProved string // "" when the generation is applied
+	}{
+		{"none left", func(*world, string, string) {}, ""},
+		// The gate has passed (its server set is the first after the push) when another server, which holds the
+		// target, takes the place of s2.
+		{"one is replaced after the gate", func(w *world, _, s2 string) {
+			w.cluster.onServers = func(n int) {
+				if n == 2 {
+					w.cluster.replace(s2, "s3", w.cluster.pushes[0])
+				}
+			}
+		}, "s2"},
+		{"an unlisted one answered and is gone", func(w *world, _, _ string) { w.cluster.extraAck = "s3" }, "s3"},
+		{"an unlisted one refused and is gone", func(w *world, _, _ string) {
+			w.cluster.extraAck, w.cluster.extraCode = "s3", 500
+		}, "s3"},
+		{"an unlisted one is there and holds the target", func(w *world, _, _ string) {
+			w.cluster.extraAck = "s3"
+			w.cluster.onServers = func(n int) {
+				if n == 2 {
+					w.cluster.names = append(w.cluster.names, "s3")
+					w.cluster.set("s3", w.cluster.pushes[0])
+				}
+			}
+		}, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newWorld(t)
+			l := NewMemLedgerWith(w.rec1(), InForceDetail{JWT: w.j1})
+			c.setup(w, w.servers[0], w.servers[1])
+			st, err := Run(context.Background(), w.run(l, set2(), "bytes-2"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec, _ := l.InForce()
+			_, pending, _ := l.Pending()
+			if c.notProved == "" {
+				if st.State != StateApplied || rec.Generation != 2 || pending {
+					t.Fatalf("%+v, generation %d in force, pending %v", st, rec.Generation, pending)
+				}
+				return
+			}
+			if st.State != StatePartial || st.InForce || rec.Generation != 1 || !pending {
+				t.Fatalf("%+v, generation %d in force, pending %v", st, rec.Generation, pending)
+			}
+			if len(st.Failing) != 1 || !hasFailure(st, c.notProved, "", CheckProof) {
+				t.Errorf("failing = %+v, want the proof of %s", st.Failing, c.notProved)
+			}
+		})
+	}
+}
+
+// Fewer servers than the operator lists answer when the proof is made: the generation is not committed.
+func TestRunProofNeedsTheWholeServerSet(t *testing.T) {
+	w := newWorld(t)
+	l := NewMemLedgerWith(w.rec1(), InForceDetail{JWT: w.j1})
+	w.cluster.onServers = func(n int) {
+		if n == 2 {
+			w.cluster.names = w.cluster.names[:1]
+		}
+	}
+	st, err := Run(context.Background(), w.run(l, set2(), "bytes-2"))
+	if err != nil || st.State != StatePartial || !hasFailure(st, "", "", CheckProof) {
+		t.Fatalf("%v, %+v", err, st)
+	}
+	if rec, _ := l.InForce(); rec.Generation != 1 {
+		t.Fatalf("generation %d in force", rec.Generation)
+	}
+}
+
 // A push to an incomplete set, and an OK from a server outside the set, leave servers a later proof may not ask.
 func TestAPushWithAnUnknownReach(t *testing.T) {
 	w := newWorld(t)
@@ -350,9 +438,72 @@ func TestAPushWithAnUnknownReach(t *testing.T) {
 	if whole.unmatched || !short.unmatched {
 		t.Errorf("unmatched: complete set %v, incomplete set %v", whole.unmatched, short.unmatched)
 	}
-	names := []string{"a"}
-	ok := []apply.ServerAck{{Server: "a", Code: 200}}
-	if !allOK(names, ok) || allOK(names, append(ok, apply.ServerAck{Server: "unlisted", Code: 200})) {
+	set := apply.ServerSet{Names: []string{"a"}, Servers: []apply.ServerRef{{ID: "a", Name: "a"}}}
+	ok := []apply.ServerAck{{Server: "a", ID: "a", Code: 200}}
+	if !allOK(set, ok) || allOK(set, append(ok, apply.ServerAck{Server: "unlisted", ID: "unlisted", Code: 200})) {
 		t.Error("allOK must hold for the listed servers alone, and not with an unlisted one answering")
+	}
+}
+
+// A stored copy that gained a revocation since the record was signed stops the push of an apply, and its second push of
+// the target: the push would lose that revocation (#2903).
+func TestRunPushesNothingThatLosesARevocation(t *testing.T) {
+	run := func(s baseSigner, drop int) (Status, *world, *MemLedger, error) {
+		w := newWorld(t)
+		w.cluster.dropN[w.servers[1]] = drop
+		l := NewMemLedgerWith(w.rec1(), InForceDetail{JWT: w.j1})
+		in := w.run(l, set2(), "bytes-2")
+		s.SignerFuncs, s.from, s.now = in.Signer.(SignerFuncs), "A", "A"
+		in.Signer = s
+		st, err := Run(context.Background(), in)
+		return st, w, l, err
+	}
+	_, w, l, err := run(baseSigner{lost: &lostKeys{keys: []string{"UKEY"}}}, 0)
+	var le *LostRevocationError
+	if _, has, _ := l.Pending(); !errors.As(err, &le) || le.Key != "UKEY" || len(w.cluster.pushes) != 0 || has {
+		t.Errorf("first push: err %v, %d pushes, pending %v", err, len(w.cluster.pushes), has)
+	}
+	for name, c := range map[string]struct {
+		s      baseSigner
+		pushes int
+		want   string // in the failure of the push; "": applied
+	}{
+		"nothing lost": {baseSigner{lostAgain: &lostKeys{}}, 2, ""},
+		"lost":         {baseSigner{lostAgain: &lostKeys{keys: []string{"UKEY"}}}, 1, "UKEY"},
+		"not read":     {baseSigner{againErr: errors.New("s2 is silent")}, 1, "s2 is silent"},
+	} {
+		st, w, _, err := run(c.s, 1)
+		if err != nil || len(w.cluster.pushes) != c.pushes || (st.State == StateApplied) != (c.want == "") {
+			t.Errorf("%s: err %v, %d pushes, %+v", name, err, len(w.cluster.pushes), st)
+		}
+		if c.want != "" && !slices.ContainsFunc(st.Failing, func(f Failure) bool {
+			return f.Check == CheckPush && strings.Contains(f.Detail, c.want)
+		}) {
+			t.Errorf("%s: failing = %+v", name, st.Failing)
+		}
+	}
+}
+
+// Servers are told apart by ID: one that has the name of a listed server, and another ID, is not that server.
+func TestUnlistedServersAreToldApartByID(t *testing.T) {
+	set := apply.ServerSet{Names: []string{"a", "b"}, Servers: []apply.ServerRef{{ID: "A", Name: "a"}, {ID: "B", Name: "b"}}}
+	acks := []apply.ServerAck{{Server: "a", ID: "A", Code: 200}, {Server: "b", ID: "B", Code: 200}}
+	if un := unlistedAcks(set, acks); len(un) != 0 || !allOK(set, acks) {
+		t.Errorf("listed servers only: %+v", un)
+	}
+	twin := apply.ServerRef{ID: "A2", Name: "a"}
+	acks = append(acks, apply.ServerAck{Server: "a", ID: "A2", Code: 200})
+	un := unlistedAcks(set, acks)
+	if !slices.Equal(un, []apply.ServerRef{twin}) || allOK(set, acks) {
+		t.Fatalf("a second server named a: %+v", un)
+	}
+	if got := toProve(set.Servers, set.Servers, un); !slices.Contains(got, twin) {
+		t.Errorf("it is not proved: %+v", got)
+	}
+	// An answer without an ID can be any server's: it is not the listed server of its name, and is never proved.
+	noID := apply.ServerRef{Name: "a"}
+	un = unlistedAcks(set, []apply.ServerAck{{Server: "a", Code: 200}})
+	if !slices.Equal(un, []apply.ServerRef{noID}) || !slices.Contains(toProve(set.Servers, set.Servers, un), noID) {
+		t.Errorf("an answer without an ID: %+v", un)
 	}
 }

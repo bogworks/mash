@@ -20,6 +20,10 @@ import (
 // JWT does not carry it. Nothing is pushed.
 var ErrSignedMismatch = errors.New("what was signed is not the compiled output that was accepted")
 
+// ErrRevocationsLost is the ErrSignedMismatch of a JWT that lacks or lowers revocations of mash's, and no more: a
+// reissue or a delete puts them back.
+var ErrRevocationsLost = fmt.Errorf("%w: the account JWT does not keep the revocations in force (missing or lowered)", ErrSignedMismatch)
+
 // ErrPendingGeneration is returned by Run when a generation is pending and the submission is not that same content.
 // A pending generation is one whose JWT was pushed but did not pass the gate, so it may still
 // be visible on servers. The operator resolves it by resubmitting the same list set: Run pushes and gates again and,
@@ -52,6 +56,22 @@ type BaseReader interface {
 	// AppliedNow is the token of the applied record the servers report now. An error (the servers disagree, one does
 	// not answer) stops the run before any push.
 	AppliedNow(ctx context.Context) (string, error)
+	// ReadBeforePush is AppliedNow and LostRevocation in one read: it reads the applied record and every stored copy at
+	// the same time.
+	ReadBeforePush(ctx context.Context, tok string) (now, lost string, err error)
+	// LostRevocation reads every copy of the account record and names a user key that one of them revokes and tok does
+	// not, or revokes earlier; "" when there is none. A push of tok replaces those copies, so it would lose that
+	// revocation (ADR 0283). A copy that could not be read is an error.
+	LostRevocation(ctx context.Context, tok string) (string, error)
+}
+
+// LostRevocationError is the refusal of a push that would lose the revocation of Key, a user public key. Nothing was
+// pushed.
+type LostRevocationError struct{ Key string }
+
+func (e *LostRevocationError) Error() string {
+	return "a server's copy of the account record revokes user key " + e.Key +
+		", and the record to push does not: nothing was pushed; run again"
 }
 
 // MixedBase is a Signer that reports whether the base of its last Sign was a partial apply: the servers hold the
@@ -374,11 +394,24 @@ func (l *MemLedger) ClearPending() error {
 // converge gates the target and, when servers do not all hold it, finishes the push forward: it pushes targetJWT
 // again and gates again. It never pushes an older account record: no write re-pushes a previous generation, so a
 // server that still does not hold the target stays as it is and the status is partial. It notes its push
-// in log.
-func converge(ctx context.Context, in GateInput, targetJWT string, log *pushLog) (Status, error) {
+// in log. br, when not nil, is asked before the push whether a copy has gained a revocation that the target lacks: the
+// target is then not pushed again.
+func converge(ctx context.Context, in GateInput, targetJWT string, log *pushLog, br BaseReader) (Status, error) {
 	st, err := Gate(ctx, in)
 	if err != nil || st.State == StateApplied || onTarget(st, in.Record.Generation) {
 		return st, err
+	}
+	if br != nil {
+		lost, lerr := br.LostRevocation(ctx, targetJWT)
+		if lerr == nil && lost != "" {
+			// Not a LostRevocationError: the first push was made.
+			lerr = fmt.Errorf("a server's copy of the account record revokes user key %s, and the target does not", lost)
+		}
+		if lerr != nil {
+			st.Failing = append(st.Failing, Failure{Check: CheckPush, Detail: "the target was not pushed again: " + lerr.Error()})
+			sortFailures(st.Failing)
+			return st, nil
+		}
 	}
 	if ferr := CheckBeforeWrite(ctx, FencePush); ferr != nil {
 		return withFence(st, ferr), ferr
@@ -402,8 +435,10 @@ type pushLog struct {
 	to []apply.ServerRef // every server a push went to
 	// acked is true for each server name that answered a push with OK, and false for one a push went to that never did.
 	acked map[string]bool
+	// unlisted is the servers that answered a push, OK or not, and were not in the set it went to (unlistedAcks).
+	unlisted []apply.ServerRef
 	// unmatched is true when a push may have reached a server that is not among to, so a later proof may not ask it:
-	// an OK came from a server outside the set the push went to, or that set was incomplete.
+	// a server outside the set the push went to answered, or that set was incomplete.
 	unmatched bool
 }
 
@@ -419,6 +454,10 @@ func pushed(ctx context.Context, in GateInput, tok string, log *pushLog) bool {
 		log.unmatched = true
 	}
 	acks, err := in.Cluster.Push(ctx, tok, slices.Clone(set.Names))
+	if un := unlistedAcks(set, acks); len(un) > 0 { // also those that came before an error
+		log.unlisted = append(log.unlisted, un...)
+		log.unmatched = true
+	}
 	if err != nil {
 		return false
 	}
@@ -430,9 +469,6 @@ func pushed(ctx context.Context, in GateInput, tok string, log *pushLog) bool {
 			continue
 		}
 		got[a.Server] = true
-		if !slices.Contains(set.Names, a.Server) {
-			log.unmatched = true
-		}
 	}
 	if log.acked == nil {
 		log.acked = map[string]bool{}
@@ -808,7 +844,7 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 			return fmt.Errorf("%w: the account JWT does not decode: %w", ErrSignedMismatch, err)
 		}
 		if lost := own.Unrevoked(tc); len(lost) > 0 {
-			return fmt.Errorf("%w: the account JWT does not keep the revocations in force (missing or lowered): %s", ErrSignedMismatch, strings.Join(lost, ", "))
+			return fmt.Errorf("%w: %s", ErrRevocationsLost, strings.Join(lost, ", "))
 		}
 		return nil
 	}
@@ -869,7 +905,7 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 	br, hasBase := in.Signer.(BaseReader)
 	if hasBase {
 		from = br.SignedFrom()
-		now, err := br.AppliedNow(ctx)
+		now, lost, err := br.ReadBeforePush(ctx, tok)
 		if err != nil {
 			return Status{}, fmt.Errorf("read the account record again before the push: %w (nothing was pushed)", err)
 		}
@@ -877,6 +913,9 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 			ids := RecordIDs(from, now)
 			return Status{}, fmt.Errorf("the account record changed after the plan was made (built from %s, the servers apply %s now): nothing was pushed; run again",
 				ids[0], ids[1])
+		}
+		if lost != "" {
+			return Status{}, &LostRevocationError{Key: lost}
 		}
 	}
 	// The generation is pending from before the first push, so a crash at any later point leaves it pending with at
@@ -888,7 +927,7 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 	}
 	var log pushLog
 	pushed(ctx, gi, tok, &log)
-	st, err := converge(ctx, gi, tok, &log)
+	st, err := converge(ctx, gi, tok, &log, br)
 	if err == nil && st.State == StateApplied {
 		// Holding the target is not enough: every server must have acknowledged it.
 		for _, sv := range st.Servers {
@@ -903,11 +942,14 @@ func runLocked(ctx context.Context, in RunInput, acc *Accepted) (Status, error) 
 	}
 	if err == nil && st.State == StateApplied {
 		// Every server acknowledged and the gate passed. The push reply proves nothing: ask each server which
-		// account record it applies (REQ-011).
+		// account record it applies (REQ-011), those that took a push and are gone since included.
 		set, serr := in.Cluster.Servers(ctx)
+		if serr == nil && !set.Complete(in.Inventory) {
+			serr = errors.New(set.Why(in.Inventory))
+		}
 		var wp WriteProof
 		if serr == nil {
-			wp, serr = ProveWrite(ctx, in.Cluster, in.Account, tok, set.Servers, in.Trust)
+			wp, serr = ProveWrite(ctx, in.Cluster, in.Account, tok, toProve(log.to, set.Servers, log.unlisted), in.Trust)
 		}
 		if serr == nil {
 			st.Proof = &Proof{ByApplied: slices.Clone(wp.ByApplied), ByStored: slices.Clone(wp.ByStored)}
@@ -997,7 +1039,7 @@ func allAcked(acked map[string]bool) bool {
 	return len(acked) > 0
 }
 
-// rejected is the per-server result of a push that no server applied (keptPrevious, from one proof); nil when that
+// rejected is the per-server result of a push that no server applied (apply.KeptPrevious, from one proof); nil when that
 // proof does not show it or cannot be had. It judges the servers the push went to and those there are now: one that
 // took the push and is gone since does not answer, and is not made up for by another in its place.
 func rejected(ctx context.Context, in RunInput, tok, from string, to []apply.ServerRef) *PartialWriteError {
@@ -1005,8 +1047,8 @@ func rejected(ctx context.Context, in RunInput, tok, from string, to []apply.Ser
 	if err != nil || !set.Complete(in.Inventory) {
 		return nil
 	}
-	wp, err := ProveWrite(ctx, in.Cluster, in.Account, tok, append(slices.Clone(to), set.Servers...), in.Trust)
-	if err != nil || !keptPrevious(wp, from) {
+	wp, err := ProveWrite(ctx, in.Cluster, in.Account, tok, toProve(to, set.Servers, nil), in.Trust)
+	if err != nil || !apply.KeptPrevious(wp, from) {
 		return nil
 	}
 	pe := partialOf(wp)
@@ -1082,7 +1124,7 @@ func KeepsRevocations(prev string, tracked bool, target string, own OwnKeys) err
 	}
 	missing := own.Lost(tc, pc)
 	if len(missing) > 0 {
-		return fmt.Errorf("%w: the account JWT does not keep the revocations in force (missing or lowered): %s", ErrSignedMismatch, strings.Join(missing, ", "))
+		return fmt.Errorf("%w: %s", ErrRevocationsLost, strings.Join(missing, ", "))
 	}
 	return nil
 }

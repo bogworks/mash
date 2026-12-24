@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 
@@ -125,9 +127,18 @@ func (f *epFail) err(addr sap.Address) *cliframe.Error {
 	return e
 }
 
+// lostKeyWay is what a create under a policy needs to word the repair of a lost scoped key: whether the directory has
+// the endpoint's record (delete answers "no endpoint" without it), and the commands, with the flags of this run.
+// recorded is false when the directory could not be read, too: then only the restore is named.
+type lostKeyWay struct {
+	recorded      bool
+	delete, apply string
+}
+
 // epTarget is what create and reissue work out from the command line and the configuration before anything is read
 // from the server or written.
 type epTarget struct {
+	reissue string // the reissue command a refusal of a key names
 	addr    sap.Address
 	cfg     config.Config
 	base    joinBase
@@ -174,7 +185,7 @@ func (e *policyPendingError) Error() string {
 }
 
 // epLoadTarget reads the configuration and the options. Nothing is written and no server is asked.
-func epLoadTarget(verb string, in *epInput, env func(string) string, lookup config.Lookup) (epTarget, error) {
+func epLoadTarget(verb string, in *epInput, g cliframe.Global, env func(string) string, lookup config.Lookup) (epTarget, error) {
 	t := epTarget{addr: in.addr}
 	cfg, err := loadCtlConfig(env, lookup, true)
 	if err != nil {
@@ -186,19 +197,36 @@ func epLoadTarget(verb string, in *epInput, env func(string) string, lookup conf
 	t.cfg = cfg
 	t.nextEnvPrefix = nextEnvPrefix(cfg, env)
 	t.nextSetServer = cfg.Source["servers"] == "flag:--server" && natsauth.MalformedUserinfo(cfg.URL)
-	if t.base, err = joinBaseOf(cfg); err != nil {
-		if errors.Is(err, errCAFile) {
-			return t, cliframe.Failf("%s", strings.TrimPrefix(err.Error(), errCAFile.Error()+": "))
-		}
-		return t, cliframe.Failf("%v", err).WithHint("mashctl endpoint " + verb + " " + in.addr.String() + " --server URL")
-	}
 	out := in.values["--out"]
 	t.join = out != ""
 	pk := in.values["--public-key"]
 	t.makeKey = pk == ""
-	t.again = "mashctl endpoint " + verb + " " + in.addr.String()
+	words := []string{"mashctl endpoint " + verb, in.addr.String()}
 	if t.join {
-		t.again += " --out " + out
+		words = append(words, flagWord("--out", out, "PATH"))
+	}
+	if pk != "" {
+		words = append(words, flagWord("--public-key", pk, "PATH"))
+	}
+	if in.flags["--dry-run"] { // or running it would do what the person only asked to see
+		words = append(words, "--dry-run")
+	}
+	if t.base, err = joinBaseOf(cfg); err != nil {
+		if errors.Is(err, errCAFile) {
+			return t, cliframe.Failf("%s", strings.TrimPrefix(err.Error(), errCAFile.Error()+": "))
+		}
+		other := g
+		var errno syscall.Errno
+		if errors.As(err, &errno) { // the CA file cannot be read: the servers stay, and --ca asks for another file
+			other.CA, other.Set = "", map[string]bool{"--ca": true}
+			maps.Copy(other.Set, g.Set)
+			return t, cliframe.Failf("%v", err).WithHint(strings.Join(runAgain(other, in.json, words...), " "))
+		}
+		// --server is the placeholder alone: the one given may be what is wrong.
+		other.Servers = nil
+		return t, cliframe.Failf("%v", err).WithHint(strings.Join(runAgain(other, in.json, append(words, "--server URL")...), " "))
+	}
+	if t.join {
 		t.outPath = out
 		// The folder of a join file, and of its .pending staging file, is one only the user can swap files in. A
 		// folder that is missing is made later, 0700.
@@ -209,8 +237,14 @@ func epLoadTarget(verb string, in *epInput, env func(string) string, lookup conf
 			}
 		}
 	}
+	// The command to run again keeps the global flags the person gave: without them it may act on another server.
+	t.again = strings.Join(runAgain(g, in.json, words...), " ")
+	reissue := []string{"mashctl endpoint reissue", in.addr.String()}
+	if verb == "reissue" && in.flags["--dry-run"] {
+		reissue = append(reissue, "--dry-run")
+	}
+	t.reissue = in.cmd(reissue...)
 	if pk != "" {
-		t.again += " --public-key " + pk
 		var ref *epRefusal
 		if t.pub, ref = epReadPublicKey(pk); ref != nil {
 			return t, ref.err(in.addr)
@@ -219,7 +253,7 @@ func epLoadTarget(verb string, in *epInput, env func(string) string, lookup conf
 	if !t.join {
 		p, err := credsFileFor(cfg, in.addr)
 		if err != nil {
-			return t, cliframe.Failf("no config folder to write the credentials file in").WithHint("mashctl endpoint " + verb + " " + in.addr.String() + " --out " + in.addr.String() + ".join")
+			return t, cliframe.Failf("no config folder to write the credentials file in").WithHint(strings.Join(runAgain(g, in.json, append(words, flagWord("--out", in.addr.String()+".join", "PATH"))...), " "))
 		}
 		t.outPath = p
 	}
@@ -250,7 +284,7 @@ type epResult struct {
 	// reissued is a reissue under a policy: the account write that revoked the old key, and what to print about it.
 	reissued *policyReissued
 
-	cancelledAgain int // reissue: the earlier keys that a server still accepted and that were cancelled again
+	cancelledAgain int // reissue: the earlier keys that a server still accepted and that were cancelled again (planned: would be)
 }
 
 // policyCreated is what a create under a policy did before the credential (endpoint_create_policy.go): the scoped key
@@ -343,6 +377,8 @@ type reissueJSON struct {
 	DryRun   bool    `json:"dry_run"`
 
 	CancelledAgain int `json:"cancelled_again,omitempty"`
+	// RevocationsPutBack is as in deleteJSON.
+	RevocationsPutBack int `json:"revocations_put_back,omitempty"`
 }
 
 // reissueDetailJSON is reissue's JSON with --detail. The proof arrays are here and only here, as in the text.
@@ -412,6 +448,9 @@ func epPrint(w io.Writer, verb string, t epTarget, res epResult, detail, jsonOut
 			writeJSON(w, cj)
 		} else {
 			r := reissueJSON{Address: name, JoinFile: join, DryRun: res.planned, CancelledAgain: res.cancelledAgain}
+			if res.reissued != nil {
+				r.RevocationsPutBack = res.reissued.putBack
+			}
 			if detail && !res.planned {
 				writeJSON(w, reissueDetailJSON{reissueJSON: r, ServersAcknowledged: res.acked, ProvedByApplied: res.proof.Applied, ProvedByStored: res.proof.Stored})
 			} else {
@@ -426,6 +465,9 @@ func epPrint(w io.Writer, verb string, t epTarget, res epResult, detail, jsonOut
 		return
 	case res.planned:
 		fmt.Fprintln(w, headNameOwner("Would reissue credentials for", t))
+		if res.cancelledAgain > 0 {
+			fmt.Fprintln(w, reissueAgain("Would cancel", res.cancelledAgain, name, "accepts"))
+		}
 		return
 	case verb == "create" && res.policy != nil:
 		fmt.Fprintln(w, withOwnerNote(res.policy.head, cliframe.Fold(res.policy.head), t))
@@ -466,13 +508,21 @@ func epPrint(w io.Writer, verb string, t epTarget, res epResult, detail, jsonOut
 	if len(rows) > 0 {
 		fmt.Fprintln(w, cliframe.Block(rows...))
 	}
-	if n := res.cancelledAgain; n > 0 {
-		what, them := "an earlier key", "it"
-		if n > 1 {
-			what, them = fmt.Sprintf("%d earlier keys", n), "them"
-		}
-		fmt.Fprintln(w, cliframe.Fold(fmt.Sprintf("Cancelled %s of %s again: a server still accepted %s", what, name, them)))
+	if res.cancelledAgain > 0 {
+		fmt.Fprintln(w, reissueAgain("Cancelled", res.cancelledAgain, name, "accepted"))
 	}
+	if res.reissued != nil && res.reissued.putBack > 0 {
+		fmt.Fprintln(w, putBackLine(res.reissued.putBack))
+	}
+}
+
+// reissueAgain is the line of a reissue about the n earlier keys of name that are cancelled again.
+func reissueAgain(verb string, n int, name, accept string) string {
+	what, them := "an earlier key", "it"
+	if n > 1 {
+		what, them = fmt.Sprintf("%d earlier keys", n), "them"
+	}
+	return cliframe.Fold(fmt.Sprintf("%s %s of %s again: a server still %s %s", verb, what, name, accept, them))
 }
 
 // headNameOwner is headName for the address of t, and when its owner is not the configured one, the line says so:
@@ -518,11 +568,11 @@ func runEndpointCreate(args []string, g cliframe.Global, env func(string) string
 		fmt.Fprint(stdout, endpointCreateUsage)
 		return 0
 	}
-	in, err := parseEpInput(endpointCreateSpec, args)
+	in, err := parseEpInput(endpointCreateSpec, args, g)
 	if err != nil {
 		return cliframe.ReportFold(stdout, stderr, err, jsonRequested(args))
 	}
-	t, res, err := epCreate(&in, env, lookup, stderr)
+	t, res, err := epCreate(&in, g, env, lookup, stderr)
 	if err != nil {
 		paths := []string{t.outPath, in.values["--public-key"]}
 		if code, done := reportIssuerStop(err, &in, g, t.cfg, env, paths, stdout, stderr); done {
@@ -557,9 +607,9 @@ func epSigningCheck(keys *ctlkeys.Authority) error {
 }
 
 // epCreate makes the endpoint, or with --dry-run checks that it could be made.
-func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr io.Writer) (epTarget, epResult, error) {
+func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup config.Lookup, stderr io.Writer) (epTarget, epResult, error) {
 	addr, dry := in.addr, in.flags["--dry-run"]
-	t, err := epLoadTarget("create", in, env, lookup)
+	t, err := epLoadTarget("create", in, g, env, lookup)
 	if err != nil {
 		return t, epResult{}, err
 	}
@@ -576,12 +626,17 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 		return t, epResult{}, cliframe.Failf("%s", msg).WithHint(t.again)
 	}
 
+	clockBehind := func(code, detail string) error {
+		return epErrOf(addr, code, detail).WithWrap().WithHint(t.again)
+	}
+
 	// A same-host run killed after it staged its key finds the pending file: it is the key to finish with.
 	pending := outPath + ".pending"
 	var pendingKey string
 	if t.makeKey {
 		if _, lerr := os.Lstat(pending); lerr == nil {
-			k, _, _, kerr := epStageKey(pending)
+			k, seed, kerr := epReadStaged(pending) // only read: a file that is gone by now is not made again
+			clear(seed)
 			if kerr != nil {
 				return fail("write", fmt.Sprintf("cannot use the staged key %s: %v; nothing was changed", pending, kerr))
 			}
@@ -663,7 +718,7 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 	var cutoff time.Time // a credential of the key signed now must be issued later than this (epRevokedFor)
 	if !t.makeKey {
 		rev, rerr := keyRevokedAt(ctx, cfg, env, servers, pub, revReadFull)
-		after, f := epKeyRevokedFail(ctx, adm, addr, pub, rev, rerr)
+		after, f := epKeyRevokedFail(ctx, adm, addr, pub, rev, rerr, t.reissue)
 		if f != nil {
 			if f.code == "revocation_unknown" {
 				return t, epResult{}, lookupFailed(f.cause, f.err(addr))
@@ -679,7 +734,7 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 			return t, epResult{}, lookupFailed(rerr, epStagedUnknown(pending, rerr).err(addr))
 		}
 		if unsure != epSure {
-			detail, hint := epStagedUnsure(cfg, addr, pending, unsure)
+			detail, hint := epStagedUnsure(cfg, addr, pending, unsure, t.reissue)
 			e := pathHeadline(cliframe.Failf("%s", detail)).WithHint(hint)
 			if unsure.noRoom() {
 				e = e.WithWrap()
@@ -746,19 +801,23 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 		default:
 			finished = credsArePending
 		}
-		if pub != "" {
-			if ref, err := epIssuedRefusal(ctx, adm, addr, pub); err != nil {
-				return fail("server", admin.RewordUnavailable(err.Error()))
-			} else if ref != nil {
-				return refuse(ref)
-			}
-		}
 		if !finished {
 			if serr := epSigningCheck(keys); serr != nil { // the real run refuses here, so this one does too
 				return t, epResult{}, serr
 			}
 			if _, err := epCreatePolicy(ctx, cfg, env, adm, addr, keys); err != nil {
 				return t, epResult{}, err
+			}
+			if r := enroll.ClockBehind(pub, time.Now().Unix(), cutoff); r != nil {
+				return t, epResult{}, clockBehind(r.Code, r.Msg)
+			}
+		}
+		// Last, as enroll.Create asks it: after the clock.
+		if pub != "" {
+			if ref, err := epIssuedRefusal(ctx, adm, addr, pub); err != nil {
+				return fail("server", admin.RewordUnavailable(err.Error()))
+			} else if ref != nil {
+				return refuse(ref)
 			}
 		}
 		return t, epResult{planned: true}, nil
@@ -851,6 +910,11 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 			}
 			return fail("server", admin.RewordUnavailable(perr.Error()))
 		}
+		// A credential signed now would be refused: say so before the account write. The staged key stays; enroll.Create
+		// still asks it of the signed credential.
+		if r := enroll.ClockBehind(pub, time.Now().Unix(), cutoff); r != nil {
+			return t, epResult{}, clockBehind(r.Code, r.Msg)
+		}
 	}
 	// issue signs the credential, records the endpoint and writes the join or creds file. Under a policy it runs as
 	// the finish of the account write, under the policy lock, so that the directory record exists before the lock is
@@ -864,7 +928,7 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 			if r, ok := epRefusalOf(err); ok {
 				if r.Code == enroll.CodeClockBehind {
 					// The staged key stays: it may be the only copy of the live key's seed.
-					return t, epResult{}, epErrOf(addr, r.Code, r.Detail).WithWrap().WithHint(t.again)
+					return t, epResult{}, clockBehind(r.Code, r.Detail)
 				}
 				if madePending {
 					os.Remove(pending) // this call staged the key and the refusal is permanent
@@ -917,7 +981,9 @@ func epCreate(in *epInput, env func(string) string, lookup config.Lookup, stderr
 		outRes epResult
 		outErr error
 	)
-	written, keep, finished, err := policyCreateWrite(ctx, cfg, env, addr, gen, t.again, func(ctx context.Context, pc *policyCreated) error {
+	_, _, noRecord := adm.UserOf(ctx, addr)
+	way := lostKeyWay{recorded: noRecord == nil, delete: in.cmd("mashctl endpoint delete " + addr.String()), apply: in.cmd("mashctl policy apply FILE")}
+	written, keep, finished, err := policyCreateWrite(ctx, cfg, env, addr, gen, t.again, way, func(ctx context.Context, pc *policyCreated) error {
 		outT, outRes, outErr = issue(ctx, pc)
 		return outErr
 	})
@@ -1144,7 +1210,7 @@ func epIssuedRefusal(ctx context.Context, adm *admin.Admin, addr sap.Address, pu
 // refusal key_revoked: a JWT issued for it after the revocation time could authenticate, so it is never signed. A check
 // that cannot be made is the error revocation_unknown. cutoff is epRevokedFor's: the account-wide revocation time of a
 // key with no entry of its own, or the latest revocation of a key that is live although it has one, else zero.
-func epKeyRevokedFail(ctx context.Context, adm *admin.Admin, addr sap.Address, pub string, rev apply.KeyRevocationTimes, rerr error) (cutoff time.Time, fail *epFail) {
+func epKeyRevokedFail(ctx context.Context, adm *admin.Admin, addr sap.Address, pub string, rev apply.KeyRevocationTimes, rerr error, reissue string) (cutoff time.Time, fail *epFail) {
 	revoked, cutoff, unsure, err := epRevokedBy(ctx, adm, addr, pub, rev, rerr)
 	if err != nil {
 		return time.Time{}, &epFail{code: "revocation_unknown", detail: fmt.Sprintf("cannot tell whether the public key %.8s... is revoked: %v; nothing was changed", pub, err), cause: err}
@@ -1153,7 +1219,7 @@ func epKeyRevokedFail(ctx context.Context, adm *admin.Admin, addr sap.Address, p
 		f := &epFail{refused: true, code: enroll.CodeKeyRevoked, detail: epUnsureDetail(fmt.Sprintf("the public key %.8s...", pub), unsure)}
 		switch unsure {
 		case epNoRecord, epNoRenewal:
-			f.hint = "mashctl endpoint reissue " + addr.String()
+			f.hint = reissue
 		case epNoRoom:
 			f.hint = setupFix
 		}

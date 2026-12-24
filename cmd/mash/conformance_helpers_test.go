@@ -126,10 +126,10 @@ func confWalk(root confCmd, f func(path string, c confCmd)) {
 	}
 }
 
-// confTrack names the release the conformance test holds the build to: the commands of 0.6.1. sap is planned, not built.
+// confTrack names the release the conformance test holds the build to: the commands of 0.6.7. sap is planned, not built.
 func confTrack(c confCmd) bool {
 	r := c.meta("x-release")
-	return r == "0.6.1"
+	return r == "0.6.7"
 }
 
 func confFlat(s string) string { return strings.Join(strings.Fields(s), " ") }

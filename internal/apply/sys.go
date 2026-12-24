@@ -75,6 +75,9 @@ type NATS struct {
 	// reply has arrived and ReadWait has passed since the request; with no reply yet they wait to the end of the window.
 	// 0 means the whole window. Tests with one local server set it; production leaves it zero.
 	ReadWait time.Duration
+	// Late is how much longer Push collects once every server of a known set has answered, so that the answer of a
+	// server outside the set is seen too. 0 ends the collection there.
+	Late time.Duration
 }
 
 // readEnd is when a full-window collection that started at start and ends at end stops waiting, given whether a reply
@@ -118,13 +121,13 @@ const lookupFullWindow = max(appliedWindow, lookupTimeout)
 //
 //   - defaultLockWait: p.Keys.Lock in RevokeUsers.
 //   - pingTotal: NATS.Servers, the system account ping (the longest it waits for the rest of a cluster).
-//   - 2 attempts x 2 lookupBase (the read, then the read before the push), each AppliedAll (appliedWindow) then
-//     LookupAll with LookupFullWindow (lookupFullWindow).
+//   - 2 attempts x 2 lookupBase (the read, then the read before the push), each AppliedAll and LookupAll with
+//     LookupFullWindow at the same time, so lookupFullWindow (never shorter than appliedWindow).
 //   - ackWait: NATS.Push through pushAndCheck, with a known server set.
 //   - defaultVerifyTries x Prove in readBack (verifyRevoked), each AppliedAll then LookupAll with LookupFullWindow,
 //     and defaultVerifyWait between the tries (one fewer than the tries).
 const RevokeWorstCase = defaultLockWait + pingTotal +
-	2*2*(appliedWindow+lookupFullWindow) +
+	2*2*lookupFullWindow +
 	ackWait +
 	time.Duration(defaultVerifyTries)*(appliedWindow+lookupFullWindow) + time.Duration(defaultVerifyTries-1)*defaultVerifyWait
 
@@ -376,8 +379,8 @@ func (n NATS) Servers(ctx context.Context) (ServerSet, error) {
 }
 
 // Push sends the claims update and collects the answers. With a known server set it waits until every one of them
-// has answered or ackWait has passed; with none it takes the first answer within pushTimeout and then every one that
-// follows within settleTimeout of the last.
+// has answered, and Late longer, or until ackWait has passed; with none it takes the first answer within pushTimeout
+// and then every one that follows within settleTimeout of the last.
 func (n NATS) Push(ctx context.Context, token string, expect []string) ([]ServerAck, error) {
 	inbox := n.Conn.NewRespInbox()
 	sub, err := n.Conn.SubscribeSync(inbox)
@@ -402,18 +405,25 @@ func (n NATS) Push(ctx context.Context, token string, expect []string) ([]Server
 			wait = n.AckWait
 		}
 		deadline := time.Now().Add(wait)
-		for len(pending) > 0 && ctx.Err() == nil {
+		for (len(pending) > 0 || n.Late > 0) && ctx.Err() == nil {
 			left := time.Until(deadline)
 			if left <= 0 {
 				break
 			}
 			msg, err := sub.NextMsg(left)
-			if err != nil {
+			if errors.Is(err, nats.ErrTimeout) {
 				break
+			}
+			if err != nil {
+				return acks, err // not the end of the wait: more servers may have answered
 			}
 			a := parseAck(msg.Data)
 			acks = append(acks, a)
-			delete(pending, a.Server)
+			if len(pending) > 0 {
+				if delete(pending, a.Server); len(pending) == 0 {
+					deadline = time.Now().Add(n.Late)
+				}
+			}
 			if len(acks) >= maxReplies {
 				return acks, errTooManyReplies
 			}
@@ -468,13 +478,17 @@ func parseAck(b []byte) ServerAck {
 	if len(name) > maxNameBytes {
 		name = "" // never cut: an over-long name matches no known server, so the push stays unconfirmed
 	}
+	id := r.Server.ID
+	if len(id) > maxNameBytes {
+		id = ""
+	}
 	switch {
 	case r.Error != nil:
-		return ServerAck{Server: name, Code: r.Error.Code, Message: config.Clean(r.Error.Description)}
+		return ServerAck{Server: name, ID: id, Code: r.Error.Code, Message: config.Clean(r.Error.Description)}
 	case r.Data != nil:
-		return ServerAck{Server: name, Code: r.Data.Code, Message: config.Clean(r.Data.Message)}
+		return ServerAck{Server: name, ID: id, Code: r.Data.Code, Message: config.Clean(r.Data.Message)}
 	}
-	return ServerAck{Server: name, Message: "empty answer"}
+	return ServerAck{Server: name, ID: id, Message: "empty answer"}
 }
 
 func hintNoAnswer(err error) error {

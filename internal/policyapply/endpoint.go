@@ -114,6 +114,20 @@ func (e *PartialWriteError) Error() string {
 // pushes nothing but proves the agreed record on every server the same way, so that a server that has not loaded the
 // account and stores an older record is not passed over. A partial result is a *PartialWriteError.
 func WriteEndpoint(ctx context.Context, in WriteEndpointInput) (EndpointWritten, error) {
+	return keepingRevocations(func() (EndpointWritten, error) { return writeEndpointOnce(ctx, in) })
+}
+
+// keepingRevocations runs write, and once more when it refused because a copy of the account record revokes a key that
+// the record it built does not: the second build carries what the first read found (BaseReader.LostRevocation).
+func keepingRevocations(write func() (EndpointWritten, error)) (EndpointWritten, error) {
+	got, err := write()
+	if lost := (*LostRevocationError)(nil); errors.As(err, &lost) {
+		return write()
+	}
+	return got, err
+}
+
+func writeEndpointOnce(ctx context.Context, in WriteEndpointInput) (EndpointWritten, error) {
 	tok, done, err := in.Issuer.AddEndpoint(ctx, in.Endpoint)
 	// Checked also when AddEndpoint refused the record it read, so that the refusal names what differs.
 	if base := in.Issuer.SignedFrom(); in.CheckBase != nil && (err == nil || base != "") {
@@ -141,8 +155,9 @@ type EndpointRemover interface {
 	BaseReader
 	// RemoveEndpoint returns the signed account record: the agreed one without the user's scoped key (the endpoint
 	// sender's), everything else unchanged. done is true, with tok the agreed record's token, when the agreed record
-	// already lacks that key: nothing is signed.
-	RemoveEndpoint(ctx context.Context, sender, user string, at time.Time) (tok string, done bool, err error)
+	// already lacks that key and no server's record lacks a revocation owed: nothing is signed. The record signed
+	// also has every revocation of owed.
+	RemoveEndpoint(ctx context.Context, sender, user string, at time.Time, committed []string, gone bool, kept []string, owed OwedRevocations) (tok string, done bool, err error)
 }
 
 // DeleteEndpointInput is what DeleteEndpoint needs: the fields of WriteEndpointInput, with the endpoint named by its
@@ -153,6 +168,13 @@ type DeleteEndpointInput struct {
 	// Sender and User are the endpoint's address and its user key; At is the time of the removal.
 	Sender, User string
 	At           time.Time
+	// Committed are the endpoint's scoped keys that the record in force names: what is removed when the key store's key
+	// is missing or is another one.
+	Committed []string
+	// Gone says the list set in force no longer has the endpoint: an earlier run of this delete replaced the record.
+	Gone bool
+	// Kept, with Gone, are the scoped keys under the endpoint's role that the record in force still holds.
+	Kept []string
 	// Owner and Account are the owner the account belongs to and the account's public key.
 	Owner, Account string
 	Trust          apply.Trust
@@ -164,13 +186,19 @@ type DeleteEndpointInput struct {
 	CheckBase     func(base string) error
 	BeforePush    func(tok string) error
 	BeforeCompare func(ctx context.Context) error
+	// Owed is the revocations the write puts back (ReadOwedRevocations).
+	Owed OwedRevocations
 }
 
 // DeleteEndpoint writes the account record of an endpoint delete exactly as WriteEndpoint writes that of a create:
 // size check, local check, compare with the record it was built from, push to every server, proof on every server. A
 // rerun (the agreed record already lacks the key) pushes nothing and proves the agreed record on every server.
 func DeleteEndpoint(ctx context.Context, in DeleteEndpointInput) (EndpointWritten, error) {
-	tok, done, err := in.Issuer.RemoveEndpoint(ctx, in.Sender, in.User, in.At)
+	return keepingRevocations(func() (EndpointWritten, error) { return deleteEndpointOnce(ctx, in) })
+}
+
+func deleteEndpointOnce(ctx context.Context, in DeleteEndpointInput) (EndpointWritten, error) {
+	tok, done, err := in.Issuer.RemoveEndpoint(ctx, in.Sender, in.User, in.At, in.Committed, in.Gone, in.Kept, in.Owed)
 	// Checked as in WriteEndpoint, also when RemoveEndpoint refused the record it read.
 	if base := in.Issuer.SignedFrom(); in.CheckBase != nil && (err == nil || base != "") {
 		if cerr := in.CheckBase(base); cerr != nil {
@@ -186,23 +214,28 @@ func DeleteEndpoint(ctx context.Context, in DeleteEndpointInput) (EndpointWritte
 	}, tok, done)
 }
 
-// UserRevoker builds the account record that revokes a user key (policyserve.Issuer). It is also the BaseReader of
+// UserRevoker builds the account record that revokes user keys (policyserve.Issuer). It is also the BaseReader of
 // the record it built from, and optionally a ChangeNamer.
 type UserRevoker interface {
 	BaseReader
-	// RevokeUser returns the signed account record that revokes the user's key (the endpoint sender's), everything
-	// else unchanged. done is true, with tok the agreed record's token, when the agreed record already revokes it at
-	// or after at: nothing is signed. An older revocation (a migrated key carries one) is raised to at and pushed.
-	RevokeUser(ctx context.Context, sender, user string, at time.Time) (tok string, done bool, err error)
+	// RevokeUsers returns the signed account record that revokes the user keys users of the endpoint sender, everything
+	// else unchanged. done is true, with tok the agreed record's token, when the agreed record already revokes them all
+	// at or after at and no server's record lacks a revocation owed: nothing is signed. An older revocation (a
+	// migrated key carries one) is raised to at and pushed. The record signed also has every revocation of owed.
+	// The endpoint must have its scoped key in the account, except with keysOnly.
+	RevokeUsers(ctx context.Context, sender string, users []string, at time.Time, keysOnly bool, owed OwedRevocations) (tok string, done bool, err error)
 }
 
-// RevokeUserInput is what RevokeEndpointUser needs: the fields of DeleteEndpointInput, with a UserRevoker.
-type RevokeUserInput struct {
+// RevokeUsersInput is what RevokeEndpointUsers needs: the fields of DeleteEndpointInput, with a UserRevoker.
+type RevokeUsersInput struct {
 	Cluster Cluster
 	Issuer  UserRevoker
-	// Sender and User are the endpoint's address and its user key; At is the time of the revocation.
-	Sender, User string
-	At           time.Time
+	// Sender and Users are the endpoint's address and the user keys of it to revoke; At is the time of the revocation.
+	Sender string
+	Users  []string
+	At     time.Time
+	// KeysOnly is a write that no credential follows: the endpoint need not have a scoped key in the account.
+	KeysOnly bool
 	// Owner and Account are the owner the account belongs to and the account's public key.
 	Owner, Account string
 	Trust          apply.Trust
@@ -214,15 +247,21 @@ type RevokeUserInput struct {
 	CheckBase     func(base string) error
 	BeforePush    func(tok string) error
 	BeforeCompare func(ctx context.Context) error
+	// Owed is the revocations the write puts back (ReadOwedRevocations).
+	Owed OwedRevocations
 }
 
-// RevokeEndpointUser writes the account record that revokes an endpoint's user key exactly as DeleteEndpoint writes
+// RevokeEndpointUsers writes the account record that revokes user keys of an endpoint exactly as DeleteEndpoint writes
 // that of a delete: size check, local check, compare with the record it was built from, push to every server, proof
-// on every server. A rerun (the agreed record already revokes the key) pushes nothing and proves the agreed record on
+// on every server. A rerun (the agreed record already revokes the keys) pushes nothing and proves the agreed record on
 // every server.
-func RevokeEndpointUser(ctx context.Context, in RevokeUserInput) (EndpointWritten, error) {
-	tok, done, err := in.Issuer.RevokeUser(ctx, in.Sender, in.User, in.At)
-	// Checked as in WriteEndpoint, also when RevokeUser refused the record it read.
+func RevokeEndpointUsers(ctx context.Context, in RevokeUsersInput) (EndpointWritten, error) {
+	return keepingRevocations(func() (EndpointWritten, error) { return revokeEndpointUsersOnce(ctx, in) })
+}
+
+func revokeEndpointUsersOnce(ctx context.Context, in RevokeUsersInput) (EndpointWritten, error) {
+	tok, done, err := in.Issuer.RevokeUsers(ctx, in.Sender, in.Users, in.At, in.KeysOnly, in.Owed)
+	// Checked as in WriteEndpoint, also when RevokeUsers refused the record it read.
 	if base := in.Issuer.SignedFrom(); in.CheckBase != nil && (err == nil || base != "") {
 		if cerr := in.CheckBase(base); cerr != nil {
 			return EndpointWritten{}, cerr
@@ -301,7 +340,7 @@ func writeAccount(ctx context.Context, in writeAccountInput, tok string, done bo
 		}
 	}
 	from := in.Issuer.SignedFrom()
-	now, err := in.Issuer.AppliedNow(ctx)
+	now, lost, err := in.Issuer.ReadBeforePush(ctx, tok)
 	if err != nil {
 		return EndpointWritten{}, fmt.Errorf("read the account record again before the push: %w (nothing was pushed)", err)
 	}
@@ -315,11 +354,26 @@ func writeAccount(ctx context.Context, in writeAccountInput, tok string, done bo
 		}
 		return EndpointWritten{}, fmt.Errorf("%s: nothing was pushed; run again", msg)
 	}
+	if lost != "" {
+		return EndpointWritten{}, &LostRevocationError{Key: lost}
+	}
 	acks, err := in.Cluster.Push(ctx, tok, set.Names)
 	if err != nil {
 		return EndpointWritten{Token: tok}, fmt.Errorf("push: %w", err)
 	}
-	wp, err := ProveWrite(ctx, in.Cluster, in.Account, tok, set.Servers, in.Trust)
+	judged := set.Servers
+	if un := unlistedAcks(set, acks); len(un) > 0 {
+		// A server that joined since took the push too: it is asked, and one that is gone again is not proved.
+		now, err := in.Cluster.Servers(ctx)
+		if err != nil {
+			return EndpointWritten{Token: tok}, fmt.Errorf("the write could not be proved: server set: %w", err)
+		}
+		if !now.Complete(in.Servers) {
+			return EndpointWritten{Token: tok}, fmt.Errorf("the write could not be proved: %s", now.Why(in.Servers))
+		}
+		judged = toProve(set.Servers, now.Servers, un)
+	}
+	wp, err := ProveWrite(ctx, in.Cluster, in.Account, tok, judged, in.Trust)
 	if err != nil {
 		return EndpointWritten{Token: tok}, fmt.Errorf("the write could not be proved: %w", err)
 	}
@@ -327,42 +381,24 @@ func writeAccount(ctx context.Context, in writeAccountInput, tok string, done bo
 		return EndpointWritten{Token: tok, Proved: wp.Proved(), ByApplied: wp.ByApplied, ByStored: wp.ByStored}, nil
 	}
 	pe := partialOf(wp)
-	pe.KeptPrevious = allOK(set.Names, acks) && keptPrevious(wp, from)
+	pe.KeptPrevious = allOK(set, acks) && apply.KeptPrevious(wp, from)
 	return EndpointWritten{Token: tok}, pe
 }
 
-// allOK reports whether every server of names answered the push with OK, no responder answered otherwise, and none
-// outside names answered: a proof may not ask that one.
-func allOK(names []string, acks []apply.ServerAck) bool {
-	ok := map[string]bool{}
-	for _, a := range acks {
-		if !a.OK() || !slices.Contains(names, a.Server) {
-			return false
-		}
-		ok[a.Server] = true
-	}
-	return len(names) > 0 && !slices.ContainsFunc(names, func(n string) bool { return !ok[n] })
-}
-
-// keptPrevious reports whether the proof wp of a push shows that no server applied it: none applies the pushed record,
-// at least one has loaded the account, every one that has applies exactly from, the record the push was built from, and
-// every other one has not loaded it. An unidentified responder may apply the pushed record, so with one it shows
-// nothing. It reads wp only, so the verdict is of one moment. The whole token is compared, never the jti (see
-// BaseReader).
-func keptPrevious(wp apply.WriteProof, from string) bool {
-	if len(wp.ByApplied) > 0 || len(wp.AppliesOther) == 0 || wp.Unidentified > 0 {
+// allOK reports whether every server of set answered the push with OK, no responder answered otherwise, and none
+// outside set answered: a proof may not ask that one.
+func allOK(set apply.ServerSet, acks []apply.ServerAck) bool {
+	if len(unlistedAcks(set, acks)) > 0 {
 		return false
 	}
-	for srv, why := range wp.NotProved {
-		if tok, loaded := wp.AppliesOther[srv]; loaded {
-			if tok != from {
-				return false
-			}
-		} else if !strings.HasPrefix(why, "has not loaded the account") {
+	ok := map[string]bool{}
+	for _, a := range acks {
+		if !a.OK() {
 			return false
 		}
+		ok[a.ID] = true
 	}
-	return true
+	return len(set.Servers) > 0 && !slices.ContainsFunc(set.Servers, func(r apply.ServerRef) bool { return !ok[r.ID] })
 }
 
 // accountCounts is the number of signing keys and revocation entries of the account record tok, read from its payload

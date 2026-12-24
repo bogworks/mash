@@ -5,7 +5,7 @@ Generated from spec/*.json by go run ./scripts/refgen. Do not edit.
 Say in one line whether mail works for this endpoint, and whether it is
 online.
 
-Release: 0.6.1. Group: Everyday.
+Release: 0.6.7. Group: Everyday.
 
 ## Usage
 

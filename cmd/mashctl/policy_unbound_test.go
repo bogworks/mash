@@ -5,13 +5,17 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nats-io/jwt/v2"
+	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/listset"
 	"github.com/bogworks/mash/internal/policyapply"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/store"
@@ -97,7 +101,7 @@ func revokeBeforeIssue(t *testing.T, s *showEnv, name string) {
 
 // unboundShowEnv has a policy in force and three endpoints: bob made before any policy, carol migrated and her old
 // key revoked, dave made under generation 3.
-func unboundShowEnv(t *testing.T) *showEnv {
+func unboundShowEnv(t *testing.T, servers ...showServer) *showEnv {
 	t.Helper()
 	s := newShowEnv(t, true)
 	for _, n := range []string{"o.dev.bob", "o.dev.carol", "o.dev.dave"} {
@@ -107,7 +111,7 @@ func unboundShowEnv(t *testing.T) *showEnv {
 	issuedAs(t, s, "o.dev.carol", 0, store.IssuedTagResigned)
 	issuedAs(t, s, "o.dev.dave", 3)
 	revokeBeforeIssue(t, s, "o.dev.carol")
-	s.state(3, 0, policyapply.StateApplied)
+	s.state(3, 0, policyapply.StateApplied, servers...)
 	s.answering()
 	return s
 }
@@ -181,9 +185,9 @@ func TestShowNoUnboundWarningWithoutPolicy(t *testing.T) {
 	a, _ := sap.ParseAddress("o.dev.bob")
 	s.seed(a)
 	s.answering()
-	_, errb, _ := s.run("policy", "show")
-	if strings.Contains(errb, "not bound by it") {
-		t.Errorf("stderr:\n%s", errb)
+	_, errb, code := s.run("policy", "show")
+	if code != 0 || strings.Contains(errb, "not bound by it") || strings.Contains(errb, "could not tell") {
+		t.Errorf("exit %d stderr:\n%s", code, errb)
 	}
 }
 
@@ -192,7 +196,7 @@ func TestPlanAndApplyDryRunWarnOfUnboundEndpoints(t *testing.T) {
 	issuedAs(t, p.showEnv, "o.ops.alice", 2)
 	issuedAs(t, p.showEnv, "o.ops.dave", 0, store.IssuedTagResigned)
 	p.state(0, 0, "")
-	p.answering("nats1", "nats2")
+	p.answeringAt(map[string]*uint64{"nats1": gp(0), "nats2": gp(0)}, "nats1", "nats2")
 	p.file("policy.json", planSameFile)
 	_, errb, code := p.run("policy", "plan", "policy.json")
 	// dave is migrated and no revocation of his old key is known, so he is named too; plan has no hint line.
@@ -258,10 +262,156 @@ func TestPlanNoUnboundWarningWhenAllBound(t *testing.T) {
 		issuedAs(t, p.showEnv, n, 1)
 	}
 	p.state(0, 0, "")
-	p.answering("nats1", "nats2")
+	p.answeringAt(map[string]*uint64{"nats1": gp(0), "nats2": gp(0)}, "nats1", "nats2")
 	p.file("policy.json", planSameFile)
 	out, errb, code := p.run("policy", "plan", "policy.json", "--json")
-	if code != 0 || strings.Contains(errb+out, "not bound by it") || strings.Contains(out, `"unbound"`) {
+	// A failed read names nothing either, so "could not tell" (in the JSON warnings and on stderr) fails the case too.
+	if code != 0 || strings.Contains(errb+out, "not bound by it") || strings.Contains(errb+out, "could not tell") ||
+		strings.Contains(out, `"unbound"`) {
 		t.Errorf("exit %d\n%s\n%s", code, out, errb)
+	}
+}
+
+// A server that did not answer (one the ledger records included, when the set that answered looks complete), or gave
+// no account record, leaves the revocations uncompared: show says it could not
+// tell, and names nothing.
+func TestShowCannotTellWithoutEveryServersRecord(t *testing.T) {
+	for _, c := range []struct {
+		name, want string
+		set        func(*showEnv)
+	}{
+		{"no record", "server nats2 gave no account record", func(s *showEnv) {
+			s.answeringAt(map[string]*uint64{"nats1": gp(3), "nats2": nil}, "nats1", "nats2")
+		}},
+		{"no answer", "not every server answered", func(s *showEnv) {
+			s.incomplete = true
+			s.answeringAt(map[string]*uint64{"nats1": gp(3)}, "nats1")
+		}},
+		{"recorded, no answer", "server nats2 did not answer", func(s *showEnv) {
+			s.answeringAt(map[string]*uint64{"nats1": gp(3)}, "nats1")
+		}},
+	} {
+		s := unboundShowEnv(t, showServer{"nats1", gp(3)}, showServer{"nats2", gp(3)})
+		c.set(s)
+		_, errb, code := s.run("policy", "show")
+		flat := strings.Join(strings.Fields(errb), " ")
+		if code != 0 || !strings.Contains(flat, "could not tell which endpoints the policy does not bind: "+c.want) ||
+			strings.Contains(errb, "not bound by it") {
+			t.Errorf("%s: exit %d stderr:\n%s", c.name, code, errb)
+		}
+		out, _, code := s.run("policy", "show", "--json")
+		var m struct {
+			Unbound      []string `json:"unbound"`
+			UnboundError string   `json:"unbound_error"`
+		}
+		if code != 0 || json.Unmarshal([]byte(out), &m) != nil || m.UnboundError != c.want || len(m.Unbound) != 0 {
+			t.Errorf("%s --json: exit %d: %s", c.name, code, out)
+		}
+	}
+}
+
+// With system account credentials set, a failed read of the servers is "could not tell": the ledger does not stand in.
+// Without them the servers cannot be asked, and the ledger is compared.
+func TestShowFailedProbeIsNotReplacedByTheLedger(t *testing.T) {
+	const why = "the servers could not be asked: connection refused"
+	for _, set := range []bool{true, false} {
+		s := unboundShowEnv(t)
+		if set {
+			s.writeConfig(`{"system_creds":"/x/sys.creds"}`)
+		}
+		old := policyServersAnswering
+		t.Cleanup(func() { policyServersAnswering = old })
+		policyServersAnswering = func(context.Context, config.Config, func(string) string, string) (policyServerRecords, error) {
+			return policyServerRecords{}, errors.New("connection refused")
+		}
+		out, errb, code := s.run("policy", "show", "--json")
+		var m struct {
+			Unbound      []string `json:"unbound"`
+			UnboundError string   `json:"unbound_error"`
+		}
+		if code != 0 || json.Unmarshal([]byte(out), &m) != nil {
+			t.Fatalf("set %v: exit %d\n%s\n%s", set, code, out, errb)
+		}
+		if set && (m.UnboundError != why || len(m.Unbound) != 0 || strings.Contains(errb, "not bound by it")) {
+			t.Errorf("credentials set: %s\n%s", out, errb)
+		}
+		if !set && (m.UnboundError != "" || strings.Join(m.Unbound, ",") != "o.dev.bob") {
+			t.Errorf("no credentials: %s\n%s", out, errb)
+		}
+	}
+}
+
+func TestShowSaysUnreadableDirectoryEntry(t *testing.T) {
+	s := unboundShowEnv(t)
+	js, err := jetstream.New(s.e.Conn(t, s.e.AdminCreds))
+	if err != nil {
+		t.Fatal(err)
+	}
+	kv, err := js.KeyValue(context.Background(), store.DirectoryBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := kv.Put(context.Background(), "o.dev.broken", []byte("not a record")); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"policy", "show"}, {"policy", "show", "--json"}} {
+		_, errb, code := s.run(args...)
+		if code != 0 || !strings.Contains(errb, "warning: skipping directory record o.dev.broken:") {
+			t.Errorf("%v: exit %d stderr:\n%s", args, code, errb)
+		}
+		for _, l := range strings.Split(errb, "\n") {
+			if len(l) > 80 {
+				t.Errorf("line over 80 columns: %q", l)
+			}
+		}
+	}
+}
+
+func TestUnboundHintFitsEightyColumns(t *testing.T) {
+	name := "o.dev." + strings.Repeat("a", 58)
+	got := strings.Join(unboundWarning([]string{name}, false, true, true), "\n")
+	for _, l := range strings.Split(got, "\n") {
+		if len(l) >= 80 {
+			t.Errorf("%d columns: %q", len(l), l)
+		}
+	}
+	if !strings.HasSuffix(got, "\nhint: mashctl endpoint reissue\n    "+name) {
+		t.Errorf("hint:\n%s", got)
+	}
+}
+
+func TestFinishWarnsOfUnboundEndpoints(t *testing.T) {
+	p := applyFixture(t) // five endpoints seeded as issued before any policy
+	issuedAs(t, p.showEnv, "o.ops.alice", 2)
+	want := "warning: 4 endpoints issued before this policy are not bound by it\n  o.dev.bob\n  o.dev.carol\n  o.ops.dave\n  o.qa.frank\n"
+	for _, c := range []struct {
+		args []string
+		f    fakeEngine
+	}{
+		{nil, fakeEngine{st: appliedStatus()}},
+		{[]string{"--dry-run"}, fakeEngine{st: policyapply.Status{State: policyapply.StateDryRun}, plan: &listset.Plan{}}},
+	} {
+		useEngine(t, &c.f)
+		args := append([]string{"policy", "apply", "--finish"}, c.args...)
+		_, errb, code := p.run(args...)
+		if code != 0 || !strings.Contains(errb, want) || strings.Contains(errb, "hint: mashctl endpoint reissue") {
+			t.Errorf("%v: exit %d stderr:\n%s", c.args, code, errb)
+		}
+		out, _, code := p.run(append(args, "--json")...)
+		var m struct {
+			Warnings []string `json:"warnings"`
+			Unbound  []string `json:"unbound"`
+		}
+		if code != 0 || json.Unmarshal([]byte(out), &m) != nil || strings.Join(m.Unbound, ",") != "o.dev.bob,o.dev.carol,o.ops.dave,o.qa.frank" ||
+			strings.Join(m.Warnings, "\n") != "4 endpoints issued before this policy are not bound by it" {
+			t.Errorf("%v --json: exit %d: %s", c.args, code, out)
+		}
+	}
+	p.showSetServerJWTs(map[string]string{"nats1": "not-a-jwt", "nats2": "not-a-jwt"})
+	useEngine(t, &fakeEngine{st: appliedStatus()})
+	out, errb, code := p.run("--json", "policy", "apply", "--finish")
+	if code != 0 || !strings.Contains(errb, "warning: could not tell which endpoints the policy does not bind:") ||
+		!strings.Contains(out, "could not tell which endpoints the policy does not bind: ") || strings.Contains(out, `"unbound"`) {
+		t.Errorf("failed read: exit %d\n%s\n%s", code, out, errb)
 	}
 }

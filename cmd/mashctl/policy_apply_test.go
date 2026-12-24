@@ -212,7 +212,7 @@ func TestApplyRejectedByEveryServer(t *testing.T) {
 		"  tls://nats2:4222  still applies the record before this write\n",
 		"  the likely cause: the key in the key store is not the operator key\n",
 		"  do not restart a server before the repair: it would load that record\n  and refuse every endpoint of the account\n",
-		"operator.nk\n  with the operator key, then run the same command again:\n  mashctl policy apply policy.json\n",
+		"operator.nk\n  with the operator key\nhint: mashctl policy apply policy.json\n",
 	} {
 		if !strings.Contains(errb, want) {
 			t.Errorf("stderr lacks %q:\n%s", want, errb)
@@ -221,6 +221,12 @@ func TestApplyRejectedByEveryServer(t *testing.T) {
 	out, _, code := p.run("policy", "apply", "policy.json", "--json")
 	if code != 1 || !strings.Contains(out, "do not restart a server before the repair") {
 		t.Errorf("exit %d: %s", code, out)
+	}
+	// The command again keeps the flags the person gave.
+	_, errb, _ = p.run("policy", "apply", "policy.json", "--block-recent-senders", "--detail")
+	if got := strings.Join(strings.Fields(strings.ReplaceAll(errb, "\\\n", " ")), " "); !strings.HasSuffix(got,
+		"hint: mashctl policy apply policy.json --block-recent-senders --detail") {
+		t.Errorf("hint does not keep the flags:\n%s", errb)
 	}
 }
 
@@ -429,7 +435,7 @@ func TestApplyEngineWontOpen(t *testing.T) {
 	f := &fakeEngine{connErr: errors.New("no system account credentials")}
 	useEngine(t, f)
 	_, errb, code := p.run("policy", "apply", "policy.json")
-	if code != 1 || !strings.Contains(errb, "error: cannot open the policy engine: no system account credentials; nothing was changed\n") {
+	if code != 1 || !strings.Contains(unfold(errb), "error: cannot open the policy engine: no system account credentials; nothing was changed\n") {
 		t.Errorf("exit %d %q", code, errb)
 	}
 }
@@ -892,6 +898,60 @@ func TestApplyHintAndRevokeWarning(t *testing.T) {
 	_, errb, code = p.run("policy", "apply", "policy.json")
 	if code != 0 || strings.Contains(errb, "apply failed") || !strings.Contains(errb, "UPUBTWO") {
 		t.Errorf("wrapped: exit %d\n%s", code, errb)
+	}
+}
+
+// With no policy in force no reissue or delete puts anything back, so a first apply names neither.
+func TestFirstApplyOverLostRevocationsNamesNoWayOut(t *testing.T) {
+	p := newPlanFixture(t)
+	p.answering("nats1", "nats2")
+	p.file("policy.json", planNewFile)
+	f := &fakeEngine{err: fmt.Errorf("%w: user key UABCDEFG...", policyapply.ErrRevocationsLost)}
+	useEngine(t, f)
+	_, errb, code := p.run("policy", "apply", "policy.json")
+	if code != 1 || f.calls != 1 || !strings.Contains(errb, "UABCDEFG") || strings.Contains(errb, "reissue") {
+		t.Errorf("exit %d, calls %d\n%s", code, f.calls, errb)
+	}
+}
+
+// While a generation is pending a reissue and a delete refuse too, so neither is named as the way out (#3041).
+func TestLostRevocationsWhilePendingNameNoWayOut(t *testing.T) {
+	lost := fmt.Errorf("%w: user key UABCDEFG...", policyapply.ErrRevocationsLost)
+	for name, args := range map[string][]string{
+		"finish":      {"policy", "apply", "--finish"},
+		"with a file": {"policy", "apply", "policy.json"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := applyFixture(t)
+			if name != "finish" {
+				p = newPlanFixture(t)
+				p.state(1, 2, "")
+				p.answering("nats1", "nats2")
+				p.file("policy.json", planCutFile)
+			}
+			f := &fakeEngine{err: lost}
+			useEngine(t, f)
+			_, errb, code := p.run(args...)
+			if code != 1 || !strings.Contains(errb, "UABCDEFG") || strings.Contains(errb, "reissue") {
+				t.Errorf("exit %d\n%s", code, errb)
+			}
+		})
+	}
+}
+
+// Apply refuses a record that lost revocations and names the way out (#3029).
+func TestApplyOverLostRevocationsNamesTheWayOut(t *testing.T) {
+	p := applyFixture(t)
+	useEngine(t, &fakeEngine{err: fmt.Errorf("%w: user key UABCDEFG...", policyapply.ErrRevocationsLost)})
+	_, errb, code := p.run("policy", "apply", "policy.json")
+	for _, want := range []string{"apply failed: ", "UABCDEFG", "a reissue or delete of any endpoint under the policy puts them back",
+		"mashctl endpoint reissue ADDRESS", "then run again:", "mashctl policy apply "} {
+		if !strings.Contains(strings.Join(strings.Fields(errb), " "), want) {
+			t.Errorf("no %q in:\n%s", want, errb)
+		}
+	}
+	if code != 1 {
+		t.Errorf("exit %d", code)
 	}
 }
 

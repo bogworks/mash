@@ -37,6 +37,14 @@ import (
 // client would see it. That makes the order of the log the order of causality as long as the client's burst of
 // pipelined sends is shorter than one round trip.
 //
+// Timed that way, the count depends on when independent requests are sent: two that need nothing from each other
+// make two waves if the answer to the first is delivered before the second goes out, as on a busy machine (#1854).
+// HoldUntilQuiet takes that out. Server traffic is then held until the client has sent no request for a while, and
+// delivered all together: whatever the client can send without an answer it has sent by then, one wave, and what it
+// has not sent is waiting for an answer. A request that waits for another's answer still cannot be sent before it,
+// so a sequential round trip is counted as before. No proxy can tell a client that has nothing more to send from one
+// that is merely slow, so the quiet period is the longest gap between independent sends that is tolerated.
+//
 // Two kinds of client traffic are not requests and never start a wave: heartbeats, and replies to a request someone
 // else made (a PUB to an _INBOX subject). A reply is the client answering, not waiting, and nothing it sends next
 // depends on it. An endpoint's own $SRV.INFO probe, for one, is answered by its own service, and that reply lands
@@ -47,6 +55,8 @@ type RTTProxy struct {
 	oneWay time.Duration
 
 	mu        sync.Mutex
+	quiet     time.Duration // HoldUntilQuiet's period; zero delivers server traffic as it arrives
+	lastSend  time.Time     // when the client last sent a request
 	waves     []rttWave
 	sinceWave bool             // a response was delivered since the current wave began
 	flipper   string           // the first such response: the frame that will start the next wave
@@ -86,6 +96,27 @@ func NewRTTProxy(t *testing.T, natsURL string, oneWay time.Duration) *RTTProxy {
 
 // URL is the address a client connects to in place of the server's.
 func (p *RTTProxy) URL() string { return "nats://" + p.ln.Addr().String() }
+
+// HoldUntilQuiet holds server traffic until the client has sent no request for quiet: see RTTProxy. Call it before
+// a client connects. It makes every wave last at least quiet, which must stay well under the client's timeouts.
+func (p *RTTProxy) HoldUntilQuiet(quiet time.Duration) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.quiet = quiet
+}
+
+// awaitQuiet returns once the client has sent no request for the quiet period, and reports whether there is one.
+func (p *RTTProxy) awaitQuiet() bool {
+	for {
+		p.mu.Lock()
+		quiet, left := p.quiet, p.quiet-p.clock().Sub(p.lastSend)
+		p.mu.Unlock()
+		if quiet == 0 || left <= 0 {
+			return quiet != 0
+		}
+		time.Sleep(left)
+	}
+}
 
 // Reset forgets the waves counted so far.
 func (p *RTTProxy) Reset() {
@@ -187,7 +218,8 @@ type delayed struct {
 }
 
 // pump copies src to dst, each chunk delayed by oneWay. A client chunk is logged as it is read; a server chunk as it
-// is written, when the client would receive it.
+// is written, when the client would receive it. Under HoldUntilQuiet the server chunks held are all logged before the
+// first is written, so no request made on reading one of them splits them.
 func (p *RTTProxy) pump(src, dst net.Conn, fromClient bool, c *rttConn, wg *sync.WaitGroup) {
 	defer wg.Done()
 	q := make(chan delayed, 4096)
@@ -199,10 +231,20 @@ func (p *RTTProxy) pump(src, dst net.Conn, fromClient bool, c *rttConn, wg *sync
 			if d := time.Until(ch.at.Add(p.oneWay)); d > 0 {
 				time.Sleep(d)
 			}
+			batch := []delayed{ch}
 			if !fromClient {
-				p.feed(c, f, ch.b, false)
+				if p.awaitQuiet() {
+					for n := len(q); n > 0; n-- { // this goroutine is q's only reader
+						batch = append(batch, <-q)
+					}
+				}
+				for _, ch := range batch {
+					p.feed(c, f, ch.b, false)
+				}
 			}
-			_, _ = dst.Write(ch.b)
+			for _, ch := range batch {
+				_, _ = dst.Write(ch.b)
+			}
 		}
 		if tc, ok := dst.(*net.TCPConn); ok {
 			_ = tc.CloseWrite()
@@ -262,6 +304,7 @@ func (p *RTTProxy) noteOn(c *rttConn, f frame, fromClient bool) {
 		if strings.HasPrefix(f.subject, "agents.hb.") || strings.HasPrefix(f.subject, "_INBOX.") {
 			return // not a request the client waits on: see RTTProxy
 		}
+		p.lastSend = p.clock()
 		if p.sinceWave || len(p.waves) == 0 {
 			p.waves = append(p.waves, rttWave{at: p.clock(), after: p.flipper})
 			p.sinceWave, p.flipper = false, ""

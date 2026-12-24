@@ -130,7 +130,7 @@ func TestServeWaiterRecordIsRetriedUntilWritten(t *testing.T) {
 		return len(waiterRecords(dir)) == 1
 	})
 	s.in.Close()
-	s.exited(t, testWait)
+	s.exited(t, stdinEOFExitBound)
 	if n := waiterRecords(dir); len(n) != 0 {
 		t.Fatalf("waiter record survived exit: %v", n)
 	}

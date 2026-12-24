@@ -55,13 +55,13 @@ func issuerErr(t *testing.T) error {
 	return fmt.Errorf("the applied account record fails the local check: %w", err)
 }
 
-const repairWords = "with the operator key, then run the same command again:"
+const repairWords = "with the operator key\nhint: "
 
 // repairCommand is the command the hint of text output gives, its continued lines joined.
 func repairCommand(t *testing.T, stderr string) string {
 	t.Helper()
-	_, after, ok := strings.Cut(stderr, repairWords+"\n")
-	if !ok || !strings.Contains(stderr, "hint: replace the key in") || !strings.Contains(stderr, "operator.nk") {
+	_, after, ok := strings.Cut(stderr, repairWords)
+	if !ok || !strings.Contains(stderr, "repair: replace the key in") || !strings.Contains(stderr, "operator.nk") {
 		t.Fatalf("no repair hint:\n%s", stderr)
 	}
 	return strings.Join(strings.Fields(strings.ReplaceAll(after, "\\\n", " ")), " ")
@@ -92,7 +92,7 @@ func hintOf(t *testing.T, stdout string) (msg, hint string) {
 		t.Fatalf("%v: %q", err, stdout)
 	}
 	if !strings.Contains(got.Error, "not an accepted issuer") || strings.Contains(got.Error, "restart") ||
-		!strings.Contains(got.Hint, "operator.nk with the operator key, then run the same command again: ") ||
+		!strings.Contains(got.Error, "operator.nk with the operator key") || !strings.HasPrefix(got.Hint, "mashctl ") ||
 		strings.ContainsAny(got.Hint, "\n\\") {
 		t.Errorf("json %+v", got)
 	}
@@ -126,7 +126,7 @@ func TestApplyIssuerRefusalGivesTheRepair(t *testing.T) {
 			if code != 1 {
 				t.Errorf("exit %d", code)
 			}
-			if _, hint := hintOf(t, out); !strings.HasSuffix(hint, ": "+tc.want+" --json") {
+			if _, hint := hintOf(t, out); !strings.HasSuffix(hint, tc.want+" --json") {
 				t.Errorf("hint %q", hint)
 			}
 		})
@@ -136,11 +136,11 @@ func TestApplyIssuerRefusalGivesTheRepair(t *testing.T) {
 // The global flags the person gave stay; a server URL with a user before the host, and a key, are not shown.
 func TestRunAgainKeepsGlobalFlags(t *testing.T) {
 	g := cliframe.Global{ConfigDir: "/c/my dir", Creds: "/c/admin.creds", CA: "/c/ca.pem", Endpoint: "o.dev.a", Detail: true,
-		Servers: []string{"tls://nats1:4222", "tls://bob:hunter2@nats2:4222"},
+		Servers: []string{"tls://bob:hunter2@nats2:4222", "tls://nats1:4222"},
 		Set:     map[string]bool{"--config-dir": true, "--server": true, "--creds": true, "--ca": true, "--endpoint": true, "--no-color": true}}
 	got := runAgain(g, true, "mashctl policy apply", "policy.json")
-	want := []string{"mashctl policy apply", "policy.json", "--config-dir '/c/my dir'", "--server tls://nats1:4222",
-		"--server URL", "--creds /c/admin.creds", "--ca /c/ca.pem", "--endpoint o.dev.a", "--detail", "--json", "--no-color"}
+	want := []string{"mashctl policy apply", "policy.json", "--config-dir '/c/my dir'", "--server URL",
+		"--server tls://nats1:4222", "--creds /c/admin.creds", "--ca /c/ca.pem", "--endpoint o.dev.a", "--detail", "--json", "--no-color"}
 	if !slices.Equal(got, want) {
 		t.Errorf("got %q", got)
 	}
@@ -191,7 +191,7 @@ func TestCreateIssuerRefusalGivesTheRepair(t *testing.T) {
 		if code != 1 {
 			t.Errorf("exit %d", code)
 		}
-		if _, hint := hintOf(t, so); !strings.HasSuffix(hint, ": "+tc.want+" --json") {
+		if _, hint := hintOf(t, so); !strings.HasSuffix(hint, tc.want+" --json") {
 			t.Errorf("hint %q", hint)
 		}
 	}

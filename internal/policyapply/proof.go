@@ -2,6 +2,7 @@ package policyapply
 
 import (
 	"context"
+	"slices"
 
 	"github.com/bogworks/mash/internal/apply"
 )
@@ -20,4 +21,31 @@ type WriteProof = apply.WriteProof
 // check) is not proved. It never uses the push reply. Only a short jti is shown, never a token.
 func ProveWrite(ctx context.Context, cl Cluster, account, pushed string, servers []apply.ServerRef, trust apply.Trust) (WriteProof, error) {
 	return apply.Prove(ctx, cl, account, pushed, servers, trust)
+}
+
+// toProve is the servers a push is proved on: those it went to, those there are now, and each server that answered it
+// without being listed (unlisted). One that took the push and is gone since does not answer, so it is not proved, and
+// is not made up for by another in its place, one of the same name included. An answer without an ID can be any
+// server's, so it is never proved.
+func toProve(to, now, unlisted []apply.ServerRef) []apply.ServerRef {
+	out := append(slices.Clone(to), now...)
+	for _, u := range unlisted {
+		if u.ID == "" || !slices.ContainsFunc(out, func(r apply.ServerRef) bool { return r.ID == u.ID }) {
+			out = append(out, u)
+		}
+	}
+	return out
+}
+
+// unlistedAcks is the servers that answered a push, whatever they answered, and are not in set, the one it went to.
+// They are told apart by ID. An answer without one, which no NATS server sends, is one of them.
+func unlistedAcks(set apply.ServerSet, acks []apply.ServerAck) []apply.ServerRef {
+	var out []apply.ServerRef
+	for _, a := range acks {
+		listed := a.ID != "" && slices.ContainsFunc(set.Servers, func(r apply.ServerRef) bool { return r.ID == a.ID })
+		if ref := (apply.ServerRef{ID: a.ID, Name: a.Server}); !listed && !slices.Contains(out, ref) {
+			out = append(out, ref)
+		}
+	}
+	return out
 }

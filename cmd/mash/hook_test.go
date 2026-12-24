@@ -65,6 +65,11 @@ func endpointPart(env map[string]string, i int) string {
 	return strings.Split(env["MASH_ENDPOINT"], ".")[i]
 }
 
+// shownAckBound is how long serve may take to ack mail a hook or the read tool showed. A lost ack is made good by the
+// redelivery, which serve acks too, so the bound stays below it: the consumer's AckWait (30 s) less the keep-alive
+// serve sends for held mail (endpoint.SpoolKeepAlive, 10 s).
+const shownAckBound = 15 * time.Second
+
 func unreadOf(t *testing.T, w *world, name string) uint64 {
 	t.Helper()
 	js, err := jetstream.New(w.e.Conn(t, w.e.AdminCreds))
@@ -109,7 +114,7 @@ func TestHookDeliveryEndToEnd(t *testing.T) {
 			t.Fatalf("hook context lacks %q:\n%s", want, got)
 		}
 	}
-	eventually(t, testWait, "serve acks what the hook showed", func() bool { return unreadOf(t, w, "a") == 0 })
+	eventually(t, shownAckBound, "serve acks what the hook showed", func() bool { return unreadOf(t, w, "a") == 0 })
 	if again := runHook(t, w.env["a"], "PostToolUse"); again != "" {
 		t.Fatalf("shown twice: %q", again)
 	}

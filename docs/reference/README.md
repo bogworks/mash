@@ -2,10 +2,10 @@ Generated from spec/*.json by go run ./scripts/refgen. Do not edit.
 
 # Reference
 
-The mash and mashctl command reference for release 0.6.1, generated from the
+The mash and mashctl command reference for release 0.6.7, generated from the
 spec files in spec/.
 
-Source: v0.6.1 (e3a6e8e).
+Source: v0.6.5 (c898d9d).
 
 Regenerate: `go run ./scripts/refgen`. A test fails when these pages differ
 from the spec.
