@@ -348,6 +348,46 @@ func TestEndpointDeleteFinishesAPendingRemovalWithAHiddenKey(t *testing.T) {
 	d.gone(d.key)
 }
 
+// While another record is unreadable, nothing says whose the hidden key is: also a removal that began stops then, and it
+// finishes when that record is repaired.
+func TestEndpointDeleteOfAPendingRemovalWaitsForAnotherRecord(t *testing.T) {
+	d := newDamageWorld(t)
+	d.dropCreds()
+	d.do("endpoint", "create", "acme.demo.other")
+	hidden := newUserKey(t)
+	d.flood(hidden)
+	d.pending(d.key)
+	d.damage()
+	d.put(store.DirectoryBucket, "acme_demo_other")
+	r := d.run("endpoint", "delete", "acme.demo.bad", "--yes")
+	t.Log(r.errs)
+	text := strings.Join(strings.Fields(r.errs), " ")
+	if r.code != 1 || !strings.Contains(text, "acme.demo.bad was not deleted: whose the unknown keys are could not be checked: unreadable: acme.demo.other") || !strings.Contains(text, "hint: run it again") || strings.Contains(text, hidden) {
+		t.Errorf("exit %d %q %q", r.code, r.out, r.errs)
+	}
+	if !revokedNow(d, d.key) {
+		t.Error("the account does not cancel the known key")
+	}
+	if s, err := d.adm.RetireState(d.ctx, d.addr); err != nil || s != store.RetiredPending {
+		t.Errorf("the retired name: %q %v", s, err)
+	}
+	if _, err := d.js.Stream(d.ctx, d.addr.InboxStream()); err != nil {
+		t.Errorf("the inbox: %v", err)
+	}
+	if ok, err := d.adm.Exists(d.ctx, d.addr); err != nil || !ok {
+		t.Errorf("the record: %v %v", ok, err)
+	}
+
+	if out, code := d.signRecords("-address", "acme.demo.other"); code != 0 {
+		t.Fatalf("the script: exit %d: %s", code, out)
+	}
+	r = d.run("endpoint", "delete", "acme.demo.bad", "--yes")
+	if text := strings.Join(strings.Fields(r.errs), " "); r.code != 1 || !strings.Contains(text, "acme.demo.bad is deleted and its known key cancelled") || !strings.Contains(text, hidden) {
+		t.Errorf("after the repair: exit %d %q %q", r.code, r.out, r.errs)
+	}
+	d.gone(d.key)
+}
+
 func TestEndpointDeleteOfADamagedRecordNeedsATrustedKey(t *testing.T) {
 	d := newDamageWorld(t)
 	d.dropCreds()
@@ -682,7 +722,6 @@ func TestEndpointDeleteWithAnUnsignedRetiredName(t *testing.T) {
 	}
 }
 
-// A signed marker says that a removal began, not that the key was cancelled.
 // pending is the signed entry of a removal that began, for key.
 func (d *damageWorld) pending(key string) {
 	d.t.Helper()
@@ -705,6 +744,7 @@ func (d *damageWorld) pending(key string) {
 	}
 }
 
+// A signed marker says that a removal began, not that the key was cancelled.
 func TestEndpointDeleteFinishesAPendingRemoval(t *testing.T) {
 	d := newDamageWorld(t)
 	d.pending(d.key)
