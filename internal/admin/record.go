@@ -177,8 +177,9 @@ func (a *Admin) readLease(ctx context.Context, name string) ([]byte, error) {
 }
 
 // readConcurrency bounds the requests in flight when a whole bucket is read. An endpoint can add keys, so one request
-// after the other could take longer than a command has.
-const readConcurrency = 64
+// after the other could take longer than a command has. With 256, a full issue record is read within the share that a
+// delete gives it, also over a link with a round trip of 40 ms.
+const readConcurrency = 256
 
 // readEach calls read for every key, up to readConcurrency at a time, and gives the answers in the order of keys.
 func readEach[T any](ctx context.Context, keys []string, read func(context.Context, string) (T, error)) ([]T, []error) {
