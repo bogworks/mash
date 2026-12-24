@@ -8,6 +8,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/store"
 )
 
@@ -120,4 +121,35 @@ func TestAWildcardNameInTheDirectoryIsNoFault(t *testing.T) {
 	if r := d.run("status"); r.code != 0 || strings.Contains(r.out+r.errs, "signature") {
 		t.Errorf("status without an endpoint: exit %d %q %q", r.code, r.out, r.errs)
 	}
+}
+
+// Whatever stands in the lease bucket, the commands go on: a name that means other entries, and a value that the KV
+// client takes for an answer of the server.
+func TestALeaseThatCannotBeReadStopsNothing(t *testing.T) {
+	d := newDamageWorld(t)
+	d.do("endpoint", "create", "acme.demo.good")
+	for _, name := range wildcardNames {
+		d.plant("$KV."+store.LeaseBucket+"."+name, nats.Header{"A": {"b"}}, []byte("x"))
+	}
+	for _, name := range []string{"acme.demo.bad", "acme.demo.good", "acme.demo.new"} {
+		addr, err := sap.ParseAddress(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.plant("$KV."+store.LeaseBucket+"."+addr.Flat(), nats.Header{"Status": {"100"}}, nil)
+	}
+	if r := d.run("endpoint", "list"); r.code != 0 || !strings.Contains(r.out, "acme.demo.good") {
+		t.Errorf("list: exit %d %q %q", r.code, r.out, r.errs)
+	}
+	if r := d.run("endpoint", "show", "acme.demo.bad"); r.code != 0 {
+		t.Errorf("show: exit %d %q %q", r.code, r.out, r.errs)
+	}
+	if r := d.run("doctor"); r.code != 0 || strings.Contains(r.out, "*") {
+		t.Errorf("doctor: exit %d %q %q", r.code, r.out, r.errs)
+	} else {
+		t.Log("\n" + r.out)
+	}
+	d.do("endpoint", "create", "acme.demo.new")
+	d.do("endpoint", "delete", "acme.demo.bad", "--yes")
+	d.gone(d.key)
 }

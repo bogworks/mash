@@ -1684,10 +1684,10 @@ func (a *Admin) Exists(ctx context.Context, addr sap.Address) (bool, error) {
 	} else if !errors.Is(err, jetstream.ErrStreamNotFound) {
 		return false, fmt.Errorf("mash: inbox stream of %s: %w", name, err)
 	}
-	if lease, err := a.js.KeyValue(ctx, store.LeaseBucket); err == nil {
-		switch e, err := lease.Get(ctx, name); {
+	if _, err := a.js.KeyValue(ctx, store.LeaseBucket); err == nil {
+		switch lease, err := a.readLease(ctx, name); {
 		case err == nil:
-			return !isTombstone(e.Value()), nil
+			return !isTombstone(lease), nil
 		case !errors.Is(err, jetstream.ErrKeyNotFound):
 			return false, fmt.Errorf("mash: lease %s: %w", name, err)
 		}
