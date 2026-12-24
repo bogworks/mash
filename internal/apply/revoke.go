@@ -220,7 +220,7 @@ func revokeHeld(ctx context.Context, p RevokeParams, users []string, now func() 
 	}
 
 	var claims *jwt.AccountClaims
-	var token string
+	var token, cur string // cur is the record token was built from
 	// Every record read in this call, by both lookups of every try: what one of them revokes is kept (ADR 0282).
 	var read []*jwt.AccountClaims
 	for attempt := 0; ; attempt++ {
@@ -234,7 +234,7 @@ func revokeHeld(ctx context.Context, p RevokeParams, users []string, now func() 
 		if err := laterRevocation(base.revoking(), users, p.At); err != nil {
 			return res, err
 		}
-		cur := base.token
+		cur = base.token
 		claims = base.claims
 		res.Warning = base.warn
 		if cur == "" {
@@ -350,6 +350,10 @@ func revokeHeld(ctx context.Context, p RevokeParams, users []string, now func() 
 	}
 	proof, msg := verifyRevoked(ctx, p, acctPub, trust, token, set.Servers)
 	res.ByApplied, res.ByStored = proof.ByApplied, proof.ByStored
+	// Every server answered OK and still applies the record the push was built from: running again changes nothing.
+	if msg != "" && len(acks) == len(set.Names) && KeptPrevious(proof, cur) {
+		return res, notConfirmed(acks, set, p.Servers, "revoke: %s: no server applied it, they still apply the record it was built from. The likely cause: the operator key in the key directory is not one the server trusts. Do not restart a server before the repair: it would load that record and refuse every endpoint of the account. Put the server's operator key back in the key directory, then run again", ErrNotConfirmed)
+	}
 	if msg != "" {
 		return res, notConfirmed(acks, set, p.Servers, "revoke: %s: %d server(s) acknowledged the update but the read-back %s; running the revoke again is safe", ErrNotConfirmed, len(acks), msg)
 	}

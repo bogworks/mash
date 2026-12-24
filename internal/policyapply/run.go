@@ -1034,7 +1034,7 @@ func allAcked(acked map[string]bool) bool {
 	return len(acked) > 0
 }
 
-// rejected is the per-server result of a push that no server applied (keptPrevious, from one proof); nil when that
+// rejected is the per-server result of a push that no server applied (apply.KeptPrevious, from one proof); nil when that
 // proof does not show it or cannot be had. It judges the servers the push went to and those there are now: one that
 // took the push and is gone since does not answer, and is not made up for by another in its place.
 func rejected(ctx context.Context, in RunInput, tok, from string, to []apply.ServerRef) *PartialWriteError {
@@ -1043,7 +1043,7 @@ func rejected(ctx context.Context, in RunInput, tok, from string, to []apply.Ser
 		return nil
 	}
 	wp, err := ProveWrite(ctx, in.Cluster, in.Account, tok, toProve(to, set.Servers, nil), in.Trust)
-	if err != nil || !keptPrevious(wp, from) {
+	if err != nil || !apply.KeptPrevious(wp, from) {
 		return nil
 	}
 	pe := partialOf(wp)

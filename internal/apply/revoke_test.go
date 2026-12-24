@@ -172,6 +172,26 @@ func TestRevokeUsersNotAckedIsNotConfirmed(t *testing.T) {
 	}
 }
 
+// Every server says OK and goes on applying the record from before: the message names the likely cause, the repair
+// and the restart not to do, and does not call a rerun safe (#2917).
+func TestRevokeUsersNoServerAppliedNamesTheKey(t *testing.T) {
+	ks, fk := setup(t)
+	fk.acks = []ServerAck{{Server: "s1", Code: 200}}
+	fk.applied = map[string]Applied{"s1": {Name: "s1", JWT: fk.token}}
+	_, err := RevokeUsers(context.Background(), RevokeParams{Keys: ks, Resolver: fk, VerifyTries: 2, VerifyWait: 1}, []string{userKey(t)})
+	if !errors.Is(err, ErrNotConfirmed) {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"no server applied it", "operator key", "Do not restart a server", "then run again"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("%q not in %v", want, err)
+		}
+	}
+	if strings.Contains(err.Error(), "safe") {
+		t.Errorf("%v", err)
+	}
+}
+
 // changing swaps the stored token once, on the second LookupAll, to model another writer.
 type changing struct {
 	*fake
