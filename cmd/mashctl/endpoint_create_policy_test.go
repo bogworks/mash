@@ -761,12 +761,13 @@ func TestCreateUnderPolicyRejectedByEveryServer(t *testing.T) {
 			t.Errorf("stderr lacks %q:\n%s", want, se)
 		}
 	}
+	again := "mashctl endpoint create " + addr + " --out " + shellQuote(filepath.Join(out, "k.join")) + " --public-key " + shellQuote(file) + " --json"
 	so, _, code := s.run(append(args, "--json")...)
 	var got struct{ Error, Hint string }
 	if err := json.Unmarshal([]byte(so), &got); err != nil || code != 1 {
 		t.Fatalf("exit %d, %v: %q", code, err, so)
 	}
-	if !strings.Contains(got.Error, "do not restart a server before the repair") || !strings.Contains(got.Error, "with the operator key") || !strings.HasPrefix(got.Hint, "mashctl endpoint create ") {
+	if !strings.Contains(got.Error, "do not restart a server before the repair") || !strings.Contains(got.Error, "with the operator key") || got.Hint != again {
 		t.Errorf("json %+v", got)
 	}
 }

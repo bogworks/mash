@@ -625,7 +625,7 @@ func (v *applyView) rejected(st policyapply.Status) int {
 		for _, l := range rejectedCause {
 			parts = append(parts, strings.TrimSpace(l))
 		}
-		parts = append(parts, repairSentence(v.keyFile)+", then run the same command again: "+v.applyCmd())
+		parts = append(parts, repairSentence(v.keyFile)+", then run the same command again: "+strings.Join(v.againUnits(), " "))
 		j := v.base(outcomePartial, st.Generation, strings.Join(parts, " "))
 		j.Servers, j.Failing = rejectedJSON(st)
 		writeJSON(v.stdout, j)
@@ -638,7 +638,8 @@ func (v *applyView) rejected(st policyapply.Status) int {
 	for _, l := range rejectedRepair(v.keyFile) {
 		fmt.Fprintln(v.stderr, l)
 	}
-	fmt.Fprintln(v.stderr, "hint: "+v.applyCmd())
+	// "hint:" is laid out with the command so the first line leaves room for it.
+	fmt.Fprintln(v.stderr, "hint: "+strings.TrimPrefix(commandLines(append([]string{"hint:"}, v.againUnits()...)), "  hint: "))
 	return 1
 }
 
