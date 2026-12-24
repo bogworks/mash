@@ -233,6 +233,7 @@ func TestEndpointDeleteKeepsTheKeyOfTheSignedRecord(t *testing.T) {
 // the inbox and the name as they were.
 func (d *damageWorld) stopped(why, hint string, keys ...string) {
 	d.t.Helper()
+	_, noCreds := os.Stat(d.creds())
 	r := d.run("endpoint", "delete", "acme.demo.bad", "--yes")
 	d.t.Log(r.errs)
 	text := strings.Join(strings.Fields(r.errs), " ")
@@ -258,7 +259,7 @@ func (d *damageWorld) stopped(why, hint string, keys ...string) {
 	if ok, err := d.adm.Exists(d.ctx, d.addr); err != nil || !ok {
 		d.t.Errorf("the record: %v %v", ok, err)
 	}
-	if _, err := os.Stat(d.creds()); err != nil {
+	if _, err := os.Stat(d.creds()); err != nil && noCreds == nil {
 		d.t.Errorf("the creds file: %v", err)
 	}
 }
@@ -304,6 +305,47 @@ func TestEndpointDeleteStopsWhenTheIssueRecordWasNotRead(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Another key of the endpoint may be hidden by unsigned entries while one is known: delete cancels the known one, names the
+// other and removes nothing, and the way out in docs/operations.md cancels the other.
+func TestEndpointDeleteStopsWhenAKeyIsHidden(t *testing.T) {
+	d := newDamageWorld(t)
+	d.dropCreds()
+	older := d.olderKey()
+	d.flood(d.key)
+	d.damage()
+	d.stopped("unsigned entries fill the issue record of 1 key", "see docs/operations.md, A key that the issue record hides, for "+d.key, older)
+	if !d.connects() {
+		t.Fatal("the hidden key was cancelled, so the rest of this test shows nothing")
+	}
+	if out, code := d.signRecords("-address", "acme.demo.bad", "-key", "acme.demo.bad="+d.key); code != 0 {
+		t.Fatalf("the script: exit %d: %s", code, out)
+	}
+	d.do("endpoint", "delete", "acme.demo.bad", "--yes")
+	d.gone()
+	for _, k := range []string{older, d.key} {
+		if !revokedNow(d, k) {
+			t.Errorf("the account does not cancel %.8s", k)
+		}
+	}
+}
+
+// A removal that began has retired the name, so the way out is closed: delete finishes it, and names the hidden key.
+func TestEndpointDeleteFinishesAPendingRemovalWithAHiddenKey(t *testing.T) {
+	d := newDamageWorld(t)
+	d.dropCreds()
+	hidden := newUserKey(t)
+	d.flood(hidden)
+	d.pending(d.key)
+	d.damage()
+	r := d.run("endpoint", "delete", "acme.demo.bad", "--yes")
+	t.Log(r.errs)
+	text := strings.Join(strings.Fields(r.errs), " ")
+	if r.code != 1 || !strings.Contains(text, "acme.demo.bad is deleted and its known key cancelled, but unsigned entries fill the issue record of 1 key") || !strings.Contains(text, hidden) {
+		t.Errorf("exit %d %q %q", r.code, r.out, r.errs)
+	}
+	d.gone(d.key)
 }
 
 func TestEndpointDeleteOfADamagedRecordNeedsATrustedKey(t *testing.T) {
@@ -446,8 +488,9 @@ func TestEndpointDeleteOfAKeyThatTheIssueRecordHides(t *testing.T) {
 func TestEndpointDeleteWhenTheIssueRecordTakesTooLong(t *testing.T) {
 	d := newDamageWorld(t)
 	d.dropCreds()
+	var key string
 	for range 100 {
-		key := newUserKey(t)
+		key = newUserKey(t)
 		for range store.IssuedHistory {
 			if _, err := d.js.PublishAsync("$KV."+store.IssuedBucket+"."+key, []byte("{}")); err != nil {
 				t.Fatal(err)
@@ -465,6 +508,10 @@ func TestEndpointDeleteWhenTheIssueRecordTakesTooLong(t *testing.T) {
 		t.Errorf("the script: exit %d: %s", code, out)
 	}
 	d.a.env["MASH_ADMIN_TIMEOUT"] = "30m"
+	d.stopped("unsigned entries fill the issue record of 100 keys", "see docs/operations.md, A key that the issue record hides, for ", d.key)
+	if out, code := d.signRecords("-address", "acme.demo.bad", "-key", "acme.demo.bad="+key, "-timeout", "30m"); code != 0 {
+		t.Fatalf("the script: exit %d: %s", code, out)
+	}
 	d.do("endpoint", "delete", "acme.demo.bad", "--yes")
 	d.gone(d.key)
 }
@@ -636,25 +683,31 @@ func TestEndpointDeleteWithAnUnsignedRetiredName(t *testing.T) {
 }
 
 // A signed marker says that a removal began, not that the key was cancelled.
-func TestEndpointDeleteFinishesAPendingRemoval(t *testing.T) {
-	d := newDamageWorld(t)
-	b, err := json.Marshal(store.Retired{Owner: d.addr.Owner, Group: d.addr.Group, Instance: d.addr.Instance, User: d.key, RetiredAt: "2026-01-01T00:00:00Z", State: store.RetiredPending})
+// pending is the signed entry of a removal that began, for key.
+func (d *damageWorld) pending(key string) {
+	d.t.Helper()
+	b, err := json.Marshal(store.Retired{Owner: d.addr.Owner, Group: d.addr.Group, Instance: d.addr.Instance, User: key, RetiredAt: "2026-01-01T00:00:00Z", State: store.RetiredPending})
 	if err != nil {
-		t.Fatal(err)
+		d.t.Fatal(err)
 	}
 	cfg, env := d.config()
 	ks, err := openKeys(cfg, env)
 	if err != nil {
-		t.Fatal(err)
+		d.t.Fatal(err)
 	}
 	kp, _, err := ks.Account()
 	if err != nil {
-		t.Fatal(err)
+		d.t.Fatal(err)
 	}
 	defer kp.Wipe()
 	if _, err := storedmsg.PutEntry(d.ctx, d.js, kp, store.RetiredBucket, d.addr.Flat(), b, 0); err != nil {
-		t.Fatal(err)
+		d.t.Fatal(err)
 	}
+}
+
+func TestEndpointDeleteFinishesAPendingRemoval(t *testing.T) {
+	d := newDamageWorld(t)
+	d.pending(d.key)
 	d.dropRecord()
 	d.do("endpoint", "delete", "acme.demo.bad", "--yes")
 	d.gone(d.key)

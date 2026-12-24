@@ -144,8 +144,12 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 	if res.messages, err = adm.InboxMessages(ctx, addr); err != nil {
 		return retireResult{}, fail("%v", err)
 	}
-	// notDeleted ends a run that has cancelled every known key when there may be others, and a dry run that would.
-	notDeleted := func() *cliframe.Error {
+	// notAll ends a run that has cancelled every known key when there may be others, and a dry run that would.
+	notAll := func() *cliframe.Error {
+		if more.retired {
+			return cliframe.Failf("%s %s deleted and its known %s cancelled, but %s, so it may have other keys, which no command can cancel now", name,
+				map[bool]string{false: "is", true: "would be"}[opts.dryRun], plural(len(keys), "key", "keys"), plainMsg(more.why)).WithWrapAt(68).WithHint(more.hint)
+		}
 		hint := more.hint
 		if hint == "" {
 			hint = opts.again
@@ -159,7 +163,7 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 		return cliframe.Failf(format, name, plainMsg(more.why), keysAre, strings.Join(keys, ", ")).WithWrapAt(68).WithHint(hint)
 	}
 	if opts.dryRun && more != nil {
-		return retireResult{}, notDeleted()
+		return retireResult{}, notAll()
 	}
 	if opts.dryRun {
 		res.planned = true
@@ -228,7 +232,7 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 			for _, k := range keys {
 				ctl.MarkRevoked(ctx, recorder, k, revokeAt, stderr)
 			}
-			if more != nil {
+			if more != nil && !more.retired {
 				return errMoreKeys // before anything is removed
 			}
 			return nil
@@ -251,14 +255,14 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 			if serr != nil {
 				return retireResult{}, fail("%v; %s", serr, ctl.NotRevoked)
 			}
-			if keys, more, err = removalKeys(ctx, cfg, env, adm, servers, addr, true, user, marked); err != nil {
+			if keys, more, err = removalKeys(ctx, cfg, env, adm, servers, addr, true, marked, user); err != nil {
 				return retireResult{}, err
 			}
 			user = keys[0]
 			err = deprovisionIfUser(adm.WithTrustedKey(), ctx, addr, user)
 		}
 		if errors.Is(err, errMoreKeys) {
-			return retireResult{}, notDeleted()
+			return retireResult{}, notAll()
 		}
 		if err != nil {
 			if admin.IsRefusal(err) {
@@ -332,6 +336,9 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 	}
 	if user == "" && !cleanup && res.renamedTo == "" {
 		return retireResult{}, notFound
+	}
+	if more != nil {
+		return retireResult{}, notAll()
 	}
 	return res, nil
 }

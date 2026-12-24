@@ -21,8 +21,12 @@ import (
 
 // moreKeys is why an endpoint may have a key that removalKeys did not find, and what to do about it ("" to run the command
 // again). The keys that are known are cancelled then and nothing is removed: a removal retires the name, and after that
-// no command cancels a key that was missed.
-type moreKeys struct{ why, hint string }
+// no command cancels a key that was missed. With retired the name is in the signed retired names already, where the script
+// signrecords refuses it: the removal is finished then, and says so.
+type moreKeys struct {
+	why, hint string
+	retired   bool
+}
 
 // issueShare is the time that a removal gives the reading of the issue record; a test replaces it.
 var issueShare = adminShare
@@ -33,13 +37,13 @@ const hintLonger = "run it again with a longer admin_timeout, such as MASH_ADMIN
 var errMoreKeys = errors.New("the endpoint may have other keys")
 
 // removalKeys is the user keys of an endpoint whose directory record is damaged, or that has none and only an unsigned
-// entry in the retired names (damaged is false then), for its removal, the newest first: from the signed issue record, its creds file, its connected session, or known, the keys that the
-// administrator's signature gave it: in the marker of a removal that began, or in the record before it was damaged. Never
+// entry in the retired names (damaged is false then), for its removal, the newest first: from the signed issue record, its creds file, its connected session, marked, the key in the
+// signed marker of a removal that began, or known, the key in the record before it was damaged. Never
 // from the damaged record. Nothing is changed. When the sources name more than one, the administrator gave each
 // of them to this endpoint and none may stay. A key that is cancelled already is given too when no source names another,
 // so that a removal that stopped after the revocation can be finished; but not when something may hide a newer key. more is
 // set when there may be others.
-func removalKeys(ctx context.Context, cfg config.Config, env func(string) string, adm *admin.Admin, servers int, addr sap.Address, damaged bool, known ...string) (keys []string, more *moreKeys, err error) {
+func removalKeys(ctx context.Context, cfg config.Config, env func(string) string, adm *admin.Admin, servers int, addr sap.Address, damaged bool, marked string, known ...string) (keys []string, more *moreKeys, err error) {
 	refuse := func(why string) *cliframe.Error {
 		if !damaged {
 			return cliframe.Failf("%s has no directory record and %s; no key was cancelled and nothing was changed", addr, plainMsg(why)).WithWrapAt(68)
@@ -100,7 +104,10 @@ func removalKeys(ctx context.Context, cfg config.Config, env func(string) string
 	}
 	creds, cnotes := src.Credentials(addr)
 	found, notes = append(found, creds...), append(notes, cnotes...)
-	known = slices.DeleteFunc(known, func(k string) bool { return k == "" })
+	retiring := marked != ""
+	if retiring {
+		known = append(known, marked)
+	}
 	for _, k := range known {
 		found = append(found, keysource.Source{Key: k, From: "an entry with the administrator's signature", Err: src.Cancelled(k, 0)})
 	}
@@ -118,11 +125,21 @@ func removalKeys(ctx context.Context, cfg config.Config, env func(string) string
 			use = append(use, f.Key)
 		}
 	}
-	if len(use) > 0 {
-		return use, more, nil
+	if len(use) == 0 && len(known) > 0 { // whoever took them from the record saw it while it was good
+		use = known[:1]
 	}
-	if len(known) > 0 { // whoever took them from the record saw it while it was good
-		return known[:1], more, nil
+	if len(use) > 0 {
+		if more == nil {
+			hidden, unchecked := hiddenKeys(sctx, adm, src, unsigned, addr, use...)
+			if len(hidden) > 0 {
+				note, hint := hiddenNote(hidden, unchecked)
+				if late() {
+					hint = hintLonger
+				}
+				more = &moreKeys{why: note, hint: hint, retired: retiring}
+			}
+		}
+		return use, more, nil
 	}
 	hint := "give its public key to the script signrecords (docs/operations.md, Signed records), then delete it"
 	if old != nil {
@@ -132,13 +149,10 @@ func removalKeys(ctx context.Context, cfg config.Config, env func(string) string
 		switch {
 		case len(hidden) == 0 && whole:
 			return []string{old.Key}, nil, nil
-		case len(hidden) == 0:
-		case unchecked != "": // one of them may be another endpoint's: nobody is told to cancel it
-			notes = append(notes, "the keys known of it are cancelled, but it may have a newer one, and whose the unknown keys are could not be checked: "+unchecked)
-			hint = "run it again; if a record is unreadable, repair that one first (docs/operations.md, Signed records)"
-		default:
-			notes = append(notes, "the keys known of it are cancelled, but it may have a newer one: unsigned entries fill the issue record of "+count(len(hidden), "key"))
-			hint = "see docs/operations.md, A key that the issue record hides, for " + names(hidden)
+		case len(hidden) > 0:
+			var note string
+			note, hint = hiddenNote(hidden, unchecked)
+			notes = append(notes, "the keys known of it are cancelled, but it may have a newer one: "+note)
 		}
 	}
 	if late() {
@@ -151,12 +165,20 @@ func removalKeys(ctx context.Context, cfg config.Config, env func(string) string
 	return nil, nil, e.WithHint(hint)
 }
 
+// hiddenNote says that hiddenKeys found keys, and what to do.
+func hiddenNote(hidden []string, unchecked string) (note, hint string) {
+	if unchecked != "" { // one of them may be another endpoint's: nobody is told to cancel it
+		return "whose the unknown keys are could not be checked: " + unchecked, "run it again; if a record is unreadable, repair that one first (docs/operations.md, Signed records)"
+	}
+	return "unsigned entries fill the issue record of " + count(len(hidden), "key"), "see docs/operations.md, A key that the issue record hides, for " + names(hidden)
+}
+
 // hiddenKeys is the keys of unsigned that may be a key of addr which the issue record no longer shows: unsigned entries
-// fill its history, it is not cancelled, and no signed directory record gives it to another endpoint. unchecked says why
+// fill its history, it is not cancelled and not among known, and no signed directory record gives it to another endpoint. unchecked says why
 // one of them may be another endpoint's all the same.
-func hiddenKeys(ctx context.Context, adm *admin.Admin, src keysource.Sources, unsigned []admin.UnsignedKey, addr sap.Address) (hidden []string, unchecked string) {
+func hiddenKeys(ctx context.Context, adm *admin.Admin, src keysource.Sources, unsigned []admin.UnsignedKey, addr sap.Address, known ...string) (hidden []string, unchecked string) {
 	for _, k := range unsigned {
-		if k.Full && nkeys.IsValidPublicUserKey(k.Key) && src.Cancelled(k.Key, 0) == nil {
+		if k.Full && nkeys.IsValidPublicUserKey(k.Key) && src.Cancelled(k.Key, 0) == nil && !slices.Contains(known, k.Key) {
 			hidden = append(hidden, k.Key)
 		}
 	}
