@@ -90,6 +90,7 @@ func policyDeleteError(addr sap.Address, err error, keyFile, again string) error
 		mv *engine.CreateMovedError
 		pd *engine.CreatePendingError
 		tc *listset.TemplateChangeError
+		ke *engine.CreateKeyError
 		re *engine.CreateRecordError
 	)
 	switch {
@@ -103,6 +104,9 @@ func policyDeleteError(addr sap.Address, err error, keyFile, again string) error
 	case errors.As(err, &pe) && pe.KeptPrevious:
 		lines := []string{"error: " + rejectedHead, "  " + name + ": not deleted", "  " + recordKept}
 		return rejectedStopped(lines, pe, keyFile, again+" --yes")
+	case errors.As(err, &ke):
+		return &epBare{lines: []string{"not applied: " + name + ": " + ke.Error() + "; nothing was changed"},
+			hint: "restore this file of the key store from your backup:\n  endpoints/" + name + ".nk\n  then run again:\n  " + again + " --yes"}
 	case errors.As(err, &pe):
 		row := func(n string) string { // the server URL when known, else its name
 			if u := pe.URLs[n]; u != "" {
