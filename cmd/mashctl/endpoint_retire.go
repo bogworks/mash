@@ -139,9 +139,9 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 		var b *epBare
 		if cancelled > 0 && errors.As(outErr, &b) {
 			c := *b
-			c.lines = slices.Clone(b.lines)
-			for i := range c.lines {
-				c.lines[i] = trueKeysMsg(c.lines[i], stopped, cancelled)
+			c.lines = nil
+			for _, l := range b.lines { // one that became two is two, so the JSON joins them like any others
+				c.lines = append(c.lines, strings.Split(trueKeysMsg(l, stopped, cancelled), "\n")...)
 			}
 			outErr = &c
 		}
