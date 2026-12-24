@@ -110,8 +110,8 @@ jobs:
           set -euo pipefail
           if [ "$EVENT" = pull_request ]; then
             files="$(git diff --no-renames --name-only "$BASE"...HEAD)"
-            if ! grep -qE '^"?(CHANGELOG\.md|docs/release-notes/|scripts/changelog/|internal/releasenotes/|scripts/ci-changelog-notes|\.github/workflows/(lint|release)\.yml)' <<<"$files"; then
-              echo "skipped: the diff against the base touches none of CHANGELOG.md, docs/release-notes/, scripts/changelog/, internal/releasenotes/, scripts/ci-changelog-notes, .github/workflows/lint.yml, .github/workflows/release.yml"
+            if ! grep -qE '^"?(CHANGELOG\.md|docs/release-notes/|docs/skipped-releases\.txt|scripts/changelog/|internal/releasenotes/|scripts/ci-changelog-notes|\.github/workflows/(lint|release)\.yml)' <<<"$files"; then
+              echo "skipped: the diff against the base touches none of CHANGELOG.md, docs/release-notes/, docs/skipped-releases.txt, scripts/changelog/, internal/releasenotes/, scripts/ci-changelog-notes, .github/workflows/lint.yml, .github/workflows/release.yml"
               exit 0
             fi
           fi

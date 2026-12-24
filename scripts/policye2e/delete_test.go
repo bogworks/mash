@@ -308,6 +308,40 @@ func TestE2EDeleteUnderPolicy(t *testing.T) {
 		step(t, "the second delete changed nothing: jti %s, %d signing keys, %d revocations", again.jti, len(again.keys), len(revAfter))
 	}
 
+	// 5a. an endpoint made while the policy switch was off: in the directory, not in force, no scoped key. Its delete
+	// revokes its credential and leaves every signing key.
+	t.Run("made with the switch off", func(t *testing.T) {
+		const off = "acme.dev.off"
+		wantOut(t, "create "+off+" without the switch", d.admin(ctx, "mashctl", "endpoint", "create", off), 0, "Created endpoint "+off)
+		if _, err := os.Stat(filepath.Join(keyDir, "endpoints", off+".nk")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s has a scoped key in the key store (err %v); this step needs one without", off, err)
+		}
+		offCreds, err := os.ReadFile(filepath.Join(d.mash, off+".creds"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := d.ep.putFile(ctx, filepath.Join(d.mash, off+".creds"), d.epCreds(off), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		offClaims, err := credsClaims(offCreds)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := d.connectAs(ctx, t, off); err != nil {
+			t.Fatalf("connect with %s's credential before the delete: %v", off, err)
+		}
+		before := d.readAccount(ctx, t)
+		wantOut(t, "delete "+off, d.policyCtlRaw(ctx, "endpoint", "delete", off, "--yes"), 0, "deleted "+off)
+		after := d.readAccount(ctx, t)
+		if !equalKeys(before.keys, after.keys) || d.readRevocationTimes(ctx, t)[offClaims.Subject] == 0 {
+			t.Errorf("after the delete: %d -> %d signing keys, user key revoked: %v", len(before.keys), len(after.keys), d.readRevocationTimes(ctx, t)[offClaims.Subject] != 0)
+		}
+		if err := d.connectAs(ctx, t, off); !errors.Is(err, nats.ErrAuthorization) && !errors.Is(err, nats.ErrAuthRevoked) {
+			t.Errorf("a connect with %s's old credential was not rejected at authentication: %v", off, err)
+		}
+		d.wantShown(ctx, t, 1, 0)
+	})
+
 	// 6. timing: ten more, each created and then deleted.
 	t.Run("timing", func(t *testing.T) {
 		for i := 1; i <= 10; i++ {

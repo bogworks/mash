@@ -12,6 +12,7 @@ import (
 	"github.com/nats-io/jwt/v2"
 
 	"github.com/bogworks/mash/internal/apply"
+	"github.com/bogworks/mash/internal/ctlkeys"
 	"github.com/bogworks/mash/internal/listset"
 	"github.com/bogworks/mash/internal/policyapply"
 	"github.com/bogworks/mash/internal/policyserve"
@@ -60,7 +61,8 @@ func (s *Session) LockPolicy(ctx context.Context) (func(), error) { return s.led
 // done, so that a policy apply cannot put the key back first. write pushes the account record without the
 // endpoint's keys and replaces the record in force at the same generation. The result is that of the last successful
 // write (zero if run never called it); run's error comes back unwrapped. Errors: *CreateMovedError, *CreatePendingError,
-// policyapply.ErrNoReceivedInForce, *listset.TemplateChangeError, *CreateRecordError, *CreateSizeError,
+// policyapply.ErrNoReceivedInForce, *listset.TemplateChangeError, *CreateRecordError, *CreateKeyError (the endpoint is
+// in force, and neither the key store nor the record in force names its scoped key), *CreateSizeError,
 // *policyapply.PartialWriteError. The key-store lock is taken after the ledger lock and held across the account write.
 func (s *Session) DeleteEndpoint(ctx context.Context, addr string, gen uint64, run func(ctx context.Context, write DeleteWriteFunc) error) (DeleteEndpointResult, error) {
 	s.mu.Lock()
@@ -70,6 +72,20 @@ func (s *Session) DeleteEndpoint(ctx context.Context, addr string, gen uint64, r
 		Ledger: s.ledger, Keys: s.ks, Remover: s.iss, Cluster: s.cl, Owner: s.cfg.Owner, Account: s.account,
 		Trust: s.trust, Limits: s.limits, Servers: s.servers, URLs: s.urls, Issued: s.adm,
 	}, addr, gen, run)
+}
+
+// storedKey is nil when the key store holds a scoped key of sender. For an endpoint in force whose key the record in
+// force does not name either, nothing says which key of the account to remove.
+func storedKey(keys createKeys, sender string) error {
+	kp, err := keys.EndpointKey(sender, false)
+	if errors.Is(err, ctlkeys.ErrNoEndpointKey) {
+		return &CreateKeyError{Sender: sender, Missing: true}
+	}
+	if err != nil {
+		return fmt.Errorf("the scoped key of %s: %w", sender, err)
+	}
+	kp.Wipe()
+	return nil
 }
 
 func deleteEndpoint(ctx context.Context, d deleteDeps, sender string, gen uint64, run func(ctx context.Context, write DeleteWriteFunc) error) (DeleteEndpointResult, error) {
@@ -166,7 +182,13 @@ func deleteEndpoint(ctx context.Context, d deleteDeps, sender string, gen uint64
 				// The record written becomes the one in force: nothing mash put in it may be missing from it, but
 				// for this endpoint's own removal by an earlier run.
 				CheckBase: func(base string) error {
-					return committedRecord(ctx, d.Ledger, d.Keys, d.Issued, inC, base, sender, user)
+					if err := committedRecord(ctx, d.Ledger, d.Keys, d.Issued, inC, base, sender, user); err != nil {
+						return err
+					}
+					if !senderWasInForce || len(committed) > 0 {
+						return nil // one not in force may have no scoped key: then only its user key is revoked
+					}
+					return storedKey(d.Keys, sender)
 				},
 				// The record that follows the push must fit the ledger: refuse before the servers lose the key.
 				BeforePush: func(tok string) error {
