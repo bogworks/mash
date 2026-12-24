@@ -182,6 +182,9 @@ func TestRevokeUsersNoServerAppliedNamesTheKey(t *testing.T) {
 	if !errors.Is(err, ErrNotConfirmed) {
 		t.Fatal(err)
 	}
+	if !Unapplied(err) {
+		t.Error("not marked")
+	}
 	for _, want := range []string{"no server applied it", "operator key", "Do not restart a server", "then run again"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("%q not in %v", want, err)
@@ -190,6 +193,36 @@ func TestRevokeUsersNoServerAppliedNamesTheKey(t *testing.T) {
 	if strings.Contains(err.Error(), "safe") {
 		t.Errorf("%v", err)
 	}
+}
+
+// A last read that fails says nothing of what the servers apply now: the diagnosis of an earlier try is not given.
+func TestRevokeUsersFailedReadBackIsNotDiagnosed(t *testing.T) {
+	ks, fk := setup(t)
+	fk.acks = []ServerAck{{Server: "s1", Code: 200}}
+	fk.applied = map[string]Applied{"s1": {Name: "s1", JWT: fk.token}}
+	r := &lateFail{fake: fk}
+	_, err := RevokeUsers(context.Background(), RevokeParams{Keys: ks, Resolver: r, VerifyTries: 2, VerifyWait: 1}, []string{userKey(t)})
+	if !errors.Is(err, ErrNotConfirmed) || Unapplied(err) || !strings.Contains(err.Error(), "could not be read back") {
+		t.Fatalf("%v", err)
+	}
+}
+
+// lateFail fails every read of the applied records after the first one that follows the push.
+type lateFail struct {
+	*fake
+	after int
+}
+
+func (l *lateFail) AppliedAll(ctx context.Context, a string) (map[string]Applied, error) {
+	l.fake.mu.Lock()
+	pushed := l.fake.pushes > 0
+	l.fake.mu.Unlock()
+	if pushed {
+		if l.after++; l.after > 1 {
+			return nil, errors.New("timed out")
+		}
+	}
+	return l.fake.AppliedAll(ctx, a)
 }
 
 // changing swaps the stored token once, on the second LookupAll, to model another writer.

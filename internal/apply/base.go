@@ -409,13 +409,14 @@ func readBack(ctx context.Context, r Resolver, acct string, trust Trust, servers
 		if i > 0 {
 			select {
 			case <-ctx.Done():
-				return proof, "the check was interrupted: " + ctx.Err().Error()
+				return WriteProof{}, "the check was interrupted: " + ctx.Err().Error()
 			case <-time.After(wait):
 			}
 		}
 		p, err := Prove(ctx, r, acct, want, servers, trust)
 		if err != nil {
-			last = "could not be read back: " + err.Error()
+			// A failed read says nothing of what the servers apply now: the proof of an earlier try is dropped.
+			last, proof = "could not be read back: "+err.Error(), WriteProof{}
 			continue
 		}
 		proof = p

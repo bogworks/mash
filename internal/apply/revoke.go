@@ -24,10 +24,18 @@ var ErrNotConfirmed = errors.New("the revocation was pushed but not confirmed")
 type ConfirmError struct {
 	Confirmed, Listed int
 	Msg               string
+	// Unapplied says that every server answered OK and none applies the pushed record (KeptPrevious).
+	Unapplied bool
 }
 
 func (e *ConfirmError) Error() string        { return e.Msg }
 func (e *ConfirmError) Is(target error) bool { return target == ErrNotConfirmed }
+
+// Unapplied reports whether err's chain holds a ConfirmError of a push that no server applied.
+func Unapplied(err error) bool {
+	var ce *ConfirmError
+	return errors.As(err, &ce) && ce.Unapplied
+}
 
 // ConfirmCounts returns the counts of a ConfirmError in err's chain.
 func ConfirmCounts(err error) (confirmed, listed int, ok bool) {
@@ -352,7 +360,12 @@ func revokeHeld(ctx context.Context, p RevokeParams, users []string, now func() 
 	res.ByApplied, res.ByStored = proof.ByApplied, proof.ByStored
 	// Every server answered OK and still applies the record the push was built from: running again changes nothing.
 	if msg != "" && len(acks) == len(set.Names) && KeptPrevious(proof, cur) {
-		return res, notConfirmed(acks, set, p.Servers, "revoke: %s: no server applied it, they still apply the record it was built from. The likely cause: the operator key in the key directory is not one the server trusts. Do not restart a server before the repair: it would load that record and refuse every endpoint of the account. Put the server's operator key back in the key directory, then run again", ErrNotConfirmed)
+		err := notConfirmed(acks, set, p.Servers, "revoke: %s: no server applied it, they still apply the record it was built from. The likely cause: the operator key in the key directory is not one the server trusts. Do not restart a server before the repair: it would load that record and refuse every endpoint of the account. Put the server's operator key back in the key directory, then run again", ErrNotConfirmed)
+		var ce *ConfirmError
+		if errors.As(err, &ce) {
+			ce.Unapplied = true
+		}
+		return res, err
 	}
 	if msg != "" {
 		return res, notConfirmed(acks, set, p.Servers, "revoke: %s: %d server(s) acknowledged the update but the read-back %s; running the revoke again is safe", ErrNotConfirmed, len(acks), msg)
