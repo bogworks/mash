@@ -326,6 +326,14 @@ func createEndpoint(ctx context.Context, d createDeps, sender string, gen uint64
 // key in user: its scoped key may be missing once user is revoked, as an earlier run of the delete leaves it.
 func committedRecord(ctx context.Context, ledger policyapply.ReceivedLedger, keyStore createKeys, record policyapply.IssuedKeys,
 	inForce *listset.Compiled, base, removed, user string) error {
+	return committedRecordRevoking(ctx, ledger, keyStore, record, inForce, base, removed, user, nil, time.Time{})
+}
+
+// committedRecordRevoking is committedRecord for a write that revokes users at time at: a revocation of one of them that
+// base lost is the damage this write repairs, so it is no difference, unless the committed record dates it after at,
+// which the write would not restore.
+func committedRecordRevoking(ctx context.Context, ledger policyapply.ReceivedLedger, keyStore createKeys, record policyapply.IssuedKeys,
+	inForce *listset.Compiled, base, removed, user string, users []string, at time.Time) error {
 	tok, err := ledger.InForceJWT()
 	if err != nil {
 		return err
@@ -383,8 +391,19 @@ func committedRecord(ctx context.Context, ledger policyapply.ReceivedLedger, key
 	}
 	lost := append(own.Lost(have, want), own.Unrevoked(have)...)
 	slices.Sort(lost)
+	const gone = "user key %.8s...: the revocation is gone or dated earlier"
+	repaired := map[string]bool{} // by the ID a revocation list names the key by
+	for _, u := range users {
+		id := apply.RevocationKey(u)
+		repaired[id] = true
+		if t := want.Revocations[id]; t > at.Unix() && have.Revocations[id] < t {
+			differs = append(differs, fmt.Sprintf(gone, id))
+		}
+	}
 	for _, k := range slices.Compact(lost) {
-		differs = append(differs, fmt.Sprintf("user key %.8s...: the revocation is gone or dated earlier", k))
+		if !repaired[apply.RevocationKey(k)] {
+			differs = append(differs, fmt.Sprintf(gone, k))
+		}
 	}
 	if len(differs) > 0 {
 		return &CreateRecordError{Differs: differs}

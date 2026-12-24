@@ -196,7 +196,7 @@ func TestWriteAccountBuildsAgainWhenARevocationWouldBeLost(t *testing.T) {
 			t.Run("reissue", func(t *testing.T) {
 				w := newRevokeWorld(t)
 				w.rv.lost = &lostKeys{keys: c.lost}
-				got, err := RevokeEndpointUser(context.Background(), w.in)
+				got, err := RevokeEndpointUsers(context.Background(), w.in)
 				check(t, w.cluster, w.rv.lost, got, err)
 			})
 		})

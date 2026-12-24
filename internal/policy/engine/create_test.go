@@ -147,6 +147,13 @@ func (l *lockLedger) Lock(ctx context.Context) (func(), error) {
 	return func() { l.locked = false; unlock() }, nil
 }
 
+func (l *lockLedger) CheckLease(ctx context.Context) error {
+	if !l.locked {
+		return errors.New("CheckLease without the lock")
+	}
+	return l.ReceivedLedger.CheckLease(ctx)
+}
+
 func (l *lockLedger) ReplaceInForce(ctx context.Context, gen uint64, rec listset.Record, d policyapply.InForceDetail) error {
 	if !l.locked {
 		return errors.New("ReplaceInForce without the lock")
@@ -162,11 +169,20 @@ type fakeIssued struct {
 	recs   []store.Issued
 	err    error
 	absent bool // the bucket does not exist
+	// damaged are the entries that cannot be used.
+	damaged []error
+}
+
+func (f *fakeIssued) IssuedReadable(context.Context) ([]store.Issued, bool, []error, error) {
+	return f.recs, !f.absent, f.damaged, f.err
 }
 
 func (f *fakeIssued) Issued(context.Context) ([]store.Issued, bool, error) {
 	if f.absent {
 		return nil, false, nil
+	}
+	if len(f.damaged) > 0 {
+		return nil, true, f.damaged[0]
 	}
 	return f.recs, true, f.err
 }
