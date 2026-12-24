@@ -319,3 +319,22 @@ func Revocations(ctx context.Context, p RevokeParams) (map[string]time.Time, err
 	}
 	return out, nil
 }
+
+// RevocationsInEveryCopy is Revocations with only the keys that every copy of the account JWT revokes, stored or applied,
+// each with the earliest time: every server refuses a user JWT of the key issued at or before it. An account-wide entry
+// (jwt.All) counts for every key. Like Revocations it fails unless it has seen every server.
+func RevocationsInEveryCopy(ctx context.Context, p RevokeParams) (map[string]time.Time, error) {
+	copies, err := revocationCopies(ctx, p, true)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]time.Time{}
+	for _, c := range copies {
+		for key := range c.Revocations {
+			if t := revocationTimes(copies, key); t.All {
+				out[key] = t.Earliest
+			}
+		}
+	}
+	return out, nil
+}
