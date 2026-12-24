@@ -33,6 +33,10 @@ func (f *fakeRemover) SignedFrom() string {
 	return f.from
 }
 func (f *fakeRemover) AppliedNow(context.Context) (string, error) { return f.SignedFrom(), nil }
+func (f *fakeRemover) ReadBeforePush(context.Context, string) (string, string, error) {
+	return f.SignedFrom(), "", nil
+}
+func (f *fakeRemover) LostRevocation(context.Context, string) (string, error) { return "", nil }
 func (f *fakeRemover) RemoveEndpoint(_ context.Context, _, user string, _ time.Time) (string, bool, error) {
 	f.calls++
 	f.users = append(f.users, user)

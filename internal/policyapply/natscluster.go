@@ -40,7 +40,13 @@ type NATSCluster struct {
 
 var _ Cluster = NATSCluster{}
 
-func (c NATSCluster) transport() apply.NATS { return apply.NATS{Conn: c.Conn, Inventory: c.Inventory} }
+// lateAnswers is how much longer a push collects answers once every listed server has answered: a server that joined
+// since the set was read took the push too, and its answer is what names it (#2839).
+const lateAnswers = time.Second
+
+func (c NATSCluster) transport() apply.NATS {
+	return apply.NATS{Conn: c.Conn, Inventory: c.Inventory, Late: lateAnswers}
+}
 
 // Servers pings the system account (apply.NATS.Servers).
 func (c NATSCluster) Servers(ctx context.Context) (apply.ServerSet, error) {

@@ -258,7 +258,7 @@ func lookupBase(ctx context.Context, r Resolver, acct string, trust Trust, expec
 	if ab.token != "" && b.token == ab.token {
 		b = ab
 	} else {
-		if key := missingRevocation(b.claims, allRecords); key != "" {
+		if key := MissingRevocation(b.claims, allRecords); key != "" {
 			return baseJWT{}, fmt.Errorf("%s: the stored account record (iat %s) does not keep the revocation of key %s that a server applies; refusing to write from it", what, isoTime(b.claims.IssuedAt), config.Clean(key))
 		}
 		b.warn = fmt.Sprintf("the base is a stored copy newer than any record a server applies (iat %s)", isoTime(b.claims.IssuedAt))
@@ -277,9 +277,9 @@ func lookupFull(ctx context.Context, r Resolver, acct string) ([]string, error) 
 	return toks, err
 }
 
-// missingRevocation returns the first public key (in sorted order) that a record of records revokes and base does not
+// MissingRevocation returns the first public key (in sorted order) that a record of records revokes and base does not
 // revoke at the same or a later time, or "" when base keeps every revocation (ADR 0114, ADR 0229).
-func missingRevocation(base *jwt.AccountClaims, records []*jwt.AccountClaims) string {
+func MissingRevocation(base *jwt.AccountClaims, records []*jwt.AccountClaims) string {
 	var missing []string
 	for _, c := range records {
 		for k, at := range c.Revocations {

@@ -114,6 +114,20 @@ func (e *PartialWriteError) Error() string {
 // pushes nothing but proves the agreed record on every server the same way, so that a server that has not loaded the
 // account and stores an older record is not passed over. A partial result is a *PartialWriteError.
 func WriteEndpoint(ctx context.Context, in WriteEndpointInput) (EndpointWritten, error) {
+	return keepingRevocations(func() (EndpointWritten, error) { return writeEndpointOnce(ctx, in) })
+}
+
+// keepingRevocations runs write, and once more when it refused because a copy of the account record revokes a key that
+// the record it built does not: the second build carries what the first read found (BaseReader.LostRevocation).
+func keepingRevocations(write func() (EndpointWritten, error)) (EndpointWritten, error) {
+	got, err := write()
+	if lost := (*LostRevocationError)(nil); errors.As(err, &lost) {
+		return write()
+	}
+	return got, err
+}
+
+func writeEndpointOnce(ctx context.Context, in WriteEndpointInput) (EndpointWritten, error) {
 	tok, done, err := in.Issuer.AddEndpoint(ctx, in.Endpoint)
 	// Checked also when AddEndpoint refused the record it read, so that the refusal names what differs.
 	if base := in.Issuer.SignedFrom(); in.CheckBase != nil && (err == nil || base != "") {
@@ -170,6 +184,10 @@ type DeleteEndpointInput struct {
 // size check, local check, compare with the record it was built from, push to every server, proof on every server. A
 // rerun (the agreed record already lacks the key) pushes nothing and proves the agreed record on every server.
 func DeleteEndpoint(ctx context.Context, in DeleteEndpointInput) (EndpointWritten, error) {
+	return keepingRevocations(func() (EndpointWritten, error) { return deleteEndpointOnce(ctx, in) })
+}
+
+func deleteEndpointOnce(ctx context.Context, in DeleteEndpointInput) (EndpointWritten, error) {
 	tok, done, err := in.Issuer.RemoveEndpoint(ctx, in.Sender, in.User, in.At)
 	// Checked as in WriteEndpoint, also when RemoveEndpoint refused the record it read.
 	if base := in.Issuer.SignedFrom(); in.CheckBase != nil && (err == nil || base != "") {
@@ -221,6 +239,10 @@ type RevokeUserInput struct {
 // on every server. A rerun (the agreed record already revokes the key) pushes nothing and proves the agreed record on
 // every server.
 func RevokeEndpointUser(ctx context.Context, in RevokeUserInput) (EndpointWritten, error) {
+	return keepingRevocations(func() (EndpointWritten, error) { return revokeEndpointUserOnce(ctx, in) })
+}
+
+func revokeEndpointUserOnce(ctx context.Context, in RevokeUserInput) (EndpointWritten, error) {
 	tok, done, err := in.Issuer.RevokeUser(ctx, in.Sender, in.User, in.At)
 	// Checked as in WriteEndpoint, also when RevokeUser refused the record it read.
 	if base := in.Issuer.SignedFrom(); in.CheckBase != nil && (err == nil || base != "") {
@@ -301,7 +323,7 @@ func writeAccount(ctx context.Context, in writeAccountInput, tok string, done bo
 		}
 	}
 	from := in.Issuer.SignedFrom()
-	now, err := in.Issuer.AppliedNow(ctx)
+	now, lost, err := in.Issuer.ReadBeforePush(ctx, tok)
 	if err != nil {
 		return EndpointWritten{}, fmt.Errorf("read the account record again before the push: %w (nothing was pushed)", err)
 	}
@@ -315,16 +337,22 @@ func writeAccount(ctx context.Context, in writeAccountInput, tok string, done bo
 		}
 		return EndpointWritten{}, fmt.Errorf("%s: nothing was pushed; run again", msg)
 	}
+	if lost != "" {
+		return EndpointWritten{}, &LostRevocationError{Key: lost}
+	}
 	acks, err := in.Cluster.Push(ctx, tok, set.Names)
 	if err != nil {
 		return EndpointWritten{Token: tok}, fmt.Errorf("push: %w", err)
 	}
 	judged := set.Servers
-	if un := unlistedAcks(set.Names, acks); len(un) > 0 {
+	if un := unlistedAcks(set, acks); len(un) > 0 {
 		// A server that joined since took the push too: it is asked, and one that is gone again is not proved.
 		now, err := in.Cluster.Servers(ctx)
 		if err != nil {
 			return EndpointWritten{Token: tok}, fmt.Errorf("the write could not be proved: server set: %w", err)
+		}
+		if !now.Complete(in.Servers) {
+			return EndpointWritten{Token: tok}, fmt.Errorf("the write could not be proved: %s", now.Why(in.Servers))
 		}
 		judged = toProve(set.Servers, now.Servers, un)
 	}
@@ -336,21 +364,24 @@ func writeAccount(ctx context.Context, in writeAccountInput, tok string, done bo
 		return EndpointWritten{Token: tok, Proved: wp.Proved(), ByApplied: wp.ByApplied, ByStored: wp.ByStored}, nil
 	}
 	pe := partialOf(wp)
-	pe.KeptPrevious = allOK(set.Names, acks) && keptPrevious(wp, from)
+	pe.KeptPrevious = allOK(set, acks) && keptPrevious(wp, from)
 	return EndpointWritten{Token: tok}, pe
 }
 
-// allOK reports whether every server of names answered the push with OK, no responder answered otherwise, and none
-// outside names answered: a proof may not ask that one.
-func allOK(names []string, acks []apply.ServerAck) bool {
+// allOK reports whether every server of set answered the push with OK, no responder answered otherwise, and none
+// outside set answered: a proof may not ask that one.
+func allOK(set apply.ServerSet, acks []apply.ServerAck) bool {
+	if len(unlistedAcks(set, acks)) > 0 {
+		return false
+	}
 	ok := map[string]bool{}
 	for _, a := range acks {
-		if !a.OK() || !slices.Contains(names, a.Server) {
+		if !a.OK() {
 			return false
 		}
-		ok[a.Server] = true
+		ok[a.ID] = true
 	}
-	return len(names) > 0 && !slices.ContainsFunc(names, func(n string) bool { return !ok[n] })
+	return len(set.Servers) > 0 && !slices.ContainsFunc(set.Servers, func(r apply.ServerRef) bool { return !ok[r.ID] })
 }
 
 // keptPrevious reports whether the proof wp of a push shows that no server applied it: none applies the pushed record,

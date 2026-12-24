@@ -32,6 +32,10 @@ func (f *fakeUserRevoker) SignedFrom() string {
 	return f.from
 }
 func (f *fakeUserRevoker) AppliedNow(context.Context) (string, error) { return f.SignedFrom(), nil }
+func (f *fakeUserRevoker) ReadBeforePush(context.Context, string) (string, string, error) {
+	return f.SignedFrom(), "", nil
+}
+func (f *fakeUserRevoker) LostRevocation(context.Context, string) (string, error) { return "", nil }
 func (f *fakeUserRevoker) RevokeUser(_ context.Context, sender, user string, _ time.Time) (string, bool, error) {
 	f.calls++
 	f.senders = append(f.senders, sender)
