@@ -161,7 +161,7 @@ func rejectedStopped(lines []string, pe *policyapply.PartialWriteError, keyFile,
 		}
 		return n
 	})...)
-	return &epBare{lines: lines, hint: rejectedRepair(keyFile) + ":\n  " + again}
+	return &epBare{lines: append(lines, rejectedRepair(keyFile)...), hint: again}
 }
 
 // createWriteKeep is true for an error that may leave the key on some servers: the rerun must find the staged user

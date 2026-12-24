@@ -755,7 +755,7 @@ func TestCreateUnderPolicyRejectedByEveryServer(t *testing.T) {
 		"  n3  has not loaded the account; it stores that record\n",
 		"  the likely cause: the key in the key store is not the operator key\n",
 		"  do not restart a server before the repair: it would load that record\n  and refuse every endpoint of the account\n",
-		"operator.nk\n  with the operator key, then run the same command again:\n  mashctl endpoint create " + addr,
+		"operator.nk\n  with the operator key\nhint: mashctl endpoint create " + addr,
 	} {
 		if !strings.Contains(se, want) {
 			t.Errorf("stderr lacks %q:\n%s", want, se)
@@ -766,7 +766,7 @@ func TestCreateUnderPolicyRejectedByEveryServer(t *testing.T) {
 	if err := json.Unmarshal([]byte(so), &got); err != nil || code != 1 {
 		t.Fatalf("exit %d, %v: %q", code, err, so)
 	}
-	if !strings.Contains(got.Error, "do not restart a server before the repair") || !strings.Contains(got.Hint, "with the operator key") || strings.Contains(got.Hint, "\n") {
+	if !strings.Contains(got.Error, "do not restart a server before the repair") || !strings.Contains(got.Error, "with the operator key") || !strings.HasPrefix(got.Hint, "mashctl endpoint create ") {
 		t.Errorf("json %+v", got)
 	}
 }
