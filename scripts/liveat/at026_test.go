@@ -156,6 +156,23 @@ func TestReadCredsStateAndSameKeyNewer(t *testing.T) {
 	}
 }
 
+func TestInstalledFirstRuns(t *testing.T) {
+	before := credsState{Key: "UK", Seed: "UK", Name: "alice.dev.dave", Iat: 5}
+	after := before
+	after.Iat = 7
+	if !installedFirstRuns(before, after, 7) {
+		t.Error("the first run's credential is not seen")
+	}
+	if installedFirstRuns(before, after, 6) {
+		t.Error("a credential signed after the first run's counts as the first run's")
+	}
+	other := after
+	other.Name = "alice.dev.carol"
+	if installedFirstRuns(before, other, 7) {
+		t.Error("another name with the first run's iat counts")
+	}
+}
+
 func TestPolicyFiles(t *testing.T) {
 	dir := t.TempDir()
 	find := func() []string {

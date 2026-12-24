@@ -175,6 +175,12 @@ func sameKeyNewer(before, after credsState) bool {
 	return after.Key == before.Key && after.Seed == before.Seed && after.Key == after.Seed && after.Name == before.Name && after.Iat > before.Iat
 }
 
+// installedFirstRuns says whether after is before renewed with the credential issued at iat, the first run's, and not
+// with one signed later.
+func installedFirstRuns(before, after credsState, iat int64) bool {
+	return sameKeyNewer(before, after) && after.Iat == iat
+}
+
 // policyFiles lists, relative to root, every regular file or directory whose name has "policy" in it. An error means
 // the tree was not all read, so an empty list proves nothing.
 func policyFiles(root string) ([]string, error) {
@@ -793,7 +799,7 @@ func (s *at26) inboxOnly(eps map[string]ep, dave, other credTarget) {
 	a.C.Check("inbox: mash inbox exits 0", r.Code == 0, exitDetail(r))
 	a.C.Check("inbox: mash inbox takes the credential and says so", strings.Contains(r.Text(), tookText), snip(grepLine(r.Text(), "credential")))
 	after, err := readCredsState(path)
-	a.C.Check("inbox: dave's creds file holds a JWT for the same key with a newer iat", err == nil && sameKeyNewer(before, after), fmt.Sprintf("iat %d -> %d, err %s", before.Iat, after.Iat, errDetail(err)))
+	a.C.Check("inbox: dave's creds file holds a JWT for the same key with a newer iat, the first run's", err == nil && installedFirstRuns(before, after, iat), fmt.Sprintf("iat %d -> %d, first run's iat %d, err %s", before.Iat, after.Iat, iat, errDetail(err)))
 	a.C.Check("order: taken, not proved yet: the old credential is still accepted", s.connect(old) == nil, "")
 
 	// An endpoint that runs only mash inbox is seen when a command of it is connected: the commands run back to back
