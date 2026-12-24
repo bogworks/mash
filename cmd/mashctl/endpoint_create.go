@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 
@@ -205,8 +207,14 @@ func epLoadTarget(verb string, in *epInput, g cliframe.Global, env func(string) 
 		if errors.Is(err, errCAFile) {
 			return t, cliframe.Failf("%s", strings.TrimPrefix(err.Error(), errCAFile.Error()+": "))
 		}
-		// --server is the placeholder alone: the one given may be what is wrong.
 		other := g
+		var errno syscall.Errno
+		if errors.As(err, &errno) { // the CA file cannot be read: the servers stay, and --ca asks for another file
+			other.CA, other.Set = "", map[string]bool{"--ca": true}
+			maps.Copy(other.Set, g.Set)
+			return t, cliframe.Failf("%v", err).WithHint(strings.Join(runAgain(other, in.json, words...), " "))
+		}
+		// --server is the placeholder alone: the one given may be what is wrong.
 		other.Servers = nil
 		return t, cliframe.Failf("%v", err).WithHint(strings.Join(runAgain(other, in.json, append(words, "--server URL")...), " "))
 	}

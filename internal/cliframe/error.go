@@ -187,10 +187,28 @@ func report(stdout, stderr io.Writer, err error, jsonOut, fold bool) int {
 	}
 	if hint != "" {
 		line := "hint: " + hint
-		if fold && strings.Contains(hint, "; ") { // prose folds; a command to paste stays on one line
+		if fold && ProseHint(hint) { // prose folds; a command to paste stays on one line
 			line = Fold(line)
 		}
 		fmt.Fprintf(stderr, "%s\n", line)
 	}
 	return code
+}
+
+// ProseHint reports whether hint is prose, which may be folded: it has a "; " outside every shell-quoted word. A command
+// to paste can hold one only inside such a word, as in --config-dir '/a; b'. A quote opens a word at the start, after a
+// space or "=", or after an escaped quote, so the apostrophe of "mashctl's" opens none.
+func ProseHint(hint string) bool {
+	quoted := false
+	for i := 0; i < len(hint); i++ {
+		switch {
+		case quoted:
+			quoted = hint[i] != '\''
+		case hint[i] == '\'':
+			quoted = i == 0 || hint[i-1] == ' ' || hint[i-1] == '=' || strings.HasSuffix(hint[:i], `\'`)
+		case strings.HasPrefix(hint[i:], "; "):
+			return true
+		}
+	}
+	return false
 }
