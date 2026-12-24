@@ -399,4 +399,35 @@ func TestReissueRecordFailurePushesNothing(t *testing.T) {
 	if !errors.Is(err, stop) || errors.As(err, &pe) {
 		t.Fatalf("err = %v, want the record's, with nothing pushed", err)
 	}
+	if w.cl.pushes != 0 || w.ledger.replaced != 0 {
+		t.Errorf("pushes %d, replacements %d", w.cl.pushes, w.ledger.replaced)
+	}
+}
+
+// losableLedger refuses CheckLease once lost is set.
+type losableLedger struct {
+	*lockLedger
+	lost *bool
+}
+
+func (l losableLedger) CheckLease(context.Context) error {
+	if *l.lost {
+		return policyapply.ErrLeaseLost
+	}
+	return nil
+}
+
+// A lease lost while the record was written stops the write with nothing pushed.
+func TestReissueLeaseLostDuringTheRecordPushesNothing(t *testing.T) {
+	w := newReissueWorld(t, threeEndpoints, "s1", "s2")
+	lost := false
+	w.rd.Ledger = losableLedger{w.ledger, &lost}
+	_, err := reissueEndpoint(context.Background(), w.rd, "acme.dev.c", w.rec.Generation,
+		func(ctx context.Context, _ func(context.Context) (nkeys.KeyPair, error), write ReissueWriteFunc) error {
+			_, err := write(ctx, "UUSER", time.Unix(100, 0), func(context.Context) error { lost = true; return nil })
+			return err
+		})
+	if !errors.Is(err, policyapply.ErrLeaseLost) || w.cl.pushes != 0 || w.ledger.replaced != 0 {
+		t.Fatalf("err = %v, pushes %d, replacements %d", err, w.cl.pushes, w.ledger.replaced)
+	}
 }

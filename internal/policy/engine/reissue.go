@@ -67,9 +67,10 @@ type ReissueWritten struct {
 	Done            bool
 }
 
-// ReissueWriteFunc calls record as the last step before the push, and pushes nothing when it fails. It revokes the endpoint's old user key in the account of the policy in force, in one operator-signed
+// ReissueWriteFunc revokes the endpoint's old user key in the account of the policy in force, in one operator-signed
 // push proved on every server (the scoped key stays), and replaces the record in force at the same generation. user is
-// the old user key and at the time of the revocation.
+// the old user key and at the time of the revocation. It calls record as the last step before the push, may call it
+// again if it tries the write again, and pushes nothing when record fails.
 type ReissueWriteFunc func(ctx context.Context, user string, at time.Time, record func(context.Context) error) (ReissueWritten, error)
 
 // reissueDeps are the parts reissueEndpoint needs, so that it runs without servers in a test.
@@ -170,13 +171,18 @@ func reissueEndpoint(ctx context.Context, d reissueDeps, sender string, gen uint
 		err := d.Keys.WriteAccount(keyLockWait, func() (err error) {
 			w, err = policyapply.RevokeEndpointUser(ctx, policyapply.RevokeUserInput{
 				Cluster: d.Cluster, Issuer: d.Revoker, Sender: sender, User: user, At: at, Owner: d.Owner, Account: d.Account,
-				Trust: d.Trust, Limits: d.Limits, Servers: d.Servers, // record is the caller's last step before the push: after every check that can refuse with nothing changed
-				// but the compare, which nothing that waits may follow.
+				Trust: d.Trust, Limits: d.Limits, Servers: d.Servers,
+				// record is the caller's last step before the push: after every check that can refuse with nothing
+				// changed but the compare, which nothing that waits may follow. The lease is asked before it, so that a
+				// lost one records nothing, and again after it, since the write of a record can take long.
 				BeforeCompare: func(ctx context.Context) error {
 					if err := d.Ledger.CheckLease(ctx); err != nil {
 						return err
 					}
-					return record(ctx)
+					if err := record(ctx); err != nil {
+						return err
+					}
+					return d.Ledger.CheckLease(ctx)
 				},
 				// The record written becomes the one in force: nothing mash put in it may be missing from it. A reissue
 				// removes no key, so no endpoint is excepted.

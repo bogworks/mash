@@ -28,6 +28,7 @@ type fakeReissueEngine struct {
 	ks       *ctlkeys.Authority
 	pre      error // returned before the rotation runs (the engine's own refusals)
 	writeErr error // returned by the write
+	afterErr error // a failure of the write after the record, with nothing pushed
 	done     bool  // the write finds the old key revoked already: nothing is pushed
 	calls    []string
 	gens     []uint64
@@ -59,6 +60,9 @@ func (f *fakeReissueEngine) ReissueEndpoint(ctx context.Context, addr string, ge
 			if err := record(ctx); err != nil {
 				return engine.ReissueWritten{}, err
 			}
+		}
+		if f.afterErr != nil {
+			return engine.ReissueWritten{}, f.afterErr
 		}
 		return engine.ReissueWritten{Proved: 2, Servers: 2, Done: f.done}, nil
 	}
@@ -749,5 +753,47 @@ func TestReissueUnderPolicyCancelsALostEarlierKeyAfterTheWrite(t *testing.T) {
 	}
 	if len(*calls) != 1 || !slices.Equal((*calls)[0].users, []string{firstPub}) {
 		t.Errorf("ordinary revocations %+v, want the lost key %s alone", *calls, firstPub)
+	}
+}
+
+// The compare before the push can still refuse after the record is written: the run says nothing was pushed, the
+// record stays, and the same command then finishes (#2877).
+func TestReissueUnderPolicyRefusedAfterTheRecordCanBeRunAgain(t *testing.T) {
+	for _, mode := range []string{"public key", "made here"} {
+		t.Run(mode, func(t *testing.T) {
+			rawErr(t)
+			s := newShowEnv(t, true)
+			s.state(3, 0, policyapply.StateApplied)
+			dir, oldPub := createUnderPolicy(t, s, "ref")
+			fake, _ := fakeReissue(t, s, true)
+			fake.afterErr = errors.New("the account record changed after the plan was made: nothing was pushed; run again")
+			a := ad("ref")
+			newJoin := filepath.Join(dir, "new.join")
+			args := []string{"endpoint", "reissue", a.String(), "--out", newJoin}
+			newPub := ""
+			if mode == "public key" {
+				pub, newFile, _ := epKey(t, dir, "new")
+				newPub = pub
+				args = append(args, "--public-key", newFile)
+			}
+			prev := epAfterStage
+			epAfterStage = func() { newPub = epStagedPub(newJoin + ".pending") }
+			t.Cleanup(func() { epAfterStage = prev })
+			out, se, code := s.run(args...)
+			epAfterStage = prev
+			if code != 1 || out != "" || !strings.Contains(strings.Join(strings.Fields(se), " "), "nothing was pushed") {
+				t.Fatalf("exit %d, stdout %q, stderr %q", code, out, se)
+			}
+			if _, found, err := s.adminOf().IssuedByKey(context.Background(), newPub); err != nil || !found {
+				t.Fatalf("the record of the new key: found=%v err=%v", found, err)
+			}
+			if rec, _ := s.record(a); rec.User != oldPub {
+				t.Errorf("the directory moved to %s", rec.User)
+			}
+			fake.afterErr = nil
+			if out, se, code = s.run(args...); code != 0 || !strings.HasPrefix(out, "reissued "+a.String()+" on 2 of 2 servers") {
+				t.Fatalf("rerun: exit %d, stdout %q, stderr %q", code, out, se)
+			}
+		})
 	}
 }
