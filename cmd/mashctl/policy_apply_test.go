@@ -222,6 +222,12 @@ func TestApplyRejectedByEveryServer(t *testing.T) {
 	if code != 1 || !strings.Contains(out, "do not restart a server before the repair") {
 		t.Errorf("exit %d: %s", code, out)
 	}
+	// The command again keeps the flags the person gave.
+	_, errb, _ = p.run("policy", "apply", "policy.json", "--block-recent-senders", "--detail")
+	if got := strings.Join(strings.Fields(strings.ReplaceAll(errb, "\\\n", " ")), " "); !strings.HasSuffix(got,
+		"hint: mashctl policy apply policy.json --block-recent-senders --detail") {
+		t.Errorf("hint does not keep the flags:\n%s", errb)
+	}
 }
 
 // The --json of a push no server applied tells what its proof found, not what the gate saw before it.
