@@ -128,6 +128,7 @@ func (f *epFail) err(addr sap.Address) *cliframe.Error {
 // epTarget is what create and reissue work out from the command line and the configuration before anything is read
 // from the server or written.
 type epTarget struct {
+	reissue string // the reissue command a refusal of a key names
 	addr    sap.Address
 	cfg     config.Config
 	base    joinBase
@@ -186,12 +187,6 @@ func epLoadTarget(verb string, in *epInput, g cliframe.Global, env func(string) 
 	t.cfg = cfg
 	t.nextEnvPrefix = nextEnvPrefix(cfg, env)
 	t.nextSetServer = cfg.Source["servers"] == "flag:--server" && natsauth.MalformedUserinfo(cfg.URL)
-	if t.base, err = joinBaseOf(cfg); err != nil {
-		if errors.Is(err, errCAFile) {
-			return t, cliframe.Failf("%s", strings.TrimPrefix(err.Error(), errCAFile.Error()+": "))
-		}
-		return t, cliframe.Failf("%v", err).WithHint("mashctl endpoint " + verb + " " + in.addr.String() + " --server URL")
-	}
 	out := in.values["--out"]
 	t.join = out != ""
 	pk := in.values["--public-key"]
@@ -199,6 +194,23 @@ func epLoadTarget(verb string, in *epInput, g cliframe.Global, env func(string) 
 	words := []string{"mashctl endpoint " + verb, in.addr.String()}
 	if t.join {
 		words = append(words, flagWord("--out", out, "PATH"))
+	}
+	if pk != "" {
+		words = append(words, flagWord("--public-key", pk, "PATH"))
+	}
+	if in.flags["--dry-run"] { // or running it would do what the person only asked to see
+		words = append(words, "--dry-run")
+	}
+	if t.base, err = joinBaseOf(cfg); err != nil {
+		if errors.Is(err, errCAFile) {
+			return t, cliframe.Failf("%s", strings.TrimPrefix(err.Error(), errCAFile.Error()+": "))
+		}
+		// --server is the placeholder alone: the one given may be what is wrong.
+		other := g
+		other.Servers = nil
+		return t, cliframe.Failf("%v", err).WithHint(strings.Join(runAgain(other, in.json, append(words, "--server URL")...), " "))
+	}
+	if t.join {
 		t.outPath = out
 		// The folder of a join file, and of its .pending staging file, is one only the user can swap files in. A
 		// folder that is missing is made later, 0700.
@@ -209,14 +221,13 @@ func epLoadTarget(verb string, in *epInput, g cliframe.Global, env func(string) 
 			}
 		}
 	}
-	if pk != "" {
-		words = append(words, flagWord("--public-key", pk, "PATH"))
-	}
-	if in.flags["--dry-run"] { // or running it would do what the person only asked to see
-		words = append(words, "--dry-run")
-	}
 	// The command to run again keeps the global flags the person gave: without them it may act on another server.
 	t.again = strings.Join(runAgain(g, in.json, words...), " ")
+	reissue := []string{"mashctl endpoint reissue", in.addr.String()}
+	if verb == "reissue" && in.flags["--dry-run"] {
+		reissue = append(reissue, "--dry-run")
+	}
+	t.reissue = in.cmd(reissue...)
 	if pk != "" {
 		var ref *epRefusal
 		if t.pub, ref = epReadPublicKey(pk); ref != nil {
@@ -226,7 +237,7 @@ func epLoadTarget(verb string, in *epInput, g cliframe.Global, env func(string) 
 	if !t.join {
 		p, err := credsFileFor(cfg, in.addr)
 		if err != nil {
-			return t, cliframe.Failf("no config folder to write the credentials file in").WithHint("mashctl endpoint " + verb + " " + in.addr.String() + " --out " + in.addr.String() + ".join")
+			return t, cliframe.Failf("no config folder to write the credentials file in").WithHint(strings.Join(runAgain(g, in.json, append(words, flagWord("--out", in.addr.String()+".join", "PATH"))...), " "))
 		}
 		t.outPath = p
 	}
@@ -533,7 +544,7 @@ func runEndpointCreate(args []string, g cliframe.Global, env func(string) string
 		fmt.Fprint(stdout, endpointCreateUsage)
 		return 0
 	}
-	in, err := parseEpInput(endpointCreateSpec, args)
+	in, err := parseEpInput(endpointCreateSpec, args, g)
 	if err != nil {
 		return cliframe.ReportFold(stdout, stderr, err, jsonRequested(args))
 	}
@@ -683,7 +694,7 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 	var cutoff time.Time // a credential of the key signed now must be issued later than this (epRevokedFor)
 	if !t.makeKey {
 		rev, rerr := keyRevokedAt(ctx, cfg, env, servers, pub, revReadFull)
-		after, f := epKeyRevokedFail(ctx, adm, addr, pub, rev, rerr)
+		after, f := epKeyRevokedFail(ctx, adm, addr, pub, rev, rerr, t.reissue)
 		if f != nil {
 			if f.code == "revocation_unknown" {
 				return t, epResult{}, lookupFailed(f.cause, f.err(addr))
@@ -699,7 +710,7 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 			return t, epResult{}, lookupFailed(rerr, epStagedUnknown(pending, rerr).err(addr))
 		}
 		if unsure != epSure {
-			detail, hint := epStagedUnsure(cfg, addr, pending, unsure)
+			detail, hint := epStagedUnsure(cfg, addr, pending, unsure, t.reissue)
 			e := pathHeadline(cliframe.Failf("%s", detail)).WithHint(hint)
 			if unsure.noRoom() {
 				e = e.WithWrap()
@@ -1154,7 +1165,7 @@ func epIssuedRefusal(ctx context.Context, adm *admin.Admin, addr sap.Address, pu
 // refusal key_revoked: a JWT issued for it after the revocation time could authenticate, so it is never signed. A check
 // that cannot be made is the error revocation_unknown. cutoff is epRevokedFor's: the account-wide revocation time of a
 // key with no entry of its own, or the latest revocation of a key that is live although it has one, else zero.
-func epKeyRevokedFail(ctx context.Context, adm *admin.Admin, addr sap.Address, pub string, rev apply.KeyRevocationTimes, rerr error) (cutoff time.Time, fail *epFail) {
+func epKeyRevokedFail(ctx context.Context, adm *admin.Admin, addr sap.Address, pub string, rev apply.KeyRevocationTimes, rerr error, reissue string) (cutoff time.Time, fail *epFail) {
 	revoked, cutoff, unsure, err := epRevokedBy(ctx, adm, addr, pub, rev, rerr)
 	if err != nil {
 		return time.Time{}, &epFail{code: "revocation_unknown", detail: fmt.Sprintf("cannot tell whether the public key %.8s... is revoked: %v; nothing was changed", pub, err), cause: err}
@@ -1163,7 +1174,7 @@ func epKeyRevokedFail(ctx context.Context, adm *admin.Admin, addr sap.Address, p
 		f := &epFail{refused: true, code: enroll.CodeKeyRevoked, detail: epUnsureDetail(fmt.Sprintf("the public key %.8s...", pub), unsure)}
 		switch unsure {
 		case epNoRecord, epNoRenewal:
-			f.hint = "mashctl endpoint reissue " + addr.String()
+			f.hint = reissue
 		case epNoRoom:
 			f.hint = setupFix
 		}

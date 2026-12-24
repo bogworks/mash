@@ -84,10 +84,10 @@ func changeSuspension(rt *epRuntime, suspend bool) error {
 	}
 	if suspend {
 		if _, err := rt.adm.Suspend(rt.ctx, addr); err != nil {
-			return inboxFail(addr, err)
+			return rt.in.inboxFail(addr, err)
 		}
 	} else if err := rt.adm.Resume(rt.ctx, addr); err != nil {
-		return inboxFail(addr, err)
+		return rt.in.inboxFail(addr, err)
 	}
 	st, err := rt.adm.EndpointState(rt.ctx, addr, false)
 	if err != nil {
