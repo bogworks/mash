@@ -32,6 +32,7 @@ var accountCalls = map[string]string{
 	"internal/apply.revokeHeld pushAndCheck":                         "RevokeUsers",
 	"internal/apply.RevokeUsers revokeHeld":                          "RevokeUsers",
 	"internal/enroll.Reissue Revoke":                                 "a callback: RevokeUsers",
+	"internal/enroll.Reissue RevokeRecording":                        "a callback: reissueEndpoint",
 	"internal/policy/engine.createEndpoint WriteEndpoint":            "createEndpoint",
 	"internal/policy/engine.Session.Apply policyapply.Apply":         "Session.run",
 	"internal/policy/engine.Session.Finish policyapply.Finish":       "Session.run",
@@ -68,7 +69,7 @@ func accountCall(c *ast.CallExpr) string {
 	switch name {
 	case "Push", "pushAndCheck", "WriteEndpoint", "DeleteEndpoint", "RevokeEndpointUser", "RevokeProbes", "RevokeMinted",
 		"revokeAfterGate", "revokeHeld", "stepKeys", "writeAccount", "writeEndpointOnce", "deleteEndpointOnce",
-		"revokeEndpointUserOnce":
+		"revokeEndpointUserOnce", "RevokeRecording":
 		return name
 	case "Apply", "Finish", "Run", "RunOrdered":
 		if recv == "policyapply" {

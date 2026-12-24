@@ -42,6 +42,11 @@ type Deps struct {
 	// refuses a user JWT issued at or before the revocation of its key. A credential that is not later is refused with
 	// CodeClockBehind before the issue record is written.
 	IssuedAfter time.Time
+	// RevokeRecording, when non-nil, is what Reissue calls in place of Revoke, for a revocation that can refuse before
+	// it changes anything. It calls record as its last step before the change and changes nothing when record fails,
+	// so that a refusal leaves no issue record (#2877) and a key that cannot be recorded revokes nothing. When it has
+	// nothing to change it need not call record.
+	RevokeRecording func(ctx context.Context, userPub string, record func(context.Context) error) error
 }
 
 // IssuedLater reports whether a credential with the issue time iat is later than after, compared in unix seconds.
@@ -356,17 +361,36 @@ func Reissue(ctx context.Context, d Deps, addr sap.Address, publicKey string) (R
 		if tok, err = d.sign(ctx, addr, pub); err != nil {
 			return err
 		}
-		if err := d.record(ctx, addr, pub, store.PurposeRotation, tok); err != nil {
+		recorded := false
+		record := func(ctx context.Context) error {
+			err := d.record(ctx, addr, pub, store.PurposeRotation, tok)
+			recorded = err == nil
 			return err
+		}
+		if d.RevokeRecording == nil {
+			if err := record(ctx); err != nil {
+				return err
+			}
 		}
 		// The old key is revoked before the directory record moves to the new one: a run killed between the two leaves
 		// the old key revoked and the record on it, and running the same command again moves the record (revoking again
 		// is safe). The other order would leave the old key valid with nothing that names it.
 		if old != pub {
-			if err := d.Revoke(ctx, old); err != nil {
+			var err error
+			if d.RevokeRecording != nil {
+				err = d.RevokeRecording(ctx, old, record)
+			} else {
+				err = d.Revoke(ctx, old)
+			}
+			if err != nil {
 				return fmt.Errorf("enroll: the old key %s... was not revoked, nothing else was changed: %w", short(old), err)
 			}
 			if err := d.Admin.MarkRevoked(ctx, old, time.Now()); err != nil && !errors.Is(err, admin.ErrNotRecorded) {
+				return err
+			}
+		}
+		if !recorded { // nothing had to be revoked
+			if err := record(ctx); err != nil {
 				return err
 			}
 		}
