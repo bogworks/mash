@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
-	"slices"
 	"strings"
 	"time"
 
@@ -74,76 +72,6 @@ func (r StoredReader) HistoryTo(ctx context.Context, last StoredEntry) ([]Stored
 		next = e.Revision + 1
 	}
 	return append(all, last), nil
-}
-
-// All is the newest message of every key of the bucket, sorted by key, delete markers included. It is read in one stream:
-// the number of requests does not grow with the number of keys. A stream or a context that ends before the last message
-// is an error, so what it gives is always every key.
-//
-// When a delivery is lost, nats.go starts its ordered consumer again from that place with every old revision. So the
-// newest revision of a key counts, and the end is a delivery after which the server had nothing left to send.
-func (r StoredReader) All(ctx context.Context) ([]StoredEntry, error) {
-	js, err := r.Conn.JetStream()
-	if err != nil {
-		return nil, err
-	}
-	sub, err := js.SubscribeSync(r.subject(">"), nats.BindStream("KV_"+r.Bucket), nats.OrderedConsumer(), nats.DeliverLastPerSubject(), nats.Context(ctx))
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = sub.Unsubscribe() }()
-	left, err := sub.InitialConsumerPending()
-	if err != nil {
-		return nil, err
-	}
-	newest := map[string]StoredEntry{}
-	for left > 0 {
-		m, err := sub.NextMsgWithContext(ctx)
-		if err != nil {
-			return nil, err
-		}
-		e, pending, err := r.delivered(m)
-		if err != nil {
-			return nil, err
-		}
-		left = pending
-		if old, seen := newest[e.Key]; !seen || e.Revision > old.Revision {
-			newest[e.Key] = e
-		}
-	}
-	all := make([]StoredEntry, 0, len(newest))
-	for _, k := range slices.Sorted(maps.Keys(newest)) {
-		all = append(all, newest[k])
-	}
-	return all, nil
-}
-
-// delivered is the stored message in m, a consumer's delivery, and how many the server had left to send after it. The
-// number comes from the delivery's reply subject and the headers are the stored ones: a server adds none.
-func (r StoredReader) delivered(m *nats.Msg) (StoredEntry, uint64, error) {
-	meta, err := m.Metadata()
-	if err != nil {
-		return StoredEntry{}, 0, err
-	}
-	key, ok := strings.CutPrefix(m.Subject, r.subject(""))
-	if !ok {
-		return StoredEntry{}, 0, fmt.Errorf("mash: the server gave a message of %s, not of bucket %s", m.Subject, r.Bucket)
-	}
-	e := StoredEntry{Entry: Entry{Key: key, Revision: meta.Sequence.Stream}}
-	if n := headerSize(m); n > 0 && n != shownSize(m) {
-		e.Err = ErrUnknownForm
-		return e, meta.NumPending, nil
-	}
-	e.Deleted, err = checkStored(m.Header, r.Bucket, key, m.Data, r.Account)
-	switch {
-	case errors.Is(err, ErrNotEntry):
-		e.Err = err
-	case err != nil:
-		return StoredEntry{}, 0, err
-	case !e.Deleted:
-		e.Value = m.Data
-	}
-	return e, meta.NumPending, nil
 }
 
 // ErrWildcard is the error of a read of a key that Wildcard reports.

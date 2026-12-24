@@ -367,30 +367,24 @@ func (a *Admin) IssuedReadable(ctx context.Context) (recs []store.Issued, presen
 	return recs, present, damaged, err
 }
 
-// issuedAll reads the newest message of every key in one stream, so the number of requests does not grow with the number
-// of keys. Only a key whose newest message is not signed is read again, by itself, for its newest signed one.
+// issuedAll reads every key by itself, many at a time, as the messages were stored: the library's consumers take a stored
+// message with an empty body and a Status header for a word of the server, so one such entry stopped the whole list. An
+// endpoint can add keys, so the caller's time has to bound it.
 func (a *Admin) issuedAll(ctx context.Context) (recs []store.Issued, unsigned []UnsignedKey, present bool, damaged []error, err error) {
 	if _, err := a.js.KeyValue(ctx, store.IssuedBucket); errors.Is(err, jetstream.ErrBucketNotFound) {
 		return nil, nil, false, nil, nil
 	} else if err != nil {
 		return nil, nil, false, nil, fmt.Errorf("mash: issue record bucket: %w", err)
 	}
-	entries, err := a.stored(store.IssuedBucket).All(ctx)
+	keys, err := a.entryKeys(ctx, store.IssuedBucket)
 	if err != nil {
 		return nil, nil, true, nil, fmt.Errorf("mash: issue record bucket: %w", err)
-	}
-	// An endpoint can add keys whose newest message nobody signed: those are read again together.
-	var again []string
-	for _, e := range entries {
-		if e.Err != nil {
-			again = append(again, e.Key)
-		}
 	}
 	type newest struct {
 		storedmsg.StoredEntry
 		kept int
 	}
-	signed, errs := readEach(ctx, again, func(ctx context.Context, k string) (newest, error) {
+	read, errs := readEach(ctx, keys, func(ctx context.Context, k string) (newest, error) {
 		if !nkeys.IsValidPublicUserKey(k) { // the administrator records keys only
 			return newest{storedmsg.StoredEntry{Err: errNoSigned}, 1}, nil
 		}
@@ -398,35 +392,27 @@ func (a *Admin) issuedAll(ctx context.Context) (recs []store.Issued, unsigned []
 		return newest{e, kept}, err
 	})
 	limit := 0
-	recs = make([]store.Issued, 0, len(entries))
-	n := 0
-	for _, e := range entries {
-		if e.Err != nil {
-			if errs[n] != nil {
-				return nil, nil, true, nil, errs[n]
-			}
-			key, kept := e.Key, signed[n].kept
-			e = signed[n].StoredEntry
-			n++
-			if e.Err != nil {
-				if kept >= store.IssuedMinHistory && limit == 0 { // asked once
-					if limit, err = a.issuedLimit(ctx); err != nil {
-						return nil, nil, true, nil, err
-					}
+	recs = make([]store.Issued, 0, len(keys))
+	for i, e := range read {
+		switch {
+		case errs[i] != nil:
+			return nil, nil, true, nil, errs[i]
+		case e.Err != nil:
+			if e.kept >= store.IssuedMinHistory && limit == 0 { // asked once
+				if limit, err = a.issuedLimit(ctx); err != nil {
+					return nil, nil, true, nil, err
 				}
-				unsigned = append(unsigned, UnsignedKey{key, limit > 0 && kept >= limit})
+			}
+			unsigned = append(unsigned, UnsignedKey{keys[i], limit > 0 && e.kept >= limit})
+		case e.Deleted:
+		default:
+			r, err := issuedOf(e.StoredEntry)
+			if err != nil {
+				damaged = append(damaged, err)
 				continue
 			}
+			recs = append(recs, r)
 		}
-		if e.Deleted {
-			continue
-		}
-		r, err := issuedOf(e)
-		if err != nil {
-			damaged = append(damaged, err)
-			continue
-		}
-		recs = append(recs, r)
 	}
 	return recs, unsigned, true, damaged, nil
 }
