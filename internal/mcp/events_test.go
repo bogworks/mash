@@ -226,6 +226,8 @@ func TestPollAndStreamRefuseParamsThatDoNotDecode(t *testing.T) {
 			{`{"name":"mail.received","cursor":null,"maxAgeMs":null}`, `parameter "maxAgeMs" has the wrong type`},
 			{`{"name":"mail.received","cursor":null,"heartbeatMs":null}`, `parameter "heartbeatMs" has the wrong type`},
 			{`{"name":"mail.received","cursor":null,"arguments":null}`, `parameter "arguments" has the wrong type`},
+			{`{"name":"mail.received","cursor":null,"arguments":{"kind":null}}`, `argument "kind" has the wrong type`},
+			{`{"name":"mail.received","cursor":null,"arguments":{"verified_only":null}}`, `argument "verified_only" has the wrong type`},
 			{`{"name":"mail.received","cursor":42,"cursor":null}`, `parameter "cursor" has the wrong type`},
 			{`{"name":"mail.received","cursor":42,"cursor":null,"maxEvents":99999999999999999999}`, `parameter "cursor" has the wrong type`},
 			{`{"name":"mail.received","cursor":null,"maxEvents":-99999999999999999999}`, `parameter "maxEvents" has the wrong type`},
