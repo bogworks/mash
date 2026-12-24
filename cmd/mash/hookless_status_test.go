@@ -65,7 +65,7 @@ func TestReadToolAcksOnlyWhenProvenHookless(t *testing.T) {
 	if out := resultText(s.call(t, 22, "read", seqArg)); !strings.Contains(out, "the body") {
 		t.Fatalf("read: %s", out)
 	}
-	eventually(t, testWait, "read acked the message", func() bool {
+	eventually(t, shownAckBound, "read acked the message", func() bool {
 		ws, _ := sp.Waiting()
 		return len(ws) == 0 && unreadOf(t, w, "a") == 0
 	})
@@ -133,7 +133,7 @@ func TestReadToolDoesNotDrainWhenResultWriteFails(t *testing.T) {
 	if out := resultText(s.call(t, 33, "read", seqArg)); !strings.Contains(out, "the body") {
 		t.Fatalf("read: %s", out)
 	}
-	eventually(t, testWait, "a written read acked the message", func() bool {
+	eventually(t, shownAckBound, "a written read acked the message", func() bool {
 		ws, _ := sp.Waiting()
 		return len(ws) == 0 && unreadOf(t, w, "a") == 0
 	})
