@@ -721,11 +721,14 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 			epAfterStage()
 		}
 	}
+	// keyRecorded says this run wrote the issue record of the new key under a policy: a staged key then stays, for the
+	// rerun to use.
+	keyRecorded := false
 	// undoStaged removes what this run recorded or staged when nothing was changed: the rotation marker, or a staged key
-	// this run made (a key an earlier run staged may be the directory's key already and stays).
+	// this run made and did not record (a key an earlier run staged may be the directory's key already and stays).
 	undoStaged := func() {
 		if makeKey {
-			if made {
+			if made && !keyRecorded {
 				os.Remove(pending)
 			}
 		} else if !resume {
@@ -869,6 +872,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 					var recorded error
 					err := push(ctx, u, revokeAt, func(ctx context.Context) error {
 						recorded = record(ctx)
+						keyRecorded = keyRecorded || recorded == nil
 						return recorded
 					})
 					// A refusal of the record is worded as a refusal, not as a failed write.
@@ -910,7 +914,11 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 			if policyReissueNothingPushed(writeErr) {
 				undoStaged()
 			}
-			return "", 0, nil, &epFail{bare: policyReissueError(addr, writeErr, operatorKeyFile(r.cfg, r.env), r.again)}
+			shown := policyReissueError(addr, writeErr, operatorKeyFile(r.cfg, r.env), r.again)
+			if keyRecorded && policyReissueNothingPushed(writeErr) {
+				shown = noteRecorded(shown)
+			}
+			return "", 0, nil, &epFail{bare: shown}
 		}
 		if ref, ok := epRefusalOf(err); ok {
 			if ref.Code == enroll.CodeClockBehind {
@@ -922,7 +930,9 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 				return "", 0, nil, r.clockBehind(ref.Code, ref.Detail)
 			}
 			if makeKey {
-				os.Remove(pending) // a refusal changed nothing: the staged key is not needed
+				if !keyRecorded {
+					os.Remove(pending) // a refusal changed nothing: the staged key is not needed
+				}
 			} else if !resume {
 				os.Remove(marker)
 			}
@@ -1021,6 +1031,33 @@ var (
 	// epVerifyFail, when set, returns the error the readback of the directory record fails with.
 	epVerifyFail func() error
 )
+
+func nothingPushed(s string) string {
+	return strings.ReplaceAll(s, "nothing was changed", "nothing was pushed")
+}
+
+// noteRecorded adds to the stop of a write that pushed nothing that an earlier try of this run wrote the issue record;
+// "nothing was changed" would then be false.
+func noteRecorded(err error) error {
+	const note = "the issue record of the new key remains; the same command uses that key"
+	var b *epBare
+	if errors.As(err, &b) {
+		c := *b
+		c.lines = nil
+		for _, l := range b.lines {
+			c.lines = append(c.lines, nothingPushed(l))
+		}
+		c.lines = append(c.lines, "  "+note)
+		return &c
+	}
+	var e *cliframe.Error
+	if errors.As(err, &e) {
+		c := *e
+		c.Msg = nothingPushed(c.Msg) + "; " + note
+		return &c
+	}
+	return err
+}
 
 // epStageFail is the failure of a reissue whose staged key cannot be used or written.
 func epStageFail(pending string, err error) *epFail {

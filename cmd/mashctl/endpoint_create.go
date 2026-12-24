@@ -125,6 +125,14 @@ func (f *epFail) err(addr sap.Address) *cliframe.Error {
 	return e
 }
 
+// lostKeyWay is what a create under a policy needs to word the repair of a lost scoped key: whether the directory has
+// the endpoint's record (delete answers "no endpoint" without it), and the commands, with the flags of this run.
+// recorded is false when the directory could not be read, too: then only the restore is named.
+type lostKeyWay struct {
+	recorded      bool
+	delete, apply string
+}
+
 // epTarget is what create and reissue work out from the command line and the configuration before anything is read
 // from the server or written.
 type epTarget struct {
@@ -952,7 +960,9 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 		outRes epResult
 		outErr error
 	)
-	written, keep, finished, err := policyCreateWrite(ctx, cfg, env, addr, gen, t.again, func(ctx context.Context, pc *policyCreated) error {
+	_, _, noRecord := adm.UserOf(ctx, addr)
+	way := lostKeyWay{recorded: noRecord == nil, delete: in.cmd("mashctl endpoint delete " + addr.String()), apply: in.cmd("mashctl policy apply FILE")}
+	written, keep, finished, err := policyCreateWrite(ctx, cfg, env, addr, gen, t.again, way, func(ctx context.Context, pc *policyCreated) error {
 		outT, outRes, outErr = issue(ctx, pc)
 		return outErr
 	})

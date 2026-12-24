@@ -797,6 +797,12 @@ func TestReissueRecordsAsTheLastStepBeforeTheChange(t *testing.T) {
 		if err := record(ctx); err != nil {
 			return err
 		}
+		// A write tried again asks again: the key is recorded once a run, so a dead context changes nothing.
+		dead, cancel := context.WithCancel(ctx)
+		cancel()
+		if err := record(dead); err != nil {
+			return err
+		}
 		changed = true
 		return nil
 	}

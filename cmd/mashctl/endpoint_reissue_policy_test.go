@@ -53,13 +53,19 @@ func (f *fakeReissueEngine) ReissueEndpoint(ctx context.Context, addr string, ge
 	}
 	write := func(ctx context.Context, user string, at time.Time, record func(context.Context) error) (engine.ReissueWritten, error) {
 		f.users, f.ats = append(f.users, user), append(f.ats, at)
-		if f.writeErr != nil {
+		// A failure of the push or after it comes after the record; any other write error is a check before it.
+		var partial *policyapply.PartialWriteError
+		var ledger *engine.LedgerUpdateError
+		if f.writeErr != nil && !errors.As(f.writeErr, &partial) && !errors.As(f.writeErr, &ledger) {
 			return engine.ReissueWritten{}, f.writeErr
 		}
 		if !f.done { // as the engine does: the record is written last before a push
 			if err := record(ctx); err != nil {
 				return engine.ReissueWritten{}, err
 			}
+		}
+		if f.writeErr != nil {
+			return engine.ReissueWritten{}, f.writeErr
 		}
 		if f.afterErr != nil {
 			return engine.ReissueWritten{}, f.afterErr
@@ -827,9 +833,15 @@ func TestReissueUnderPolicyRefusedAfterTheRecordCanBeRunAgain(t *testing.T) {
 			if rec, _ := s.record(a); rec.User != oldPub {
 				t.Errorf("the directory moved to %s", rec.User)
 			}
+			if _, err := os.Lstat(newJoin + ".pending"); mode == "made here" && err != nil {
+				t.Errorf("the recorded key was not kept: %v", err)
+			}
 			fake.afterErr = nil
 			if out, se, code = s.run(args...); code != 0 || !strings.HasPrefix(out, "reissued "+a.String()+" on 2 of 2 servers") {
 				t.Fatalf("rerun: exit %d, stdout %q, stderr %q", code, out, se)
+			}
+			if rec, _ := s.record(a); rec.User != newPub {
+				t.Errorf("the rerun used %s, not the recorded key %s", rec.User, newPub)
 			}
 		})
 	}
