@@ -190,7 +190,15 @@ func TestE2EDeleteUnderPolicy(t *testing.T) {
 
 	// 4. with the key. This process holds a connection of its own with gus's credential across the delete: it never closes
 	// it, so if it ends, the server ended it, whatever gus's serve process does.
-	held, err := d.dialAs(ctx, t, gus)
+	revoked := make(chan struct{}, 1) // the server said that it closes held because the user is revoked
+	held, err := d.dialAs(ctx, t, gus, nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
+		if errors.Is(err, nats.ErrAuthRevoked) {
+			select {
+			case revoked <- struct{}{}:
+			default:
+			}
+		}
+	}))
 	if err != nil {
 		t.Fatalf("connect with %s's credential before the delete: %v", gus, err)
 	}
@@ -254,7 +262,12 @@ func TestE2EDeleteUnderPolicy(t *testing.T) {
 	if !held.IsClosed() {
 		t.Errorf("a connection this test held with %s's credential is still open after the delete", gus)
 	} else {
-		step(t, "the server closed the connection this test held with %s's credential: %v", gus, held.LastError())
+		select {
+		case <-revoked:
+			step(t, "the server closed the connection this test held with %s's credential: %v", gus, nats.ErrAuthRevoked)
+		case <-time.After(5 * time.Second):
+			t.Errorf("the connection this test held with %s's credential closed, but not because the user is revoked: %v", gus, held.LastError())
+		}
 	}
 	// A fresh connection with the old creds (the copy on the endpoint host: the archived marker keeps no key) is
 	// rejected at authentication; a send with them delivers nothing.
@@ -343,7 +356,7 @@ func TestE2EDeleteUnderPolicy(t *testing.T) {
 
 // dialAs opens a new NATS connection with addr's credentials, read from the endpoint host. It does not reconnect: once
 // the server closes it, it stays closed.
-func (d *deployment) dialAs(ctx context.Context, t *testing.T, addr string) (*nats.Conn, error) {
+func (d *deployment) dialAs(ctx context.Context, t *testing.T, addr string, extra ...nats.Option) (*nats.Conn, error) {
 	t.Helper()
 	raw, err := d.ep.get(ctx, d.epCreds(addr))
 	if err != nil {
@@ -351,7 +364,7 @@ func (d *deployment) dialAs(ctx context.Context, t *testing.T, addr string) (*na
 	}
 	opts := append(append([]nats.Option{}, natsauth.TLSOptions(d.driver(ctx, t).cfg.TLSCA, "", "")...),
 		natsauth.UserCredentialBytes(raw), nats.Name("policye2e-deleted"), nats.NoReconnect(), nats.Timeout(10*time.Second))
-	return nats.Connect(d.url, opts...)
+	return nats.Connect(d.url, append(opts, extra...)...)
 }
 
 // connectAs opens such a connection, closes it and returns what the connect returned.
