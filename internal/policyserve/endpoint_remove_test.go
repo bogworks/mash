@@ -312,3 +312,22 @@ func TestRemoveEndpointRerunOfAFinishedWrite(t *testing.T) {
 		t.Error("the unrecorded key was left")
 	}
 }
+
+// Without a key for the endpoint in the key store (one made while the policy switch was off has none) only the user key
+// is revoked, every signing key stays, and a rerun signs nothing.
+func TestRemoveEndpointWithoutAStoredKeyOnlyRevokes(t *testing.T) {
+	w, start, user := removeWorld(t)
+	delete(w.keys.endpoints, newSender)
+	at := time.Now().Add(time.Hour).Truncate(time.Second)
+	tok, done, err := w.issuer(newMemCluster(start, "s1")).RemoveEndpoint(context.Background(), newSender, user, at, nil, true, nil)
+	if err != nil || done {
+		t.Fatalf("done %v err %v", done, err)
+	}
+	before, after := decode(t, start), decode(t, tok)
+	if parts := apply.ChangedParts(before, after); !slices.Equal(parts, []string{"revocations"}) || after.Revocations[user] != at.Unix() {
+		t.Errorf("changed parts %v, revocations %v", parts, after.Revocations)
+	}
+	if again, done, err := w.issuer(newMemCluster(tok, "s1")).RemoveEndpoint(context.Background(), newSender, user, at.Add(time.Hour), nil, true, nil); err != nil || !done || again != tok {
+		t.Errorf("rerun: done %v err %v", done, err)
+	}
+}

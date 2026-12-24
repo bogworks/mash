@@ -502,3 +502,19 @@ func TestDeleteRejectedAfterAnEarlierKeyWasCancelled(t *testing.T) {
 		t.Errorf("exit %d, want %q in:\n%s", code, want, se)
 	}
 }
+
+// An endpoint in force whose scoped key is lost: the stop names the file to restore and the command to run again.
+func TestPolicyDeleteErrorNamesTheKeyStore(t *testing.T) {
+	rerr := policyDeleteError(ad("ref"), &engine.CreateKeyError{Sender: "o.g.ref", Missing: true}, "operator.nk", "mashctl endpoint delete o.g.ref")
+	rawErr(t)
+	var out, errb strings.Builder
+	if code := epReport(&out, &errb, rerr, false); code != 1 {
+		t.Fatalf("exit %d", code)
+	}
+	for _, want := range []string{"not applied: o.g.ref: its scoped key is not in the key store;\n  nothing was changed\n",
+		"\n  endpoints/o.g.ref.nk\n", "\n  mashctl endpoint delete o.g.ref --yes"} {
+		if !strings.Contains(errb.String(), want) {
+			t.Errorf("no %q in:\n%s", want, errb.String())
+		}
+	}
+}

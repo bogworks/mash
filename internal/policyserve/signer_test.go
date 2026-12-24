@@ -3,7 +3,7 @@ package policyserve
 import (
 	"context"
 	"encoding/json"
-	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"testing"
@@ -43,7 +43,7 @@ func (s storeKeys) Operator() (nkeys.KeyPair, string, error) {
 func (s storeKeys) EndpointKey(g string, _ bool) (nkeys.KeyPair, error) {
 	kp, ok := s.endpoints[g]
 	if !ok {
-		return nil, errors.New("no key")
+		return nil, fmt.Errorf("%w %q", ctlkeys.ErrNoEndpointKey, g)
 	}
 	return nkeys.FromSeed(mustSeed(kp))
 }

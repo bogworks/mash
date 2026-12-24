@@ -53,6 +53,11 @@ type deleteWorld struct {
 func newDeleteWorld(t *testing.T, endpoints []string, servers ...string) *deleteWorld {
 	t.Helper()
 	w := newCreateWorldWith(t, true, endpoints, servers...)
+	for _, e := range endpoints { // an endpoint in force has its scoped key in the key store
+		if _, err := w.keys.EndpointKey(e, true); err != nil {
+			t.Fatal(err)
+		}
+	}
 	rem := &fakeRemover{tok: w.accountToken(t, 0), from: w.agreed}
 	dw := &deleteWorld{createWorld: w, rem: rem}
 	dw.dd = deleteDeps{Ledger: w.d.Ledger, Keys: w.keys, Issued: w.issued, Remover: rem, Cluster: w.cl, Owner: w.d.Owner, Account: w.d.Account,
@@ -513,5 +518,46 @@ func TestDeleteEndpointRerunAllowsItsOwnFinishedRemoval(t *testing.T) {
 	})
 	if err != nil || !res.Done || w.ledger.replaced != 1 {
 		t.Fatalf("err %v, %+v, replaced %d", err, res, w.ledger.replaced)
+	}
+}
+
+// An endpoint in force whose scoped key neither the key store nor the record in force names is refused before any push:
+// nothing says which key of the account to remove. With the key back the same delete goes through.
+func TestDeleteEndpointRefusesAnUnknownKeyOfAnEndpointInForce(t *testing.T) {
+	const target = "acme.dev.c"
+	w := newDeleteWorld(t, threeEndpoints, "s1", "s2") // its record in force names no scoped key
+	w.serversHold(w.agreed, w.accountToken(t, 1))
+	w.keys.made = nil
+	_, err := deleteHeld(context.Background(), w.dd, target, w.rec.Generation, writeOnce)
+	var ke *CreateKeyError
+	if !errors.As(err, &ke) || !ke.Missing || ke.Sender != target {
+		t.Fatalf("err = %v", err)
+	}
+	if w.cl.pushes != 0 || w.ledger.replaced != 0 {
+		t.Fatalf("pushes %d, replacements %d", w.cl.pushes, w.ledger.replaced)
+	}
+	if _, err := w.keys.EndpointKey(target, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := deleteHeld(context.Background(), w.dd, target, w.rec.Generation, writeOnce); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// An endpoint that is not in force and has no scoped key is deleted: one push, which revokes its user key.
+func TestDeleteEndpointNotInForceNeedsNoKey(t *testing.T) {
+	w, committed := recordWorld(t)
+	w.serversHold(committed, w.keyedToken(t, threeEndpoints...))
+	if _, ok := w.keys.made["acme.dev.off"]; ok {
+		t.Fatal("the key store holds a key for it")
+	}
+	before, _, _ := w.ledger.InForceListSet()
+	res, err := deleteHeld(context.Background(), w.dd, "acme.dev.off", w.rec.Generation, writeOnce)
+	if err != nil || res.Done || w.cl.pushes != 1 || w.ledger.replaced != 1 {
+		t.Fatalf("err %v, %+v, pushes %d, replacements %d", err, res, w.cl.pushes, w.ledger.replaced)
+	}
+	after, _, _ := w.ledger.InForceListSet()
+	if got, want := senders(after, t), senders(before, t); !slices.Equal(got, want) {
+		t.Errorf("senders in force %v, want %v", got, want)
 	}
 }
