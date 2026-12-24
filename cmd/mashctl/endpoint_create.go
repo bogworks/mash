@@ -969,9 +969,15 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 		var werr error
 		bak := "" // where the file that was at the output path went
 		// The output of a killed run (replaceOut) is replaced in place; any other file there is moved aside first, and
-		// the new file is then written only where there is none.
+		// the new file is then written only where there is none. It is read again here: one that no longer holds this
+		// run's key is any other file.
+		if replaceOut {
+			if have, _, cerr := epOutUser(outPath, addr, t.join); cerr != nil || have != pub {
+				replaceOut = false
+			}
+		}
 		if !credsArePending && !replaceOut && outExisted {
-			bak, werr = epBackupExisting(outPath, stderr)
+			bak, werr = epBackupExisting(outPath)
 		}
 		switch {
 		case werr != nil:
@@ -990,6 +996,9 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 		}
 		if werr != nil {
 			return partial(fmt.Sprintf("endpoint %s is recorded but %s was not written: %v%s", addr, outPath, werr, oldFileNote(bak)))
+		}
+		if bak != "" {
+			noteBackup(stderr, outPath, bak) // only now: a command that failed has named it in its error
 		}
 		return t, epResult{userPub: res.PublicKey, policy: written}, nil
 	}
@@ -1149,12 +1158,13 @@ func isCredsOrJoin(raw []byte) bool {
 	return true
 }
 
-// epBackupExisting moves a file that is about to be replaced to <path>.bak.<time> and says so on stderr (decision 330):
-// the creds and join files an endpoint command writes are replaced, never refused. The caller then writes path only if
-// nothing is there. bak is where the file went, "" when it was not moved; it is set beside an error too when the file
-// was moved and a later step failed. A path with nothing at it is not an error. What epOutFree refuses, put there since
-// the command looked, is left alone: the error is then fs.ErrExist.
-func epBackupExisting(path string, stderr io.Writer) (bak string, err error) {
+// epBackupExisting moves a file that is about to be replaced to <path>.bak.<time> (decision 330): the creds and join
+// files an endpoint command writes are replaced, never refused. The caller then writes path only if nothing is there,
+// and says where the old file went: in the error when it fails, else with noteBackup. bak is where the file went, ""
+// when it was not moved; it is set beside an error too when the file was moved and a later step failed. A path with
+// nothing at it is not an error. What epOutFree refuses, put there since the command looked, is left alone: the error
+// is then fs.ErrExist.
+func epBackupExisting(path string) (bak string, err error) {
 	if _, err := os.Lstat(path); err != nil {
 		return "", nil
 	}
@@ -1164,9 +1174,6 @@ func epBackupExisting(path string, stderr io.Writer) (bak string, err error) {
 	bak, err = config.BackupAside(path)
 	if bak == "" && errors.Is(err, fs.ErrNotExist) {
 		return "", nil // another run moved it first: there is nothing to back up
-	}
-	if bak != "" {
-		noteBackup(stderr, path, bak)
 	}
 	return bak, err
 }

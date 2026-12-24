@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -14,6 +16,7 @@ import (
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nkeys"
 
+	"github.com/bogworks/mash/internal/enroll"
 	"github.com/bogworks/mash/internal/sap"
 )
 
@@ -573,6 +576,125 @@ func TestEndpointReissueKeepsAnEarlierStagedKey(t *testing.T) {
 			}
 			if got, err := os.ReadFile(p + ".pending"); err != nil || !bytes.Equal(got, staged) {
 				t.Errorf("the staged key was removed or changed: %v", err)
+			}
+		})
+	}
+}
+
+// A seed that appears between the check of <out>.pending and the write of the rotation marker stays as it is: the
+// reissue refuses before anything changes.
+func TestEndpointSeedAppearsBeforeTheMarker(t *testing.T) {
+	h := newFleetEnv(t)
+	calls := fakeRevoke(t, nil)
+	a := ad("pre-marker")
+	h.seed(a)
+	dir := t.TempDir()
+	_, pubFile, _ := epKey(t, dir, "k")
+	p := filepath.Join(dir, "m.join")
+	ran := false
+	epBeforeMarkerWrite = func() {
+		ran = true
+		mustWrite(t, p+".pending", []byte(aSeed))
+	}
+	t.Cleanup(func() { epBeforeMarkerWrite = nil })
+	rec, _ := h.record(a)
+	issued := len(h.issued())
+	so, se, code := h.run("endpoint", "reissue", a.String(), "--public-key", pubFile, "--out", p)
+	if !ran || code != 1 || so != "" || !strings.Contains(flat(se), "cannot record the rotation") {
+		t.Fatalf("%v %d %q %q", ran, code, so, se)
+	}
+	if got, err := os.ReadFile(p + ".pending"); err != nil || string(got) != aSeed {
+		t.Errorf("the seed was removed or changed: %v", err)
+	}
+	if now, _ := h.record(a); now.User != rec.User || len(h.issued()) != issued || len(*calls) != 0 || !gone(t, p) {
+		t.Error("something changed")
+	}
+}
+
+// The output of a stopped run is replaced in place only while it holds that run's key: a file put there since is moved
+// aside first.
+func TestEndpointReplaceReadsTheOutputAgain(t *testing.T) {
+	h := newFleetEnv(t)
+	fakeRevoke(t, nil)
+	for _, verb := range []string{"create", "reissue"} {
+		t.Run(verb, func(t *testing.T) {
+			fakeKeyRevoked(t, func(string) (bool, error) { return false, nil })
+			a := ad("again-" + verb)
+			args, out := stoppedRun(t, h, verb, a, true)
+			iat := outIat(t, out, a, true)
+			pub := userOf(t, h, a)
+			h.recordTaggedAt(a, pub, renewTag, time.Unix(iat+1, 0))
+			fakeKeyRevokedAt(t, pub, time.Unix(iat, 0))
+			passSecond(iat)
+			const other = "another run's file\n"
+			prevCreate, prevReissue := enrollCreate, enrollReissue
+			t.Cleanup(func() { enrollCreate, enrollReissue = prevCreate, prevReissue })
+			enrollCreate = func(ctx context.Context, d enroll.Deps, r enroll.Request) (enroll.Result, error) {
+				mustWrite(t, out, []byte(other))
+				return prevCreate(ctx, d, r)
+			}
+			enrollReissue = func(ctx context.Context, d enroll.Deps, addr sap.Address, key string) (enroll.Result, error) {
+				mustWrite(t, out, []byte(other))
+				return prevReissue(ctx, d, addr, key)
+			}
+			so, se, code := h.run(args...)
+			baks := bakFiles(t, out)
+			if code != 0 || len(baks) != 1 || string(mustRead(t, baks[0])) != other || !strings.Contains(se, "backed up") {
+				t.Fatalf("%d %q %q %v", code, so, se, baks)
+			}
+			if got, _, err := epOutUser(out, a, true); err != nil || got != pub || !gone(t, out+".pending") {
+				t.Errorf("the output holds %q, want %q (%v)", got, pub, err)
+			}
+		})
+	}
+}
+
+// A command that fails after the old file was moved prints nothing on stderr with --json, and its error names the
+// backup: a failed write, a result that could not be confirmed and a run another reissue overtook.
+func TestEndpointFailureAfterABackupUnderJSON(t *testing.T) {
+	for name, c := range map[string]struct {
+		verb string
+		fail func(h *fleetEnv, a sap.Address, out string)
+		says string
+	}{
+		"create, not written": {"create", func(_ *fleetEnv, _ sap.Address, out string) {
+			epAfterEnroll = func() { mustWrite(t, out, []byte("newer\n")) }
+		}, "appeared while the command ran"},
+		"reissue, not written": {"reissue", func(_ *fleetEnv, _ sap.Address, out string) {
+			epAfterEnroll = func() { mustWrite(t, out, []byte("newer\n")) }
+		}, "appeared while the command ran"},
+		"reissue, not confirmed": {"reissue", func(*fleetEnv, sap.Address, string) {
+			epVerifyFail = func() error { return errors.New("no answer") }
+		}, "could not be confirmed"},
+		"reissue, superseded": {"reissue", func(h *fleetEnv, a sap.Address, _ string) {
+			epBeforeVerify = func() {
+				rec, _ := h.record(a)
+				_, other := h.e.Mint(h.t, ad("other"))
+				if _, err := h.adminOf().SetUser(context.Background(), a, h.e.Account, rec.User, other); err != nil {
+					h.t.Error(err)
+				}
+			}
+		}, "another reissue changed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newFleetEnv(t)
+			fakeRevoke(t, nil)
+			a := ad("json")
+			if c.verb == "reissue" {
+				h.seed(a)
+			}
+			p := filepath.Join(t.TempDir(), "j.join")
+			mustWrite(t, p, []byte("old\n"))
+			t.Cleanup(func() { epAfterEnroll, epVerifyFail, epBeforeVerify = nil, nil, nil })
+			c.fail(h, a, p)
+			so, se, code := h.run("endpoint", c.verb, a.String(), "--out", p, "--json")
+			baks := bakFiles(t, p)
+			var e struct{ Error string }
+			if err := json.Unmarshal([]byte(so), &e); err != nil || code != 1 || se != "" || len(baks) != 1 {
+				t.Fatalf("%d %q %q %v %v", code, so, se, baks, err)
+			}
+			if !strings.Contains(e.Error, c.says) || !strings.Contains(e.Error, "the old file is "+baks[0]) {
+				t.Errorf("the error: %q", e.Error)
 			}
 		})
 	}

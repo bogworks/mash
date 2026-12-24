@@ -122,6 +122,24 @@ Stream: stderr. Exit code: 1.
 error: acme.demo.bob was deleted and its address cannot be used again
 ```
 
+### The address exists and a staged key file is beside the output
+
+Stream: stderr. Exit code: 1.
+
+```text
+error: acme.demo.bob already exists
+the staged key file was kept:
+  acme.demo.bob.join.pending
+```
+
+### A file was at the output path: it is backed up
+
+Stream: stderr. Exit code: 0.
+
+```text
+backed up acme.demo.bob.join to acme.demo.bob.join.bak.20261224T120000Z
+```
+
 ### --json
 
 Stream: stdout. Exit code: 0.

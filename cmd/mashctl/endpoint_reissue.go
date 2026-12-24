@@ -338,24 +338,25 @@ func epDropMarker(outPath, pub string, addr sap.Address) {
 }
 
 // epForeignPending refuses a --public-key rotation when something other than a rotation marker is at <outPath>.pending:
-// a staged seed, say, which may be the only copy of another endpoint's live key. Nil when nothing is there or a marker.
-func epForeignPending(outPath string) *epFail {
+// a staged seed, say, which may be the only copy of another endpoint's live key. marker is true when a rotation marker
+// is there; false with no refusal when nothing is there.
+func epForeignPending(outPath string) (marker bool, f *epFail) {
 	pending := outPath + ".pending"
 	fi, err := os.Lstat(pending)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil
+		return false, nil
 	}
 	if err == nil && fi.Mode().IsRegular() {
 		if b, rerr := os.ReadFile(pending); rerr == nil {
 			defer clear(b)
 			if l := strings.Split(string(b), "\n"); len(l) > 1 && nkeys.IsValidPublicUserKey(l[0]) {
 				if a, aerr := sap.ParseAddress(l[1]); aerr == nil && (bytes.Equal(b, epMarker(l[0], a, false)) || bytes.Equal(b, epMarker(l[0], a, true))) {
-					return nil
+					return true, nil
 				}
 			}
 		}
 	}
-	return &epFail{bare: pathFail("%s is not a rotation marker; it was kept and nothing was changed",
+	return false, &epFail{bare: pathFail("%s is not a rotation marker; it was kept and nothing was changed",
 		"not a rotation marker: the file was kept and nothing was changed", pending)}
 }
 
@@ -631,7 +632,7 @@ func (r *epRun) look(addr sap.Address, makeKey bool, pub, outPath string, resume
 			return k, appearedFail(outPath)
 		}
 		if !resume {
-			if f := epForeignPending(outPath); f != nil {
+			if _, f := epForeignPending(outPath); f != nil {
 				return k, f
 			}
 		}
@@ -787,10 +788,16 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 	if !makeKey && !resume {
 		// The rotation is recorded before the directory moves, and removed only after the JWT is written: a run stopped
 		// in between is finished by the same command, which finds the marker.
-		if f := epForeignPending(outPath); f != nil { // again: a run that takes no lock may have written it since
+		there, f := epForeignPending(outPath) // again: a run that takes no lock may have written it since
+		if f != nil {
 			return "", 0, nil, f
 		}
-		os.Remove(marker) // nothing, or a rotation marker
+		if epBeforeMarkerWrite != nil {
+			epBeforeMarkerWrite()
+		}
+		if there {
+			os.Remove(marker) // only a marker that was seen: with none, a file that appeared since stays
+		}
 		if err := epWriteNew(marker, epMarker(pub, addr, *r.restored)); err != nil {
 			return "", 0, nil, &epFail{code: "write", detail: fmt.Sprintf("cannot record the rotation in %s: %v; nothing was changed", marker, err)}
 		}
@@ -1063,8 +1070,15 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 	// The join file of a killed run (written, replace) is that run's own; any other file there is moved aside first, and
 	// the new file is then written only where there is none. The creds file of the config folder is replaced in place,
 	// after epCheckCreds.
-	if !written && !replace && k.existed {
-		bak, werr = epBackupExisting(outPath, r.stderr)
+	// The file to replace in place is read again here: one that no longer holds this run's key is any other file.
+	other := k.existed
+	if replace {
+		if have, _, cerr := epOutUser(outPath, addr, true); cerr != nil || have != pub {
+			replace, other = false, true
+		}
+	}
+	if !written && !replace && other {
+		bak, werr = epBackupExisting(outPath)
 	}
 	switch {
 	case werr != nil:
@@ -1116,7 +1130,11 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		if makeKey {
 			kept = fmt.Sprintf(" The staged key %s was kept; the new key is not revoked.", pending)
 		}
-		return "", 0, nil, &epFail{code: "server", detail: fmt.Sprintf("endpoint %s was reissued and %s was written, but the result could not be confirmed (%s) and the file was kept: run %s and compare its key with the one in the file.%s", addr, outPath, admin.RewordUnavailable(verr.Error()), r.show, kept), again: true}
+		old := ""
+		if bak != "" {
+			old = " (the old file is " + echo.Path(bak) + ")"
+		}
+		return "", 0, nil, &epFail{code: "server", detail: fmt.Sprintf("endpoint %s was reissued and %s was written%s, but the result could not be confirmed (%s) and the file was kept: run %s and compare its key with the one in the file.%s", addr, outPath, old, admin.RewordUnavailable(verr.Error()), r.show, kept), again: true}
 	}
 	if cur != res.PublicKey {
 		os.Remove(outPath)
@@ -1126,15 +1144,21 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		} else if made {
 			epDropStaged(pending, pub)
 		}
-		return "", 0, nil, &epFail{code: "superseded", detail: fmt.Sprintf("another reissue changed %s's key while this one ran, so the credentials this run wrote are for a key that is no longer the endpoint's; they were removed", addr), again: true}
+		return "", 0, nil, &epFail{code: "superseded", detail: fmt.Sprintf("another reissue changed %s's key while this one ran, so the credentials this run wrote are for a key that is no longer the endpoint's; they were removed%s", addr, oldFileNote(bak)), again: true}
 	}
 	if makeKey {
 		// The readback confirmed the key: the staged seed is not needed any more. Removed only now, so a run stopped
 		// before this point finds the staged key and finishes without revoking the key it installed.
 		epDropStaged(pending, res.PublicKey)
 	}
+	if bak != "" {
+		noteBackup(r.stderr, outPath, bak) // only now: a command that failed has named it in its error
+	}
 	return res.PublicKey, acked, pol, nil
 }
+
+// epBeforeMarkerWrite is a test seam called between the check of <out>.pending and the write of the rotation marker.
+var epBeforeMarkerWrite func()
 
 // epAfterStage and epAfterEnroll are test seams: after the key is staged, and after the directory is written and
 // before the creds file is. A hook that panics stops the run at that point, as a kill would. epBeforeVerify runs
