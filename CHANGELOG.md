@@ -4,6 +4,28 @@ All notable user-facing changes to mash are recorded here. The format follows [K
 
 ## [Unreleased]
 
+## [0.6.6] - 2026-12-26
+
+### Summary
+
+**mash 0.6.6 fixes three faults that could stop or lose mail, and from this release on mash uses the record of an endpoint only if the administrator's account key signed it.** A malformed message could stop the delivery of the mail behind it; an entry under a name that no endpoint can have could keep sessions from starting; and on a very busy machine mail that nobody had seen could be marked as read. Everybody who uses mash should update, and the administrator has one step to do first: sign the records you have, with one command. A session on 0.6.6 has no mail until that is done. Every download has a build attestation and the release tag is signed; verify them before you run anything. Known limits are listed under Known issues in the release notes.
+
+### Upgrading
+
+**The administrator does one step first, before any session is updated.** From 0.6.6 on, mash uses the record of an endpoint only if the administrator's account key signed it. The records you have are not signed yet, and a session on 0.6.6 has no mail until they are. Sessions on 0.6.5 keep working meanwhile. On the machine where you run `mashctl`: finish any interrupted `endpoint create`, `reissue` or `delete`, install 0.6.6, and run `go run github.com/bogworks/mash/scripts/signrecords@v0.6.6` once. Then update every session; do not leave one on 0.6.5. Do not use a 0.6.5 `mashctl` afterwards: it removes the signature of each record it writes. The [compatibility page](https://github.com/bogworks/mash/blob/v0.6.6/docs/compatibility.md#upgrading-from-065-to-066) has all the steps, also for a machine without Go.
+
+### Fixed
+
+- **Mail that nobody had seen could be marked as read when a session's mailbox stood still for longer than 30 seconds.** mash now keeps such a message until it is shown. ([#2853](https://github.com/bogworks/mash/issues/2853))
+
+### Security
+
+- **A malformed message in a mailbox could stop the delivery of the mail behind it, also after a restart.** mash now refuses such a message and goes on. ([#GAP](https://github.com/bogworks/mash/pull/GAP))
+- **An entry in mash's storage under a name that no endpoint can have could keep sessions from starting and stop `mashctl` commands.** mash now passes over such entries, and `mashctl doctor` counts them. ([#GAP](https://github.com/bogworks/mash/pull/GAP))
+
+Known issues: 19 known issues, listed in the [release notes](https://github.com/bogworks/mash/blob/v0.6.6/docs/release-notes/0.6.6.md#known-issues)
+Links: [Release notes](https://github.com/bogworks/mash/blob/v0.6.6/docs/release-notes/0.6.6.md), [full changes](https://github.com/bogworks/mash/compare/v0.6.5...v0.6.6), [verify your download](https://github.com/bogworks/mash/blob/v0.6.6/docs/install.md#verify-what-you-download)
+
 ## [0.6.5] - 2026-12-22
 
 ### Summary
