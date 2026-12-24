@@ -1115,8 +1115,8 @@ func TestMergify_laterReleaseLinesWaitForFullTier(t *testing.T) {
 	}
 }
 
-// baseCondition matches a condition on the base branch, negated or not, with or without a space before the operator.
-var baseCondition = regexp.MustCompile(`^-?base *(=|!=|~=|:|≠)`)
+// baseCondition matches a condition on the base branch, whatever the operator, negated or counted.
+var baseCondition = regexp.MustCompile(`^-?#?base($|[^-_a-z])`)
 
 // hasBaseCondition reports whether a decoded condition is, or holds at any depth, a condition on the base branch.
 func hasBaseCondition(c any) bool {
