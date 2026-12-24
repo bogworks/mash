@@ -50,10 +50,15 @@ func (f *fakeReissueEngine) ReissueEndpoint(ctx context.Context, addr string, ge
 		}
 		return kp, err
 	}
-	write := func(_ context.Context, user string, at time.Time) (engine.ReissueWritten, error) {
+	write := func(ctx context.Context, user string, at time.Time, record func(context.Context) error) (engine.ReissueWritten, error) {
 		f.users, f.ats = append(f.users, user), append(f.ats, at)
 		if f.writeErr != nil {
 			return engine.ReissueWritten{}, f.writeErr
+		}
+		if !f.done { // as the engine does: the record is written last before a push
+			if err := record(ctx); err != nil {
+				return engine.ReissueWritten{}, err
+			}
 		}
 		return engine.ReissueWritten{Proved: 2, Servers: 2, Done: f.done}, nil
 	}

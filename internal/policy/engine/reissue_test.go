@@ -59,7 +59,7 @@ func newReissueWorld(t *testing.T, endpoints []string, servers ...string) *reiss
 
 func reissueOnce(user string) func(context.Context, func(context.Context) (nkeys.KeyPair, error), ReissueWriteFunc) error {
 	return func(ctx context.Context, _ func(context.Context) (nkeys.KeyPair, error), write ReissueWriteFunc) error {
-		_, err := write(ctx, user, time.Unix(100, 0))
+		_, err := write(ctx, user, time.Unix(100, 0), func(context.Context) error { return nil })
 		return err
 	}
 }
@@ -146,7 +146,7 @@ func TestReissueEndpointWritesAndReplacesUnderTheLock(t *testing.T) {
 		if _, err := b.PublicKey(); err != nil {
 			t.Errorf("a second pair was wiped with the first: %v", err)
 		}
-		r, err := write(ctx, "UUSER", time.Unix(100, 0))
+		r, err := write(ctx, "UUSER", time.Unix(100, 0), func(context.Context) error { return nil })
 		wrote++
 		inRun = r
 		if !w.ledger.locked {
@@ -383,5 +383,20 @@ func TestReissueEndpointRefusesARecordThatLostWhatMashPutThere(t *testing.T) {
 				t.Errorf("pushes %d, replacements %d", w.cl.pushes, w.ledger.replaced)
 			}
 		})
+	}
+}
+
+// A record step that fails stops the write with nothing pushed (#2877).
+func TestReissueRecordFailurePushesNothing(t *testing.T) {
+	w := newReissueWorld(t, threeEndpoints, "s1", "s2")
+	stop := errors.New("not recorded")
+	_, err := reissueEndpoint(context.Background(), w.rd, "acme.dev.c", w.rec.Generation,
+		func(ctx context.Context, _ func(context.Context) (nkeys.KeyPair, error), write ReissueWriteFunc) error {
+			_, err := write(ctx, "UUSER", time.Unix(100, 0), func(context.Context) error { return stop })
+			return err
+		})
+	var pe *PushError
+	if !errors.Is(err, stop) || errors.As(err, &pe) {
+		t.Fatalf("err = %v, want the record's, with nothing pushed", err)
 	}
 }

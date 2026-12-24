@@ -42,10 +42,11 @@ type Deps struct {
 	// refuses a user JWT issued at or before the revocation of its key. A credential that is not later is refused with
 	// CodeClockBehind before the issue record is written.
 	IssuedAfter time.Time
-	// RecordAfterRevoke makes Reissue write the issue record after Revoke, for a Revoke that can refuse before it
-	// changes anything: a refused reissue then leaves no record of the new key (#2877). No credential leaves Reissue
-	// before the record is written either way.
-	RecordAfterRevoke bool
+	// RevokeRecording, when non-nil, is what Reissue calls in place of Revoke, for a revocation that can refuse before
+	// it changes anything. It calls record as its last step before the change and changes nothing when record fails,
+	// so that a refusal leaves no issue record (#2877) and a key that cannot be recorded revokes nothing. When it has
+	// nothing to change it need not call record.
+	RevokeRecording func(ctx context.Context, userPub string, record func(context.Context) error) error
 }
 
 // IssuedLater reports whether a credential with the issue time iat is later than after, compared in unix seconds.
@@ -172,12 +173,12 @@ func short(k string) string { return fmt.Sprintf("%.8s", k) }
 // record writes the issue record of publicKey for addr and maps its refusals. tok is the JWT just signed for the key:
 // its iat is the issue time recorded, so that a revocation dated at it is never taken as older than the credential.
 func (d Deps) record(ctx context.Context, addr sap.Address, publicKey, purpose, tok string) error {
-	if err := d.clockCheck(publicKey, tok); err != nil {
-		return err
-	}
 	uc, err := jwt.DecodeUserClaims(tok)
-	if err != nil {
-		return err
+	if err != nil || uc.IssuedAt <= 0 {
+		return errors.New("enroll: the signed credential has no readable issue time; no issue record was written")
+	}
+	if r := ClockBehind(publicKey, uc.IssuedAt, d.IssuedAfter); r != nil {
+		return r
 	}
 	gen := 0
 	if d.Generation != nil {
@@ -197,50 +198,11 @@ func (d Deps) record(ctx context.Context, addr sap.Address, publicKey, purpose, 
 	case err == nil:
 		return nil
 	case errors.Is(err, store.ErrKeyBoundElsewhere):
-		return keyElsewhere(publicKey)
+		return &Refusal{Code: CodePublicKeyIssued, Msg: fmt.Sprintf("the public key %s... was already issued to another address", short(publicKey))}
 	case errors.Is(err, store.ErrKeyRevoked):
-		return keyRevoked(publicKey)
+		return &Refusal{Code: CodeKeyRevoked, Msg: fmt.Sprintf("the public key %s... has been revoked; make a new key", short(publicKey))}
 	}
 	return err
-}
-
-func keyElsewhere(publicKey string) *Refusal {
-	return &Refusal{Code: CodePublicKeyIssued, Msg: fmt.Sprintf("the public key %s... was already issued to another address", short(publicKey))}
-}
-
-func keyRevoked(publicKey string) *Refusal {
-	return &Refusal{Code: CodeKeyRevoked, Msg: fmt.Sprintf("the public key %s... has been revoked; make a new key", short(publicKey))}
-}
-
-// recordable reads what record would refuse for a rotation, and writes nothing.
-func (d Deps) recordable(ctx context.Context, addr sap.Address, publicKey, tok string) error {
-	if err := d.clockCheck(publicKey, tok); err != nil {
-		return err
-	}
-	cur, found, err := d.Admin.IssuedByKey(ctx, publicKey)
-	switch {
-	case err != nil || !found:
-		return err
-	case cur.RevokedAt != "":
-		return keyRevoked(publicKey)
-	case cur.Address != addr.Flat():
-		return keyElsewhere(publicKey)
-	case store.PurposeClassChanged(cur.Purpose, store.PurposeRotation):
-		return store.ErrKeyPurposeChanged
-	}
-	return nil
-}
-
-// clockCheck refuses a signed credential that has no readable issue time, or one the server would refuse.
-func (d Deps) clockCheck(publicKey, tok string) error {
-	uc, err := jwt.DecodeUserClaims(tok)
-	if err != nil || uc.IssuedAt <= 0 {
-		return errors.New("enroll: the signed credential has no readable issue time; no issue record was written")
-	}
-	if r := ClockBehind(publicKey, uc.IssuedAt, d.IssuedAfter); r != nil {
-		return r
-	}
-	return nil
 }
 
 func addressTaken(a sap.Address) *Refusal {
@@ -399,29 +361,34 @@ func Reissue(ctx context.Context, d Deps, addr sap.Address, publicKey string) (R
 		if tok, err = d.sign(ctx, addr, pub); err != nil {
 			return err
 		}
-		record := func() error { return d.record(ctx, addr, pub, store.PurposeRotation, tok) }
-		if d.RecordAfterRevoke {
-			// What the record would refuse is still asked first: nothing is revoked for a key or a credential that
-			// will not be recorded.
-			if err := d.recordable(ctx, addr, pub, tok); err != nil {
+		recorded := false
+		record := func(ctx context.Context) error {
+			err := d.record(ctx, addr, pub, store.PurposeRotation, tok)
+			recorded = err == nil
+			return err
+		}
+		if d.RevokeRecording == nil {
+			if err := record(ctx); err != nil {
 				return err
 			}
-		} else if err := record(); err != nil {
-			return err
 		}
 		// The old key is revoked before the directory record moves to the new one: a run killed between the two leaves
 		// the old key revoked and the record on it, and running the same command again moves the record (revoking again
 		// is safe). The other order would leave the old key valid with nothing that names it.
 		if old != pub {
-			if err := d.Revoke(ctx, old); err != nil {
+			revoke := d.Revoke
+			if d.RevokeRecording != nil {
+				revoke = func(ctx context.Context, u string) error { return d.RevokeRecording(ctx, u, record) }
+			}
+			if err := revoke(ctx, old); err != nil {
 				return fmt.Errorf("enroll: the old key %s... was not revoked, nothing else was changed: %w", short(old), err)
 			}
 			if err := d.Admin.MarkRevoked(ctx, old, time.Now()); err != nil && !errors.Is(err, admin.ErrNotRecorded) {
 				return err
 			}
 		}
-		if d.RecordAfterRevoke {
-			if err := record(); err != nil {
+		if !recorded { // nothing had to be revoked
+			if err := record(ctx); err != nil {
 				return err
 			}
 		}

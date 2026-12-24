@@ -236,8 +236,8 @@ func epReissue(in *epInput, env func(string) string, lookup config.Lookup, stder
 	return t, epResult{userPub: userPub, acked: acked, proof: *proof, rotated: !*restored, cancelledAgain: *cancelled, reissued: pol}, nil
 }
 
-// reissuePush revokes the old user key of a reissue under a policy in the account, on every server, at the time at.
-type reissuePush = func(ctx context.Context, user string, at time.Time) error
+// reissuePush calls record as the last step before its push, and revokes the old user key of a reissue under a policy in the account, on every server, at the time at.
+type reissuePush = func(ctx context.Context, user string, at time.Time, record func(context.Context) error) error
 
 // policyReissued is what the account write of a reissue under a policy did.
 type policyReissued struct {
@@ -850,16 +850,23 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		pol, runErr, perr = policyReissueRun(r.ctx, r.cfg, r.env, addr, gen, r.again,
 			func(scoped func(context.Context) (nkeys.KeyPair, error), push reissuePush) error {
 				deps.Scoped = scoped
-				deps.RecordAfterRevoke = true // the push can refuse before it changes anything
-				deps.Revoke = func(ctx context.Context, u string) error {
+				deps.RevokeRecording = func(ctx context.Context, u string, record func(context.Context) error) error {
 					if epBeforeRevokeCheck != nil {
 						epBeforeRevokeCheck()
 					}
 					if err := checkRevoke(ctx, []string{u}); err != nil {
 						return err
 					}
-					writeErr = push(ctx, u, revokeAt)
-					return writeErr
+					var recorded error
+					err := push(ctx, u, revokeAt, func(ctx context.Context) error {
+						recorded = record(ctx)
+						return recorded
+					})
+					// A refusal of the record is worded as a refusal, not as a failed write.
+					if _, refused := epRefusalOf(recorded); !refused {
+						writeErr = err
+					}
+					return err
 				}
 				return issue()
 			})

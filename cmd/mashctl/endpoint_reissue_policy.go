@@ -73,8 +73,8 @@ func policyReissueRun(ctx context.Context, cfg config.Config, env func(string) s
 				loaded = append(loaded, kp)
 			}
 			return kp, err
-		}, func(ctx context.Context, user string, at time.Time) error {
-			w, err := write(ctx, user, at)
+		}, func(ctx context.Context, user string, at time.Time, record func(context.Context) error) error {
+			w, err := write(ctx, user, at, record)
 			if err != nil {
 				return err
 			}
