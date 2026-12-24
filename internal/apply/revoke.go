@@ -300,9 +300,9 @@ func revokeHeld(ctx context.Context, p RevokeParams, users []string, now func() 
 			if at, ok := p.At[u]; ok {
 				stamp = at
 			}
-			old, has := before[revocationKey(u)]
+			old, has := before[RevocationKey(u)]
 			// Already only when the record to sign says what the base said: another copy's later time raises it.
-			if has && old >= stamp.Unix() && claims.Revocations[revocationKey(u)] == old {
+			if has && old >= stamp.Unix() && claims.Revocations[RevocationKey(u)] == old {
 				res.Already = append(res.Already, u)
 				continue
 			}

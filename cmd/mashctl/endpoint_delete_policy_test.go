@@ -460,6 +460,7 @@ func TestDeleteAgainWithAPendingGenerationWritesNothing(t *testing.T) {
 	rawErr(t)
 	for name, inForce := range map[string]uint64{"one in force": 1, "none in force": 0} {
 		t.Run(name, func(t *testing.T) {
+			asked := int(inForce) // with one in force the engine refuses; with none it is not asked
 			s := deletedWithALostKey(t)
 			s.state(inForce, 2, policyapply.StatePartial)
 			fake, calls := fakeDelete(t, s, true)
@@ -470,8 +471,8 @@ func TestDeleteAgainWithAPendingGenerationWritesNothing(t *testing.T) {
 			if code != 1 || so != "" || !strings.Contains(flat, "generation 2 is pending") || !strings.Contains(flat, "nothing was changed") || strings.Contains(flat, "not deleted") {
 				t.Fatalf("exit %d, stdout %q, stderr %q", code, so, se)
 			}
-			if len(*calls) != 0 || len(fake.calls) != 0 {
-				t.Errorf("ordinary revocations %v, deletes %v", *calls, fake.calls)
+			if len(fake.cancels) != asked || len(*calls) != 0 || len(fake.calls) != 0 {
+				t.Errorf("engine cancellations %v, want %d; ordinary revocations %v, deletes %v", fake.cancels, asked, *calls, fake.calls)
 			}
 		})
 	}

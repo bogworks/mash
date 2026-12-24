@@ -391,11 +391,19 @@ func committedRecordRevoking(ctx context.Context, ledger policyapply.ReceivedLed
 	}
 	lost := append(own.Lost(have, want), own.Unrevoked(have)...)
 	slices.Sort(lost)
-	for _, k := range slices.Compact(lost) {
-		if slices.Contains(users, k) && want.Revocations[k] <= at.Unix() {
-			continue
+	const gone = "user key %.8s...: the revocation is gone or dated earlier"
+	repaired := map[string]bool{} // by the ID a revocation list names the key by
+	for _, u := range users {
+		id := apply.RevocationKey(u)
+		repaired[id] = true
+		if t := want.Revocations[id]; t > at.Unix() && have.Revocations[id] < t {
+			differs = append(differs, fmt.Sprintf(gone, id))
 		}
-		differs = append(differs, fmt.Sprintf("user key %.8s...: the revocation is gone or dated earlier", k))
+	}
+	for _, k := range slices.Compact(lost) {
+		if !repaired[apply.RevocationKey(k)] {
+			differs = append(differs, fmt.Sprintf(gone, k))
+		}
 	}
 	if len(differs) > 0 {
 		return &CreateRecordError{Differs: differs}

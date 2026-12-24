@@ -13,6 +13,7 @@ import (
 	"github.com/nats-io/nkeys"
 
 	"github.com/bogworks/mash/internal/admin"
+	"github.com/bogworks/mash/internal/apply"
 	"github.com/bogworks/mash/internal/listset"
 	"github.com/bogworks/mash/internal/policyapply"
 	"github.com/bogworks/mash/internal/store"
@@ -28,7 +29,8 @@ type fakeUserRevoker struct {
 	tok      string
 	from     string // the record a new one is built from
 	done     bool
-	lose     string // the key the first read before a push says it would lose
+	lose     string        // the key the first read before a push says it would lose
+	signer   nkeys.KeyPair // when set, a write gets from with its users revoked, not tok
 }
 
 func (f *fakeUserRevoker) SignedFrom() string {
@@ -44,11 +46,22 @@ func (f *fakeUserRevoker) ReadBeforePush(context.Context, string) (string, strin
 	return f.SignedFrom(), lose, nil
 }
 func (f *fakeUserRevoker) LostRevocation(context.Context, string) (string, error) { return "", nil }
-func (f *fakeUserRevoker) RevokeUsers(_ context.Context, sender string, users []string, _ time.Time, keysOnly bool) (string, bool, error) {
+func (f *fakeUserRevoker) RevokeUsers(_ context.Context, sender string, users []string, at time.Time, keysOnly bool) (string, bool, error) {
 	f.calls++
 	f.senders = append(f.senders, sender)
 	f.users = append(f.users, users...)
 	f.keysOnly = append(f.keysOnly, keysOnly)
+	if f.signer != nil {
+		ac, err := jwt.DecodeAccountClaims(f.from)
+		if err != nil {
+			return "", false, err
+		}
+		for _, u := range users {
+			ac.RevokeAt(u, at)
+		}
+		tok, err := ac.Encode(f.signer)
+		return tok, false, err
+	}
 	return f.tok, f.done, nil
 }
 
@@ -477,16 +490,31 @@ func TestReissueRecordsAgainWhenTheWriteIsTriedAgain(t *testing.T) {
 func TestReissueWriteAcceptsTheLossItRepairs(t *testing.T) {
 	const target = "acme.dev.c"
 	key := func() string { u, _ := nkeys.CreateUser(); p, _ := u.PublicKey(); return p }
-	mine, other := key(), key()
+	const marked = "1970-01-01T00:01:40Z"
+	mine, other, current := key(), key(), key()
+	pq, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgMLDSA44) // a revocation list names it by its ID
+	if err != nil {
+		t.Fatal(err)
+	}
+	long, err := pq.PublicKey()
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		name  string
+		lost  string
+		by    string // when the issue record says it was revoked
 		users []string
 		at    time.Time
 		want  bool
 	}{
-		{"the lost key", []string{"UUSER", mine}, time.Unix(200, 0), true},
-		{"another lost key", []string{"UUSER", other}, time.Unix(200, 0), false},
-		{"dated after the write", []string{"UUSER", mine}, time.Unix(50, 0), false},
+		{"the lost key", mine, marked, []string{current, mine}, time.Unix(200, 0), true},
+		{"another lost key", mine, marked, []string{current, other}, time.Unix(200, 0), false},
+		{"dated after the write", mine, marked, []string{current, mine}, time.Unix(50, 0), false},
+		{"the lost post-quantum key", long, marked, []string{current, long}, time.Unix(200, 0), true},
+		{"another lost post-quantum key", long, marked, []string{current, other}, time.Unix(200, 0), false},
+		{"post-quantum, dated after the write", long, marked, []string{current, long}, time.Unix(50, 0), false},
+		{"dated after the write, not marked in the issue record", long, "", []string{current, long}, time.Unix(50, 0), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := newReissueWorld(t, threeEndpoints, "s1", "s2")
@@ -495,17 +523,17 @@ func TestReissueWriteAcceptsTheLossItRepairs(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			ac.RevokeAt(mine, time.Unix(100, 0))
+			ac.RevokeAt(tc.lost, time.Unix(100, 0))
 			committed, err := ac.Encode(w.op)
 			if err != nil {
 				t.Fatal(err)
 			}
 			w.commit(committed)
-			w.issued.recs = []store.Issued{{PublicKey: mine}}
+			w.issued.recs = []store.Issued{{PublicKey: tc.lost, RevokedAt: tc.by}}
 			w.rd.Ledger = w.ledger
 			w.cl = newFakeCluster(have, "s1", "s2")
 			w.rd.Cluster = w.cl
-			w.rev.from = have
+			w.rev.from, w.rev.signer = have, w.op
 			_, err = reissueEndpoint(context.Background(), w.rd, target, w.rec.Generation,
 				func(ctx context.Context, _ func(context.Context) (nkeys.KeyPair, error), write ReissueWriteFunc) error {
 					_, err := write(ctx, tc.users, tc.at, func(context.Context) error { return nil })
@@ -515,6 +543,21 @@ func TestReissueWriteAcceptsTheLossItRepairs(t *testing.T) {
 			if tc.want {
 				if err != nil || w.cl.pushes != 1 || w.ledger.replaced != 1 {
 					t.Fatalf("err %v, pushes %d, replacements %d", err, w.cl.pushes, w.ledger.replaced)
+				}
+				inForce, err := w.ledger.InForceJWT()
+				if err != nil {
+					t.Fatal(err)
+				}
+				for where, tok := range map[string]string{"the servers": w.cl.applied["s1"], "the ledger": inForce} {
+					got, err := jwt.DecodeAccountClaims(tok)
+					if err != nil {
+						t.Fatal(err)
+					}
+					for _, u := range tc.users {
+						if at := got.Revocations[apply.RevocationKey(u)]; at != tc.at.Unix() {
+							t.Errorf("%s revoke %.8s at %d, want %d", where, u, at, tc.at.Unix())
+						}
+					}
 				}
 				return
 			}

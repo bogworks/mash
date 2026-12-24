@@ -258,3 +258,65 @@ func TestRevokeUsersSeveralKeys(t *testing.T) {
 		t.Errorf("keysOnly: revocations %v", got)
 	}
 }
+
+// A server that applies the revocation and stores a record without it, or with an older one, is not done: the write is
+// pushed again, and only when no copy lacks it is there nothing to do.
+func TestRevokeUserRepairsAStoredCopyThatLostTheRevocation(t *testing.T) {
+	ctx := context.Background()
+	w, start, user := removeWorld(t)
+	at := time.Now().Add(time.Hour).Truncate(time.Second)
+	time.Sleep(1100 * time.Millisecond) // each record is issued in a later second than the one before
+	older, _, err := w.issuer(newMemCluster(start, "s1")).RevokeUsers(ctx, newSender, []string{user}, at.Add(-time.Minute), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(1100 * time.Millisecond)
+	good, _, err := w.issuer(newMemCluster(older, "s1")).RevokeUsers(ctx, newSender, []string{user}, at, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(1100 * time.Millisecond)
+	for name, tc := range map[string]struct {
+		stored string
+		done   bool
+	}{"none": {start, false}, "older": {older, false}, "same": {good, true}} {
+		t.Run(name, func(t *testing.T) {
+			cl := newMemCluster(good, "s1")
+			cl.unknown = tc.stored
+			tok, done, err := w.issuer(cl).RevokeUsers(ctx, newSender, []string{user}, at, false)
+			if err != nil || done != tc.done || (tok == good) != tc.done {
+				t.Fatalf("done %v, err %v, the same record %v", done, err, tok == good)
+			}
+			if got := decode(t, tok).Revocations[user]; got != at.Unix() {
+				t.Errorf("revoked at %d, want %d", got, at.Unix())
+			}
+		})
+	}
+	t.Run("a stored copy is not read", func(t *testing.T) {
+		cl := newMemCluster(good, "s1", "s2")
+		iss := w.issuer(cl)
+		iss.Resolver, iss.Servers = quietCluster{memCluster: cl, oneStored: true}, 2
+		if _, done, err := iss.RevokeUsers(ctx, newSender, []string{user}, at, false); err == nil || done {
+			t.Fatalf("done %v, err %v", done, err)
+		}
+	})
+}
+
+// A post-quantum key is in the revocation list by its ID.
+func TestRevokeUserPostQuantumKeyIsDone(t *testing.T) {
+	ctx := context.Background()
+	w, start, _ := removeWorld(t)
+	kp, err := nkeys.CreatePairWithAlg(nkeys.PrefixByteUser, nkeys.AlgMLDSA44)
+	if err != nil {
+		t.Fatal(err)
+	}
+	user := pubOf(kp)
+	at := time.Now().Add(time.Hour).Truncate(time.Second)
+	tok, done, err := w.issuer(newMemCluster(start, "s1")).RevokeUsers(ctx, newSender, []string{user}, at, false)
+	if err != nil || done || decode(t, tok).Revocations[apply.RevocationKey(user)] != at.Unix() {
+		t.Fatalf("done %v, err %v", done, err)
+	}
+	if _, done, err := w.issuer(newMemCluster(tok, "s1")).RevokeUsers(ctx, newSender, []string{user}, at, false); err != nil || !done {
+		t.Fatalf("again: done %v, err %v", done, err)
+	}
+}

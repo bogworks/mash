@@ -511,9 +511,10 @@ func (s *Issuer) RemoveEndpoint(ctx context.Context, sender, user string, at tim
 // applied record SignedFrom reports.
 //
 // done is true, and tok is the account JWT the servers agree on, only when every one of users is already revoked at a
-// time at or after at: a revocation covers only credentials issued up to its time, so an older one (a migrated key
-// carries one) is raised to at and pushed, and a later one is never lowered. A rerun after a proved push has a later
-// at, so it pushes the raised revocation again: the same key entry, no growth.
+// time at or after at, in that record and in every copy the servers store: a revocation covers only credentials issued
+// up to its time, so an older one (a migrated key carries one) is raised to at and pushed, and a later one is never
+// lowered. A rerun after a proved push has a later at, so it pushes the raised revocation again: the same key entry, no
+// growth.
 func (s *Issuer) RevokeUsers(ctx context.Context, sender string, users []string, at time.Time, keysOnly bool) (tok string, done bool, err error) {
 	if s.Owner == "" || !strings.HasPrefix(sender, s.Owner+".") {
 		return "", false, fmt.Errorf("endpoint %q is not an endpoint of owner %q", sender, s.Owner)
@@ -535,11 +536,18 @@ func (s *Issuer) RevokeUsers(ctx context.Context, sender string, users []string,
 			return "", false, err
 		}
 	}
-	if !slices.ContainsFunc(users, func(u string) bool { ts, revoked := base.Revocations[u]; return !revoked || ts < at.Unix() }) {
+	if revokesAll(base, users, at) {
 		if s.Mixed() {
 			return "", false, errors.New("the servers hold different records: the key is not proved on every server, so nothing is written")
 		}
-		return agreed, true, nil
+		// A server may store another record than the one it applies, and loads the stored one when it restarts.
+		records, err := apply.RevokingRecords(ctx, apply.AtOnce(s.Resolver), s.Account, s.Trust, s.Servers)
+		if err != nil {
+			return "", false, fmt.Errorf("read the account JWT every server stores: %w", err)
+		}
+		if !slices.ContainsFunc(records, func(c *jwt.AccountClaims) bool { return !revokesAll(c, users, at) }) {
+			return agreed, true, nil
+		}
 	}
 	if base.Revocations == nil {
 		base.Revocations = jwt.RevocationList{}
@@ -553,6 +561,14 @@ func (s *Issuer) RevokeUsers(ctx context.Context, sender string, users []string,
 	}
 	tok, err = s.encode(base)
 	return tok, false, err
+}
+
+// revokesAll reports whether ac revokes every one of users at or after at.
+func revokesAll(ac *jwt.AccountClaims, users []string, at time.Time) bool {
+	return !slices.ContainsFunc(users, func(u string) bool {
+		ts, revoked := ac.Revocations[apply.RevocationKey(u)]
+		return !revoked || ts < at.Unix()
+	})
 }
 
 // scopedKeyIn is nil when base carries the key store's key of endpoint sender as that endpoint's scoped key.
