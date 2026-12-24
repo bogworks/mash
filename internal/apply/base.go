@@ -31,6 +31,9 @@ type baseJWT struct {
 	// others is every stored copy for this account that is validly signed by a key that is not an accepted issuer.
 	// Only its revocations are read (CarryRevocations).
 	others []*jwt.AccountClaims
+	// applied is the record that every server which has loaded the account applies, "" when none has or they differ. It
+	// is not the base when a stored copy is newer, as after a push no server applied.
+	applied string
 }
 
 // revoking is every record whose revocations a write from the base keeps.
@@ -265,6 +268,9 @@ func lookupBase(ctx context.Context, r Resolver, acct string, trust Trust, expec
 	}
 	b.short = firstNonEmpty(appliedShort, storedShort)
 	b.records, b.others = records, others
+	if len(loadedSet) == 1 {
+		b.applied = loaded[0]
+	}
 	return b, nil
 }
 

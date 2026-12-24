@@ -173,25 +173,32 @@ func TestRevokeUsersNotAckedIsNotConfirmed(t *testing.T) {
 }
 
 // Every server says OK and goes on applying the record from before: the message names the likely cause, the repair
-// and the restart not to do, and does not call a rerun safe (#2917).
+// and the restart not to do, and does not call a rerun safe (#2917). The servers keep the pushed record stored, so
+// the reruns, for the same key and for another, are built from it and say the same.
 func TestRevokeUsersNoServerAppliedNamesTheKey(t *testing.T) {
 	ks, fk := setup(t)
 	fk.acks = []ServerAck{{Server: "s1", Code: 200}}
 	fk.applied = map[string]Applied{"s1": {Name: "s1", JWT: fk.token}}
-	_, err := RevokeUsers(context.Background(), RevokeParams{Keys: ks, Resolver: fk, VerifyTries: 2, VerifyWait: 1}, []string{userKey(t)})
-	if !errors.Is(err, ErrNotConfirmed) {
-		t.Fatal(err)
-	}
-	if !Unapplied(err) {
-		t.Error("not marked")
-	}
-	for _, want := range []string{"no server applied it", "operator key", "Do not restart a server", "then run again"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("%q not in %v", want, err)
+	fk.storePush = true
+	// The stored copy must be newer than the applied one, and a record's time is in whole seconds.
+	time.Sleep(1100 * time.Millisecond)
+	first := userKey(t)
+	for i, user := range []string{first, first, userKey(t)} {
+		_, err := RevokeUsers(context.Background(), RevokeParams{Keys: ks, Resolver: fk, VerifyTries: 2, VerifyWait: 1}, []string{user})
+		if !errors.Is(err, ErrNotConfirmed) {
+			t.Fatal(i, err)
 		}
-	}
-	if strings.Contains(err.Error(), "safe") {
-		t.Errorf("%v", err)
+		if !Unapplied(err) {
+			t.Error(i, "not marked")
+		}
+		for _, want := range []string{"no server applied it", "operator key", "Do not restart a server", "then run again"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("run %d: %q not in %v", i, want, err)
+			}
+		}
+		if strings.Contains(err.Error(), "safe") {
+			t.Error(i, err)
+		}
 	}
 }
 

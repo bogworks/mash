@@ -24,6 +24,7 @@ type fake struct {
 	acks       []ServerAck
 	pushErr    error
 	applyPush  bool // a push replaces token
+	storePush  bool // a push replaces token and leaves applied, as with a record no server applies
 	pushes     int
 	lastPush   string // the token of the latest push
 	lookups    int
@@ -96,7 +97,7 @@ func (f *fake) Push(_ context.Context, tok string, _ []string) ([]ServerAck, err
 	defer f.mu.Unlock()
 	f.pushes++
 	f.lastPush = tok
-	if f.applyPush {
+	if (f.applyPush || f.storePush) {
 		f.token = tok
 	}
 	return f.acks, f.pushErr
