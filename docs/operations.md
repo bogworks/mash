@@ -269,7 +269,7 @@ The endpoint keeps its credentials, its mail and its state: a suspended one stay
 
 A run without `-address` names a damaged record, leaves it as it is, signs the others and exits 1.
 
-**An entry that is not the name of an endpoint.** The server can hold an entry such as `a~b` in the directory. The script, `mashctl endpoint list` and `mashctl doctor` name it and go on with the others; no endpoint uses it, and no `mashctl` command removes it. Remove it with the [`nats` command](nats-server.md) and the administrator's credentials. For a server that the setup script made:
+**An entry that is not the name of an endpoint.** The server can hold an entry such as `a~b` in the directory. The script, `mashctl endpoint list` and `mashctl doctor` name it and go on with the others; no endpoint uses it, and no `mashctl` command removes it. Unless the name has a `*` or `>` in it (see below), remove it with the [`nats` command](nats-server.md) and the administrator's credentials. For a server that the setup script made:
 
 ```sh
 DIR=$HOME/mash-nats      # the folder the script made (its --dir)
@@ -280,6 +280,8 @@ nats --server "tls://127.0.0.1:$PORT" --tlsca "$DIR/ca.pem" --creds "$DIR/creds/
 ```
 
 The answer has `"success":true,"purged":1`. With `"purged":0` nothing has that name. Check the name before you run it: a purge of an endpoint's own record takes the endpoint out of the directory.
+
+**A name with `*` or `>` in it**, such as `*` or `a.*`: leave the entry where it is, and never put its name into the command above. There `*` and `>` stand for every name they match, so `*` would take all endpoints out of the directory. Such an entry does no harm, and the server does not let it be removed by itself. `mashctl endpoint list` names it; the script and `mashctl doctor` mention it and do not fail because of it.
 
 **One endpoint stops every run.** Someone who holds an endpoint's credentials can put another key into a record that is not signed yet, again and again, and the script writes nothing while a record names another key than its credential. Then sign the endpoints one by one with `-address`, the one that does the damage too, and delete that one with `mashctl endpoint delete`.
 

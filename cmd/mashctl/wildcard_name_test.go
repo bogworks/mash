@@ -82,3 +82,42 @@ func TestEntriesNamedWithAWildcardStopNothing(t *testing.T) {
 		})
 	}
 }
+
+// Such an entry in the directory cannot be removed alone, so no command fails because of it, and none sends the
+// administrator to a removal that would take out other entries.
+func TestAWildcardNameInTheDirectoryIsNoFault(t *testing.T) {
+	d := newDamageWorld(t)
+	for _, name := range wildcardNames {
+		d.plant("$KV."+store.DirectoryBucket+"."+name, nats.Header{"A": {"b"}}, []byte("x"))
+	}
+	s, err := d.js.Stream(d.ctx, "KV_"+store.DirectoryBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteMsg(d.ctx, s.CachedInfo().State.LastSeq); err == nil {
+		t.Error("the server deletes one message of the directory: docs/operations.md says that it does not")
+	}
+	flat := func(s string) string { return strings.Join(strings.Fields(s), " ") }
+	out, code := d.signRecords()
+	if code != 0 || !strings.Contains(flat(out), "Leave them: *, >, a.*, a.>") || strings.Contains(out, "How to remove it") {
+		t.Errorf("the script: exit %d", code)
+	}
+	r := d.run("endpoint", "list")
+	if r.code != 0 || !strings.Contains(flat(r.errs), "skipping directory record a.*: not the name of an endpoint; it does no harm and cannot be removed by itself: leave it") {
+		t.Errorf("list: exit %d %q", r.code, r.errs)
+	}
+	r = d.run("doctor")
+	if r.code != 0 || !strings.Contains(flat(r.out), "endpoints ok 1 record, 1 inbox; 4 with * or > in the name do no harm") {
+		t.Errorf("doctor: exit %d %q %q", r.code, r.out, r.errs)
+	}
+	t.Log("\n" + r.out)
+
+	// Nor do they count when the directory has no other entry.
+	d.do("endpoint", "delete", "acme.demo.bad", "--yes")
+	if r := d.run("doctor"); r.code != 0 || !strings.Contains(flat(r.out), "endpoints ok 0 records") {
+		t.Errorf("doctor without an endpoint: exit %d %q %q", r.code, r.out, r.errs)
+	}
+	if r := d.run("status"); r.code != 0 || strings.Contains(r.out+r.errs, "signature") {
+		t.Errorf("status without an endpoint: exit %d %q %q", r.code, r.out, r.errs)
+	}
+}

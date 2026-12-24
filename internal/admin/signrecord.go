@@ -46,7 +46,7 @@ func (a *Admin) StoredRecords(ctx context.Context) ([]StoredRecord, error) {
 func (a *Admin) StoredRecord(ctx context.Context, key string) (StoredRecord, error) {
 	r := StoredRecord{Key: key}
 	if !validKey.MatchString(key) {
-		r.Err = errNoName
+		r.Err = nameError(key)
 		return r, nil
 	}
 	e, err := a.stored(store.DirectoryBucket).Newest(ctx, key)
