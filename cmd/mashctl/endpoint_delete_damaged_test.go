@@ -618,7 +618,7 @@ func TestEndpointDeleteWhenTheIssueRecordTakesTooLong(t *testing.T) {
 	d := newDamageWorld(t)
 	d.dropCreds()
 	var key string
-	for range 100 {
+	for range 400 {
 		key = newUserKey(t)
 		for range store.IssuedHistory {
 			if _, err := d.js.PublishAsync("$KV."+store.IssuedBucket+"."+key, []byte("{}")); err != nil {
@@ -629,7 +629,7 @@ func TestEndpointDeleteWhenTheIssueRecordTakesTooLong(t *testing.T) {
 	}
 	d.damage()
 	d.a.env["MASH_SERVER"] = testenv.NewRTTProxy(t, d.url, 36*time.Millisecond).URL()
-	d.a.env["MASH_ADMIN_TIMEOUT"] = "8s"
+	d.a.env["MASH_ADMIN_TIMEOUT"] = "24s" // reading the account takes several seconds of it
 	if errs := d.refused("the issue record could not be read in time"); !strings.Contains(errs, "hint: run it again with a longer admin_timeout, such as MASH_ADMIN_TIMEOUT=30m") {
 		t.Errorf("no way out: %q", errs)
 	}
@@ -637,7 +637,7 @@ func TestEndpointDeleteWhenTheIssueRecordTakesTooLong(t *testing.T) {
 		t.Errorf("the script: exit %d: %s", code, out)
 	}
 	d.a.env["MASH_ADMIN_TIMEOUT"] = "30m"
-	d.stopped("unsigned entries fill the issue record of 100 keys", "see docs/operations.md, A key that the issue record hides, for ", d.key)
+	d.stopped("unsigned entries fill the issue record of 400 keys", "see docs/operations.md, A key that the issue record hides, for ", d.key)
 	if out, code := d.signRecords("-address", "acme.demo.bad", "-key", "acme.demo.bad="+key, "-timeout", "30m"); code != 0 {
 		t.Fatalf("the script: exit %d: %s", code, out)
 	}
