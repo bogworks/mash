@@ -398,7 +398,7 @@ func TestChoose(t *testing.T) {
 	}
 }
 
-// A Go file under cmd/ or internal/ that is no test runs the tests that read the whole tree, but for those of a package
+// A Go file under cmd/, internal/ or scripts/ that is no test runs the tests that read the whole tree, but for those of a package
 // that is chosen anyway.
 func TestChooseTreeTests(t *testing.T) {
 	setTreeTests(t, []treeTest{{"internal/low", "TestLow"}, {"internal/names", "TestNames"}, {"internal/gone", "TestGone"}})
@@ -436,10 +436,12 @@ func TestChooseTreeTests(t *testing.T) {
 			"+ " + quick,
 			"+ " + plainCmd + "-run ^(TestStrictSpec)$ ./cmd/mashctl",
 		}},
-		{"a Go file outside cmd and internal", touch("scripts/built/main.go"), []string{
-			"internal/builds: its tests name scripts/built",
-			"scripts/built: changed: scripts/built/main.go",
-			"+ " + plainCmd + "./internal/builds ./scripts/built",
+		{"a file under scripts", touch("scripts/built/main.go"), slices.Concat(
+			[]string{"internal/builds: its tests name scripts/built", "scripts/built: changed: scripts/built/main.go"}, both,
+			[]string{"+ " + plainCmd + "./internal/builds ./scripts/built", bothCmd})},
+		{"a test file under scripts", touch("scripts/built/main_test.go"), []string{
+			"scripts/built: changed: scripts/built/main_test.go",
+			"+ " + plainCmd + "./scripts/built",
 		}},
 		{"a data file", touch("internal/low/testdata/a.golden"), []string{
 			"internal/bytest: its tests import internal/mid",

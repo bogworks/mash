@@ -25,8 +25,9 @@
 //     tests name the path or a folder above it.
 //   - Anything else: the full suite.
 //
-// A Go file under cmd/ or internal/ that is no test also runs treeTests, which
-// read the whole tree and so import nothing of what they check.
+// A Go file under cmd/, internal/ or scripts/ that is no test also runs
+// treeTests, which read the whole tree and so import nothing of what they check
+// (ADR 0291).
 //
 // cmd/mashctl runs without the tests slowTests matches, except those defined in
 // a test file the change touches. The policy build is tested only when a
@@ -314,7 +315,8 @@ func choose(base string) (plan, error) {
 
 // treeSource says whether treeTests read the changed path p.
 func treeSource(p string) bool {
-	return (strings.HasPrefix(p, "cmd/") || strings.HasPrefix(p, "internal/")) && strings.HasSuffix(p, ".go") && !strings.HasSuffix(p, "_test.go")
+	return slices.ContainsFunc([]string{"cmd/", "internal/", "scripts/"}, func(t string) bool { return strings.HasPrefix(p, t) }) &&
+		strings.HasSuffix(p, ".go") && !strings.HasSuffix(p, "_test.go")
 }
 
 // classify says which packages a changed path is part of, and whether tests
