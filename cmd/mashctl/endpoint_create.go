@@ -885,7 +885,7 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 			epAfterStage()
 		}
 	}
-	// undoMade: a run that is refused, so that its new key can never be used, removes the .pending file it made.
+	// undoMade: a run that is refused and leaves nothing to finish removes the .pending file it made.
 	undoMade := func() {
 		if madePending {
 			epRemovePending(outPath, addr, t.join, pub, true)

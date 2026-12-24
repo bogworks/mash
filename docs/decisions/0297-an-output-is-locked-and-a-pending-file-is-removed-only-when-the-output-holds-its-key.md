@@ -34,8 +34,8 @@ Chosen: lock the output for the whole run, and remove a pending file in one plac
    so that no file is made beside `PATH`; with no config folder it is `PATH.lock`. Nothing is written into a lock file.
    When another run holds one, the command is refused with `another run is writing PATH; run this again later`.
 2. One function removes `PATH.pending`, under the lock and only while the file holds the run's key, in two cases: the
-   run made or resumes it and `PATH`, read back, holds its key; or a run that is refused, so that its new key can never
-   be used, removes the `.pending` file it made. By then something was already recorded, sent or revoked in four places:
+   run made or resumes it and `PATH`, read back, holds its key; or a run that is refused and leaves nothing to finish
+   removes the `.pending` file it made. By then something was already recorded, sent or revoked in four places:
    a reissue with no policy refused at the revoke step (the new key's issue record is written), a reissue refused after
    the old key was revoked or lost keys were cancelled again, a create that loses the race for the address after its
    issue record, and a policy create refused after the account write. A file of an earlier run is kept and named, and so
@@ -47,8 +47,8 @@ A dry run takes no lock. `renew` takes the creds lock as before.
 ### Consequences
 
 * Good, because a run cannot remove a seed that another run, or its own rerun, needs.
-* Good, because a refused run leaves no private key behind, and a refused `--public-key` rotation does not block the
-  next key at its path.
+* Good, because a refused run that leaves nothing to finish leaves no private key behind, and such a refused
+  `--public-key` rotation does not block the next key at its path.
 * Bad, because pending files of earlier runs and of unclear failures stay until the person moves them.
 * Bad, because lock files collect in the config folder, one for each output path.
 * Bad, because a run whose `--out` is another endpoint's own creds file does not meet that endpoint's `renew`, which

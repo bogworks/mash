@@ -155,8 +155,8 @@ func epStagedRevoked(pending string) error {
 
 // epRemovePending removes <outPath>.pending, the staged seed or rotation marker, and only while the file holds the key
 // pub for addr. It is the only removal of that file, and nothing renames over it. Call it under the output's lock, in
-// two cases: refused is true when a run that is refused, so that its new key can never be used, removes the .pending
-// file it made (ADR 0297); else the run made or resumes the file, and it goes once the output, read back, holds the key.
+// two cases: refused is true when a run that is refused and leaves nothing to finish removes the .pending file it made
+// (ADR 0297); else the run made or resumes the file, and it goes once the output, read back, holds the key.
 // Every other run keeps it.
 func epRemovePending(outPath string, addr sap.Address, join bool, pub string, refused bool) {
 	pending := outPath + ".pending"
@@ -885,7 +885,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 	}
 	// keyRecorded says this run wrote the issue record of the new key under a policy: a staged key then stays.
 	keyRecorded := false
-	// undoMade: a run that is refused, so that its new key can never be used, removes the .pending file it made.
+	// undoMade: a run that is refused and leaves nothing to finish removes the .pending file it made.
 	undoMade := func() {
 		if made && !(makeKey && keyRecorded) {
 			epRemovePending(outPath, addr, r.join, pub, true)
