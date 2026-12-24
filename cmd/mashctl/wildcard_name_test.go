@@ -76,7 +76,7 @@ func TestEntriesNamedWithAWildcardStopNothing(t *testing.T) {
 				t.Errorf("list: exit %d %q %q", r.code, r.out, r.errs)
 			}
 			r := d.run("doctor")
-			if got := strings.Join(strings.Fields(r.out), " "); !strings.Contains(got, "keys ok") {
+			if got := strings.Join(strings.Fields(r.out), " "); r.code != 0 || !strings.Contains(got, "keys ok") {
 				t.Errorf("doctor: exit %d %q %q", r.code, r.out, r.errs)
 			}
 			t.Log("\n" + r.out)
