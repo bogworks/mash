@@ -103,18 +103,33 @@ func (e *Endpoint) answersAsk(m render.Mail) bool {
 // written just after the answer arrives, so ask again when the wake is decided.
 func (e *Endpoint) wakes(m render.Mail) bool { return m.Kind.Wakes() || e.answersAsk(m) }
 
-// pruneAsked removes, once per askedPruneEvery, the notes older than the inbox keeps mail. It touches no other file.
-func (e *Endpoint) pruneAsked(now time.Time) {
-	dir := e.askedFolder()
-	if dir == "" || now.Sub(e.askedPruned) < askedPruneEvery {
+// askedReadDir lists the notes; replaceable in tests.
+var askedReadDir = os.ReadDir
+
+// startPruneAsked runs pruneAsked once per askedPruneEvery, one run at a time, and does not wait for it: the lease
+// refresh that calls it must not be held up by a slow disk.
+func (e *Endpoint) startPruneAsked(now time.Time) {
+	if now.Sub(e.askedPruned) < askedPruneEvery || !e.askedPruning.CompareAndSwap(false, true) {
 		return
 	}
 	e.askedPruned = now
+	go func() {
+		defer e.askedPruning.Store(false)
+		e.pruneAsked(now)
+	}()
+}
+
+// pruneAsked removes the notes older than the inbox keeps mail. It touches no other file.
+func (e *Endpoint) pruneAsked(now time.Time) {
+	dir := e.askedFolder()
+	if dir == "" {
+		return
+	}
 	keep := store.InboxMaxAge
 	if info := e.bindInfo.Load(); info != nil && info.Config.MaxAge > 0 {
 		keep = info.Config.MaxAge
 	}
-	des, err := os.ReadDir(dir)
+	des, err := askedReadDir(dir)
 	if err != nil {
 		return // nothing asked yet, or unreadable: tried again next time
 	}

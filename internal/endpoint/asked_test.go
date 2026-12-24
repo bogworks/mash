@@ -96,6 +96,51 @@ func TestAnAnswerThatOvertakesTheNoteWakes(t *testing.T) {
 	}
 }
 
+// A held answer keeps waking when its note is cleaned away meanwhile, as the lease keeps counting it.
+func TestAHeldAnswerWakesAgainWithoutItsNote(t *testing.T) {
+	_, serve, ev, _, asker, b, _ := askFixture(t)
+	n := sendKind(t, asker, "b", kind.Task, 0)
+	sendKind(t, b, "a", kind.Result, n)
+	ev.waitFor(t, 1, 5*time.Second)
+	name, _ := askedName(tkey("b"), n)
+	if err := os.Remove(filepath.Join(serve.askedFolder(), name)); err != nil {
+		t.Fatal(err)
+	}
+	ev.waitFor(t, 2, 5*time.Second) // the re-wake: no hook has shown the mail
+	if n, _ := serve.waking.snapshot(); n != 1 {
+		t.Fatalf("waking count %d, want 1", n)
+	}
+}
+
+// A slow disk holds up neither the lease refresh nor a second cleaning, which does not start.
+func TestCleaningNotesDoesNotHoldUpTheLease(t *testing.T) {
+	f := newFixture(t, "a")
+	f.state = t.TempDir()
+	e := f.client(t, "a")
+	runs, release, was := make(chan struct{}, 2), make(chan struct{}), askedReadDir
+	askedReadDir = func(string) ([]os.DirEntry, error) { runs <- struct{}{}; <-release; return nil, os.ErrNotExist }
+	idle := func() bool { return !e.askedPruning.Load() }
+	t.Cleanup(func() { until(t, "the cleaning to end", idle); askedReadDir = was })
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		e.startPruneAsked(time.Now())
+		e.startPruneAsked(time.Now().Add(2 * askedPruneEvery)) // due again, while the first still runs
+	}()
+	select {
+	case <-returned:
+	case <-time.After(5 * time.Second):
+		t.Error("the caller waits for the cleaning")
+	}
+	<-runs
+	select {
+	case <-runs:
+		t.Error("two cleanings ran at once")
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(release)
+}
+
 // What was asked is known after a restart: the session that asked is gone, the next one is woken.
 func TestAnAnswerAfterARestartWakes(t *testing.T) {
 	f := newFixture(t, "a", "b")
@@ -146,7 +191,7 @@ func TestAskedNotesArePrivateAndCleanedByAge(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	e := &Endpoint{cfg: f.cfg("a")} // not serve itself: its lease refresh owns askedPruned
+	e := &Endpoint{cfg: f.cfg("a")}
 	e.pruneAsked(time.Now())
 	if _, err := os.Stat(path(old)); !os.IsNotExist(err) {
 		t.Fatalf("the old note is still there: %v", err)

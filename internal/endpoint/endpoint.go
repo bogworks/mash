@@ -205,6 +205,8 @@ type Endpoint struct {
 	bindInfo atomic.Pointer[jetstream.StreamInfo]
 	// askedPruned is when the notes of what was asked were last cleaned (asked.go); the lease refresh alone uses it.
 	askedPruned time.Time
+	// askedPruning is true while such a cleaning runs.
+	askedPruning atomic.Bool
 	// scanStep, when set, is called before each message of the scan is read (tests): an error stands for a kill.
 	scanStep func(seq uint64) error
 
@@ -888,7 +890,7 @@ func (e *Endpoint) watchLease(ctx context.Context, key string, lost func(error))
 // name (ours expired); that is fatal. Transport errors are retried next tick.
 func (e *Endpoint) refreshLease(ctx context.Context) error {
 	e.waking.reconcile(ctx)
-	e.pruneAsked(time.Now())
+	e.startPruneAsked(time.Now())
 	return e.refreshKey(ctx, e.key, &e.leaseRev)
 }
 

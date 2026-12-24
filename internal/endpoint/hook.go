@@ -348,7 +348,8 @@ func (e *Endpoint) wakeIfIdle(deliver Deliverer, h *held, hl Hookless) bool {
 		if h.listed[seq] {
 			continue
 		}
-		wakes := e.wakes(p.mail)
+		// Counted as waking stays so while held: the note that made it so may be cleaned away meanwhile.
+		wakes := e.waking.counted(seq) || e.wakes(p.mail)
 		if wakes {
 			e.waking.promote(seq) // a result whose note was not there yet when it arrived
 		}

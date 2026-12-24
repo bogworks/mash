@@ -178,6 +178,16 @@ func (w *wakingTracker) promote(seq spool.Ref) {
 	}
 }
 
+// counted reports whether an unread message counts as one that wakes.
+func (w *wakingTracker) counted(seq spool.Ref) bool {
+	if w == nil {
+		return false
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.unread[seq]
+}
+
 // listed stops counting a message a hook has listed in a digest: the model was told of it and to read it, so it is not
 // mail that should wake it. It stays unread (unacked) and is forgotten by done when acked; a redelivery's add changes
 // nothing.
