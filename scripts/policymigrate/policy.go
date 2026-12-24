@@ -16,6 +16,9 @@ import (
 	"github.com/bogworks/mash/internal/policyapply"
 )
 
+// nothingChanged ends the refusal of a step that has not made or written anything.
+const nothingChanged = "nothing was changed"
+
 // PolicyState is the generation of the owner's policy that is in force and the one that is pending, each 0 when there
 // is none.
 type PolicyState func(ctx context.Context) (inForce, pending uint64, err error)
@@ -77,19 +80,20 @@ func generations(l interface {
 
 // policy reads the policy state for a step that would need, or put back, the 0.5.x templates of step 1. no is the
 // refusal when the owner has a policy in force or pending, or when that cannot be read; it is nil when there is none.
-// gen is the generation in force when it is the only reason to refuse, else 0.
-func (m *Migration) policy(ctx context.Context) (gen uint64, no *refusal) {
+// gen is the generation in force when it is the only reason to refuse, else 0. left ends the refusal: what the step
+// has and has not changed by then.
+func (m *Migration) policy(ctx context.Context, left string) (gen uint64, no *refusal) {
 	if m.Policy == nil {
 		return 0, nil
 	}
 	gen, pending, err := m.Policy(ctx)
 	switch {
 	case err != nil:
-		return 0, refuse(showPolicy, "cannot read the policy state of owner %s: %s; nothing was changed", m.Owner, config.Clean(err.Error()))
+		return 0, refuse(showPolicy, "cannot read the policy state of owner %s: %s; %s", m.Owner, config.Clean(err.Error()), left)
 	case pending > 0:
-		return 0, refuse(showPolicy, "generation %d of the policy of owner %s is pending; step 1 would put the 0.5.x permissions back; nothing was changed", pending, m.Owner)
+		return 0, refuse(showPolicy, "generation %d of the policy of owner %s is pending; step 1 would put the 0.5.x permissions back; %s", pending, m.Owner, left)
 	case gen > 0:
-		return gen, refuse(showPolicy, "a policy is in force for owner %s (generation %d); step 1 would put the 0.5.x permissions back; nothing was changed", m.Owner, gen)
+		return gen, refuse(showPolicy, "a policy is in force for owner %s (generation %d); step 1 would put the 0.5.x permissions back; %s", m.Owner, gen, left)
 	}
 	return 0, nil
 }
@@ -111,7 +115,8 @@ func (m *Migration) credentialsUnderPolicy(gen uint64, missing []endpoint, pubs 
 	if len(keyed) > 0 {
 		msg += fmt.Sprintf("\nA reissue gives a credential under the policy to: %s. Run it with the policy switch on, as for "+
 			"mashctl policy apply, once for each that was not reissued since the policy was applied. For one on another "+
-			"machine add --out PATH, which writes a join file.", strings.Join(keyed, ", "))
+			"machine add --out PATH, which writes a join file. A reissue can refuse if another endpoint's scoped key is "+
+			"missing from the account.", strings.Join(keyed, ", "))
 		next = "mashctl endpoint reissue <address>"
 	}
 	if len(bare) > 0 {

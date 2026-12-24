@@ -174,6 +174,7 @@ func TestCredentialsUnderPolicyNamesReissue(t *testing.T) {
 	msg := flat(r.msg)
 	for _, w := range []string{
 		"under the policy to: " + addrs[0] + ". Run it",
+		"A reissue can refuse if another endpoint's scoped key is missing from the account.",
 		"which have no scoped key under the policy: " + addrs[1] + ".",
 	} {
 		if !strings.Contains(msg, w) {
@@ -217,6 +218,16 @@ func TestKeysReadsThePolicyAgainBeforeThePush(t *testing.T) {
 	var r *refusal
 	if !errors.As(err, &r) || !strings.Contains(flat(r.msg), "generation 1 of the policy of owner alice is pending") {
 		t.Fatalf("want a refusal, got %v", err)
+	}
+	// the endpoint keys were made before the second read, so the refusal does not say that nothing was changed
+	want := "; the account is unchanged, but endpoint keys may have been made in the key store"
+	if msg := flat(r.msg); !strings.HasSuffix(msg, want) || strings.Contains(msg, "nothing was changed") || f.keys.created == 0 {
+		t.Errorf("keys made %d, refusal: %s", f.keys.created, msg)
+	}
+	for _, l := range strings.Split(r.msg, "\n") {
+		if len(l) > 79 {
+			t.Errorf("line over 79 columns: %q", l)
+		}
 	}
 	if reads != 2 || f.acct.writes != 0 || f.acct.token != before {
 		t.Errorf("reads %d, account writes %d, changed %v", reads, f.acct.writes, f.acct.token != before)

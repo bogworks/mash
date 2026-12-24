@@ -324,7 +324,7 @@ func (m *Migration) StepKeys(ctx context.Context) error {
 // lock before this run is then in the list that is signed.
 func (m *Migration) stepKeys(ctx context.Context) error {
 	// Step 1 rebuilds every key of the owner with its 0.5.x permissions, which would widen a policy.
-	if _, no := m.policy(ctx); no != nil {
+	if _, no := m.policy(ctx, nothingChanged); no != nil {
 		return no
 	}
 	eps, err := m.endpoints(ctx)
@@ -419,7 +419,7 @@ func (m *Migration) stepKeys(ctx context.Context) error {
 	// Read the policy again: there is no ledger lock, and the record this write is built on was read after the first
 	// check. Apply records its generation as pending before its first push, so a record that it narrowed cannot have
 	// been read without this check seeing the generation.
-	if _, no := m.policy(ctx); no != nil {
+	if _, no := m.policy(ctx, "the account is unchanged, but endpoint keys may have been made in the key store"); no != nil {
 		return no
 	}
 	// The signed record is kept before it is pushed, so a retry after a partial write pushes this same record.
@@ -503,7 +503,7 @@ func (m *Migration) requireKeys(ctx context.Context, eps []endpoint) (map[string
 		}
 	}
 	if len(missing) > 0 {
-		if gen, no := m.policy(ctx); gen > 0 {
+		if gen, no := m.policy(ctx, nothingChanged); gen > 0 {
 			return nil, nil, m.credentialsUnderPolicy(gen, without, pubs, claims)
 		} else if no != nil {
 			return nil, nil, no // pending, or unreadable
@@ -907,7 +907,7 @@ func (m *Migration) StepStatus(ctx context.Context) error {
 	}
 	// step 1 refuses under a policy, so it is not named as the next step there
 	if nextStep == "policymigrate keys" {
-		if _, no := m.policy(ctx); no != nil {
+		if _, no := m.policy(ctx, nothingChanged); no != nil {
 			nextStep = no.next
 		}
 	}
