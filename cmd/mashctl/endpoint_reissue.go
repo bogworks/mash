@@ -479,6 +479,7 @@ type epLooked struct {
 	gen      int       // the generation of the policy in force, 0 with none
 	rotating bool      // the directory key will be revoked: false for a resume, which only writes the output
 	written  bool      // the join file already holds the staged key: an earlier run wrote it and was stopped
+	existed  bool      // a file was at the join file's path: it is backed up and replaced, else none is written over
 	replace  bool      // it holds the staged key with a credential that a renewal cancelled since: it is written again
 	cutoff   time.Time // of the key to sign (epRevokedFor)
 	revokeAt time.Time // the time of the revocation
@@ -505,6 +506,8 @@ func (r *epRun) look(addr sap.Address, makeKey bool, pub, outPath string, resume
 	// A run that held the lock before this one, or another program, may have put a file at the join file's path: check
 	// again under the lock, before anything changes. (The creds file in the config folder has epCheckCreds.)
 	if r.join {
+		_, serr := os.Lstat(outPath)
+		k.existed = serr == nil
 		if ref := epOutFree(outPath); ref != nil {
 			return k, &epFail{refused: true, code: ref.Code, detail: ref.Detail}
 		}
@@ -533,7 +536,7 @@ func (r *epRun) look(addr sap.Address, makeKey bool, pub, outPath string, resume
 		if r.join {
 			// Nothing is installed here: the join file is the output, and only the staged key of a killed run may
 			// have written it already.
-			if _, serr := os.Lstat(outPath); serr == nil {
+			if k.existed {
 				have, iat, herr := epOutUser(outPath, addr, true)
 				// Only the staged key of a killed run is already the output; any other file is backed up and
 				// replaced when the join file is written.
@@ -947,7 +950,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 	if epAfterEnroll != nil && !(makeKey && written) {
 		epAfterEnroll()
 	}
-	if !written && (r.join || !makeKey) {
+	if !written && k.existed {
 		// A file at the output path that is not this endpoint's own creds in the config folder (those are replaced in
 		// place, after epCheckCreds) is backed up first, right before it is replaced.
 		werr = epBackupExisting(outPath, r.stderr)
@@ -957,11 +960,15 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 	case makeKey && written:
 		// The join file already holds this key: nothing to write.
 	case makeKey && r.join:
-		werr = epPublishStagedJoin(r.base, addr, res.JWT, seed, outPath, pending, replace, false)
+		werr = epPublishStagedJoin(r.base, addr, res.JWT, seed, outPath, pending, replace, k.existed, false)
 	case makeKey:
-		werr = epPublishStaged(res.JWT, seed, outPath, pending, false)
+		werr = epPublishStaged(res.JWT, seed, outPath, pending, true, false)
 	default:
-		werr = writeJoinFile(outPath, r.base.withJWT(addr.String(), res.JWT))
+		if k.existed {
+			werr = replaceJoinFile(outPath, r.base.withJWT(addr.String(), res.JWT))
+		} else {
+			werr = writeJoinFile(outPath, r.base.withJWT(addr.String(), res.JWT))
+		}
 		if werr == nil {
 			os.Remove(marker)
 		}
@@ -1129,15 +1136,20 @@ func epStageKey(path string) (pub string, seed []byte, made bool, err error) {
 	return "", nil, false, fmt.Errorf("%s keeps appearing; remove it and run again", path)
 }
 
-// epPublishStaged writes the creds file for jwtText and seed, replacing the file at path, and then, with removePending,
-// removes the pending file.
-func epPublishStaged(jwtText string, seed []byte, path, pending string, removePending bool) error {
+// epPublishStaged writes the creds file for jwtText and seed and then, with removePending, removes the pending file.
+// With replace the file at path is replaced, else it is never overwritten.
+func epPublishStaged(jwtText string, seed []byte, path, pending string, replace, removePending bool) error {
 	creds, err := jwt.FormatUserConfig(jwtText, seed)
 	if err != nil {
 		return errors.New("the creds could not be formatted")
 	}
 	defer clear(creds)
-	if err = epReplaceCreds(path, creds); err != nil {
+	if replace {
+		err = epReplaceCreds(path, creds)
+	} else {
+		err = epWriteCredsNew(path, creds)
+	}
+	if err != nil {
 		return err
 	}
 	// The new creds must be durable before the staged seed goes: a crash after the removal must not leave the old file

@@ -10,6 +10,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -642,9 +643,12 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 	// what epOutFree refuses is never replaced. otherOut is true when a staged key lies beside a file that does not hold
 	// it.
 	credsArePending, otherOut := false, false
+	// A file that was not at the output path when the command looked is never written over one that appears since.
+	_, atOut := os.Lstat(outPath)
+	outExisted := atOut == nil
 	var outIat int64 // the issue time of the credential in that file
 	if pendingKey != "" {
-		if _, lerr := os.Lstat(outPath); lerr == nil {
+		if outExisted {
 			if ref := epOutFree(outPath); ref != nil {
 				return refuse(ref)
 			}
@@ -683,7 +687,7 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 	// there for an address with no record is nobody's and is backed up when the new creds are written. This needs the
 	// server, so it is checked here and not before.
 	if !t.join && pendingKey == "" {
-		if _, lerr := os.Lstat(outPath); lerr == nil {
+		if outExisted {
 			burned, err := adm.IsBurned(ctx, addr)
 			if err != nil {
 				return fail("server", admin.RewordUnavailable(err.Error()))
@@ -955,7 +959,9 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 			if epAfterEnroll != nil {
 				epAfterEnroll()
 			}
-			werr = epBackupExisting(outPath, stderr)
+			if outExisted {
+				werr = epBackupExisting(outPath, stderr)
+			}
 		}
 		switch {
 		case werr != nil:
@@ -963,11 +969,15 @@ func epCreate(in *epInput, g cliframe.Global, env func(string) string, lookup co
 			// The output already holds this key (a run killed before the directory was written): nothing to write.
 			os.Remove(pending)
 		case t.makeKey && t.join:
-			werr = epPublishStagedJoin(t.base, addr, res.JWT, seed, outPath, pending, replaceOut, true)
+			werr = epPublishStagedJoin(t.base, addr, res.JWT, seed, outPath, pending, replaceOut, outExisted, true)
 		case t.makeKey:
-			werr = epPublishStaged(res.JWT, seed, outPath, pending, true)
+			werr = epPublishStaged(res.JWT, seed, outPath, pending, replaceOut || outExisted, true)
 		default:
-			werr = writeJoinFile(outPath, t.base.withJWT(addr.String(), res.JWT))
+			if outExisted {
+				werr = replaceJoinFile(outPath, t.base.withJWT(addr.String(), res.JWT))
+			} else {
+				werr = writeJoinFile(outPath, t.base.withJWT(addr.String(), res.JWT))
+			}
 		}
 		if errors.Is(werr, fs.ErrExist) {
 			return partial(fmt.Sprintf("%s appeared while the command ran; endpoint %s is recorded but %s was not written", outPath, addr, outPath))
@@ -1036,17 +1046,21 @@ func epOutUser(path string, addr sap.Address, join bool) (user string, iat int64
 }
 
 // epPublishStagedJoin writes the join file for jwtText and seed and then, with removePending, removes the pending file.
-// A file at path is replaced (the caller backs it up first); with replace, the folder is checked first as for a creds file.
-func epPublishStagedJoin(base joinBase, addr sap.Address, jwtText string, seed []byte, path, pending string, replace, removePending bool) error {
+// With replace (the staged key of a killed run is in the file) the file is replaced and synced as a creds file is; else
+// with existed (the caller backed the file up) it is replaced; else it is never written over an existing file.
+func epPublishStagedJoin(base joinBase, addr sap.Address, jwtText string, seed []byte, path, pending string, replace, existed, removePending bool) error {
 	creds, err := jwt.FormatUserConfig(jwtText, seed)
 	if err != nil {
 		return errors.New("the creds could not be formatted")
 	}
 	defer clear(creds)
 	j := base.withCreds(addr.String(), creds)
-	if replace {
+	switch {
+	case replace:
 		err = epReplaceJoin(j, path, pending)
-	} else {
+	case existed:
+		err = replaceJoinFile(path, j)
+	default:
 		err = writeJoinFile(path, j)
 	}
 	if err != nil {
@@ -1076,8 +1090,8 @@ func epReplaceJoin(j joinFile, path, pending string) error {
 }
 
 // epOutFree refuses an output path that holds what is never replaced: anything but a regular file or a link to one (a
-// directory, say), a file that cannot be read, and a file that holds an nkey seed and is neither a creds file nor a
-// join file, because a private key is never overwritten (ADR 0213). A path with nothing at it is free.
+// directory, say), a file that cannot be read, and a file that holds a private key (an nkey seed or a PEM private key)
+// and is neither a creds file nor a join file, because a private key is never overwritten (ADR 0213). A path with nothing at it is free.
 func epOutFree(path string) *epRefusal {
 	if _, err := os.Lstat(path); err != nil {
 		return nil
@@ -1091,11 +1105,14 @@ func epOutFree(path string) *epRefusal {
 		return taken
 	}
 	defer clear(raw)
-	if holdsSeed(raw) && !isCredsOrJoin(raw) {
+	if (holdsSeed(raw) || pemPrivateKey.Match(raw)) && !isCredsOrJoin(raw) {
 		return taken
 	}
 	return nil
 }
+
+// pemPrivateKey is the first line of a PEM private key: a CA's or a server's, say.
+var pemPrivateKey = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY( BLOCK)?-----`)
 
 // holdsSeed reports whether a word of raw is an nkey seed, of any kind.
 func holdsSeed(raw []byte) bool {
@@ -1199,7 +1216,25 @@ func epPrepDir(dir string) error {
 	return ctlkeys.CheckParentDir(dir)
 }
 
-// epReplaceCreds replaces the creds file at path: a 0600 temp file in the same directory, then a rename.
+// epWriteCredsNew writes the creds file of a same-host endpoint, never over an existing file.
+func epWriteCredsNew(path string, creds []byte) error {
+	if err := epPrepDir(filepath.Dir(path)); err != nil {
+		return err
+	}
+	created, err := ctlkeys.InstallFile(path, creds)
+	if err != nil {
+		if created {
+			os.Remove(path)
+		}
+		return err
+	}
+	if !created {
+		return fmt.Errorf("creds file %s exists: %w", path, fs.ErrExist)
+	}
+	return nil
+}
+
+// epReplaceCreds replaces the creds or join file at path: a 0600 temp file in the same directory, then a rename.
 func epReplaceCreds(path string, creds []byte) error {
 	dir := filepath.Dir(path)
 	if err := epPrepDir(dir); err != nil {

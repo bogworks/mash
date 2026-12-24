@@ -319,7 +319,7 @@ func init() {
 		d := longDir(t, 100)
 		w := wideWorld(t, d)
 		p := filepath.Join(d, "acme.demo.bob.creds")
-		epAfterEnroll = func() { os.WriteFile(p, []byte(aSeed), 0o600) }
+		epAfterEnroll = func() { os.WriteFile(p, []byte("x\n"), 0o600) }
 		t.Cleanup(func() { epAfterEnroll = nil })
 		return wideRan{ran: w.run("endpoint", "create", "acme.demo.bob"), subs: []string{"<path>", p}}
 	})
@@ -329,7 +329,7 @@ func init() {
 		aux := longDir(t, 100)
 		_, pub, _ := epKey(t, aux, "bob")
 		p := filepath.Join(aux, "join.json")
-		epAfterEnroll = func() { os.WriteFile(p, []byte(aSeed), 0o600) }
+		epAfterEnroll = func() { os.WriteFile(p, []byte("x\n"), 0o600) }
 		t.Cleanup(func() { epAfterEnroll = nil })
 		return wideRan{ran: w.run("endpoint", "reissue", "acme.demo.bob", "--public-key", pub, "--out", p), subs: []string{"<path>", p, "<pub>", pub}}
 	})

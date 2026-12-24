@@ -187,6 +187,24 @@ func TestEndpointReissueOut(t *testing.T) {
 	if b, _ := os.ReadFile(baks[0]); !bytes.Equal(b, oldJoin) {
 		t.Error("the backup does not hold the old join file")
 	}
+	// the join file is the new one: its seed and JWT are for the key the directory records now
+	j2, _ := readJoin(t, jf)
+	kp2, err := jwt.ParseDecoratedUserNKey([]byte(j2.Creds))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub2, _ := kp2.PublicKey()
+	tok2, err := jwt.ParseDecoratedJWT([]byte(j2.Creds))
+	if err != nil {
+		t.Fatal(err)
+	}
+	uc2, err := jwt.DecodeUserClaims(tok2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec, _ := h.record(a); pub2 == pub || rec.User != pub2 || uc2.Subject != pub2 {
+		t.Errorf("new join file: seed %s, JWT %s, directory %s, old key %s", pub2, uc2.Subject, rec.User, pub)
+	}
 }
 
 // A run killed after it staged its key and wrote the join file is finished by the same command.

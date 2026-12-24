@@ -29,6 +29,9 @@ func seedOf(create func() (nkeys.KeyPair, error)) string {
 // aSeed is what a seed file holds.
 var aSeed = seedOf(nkeys.CreateUser)
 
+// aPEMKey is the shape of a PEM private key file (the body is no key).
+const aPEMKey = "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n"
+
 // keptPaths puts, at path, each thing an endpoint command never replaces.
 var keptPaths = map[string]func(t *testing.T, path string){
 	"directory": func(t *testing.T, p string) { mustMkdir(t, p) },
@@ -36,11 +39,15 @@ var keptPaths = map[string]func(t *testing.T, path string){
 		mustMkdir(t, p+".d")
 		mustLink(t, p+".d", p)
 	},
-	"dangling link": func(t *testing.T, p string) { mustLink(t, p+".nothing", p) },
-	"user seed":     func(t *testing.T, p string) { mustWrite(t, p, []byte(aSeed)) },
-	"account seed":  func(t *testing.T, p string) { mustWrite(t, p, []byte(seedOf(nkeys.CreateAccount))) },
-	"operator seed": func(t *testing.T, p string) { mustWrite(t, p, []byte(seedOf(nkeys.CreateOperator))) },
-	"curve seed":    func(t *testing.T, p string) { mustWrite(t, p, []byte(seedOf(nkeys.CreateCurveKeys))) },
+	"dangling link":   func(t *testing.T, p string) { mustLink(t, p+".nothing", p) },
+	"user seed":       func(t *testing.T, p string) { mustWrite(t, p, []byte(aSeed)) },
+	"account seed":    func(t *testing.T, p string) { mustWrite(t, p, []byte(seedOf(nkeys.CreateAccount))) },
+	"operator seed":   func(t *testing.T, p string) { mustWrite(t, p, []byte(seedOf(nkeys.CreateOperator))) },
+	"curve seed":      func(t *testing.T, p string) { mustWrite(t, p, []byte(seedOf(nkeys.CreateCurveKeys))) },
+	"PEM private key": func(t *testing.T, p string) { mustWrite(t, p, []byte(aPEMKey)) },
+	"server key with its certificate": func(t *testing.T, p string) {
+		mustWrite(t, p, []byte("-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n"+strings.ReplaceAll(aPEMKey, "PRIVATE", "EC PRIVATE")))
+	},
 	"seed in text": func(t *testing.T, p string) {
 		mustWrite(t, p, []byte("# my key\nexport SEED=\""+seedOf(nkeys.CreateUser)[:58]+"\"\n"))
 	},

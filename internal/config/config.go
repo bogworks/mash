@@ -200,6 +200,14 @@ var (
 	ErrGroupMissing = errors.New("mash: no endpoint: set MASH_ENDPOINT, --endpoint, or install credentials for one endpoint (an endpoint address is owner.group.name, for example alice.dev.design)")
 )
 
+// SettingTypeError is Load's error for a config.json setting whose value is not of its type, where the decoder's own
+// error (a json.UnmarshalTypeError) does not say so. Match it with errors.As.
+type SettingTypeError struct{ msg string }
+
+func (e *SettingTypeError) Error() string { return e.msg }
+
+func wrongType(format string, a ...any) error { return &SettingTypeError{fmt.Sprintf(format, a...)} }
+
 // SeveralEndpointsError is Load's error when no endpoint is set and more than one endpoint's creds file is installed
 // in the config directory, so none can be chosen. Addresses are the installed endpoints, sorted. Match it with
 // errors.As.
@@ -271,7 +279,7 @@ func serverList(raw json.RawMessage) ([]string, error) {
 		}
 		return out, nil
 	}
-	return nil, errors.New("mash: config.json \"servers\" must be a JSON array of strings or one string (a comma list)")
+	return nil, wrongType("mash: config.json \"servers\" must be a JSON array of strings or one string (a comma list)")
 }
 
 // ServerCount is the number of servers a comma list of server addresses (Config.URL) declares.
@@ -518,17 +526,23 @@ func LookupFromFunc(env func(string) string) Lookup {
 
 // Load resolves the configuration. lookup is os.LookupEnv in production; home is $HOME, or the OS's idea of the user's
 // home when that is unset ("" when unknown). An empty value of any variable reads as unset.
-func Load(lookup Lookup, home string) (Config, error) { return loadPicking(lookup, home, true) }
+func Load(lookup Lookup, home string) (Config, error) { return loadPicking(lookup, home, true, true) }
+
+// LoadWithoutFile is Load as if the config directory held no config.json: the directory and the environment are as for
+// Load. mashctl init uses it in place of a config.json it is about to replace.
+func LoadWithoutFile(lookup Lookup, home string) (Config, error) {
+	return loadPicking(lookup, home, true, false)
+}
 
 // LoadNamedOnly is Load without the one-installed-endpoint pick: the endpoint is the one MASH_ENDPOINT (or --endpoint)
 // or config.json "endpoint" names, and with none named the Config is inert (Name empty, Source["endpoint"] "unset"),
 // whatever creds are installed. A session (mash serve, mash hook) uses it: it acts only for an endpoint it was told.
 // The commands you type use Load.
 func LoadNamedOnly(lookup Lookup, home string) (Config, error) {
-	return loadPicking(lookup, home, false)
+	return loadPicking(lookup, home, false, true)
 }
 
-func loadPicking(lookup Lookup, home string, autoPick bool) (Config, error) {
+func loadPicking(lookup Lookup, home string, autoPick, readFile bool) (Config, error) {
 	env := func(k string) string { v, _ := lookup(k); return v }
 	skip, err := SkipEncryptionFrom(lookup)
 	if err != nil {
@@ -553,7 +567,7 @@ func loadPicking(lookup Lookup, home string, autoPick bool) (Config, error) {
 
 	var f file
 	var raw []byte
-	if dir != "" { // no directory means no file: the pure-environment case still loads
+	if dir != "" && readFile { // no directory means no file: the pure-environment case still loads
 		raw, err = os.ReadFile(filepath.Join(dir, "config.json"))
 	} else {
 		err = os.ErrNotExist
@@ -933,7 +947,7 @@ func nameRuleFileKey(raw json.RawMessage) (path string, set bool, err error) {
 	}
 	var v string
 	if json.Unmarshal(raw, &v) != nil || v == "" {
-		return "", true, errors.New("mash: config.json \"name_rule_file\" must be a non-empty string: give the path of a name-rule file, or remove the key for no rule")
+		return "", true, wrongType("mash: config.json \"name_rule_file\" must be a non-empty string: give the path of a name-rule file, or remove the key for no rule")
 	}
 	return v, true, nil
 }
@@ -948,7 +962,7 @@ func nameRuleRequiredKey(raw json.RawMessage) (bool, error) {
 	case "false":
 		return false, nil
 	}
-	return false, errors.New("mash: config.json \"name_rule_required\" must be true or false")
+	return false, wrongType("mash: config.json \"name_rule_required\" must be true or false")
 }
 
 // loadNameRule resolves name_rule_file and name_rule_required (the environment wins over the file key for each, and a
@@ -1130,7 +1144,7 @@ func (c *Config) loadFeatures(f file, lookup Lookup) error {
 	var fromFile []string
 	if len(f.Features) > 0 && string(f.Features) != "null" {
 		if err := json.Unmarshal(f.Features, &fromFile); err != nil {
-			return fmt.Errorf("mash: config.json \"features\" %s is not a list of feature names, such as [\"events\"]", quoteSetting(strings.TrimSpace(string(f.Features))))
+			return wrongType("mash: config.json \"features\" %s is not a list of feature names, such as [\"events\"]", quoteSetting(strings.TrimSpace(string(f.Features))))
 		}
 	}
 	var fromFlag []string

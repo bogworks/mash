@@ -15,7 +15,12 @@ import (
 // a group-less address, several installed endpoints (mashctl never picks one) and a missing config directory for the
 // endpoint's default creds path are not errors here, and the config is returned as loaded.
 func loadConfig(env func(string) string, lookup config.Lookup) (config.Config, error) {
-	cfg, err := config.Load(lookup, env("HOME"))
+	return loadConfigWith(config.Load, env, lookup)
+}
+
+// loadConfigWith is loadConfig with the loader named: config.Load, or config.LoadWithoutFile for mashctl init.
+func loadConfigWith(load func(config.Lookup, string) (config.Config, error), env func(string) string, lookup config.Lookup) (config.Config, error) {
+	cfg, err := load(lookup, env("HOME"))
 	var skipErr *config.SkipEncryptionError
 	if errors.As(err, &skipErr) {
 		return cfg, cliframe.Usagef("%s", skipErr.Msg()) // the removed name or a bad value: a configuration error (exit 2)

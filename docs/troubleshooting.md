@@ -61,9 +61,11 @@ Fix: do what the warning says (for example `chmod go-w ~/.config/mash/config.jso
 
 ## `backed up PATH to PATH.bak.TIME` from `mashctl`
 
-A note, not a warning. `mashctl init`, `mashctl endpoint create` or `reissue` found a file where it was about to write: a `config.json` it could not read, or a creds or join file (or another file with no seed in it) at the output path. It saved the old file beside it as `PATH.bak.<UTC time>` (mode 0600; a number is added if the name is taken) and wrote the new one. When the line would pass 80 columns, each path is on a line of its own. Nothing was lost: to undo it, move the `.bak` file back. A backup is never overwritten, and mash never deletes one.
+A note, not a warning. `mashctl init`, `mashctl endpoint create` or `reissue` found a file where it was about to write: a `config.json` it could not read, or a creds or join file (or another file with no private key in it) at the output path. It saved the old file beside it as `PATH.bak.<UTC time>` (mode 0600; a number is added if the name is taken) and wrote the new one. When the line would pass 80 columns, each path is on a line of its own. Nothing was lost: to undo it, move the `.bak` file back. A backup is never overwritten, and mash never deletes one.
 
-Seeds are different: a seed file (one that holds an nkey seed and is not a creds or join file, so the output of `mash key create` too) and a key a store already holds are still never overwritten. `create` and `reissue` say `PATH already exists` for a seed file, and also for a directory or a file they cannot read at the output path: choose another `--out`, or move what is there.
+Private keys are different: a private-key file (one that holds an nkey seed or a PEM private key and is not a creds or join file, so the output of `mash key create` and a CA or server key too) and a key a store already holds are still never overwritten. `create` and `reissue` say `PATH already exists` for a private-key file, and also for a directory or a file they cannot read at the output path: choose another `--out`, or move what is there.
+
+`mashctl init` refuses a `config.json` that is not JSON when neither the setup file nor the key folder has a signing key, because the file may be the only record that one was configured: fix or restore it, or move it aside.
 
 ## `the release failed verification`
 

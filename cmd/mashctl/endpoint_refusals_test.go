@@ -186,7 +186,7 @@ var refusalCases = []refCase{
 		}
 	}, "the file already exists", 1},
 	{"create_file_exists_late", []string{"endpoint", "create", "o.g.a"}, func(t *testing.T, r *refEnv) {
-		epAfterEnroll = func() { os.WriteFile(r.h.creds(ad("a")), []byte(aSeed), 0o600) }
+		epAfterEnroll = func() { os.WriteFile(r.h.creds(ad("a")), []byte("x\n"), 0o600) }
 		t.Cleanup(func() { epAfterEnroll = nil })
 	}, "appeared while the command ran", 1},
 	{"create_creds_exists", []string{"endpoint", "create", "o.g.a"}, func(t *testing.T, r *refEnv) {

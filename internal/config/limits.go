@@ -59,7 +59,7 @@ func ParseLimits(raw json.RawMessage) (store.Limits, error) {
 	if len(f.InboxMaxAge) > 0 {
 		var s string
 		if err := json.Unmarshal(f.InboxMaxAge, &s); err != nil {
-			return l, fmt.Errorf("mash: config.json limits \"inbox_max_age\": want a string such as \"30d\" or \"720h\"")
+			return l, wrongType("mash: config.json limits \"inbox_max_age\": want a string such as \"30d\" or \"720h\"")
 		}
 		d, err := ParseAge(s)
 		if err != nil {
@@ -83,7 +83,7 @@ func parseSizeJSON(raw json.RawMessage) (int64, error) {
 	}
 	var n int64
 	if err := json.Unmarshal(raw, &n); err != nil {
-		return 0, fmt.Errorf("want an integer or a string such as \"16MiB\"")
+		return 0, wrongType("want an integer or a string such as \"16MiB\"")
 	}
 	if n <= 0 {
 		return 0, fmt.Errorf("%d is not above zero", n)

@@ -6,6 +6,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -92,9 +93,26 @@ func (b joinBase) withJWT(addr, userJWT string) joinFile {
 	return joinFile{MashJoin: joinFormat, Address: addr, Servers: b.servers, CA: b.ca, UserJWT: userJWT}
 }
 
-// writeJoinFile writes j to path, mode 0600, replacing what is there (the caller backs it up first): a temp file in the
-// same folder, synced, then a rename over path. A run killed part-way leaves no truncated file at path.
+// errJoinExists is returned by writeJoinFile for a path that is taken.
+var errJoinExists = errors.New("the join file path is taken")
+
+// writeJoinFile writes j to path, mode 0600, never over anything that exists there: a temp file made exclusively in the
+// same folder, then a link to path that fails when path exists. A run killed part-way leaves no truncated file at path.
 func writeJoinFile(path string, j joinFile) error {
+	data, err := j.Encode()
+	if err != nil {
+		return err
+	}
+	defer clear(data)
+	if _, err := os.Lstat(path); err == nil {
+		return fmt.Errorf("%w: %w", errJoinExists, fs.ErrExist)
+	}
+	return epWriteNew(path, data)
+}
+
+// replaceJoinFile writes j to path, mode 0600, replacing the file that was there (the caller backs it up first): a temp
+// file in the same folder, synced, then a rename over path.
+func replaceJoinFile(path string, j joinFile) error {
 	data, err := j.Encode()
 	if err != nil {
 		return err

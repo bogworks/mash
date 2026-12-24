@@ -293,7 +293,7 @@ func TestEndpointCreateOut(t *testing.T) {
 	}
 	so, se, code = h.run("endpoint", "create", ad("far2").String(), "--out", jf)
 	baks := bakFiles(t, jf)
-	if code != 0 || so != "Created endpoint "+ad("far2").String()+"\nJoin file: "+jf+"\n" || len(baks) != 1 || se != "backed up "+jf+" to "+baks[0]+"\n" {
+	if code != 0 || so != "Created endpoint "+ad("far2").String()+"\n"+joinLine(jf) || len(baks) != 1 || se != "backed up "+jf+" to "+baks[0]+"\n" {
 		t.Fatalf("existing path: %d %q %q %v", code, so, se, baks)
 	}
 	if b, _ := os.ReadFile(baks[0]); !bytes.Equal(b, oldJoin) {
