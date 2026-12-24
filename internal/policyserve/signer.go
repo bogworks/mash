@@ -360,9 +360,9 @@ func (s *Issuer) AddEndpoint(ctx context.Context, ep listset.EndpointTemplate) (
 // unchanged. It sets the applied record SignedFrom reports.
 //
 // done is true, and tok is the account JWT the servers agree on, when the key store's key is not in it and user is
-// already revoked at any time: the removed signer already kills the credential, so a rerun after a write that was
-// proved, or one every server now agrees on, signs nothing. When the key is gone and no revocation exists, only the
-// revocation is added. Another tool's key, whatever its role, is carried unchanged (ADR 0204). The key store's key
+// already revoked at a time at or after at. When the key is gone and the revocation is missing or older, only the
+// revocation is added or raised: the endpoint may have another user key, whose credential the removed signer did not
+// sign, and an older revocation does not cover what was issued since. So a rerun with a later at pushes once more. Another tool's key, whatever its role, is carried unchanged (ADR 0204). The key store's key
 // under another role or with no scope is an error: it would stay trusted.
 func (s *Issuer) RemoveEndpoint(ctx context.Context, sender, user string, at time.Time) (tok string, done bool, err error) {
 	if s.Owner == "" || !strings.HasPrefix(sender, s.Owner+".") {
@@ -397,7 +397,7 @@ func (s *Issuer) RemoveEndpoint(ctx context.Context, sender, user string, at tim
 		found = true
 	}
 	old, revoked := base.Revocations[user]
-	if !found && revoked {
+	if !found && revoked && old >= at.Unix() {
 		if s.Mixed() {
 			return "", false, errors.New("the servers hold different records: the key is not proved on every server, so nothing is written")
 		}

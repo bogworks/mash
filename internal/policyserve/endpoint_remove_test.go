@@ -81,7 +81,7 @@ func TestRemoveEndpointRemovesOneKeyAndRevokes(t *testing.T) {
 	}
 }
 
-// A rerun over a record without the key and with the revocation is done, whatever the new time is.
+// A rerun over a record without the key and with a revocation that reaches the time asked for is done.
 func TestRemoveEndpointRerunIsDone(t *testing.T) {
 	w, start, user := removeWorld(t)
 	at := time.Now().Add(time.Hour)
@@ -89,9 +89,44 @@ func TestRemoveEndpointRerunIsDone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tok2, done, err := w.issuer(newMemCluster(tok, "s1")).RemoveEndpoint(context.Background(), newSender, user, at.Add(time.Hour))
+	tok2, done, err := w.issuer(newMemCluster(tok, "s1")).RemoveEndpoint(context.Background(), newSender, user, at)
 	if err != nil || !done || tok2 != tok {
 		t.Fatalf("done %v err %v same %v", done, err, tok2 == tok)
+	}
+}
+
+// The endpoint had two user keys, and a delete that was stopped revoked the first. The second one's older revocation,
+// which a renewal left, does not cover its credential: the rerun raises it.
+func TestRemoveEndpointRerunRaisesAnOlderRevocation(t *testing.T) {
+	w, start, user := removeWorld(t)
+	kp, err := nkeys.CreateUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := kp.PublicKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().Add(time.Hour).Truncate(time.Second)
+	ac := decode(t, start)
+	ac.Revocations.Revoke(second, at.Add(-2*time.Hour))
+	if start, err = ac.Encode(w.op); err != nil {
+		t.Fatal(err)
+	}
+	tok, _, err := w.issuer(newMemCluster(start, "s1")).RemoveEndpoint(context.Background(), newSender, user, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok2, done, err := w.issuer(newMemCluster(tok, "s1")).RemoveEndpoint(context.Background(), newSender, second, at)
+	if err != nil || done {
+		t.Fatalf("done %v err %v", done, err)
+	}
+	after := decode(t, tok2)
+	if after.Revocations[second] != at.Unix() || after.Revocations[user] != at.Unix() {
+		t.Errorf("revocations %v, want both at %d", after.Revocations, at.Unix())
+	}
+	if parts := apply.ChangedParts(decode(t, tok), after); !slices.Equal(parts, []string{"revocations"}) {
+		t.Errorf("changed parts %v", parts)
 	}
 }
 
