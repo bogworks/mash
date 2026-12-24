@@ -230,7 +230,7 @@ func TestRetiredIgnoresUnsignedEntries(t *testing.T) {
 
 			stop := flood(t, js, store.RetiredBucket, id.Flat(), []byte(lie))
 			revoked := false
-			err = a.WithRevoker(func(context.Context, string) error { stop(); revoked = true; return nil }).DeprovisionIfUser(ctx, id, user)
+			err = a.WithRevoker(func(context.Context, admin.NameLock, string) error { stop(); revoked = true; return nil }).DeprovisionIfUser(ctx, id, user)
 			if !revoked {
 				stop()
 			}

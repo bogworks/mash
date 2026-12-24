@@ -83,8 +83,8 @@ func CheckProvision(rule *namerule.Rule, addr sap.Address) error {
 
 // RevokeHook revokes the NATS user key user (a public key) of an endpoint that is about to be removed. It runs under the
 // endpoint's name lock, after every guard of the removal has passed and before anything is removed; an error aborts the
-// removal with nothing removed.
-type RevokeHook func(ctx context.Context, user string) error
+// removal with nothing removed. l is that lock: the hook checks it again right before a write of its own (ADR 0058).
+type RevokeHook func(ctx context.Context, l NameLock, user string) error
 
 // WithRevoker returns a copy of a whose Deprovision, DeprovisionIfUser and DeprovisionDrained call h, when it is not
 // nil, with the user key of the directory record read under the lock (see RevokeHook). Plain Deprovision calls it only
@@ -113,7 +113,7 @@ func (a *Admin) revokeLocked(ctx context.Context, lk *streamLock, pm *retireMark
 	if a.revoke == nil || user == "" {
 		return false, nil
 	}
-	if err := a.revoke(ctx, user); err != nil {
+	if err := a.revoke(ctx, NameLock{l: lk}, user); err != nil {
 		return false, &refusedError{name: name, why: err, text: "could not confirm the revocation of " + shortKey(user) + ": " + err.Error() + "; it may already be in force on some servers; nothing was removed; run the same command again (revoking again is safe)"}
 	}
 	if pm != nil && pm.full != nil {

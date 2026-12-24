@@ -415,7 +415,7 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 		var out proofBuffer
 		var checkErr, revokeErr error
 		ctx = limit.next()
-		lerr := adm.WithNameLock(ctx, addr, func(ctx context.Context, _ admin.NameLock) error {
+		lerr := adm.WithNameLock(ctx, addr, func(ctx context.Context, l admin.NameLock) error {
 			if err := ours(ctx, adm); err != nil {
 				return err
 			}
@@ -438,7 +438,7 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 					return err
 				}
 			}
-			checkErr, revokeErr = revokeChecked(ctx, adm, cfg, env, servers, name, credsPath, lost, &out, stderr, cancel)
+			checkErr, revokeErr = revokeChecked(ctx, l, adm, cfg, env, servers, name, credsPath, lost, &out, stderr, cancel)
 			return errors.Join(checkErr, revokeErr)
 		})
 		switch {
@@ -478,16 +478,16 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 		// all the keys at one time.
 		var push retirePush
 		var users []string // the keys that this removal cancels
-		revokeAll := func(ctx context.Context, at func(string) time.Time) error {
+		revokeAll := func(ctx context.Context, l admin.NameLock, at func(string) time.Time) error {
 			if push != nil {
 				return push(ctx, users, latestFor(users, at))
 			}
-			_, err := revokeUsers(ctx, cfg, env, servers, users, &revokeOut, at)
+			_, err := revokeUsers(ctx, cfg, env, servers, users, &revokeOut, at, l.Check)
 			return err
 		}
 		recorder := adm
 		var listErr error // the earlier keys could not be read again under the name's lock
-		adm = adm.WithRevoker(func(ctx context.Context, _ string) error {
+		adm = adm.WithRevoker(func(ctx context.Context, l admin.NameLock, _ string) error {
 			if beforeRetireRevoke != nil {
 				beforeRetireRevoke()
 			}
@@ -505,7 +505,8 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 				}
 				users = append(users, lost...)
 			}
-			cerr, rerr := revokeChecked(ctx, recorder, cfg, env, servers, name, credsPath, users, &revokeOut, stderr, revokeAll)
+			cerr, rerr := revokeChecked(ctx, l, recorder, cfg, env, servers, name, credsPath, users, &revokeOut, stderr,
+				func(ctx context.Context, at func(string) time.Time) error { return revokeAll(ctx, l, at) })
 			if cerr != nil {
 				checkErr = cerr
 				return cerr
@@ -579,6 +580,14 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 			return retireResult{}, notAll(!admin.IsRefusal(err))
 		}
 		if err != nil {
+			if errors.Is(revokeErr, admin.ErrLockLost) { // checked right before the push: nothing was pushed
+				msg := revokeErr.Error() + "; " + ctl.NotRevoked
+				// The marker of an earlier run stays, and so does this run's when it could not be deleted without the lock.
+				if stopped || !admin.IsRefusal(err) {
+					msg += "; the delete stays pending until it is run again"
+				}
+				return retireResult{}, fail("%s", msg).WithHint(opts.again)
+			}
 			if admin.IsRefusal(err) {
 				if listErr != nil && errors.Is(err, listErr) {
 					return retireResult{}, fail("%v: nothing was changed", listErr).WithWrap().WithHint(opts.again)

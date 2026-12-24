@@ -16,7 +16,7 @@ func unappliedRevoke(t *testing.T) {
 	t.Helper()
 	old := revokeUsers
 	t.Cleanup(func() { revokeUsers = old })
-	revokeUsers = func(context.Context, config.Config, func(string) string, int, []string, io.Writer, func(string) time.Time) (int, error) {
+	revokeUsers = func(context.Context, config.Config, func(string) string, int, []string, io.Writer, func(string) time.Time, func(context.Context) error) (int, error) {
 		return 0, &apply.ConfirmError{Listed: 1, Confirmed: 1, Msg: "long text", Unapplied: true}
 	}
 }
