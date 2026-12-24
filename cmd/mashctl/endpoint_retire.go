@@ -144,8 +144,9 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 	if res.messages, err = adm.InboxMessages(ctx, addr); err != nil {
 		return retireResult{}, fail("%v", err)
 	}
-	// notAll ends a run that has cancelled every known key when there may be others, and a dry run that would.
-	notAll := func() *cliframe.Error {
+	// notAll ends a run that has cancelled every known key when there may be others, and a dry run that would. With stuck
+	// the entry that the removal began is still there: it blocks the name, and the next run goes on from it.
+	notAll := func(stuck bool) *cliframe.Error {
 		if more.retired {
 			return cliframe.Failf("%s %s deleted and its known %s cancelled, but %s, so it may have other keys, which no command can cancel now", name,
 				map[bool]string{false: "is", true: "would be"}[opts.dryRun], plural(len(keys), "key", "keys"), plainMsg(more.why)).WithWrapAt(68).WithHint(more.hint)
@@ -155,6 +156,12 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 			hint = opts.again
 		}
 		format := "%s was not deleted: %s, so it may have other keys; the known %s cancelled and nothing else was changed: %s"
+		if stuck {
+			format = "%s was not deleted: %s, so it may have other keys; the known %s cancelled: %s. The entry in the retired names that this removal wrote could not be taken away"
+			if hint != hintLonger {
+				hint = opts.again
+			}
+		}
 		keysAre := plural(len(keys), "key is", "keys are")
 		if opts.dryRun {
 			format = "%s would not be deleted: %s, so it may have other keys; only the known %s be cancelled: %s"
@@ -163,7 +170,7 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 		return cliframe.Failf(format, name, plainMsg(more.why), keysAre, strings.Join(keys, ", ")).WithWrapAt(68).WithHint(hint)
 	}
 	if opts.dryRun && more != nil {
-		return retireResult{}, notAll()
+		return retireResult{}, notAll(false)
 	}
 	if opts.dryRun {
 		res.planned = true
@@ -180,6 +187,14 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 		}
 	}
 	var revokeOut proofBuffer
+	// warnRevoke prints the warnings of the revocation; the rest of its lines are the acknowledgement counts.
+	warnRevoke := func() {
+		for _, l := range strings.Split(revokeOut.String(), "\n") {
+			if strings.HasPrefix(l, "warning: ") {
+				fmt.Fprintln(stderr, l)
+			}
+		}
+	}
 	revokedOK := false // the revocation completed on every server
 	if user != "" {
 		// The user key is revoked inside the guarded removal, under the name's lock and only for the record it accepts:
@@ -262,7 +277,8 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 			err = deprovisionIfUser(adm.WithTrustedKey(), ctx, addr, user)
 		}
 		if errors.Is(err, errMoreKeys) {
-			return retireResult{}, notAll()
+			warnRevoke()
+			return retireResult{}, notAll(!admin.IsRefusal(err))
 		}
 		if err != nil {
 			if admin.IsRefusal(err) {
@@ -299,12 +315,7 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 			return retireResult{}, partial(admin.CauseUnknown)
 		}
 		res.proof, res.keys = revokeOut.proof, len(keys)
-		// A warning from the revocation is kept; the rest of its lines are the acknowledgement counts.
-		for _, l := range strings.Split(revokeOut.String(), "\n") {
-			if strings.HasPrefix(l, "warning: ") {
-				fmt.Fprintln(stderr, l)
-			}
-		}
+		warnRevoke()
 	}
 
 	// (2) the creds file, last, renamed aside; a symlink or anything but a regular file is left alone.
@@ -338,7 +349,10 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 		return retireResult{}, notFound
 	}
 	if more != nil {
-		return retireResult{}, notAll()
+		if res.renamedTo != "" {
+			fmt.Fprint(stderr, keptMarkerLine(res.renamedTo))
+		}
+		return retireResult{}, notAll(false)
 	}
 	return res, nil
 }

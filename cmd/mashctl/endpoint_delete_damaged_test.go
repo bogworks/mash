@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -203,13 +204,16 @@ func TestEndpointDeleteWhileItsRecordIsDamaged(t *testing.T) {
 // The key in the signed record that delete read is cancelled too when that record is damaged afterwards and the issue
 // record does not name the key any more, beside every other key that it names.
 func TestEndpointDeleteKeepsTheKeyOfTheSignedRecord(t *testing.T) {
-	for name, older := range map[string]bool{"alone": false, "beside an older key": true} {
+	for name, c := range map[string]struct{ older, renewed bool }{"alone": {}, "beside an older key": {older: true}, "renewed, beside an older key": {true, true}} {
 		t.Run(name, func(t *testing.T) {
 			d := newDamageWorld(t)
 			d.dropCreds()
 			keys := []string{d.key}
-			if older {
+			if c.older {
 				keys = append(keys, d.olderKey())
+			}
+			if c.renewed {
+				d.renewed()
 			}
 			afterRetireRead = func() { d.flood(d.key); d.damage() }
 			t.Cleanup(func() { afterRetireRead = nil })
@@ -331,10 +335,90 @@ func TestEndpointDeleteStopsWhenAKeyIsHidden(t *testing.T) {
 	}
 }
 
+// renewed leaves the endpoint as a renewal that keeps the key does: the account cancels what was issued before, and the
+// credential is newer.
+func (d *damageWorld) renewed() {
+	d.t.Helper()
+	cfg, env := d.config()
+	if _, err := revokeUserKeys(d.ctx, cfg, env, serverCount(cfg), []string{d.key}, io.Discard, func(string) time.Time { return time.Now().Add(-10 * time.Minute) }); err != nil {
+		d.t.Fatal(err)
+	}
+	if !revokedNow(d, d.key) || !d.connects() {
+		d.t.Fatal("not a renewed key: the account does not cancel it, or its credential does not connect")
+	}
+}
+
+// A revocation says nothing of a credential that the key got afterwards. A hidden key that has one stops delete too, and
+// the way out cancels it.
+func TestEndpointDeleteStopsWhenARenewedKeyIsHidden(t *testing.T) {
+	d := newDamageWorld(t)
+	d.dropCreds()
+	older := d.olderKey()
+	d.renewed()
+	d.flood(d.key)
+	d.damage()
+	d.stopped("unsigned entries fill the issue record of 1 key, of which a cancelled one may have been renewed", "see docs/operations.md, A key that the issue record hides, for "+d.key, older)
+	if !d.connects() {
+		t.Fatal("the hidden key was cancelled, so the rest of this test shows nothing")
+	}
+	if out, code := d.signRecords("-address", "acme.demo.bad", "-key", "acme.demo.bad="+d.key); code != 0 {
+		t.Fatalf("the script: exit %d: %s", code, out)
+	}
+	d.do("endpoint", "delete", "acme.demo.bad", "--yes")
+	d.gone()
+
+	// Cancelled for every issue time, it is no longer a hidden key of another endpoint.
+	d.do("endpoint", "create", "acme.demo.next")
+	d.put(store.DirectoryBucket, "acme_demo_next")
+	d.do("endpoint", "delete", "acme.demo.next", "--yes")
+}
+
+// When delete stops because there may be other keys and cannot take back its entry in the retired names, it says so.
+func TestEndpointDeleteThatStopsSaysWhatIsLeft(t *testing.T) {
+	d := newDamageWorld(t)
+	older := d.olderKey()
+	d.dropCreds()
+	d.flood(d.key)
+	d.damage()
+	prev := revokeUsers
+	revokeUsers = func(ctx context.Context, cfg config.Config, env func(string) string, servers int, keys []string, out io.Writer, at func(string) time.Time) (int, error) {
+		fmt.Fprintln(out, "warning: said by the revocation")
+		return prev(ctx, cfg, env, servers, keys, out, at)
+	}
+	beforeRetireRevoke = func() { // the name's lock is lost
+		kv, err := d.js.KeyValue(d.ctx, store.LeaseBucket)
+		if err == nil {
+			err = kv.Delete(d.ctx, "limits-lock."+d.addr.Flat())
+		}
+		if err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() { revokeUsers, beforeRetireRevoke = prev, nil })
+	r := d.run("endpoint", "delete", "acme.demo.bad", "--yes")
+	t.Log(r.errs)
+	text := strings.Join(strings.Fields(r.errs), " ")
+	for _, want := range []string{"warning: said by the revocation", "acme.demo.bad was not deleted: ", "the known key is cancelled: " + older, "The entry in the retired names that this removal wrote could not be taken away", "hint: mashctl endpoint delete acme.demo.bad"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("lacks %q", want)
+		}
+	}
+	if r.code != 1 || strings.Contains(text, "nothing else was changed") {
+		t.Errorf("exit %d", r.code)
+	}
+	if s, err := d.adm.RetireState(d.ctx, d.addr); err != nil || s != store.RetiredPending {
+		t.Errorf("the retired name: %q %v", s, err)
+	}
+	beforeRetireRevoke = nil
+	r = d.run("endpoint", "delete", "acme.demo.bad", "--yes")
+	if text := strings.Join(strings.Fields(r.errs), " "); r.code != 1 || !strings.Contains(text, "acme.demo.bad is deleted and its known key cancelled") || !strings.Contains(text, d.key) {
+		t.Errorf("again: exit %d %q %q", r.code, r.out, r.errs)
+	}
+}
+
 // A removal that began has retired the name, so the way out is closed: delete finishes it, and names the hidden key.
 func TestEndpointDeleteFinishesAPendingRemovalWithAHiddenKey(t *testing.T) {
 	d := newDamageWorld(t)
-	d.dropCreds()
 	hidden := newUserKey(t)
 	d.flood(hidden)
 	d.pending(d.key)
@@ -342,6 +426,9 @@ func TestEndpointDeleteFinishesAPendingRemovalWithAHiddenKey(t *testing.T) {
 	r := d.run("endpoint", "delete", "acme.demo.bad", "--yes")
 	t.Log(r.errs)
 	text := strings.Join(strings.Fields(r.errs), " ")
+	if !strings.Contains(r.errs, d.creds()+".deleted") {
+		t.Error("does not say where the creds file went")
+	}
 	if r.code != 1 || !strings.Contains(text, "acme.demo.bad is deleted and its known key cancelled, but unsigned entries fill the issue record of 1 key") || !strings.Contains(text, hidden) {
 		t.Errorf("exit %d %q %q", r.code, r.out, r.errs)
 	}

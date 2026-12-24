@@ -31,6 +31,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
 
+	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/apply"
 	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/config"
@@ -231,8 +232,15 @@ func (s *signer) gather(ctx context.Context, cfg config.Config, ks *ctlkeys.Auth
 		}
 		return ctl.RecordAdminCreds(ctx, s.adm, cfg.Owner, raw)
 	}
-	s.Issued, _, err = s.adm.Issued(ctx)
-	return err
+	var unsigned []admin.UnsignedKey
+	if s.Issued, unsigned, _, err = s.adm.IssuedUnsignedKeys(ctx); err != nil {
+		return err
+	}
+	s.full = map[string]bool{}
+	for _, k := range unsigned {
+		s.full[k.Key] = k.Full
+	}
+	return nil
 }
 
 // loadConfig is the configuration as mashctl reads it: the administrator's host may hold the creds files of several

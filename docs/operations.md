@@ -305,7 +305,7 @@ Deleting an endpoint fences the name, then removes the directory record and the 
 
 ### A key that the issue record hides
 
-The issue record keeps 64 entries for each key. Someone who holds an endpoint's credentials can fill those places with entries that nobody signed; the signed ones are gone then, and the record no longer says whose key it was. When the directory record of an endpoint is damaged too, such a key may be another one of this endpoint. `mashctl endpoint delete` then cancels the keys that it knows, removes nothing and names the others. A key that the signed directory record of another endpoint names is not among them.
+The issue record keeps 64 entries for each key. Someone who holds an endpoint's credentials can fill those places with entries that nobody signed; the signed ones are gone then, and the record no longer says whose key it was. When the directory record of an endpoint is damaged too, such a key may be another one of this endpoint. `mashctl endpoint delete` then cancels the keys that it knows, removes nothing and names the others. A key that the signed directory record of another endpoint names is not among them. A cancelled key can be among them: a renewal may have given it a credential that is newer than the cancellation.
 
 Choose the key that the endpoint's credentials file or its owner names. If nothing names one, take any of them. Then:
 

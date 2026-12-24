@@ -12,6 +12,7 @@ import (
 	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/ctl"
 	"github.com/bogworks/mash/internal/keysource"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/store"
@@ -26,6 +27,7 @@ type signer struct {
 	adm   *admin.Admin
 	given []keysource.Credential // -creds
 	keys  map[string]string      // -key: address to public key
+	full  map[string]bool        // keys whose signed issue record unsigned entries may have pushed out
 	out   io.Writer
 
 	recordAdmin func(context.Context) error // writes the issue record of the admin's own key, unless there is one
@@ -64,7 +66,9 @@ func (s *signer) sources(addr sap.Address) (found []keysource.Source, notes []st
 		found = append(found, keysource.Source{Key: c.Claims.Subject, From: c.From, At: c.Claims.IssuedAt})
 	}
 	if k := s.keys[addr.String()]; k != "" {
-		if s.Cancelled(k, 0) != nil {
+		// Nothing says then whether the key was renewed after it was cancelled, so the administrator's word counts.
+		renewed := s.full[k] && s.Cancelled(k, ctl.RevokedForAll.Unix()) == nil
+		if s.Cancelled(k, 0) != nil && !renewed {
 			return nil, nil, stopf("If a newer credential has the same key, give its file with -creds instead.", "the key given for %s is cancelled: %s", addr, k)
 		}
 		found = append(found, keysource.Source{Key: k, From: "the key you gave"})

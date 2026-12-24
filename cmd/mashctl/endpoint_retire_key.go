@@ -14,6 +14,7 @@ import (
 	"github.com/bogworks/mash/internal/apply"
 	"github.com/bogworks/mash/internal/cliframe"
 	"github.com/bogworks/mash/internal/config"
+	"github.com/bogworks/mash/internal/ctl"
 	"github.com/bogworks/mash/internal/keysource"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/store"
@@ -41,7 +42,8 @@ var errMoreKeys = errors.New("the endpoint may have other keys")
 // entry in the retired names (damaged is false then), for its removal, the newest first: from the signed issue record, its creds file, its connected session, marked, the key in the
 // signed marker of a removal that began, or known, the key in the record before it was damaged. Never
 // from the damaged record. Nothing is changed. When the sources name more than one, the administrator gave each
-// of them to this endpoint and none may stay. A key that is cancelled already is given too when no source names another,
+// of them to this endpoint and none may stay. A known key is given whatever the account says of it: a revocation covers what
+// was issued before it, not a credential that the key got since. Another key that is cancelled already is given when no source names another,
 // so that a removal that stopped after the revocation can be finished; but not when something may hide a newer key. more is
 // set when there may be others.
 func removalKeys(ctx context.Context, cfg config.Config, env func(string) string, adm *admin.Admin, servers int, addr sap.Address, damaged bool, marked string, known ...string) (keys []string, more *moreKeys, err error) {
@@ -110,7 +112,7 @@ func removalKeys(ctx context.Context, cfg config.Config, env func(string) string
 		known = append(known, marked)
 	}
 	for _, k := range known {
-		found = append(found, keysource.Source{Key: k, From: "an entry with the administrator's signature", Err: src.Cancelled(k, 0)})
+		found = append(found, keysource.Source{Key: k, From: "an entry with the administrator's signature"})
 	}
 
 	slices.SortStableFunc(found, func(a, b keysource.Source) int { return cmp.Compare(b.At, a.At) })
@@ -126,14 +128,11 @@ func removalKeys(ctx context.Context, cfg config.Config, env func(string) string
 			use = append(use, f.Key)
 		}
 	}
-	if len(use) == 0 && len(known) > 0 { // whoever took them from the record saw it while it was good
-		use = known[:1]
-	}
 	if len(use) > 0 {
 		if more == nil {
 			hidden, unchecked := hiddenKeys(sctx, adm, src, unsigned, addr, use...)
 			if len(hidden) > 0 {
-				note, hint := hiddenNote(hidden, unchecked)
+				note, hint := hiddenNote(src, hidden, unchecked)
 				if late() {
 					hint = hintLonger
 				}
@@ -146,13 +145,13 @@ func removalKeys(ctx context.Context, cfg config.Config, env func(string) string
 	if old != nil {
 		// Every key that is known is cancelled. A key whose signed entries may have been pushed out of the issue record can
 		// be a newer one of this endpoint.
-		hidden, unchecked := hiddenKeys(sctx, adm, src, unsigned, addr)
+		hidden, unchecked := hiddenKeys(sctx, adm, src, unsigned, addr, old.Key)
 		switch {
 		case len(hidden) == 0 && whole:
 			return []string{old.Key}, nil, nil
 		case len(hidden) > 0:
 			var note string
-			note, hint = hiddenNote(hidden, unchecked)
+			note, hint = hiddenNote(src, hidden, unchecked)
 			notes = append(notes, "the keys known of it are cancelled, but it may have a newer one: "+note)
 		}
 	}
@@ -167,19 +166,24 @@ func removalKeys(ctx context.Context, cfg config.Config, env func(string) string
 }
 
 // hiddenNote says that hiddenKeys found keys, and what to do.
-func hiddenNote(hidden []string, unchecked string) (note, hint string) {
+func hiddenNote(src keysource.Sources, hidden []string, unchecked string) (note, hint string) {
 	if unchecked != "" { // one of them may be another endpoint's: nobody is told to cancel it
 		return "whose the unknown keys are could not be checked: " + unchecked, "run it again; if a record is unreadable, repair that one first (docs/operations.md, Signed records)"
 	}
-	return "unsigned entries fill the issue record of " + count(len(hidden), "key"), "see docs/operations.md, A key that the issue record hides, for " + names(hidden)
+	note = "unsigned entries fill the issue record of " + count(len(hidden), "key")
+	if slices.ContainsFunc(hidden, func(k string) bool { return src.Cancelled(k, 0) != nil }) {
+		note += ", of which a cancelled one may have been renewed"
+	}
+	return note, "see docs/operations.md, A key that the issue record hides, for " + names(hidden)
 }
 
 // hiddenKeys is the keys of unsigned that may be a key of addr which the issue record no longer shows: unsigned entries
-// fill its history, it is not cancelled and not among known, and no signed directory record gives it to another endpoint. unchecked says why
-// one of them may be another endpoint's all the same.
+// fill its history, it is not cancelled for every issue time and not among known, and no signed directory record gives it to
+// another endpoint. Any other revocation says nothing of a credential that the key got since. unchecked says why one of them
+// may be another endpoint's all the same.
 func hiddenKeys(ctx context.Context, adm *admin.Admin, src keysource.Sources, unsigned []admin.UnsignedKey, addr sap.Address, known ...string) (hidden []string, unchecked string) {
 	for _, k := range unsigned {
-		if k.Full && nkeys.IsValidPublicUserKey(k.Key) && src.Cancelled(k.Key, 0) == nil && !slices.Contains(known, k.Key) {
+		if k.Full && nkeys.IsValidPublicUserKey(k.Key) && src.Cancelled(k.Key, ctl.RevokedForAll.Unix()) == nil && !slices.Contains(known, k.Key) {
 			hidden = append(hidden, k.Key)
 		}
 	}
