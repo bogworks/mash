@@ -156,6 +156,23 @@ func TestReadCredsStateAndSameKeyNewer(t *testing.T) {
 	}
 }
 
+func TestInstalledFirstRuns(t *testing.T) {
+	before := credsState{Key: "UK", Seed: "UK", Name: "alice.dev.dave", Iat: 5}
+	after := before
+	after.Iat = 7
+	if !installedFirstRuns(before, after, 7) {
+		t.Error("the first run's credential is not seen")
+	}
+	if installedFirstRuns(before, after, 6) {
+		t.Error("a credential signed after the first run's counts as the first run's")
+	}
+	other := after
+	other.Name = "alice.dev.carol"
+	if installedFirstRuns(before, other, 7) {
+		t.Error("another name with the first run's iat counts")
+	}
+}
+
 func TestPolicyFiles(t *testing.T) {
 	dir := t.TempDir()
 	find := func() []string {
@@ -233,19 +250,65 @@ func TestFinishedFirst(t *testing.T) {
 		t.Fatal("a finishing run is not seen")
 	}
 	for name, out := range map[string]string{
-		"signed anew":          strings.Replace(good, `"signed":false`, `"signed":true`, 1),
-		"no signed":            strings.Replace(good, `"signed":false,`, "", 1),
-		"another iat":          strings.Replace(good, `"iat":7`, `"iat":8`, 1),
-		"not proved":           strings.Replace(good, `"proved":true`, `"proved":false`, 1),
-		"not cancelled":        strings.Replace(good, `"1970-01-01T00:00:06Z"`, "null", 1),
-		"cancelled at the iat": strings.Replace(good, "00:06Z", "00:07Z", 1),
-		"cancelled too early":  strings.Replace(good, "00:06Z", "00:05Z", 1),
-		"cancelled at no time": strings.Replace(good, `1970-01-01T00:00:06Z`, "now", 1),
-		"not JSON":             "Renewed alice.dev.bob",
+		"signed anew":               strings.Replace(good, `"signed":false`, `"signed":true`, 1),
+		"no signed":                 strings.Replace(good, `"signed":false,`, "", 1),
+		"another iat":               strings.Replace(good, `"iat":7`, `"iat":8`, 1),
+		"not proved":                strings.Replace(good, `"proved":true`, `"proved":false`, 1),
+		"not cancelled":             strings.Replace(good, `"1970-01-01T00:00:06Z"`, "null", 1),
+		"cancelled at the iat":      strings.Replace(good, "00:06Z", "00:07Z", 1),
+		"cancelled too early":       strings.Replace(good, "00:06Z", "00:05Z", 1),
+		"cancelled at no time":      strings.Replace(good, `1970-01-01T00:00:06Z`, "now", 1),
+		"cancelled a fraction late": strings.Replace(good, "00:06Z", "00:06.5Z", 1),
+		"not JSON":                  "Renewed alice.dev.bob",
 	} {
 		if finishedFirst(out, 7) {
 			t.Errorf("%s counts as finishing the first run", name)
 		}
+	}
+}
+
+func TestUnprovedRun(t *testing.T) {
+	good := `{"iat":7,"signed":false,"proved":false,"revoked_at":null,"error":"x"}`
+	if iat, ok := unprovedRun(good, false); !ok || iat != 7 {
+		t.Fatalf("an unproved run is not seen: %d %v", iat, ok)
+	}
+	if _, ok := unprovedRun(strings.Replace(good, `"signed":false`, `"signed":true`, 1), true); !ok {
+		t.Error("an unproved run that signed is not seen")
+	}
+	for name, out := range map[string]string{
+		"signed anew": strings.Replace(good, `"signed":false`, `"signed":true`, 1),
+		"no signed":   strings.Replace(good, `"signed":false,`, "", 1),
+		"no iat":      strings.Replace(good, `"iat":7`, `"iat":null`, 1),
+		"proved":      strings.Replace(good, `"proved":false`, `"proved":true`, 1),
+		"no proved":   strings.Replace(good, `"proved":false,`, "", 1),
+		"cancelled":   strings.Replace(good, "null", `"1970-01-01T00:00:06Z"`, 1),
+		"not JSON":    "alice.dev.bob has not been seen",
+	} {
+		if _, ok := unprovedRun(out, false); ok {
+			t.Errorf("%s counts as an unproved run", name)
+		}
+	}
+}
+
+func TestOnlyCommandsThatOverlapTheProofWaitCount(t *testing.T) {
+	at := func(s int) time.Time { return time.Unix(int64(s), 0) }
+	outside := []span{{at(1), at(2)}, {at(8), at(10)}, {at(20), at(21)}, {at(22), at(23)}}
+	if n := overlapping(outside, at(10), at(20)); n != 0 {
+		t.Errorf("%d commands outside the wait count", n)
+	}
+	inside := []span{{at(9), at(11)}, {at(12), at(13)}, {at(19), at(25)}, {at(5), at(30)}}
+	if n := overlapping(append(outside, inside...), at(10), at(20)); n != 4 {
+		t.Errorf("%d commands overlap the wait, want 4", n)
+	}
+	if overlapping(inside, time.Time{}, at(20)) != 0 || overlapping(inside, at(10), time.Time{}) != 0 {
+		t.Error("a command counts for a wait not seen")
+	}
+	writes := []time.Time{at(1), at(12), at(14)}
+	if got := firstAfter(writes, at(10)); !got.Equal(at(12)) {
+		t.Errorf("the wait ends at %v", got)
+	}
+	if !firstAfter(writes, at(15)).IsZero() || !firstAfter(writes, time.Time{}).IsZero() {
+		t.Error("an end is seen for a wait with none")
 	}
 }
 
@@ -282,6 +345,10 @@ func TestChannelTextIsOnlyTheChannelNotifications(t *testing.T) {
 		`{"jsonrpc":"2.0","method":"notifications/claude/channel","params":{"content":"one"}}` + "\n" +
 		`{"jsonrpc":"2.0","method":"notifications/message","params":{"content":"a log notice"}}` + "\n" +
 		`{"jsonrpc":"2.0","method":"notifications/claude/channel","params":{"content":"two"}}` + "\n" +
+		`{"method":"notifications/claude/channel","params":{"content":"no version"}}` + "\n" +
+		`{"jsonrpc":"1.0","method":"notifications/claude/channel","params":{"content":"old version"}}` + "\n" +
+		`{"jsonrpc":"2.0","id":2,"method":"notifications/claude/channel","params":{"content":"a request"}}` + "\n" +
+		`{"jsonrpc":"2.0","id":null,"method":"notifications/claude/channel","params":{"content":"a null id"}}` + "\n" +
 		`{"jsonrpc":"2.0","method":"notifications/claude/channel","params":{"content":"cut sh`
 	if got := channelText(stdout); got != "one\ntwo" {
 		t.Errorf("%q", got)
