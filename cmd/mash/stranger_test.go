@@ -46,7 +46,7 @@ func strangerDelivery(t *testing.T, w *world, c *fakeClaude, sp spool.Spool, ses
 			t.Fatalf("the first hook lacks %q:\n%s", want, got)
 		}
 	}
-	eventually(t, testWait, "serve acks what the hook showed", func() bool { return unreadOf(t, w, "a") == 0 })
+	eventually(t, shownAckBound, "serve acks what the hook showed", func() bool { return unreadOf(t, w, "a") == 0 })
 	if again := c.hook(t, session); again != "" {
 		t.Fatalf("shown twice: %q", again)
 	}
@@ -131,7 +131,7 @@ func TestStrangerWrappedServeOwnsItsSpool(t *testing.T) {
 	if got := c.hook(t, "s1"); !strings.Contains(got, "> through the wrapper") {
 		t.Fatalf("the owner's hook showed %q", got)
 	}
-	eventually(t, testWait, "serve acks what was shown", func() bool { return unreadOf(t, w, "a") == 0 })
+	eventually(t, shownAckBound, "serve acks what was shown", func() bool { return unreadOf(t, w, "a") == 0 })
 }
 
 // S4: hooks disabled; the fake claude never runs one. Needs gate 3 (#200), the degradation to "hooks do not run".
