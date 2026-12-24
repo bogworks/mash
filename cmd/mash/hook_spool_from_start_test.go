@@ -40,7 +40,7 @@ func TestServeSpoolFromStartHoldsMailBeforeAnyHook(t *testing.T) {
 	if !strings.Contains(got, "> sent during startup") {
 		t.Fatalf("hook context lacks the body:\n%s", got)
 	}
-	eventually(t, testWait, "serve acks what the hook showed", func() bool { return unreadOf(t, w, "a") == 0 })
+	eventually(t, shownAckBound, "serve acks what the hook showed", func() bool { return unreadOf(t, w, "a") == 0 })
 }
 
 // v0.2.7 through serve: a fresh session that has run no hook gets its first mail with no kind (a task) as a wake at once,

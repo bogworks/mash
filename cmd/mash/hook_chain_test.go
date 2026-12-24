@@ -76,7 +76,7 @@ func TestHookOwnershipThroughARealProcessChain(t *testing.T) {
 	if e, _ := sp.Waiting(); len(e) != 0 {
 		t.Fatalf("left waiting: %+v", e)
 	}
-	eventually(t, testWait, "serve acks what was shown", func() bool { return unreadOf(t, w, "a") == 0 })
+	eventually(t, shownAckBound, "serve acks what was shown", func() bool { return unreadOf(t, w, "a") == 0 })
 
 	// /clear: the hook has a new session_id, the claude process and its serve are the same.
 	send("after the clear")
@@ -86,7 +86,7 @@ func TestHookOwnershipThroughARealProcessChain(t *testing.T) {
 	if e, _ := sp.Waiting(); len(e) != 0 {
 		t.Fatalf("left waiting after /clear: %+v", e)
 	}
-	eventually(t, testWait, "serve acks what was shown", func() bool { return unreadOf(t, w, "a") == 0 })
+	eventually(t, shownAckBound, "serve acks what was shown", func() bool { return unreadOf(t, w, "a") == 0 })
 }
 
 // A claude restart: the old claude and its serve die with mail spooled and unshown; the new claude's serve takes the
@@ -128,7 +128,9 @@ func TestHookMailSurvivesAClaudeRestart(t *testing.T) {
 	if shown != 1 {
 		t.Fatalf("the old mail was shown %d times by the new claude", shown)
 	}
-	eventually(t, testWait, "serve acks it", func() bool { return unreadOf(t, w, "a") == 0 })
+	// Under this test's 8 s AckWait: a redelivery must not stand in for a lost ack.
+	const restartAckBound = 5 * time.Second
+	eventually(t, restartAckBound, "serve acks it", func() bool { return unreadOf(t, w, "a") == 0 })
 	if got := fresh.hook(t, "S-new"); got != "" {
 		t.Fatalf("shown again: %q", got)
 	}
@@ -253,7 +255,7 @@ func TestHookOwnershipThroughANonExecWrapper(t *testing.T) {
 	if e, _ := sp.Waiting(); len(e) != 0 {
 		t.Fatalf("left waiting: %+v", e)
 	}
-	eventually(t, testWait, "serve acks what was shown", func() bool { return unreadOf(t, w, "a") == 0 })
+	eventually(t, shownAckBound, "serve acks what was shown", func() bool { return unreadOf(t, w, "a") == 0 })
 }
 
 // A second claude with the same endpoint name, another session id and no launch token matches no rule: it prints
@@ -305,7 +307,7 @@ func TestHookAfterClearWithLaunchToken(t *testing.T) {
 	if e, _ := sp.Waiting(); len(e) != 0 {
 		t.Fatalf("left waiting: %+v", e)
 	}
-	eventually(t, testWait, "serve acks what was shown", func() bool { return unreadOf(t, w, "a") == 0 })
+	eventually(t, shownAckBound, "serve acks what was shown", func() bool { return unreadOf(t, w, "a") == 0 })
 }
 
 // The hook's session id is the one on its stdin; CLAUDE_CODE_SESSION_ID only fills in when stdin has none. With both set
