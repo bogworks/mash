@@ -131,7 +131,7 @@ func TestAnOddNameInTheDirectoryIsNoFault(t *testing.T) {
 		t.Error("the server deletes one message of the directory: docs/operations.md says that it does not")
 	}
 	flat := func(s string) string { return strings.Join(strings.Fields(s), " ") }
-	if r := d.run("doctor"); r.code != 1 || !strings.Contains(flat(r.out), "2 endpoint records are unreadable") {
+	if r := d.run("doctor"); r.code != 1 || !strings.Contains(flat(r.out), "; 15 entries with a name that no endpoint can have do no harm") || !strings.Contains(flat(r.out), "2 endpoint records are unreadable") {
 		t.Errorf("doctor with two damaged records: exit %d %q %q", r.code, r.out, r.errs)
 	}
 	if out, code := d.signRecords(); code != 1 || strings.Count(out, "How to remove it") != 2 {

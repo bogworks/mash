@@ -607,7 +607,7 @@ func TestAnEntryWithAnOddNameDoesNotStopTheLists(t *testing.T) {
 		t.Errorf("list: exit %d %q %q", r.code, r.out, r.errs)
 	}
 	r := d.run("doctor")
-	if got := strings.Join(strings.Fields(r.out), " "); r.code != 1 || !strings.Contains(got, "endpoints FAIL 1 endpoint record is unreadable: a/b") || strings.Contains(got, "invalid key") {
+	if got := strings.Join(strings.Fields(r.out), " "); r.code != 1 || !strings.Contains(got, "endpoints FAIL 1 endpoint record is unreadable: a/b; 1 entry with a name that no endpoint can have does no harm") || strings.Contains(got, "invalid key") {
 		t.Errorf("doctor: exit %d %q", r.code, r.out)
 	}
 	t.Log("\n" + r.out)
