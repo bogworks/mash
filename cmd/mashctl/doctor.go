@@ -103,6 +103,14 @@ type doctorReport struct {
 	Problems int           `json:"problems"`
 	Warnings int           `json:"warnings"`
 	Checks   []doctorCheck `json:"checks"`
+
+	global cliframe.Global // the flags the commands a hint names must keep
+}
+
+// cmd is the command words followed by the global flags the person gave. --json is left out: the fix of a check is the
+// same text in both forms.
+func (r *doctorReport) cmd(words ...string) string {
+	return strings.Join(runAgain(r.global, false, words...), " ")
 }
 
 func (r *doctorReport) add(name, state, detail, fix string) {
@@ -221,12 +229,12 @@ func (r doctorReport) writeText(w, hintW io.Writer) {
 // runDoctor is `mashctl doctor`: it runs the checks in order, a failed check stopping the ones that depend on it, and
 // changes nothing.
 func runDoctor(args []string, g cliframe.Global, env func(string) string, lookup config.Lookup, stdout, stderr io.Writer) int {
-	in, err := parseEpInput(doctorSpec, args)
+	in, err := parseEpInput(doctorSpec, args, g)
 	jsonOut := in.json || g.JSON
 	if err != nil {
 		return cliframe.ReportFold(stdout, stderr, err, jsonRequested(args))
 	}
-	rep := doctorReport{Checks: []doctorCheck{}}
+	rep := doctorReport{Checks: []doctorCheck{}, global: g}
 	doctorChecks(&rep, env, lookup, in.flags["--audit-users"])
 	rep.complete()
 	if jsonOut {
@@ -571,9 +579,9 @@ func doctorEndpoints(rep *doctorReport, snap admin.AuditSnapshot) {
 			noInbox = append(noInbox, r.Address)
 		}
 	}
-	show := func(first string) string { return "mashctl endpoint show " + first }
+	show := func(first string) string { return rep.cmd("mashctl endpoint show", first) }
 	if n := len(bad); n > 0 {
-		fails = append(fails, finding{fmt.Sprintf("%s unreadable: %s", count(n, "endpoint record")+" "+plural(n, "is", "are"), names(bad)), "mashctl endpoint list", false})
+		fails = append(fails, finding{fmt.Sprintf("%s unreadable: %s", count(n, "endpoint record")+" "+plural(n, "is", "are"), names(bad)), rep.cmd("mashctl endpoint list"), false})
 	}
 	if n := len(orphan); n > 0 {
 		fails = append(fails, finding{fmt.Sprintf("%s no endpoint record: %s", count(n, "inbox")+" "+plural(n, "has", "have"), names(orphan)), show(orphan[0]), false})
@@ -583,13 +591,13 @@ func doctorEndpoints(rep *doctorReport, snap admin.AuditSnapshot) {
 		if n > 1 {
 			what = fmt.Sprintf("%s have no inbox, so they cannot receive mail: %s", count(n, "endpoint record"), names(noInbox))
 		}
-		fails = append(fails, finding{what, "mashctl endpoint delete " + noInbox[0], false})
+		fails = append(fails, finding{what, rep.cmd("mashctl endpoint delete", noInbox[0]), false})
 	}
 	if n := len(lost); n > 0 {
-		fails = append(fails, finding{fmt.Sprintf("%s lost mail unread: %s", count(n, "inbox")+" "+plural(n, "has", "have"), names(lost)), "mashctl endpoint inbox " + lost[0], false})
+		fails = append(fails, finding{fmt.Sprintf("%s lost mail unread: %s", count(n, "inbox")+" "+plural(n, "has", "have"), names(lost)), rep.cmd("mashctl endpoint inbox", lost[0]), false})
 	}
 	if n := len(pending); n > 0 {
-		fails = append(fails, finding{fmt.Sprintf("%s not finished: %s", count(n, "retirement")+" "+plural(n, "is", "are"), names(pending)), "mashctl endpoint delete " + pending[0], false})
+		fails = append(fails, finding{fmt.Sprintf("%s not finished: %s", count(n, "retirement")+" "+plural(n, "is", "are"), names(pending)), rep.cmd("mashctl endpoint delete", pending[0]), false})
 	}
 	if n := len(otherRetired); n > 0 {
 		fails = append(fails, finding{fmt.Sprintf("retired-name bucket: %s", otherRetiredErr), "", false})
@@ -756,7 +764,8 @@ func doctorKeys(rep *doctorReport, ctx context.Context, adm *admin.Admin, cfg co
 // revokedAddresses are the addresses the issue record gives for the revoked keys (an admin key has none), sorted,
 // and the command that cancels the keys of the first of them that has one: delete for a deleted endpoint or
 // one whose delete was stopped, else reissue for an endpoint in the directory. A lookup that fails only leaves the hint out.
-func revokedAddresses(ctx context.Context, adm *admin.Admin, recs []store.Issued, revoked []string) (addrs []string, fix string) {
+func revokedAddresses(ctx context.Context, adm *admin.Admin, recs []store.Issued, revoked []string,
+	cmd func(words ...string) string) (addrs []string, fix string) {
 	for _, r := range recs {
 		if r.Kind != store.IssuedAdmin && r.Address != "" && slices.Contains(revoked, r.PublicKey) && !slices.Contains(addrs, dotted(r.Address)) {
 			addrs = append(addrs, dotted(r.Address))
@@ -774,10 +783,10 @@ func revokedAddresses(ctx context.Context, adm *admin.Admin, recs []store.Issued
 			continue
 		}
 		if state != "" {
-			return addrs, "mashctl endpoint delete " + a.String()
+			return addrs, cmd("mashctl endpoint delete", a.String())
 		}
 		if _, _, err := adm.UserOf(ctx, a); err == nil {
-			return addrs, "mashctl endpoint reissue " + a.String()
+			return addrs, cmd("mashctl endpoint reissue", a.String())
 		}
 	}
 	return addrs, ""
@@ -974,7 +983,7 @@ func doctorKeysRow(rep *doctorReport, ctx context.Context, adm *admin.Admin, cfg
 		text := fmt.Sprintf("%s still connected", count(n, "revoked key")+" "+plural(n, "is", "are"))
 		lctx, lcancel := context.WithTimeout(unbounded, applyDeadline)
 		var addrs []string
-		addrs, revokedFix = revokedAddresses(lctx, adm, recs, revoked)
+		addrs, revokedFix = revokedAddresses(lctx, adm, recs, revoked, rep.cmd)
 		lcancel()
 		if len(addrs) > 0 {
 			text += ": " + strings.Join(addrs, ", ")

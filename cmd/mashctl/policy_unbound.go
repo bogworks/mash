@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/nats-io/jwt/v2"
 
@@ -22,9 +23,9 @@ const unboundShown = 10
 // per line, and the hint. With prefix the headline starts with "warning: " (a line for stderr); without it, it is the
 // text after that word, as plan keeps its warnings. It is empty for no endpoint.
 //
-// With hint the last line says how to reissue one: only `policy show` passes it, because a policy is in force there. A
+// With hint the last line says how to reissue one, with flags (the global flags the person gave) after it: only `policy show` passes it, because a policy is in force there. A
 // plan or an apply before the first generation would send the person to a reissue that signs a legacy credential.
-func unboundWarning(names []string, detail, prefix, hint bool) []string {
+func unboundWarning(names []string, detail, prefix, hint bool, flags ...string) []string {
 	n := len(names)
 	if n == 0 {
 		return nil
@@ -50,7 +51,12 @@ func unboundWarning(names []string, detail, prefix, hint bool) []string {
 	if !hint {
 		return out
 	}
-	return append(out, wrapLine("hint: mashctl endpoint reissue "+config.Clean(names[0])))
+	line := "hint: mashctl endpoint reissue " + config.Clean(names[0])
+	if len(flags) == 0 {
+		return append(out, wrapLine(line))
+	}
+	// Not wrapped: a command to paste stays on one line.
+	return append(out, line+" "+strings.Join(flags, " "))
 }
 
 // badRecordText is a directory record that cannot be read, without the "warning: " word.

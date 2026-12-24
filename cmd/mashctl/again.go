@@ -50,6 +50,12 @@ func runAgain(g cliframe.Global, jsonOut bool, words ...string) []string {
 	return words
 }
 
+// cmd is the command words followed by the global flags the person gave, as one line: the form of a hint that names
+// another command, which without them may act on another setup. --json is left out: it is the form of this run's output.
+func (in *epInput) cmd(words ...string) string {
+	return strings.Join(runAgain(in.global, false, words...), " ")
+}
+
 // flagWord is flag and its value as one unit of the command. A value that begins with a dash is joined with "=": the
 // parser takes it in no other form.
 func flagWord(flag, value, placeholder string) string {

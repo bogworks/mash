@@ -102,7 +102,7 @@ func runEndpointReissue(args []string, g cliframe.Global, env func(string) strin
 		fmt.Fprint(stdout, endpointReissueUsage)
 		return 0
 	}
-	in, err := parseEpInput(endpointReissueSpec, args)
+	in, err := parseEpInput(endpointReissueSpec, args, g)
 	if err != nil {
 		return cliframe.ReportFold(stdout, stderr, err, jsonRequested(args))
 	}
@@ -158,12 +158,16 @@ func epReissue(in *epInput, g cliframe.Global, env func(string) string, lookup c
 	limit := &stepLimit{cfg: cfg, cur: ctx}
 	defer limit.close()
 	run := epRun{limit: limit, proof: proof, restored: restored, cancelled: cancelled, ctx: ctx, adm: adm, cfg: cfg, env: env, servers: servers, keys: keys, acct: acct, stderr: stderr,
-		base: t.base, join: t.join, again: t.again}
+		base: t.base, join: t.join, again: t.again,
+		reissueCmd: t.reissue, show: in.cmd("mashctl endpoint show", addr.String())}
 	failed := func(f *epFail) (epTarget, epResult, error) {
 		if f.bare != nil {
 			return t, epResult{}, f.bare
 		}
 		e := f.err(addr)
+		if f.code == "endpoint_missing" {
+			e = e.WithHint(in.cmd("mashctl endpoint list"))
+		}
 		if hint, slow := run.limit.hint(t.again); slow && !f.refused || f.again && f.hint == "" {
 			e = e.WithHint(hint)
 		}
@@ -179,7 +183,7 @@ func epReissue(in *epInput, g cliframe.Global, env func(string) string, lookup c
 		// The supplied key is never signed (or re-signed, in the resume and restore cases of epKeyUnchanged, where it
 		// is the directory's current key) while the account JWT revokes it. A refusal here leaves any marker as it is.
 		rev, rerr := run.readToSign(addr, pub)
-		after, f := epKeyRevokedFail(ctx, adm, addr, pub, rev, rerr)
+		after, f := epKeyRevokedFail(ctx, adm, addr, pub, rev, rerr, t.reissue)
 		if f != nil {
 			return failed(f)
 		}
@@ -377,19 +381,20 @@ func epCheckCreds(path string, addr sap.Address, dirUser, dirAcct string, staged
 
 // epRun is what one reissue needs: the open admin connection, the keys and the server settings.
 type epRun struct {
-	ctx      context.Context
-	adm      *admin.Admin
-	cfg      config.Config
-	env      func(string) string
-	servers  int
-	keys     *ctlkeys.Authority
-	acct     string
-	stderr   io.Writer
-	base     joinBase     // the servers and CA of a join file
-	join     bool         // --out: the output is a join file and nothing is installed here
-	again    string       // the command that finishes a run that did part of its work
-	proof    *revokeProof // set by the revoke hook: the servers the revocation was proved on
-	restored *bool        // set when no key is cancelled: the supplied key was already the endpoint's, or a create was stopped
+	reissueCmd, show string // the commands a refusal or failure names, with the global flags
+	ctx              context.Context
+	adm              *admin.Admin
+	cfg              config.Config
+	env              func(string) string
+	servers          int
+	keys             *ctlkeys.Authority
+	acct             string
+	stderr           io.Writer
+	base             joinBase     // the servers and CA of a join file
+	join             bool         // --out: the output is a join file and nothing is installed here
+	again            string       // the command that finishes a run that did part of its work
+	proof            *revokeProof // set by the revoke hook: the servers the revocation was proved on
+	restored         *bool        // set when no key is cancelled: the supplied key was already the endpoint's, or a create was stopped
 
 	cancelled *int // set by the revoke hook: the earlier keys that were cancelled again
 
@@ -510,7 +515,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 				return "", 0, nil, epStagedUnknown(pending, rerr)
 			}
 			if unsure != epSure {
-				detail, hint := epStagedUnsure(r.cfg, addr, pending, unsure)
+				detail, hint := epStagedUnsure(r.cfg, addr, pending, unsure, r.reissueCmd)
 				return "", 0, nil, &epFail{refused: true, code: "staged_key_revoked", detail: detail, hint: hint, wrap: unsure.noRoom()}
 			}
 			if revoked {
@@ -891,7 +896,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		if makeKey {
 			kept = fmt.Sprintf(" The staged key %s was kept; the new key is not revoked.", pending)
 		}
-		return "", 0, nil, &epFail{code: "server", detail: fmt.Sprintf("endpoint %s was reissued and %s was written, but the result could not be confirmed (%s) and the file was kept: run mashctl endpoint show %s and compare its key with the one in the file.%s", addr, outPath, admin.RewordUnavailable(verr.Error()), addr, kept), again: true}
+		return "", 0, nil, &epFail{code: "server", detail: fmt.Sprintf("endpoint %s was reissued and %s was written, but the result could not be confirmed (%s) and the file was kept: run %s and compare its key with the one in the file.%s", addr, outPath, admin.RewordUnavailable(verr.Error()), r.show, kept), again: true}
 	}
 	if cur != res.PublicKey {
 		os.Remove(outPath)

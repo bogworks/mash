@@ -65,6 +65,7 @@ type policyDeleted struct {
 
 // retireOpts are the choices of one removal.
 type retireOpts struct {
+	list        string // the `endpoint list` command, with the global flags the person gave
 	dryRun, yes bool
 	detail      bool                        // --detail: the target warnings always print
 	again       string                      // the command that finishes a partial removal
@@ -184,7 +185,7 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 	if r, ok := findRecord(recs, addr); ok {
 		user = r.User
 	}
-	notFound := cliframe.Failf("no endpoint %s", name).WithHint("mashctl endpoint list")
+	notFound := cliframe.Failf("no endpoint %s", name).WithHint(opts.list)
 	cleanup := false  // the server holds the leftovers of an interrupted removal that this run finishes
 	var lost []string // the keys of a deleted endpoint, or the earlier keys of any other, that a server still accepts
 	// notCancelledAgain is what a failed cancellation of lost says.
