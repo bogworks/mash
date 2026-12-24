@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -31,6 +32,7 @@ type mergify struct {
 		Name       string                    `yaml:"name"`
 		Conditions []any                     `yaml:"conditions"`
 		Actions    map[string]map[string]any `yaml:"actions"`
+		Disabled   any                       `yaml:"disabled"`
 	} `yaml:"pull_request_rules"`
 	MergeQueue struct {
 		MaxParallelChecks int `yaml:"max_parallel_checks"`
@@ -1067,6 +1069,26 @@ func TestMergify_releaseLinesQueue(t *testing.T) {
 	}
 }
 
+// baseCondition matches a condition on the base branch, negated or not, with or without a space before the operator.
+var baseCondition = regexp.MustCompile(`^-?base *(=|!=|~=|:|≠)`)
+
+// hasBaseCondition reports whether a decoded condition is, or holds at any depth, a condition on the base branch.
+func hasBaseCondition(c any) bool {
+	switch v := c.(type) {
+	case string:
+		return baseCondition.MatchString(v)
+	case []any:
+		return slices.ContainsFunc(v, hasBaseCondition)
+	case map[string]any:
+		for _, m := range v {
+			if hasBaseCondition(m) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // The hold rule and the label rules act on a release line's pull request as on one into main. The rules are named, so
 // that one removed or renamed fails here, and each one's only base condition is the group for main and the lines.
 func TestMergify_releaseLinesGetTheRules(t *testing.T) {
@@ -1074,7 +1096,7 @@ func TestMergify_releaseLinesGetTheRules(t *testing.T) {
 	baseOf := func(conds []any) []any {
 		var base []any
 		for _, c := range conds {
-			if strings.Contains(fmt.Sprint(c), "base ") {
+			if hasBaseCondition(c) {
 				base = append(base, c)
 			}
 		}
@@ -1084,8 +1106,10 @@ func TestMergify_releaseLinesGetTheRules(t *testing.T) {
 	for _, r := range m.MergeProtections {
 		rules[r.Name] = r.If
 	}
+	disabled := map[string]bool{}
 	for _, r := range m.PullRequestRules {
 		rules[r.Name] = r.Conditions
+		disabled[r.Name] = r.Disabled != nil
 	}
 	for _, name := range []string{
 		"not held before merge",
@@ -1101,9 +1125,12 @@ func TestMergify_releaseLinesGetTheRules(t *testing.T) {
 			continue
 		}
 		delete(rules, name)
-		b := baseOf(conds)
-		if got, want := fmt.Sprint(b), fmt.Sprint([]any{map[string]any{"or": []any{"base = main", releaseBase}}}); got != want {
-			t.Errorf("rule %q: base conditions = %s, want only %s", name, got, want)
+		if disabled[name] {
+			t.Errorf("rule %q is disabled", name)
+		}
+		got, want := baseOf(conds), []any{map[string]any{"or": []any{"base = main", releaseBase}}}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("rule %q: base conditions = %#v, want only %#v", name, got, want)
 		}
 	}
 	// The ejection notice has no base condition. Any other rule belongs in the list above.

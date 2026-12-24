@@ -2,7 +2,7 @@
 
 One table, pinned by `internal/release/ci_table_test.go`: the test reads `.github/workflows/ci.yml`, `release.yml` and `nightly.yml`, works out the events each job runs on from the workflow's triggers and the job's `if`, and fails when the result differs from this table (ADR 0160). To change what runs when, change the workflow and this table in the same pull request.
 
-Events: **pr** an ordinary pull request push; **draft** a Mergify merge-queue draft (a pull request on a `mergify/` branch, tested once per batch); **main** a push to main, and for `ci.yml` also to a `release/**` branch; **tag** a `v*` tag push (and the release dry run); **nightly** the schedule on main. A docs-only change (every path a Markdown file or under `docs/`, `scripts/ci-changes`) skips the heavy jobs (`test (linux)`, `test (linux, policy)`, `test (changed)`, `reproducible`, `conformance`) at job level; the cheap jobs below still report.
+Events: **pr** an ordinary pull request push; **draft** a Mergify merge-queue draft (a pull request on a `mergify/` branch, tested once per batch); **main** a push to main; **tag** a `v*` tag push (and the release dry run); **nightly** the schedule on main. A docs-only change (every path a Markdown file or under `docs/`, `scripts/ci-changes`) skips the heavy jobs (`test (linux)`, `test (linux, policy)`, `test (changed)`, `reproducible`, `conformance`) at job level; the cheap jobs below still report.
 
 | File | Job (check name) | Events | Gates | Notes |
 |---|---|---|---|---|
