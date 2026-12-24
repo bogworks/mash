@@ -177,7 +177,7 @@ func runLimitsApply(args []string, g cliframe.Global, env func(string) string, l
 			if err != nil {
 				return failErr(err)
 			}
-			return notFound(a)
+			return rt.in.notFound(a)
 		}
 		dry := rt.in.flags["--dry-run"]
 		var lines []string
