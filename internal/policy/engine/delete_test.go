@@ -495,6 +495,56 @@ func TestDeleteEndpointRefusesARecordThatLostWhatMashPutThere(t *testing.T) {
 	}
 }
 
+// With the target's key file missing, only the keys the removal takes are compared: another tool's key under its name
+// does not stop the delete, and the target's own key still does (#2983).
+func TestDeleteEndpointLostKeyIgnoresAnotherToolsKey(t *testing.T) {
+	const target = "acme.dev.c"
+	for _, lost := range []bool{false, true} {
+		w, committed := recordWorld(t)
+		ac, err := jwt.DecodeAccountClaims(committed)
+		must(t, err)
+		// The target's key has the template mash writes, so the removal takes it and not the other tool's.
+		c, err := listset.Compile(w.ls)
+		must(t, err)
+		i := slices.IndexFunc(c.Endpoints, func(e listset.EndpointTemplate) bool { return e.Sender == target })
+		own, err := w.keys.EndpointKey(target, false)
+		must(t, err)
+		mine := jwt.NewUserScope()
+		mine.Key, err = own.PublicKey()
+		must(t, err)
+		mine.Role, mine.Template.Permissions = target, c.Endpoints[i].Permissions
+		ac.SigningKeys.AddScopedSigner(mine)
+		asCommitted, err := ac.Encode(w.op) // without the other tool's key
+		must(t, err)
+		kp, err := nkeys.CreateAccount()
+		must(t, err)
+		other := jwt.NewUserScope()
+		other.Key, err = kp.PublicKey()
+		must(t, err)
+		other.Role = target
+		other.Template.Pub.Allow.Add("other.tool")
+		ac.SigningKeys.AddScopedSigner(other)
+		withOther, err := ac.Encode(w.op)
+		must(t, err)
+		w.commit(withOther)
+		w.dd.Ledger = w.ledger
+		have := asCommitted // the other tool's key is gone from the servers
+		if lost {
+			have = w.keyedToken(t, "acme.dev.a", "acme.ops.b")
+		}
+		w.serversHold(have, w.keyedToken(t, "acme.dev.a", "acme.ops.b"))
+		delete(w.keys.made, target)
+		_, err = deleteHeld(context.Background(), w.dd, target, w.rec.Generation, writeOnce)
+		var re *CreateRecordError
+		switch {
+		case !lost && (err != nil || w.cl.pushes != 1):
+			t.Fatalf("err %v, pushes %d", err, w.cl.pushes)
+		case lost && (!errors.As(err, &re) || !strings.Contains(err.Error(), target+": its scoped key is missing") || w.cl.pushes != 0):
+			t.Fatalf("err %v, pushes %d", err, w.cl.pushes)
+		}
+	}
+}
+
 // A rerun after a proved push whose record was not replaced: the target's own key is gone and its user key revoked.
 // That is the removal itself, not a loss.
 func TestDeleteEndpointRerunAllowsItsOwnFinishedRemoval(t *testing.T) {

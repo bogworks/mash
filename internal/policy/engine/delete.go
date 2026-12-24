@@ -74,6 +74,52 @@ func (s *Session) DeleteEndpoint(ctx context.Context, addr string, gen uint64, r
 	}, addr, gen, run)
 }
 
+// deleteRecord is committedRecord for a delete. With the endpoint's key file missing, the keys compared for it are the
+// ones the removal takes (committed): another tool's key under its name stays in the account, whatever became of it.
+func deleteRecord(ctx context.Context, d deleteDeps, inForce *listset.Compiled, committed []string, base, sender, user string) error {
+	var missing *CreateKeyError
+	if len(committed) == 0 || !errors.As(storedKey(d.Keys, sender), &missing) {
+		return committedRecord(ctx, d.Ledger, d.Keys, d.Issued, inForce, base, sender, user)
+	}
+	others := *inForce
+	others.Endpoints = slices.DeleteFunc(slices.Clone(inForce.Endpoints), func(e listset.EndpointTemplate) bool { return e.Sender == sender })
+	var differs []string
+	var re *CreateRecordError
+	if err := committedRecord(ctx, d.Ledger, d.Keys, d.Issued, &others, base, sender, user); errors.As(err, &re) {
+		differs = re.Differs
+	} else if err != nil {
+		return err
+	}
+	tok, err := d.Ledger.InForceJWT()
+	if err != nil {
+		return err
+	}
+	want, err := jwt.DecodeAccountClaims(tok)
+	if err != nil {
+		return fmt.Errorf("the account record in force does not decode: %w", err)
+	}
+	have, err := jwt.DecodeAccountClaims(base)
+	if err != nil {
+		return fmt.Errorf("the account record the servers hold does not decode: %w", err)
+	}
+	_, revoked := have.Revocations[user]
+	for _, k := range committed {
+		committedScope, _ := want.SigningKeys.GetScope(k)
+		switch held, ok := have.SigningKeys.GetScope(k); {
+		case !ok:
+			if !revoked { // revoked: an earlier run of this delete removed it
+				differs = append(differs, sender+": its scoped key is missing")
+			}
+		case policyapply.ScopeKey(held) != policyapply.ScopeKey(committedScope):
+			differs = append(differs, sender+": its scoped key has other settings")
+		}
+	}
+	if len(differs) > 0 {
+		return &CreateRecordError{Differs: differs}
+	}
+	return nil
+}
+
 // storedKey is nil when the key store holds a scoped key of sender. For an endpoint in force whose key the record in
 // force does not name either, nothing says which key of the account to remove.
 func storedKey(keys createKeys, sender string) error {
@@ -182,7 +228,7 @@ func deleteEndpoint(ctx context.Context, d deleteDeps, sender string, gen uint64
 				// The record written becomes the one in force: nothing mash put in it may be missing from it, but
 				// for this endpoint's own removal by an earlier run.
 				CheckBase: func(base string) error {
-					if err := committedRecord(ctx, d.Ledger, d.Keys, d.Issued, inC, base, sender, user); err != nil {
+					if err := deleteRecord(ctx, d, inC, committed, base, sender, user); err != nil {
 						return err
 					}
 					if !senderWasInForce || len(committed) > 0 {
