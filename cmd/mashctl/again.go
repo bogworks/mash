@@ -68,8 +68,8 @@ func flagWord(flag, value, placeholder string) string {
 
 // againWord is value as one word of a shell command, or placeholder when it is empty or must not be shown.
 func againWord(value, placeholder string) string {
-	v := config.Escape(value) // not cut: the command is run again as printed
-	if v == "" || echo.Path(v) != v {
+	v := config.Escape(value)                       // not cut: the command is run again as printed
+	if v == "" || v != value || echo.Path(v) != v { // an escaped value names something else
 		return placeholder
 	}
 	return shellQuote(v)

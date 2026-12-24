@@ -474,6 +474,9 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 	return res, nil
 }
 
+// recordKept is what a delete whose push no server applied says is left.
+const recordKept = "the record before this write is still in force"
+
 // trueKeysMsg is msg, a refusal, made true for a delete that has cancelled so many earlier keys, or that finishes one
 // that was stopped: that one may have cancelled the current key already, so nothing says that it is still valid.
 func trueKeysMsg(msg string, stopped bool, cancelled int) string {
@@ -488,7 +491,8 @@ func trueKeysMsg(msg string, stopped bool, cancelled int) string {
 	if !stopped {
 		keys += "; the current key is still valid"
 	}
-	return strings.NewReplacer(ctl.NotRevoked, keys, "nothing was changed", only, "nothing was revoked", only, "nothing was pushed", only).Replace(msg)
+	return strings.NewReplacer(ctl.NotRevoked, keys, "nothing was changed", only, "nothing was revoked", only, "nothing was pushed", only,
+		recordKept, only+"\n  "+recordKept).Replace(msg)
 }
 
 // credsToMove says whether delete has a creds file to set aside (or to refuse) at path, or the staged copy of one.

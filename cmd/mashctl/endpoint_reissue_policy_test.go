@@ -350,7 +350,7 @@ func TestReissueUnderPolicyRejectedByEveryServer(t *testing.T) {
 			t.Errorf("stderr lacks %q:\n%s", want, se)
 		}
 	}
-	again := "mashctl endpoint reissue " + a.String() + " --out " + newJoin + " --public-key " + newFile
+	again := "mashctl endpoint reissue " + a.String() + " --out " + shellQuote(newJoin) + " --public-key " + shellQuote(newFile)
 	if !strings.HasSuffix(strings.Join(strings.Fields(se), " "), strings.Join(strings.Fields(again), " ")) {
 		t.Errorf("the hint does not end with %q:\n%s", again, se)
 	}
@@ -662,7 +662,20 @@ func TestReissueUnderPolicyRejectedKeepsTheStagedKey(t *testing.T) {
 	if rec, _ := s.record(a); rec.User != oldPub {
 		t.Errorf("the directory moved to %s", rec.User)
 	}
-	if _, err := os.Lstat(join + ".pending"); err != nil {
-		t.Errorf("the staged key is gone: %v", err)
+	seed, err := os.ReadFile(join + ".pending")
+	if err != nil {
+		t.Fatalf("the staged key is gone: %v", err)
+	}
+	kp, err := nkeys.ParseDecoratedUserNKey(seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	staged, _ := kp.PublicKey()
+	fake.writeErr = nil
+	if _, se, code := s.run("endpoint", "reissue", a.String(), "--out", join); code != 0 {
+		t.Fatalf("run again: %d %q", code, se)
+	}
+	if rec, _ := s.record(a); rec.User != staged {
+		t.Errorf("the directory has %s, the staged key was %s", rec.User, staged)
 	}
 }
