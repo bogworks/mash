@@ -662,7 +662,8 @@ func TestCreateWriteErrorNamesTheKeyStore(t *testing.T) {
 			!strings.Contains(b.lines[0], want) || !strings.HasSuffix(b.lines[0], "; nothing was changed") {
 			t.Errorf("lines %q", b.lines)
 		}
-		for _, want := range []string{"\n  endpoints/" + addr.String() + ".nk\n", "\n  " + again + "\n", "does not repair this"} {
+		for _, want := range []string{"\n  endpoints/" + addr.String() + ".nk\n", "\n  " + again + "\n",
+			"\n  mashctl endpoint delete " + addr.String() + "\n", "\n  mashctl policy apply FILE"} {
 			if !strings.Contains(b.hint, want) {
 				t.Errorf("no %q in hint %q", want, b.hint)
 			}

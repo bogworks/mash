@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -408,16 +409,20 @@ func (s *Issuer) AddEndpoint(ctx context.Context, ep listset.EndpointTemplate) (
 
 // RemoveEndpoint builds the account JWT of an endpoint delete: the inverse of AddEndpoint. From the account record the
 // servers agree on (current), it removes the one scoped signing key of endpoint sender (role = sender and the public key
-// the key store holds for it) and revokes user, the endpoint's user public key, at time at. A revocation is only ever
+// committed names, or else the one the key store holds for it) and revokes user, the endpoint's user public key, at time at. A revocation is only ever
 // raised: one already at a later time stays. Every other signing key, scope, claim, limit and revocation is carried
 // unchanged. It sets the applied record SignedFrom reports.
 //
-// done is true, and tok is the account JWT the servers agree on, when the key store's key is not in it and user is
-// already revoked at any time: the removed signer already kills the credential, so a rerun after a write that was
-// proved, or one every server now agrees on, signs nothing. When the key is gone and no revocation exists, only the
-// revocation is added. Another tool's key, whatever its role, is carried unchanged (ADR 0204). The key store's key
-// under another role or with no scope is an error: it would stay trusted.
-func (s *Issuer) RemoveEndpoint(ctx context.Context, sender, user string, at time.Time) (tok string, done bool, err error) {
+// When committed names keys and the key store's key is one of them, that one is removed; else those of committed are:
+// they are what the record in force names for the endpoint. kept are the keys under the endpoint's role that the record
+// in force holds when gone: a finished removal left them. gone says the list set in force no longer has the endpoint.
+//
+// done is true, and tok is the account JWT the servers agree on, when none of those keys is in it and user is already
+// revoked at any time: the removed signer already kills the credential, so a rerun after a write that was proved, or
+// one every server now agrees on, signs nothing. When the keys are gone and no revocation exists, only the revocation is
+// added. Another tool's key, whatever its role, is carried unchanged (ADR 0204). A key to be removed that is there under
+// another role or with no scope is an error: it would stay trusted.
+func (s *Issuer) RemoveEndpoint(ctx context.Context, sender, user string, at time.Time, committed []string, gone bool, kept []string) (tok string, done bool, err error) {
 	if s.Owner == "" || !strings.HasPrefix(sender, s.Owner+".") {
 		return "", false, fmt.Errorf("endpoint %q is not an endpoint of owner %q", sender, s.Owner)
 	}
@@ -433,31 +438,52 @@ func (s *Issuer) RemoveEndpoint(ctx context.Context, sender, user string, at tim
 	s.from, s.base = s.baseTok, snap
 	agreed := s.baseTok
 	s.mu.Unlock()
+	// The key store's key, when the record in force names it, is the only one removed: another key under the name, alike
+	// or not, is another tool's. When it does not, or the key file is missing, the keys the record names are removed. A
+	// rerun of a delete that replaced the record but did not finish (gone) needs no key file once the user is revoked.
+	var pub string // the key store's key, "" when it has none
+	_, userRevoked := base.Revocations[user]
 	kp, err := s.Keys.EndpointKey(sender, false)
-	if err != nil {
+	switch {
+	case errors.Is(err, ctlkeys.ErrNoEndpointKey) && (len(committed) > 0 || gone && userRevoked):
+	case err != nil:
 		return "", false, fmt.Errorf("endpoint %s: %w", sender, err)
+	default:
+		pub, err = kp.PublicKey()
+		kp.Wipe()
+		if err != nil {
+			return "", false, fmt.Errorf("endpoint %s: %w", sender, err)
+		}
 	}
-	pub, err := kp.PublicKey()
-	kp.Wipe()
-	if err != nil {
-		return "", false, fmt.Errorf("endpoint %s: %w", sender, err)
+	// An earlier run finished the account write: a key it left and recorded (kept) is another tool's, whatever the key
+	// file holds now. One no record holds, as a create leaves when it could not update the record, still goes.
+	if gone && userRevoked && slices.Contains(kept, pub) {
+		pub = ""
 	}
-	found := false
-	if scope, ok := base.SigningKeys.GetScope(pub); ok {
+	remove := committed
+	if pub != "" && (len(committed) == 0 || slices.Contains(committed, pub)) {
+		remove = []string{pub}
+	}
+	var found []string
+	for _, k := range remove {
+		scope, ok := base.SigningKeys.GetScope(k)
+		if !ok {
+			continue
+		}
 		if us, scoped := scope.(*jwt.UserScope); !scoped || us == nil || us.Role != sender {
 			return "", false, fmt.Errorf("the account carries the key of endpoint %s under another role or with no scope, so it would stay trusted: nothing was signed", sender)
 		}
-		found = true
+		found = append(found, k)
 	}
 	old, revoked := base.Revocations[user]
-	if !found && revoked {
+	if len(found) == 0 && revoked {
 		if s.Mixed() {
 			return "", false, errors.New("the servers hold different records: the key is not proved on every server, so nothing is written")
 		}
 		return agreed, true, nil
 	}
-	if found {
-		delete(base.SigningKeys, pub)
+	for _, k := range found {
+		delete(base.SigningKeys, k)
 	}
 	if !revoked || old < at.Unix() {
 		if base.Revocations == nil {
