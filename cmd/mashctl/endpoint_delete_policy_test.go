@@ -518,3 +518,39 @@ func TestPolicyDeleteErrorNamesTheKeyStore(t *testing.T) {
 		}
 	}
 }
+
+// A delete of an address that only the policy record names says so and names the create that finishes it.
+func TestDeleteUnderPolicyOfAHalfCreatedEndpoint(t *testing.T) {
+	s := newShowEnv(t, true)
+	s.state(3, 0, policyapply.StateApplied)
+	name := strings.Fields(showEndpoints)[0]
+	said := func() string {
+		t.Helper()
+		out, se, code := s.run("endpoint", "delete", name, "--yes")
+		if code != 1 || out != "" {
+			t.Fatalf("exit %d, stdout %q, stderr %q", code, out, se)
+		}
+		return strings.Join(strings.Fields(se), " ")
+	}
+	want := []string{"the policy record names it", "hint: mashctl endpoint create " + name}
+	got := said()
+	for _, w := range append(want, "from your backup") {
+		if !strings.Contains(got, w) {
+			t.Errorf("no key: %q not in %q", w, got)
+		}
+	}
+	kp, err := s.keys().EndpointKey(name, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kp.Wipe()
+	got = said()
+	for _, w := range want {
+		if !strings.Contains(got, w) {
+			t.Errorf("with the key: %q not in %q", w, got)
+		}
+	}
+	if strings.Contains(got, "backup") {
+		t.Errorf("with the key: %q", got)
+	}
+}
