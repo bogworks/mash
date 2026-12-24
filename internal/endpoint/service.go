@@ -10,6 +10,7 @@ import (
 	"io"
 	"runtime/debug"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -664,8 +665,12 @@ func tokenSource() io.Reader {
 	return rand.Reader
 }
 
-// secretInbox is a reply subject that no peer can guess (storedmsg.Inbox).
-func secretInbox(nc *nats.Conn) string { return storedmsg.Inbox(nc, tokenSource()) }
+// secretInbox is a reply subject that no peer can guess, for a request that peers receive: _INBOX.<owner>.<flat> and a
+// token of its own. The connection's prefix has one more token, which it must not show (storedmsg.PrivateInboxes).
+func secretInbox(nc *nats.Conn) string {
+	t := strings.Split(storedmsg.Inbox(nc, tokenSource()), ".")
+	return strings.Join(append(t[:min(len(t)-1, 3)], t[len(t)-1]), ".")
+}
 
 // BuildRevision is the commit a binary was built from: the ldflag value, else the VCS revision go build stamped (with
 // "+dirty" for a modified tree), else "".

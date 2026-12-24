@@ -31,6 +31,7 @@ import (
 	"github.com/bogworks/mash/internal/natsauth"
 	"github.com/bogworks/mash/internal/sap"
 	"github.com/bogworks/mash/internal/store"
+	"github.com/bogworks/mash/internal/storedmsg"
 )
 
 // lookupWait bounds the account lookup of init (a variable so tests need not wait for the full time).
@@ -1187,7 +1188,7 @@ func dialAdmin(cfg config.Config, url string, raw []byte) (*nats.Conn, error) {
 		return nil, err
 	}
 	c, err := nats.Connect(url, append(append(natsauth.TLSOptions(cfg.TLSCA, cfg.TLSCert, cfg.TLSKey), tlsReq...),
-		natsauth.UserCredentialBytes(raw), nats.Name("mashctl-init-admin"), nats.Timeout(connectTimeout), nats.MaxReconnects(0))...)
+		natsauth.UserCredentialBytes(raw), nats.Name("mashctl-init-admin"), storedmsg.PrivateInboxes("_INBOX"), nats.Timeout(connectTimeout), nats.MaxReconnects(0))...)
 	if err != nil {
 		return nil, natsauth.TLSHint(err)
 	}
