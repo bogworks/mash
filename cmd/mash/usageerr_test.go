@@ -57,6 +57,8 @@ func TestMashUsageErrorShapes(t *testing.T) {
 		{[]string{"--bogus", "prompt"}, "unknown flag --bogus", "mash prompt --help"},
 		{[]string{"frob", "--bogus"}, `unknown command "frob"`, "mash --help"},
 		{[]string{"status", "extra"}, `unexpected argument "extra"`, "mash status --help"},
+		// --json=true as the value of another flag does not ask for JSON
+		{[]string{"who", "--role", "--json=true", "--bogus"}, "unknown flag --bogus", "mash who --help"},
 		{[]string{"key", "frob"}, `unknown command "frob"`, "mash key --help"},
 		{[]string{"key", "--bogus"}, "unknown flag --bogus", "mash key --help"},
 		{[]string{"key", "create", "--bogus"}, "unknown flag --bogus", "mash key create --help"},
@@ -90,6 +92,8 @@ func TestMashJSONWithValueIsRefusedInJSON(t *testing.T) {
 	check([]string{"key", "--json=true"}, unknown, "mash key --help")
 	check([]string{"key", "--json=true", "create"}, unknown, "mash key --help")
 	check([]string{"serve", "--json=true"}, unknown, "mash serve --help")
+	// hook does not run
+	check([]string{"hook", "--json=true"}, unknown, "mash hook --help")
 	for _, v := range []string{"send", "inbox", "read", "who", "status", "doctor", "version", "join", "key create"} {
 		words, hint := strings.Fields(v), "mash "+v+" --help"
 		check(append([]string{"--json=true"}, words...), unknown, hint)
@@ -102,6 +106,12 @@ func TestMashJSONWithValueIsRefusedInJSON(t *testing.T) {
 	bad := map[string]string{"HOME": t.TempDir(), skipVar: "yes"}
 	if out, errb, code := statusOut(t, bad, "--json=true", "who"); code != 1 || errb != "" || !strings.HasPrefix(out, `{"error":"`+skipVar) {
 		t.Errorf("refused setting: exit %d, stdout %q, stderr %q", code, out, errb)
+	}
+	// in the words of a prompt it is text, so that refusal is too
+	for _, args := range [][]string{{"prompt", "a.b.c", "--json=true"}, {"--server", "tls://x:4222", "prompt", "a.b.c", "--json=true"}} {
+		if out, errb, code := statusOut(t, bad, args...); code != 1 || out != "" || !strings.HasPrefix(errb, "error: "+skipVar) {
+			t.Errorf("%v, refused setting: exit %d, stdout %q, stderr %q", args, code, out, errb)
+		}
 	}
 	// after "--" it is text, not an option
 	for _, args := range [][]string{{"status", "--", "--json=true"}, {"status", "--", "--json"}} {
