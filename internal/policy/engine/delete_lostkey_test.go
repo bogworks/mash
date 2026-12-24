@@ -60,9 +60,7 @@ func TestDeleteEndpointLostKey(t *testing.T) {
 			if err := run(stopped); !errors.Is(err, stopped) {
 				t.Fatal(err)
 			}
-			if how == "missing" {
-				must(t, run(nil))
-			}
+			must(t, run(nil))
 			unlock()
 			now := w.account(t).SigningKeys
 			if now.Contains(lost) || len(now) != len(before)-1 {

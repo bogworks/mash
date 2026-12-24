@@ -191,7 +191,8 @@ func createWriteError(addr sap.Address, err error, again string) error {
 		// Restoring the file keeps the address: that of a deleted endpoint cannot be used again.
 		return &epBare{lines: []string{"not applied: " + name + ": " + ke.Error() + "; nothing was changed"},
 			hint: "restore this file of the key store from your backup:\n  endpoints/" + name + ".nk\n  then run again:\n  " + again +
-				"\n  With no backup, delete an endpoint that mashctl endpoint list shows (its\n  name cannot be used again), then run: mashctl policy apply"}
+				"\n  With no backup, delete it (its name cannot be used again), then apply:\n  mashctl endpoint delete " + name +
+				"\n  mashctl policy apply FILE"}
 	case errors.As(err, &pe):
 		lines := []string{fmt.Sprintf("%s: %s; no credential issued, so it cannot connect yet", name, pe.Error())}
 		row := func(n string) string { // the server URL when known, else its name

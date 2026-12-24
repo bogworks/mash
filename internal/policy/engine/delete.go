@@ -154,8 +154,14 @@ func deleteEndpoint(ctx context.Context, d deleteDeps, sender string, gen uint64
 			if err != nil {
 				return err
 			}
+			var kept []string
+			if !senderWasInForce {
+				if kept, err = recordedKeys(d.Ledger, sender); err != nil {
+					return err
+				}
+			}
 			w, err = policyapply.DeleteEndpoint(ctx, policyapply.DeleteEndpointInput{
-				Cluster: d.Cluster, Issuer: d.Remover, Sender: sender, User: user, At: at, Committed: committed, Gone: !senderWasInForce, Owner: d.Owner, Account: d.Account,
+				Cluster: d.Cluster, Issuer: d.Remover, Sender: sender, User: user, At: at, Committed: committed, Gone: !senderWasInForce, Kept: kept, Owner: d.Owner, Account: d.Account,
 				Trust: d.Trust, Limits: d.Limits, Servers: d.Servers, BeforeCompare: d.Ledger.CheckLease,
 				// The record written becomes the one in force: nothing mash put in it may be missing from it, but
 				// for this endpoint's own removal by an earlier run.
@@ -219,6 +225,26 @@ func committedKeys(ledger policyapply.ReceivedLedger, inForce *listset.Compiled,
 		want := jwt.NewUserScope()
 		want.Key, want.Role, want.Template.Permissions = k, sender, inForce.Endpoints[i].Permissions
 		if sc, _ := ac.SigningKeys.GetScope(k); policyapply.ScopeKey(sc) == policyapply.ScopeKey(want) {
+			keys = append(keys, k)
+		}
+	}
+	return keys, nil
+}
+
+// recordedKeys are the scoped keys under the role sender that the account record in force holds.
+func recordedKeys(ledger policyapply.ReceivedLedger, sender string) ([]string, error) {
+	tok, err := ledger.InForceJWT()
+	if err != nil {
+		return nil, err
+	}
+	ac, err := jwt.DecodeAccountClaims(tok)
+	if err != nil {
+		return nil, fmt.Errorf("the account record in force does not decode: %w", err)
+	}
+	var keys []string
+	for _, k := range ac.SigningKeys.Keys() {
+		sc, _ := ac.SigningKeys.GetScope(k)
+		if us, ok := sc.(*jwt.UserScope); ok && us.Role == sender {
 			keys = append(keys, k)
 		}
 	}
