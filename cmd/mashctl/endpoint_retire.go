@@ -68,6 +68,7 @@ type policyAccount struct {
 type policyDeleted struct {
 	servers int
 	wrote   bool // false when the removal ran but pushed nothing (the key was already gone)
+	proof   revokeProof
 }
 
 // retireOpts are the choices of one removal.
@@ -445,6 +446,9 @@ func retireAddress(addr sap.Address, opts retireOpts, env func(string) string, l
 				return retireResult{}, perr
 			}
 			derr, res.policy = runErr, pd
+			if pd != nil {
+				revokeOut.SetProof(pd.proof)
+			}
 		} else {
 			derr = deprovisionIfUser(adm, ctx, addr, user)
 		}

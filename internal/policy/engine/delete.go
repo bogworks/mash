@@ -24,6 +24,8 @@ var _ policyapply.EndpointRemover = (*policyserve.Issuer)(nil)
 type DeleteEndpointResult struct {
 	// Proved is the number of servers proved to apply the account record, and Servers the number of servers asked.
 	Proved, Servers int
+	// ByApplied and ByStored name the servers proved by the record they apply and by the record they store.
+	ByApplied, ByStored []string
 	// Done is true when the account already lacked the endpoint's key (a rerun): nothing was pushed.
 	Done bool
 	// Generation is the generation in force; a delete changes the record at the same generation.
@@ -215,7 +217,8 @@ func deleteEndpoint(ctx context.Context, d deleteDeps, sender string, gen uint64
 				return DeleteEndpointResult{}, fmt.Errorf("the account was written but the policy record was not updated: %w", err)
 			}
 		}
-		res := DeleteEndpointResult{Proved: w.Proved, Servers: d.Servers, Done: w.Done, Generation: int(gen)}
+		res := DeleteEndpointResult{Proved: w.Proved, Servers: d.Servers, Done: w.Done, Generation: int(gen),
+			ByApplied: w.ByApplied, ByStored: w.ByStored}
 		if res.Servers == 0 {
 			res.Proved = res.Servers
 		}

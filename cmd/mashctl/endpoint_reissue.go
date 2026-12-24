@@ -248,6 +248,7 @@ type reissuePush = func(ctx context.Context, users []string, at time.Time, recor
 type policyReissued struct {
 	proved, servers int  // the servers proved to apply the account record, and the servers asked
 	wrote           bool // a push happened (false: the old key was already revoked, or the rotation needed none)
+	proof           revokeProof
 }
 
 // policyReissuedLine is the success line of a reissue under a policy: the write's server count when a write happened,
@@ -920,6 +921,7 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		err = runErr
 		if err == nil && pol != nil {
 			acked = pol.proved
+			*r.proof = pol.proof
 		}
 	} else {
 		err = issue()

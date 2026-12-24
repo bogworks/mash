@@ -71,7 +71,7 @@ func (f *fakeReissueEngine) ReissueEndpoint(ctx context.Context, addr string, ge
 		if f.afterErr != nil {
 			return engine.ReissueWritten{}, f.afterErr
 		}
-		return engine.ReissueWritten{Proved: 2, Servers: 2, Done: f.done}, nil
+		return engine.ReissueWritten{Proved: 2, Servers: 2, Done: f.done, ByApplied: []string{"nats-2"}, ByStored: []string{"nats-10"}}, nil
 	}
 	return engine.ReissueEndpointResult{}, run(ctx, scoped, write)
 }

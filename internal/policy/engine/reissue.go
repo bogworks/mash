@@ -57,6 +57,8 @@ func (e *PushError) Unwrap() error { return e.Err }
 type ReissueEndpointResult struct {
 	// Proved is the number of servers proved to apply the account record, and Servers the number of servers asked.
 	Proved, Servers int
+	// ByApplied and ByStored name the servers proved by the record they apply and by the record they store.
+	ByApplied, ByStored []string
 	// Done is true when the account already revoked the user key at or after the time asked (a rerun): nothing was pushed.
 	Done bool
 	// Generation is the generation in force; a reissue changes the record at the same generation.
@@ -196,7 +198,8 @@ func reissueEndpoint(ctx context.Context, d reissueDeps, sender string, gen uint
 	write := func(ctx context.Context, users []string, at time.Time, record func(context.Context) error) (ReissueWritten, error) {
 		out, err := revokeWrite(ctx, d, in, sender, users, at, false, record)
 		if err == nil {
-			last = ReissueEndpointResult{Proved: out.Proved, Servers: out.Servers, Done: out.Done, Generation: int(gen)}
+			last = ReissueEndpointResult{Proved: out.Proved, Servers: out.Servers, Done: out.Done, Generation: int(gen),
+				ByApplied: out.ByApplied, ByStored: out.ByStored}
 		}
 		return out, err
 	}

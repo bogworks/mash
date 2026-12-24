@@ -92,7 +92,7 @@ func policyDeleteRun(ctx context.Context, eng deleteEngine, addr sap.Address, ge
 			if err != nil {
 				return err
 			}
-			out = &policyDeleted{servers: r.Servers, wrote: !r.Done}
+			out = &policyDeleted{servers: r.Servers, wrote: !r.Done, proof: revokeProof{Applied: r.ByApplied, Stored: r.ByStored}}
 			return nil
 		})
 		return runErr

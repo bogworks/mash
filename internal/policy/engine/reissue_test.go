@@ -194,7 +194,8 @@ func TestReissueEndpointWritesAndReplacesUnderTheLock(t *testing.T) {
 	if calls != 1 || wrote != 1 || w.cl.pushes != 1 || w.rev.calls != 1 || w.rev.users[0] != "UUSER" || w.rev.senders[0] != "acme.dev.c" {
 		t.Errorf("calls %d, writes %d, pushes %d, revokes %d %v", calls, wrote, w.cl.pushes, w.rev.calls, w.rev.users)
 	}
-	if !reflect.DeepEqual(inRun, ReissueWritten{Proved: 2, Servers: 2, ByApplied: []string{"s1", "s2"}}) || res != (ReissueEndpointResult{Proved: 2, Servers: 2, Generation: int(w.rec.Generation)}) {
+	if both := []string{"s1", "s2"}; !reflect.DeepEqual(inRun, ReissueWritten{Proved: 2, Servers: 2, ByApplied: both}) ||
+		!reflect.DeepEqual(res, ReissueEndpointResult{Proved: 2, Servers: 2, ByApplied: both, Generation: int(w.rec.Generation)}) {
 		t.Errorf("result %+v (in run %+v)", res, inRun)
 	}
 	if w.ledger.locked {
@@ -321,7 +322,7 @@ func TestReissueEndpointWriteErrorLeavesTheLedger(t *testing.T) {
 	if !errors.As(err, &se) || se.Limit != 10 {
 		t.Fatalf("err = %v", err)
 	}
-	if res != (ReissueEndpointResult{}) || w.cl.pushes != 0 || w.ledger.replaced != 0 || w.ledger.locked {
+	if !reflect.DeepEqual(res, ReissueEndpointResult{}) || w.cl.pushes != 0 || w.ledger.replaced != 0 || w.ledger.locked {
 		t.Errorf("result %+v, pushes %d, replacements %d, locked %v", res, w.cl.pushes, w.ledger.replaced, w.ledger.locked)
 	}
 	if jwt, _ := w.ledger.InForceJWT(); jwt != w.agreed {
@@ -345,7 +346,7 @@ func TestReissueEndpointPartialWritePassesThrough(t *testing.T) {
 	if pe.URLs["s1"] != "tls://s1:4222" {
 		t.Errorf("URLs = %v", pe.URLs)
 	}
-	if res != (ReissueEndpointResult{}) || w.ledger.replaced != 0 {
+	if !reflect.DeepEqual(res, ReissueEndpointResult{}) || w.ledger.replaced != 0 {
 		t.Errorf("result %+v, replaced %d", res, w.ledger.replaced)
 	}
 }
@@ -356,7 +357,7 @@ func TestReissueEndpointRunError(t *testing.T) {
 	res, err := reissueEndpoint(context.Background(), w.rd, "acme.dev.c", w.rec.Generation, func(context.Context, func(context.Context) (nkeys.KeyPair, error), ReissueWriteFunc) error {
 		return boom
 	})
-	if err != boom || res != (ReissueEndpointResult{}) {
+	if err != boom || !reflect.DeepEqual(res, ReissueEndpointResult{}) {
 		t.Fatalf("err %v, result %+v", err, res)
 	}
 	if w.rev.calls != 0 || w.cl.pushes != 0 || w.ledger.replaced != 0 || w.ledger.locked {

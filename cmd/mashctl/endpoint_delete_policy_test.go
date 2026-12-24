@@ -64,7 +64,8 @@ func (f *fakeDeleteEngine) DeleteEndpoint(ctx context.Context, addr string, gen 
 		if f.onWrite != nil {
 			f.onWrite()
 		}
-		return engine.DeleteEndpointResult{Proved: 2, Servers: 2, Done: f.done, Generation: int(gen)}, nil
+		return engine.DeleteEndpointResult{Proved: 2, Servers: 2, Done: f.done, Generation: int(gen),
+			ByApplied: []string{"nats-2"}, ByStored: []string{"nats-10"}}, nil
 	}
 	return engine.DeleteEndpointResult{}, run(ctx, write)
 }

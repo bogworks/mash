@@ -78,7 +78,8 @@ func policyReissueRun(ctx context.Context, cfg config.Config, env func(string) s
 			if err != nil {
 				return err
 			}
-			out = &policyReissued{proved: w.Proved, servers: w.Servers, wrote: !w.Done}
+			out = &policyReissued{proved: w.Proved, servers: w.Servers, wrote: !w.Done,
+				proof: revokeProof{Applied: w.ByApplied, Stored: w.ByStored}}
 			return nil
 		})
 		return runErr

@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -169,7 +170,7 @@ func TestDeleteEndpointWritesAndReplacesUnderTheLock(t *testing.T) {
 	if calls != 1 || wrote != 1 || w.cl.pushes != 1 || w.rem.calls != 1 || w.rem.users[0] != "UUSER" {
 		t.Errorf("calls %d, writes %d, pushes %d, removes %d %v", calls, wrote, w.cl.pushes, w.rem.calls, w.rem.users)
 	}
-	if res != inRun || res.Done || res.Generation != int(w.rec.Generation) || res.Proved != 2 || res.Servers != 2 {
+	if !reflect.DeepEqual(res, inRun) || !slices.Equal(res.ByApplied, []string{"s1", "s2"}) || res.Done || res.Generation != int(w.rec.Generation) || res.Proved != 2 || res.Servers != 2 {
 		t.Errorf("result %+v (in run %+v)", res, inRun)
 	}
 	if w.ledger.locked {
@@ -227,7 +228,7 @@ func TestDeleteEndpointPartialWriteLeavesTheLedger(t *testing.T) {
 	if pe.URLs["s1"] != "tls://s1:4222" {
 		t.Errorf("URLs = %v", pe.URLs)
 	}
-	if res != (DeleteEndpointResult{}) {
+	if !reflect.DeepEqual(res, DeleteEndpointResult{}) {
 		t.Errorf("result %+v", res)
 	}
 	if w.ledger.replaced != 0 {
@@ -363,7 +364,7 @@ func TestDeleteEndpointRunErrorWithoutWrite(t *testing.T) {
 	w := newDeleteWorld(t, threeEndpoints, "s1", "s2")
 	boom := errors.New("boom")
 	res, err := deleteHeld(context.Background(), w.dd, "acme.dev.c", w.rec.Generation, func(context.Context, DeleteWriteFunc) error { return boom })
-	if err != boom || res != (DeleteEndpointResult{}) {
+	if err != boom || !reflect.DeepEqual(res, DeleteEndpointResult{}) {
 		t.Fatalf("err %v, result %+v", err, res)
 	}
 	if w.rem.calls != 0 || w.cl.pushes != 0 || w.ledger.replaced != 0 || w.ledger.locked {
@@ -371,7 +372,7 @@ func TestDeleteEndpointRunErrorWithoutWrite(t *testing.T) {
 	}
 	// A run that returns nil without writing gives a zero result and no error.
 	res, err = deleteHeld(context.Background(), w.dd, "acme.dev.c", w.rec.Generation, func(context.Context, DeleteWriteFunc) error { return nil })
-	if err != nil || res != (DeleteEndpointResult{}) {
+	if err != nil || !reflect.DeepEqual(res, DeleteEndpointResult{}) {
 		t.Fatalf("err %v, result %+v", err, res)
 	}
 }
