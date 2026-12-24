@@ -573,3 +573,37 @@ func TestEndpointCreateOverAStoppedReissueRefuses(t *testing.T) {
 		}
 	}
 }
+
+// A reissue that another one overtook removes only its own files: a join file and a staged key that another run has
+// written at the same paths since are left, and the error says so.
+func TestEndpointSupersededLeavesAnotherRunsFiles(t *testing.T) {
+	h := newFleetEnv(t)
+	fakeRevoke(t, nil)
+	a := ad("overtaken")
+	h.seed(a)
+	p := filepath.Join(t.TempDir(), "o.join")
+	theirs, staged := []byte("another run's join file\n"), []byte(seedOf(nkeys.CreateUser))
+	epBeforeVerify = func() {
+		rec, _ := h.record(a)
+		_, other := h.e.Mint(h.t, ad("other"))
+		if _, err := h.adminOf().SetUser(context.Background(), a, h.e.Account, rec.User, other); err != nil {
+			h.t.Error(err)
+		}
+		mustWrite(t, p, theirs)
+		mustWrite(t, p+".pending", staged)
+	}
+	t.Cleanup(func() { epBeforeVerify = nil })
+	so, se, code := h.run("endpoint", "reissue", a.String(), "--out", p, "--json")
+	var e struct{ Error string }
+	if err := json.Unmarshal([]byte(so), &e); err != nil || code != 1 || se != "" {
+		t.Fatalf("%d %q %q %v", code, so, se, err)
+	}
+	if !strings.Contains(e.Error, "another reissue changed") || !strings.Contains(e.Error, p+" does not hold them now and was left") {
+		t.Errorf("the error: %q", e.Error)
+	}
+	for path, want := range map[string][]byte{p: theirs, p + ".pending": staged} {
+		if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, want) {
+			t.Errorf("%s was removed or changed: %v", path, err)
+		}
+	}
+}

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -94,6 +95,28 @@ func epHeldDetail(by, idle, lockPath string, oldDir bool) string {
 		}
 	}
 	return head + "; the lock is released when that run ends or is killed; run this again later"
+}
+
+// epOutHolds reports whether the file at path holds a credential of the key pub for addr: the creds file, or with join
+// the creds or the user JWT in the join file.
+func epOutHolds(path string, addr sap.Address, join bool, pub string) bool {
+	if have, _, err := epOutUser(path, addr, join); err == nil {
+		return have == pub
+	}
+	if !join {
+		return false
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	defer clear(raw)
+	var j joinFile
+	if json.Unmarshal(raw, &j) != nil {
+		return false
+	}
+	uc, err := jwt.DecodeUserClaims(j.UserJWT)
+	return err == nil && uc.Subject == pub && uc.Name == addr.String()
 }
 
 // runEndpointReissue is `mashctl endpoint reissue`.
@@ -1096,12 +1119,21 @@ func (r epRun) reissue(addr sap.Address, makeKey bool, pub, outPath string, resu
 		return "", 0, nil, &epFail{code: "server", detail: fmt.Sprintf("endpoint %s was reissued and %s was written%s, but the result could not be confirmed (%s) and the file was kept: run %s and compare its key with the one in the file.%s", addr, outPath, old, admin.RewordUnavailable(verr.Error()), r.show, kept), again: true}
 	}
 	if cur != res.PublicKey {
-		os.Remove(outPath)
-		os.Remove(marker)
-		if makeKey {
-			os.Remove(pending)
+		// Another run may have written either path since: only what still holds this run's key is removed.
+		fate := "they were removed"
+		if epOutHolds(outPath, addr, r.join, res.PublicKey) {
+			os.Remove(outPath)
+		} else {
+			fate = fmt.Sprintf("%s does not hold them now and was left", outPath)
 		}
-		return "", 0, nil, &epFail{code: "superseded", detail: fmt.Sprintf("another reissue changed %s's key while this one ran, so the credentials this run wrote are for a key that is no longer the endpoint's; they were removed%s", addr, oldFileNote(bak)), again: true}
+		if makeKey {
+			if made && epStagedPub(pending) == res.PublicKey {
+				os.Remove(pending)
+			}
+		} else if ok, _ := epMarkerMatches(outPath, res.PublicKey, addr); ok && !resume {
+			os.Remove(marker)
+		}
+		return "", 0, nil, &epFail{code: "superseded", detail: fmt.Sprintf("another reissue changed %s's key while this one ran, so the credentials this run wrote are for a key that is no longer the endpoint's; %s%s", addr, fate, oldFileNote(bak)), again: true}
 	}
 	if makeKey {
 		// The readback confirmed the key: the staged seed is not needed any more. Removed only now, so a run stopped

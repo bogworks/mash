@@ -6,8 +6,9 @@ command succeeds, stderr says `backed up PATH to PATH.bak.TIME`; when it fails
 after the rename, its error names the backup. A backup is never overwritten. At the output path, a directory (anything that is not a
 file or a link to one), a file that cannot be read, and a private-key file (one
 that holds an nkey seed or a PEM private key and is not a creds or join file)
-are still refused, and a file that appears while the command runs is not
-replaced. `reissue` without `--out` still refuses a creds file that is not the
+are still refused, and a file that appears at a free path while the command
+runs is not replaced. Where a file was there when the command looked, the one
+there when it writes is backed up and replaced. `reissue` without `--out` still refuses a creds file that is not the
 endpoint's current one. Where `PATH.pending` exists, an existing file at the
 output path is refused as before (`PATH already exists`): only the run that the
 pending file belongs to finishes with it
