@@ -44,6 +44,44 @@ func TestEndpointOutputLockBusy(t *testing.T) {
 	}
 }
 
+// A file of the person's at <out>.lock, or behind a link of that name, is locked and never written: not by create, not by
+// reissue, and its words are not read as the holder of a lock.
+func TestEndpointLeavesAForeignLockFile(t *testing.T) {
+	const foreign = "GEM\n  pid=1 host=not-a-holder\n"
+	for _, linked := range []bool{false, true} {
+		t.Run(map[bool]string{false: "file", true: "link"}[linked], func(t *testing.T) {
+			h := newFleetEnv(t)
+			fakeRevoke(t, nil)
+			shortLockWait(t, 20*time.Millisecond)
+			dir := t.TempDir()
+			out := filepath.Join(dir, "Gemfile")
+			lock, held := out+".lock", out+".lock"
+			if linked {
+				held = filepath.Join(dir, "other")
+				mustLink(t, held, lock)
+			}
+			mustWrite(t, held, []byte(foreign))
+			a := ad("foreign-lock")
+			for _, verb := range []string{"create", "reissue"} {
+				if so, se, code := h.run("endpoint", verb, a.String(), "--out", out); code != 0 {
+					t.Fatalf("%s: %d %q %q", verb, code, so, se)
+				}
+				if got := string(mustRead(t, held)); got != foreign {
+					t.Errorf("%s changed the file: %q", verb, got)
+				}
+				if fi, err := os.Lstat(lock); err != nil || (fi.Mode()&os.ModeSymlink != 0) != linked {
+					t.Errorf("%s replaced %s: %v", verb, lock, err)
+				}
+			}
+			holdLock(t, lock)
+			_, se, code := h.run("endpoint", "reissue", a.String(), "--out", out)
+			if code != 1 || !strings.Contains(flat(se), "holds the lock") || strings.Contains(flat(se), "not-a-holder") {
+				t.Errorf("held: %d %q", code, se)
+			}
+		})
+	}
+}
+
 // --out may name the creds path of the address, by any name of its folder: that lock file is taken once.
 func TestEndpointReissueOutAtTheCredsPathTakesOneLock(t *testing.T) {
 	h := newFleetEnv(t)

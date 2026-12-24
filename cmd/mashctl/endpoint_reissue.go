@@ -53,6 +53,9 @@ var endpointReissueSpec = epSpec{
 	min: 1, max: 1, need: "the endpoint address (owner.group.name)", check: checkIssueArgs,
 }
 
+// epLockInfo starts the line epLock writes into a lock file; content that starts otherwise is not mash's.
+const epLockInfo = "pid="
+
 // errEpBusy is returned by epLock when the lock stayed held for epLockWait.
 var errEpBusy = errors.New("lock busy")
 
@@ -143,7 +146,7 @@ func epHeldDetail(by, idle, lockPath string, oldDir bool) string {
 		return fmt.Sprintf("%s holds the lock, or an older mash left the directory %s; if %s, remove it once", by, lockPath, idle)
 	}
 	head := by + " holds the lock"
-	if b, err := os.ReadFile(lockPath); err == nil {
+	if b, err := os.ReadFile(lockPath); err == nil && strings.HasPrefix(string(b), epLockInfo) {
 		f := map[string]string{}
 		for _, kv := range strings.Fields(string(b)) {
 			if k, v, ok := strings.Cut(kv, "="); ok {
