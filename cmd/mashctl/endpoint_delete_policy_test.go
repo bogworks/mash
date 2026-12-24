@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	madmin "github.com/bogworks/mash/internal/admin"
+	"github.com/bogworks/mash/internal/admin"
 	"github.com/bogworks/mash/internal/config"
 	"github.com/bogworks/mash/internal/policy/engine"
 	"github.com/bogworks/mash/internal/policyapply"
@@ -297,7 +297,7 @@ func TestDeleteUnderPolicyRejectedByEveryServer(t *testing.T) {
 	}
 	for _, want := range []string{
 		"error: " + rejectedHead + "\n",
-		"  o.g.rej: not deleted; nothing was changed\n",
+		"  o.g.rej: not deleted\n  the record before this write is still in force\n",
 		"  tls://a:1  still applies the record before this write\n",
 		"do not restart a server before the repair",
 		"operator.nk\n  with the operator key, then run the same command again:\n  mashctl endpoint delete o.g.rej --yes\n",
@@ -461,7 +461,7 @@ func TestDeleteUnderPolicyReadsAgainBeforeCancellingAKey(t *testing.T) {
 	s.writeConfig(`{"system_creds":"/x/sys.creds"}`)
 	prev := retireEarlierKeys
 	t.Cleanup(func() { retireEarlierKeys = prev })
-	retireEarlierKeys = func(context.Context, *madmin.Admin, sap.Address, *store.Retired) (map[string]time.Time, []error, error) {
+	retireEarlierKeys = func(context.Context, *admin.Admin, sap.Address, *store.Retired) (map[string]time.Time, []error, error) {
 		return map[string]time.Time{"UEARLIER": time.Now()}, nil, nil
 	}
 	fake, calls := fakeDelete(t, s, true)
@@ -479,18 +479,26 @@ func TestDeleteUnderPolicyReadsAgainBeforeCancellingAKey(t *testing.T) {
 	}
 }
 
-// After an earlier key was cancelled again, the rejected delete does not say that nothing was changed.
+// After this run cancelled an earlier key again, the rejected delete says so.
 func TestDeleteRejectedAfterAnEarlierKeyWasCancelled(t *testing.T) {
-	pe := &policyapply.PartialWriteError{KeptPrevious: true, NotTook: map[string]string{"n1": "applies another record"}}
-	var b *epBare
-	if !errors.As(policyDeleteError(ad("rej"), pe, "operator.nk", "mashctl endpoint delete o.g.rej"), &b) {
-		t.Fatal("not a bare error")
+	rawErr(t)
+	s := newShowEnv(t, true)
+	s.state(3, 0, policyapply.StateApplied)
+	_, oldPub := createUnderPolicy(t, s, "ek")
+	a := ad("ek")
+	// The endpoint's current key and one it had before, which a server accepts again.
+	earlier, _, _ := epKey(t, t.TempDir(), "earlier")
+	list := retireEarlierKeys
+	retireEarlierKeys = func(context.Context, *admin.Admin, sap.Address, *store.Retired) (map[string]time.Time, []error, error) {
+		return map[string]time.Time{oldPub: {}, earlier: {}}, nil, nil
 	}
-	var got []string
-	for _, l := range b.lines {
-		got = append(got, trueKeysMsg(l, false, 1))
-	}
-	if all := strings.Join(got, "\n"); !strings.Contains(all, "o.g.rej: not deleted; only an earlier key was cancelled") || strings.Contains(all, "nothing was changed") {
-		t.Errorf("%s", all)
+	t.Cleanup(func() { retireEarlierKeys = list })
+	fakeRevocations(t, lostOnly(earlier))
+	fake, _ := fakeDelete(t, s, true)
+	fake.writeErr = &policyapply.PartialWriteError{KeptPrevious: true, NotTook: map[string]string{"n1": "applies another record"}}
+	_, se, code := s.run("endpoint", "delete", a.String(), "--yes")
+	want := a.String() + ": not deleted\n  only an earlier key was cancelled\n  " + recordKept + "\n"
+	if code != 1 || !strings.Contains(se, want) || strings.Contains(se, "nothing was changed") {
+		t.Errorf("exit %d, want %q in:\n%s", code, want, se)
 	}
 }
